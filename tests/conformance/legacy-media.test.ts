@@ -81,6 +81,25 @@ for (const group of [
       const moviePath = resolve(output, entry.file + '.mp4')
       writeFileSync(moviePath, converted)
       Object.assign(observation, { outputBytes: converted.length, outputSha256: hash(converted), timeline })
+      if (entry.file === 'legacy-wmv1.wmv') {
+        const { createFile, MP4BoxBuffer } = await import('mp4box')
+        const mp4 = createFile(false)
+        mp4.appendBuffer(MP4BoxBuffer.fromArrayBuffer(converted.buffer, 0))
+        mp4.flush()
+        const info = mp4.getInfo(), video = info.videoTracks[0]!, audio = info.audioTracks[0]!
+        const clock = { movie: info.timescale, video: video.timescale, audio: audio.timescale,
+          videoEdits: video.edits, audioEdits: audio.edits }
+        Object.assign(observation, { clock })
+        assert.equal(clock.movie, clock.video)
+        const [lead, pictures] = clock.videoEdits ?? []
+        assert(lead && pictures)
+        assert.equal(lead.media_time, -1)
+        assert.equal(lead.segment_duration, Math.round(entry.normalizedVideoTimes[0]! * clock.movie))
+        assert.equal(lead.segment_duration / clock.video, .043)
+        assert.equal(pictures.media_time, 0)
+        assert.equal(clock.audio, 48000)
+        assert.equal(clock.audioEdits?.[0]?.media_time, 1024)
+      }
       assert.equal(blob.type, 'video/mp4'); assert.equal(String.fromCharCode(...converted.subarray(4, 8)), 'ftyp')
       assert(timeline)
       assert.equal(timeline.videoStreams, 1); assert.equal(timeline.audioStreams, entry.audioTracks?.length ?? (entry.audioCodec ? 1 : 0))
@@ -104,7 +123,7 @@ for (const group of [
       for (const [index, time] of timeline.times.entries())
         assert(Math.abs(time - expected[index]!) < .1, `${entry.file} frame ${index}: ${time} ms / independent source ${expected[index]} ms`)
       const decodedFailures: unknown[] = []
-      if (['windows-media', 'wmv9', 'vc1', 'quicktime', 'dvd-audio'].includes(group.output)) try { inspectLegacyPictures(moviePath, entry.normalizedVideoTimes, observation) }
+      if (['windows-media', 'wmv9', 'vc1', 'quicktime', 'avi-adpcm', 'dvd-audio'].includes(group.output)) try { inspectLegacyPictures(moviePath, entry.normalizedVideoTimes, observation) }
       catch (error) { decodedFailures.push(error) }
       for (const track of entry.audioTracks ?? (entry.audioCodec ? [undefined] : [])) try {
         inspectLegacyAudio(moviePath, entry.audioInputOffset, observation, track)
@@ -117,7 +136,7 @@ for (const group of [
     finally { observation.log = log }
   }
   writeFileSync(resolve(output, 'comparison.json'), JSON.stringify({ complete: !failures.length, manifest, cinepak: reference.cinepak,
-    scope: 'Real pinned WASM decoding and encoding, independent source timestamps and system FFmpeg audio readback. Windows Media and bilingual MPEG check all 100 picture markers and display timestamps within 0.1 ms. Bilingual MPEG also checks independent silence and tone windows for each decoded audio track.',
+    scope: 'Real pinned WASM decoding and encoding, independent source timestamps and system FFmpeg audio readback. Windows Media, QuickTime, ADPCM AVI and bilingual MPEG check all 100 picture markers and display timestamps within 0.1 ms. Bilingual MPEG also checks independent silence and tone windows for each decoded audio track.',
     observations }, null, 2) + '\n')
   if (failures.length === 1) throw failures[0]
   if (failures.length) throw new AggregateError(failures, 'Legacy movie conversions failed', { cause: failures[0] })

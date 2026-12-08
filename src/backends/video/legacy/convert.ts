@@ -69,6 +69,10 @@ export function convertLegacyMovie(module: LegacyMediaModule, input: Blob | Uint
       // an MP4 empty edit. Pad each track to the shared origin in PCM so the
       // sound also stays aligned when a browser ignores that edit.
       '-af', 'aresample=async=1:first_pts=0',
+      // Some MP4 readers interpret the duration of a leading empty edit in
+      // video ticks. Give movie and video the same clock. 720 kHz represents
+      // both MPEG's 90 kHz timestamps and 24000/1001 frame intervals exactly.
+      '-movie_timescale', '720000', '-video_track_timescale', '720000',
       '-c:a', 'aac', '-threads:a', '1', '-b:a', '192k', '-movflags', '+faststart', '-f', 'mp4', '-y', '/output.mp4',
     ])
     if (status !== 0) throw new Error(`Legacy movie conversion failed (${status}): ${log.join('\n')}`)

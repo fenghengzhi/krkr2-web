@@ -32,10 +32,26 @@ function pictureTimes(item, metadata, timeline, fps, requireAllTimestamps) {
   if (!known.length) throw new Error(`No independent legacy frame timestamps: ${item.file}`)
   if (requireAllTimestamps && known.length !== timeline.frames.length) throw new Error(`Missing container frame timestamp: ${item.file}`)
   const first = known[0], last = known.at(-1)
+  let decodedTail = false
   const times = rawTimes.map((time, index) => {
     if (Number.isFinite(time)) {
-      if (Math.abs((time - first.time) - (index - first.index) / fps) > 1 / 90000 + 0.000002)
-        throw new Error(`Unexpected decoded frame cadence: ${item.file} frame ${index}, PTS ${time}, first ${first.time}`)
+      if (Math.abs((time - first.time) - (index - first.index) / fps) > 1 / 90000 + 0.000002) {
+        // The Windows VC-1 writer's last two decoded pictures can each carry
+        // half a nominal frame duration. Check their actual integer PTS and
+        // durations, including the authored end time, before using that tail.
+        const previous = timeline.frames[index - 1], frame = timeline.frames[index]
+        const stream = metadata.streams.find((entry) => entry.codec_type === 'video')
+        const [num, den] = stream.time_base.split('/').map(Number)
+        const ticks = frame.duration ?? frame.pkt_duration
+        decodedTail = item.video === 'vc1' && index === timeline.frames.length - 1 &&
+          Number.isSafeInteger(ticks) && ticks > 0 && ticks === (previous.duration ?? previous.pkt_duration) &&
+          Number.isSafeInteger(previous.pts) && frame.pts === previous.pts + ticks &&
+          2 * ticks * num * fps === den &&
+          Math.abs(time - frame.pts * num / den) <= 0.5 * num / den &&
+          Math.abs(time + ticks * num / den - Number(metadata.format.start_time ?? 0) - timeline.frames.length / fps) <= 0.5 * num / den
+        if (!decodedTail)
+          throw new Error(`Unexpected decoded frame cadence: ${item.file} frame ${index}, PTS ${time}, first ${first.time}`)
+      }
       return time
     }
     const reference = index < first.index ? first : index > last.index ? last : undefined
@@ -45,7 +61,8 @@ function pictureTimes(item, metadata, timeline, fps, requireAllTimestamps) {
     return reference.time + (index - reference.index) / fps
   })
   return { times, inferredTimestampIndices,
-    timeScope: 'Original container frame PTS minus common format start. At most two missing boundary PTS use the nearest observed PTS and authored rate.' }
+    timeScope: decodedTail ? 'All original display timestamps, including two contiguous, independently timed final VC-1 pictures ending at the authored duration.'
+      : 'Original container frame PTS minus common format start. At most two missing boundary PTS use the nearest observed PTS and authored rate.' }
 }
 
 const width = 96, height = 64, fps = 25, frames = 100, rate = 48000,
@@ -57,8 +74,18 @@ function requireHosted() {
     throw new Error('Legacy movie fixtures require GitHub-hosted Actions')
 }
 
-function sourceMovie(bilingual = false) {
-  const rgb = Buffer.alloc(width * height * 3 * frames), pcm = Buffer.alloc(rate * 4 * 2)
+function markerRectangles(blockAligned = false) {
+  const edges = [8, 16, 32, 40, 56, 64, 80, 88]
+  return Array.from({ length: 7 }, (_, bit) => ({
+    bit, x: blockAligned ? edges[bit] : 6 + bit * 12, y: blockAligned ? 40 : 44,
+    width: blockAligned ? edges[bit + 1] - edges[bit] : 12, height: blockAligned ? 24 : 16,
+    sampleX: 12 + bit * 12, sampleY: 52,
+  }))
+}
+
+function sourceMovie(bilingual = false, blockAlignedMarkers = false) {
+  const rgb = Buffer.alloc(width * height * 3 * frames), pcm = Buffer.alloc(rate * 4 * 2),
+    markers = markerRectangles(blockAlignedMarkers)
   // Broad colors identify the time interval; seven light/dark blocks encode
   // the individual frame. Interior samples tolerate codec/color conversion.
   for (let frame = 0; frame < frames; frame++) {
@@ -66,11 +93,14 @@ function sourceMovie(bilingual = false) {
     for (let y = 0; y < height; y++) for (let x = 0; x < width; x++) {
       let color = colors[phase]
       if (y >= 8 && y < 24 && x >= 8 + phase * 32 && x < 24 + phase * 32) color = [235, 235, 235]
-      if (y >= 44 && y < 60 && x >= 6 && x < 90) {
-        const bit = Math.floor((x - 6) / 12), light = (frame >> bit) & 1
-        color = light ? [235, 235, 235] : [16, 16, 16]
-      }
       rgb.set(color, (frame * width * height + y * width + x) * 3)
+    }
+    for (const marker of markers) {
+      const gray = frame & (1 << marker.bit) ? 235 : 16
+      for (let y = marker.y; y < marker.y + marker.height; y++) {
+        const offset = ((frame * height + y) * width + marker.x) * 3
+        rgb.fill(gray, offset, offset + marker.width * 3)
+      }
     }
   }
   const alternate = bilingual ? Buffer.alloc(pcm.length) : undefined
@@ -118,7 +148,11 @@ export function writeWindowsMovieInputs(directory) {
 function generateMovieFixtures(directory, prefix) {
   requireHosted()
   const bilingual = prefix === 'dvd-audio', windowsMaster = prefix === 'wmv9' || prefix === 'vc1',
-    { rgb, pcm, alternate } = sourceMovie(bilingual), commands = [], fixtures = [],
+    // Keep the existing probe coordinates inside complete 8x8 luma blocks.
+    // The DivX 3 interframe fixture otherwise blurred bit 3 into gray at its
+    // old unaligned edge. Other fixture groups retain their original pixels.
+    blockAlignedMarkers = prefix === 'avi-adpcm',
+    { rgb, pcm, alternate } = sourceMovie(bilingual, blockAlignedMarkers), commands = [], fixtures = [],
     path = (name) => resolve(directory, name), common = ['-hide_banner', '-loglevel', 'error', '-y']
   writeFileSync(path(prefix + '-authored.rgb'), rgb)
   writeFileSync(path(prefix + '-authored.s16le'), pcm)
@@ -193,7 +227,7 @@ function generateMovieFixtures(directory, prefix) {
     }
   const cases = fixturesByGroup[prefix]
   const completeReadback = windowsMaster || prefix === 'quicktime'
-  let failure, authorInputs, cinepakAvailable = false
+  let failure, markerFailure, authorInputs, cinepakAvailable = false
   try {
     if (windowsMaster) {
       authorInputs = JSON.parse(readFileSync(path(prefix + '-source.json'), 'utf8'))
@@ -264,14 +298,23 @@ function generateMovieFixtures(directory, prefix) {
         if (color.some((value, channel) => Math.abs(value - (channel === 3 ? 255 : colors[phase][channel])) > 22))
           throw new Error(`Independent legacy decode lost authored color: ${item.file} frame ${frame}`)
         let code = 0
+        const levels = []
         for (let bit = 0; bit < 7; bit++) {
           const pixel = (frame * width * height + 52 * width + 12 + bit * 12) * 4,
             level = (decoded[pixel] + decoded[pixel + 1] + decoded[pixel + 2]) / 3
+          levels.push(level)
           if (level > 180) code |= 1 << bit
-          else if (level > 70) throw new Error(`Independent legacy frame marker is ambiguous: ${item.file}`)
+          else if (level > 70) {
+            markerFailure = { file: item.file, frame, bit, level, expected: (frame >> bit) & 1 }
+            throw new Error(`Independent legacy frame marker is ambiguous: ${item.file} frame ${frame}, bit ${bit}, level ${level}`)
+          }
         }
-        if (code !== frame) throw new Error(`Independent legacy frame marker changed: ${item.file} ${code}/${frame}`)
-        return { frame, color, code, timestamp: timeline.frames[frame] }
+        if (code !== frame) {
+          const bit = levels.findIndex((_, bit) => ((code ^ frame) & (1 << bit)) !== 0)
+          markerFailure = { file: item.file, frame, bit, level: levels[bit], expected: (frame >> bit) & 1, actual: (code >> bit) & 1 }
+          throw new Error(`Independent legacy frame marker changed: ${item.file} ${code}/${frame}, bit ${bit}, level ${levels[bit]}`)
+        }
+        return { frame, color, code, timestamp: timeline.frames[frame], ...(blockAlignedMarkers && { markerLevels: levels }) }
       })
       const decodedTracks = []
       if (completeReadback || prefix === 'mpeg2-xvid' || prefix === 'avi-adpcm' || bilingual || item.scale) for (const [index, audio] of audios.entries()) {
@@ -313,7 +356,7 @@ function generateMovieFixtures(directory, prefix) {
     scope: windowsMaster ? 'Windows Media Foundation encodes the original ASF; Linux FFmpeg independently reads the original picture markers, timestamps and audio.' :
       'Independent native FFmpeg authors and decodes legacy inputs. No candidate transcode output is used as an expected image.',
     ...(windowsMaster && { authorInputs }),
-    complete: !failure, failure: failure ? String(failure) : undefined, width, height, fps, frames, duration: 4,
+    complete: !failure, failure: failure ? String(failure) : undefined, markerFailure, width, height, fps, frames, duration: 4,
     ...(prefix === 'legacy' && { cinepak: { encoderAvailable: cinepakAvailable, file: cinepakAvailable ? 'legacy-cinepak.avi' : null,
       scope: cinepakAvailable ? 'Additional native/WASM decode fixture; no extra browser matrix.' : 'Hosted FFmpeg does not expose a Cinepak encoder; not verified.' },
     }),
@@ -324,7 +367,9 @@ function generateMovieFixtures(directory, prefix) {
         audioPrograms: [{ codec: 'ac3', toneHz: 440 }, { codec: 'pcm_dvd', toneHz: 880 }], initialSilenceSeconds: .5 } :
       { soundIntervals: [{ start: 0, end: .5, frequency: 0 }, { start: .5, end: 1.6, frequency: 440 },
         { start: 1.6, end: 2.8, frequency: 660 }, { start: 2.8, end: 4, frequency: 880 }] }),
-      marker: { bits: 7, order: 'LSB first', x: 6, y: 44, width: 12, height: 16, dark: 16, light: 235 } },
+      marker: { bits: 7, order: 'LSB first', dark: 16, light: 235,
+        ...(blockAlignedMarkers ? { blockSize: 8, rectangles: markerRectangles(true) }
+          : { x: 6, y: 44, width: 12, height: 16 }) } },
     fixtures, commands }
   const manifest = (prefix === 'legacy' ? 'legacy-video' : prefix) + '-reference.json'
   writeFileSync(path(manifest), JSON.stringify(report, null, 2) + '\n')

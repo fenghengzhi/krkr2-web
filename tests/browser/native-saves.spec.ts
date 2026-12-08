@@ -4,6 +4,7 @@ import { dirname, join } from 'node:path'
 import { inflateSync } from 'node:zlib'
 import { expect, test } from '@playwright/test'
 import { distributionZip, member } from '../helpers/deflated-distribution.ts'
+import { kagGameLinkClick } from '../helpers/kag-game-controls.ts'
 import { nativeSaveGameSource, nativeSaveStory, nativeSaveZipFiles, nativeSdkResult,
   nativeSdkSaveFiles, nativeSdkSaveReference, saveBytesDigest } from '../helpers/native-saves.ts'
 
@@ -54,22 +55,9 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
         .toBe(`${progress}|CHECKPOINT ${progress}|${visits}|*checkpoint|5|0`)
       await expect(page.locator('#logs .error')).toHaveCount(0)
     }
-    const clickLink = async (index: number, target: string) => {
-      const raw = await read(`(function(){var m=kag.current,l=m.links[${index}];
-        var x=l.x[0]+(l.w[0]>>1),y=l.y[0]+(l.h[0]>>1);
-        if(!l.fixed[0]){x+=m.lineLayerOriginX+m.getLineLayerLeftOffset();y+=m.lineLayerOriginY+m.getLineLayerTopOffset();}
-        for(var p=m;p!==null;p=p.parent){x+=p.left;y+=p.top;}
-        return [x,y,l.w[0],l.h[0],l.target,int(m.selProcessLock)].join("|");})()`), parts = raw.split('|')
-      expect(parts).toHaveLength(6); expect(parts[4]).toBe(target); expect(parts[5]).toBe('0')
-      const [x, y, width, height] = parts.slice(0, 4).map(Number)
-      expect(width).toBeGreaterThan(0); expect(height).toBeGreaterThan(0)
-      expect(x).toBeGreaterThanOrEqual(0); expect(x).toBeLessThan(640)
-      expect(y).toBeGreaterThanOrEqual(0); expect(y).toBeLessThan(480)
-      await canvas.scrollIntoViewIfNeeded({ timeout: 5000 })
-      const box = await canvas.boundingBox(); expect(box).not.toBeNull()
-      observations.push({ click: target, point: [x, y], box })
-      await canvas.click({ position: { x: x! * box!.width / 640, y: y! * box!.height / 480 }, timeout: 5000 })
-    }
+    // Importing files leaves the current story page and its click protection
+    // intact. Approach a repeated Save link through real pointer movement.
+    const clickLink = kagGameLinkClick(page, read, observations)
     const download = async (mode: 'backup' | 'native', label: string): Promise<Buffer> => {
       await page.locator('#save-format').selectOption(mode)
       const pending = page.waitForEvent('download', { timeout: 10000 })

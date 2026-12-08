@@ -763,7 +763,10 @@ jobs:
           retention-days: 90
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         id: upload-cutscene-readback
-        if: ${{ !cancelled() && (steps.quicktime-fixtures.outcome == 'success' || steps.quicktime-fixtures.outcome == 'failure' || steps.wmv9-readback.outcome == 'failure' || steps.vc1-readback.outcome == 'failure') }}
+        if: >-
+          ${{ !cancelled() && (steps.quicktime-fixtures.outcome == 'success' || steps.quicktime-fixtures.outcome == 'failure' ||
+          steps.wmv9-readback.outcome == 'failure' || steps.vc1-readback.outcome == 'failure' ||
+          hashFiles('out/verification/video-tracks/windows-media-reference.json', 'out/verification/video-tracks/avi-adpcm-reference.json') != '') }}
         with:
           name: independent-cutscene-readback
           path: |
@@ -774,6 +777,12 @@ jobs:
             out/verification/video-tracks/quicktime*
             out/verification/video-tracks/legacy-animation*
             out/verification/video-tracks/legacy-part2*
+            out/verification/video-tracks/windows-media-reference.json
+            out/verification/video-tracks/legacy-wmv1.wmv
+            out/verification/video-tracks/legacy-wmv2.wmv
+            out/verification/video-tracks/avi-adpcm-reference.json
+            out/verification/video-tracks/legacy-msvideo1.avi
+            out/verification/video-tracks/legacy-div3.avi
           if-no-files-found: error
           retention-days: 90
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
@@ -1019,7 +1028,7 @@ jobs:
         run: test "$FIXTURE_OUTCOME" = success
 
   cutscene-conversion:
-    name: Check WMV, VC-1, QuickTime and MPEG-4 Part 2 cutscenes after WebAssembly conversion
+    name: Check Windows Media, QuickTime and AVI game cutscenes after WebAssembly conversion
     needs: [build, legacy-media-kernel]
     if: ${{ !cancelled() && needs.legacy-media-kernel.result == 'success' && needs.build.outputs.cutscene-artifact != '' }}
     runs-on: ubuntu-24.04
@@ -1046,7 +1055,7 @@ jobs:
       - name: Check original movie routing and decode each converted MP4 with the system reader
         run: |
           mkdir -p out/ci
-          node --import tsx --test --test-name-pattern='Windows Media 9|VC-1 Advanced Profile|QuickTime' tests/conformance/legacy-media.test.ts tests/conformance/legacy-video-port.test.ts 2>&1 | tee out/ci/cutscene-comparison.log
+          node --import tsx --test --test-name-pattern='ASF with WMV1|Windows Media 9|VC-1 Advanced Profile|QuickTime|AVI with MS Video 1' tests/conformance/legacy-media.test.ts tests/conformance/legacy-video-port.test.ts 2>&1 | tee out/ci/cutscene-comparison.log
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         if: ${{ !cancelled() }}
         with:
