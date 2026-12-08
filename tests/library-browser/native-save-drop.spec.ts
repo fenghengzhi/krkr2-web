@@ -106,7 +106,15 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
         }
         await open()
         await expect(marker).toHaveCount(0)
-        expect(await read('nativeStoredState()')).toBe('99|*checkpoint')
+        // The paused VM deliberately cannot run console expressions. Observe
+        // the pending import through the supported export operation instead:
+        // every stored byte must still belong to the newer save directory.
+        await expect(page.locator('#evaluate')).toBeDisabled()
+        const previewed = await exportNative('pending-directory-before-import.zip')
+        expect(previewed).toEqual(current)
+        await expect(page.locator('#status')).toHaveText('已暂停')
+        await expect(page.locator('#save-zip-panel')).toBeVisible()
+        await expect(page.getByLabel('ZIP 内的存档目录', { exact: true })).toHaveValue('旧版/Savedata/')
         // Resume retires the pending directory choice. It does not silently
         // write a whole backup or leave an old confirmation for the next pause.
         await resume(); await expect(page.locator('#save-zip-panel')).toBeHidden()

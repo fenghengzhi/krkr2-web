@@ -186,7 +186,8 @@ test('only the primary mouse button synthesizes VCL Click and DblClick while all
       await settle(); packets.length = 0
       mouse('mousedown', 0, 1, 2, x); mouse('mouseup', 0, 0, 2, 240)
       await settle()
-      const up = packets.find(packet => packet.type === 'up')!
+      const up = packets.find(packet => packet.type === 'up')
+      assert(up?.type === 'up')
       assert.equal(up.clicks, 2); assert.equal(up.x, 240)
       assert.deepEqual(up.clickPaintBoxPoint, point)
     }

@@ -160,9 +160,9 @@ export class PortAudioBackend implements AudioBackend {
     if (command.op === 'play' || (command.op === 'set' && command.property === 'position')) {
       const stream = this.streams.current(command.id)
       if (stream?.asset)
-        return this.seeks.run(command.op === 'play'
-          ? { op: 'playSource', id: command.id, streamId: stream.streamId }
-          : { op: 'seekSource', id: command.id, streamId: stream.streamId, position: Number(command.value) },
+        return this.seeks.run(command.op === 'set'
+          ? { op: 'seekSource', id: command.id, streamId: stream.streamId, position: Number(command.value) }
+          : { op: 'playSource', id: command.id, streamId: stream.streamId },
         (attempt) => this.send(attempt))
     }
     return this.send(command)

@@ -1,3 +1,5 @@
+import { parseKeyShortcut } from '../engine/input/system-shortcuts.ts'
+
 /** MenuItemImpl passes captions verbatim to VCL (AutoHotkeys = maManual).
  * A single & marks an access key, && is a literal &, and text after a tab is
  * the separate shortcut hint. Japanese KAG captions commonly use (&S). */
@@ -17,4 +19,10 @@ export function menuAccessMatch(captions: readonly string[], key: string, curren
   for (let i = 0; i < captions.length; i++) if (menuAccessKey(captions[i]!) === key.toLowerCase()) matches.push(i)
   if (!matches.length) return
   return { index: matches.find((index) => index > current) ?? matches[0]!, unique: matches.length === 1 }
+}
+
+/** VCL matches virtual keys, not localized DOM KeyboardEvent.key spellings. */
+export function menuShortcutMatch(shortcut: string, key: number, shift: number, meta = false): boolean {
+  const parsed = parseKeyShortcut(shortcut)
+  return !meta && !!parsed && parsed.key === key && parsed.shift === (shift & 7)
 }

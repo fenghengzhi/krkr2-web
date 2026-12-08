@@ -235,17 +235,15 @@ export class Bitmap extends ImagePlane {
     this.touch()
     return true
   }
-  color(rect: Rect, color: number, opacity: number, face: number): void {
+  color(rect: Rect, color: number, opacity: number, face: number): boolean {
     if (face === 3) throw new Error('Province drawing requires a ProvincePlane')
-    if (face === 2) {
-      this.fill(rect, color, face, true)
-      return
-    }
+    if (face === 2) return this.fill(rect, color, face, true)
+    const area = intersect(this.clip, rect)
+    if (!area.width || !area.height || opacity === 0) return false
     // Stock dfOpaque FillColor clamps a negative opacity to zero, while
     // dfAlpha uses it as an eraser and dfAddAlpha rejects it.
-    if (opacity < 0 && face !== 0 && face !== 1) throw new Error('Negative opacity requires dfAlpha')
-    const area = intersect(this.clip, rect)
-    if (!area.width || !area.height) return
+    if (opacity < 0 && face !== 0 && face !== 1)
+      throw new TvpError('TVPNegativeOpacityNotSupportedOnThisFace', [], 'Negative opacity requires dfAlpha')
     this.independ()
     const data = this.storage.data
     const channels = [(color >>> 16) & 255, (color >>> 8) & 255, color & 255]
@@ -254,6 +252,7 @@ export class Bitmap extends ImagePlane {
         blendColor(data, (y * this.width + x) * 4, channels, opacity, face)
       }
     this.touch()
+    return true
   }
   affine(
     raster: AffineRaster | undefined,

@@ -1,21 +1,22 @@
 /** Fixed 2.32stable LayerIntf ColorRect (3725–3764) delegates dfOpaque to
  * LayerBitmapIntf FillColor (462–503): negative opacity clamps to zero after
- * the original zero early return. It still reports a modified rectangle.
- * Alpha erasing and additive-alpha rejection are separate public contracts. */
+ * the original zero early return. The stock 2.32r2 RGB results below were
+ * recorded in run 45892325627, including the preserved destination alpha. */
 const originalPixels = `${0x204060},17,${0x6080a0},128,${0xa06020},240`
 export const layerColorOpacityCases = [
-  { id: 'color-opaque-negative', expected: Array(6).fill(originalPixels + '|1').join(';') },
+  { id: 'color-opaque-negative', expected: Array(6).fill(`${0x204060},17,${0x5f7f9f},128,${0xa06020},240|1`).join(';') },
   { id: 'color-opaque-ramp', expected: [originalPixels,
-    `${0x204060},17,${0x304050},128,${0xa06020},240`,
+    `${0x204060},17,${0x2f3f4f},128,${0xa06020},240`,
     `${0x204060},17,0,128,${0xa06020},240`,
     `${0x204060},17,0,128,${0xa06020},240`].join(';') },
   { id: 'color-alpha-erase', expected: `${0x204060},17,${0x6080a0},63,${0xa06020},240|1` },
   { id: 'color-addalpha-negative', expected: `1|${originalPixels}|0` },
 ] as const
+const fadeTrace = `96:${0x3b4f63},${0x633b13};32:${0x536f8b},${0x8b531b};-32:${0x5f7f9f},${0x9f5f1f}`
 export const layerColorOpacityStates = [
   '0|CHAPTER ONE|',
-  '1|CHAPTER RESTORED|96:3952740,6568980;32:5533836,9196572;-32:6324384,10510368',
-  '2|CHAPTER TWO|96:3952740,6568980;32:5533836,9196572;-32:6324384,10510368',
+  '1|CHAPTER RESTORED|' + fadeTrace,
+  '2|CHAPTER TWO|' + fadeTrace,
 ] as const
 export const layerColorOpacitySource = String.raw`
 function colorOpacityPixels(layer){
@@ -108,7 +109,7 @@ function colorOpacityMenu(){
 
 /** Every pixel of the scene, independent of the platform's button font. */
 export function layerColorOpacityFrame(phase: number): Uint8Array {
-  const colors = phase === 0 ? [0x304050, 0x503010] : phase === 1 ? [0x6080a0, 0xa06020] : [0x287848, 0x784828],
+  const colors = phase === 0 ? [0x2f3f4f, 0x4f2f0f] : phase === 1 ? [0x5f7f9f, 0x9f5f1f] : [0x287848, 0x784828],
     data = new Uint8Array(320 * 100 * 4)
   for (let y = 0; y < 100; y++) for (let x = 0; x < 320; x++) {
     const color = colors[x < 160 ? 0 : 1]!

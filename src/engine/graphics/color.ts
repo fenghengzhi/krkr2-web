@@ -24,13 +24,10 @@ export function blendColor(
   opacity: number,
   face: number,
 ): void {
-  // FillColor checks opa==0 before clamping negative values. Its caller still
-  // marks that draw as modified, but the RGB and destination alpha are intact.
-  if (face === 1 && opacity < 0) return
-  const amount = Math.max(0, Math.min(255, Math.trunc(Math.abs(opacity)))),
+  if (opacity === 0) return
+  const amount = Math.max(0, Math.min(255, Math.trunc(face === 1 ? opacity : Math.abs(opacity)))),
     alpha = data[at + 3]!
-  if (!amount) return
-  if (opacity < 0) {
+  if (opacity < 0 && face !== 1) {
     if (face !== 0) throw new Error('Negative opacity requires dfAlpha')
     data[at + 3] = (alpha * (255 - amount)) >> 8
     return
@@ -40,7 +37,12 @@ export function blendColor(
     if (face !== 1) data[at + 3] = 255
     return
   }
-  if (face === 4) {
+  if (face === 1) {
+    // TVPConstColorAlphaBlend multiplies both RGB values before shifting.
+    // A negative input reaches this kernel with a weight of zero.
+    for (let c = 0; c < 3; c++)
+      data[at + c] = (color[c]! * amount + data[at + c]! * (255 - amount)) >>> 8
+  } else if (face === 4) {
     let next = alpha + amount - ((alpha * amount) >> 8)
     next -= next >> 8
     data[at + 3] = next
@@ -50,9 +52,9 @@ export function blendColor(
         ((color[c]! * amount) >> 8) + ((data[at + c]! * (255 - amount)) >> 8),
       )
   } else {
-    const weight = face === 1 ? amount : opacityTable[amount * 256 + alpha]!
+    const weight = opacityTable[amount * 256 + alpha]!
     for (let c = 0; c < 3; c++)
       data[at + c] = data[at + c]! + (((color[c]! - data[at + c]!) * weight) >> 8)
-    if (face !== 1) data[at + 3] = 255 - (((255 - alpha) * (255 - amount)) >> 8)
+    data[at + 3] = 255 - (((255 - alpha) * (255 - amount)) >> 8)
   }
 }

@@ -23,6 +23,7 @@ export const menuAccessStory = String.raw`*title|Keyboard title
 
 export const menuAccessGameSource = String.raw`
 kag.saveThumbnail=false;kag.saveDataMode="";kag.dataName="keyboard";kag.saveDataLocation=System.dataPath;
+kag.goToStartMenuItem.shortcut="Shift+Esc";
 var keyboardActions="";
 var keyboardMenu=new MenuItem(kag,"Access(&Z)");kag.menu.add(keyboardMenu);
 var keyboardOnce=new MenuItem(kag,"Once(&O)"),keyboardDisabled=new MenuItem(kag,"Disabled(&D)"),

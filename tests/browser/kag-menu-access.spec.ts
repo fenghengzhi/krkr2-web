@@ -182,9 +182,19 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
       await clickLink(1, '*continue')
       await expect.poll(() => read('kag.currentLabel+"|"+kag.historyLayer.currentLine+"|"+int(kag.clickWaiting)'), { timeout: 15000 }).toBe('*continue|CONTINUE 7|1')
       await canvas.press('Enter'); await state(7, '*checkpoint', 2, '')
+      // A documented native shortcut uses Esc, while the DOM reports Escape.
+      // It opens the original KAG confirmation only when no menu loop owns Esc.
+      const system = await openMenu('System')
+      await page.keyboard.press('Shift+Escape')
+      await expect(system).not.toHaveAttribute('open', '')
+      await expect(page.locator('.game-window[aria-label="Confirm"]')).toHaveCount(0)
+      await page.keyboard.press('Escape'); await expect(keyboard).toBeFocused()
+      await state(7, '*checkpoint', 2, '')
       await openMenu('System'); await page.keyboard.press('r'); await confirm(false)
       await state(7, '*checkpoint', 2, '')
-      await openMenu('System'); await page.keyboard.press('r'); await confirm(true)
+      await focusGame(); await page.keyboard.press('Shift+Escape'); await confirm(false)
+      await state(7, '*checkpoint', 2, '')
+      await focusGame(); await page.keyboard.press('Shift+Escape'); await confirm(true)
       await state(0, '*title', 1, '')
       await info.attach('returned-title', { body: await canvas.screenshot({ timeout: 5000 }), contentType: 'image/png' })
       await clickLink(0, '*chapter'); await state(7, '*checkpoint', 2, '')
@@ -193,7 +203,7 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
     for (const report of [
       () => info.attach('keyboard-menu-source', { body: menuAccessStory + '\n' + menuAccessGameSource, contentType: 'text/plain' }),
       () => info.attach('keyboard-menu-observations', { body: JSON.stringify({ backend, binary, observations, errors,
-        scope: 'Unchanged KAG template menu/History/bookmark/Confirm handlers. Real F10/arrows/access keys/Enter and Yes/No pointer or Escape; explicit Shift+F7 is cleared by its menu callback, then the same key enters a chapter through the authored Window handler despite the retained caption hint. Console only observes. Authored story and observer are source or compiled bytecode.' }, null, 2), contentType: 'application/json' }),
+        scope: 'Unchanged KAG template menu/History/bookmark/Confirm handlers. Real F10/arrows/access keys/Enter and Yes/No pointer or Escape; explicit Shift+F7 is cleared by its menu callback, then the same key enters a chapter through the authored Window handler despite the retained caption hint. Shift+Esc cancels an active menu first; from game focus it opens the original Return to Title confirmation, with both No and Yes tested. Console only observes. Authored story and observer are source or compiled bytecode.' }, null, 2), contentType: 'application/json' }),
       async () => info.attach('keyboard-menu-log', { body: await page.locator('#logs').innerText(), contentType: 'text/plain' }),
     ]) try { await report() } catch (error) { failures.push(error) }
     try {

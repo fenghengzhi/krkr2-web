@@ -397,6 +397,7 @@ jobs:
       wmv9-readback: ${{ steps.wmv9-readback.outcome }}
       vc1-readback: ${{ steps.vc1-readback.outcome }}
       quicktime-fixtures: ${{ steps.quicktime-fixtures.outcome }}
+      cutscene-artifact: ${{ steps.upload-cutscene-readback.outputs.artifact-id }}
       mpeg2-xvid-fixtures: ${{ steps.mpeg2-xvid-fixtures.outcome }}
       avi-adpcm-fixtures: ${{ steps.avi-adpcm-fixtures.outcome }}
       dvd-audio-fixtures: ${{ steps.dvd-audio-fixtures.outcome }}
@@ -761,6 +762,7 @@ jobs:
           if-no-files-found: error
           retention-days: 90
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        id: upload-cutscene-readback
         if: ${{ !cancelled() && (steps.quicktime-fixtures.outcome == 'success' || steps.quicktime-fixtures.outcome == 'failure' || steps.wmv9-readback.outcome == 'failure' || steps.vc1-readback.outcome == 'failure') }}
         with:
           name: independent-cutscene-readback
@@ -1019,7 +1021,7 @@ jobs:
   cutscene-conversion:
     name: Check WMV, VC-1, QuickTime and MPEG-4 Part 2 cutscenes after WebAssembly conversion
     needs: [build, legacy-media-kernel]
-    if: ${{ !cancelled() && needs.legacy-media-kernel.result == 'success' }}
+    if: ${{ !cancelled() && needs.legacy-media-kernel.result == 'success' && needs.build.outputs.cutscene-artifact != '' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 12
     steps:
@@ -1120,6 +1122,12 @@ jobs:
           node --import tsx --test --test-concurrency=2 --test-reporter=tap \
             tests/conformance/mp3-source.test.ts tests/conformance/mp3-tags.test.ts tests/integration/cdda-mp3.test.ts \
             tests/integration/window-system-shortcuts.test.ts | tee out/ci/game-disc-and-keyboard.tap
+      - name: Check startup options and opaque drawing through the Web player
+        if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
+        run: |
+          node --import tsx --test --test-concurrency=2 --test-reporter=tap \
+            tests/integration/startup-script-modes.test.ts tests/conformance/graphics.test.ts \
+            tests/conformance/menu-access.test.ts | tee out/ci/game-startup-and-drawing.tap
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         if: ${{ always() }}
         with:
@@ -1960,6 +1968,8 @@ jobs:
     name: Original Windows external configuration and data directory
     if: ${{ !inputs.node-only && !inputs.runtime-only }}
     runs-on: windows-2022
+    env:
+      KRKR_CONFIG_APPLICATION_BATCH: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[application tests]') }}
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1

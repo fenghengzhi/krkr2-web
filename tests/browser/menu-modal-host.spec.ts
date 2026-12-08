@@ -17,6 +17,7 @@ interface MenuModalHost {
   blocked(windowId: number, value: boolean): void
   fontSelection(value: boolean): void
   active(windowId: number): void
+  shortcut(windowId: number, value: string): void
   actions(): MenuHostAction[]
   escapes(): { target: string; prevented: boolean }[]
   focusChanges(): string[]
@@ -180,6 +181,11 @@ async function launch(page: Page) {
       active(windowId) {
         active = windowId
       },
+      shortcut(windowId, value) {
+        const root = roots.get(windowId)!
+        root.children[0]!.children[0]!.shortcut = value
+        views.get(windowId)!.update({ root })
+      },
       actions: () => actions.map((action) => ({ ...action })),
       escapes: () => escapes.map((event) => ({ ...event })),
       focusChanges: () => [...focusChanges],
@@ -281,7 +287,7 @@ test('unblocking permits a fresh popup while reattached retired buttons and over
   expect(errors).toEqual([])
 })
 
-test('an explicit popup on an inactive unblocked Window still accepts Escape and restores its actual focus origin', async ({
+test('Escape cancels an inactive owner popup; a closed menu matches native Shift+Esc and clearing it returns the key', async ({
   page,
 }) => {
   const errors = await launch(page)
@@ -297,6 +303,34 @@ test('an explicit popup on an inactive unblocked Window still accepts Escape and
   expect(await page.evaluate(() => window.menuModalHost.actions())).toEqual([
     { type: 'dismiss', windowId: 22, popup: { windowId: 22, requestId: 301 } },
   ])
+  await page.evaluate(() => {
+    window.menuModalHost.active(22)
+    window.menuModalHost.shortcut(22, 'Shift+Esc')
+    window.menuModalHost.clearObservations()
+  })
+  await page.locator(`${child} canvas`).focus()
+  await page.keyboard.press('Shift+Escape')
+  expect(await page.evaluate(() => window.menuModalHost.actions())).toEqual([
+    { type: 'choose', windowId: 22, id: 222, popup: undefined },
+  ])
+  await page.evaluate(() => {
+    window.menuModalHost.clearObservations()
+    window.menuModalHost.popup(22, 302)
+  })
+  await expect(page.locator(popup).getByRole('button', { name: 'Choose 22' })).toBeFocused()
+  await page.keyboard.press('Shift+Escape')
+  await expect(page.locator(overlay)).toHaveCount(0)
+  await expect(page.locator(`${child} canvas`)).toBeFocused()
+  expect(await page.evaluate(() => window.menuModalHost.actions())).toEqual([
+    { type: 'dismiss', windowId: 22, popup: { windowId: 22, requestId: 302 } },
+  ])
+  await page.evaluate(() => {
+    window.menuModalHost.shortcut(22, '')
+    window.menuModalHost.clearObservations()
+  })
+  await page.keyboard.press('Shift+Escape')
+  expect(await page.evaluate(() => window.menuModalHost.actions())).toEqual([])
+  expect(await page.evaluate(() => window.menuModalHost.escapes())).toEqual([{ target: '22', prevented: false }])
   expect(errors).toEqual([])
 })
 

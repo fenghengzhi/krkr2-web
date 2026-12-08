@@ -917,23 +917,17 @@ export class LayerTree {
   }
   color(id: number, rect: Rect, color: number, opacity: number): boolean {
     const layer = this.get(id),
-      face = this.face(id)
+      face = this.face(id),
+      target = intersect(this.clip(layer), rect)
+    if (!target.width || !target.height) return false
     if (face === 3) {
-      const target = intersect(this.clip(layer), rect)
-      if (!target.width || !target.height) return false
       this.fillProvince(layer, target, color)
       return true
     }
-    const bitmap = this.bitmap(id),
-      target = intersect(bitmap.clip, rect)
-    if (
-      target.width &&
-      target.height &&
-      (face === 1 || (face === 0 && opacity > 0) || (face === 4 && opacity >= 0))
-    )
+    const bitmap = this.bitmap(id)
+    if (face === 1 || (face === 0 && opacity > 0) || (face === 4 && opacity >= 0))
       color = this.systemColors.toActualColor(color)
-    bitmap.color(rect, color, opacity, face)
-    this.get(id).imageModified = true
+    if (bitmap.color(target, color, opacity, face)) layer.imageModified = true
     return true
   }
   copy(id: number, left: number, top: number, source: number, rect: Rect): boolean {

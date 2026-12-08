@@ -99,7 +99,11 @@ for (const backend of ['asyncify','jspi']) for (const binary of [false,true]) {
       await expect(marker).toHaveCount(0)
       await expect(other).toHaveCSS('cursor', 'none')
       await open(nested)
-      await nested.press('Enter')
+      // Enter enters a native submenu and focuses its first command. Escape
+      // returns one level; refocusing its summary and pressing Enter would
+      // merely enter it again, not toggle the old HTML details default.
+      await expect(a.getByRole('button', { name: 'Menu leaf', exact: true })).toBeFocused()
+      await page.keyboard.press('Escape')
       await expect(nested.locator('..')).not.toHaveAttribute('open', '')
       await expect(tools.locator('..')).toHaveAttribute('open', '')
       await expect(canvas).toHaveCSS('cursor', 'default')

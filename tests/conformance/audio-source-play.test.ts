@@ -44,11 +44,11 @@ test('ordinary WAVE play primes the four native 125 ms units and keeps exact PCM
     void pending.catch(() => {})
     await observed(t.signal, firstEntered.promise)
     assert.equal(played, false); assert.equal(audio.mixer.snapshot(1).status, 'stop')
-    assert.equal(audio.mixer.snapshot(1).position, 0); assert.deepEqual(events, [])
+    assert.equal(audio.mixer.snapshot(1).position, 0); assert.equal(events.length, 0)
     clock.advance(20); assert.deepEqual(output, [])
     first.resolve(); const started = await pending
     assert.equal(started.sourceReady, true); assert.equal(started.snapshot?.status, 'play')
-    assert.equal(started.snapshot?.position, 0); assert.deepEqual(events, [])
+    assert.equal(started.snapshot?.position, 0); assert.equal(events.length, 0)
     for (const page of [0, 4096, 8192, 12288, 16384, 20480]) assert(reads.includes(page))
     await observed(t.signal, laterEntered.promise)
     clock.advance(300)
@@ -62,7 +62,7 @@ test('ordinary WAVE play primes the four native 125 ms units and keeps exact PCM
       clock.advance(20); await settleAudioPages(audio)
     }
     assert.deepEqual(output, [...Array(rate).fill(.25), ...Array(rate).fill(.5), ...Array(960).fill(0)])
-    assert.deepEqual(events.filter((event) => event.type === 'label').map((event) => event.label), ['begin', 'half'])
+    assert.deepEqual(events.flatMap((event) => event.type === 'label' ? [event.label] : []), ['begin', 'half'])
     assert.equal(events.filter((event) => event.type === 'ended').length, 1)
     assert.equal(audio.mixer.snapshot(1).status, 'stop')
     assert(audio.mixer.inspectStreams().bytes <= 16 * 4096 * 4)

@@ -13,6 +13,10 @@ const root = resolve('out/verification/native-player-config'),
   sha = (data: Uint8Array) => createHash('sha256').update(data).digest('hex'),
   utf16 = (text: string) => Buffer.from('\ufeff' + text, 'utf16le')
 
+// Configuration comparisons need to reach the write and readback in the
+// selected data directory. Track the separate script-mode observation explicitly.
+const observeScriptModes = process.env.KRKR_CONFIG_APPLICATION_BATCH !== 'true'
+
 // Independently authored ASCII .cf/.cfu bytes. TStringList's ANSI decoding is
 // deliberately not confused with TJS UTF16 script/text-stream decoding.
 const defaults = [
@@ -82,7 +86,7 @@ try{
  System.graphicCacheLimit=-2;record("cache|negative|"+System.graphicCacheLimit);
  System.graphicCacheLimit=0;record("cache|zero|"+System.graphicCacheLimit);
  System.graphicCacheLimit=gcsAuto;record("cache|restored|"+System.graphicCacheLimit);
- Scripts.execStorage("modes.tjs");record("modes|"+startupScriptModes());
+ ${observeScriptModes ? 'Scripts.execStorage("modes.tjs");record("modes|"+startupScriptModes());' : ''}
  ${id === 'embedded-empty' ? 'var segmentWindow=new Window();var segmentMovie=new VideoOverlay(segmentWindow);record("segments|"+segmentChecks(segmentMovie));invalidate segmentMovie;invalidate segmentWindow;' : ''}
  ${id === 'embedded-empty' ? 'record("patch-search|"+patchCaseTrace());' : ''}
  var proof=${JSON.stringify('config-proof:' + id + '|')}+argument("-route")+"|"+argument("-datapath");
@@ -140,9 +144,11 @@ if (process.argv[2] === 'inspect-stock') {
     const bytes = utf16(script(item.id)), path = resolve(directory, 'game/startup.tjs')
     mkdirSync(dirname(path), { recursive: true }); writeFileSync(path, bytes)
     files.push({ name: 'game/startup.tjs', bytes: bytes.length, sha256: sha(bytes) })
-    const modes = utf16(startupScriptModesSource)
-    writeFileSync(resolve(directory, 'game/modes.tjs'), modes)
-    files.push({ name: 'game/modes.tjs', bytes: modes.length, sha256: sha(modes) })
+    if (observeScriptModes) {
+      const modes = utf16(startupScriptModesSource)
+      writeFileSync(resolve(directory, 'game/modes.tjs'), modes)
+      files.push({ name: 'game/modes.tjs', bytes: modes.length, sha256: sha(modes) })
+    }
     if (item.id === 'embedded-empty') for (const [name, data] of Object.entries(patchCaseFiles())) {
       const target = resolve(directory, 'game', name)
       mkdirSync(dirname(target), { recursive: true })
@@ -150,13 +156,14 @@ if (process.argv[2] === 'inspect-stock') {
       files.push({ name: 'game/' + name, bytes: data.length, sha256: sha(data) })
     }
     manifest.push({ id: item.id, args: item.args, expectedDataDirectory: item.directory,
-      expectedArguments: item.expected, expectedModes: item.modes, expectedCacheLimit: item.cacheLimit, files })
+      expectedArguments: item.expected, expectedModes: observeScriptModes ? item.modes : null, expectedCacheLimit: item.cacheLimit, files })
   }
   writeFileSync(resolve(root, 'inputs.json'), JSON.stringify({ commit: process.env.GITHUB_SHA,
-    run: process.env.GITHUB_RUN_ID, cases: manifest,
+    run: process.env.GITHUB_RUN_ID, observeScriptModes, cases: manifest,
     reference: 'Stock SysInitImpl.cpp 1443–1470,1529–1607,1634–1667; ConfMainFrameUnit.cpp1534–1574. Binary identity follows tests/fixtures/native-reference/sdk.json, not a claim of an exact matching source build.' }, null, 2))
 } else if (process.argv[2] === 'compare') {
   const input = JSON.parse(readFileSync(resolve(root, 'inputs.json'), 'utf8'))
+  assert.equal(input.observeScriptModes, observeScriptModes)
   assert.equal(input.commit, process.env.GITHUB_SHA); assert.equal(input.run, process.env.GITHUB_RUN_ID)
   const embeddedErrors: string[] = []
   let embeddedOptions: Record<string, unknown> | undefined
@@ -177,7 +184,7 @@ if (process.argv[2] === 'inspect-stock') {
       journalSha256: string | undefined, proofSha256: string | undefined
     const prefix = ['start', 'exe|<exe>/', `data|<exe>/${item.directory.toLowerCase()}/`,
       ...Object.entries(item.expected).map(([key, value]) => `argument|${key}|${value === null ? '<void>' : escape(value)}`),
-    ], suffix = [`modes|${item.modes}`, ...(item.id === 'embedded-empty'
+    ], suffix = [...(observeScriptModes ? [`modes|${item.modes}`] : []), ...(item.id === 'embedded-empty'
       ? ['segments|' + expectedVideoSegments, 'patch-search|' + patchCaseExpected] : []), `saved|${expectedProof}`, 'done']
     let expected = [...prefix, ...(item.cacheLimit === 'auto' ? ['<host automatic cache observations>'] : cacheRows(item.cacheLimit)), ...suffix]
     try {
@@ -225,6 +232,7 @@ if (process.argv[2] === 'inspect-stock') {
   const complete = embeddedErrors.length === 0 && results.length === cases.length && results.every((row) => row.matched)
   writeFileSync(resolve(root, 'comparison.json'), JSON.stringify({ commit: process.env.GITHUB_SHA,
     planned: cases.length, reported: results.filter((row) => row.actual.length > 0).length, complete, results, embeddedOptions, embeddedErrors,
-    scope: 'Five isolated original Windows processes: empty embedded stock baseline plus four external configuration controls, real startup script operators/Layer masks, graphic cache limits and saved data files. The automatic cache host tier is observed; authored 0/1/2 MiB limits, initial disabled state, uint32 setters and clamps are checked exactly. Empty stock text is not evidence of non-empty embedded options. Missing/timeouts are failures; Web behavior is verified separately.' }, null, 2))
+    startupScriptModes: observeScriptModes ? 'included in per-case comparison' : 'not run on the stock SDK in this application batch',
+    scope: 'Five original Windows processes compare the embedded baseline and external configuration controls, graphic cache limits and saved data files. The observed automatic cache tier is checked against the supported sizes.' }, null, 2))
   assert(complete, 'Original external configuration precedence or data-directory observations differ')
 } else throw new Error('Expected inspect-stock, prepare or compare')

@@ -13,7 +13,26 @@ const namedKeys: Readonly<Record<string, number>> = {
   '.': 190, '>': 190, '/': 191, '?': 191, '`': 192, '~': 192,
   '[': 219, '{': 219, '\\': 220, '|': 220, ']': 221, '}': 221, "'": 222, '"': 222,
 }
-type Shortcut = { panel: DebugPanel; key: number; shift: number }
+export type KeyShortcut = { key: number; shift: number }
+type Shortcut = KeyShortcut & { panel: DebugPanel }
+
+/** Shared Win32 key names for script menus and built-in Window commands.
+ * null denotes a missing/malformed key; undefined denotes empty or unknown
+ * locale text. Script MenuItem shortcuts disable both, whereas startup
+ * options retain their native invalid-parameter error for malformed syntax. */
+export function parseKeyShortcut(value: string): KeyShortcut | null | undefined {
+  if (!value) return
+  let name = value.toLowerCase(), shift = 0, modifier: RegExpExecArray | null
+  while ((modifier = /^(shift|ctrl|alt)\+/.exec(name))) {
+    shift |= modifier[1] === 'shift' ? 1 : modifier[1] === 'alt' ? 2 : 4
+    name = name.slice(modifier[0].length)
+  }
+  if (!name || name.startsWith('+') && name !== '+') return null
+  const functionKey = /^f([1-9]|1[0-9]|2[0-4])$/.exec(name), numpad = /^num ([0-9])$/.exec(name),
+    key = (Object.hasOwn(namedKeys, name) ? namedKeys[name] : undefined) ?? (functionKey ? 111 + Number(functionKey[1]) : numpad ? 96 + Number(numpad[1])
+      : /^[a-z0-9]$/.test(name) ? name.toUpperCase().charCodeAt(0) : undefined)
+  return key === undefined ? undefined : { key, shift }
+}
 
 /** WindowForm's built-in popup commands are independent of script MenuItems.
  * MainForm freezes their configured keys at startup; empty options disable them. */
@@ -24,21 +43,14 @@ export class WindowSystemShortcuts {
     for (const [panel, fallback] of [['controller', 'Shift+F1'], ['console', 'Shift+F4']] as const) {
       const option = '-hk' + panel, value = arguments_.get(option) ?? fallback
       if (!value) continue
-      let name = value.toLowerCase(), shift = 0, modifier: RegExpExecArray | null
-      while ((modifier = /^(shift|ctrl|alt)\+/.exec(name))) {
-        shift |= modifier[1] === 'shift' ? 1 : modifier[1] === 'alt' ? 2 : 4
-        name = name.slice(modifier[0].length)
-      }
-      if (!name || name.startsWith('+') && name !== '+')
+      const shortcut = parseKeyShortcut(value)
+      if (shortcut === null)
         throw new TvpError('TVPInvalidCommandLineParam', [option, value], `Invalid ${option} shortcut`)
-      const functionKey = /^f([1-9]|1[0-9]|2[0-4])$/.exec(name), numpad = /^num ([0-9])$/.exec(name),
-        key = (Object.hasOwn(namedKeys, name) ? namedKeys[name] : undefined) ?? (functionKey ? 111 + Number(functionKey[1]) : numpad ? 96 + Number(numpad[1])
-          : /^[a-z0-9]$/.test(name) ? name.toUpperCase().charCodeAt(0) : undefined)
       // VCL obtains additional names from the Windows keyboard locale. The
       // Web key codes above follow BrowserInput's existing Win32 mapping;
       // an unknown localized name must not prevent the game from starting.
-      if (key === undefined) { warn(`Unsupported system shortcut ${option}=${value}; command key disabled`); continue }
-      this.shortcuts.push({ panel, key, shift })
+      if (!shortcut) { warn(`Unsupported system shortcut ${option}=${value}; command key disabled`); continue }
+      this.shortcuts.push({ panel, ...shortcut })
     }
   }
   match(key: number, shift: number): DebugPanel | undefined {

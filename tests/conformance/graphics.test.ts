@@ -141,6 +141,11 @@ test('relative and absolute ordering survive reparenting, while destroying a par
 })
 
 test('colorRect follows TVP fixed-point alpha arithmetic, including erase and premultiplied color', () => {
+  const opaque = new Bitmap(1, 1, 0x07028001), area = { x: 0, y: 0, width: 1, height: 1 }
+  assert.equal(opaque.color(area, 0x0180ff, 0, 1), false)
+  assert.deepEqual(Array.from(opaque.pixels.data), [2, 128, 1, 7])
+  assert.equal(opaque.color(area, 0x0180ff, 128, 1), true)
+  assert.deepEqual(Array.from(opaque.pixels.data), [1, 127, 127, 7])
   const alpha = new Bitmap(1, 1, 0x00ffffff)
   alpha.color({ x: 0, y: 0, width: 1, height: 1 }, 0xff0000, 128, 0)
   assert.deepEqual(Array.from(alpha.pixels.data), [255, 0, 0, 129])

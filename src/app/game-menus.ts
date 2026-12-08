@@ -1,6 +1,7 @@
 import type { MenuPopupIdentity, MenuSnapshot, MenuView } from '../engine/scene/menus.ts'
 import type { WindowView } from '../engine/scene/window.ts'
-import { menuAccessMatch } from './menu-access.ts'
+import { virtualKey } from '../backends/input/browser.ts'
+import { menuAccessMatch, menuShortcutMatch } from './menu-access.ts'
 
 const caption = (text: string) =>
   text
@@ -50,12 +51,13 @@ export function createGameMenus(
   const rememberBarFocus = () => {
     if (!container.contains(document.activeElement)) barFocus = popupFocusOrigin(document.activeElement)
   }
+  const barExpanded = () => !container.hidden && [...container.querySelectorAll('details[open]')].some((node) => {
+    for (let parent = node.parentElement; parent && parent !== container; parent = parent.parentElement)
+      if (parent instanceof HTMLDetailsElement && !parent.open) return false
+    return true
+  })
   const publishOpened = () => {
-    const expanded = !container.hidden && [...container.querySelectorAll('details[open]')].some((node) => {
-      for (let parent = node.parentElement; parent && parent !== container; parent = parent.parentElement)
-        if (parent instanceof HTMLDetailsElement && !parent.open) return false
-      return true
-    }), next = !disposed && !modal && running && !document.hidden &&
+    const expanded = barExpanded(), next = !disposed && !modal && running && !document.hidden &&
       (!!overlay || (!eventDisabled && (expanded || (barFocus !== undefined && container.contains(document.activeElement)))))
     if (next === menuOpened) return
     menuOpened = next
@@ -291,7 +293,7 @@ export function createGameMenus(
       barTarget = event.target instanceof Node && container.contains(event.target),
       gameTarget = event.target === canvas() || (event.target instanceof HTMLTextAreaElement &&
         event.target.classList.contains('game-text-input') && event.target.parentElement === canvas()?.parentElement)
-    if (event.key === 'Escape') {
+    if (event.key === 'Escape' && (current.popup || barTarget || barExpanded())) {
       // A script can show a popup on a window which did not own keyboard
       // activation. Its blocking request must still accept cancellation.
       if (!current.popup && (options.active?.() === false || (!gameTarget && !barTarget))) return
@@ -322,20 +324,10 @@ export function createGameMenus(
       (event.target instanceof HTMLElement && event.target.isContentEditable)
     )
       return
-    const matches = (item: MenuView): boolean => {
-      // Caption text after a tab is a display hint. In particular, setting
-      // MenuItem.shortcut="" must disable the command even if that hint stays.
-      const parts = item.shortcut.toLowerCase().split('+')
-      const key = parts.pop()
-      return (
-        !!key &&
-        key === event.key.toLowerCase() &&
-        parts.includes('ctrl') === event.ctrlKey &&
-        parts.includes('shift') === event.shiftKey &&
-        parts.includes('alt') === event.altKey &&
-        !event.metaKey
-      )
-    }
+    const key = virtualKey(event), shift = (event.shiftKey ? 1 : 0) | (event.altKey ? 2 : 0) | (event.ctrlKey ? 4 : 0)
+    // Caption text after a tab remains a display hint, independent of a
+    // registered shortcut. Esc/Del/PgUp use their Win32 keys rather than DOM names.
+    const matches = (item: MenuView): boolean => menuShortcutMatch(item.shortcut, key, shift, event.metaKey)
     const visit = (item: MenuView): MenuView | undefined => {
       if (!item.enabled || !item.visible) return
       if (!item.children.length && matches(item)) return item
