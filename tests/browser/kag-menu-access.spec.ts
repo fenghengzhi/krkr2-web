@@ -12,6 +12,7 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
       canvas = page.locator('#stage canvas[data-window-id]'), menu = page.locator('#game-menus'),
       keyboard = page.locator('#stage textarea.game-text-input'),
       original = await readFile(new URL('../fixtures/compatibility/kag3_template.xp3', import.meta.url))
+    let readingKeyHeld = false
     page.on('pageerror', (error) => errors.push(error.message))
     await page.goto(`/?backend=${backend}`)
     test.skip(backend === 'jspi' && !await page.evaluate(() => 'Suspending' in WebAssembly), 'JSPI unavailable')
@@ -175,13 +176,39 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
       await bookmarkMenu('Save'); await state(7, '*checkpoint', 2, 'O22')
       expect(await read('keyboardSaved()')).toBe('7|*checkpoint'); const saved = await backup('keyboard-saved.json')
       await clickLink(0, '*change'); await state(99, '*checkpoint', 2, 'O22')
-      await bookmarkMenu('Load'); await state(7, '*checkpoint', 2, 'O22')
+      // Use the unchanged KAG Text/Text Speed cascade to reach the adjacent
+      // Load menu. No command is selected until the actual stored slot.
+      const textMenu = await openMenu('Text'), speedHeading = textMenu.locator('summary').filter({ hasText: /^Text Speed$/ }),
+        speed = speedHeading.locator('..'), instant = speed.getByRole('button', { name: 'Instant', exact: true }),
+        loadMenu = menu.locator(':scope > .game-menu-group > details').filter({ has: page.locator('summary', { hasText: /^Load$/ }) })
+      await expect(speedHeading).toBeFocused(); await page.keyboard.press('ArrowRight')
+      await expect(instant).toBeFocused(); await expect(speed).toHaveAttribute('open', '')
+      await page.keyboard.press('ArrowLeft'); await expect(speedHeading).toBeFocused()
+      await expect(speed).not.toHaveAttribute('open', '')
+      await page.keyboard.press('ArrowRight'); await expect(instant).toBeFocused()
+      await page.keyboard.press('ArrowRight')
+      await expect(textMenu).not.toHaveAttribute('open', ''); await expect(speed).not.toHaveAttribute('open', '')
+      await expect(loadMenu).toHaveAttribute('open', '')
+      await expect(loadMenu.locator(':scope > .game-menu-group > button').first()).toBeFocused()
+      await page.keyboard.press('ArrowLeft'); await expect(speedHeading).toBeFocused()
+      await expect(textMenu).toHaveAttribute('open', ''); await expect(speed).not.toHaveAttribute('open', '')
+      await page.keyboard.press('ArrowRight'); await expect(instant).toBeFocused()
+      await page.keyboard.press('ArrowRight')
+      await expect(loadMenu.locator(':scope > .game-menu-group > button').first()).toBeFocused()
+      await page.keyboard.press('Enter'); await confirm(true); await state(7, '*checkpoint', 2, 'O22')
       await page.locator('#restart').click(); await ready(); await state(0, '*title', 1, '')
       expect((await backup('keyboard-restarted.json')).equals(saved)).toBe(true)
       await bookmarkMenu('Load'); await state(7, '*checkpoint', 2, '')
       await clickLink(1, '*continue')
       await expect.poll(() => read('kag.currentLabel+"|"+kag.historyLayer.currentLine+"|"+int(kag.clickWaiting)'), { timeout: 15000 }).toBe('*continue|CONTINUE 7|1')
-      await canvas.press('Enter'); await state(7, '*checkpoint', 2, '')
+      // checkProceedingKey consults the live key state when its queued event
+      // runs. Keep one real press held without console focus changes.
+      await canvas.focus(); await expect(keyboard).toBeFocused()
+      readingKeyHeld = true
+      await page.keyboard.press('Enter', { delay: 200 })
+      readingKeyHeld = false
+      await state(7, '*checkpoint', 2, '')
+      expect(await read('int(System.getKeyState(VK_RETURN))')).toBe('0')
       // A documented native shortcut uses Esc, while the DOM reports Escape.
       // It opens the original KAG confirmation only when no menu loop owns Esc.
       const system = await openMenu('System')
@@ -200,6 +227,8 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
       await clickLink(0, '*chapter'); await state(7, '*checkpoint', 2, '')
       expect(errors).toEqual([])
     } catch (error) { failures.push(error) }
+    if (readingKeyHeld) try { await page.keyboard.up('Enter'); readingKeyHeld = false }
+    catch (error) { failures.push(error) }
     for (const report of [
       () => info.attach('keyboard-menu-source', { body: menuAccessStory + '\n' + menuAccessGameSource, contentType: 'text/plain' }),
       () => info.attach('keyboard-menu-observations', { body: JSON.stringify({ backend, binary, observations, errors,

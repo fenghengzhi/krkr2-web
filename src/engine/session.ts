@@ -6252,8 +6252,7 @@ export class EngineSession {
           layer = this.layers.get(id),
           pixels = this.layers.bitmap(id).readPixels,
           type = this.imageWriter.validateType(text(2)),
-          path = storageWritePath(await this.storage.qualifyDrive(text(1)), this.project?.directory)
-        this.storage.assertWritable(path)
+          path = await this.storageWriteTarget(text(1), parseStreamMode(''))
         const metadata = layerImageMetadata(layer.type, layer.imageLeft, layer.imageTop)
         // Native image saving clears the entire graphic cache after opening
         // its output. Web saves are atomic: validated format/target/bitmap is

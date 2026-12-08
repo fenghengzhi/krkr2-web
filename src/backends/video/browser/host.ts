@@ -712,10 +712,12 @@ export class WebVideoHost {
       throw new Error('Video position is outside the stream')
     return this.seekSeconds(movie, position / 1000)
   }
-  private async seekSeconds(movie: Movie, time: number): Promise<void> {
+  private async seekSeconds(movie: Movie, time: number, exact = false): Promise<void> {
     if (!Number.isFinite(time) || time < 0 || time > movie.element.duration)
       throw new Error('Video position is outside the stream')
-    time = videoSeekTime(movie.element, time)
+    const target = videoSeekTime(movie.element, time)
+    if (exact && target !== time) throw new Error('Selected track cannot seek to the current video position')
+    time = target
     movie.seeking = true
     this.cancelFrame(movie)
     try {
@@ -746,9 +748,9 @@ export class WebVideoHost {
     current()
     // A selected-track replacement must preserve its frozen old-graph clock,
     // including when the new track cannot address it. Only public/startup
-    // seeks adopt the normal HTML earliest-position behavior.
+    // seeks adopt the nearest position in the media element's seekable ranges.
     if (exactSeconds === undefined) position = videoSeekTime(movie.element, position / 1000) * 1000
-    const seek = () => exactSeconds === undefined ? this.seek(movie, position) : this.seekSeconds(movie, exactSeconds)
+    const seek = () => exactSeconds === undefined ? this.seek(movie, position) : this.seekSeconds(movie, exactSeconds, true)
     // A true no-op has no seek event or new compositor submission to await.
     if (!movie.element.seeking && movie.element.readyState >= 2 &&
         Math.abs(movie.element.currentTime * 1000 - position) <= 0.00001 &&
@@ -844,7 +846,7 @@ export class WebVideoHost {
       cancelTimeout = this.timeouts.start(15000, () => done(new Error('Video retained frame timed out')))
       try {
         request()
-        const seek = exactSeconds === undefined ? this.seek(movie, position) : this.seekSeconds(movie, exactSeconds)
+        const seek = exactSeconds === undefined ? this.seek(movie, position) : this.seekSeconds(movie, exactSeconds, true)
         void seek.then(() => {
           sought = true
           observations.push({ phase: 'seeked', position: movie.element.currentTime * 1000,

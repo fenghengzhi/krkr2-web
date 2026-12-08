@@ -5,12 +5,12 @@ import { hasClockAlignedPresentation, VideoSampleHistory, videoSeekTime, waitFor
 import type { VideoTimeline } from '../../src/engine/ports/video.ts'
 import { videoFrameAt, videoPresentedFrameAt, videoReportedFrameAt } from '../../src/engine/media/video-time.ts'
 
-function seekable(ranges: readonly (readonly [number, number])[]) {
-  return { seekable: { length: ranges.length,
+function seekable(ranges: readonly (readonly [number, number])[], currentTime = 0, duration = 6.5) {
+  return { currentTime, duration, seekable: { length: ranges.length,
     start: (index: number) => ranges[index]![0], end: (index: number) => ranges[index]![1] } }
 }
 
-test('finite video seeks preserve the media origin and clamp only before the actual seekable start', () => {
+test('finite video seeks use the nearest addressable clock and preserve the media origin', () => {
   // 170 Firefox fragmented/interleaved: first PTS 1/6 s; seek(0) produced
   // another real presentation at that same clock, never a zero-clock seeked.
   const offset = seekable([[1 / 6, 37 / 6]]), ordinary = seekable([[0, 6]])
@@ -18,7 +18,13 @@ test('finite video seeks preserve the media origin and clamp only before the act
   for (const time of [0.25, 2, 6]) assert.equal(videoSeekTime(offset, time), time)
   assert.equal(videoSeekTime(ordinary, 0), 0, 'A browser which can address the initial edit keeps zero')
   assert.equal(videoSeekTime(seekable([]), 0), 0, 'No guessed origin without an available range')
-  assert.equal(videoSeekTime(seekable([[0, 1], [3, 6]]), 2), 2, 'No permissive interior-gap fallback')
+  const ranges = [[0, 1], [3, 4], [5, 6]] as const
+  assert.equal(videoSeekTime(seekable(ranges, 0), 2), 1)
+  assert.equal(videoSeekTime(seekable(ranges, 5), 2), 3)
+  assert.equal(videoSeekTime(seekable(ranges, 0), 2.25), 3)
+  assert.equal(videoSeekTime(seekable(ranges, 5), 4.25), 4)
+  assert.equal(videoSeekTime(seekable(ranges), 5.25), 5.25)
+  assert.equal(videoSeekTime(seekable(ranges), 6.4), 6)
   assert.equal(videoSeekTime(offset, -1), -1, 'Invalid public requests still reach normal validation')
   assert.equal(videoSeekTime(offset, 7), 7, 'No permissive end-of-stream fallback')
   assert.equal(videoSeekTime(seekable([[Number.NaN, 6]]), 0), 0)
@@ -97,6 +103,26 @@ test('an earliest-position seek still requires a newly submitted first sample an
     assert.deepEqual(f.observed, [0.166667])
     assert.equal(f.state.currentTime, 1 / 6)
     assert.equal(f.callbacks.size, 0); assert.equal(f.timerCleared, true)
+  } finally { f.abort.abort(); await f.pending.catch(() => {}) }
+})
+
+test('a paused seek into a gap waits for the frame and clock at the selected endpoint', async () => {
+  const media = seekable([[0, 1], [3, 6]], 5), position = videoSeekTime(media, 2) * 1000,
+    timeline: VideoTimeline = { times: [0, 500, 3000, 3500], duration: 6000,
+      frameDuration: 500, videoStreams: 1, audioStreams: 1 },
+    target: ClockPresentationTarget = {
+      contains: (time) => videoReportedFrameAt(timeline, time) === 2,
+      exact: (time) => videoPresentedFrameAt(timeline, time) === 2,
+    }, f = fixture(false, undefined, target, position)
+  try {
+    f.seeked()
+    f.fire({ mediaTime: 0.5 })
+    await Promise.resolve()
+    assert.equal(f.outcome, 'pending')
+    f.fire({ mediaTime: 3 })
+    await f.pending
+    assert.equal(f.state.currentTime, 3)
+    assert.deepEqual(f.observed, [3])
   } finally { f.abort.abort(); await f.pending.catch(() => {}) }
 })
 

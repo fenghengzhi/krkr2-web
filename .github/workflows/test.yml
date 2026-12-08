@@ -1098,7 +1098,8 @@ jobs:
         if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
         run: |
           node --import tsx --test --test-concurrency=2 --test-reporter=tap \
-            tests/integration/mouse-click-origin.test.ts tests/conformance/video-first-frame-recovery.test.ts | tee out/ci/game-mouse-and-movie.tap
+            tests/integration/mouse-click-origin.test.ts tests/conformance/video-first-frame-recovery.test.ts \
+            tests/conformance/video-clock-presentation.test.ts | tee out/ci/game-mouse-and-movie.tap
       - name: Verify primary ISO code pages and chapters across a disc change
         if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
         run: |

@@ -275,7 +275,10 @@ export function createGameMenus(
       panel.style.left = `${Math.min(innerWidth - 20, Math.max(0, x))}px`
       panel.style.top = `${Math.min(innerHeight - 20, Math.max(0, y))}px`
       panel.style.transform = `translate(${popup.flags & 8 ? '-100%' : popup.flags & 4 ? '-50%' : '0'},${popup.flags & 32 ? '-100%' : popup.flags & 16 ? '-50%' : '0'})`
-      if (fresh) panel.querySelector<HTMLButtonElement>('button:not(:disabled)')?.focus()
+      if (fresh) {
+        const first = entries(panel)[0]
+        if (first) focus(first)
+      }
     } else {
       // A child modal owns focus. Its parent's popup may still be unwinding
       // in the engine, but must no longer cover or cancel the child in the DOM.
@@ -386,15 +389,30 @@ export function createGameMenus(
       event.preventDefault()
       if (event.key === 'ArrowRight' && !topLevel && node instanceof HTMLDetailsElement) { enter(node); return }
       const parent = group.parentElement
-      if (!topLevel && parent instanceof HTMLDetailsElement && parent.parentElement !== bar) {
-        if (event.key === 'ArrowLeft') { parent.open = false; focus(parent); publishOpened() }
+      if (event.key === 'ArrowLeft' && !topLevel && parent instanceof HTMLDetailsElement && parent.parentElement !== bar) {
+        parent.open = false; focus(parent); publishOpened()
         return
       }
-      const top = entries(bar), currentTop = topLevel ? node : parent,
-        at = top.findIndex((item) => item === currentTop)
+      // Right from a leaf in a cascading menu advances to the next menu-bar
+      // item. Walk its whole ancestry; a standalone popup has no bar ancestor.
+      let currentTop: HTMLElement | undefined = topLevel ? node : parent ?? undefined
+      while (currentTop && currentTop.parentElement !== bar) {
+        const owner: HTMLElement | null | undefined = currentTop.parentElement?.parentElement
+        currentTop = owner instanceof HTMLDetailsElement ? owner : undefined
+      }
+      if (!currentTop) return
+      const top = entries(bar), at = top.findIndex((item) => item === currentTop)
       if (at >= 0) {
         const next = top[(at + (event.key === 'ArrowLeft' ? -1 : 1) + top.length) % top.length]!
-        if (topLevel) focus(next); else enter(next)
+        if (topLevel) focus(next)
+        else {
+          // Retire the old cascade, including hidden descendant open flags,
+          // so returning to its top-level menu starts at its first item.
+          if (currentTop instanceof HTMLDetailsElement) currentTop.open = false
+          for (const child of currentTop.querySelectorAll('details')) child.open = false
+          for (const child of next.querySelectorAll('details')) child.open = false
+          enter(next); publishOpened()
+        }
       }
       return
     }

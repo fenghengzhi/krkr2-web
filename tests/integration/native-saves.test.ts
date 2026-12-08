@@ -41,9 +41,14 @@ for (const binary of [false, true]) test(`${binary ? 'bytecode' : 'source'}: ori
 for (const mode of ['source', 'bytecode']) test(`${mode}: export a Web-written thumbnail and live KAG bookmark for the original Windows engine`, async () => {
   const program = `
 var win=new Window(),image=new Layer(win,null);win.add(image);
-image.setImageSize(2,1);image.setMainPixel(0,0,0x123456);image.setMainPixel(1,0,0xabcdef);
+image.setImageSize(2,1);image.setMainPixel(0,0,0x010203);image.setMainPixel(1,0,0x040506);
 var slot=System.dataPath+"Slot.bmp";image.saveLayerImage(slot,"bmp24");
-var checkpoint=kagSavePoint();(Dictionary.saveStruct incontextof checkpoint)(slot,"o62");
+var previous=%[chapter:"previous"];(Dictionary.saveStruct incontextof previous)(slot,"o62");
+// A thumbnail and its appended bookmark share one Windows file, even when
+// the game spells the slot differently while overwriting it.
+image.setMainPixel(0,0,0x123456);image.setMainPixel(1,0,0xabcdef);
+image.saveLayerImage(System.dataPath+"sLOT.BMP","bmp24");
+var checkpoint=kagSavePoint();(Dictionary.saveStruct incontextof checkpoint)(System.dataPath+"SLOT.bmp","o62");
 `
   const { session } = await headless({ ...kagFiles, 'controls.tjs': kagControlSource, 'export.tjs': program,
     'startup.tjs': 'System.exitOnNoWindowStartup=false;Scripts.execStorage("controls.tjs");' + (mode === 'source'
@@ -54,6 +59,7 @@ var checkpoint=kagSavePoint();(Dictionary.saveStruct incontextof checkpoint)(slo
     assert.deepEqual(files.map((f) => f.path), ['Slot.bmp'])
     const slot = Buffer.from(files[0]!.bytes)
     assert.equal(slot.toString('ascii', 0, 2), 'BM'); assert.equal(slot.readUInt32LE(2), 62)
+    assert.deepEqual([...slot.subarray(54, 62)], [0x56, 0x34, 0x12, 0xef, 0xcd, 0xab, 0, 0])
     assert(slot.length > 62)
     assert.equal(await session.evaluate('kagResumePoint(Scripts.evalStorage(slot,"o62"))'), 'Alice|1|Alice|live|1|Alice|live|finished|0|1')
     const zip = Buffer.from(await (await writeNativeSaves(files)).arrayBuffer())

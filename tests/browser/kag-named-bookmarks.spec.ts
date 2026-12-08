@@ -9,7 +9,8 @@ for (const backend of ['asyncify', 'jspi']) for (const mode of ['source', 'bytec
     test.setTimeout(180000)
     const failures: unknown[] = [], errors: string[] = [], observations: unknown[] = [],
       { read, clickLink } = kagGameControls(page, observations, { firstReadTimeout: 30000 }),
-      canvas = page.locator('#stage canvas[data-window-id]'), menu = page.locator('#game-menus'),
+      canvas = page.locator('#stage canvas[data-window-id]'), input = page.locator('#stage textarea.game-text-input'),
+      menu = page.locator('#game-menus'),
       original = await readFile(new URL('../fixtures/compatibility/kag3_template.xp3', import.meta.url)),
       binary = mode === 'bytecode', thumbnail = mode === 'thumbnail', author = namedBookmarkSource(thumbnail),
       ext = thumbnail ? '.bmp' : '.kdt', filename = '旅のしおり' + ext, path = 'savedata/' + filename,
@@ -23,6 +24,7 @@ for (const backend of ['asyncify', 'jspi']) for (const mode of ['source', 'bytec
           : 'Scripts.execStorage("named-bookmarks.tjs");') },
         { name: 'AfterInit2.tjs', mimeType: 'text/plain', buffer: wide('Debug.message("named-bookmarks-ready");') },
       ]
+    let readingKeyHeld = false
     page.on('pageerror', (error) => errors.push(error.message))
     await page.goto(`/?backend=${backend}`)
     test.skip(backend === 'jspi' && !await page.evaluate(() => 'Suspending' in WebAssembly), 'JSPI unavailable')
@@ -124,7 +126,17 @@ for (const backend of ['asyncify', 'jspi']) for (const mode of ['source', 'bytec
       await load(2); await clickLink(1, '*continue')
       await expect.poll(() => read('kag.currentLabel+"|"+kag.historyLayer.currentLine+"|"+int(kag.clickWaiting)'), { timeout: 15000 })
         .toBe('*continue|CONTINUE 7|1')
-      await canvas.press('Enter'); await state(7, 3)
+      // Stock KAG checks the live Return key state when its queued reading
+      // event runs. Restore real game focus after the console observation and
+      // use one human-duration press, with no VM observations while held.
+      await canvas.focus(); await expect(input).toBeFocused()
+      readingKeyHeld = true
+      await page.keyboard.press('Enter', { delay: 200 })
+      readingKeyHeld = false
+      await expect(input).toBeFocused()
+      observations.push({ readingKey: 'Enter', holdMilliseconds: 200, focus: 'game textarea', released: true })
+      await state(7, 3)
+      expect(await read('int(System.getKeyState(VK_RETURN))')).toBe('0')
       await info.attach('named-bookmark-resumed-chapter', { body: await canvas.screenshot({ timeout: 5000 }), contentType: 'image/png' })
       await clickLink(0, '*ninety'); await state(99, 4)
       const device = await open(false), externalName = '外からのしおり' + ext
@@ -150,6 +162,8 @@ for (const backend of ['asyncify', 'jspi']) for (const mode of ['source', 'bytec
       expect(copied.paths.some((name) => name.startsWith('.krkr-drop-'))).toBe(false)
       await expect(page.locator('#logs .error')).toHaveCount(0); expect(errors).toEqual([])
     } catch (error) { failures.push(error) }
+    if (readingKeyHeld) try { await page.keyboard.up('Enter'); readingKeyHeld = false }
+    catch (error) { failures.push(error) }
     for (const report of [
       () => info.attach('named-bookmark-author-source', { body: author + '\n' + namedBookmarkStory, contentType: 'text/plain' }),
       () => info.attach('named-bookmark-observations', { body: JSON.stringify({ backend, mode, observations, errors,

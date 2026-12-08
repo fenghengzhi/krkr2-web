@@ -1,16 +1,26 @@
 import type { VideoTimeline } from '../../../engine/ports/video.ts'
 import { videoPresentedFrameAt } from '../../../engine/media/video-time.ts'
 
-/** The HTML seeking algorithm clamps a request before the earliest available
- * media position to seekable.start(0). A finite MP4 can start after zero (for
- * example after an initial empty edit). Keep that clock on the original time
- * line; do not subtract the offset from video PTS or from its audio tracks.
- * Interior gaps and an unavailable seekable range retain the strict request. */
-export function videoSeekTime(video: Pick<HTMLMediaElement, 'seekable'>, time: number): number {
+/** Use the media element's addressable clock when waiting for a paused frame.
+ * At a gap's midpoint HTML uses the current playback position to choose
+ * between the two equally near endpoints. */
+export function videoSeekTime(video: Pick<HTMLMediaElement, 'seekable' | 'currentTime' | 'duration'>, time: number): number {
   const ranges = video.seekable
-  if (!ranges.length) return time
-  const start = ranges.start(0)
-  return Number.isFinite(time) && time >= 0 && Number.isFinite(start) && start > time ? start : time
+  if (!Number.isFinite(time) || time < 0 || time > video.duration || !ranges.length) return time
+  let previousEnd: number | undefined
+  for (let index = 0; index < ranges.length; index++) {
+    const start = ranges.start(index), end = ranges.end(index)
+    if (!Number.isFinite(start) || !Number.isFinite(end) || start > end) return time
+    if (time < start) {
+      if (previousEnd === undefined) return start
+      const before = time - previousEnd, after = start - time
+      if (before === after) return video.currentTime <= time ? previousEnd : start
+      return before < after ? previousEnd : start
+    }
+    if (time <= end) return time
+    previousEnd = end
+  }
+  return previousEnd ?? time
 }
 
 export interface ClockPresentationSource {

@@ -18,6 +18,7 @@ interface MenuModalHost {
   fontSelection(value: boolean): void
   active(windowId: number): void
   shortcut(windowId: number, value: string): void
+  cascades(windowId: number): void
   actions(): MenuHostAction[]
   escapes(): { target: string; prevented: boolean }[]
   focusChanges(): string[]
@@ -186,6 +187,17 @@ async function launch(page: Page) {
         root.children[0]!.children[0]!.shortcut = value
         views.get(windowId)!.update({ root })
       },
+      cascades(windowId) {
+        const root = roots.get(windowId)!, base = windowId * 10
+        root.children = [
+          node(base + 1, 'Reading', [node(base + 4, 'Text speed', [node(base + 6, 'More speeds', [node(base + 7, 'Slow')])])]),
+          { ...node(base + 8, 'Unavailable', [node(base + 9, 'Disabled command')]), enabled: false },
+          { ...node(base + 10, 'Hidden', [node(base + 11, 'Hidden command')]), visible: false },
+          node(base + 12, 'Saves', [node(base + 13, 'Restore')]),
+          node(base + 14, 'Leave'),
+        ]
+        views.get(windowId)!.update({ root })
+      },
       actions: () => actions.map((action) => ({ ...action })),
       escapes: () => escapes.map((event) => ({ ...event })),
       focusChanges: () => [...focusChanges],
@@ -204,6 +216,54 @@ const parent = '.game-window[data-window-id="11"]',
   child = '.game-window[data-window-id="22"]',
   overlay = '.game-menu-overlay',
   popup = '.game-menu-popup'
+
+test('cascading menus cross to the next enabled menu, reset the old branch and keep standalone popup navigation inside its owner', async ({ page }) => {
+  const errors = await launch(page), surface = page.locator(parent), bar = surface.locator('.game-window-menu'),
+    reading = bar.locator('summary').filter({ hasText: /^Reading$/ }), speed = bar.locator('summary').filter({ hasText: /^Text speed$/ }),
+    more = bar.locator('summary').filter({ hasText: /^More speeds$/ }), slow = bar.getByRole('button', { name: 'Slow', exact: true }),
+    saves = bar.locator('summary').filter({ hasText: /^Saves$/ }), restore = bar.getByRole('button', { name: 'Restore', exact: true })
+  await page.evaluate(() => window.menuModalHost.cascades(11))
+  await surface.locator('canvas').focus(); await page.keyboard.press('F10')
+  await expect(reading).toBeFocused(); await page.keyboard.press('ArrowDown')
+  await expect(speed).toBeFocused(); await page.keyboard.press('ArrowRight')
+  await expect(more).toBeFocused(); await page.keyboard.press('ArrowRight')
+  await expect(slow).toBeFocused()
+  await page.keyboard.press('ArrowLeft'); await expect(more).toBeFocused()
+  await expect(more.locator('..')).not.toHaveAttribute('open', '')
+  await page.keyboard.press('ArrowRight'); await expect(slow).toBeFocused()
+  await page.keyboard.press('ArrowRight'); await expect(restore).toBeFocused()
+  await expect(saves.locator('..')).toHaveAttribute('open', '')
+  await expect(reading.locator('..')).not.toHaveAttribute('open', '')
+  await expect(reading.locator('..').locator('details[open]')).toHaveCount(0)
+  await page.keyboard.press('ArrowRight')
+  await expect(bar.getByRole('button', { name: 'Leave', exact: true })).toBeFocused()
+  await expect(bar.locator('details[open]')).toHaveCount(0)
+  expect(await page.evaluate(() => window.menuModalHost.actions())).toEqual([])
+  await page.keyboard.press('ArrowRight'); await expect(reading).toBeFocused()
+  await page.keyboard.press('ArrowDown'); await expect(speed).toBeFocused()
+  await expect(speed.locator('..')).not.toHaveAttribute('open', '')
+  await page.keyboard.press('ArrowRight'); await page.keyboard.press('ArrowRight')
+  await expect(slow).toBeFocused(); await page.keyboard.press('ArrowRight')
+  await expect(restore).toBeFocused(); await page.keyboard.press('Enter')
+  expect(await page.evaluate(() => window.menuModalHost.actions())).toEqual([{ type: 'choose', windowId: 11, id: 123, popup: undefined }])
+  await expect(surface.locator('canvas')).toBeFocused()
+
+  await page.evaluate(() => { window.menuModalHost.clearObservations(); window.menuModalHost.popup(11, 601) })
+  const panel = page.locator(popup), popupSpeed = panel.locator('summary').filter({ hasText: /^Text speed$/ }),
+    popupMore = panel.locator('summary').filter({ hasText: /^More speeds$/ }), popupSlow = panel.getByRole('button', { name: 'Slow', exact: true })
+  await expect(popupSpeed).toBeFocused()
+  await page.keyboard.press('ArrowRight'); await expect(popupMore).toBeFocused()
+  await page.keyboard.press('ArrowRight'); await expect(popupSlow).toBeFocused()
+  await page.keyboard.press('ArrowRight'); await expect(popupSlow).toBeFocused()
+  await expect(bar.locator('details[open]')).toHaveCount(0)
+  expect(await page.evaluate(() => window.menuModalHost.actions())).toEqual([])
+  await page.keyboard.press('ArrowLeft'); await expect(popupMore).toBeFocused()
+  await page.keyboard.press('ArrowLeft'); await expect(popupSpeed).toBeFocused()
+  await page.keyboard.press('Escape'); await expect(page.locator(overlay)).toHaveCount(0)
+  await expect(surface.locator('canvas')).toBeFocused()
+  expect(await page.evaluate(() => window.menuModalHost.actions())).toEqual([{ type: 'dismiss', windowId: 11, popup: { windowId: 11, requestId: 601 } }])
+  expect(errors).toEqual([])
+})
 
 test('blocking a popup owner removes its body overlay and leaves child focus, pointer input and Escape available', async ({
   page,

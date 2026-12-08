@@ -22,10 +22,11 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
       ])
       await expect(page.getByText('rhythm-menu-ready', { exact: true })).toBeVisible(); await expect(canvas).toBeVisible()
       if (await page.locator('#sound-toggle').textContent() === '开启声音') await page.locator('#sound-toggle').click()
-      await expect(page.locator('#sound-status')).toHaveText('声音已开启。'); await openPhaseCapture(page)
+      await expect(page.locator('#sound-status')).toHaveText('声音已开启。')
       for (let stage = 0; stage < 4; stage++) {
         const point = await pointerPixel(canvas, stage * 80 + 38, 30); await page.mouse.click(point.x, point.y)
         await expect(page.getByText(`rhythm-selected:${stage + 1}:${stage}:play`, { exact: true })).toHaveCount(1)
+        if (stage === 0) await openPhaseCapture(page)
         const before = await nativePhasePosition(page)
         expect(before.snapshot.status).toBe('play'); expect(before.snapshot.paused).toBe(false)
         // Two complete one-second loops give phase-independent energy and
