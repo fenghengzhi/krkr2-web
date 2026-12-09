@@ -156,6 +156,17 @@ function layerFocusObserve(id){
 export const nameFocusSource = String.raw`
 kag.saveThumbnail=false;kag.saveDataMode="";kag.dataName="hero";kag.saveDataLocation=System.dataPath;
 var nameFocusAccepted=void,nameStage="",nameRendered="",nameVisits=0;
+var nameOriginalKeyDown=kag.onKeyDown;
+kag.onKeyDown=function(key,shift){
+ if(key==VK_F8 && global.kag.currentLabel=="*chapter" && System.getKeyState(VK_CONTROL)){
+  var left=System.getKeyState(VK_LCONTROL),right=System.getKeyState(VK_RCONTROL);
+  if(left!=right){
+   var target=left?"*change":"*load";Debug.message("hero-shortcut:"+target);
+   global.kag.process("",target);return;
+  }
+ }
+ global.nameOriginalKeyDown(key,shift);
+};
 function nameFocusState(){return [global.nameStage,global.nameFocusAccepted,f.hero,global.nameRendered,
  global.nameVisits,kag.currentLabel,kag.current.numLinks,kag.conductor.status].join("|");}
 function nameFieldState(){var field=kag.current.links[0].object;

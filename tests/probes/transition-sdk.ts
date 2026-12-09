@@ -19,6 +19,7 @@ import { fontMappingHeightCases, fontMappingHeightFiles, fontMappingHeightSource
 import { layerFocusCases, layerFocusSource } from '../helpers/layer-focus-result.ts'
 import { layerColorOpacityCases, layerColorOpacitySource } from '../helpers/layer-color-opacity.ts'
 import { windowOptionCases, windowOptionSource } from '../helpers/window-option-booleans.ts'
+import { imageAdaptiveCases, imageAdaptiveExpected, imageAdaptiveSource } from '../helpers/image-adaptive-key.ts'
 
 assert.equal(process.env.GITHUB_ACTIONS, 'true')
 assert.equal(process.env.RUNNER_ENVIRONMENT, 'github-hosted')
@@ -27,7 +28,8 @@ const output = resolve('out/verification/native-eri/transition'), game = resolve
 const sha = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex')
 const files = { ...transitionOptionFiles(), ...textMetricFiles(), ...mappedTextFiles(), ...fontMappingHeightFiles() }
 const cases = [...transitionOptionCases, ...layerGammaCases.map((row) => ({ id: row.id, expected: layerGammaExpected(row) })), ...layerOrderCases, ...thumbnailStretchCases, ...layerAlphaRows, ...sharedImageCases, ...spriteSamplingCases, ...layerInputBooleanCases, ...layerPaintCases, ...closedVideoColorCases, ...layerDefaultFontCases, ...textMetricCases,
-  ...mappedTextCases.map((row) => ({ id: row.id, expected: mappedTextExpected(row) })), ...fontMappingHeightCases, ...layerFocusCases, ...layerColorOpacityCases, ...windowOptionCases]
+  ...mappedTextCases.map((row) => ({ id: row.id, expected: mappedTextExpected(row) })), ...fontMappingHeightCases, ...layerFocusCases, ...layerColorOpacityCases, ...windowOptionCases,
+  ...imageAdaptiveCases.map((row) => ({ id: row.id, expected: imageAdaptiveExpected(row) }))]
 const save = (name: string, data: unknown) => writeFileSync(resolve(output, name), JSON.stringify(data, null, 2) + '\n')
 
 if (process.argv[2] === 'prepare') {
@@ -82,6 +84,8 @@ if (process.argv[2] === 'prepare') {
     ...layerColorOpacityCases.map(({ id }) => `try{record("${id}|"+layerColorOpacityObserve("${id}"));}catch(e){record("${id}|error:"+e.message);}`),
     windowOptionSource,
     ...windowOptionCases.map(({ id }) => `try{record("${id}|"+windowOptionObserve("${id}"));}catch(e){record("${id}|error:"+e.message);}`),
+    imageAdaptiveSource,
+    ...imageAdaptiveCases.map(({ id }) => `try{record("${id}|"+imageAdaptiveObserve("${id}"));}catch(e){record("${id}|error:"+e.message);}`),
     'record("done");System.exit();',
   ].join('\n'), 'utf16le')
   writeFileSync(resolve(game, 'startup.tjs'), startup)
@@ -104,6 +108,7 @@ if (process.argv[2] === 'prepare') {
     layerFocusHelperSha256: sha(readFileSync('tests/helpers/layer-focus-result.ts')),
     colorOpacityHelperSha256: sha(readFileSync('tests/helpers/layer-color-opacity.ts')),
     windowOptionHelperSha256: sha(readFileSync('tests/helpers/window-option-booleans.ts')),
+    adaptiveImageHelperSha256: sha(readFileSync('tests/helpers/image-adaptive-key.ts')),
     cases,
     files: Object.entries(files).map(([name, bytes]) => ({ name, bytes: bytes.length, sha256: sha(bytes) })),
     scope: 'Original transitions, gamma, layer order, hit targets, thumbnail resampling, alpha rows, shared images, transformed sprites, Layer booleans, closed video color controls, default Layer font, bitmap-owned text metrics, signed font mapping identity, ordinary focus results, colorRect opacity by drawing face and Window option conversions.',
@@ -141,6 +146,7 @@ if (process.argv[2] === 'prepare') {
     [resolve('tests/helpers/layer-focus-result.ts'), manifest?.layerFocusHelperSha256],
     [resolve('tests/helpers/layer-color-opacity.ts'), manifest?.colorOpacityHelperSha256],
     [resolve('tests/helpers/window-option-booleans.ts'), manifest?.windowOptionHelperSha256],
+    [resolve('tests/helpers/image-adaptive-key.ts'), manifest?.adaptiveImageHelperSha256],
   ] as const) {
     if (!existsSync(name) || sha(readFileSync(name)) !== expected) evidenceErrors.push(`${name}: source hash differs or is missing`)
   }
@@ -210,6 +216,8 @@ if (process.argv[2] === 'prepare') {
       matched: results.filter((row) => layerColorOpacityCases.some(({ id }) => id === row.id) && row.matched).length },
     windowOptions: { planned: windowOptionCases.length,
       matched: results.filter((row) => windowOptionCases.some(({ id }) => id === row.id) && row.matched).length },
+    adaptiveImages: { planned: imageAdaptiveCases.length,
+      matched: results.filter((row) => imageAdaptiveCases.some(({ id }) => id === row.id) && row.matched).length },
     complete, sequenceMatches, evidenceErrors, sdkState: sdk?.state ?? 'unreported',
     sdkExitCode: sdk?.exitCode ?? null, sdkTimedOut: sdk?.timedOut ?? null, results, lines,
     observationSha256: sha(raw),

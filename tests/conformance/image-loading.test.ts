@@ -7,6 +7,7 @@ import { decodeGif } from '../../src/formats/image/gif.ts'
 import { decodeBmp } from '../../src/formats/image/bmp.ts'
 import { inflateImage } from '../../src/backends/files/blob-source.ts'
 import { imageBytes, imageManifest, imageFixture } from '../helpers/image-fixtures.ts'
+import { imageAdaptiveCases } from '../helpers/image-adaptive-key.ts'
 import {
   applyImageKey,
   applyImageMask,
@@ -80,7 +81,7 @@ test('key, mask and matting order preserves RGB and distinguishes duplicate pale
   assert.equal(main.metadata!.get('offs_y'), '-7')
 })
 
-test('adaptive key counts the first row, has deterministic ties and replaces old alpha', () => {
+test('adaptive key uses first-row repeats, sorted ties and replaces old alpha', () => {
   const image = {
     width: 4,
     height: 2,
@@ -94,6 +95,23 @@ test('adaptive key counts the first row, has deterministic ties and replaces old
     [...image.data.filter((_, i) => i % 4 === 3)],
     [255, 0, 255, 0, 255, 255, 255, 0],
   )
+})
+
+test('stock adaptive key uses sorted repeated runs, their carried count, the final run and default black', () => {
+  for (const row of imageAdaptiveCases) {
+    const colors = [...row.top, ...row.bottom], image = { width: row.top.length, height: 2,
+      data: Uint8Array.from(colors.flatMap((color, index) => [(color >>> 16) & 255, (color >>> 8) & 255, color & 255, index * 37 & 255])) },
+      before = image.data.slice()
+    finish(applyImageKey(image, 0x01ffffff))
+    assert.deepEqual([...image.data.filter((_, index) => index % 4 === 3)], [...row.masks], row.id)
+    assert.deepEqual(image.data.filter((_, index) => index % 4 !== 3), before.filter((_, index) => index % 4 !== 3), row.id)
+    const explicit = { width: image.width, height: image.height, data: before.slice() }
+    finish(applyImageKey(explicit, row.key))
+    assert.deepEqual(image.data, explicit.data, `${row.id}: explicit RGB keys retain their existing alpha rule`)
+  }
+  const singleton = { width: 1, height: 2, data: Uint8Array.of(20, 40, 60, 17, 0, 0, 0, 128) }
+  finish(applyImageKey(singleton, 0x01ffffff))
+  assert.deepEqual([...singleton.data], [20, 40, 60, 255, 0, 0, 0, 0])
 })
 
 test('color key, companion mask and matte arithmetic match independent TVP scalar pixels', () => {

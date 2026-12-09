@@ -43,6 +43,8 @@ interface Sound {
   inflight: Set<Promise<AudioResult>>
   version: number
   labels: ScriptValue
+  labelEntries: LoopInfo['labels']
+  labelsSorted: boolean
   position: [number, number, number]
   canControlPan: boolean
   /** Native secondary-buffer format survives Clear/Open; initially zero. */
@@ -215,7 +217,7 @@ export class SoundService {
     sound.resourceRequested = !!retained
     sound.ready = !!retained
     sound.cdda = undefined
-    sound.labels = scriptRecord({})
+    sound.labels = undefined; sound.labelEntries = []; sound.labelsSorted = false
     sound.snapshot = { ...(retained ?? sound.snapshot), status, epoch: retained?.epoch ?? 0,
       position: 0, paused: false, frequency: 0, sampleRate: 0, sampleCount: 0,
       reportedSampleCount: undefined, channels: 0, bits: 0,
@@ -362,7 +364,9 @@ export class SoundService {
           resourceRequested: false,
           inflight: new Set(),
           version: 0,
-          labels: scriptRecord({}),
+          labels: undefined,
+          labelEntries: [],
+          labelsSorted: false,
           position: [0, 0, 0],
           canControlPan: false,
           waveOutputRate: 0,
@@ -598,7 +602,7 @@ export class SoundService {
       const clearMedia = async () => {
         const retained = await this.unloadMedia(sound)
         sound.resourceRequested = !!retained; sound.ready = !!retained
-        sound.labels = scriptRecord({})
+        sound.labels = undefined; sound.labelEntries = []; sound.labelsSorted = false
         sound.snapshot = { ...(retained ?? sound.snapshot), status: previous,
           position: 0, paused: false, frequency: 0, sampleRate: 0, sampleCount: 0,
           reportedSampleCount: undefined, channels: 0, bits: 0, fading: retained?.fading ?? false }
@@ -709,6 +713,7 @@ export class SoundService {
         sound.filters = this.filters.connect(sound.id, args[3])
       }
       let loops: LoopInfo
+      let labelEntries: LoopInfo['labels'] = []
       let sourceLease: AudioSourceLease | undefined
       try {
         const sli = name + '.sli'
@@ -718,7 +723,13 @@ export class SoundService {
           checkSliSize(sidecar.size)
           const bytes = await sidecar.read()
           if (bytes.length !== sidecar.size) throw new Error('Truncated SLI storage')
-          try { loops = parseSliBytes(bytes) }
+          try {
+            // Native ReadInformation/GetLabels retains file order. The
+            // playback queue sorts separately, on its first decoded span.
+            const parsed = parseSliBytes(bytes, { sortLabels: false })
+            loops = { links: parsed.links, labels: parsed.labels.slice().sort((a, b) => a.position - b.position) }
+            labelEntries = sound.kind === 'wave' ? parsed.labels : loops.labels
+          }
           catch (error) {
             if (error instanceof SliSyntaxError)
               throw new TvpError('TVPInvalidLoopInformation', [sli], error.message, { cause: error })
@@ -792,20 +803,7 @@ export class SoundService {
       }
       checkDiscOperation()
       sound.ready = true
-      sound.labels = scriptRecord(
-        Object.fromEntries(
-          loops.labels
-            .filter((label) => label.name)
-            .map((label) => [
-              label.name,
-              scriptRecord({
-                name: label.name,
-                samplePosition: BigInt(label.position),
-                position: BigInt(Math.floor((label.position * 1000) / sound.snapshot.sampleRate)),
-              }),
-            ]),
-        ),
-      )
+      sound.labels = undefined; sound.labelEntries = labelEntries; sound.labelsSorted = false
       if (sound.snapshot.status !== previous) {
         this.cancelEvents(sound)
         callbacks.push({ name: 'onStatusChanged', args: [sound.snapshot.status] })
@@ -824,6 +822,13 @@ export class SoundService {
       // spatial source uses coordinates instead of the flat pan control.
       // Stop/unload retain this capability just as native Clear.
       if (method === 'play' && sound.kind === 'wave' && sound.snapshot.status === 'play') {
+        // StartPlay fills the native sound buffer even when paused; GetLabelAt
+        // sorts its source vector during that first decode. A dictionary
+        // already returned before Play remains the same script-owned object.
+        if (!sound.labelsSorted) {
+          sound.labelEntries.sort((a, b) => a.position - b.position)
+          sound.labelsSorted = true
+        }
         sound.canControlPan = !sound.snapshot.waveSpatial
         sound.waveOutputRate = sound.snapshot.sampleRate
         sound.waveOutputBits = sound.snapshot.bits
@@ -850,7 +855,18 @@ export class SoundService {
       if (sound.ready) await apply({ op: 'stopFade', id: sound.id, finish: !!numeric(0) })
     } else if (method === 'get') {
       const property = text(0)
-      if (property === 'labels') return this.result(sound.labels, callbacks)
+      if (property === 'labels') {
+        if (sound.labels === undefined) {
+          sound.labels = scriptRecord(Object.fromEntries(sound.labelEntries.filter((label) => label.name).map((label) => [
+            label.name, scriptRecord({ name: label.name, samplePosition: BigInt(label.position),
+              position: BigInt(sound.snapshot.sampleRate ? Math.floor(label.position * 1000 / sound.snapshot.sampleRate) : 0) }),
+          ])))
+          // The TJS getter owns the resulting dictionary until reopen; its
+          // contents must not be rebuilt when playback later sorts labels.
+          sound.labelEntries = []
+        }
+        return this.result(sound.labels, callbacks)
+      }
       const axis = positionAxis(property)
       if (axis !== undefined && sound.kind === 'wave') return this.result(sound.position[axis], callbacks)
       if (sound.ready) {

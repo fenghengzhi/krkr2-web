@@ -18,6 +18,7 @@ import { waveRiffFiles, waveRiffNames, waveRiffSdkExpected, waveRiffSource } fro
 import { waveMaskFiles, waveMaskSdkExpected, waveMaskSdkNames, waveMaskSdkSource } from '../helpers/wave-speaker-mask.ts'
 import { waveFreeExpected, waveFreeFiles, waveFreeSource } from '../helpers/wave-free.ts'
 import { conditionalFiles, conditionalSdkExpected, conditionalSource } from '../helpers/wave-conditional-unit.ts'
+import { labelOrderFiles, labelOrderExpected, labelOrderSource } from '../helpers/wave-label-order.ts'
 import { createLongCompressedXp3, xp3CompressedAudioHeader, xp3SegmentScript, xp3SegmentText } from '../helpers/xp3-segment-fixtures.ts'
 
 assert.equal(process.env.GITHUB_ACTIONS, 'true')
@@ -43,12 +44,13 @@ const expected: Record<string, string> = { open: 'open', names: '0|10|40|41|400|
   ...waveRiffSdkExpected,
   ...waveMaskSdkExpected,
   ...waveFreeExpected,
+  ...labelOrderExpected,
   'wave-conditional-first': conditionalSdkExpected,
   ...Object.fromEntries(Object.entries(waveReopenExpected).map(([id, value]) => ['wave-reopen-' + id, value])),
   ...Object.fromEntries(Object.entries(soundOpenExpected).map(([kind, value]) => ['sound-open-' + kind, value])),
   'xp3-decoder': [xp3SegmentScript, xp3SegmentText, 'stop', '48000', '0', '12000', '36320736', '1452000'].join('~'),
   'xp3-compressed': [xp3SegmentScript, xp3SegmentText, xp3CompressedAudioHeader, 'closed'].join('~') }
-const precision = wavePrecisionFiles(), files = { ...sliNativeFiles(), ...precision, ...wavePositionFiles(), ...waveFrequencyFiles(), ...soundOpenFiles(), ...waveReopenFiles(), ...waveSeekFiles(), ...waveTailFiles(), ...waveResetFiles(), ...waveRiffFiles(), ...waveMaskFiles(), ...waveFreeFiles(), ...conditionalFiles() }
+const precision = wavePrecisionFiles(), files = { ...sliNativeFiles(), ...precision, ...wavePositionFiles(), ...waveFrequencyFiles(), ...soundOpenFiles(), ...waveReopenFiles(), ...waveSeekFiles(), ...waveTailFiles(), ...waveResetFiles(), ...waveRiffFiles(), ...waveMaskFiles(), ...waveFreeFiles(), ...conditionalFiles(), ...labelOrderFiles() }
 const save = (name: string, data: unknown) => writeFileSync(resolve(output, name), JSON.stringify(data, null, 2) + '\n')
 if (process.argv[2] === 'prepare') {
   mkdirSync(game, { recursive: true })
@@ -87,6 +89,9 @@ if (process.argv[2] === 'prepare') {
     ...Object.keys(precision).map((name) =>
       `opened=sliTryOpen("${name}");record("${name}|"+opened+(opened=="open"?"|"+sliSound.frequency:""));`),
     waveFrequencySource,
+    labelOrderSource,
+    ...Object.keys(labelOrderExpected).map((name) =>
+      `try{record("${name}|"+labelOrderObserve(${name === 'wave-label-after'}));}catch(e){record("${name}|unexpected-error:"+e.message);}`),
     'try{record("frequency-original|"+waveFrequencyObserve());}catch(e){record("frequency-original|unexpected-error:"+e.message);}',
     soundOpenSource,
     ...Object.keys(soundOpenExpected).map((kind) =>

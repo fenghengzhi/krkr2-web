@@ -83,12 +83,23 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
       await expect.poll(() => read('kag.currentLabel+"|"+kag.historyLayer.currentLine+"|"+int(kag.clickWaiting)'), { timeout: 15000 })
         .toBe('*continue|ADVENTURE ALICE|1')
       await focus(); await page.keyboard.press('Enter', { delay: 200 }); await chapter('ALICE', 2)
+      const shortcut = async (key: 'ControlLeft' | 'ControlRight', target: string) => {
+        await focus()
+        await page.keyboard.down(key)
+        try {
+          await page.keyboard.press('F8', { delay: 150 })
+          await expect(page.getByText('hero-shortcut:' + target, { exact: true })).toBeVisible()
+        } finally { await page.keyboard.up(key) }
+      }
+      await shortcut('ControlLeft', '*change'); await chapter('BOB', 3)
+      await shortcut('ControlRight', '*load'); await chapter('ALICE', 4)
+      expect((await backup('hero-after-shortcuts.json')).equals(saved)).toBe(true)
       await expect(page.locator('#logs .error')).toHaveCount(0); expect(errors).toEqual([])
     } catch (error) { failures.push(error) }
     for (const report of [
       () => info.attach('name-focus-author-source', { body: nameFocusSource + '\n' + nameFocusStory, contentType: 'text/plain' }),
       () => info.attach('name-focus-observations', { body: JSON.stringify({ backend, binary, observations, errors,
-        scope: 'Unmodified original KAG/LinkEditLayer/EditLayer/MessageLayer/Conductor. An authored scene checks Layer.focus success before exposing Confirm; real typing, Control+A, Tab and Enter commit the hero name. Actual save/change/load/restart and choice clicks preserve the chapter and native slot. Console reads only observe after key release.' }, null, 2), contentType: 'application/json' }),
+        scope: 'Unmodified KAG template. The authored game checks Layer.focus before offering Confirm. Typing, Control+A, Tab and Enter commit the name. Save, load and restart preserve the chapter. Left Ctrl+F8 changes the hero, right Ctrl+F8 reloads the original bookmark. Console reads observe after key release.' }, null, 2), contentType: 'application/json' }),
       async () => info.attach('name-focus-log', { body: await page.locator('#logs').innerText(), contentType: 'text/plain' }),
     ]) try { await report() } catch (error) { failures.push(error) }
     try {

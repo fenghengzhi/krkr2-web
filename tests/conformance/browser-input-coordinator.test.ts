@@ -2372,6 +2372,59 @@ test('input cached before attachment preserves source identity across replacemen
   }
 })
 
+test('each modifier side is observable while game callbacks keep the generic key code', async () => {
+  const f = fixture()
+  try {
+    f.coordinator.setInput(101, inputView())
+    f.coordinator.focus(101)
+    for (const [key, keyCode, left, flag] of [
+      ['Shift', 16, 160, 'shiftKey'], ['Control', 17, 162, 'ctrlKey'], ['Alt', 18, 164, 'altKey'],
+    ] as const) {
+      const emit = (target: EventTarget, type: string, code: string, location: number, held: boolean, repeat = false) =>
+        f.dispatch(target, type, { key, keyCode, code, location, [flag]: held, repeat })
+      const target = f.textareas[0]!
+      f.keys.length = 0
+      emit(target, 'keydown', key + 'Left', 1, true)
+      emit(target, 'keydown', key + 'Left', 1, true, true)
+      emit(target, 'keydown', key + 'Right', 0, true) // code also identifies the key when location is unavailable
+      emit(f.page, 'keyup', key + 'Left', 1, true) // released over a page control
+      emit(target, 'keyup', key + 'Right', 2, false)
+      assert.deepEqual(f.keys, [[keyCode, left], [keyCode, left, left + 1], [keyCode, left + 1], []])
+      await settle()
+      assert.deepEqual(f.packets.flatMap(p => p.type === 'keyDown' || p.type === 'keyUp' ? [[p.type, p.key]] : []), [
+        ['keyDown', keyCode], ['keyDown', keyCode], ['keyDown', keyCode], ['keyUp', keyCode],
+      ])
+      f.packets.length = 0
+      f.keys.length = 0
+      emit(target, 'keydown', key, 0, true)
+      emit(target, 'keyup', key, 0, false)
+      assert.deepEqual(f.keys, [[keyCode], []])
+      await settle()
+      f.packets.length = 0
+    }
+    assert.deepEqual(f.errors, [])
+  } finally { f.close() }
+})
+
+test('blocking the Window that owns left Control preserves another Window’s right Control', async () => {
+  const f = fixture(), view = { ...new WindowState().view(), visible: true }
+  try {
+    f.coordinator.setWindow(101, view)
+    f.coordinator.setWindow(202, view)
+    f.coordinator.focus(101)
+    f.dispatch(f.textareas[0]!, 'keydown', { key: 'Control', keyCode: 17, code: 'ControlLeft', location: 1, ctrlKey: true })
+    f.coordinator.focus(202)
+    f.dispatch(f.textareas[1]!, 'keydown', { key: 'Control', keyCode: 17, code: 'ControlRight', location: 2, ctrlKey: true })
+    assert.deepEqual(f.keys.at(-1), [17, 162, 163])
+    f.coordinator.setWindow(101, { ...view, blocked: true })
+    assert.deepEqual(f.keys.at(-1), [17, 163])
+    f.dispatch(f.page, 'keyup', { key: 'Control', keyCode: 17, code: 'ControlRight', location: 2, ctrlKey: false })
+    assert.deepEqual(f.keys.at(-1), [])
+    await settle()
+    assert.deepEqual(f.errors, [])
+  } finally { f.close() }
+})
+
 test('Alt combinations and F10 carry system-key intent without changing physical observation', async () => {
   const f = fixture(),
     emit = (type: 'keydown' | 'keyup', key: string, keyCode: number, altKey: boolean) =>

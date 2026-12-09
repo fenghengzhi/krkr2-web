@@ -194,7 +194,7 @@ class FlacPcmSource extends OwnedPcmSource {
   constructor(context: PcmSourceContext, private readonly layout: Layout) {
     super({ sampleRate: layout.rate, sampleCount: layout.samples, channels: layout.channels,
       bits: 32, pcmEncoding: 'f32', loops: emptyLoops(),
-      ...(layout.channels > 2 ? { channelMask: [0, 0, 0, 7, 0x33, 0x37, 0x3f, 0x70f, 0x63f][layout.channels]! } : {}),
+      ...(layout.channels > 2 ? { speakerMask: [0, 0, 0, 7, 0x33, 0x37, 0x3f, 0x70f, 0x63f][layout.channels]! } : {}),
     }, context)
     this.input = new FlacInput(context, layout)
   }

@@ -33,7 +33,7 @@ function integer(value: string, name: string, small = false): number {
     throw new Error(`SLI ${name} exceeds the safe Web integer range`)
   return number === 0 ? 0 : number
 }
-function parse(text: string, label: (value: string) => string): LoopInfo {
+function parse(text: string, label: (value: string) => string, sortLabels = true): LoopInfo {
   checkSliSize(text.length)
   const nul = text.indexOf('\0')
   if (nul >= 0) text = text.slice(0, nul)
@@ -131,13 +131,13 @@ function parse(text: string, label: (value: string) => string): LoopInfo {
   // Native operator< prioritizes condition, then flag index. Preserve the
   // existing stable order only when all native comparator keys are equal.
   result.links.sort((a, b) => a.from - b.from || conditions.indexOf(b.condition) - conditions.indexOf(a.condition) || b.variable - a.variable)
-  result.labels.sort((a, b) => a.position - b.position)
+  if (sortLabels) result.labels.sort((a, b) => a.position - b.position)
   return result
 }
 export function parseSli(text: string): LoopInfo { return parse(text, (value) => value) }
 /** WaveImpl reads raw bytes, not a TJS text stream. Only Name is UTF-8
  * converted by GetString; arbitrary comment bytes do not trigger decoding. */
-export function parseSliBytes(bytes: Uint8Array): LoopInfo {
+export function parseSliBytes(bytes: Uint8Array, options: { sortLabels?: boolean } = {}): LoopInfo {
   checkSliSize(bytes.length)
   let text = ''
   for (let at = 0; at < bytes.length; at += 8192) text += String.fromCharCode(...bytes.subarray(at, at + 8192))
@@ -147,7 +147,7 @@ export function parseSliBytes(bytes: Uint8Array): LoopInfo {
     let step = decoded.next()
     while (!step.done) step = decoded.next()
     return step.value
-  })
+  }, options.sortLabels)
 }
 /** ++/-- may parse an operand but always change by one. Invalid expressions
  * still remain ordinary label notifications. Only unsigned decimal tokens

@@ -114,6 +114,20 @@ test('FLAC skips optional metadata and streams unspecified frame sizes without r
       'unknown maximum frame size still consumes the encoded song once through a sliding window')
     assert(streamed.every((length) => length <= 65536))
   } finally { await sequential.close() }
+  // A normally constructed empty 6.1 FLAC stream has WAVE-order channels
+  // (FL, FR, FC, LFE, BC, SL, SR). Check the public AudioInfo field directly;
+  // stereo playback cannot detect a misspelled multi-channel mask property.
+  const surround = encoded.slice(0, 42)
+  surround[4] = 128
+  surround[20] = (surround[20]! & 240) | (6 << 1) | 1
+  surround[21] = 0x70; surround.fill(0, 22, 42)
+  const empty = await openPortablePcmSource(memory(surround), { cddaFile: true })
+  assert(empty)
+  try {
+    assert.equal(empty.info.channels, 7); assert.equal(empty.info.speakerMask, 0x70f)
+    assert.equal(empty.info.sampleCount, 0)
+    assert.deepEqual((await empty.read(0, 1)).map((plane) => plane.length), [0, 0, 0, 0, 0, 0, 0])
+  } finally { await empty.close() }
 })
 
 test('closing an ordinary pending FLAC seek cancels its range and leaves the borrowed audio usable', { timeout: 60000 }, async () => {

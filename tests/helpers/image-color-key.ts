@@ -119,12 +119,19 @@ export const imageKeyScenarios: ImageKeyScenario[] = [
         pixels: original,
         display: originalDisplay,
       })),
-      ...['0xc86432', 'clAdapt', '0x20000001ffffff'].map((key) => ({
-        label: 'rgb-or-adapt-' + key,
+      {
+        label: 'rgb-or-adapt-0xc86432',
         file: 'plain.png',
-        key,
+        key: '0xc86432',
         pixels: keyed,
         display: keyedDisplay,
+      },
+      // Stock clAdapt keeps its initial black key when no first-row colour
+      // repeats. These two distinct colours both become opaque.
+      ...['clAdapt', '0x20000001ffffff'].map((key) => ({
+        label: 'adapt-distinct-' + key, file: 'plain.png', key,
+        pixels: [0xc86432, 255, 0xc96533, 255, 0, 0] as const,
+        display: [[200, 100, 50, 255], [201, 101, 51, 255]] as const,
       })),
       {
         label: 'mask-replaces-both-key-alpha-values',

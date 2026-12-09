@@ -2,6 +2,7 @@ import type { InputPacket, InputView, PhysicalPointerScreen } from '../../engine
 import type { WindowPopupMessage } from '../../engine/ports/window-popup.ts'
 import type { WindowView } from '../../engine/scene/window.ts'
 import { BrowserInput, virtualKey, type BrowserCursorState, type BrowserInputHooks } from './browser.ts'
+import { hasModifierSide, keyboardState, physicalKey } from './modifier-keys.ts'
 import type { CursorScene, SelectedCursorAsset } from './cursor.ts'
 import { BrowserGamepad, type BrowserGamepadSource } from './gamepad-browser.ts'
 import type { GamepadSample } from './gamepad.ts'
@@ -177,10 +178,11 @@ export class BrowserInputCoordinator {
             } catch (error) { settle(false); this.error(error) }
           }
         }
+        const physical = physicalKey(event, key)
         if (this.hostMoving) {
-          this.pressed.add(key)
-          if (this.active) this.physicalOwners.set(key, this.active.id)
-          this.hostKeys.add(key)
+          this.pressed.add(physical)
+          if (this.active) this.physicalOwners.set(physical, this.active.id)
+          this.hostKeys.add(physical)
           this.keys()
           return
         }
@@ -189,13 +191,13 @@ export class BrowserInputCoordinator {
           this.active?.visible &&
           !this.active.blocked &&
           this.active.input.ownsFocus(event.target)
-        if (game && event.repeat && this.hostKeys.has(key)) {
+        if (game && event.repeat && this.hostKeys.has(physical)) {
           this.hostKeyEvents.add(event)
           // A held host key can repeat after focus returns to the textarea.
           // Suppress its default edit as well as its game key callback.
           event.preventDefault()
-        } else if (game) this.hostKeys.delete(key)
-        else this.hostKeys.add(key)
+        } else if (game) this.hostKeys.delete(physical)
+        else this.hostKeys.add(physical)
       },
       { signal: this.abort.signal, capture: true },
     )
@@ -206,11 +208,13 @@ export class BrowserInputCoordinator {
       'keyup',
       (event) => {
         if (this.closed) return
-        const key = virtualKey(event)
-        if (this.hostKeys.delete(key)) this.hostKeyEvents.add(event)
+        const key = virtualKey(event), physical = physicalKey(event, key)
+        if (this.hostKeys.delete(physical)) this.hostKeyEvents.add(event)
         if (this.suspended) return
+        this.physicalOwners.delete(physical)
         this.physicalOwners.delete(key)
-        if (this.pressed.delete(key)) this.keys()
+        const removed = this.pressed.delete(physical)
+        if (this.pressed.delete(key) || removed) this.keys()
       },
       { signal: this.abort.signal, capture: true },
     )
@@ -339,7 +343,7 @@ export class BrowserInputCoordinator {
           [6, 512],
         ] as const) {
           if (!pointer && mask >= 8) continue
-          if (shift & mask) {
+          if ((shift & mask) && !hasModifierSide(this.pressed, key)) {
             this.pressed.add(key)
             this.physicalOwners.set(key, surface.id)
           } else {
@@ -666,7 +670,7 @@ export class BrowserInputCoordinator {
   private tickMouseKeys(): void {
     const surface = this.active
     if (!surface || !this.mouseKeyEligible(surface)) return
-    try { this.enqueue(surface, { type: 'mouseKeyTick', mouseKeyKeys: [...new Set([...this.pressed, ...this.padKeys])] }) }
+    try { this.enqueue(surface, { type: 'mouseKeyTick', mouseKeyKeys: [...this.observedKeys()] }) }
     catch (error) { this.error(error) }
   }
   private mouseKeyEligible(surface: SurfaceInput): boolean {
@@ -686,8 +690,9 @@ export class BrowserInputCoordinator {
     if (!surface || !this.current(surface) || this.suspended) return
     const route = this.inputs.get(surface.id)?.keyboardRoute
     let shift = 0
-    for (const [key, flag] of [[16, 1], [18, 2], [17, 4], [1, 8], [2, 16], [4, 32], [5, 256], [6, 512]])
-      if (this.pressed.has(key!)) shift |= flag!
+    const keyboard = keyboardState(this.pressed)
+    for (const [key, flag] of [[16, 1], [18, 2], [17, 4], [1, 8], [2, 16], [4, 32], [5, 256], [6, 512]] as const)
+      if (keyboard.has(key)) shift |= flag
     for (const event of sample.events)
       this.enqueue(surface, { type: event.type, key: event.key, shift: shift | (event.repeat ? 128 : 0),
         ...(route ? { keyboardRouteRevision: route.revision,
@@ -715,8 +720,13 @@ export class BrowserInputCoordinator {
     this.keys()
   }
 
+  private observedKeys(): Set<number> {
+    const observed = keyboardState(this.pressed)
+    for (const key of this.padKeys) observed.add(key)
+    return observed
+  }
   private keys(): void {
-    const keys = [...new Set([...this.pressed, ...this.padKeys])].sort((a, b) => a - b),
+    const keys = [...this.observedKeys()].sort((a, b) => a - b),
       signature = keys.join(',')
     if (signature === this.publishedKeys) return
     this.publishedKeys = signature

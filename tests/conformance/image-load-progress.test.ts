@@ -123,7 +123,7 @@ test('adaptive keying completes before a later companion lookup failure', async 
     progress.size(1, 1); progress.row(0, rgba(7, 80)); return bitmap([rgba(7, 80)])
   }, ['a_m.png'], (name) => { if (name === 'a_m.png') throw cause })
   await assert.rejects(f.loader.load('a.png', 0x01ffffff, target.target), (error) => error === cause)
-  assert.deepEqual(target.pixels(), [...rgba(7, 0)])
+  assert.deepEqual(target.pixels(), [...rgba(7, 255)], 'The stock one-colour singleton retains the default black key')
 })
 
 test('PNG delegates palette keys to its handler and preserves completed row alpha even when source indices match', async () => {

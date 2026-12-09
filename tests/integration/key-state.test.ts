@@ -76,6 +76,23 @@ for (const binary of [false, true]) {
     } finally { await session.stop() }
   })
 
+  test(`${mode}: left, right and generic Control track independent presses`, async () => {
+    const { session } = await fixture(binary)
+    try {
+      session.keyState([17, 162])
+      assert.equal(await session.evaluate('keyQuery(VK_CONTROL,false)'), '1')
+      session.keyState([17, 162, 163])
+      assert.equal(await session.evaluate('keyQuery(VK_CONTROL,false)'), '0')
+      session.keyState([17, 163])
+      assert.equal(await session.evaluate('keyQuery(VK_LCONTROL,false)'), '1')
+      assert.equal(await session.evaluate('keyCurrent(VK_LCONTROL)'), '0')
+      assert.equal(await session.evaluate('keyCurrent(VK_CONTROL)'), '1')
+      session.keyState([])
+      assert.equal(await session.evaluate('keyQuery(VK_RCONTROL,false)'), '1')
+      assert.equal(await session.evaluate('keyCurrent(VK_RCONTROL)'), '0')
+    } finally { await session.stop() }
+  })
+
   test(`${mode}: Pad current queries preserve per-key flags and PADANY consumes only all Pad flags`, async () => {
     const { session } = await fixture(binary)
     try {

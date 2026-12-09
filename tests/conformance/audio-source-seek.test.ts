@@ -97,7 +97,7 @@ test('a playing streamed Wave or CD seek prepares its startup PCM before committ
       assert.equal(completed, false, 'The first target page alone cannot publish a playing seek')
       assert.equal(audio.mixer.snapshot(1).position, before.position)
       assert.equal(audio.mixer.snapshot(1).epoch, before.epoch)
-      assert.deepEqual(events, [])
+      assert.equal(events.length, 0)
       output.length = 0; clock.advance(20)
       assert.deepEqual(output, Array(960).fill(.25), 'Pending target reads do not replace the still-active old PCM')
       assert(audio.mixer.inspectStreams().pending <= 4)
@@ -106,17 +106,17 @@ test('a playing streamed Wave or CD seek prepares its startup PCM before committ
         await audio.command({ op: 'stop', id: 1 }); await rejected
         release.resolve(); await turn()
         assert.equal(completed, false); assert.equal(audio.mixer.snapshot(1).position, 0)
-        assert.equal(audio.mixer.snapshot(1).status, 'stop'); assert.deepEqual(events, [])
+        assert.equal(audio.mixer.snapshot(1).status, 'stop'); assert.equal(events.length, 0)
       } else if (action === 'error') {
         const oldPosition = audio.mixer.snapshot(1).position,
           rejected = assert.rejects(pending, /Held destination startup page failed/)
         release.resolve(); await rejected
         assert.equal(completed, false); assert.equal(audio.mixer.snapshot(1).position, oldPosition)
-        assert.equal(audio.mixer.snapshot(1).epoch, before.epoch); assert.deepEqual(events, [])
+        assert.equal(audio.mixer.snapshot(1).epoch, before.epoch); assert.equal(events.length, 0)
       } else {
         release.resolve(); const selected = await pending
         assert.equal(selected.sourceReady, true); assert.equal(selected.snapshot?.position, target)
-        assert.equal(selected.snapshot?.status, 'play'); assert.deepEqual(events, [])
+        assert.equal(selected.snapshot?.status, 'play'); assert.equal(events.length, 0)
         // Wave's one-second rolling horizon may remain held beyond the
         // prepared half-second; CD keeps its existing three-page prefetch.
         // Neither path may settle more pages, tick silence or drop a prefix.
@@ -233,12 +233,12 @@ test('converted and spatial Wave seek warms the next physical page before its fi
       // The target sample is cached; its converted Decode also crosses 8192.
       // Observe that real read before any render rather than priming with silence.
       await observed(t.signal, entered.promise)
-      assert.equal(clock.now, 0); assert.deepEqual(output, [[], []]); assert.deepEqual(events, [])
+      assert.equal(clock.now, 0); assert.deepEqual(output, [[], []]); assert.equal(events.length, 0)
       assert.equal(audio.mixer.snapshot(1).position, 8188)
       assert(audio.mixer.inspectStreams().pending <= 4)
       const playing = audio.command({ op: 'play', id: 1 }); void playing.catch(() => {})
       release.resolve(); await playing; await settleAudioPages(audio)
-      assert.equal(audio.mixer.snapshot(1).position, 8188); assert.deepEqual(events, [])
+      assert.equal(audio.mixer.snapshot(1).position, 8188); assert.equal(events.length, 0)
       clock.advance(40)
       const expected = Array.from({ length: 40 }, (_, at) => {
         const row = rows[at % 4]!

@@ -3,6 +3,7 @@ import type { WindowView } from '../../engine/scene/window.ts'
 import { paintBoxPoint } from '../../engine/scene/draw-device.ts'
 import { BrowserCursorPresenter, type BrowserCursorOptions, type CursorPosition } from './cursor.ts'
 import { VerticalWheel } from './wheel.ts'
+import { hasModifierSide, keyboardState, physicalKey } from './modifier-keys.ts'
 const cursors: Record<number, string> = {
   0: 'default',
   [-1]: 'none',
@@ -28,14 +29,14 @@ const cursors: Record<number, string> = {
   1: 'vertical-text',
 }
 export function virtualKey(event: Pick<KeyboardEvent, 'key' | 'code' | 'keyCode'>): number {
+  if (event.key === 'Shift') return 16
+  if (event.key === 'Control') return 17
+  if (event.key === 'Alt' || event.key === 'AltGraph') return 18
   if (event.keyCode && event.keyCode !== 229) return event.keyCode
   const special: Record<string, number> = {
     Backspace: 8,
     Tab: 9,
     Enter: 13,
-    Shift: 16,
-    Control: 17,
-    Alt: 18,
     Pause: 19,
     CapsLock: 20,
     Escape: 27,
@@ -640,7 +641,7 @@ export class BrowserInput {
   }
   private keys(): void {
     if (this.shared) return
-    void this.sendKeys([...this.pressed]).catch((error) => {
+    void this.sendKeys([...keyboardState(this.pressed)]).catch((error) => {
       if (!this.disposed) this.error(error)
     })
   }
@@ -658,8 +659,11 @@ export class BrowserInput {
       [4, 32],
       [5, 256],
       [6, 512],
-    ])
-      shift & mask! ? this.pressed.add(key!) : this.pressed.delete(key!)
+    ] as const) {
+      if (!pointer && mask >= 8) continue
+      if ((shift & mask) && !hasModifierSide(this.pressed, key)) this.pressed.add(key)
+      else this.pressed.delete(key)
+    }
     this.keys()
   }
   private screenEvent(event: MouseEvent): Pick<InputPacket, 'physicalScreen'> {
@@ -812,9 +816,10 @@ export class BrowserInput {
         },
         event.repeat,
       )
-    if (down) this.pressed.add(key)
-    else this.pressed.delete(key)
-    this.shared?.key(key, down)
+    const physical = physicalKey(event, key)
+    if (down) this.pressed.add(physical)
+    else this.pressed.delete(physical)
+    this.shared?.key(physical, down)
     this.modifiers(shift, false)
     if (event.defaultPrevented) return
     // DOM has no WM_SYSKEY message class. This explicit Web mapping only
@@ -836,9 +841,12 @@ export class BrowserInput {
       return
     }
     const controls: Record<string, string> = { Enter: '\r', Escape: '\u001b', Backspace: '\b' }
-    if (down && controls[event.key] !== undefined) {
+    // Stock WindowForm's Tab accelerator posts keydown followed by a tab
+    // character. Shift+Tab moves focus backwards with just the key event.
+    const character = event.key === 'Tab' && !(shift & 7) && !event.metaKey ? '\t' : controls[event.key]
+    if (down && character !== undefined) {
       event.preventDefault()
-      this.push({ type: 'text', text: controls[event.key]! })
+      this.push({ type: 'text', text: character })
     } else if (
       [
         'Tab',

@@ -15,20 +15,32 @@ export function* applyImageKey(image: DecodedImage, key: number): Generator<void
   // decoded alpha, apart from the two explicit keying modes below.
   if (key !== 0x01ffffff && key >>> 24 !== 0 && !(key >>> 24 === 3 && image.indices)) return
   if (key === 0x01ffffff) {
-    const counts = new Map<number, number>()
-    let maximum = 0,
-      selected = 0xffffff
+    // Fixed KRKR2 2.32 GraphicsLoaderIntf.cpp sorts the first row, counts
+    // repeated neighbours and clears that count ONLY when a new maximum is
+    // selected. Smaller/equal runs carry into the next colour. In particular,
+    // an all-distinct row keeps black; a conventional frequency map changes
+    // the transparent region of existing clAdapt artwork.
+    const colors: number[] = []
     for (let x = 0; x < width; x++) {
-      const at = x * 4,
-        color = (data[at]! << 16) | (data[at + 1]! << 8) | data[at + 2]!,
-        count = (counts.get(color) ?? 0) + 1
-      counts.set(color, count)
-      if (count > maximum || (count === maximum && color < selected)) {
-        maximum = count
-        selected = color
-      }
+      const at = x * 4
+      colors.push((data[at]! << 16) | (data[at + 1]! << 8) | data[at + 2]!)
     }
-    key = selected
+    colors.sort((a, b) => a - b)
+    let maximum = 0, repeats = 0, previous = 0xffffffff, selected = 0
+    for (let x = 0; x <= width; x++) {
+      const color = x === width ? 0xffffffff : colors[x]!
+      if (color !== previous) {
+        if (maximum < repeats) {
+          maximum = repeats
+          selected = previous
+          repeats = 0
+        }
+      } else {
+        repeats++
+      }
+      previous = color
+    }
+    key = selected === 0xffffffff ? 0 : selected
   }
   for (let pixel = 0; pixel < data.length / 4; pixel++) {
     const at = pixel * 4,

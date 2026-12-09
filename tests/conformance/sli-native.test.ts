@@ -9,6 +9,17 @@ import { newAudioFilterBudget } from '../../src/engine/media/audio-filter-chain.
 import { WaveSegmentQueue } from '../../src/engine/media/audio-segments.ts'
 import { wave } from '../helpers/audio.ts'
 import { sliNativeFiles, sliNativeLabels, sliNativeFlags, sliInvalidNames } from '../helpers/sli-native-fixtures.ts'
+import { labelOrderFiles } from '../helpers/wave-label-order.ts'
+
+test('SLI public labels retain author replacements while playback keeps chronological label events', () => {
+  const bytes = labelOrderFiles()['label-order.wav.sli']!,
+    authored = parseSliBytes(bytes, { sortLabels: false }), playback = parseSliBytes(bytes)
+  assert.deepEqual(authored.labels.map(({ name, position }) => [name, position]),
+    [['chorus', 4000], ['later', 5000], ['chorus', 1000], ['early', 0]])
+  assert.deepEqual(playback.labels.map(({ name, position }) => [name, position]),
+    [['early', 0], ['chorus', 1000], ['chorus', 4000], ['later', 5000]])
+  assert.deepEqual(authored.links, playback.links)
+})
 
 test('SLI original entity delimiters preserve literal double quotes, backslashes, defaults and duplicate fields', () => {
   const parsed = parseSli(String.raw`#2.00

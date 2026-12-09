@@ -2,6 +2,8 @@
 
 整体目标：完成 KRKR2 Web 模拟器，先实现插件以外的功能，让游戏从资源加载、TJS／KAG 执行、画面与输入、音视频到存档和退出贯通运行。补齐接口之外，还要核对原版行为、处理失败与资源生命周期，并通过 GitHub-hosted Actions 的批量验证和真实游戏验收。当前目标未完成；各批次是这个目标的子任务，未报告、失败或取消的验证不能计为通过。
 
+第 202 批处理左右修饰键与 Tab、立绘自动透明色、同名 BGM 标签和多声道 FLAC 布局，并修订第 191 批报告的音频测试类型错误。第 190 批 Firefox 游戏库报告为 133 项通过、5 项失败，包含一次游戏重开后播放影片的画面定位超时。[202 实现与托管证据](decisions/202-keyboard-portrait-and-bgm-cues.md)
+
 第 201 批处理 FLAC 游戏光盘音轨、字体的本地化家族名，以及过场换配音时不必要的回片头操作。第 190 批 Firefox 第 4 分片有 320 项通过、49 项失败，其中仍有首帧恢复和音视频选轨失败。[201 实现与托管证据](decisions/201-disc-flac-localized-fonts-and-cutscene-audio.md)
 
 第 201 批实现提交 `0044c1b` 登记时显示 `Waiting`，下一批取回结果。[第 201 批托管验证](https://github.com/fenghengzhi/krkr2-web/actions/runs/48218933718)

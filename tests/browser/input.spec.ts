@@ -7,7 +7,7 @@ import { pointerPixel } from '../helpers/pointer-pixel.ts'
 const source = String.raw`
 var window=new Window();window.setInnerSize(160,80);window.visible=true;
 var root=new Layer(window,null);root.setSize(160,80);root.fillRect(0,0,160,80,0xff101010);
-var text="",clicked="",keys="",touches=0,position="",hovered="",downTargets="";
+var text="",tabs="",clicked="",keys="",touches=0,position="",hovered="",downTargets="";
 class Control extends Layer {
   function Control(name,x){super.Layer(global.window,root);this.name=name;left=x;visible=true;focusable=true;imeMode=imOpen;fillRect(0,0,32,32,0xffffffff);cursor=crHandPoint;hint="button "+name;}
   function onMouseMove(x,y,shift){if(!(shift & ssLeft))hovered=name;}
@@ -15,7 +15,11 @@ class Control extends Layer {
   function onMouseUp(x,y,button,shift){position=name+":"+x+","+y;}
   function onClick(x,y){clicked+=name;Debug.message("clicked="+clicked);}
   function onKeyDown(key,shift,process){keys+=key+":"+System.getKeyState(key)+",";if(key==88)Debug.message("key-state="+key+":"+System.getKeyState(key));super.onKeyDown(...);}
-  function onKeyPress(key,process){text+=key;Debug.message("input-text:"+text+":layer="+name);}
+  function onKeyPress(key,process){
+    if(key=="\t"){tabs+=name;Debug.message("input-tab:"+tabs);}
+    else {text+=key;Debug.message("input-text:"+text+":layer="+name);}
+  }
+  function onKeyUp(key,shift,process){if(key==VK_TAB)Debug.message("tab-released:"+name+":"+tabs);super.onKeyUp(...);}
   function onFocus(){Debug.message("input-focus:"+name);}
   function onTouchDown(x,y,cx,cy,id){touches++;}
 }
@@ -55,7 +59,12 @@ for (const backend of ['asyncify', 'jspi'])
     // generated do we await their TJS receipt, before moving to the console.
     // Separate focus/text logs retain component evidence if delivery fails.
     await expect(page.getByText('input-text:Hi:layer=b', { exact: true })).toBeVisible()
-    await evaluate(page, 'window.focusedLayer===b && text=="Hi"', '1')
+    await expect(page.getByText('input-tab:b', { exact: true })).toBeVisible()
+    await evaluate(page, 'window.focusedLayer===b && text=="Hi" && tabs=="b"', '1')
+    await canvas.focus()
+    await page.keyboard.press('Shift+Tab')
+    await expect(page.getByText('tab-released:a:b', { exact: true })).toBeVisible()
+    await evaluate(page, 'window.focusedLayer===a && tabs=="b"', '1')
     await canvas.focus()
     await page.keyboard.down('Control')
     await page.keyboard.down('x')

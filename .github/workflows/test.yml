@@ -1168,7 +1168,8 @@ jobs:
         run: |
           node --import tsx --test --test-concurrency=2 --test-reporter=tap \
             tests/conformance/http-range.test.ts tests/conformance/wave-spatial.test.ts \
-            tests/integration/wave-spatial.test.ts tests/integration/wave-quad.test.ts | tee out/ci/game-remote-and-spatial.tap
+            tests/integration/wave-spatial.test.ts tests/integration/wave-quad.test.ts \
+            tests/conformance/sli-native.test.ts tests/integration/wave-label-order.test.ts | tee out/ci/game-remote-and-spatial.tap
       - name: Check compressed CD music and game keyboard shortcuts
         if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
         run: |
@@ -1176,7 +1177,7 @@ jobs:
             tests/conformance/mp3-source.test.ts tests/conformance/mp3-tags.test.ts tests/integration/cdda-mp3.test.ts \
             tests/conformance/cdda-aiff.test.ts tests/integration/cdda-aiff.test.ts \
             tests/conformance/flac-source.test.ts tests/integration/cdda-flac.test.ts \
-            tests/integration/window-system-shortcuts.test.ts | tee out/ci/game-disc-and-keyboard.tap
+            tests/integration/window-system-shortcuts.test.ts tests/integration/key-state.test.ts | tee out/ci/game-disc-and-keyboard.tap
       - name: Check startup options, game menus and bitmap drawing through the Web player
         if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
         run: |
@@ -1184,7 +1185,8 @@ jobs:
             tests/integration/startup-script-modes.test.ts tests/conformance/graphics.test.ts \
             tests/conformance/menu-access.test.ts tests/integration/layer-alpha-rows.test.ts \
             tests/conformance/font-metadata.test.ts tests/conformance/font-collection.test.ts \
-            tests/integration/font-collection.test.ts | tee out/ci/game-startup-and-drawing.tap
+            tests/integration/font-collection.test.ts tests/conformance/image-loading.test.ts \
+            tests/integration/image-adaptive-key.test.ts | tee out/ci/game-startup-and-drawing.tap
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         if: ${{ always() }}
         with:
