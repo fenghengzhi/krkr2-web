@@ -2,6 +2,8 @@
 
 整体目标：完成 KRKR2 Web 模拟器，先实现插件以外的功能，让游戏从资源加载、TJS／KAG 执行、画面与输入、音视频到存档和退出贯通运行。补齐接口之外，还要核对原版行为、处理失败与资源生命周期，并通过 GitHub-hosted Actions 的批量验证和真实游戏验收。当前目标未完成；各批次是这个目标的子任务，未报告、失败或取消的验证不能计为通过。
 
+第 206 批接入自行命名的 XP3 项目，修订多轨分片 MP4 的配音选择，并增加原版 Introduction 的自动阅读与快进路线。第 191 批 Firefox 第 3 分片 311 项通过、21 项失败，主要是过场换轨后等待画面或恢复播放位置。[206 实现与托管证据](decisions/206-named-xp3-and-fragmented-movies.md)
+
 第 205 批处理外置 XP3 剧情补丁、中欧与土耳其本地化编码、转场时钟和条件配乐预读。取回的第 191 批 Chromium 游戏库报告有 134 项通过、4 项失败。四项均停在应隐藏的存档 ZIP 选择按钮，第 193 批修订仍待执行。[205 实现与托管证据](decisions/205-external-kag-patches-and-playback.md)
 
 第 205 批实现提交 `3c9b02d` 已在 GitHub-hosted Actions 登记，初始状态为 `Waiting`。下次运行时取回结果。[第 205 批托管验证](https://github.com/fenghengzhi/krkr2-web/actions/runs/48227645117)

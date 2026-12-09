@@ -27,10 +27,11 @@ async function audible(page: Page, frequency: number) {
 }
 
 for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
-for (const container of ['multitrack', 'fragmented', 'interleaved', 'bilingual-mpeg']) {
+for (const container of ['multitrack', 'fragmented', 'interleaved', 'inherited', 'bilingual-mpeg']) {
   test(`${backend}/${binary ? 'bytecode' : 'source'}/${container}: VideoOverlay switches ${container === 'bilingual-mpeg' ? 'AC-3 and DVD LPCM dialogue' : 'real AAC tracks'} while preserving its media clock and layer`, async ({ page }, info) => {
     test.setTimeout(container === 'bilingual-mpeg' ? 180000 : 90000)
     const bilingual = container === 'bilingual-mpeg', fragmented = container === 'fragmented',
+      inherited = container === 'inherited', interactive = bilingual || inherited,
       directory = resolve('out/verification/video-tracks'),
       name = bilingual ? 'legacy-bilingual.mpg' : 'tracks.mp4',
       reference = bilingual ? JSON.parse(readFileSync(resolve(directory, 'dvd-audio-reference.json'), 'utf8')) as {
@@ -38,11 +39,12 @@ for (const container of ['multitrack', 'fragmented', 'interleaved', 'bilingual-m
       } : undefined
     const tones = reference?.fixtures[0]?.audioTracks.map((track) => track.tone) ?? [440, 880]
     if (bilingual) { expect(reference?.complete).toBe(true); expect([...tones].sort()).toEqual([440, 880]) }
-    const failures: unknown[] = [], errors: string[] = [], observations: { stage: string; value: VideoAudioObservation }[] = [],
+    const failures: unknown[] = [], errors: string[] = [], inheritedPictures: unknown[] = [],
+      observations: { stage: string; value: VideoAudioObservation }[] = [],
       capture = async (stage: string) => observations.push({ stage, value: await observeVideoAudio(page) }),
       source = String.raw`
-var win=new Window();win.visible=true;win.setInnerSize(96,${bilingual ? 88 : 64});
-var root=new Layer(win,null);root.setSize(96,${bilingual ? 88 : 64});root.fillRect(0,0,96,64,0xff000000);
+var win=new Window();win.visible=true;win.setInnerSize(96,${interactive ? 88 : 64});
+var root=new Layer(win,null);root.setSize(96,${interactive ? 88 : 64});root.fillRect(0,0,96,64,0xff000000);
 var image=new Layer(win,root);image.visible=true;
 class TrackMovie extends VideoOverlay {
  function TrackMovie(w){super.VideoOverlay(w);}
@@ -50,7 +52,7 @@ class TrackMovie extends VideoOverlay {
 }
 var movie=new TrackMovie(win);movie.mode=vomLayer;movie.layer1=image;
 movie.open(${JSON.stringify(name)});movie.loop=true;movie.play();
-${bilingual ? `var dub=new Layer(win,root);dub.setPos(0,64,96,24);dub.holdAlpha=false;
+${interactive ? `var dub=new Layer(win,root);dub.setPos(0,64,96,24);dub.holdAlpha=false;
 dub.fillRect(0,0,96,24,0xff205080);dub.drawText(2,2,"Language 2",0xffffff);dub.visible=true;
 dub.onClick=function(){global.movie.position=2000;var before=global.movie.position;
  global.movie.selectAudioStream(1);var after=global.movie.position;
@@ -79,7 +81,7 @@ Debug.message("tracks-ready="+movie.numberOfAudioStream+","+movie.enabledAudioSt
       await capture('initial-' + tones[0])
       // Keep both clock samples inside one real TJS operation. Starting well
       // into the file makes a restart at zero fail even if its tone is correct.
-      if (bilingual) {
+      if (interactive) {
         const point = await pointerPixel(page.locator('canvas[data-window-id]'), 40, 75)
         await page.mouse.click(point.x, point.y)
         await expect(page.getByText('dub-choice:1,play,1', { exact: true })).toBeVisible({ timeout: 30000 })
@@ -101,7 +103,30 @@ Debug.message("tracks-ready="+movie.numberOfAudioStream+","+movie.enabledAudioSt
       // 12 fps file is 833.333333... ms but Chromium presents 0.833333 seconds.
       // Keep the integer-boundary frame-6 check above and all original limits.
       await evaluate(page, '(function(){movie.frame=10;global.beforeFrame=movie.frame;global.beforePosition=movie.position;global.beforePixel=image.getMainPixel(1,1);movie.enabledAudioStream=1;return beforeFrame==10 && movie.frame==beforeFrame && Math.abs(movie.position-beforePosition)<=1 && image.getMainPixel(1,1)==beforePixel && movie.status=="pause";})()', '1')
+      const picture = async () => page.evaluate(() => {
+        const media = document.querySelector<HTMLVideoElement>('video[data-video-id]')!,
+          canvas = document.querySelector<HTMLCanvasElement>('canvas[data-window-id]')!,
+          read = (source: HTMLVideoElement | HTMLCanvasElement) => {
+            const context = new OffscreenCanvas(64, 48).getContext('2d', { willReadFrequently: true })!
+            context.drawImage(source, 0, 0)
+            return [...context.getImageData(0, 0, 64, 48).data]
+          }
+        return { clock: media.currentTime, paused: media.paused, seeking: media.seeking,
+          width: media.videoWidth, height: media.videoHeight, media: read(media), layer: read(canvas) }
+      }), beforePicture = inherited ? await picture() : undefined
+      if (beforePicture) inheritedPictures.push({ stage: 'paused-language-2', ...beforePicture })
       await evaluate(page, '(function(){movie.enabledAudioStream=0;return movie.frame==beforeFrame && image.getMainPixel(1,1)==beforePixel;})()', '1')
+      if (beforePicture) {
+        const afterPicture = await picture()
+        inheritedPictures.push({ stage: 'paused-language-1', ...afterPicture })
+        for (const value of [beforePicture, afterPicture]) {
+          expect([value.width, value.height]).toEqual([64, 48])
+          expect(value.paused).toBe(true); expect(value.seeking).toBe(false)
+          expect(value.layer).toEqual(value.media)
+        }
+        expect(Math.abs(afterPicture.clock - beforePicture.clock)).toBeLessThanOrEqual(0.000001)
+        expect(afterPicture.media).toEqual(beforePicture.media)
+      }
       if (reference) {
         const expected = reference.fixtures[0]!.normalizedVideoTimes.filter((time) => time <= 10 / 25 + 1e-6).length - 1
         await expect.poll(async () => {
@@ -161,7 +186,8 @@ Debug.message("tracks-ready="+movie.numberOfAudioStream+","+movie.enabledAudioSt
         catch (error) { failures.push(error) }
       }
       await info.attach('video-track-output', { body: JSON.stringify({ backend, binary, container, observations, errors,
-        media, registrations, production: fragmented ? production : undefined,
+        media, registrations, inheritedPictures: inherited ? inheritedPictures : undefined,
+        production: fragmented ? production : undefined,
         productionDropped: readbacks && 'dropped' in readbacks ? readbacks.dropped : undefined,
         productionObservationError: readbacks && 'observationError' in readbacks ? readbacks.observationError : undefined,
         logs: await page.locator('#logs').innerText() }, null, 2), contentType: 'application/json' })

@@ -799,6 +799,8 @@ jobs:
         with:
           name: independent-cutscene-readback
           path: |
+            out/verification/video-tracks/inherited.mp4*
+            out/verification/video-tracks/video-inherited.mp4*
             out/verification/video-tracks/wmv9*
             out/verification/video-tracks/vc1*
             out/verification/video-tracks/legacy-wmv9*
@@ -1117,6 +1119,12 @@ jobs:
         run: |
           mkdir -p out/ci
           node --import tsx --test --test-name-pattern='ASF with WMV1|Windows Media 9|VC-1 Advanced Profile|QuickTime|AVI with MS Video 1' tests/conformance/legacy-media.test.ts tests/conformance/legacy-video-port.test.ts 2>&1 | tee out/ci/cutscene-comparison.log
+      - name: Compare selected video frames and audio samples in fragments with inherited offsets
+        if: ${{ !cancelled() }}
+        run: |
+          mkdir -p out/ci
+          node --import tsx --test --test-reporter=tap --test-name-pattern='inherited' \
+            tests/conformance/video-audio-track.test.ts 2>&1 | tee out/ci/cutscene-inherited-tracks.tap
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         if: ${{ !cancelled() }}
         with:
@@ -1173,7 +1181,7 @@ jobs:
         if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
         run: |
           node --import tsx --test --test-concurrency=2 --test-reporter=tap \
-            tests/conformance/distribution.test.ts tests/conformance/wave-conditional-unit.test.ts \
+            tests/conformance/distribution.test.ts tests/conformance/boot-project.test.ts tests/conformance/wave-conditional-unit.test.ts \
             tests/integration/wave-conditional-unit.test.ts | tee out/ci/game-patches-and-conditional-music.tap
       - name: Read libcdio's original Nero music and XA data images
         if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}

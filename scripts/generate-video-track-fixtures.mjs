@@ -13,6 +13,7 @@ mkdirSync(directory, { recursive: true })
 const original = resolve('tests/fixtures/video/colors.mp4'),
   regular = resolve(directory, 'multitrack.mp4'), fragmented = resolve(directory, 'fragmented.mp4'),
   separate = resolve(directory, 'separate-fragments.mp4'),
+  inherited = resolve(directory, 'inherited.mp4'),
   interleaved = resolve(directory, 'interleaved.mp4'),
   common = ['-hide_banner', '-loglevel', 'error', '-y'], commands = []
 const run = (args) => {
@@ -30,7 +31,10 @@ run(['-i', regular, '-map', '0', '-c', 'copy', '-movflags', '+empty_moov+default
 run(['-i', regular, '-map', '0', '-c', 'copy', '-movflags', '+empty_moov+default_base_moof+frag_keyframe+separate_moof', separate])
 run(['-i', regular, '-map', '0', '-c', 'copy', '-movflags', '+empty_moov+default_base_moof+frag_keyframe',
   '-frag_interleave', '1', interleaved])
-const files = [regular, fragmented, separate, interleaved].map((file) => {
+// Normal FFmpeg muxing without tfhd base offsets: later tracks inherit the
+// preceding traf's media end. Do not patch a default-base fixture to author it.
+run(['-i', regular, '-map', '0', '-c', 'copy', '-movflags', '+empty_moov+omit_tfhd_offset+frag_keyframe', inherited])
+const files = [regular, fragmented, separate, interleaved, inherited].map((file) => {
   const bytes = readFileSync(file), metadata = JSON.parse(execFileSync('ffprobe', [
     '-v', 'error', '-show_streams', '-show_format', '-of', 'json', file,
   ], { encoding: 'utf8', timeout: 30000 }))
@@ -104,7 +108,7 @@ run(['-f', 'rawvideo', '-pixel_format', 'rgb24', '-video_size', '64x48', '-frame
   '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '12', '-pix_fmt', 'yuv420p',
   '-g', '12', '-bf', '0', '-threads', '1', '-movflags', '+faststart', numberedVariable])
 
-const presentation = [regular, fragmented, separate, interleaved,
+const presentation = [regular, fragmented, separate, interleaved, inherited,
   numberedRegular, numberedFragmented, numberedSeparate, numberedInterleaved, numberedVariable].map((file) => {
   const name = file.split('/').at(-1), frameDirectory = resolve(directory, name + '.frames'),
     bytes = readFileSync(file), sha256 = createHash('sha256').update(bytes).digest('hex'),
@@ -148,6 +152,7 @@ const videoRegular = resolve(directory, 'video-multitrack.mp4'),
   videoFragmented = resolve(directory, 'video-fragmented.mp4'),
   videoInterleaved = resolve(directory, 'video-interleaved.mp4'),
   videoSeparate = resolve(directory, 'video-separate.mp4'),
+  videoInherited = resolve(directory, 'video-inherited.mp4'),
   videoReferences = [0, 1].map((index) => resolve(directory, `video-reference-${index}.mp4`)),
   videoPatterns = [
     { index: 0, width: 64, height: 48, fps: 12, frames: 72,
@@ -166,13 +171,14 @@ for (const [file, flags, extra] of [
   [videoFragmented, '+empty_moov+default_base_moof+frag_keyframe', []],
   [videoInterleaved, '+empty_moov+default_base_moof+frag_keyframe', ['-frag_interleave', '1']],
   [videoSeparate, '+empty_moov+default_base_moof+frag_keyframe+separate_moof', []],
+  [videoInherited, '+empty_moov+omit_tfhd_offset+frag_keyframe', []],
 ]) run(['-i', videoRegular, '-map', '0', '-c', 'copy', '-movflags', flags, ...extra, file])
 for (const [index, file] of videoReferences.entries())
   run(['-i', videoRegular, '-map', `0:v:${index}`, '-map', '0:a', '-c', 'copy', '-movflags', '+faststart', file])
 // Preserve the historical regular references above. New references are copied
 // from each actual container, whose mux offsets can differ even for identical
 // encoded frames. No candidate selector or timeline parser generates them.
-const videoContainers = [videoRegular, videoFragmented, videoInterleaved, videoSeparate],
+const videoContainers = [videoRegular, videoFragmented, videoInterleaved, videoSeparate, videoInherited],
   containerReferences = videoContainers.flatMap((source) => [0, 1].map((index) => ({
     source, index, file: source.replace(/\.mp4$/, `-reference-${index}.mp4`),
   })))

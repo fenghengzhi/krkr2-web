@@ -15,6 +15,73 @@ function packed(bytes: Buffer, name = 'release.ZIP'): Resource {
     read: async () => { throw new Error('Unexpected whole ZIP read') } }
 }
 
+test('automatic project selection opens a named XP3 by its actual startup member without reading game payloads', async (t) => {
+  const reader = createSessionArchiveReader(); t.after(() => reader.dispose())
+  const game = xp3Fixture({ 'audio/voice.bin': Buffer.alloc(2 * 1024 ** 2), 'STARTUP.tjs': '42' }),
+    name = 'Editions/Novel.xp3', reads: Array<[number, number]> = [],
+    main: Resource = { ...packed(game.bytes, name), source: { size: game.bytes.length, async read(offset, length) {
+      reads.push([offset, length]); return game.bytes.subarray(offset, offset + length)
+    } } },
+    patch = packed(xp3Fixture({ 'startup.tjs': '0', 'first.ks': 'patched' }).bytes, 'Editions/Patch.xp3'),
+    art = packed(xp3Fixture({ 'image/portrait.bmp': 'art' }).bytes, 'Editions/Artwork.xp3'),
+    files = [art, main, patch], auto = await prepareProject(files, { mode: 'auto' }, reader, checkpoint)
+  assert.deepEqual(auto.project, { directory: name + '>', executableDirectory: 'Editions/' })
+  assert.equal(auto.resources.find(file => file.name === name), main)
+  assert(reads.length > 0)
+  assert(reads.every(([start, length]) => start + length <= 19 || start >= game.indexOffsets[0]!))
+  for (const selection of [{ mode: 'auto' as const, executable: 'novel.XP3' },
+    { mode: 'auto' as const, executableDirectory: 'editions/', executable: 'Novel.xp3' },
+    { mode: 'root' as const, ...auto.project! }]) {
+    const reopened = await prepareProject([...files].reverse(), selection, reader, checkpoint)
+    assert.deepEqual(reopened.project, auto.project)
+  }
+  await assert.rejects(prepareProject(files, { mode: 'auto', executable: 'game://./Novel.xp3' }, reader, checkpoint), /未找到/)
+  const bonus = packed(xp3Fixture({ 'startup.tjs': '99' }).bytes, 'Editions/Bonus.xp3')
+  await assert.rejects(prepareProject([bonus, ...files], { mode: 'auto' }, reader, checkpoint), /多个 XP3 游戏包/)
+  const chosen = await prepareProject([bonus, ...files], { mode: 'auto', executable: name }, reader, checkpoint)
+  assert.deepEqual(chosen.project, auto.project)
+  const legacy = await prepareProject(files, { mode: 'root', directory: '', executableDirectory: '' }, reader, checkpoint)
+  assert.deepEqual(legacy.project, { directory: '', executableDirectory: '' })
+  assert.deepEqual(await prepareProject(files, { mode: 'collection' }, reader, checkpoint), { resources: files })
+})
+
+test('a ZIP or self-extracting release can select a named XP3 next to other projects and keep its save identity', async (t) => {
+  const reader = createSessionArchiveReader(); t.after(() => reader.dispose())
+  const game = xp3Fixture({ 'scenario/boot.tjs': '42' }).bytes, sample = xp3Fixture({ 'scenario/boot.tjs': '99' }).bytes,
+    packedEntries = [member('Story/Main.xp3', game), member('Story/Bonus.xp3', sample),
+      member('Story/Reader.exe', 'ordinary game launcher'), member('Story/Setup.exe', 'setup utility'),
+      member('Docs/notes.txt', 'notes')],
+    zip = distributionZip(packedEntries), note = packed(Buffer.from('release notes'), 'readme.txt')
+  for (const file of [packed(zip, 'release.zip'), packed(Buffer.concat([Buffer.from('MZ inert wrapper'), zip]), 'release.exe')]) {
+    const explicit = { mode: 'auto' as const, executable: file.name + '>Story/main.XP3' },
+      mount = await prepareProject([note, file], explicit, reader, checkpoint, 'scenario/boot.tjs')
+    assert.deepEqual(mount.project, { directory: 'Story/Main.xp3>', executableDirectory: 'Story/', distribution: file.name })
+    const reopened = await prepareProject([file, note], { mode: 'root', ...mount.project! }, reader, checkpoint)
+    assert.deepEqual(reopened.project, mount.project)
+    const base = 'game-' + '5'.repeat(64)
+    assert.equal(await projectIdentity(base, reopened.project), await projectIdentity(base, mount.project))
+    const alternate = await prepareProject([file, note], { mode: 'auto', executable: file.name + '>Story/Bonus.xp3' }, reader, checkpoint)
+    assert.notEqual(await projectIdentity(base, alternate.project), await projectIdentity(base, mount.project))
+    const inner = await prepareProject([file], { mode: 'root', directory: 'scenario/', executable: explicit.executable }, reader, checkpoint)
+    assert.deepEqual(inner.project, { ...mount.project, directory: 'Story/Main.xp3>scenario/' })
+    const manual = copyProjectSelection({ mode: 'root', directory: file.name + '>Story/Main.xp3>scenario/', executable: 'Reader.exe' })
+    assert.deepEqual(copyProjectSelection(manual), manual)
+    assert.throws(() => copyProjectSelection({ mode: 'root', directory: file.name + '>Story/Main.xp3>', distribution: 'another.zip' }), /不一致/)
+    const withLauncher = await prepareProject([file, note], manual, reader, checkpoint)
+    assert.deepEqual(withLauncher.project, { ...inner.project, executable: 'game://./Story/Reader.exe' })
+    const restored = await prepareProject([file, note], { mode: 'root', ...withLauncher.project! }, reader, checkpoint)
+    assert.deepEqual(restored.project, withLauncher.project)
+    await assert.rejects(prepareProject([file], { mode: 'auto', executable: file.name + '>Main.xp3' }, reader, checkpoint), /未能.*读取游戏/)
+    await assert.rejects(prepareProject([file], { mode: 'auto', executable: file.name + '>absent.xp3' }, reader, checkpoint), /未能.*读取游戏/)
+    await assert.rejects(prepareProject([file], { mode: 'auto' }, reader, checkpoint, 'scenario/boot.tjs'), /多个 XP3 游戏包/)
+  }
+  const single = packed(distributionZip([packedEntries[0]!, member('Story/Voice.xp3', xp3Fixture({ 'say.ogg': 'voice' }).bytes)]))
+  const selected = await prepareProject([single, note], { mode: 'auto' }, reader, checkpoint, 'scenario/boot.tjs')
+  assert.equal(selected.project?.directory, 'Story/Main.xp3>')
+  await assert.rejects(prepareProject([single, packed(Buffer.from('not a game'), 'Story.xp3')],
+    { mode: 'auto', executable: 'Story.xp3' }, reader, checkpoint), /不是有效的 XP3/)
+})
+
 test('selected external XP3 patches follow their installed game and saved library project', async (t) => {
   const reader = createSessionArchiveReader(); t.after(() => reader.dispose())
   const patched = (text: string, name: string) => packed(xp3Fixture({ 'first.ks': text, 'settings.reg': 'REGEDIT4\r\n' }).bytes, name)

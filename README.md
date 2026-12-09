@@ -6,6 +6,8 @@
 
 当前已跑通真实 TJS 脚本、异步资源读取、XP3/ZIP、图层/像素、浏览器文字、KAGParser、输入/焦点/模态、计时调度、菜单、Wave/MIDI 声音和 MP4 视频。图形部分包含 26 种像素运算、子树透明度、三种内置转场、截图/缩放/仿射、BMP/PNG/TLG 存档与图像缓存；原有 KAG 已跑通对话/选择、历史记录、转场、缩略图保存和刷新读档。**完整图形与系统 API、流式媒体、旧视频编码及商业游戏兼容仍未完成。** 详细行为与限制见 [当前兼容范围](docs/compatibility/current.md)。
 
+第 206 批支持从自行命名的 XP3 启动及从合集中指定主包，并修订多轨分片 MP4 的配音选择。新增行为等待托管验证。[206 实现与托管证据](docs/decisions/206-named-xp3-and-fragmented-movies.md)
+
 第 205 批支持给 ZIP 或目录游戏加载单独发布的 XP3 剧情补丁，新增 Windows-1250 和 Windows-1254 本地化编码，并修订自定义转场时钟与条件配乐的起播行为。新增行为等待托管验证。[205 实现与托管证据](docs/decisions/205-external-kag-patches-and-playback.md)
 
 第 204 批接入使用 BZIP2 压缩的游戏 ZIP 和桌面存档包，修订原版 KAG 在事件恢复后继续转场，以及 MIDI 和光盘配乐的循环播放。新增行为等待托管验证。[204 实现与托管证据](docs/decisions/204-bzip2-games-transition-events-and-music.md)
@@ -184,6 +186,8 @@ Layer 与 Font 已分开管理原生生命周期：图层树使用弱关系，ch
 将远程游戏保存到游戏库时，如果中途断线，可重新打开页面并点游戏库里的“继续下载”。播放器会重新打开支持范围读取的来源，确认文件版本，校验磁盘上已保存的块，再下载剩余部分。含本地文件的游戏需重新选择同组文件后再保存。[下载恢复与版本校验](docs/decisions/154-remote-downloads-script-cursor-and-background-audio.md) · [大型游戏包的日期校验](docs/decisions/185-dated-game-downloads-and-playback.md)
 
 打开含 XP3、补丁和散装资源的 ZIP 发行包时，先在“游戏位置”选择“自动识别游戏目录或 ZIP 发行包”，再选择单个 ZIP 或填写远程链接。游戏库会记住包内的游戏目录。[ZIP 发行包的使用范围与验收](docs/decisions/134-zip-distributions-midi-and-game-playback.md)
+
+如果游戏主包叫 `Novel.xp3`，可在自动识别模式直接打开。合集里有多个主包时，在“游戏程序名或发行包”填写要玩的路径，例如 `Game.zip>Release/Novel.xp3`。补丁和存档会跟随选定的游戏目录。[按 XP3 项目启动](docs/decisions/206-named-xp3-and-fragmented-movies.md)
 
 如果发行包分成 `release.zip.001`、`release.zip.002` 等文件，选中全部编号卷即可。如果文件名是 `release.z01`、`release.z02` 等，还要一起选择最后的 `release.zip`。远程来源可在同一份游戏清单中列出各卷。游戏目录内的 `data.xp3.001` 等编号主包或补丁也按同样方式读取。[分卷游戏与存档](docs/decisions/156-split-game-archives-default-font-and-midi.md)
 

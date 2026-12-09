@@ -3,7 +3,8 @@ import { isDiscMedium, type CddaDisc } from '../ports/cdda.ts'
 import { selectBootDisc } from './boot-disc.ts'
 import { distributionDiscBindings } from './cdda.ts'
 import { mountExternalPatches, selectExternalPatches } from './external-patches.ts'
-import { copyGameProject, copyProjectSelection, findProjectExecutable, packagedDiscPath, selectProjectLazy, type GameProject, type ProjectSelection } from './project.ts'
+import { namedXp3Lookup } from './named-xp3.ts'
+import { copyGameProject, copyProjectSelection, findProjectExecutable, packagedProjectPath, selectProjectLazy, type GameProject, type ProjectSelection } from './project.ts'
 import { discAddress, extractStorageName, extractStoragePath, nativeDiscPath, parseStoragePath, toPublicStoragePath } from './public-path.ts'
 
 // Identify the launcher directory in an imported tree before applying KRKR's
@@ -194,10 +195,31 @@ async function prepareBaseProject(resources: Resource[], setting: ProjectSelecti
     choice.mode === 'root' && (choice.bootDisc || discAddress(choice.directory)) ||
     choice.executable && (isDiscMedium(choice.executable) || discAddress(choice.executable)) ||
     discAddress(choice.executableDirectory ?? ''))
+  const archiveEntry = relativeEntry && !entryInArchive ? entryName : ''
+  const findNamedXp3 = namedXp3Lookup(archiveEntry, reader, checkpoint)
+  const locate = async (files: Resource[], choice: ProjectLocation, source: 'zip' | 'files',
+    inspect: typeof probe, hint: string, relative: boolean, allowSingleExecutable: boolean) => {
+    if (choice.executable && /\.xp3$/i.test(choice.executable))
+      return findNamedXp3(files, choice)
+    const folder = choice.executableDirectory?.toLowerCase()
+    if (choice.mode === 'root' || choice.executable || !archiveEntry || !files.some(file =>
+      !file.aliasOf && !file.name.includes('>') && /\.xp3$/i.test(file.name) && (!folder || extractStoragePath(file.name).toLowerCase() === folder)))
+      return locateGame(files, choice, checkpoint, inspect, source, hint, relative, allowSingleExecutable)
+    const native = await locateGame(files, choice, checkpoint, inspect, source, hint, relative, false)
+    if (native && !folder) return native
+    if (folder) {
+      const preferred = await selectProjectLazy(files, choice, reader, checkpoint, inspect)
+      if (preferred && (preferred.directory !== preferred.executableDirectory ||
+          files.some(file => file.name.toLowerCase() === preferred.directory.toLowerCase() + archiveEntry))) return native
+    }
+    const named = await findNamedXp3(files, choice)
+    if (named || native || !allowSingleExecutable) return named ?? native
+    return locateGame(files, choice, checkpoint, inspect, source, hint, relative)
+  }
   const boot = (sources: Resource[], location: ProjectLocation, distribution?: string, optionalMedia = false) =>
     selectBootDisc(sources, location, distributionDiscBindings(discs, distribution), reader, checkpoint, readCue, async (files, choice) => {
       const hint = entryDisc ? entryDisc.path.split('>', 1)[0]!.toLowerCase() : entryName
-      const game = await locateGame(files, choice, checkpoint, probe, 'files', hint, relativeEntry || !!entryDisc, false)
+      const game = await locate(files, choice, 'files', probe, hint, relativeEntry || !!entryDisc, false)
       return game && select(files, game)
     }, entryDisc?.drive, distribution, optionalMedia, setting.discNameEncoding)
   const mountDistribution = async (archive: Resource, choice: ProjectLocation,
@@ -247,7 +269,7 @@ async function prepareBaseProject(resources: Resource[], setting: ProjectSelecti
         if (base === 'data.xp3' || base === 'data.exe' || pieces && /^data\.(?:xp3|exe)\.\d{3,}$/.test(base)) return true
         if (base.endsWith('.exe') && await candidateProbe(file)) return true
       }
-      return false
+      return !pieces && !!await findNamedXp3(files, choice)
     }
     let members: Resource[]
     try { members = reader.joinVolumes ? await reader.joinVolumes(index.entries, checkpoint) : [...index.entries] }
@@ -273,8 +295,9 @@ async function prepareBaseProject(resources: Resource[], setting: ProjectSelecti
     const containsDisc = members.some((file) => isDiscMedium(file.name))
     // A loose installed game wins over its bundled data disc. A lone setup
     // utility is only a fallback after looking for a game on the media.
-    let inner = explicitDisc ? undefined : await locateGame(members, choice, checkpoint, candidateProbe, 'zip',
+    let inner = explicitDisc ? undefined : await locate(members, choice, 'zip', candidateProbe,
       entryName, relativeEntry, !optionalZip && !containsDisc)
+    if (!inner && !explicitDisc && choice.executable && /\.xp3$/i.test(choice.executable)) return
     const disc = !inner && (explicitDisc || containsDisc && !frozen)
       ? await boot(members, choice, archive.name, optionalZip) : undefined
     if (!inner && !disc && containsDisc && !optionalZip && !explicitDisc)
@@ -309,8 +332,8 @@ async function prepareBaseProject(resources: Resource[], setting: ProjectSelecti
       !/^(?:[a-z][a-z0-9+.-]*:|[\\/])/i.test(selection.executable) ? selection.executable : undefined,
     bareZip = relativeZip && !relativeZip.includes('/') ? relativeZip : undefined,
     selectedExe = selection.executable && parseStoragePath(selection.executable, relativeZip ? selection.executableDirectory : '')
-  const optical = selectedExe ? packagedDiscPath(selectedExe) : undefined
-  const requestedFile = optical?.distribution ?? selectedExe
+  const packaged = selectedExe ? packagedProjectPath(selectedExe) : undefined
+  const requestedFile = packaged?.distribution ?? selectedExe
   const imported = (name: string | undefined) => {
     const matches = name ? originals.filter((file) => file.name.toLowerCase() === name.toLowerCase()) : [],
       exact = matches.find((file) => file.name === name)
@@ -323,10 +346,10 @@ async function prepareBaseProject(resources: Resource[], setting: ProjectSelecti
       executableDirectory: packageInDirectory ? '' : selection.executableDirectory } : selection
   if (selection.mode === 'auto' && selectedExe && /\.zip$/i.test(selectedExe) && !named)
     throw new Error('未找到指定的游戏发行包：' + selection.executable)
-  if (optical) {
-    if (!named) throw new Error('找不到所选光盘的发行包：' + optical.distribution)
-    const mounted = await mountDistribution(named, { ...selection, executable: toPublicStoragePath(optical.disc) })
-    if (!mounted) throw new Error('未能从所选发行包读取光盘：' + selectedExe)
+  if (packaged) {
+    if (!named) throw new Error('找不到所选发行包：' + packaged.distribution)
+    const mounted = await mountDistribution(named, { ...selection, executable: toPublicStoragePath(packaged.member) })
+    if (!mounted) throw new Error('未能从所选发行包读取游戏：' + selectedExe)
     return mounted
   }
   // A disc-qualified project or entry can select media from the only
@@ -342,7 +365,7 @@ async function prepareBaseProject(resources: Resource[], setting: ProjectSelecti
     if (!mounted) throw new Error('找不到指定的启动光盘。')
     return mounted
   }
-  if (selection.mode === 'root') return { resources, project: await select(resources, selection) }
+  if (selection.mode === 'root' && !/\.xp3$/i.test(selectedExe ?? '')) return { resources, project: await select(resources, selection) }
   // An explicit outer.zip>entry keeps that archive address resolvable.
   if (outer && /\.(?:zip|exe)$/i.test(outer.name) && !(entryInArchive && entryName === outer.name.toLowerCase())) {
     // A relative package beside the program directory keeps the old outer
@@ -351,7 +374,7 @@ async function prepareBaseProject(resources: Resource[], setting: ProjectSelecti
     const mounted = await mountDistribution(outer, packageSelection)
     if (mounted) return mounted
   }
-  const innerExecutable = selectedExe && /\.exe$/i.test(selectedExe) && !hasExecutable(originals, selectedExe),
+  const innerExecutable = selectedExe && /\.(?:exe|xp3)$/i.test(selectedExe) && !hasExecutable(originals, selectedExe),
     innerDirectory = !selection.executable && selection.executableDirectory && !hasDirectory(originals, selection.executableDirectory)
   if (!named && !outer && !entryInArchive && (innerExecutable || innerDirectory)) {
     // Choosing a program or its directory means the same thing beside a
@@ -368,7 +391,15 @@ async function prepareBaseProject(resources: Resource[], setting: ProjectSelecti
     }
     if (chosen) return chosen
   }
-  if (selection.executableDirectory) return { resources, project: await select(resources, selection) }
+  if (selectedExe && /\.xp3$/i.test(selectedExe)) {
+    const xp3 = await findNamedXp3(originals, selection)
+    if (!xp3) throw new Error('未找到指定的 XP3 游戏包：' + selectedExe)
+    return { resources, project: await select(resources, xp3) }
+  }
+  if (selection.executableDirectory) {
+    const choice = await locate(originals, selection, 'files', probe, entryName, relativeEntry, false)
+    return { resources, project: await select(resources, choice ?? selection) }
+  }
   const location = await locateGame(originals, selection, checkpoint, probe, 'files', entryName, relativeEntry)
   if (!location && !outer && !entryInArchive && !selection.executable) {
     // A release folder may include a readme alongside its installer. Loose
@@ -421,6 +452,8 @@ async function prepareBaseProject(resources: Resource[], setting: ProjectSelecti
   if (!location && !entryInArchive && !selection.executable) {
     const mounted = await boot(resources, selection)
     if (mounted) return mounted
+    const xp3 = await findNamedXp3(originals, selection)
+    if (xp3) return { resources, project: await select(resources, xp3) }
   }
   return { resources, project: await select(resources, location ?? selection) }
 }

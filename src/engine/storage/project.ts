@@ -71,20 +71,30 @@ function distributionPath(value: unknown): string {
   if (name.includes('>') || discAddress(name)) throw new Error('Expected an imported distribution ZIP')
   return name
 }
+/** In the player's project field the first delimiter selects the release.
+ * TJS sees just the installed XP3 and its root after the ZIP is expanded. */
+function packagedXp3Root(input: unknown) {
+  if (typeof input !== 'string' || input.length > 4096) return
+  const match = /^([^>]+\.(?:zip|exe))>([^>]+\.xp3)>([^>]*)$/i.exec(input)
+  if (!match) return
+  const archive = storageFilePath(match[2]!)
+  return { distribution: distributionPath(match[1]), directory: directory(archive + '>' + match[3]!),
+    programDirectory: extractStoragePath(archive) }
+}
 function executablePath(value: unknown, base: string): string {
   if (typeof value !== 'string' || value.length > 4096) throw new Error('Invalid executable selection')
   const path = storageFilePath(nativeDiscPath(value) ?? value, base)
   if (path.includes('>')) throw new Error('Executable cannot be an archive member')
   return toPublicStoragePath(path)
 }
-/** A player can choose a particular disc in a ZIP release, including a
- * self-extracting ZIP. This address only selects media during preparation. */
-export function packagedDiscPath(path: string): { distribution: string; disc: string } | undefined {
+/** Select a particular game archive or disc inside a ZIP release. The outer
+ * ZIP is expanded during preparation, before the game sees its own storage. */
+export function packagedProjectPath(path: string): { distribution: string; member: string } | undefined {
   const separator = path.indexOf('>')
   if (separator < 0 || discAddress(path)) return
-  const distribution = path.slice(0, separator), disc = path.slice(separator + 1)
-  if (/\.(?:zip|exe)$/i.test(distribution) && isDiscMedium(disc))
-    return { distribution, disc }
+  const distribution = path.slice(0, separator), member = path.slice(separator + 1)
+  if (/\.(?:zip|exe)$/i.test(distribution) && (isDiscMedium(member) || /\.xp3$/i.test(member)))
+    return { distribution, member }
 }
 function bootDiscPath(value: unknown): string {
   if (typeof value !== 'string' || value.length > 4096) throw new Error('Invalid boot disc')
@@ -115,28 +125,38 @@ export function copyProjectSelection(value?: ProjectSelection): ProjectSelection
   if (value.mode === 'collection' && patches.externalPatches) throw new Error('请先选择游戏位置，再添加外置补丁。')
   if (value.mode === 'collection') return { mode: 'collection', ...encodings }
   if (value.mode !== 'auto' && value.mode !== 'root') throw new Error('Unknown project selection')
-  const executableDirectory = directory(value.executableDirectory ?? '')
+  const packaged = value.mode === 'root' ? packagedXp3Root(value.directory) : undefined,
+    storedPackage = value.mode === 'root' && value.distribution !== undefined ? distributionPath(value.distribution) : undefined,
+    distribution = packaged?.distribution ?? storedPackage
+  if (packaged && storedPackage !== undefined && packaged.distribution !== storedPackage)
+    throw new Error('所选项目目录与发行包不一致。')
+  const executableDirectory = directory(value.executableDirectory === '' || value.executableDirectory === undefined
+    ? packaged?.programDirectory ?? '' : value.executableDirectory)
   if (executableDirectory.includes('>')) throw new Error('Executable directory cannot be inside an archive')
   let launcher: { executable?: string } = {}
   if (value.executable !== undefined) {
     const optical = typeof value.executable === 'string' && isDiscMedium(value.executable),
       relativeZip = value.mode === 'auto' && typeof value.executable === 'string' && /\.zip$/i.test(value.executable) &&
         !/^(?:[a-z][a-z0-9+.-]*:|[\\/])/i.test(value.executable)
-    if (optical && value.executable.includes('>') && value.executable.length <= 4096) {
+    if (typeof value.executable === 'string' && (optical || /\.xp3$/i.test(value.executable)) &&
+        value.executable.includes('>') && value.executable.length <= 4096) {
       const path = storageFilePath(value.executable)
-      if (!packagedDiscPath(path)) throw new Error('Expected an ISO, NRG, CUE or CCD inside a distribution ZIP')
+      if (!packagedProjectPath(path)) throw new Error('Expected an ISO, NRG, CUE, CCD or XP3 inside a distribution ZIP')
       launcher = { executable: toPublicStoragePath(path) }
     } else {
       const normalized = executablePath(value.executable, optical ? '' : executableDirectory)
       // Keep relative ZIPs distinguishable from explicit game:// addresses.
       // Actual imported files resolve the old directory-relative location;
       // only a missing bare name can also select an outer package at the root.
-      launcher = { executable: relativeZip ? value.executable.replaceAll('\\', '/') : normalized }
+      // A bare XP3 may identify its basename in a wrapped release. Preserve
+      // an absolute game://./ name as an exact path, including at the root.
+      const bareXp3 = !executableDirectory && /^[^\\/:>]+\.xp3$/i.test(value.executable)
+      launcher = { executable: relativeZip || bareXp3 ? value.executable.replaceAll('\\', '/') : normalized }
     }
   }
-  if (value.mode === 'root') return { mode: 'root', directory: directory(value.directory), executableDirectory, ...launcher, ...encodings, ...patches,
+  if (value.mode === 'root') return { mode: 'root', directory: packaged?.directory ?? directory(value.directory), executableDirectory, ...launcher, ...encodings, ...patches,
     ...(value.bootDisc === undefined ? {} : { bootDisc: bootDiscPath(value.bootDisc) }),
-    ...(value.distribution === undefined ? {} : { distribution: distributionPath(value.distribution) }) }
+    ...(distribution === undefined ? {} : { distribution }) }
   return { mode: 'auto', executableDirectory, ...launcher, ...encodings, ...patches }
 }
 

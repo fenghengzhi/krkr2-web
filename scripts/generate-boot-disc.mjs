@@ -17,13 +17,14 @@ const output = resolve('out/verification/disc-volumes'), hash = (bytes) => creat
 mkdirSync(output, { recursive: true })
 try {
   manifest.genisoimageVersion = run('genisoimage', ['--version']).toString()
-  for (const binary of [false, true]) {
-    const mode = binary ? 'bytecode' : 'source', name = `boot-${mode}.iso`,
+  for (const mode of ['source', 'bytecode', 'named']) {
+    const name = `boot-${mode}.iso`,
       input = join(output, `boot-${mode}-files`), project = join(input, discBootDirectory)
     rmSync(input, { recursive: true, force: true })
     cpSync(join(output, 'story-files'), input, { recursive: true })
     mkdirSync(project, { recursive: true })
-    const projectFiles = discBootProjectFiles(binary)
+    const projectFiles = discBootProjectFiles(mode === 'bytecode').map(file =>
+      mode === 'named' && file.name === 'data.xp3' ? { ...file, name: 'Novel.xp3' } : file)
     for (const file of projectFiles) writeFileSync(join(project, file.name), file.buffer)
     run('genisoimage', ['-quiet', '-input-charset', 'utf-8', '-J', '-V', discBootVolume, '-o', join(output, name), input])
     const listing = run('isoinfo', ['-i', join(output, name), '-J', '-f'])
@@ -46,7 +47,9 @@ try {
     }
     collect(input); files.sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0)
     const bytes = readFileSync(join(output, name))
-    manifest.images.push({ name, mode, bytes: bytes.length, sha256: hash(bytes), files, independentlyExtracted })
+    const row = { name, mode, bytes: bytes.length, sha256: hash(bytes), files, independentlyExtracted }
+    if (mode === 'named') manifest.namedProject = row
+    else manifest.images.push(row)
     save()
   }
   manifest.complete = true

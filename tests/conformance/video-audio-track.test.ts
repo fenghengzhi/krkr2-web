@@ -1,9 +1,11 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
-import { readFileSync } from 'node:fs'
+import { readFileSync, mkdirSync, writeFileSync } from 'node:fs'
 import { resolve } from 'node:path'
-import { selectMp4AudioTrack } from '../../src/formats/video/mp4-audio.ts'
+import { execFile } from 'node:child_process'
+import { promisify } from 'node:util'
+import { selectMp4AudioTrack, selectMp4Tracks } from '../../src/formats/video/mp4-audio.ts'
 import { readVideoTimeline } from '../../src/formats/video/mp4.ts'
 
 interface RawBox { kind: string; start: number; body: number; end: number }
@@ -62,12 +64,13 @@ function fragmentSamples(bytes: Uint8Array) {
     defaults = new Map<number, { duration: number; size: number }>()
   if (extension) for (const entry of inside(bytes, extension).filter((box) => box.kind === 'trex'))
     defaults.set(view.getUint32(entry.body + 4), { duration: view.getUint32(entry.body + 12), size: view.getUint32(entry.body + 16) })
-  for (const moof of boxes(bytes).filter((box) => box.kind === 'moof'))
+  for (const moof of boxes(bytes).filter((box) => box.kind === 'moof')) {
+    let precedingEnd = moof.start
     for (const traf of inside(bytes, moof).filter((box) => box.kind === 'traf')) {
       const items = inside(bytes, traf), tfhd = required(items, 'tfhd'), tfdt = required(items, 'tfdt'),
         flags = view.getUint32(tfhd.body) & 0xffffff, id = view.getUint32(tfhd.body + 4), standard = defaults.get(id)!
       assert(standard)
-      let at = tfhd.body + 8, base = moof.start, duration = standard.duration, size = standard.size,
+      let at = tfhd.body + 8, base = flags & 0x020000 ? moof.start : precedingEnd, duration = standard.duration, size = standard.size,
         time = bytes[tfdt.body] ? Number(view.getBigUint64(tfdt.body + 4)) : view.getUint32(tfdt.body + 4), previous: number | undefined
       if (flags & 1) { base = Number(view.getBigUint64(at)); at += 8 }
       if (flags & 2) at += 4
@@ -99,7 +102,9 @@ function fragmentSamples(bytes: Uint8Array) {
         runs.push({ id, run, base, offset, end: position, previous, explicit, index: runIndex++ })
         previous = position
       }
+      precedingEnd = previous ?? base
     }
+  }
   return { tracks: result, runs }
 }
 async function samples(bytes: Uint8Array) {
@@ -168,7 +173,35 @@ function fragmentTrackId(bytes: Uint8Array, traf: RawBox): number {
     .getUint32(required(inside(bytes, traf), 'tfhd').body + 4)
 }
 
-for (const name of ['multitrack.mp4', 'fragmented.mp4', 'separate-fragments.mp4', 'interleaved.mp4']) for (const index of [0, 1])
+/** Independently decode every retained picture and audio sample. The packet
+ * oracle above checks addresses; this checks that an actual player can read
+ * those addresses after the preceding traf has been removed. */
+async function compareDecoded(name: string, selected: Uint8Array, video: number, audio: number) {
+  const directory = resolve('out/ci/mp4-inherited'), stem = `${name}-v${video}-a${audio}`,
+    original = resolve('out/verification/video-tracks', name), output = resolve(directory, stem + '.mp4'),
+    run = promisify(execFile), observations: unknown[] = []
+  mkdirSync(directory, { recursive: true }); writeFileSync(output, selected)
+  try {
+    for (const kind of ['video', 'audio'] as const) {
+      const command = (file: string, index: number) => ['-v', 'error', '-i', file, '-map', `0:${kind[0]}:${index}`,
+        ...(kind === 'video' ? ['-threads:v', '1', '-vsync', '0', '-pix_fmt', 'rgba', '-f', 'rawvideo']
+          : ['-c:a', 'pcm_f32le', '-f', 'f32le']), 'pipe:1'],
+        beforeCommand = command(original, kind === 'video' ? video : audio), afterCommand = command(output, 0),
+        before = await run('ffmpeg', beforeCommand, { encoding: 'buffer', maxBuffer: 8 * 1024 ** 2, timeout: 30000 }),
+        after = await run('ffmpeg', afterCommand, { encoding: 'buffer', maxBuffer: 8 * 1024 ** 2, timeout: 30000 })
+      observations.push({ kind, commands: [beforeCommand, afterCommand],
+        original: { bytes: before.stdout.length, sha256: hash(before.stdout), stderr: before.stderr.toString() },
+        selected: { bytes: after.stdout.length, sha256: hash(after.stdout), stderr: after.stderr.toString() } })
+      assert(before.stdout.length > 64 * 48 * 4, `Real ${kind} must be decoded`)
+      assert.deepEqual(after.stdout, before.stdout, `Every decoded ${kind} byte must survive selection`)
+    }
+  } finally {
+    writeFileSync(resolve(directory, stem + '.json'), JSON.stringify({ name, video, audio,
+      selectedSha256: hash(selected), observations }, null, 2) + '\n')
+  }
+}
+
+for (const name of ['multitrack.mp4', 'fragmented.mp4', 'separate-fragments.mp4', 'interleaved.mp4', 'inherited.mp4']) for (const index of [0, 1])
   test(`${name}: selecting audio ${index} preserves the actual video and chosen audio samples`, async () => {
     const source = fixture(name), originals = tracks(source), audio = originals.filter((track) => track.kind === 'soun'),
       video = originals.filter((track) => track.kind === 'vide'), selected = audio[index]!, sourceHash = hash(source),
@@ -244,7 +277,41 @@ for (const name of ['multitrack.mp4', 'fragmented.mp4', 'separate-fragments.mp4'
       assert(inspected.runs.some((run) => run.index > 0 && run.explicit && run.offset !== run.previous),
         'The fixture must exercise a non-contiguous later explicit offset')
     }
+    if (name === 'inherited.mp4') {
+      let sharedFragments = 0, fragments = 0
+      const fields = new DataView(source.buffer)
+      for (const fragment of boxes(source).filter((box) => box.kind === 'moof')) {
+        const parts = inside(source, fragment).filter((box) => box.kind === 'traf')
+        fragments++
+        if (parts.length === 3) sharedFragments++
+        for (const part of parts) {
+          const header = required(inside(source, part), 'tfhd')
+          assert.equal(fields.getUint32(header.body) & 0x020001, 0)
+        }
+      }
+      assert(sharedFragments > 0 && fragments > 1, 'Actual muxing must share all three tracks and span multiple fragments')
+      await compareDecoded(name, chosen.bytes, 0, index)
+    }
   })
+
+test('inherited fragment bases survive removing the first video and an intervening audio track', async () => {
+  const name = 'video-inherited.mp4', source = fixture(name), sourceHash = hash(source),
+    original = await samples(source), reference = packetReference(name, source),
+    chosen = await selectMp4Tracks(source, { video: 1, audio: 1 })
+  assert(chosen)
+  assert.equal(original.video.length, 2); assert.equal(original.audio.length, 2)
+  for (const [id, packets] of original.tracks)
+    assert.deepEqual(packets.map(({ offset, size, data }) => ({ offset, size, data })), reference.get(id))
+  const selected = await samples(chosen.bytes)
+  assert.deepEqual(selected.video, [original.video[1]])
+  assert.deepEqual(selected.audio, [original.audio[1]])
+  for (const id of [...selected.video, ...selected.audio])
+    assert.deepEqual(selected.tracks.get(id), original.tracks.get(id))
+  for (const data of boxes(source).filter((box) => box.kind === 'mdat'))
+    assert.deepEqual(chosen.bytes.subarray(data.start, data.end), source.subarray(data.start, data.end))
+  assert.equal(hash(source), sourceHash)
+  await compareDecoded(name, chosen.bytes, 1, 1)
+})
 
 test('a disabled non-default audio track becomes the sole enabled in-movie choice', async () => {
   const bytes = fixture('multitrack.mp4'), audio = tracks(bytes).filter((track) => track.kind === 'soun'), selected = audio[1]!, view = new DataView(bytes.buffer)
@@ -349,19 +416,59 @@ test('tfra compatibility recovery rejects wrong times, runs, samples, offsets an
   }
 })
 
-test('fragment inheritance, missing explicit run offsets and invalid random-access ordinals reject', async () => {
-  const original = fixture('fragmented.mp4'), inherited = original.slice(),
-    moof = boxes(inherited).find((box) => box.kind === 'moof')!, trafs = inside(inherited, moof).filter((box) => box.kind === 'traf')
+test('missing explicit run offsets and invalid random-access ordinals reject', async () => {
+  const original = fixture('fragmented.mp4'),
+    moof = boxes(original).find((box) => box.kind === 'moof')!, trafs = inside(original, moof).filter((box) => box.kind === 'traf')
   assert.equal(trafs.length, 3)
-  const tfhd = required(inside(inherited, trafs[2]!), 'tfhd'), view = new DataView(inherited.buffer)
-  view.setUint32(tfhd.body, view.getUint32(tfhd.body) & ~0x020000)
-  await assert.rejects(selectMp4AudioTrack(inherited, 1), /Inherited/)
   const missing = original.slice(), trun = inside(missing, trafs[0]!).find((box) => box.kind === 'trun')!, missingView = new DataView(missing.buffer)
   missingView.setUint32(trun.body, missingView.getUint32(trun.body) & ~1)
   await assert.rejects(selectMp4AudioTrack(missing, 1), /explicit data offset/)
   const invalidIndex = original.slice(), entry = randomAccess(invalidIndex)[0]!
   invalidIndex.fill(0, entry.ordinalAt, entry.ordinalAt + entry.ordinalWidth)
   await assert.rejects(selectMp4AudioTrack(invalidIndex, 1), /random access entry/)
+})
+
+test('explicit zero sizes and empty runs establish an inherited base, but missing size metadata does not', async () => {
+  const original = fixture('inherited.mp4'), top = boxes(original), ftyp = required(top, 'ftyp'), moov = required(top, 'moov'),
+    audio = tracks(original).filter((track) => track.kind === 'soun'),
+    packet = packetReference('inherited.mp4', original).get(audio[1]!.id)![0]!,
+    prefix = append(original.subarray(ftyp.start, ftyp.end), original.subarray(moov.start, moov.end)),
+    payload = original.subarray(packet.offset, packet.offset + packet.size)
+  for (const kind of ['sample-zero', 'default-zero', 'empty', 'missing'] as const) {
+    const firstHeader = new Uint8Array(kind === 'default-zero' ? 12 : 8), firstFields = new DataView(firstHeader.buffer),
+      firstRun = new Uint8Array(kind === 'sample-zero' ? 16 : 12), firstRunFields = new DataView(firstRun.buffer),
+      nextHeader = new Uint8Array(8), nextFields = new DataView(nextHeader.buffer),
+      nextRun = new Uint8Array(20), nextRunFields = new DataView(nextRun.buffer), sequence = new Uint8Array(8)
+    firstFields.setUint32(0, kind === 'default-zero' ? 16 : 0); firstFields.setUint32(4, audio[0]!.id)
+    firstRunFields.setUint32(0, kind === 'sample-zero' ? 0x201 : 1)
+    firstRunFields.setUint32(4, kind === 'empty' ? 0 : 1)
+    nextFields.setUint32(4, audio[1]!.id)
+    nextRunFields.setUint32(0, 0x301); nextRunFields.setUint32(4, 1)
+    nextRunFields.setUint32(12, 1024); nextRunFields.setUint32(16, payload.length)
+    new DataView(sequence.buffer).setUint32(4, 1)
+    const fragment = () => box('moof', append(box('mfhd', sequence),
+      box('traf', append(box('tfhd', firstHeader), box('tfdt', new Uint8Array(8)), box('trun', firstRun))),
+      box('traf', append(box('tfhd', nextHeader), box('tfdt', new Uint8Array(8)), box('trun', nextRun))))),
+      relativeAddress = fragment().length + 8 + 7
+    firstRunFields.setInt32(8, relativeAddress)
+    // The following run starts at inherited-base + 0, after seven padding
+    // bytes. Explicit zero packets and count=0 runs both leave that address.
+    const bytes = append(prefix, fragment(), box('mdat', append(new Uint8Array(7).fill(0x5a), payload))),
+      defaults = required(inside(bytes, required(boxes(bytes), 'moov')), 'mvex'), view = new DataView(bytes.buffer),
+      previousDefault = inside(bytes, defaults).find((entry) => entry.kind === 'trex' && view.getUint32(entry.body + 4) === audio[0]!.id)!
+    view.setUint32(previousDefault.body + 16, 0)
+    if (kind === 'missing') {
+      await assert.rejects(selectMp4AudioTrack(bytes, 1), /known preceding sample sizes/)
+      continue
+    }
+    const selected = await selectMp4AudioTrack(bytes, 1)
+    assert(selected)
+    assert.deepEqual(fragmentSamples(selected.bytes).tracks.get(audio[1]!.id), [{
+      offset: prefix.length + relativeAddress, size: payload.length, dts: 0, cts: 0, duration: 1024, data: packet.data,
+    }])
+    const data = required(boxes(bytes), 'mdat')
+    assert.deepEqual(selected.bytes.subarray(data.start, data.end), bytes.subarray(data.start, data.end))
+  }
 })
 
 test('later explicit trun offsets cannot bypass validation through MP4Box inferred contiguous addresses', async () => {

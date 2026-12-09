@@ -1,6 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
+import { createHash } from 'node:crypto'
 import { createSessionArchiveReader } from '../../src/backends/files/archive-reader.ts'
 import type { Resource } from '../../src/engine/ports/storage.ts'
 import { prepareProject } from '../../src/engine/storage/distribution.ts'
@@ -20,6 +21,31 @@ function media(name: string, bytes: Uint8Array, reads: number[] = []): Resource 
 }
 const step = async () => {}
 const base = 'game-' + 'a'.repeat(64)
+
+test('a named original KAG project on a Joliet disc keeps its optical root and book location after reopening', async (t) => {
+  const reader = createSessionArchiveReader(); t.after(() => reader.dispose())
+  const directory = new URL('../../out/verification/disc-volumes/', import.meta.url)
+  const manifest = JSON.parse(readFileSync(new URL('boot-manifest.json', directory), 'utf8')) as {
+    complete: boolean; commit: string; namedProject: { name: string; sha256: string; independentlyExtracted: string[] }
+  }
+  assert(manifest.complete)
+  if (process.env.GITHUB_SHA) assert.equal(manifest.commit, process.env.GITHUB_SHA)
+  const record = manifest.namedProject
+  assert.equal(record.name, 'boot-named.iso')
+  assert(record.independentlyExtracted.includes('/DiscGame/Novel.xp3'))
+  const bytes = readFileSync(new URL(record.name, directory))
+  assert.equal(createHash('sha256').update(bytes).digest('hex'), record.sha256)
+  const image = media(record.name, bytes), mapping = [{ drive: 'G', cue: record.name }]
+  const selected = await prepareProject([image], { mode: 'auto' }, reader, step, 'startup.tjs', mapping)
+  assert.deepEqual(selected.project, { bootDisc: record.name, directory: 'file://./g/discgame/novel.xp3>',
+    executableDirectory: 'file://./g/discgame/' })
+  const explicit = await prepareProject([image], { mode: 'auto', executable: 'G:/DiscGame/Novel.xp3' }, reader, step, 'startup.tjs', mapping)
+  assert.deepEqual(explicit.project, selected.project)
+  const reopened = await prepareProject([image], { mode: 'root', ...selected.project! }, reader, step, 'startup.tjs',
+    [{ drive: 'H', cue: record.name }])
+  assert.equal(reopened.project?.directory, 'file://./h/discgame/novel.xp3>')
+  assert.equal(await projectIdentity(base, selected.project), await projectIdentity(base, reopened.project))
+})
 
 test('a single boot disc opens in collection and automatic mode without replacing an installed game', async (t) => {
   const reader = createSessionArchiveReader(); t.after(() => reader.dispose())

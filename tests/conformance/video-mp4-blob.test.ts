@@ -49,7 +49,7 @@ function compose(blob: Blob, patches: Mp4Patch[]) {
   return new Blob(parts, { type: 'video/mp4' })
 }
 
-for (const name of ['video-multitrack.mp4', 'video-fragmented.mp4', 'video-interleaved.mp4', 'video-separate.mp4'])
+for (const name of ['video-multitrack.mp4', 'video-fragmented.mp4', 'video-interleaved.mp4', 'video-separate.mp4', 'video-inherited.mp4'])
   test(`Blob metadata and track patches preserve every byte of ${name}`, async () => {
     const original = new Uint8Array(readFileSync(resolve('out/verification/video-tracks', name))),
       blob = new Blob([original]), top = boxes(original), observed = tracked(blob, top)

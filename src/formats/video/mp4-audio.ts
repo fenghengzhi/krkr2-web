@@ -44,8 +44,9 @@ const padding = ['free', 'skip', 'wide']
 
 /** Select self-contained MP4 audio/video tracks without relocating media bytes.
  * Field layouts: gpac/mp4box.js v2.4.1 src/boxes/{tkhd,tfhd,trun,trex,tfra,sidx}.ts.
- * Fragment addressing follows W3C's ISO BMFF byte-stream format section 4;
- * inherited bases across removed traf boxes are deliberately unsupported.
+ * Fragment addressing follows ISO BMFF and FFmpeg 5.1.9 mov_read_tfhd/trun.
+ * Inherited bases are resolved before removing tracks; retained run offsets
+ * are rebased without moving payloads or changing sample clocks.
  */
 export async function selectMp4Tracks(input: Uint8Array, selection: Mp4TrackSelection,
   options: Mp4AudioSelectionOptions = {}): Promise<SelectedMp4Tracks | undefined> {
@@ -364,7 +365,7 @@ async function selectTracks(bytes: Mp4Data, selection: Mp4TrackSelection,
     const boxes = items.filter((box) => box.kind === 'traf'), trafs: FragmentTrack[] = [],
       unique = new Map<number, FragmentTrack | null>()
     if (!boxes.length) throw new Error('MP4 fragment contains no tracks')
-    let ordinal = 0
+    let ordinal = 0, inheritedBase: number | undefined = moof.start, retainedBase: number | undefined = moof.start
     for (const box of boxes) {
       const items = children(box, ['tfhd', 'tfdt', 'trun']), tfhd = one(items, 'tfhd')!, flags = full(tfhd, [0], 0x03003b).flags
       need(tfhd, tfhd.body, 8)
@@ -372,26 +373,30 @@ async function selectTracks(bytes: Mp4Data, selection: Mp4TrackSelection,
       const empty = !!(flags & 0x010000)
       if (!byId.has(id) || !defaults.has(id)) throw new Error('Unknown MP4 fragment track')
       if ((flags & 1) && (flags & 0x020000)) throw new Error('Conflicting MP4 fragment bases')
-      if (!(flags & 1) && !(flags & 0x020000) && boxes.length !== 1) throw new Error('Inherited MP4 fragment data bases are unsupported')
-      let at = tfhd.body + 8, base = moof.start,
-        defaultSize = defaults.get(id)!.size, defaultDuration = defaults.get(id)!.duration
+      const inherited = !(flags & 0x020001), keep = !removed.has(id)
+      if (inherited && (inheritedBase === undefined || (keep && retainedBase === undefined)))
+        throw new Error('MP4 inherited fragment base requires known preceding sample sizes')
+      let at = tfhd.body + 8, base = inherited ? inheritedBase! : moof.start,
+        defaultSize = defaults.get(id)!.size, defaultDuration = defaults.get(id)!.duration,
+        defaultSizeKnown = defaultSize > 0
       if (flags & 1) {
         base = u64(tfhd, at)
         if (base > bytes.length) throw new Error('MP4 fragment base is outside file')
         at += 8
       }
+      const selectedBase = inherited && keep ? retainedBase! : base
       for (const bit of [2, 8, 16, 32]) if (flags & bit) {
         need(tfhd, at, 4)
         if (bit === 2 && (!view.getUint32(at) || view.getUint32(at) > byId.get(id)!.descriptions)) throw new Error('Invalid MP4 fragment sample description')
         if (bit === 8) defaultDuration = view.getUint32(at)
-        if (bit === 16) defaultSize = view.getUint32(at)
+        if (bit === 16) { defaultSize = view.getUint32(at); defaultSizeKnown = true }
         at += 4
       }
       exact(tfhd, at)
       const tfdt = one(items, 'tfdt')!, decodeVersion = full(tfdt, [0, 1]).version
       exact(tfdt, tfdt.body + (decodeVersion ? 12 : 8))
       let decodeTime = decodeVersion ? u64(tfdt, tfdt.body + 4) : view.getUint32(tfdt.body + 4), previousEnd = 0,
-        firstTime: number | undefined
+        firstTime: number | undefined, knownEnd = true
       const runs = items.filter((item) => item.kind === 'trun'), counts: number[] = []
       if (!runs.length) throw new Error('MP4 fragment has no sample runs')
       for (let i = 0; i < runs.length; i++) {
@@ -405,7 +410,17 @@ async function selectTracks(bytes: Mp4Data, selection: Mp4TrackSelection,
         if ((byId.get(id)!.samples += samples) > MAX_SAMPLES) throw new Error('MP4 track sample budget exceeded')
         exact(run, run.body + 8 + (flags & 1 ? 4 : 0) + (flags & 4 ? 4 : 0) + samples * width)
         let field = run.body + 8, position = previousEnd
-        if (flags & 1) { position = base + view.getInt32(field); field += 4 }
+        if (flags & 1) {
+          position = base + view.getInt32(field)
+          knownEnd = true
+          if (keep && selectedBase !== base) {
+            const offset = position - selectedBase
+            if (!Number.isSafeInteger(offset) || offset < -0x80000000 || offset > 0x7fffffff)
+              throw new Error('Selected MP4 run offset exceeds its signed 32-bit field')
+            writes.push({ at: field, value: offset, width: 4 })
+          }
+          field += 4
+        }
         if (flags & 4) field += 4
         if (!Number.isSafeInteger(position) || position < 0 || position > bytes.length)
           throw new Error('MP4 fragment run offset is outside the file')
@@ -420,6 +435,9 @@ async function selectTracks(bytes: Mp4Data, selection: Mp4TrackSelection,
           if (flags & 0x400) field += 4
           if (flags & 0x800) { composition = version ? view.getInt32(field) : view.getUint32(field); field += 4 }
           validateSample(position, size, decodeTime, decodeTime + composition, duration)
+          // Explicit zero sizes consume no data. An absent default (trex 0),
+          // with neither tfhd nor trun size metadata, cannot establish an end.
+          if (!(flags & 0x200) && !defaultSizeKnown) knownEnd = false
           const track = byId.get(id)!
           track.end = Math.max(track.end, decodeTime + composition + duration)
           track.decodeEnd = Math.max(track.decodeEnd, decodeTime + duration)
@@ -431,7 +449,11 @@ async function selectTracks(bytes: Mp4Data, selection: Mp4TrackSelection,
         previousEnd = position
         counts.push(samples)
       }
-      const keep = !removed.has(id)
+      // FFmpeg mov_read_moof initializes the implicit offset to moof start;
+      // mov_read_trun advances it to the final run's actual data end. Keep a
+      // separate chain for the selected file, including explicit-base tracks.
+      inheritedBase = knownEnd ? previousEnd : undefined
+      if (keep) retainedBase = inheritedBase
       const traf: FragmentTrack = { box, id, runs: counts, ordinal: keep ? ++ordinal : 0, firstTime }
       trafs.push(traf)
       unique.set(id, unique.has(id) ? null : traf)
