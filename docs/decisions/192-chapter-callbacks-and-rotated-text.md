@@ -19,3 +19,5 @@ Firefox 旧报告中，旋转 90° 的删除线边角读到透明度 38，参考
 同批第 4 分片通过 357 项、失败 8 项、跳过 4 项。四项空间声音验收将 TJS 返回的实数零 `+0.0` 按整数字符串比较，尚未执行到录音。新版按数值检查脚本和混音器的三维坐标，并继续核对七个阶段的实际声音。另四项过场验收中，解码器已呈现时间戳为 0.166667 秒的红色首帧，两块暂停的游戏图层仍显示原画面。原版只在播放状态下交付图层更新。新版分别验证打开后保留的两块标题画面、显式定位后的双图层像素，以及通过游戏按钮切换两条语言音轨。样片在 2 秒处再次出现红色，新增 2.5 秒的绿色画面用于区分实际跳转。[第 4 分片](https://github.com/fenghengzhi/krkr2-web/actions/runs/48192809837/job/147930469583) · [原版影片图层更新](https://github.com/krkrz/krkr2/blob/dec49af97e174d31059c3ccd7efc700ba3c6b788/kirikiri2/branches/2.32stable/kirikiri2/src/core/visual/win32/VideoOvlImpl.cpp#L679)
 
 第 187 至 189 批取回时仍在运行。三种浏览器的原版 KAG 兼容作业均已通过，WebKit 离线应用作业失败。第 190、191 批在本次快照中均为 `pending`。[第 187 至 189 批](https://github.com/fenghengzhi/krkr2-web/actions/runs/48192809837) · [第 190 批](https://github.com/fenghengzhi/krkr2-web/actions/runs/48195012058) · [第 191 批](https://github.com/fenghengzhi/krkr2-web/actions/runs/48197036028)
+
+第 192 批实现提交 `3fdc46d98ecbb7e1227b17350299caafc0bffc04` 已推送。托管运行登记时为 `pending`，结果留到下一批取回。[第 192 批托管运行](https://github.com/fenghengzhi/krkr2-web/actions/runs/48198736519)

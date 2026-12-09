@@ -4,6 +4,8 @@
 
 第 192 批处理 KAG 选章和书签、直角旋转字幕，并修订远程存档、过场、光标和声音的验收。第 187 至 189 批的 Chromium 第 3、4 分片合计 687 项通过、10 项失败、4 项跳过。第 190、191 批取回时仍在排队。[192 实现与托管证据](decisions/192-chapter-callbacks-and-rotated-text.md)
 
+第 192 批实现提交 `3fdc46d` 登记时为 `pending`，下批取回结果。[第 192 批托管验证](https://github.com/fenghengzhi/krkr2-web/actions/runs/48198736519)
+
 第 191 批处理模态对话框等待启用期间的焦点、流式 WAVE 定位后的起音和旧过场的末帧时间。第 187 至 189 批的生产构建通过，Chromium 和 Firefox 的离线验收各通过 22 项；游戏加载与播放作业通过 154/160 项。第 190 批取回时仍在排队。[191 实现与托管证据](decisions/191-modal-input-wave-and-cutscenes.md)
 
 第 191 批实现提交 `53ade17` 已推送，登记时为 `pending`，下批取回结果。[第 191 批托管验证](https://github.com/fenghengzhi/krkr2-web/actions/runs/48197036028)
