@@ -17,3 +17,5 @@ Roland GS 乐谱可以让多个乐器声部接收同一 MIDI 声道。在旧版 
 ## 已取回的托管结果
 
 第 190 批 Chromium 主浏览器第 2 分片共 418 项，406 项通过、12 项失败。其中 58 项 KAG 验收全部通过。四项图层颜色验收画出了章节按钮，点击后没有进入下一阶段。四项 AVI 验收在生成对照影片时中断。四项长 Vorbis 配乐验收在定位或回跳后录到了开头的静音。AVI 制片和 Vorbis 定位已有后续修订，章节按钮仍需结合后续命中记录定位。取回时，第 190 批仍在运行，第 191 至 198 批在排队。[Chromium 分片报告](https://github.com/fenghengzhi/krkr2-web/actions/runs/48195012058/job/147973735427)
+
+第 199 批实现提交 `72ab01c` 的托管验证已登记，初始状态为 `Waiting`，下一批取回结果。[第 199 批托管验证](https://github.com/fenghengzhi/krkr2-web/actions/runs/48214195783)

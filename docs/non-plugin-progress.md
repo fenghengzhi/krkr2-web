@@ -4,6 +4,8 @@
 
 第 199 批处理合集包内的版本选择、游戏面板关闭后的焦点交接和 MIDI 接收声道。新取回的第 190 批 Chromium 第 2 分片共 418 项，406 项通过、12 项失败。其中 58 项 KAG 验收通过。[199 实现与托管证据](decisions/199-game-editions-keyboard-focus-and-midi-parts.md)
 
+第 199 批实现提交 `72ab01c` 登记时显示 `Waiting`，下一批取回结果。[第 199 批托管验证](https://github.com/fenghengzhi/krkr2-web/actions/runs/48214195783)
+
 第 198 批处理带 AIFF-C 配乐的启动盘、光盘与旧过场中的 G.711 音频，以及暂停期间选择的存档迟到时覆盖新进度的问题。第 190 批 Chromium 游戏库的 138 项中有 134 项通过、4 项失败，Node 综合作业超时取消。[198 实现与托管证据](decisions/198-disc-audio-cutscene-dialogue-and-save-import.md)
 
 第 198 批实现提交 `e61f575` 登记时显示 `Waiting`，下一批取回结果。[第 198 批托管验证](https://github.com/fenghengzhi/krkr2-web/actions/runs/48212087830)
