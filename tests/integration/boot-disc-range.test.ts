@@ -6,6 +6,9 @@ import type { ArchiveReader, Resource } from '../../src/engine/ports/storage.ts'
 import { prepareProject } from '../../src/engine/storage/distribution.ts'
 import { discBootInput } from '../helpers/disc-boot.ts'
 import { headless } from '../helpers/headless.ts'
+import { HeadlessAudioBackend } from '../../src/backends/audio/headless.ts'
+import { aiffReference } from '../helpers/cdda-aiff.ts'
+import { AudioClock, settleAudioPages } from '../helpers/audio.ts'
 
 // A preceding audio track occupies exactly 150 physical sectors. The game
 // image starts at TRACK 02 INDEX 01, and every Mode 1 sector has a 16-byte header.
@@ -67,6 +70,34 @@ test('the VM opens a mixed-mode pressing at its data-track INDEX and writes prog
       [].load(System.dataPath+"disc-slot.txt")[0],locked,Scripts.evalStorage(drive+":/Routes/開幕.tjs")].join("|");})()`)
     assert.equal(result, 'D|file://./d/discgame/|file://./d/discgame/data.xp3>|file://./d/discgame/data.xp3>startup.tjs|game://./savedata/|42|1|42')
     assert(session.exportSaves().some((file) => file.path === 'savedata/disc-slot.txt'))
+  } finally { await session.stop() }
+})
+
+test('a mixed-mode disc imported with an AIFF-C audio sidecar boots the game and plays its selected track', async (t) => {
+  const iso = discBootInput(false).files[0]!.buffer
+  const cue = Buffer.from('FILE "pressing.bin" BINARY\nTRACK 01 AUDIO\nINDEX 01 00:00:00\nTRACK 02 MODE1/2352\nINDEX 01 00:02:00\n' +
+    'FILE "Music.AIFC" AIFF\nTRACK 03 AUDIO\nINDEX 01 00:00:00\n')
+  const resources = pressing(iso, [], { cue, name: 'pressing.bin' })
+  const { files, decoded } = aiffReference(), music = files.get('disc-alaw.aifc')!
+  resources.push({ name: 'media/Music.AIFC', size: music.length, read: async () => music })
+  const reader = createSessionArchiveReader(); t.after(() => reader.dispose())
+  const mount = await prepareProject(resources, { mode: 'collection' }, reader, async () => {})
+  assert.equal(mount.project?.bootDisc, 'media/CD.cue')
+  const clock = new AudioClock(), samples: number[] = []
+  const audio = new HeadlessAudioBackend({ now: () => clock.now, schedule: clock.schedule },
+    (left) => samples.push(...left), 44100)
+  const { session } = await headless({}, { audio, project: mount.project, now: () => clock.now, schedule: clock.schedule })
+  try {
+    session.mount(mount.resources)
+    const result = await session.evaluate(`(function(){
+      var drive=Storages.searchCD("KRKR_STORY"), route=Scripts.evalStorage(drive+":/Routes/開幕.tjs");
+      global.score=new CDDASoundBuffer(null);score.open(drive+":3");score.play();
+      return [route,score.status,score.totalTime,score.bits].join("|");})()`)
+    assert.equal(result, '42|play|3000|16')
+    await settleAudioPages(audio); clock.advance(20); await session.idle()
+    const reference = decoded.get('disc-alaw.aifc')!
+    assert.equal(samples.length, 882)
+    for (const [index, sample] of samples.entries()) assert.equal(sample, reference.readInt16LE(index * 4) / 32768)
   } finally { await session.stop() }
 })
 

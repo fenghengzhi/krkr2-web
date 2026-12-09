@@ -21,8 +21,8 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
       await expect(page.getByText('cd-select-ready', { exact: true })).toBeVisible()
       if (await page.locator('#sound-toggle').textContent() === '开启声音') await page.locator('#sound-toggle').click()
       await expect(page.locator('#sound-status')).toHaveText('声音已开启。')
-      for (const track of [2, 3, 4, 1]) {
-        const point = await pointerPixel(canvas, (track - 1) * 80 + 38, 32)
+      for (const track of [2, 3, 4, 1, 6, 7]) {
+        const point = await pointerPixel(canvas, (track - 1) % 4 * 80 + 38, track > 4 ? 96 : 32)
         await page.mouse.click(point.x, point.y)
         const late = track % 2 === 0
         await expect(page.getByText(`cd-choice:${track}:play:${late ? 1000 : 2000}:${track < 3 ? 24 : 16}`,

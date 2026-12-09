@@ -184,14 +184,17 @@ test('QuickTime chooses video conversion or audio-only conversion from the actua
     for (const [file, alias, codec] of [
       ['legacy-animation.mov', 'Opening.avi', 'rle '], ['legacy-part2.mp4', 'Ending.mp4', 'mp4v'],
       ['legacy-apple-video.mov', 'Memories.mov', 'rpza'], ['legacy-avc-pcm.mov', 'Credits.mp4', 'avc1'],
+      ['legacy-avc-pcm-alaw.mov', 'Dialogue.avi', 'avc1'],
     ] as const) {
       const bytes = Uint8Array.from(await readFile(new URL('../../out/verification/video-tracks/' + file, import.meta.url)))
-      let descriptions: string[] = []
+      let descriptions: string[] = [], audioDescriptions: string[] = []
       await readVideoTimeline(bytes, { acceptTracks(tracks) {
         descriptions = tracks.filter((track) => track.handler === 'vide').flatMap((track) => track.entries)
+        audioDescriptions = tracks.filter((track) => track.handler === 'soun').flatMap((track) => track.entries)
         return false
       } })
       assert.deepEqual(descriptions, [codec])
+      if (file === 'legacy-avc-pcm-alaw.mov') assert.deepEqual(audioDescriptions, ['alaw'])
       await f.port.command(open(alias, { blob: new Blob([bytes]), buffered: false }))
       const result = f.opens.at(-1)!
       assert.equal(result.name, alias)
@@ -205,7 +208,7 @@ test('QuickTime chooses video conversion or audio-only conversion from the actua
     await f.port.command(open('native.mov', { blob: native, buffered: false }))
     const last = f.opens.at(-1)!; assert(!(last.bytes instanceof Uint8Array))
     assert.equal(last.bytes.buffered, false); assert.equal(last.bytes.blob.size, native.size)
-    assert.deepEqual(seen, ['encode', 'encode', 'encode', 'copy'])
+    assert.deepEqual(seen, ['encode', 'encode', 'encode', 'copy', 'copy'])
   } finally { await f.close() }
 })
 
@@ -217,6 +220,14 @@ test('QuickTime conversion preserves native and mixed-codec tracks outside the c
   assert.equal(quickTimeVideoConversion([track('vide', 'avc1'), track('soun', 'mp4a'), track('soun', 'ima4')]), 'copy')
   assert.equal(quickTimeVideoConversion([track('soun', 'lpcm'), track('vide', 'avc3')]), 'copy')
   assert.equal(quickTimeVideoConversion([track('vide', 'avc1', 'avc1'), track('soun', 'ima4')]), 'encode')
+  for (const audio of ['alaw', 'ulaw']) {
+    for (const video of ['avc1', 'avc3'])
+      assert.equal(quickTimeVideoConversion([track('vide', video), track('soun', audio)]), 'copy')
+    assert.equal(quickTimeVideoConversion([track('vide', 'rpza'), track('soun', audio)]), 'encode')
+    assert.equal(quickTimeVideoConversion([track('vide', 'avc1', 'avc1'), track('soun', audio)]), 'encode')
+    assert.equal(quickTimeVideoConversion([track('vide', 'avc1'), track('soun', audio, 'enca')]), undefined)
+    assert.equal(quickTimeVideoConversion([track('soun', audio)]), undefined)
+  }
   for (const tracks of [
     [track('vide', 'avc1'), track('soun', 'mp4a')], [track('vide', 'av01', 'rle ')],
     [track('vide', 'mp4v'), track('soun', 'Opus')], [track('vide', 'mp4v'), track('soun', 'enca')],

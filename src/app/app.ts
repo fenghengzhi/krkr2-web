@@ -125,7 +125,8 @@ export function mountApp(root: HTMLDivElement): void {
   let player: Player | undefined
   let currentLaunch: { entry: string; backend: BackendPreference } | undefined
   let saveJob: Player | undefined
-  let savePickerOwner: Player | undefined
+  let saveImportOwner: Player | undefined, saveImportRevision = 0
+  let savePickerOwner: { player: Player; revision: number } | undefined
   let lastFiles: GameInput | undefined
   let snapshot: SessionSnapshot | undefined
   let currentCddaDiscs: readonly CddaDisc[] | undefined
@@ -280,6 +281,11 @@ export function mountApp(root: HTMLDivElement): void {
     const nativeSaves = el<HTMLSelectElement>('save-format').value === 'native'
     const savesBusy = !player || busy || saveJob === player
     const savesPaused = snapshot?.state === 'paused' && !stopRequested
+    const importOwner = savesPaused ? player : undefined
+    if (saveImportOwner !== importOwner) {
+      saveImportOwner = importOwner
+      saveImportRevision++
+    }
     versionSaves?.update(player?.session, savesPaused, savesBusy)
     zipSaves?.update(savesPaused ? player?.session : undefined, savesBusy, nativeSaves)
     nativeSaveDrop?.update(nativeSaves && savesPaused ? player?.session : undefined, savesBusy)
@@ -882,7 +888,8 @@ export function mountApp(root: HTMLDivElement): void {
     })
   })
   const chooseSave = (id: string) => {
-    savePickerOwner = player
+    if (!player || saveImportOwner !== player) return
+    savePickerOwner = { player, revision: saveImportRevision }
     el<HTMLInputElement>(id).click()
   }
   el('import-saves').addEventListener('click', () =>
@@ -895,7 +902,9 @@ export function mountApp(root: HTMLDivElement): void {
       const files = Array.from(input.files ?? []), owner = savePickerOwner
       input.value = ''
       savePickerOwner = undefined
-      if (!files.length || (owner && owner !== player)) return
+      if (!files.length || !player || saveImportOwner !== player ||
+        owner && (owner.player !== player || owner.revision !== saveImportRevision)) return
+      const selectedAt = saveImportRevision
       // Desktop backups commonly wrap the original savedata directory in
       // one or more folders. Inspect the actual directory once: flat archives
       // keep direct import, while a wrapped backup offers a data-relative root.
@@ -904,12 +913,26 @@ export function mountApp(root: HTMLDivElement): void {
         return
       }
       saveTransfer(async (current, check) => {
-        const native = id !== 'save-file'
-        const entries = native ? await readNativeSaves(files, id === 'native-save-folder', check, saveZipEncoding()) : await decodeBackup(current.gameId, files[0]!)
-        check()
-        await current.session.importSaves(entries, native ? 'data-directory' : 'all')
-        check()
-        logImport()
+        const sameSelection = () => saveImportOwner === current && saveImportRevision === selectedAt
+        const active = () => {
+          check()
+          if (!sameSelection()) throw new Error('存档导入已取消，请暂停游戏后重新选择文件')
+        }
+        let submitted = false
+        try {
+          active()
+          const native = id !== 'save-file'
+          const entries = native ? await readNativeSaves(files, id === 'native-save-folder', active, saveZipEncoding()) : await decodeBackup(current.gameId, files[0]!)
+          active()
+          // Resume retires a pending selection/read. Once handed to the
+          // Session, preserve the existing atomic import and report its result.
+          submitted = true
+          await current.session.importSaves(entries, native ? 'data-directory' : 'all')
+          check()
+          logImport()
+        } catch (error) {
+          if (submitted || sameSelection()) throw error
+        }
       })
     })
   }

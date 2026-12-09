@@ -1,4 +1,5 @@
 import { emptyLoops } from '../../engine/ports/audio.ts'
+import { aLawPcm, muLawPcm } from './g711.ts'
 import { audioTag, audioView, OwnedPcmSource, pcmSourceLimits, type PcmSourceContext } from './pcm-source.ts'
 
 interface AiffFormat {
@@ -33,6 +34,12 @@ function common(bytes: Uint8Array, aifc: boolean): AiffFormat {
   const view = audioView(bytes), channels = view.getUint16(0), frames = view.getUint32(2),
     bits = view.getUint16(6), rate = sampleRate(view), codec = aifc ? audioTag(bytes, 18) : 'NONE'
   if (channels < 1 || channels > 8) throw new Error('Unsupported AIFF channel count')
+  if (codec === 'ulaw' || codec === 'ULAW' || codec === 'alaw' || codec === 'ALAW') {
+    // Some writers record the coded width, others the expanded sample size.
+    // Each channel consumes one SSND byte for each COMM frame in either case.
+    const samples = codec.toLowerCase() === 'ulaw' ? muLawPcm : aLawPcm
+    return { channels, frames, bits: 16, rate, bytesPerSample: 1, sample: (view, at) => samples[view.getUint8(at)]! }
+  }
   if (codec === 'fl32' || codec === 'FL32' || codec === 'fl64' || codec === 'FL64') {
     if (bits !== Number(codec.slice(2))) throw new Error('Invalid AIFF floating-point width')
     return { channels, frames, bits, rate, bytesPerSample: bits / 8,

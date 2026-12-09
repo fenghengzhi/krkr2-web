@@ -783,7 +783,7 @@ jobs:
             out/verification/video-tracks/legacy-wmv1.wmv
             out/verification/video-tracks/legacy-wmv2.wmv
             out/verification/video-tracks/avi-adpcm-reference.json
-            out/verification/video-tracks/legacy-msvideo1.avi
+            out/verification/video-tracks/legacy-msvideo1*.avi
             out/verification/video-tracks/legacy-div3.avi
           if-no-files-found: error
           retention-days: 90
@@ -1150,6 +1150,7 @@ jobs:
         run: |
           node --import tsx --test --test-concurrency=2 --test-reporter=tap \
             tests/conformance/mp3-source.test.ts tests/conformance/mp3-tags.test.ts tests/integration/cdda-mp3.test.ts \
+            tests/conformance/cdda-aiff.test.ts tests/integration/cdda-aiff.test.ts \
             tests/integration/window-system-shortcuts.test.ts | tee out/ci/game-disc-and-keyboard.tap
       - name: Check startup options and opaque drawing through the Web player
         if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}

@@ -4,7 +4,7 @@ import { emptyLoops } from '../../engine/ports/audio.ts'
 import { nativeWaveLayout } from './wav-native.ts'
 const MAX_PCM_BYTES = 128 * 1024 * 1024
 
-/** RIFF/WAVE integer/float PCM, including WAVE_FORMAT_EXTENSIBLE containers.
+/** RIFF/WAVE integer/float PCM and generic G.711 disc tracks.
  * Keep original sample rate and frame numbers; Web Audio's decoder resamples.
  * Generic callers keep sampler loops; stock WaveSoundBuffer opts out. */
 export function decodeWav(bytes: Uint8Array, options: { samplerLoops?: boolean; narrowS32?: boolean; nativeRiff?: boolean } = {}): PcmAsset | undefined {
@@ -31,7 +31,7 @@ export function decodeWav(bytes: Uint8Array, options: { samplerLoops?: boolean; 
       limit = start + length
     if (limit > end) throw new Error(`Truncated WAVE ${tag} chunk`)
     if (tag === 'fmt ') {
-      format = readWaveFormat(bytes.subarray(start, limit))
+      format = readWaveFormat(bytes.subarray(start, limit), 'generic')
     } else if (tag === 'data') data = bytes.subarray(start, limit)
     else if (options.samplerLoops !== false && tag === 'smpl' && length >= 36) {
       const count = view.getUint32(start + 28, true)

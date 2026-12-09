@@ -107,7 +107,8 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
       await clickLink(0, '*save'); await state(7, 2)
       expect(await read('nativeStoredState()')).toBe('7|*checkpoint')
       const dataPath = (await read('System.dataPath')).replace(/^game:\/\/\.\//, ''),
-        backup = JSON.parse((await download('backup', 'native-all-files-before.json')).toString()) as { files: { path: string; base64: string }[] },
+        backupBytes = await download('backup', 'native-all-files-before.json'),
+        backup = JSON.parse(backupBytes.toString()) as { files: { path: string; base64: string }[] },
         zip = await download('native', 'native-data-directory-original.zip'), entries = nativeSaveZipFiles(zip),
         expected = new Map(backup.files.filter((file) => file.path.startsWith(dataPath))
           .map((file) => [file.path.slice(dataPath.length), Buffer.from(file.base64, 'base64')]))
@@ -139,6 +140,70 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
       // not distinguish restoration from reading the old database entry.
       await clickLink(1, '*change'); await state(99, 3)
       await clickLink(0, '*save'); await state(99, 4)
+      expect(await read('nativeStoredState()')).toBe('99|*checkpoint')
+      const newer = nativeSaveZipFiles(await download('native', 'native-before-cancelled-import.zip')),
+        format = binary ? 'backup' : 'native', inputId = binary ? 'save-file' : 'native-save-files',
+        previous = binary
+          ? { name: 'previous-progress.json', mimeType: 'application/json', buffer: backupBytes }
+          : { name: 'migration0.bmp', mimeType: 'image/bmp', buffer: bookmark! },
+        imported = page.locator('#logs p span').filter({ hasText: /^存档已导入/ }), importCount = await imported.count(),
+        choosePrevious = async () => {
+          await page.locator('#save-format').selectOption(format)
+          const pending = page.waitForEvent('filechooser', { timeout: 5000 })
+          await page.locator('#import-saves').click()
+          const chooser = await pending
+          expect(await chooser.element().getAttribute('id')).toBe(inputId)
+          return chooser
+        }
+      // A choice belongs to this pause, not every later pause of the same
+      // game. Playwright retains the real chooser while the player resumes.
+      await pause()
+      const oldChooser = await choosePrevious()
+      await resume(); await state(99, 4); await pause()
+      await oldChooser.setFiles(previous)
+      await expect(page.locator('#export-saves')).toBeEnabled()
+      expect(nativeSaveZipFiles(await download('native', 'native-after-retired-picker.zip'))).toEqual(newer)
+      await expect(imported).toHaveCount(importCount)
+
+      // Hold only this actual File's read result. No bytes, save transaction,
+      // or VM calls are replaced; a larger file can finish after Resume.
+      await page.evaluate(({ id, text }) => {
+        const global = window as typeof window & { __saveImportRead?: { entered: boolean; release(): void; dispose(): void } },
+          input = document.getElementById(id) as HTMLInputElement
+        let release!: () => void, restore = () => {}
+        const held = new Promise<void>((resolve) => { release = resolve })
+        const change = () => {
+          const file = input.files?.[0]
+          if (!file) throw new Error('Expected the selected save File')
+          const method = text ? 'text' : 'arrayBuffer', old = Object.getOwnPropertyDescriptor(file, method),
+            read = file[method].bind(file)
+          restore = () => { if (old) Object.defineProperty(file, method, old); else Reflect.deleteProperty(file, method) }
+          Object.defineProperty(file, method, { configurable: true, value: async () => {
+            const bytes = await read()
+            state.entered = true
+            await held
+            return bytes
+          } })
+        }
+        const state = { entered: false,
+          release() { restore(); release() },
+          dispose() { input.removeEventListener('change', change, true); restore(); release() } }
+        input.addEventListener('change', change, { capture: true, once: true })
+        global.__saveImportRead = state
+      }, { id: inputId, text: binary })
+      await (await choosePrevious()).setFiles(previous)
+      await expect.poll(() => page.evaluate(() => (window as typeof window & { __saveImportRead?: { entered: boolean } }).__saveImportRead?.entered)).toBe(true)
+      await expect(page.locator('#export-saves')).toBeDisabled()
+      await resume(); await state(99, 4)
+      await page.locator('#pause').click(); await expect(page.locator('#status')).toHaveText('已暂停')
+      await expect(page.locator('#import-saves')).toBeDisabled()
+      await page.evaluate(() => (window as typeof window & { __saveImportRead?: { release(): void } }).__saveImportRead?.release())
+      await expect(page.locator('#import-saves')).toBeEnabled()
+      expect(nativeSaveZipFiles(await download('native', 'native-after-retired-read.zip'))).toEqual(newer)
+      await expect(imported).toHaveCount(importCount)
+      imports.push({ cancelled: format, points: ['device selection', 'selected File read'],
+        sameGame: true, storedChapter: 99, unchangedFiles: [...newer.keys()] })
+      await resume(); await state(99, 4)
       expect(await read('nativeStoredState()')).toBe('99|*checkpoint')
       await pause()
       await importFiles([
@@ -241,6 +306,12 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
       await expect(page.getByText('native-save-story-finished:7', { exact: true })).toBeVisible()
       await expect.poll(() => read('nativeSaveState()')).toBe('7|FINISHED|3|*finish|0|0')
       await expect(page.locator('#logs .error')).toHaveCount(0); expect(errors).toEqual([])
+    } catch (error) { failures.push(error) }
+    try {
+      await page.evaluate(() => {
+        const global = window as typeof window & { __saveImportRead?: { dispose(): void } }
+        global.__saveImportRead?.dispose(); delete global.__saveImportRead
+      })
     } catch (error) { failures.push(error) }
     try {
       await info.attach('native-save-observations.json', { body: JSON.stringify({ backend, binary, observations, imports, errors,

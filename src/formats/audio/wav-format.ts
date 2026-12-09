@@ -1,4 +1,5 @@
 import type { AudioInfo, PcmEncoding } from '../../engine/ports/audio.ts'
+import { aLawPcm, muLawPcm } from './g711.ts'
 
 export interface WaveFormat {
   floating: boolean
@@ -10,6 +11,8 @@ export interface WaveFormat {
   /** Input plane for each canonical output plane; absent means intact copy. */
   channelOrder?: readonly number[]
   speakerMask?: number
+  /** One stored byte per channel expands to a signed 16-bit sample. */
+  codebook?: Float32Array
 }
 
 // Fixed WaveImpl::TVPWaveFormatToBuffer: an unspecified six-channel source is
@@ -22,7 +25,7 @@ const unmaskedSixChannelOrder = [0, 2, 1, 5, 3, 4] as const
 const waveGuidTail = [0, 0, 16, 0, 128, 0, 0, 170, 0, 56, 155, 113]
 export class WaveFormatError extends Error {}
 
-export function readWaveFormat(bytes: Uint8Array): WaveFormat | undefined {
+export function readWaveFormat(bytes: Uint8Array, reader: 'native' | 'generic'): WaveFormat | undefined {
   if (bytes.length < 16) throw new Error('WAVE format chunk is too short')
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength),
     channels = view.getUint16(2, true), sampleRate = view.getUint32(4, true),
@@ -38,14 +41,23 @@ export function readWaveFormat(bytes: Uint8Array): WaveFormat | undefined {
     bits = view.getUint16(18, true)
     speakerMask = view.getUint32(20, true)
   }
-  if (code !== 1 && code !== 3) return
+  let codebook: Float32Array | undefined
+  if (reader === 'generic') {
+    if (code === 6) codebook = aLawPcm
+    if (code === 7) codebook = muLawPcm
+  }
+  if (code !== 1 && code !== 3 && !codebook) return
+  if (codebook) {
+    if (containerBits !== 8) throw new WaveFormatError('G.711 WAVE requires eight bits per channel')
+    bits = 8
+  }
   const floating = code === 3
   if (!channels || channels > 8 || sampleRate < 1000 || sampleRate > 384000 ||
       (floating ? ![32, 64].includes(containerBits) || bits !== containerBits :
         ![8, 16, 24, 32].includes(containerBits) || bits < 8 || bits > containerBits))
     throw new WaveFormatError('Unsupported WAVE PCM format')
   if (align !== channels * containerBits / 8) throw new Error('Invalid WAVE block alignment')
-  return { channels, sampleRate, align, containerBits, bits, floating,
+  return { channels, sampleRate, align, containerBits, bits, floating, ...(codebook && { codebook }),
     ...(speakerMask ? { speakerMask } : {}),
     ...(channels === 6 && speakerMask === 0 ? { channelOrder: unmaskedSixChannelOrder } : {}) }
 }
@@ -58,7 +70,7 @@ export function waveInfo(format: WaveFormat, size: number): AudioInfo {
   // PCM available to the mixer so it cannot play a following RIFF chunk.
   const reportedSampleCount = Math.floor(size / Math.floor(channels * bits / 8))
   const pcmEncoding = (format.floating ? `f${format.containerBits}` : format.containerBits === 8 ? 'u8' : `s${format.containerBits}`) as PcmEncoding
-  return { channels, sampleRate, bits, sampleCount, pcmEncoding,
+  return { channels, sampleRate, sampleCount, bits: format.codebook ? 16 : bits, pcmEncoding: format.codebook ? 's16' : pcmEncoding,
     ...(format.speakerMask === undefined ? {} : { speakerMask: format.speakerMask }),
     ...(reportedSampleCount === sampleCount ? {} : { reportedSampleCount }) }
 }
@@ -72,7 +84,8 @@ export function copyWaveSamples(format: WaveFormat, bytes: Uint8Array, output: F
     for (let channel = 0; channel < channels; channel++) {
       const at = offset + (format.channelOrder?.[channel] ?? channel) * sampleBytes
       let value: number
-      if (floating) value = containerBits === 32 ? input.getFloat32(at, true) : input.getFloat64(at, true)
+      if (format.codebook) value = format.codebook[input.getUint8(at)]!
+      else if (floating) value = containerBits === 32 ? input.getFloat32(at, true) : input.getFloat64(at, true)
       else if (containerBits === 8) value = (input.getUint8(at) - 128) / 128
       else {
         const signed = containerBits === 16 ? input.getInt16(at, true) : containerBits === 32 ? input.getInt32(at, true) :

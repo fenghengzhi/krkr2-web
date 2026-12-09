@@ -3,6 +3,12 @@ import { readScreenshotPng } from './screenshot-png.ts'
 
 interface Readback {
   source: string
+  at: number
+  videoId: string | null
+  paused: boolean
+  seeking: boolean
+  reportedMediaTime: string | null
+  reportedFrames: string | null
   position: number
   width: number
   height: number
@@ -13,6 +19,7 @@ export interface HandoffProbe {
   /** Last real production readback of this exact encoded source, including
    * a retired decoder whose already-published Layer pixels remain visible. */
   readProduction(source: string): Readback | undefined
+  readProductions(): { records: Readback[]; dropped: number }
   capture(video: HTMLVideoElement, canvas: HTMLCanvasElement): {
     media: { position: number; paused: boolean; seeking: boolean; width: number; height: number; pixels: number[] }
     reads: { default: number[]; defaultRepeated: number[]; defaultRedrawn: number[];
@@ -62,7 +69,10 @@ export async function installHandoffReadbacks(page: Page): Promise<void> {
           // presenting more frames; distinct source ownership stays bounded.
           records.delete(source)
           if (records.size === 64) { records.delete(records.keys().next().value!); dropped++ }
-          records.set(source, { source, position: video.currentTime,
+          records.set(source, { source, at: performance.now(), videoId: video.getAttribute('data-video-id'),
+            paused: video.paused, seeking: video.seeking,
+            reportedMediaTime: video.getAttribute('data-presented-time'), reportedFrames: video.getAttribute('data-presented-frames'),
+            position: video.currentTime,
             width: image.width, height: image.height, willReadFrequently: contexts.get(this) === true,
             pixels: [...image.data] })
         } else dropped++
@@ -73,6 +83,9 @@ export async function installHandoffReadbacks(page: Page): Promise<void> {
       readProduction(source) {
         const value = records.get(source)
         return value && { ...value, pixels: value.pixels.slice() }
+      },
+      readProductions() {
+        return { records: [...records.values()].map((value) => ({ ...value, pixels: value.pixels.slice() })), dropped }
       },
       capture(video, canvas) {
         const source = video.currentSrc || video.src,

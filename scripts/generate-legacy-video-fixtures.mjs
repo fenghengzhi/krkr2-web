@@ -190,6 +190,10 @@ function generateMovieFixtures(directory, prefix) {
           // clipping; keep real P frames and the same strict marker readback.
           options: ['-c:v', 'msmpeg4', '-vtag', 'DIV3', '-q:v', '6', '-g', '12', '-bf', '0', '-pix_fmt', 'yuv420p',
             '-c:a', 'adpcm_ms', '-f', 'avi'] },
+        { file: 'legacy-msvideo1-mulaw.avi', aliases: [], video: 'msvideo1', videoTag: 'MSVC',
+          audio: 'pcm_mulaw', audioTagValue: 7, container: 'avi',
+          options: ['-c:v', 'msvideo1', '-vtag', 'MSVC', '-pix_fmt', 'rgb555le',
+            '-c:a', 'pcm_mulaw', '-f', 'avi'] },
       ],
       'mpeg2-xvid': [
         { file: 'legacy-mpeg2.mpg', aliases: [], video: 'mpeg2video', audio: 'mp2', container: 'mpeg', audioOffset: .3, bFrames: true,
@@ -213,6 +217,10 @@ function generateMovieFixtures(directory, prefix) {
           // PTS/DTS preservation instead of an accidentally all-I/P sample.
           options: ['-c:v', 'libx264', '-preset', 'veryfast', '-crf', '18', '-g', '12', '-bf', '2',
             '-x264-params', 'b-adapt=0', '-pix_fmt', 'yuv420p', '-c:a', 'pcm_s16be', '-f', 'mov'] },
+        { file: 'legacy-avc-pcm-alaw.mov', aliases: [], video: 'h264', videoTag: 'avc1',
+          audio: 'pcm_alaw', audioTag: 'alaw', bFrames: true,
+          options: ['-c:v', 'libx264', '-preset', 'veryfast', '-crf', '18', '-g', '12', '-bf', '2',
+            '-x264-params', 'b-adapt=0', '-pix_fmt', 'yuv420p', '-c:a', 'pcm_alaw', '-f', 'mov'] },
       ],
       wmv9: [{ file: 'legacy-wmv9.wmv', aliases: [], video: 'wmv3', videoTag: 'WMV3', audio: 'wmav2', container: 'asf' }],
       vc1: [{ file: 'legacy-vc1.wmv', aliases: [], video: 'vc1', videoTag: 'WVC1', audio: 'wmapro', container: 'asf' }],
@@ -280,6 +288,8 @@ function generateMovieFixtures(directory, prefix) {
       if (videos.length !== 1 || videos[0].codec_name !== item.video || videos[0].width !== width * scale ||
         videos[0].height !== height * scale || (item.container && metadata.format.format_name !== item.container) ||
         (item.videoTag && videos[0].codec_tag_string !== item.videoTag) ||
+        (item.audioTag && audios[0]?.codec_tag_string !== item.audioTag) ||
+        (item.audioTagValue !== undefined && Number(audios[0]?.codec_tag) !== item.audioTagValue) ||
         audios.length !== audioCodecs.length || !audioCodecs.every((name) => audios.some((a) => a.codec_name === name)) ||
         audios.some((a) => Number(a.sample_rate) !== rate || ((bilingual || windowsMaster) && a.channels !== 2)))
         throw new Error(`Unexpected hosted legacy stream inventory: ${item.file} ${JSON.stringify(metadata.streams)}`)
@@ -358,7 +368,9 @@ function generateMovieFixtures(directory, prefix) {
       const bytes = readFileSync(path(item.file))
       for (const alias of item.aliases) writeFileSync(path(alias), bytes)
       fixtures.push({ file: item.file, aliases: item.aliases, bytes: bytes.length, sha256: sha(bytes),
-        videoCodec: item.video, videoTag: videos[0].codec_tag_string, audioCodec: audios[0]?.codec_name ?? null, decodedAudio: decodedTracks[0],
+        videoCodec: item.video, videoTag: videos[0].codec_tag_string, audioCodec: audios[0]?.codec_name ?? null,
+        audioTag: audios[0]?.codec_tag_string ?? null, audioTagValue: audios[0] ? Number(audios[0].codec_tag) : null,
+        decodedAudio: decodedTracks[0],
         ...(bilingual && { audioTracks: decodedTracks }), audioInputOffset: item.audioOffset ?? 0,
         fps: itemFps, authoredVideoDuration: frames / itemFps, commonStart, normalizedVideoTimes,
         inferredTimestampIndices, timeScope, metadata, timeline,

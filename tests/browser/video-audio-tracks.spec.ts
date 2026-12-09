@@ -1,11 +1,15 @@
 import { test, expect, observeVideoFrames } from '../helpers/video-presentation-browser.ts'
 import type { Page } from '@playwright/test'
+import { createHash } from 'node:crypto'
+import { gzipSync } from 'node:zlib'
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { evaluate } from '../helpers/browser-expression.ts'
 import { installVideoAudioProbe, observeVideoAudio, observeVideoMedia, type VideoAudioObservation } from '../helpers/video-audio-probe.ts'
 import { legacyFrameCode } from '../helpers/legacy-video-game.ts'
 import { pointerPixel } from '../helpers/pointer-pixel.ts'
+import { installHandoffReadbacks, type ProbeWindow } from '../helpers/video-handoff-capture.ts'
+import { installVideoSeekRegistrations, observeVideoSeekRegistrations } from '../helpers/video-seek-registration.ts'
 
 async function audible(page: Page, frequency: number) {
   await page.locator('canvas').scrollIntoViewIfNeeded()
@@ -26,14 +30,15 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
 for (const container of ['multitrack', 'fragmented', 'interleaved', 'bilingual-mpeg']) {
   test(`${backend}/${binary ? 'bytecode' : 'source'}/${container}: VideoOverlay switches ${container === 'bilingual-mpeg' ? 'AC-3 and DVD LPCM dialogue' : 'real AAC tracks'} while preserving its media clock and layer`, async ({ page }, info) => {
     test.setTimeout(container === 'bilingual-mpeg' ? 180000 : 90000)
-    const bilingual = container === 'bilingual-mpeg', directory = resolve('out/verification/video-tracks'),
+    const bilingual = container === 'bilingual-mpeg', fragmented = container === 'fragmented',
+      directory = resolve('out/verification/video-tracks'),
       name = bilingual ? 'legacy-bilingual.mpg' : 'tracks.mp4',
       reference = bilingual ? JSON.parse(readFileSync(resolve(directory, 'dvd-audio-reference.json'), 'utf8')) as {
         complete: boolean; fixtures: { normalizedVideoTimes: number[]; audioTracks: { tone: number }[] }[]
       } : undefined
     const tones = reference?.fixtures[0]?.audioTracks.map((track) => track.tone) ?? [440, 880]
     if (bilingual) { expect(reference?.complete).toBe(true); expect([...tones].sort()).toEqual([440, 880]) }
-    const errors: string[] = [], observations: { stage: string; value: VideoAudioObservation }[] = [],
+    const failures: unknown[] = [], errors: string[] = [], observations: { stage: string; value: VideoAudioObservation }[] = [],
       capture = async (stage: string) => observations.push({ stage, value: await observeVideoAudio(page) }),
       source = String.raw`
 var win=new Window();win.visible=true;win.setInnerSize(96,${bilingual ? 88 : 64});
@@ -53,7 +58,9 @@ dub.onClick=function(){global.movie.position=2000;var before=global.movie.positi
 Debug.message("tracks-ready="+movie.numberOfAudioStream+","+movie.enabledAudioStream);
 `
     await installVideoAudioProbe(page)
+    if (fragmented) await installVideoSeekRegistrations(page)
     await observeVideoFrames(page)
+    if (fragmented) await installHandoffReadbacks(page)
     page.on('pageerror', (error) => errors.push(error.message))
     await page.goto(`/?backend=${backend}`)
     test.skip(backend === 'jspi' && !(await page.evaluate(() => 'Suspending' in WebAssembly)), 'JSPI unavailable')
@@ -137,10 +144,31 @@ Debug.message("tracks-ready="+movie.numberOfAudioStream+","+movie.enabledAudioSt
       expect(stopped.revokedUrls).toBe(stopped.createdUrls)
       expect(errors).toEqual([])
       await capture('stopped')
-    } finally {
+    } catch (error) { failures.push(error) }
+    try {
+      const media = await observeVideoMedia(page).catch((error: unknown) => ({ observationError: String(error) })),
+        registrations = fragmented ? await observeVideoSeekRegistrations(page)
+          .catch((error: unknown) => ({ observationError: String(error) })) : undefined,
+        readbacks = fragmented ? await page.evaluate(() => (window as unknown as ProbeWindow).handoffReadbacks.readProductions())
+          .catch((error: unknown) => ({ observationError: String(error) })) : undefined, production: unknown[] = []
+      // These are copies of getImageData results the host already consumed,
+      // including a rejected parked candidate. Do not paint, seek or split the
+      // single TJS pause/frame/switch operation to gather additional evidence.
+      for (const [index, readback] of (readbacks && 'records' in readbacks ? readbacks.records : []).entries()) {
+        const { pixels, ...state } = readback, bytes = Buffer.from(pixels), attachment = `video-track-source-${index}-rgba.gz`
+        production.push({ ...state, bytes: bytes.length, sha256: createHash('sha256').update(bytes).digest('hex'), attachment })
+        try { await info.attach(attachment, { body: gzipSync(bytes), contentType: 'application/gzip' }) }
+        catch (error) { failures.push(error) }
+      }
       await info.attach('video-track-output', { body: JSON.stringify({ backend, binary, container, observations, errors,
-        media: await observeVideoMedia(page).catch((error: unknown) => ({ observationError: String(error) })),
+        media, registrations, production: fragmented ? production : undefined,
+        productionDropped: readbacks && 'dropped' in readbacks ? readbacks.dropped : undefined,
+        productionObservationError: readbacks && 'observationError' in readbacks ? readbacks.observationError : undefined,
         logs: await page.locator('#logs').innerText() }, null, 2), contentType: 'application/json' })
-    }
+      if (registrations && 'dropped' in registrations) expect(registrations.dropped).toBe(0)
+      if (readbacks && 'dropped' in readbacks) expect(readbacks.dropped).toBe(0)
+    } catch (error) { failures.push(error) }
+    if (failures.length === 1) throw failures[0]
+    if (failures.length) throw new AggregateError(failures, 'Video audio tracks or observation failed', { cause: failures[0] })
   })
 }

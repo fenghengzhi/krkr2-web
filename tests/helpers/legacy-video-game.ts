@@ -14,6 +14,7 @@ export const mpeg2XvidCases = [
 export const aviAdpcmCases = [
   { file: 'legacy-msvideo1.avi', format: 'avi', audio: true, audioOffset: 0 },
   { file: 'legacy-div3.avi', format: 'avi', audio: true, audioOffset: 0 },
+  { file: 'legacy-msvideo1-mulaw.avi', format: 'avi', audio: true, audioOffset: 0 },
 ] as const
 
 export const windowsMediaCases = [
@@ -31,6 +32,7 @@ export const quickTimeCases = [
 export const quickTimeAppleCases = [
   { file: 'legacy-apple-video.mov', format: 'mov', audio: true, audioOffset: 0 },
   { file: 'legacy-avc-pcm.mov', format: 'mov', audio: true, audioOffset: 0 },
+  { file: 'legacy-avc-pcm-alaw.mov', format: 'mov', audio: true, audioOffset: 0 },
 ] as const
 
 export const windows9Cases = [{ file: 'legacy-wmv9.wmv', format: 'asf', audio: true, audioOffset: 0 }] as const

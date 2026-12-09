@@ -4,9 +4,8 @@ import { audioTag, audioView, OwnedPcmSource, PcmSourceContext, pcmSourceLimits,
 import { readWaveFormat, waveInfo, copyWaveSamples, type WaveFormat } from './wav-format.ts'
 import { nativeWaveLayout } from './wav-native.ts'
 
-/** Range-based counterpart of decodeWav, retaining its existing PCM, float,
- * extensible subtype and optional smpl-loop interpretation. Unknown chunks/data bodies
- * are skipped while scanning metadata; no full data allocation is performed. */
+/** Range-based counterpart of decodeWav. Generic disc files can also contain
+ * G.711 or smpl loops. Metadata reads skip data bodies until playback. */
 export async function openWavePcmSource(context: PcmSourceContext, initial: Uint8Array,
   options: { samplerLoops?: boolean; narrowS32?: boolean; nativeRiff?: boolean } = {}): Promise<PcmSource | undefined> {
   if (initial.length < 12 || audioTag(initial, 0) !== 'RIFF' || audioTag(initial, 8) !== 'WAVE') return
@@ -27,7 +26,7 @@ export async function openWavePcmSource(context: PcmSourceContext, initial: Uint
       start = at + 8, limit = start + length, tag = audioTag(chunk, 0)
     if (limit > end) throw new Error(`Truncated WAVE ${tag} chunk`)
     if (tag === 'fmt ') {
-      format = readWaveFormat(await context.read(start, Math.min(length, 40)))
+      format = readWaveFormat(await context.read(start, Math.min(length, 40)), 'generic')
     } else if (tag === 'data') data = { offset: start, length }
     else if (options.samplerLoops !== false && tag === 'smpl' && length >= 36) {
       const header = await context.read(start, 36), count = audioView(header).getUint32(28, true)

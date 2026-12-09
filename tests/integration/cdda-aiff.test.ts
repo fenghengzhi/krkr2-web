@@ -6,8 +6,8 @@ import { AudioClock, settleAudioPages } from '../helpers/audio.ts'
 import { headless } from '../helpers/headless.ts'
 
 for (const binary of [false, true])
-  test(`${binary ? 'bytecode' : 'source'}: actual CDDA player clicks select exact PCM from two independently encoded disc files`, { timeout: 60000 }, async () => {
-    const { raw, files } = aiffReference(), clock = new AudioClock(), output: number[][] = [[], []],
+  test(`${binary ? 'bytecode' : 'source'}: actual CDDA player clicks select exact PCM from lossless and G.711 disc tracks`, { timeout: 60000 }, async () => {
+    const { decoded, files } = aiffReference(), clock = new AudioClock(), output: number[][] = [[], []],
       audio = new HeadlessAudioBackend({ now: () => clock.now, schedule: clock.schedule }, (left, right) => {
         output[0]!.push(...left); output[1]!.push(...right)
       }, 44100), { session } = await headless(aiffGame(binary, files), {
@@ -16,10 +16,11 @@ for (const binary of [false, true])
     try {
       await session.start()
       const id = Number(await session.evaluate('discWindow.__windowId'))
-      for (const track of [2, 1, 4, 3]) {
-        const x = (track - 1) * 80 + 38
-        await session.input({ type: 'down', windowId: id, x, y: 32, button: 0, shift: 8, clicks: 0 })
-        await session.input({ type: 'up', windowId: id, x, y: 32, button: 0, shift: 0, clicks: 1 })
+      for (const track of [2, 1, 4, 3, 6, 5, 8, 7]) {
+        const x = (track - 1) % 4 * 80 + 38, y = track > 4 ? 96 : 32
+        const raw = decoded.get(['disc.aiff', 'disc-le.aifc', 'disc-alaw.aifc', 'disc-ulaw.wav'][Math.floor((track - 1) / 2)]!)!
+        await session.input({ type: 'down', windowId: id, x, y, button: 0, shift: 8, clicks: 0 })
+        await session.input({ type: 'up', windowId: id, x, y, button: 0, shift: 0, clicks: 1 })
         await session.idle()
         const late = track % 2 === 0
         assert.equal(await session.evaluate('discMusic.status+":"+discMusic.totalTime+":"+discMusic.bits'),

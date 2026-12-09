@@ -40,7 +40,7 @@ export function* nativeWaveLayout(size: number): Generator<WaveReadRange, Native
         throw new Error(`Truncated WAVE ${tag} chunk`)
       }
       if (!format && tag === 'fmt ') {
-        format = readWaveFormat(yield* read(start, Math.min(length, 40)))
+        format = readWaveFormat(yield* read(start, Math.min(length, 40)), 'native')
         if (!format) return
       } else if (format && tag === 'data') return { format, data: { offset: start, length } }
       crossedOdd ||= !!(length & 1)

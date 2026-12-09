@@ -2,6 +2,7 @@ import { readFile } from 'node:fs/promises'
 import { createHash } from 'node:crypto'
 import { test, expect } from '../helpers/library-browser.ts'
 import { discBootInput, discReleaseInput, localizedDiscRelease } from '../helpers/disc-boot.ts'
+import { aiffReference } from '../helpers/cdda-aiff.ts'
 import { udfGameDisc, udfMetadataGameDisc, udfSparableGameDisc } from '../helpers/udf-game-discs.ts'
 import { cloneCdDiscInput, scrambledCloneCdDiscInput } from '../helpers/clone-cd-game.ts'
 import { oemGameDiscInput } from '../helpers/oem-game-disc.ts'
@@ -19,6 +20,16 @@ const editions = [
     { kind: 'udf', binary, label: binary ? 'UDF 2.01 bytecode' : 'UDF 1.02 source', suffix: ' UDF',
       names: [binary ? 'boot-udf201-bytecode.iso' : 'boot-udf102-source.iso'], open: () => udfGameDisc(binary) },
   ]),
+  { kind: 'aifc', binary: false, label: 'CUE with an AIFF-C audio track', suffix: ' AIFF-C',
+    names: ['game.cue', 'boot-source.iso', 'Music.AIFC'], open: () => {
+      const disc = discBootInput(false), audio = aiffReference()
+      const cue = 'FILE "boot-source.iso" BINARY\n TRACK 01 MODE1/2048\n INDEX 01 00:00:00\n' +
+        'FILE "Music.AIFC" AIFF\n TRACK 02 AUDIO\n INDEX 01 00:00:00\n'
+      return { manifest: disc.manifest, files: [
+        { name: 'game.cue', mimeType: 'text/plain', buffer: Buffer.from(cue) }, ...disc.files,
+        { name: 'Music.AIFC', mimeType: 'audio/aiff', buffer: audio.files.get('disc-alaw.aifc')! },
+      ] }
+    } },
   { kind: 'udf-sparable', binary: false, label: 'UDF 2.01 sparable source', suffix: ' UDF sparable',
     names: ['boot-udf201-sparable-source.iso'], open: udfSparableGameDisc },
   { kind: 'udf-metadata', binary: false, label: 'UDF 2.50 metadata source', suffix: ' UDF metadata',
@@ -63,6 +74,12 @@ for (const backend of ['asyncify', 'jspi']) for (const edition of editions) {
       expect(await read('System.exeName+"|"+System.getArgument("-disc-edition")'))
         .toBe(medium + gameDirectory + 'story.exe|pressing')
       if (oem) expect(await read('discOemPaths()')).toBe(`${drive}|${medium}表/表.ks|42`)
+      if (kind === 'aifc') {
+        if (await page.locator('#sound-toggle').textContent() === '开启声音') await page.locator('#sound-toggle').click()
+        expect(await read('(function(){var music=new CDDASoundBuffer(null);music.open("D:2");music.play();' +
+          'var result=[music.status,music.totalTime,music.bits].join("|");music.stop();invalidate music;return result;})()'))
+          .toBe('play|3000|16')
+      }
       expect(await read('Storages.getPlacedPath("game://./startup.tjs")')).not.toBe('game://./startup.tjs')
     }, chapter = async (progress: number, visits: number) => {
       await expect.poll(() => read('[discState(),discVisits,discRendered].join("|")'))

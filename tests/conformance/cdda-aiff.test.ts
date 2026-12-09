@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { openPortablePcmSource } from '../../src/backends/audio/pcm-source.ts'
 import { openCddaPcmSource } from '../../src/formats/audio/cdda-source.ts'
+import { decodeWav } from '../../src/formats/audio/wav.ts'
 import { aiffReference } from '../helpers/cdda-aiff.ts'
 import { deferred } from '../helpers/http-server.ts'
 
@@ -72,21 +73,45 @@ test('explicit AIFF-C integer tags retain signedness, packing and byte order', a
   }
 })
 
-test('CDDA decodes every FFmpeg-authored AIFF frame and both channels exactly, including little-endian and floating-point AIFF-C', async () => {
-  const { raw, files, record } = aiffReference()
+test('AIFF-C G.711 retains signed peaks, the zero codewords and one-byte addressing after an SSND offset', async () => {
+  for (const [codec, codes, pcm] of [
+    ['ULAW', '00ff7ffe7e80', [-32124, 0, 0, 8, -8, 32124]],
+    ['ALAW', '2ad555d454aa', [-32256, 8, -8, 24, -24, 32256]],
+  ] as const) {
+    const encoded = form([comm(16, pcm.length, codec), sound(Buffer.from(codes + '00', 'hex'), 3)], 'AIFC')
+    const reader = await open(encoded); assert(reader)
+    try {
+      assert.equal(reader.info.bits, 16)
+      assert.equal(reader.info.sampleCount, pcm.length)
+      assert.deepEqual([...(await reader.read(3, 9))[0]!], pcm.slice(3).map((n) => n / 32768))
+      assert.deepEqual([...(await reader.read(0, 9))[0]!], pcm.map((n) => n / 32768))
+    } finally { await reader.close() }
+  }
+})
+
+test('CDDA decodes both channels of lossless and G.711 disc files exactly as FFmpeg does', async () => {
+  const { decoded, files, record } = aiffReference()
   for (const { name } of record.variants) {
-    const bytes = files.get(name)!, reader = await openCddaPcmSource(source(bytes), {
+    const bytes = files.get(name)!, raw = decoded.get(name)!, reader = await openCddaPcmSource(source(bytes), {
       parts: [{ kind: 'file', offset: 0, size: bytes.length, encoding: 'encoded', startFrame: 0 }],
     }, {}, openPortablePcmSource)
     try {
       assert.equal(reader.info.sampleRate, record.rate); assert.equal(reader.info.sampleCount, record.frames)
       assert.equal(reader.info.channels, 2)
+      const buffered = name.endsWith('.wav') ? decodeWav(bytes) : undefined
+      if (name.endsWith('.wav')) {
+        assert(buffered)
+        assert.equal(buffered.bits, 16); assert.equal(buffered.pcmEncoding, 's16')
+        assert.equal(buffered.sampleCount, record.frames)
+        assert.equal(decodeWav(bytes, { nativeRiff: true }), undefined, 'Stock WaveSoundBuffer delegates non-PCM tags')
+      }
       for (let start = 0; start < record.frames; start += 32003) {
         const planes = await reader.read(start, 32003)
         assert.equal(planes[0]!.length, Math.min(32003, record.frames - start))
         for (const [c, plane] of planes.entries()) for (let n = 0; n < plane.length; n++) {
           const expected = raw.readInt16LE((start + n) * 4 + c * 2) / 32768
           if (plane[n] !== expected) assert.fail(`${name}: frame ${start + n}, channel ${c} differs`)
+          if (buffered && buffered.data[c]![start + n] !== expected) assert.fail(`${name}: buffered read differs at ${start + n}`)
         }
       }
     } finally { await reader.close() }

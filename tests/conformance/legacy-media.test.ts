@@ -13,7 +13,8 @@ import { inspectLegacyAudio } from '../helpers/legacy-audio-reference.ts'
 import { inspectLegacyPictures } from '../helpers/legacy-picture-reference.ts'
 
 interface InputReference {
-  file: string; bytes: number; sha256: string; audioCodec: string | null; videoCodec: string; videoTag: string
+  file: string; bytes: number; sha256: string; audioCodec: string | null; audioTag: string | null; audioTagValue: number | null
+  videoCodec: string; videoTag: string
   fps: number; normalizedVideoTimes: number[]
   audioInputOffset: number
   audioTracks?: { index: number; codec: string; streamId: string; tone: number }[]
@@ -41,11 +42,11 @@ for (const group of [
   { label: 'ASF with WMV1/WMA1 and WMV2/WMA2', reference: 'windows-media-reference.json', output: 'windows-media',
     required: ['legacy-wmv1.wmv', 'legacy-wmv2.wmv'] },
   { label: 'QuickTime Animation, Apple Video and QuickTime audio', reference: 'quicktime-reference.json', output: 'quicktime',
-    required: ['legacy-animation.mov', 'legacy-part2.mp4', 'legacy-apple-video.mov', 'legacy-avc-pcm.mov'] },
+    required: ['legacy-animation.mov', 'legacy-part2.mp4', 'legacy-apple-video.mov', 'legacy-avc-pcm.mov', 'legacy-avc-pcm-alaw.mov'] },
   { label: 'Windows Media 9', reference: 'wmv9-reference.json', output: 'wmv9', required: ['legacy-wmv9.wmv'] },
   { label: 'VC-1 Advanced Profile with WMA Professional', reference: 'vc1-reference.json', output: 'vc1', required: ['legacy-vc1.wmv'] },
-  { label: 'AVI with MS Video 1/IMA ADPCM and DivX 3/Microsoft ADPCM', reference: 'avi-adpcm-reference.json', output: 'avi-adpcm',
-    required: ['legacy-msvideo1.avi', 'legacy-div3.avi'] },
+  { label: 'AVI with MS Video 1/IMA ADPCM or G.711 and DivX 3/Microsoft ADPCM', reference: 'avi-adpcm-reference.json', output: 'avi-adpcm',
+    required: ['legacy-msvideo1.avi', 'legacy-div3.avi', 'legacy-msvideo1-mulaw.avi'] },
   { label: 'MPEG-2 with selectable AC-3 and DVD LPCM', reference: 'dvd-audio-reference.json', output: 'dvd-audio',
     required: ['legacy-bilingual.mpg'] },
 ]) test(`the actual single-thread legacy WASM decodes authored ${group.label} into complete selectable MP4 timelines`, { timeout: 600000 }, async () => {
@@ -70,7 +71,7 @@ for (const group of [
   if (group.output === 'quicktime')
     assert.deepEqual(reference.fixtures.map((entry) => [entry.videoCodec, entry.videoTag, entry.audioCodec]),
       [['qtrle', 'rle ', 'pcm_s16be'], ['mpeg4', 'mp4v', 'aac'],
-        ['rpza', 'rpza', 'adpcm_ima_qt'], ['h264', 'avc1', 'pcm_s16be']])
+        ['rpza', 'rpza', 'adpcm_ima_qt'], ['h264', 'avc1', 'pcm_s16be'], ['h264', 'avc1', 'pcm_alaw']])
   if (group.output === 'wmv9' || group.output === 'vc1')
     assert.deepEqual(reference.fixtures.map((entry) => [entry.videoCodec, entry.videoTag, entry.audioCodec]),
       [group.output === 'wmv9' ? ['wmv3', 'WMV3', 'wmav2'] : ['vc1', 'WVC1', 'wmapro']])
@@ -80,19 +81,23 @@ for (const group of [
   }
   if (group.output === 'avi-adpcm')
     assert.deepEqual(reference.fixtures.map((entry) => [entry.videoCodec, entry.videoTag, entry.audioCodec]),
-      [['msvideo1', 'MSVC', 'adpcm_ima_wav'], ['msmpeg4v3', 'DIV3', 'adpcm_ms']])
+      [['msvideo1', 'MSVC', 'adpcm_ima_wav'], ['msmpeg4v3', 'DIV3', 'adpcm_ms'], ['msvideo1', 'MSVC', 'pcm_mulaw']])
   for (const entry of reference.fixtures) {
-    const log: string[] = [], observation: Record<string, unknown> = { input: entry.file, videoCodec: entry.videoCodec, audioCodec: entry.audioCodec }
+    const log: string[] = [], observation: Record<string, unknown> = { input: entry.file, videoCodec: entry.videoCodec,
+      audioCodec: entry.audioCodec, audioTag: entry.audioTag, audioTagValue: entry.audioTagValue }
     observations.push(observation)
     try {
       const bytes = new Uint8Array(readFileSync(resolve(fixtures, entry.file)))
       assert.equal(bytes.length, entry.bytes); assert.equal(hash(bytes), entry.sha256)
+      if (entry.file === 'legacy-avc-pcm-alaw.mov') assert.equal(entry.audioTag, 'alaw')
+      if (entry.file === 'legacy-msvideo1-mulaw.avi') assert.equal(entry.audioTagValue, 7)
       // Each CLI invocation is a fresh native process, as in the real Worker.
-      const format = group.output === 'quicktime' ? 'mov' : legacyVideoFormat(entry.file)
+      const format = group.output === 'quicktime' ? 'mov' : legacyVideoFormat(entry.file),
+        copyVideo = entry.file === 'legacy-avc-pcm.mov' || entry.file === 'legacy-avc-pcm-alaw.mov'
       assert(format)
       const module = await factory({ wasmBinary, noInitialRun: true, print: (line) => log.push(line), printErr: (line) => log.push(line),
         locateFile: (name) => resolve(directory, name) }),
-        blob = convertLegacyMovie(module, bytes, format, log, entry.file === 'legacy-avc-pcm.mov' ? 'copy' : 'encode'),
+        blob = convertLegacyMovie(module, bytes, format, log, copyVideo ? 'copy' : 'encode'),
         converted = new Uint8Array(await blob.arrayBuffer()), timeline = await readVideoTimelineBlob(blob)
       const moviePath = resolve(output, entry.file + '.mp4')
       writeFileSync(moviePath, converted)
@@ -137,7 +142,7 @@ for (const group of [
       assert.equal(expected.length, reference.frames)
       assert(expected.every(Number.isFinite))
       const decodedFailures: unknown[] = [], timingFailures: string[] = []
-      if (entry.file === 'legacy-avc-pcm.mov') try {
+      if (copyVideo) try {
         const original = videoPackets(resolve(fixtures, entry.file)), copied = videoPackets(moviePath)
         Object.assign(observation, { originalPackets: original, copiedPackets: copied })
         assert.equal(original.length, reference.frames)
@@ -154,7 +159,12 @@ for (const group of [
       if (['windows-media', 'wmv9', 'vc1', 'quicktime', 'avi-adpcm', 'dvd-audio'].includes(group.output)) try { inspectLegacyPictures(moviePath, entry.normalizedVideoTimes, observation) }
       catch (error) { decodedFailures.push(error) }
       for (const track of entry.audioTracks ?? (entry.audioCodec ? [undefined] : [])) try {
-        inspectLegacyAudio(moviePath, entry.audioInputOffset, observation, track)
+        const audio = inspectLegacyAudio(moviePath, entry.audioInputOffset, observation, track)
+        if (entry.audioCodec === 'pcm_alaw' || entry.audioCodec === 'pcm_mulaw') {
+          assert.equal(audio.streams[0]!.codec_name, 'aac')
+          assert.equal(audio.streams[0]!.sample_rate, '48000')
+          assert.equal(audio.streams[0]!.channels, 1)
+        }
       }
       catch (error) { decodedFailures.push(error) }
       if (decodedFailures.length === 1) throw decodedFailures[0]
@@ -164,7 +174,7 @@ for (const group of [
     finally { observation.log = log }
   }
   writeFileSync(resolve(output, 'comparison.json'), JSON.stringify({ complete: !failures.length, manifest, cinepak: reference.cinepak,
-    scope: 'Real pinned WASM decoding and encoding, independent source timestamps and system FFmpeg audio readback. Windows Media, QuickTime, ADPCM AVI and bilingual MPEG check all 100 picture markers and display timestamps within 0.1 ms. Bilingual MPEG also checks independent silence and tone windows for each decoded audio track.',
+    scope: 'Real pinned WASM decoding and encoding, independent source timestamps and system FFmpeg audio readback. Windows Media, QuickTime, ADPCM/G.711 AVI and bilingual MPEG check all 100 picture markers and display timestamps within 0.1 ms. H.264 with PCM or G.711 retains every encoded video packet and timestamp; G.711 sound is independently decoded from the AAC output. Bilingual MPEG also checks independent silence and tone windows for each decoded audio track.',
     observations }, null, 2) + '\n')
   if (failures.length === 1) throw failures[0]
   if (failures.length) throw new AggregateError(failures, 'Legacy movie conversions failed', { cause: failures[0] })

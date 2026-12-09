@@ -35,7 +35,7 @@ export function nativeMovieMime(header: Uint8Array): 'video/mp4' | 'video/webm' 
 // player might silently omit. Common AVC/AAC movies keep their original bytes.
 const oldQuickTimeVideo = new Set(['mp4v', 'rle ', 'rpza', 'cvid', 'jpeg', 'mjpa'])
 const convertibleVideo = new Set([...oldQuickTimeVideo, 'avc1', 'avc3'])
-const oldQuickTimeAudio = new Set(['ima4', 'lpcm', 'sowt', 'twos', 'in24', 'in32', 'fl32', 'fl64', 'raw '])
+const oldQuickTimeAudio = new Set(['ima4', 'alaw', 'ulaw', 'lpcm', 'sowt', 'twos', 'in24', 'in32', 'fl32', 'fl64', 'raw '])
 const convertibleAudio = new Set([...oldQuickTimeAudio, 'mp4a', '.mp3', 'mp3 ', 'ac-3'])
 export type VideoConversion = 'copy' | 'encode'
 export function quickTimeVideoConversion(tracks: readonly Mp4TrackDescriptions[]): VideoConversion | undefined {

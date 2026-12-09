@@ -20,10 +20,10 @@ for (const group of [
   { label: 'MPEG-2 program streams and Xvid AVI with MP3', cases: mpeg2XvidCases, reference: 'mpeg2-xvid-reference.json' },
   { label: 'Windows Media WMV and ASF', cases: windowsMediaCases, reference: 'windows-media-reference.json' },
   { label: 'QuickTime Animation and MPEG-4 Part 2', cases: quickTimeCases, reference: 'quicktime-reference.json' },
-  { label: 'QuickTime RPZA with IMA4 and H.264 with PCM', cases: quickTimeAppleCases, reference: 'quicktime-reference.json' },
+  { label: 'QuickTime RPZA with IMA4 and H.264 with PCM or G.711', cases: quickTimeAppleCases, reference: 'quicktime-reference.json' },
   { label: 'Windows Media 9', cases: windows9Cases, reference: 'wmv9-reference.json' },
   { label: 'VC-1 Advanced Profile with WMA Professional', cases: vc1Cases, reference: 'vc1-reference.json' },
-  { label: 'MS Video 1 and DivX 3 AVI with ADPCM sound', cases: aviAdpcmCases, reference: 'avi-adpcm-reference.json' },
+  { label: 'MS Video 1 and DivX 3 AVI with ADPCM or G.711 sound', cases: aviAdpcmCases, reference: 'avi-adpcm-reference.json' },
 ]) for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
   test(`${backend}/${binary ? 'bytecode' : 'source'}: ${group.label} movies play authored pictures and timed sound through ordinary VideoOverlay controls`, async ({ page }, info) => {
     test.setTimeout(240000)
