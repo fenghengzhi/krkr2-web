@@ -19,3 +19,5 @@
 第 190 批的 Chromium 游戏库作业共报告 138 项，134 项通过、4 项失败。四项均在切换为浏览器备份后看到本应隐藏的 ZIP 按钮，尚未走到迁移后的读档。第 193 批已提交按钮样式修订。第 190 批 Node 综合作业达到 20 分钟上限后取消，取回时该批整体验证仍在运行，第 191 至 197 批均在排队。[游戏库作业](https://github.com/fenghengzhi/krkr2-web/actions/runs/48195012058/job/147973735414) · [Node 作业](https://github.com/fenghengzhi/krkr2-web/actions/runs/48195012058/job/147973735222)
 
 此前 WebKit 在分段影片切回配音时报告画面不同。旧影片刚暂停时约为 2.36 秒，定位目标为 0.5 秒，但旧记录缺少足以逐次关联帧回调与画面的信息。本批为原有分段影片验收保留两个播放器各自的定位、回调时间和实际读取的完整像素。换轨失败的具体原因仍待这些结果确认。[历史 WebKit 作业](https://github.com/fenghengzhi/krkr2-web/actions/runs/48192809837/job/147930469509) · [换轨验收](../../tests/browser/video-audio-tracks.spec.ts)
+
+第 198 批实现提交为 `e61f575d5a874283a20be70cd3da4d43dbd5ea3c`。登记时 GitHub 运行页显示 `Waiting`，结果留到下一批取回。[第 198 批托管验证](https://github.com/fenghengzhi/krkr2-web/actions/runs/48212087830)

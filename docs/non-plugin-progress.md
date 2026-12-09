@@ -4,6 +4,8 @@
 
 第 198 批处理带 AIFF-C 配乐的启动盘、光盘与旧过场中的 G.711 音频，以及暂停期间选择的存档迟到时覆盖新进度的问题。第 190 批 Chromium 游戏库的 138 项中有 134 项通过、4 项失败，Node 综合作业超时取消。[198 实现与托管证据](decisions/198-disc-audio-cutscene-dialogue-and-save-import.md)
 
+第 198 批实现提交 `e61f575` 登记时显示 `Waiting`，下一批取回结果。[第 198 批托管验证](https://github.com/fenghengzhi/krkr2-web/actions/runs/48212087830)
+
 第 197 批处理文本存档压缩级别、按目录启动 ZIP 内的游戏、窗口设置与 WebKit 过场首帧。新取回的第 190 批应用构建通过，游戏加载与播放作业 224 项通过、6 项失败。较早的 WebKit 第 3 分片有 321 项通过、11 项失败。[197 实现与托管证据](decisions/197-save-compression-and-game-startup.md)
 
 第 197 批实现提交 `048a287` 登记时显示 `Waiting`，下一批取回结果。[第 197 批托管验证](https://github.com/fenghengzhi/krkr2-web/actions/runs/48210132298)
