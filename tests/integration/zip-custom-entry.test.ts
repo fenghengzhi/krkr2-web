@@ -26,6 +26,8 @@ function readEntry(){return [].load(System.dataPath+"entry.txt").join("|");}
     member('Release/data/outer-game.tjs', 'System.exitOnNoWindowStartup=false;var outerValue=Scripts.evalStorage("custom-release.zip>Release/data/chapter.tjs");'),
     member('Release/data/engine.xp3', xp3Fixture({ 'value.tjs': '"chosen archive"' }).bytes),
     member('Release/Tools/startup.tjs', 'throw new Exception("Wrong tools project");'),
+    member('Extras/Tools/startup.tjs', 'throw new Exception("Wrong sibling example");'),
+    member('Readme.txt', 'Start the game with boot.tjs. The tools folder is an unrelated sample.'),
   ]), resource: Resource = { name: 'custom-release.zip', size: bytes.length,
     source: { size: bytes.length, read: async (offset, length) => bytes.subarray(offset, offset + length) },
     read: async () => { throw new Error('Unexpected whole distribution read') } },

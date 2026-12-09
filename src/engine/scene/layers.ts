@@ -686,6 +686,21 @@ export class LayerTree {
     layer.imageModified = true
     layer.revision++
   }
+  /** VideoOvlImpl sizes each bound Layer, then assigns only MainImage.
+   * Same-size frames keep the game's province hotspots and drawing clip;
+   * a real size change uses the ordinary paired-plane resize semantics. */
+  videoFrame(id: number, pixels: Pixels): void {
+    const layer = this.get(id)
+    this.bitmap(id)
+    dimension(pixels.width); dimension(pixels.height)
+    if (!pixels.width || !pixels.height || pixels.data.length !== pixels.width * pixels.height * 4)
+      throw new Error('Invalid video RGBA image')
+    this.resizeImage(id, pixels.width, pixels.height)
+    this.resize(id, pixels.width, pixels.height)
+    this.bitmap(id).writeBytes(pixels.data)
+    layer.imageModified = true
+    layer.revision++
+  }
   provinceImage(id: number, province: Uint8Array): void {
     const layer = this.get(id),
       bitmap = this.bitmap(id)

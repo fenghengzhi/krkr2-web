@@ -8,8 +8,9 @@ import { discAddress, extractStorageName, extractStoragePath, nativeDiscPath, pa
 // Identify the launcher directory in an imported tree before applying KRKR's
 // native project selection. Wrapping directories remain part of every path.
 async function gameFolder(entries: readonly Resource[], checkpoint: () => Promise<void>,
-  probe: (file: Resource) => Promise<boolean>, entryName: string): Promise<string | undefined> {
+  probe: (file: Resource) => Promise<boolean>, entryName: string, relativeEntry: boolean): Promise<string | undefined> {
   const locations = new Map<string, { data: boolean; executables: Resource[] }>()
+  const entryLocations = new Set<string>()
   let seen = 0
   for (const file of entries) {
     if (++seen % 256 === 0) await checkpoint()
@@ -22,15 +23,19 @@ async function gameFolder(entries: readonly Resource[], checkpoint: () => Promis
       const parent = dir.slice(0, -1), start = parent.lastIndexOf('/') + 1
       if (['content-data', 'data'].includes(parent.slice(start).toLowerCase())) dir = parent.slice(0, start)
     }
+    if (relativeEntry && entryName !== 'startup.tjs' && base === entryName) entryLocations.add(dir)
     const location = locations.get(dir) ?? { data: false, executables: new Array<Resource>() }
     if (data) location.data = true
     else location.executables.push(file)
     locations.set(dir, location)
   }
+  // A player's custom entry also identifies its launcher directory when it
+  // is a bare filename. A sibling example's ordinary startup.tjs must not
+  // make that choice ambiguous. With no matching hint, retain native discovery.
   // Parents sort before their children, so an embedded game takes precedence
   // over a sample startup.tjs shipped in a subdirectory. Siblings are choices.
   let first: string | undefined
-  for (const dir of [...locations.keys()].sort()) {
+  for (const dir of [...(entryLocations.size ? entryLocations : locations.keys())].sort()) {
     if (first !== undefined && dir.startsWith(first)) continue
     const location = locations.get(dir)!
     let found = location.data
@@ -91,7 +96,7 @@ async function locateGame(entries: readonly Resource[], selection: ProjectLocati
       if (named.length) selectedExe = named[0]!.name
     }
   }
-  let folder = selectedExe ? extractStoragePath(selectedExe) : await gameFolder(entries, checkpoint, probe, entryName)
+  let folder = selectedExe ? extractStoragePath(selectedExe) : await gameFolder(entries, checkpoint, probe, entryName, relativeEntry)
   if (allowSingleExecutable && source === 'zip' && folder === undefined && executables.length === 1) folder = extractStoragePath(executables[0]!.name)
   if (folder === undefined) return
   return { mode: 'auto', executableDirectory: folder, executable: selectedExe && toPublicStoragePath(selectedExe) }

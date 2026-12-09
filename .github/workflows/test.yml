@@ -976,6 +976,21 @@ jobs:
           cache: npm
       - if: ${{ !cancelled() }}
         run: npm ci
+      - name: Author and compare independent UDF 1.50 and 2.01 VAT images
+        if: ${{ !cancelled() }}
+        env:
+          KRKR_UDF_VAT_REFERENCE: '1'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y udftools
+          node --import tsx --test tests/conformance/udf-vat-reference.test.ts
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: always()
+        with:
+          name: udf-vat-reference
+          path: out/verification/udf-vat-reference/
+          if-no-files-found: error
+          retention-days: 90
       - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
         if: ${{ !cancelled() }}
         with:
@@ -1082,6 +1097,7 @@ jobs:
             tests/conformance/audio-source-play.test.ts tests/conformance/audio-source-seek.test.ts \
             tests/conformance/audio-pcm-source.test.ts tests/conformance/audio-wave-reopen.test.ts \
             tests/integration/boot-disc-range.test.ts tests/integration/layer-focus-result.test.ts tests/integration/kag-rewind.test.ts \
+            tests/integration/zip-custom-entry.test.ts tests/integration/udf-vat-game.test.ts \
             tests/integration/wave-source-seek.test.ts tests/integration/wave-source-play.test.ts | tee out/ci/game-loading-and-playback.tap
       - name: Check game scripts against their selected Windows code pages
         if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
@@ -1108,7 +1124,7 @@ jobs:
         run: |
           node --import tsx --test --test-concurrency=2 --test-reporter=tap \
             tests/conformance/browser-input-coordinator.test.ts tests/integration/input.test.ts \
-            tests/integration/mouse-click-origin.test.ts tests/conformance/video-first-frame-recovery.test.ts \
+            tests/integration/mouse-click-origin.test.ts tests/integration/video-hotspots.test.ts tests/conformance/video-first-frame-recovery.test.ts \
             tests/conformance/video-clock-presentation.test.ts | tee out/ci/game-mouse-and-movie.tap
       - name: Verify primary ISO code pages and chapters across a disc change
         if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}

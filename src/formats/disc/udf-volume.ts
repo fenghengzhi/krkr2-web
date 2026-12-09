@@ -1,4 +1,5 @@
 import type { TrackReader } from './track.ts'
+import { readVirtualPartition } from './udf-vat.ts'
 
 import { readAllocatedRuns, descriptor, parseFileEntry, longAddress, mappedExtent, udfBlock, udfError, UdfFormatError, viewOf,
   type IcbAddress, type SparedPacket, type UdfPartition } from './udf-allocation.ts'
@@ -20,6 +21,12 @@ export function udfText(bytes: Uint8Array): string {
 }
 const identifier = (bytes: Uint8Array, at: number, size: number) =>
   String.fromCharCode(...bytes.subarray(at, at + size)).replace(/\0+$/, '')
+
+function volumeName(field: Uint8Array): string {
+  const length = field[field.length - 1]!
+  if (length >= field.length) return udfError('invalid logical volume name')
+  return udfText(field.subarray(0, length))
+}
 
 interface Extent { start: number; length: number }
 function extent(view: DataView, at: number): Extent {
@@ -120,7 +127,7 @@ async function readSequence(reader: TrackReader, sequence: Extent): Promise<UdfV
       if (id === 3) { next = extent(view, 20); break }
       if (id === 5) {
         const number = view.getUint16(22, true), start = view.getUint32(188, true), length = view.getUint32(192, true)
-        if (!length || start + length > blocks) return udfError('invalid partition descriptor')
+        if (!length || start >= blocks) return udfError('invalid partition descriptor')
         if (serial >= (recorded.get(number)?.sequence ?? -1)) recorded.set(number, { start, blocks: length, sequence: serial })
       } else if (id === 6 && serial >= logicalSeq) { logical = bytes; logicalSeq = serial }
     }
@@ -134,32 +141,54 @@ async function readSequence(reader: TrackReader, sequence: Extent): Promise<UdfV
   const maps = lvd.getUint32(268, true), mapBytes = lvd.getUint32(264, true), partitions: UdfPartition[] = []
   if (!maps || maps > 256 || mapBytes > logical.length - 440) return udfError('invalid partition maps')
   let at = 440, backingNumber: number | undefined, metadata: DataView | undefined
+  let virtual: { index: number; number: number; revision: number } | undefined
+  const physicalMaps = new Map<number, number>()
   for (let i = 0; i < maps; i++) {
     const type = logical[at], length = logical[at + 1]
     if (!length || at + length > 440 + mapBytes) return udfError('incomplete partition map')
     const physical = type === 1 && length === 6
     const kind = type === 2 && length === 64 ? identifier(logical, at + 5, 23) : ''
     const vol = at + (physical ? 2 : 36)
-    if (!physical && kind !== '*UDF Sparable Partition' && kind !== '*UDF Metadata Partition')
+    if (!physical && kind !== '*UDF Sparable Partition' && kind !== '*UDF Metadata Partition' && kind !== '*UDF Virtual Partition')
       return udfError('unsupported partition map')
     if (lvd.getUint16(vol, true) !== 1) return udfError('multiple UDF volumes are not supported')
     const number = lvd.getUint16(vol + 2, true), part = recorded.get(number)
     if (!part) return udfError('unmapped physical partition')
     const map = viewOf(logical.subarray(at, at + length))
+    if (physical) physicalMaps.set(number, i)
     if (kind === '*UDF Metadata Partition') {
       if (i !== 1 || maps !== 2 || number !== backingNumber)
         return udfError('metadata partition does not reference its underlying partition')
       metadata = map
+    } else if (kind === '*UDF Virtual Partition') {
+      if (virtual) return udfError('duplicate virtual partition')
+      virtual = { index: i, number, revision: map.getUint16(28, true) }
+      partitions.push(part)
     } else {
+      if (!physical && part.start + part.blocks > blocks) return udfError('invalid partition descriptor')
       partitions.push(physical ? part : await readSparing(reader, part, map))
       if (i === 0) backingNumber = number
     }
     at += length
   }
   if (at !== 440 + mapBytes) return udfError('unexpected partition map length')
-  const labelSize = logical[211]!
-  if (labelSize > 127) return udfError('invalid logical volume name')
-  const label = udfText(logical.subarray(84, 84 + labelSize))
+  let labelField = logical.subarray(84, 212)
+  // A write-once image can stop at the last recorded sector even though its
+  // physical partition descriptor includes the disc's unwritten capacity.
+  for (const [number, part] of recorded) {
+    if (part.start + part.blocks > blocks && number !== virtual?.number) return udfError('invalid partition descriptor')
+  }
+  if (virtual) {
+    const index = physicalMaps.get(virtual.number)
+    if (index === undefined || metadata) return udfError('virtual partition has no physical backing map')
+    const part = partitions[index]!
+    const backing = { start: part.start, blocks: Math.min(part.blocks, blocks - part.start) }
+    partitions[index] = backing
+    const vat = await readVirtualPartition(reader, backing, index, virtual.revision)
+    partitions[virtual.index] = vat.partition
+    if (vat.label) labelField = vat.label
+  }
+  const label = volumeName(labelField)
   if (!metadata) return readFileSet(reader, partitions, lvd, label)
   const backing = partitions[0]!, map = metadata
   const open = async (mirror: boolean) => {

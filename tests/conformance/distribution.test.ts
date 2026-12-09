@@ -136,7 +136,8 @@ test('a ZIP honors the same custom startup hint as its loose tree without select
       ['Release/boot.tjs', 'game://./Release/boot.tjs', '', ''],
       ['Release/engine.xp3', 'engine.xp3>boot.tjs', 'Release/', 'Release/'],
     ] as const) {
-      const inputs = [member(path, 'selected entry'), member('Release/Tools/startup.tjs', 'wrong sample')],
+      const inputs = [member(path, 'selected entry'), member('Release/Tools/startup.tjs', 'wrong nested sample'),
+        member('Extras/Tools/startup.tjs', 'wrong sibling sample'), member('Readme.txt', 'Choose the boot.tjs entry')],
         zip = packed(distributionZip(inputs)), selected = await prepareProject([zip], { mode: 'auto' }, reader, checkpoint, entry),
         loose = inputs.map((file) => ({ name: file.name, size: 1, read: async () => new Uint8Array([0]) })),
         unpacked = await prepareProject(loose, { mode: 'auto' }, reader, checkpoint, entry)
@@ -159,6 +160,13 @@ test('a ZIP honors the same custom startup hint as its loose tree without select
     assert.equal(frozen.resources.some((file) => file.name === 'Release/boot.tjs'), true)
     const two = packed(distributionZip([member('One/boot.tjs', 'one'), member('Two/boot.tjs', 'two')]))
     await assert.rejects(prepareProject([two], { mode: 'auto' }, reader, checkpoint, 'boot.tjs'), /多个游戏/)
+    const sibling = packed(distributionZip([member('Release/boot.tjs', 'game'),
+      member('Release/Tools/startup.tjs', 'nested sample'), member('Extras/Tools/startup.tjs', 'sibling sample')]))
+    for (const absentHint of ['startup.tjs', 'missing.tjs'])
+      await assert.rejects(prepareProject([sibling], { mode: 'auto' }, reader, checkpoint, absentHint), /多个游戏/,
+        'a default or unmatched hint must not select the unrelated custom entry')
+    assert.equal((await prepareProject([sibling], { mode: 'auto', executableDirectory: 'Extras/Tools/' },
+      reader, checkpoint, 'boot.tjs')).project!.directory, 'Extras/Tools/', 'an explicit program directory remains authoritative')
   } finally { reader.dispose() }
 })
 

@@ -1,5 +1,7 @@
 # 当前实现范围
 
+游戏盘可通过 ISO 9660、Joliet 或 UDF 文件系统启动。UDF 使用 2048 字节逻辑块，可读取物理、可替换及元数据分区。本批新增顺序刻录盘的虚拟分区，按最新 VAT 读取目录、文件和卷名。UDF 1.50、2.01 的独立制盘与游戏读档验证待托管结果。[刻录盘范围及验收](../decisions/193-recordable-discs-movie-choices-and-save-migration.md)
+
 第 186 批增加单区段 CloneCD 扰码数据轨、CUE 的 MP3 音轨读取，以及菜单快捷键与普通游戏按键的分派。新行为等待同批托管结果。[186 实现与托管证据](../decisions/186-disc-sectors-and-game-controls.md)
 
 第 185 批加入大型远程游戏的日期版本校验和 Wave 的双扬声器空间音效。第 173 批 Firefox 的字幕报告确认页面和 Worker 的字体度量不同，新验收使用独立 Worker 生成参考画面。[185 实现与托管证据](../decisions/185-dated-game-downloads-and-playback.md)

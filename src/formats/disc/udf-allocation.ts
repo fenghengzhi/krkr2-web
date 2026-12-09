@@ -9,6 +9,7 @@ export interface SparedPacket { original: number; physical: number }
 export interface UdfPartition {
   start: number
   blocks: number
+  vat?: { entries: DataView; recordedBlocks: number }
   metadata?: UdfRun[]
   sparing?: { packetSize: number; packets: SparedPacket[] }
 }
@@ -23,6 +24,16 @@ export function mappedExtent(partitions: UdfPartition[], address: IcbAddress, by
   if (!part || address.block >= part.blocks || Math.ceil(bytes / udfBlock) > part.blocks - address.block)
     return udfError('extent outside its physical partition')
   const block = address.block, sparing = part.sparing
+  if (part.vat) {
+    const { entries, recordedBlocks } = part.vat
+    const first = entries.getUint32(block * 4, true)
+    if (first >= recordedBlocks) return udfError('unrecorded virtual partition block')
+    let count = 1
+    const wanted = Math.ceil(bytes / udfBlock)
+    while (count < wanted && first + count < recordedBlocks &&
+      entries.getUint32((block + count) * 4, true) === first + count) count++
+    return { physical: part.start + first, bytes: Math.min(bytes, count * udfBlock) }
+  }
   if (part.metadata) {
     const offset = block * udfBlock, run = part.metadata[runIndex(part.metadata, offset)]
     if (!run || run.physical === undefined) return udfError('unrecorded metadata partition block')

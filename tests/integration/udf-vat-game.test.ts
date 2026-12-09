@@ -1,0 +1,50 @@
+import assert from 'node:assert/strict'
+import test from 'node:test'
+import type { Resource } from '../../src/engine/ports/storage.ts'
+import { MemorySaveStore } from '../../src/engine/ports/saves.ts'
+import { createSessionArchiveReader } from '../../src/backends/files/archive-reader.ts'
+import { prepareProject } from '../../src/engine/storage/distribution.ts'
+import { headless } from '../helpers/headless.ts'
+import { vatImage } from '../helpers/udf-fixture.ts'
+
+for (const revision of [0x150, 0x201] as const)
+  test(`UDF ${revision.toString(16)}: the latest VAT game boots and reopens its bookmark from the same recorded image`, { timeout: 60000 }, async () => {
+    const reader = createSessionArchiveReader(), failures: unknown[] = []
+    try {
+      for (const binary of [false, true]) {
+        const authored = vatImage(revision, binary), latest = authored.versions[1]!,
+          source: Resource = { name: 'Chapter.iso', size: latest.source.size, source: latest.source,
+            read: async () => { throw new Error('The game must read its CD in ranges') } },
+          drive = { drive: 'G', cue: source.name }, saves = new MemorySaveStore(),
+          initial = await prepareProject([source], { mode: 'collection' }, reader, async () => {}, 'startup.tjs', [drive])
+        assert.deepEqual(initial.project, { directory: 'file://./g/data/', executableDirectory: 'file://./g/', bootDisc: source.name })
+        let saved: Uint8Array | undefined
+        for (const reopen of [false, true]) {
+          const prepared = reopen ? await prepareProject([source], { mode: 'root', ...initial.project! },
+            reader, async () => {}, 'startup.tjs', [drive]) : initial,
+            { session } = await headless({}, { project: prepared.project, saveStore: saves, cddaDiscs: [drive] })
+          try {
+            session.mount(prepared.resources); await session.start()
+            assert.equal(await session.evaluate('[vatChapter,vatPhysical,Storages.getFullPath("chapter.tjs"),System.exePath].join("|")'),
+              'chapter-two|physical-two|file://./g/data/chapter.tjs|file://./g/')
+            assert.equal(await session.evaluate(`Storages.searchCD(${JSON.stringify(latest.label)})`), 'G')
+            if (!reopen) await session.evaluate('vatSave()')
+            assert.equal(await session.evaluate('vatLoad()'), 'chapter-two|7')
+            const slot = session.exportSaves().find((file) => file.path === 'savedata/vat-slot.tjs'); assert(slot)
+            if (reopen) assert.deepEqual(slot.bytes, saved, 'Reopening the disc keeps the complete bookmark bytes')
+            else saved = slot.bytes.slice()
+            if (binary) {
+              const compiled = session.exportSaves().find((file) => file.path === 'savedata/vat.cjs'); assert(compiled)
+              assert.equal(Buffer.from(compiled.bytes.subarray(0, 4)).toString(), 'TJS2')
+            }
+          } catch (error) { failures.push(error) }
+          try { await session.stop() } catch (error) { failures.push(error) }
+          if (failures.length) break
+        }
+        if (failures.length) break
+      }
+    } catch (error) { failures.push(error) }
+    try { reader.dispose() } catch (error) { failures.push(error) }
+    if (failures.length === 1) throw failures[0]
+    if (failures.length) throw new AggregateError(failures, 'VAT game or bookmark cleanup failed', { cause: failures[0] })
+  })

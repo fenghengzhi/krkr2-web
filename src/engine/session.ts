@@ -967,8 +967,10 @@ export class EngineSession {
         (id, pixels) => {
           if (!this.layers.has(id)) return
           const previousWindow = this.layerWindow(id)
-          this.layers.image(id, pixels)
-          this.layers.resize(id, pixels.width, pixels.height)
+          this.layers.videoFrame(id, pixels)
+          // Native MainImage.Assign invalidates its cached text measurement,
+          // even when the replacement frame has the same dimensions.
+          this.fontMetrics.changed(this.layers.bitmap(id))
           this.videoFrameChanges.set(this.layers.get(id).windowId, ++this.videoFrameChange)
           if (previousWindow !== undefined) this.invalidateWindow(previousWindow)
           this.invalidateLayer(id)

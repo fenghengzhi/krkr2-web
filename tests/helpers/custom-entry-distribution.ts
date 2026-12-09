@@ -69,6 +69,8 @@ export async function customEntryDistribution(binary: boolean, container: 'zip' 
       ? 'Scripts.compileStorage(System.exePath+"observer.tjs",System.dataPath+"custom-observer.cjs",false,true,false);Scripts.execStorage(System.dataPath+"custom-observer.cjs");'
       : 'Scripts.execStorage(System.exePath+"observer.tjs");') },
     { name: 'Release/Tools/startup.tjs', bytes: wide('throw new Exception("A bundled tools sample was launched instead of boot.tjs");') },
+    { name: 'Extras/Tools/startup.tjs', bytes: wide('throw new Exception("A sibling tools sample was launched instead of boot.tjs");') },
+    { name: 'Readme.txt', bytes: wide('Start the game with boot.tjs. Both Tools folders contain unrelated examples.') },
   ], inputs = files.map((file) => ({ name: file.name, bytes: file.bytes.length, sha256: hash(file.bytes) })),
     prefix = container === 'sfx' ? Buffer.alloc(4096) : Buffer.alloc(0)
   let zip: Buffer, reference: unknown
@@ -103,7 +105,7 @@ export async function customEntryDistribution(binary: boolean, container: 'zip' 
     zipSha256: hash(zip), zipBytes: zip.length, ...(reference ? { deflate64Reference: reference } : {}),
     bootstrap: { file: 'Release/data/boot.tjs', source: customEntryBootstrap,
       expectedPaths: customEntryPaths.split('|'),
-      scope: 'Explicit root/system/scenario AutoPaths in the independently named original archive; current loose first.ks wins before basename search. Stock startup and Initialize bytes are unchanged.' },
+      scope: 'Explicit root/system/scenario AutoPaths in the independently named original archive; current loose first.ks wins before basename search. Stock startup and Initialize bytes are unchanged. The chosen boot.tjs identifies the game despite nested and sibling examples with ordinary startup.tjs.' },
     files: inputs,
     scope: 'Unmodified original KAG template in an independently named archive, started by an authored boot.tjs and public auto-path/exec APIs. An unrelated tools startup is retained as a negative control. Only the observer is compiled in the bytecode arm. The optional MZ prefix is inert input and is never executed.' } }
 }

@@ -3,170 +3,37 @@ import test from 'node:test'
 import type { ByteSource, ImmutableBlob } from '../../src/engine/ports/storage.ts'
 import { openDiscFilesystem } from '../../src/formats/disc/filesystem.ts'
 import { archiveReader } from '../../src/backends/files/archive-reader.ts'
-import { readDiscVolumeLabel, type DiscVolumeTrack } from '../../src/formats/disc/volume-label.ts'
-
-// Independent author bytes: ECMA-167 3/7.2, 3/10, 4/12, 4/14; OSTA UDF
-// 1.02 2.1.1 (CS0). No production descriptor/writer or parsing helper is used.
-// https://ecma-international.org/wp-content/uploads/ECMA-167_2nd_edition_december_1994.pdf
-// https://ecma-international.org/wp-content/uploads/ECMA_TR-112-7_1st_edition_december_2023.pdf
-const blockSize = 2048, partitionStart = 320,
-  ascii = (value: string) => Uint8Array.from(value, (char) => char.charCodeAt(0)),
-  dataView = (bytes: Uint8Array) => new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength),
-  track = (first = 0, bytes = 2048, payload = 0): DiscVolumeTrack => ({ file: 'story.udf', first, layout: { bytes, payload } })
-
-function concat(parts: readonly Uint8Array[]): Uint8Array {
-  const result = new Uint8Array(parts.reduce((sum, part) => sum + part.length, 0))
-  let at = 0
-  for (const part of parts) { result.set(part, at); at += part.length }
-  return result
-}
-function cs0(value: string, wide = false): Uint8Array {
-  const bytes = new Uint8Array(1 + value.length * (wide ? 2 : 1)); bytes[0] = wide ? 16 : 8
-  for (let i = 0; i < value.length; i++) {
-    if (wide) dataView(bytes).setUint16(1 + i * 2, value.charCodeAt(i))
-    else bytes[1 + i] = value.charCodeAt(i)
-  }
-  return bytes
-}
-function dstring(bytes: Uint8Array, at: number, length: number, text: string, wide = false) {
-  const value = cs0(text, wide); assert(value.length < length)
-  bytes.set(value, at); bytes[at + length - 1] = value.length
-}
-function charset(bytes: Uint8Array, at: number) { bytes.set(ascii('OSTA Compressed Unicode'), at + 1) }
-function entity(bytes: Uint8Array, at: number, value: string) { bytes.set(ascii(value), at + 1) }
-function timestamp(bytes: Uint8Array, at: number) {
-  const view = dataView(bytes)
-  view.setUint16(at, 0x1000, true); view.setUint16(at + 2, 2020, true); bytes[at + 4] = 1; bytes[at + 5] = 1
-}
-function descriptor(id: number, location: number, bytes: Uint8Array, version = 2): Uint8Array {
-  const view = dataView(bytes)
-  view.setUint16(0, id, true); view.setUint16(2, version, true); view.setUint16(6, 1, true)
-  view.setUint16(10, bytes.length - 16, true); view.setUint32(12, location, true)
-  let crc = 0
-  for (let i = 16; i < bytes.length; i++) {
-    crc ^= bytes[i]! << 8
-    for (let bit = 0; bit < 8; bit++) crc = ((crc << 1) ^ ((crc & 0x8000) ? 0x1021 : 0)) & 65535
-  }
-  view.setUint16(8, crc, true)
-  bytes[4] = 0
-  for (let i = 0; i < 16; i++) if (i !== 4) bytes[4] = (bytes[4]! + bytes[i]!) & 255
-  return bytes
-}
-function longAd(length: number, block: number, kind = 0, partition = 0): Uint8Array {
-  const bytes = new Uint8Array(16), view = dataView(bytes)
-  view.setUint32(0, length + kind * 0x40000000, true); view.setUint32(4, block, true); view.setUint16(8, partition, true)
-  return bytes
-}
-function shortAd(length: number, block: number, kind = 0): Uint8Array {
-  return longAd(length, block, kind).slice(0, 8)
-}
-function fileEntry(block: number, size: number, allocations: Uint8Array, format: 0 | 1 | 3, directory = false, links = 1,
-  recordedBlocks = format === 3 ? 0 : Math.ceil(size / blockSize)): Uint8Array {
-  const bytes = new Uint8Array(176 + allocations.length), view = dataView(bytes)
-  assert(bytes.length <= blockSize)
-  view.setUint16(20, 4, true); view.setUint16(24, 1, true); bytes[27] = directory ? 4 : 5
-  view.setUint16(34, format, true); view.setUint32(36, 0xffffffff, true); view.setUint32(40, 0xffffffff, true)
-  view.setUint32(44, 0x14a5, true); view.setUint16(48, links, true); view.setBigUint64(56, BigInt(size), true)
-  view.setBigUint64(64, BigInt(recordedBlocks), true)
-  for (const at of [72, 84, 96]) timestamp(bytes, at)
-  view.setUint32(108, 1, true); entity(bytes, 128, '*KRKR authored fixture')
-  view.setBigUint64(160, BigInt(block + 16), true); view.setUint32(172, allocations.length, true)
-  bytes.set(allocations, 176)
-  return descriptor(261, block, bytes)
-}
-// ECMA-167 third edition 4/14.17 adds Object Size and Creation Date before
-// the allocation fields. It is not the 176-byte File Entry layout.
-function extendedEntry(block: number, size: number, allocations: Uint8Array, format: 1 | 3, directory = false): Uint8Array {
-  const bytes = new Uint8Array(216 + allocations.length), view = dataView(bytes)
-  view.setUint16(20, 4, true); view.setUint16(24, 1, true); bytes[27] = directory ? 4 : 5
-  view.setUint16(34, format, true); view.setUint32(36, 0xffffffff, true); view.setUint32(40, 0xffffffff, true)
-  view.setUint32(44, 0x14a5, true); view.setUint16(48, 1, true)
-  view.setBigUint64(56, BigInt(size), true); view.setBigUint64(64, BigInt(size), true)
-  view.setBigUint64(72, BigInt(format === 3 ? 0 : Math.ceil(size / blockSize)), true)
-  for (const at of [80, 92, 104, 116]) timestamp(bytes, at)
-  view.setUint32(128, 1, true); entity(bytes, 168, '*KRKR authored fixture')
-  view.setBigUint64(200, BigInt(block + 16), true); view.setUint32(212, allocations.length, true)
-  bytes.set(allocations, 216)
-  return descriptor(266, block, bytes, 3)
-}
-interface Entry { name: string; icb: number; directory?: boolean; wide?: boolean; deleted?: boolean; version?: number }
-function directoryBytes(block: number, parent: number, entries: readonly Entry[], inline = false): Uint8Array {
-  const parts: Uint8Array[] = []
-  let offset = inline ? 176 : 0
-  for (const entry of [{ name: '', icb: parent, directory: true }, ...entries]) {
-    const name = entry.name ? cs0(entry.name, entry.wide) : new Uint8Array(),
-      bytes = new Uint8Array(Math.ceil((38 + name.length) / 4) * 4), view = dataView(bytes)
-    view.setUint16(16, entry.version ?? 1, true)
-    bytes[18] = (entry.directory ? 2 : 0) | (!entry.name ? 8 : 0) | (entry.deleted ? 4 : 0)
-    bytes[19] = name.length; bytes.set(longAd(blockSize, entry.icb), 20); bytes.set(name, 38)
-    parts.push(descriptor(257, block + Math.floor(offset / blockSize), bytes)); offset += bytes.length
-  }
-  return concat(parts)
-}
-
-function image(blocks = 1024, label = 'STORY_DISC', wideLabel = false) {
-  const regions = new Map<number, Uint8Array>(), reads: [number, number][] = [],
-    put = (block: number, bytes: Uint8Array) => { regions.set(block * blockSize, bytes) },
-    putFile = (block: number, bytes: Uint8Array) => put(partitionStart + block, bytes)
-  for (const [block, id] of [[16, 'BEA01'], [17, 'NSR02'], [18, 'TEA01']] as const) {
-    const bytes = new Uint8Array(blockSize); bytes.set(ascii(id), 1); bytes[6] = 1; put(block, bytes)
-  }
-  for (const block of [256, blocks - 257, blocks - 1]) {
-    const bytes = new Uint8Array(512), view = dataView(bytes)
-    view.setUint32(16, 4 * blockSize, true); view.setUint32(20, 257, true)
-    view.setUint32(24, 4 * blockSize, true); view.setUint32(28, 270, true)
-    put(block, descriptor(2, block, bytes))
-  }
-  for (const base of [257, 270]) {
-    const primary = new Uint8Array(512), pv = dataView(primary)
-    pv.setUint32(16, 1, true); dstring(primary, 24, 32, 'STORY_DISC'); pv.setUint16(56, 1, true); pv.setUint16(58, 1, true)
-    pv.setUint16(60, 2, true); pv.setUint16(62, 3, true); pv.setUint32(64, 1, true); pv.setUint32(68, 1, true)
-    dstring(primary, 72, 128, '0000000000000001STORY'); charset(primary, 200); charset(primary, 264)
-    timestamp(primary, 376); entity(primary, 388, '*KRKR authored fixture')
-    put(base, descriptor(1, base, primary))
-    const partition = new Uint8Array(512), pd = dataView(partition)
-    pd.setUint32(16, 2, true); pd.setUint16(20, 1, true); pd.setUint16(22, 7, true)
-    entity(partition, 24, '+NSR02'); pd.setUint32(184, 1, true)
-    pd.setUint32(188, partitionStart, true); pd.setUint32(192, blocks - partitionStart - 300, true)
-    entity(partition, 196, '*KRKR authored fixture'); put(base + 1, descriptor(5, base + 1, partition))
-    const logical = new Uint8Array(446), lv = dataView(logical)
-    lv.setUint32(16, 3, true); charset(logical, 20); dstring(logical, 84, 128, label, wideLabel)
-    lv.setUint32(212, blockSize, true); entity(logical, 216, '*OSTA UDF Compliant'); lv.setUint16(240, 0x102, true)
-    logical.set(longAd(blockSize, 0), 248); lv.setUint32(264, 6, true); lv.setUint32(268, 1, true)
-    entity(logical, 272, '*KRKR authored fixture'); lv.setUint32(432, 2 * blockSize, true); lv.setUint32(436, 280, true)
-    logical.set(Uint8Array.of(1, 6, 1, 0, 7, 0), 440); put(base + 2, descriptor(6, base + 2, logical))
-    put(base + 3, descriptor(8, base + 3, new Uint8Array(512)))
-  }
-  const integrity = new Uint8Array(134), iv = dataView(integrity)
-  timestamp(integrity, 16); iv.setUint32(28, 1, true); iv.setBigUint64(40, 256n, true)
-  iv.setUint32(72, 1, true); iv.setUint32(76, 46, true); iv.setUint32(80, 0, true)
-  iv.setUint32(84, blocks - partitionStart - 300, true); entity(integrity, 88, '*KRKR authored fixture')
-  iv.setUint16(128, 0x102, true); iv.setUint16(130, 0x102, true); iv.setUint16(132, 0x102, true)
-  put(280, descriptor(9, 280, integrity)); put(281, descriptor(8, 281, new Uint8Array(512)))
-  const fileSet = new Uint8Array(512), fv = dataView(fileSet)
-  timestamp(fileSet, 16); fv.setUint16(28, 3, true); fv.setUint16(30, 3, true)
-  fv.setUint32(32, 1, true); fv.setUint32(36, 1, true); charset(fileSet, 48); charset(fileSet, 240)
-  dstring(fileSet, 112, 128, label, wideLabel); dstring(fileSet, 304, 32, 'STORY')
-  fileSet.set(longAd(blockSize, 1), 400); entity(fileSet, 416, '*OSTA UDF Compliant'); fv.setUint16(440, 0x102, true)
-  putFile(0, descriptor(256, 0, fileSet))
-  const source: ByteSource = { size: blocks * blockSize, async read(offset, length) {
-    assert(offset >= 0 && length >= 0 && offset + length <= blocks * blockSize)
-    assert(length <= 65536, 'The source is read in bounded sector batches')
-    reads.push([offset, length]); const bytes = new Uint8Array(length)
-    for (const [start, region] of regions) {
-      const from = Math.max(start, offset), to = Math.min(start + region.length, offset + length)
-      if (from < to) bytes.set(region.subarray(from - start, to - start), from - offset)
-    }
-    return bytes
-  } }
-  function root(entries: readonly Entry[]) {
-    const bytes = directoryBytes(1, 1, entries, true)
-    putFile(1, fileEntry(1, bytes.length, bytes, 3, true))
-  }
-  return { source, reads, regions, put, putFile, root }
-}
+import { readDiscVolumeLabel } from '../../src/formats/disc/volume-label.ts'
+import { blockSize, partitionStart, ascii, dataView, track, concat, cs0, entity, descriptor,
+  longAd, shortAd, fileEntry, extendedEntry, directoryBytes, image, vatImage, type Entry } from '../helpers/udf-fixture.ts'
 
 async function contents(file: ByteSource | undefined) { assert(file); return file.read(0, file.size) }
+
+for (const revision of [0x150, 0x201] as const)
+  test(`UDF ${revision.toString(16)} VAT selects the recorded transaction's game and joins virtual and physical allocations`, async () => {
+    const authored = vatImage(revision)
+    for (const version of authored.versions) {
+      const before = authored.reads.length
+      assert.equal(await readDiscVolumeLabel(version.source, track()), version.label)
+      const fs = await openDiscFilesystem(version.source, track()); assert(fs)
+      assert.deepEqual((await fs.list())?.map(({ name, directory }) => [name, directory]),
+        [['Data', true], ['Mixed.bin', false], ['Physical.txt', false]])
+      assert.deepEqual((await fs.list('data'))?.map(({ name }) => name), ['startup.tjs', 'chapter.tjs', 'game.tjs'])
+      const chapter = await fs.file('DATA/Chapter.TJS'); assert(chapter)
+      assert.equal(chapter.size, version.chapterBytes.length)
+      assert.deepEqual(await contents(chapter), version.chapterBytes)
+      assert.deepEqual(await chapter.read(blockSize - 2, 9), version.chapterBytes.slice(blockSize - 2, blockSize + 7))
+      assert.deepEqual(await contents(await fs.file('Physical.txt')), version.physicalText)
+      assert.deepEqual(await contents(await fs.file('Mixed.bin')), version.mixed)
+      assert.equal(version.mapping[14], 0xffffffff, 'Unused VAT entries do not prevent normal game reads')
+      assert.notEqual(version.mapping[9], version.mapping[8]! + 1, 'The authored chapter really spans noncontiguous sectors')
+      const reads = authored.reads.slice(before)
+      assert(reads.some(([at]) => at === (partitionStart + version.mapping[0]!) * blockSize), 'Read the selected virtual FSD')
+      assert(reads.some(([at]) => at === version.last * blockSize), 'Read the last recorded VAT ICB')
+      assert(reads.every(([at, length]) => at + length <= version.source.size))
+      assert(reads.reduce((sum, [, length]) => sum + length, 0) < 512 * 1024, 'Opening and reading this game never materializes the disc')
+    }
+  })
 
 test('UDF inline directories preserve CS0 names, relative paths, empty entries and cached file identity', async () => {
   const authored = image(1024, '物語DISC', true), story = Uint8Array.of(255, 254, 54, 0, 42, 0, 55, 0)
