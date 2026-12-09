@@ -3,6 +3,7 @@ import type { FontSpec } from '../ports/graphics.ts'
 import type { Resource } from '../ports/storage.ts'
 import type { NamedFontFace } from './fonts.ts'
 import { readFontFaces, validFontName, type FontMetadata } from '../../formats/font/metadata.ts'
+import { fontFamilyNames } from './font-family.ts'
 
 // Generic CSS families are virtual Unicode fonts. Their physical outline format
 // is unknown, so they do not satisfy TrueType-only enumeration.
@@ -81,6 +82,7 @@ interface CatalogDependencies {
 export class FontCatalog {
   private system: FontDescriptor[] = []
   private game: FontDescriptor[] = []
+  private gameNames = new Map<string, string>()
   private metadata = new WeakMap<object, FontMetadata[]>()
   private loading?: Promise<void>
   private loadingFile?: string
@@ -148,8 +150,8 @@ export class FontCatalog {
         files.push(current)
     }
     if (files.length > 128) throw new Error('Game font catalog exceeds 128 files')
-    const game: FontDescriptor[] = [],
-      bindings = new Map<string, NamedFontFace[]>()
+    const game: FontDescriptor[] = [], gameNames = new Map<string, string>(),
+      aliases = new Map<string, string>(), bindings = new Map<string, NamedFontFace[]>()
     for (const resource of files) {
       this.deps.check()
       const token = resource.cacheToken ?? resource
@@ -201,25 +203,51 @@ export class FontCatalog {
           if (!faces.some((face) => face.bold === m.bold && face.italic === m.italic))
             faces.push({ resource, faceIndex, bold: m.bold, italic: m.italic })
           bindings.set(name, faces)
+          if (!gameNames.has(name)) gameNames.set(name, entry.name)
+          for (const alternate of m.familyAliases ?? []) {
+            const key = ((entry.vertical ? '@' : '') + alternate).toLowerCase()
+            if (!aliases.has(key)) aliases.set(key, name)
+          }
         }
       }
       await this.deps.yield()
     }
     this.deps.check()
+    // Bind after collecting every style. Some fonts localize their regular
+    // member only. An independently supplied family of that name wins over
+    // an alternate spelling; resource order resolves ties between aliases.
+    for (const [alternate, name] of aliases) {
+      if (bindings.has(alternate)) continue
+      bindings.set(alternate, bindings.get(name)!)
+      gameNames.set(alternate, gameNames.get(name)!)
+    }
     this.game = game
+    this.gameNames = gameNames
     this.deps.bind(bindings)
     this.initialized = true
   }
   entries() {
     return [...this.game, ...this.system, ...genericFonts]
   }
+  displayFamily(name: string): string {
+    const candidates = fontFamilyNames(name).map((family) => family.toLowerCase())
+    for (const key of candidates) {
+      const game = this.gameNames.get(key)
+      if (game) return game
+    }
+    for (const key of candidates) {
+      const system = this.system.find((entry) => entry.name.toLowerCase() === key)
+      if (system) return system.name
+    }
+    return name
+  }
   charset(font: FontSpec): FontCharset | undefined {
-    const name = font.face.toLowerCase()
     if (font.faceIsFileName) {
       const token = this.fileFaces.get(font.face),
         entries = token && this.metadata.get(token)
       if (entries?.[0]) return entries[0].charsets[0]
     }
+    const name = this.displayFamily(font.face).toLowerCase()
     return this.entries().find((entry) => entry.name.toLowerCase() === name)?.charsets?.[0]
   }
   list(flags: number, font: FontSpec) {
@@ -227,6 +255,7 @@ export class FontCatalog {
   }
   clear() {
     this.game = []
+    this.gameNames.clear()
     this.system = []
     this.initialized = false
     this.deps.bindSystem?.([])

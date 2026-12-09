@@ -48,7 +48,7 @@ export class FontSelection {
       r
         ? {
             ...r,
-            font: { ...r.font },
+            font: { ...r.font, face: r.font.faceIsFileName ? r.font.face : this.catalog.displayFamily(r.font.face) },
             choices: r.choices.map((font) => ({ ...font, charsets: font.charsets?.slice() })),
           }
         : null,

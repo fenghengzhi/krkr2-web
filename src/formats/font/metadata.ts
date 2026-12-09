@@ -4,6 +4,7 @@ import { collectionHeader } from './collection.ts'
 
 export interface FontMetadata {
   family: string
+  familyAliases?: string[]
   fixedPitch?: boolean
   outline: boolean
   charsets: FontCharset[]
@@ -33,6 +34,7 @@ const codePages: [number, number][] = [
 ]
 const view = (bytes: Uint8Array) => new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
 const text = (bytes: Uint8Array) => String.fromCharCode(...bytes)
+const windowsNameEncodings: Readonly<Record<number, string | undefined>> = { 3: 'gbk', 4: 'big5', 5: 'euc-kr' }
 // Mac OS Roman byte mappings (Unicode Consortium's VENDORS/APPLE/ROMAN.TXT).
 const macRoman =
   '\xc4\xc5\xc7\xc9\xd1\xd6\xdc\xe1\xe0\xe2\xe4\xe3\xe5\xe7\xe9\xe8\xea\xeb\xed\xec\xee\xef\xf1\xf3\xf2\xf4\xf6\xf5\xfa\xf9\xfb\xfc\u2020\xb0\xa2\xa3\xa7\u2022\xb6\xdf\xae\xa9\u2122\xb4\xa8\u2260\xc6\xd8\u221e\xb1\u2264\u2265\xa5\xb5\u2202\u2211\u220f\u03c0\u222b\xaa\xba\u03a9\xe6\xf8\xbf\xa1\xac\u221a\u0192\u2248\u2206\xab\xbb\u2026\xa0\xc0\xc3\xd5\u0152\u0153\u2013\u2014\u201c\u201d\u2018\u2019\xf7\u25ca\xff\u0178\u2044\u20ac\u2039\u203a\ufb01\ufb02\u2021\xb7\u201a\u201e\u2030\xc2\xca\xc1\xcb\xc8\xcd\xce\xcf\xcc\xd3\xd4\uf8ff\xd2\xda\xdb\xd9\u0131\u02c6\u02dc\xaf\u02d8\u02d9\u02da\xb8\u02dd\u02db\u02c7'
@@ -171,6 +173,7 @@ async function readFaceMetadata(
       throw new Error('Invalid font language records')
   }
   const families: { value: string; score: number }[] = []
+  const decoders = new Map<string, TextDecoder>()
   for (let i = 0; i < entries; i++) {
     const at = 6 + i * 12,
       platform = n.getUint16(at),
@@ -182,10 +185,21 @@ async function readFaceMetadata(
     if (start > names.length || length > names.length - start)
       throw new Error('Font name exceeds string storage')
     if (id !== 1 || !length || length > 512) continue
-    const unicode = platform === 0 || (platform === 3 && [0, 1, 10].includes(encoding))
-    if (!unicode && !(platform === 1 && encoding === 0)) continue
-    if (unicode && length % 2) throw new Error('Odd UTF-16 font name length')
-    const value = decodeName(names.subarray(start, start + length), unicode).trim()
+    const unicode = platform === 0 || (platform === 3 && [0, 1, 2, 6, 10].includes(encoding))
+    const codePage = platform === 3 && windowsNameEncodings[encoding]
+    if (!unicode && !codePage && !(platform === 1 && encoding === 0)) continue
+    if (unicode && length % 2) continue
+    const bytes = names.subarray(start, start + length)
+    let value: string
+    if (codePage) {
+      // OpenType Windows name records 3/4/5 use CP936/950/949;
+      // Windows records for encoding ID 2 (ShiftJIS cmap) use UTF-16BE here.
+      try {
+        let decoder = decoders.get(codePage)
+        if (!decoder) { decoder = new TextDecoder(codePage, { fatal: true }); decoders.set(codePage, decoder) }
+        value = decoder.decode(bytes).trim()
+      } catch { continue }
+    } else value = decodeName(bytes, unicode).trim()
     if (validFontName(value))
       families.push({
         value,
@@ -194,6 +208,11 @@ async function readFaceMetadata(
   }
   const family = families.sort((a, b) => b.score - a.score)[0]?.value
   if (!family) throw new Error('Font has no supported family name')
+  const seen = new Set([family.toLowerCase()]), familyAliases: string[] = []
+  for (const { value } of families) {
+    const key = value.toLowerCase()
+    if (!seen.has(key)) { seen.add(key); familyAliases.push(value) }
+  }
   const prefix = async (name: string, minimum: number, length: number) => {
     const item = tables.get(name)
     if (!item) return undefined
@@ -246,6 +265,7 @@ async function readFaceMetadata(
   if (unicode && !(charsets.size === 1 && charsets.has(2))) charsets.add('unicode')
   return {
     family,
+    ...(familyAliases.length ? { familyAliases } : {}),
     fixedPitch: post ? view(post).getUint32(12) !== 0 : undefined,
     outline: ['glyf', 'CFF ', 'CFF2'].some((name) => (tables.get(name)?.length ?? 0) > 0),
     charsets: [...charsets],

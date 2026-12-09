@@ -46,6 +46,21 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
         await info.attach(`font-collection-${phase}`, { body: await canvas.screenshot({ scale: 'css', timeout: 5000 }), contentType: 'image/png' })
         await info.attach(`font-collection-${phase}-rgba`, { body: Buffer.from(captured!.rgba), contentType: 'application/octet-stream' })
       }
+      // Finishing the last page opens the game's typeface chooser. The
+      // localized script spelling selects the second displayed family.
+      const openChooser = async () => {
+        const point = await pointerPixel(canvas, 60, 80); await page.mouse.click(point.x, point.y)
+        const dialog = page.getByRole('dialog', { name: 'Dialogue font' })
+        await expect(dialog.getByRole('option')).toHaveCount(2)
+        await expect(dialog.getByRole('option', { name: 'Selection Mono', exact: true })).toHaveAttribute('aria-selected', 'true')
+        return dialog
+      }
+      const cancelled = await openChooser()
+      await cancelled.getByRole('button', { name: '取消', exact: true }).click()
+      await expect(page.getByText('collection-choice:0:한글:Selection Mono|@Selection Mono', { exact: true })).toBeVisible()
+      const confirmed = await openChooser()
+      await confirmed.getByRole('button', { name: '确定', exact: true }).click()
+      await expect(page.getByText('collection-choice:1:Selection Mono:Selection Mono|@Selection Mono', { exact: true })).toBeVisible()
       await expect(page.locator('#logs .error')).toHaveCount(0)
     } catch (error) { failures.push(error) }
     for (const report of [

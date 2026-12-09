@@ -791,7 +791,7 @@ export class WebVideoHost {
       })
   }
   private async seekRetainedFrame(movie: Movie, position: number, expected: Pixels, historicalPresentation?: number,
-    exactSeconds?: number): Promise<void> {
+    exactSeconds?: number, requireFresh = false): Promise<void> {
     const sameImage = () => {
         const actual = this.decodedPixels(movie)
         if (actual.width !== expected.width || actual.height !== expected.height ||
@@ -812,6 +812,7 @@ export class WebVideoHost {
     }
     await new Promise<void>((resolve, reject) => {
       let settled = false, sought = false, presented = false, callback: number | undefined
+      const previousFrames = movie.presentedFrames ?? 0
       const observations: unknown[] = [{ phase: 'request', position, historicalPresentation,
         current: movie.element.currentTime * 1000, width: expected.width, height: expected.height }]
       let cancelTimeout = () => {}
@@ -839,6 +840,10 @@ export class WebVideoHost {
           callback = movie.element.requestVideoFrameCallback((_now, metadata) => {
             callback = undefined
             if (settled) return
+            if (requireFresh && (!Number.isSafeInteger(metadata.presentedFrames) || metadata.presentedFrames <= previousFrames)) {
+              request()
+              return
+            }
             this.observePresentation(movie, metadata)
             observations.push({ phase: 'presented', time: movie.presentedTime,
               position: movie.element.currentTime * 1000, seeking: movie.element.seeking,
@@ -866,13 +871,20 @@ export class WebVideoHost {
       } catch (error) { done(error) }
     })
   }
-  private async loadFirstFrame(movie: Movie): Promise<void> {
+  private async loadFirstFrame(movie: Movie, replacementSeconds?: number): Promise<boolean> {
     // loadeddata may precede the first decoded/presented image. In particular,
     // an immediate paused seek can otherwise be overwritten by that initial
     // image, and layer readback can copy transparent pixels instead of a frame.
     let restoreTime: number | undefined, initialSampleSeek: number | undefined, recovered = false, primary: unknown
     const presentation: { element?: HTMLDivElement } = {},
-      stage = this.stages.get(movie.id)!, element = movie.element
+      stage = this.stages.get(movie.id)!, element = movie.element,
+      // Only a private replacement has another authoritative destination.
+      // A target in the first sample (including its initial empty edit) keeps
+      // the ordinary first-frame restoration. Do not make unrelated opens
+      // depend on a later selected-track seek.
+      target = replacementSeconds === undefined ? undefined : replacementSeconds * 1000,
+      laterTarget = !!stage.previous && target !== undefined && Number.isFinite(target) && target > 0 &&
+        !!movie.timeline && target < movie.timeline.duration && videoFrameAt(movie.timeline, target) > 0
     try {
       await new Promise<void>((resolve, reject) => {
         let loaded = false,
@@ -1014,7 +1026,7 @@ export class WebVideoHost {
           done(error)
         }
       })
-      if (recovered) {
+      if (recovered && !laterTarget) {
         // The muted candidate may have advanced before its first callback.
         // Restore the actual first sample while it is still private, requiring
         // a fresh real presentation when seeking back, before restoring an
@@ -1028,7 +1040,11 @@ export class WebVideoHost {
       // Restoring an initial empty edit can clamp to the browser's earliest
       // seekable position. The real first frame is already proven above; keep
       // the browser's actual clock rather than waiting forever for zero.
-      if (restoreTime !== undefined) await this.seekSeconds(movie, restoreTime)
+      if (restoreTime !== undefined && !laterTarget) await this.seekSeconds(movie, restoreTime)
+      // The replacement still needs its target's real presentation and, for
+      // a paused audio switch, the complete old image. A real warmup frame is
+      // not permission to commit this private decoder at an arbitrary clock.
+      return laterTarget && (recovered || restoreTime !== undefined)
     } catch (error) { primary = error; throw error }
     finally {
       const surface = presentation.element
@@ -1204,12 +1220,13 @@ export class WebVideoHost {
       this.emit({ type: 'ended', id: movie.id, epoch: movie.epoch, snapshot: this.snapshot(movie) })
     }
   }
-  private async loadMovie(movie: Movie): Promise<void> {
-    await this.loadFirstFrame(movie)
+  private async loadMovie(movie: Movie, replacementSeconds?: number): Promise<boolean> {
+    const skippedRestore = await this.loadFirstFrame(movie, replacementSeconds)
     if (!movie.element.videoWidth || movie.element.videoWidth > 4096 || movie.element.videoHeight > 4096 ||
         !Number.isFinite(movie.element.duration)) throw new Error('Invalid video dimensions or duration')
     if (movie.settings.mode === 2 && !movie.mixerMetadata)
       movie.mixerMetadata = { width: movie.element.videoWidth, height: movie.element.videoHeight, timeline: movie.timeline }
+    return skippedRestore
   }
   private async open(command: Extract<VideoCommand, { op: 'open' }>, takeRelease?: () => (() => void) | undefined): Promise<VideoResult> {
     const windowId = command.windowId ?? 0
@@ -1324,7 +1341,7 @@ export class WebVideoHost {
       this.stageCurrent(stage)
       candidate = this.createMovie(stage, stage.epoch, settings, timeline, movie.mime, index)
       this.park(candidate)
-      await this.loadMovie(candidate)
+      const skippedRestore = await this.loadMovie(candidate, clockSeconds)
       this.stageCurrent(stage)
       // encoded.select keeps this same video track, sample times and payloads.
       // HTML duration describes the selected media graph, including its audio
@@ -1353,7 +1370,27 @@ export class WebVideoHost {
         this.stageCurrent(stage)
       }
       this.applySettings(candidate, settings)
-      if (retained) await this.seekRetainedFrame(candidate, position, retained, movie.presentedTime, clockSeconds)
+      const targetFrame = videoFrameAt(timeline, position),
+        presentedFrame = candidate.presentedTime === undefined ? undefined : videoReportedFrameAt(timeline, candidate.presentedTime)
+      if (skippedRestore && Math.abs(element.currentTime - clockSeconds) <= 1e-8 &&
+          (presentedFrame === undefined || (presentedFrame !== targetFrame &&
+            presentedFrame !== videoReportedFrameAt(timeline, position)))) {
+        // A delayed warmup callback can describe an earlier sample even when
+        // its stopped clock happens to equal the target. A same-time setter
+        // cannot promise a new frame. Move to the preceding sample privately,
+        // without waiting for its presentation, then perform the real target
+        // seek below. Never use the stale warmup to satisfy a no-op handoff.
+        // The first sample can follow an empty edit and its mathematical PTS
+        // can precede the browser's first seekable clock by a rounded fraction.
+        // This private intermediate position may clamp; the player's final
+        // clock below must still remain exact.
+        const beforeTarget = videoSeekTime(element, timeline.times[targetFrame - 1]! / 1000)
+        if (Math.abs(beforeTarget - clockSeconds) <= 1e-8)
+          throw new Error('Selected track has no earlier addressable sample for a fresh target presentation')
+        await this.seekSeconds(candidate, beforeTarget)
+        this.stageCurrent(stage)
+      }
+      if (retained) await this.seekRetainedFrame(candidate, position, retained, movie.presentedTime, clockSeconds, skippedRestore)
       else {
         // During playback the latest displayed frame can precede the media
         // clock. A new decoder seeking that clock may present its next frame;

@@ -72,7 +72,9 @@ for (const binary of [false, true])
         const image = frame[0]!.pixels
         assert.equal(fontCollectionFrameMismatch(image.data, image.width, image.height, phase), null)
       }
-      assert.equal(await session.evaluate('collectionWidths.join(",")'), '20,28,36,20,20,28')
+      assert.equal(await session.evaluate('collectionWidths.join(",")'), '20,28,36,20,20,28,20,36,28,28,28')
+      assert.equal(await session.evaluate('collectionText.font.getList(fsfTrueTypeOnly|fsfSameCharSet).join("|")'),
+        'Selection Mono|@Selection Mono')
       assert.deepEqual(opened.filter((face) => face.collection).map((face) => face.index), [0, 1, 2])
       assert.deepEqual(opened.filter((face) => !face.collection).map((face) => face.index), [0, 0, 0])
       if (binary) assert.equal(new TextDecoder().decode(session.exportSaves().find((save) => save.path === 'savedata/collection.cjs')!.bytes.subarray(0, 4)), 'TJS2')

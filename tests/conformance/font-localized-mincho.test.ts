@@ -8,12 +8,13 @@ import type { FontSpec } from '../../src/engine/ports/graphics.ts'
 test('English and localized Mincho identities retain exact-name priority, vertical names and their serif family', () => {
   assert.deepEqual(fontFamilyNames('ＭＳ Ｐ明朝'), ['ＭＳ Ｐ明朝', 'MS PMincho'])
   assert.deepEqual(fontFamilyNames('@mS mInChO'), ['@mS mInChO', '@ＭＳ 明朝'])
-  assert.deepEqual(fontFamilyNames('ＭＳ ゴシック'), ['ＭＳ ゴシック'])
+  assert.deepEqual(fontFamilyNames('ＭＳ ゴシック'), ['ＭＳ ゴシック', 'MS Gothic'])
+  assert.deepEqual(fontFamilyNames('@MS PGothic'), ['@MS PGothic', '@ＭＳ Ｐゴシック'])
   assert.equal(cssFontStack('ＭＳ Ｐ明朝,Game Font'), '"ＭＳ Ｐ明朝","MS PMincho","Game Font","Times New Roman","Liberation Serif","Times",serif')
   assert.equal(cssFontStack('MS PMincho'), '"MS PMincho","ＭＳ Ｐ明朝","Times New Roman","Liberation Serif","Times",serif')
   assert.equal(cssFontStack('\t@ＭＳ 明朝 '), '"ＭＳ 明朝","MS Mincho",serif')
   assert.equal(cssFontStack('MS Mincho'), '"MS Mincho","ＭＳ 明朝",serif')
-  assert.equal(cssFontStack('ＭＳ ゴシック'), '"ＭＳ ゴシック",sans-serif')
+  assert.equal(cssFontStack('ＭＳ ゴシック'), '"ＭＳ ゴシック","MS Gothic",sans-serif')
 })
 
 test('trusted system and packaged Mincho names satisfy the same candidate without promoting a later family', async () => {

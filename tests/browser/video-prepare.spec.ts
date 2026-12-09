@@ -69,7 +69,10 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
     const errors: string[] = [], failures: unknown[] = [], readings: unknown[] = [], traces: unknown[] = []
     let sequence = 0
     page.on('pageerror', (error) => errors.push(error.message))
-    await observeVideoFrames(page)
+    // A paused open can deliver its only initial frame before a listener
+    // added at loadedmetadata. Observe the host's already-armed real rVFC;
+    // this adds no callback, playback or seek to the Prepare sequence.
+    await observeVideoFrames(page, { passive: true })
     await installHandoffReadbacks(page)
     await installVideoAudioProbe(page)
     await page.goto(`/?backend=${backend}`)
@@ -160,6 +163,7 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
         firstPixel = initial.media.pixels.slice(0, 4),
         pixelText = [(firstPixel[0]! << 16) | (firstPixel[1]! << 8) | firstPixel[2]!, firstPixel[3],
           (firstPixel[0]! << 16) | (firstPixel[1]! << 8) | firstPixel[2]!, firstPixel[3]].join(',')
+      expect(initial.presentedTime).toBe(0)
       for (const [index, action] of actions.entries()) {
         await click(118)
         await expect(page.getByText('prepare-blue:' + (index + 1), { exact: true })).toBeVisible()

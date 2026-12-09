@@ -6,6 +6,7 @@ import { standaloneFontBytes } from '../../src/formats/font/collection.ts'
 import { cssFontFamily, cssFontStack } from '../../src/backends/text/browser/families.ts'
 import { filterFonts } from '../../src/engine/graphics/font-catalog.ts'
 import type { FontDescriptor } from '../../src/engine/ports/fonts.ts'
+import { fontCollectionFiles } from '../helpers/font-collection-game.ts'
 const root = new URL('../fixtures/font-selection/', import.meta.url)
 const reference = JSON.parse(await readFile(new URL('reference.json', root), 'utf8')) as {
   cases: {
@@ -55,6 +56,17 @@ test('font metadata reads real name/post/OS2/cmap records, Mac Roman and first c
     )
   }
 })
+test('a dialogue collection retains localized Windows family names with their physical faces', async () => {
+  const { files } = await fontCollectionFiles(), faces = []
+  for await (const face of readFontFaces(source(files['dialogue.ttc'])))
+    faces.push([face.family, (face.familyAliases ?? []).slice().sort()])
+  assert.deepEqual(faces, [
+    ['Selection Latin', ['物語ゴシック', '简体'].sort()],
+    ['Selection Mono', ['物語等幅', '中文', '한글'].sort()],
+    ['Selection Latin', []],
+  ])
+})
+
 test('metadata reads bounded headers without glyph outlines and rejects broken directories or cancellation', async () => {
   const bytes = await readFile(new URL('latin.ttf', root)),
     count = bytes.readUInt16BE(4)

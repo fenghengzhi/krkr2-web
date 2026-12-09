@@ -24,7 +24,9 @@ recoveryWindow.visible=true;recoveryWindow.update();Debug.message("cutscene-reco
 export interface FirstFrameRecoveryGate {
   arm: 'recover' | 'denied' | 'cancel' | undefined
   attempts: Array<{ mode: string; muted: boolean; private: boolean; oldTime: number | null; at: number; gains?: number[] }>
-  frames: Array<{ mode: string; time: number; counter: number; at: number }>
+  frames: Array<{ mode: string; time: number; counter: number; at: number; clock: number; phase: 'warmup' | 'target' }>
+  seeks: Array<{ mode: string; time: number; private: boolean }>
+  blockedRewinds: number
   release(): void
   late(): void
   pending(): number
@@ -34,7 +36,9 @@ export type FirstFrameRecoveryWindow = Window & { firstFrameRecoveryGate: FirstF
 /** Model only the archived missing paused submission. Every delivered callback
  * is still from the real browser and every pixel from its actual MP4 decoder.
  * The denied branch delays a real initial callback; recovery requests a fresh
- * one after the real muted play. No clock or decoded image is synthesized. */
+ * one after the real muted play. The recovered branch also models the archived
+ * zero-seek missing notification, after an actual later warmup frame. Neither
+ * that real seek nor its decoded image is modified. No clock/image is invented. */
 export async function installFirstFrameRecoveryGate(page: Page): Promise<void> {
   await page.addInitScript(() => {
     type Mode = 'recover' | 'denied' | 'cancel'
@@ -44,10 +48,11 @@ export async function installFirstFrameRecoveryGate(page: Page): Promise<void> {
       cancel = HTMLVideoElement.prototype.cancelVideoFrameCallback,
       quality = HTMLVideoElement.prototype.getVideoPlaybackQuality,
       play = HTMLMediaElement.prototype.play,
+      currentTime = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, 'currentTime')!,
       videos = new WeakMap<HTMLVideoElement, { mode: Mode; released: boolean }>(),
       waiting = new Map<number, Waiting>(), late: Waiting[] = []
     let next = -1
-    const gate: FirstFrameRecoveryGate = { arm: undefined, attempts: [], frames: [],
+    const gate: FirstFrameRecoveryGate = { arm: undefined, attempts: [], frames: [], seeks: [], blockedRewinds: 0,
       release() {
         for (const [id, entry] of waiting) if (entry.frame && !entry.cancelled) {
           const state = videos.get(entry.video)!
@@ -59,12 +64,27 @@ export async function installFirstFrameRecoveryGate(page: Page): Promise<void> {
       pending: () => waiting.size,
     }
     ;(window as unknown as FirstFrameRecoveryWindow).firstFrameRecoveryGate = gate
+    Object.defineProperty(HTMLMediaElement.prototype, 'currentTime', { ...currentTime,
+      set(value: number) {
+        const state = this instanceof HTMLVideoElement && videos.get(this)
+        if (state) gate.seeks.push({ mode: state.mode, time: value, private: !this.hasAttribute('data-video-id') })
+        currentTime.set!.call(this, value)
+      },
+    })
     const armNative = (id: number, entry: Waiting) => {
       entry.native = request.call(entry.video, (now, metadata) => {
         entry.native = undefined; entry.frame = { now, metadata }
         const state = videos.get(entry.video)!
-        gate.frames.push({ mode: state.mode, time: metadata.mediaTime, counter: metadata.presentedFrames, at: now })
+        gate.frames.push({ mode: state.mode, time: metadata.mediaTime, counter: metadata.presentedFrames, at: now,
+          clock: entry.video.currentTime, phase: 'warmup' })
         if (state.released && state.mode !== 'cancel' && !entry.cancelled) {
+          // Hold only the real zero sample until a genuinely later sample is
+          // available. This ensures the old unconditional rewind is exercised.
+          if (state.mode === 'recover' && metadata.mediaTime === 0) {
+            entry.frame = undefined
+            armNative(id, entry)
+            return
+          }
           waiting.delete(id); entry.callback(now, metadata)
         }
       })
@@ -73,6 +93,20 @@ export async function installFirstFrameRecoveryGate(page: Page): Promise<void> {
       let state = videos.get(this)
       if (!state && gate.arm && !this.hasAttribute('data-video-id')) {
         state = { mode: gate.arm, released: false }; gate.arm = undefined; videos.set(this, state)
+      }
+      if (state?.released && state.mode === 'recover') {
+        const video = this
+        return request.call(this, (now, metadata) => {
+          gate.frames.push({ mode: 'recover', time: metadata.mediaTime, counter: metadata.presentedFrames, at: now,
+            clock: video.currentTime, phase: 'target' })
+          // The browser really decoded and sought here. Withhold only the
+          // internal return-to-zero notification seen missing in Firefox.
+          if (metadata.mediaTime === 0 && gate.seeks.some((seek) => seek.mode === 'recover' && seek.time === 0)) {
+            gate.blockedRewinds++
+            return
+          }
+          callback(now, metadata)
+        })
       }
       if (!state || state.released) return request.call(this, callback)
       const id = next--, entry: Waiting = { video: this, callback, cancelled: false }

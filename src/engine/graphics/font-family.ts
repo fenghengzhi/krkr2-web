@@ -6,6 +6,11 @@ const minchoNames = [
   ['MS PMincho', 'ＭＳ Ｐ明朝'],
   ['MS Mincho', 'ＭＳ 明朝'],
 ] as const
+const windowsNames = [
+  ...minchoNames,
+  ['MS Gothic', 'ＭＳ ゴシック'],
+  ['MS PGothic', 'ＭＳ Ｐゴシック'],
+] as const
 
 export function minchoFamily(name: string): 'proportional' | 'fixed' | undefined {
   const plain = name.replace(/^@/, '').toLowerCase()
@@ -17,7 +22,7 @@ export function minchoFamily(name: string): 'proportional' | 'fixed' | undefined
  * to another design. Preserve a vertical request and unrelated family names. */
 export function fontFamilyNames(name: string): readonly string[] {
   const vertical = name.startsWith('@'), plain = (vertical ? name.slice(1) : name).toLowerCase()
-  const names = minchoNames.find((pair) => pair.some((value) => value.toLowerCase() === plain))
+  const names = windowsNames.find((pair) => pair.some((value) => value.toLowerCase() === plain))
   if (!names) return [name]
   return [name, ...names.filter((value) => value.toLowerCase() !== plain).map((value) => (vertical ? '@' : '') + value)]
 }

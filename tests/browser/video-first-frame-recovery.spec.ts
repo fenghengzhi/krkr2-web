@@ -22,7 +22,8 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
     test.skip(backend === 'jspi' && !await page.evaluate(() => 'Suspending' in WebAssembly), 'JSPI unavailable')
     const gate = () => page.evaluate(() => {
       const gate = (window as unknown as FirstFrameRecoveryWindow).firstFrameRecoveryGate
-      return { attempts: gate.attempts, frames: gate.frames, pending: gate.pending() }
+      return { attempts: gate.attempts, frames: gate.frames, seeks: gate.seeks,
+        blockedRewinds: gate.blockedRewinds, pending: gate.pending() }
     })
     try {
       game = await launchWindowAttention(page, backend, binary, videoFirstFrameRecoverySource,
@@ -88,6 +89,24 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
         expect(after.screen).toEqual(before.screen)
         expect(after.production?.source).not.toBe(before.production?.source)
         expect((await gate()).frames.some((frame) => frame.mode === mode && frame.counter > 0)).toBe(true)
+        if (mode === 'recover') {
+          const observed = await gate(), warmup = observed.frames.filter((frame) => frame.mode === mode && frame.phase === 'warmup'),
+            seeks = observed.seeks.filter((seek) => seek.mode === mode),
+            target = observed.frames.filter((frame) => frame.mode === mode && frame.phase === 'target')
+          expect(warmup.some((frame) => frame.time > 0 && frame.counter > 0)).toBe(true)
+          expect(seeks.every((seek) => seek.private && seek.time > 0)).toBe(true)
+          expect(observed.blockedRewinds).toBe(0)
+          if (seeks.length) {
+            expect(seeks.at(-1)!.time).toBe(before.media.position)
+            expect(target.length).toBeGreaterThan(0)
+            expect(target.at(-1)!.counter).toBeGreaterThan(warmup.at(-1)!.counter)
+          } else {
+            // A genuine warmup submission at the frozen target can be a no-op;
+            // the complete decoder/Layer pixels above remain mandatory.
+            expect(Math.abs(warmup.at(-1)!.clock - before.media.position)).toBeLessThanOrEqual(1e-8)
+          }
+          observations.push({ phase: 'recovered-target', gate: observed, position: after.media.position })
+        }
         expect((await observeVideoAudio(page)).liveUrls).toBe(1)
         expect((await observeVideoAudioChannels(page)).graphs).toHaveLength(1)
       }

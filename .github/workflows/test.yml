@@ -408,6 +408,7 @@ jobs:
       long-vorbis-fixture: ${{ steps.long-vorbis-fixture.outcome }}
       cdda-aiff-fixtures: ${{ steps.cdda-aiff-fixtures.outcome }}
       cdda-mp3-fixtures: ${{ steps.cdda-mp3-fixtures.outcome }}
+      cdda-flac-fixtures: ${{ steps.cdda-flac-fixtures.outcome }}
     steps:
       - name: Reject conflicting diagnostic selections
         if: ${{ inputs.node-only && inputs.runtime-only }}
@@ -682,6 +683,13 @@ jobs:
         run: |
           mkdir -p out/verification/cdda-mp3
           node scripts/generate-cdda-mp3-fixtures.mjs 2>&1 | tee out/ci/cdda-mp3.log
+      - name: Encode lossless CD music and independently decode FLAC seek windows
+        id: cdda-flac-fixtures
+        continue-on-error: true
+        run: |
+          mkdir -p out/verification/cdda-flac
+          sudo apt-get install -y flac
+          node scripts/generate-cdda-flac-fixtures.mjs 2>&1 | tee out/ci/cdda-flac.log
       - name: Generate shared project-owned video track fixtures
         run: |
           node scripts/generate-video-track-fixtures.mjs 2>&1 | tee out/ci/video-track-fixtures.log
@@ -726,7 +734,7 @@ jobs:
             out/verification/pwa/fixture-artifacts.json out/verification/video-tracks \
             out/verification/deflate64-games \
             out/verification/long-vorbis out/verification/vorbis-speakers \
-            out/verification/cdda-aiff out/verification/cdda-mp3 out/verification/disc-volumes \
+            out/verification/cdda-aiff out/verification/cdda-mp3 out/verification/cdda-flac out/verification/disc-volumes \
             out/verification/clone-cd-game out/verification/oem-game-disc \
             out/verification/jpeg-fixtures/inputs \
             out/verification/jpeg-fixtures/case-manifest.json out/verification/jpeg-fixtures/codes.json
@@ -893,6 +901,16 @@ jobs:
           retention-days: 90
 
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        if: ${{ !cancelled() && (steps.cdda-flac-fixtures.outcome == 'success' || steps.cdda-flac-fixtures.outcome == 'failure') }}
+        with:
+          name: cdda-flac-fixture-evidence
+          path: |
+            out/verification/cdda-flac/
+            out/ci/cdda-flac.log
+          if-no-files-found: error
+          retention-days: 90
+
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         if: ${{ !cancelled() && (steps.disc-volumes.outcome == 'success' || steps.disc-volumes.outcome == 'failure') }}
         with:
           name: disc-volume-fixtures
@@ -955,6 +973,11 @@ jobs:
         if: ${{ !cancelled() }}
         env:
           FIXTURE_OUTCOME: ${{ needs.build.outputs.cdda-mp3-fixtures }}
+        run: test "$FIXTURE_OUTCOME" = success
+      - name: Require independently decoded FLAC disc tracks
+        if: ${{ !cancelled() }}
+        env:
+          FIXTURE_OUTCOME: ${{ needs.build.outputs.cdda-flac-fixtures }}
         run: test "$FIXTURE_OUTCOME" = success
       - name: Require both UDF game discs and their kernel and 7-Zip readbacks
         if: ${{ !cancelled() }}
@@ -1152,13 +1175,16 @@ jobs:
           node --import tsx --test --test-concurrency=2 --test-reporter=tap \
             tests/conformance/mp3-source.test.ts tests/conformance/mp3-tags.test.ts tests/integration/cdda-mp3.test.ts \
             tests/conformance/cdda-aiff.test.ts tests/integration/cdda-aiff.test.ts \
+            tests/conformance/flac-source.test.ts tests/integration/cdda-flac.test.ts \
             tests/integration/window-system-shortcuts.test.ts | tee out/ci/game-disc-and-keyboard.tap
       - name: Check startup options, game menus and bitmap drawing through the Web player
         if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
         run: |
           node --import tsx --test --test-concurrency=2 --test-reporter=tap \
             tests/integration/startup-script-modes.test.ts tests/conformance/graphics.test.ts \
-            tests/conformance/menu-access.test.ts tests/integration/layer-alpha-rows.test.ts | tee out/ci/game-startup-and-drawing.tap
+            tests/conformance/menu-access.test.ts tests/integration/layer-alpha-rows.test.ts \
+            tests/conformance/font-metadata.test.ts tests/conformance/font-collection.test.ts \
+            tests/integration/font-collection.test.ts | tee out/ci/game-startup-and-drawing.tap
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         if: ${{ always() }}
         with:
