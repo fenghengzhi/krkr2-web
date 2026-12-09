@@ -1,17 +1,32 @@
 import { wave } from './audio.ts'
 
-export function cddaGame(binary: boolean): Record<string, string | Uint8Array> {
+export function cddaGame(binary: boolean, menu = false): Record<string, string | Uint8Array> {
   const rate = 44100, firstFrames = rate * 2, secondFrames = rate
   return {
-    'startup.tjs': binary
+    'startup.tjs': (binary
       ? 'Scripts.compileStorage("disc-player.tjs",System.dataPath+"disc-player.cjs",false,true,false);Scripts.execStorage(System.dataPath+"disc-player.cjs");'
-      : 'Scripts.execStorage("disc-player.tjs");',
+      : 'Scripts.execStorage("disc-player.tjs");') + (menu ? 'cdLoopMenu();' : ''),
     'disc-player.tjs': `
 System.exitOnNoWindowStartup=false;
-var cd=new CDDASoundBuffer(null);
+var cdFinishCycle=false;
+class GameDisc extends CDDASoundBuffer {
+ function GameDisc(){super.CDDASoundBuffer(null);}
+ function onStatusChanged(value){if(value=="stop" && global.cdFinishCycle){global.cdFinishCycle=false;Debug.message("disc-cycle-complete");}}
+}
+var cd=new GameDisc();
 function cdOpen(name){cd.open(name);return [cd.status,cd.totalTime,cd.samplePosition,cd.channels,cd.bits].join(",");}
 function cdSeek(ms){cd.position=ms;return cd.samplePosition;}
 function cdPlay(loop){cd.looping=loop;cd.paused=false;cd.play();return cd.status;}
+function cdLoopMenu(){
+ global.cdWindow=new Window();cdWindow.caption="CD music loop";cdWindow.setInnerSize(240,60);
+ var root=new Layer(cdWindow,null);cdWindow.add(root);root.setSize(240,60);root.holdAlpha=false;root.fillRect(0,0,240,60,0xff102030);
+ var play=new Layer(cdWindow,root),finish=new Layer(cdWindow,root);cdWindow.add(play);cdWindow.add(finish);
+ play.setPos(0,0,116,60);play.holdAlpha=false;play.fillRect(0,0,116,60,0xff206040);play.visible=true;
+ finish.setPos(120,0,116,60);finish.holdAlpha=false;finish.fillRect(0,0,116,60,0xff804020);finish.visible=true;
+ play.onClick=function(){global.cdOpen("D:2");global.cdPlay(0.5);global.Debug.message("disc-loop:"+global.cd.looping);};
+ finish.onClick=function(){global.cdFinishCycle=true;global.cd.looping="0.5";global.Debug.message("disc-finish-cycle:"+global.cd.looping);};
+ cdWindow.visible=true;Debug.message("disc-loop-menu-ready");
+}
 Debug.message("disc-player-ready");
 `,
     'disc.cue': 'FILE "audio/disc.wav" WAVE\n TRACK 01 AUDIO\n INDEX 01 00:00:00\n TRACK 02 AUDIO\n INDEX 01 00:02:00\n',

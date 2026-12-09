@@ -8,7 +8,7 @@ export interface DeflateRange {
   offset: number | (() => Promise<number>)
   size: number
   stored: number
-  /** ZIP methods 8 and 9 have raw framing and a CRC in its central directory.
+  /** ZIP members have a CRC in their central directory.
    * XP3 segments use zlib's embedded integrity check. */
   zip?: { name: string; crc32: number }
   /** Method-specific decoding shares the same range, integrity and cache lifecycle. */

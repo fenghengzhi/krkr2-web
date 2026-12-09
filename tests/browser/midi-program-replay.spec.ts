@@ -59,6 +59,7 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
         ...Object.entries(midiProgramReplayFiles()).map(([name, bytes]) => ({ name, mimeType: 'audio/midi', buffer: Buffer.from(bytes) })),
       ])
       await expect(page.getByText('program-menu-ready', { exact: true })).toBeVisible(); await expect(canvas).toBeVisible()
+      await evaluate(page, 'programMusic.looping', '1')
       if (await page.locator('#sound-toggle').textContent() === '开启声音') await page.locator('#sound-toggle').click()
       await expect(page.locator('#sound-status')).toHaveText('声音已开启。'); await openPhaseCapture(page)
       // Observe two complete periods before measuring the retained program;
@@ -74,11 +75,23 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
       await attachPhaseCapture(info, 'manual-stop-silence', stopped)
       for (const channel of stopped.channels) expect(channel).toEqual(Array(channel.length).fill(0))
       await click(118, 'program-replayed'); await evaluate(page, 'programMusic.status', 'play')
+      await evaluate(page, 'programMusic.looping', '1')
       const replay = await capture('manual-replay-retained-instrument')
       await click(198, 'program-reference')
       const reference = await capture('explicit-program-independent-score')
       for (const observed of [loop, replay]) for (let harmonic = 0; harmonic < reference.length; harmonic++)
         expect(Math.abs(observed[harmonic]! - reference[harmonic]!), `Harmonic ${harmonic + 2}`).toBeLessThan(.005)
+      // A numeric string follows the stock integer conversion, unlike the
+      // nonzero Real values used by the normal Play and Replay actions.
+      await page.keyboard.press('Escape')
+      await expect(page.getByText('program-finish-cycle:0', { exact: true })).toBeVisible()
+      await expect(page.getByText('program-cycle-complete', { exact: true })).toHaveCount(1)
+      await evaluate(page, 'programMusic.status+"|"+programMusic.looping', 'stop|0')
+      await beginPhaseCapture(page, .2)
+      const finished = await endPhaseCapture(page)
+      await attachPhaseCapture(info, 'completed-final-cycle-silence', finished)
+      for (const channel of finished.channels) expect(channel).toEqual(Array(channel.length).fill(0))
+      await expect(page.getByText('program-cycle-complete', { exact: true })).toHaveCount(1)
       await expect(page.locator('#logs .error')).toHaveCount(0); expect(errors).toEqual([])
     } catch (error) { failures.push(error) }
     try { await info.attach('midi-program-replay-log', { body: await page.locator('#logs').innerText(), contentType: 'text/plain' }) }

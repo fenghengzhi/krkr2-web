@@ -5,6 +5,7 @@ import { AudioClock, wave } from '../helpers/audio.ts'
 import { HeadlessAudioBackend } from '../../src/backends/audio/headless.ts'
 import type { SessionDependencies } from '../../src/engine/session.ts'
 import type { Resource } from '../../src/engine/ports/storage.ts'
+import { soundLoopingExpected, soundLoopingSource } from '../helpers/sound-looping.ts'
 
 const cue = 'FILE "audio/disc.wav" WAVE\nTRACK 01 AUDIO\nINDEX 01 00:00:00\nTRACK 02 AUDIO\nINDEX 01 00:00:02\n'
 const script = String.raw`
@@ -29,7 +30,7 @@ async function using(binary: boolean, discs: SessionDependencies['cddaDiscs'],
   extraResources: Resource[] = []) {
   const clock = new AudioClock(), output: Float32Array[] = [],
     audio = new HeadlessAudioBackend({ now: () => clock.now, schedule: clock.schedule }, (left) => output.push(left.slice()), 44100),
-    f = await headless({ 'disc.cue': cue, 'audio/disc.wav': pcm(), 'cdda.tjs': script,
+    f = await headless({ 'disc.cue': cue, 'audio/disc.wav': pcm(), 'cdda.tjs': soundLoopingSource + script,
       'startup.tjs': binary ? 'Scripts.compileStorage("cdda.tjs","savedata/cdda.cjs",false,true,false);Scripts.execStorage("savedata/cdda.cjs");'
         : 'Scripts.execStorage("cdda.tjs");' }, { audio, now: () => clock.now, schedule: clock.schedule, cddaDiscs: discs }),
     failures: unknown[] = []
@@ -49,6 +50,7 @@ for (const binary of [false, true]) {
   test(`${label}: actual CDDA CUE open, seek, stop and looping stay within selected PCM sectors`, { timeout: 60000 }, async () => {
     let unrelatedReads = 0
     await using(binary, undefined, async ({ session, clock, output }) => {
+      assert.equal(await session.evaluate('soundLoopObserve("cdda")'), soundLoopingExpected['cdda-loop-boolean'])
       assert.equal(await session.evaluate('cdOpen("2")'), 'opened')
       assert.equal(await session.evaluate('cdState()'), 'stop,26,0,2,16')
       assert.equal(await session.evaluate('(cd.samplePosition=588,cd.samplePosition)'), '588')
@@ -62,10 +64,15 @@ for (const binary of [false, true]) {
       assert(heard.slice(1176).every((sample) => sample === 0))
       output.length = 0
       assert.equal(await session.evaluate('cdOpen("D:1")'), 'opened')
-      assert.equal(await session.evaluate('(cd.looping=true,cdPlay())'), 'playing')
+      assert.equal(await session.evaluate('(cd.looping=-0.5,cdPlay())'), 'playing')
+      assert.equal(await session.evaluate('cd.looping'), '1')
       clock.advance(60); await session.idle()
       assert.equal(await session.evaluate('cd.status'), 'play')
       assert(output.length > 0); assert(output.every((plane) => [...plane].every((sample) => sample === 0.25)))
+      assert.equal(await session.evaluate('(cd.looping="0.5",cd.looping)'), '0')
+      output.length = 0; clock.advance(40); await session.idle()
+      assert.equal(await session.evaluate('cd.status'), 'stop')
+      assert.deepEqual(output.flatMap((plane) => [...plane]), [...Array(882).fill(0.25), ...Array(882).fill(0)])
       assert.equal(await session.evaluate('(cd.stop(),cdState())'), 'stop,26,0,2,16')
       assert.equal(await session.evaluate('cdEvents.join(",")'), 'stop,play,stop,play,stop')
       assert.equal(await session.evaluate('cdOpen("99")'), 'opened')

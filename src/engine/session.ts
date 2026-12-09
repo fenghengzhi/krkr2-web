@@ -904,6 +904,7 @@ export class EngineSession {
         },
         (id) => this.layerObjects?.owner(id),
         (id) => this.layerObjects?.isClosing(id) ?? true,
+        () => this.systemEvents?.disabled ?? false,
       )
       this.sounds = new SoundService(
         this.runtime,

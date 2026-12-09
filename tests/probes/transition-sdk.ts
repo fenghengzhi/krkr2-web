@@ -20,6 +20,7 @@ import { layerFocusCases, layerFocusSource } from '../helpers/layer-focus-result
 import { layerColorOpacityCases, layerColorOpacitySource } from '../helpers/layer-color-opacity.ts'
 import { windowOptionCases, windowOptionSource } from '../helpers/window-option-booleans.ts'
 import { imageAdaptiveCases, imageAdaptiveExpected, imageAdaptiveSource } from '../helpers/image-adaptive-key.ts'
+import { transitionEventCases, transitionEventsSource } from '../helpers/transition-events.ts'
 
 assert.equal(process.env.GITHUB_ACTIONS, 'true')
 assert.equal(process.env.RUNNER_ENVIRONMENT, 'github-hosted')
@@ -29,7 +30,7 @@ const sha = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('he
 const files = { ...transitionOptionFiles(), ...textMetricFiles(), ...mappedTextFiles(), ...fontMappingHeightFiles() }
 const cases = [...transitionOptionCases, ...layerGammaCases.map((row) => ({ id: row.id, expected: layerGammaExpected(row) })), ...layerOrderCases, ...thumbnailStretchCases, ...layerAlphaRows, ...sharedImageCases, ...spriteSamplingCases, ...layerInputBooleanCases, ...layerPaintCases, ...closedVideoColorCases, ...layerDefaultFontCases, ...textMetricCases,
   ...mappedTextCases.map((row) => ({ id: row.id, expected: mappedTextExpected(row) })), ...fontMappingHeightCases, ...layerFocusCases, ...layerColorOpacityCases, ...windowOptionCases,
-  ...imageAdaptiveCases.map((row) => ({ id: row.id, expected: imageAdaptiveExpected(row) }))]
+  ...imageAdaptiveCases.map((row) => ({ id: row.id, expected: imageAdaptiveExpected(row) })), ...transitionEventCases]
 const save = (name: string, data: unknown) => writeFileSync(resolve(output, name), JSON.stringify(data, null, 2) + '\n')
 
 if (process.argv[2] === 'prepare') {
@@ -86,6 +87,8 @@ if (process.argv[2] === 'prepare') {
     ...windowOptionCases.map(({ id }) => `try{record("${id}|"+windowOptionObserve("${id}"));}catch(e){record("${id}|error:"+e.message);}`),
     imageAdaptiveSource,
     ...imageAdaptiveCases.map(({ id }) => `try{record("${id}|"+imageAdaptiveObserve("${id}"));}catch(e){record("${id}|error:"+e.message);}`),
+    transitionEventsSource,
+    ...transitionEventCases.map(({ id }) => `try{record("${id}|"+transitionEventObserve("${id}"));}catch(e){record("${id}|error:"+e.message);}`),
     'record("done");System.exit();',
   ].join('\n'), 'utf16le')
   writeFileSync(resolve(game, 'startup.tjs'), startup)
@@ -109,9 +112,10 @@ if (process.argv[2] === 'prepare') {
     colorOpacityHelperSha256: sha(readFileSync('tests/helpers/layer-color-opacity.ts')),
     windowOptionHelperSha256: sha(readFileSync('tests/helpers/window-option-booleans.ts')),
     adaptiveImageHelperSha256: sha(readFileSync('tests/helpers/image-adaptive-key.ts')),
+    transitionEventsHelperSha256: sha(readFileSync('tests/helpers/transition-events.ts')),
     cases,
     files: Object.entries(files).map(([name, bytes]) => ({ name, bytes: bytes.length, sha256: sha(bytes) })),
-    scope: 'Original transitions, gamma, layer order, hit targets, thumbnail resampling, alpha rows, shared images, transformed sprites, Layer booleans, closed video color controls, default Layer font, bitmap-owned text metrics, signed font mapping identity, ordinary focus results, colorRect opacity by drawing face and Window option conversions.',
+    scope: 'Original transitions including deferred completion during event suspension, gamma, layer order, hit targets, thumbnail resampling, alpha rows, shared images, transformed sprites, Layer booleans, closed video color controls, default Layer font, bitmap-owned text metrics, signed font mapping identity, ordinary focus results, colorRect opacity by drawing face and Window option conversions.',
   })
 } else if (process.argv[2] === 'compare') {
   mkdirSync(output, { recursive: true })
@@ -147,6 +151,7 @@ if (process.argv[2] === 'prepare') {
     [resolve('tests/helpers/layer-color-opacity.ts'), manifest?.colorOpacityHelperSha256],
     [resolve('tests/helpers/window-option-booleans.ts'), manifest?.windowOptionHelperSha256],
     [resolve('tests/helpers/image-adaptive-key.ts'), manifest?.adaptiveImageHelperSha256],
+    [resolve('tests/helpers/transition-events.ts'), manifest?.transitionEventsHelperSha256],
   ] as const) {
     if (!existsSync(name) || sha(readFileSync(name)) !== expected) evidenceErrors.push(`${name}: source hash differs or is missing`)
   }

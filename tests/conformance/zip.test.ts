@@ -142,7 +142,7 @@ test('unsupported encrypted, compressed or symlink members remain identifiable a
     const bytes = zipFixture(),
       record = centralRecords(bytes).records.find((r) => r.name === 'empty.bin')!
     if (kind === 'encrypted') bytes.writeUInt16LE(1, record.at + 8)
-    if (kind === 'method') bytes.writeUInt16LE(12, record.at + 10)
+    if (kind === 'method') bytes.writeUInt16LE(14, record.at + 10)
     if (kind === 'symlink') bytes.writeUInt32LE((0xa1ff << 16) >>> 0, record.at + 38)
     if (kind === 'patched') bytes.writeUInt16LE(32, record.at + 8)
     const files = await openZip(bytes)

@@ -6,6 +6,8 @@
 
 当前已跑通真实 TJS 脚本、异步资源读取、XP3/ZIP、图层/像素、浏览器文字、KAGParser、输入/焦点/模态、计时调度、菜单、Wave/MIDI 声音和 MP4 视频。图形部分包含 26 种像素运算、子树透明度、三种内置转场、截图/缩放/仿射、BMP/PNG/TLG 存档与图像缓存；原有 KAG 已跑通对话/选择、历史记录、转场、缩略图保存和刷新读档。**完整图形与系统 API、流式媒体、旧视频编码及商业游戏兼容仍未完成。** 详细行为与限制见 [当前兼容范围](docs/compatibility/current.md)。
 
+第 204 批接入使用 BZIP2 压缩的游戏 ZIP 和桌面存档包，修订原版 KAG 在事件恢复后继续转场，以及 MIDI 和光盘配乐的循环播放。新增行为等待托管验证。[204 实现与托管证据](docs/decisions/204-bzip2-games-transition-events-and-music.md)
+
 第 203 批支持从单区段 Nero NRG 镜像启动游戏、播放光盘音轨及换盘，修订原版 KAG 姓名输入，以及分片过场尚未公布完整可定位范围时的剧情跳转。新增行为等待托管验证。[203 实现与托管证据](docs/decisions/203-nero-discs-name-entry-and-cutscenes.md)
 
 第 202 批处理游戏区分左右 Ctrl 的快捷键、Tab 切换输入焦点、立绘自动透明色，以及重复 BGM 标签的起播位置。新增行为等待托管验证。[202 实现与托管证据](docs/decisions/202-keyboard-portrait-and-bgm-cues.md)
@@ -216,7 +218,7 @@ Layer 与 Font 已分开管理原生生命周期：图层树使用弱关系，ch
 
 构建脚本在本机还会尝试探测 `../toolchains/krkr2/` 下的工具链。其他机器应显式配置上述环境变量。TJS2、fmt、Oniguruma 与必要的 Boost 头文件已随项目固定保存；构建不依赖相邻的 kirikiroid2-web 仓库，也不要求安装 vcpkg。
 
-完整构建为 TJS、FreeType、PNG/zlib、JPEG 和旧影片转换器分别生成带哈希的资源和清单，位于 `.generated/wasm/`、`.generated/fonts/`、`.generated/image-zlib/`、`.generated/image-jpeg/` 和 `.generated/legacy-media/`。首次构建从固定来源获取依赖，许可证随应用发布。托管工作流让专项验收和播放器使用同一组编译产物。[构建与验证](docs/testing.md)
+完整构建为 TJS、FreeType、PNG/zlib、JPEG、旧影片转换器和 ZIP 的 BZIP2 解码器分别生成带哈希的资源和清单，位于 `.generated/wasm/`、`.generated/fonts/`、`.generated/image-zlib/`、`.generated/image-jpeg/`、`.generated/legacy-media/` 和 `.generated/zip-bzip2/`。首次构建从固定来源获取依赖，许可证随应用发布。托管工作流让专项验收和播放器使用同一组编译产物。[构建与验证](docs/testing.md)
 
 ```sh
 npm run build:wasm -- asyncify  # 仅构建一种变体

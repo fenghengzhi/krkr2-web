@@ -106,8 +106,13 @@ function colorOpacityPicture(){
 }
 function colorOpacityButtonDraw(){
  var layer=global.colorOpacityButton,phase=global.colorOpacityPhase;
+ layer.holdAlpha=false;
  layer.fillRect(0,0,320,60,phase==2?0xff206040:0xff204060);
+ // The filled button is a fully clickable rectangle. Keep its mask while
+ // drawing the label; transparent/antialiased glyph pixels are not hit holes.
+ layer.holdAlpha=true;
  layer.drawText(12,16,phase==0?"Restore chapter":phase==1?"Continue":"Chapter two",0xffffff);
+ layer.holdAlpha=false;
 }
 function colorOpacityNext(){
  if(global.colorOpacityPhase==0){

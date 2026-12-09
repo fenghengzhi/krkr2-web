@@ -42,7 +42,9 @@ for (const binary of [false, true]) test(`${binary ? 'bytecode' : 'source'}: nat
     assert.equal(await session.evaluate('waveBooleanState()'), 'play,0,1,12,3')
     assert.equal(await session.evaluate('(boolMusic.looping="0.5",boolMusic.looping)'), '0')
     await sample(12, 12, 8)
-    assert.equal(await session.evaluate('waveBooleanState()'), 'stop,0,0,24,3')
+    // Stock FillBuffer clears both device segment positions at natural EOF;
+    // the 12 remaining real samples and eight silent samples above are intact.
+    assert.equal(await session.evaluate('waveBooleanState()'), 'stop,0,0,0,3')
     assert.equal(await session.evaluate('(boolMusic.paused=%[],boolMusic.looping=<%00%>,boolMusic.play(),waveBooleanState())'), 'play,1,1,0,3')
     await sample(0, 0)
     await session.evaluate('(boolMusic.paused=0,0)'); await sample(0, 20)

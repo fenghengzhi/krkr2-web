@@ -1,5 +1,7 @@
 # 当前实现范围
 
+ZIP 读取器已接入 BZIP2 成员（方法 12），覆盖游戏资源、游戏库重开和桌面存档导入。单次整文件读取沿用 64 MiB 上限，更大的资源可通过分段接口读取。第 204 批同时修订 KAG 转场等待和 MIDI、CDDA 配乐循环，等待托管验收。[实现范围与托管验证](../decisions/204-bzip2-games-transition-events-and-music.md)
+
 单区段 Nero NRG 游戏盘现可直接导入，也可放在 ZIP 发行包内。数据轨沿用 ISO 9660、Joliet 或 UDF 读取器，游戏可按原轨号播放立体声 CD 音轨。启动、换盘、配乐和刷新后读档已加入第 203 批托管验收。[NRG 实现范围与验证记录](../decisions/203-nero-discs-name-entry-and-cutscenes.md)
 
 游戏盘可通过 ISO 9660、Joliet 或 UDF 文件系统启动。UDF 使用 2048 字节逻辑块，可读取物理、可替换及元数据分区。本批新增顺序刻录盘的虚拟分区，按最新 VAT 读取目录、文件和卷名。UDF 1.50、2.01 的独立制盘与游戏读档验证待托管结果。[刻录盘范围及验收](../decisions/193-recordable-discs-movie-choices-and-save-migration.md)

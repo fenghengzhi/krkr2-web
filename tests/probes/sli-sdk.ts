@@ -12,6 +12,7 @@ import { waveGainSource, waveGainPublicExpected } from '../helpers/wave-gain.ts'
 import { waveSeekFiles, waveSeekSource, waveSeekSdkExpected } from '../helpers/wave-seek.ts'
 import { soundOpenExpected, soundOpenFiles, soundOpenSource } from '../helpers/sound-open.ts'
 import { waveBooleanExpected, waveBooleanSource } from '../helpers/wave-booleans.ts'
+import { soundLoopingExpected, soundLoopingSource } from '../helpers/sound-looping.ts'
 import { waveTailFiles, waveTailSdkExpected, waveTailSource } from '../helpers/wave-tail.ts'
 import { waveResetFiles, waveResetExpected, waveResetSource } from '../helpers/wave-flags-reset.ts'
 import { waveRiffFiles, waveRiffNames, waveRiffSdkExpected, waveRiffSource } from '../helpers/wave-riff-layout.ts'
@@ -39,6 +40,7 @@ const expected: Record<string, string> = { open: 'open', names: '0|10|40|41|400|
   'wave-gain-controls': waveGainPublicExpected,
   'wave-seek-labels': waveSeekSdkExpected,
   ...waveBooleanExpected,
+  ...soundLoopingExpected,
   ...waveTailSdkExpected,
   ...waveResetExpected,
   ...waveRiffSdkExpected,
@@ -64,6 +66,7 @@ if (process.argv[2] === 'prepare') {
     sliNativeSource,
     wavePositionSource,
     waveBooleanSource,
+    soundLoopingSource,
     waveResetSource,
     waveRiffSource,
     waveMaskSdkSource,
@@ -76,6 +79,8 @@ if (process.argv[2] === 'prepare') {
       `try{record("${name}|"+resetSdk(${name === 'wave-flags-paused'}));}catch(e){record("${name}|unexpected-error:"+e.message);}`),
     ...Object.keys(waveBooleanExpected).map((name) =>
       `try{record("${name}|"+waveBooleanObserve("${name}"));}catch(e){record("${name}|unexpected-error:"+e.message);}`),
+    ...Object.keys(soundLoopingExpected).map((name) =>
+      `try{record("${name}|"+soundLoopObserve("${name.startsWith('midi') ? 'midi' : 'cdda'}"));}catch(e){record("${name}|unexpected-error:"+e.message);}`),
     ...Object.keys(wavePositionExpected).map((name) =>
       `try{record("${name}|"+wavePositionObserve("${name}"));}catch(e){record("${name}|unexpected-error:"+e.message);}`),
     'System.assignMessage("TVPInvalidLoopInformation","sli:<%1>");record("open|"+sliTryOpen("native.wav"));',
@@ -174,6 +179,9 @@ if (process.argv[2] === 'prepare') {
     waveBoolean: { planned: Object.keys(waveBooleanExpected).length,
       matched: results.filter((row) => row.id.startsWith('wave-bool-') && row.matched).length,
       scope: 'Unopened ordinary Wave boolean setters: real/object/octet/null versus numeric string conversion, single evaluation and independent owners. These controls do not require a DirectSound device and do not claim hardware PCM equivalence.' },
+    soundLooping: { planned: Object.keys(soundLoopingExpected).length,
+      matched: results.filter((row) => row.id.endsWith('-loop-boolean') && row.matched).length,
+      scope: 'Unopened MIDI/CDDA scalar looping: nonzero reals versus numeric strings, one evaluation, Stop retention and unchanged integer volume. No physical CD drive or MIDI timbre equivalence is inferred.' },
     waveTail: { planned: Object.keys(waveTailSdkExpected).length,
       matched: results.filter((row) => row.id.startsWith('wave-tail-') && row.matched).length,
       scope: 'Actual ordinary Wave playback, with and without an inactive Smooth link. The exact source endpoint label starts a second file, is delivered once, and precedes natural stop. Missing DirectSound or missing callbacks remain failures, never substitutes for audio playback.' },

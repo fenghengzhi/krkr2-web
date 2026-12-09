@@ -20,6 +20,8 @@ Debug.message("chapter-hit="+(colorOpacityRoot.getLayerAt(40,130)===colorOpacity
       await expect(canvas).toHaveJSProperty('width', 320); await expect(canvas).toHaveJSProperty('height', 160)
       for (let phase = 0; phase < 3; phase++) {
         if (phase) {
+          await evaluate(page, '[colorOpacityButton.getMaskPixel(40,30),colorOpacityVeil.getMaskPixel(40,30),' +
+            'int(colorOpacityRoot.getLayerAt(40,130)===colorOpacityButton)].join("|")', '255|1|1')
           const point = await pointerPixel(canvas, 40, 130)
           observations.push({ phase, click: point, target: await canvas.evaluate((element, point) => {
             const hit = document.elementFromPoint(point.x, point.y)
@@ -51,7 +53,7 @@ Debug.message("chapter-hit="+(colorOpacityRoot.getLayerAt(40,130)===colorOpacity
       await info.attach('chapter-opacity-observations', { contentType: 'application/json', body: JSON.stringify({
         source: layerColorOpacitySource, observations, logs: await page.locator('#logs').innerText(),
         failures: failures.map((error) => error instanceof Error ? error.message : String(error)),
-        scope: 'Two real Layer button clicks restore then continue a chapter. The ordinary fade visits 96,32,-32 opacity; each complete scene RGBA byte and the raw intermediate pixels are literal assertions. Platform button glyphs remain visible in the unmodified screenshots and full canvas attachments.' }, null, 2) })
+        scope: 'Two real Layer button clicks at the unchanged (40,130) restore then continue a chapter. Before each click, public Layer reads require button-local (40,30) mask 255, veil mask 1 and root hit identity equal to the button. Label drawing preserves the filled button mask. The ordinary fade visits 96,32,-32 opacity; each complete scene RGBA byte and the raw intermediate pixels are literal assertions. Platform button glyphs remain visible in the unmodified screenshots and full canvas attachments.' }, null, 2) })
     } catch (error) { failures.push(error) }
     try { await game.stop() } catch (error) { failures.push(error) }
     if (failures.length === 1) throw failures[0]

@@ -48,10 +48,12 @@ class __SoundBase {
   property filters{getter(){return __filters;}}
   property labels{getter(){if(__soundLabels===void){var labels=__soundRun("get",["labels"]);__host("Sound.bindLabels",__soundId,this,labels);__soundLabels=labels;}return __soundLabels;}}
   ${['position', 'samplePosition', 'volume', 'volume2', 'pan', 'frequency'].map((name) => `property ${name}{getter(){return __soundRun("get",["${name}"]);}setter(value){__soundRun("set",["${name}",int(value)]);}}`).join('\n')}
-  // WaveIntf passes the original variant to bool, not through an integer.
+  // All three native SetLooping methods take bool directly. WaveIntf's
+  // SetPaused does too; the other paused properties keep their Web behavior.
   // In particular a nonzero fractional real pauses/loops, while a numeric
   // string still follows TJS's string-to-integer boolean rule.
-  ${['paused', 'looping'].map((name) => `property ${name}{getter(){return __soundRun("get",["${name}"]);}setter(value){__soundRun("set",["${name}",__soundKind=="wave"?!!value:int(value)]);}}`).join('\n')}
+  property looping{getter(){return __soundRun("get",["looping"]);}setter(value){__soundRun("set",["looping",!!value]);}}
+  property paused{getter(){return __soundRun("get",["paused"]);}setter(value){__soundRun("set",["paused",__soundKind=="wave"?!!value:int(value)]);}}
   ${['status', 'totalTime', 'bits', 'channels'].map((name) => `property ${name}{getter(){return __soundRun("get",["${name}"]);}}`).join('\n')}
 }
 class WaveSoundBuffer extends __SoundBase {

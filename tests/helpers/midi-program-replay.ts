@@ -21,10 +21,14 @@ export const midiProgramReplayFiles = () => ({
 })
 export const midiProgramReplaySource = String.raw`
 System.exitOnNoWindowStartup=false;
+var programFinishCycle=false;
 class ReplayMidi extends MIDISoundBuffer {
  var states=[];
  function ReplayMidi(){super.MIDISoundBuffer(null);}
- function onStatusChanged(value){states.add(value);}
+ function onStatusChanged(value){
+  states.add(value);
+  if(value=="stop" && global.programFinishCycle){global.programFinishCycle=false;Debug.message("program-cycle-complete");}
+ }
 }
 var programMusic=new ReplayMidi();
 function programStart(name,loop){programMusic.open(name);programMusic.looping=loop;programMusic.play();return programMusic.status;}
@@ -35,9 +39,10 @@ function programMenu(){
  programWindow.add(stop);programWindow.add(again);programWindow.add(reference);
  var buttons=[stop,again,reference];for(var i=0;i<3;i++){var b=buttons[i];b.setPos(i*80,0,76,60);b.holdAlpha=false;b.fillRect(0,0,76,60,0xff206040+i*0x101010);b.visible=true;}
  stop.onClick=function(){global.programMusic.stop();global.Debug.message("program-stopped");};
- again.onClick=function(){global.programMusic.play();global.Debug.message("program-replayed");};
+ again.onClick=function(){global.programMusic.looping=-0.5;global.programMusic.play();global.Debug.message("program-replayed");};
  reference.onClick=function(){global.programStart("program-reference.mid",true);global.Debug.message("program-reference");};
- programStart("program-end.mid",true);programWindow.visible=true;Debug.message("program-menu-ready");
+ root.focusable=true;root.onKeyDown=function(key,shift){if(key==27){global.programFinishCycle=true;global.programMusic.looping="0.5";global.Debug.message("program-finish-cycle:"+global.programMusic.looping);}};
+ programStart("program-end.mid",0.5);programWindow.visible=true;root.focus();Debug.message("program-menu-ready");
 }
 Debug.message("program-source-ready");
 `

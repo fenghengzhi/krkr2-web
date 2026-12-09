@@ -7,12 +7,13 @@ import { decodeMidi } from '../../src/formats/audio/midi.ts'
 import { AudioClock } from '../helpers/audio.ts'
 import { headless } from '../helpers/headless.ts'
 import { midiProgramReplayFiles, midiProgramReplaySource } from '../helpers/midi-program-replay.ts'
+import { soundLoopingExpected, soundLoopingSource } from '../helpers/sound-looping.ts'
 
 for (const binary of [false, true])
   test(`${binary ? 'bytecode' : 'source'}: a looping game MIDI keeps its chosen instrument through Stop and natural replay`, { timeout: 60000 }, async () => {
     const clock = new AudioClock(), left: number[] = [], right: number[] = [], failures: unknown[] = [], files = midiProgramReplayFiles(),
       audio = new HeadlessAudioBackend({ now: () => clock.now, schedule: clock.schedule }, (l, r) => { left.push(...l); right.push(...r) }, 44100),
-      { session } = await headless({ ...files, 'program.tjs': midiProgramReplaySource,
+      { session } = await headless({ ...files, 'program.tjs': soundLoopingSource + midiProgramReplaySource,
         'startup.tjs': binary ? 'Scripts.compileStorage("program.tjs","savedata/program.cjs",false,true,false);Scripts.execStorage("savedata/program.cjs");'
           : 'Scripts.execStorage("program.tjs");' }, { audio, now: () => clock.now, schedule: clock.schedule })
     const expected = (name: 'program-song.mid' | 'program-reference.mid') => {
@@ -28,8 +29,10 @@ for (const binary of [false, true])
     try {
       assert.notDeepEqual(piano, strings)
       await session.start()
+      assert.equal(await session.evaluate('soundLoopObserve("midi")'), soundLoopingExpected['midi-loop-boolean'])
       for (const name of ['program-song.mid', 'program-end.mid']) {
-        assert.equal(await session.evaluate(`programStart(${JSON.stringify(name)},true)`), 'play')
+        assert.equal(await session.evaluate(`programStart(${JSON.stringify(name)},${name === 'program-song.mid' ? '0.5' : '-0.5'})`), 'play')
+        assert.equal(await session.evaluate('programMusic.looping'), '1')
         await take(200, piano)
         await take(400, [...strings, ...strings])
         assert.equal(await session.evaluate('programMusic.status'), 'play')
@@ -43,7 +46,8 @@ for (const binary of [false, true])
 
       // New-file isolation is deliberately separate from the same-song device
       // program retention. A module reset is likewise an actual MIDI command.
-      assert.equal(await session.evaluate('programStart("program-end.mid",false)'), 'play')
+      assert.equal(await session.evaluate('programStart("program-end.mid","0.5")'), 'play')
+      assert.equal(await session.evaluate('programMusic.looping'), '0')
       await take(100, piano.slice(0, 4410))
       // Stop before the final tick must not apply its future ProgramChange.
       await session.evaluate('(programMusic.stop(),programMusic.play(),0)')

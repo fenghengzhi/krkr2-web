@@ -42,11 +42,14 @@ for (const binary of [false, true])
       for (const { id, expected } of layerColorOpacityCases)
         assert.equal(await session.evaluate(`layerColorOpacityObserve(${JSON.stringify(id)})`), expected, id)
       assert.equal(await session.evaluate('colorOpacityMenu()'), layerColorOpacityStates[0])
-      assert.equal(await session.evaluate('colorOpacityVeil.getMaskPixel(40,30)+"|"+int(colorOpacityRoot.getLayerAt(40,130)===colorOpacityButton)'), '1|1')
+      assert.equal(await session.evaluate('[colorOpacityButton.getMaskPixel(40,30),colorOpacityVeil.getMaskPixel(40,30),' +
+        'int(colorOpacityRoot.getLayerAt(40,130)===colorOpacityButton)].join("|")'), '255|1|1')
       await selectSoftwareFrame(session, 'colorOpacityWindow')
       const windowId = Number(await session.evaluate('colorOpacityWindow.__windowId'))
       for (let phase = 0; phase < 3; phase++) {
         if (phase) {
+          assert.equal(await session.evaluate('[colorOpacityButton.getMaskPixel(40,30),colorOpacityVeil.getMaskPixel(40,30),' +
+            'int(colorOpacityRoot.getLayerAt(40,130)===colorOpacityButton)].join("|")'), '255|1|1')
           await session.input({ type: 'down', x: 40, y: 130, button: 0, shift: 8, clicks: 0, windowId })
           await session.input({ type: 'up', x: 40, y: 130, button: 0, shift: 0, clicks: 1, windowId })
         }

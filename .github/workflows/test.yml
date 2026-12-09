@@ -433,8 +433,9 @@ jobs:
           path: |
             .generated/wasm
             .generated/fonts
+            .generated/zip-bzip2
             public/licenses/freetype
-          key: kernels-v1-${{ runner.os }}-${{ runner.arch }}-emsdk-6.0.9-${{ hashFiles('native/**', 'third_party/**', 'scripts/build-wasm.mjs', 'scripts/build-fonts.mjs', 'scripts/build-image-zlib.mjs', 'scripts/build-image-jpeg.mjs', 'scripts/prepare-emscripten-ports.py', 'scripts/generate-tvp-messages.py') }}
+          key: kernels-v1-${{ runner.os }}-${{ runner.arch }}-emsdk-6.0.9-${{ hashFiles('native/**', 'third_party/**', 'scripts/build-wasm.mjs', 'scripts/build-fonts.mjs', 'scripts/build-zip-bzip2.mjs', 'public/licenses/bzip2/LICENSE.txt', 'scripts/build-image-zlib.mjs', 'scripts/build-image-jpeg.mjs', 'scripts/prepare-emscripten-ports.py', 'scripts/generate-tvp-messages.py') }}
       - name: Install native build tools
         if: steps.kernels.outputs.cache-hit != 'true'
         run: |
@@ -449,7 +450,7 @@ jobs:
           c++ -std=c++17 -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer \
             -Ithird_party/tjs2 tests/native/string-append.cpp -o out/ci/string-append-native
           out/ci/string-append-native 2>&1 | tee out/ci/string-append-native.log
-      - name: Build Asyncify, JSPI, font and image kernels
+      - name: Build Asyncify, JSPI, fonts and archive codecs
         if: steps.kernels.outputs.cache-hit != 'true'
         env:
           KRKR_SEPARATE_JPEG_BUILD: '1'
@@ -468,6 +469,7 @@ jobs:
           path: |
             .generated/wasm
             .generated/fonts
+            .generated/zip-bzip2
             public/licenses/freetype
           key: ${{ steps.kernels.outputs.cache-primary-key }}
       - uses: ./.github/actions/restore-image-kernel
@@ -501,6 +503,25 @@ jobs:
           exit "$failed"
       - name: Build offline update fixtures
         run: node scripts/build-pwa-fixtures.mjs 2>&1 | tee out/ci/pwa-build.log
+      - name: Author BZIP2 game releases and desktop save archives with Python
+        id: bzip2-fixtures
+        continue-on-error: true
+        run: |
+          mkdir -p out/verification/bzip2-games
+          node --import tsx scripts/generate-bzip2-game-fixtures.mjs 2>&1 | tee out/ci/bzip2-fixtures.log
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        if: ${{ always() && (steps.bzip2-fixtures.outcome == 'success' || steps.bzip2-fixtures.outcome == 'failure') }}
+        with:
+          name: bzip2-game-authoring
+          path: |
+            out/ci/bzip2-fixtures.log
+            out/verification/bzip2-games/manifest.json
+            out/verification/bzip2-games/readback.json
+            out/verification/bzip2-games/author.*.log
+            .generated/zip-bzip2/source.json
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 90
       - name: Independently encode and read back Deflate64 games
         id: deflate64-fixtures
         continue-on-error: true
@@ -732,7 +753,7 @@ jobs:
             public/licenses/image-zlib public/licenses/image-jpeg public/licenses/legacy-media \
             out/verification/pwa/site-a out/verification/pwa/site-b \
             out/verification/pwa/fixture-artifacts.json out/verification/video-tracks \
-            out/verification/deflate64-games \
+            out/verification/deflate64-games out/verification/bzip2-games \
             out/verification/long-vorbis out/verification/vorbis-speakers \
             out/verification/cdda-aiff out/verification/cdda-mp3 out/verification/cdda-flac out/verification/disc-volumes \
             out/verification/clone-cd-game out/verification/oem-game-disc \
@@ -1145,6 +1166,9 @@ jobs:
           node --import tsx --test --test-concurrency=2 --test-reporter=tap \
             tests/conformance/clone-cd.test.ts tests/integration/clone-cd.test.ts \
             tests/conformance/nero-disc.test.ts tests/integration/nero-game.test.ts | tee out/ci/game-clone-cd.tap
+      - name: Open BZIP2 game resources and read desktop saves
+        if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
+        run: node --import tsx --test --test-reporter=tap tests/conformance/zip-bzip2.test.ts | tee out/ci/game-zip-bzip2.tap
       - name: Read libcdio's original Nero music and XA data images
         if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
         run: |
@@ -1172,7 +1196,8 @@ jobs:
           node --import tsx --test --test-concurrency=2 --test-reporter=tap \
             tests/integration/layer-color-opacity.test.ts tests/integration/transition-alpha.test.ts tests/conformance/midi-channel-mode.test.ts \
             tests/integration/midi-channel-mode.test.ts tests/conformance/midi-rhythm.test.ts \
-            tests/integration/midi-rhythm.test.ts | tee out/ci/game-fade-and-music.tap
+            tests/integration/midi-rhythm.test.ts tests/integration/transition-events.test.ts \
+            tests/integration/midi-program-replay.test.ts tests/integration/cdda.test.ts | tee out/ci/game-fade-and-music.tap
       - name: Check remote game versions and positional Wave playback
         if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
         run: |
