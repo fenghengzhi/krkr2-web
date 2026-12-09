@@ -4,6 +4,8 @@
 
 第 203 批接入 Nero 游戏光盘及盘内配乐，修订 KAG 姓名输入，并处理分片过场过早跳到错误位置的问题。游戏库过场验收增加了逐步定位记录。第 191 批游戏加载与播放作业的 268 项全部通过，Chromium 第 3 分片 330 项通过、2 项失败。[203 实现与托管证据](decisions/203-nero-discs-name-entry-and-cutscenes.md)
 
+第 203 批实现提交 `52fa5d8` 已在 GitHub-hosted Actions 登记，初始状态为 `Waiting`。下次运行时取回结果。[第 203 批托管验证](https://github.com/fenghengzhi/krkr2-web/actions/runs/48223607097)
+
 第 202 批处理左右修饰键与 Tab、立绘自动透明色、同名 BGM 标签和多声道 FLAC 布局，并修订第 191 批报告的音频测试类型错误。第 190 批 Firefox 游戏库报告为 133 项通过、5 项失败，包含一次游戏重开后播放影片的画面定位超时。[202 实现与托管证据](decisions/202-keyboard-portrait-and-bgm-cues.md)
 
 第 202 批实现提交 `ca4d0e3` 登记时显示 `Waiting`，结果留到下一次运行取回。[第 202 批托管验证](https://github.com/fenghengzhi/krkr2-web/actions/runs/48220679911)

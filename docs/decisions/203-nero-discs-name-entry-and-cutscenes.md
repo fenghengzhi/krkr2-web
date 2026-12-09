@@ -23,3 +23,5 @@
 ## 已取回的托管结果
 
 第 191 批生产构建通过。游戏载入、焦点和声音作业的 11 份报告共 268 项，全部通过。Chromium 第 3 分片共 332 项，330 项通过，2 项失败。失败的两种后端都已从远程包进入章节并保存，服务器的三次分段响应覆盖了游戏实际读取的内容。旧验收要求请求次数大于三。第 192 批已经改为检查实际传输范围与日期条件，仍待结果。取回时第 192 至 202 批仍在排队。[生产构建](https://github.com/fenghengzhi/krkr2-web/actions/runs/48197036028/job/148014349288) · [游戏加载与播放](https://github.com/fenghengzhi/krkr2-web/actions/runs/48197036028/job/148015564502) · [Chromium 分片](https://github.com/fenghengzhi/krkr2-web/actions/runs/48197036028/job/148015564961)
+
+第 203 批实现提交 `52fa5d8` 已在 GitHub-hosted Actions 登记，初始状态为 `Waiting`。下次运行时取回结果。[第 203 批托管验证](https://github.com/fenghengzhi/krkr2-web/actions/runs/48223607097)
