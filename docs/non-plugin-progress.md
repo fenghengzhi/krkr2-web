@@ -4,6 +4,8 @@
 
 第 193 批处理顺序刻录的游戏光盘、发行包中的自定义启动脚本、影片上的点击区域和跨版本存档迁移。第 187 至 189 批的 Chromium 游戏库验收有 134 项通过、4 项失败，WebKit 离线应用验收有 20 项通过、1 项超时。[193 实现与托管证据](decisions/193-recordable-discs-movie-choices-and-save-migration.md)
 
+第 193 批实现提交 `1f57414` 登记时为 `pending`，结果留到下批取回。[第 193 批托管验证](https://github.com/fenghengzhi/krkr2-web/actions/runs/48201018897)
+
 第 192 批处理 KAG 选章和书签、直角旋转字幕，并修订远程存档、过场、光标和声音的验收。第 187 至 189 批的 Chromium 第 3、4 分片合计 687 项通过、10 项失败、4 项跳过。第 190、191 批取回时仍在排队。[192 实现与托管证据](decisions/192-chapter-callbacks-and-rotated-text.md)
 
 第 192 批实现提交 `3fdc46d` 登记时为 `pending`，下批取回结果。[第 192 批托管验证](https://github.com/fenghengzhi/krkr2-web/actions/runs/48198736519)

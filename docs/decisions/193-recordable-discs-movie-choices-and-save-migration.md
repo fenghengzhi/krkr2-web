@@ -17,3 +17,5 @@
 第 187 至 189 批 Chromium 游戏库报告的 138 项中，134 项通过。四项跨版本存档迁移都停在同一处。玩家选择浏览器备份格式时，ZIP 按钮已有 `hidden` 属性，但按钮的 `display: flex` 样式仍使它可见。现在只为可见按钮设置弹性布局。旧报告确认了新旧版本都能保存，未执行到迁移后的刷新读档。此次保留完整的迁移验收。[Chromium 游戏库作业](https://github.com/fenghengzhi/krkr2-web/actions/runs/48192809837/job/147930469417) · [跨版本存档验收](../../tests/library-browser/save-backup-migration.spec.ts)
 
 同批 WebKit 离线应用有 20 项通过、1 项超时。失败用例已在关闭服务器后重开游戏、恢复旧日志并追加新日志，随后在关闭第二个浏览器时超过时限。本批将浏览器关闭放到测试清理阶段，功能断言保留原时限，清理失败仍会被报告。同批 Node 综合作业已取消。第 190、191、192 批取回时均在排队。[WebKit 离线作业](https://github.com/fenghengzhi/krkr2-web/actions/runs/48192809837/job/147930469622) · [Node 作业](https://github.com/fenghengzhi/krkr2-web/actions/runs/48192809837/job/147930468940)
+
+第 193 批实现提交为 `1f57414ea8e2215d52f382ef9854721a1ed34148`。对应运行登记时为 `pending`。[第 193 批托管运行](https://github.com/fenghengzhi/krkr2-web/actions/runs/48201018897)
