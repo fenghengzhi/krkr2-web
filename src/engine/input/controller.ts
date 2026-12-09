@@ -1,4 +1,5 @@
 import { LayerTree } from '../scene/layers.ts'
+import { TvpError } from '../system/tvp-error.ts'
 import type { WindowView } from '../scene/window.ts'
 import {
   deviceInt,
@@ -385,10 +386,12 @@ export class InputController {
     try {
       const current = this.modal.at(-1)
       if (current && this.layers.contains(current, id))
-        throw new Error('Cannot set mode to the current modal layer or its descendant')
+        throw new TvpError('TVPCannotSetModeToDisabledOrModal')
       this.layers.set(id, 'visible', 1)
-      if (!this.visible(id) || !this.enabled(id, false))
-        throw new Error('Cannot set mode to a disabled or hidden layer tree')
+      // SetModeTo checks parent visibility and the panel's own Enabled flag.
+      // A visible but disabled parent delays focus until the game enables it.
+      if (!this.visible(id) || !this.layers.get(id).enabled)
+        throw new TvpError('TVPCannotSetModeToDisabledOrModal')
       // SetModeTo uses SearchFirstFocusable's native default: the modal
       // reader may receive initial focus without joining ordinary Tab order.
       yield* this.focus(this.first(id, true), true)
@@ -423,8 +426,18 @@ export class InputController {
       yield* this.notifyEnabled()
     }
   }
+  private disabledBranchLayers(id: number): number[] {
+    const disabled: number[] = []
+    while (id && this.layers.has(id)) {
+      const layer = this.layers.get(id)
+      if (!layer.enabled) disabled.push(id)
+      id = layer.parent
+    }
+    return disabled
+  }
   *change(action: () => void, afterAction?: () => InputOperation): InputOperation {
     const ownershipEpoch = this.ownershipEpoch
+    const disabledBefore = new Map(this.modal.map((id) => [id, this.disabledBranchLayers(id)] as const))
     this.saveEnabled()
     try {
       action()
@@ -433,9 +446,18 @@ export class InputController {
       for (const id of this.choice.keys()) if (!this.layers.has(id)) this.choice.delete(id)
       for (const id of this.hitChoice.keys()) if (!this.layers.has(id)) this.hitChoice.delete(id)
       for (const id of [...this.modal])
-        if (!this.visible(id) || !this.enabled(id, false)) {
+        if (!this.visible(id)) {
           yield* this.removeMode(id)
           if (ownershipEpoch !== this.ownershipEpoch) return undefined
+        } else {
+          // Native SetEnabled(false) blurs that subtree on a real change.
+          // Updating an unrelated property cannot dismiss a waiting panel.
+          const previous = disabledBefore.get(id)
+          const disabled = previous && this.disabledBranchLayers(id).find((layer) => !previous.includes(layer))
+          if (disabled !== undefined) {
+            yield* this.removeMode(disabled, true)
+            if (ownershipEpoch !== this.ownershipEpoch) return undefined
+          }
         }
       if (this.focused && !this.focusable(this.focused)) {
         const next = ((yield* this.search(this.focused, true)) as LayerRef).layer

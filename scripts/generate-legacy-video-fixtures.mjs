@@ -61,8 +61,8 @@ function pictureTimes(item, metadata, timeline, fps, requireAllTimestamps) {
     return reference.time + (index - reference.index) / fps
   })
   return { times, inferredTimestampIndices,
-    timeScope: decodedTail ? 'All original display timestamps, including two contiguous, independently timed final VC-1 pictures ending at the authored duration.'
-      : 'Original container frame PTS minus common format start. At most two missing boundary PTS use the nearest observed PTS and authored rate.' }
+    timeScope: decodedTail ? 'Independent FFmpeg display timestamps with demuxer +genpts for missing PTS, including two contiguous final VC-1 pictures ending at the authored duration.'
+      : 'Independent FFmpeg display timestamps with demuxer +genpts for missing PTS, minus common format start. At most two missing boundary timestamps use the nearest observed timestamp and authored rate.' }
 }
 
 const width = 96, height = 64, fps = 25, frames = 100, rate = 48000,
@@ -185,7 +185,10 @@ function generateMovieFixtures(directory, prefix) {
           options: ['-c:v', 'msvideo1', '-vtag', 'MSVC', '-pix_fmt', 'rgb555le',
             '-c:a', 'adpcm_ima_wav', '-f', 'avi'] },
         { file: 'legacy-div3.avi', aliases: [], video: 'msmpeg4v3', videoTag: 'DIV3', audio: 'adpcm_ms', container: 'avi',
-          options: ['-c:v', 'msmpeg4', '-vtag', 'DIV3', '-q:v', '2', '-g', '12', '-bf', '0', '-pix_fmt', 'yuv420p',
+          // DIV3's signed 8-bit inter coefficients clipped the authored
+          // black/white DC step at q=2. q=6 can represent that step without
+          // clipping; keep real P frames and the same strict marker readback.
+          options: ['-c:v', 'msmpeg4', '-vtag', 'DIV3', '-q:v', '6', '-g', '12', '-bf', '0', '-pix_fmt', 'yuv420p',
             '-c:a', 'adpcm_ms', '-f', 'avi'] },
       ],
       'mpeg2-xvid': [
@@ -274,6 +277,9 @@ function generateMovieFixtures(directory, prefix) {
         throw new Error(`Unexpected hosted legacy stream inventory: ${item.file} ${JSON.stringify(metadata.streams)}`)
       const timeline = JSON.parse(run('ffprobe', [...probe, '-fflags', '+genpts', '-select_streams', 'v:0', '-show_frames', '-of', 'json', path(item.file)], item.file + '.frames'))
       if (timeline.frames.length !== frames) throw new Error(`Unexpected hosted legacy frame count: ${item.file}`)
+      if (item.video === 'msmpeg4v3' && (!timeline.frames.some((frame) => frame.pict_type === 'I') ||
+          !timeline.frames.some((frame) => frame.pict_type === 'P')))
+        throw new Error(`DIV3 fixture must retain both intra and inter pictures: ${item.file}`)
       if (item.scale && !(videos[0].pix_fmt === 'bgr24' && Number(timeline.frames[96].pkt_pos) > 128 * 1024 ** 2))
         throw new Error('Expected the final scene in the RGB AVI beyond the buffered input limit')
       const { times, inferredTimestampIndices, timeScope } = pictureTimes(item, metadata, timeline, itemFps, completeReadback || prefix === 'windows-media' || item.container === 'avi'),

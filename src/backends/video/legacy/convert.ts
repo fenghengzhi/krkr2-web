@@ -59,6 +59,10 @@ export function convertLegacyMovie(module: LegacyMediaModule, input: Blob | Uint
     const status = module.runLegacy([
       '-hide_banner', '-nostdin', '-loglevel', 'error', '-xerror', '-max_alloc', '67108864',
       '-threads', '1', '-filter_threads', '1', '-filter_complex_threads', '1',
+      // ASF can carry decode times without presentation times. Resolve those
+      // from the packet order/durations, including the delayed final picture,
+      // before the CLI's decoder-flush clock substitutes a nominal next DTS.
+      ...(format === 'asf' ? ['-fflags', '+genpts'] : []),
       '-err_detect', 'explode', '-max_pixels', '16777216', '-max_streams', '16', '-f', format, '-i', '/input/source',
       // CLI applies one input-wide origin, not a separate zero for each track.
       '-map', '0:v', '-map', '0:a?', '-sn', '-dn', '-copyts', '-start_at_zero', '-map_metadata', '-1',

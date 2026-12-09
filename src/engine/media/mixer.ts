@@ -428,7 +428,7 @@ export class AudioMixer {
         voice.bufferReleased = false
         if (voice.ended || settings.position >= voice.asset.sampleCount) this.seek(voice, 0, true)
         else this.resetFilters(voice)
-        this.prefetchStream(voice, true)
+        this.prefetchStream(voice)
         voice.status = 'play'
         voice.epoch = this.nextEpoch++
       } else if (command.op === 'stop') {
@@ -470,7 +470,7 @@ export class AudioMixer {
         if (!voice.bufferReleased && !voice.stream.ready(Math.floor(position), Math.ceil(step) + 2))
           return { snapshot: this.snapshot(id), events: this.pending.splice(start), sourceReady: false }
         this.seek(voice, position)
-        if (!voice.bufferReleased) this.prefetchStream(voice, true)
+        if (!voice.bufferReleased) this.prefetchStream(voice)
         voice.epoch = this.nextEpoch++
         return { snapshot: this.snapshot(id), events: this.pending.splice(start), sourceReady: true }
       } else if (command.op === 'wavePosition') {
@@ -498,7 +498,7 @@ export class AudioMixer {
             // Request a public seek's destination before the next output
             // block, including while paused/stopped. Internal SLI traversal
             // keeps its own atomic range preflight instead of prefetching.
-            if (!voice.bufferReleased) this.prefetchStream(voice, true)
+            if (!voice.bufferReleased) this.prefetchStream(voice)
             voice.epoch = this.nextEpoch++
           } else if (property === 'frequency') {
             // WaveImpl forwards zero as DirectSound's DSBFREQUENCY_ORIGINAL.
@@ -787,14 +787,15 @@ export class AudioMixer {
     const neighbor = this.interpolationNeighbor(voice)
     return neighbor === undefined || voice.stream!.ready(neighbor, 1)
   }
-  private prefetchStream(voice: Voice, initial = false): void {
+  private prefetchStream(voice: Voice): void {
     const stream = voice.stream
     if (!stream) return
     if (voice.sourcePipeline) {
-      // Its filter/source queue already reserves complete Decode units. Keep
-      // that existing initial reservation and its subsequent lookahead.
-      if (initial) stream.ready(Math.floor(voice.settings.position), 2)
-      else stream.prefetch(voice.settings.position)
+      // A converted/filtered Decode consumes a block, not just its first two
+      // frames. Warm the same bounded physical pages on seek/play as during
+      // playback, including the next page when starting near a page boundary.
+      // This does not run SLI decisions, filters or audible label callbacks.
+      stream.prefetch(voice.settings.position)
       return
     }
     const position = Math.floor(voice.settings.position),

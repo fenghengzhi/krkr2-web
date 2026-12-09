@@ -4,6 +4,7 @@ import { readFileSync } from 'node:fs'
 import CodecParser, { type OggPage } from 'codec-parser'
 import { openPortablePcmSource, pcmSourceLimits, type PcmSource } from '../../src/backends/audio/pcm-source.ts'
 import { decodePortableAudio } from '../../src/backends/audio/decode.ts'
+import { PcmSourceContext } from '../../src/formats/audio/pcm-source.ts'
 import type { ByteSource } from '../../src/engine/ports/storage.ts'
 import { wave } from '../helpers/audio.ts'
 import { extensibleWave } from '../helpers/extensible-wave.ts'
@@ -234,6 +235,23 @@ test('a suspended checkpoint can be closed without starting the queued source re
   await entered.promise; await source.close(); await rejected
   gate.resolve(); await Promise.resolve()
   assert.equal(rangeCalls, 0)
+})
+
+test('close between a completed PCM checkpoint and its read continuation leaves no detached rejection', async () => {
+  let reads = 0
+  const context = new PcmSourceContext({ size: 1, async read() {
+    reads++; return new Uint8Array([42])
+  } }, {})
+  // read yields even when checkpoint has already fulfilled. Close before its
+  // continuation creates the borrowed I/O task, not during an outstanding read.
+  const rejected = assert.rejects(context.read(0, 1), /PCM source is closed/)
+  const empty = assert.rejects(context.read(0, 0), /PCM source is closed/)
+  context.close()
+  await Promise.all([rejected, empty])
+  // Node's test runner must also observe any detached rejection from that turn.
+  await new Promise<void>((resolve) => setImmediate(resolve))
+  assert.equal(reads, 0)
+  await assert.rejects(context.read(0, 1), /PCM source is closed/)
 })
 
 test('short byte ranges and excessive loop metadata reject explicitly', async () => {

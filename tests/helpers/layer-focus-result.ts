@@ -7,9 +7,11 @@ export const layerFocusCases = [
   { id: 'focus-result-change', expected: '1,0,0,0,0,1|1|before:A:1,focus:A:1,before:A:1,before:B:1,focus:B:1' },
   { id: 'focus-result-direction', expected: '1,1,1,1,1,1,1|1,1,1,0,0,0,1|1' },
   { id: 'focus-result-redirect', expected: '0,1,1|1|before:B:1,before:B:0,focus:C:0,before:A:1' },
-  { id: 'focus-modal-self', expected: '1|1|0|1|1|1|0' },
-  { id: 'focus-modal-child', expected: '1|1|0|0|1|1|1' },
+  { id: 'focus-modal-self-scope', expected: '1|1|0|1|1|1|0|1' },
+  { id: 'focus-modal-child-scope', expected: '1|1|0|0|1|1|1|1' },
   { id: 'focus-modal-chain', expected: '1|1|1|1|1' },
+  { id: 'focus-modal-waiting', expected: '1|1|0|0|0|1|1|1|1' },
+  { id: 'focus-modal-rejected', expected: 'panel unavailable|1|panel unavailable|1|panel unavailable|panel unavailable|1' },
 ] as const
 
 export const layerFocusSource = String.raw`
@@ -29,6 +31,30 @@ function layerFocusRun(id,owned){
  var w=new Window();owned.add(w);var root=new Layer(w,null);w.add(root);root.setSize(8,8);root.visible=true;
  var a=new FocusResultLayer(w,root,"A"),b=new FocusResultLayer(w,root,"B"),c=new FocusResultLayer(w,root,"C");
  w.add(a);w.add(b);w.add(c);var results=[];
+ if(id=="focus-modal-waiting" || id=="focus-modal-rejected"){
+  var group=new FocusResultLayer(w,root,"group"),body=new FocusResultLayer(w,group,"body");
+  var dialog=new FocusResultLayer(w,body,"dialog"),item=new FocusResultLayer(w,dialog,"item");
+  w.add(group);w.add(body);w.add(dialog);w.add(item);a.focus();
+  if(id=="focus-modal-waiting"){
+   group.enabled=false;dialog.visible=false;dialog.setMode();
+   results.add(int(dialog.visible));results.add(int(w.focusedLayer===null));
+   results.add(int(a.nodeEnabled));results.add(int(dialog.nodeEnabled));
+   group.left=1;results.add(int(a.focus()));
+   group.enabled=true;results.add(int(dialog.nodeEnabled && !a.nodeEnabled));
+   results.add(int(dialog.focus() && w.focusedLayer===dialog));
+   dialog.removeMode();a.focus();results.add(int(w.focusedLayer===a));
+   group.enabled=false;dialog.setMode();body.enabled=false;
+   a.focus();results.add(int(a.nodeEnabled && w.focusedLayer===a));
+  }else{
+   System.assignMessage("TVPCannotSetModeToDisabledOrModal","panel unavailable");
+   var attempt=function(layer){try{layer.setMode();return "accepted";}catch(e){return e.message;}};
+   dialog.visible=false;dialog.enabled=false;results.add(attempt(dialog));results.add(int(dialog.visible));
+   dialog.enabled=true;group.visible=false;results.add(attempt(dialog));results.add(int(a.nodeEnabled));
+   group.visible=true;dialog.setMode();results.add(attempt(dialog));results.add(attempt(item));
+   dialog.removeMode();results.add(int(a.nodeEnabled));
+  }
+  return results.join("|");
+ }
  if(id.substr(0,12)=="focus-modal-"){
   var panel=new FocusResultLayer(w,root,"panel");w.add(panel);panel.joinFocusChain=false;
   var hidden=new FocusResultLayer(w,panel,"hidden"),disabled=new FocusResultLayer(w,panel,"disabled");
@@ -36,19 +62,21 @@ function layerFocusRun(id,owned){
   w.add(hidden);w.add(disabled);w.add(reader);w.add(button);
   hidden.visible=false;disabled.enabled=false;reader.joinFocusChain=false;
   a.focus();
-  if(id!="focus-modal-self")panel.focusable=false;
+  if(id!="focus-modal-self-scope")panel.focusable=false;
   panel.setMode();
-  if(id=="focus-modal-self"){
-   results.add(int(w.focusedLayer===panel));results.add(int(w.currentModalLayer===panel));
+  if(id=="focus-modal-self-scope"){
+   results.add(int(w.focusedLayer===panel));results.add(int(!a.focus() && w.focusedLayer===panel));
    results.add(int(a.nodeEnabled));results.add(int(button.nodeEnabled));
    results.add(int(panel.focusNext()===button));results.add(int(w.focusedLayer===button));
-   results.add(int(panel.joinFocusChain));return results.join("|");
+   results.add(int(panel.joinFocusChain));panel.removeMode();a.focus();results.add(int(w.focusedLayer===a));
+   return results.join("|");
   }
-  if(id=="focus-modal-child"){
-   results.add(int(w.focusedLayer===reader));results.add(int(w.currentModalLayer===panel));
+  if(id=="focus-modal-child-scope"){
+   results.add(int(w.focusedLayer===reader));results.add(int(!a.focus() && w.focusedLayer===reader));
    results.add(int(hidden.nodeFocusable));results.add(int(disabled.nodeFocusable));
    results.add(int(reader.nodeFocusable));results.add(int(reader.focusNext()===button));
-   results.add(int(w.focusedLayer===button));return results.join("|");
+   results.add(int(w.focusedLayer===button));panel.removeMode();a.focus();results.add(int(w.focusedLayer===a));
+   return results.join("|");
   }
   results.add(int(w.focusedLayer===reader));results.add(int(reader.nextFocusable===button));
   button.focus();results.add(int(button.prevFocusable===button));

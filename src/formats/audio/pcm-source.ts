@@ -64,8 +64,15 @@ export class PcmSourceContext {
     }
   }
   assertOpen(): void { if (this.closed) throw new Error('PCM source is closed') }
-  private wait<T>(pending: Promise<T>): Promise<T> {
+  private wait<T>(work: () => T | PromiseLike<T>): Promise<T> {
     this.assertOpen()
+    // An awaited checkpoint may finish just before close. Create the task
+    // only after checking this scope, then attach both settlement handlers
+    // synchronously: no already-created rejection can escape on that boundary.
+    const pending = Promise.resolve().then(() => {
+      this.assertOpen()
+      return work()
+    })
     return new Promise<T>((resolve, reject) => {
       const cancel = (error: Error) => reject(error)
       this.waiters.add(cancel)
@@ -83,17 +90,11 @@ export class PcmSourceContext {
     // messages; neither the sample timeline nor the original packet changes.
     if (++this.steps >= 64 || Date.now() - this.lastYield >= 8) {
       this.steps = 0
-      await this.wait(Promise.resolve().then(() => {
-        this.assertOpen()
-        return this.options.yieldControl?.()
-      }))
+      await this.wait(() => this.options.yieldControl?.())
       this.lastYield = Date.now()
     }
     this.assertOpen()
-    if (this.options.checkpoint) await this.wait(Promise.resolve().then(() => {
-      this.assertOpen()
-      return this.options.checkpoint!()
-    }))
+    if (this.options.checkpoint) await this.wait(() => this.options.checkpoint!())
     this.assertOpen()
   }
   async read(offset: number, length: number): Promise<Uint8Array> {
@@ -101,12 +102,13 @@ export class PcmSourceContext {
         length > pcmSourceLimits.readBytes || offset > this.source.size || length > this.source.size - offset)
       throw new Error('Audio source range is outside the bounded input')
     await this.checkpoint()
-    if (!length) return new Uint8Array()
-    const bytes = await this.wait(Promise.resolve().then(() => {
+    if (!length) {
       this.assertOpen()
-      return this.source.read(offset, length)
-    }))
+      return new Uint8Array()
+    }
+    const bytes = await this.wait(() => this.source.read(offset, length))
     await this.checkpoint()
+    this.assertOpen()
     if (!(bytes instanceof Uint8Array) || bytes.length !== length) throw new Error('Truncated audio source read')
     return new Uint8Array(bytes)
   }

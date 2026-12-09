@@ -6,6 +6,8 @@
 
 当前已跑通真实 TJS 脚本、异步资源读取、XP3/ZIP、图层/像素、浏览器文字、KAGParser、输入/焦点/模态、计时调度、菜单、Wave/MIDI 声音和 MP4 视频。图形部分包含 26 种像素运算、子树透明度、三种内置转场、截图/缩放/仿射、BMP/PNG/TLG 存档与图像缓存；原有 KAG 已跑通对话/选择、历史记录、转场、缩略图保存和刷新读档。**完整图形与系统 API、流式媒体、旧视频编码及商业游戏兼容仍未完成。** 详细行为与限制见 [当前兼容范围](docs/compatibility/current.md)。
 
+第 191 批修订了等待启用的模态面板、流式 WAVE 跨页播放和旧版 Windows Media 过场末帧的时间处理。这些改动等待托管验证。[191 实现与托管证据](docs/decisions/191-modal-input-wave-and-cutscenes.md)
+
 第 190 批修订了影响按钮命中的图层遮罩、透明图层的累积不透明度和触屏选择，并更新流式配乐的停止验收。[190 实现与托管证据](docs/decisions/190-layer-masks-touch-and-streamed-audio.md)
 
 第 189 批修订了 Firefox 中 WMV1 过场提前一帧的时间换算，并补上 VC-1 和 DivX 3 的制片修订。[189 实现与托管证据](docs/decisions/189-cutscene-timing.md)

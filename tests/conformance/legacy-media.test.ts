@@ -120,9 +120,14 @@ for (const group of [
       observation.expectedTimes = expected
       assert.equal(expected.length, reference.frames)
       assert(expected.every(Number.isFinite))
+      const decodedFailures: unknown[] = [], timingFailures: string[] = []
       for (const [index, time] of timeline.times.entries())
-        assert(Math.abs(time - expected[index]!) < .1, `${entry.file} frame ${index}: ${time} ms / independent source ${expected[index]} ms`)
-      const decodedFailures: unknown[] = []
+        if (!(Math.abs(time - expected[index]!) < .1))
+          timingFailures.push(`${entry.file} frame ${index}: ${time} ms / independent source ${expected[index]} ms`)
+      observation.timingFailures = timingFailures
+      // A timestamp mismatch must retain the independent picture/PCM result
+      // too, rather than hide whether frames or sound survived conversion.
+      try { assert.deepEqual(timingFailures, []) } catch (error) { decodedFailures.push(error) }
       if (['windows-media', 'wmv9', 'vc1', 'quicktime', 'avi-adpcm', 'dvd-audio'].includes(group.output)) try { inspectLegacyPictures(moviePath, entry.normalizedVideoTimes, observation) }
       catch (error) { decodedFailures.push(error) }
       for (const track of entry.audioTracks ?? (entry.audioCodec ? [undefined] : [])) try {

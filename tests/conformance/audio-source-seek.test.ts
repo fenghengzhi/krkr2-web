@@ -4,9 +4,9 @@ import { HeadlessAudioBackend } from '../../src/backends/audio/headless.ts'
 import { PortAudioBackend } from '../../src/backends/audio/port-backend.ts'
 import { SourceSeeks } from '../../src/backends/audio/source-seeks.ts'
 import { AudioMixer } from '../../src/engine/media/mixer.ts'
-import { defaultSoundSettings, emptyLoops, type AudioCommand, type AudioResult, type PcmReadRequest } from '../../src/engine/ports/audio.ts'
+import { defaultSoundSettings, emptyLoops, type AudioCommand, type AudioEvent, type AudioResult, type PcmReadRequest } from '../../src/engine/ports/audio.ts'
 import type { AudioRequest } from '../../src/protocol/audio.ts'
-import { AudioClock, wave } from '../helpers/audio.ts'
+import { AudioClock, settleAudioPages, wave } from '../helpers/audio.ts'
 
 function deferred<T = void>() {
   let resolve!: (value: T) => void
@@ -60,6 +60,51 @@ test('a real WAVE source seek waits for only the destination page, preserving ac
       assert.deepEqual(output, Array(20).fill(.5), 'No settleAudioPages or clock tick is needed before the first actual target PCM')
       assert.equal(audio.mixer.snapshot(1).position, 16411)
       assert(audio.mixer.inspectStreams().pending <= 4); assert(audio.mixer.inspectStreams().bytes <= 16 * 4096 * 4)
+    } finally { release.resolve(); await audio.close(); assert.equal(clock.tasks.size, 0) }
+  }
+})
+
+test('converted and spatial Wave seek warms the next physical page before its first linked playback block', { timeout: 30000 }, async (t) => {
+  const rows = [[.125, .375], [.25, .5], [-.125, -.375], [-.25, -.5]],
+    bytes = wave(Array.from({ length: 8208 * 2 }, (_, at) => rows[Math.floor(at / 2) % 4]![at % 2]!), 1000, 2)
+  for (const spatial of [false, true]) {
+    const clock = new AudioClock(), entered = deferred(), release = deferred(), events: AudioEvent[] = [],
+      output: number[][] = [[], []], reads: Array<[number, number]> = [],
+      audio = new HeadlessAudioBackend({ now: () => clock.now, schedule: clock.schedule }, (left, right) => {
+        output[0]!.push(...left); output[1]!.push(...right)
+      }, 1000)
+    audio.listen((event) => events.push(event))
+    try {
+      await audio.command({ op: 'openSource', id: 1, kind: 'wave', bufferedBytes: 0,
+        source: { size: bytes.length, async read(offset, length) {
+          reads.push([offset, length])
+          if (offset === 44 + 8192 * 4) { entered.resolve(); await release.promise }
+          return bytes.slice(offset, offset + length)
+        } }, settings: { ...defaultSoundSettings(), waveConversion: 'i16m', waveUse3d: spatial, wavePosition: [0, 0, 0] },
+        loops: { links: [{ from: 8200, to: 8184, smooth: false, condition: 'no', variable: 0, reference: 0 }],
+          labels: [{ position: 8192, name: 'phrase' }] } })
+      const result = await audio.command({ op: 'set', id: 1, property: 'position', value: 8188 })
+      assert.equal(result.snapshot?.position, 8188)
+      // The target sample is cached; its converted Decode also crosses 8192.
+      // Observe that real read before any render rather than priming with silence.
+      await observed(t.signal, entered.promise)
+      assert.equal(clock.now, 0); assert.deepEqual(output, [[], []]); assert.deepEqual(events, [])
+      assert.equal(audio.mixer.snapshot(1).position, 8188)
+      assert(audio.mixer.inspectStreams().pending <= 4)
+      const playing = audio.command({ op: 'play', id: 1 }); void playing.catch(() => {})
+      release.resolve(); await playing; await settleAudioPages(audio)
+      assert.equal(audio.mixer.snapshot(1).position, 8188); assert.deepEqual(events, [])
+      clock.advance(40)
+      const expected = Array.from({ length: 40 }, (_, at) => {
+        const row = rows[at % 4]!
+        return Math.fround((row[0]! + row[1]!) / 2 * (spatial ? Math.SQRT1_2 : 1))
+      })
+      assert.deepEqual(output, [expected, expected])
+      assert.equal(audio.mixer.snapshot(1).position, 8196)
+      assert.deepEqual(events.flatMap((event) => event.type === 'label' ? [event.label] : []), ['phrase', 'phrase', 'phrase'])
+      assert(!events.some((event) => event.type === 'error'))
+      assert(reads.every(([offset, length]) => length <= 65536 && offset + length <= bytes.length))
+      assert(audio.mixer.inspectStreams().bytes <= 16 * 4096 * 2 * 4)
     } finally { release.resolve(); await audio.close(); assert.equal(clock.tasks.size, 0) }
   }
 })
