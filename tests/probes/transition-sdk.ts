@@ -18,6 +18,7 @@ import { mappedTextCases, mappedTextExpected, mappedTextFiles, mappedTextSource 
 import { fontMappingHeightCases, fontMappingHeightFiles, fontMappingHeightSource } from '../helpers/font-mapping-height.ts'
 import { layerFocusCases, layerFocusSource } from '../helpers/layer-focus-result.ts'
 import { layerColorOpacityCases, layerColorOpacitySource } from '../helpers/layer-color-opacity.ts'
+import { windowOptionCases, windowOptionSource } from '../helpers/window-option-booleans.ts'
 
 assert.equal(process.env.GITHUB_ACTIONS, 'true')
 assert.equal(process.env.RUNNER_ENVIRONMENT, 'github-hosted')
@@ -26,7 +27,7 @@ const output = resolve('out/verification/native-eri/transition'), game = resolve
 const sha = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex')
 const files = { ...transitionOptionFiles(), ...textMetricFiles(), ...mappedTextFiles(), ...fontMappingHeightFiles() }
 const cases = [...transitionOptionCases, ...layerGammaCases.map((row) => ({ id: row.id, expected: layerGammaExpected(row) })), ...layerOrderCases, ...thumbnailStretchCases, ...layerAlphaRows, ...sharedImageCases, ...spriteSamplingCases, ...layerInputBooleanCases, ...layerPaintCases, ...closedVideoColorCases, ...layerDefaultFontCases, ...textMetricCases,
-  ...mappedTextCases.map((row) => ({ id: row.id, expected: mappedTextExpected(row) })), ...fontMappingHeightCases, ...layerFocusCases, ...layerColorOpacityCases]
+  ...mappedTextCases.map((row) => ({ id: row.id, expected: mappedTextExpected(row) })), ...fontMappingHeightCases, ...layerFocusCases, ...layerColorOpacityCases, ...windowOptionCases]
 const save = (name: string, data: unknown) => writeFileSync(resolve(output, name), JSON.stringify(data, null, 2) + '\n')
 
 if (process.argv[2] === 'prepare') {
@@ -79,6 +80,8 @@ if (process.argv[2] === 'prepare') {
     ...layerFocusCases.map(({ id }) => `try{record("${id}|"+layerFocusObserve("${id}"));}catch(e){record("${id}|error:"+e.message);}`),
     layerColorOpacitySource,
     ...layerColorOpacityCases.map(({ id }) => `try{record("${id}|"+layerColorOpacityObserve("${id}"));}catch(e){record("${id}|error:"+e.message);}`),
+    windowOptionSource,
+    ...windowOptionCases.map(({ id }) => `try{record("${id}|"+windowOptionObserve("${id}"));}catch(e){record("${id}|error:"+e.message);}`),
     'record("done");System.exit();',
   ].join('\n'), 'utf16le')
   writeFileSync(resolve(game, 'startup.tjs'), startup)
@@ -100,9 +103,10 @@ if (process.argv[2] === 'prepare') {
     fontMappingHeightHelperSha256: sha(readFileSync('tests/helpers/font-mapping-height.ts')),
     layerFocusHelperSha256: sha(readFileSync('tests/helpers/layer-focus-result.ts')),
     colorOpacityHelperSha256: sha(readFileSync('tests/helpers/layer-color-opacity.ts')),
+    windowOptionHelperSha256: sha(readFileSync('tests/helpers/window-option-booleans.ts')),
     cases,
     files: Object.entries(files).map(([name, bytes]) => ({ name, bytes: bytes.length, sha256: sha(bytes) })),
-    scope: 'Original transitions, gamma, layer order, hit targets, thumbnail resampling, alpha rows, shared images, transformed sprites, Layer booleans, closed video color controls, default Layer font, bitmap-owned text metrics, signed font mapping identity, ordinary focus results and colorRect opacity by drawing face.',
+    scope: 'Original transitions, gamma, layer order, hit targets, thumbnail resampling, alpha rows, shared images, transformed sprites, Layer booleans, closed video color controls, default Layer font, bitmap-owned text metrics, signed font mapping identity, ordinary focus results, colorRect opacity by drawing face and Window option conversions.',
   })
 } else if (process.argv[2] === 'compare') {
   mkdirSync(output, { recursive: true })
@@ -136,6 +140,7 @@ if (process.argv[2] === 'prepare') {
     [resolve('tests/helpers/font-mapping-height.ts'), manifest?.fontMappingHeightHelperSha256],
     [resolve('tests/helpers/layer-focus-result.ts'), manifest?.layerFocusHelperSha256],
     [resolve('tests/helpers/layer-color-opacity.ts'), manifest?.colorOpacityHelperSha256],
+    [resolve('tests/helpers/window-option-booleans.ts'), manifest?.windowOptionHelperSha256],
   ] as const) {
     if (!existsSync(name) || sha(readFileSync(name)) !== expected) evidenceErrors.push(`${name}: source hash differs or is missing`)
   }
@@ -203,10 +208,12 @@ if (process.argv[2] === 'prepare') {
       matched: results.filter((row) => layerFocusCases.some(({ id }) => id === row.id) && row.matched).length },
     colorOpacity: { planned: layerColorOpacityCases.length,
       matched: results.filter((row) => layerColorOpacityCases.some(({ id }) => id === row.id) && row.matched).length },
+    windowOptions: { planned: windowOptionCases.length,
+      matched: results.filter((row) => windowOptionCases.some(({ id }) => id === row.id) && row.matched).length },
     complete, sequenceMatches, evidenceErrors, sdkState: sdk?.state ?? 'unreported',
     sdkExitCode: sdk?.exitCode ?? null, sdkTimedOut: sdk?.timedOut ?? null, results, lines,
     observationSha256: sha(raw),
-    scope: 'Stock SDK option reads, gamma, hit targets, resampling, alpha rows, shared images, transformed sprite pixels, Layer booleans, unopened VideoOverlay color controls, default font properties, bitmap-owned text metrics, ordinary focus results and face-specific colorRect opacity. Default face is checked against the actual Windows ACP. Web rendering and input hints are recorded separately.',
+    scope: 'Stock SDK option reads, gamma, hit targets, resampling, alpha rows, shared images, transformed sprite pixels, Layer booleans, unopened VideoOverlay color controls, default font properties, bitmap-owned text metrics, ordinary focus results, face-specific colorRect opacity and Window option conversions. Default face is checked against the actual Windows ACP. Web rendering and input hints are recorded separately.',
   })
   assert(complete, 'Original transition option observations differ or are incomplete')
 } else throw new Error('Expected prepare or compare')

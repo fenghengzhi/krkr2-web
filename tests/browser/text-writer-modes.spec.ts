@@ -113,7 +113,9 @@ for(var i=0;i<updateNames.count;i++){
 Debug.message("text-writer-modes:updates:"+count);
 `
 
-const compressedModes = ['c2', 'c20', 'c0z', 'zc0', 'z9'] as const
+const compressionLevels = Array.from({ length: 10 }, (_, level) => level)
+const compressedModes = ['c2', 'c20', 'c0z', 'zc0', ...compressionLevels.map((level) => `z${level}`)]
+const longWriterText = 'chapter=42; voice=ready; 日本語😀\t'.repeat(6000)
 const binaryModes = ['b', 'bc0', 'bc9', 'bz'] as const
 const encodingProgram = String.raw`
 var compressedModes=${JSON.stringify(compressedModes)},binaryModes=${JSON.stringify(binaryModes)};
@@ -121,6 +123,16 @@ for(var i=0;i<compressedModes.count;i++){
   var path="savedata/compressed-"+compressedModes[i]+".txt";
   ["40+2"].save(path,compressedModes[i]);
   writerCheck([].load(path)[0]=="40+2" && Scripts.evalStorage(path)==42,"compressed-script:"+compressedModes[i]);
+}
+for(var level=0;level<=9;level+=9){
+  var path="savedata/empty-z"+level+".txt";[].save(path,"z"+level);
+  writerCheck([].load(path).count==0,"compressed-empty:"+level);
+}
+var longLines=[].load("writer-long.txt");
+for(var level=0;level<=9;level+=9){
+  var path="savedata/long-z"+level+".txt";
+  ["PREFIX!!"].save(path,"utf-8");longLines.save(path,"z"+level+"o010");
+  writerCheck([].load(path,"o010")[0]==longLines[0],"compressed-chunked-offset:"+level);
 }
 ["40+2"].save("savedata/simple.txt","c10");
 writerCheck([].load("savedata/simple.txt")[0]=="40+2" && Scripts.evalStorage("savedata/simple.txt")==42,"single-c-digit");
@@ -249,11 +261,12 @@ for (const backend of ['asyncify', 'jspi'] as const) {
     test(`${variant}: compressed text exports independently inflate while binary modes stay serializer bytes and legacy c0 remains readable`, async ({
       page,
     }, info) => {
-      const setup = await prepareSystemPage(page, backend)
+      const setup = await prepareSystemPage(page, backend), short = Buffer.from('40+2\r\n', 'utf16le')
       let backup: SystemBackup | undefined
       try {
         await page.locator('#files').setInputFiles([
           ...files(binary, encodingProgram),
+          { name: 'writer-long.txt', mimeType: 'text/plain', buffer: utf16(longWriterText) },
           {
             name: 'legacy-c0.txt',
             mimeType: 'application/octet-stream',
@@ -265,6 +278,7 @@ for (const backend of ['asyncify', 'jspi'] as const) {
         expect(backup.files.map(({ path }) => path).sort()).toEqual(
           paths(binary, [
             ...compressedModes.map((mode) => `compressed-${mode}.txt`),
+            'empty-z0.txt', 'empty-z9.txt', 'long-z0.txt', 'long-z9.txt',
             ...binaryModes.map((mode) => `binary-${mode}.bin`),
             'simple.txt',
             'uppercase.txt',
@@ -278,11 +292,34 @@ for (const backend of ['asyncify', 'jspi'] as const) {
           expect([...bytes.subarray(0, 5)]).toEqual([254, 254, 2, 255, 254])
           expect(bytes.readBigUInt64LE(5)).toBe(BigInt(bytes.length - 21))
           expect(bytes.readBigUInt64LE(13)).toBe(12n)
-          // The output of the real browser CompressionStream is decoded by
-          // Node zlib, independently from the engine's text/codec implementation.
+          // Native zlib reads every real browser output independently; exact
+          // canonical short bitstreams are checked once in text-stream.test.
           expect(inflateSync(bytes.subarray(21), { maxOutputLength: 1024 })).toEqual(
-            Buffer.from('40+2\r\n', 'utf16le'),
+            short,
           )
+          if (/^z[0-9]$/.test(mode)) {
+            const level = Number(mode[1])
+            expect(bytes[22]! >>> 6, mode).toBe(level < 2 ? 0 : level < 6 ? 1 : level === 6 ? 2 : 3)
+          }
+        }
+        for (const level of [0, 9]) {
+          const bytes = saved(backup, `savedata/empty-z${level}.txt`)
+          expect([...bytes.subarray(0, 5)]).toEqual([254, 254, 2, 255, 254])
+          expect(bytes.readBigUInt64LE(5)).toBe(BigInt(bytes.length - 21)); expect(bytes.readBigUInt64LE(13)).toBe(0n)
+          expect(bytes[22]! >>> 6).toBe(level === 0 ? 0 : 3)
+          expect(inflateSync(bytes.subarray(21), { maxOutputLength: 1024 })).toEqual(Buffer.alloc(0))
+        }
+        const long = Buffer.from(longWriterText + '\r\n', 'utf16le')
+        expect(long.length).toBeGreaterThan(256 * 1024)
+        for (const level of [0, 9]) {
+          const file = saved(backup, `savedata/long-z${level}.txt`), bytes = file.subarray(8), payload = bytes.subarray(21)
+          expect(file.subarray(0, 8)).toEqual(Buffer.from('PREFIX!!'))
+          expect([...bytes.subarray(0, 5)]).toEqual([254, 254, 2, 255, 254])
+          expect(bytes.readBigUInt64LE(5)).toBe(BigInt(payload.length)); expect(bytes.readBigUInt64LE(13)).toBe(BigInt(long.length))
+          expect(payload[1]! >>> 6).toBe(level === 0 ? 0 : 3)
+          expect(inflateSync(payload, { maxOutputLength: long.length + 1 })).toEqual(long)
+          if (level === 0) expect(payload.length).toBeGreaterThan(long.length)
+          else expect(payload.length).toBeLessThan(long.length / 10)
         }
         expect([...saved(backup, 'savedata/simple.txt').subarray(0, 5)]).toEqual([
           254, 254, 1, 255, 254,

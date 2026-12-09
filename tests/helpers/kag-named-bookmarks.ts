@@ -1,10 +1,10 @@
 /** Author configuration uses KAG's documented override hook before the stock
  * menus are created. The original file selectors and bookmark methods stay
  * unchanged (MainWindow.tjs saveBookMarkToFileWithAsk/loadBookMarkFromFileWithAsk). */
-export const namedBookmarkSource = (thumbnail: boolean) => String.raw`
+export const namedBookmarkSource = (thumbnail: boolean, saveDataMode: '' | 'z9') => String.raw`
 function KAGWindow_config_override(){
  freeSaveDataMode=true;saveThumbnail=${thumbnail};thumbnailWidth=64;thumbnailDepth=24;
- saveDataMode="";dataName="named";saveDataLocation=System.dataPath;
+ saveDataMode="${saveDataMode}";dataName="named";saveDataLocation=System.dataPath;
 }
 var namedVisits=0,namedRendered="";
 function namedState(){return [f.namedValue,global.namedRendered,global.namedVisits,kag.currentLabel,

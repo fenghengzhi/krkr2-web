@@ -870,7 +870,7 @@ export class WebVideoHost {
     // loadeddata may precede the first decoded/presented image. In particular,
     // an immediate paused seek can otherwise be overwritten by that initial
     // image, and layer readback can copy transparent pixels instead of a frame.
-    let restoreTime: number | undefined, recovered = false, primary: unknown
+    let restoreTime: number | undefined, initialSampleSeek: number | undefined, recovered = false, primary: unknown
     const presentation: { element?: HTMLDivElement } = {},
       stage = this.stages.get(movie.id)!, element = movie.element
     try {
@@ -938,7 +938,7 @@ export class WebVideoHost {
               containerStyle: { display: container.display, visibility: container.visibility, opacity: container.opacity },
               presentedTime: movie.presentedTime, presentedFrames: movie.presentedFrames,
               independentTime: element.dataset.presentedTime, independentFrames: element.dataset.presentedFrames,
-              recoveryStarted: recovered, autoplayDenied: movie.firstFrameRecovery?.denied,
+              initialSampleSeek, recoveryStarted: recovered, autoplayDenied: movie.firstFrameRecovery?.denied,
               quality: quality && { total: quality.totalVideoFrames, dropped: quality.droppedVideoFrames,
                 creationTime: quality.creationTime } }
           } catch (error) { observation = { observationError: String(error) } }
@@ -987,6 +987,11 @@ export class WebVideoHost {
               restoreTime = start
               await this.seek(movie, first)
               if (settled) return
+              // A decoded-frame counter after seeked is not presentation.
+              // Only this actual initial seek grants the nonzero-count path;
+              // a clamped seek into a later sample does not qualify.
+              if (first > 0 && Math.abs(element.currentTime * 1000 - first) < 0.001)
+                initialSampleSeek = first
             }
             loaded = true
             if (!presented && movie.timeline?.times.length && movie.timeline.times[0]! >= 0) {
@@ -996,6 +1001,8 @@ export class WebVideoHost {
                   element.ownerDocument.visibilityState === 'visible' && !movie.disposed &&
                   !stage.disposed && !stage.abort.signal.aborted && this.stages.get(movie.id) === stage &&
                   stage.movie === movie && !movie.seeking,
+                initialSampleSeek: () => initialSampleSeek !== undefined && !element.seeking &&
+                  Math.abs(element.currentTime * 1000 - initialSampleSeek) < 0.001,
                 started: () => { restoreTime ??= element.currentTime; recovered = true },
                 failed: done,
               })

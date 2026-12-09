@@ -1,3 +1,7 @@
+// WindowIntf takes variant bool for these properties. Other numeric setters,
+// including focusable and fullScreen, convert through tjs_int.
+const booleanWindowProperties = new Set(['visible', 'innerSunken', 'showScrollBars', 'stayOnTop', 'trapKey', 'useMouseKey'])
+
 /** Optional native argument policy is fixed by the loaded kernel at bootstrap. */
 export const windowClass = (nativeWindowInput = false): string => String.raw`
 function __krkrWindowInvalidate(window,id) {
@@ -229,12 +233,13 @@ class Window {
     'useMouseKey',
     'stayOnTop',
   ]
-    .map(
-      (name) => `property ${name} {
+    .map((name) => {
+      const argument = name === 'caption' ? 'string(value)' : booleanWindowProperties.has(name) ? 'int(!!value)' : 'int(value)'
+      return `property ${name} {
     getter() { return __host("Window.get",__windowId,"${name}"); }
-    setter(value) { __host("Window.set",__windowId,"${name}",${name === 'caption' ? 'string(value)' : name === 'trapKey' || name === 'useMouseKey' ? 'int(!!value)' : 'int(value)'}); }
-  }`,
-    )
+    setter(value) { __host("Window.set",__windowId,"${name}",${argument}); }
+  }`
+    })
     .join('\n')}
 }
 `

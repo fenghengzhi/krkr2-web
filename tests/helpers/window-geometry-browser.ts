@@ -89,7 +89,7 @@ export function expectGeometryRect(actual: GeometryRect, expected: GeometryRect)
 
 /** The browser's actual border/header/menu and scrollbar extents form the
  * oracle. No Window geometry function or CSS left/top assignment is reused. */
-export function expectWindowedGeometry(reading: GeometryReading, sunken: boolean): void {
+export function expectWindowedGeometry(reading: GeometryReading, sunken: boolean, showScrollBars = true): void {
   expect(reading.fullScreen).toBe(false)
   expect(reading.geometry.platform).toBe('dom')
   expect(reading.geometry.surfaceEpoch).toBeGreaterThan(0)
@@ -111,8 +111,8 @@ export function expectWindowedGeometry(reading: GeometryReading, sunken: boolean
   expect(reading.backing).toEqual({ width: viewport.width, height: viewport.height })
   expect(reading.geometry.scrollbars).toEqual({ horizontal: inner.height - reading.scroll.clientHeight,
     vertical: inner.width - reading.scroll.clientWidth })
-  expect(reading.geometry.scroll.maxX).toBe(reading.scroll.width - reading.scroll.clientWidth)
-  expect(reading.geometry.scroll.maxY).toBe(reading.scroll.height - reading.scroll.clientHeight)
+  expect(reading.geometry.scroll.maxX).toBe(showScrollBars ? reading.scroll.width - reading.scroll.clientWidth : 0)
+  expect(reading.geometry.scroll.maxY).toBe(showScrollBars ? reading.scroll.height - reading.scroll.clientHeight : 0)
   expect(Math.abs(reading.scaleX - reading.scaleY)).toBeLessThan(0.001)
 }
 

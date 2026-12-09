@@ -7,7 +7,7 @@ export interface TextCodecs {
   narrow(bytes: Uint8Array, encoding?: string): string
   utf8(text: string): Uint8Array
   inflate(bytes: Uint8Array, length: number): Promise<Uint8Array>
-  deflate(bytes: Uint8Array): Promise<Uint8Array>
+  deflate(bytes: Uint8Array, level?: number): Promise<Uint8Array>
 }
 const MAX_TEXT_BYTES = 64 * 1024 * 1024
 
@@ -123,10 +123,8 @@ export async function encodeTextStream(
   if (parsedMode.encoding === 'utf8') return codecs.utf8(text)
   const data = utf16(text)
   if (parsedMode.encoding === 'compressed') {
-    // CompressionStream provides the host default level; the parsed native
-    // level is retained as metadata, not a promise of an identical bitstream.
     let packed: Uint8Array
-    try { packed = await codecs.deflate(data) }
+    try { packed = await codecs.deflate(data, parsedMode.compressionLevel) }
     catch (error) {
       if (error instanceof CompressionError && error.operation === 'deflate')
         throw new TextStreamError('compression-failed', 'Text stream compression failed', { cause: error })

@@ -73,6 +73,18 @@ test('cached application cold-starts from a closed browser while the server rema
       await expect(next.locator('#library-games h3')).toHaveText('Offline game')
       await startGame(next)
       await expect(next.locator('#offline-panel')).toHaveAttribute('data-ready', 'true')
+      // First use of the optional save encoder happens after the server closes.
+      const chapter = 'Scripts.evalStorage("savedata/offline-chapter.kdt").chapter'
+      await evaluate(next, `(function(){
+        var book=%["chapter"=>7];
+        (Dictionary.saveStruct incontextof book)("savedata/offline-chapter.kdt","z9");
+        return ${chapter};
+      })()`, '7')
+      await next.locator('#stop').click()
+      await expect(next.locator('#status')).toHaveText('待机')
+      await pageReload(next)
+      await startGame(next)
+      await evaluate(next, chapter, '7')
     } finally {
       await reopened.close()
     }

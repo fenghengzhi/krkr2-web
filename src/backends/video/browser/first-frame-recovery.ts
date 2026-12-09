@@ -47,6 +47,9 @@ export function pauseVideoForClock(video: EventTarget & { readonly paused: boole
 export function recoverVideoFirstFrame(video: StartupVideo, options: {
   schedule(callback: () => void, delay: number): () => void
   allowed(): boolean
+  /** The private open has completed a real forward seek across its initial
+   * empty edit and is still paused at its first sample, without any rVFC. */
+  initialSampleSeek?(): boolean
   started(): void
   failed(error: unknown): void
 }) {
@@ -57,10 +60,11 @@ export function recoverVideoFirstFrame(video: StartupVideo, options: {
     if (!elapsed || closed || suspended || denied || !options.allowed()) return
     if (pending) { retry = true; return }
     if (!started) {
-      // Match the archived Firefox stall, not a slow download or a callback
-      // deliberately withheld after a frame has already been submitted.
+      // Ordinary preloading still requires zero decoded frames. A completed
+      // startup seek across an empty edit can count decoded frames without
+      // delivering the armed rVFC (the archived WebKit bilingual opening).
       if (!video.paused || video.readyState !== 4 || typeof video.getVideoPlaybackQuality !== 'function' ||
-          video.getVideoPlaybackQuality().totalVideoFrames !== 0) return
+          (video.getVideoPlaybackQuality().totalVideoFrames !== 0 && !options.initialSampleSeek?.())) return
       options.started()
       started = true
       video.muted = true

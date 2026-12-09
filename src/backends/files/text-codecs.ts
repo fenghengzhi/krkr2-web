@@ -19,11 +19,29 @@ const codecs: TextCodecs = {
   },
   utf8: (text) => new TextEncoder().encode(text),
   inflate,
-  async deflate(bytes) {
+  async deflate(bytes, level) {
+    const output = new BinaryWriter()
+    if (level !== undefined) {
+      // CompressionStream has no level option. Feed the zlib-compatible
+      // encoder incrementally so large text saves yield to the Worker.
+      const { Deflate } = await import('pako/browser/deflate')
+      const encoder = new Deflate({ level, legacyHash: true })
+      encoder.onData = (chunk) => output.append(chunk)
+      const chunkBytes = 256 * 1024
+      let offset = 0
+      do {
+        const end = Math.min(offset + chunkBytes, bytes.length)
+        if (!encoder.push(bytes.subarray(offset, end), end === bytes.length))
+          throw new CompressionError('deflate', encoder.msg || 'Compression failed')
+        offset = end
+        if (offset < bytes.length) await new Promise<void>((resume) => setTimeout(resume, 0))
+      } while (offset < bytes.length)
+      return output.finish()
+    }
     const stream = new Blob([Uint8Array.from(bytes).buffer])
       .stream()
       .pipeThrough(new CompressionStream('deflate'))
-    const reader = stream.getReader(), output = new BinaryWriter()
+    const reader = stream.getReader()
     let ended = false
     try {
       while (true) {

@@ -56,6 +56,10 @@ function hasExecutable(entries: readonly Resource[], selected: string): boolean 
   return entries.some((file) => !file.aliasOf && !file.name.includes('>') &&
     (bare ? extractStorageName(file.name) : file.name).toLowerCase() === folded)
 }
+function hasDirectory(entries: readonly Resource[], directory: string): boolean {
+  const folded = directory.toLowerCase()
+  return entries.some((file) => !file.aliasOf && !file.name.includes('>') && file.name.toLowerCase().startsWith(folded))
+}
 async function locateGame(entries: readonly Resource[], selection: ProjectLocation,
   checkpoint: () => Promise<void>, probe: (file: Resource) => Promise<boolean>, source: 'zip' | 'files',
   entryName: string, relativeEntry: boolean, allowSingleExecutable = true): Promise<ProjectLocation | undefined> {
@@ -200,11 +204,32 @@ export async function prepareProject(resources: Resource[], requested: ProjectSe
         await checkpoint(); return false
       }
     } : probe
+    const containsSelectedGame = async (files: readonly Resource[], pieces = false) => {
+      if (!optionalZip || choice.executable || !choice.executableDirectory) return true
+      // The player already chose this directory. Do not infer a parent from
+      // its last component (which may itself be named data/content-data).
+      // Scripts can live in native data roots; archives and launchers must
+      // be directly beside the selected program, not inside a manual's child.
+      const folder = choice.executableDirectory.toLowerCase(), roots = [folder, folder + 'data/', folder + 'content-data/']
+      for (const [i, file] of files.entries()) {
+        if (i % 256 === 0) await checkpoint()
+        if (file.aliasOf || file.name.includes('>')) continue
+        const name = file.name.toLowerCase()
+        if (roots.some((root) => name === root + 'startup.tjs' ||
+          relativeEntry && entryName !== '' && name === root + entryName)) return true
+        if (extractStoragePath(name) !== folder) continue
+        const base = extractStorageName(name)
+        if (base === 'data.xp3' || base === 'data.exe' || pieces && /^data\.(?:xp3|exe)\.\d{3,}$/.test(base)) return true
+        if (base.endsWith('.exe') && await candidateProbe(file)) return true
+      }
+      return false
+    }
     let members: Resource[]
     try { members = reader.joinVolumes ? await reader.joinVolumes(index.entries, checkpoint) : [...index.entries] }
     catch (error) {
       if (!optionalZip || error instanceof Error && error.name === 'AbortError') throw error
       await checkpoint()
+      if (!await containsSelectedGame(index.entries, true)) return
       // A damaged auxiliary archive is not a game selection. Native data
       // pieces or a real startup/combined executable still identify a game,
       // so its original volume error must not turn into silent fallback.
@@ -218,6 +243,7 @@ export async function prepareProject(resources: Resource[], requested: ProjectSe
       if (game) throw error
       return
     }
+    if (!await containsSelectedGame(members)) return
     const explicitDisc = frozen ? choice.mode === 'root' && !!choice.bootDisc : wantsDisc(choice) || !!entryDisc
     const containsDisc = members.some((file) => isDiscMedium(file.name))
     // A loose installed game wins over its bundled data disc. A lone setup
@@ -289,18 +315,18 @@ export async function prepareProject(resources: Resource[], requested: ProjectSe
     const mounted = await mountDistribution(outer, choice)
     if (mounted) return mounted
   }
-  if (!named && !outer && !entryInArchive && selectedExe && /\.exe$/i.test(selectedExe) &&
-      !hasExecutable(originals, selectedExe)) {
-    // Selecting Story.exe means the same thing when a release is imported
-    // beside its README/manuals as when that ZIP is imported alone. Existing
-    // loose programs, explicitly named packages and frozen projects stay above
-    // this optional index search; it never launches an unmatched package.
+  const innerExecutable = selectedExe && /\.exe$/i.test(selectedExe) && !hasExecutable(originals, selectedExe),
+    innerDirectory = !selection.executable && selection.executableDirectory && !hasDirectory(originals, selection.executableDirectory)
+  if (!named && !outer && !entryInArchive && (innerExecutable || innerDirectory)) {
+    // Choosing a program or its directory means the same thing beside a
+    // README/manual ZIP as for a release imported alone. Real loose paths,
+    // explicitly named packages and frozen projects retain their priority.
     let chosen: Awaited<ReturnType<typeof mountDistribution>>
     for (const file of originals) {
       if (!/\.(?:zip|exe)$/i.test(file.name)) continue
       const mounted = await mountDistribution(file, selection, 'candidate')
       if (!mounted) continue
-      if (chosen) throw new Error('多个发行包包含所选游戏程序，请在“游戏程序名或发行包”选择“' +
+      if (chosen) throw new Error('多个发行包包含所选游戏' + (innerDirectory ? '目录' : '程序') + '，请在“游戏程序名或发行包”选择“' +
         chosen.project.distribution + '”或“' + file.name + '”。')
       chosen = mounted
     }

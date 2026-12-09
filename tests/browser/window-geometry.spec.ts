@@ -1,10 +1,11 @@
 import { test, expect } from '@playwright/test'
 import { evaluate } from '../helpers/browser-expression.ts'
 import { launchWindowAttention } from '../helpers/web-window-attention.ts'
+import { windowOptionSource } from '../helpers/window-option-booleans.ts'
 import { observeWindowGeometry, readWindowGeometry, expectWindowedGeometry,
   expectGeometryRect, geometryPixel, clickViewport, finishGeometry, stopGeometryPage } from '../helpers/window-geometry-browser.ts'
 
-const source = String.raw`
+const source = windowOptionSource + String.raw`
 System.exitOnWindowClose=false;
 class GeometryWindow extends Window {
   function GeometryWindow(){super.Window();caption="Five rectangles";setSize(640,340);visible=true;}
@@ -30,6 +31,22 @@ geometryEnter.onClick=function(){
   Debug.message("geometry-fullscreen="+[geoWin.width,geoWin.height,geoWin.innerWidth,geoWin.innerHeight,
     geoWin.zoomNumer,geoWin.zoomDenom,int(geoWin.fullScreen)].join(","));
 };
+var geometryOptions,geometryOptionRoot;
+function geometryOptionChanged(name){Debug.message("geometry-options:"+name+":"+windowOptionState(global.geoWin));}
+function geometryOptionSetup(){
+ paintGeometry(640,480);geoWin.setInnerSize(260,160);
+ global.geometryOptions=new Window();geometryOptions.caption="Window options";geometryOptions.setPos(420,0);geometryOptions.setInnerSize(240,80);
+ global.geometryOptionRoot=new Layer(geometryOptions,null);geometryOptions.add(geometryOptionRoot);
+ geometryOptionRoot.type=ltOpaque;geometryOptionRoot.setSize(240,80);geometryOptionRoot.fillRect(0,0,240,80,0x204060);
+ var enable=new MenuItem(geometryOptions,"Enable options"),hide=new MenuItem(geometryOptions,"Hide options"),
+  show=new MenuItem(geometryOptions,"Show regular"),object=new MenuItem(geometryOptions,"Object options");
+ geometryOptions.menu.add(enable);geometryOptions.menu.add(hide);geometryOptions.menu.add(show);geometryOptions.menu.add(object);
+ enable.onClick=function(){global.windowOptionAssign(global.geoWin,0.5);global.geometryOptionChanged("enable");};
+ hide.onClick=function(){global.windowOptionAssign(global.geoWin,"0.5");global.geometryOptionChanged("hide");};
+ show.onClick=function(){global.geoWin.visible=1;global.geometryOptionChanged("show");};
+ object.onClick=function(){global.windowOptionAssign(global.geoWin,%[]);global.geometryOptionChanged("object");};
+ geometryOptions.visible=true;
+}
 `
 
 for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true]) {
@@ -105,6 +122,40 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true]) 
       await expect.poll(() => surface.locator('.game-window-scrollbox').evaluate((node) => [node.scrollLeft, node.scrollTop])).toEqual([0, 0])
       await expect.poll(() => geometryPixel(page, surface, 24, 24)).toEqual([192, 32, 48, 255])
       await info.attach('window-geometry-scrolled-surface', { body: await surface.screenshot(), contentType: 'image/png' })
+      await evaluate(page, '(geometryOptionSetup(),0)', '0')
+      const options = game.surface('Window options'), scrollbox = surface.locator('.game-window-scrollbox')
+      for (const [caption, phase, expected, shown, decorated] of [
+        ['Enable options', 'enable', '1,1,1,1', true, true],
+        ['Hide options', 'hide', '0,0,0,0', false, false],
+        ['Show regular', 'show', '1,0,0,0', true, false],
+        ['Object options', 'object', '1,1,1,1', true, true],
+      ] as const) {
+        await options.getByRole('button', { name: caption, exact: true }).click()
+        await expect(page.getByText(`geometry-options:${phase}:${expected}`, { exact: true })).toBeVisible()
+        if (!shown) { await expect(surface).toBeHidden(); records.push({ phase, expected, hidden: true }); continue }
+        await expect(surface).toBeVisible()
+        const optionGeometry = await readWindowGeometry(surface)
+        expectWindowedGeometry(optionGeometry, decorated, decorated)
+        await expect(scrollbox).toHaveCSS('overflow', decorated ? 'auto' : 'hidden')
+        if (decorated) {
+          expect(optionGeometry.geometry.scroll.maxY).toBeGreaterThan(0)
+          // Use the same real scrollbox path as the geometry controls above;
+          // a canvas wheel is a game event, not a native scrollbar command.
+          await scrollbox.evaluate((element) => element.scrollTo(0, 80))
+          await expect.poll(() => scrollbox.evaluate((element) => element.scrollTop)).toBe(80)
+        } else {
+          expect(optionGeometry.geometry.scrollbars).toEqual({ horizontal: 0, vertical: 0 })
+          expect(optionGeometry.scroll.x).toBe(0); expect(optionGeometry.scroll.y).toBe(0)
+        }
+        // A real click activates the other game window. The chosen option
+        // alone decides whether the first window still stacks above it.
+        await options.locator('canvas').click({ position: { x: 8, y: 8 } })
+        await expect(options).toHaveAttribute('data-active', 'true')
+        await expect.poll(async () => Number(await surface.evaluate((element) => (element as HTMLElement).style.zIndex)) >
+          Number(await options.evaluate((element) => (element as HTMLElement).style.zIndex))).toBe(decorated)
+        records.push({ phase, expected, ...optionGeometry })
+      }
+      await info.attach('window-options-restored', { body: await page.screenshot(), contentType: 'image/png' })
       await expect(page.locator('#logs .error')).toHaveCount(0)
     } catch (error) { failures.push(error) }
     await finishGeometry(page, info, stop, records, failures)

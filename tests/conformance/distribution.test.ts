@@ -218,6 +218,47 @@ test('a ZIP honors the same custom startup hint as its loose tree without select
   } finally { reader.dispose() }
 })
 
+test('a chosen program directory selects its real ZIP game beside manuals and retains loose-directory priority and library identity', async (t) => {
+  const reader = createSessionArchiveReader(); t.after(() => reader.dispose())
+  const note = packed(Buffer.from('Choose Release/'), 'Readme.txt'),
+    auxiliary = embedXp3(xp3Fixture({ 'startup.tjs': 'throw "nested auxiliary";' }).bytes)
+  for (const [inputs, folder, entry, directory] of [
+    [[member('Release/data/startup.tjs', '"game"'), member('Other/data/startup.tjs', '"other game"')], 'Release/', 'startup.tjs', 'Release/data/'],
+    [[member('Release/Game.exe', embedXp3(xp3Fixture({ 'startup.tjs': '42' }).bytes)),
+      member('Release/Setup.exe', 'MZ ordinary utility'), member('Release/Game.cf', 'edition=selected')], 'Release/', 'startup.tjs', 'Release/Game.exe>'],
+    [[member('Release/Scripts/boot.tjs', '"custom game"')], 'Release/', 'scripts/boot.tjs', 'Release/'],
+    [[member('Release/data/startup.tjs', '"game"')], 'Release/data/', 'startup.tjs', 'Release/data/'],
+    [[member('Release/content-data/startup.tjs', '"game"')], 'Release/content-data/', 'startup.tjs', 'Release/content-data/'],
+  ] as const) {
+    const manual = packed(distributionZip([member(folder + 'Manual.txt', 'manual'),
+        member(folder + 'Setup.exe', 'MZ ordinary utility'), member(folder + 'Tools/startup.tjs', 'throw "manual example";'),
+        member(folder + 'data/Tools.exe', auxiliary), member(folder + 'content-data/data.xp3', xp3Fixture({ 'startup.tjs': '42' }).bytes)]), 'Manual.zip'),
+      partial = packed(distributionZip([member(folder + 'asset.zip.001', 'a'), member(folder + 'asset.zip.003', 'c')]), 'Partial-manual.zip'),
+      choice = { mode: 'auto' as const, executableDirectory: folder.toLowerCase() },
+      game = packed(distributionZip([...inputs]), 'Game.zip'), sources = [manual, partial, note, game],
+      baseline = await prepareProject([game], choice, reader, checkpoint, entry),
+      selected = await prepareProject(sources, choice, reader, checkpoint, entry)
+    assert.equal(selected.project?.directory, directory)
+    assert.deepEqual(selected.project, baseline.project)
+    assert.deepEqual(selected.resources.map((file) => file.name), inputs.map((file) => file.name))
+    const reopened = await prepareProject([...sources].reverse(), { mode: 'root', ...selected.project! }, reader, checkpoint, entry)
+    assert.deepEqual(reopened.project, selected.project)
+    const identity = 'game-' + '7'.repeat(64)
+    assert.equal(await projectIdentity(identity, reopened.project), await projectIdentity(identity, selected.project))
+    const second = packed(distributionZip([...inputs]), 'Second-game.zip')
+    await assert.rejects(prepareProject([...sources, second], choice, reader, checkpoint, entry),
+      (error: unknown) => error instanceof Error && /多个发行包.*目录/.test(error.message) &&
+        error.message.includes('Game.zip') && error.message.includes('Second-game.zip'))
+    const loose = packed(Buffer.from('"installed game"'), folder + 'startup.tjs'), opened: string[] = [],
+      tracked = { ...reader, async open(resource: Resource, check: () => Promise<void>) {
+        opened.push(resource.name); return reader.open(resource, check)
+      } }
+    assert.deepEqual((await prepareProject([...sources, loose], choice, tracked, checkpoint)).project,
+      { directory: folder, executableDirectory: folder })
+    assert.equal(opened.length, 0, 'A real imported directory wins before inspecting any release ZIP')
+  }
+})
+
 test('a multi-component relative startup address identifies the working directory of a wrapped release', async () => {
   const inputs = [member('Bundle/Story/DATA/Scripts/Boot.tjs', 'boot'), member('Extras/Tools/startup.tjs', 'sample')]
   const reader = createSessionArchiveReader()

@@ -101,11 +101,23 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
       await page.locator('#files').setInputFiles([
         { name: 'combined-edition.zip', mimeType: 'application/zip', buffer: fixture.bytes },
         { name: 'Readme.txt', mimeType: 'text/plain', buffer: Buffer.from('Choose Game.exe inside the release.') },
-        { name: 'Manual.zip', mimeType: 'application/zip', buffer: distributionZip([member('Manual.txt', 'Release manual')]) },
+        { name: 'Manual.zip', mimeType: 'application/zip', buffer: distributionZip([
+          member('Release/Manual.txt', 'Release manual'), member('Release/Setup.exe', 'MZ ordinary manual utility'),
+          member('Release/Tools/startup.tjs', 'throw new Exception("A manual example was selected");'),
+        ]) },
         { name: 'Bonus.zip', mimeType: 'application/zip', buffer: distributionZip([
           member('Bonus/startup.tjs', 'throw new Exception("An unrelated bonus game was selected");'),
         ]) },
       ])
+      await ready(); await state(0, 1, true)
+      // The directory field must resolve inside the same release beside
+      // documents, and not select the identically named folder in Manual.zip.
+      // Preserve the preceding named-program route before starting this one.
+      await info.attach('combined-program-selection-log', { body: await page.locator('#logs').innerText(), contentType: 'text/plain' })
+      await stop(); await page.locator('#clear-log').click()
+      await page.locator('#project-executable').fill('')
+      await page.locator('#project-exe-directory').fill('release/')
+      await page.locator('#restart').click()
       await ready(); await state(0, 1, true)
       await clickLink(0, '*selected'); await state(7, 2)
       await clickLink(0, '*save'); await state(7, 3)
@@ -135,7 +147,7 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
     const reports = [
       () => info.attach('combined-launcher-observations', { body: JSON.stringify({ backend, binary,
         input: fixture.evidence, observations, errors,
-        scope: 'Automatic multi-EXE ZIP startup followed by explicitly choosing its inner Game.exe beside release notes, manuals and a different game package. Original KAG route/save/load link clicks, exact launcher/configuration/storage paths, unchanged bookmark bytes and persistent-library reopen. Only the authored observer is compiled; no native EXE executes.' }, null, 2), contentType: 'application/json' }),
+        scope: 'Automatic multi-EXE ZIP startup followed by explicitly choosing its inner Game.exe and then its program directory beside release notes, a same-directory manual/example and a different game package. Original KAG route/save/load link clicks, exact launcher/configuration/storage paths, unchanged bookmark bytes and persistent-library reopen. Only the authored observer is compiled; no native EXE executes.' }, null, 2), contentType: 'application/json' }),
       () => info.attach('combined-launcher-input', { body: fixture.bytes, contentType: 'application/zip' }),
       () => info.attach('combined-launcher-authored-source', { body: combinedLauncherStory + '\n' + combinedLauncherObserver, contentType: 'text/plain' }),
       async () => info.attach('combined-launcher-logs', { body: await page.locator('#logs').innerText(), contentType: 'text/plain' }),

@@ -5,6 +5,7 @@ import { HeadlessWindowGeometry } from '../../src/engine/scene/window-geometry.t
 import type { WindowGeometry, WindowGeometryRequest, WindowGeometryScroll } from '../../src/engine/ports/window-geometry.ts'
 import type { FrameLayer } from '../../src/engine/ports/graphics.ts'
 import type { LayerTree } from '../../src/engine/scene/layers.ts'
+import { windowOptionCases, windowOptionSource } from '../helpers/window-option-booleans.ts'
 
 function deferred<T>() {
   let resolve!: (value: T) => void, reject!: (error: unknown) => void
@@ -84,6 +85,7 @@ class MeasuredHost extends HeadlessWindowGeometry {
   }
 }
 const source = [
+  windowOptionSource,
   'System.exitOnWindowClose=false;',
   'var win=new Window();win.setInnerSize(100,80);win.visible=true;',
   'var root=new Layer(win,null);win.add(root);root.type=ltOpaque;root.focusable=true;',
@@ -129,6 +131,8 @@ for (const binary of [false, true]) {
       await f.exec('win.setInnerSize(120,90)')
       assert.equal(await f.session.evaluate('[win.width,win.height,win.innerWidth,win.innerHeight].join(",")'), '132,124,120,90')
       assert.deepEqual(f.host.requests.at(-1)!.innerRequest, { width: 120, height: 90 })
+      for (const { id, expected } of windowOptionCases)
+        assert.equal(await f.session.evaluate(`windowOptionObserve(${JSON.stringify(id)})`), expected, id)
     } finally { await f.session.stop() }
     assert.equal(f.host.hostClosed, true)
     assert.equal(f.host.observers.size, 0)

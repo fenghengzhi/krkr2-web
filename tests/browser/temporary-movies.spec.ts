@@ -1,9 +1,11 @@
 import { readFile } from 'node:fs/promises'
-import { test, expect } from '@playwright/test'
+import { test, expect } from '../helpers/library-browser.ts'
 import { transformWithOxc } from 'vite'
 
-test.use({ serviceWorkers: 'block' })
-test('temporary movie storage keeps a live movie through recovery and removes cancelled, failed and abandoned copies', async ({ page }) => {
+// As with actual directory-drop handles, WebKit needs an isolated persistent
+// profile for real OPFS access. Keep this component's worker host empty so no
+// application or service worker shares its storage during the lifecycle check.
+test('temporary movie storage keeps a live movie through recovery and removes cancelled, failed and abandoned copies', async ({ page }, info) => {
   const entry = 'tests/helpers/temporary-movie-worker.ts'
   const modules = new Set([entry, 'src/backends/files/temporary-movies.ts', 'src/engine/scheduler/control.ts'])
   await page.context().route('**/__movie-test/**', async (route) => {
@@ -12,7 +14,10 @@ test('temporary movie storage keeps a live movie through recovery and removes ca
     const compiled = await transformWithOxc(await readFile(path, 'utf8'), path)
     await route.fulfill({ contentType: 'text/javascript', body: compiled.code })
   })
-  await page.goto('/')
+  await page.route('**/temporary-movie-storage.html', (route) => route.fulfill({
+    contentType: 'text/html', body: '<!doctype html><title>Temporary movie storage</title>',
+  }))
+  await page.goto('/temporary-movie-storage.html')
   const result = await page.evaluate(async (entry) => {
     const worker = new Worker('/__movie-test/' + entry, { type: 'module' })
     try {
@@ -23,6 +28,7 @@ test('temporary movie storage keeps a live movie through recovery and removes ca
       })
     } finally { worker.terminate() }
   }, entry)
+  await info.attach('temporary-movie-storage-result', { body: JSON.stringify(result), contentType: 'application/json' })
   expect(result).toEqual({ live: true, orphan: false, count: 3, preserved: [7, 23, 199],
     shortRead: expect.stringContaining('invalid range'), cancellation: 'AbortError', afterCancellation: ['unrelated'] })
 })

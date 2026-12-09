@@ -1,10 +1,11 @@
 import { createHash } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
+import { inflateSync } from 'node:zlib'
 import { expect, test } from '@playwright/test'
 import { kagGameControls } from '../helpers/kag-game-controls.ts'
 import { namedBookmarkSource, namedBookmarkStory } from '../helpers/kag-named-bookmarks.ts'
 
-for (const backend of ['asyncify', 'jspi']) for (const mode of ['source', 'bytecode', 'thumbnail'])
+for (const backend of ['asyncify', 'jspi']) for (const mode of ['source', 'bytecode', 'thumbnail', 'compressed-thumbnail'])
   test(`${backend}/${mode}: stock KAG double-clicks a named bookmark to resume its chapter after reload`, async ({ page }, info) => {
     test.setTimeout(180000)
     const failures: unknown[] = [], errors: string[] = [], observations: unknown[] = [],
@@ -12,7 +13,8 @@ for (const backend of ['asyncify', 'jspi']) for (const mode of ['source', 'bytec
       canvas = page.locator('#stage canvas[data-window-id]'), input = page.locator('#stage textarea.game-text-input'),
       menu = page.locator('#game-menus'),
       original = await readFile(new URL('../fixtures/compatibility/kag3_template.xp3', import.meta.url)),
-      binary = mode === 'bytecode', thumbnail = mode === 'thumbnail', author = namedBookmarkSource(thumbnail),
+      binary = mode === 'bytecode', compressed = mode === 'compressed-thumbnail', thumbnail = mode === 'thumbnail' || compressed,
+      author = namedBookmarkSource(thumbnail, compressed ? 'z9' : ''),
       ext = thumbnail ? '.bmp' : '.kdt', filename = '旅のしおり' + ext, path = 'savedata/' + filename,
       wide = (value: string) => Buffer.from('\ufeff' + value, 'utf16le'),
       files = [
@@ -66,7 +68,16 @@ for (const backend of ['asyncify', 'jspi']) for (const mode of ['source', 'bytec
         offset = slot.readUInt32LE(2)
         expect(offset).toBeGreaterThan(54); expect(offset).toBeLessThan(slot.length)
       }
-      const text = slot.toString('utf16le', offset)
+      let payload = slot.subarray(offset)
+      if (compressed) {
+        expect([...payload.subarray(0, 5)]).toEqual([0xfe, 0xfe, 2, 0xff, 0xfe])
+        const packedLength = Number(payload.readBigUInt64LE(5)), textLength = Number(payload.readBigUInt64LE(13))
+        expect(packedLength).toBeGreaterThan(2); expect(packedLength).toBeLessThanOrEqual(payload.length - 21)
+        expect(payload[22]! >>> 6).toBe(3) // zlib FLEVEL for z9
+        payload = inflateSync(payload.subarray(21, 21 + packedLength), { maxOutputLength: 64 * 1024 * 1024 })
+        expect(payload.length).toBe(textLength)
+      }
+      const text = payload.toString('utf16le')
       expect(text).toContain('namedValue'); expect(text).toContain('*checkpoint')
       if (binary) {
         const observer = data.files.find((entry) => entry.path === 'savedata/named-bookmarks.cjs')

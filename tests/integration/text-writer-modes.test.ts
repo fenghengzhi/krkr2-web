@@ -8,6 +8,8 @@ import { MemorySaveStore, type SaveFile, type SaveStore } from '../../src/engine
 
 const codePath = 'savedata/text-writer-modes.cjs'
 const quote = JSON.stringify
+const compressedLevels = Array.from({ length: 10 }, (_, level) => level)
+const longWriterText = 'chapter=42; voice=ready; 日本語😀\t'.repeat(6000)
 const output = (files: SaveFile[], path: string) => {
   const file = files.find((entry) => entry.path === path)
   assert(file, `Missing saved file ${path}`)
@@ -349,7 +351,8 @@ ${commands}
   })
 
   test(`${execution}: c2 and z saves have independently inflated envelopes and remain executable scripts`, async () => {
-    const modes = ['c2', 'c20', 'c0z', 'zc0', 'c9z1', 'z', 'z0', 'z9', 'z10', 'z-1']
+    const modes = ['c2', 'c20', 'c0z', 'zc0', 'c9z1', 'z', ...compressedLevels.map((level) => `z${level}`), 'z10', 'z-1'],
+      expected = Buffer.from('6*7\r\n', 'utf16le')
     const f = await fixture(
       binary,
       `var readBack=0;function exercise(){${modes
@@ -359,7 +362,19 @@ ${commands}
 if([].load("savedata/compressed-${index}")[0]!="6*7")throw "compressed array load";
 readBack+=Scripts.evalStorage("savedata/compressed-${index}");`,
         )
-        .join('\n')}return readBack;}`,
+        .join('\n')}
+for(var level=0;level<=9;level+=9){
+  [].save("savedata/empty-z"+level,"z"+level);
+  if([].load("savedata/empty-z"+level).count!=0)throw "compressed empty load";
+}
+var longLines=[].load("writer-long.txt");
+for(var level=0;level<=9;level+=9){
+  var path="savedata/long-z"+level;
+  ["PREFIX!!"].save(path,"utf-8");longLines.save(path,"z"+level+"o010");
+  if([].load(path,"o010")[0]!=longLines[0])throw "compressed chunked offset load";
+}
+return readBack;}`,
+      [], { 'writer-long.txt': Buffer.from('\ufeff' + longWriterText, 'utf16le') },
     )
     try {
       assert.equal(await f.session.evaluate('exercise()'), String(42 * modes.length))
@@ -367,10 +382,29 @@ readBack+=Scripts.evalStorage("savedata/compressed-${index}");`,
         const saved = output(f.files(), `savedata/compressed-${index}`)
         assert.deepEqual(saved.subarray(0, 5), Buffer.from([0xfe, 0xfe, 2, 0xff, 0xfe]))
         assert.equal(saved.readBigUInt64LE(5), BigInt(saved.length - 21))
-        const expected = Buffer.from('6*7\r\n', 'utf16le')
         assert.equal(saved.readBigUInt64LE(13), BigInt(expected.length))
-        // node:zlib is independent of the production CompressionStream/readText path.
         assert.deepEqual(inflateSync(saved.subarray(21)), expected)
+        const mode = modes[index]!, level = mode === 'c9z1' || mode === 'z10' ? 1 : /^z[0-9]$/.test(mode) ? Number(mode[1]) : undefined
+        if (level !== undefined) assert.equal(saved[22]! >>> 6, level < 2 ? 0 : level < 6 ? 1 : level === 6 ? 2 : 3, mode)
+      }
+      for (const level of [0, 9]) {
+        const empty = output(f.files(), `savedata/empty-z${level}`)
+        assert.deepEqual([...empty.subarray(0, 5)], [254, 254, 2, 255, 254])
+        assert.equal(empty.readBigUInt64LE(5), BigInt(empty.length - 21)); assert.equal(empty.readBigUInt64LE(13), 0n)
+        assert.equal(empty[22]! >>> 6, level === 0 ? 0 : 3)
+        assert.deepEqual(inflateSync(empty.subarray(21), { maxOutputLength: 1024 }), Buffer.alloc(0))
+      }
+      const long = Buffer.from(longWriterText + '\r\n', 'utf16le')
+      assert(long.length > 256 * 1024)
+      for (const level of [0, 9]) {
+        const file = output(f.files(), `savedata/long-z${level}`), saved = file.subarray(8), payload = saved.subarray(21)
+        assert.deepEqual(file.subarray(0, 8), Buffer.from('PREFIX!!'))
+        assert.deepEqual([...saved.subarray(0, 5)], [254, 254, 2, 255, 254])
+        assert.equal(saved.readBigUInt64LE(5), BigInt(payload.length)); assert.equal(saved.readBigUInt64LE(13), BigInt(long.length))
+        assert.equal(payload[1]! >>> 6, level === 0 ? 0 : 3)
+        assert.deepEqual(inflateSync(payload, { maxOutputLength: long.length + 1 }), long)
+        if (level === 0) assert(payload.length > long.length)
+        else assert(payload.length < long.length / 10)
       }
       assert.equal(f.session.snapshot().pendingSaves, 0)
     } finally {

@@ -1,5 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
 import { inflateSync } from 'node:zlib'
 import { readText, writeText, readScript } from '../../src/backends/files/text-codecs.ts'
 import { parseStreamMode, parseTextWriterMode } from '../../src/formats/text/mode.ts'
@@ -164,6 +165,40 @@ test('c2 and z writer envelopes carry exact sizes and independently inflate to U
     assert.equal(header.getBigUint64(5, true), BigInt(encoded.length - 21), mode)
     assert.equal(header.getBigUint64(13, true), BigInt(expected.length), mode)
     assert.deepEqual(inflateSync(encoded.subarray(21)), expected, mode)
+  }
+})
+
+test('explicit z0 through z9 preserve canonical short output, empty saves and complete chunked text', async () => {
+  const text = Array.from({ length: 96 }, (_, index) =>
+    `chapter=${index % 13}; route=${index % 7}; 日本語${index.toString(16)}; checkpoint=${'voice '.repeat(index % 5 + 1)}`).join('\r\n'),
+    short = Buffer.from(text, 'utf16le'),
+    longText = 'chapter=42; voice=ready; 日本語😀\t'.repeat(6000), long = Buffer.from(longText, 'utf16le'),
+    canonical = JSON.parse(execFileSync('python3', ['-c',
+      'import base64,json,sys,zlib; b=sys.stdin.buffer.read(); print(json.dumps([base64.b64encode(zlib.compress(b,i)).decode("ascii") for i in range(10)]))'],
+    { input: short, timeout: 10000 }).toString('utf8')) as string[]
+  assert.equal(canonical.length, 10)
+  assert(short.length > 2048 && short.length < 16 * 1024)
+  assert(long.length > 256 * 1024 && long.length < 512 * 1024)
+  for (let level = 0; level <= 9; level++) {
+    const mode = `z${level}`, encoded = await writeText(text, mode)
+    // CPython uses canonical native zlib. Node's bundled zlib may use
+    // different hash/SIMD choices; it is used only as the independent reader.
+    assert.deepEqual(encoded.subarray(21), Uint8Array.from(Buffer.from(canonical[level]!, 'base64')), mode)
+    for (const [name, value, expected] of [['empty', '', Buffer.alloc(0)], ['chunked', longText, long]] as const) {
+      const saved = Buffer.from(await writeText(value, mode)), payload = saved.subarray(21)
+      assert.deepEqual([...saved.subarray(0, 5)], [0xfe, 0xfe, 2, 0xff, 0xfe], `${mode}/${name}`)
+      assert.equal(saved.readBigUInt64LE(5), BigInt(payload.length))
+      assert.equal(saved.readBigUInt64LE(13), BigInt(expected.length))
+      assert.equal(payload[1]! >>> 6, level < 2 ? 0 : level < 6 ? 1 : level === 6 ? 2 : 3)
+      assert.deepEqual(inflateSync(payload, { maxOutputLength: long.length + 1 }), expected, `${mode}/${name}`)
+      assert.equal(await readText(saved), value, `${mode}/${name}`)
+      if (name === 'chunked') {
+        // Streaming can choose different stored-block boundaries. Do not
+        // require a particular large-file deflate bitstream.
+        if (level === 0) assert(payload.length > expected.length)
+        else assert(payload.length < expected.length / 10)
+      }
+    }
   }
 })
 
