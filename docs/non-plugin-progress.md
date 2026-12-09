@@ -4,6 +4,8 @@
 
 第 200 批处理章节菜单的位置和右键选择、迁移存档时保留发行目录自带的书签，以及透明特效叠加时背景变暗的问题。第 190 批 Firefox 第 3 分片有 310 项通过、22 项失败，八项切换过场配音时仍未收到新画面的呈现回调。[200 实现与托管证据](decisions/200-chapter-menus-imported-bookmarks-and-additive-drawing.md)
 
+第 200 批实现提交 `e425384` 登记时显示 `Waiting`，下一批取回结果。[第 200 批托管验证](https://github.com/fenghengzhi/krkr2-web/actions/runs/48216440709)
+
 第 199 批处理合集包内的版本选择、游戏面板关闭后的焦点交接和 MIDI 接收声道。新取回的第 190 批 Chromium 第 2 分片共 418 项，406 项通过、12 项失败。其中 58 项 KAG 验收通过。[199 实现与托管证据](decisions/199-game-editions-keyboard-focus-and-midi-parts.md)
 
 第 199 批实现提交 `72ab01c` 登记时显示 `Waiting`，下一批取回结果。[第 199 批托管验证](https://github.com/fenghengzhi/krkr2-web/actions/runs/48214195783)
