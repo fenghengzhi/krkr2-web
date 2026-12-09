@@ -56,10 +56,22 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true]) 
         for (const [encoding, bytes] of [['', slot([0x83, 0x5c], 'JP')], ['gbk', slot([0xd6, 0xd0], 'CN')]] as const) {
           await page.locator('#native-zip-encoding').selectOption(encoding)
           const note = page.locator('#logs p span').filter({ hasText: /^存档已导入/ }), before = await note.count()
+          if (mode === 'collection' && encoding === '') {
+            // Explicit directory browsing still previews a flat archive. Its
+            // cancellation must not write the slot or change the main import.
+            const preview = page.waitForEvent('filechooser')
+            await page.locator('#choose-save-zip').click()
+            await (await preview).setFiles({ name: 'slot.zip', mimeType: 'application/zip', buffer: bytes })
+            await expect(page.locator('#save-zip-panel')).toBeVisible()
+            await expect(page.getByLabel('ZIP 内的存档目录', { exact: true })).toHaveValue('')
+            await expect(note).toHaveCount(before)
+            await page.locator('#cancel-save-zip').click()
+          }
           const chooser = page.waitForEvent('filechooser')
           await page.locator('#import-saves').click()
           await (await chooser).setFiles({ name: 'slot.zip', mimeType: 'application/zip', buffer: bytes })
           await expect(note).toHaveCount(before + 1)
+          await expect(page.locator('#save-zip-panel')).toBeHidden()
         }
         await page.locator('#pause').click()
         await expect(page.locator('#status')).toHaveText('运行中')

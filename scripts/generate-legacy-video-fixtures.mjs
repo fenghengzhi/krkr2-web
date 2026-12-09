@@ -205,6 +205,14 @@ function generateMovieFixtures(directory, prefix) {
         { file: 'legacy-part2.mp4', aliases: [], video: 'mpeg4', videoTag: 'mp4v', audio: 'aac',
           options: ['-c:v', 'mpeg4', '-q:v', '2', '-bf', '2', '-g', '12', '-pix_fmt', 'yuv420p', '-c:a', 'aac',
             '-b:a', '128k', '-movflags', '+faststart', '-f', 'mp4'], bFrames: true },
+        { file: 'legacy-apple-video.mov', aliases: [], video: 'rpza', videoTag: 'rpza', audio: 'adpcm_ima_qt',
+          options: ['-c:v', 'rpza', '-pix_fmt', 'rgb555le', '-c:a', 'adpcm_ima_qt', '-f', 'mov'] },
+        { file: 'legacy-avc-pcm.mov', aliases: [], video: 'h264', videoTag: 'avc1', audio: 'pcm_s16be', bFrames: true,
+          // PCM requires the conversion route even though the video is already
+          // browser-playable. Fixed B-frame scheduling exercises video-copy
+          // PTS/DTS preservation instead of an accidentally all-I/P sample.
+          options: ['-c:v', 'libx264', '-preset', 'veryfast', '-crf', '18', '-g', '12', '-bf', '2',
+            '-x264-params', 'b-adapt=0', '-pix_fmt', 'yuv420p', '-c:a', 'pcm_s16be', '-f', 'mov'] },
       ],
       wmv9: [{ file: 'legacy-wmv9.wmv', aliases: [], video: 'wmv3', videoTag: 'WMV3', audio: 'wmav2', container: 'asf' }],
       vc1: [{ file: 'legacy-vc1.wmv', aliases: [], video: 'vc1', videoTag: 'WVC1', audio: 'wmapro', container: 'asf' }],

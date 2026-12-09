@@ -468,16 +468,20 @@ export class AudioMixer {
         // StopPlay -> SetPosition -> StartPlay, including StartPlay's four
         // 1/8-second units. A destination page with only a few samples left
         // cannot declare the resumed transport ready while those units load.
+        // Virtual CD audio needs the same bounded handover: a slow encoded
+        // track seek must not publish a cursor backed by only a few samples.
+        // Its half-second staging policy is Web buffering, not a claim about
+        // the original MCI driver's hardware queue.
         // Paused/stopped, linked and filtered routes retain their own target
         // readiness; no audible cursor or label changes before this commit.
         const step = (voice.kind === 'wave' && settings.frequency === 0
           ? voice.asset!.sampleRate : settings.frequency) / this.sampleRate,
-          restartFrames = voice.kind === 'wave' && voice.status === 'play' && !settings.paused &&
+          restartFrames = (voice.kind === 'wave' || voice.kind === 'cdda') && voice.status === 'play' && !settings.paused &&
             !voice.sourcePipeline && !voice.asset!.loops.links.length
             // Leave two old interpolation pages and all four in-flight old
             // reads room to finish; the unaligned target needs one extra page.
             // At normal rates this still holds all four native startup units.
-            ? Math.min(4 * Math.floor(voice.asset!.sampleRate / 8),
+            ? Math.min(voice.kind === 'wave' ? 4 * Math.floor(voice.asset!.sampleRate / 8) : Math.ceil(voice.asset!.sampleRate / 2),
               streamPageFrames * (streamPagesPerVoice - streamRequestsPerVoice - 3)) : 0
         if (!voice.bufferReleased) {
           if (!restartFrames) voice.stream.finishPlaybackSeek()

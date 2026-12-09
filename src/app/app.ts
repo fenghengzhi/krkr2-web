@@ -896,6 +896,13 @@ export function mountApp(root: HTMLDivElement): void {
       input.value = ''
       savePickerOwner = undefined
       if (!files.length || (owner && owner !== player)) return
+      // Desktop backups commonly wrap the original savedata directory in
+      // one or more folders. Inspect the actual directory once: flat archives
+      // keep direct import, while a wrapped backup offers a data-relative root.
+      if (id === 'native-save-files' && files.length === 1 && /\.zip$/i.test(files[0]!.name)) {
+        zipSaves?.importFile(files[0]!)
+        return
+      }
       saveTransfer(async (current, check) => {
         const native = id !== 'save-file'
         const entries = native ? await readNativeSaves(files, id === 'native-save-folder', check, saveZipEncoding()) : await decodeBackup(current.gameId, files[0]!)

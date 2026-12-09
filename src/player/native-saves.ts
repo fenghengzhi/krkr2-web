@@ -6,7 +6,7 @@ import { readZip } from '../formats/zip/archive.ts'
 import { zipNameCodecs } from '../backends/files/zip-names.ts'
 import type { ZipNameEncoding } from '../formats/zip/names.ts'
 
-const maxArchive = 96 * 1024 * 1024
+export const maxNativeSaveArchiveBytes = 96 * 1024 * 1024
 type Check = () => Promise<void>
 export interface SaveDirectoryEntry { name: string; size: number; read(): Promise<Uint8Array> }
 
@@ -101,7 +101,7 @@ export async function readNativeSaves(files: readonly File[], folder: boolean,
   await check()
   if (!folder && files.length === 1 && /\.zip$/i.test(files[0]!.name)) {
     const file = files[0]!
-    if (file.size > maxArchive) throw new Error('存档 ZIP 超过大小限制')
+    if (file.size > maxNativeSaveArchiveBytes) throw new Error('存档 ZIP 超过大小限制')
     return (await openNativeSaveZip(file, active, zipEncoding)).read('')
   }
   let root: string | undefined
@@ -151,7 +151,7 @@ export async function writeNativeSaves(files: readonly SaveFile[], active: () =>
     directory.push(central)
     offset += local.length + bytes.length
     directoryBytes += central.length
-    if (offset + directoryBytes + 22 > maxArchive) throw new Error('存档 ZIP 超过大小限制')
+    if (offset + directoryBytes + 22 > maxNativeSaveArchiveBytes) throw new Error('存档 ZIP 超过大小限制')
   }
   const end = new Uint8Array(22), trailer = new DataView(end.buffer)
   trailer.setUint32(0, 0x06054b50, true)

@@ -1,4 +1,4 @@
-import { isLegacyVideoFormat, type LegacyVideoFormat } from './format.ts'
+import { isLegacyVideoFormat, type LegacyVideoFormat, type VideoConversion } from './format.ts'
 import { checkLegacyInputSize, legacyMediaLimits } from './module.ts'
 
 declare const __KRKR_LEGACY_MEDIA_MANIFEST_FILE__: string
@@ -6,7 +6,7 @@ export const legacyMediaManifestFile = typeof __KRKR_LEGACY_MEDIA_MANIFEST_FILE_
   ? __KRKR_LEGACY_MEDIA_MANIFEST_FILE__ : 'legacy-media/manifest.json'
 let manifestUrl: string | undefined
 export function configureLegacyMedia(url: string): void { manifestUrl = new URL(url).href }
-export interface LegacyMediaRequest { type: 'transcode'; format: LegacyVideoFormat; input: Blob; manifestUrl: string }
+export interface LegacyMediaRequest { type: 'transcode'; format: LegacyVideoFormat; video: VideoConversion; input: Blob; manifestUrl: string }
 export type LegacyMediaReply =
   | { type: 'done'; format: LegacyVideoFormat; inputBytes: number; outputBytes: number; blob: Blob; log: string[] }
   | { type: 'error'; message: string; log: string[] }
@@ -15,7 +15,8 @@ let active = false
 /** One isolated synchronous native process runs in its own Worker. Stop can
  * terminate it even while the codec is inside C, without sharing an instance
  * or mutable filesystem with another movie. Callers serialize preparations. */
-export async function transcodeLegacyMovie(input: Uint8Array | Blob, format: LegacyVideoFormat, signal: AbortSignal): Promise<Blob> {
+export async function transcodeLegacyMovie(input: Uint8Array | Blob, format: LegacyVideoFormat, signal: AbortSignal,
+  video: VideoConversion = 'encode'): Promise<Blob> {
   if (signal.aborted) throw signal.reason ?? new DOMException('Legacy movie cancelled', 'AbortError')
   const size = input instanceof Blob ? input.size : input.byteLength, url = manifestUrl
   if (!url) throw new Error('Legacy movie kernel URL has not been configured')
@@ -52,7 +53,7 @@ export async function transcodeLegacyMovie(input: Uint8Array | Blob, format: Leg
         worker.onerror = (event) => { event.preventDefault(); finish(new Error(event.message || 'Legacy movie Worker failed')) }
         worker.onmessageerror = () => finish(new Error('Legacy movie Worker reply could not be read'))
         timer = setTimeout(() => finish(new Error('Legacy movie conversion exceeded its five-minute budget')), legacyMediaLimits.milliseconds)
-        worker.postMessage({ type: 'transcode', format, input: blob, manifestUrl: url } satisfies LegacyMediaRequest)
+      worker.postMessage({ type: 'transcode', format, video, input: blob, manifestUrl: url } satisfies LegacyMediaRequest)
       } catch (error) { finish(error) }
     })
   } finally { active = false }

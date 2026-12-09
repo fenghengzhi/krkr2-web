@@ -2,7 +2,8 @@ import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import test from 'node:test'
 import { PortVideoBackend } from '../../src/backends/video/port-backend.ts'
-import { legacyVideoFormat, needsQuickTimeConversion, type LegacyVideoFormat } from '../../src/backends/video/legacy/format.ts'
+import { legacyVideoFormat, quickTimeVideoConversion, type LegacyVideoFormat, type VideoConversion } from '../../src/backends/video/legacy/format.ts'
+import type { transcodeLegacyMovie } from '../../src/backends/video/legacy/transcode.ts'
 import { checkLegacyInputSize } from '../../src/backends/video/legacy/module.ts'
 import { defaultVideoSettings, type VideoCommand } from '../../src/engine/ports/video.ts'
 import { ExecutionCancelled } from '../../src/engine/scheduler/control.ts'
@@ -10,7 +11,7 @@ import { readVideoTimeline } from '../../src/formats/video/mp4.ts'
 import type { VideoRequest } from '../../src/protocol/video.ts'
 
 type Open = Extract<VideoCommand, { op: 'open' }>
-type Converter = (bytes: Blob | Uint8Array, format: LegacyVideoFormat, signal: AbortSignal) => Promise<Blob>
+type Converter = typeof transcodeLegacyMovie
 const open = (name: string, bytes: Open['bytes'], epoch = 1): Open =>
   ({ op: 'open', id: 3, epoch, name, bytes, settings: defaultVideoSettings() })
 const mp4File = async () => Uint8Array.from(await readFile(new URL('../fixtures/video/colors-sound.mp4', import.meta.url)))
@@ -171,16 +172,19 @@ test('cancelling the game source abandons the open and retains only the actual i
   } finally { finish(); await f.close() }
 })
 
-test('QuickTime and MPEG-4 Part 2 use their actual track descriptions even when the file was renamed', async () => {
-  const encoded = await mp4File(), seen: LegacyVideoFormat[] = []
-  const f = transport(async (input, format) => {
+test('QuickTime chooses video conversion or audio-only conversion from the actual tracks even after a rename', async () => {
+  const encoded = await mp4File(), seen: VideoConversion[] = []
+  const f = transport(async (input, format, _signal, video = 'encode') => {
     const bytes = input instanceof Uint8Array ? input : new Uint8Array(await input.arrayBuffer())
     assert(bytes.length > 32)
-    seen.push(format)
+    assert.equal(format, 'mov'); seen.push(video)
     return new Blob([encoded])
   })
   try {
-    for (const [file, alias, codec] of [['legacy-animation.mov', 'Opening.avi', 'rle '], ['legacy-part2.mp4', 'Ending.mp4', 'mp4v']] as const) {
+    for (const [file, alias, codec] of [
+      ['legacy-animation.mov', 'Opening.avi', 'rle '], ['legacy-part2.mp4', 'Ending.mp4', 'mp4v'],
+      ['legacy-apple-video.mov', 'Memories.mov', 'rpza'], ['legacy-avc-pcm.mov', 'Credits.mp4', 'avc1'],
+    ] as const) {
       const bytes = Uint8Array.from(await readFile(new URL('../../out/verification/video-tracks/' + file, import.meta.url)))
       let descriptions: string[] = []
       await readVideoTimeline(bytes, { acceptTracks(tracks) {
@@ -201,19 +205,24 @@ test('QuickTime and MPEG-4 Part 2 use their actual track descriptions even when 
     await f.port.command(open('native.mov', { blob: native, buffered: false }))
     const last = f.opens.at(-1)!; assert(!(last.bytes instanceof Uint8Array))
     assert.equal(last.bytes.buffered, false); assert.equal(last.bytes.blob.size, native.size)
-    assert.deepEqual(seen, ['mov', 'mov'])
+    assert.deepEqual(seen, ['encode', 'encode', 'encode', 'copy'])
   } finally { await f.close() }
 })
 
 test('QuickTime conversion preserves native and mixed-codec tracks outside the converter’s supported set', () => {
   const track = (handler: string, ...entries: string[]) => ({ handler, entries })
-  assert(needsQuickTimeConversion([track('vide', 'avc1', 'mp4v'), track('soun', 'mp4a'), track('text', 'text')]))
-  assert(needsQuickTimeConversion([track('vide', 'avc3'), track('vide', 'rle '), track('soun', 'twos')]))
+  assert.equal(quickTimeVideoConversion([track('vide', 'avc1', 'mp4v'), track('soun', 'mp4a'), track('text', 'text')]), 'encode')
+  assert.equal(quickTimeVideoConversion([track('vide', 'avc3'), track('vide', 'rle '), track('soun', 'twos')]), 'encode')
+  assert.equal(quickTimeVideoConversion([track('vide', 'rpza'), track('soun', 'ima4')]), 'encode')
+  assert.equal(quickTimeVideoConversion([track('vide', 'avc1'), track('soun', 'mp4a'), track('soun', 'ima4')]), 'copy')
+  assert.equal(quickTimeVideoConversion([track('soun', 'lpcm'), track('vide', 'avc3')]), 'copy')
+  assert.equal(quickTimeVideoConversion([track('vide', 'avc1', 'avc1'), track('soun', 'ima4')]), 'encode')
   for (const tracks of [
     [track('vide', 'avc1'), track('soun', 'mp4a')], [track('vide', 'av01', 'rle ')],
     [track('vide', 'mp4v'), track('soun', 'Opus')], [track('vide', 'mp4v'), track('soun', 'enca')],
-    [track('vide', 'encv')], [track('meta', 'mp4v')], Array.from({ length: 17 }, () => track('vide', 'mp4v')),
-  ]) assert.equal(needsQuickTimeConversion(tracks), false)
+    [track('vide', 'encv')], [track('meta', 'mp4v')], [track('soun', 'ima4')], [track('vide', 'av01'), track('soun', 'twos')],
+    Array.from({ length: 17 }, () => track('vide', 'mp4v')),
+  ]) assert.equal(quickTimeVideoConversion(tracks), undefined)
 })
 
 test('QuickTime conversion failure retains the original bytes for native playback and releases the temporary reservation', async () => {

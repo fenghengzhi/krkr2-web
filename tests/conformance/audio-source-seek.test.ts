@@ -25,14 +25,14 @@ function observed<T>(signal: AbortSignal, event: Promise<T>): Promise<T> {
   })
 }
 const samples = wave(Array.from({ length: 40000 }, (_, at) => at < 16384 ? .25 : .5), 1000)
-function opening(read: (offset: number, length: number) => Promise<Uint8Array>): Extract<AudioCommand, { op: 'openSource' }> {
-  return { op: 'openSource', id: 1, kind: 'wave', source: { size: samples.length, read }, bufferedBytes: 0,
+function opening(read: (offset: number, length: number) => Promise<Uint8Array>, kind: 'wave' | 'cdda' = 'wave'): Extract<AudioCommand, { op: 'openSource' }> {
+  return { op: 'openSource', id: 1, kind, source: { size: samples.length, read }, bufferedBytes: 0,
     loops: emptyLoops(), settings: defaultSoundSettings() }
 }
 const seek = { op: 'set', id: 1, property: 'position', value: 16391 } as const
 
-test('a real WAVE source seek waits for only the destination page, preserving active, paused and stopped transport until commit', { timeout: 30000 }, async (t) => {
-  for (const mode of ['playing', 'paused', 'stopped']) {
+test('a real streamed Wave or CD seek preserves active, paused and stopped transport until its required target PCM arrives', { timeout: 30000 }, async (t) => {
+  for (const kind of ['wave', 'cdda'] as const) for (const mode of ['playing', 'paused', 'stopped']) {
     const clock = new AudioClock(), entered = deferred(), release = deferred(), output: number[] = [],
       audio = new HeadlessAudioBackend({ now: () => clock.now, schedule: clock.schedule }, (left) => output.push(...left), 1000)
     let complete = false
@@ -40,7 +40,7 @@ test('a real WAVE source seek waits for only the destination page, preserving ac
       await audio.command(opening(async (offset, length) => {
         if (offset === 44 + 16384 * 2) { entered.resolve(); await release.promise }
         return samples.slice(offset, offset + length)
-      }))
+      }, kind))
       if (mode !== 'stopped') await audio.command({ op: 'play', id: 1 })
       if (mode === 'paused') await audio.command({ op: 'set', id: 1, property: 'paused', value: true })
       const epoch = audio.mixer.snapshot(1).epoch, pending = audio.command(seek).then((result) => { complete = true; return result })
@@ -65,20 +65,20 @@ test('a real WAVE source seek waits for only the destination page, preserving ac
   }
 })
 
-test('a playing ordinary Wave seek prepares its native startup units before committing, with delayed pages, Stop and read failure', { timeout: 30000 }, async (t) => {
+test('a playing streamed Wave or CD seek prepares its startup PCM before committing, with delayed pages, Stop and read failure', { timeout: 30000 }, async (t) => {
   // Frozen Chromium Ogg failure: target 192007 was acknowledged with only
   // page 188416 available, then output froze at 192510 before page 192512.
   // A real PCM source gives the same transport a deterministic read boundary.
   const rate = 48000, target = 192007,
     bytes = wave(Array.from({ length: rate * 6 }, (_, frame) => frame < target ? .25 : .5), rate)
-  for (const action of ['complete', 'stop', 'error'] as const) {
+  for (const kind of ['wave', 'cdda'] as const) for (const action of ['complete', 'stop', 'error'] as const) {
     const clock = new AudioClock(), entered = deferred(), release = deferred(),
       laterEntered = deferred(), later = deferred(), output: number[] = [], events: AudioEvent[] = [],
       audio = new HeadlessAudioBackend({ now: () => clock.now, schedule: clock.schedule }, (left) => output.push(...left), rate)
     let completed = false
     audio.listen((event) => events.push(event))
     try {
-      await audio.command({ op: 'openSource', id: 1, kind: 'wave', bufferedBytes: 0,
+      await audio.command({ op: 'openSource', id: 1, kind, bufferedBytes: 0,
         source: { size: bytes.length, async read(offset, length) {
           if (offset === 44 + 192512 * 2) {
             entered.resolve(); await release.promise
@@ -117,9 +117,10 @@ test('a playing ordinary Wave seek prepares its native startup units before comm
         release.resolve(); const selected = await pending
         assert.equal(selected.sourceReady, true); assert.equal(selected.snapshot?.position, target)
         assert.equal(selected.snapshot?.status, 'play'); assert.deepEqual(events, [])
-        // The rolling horizon beyond the initial half-second may remain held.
-        // Do not settle it, tick silence or discard any prefix of actual output.
-        await observed(t.signal, laterEntered.promise)
+        // Wave's one-second rolling horizon may remain held beyond the
+        // prepared half-second; CD keeps its existing three-page prefetch.
+        // Neither path may settle more pages, tick silence or drop a prefix.
+        if (kind === 'wave') await observed(t.signal, laterEntered.promise)
         output.length = 0; clock.advance(300)
         assert.deepEqual(output, Array(14400).fill(.5))
         assert.equal(audio.mixer.snapshot(1).position, target + 14400)
@@ -292,20 +293,20 @@ test('a port seek waits for the actual target streamData ACK without requiring r
 })
 
 test('later seeks, Stop and close cancel a held source seek without letting its late page move the new transport', { timeout: 30000 }, async (t) => {
-  for (const action of ['seek', 'stop', 'close', 'reopen'] as const) {
+  for (const kind of ['wave', 'cdda'] as const) for (const action of ['seek', 'stop', 'close', 'reopen'] as const) {
     const clock = new AudioClock(), entered = deferred(), release = deferred(),
       audio = new HeadlessAudioBackend({ now: () => clock.now, schedule: clock.schedule }, undefined, 1000)
     try {
       await audio.command(opening(async (offset, length) => {
         if (offset === 44 + 16384 * 2) { entered.resolve(); await release.promise }
         return samples.slice(offset, offset + length)
-      }))
+      }, kind))
       await audio.command({ op: 'play', id: 1 })
       const pending = audio.command(seek), rejected = assert.rejects(pending, /superseded/)
       void rejected.catch(() => {})
       await observed(t.signal, entered.promise)
       const later = audio.command(action === 'seek' ? { op: 'set', id: 1, property: 'position', value: 20 }
-        : action === 'reopen' ? opening(async (offset, length) => samples.slice(offset, offset + length)) : { op: action, id: 1 })
+        : action === 'reopen' ? opening(async (offset, length) => samples.slice(offset, offset + length), kind) : { op: action, id: 1 })
       void later.catch(() => {})
       await rejected // Must not need the held decoder to finish first.
       release.resolve(); await later; await turn()

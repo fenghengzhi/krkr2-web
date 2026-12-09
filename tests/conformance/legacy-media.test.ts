@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { createHash } from 'node:crypto'
+import { execFileSync } from 'node:child_process'
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -18,6 +19,20 @@ interface InputReference {
   audioTracks?: { index: number; codec: string; streamId: string; tone: number }[]
 }
 
+function videoPackets(file: string) {
+  const report = execFileSync('ffprobe', ['-v', 'error', '-select_streams', 'v:0', '-show_packets',
+    '-show_data_hash', 'sha256', '-show_entries', 'packet=pts_time,dts_time,duration_time,data_hash', '-of', 'json', file],
+  { encoding: 'utf8', timeout: 30000 })
+  const { packets } = JSON.parse(report) as {
+    packets: { pts_time: string; dts_time: string; duration_time: string; data_hash: string }[]
+  }
+  return packets.map(({ pts_time, dts_time, duration_time, data_hash }) => {
+    assert.match(data_hash, /^SHA256:[a-f0-9]{64}$/i)
+    assert([pts_time, dts_time, duration_time].every((time) => Number.isFinite(Number(time))))
+    return { pts_time, dts_time, duration_time, data_hash }
+  })
+}
+
 for (const group of [
   { label: 'MPEG and AVI', reference: 'legacy-video-reference.json', output: 'legacy-media',
     required: ['legacy-program.mpg', 'legacy-mjpeg.avi', 'legacy-elementary.m1v', 'legacy-ntsc.mpv'] },
@@ -25,8 +40,8 @@ for (const group of [
     required: ['legacy-mpeg2.mpg', 'legacy-xvid.avi'] },
   { label: 'ASF with WMV1/WMA1 and WMV2/WMA2', reference: 'windows-media-reference.json', output: 'windows-media',
     required: ['legacy-wmv1.wmv', 'legacy-wmv2.wmv'] },
-  { label: 'QuickTime Animation and MPEG-4 Part 2', reference: 'quicktime-reference.json', output: 'quicktime',
-    required: ['legacy-animation.mov', 'legacy-part2.mp4'] },
+  { label: 'QuickTime Animation, Apple Video and QuickTime audio', reference: 'quicktime-reference.json', output: 'quicktime',
+    required: ['legacy-animation.mov', 'legacy-part2.mp4', 'legacy-apple-video.mov', 'legacy-avc-pcm.mov'] },
   { label: 'Windows Media 9', reference: 'wmv9-reference.json', output: 'wmv9', required: ['legacy-wmv9.wmv'] },
   { label: 'VC-1 Advanced Profile with WMA Professional', reference: 'vc1-reference.json', output: 'vc1', required: ['legacy-vc1.wmv'] },
   { label: 'AVI with MS Video 1/IMA ADPCM and DivX 3/Microsoft ADPCM', reference: 'avi-adpcm-reference.json', output: 'avi-adpcm',
@@ -54,7 +69,8 @@ for (const group of [
     assert.deepEqual(reference.fixtures.map((entry) => [entry.videoCodec, entry.audioCodec]), [['wmv1', 'wmav1'], ['wmv2', 'wmav2']])
   if (group.output === 'quicktime')
     assert.deepEqual(reference.fixtures.map((entry) => [entry.videoCodec, entry.videoTag, entry.audioCodec]),
-      [['qtrle', 'rle ', 'pcm_s16be'], ['mpeg4', 'mp4v', 'aac']])
+      [['qtrle', 'rle ', 'pcm_s16be'], ['mpeg4', 'mp4v', 'aac'],
+        ['rpza', 'rpza', 'adpcm_ima_qt'], ['h264', 'avc1', 'pcm_s16be']])
   if (group.output === 'wmv9' || group.output === 'vc1')
     assert.deepEqual(reference.fixtures.map((entry) => [entry.videoCodec, entry.videoTag, entry.audioCodec]),
       [group.output === 'wmv9' ? ['wmv3', 'WMV3', 'wmav2'] : ['vc1', 'WVC1', 'wmapro']])
@@ -76,7 +92,7 @@ for (const group of [
       assert(format)
       const module = await factory({ wasmBinary, noInitialRun: true, print: (line) => log.push(line), printErr: (line) => log.push(line),
         locateFile: (name) => resolve(directory, name) }),
-        blob = convertLegacyMovie(module, bytes, format, log),
+        blob = convertLegacyMovie(module, bytes, format, log, entry.file === 'legacy-avc-pcm.mov' ? 'copy' : 'encode'),
         converted = new Uint8Array(await blob.arrayBuffer()), timeline = await readVideoTimelineBlob(blob)
       const moviePath = resolve(output, entry.file + '.mp4')
       writeFileSync(moviePath, converted)
@@ -121,6 +137,13 @@ for (const group of [
       assert.equal(expected.length, reference.frames)
       assert(expected.every(Number.isFinite))
       const decodedFailures: unknown[] = [], timingFailures: string[] = []
+      if (entry.file === 'legacy-avc-pcm.mov') try {
+        const original = videoPackets(resolve(fixtures, entry.file)), copied = videoPackets(moviePath)
+        Object.assign(observation, { originalPackets: original, copiedPackets: copied })
+        assert.equal(original.length, reference.frames)
+        assert(original.some((packet) => packet.pts_time !== packet.dts_time), 'The source must have reordered pictures')
+        assert.deepEqual(copied, original, 'Changing the audio must preserve the H.264 packets and their presentation and decode times')
+      } catch (error) { decodedFailures.push(error) }
       for (const [index, time] of timeline.times.entries())
         if (!(Math.abs(time - expected[index]!) < .1))
           timingFailures.push(`${entry.file} frame ${index}: ${time} ms / independent source ${expected[index]} ms`)

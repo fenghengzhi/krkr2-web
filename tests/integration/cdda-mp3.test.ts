@@ -24,12 +24,14 @@ for (const binary of [false, true]) test(`${binary ? 'bytecode' : 'source'}: CUE
       await click(40)
       const variant = reference.manifest.variants.find((item) => item.name === (track <= 2 ? 'cbr' : 'vbr'))!,
         start = track % 2 ? 0 : 2646000, length = track % 2 ? 2646000 : 2646137,
-        take = async (position: number) => {
-          await settleAudioPages(audio); output.forEach((plane) => { plane.length = 0 })
-          clock.advance(20); await session.idle()
+        take = async (position: number, options: { settle?: boolean; milliseconds?: number } = {}) => {
+          if (options.settle !== false) await settleAudioPages(audio)
+          output.forEach((plane) => { plane.length = 0 })
+          const milliseconds = options.milliseconds ?? 20, frames = milliseconds * 44100 / 1000
+          clock.advance(milliseconds); await session.idle()
           for (let channel = 0; channel < 2; channel++) {
-            assert.equal(output[channel]!.length, 882)
-            for (let frame = 0; frame < 882; frame++) {
+            assert.equal(output[channel]!.length, frames)
+            for (let frame = 0; frame < frames; frame++) {
               const global = start + (position + frame) % length,
                 window = variant.windows.find((entry) => global >= entry.start && global < entry.start + entry.frames)
               assert(window, `Reference must cover ${variant.name} PCM frame ${global}`)
@@ -45,12 +47,14 @@ for (const binary of [false, true]) test(`${binary ? 'bytecode' : 'source'}: CUE
       await take(0)
       await click(120)
       assert.equal(await session.evaluate('mp3Music.samplePosition'), '1764000')
-      await take(1764000)
+      // Consume beyond the first target page immediately after the actual
+      // game seek. No test-side drain may make an early ready reply look good.
+      await take(1764000, { settle: false, milliseconds: 100 })
       await click(200)
       const paused = await session.evaluate('mp3Music.samplePosition')
       output.forEach((plane) => { plane.length = 0 }); clock.advance(100); await session.idle()
       assert.deepEqual(output, [[], []]); assert.equal(await session.evaluate('mp3Music.samplePosition'), paused)
-      await click(200); await take(1764882)
+      await click(200); await take(1768410)
       // The public sample setter targets the last ten milliseconds exactly;
       // source preparation waits for the real endpoint and loop pages.
       await session.evaluate(`(mp3Music.samplePosition=${length - 441},0)`)

@@ -21,14 +21,16 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
       const fullscreen = page.locator('.leave-fullscreen'); if (await fullscreen.isVisible()) await fullscreen.click()
       await expect(canvas).toHaveCount(1); await expect(canvas).toHaveAttribute('width', '640')
       await expect(canvas).toHaveAttribute('height', '480')
+      await expect(menu.locator(':scope > .game-menu-group > button').filter({ hasText: /^Popup$/ })).toBeVisible()
+      await expect(menu.locator(':scope > .game-menu-group > details > summary').filter({ hasText: /^Access$/ })).toBeVisible()
       const row = await menu.evaluate((element) => [...element.querySelectorAll(':scope > .game-menu-group > button, :scope > .game-menu-group > details > summary')]
         .map((item) => ({ caption: item.textContent, tag: item.tagName, height: item.getBoundingClientRect().height,
           font: getComputedStyle(item).font, padding: getComputedStyle(item).padding, border: getComputedStyle(item).borderWidth })))
+      observations.push({ menuRow: row })
       const leaf = row.find((item) => item.tag === 'BUTTON'), heading = row.find((item) => item.tag === 'SUMMARY')
       expect(leaf).toBeDefined(); expect(heading).toBeDefined()
       expect(leaf!.height).toBe(heading!.height); expect(leaf!.font).toBe(heading!.font)
       expect(leaf!.padding).toBe(heading!.padding); expect(leaf!.border).toBe(heading!.border)
-      observations.push({ menuRow: row })
     }
     const state = async (progress: number, label: string, links: number, actions: string) => {
       await expect.poll(() => read('keyboardGameState()'), { timeout: 15000 }).toBe(`${progress}|${label}|${links}|0|0|${actions}`)
@@ -196,6 +198,11 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
       await page.keyboard.press('ArrowRight')
       await expect(loadMenu.locator(':scope > .game-menu-group > button').first()).toBeFocused()
       await page.keyboard.press('Enter'); await confirm(true); await state(7, '*checkpoint', 2, 'O22')
+      // Restart keeps the application log. Preserve this completed playthrough,
+      // then remove its ready marker before waiting for the new game's menus.
+      await info.attach('keyboard-before-restart-log', { body: await page.locator('#logs').innerText(), contentType: 'text/plain' })
+      await page.locator('#clear-log').click()
+      await expect(page.getByText('keyboard-game-ready', { exact: true })).toHaveCount(0)
       await page.locator('#restart').click(); await ready(); await state(0, '*title', 1, '')
       expect((await backup('keyboard-restarted.json')).equals(saved)).toBe(true)
       await bookmarkMenu('Load'); await state(7, '*checkpoint', 2, '')

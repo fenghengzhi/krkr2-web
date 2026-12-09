@@ -69,7 +69,7 @@ const link = ['-O2', '-sMODULARIZE=1', '-sEXPORT_ES6=1', '-sEXPORT_NAME=createLe
     '--enable-ffmpeg', '--disable-avdevice', '--disable-postproc', '--disable-shared', '--enable-static',
     '--enable-avformat', '--enable-avcodec', '--enable-avfilter', '--enable-swscale', '--enable-swresample',
     '--enable-libopenh264', '--enable-protocol=file', '--enable-demuxer=mpegps,mpegvideo,avi,asf,mov',
-    '--enable-decoder=mpeg1video,mpeg2video,mpeg4,msmpeg4v3,msvideo1,qtrle,rawvideo,h264,aac,mp2,mp3,ac3,pcm_dvd,adpcm_ima_wav,adpcm_ms,cinepak,mjpeg,wmv1,wmv2,wmv3,vc1,wmav1,wmav2,wmapro,pcm_u8,pcm_s8,pcm_s16be,pcm_s24be,pcm_s32be,pcm_f32be,pcm_f64be,pcm_s16le,pcm_s24le,pcm_s32le,pcm_f32le,pcm_f64le',
+    '--enable-decoder=mpeg1video,mpeg2video,mpeg4,msmpeg4v3,msvideo1,qtrle,rpza,rawvideo,h264,aac,mp2,mp3,ac3,pcm_dvd,adpcm_ima_wav,adpcm_ima_qt,adpcm_ms,cinepak,mjpeg,wmv1,wmv2,wmv3,vc1,wmav1,wmav2,wmapro,pcm_u8,pcm_s8,pcm_s16be,pcm_s24be,pcm_s32be,pcm_f32be,pcm_f64be,pcm_s16le,pcm_s24le,pcm_s32le,pcm_f32le,pcm_f64le',
     '--enable-parser=mpegvideo,mpeg4video,mpegaudio,ac3,mjpeg,vc1,h264,aac', '--enable-encoder=libopenh264,aac', '--enable-muxer=mp4',
     '--enable-filter=buffer,buffersink,abuffer,abuffersink,null,anull,format,aformat,scale,aresample',
     '--enable-bsf=aac_adtstoasc,extract_extradata', '--pkg-config=pkg-config',

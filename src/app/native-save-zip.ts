@@ -1,4 +1,4 @@
-import { openNativeSaveZip } from '../player/native-saves.ts'
+import { maxNativeSaveArchiveBytes, openNativeSaveZip } from '../player/native-saves.ts'
 import { openSaveBackup } from '../player/save-backup.ts'
 import type { ZipNameEncoding } from '../formats/zip/names.ts'
 import type { SessionClient } from '../player/session-client.ts'
@@ -68,7 +68,7 @@ export function createNativeSaveZipPicker(root: HTMLElement, options: {
   input.addEventListener('cancel', () => { pickerRevision = undefined })
   chooseBackup.addEventListener('click', () => { pickerRevision = revision; backupInput.click() })
   backupInput.addEventListener('cancel', () => { pickerRevision = undefined })
-  const open = (file: File, kind: 'zip' | 'backup' = 'zip') => {
+  const open = (file: File, kind: 'zip' | 'backup' = 'zip', importFlat = false) => {
     if (!session || busy || (kind === 'zip' && !nativeFormat)) return
     reset()
     sourceKind = kind
@@ -76,7 +76,7 @@ export function createNativeSaveZipPicker(root: HTMLElement, options: {
     root.querySelector('label[for="save-zip-directory"]')!.textContent = kind === 'zip' ? 'ZIP 内的存档目录' : '浏览器备份中的存档目录'
     panel.setAttribute('aria-label', kind === 'zip' ? '导入 ZIP 中的存档目录' : '迁移浏览器备份中的存档目录')
     const openedAt = revision
-    options.run(async (_, check) => {
+    options.run(async (current, check) => {
       const active = () => {
         check()
         if (openedAt !== revision) throw new Error('存档目录选择已关闭')
@@ -84,6 +84,19 @@ export function createNativeSaveZipPicker(root: HTMLElement, options: {
       try {
         const index = kind === 'zip' ? await openNativeSaveZip(file, active, options.encoding()) : await openSaveBackup(file, active)
         active()
+        // The main import button keeps its one-step flat-ZIP behavior. Only
+        // real subdirectories require choosing a root; neither archive names
+        // nor conventional savedata spellings decide where files are written.
+        if (importFlat && index.directory('').children.length === 0) {
+          if (file.size > maxNativeSaveArchiveBytes) throw new Error('存档 ZIP 超过大小限制')
+          const entries = await index.read('')
+          active()
+          await current.importSaves(entries, 'data-directory')
+          active()
+          reset()
+          options.imported()
+          return
+        }
         archive = index
         sourceGameId = 'gameId' in index && typeof index.gameId === 'string' ? index.gameId : undefined
         navigate('')
@@ -123,6 +136,7 @@ export function createNativeSaveZipPicker(root: HTMLElement, options: {
   })
   return {
     reset, open,
+    importFile(file: File) { open(file, 'zip', true) },
     update(current: SessionClient | undefined, blocked: boolean, native = true) {
       busy = blocked
       if (session !== current || nativeFormat !== native) { session = current; nativeFormat = native; reset() }

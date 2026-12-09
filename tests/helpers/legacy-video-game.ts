@@ -26,6 +26,13 @@ export const quickTimeCases = [
   { file: 'legacy-part2.mp4', format: 'mov', audio: true, audioOffset: 0 },
 ] as const
 
+// A separate browser route keeps the original QuickTime group's runtime and
+// 100-frame expectations unchanged. Both groups use the same author report.
+export const quickTimeAppleCases = [
+  { file: 'legacy-apple-video.mov', format: 'mov', audio: true, audioOffset: 0 },
+  { file: 'legacy-avc-pcm.mov', format: 'mov', audio: true, audioOffset: 0 },
+] as const
+
 export const windows9Cases = [{ file: 'legacy-wmv9.wmv', format: 'asf', audio: true, audioOffset: 0 }] as const
 export const vc1Cases = [{ file: 'legacy-vc1.wmv', format: 'asf', audio: true, audioOffset: 0 }] as const
 

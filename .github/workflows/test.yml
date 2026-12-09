@@ -527,7 +527,7 @@ jobs:
         id: vc1-readback
         continue-on-error: true
         run: node --input-type=module -e "import { checkVc1Fixture } from './scripts/generate-legacy-video-fixtures.mjs'; checkVc1Fixture('out/verification/video-tracks')" 2>&1 | tee out/ci/vc1-readback.log
-      - name: Author QuickTime Animation and MPEG-4 Part 2 movies and verify all numbered pictures and sound
+      - name: Author QuickTime cutscenes and verify all numbered pictures and sound
         id: quicktime-fixtures
         continue-on-error: true
         run: |
@@ -777,6 +777,8 @@ jobs:
             out/verification/video-tracks/quicktime*
             out/verification/video-tracks/legacy-animation*
             out/verification/video-tracks/legacy-part2*
+            out/verification/video-tracks/legacy-apple-video*
+            out/verification/video-tracks/legacy-avc-pcm*
             out/verification/video-tracks/windows-media-reference.json
             out/verification/video-tracks/legacy-wmv1.wmv
             out/verification/video-tracks/legacy-wmv2.wmv

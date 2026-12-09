@@ -16,11 +16,11 @@ import { TemporaryMovieFiles } from '../files/temporary-movies.ts'
 import type { VideoMessage, VideoRequest } from '../../protocol/video.ts'
 import { readVideoTimeline, readVideoTimelineBlob, type VideoTimelineOptions } from '../../formats/video/mp4.ts'
 import { mp4MetadataByteLimit } from '../../formats/video/mp4-source.ts'
-import { legacyVideoFormat, nativeMovieMime, needsQuickTimeConversion, type LegacyVideoFormat } from './legacy/format.ts'
+import { legacyVideoFormat, nativeMovieMime, quickTimeVideoConversion, type LegacyVideoFormat, type VideoConversion } from './legacy/format.ts'
 import { transcodeLegacyMovie } from './legacy/transcode.ts'
 import { checkLegacyInputSize } from './legacy/module.ts'
 
-type LegacyConverter = (input: Blob | Uint8Array, format: LegacyVideoFormat, signal: AbortSignal) => Promise<Blob>
+type LegacyConverter = typeof transcodeLegacyMovie
 type MoviePayload = { blob: Blob; buffered: boolean }
 
 function waitForVideo<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
@@ -168,7 +168,7 @@ export class PortVideoBackend implements VideoBackend {
     this.openings.delete(id)
     opening?.abort(new Error('Video open was closed or superseded'))
   }
-  private async prepareLegacy(bytes: MoviePayload | Uint8Array, format: LegacyVideoFormat, signal: AbortSignal) {
+  private async prepareLegacy(bytes: MoviePayload | Uint8Array, format: LegacyVideoFormat, signal: AbortSignal, video: VideoConversion = 'encode') {
     const input = bytes instanceof Uint8Array ? bytes : bytes.blob
     let mime: ReturnType<typeof nativeMovieMime>
     if (format !== 'mov') {
@@ -193,7 +193,7 @@ export class PortVideoBackend implements VideoBackend {
     try {
       await waitForVideo(previous, signal)
       signal.throwIfAborted()
-      const result = await this.transcode(input, format, signal)
+      const result = await this.transcode(input, format, signal, video)
       signal.throwIfAborted()
       if (!(result instanceof Blob) || !result.size) throw new Error('Legacy movie conversion returned no MP4')
       if (result.size > videoSourceLimits.bufferedBytes - this.convertedBytes)
@@ -284,9 +284,9 @@ export class PortVideoBackend implements VideoBackend {
             convertedCharge = charge
             checkpoint()
           }
-          let quickTime = false
+          let quickTime: VideoConversion | undefined
           let timeline = await inspect(outgoing.bytes, convertedCharge ? undefined : (tracks) => {
-            quickTime = needsQuickTimeConversion(tracks)
+            quickTime = quickTimeVideoConversion(tracks)
             return !quickTime
           })
           if (quickTime) {
@@ -299,7 +299,7 @@ export class PortVideoBackend implements VideoBackend {
                 directCharge = copiedInput
                 this.sourceBytes += directCharge
               }
-              const { media, charge } = await this.prepareLegacy(original, 'mov', ticket.signal)
+              const { media, charge } = await this.prepareLegacy(original, 'mov', ticket.signal, quickTime)
               convertedCharge = charge
               checkpoint()
               timeline = await inspect(media)
