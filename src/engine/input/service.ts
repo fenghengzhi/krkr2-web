@@ -96,8 +96,8 @@ export class InputService {
     if (!controller) return { kind: 'value', value: undefined }
     return this.start(controller.packet(packet), controller, 'packet', sourceValid)
   }
-  change(action: () => void, controller = this.controllers.active): HostReply {
-    return this.start(controller.change(action), controller)
+  change(action: () => void, controller = this.controllers.active, blurRoot?: number): HostReply {
+    return this.start(controller.change(action, undefined, blurRoot), controller)
   }
   detach(
     id: number,

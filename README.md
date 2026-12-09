@@ -6,6 +6,8 @@
 
 当前已跑通真实 TJS 脚本、异步资源读取、XP3/ZIP、图层/像素、浏览器文字、KAGParser、输入/焦点/模态、计时调度、菜单、Wave/MIDI 声音和 MP4 视频。图形部分包含 26 种像素运算、子树透明度、三种内置转场、截图/缩放/仿射、BMP/PNG/TLG 存档与图像缓存；原有 KAG 已跑通对话/选择、历史记录、转场、缩略图保存和刷新读档。**完整图形与系统 API、流式媒体、旧视频编码及商业游戏兼容仍未完成。** 详细行为与限制见 [当前兼容范围](docs/compatibility/current.md)。
 
+第 199 批处理从合集中选择游戏版本、关闭选项面板后的键盘焦点，以及 GS 配乐中多个声部一起演奏的情况。新增行为等待托管验证。[199 实现与托管证据](docs/decisions/199-game-editions-keyboard-focus-and-midi-parts.md)
+
 第 198 批支持带 AIFF-C 配乐的启动盘，补齐 G.711 光盘音轨及旧影片配音，并处理继续游戏后旧存档选择迟到的问题。新增行为等待托管验证。[198 实现与托管证据](docs/decisions/198-disc-audio-cutscene-dialogue-and-save-import.md)
 
 第 197 批让游戏按指定压缩级别保存书签，从多个 ZIP 中按目录选择本体，并修订脚本控制窗口的行为。新增行为等待托管验证。[197 实现与托管证据](docs/decisions/197-save-compression-and-game-startup.md)

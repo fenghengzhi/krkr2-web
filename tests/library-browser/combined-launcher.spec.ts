@@ -12,7 +12,7 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
     page.on('pageerror', (error) => errors.push(error.message))
     await page.goto(`/?backend=${backend}`)
     test.skip(backend === 'jspi' && !await page.evaluate(() => 'Suspending' in WebAssembly), 'JSPI unavailable')
-    const fixture = await combinedLauncherDistribution(binary),
+    const fixture = await combinedLauncherDistribution(binary), collection = await combinedLauncherDistribution(binary, true),
       title = `Combined KAG ${backend} ${binary ? 'compiled' : 'source'}`,
       item = page.locator('.library-game').filter({ has: page.getByRole('heading', { name: title, exact: true }) }),
       canvas = page.locator('#stage canvas[data-window-id]')
@@ -119,6 +119,20 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
       await page.locator('#project-exe-directory').fill('release/')
       await page.locator('#restart').click()
       await ready(); await state(0, 1, true)
+      // Keep the earlier inner-directory route, then choose both an outer
+      // package and the game inside it. The other edition in this ZIP and the
+      // same directory in another ZIP must not replace the selected game.
+      await info.attach('combined-directory-selection-log', { body: await page.locator('#logs').innerText(), contentType: 'text/plain' })
+      await stop(); await page.locator('#clear-log').click()
+      await page.locator('#project-executable').fill(binary ? 'game://./Collection.zip' : 'Collection.zip')
+      await page.locator('#files').setInputFiles([
+        { name: 'Collection.zip', mimeType: 'application/zip', buffer: collection.bytes },
+        { name: 'Other.zip', mimeType: 'application/zip', buffer: distributionZip([
+          member('Release/data/startup.tjs', 'throw new Exception("A different package was selected");'),
+        ]) },
+        { name: 'Readme.txt', mimeType: 'text/plain', buffer: Buffer.from('Choose Collection.zip and its Release/ program directory.') },
+      ])
+      await ready(); await state(0, 1, true)
       await clickLink(0, '*selected'); await state(7, 2)
       await clickLink(0, '*save'); await state(7, 3)
       expect(await read('combinedStoredState()')).toBe('7|*checkpoint')
@@ -146,9 +160,10 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
     } catch (error) { failures.push(error) }
     const reports = [
       () => info.attach('combined-launcher-observations', { body: JSON.stringify({ backend, binary,
-        input: fixture.evidence, observations, errors,
-        scope: 'Automatic multi-EXE ZIP startup followed by explicitly choosing its inner Game.exe and then its program directory beside release notes, a same-directory manual/example and a different game package. Original KAG route/save/load link clicks, exact launcher/configuration/storage paths, unchanged bookmark bytes and persistent-library reopen. Only the authored observer is compiled; no native EXE executes.' }, null, 2), contentType: 'application/json' }),
+        input: fixture.evidence, collection: collection.evidence, observations, errors,
+        scope: 'Automatic multi-EXE ZIP startup followed by choosing its inner Game.exe, its program directory beside manuals, and an explicit multi-game ZIP plus inner directory beside a second package. Original KAG route/save/load link clicks, exact launcher/configuration/storage paths, unchanged bookmark bytes and persistent-library reopen. Only the authored observer is compiled; no native EXE executes.' }, null, 2), contentType: 'application/json' }),
       () => info.attach('combined-launcher-input', { body: fixture.bytes, contentType: 'application/zip' }),
+      () => info.attach('combined-collection-input', { body: collection.bytes, contentType: 'application/zip' }),
       () => info.attach('combined-launcher-authored-source', { body: combinedLauncherStory + '\n' + combinedLauncherObserver, contentType: 'text/plain' }),
       async () => info.attach('combined-launcher-logs', { body: await page.locator('#logs').innerText(), contentType: 'text/plain' }),
     ]

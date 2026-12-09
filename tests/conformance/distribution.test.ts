@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { createSessionArchiveReader } from '../../src/backends/files/archive-reader.ts'
 import { prepareProject } from '../../src/engine/storage/distribution.ts'
+import { copyProjectSelection } from '../../src/engine/storage/project.ts'
 import { projectIdentity } from '../../src/player/game-identity.ts'
 import type { Resource } from '../../src/engine/ports/storage.ts'
 import { member, distributionZip } from '../helpers/deflated-distribution.ts'
@@ -46,6 +47,48 @@ test('several normal ZIP games require an explicit package and retain confirmed 
   assert.deepEqual(selected.project, { directory: 'Second/data/', executableDirectory: 'Second/', distribution: 'second.zip' })
   const ambiguousInside = packed(distributionZip([member('One/data/boot.tjs', '1'), member('Two/data/boot.tjs', '2')]), 'both.zip')
   await assert.rejects(prepareProject([note, ambiguousInside, first], { mode: 'auto' }, reader, checkpoint, 'boot.tjs'), /多个游戏/)
+  const sfx = packed(Buffer.concat([Buffer.from('MZ inert prefix'), await ambiguousInside.source!.read(0, ambiguousInside.size)]), 'collection.exe')
+  for (const [archive, name] of [[ambiguousInside, 'BOTH.ZIP'], [ambiguousInside, 'game://./both.zip'],
+    [sfx, 'game://./collection.exe']] as const) {
+    const requested = copyProjectSelection({ mode: 'auto', executable: name, executableDirectory: 'two/' })
+    assert.deepEqual(copyProjectSelection(requested), requested, 'UI and Worker normalization must retain the package address')
+    const inputs = [note, first, archive], chosen = await prepareProject(inputs, requested, reader, checkpoint, 'boot.tjs')
+    assert.deepEqual(chosen.project, { directory: 'Two/data/', executableDirectory: 'Two/', distribution: archive.name })
+    assert.equal(Buffer.from(await chosen.resources.find((file) => file.name === 'Two/data/boot.tjs')!.read()).toString(), '2')
+    const reopened = await prepareProject([...inputs].reverse(), { mode: 'root', ...chosen.project! }, reader, checkpoint, 'boot.tjs')
+    assert.deepEqual(reopened.project, chosen.project)
+    const identity = 'game-' + '9'.repeat(64)
+    assert.equal(await projectIdentity(identity, reopened.project), await projectIdentity(identity, chosen.project))
+  }
+  await assert.rejects(prepareProject([note, ambiguousInside, first],
+    { mode: 'auto', executable: 'both.zip', executableDirectory: 'Missing/' }, reader, checkpoint, 'boot.tjs'), /Project directory not found/)
+  for (const [name, path] of [['both.zip', 'Two/both.zip'], ['Packages/both.zip', 'Two/Packages/both.zip'],
+    ['Packages\\both.zip', 'Two/Packages/both.zip']] as const) {
+    const localPackage = packed(distributionZip([member('startup.tjs', '"local package root"')]), path),
+      requested = copyProjectSelection({ mode: 'auto', executable: name, executableDirectory: 'Two/' }),
+      inputs = [ambiguousInside, note, localPackage],
+      local = await prepareProject(inputs, requested, reader, checkpoint)
+    assert.deepEqual(copyProjectSelection(requested), requested)
+    assert.deepEqual(local.project, { directory: '', executableDirectory: '', distribution: path },
+      'A relative ZIP found inside the program directory keeps its original outer-location meaning')
+    assert.equal(Buffer.from(await local.resources[0]!.read()).toString(), '"local package root"')
+    const explicit = await prepareProject(inputs, { mode: 'auto', executable: 'game://./both.zip', executableDirectory: 'Two/' }, reader, checkpoint, 'boot.tjs')
+    assert.deepEqual(explicit.project, { directory: 'Two/data/', executableDirectory: 'Two/', distribution: 'both.zip' })
+    assert.deepEqual((await prepareProject([...inputs].reverse(), { mode: 'root', ...local.project! }, reader, checkpoint)).project, local.project)
+  }
+  const missingAtRoot = packed(distributionZip([member('Two/data/startup.tjs', '"root fallback must not run"')]), 'Missing.zip')
+  await assert.rejects(prepareProject([note, missingAtRoot, ambiguousInside],
+    { mode: 'auto', executable: 'game://./Two/Missing.zip', executableDirectory: 'Two/' }, reader, checkpoint), /not found|not imported|未找到/)
+  const otherPackage = packed(distributionZip([member('startup.tjs', '"other game"'),
+    member('Missing.zip', distributionZip([member('startup.tjs', '"nested game"')]))]), 'Other.zip'), inspected: string[] = [],
+    tracked = { ...reader, async open(resource: Resource, check: () => Promise<void>) {
+      inspected.push(resource.name); return reader.open(resource, check)
+    } }
+  for (const name of ['Missing.zip', 'game://./Missing.zip'])
+    await assert.rejects(prepareProject([otherPackage], { mode: 'auto', executable: name }, tracked, checkpoint), /未找到指定的游戏发行包/)
+  assert.deepEqual(inspected, [], 'A missing chosen package must not inspect the only other ZIP or its namesake inner ZIP')
+  assert.deepEqual(copyProjectSelection({ mode: 'auto', executable: 'Tools/Story.exe', executableDirectory: 'Two/' }),
+    { mode: 'auto', executable: 'game://./Two/Tools/Story.exe', executableDirectory: 'Two/' })
   const brokenGame = packed(distributionZip([member('Game/data/boot.tjs', '0'), member('assets.zip.001', 'a'), member('assets.zip.003', 'c')]), 'broken-game.zip')
   await assert.rejects(prepareProject([note, brokenGame, first], { mode: 'auto' }, reader, checkpoint, 'boot.tjs'), /缺少分卷 2/)
   const cancelled = new DOMException('Cancelled optional package read', 'AbortError'), aborting = { ...reader,

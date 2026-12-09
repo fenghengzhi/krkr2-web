@@ -1138,7 +1138,8 @@ jobs:
         run: |
           node --import tsx --test --test-concurrency=2 --test-reporter=tap \
             tests/integration/layer-color-opacity.test.ts tests/integration/transition-alpha.test.ts tests/conformance/midi-channel-mode.test.ts \
-            tests/integration/midi-channel-mode.test.ts | tee out/ci/game-fade-and-music.tap
+            tests/integration/midi-channel-mode.test.ts tests/conformance/midi-rhythm.test.ts \
+            tests/integration/midi-rhythm.test.ts | tee out/ci/game-fade-and-music.tap
       - name: Check remote game versions and positional Wave playback
         if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
         run: |

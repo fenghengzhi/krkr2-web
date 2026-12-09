@@ -34,6 +34,17 @@ for (const binary of [false, true])
         await session.evaluate('(rhythmMusic.stop(),rhythmMusic.play(),0)'); await take(1000, expected)
         assert.equal(await session.evaluate('rhythmMusic.status'), 'play')
       }
+      const stereoTake = async () => {
+        for (const channel of output) channel.length = 0
+        clock.advance(1000); await session.idle()
+        return output.map((channel) => channel.slice())
+      }
+      await session.evaluate('rhythmStart(5)')
+      const layered = await stereoTake()
+      assert.equal(layered[0]!.length, 44100); assert.notDeepEqual(layered[0], layered[1])
+      await session.evaluate('rhythmStart(4)')
+      assert.deepEqual(await stereoTake(), layered)
+      assert.deepEqual(await stereoTake(), layered, 'The same routing must be restored when the score loops')
       await session.evaluate('rhythmStart(1)'); await take(200, drum.slice(0, 8820))
       assert.equal(await session.evaluate('(rhythmSaved=rhythmMusic.samplePosition,rhythmMusic.stop(),rhythmSaved)'), '8820')
       await take(20, [])

@@ -5713,6 +5713,10 @@ export class EngineSession {
             }
           },
           this.inputControllers.forLayer(number(0)),
+          // Only a true -> false visible/enabled setter calls native BlurTree.
+          // Its search callback belongs to this panel even when a child has focus.
+          (text(1) === 'visible' || text(1) === 'enabled') &&
+            this.layers.property(number(0), text(1)) && !number(2) ? number(0) : undefined,
         )
       case 'Layer.setCursorPos':
         this.setCursorPosition(number(0), clipInteger(1), clipInteger(2))

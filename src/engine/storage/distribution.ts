@@ -280,13 +280,24 @@ export async function prepareProject(resources: Resource[], requested: ProjectSe
     return mounted
   }
   const originals = resources.filter((file) => !file.aliasOf && !file.name.includes('>'))
-  const selectedExe = selection.executable && parseStoragePath(selection.executable)
+  const relativeZip = selection.executable && /\.zip$/i.test(selection.executable) &&
+      !/^(?:[a-z][a-z0-9+.-]*:|[\\/])/i.test(selection.executable) ? selection.executable : undefined,
+    bareZip = relativeZip && !relativeZip.includes('/') ? relativeZip : undefined,
+    selectedExe = selection.executable && parseStoragePath(selection.executable, relativeZip ? selection.executableDirectory : '')
   const optical = selectedExe ? packagedDiscPath(selectedExe) : undefined
   const requestedFile = optical?.distribution ?? selectedExe
-  const matches = requestedFile ? originals.filter((file) => file.name.toLowerCase() === requestedFile.toLowerCase()) : []
-  const exact = matches.find((file) => file.name === requestedFile)
-  if (!exact && matches.length > 1) throw new Error('Ambiguous executable: ' + requestedFile)
-  const named = exact ?? matches[0]
+  const imported = (name: string | undefined) => {
+    const matches = name ? originals.filter((file) => file.name.toLowerCase() === name.toLowerCase()) : [],
+      exact = matches.find((file) => file.name === name)
+    if (!exact && matches.length > 1) throw new Error('Ambiguous executable: ' + name)
+    return exact ?? matches[0]
+  }, preferred = imported(requestedFile),
+    named = preferred ?? (bareZip ? imported(bareZip) : undefined),
+    packageInDirectory = !!relativeZip && !!preferred,
+    packageSelection = named ? { ...selection, executable: undefined,
+      executableDirectory: packageInDirectory ? '' : selection.executableDirectory } : selection
+  if (selection.mode === 'auto' && selectedExe && /\.zip$/i.test(selectedExe) && !named)
+    throw new Error('未找到指定的游戏发行包：' + selection.executable)
   if (optical) {
     if (!named) throw new Error('找不到所选光盘的发行包：' + optical.distribution)
     const mounted = await mountDistribution(named, { ...selection, executable: toPublicStoragePath(optical.disc) })
@@ -297,7 +308,7 @@ export async function prepareProject(resources: Resource[], requested: ProjectSe
   // imported release, even when no physical ISO appears beside that ZIP.
   const outer = named || (originals.length === 1 ? originals[0] : undefined)
   if (outer && /\.(?:zip|exe)$/i.test(outer.name) && (wantsDisc(selection) || entryDisc)) {
-    const mounted = await mountDistribution(outer, named ? { ...selection, executable: undefined } : selection)
+    const mounted = await mountDistribution(outer, packageSelection)
     if (mounted) return mounted
   }
   if (wantsDisc(selection) ||
@@ -309,10 +320,10 @@ export async function prepareProject(resources: Resource[], requested: ProjectSe
   if (selection.mode === 'root') return { resources, project: await select(resources, selection) }
   // An explicit outer.zip>entry keeps that archive address resolvable.
   if (outer && /\.(?:zip|exe)$/i.test(outer.name) && !(entryInArchive && entryName === outer.name.toLowerCase())) {
-    // Naming the installer selects the package. Its game has its own program
-    // directory and optional engine executable inside.
-    const choice = named ? { mode: 'auto' as const } : selection
-    const mounted = await mountDistribution(outer, choice)
+    // A relative package beside the program directory keeps the old outer
+    // location meaning. An explicitly addressed/root package can instead use
+    // the directory field to choose one of its inner games.
+    const mounted = await mountDistribution(outer, packageSelection)
     if (mounted) return mounted
   }
   const innerExecutable = selectedExe && /\.exe$/i.test(selectedExe) && !hasExecutable(originals, selectedExe),

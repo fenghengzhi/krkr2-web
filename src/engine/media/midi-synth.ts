@@ -2,9 +2,7 @@ import type { MidiAsset, MidiEvent } from '../ports/audio.ts'
 import { MidiPitch } from './midi-pitch.ts'
 import { resetsNativeSmfModule } from './midi-reset.ts'
 interface Channel {
-  volume: number
   level: number
-  used: boolean
   expression: number
   pan: number
   program: number
@@ -28,9 +26,7 @@ interface Note {
   percussion: boolean
 }
 const channel = (bufferVolume = 127, previous?: Channel, percussion = false): Channel => ({
-  volume: 100,
   level: Math.trunc(100 * bufferVolume / 127) / 127,
-  used: false,
   expression: 1,
   pan: previous?.pan ?? 0,
   program: previous?.program ?? 0,
@@ -42,14 +38,14 @@ const channel = (bufferVolume = 127, previous?: Channel, percussion = false): Ch
   percussion: previous?.percussion ?? percussion,
 })
 const tau = 2 * Math.PI
+const defaultReceivers = () => Array.from({ length: 16 }, (_, part) => [part])
 // Module-level reset recognition is separate from KRKR's F0-prefix volume
-// resend. GS routing accepts the selected device's normal single-value DT1
-// packets; GS mode set retains the previously supported prefix behavior.
+// resend. The receive-channel command also accepts a longer part-data block.
 const gsModeSet = [0x41, 0x10, 0x42, 0x12, 0, 0, 0x7f]
 const xgOn = [0x43, 0x10, 0x4c, 0, 0, 0x7e, 0]
-const gsAddress = (payload: number[]) => payload.length === 9 && payload[0] === 0x41 &&
+const gsAddress = (payload: number[]) => payload.length >= 9 && payload[0] === 0x41 &&
   payload[2] === 0x42 && payload[3] === 0x12 && payload[4] === 0x40
-const gsReset = (payload: number[]) => gsAddress(payload) && payload[5] === 0 && payload[6] === 0x7f
+const gsReset = (payload: number[]) => payload.length === 9 && gsAddress(payload) && payload[5] === 0 && payload[6] === 0x7f
 function resetsModule(payload: number[]): boolean {
   const matches = (bytes: number[]) => bytes.every((value, at) => payload[at] === value)
   return (payload.length === 4 && payload[0] === 0x7e && payload[2] === 9 && (payload[3] === 1 || payload[3] === 3)) ||
@@ -61,6 +57,10 @@ function resetsModule(payload: number[]): boolean {
  * behavior are separate from timbre; a sample-bank backend can replace this. */
 export class MidiSynth {
   private channels = Array.from({ length: 16 }, (_, id) => channel(127, undefined, id === 9))
+  // MIDIImpl remembers CC7 on the outgoing channel. GS assigns that channel
+  // to zero or more instrument parts at the device, after CC7 is scaled.
+  private readonly inputs = Array.from({ length: 16 }, () => ({ volume: 100, used: false }))
+  private receivers = defaultReceivers()
   private notes: Note[] = []
   private cursor = 0
   private time = 0
@@ -80,19 +80,44 @@ export class MidiSynth {
       throw new Error('Invalid MIDI buffer volume')
     if (this.bufferVolume === value) return
     this.bufferVolume = value
-    for (const c of this.channels)
-      if (c.used) c.level = Math.trunc(c.volume * value / 127) / 127
+    for (const [id, input] of this.inputs.entries())
+      if (input.used) this.sendVolume(id)
+  }
+  private sendVolume(input: number): void {
+    const level = Math.trunc(this.inputs[input]!.volume * this.bufferVolume / 127) / 127
+    for (const part of this.receivers[input]!) this.channels[part]!.level = level
+  }
+  private setReceiveChannel(part: number, input: number): void {
+    const target = this.receivers[input]!
+    if (target.includes(part)) return
+    for (const parts of this.receivers) {
+      const index = parts.indexOf(part)
+      if (index >= 0) { parts.splice(index, 1); break }
+    }
+    target.push(part)
+    target.sort((a, b) => a - b)
   }
   reset(): void {
     this.resetSequence(false)
   }
   private resetSequence(keepParameters: boolean): void {
-    this.channels = this.channels.map((previous, id) => channel(this.bufferVolume, keepParameters ? previous : undefined, id === 9))
     this.notes = []
+    if (keepParameters) {
+      // StartPlay sends CC121 on the outgoing channels the song used.
+      for (const [id, input] of this.inputs.entries()) {
+        if (!input.used) continue
+        for (const part of this.receivers[id]!) this.resetControllers(part, 0)
+      }
+    } else {
+      this.channels = this.channels.map((_, id) => channel(this.bufferVolume, undefined, id === 9))
+      this.receivers = defaultReceivers()
+      this.masterGain = 1
+      this.gsActive = false
+    }
+    for (const input of this.inputs) { input.used = false; input.volume = 100 }
     this.exclusive = undefined
     this.cursor = 0
     this.time = 0
-    if (!keepParameters) { this.masterGain = 1; this.gsActive = false }
   }
   seek(time: number): void {
     this.position(time, false)
@@ -108,9 +133,8 @@ export class MidiSynth {
   private position(time: number, keepParameters: boolean): void {
     this.resetSequence(keepParameters)
     if (time === 0) return
-    // Integrate each channel's bend intervals; fine/coarse tuning belongs to
-    // each note's note-on snapshot. Work is linear in score events
-    // plus 16 channels and the bounded live-note set, not all past notes.
+    // Integrate bends on each receiving part. Fine/coarse tuning belongs to
+    // the individual note's note-on snapshot.
     // As before, historical modulation-wheel vibrato is not reconstructed.
     const phases = new Float64Array(16), times = new Float64Array(16),
       settle = (id: number, at: number) => {
@@ -127,7 +151,8 @@ export class MidiSynth {
         this.time = event.outputTime ?? event.time
         if (event.status === 0xf0 || event.status === 0xf7)
           for (let id = 0; id < 16; id++) settle(id, this.time)
-        else if (event.status < 0xf0) settle(event.status & 15, this.time)
+        else if (event.status < 0xf0)
+          for (const part of this.receivers[event.status & 15]!) settle(part, this.time)
         this.applyMessage(event, true, phases)
       }
     this.time = time
@@ -150,8 +175,7 @@ export class MidiSynth {
       id = status & 15,
       kind = status & 0xf0,
       a = data[0] ?? 0,
-      b = data[1] ?? 0,
-      c = this.channels[id]!
+      b = data[1] ?? 0
     if (status === 0xf0 || status === 0xf7) {
       if (status === 0xf0) this.exclusive = []
       for (const value of data) {
@@ -161,23 +185,20 @@ export class MidiSynth {
             this.masterGain = 1
             this.gsActive = gsReset(this.exclusive)
             const resend = fromFile && resetsNativeSmfModule(event)
-            this.channels = this.channels.map((previous, id) => {
-              const next = channel(resend ? this.bufferVolume : 127, undefined, id === 9)
-              if (!resend) next.volume = previous.volume
-              next.used = resend || previous.used
-              return next
-            })
+            this.receivers = defaultReceivers()
+            this.channels = this.channels.map((_, id) => channel(resend ? this.bufferVolume : 127, undefined, id === 9))
+            if (resend) for (const input of this.inputs) { input.volume = 100; input.used = true }
             this.notes = []
           } else if (this.exclusive && this.gsActive && gsAddress(this.exclusive) &&
-              (this.exclusive[5]! & 0xf0) === 0x10 && this.exclusive[6] === 0x15) {
-            // Older Windows GS compatible routing. KRKR forwards the packet
-            // unchanged; the selected device ignores dd, requires GS Reset,
-            // and maps part 0 to channel 10, parts 1..9 to channels 1..9.
-            // Microsoft MIDI 4db4520 UmpDispatcher::GsPartToChannel /
-            // DispatchSysEx and SynthEngine::SetDrumChannel. Existing notes
-            // retain their note-on instrument; this is not a GS sample bank.
+              (this.exclusive[5]! & 0xf0) === 0x10) {
+            // Older Windows GS numbering places the drum part first,
+            // followed by channels 1..9 and then 11..16.
             const part = this.exclusive[5]! & 15, id = part === 0 ? 9 : part < 10 ? part - 1 : part
-            this.channels[id]!.percussion = this.exclusive[7] !== 0
+            const address = this.exclusive[6], value = this.exclusive[7]!
+            if (address === 0x15 && this.exclusive.length === 9) this.channels[id]!.percussion = value !== 0
+            // The legacy Windows GS device uses one-based receive channels
+            // at address 40 1p 02 and leaves the part assigned on zero.
+            if (address === 0x02 && value !== 0) this.setReceiveChannel(id, (value - 1) & 15)
           } else if (this.exclusive?.length === 6 && this.exclusive[0] === 0x7f &&
               this.exclusive[2] === 4 && this.exclusive[3] === 1) {
             // KRKR forwards F0/F7 unchanged. Universal real-time Device
@@ -201,13 +222,28 @@ export class MidiSynth {
       return
     }
     if (status < 0xf8) this.exclusive = undefined
+    if (status >= 0xf0) return
+    const input = this.inputs[id]!
     if (kind === 0x90 && fromFile) {
       // MIDIImpl sends this before the first note-on, including velocity zero.
       // A raw controller sent before a track's delayed first note cannot
       // replace the owner's initial remembered CC7 at this boundary.
-      if (!c.used) c.level = Math.trunc(c.volume * this.bufferVolume / 127) / 127
-      c.used = true
+      if (!input.used) this.sendVolume(id)
+      input.used = true
     }
+    if (fromFile && kind === 0xb0 && a === 7) {
+      input.volume = b; input.used = true
+      this.sendVolume(id)
+      return
+    }
+    for (const part of this.receivers[id]!) this.channelMessage(part, kind, a, b, phaseOrigins)
+    if (fromFile && kind === 0xb0 && a === 121) {
+      input.volume = 100; input.used = true
+      this.sendVolume(id)
+    }
+  }
+  private channelMessage(id: number, kind: number, a: number, b: number, phaseOrigins?: Float64Array): void {
+    const c = this.channels[id]!
     if (kind === 0x90 && b) {
       // Older Windows GS melodic behavior; KRKR2 forwards these channel
       // messages through MIDI_MAPPER. Mono note-on releases still-held
@@ -247,10 +283,8 @@ export class MidiSynth {
     } else if (kind === 0xc0) c.program = a
     else if (kind === 0xe0) c.bend = (a + (b << 7) - 8192) / 8192
     else if (kind === 0xb0) {
-      if (a === 7) {
-        if (fromFile) { c.volume = b; c.used = true }
-        c.level = (fromFile ? Math.trunc(b * this.bufferVolume / 127) : b) / 127
-      } else if (a === 11) c.expression = b / 127
+      if (a === 7) c.level = b / 127
+      else if (a === 11) c.expression = b / 127
       else if (a === 10) c.pan = (b - 64) / 64
       else if (a === 1) c.modulation = b / 127
       else if (a === 64) {
@@ -272,23 +306,18 @@ export class MidiSynth {
             note.held = false
             if (!c.sustain) note.released = this.time
           }
-      } else if (a === 121) {
-        // Older Windows GS preserves CC7/pan for CC121=0; nonzero also
-        // resets them. KRKR2's SMF ProcessEvent separately sends CC7=100
-        // scaled by BufferVolume after either value, unlike raw midiOut.
-        // https://microsoft.github.io/MIDI/kb/in-box-general-midi-synth/#compatible-mode
-        const reset = channel(fromFile ? this.bufferVolume : 127, c)
-        reset.pan = b === 0 ? c.pan : 0
-        if (!fromFile) {
-          reset.volume = c.volume // remembered SMF volume is not a device CC
-          if (b === 0) reset.level = c.level
-        }
-        reset.used = fromFile || c.used
-        this.channels[id] = reset
-        for (const note of this.notes)
-          if (note.channel === id && !note.held && note.released === undefined) note.released = this.time
-      }
+      } else if (a === 121) this.resetControllers(id, b)
     }
+  }
+  private resetControllers(id: number, value: number): void {
+    const previous = this.channels[id]!, reset = channel(127, previous)
+    // CC121=0 preserves device CC7 and pan. A file's separate volume
+    // resend is applied on its input channel after this device reset.
+    if (value === 0) reset.level = previous.level
+    else reset.pan = 0
+    this.channels[id] = reset
+    for (const note of this.notes)
+      if (note.channel === id && !note.held && note.released === undefined) note.released = this.time
   }
   /** Consume due messages without generating a sample. MIDIImpl processes
    * every event at the final tick before noticing EOT and rewinding/stopping. */

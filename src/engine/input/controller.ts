@@ -435,13 +435,29 @@ export class InputController {
     }
     return disabled
   }
-  *change(action: () => void, afterAction?: () => InputOperation): InputOperation {
+  private *blurTree(root: number): InputOperation {
+    const ownershipEpoch = this.ownershipEpoch
+    yield* this.removeMode(root, true)
+    if (ownershipEpoch !== this.ownershipEpoch) return undefined
+    yield* this.leaveHover(root)
+    if (ownershipEpoch !== this.ownershipEpoch || !this.focused || !this.layers.contains(root, this.focused))
+      return undefined
+    // Native BlurTree asks the departing panel, not its focused descendant.
+    // Games use that panel's onSearchNextFocusable to return to their menu.
+    const next = ((yield* this.search(root, true)) as LayerRef).layer
+    if (ownershipEpoch === this.ownershipEpoch)
+      yield* this.focus(next === this.focused ? 0 : next, true)
+    return undefined
+  }
+  *change(action: () => void, afterAction?: () => InputOperation, blurRoot?: number): InputOperation {
     const ownershipEpoch = this.ownershipEpoch
     const disabledBefore = new Map(this.modal.map((id) => [id, this.disabledBranchLayers(id)] as const))
     this.saveEnabled()
     try {
       action()
       if (afterAction) yield* afterAction()
+      if (ownershipEpoch !== this.ownershipEpoch) return undefined
+      if (blurRoot !== undefined) yield* this.blurTree(blurRoot)
       if (ownershipEpoch !== this.ownershipEpoch) return undefined
       for (const id of this.choice.keys()) if (!this.layers.has(id)) this.choice.delete(id)
       for (const id of this.hitChoice.keys()) if (!this.layers.has(id)) this.hitChoice.delete(id)
@@ -459,7 +475,9 @@ export class InputController {
             if (ownershipEpoch !== this.ownershipEpoch) return undefined
           }
         }
-      if (this.focused && !this.focusable(this.focused)) {
+      // An explicit BlurTree already ran the panel's one search. Do not
+      // replace its result with a second query on the former child.
+      if (blurRoot === undefined && this.focused && !this.focusable(this.focused)) {
         const next = ((yield* this.search(this.focused, true)) as LayerRef).layer
         if (ownershipEpoch !== this.ownershipEpoch) return undefined
         yield* this.focus(next, true)

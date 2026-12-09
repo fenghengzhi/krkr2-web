@@ -58,6 +58,25 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
       }
       expect(Math.abs(energies[1]! / energies[0]! - 1)).toBeLessThan(.001)
       expect(Math.abs(energies[2]! / energies[3]! - 1)).toBeLessThan(.001)
+      const stereoEnergies: number[][] = []
+      for (const stage of [4, 5]) {
+        const point = await pointerPixel(canvas, (stage - 4) * 80 + 38, 90); await page.mouse.click(point.x, point.y)
+        await expect(page.getByText(`rhythm-selected:${stage + 1}:${stage}:play`, { exact: true })).toBeVisible()
+        await beginPhaseCapture(page, 2)
+        const output = await endPhaseCapture(page)
+        await attachPhaseCapture(info, stage === 4 ? 'receive-channel' : 'two-channel-score', output)
+        expect(output.channels).toHaveLength(2)
+        const energy = output.channels.map((samples) => {
+          expect(samples).toHaveLength(output.sampleRate * 2)
+          return samples.reduce((sum, value) => sum + value * value, 0) / samples.length
+        })
+        // The left part sustains its melody; the short kick is on the right.
+        expect(energy[0]!).toBeGreaterThan(energy[1]!)
+        expect(energy[1]!).toBeGreaterThan(.00001)
+        stereoEnergies.push(energy)
+      }
+      for (const [side, energy] of stereoEnergies[0]!.entries())
+        expect(Math.abs(energy / stereoEnergies[1]![side]! - 1)).toBeLessThan(.002)
       await page.keyboard.press('Escape'); await expect(page.getByText('rhythm-stopped', { exact: true })).toHaveCount(1)
       await beginPhaseCapture(page, .1)
       const stopped = await endPhaseCapture(page); await attachPhaseCapture(info, 'rhythm-stopped', stopped)

@@ -12,10 +12,13 @@ export const layerFocusCases = [
   { id: 'focus-modal-chain', expected: '1|1|1|1|1' },
   { id: 'focus-modal-waiting', expected: '1|1|0|0|0|1|1|1|1' },
   { id: 'focus-modal-rejected', expected: 'panel unavailable|1|panel unavailable|1|panel unavailable|panel unavailable|1' },
+  { id: 'focus-panel-hide', expected: '1|1|panel|before:B:1,focus:B:1|1|1|1' },
+  { id: 'focus-panel-disable', expected: '1|1|panel|before:B:1,focus:B:1|1|1|1' },
+  { id: 'focus-panel-outside', expected: '1|1|0|1' },
 ] as const
 
 export const layerFocusSource = String.raw`
-var focusResultLog=[],focusResultDirections=[],focusResultRedirect=void;
+var focusResultLog=[],focusResultDirections=[],focusResultRedirect=void,focusPanelSearch=[];
 class FocusResultLayer extends Layer {
  function FocusResultLayer(w,p,n){super.Layer(w,p);name=n;setSize(8,8);visible=true;focusable=true;}
  function onBeforeFocus(layer,previous,direction){
@@ -26,11 +29,46 @@ class FocusResultLayer extends Layer {
   global.focusResultLog.add("focus:"+name+":"+int(direction));global.focusResultDirections.add(int(direction));
  }
 }
+// Stock LayerIntf SetVisible/SetEnabled calls LayerManager::BlurTree(this).
+// Its GetNextFocusable query belongs to the panel root, not the focused field.
+class FocusReturnLayer extends FocusResultLayer {
+ var redirect=null;
+ function FocusReturnLayer(w,p,n){super.FocusResultLayer(w,p,n);}
+ function onSearchNextFocusable(layer){
+  global.focusPanelSearch.add(name);
+  super.onSearchNextFocusable(redirect===null?layer:redirect);
+ }
+}
 function layerFocusRun(id,owned){
  global.focusResultLog.clear();global.focusResultDirections.clear();global.focusResultRedirect=void;
  var w=new Window();owned.add(w);var root=new Layer(w,null);w.add(root);root.setSize(8,8);root.visible=true;
  var a=new FocusResultLayer(w,root,"A"),b=new FocusResultLayer(w,root,"B"),c=new FocusResultLayer(w,root,"C");
  w.add(a);w.add(b);w.add(c);var results=[];
+ if(id.substr(0,12)=="focus-panel-"){
+  var panel=new FocusReturnLayer(w,root,"panel"),body=new Layer(w,panel);
+  var field=new FocusReturnLayer(w,body,"field");w.add(panel);w.add(body);w.add(field);
+  panel.focusable=false;body.visible=true;panel.redirect=b;field.redirect=c;
+  var other=new Window();owned.add(other);var otherRoot=new Layer(other,null);
+  var otherField=new FocusResultLayer(other,otherRoot,"other");other.add(otherRoot);other.add(otherField);
+  otherField.focus();
+  if(id=="focus-panel-outside")a.focus();else field.focus();
+  global.focusPanelSearch.clear();global.focusResultLog.clear();
+  if(id=="focus-panel-outside"){
+   panel.visible=false;panel.enabled=false;panel.visible=false;panel.enabled=false;
+   results.add(int(w.focusedLayer===a));results.add(int(other.focusedLayer===otherField));
+   results.add(global.focusPanelSearch.count);results.add(int(global.focusResultLog.count==0));
+   return results.join("|");
+  }
+  if(id=="focus-panel-hide")panel.visible=false;else panel.enabled=false;
+  results.add(int(w.focusedLayer===b));results.add(int(other.focusedLayer===otherField));
+  results.add(global.focusPanelSearch.join(","));results.add(global.focusResultLog.join(","));
+  // Same-value writes and restoring the panel do not perform another search
+  // or acquire focus. The other Window keeps its own focused field throughout.
+  if(id=="focus-panel-hide"){panel.visible=false;panel.visible=true;}
+  else{panel.enabled=false;panel.enabled=true;}
+  results.add(int(w.focusedLayer===b));results.add(int(global.focusPanelSearch.count==1));
+  results.add(int(other.focusedLayer===otherField));return results.join("|");
+ }
  if(id=="focus-modal-waiting" || id=="focus-modal-rejected"){
   var group=new FocusResultLayer(w,root,"group"),body=new FocusResultLayer(w,group,"body");
   var dialog=new FocusResultLayer(w,body,"dialog"),item=new FocusResultLayer(w,dialog,"item");

@@ -100,12 +100,20 @@ export function copyProjectSelection(value?: ProjectSelection): ProjectSelection
   if (executableDirectory.includes('>')) throw new Error('Executable directory cannot be inside an archive')
   let launcher: { executable?: string } = {}
   if (value.executable !== undefined) {
-    const optical = typeof value.executable === 'string' && isDiscMedium(value.executable)
+    const optical = typeof value.executable === 'string' && isDiscMedium(value.executable),
+      relativeZip = value.mode === 'auto' && typeof value.executable === 'string' && /\.zip$/i.test(value.executable) &&
+        !/^(?:[a-z][a-z0-9+.-]*:|[\\/])/i.test(value.executable)
     if (optical && value.executable.includes('>') && value.executable.length <= 4096) {
       const path = storageFilePath(value.executable)
       if (!packagedDiscPath(path)) throw new Error('Expected an ISO, CUE or CCD inside a distribution ZIP')
       launcher = { executable: toPublicStoragePath(path) }
-    } else launcher = { executable: executablePath(value.executable, optical ? '' : executableDirectory) }
+    } else {
+      const normalized = executablePath(value.executable, optical ? '' : executableDirectory)
+      // Keep relative ZIPs distinguishable from explicit game:// addresses.
+      // Actual imported files resolve the old directory-relative location;
+      // only a missing bare name can also select an outer package at the root.
+      launcher = { executable: relativeZip ? value.executable.replaceAll('\\', '/') : normalized }
+    }
   }
   if (value.mode === 'root') return { mode: 'root', directory: directory(value.directory), executableDirectory, ...launcher, ...encodings,
     ...(value.bootDisc === undefined ? {} : { bootDisc: bootDiscPath(value.bootDisc) }),

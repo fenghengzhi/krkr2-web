@@ -59,7 +59,7 @@ function combinedStoredState(){
 Debug.message("combined-launcher-ready");
 `
 
-export async function combinedLauncherDistribution(binary: boolean) {
+export async function combinedLauncherDistribution(binary: boolean, multipleGames = false) {
   const original = await readFile(new URL('../fixtures/compatibility/kag3_template.xp3', import.meta.url)),
     originalSha = sha(original)
   if (originalSha !== '5a1bdb7d33b7077a47ebfb889524c381216c44b65e8dc69d6c9cbb3453458644')
@@ -80,9 +80,10 @@ export async function combinedLauncherDistribution(binary: boolean) {
       { name: 'Release/AfterInit2.tjs', bytes: utf16(binary
         ? 'Scripts.compileStorage(System.exePath+"combined-observer.tjs",System.dataPath+"combined-observer.cjs",false,true,false);Scripts.execStorage(System.dataPath+"combined-observer.cjs");'
         : 'Scripts.execStorage(System.exePath+"combined-observer.tjs");') },
+      ...(multipleGames ? [{ name: 'Other Edition/startup.tjs', bytes: utf16('throw new Exception("An unselected edition was started");') }] : []),
     ], bytes = distributionZip(files.map((file) => member(file.name, file.bytes)))
   return { bytes, evidence: { originalSha256: originalSha, originalBytes: original.length,
     embeddedOffset: game.length - original.length, zipSha256: sha(bytes), zipBytes: bytes.length,
     files: files.map((file) => ({ name: file.name, bytes: file.bytes.length, sha256: sha(file.bytes) })),
-    scope: 'Unmodified original KAG XP3 behind an inert MZ prefix, in a method-8 ZIP with installer, tools sample, external configuration and authored story patch. No executable file is run.' } }
+    scope: 'Unmodified original KAG XP3 behind an inert MZ prefix, in a method-8 ZIP with installer, tools sample, external configuration and authored story patch. No executable file is run.', multipleGames } }
 }
