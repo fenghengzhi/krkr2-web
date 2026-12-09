@@ -4,6 +4,8 @@
 
 第 204 批接入 BZIP2 游戏 ZIP 和存档，处理 KAG 在自动转场完成后一直等候的问题，并修订 MIDI 和光盘配乐循环。新取回的第 191 批 Chromium 第 2 分片有 413 项通过、5 项失败，其中四项旧 AVI 配音组合通过。Node 综合作业取消。第 204 批的实现等待托管结果。[204 实现与托管证据](decisions/204-bzip2-games-transition-events-and-music.md)
 
+第 204 批实现提交 `f6f4b74` 已在 GitHub-hosted Actions 登记，初始状态为 `Waiting`。下次运行时取回结果。[第 204 批托管验证](https://github.com/fenghengzhi/krkr2-web/actions/runs/48225888326)
+
 第 203 批接入 Nero 游戏光盘及盘内配乐，修订 KAG 姓名输入，并处理分片过场过早跳到错误位置的问题。游戏库过场验收增加了逐步定位记录。第 191 批游戏加载与播放作业的 268 项全部通过，Chromium 第 3 分片 330 项通过、2 项失败。[203 实现与托管证据](decisions/203-nero-discs-name-entry-and-cutscenes.md)
 
 第 203 批实现提交 `52fa5d8` 已在 GitHub-hosted Actions 登记，初始状态为 `Waiting`。下次运行时取回结果。[第 203 批托管验证](https://github.com/fenghengzhi/krkr2-web/actions/runs/48223607097)

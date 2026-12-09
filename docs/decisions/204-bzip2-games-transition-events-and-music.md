@@ -19,3 +19,5 @@
 第 191 批 Chromium 第 2 分片共 418 项，413 项通过、5 项失败。与第 190 批同分片相比，四项旧 AVI/ADPCM 验收和三项长 Vorbis 验收从失败转为通过。剩余的一项音频失败发生在跨页定位，录到的两个声道开头都有 512 个零样本。另四项在点击章节按钮后未进入下一阶段。第 191 批 Node 综合作业取消。取回时第 192 至 203 批仍待运行。[Chromium 分片](https://github.com/fenghengzhi/krkr2-web/actions/runs/48197036028/job/148015565124) · [Node 综合作业](https://github.com/fenghengzhi/krkr2-web/actions/runs/48197036028/job/148015564439)
 
 历史附件保存了章节按钮的合成画面，缺少点击时各图层的遮罩值。第 204 批调整了验收场景中标签的绘制，使按钮保留自身的不透明命中区。验收在原坐标点击前读取按钮和覆盖层的遮罩值，并检查该点命中的图层及点击后的剧情状态。四项历史失败仍按原结果保留。[章节场景](../../tests/helpers/layer-color-opacity.ts) · [浏览器点击验收](../../tests/browser/layer-color-opacity.spec.ts)
+
+第 204 批实现提交 `f6f4b74` 已在 GitHub-hosted Actions 登记，初始状态为 `Waiting`。下次运行时取回结果。[第 204 批托管验证](https://github.com/fenghengzhi/krkr2-web/actions/runs/48225888326)
