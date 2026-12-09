@@ -7,6 +7,7 @@ import { flacReference } from '../helpers/cdda-flac.ts'
 import { udfGameDisc, udfMetadataGameDisc, udfSparableGameDisc } from '../helpers/udf-game-discs.ts'
 import { cloneCdDiscInput, scrambledCloneCdDiscInput } from '../helpers/clone-cd-game.ts'
 import { oemGameDiscInput } from '../helpers/oem-game-disc.ts'
+import { neroGameInput } from '../helpers/nero-game.ts'
 import { kagGameControls } from '../helpers/kag-game-controls.ts'
 
 function bootDiscWithMusic(name: string, cueType: string, mimeType: string, bytes: Uint8Array) {
@@ -30,6 +31,8 @@ const editions = [
       names: ['Release.zip'], open: () => localizedDiscRelease(binary) },
     { kind: 'udf', binary, label: binary ? 'UDF 2.01 bytecode' : 'UDF 1.02 source', suffix: ' UDF',
       names: [binary ? 'boot-udf201-bytecode.iso' : 'boot-udf102-source.iso'], open: () => udfGameDisc(binary) },
+    { kind: binary ? 'nero-zip' : 'nero', binary, label: binary ? 'Nero ETNF bytecode in ZIP' : 'Nero DAOX mixed-mode source', suffix: ' NRG',
+      names: binary ? ['release.zip'] : ['Story.nrg'], open: () => neroGameInput(binary) },
   ]),
   { kind: 'aifc', binary: false, label: 'CUE with an AIFF-C audio track', suffix: ' AIFF-C',
     names: ['game.cue', 'boot-source.iso', 'Music.AIFC'],
@@ -52,16 +55,18 @@ const editions = [
 ]
 
 for (const backend of ['asyncify', 'jspi']) for (const edition of editions) {
-  const { binary, kind } = edition, localized = kind === 'localized-zip', packaged = kind === 'zip' || localized,
-    udf = kind.startsWith('udf'), oem = kind === 'oem'
+  const { binary, kind } = edition, localized = kind === 'localized-zip', nero = kind === 'nero' || kind === 'nero-zip',
+    packaged = kind === 'zip' || localized || kind === 'nero-zip', udf = kind.startsWith('udf'), oem = kind === 'oem'
   test(`${backend}/${edition.label}: importing the complete disc boots original KAG and restores its chapter after library refresh`, async ({ page }, info) => {
     test.setTimeout(180000)
     const input = edition.open(),
       drive = packaged ? 'G' : 'D', medium = `file://./${drive.toLowerCase()}/`,
       gameDirectory = oem ? '表game/' : 'discgame/',
       localizedCue = 'Release.zip>Media/' + (binary ? 'Диск.cue' : '한글.cue'),
-      mapping = localized ? 'G=' + localizedCue : packaged ? (binary ? 'G=Media/boot.cue' : 'G=StorySource.zip>Media/boot-source.iso') : '',
-      launcher = localized ? localizedCue : packaged && binary ? 'StoryBytecode.zip>Media/boot.cue' : '',
+      mapping = nero && packaged ? 'G=release.zip>Story.nrg' : localized ? 'G=' + localizedCue
+        : packaged ? (binary ? 'G=Media/boot.cue' : 'G=StorySource.zip>Media/boot-source.iso') : '',
+      launcher = nero && packaged ? 'release.zip>Story.nrg' : localized ? localizedCue
+        : packaged && binary ? 'StoryBytecode.zip>Media/boot.cue' : '',
       errors: string[] = [], observations: unknown[] = [], failures: unknown[] = [],
       title = `Boot disc ${backend} ${binary}${edition.suffix}`, canvas = page.locator('#stage canvas[data-window-id]'),
       item = page.locator('.library-game').filter({ has: page.getByRole('heading', { name: title, exact: true }) }),
@@ -81,11 +86,11 @@ for (const backend of ['asyncify', 'jspi']) for (const edition of editions) {
       expect(await read('System.exeName+"|"+System.getArgument("-disc-edition")'))
         .toBe(medium + gameDirectory + 'story.exe|pressing')
       if (oem) expect(await read('discOemPaths()')).toBe(`${drive}|${medium}表/表.ks|42`)
-      if (kind === 'aifc' || kind === 'flac') {
+      if (kind === 'aifc' || kind === 'flac' || nero) {
         if (await page.locator('#sound-toggle').textContent() === '开启声音') await page.locator('#sound-toggle').click()
-        expect(await read('(function(){var music=new CDDASoundBuffer(null);music.open("D:2");music.play();' +
+        expect(await read(`(function(){var music=new CDDASoundBuffer(null);music.open("${drive}:2");music.play();` +
           'var result=[music.status,music.totalTime,music.channels,music.bits].join("|");music.stop();invalidate music;return result;})()'))
-          .toBe(kind === 'aifc' ? 'play|3000|2|16' : 'play|6001|2|32')
+          .toBe(nero ? 'play|4000|2|16' : kind === 'aifc' ? 'play|3000|2|16' : 'play|6001|2|32')
       }
       expect(await read('Storages.getPlacedPath("game://./startup.tjs")')).not.toBe('game://./startup.tjs')
     }, chapter = async (progress: number, visits: number) => {
@@ -119,8 +124,8 @@ for (const backend of ['asyncify', 'jspi']) for (const edition of editions) {
       return { bytes, gameId: saved.gameId, slot: Buffer.from(slot.base64, 'base64') }
     }
     try {
-      if (binary || packaged || udf || kind === 'ccd' || oem) await page.locator('#project-mode').selectOption('auto')
-      await expect(page.locator('#project-mode')).toHaveValue(binary || packaged || udf || kind === 'ccd' || oem ? 'auto' : 'collection')
+      if (binary || packaged || udf || kind === 'ccd' || oem || nero) await page.locator('#project-mode').selectOption('auto')
+      await expect(page.locator('#project-mode')).toHaveValue(binary || packaged || udf || kind === 'ccd' || oem || nero ? 'auto' : 'collection')
       await page.locator('#cdda-discs').fill(mapping)
       if (oem) {
         await expect(page.locator('#disc-name-encoding')).toHaveValue('cp437')
@@ -158,6 +163,26 @@ for (const backend of ['asyncify', 'jspi']) for (const edition of editions) {
         expect(selected).toEqual(input.files.map((file) => ({ name: file.name, size: file.buffer.length })))
       } finally { await selection.dispose() }
       await ready()
+      if (nero) {
+        // A running disc game uses the same public swap controls as a game
+        // installed on a hard disk. Its startup binding remains persistent.
+        await page.locator('#live-disc summary').click()
+        await page.locator('#live-disc-drive').fill(drive)
+        await page.locator('#eject-disc').click()
+        await expect(page.locator('#live-disc-status')).toHaveText(`${drive} 盘已弹出。`)
+        expect(await read('Storages.searchCD("KRKR_STORY")')).toBe('')
+        const path = packaged ? 'release.zip>Story.nrg' : 'Story.nrg'
+        await page.locator('#live-disc-path').fill(path)
+        await page.locator('#insert-disc').click()
+        await expect(page.locator('#live-disc-status')).toHaveText(`${drive} 盘已换入 ${path}`)
+        expect(await read('Storages.searchCD("KRKR_STORY")')).toBe(drive)
+        expect(await read(`Scripts.evalStorage("${drive}:/Routes/開幕.tjs")`)).toBe('42')
+        await page.locator('#reset-disc').click()
+        await expect(page.locator('#live-disc-status')).toHaveText(`${drive} 盘已恢复启动时的设置。`)
+        expect(await read('Storages.searchCD("KRKR_STORY")')).toBe(drive)
+        observations.push({ neroLiveSwap: path, restoredStartupDrive: drive })
+        await page.locator('#live-disc summary').click()
+      }
       await clickLink(0, '*enter'); await chapter(42, 1)
       await info.attach('disc-first-chapter', { body: await canvas.screenshot({ timeout: 5000 }), contentType: 'image/png' })
       await clickLink(0, '*save'); await chapter(42, 2)

@@ -1,17 +1,22 @@
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { gzipSync } from 'node:zlib'
 import { test, expect } from '../helpers/library-browser.ts'
 import { largeVideoGame } from '../helpers/large-video-game.ts'
 import { observeVideoFrames } from '../helpers/video-presentation-browser.ts'
 import { installVideoSourceObservation, observeVideoSources } from '../helpers/video-source-observation.ts'
+import { installVideoSeekRegistrations, observeVideoSeekRegistrations } from '../helpers/video-seek-registration.ts'
+import { installVideoAudioProbe, observeVideoMedia } from '../helpers/video-audio-probe.ts'
 
 test('a saved XP3 plays its 144 MiB cutscene from verified OPFS blocks after refresh', async ({ page }, info) => {
   test.setTimeout(150000)
-  const directory = await mkdtemp(join(tmpdir(), 'krkr-library-cutscene-'))
+  const directory = await mkdtemp(join(tmpdir(), 'krkr-library-cutscene-')), failures: unknown[] = []
   try {
     await observeVideoFrames(page)
     await installVideoSourceObservation(page)
+    await installVideoSeekRegistrations(page)
+    await installVideoAudioProbe(page)
     await page.goto('/?backend=asyncify')
     const { paths, size } = await largeVideoGame(directory, true, `
 var w=new Window();w.setInnerSize(96,84);w.visible=true;
@@ -19,7 +24,11 @@ var root=new Layer(w,null);root.setSize(96,84);
 var button=new Layer(w,root);button.setPos(0,62,96,22);button.fillRect(0,0,96,22,0xff408060);button.visible=true;
 var film=new VideoOverlay(w);film.mode=vomMixer;film.visible=true;film.setBounds(0,0,80,60);
 button.onClick=function(){
- global.film.open("cutscene.mp4");global.film.pause();global.film.enabledVideoStream=1;global.film.position=3000;
+ Debug.message("library-cutscene-stage:opening");global.film.open("cutscene.mp4");
+ Debug.message("library-cutscene-stage:opened");global.film.pause();
+ Debug.message("library-cutscene-stage:paused");global.film.enabledVideoStream=1;
+ Debug.message("library-cutscene-stage:selected");global.film.position=3000;
+ Debug.message("library-cutscene-stage:positioned");
  Debug.message("library-cutscene:"+[global.film.enabledVideoStream,global.film.numberOfVideoStream,global.film.position,global.film.status].join("|"));
 };
 Debug.message("library-cutscene-menu");
@@ -36,6 +45,8 @@ Debug.message("library-cutscene-menu");
     await expect(page.getByText('library-cutscene-menu', { exact: true })).toBeVisible()
     await page.locator('canvas[data-window-id]').click({ position: { x: 32, y: 74 } })
     await expect(page.getByText('library-cutscene:1|2|3000|pause', { exact: true })).toBeVisible({ timeout: 30000 })
+    for (const stage of ['opening', 'opened', 'paused', 'selected', 'positioned'])
+      await expect(page.getByText('library-cutscene-stage:' + stage, { exact: true })).toHaveCount(1)
     const sources = await observeVideoSources(page)
     expect(sources.opens).toHaveLength(1)
     expect(sources.opens[0]).toMatchObject({ kind: 'blob', buffered: false, bytes: size })
@@ -54,8 +65,42 @@ Debug.message("library-cutscene-menu");
     expect(frame.yellow[0]).toBeGreaterThan(190); expect(frame.yellow[1]).toBeGreaterThan(190); expect(frame.yellow[2]).toBeLessThan(80)
     await info.attach('library-movie', { contentType: 'image/png', body: await video.screenshot() })
     await expect(page.locator('#logs .error')).toHaveCount(0)
-    await page.locator('#stop').click()
+  } catch (error) { failures.push(error) }
+  // Keep the original frozen operation order. These passive records separate
+  // opening, track replacement and the public three-second seek even if its
+  // completion marker never arrives. They never complete a product wait.
+  try {
+    const seek = await observeVideoSeekRegistrations(page), media = await observeVideoMedia(page)
+    await info.attach('library-cutscene-stages', { contentType: 'application/json', body: JSON.stringify({
+      seek, media, sources: await observeVideoSources(page), logs: await page.locator('#logs').innerText(),
+    }) })
+    expect(seek.dropped).toBe(0); expect(media.dropped).toBe(0)
+    const pictures = await page.evaluate(() => {
+      const videos = [...document.querySelectorAll('video')]
+      return { count: videos.length, records: videos.slice(0, 4).map((video) => {
+        const state = () => ({ position: video.currentTime, paused: video.paused, seeking: video.seeking,
+          readyState: video.readyState, presentedTime: video.dataset.presentedTime,
+          presentedFrames: video.dataset.presentedFrames }), before = state(),
+          width = video.videoWidth, height = video.videoHeight
+        let rgba: number[] | undefined
+        if (video.readyState >= 2 && width > 0 && height > 0 && width * height <= 256 * 256) {
+          const output = new OffscreenCanvas(width, height), context = output.getContext('2d', { willReadFrequently: true })!
+          context.drawImage(video, 0, 0)
+          rgba = [...context.getImageData(0, 0, width, height).data]
+        }
+        return { source: video.currentSrc || video.src, videoId: video.dataset.videoId,
+          windowId: video.dataset.windowId, width, height, before, after: state(), rgba }
+      }) }
+    })
+    await info.attach('library-cutscene-complete-images.json.gz', { contentType: 'application/gzip', body: gzipSync(JSON.stringify(pictures)) })
+    expect(pictures.count).toBeLessThanOrEqual(4)
+  } catch (error) { failures.push(error) }
+  try {
+    if (await page.locator('#stop').isEnabled()) await page.locator('#stop').click()
     await expect(page.locator('#status')).toHaveText('待机')
-    await expect(video).toHaveCount(0)
-  } finally { await rm(directory, { recursive: true, force: true }) }
+    await expect(page.locator('video')).toHaveCount(0)
+  } catch (error) { failures.push(error) }
+  try { await rm(directory, { recursive: true, force: true }) } catch (error) { failures.push(error) }
+  if (failures.length === 1) throw failures[0]
+  if (failures.length) throw new AggregateError(failures, 'Library movie or cleanup failed', { cause: failures[0] })
 })

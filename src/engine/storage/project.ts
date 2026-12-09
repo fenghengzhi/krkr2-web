@@ -72,7 +72,7 @@ export function packagedDiscPath(path: string): { distribution: string; disc: st
 function bootDiscPath(value: unknown): string {
   if (typeof value !== 'string' || value.length > 4096) throw new Error('Invalid boot disc')
   const path = storageFilePath(value)
-  if (discAddress(path) || path.includes('>') || !isDiscMedium(path)) throw new Error('Expected an imported ISO, CUE or CCD')
+  if (discAddress(path) || path.includes('>') || !isDiscMedium(path)) throw new Error('Expected an imported ISO, NRG, CUE or CCD')
   return path
 }
 export function copyGameProject(value?: GameProject): GameProject | undefined {
@@ -105,7 +105,7 @@ export function copyProjectSelection(value?: ProjectSelection): ProjectSelection
         !/^(?:[a-z][a-z0-9+.-]*:|[\\/])/i.test(value.executable)
     if (optical && value.executable.includes('>') && value.executable.length <= 4096) {
       const path = storageFilePath(value.executable)
-      if (!packagedDiscPath(path)) throw new Error('Expected an ISO, CUE or CCD inside a distribution ZIP')
+      if (!packagedDiscPath(path)) throw new Error('Expected an ISO, NRG, CUE or CCD inside a distribution ZIP')
       launcher = { executable: toPublicStoragePath(path) }
     } else {
       const normalized = executablePath(value.executable, optical ? '' : executableDirectory)

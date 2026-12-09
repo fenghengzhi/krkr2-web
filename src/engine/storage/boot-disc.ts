@@ -1,5 +1,5 @@
 import type { DiscFilesystem } from '../../formats/disc/filesystem.ts'
-import { copyCddaDiscs, isDiscMedium, isDiscSheet, type CddaDisc } from '../ports/cdda.ts'
+import { copyCddaDiscs, isDiscImage, isDiscMedium, isDiscSheet, type CddaDisc } from '../ports/cdda.ts'
 import type { ArchiveReader, Resource } from '../ports/storage.ts'
 import { CddaDiscs, discNameDecoder } from './cdda.ts'
 import type { LegacyNameEncoding } from '../../formats/text/legacy-names.ts'
@@ -122,7 +122,7 @@ export async function selectBootDisc(resources: Resource[], selection: Location,
     // A sheet and its referenced ISO describe one disc. A different ISO
     // alongside that sheet may contain a second game requiring a choice.
     let found: Awaited<ReturnType<typeof open>>
-    for (const matches of [isDiscSheet, (name: string) => /\.iso$/i.test(name)]) {
+    for (const matches of [isDiscSheet, isDiscImage]) {
       for (const item of choices.filter(({ file }) => matches(file.name))) {
         if (sheetImages.has(item.file.name)) continue
         const result = await open(item)

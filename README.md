@@ -6,6 +6,8 @@
 
 当前已跑通真实 TJS 脚本、异步资源读取、XP3/ZIP、图层/像素、浏览器文字、KAGParser、输入/焦点/模态、计时调度、菜单、Wave/MIDI 声音和 MP4 视频。图形部分包含 26 种像素运算、子树透明度、三种内置转场、截图/缩放/仿射、BMP/PNG/TLG 存档与图像缓存；原有 KAG 已跑通对话/选择、历史记录、转场、缩略图保存和刷新读档。**完整图形与系统 API、流式媒体、旧视频编码及商业游戏兼容仍未完成。** 详细行为与限制见 [当前兼容范围](docs/compatibility/current.md)。
 
+第 203 批支持从单区段 Nero NRG 镜像启动游戏、播放光盘音轨及换盘，修订原版 KAG 姓名输入，以及分片过场尚未公布完整可定位范围时的剧情跳转。新增行为等待托管验证。[203 实现与托管证据](docs/decisions/203-nero-discs-name-entry-and-cutscenes.md)
+
 第 202 批处理游戏区分左右 Ctrl 的快捷键、Tab 切换输入焦点、立绘自动透明色，以及重复 BGM 标签的起播位置。新增行为等待托管验证。[202 实现与托管证据](docs/decisions/202-keyboard-portrait-and-bgm-cues.md)
 
 第 201 批支持带 FLAC 音轨的游戏光盘，修正用本地化名字选择对白字体和从暂停位置切换过场配音的行为。新增行为等待托管验证。[201 实现与托管证据](docs/decisions/201-disc-flac-localized-fonts-and-cutscene-audio.md)

@@ -1,10 +1,11 @@
 import { cueLimits, cueTrackParts, parseCue, type CueSheet } from '../../formats/audio/cue.ts'
-import { copyCddaDiscs, isDiscMedium, isDiscSheet, type CddaDisc, type CddaPcmPart, type CddaPcmTrack, type DiscChange } from '../ports/cdda.ts'
+import { copyCddaDiscs, isDiscImage, isDiscMedium, isDiscSheet, type CddaDisc, type CddaPcmPart, type CddaPcmTrack, type DiscChange } from '../ports/cdda.ts'
 import { parseCloneCd } from '../../formats/disc/ccd.ts'
+import { neroTrackSource, readNeroLayout } from '../../formats/disc/nrg.ts'
 import { dosNameDecoder, type LegacyNameEncoding } from '../../formats/text/legacy-names.ts'
 import { discVolumeTrack, readDiscVolumeLabel, type DiscVolumeTrack } from '../../formats/disc/volume-label.ts'
 import { openDiscFilesystem, type DiscFilesystem } from '../../formats/disc/filesystem.ts'
-import { openResourceSource } from './resource-source.ts'
+import { openResourceSource, resourceReadBounds } from './resource-source.ts'
 import { ExecutionCancelled } from '../scheduler/control.ts'
 import type { ArchiveReader, Resource } from '../ports/storage.ts'
 import { TvpError } from '../system/tvp-error.ts'
@@ -38,6 +39,7 @@ function dataTrackKey(track: DiscVolumeTrack): string {
   return [track.first, track.end, track.layout.bytes, track.layout.payload, !!track.scrambled].join('/')
 }
 interface DiscFile { name: string; resource?: Resource; exact(name: string): Promise<Resource | undefined> }
+interface DiscTracks { sheet: CueSheet; file(name: string): Promise<Resource> }
 type DiscImports = Pick<StorageResolver, 'find' | 'findAsync' | 'knownResources' | 'archiveEntries'>
 
 async function opticalFiles(files: Iterable<Resource>, checkpoint: () => Promise<void>): Promise<string[]> {
@@ -46,7 +48,7 @@ async function opticalFiles(files: Iterable<Resource>, checkpoint: () => Promise
   for (const file of files) {
     if (++scanned % 4096 === 0) await checkpoint()
     if (isDiscSheet(file.name)) sheets.push(file.name)
-    else if (/\.iso$/i.test(file.name) && images.length < 2) images.push(file.name)
+    else if (isDiscImage(file.name) && images.length < 2) images.push(file.name)
     if (sheets.length === 2) break
   }
   return sheets.length ? sheets : images
@@ -81,6 +83,7 @@ export class CddaDiscs {
   constructor(private readonly storage: CddaStorage, discs?: readonly CddaDisc[],
     private readonly distribution?: string, private readonly imports?: DiscImports) { this.supplied = copyCddaDiscs(discs) }
   private readonly sheets = new WeakMap<object, { sheet: CueSheet; image?: object; imageName?: string }>()
+  private readonly nero = new WeakMap<object, DiscTracks>()
   private readonly labels = new WeakMap<object, { geometry: string; value: string }>()
   private readonly filesystems = new WeakMap<object, { geometry: string; fs: DiscFilesystem }>()
   private importedCues?: string[]
@@ -121,7 +124,7 @@ export class CddaDiscs {
     let cues = [...new Set(await this.storage.cues())]
     const imported = !cues.length && !!this.imports
     if (imported) cues = await this.discoverImports(this.imports!)
-    if (cues.length > 1 && requireUnique && !this.overrides.size) throw new Error('Multiple imported CUE/CCD sheets or ISO images require explicit cddaDiscs bindings')
+    if (cues.length > 1 && requireUnique && !this.overrides.size) throw new Error('Multiple imported CUE/CCD sheets or ISO/NRG images require explicit cddaDiscs bindings')
     return cues.length === 1 ? [{ drive: 'D', cue: toPublicStoragePath(cues[0]!), imported }] : []
   }
   private async bindings(requireUnique: boolean): Promise<readonly BoundDisc[]> {
@@ -191,6 +194,33 @@ export class CddaDiscs {
       return locate(importedPath, (file) => imports.findAsync(file))
     return local
   }
+  private async tracks(resource: Resource, binding: DiscFile, cached: boolean): Promise<DiscTracks> {
+    if (!/\.nrg$/i.test(resource.name)) return {
+      sheet: await this.readSheet(resource, binding, cached), file: (name) => this.cueFile(binding, name),
+    }
+    const key = resource.cacheToken ?? resource, previous = this.nero.get(key)
+    if (previous) return previous
+    const open = () => openResourceSource(resource, { checkpoint: () => this.storage.checkpoint() })
+    const opened = await open(), image = await readNeroLayout(opened.source), tracks = new Map<string, Resource>()
+    for (const [name, extent] of image.files) {
+      const track = neroTrackSource(opened.source, extent), size = track.size
+      // Keep a stable track identity for filesystem caches. Byte-only imports
+      // retain the normal per-voice fallback budget and no full disc snapshot.
+      const source = opened.mode === 'range' ? track : undefined
+      tracks.set(name, { name: resource.name, size, ...(source && { source }), read: async () => {
+        resourceReadBounds(size, 0, size)
+        const reader = source ?? neroTrackSource((await open()).source, extent)
+        return reader.read(0, size)
+      } })
+    }
+    const result = { sheet: image.sheet, file: async (name: string) => {
+      const file = tracks.get(name)
+      if (!file) throw new Error('Unknown Nero track: ' + name)
+      return file
+    } }
+    this.nero.set(key, result)
+    return result
+  }
   private async cueFile(sheet: DiscFile, name: string): Promise<Resource> {
     if (/^[\\/]|^[a-z][a-z0-9+.-]*:/i.test(name) || name.includes('>'))
       throw new Error('CUE FILE must be relative to its imported sheet directory')
@@ -209,15 +239,15 @@ export class CddaDiscs {
     if (/\.iso$/i.test(cue.name)) return {
       file: cue, track: { file: cue.name, first: 0, layout: { bytes: 2048, payload: 0 } },
     }
-    const sheet = await this.readSheet(cue, binding, true)
+    const tracks = await this.tracks(cue, binding, true), sheet = tracks.sheet
     if (checkReplacement) for (const file of sheet.files) {
       checkReplacement()
-      await this.cueFile(binding, file.name)
+      await tracks.file(file.name)
     }
     const track = discVolumeTrack(sheet)
     if (track === 'audio' || (disc.volumeLabel !== undefined && labelOnly))
-      return { file: await this.cueFile(binding, sheet.files[sheet.tracks[0]!.file]!.name) }
-    if (track) return { file: await this.cueFile(binding, track.file), track }
+      return { file: await tracks.file(sheet.files[sheet.tracks[0]!.file]!.name) }
+    if (track) return { file: await tracks.file(track.file), track }
   }
   async drives(): Promise<string[]> {
     return [...new Set([...(await this.bindings(false)).map((disc) => disc.drive), ...this.overrides.keys()])]
@@ -257,7 +287,7 @@ export class CddaDiscs {
       throw new Error('请选择有效的光驱和换盘操作。')
     const drive = change.drive.toUpperCase(), token = {}
     const candidate: BoundDisc | undefined = change.kind === 'insert' ? copyCddaDiscs([change])![0] : undefined
-    if (candidate && !isDiscMedium(candidate.cue)) throw new Error('请选择 ISO 镜像、CUE 或 CCD 文件。')
+    if (candidate && !isDiscMedium(candidate.cue)) throw new Error('请选择 ISO、NRG、CUE 或 CCD 文件。')
     this.pending.set(drive, token)
     const check = () => {
       if (this.pending.get(drive) !== token) throw new Error('这次换盘已由更新的操作取代。')
@@ -354,14 +384,15 @@ export class CddaDiscs {
     const resource = binding.resource
     if (!resource) throw new TvpError('TVPCannotOpenStorage', [toPublicStoragePath(binding.name)])
     if (/\.iso$/i.test(resource.name)) return finish({ drive: disc.drive, cue: resource.name, track: parsed })
-    const sheet = await this.readSheet(resource, binding, false), parts = cueTrackParts(sheet, parsed), selected: SelectedPart[] = [],
+    const tracks = await this.tracks(resource, binding, false), sheet = tracks.sheet,
+      parts = cueTrackParts(sheet, parsed), selected: SelectedPart[] = [],
       files = new Map<number, Resource>()
     if (parts) for (const part of parts) {
       if (part.kind === 'silence') { selected.push(part); continue }
       const { file: index, ...range } = part, file = sheet.files[index]!
       let audio = files.get(index)
       if (!audio) {
-        audio = await this.cueFile(binding, file.name)
+        audio = await tracks.file(file.name)
         files.set(index, audio)
       }
       selected.push({ ...range, resource: audio,

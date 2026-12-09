@@ -23,6 +23,34 @@ export function videoSeekTime(video: Pick<HTMLMediaElement, 'seekable' | 'curren
   return previousEnd ?? time
 }
 
+/** A validated complete MP4 timeline can extend past the first fragment that
+ * the browser has indexed at loadeddata. Do not mistake that growing prefix
+ * for the end of the movie. Genuine gaps, an unavailable timeline and targets
+ * before the first video sample retain the ordinary nearest-endpoint rule. */
+export function videoSeekIndexPending(video: Pick<HTMLMediaElement, 'seekable' | 'duration'>,
+  timeline: VideoTimeline | undefined, time: number): boolean {
+  const first = timeline?.times[0], milliseconds = time * 1000
+  if (first === undefined || !Number.isFinite(time) || time < 0 || time > video.duration ||
+      milliseconds < first || milliseconds >= timeline!.duration) return false
+  const ranges = video.seekable
+  if (!ranges.length) return true
+  if (ranges.length !== 1) return false
+  const start = ranges.start(0), end = ranges.end(0)
+  return Number.isFinite(start) && Number.isFinite(end) && start <= end &&
+    start <= first / 1000 + 0.000001 && time > end
+}
+
+/** currentTime changes at seek initiation, before the decoder finishes.
+ * Join an existing same-target seek without restarting it; a clock match is
+ * complete only once seeking is false and decoded data is available. */
+export async function seekVideoClock(video: Pick<HTMLMediaElement, 'currentTime' | 'paused' | 'seeking' | 'readyState'>,
+  time: number, wait: (ready: () => boolean, start?: () => void) => Promise<void>): Promise<void> {
+  const playing = !video.paused, changed = Math.abs(video.currentTime - time) > 1e-8,
+    ready = () => !video.seeking && video.readyState >= 2 &&
+      (playing ? video.currentTime >= time - 1e-6 : Math.abs(video.currentTime - time) < 1e-6)
+  if (changed || !ready()) await wait(ready, changed ? () => { video.currentTime = time } : undefined)
+}
+
 export interface ClockPresentationSource {
   timeline: VideoTimeline
   previousTime: number

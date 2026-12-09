@@ -14,7 +14,7 @@ export function createLiveDiscControls(parent: HTMLElement) {
     <button type="button" id="choose-live-disc-folder">选择光盘文件夹</button>
     <input type="file" id="live-disc-files" multiple hidden><input type="file" id="live-disc-folder" webkitdirectory multiple hidden>
     <button type="button" id="eject-disc">弹出</button><button type="button" id="reset-disc">恢复启动时的光盘</button></div>
-    <p class="muted">可一起选择 CUE 和轨道文件，或 CCD 和同名 IMG。轨道分布在子目录时请选择文件夹。换盘只对本次游玩生效。</p>
+    <p class="muted">可直接选择 ISO 或 NRG 镜像。CUE 需配套轨道文件，CCD 需同名 IMG。轨道分布在子目录时请选择文件夹。换盘只对本次游玩生效。</p>
     <p id="live-disc-status" role="status"></p>`
   parent.append(panel)
   const drive = panel.querySelector<HTMLInputElement>('#live-disc-drive')!,
@@ -33,7 +33,7 @@ export function createLiveDiscControls(parent: HTMLElement) {
         const sheets = media.filter(isDiscSheet)
         const choices = sheets.length ? sheets : media
         if (!media.includes(cue)) {
-          if (choices.length !== 1) throw new Error(choices.length ? '请填写要换入的光盘路径，再次选择这些文件。' : '请选择 ISO，或一起选择 CUE／CCD 与配套轨道文件。')
+          if (choices.length !== 1) throw new Error(choices.length ? '请填写要换入的光盘路径，再次选择这些文件。' : '请选择 ISO 或 NRG，或一起选择 CUE／CCD 与配套轨道文件。')
           cue = choices[0]!
         }
       }

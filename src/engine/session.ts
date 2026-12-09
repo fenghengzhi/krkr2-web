@@ -4397,7 +4397,7 @@ export class EngineSession {
       if (++count % 4096 === 0) { await this.deps.yieldToHost(); this.control.check() }
     }
     this.control.check()
-    // A sheet and its referenced ISO describe one disc. Bare ISOs are
+    // A sheet and its referenced ISO describe one disc. Standalone images are
     // considered when there is no sheet to describe the imported media.
     return [...(sheets.size ? sheets : images)]
   }

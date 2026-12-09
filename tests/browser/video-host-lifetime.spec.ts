@@ -41,6 +41,7 @@ for (const name of [
   'cue-callback-barrier',
   'switch-pause-clock',
   'switch-audio-duration',
+  'public-seek-index',
 ] as const satisfies readonly WebVideoLifetimeCase[])
   test(`browser video resources: ${name}`, async ({ page }) => {
     const errors: string[] = []
@@ -81,7 +82,7 @@ for (const name of [
     expect(result.revokedUrls).toBe(result.createdUrls)
     expect(result.connected).toBe(
       name === 'cue-callback-barrier' ? 5 : ['switch-pause-clock', 'switch-audio-duration'].includes(name) ? 3 :
-        ['shutdown-failure', 'supersede-first-frame', 'cancel-failure', 'hidden-first-frames'].includes(name) ? 2 : 1,
+        ['shutdown-failure', 'supersede-first-frame', 'cancel-failure', 'hidden-first-frames', 'public-seek-index'].includes(name) ? 2 : 1,
     )
     expect(result.observerCloses).toBe(1)
     expect([
@@ -95,6 +96,7 @@ for (const name of [
     if (name === 'cue-callback-barrier') expect(result.cueEvidence).toHaveLength(6)
     if (name === 'switch-pause-clock') expect(result.switchEvidence).toHaveLength(5)
     if (name === 'switch-audio-duration') expect(result.switchEvidence).toHaveLength(2)
+    if (name === 'public-seek-index') expect(result.switchEvidence).toHaveLength(3)
     if (name === 'cancel-failure') {
       expect(result.cancelledResources).toMatchObject({ audio: 0, urls: 0, frames: 0, videos: 0 })
       expect(result.cancelledResources?.error).toContain('video-audio-close')

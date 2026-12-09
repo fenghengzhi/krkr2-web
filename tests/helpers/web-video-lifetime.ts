@@ -20,6 +20,7 @@ export type WebVideoLifetimeCase =
   | 'cue-callback-barrier'
   | 'switch-pause-clock'
   | 'switch-audio-duration'
+  | 'public-seek-index'
 const check = (value: unknown, message: string) => {
   if (!value) throw new Error(message)
 }
@@ -235,6 +236,70 @@ export async function exerciseWebVideoLifetime(name: WebVideoLifetimeCase, bytes
         (await rejected(open())).includes('video-insert-primary'),
         'Cleanup replaced insertion error',
       )
+    } else if (name === 'public-seek-index') {
+      const timeline = await readVideoTimeline(bytes)
+      if (!timeline || timeline.times.length !== 18) throw new Error('Expected the real 18-frame colour movie')
+      let epoch = 0
+      for (const property of ['position', 'frame'] as const) {
+        epoch++
+        await send({ op: 'open', id: 7, epoch, name: 'colors.mp4', bytes, timeline,
+          settings: { ...defaultVideoSettings(), mode: 1, visible: true } })
+        await send({ op: 'pause', id: 7, epoch })
+        const element = node.querySelector('video')!,
+          ranges = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, 'seekable')!.get!,
+          clock = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, 'currentTime')!,
+          writes: number[] = []
+        let limited = true, end = 0.25, reads = 0
+        // Delay only visibility of the native index. The bytes, real decoder,
+        // currentTime setter, seek events, rVFC and pixels stay untouched.
+        Object.defineProperty(element, 'seekable', { configurable: true, get() {
+          reads++
+          return limited ? { length: 1, start: () => 0, end: () => end } : ranges.call(element)
+        } })
+        Object.defineProperty(element, 'currentTime', { configurable: true,
+          get() { return clock.get!.call(element) as number },
+          set(value: number) { writes.push(value); clock.set!.call(element, value) },
+        })
+        let settled = false
+        const requested = send({ op: 'seek', id: 7, epoch, ...(property === 'position' ? { position: 1000 } : { frame: 12 }) })
+        void requested.then(() => { settled = true }, () => { settled = true })
+        await until(() => reads >= 2)
+        check(!settled && writes.length === 0 && element.currentTime === 0,
+          'The public target was replaced by an incomplete index endpoint')
+        const whileWaiting = (await send({ op: 'inspect', id: 7, epoch })).snapshot
+        limited = false // The existing bounded recheck observes the real range.
+        const result = await requested, event = result.events.find((event) => event.type === 'frame')
+        check(result.snapshot?.position === 1000 && result.snapshot.status === 'pause' &&
+          writes.length === 1 && writes[0] === 1 && !element.seeking && element.currentTime === 1,
+        'A public seek failed to preserve its selected target')
+        if (!event || event.type !== 'frame' || !event.pixels) throw new Error('No actual selected target image')
+        const context = new OffscreenCanvas(64, 48).getContext('2d', { willReadFrequently: true })!
+        context.drawImage(element, 0, 0)
+        const rgba = context.getImageData(0, 0, 64, 48).data
+        check(rgba.length === event.pixels.data.length && rgba.every((value, index) => value === event.pixels!.data[index]),
+          'The production target differs from the complete native decoded image')
+        for (let at = 0; at < rgba.length; at += 4)
+          check(rgba[at]! < 15 && rgba[at + 1]! < 15 && rgba[at + 2]! > 240 && rgba[at + 3] === 255,
+            'The real target is not the authored blue frame')
+        switchEvidence.push({ phase: 'public-' + property, whileWaiting, snapshot: result.snapshot,
+          writes: writes.slice(), rgba: Array.from(rgba) })
+        if (property === 'frame') {
+          limited = true; end = 1.1; const before = reads, written = writes.length
+          const pending = rejected(send({ op: 'seek', id: 7, epoch, position: 1250 }))
+          await until(() => reads >= before + 2)
+          const newer = await send({ op: 'seek', id: 7, epoch: ++epoch, position: 500 })
+          check((await pending).includes('superseded'), 'The newer target did not retire the older index wait')
+          check(newer.snapshot?.position === 500 && writes.length === written + 1 && writes.at(-1) === 0.5,
+            'The old index waiter issued a late setter over the new target')
+          const beforeClose = reads
+          const closing = rejected(send({ op: 'seek', id: 7, epoch, position: 1250 }))
+          await until(() => reads >= beforeClose + 2)
+          await send({ op: 'close', id: 7, epoch: ++epoch })
+          check((await closing).includes('cancelled'), 'A closed movie retained its incomplete index wait')
+          check(writes.length === written + 1, 'Closing the movie issued the old requested setter')
+          switchEvidence.push({ phase: 'superseded-and-closed', position: newer.snapshot!.position, writes: writes.slice() })
+        }
+      }
     } else if (name === 'switch-audio-duration') {
       const timeline = await readVideoTimeline(bytes)
       if (!timeline || timeline.audioStreams !== 2 || timeline.videoStreams !== 1)

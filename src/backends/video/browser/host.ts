@@ -22,7 +22,7 @@ import type { CursorRasterLayer, CursorScene } from '../../input/cursor.ts'
 import { selectVideoTimeline } from '../../../formats/video/mp4.ts'
 import { legacyVideoFormat } from '../legacy/format.ts'
 import { VideoEncodedResources, type VideoEncodedSource, type VideoEncodedVariant } from './encoded-source.ts'
-import { VideoSampleHistory, videoSeekTime, waitForClockPresentation, type ClockPresentationTarget } from './clock-seek.ts'
+import { VideoSampleHistory, videoSeekTime, videoSeekIndexPending, seekVideoClock, waitForClockPresentation, type ClockPresentationTarget } from './clock-seek.ts'
 import { VideoPeriod } from '../../../engine/media/video-period.ts'
 import { pauseVideoForClock, recoverVideoFirstFrame } from './first-frame-recovery.ts'
 import {
@@ -66,6 +66,7 @@ interface Movie {
   period: VideoPeriod
   prepareToken: number
   seeking: boolean
+  seekOperation?: object
   firstFrameRecovery?: ReturnType<typeof recoverVideoFirstFrame>
   abort: AbortController
   audio: ReturnType<WebAudioHost['connectMedia']>
@@ -667,6 +668,7 @@ export class WebVideoHost {
     ready: () => boolean,
     start?: () => void,
     recheckInterval?: number,
+    timeoutMessage = `Video ${name} timed out`,
   ): Promise<void> {
     if (ready() && !start) return
     return new Promise((resolve, reject) => {
@@ -692,7 +694,7 @@ export class WebVideoHost {
           ),
         cancel = () => done(new Error('Video operation cancelled'))
       const cancelTimeout = this.timeouts.start(15000, () =>
-        done(new Error(`Video ${name} timed out`)),
+        done(new Error(timeoutMessage)),
       )
       movie.element.addEventListener(name, success)
       movie.element.addEventListener('error', failure, { once: true })
@@ -716,51 +718,65 @@ export class WebVideoHost {
       }
     })
   }
-  private async seek(movie: Movie, position: number): Promise<void> {
+  private async seek(movie: Movie, position: number, resolvedTarget = false): Promise<void> {
     if (!Number.isFinite(position) || position < 0 || position > movie.element.duration * 1000)
       throw new Error('Video position is outside the stream')
-    return this.seekSeconds(movie, position / 1000)
+    return this.seekSeconds(movie, position / 1000, false, resolvedTarget)
   }
-  private async seekSeconds(movie: Movie, time: number, exact = false): Promise<void> {
+  private async seekTarget(movie: Movie, time: number): Promise<number> {
+    const epoch = movie.epoch, current = () => {
+      if (movie.disposed || movie.epoch !== epoch) throw new Error('Video seek was closed or superseded')
+    }
+    current()
+    // An already initiated same-target DOM seek needs its seeked/data wait,
+    // not another index acquisition or setter. The clock gate still checks
+    // the final stopped position before publishing the result.
+    if (Math.abs(movie.element.currentTime - time) <= 1e-8) return time
+    if (videoSeekIndexPending(movie.element, movie.timeline, time))
+      await this.wait(movie, 'progress', () => {
+        current()
+        return !videoSeekIndexPending(movie.element, movie.timeline, time)
+      }, undefined, 100, `Video seekable index did not reach ${time} seconds`)
+    current()
+    return videoSeekTime(movie.element, time)
+  }
+  private async seekSeconds(movie: Movie, time: number, exact = false, resolvedTarget = false): Promise<void> {
+    const epoch = movie.epoch
     if (!Number.isFinite(time) || time < 0 || time > movie.element.duration)
       throw new Error('Video position is outside the stream')
-    if (exact && !movie.element.seeking && movie.element.currentTime === time) return
-    const target = videoSeekTime(movie.element, time)
+    if (exact && !movie.element.seeking && movie.element.readyState >= 2 && movie.element.currentTime === time) return
+    const target = exact || resolvedTarget ? videoSeekTime(movie.element, time) : await this.seekTarget(movie, time)
+    if (movie.disposed || movie.epoch !== epoch) throw new Error('Video seek was closed or superseded')
     if (exact && target !== time) throw new Error('Selected track cannot seek to the current video position')
+    if (resolvedTarget && target !== time) throw new Error('Video seek target is no longer addressable')
     time = target
+    const operation = movie.seekOperation = {}
     movie.seeking = true
     this.cancelFrame(movie)
     try {
-      const playing = !movie.element.paused
-      if (Math.abs(movie.element.currentTime - time) > 1e-8)
-        await this.wait(
-          movie,
-          'seeked',
-          // A playing clock has already advanced when seeked reaches the
-          // main thread. Frozen 093 media events show successful seeks at
-          // 2.002–2.011 s for a 2 s target; equality then waits until timeout.
-          // Paused candidates require the exact addressable media clock. The
-          // browser cannot return to zero before its first seekable position.
-          () => !movie.element.seeking && movie.element.readyState >= 2 &&
-            (playing ? movie.element.currentTime >= time - 1e-6
-              : Math.abs(movie.element.currentTime - time) < 1e-6),
-          () => {
-            movie.element.currentTime = time
-          },
-        )
+      await seekVideoClock(movie.element, time, (ready, start) => this.wait(movie, 'seeked', () => {
+        if (movie.disposed || movie.epoch !== epoch) throw new Error('Video seek was closed or superseded')
+        return ready()
+      }, start, 100))
     } finally {
-      movie.seeking = false
-      this.arm(movie)
+      // An older waiter may settle after another public seek has started.
+      // Only its owner can clear the new seek's playback/cue barrier.
+      if (movie.seekOperation === operation) {
+        movie.seekOperation = undefined
+        movie.seeking = false
+        this.arm(movie)
+      }
     }
   }
   private async seekClockPresented(movie: Movie, position: number, current: () => void, exactSeconds?: number,
-    target?: ClockPresentationTarget): Promise<void> {
+    target?: ClockPresentationTarget, resolvedTarget = false): Promise<void> {
     current()
     // A selected-track replacement must preserve its frozen old-graph clock,
     // including when the new track cannot address it. Only public/startup
     // seeks adopt the nearest position in the media element's seekable ranges.
-    if (exactSeconds === undefined) position = videoSeekTime(movie.element, position / 1000) * 1000
-    const seek = () => exactSeconds === undefined ? this.seek(movie, position) : this.seekSeconds(movie, exactSeconds, true)
+    if (exactSeconds === undefined && !resolvedTarget) position = await this.seekTarget(movie, position / 1000) * 1000
+    current()
+    const seek = () => exactSeconds === undefined ? this.seek(movie, position, true) : this.seekSeconds(movie, exactSeconds, true)
     // A true no-op has no seek event or new compositor submission to await.
     if (!movie.element.seeking && movie.element.readyState >= 2 &&
         Math.abs(movie.element.currentTime * 1000 - position) <= 0.00001 &&
@@ -777,8 +793,10 @@ export class WebVideoHost {
         : undefined, target)
   }
   private async seekPresented(movie: Movie, position: number, frameSeek = false): Promise<void> {
-    position = videoSeekTime(movie.element, position / 1000) * 1000
-    const epoch = movie.epoch, timeline = movie.timeline!, target = videoFrameAt(timeline, position)
+    const epoch = movie.epoch
+    position = await this.seekTarget(movie, position / 1000) * 1000
+    this.current(movie, epoch)
+    const timeline = movie.timeline!, target = videoFrameAt(timeline, position)
     // A normal time seek still selects the containing source sample. Firefox
     // can report the requested clock inside that sample (the frozen interleaved
     // stream reports 1 s between PTS 0.938070 and 1.021403), not its exact PTS.
@@ -788,7 +806,7 @@ export class WebVideoHost {
       frameSeek ? undefined : {
         contains: (time) => videoReportedFrameAt(timeline, time) === target,
         exact: (time) => videoPresentedFrameAt(timeline, time) === target,
-      })
+      }, true)
   }
   private async seekRetainedFrame(movie: Movie, position: number, expected: Pixels, historicalPresentation?: number,
     exactSeconds?: number, requireFresh = false): Promise<void> {

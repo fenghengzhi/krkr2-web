@@ -1139,11 +1139,21 @@ jobs:
         run: |
           node --import tsx --test --test-reporter=tap --test-name-pattern=device-picked \
             tests/integration/storage-selector.test.ts | tee out/ci/game-device-files.tap
-      - name: Check CloneCD game tracks, playback and disc changes
+      - name: Check CloneCD and Nero game tracks, playback and disc changes
         if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
         run: |
           node --import tsx --test --test-concurrency=2 --test-reporter=tap \
-            tests/conformance/clone-cd.test.ts tests/integration/clone-cd.test.ts | tee out/ci/game-clone-cd.tap
+            tests/conformance/clone-cd.test.ts tests/integration/clone-cd.test.ts \
+            tests/conformance/nero-disc.test.ts tests/integration/nero-game.test.ts | tee out/ci/game-clone-cd.tap
+      - name: Read libcdio's original Nero music and XA data images
+        if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
+        run: |
+          base=https://raw.githubusercontent.com/libcdio/libcdio/0451033ae49d34810c8c54c9fa17d3614899e877/test/data
+          mkdir -p out/ci/nero-reference
+          for file in p1.nrg videocd.nrg; do
+            curl --fail --location --retry 3 --silent --show-error "$base/$file" -o "out/ci/nero-reference/$file"
+          done
+          node --import tsx tests/probes/nero-reference.ts 2>&1 | tee out/ci/nero-reference/readback.log
       - name: Check click and touch input, movie pause events and seeking
         if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
         run: |
@@ -1193,6 +1203,8 @@ jobs:
           name: game-loading-and-playback
           path: |
             out/ci/game-*.tap
+            out/ci/nero-reference/readback.json
+            out/ci/nero-reference/readback.log
             out/ci/vorbis-speakers/
             out/ci/cdda-mp3/
           if-no-files-found: warn

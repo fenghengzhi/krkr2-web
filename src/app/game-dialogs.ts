@@ -244,6 +244,10 @@ export function createGameDialogs(actions: DialogActions) {
       input.setAttribute('aria-describedby', prompt.id)
       label.htmlFor = input.id
       view.input = input
+      // Stock TVPInputQuery uses VCL InputQuery's single-line edit with
+      // AutoSelect. Seed only the first presentation; hide() subsequently
+      // retains the player's actual caret/selection across child scopes.
+      view.selection = [0, input.value.length, 'forward']
       form.append(label, input)
     }
     if (request.kind === 'input-string' || request.kind === 'storage-selector') {

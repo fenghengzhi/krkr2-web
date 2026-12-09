@@ -116,7 +116,7 @@ async function locateGame(entries: readonly Resource[], selection: ProjectLocati
 export function discOnlyInput(names: readonly string[]): boolean {
   const cloneCd = names.some((name) => /\.ccd$/i.test(name))
   return names.some(isDiscMedium) &&
-    names.every((name) => /\.(?:iso|cue|ccd|bin|img|wav|mp3|aif[fc]?|flac|txt|md|reg)$/i.test(name) || (cloneCd && /\.sub$/i.test(name)))
+    names.every((name) => /\.(?:iso|nrg|cue|ccd|bin|img|wav|mp3|aif[fc]?|flac|txt|md|reg)$/i.test(name) || (cloneCd && /\.sub$/i.test(name)))
 }
 export async function prepareProject(resources: Resource[], requested: ProjectSelection, reader: ArchiveReader,
   checkpoint: () => Promise<void>, entry = 'startup.tjs', discs?: readonly CddaDisc[],

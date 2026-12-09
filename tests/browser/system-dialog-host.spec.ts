@@ -213,6 +213,11 @@ test('inputString retains Unicode and distinguishes empty confirmation from Esca
     request(2),
   )
   await expect(page.getByLabel('输入内容', { exact: true })).toHaveValue('初始値🙂')
+  await expect(page.locator(input)).toBeFocused()
+  expect(await page.locator(input).evaluate((node: HTMLInputElement) =>
+    [node.selectionStart, node.selectionEnd])).toEqual([0, '初始値🙂'.length])
+  await page.keyboard.type('ALICE')
+  await expect(page.locator(input)).toHaveValue('ALICE')
   await page.locator(input).fill('')
   await page.keyboard.press('Enter')
   expect(await page.evaluate(() => window.systemDialogHost.actions())).toEqual([
@@ -289,6 +294,12 @@ test('a child request and temporary Window coverage retain the parent input, sel
   await page
     .locator(input)
     .evaluate((node: HTMLInputElement) => node.setSelectionRange(1, 4, 'backward'))
+  await page.evaluate((request) => {
+    window.systemDialogHost.update(request, [5])
+    window.systemDialogHost.state(false); window.systemDialogHost.state(true)
+  }, request(5))
+  expect(await page.locator(input).evaluate((node: HTMLInputElement) =>
+    [node.selectionStart, node.selectionEnd, node.selectionDirection])).toEqual([1, 4, 'backward'])
   await page.evaluate(
     (request) => {
       window.systemDialogHost.clearFocusChanges()

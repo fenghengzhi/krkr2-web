@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { hasClockAlignedPresentation, VideoSampleHistory, videoSeekTime, waitForClockPresentation,
+import { hasClockAlignedPresentation, VideoSampleHistory, videoSeekTime, videoSeekIndexPending, seekVideoClock, waitForClockPresentation,
   type ClockPresentationSource, type ClockPresentationTarget } from '../../src/backends/video/browser/clock-seek.ts'
 import type { VideoTimeline } from '../../src/engine/ports/video.ts'
 import { videoFrameAt, videoPresentedFrameAt, videoReportedFrameAt } from '../../src/engine/media/video-time.ts'
@@ -28,6 +28,49 @@ test('finite video seeks use the nearest addressable clock and preserve the medi
   assert.equal(videoSeekTime(offset, -1), -1, 'Invalid public requests still reach normal validation')
   assert.equal(videoSeekTime(offset, 7), 7, 'No permissive end-of-stream fallback')
   assert.equal(videoSeekTime(seekable([[Number.NaN, 6]]), 0), 0)
+})
+
+test('a complete movie waits for an incomplete seekable prefix without changing real gaps or empty-edit origins', () => {
+  const timeline: VideoTimeline = { times: [0, 1000, 2000, 3000, 4000, 5000], duration: 6000,
+    frameDuration: 1000, videoStreams: 1, audioStreams: 1 }
+  assert.equal(videoSeekIndexPending(seekable([[0, 1]], 0, 6), timeline, 3), true)
+  assert.equal(videoSeekIndexPending(seekable([], 0, 6), timeline, 3), true)
+  assert.equal(videoSeekIndexPending(seekable([[0, 6]], 0, 6), timeline, 3), false)
+  assert.equal(videoSeekIndexPending(seekable([[0, 1], [3, 6]], 0, 6), timeline, 2), false)
+  assert.equal(videoSeekTime(seekable([[0, 1], [3, 6]], 0, 6), 2), 1)
+  assert.equal(videoSeekIndexPending(seekable([[2, 4]], 3, 6), timeline, 5), false, 'A moving range is not an initial index prefix')
+  assert.equal(videoSeekIndexPending(seekable([[0, 1]], 0, 6), undefined, 3), false)
+  assert.equal(videoSeekIndexPending(seekable([[0, 1]], 0, 6), timeline, 6), false, 'No new sample at video EOF')
+  assert.equal(videoSeekIndexPending(seekable([[0, 1]], 0, 8), timeline, 7), false, 'An audio-only tail is not an indexed video interval')
+  const edited = { ...timeline, times: [1000 / 6, 1000, 2000, 3000, 4000, 5000] }
+  assert.equal(videoSeekIndexPending(seekable([[0.166667, 1]], 0, 6), edited, 3), true)
+  assert.equal(videoSeekIndexPending(seekable([[0.166667, 6]], 0, 6), edited, 0), false)
+  assert.equal(videoSeekTime(seekable([[0.166667, 6]], 0, 6), 0), 0.166667)
+})
+
+test('a matching media clock joins a pending seek or decoded-data wait without reissuing its setter', async () => {
+  for (const mode of ['seeking', 'decoding', 'changed', 'playing', 'complete'] as const) {
+    let clock = mode === 'changed' || mode === 'playing' ? 0 : 2, writes = 0, settled = false
+    const state = { paused: mode !== 'playing', seeking: mode === 'seeking', readyState: mode === 'decoding' ? 1 : 4,
+      get currentTime() { return clock }, set currentTime(value: number) { writes++; clock = value; state.seeking = true } },
+      waiting: { ready?: () => boolean; finish?: () => void } = {},
+      work = seekVideoClock(state, 2, (ready, start) => {
+        waiting.ready = ready; start?.()
+        return new Promise<void>((resolve) => { waiting.finish = resolve })
+      }).then(() => { settled = true })
+    await Promise.resolve()
+    assert.equal(writes, mode === 'changed' || mode === 'playing' ? 1 : 0, mode)
+    if (mode !== 'complete') {
+      assert.equal(settled, false, mode); assert(waiting.ready)
+      assert.equal(waiting.ready(), false)
+      state.seeking = false; state.readyState = 4
+      if (mode === 'playing') clock = 2.011
+      assert.equal(waiting.ready(), true, mode)
+      waiting.finish!()
+    } else assert.equal(waiting.ready, undefined)
+    await work
+    assert.equal(settled, true)
+  }
 })
 
 /** Controlled media/callback boundaries; real decoding and complete RGBA
