@@ -18,4 +18,4 @@ DivX 3 原始 AVI 的独立解码结果中，第 8、40 帧的一个编号色块
 
 同一份 Firefox 报告中，两个文件夹导入用例都从书签读到了剧情进度 7，随后再次点击「保存」时，原版 KAG 没有接受选择。两次点击落在相同坐标。KAG 会锁住刚选过的位置，直到鼠标移开。验收现在让鼠标移开后重新进入链接，确认 KAG 命中目标再点击，并继续核对访问次数和槽位内容。[浏览器存档验收](../../tests/browser/native-saves.spec.ts)
 
-本批改动等待 GitHub-hosted Actions 验证。
+第 187 至 189 批已合并推送至 GitHub。托管运行对应提交 `622565fefe94e43517cb653b0f1fe6c33a811502`，登记时为 `queued`，结果留到下次取回。[合并验证](https://github.com/fenghengzhi/krkr2-web/actions/runs/48192809837)

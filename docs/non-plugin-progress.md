@@ -4,6 +4,8 @@
 
 第 189 批针对 Firefox 中 WMV1 画面提前一帧的问题，统一转码输出的影片和视频轨时基，并修订了阻断 VC-1 与 DivX 3 播放验收的制片步骤。结果待托管验证。[189 实现与托管证据](decisions/189-cutscene-timing.md)
 
+第 187 至 189 批已随提交 `622565f` 一起推送。合并验证登记时为 `queued`，下一次继续时取回结果。[第 187 至 189 批托管验证](https://github.com/fenghengzhi/krkr2-web/actions/runs/48192809837)
+
 第 188 批修订缩略图书签覆盖、嵌套菜单的键盘导航及影片定位，再次使用真实播放和读档操作核对 MIDI 与原版 KAG。第 180 批 Firefox 第 2 分片的原始日志已取回，记录了 322 项通过、27 项失败和 58 项未报告。[188 实现与托管证据](decisions/188-bookmark-overwrites-and-playback.md)
 
 第 187 批修订第 186 批的构建错误、原版不透明图层淡出像素、菜单快捷键及暂停期间的存档验收。第 173 至 186 批均已返回失败结论。[187 实现与托管证据](decisions/187-hosted-build-and-gameplay.md)
