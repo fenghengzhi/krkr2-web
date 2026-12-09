@@ -4,6 +4,8 @@
 
 第 190 批修订图层遮罩与透明颜色叠加、主触点按下前的按钮悬停，以及远程配乐定位期间的停止验收。取回的第 180 批 Firefox 和 WebKit 两份报告中，434 项通过、11 项失败、1 项跳过，48 项没有结果。[190 实现与托管证据](decisions/190-layer-masks-touch-and-streamed-audio.md)
 
+第 190 批提交 `13bb9e0` 的托管验证登记时为 `pending`，下次取回结果。[第 190 批托管验证](https://github.com/fenghengzhi/krkr2-web/actions/runs/48195012058)
+
 第 189 批针对 Firefox 中 WMV1 画面提前一帧的问题，统一转码输出的影片和视频轨时基，并修订了阻断 VC-1 与 DivX 3 播放验收的制片步骤。结果待托管验证。[189 实现与托管证据](decisions/189-cutscene-timing.md)
 
 第 187 至 189 批已随提交 `622565f` 一起推送。合并验证登记时为 `queued`，下一次继续时取回结果。[第 187 至 189 批托管验证](https://github.com/fenghengzhi/krkr2-web/actions/runs/48192809837)
