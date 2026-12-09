@@ -29,8 +29,10 @@ function transitionEventObserve(id){
    global.transitionEventIdentities=global.transitionEventIdentities && dest===global.transitionEventFore && src===global.transitionEventBack;
   };
   w.visible=true;
-  fore.beginTransition("crossfade",true,back,%[time:100,selfupdate:true,callback:global.transitionEventClock]);
-  System.eventDisabled=true;global.transitionEventTick=100;
+  var clock=%[tick:0,read:function(){return this.tick;}];
+  fore.beginTransition("crossfade",true,back,%[time:100,selfupdate:true,
+   callback:id=="transition-events-snapshot"?(clock.read incontextof clock):global.transitionEventClock]);
+  System.eventDisabled=true;global.transitionEventTick=100;clock.tick=100;
   if(id=="transition-events-snapshot")shot.piledCopy(0,0,root,0,0,2,1);else w.update();
   shot.piledCopy(0,0,root,0,0,2,1);
   var blocked=[global.transitionEventDone,int(root.children[0]===fore),int(fore.visible),int(back.visible),int(shot.getMainPixel(0,0)==0x2070b0)].join("|");
@@ -51,6 +53,7 @@ function transitionEventObserve(id){
 export const transitionEventsGameSource = String.raw`
 var transitionStoryTick=0,transitionStoryPhase=0,transitionStoryBlocked=[],transitionStoryVisits=0;
 var transitionStoryTimer,transitionStoryShot;
+var transitionStoryClockOwner=%[value:0,read:function(){return this.value;}];
 function transitionStoryClock(){return global.transitionStoryTick;}
 function transitionStoryArm(){
  global.transitionStoryTimer.interval=40;global.transitionStoryTimer.enabled=true;
@@ -59,7 +62,7 @@ function transitionStoryAdvance(){
  if(kag.conductor.status!=2 || kag.conductor.lastTagName!="wt")return;
  global.transitionStoryTimer.enabled=false;
  var fore=kag.fore.base,back=kag.back.base;
- System.eventDisabled=true;global.transitionStoryTick=100;kag.update();
+ System.eventDisabled=true;global.transitionStoryTick=100;global.transitionStoryClockOwner.value=100;kag.update();
  global.transitionStoryShot.piledCopy(0,0,fore,0,0,640,480);
  global.transitionStoryBlocked.add([kag.conductor.status,kag.transCount,int(fore.inTransition),int(kag.fore.base===fore),
   int(fore.visible),int(back.visible),global.transitionStoryShot.getMainPixel(8,8)].join("|"));
@@ -82,7 +85,7 @@ export const transitionEventsStory = String.raw`[image layer=base page=fore stor
 *blue
 [backlay]
 [image layer=base page=back storage=transition-blue]
-[eval exp="global.transitionStoryTick=0"]
+[eval exp="global.transitionStoryTick=0,global.transitionStoryClockOwner.value=0"]
 [trans method=crossfade time=100 selfupdate=1 callback=&transitionStoryClock]
 [eval exp="transitionStoryArm()"]
 [wt canskip=false]
@@ -94,8 +97,8 @@ export const transitionEventsStory = String.raw`[image layer=base page=fore stor
 *green
 [backlay]
 [image layer=base page=back storage=transition-green]
-[eval exp="global.transitionStoryTick=0"]
-[trans method=crossfade time=100 selfupdate=1 callback=&transitionStoryClock]
+[eval exp="global.transitionStoryTick=0,global.transitionStoryClockOwner.value=0"]
+[trans method=crossfade time=100 selfupdate=1 callback="&(transitionStoryClockOwner.read incontextof transitionStoryClockOwner)"]
 [eval exp="transitionStoryArm()"]
 [wt canskip=false]
 *green-ready|Green scene

@@ -1,5 +1,7 @@
 # 当前实现范围
 
+ZIP 或目录中的游戏可以与单独导入的 XP3 补丁一起启动。玩家选择的补丁按原名放入程序目录，原版 KAG 按自己的编号规则读取。游戏库沿用保存时选定的补丁。第 205 批同时接入 Windows-1250 和 Windows-1254，并修订自定义转场时钟和条件配乐的起播，等待托管验收。[外置补丁与游戏验收](../decisions/205-external-kag-patches-and-playback.md)
+
 ZIP 读取器已接入 BZIP2 成员（方法 12），覆盖游戏资源、游戏库重开和桌面存档导入。单次整文件读取沿用 64 MiB 上限，更大的资源可通过分段接口读取。第 204 批同时修订 KAG 转场等待和 MIDI、CDDA 配乐循环，等待托管验收。[实现范围与托管验证](../decisions/204-bzip2-games-transition-events-and-music.md)
 
 单区段 Nero NRG 游戏盘现可直接导入，也可放在 ZIP 发行包内。数据轨沿用 ISO 9660、Joliet 或 UDF 读取器，游戏可按原轨号播放立体声 CD 音轨。启动、换盘、配乐和刷新后读档已加入第 203 批托管验收。[NRG 实现范围与验证记录](../decisions/203-nero-discs-name-entry-and-cutscenes.md)

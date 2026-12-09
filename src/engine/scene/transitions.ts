@@ -294,8 +294,13 @@ export class SceneTransitions {
           yield* this.finishByHandler(state)
           continue
         }
-        if (state.hasCallback)
-          yield { target: state.destination, method: '__transitionTick', args: [state.token] }
+        if (state.hasCallback) {
+          // GetTransTick is a direct option callback, not a Layer event.
+          // Explicit completion still reads it while events are disabled.
+          if (state.owned && this.bridge)
+            yield { kind: 'invoke', callback: this.bridge, args: [state.owned, 4n, BigInt(state.token)] }
+          else yield { target: state.destination, method: '__transitionTick', args: [state.token] }
+        }
         if (this.states.get(state.destination) !== state) continue
         const tick = state.hasCallback ? state.tick : this.now()
         state.started ??= tick

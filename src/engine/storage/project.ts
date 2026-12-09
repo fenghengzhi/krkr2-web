@@ -4,7 +4,7 @@ import { StorageResolver } from './resolver.ts'
 import { zipNameEncoding, type ZipNameEncoding } from '../../formats/zip/names.ts'
 import { legacyNameEncoding, type LegacyNameEncoding } from '../../formats/text/legacy-names.ts'
 import { scriptEncoding, type ScriptEncoding } from '../script/text-encoding.ts'
-import { discAddress, extractStoragePath, nativeDiscPath, parseStoragePath, storageDirectoryPath, storageFilePath, toPublicStoragePath } from './public-path.ts'
+import { discAddress, extractStorageName, extractStoragePath, nativeDiscPath, normalizeResourcePath, parseStoragePath, storageDirectoryPath, storageFilePath, toPublicStoragePath } from './public-path.ts'
 
 /** Host startup configuration; these are not TJS Storages properties. */
 export interface GameEncodings {
@@ -37,11 +37,28 @@ export function copyGameEncodings(value: GameEncodings): GameEncodings {
     ...(registryFile === undefined ? {} : { registryFile }),
   }
 }
+interface GamePatches { externalPatches?: readonly string[] }
 export type ProjectSelection = ({ mode: 'collection' } |
   { mode: 'auto'; executableDirectory?: string; executable?: string } |
-  { mode: 'root'; directory: string; executableDirectory?: string; executable?: string; distribution?: string; bootDisc?: string }) & GameEncodings
+  { mode: 'root'; directory: string; executableDirectory?: string; executable?: string; distribution?: string; bootDisc?: string }) & GameEncodings & GamePatches
 /** Frozen logical addresses, relative to the imported namespace. */
-export interface GameProject { directory: string; executableDirectory: string; executable?: string; distribution?: string; bootDisc?: string }
+export interface GameProject extends GamePatches { directory: string; executableDirectory: string; executable?: string; distribution?: string; bootDisc?: string }
+
+function copyPatches(value: unknown): GamePatches {
+  if (value === undefined) return {}
+  if (!Array.isArray(value) || value.length > 10000) throw new Error('无效的外置补丁列表。')
+  if (!value.length) return {}
+  const names = new Set<string>(), paths: string[] = []
+  for (const input of value) {
+    if (typeof input !== 'string' || input.length > 4096 || input.includes('>')) throw new Error('无效的外置补丁路径。')
+    const path = normalizeResourcePath(input), name = extractStorageName(path).toLowerCase()
+    if (!/^patch(?:[2-9]|[1-9]\d+)?\.xp3$/.test(name)) throw new Error('外置补丁应使用 patch.xp3、patch2.xp3 等原版文件名。')
+    if (names.has(name)) throw new Error('选中了同名外置补丁：' + name)
+    names.add(name)
+    paths.push(path)
+  }
+  return { externalPatches: Object.freeze(paths.sort()) }
+}
 
 function directory(value: unknown): string {
   if (typeof value !== 'string' || value.length > 4096) throw new Error('Invalid project directory')
@@ -79,12 +96,13 @@ export function copyGameProject(value?: GameProject): GameProject | undefined {
   if (value === undefined) return undefined
   if (!value || typeof value !== 'object') throw new Error('Invalid game project')
   const executableDirectory = directory(value.executableDirectory)
-  const result = { directory: directory(value.directory), executableDirectory,
+  const result = { directory: directory(value.directory), executableDirectory, ...copyPatches(value.externalPatches),
     ...(value.executable === undefined ? {} : { executable: executablePath(value.executable, executableDirectory) }),
     ...(value.bootDisc === undefined ? {} : { bootDisc: bootDiscPath(value.bootDisc) }),
     ...(value.distribution === undefined ? {} : { distribution: distributionPath(value.distribution) }) }
   if (result.executableDirectory.includes('>')) throw new Error('Executable directory cannot be inside an archive')
   const drive = discAddress(result.executableDirectory)?.drive
+  if (drive && result.externalPatches) throw new Error('启动光盘是只读的，请选择安装目录或 ZIP 游戏后添加外置补丁。')
   if (Boolean(drive) !== Boolean(result.bootDisc) || discAddress(result.directory)?.drive !== drive ||
       (result.executable && discAddress(result.executable)?.drive !== drive))
     throw new Error('Disc project paths must refer to the same boot disc')
@@ -93,7 +111,8 @@ export function copyGameProject(value?: GameProject): GameProject | undefined {
 export function copyProjectSelection(value?: ProjectSelection): ProjectSelection {
   if (value === undefined) return { mode: 'collection' }
   if (!value || typeof value !== 'object') throw new Error('Invalid project selection')
-  const encodings = copyGameEncodings(value)
+  const encodings = copyGameEncodings(value), patches = copyPatches(value.externalPatches)
+  if (value.mode === 'collection' && patches.externalPatches) throw new Error('请先选择游戏位置，再添加外置补丁。')
   if (value.mode === 'collection') return { mode: 'collection', ...encodings }
   if (value.mode !== 'auto' && value.mode !== 'root') throw new Error('Unknown project selection')
   const executableDirectory = directory(value.executableDirectory ?? '')
@@ -115,10 +134,10 @@ export function copyProjectSelection(value?: ProjectSelection): ProjectSelection
       launcher = { executable: relativeZip ? value.executable.replaceAll('\\', '/') : normalized }
     }
   }
-  if (value.mode === 'root') return { mode: 'root', directory: directory(value.directory), executableDirectory, ...launcher, ...encodings,
+  if (value.mode === 'root') return { mode: 'root', directory: directory(value.directory), executableDirectory, ...launcher, ...encodings, ...patches,
     ...(value.bootDisc === undefined ? {} : { bootDisc: bootDiscPath(value.bootDisc) }),
     ...(value.distribution === undefined ? {} : { distribution: distributionPath(value.distribution) }) }
-  return { mode: 'auto', executableDirectory, ...launcher, ...encodings }
+  return { mode: 'auto', executableDirectory, ...launcher, ...encodings, ...patches }
 }
 
 /** Use the imported spelling or the combined EXE that supplies the selected

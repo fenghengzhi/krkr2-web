@@ -1,4 +1,4 @@
-export const legacyNameEncodings = ['cp437', 'cp850', 'cp866', 'shift_jis', 'gbk', 'big5', 'euc-kr', 'windows-1251', 'windows-1252', 'utf-8'] as const
+export const legacyNameEncodings = ['cp437', 'cp850', 'cp866', 'shift_jis', 'gbk', 'big5', 'euc-kr', 'windows-1250', 'windows-1251', 'windows-1252', 'windows-1254', 'utf-8'] as const
 export type LegacyNameEncoding = typeof legacyNameEncodings[number]
 
 export function legacyNameEncoding(value: unknown, field: string): LegacyNameEncoding {

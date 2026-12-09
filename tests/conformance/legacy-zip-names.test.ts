@@ -21,6 +21,7 @@ for (const [encoding, raw, decoded] of [
   ['cp850', [0x9b], 'ø'], ['cp866', [0x84, 0xa8, 0xe1, 0xaa], 'Диск'], ['windows-1252', [0xe9], 'é'],
   ['big5', [0xa4, 0xa4], '中'], ['utf-8', [0xe6, 0x97, 0xa5], '日'],
   ['euc-kr', [0x81, 0x41], '갂'], ['windows-1251', [0xc4, 0xe8, 0xf1, 0xea], 'Диск'],
+  ['windows-1250', [0xa3, 0xf3, 0x64, 0x9f], 'Łódź'], ['windows-1254', [0xdd, 0xf0, 0x64, 0xfd, 0x72], 'İğdır'],
 ] as const) test(`ZIP ${encoding}: both mount paths honor original byte names and Unicode declarations`, async () => {
   const archive = packed(legacyZip([
     { name: Buffer.from([...raw, 46, 107, 115]), bytes: 'scene' },

@@ -6,6 +6,8 @@
 
 当前已跑通真实 TJS 脚本、异步资源读取、XP3/ZIP、图层/像素、浏览器文字、KAGParser、输入/焦点/模态、计时调度、菜单、Wave/MIDI 声音和 MP4 视频。图形部分包含 26 种像素运算、子树透明度、三种内置转场、截图/缩放/仿射、BMP/PNG/TLG 存档与图像缓存；原有 KAG 已跑通对话/选择、历史记录、转场、缩略图保存和刷新读档。**完整图形与系统 API、流式媒体、旧视频编码及商业游戏兼容仍未完成。** 详细行为与限制见 [当前兼容范围](docs/compatibility/current.md)。
 
+第 205 批支持给 ZIP 或目录游戏加载单独发布的 XP3 剧情补丁，新增 Windows-1250 和 Windows-1254 本地化编码，并修订自定义转场时钟与条件配乐的起播行为。新增行为等待托管验证。[205 实现与托管证据](docs/decisions/205-external-kag-patches-and-playback.md)
+
 第 204 批接入使用 BZIP2 压缩的游戏 ZIP 和桌面存档包，修订原版 KAG 在事件恢复后继续转场，以及 MIDI 和光盘配乐的循环播放。新增行为等待托管验证。[204 实现与托管证据](docs/decisions/204-bzip2-games-transition-events-and-music.md)
 
 第 203 批支持从单区段 Nero NRG 镜像启动游戏、播放光盘音轨及换盘，修订原版 KAG 姓名输入，以及分片过场尚未公布完整可定位范围时的剧情跳转。新增行为等待托管验证。[203 实现与托管证据](docs/decisions/203-nero-discs-name-entry-and-cutscenes.md)
@@ -191,7 +193,9 @@ Layer 与 Font 已分开管理原生生命周期：图层树使用弱关系，ch
 
 旧日文 ZIP 若显示乱码或找不到章节，在导入前将“未标记的 ZIP 文件名编码”选为“日文（Shift_JIS）”。中文发行包也可选择 GBK 或 Big5。游戏库会记住这次选择。另行导入原版存档 ZIP 时，如果来源不同，可在“存档 ZIP 文件名编码”单独选择。[旧 ZIP 文件名与存档](docs/decisions/145-zip-file-names-video-prepare-and-text.md)
 
-如果文件名正确，但启动脚本报文字转换错误或游戏对白显示乱码，在载入前选择“无 BOM 的脚本与剧情编码”。旧汉化版常用 GBK 或 Big5，西欧语言版本可选择 Windows-1252。默认自动模式先尝试 UTF-8，再尝试 Shift_JIS。加入游戏库时会保存本次选择。
+如果文件名正确，但启动脚本报文字转换错误或游戏对白显示乱码，在载入前选择“无 BOM 的脚本与剧情编码”。旧汉化版常用 GBK 或 Big5，中欧、西欧及土耳其版本可分别选择 Windows-1250、Windows-1252 或 Windows-1254。默认自动模式先尝试 UTF-8，再尝试 Shift_JIS。加入游戏库时会保存本次选择。
+
+单独发布的剧情补丁可以与本体一起导入。在自动识别或指定目录模式下，先在“外置 XP3 补丁”填入路径，每行一个，再选择游戏和补丁文件。例如同时选择 `Game.zip` 和 `patch2.xp3` 时，在框中填 `patch2.xp3`。游戏库会记住这套补丁，不同补丁选择使用各自的存档。要沿用旧版进度，可在暂停时选择“从其他版本复制存档”。[外置补丁与游戏库](docs/decisions/205-external-kag-patches-and-playback.md)
 
 导入游戏时，把游戏 EXE、随附的 `.cf` 和原有存档目录一起选入。播放器会读取 EXE 内嵌的默认设置，再应用外部配置。资源合并在游戏 EXE 里时，即使旁边还有安装器，自动模式也能按内嵌 XP3 找到游戏。若有多个内嵌游戏，或需要为散装游戏指定哪个 EXE 的配置生效，在“游戏程序名”填入平时启动的文件名。存档目录里的同名 `.cfu` 在下次启动时生效。[原版启动配置](docs/decisions/138-game-startup-configuration.md) · [内嵌设置与旧脚本模式](docs/decisions/139-embedded-game-options-and-script-modes.md) · [多程序发行包](docs/decisions/144-combined-games-macro-values-and-audio-cues.md)
 

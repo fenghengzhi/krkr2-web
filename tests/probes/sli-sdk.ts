@@ -18,7 +18,7 @@ import { waveResetFiles, waveResetExpected, waveResetSource } from '../helpers/w
 import { waveRiffFiles, waveRiffNames, waveRiffSdkExpected, waveRiffSource } from '../helpers/wave-riff-layout.ts'
 import { waveMaskFiles, waveMaskSdkExpected, waveMaskSdkNames, waveMaskSdkSource } from '../helpers/wave-speaker-mask.ts'
 import { waveFreeExpected, waveFreeFiles, waveFreeSource } from '../helpers/wave-free.ts'
-import { conditionalFiles, conditionalSdkExpected, conditionalSource } from '../helpers/wave-conditional-unit.ts'
+import { conditionalFiles, conditionalSdkExpected, conditionalPrimedSdkExpected, conditionalSource } from '../helpers/wave-conditional-unit.ts'
 import { labelOrderFiles, labelOrderExpected, labelOrderSource } from '../helpers/wave-label-order.ts'
 import { createLongCompressedXp3, xp3CompressedAudioHeader, xp3SegmentScript, xp3SegmentText } from '../helpers/xp3-segment-fixtures.ts'
 
@@ -48,6 +48,7 @@ const expected: Record<string, string> = { open: 'open', names: '0|10|40|41|400|
   ...waveFreeExpected,
   ...labelOrderExpected,
   'wave-conditional-first': conditionalSdkExpected,
+  'wave-conditional-primed': conditionalPrimedSdkExpected,
   ...Object.fromEntries(Object.entries(waveReopenExpected).map(([id, value]) => ['wave-reopen-' + id, value])),
   ...Object.fromEntries(Object.entries(soundOpenExpected).map(([kind, value]) => ['sound-open-' + kind, value])),
   'xp3-decoder': [xp3SegmentScript, xp3SegmentText, 'stop', '48000', '0', '12000', '36320736', '1452000'].join('~'),
@@ -125,6 +126,7 @@ if (process.argv[2] === 'prepare') {
     waveSeekSource,
     waveTailSource,
     conditionalSource,
+    'try{record("wave-conditional-primed|"+branchSdkPrimed());}catch(e){record("wave-conditional-primed|unexpected-error:"+e.message);}',
     ...Object.keys(waveFadeExpected).map((id) =>
       `try{record("fade-${id}|"+waveFadeObserve("${id}"));}catch(e){record("fade-${id}|unexpected-error:"+e.message);}`),
     'waveTailAfter=function(id,result){if(id=="done"){global.record("done");global.System.exit();}else global.record(id+"|"+result);};',
@@ -163,8 +165,8 @@ if (process.argv[2] === 'prepare') {
   const complete = sdk.commit === manifest.commit && sdk.state === 'observed' && sdk.exitCode === 0 &&
     lines.length === results.length + 2 && lines[0] === 'start' && lines.at(-1) === 'done' && results.every((r) => r.matched)
   save('comparison.json', { commit: manifest.commit, complete, observationSha256: digest(raw), results,
-    conditionalWave: { planned: 1, matched: results.filter((row) => row.id === 'wave-conditional-first' && row.matched).length,
-      scope: 'Actual ordinary Wave playback must deliver the first middle-phrase label before a flag-enabled later phrase. Fixed Decode chooses its read boundary before evaluating flag labels; no-device errors remain failures.' },
+    conditionalWave: { planned: 2, matched: results.filter((row) => row.id.startsWith('wave-conditional-') && row.matched).length,
+      scope: 'Ordinary Wave StartPlay decodes flag expressions even when paused, without advancing the audible cursor or delivering labels. Actual playback delivers the first middle phrase before the later branch. Fixed Decode chooses its boundary before flag labels; no-device errors remain failures.' },
     waveRelease: { planned: Object.keys(waveFreeExpected).length,
       matched: results.filter((row) => row.id.startsWith('wave-free-') && row.matched).length,
       scope: 'Public static/instance freeDirectSound: unloaded controls retain fade, two paused playing Wave buffers stop in creation order, retain labels/flags/looping and can play again. Missing DirectSound remains a failed device observation; hardware PCM equivalence is not claimed.' },

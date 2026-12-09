@@ -11,6 +11,7 @@ export async function projectIdentity(base: string, project?: GameProject): Prom
     discAddress(clean.directory)!.path, discAddress(clean.executableDirectory)!.path]
     : ['krkr2-project-v1', base, clean.directory, clean.executableDirectory]
   if (clean.distribution !== undefined) key.push(clean.distribution)
+  if (clean.externalPatches) key.push('external-patches-v1', ...clean.externalPatches)
   const data = new TextEncoder().encode(JSON.stringify(key)),
     hash = new Uint8Array(await crypto.subtle.digest('SHA-256', data))
   return 'game-' + [...hash].map((byte) => byte.toString(16).padStart(2, '0')).join('')

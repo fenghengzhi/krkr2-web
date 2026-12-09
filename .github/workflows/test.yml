@@ -1169,6 +1169,12 @@ jobs:
       - name: Open BZIP2 game resources and read desktop saves
         if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
         run: node --import tsx --test --test-reporter=tap tests/conformance/zip-bzip2.test.ts | tee out/ci/game-zip-bzip2.tap
+      - name: Restore external KAG patches and prime conditional music
+        if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
+        run: |
+          node --import tsx --test --test-concurrency=2 --test-reporter=tap \
+            tests/conformance/distribution.test.ts tests/conformance/wave-conditional-unit.test.ts \
+            tests/integration/wave-conditional-unit.test.ts | tee out/ci/game-patches-and-conditional-music.tap
       - name: Read libcdio's original Nero music and XA data images
         if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
         run: |

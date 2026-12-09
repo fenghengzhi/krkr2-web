@@ -694,7 +694,8 @@ footer {
   flex-basis: 100%;
   order: 1;
 }
-.cdda-settings textarea {
+.cdda-settings textarea,
+#project-patches {
   display: block;
   width: 100%;
   margin-top: 8px;
@@ -707,7 +708,8 @@ footer {
   font-size: 12px;
   resize: vertical;
 }
-.cdda-settings textarea:focus-visible {
+.cdda-settings textarea:focus-visible,
+#project-patches:focus-visible {
   outline: 2px solid #76dfc1;
   outline-offset: 3px;
 }

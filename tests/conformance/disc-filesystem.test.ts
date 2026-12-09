@@ -66,6 +66,7 @@ test('the primary ISO code page determines file names and volume labels, includi
     ['cp437', '9b', '¢'], ['cp850', '9b', 'ø'], ['cp866', '84', 'Д'],
     ['shift_jis', '955c', '表'], ['gbk', 'd6d0', '中'], ['big5', 'a4a4', '中'],
     ['euc-kr', 'b0a1', '가'], ['windows-1251', 'c4', 'Д'], ['windows-1252', 'e9', 'é'], ['utf-8', 'e8a1a8', '表'],
+    ['windows-1250', 'a3f3649f', 'Łódź'], ['windows-1254', 'ddf064fd72', 'İğdır'],
   ] as const) {
     const name = Buffer.from(hex, 'hex'), disc = author([dirent(Buffer.concat([name, ascii('.TJS;1')]), 30, 2)]),
       decode = legacyNameDecoder(encoding)

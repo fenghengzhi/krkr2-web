@@ -2,6 +2,7 @@ import type { ArchiveReader, Resource } from '../ports/storage.ts'
 import { isDiscMedium, type CddaDisc } from '../ports/cdda.ts'
 import { selectBootDisc } from './boot-disc.ts'
 import { distributionDiscBindings } from './cdda.ts'
+import { mountExternalPatches, selectExternalPatches } from './external-patches.ts'
 import { copyGameProject, copyProjectSelection, findProjectExecutable, packagedDiscPath, selectProjectLazy, type GameProject, type ProjectSelection } from './project.ts'
 import { discAddress, extractStorageName, extractStoragePath, nativeDiscPath, parseStoragePath, toPublicStoragePath } from './public-path.ts'
 
@@ -118,12 +119,36 @@ export function discOnlyInput(names: readonly string[]): boolean {
   return names.some(isDiscMedium) &&
     names.every((name) => /\.(?:iso|nrg|cue|ccd|bin|img|wav|mp3|aif[fc]?|flac|txt|md|reg)$/i.test(name) || (cloneCd && /\.sub$/i.test(name)))
 }
+interface PreparedProject {
+  resources: Resource[]
+  project?: GameProject
+  configFiles?: Resource[]
+  discImports?: Resource[]
+}
+
 export async function prepareProject(resources: Resource[], requested: ProjectSelection, reader: ArchiveReader,
   checkpoint: () => Promise<void>, entry = 'startup.tjs', discs?: readonly CddaDisc[],
-  decodeText: ArchiveReader['decodeText'] = reader.decodeText?.bind(reader)): Promise<{
-    resources: Resource[]; project?: GameProject; configFiles?: Resource[]; discImports?: Resource[]
-  }> {
+  decodeText: ArchiveReader['decodeText'] = reader.decodeText?.bind(reader)): Promise<PreparedProject> {
   const setting = copyProjectSelection(requested)
+  if (!setting.externalPatches) return prepareBaseProject(resources, setting, reader, checkpoint, entry, discs, decodeText)
+  const { patches, game } = await selectExternalPatches(resources, setting.externalPatches, reader, checkpoint)
+  if (!game.length) throw new Error('请同时选择游戏本体和外置补丁。')
+  const base = await prepareBaseProject(game, { ...setting, externalPatches: undefined }, reader, checkpoint, entry, discs, decodeText)
+  if (!base.project) throw new Error('未找到外置补丁对应的游戏目录。')
+  const project = copyGameProject({ ...base.project, externalPatches: patches.map(file => file.name) })!
+  await checkpoint()
+  // A loose import keeps its original directory. A packaged game exposes only
+  // its installed members; explicit registry/disc addresses may still refer
+  // to the physical patch beside the ZIP via the separate import resolver.
+  const installed = project.distribution ? base.resources : resources
+  return { ...base, project, resources: mountExternalPatches(installed, project.executableDirectory, patches),
+    ...(project.distribution && (setting.registryFile || discs?.length) && {
+      discImports: [...(base.discImports ?? []), ...patches],
+    }) }
+}
+
+async function prepareBaseProject(resources: Resource[], setting: ProjectSelection, reader: ArchiveReader,
+  checkpoint: () => Promise<void>, entry: string, discs: readonly CddaDisc[] | undefined, decodeText: ArchiveReader['decodeText']): Promise<PreparedProject> {
   const readCue = decodeText && ((bytes: Uint8Array) => decodeText(bytes, setting.cueEncoding))
   const collection = setting.mode === 'collection'
   const onlyDiscs = discOnlyInput(resources.map((file) => file.name))

@@ -276,6 +276,7 @@ for (const [scriptEncoding, hex, title] of [
   ['big5', 'a4a4a4e5', '中文'], ['gbk', 'd6d0cec4', '中文'],
   ['windows-1252', 'c3a9', 'Ã©'], ['shift_jis', '93fa967b', '日本'],
   ['euc-kr', 'b0a18141', '가갂'], ['windows-1251', 'c4e8f1ea', 'Диск'],
+  ['windows-1250', 'a3f3649f', 'Łódź'], ['windows-1254', 'ddf064fd72', 'İğdır'],
   ['utf-8', 'e99baa', '雪'],
 ] as const) {
   test(`load ${scriptEncoding} startup, chapter and compiled scripts before a game sets its decoder`, async () => {
@@ -294,6 +295,12 @@ for (const [scriptEncoding, hex, title] of [
       assert.equal(await session.evaluate('Scripts.evalStorage(System.dataPath+"chapter.cjs")'), title)
       assert.equal(await session.evaluate('Scripts.evalStorage("explicit.tjs","utf-8")'), '🎮')
       assert.equal(await session.evaluate('Scripts.evalStorage("unicode.tjs")'), '🎮')
+      if (scriptEncoding === 'windows-1250' || scriptEncoding === 'windows-1254') {
+        await execute(session, `var playerEncodingRejected=false;try{Scripts.textEncoding=${JSON.stringify(scriptEncoding)};}catch(e){playerEncodingRejected=true;}`)
+        assert.equal(await session.evaluate('playerEncodingRejected'), '1', 'Player settings do not extend the stock Scripts setter')
+        assert.equal(await session.evaluate('Scripts.textEncoding'), scriptEncoding)
+        assert.equal(await session.evaluate('Scripts.evalStorage("chapter.tjs")'), title, 'Rejected setter preserves the launch decoder')
+      }
       await execute(session, 'Scripts.textEncoding="SJIS";')
       assert.equal(await session.evaluate('Scripts.evalStorage("japanese.tjs")'), '日本')
       assert.equal(session.snapshot().scriptEncoding, scriptEncoding, 'restart uses the original launch preference')

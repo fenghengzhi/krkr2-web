@@ -28,6 +28,7 @@ export function conditionalGameFiles() {
   return { 'conditional.wav': wave(samples, rate, 2), 'conditional.wav.sli': new TextEncoder().encode(conditionalSli) }
 }
 export const conditionalSdkExpected = 'middle|1|play'
+export const conditionalPrimedSdkExpected = '1|play|0|0|1|0'
 export const conditionalSource = String.raw`
 System.exitOnNoWindowStartup=false;
 var branchMusic,branchWindow,branchPanel,branchSerial=0;
@@ -50,13 +51,27 @@ function branchStart(paused=false){
  branchClose();branchMusic=new ConditionalMusic();branchMusic.open("conditional.wav");
  branchMusic.flags[0]=0;branchMusic.paused=paused;branchMusic.play();return branchMusic.status;
 }
+function branchSdkPrimed(){
+ var result,failed=false,primary;
+ try{
+  branchStart(true);
+  result=[branchMusic.flags[0],branchMusic.status,branchMusic.journal.count,branchMusic.samplePosition].join("|");
+  branchMusic.flags[0]=1;result+="|"+branchMusic.flags[0]+"|"+branchMusic.samplePosition;
+ }catch(e){failed=true;primary=e;}
+ try{branchClose();}catch(e){if(!failed)throw e;Debug.message("branch-prime-cleanup:"+e.message);}
+ if(failed)throw primary;return result;
+}
 function branchRestart(flag){
  branchMusic.paused=true;branchMusic.flags[0]=flag;branchMusic.samplePosition=0;
  branchMusic.first="";branchMusic.journal.clear();branchSerial++;branchMusic.paused=false;
  Debug.message("branch-restart:"+branchSerial+":"+flag);
 }
 function branchMenu(){
- branchStart(true);branchWindow=new Window();branchWindow.caption="Conditional music phrases";branchWindow.setInnerSize(240,90);branchWindow.visible=true;
+ branchStart(true);Debug.message("branch-primed:"+[branchMusic.flags[0],branchMusic.samplePosition,branchMusic.journal.count].join("|"));
+ // The first four Decode units are already chosen. This ordinary script
+ // write must not retroactively replace their first middle phrase.
+ branchMusic.flags[0]=1;
+ branchWindow=new Window();branchWindow.caption="Conditional music phrases";branchWindow.setInnerSize(240,90);branchWindow.visible=true;
  var root=new Layer(branchWindow,null);branchWindow.add(root);root.holdAlpha=false;root.setSize(240,90);root.fillRect(0,0,240,90,0xff202020);
  branchPanel=new Layer(branchWindow,root);branchWindow.add(branchPanel);branchPanel.holdAlpha=false;branchPanel.setPos(0,60,240,30);branchPanel.fillRect(0,0,240,30,0xff404060);branchPanel.visible=true;
  for(var i=0;i<4;i++){

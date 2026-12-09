@@ -2,10 +2,11 @@ import type { AudioCommand, AudioResult, MixerCommand, PcmReadRequest } from '..
 import { streamPageFrames } from '../../engine/media/stream-pcm.ts'
 
 type Seek = Extract<MixerCommand, { op: 'seekSource' | 'playSource' }>
+interface SourceOperation { streamId: number; completed: number; cancel(error: Error): void }
 /** Source seek/play waits for actual required-page delivery, not a device
  * tick or all background reads. Decoder permits remain with their owner. */
 export class SourceSeeks {
-  private readonly active = new Map<number, (error: Error) => void>()
+  private readonly active = new Map<number, SourceOperation>()
   private readonly reads = new Set<{ request: PcmReadRequest; done: Promise<unknown> }>()
   constructor(private readonly timeout: (expire: () => void) => () => void = (expire) => {
     const timer = setTimeout(expire, 20000); return () => clearTimeout(timer)
@@ -13,15 +14,19 @@ export class SourceSeeks {
   track<T>(request: PcmReadRequest, work: Promise<T>): Promise<T> {
     const read = { request, done: work as Promise<unknown> }
     this.reads.add(read)
-    return work.finally(() => { this.reads.delete(read) })
+    return work.finally(() => {
+      this.reads.delete(read)
+      const operation = this.active.get(request.id)
+      if (operation?.streamId === request.streamId) operation.completed++
+    })
   }
   cancel(command?: AudioCommand): void {
     if (!command || command.op === 'shutdown') {
-      for (const reject of this.active.values()) reject(new Error('Audio source operation was closed or cancelled'))
+      for (const operation of this.active.values()) operation.cancel(new Error('Audio source operation was closed or cancelled'))
       this.active.clear()
     } else if ('id' in command && (['open', 'openSource', 'load', 'create', 'close', 'unload', 'play', 'stop', 'releaseWaveBuffer'].includes(command.op) ||
         (command.op === 'set' && command.property === 'position'))) {
-      this.active.get(command.id)?.(new Error('Audio source operation was superseded'))
+      this.active.get(command.id)?.cancel(new Error('Audio source operation was superseded'))
       this.active.delete(command.id)
     }
   }
@@ -32,14 +37,17 @@ export class SourceSeeks {
       check = () => { if (failure) throw failure },
       operation = command.op === 'playSource' ? 'play startup' : 'seek target'
     void cancelled.catch(() => {})
-    this.active.set(command.id, cancel)
+    const progress: SourceOperation = { streamId: command.streamId, completed: 0, cancel }
+    this.active.set(command.id, progress)
     const clearTimeout = this.timeout(() => cancel(new Error(`Audio ${operation} page timed out`)))
-    let empty = 0
+    let empty = 0, first = true, completed = 0
     const events: AudioResult['events'] = []
     try {
       for (;;) {
         check()
-        const result = await Promise.race([send(command), cancelled])
+        const attempt = command.op === 'playSource' && first ? { ...command, restart: true } : command
+        first = false
+        const result = await Promise.race([send(attempt), cancelled])
         check()
         events.push(...result.events)
         if (result.sourceReady === true) return { ...result, events }
@@ -49,8 +57,11 @@ export class SourceSeeks {
           targetReads = all.filter(({ request }) => request.position === target),
           waiting = targetReads.length ? targetReads : all
         if (!waiting.length) {
-          // A target reply can settle between the command reply and this
-          // continuation. Retry once to observe that already delivered page.
+          // Several successive units may each request a different cached
+          // page which arrives before this continuation. Each real completed
+          // read permits another attempt; unrelated voices cannot mask a
+          // missing request. No-progress replies still have just one retry.
+          if (completed !== progress.completed) { completed = progress.completed; empty = 0 }
           if (++empty > 1) throw new Error(`Audio ${operation} has no pending page request`)
           continue
         }
@@ -61,7 +72,7 @@ export class SourceSeeks {
       }
     } finally {
       clearTimeout()
-      if (this.active.get(command.id) === cancel) this.active.delete(command.id)
+      if (this.active.get(command.id) === progress) this.active.delete(command.id)
     }
   }
 }

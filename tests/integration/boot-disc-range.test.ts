@@ -107,10 +107,12 @@ test('CUE track names use the selected disc encoding during boot and inside a ga
   const name = 'Диск.bin', prefix = 'FILE "', suffix = '" BINARY\nTRACK 01 AUDIO\nINDEX 01 00:00:00\nTRACK 02 MODE1/2352\nINDEX 01 00:02:00\n'
   const text = prefix + name + suffix
   const legacy = Buffer.concat([Buffer.from(prefix), Buffer.from('c4e8f1ea', 'hex'), Buffer.from('.bin' + suffix)])
-  for (const [cue, cueEncoding] of [[legacy, 'windows-1251'],
-    [Buffer.from('\ufeff' + text), 'euc-kr'], [Buffer.from('\ufeff' + text, 'utf16le'), 'gbk'],
-    [Buffer.from('\ufeff' + text, 'utf16le').swap16(), 'shift_jis']] as const) {
-    const files = pressing(iso, [], { cue, name })
+  for (const [cue, cueEncoding, trackName] of [[legacy, 'windows-1251', name],
+    [Buffer.concat([Buffer.from(prefix), Buffer.from('a3f3649f', 'hex'), Buffer.from('.bin' + suffix)]), 'windows-1250', 'Łódź.bin'],
+    [Buffer.concat([Buffer.from(prefix), Buffer.from('ddf064fd72', 'hex'), Buffer.from('.bin' + suffix)]), 'windows-1254', 'İğdır.bin'],
+    [Buffer.from('\ufeff' + text), 'euc-kr', name], [Buffer.from('\ufeff' + text, 'utf16le'), 'gbk', name],
+    [Buffer.from('\ufeff' + text, 'utf16le').swap16(), 'shift_jis', name]] as const) {
+    const files = pressing(iso, [], { cue, name: trackName })
     const mount = await prepareProject(files, { mode: 'collection', cueEncoding, scriptEncoding: 'windows-1252' }, reader, async () => {})
     assert.equal(mount.project?.bootDisc, 'media/CD.cue')
     const { session } = await headless({}, { project: mount.project, cueEncoding, scriptEncoding: 'windows-1252' })

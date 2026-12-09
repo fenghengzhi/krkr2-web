@@ -58,15 +58,24 @@ function legacyStoredState(){
 Debug.message("legacy-zip-game-ready");
 `
 
-export async function legacyGameDistribution(binary: boolean) {
+const legacyLocales = {
+  shift_jis: { root: 'ソ', rootHex: '835c', chapter: '表', chapterHex: '955c', language: 'Japanese' },
+  // Literal bytes from WHATWG's 2024-09-18 Windows single-byte indexes.
+  'windows-1250': { root: 'Łódź', rootHex: 'a3f3649f', chapter: 'Łódź', chapterHex: 'a3f3649f', language: 'Polish' },
+  'windows-1254': { root: 'İğdır', rootHex: 'ddf064fd72', chapter: 'İğdır', chapterHex: 'ddf064fd72', language: 'Turkish' },
+} as const
+
+export async function legacyGameDistribution(binary: boolean, encoding: keyof typeof legacyLocales = 'shift_jis') {
   const original = await readFile(new URL('../fixtures/compatibility/kag3_template.xp3', import.meta.url)),
     sha = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex'), originalSha = sha(original)
   if (originalSha !== '5a1bdb7d33b7077a47ebfb889524c381216c44b65e8dc69d6c9cbb3453458644')
     throw new Error('The fixed original KAG template changed')
-  const utf16 = (text: string) => Buffer.from('\ufeff' + text, 'utf16le'),
-    // Literal CP932 on-disk names, never encoded with the product decoder.
-    // Both characters contain a 5c trail byte that must not become a slash.
-    root = Buffer.from([0x83, 0x5c, 0x2f]), table = Buffer.from([0x95, 0x5c]),
+  const locale = legacyLocales[encoding],
+    localized = (text: string) => text.replaceAll('ソ', locale.root).replaceAll('表', locale.chapter).replaceAll('Japanese', locale.language),
+    utf16 = (text: string) => Buffer.from('\ufeff' + localized(text), 'utf16le'),
+    // Literal on-disk names, never encoded with the product decoder. CP932
+    // retains its two 5c trail bytes; CP1250/1254 exercise distinct diacritics.
+    root = Buffer.concat([Buffer.from(locale.rootHex, 'hex'), Buffer.from('/')]), table = Buffer.from(locale.chapterHex, 'hex'),
     name = (suffix: string) => Buffer.concat([root, Buffer.from(suffix, 'ascii')]),
     chapterName = Buffer.concat([table, Buffer.from('.ks')]),
     chapters = legacyZip([{ name: chapterName, bytes: utf16(legacyGameChapter) }]),
@@ -75,14 +84,16 @@ export async function legacyGameDistribution(binary: boolean) {
       { logicalName: 'ソ/data.xp3', name: name('data.xp3'), bytes: original },
       { logicalName: 'ソ/patch.xp3', name: name('patch.xp3'), bytes: patch.bytes },
       { logicalName: 'ソ/chapters.zip', name: name('chapters.zip'), bytes: chapters },
-      { logicalName: 'ソ/表.txt', name: Buffer.concat([root, table, Buffer.from('.txt')]), bytes: Buffer.from('EXTERNAL 表\n') },
+      { logicalName: 'ソ/表.txt', name: Buffer.concat([root, table, Buffer.from('.txt')]), bytes: Buffer.from(localized('EXTERNAL 表\n')) },
       { logicalName: 'ソ/legacy-observer.tjs', name: name('legacy-observer.tjs'), bytes: utf16(legacyGameObserver) },
       { logicalName: 'ソ/AfterInit2.tjs', name: name('AfterInit2.tjs'), bytes: utf16(binary
         ? 'Scripts.compileStorage(System.exePath+"legacy-observer.tjs",System.dataPath+"legacy-observer.cjs",false,true,false);Scripts.execStorage(System.dataPath+"legacy-observer.cjs");'
         : 'Scripts.execStorage(System.exePath+"legacy-observer.tjs");') },
     ], bytes = legacyZip(files)
-  return { bytes, evidence: { originalSha256: originalSha, zipSha256: sha(bytes), zipBytes: bytes.length,
-    chapterNameHex: chapterName.toString('hex'), files: files.map((file) => ({ logicalName: file.logicalName,
+  return { bytes, root: locale.root, chapter: locale.chapter, language: locale.language,
+    paths: localized(legacyGamePaths), source: localized(legacyGameFirst + '\n' + legacyGameChapter + '\n' + legacyGameObserver),
+    evidence: { encoding, originalSha256: originalSha, zipSha256: sha(bytes), zipBytes: bytes.length,
+    chapterNameHex: chapterName.toString('hex'), files: files.map((file) => ({ logicalName: localized(file.logicalName),
       nameHex: file.name.toString('hex'), bytes: file.bytes.length, sha256: sha(file.bytes) })),
-    scope: 'Literal unflagged CP932 filenames in the outer distribution and an inner chapter ZIP, with the unchanged original KAG template and authored patch. Only the authored observer is compiled.' } }
+    scope: 'Literal unflagged filenames in the outer distribution and an inner chapter ZIP, decoded with the selected code page. The original KAG template retains its bytes and automatic script decoding; authored chapters/observer have UTF-16 BOMs. Only the authored observer is compiled. Separate Session tests cover BOM-less game text and compileStorage under the selected player encoding.' } }
 }

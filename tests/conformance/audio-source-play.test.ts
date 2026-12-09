@@ -6,6 +6,8 @@ import { AudioMixer } from '../../src/engine/media/mixer.ts'
 import { defaultSoundSettings, emptyLoops, type AudioCommand, type AudioEvent, type StreamingPcmAsset } from '../../src/engine/ports/audio.ts'
 import { AudioClock, settleAudioPages, wave } from '../helpers/audio.ts'
 import type { AudioRequest } from '../../src/protocol/audio.ts'
+import { conditionalFiles } from '../helpers/wave-conditional-unit.ts'
+import { parseSliBytes } from '../../src/formats/audio/sli.ts'
 
 function deferred() {
   let resolve!: () => void
@@ -168,4 +170,70 @@ test('startup prefetch retains the 16-page/four-read bound and leaves linked, fi
     assert.equal(fetched, 13); assert.equal(result.snapshot?.position, 0)
     assert(mixer.inspectStreams().bytes <= 16 * 4096 * 4); assert(mixer.inspectStreams().pending <= 4)
   } finally { mixer.command({ op: 'shutdown' }) }
+})
+
+test('conditional startup retains its selected units across a real page wait, and new Play or Stop retires only that pending startup', { timeout: 30000 }, async (t) => {
+  for (const action of ['resume', 'restart', 'stop', 'close', 'failure'] as const) {
+    const files = conditionalFiles(), encoded = files['conditional.wav'], loops = parseSliBytes(files['conditional.wav.sli']),
+      gate = deferred(), entered = deferred(), clock = new AudioClock(), output: number[][] = [[], []], events: AudioEvent[] = [],
+      audio = new HeadlessAudioBackend({ now: () => clock.now, schedule: clock.schedule },
+        (left, right) => { output[0]!.push(...left); output[1]!.push(...right) }, 8000)
+    loops.links[0]!.to = 12288; loops.links[2]!.from = 12688; loops.labels[2]!.position = 12288
+    loops.labels.push({ position: 100, name: ':[1]++' }); loops.labels.sort((a, b) => a.position - b.position)
+    audio.listen((event) => events.push(event))
+    try {
+      await audio.command({ op: 'openSource', id: 1, kind: 'wave', bufferedBytes: 0, loops, settings: defaultSoundSettings(),
+        source: { size: encoded.length, read: async (offset, length) => {
+          if (offset === 44 + 12288 * 4) {
+            entered.resolve(); await gate.promise
+            if (action === 'failure') throw new Error('Conditional startup input unavailable')
+          }
+          return encoded.slice(offset, offset + length)
+        } } })
+      await audio.command({ op: 'set', id: 1, property: 'paused', value: true })
+      let complete = false
+      const pending = audio.command({ op: 'play', id: 1 }).then((result) => { complete = true; return result })
+      void pending.catch(() => {})
+      await observed(t.signal, entered.promise)
+      assert.equal(complete, false); assert.equal(audio.mixer.snapshot(1).status, 'stop')
+      assert.equal(audio.mixer.snapshot(1).position, 0); assert.equal(audio.mixer.snapshot(1).flags[1], 2)
+      assert.equal(events.length, 0); clock.advance(20); assert.deepEqual(output, [[], []])
+      if (action === 'resume' || action === 'restart') {
+        // The existing request has selected its far phrase already. A flag
+        // edit cannot choose another link halfway through that Decode unit.
+        await audio.command({ op: 'flag', id: 1, index: 0, value: action === 'resume' ? 0 : 1 })
+        let playing = pending
+        if (action === 'restart') {
+          const retired = assert.rejects(pending, /superseded/)
+          playing = audio.command({ op: 'play', id: 1 }); void playing.catch(() => {})
+          await retired
+        }
+        gate.resolve(); const result = await playing
+        assert.equal(result.snapshot?.status, 'play'); assert.equal(result.snapshot?.paused, true)
+        assert.equal(result.snapshot?.position, 0); assert.equal(result.events.length, 0)
+        assert.equal(result.snapshot?.flags[1], action === 'resume' ? 5 : 7)
+        await audio.command({ op: 'set', id: 1, property: 'paused', value: false })
+        clock.advance(200)
+        const expected = [...Array(400).fill(.125), ...Array(400).fill(action === 'resume' ? .25 : .5),
+          ...Array(400).fill(.125), ...Array(400).fill(.5)]
+        assert.deepEqual(output[0], expected); assert.deepEqual(output[1], expected.map((sample) => -sample / 2))
+        assert.deepEqual(events.flatMap((event) => event.type === 'label' && !event.label?.startsWith(':') ? [event.label] : []),
+          action === 'resume' ? ['middle', 'next'] : ['next', 'next'])
+      } else if (action === 'failure') {
+        const rejected = assert.rejects(pending, /Conditional startup input unavailable/)
+        gate.resolve(); await rejected
+        assert.equal(audio.mixer.snapshot(1).status, 'stop'); assert.equal(events.length, 0)
+      } else {
+        const rejected = assert.rejects(pending, /superseded/), stopped = audio.command({ op: action, id: 1 })
+        void stopped.catch(() => {})
+        await rejected; gate.resolve(); await stopped
+        if (action === 'stop') {
+          assert.equal(audio.mixer.snapshot(1).status, 'stop'); assert.equal(audio.mixer.snapshot(1).position, 0)
+        } else assert.equal(audio.inspect().voices, 0)
+        assert.equal(events.length, 0); assert.deepEqual(output, [[], []])
+      }
+      assert(audio.mixer.inspectStreams().pending <= 4)
+      assert(audio.mixer.inspectStreams().bytes <= 16 * 4096 * 2 * 4)
+    } finally { gate.resolve(); await audio.close(); assert.equal(clock.tasks.size, 0) }
+  }
 })

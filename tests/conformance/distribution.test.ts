@@ -15,6 +15,61 @@ function packed(bytes: Buffer, name = 'release.ZIP'): Resource {
     read: async () => { throw new Error('Unexpected whole ZIP read') } }
 }
 
+test('selected external XP3 patches follow their installed game and saved library project', async (t) => {
+  const reader = createSessionArchiveReader(); t.after(() => reader.dispose())
+  const patched = (text: string, name: string) => packed(xp3Fixture({ 'first.ks': text, 'settings.reg': 'REGEDIT4\r\n' }).bytes, name)
+  const original = xp3Fixture({ 'first.ks': 'packaged' }).bytes
+  const zip = packed(distributionZip([member('KAG/data/startup.tjs', '42'), member('KAG/PATCH.xp3', original)]))
+  const one = patched('first external', 'Updates/patch.xp3'), two = patched('second external', 'Updates/Patch2.xp3')
+  const files = [two, zip, one], selection = { mode: 'auto' as const, externalPatches: ['updates/patch2.xp3', one.name] }
+  const mount = await prepareProject(files, selection, reader, checkpoint)
+  const project = mount.project!
+  assert.deepEqual(project.externalPatches, [one.name, two.name].sort())
+  assert.equal(project.directory, 'KAG/data/'); assert.equal(project.distribution, zip.name)
+  const replay = await prepareProject([...files].reverse(), { mode: 'root', ...project }, reader, checkpoint)
+  assert.deepEqual(replay.project, project)
+  for (const current of [mount, replay]) {
+    assert.deepEqual(current.resources.map(file => file.name).sort(), ['KAG/data/startup.tjs', 'KAG/PATCH.xp3', 'KAG/Patch2.xp3'].sort())
+    for (const [name, exported] of [['KAG/PATCH.xp3', 'first external'], ['KAG/Patch2.xp3', 'second external']] as const) {
+      const file = current.resources.find(row => row.name === name)!
+      const patch = await reader.open(file, checkpoint)
+      assert.equal(Buffer.from(await patch!.entries[0]!.read()).toString(), exported)
+      assert.equal(file.archiveAliases, false)
+    }
+  }
+  const base = 'game-' + '6'.repeat(64), identity = await projectIdentity(base, project)
+  assert.equal(await projectIdentity(base, replay.project), identity)
+  assert.notEqual(await projectIdentity(base, { ...project, externalPatches: [one.name] }), identity)
+  const old = { ...project, externalPatches: undefined }
+  assert.notEqual(await projectIdentity(base, old), identity)
+  const legacy = await prepareProject(files, { mode: 'root', ...old }, reader, checkpoint)
+  const internal = legacy.resources.find(row => row.name === 'KAG/PATCH.xp3')!
+  assert.equal(Buffer.from(await (await reader.open(internal, checkpoint))!.entries[0]!.read()).toString(), 'packaged')
+  assert.equal(legacy.resources.some(row => row.name === 'KAG/Patch2.xp3'), false)
+  const withRegistry = await prepareProject(files, { ...selection, registryFile: two.name + '>settings.reg' }, reader, checkpoint)
+  assert(withRegistry.discImports?.includes(two))
+  const source = await reader.open(withRegistry.discImports.find(file => file.name === two.name)!, checkpoint)
+  assert.equal(Buffer.from(await source!.entries.find(file => file.name === 'settings.reg')!.read()).toString(), 'REGEDIT4\r\n')
+  await assert.rejects(prepareProject([zip, one], { mode: 'root', ...project }, reader, checkpoint), /未找到.*Patch2/)
+})
+
+test('loose games install only the external patches selected by the player', async (t) => {
+  const reader = createSessionArchiveReader(); t.after(() => reader.dispose())
+  const bytes = xp3Fixture({ 'first.ks': 'patched chapter' }).bytes, patch = packed(bytes, 'Extras/PATCH2.xp3'),
+    game = packed(Buffer.from('42'), 'Game/data/startup.tjs'), library = [game, patch]
+  const selected = { mode: 'auto' as const, externalPatches: ['extras/patch2.xp3'] }
+  const mount = await prepareProject(library, selected, reader, checkpoint)
+  assert.equal(mount.project?.executableDirectory, 'Game/')
+  assert.deepEqual(mount.resources.map(row => row.name).sort(), [game.name, patch.name, 'Game/PATCH2.xp3'].sort())
+  await assert.rejects(prepareProject([game, packed(Buffer.from('notes'), patch.name)], selected, reader, checkpoint), /不是 XP3/)
+  await assert.rejects(prepareProject([...library, packed(bytes, 'EXTRAS/Patch2.xp3')], selected, reader, checkpoint), /路径不唯一/)
+  await assert.rejects(prepareProject(library, { ...selected, externalPatches: ['Extras/patch2.xp3', 'Bonus/PATCH2.xp3'] }, reader, checkpoint), /同名/)
+  await assert.rejects(prepareProject(library, { ...selected, externalPatches: ['Extras/data.xp3'] }, reader, checkpoint), /原版文件名/)
+  await assert.rejects(prepareProject([patch], selected, reader, checkpoint), /选择游戏本体/)
+  const stopped = new Error('Cancelled external patch selection')
+  await assert.rejects(prepareProject(library, selected, reader, async () => { throw stopped }), (error: unknown) => error === stopped)
+})
+
 test('a normal game ZIP beside documents ignores unreadable and non-game side packages', async (t) => {
   const reader = createSessionArchiveReader(); t.after(() => reader.dispose())
   const game = packed(distributionZip([member('Story/data/startup.tjs', '"selected game"'), member('Story/readme.txt', 'game notes')]), 'editions/Story.zip'),

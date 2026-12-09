@@ -348,4 +348,31 @@ test('destination read failures and a bounded seek timeout reject without a fabr
   assert.deepEqual((await joined).events, [
     { type: 'error', message: 'preserved-result-1' }, { type: 'error', message: 'preserved-result-2' },
   ])
+  // Real cache reads can finish before each command reply, including several
+  // different pages needed by one conditional startup. Count completed reads
+  // for this source instead of treating every empty queue as no progress.
+  for (const mode of ['seek', 'play'] as const) {
+    const fast = new SourceSeeks(() => () => {}), restarts: (boolean | undefined)[] = []
+    let rounds = 0
+    const result = await fast.run(mode === 'seek'
+      ? { op: 'seekSource', id: 1, streamId: 1, position: 16391 }
+      : { op: 'playSource', id: 1, streamId: 1 }, async (command) => {
+      rounds++
+      if (command.op === 'playSource') restarts.push(command.restart)
+      if (rounds <= 3) await fast.track({ ...request, serial: rounds, position: rounds * 4096 }, Promise.resolve())
+      return { sourceReady: rounds > 3, events: [] }
+    })
+    assert.equal(result.sourceReady, true); assert.equal(rounds, 4)
+    if (mode === 'play') assert.deepEqual(restarts, [true, undefined, undefined, undefined])
+  }
+  for (const other of [{ id: 2, streamId: 1 }, { id: 1, streamId: 2 }]) {
+    const unrelated = new SourceSeeks(() => () => {})
+    let rounds = 0
+    await assert.rejects(unrelated.run({ op: 'playSource', id: 1, streamId: 1 }, async () => {
+      rounds++
+      await unrelated.track({ ...request, ...other, serial: rounds }, Promise.resolve())
+      return { sourceReady: false, events: [] }
+    }), /no pending page request/)
+    assert.equal(rounds, 2, 'A different voice or retired stream cannot keep a stalled startup alive')
+  }
 })

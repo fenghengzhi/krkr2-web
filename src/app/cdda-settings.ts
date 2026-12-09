@@ -3,8 +3,9 @@ import { scriptEncodings, type ScriptEncoding } from '../engine/script/text-enco
 
 export const textEncodingLabels: Record<ScriptEncoding, string> = {
   auto: '自动（先 UTF-8，再尝试日文）', shift_jis: '日文（Shift_JIS）', gbk: '简体中文（GBK）',
-  big5: '繁体中文（Big5）', 'euc-kr': '韩文（Windows-949）', 'windows-1251': '西里尔字母（Windows-1251）',
-  'windows-1252': '西欧（Windows-1252）', 'utf-8': 'UTF-8',
+  big5: '繁体中文（Big5）', 'euc-kr': '韩文（Windows-949）', 'windows-1250': '中欧（Windows-1250）',
+  'windows-1251': '西里尔字母（Windows-1251）', 'windows-1252': '西欧（Windows-1252）',
+  'windows-1254': '土耳其文（Windows-1254）', 'utf-8': 'UTF-8',
 }
 
 /** Human-editable drive bindings; preserve order because an unqualified track uses the first disc. */

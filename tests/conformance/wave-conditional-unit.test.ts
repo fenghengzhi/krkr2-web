@@ -18,6 +18,39 @@ const read = (asset: PcmAsset, at: number, frames: number) => asset.data.map((pl
 const stream = (asset: PcmAsset): StreamingPcmAsset => ({ ...asset, kind: 'stream', streamId: 1,
   initial: [{ position: 0, data: read(asset, 0, 4096) }] })
 
+test('normal and paused conditional Wave startup decodes four units without publishing their audible labels or cursor', () => {
+  for (const streamed of [false, true]) for (const paused of [false, true]) {
+    const asset = source(), mixer = new AudioMixer(8000)
+    asset.loops.labels.push({ position: 100, name: ':[1]++' })
+    asset.loops.labels.sort((a, b) => a.position - b.position)
+    try {
+      mixer.command({ op: 'load', id: 1, kind: 'wave', asset: streamed ? stream(asset) : asset,
+        settings: { ...defaultSoundSettings(), paused } })
+      // Load resets paused like Open; this is the normal post-open setter.
+      mixer.command({ op: 'set', id: 1, property: 'paused', value: paused })
+      const started = mixer.command(streamed ? { op: 'playSource', id: 1, streamId: 1, restart: true } : { op: 'play', id: 1 })
+      assert.equal(started.events.length, 0)
+      assert.equal(started.snapshot?.status, 'play'); assert.equal(started.snapshot?.position, 0)
+      assert.equal(started.snapshot?.flags[0], 1)
+      assert.equal(started.snapshot?.flags[1], 5, 'Four 1000-frame units visit the expression at output 100/900/1700/2500/3300')
+      if (paused) {
+        const before = mixer.snapshot(1), silence = render(mixer, 800)
+        assert(silence.left.every((sample) => sample === 0)); assert.equal(silence.events.length, 0)
+        assert.deepEqual(mixer.snapshot(1), before)
+      }
+      mixer.command({ op: 'flag', id: 1, index: 0, value: 1 })
+      mixer.command({ op: 'set', id: 1, property: 'paused', value: false })
+      const heard = render(mixer, 4000), expected = Array.from({ length: 4000 }, (_, at) =>
+        at < 400 ? .125 : at < 800 ? .25 : Math.floor((at - 800) / 400) % 2 ? .5 : .125)
+      assert.deepEqual([...heard.left], expected)
+      assert.deepEqual([...heard.right], expected.map((sample) => -sample / 2))
+      assert.deepEqual(heard.events.flatMap((event) => event.type === 'label' && !event.label?.startsWith(':') ? [event.label] : []),
+        ['middle', 'next', 'next', 'next', 'next'])
+      assert.equal(mixer.snapshot(1).flags[1], 5, 'Playback does not rerun the queued flag expressions')
+    } finally { mixer.command({ op: 'shutdown' }) }
+  }
+})
+
 test('a flag label cannot retroactively enable a conditional link inside the fixed native Decode unit', () => {
   for (const streamed of [false, true]) {
     const asset = source(), mixer = new AudioMixer(8000)

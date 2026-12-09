@@ -414,6 +414,18 @@ export class AudioMixer {
         throw new Error('Audio source play belongs to a retired stream')
       if (command.op === 'play' || command.op === 'playSource') voice.stream?.finishPlaybackSeek()
       if ((command.op === 'play' || command.op === 'playSource') && voice.asset && (voice.status !== 'play' || voice.bufferReleased)) {
+        // Conditional ordinary SLI already uses native 1/8-second Decode
+        // units. StartPlay fills four of them even when Paused; decoding flag
+        // expressions is separate from delivering the queued audible labels.
+        // The synchronous embedding-only stream `play` keeps its established
+        // non-waiting path; normal streamed backends use playSource.
+        const prime = !!voice.decodeUnitFrames && (command.op === 'playSource' || !voice.stream)
+        if (prime) {
+          if (voice.ended || settings.position >= voice.asset.sampleCount) this.seek(voice, 0, true)
+          else if (command.op === 'play' || (command.op === 'playSource' && command.restart)) this.resetFilters(voice)
+          if (!this.filtered(voice, newAudioFilterBudget(128)).prime())
+            return { snapshot: this.snapshot(id), events: this.pending.splice(start), sourceReady: false }
+        }
         if (command.op === 'playSource' && voice.kind === 'wave' && !voice.sourcePipeline && !voice.asset.loops.links.length) {
           // Fixed WaveImpl::StartPlay fills four 1/8-second device units
           // before starting playback. Prime ordinary physical PCM without
@@ -427,8 +439,10 @@ export class AudioMixer {
             return { snapshot: this.snapshot(id), events: this.pending.splice(start), sourceReady: false }
         }
         voice.bufferReleased = false
-        if (voice.ended || settings.position >= voice.asset.sampleCount) this.seek(voice, 0, true)
-        else this.resetFilters(voice)
+        if (!prime) {
+          if (voice.ended || settings.position >= voice.asset.sampleCount) this.seek(voice, 0, true)
+          else this.resetFilters(voice)
+        }
         this.prefetchStream(voice)
         voice.status = 'play'
         voice.epoch = this.nextEpoch++

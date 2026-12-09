@@ -5,6 +5,11 @@ function __krkrTransitionState(state,mode,destination=void,source=void){
     state.destination=destination;state.source=source;return;
   }
   if(mode==1)return state.callback;
+  if(mode==4){
+    var clock=state.callback;
+    global.__host("Transition.tick",destination,global.__host("Transition.clockValue",clock));
+    return;
+  }
   if(mode==2 && destination){
     var dest=state.destination;state.destination=void;
     var src=state.source;state.source=void;

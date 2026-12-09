@@ -109,7 +109,7 @@ test('library manifests preserve frozen project identity and accept unchanged le
   assert.equal(Object.hasOwn(summary(old), 'discNameEncoding'), false)
   assert.deepEqual(copyProjectSelection({ mode: 'collection', discNameEncoding: 'cp437' }), { mode: 'collection' })
   assert.deepEqual(copyProjectSelection({ mode: 'collection', scriptEncoding: 'auto' }), { mode: 'collection' })
-  for (const setting of ['big5', 'windows-1252', 'euc-kr', 'windows-1251'] as const) {
+  for (const setting of ['big5', 'windows-1252', 'euc-kr', 'windows-1251', 'windows-1250', 'windows-1254'] as const) {
     const configured = { ...next, zipEncoding: 'shift_jis' as const, scriptEncoding: setting,
       cueEncoding: 'gbk' as const, discNameEncoding: 'cp866' as const }
     const catalog = validateSummary(summary(validateRecord(configured)))
@@ -119,6 +119,12 @@ test('library manifests preserve frozen project identity and accept unchanged le
     assert.equal(catalog.discNameEncoding, 'cp866')
     assert.equal(catalog.gameId, next.gameId)
     assert.equal(copyProjectSelection({ mode: 'auto', scriptEncoding: setting }).scriptEncoding, setting)
+    if (setting === 'windows-1250' || setting === 'windows-1254') {
+      const localized = { ...next, zipEncoding: setting, scriptEncoding: setting, cueEncoding: setting, discNameEncoding: setting }
+      const restored = validateSummary(summary(validateRecord(localized)))
+      assert.equal(restored.zipEncoding, setting); assert.equal(restored.cueEncoding, setting)
+      assert.equal(restored.discNameEncoding, setting); assert.equal(restored.scriptEncoding, setting)
+    }
   }
   assert.throws(() => validateRecord({ ...old, scriptEncoding: 'unknown' }), /脚本与剧情编码/)
   assert.throws(() => validateRecord({ ...old, cueEncoding: 'unknown' }), /CUE/)

@@ -145,8 +145,9 @@ export type MixerCommand =
   /** Commit a streamed seek only after its target sample has reached the
    * consumer cache. No render tick or change to the old play state is needed. */
   | { op: 'seekSource'; id: number; streamId: number; position: number }
-  /** Prepare ordinary Wave startup PCM before publishing play status. */
-  | { op: 'playSource'; id: number; streamId: number }
+  /** Prepare Wave startup PCM before publishing play status. restart marks
+   * the first attempt; page-delivery retries retain the same decoded units. */
+  | { op: 'playSource'; id: number; streamId: number; restart?: boolean }
   | { op: 'flag'; id: number; index: number; value: number }
   /** Native WaveFlags.reset clears all flags under one loop-manager lock. */
   | { op: 'resetFlags'; id: number }
