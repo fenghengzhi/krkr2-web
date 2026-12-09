@@ -141,10 +141,12 @@ export class SaveOverlay {
   async import(files: SaveFile[], directory?: string): Promise<void> {
     await this.merge(files, directory)
   }
-  copy(files: SaveFile[], directory: string, replace: boolean, check: () => void): Promise<SaveCopyResult> {
-    return this.merge(files, directory, replace, check)
+  copy(files: SaveFile[], directory: string, replace: boolean, check: () => void,
+    originalExists?: (path: string) => boolean): Promise<SaveCopyResult> {
+    return this.merge(files, directory, replace, check, originalExists)
   }
-  private async merge(files: SaveFile[], directory?: string, replace?: boolean, check?: () => void): Promise<SaveCopyResult> {
+  private async merge(files: SaveFile[], directory?: string, replace?: boolean, check?: () => void,
+    originalExists?: (path: string) => boolean): Promise<SaveCopyResult> {
     if (!Array.isArray(files) || files.length > MAX_SAVE_FILES) throw new Error('Save import exceeds file count limit')
     const entries: SaveFile[] = [], seen = new Set<string>()
     let total = 0
@@ -190,6 +192,10 @@ export class SaveOverlay {
           }
           if (replace === false && current.has(path)) {
             staged.set(path, current.get(path)!)
+            result.kept++
+          } else if (replace === false && originalExists?.(path)) {
+            // A desktop release may already contain the player's slot. Keep
+            // reading its immutable resource without copying it into saves.
             result.kept++
           } else {
             staged.set(path, entry.bytes)

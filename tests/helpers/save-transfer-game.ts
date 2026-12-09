@@ -48,7 +48,7 @@ function transferNotes(){return [].load(System.dataPath+"notes/player.txt").join
 Debug.message("save-transfer-ready:"+transferEdition);
 `
 
-export async function saveTransferGame(edition: 'old' | 'new', binary: boolean) {
+export async function saveTransferGame(edition: 'old' | 'new', binary: boolean, desktopBookmark?: Uint8Array) {
   const root = edition === 'old' ? 'OldRelease/' : 'NewRelease/', folder = edition === 'old' ? 'OldProfiles/' : 'PlayerData/',
     original = await readFile(new URL('../fixtures/compatibility/kag3_template.xp3', import.meta.url)),
     sha = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex'),
@@ -59,10 +59,12 @@ export async function saveTransferGame(edition: 'old' | 'new', binary: boolean) 
     { name: root + 'Game.exe', bytes: embedXp3(original) },
     { name: root + 'Game.cf', bytes: Buffer.from(`edition=${edition}\r\ndatapath=$(exepath)/${folder}\r\n`) },
     { name: root + 'patch.xp3', bytes: xp3Fixture({ 'first.ks': wide(saveTransferStory) }, { compressed: true }).bytes },
-    { name: root + 'observer.tjs', bytes: wide(saveTransferObserver) },
+    { name: root + 'observer.tjs', bytes: wide((desktopBookmark
+      ? 'if(!Storages.isExistentStorage(System.dataPath+"notes/player.txt"))["notes:99"].save(System.dataPath+"notes/player.txt","utf-8");\n' : '') + saveTransferObserver) },
     { name: root + 'AfterInit2.tjs', bytes: wide(binary
       ? `Scripts.compileStorage(System.exePath+"observer.tjs",System.dataPath+"observer-${edition}.cjs",false,true,false);Scripts.execStorage(System.dataPath+"observer-${edition}.cjs");`
       : 'Scripts.execStorage(System.exePath+"observer.tjs");') },
+    ...(desktopBookmark ? [{ name: root + folder + 'PORTABLE0.KDT', bytes: desktopBookmark }] : []),
   ], bytes = distributionZip(files.map((file) => member(file.name, file.bytes)))
   return { edition, binary, bytes, root, dataDirectory: root + folder,
     evidence: { edition, binary, sha256: sha(bytes), bytes: bytes.length,

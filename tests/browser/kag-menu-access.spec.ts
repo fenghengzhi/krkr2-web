@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
-import { expect, test } from '@playwright/test'
+import { expect, test, type Locator } from '@playwright/test'
 import { kagGameControls } from '../helpers/kag-game-controls.ts'
 import { menuAccessGameSource, menuAccessStory } from '../helpers/kag-menu-access.ts'
 
@@ -231,7 +231,32 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
       await focusGame(); await page.keyboard.press('Shift+Escape'); await confirm(true)
       await state(0, '*title', 1, '')
       await info.attach('returned-title', { body: await canvas.screenshot({ timeout: 5000 }), contentType: 'image/png' })
+      // Verify reachability before Playwright gets any opportunity to scroll
+      // a clipped offscreen item into view for the click.
+      const hit = (target: Locator) => target.evaluate((el) => {
+        const r = el.getBoundingClientRect(), overlay = el.closest<HTMLElement>('.game-menu-overlay')!
+        return r.left >= 0 && r.top >= 0 && r.right <= overlay.clientWidth + 1 && r.bottom <= overlay.clientHeight + 1 &&
+          el.contains(document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2))
+      })
+      const routes = popup.locator('summary', { hasText: /^Chapters$/ }), stay = popup.getByRole('button', { name: 'Stay here' }),
+        change = popup.getByRole('button', { name: 'Change route' })
+      await focusGame(); await page.keyboard.press('Shift+F8')
+      await expect(routes).toBeFocused(); expect(await hit(routes)).toBe(true)
+      await routes.click({ button: 'right' }); await expect(stay).toBeHidden()
+      await routes.click(); await expect(stay).toBeFocused(); expect(await hit(stay)).toBe(true)
+      await stay.click({ button: 'right' }); await expect(stay).toBeVisible()
+      await stay.click(); await expect(page.getByText('chapter-picker-stay', { exact: true })).toBeVisible()
+      await expect(popup).toHaveCount(0); await state(0, '*title', 1, '')
       await clickLink(0, '*chapter'); await state(7, '*checkpoint', 2, '')
+      await focusGame(); await page.keyboard.press('Shift+F8')
+      await expect(routes).toBeFocused(); expect(await hit(routes)).toBe(true)
+      await routes.click({ button: 'right' }); await expect(stay).toBeFocused(); expect(await hit(change)).toBe(true)
+      const headingBox = await routes.boundingBox(), changeBox = await change.boundingBox()
+      expect(changeBox!.x + changeBox!.width).toBeLessThanOrEqual(headingBox!.x + 1)
+      await info.attach('chapter-popup-at-edge', { body: await page.locator('.game-menu-overlay').screenshot(), contentType: 'image/png' })
+      await change.click({ button: 'right' }); await expect(popup).toHaveCount(0)
+      await expect(page.getByText('chapter-picker-change', { exact: true })).toHaveCount(1)
+      await state(99, '*checkpoint', 2, '')
       expect(errors).toEqual([])
     } catch (error) { failures.push(error) }
     if (readingKeyHeld) try { await page.keyboard.up('Enter'); readingKeyHeld = false }

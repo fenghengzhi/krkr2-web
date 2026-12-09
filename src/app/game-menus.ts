@@ -2,6 +2,7 @@ import type { MenuPopupIdentity, MenuSnapshot, MenuView } from '../engine/scene/
 import type { WindowView } from '../engine/scene/window.ts'
 import { virtualKey } from '../backends/input/browser.ts'
 import { menuAccessMatch, menuShortcutMatch } from './menu-access.ts'
+import { positionMenuPopup, trackPopupButtons } from './game-popup.ts'
 
 const caption = (text: string) =>
   text
@@ -43,6 +44,7 @@ export function createGameMenus(
   let overlay: HTMLDivElement | undefined
   let popupPanel: HTMLElement | undefined
   let popupRequest: number | undefined
+  let popupListeners: AbortController | undefined
   let modal = false
   let disposed = false
   let menuOpened = false
@@ -80,6 +82,8 @@ export function createGameMenus(
   const removePopup = (restoreFocus = true) => {
     const previous = overlay && popupFocusOrigins.get(overlay),
       restore = restoreFocus && overlay?.contains(document.activeElement)
+    popupListeners?.abort()
+    popupListeners = undefined
     if (overlay) {
       popupFocusOrigins.delete(overlay)
       overlay.remove()
@@ -127,9 +131,13 @@ export function createGameMenus(
         node = document.createElement(kind.toLowerCase())
         nodes.set(item.id, node)
         if (kind === 'DETAILS') {
-          const summary = document.createElement('summary')
+          const details = node as HTMLDetailsElement, summary = document.createElement('summary')
           summary.addEventListener('click', (event) => {
             if (summary.getAttribute('aria-disabled') === 'true') event.preventDefault()
+            else if (popup && popupPanel?.contains(details) && !details.open) {
+              event.preventDefault()
+              enter(details)
+            }
           })
           node.append(summary, groupElement())
         } else if (kind === 'BUTTON') {
@@ -140,7 +148,7 @@ export function createGameMenus(
             // browser events or external element references. A retired panel
             // must not select against a replacement request, even if reattached.
             const target = event.currentTarget as HTMLElement
-            if (!target.isConnected || nodes?.get(item.id) !== target) return
+            if (event.button !== 0 || !target.isConnected || nodes?.get(item.id) !== target) return
             if (
               popup
                 ? current.popup?.requestId !== popup.requestId ||
@@ -196,12 +204,20 @@ export function createGameMenus(
     node instanceof HTMLElement && (node instanceof HTMLDetailsElement
       ? node.firstElementChild?.getAttribute('aria-disabled') === 'false'
       : node instanceof HTMLButtonElement && !node.disabled))
-  const focus = (node: HTMLElement) => control(node).focus({ preventScroll: true })
+  const focus = (node: HTMLElement) => {
+    const target = control(node)
+    target.focus({ preventScroll: true })
+    if (!popupPanel?.contains(target)) return
+    const group = node.parentElement!, row = target.getBoundingClientRect(), frame = group.getBoundingClientRect()
+    if (row.top < frame.top) group.scrollTop -= frame.top - row.top
+    else if (row.bottom > frame.bottom) group.scrollTop += row.bottom - frame.bottom
+  }
   const enter = (node: HTMLElement, last = false) => {
     if (!(node instanceof HTMLDetailsElement)) { focus(node); return }
     for (const sibling of node.parentElement?.children ?? [])
       if (sibling instanceof HTMLDetailsElement && sibling !== node) sibling.open = false
     node.open = true; publishOpened()
+    if (popupPanel?.contains(node)) positionPopup()
     const children = entries(node.lastElementChild as HTMLElement)
     focus((last ? children.at(-1) : children[0]) ?? node)
   }
@@ -217,6 +233,29 @@ export function createGameMenus(
     if (!(active instanceof HTMLElement) || (!container.contains(active) && !popupPanel?.contains(active))) return
     if (active instanceof HTMLButtonElement) return active
     if (active.tagName === 'SUMMARY' && active.parentElement instanceof HTMLDetailsElement) return active.parentElement
+  }
+  const positionPopup = () => {
+    const popup = current.popup
+    if (!overlay || !popupPanel || !popup) return
+    const bounds = canvas()?.getBoundingClientRect() ?? container.getBoundingClientRect(),
+      view = options.windowView?.(), geometry = view?.geometry,
+      outer = container.closest<HTMLElement>('.game-window')?.getBoundingClientRect()
+    let x = bounds.left + popup.x * bounds.width / Math.max(1, dimensions.width),
+      y = bounds.top + popup.y * bounds.height / Math.max(1, dimensions.height)
+    if (geometry?.platform === 'dom' && outer) {
+      const sx = outer.width / geometry.outer.width, sy = outer.height / geometry.outer.height
+      // Windowed popup arguments use Form client coordinates. Fullscreen
+      // has a separate menu-owner Form represented by the visible menu bar.
+      if (view?.fullScreen && !container.hidden) {
+        const owner = container.getBoundingClientRect()
+        x = owner.left + (container.clientLeft + popup.x) * sx
+        y = owner.top + (container.clientTop + popup.y) * sy
+      } else {
+        x = outer.left + (geometry.client.x + popup.x) * sx
+        y = outer.top + (geometry.client.y + popup.y) * sy
+      }
+    }
+    positionMenuPopup(popupPanel, overlay, x, y, popup.flags)
   }
   const render = () => {
     if (disposed) return
@@ -235,49 +274,21 @@ export function createGameMenus(
         overlay.className = 'game-menu-overlay'
         overlay.dataset.windowId = String(popup.windowId)
         overlay.dataset.requestId = String(popup.requestId)
-        const element = overlay
-        overlay.addEventListener('click', (event) => {
-          if (
-            !disposed &&
-            !modal &&
-            overlay === element &&
-            element.isConnected &&
-            event.target === element
-          )
-            dismiss(popup)
-        })
+        popupListeners = new AbortController()
+        const listeners = { signal: popupListeners.signal }
+        window.addEventListener('resize', positionPopup, listeners)
+        document.addEventListener('scroll', positionPopup, { ...listeners, capture: true })
         popupRequest = popup.requestId
         popupPanel = groupElement()
         popupPanel.classList.add('game-menu-popup')
+        trackPopupButtons(overlay, popupPanel, popup.flags, listeners.signal, enter, () => dismiss(popup))
         overlay.append(popupPanel)
         document.body.append(overlay)
       }
       const panel = popupPanel!
       build(panel, menu.children, menu.enabled, popup)
       panel.setAttribute('aria-label', caption(menu.caption))
-      const bounds = canvas()?.getBoundingClientRect() ?? container.getBoundingClientRect(),
-        view = options.windowView?.(), geometry = view?.geometry,
-        outer = container.closest<HTMLElement>('.game-window')?.getBoundingClientRect()
-      let x = bounds.left + popup.x * bounds.width / Math.max(1, dimensions.width),
-        y = bounds.top + popup.y * bounds.height / Math.max(1, dimensions.height)
-      if (geometry?.platform === 'dom' && outer) {
-        const sx = outer.width / geometry.outer.width, sy = outer.height / geometry.outer.height
-        // KRKR2's windowed popup receives Form client coordinates, independent
-        // of sunken borders, PaintBox origin and scroll. Fullscreen instead has
-        // a separate native menu-owner Form; this page uses its visible menu
-        // container as the corresponding host origin (not a Win32 clamp claim).
-        if (view?.fullScreen && !container.hidden) {
-          const owner = container.getBoundingClientRect()
-          x = owner.left + (container.clientLeft + popup.x) * sx
-          y = owner.top + (container.clientTop + popup.y) * sy
-        } else {
-          x = outer.left + (geometry.client.x + popup.x) * sx
-          y = outer.top + (geometry.client.y + popup.y) * sy
-        }
-      }
-      panel.style.left = `${Math.min(innerWidth - 20, Math.max(0, x))}px`
-      panel.style.top = `${Math.min(innerHeight - 20, Math.max(0, y))}px`
-      panel.style.transform = `translate(${popup.flags & 8 ? '-100%' : popup.flags & 4 ? '-50%' : '0'},${popup.flags & 32 ? '-100%' : popup.flags & 16 ? '-50%' : '0'})`
+      positionPopup()
       if (fresh) {
         const first = entries(panel)[0]
         if (first) focus(first)

@@ -3,6 +3,31 @@
 const mixed = '191/255,0/255,192/255,192/255,192/255'
 const odd = '192/255,0/255,192/255,192/255,192/255'
 const partial = '62/223,62/223,62/223,62/223,62/223,62/223,63/223,63/223'
+// Independent literal RGBA from fixed Win32 addalphablend.nas. These ordinary
+// Blt rows are separate from the retained portable scalar blend reference.
+export const additiveInput = [0,0,0,0, 32,16,8,128, 40,50,60,255, 70,80,90,255,
+  80,8,0,0, 32,16,8,128, 40,50,60,255, 70,80,90,255]
+const addEven = [16,32,64,73, 40,32,40,165, 40,50,60,255, 70,80,90,255,
+  96,40,64,73, 40,32,40,165, 41,51,61,255, 71,81,91,255]
+const addOdd = [16,32,64,73, 40,32,40,165, 41,51,61,255, 71,81,91,255,
+  96,40,64,73, 40,32,40,165, 41,51,61,255, 71,81,91,255]
+export const additiveRows = [
+  { id: 'add-row-even', x: 0, face: 1, hold: false, opacity: 255, rgba: addEven },
+  { id: 'add-row-odd', x: 1, face: 1, hold: false, opacity: 255, rgba: addOdd },
+  { id: 'add-row-held', x: 0, face: 1, hold: true, opacity: 255,
+    rgba: [16,32,64,73, 40,32,40,73, 41,51,61,73, 71,81,91,73, 96,40,64,73, 40,32,40,73, 41,51,61,73, 71,81,91,73] },
+  { id: 'add-row-opacity', x: 0, face: 1, hold: false, opacity: 128,
+    rgba: [16,32,64,73, 28,32,52,119, 28,41,62,165, 43,56,77,165, 56,36,64,73, 28,32,52,119, 28,41,62,165, 43,56,77,165] },
+  { id: 'add-row-additive', x: 0, face: 4, hold: true, opacity: 255, rgba: addEven },
+  // These two partial-opacity variants have no stock IA32 replacement.
+  { id: 'add-row-held-opacity', x: 0, face: 1, hold: true, opacity: 128,
+    rgba: [15,31,63,73, 27,31,51,73, 28,41,62,73, 43,56,77,73, 55,35,63,73, 27,31,51,73, 28,41,62,73, 43,56,77,73] },
+  { id: 'add-row-additive-opacity', x: 0, face: 4, hold: false, opacity: 128,
+    rgba: [15,31,63,73, 27,31,51,119, 28,41,62,164, 43,56,77,164, 55,35,63,73, 27,31,51,119, 28,41,62,164, 43,56,77,164] },
+  { id: 'add-row-scene', x: 0, face: 1, hold: false, opacity: 255, rgba: addEven },
+  { id: 'add-row-scene-cached', x: 1, face: 1, hold: false, opacity: 255, rgba: addOdd },
+  { id: 'add-row-unit-stretch', x: 0, face: 1, hold: false, opacity: 255, rgba: addEven },
+] as const
 export const layerAlphaRows = [
   { id: 'alpha-row-opaque', expected: '192/255' },
   { id: 'alpha-row-binder', expected: '31/231' },
@@ -20,6 +45,7 @@ export const layerAlphaRows = [
   { id: 'alpha-row-scene-bitmap', expected: '126/255,8257536/255|126/255,8257536/255|73' },
   { id: 'alpha-row-transparent-group', expected: '1056816/255,1056816/73' },
   { id: 'alpha-row-exposed-group', expected: '4194304,32768,32768|4194304,32768,16384|4194304,16384,16384' },
+  ...additiveRows.map((row) => ({ id: row.id, expected: row.rgba.join(',') })),
 ] as const
 
 export const layerAlphaSource = String.raw`
@@ -27,6 +53,29 @@ System.exitOnNoWindowStartup=false;System.exitOnWindowClose=false;
 var rowWin=new Window(),rowRoot=new Layer(rowWin,null);
 rowWin.add(rowRoot);rowRoot.setSize(16,1);rowRoot.setImageSize(16,1);
 var rowDest=new Layer(rowWin,rowRoot);rowWin.add(rowDest);rowDest.setImageSize(16,1);
+function layerAdditiveRun(id){
+ var w=new Window(),result,failed=false,primary;
+ try{
+  var root=new Layer(w,null),source=new Layer(w,root),dest=new Layer(w,root);w.add(root);w.add(source);w.add(dest);
+  root.setImageSize(16,1);root.setSize(16,1);root.holdAlpha=false;root.fillRect(0,0,16,1,0x49102040);
+  source.type=ltAddAlpha;source.setImageSize(8,1);source.setSize(8,1);
+  var input=[${additiveInput.join(',')}];
+  for(var i=0;i<8;i++){var a=i*4;source.setMainPixel(i,0,(input[a]<<16)|(input[a+1]<<8)|input[a+2]);source.setMaskPixel(i,0,input[a+3]);}
+  dest.setImageSize(16,1);dest.setSize(16,1);dest.face=dfAlpha;dest.fillRect(0,0,16,1,0x49102040);
+  var x=id=="add-row-odd" || id=="add-row-scene-cached"?1:0,opa=id=="add-row-opacity" || id=="add-row-held-opacity" || id=="add-row-additive-opacity"?128:255;
+  dest.face=id=="add-row-additive" || id=="add-row-additive-opacity"?dfAddAlpha:dfOpaque;
+  dest.holdAlpha=id=="add-row-held" || id=="add-row-held-opacity" || id=="add-row-additive";
+  if(id.substr(0,13)=="add-row-scene"){
+   root.cached=id=="add-row-scene-cached";source.left=x;source.visible=true;dest.face=dfAlpha;dest.piledCopy(x,0,root,x,0,8,1);
+  }else if(id=="add-row-unit-stretch")dest.operateStretch(0,0,8,1,source,0,0,8,1,omAddAlpha,255,stCubic);
+  else dest.operateRect(x,0,source,0,0,8,1,omAddAlpha,opa);
+  var values=[];for(var i=x;i<x+8;i++){
+   var c=dest.getMainPixel(i,0);values.add((c>>16)&255);values.add((c>>8)&255);values.add(c&255);values.add(dest.getMaskPixel(i,0));
+  }result=values.join(",");
+ }catch(e){failed=true;primary=e;}
+ try{invalidate w;}catch(e){if(!failed)throw e;Debug.message("additive-row-cleanup:"+e.message);}
+ if(failed)throw primary;return result;
+}
 function firstRowPixel(){return ((rowDest.getMainPixel(0,0)>>16)&255)+"/"+rowDest.getMaskPixel(0,0);}
 function groupColors(){
  rowDest.piledCopy(0,0,rowRoot,0,0,3,1);
@@ -74,6 +123,7 @@ function layerAlphaSceneBitmap(){
  invalidate win;if(failure!==void)throw failure;return result;
 }
 function layerAlphaRun(id){
+ if(id.substr(0,8)=="add-row-")return layerAdditiveRun(id);
  if(id=="alpha-row-scene-bitmap")return layerAlphaSceneBitmap();
  if(id=="alpha-row-transparent-group" || id=="alpha-row-exposed-group")return layerAlphaGroup(id);
  var binder=id=="alpha-row-binder",single=binder || id=="alpha-row-opaque";
@@ -118,4 +168,49 @@ function layerAlphaRun(id){
  if(failure!==void)throw failure;return result;
 }
 function layerAlphaClose(){invalidate rowWin;}
+var addGameWindow,addGameActual,addGameReference,addGameSource,addGameNext,addGamePhase=0;
+var addGameColumns=[
+ [0x204060,0x204060,0x204060,0x204060,0x204060,0x204060,0x204060,0x204060],
+ [0x204060,0x4040a0,0x802111,0x204060,0x4040a0,0x802111,0x204060,0x802111],
+ [0x204060,0x204080,0x802313,0x204060,0x204080,0x802313,0x204060,0x802313],
+ [0x204060,0x214062,0x503038,0x204060,0x214062,0x503038,0x204060,0x503038]
+];
+function layerAdditiveDraw(){
+ addGameActual.fillRect(0,0,160,80,0xff204060);
+ if(addGamePhase==1 || addGamePhase==2)for(var i=0;i<32;i++)addGameActual.operateRect(0,0,addGameSource,0,0,160,80,omAddAlpha,addGamePhase==1?255:128);
+ if(addGamePhase==3){addGameSource.parent=addGameActual;addGameSource.visible=true;}
+ for(var i=0;i<8;i++)addGameReference.fillRect(i*20,0,20,80,0xff000000|addGameColumns[addGamePhase][i]);
+ addGameNext.fillRect(0,0,320,32,[0xff305070,0xff407040,0xff805030,0xff704080][addGamePhase]);
+ addGameActual.update();addGameReference.update();addGameNext.update();
+ Debug.message("additive-game:"+addGamePhase+":"+addGameActual.getMainPixel(0,0)+":"+addGameActual.getMaskPixel(0,0));
+}
+function layerAdditiveMenu(){
+ global.addGamePhase=0;global.addGameWindow=new Window();addGameWindow.caption="Transparent glow stamps";addGameWindow.setInnerSize(320,112);
+ var root=new Layer(addGameWindow,null);addGameWindow.add(root);root.setSize(320,112);root.holdAlpha=false;root.fillRect(0,0,320,112,0xff204060);
+ global.addGameActual=new Layer(addGameWindow,root);addGameWindow.add(addGameActual);addGameActual.type=ltOpaque;addGameActual.holdAlpha=false;addGameActual.setSize(160,80);addGameActual.visible=true;
+ global.addGameReference=new Layer(addGameWindow,root);addGameWindow.add(addGameReference);addGameReference.type=ltOpaque;addGameReference.holdAlpha=false;addGameReference.setPos(160,0,160,80);addGameReference.visible=true;
+ global.addGameSource=new Layer(addGameWindow,root);addGameWindow.add(addGameSource);addGameSource.type=ltAddAlpha;addGameSource.setImageSize(160,80);addGameSource.setSize(160,80);
+ var colors=[0,0x00010002,0x80401008,0,0x00010002,0x80401008,0,0x80401008];
+ for(var i=0;i<8;i++)addGameSource.fillRect(i*20,0,20,80,colors[i]);
+ global.addGameNext=new Layer(addGameWindow,root);addGameWindow.add(addGameNext);addGameNext.holdAlpha=false;addGameNext.setPos(0,80,320,32);addGameNext.visible=true;
+ addGameNext.onClick=function(){if(global.addGamePhase<3){global.addGamePhase++;global.layerAdditiveDraw();}};
+ global.layerAdditiveDraw();addGameWindow.visible=true;
+}
 `
+
+export function additiveFrameMismatch(data: Uint8Array, width: number, height: number, phase: number): string | null {
+  if (width !== 320 || height !== 112 || data.length !== width * height * 4) return 'Wrong glow frame dimensions'
+  const columns = [
+    [0x204060,0x204060,0x204060,0x204060,0x204060,0x204060,0x204060,0x204060],
+    [0x204060,0x4040a0,0x802111,0x204060,0x4040a0,0x802111,0x204060,0x802111],
+    [0x204060,0x204080,0x802313,0x204060,0x204080,0x802313,0x204060,0x802313],
+    [0x204060,0x214062,0x503038,0x204060,0x214062,0x503038,0x204060,0x503038],
+  ][phase], button = [0x305070,0x407040,0x805030,0x704080][phase]
+  if (!columns || button === undefined) return 'Unknown glow frame phase'
+  for (let y = 0; y < height; y++) for (let x = 0; x < width; x++) {
+    const color = y < 80 ? columns[Math.floor((x % 160) / 20)]! : button,
+      expected = [color >>> 16, (color >>> 8) & 255, color & 255, 255], at = (y * width + x) * 4
+    for (let c = 0; c < 4; c++) if (data[at + c] !== expected[c]) return `Glow pixel differs at ${x},${y},${c}: ${data[at + c]} != ${expected[c]}`
+  }
+  return null
+}

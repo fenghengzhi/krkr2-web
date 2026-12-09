@@ -1,7 +1,9 @@
 import { expect, test } from '@playwright/test'
 import { evaluate } from '../helpers/browser-expression.ts'
-import { layerAlphaRows, layerAlphaSource } from '../helpers/layer-alpha-rows.ts'
+import { layerAlphaRows, layerAlphaSource, additiveFrameMismatch } from '../helpers/layer-alpha-rows.ts'
 import { launchWindowAttention } from '../helpers/web-window-attention.ts'
+import { pointerPixel } from '../helpers/pointer-pixel.ts'
+import { canvasPixels } from '../helpers/canvas-pixels.ts'
 
 const source = layerAlphaSource + `
 rowWin.caption="Alpha rows";rowWin.borderStyle=bsNone;rowWin.innerSunken=false;
@@ -16,7 +18,8 @@ function displayAlphaRow(){
 }`
 
 for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true]) {
-  test(`${backend}/${binary ? 'bytecode' : 'source'}: software Window presents stock alpha scanlines and captures their masks`, async ({ page }) => {
+  test(`${backend}/${binary ? 'bytecode' : 'source'}: software Window presents stock alpha scanlines and captures their masks`, async ({ page }, info) => {
+    test.setTimeout(90000)
     const game = await launchWindowAttention(page, backend, binary, source)
     try {
       for (const { id, expected } of layerAlphaRows)
@@ -30,6 +33,19 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true]) 
         ctx.drawImage(surface, 0, 0)
         return [surface.width, surface.height, ...ctx.getImageData(0, 0, surface.width, surface.height).data]
       })).toEqual([16, 1, ...red.flatMap((r) => [r, 0, 0, 255])])
+      await evaluate(page, '(layerAdditiveMenu(),0)', '0')
+      const glow = game.surface('Transparent glow stamps').locator('canvas[data-window-id]')
+      for (let phase = 0; phase < 4; phase++) {
+        if (phase) { const point = await pointerPixel(glow, 160, 96); await page.mouse.click(point.x, point.y) }
+        await expect(page.getByText(`additive-game:${phase}:2113632:255`, { exact: true })).toBeVisible()
+        let captured: Awaited<ReturnType<typeof canvasPixels>> | undefined
+        await expect.poll(async () => {
+          captured = await canvasPixels(glow)
+          return additiveFrameMismatch(Uint8Array.from(captured.rgba), captured.width, captured.height, phase)
+        }).toBeNull()
+        await info.attach(`glow-stamps-${phase}-rgba`, { body: Buffer.from(captured!.rgba), contentType: 'application/octet-stream' })
+        await info.attach(`glow-stamps-${phase}`, { body: await glow.screenshot(), contentType: 'image/png' })
+      }
     } finally { await game.stop() }
   })
 }

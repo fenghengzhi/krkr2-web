@@ -1,6 +1,7 @@
 import { intersect } from '../graphics/bitmap.ts'
 import { autoFace, blendPixel, neutralColor, usesAlpha } from '../graphics/blend.ts'
 import { blendAlphaRow } from '../graphics/alpha-row.ts'
+import { blendAdditiveRow } from '../graphics/additive-row.ts'
 import type { Pixels, Rect } from '../ports/graphics.ts'
 import type { LayerState, LayerTree } from './layers.ts'
 
@@ -188,6 +189,31 @@ export function completeLayer(
                       ((py - source.y) * source.pixels.width + covered.x - source.x) * 4,
                       covered.x - (surface.cacheLeft ?? bounds.x), covered.width, source.opacity)
                     drawn?.fill(1, first, first + covered.width)
+                  }
+                  return
+                }
+                if (source.type === 12 && (face === 1 || (face === 4 && source.opacity === 255))) {
+                  // A new same-format area is assigned directly. Only the
+                  // already drawn spans enter the stock additive Blt kernel.
+                  const direct = !!drawn && source.type === type && source.opacity === 255
+                  if (drawn && !direct) fill(surface, covered, color, drawn)
+                  for (let py = covered.y; py < covered.y + covered.height; py++) {
+                    let px = covered.x
+                    while (px < covered.x + covered.width) {
+                      const first = (py - bounds.y) * pixels.width + px - bounds.x,
+                        copy = !!direct && !drawn![first]
+                      let end = covered.x + covered.width
+                      if (direct) {
+                        end = px + 1
+                        while (end < covered.x + covered.width && (!drawn![first + end - px]) === copy) end++
+                      }
+                      const from = ((py - source.y) * source.pixels.width + px - source.x) * 4, width = end - px
+                      if (copy) pixels.data.set(source.pixels.data.subarray(from, from + width * 4), first * 4)
+                      else blendAdditiveRow(pixels.data, first * 4, source.pixels.data, from,
+                        px - (surface.cacheLeft ?? bounds.x), width, source.opacity, face, hold)
+                      drawn?.fill(1, first, first + width)
+                      px = end
+                    }
                   }
                   return
                 }

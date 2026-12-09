@@ -4300,7 +4300,10 @@ export class EngineSession {
     }
     check()
     this.materializeLogs()
-    const result = await this.saves.copy(files, this.saveProfile().directory, replace, check)
+    // Compare exact data-directory targets using the same spelling rules as
+    // ordinary game reads. AutoPath basenames elsewhere are not target saves.
+    const result = await this.saves.copy(files, this.saveProfile().directory, replace, check,
+      (path) => this.storage.find(path) !== undefined)
     this.notify()
     return result
   }

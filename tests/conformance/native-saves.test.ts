@@ -4,6 +4,7 @@ import { execFileSync } from 'node:child_process'
 import { crc32 } from 'node:zlib'
 import { openNativeSaveZip, readNativeSaves, writeNativeSaves } from '../../src/player/native-saves.ts'
 import { SaveOverlay } from '../../src/engine/storage/save-overlay.ts'
+import { StorageResolver } from '../../src/engine/storage/resolver.ts'
 import { MemorySaveStore, type SaveFile } from '../../src/engine/ports/saves.ts'
 import { member, distributionZip } from '../helpers/deflated-distribution.ts'
 import { centralRecords } from '../helpers/zip-fixtures.ts'
@@ -168,20 +169,24 @@ test('replacing a large original slot and adding its successor uses the final ba
   assert.equal(overlay.pending, 0)
 })
 
-test('copying between editions keeps the latest target slot from another session and preserves nested names', async () => {
+test('copying between editions keeps the latest target slot from another session and preserves nested names', async (t) => {
   const disk = new MemorySaveStore()
-  const destination = 'New/Profile/'
+  const destination = 'New/Profile/', resources = new StorageResolver()
+  t.after(() => resources.dispose())
+  resources.mount([{ name: destination + '章/Desktop.KSD', size: 32 * 1024 * 1024,
+    read: async () => { throw new Error('Existing desktop saves must be compared without reading their bytes') } }])
+  const originalExists = (path: string) => resources.find(path) !== undefined
   await disk.commit([file(destination + 'Slot.DAT', 1)])
   const first = new SaveOverlay(disk), second = new SaveOverlay(disk)
   await first.initialize(); await second.initialize()
   second.write(destination + 'Slot.DAT', bytes(99))
   await second.flush()
-  const incoming = [file('slot.dat', 7), file('章/notes.txt', 3)]
-  assert.deepEqual(await first.copy(incoming, destination, false, () => {}), { copied: 1, kept: 1 })
+  const incoming = [file('slot.dat', 7), file('章/notes.txt', 3), file('章/desktop.ksd', 8)]
+  assert.deepEqual(await first.copy(incoming, destination, false, () => {}, originalExists), { copied: 1, kept: 2 })
   assert.deepEqual(first.export(destination), [file('Slot.DAT', 99), file('章/notes.txt', 3)])
-  assert.deepEqual(await first.copy(incoming, destination, false, () => {}), { copied: 0, kept: 2 })
-  assert.deepEqual(await first.copy(incoming, destination, true, () => {}), { copied: 2, kept: 0 })
-  assert.deepEqual(await disk.load(), [file(destination + 'Slot.DAT', 7), file(destination + '章/notes.txt', 3)])
+  assert.deepEqual(await first.copy(incoming, destination, false, () => {}, originalExists), { copied: 0, kept: 3 })
+  assert.deepEqual(await first.copy(incoming, destination, true, () => {}, originalExists), { copied: 3, kept: 0 })
+  assert.deepEqual(await disk.load(), [file(destination + 'Slot.DAT', 7), file(destination + '章/notes.txt', 3), file(destination + '章/desktop.ksd', 8)])
 })
 
 test('a failed version copy leaves player writes pending and preserves disk and memory', async () => {

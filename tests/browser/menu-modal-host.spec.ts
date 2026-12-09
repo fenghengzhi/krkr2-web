@@ -12,13 +12,13 @@ interface MenuHostAction {
 }
 
 interface MenuModalHost {
-  popup(windowId: number, requestId: number): void
+  popup(windowId: number, requestId: number, placement?: { x: number; y: number; flags: number }): void
   clearPopup(windowId: number): void
   blocked(windowId: number, value: boolean): void
   fontSelection(value: boolean): void
   active(windowId: number): void
   shortcut(windowId: number, value: string): void
-  cascades(windowId: number): void
+  cascades(windowId: number, chapters?: number): void
   actions(): MenuHostAction[]
   escapes(): { target: string; prevented: boolean }[]
   focusChanges(): string[]
@@ -160,10 +160,10 @@ async function launch(page: Page) {
         .modal(fontSelecting || !!window.modalWindowHost.snapshot(windowId).view.blocked)
     }
     window.menuModalHost = {
-      popup(windowId, requestId) {
+      popup(windowId, requestId, placement = { x: 20, y: 20, flags: 0 }) {
         views.get(windowId)!.update({
           root: roots.get(windowId)!,
-          popup: { windowId, requestId, id: windowId * 10 + 1, x: 20, y: 20, flags: 0 },
+          popup: { windowId, requestId, id: windowId * 10 + 1, ...placement },
         })
       },
       clearPopup(windowId) {
@@ -187,7 +187,7 @@ async function launch(page: Page) {
         root.children[0]!.children[0]!.shortcut = value
         views.get(windowId)!.update({ root })
       },
-      cascades(windowId) {
+      cascades(windowId, chapters = 0) {
         const root = roots.get(windowId)!, base = windowId * 10
         root.children = [
           node(base + 1, 'Reading', [node(base + 4, 'Text speed', [node(base + 6, 'More speeds', [node(base + 7, 'Slow')])])]),
@@ -196,6 +196,7 @@ async function launch(page: Page) {
           node(base + 12, 'Saves', [node(base + 13, 'Restore')]),
           node(base + 14, 'Leave'),
         ]
+        for (let i = 1; i <= chapters; i++) root.children[0]!.children.push(node(base + 20 + i, 'Chapter ' + i))
         views.get(windowId)!.update({ root })
       },
       actions: () => actions.map((action) => ({ ...action })),
@@ -216,6 +217,59 @@ const parent = '.game-window[data-window-id="11"]',
   child = '.game-window[data-window-id="22"]',
   overlay = '.game-menu-overlay',
   popup = '.game-menu-popup'
+
+test('a chapter popup stays usable on resize, including a second-level submenu and right-button dismissal', async ({ page }) => {
+  const errors = await launch(page), menu = page.locator(popup)
+  await page.setViewportSize({ width: 850, height: 520 })
+  await page.locator(parent + ' canvas').focus()
+  await page.evaluate(() => {
+    window.menuModalHost.cascades(11)
+    window.menuModalHost.popup(11, 65, { x: 9900, y: 9900, flags: 2 })
+  })
+  const open = async (caption: string) => {
+    const row = menu.locator('summary').filter({ hasText: caption })
+    await expect(row).toBeFocused()
+    await row.click({ button: 'right' })
+  }
+  await open('Text speed'); await open('More speeds')
+  const slow = menu.getByRole('button', { name: 'Slow' })
+  await expect(slow).toBeFocused()
+  const reachable = () => slow.evaluate((el) => {
+    const r = el.getBoundingClientRect()
+    return el.contains(document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2))
+  })
+  expect(await reachable()).toBe(true)
+  await page.setViewportSize({ width: 480, height: 320 }); await expect.poll(reachable).toBe(true)
+  await slow.click({ button: 'right' })
+  await expect(menu).toHaveCount(0)
+  expect(await page.evaluate(() => window.menuModalHost.actions())).toEqual([
+    { type: 'choose', id: 117, windowId: 11, popup: { windowId: 11, requestId: 65 } },
+  ])
+  await page.evaluate(() => window.menuModalHost.popup(11, 66, { x: -999, y: -999, flags: 2 | 8 | 32 }))
+  await expect(menu).toBeVisible()
+  const corner = await menu.boundingBox()
+  expect(corner!.x).toBe(0); expect(corner!.y).toBe(0)
+  await page.mouse.click(470, 310, { button: 'right' }); await expect(menu).toHaveCount(0)
+  expect(await page.evaluate(() => window.menuModalHost.actions().at(-1))).toEqual(
+    { type: 'dismiss', windowId: 11, popup: { windowId: 11, requestId: 66 } })
+  await page.evaluate(() => {
+    window.menuModalHost.cascades(11, 24)
+    window.menuModalHost.popup(11, 67, { x: -999, y: -999, flags: 0 })
+  })
+  await page.keyboard.press('ArrowRight')
+  await expect(menu.locator('summary', { hasText: 'More speeds' })).toBeFocused()
+  const frame = await menu.boundingBox()
+  await page.mouse.move(frame!.x + 15, frame!.y + 20); await page.mouse.wheel(0, 500)
+  await expect(menu.locator('details[open]')).toHaveCount(0)
+  await expect(menu.locator('summary', { hasText: 'Text speed' })).toBeFocused()
+  await page.keyboard.press('End')
+  const last = menu.getByRole('button', { name: 'Chapter 24' })
+  await expect(last).toBeFocused(); await expect(last).toBeInViewport({ ratio: 0.95 })
+  await page.keyboard.press('Enter'); await expect(menu).toHaveCount(0)
+  expect(await page.evaluate(() => window.menuModalHost.actions().at(-1))).toEqual(
+    { type: 'choose', id: 154, windowId: 11, popup: { windowId: 11, requestId: 67 } })
+  expect(errors).toEqual([])
+})
 
 test('a lone Alt release enters and leaves the active game menu without stealing chords or a changed focus', async ({ page }) => {
   const errors = await launch(page), surface = page.locator(parent), canvas = surface.locator('canvas'),

@@ -2,6 +2,7 @@ import type { Pixels, Rect } from '../ports/graphics.ts'
 import { blendColor } from './color.ts'
 import { blendPixel, blendOpacity, validateBlend } from './blend.ts'
 import { blendAlphaRow } from './alpha-row.ts'
+import { blendAdditiveRow } from './additive-row.ts'
 import type { AffineRaster } from './affine.ts'
 import { gammaTable, type GammaChannel } from './gamma.ts'
 import { convertAlpha, grayscale } from './processing.ts'
@@ -341,6 +342,9 @@ export class Bitmap extends ImagePlane {
           target.x, target.width, amount)
         continue
       }
+      if (mode === 12 && !resampled && blendAdditiveRow(this.storage.data, (y * this.width + target.x) * 4,
+        data, ((y - top + rect.y) * source.width + target.x - left + rect.x) * 4,
+        target.x, target.width, amount, face, holdAlpha)) continue
       for (let x = target.x; x < target.x + target.width; x++)
         blendPixel(
           this.storage.data,

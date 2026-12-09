@@ -1153,12 +1153,12 @@ jobs:
             tests/conformance/mp3-source.test.ts tests/conformance/mp3-tags.test.ts tests/integration/cdda-mp3.test.ts \
             tests/conformance/cdda-aiff.test.ts tests/integration/cdda-aiff.test.ts \
             tests/integration/window-system-shortcuts.test.ts | tee out/ci/game-disc-and-keyboard.tap
-      - name: Check startup options and opaque drawing through the Web player
+      - name: Check startup options, game menus and bitmap drawing through the Web player
         if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
         run: |
           node --import tsx --test --test-concurrency=2 --test-reporter=tap \
             tests/integration/startup-script-modes.test.ts tests/conformance/graphics.test.ts \
-            tests/conformance/menu-access.test.ts | tee out/ci/game-startup-and-drawing.tap
+            tests/conformance/menu-access.test.ts tests/integration/layer-alpha-rows.test.ts | tee out/ci/game-startup-and-drawing.tap
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         if: ${{ always() }}
         with:

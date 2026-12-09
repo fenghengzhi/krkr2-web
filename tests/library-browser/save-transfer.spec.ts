@@ -11,11 +11,11 @@ for (const backend of ['asyncify', 'jspi']) for (const legacy of [false, true])
   test(`${backend}/${legacy ? 'v1 without metadata, bytecode' : 'recorded directory, source'}: copy an unavailable older KAG edition's saves and restore through the game`, async ({ page }, info) => {
     test.setTimeout(180000)
     const failures: unknown[] = [], errors: string[] = [], observations: unknown[] = []
-    let sequence = 0
+    let sequence = 0, nextFixture: Awaited<ReturnType<typeof saveTransferGame>> | undefined
     page.on('pageerror', (error) => errors.push(error.message))
     await page.goto(`/?backend=${backend}`)
     test.skip(backend === 'jspi' && !await page.evaluate(() => 'Suspending' in WebAssembly), 'JSPI unavailable')
-    const old = await saveTransferGame('old', legacy), next = await saveTransferGame('new', legacy),
+    const old = await saveTransferGame('old', legacy),
       oldTitle = 'Previous KAG edition', newTitle = 'Current KAG edition',
       row = (title: string) => page.locator('.library-game').filter({ has: page.getByRole('heading', { name: title, exact: true }) }),
       canvas = page.locator('#stage canvas[data-window-id]'),
@@ -97,6 +97,16 @@ for (const backend of ['asyncify', 'jspi']) for (const legacy of [false, true])
       await expect(row(title)).toBeVisible(); await expect(page.locator('#cancel-library')).toBeHidden()
     }
     try {
+      // Produce a real original-KAG chapter 99 bookmark for the imported
+      // desktop edition. Reopen the old game before producing its chapter 7
+      // browser saves; the source and target therefore have different progress.
+      await launch(old)
+      await clickLink(1, '*ninety'); await state('old', 99, 2)
+      await clickLink(0, '*save'); await state('old', 99, 3)
+      const desktop = fileBytes(await backup('desktop-edition-original-bookmark.json'), old.dataDirectory + 'portable0.kdt'),
+        next = await saveTransferGame('new', legacy, desktop)
+      nextFixture = next
+      await stop(); await page.reload()
       await launch(old)
       await clickLink(0, '*seven'); await state('old', 7, 2)
       await clickLink(0, '*save'); await state('old', 7, 3)
@@ -139,20 +149,23 @@ for (const backend of ['asyncify', 'jspi']) for (const legacy of [false, true])
         await page.goto(`/?backend=${backend}`)
       }
       await launch(next)
-      await clickLink(1, '*ninety'); await state('new', 99, 2)
-      await clickLink(0, '*save'); await state('new', 99, 3)
+      // The original file came with the release, with different case, and
+      // has never been written into this new game's browser save namespace.
+      await clickLink(2, '*load'); await state('new', 99, 2)
       expect(await read('transferStored()')).toBe('99|*checkpoint'); expect(await read('transferNotes()')).toBe('notes:99')
       await saveLibrary(newTitle)
       await expect(page.locator('#open-save-transfer')).toBeDisabled()
       await page.locator('#pause').click(); await expect(page.locator('#status')).toHaveText('已暂停')
       const before = await backup('new-edition-before-copy.json')
       expect(before.gameId).not.toBe(oldBackup.gameId)
-      const targetSlot = fileBytes(before, next.dataDirectory + 'portable0.kdt'), targetNotes = fileBytes(before, next.dataDirectory + 'notes/player.txt'),
+      const targetSlot = desktop, targetNotes = fileBytes(before, next.dataDirectory + 'notes/player.txt'),
         targetOnly = fileBytes(before, next.dataDirectory + 'target-only.txt'), targetOutside = fileBytes(before, next.root + 'outside.txt'),
         from = originals.filter((file) => file.path.startsWith(old.dataDirectory)),
         targetName = (path: string) => next.dataDirectory + path.slice(old.dataDirectory.length),
-        kept = from.filter((file) => before.files.some((target) => target.path === targetName(file.path))).length
+        existing = new Set([...before.files.map((file) => file.path.toLowerCase()), (next.dataDirectory + 'PORTABLE0.KDT').toLowerCase()]),
+        kept = from.filter((file) => existing.has(targetName(file.path).toLowerCase())).length
       expect(targetSlot.equals(oldSlot)).toBe(false); expect(kept).toBeGreaterThanOrEqual(2)
+      expect(before.files.some((file) => /\/portable0\.kdt$/i.test(file.path))).toBe(false)
       expect(from.some((file) => file.path.endsWith('source-only.txt'))).toBe(true)
       await page.locator('#open-save-transfer').click()
       await expect(page.locator('#transfer-source')).toBeEnabled()
@@ -178,7 +191,7 @@ for (const backend of ['asyncify', 'jspi']) for (const legacy of [false, true])
       }
       await copy(from.length - kept, kept)
       const preserved = await backup('new-edition-default-keeps-collisions.json')
-      expect(fileBytes(preserved, next.dataDirectory + 'portable0.kdt').equals(targetSlot)).toBe(true)
+      expect(preserved.files.some((file) => /\/portable0\.kdt$/i.test(file.path))).toBe(false)
       expect(fileBytes(preserved, next.dataDirectory + 'notes/player.txt').equals(targetNotes)).toBe(true)
       expect(fileBytes(preserved, next.dataDirectory + 'source-only.txt')).toEqual(Buffer.from(from.find((file) => file.path.endsWith('/source-only.txt'))!.bytes))
       expect(await sourceRows(oldBackup.gameId)).toEqual(originals)
@@ -193,8 +206,8 @@ for (const backend of ['asyncify', 'jspi']) for (const legacy of [false, true])
       expect(await sourceRows(oldBackup.gameId)).toEqual(originals)
       await page.locator('#close-save-transfer').click()
       await page.locator('#pause').click(); await expect(page.locator('#status')).toHaveText('运行中')
-      await state('new', 99, 3) // File copying must not pretend to restore the running game.
-      await clickLink(1, '*load'); await state('new', 7, 4)
+      await state('new', 99, 2) // File copying must not pretend to restore the running game.
+      await clickLink(1, '*load'); await state('new', 7, 3)
       expect(await read('transferStored()')).toBe('7|*checkpoint'); expect(await read('transferNotes()')).toBe('notes:7')
       await info.attach('current-edition-restored-through-kag', { body: await canvas.screenshot({ timeout: 5000 }), contentType: 'image/png' })
       await stop(); await page.reload()
@@ -210,11 +223,11 @@ for (const backend of ['asyncify', 'jspi']) for (const legacy of [false, true])
       await expect(page.locator('#logs .error')).toHaveCount(0); expect(errors).toEqual([])
     } catch (error) { failures.push(error) }
     const reports = [
-      () => info.attach('save-transfer-observations.json', { body: JSON.stringify({ backend, legacy, inputs: [old.evidence, next.evidence], observations, errors,
-        scope: 'Two distinct game identities and custom data directories. Original KAG clicks write and restore a real bookmark. Source resources are removed. Default collision preservation, explicit replacement, unchanged source file bytes/timestamps, legacy v1 manual directory and persistent library reopen are asserted. Only authored observer code is compiled.' }, null, 2), contentType: 'application/json' }),
+      () => info.attach('save-transfer-observations.json', { body: JSON.stringify({ backend, legacy, inputs: [old.evidence, nextFixture?.evidence], observations, errors,
+        scope: 'Two distinct game identities and custom data directories. Original KAG clicks produce chapter 99 in the imported release and chapter 7 in the older browser saves. Source resources are removed. Default preservation covers both an imported uppercase bookmark and browser-written notes, followed by explicit replacement, unchanged source file bytes/timestamps, legacy v1 manual directory and persistent library reopen. Only authored observer code is compiled.' }, null, 2), contentType: 'application/json' }),
       () => info.attach('save-transfer-authored-source', { body: saveTransferStory + '\n' + saveTransferObserver, contentType: 'text/plain' }),
       () => info.attach('save-transfer-old-input', { body: old.bytes, contentType: 'application/zip' }),
-      () => info.attach('save-transfer-new-input', { body: next.bytes, contentType: 'application/zip' }),
+      async () => { if (nextFixture) await info.attach('save-transfer-new-input', { body: nextFixture.bytes, contentType: 'application/zip' }) },
       async () => info.attach('save-transfer-logs', { body: await page.locator('#logs').innerText(), contentType: 'text/plain' }),
     ]
     for (const report of reports) try { await report() } catch (error) { failures.push(error) }

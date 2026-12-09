@@ -2,6 +2,7 @@ import type { FrameLayer, Pixels, Rect } from '../ports/graphics.ts'
 import { intersect } from '../graphics/bitmap.ts'
 import { autoFace, blendPixel, neutralColor, usesAlpha } from '../graphics/blend.ts'
 import { blendAlphaRow } from '../graphics/alpha-row.ts'
+import { blendAdditiveRow } from '../graphics/additive-row.ts'
 import { transitionPixels, type TransitionFrame } from '../graphics/transition.ts'
 import type { LayerTree, LayerState } from './layers.ts'
 import { completeLayer, type CompletedTransition } from './completion.ts'
@@ -19,7 +20,7 @@ const blank = (width: number, height: number): Pixels => ({
   data: new Uint8Array(width * height * 4),
 })
 const ordinary = (type: number) =>
-  type === 1 || type === 2 || type === 12 || type === 0 || type === 6 || type === 7
+  type === 1 || type === 2 || type === 0 || type === 6 || type === 7
 // Effect and Filter also use native DisplayType=ltBinder. An assigned main
 // image remains readable, but these types pass their children's drawing on.
 const binder = (layer: LayerState): boolean =>
@@ -210,6 +211,9 @@ export class SceneComposer {
                 child.clip.x, child.clip.width, child.layer.opacity)
               continue
             }
+            if (mode === 12 && blendAdditiveRow(pixels.data, (y * pixels.width + child.clip.x) * 4,
+              child.image.pixels.data, ((y - child.top) * child.image.pixels.width + child.clip.x - child.left) * 4,
+              child.clip.x, child.clip.width, child.layer.opacity, face, hold)) continue
             for (let x = child.clip.x; x < child.clip.x + child.clip.width; x++)
               blendPixel(
                 pixels.data,
@@ -281,14 +285,28 @@ export class SceneComposer {
         child.type === 1 && child.opacity === 255) || this.hasDirectTransferGroup(child)
     })
   }
+  private hasAdditiveLayer(id: number, seen = new Set<number>()): boolean {
+    if (seen.has(id)) return false
+    seen.add(id)
+    const layer = this.layers.get(id), transition = this.transition(id)
+    return layer.type === 12 || (!!transition && this.hasAdditiveLayer(transition.source, seen)) ||
+      layer.children.some((id) => {
+        const child = this.layers.get(id)
+        return child.visible && child.opacity > 0 && this.hasAdditiveLayer(id, seen)
+      })
+  }
   private compose(id: number, software = false, ancestors = new Set<number>()): Composed {
     const layer = this.layers.get(id)
     if ((software && !binder(layer)) || this.needsRawComposition(id, true)) {
-      const source = layer.primary && layer.type === 1 && this.hasDirectTransferGroup(layer)
+      // A gl.ONE texture cannot reproduce Win32 integer additive Blt rows.
+      // Complete also preserves exposed/direct-copy spans and cache alignment.
+      const source = this.hasAdditiveLayer(id)
+        ? this.copyTree(id, undefined, layer.primary ? 'window' : 'snapshot')
+        : layer.primary && layer.type === 1 && this.hasDirectTransferGroup(layer)
         ? this.copyTree(id, undefined, 'window')
         : this.blendTree(id, false, ancestors)
       return this.cached(`blend-display:${id}`, `${source.revision}:${layer.type}`, () =>
-        forDisplay(source.pixels, compositionType(layer)),
+        forDisplay(source.pixels, layer.type === 12 ? 12 : compositionType(layer)),
       )
     }
     if (ancestors.has(id)) throw new Error('Cyclic scene composition')

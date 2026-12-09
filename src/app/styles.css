@@ -522,6 +522,20 @@ footer {
   max-height: 70vh;
   overflow-y: auto;
 }
+.game-menu-popup,
+.game-menu-popup details > .game-menu-group {
+  width: max-content;
+  max-width: 100%;
+  min-width: min(150px, 100%);
+}
+.game-menu-popup details > .game-menu-group {
+  /* Fixed submenus escape the parent list's scroll clip. Their coordinates
+     are measured from the same viewport as the popup overlay. */
+  position: fixed;
+  min-width: min(210px, 100%);
+  max-height: 70vh;
+  overflow: auto;
+}
 @media (max-width: 1400px) {
   main {
     padding: 35px 32px 0;

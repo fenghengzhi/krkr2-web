@@ -43,6 +43,20 @@ var keyboardHint=new MenuItem(kag,"Chapter key\tShift+F7"),keyboardHintClicks=0,
 keyboardMenu.add(keyboardHint);keyboardHint.shortcut="Shift+F7";
 keyboardHint.onClick=function(){global.keyboardHintClicks++;global.keyboardHint.shortcut="";
  Debug.message("keyboard-hint:"+global.keyboardHintClicks);};
+var keyboardChapters=new MenuItem(kag,"Story routes"),keyboardChapterList=new MenuItem(kag,"Chapters"),
+ keyboardStay=new MenuItem(kag,"Stay here"),keyboardChange=new MenuItem(kag,"Change route"),
+ keyboardRoutePicker=new MenuItem(kag,"Choose chapter"),keyboardRoutePopups=0;
+keyboardMenu.add(keyboardChapters);keyboardChapters.add(keyboardChapterList);
+keyboardChapterList.add(keyboardStay);keyboardChapterList.add(keyboardChange);
+keyboardMenu.add(keyboardRoutePicker);keyboardRoutePicker.shortcut="Shift+F8";
+keyboardRoutePicker.onClick=function(){
+ global.keyboardRoutePopups++;
+ if(global.keyboardRoutePopups==1)global.keyboardChapters.popup(tpmRightAlign|tpmBottomAlign,-9999,-9999);
+ else global.keyboardChapters.popup(tpmRightButton,9999,9999);
+ Debug.message("chapter-picker-closed:"+global.keyboardRoutePopups);
+};
+keyboardStay.onClick=function(){Debug.message("chapter-picker-stay");};
+keyboardChange.onClick=function(){Debug.message("chapter-picker-change");global.kag.process("","*change");};
 var keyboardOriginalKeyDown=kag.onKeyDown;
 kag.onKeyDown=function(key,shift){
  if((key==VK_F1 || key==VK_F4) && shift==ssShift)global.keyboardSystemKeys++;

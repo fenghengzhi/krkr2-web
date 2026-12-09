@@ -12,7 +12,7 @@ class PopupParent extends Window {
     global.result=global.tools.popup(global.firstFlags,20,20);
     global.mark("return:"+global.result);
     if(global.flow=="select"){
-      global.secondResult=global.more.popup(tpmReturnCmd,20,20);
+      global.secondResult=global.more.popup(tpmReturnCmd|tpmRightButton,20,20);
       global.mark("second-return:"+int(global.secondResult>0)+":"+int(global.secondResult!=global.other.__menuId));
     }
   }
@@ -111,13 +111,16 @@ for (const backend of ['asyncify', 'jspi']) {
         await game.open()
         await expect(game.popup).toHaveAttribute('aria-label', 'First popup')
         await expect(page.getByText(/^popup-proof:return:/)).toHaveCount(0)
-        await game.popup.getByRole('button', { name: 'Select first', exact: true }).click()
+        const first = game.popup.getByRole('button', { name: 'Select first', exact: true })
+        await first.click({ button: 'right' })
+        await expect(game.popup).toHaveAttribute('aria-label', 'First popup')
+        await first.click()
         await expect(page.getByText('popup-proof:return:1', { exact: true })).toBeVisible()
         await expect(game.popup).toHaveAttribute('aria-label', 'Second popup')
         // This is a callback in the busy VM; console evaluate would queue
         // behind the suspended original input and cannot prove this boundary.
         await expect(page.getByText('popup-proof:click:1:-1', { exact: true })).toBeVisible()
-        await game.popup.getByRole('button', { name: 'Select second', exact: true }).click()
+        await game.popup.getByRole('button', { name: 'Select second', exact: true }).click({ button: 'right' })
         await expect(game.popup).toHaveCount(0)
         await expect(page.getByText('popup-proof:second-return:1:1', { exact: true })).toBeVisible()
         await evaluate(
@@ -157,6 +160,30 @@ for (const backend of ['asyncify', 'jspi']) {
       }
     })
   }
+  test(`${backend}: holding the game's right button can open a popup and choose on drag-release`, async ({ page }) => {
+    const game = await launch(page, backend, false, 'select', 2), canvas = game.parent.locator('canvas[data-window-id]')
+    let held = false
+    try {
+      await canvas.scrollIntoViewIfNeeded()
+      const box = await canvas.boundingBox()
+      await page.mouse.move(box!.x + box!.width / 2, box!.y + box!.height / 2)
+      await page.mouse.down({ button: 'right' }); held = true
+      const row = game.popup.getByRole('button', { name: 'Select first', exact: true })
+      await expect(row).toBeVisible()
+      await expect(page.getByText('popup-proof:timer:-1', { exact: true })).toBeVisible()
+      const item = await row.boundingBox()
+      await page.mouse.move(item!.x + item!.width / 2, item!.y + item!.height / 2, { steps: 3 })
+      await page.mouse.up({ button: 'right' }); held = false
+      await expect(page.getByText('popup-proof:click:1:-1', { exact: true })).toHaveCount(1)
+      await expect(game.popup).toHaveAttribute('aria-label', 'Second popup')
+      await page.keyboard.press('Escape'); await expect(game.popup).toHaveCount(0)
+      await evaluate(page, 'selectedCount+":"+int(System.getKeyState(VK_RBUTTON))', '1:0')
+    } finally {
+      if (held) await page.mouse.up({ button: 'right' })
+      await game.stop()
+    }
+  })
+
   test(`${backend}: NoNotify keyboard selection follows the original post-return command notification`, async ({
     page,
   }) => {

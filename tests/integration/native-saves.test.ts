@@ -14,7 +14,9 @@ for (const binary of [false, true]) test(`${binary ? 'bytecode' : 'source'}: ori
     [root + 'content-data/startup.tjs']: binary
       ? 'Scripts.compileStorage("reader.tjs",System.exePath+"reader.cjs",false,true,false);Scripts.execStorage(System.exePath+"reader.cjs");'
       : 'Scripts.execStorage("reader.tjs");',
-    [root + 'content-data/reader.tjs']: 'System.exitOnNoWindowStartup=false;function loadSlot(){return Scripts.evalStorage(System.dataPath+"章/Slot.ksd");}',
+    [root + 'content-data/reader.tjs']: 'System.exitOnNoWindowStartup=false;Storages.addAutoPath(System.exePath+"content-data/");function loadSlot(){return Scripts.evalStorage(System.dataPath+"章/Slot.ksd");}',
+    [root + 'content-data/copied.ksd']: '"unrelated AutoPath asset"',
+    [root + 'User Saves/章/Desktop.ksd']: '"desktop chapter 41"',
   }, { project: { directory: root + 'content-data/', executableDirectory: root },
     arguments: new Map([['-datapath', '$(exepath)/User Saves']]), saveStore: store })
   const first = (await open('Edition A/')).session
@@ -28,6 +30,21 @@ for (const binary of [false, true]) test(`${binary ? 'bytecode' : 'source'}: ori
     exported = first.exportSaves('data-directory')
     assert.deepEqual(exported, [{ path: '章/Slot.ksd', bytes: original }])
     await assert.rejects(first.importSaves(exported, 'data-directory'), /Pause/)
+    const incoming = ['章/slot.KSD', '章/DESKTOP.ksd', '章/copied.ksd'].map((path) =>
+      ({ path, bytes: new TextEncoder().encode('"copied chapter 7"') }))
+    await first.pause()
+    assert.deepEqual(await first.copyVersionSaves(incoming, false), { copied: 1, kept: 2 })
+    assert.equal(first.exportSaves('data-directory').some((file) => /desktop\.ksd$/i.test(file.path)), false,
+      'Keeping an imported file must not publish an unnecessary browser override')
+    await first.resume()
+    assert.equal(await first.evaluate('loadSlot()'), 'chapter 7')
+    assert.equal(await first.evaluate('Scripts.evalStorage(System.dataPath+"章/desktop.ksd")'), 'desktop chapter 41')
+    assert.equal(await first.evaluate('Scripts.evalStorage(System.dataPath+"章/copied.ksd")'), 'copied chapter 7')
+    await first.pause()
+    assert.deepEqual(await first.copyVersionSaves(incoming, true), { copied: 3, kept: 0 })
+    await first.resume()
+    assert.equal(await first.evaluate('loadSlot()'), 'copied chapter 7')
+    assert.equal(await first.evaluate('Scripts.evalStorage(System.dataPath+"章/Desktop.ksd")'), 'copied chapter 7')
   } finally { await first.stop() }
   const second = (await open('Edition B/')).session
   try {

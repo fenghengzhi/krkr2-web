@@ -2,6 +2,51 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { LayerTree } from '../../src/engine/scene/layers.ts'
 import { Bitmap } from '../../src/engine/graphics/bitmap.ts'
+import { SceneComposer } from '../../src/engine/scene/composer.ts'
+import { additiveInput, additiveRows } from '../helpers/layer-alpha-rows.ts'
+
+test('ordinary additive-alpha Blt follows stock Win32 rows, preserving transparent sprite edges', () => {
+  const source = { width: 8, height: 1, data: Uint8Array.from(additiveInput) }
+  for (const row of additiveRows) {
+    const bitmap = new Bitmap(9, 1, 0x49102040), shared = bitmap.share(() => true)
+    bitmap.setClip({ x: row.x, y: 0, width: 8, height: 1 })
+    bitmap.operate(source, row.x, 0, { x: 0, y: 0, width: 8, height: 1 }, 12, row.face, row.opacity, row.hold)
+    assert.deepEqual([...bitmap.readPixels.data.slice(row.x * 4, (row.x + 8) * 4)], row.rgba, row.id)
+    assert.deepEqual([...shared.readPixels.data], Array(9).fill([16, 32, 64, 73]).flat(), row.id + ' shared image')
+  }
+  const image = new Bitmap(3, 1, 0xff204060), empty = new Bitmap(3, 1, 0)
+  for (let i = 0; i < 100; i++) image.operate(empty.readPixels, 0, 0, empty.clip, 12, 1, 255, false)
+  assert.deepEqual([...image.readPixels.data], Array(3).fill([32, 64, 96, 255]).flat())
+  // A genuine resampling call and the historical scalar helper keep their
+  // separate dispatch. Transparent pixels there still use the scalar product.
+  image.operate(empty.readPixels, 0, 0, empty.clip, 12, 1, 255, false, true)
+  assert.deepEqual([...image.readPixels.data], Array(3).fill([31, 63, 95, 0]).flat())
+})
+
+test('additive-alpha child completion uses the same rows and assigns untouched same-format regions', () => {
+  for (const missing of [false, true]) {
+    const tree = new LayerTree(), root = tree.create(0), group = tree.create(root),
+      first = tree.create(group), second = tree.create(group)
+    tree.resize(root, 8, 1); tree.set(root, 'holdAlpha', 0)
+    tree.fill(root, { x: 0, y: 0, width: 8, height: 1 }, 0)
+    tree.set(group, 'type', 12); tree.resize(group, 8, 1); tree.set(group, 'visible', 1)
+    tree.fill(group, { x: 0, y: 0, width: 8, height: 1 }, 0x49102040)
+    if (missing) tree.set(group, 'hasImage', 0)
+    for (const id of [first, second]) {
+      tree.set(id, 'type', 12); tree.resize(id, 8, 1)
+      tree.image(id, { width: 8, height: 1, data: Uint8Array.from(id === first && missing
+        ? Array(8).fill([16,32,64,73]).flat() : additiveInput) })
+      tree.set(id, 'visible', id === second || missing ? 1 : 0)
+    }
+    const composer = new SceneComposer(tree)
+    assert.deepEqual([...composer.snapshot(root).data], additiveRows[0]!.rgba, `snapshot missing=${missing}`)
+    for (const software of [false, true]) {
+      const frame = composer.frame(8, 1, 0, 0, 1, undefined, 1, undefined, software)
+      assert.equal(frame.length, 1)
+      assert.deepEqual([...frame[0]!.pixels.data], additiveRows[0]!.rgba.map((value, i) => i % 4 === 3 ? 255 : value))
+    }
+  }
+})
 
 test('gamma adjustment respects channel ranges, clipping, transparency and additive light', () => {
   const bitmap = new Bitmap(3, 1, 0x80404040)
