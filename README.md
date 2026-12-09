@@ -6,6 +6,8 @@
 
 当前已跑通真实 TJS 脚本、异步资源读取、XP3/ZIP、图层/像素、浏览器文字、KAGParser、输入/焦点/模态、计时调度、菜单、Wave/MIDI 声音和 MP4 视频。图形部分包含 26 种像素运算、子树透明度、三种内置转场、截图/缩放/仿射、BMP/PNG/TLG 存档与图像缓存；原有 KAG 已跑通对话/选择、历史记录、转场、缩略图保存和刷新读档。**完整图形与系统 API、流式媒体、旧视频编码及商业游戏兼容仍未完成。** 详细行为与限制见 [当前兼容范围](docs/compatibility/current.md)。
 
+第 195 批处理带说明文件的发行包启动、游戏库重开书签，以及切换影片配音或定位长配乐时的播放问题。新增行为等待托管验证。[195 实现与托管证据](docs/decisions/195-game-launch-bookmarks-and-track-switching.md)
+
 第 194 批修订跨多级目录读取共用资源、用 Alt 打开原版游戏的存读档菜单、MIDI 延音和双语过场换轨。新增行为等待托管验证。[194 实现与托管证据](docs/decisions/194-game-storage-and-playback.md)
 
 第 193 批加入使用虚拟分配表的 UDF 游戏盘读取，修订自定义入口选择、影片播放时的可点击区域，以及迁移存档时的格式按钮。新增行为等待托管验证。[193 实现与托管证据](docs/decisions/193-recordable-discs-movie-choices-and-save-migration.md)

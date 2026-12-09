@@ -51,6 +51,11 @@ async function gameFolder(entries: readonly Resource[], checkpoint: () => Promis
 }
 
 type ProjectLocation = Exclude<ProjectSelection, { mode: 'collection' }>
+function hasExecutable(entries: readonly Resource[], selected: string): boolean {
+  const folded = selected.toLowerCase(), bare = !selected.includes('/')
+  return entries.some((file) => !file.aliasOf && !file.name.includes('>') &&
+    (bare ? extractStorageName(file.name) : file.name).toLowerCase() === folded)
+}
 async function locateGame(entries: readonly Resource[], selection: ProjectLocation,
   checkpoint: () => Promise<void>, probe: (file: Resource) => Promise<boolean>, source: 'zip' | 'files',
   entryName: string, relativeEntry: boolean, allowSingleExecutable = true): Promise<ProjectLocation | undefined> {
@@ -185,6 +190,9 @@ export async function prepareProject(resources: Resource[], requested: ProjectSe
       if (frozen) throw new Error('Saved game distribution is not a ZIP')
       return
     }
+    // A named inner launcher is evidence only in a package which actually
+    // contains it. Do not let its missing path select an unrelated ZIP root.
+    if (optionalZip && choice.executable && !hasExecutable(index.entries, parseStoragePath(choice.executable))) return
     const candidateProbe = optionalZip ? async (file: Resource) => {
       try { return await probe(file) }
       catch (error) {
@@ -280,6 +288,23 @@ export async function prepareProject(resources: Resource[], requested: ProjectSe
     const choice = named ? { mode: 'auto' as const } : selection
     const mounted = await mountDistribution(outer, choice)
     if (mounted) return mounted
+  }
+  if (!named && !outer && !entryInArchive && selectedExe && /\.exe$/i.test(selectedExe) &&
+      !hasExecutable(originals, selectedExe)) {
+    // Selecting Story.exe means the same thing when a release is imported
+    // beside its README/manuals as when that ZIP is imported alone. Existing
+    // loose programs, explicitly named packages and frozen projects stay above
+    // this optional index search; it never launches an unmatched package.
+    let chosen: Awaited<ReturnType<typeof mountDistribution>>
+    for (const file of originals) {
+      if (!/\.(?:zip|exe)$/i.test(file.name)) continue
+      const mounted = await mountDistribution(file, selection, 'candidate')
+      if (!mounted) continue
+      if (chosen) throw new Error('多个发行包包含所选游戏程序，请在“游戏程序名或发行包”选择“' +
+        chosen.project.distribution + '”或“' + file.name + '”。')
+      chosen = mounted
+    }
+    if (chosen) return chosen
   }
   if (selection.executableDirectory) return { resources, project: await select(resources, selection) }
   const location = await locateGame(originals, selection, checkpoint, probe, 'files', entryName, relativeEntry)

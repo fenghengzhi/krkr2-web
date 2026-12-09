@@ -13,6 +13,7 @@ export class StreamPcm implements PcmAccess {
   private readonly pending = new Map<number, PcmReadRequest>()
   private readonly requests: PcmReadRequest[] = []
   private readonly released = new Set<number>()
+  private playbackSeekUntil = 0
   private serial = 1
   private failure?: Error
   private preflightPages?: Set<number>
@@ -42,11 +43,11 @@ export class StreamPcm implements PcmAccess {
         !pending || pending.serial !== request.serial || pending.frames !== request.frames) return
     this.pending.delete(request.position)
     if (this.released.delete(request.serial)) return
-    if (error !== undefined) { this.failure = new Error(error); return }
+    if (error !== undefined) { this.finishPlaybackSeek(); this.failure = new Error(error); return }
     try {
       if (!data) throw new Error('PCM stream reply has no samples')
       this.store(request.position, data)
-    } catch (error) { this.failure = error instanceof Error ? error : new Error(String(error)) }
+    } catch (error) { this.finishPlaybackSeek(); this.failure = error instanceof Error ? error : new Error(String(error)) }
   }
   /** Count the union of pages needed by one atomic output step. Overlapping
    * ranges share pages; separate steps can reuse the same bounded cache. */
@@ -55,6 +56,26 @@ export class StreamPcm implements PcmAccess {
     this.preflightPages = new Set()
   }
   endPreflight(): void { this.preflightPages = undefined }
+  preparingPlaybackSeek(clock: number): boolean {
+    if (clock >= this.playbackSeekUntil) this.finishPlaybackSeek()
+    return this.playbackSeekUntil > 0
+  }
+  /** Temporarily shorten the old voice's speculative horizon, preserving
+   * its immediate samples while the independent destination is prepared. */
+  readyForPlaybackSeek(position: number, frames: number, clock: number): boolean {
+    // SourceSeeks bounds a host operation to 20 seconds. This advisory horizon
+    // also expires if a timed-out caller never makes another mixer request.
+    // A newer attempt owns its own deadline; no delayed callback clears it.
+    this.playbackSeekUntil = clock + 20
+    try {
+      const ready = this.ready(position, frames)
+      if (ready) this.finishPlaybackSeek()
+      return ready
+    } catch (error) { this.finishPlaybackSeek(); throw error }
+  }
+  finishPlaybackSeek(): void {
+    this.playbackSeekUntil = 0
+  }
   ready(position: number, frames: number): boolean {
     if (this.failure) throw this.failure
     if (!Number.isSafeInteger(position) || !Number.isSafeInteger(frames) || frames < 0)
@@ -100,6 +121,7 @@ export class StreamPcm implements PcmAccess {
   takeRequests(): PcmReadRequest[] { return this.requests.splice(0) }
   releaseBuffer(): void {
     this.pages.clear()
+    this.finishPlaybackSeek()
     // Locally queued requests have not acquired a decoder permit yet.
     for (const request of this.requests) this.pending.delete(request.position)
     this.requests.length = 0

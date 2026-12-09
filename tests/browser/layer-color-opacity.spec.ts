@@ -9,7 +9,11 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
   test(`${backend}/${binary ? 'bytecode' : 'source'}: restoring a shaded chapter across zero opacity keeps its pixels and Continue button working`, async ({ page }, info) => {
     test.setTimeout(90000)
     const failures: unknown[] = [], observations: unknown[] = [],
-      game = await launchWindowAttention(page, backend, binary, layerColorOpacitySource + '\ncolorOpacityMenu();'),
+      game = await launchWindowAttention(page, backend, binary, layerColorOpacitySource + `
+colorOpacityMenu();
+Debug.message("chapter-hit="+(colorOpacityRoot.getLayerAt(40,130)===colorOpacityButton)+",button-mask="+
+ (colorOpacityButton.imageWidth>40 && colorOpacityButton.imageHeight>30 ? colorOpacityButton.getMaskPixel(40,30) : -1));
+`),
       canvas = game.surface('Chapter fade').locator('canvas[data-window-id]')
     let captured: Awaited<ReturnType<typeof canvasPixels>> | undefined
     try {
@@ -17,6 +21,11 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
       for (let phase = 0; phase < 3; phase++) {
         if (phase) {
           const point = await pointerPixel(canvas, 40, 130)
+          observations.push({ phase, click: point, target: await canvas.evaluate((element, point) => {
+            const hit = document.elementFromPoint(point.x, point.y)
+            return { reachedCanvas: hit === element, tag: hit?.tagName, className: hit?.className,
+              canvas: element.getBoundingClientRect().toJSON() }
+          }, point) })
           await page.mouse.click(point.x, point.y)
         }
         await expect(page.getByText((phase ? 'color-opacity:' : 'color-opacity-ready:') + layerColorOpacityStates[phase],

@@ -666,14 +666,16 @@ export class WebVideoHost {
     name: string,
     ready: () => boolean,
     start?: () => void,
+    recheckInterval?: number,
   ): Promise<void> {
     if (ready() && !start) return
     return new Promise((resolve, reject) => {
-      let settled = false
+      let settled = false, cancelRecheck = () => {}
       const done = (error?: unknown) => {
         if (settled) return
         settled = true
         cancelTimeout()
+        cancelRecheck()
         movie.element.removeEventListener(name, success)
         movie.element.removeEventListener('error', failure)
         movie.abort.signal.removeEventListener('abort', cancel)
@@ -702,6 +704,13 @@ export class WebVideoHost {
       try {
         start?.()
         if (ready()) done()
+        if (!settled && recheckInterval !== undefined) {
+          const recheck = () => {
+            success()
+            if (!settled) cancelRecheck = this.timeouts.start(recheckInterval, recheck)
+          }
+          cancelRecheck = this.timeouts.start(recheckInterval, recheck)
+        }
       } catch (error) {
         done(error)
       }
@@ -715,6 +724,7 @@ export class WebVideoHost {
   private async seekSeconds(movie: Movie, time: number, exact = false): Promise<void> {
     if (!Number.isFinite(time) || time < 0 || time > movie.element.duration)
       throw new Error('Video position is outside the stream')
+    if (exact && !movie.element.seeking && movie.element.currentTime === time) return
     const target = videoSeekTime(movie.element, time)
     if (exact && target !== time) throw new Error('Selected track cannot seek to the current video position')
     time = target
@@ -1269,6 +1279,7 @@ export class WebVideoHost {
     this.stages.set(movie.id, stage)
     movie.switching = stage
     let committed = false, candidate: Movie | undefined, retained: Pixels | undefined, reserved = 0
+    let cancelRangeDeadline: (() => void) | undefined, rangeDeadlineExpired = false
     try {
       // Switching is deliberately not gapless. Freeze the authoritative media
       // clock before preparing the candidate, so no period/loop/ended boundary
@@ -1315,6 +1326,25 @@ export class WebVideoHost {
       // dimensions and the exact stopped clock/real presentation below.
       if (!videoChanged && (candidate.element.videoWidth !== movie.element.videoWidth || candidate.element.videoHeight !== movie.element.videoHeight))
         throw new Error('Selected audio track changed the video presentation timeline')
+      const element = candidate.element
+      const canSeek = () => {
+        if (!element.seeking && element.currentTime === clockSeconds) return true
+        const ranges = element.seekable
+        for (let index = 0; index < ranges.length; index++)
+          if (ranges.start(index) <= clockSeconds && clockSeconds <= ranges.end(index)) return true
+        return false
+      }
+      if (clockSeconds <= element.duration && !canSeek()) {
+        // Firefox can expose only the first fragment at loadeddata. Wait for
+        // the candidate's index before arming the frame callback for the seek.
+        // Index updates may also occur after the last network progress event.
+        cancelRangeDeadline = this.timeouts.start(15000, () => {
+          rangeDeadlineExpired = true
+          stage.abort.abort()
+        })
+        await this.wait(candidate, 'progress', canSeek, undefined, 100)
+        this.stageCurrent(stage)
+      }
       this.applySettings(candidate, settings)
       if (retained) await this.seekRetainedFrame(candidate, position, retained, movie.presentedTime, clockSeconds)
       else {
@@ -1370,8 +1400,11 @@ export class WebVideoHost {
           if (movie.status === 'play') this.play(movie)
         }
       }
+      if (rangeDeadlineExpired)
+        throw new Error('Selected track could not present the current video position in time', { cause: error })
       throw error
     } finally {
+      cancelRangeDeadline?.()
       retained = undefined
       this.retainedFrameBytes -= reserved
     }

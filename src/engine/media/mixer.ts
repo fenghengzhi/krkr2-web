@@ -26,7 +26,7 @@ import {
 } from './audio-filter-chain.ts'
 import { FilteredWaveSource, filteredWaveSourceMemoryBytes } from './filtered-wave-source.ts'
 import { phaseVocoderMemoryBytes, validatePhaseVocoderParameters } from './phase-vocoder.ts'
-import { StreamPcm, streamPageFrames, streamPagesPerVoice, streamPcmReservation } from './stream-pcm.ts'
+import { StreamPcm, streamPageFrames, streamPagesPerVoice, streamRequestsPerVoice, streamPcmReservation } from './stream-pcm.ts'
 import { applySliExpression, sliExpressionTarget } from '../../formats/audio/sli.ts'
 import { waveAudioGains } from './wave-audio.ts'
 import { convertWaveOutput } from './wave-output.ts'
@@ -412,6 +412,7 @@ export class AudioMixer {
         settings = voice.settings
       if (command.op === 'playSource' && (!voice.stream || voice.stream.asset.streamId !== command.streamId))
         throw new Error('Audio source play belongs to a retired stream')
+      if (command.op === 'play' || command.op === 'playSource') voice.stream?.finishPlaybackSeek()
       if ((command.op === 'play' || command.op === 'playSource') && voice.asset && (voice.status !== 'play' || voice.bufferReleased)) {
         if (command.op === 'playSource' && voice.kind === 'wave' && !voice.sourcePipeline && !voice.asset.loops.links.length) {
           // Fixed WaveImpl::StartPlay fills four 1/8-second device units
@@ -432,6 +433,7 @@ export class AudioMixer {
         voice.status = 'play'
         voice.epoch = this.nextEpoch++
       } else if (command.op === 'stop') {
+        voice.stream?.finishPlaybackSeek()
         if (voice.asset) voice.status = 'stop'
         voice.epoch = this.nextEpoch++
         this.seek(voice, 0, true)
@@ -462,13 +464,28 @@ export class AudioMixer {
         const position = command.position
         if (!Number.isFinite(position) || position < 0 || position > voice.asset!.sampleCount)
           throw new Error('Sound position is outside the stream')
-        // Match the unfiltered consumer's first sample/advance lookahead,
-        // including a physical neighbor when the target is a page's last
-        // frame. Do not wait for the three-page background prefetch horizon.
+        // A playing ordinary Wave seek follows native SetSamplePosition's
+        // StopPlay -> SetPosition -> StartPlay, including StartPlay's four
+        // 1/8-second units. A destination page with only a few samples left
+        // cannot declare the resumed transport ready while those units load.
+        // Paused/stopped, linked and filtered routes retain their own target
+        // readiness; no audible cursor or label changes before this commit.
         const step = (voice.kind === 'wave' && settings.frequency === 0
-          ? voice.asset!.sampleRate : settings.frequency) / this.sampleRate
-        if (!voice.bufferReleased && !voice.stream.ready(Math.floor(position), Math.ceil(step) + 2))
-          return { snapshot: this.snapshot(id), events: this.pending.splice(start), sourceReady: false }
+          ? voice.asset!.sampleRate : settings.frequency) / this.sampleRate,
+          restartFrames = voice.kind === 'wave' && voice.status === 'play' && !settings.paused &&
+            !voice.sourcePipeline && !voice.asset!.loops.links.length
+            // Leave two old interpolation pages and all four in-flight old
+            // reads room to finish; the unaligned target needs one extra page.
+            // At normal rates this still holds all four native startup units.
+            ? Math.min(4 * Math.floor(voice.asset!.sampleRate / 8),
+              streamPageFrames * (streamPagesPerVoice - streamRequestsPerVoice - 3)) : 0
+        if (!voice.bufferReleased) {
+          if (!restartFrames) voice.stream.finishPlaybackSeek()
+          const frames = Math.max(Math.ceil(step) + 2, restartFrames),
+            ready = restartFrames ? voice.stream.readyForPlaybackSeek(Math.floor(position), frames, voice.clock)
+              : voice.stream.ready(Math.floor(position), frames)
+          if (!ready) return { snapshot: this.snapshot(id), events: this.pending.splice(start), sourceReady: false }
+        }
         this.seek(voice, position)
         if (!voice.bufferReleased) this.prefetchStream(voice)
         voice.epoch = this.nextEpoch++
@@ -804,7 +821,10 @@ export class AudioMixer {
       // playback can fill that physical window ahead of time without running
       // SLI decisions or filters. Keep the old minimum and existing bounded
       // cache/4-request admission; do not issue a whole-file decode job.
-      pages = voice.kind === 'wave' && !voice.asset!.loops.links.length
+      // While a playing seek is still preparing, keep only the old current
+      // and adjacent page hot. Its distant rolling window must not compete
+      // with the destination. Successful commit restores ordinary prefetch.
+      pages = stream.preparingPlaybackSeek(voice.clock) ? 2 : voice.kind === 'wave' && !voice.asset!.loops.links.length
         ? Math.min(streamPagesPerVoice - 1, Math.max(3, Math.ceil(8 * Math.floor(stream.asset.sampleRate / 8) / streamPageFrames))) : 3,
       end = Math.min(stream.asset.sampleCount, first + pages * streamPageFrames)
     // A public seek near a page end needs its following PCM before the first

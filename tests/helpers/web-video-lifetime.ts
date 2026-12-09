@@ -67,6 +67,7 @@ export async function exerciseWebVideoLifetime(name: WebVideoLifetimeCase, bytes
     heldReceipts: Array<{ serial: number; event: VideoEvent & { type: 'frame' } }> = []
   const switchEvidence: unknown[] = [],
     playClocks: Array<{ element: HTMLMediaElement; position: number }> = []
+  const partialIndex: { element?: HTMLMediaElement; reads: number; presented: boolean } = { reads: 0, presented: false }
   let holdReceipt = false
   const originalCreate = document.createElement,
     originalUrl = URL.createObjectURL,
@@ -96,6 +97,7 @@ export async function exerciseWebVideoLifetime(name: WebVideoLifetimeCase, bytes
   }
   HTMLVideoElement.prototype.requestVideoFrameCallback = function (callback) {
     const id = originalRequest.call(this, (now, metadata) => {
+      if (partialIndex.element === this) partialIndex.presented = true
       const surface = this.closest<HTMLElement>('.video-presentation-surface')
       if (surface) {
         const rect = this.getBoundingClientRect()
@@ -128,6 +130,18 @@ export async function exerciseWebVideoLifetime(name: WebVideoLifetimeCase, bytes
       if (name === 'switch-pause-clock' || name === 'switch-audio-duration') element.muted = true
       audio.add(element)
       connected++
+      if (name === 'switch-pause-clock' && connected >= 2) {
+        partialIndex.element = element
+        partialIndex.presented = false
+        partialIndex.reads = 0
+        Object.defineProperty(element, 'seekable', { configurable: true, get() {
+          // Count only reads after the first real presentation and after its
+          // private startup surface is gone. Startup seeks cannot release the gate.
+          if (partialIndex.presented && element.paused && !element.seeking && !element.closest('.video-presentation-surface'))
+            partialIndex.reads++
+          return { length: 1, start: () => 0, end: () => 1.510667 }
+        } })
+      }
       if (name === 'switch-audio-duration' && connected === 2) {
         // Controlled browser metadata only; the same real MP4 samples still
         // decode, seek and present through native rVFC. This reproduces the
@@ -274,10 +288,10 @@ export async function exerciseWebVideoLifetime(name: WebVideoLifetimeCase, bytes
       const settings = { ...defaultVideoSettings(), visible: true },
         opened = await send({ op: 'open', id: 7, epoch: 1, name: 'numbered.mp4', bytes, timeline, settings })
       check(opened.snapshot?.enabledAudioStream === 0, 'Initial track was not selected')
-      await send({ op: 'seek', id: 7, epoch: 1, position: 1000 })
+      await send({ op: 'seek', id: 7, epoch: 1, position: 2000 })
       await send({ op: 'play', id: 7, epoch: 1 })
       const first = node.querySelector('video')!
-      await until(() => !first.paused && first.currentTime > 1.02)
+      await until(() => !first.paused && first.currentTime > 2.02)
       // Delay the actual pause operation, never a clock or frame observation.
       // The original decoder keeps progressing until this gate calls the real
       // DOM method and its real pause event publishes the stopped position.
@@ -297,6 +311,13 @@ export async function exerciseWebVideoLifetime(name: WebVideoLifetimeCase, bytes
       check(!completed && connected === 1 && !first.paused,
         'Replacement started before the original graph actually paused')
       gate.release!()
+      // Hold the replacement's advertised range short of the real stopped
+      // clock, then expose the native index without a synthetic media event.
+      await until(() => completed || partialIndex.reads >= 4)
+      check(!completed && first.paused && first.currentTime === frozen && frozen >= 2 &&
+        node.querySelector('video[data-video-id="7"]') === first,
+      'An incomplete candidate index prematurely replaced or discarded the old graph')
+      Reflect.deleteProperty(partialIndex.element!, 'seekable')
       const selected = await switching, second = node.querySelector('video')!,
         resumed = playClocks.find((entry) => entry.element === second)
       check(second !== first && selected.snapshot?.enabledAudioStream === 1 && selected.snapshot.status === 'play',
@@ -305,7 +326,8 @@ export async function exerciseWebVideoLifetime(name: WebVideoLifetimeCase, bytes
         'The selected graph used the pre-pause clock instead of the actual stopped position')
       await until(() => !second.paused && second.currentTime > frozen + .02)
       switchEvidence.push({ phase: 'actual-pause-before-handoff', requested: gate.requested, frozen,
-        resumed: resumed?.position, selected: selected.snapshot, connected })
+        resumed: resumed?.position, partialRangeEnd: 1.510667, partialRangeReads: partialIndex.reads,
+        selected: selected.snapshot, connected })
 
       // A later explicit pause owns this same decoder. The cancelled handoff
       // cannot restart it when its older pause completion is finally released.
@@ -357,6 +379,15 @@ export async function exerciseWebVideoLifetime(name: WebVideoLifetimeCase, bytes
       await until(() => second.currentTime > movingRollback[0]!.position + .02)
       switchEvidence.push({ phase: 'rollback-still-moving', before: movingClock,
         resumed: movingRollback[0]!.position, after: second.currentTime })
+      const interrupted = rejected(send({ op: 'set', id: 7, epoch: 8, settings }))
+      await until(() => connected === 3 && partialIndex.reads >= 2)
+      await send({ op: 'pause', id: 7, epoch: 9 })
+      check((await interrupted).includes('cancelled'), 'Pausing did not cancel the pending range wait')
+      const kept = await send({ op: 'inspect', id: 7, epoch: 9 })
+      check(node.querySelector('video[data-video-id="7"]') === second && second.paused &&
+        kept.snapshot?.enabledAudioStream === 1 && kept.snapshot.status === 'pause' &&
+        audio.size === 1 && urls.size === 1, 'Cancelled range wait lost the original paused decoder')
+      switchEvidence.push({ phase: 'cancel-partial-index', snapshot: kept.snapshot })
     } else if (name === 'cue-callback-barrier') {
       const timeline = await readVideoTimeline(bytes)
       check(timeline?.times.length === 18, 'Cue probe requires the actual 18-frame MP4 timeline')

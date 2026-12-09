@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
 import { test, expect } from '../helpers/library-browser.ts'
 import { combinedLauncherDistribution, combinedLauncherPaths, combinedLauncherStory, combinedLauncherObserver } from '../helpers/combined-launcher.ts'
+import { distributionZip, member } from '../helpers/deflated-distribution.ts'
 
 for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
   test(`${backend}/${binary ? 'bytecode observer' : 'source observer'}: a combined game beside installer and tools restores its clicked KAG route from the library`, async ({ page }, info) => {
@@ -92,6 +93,20 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
       await page.locator('#project-exe-directory').fill(''); await page.locator('#project-executable').fill('')
       await page.locator('#files').setInputFiles({ name: 'combined-edition.zip', mimeType: 'application/zip', buffer: fixture.bytes })
       await ready(); await state(0, 1, true)
+      // Keep the original automatic launch, then import the same release as
+      // a player-selected inner program beside documentation and another game.
+      // Only the chosen Game.exe may supply configuration, patches and saves.
+      await stop(); await page.locator('#clear-log').click()
+      await page.locator('#project-executable').fill('game.exe')
+      await page.locator('#files').setInputFiles([
+        { name: 'combined-edition.zip', mimeType: 'application/zip', buffer: fixture.bytes },
+        { name: 'Readme.txt', mimeType: 'text/plain', buffer: Buffer.from('Choose Game.exe inside the release.') },
+        { name: 'Manual.zip', mimeType: 'application/zip', buffer: distributionZip([member('Manual.txt', 'Release manual')]) },
+        { name: 'Bonus.zip', mimeType: 'application/zip', buffer: distributionZip([
+          member('Bonus/startup.tjs', 'throw new Exception("An unrelated bonus game was selected");'),
+        ]) },
+      ])
+      await ready(); await state(0, 1, true)
       await clickLink(0, '*selected'); await state(7, 2)
       await clickLink(0, '*save'); await state(7, 3)
       expect(await read('combinedStoredState()')).toBe('7|*checkpoint')
@@ -120,7 +135,7 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
     const reports = [
       () => info.attach('combined-launcher-observations', { body: JSON.stringify({ backend, binary,
         input: fixture.evidence, observations, errors,
-        scope: 'Automatic multi-EXE ZIP selection, original KAG route/save/load link clicks, exact launcher/configuration/storage paths, unchanged bookmark bytes and persistent-library reopen. Only the authored observer is compiled; no native EXE executes.' }, null, 2), contentType: 'application/json' }),
+        scope: 'Automatic multi-EXE ZIP startup followed by explicitly choosing its inner Game.exe beside release notes, manuals and a different game package. Original KAG route/save/load link clicks, exact launcher/configuration/storage paths, unchanged bookmark bytes and persistent-library reopen. Only the authored observer is compiled; no native EXE executes.' }, null, 2), contentType: 'application/json' }),
       () => info.attach('combined-launcher-input', { body: fixture.bytes, contentType: 'application/zip' }),
       () => info.attach('combined-launcher-authored-source', { body: combinedLauncherStory + '\n' + combinedLauncherObserver, contentType: 'text/plain' }),
       async () => info.attach('combined-launcher-logs', { body: await page.locator('#logs').innerText(), contentType: 'text/plain' }),

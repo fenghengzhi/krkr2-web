@@ -121,8 +121,22 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true]) 
       const before = await backup('custom-entry-before-library.json')
       await info.attach('custom-entry-saved-route', { body: await canvas.screenshot({ timeout: 5000 }), contentType: 'image/png' })
       await click(1, '*change'); await state(99, 4)
+      // Editing the next import must not change the already running game's
+      // saved startup route. A wrong entry here makes the existing bookmark
+      // unreachable after the library is reopened, despite unchanged bytes.
+      const launchBackend = await page.locator('#backend').inputValue(),
+        nextBackend = backend === 'asyncify' ? 'jspi' : 'asyncify'
+      await page.locator('#entry').fill('next-game.tjs')
+      await page.locator('#backend').selectOption(nextBackend)
       await page.locator('#library-title').fill(title); await page.locator('#save-library').click()
       await expect(item).toBeVisible(); await expect(page.locator('#cancel-library')).toBeHidden()
+      await item.locator('summary').click()
+      await expect(item.getByLabel('库中启动脚本', { exact: true })).toHaveValue('boot.tjs')
+      await expect(item.getByLabel('库中执行后端', { exact: true })).toHaveValue(launchBackend)
+      await expect(page.locator('#entry')).toHaveValue('next-game.tjs')
+      await expect(page.locator('#backend')).toHaveValue(nextBackend)
+      observations.push({ savedLaunch: { entry: 'boot.tjs', backend: launchBackend },
+        nextImport: { entry: 'next-game.tjs', backend: nextBackend } })
       await stop(); await page.reload()
       // A saved library entry keeps both its project root and startup script,
       // independently of the next import's unrelated player settings.
@@ -132,6 +146,7 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true]) 
       if (container === 'siblings' && binary) await page.locator('#project-executable').fill('Bonus.zip')
       await item.getByRole('button', { name: '启动', exact: true }).click()
       await ready(); await state(0, 1, true)
+      await expect(page.locator('#backend')).toHaveValue(launchBackend)
       const after = await backup('custom-entry-after-library.json')
       expect(after.gameId).toBe(before.gameId); expect(after.slot.equals(before.slot)).toBe(true)
       expect(await read('customStored()')).toBe('7|*checkpoint')
@@ -141,7 +156,7 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true]) 
     } catch (error) { failures.push(error) }
     for (const report of [
       () => info.attach('custom-entry-observations', { body: JSON.stringify({ input: fixture.evidence, observations, errors,
-        scope: 'Player-selected ZIP startup, including sibling packages and notes, inert MZ-prefixed EXE and shared 7-Zip Deflate64 input, unmodified original KAG system, real route/save/load links, frozen library project/entry and unchanged native bookmark bytes after a full refresh. The host never executes the input stub.' }, null, 2), contentType: 'application/json' }),
+        scope: 'Player-selected ZIP startup, including sibling packages and notes, inert MZ-prefixed EXE and shared 7-Zip Deflate64 input, unmodified original KAG system, real route/save/load links, frozen library project/entry/backend despite editing the next import before saving, and unchanged native bookmark bytes after a full refresh. The host never executes the input stub.' }, null, 2), contentType: 'application/json' }),
       () => info.attach('custom-entry-input', { body: fixture.bytes, contentType: fixture.mimeType }),
       () => info.attach('custom-entry-source', { body: customEntryBootstrap + '\n' + customEntryStory + '\n' + customEntryObserver, contentType: 'text/plain' }),
       async () => info.attach('custom-entry-logs', { body: await page.locator('#logs').innerText(), contentType: 'text/plain' }),

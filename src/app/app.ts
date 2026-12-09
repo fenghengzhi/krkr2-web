@@ -123,6 +123,7 @@ export function mountApp(root: HTMLDivElement): void {
   })
   type Player = ReturnType<typeof createPlayer>
   let player: Player | undefined
+  let currentLaunch: { entry: string; backend: BackendPreference } | undefined
   let saveJob: Player | undefined
   let savePickerOwner: Player | undefined
   let lastFiles: GameInput | undefined
@@ -387,6 +388,13 @@ export function mountApp(root: HTMLDivElement): void {
   const launch = async (files: GameInput, selection?: ProjectSelection) => {
     const selected = 'libraryId' in files ? undefined : selection ?? projectSelection()
     const cddaDiscs = 'libraryId' in files ? undefined : parseCddaSettings(discSettings.input.value)
+    // The import form remains editable for the next launch. Keep the current
+    // game's startup script and backend preference with this launch, just as
+    // its resolved project and encodings are kept in the Session snapshot.
+    const launchSettings = {
+      entry: el<HTMLInputElement>('entry').value.trim() || 'startup.tjs',
+      backend: el<HTMLSelectElement>('backend').value as BackendPreference,
+    }
     await stop()
     const current = ++generation
     busy = true
@@ -571,6 +579,7 @@ export function mountApp(root: HTMLDivElement): void {
       launchPlayer = instance
       currentCddaDiscs = cddaDiscs
       player = instance
+      currentLaunch = launchSettings
       gameHelp = createGameHelp(el('stage').parentElement!)
       gameDialogs = createGameDialogs({
         discPanel: (dialog) => liveDisc.place(dialog),
@@ -625,12 +634,11 @@ export function mountApp(root: HTMLDivElement): void {
         report((event as CustomEvent<unknown>).detail),
       )
       update()
-      const preference = el<HTMLSelectElement>('backend').value as BackendPreference
       const requested = new URLSearchParams(location.search).get('backend')
       const loaded = await instance.load(
         files,
-        el<HTMLInputElement>('entry').value.trim() || 'startup.tjs',
-        requested === 'asyncify' || requested === 'jspi' ? requested : preference,
+        launchSettings.entry,
+        requested === 'asyncify' || requested === 'jspi' ? requested : launchSettings.backend,
         el<HTMLInputElement>('script-debug').checked,
         selected,
       )
@@ -701,7 +709,7 @@ export function mountApp(root: HTMLDivElement): void {
     changed: () => offline?.update(),
     current: () => {
       const files = player?.session.importFiles
-      return !busy && player && snapshot?.state !== 'failed' && files
+      return !busy && player && currentLaunch && snapshot?.state !== 'failed' && files
         ? {
             files,
             expectedGameId: player.gameId,
@@ -709,8 +717,8 @@ export function mountApp(root: HTMLDivElement): void {
               snapshot?.title && snapshot.title !== 'krkr2-web'
                 ? snapshot.title
                 : files[0]?.path.replace(/\.[^/.]+$/, '') || 'Game',
-            entry: el<HTMLInputElement>('entry').value.trim() || 'startup.tjs',
-            backend: el<HTMLSelectElement>('backend').value as BackendPreference,
+            entry: currentLaunch.entry,
+            backend: currentLaunch.backend,
             ...(snapshot?.project ? { project: snapshot.project } : {}),
             ...(snapshot?.zipEncoding ? { zipEncoding: snapshot.zipEncoding } : {}),
             ...(snapshot?.scriptEncoding ? { scriptEncoding: snapshot.scriptEncoding } : {}),

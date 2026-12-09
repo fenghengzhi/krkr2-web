@@ -80,8 +80,8 @@ for (const name of [
     expect(result.audioCloses).toBe(result.connected)
     expect(result.revokedUrls).toBe(result.createdUrls)
     expect(result.connected).toBe(
-      name === 'cue-callback-barrier' ? 5 : name === 'switch-audio-duration' ? 3 :
-        ['shutdown-failure', 'supersede-first-frame', 'cancel-failure', 'hidden-first-frames', 'switch-pause-clock'].includes(name) ? 2 : 1,
+      name === 'cue-callback-barrier' ? 5 : ['switch-pause-clock', 'switch-audio-duration'].includes(name) ? 3 :
+        ['shutdown-failure', 'supersede-first-frame', 'cancel-failure', 'hidden-first-frames'].includes(name) ? 2 : 1,
     )
     expect(result.observerCloses).toBe(1)
     expect([
@@ -93,7 +93,7 @@ for (const name of [
     ]).toEqual([0, 0, 0, 0, 0])
     expect(result.messages).toEqual([])
     if (name === 'cue-callback-barrier') expect(result.cueEvidence).toHaveLength(6)
-    if (name === 'switch-pause-clock') expect(result.switchEvidence).toHaveLength(4)
+    if (name === 'switch-pause-clock') expect(result.switchEvidence).toHaveLength(5)
     if (name === 'switch-audio-duration') expect(result.switchEvidence).toHaveLength(2)
     if (name === 'cancel-failure') {
       expect(result.cancelledResources).toMatchObject({ audio: 0, urls: 0, frames: 0, videos: 0 })

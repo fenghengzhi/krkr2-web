@@ -4,7 +4,8 @@ import { HeadlessAudioBackend } from '../../src/backends/audio/headless.ts'
 import { PortAudioBackend } from '../../src/backends/audio/port-backend.ts'
 import { SourceSeeks } from '../../src/backends/audio/source-seeks.ts'
 import { AudioMixer } from '../../src/engine/media/mixer.ts'
-import { defaultSoundSettings, emptyLoops, type AudioCommand, type AudioEvent, type AudioResult, type PcmReadRequest } from '../../src/engine/ports/audio.ts'
+import { StreamPcm } from '../../src/engine/media/stream-pcm.ts'
+import { defaultSoundSettings, emptyLoops, type AudioCommand, type AudioEvent, type AudioResult, type PcmReadRequest, type StreamingPcmAsset } from '../../src/engine/ports/audio.ts'
 import type { AudioRequest } from '../../src/protocol/audio.ts'
 import { AudioClock, settleAudioPages, wave } from '../helpers/audio.ts'
 
@@ -61,6 +62,149 @@ test('a real WAVE source seek waits for only the destination page, preserving ac
       assert.equal(audio.mixer.snapshot(1).position, 16411)
       assert(audio.mixer.inspectStreams().pending <= 4); assert(audio.mixer.inspectStreams().bytes <= 16 * 4096 * 4)
     } finally { release.resolve(); await audio.close(); assert.equal(clock.tasks.size, 0) }
+  }
+})
+
+test('a playing ordinary Wave seek prepares its native startup units before committing, with delayed pages, Stop and read failure', { timeout: 30000 }, async (t) => {
+  // Frozen Chromium Ogg failure: target 192007 was acknowledged with only
+  // page 188416 available, then output froze at 192510 before page 192512.
+  // A real PCM source gives the same transport a deterministic read boundary.
+  const rate = 48000, target = 192007,
+    bytes = wave(Array.from({ length: rate * 6 }, (_, frame) => frame < target ? .25 : .5), rate)
+  for (const action of ['complete', 'stop', 'error'] as const) {
+    const clock = new AudioClock(), entered = deferred(), release = deferred(),
+      laterEntered = deferred(), later = deferred(), output: number[] = [], events: AudioEvent[] = [],
+      audio = new HeadlessAudioBackend({ now: () => clock.now, schedule: clock.schedule }, (left) => output.push(...left), rate)
+    let completed = false
+    audio.listen((event) => events.push(event))
+    try {
+      await audio.command({ op: 'openSource', id: 1, kind: 'wave', bufferedBytes: 0,
+        source: { size: bytes.length, async read(offset, length) {
+          if (offset === 44 + 192512 * 2) {
+            entered.resolve(); await release.promise
+            if (action === 'error') throw new Error('Held destination startup page failed')
+          }
+          if (offset === 44 + 217088 * 2) { laterEntered.resolve(); await later.promise }
+          return bytes.slice(offset, offset + length)
+        } }, loops: { links: [], labels: [{ position: target, name: 'destination' }] }, settings: defaultSoundSettings() })
+      await audio.command({ op: 'play', id: 1 }); await settleAudioPages(audio)
+      clock.advance(20)
+      assert.deepEqual(output, Array(960).fill(.25))
+      const before = audio.mixer.snapshot(1), pending = audio.command({ op: 'set', id: 1, property: 'position', value: target })
+        .then((result) => { completed = true; return result })
+      void pending.catch(() => {})
+      await observed(t.signal, entered.promise); await turn()
+      assert.equal(completed, false, 'The first target page alone cannot publish a playing seek')
+      assert.equal(audio.mixer.snapshot(1).position, before.position)
+      assert.equal(audio.mixer.snapshot(1).epoch, before.epoch)
+      assert.deepEqual(events, [])
+      output.length = 0; clock.advance(20)
+      assert.deepEqual(output, Array(960).fill(.25), 'Pending target reads do not replace the still-active old PCM')
+      assert(audio.mixer.inspectStreams().pending <= 4)
+      if (action === 'stop') {
+        const rejected = assert.rejects(pending, /superseded/)
+        await audio.command({ op: 'stop', id: 1 }); await rejected
+        release.resolve(); await turn()
+        assert.equal(completed, false); assert.equal(audio.mixer.snapshot(1).position, 0)
+        assert.equal(audio.mixer.snapshot(1).status, 'stop'); assert.deepEqual(events, [])
+      } else if (action === 'error') {
+        const oldPosition = audio.mixer.snapshot(1).position,
+          rejected = assert.rejects(pending, /Held destination startup page failed/)
+        release.resolve(); await rejected
+        assert.equal(completed, false); assert.equal(audio.mixer.snapshot(1).position, oldPosition)
+        assert.equal(audio.mixer.snapshot(1).epoch, before.epoch); assert.deepEqual(events, [])
+      } else {
+        release.resolve(); const selected = await pending
+        assert.equal(selected.sourceReady, true); assert.equal(selected.snapshot?.position, target)
+        assert.equal(selected.snapshot?.status, 'play'); assert.deepEqual(events, [])
+        // The rolling horizon beyond the initial half-second may remain held.
+        // Do not settle it, tick silence or discard any prefix of actual output.
+        await observed(t.signal, laterEntered.promise)
+        output.length = 0; clock.advance(300)
+        assert.deepEqual(output, Array(14400).fill(.5))
+        assert.equal(audio.mixer.snapshot(1).position, target + 14400)
+        assert.deepEqual(events.flatMap((event) => event.type === 'label' ? [event.label] : []), ['destination'])
+        assert(!events.some((event) => event.type === 'error'))
+      }
+      assert(audio.mixer.inspectStreams().pending <= 4)
+      assert(audio.mixer.inspectStreams().bytes <= 16 * 4096 * 4)
+    } finally { release.resolve(); later.resolve(); await audio.close(); assert.equal(clock.tasks.size, 0) }
+  }
+})
+
+test('old Wave background prefetch cannot evict a destination startup window between real render quanta', () => {
+  const stale = new StreamPcm(1, { kind: 'stream', streamId: 1, sampleRate: 48000, sampleCount: 576000,
+    channels: 1, bits: 16, loops: emptyLoops(), initial: [] })
+  assert.equal(stale.readyForPlaybackSeek(192007, 24000, 5), false)
+  assert.equal(stale.preparingPlaybackSeek(24), true)
+  assert.equal(stale.preparingPlaybackSeek(25), false, 'An abandoned host operation cannot shrink old playback forever')
+  assert.equal(stale.readyForPlaybackSeek(230007, 24000, 30), false)
+  assert.equal(stale.readyForPlaybackSeek(230007, 24000, 31), false)
+  assert.equal(stale.preparingPlaybackSeek(50.5), true, 'An older deadline cannot clear a newer seek attempt')
+  assert.equal(stale.preparingPlaybackSeek(51), false)
+  assert(stale.inspect().pending <= 4)
+  for (const rate of [48000, 384000]) {
+    const target = 192007, mixer = new AudioMixer(48000),
+      asset: StreamingPcmAsset = { kind: 'stream', streamId: 1, sampleRate: rate, sampleCount: 576000,
+        channels: 1, bits: 16, loops: emptyLoops(),
+        initial: Array.from({ length: rate === 48000 ? 12 : 11 }, (_, page) => ({ position: page * 4096, data: [new Float32Array(4096).fill(.25)] })) }
+    try {
+      mixer.command({ op: 'load', id: 1, kind: 'wave', asset, settings: defaultSoundSettings() })
+      mixer.command({ op: 'play', id: 1 })
+      const destinations: number[] = [], lateOld: PcmReadRequest[] = [],
+        supply = (request: PcmReadRequest) => mixer.command({ op: 'streamData', request,
+          data: [Float32Array.from({ length: request.frames }, (_, at) => request.position + at < target ? .25 : .5)] })
+      if (rate === 384000) {
+        const old = mixer.takeStreamRequests()
+        assert.deepEqual(old.map((request) => request.position), [45056, 49152, 53248, 57344])
+        supply(old[0]!); supply(old[1]!)
+        lateOld.push(...old.slice(2))
+      }
+      let complete = false
+      for (let round = 0; round < 8; round++) {
+        const result = mixer.command({ op: 'seekSource', id: 1, streamId: 1, position: target })
+        if (result.sourceReady) { complete = true; assert.equal(result.snapshot?.position, target); break }
+        const before = mixer.snapshot(1), left = new Float32Array(128), right = new Float32Array(128)
+        assert.deepEqual(mixer.render(left, right), [])
+        assert.deepEqual([...left], Array(128).fill(.25)); assert.deepEqual(right, left)
+        assert.equal(mixer.snapshot(1).position, before.position + 128 * rate / 48000)
+        const requests = mixer.takeStreamRequests()
+        assert(requests.length > 0 && requests.length <= 4)
+        for (const request of requests) {
+          if (request.position < 188416) lateOld.push(request)
+          else { destinations.push(request.position); supply(request) }
+        }
+        assert(mixer.inspectStreams().bytes <= 16 * 4096 * 4)
+      }
+      assert.equal(complete, true, 'The old horizon must not repeatedly displace the destination startup window')
+      assert.deepEqual(destinations, rate === 48000
+        ? [188416, 192512, 196608, 200704, 204800, 208896, 212992]
+        : [188416, 192512, 196608, 200704, 204800, 208896, 212992, 217088, 221184, 225280])
+      if (rate === 384000) assert(lateOld.length > 0, 'The high-rate case must retain an old rolling read through commit')
+      for (const request of lateOld) supply(request)
+      const count = rate === 48000 ? 4800 : 512, left = new Float32Array(count), right = new Float32Array(count)
+      assert.deepEqual(mixer.render(left, right), [])
+      assert.deepEqual([...left], Array(count).fill(.5)); assert.deepEqual(right, left)
+      assert.equal(mixer.snapshot(1).position, target + count * rate / 48000)
+      assert(mixer.inspectStreams().pending <= 4)
+      assert(mixer.inspectStreams().bytes <= 16 * 4096 * 4)
+      // Once committed, normal rolling priority must be restored. Traverse
+      // twice the cache capacity, checking every output and rejecting rereads
+      // of unused upcoming pages displaced by already-consumed old pages.
+      const readPages = new Set(destinations)
+      for (let round = 0; round < 32; round++) {
+        for (const request of mixer.takeStreamRequests()) {
+          assert.equal(readPages.has(request.position), false, 'Sequential playback requested a prepared page again')
+          readPages.add(request.position); supply(request)
+        }
+        const frames = 4096 * 48000 / rate, left = new Float32Array(frames), right = new Float32Array(frames)
+        assert.deepEqual(mixer.render(left, right), [])
+        assert.deepEqual([...left], Array(frames).fill(.5)); assert.deepEqual(right, left)
+        assert(mixer.inspectStreams().bytes <= 16 * 4096 * 4)
+        assert(mixer.inspectStreams().pending <= 4)
+      }
+      assert(readPages.size > 32)
+    } finally { mixer.command({ op: 'shutdown' }) }
   }
 })
 

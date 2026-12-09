@@ -126,6 +126,54 @@ test('a named ZIP launcher resolves beside its game, and duplicate filenames req
   } finally { reader.dispose() }
 })
 
+test('a chosen inner launcher is found beside release notes without selecting unmatched packages or changing its saved identity', async (t) => {
+  const reader = createSessionArchiveReader(); t.after(() => reader.dispose())
+  const files = [member('Release/Game.exe', embedXp3(xp3Fixture({ 'startup.tjs': '42' }).bytes)),
+    member('Release/Setup.exe', 'MZ inert setup'), member('Release/Game.cf', 'edition=chosen\r\n')],
+    zip = packed(distributionZip(files), 'Story.zip'), note = packed(Buffer.from('Choose Game.exe'), 'Readme.txt'),
+    manual = packed(distributionZip([member('Help.txt', 'Manual')]), 'Manual.zip'),
+    other = packed(distributionZip([member('Bonus/startup.tjs', 'throw "wrong project";')]), 'Bonus.zip'),
+    bad = packed(Buffer.from('not a ZIP'), 'Old.zip'), input = [manual, note, other, bad, zip],
+    launch = { mode: 'auto' as const, executable: 'game.exe' },
+    baseline = await prepareProject([zip], launch, reader, checkpoint),
+    selected = await prepareProject(input, launch, reader, checkpoint)
+  assert.deepEqual(selected.project, baseline.project)
+  assert.deepEqual(selected.resources.map(({ name }) => name), files.map(({ name }) => name))
+  assert.deepEqual((await prepareProject(input, { ...launch, executableDirectory: 'Release/' }, reader, checkpoint)).project,
+    baseline.project, 'An explicit inner directory remains relative to the selected release')
+  const reopened = await prepareProject([...input].reverse(), { mode: 'root', ...selected.project! }, reader, checkpoint)
+  assert.deepEqual(reopened.project, selected.project)
+  const identity = 'game-' + 'f'.repeat(64)
+  assert.equal(await projectIdentity(identity, selected.project), await projectIdentity(identity, reopened.project))
+  const sfx = packed(Buffer.concat([Buffer.from('MZ inert ZIP prefix'), distributionZip(files)]), 'Installer.exe')
+  assert.deepEqual((await prepareProject([note, manual, sfx], launch, reader, checkpoint)).project,
+    { ...baseline.project!, distribution: sfx.name })
+  const duplicate = packed(distributionZip(files), 'Other-edition.zip')
+  await assert.rejects(prepareProject([...input, duplicate], launch, reader, checkpoint),
+    (error: unknown) => error instanceof Error && error.message.includes('多个发行包') &&
+      error.message.includes(zip.name) && error.message.includes(duplicate.name))
+  const ambiguous = packed(distributionZip([...files, member('Extras/Game.exe', 'MZ inert second launcher')]), 'Both.zip')
+  await assert.rejects(prepareProject([note, ambiguous], launch, reader, checkpoint), /多个同名程序/)
+  const payload = member('Release/Game.exe', embedXp3(xp3Fixture({ 'startup.tjs': '42' }).bytes)),
+    damaged = packed(distributionZip([{ ...payload, crc: (payload.crc ^ 1) >>> 0 }]), 'Damaged.zip')
+  await assert.rejects(prepareProject([note, manual, damaged], launch, reader, checkpoint), /CRC32/,
+    'A package containing the chosen program retains its real payload error')
+  await assert.rejects(prepareProject(input, { ...launch, executable: 'Missing.exe' }, reader, checkpoint), /not imported|未找到/)
+  const loose = packed(embedXp3(xp3Fixture({ 'startup.tjs': '"loose chosen game"' }).bytes), 'Game.exe'), opened: string[] = [],
+    tracked = { ...reader, async open(resource: Resource, check: () => Promise<void>) {
+      opened.push(resource.name); return reader.open(resource, check)
+    } }
+  assert.deepEqual((await prepareProject([zip, note, loose], launch, tracked, checkpoint)).project,
+    { directory: 'Game.exe>', executableDirectory: '' })
+  assert.deepEqual(opened, [], 'A real loose launcher never starts optional ZIP discovery')
+  const cancelled = new DOMException('Game selection cancelled', 'AbortError'), aborting = { ...reader,
+    async open(resource: Resource, check: () => Promise<void>) {
+      if (resource === zip) throw cancelled
+      return reader.open(resource, check)
+    } }
+  await assert.rejects(prepareProject([note, zip], launch, aborting, checkpoint), (error: unknown) => error === cancelled)
+})
+
 test('a ZIP honors the same custom startup hint as its loose tree without selecting a bundled tools sample', async () => {
   const reader = createSessionArchiveReader(), base = 'game-' + 'b'.repeat(64)
   try {
