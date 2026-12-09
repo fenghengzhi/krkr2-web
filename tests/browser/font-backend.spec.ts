@@ -263,27 +263,46 @@ test('system glyph decorations retain every pixel beyond the em box, including r
   const result = await runWorker<{ cases: number; formerlyClipped: number }>(page, info, `
 const backend=new BrowserGraphics(), face=new FontFace('krkr-decoration',new Uint8Array(data));
 await face.load();self.fonts.add(face);
-let cases=0,formerlyClipped=0;
+let cases=0,formerlyClipped=0;const rotationDifferences=[];observations.rotationDifferences=rotationDifferences;
 try {
- for(const size of [24,96])for(const angle of [0,450,900,2700])for(const style of [0,1,2,3])for(const shadow of [false,true]){
+ for(const size of [24,96])for(const angle of [0,450,900,1800,2700])for(const style of [0,1,2,3])for(const shadow of [false,true]){
   const spec={...font,face:'krkr-decoration',height:size,angle,underline:!!(style&1),strikeout:!!(style&2)},
    options={antialiased:true,shadowLevel:shadow?255:0,shadowWidth:shadow?2:0,shadowX:shadow?3:0,shadowY:shadow?4:0,shadowColor:0x224466};
   // Independent, generously sized canvas: no allocation/bounds formula from
   // BrowserGraphics. Translate the complete returned bitmap into this domain.
-  const canvas=new OffscreenCanvas(512,512),ctx=canvas.getContext('2d');
-  ctx.font=size+'px "krkr-decoration",sans-serif';
-  const metrics=ctx.measureText('AV'),baseline=metrics.fontBoundingBoxAscent,thickness=Math.max(1,size/16);
+  const measuring=new OffscreenCanvas(1,1).getContext('2d');
+  measuring.font=size+'px "krkr-decoration",sans-serif';
+  const metrics=measuring.measureText('AV'),baseline=metrics.fontBoundingBoxAscent,thickness=Math.max(1,size/16);
   check(baseline>=size,'Authored high ascent must expose decoration outside the em box');
-  ctx.translate(256,256);ctx.rotate(-angle*Math.PI/1800);ctx.fillStyle='#ffffff';
-  if(shadow){ctx.shadowColor='#224466';ctx.shadowBlur=2;ctx.shadowOffsetX=3;ctx.shadowOffsetY=4;}
-  ctx.fillText('AV',0,baseline);
-  if(style&1)ctx.fillRect(0,baseline+thickness,metrics.width,thickness);
-  if(style&2)ctx.fillRect(0,baseline-size*.3,metrics.width,thickness);
-  const expected=ctx.getImageData(0,0,512,512).data,actual=backend.text('AV',size,0xffffff,spec,options),
+  const reference=(axisRectangles)=>{
+   const canvas=new OffscreenCanvas(512,512),ctx=canvas.getContext('2d');
+   ctx.font=measuring.font;ctx.translate(256,256);ctx.rotate(-angle*Math.PI/1800);ctx.fillStyle='#ffffff';
+   if(shadow){ctx.shadowColor='#224466';ctx.shadowBlur=2;ctx.shadowOffsetX=3;ctx.shadowOffsetY=4;}
+   // Keep the browser's independent rotate path for every glyph. For right
+   // angles, also build decorations directly from their transformed edges,
+   // without any matrix or allocation calculation shared with production.
+   ctx.fillText('AV',0,baseline);
+   const line=(y)=>{
+    if(!axisRectangles || angle%900){ctx.fillRect(0,y,metrics.width,thickness);return;}
+    ctx.setTransform(1,0,0,1,256,256);
+    if(angle===0)ctx.fillRect(0,y,metrics.width,thickness);
+    else if(angle===900)ctx.fillRect(y,-metrics.width,thickness,metrics.width);
+    else if(angle===1800)ctx.fillRect(-metrics.width,-y-thickness,metrics.width,thickness);
+    else if(angle===2700)ctx.fillRect(-y-thickness,0,thickness,metrics.width);
+   };
+   if(style&1)line(baseline+thickness);
+   if(style&2)line(baseline-size*.3);
+   return ctx.getImageData(0,0,512,512).data;
+  };
+  const originalRotate=reference(false),expected=angle%900===0?reference(true):originalRotate,
+   actual=backend.text('AV',size,0xffffff,spec,options),
    placed=new Uint8Array(expected.length),x0=256+actual.left,y0=256+actual.top;
   check(x0>=0&&y0>=0&&x0+actual.width<=512&&y0+actual.height<=512,'Reference canvas contains complete raster');
   for(let y=0;y<actual.height;y++)placed.set(actual.data.subarray(y*actual.width*4,(y+1)*actual.width*4),((y0+y)*512+x0)*4);
   observations.case={size,angle,style,shadow,bounds:[actual.left,actual.top,actual.width,actual.height],baseline};
+  for(let i=0;i<expected.length;i++)if(expected[i]!==originalRotate[i]){
+   rotationDifferences.push({size,angle,style,shadow,index:i,axisRectangle:expected[i],originalRotate:originalRotate[i]});break;
+  }
   let mismatch=-1;for(let i=0;i<expected.length;i++)if(expected[i]!==placed[i]){mismatch=i;break;}
   if(mismatch!==-1)observations.mismatch={index:mismatch,expected:expected[mismatch],actual:placed[mismatch]};
   check(mismatch===-1,'Complete decorated raster '+JSON.stringify(observations.case));
@@ -294,9 +313,9 @@ try {
   cases++;
  }
 }finally{self.fonts.delete(face);backend.dispose();}
-postMessage({cases,formerlyClipped});
+postMessage({cases,formerlyClipped,rotationDifferences});
 `, [...highAscentFont(await readFile('tests/fixtures/font/narrow.ttf'))])
-  expect(result.cases).toBe(64)
+  expect(result.cases).toBe(80)
   expect(result.formerlyClipped).toBeGreaterThan(0)
 })
 

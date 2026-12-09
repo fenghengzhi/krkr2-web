@@ -43,7 +43,7 @@ System.exitOnWindowClose=false;
 var cursorWindow=new Window();cursorWindow.caption="Custom cursor";cursorWindow.setInnerSize(200,120);cursorWindow.visible=true;
 var cursorRoot=new Layer(cursorWindow,null);cursorRoot.type=ltOpaque;cursorRoot.setSize(200,120);cursorRoot.fillRect(0,0,200,120,0xff123456);
 cursorRoot.focusable=true;cursorRoot.focus();cursorRoot.cursor="mono.cur";
-cursorRoot.onKeyDown=function(key,shift,process){if(key==117)global.cursorRoot.setCursorPos(60,50);};
+cursorRoot.onKeyDown=function(key,shift,process){if(key==117){global.cursorRoot.cursor="mono.cur";global.cursorRoot.setCursorPos(60,50);}};
 var cursorMovie=new VideoOverlay(cursorWindow);cursorMovie.mode=vomMixer;cursorMovie.setBounds(20,20,160,80);cursorMovie.visible=false;cursorMovie.open("colors.mp4");
 var cursorMixParent=new Layer(cursorWindow,cursorRoot);cursorMixParent.visible=false;
 var cursorMix=new Layer(cursorWindow,cursorMixParent);cursorMix.setSize(160,80);cursorMix.setImageSize(160,80);cursorMix.fillRect(0,0,160,80,0xff00ffff);cursorMix.opacity=64;cursorMix.visible=true;
@@ -215,24 +215,37 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
       await expect.poll(() => surface.locator('video').evaluate((video) => (video as HTMLVideoElement).readyState))
         .toBeGreaterThanOrEqual(2)
       await expect(surface.locator('.video-mixing-bitmap')).toBeVisible()
-      await canvas.scrollIntoViewIfNeeded()
-      const before = (await canvas.boundingBox())!,
-        clip = { x: Math.round(before.x + before.width * 60 / 200 - 8),
-          y: Math.round(before.y + before.height * 50 / 120 - 8), width: 32, height: 32 }
       let original: number[] | undefined
       for (const adjusted of [false, true]) {
         if (adjusted) {
           await evaluate(page, '(cursorRoot.cursor=crNone,cursorMovie.saturation=0,cursorMovie.brightness=25,0)', '0')
           await expect(marker).toHaveCount(0)
         }
+        // Console controls can scroll the page. Each background must use the
+        // current game rectangle, not the first round's old viewport pixels.
+        await canvas.scrollIntoViewIfNeeded()
+        await expect(canvas).toBeInViewport({ ratio: 1 })
+        const before = await canvas.boundingBox(); expect(before).not.toBeNull()
+        const clip = { x: Math.round(before!.x + before!.width * 60 / 200 - 8),
+          y: Math.round(before!.y + before!.height * 50 / 120 - 8), width: 32, height: 32 }
         const background = await page.screenshot({ clip, scale: 'css' }),
           backdrop = await screenshotPixels(page, background, [{ x: 18, y: 8 }, { x: 26, y: 8 }]),
-          suffix = adjusted ? '-adjusted' : ''
+          suffix = adjusted ? '-adjusted' : '', after = await canvas.boundingBox()
+        expect(after).toEqual(before)
         if (original) expect(backdrop[0]).not.toEqual(original)
         original = backdrop[0]
         await info.attach('actual-video-backdrop' + suffix, { body: background, contentType: 'image/png' })
-        await evaluate(page, '(cursorRoot.cursor="mono.cur",cursorRoot.setCursorPos(60,50),0)', '0')
+        // The player's actual key handler selects and places the cursor over
+        // this background; no console-side cursor write stands in for input.
+        await canvas.focus()
+        await expect(surface.locator('.game-text-input')).toBeFocused()
+        await page.keyboard.press('F6')
         await expect(marker).toBeVisible()
+        await expect(marker).toHaveClass(/game-virtual-cursor/)
+        await hotspot(surface, 60, 50)
+        await info.attach('actual-video-cursor-geometry' + suffix, { contentType: 'application/json',
+          body: JSON.stringify({ before, after, clip, backdrop, cursor: await pixels(marker),
+            input: 'F6', requestedHotspot: [60, 50] }) })
         await expect.poll(async () => {
           const current = await pixels(marker)
           return Math.max(...[0, 1, 2].flatMap((channel) => [

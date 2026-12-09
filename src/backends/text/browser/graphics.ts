@@ -14,6 +14,9 @@ import { cssFontStack, isGenericFontFamily } from './families.ts'
 import { fontFamilyNames } from '../../../engine/graphics/font-family.ts'
 import { browserVerticalGlyph, isVerticalFace } from '../../../engine/graphics/vertical.ts'
 
+// Canvas rotates in the opposite direction to Font.angle.
+const quarterTurns = [[1, 0], [0, -1], [-1, 0], [0, 1]] as const
+
 export class BrowserGraphics implements GraphicsDecoder {
   private fontSequence = 0
   private readonly measurement = new OffscreenCanvas(1, 1).getContext('2d')!
@@ -389,8 +392,10 @@ export class BrowserGraphics implements GraphicsDecoder {
     const metrics = ctx.measureText(text),
       baseline = metrics.fontBoundingBoxAscent ?? size * 0.8
     const angle = (-fontSpec.angle * Math.PI) / 1800,
-      c = Math.cos(angle),
-      s = Math.sin(angle)
+      turns = fontSpec.angle / 900,
+      axes = Number.isInteger(turns) ? quarterTurns[((turns % 4) + 4) % 4] : undefined,
+      c = axes?.[0] ?? Math.cos(angle),
+      s = axes?.[1] ?? Math.sin(angle)
     const minX = originX + Math.min(0, -metrics.actualBoundingBoxLeft),
       maxX = originX + Math.max(metrics.width, metrics.actualBoundingBoxRight)
     const lineThickness = Math.max(1, size / 16),
@@ -443,7 +448,11 @@ export class BrowserGraphics implements GraphicsDecoder {
       ctx.shadowOffsetX = shadowX
       ctx.shadowOffsetY = shadowY
     }
-    ctx.rotate(angle)
+    // Font.angle is in tenths of a degree. Exact quarter turns must keep
+    // decoration rectangles axis-aligned: a residual cosine can otherwise
+    // select a different antialiasing path at different bitmap origins.
+    if (axes) ctx.transform(c, s, -s, c, 0, 0)
+    else ctx.rotate(angle)
     ctx.fillStyle = `#${(color & 0xffffff).toString(16).padStart(6, '0')}`
     ctx.fillText(text, originX, baseline)
     if (fontSpec.underline)

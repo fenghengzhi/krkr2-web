@@ -48,7 +48,8 @@ function decorationDraw(){
  decorationLayer.font.bold=false;decorationLayer.font.italic=false;
  decorationLayer.font.underline=!!(decorationStep&1);
  decorationLayer.font.strikeout=!!(decorationStep&2);
- decorationLayer.drawText(64,24,"AV",0xffffff,255,false);
+ decorationLayer.font.angle=decorationStep==5?900:decorationStep==6?2700:0;
+ decorationLayer.drawText(decorationStep==6?256:64,decorationStep==5?200:24,"AV",0xffffff,255,false);
  decorationWindow.update();Debug.message("subtitle-decoration:"+decorationStep);
 }
 decorationLayer.onClick=function(){global.decorationStep++;global.decorationDraw();};

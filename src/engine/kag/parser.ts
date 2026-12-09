@@ -56,7 +56,10 @@ export class KagParser {
   curLine = 0
   curPos = 0
   curLabel = ''
-  private buffer?: string
+  // Store exposes the last expanded line even after reading has moved back
+  // to the scenario. Only the flag selects it as a source for the cursor.
+  private lineBuffer = ''
+  private usingLineBuffer = false
   // Native CurLineStr retains its selected line even after a line-command
   // advances CurLine. It changes when the next line is actually selected.
   private lineText = ''
@@ -188,7 +191,7 @@ export class KagParser {
       this.scenario = scenario
     }
     this.curLine = this.curPos = 0
-    this.buffer = undefined
+    this.usingLineBuffer = false
     this.lineText = this.scenario!.lines[0] ?? ''
     // Native Rewind runs after onScenarioLoad and installation of its result.
     // That callback may reenter this parser while preparing a virtual story;
@@ -207,7 +210,7 @@ export class KagParser {
     if (!this.scenario) throw new Error('No scenario is loaded')
     this.curLine = this.scenario.find(name)
     this.curPos = 0
-    this.buffer = undefined
+    this.usingLineBuffer = false
     this.curLabel = this.scenario.label(this.curLine)
     yield* this.breakCondition()
   }
@@ -235,9 +238,9 @@ export class KagParser {
       label,
       offset: this.curLine - Math.max(0, line),
       orgLineStr: this.scenario?.lines[this.curLine] ?? '',
-      lineBuffer: this.buffer ?? '',
+      lineBuffer: this.lineBuffer,
       pos: this.curPos,
-      lineBufferUsing: this.buffer !== undefined,
+      lineBufferUsing: this.usingLineBuffer,
       macroArgStackBase: this.macroBase,
       macroArgStackDepth: this.macroDepth,
       ...this.conditions(),
@@ -261,9 +264,14 @@ export class KagParser {
       )
         throw new TvpError('TVPKAGReturnLostSync')
       this.curPos = integer(frame.pos)
-      this.buffer = frame.lineBufferUsing ? string(frame.lineBuffer) : undefined
-      if (this.buffer !== undefined) this.lineText = this.buffer
-      else if (this.curLine < this.scenario!.lines.length) this.lineText = this.scenario!.lines[this.curLine]!
+      if (frame.lineBufferUsing) {
+        this.lineBuffer = string(frame.lineBuffer)
+        this.lineText = this.lineBuffer
+        this.usingLineBuffer = true
+      } else if (this.curLine < this.scenario!.lines.length) {
+        this.lineText = this.scenario!.lines[this.curLine]!
+        this.usingLineBuffer = false
+      }
       this.restoreConditions(frame)
     }
     this.macroBase = integer(frame.macroArgStackBase)
@@ -281,8 +289,8 @@ export class KagParser {
     this.scenario = undefined
     this.lineText = ''
     this.storageName = this.storageShortName = ''
-    this.curLine = this.curPos = 0
-    this.buffer = undefined
+    // Clear releases the scenario. Rewind on the next load resets its
+    // position; scripts can still store the previous cursor between chapters.
     yield* this.clearCallStack()
     yield* this.breakCondition()
     // Pop only retires the active depth. Native Clear also releases every
@@ -310,7 +318,7 @@ export class KagParser {
   private nextLine(): void {
     this.curLine++
     this.curPos = 0
-    this.buffer = undefined
+    this.usingLineBuffer = false
   }
 
   private *skipLines(): Task {
@@ -319,7 +327,7 @@ export class KagParser {
       if (++work % 1024 === 0) yield* this.effect('yield')
       const source = this.scenario.lines[this.curLine]!
       if (source.startsWith(';')) {
-        this.nextLine()
+        this.curLine++
         continue
       }
       if (source.startsWith('*')) {
@@ -331,12 +339,14 @@ export class KagParser {
           this.curLabel,
           separator < 0 ? undefined : source.slice(separator + 1),
         )
-        this.nextLine()
+        // onLabel may have opened another chapter and read its first tag.
+        // The stock line scanner increments the live line, retaining CurPos.
+        this.curLine++
         continue
       }
       if (/^(?:\[iscript\]\\?|@iscript)$/.test(source)) {
         if (this.recording) throw new TvpError('TVPLabelOrScriptInMacro')
-        this.nextLine()
+        this.curLine++
         const start = this.curLine
         let script = ''
         while (
@@ -345,16 +355,17 @@ export class KagParser {
         ) {
           if (++work % 1024 === 0) yield* this.effect('yield')
           if (this.excludeLevel === -1) script += this.scenario.lines[this.curLine]! + '\r\n'
-          this.nextLine()
+          this.curLine++
         }
         if (this.curLine === this.scenario.lines.length)
           throw new TvpError('TVPKAGInlineScriptNotEnd')
         if (this.excludeLevel === -1)
           yield* this.callback('onScript', script, this.storageShortName, start)
-        this.nextLine()
+        this.curLine++
         continue
       }
       this.lineText = source
+      this.usingLineBuffer = false
       return true
     }
     return false
@@ -381,7 +392,8 @@ export class KagParser {
       old.slice(this.curPos) +
       (token.lineCommand && !this.ignoreCR ? '\\' : '')
     if (buffer.length > 8 * 1024 * 1024) throw new Error('KAG macro expansion exceeds text budget')
-    this.buffer = buffer
+    this.lineBuffer = buffer
+    this.usingLineBuffer = true
     this.lineText = buffer
     this.curPos = start
   }
@@ -475,7 +487,10 @@ export class KagParser {
         return tag('interrupt')
       }
       if (!this.scenario || this.curLine >= this.scenario.lines.length) return
-      if (this.buffer === undefined && this.curPos === 0 && !(yield* this.skipLines())) return
+      // Expansion replaces the prefix at the cursor from before onLabel or
+      // onScript. Lexing starts at the position the callback left behind.
+      const expansionStart = this.curPos
+      if (!this.usingLineBuffer && this.curPos === 0 && !(yield* this.skipLines())) return
       const source = this.curLineStr
       const start = this.curPos
       this.tagLine = this.curLine
@@ -493,7 +508,7 @@ export class KagParser {
         else if (this.excludeLevel === -1) return tag('r', { eol: 'true' })
         continue
       }
-      const lineCommand = this.buffer === undefined && start === 0 && source[0] === '@'
+      const lineCommand = !this.usingLineBuffer && start === 0 && source[0] === '@'
       if (!lineCommand && (source[start] !== '[' || source[start + 1] === '[')) {
         const character = source[start]!
         this.curPos += character === '[' ? 2 : 1
@@ -576,7 +591,7 @@ export class KagParser {
         // Original emb always produces text, regardless of an escape field.
         // A real macro (including a macro named emb) still inserts tag source.
         if (macro === undefined) content = content.replace(/\[/g, '[[')
-        this.insert(token, content, start)
+        this.insert(token, content, expansionStart)
         if (macro !== undefined) {
           if (this.macroDepth >= 4096) throw new Error('KAG macro argument stack budget exceeded')
           this.macroDepth++
@@ -660,8 +675,8 @@ export class KagParser {
       curLine: this.curLine,
       curPos: this.curPos,
       curLabel: this.curLabel,
-      lineBuffer: this.buffer ?? '',
-      lineBufferUsing: this.buffer !== undefined,
+      lineBuffer: this.lineBuffer,
+      lineBufferUsing: this.usingLineBuffer,
       macroArgStackBase: this.macroBase,
       macroArgStackDepth: this.macroDepth,
       ...this.conditions(),
@@ -730,7 +745,7 @@ export class KagParser {
       this.scenario = undefined
       this.lineText = ''
       this.storageShortName = ''
-      this.buffer = undefined
+      this.usingLineBuffer = false
       this.curLine = this.curPos = 0
       yield* this.breakCondition()
     }
@@ -767,7 +782,8 @@ export class KagParser {
     this.curLine = other.curLine
     this.curPos = other.curPos
     this.curLabel = other.curLabel
-    this.buffer = other.buffer
+    this.lineBuffer = other.lineBuffer
+    this.usingLineBuffer = other.usingLineBuffer
     this.lineText = other.lineText
     this.tagLine = other.tagLine
     this.recording = other.recording && { ...other.recording }

@@ -1081,7 +1081,7 @@ jobs:
             tests/conformance/windows-korean-text.test.ts tests/conformance/legacy-zip-names.test.ts \
             tests/conformance/audio-source-play.test.ts tests/conformance/audio-source-seek.test.ts \
             tests/conformance/audio-pcm-source.test.ts tests/conformance/audio-wave-reopen.test.ts \
-            tests/integration/boot-disc-range.test.ts tests/integration/layer-focus-result.test.ts \
+            tests/integration/boot-disc-range.test.ts tests/integration/layer-focus-result.test.ts tests/integration/kag-rewind.test.ts \
             tests/integration/wave-source-seek.test.ts tests/integration/wave-source-play.test.ts | tee out/ci/game-loading-and-playback.tap
       - name: Check game scripts against their selected Windows code pages
         if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}

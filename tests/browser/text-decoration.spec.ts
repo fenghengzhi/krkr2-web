@@ -23,7 +23,7 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
       await expect(canvas).toHaveJSProperty('width', 384)
       await expect(canvas).toHaveJSProperty('height', 224)
       await canvas.scrollIntoViewIfNeeded()
-      for (const style of [0, 1, 2, 3, 4]) {
+      for (const style of [0, 1, 2, 3, 4, 5, 6]) {
         await expect(page.getByText(`subtitle-decoration:${style}`, { exact: true })).toBeVisible({ timeout: 20000 })
         const pageReference = await page.evaluate((style) => {
           // Keep the original page context as an independent comparison. In
@@ -33,25 +33,32 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
           const width = 384, height = 224, size = 128, glyph = new OffscreenCanvas(width, height),
             ctx = glyph.getContext('2d')!, pixels = new Uint8Array(width * height * 4), metrics: unknown[] = []
           for (let at = 0; at < pixels.length; at += 4) pixels.set([16, 24, 32, 255], at)
-          let x = 64
+          const angle = style === 5 ? 900 : style === 6 ? 2700 : 0
+          let x = style === 6 ? 256 : 64, y = style === 5 ? 200 : 24
           for (const character of 'AV') {
+            ctx.setTransform(1, 0, 0, 1, 0, 0)
             ctx.clearRect(0, 0, width, height)
             ctx.font = '128px serif'; ctx.textBaseline = 'alphabetic'; ctx.fillStyle = '#ffffff'
             const m = ctx.measureText(character), baseline = m.fontBoundingBoxAscent ?? size * .8,
               thickness = size / 16
-            ctx.fillText(character, x, 24 + baseline)
-            if (style & 1) ctx.fillRect(x, 24 + baseline + thickness, m.width, thickness)
-            if (style & 2) ctx.fillRect(x, 24 + baseline - size * .3, m.width, thickness)
+            // Preserve the page's original rotate-based Canvas comparison,
+            // including decorations, separately from the strict Worker one.
+            if (angle) { ctx.translate(x, y); ctx.rotate(-angle * Math.PI / 1800) }
+            ctx.fillText(character, angle ? 0 : x, (angle ? 0 : y) + baseline)
+            if (style & 1) ctx.fillRect(angle ? 0 : x, (angle ? 0 : y) + baseline + thickness, m.width, thickness)
+            if (style & 2) ctx.fillRect(angle ? 0 : x, (angle ? 0 : y) + baseline - size * .3, m.width, thickness)
             const ink = ctx.getImageData(0, 0, width, height).data
             // The public drawText call requests monochrome coverage. Threshold
             // each character independently before compositing, as its API does.
             for (let at = 0; at < pixels.length; at += 4)
               if (ink[at + 3]! >= 128) pixels.set([255, 255, 255, 255], at)
-            metrics.push({ character, x, width: m.width, baseline, underlineBottom: baseline + thickness * 2,
+            metrics.push({ character, x, y, angle, width: m.width, baseline, underlineBottom: baseline + thickness * 2,
               fontBoundingBoxAscent: m.fontBoundingBoxAscent ?? null, fontBoundingBoxDescent: m.fontBoundingBoxDescent ?? null,
               actualBoundingBoxLeft: m.actualBoundingBoxLeft, actualBoundingBoxRight: m.actualBoundingBoxRight,
               actualBoundingBoxAscent: m.actualBoundingBoxAscent, actualBoundingBoxDescent: m.actualBoundingBoxDescent })
-            x += Math.round(m.width)
+            if (angle === 900) y -= Math.round(m.width)
+            else if (angle === 2700) y += Math.round(m.width)
+            else x += Math.round(m.width)
           }
           return { pixels: [...pixels], metrics, font: ctx.font, documentLanguage: document.documentElement.lang,
             contextLanguage: (ctx as unknown as { lang?: string }).lang ?? null, language: navigator.language }
@@ -88,7 +95,7 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
         await info.attach(`subtitle-style-${style}-worker-reference-rgba`, { body: Buffer.from(reference.pixels), contentType: 'application/octet-stream' })
         await info.attach(`subtitle-style-${style}-page-reference-rgba`, { body: Buffer.from(pagePixels), contentType: 'application/octet-stream' })
         await expect(page.locator('#logs .error')).toHaveCount(0)
-        if (style < 4) {
+        if (style < 6) {
           const box = await canvas.boundingBox()
           expect(box).not.toBeNull()
           await page.mouse.click(box!.x + box!.width / 2, box!.y + box!.height * .85)
@@ -103,7 +110,7 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
     try {
       await info.attach('subtitle-decoration-observations', { body: JSON.stringify({ observations, pageErrors,
         logs: await page.locator('#logs').innerText(), source: textDecorationGameSource,
-        scope: 'Actual source/bytecode Layer.drawText, five complete backing-canvas RGBA comparisons against an independent Worker Canvas and real player clicks. The Worker oracle uses no production font/raster code. Original page-context metrics, hashes and full RGBA remain separately observable; generic font selection can differ between these contexts. Unmodified screen PNGs retain fractional CSS placement separately. This does not claim Win32 raster equality.' }, null, 2), contentType: 'application/json' })
+        scope: 'Actual source/bytecode Layer.drawText, seven complete backing-canvas RGBA comparisons against an independent Worker Canvas and real player clicks, including 90/270-degree decorated text. Worker glyphs retain browser rotate; orthogonal decorations use independently placed rectangle edges, with no production font/raster code. Original page-context metrics, hashes and full RGBA (including rotate-based decorations) remain separately observable; generic font selection can differ between these contexts. Unmodified screen PNGs retain fractional CSS placement separately. This does not claim Win32 raster equality.' }, null, 2), contentType: 'application/json' })
     } catch (error) { failures.push(error) }
     try {
       if (await page.locator('#stop').isEnabled()) await page.locator('#stop').press('Enter', { timeout: 5000 })

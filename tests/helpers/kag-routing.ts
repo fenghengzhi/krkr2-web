@@ -8,6 +8,12 @@ export const kagRoutingFiles = {
   'routing-target.ks': '[jump target=*first]OLD[done]\\\n*first\nFIRST[done]\\\n*other\nWRONG[done]\\\n',
   'routing-call.ks': '[call target=*sub]OLD[done]\\\n',
   'routing-call-next.ks': 'ZDATA[done]\\\n*sub\nS[return]\\\n',
+  'routing-contents.ks': '*contents|Choose chapter\nOLD[done]\n',
+  'routing-script.ks': '@iscript\nopenSelectedChapter();\n@endscript\nOLD[done]\n',
+  'routing-book.ks': '2\n;chapter title\n.NOON[done]\n',
+  'routing-caption.ks': '2\n.[emb exp="\'Noon\'"][done]\n',
+  'routing-return.ks': '*title\n[emb exp="\'Dawn\'"][mark]\\\n@call storage=routing-notes.ks target=*notes\nHOME[done]\n',
+  'routing-notes.ks': '*notes\n[chapter]\\\n[emb exp="\'Map\'"]\\\n[return]\n',
 }
 export const kagRoutingExpected: Readonly<Record<string, string>> = {
   'routing-reload': 'NEW|routing-next.ks|*dest|1|routing-start.ks,routing-next.ks',
@@ -16,12 +22,21 @@ export const kagRoutingExpected: Readonly<Record<string, string>> = {
   'routing-target-copy': 'FIRST|*first|*other',
   'routing-call-reload': 'SDATA|routing-call-next.ks|0|1|routing-call.ks,routing-call-next.ks,routing-call-next.ks',
   'routing-clear': '1||interrupt|NEW',
+  'routing-page-choice': '2|NOON|routing-book.ks|2',
+  'routing-script-choice': '2|N|1|Noon[done]|oon|routing-caption.ks',
+  'routing-caption-bookmark': 'D|1|1|0|1|0|1|chapter|MapHOME|1|0|routing-return.ks',
 }
 export const kagRoutingSource = String.raw`
 class RoutingParser extends KAGParser {
-  var mode="",jumps=0,calls=0,changedTarget="",loaded=[];
+  var mode="",jumps=0,calls=0,changedTarget="",loaded=[],chapterNumber="";
   function RoutingParser(){super.KAGParser();debugLevel=tkdlNone;}
   function onScenarioLoaded(name){loaded.add(name);}
+  function openSelectedChapter(){
+    loadScenario(mode=="page-choice"?"routing-book.ks":"routing-caption.ks");
+    chapterNumber=getNextTag().text;
+  }
+  function onLabel(name,page){if(mode=="page-choice" && name=="*contents")openSelectedChapter();}
+  function onScript(source,name,line){if(mode=="script-choice")Scripts.exec(source,name,line,this);}
   function onJump(t){
     jumps++;
     if(jumps>3)throw new Exception("Routing callback exceeded its finite input bound");
@@ -71,6 +86,26 @@ function kagRoutingRun(id,p){
       p.loadScenario("routing-start.ks");result=int(p.getNextTag()===void)+"|"+p.curStorage;
       p.loadScenario("routing-next.ks");result+="|"+p.getNextTag().tagname;
       return result+"|"+kagRoutingDrain(p);
+    case "page-choice":
+      p.loadScenario("routing-contents.ks");result=kagRoutingDrain(p);
+      return p.chapterNumber+"|"+result+"|"+p.curStorage+"|"+p.curLine;
+    case "script-choice":
+      p.loadScenario("routing-script.ks");result=p.getNextTag().text+"|"+p.curPos+"|"+p.curLineStr;
+      return p.chapterNumber+"|"+result+"|"+kagRoutingDrain(p)+"|"+p.curStorage;
+    case "caption-bookmark":
+      p.loadScenario("routing-return.ks");result=p.getNextTag().text;
+      var first=p.store(),expanded="Dawn[mark]\\";
+      result+="|"+int(first.lineBuffer==expanded && first.lineBufferUsing);
+      for(var i=0;i<16;i++)if(p.getNextTag().tagname=="chapter")break;
+      var saved=p.store(),caller=saved.callStack[0];
+      result+="|"+int(saved.lineBuffer==expanded)+"|"+int(saved.lineBufferUsing)
+        +"|"+int(caller.lineBuffer==expanded)+"|"+int(caller.lineBufferUsing);
+      (Dictionary.saveStruct incontextof saved)("routing-caption-bookmark.tjs");
+      p.clear();var cleared=p.store();
+      result+="|"+int(p.curStorage=="" && p.curLine==saved.curLine && p.curPos==saved.curPos && cleared.lineBuffer==expanded);
+      p.restore(Scripts.evalStorage("routing-caption-bookmark.tjs"));result+="|"+p.getNextTag().tagname;
+      result+="|"+kagRoutingDrain(p);var returned=p.store();
+      return result+"|"+int(returned.lineBuffer=="Map\\")+"|"+int(returned.lineBufferUsing)+"|"+p.curStorage;
   }
   throw new Exception("Unknown routing control");
 }

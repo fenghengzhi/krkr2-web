@@ -1,5 +1,6 @@
 import { expect, test } from '@playwright/test'
 import { evaluate } from '../helpers/browser-expression.ts'
+import { kagGameControls } from '../helpers/kag-game-controls.ts'
 import { pointerPixel } from '../helpers/pointer-pixel.ts'
 import { xp3Fixture } from '../helpers/xp3-fixtures.ts'
 import { spatialGameFiles, spatialSource } from '../helpers/wave-spatial.ts'
@@ -11,13 +12,13 @@ import { observeNativePhaseMixer, openPhaseCapture, closePhaseCapture, beginPhas
 // DirectSound device, HRTF, room effect or sound-bank equivalence is asserted.
 const center = .25 * Math.SQRT1_2
 const stages = [
-  { position: '-1|0|0', channels: 1, tones: [[.25, 0], [0, 0]], silent: 1 },
-  { position: '1|0|0', channels: 1, tones: [[0, 0], [.25, 0]], silent: 0 },
-  { position: '0|0|1', channels: 1, tones: [[center, 0], [center, 0]], equal: true },
-  { position: '0|0|4', channels: 1, tones: [[center / 4, 0], [center / 4, 0]], equal: true, distanceGain: .25 },
-  { position: '0|2|0', channels: 1, tones: [[center / 2, 0], [center / 2, 0]], equal: true, distanceGain: .5 },
-  { position: '-1|0|0', channels: 1, tones: [[.125, .0625], [0, 0]], silent: 1 },
-  { position: '-4|0|0', channels: 2, tones: [[.25, 0], [0, .125]] },
+  { position: [-1, 0, 0], channels: 1, tones: [[.25, 0], [0, 0]], silent: 1 },
+  { position: [1, 0, 0], channels: 1, tones: [[0, 0], [.25, 0]], silent: 0 },
+  { position: [0, 0, 1], channels: 1, tones: [[center, 0], [center, 0]], equal: true },
+  { position: [0, 0, 4], channels: 1, tones: [[center / 4, 0], [center / 4, 0]], equal: true, distanceGain: .25 },
+  { position: [0, 2, 0], channels: 1, tones: [[center / 2, 0], [center / 2, 0]], equal: true, distanceGain: .5 },
+  { position: [-1, 0, 0], channels: 1, tones: [[.125, .0625], [0, 0]], silent: 1 },
+  { position: [-4, 0, 0], channels: 2, tones: [[.25, 0], [0, .125]] },
 ] as const
 
 function toneAmplitudes(samples: readonly number[], rate: number): number[] {
@@ -40,7 +41,8 @@ function toneAmplitudes(samples: readonly number[], rate: number): number[] {
 for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
   test(`${backend}/${binary ? 'bytecode' : 'source'}: real Wave position buttons move a voice between speakers and attenuate distant dialogue`, async ({ page }, info) => {
     test.setTimeout(120000)
-    const errors: string[] = [], failures: unknown[] = [], observations: unknown[] = []
+    const errors: string[] = [], failures: unknown[] = [], observations: unknown[] = [],
+      { read } = kagGameControls(page, observations)
     page.on('pageerror', (error) => errors.push(error.message))
     await observeNativePhaseMixer(page); await page.goto(`/?backend=${backend}`)
     test.skip(backend === 'jspi' && !await page.evaluate(() => 'Suspending' in WebAssembly), 'JSPI unavailable')
@@ -75,9 +77,16 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
       await openPhaseCapture(page)
       for (const [stage, expected] of stages.entries()) {
         if (stage) await click(40, 'spatial-stage:' + stage)
-        await evaluate(page, '[spatialMusic.posX,spatialMusic.posY,spatialMusic.posZ,spatialMusic.status,spatialMusic.channels,spatialMusic.bits].join("|")',
-          `${expected.position}|play|${expected.channels}|16`)
+        const raw = await read('[spatialMusic.posX,spatialMusic.posY,spatialMusic.posZ,spatialMusic.status,spatialMusic.channels,spatialMusic.bits].join("|")'),
+          fields = raw.split('|'), position = fields.slice(0, 3).map(Number)
+        expect(fields).toHaveLength(6)
+        // TJS real zero is rendered as +0.0. Compare the public coordinates
+        // numerically without truncation, retaining their original text above.
+        expect(fields.slice(0, 3).every((field) => field.trim() !== '' && Number.isFinite(Number(field)))).toBe(true)
+        expect(position).toEqual(expected.position)
+        expect(fields.slice(3)).toEqual(['play', String(expected.channels), '16'])
         const before = await nativePhasePosition(page)
+        expect(before.snapshot.wavePosition).toEqual(expected.position)
         expect(before.snapshot.status).toBe('play'); expect(before.snapshot.paused).toBe(false)
         expect(before.snapshot.sampleRate).toBe(48000); expect(before.snapshot.sampleCount).toBe(9600)
         expect(before.snapshot.channels).toBe(expected.channels)
@@ -101,7 +110,7 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
         if ('distanceGain' in expected) for (let channel = 0; channel < 2; channel++)
           expect(Math.abs(amplitudes[channel]![0]! / near![channel]![0]! - expected.distanceGain)).toBeLessThan(.003)
         await evaluate(page, 'int(spatialMusic.phrases>0)', '1')
-        observations.push({ stage, expected, before, sampleRate: output.sampleRate, amplitudes })
+        observations.push({ stage, expected, publicState: { raw, position }, before, sampleRate: output.sampleRate, amplitudes })
         if (stage === 4) {
           await click(120, 'spatial-pause:1:1')
           const paused = await nativePhasePosition(page)

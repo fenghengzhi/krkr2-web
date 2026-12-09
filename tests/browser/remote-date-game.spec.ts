@@ -58,13 +58,15 @@ for (const backend of ['asyncify', 'jspi'])
       await expect.poll(() => page.workers().filter((worker) => worker.url().includes('session.worker')).length).toBe(0)
     }, transport = (requestStart = 0) => {
       const rows = fixture.snapshot().requests.slice(requestStart).filter((row) => row.method === 'GET'), completed = rows.filter((row) => row.complete)
-      expect(rows.length).toBeGreaterThan(3)
       expect(rows.every((row) => row.status === 206)).toBe(true)
-      expect(completed.length).toBeGreaterThan(3)
       expect(completed.every((row) => !row.aborted && row.sent === row.to! - row.from! + 1)).toBe(true)
       expect(rows.every((row) => !row.ifMatch && !row.ifRange &&
         (row.range === 'bytes=0-0' || row.unmodifiedSince === fixture.lastModified))).toBe(true)
-      expect(rows.some((row) => row.range === 'bytes=0-0')).toBe(true)
+      expect(completed.some((row) => row.range === 'bytes=0-0' && row.sent === 1)).toBe(true)
+      // Count actual bytes, including partial requests. A single tail range
+      // can contain the directory and all three game members.
+      const transferred = rows.reduce((total, row) => total + row.sent, 0)
+      expect(transferred).toBeLessThan(fixture.evidence.paddingBytes)
       for (const row of completed) {
         expect(row.responseETag).toBeUndefined()
         expect(row.responseLastModified).toBe(fixture.lastModified)
@@ -95,7 +97,7 @@ for (const backend of ['asyncify', 'jspi'])
         expect(response.range).toMatch(new RegExp('/' + fixture.size + '$'))
       }
       expect(fixture.snapshot().errors).toEqual([])
-      observations.push({ phase: 'date-pinned-ranges', requestStart, responses: [...responses], transport: fixture.snapshot() })
+      observations.push({ phase: 'date-pinned-ranges', requestStart, transferred, responses: [...responses], transport: fixture.snapshot() })
     }
     try {
       expect(fixture.size).toBeGreaterThan(64 * 1024 ** 2)

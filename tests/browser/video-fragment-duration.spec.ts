@@ -8,12 +8,22 @@ import { installVideoAudioProbe, observeVideoAudio, observeVideoMedia } from '..
 import { installHandoffReadbacks } from '../helpers/video-handoff-capture.ts'
 import { selectionReadbacks } from '../helpers/video-selection-capture.ts'
 
+function expectColorSpan(pixels: readonly number[], color: 'red' | 'green') {
+  const rgba = color === 'red' ? [255, 0, 0, 255] : [0, 255, 0, 255]
+  // The authored flat colors pass through H.264 and YUV conversion.
+  expect(pixels).toHaveLength(64 * 48 * 4)
+  expect(pixels.every((value, at) => at % 4 === 3 ? value === 255 : Math.abs(value - rgba[at % 4]!) < 16)).toBe(true)
+}
+
 const source = String.raw`
 var fragmentWindow=new Window();fragmentWindow.caption="Cutscene language";fragmentWindow.setInnerSize(160,96);fragmentWindow.visible=true;
 var fragmentRoot=new Layer(fragmentWindow,null);fragmentWindow.add(fragmentRoot);fragmentRoot.setSize(160,96);fragmentRoot.holdAlpha=false;fragmentRoot.fillRect(0,0,160,96,0xff102030);
 var fragmentImage=new Layer(fragmentWindow,fragmentRoot),fragmentCopy=new Layer(fragmentWindow,fragmentRoot);
 fragmentWindow.add(fragmentImage);fragmentWindow.add(fragmentCopy);fragmentImage.visible=fragmentCopy.visible=true;fragmentCopy.left=80;
+fragmentImage.setSize(64,48);fragmentImage.holdAlpha=false;fragmentImage.fillRect(0,0,64,48,0xff403020);
+fragmentCopy.setSize(64,48);fragmentCopy.holdAlpha=false;fragmentCopy.fillRect(0,0,64,48,0xff203040);
 var fragmentMovie=new VideoOverlay(fragmentWindow);fragmentMovie.mode=vomLayer;fragmentMovie.layer1=fragmentImage;fragmentMovie.layer2=fragmentCopy;fragmentMovie.visible=true;
+var fragmentUpdates=0;fragmentMovie.onFrameUpdate=function(frame){global.fragmentUpdates++;};
 fragmentMovie.open("cutscene.mp4");fragmentMovie.loop=true;fragmentMovie.pause();
 var fragmentDuration=fragmentMovie.totalTime,fragmentSerial=0;
 if(fragmentDuration<6000 || fragmentDuration>7000)throw new Exception("Incomplete cutscene duration: "+fragmentDuration);
@@ -82,7 +92,7 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
           const point = await pointerPixel(canvas, action * 55 + 25, 76)
           await page.mouse.click(point.x, point.y)
           await expect(page.getByText(`fragment-button:${container}:${serial++}:${action}:${status}:${stream}`, { exact: true })).toBeVisible()
-        }, capture = async (label: string, expectedSeconds = 2) => {
+        }, capture = async (label: string, expectedSeconds = 2, displayed: 'movie' | 'title' = 'movie') => {
           const result = await selectionReadbacks(canvas)
           await info.attach(`${container}-${label}`, { contentType: 'application/gzip', body: gzipSync(Buffer.from(JSON.stringify(result))) })
           expect(result.videos).toHaveLength(1)
@@ -95,15 +105,21 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
           const image = video.capture!
           expect([image.media.width, image.media.height]).toEqual([64, 48])
           expect(image.reads.cpuRepeated).toEqual(image.reads.cpu); expect(image.reads.cpuRedrawn).toEqual(image.reads.cpu)
-          expect(image.production).toBeDefined(); expect(image.production!.willReadFrequently).toBe(true)
-          expect(image.production!.source).toBe(video.before.source)
-          expect(Math.abs(image.production!.position - video.before.position)).toBeLessThanOrEqual(.000001)
-          expect(image.production!.pixels).toEqual(image.reads.cpu)
+          if (displayed === 'movie') {
+            expect(image.production).toBeDefined(); expect(image.production!.willReadFrequently).toBe(true)
+            expect(image.production!.source).toBe(video.before.source)
+            expect(Math.abs(image.production!.position - video.before.position)).toBeLessThanOrEqual(.000001)
+            expect(image.production!.pixels).toEqual(image.reads.cpu)
+          }
           expect([result.paint!.width, result.paint!.height]).toEqual([160, 96])
           for (const x of [0, 80]) {
             const panel: number[] = []
             for (let y = 0; y < 48; y++) panel.push(...result.paint!.pixels.slice((y * 160 + x) * 4, (y * 160 + x + 64) * 4))
-            expect(panel).toEqual(image.reads.cpu)
+            if (displayed === 'movie') expect(panel).toEqual(image.reads.cpu)
+            else {
+              const titleColor = x === 0 ? [64, 48, 32, 255] : [32, 48, 64, 255]
+              expect(panel.every((channel, at) => channel === titleColor[at % 4])).toBe(true)
+            }
           }
           readings.push({ container, label, state: video.before, rgbaSha256: createHash('sha256').update(Uint8Array.from(image.reads.cpu)).digest('hex') })
           return image.reads.cpu
@@ -125,16 +141,29 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
         expect(Math.abs(origin.clock - firstClock!)).toBeLessThanOrEqual(.000001)
         expect(Math.abs(origin.first - 1 / 6)).toBeLessThanOrEqual(.000001)
         expect(origin.frames).toBeGreaterThan(0)
-        const firstImage = await capture('opened-first-sample', firstClock!)
+        // Open/paused preroll makes the sample available to the decoder.
+        // The original layer player leaves the game's own artwork in place
+        // until a frame is delivered. Verify the complete two title panels.
+        const firstImage = await capture('opened-first-sample', firstClock!, 'title')
+        await evaluate(page, 'fragmentUpdates', '0')
+        expectColorSpan(firstImage, 'red')
         await evaluate(page, '(function(){fragmentMovie.frame=0;return fragmentMovie.position;})()',
           String(Math.trunc(firstClock! * 1000 + .5)))
         expect(await capture('frame-zero-addressable-sample', firstClock!)).toEqual(firstImage)
         await evaluate(page, '(function(){fragmentMovie.position=0;return fragmentMovie.position;})()',
           String(Math.trunc(firstClock! * 1000 + .5)))
         expect(await capture('time-zero-addressable-sample', firstClock!)).toEqual(firstImage)
+        // This movie repeats six red, six green and six blue pictures. At
+        // 2 seconds the repeated red span can match the opening exactly.
+        // Seek well inside green as well, retaining the two-second checks.
+        await evaluate(page, '(function(){fragmentMovie.position=2500;return fragmentMovie.position;})()', '2500')
+        const green = await capture('green-chapter', 2.5)
+        expectColorSpan(green, 'green')
+        expect(green).not.toEqual(firstImage)
         await click(2, 'pause', 0)
         const before = await capture('initial-two-second-frame')
-        expect(before).not.toEqual(firstImage)
+        expectColorSpan(before, 'red')
+        expect(before).not.toEqual(green)
         await click(1, 'pause', 1)
         expect(await capture('paused-language-one')).toEqual(before)
         await click(0, 'play', 1); readings.push({ container, phase: 'language-one-playing', audio: await audio(880) })
