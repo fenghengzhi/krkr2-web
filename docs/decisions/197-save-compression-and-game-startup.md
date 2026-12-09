@@ -23,3 +23,5 @@
 第 190 批的应用类型检查、生产构建及离线包检查通过。该批的游戏加载与播放作业共报告 230 项，224 项通过、6 项失败，分别涉及 PCM 资源关闭、四声道配乐开头无声、章节转场用例缺少字体后端。第 191 批已提交相应修订。本次取回时，第 190 批尚无整批结论，第 191 至 196 批在等待运行。[第 190 批构建](https://github.com/fenghengzhi/krkr2-web/actions/runs/48195012058/job/147972369023) · [游戏加载与播放](https://github.com/fenghengzhi/krkr2-web/actions/runs/48195012058/job/147973735200) · [第 196 批运行](https://github.com/fenghengzhi/krkr2-web/actions/runs/48207770315)
 
 第 187 至 189 批合并运行的 WebKit 第 3 分片报告 332 项，321 项通过、11 项失败。其中四项双语过场停在第一次打开，两项分段影片在切回原配音时失败。其余五项涉及远程导入的请求计数、两项启动或存储访问，以及影片临时文件。此次临时文件验收改用独立的持久化浏览器配置，在真实存储中检查活动文件、取消与清理。[WebKit 第 3 分片](https://github.com/fenghengzhi/krkr2-web/actions/runs/48192809837/job/147930469509) · [临时文件验收](../../tests/browser/temporary-movies.spec.ts)
+
+第 197 批实现提交为 `048a2870434ff043e53c558f4275d40f5acb4632`。登记时 GitHub 运行页显示 `Waiting`，结果留到下一批取回。[第 197 批托管验证](https://github.com/fenghengzhi/krkr2-web/actions/runs/48210132298)

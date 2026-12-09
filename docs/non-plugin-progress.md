@@ -4,6 +4,8 @@
 
 第 197 批处理文本存档压缩级别、按目录启动 ZIP 内的游戏、窗口设置与 WebKit 过场首帧。新取回的第 190 批应用构建通过，游戏加载与播放作业 224 项通过、6 项失败。较早的 WebKit 第 3 分片有 321 项通过、11 项失败。[197 实现与托管证据](decisions/197-save-compression-and-game-startup.md)
 
+第 197 批实现提交 `048a287` 登记时显示 `Waiting`，下一批取回结果。[第 197 批托管验证](https://github.com/fenghengzhi/krkr2-web/actions/runs/48210132298)
+
 第 196 批处理 QuickTime 过场与配音、虚拟光盘音轨定位、ZIP 内原版书签的恢复，以及重启后的 KAG 菜单验收。第 187 至 189 批合并运行最终失败，取回的 Firefox 第 1 分片有 356 项通过、17 项失败、1 项跳过。第 190 批类型检查与旧影片转换器构建通过。[196 实现与托管证据](decisions/196-quicktime-cutscenes-disc-audio-and-save-imports.md)
 
 第 196 批实现提交 `d9baf86` 登记时为 `pending`。[第 196 批托管验证](https://github.com/fenghengzhi/krkr2-web/actions/runs/48207770315)
