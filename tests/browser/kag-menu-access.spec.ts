@@ -41,8 +41,8 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
       await canvas.click({ position: { x: 620 * box!.width / 640, y: 460 * box!.height / 480 } })
       await expect(keyboard).toBeFocused()
     }
-    const openMenu = async (caption: string) => {
-      await focusGame(); await page.keyboard.press('F10')
+    const openMenu = async (caption: string, menuKey: 'F10' | 'Alt' = 'F10') => {
+      await focusGame(); await page.keyboard.press(menuKey)
       const top = menu.locator(':scope > .game-menu-group > details > summary[aria-disabled="false"]'), names = await top.allTextContents()
       const index = names.indexOf(caption); expect(index).toBeGreaterThanOrEqual(0)
       await expect(top.first()).toBeFocused()
@@ -50,7 +50,7 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
       await expect(top.nth(index)).toBeFocused(); await page.keyboard.press('ArrowDown')
       const group = top.nth(index).locator('..')
       await expect(group).toHaveAttribute('open', '')
-      observations.push({ keyboardMenu: caption, keys: ['F10', ...Array(index).fill('ArrowRight'), 'ArrowDown'] })
+      observations.push({ keyboardMenu: caption, keys: [menuKey, ...Array(index).fill('ArrowRight'), 'ArrowDown'] })
       return group
     }
     const confirm = async (yes: boolean) => {
@@ -79,7 +79,7 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
       observations.push({ originalConfirmation: yes ? 'Yes' : 'Escape/No' })
     }
     const bookmarkMenu = async (caption: 'Save' | 'Load') => {
-      const group = await openMenu(caption), first = group.locator(':scope > .game-menu-group > button').first()
+      const group = await openMenu(caption, 'Alt'), first = group.locator(':scope > .game-menu-group > button').first()
       await expect(first).toBeEnabled(); await expect(first).toBeFocused()
       await page.keyboard.press('Enter'); await confirm(true)
     }
@@ -232,7 +232,7 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
     for (const report of [
       () => info.attach('keyboard-menu-source', { body: menuAccessStory + '\n' + menuAccessGameSource, contentType: 'text/plain' }),
       () => info.attach('keyboard-menu-observations', { body: JSON.stringify({ backend, binary, observations, errors,
-        scope: 'Unchanged KAG template menu/History/bookmark/Confirm handlers. Real F10/arrows/access keys/Enter and Yes/No pointer or Escape; explicit Shift+F7 is cleared by its menu callback, then the same key enters a chapter through the authored Window handler despite the retained caption hint. Shift+Esc cancels an active menu first; from game focus it opens the original Return to Title confirmation, with both No and Yes tested. Console only observes. Authored story and observer are source or compiled bytecode.' }, null, 2), contentType: 'application/json' }),
+        scope: 'Unchanged KAG template menu/History/bookmark/Confirm handlers. Real Alt-release opens Save/Load, F10 opens the other menus, with arrows/access keys/Enter and Yes/No pointer or Escape; explicit Shift+F7 is cleared by its menu callback, then the same key enters a chapter through the authored Window handler despite the retained caption hint. Shift+Esc cancels an active menu first; from game focus it opens the original Return to Title confirmation, with both No and Yes tested. Console only observes. Authored story and observer are source or compiled bytecode.' }, null, 2), contentType: 'application/json' }),
       async () => info.attach('keyboard-menu-log', { body: await page.locator('#logs').innerText(), contentType: 'text/plain' }),
     ]) try { await report() } catch (error) { failures.push(error) }
     try {

@@ -1308,8 +1308,12 @@ export class WebVideoHost {
       this.park(candidate)
       await this.loadMovie(candidate)
       this.stageCurrent(stage)
-      if (!videoChanged && (candidate.element.videoWidth !== movie.element.videoWidth || candidate.element.videoHeight !== movie.element.videoHeight ||
-          Math.abs(candidate.element.duration - movie.element.duration) > 0.001))
+      // encoded.select keeps this same video track, sample times and payloads.
+      // HTML duration describes the selected media graph, including its audio
+      // tail: the bilingual MPEG's two tracks report 4 and 4.005333 s in Firefox.
+      // That difference is not a video-timeline change. Still require matching
+      // dimensions and the exact stopped clock/real presentation below.
+      if (!videoChanged && (candidate.element.videoWidth !== movie.element.videoWidth || candidate.element.videoHeight !== movie.element.videoHeight))
         throw new Error('Selected audio track changed the video presentation timeline')
       this.applySettings(candidate, settings)
       if (retained) await this.seekRetainedFrame(candidate, position, retained, movie.presentedTime, clockSeconds)

@@ -47,6 +47,8 @@ export function createGameMenus(
   let disposed = false
   let menuOpened = false
   let barFocus: HTMLElement | null | undefined
+  let altTarget: EventTarget | undefined
+  const cancelAlt = () => { altTarget = undefined }
   const itemViews = new WeakMap<HTMLElement, MenuView>()
   const rememberBarFocus = () => {
     if (!container.contains(document.activeElement)) barFocus = popupFocusOrigin(document.activeElement)
@@ -68,6 +70,7 @@ export function createGameMenus(
   container.addEventListener('toggle', publishOpened, true)
   container.addEventListener('pointerdown', rememberBarFocus, true)
   const closeBar = (restore = true) => {
+    cancelAlt()
     const inside = container.contains(document.activeElement), previous = barFocus
     for (const details of container.querySelectorAll('details')) details.open = false
     barFocus = undefined
@@ -288,6 +291,8 @@ export function createGameMenus(
     publishOpened()
   }
   const keydown = (event: KeyboardEvent) => {
+    if (event.key !== 'Alt' || event.ctrlKey || event.metaKey || event.shiftKey || event.isComposing ||
+        event.getModifierState('AltGraph') || event.defaultPrevented) cancelAlt()
     if (disposed || modal) return
     if (event.target instanceof Element && event.target.closest('.game-clipboard, .game-help'))
       return
@@ -348,6 +353,14 @@ export function createGameMenus(
     // their ordinary input route; no browser accesskey attribute is installed.
     if (event.ctrlKey || event.metaKey || event.getModifierState('AltGraph')) return
     if (!gameTarget && !popupTarget && !barTarget) return
+    if (event.key === 'Alt') {
+      // Stock WindowForm passes SC_KEYMENU to VCL (and its separated menu
+      // container). Win32 activates the bar when an unchorded Alt is released:
+      // https://learn.microsoft.com/en-us/windows/win32/inputdev/wm-syskeyup
+      if (!event.repeat && !event.shiftKey && !current.popup && current.root?.visible &&
+          current.root.enabled && entries(bar).length) altTarget = event.target ?? undefined
+      return
+    }
     if (!current.popup && event.altKey && event.key.length === 1 && current.root?.visible && current.root.enabled) {
       const top = entries(bar)
       let currentTop = focusedItem()
@@ -423,12 +436,35 @@ export function createGameMenus(
       if (match.unique) activate(node, event); else focus(node)
     }
   }
+  const keyup = (event: KeyboardEvent) => {
+    if (event.key !== 'Alt') return
+    const target = altTarget
+    cancelAlt()
+    if (!target || event.target !== target || document.activeElement !== target || event.defaultPrevented ||
+        event.isComposing || event.keyCode === 229 || event.ctrlKey || event.metaKey || event.shiftKey ||
+        event.getModifierState('AltGraph') || disposed || modal || !running || document.hidden || eventDisabled ||
+        options.active?.() === false || current.popup || !current.root?.visible || !current.root.enabled || !entries(bar).length)
+      return
+    event.preventDefault()
+    if (focusedItem()) closeBar()
+    else { rememberBarFocus(); focus(entries(bar)[0]!); publishOpened() }
+  }
   window.addEventListener('keydown', keydown, { capture: true })
+  window.addEventListener('keyup', keyup, { capture: true })
+  window.addEventListener('pointerdown', cancelAlt, { capture: true })
+  window.addEventListener('blur', cancelAlt)
+  document.addEventListener('focusin', cancelAlt)
+  document.addEventListener('visibilitychange', cancelAlt)
   return {
     dispose() {
       if (disposed) return
       disposed = true
       window.removeEventListener('keydown', keydown, { capture: true })
+      window.removeEventListener('keyup', keyup, { capture: true })
+      window.removeEventListener('pointerdown', cancelAlt, { capture: true })
+      window.removeEventListener('blur', cancelAlt)
+      document.removeEventListener('focusin', cancelAlt)
+      document.removeEventListener('visibilitychange', cancelAlt)
       container.removeEventListener('toggle', publishOpened, true)
       container.removeEventListener('pointerdown', rememberBarFocus, true)
       closeBar(false)

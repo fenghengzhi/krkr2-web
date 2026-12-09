@@ -19,6 +19,7 @@ export type WebVideoLifetimeCase =
   | 'hidden-first-frames'
   | 'cue-callback-barrier'
   | 'switch-pause-clock'
+  | 'switch-audio-duration'
 const check = (value: unknown, message: string) => {
   if (!value) throw new Error(message)
 }
@@ -124,9 +125,22 @@ export async function exerciseWebVideoLifetime(name: WebVideoLifetimeCase, bytes
     activate() {},
     connectMedia(element: HTMLMediaElement) {
       if (failAudioConnect) { failAudioConnect = false; throw new Error('selected-audio-connect') }
-      if (name === 'switch-pause-clock') element.muted = true
+      if (name === 'switch-pause-clock' || name === 'switch-audio-duration') element.muted = true
       audio.add(element)
       connected++
+      if (name === 'switch-audio-duration' && connected === 2) {
+        // Controlled browser metadata only; the same real MP4 samples still
+        // decode, seek and present through native rVFC. This reproduces the
+        // 5.333 ms selected-audio tail in the frozen bilingual Firefox report.
+        const duration = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, 'duration')!.get!
+        Object.defineProperty(element, 'duration', { configurable: true,
+          get() { return duration.call(element) + 0.005333 } })
+      }
+      if (name === 'switch-audio-duration' && connected === 3) {
+        const width = Object.getOwnPropertyDescriptor(HTMLVideoElement.prototype, 'videoWidth')!.get!
+        Object.defineProperty(element, 'videoWidth', { configurable: true,
+          get() { return width.call(element) + 1 } })
+      }
       return {
         set() {},
         close() {
@@ -207,6 +221,53 @@ export async function exerciseWebVideoLifetime(name: WebVideoLifetimeCase, bytes
         (await rejected(open())).includes('video-insert-primary'),
         'Cleanup replaced insertion error',
       )
+    } else if (name === 'switch-audio-duration') {
+      const timeline = await readVideoTimeline(bytes)
+      if (!timeline || timeline.audioStreams !== 2 || timeline.videoStreams !== 1)
+        throw new Error('Audio duration control requires one video and two real audio tracks')
+      const settings = { ...defaultVideoSettings(), visible: true },
+        opened = await send({ op: 'open', id: 7, epoch: 1, name: 'numbered.mp4', bytes, timeline, settings })
+      await send({ op: 'pause', id: 7, epoch: 1 })
+      const before = await send({ op: 'seek', id: 7, epoch: 1, position: 1000 }),
+        first = node.querySelector<HTMLVideoElement>('video')!, oldDuration = first.duration,
+        picture = (video: HTMLVideoElement) => {
+          const context = new OffscreenCanvas(video.videoWidth, video.videoHeight).getContext('2d', { willReadFrequently: true })!
+          context.drawImage(video, 0, 0)
+          return context.getImageData(0, 0, video.videoWidth, video.videoHeight).data
+        }, original = picture(first),
+        selected = await send({ op: 'set', id: 7, epoch: 2, settings: { ...settings, enabledAudioStream: 1 } }),
+        second = node.querySelector<HTMLVideoElement>('video')!, replacement = picture(second)
+      check(second !== first && second.paused && selected.snapshot?.enabledAudioStream === 1 &&
+        selected.snapshot.status === 'pause', 'A different audio tail prevented the paused language switch')
+      check(Math.abs(second.duration - oldDuration - 0.005333) < 1e-9,
+        'The controlled media durations did not differ')
+      check(before.snapshot?.position === 1000 && selected.snapshot?.position === 1000 && second.currentTime === 1 &&
+        before.snapshot.frame === selected.snapshot.frame && original.length === replacement.length &&
+        original.every((value, at) => value === replacement[at]),
+      'The selected language changed the exact stopped clock or complete real decoded image')
+      check(opened.snapshot?.totalTime === Math.trunc(oldDuration * 1000) &&
+        selected.snapshot?.totalTime === Math.trunc(second.duration * 1000) &&
+        selected.snapshot.numberOfFrame === opened.snapshot.numberOfFrame &&
+        selected.snapshot.numberOfFrame === timeline.times.length,
+      'The public graph duration or last-frame boundary changed its established meaning')
+      switchEvidence.push({ phase: 'different-audio-tail', oldDuration, selectedDuration: second.duration,
+        before: before.snapshot, selected: selected.snapshot, comparedBytes: original.length })
+      const last = await send({ op: 'seek', id: 7, epoch: 2, frame: timeline.times.length - 1 })
+      check(last.snapshot?.frame === timeline.times.length - 1, 'The last real video frame became inaccessible')
+      check((await rejected(send({ op: 'seek', id: 7, epoch: 2, frame: timeline.times.length }))).includes('outside'),
+        'The audio tail invented an extra addressable video frame')
+      const lastImage = picture(second), lastClock = second.currentTime,
+        mismatch = await rejected(send({ op: 'set', id: 7, epoch: 3, settings }))
+      check(mismatch.includes('Selected audio track changed the video presentation timeline'),
+        'A different decoded video size was admitted as an audio-only change')
+      const preserved = await send({ op: 'inspect', id: 7, epoch: 3 }), still = picture(second)
+      check(node.querySelector('video') === second && second.paused && second.currentTime === lastClock &&
+        preserved.snapshot?.enabledAudioStream === 1 && preserved.snapshot.frame === last.snapshot?.frame &&
+        lastImage.length === still.length && lastImage.every((value, at) => value === still[at]) &&
+        audio.size === 1 && urls.size === 1,
+      'A rejected replacement lost the selected language, last image, clock or resource ownership')
+      switchEvidence.push({ phase: 'dimension-rejected-at-last-frame', error: mismatch, snapshot: preserved.snapshot,
+        comparedBytes: lastImage.length, clock: lastClock })
     } else if (name === 'switch-pause-clock') {
       const timeline = await readVideoTimeline(bytes)
       check(timeline?.audioStreams === 2, 'Track switch fixture requires two real audio streams')

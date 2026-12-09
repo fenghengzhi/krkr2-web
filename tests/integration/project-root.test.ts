@@ -50,6 +50,7 @@ demand(Storages.getFullPath("value.tjs"),"game://./games/A/value.tjs","current d
 Scripts.execStorage("sub/read.tjs");
 demand(nestedValue,"A","nested exec does not change current directory");
 demand(Scripts.evalStorage("/root.tjs"),"root","media root");
+demand(Scripts.evalStorage(".../root.tjs"),"root","two parents from the project directory");
 demand(Scripts.evalStorage("game:///games/B/value.tjs"),"B","explicit other project");
 Storages.addAutoPath("extra/");
 demand(Storages.getPlacedPath("extra.tjs"),"game://./games/A/extra/extra.tjs","relative auto path");
@@ -81,6 +82,7 @@ function removePatch(path){Storages.removeAutoPath(System.exePath+path);return r
 function restorePatch(){Storages.addAutoPath(System.exePath+"patch2.xp3>");return readPatch();}
 demand(System.exePath,"game://./bundle/","exe root");
 demand(Storages.getFullPath("nested.tjs"),"game://./bundle/data.xp3>nested.tjs","archive current directory");
+demand(Scripts.evalStorage("scene/chapter/.../system/patch-value.tjs"),"base","two parents within the archive");
 `, files = archivePatchFiles().filter((file) => file.path !== 'data.xp3')
     files.push({ path: 'data.xp3', bytes: xp3Fixture({
       'startup.tjs': startup(binary), 'program.tjs': program,

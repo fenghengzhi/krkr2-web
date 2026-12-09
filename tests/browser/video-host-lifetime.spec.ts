@@ -40,6 +40,7 @@ for (const name of [
   'hidden-first-frames',
   'cue-callback-barrier',
   'switch-pause-clock',
+  'switch-audio-duration',
 ] as const satisfies readonly WebVideoLifetimeCase[])
   test(`browser video resources: ${name}`, async ({ page }) => {
     const errors: string[] = []
@@ -59,7 +60,7 @@ for (const name of [
     await page.route('**/video-host-lifetime.mp4', (route) =>
       route.fulfill({
         contentType: 'video/mp4',
-        body: readFileSync(name === 'switch-pause-clock'
+        body: readFileSync(name === 'switch-pause-clock' || name === 'switch-audio-duration'
           ? resolve('out/verification/video-tracks/numbered-multitrack.mp4')
           : new URL('../fixtures/video/colors.mp4', import.meta.url)),
       }),
@@ -79,7 +80,7 @@ for (const name of [
     expect(result.audioCloses).toBe(result.connected)
     expect(result.revokedUrls).toBe(result.createdUrls)
     expect(result.connected).toBe(
-      name === 'cue-callback-barrier' ? 5 :
+      name === 'cue-callback-barrier' ? 5 : name === 'switch-audio-duration' ? 3 :
         ['shutdown-failure', 'supersede-first-frame', 'cancel-failure', 'hidden-first-frames', 'switch-pause-clock'].includes(name) ? 2 : 1,
     )
     expect(result.observerCloses).toBe(1)
@@ -93,6 +94,7 @@ for (const name of [
     expect(result.messages).toEqual([])
     if (name === 'cue-callback-barrier') expect(result.cueEvidence).toHaveLength(6)
     if (name === 'switch-pause-clock') expect(result.switchEvidence).toHaveLength(4)
+    if (name === 'switch-audio-duration') expect(result.switchEvidence).toHaveLength(2)
     if (name === 'cancel-failure') {
       expect(result.cancelledResources).toMatchObject({ audio: 0, urls: 0, frames: 0, videos: 0 })
       expect(result.cancelledResources?.error).toContain('video-audio-close')

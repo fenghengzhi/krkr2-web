@@ -12,6 +12,7 @@ import {
   extractStorageName,
   extractStoragePath,
   getFullStoragePath,
+  normalizeResourcePath,
   parseStoragePath,
   storageDirectoryPath,
   storageFilePath,
@@ -66,13 +67,18 @@ const canonicalCases = [
   ['data.XP3>Dir/../scene.TJS', 'game://./data.XP3>scene.TJS'],
   ['data.XP3>Dir/../', 'game://./data.XP3>'],
   ['data.XP3>Dir/', 'game://./data.XP3>Dir/'],
-  ['.../scene.tjs', 'game://./.../scene.tjs'],
+  ['release/data/script/.../scene.tjs', 'game://./release/scene.tjs'],
+  ['release/data/script/chapters/....', 'game://./release/'],
+  ['release/data/.../pack.xp3>script/chapters/.../scene.tjs', 'game://./pack.xp3>scene.tjs'],
+  ['art/...preview/title...png', 'game://./art/...preview/title...png'],
   ['%2e%2e/%2f/File#part.tjs?x.y', 'game://./%2e%2e/%2f/File#part.tjs?x.y'],
   ['$(exepath)/file.tjs', 'game://./$(exepath)/file.tjs'],
 ] as const
 
 const invalidAddresses = [
   '../outside.tjs',
+  '.../scene.tjs',
+  'pack.xp3>dir/.../scene.tjs',
   'a/../../outside.tjs',
   'pack.xp3>../outside.tjs',
   'pack.xp3>dir/../../outside.tjs',
@@ -147,6 +153,8 @@ test('public canonical names are idempotent and preserve directory and archive b
   assert.equal(storageDirectoryPath('game://./Folder/'), 'Folder/')
   assert.equal(storageDirectoryPath('game://./pack.xp3>'), 'pack.xp3>')
   assert.equal(storageDirectoryPath('game://./pack.xp3>scene/'), 'pack.xp3>scene/')
+  assert.equal(normalizeResourcePath('import/.../scene.tjs'), 'import/.../scene.tjs')
+  assert.equal(getFullStoragePath('file://./d/disc/script/.../scene.tjs'), 'file://./d/scene.tjs')
   for (const path of ['game://./', 'game://./folder/', 'game://./pack.xp3>'])
     assert.throws(() => storageFilePath(path), path)
   for (const path of ['folder', 'game://./folder', 'game://./pack.xp3>scene.tjs'])

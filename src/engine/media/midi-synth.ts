@@ -312,7 +312,10 @@ export class MidiSynth {
         note.released === undefined
           ? 1
           : Math.exp(-(time - note.released) / (family === 5 || family === 11 ? 0.25 : 0.09))
-      if (release < 0.001 || (age > 30 && !note.held)) {
+      // A key-up note can still be held by CC64. MIDIImpl forwards the
+      // pedal unchanged; the melodic device releases it on pedal-up, not
+      // after an arbitrary age. The existing 128-voice limit still applies.
+      if (release < 0.001) {
         this.notes.splice(i, 1)
         continue
       }

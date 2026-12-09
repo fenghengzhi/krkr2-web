@@ -107,6 +107,7 @@ Storages.removeAutoPath("bundle.data>");
 Storages.addAutoPath("game://./");Storages.removeAutoPath("game://./");
 var archived=Storages.getFullPath("bundle.data>シーン/value.tjs"),alias=Storages.getFullPath("シーン/value.tjs");
 pathCheck(Scripts.evalStorage(archived)==42 && Scripts.evalStorage(alias)==42,"initial-archive-alias");
+pathCheck(Scripts.evalStorage("bundle.data>scene/chapter/.../シーン/value.tjs")==42,"shared-archive-chapter");
 ["84"].save(alias,"utf-8");
 pathCheck(Scripts.evalStorage(alias)==84 && Scripts.evalStorage("シーン/value.tjs")==84 && Scripts.evalStorage(archived)==42,"overlay-does-not-write-archive");
 var win=new Window();win.visible=true;win.setInnerSize(1,1);

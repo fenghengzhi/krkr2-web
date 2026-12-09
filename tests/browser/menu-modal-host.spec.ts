@@ -217,6 +217,51 @@ const parent = '.game-window[data-window-id="11"]',
   overlay = '.game-menu-overlay',
   popup = '.game-menu-popup'
 
+test('a lone Alt release enters and leaves the active game menu without stealing chords or a changed focus', async ({ page }) => {
+  const errors = await launch(page), surface = page.locator(parent), canvas = surface.locator('canvas'),
+    menu = surface.locator('.game-window-menu'), heading = menu.locator('summary'),
+    command = menu.getByRole('button', { name: 'Choose 11', exact: true })
+  await canvas.focus()
+  await page.keyboard.down('Alt'); await expect(canvas).toBeFocused()
+  await expect(menu.locator('details[open]')).toHaveCount(0)
+  await page.keyboard.up('Alt'); await expect(heading).toBeFocused()
+  await expect(menu.locator('details[open]')).toHaveCount(0)
+  await page.keyboard.press('Alt'); await expect(canvas).toBeFocused()
+  // Repeated key-downs must not toggle the menu before the one real release.
+  await page.keyboard.down('Alt'); await page.keyboard.down('Alt')
+  await expect(canvas).toBeFocused(); await page.keyboard.up('Alt')
+  await expect(heading).toBeFocused(); await page.keyboard.press('ArrowDown')
+  await expect(command).toBeFocused(); await page.keyboard.press('Alt')
+  await expect(canvas).toBeFocused(); await expect(menu.locator('details[open]')).toHaveCount(0)
+  expect(await page.evaluate(() => window.menuModalHost.actions())).toEqual([])
+  await page.keyboard.press('Control+Alt+x'); await expect(canvas).toBeFocused()
+  // A menu accelerator still owns its chord. Releasing its Alt must not
+  // reopen the bar after that command has returned to the game.
+  await page.evaluate(() => window.menuModalHost.shortcut(11, 'Alt+X'))
+  await page.keyboard.press('Alt+x'); await expect(canvas).toBeFocused()
+  expect(await page.evaluate(() => window.menuModalHost.actions())).toEqual([
+    { type: 'choose', windowId: 11, id: 112, popup: undefined },
+  ])
+  await page.keyboard.down('Alt'); await page.locator('#before-windows').focus(); await canvas.focus()
+  await page.keyboard.up('Alt'); await expect(canvas).toBeFocused()
+  await page.locator('#before-windows').focus(); await page.keyboard.press('Alt')
+  await expect(page.locator('#before-windows')).toBeFocused()
+  await canvas.focus(); await page.keyboard.down('Alt')
+  await page.evaluate(() => { window.menuModalHost.blocked(11, true); window.menuModalHost.blocked(11, false) })
+  await canvas.focus(); await page.keyboard.up('Alt'); await expect(canvas).toBeFocused()
+  await page.evaluate(() => window.menuModalHost.active(22))
+  await page.keyboard.press('Alt'); await expect(canvas).toBeFocused()
+  await page.evaluate(() => window.menuModalHost.active(11))
+  await page.keyboard.press('Alt'); await expect(heading).toBeFocused()
+  await page.keyboard.press('ArrowDown'); await expect(command).toBeFocused()
+  await page.keyboard.press('Enter'); await expect(canvas).toBeFocused()
+  expect(await page.evaluate(() => window.menuModalHost.actions())).toEqual([
+    { type: 'choose', windowId: 11, id: 112, popup: undefined },
+    { type: 'choose', windowId: 11, id: 112, popup: undefined },
+  ])
+  expect(errors).toEqual([])
+})
+
 test('cascading menus cross to the next enabled menu, reset the old branch and keep standalone popup navigation inside its owner', async ({ page }) => {
   const errors = await launch(page), surface = page.locator(parent), bar = surface.locator('.game-window-menu'),
     reading = bar.locator('summary').filter({ hasText: /^Reading$/ }), speed = bar.locator('summary').filter({ hasText: /^Text speed$/ }),

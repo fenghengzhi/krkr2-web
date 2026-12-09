@@ -7,14 +7,21 @@ const scheme = /^[a-z][a-z0-9+.-]*:/i
 
 /** Strict relative input for imports and persistence. Public media are not accepted here. */
 export function normalizeResourcePath(input: string, allowRoot = false): string {
+  return normalizeRelativePath(input, 'resource', allowRoot)
+}
+
+function normalizeRelativePath(input: string, kind: 'resource' | 'storage', allowRoot: boolean): string {
   if (input.includes('\0') || scheme.test(input) || /^[\\/]/.test(input))
     throw new Error(`Invalid resource path: ${input}`)
   const components: string[] = []
   for (const component of input.replaceAll('\\', '/').split('/')) {
     if (!component || component === '.') continue
-    if (component === '..') {
-      if (!components.length) throw new Error('Resource path escapes game root')
-      components.pop()
+    // KRKR storage addresses use three dots for two parents, four for three, etc.
+    // Imported filenames are filesystem keys and retain longer all-dot components.
+    if (component === '..' || (kind === 'storage' && /^\.{3,}$/.test(component))) {
+      const parents = component.length - 1
+      if (parents > components.length) throw new Error('Resource path escapes game root')
+      components.length -= parents
     } else components.push(component)
   }
   const normalized = components.join('/')
@@ -39,7 +46,7 @@ function relativeInput(input: string): string {
 }
 
 function directoryEnding(path: string): boolean {
-  return /\/$/.test(path) || /(?:^|\/)\.{1,2}$/.test(path)
+  return /\/$/.test(path) || /(?:^|\/)\.+$/.test(path)
 }
 
 /** Decode either a public name or a legacy relative name into a logical address.
@@ -49,14 +56,14 @@ function directoryEnding(path: string): boolean {
 function normalizeComponents(path: string): string {
   const delimiter = path.indexOf('>')
   if (delimiter < 0) {
-    const normalized = normalizeResourcePath(path, true)
+    const normalized = normalizeRelativePath(path, 'storage', true)
     return normalized + (normalized && directoryEnding(path) ? '/' : '')
   }
   if (path.indexOf('>', delimiter + 1) >= 0)
     throw new Error('Nested archive addresses are not supported')
-  const archive = normalizeResourcePath(path.slice(0, delimiter))
+  const archive = normalizeRelativePath(path.slice(0, delimiter), 'storage', false)
   const member = path.slice(delimiter + 1)
-  const normalized = normalizeResourcePath(member, true)
+  const normalized = normalizeRelativePath(member, 'storage', true)
   return archive + '>' + normalized + (normalized && directoryEnding(member) ? '/' : '')
 }
 
