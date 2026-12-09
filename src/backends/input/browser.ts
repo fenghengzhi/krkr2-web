@@ -166,7 +166,6 @@ export class BrowserInput {
   private readonly wheel = new VerticalWheel()
   private lastMouseDownPoint?: { x: number; y: number }
   private doubleClickPoint?: { x: number; y: number }
-  private lastMouseMovePoint?: { x: number; y: number }
   private view?: WindowView
   private input?: InputView
   private sourceWindowId?: number
@@ -391,7 +390,6 @@ export class BrowserInput {
       this.primaryClickCount = 0
       this.lastMouseDownPoint = undefined
       this.doubleClickPoint = undefined
-      this.lastMouseMovePoint = undefined
       this.touches.clear()
       this.pressed.clear()
       this.releasePointerCaptures()
@@ -412,7 +410,6 @@ export class BrowserInput {
       this.primaryClickCount = 0
       this.lastMouseDownPoint = undefined
       this.doubleClickPoint = undefined
-      this.lastMouseMovePoint = undefined
       this.pressed.clear()
       this.cancelComposition()
       this.releasePointerCaptures()
@@ -765,11 +762,10 @@ export class BrowserInput {
       this.push({ type: 'touchDown', ...packet })
       if (this.touches.size === 1 && event.isPrimary) {
         this.mouseTouch = event.pointerId
-        // Mouse-oriented games select the hovered link before MouseDown.
-        // A browser may already have delivered the move for this contact.
-        if (this.lastMouseMovePoint?.x !== p.x || this.lastMouseMovePoint?.y !== p.y)
-          this.push({ type: 'move', ...p, button: 0, shift: modifiers, clicks: 0 })
-        this.push({ type: 'down', ...p, button: 0, shift: modifiers | 8, clicks: 0 })
+        // Physical observations can reach the Worker ahead of queued input.
+        // Keep the contact's hover and press in one non-discardable operation;
+        // the controller knows whether a real move already reached this point.
+        this.push({ type: 'down', ...p, button: 0, shift: modifiers | 8, clicks: 0, touchPrimary: true })
       } else if (this.shared) this.shared.cancelTouchClick(modifiers)
       else this.cancelTouchClick(modifiers)
     } else if (this.touches.has(event.pointerId)) {
@@ -893,7 +889,6 @@ export class BrowserInput {
     this.primaryClickCount = 0
     this.lastMouseDownPoint = undefined
     this.doubleClickPoint = undefined
-    this.lastMouseMovePoint = undefined
     this.touches.clear()
     this.releasePointerCaptures()
     this.mouseTouch = undefined
@@ -952,7 +947,6 @@ export class BrowserInput {
       const capturedPoint = this.view && paintBoxPoint(this.view, packet.x, packet.y),
         sequence = this.observePointer(packet.x, packet.y, packet.physicalScreen)
       if (sequence === undefined) return
-      this.lastMouseMovePoint = packet.type === 'move' ? { x: packet.x, y: packet.y } : undefined
       // WindowForm's Click later uses exactly the point posted for MouseDown,
       // not another projection sampled around focus/hook callbacks.
       if (packet.type === 'down') {
@@ -979,7 +973,6 @@ export class BrowserInput {
       }
     }
     if (packet.type === 'leave' || packet.type === 'cancel') {
-      this.lastMouseMovePoint = undefined
       this.physicalCursor = undefined
       this.retireVirtualCursor()
     }

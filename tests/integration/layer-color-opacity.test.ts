@@ -22,6 +22,7 @@ for (const binary of [false, true])
       for (const { id, expected } of layerColorOpacityCases)
         assert.equal(await session.evaluate(`layerColorOpacityObserve(${JSON.stringify(id)})`), expected, id)
       assert.equal(await session.evaluate('colorOpacityMenu()'), layerColorOpacityStates[0])
+      assert.equal(await session.evaluate('colorOpacityVeil.getMaskPixel(40,30)+"|"+int(colorOpacityRoot.getLayerAt(40,130)===colorOpacityButton)'), '1|1')
       await selectSoftwareFrame(session, 'colorOpacityWindow')
       const windowId = Number(await session.evaluate('colorOpacityWindow.__windowId'))
       for (let phase = 0; phase < 3; phase++) {

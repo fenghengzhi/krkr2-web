@@ -1,5 +1,5 @@
-// TVP scalar colorRect arithmetic (tvpgl.cpp / tvpgl.h): 8-bit fixed-point
-// factors and the original opacity table. This deliberately is not CSS blending.
+// Stock 2.32 colorRect: scalar erase and the Win32 MMX positive fill kernels
+// in IA32/colorfill.nas, selected by tvpgl_ia32_intf.c on MMX-capable hosts.
 export function makeOpacityTable(maxSource: 64 | 255): Uint8Array {
   const table = new Uint8Array((maxSource + 1) * 256)
   for (let source = 0; source <= maxSource; source++)
@@ -43,18 +43,20 @@ export function blendColor(
     for (let c = 0; c < 3; c++)
       data[at + c] = (color[c]! * amount + data[at + c]! * (255 - amount)) >>> 8
   } else if (face === 4) {
-    let next = alpha + amount - ((alpha * amount) >> 8)
-    next -= next >> 8
-    data[at + 3] = next
+    // TVPConstColorAlphaBlend_a_mmx_a adjusts Sa, then subtracts each
+    // destination product before adding the separately truncated source.
+    const weight = amount + (amount >> 7)
+    data[at + 3] = Math.min(255, alpha - ((alpha * weight) >> 8) + weight)
     for (let c = 0; c < 3; c++)
       data[at + c] = Math.min(
         255,
-        ((color[c]! * amount) >> 8) + ((data[at + c]! * (255 - amount)) >> 8),
+        data[at + c]! - ((data[at + c]! * weight) >> 8) + ((color[c]! * weight) >> 8),
       )
   } else {
     const weight = opacityTable[amount * 256 + alpha]!
     for (let c = 0; c < 3; c++)
       data[at + c] = data[at + c]! + (((color[c]! - data[at + c]!) * weight) >> 8)
-    data[at + 3] = 255 - (((255 - alpha) * (255 - amount)) >> 8)
+    // The MMX _d kernel reads TVPNegativeMulTable, whose divisor is 255.
+    data[at + 3] = 255 - Math.floor(((255 - alpha) * (255 - amount)) / 255)
   }
 }

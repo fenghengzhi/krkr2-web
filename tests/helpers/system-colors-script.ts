@@ -204,8 +204,7 @@ function layerCases(palette: readonly number[]): readonly [string, string, strin
       '1122867,87,5',
     ],
     ['layer-set-province', 'layer.setProvincePixel(0,0,clWindow);', '1122867,87,5'],
-    // The original layer-color-mask observation is retained in run 35017080903.
-    // Its independent mask arithmetic difference is outside this color change.
+    ['layer-color-mask', 'layer.face=dfMask;layer.colorRect(0,0,1,1,clWindow,255);', '1122867,1,0'],
     ['layer-set-mask', 'layer.setMaskPixel(0,0,clWindow);', '1122867,5,0'],
     [
       'layer-fill-opaque-high01',

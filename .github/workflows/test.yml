@@ -1103,10 +1103,11 @@ jobs:
         run: |
           node --import tsx --test --test-concurrency=2 --test-reporter=tap \
             tests/conformance/clone-cd.test.ts tests/integration/clone-cd.test.ts | tee out/ci/game-clone-cd.tap
-      - name: Check click coordinates and movie pause events
+      - name: Check click and touch input, movie pause events and seeking
         if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
         run: |
           node --import tsx --test --test-concurrency=2 --test-reporter=tap \
+            tests/conformance/browser-input-coordinator.test.ts tests/integration/input.test.ts \
             tests/integration/mouse-click-origin.test.ts tests/conformance/video-first-frame-recovery.test.ts \
             tests/conformance/video-clock-presentation.test.ts | tee out/ci/game-mouse-and-movie.tap
       - name: Verify primary ISO code pages and chapters across a disc change

@@ -925,6 +925,13 @@ export class LayerTree {
       return true
     }
     const bitmap = this.bitmap(id)
+    if (face === 2) {
+      // Stock Layer::ColorRect passes (color & 0xff) || ImageModified to
+      // FillMask. The Boolean result is the new mask byte, including at opa=0.
+      const mask = (color & 0xff) !== 0 || layer.imageModified ? 1 : 0
+      layer.imageModified = bitmap.color(target, mask, opacity, face)
+      return true
+    }
     if (face === 1 || (face === 0 && opacity > 0) || (face === 4 && opacity >= 0))
       color = this.systemColors.toActualColor(color)
     if (bitmap.color(target, color, opacity, face)) layer.imageModified = true

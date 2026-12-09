@@ -61,6 +61,8 @@ export class InputController {
   // Native manager notifications hit-test the last delivered primary integer
   // sample, independently of later Window transforms or physical observations.
   private lastMousePrimary = { x: -1, y: -1 }
+  /** Layer-only release/rechecks do not establish a Window move callback. */
+  private lastWindowMouseMove?: DevicePoint
   private currentCursor = 0
   private currentHint = ''
   private notifyingHintOrCursor = false
@@ -630,12 +632,12 @@ export class InputController {
     yield* this.notifyHintOrCursor(id, { hint: value })
     return undefined
   }
-  private *mouseMove(p: { x: number; y: number }, shift: number): InputOperation {
+  private *mouseMove(p: { x: number; y: number }, shift: number, observeShift = true): InputOperation {
     const epoch = this.epoch
     this.mouseDepth++
     try {
       const changed = p.x !== this.lastMousePrimary.x || p.y !== this.lastMousePrimary.y
-      this.shift = shift
+      if (observeShift) this.shift = shift
       this.lastMousePrimary = { ...p }
       let target = yield* this.target(p.x, p.y)
       if (epoch !== this.epoch) return undefined
@@ -756,6 +758,7 @@ export class InputController {
     this.hover = 0
     this.releaseOwners('hover')
     this.point = { x: -1, y: -1 }
+    this.lastWindowMouseMove = undefined
     this.hitChoice.clear()
   }
   *packet(packet: InputPacket, epoch = this.epoch): InputOperation {
@@ -899,6 +902,7 @@ export class InputController {
     if (!('clicks' in packet)) return
     if (packet.type !== 'click') this.point = { x: packet.x, y: packet.y }
     if (packet.type === 'move') {
+      this.lastWindowMouseMove = { ...mousePoint! }
       yield {
         target: 0,
         method: 'onMouseMove',
@@ -909,6 +913,22 @@ export class InputController {
       return
     }
     if (packet.type === 'down') {
+      if (packet.touchPrimary) {
+        const before = this.primary(mousePoint!), shift = packet.shift & ~shiftButtons
+        if (!before || before.x !== this.lastMousePrimary.x || before.y !== this.lastMousePrimary.y ||
+            mousePoint!.x !== this.lastWindowMouseMove?.x || mousePoint!.y !== this.lastWindowMouseMove?.y) {
+          this.lastWindowMouseMove = { ...mousePoint! }
+          yield { target: 0, method: 'onMouseMove', args: [mousePoint!.x, mousePoint!.y, shift] }
+        }
+        // The Window callback may create a primary or change its transform,
+        // just as for an ordinary move. Reuse the captured PaintBox point.
+        // Same-position contacts still recheck enter/leave after focus or
+        // layout changes; mouseMove itself omits unchanged Layer moves.
+        const p = this.primary(mousePoint!)
+        // Callback flags describe the approach, while observed button state
+        // still belongs to the press (or a newer physical observation).
+        if (p) yield* this.mouseMove(p, shift, false)
+      }
       yield {
         target: 0,
         method: 'onMouseDown',
@@ -1023,6 +1043,7 @@ export class InputController {
     this.currentHint = ''
     this.notifyingHintOrCursor = false
     this.lastMousePrimary = { x: -1, y: -1 }
+    this.lastWindowMouseMove = undefined
     this.focusRevision++
     this.attention = null
     this.focusLock = false

@@ -41,6 +41,10 @@ export type InputPacket = {
    * Only up/clicks=1 or 2 carries this snapshot. The browser supplies a double
    * snapshot only when both press samples agree (VCL order is then irrelevant). */
   clickPaintBoxPoint?: { x: number; y: number }
+  /** The first primary touch synthesizes a left mouse-down. Its approach
+   * belongs to that same operation, so newer physical observations cannot
+   * discard hover before the press. Absent on ordinary mouse/legacy input. */
+  touchPrimary?: true
   /** Browser geometry/physical sampling only. Conversion happens after native
    * keyboard routing and trap-key admission in the engine. */
   mouseKeyObservation?: MouseKeyObservation

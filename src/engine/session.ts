@@ -2917,6 +2917,10 @@ export class EngineSession {
             Number.isInteger(value) && value >= -2147483648 && value <= 2147483647))
         throw new Error('Invalid PaintBox click coordinates')
     }
+    if (packet.touchPrimary !== undefined && (packet.touchPrimary !== true ||
+        packet.type !== 'down' || packet.button !== 0 || packet.clicks !== 0 ||
+        !(packet.shift & 8) || packet.pointerSequence === undefined))
+      throw new Error('Invalid primary touch mouse-down')
     if (packet.mouseKeyObservation !== undefined) {
       const sample = packet.mouseKeyObservation
       if (!sample || !Number.isSafeInteger(sample.windowId) || sample.windowId <= 0 ||
@@ -3028,7 +3032,10 @@ export class EngineSession {
     if (packet.type === 'down' || packet.type === 'move') {
       const record = this.windowMouseKeys(window), point = { x: packet.x, y: packet.y,
         paintBoxPoint: { ...packet.paintBoxPoint! } }
-      if (packet.type === 'down') record.down = point
+      if (packet.type === 'down') {
+        record.down = point
+        if (packet.touchPrimary) record.move = point
+      }
       else record.move = point
     }
     const keyboard = packet.type === 'keyDown' || packet.type === 'keyUp' || packet.type === 'text',

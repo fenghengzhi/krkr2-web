@@ -1,7 +1,7 @@
 /** Fixed 2.32stable LayerIntf ColorRect (3725–3764) delegates dfOpaque to
  * LayerBitmapIntf FillColor (462–503): negative opacity clamps to zero after
- * the original zero early return. The stock 2.32r2 RGB results below were
- * recorded in run 45892325627, including the preserved destination alpha. */
+ * the original zero early return. The dfOpaque, erase and rejected negative
+ * results were recorded on stock 2.32r2 in run 45892325627. */
 const originalPixels = `${0x204060},17,${0x6080a0},128,${0xa06020},240`
 export const layerColorOpacityCases = [
   { id: 'color-opaque-negative', expected: Array(6).fill(`${0x204060},17,${0x5f7f9f},128,${0xa06020},240|1`).join(';') },
@@ -10,7 +10,15 @@ export const layerColorOpacityCases = [
     `${0x204060},17,0,128,${0xa06020},240`,
     `${0x204060},17,0,128,${0xa06020},240`].join(';') },
   { id: 'color-alpha-erase', expected: `${0x204060},17,${0x6080a0},63,${0xa06020},240|1` },
+  { id: 'color-mask-modified', expected: [0, 1, 1, 1, 128]
+    .map((mask) => `${0x204060},17,${0x6080a0},${mask},${0xa06020},240|1`).join(';') },
   { id: 'color-addalpha-negative', expected: `1|${originalPixels}|0` },
+  // Positive rows are derived from pinned 2.32 IA32/colorfill.nas: _d uses
+  // TVPNegativeMulTable (/255), _a adjusts opa += opa>>7 before its products.
+  // These positive rows await their first SDK observation.
+  { id: 'color-alpha-positive', expected: `${0xff0000},128,${0xff5555},192,${0xff7f7f},255|1` },
+  { id: 'color-alpha-repeat', expected: `${0x204060},100,${0x204060},164,${0x204060},228|1` },
+  { id: 'color-addalpha-positive', expected: `${0x800000},129,${0x902030},193,${0xff7f7f},255;${0x800000},229,${0x902030},255,${0xff7f7f},255|1` },
 ] as const
 const fadeTrace = `96:${0x3b4f63},${0x633b13};32:${0x536f8b},${0x8b531b};-32:${0x5f7f9f},${0x9f5f1f}`
 export const layerColorOpacityStates = [
@@ -55,16 +63,40 @@ function layerColorOpacityObserve(id){
   }else if(id=="color-alpha-erase"){
    colorOpacityReset(layer);layer.face=dfAlpha;layer.colorRect(0,0,3,1,0,-128);
    result=colorOpacityPixels(layer)+"|"+int(layer.imageModified);
+  }else if(id=="color-mask-modified"){
+   colorOpacityReset(layer);layer.face=dfMask;
+   // A zero low byte writes 0 to a clean layer, then 1 once modified.
+   layer.colorRect(0,0,3,1,0x120000,255);rows.add(colorOpacityPixels(layer)+"|"+int(layer.imageModified));
+   layer.colorRect(0,0,3,1,0,-128);rows.add(colorOpacityPixels(layer)+"|"+int(layer.imageModified));
+   layer.imageModified=false;
+   layer.colorRect(0,0,3,1,128,0);rows.add(colorOpacityPixels(layer)+"|"+int(layer.imageModified));
+   layer.colorRect(0,0,3,1,255,255);rows.add(colorOpacityPixels(layer)+"|"+int(layer.imageModified));
+   layer.fillRect(0,0,3,1,128);rows.add(colorOpacityPixels(layer)+"|"+int(layer.imageModified));
+   result=rows.join(";");
   }else if(id=="color-addalpha-negative"){
    colorOpacityReset(layer);layer.face=dfAddAlpha;var rejected=false;
    try{layer.colorRect(0,0,3,1,0,-1);}catch(error){rejected=true;}
    result=int(rejected)+"|"+colorOpacityPixels(layer)+"|"+int(layer.imageModified);
+  }else if(id=="color-alpha-positive" || id=="color-alpha-repeat"){
+   layer.setClip();layer.face=dfAlpha;
+   var repeat=id=="color-alpha-repeat",masks=repeat?[0,64,128]:[0,128,255];
+   for(var x=0;x<3;x++){layer.setMainPixel(x,0,repeat?0x204060:0xffffff);layer.setMaskPixel(x,0,masks[x]);}
+   layer.imageModified=false;
+   for(var i=0;i<(repeat?100:1);i++)layer.colorRect(0,0,3,1,repeat?0x204060:0xff0000,repeat?1:128);
+   result=colorOpacityPixels(layer)+"|"+int(layer.imageModified);
+  }else if(id=="color-addalpha-positive"){
+   layer.setClip();layer.face=dfAddAlpha;
+   var colors=[0,0x204060,0xffffff],masks=[0,128,255];
+   for(var x=0;x<3;x++){layer.setMainPixel(x,0,colors[x]);layer.setMaskPixel(x,0,masks[x]);}
+   layer.imageModified=false;layer.colorRect(0,0,3,1,0xff0000,128);rows.add(colorOpacityPixels(layer));
+   for(var i=0;i<100;i++)layer.colorRect(0,0,3,1,0,1);
+   rows.add(colorOpacityPixels(layer)+"|"+int(layer.imageModified));result=rows.join(";");
   }else throw new Exception("Unknown color opacity case");
  }catch(error){failed=true;primary=error;}
  try{if(w!==void && isvalid w)invalidate w;}catch(error){if(failed)Debug.message("color-opacity-cleanup:"+error.message);else throw error;}
  if(failed)throw primary;return result;
 }
-var colorOpacityWindow,colorOpacityRoot,colorOpacityScene,colorOpacityButton;
+var colorOpacityWindow,colorOpacityRoot,colorOpacityScene,colorOpacityButton,colorOpacityVeil;
 var colorOpacityPhase=0,colorOpacityStory="",colorOpacityTrace=[];
 function colorOpacityState(){return global.colorOpacityPhase+"|"+global.colorOpacityStory+"|"+global.colorOpacityTrace.join(";");}
 function colorOpacityPicture(){
@@ -101,6 +133,11 @@ function colorOpacityMenu(){
  global.colorOpacityButton=new Layer(colorOpacityWindow,colorOpacityRoot);colorOpacityWindow.add(colorOpacityButton);
  colorOpacityButton.type=ltOpaque;colorOpacityButton.holdAlpha=false;colorOpacityButton.setPos(0,100,320,60);colorOpacityButton.visible=true;
  colorOpacityButton.font.height=20;colorOpacityButton.onClick=function(x,y){global.colorOpacityNext();};
+ // A decorative layer above Continue uses colorRect on its mask. The stock
+ // result is 1, below a child layer's default hit threshold of 16.
+ global.colorOpacityVeil=new Layer(colorOpacityWindow,colorOpacityRoot);colorOpacityWindow.add(colorOpacityVeil);
+ colorOpacityVeil.setImageSize(320,60);colorOpacityVeil.setPos(0,100,320,60);colorOpacityVeil.face=dfMask;
+ colorOpacityVeil.colorRect(0,0,320,60,255,255);colorOpacityVeil.visible=true;
  colorOpacityPicture();colorOpacityScene.colorRect(0,0,320,100,0,128);colorOpacityButtonDraw();
  colorOpacityWindow.visible=true;colorOpacityWindow.update();
  var result=colorOpacityState();Debug.message("color-opacity-ready:"+result);return result;

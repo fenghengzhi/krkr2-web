@@ -1,6 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { headless } from '../helpers/headless.ts'
+import type { InputPacket } from '../../src/engine/ports/input.ts'
 const scene = String.raw`
 var window=new Window();window.setInnerSize(200,100);window.visible=true;
 var root=new Layer(window,null);root.setSize(200,100);root.fillRect(0,0,200,100,0xff000000);
@@ -225,3 +226,135 @@ var seen="";w.onMouseDown=function(){seen=child.cursorX+","+child.cursorY;};Syst
     await session.stop()
   }
 })
+
+const touchScene = String.raw`
+var win=new Window();win.setInnerSize(200,100);win.visible=true;
+var root=new Layer(win,null);root.setSize(200,100);root.fillRect(0,0,200,100,0xff000000);
+var trace=[],hovered="",clicked="",remap=false;
+class TapControl extends Layer {
+ function TapControl(name,x){super.Layer(global.win,global.root);this.name=name;setSize(32,32);left=x;visible=true;focusable=true;fillRect(0,0,32,32,0xffffffff);}
+ function onTouchDown(x,y,cx,cy,id){trace.add("T"+name);}
+ function onMouseMove(x,y,shift){trace.add("M"+name+":"+shift);if(!(shift&ssLeft))hovered=name;}
+ function onMouseDown(x,y,button,shift){trace.add("D"+name+":"+hovered+":"+x+","+y+":"+shift);focus();}
+ function onClick(x,y){trace.add("C"+name);clicked+=name;}
+ function onMouseUp(x,y,button,shift){trace.add("U"+name);}
+}
+var a=new TapControl("a",0),b=new TapControl("b",50);
+win.onTouchDown=function(x,y,cx,cy,id){trace.add("WT"+x);};
+win.onMouseMove=function(x,y,shift){trace.add("WM"+x+":"+shift);if(remap){remap=false;win.setZoom(2,1);}};
+win.onMouseDown=function(x,y,button,shift){trace.add("WD"+x+":"+shift);};
+`
+for (const binary of [false, true])
+  test(`${binary ? 'bytecode' : 'source'}: touch hover belongs to its press when physical observations overtake queued game input`, async () => {
+    const { session } = await headless({ 'touch.tjs': touchScene, 'startup.tjs': binary
+      ? 'Scripts.compileStorage("touch.tjs","savedata/touch.cjs",false,true,false);Scripts.execStorage("savedata/touch.cjs");'
+      : 'Scripts.execStorage("touch.tjs");' }), failures: unknown[] = []
+    try {
+      await session.start()
+      const windowId = Number(await session.evaluate('win.__windowId')),
+        execute = (source: string) => session.evaluate(`Scripts.exec(${JSON.stringify(source)})`),
+        trace = () => session.evaluate('trace.join("|")')
+      let sequence = 0, contactId = 0
+      const mouse = (type: 'move' | 'down' | 'up', x: number, pointerSequence: number,
+        touchPrimary = false): InputPacket => ({ type, windowId, x, y: 5, button: 0,
+        shift: type === 'down' ? 8 : 0, clicks: type === 'up' ? 1 : 0, pointerSequence,
+        ...(touchPrimary ? { touchPrimary: true as const } : {}) })
+      const touch = (type: 'touchDown' | 'touchUp', x: number): InputPacket =>
+        ({ type, windowId, x, y: 5, width: 2, height: 2, id: contactId })
+      const tap = async (x: number, beforeDelivery?: () => Promise<unknown>) => {
+        const oldMove = ++sequence, down = ++sequence, up = ++sequence
+        contactId++
+        // Model the real separate physical RPC overtaking serialized input:
+        // even the release observation has arrived before the press callback.
+        session.pointerState(x, 5, windowId, oldMove)
+        session.pointerState(x, 5, windowId, down)
+        session.pointerState(x, 5, windowId, up)
+        await beforeDelivery?.()
+        const before = await trace()
+        await session.input(mouse('move', x, oldMove))
+        assert.equal(await trace(), before, 'unrelated stale moves remain discarded')
+        await session.input(touch('touchDown', x))
+        await session.input(mouse('down', x, down, true))
+        await session.input(touch('touchUp', x))
+        await session.input(mouse('up', x, up))
+      }
+      await execute('trace.clear();')
+      await tap(5); await tap(55)
+      assert.equal(await trace(),
+        'WT5|Ta|WM5:0|Ma:0|WD5:8|Da:a:5,5:8|Ca|Ua|' +
+        'WT55|Tb|WM55:0|Mb:0|WD55:8|Db:b:5,5:8|Cb|Ub')
+      assert.equal(await session.evaluate('clicked+"|"+(win.focusedLayer===b)'), 'ab|1')
+      await execute('trace.clear();')
+      await tap(55)
+      assert.equal(await trace(), 'WT55|Tb|WD55:8|Db:b:5,5:8|Cb|Ub',
+        'same-position contacts do not create another Window or Layer move')
+
+      // A real mouse approach that already ran also needs no duplicate move.
+      await session.input(mouse('move', 5, ++sequence))
+      await execute('trace.clear();')
+      await tap(5)
+      assert.equal(await trace(), 'WT5|Ta|WD5:8|Da:a:5,5:8|Ca|Ua')
+      // No additional field: the ordinary mouse's callback order is unchanged.
+      await execute('trace.clear();')
+      session.pointerState(55, 5, windowId, sequence + 2)
+      await session.input(mouse('down', 55, ++sequence))
+      assert.equal(await trace(), 'WD55:8|Db:a:5,5:8')
+      await session.input(mouse('up', 55, ++sequence))
+      assert.equal(await trace(), 'WD55:8|Db:a:5,5:8|Cb|Ub|Mb:0')
+      await execute('trace.clear();')
+      await tap(55)
+      assert.equal(await trace(), 'WT55|Tb|WM55:0|WD55:8|Db:b:5,5:8|Cb|Ub',
+        'the Layer-only release recheck does not replace a Window approach')
+
+      // A script cursor written after the physical observations retains its
+      // authority during those same samples' delayed touch callbacks.
+      await tap(55, async () => {
+        await execute('root.setCursorPos(150,70);')
+        await session.idle()
+        await execute('trace.clear();')
+      })
+      assert.equal(await trace(), 'WT55|Tb|WM55:0|Mb:0|WD55:8|Db:b:5,5:8|Cb|Ub')
+      assert.equal(await session.evaluate('root.cursorX+","+root.cursorY'), '150,70')
+      session.pointerState(65, 15, windowId, ++sequence)
+      assert.equal(await session.evaluate('root.cursorX+","+root.cursorY'), '65,15',
+        'a genuinely newer physical observation still takes over the script cursor')
+
+      // Buttonless hover callback arguments must not overwrite the observed
+      // press state subsequently used by a script cursor move.
+      contactId++
+      await session.input(touch('touchDown', 5))
+      await session.input(mouse('down', 5, ++sequence, true))
+      await execute('trace.clear();root.setCursorPos(20,10);')
+      await session.idle()
+      assert.equal(await trace(), 'WM20:8|Ma:8')
+      await session.input(touch('touchUp', 5))
+      await session.input(mouse('up', 5, ++sequence))
+
+      // Sample Layer geometry after the Window's approach callback, retaining
+      // the same captured PaintBox point for the following Window mouse-down.
+      await execute('trace.clear();remap=true;')
+      await tap(55)
+      assert.equal(await trace(), 'WT55|Tb|WM55:0|Ma:0|WD55:8|Da:a:27,2:8|Ca|Ua')
+      assert.equal(await session.evaluate('win.focusedLayer===a'), '1')
+      await execute(String.raw`
+trace.clear();
+var empty=new Window();empty.setInnerSize(40,40);empty.visible=true;
+empty.onMouseMove=function(x,y,shift){trace.add("empty:move:"+x+":"+shift);};
+empty.onMouseDown=function(x,y,button,shift){trace.add("empty:down:"+x+":"+shift);};
+`)
+      const emptyId = Number(await session.evaluate('empty.__windowId'))
+      session.pointerState(5, 5, emptyId, 2)
+      await session.input({ type: 'down', windowId: emptyId, x: 5, y: 5, button: 0,
+        shift: 8, clicks: 0, pointerSequence: 1, touchPrimary: true })
+      assert.equal(await trace(), 'empty:move:5:0|empty:down:5:8',
+        'the Window still receives its approach when it has no primary Layer')
+      await session.input({ type: 'up', windowId: emptyId, x: 5, y: 5, button: 0,
+        shift: 0, clicks: 0, pointerSequence: 2 })
+    } catch (error) { failures.push(error) }
+    try {
+      await session.stop()
+      assert(Object.values(session.inspectOwnership()).every((count) => count === 0))
+    } catch (error) { failures.push(error) }
+    if (failures.length === 1) throw failures[0]
+    if (failures.length) throw new AggregateError(failures, 'Touch ordering or cleanup failed', { cause: failures[0] })
+  })

@@ -168,6 +168,7 @@ test('only the primary mouse button synthesizes VCL Click and DblClick while all
           ['down', tvpButton, shift, 0, undefined],
           ['up', tvpButton, 0, clicks, clicks ? { x: 80, y: 40 } : undefined],
         ])
+        assert(packets.every((packet) => packet.touchPrimary === undefined))
       }
     }
     // An extended DOM button may use the existing numeric fallback, but it
@@ -217,13 +218,13 @@ for (const device of ['mouse', 'touch'] as const) test(`a ${device} release carr
     contact('move', 150); contact('up', 150)
     await settle()
     const mouse = packets.filter((packet) => ['down', 'move', 'up'].includes(packet.type)), up = mouse.at(-1)!
-    const approach = device === 'touch'
-    assert.deepEqual(mouse.map((packet) => packet.type), approach ? ['move', 'down', 'move', 'up'] : ['down', 'move', 'up'])
+    assert.deepEqual(mouse.map((packet) => packet.type), ['down', 'move', 'up'])
+    assert.equal(mouse.find((packet) => packet.type === 'down')!.touchPrimary, device === 'touch' ? true : undefined)
     assert.deepEqual(mouse.find((packet) => packet.type === 'down')!.paintBoxPoint, { x: 18, y: 12 })
     assert.deepEqual(up.paintBoxPoint, { x: 152, y: 7 })
     assert.deepEqual(up.clickPaintBoxPoint, { x: 18, y: 12 })
-    assert.deepEqual(pointers, (approach ? [20, 20, 150, 150] : [20, 150, 150]).map(x => ({ x, y: 10 })))
-    if (approach) assert.deepEqual(packets.flatMap((p) => 'id' in p ? [[p.type, p.x, p.y]] : []), [
+    assert.deepEqual(pointers, [20, 150, 150].map(x => ({ x, y: 10 })))
+    if (device === 'touch') assert.deepEqual(packets.flatMap((p) => 'id' in p ? [[p.type, p.x, p.y]] : []), [
       ['touchDown', 20, 10], ['touchMove', 150, 10], ['touchUp', 150, 10],
     ])
     assert.equal(packets.some((packet) => packet.type === 'click'), false)
@@ -400,7 +401,7 @@ test('horizontal wheel remains native page scrolling and fractional vertical inp
   } finally { f.close() }
 })
 
-test('touch compatibility moves to the actual contact before pressing and cancels the click on a second finger', async () => {
+test('touch compatibility binds hover to the primary press and cancels the click on a second finger', async () => {
   const f = fixture()
   const touch = (type: string, id: number, x: number, isPrimary: boolean, canvas = f.a) =>
     f.dispatch(canvas, type, { pointerType: 'touch', pointerId: id, isPrimary,
@@ -423,10 +424,11 @@ test('touch compatibility moves to the actual contact before pressing and cancel
     assert.equal(f.coordinator.isActive(101), true)
     assert.deepEqual(f.packets.flatMap((packet) => 'clicks' in packet
       ? [[packet.type, packet.x, packet.y, packet.shift, packet.clicks]] : []), [
-      ['move', 20, 10, 4, 0], ['down', 20, 10, 12, 0], ['up', 20, 10, 4, 1],
+      ['down', 20, 10, 12, 0], ['up', 20, 10, 4, 1],
       ['move', 30, 10, 0, 0], ['down', 30, 10, 12, 0], ['up', 30, 10, 4, 0],
-      ['move', 50, 10, 4, 0], ['down', 50, 10, 12, 0], ['up', 50, 10, 4, 0],
+      ['down', 50, 10, 12, 0], ['up', 50, 10, 4, 0],
     ])
+    assert.deepEqual(f.packets.filter((packet) => packet.touchPrimary).map((packet) => packet.type), ['down', 'down', 'down'])
     assert.deepEqual(f.packets.flatMap((packet) => 'id' in packet ? [[packet.type, packet.id, packet.windowId]] : []), [
       ['touchDown', 1, 101], ['touchUp', 1, 101], ['touchDown', 2, 101], ['touchDown', 3, 101],
       ['touchUp', 2, 101], ['touchUp', 3, 101], ['touchDown', 4, 101], ['touchDown', 5, 202],
