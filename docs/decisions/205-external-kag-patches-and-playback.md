@@ -23,3 +23,5 @@
 ## 取回的历史结果
 
 第 191 批 Chromium 游戏库报告有 138 项完整结果，134 项通过、4 项失败。四项都已拒绝外来游戏 ID，随后切换到备份格式时，带 `hidden` 属性的 ZIP 选择按钮仍然可见。拒绝前后的目标游戏备份哈希一致，原报告保存了失败位置。第 193 批已有针对该按钮的 CSS 修订，取回时仍待执行。同一 Chromium 报告中，从游戏库重开 144 MiB 影片、选择视频轨并定位的场景通过。第 192 至 204 批在此次取回时仍在队列中。[游戏库托管报告](https://github.com/fenghengzhi/krkr2-web/actions/runs/48197036028/job/148015564880) · [第 193 批修订](193-recordable-discs-movie-choices-and-save-migration.md)
+
+第 205 批实现提交 `3c9b02d` 已在 GitHub-hosted Actions 登记，初始状态为 `Waiting`。下次运行时取回结果。[第 205 批托管验证](https://github.com/fenghengzhi/krkr2-web/actions/runs/48227645117)

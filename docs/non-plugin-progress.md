@@ -4,6 +4,8 @@
 
 第 205 批处理外置 XP3 剧情补丁、中欧与土耳其本地化编码、转场时钟和条件配乐预读。取回的第 191 批 Chromium 游戏库报告有 134 项通过、4 项失败。四项均停在应隐藏的存档 ZIP 选择按钮，第 193 批修订仍待执行。[205 实现与托管证据](decisions/205-external-kag-patches-and-playback.md)
 
+第 205 批实现提交 `3c9b02d` 已在 GitHub-hosted Actions 登记，初始状态为 `Waiting`。下次运行时取回结果。[第 205 批托管验证](https://github.com/fenghengzhi/krkr2-web/actions/runs/48227645117)
+
 第 204 批接入 BZIP2 游戏 ZIP 和存档，处理 KAG 在自动转场完成后一直等候的问题，并修订 MIDI 和光盘配乐循环。新取回的第 191 批 Chromium 第 2 分片有 413 项通过、5 项失败，其中四项旧 AVI 配音组合通过。Node 综合作业取消。第 204 批的实现等待托管结果。[204 实现与托管证据](decisions/204-bzip2-games-transition-events-and-music.md)
 
 第 204 批实现提交 `f6f4b74` 已在 GitHub-hosted Actions 登记，初始状态为 `Waiting`。下次运行时取回结果。[第 204 批托管验证](https://github.com/fenghengzhi/krkr2-web/actions/runs/48225888326)
