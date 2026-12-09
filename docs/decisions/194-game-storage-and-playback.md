@@ -21,3 +21,5 @@ Firefox 报告中的双语 MPEG 使用同一条视频轨，两种配音选中后
 第 187 至 189 批合并运行的 Firefox 浏览器第 3 分片共 332 项，311 项通过、21 项失败。两项远程游戏验收停在请求数断言，第 192 批已修订该断言，复验仍待结果。七项暂停时换音轨的验收在等待首帧时超时，八项分段或交错 MP4 在换轨后无法定位到原播放位置，四项双语 MPEG 报告换轨前后的视频时间线不同。[Firefox 作业](https://github.com/fenghengzhi/krkr2-web/actions/runs/48192809837/job/147930469563)
 
 取回报告时，第 190 至 193 批都还在排队，工作流尚无作业或产物。[第 190 批](https://github.com/fenghengzhi/krkr2-web/actions/runs/48195012058) · [第 191 批](https://github.com/fenghengzhi/krkr2-web/actions/runs/48197036028) · [第 192 批](https://github.com/fenghengzhi/krkr2-web/actions/runs/48198736519) · [第 193 批](https://github.com/fenghengzhi/krkr2-web/actions/runs/48201018897)
+
+第 194 批实现提交为 `bdbfd3c8eb9202af0ef1e9df3924b1bbe95e64eb`。对应的托管运行登记时为 `pending`，下批再取回结果。[第 194 批托管验证](https://github.com/fenghengzhi/krkr2-web/actions/runs/48202887344)

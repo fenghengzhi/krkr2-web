@@ -4,6 +4,8 @@
 
 第 194 批处理脚本跨多级目录取资源、Alt 键操作存读档菜单、MIDI 踏板延音和双语过场换轨。第 187 至 189 批合并运行的 Firefox 第 3 分片有 311 项通过、21 项失败。第 190 至 193 批取回时仍在排队。[194 实现与托管证据](decisions/194-game-storage-and-playback.md)
 
+第 194 批实现提交 `bdbfd3c` 的托管运行登记时为 `pending`。[第 194 批托管验证](https://github.com/fenghengzhi/krkr2-web/actions/runs/48202887344)
+
 第 193 批处理顺序刻录的游戏光盘、发行包中的自定义启动脚本、影片上的点击区域和跨版本存档迁移。第 187 至 189 批的 Chromium 游戏库验收有 134 项通过、4 项失败，WebKit 离线应用验收有 20 项通过、1 项超时。[193 实现与托管证据](decisions/193-recordable-discs-movie-choices-and-save-migration.md)
 
 第 193 批实现提交 `1f57414` 登记时为 `pending`，结果留到下批取回。[第 193 批托管验证](https://github.com/fenghengzhi/krkr2-web/actions/runs/48201018897)
