@@ -21,3 +21,5 @@ Chromium 报告中的长 Vorbis 配乐定位到第 192007 个采样点时，当�
 第 187 至 189 批合并运行的 Chromium 浏览器第 2 分片共 418 项，407 项通过、11 项失败。四项图层游戏用例在点击后没有收到章节回调，四项旧 AVI 用例未通过参考素材检查，三项长 Vorbis 配乐用例在定位后的录音开头读到了静音样本。取回时第 190 至 194 批均为 `pending`，尚无作业或产物。[Chromium 作业](https://github.com/fenghengzhi/krkr2-web/actions/runs/48192809837/job/147930469542) · [第 194 批](https://github.com/fenghengzhi/krkr2-web/actions/runs/48202887344)
 
 旧报告保留了章节按钮点击前的正确画面。为定位点击停在哪一步，本批同时记录游戏脚本在该坐标命中的图层、按钮遮罩值以及鼠标点击处的网页元素。回调、剧情状态与像素仍由原有验收检查。[章节按钮验收](../../tests/browser/layer-color-opacity.spec.ts)
+
+第 195 批实现提交为 `8358d9c8f9c3b2e374d43d11f0c8c936729930e9`。对应托管运行登记时为 `pending`，结果留到下批取回。[第 195 批托管验证](https://github.com/fenghengzhi/krkr2-web/actions/runs/48206158919)
