@@ -15,3 +15,5 @@ ASF 过场转码启用 FFmpeg 的 `+genpts`，用于补齐缺失的显示时间�
 WMV1、WMV2、两部 QuickTime 系列样片及 WMV9 的转码输出各有 100 幅画面的标记和时间通过独立对照，音频也通过 PCM 对照。Firefox 实际呈现 WMV1 的新增画面用例仍待浏览器报告。原版图层与焦点对照有 136/138 项匹配，余下两项访问了原版缺少的焦点属性。独立的原版透明转场作业记录了 1/81 项后因访问异常中止。应用批次改为在 Web 播放器上执行源码和字节码透明转场套件，保留原版记录，余下 80 项原版结果仍未知。[托管运行与验收附件](https://github.com/fenghengzhi/krkr2-web/actions/runs/48192809837) · [Web 透明转场验收](../../tests/integration/transition-alpha.test.ts)
 
 第 190 批取回时为 `pending`，尚无可下载结果。本批修订同样须凭后续托管报告确认。[第 190 批运行](https://github.com/fenghengzhi/krkr2-web/actions/runs/48195012058)
+
+第 191 批实现提交为 `53ade17b85fdd34782512992dc9d9e4924a8c8c6`，对应的托管运行登记时为 `pending`，结果留到下一批取回。[第 191 批运行](https://github.com/fenghengzhi/krkr2-web/actions/runs/48197036028)
