@@ -4,6 +4,8 @@
 
 第 196 批处理 QuickTime 过场与配音、虚拟光盘音轨定位、ZIP 内原版书签的恢复，以及重启后的 KAG 菜单验收。第 187 至 189 批合并运行最终失败，取回的 Firefox 第 1 分片有 356 项通过、17 项失败、1 项跳过。第 190 批类型检查与旧影片转换器构建通过。[196 实现与托管证据](decisions/196-quicktime-cutscenes-disc-audio-and-save-imports.md)
 
+第 196 批实现提交 `d9baf86` 登记时为 `pending`。[第 196 批托管验证](https://github.com/fenghengzhi/krkr2-web/actions/runs/48207770315)
+
 第 195 批处理从多个文件中选择 ZIP 内的游戏程序、保存当前游戏的启动设置、过场换轨和长配乐定位。新取回的 Chromium 浏览器第 2 分片有 407 项通过、11 项失败。第 190 至 194 批取回时仍在排队。[195 实现与托管证据](decisions/195-game-launch-bookmarks-and-track-switching.md)
 
 第 195 批实现提交 `8358d9c` 登记时为 `pending`。[第 195 批托管验证](https://github.com/fenghengzhi/krkr2-web/actions/runs/48206158919)

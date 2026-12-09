@@ -21,3 +21,5 @@ Firefox 的四项验收都在跳到光盘音轨第 40 秒后听到了静音。�
 第 187 至 189 批的合并运行已结束，总结论为失败。本次取回的 Firefox 浏览器第 1 分片共 374 项，356 项通过、17 项失败、1 项跳过。四项 KAG 键盘用例已经走过第一次菜单、存档、读档和章节状态检查。它们在重启时读到上一次启动的就绪日志，提前检查了新窗口的菜单。本批在重启前归档并清空旧日志，再等待新菜单出现。[合并运行](https://github.com/fenghengzhi/krkr2-web/actions/runs/48192809837) · [KAG 键盘验收](../../tests/browser/kag-menu-access.spec.ts)
 
 第 190 批的类型检查及旧影片转换器构建已通过。取回时该批还没有完整应用和浏览器结论，第 191 至 195 批仍在排队。[类型检查](https://github.com/fenghengzhi/krkr2-web/actions/runs/48195012058/job/147970797151) · [转换器构建](https://github.com/fenghengzhi/krkr2-web/actions/runs/48195012058/job/147970797072)
+
+第 196 批实现提交为 `d9baf866971882f373236d5ef1f3a072bba26413`。对应运行登记时为 `pending`，结果留到下批取回。[第 196 批托管验证](https://github.com/fenghengzhi/krkr2-web/actions/runs/48207770315)
