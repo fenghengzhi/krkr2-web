@@ -49,6 +49,22 @@ function compose(blob: Blob, patches: Mp4Patch[]) {
   return new Blob(parts, { type: 'video/mp4' })
 }
 
+test('a movie with leading skip padding retains its picture clock in memory and from a file', async () => {
+  const original = new Uint8Array(readFileSync(new URL('../fixtures/video/colors-sound.mp4', import.meta.url)))
+  const [brand, padding] = boxes(original)
+  assert(brand?.kind === 'ftyp' && padding?.kind === 'free' && padding.end - padding.start === 8)
+  // Move the existing eight padding bytes to the front. All sample offsets,
+  // the brand and the actual movie data remain those of the authored fixture.
+  const padded = original.slice()
+  padded.set(header('skip', 8))
+  padded.set(original.subarray(brand.start, brand.end), 8)
+  const expected = await readVideoTimeline(original)
+  assert(expected && expected.audioStreams === 1 && expected.times.length > 1)
+  assert.deepEqual(await readVideoTimeline(padded), expected)
+  const file = tracked(new Blob([padded]), boxes(padded))
+  assert.deepEqual(await readVideoTimelineBlob(file.source), expected)
+})
+
 for (const name of ['video-multitrack.mp4', 'video-fragmented.mp4', 'video-interleaved.mp4', 'video-separate.mp4', 'video-inherited.mp4'])
   test(`Blob metadata and track patches preserve every byte of ${name}`, async () => {
     const original = new Uint8Array(readFileSync(resolve('out/verification/video-tracks', name))),

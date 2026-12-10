@@ -13,7 +13,7 @@ export interface Mp4MetadataOptions {
 }
 export interface Mp4Patch { offset: number; bytes: Uint8Array<ArrayBuffer> }
 export const mp4MetadataByteLimit = 64 * 1024 * 1024
-export const mp4TimelineStarts = ['ftyp', 'moov', 'free', 'wide', 'mdat']
+export const mp4TimelineStarts = ['ftyp', 'moov', 'free', 'skip', 'wide', 'mdat']
 export const mp4SelectionStarts = ['ftyp', 'moov', 'mdat', 'styp', 'moof', 'mfra', 'sidx', 'pdin', 'pssh', 'uuid', 'free', 'skip', 'wide']
 const padding = ['free', 'skip', 'wide']
 interface Part { start: number; bytes: Uint8Array<ArrayBuffer>; view: DataView; padding: boolean }

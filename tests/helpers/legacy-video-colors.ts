@@ -1,0 +1,96 @@
+import assert from 'node:assert/strict'
+
+interface Box { at: number; end: number; size: number; type: string }
+function boxes(bytes: Buffer, start = 0, end = bytes.length): Box[] {
+  const rows: Box[] = []
+  for (let at = start; at < end;) {
+    assert(at + 8 <= end)
+    const size = bytes.readUInt32BE(at), type = bytes.toString('ascii', at + 4, at + 8)
+    assert(size >= 8 && at + size <= end, 'Expected ordinary 32-bit fixture boxes')
+    rows.push({ at, size, end: at + size, type }); at += size
+  }
+  return rows
+}
+function movieVideoEntry(bytes: Buffer) {
+  const moov = boxes(bytes).find(box => box.type === 'moov'); assert(moov)
+  for (const trak of boxes(bytes, moov.at + 8, moov.end).filter(box => box.type === 'trak')) {
+    const mdia = boxes(bytes, trak.at + 8, trak.end).find(box => box.type === 'mdia'); assert(mdia)
+    const children = boxes(bytes, mdia.at + 8, mdia.end), hdlr = children.find(box => box.type === 'hdlr'); assert(hdlr)
+    if (bytes.toString('ascii', hdlr.at + 16, hdlr.at + 20) !== 'vide') continue
+    const minf = children.find(box => box.type === 'minf'); assert(minf)
+    const stbl = boxes(bytes, minf.at + 8, minf.end).find(box => box.type === 'stbl'); assert(stbl)
+    const stsd = boxes(bytes, stbl.at + 8, stbl.end).find(box => box.type === 'stsd'); assert(stsd)
+    assert.equal(bytes.readUInt32BE(stsd.at + 12), 1)
+    const [entry] = boxes(bytes, stsd.at + 16, stsd.end); assert(entry && entry.size >= 86)
+    return { moov, entry, parents: [moov, trak, mdia, minf, stbl, stsd, entry],
+      extensions: boxes(bytes, entry.at + 86, entry.end) }
+  }
+  throw new Error('Independent movie fixture has no video sample entry')
+}
+function atom(type: string, data: Buffer) {
+  const header = Buffer.alloc(8); header.writeUInt32BE(data.length + 8); header.write(type, 4, 'ascii')
+  return Buffer.concat([header, data])
+}
+
+/** Insert only a sample-description declaration in the independent QTRLE MOV.
+ * Its mdat precedes the final moov, so no media/chunk offsets are rewritten. */
+export function declaredBitmapMovie(input: Buffer, declaration: 'nclc' | 'icc' | 'gamma') {
+  const { moov, entry, parents, extensions } = movieVideoEntry(input)
+  assert.equal(entry.type, 'rle '); assert.equal(moov.end, input.length)
+  assert(boxes(input).some(box => box.type === 'mdat' && box.end <= moov.at))
+  assert(!extensions.some(box => box.type === 'colr' || box.type === 'gama'))
+  const profile = declaration === 'icc' ? bitmapProfile() : undefined
+  let extra: Buffer
+  if (declaration === 'gamma') {
+    const data = Buffer.alloc(4); data.writeUInt32BE(Math.round(2.2 * 65536)); extra = atom('gama', data)
+  } else if (profile) extra = atom('colr', Buffer.concat([Buffer.from('prof'), profile]))
+  else {
+    const data = Buffer.alloc(10); data.write('nclc'); data.writeUInt16BE(1, 4)
+    data.writeUInt16BE(1, 6); data.writeUInt16BE(1, 8); extra = atom('colr', data)
+  }
+  const bytes = Buffer.concat([input.subarray(0, entry.end), extra, input.subarray(entry.end)])
+  for (const parent of parents) bytes.writeUInt32BE(parent.size + extra.length, parent.at)
+  return { bytes, profile }
+}
+
+/** Small authored ICC v2 RGB display profile with a gamma-2.2 curve and
+ * D50-adapted RGB colorants. It is a profile-preservation negative control,
+ * not a replacement color oracle for the untagged bitmap fixture. */
+function bitmapProfile() {
+  const xyz = (values: number[]) => {
+    const out = Buffer.alloc(20); out.write('XYZ ')
+    values.forEach((value, index) => out.writeInt32BE(Math.round(value * 65536), 8 + index * 4)); return out
+  }, curve = Buffer.alloc(14), description = Buffer.from('KRKR authored RGB profile\0'),
+    desc = Buffer.alloc(12 + description.length + 78), copyright = Buffer.from('text\0\0\0\0Author-created test profile\0')
+  curve.write('curv'); curve.writeUInt32BE(1, 8); curve.writeUInt16BE(Math.round(2.2 * 256), 12)
+  desc.write('desc'); desc.writeUInt32BE(description.length, 8); description.copy(desc, 12)
+  const tags: Array<[string, Buffer]> = [
+    ['desc', desc], ['cprt', copyright], ['wtpt', xyz([.9642, 1, .8249])],
+    ['rXYZ', xyz([.4360747, .2225045, .0139322])], ['gXYZ', xyz([.3850649, .7168786, .0971045])],
+    ['bXYZ', xyz([.1430804, .0606169, .7141733])], ['rTRC', curve], ['gTRC', curve], ['bTRC', curve],
+  ], header = Buffer.alloc(132 + tags.length * 12), payload: Buffer[] = []
+  header.writeUInt32BE(0x02100000, 8); header.write('mntr', 12); header.write('RGB ', 16); header.write('XYZ ', 20)
+  ;[2026, 1, 1, 0, 0, 0].forEach((value, index) => header.writeUInt16BE(value, 24 + index * 2))
+  header.write('acsp', 36); header.write('MSFT', 40); xyz([.9642, 1, .8249]).copy(header, 68, 8)
+  header.write('KRKR', 80); header.writeUInt32BE(tags.length, 128)
+  let offset = header.length
+  tags.forEach(([name, bytes], index) => {
+    const at = 132 + index * 12; header.write(name, at); header.writeUInt32BE(offset, at + 4)
+    header.writeUInt32BE(bytes.length, at + 8)
+    const aligned = Buffer.alloc((bytes.length + 3) & ~3); bytes.copy(aligned); payload.push(aligned); offset += aligned.length
+  })
+  header.writeUInt32BE(offset); return Buffer.concat([header, ...payload])
+}
+
+export interface MovieColorDeclaration {
+  type: string; profile?: Buffer; primaries?: number; transfer?: number; matrix?: number; fullRange?: boolean
+}
+export function movieColorDeclaration(bytes: Uint8Array): MovieColorDeclaration | undefined {
+  const buffer = Buffer.from(bytes), { extensions } = movieVideoEntry(buffer), colr = extensions.find(box => box.type === 'colr')
+  if (!colr) return undefined
+  const type = buffer.toString('ascii', colr.at + 8, colr.at + 12)
+  if (type === 'prof' || type === 'rICC') return { type, profile: buffer.subarray(colr.at + 12, colr.end) }
+  assert(type === 'nclc' || type === 'nclx'); assert(colr.size >= (type === 'nclx' ? 19 : 18))
+  return { type, primaries: buffer.readUInt16BE(colr.at + 12), transfer: buffer.readUInt16BE(colr.at + 14),
+    matrix: buffer.readUInt16BE(colr.at + 16), fullRange: type === 'nclx' && !!(buffer[colr.at + 18]! & 128) }
+}

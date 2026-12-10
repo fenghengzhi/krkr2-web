@@ -1,27 +1,33 @@
 import type { Mp4TrackDescriptions } from '../../../formats/video/mp4.ts'
 import { mp4Tag, mp4TimelineStarts } from '../../../formats/video/mp4-source.ts'
+import { extractStorageExt } from '../../../engine/storage/public-path.ts'
 
 const legacyVideoFormats = ['mpeg', 'mpegvideo', 'avi', 'asf', 'mov'] as const
 export type LegacyVideoFormat = typeof legacyVideoFormats[number]
 export const isLegacyVideoFormat = (value: unknown): value is LegacyVideoFormat =>
   typeof value === 'string' && (legacyVideoFormats as readonly string[]).includes(value)
 
+// VideoOverlay.Open separates optional parameters at the first question mark.
+// A number sign in a game directory or movie name is an ordinary character.
+export function movieStorageExtension(name: string): string {
+  return extractStorageExt(name.split('?', 1)[0]!).toLowerCase()
+}
+
 /** These are the movie providers selected by the stock Win32 extension
  * dispatch. Keep MP4, WebM and unrelated resources on the native path. */
 export function legacyVideoFormat(name: string): LegacyVideoFormat | undefined {
-  const extension = /\.([^./\\>]+)$/.exec(name.split(/[?#]/, 1)[0]!)?.[1]?.toLowerCase()
-  switch (extension) {
-    case 'mpg':
-    case 'mpeg': return 'mpeg'
-    case 'mpv':
-    case 'm1v': return 'mpegvideo'
-    case 'avi': return 'avi'
+  switch (movieStorageExtension(name)) {
+    case '.mpg':
+    case '.mpeg': return 'mpeg'
+    case '.mpv':
+    case '.m1v': return 'mpegvideo'
+    case '.avi': return 'avi'
     // Fixed dsmovie IsWindowsMediaFile routes all three to CWMReader and
     // WMV/WMA Decoder DMOs. The WASM build includes WMV1/2/3, VC-1 and
     // WMA standard/professional audio. A movie must contain a video stream.
-    case 'wmv':
-    case 'asf':
-    case 'wma': return 'asf'
+    case '.wmv':
+    case '.asf':
+    case '.wma': return 'asf'
   }
 }
 

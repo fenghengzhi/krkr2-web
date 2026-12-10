@@ -20,11 +20,11 @@ import type { VideoMessage, VideoRequest } from '../../../protocol/video.ts'
 import type { WebAudioHost } from '../../audio/web/host.ts'
 import type { CursorRasterLayer, CursorScene } from '../../input/cursor.ts'
 import { selectVideoTimeline } from '../../../formats/video/mp4.ts'
-import { legacyVideoFormat } from '../legacy/format.ts'
+import { legacyVideoFormat, movieStorageExtension } from '../legacy/format.ts'
 import { VideoEncodedResources, type VideoEncodedSource, type VideoEncodedVariant } from './encoded-source.ts'
 import { VideoSampleHistory, videoSeekTime, videoSeekIndexPending, seekVideoClock, waitForClockPresentation, type ClockPresentationTarget } from './clock-seek.ts'
 import { VideoPeriod } from '../../../engine/media/video-period.ts'
-import { pauseVideoForClock, recoverVideoFirstFrame } from './first-frame-recovery.ts'
+import { firstFrameRecoveryExcursion, pauseVideoForClock, recoverVideoFirstFrame } from './first-frame-recovery.ts'
 import {
   createVideoMixingSurface,
   releaseVideoMixingSurface,
@@ -903,6 +903,20 @@ export class WebVideoHost {
       target = replacementSeconds === undefined ? undefined : replacementSeconds * 1000,
       laterTarget = !!stage.previous && target !== undefined && Number.isFinite(target) && target > 0 &&
         !!movie.timeline && target < movie.timeline.duration && videoFrameAt(movie.timeline, target) > 0
+    const ensurePrivatePresentation = () => {
+      if (presentation.element) return
+      const surface = presentation.element = document.createElement('div')
+      surface.className = 'video-presentation-surface'
+      surface.inert = true
+      surface.setAttribute('aria-hidden', 'true')
+      Object.assign(surface.style, { position: 'fixed', left: '0', top: '0',
+        width: '1px', height: '1px', overflow: 'hidden', visibility: 'visible',
+        opacity: '0', pointerEvents: 'none' })
+      // Keep a staged replacement under its parking owner. Visible initial
+      // overlays also need a private surface before recovery starts playback.
+      ;(movie.container.closest('.video-parking') ?? document.body).append(surface)
+      surface.append(element)
+    }
     try {
       await new Promise<void>((resolve, reject) => {
         let loaded = false,
@@ -982,19 +996,7 @@ export class WebVideoHost {
           // is presented. Ordinary preloading does not start playback.
           const rect = movie.element.getBoundingClientRect(), style = getComputedStyle(movie.element)
           if (!movie.element.isConnected || style.visibility !== 'visible' || style.display === 'none' ||
-              rect.width <= 0 || rect.height <= 0) {
-            const surface = presentation.element = document.createElement('div')
-            surface.className = 'video-presentation-surface'
-            surface.inert = true
-            surface.setAttribute('aria-hidden', 'true')
-            Object.assign(surface.style, { position: 'fixed', left: '0', top: '0',
-              width: '1px', height: '1px', overflow: 'hidden', visibility: 'visible',
-              opacity: '0', pointerEvents: 'none' })
-            // Keep a staged replacement inside its existing parking owner, so
-            // it remains distinguishable from committed video while decoding.
-            ;(movie.container.closest('.video-parking') ?? document.body).append(surface)
-            surface.append(movie.element)
-          }
+              rect.width <= 0 || rect.height <= 0) ensurePrivatePresentation()
           callback = movie.element.requestVideoFrameCallback((_now, metadata) => {
             callback = undefined
             if (settled) return
@@ -1033,7 +1035,7 @@ export class WebVideoHost {
                   stage.movie === movie && !movie.seeking,
                 initialSampleSeek: () => initialSampleSeek !== undefined && !element.seeking &&
                   Math.abs(element.currentTime * 1000 - initialSampleSeek) < 0.001,
-                started: () => { restoreTime ??= element.currentTime; recovered = true },
+                started: () => { ensurePrivatePresentation(); restoreTime ??= element.currentTime; recovered = true },
                 failed: done,
               })
               element.addEventListener('canplaythrough', resumeRecovery)
@@ -1050,6 +1052,19 @@ export class WebVideoHost {
         // a fresh real presentation when seeking back, before restoring an
         // initial empty edit's original zero clock. No warmed frame is published.
         const timeline = movie.timeline!, first = Math.max(0, timeline.times[0]!)
+        const excursion = !stage.previous
+          ? firstFrameRecoveryExcursion(element, timeline, movie.presentedTime) : undefined
+        if (excursion !== undefined) {
+          // The first real warmup submission may still be the first sample
+          // even though pause publishes a later clock. Seeking straight back
+          // can reuse that buffer without another rVFC. Change the private
+          // decoder to a different, really presented sample before returning;
+          // neither this image nor its zero-gain audio is exposed to the game.
+          await this.seekClockPresented(movie, excursion.position, () => this.stageCurrent(stage), undefined, {
+            contains: (time) => videoReportedFrameAt(timeline, time) === excursion.frame,
+            exact: (time) => videoPresentedFrameAt(timeline, time) === excursion.frame,
+          })
+        }
         await this.seekClockPresented(movie, first, () => this.stageCurrent(stage), undefined, {
           contains: (time) => videoReportedFrameAt(timeline, time) === 0,
           exact: (time) => videoPresentedFrameAt(timeline, time) === 0,
@@ -1261,12 +1276,12 @@ export class WebVideoHost {
       throw new Error('Media Foundation video mode is unavailable on the Web')
     if (new Set([...this.movies.keys(), ...this.stages.keys()]).size >= 16)
       throw new Error('Video resource budget exceeded')
-    const extension = command.name.split('?')[0]!.split('.').pop()?.toLowerCase(),
+    const extension = movieStorageExtension(command.name),
       blob = command.bytes instanceof Uint8Array ? undefined : command.bytes.blob,
       mime = legacyVideoFormat(command.name) && blob instanceof Blob && (blob.type === 'video/mp4' || blob.type === 'video/webm')
-        ? blob.type : extension === 'webm'
+        ? blob.type : extension === '.webm'
           ? 'video/webm'
-          : extension === 'mp4' || extension === 'm4v' || extension === 'mov'
+          : extension === '.mp4' || extension === '.m4v' || extension === '.mov'
             ? 'video/mp4'
             : ''
     const timeline = command.timeline && selectVideoTimeline(command.timeline, command.settings.enabledVideoStream),

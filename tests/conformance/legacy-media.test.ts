@@ -11,12 +11,15 @@ import { readVideoTimelineBlob } from '../../src/formats/video/mp4.ts'
 import { legacyVideoFormat } from '../../src/backends/video/legacy/format.ts'
 import { inspectLegacyAudio } from '../helpers/legacy-audio-reference.ts'
 import { inspectLegacyPictures } from '../helpers/legacy-picture-reference.ts'
+import { declaredBitmapMovie, movieColorDeclaration } from '../helpers/legacy-video-colors.ts'
+import { legacyVideoColors } from '../helpers/legacy-video-game.ts'
 
 interface InputReference {
   file: string; bytes: number; sha256: string; audioCodec: string | null; audioTag: string | null; audioTagValue: number | null
   videoCodec: string; videoTag: string
   fps: number; normalizedVideoTimes: number[]
   audioInputOffset: number
+  metadata: { streams: { codec_type: string; pix_fmt?: string; color_primaries?: string; color_transfer?: string; color_space?: string }[] }
   timestampInputs?: {
     sourceSha256: string
     containerPackets: { packets: unknown[] }
@@ -64,6 +67,7 @@ for (const group of [
     }, observations: unknown[] = [], failures: unknown[] = []
   mkdirSync(output, { recursive: true })
   validateLegacyMediaManifest(manifest)
+  assert.equal(manifest.source.rgbColorSha256, hash(readFileSync(resolve('native/legacy-media/rgb-bitmap-colors.patch'))))
   assert.equal(reference.complete, true)
   for (const kind of ['mjs', 'wasm'] as const) {
     const bytes = readFileSync(resolve(directory, manifest.assets[kind].file))
@@ -116,6 +120,20 @@ for (const group of [
       const moviePath = resolve(output, entry.file + '.mp4')
       writeFileSync(moviePath, converted)
       Object.assign(observation, { outputBytes: converted.length, outputSha256: hash(converted), timeline })
+      const sourceVideo = entry.metadata.streams.find(stream => stream.codec_type === 'video'); assert(sourceVideo)
+      const color = movieColorDeclaration(converted), bitmap = entry.videoCodec === 'qtrle' || entry.videoCodec === 'rpza'
+      Object.assign(observation, { decodedSourceFormat: sourceVideo.pix_fmt, outputColor: color })
+      if (bitmap) {
+        assert(['rgb24', 'rgb555le', 'rgb555be'].includes(sourceVideo.pix_fmt ?? ''), 'The tested decoder must actually produce RGB')
+        assert.deepEqual(color, { type: 'nclx', primaries: 1, transfer: 13, matrix: 6, fullRange: false })
+      } else if (!copyVideo &&
+          [sourceVideo.color_primaries, sourceVideo.color_transfer, sourceVideo.color_space]
+            .every(value => value === undefined || value === 'unknown')) {
+        if (entry.file === 'legacy-wmv9.wmv' || entry.file === 'legacy-msvideo1.avi')
+          assert.equal(color, undefined, 'These archived output bytes had no colr declaration')
+        else assert(!(color?.primaries === 1 && color.transfer === 13 && color.matrix === 6 && color.fullRange === false),
+          'Unselected YUV/AVI inputs must not acquire the QuickTime bitmap default')
+      }
       if (entry.file === 'legacy-wmv1.wmv') {
         const { createFile, MP4BoxBuffer } = await import('mp4box')
         const mp4 = createFile(false)
@@ -162,6 +180,7 @@ for (const group of [
         assert.equal(original.length, reference.frames)
         assert(original.some((packet) => packet.pts_time !== packet.dts_time), 'The source must have reordered pictures')
         assert.deepEqual(copied, original, 'Changing the audio must preserve the H.264 packets and their presentation and decode times')
+        assert.deepEqual(movieColorDeclaration(converted), movieColorDeclaration(bytes), 'Copied video keeps its color declaration')
       } catch (error) { decodedFailures.push(error) }
       for (const [index, time] of timeline.times.entries())
         if (!(Math.abs(time - expected[index]!) < .1))
@@ -170,8 +189,43 @@ for (const group of [
       // A timestamp mismatch must retain the independent picture/PCM result
       // too, rather than hide whether frames or sound survived conversion.
       try { assert.deepEqual(timingFailures, []) } catch (error) { decodedFailures.push(error) }
-      if (['windows-media', 'wmv9', 'vc1', 'quicktime', 'avi-adpcm', 'dvd-audio'].includes(group.output)) try { inspectLegacyPictures(moviePath, entry.normalizedVideoTimes, observation) }
+      if (['windows-media', 'wmv9', 'vc1', 'quicktime', 'avi-adpcm', 'dvd-audio'].includes(group.output)) try {
+        const picture = inspectLegacyPictures(moviePath, entry.normalizedVideoTimes, observation)
+        if (bitmap) for (const frame of picture.frames) {
+          const expected = legacyVideoColors[frame.index < 40 ? 0 : frame.index < 70 ? 1 : 2]
+          for (let channel = 0; channel < 3; channel++)
+            assert(Math.abs(frame.center[channel]! - expected[channel]!) <= 32, `Independent bitmap color at frame ${frame.index}, channel ${channel}`)
+        }
+      }
       catch (error) { decodedFailures.push(error) }
+      if (entry.file === 'legacy-animation.mov') try {
+        const controls: unknown[] = []; observation.declaredBitmapControls = controls
+        for (const declaration of ['nclc', 'icc', 'gamma'] as const) {
+          const authored = declaredBitmapMovie(Buffer.from(bytes), declaration), inputPath = resolve(output, `declared-${declaration}.mov`),
+            outputPath = resolve(output, `declared-${declaration}.mp4`), messages: string[] = [],
+            row: Record<string, unknown> = { declaration, inputSha256: hash(authored.bytes) }
+          controls.push(row); writeFileSync(inputPath, authored.bytes)
+          assert.deepEqual(videoPackets(inputPath), videoPackets(resolve(fixtures, entry.file)), 'Only the color declaration differs from the independent QTRLE source')
+          const engine = await factory({ wasmBinary, noInitialRun: true, print: line => messages.push(line), printErr: line => messages.push(line),
+            locateFile: name => resolve(directory, name) }),
+            outputBytes = new Uint8Array(await convertLegacyMovie(engine, authored.bytes, 'mov', messages).arrayBuffer()),
+            declarationOut = movieColorDeclaration(outputBytes)
+          writeFileSync(outputPath, outputBytes)
+          Object.assign(row, { outputSha256: hash(outputBytes), outputColor: declarationOut, log: messages })
+          if (declaration === 'nclc')
+            assert.deepEqual(declarationOut, { type: 'nclx', primaries: 1, transfer: 1, matrix: 1, fullRange: false })
+          else if (declaration === 'icc') {
+            assert.equal(declarationOut?.type, 'prof'); assert.deepEqual(declarationOut?.profile, authored.profile)
+          } else assert.equal(declarationOut, undefined, 'Explicit gamma excludes the compatibility default')
+          const metadata = JSON.parse(execFileSync('ffprobe', ['-v', 'error', '-show_streams', '-show_format', '-of', 'json', outputPath],
+            { encoding: 'utf8', timeout: 30000 })) as { streams: { codec_type: string; tags?: Record<string, string> }[]; format: { tags?: Record<string, string> } }
+          row.metadata = metadata
+          for (const tags of [metadata.format.tags, ...metadata.streams.map(stream => stream.tags)])
+            assert(!Object.keys(tags ?? {}).some(key => key.startsWith('krkr_')), 'Internal color eligibility must not be published')
+          const controlTimeline = await readVideoTimelineBlob(new Blob([outputBytes.buffer]))
+          assert.deepEqual(controlTimeline?.times, timeline.times)
+        }
+      } catch (error) { decodedFailures.push(error) }
       for (const track of entry.audioTracks ?? (entry.audioCodec ? [undefined] : [])) try {
         const audio = inspectLegacyAudio(moviePath, entry.audioInputOffset, observation, track)
         if (entry.audioCodec === 'pcm_alaw' || entry.audioCodec === 'pcm_mulaw') {

@@ -1,0 +1,81 @@
+--- a/libavfilter/vf_scale.c
++++ b/libavfilter/vf_scale.c
+@@ -837,1 +837,33 @@
++    /* Compatibility default for old, unprofiled RGB bitmap movies only.
++     * Describe the limited BT.601 conversion actually used by swscale;
++     * do not change samples or reinterpret tagged/ICC/HDR content, YUV,
++     * or stream copy. sRGB/709 primaries do not imply a 709 YCbCr matrix.
++     */
++    if (av_dict_get(in->metadata, "krkr_bitmap_rgb", NULL, 0) &&
++        (av_pix_fmt_desc_get(in->format)->flags & AV_PIX_FMT_FLAG_RGB) &&
++        out->format == AV_PIX_FMT_YUV420P &&
++        in->color_primaries == AVCOL_PRI_UNSPECIFIED &&
++        in->color_trc == AVCOL_TRC_UNSPECIFIED &&
++        (in->colorspace == AVCOL_SPC_UNSPECIFIED || in->colorspace == AVCOL_SPC_RGB) &&
++        in->color_range != AVCOL_RANGE_MPEG &&
++        !av_frame_get_side_data(in, AV_FRAME_DATA_ICC_PROFILE) &&
++        !av_frame_get_side_data(in, AV_FRAME_DATA_MASTERING_DISPLAY_METADATA) &&
++        !av_frame_get_side_data(in, AV_FRAME_DATA_CONTENT_LIGHT_LEVEL) &&
++        !av_frame_get_side_data(in, AV_FRAME_DATA_DYNAMIC_HDR_PLUS) &&
++        !av_frame_get_side_data(in, AV_FRAME_DATA_DYNAMIC_HDR_VIVID) &&
++        !av_frame_get_side_data(in, AV_FRAME_DATA_DOVI_RPU_BUFFER) &&
++        !av_frame_get_side_data(in, AV_FRAME_DATA_DOVI_METADATA)) {
++        int *inv_table, *table, in_full, out_full, brightness, contrast, saturation;
++        if (sws_getColorspaceDetails(scale->sws, &inv_table, &in_full,
++                                    &table, &out_full, &brightness, &contrast, &saturation) >= 0 &&
++            !out_full && !memcmp(table, sws_getCoefficients(SWS_CS_ITU601), 4 * sizeof(*table))) {
++            out->color_primaries = AVCOL_PRI_BT709;
++            out->color_trc = AVCOL_TRC_IEC61966_2_1;
++            out->colorspace = AVCOL_SPC_SMPTE170M;
++            out->color_range = AVCOL_RANGE_MPEG;
++        }
++    }
++    // The MOV bitmap eligibility marker is internal, never encoder metadata.
++    av_dict_set(&out->metadata, "krkr_bitmap_rgb", NULL, 0);
++
+     av_reduce(&out->sample_aspect_ratio.num, &out->sample_aspect_ratio.den,
+--- a/libavformat/mov.c
++++ b/libavformat/mov.c
+@@ -1612,1 +1612,12 @@
++/* Presence only: FFmpeg 5.1 does not interpret QuickTime gama. Preserve
++ * that declared intent by excluding this track from the RGB bitmap default.
++ */
++static int mov_read_krkr_color_extension(MOVContext *c, AVIOContext *pb, MOVAtom atom)
++{
++    if (c->fc->nb_streams < 1)
++        return 0;
++    return av_dict_set(&c->fc->streams[c->fc->nb_streams - 1]->metadata,
++                       "krkr_color_extension", "1", 0);
++}
++
+ static int mov_read_colr(MOVContext *c, AVIOContext *pb, MOVAtom atom)
+@@ -1622,1 +1633,5 @@
+     st = c->fc->streams[c->fc->nb_streams - 1];
++
++    ret = mov_read_krkr_color_extension(c, pb, atom);
++    if (ret < 0)
++        return ret;
+@@ -7650,1 +7665,2 @@
++{ MKTAG('g','a','m','a'), mov_read_krkr_color_extension },
+ { MKTAG('c','t','t','s'), mov_read_ctts }, /* composition time to sample */
+--- a/fftools/ffmpeg.c
++++ b/fftools/ffmpeg.c
+@@ -2221,1 +2221,18 @@
+         return ret;
++
++    // Only unprofiled QuickTime bitmap codecs opt into the compatibility
++    // default. Keep eligibility stable per track: ICC can occur on only the
++    // first packet, and gama/unknown colr are not decoded into frame fields.
++    // AVI (including V4/V5 headers), YUV codecs and stream copy do not opt in.
++    if (!strcmp(input_files[ist->file_index]->ctx->iformat->name, "mov,mp4,m4a,3gp,3g2,mj2") &&
++        (ist->dec_ctx->codec_id == AV_CODEC_ID_QTRLE || ist->dec_ctx->codec_id == AV_CODEC_ID_RPZA) &&
++        !av_dict_get(ist->st->metadata, "krkr_color_extension", NULL, 0) &&
++        !av_stream_get_side_data(ist->st, AV_PKT_DATA_ICC_PROFILE, NULL) &&
++        !av_stream_get_side_data(ist->st, AV_PKT_DATA_MASTERING_DISPLAY_METADATA, NULL) &&
++        !av_stream_get_side_data(ist->st, AV_PKT_DATA_CONTENT_LIGHT_LEVEL, NULL) &&
++        !av_stream_get_side_data(ist->st, AV_PKT_DATA_DYNAMIC_HDR10_PLUS, NULL) &&
++        !av_stream_get_side_data(ist->st, AV_PKT_DATA_DOVI_CONF, NULL)) {
++        err = av_dict_set(&decoded_frame->metadata, "krkr_bitmap_rgb", "1", 0);
++        if (err < 0)
++            goto fail;
++    }

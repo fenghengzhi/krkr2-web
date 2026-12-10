@@ -1,6 +1,31 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { pauseVideoForClock, recoverVideoFirstFrame } from '../../src/backends/video/browser/first-frame-recovery.ts'
+import { firstFrameRecoveryExcursion, pauseVideoForClock, recoverVideoFirstFrame } from '../../src/backends/video/browser/first-frame-recovery.ts'
+import type { VideoTimeline } from '../../src/engine/ports/video.ts'
+
+test('first-frame restoration leaves the already-presented sample only when its stopped clock needs to return', () => {
+  const timeline: VideoTimeline = { times: [43, 83, 123, 163], duration: 203, frameDuration: 40,
+    audioStreams: 1, videoStreams: 1 },
+    video = { currentTime: .1821176503332668,
+      seekable: { length: 1, start: () => 0, end: () => 4.043 } }
+  for (const [currentTime, position, frame] of [[.1821176503332668, 83, 1], [.05706669166647987, 83, 1],
+    [.10371227533302627, 123, 2], [.06328327466701023, 83, 1], [.083, 123, 2], [.083 + Number.EPSILON, 123, 2]] as const)
+    assert.deepEqual(firstFrameRecoveryExcursion({ ...video, currentTime }, timeline, 43), { position, frame })
+  for (const time of [undefined, 0, 44, 83, 123])
+    assert.equal(firstFrameRecoveryExcursion(video, timeline, time), undefined)
+  for (const currentTime of [.043, .043 + Number.EPSILON, .043 + 1e-9, NaN])
+    assert.equal(firstFrameRecoveryExcursion({ ...video, currentTime }, timeline, 43), undefined)
+  for (const seekable of [{ length: 0, start: () => 0, end: () => 4.043 },
+    { length: 1, start: () => 0, end: () => .05 },
+    { length: 1, start: () => .14, end: () => 4.043 }])
+    assert.equal(firstFrameRecoveryExcursion({ ...video, seekable }, timeline, 43), undefined)
+  assert.equal(firstFrameRecoveryExcursion(video, { ...timeline, times: [43] }, 43), undefined)
+  assert.equal(firstFrameRecoveryExcursion(video, { ...timeline, times: [43, 43, 123] }, 43), undefined)
+  assert.equal(firstFrameRecoveryExcursion(video, { ...timeline, times: [43, 203] }, 43), undefined)
+  assert.equal(firstFrameRecoveryExcursion({ ...video, currentTime: .103 }, { ...timeline, times: [43, 83] }, 43), undefined)
+  assert.deepEqual(firstFrameRecoveryExcursion({ ...video, seekable: { length: 1, start: () => .1, end: () => 4.043 } },
+    timeline, 43), { position: 123, frame: 2 })
+})
 
 function fixture(initialSeek = false) {
   let expire!: () => void, cancelled = false, allowed = true, starts = 0, plays = 0,

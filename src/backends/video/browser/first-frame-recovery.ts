@@ -1,5 +1,38 @@
+import type { VideoTimeline } from '../../../engine/ports/video.ts'
+import { videoFrameAt, videoPresentedFrameAt } from '../../../engine/media/video-time.ts'
+
 type StartupVideo = Pick<HTMLVideoElement, 'paused' | 'muted' | 'readyState' | 'play' | 'pause' |
   'getVideoPlaybackQuality'>
+
+/** Some paused decoders do not submit a frame again when a startup warmup
+ * returns to the very sample it just presented. Only that observed sample
+ * qualifies for a private excursion: a different addressable sample must be
+ * really presented before returning through the ordinary first-frame gate.
+ * Values from the indexed timeline and presentedTime are milliseconds. */
+export function firstFrameRecoveryExcursion(video: Pick<HTMLMediaElement, 'currentTime' | 'seekable'>,
+  timeline: VideoTimeline, presentedTime: number | undefined): { position: number; frame: number } | undefined {
+  const first = timeline.times[0]
+  if (first === undefined || first < 0 || presentedTime === undefined ||
+      videoPresentedFrameAt(timeline, presentedTime) !== 0 ||
+      !Number.isFinite(video.currentTime) || Math.abs(video.currentTime - first / 1000) <= 1e-8)
+    return undefined
+  const current = videoFrameAt(timeline, video.currentTime * 1000)
+  // A delayed callback can still report the first sample while the stopped
+  // decoder already holds the second. Avoid both identities, without scanning
+  // a long movie or inventing a point between its actual presentation times.
+  for (const frame of [1, 2]) {
+    const position = timeline.times[frame]
+    if (frame === current || position === undefined || !Number.isFinite(position) ||
+        position <= first || position >= timeline.duration || videoPresentedFrameAt(timeline, position) !== frame)
+      continue
+    for (let index = 0; index < video.seekable.length; index++) {
+      const start = video.seekable.start(index), end = video.seekable.end(index)
+      if (Number.isFinite(start) && Number.isFinite(end) && start <= position / 1000 && position / 1000 <= end)
+        return { position, frame }
+    }
+  }
+  return undefined
+}
 
 /** A pause can report paused=true before the platform has published its
  * stopped clock. Subscribe before stopping it and wait for the actual pause
@@ -65,7 +98,7 @@ export function recoverVideoFirstFrame(video: StartupVideo, options: {
       // delivering the armed rVFC (the archived WebKit bilingual opening).
       if (!video.paused || video.readyState !== 4 || typeof video.getVideoPlaybackQuality !== 'function' ||
           (video.getVideoPlaybackQuality().totalVideoFrames !== 0 && !options.initialSampleSeek?.())) return
-      options.started()
+      try { options.started() } catch (error) { options.failed(error); return }
       started = true
       video.muted = true
     }
