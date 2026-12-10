@@ -837,13 +837,19 @@ export class AudioMixer {
       first = Math.floor(position / streamPageFrames) * streamPageFrames,
       // Default WaveImpl L2 duration is 1000 ms. Ordinary sequential Wave
       // playback can fill that physical window ahead of time without running
-      // SLI decisions or filters. Keep the old minimum and existing bounded
+      // SLI decisions or filters. Virtual CD tracks use the same Web buffering
+      // window: three pages at 44.1 kHz leave only ~186 ms for the next decode,
+      // shorter than the observed MP3 seek-recovery read. This is not an MCI
+      // device-buffer claim. Keep the old minimum and existing bounded
       // cache/4-request admission; do not issue a whole-file decode job.
       // While a playing seek is still preparing, keep only the old current
       // and adjacent page hot. Its distant rolling window must not compete
       // with the destination. Successful commit restores ordinary prefetch.
-      pages = stream.preparingPlaybackSeek(voice.clock) ? 2 : voice.kind === 'wave' && !voice.asset!.loops.links.length
-        ? Math.min(streamPagesPerVoice - 1, Math.max(3, Math.ceil(8 * Math.floor(stream.asset.sampleRate / 8) / streamPageFrames))) : 3,
+      pages = stream.preparingPlaybackSeek(voice.clock) ? 2 : (voice.kind === 'wave' || voice.kind === 'cdda') && !voice.asset!.loops.links.length
+        // A whole-track loop also warms its first two pages below. At high
+        // rates, keep both ends within the same sixteen-page reservation.
+        ? Math.min(streamPagesPerVoice - (voice.settings.looping ? 2 : 1),
+          Math.max(3, Math.ceil(8 * Math.floor(stream.asset.sampleRate / 8) / streamPageFrames))) : 3,
       end = Math.min(stream.asset.sampleCount, first + pages * streamPageFrames)
     // A public seek near a page end needs its following PCM before the first
     // output quantum, not only after that quantum has already starved. Keep

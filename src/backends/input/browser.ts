@@ -32,6 +32,14 @@ export function virtualKey(event: Pick<KeyboardEvent, 'key' | 'code' | 'keyCode'
   if (event.key === 'Shift') return 16
   if (event.key === 'Control') return 17
   if (event.key === 'Alt' || event.key === 'AltGraph') return 18
+  // Gecko can report historical DOM character codes for these keys. Game
+  // Window events, GetKeyState and MenuItem shortcuts all use Win32 VKs.
+  // Check the actual character too: 173 is also a valid volume-mute VK.
+  if (!event.code?.startsWith('Numpad')) {
+    if (event.keyCode === 59 && (event.key === ';' || event.key === ':')) return 0xba
+    if (event.keyCode === 61 && (event.key === '=' || event.key === '+')) return 0xbb
+    if (event.keyCode === 173 && (event.key === '-' || event.key === '_')) return 0xbd
+  }
   if (event.keyCode && event.keyCode !== 229) return event.keyCode
   const special: Record<string, number> = {
     Backspace: 8,

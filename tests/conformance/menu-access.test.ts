@@ -1,6 +1,25 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { menuAccessKey, menuAccessMatch, menuShortcutMatch } from '../../src/app/menu-access.ts'
+import { virtualKey } from '../../src/backends/input/browser.ts'
+
+test('DOM punctuation reaches Win32 menu shortcuts while retaining media and keyboard layout keys', () => {
+  for (const [code, keyCode, lower, upper, vk] of [
+    ['Semicolon', 59, ';', ':', 186], ['Equal', 61, '=', '+', 187], ['Minus', 173, '-', '_', 189],
+  ] as const) {
+    for (const [key, mask] of [[lower, 4], [upper, 5]] as const) {
+      const shortcut = (mask === 4 ? 'Ctrl+' : 'Ctrl+Shift+') + key
+      for (const reported of [keyCode, vk, 0]) {
+        const actual = virtualKey({ code, key, keyCode: reported })
+        assert.equal(actual, vk)
+        assert.equal(menuShortcutMatch(shortcut, actual, mask), true)
+      }
+    }
+  }
+  assert.equal(virtualKey({ code: 'AudioVolumeMute', key: 'AudioVolumeMute', keyCode: 173 }), 173)
+  assert.equal(virtualKey({ code: 'NumpadSubtract', key: '-', keyCode: 109 }), 109)
+  assert.equal(virtualKey({ code: 'Semicolon', key: ';', keyCode: 187 }), 187)
+})
 
 test('menu shortcuts match native virtual-key names without borrowing caption hints or accepting extra modifiers', () => {
   for (const [shortcut, key, shift] of [['Shift+Esc', 27, 1], ['Ctrl+Del', 46, 4], ['PgUp', 33, 0],

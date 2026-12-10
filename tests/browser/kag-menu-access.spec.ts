@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
 import { expect, test, type Locator } from '@playwright/test'
 import { kagGameControls } from '../helpers/kag-game-controls.ts'
-import { menuAccessGameSource, menuAccessStory } from '../helpers/kag-menu-access.ts'
+import { menuAccessConfigSource, menuAccessGameSource, menuAccessStory } from '../helpers/kag-menu-access.ts'
 
 for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
   test(`${backend}/${binary ? 'bytecode' : 'source'}: keyboard menus open stock KAG history, save/load a chapter and return to its title`, async ({ page }, info) => {
@@ -35,6 +35,14 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
     const state = async (progress: number, label: string, links: number, actions: string) => {
       await expect.poll(() => read('keyboardGameState()'), { timeout: 15000 }).toBe(`${progress}|${label}|${links}|0|0|${actions}`)
       await expect(page.locator('#logs .error')).toHaveCount(0)
+    }
+    const bookmarkState = async (saved: boolean) => {
+      expect(await read('[kag.dataName,int(kag.saveThumbnail),int(kag.restoreMenu.children[0].orgEnabled),' +
+        'int(kag.restoreMenu.children[0].enabled)].join("|")')).toBe(`keyboard|0|${saved ? '1|1' : '0|0'}`)
+      if (saved) {
+        expect(await read('kag.getBookMarkPageName(0)')).toBe('Keyboard chapter')
+        expect(await read('int(kag.scflags.bookMarkNames===kag.bookMarkNames)')).toBe('1')
+      }
     }
     const focusGame = async () => {
       // The story is stopped at a choice. This blank interior point has no
@@ -93,6 +101,10 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
         found = data.files.find((entry) => entry.path === 'savedata/keyboard0.kdt')
       expect(found).toBeDefined(); const slot = Buffer.from(found!.base64, 'base64')
       expect(slot.toString('utf16le')).toContain('keyboardProgress'); expect(slot.toString('utf16le')).toContain('*checkpoint')
+      const metadata = data.files.find((entry) => entry.path === 'savedata/keyboardsc.ksd')
+      expect(metadata).toBeDefined()
+      expect(Buffer.from(metadata!.base64, 'base64').toString('utf16le')).toContain('Keyboard chapter')
+      expect(data.files.some((entry) => /^savedata\/datas[cu]\.ksd$/.test(entry.path))).toBe(false)
       if (binary) {
         const compiled = data.files.find((entry) => entry.path === 'savedata/keyboard-game.cjs')
         expect(compiled).toBeDefined(); expect(Buffer.from(compiled!.base64, 'base64').toString('ascii', 0, 4)).toBe('TJS2')
@@ -105,12 +117,14 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
       await page.locator('#files').setInputFiles([
         { name: 'kag3_template.xp3', mimeType: 'application/octet-stream', buffer: original },
         { name: 'first.ks', mimeType: 'text/plain', buffer: wide(menuAccessStory) },
+        { name: 'Override2.tjs', mimeType: 'text/plain', buffer: wide(menuAccessConfigSource) },
         { name: 'keyboard-game.tjs', mimeType: 'text/plain', buffer: wide(menuAccessGameSource) },
         { name: 'AfterInit2.tjs', mimeType: 'text/plain', buffer: wide(binary
           ? 'Scripts.compileStorage("keyboard-game.tjs","savedata/keyboard-game.cjs",false,true,false);Scripts.execStorage("savedata/keyboard-game.cjs");'
           : 'Scripts.execStorage("keyboard-game.tjs");') },
       ])
       await ready(); await state(0, '*title', 1, '')
+      await bookmarkState(false)
       // Stock WindowForm owns these shortcuts independently of KAG captions.
       // Both support panels already exist; exercise only their normal visibility.
       await page.locator('#toggle-controller').click(); await page.locator('#hide-console').click()
@@ -170,12 +184,16 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
       // game's Window handler and enter the real KAG chapter, not the menu.
       await page.keyboard.press('Shift+F7'); await state(7, '*checkpoint', 2, 'O22')
       expect(await read('keyboardShortcutState()')).toBe('1|1||Chapter key\tShift+F7')
+      await focusGame(); await page.keyboard.press('Control+Semicolon')
+      await expect.poll(() => read('int(kag.historyLayer.visible)'), { timeout: 15000 }).toBe('1')
+      await canvas.press('Escape'); await state(7, '*checkpoint', 2, 'O22')
       await openMenu('System'); await page.keyboard.press('l')
       await expect(keyboard).toBeFocused()
       await expect.poll(() => read('int(kag.historyLayer.visible)'), { timeout: 15000 }).toBe('1')
       await info.attach('original-history', { body: await canvas.screenshot({ timeout: 5000 }), contentType: 'image/png' })
       await canvas.press('Escape'); await state(7, '*checkpoint', 2, 'O22')
       await bookmarkMenu('Save'); await state(7, '*checkpoint', 2, 'O22')
+      await bookmarkState(true)
       expect(await read('keyboardSaved()')).toBe('7|*checkpoint'); const saved = await backup('keyboard-saved.json')
       await clickLink(0, '*change'); await state(99, '*checkpoint', 2, 'O22')
       // Use the unchanged KAG Text/Text Speed cascade to reach the adjacent
@@ -204,6 +222,7 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
       await page.locator('#clear-log').click()
       await expect(page.getByText('keyboard-game-ready', { exact: true })).toHaveCount(0)
       await page.locator('#restart').click(); await ready(); await state(0, '*title', 1, '')
+      await bookmarkState(true)
       expect((await backup('keyboard-restarted.json')).equals(saved)).toBe(true)
       await bookmarkMenu('Load'); await state(7, '*checkpoint', 2, '')
       await clickLink(1, '*continue')
@@ -262,7 +281,7 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
     if (readingKeyHeld) try { await page.keyboard.up('Enter'); readingKeyHeld = false }
     catch (error) { failures.push(error) }
     for (const report of [
-      () => info.attach('keyboard-menu-source', { body: menuAccessStory + '\n' + menuAccessGameSource, contentType: 'text/plain' }),
+      () => info.attach('keyboard-menu-source', { body: menuAccessConfigSource + '\n' + menuAccessStory + '\n' + menuAccessGameSource, contentType: 'text/plain' }),
       () => info.attach('keyboard-menu-observations', { body: JSON.stringify({ backend, binary, observations, errors,
         scope: 'Unchanged KAG template menu/History/bookmark/Confirm handlers. Real Alt-release opens Save/Load, F10 opens the other menus, with arrows/access keys/Enter and Yes/No pointer or Escape; explicit Shift+F7 is cleared by its menu callback, then the same key enters a chapter through the authored Window handler despite the retained caption hint. Shift+Esc cancels an active menu first; from game focus it opens the original Return to Title confirmation, with both No and Yes tested. Console only observes. Authored story and observer are source or compiled bytecode.' }, null, 2), contentType: 'application/json' }),
       async () => info.attach('keyboard-menu-log', { body: await page.locator('#logs').innerText(), contentType: 'text/plain' }),

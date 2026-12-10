@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
-import { distributionZip, member } from './deflated-distribution.ts'
+import { directoryMember, distributionZip, member } from './deflated-distribution.ts'
 import { embedXp3, xp3Fixture } from './xp3-fixtures.ts'
 
 const sha = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex')
@@ -59,7 +59,7 @@ function combinedStoredState(){
 Debug.message("combined-launcher-ready");
 `
 
-export async function combinedLauncherDistribution(binary: boolean, multipleGames = false) {
+export async function combinedLauncherDistribution(binary: boolean, multipleGames = false, relativeDirectories = false) {
   const original = await readFile(new URL('../fixtures/compatibility/kag3_template.xp3', import.meta.url)),
     originalSha = sha(original)
   if (originalSha !== '5a1bdb7d33b7077a47ebfb889524c381216c44b65e8dc69d6c9cbb3453458644')
@@ -81,9 +81,14 @@ export async function combinedLauncherDistribution(binary: boolean, multipleGame
         ? 'Scripts.compileStorage(System.exePath+"combined-observer.tjs",System.dataPath+"combined-observer.cjs",false,true,false);Scripts.execStorage(System.dataPath+"combined-observer.cjs");'
         : 'Scripts.execStorage(System.exePath+"combined-observer.tjs");') },
       ...(multipleGames ? [{ name: 'Other Edition/startup.tjs', bytes: utf16('throw new Exception("An unselected edition was started");') }] : []),
-    ], bytes = distributionZip(files.map((file) => member(file.name, file.bytes)))
+    ], entries = [
+      ...(relativeDirectories ? [directoryMember('./'), directoryMember('./Release/'), directoryMember('./Release/Tools/'),
+        ...(multipleGames ? [directoryMember('./Other Edition/')] : [])] : []),
+      ...files.map((file) => member((relativeDirectories ? './' : '') + file.name, file.bytes)),
+    ], bytes = distributionZip(entries)
   return { bytes, evidence: { originalSha256: originalSha, originalBytes: original.length,
     embeddedOffset: game.length - original.length, zipSha256: sha(bytes), zipBytes: bytes.length,
     files: files.map((file) => ({ name: file.name, bytes: file.bytes.length, sha256: sha(file.bytes) })),
-    scope: 'Unmodified original KAG XP3 behind an inert MZ prefix, in a method-8 ZIP with installer, tools sample, external configuration and authored story patch. No executable file is run.', multipleGames } }
+    zipEntryNames: entries.map(file => file.name), relativeDirectories,
+    scope: 'Unmodified original KAG XP3 behind an inert MZ prefix, in a ZIP with method-8 files, optional stored relative directories, installer, tools sample, external configuration and authored story patch. No executable file is run.', multipleGames } }
 }

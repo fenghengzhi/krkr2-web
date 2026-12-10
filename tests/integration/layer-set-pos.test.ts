@@ -51,6 +51,45 @@ async function using(binary: boolean, body: string, run: (f: Awaited<ReturnType<
 for (const binary of [false, true]) {
   const mode = binary ? 'bytecode' : 'source'
 
+  test(`${mode}: a story layer fits its visible and clickable area to the real image`, { timeout: 60000 }, async () => {
+    await using(binary, String.raw`
+var intercepted=0;
+class StoryArt extends Layer {
+ function StoryArt(){super.Layer(global.win,global.root);visible=true;hitThreshold=0;}
+ function setSize(args*){global.intercepted++;}
+ property imageWidth {getter(){global.intercepted++;return 1;}}
+ property imageHeight {getter(){global.intercepted++;return 1;}}
+}
+var art=new StoryArt();win.add(art);
+function fit(){
+ art.setPos(12,8,4,3);art.setImageSize(18,11);art.setImagePos(-3,-2);
+ art.setMainPixel(17,10,0x2468ac);art.setSizeToImageSize();
+ return [intercepted,rectangle(art),art.imageLeft,art.imageTop,art.getMainPixel(17,10),
+  int(root.getLayerAt(29,18)===art),int(root.getLayerAt(30,19)===root)].join("|");
+}
+`, async (f) => {
+      assert.equal(await f.session.evaluate('fit()'), '0|12,8,18,11|0|0|2386092|1|1')
+    })
+  })
+
+  test(`${mode}: incomplete geometry calls preserve the visible story and image offsets`, { timeout: 60000 }, async () => {
+    await using(binary, String.raw`
+function dimensions(){
+ child.setSize(4294967300,4294967301);
+ child.setImageSize(4294967308,4294967305);
+ child.setImagePos(4294967294,4294967295);
+ System.assignMessage("TJSBadParamCount","missing-size");
+ var errors=[];
+ try{child.setSize(1);}catch(e){errors.add(e.message);}
+ try{child.setImageSize(1);}catch(e){errors.add(e.message);}
+ try{child.setImagePos(0);}catch(e){errors.add(e.message);}
+ return [errors.join(","),rectangle(child),child.imageWidth,child.imageHeight,child.imageLeft,child.imageTop].join("|");
+}
+`, async (f) => {
+      assert.equal(await f.session.evaluate('dimensions()'), 'missing-size,missing-size,missing-size|0,0,4,5|12|9|-2|-1')
+    })
+  })
+
   test(`${mode}: setPos selects bounds only for exactly four non-void arguments`, { timeout: 60000 }, async () => {
     await using(binary, String.raw`
 function overloads(){

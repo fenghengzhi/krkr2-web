@@ -58,8 +58,21 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
       expect(after!.id).toBe(before.id); expect(after!.status).toBe('play'); expect(after!.paused).toBe(false)
       expect(after!.position).toBeGreaterThanOrEqual(0); expect(after!.position).toBeLessThan(after!.sampleCount)
       expect(capture.channels).toHaveLength(2); expect(expected).toHaveLength(2)
-      const spectra: unknown[] = []
-      observations.push({ variant: variant.name, track, phase, before, after, metrics, spectra })
+      const spectra: unknown[] = [], silentGaps: Array<{ start: number; end: number }> = []
+      let silentStart = -1
+      for (let frame = 0; frame <= capture.channels[0]!.length; frame++) {
+        const silent = frame < capture.channels[0]!.length && capture.channels[0]![frame] === 0 && capture.channels[1]![frame] === 0
+        if (silent && silentStart < 0) silentStart = frame
+        else if (!silent && silentStart >= 0) {
+          if (frame - silentStart >= 16) silentGaps.push({ start: silentStart, end: frame })
+          silentStart = -1
+        }
+      }
+      observations.push({ variant: variant.name, track, phase, before, after, metrics, spectra, silentGaps })
+      // These seek windows contain continuous authored tones. First/last
+      // audible times span an internal underrun; do not turn this additional
+      // check into a rule against legitimate silence at a track boundary.
+      // All stages retain their original independent spectrum checks below.
       for (const channel of [0, 1]) {
         const actual = capture.channels[channel]!, wanted = expected[channel]!.subarray(offset, offset + 22050)
         expect(actual).toHaveLength(Math.ceil(capture.sampleRate * .5)); expect(wanted).toHaveLength(22050)
@@ -71,6 +84,8 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
           expect(Math.abs(observed - target), `${variant.name}/${track}/${phase}, channel ${channel}, ${frequency} Hz`).toBeLessThan(.005)
         }
       }
+      if (phase === 'seek') expect(silentGaps.filter((gap) => gap.start > 0 && gap.end < capture.channels[0]!.length),
+        `${variant.name}/${track}/${phase}: uninterrupted interior disc PCM`).toEqual([])
       return after!
     }, silence = async (label: string) => {
       await expect.poll(() => page.locator('#sound-level').evaluate((node) => (node as HTMLMeterElement).value)).toBe(0)

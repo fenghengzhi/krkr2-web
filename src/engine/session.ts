@@ -5734,6 +5734,9 @@ export class EngineSession {
         this.dirty = true
         break
       }
+      case 'Layer.missingGeometryArguments':
+        this.layerObjects!.cast(args[0])
+        throw new TjsError('TJSBadParamCount')
       case 'Layer.position':
       case 'Layer.bounds': {
         const id = number(0), previousWindow = this.layerWindow(id),
@@ -5749,8 +5752,12 @@ export class EngineSession {
         // is no callback between the two coordinates or before final sizing.
         break
       }
-      case 'Layer.resize': {
-        const id = number(0), layer = this.layers.get(id), width = number(1), height = number(2),
+      case 'Layer.resize':
+      case 'Layer.resizeToImage': {
+        const fitImage = operation === 'Layer.resizeToImage',
+          id = fitImage ? this.layerObjects!.cast(args[0]).id : number(0), layer = this.layers.get(id),
+          bitmap = fitImage ? this.layers.bitmap(id) : undefined,
+          width = bitmap?.width ?? clipInteger(1), height = bitmap?.height ?? clipInteger(2),
           changed = layer.width !== width || layer.height !== height, previousWindow = this.layerWindow(id)
         this.layers.resize(id, width, height)
         if (changed) {
@@ -6000,7 +6007,7 @@ export class EngineSession {
         break
       }
       case 'Layer.resizeImage': {
-        const id = number(0), bitmap = this.layers.bitmap(id), width = number(1), height = number(2),
+        const id = number(0), bitmap = this.layers.bitmap(id), width = clipInteger(1), height = clipInteger(2),
           changed = bitmap.width !== width || bitmap.height !== height, previousWindow = this.layerWindow(id),
           layer = this.layers.get(id), oldWidth = layer.width, oldHeight = layer.height,
           oldImageLeft = layer.imageLeft, oldImageTop = layer.imageTop
@@ -6029,7 +6036,7 @@ export class EngineSession {
           this.invalidateLayer(number(0))
         break
       case 'Layer.imagePos':
-        this.layers.imagePosition(number(0), number(1), number(2))
+        this.layers.imagePosition(number(0), clipInteger(1), clipInteger(2))
         this.invalidateLayer(number(0))
         break
       case 'Layer.clip': {
@@ -6381,7 +6388,7 @@ export class EngineSession {
       default:
         throw new Error(`Unsupported host API: ${operation}`)
     }
-    if (['Layer.create', 'Layer.finish', 'Layer.abort', 'Layer.set', 'Layer.resize', 'Layer.bounds', 'Layer.image',
+    if (['Layer.create', 'Layer.finish', 'Layer.abort', 'Layer.set', 'Layer.resize', 'Layer.resizeToImage', 'Layer.bounds', 'Layer.image',
       'Layer.resizeImage', 'Layer.assignImages', 'Menu.create', 'Menu.finish', 'Menu.abort',
       'Menu.set', 'Menu.insert', 'Menu.remove'].includes(operation))
       await this.synchronizeWindowGeometry()

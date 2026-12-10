@@ -117,10 +117,10 @@ test('a playing streamed Wave or CD seek prepares its startup PCM before committ
         release.resolve(); const selected = await pending
         assert.equal(selected.sourceReady, true); assert.equal(selected.snapshot?.position, target)
         assert.equal(selected.snapshot?.status, 'play'); assert.equal(events.length, 0)
-        // Wave's one-second rolling horizon may remain held beyond the
-        // prepared half-second; CD keeps its existing three-page prefetch.
+        // The one-second rolling horizon may remain held beyond the
+        // prepared half-second, for both Wave and virtual CD playback.
         // Neither path may settle more pages, tick silence or drop a prefix.
-        if (kind === 'wave') await observed(t.signal, laterEntered.promise)
+        await observed(t.signal, laterEntered.promise)
         output.length = 0; clock.advance(300)
         assert.deepEqual(output, Array(14400).fill(.5))
         assert.equal(audio.mixer.snapshot(1).position, target + 14400)
@@ -133,7 +133,7 @@ test('a playing streamed Wave or CD seek prepares its startup PCM before committ
   }
 })
 
-test('old Wave background prefetch cannot evict a destination startup window between real render quanta', () => {
+test('old Wave or CD background prefetch cannot evict a destination startup window between real render quanta', () => {
   const stale = new StreamPcm(1, { kind: 'stream', streamId: 1, sampleRate: 48000, sampleCount: 576000,
     channels: 1, bits: 16, loops: emptyLoops(), initial: [] })
   assert.equal(stale.readyForPlaybackSeek(192007, 24000, 5), false)
@@ -144,13 +144,13 @@ test('old Wave background prefetch cannot evict a destination startup window bet
   assert.equal(stale.preparingPlaybackSeek(50.5), true, 'An older deadline cannot clear a newer seek attempt')
   assert.equal(stale.preparingPlaybackSeek(51), false)
   assert(stale.inspect().pending <= 4)
-  for (const rate of [48000, 384000]) {
+  for (const kind of ['wave', 'cdda'] as const) for (const rate of [48000, 384000]) {
     const target = 192007, mixer = new AudioMixer(48000),
       asset: StreamingPcmAsset = { kind: 'stream', streamId: 1, sampleRate: rate, sampleCount: 576000,
         channels: 1, bits: 16, loops: emptyLoops(),
         initial: Array.from({ length: rate === 48000 ? 12 : 11 }, (_, page) => ({ position: page * 4096, data: [new Float32Array(4096).fill(.25)] })) }
     try {
-      mixer.command({ op: 'load', id: 1, kind: 'wave', asset, settings: defaultSoundSettings() })
+      mixer.command({ op: 'load', id: 1, kind, asset, settings: defaultSoundSettings() })
       mixer.command({ op: 'play', id: 1 })
       const destinations: number[] = [], lateOld: PcmReadRequest[] = [],
         supply = (request: PcmReadRequest) => mixer.command({ op: 'streamData', request,
@@ -205,6 +205,103 @@ test('old Wave background prefetch cannot evict a destination startup window bet
         assert(mixer.inspectStreams().pending <= 4)
       }
       assert(readPages.size > 32)
+    } finally { mixer.command({ op: 'shutdown' }) }
+  }
+})
+
+test('CD playback keeps exact stereo PCM through a delayed post-seek page and a bounded whole-track loop', () => {
+  // Batch 200's three MP3 recordings stopped at 1789950 for 674 frames:
+  // page 1789952 was requested ~182 ms before use; the next replies were
+  // observed ~197 ms later (the archive timestamps message receipt).
+  // Model a single 200 ms read at that same page, not a faster decoder or a
+  // relaxed spectrum. Other replies remain immediate, like the recording.
+  const rate = 44100, target = 40 * rate, count = target + 2 * rate + 137,
+    value = (channel: number, frame: number) => channel === 0 ? .125 + (frame % 257) / 4096 : -.25 + (frame % 127) / 4096,
+    planes = (position: number, frames: number) => [0, 1].map((channel) =>
+      Float32Array.from({ length: frames }, (_, at) => value(channel, position + at)))
+  for (const looping of [false, true]) {
+    const mixer = new AudioMixer(rate), events: AudioEvent[] = [],
+      asset: StreamingPcmAsset = { kind: 'stream', streamId: 1, sampleRate: rate, sampleCount: count,
+        channels: 2, bits: 32, loops: emptyLoops(),
+        initial: [0, 4096].map((position) => ({ position, data: planes(position, 4096) })) },
+      supply = (request: PcmReadRequest) => {
+        assert(request.position + request.frames <= count)
+        mixer.command({ op: 'streamData', request, data: planes(request.position, request.frames) })
+      }
+    let held: { request: PcmReadRequest; due: number } | undefined, delayed = false, elapsed = 0
+    try {
+      mixer.command({ op: 'load', id: 1, kind: 'cdda', asset, settings: { ...defaultSoundSettings(), looping } })
+      mixer.command({ op: 'play', id: 1 })
+      for (const request of mixer.takeStreamRequests()) supply(request)
+      let ready = false
+      for (let attempt = 0; attempt < 8; attempt++) {
+        const result = mixer.command({ op: 'seekSource', id: 1, streamId: 1, position: target })
+        assert.equal(result.events.length, 0)
+        if (result.sourceReady) { ready = true; break }
+        for (const request of mixer.takeStreamRequests()) supply(request)
+      }
+      assert.equal(ready, true); assert.equal(mixer.snapshot(1).position, target)
+      const epoch = mixer.snapshot(1).epoch, outputFrames = count - target + 1024
+      while (elapsed < outputFrames) {
+        if (held && elapsed >= held.due) { supply(held.request); held = undefined }
+        for (const request of mixer.takeStreamRequests()) {
+          if (!delayed && request.position === 1789952) {
+            delayed = true; held = { request, due: elapsed + Math.ceil(rate * .2) }
+          } else supply(request)
+        }
+        const frames = Math.min(128, outputFrames - elapsed), left = new Float32Array(frames), right = new Float32Array(frames)
+        events.push(...mixer.render(left, right))
+        for (let at = 0; at < frames; at++) {
+          const source = target + elapsed + at, position = looping ? source % count : source
+          assert.equal(left[at], position < count ? value(0, position) : 0, `left at output ${elapsed + at}`)
+          assert.equal(right[at], position < count ? value(1, position) : 0, `right at output ${elapsed + at}`)
+        }
+        elapsed += frames
+        assert.equal(mixer.snapshot(1).position, looping ? (target + elapsed) % count : Math.min(count, target + elapsed))
+        assert.equal(mixer.snapshot(1).epoch, epoch)
+        assert(mixer.inspectStreams().bytes <= 16 * 4096 * 2 * 4)
+        assert(mixer.inspectStreams().pending <= 4)
+      }
+      assert.equal(delayed, true); assert.equal(held, undefined)
+      assert.equal(mixer.snapshot(1).status, looping ? 'play' : 'stop')
+      assert.deepEqual(events.map((event) => event.type), looping ? [] : ['ended'])
+      mixer.command({ op: 'stop', id: 1 })
+      assert.equal(mixer.snapshot(1).position, 0)
+    } finally { mixer.command({ op: 'shutdown' }); assert.equal(mixer.inspectStreams().voices, 0) }
+  }
+  // At high sample rates the forward window and loop head must fit together;
+  // endlessly refetching one end would evict the other before actual playback.
+  for (const kind of ['wave', 'cdda'] as const) {
+    const highRate = 384000, sampleCount = 80 * 4096 + 137, mixer = new AudioMixer(highRate),
+      start = sampleCount - 14 * 4096 + 1, requested = new Set<number>(),
+      asset: StreamingPcmAsset = { kind: 'stream', streamId: 1, sampleRate: highRate, sampleCount,
+        channels: 1, bits: 32, loops: emptyLoops(), initial: [] }
+    try {
+      mixer.command({ op: 'load', id: 1, kind, asset, settings: { ...defaultSoundSettings(), looping: true } })
+      mixer.command({ op: 'set', id: 1, property: 'position', value: start })
+      for (let round = 0; round < 8; round++) {
+        const reads = mixer.takeStreamRequests()
+        if (!reads.length) break
+        for (const request of reads) {
+          assert.equal(requested.has(request.position), false, 'Loop preparation must not evict and request its own pages again')
+          requested.add(request.position)
+          mixer.command({ op: 'streamData', request, data: [new Float32Array(request.frames).fill(.25)] })
+        }
+        mixer.command({ op: 'set', id: 1, property: 'position', value: start })
+      }
+      assert(requested.size <= 16)
+      mixer.command({ op: 'play', id: 1 })
+      // The initial window may stop before the last partial page. Normal
+      // sequential quantum prefetch fills it before the actual endpoint.
+      for (let elapsed = 0; elapsed < 15 * 4096; elapsed += 128) {
+        for (const request of mixer.takeStreamRequests())
+          mixer.command({ op: 'streamData', request, data: [new Float32Array(request.frames).fill(.25)] })
+        const left = new Float32Array(128), right = new Float32Array(128)
+        assert.deepEqual(mixer.render(left, right), [])
+        assert.deepEqual(left, new Float32Array(128).fill(.25)); assert.deepEqual(left, right)
+        assert(mixer.inspectStreams().bytes <= 16 * 4096 * 4); assert(mixer.inspectStreams().pending <= 4)
+      }
+      assert.equal(mixer.snapshot(1).position, (start + 15 * 4096) % sampleCount)
     } finally { mixer.command({ op: 'shutdown' }) }
   }
 })

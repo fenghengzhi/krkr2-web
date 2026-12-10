@@ -3,6 +3,7 @@ import { readFile } from 'node:fs/promises'
 import { test, expect } from '../helpers/library-browser.ts'
 import { combinedLauncherDistribution, combinedLauncherPaths, combinedLauncherStory, combinedLauncherObserver } from '../helpers/combined-launcher.ts'
 import { distributionZip, member } from '../helpers/deflated-distribution.ts'
+import { centralRecords } from '../helpers/zip-fixtures.ts'
 
 for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
   test(`${backend}/${binary ? 'bytecode observer' : 'source observer'}: a combined game beside installer and tools restores its clicked KAG route from the library`, async ({ page }, info) => {
@@ -12,7 +13,7 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
     page.on('pageerror', (error) => errors.push(error.message))
     await page.goto(`/?backend=${backend}`)
     test.skip(backend === 'jspi' && !await page.evaluate(() => 'Suspending' in WebAssembly), 'JSPI unavailable')
-    const fixture = await combinedLauncherDistribution(binary), collection = await combinedLauncherDistribution(binary, true),
+    const fixture = await combinedLauncherDistribution(binary, false, true), collection = await combinedLauncherDistribution(binary, true, true),
       title = `Combined KAG ${backend} ${binary ? 'compiled' : 'source'}`,
       item = page.locator('.library-game').filter({ has: page.getByRole('heading', { name: title, exact: true }) }),
       canvas = page.locator('#stage canvas[data-window-id]')
@@ -89,6 +90,13 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
       await expect.poll(() => page.workers().filter((worker) => worker.url().includes('session.worker')).length).toBe(0)
     }
     try {
+      for (const game of [fixture, collection]) {
+        const records = centralRecords(game.bytes).records
+        expect(records.map(record => record.name)).toEqual(game.evidence.zipEntryNames)
+        expect(records[0]!.name).toBe('./')
+        expect(game.bytes.readUInt32LE(records[0]!.at + 38)).toBe(((0x41ed << 16) | 0x10) >>> 0)
+        expect(records.some(record => record.name === './Release/Game.exe')).toBe(true)
+      }
       await page.locator('#project-mode').selectOption('auto')
       await page.locator('#project-exe-directory').fill(''); await page.locator('#project-executable').fill('')
       await page.locator('#files').setInputFiles({ name: 'combined-edition.zip', mimeType: 'application/zip', buffer: fixture.bytes })
@@ -161,7 +169,7 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
     const reports = [
       () => info.attach('combined-launcher-observations', { body: JSON.stringify({ backend, binary,
         input: fixture.evidence, collection: collection.evidence, observations, errors,
-        scope: 'Automatic multi-EXE ZIP startup followed by choosing its inner Game.exe, its program directory beside manuals, and an explicit multi-game ZIP plus inner directory beside a second package. Original KAG route/save/load link clicks, exact launcher/configuration/storage paths, unchanged bookmark bytes and persistent-library reopen. Only the authored observer is compiled; no native EXE executes.' }, null, 2), contentType: 'application/json' }),
+        scope: 'ZIP with an explicit ./ root directory, nested relative directories and ./Release/ file names. Automatic multi-EXE startup followed by choosing its inner Game.exe, its program directory beside manuals, and an explicit multi-game ZIP plus inner directory beside a second package. Original KAG route/save/load link clicks, exact normalized launcher/configuration/storage paths, unchanged bookmark bytes and persistent-library reopen. Only the authored observer is compiled; no native EXE executes.' }, null, 2), contentType: 'application/json' }),
       () => info.attach('combined-launcher-input', { body: fixture.bytes, contentType: 'application/zip' }),
       () => info.attach('combined-collection-input', { body: collection.bytes, contentType: 'application/zip' }),
       () => info.attach('combined-launcher-authored-source', { body: combinedLauncherStory + '\n' + combinedLauncherObserver, contentType: 'text/plain' }),

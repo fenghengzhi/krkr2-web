@@ -304,7 +304,42 @@ try {
    rotationDifferences.push({size,angle,style,shadow,index:i,axisRectangle:expected[i],originalRotate:originalRotate[i]});break;
   }
   let mismatch=-1;for(let i=0;i<expected.length;i++)if(expected[i]!==placed[i]){mismatch=i;break;}
-  if(mismatch!==-1)observations.mismatch={index:mismatch,expected:expected[mismatch],actual:placed[mismatch]};
+  if(mismatch!==-1){
+   observations.mismatch={index:mismatch,expected:expected[mismatch],actual:placed[mismatch]};
+   // Failure-only evidence distinguishes an insufficient bitmap boundary
+   // from internal glyph/decoration/shadow blending. Keep the full comparison.
+   const channels=[0,0,0,0],maxDelta=[0,0,0,0];
+   let pixels=0,left=512,top=512,right=-1,bottom=-1,edgePixels=0,outsidePixels=0,
+    expectedAlphaOutside=0,expectedAlphaAtEdge=0,actualAlphaAtEdge=0;
+   for(let y=0;y<512;y++)for(let x=0;x<512;x++){
+    const at=(y*512+x)*4,inside=x>=x0&&y>=y0&&x<x0+actual.width&&y<y0+actual.height,
+     edge=inside&&(x===x0||y===y0||x===x0+actual.width-1||y===y0+actual.height-1);
+    if(!inside&&expected[at+3])expectedAlphaOutside++;
+    if(edge){if(expected[at+3])expectedAlphaAtEdge++;if(placed[at+3])actualAlphaAtEdge++;}
+    let different=false;
+    for(let c=0;c<4;c++)if(expected[at+c]!==placed[at+c]){
+     channels[c]++;maxDelta[c]=Math.max(maxDelta[c],Math.abs(expected[at+c]-placed[at+c]));different=true;
+    }
+    if(different){
+     pixels++;left=Math.min(left,x);top=Math.min(top,y);right=Math.max(right,x);bottom=Math.max(bottom,y);
+     if(edge)edgePixels++;if(!inside)outsidePixels++;
+    }
+   }
+   const firstPixel=Math.floor(mismatch/4),firstX=firstPixel%512,firstY=Math.floor(firstPixel/512),
+    cropX=Math.max(0,firstX-8),cropY=Math.max(0,firstY-8),
+    cropWidth=Math.min(512,cropX+17)-cropX,cropHeight=Math.min(512,cropY+17)-cropY,
+    crop=(rgba)=>{
+     const values=[];
+     for(let y=0;y<cropHeight;y++)values.push(...rgba.subarray(((cropY+y)*512+cropX)*4,((cropY+y)*512+cropX+cropWidth)*4));
+     return values;
+    };
+   observations.rasterDifference={pixels,channelCount:channels.reduce((sum,count)=>sum+count,0),channelOrder:'RGBA',channels,maxDelta,
+    bounds:{x:left,y:top,width:right-left+1,height:bottom-top+1},
+    rasterBounds:{x:x0,y:y0,width:actual.width,height:actual.height},
+    edgePixels,outsidePixels,expectedAlphaOutside,expectedAlphaAtEdge,actualAlphaAtEdge,
+    first:{x:firstX,y:firstY,channel:mismatch%4},
+    crop:{x:cropX,y:cropY,width:cropWidth,height:cropHeight,reference:crop(expected),actual:crop(placed)}};
+  }
   check(mismatch===-1,'Complete decorated raster '+JSON.stringify(observations.case));
   if(angle===0&&!shadow&&(style&1)){
    const oldBottom=Math.ceil(Math.max(size,baseline+metrics.actualBoundingBoxDescent)+1);

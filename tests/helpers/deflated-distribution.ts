@@ -3,10 +3,16 @@ import { crc32, createDeflateRaw, deflateRawSync } from 'node:zlib'
 import { longCompressedWave, xp3BackSample, xp3FarSample } from './xp3-segment-fixtures.ts'
 import { xp3Fixture } from './xp3-fixtures.ts'
 
-interface ZipMember { name: string; size: number; crc: number; packed: Buffer }
+interface ZipMember { name: string; size: number; crc: number; packed: Buffer; method?: 0 | 8; madeBy?: number; attributes?: number }
 export function member(name: string, bytes: Uint8Array | string): ZipMember {
   const plain = typeof bytes === 'string' ? Buffer.from(bytes) : bytes
   return { name, size: plain.length, crc: crc32(plain), packed: deflateRawSync(plain) }
+}
+
+/** A normal empty ZIP directory, with independently authored DOS/Unix flags. */
+export function directoryMember(name: string, unix = true): ZipMember {
+  return { name, size: 0, crc: 0, packed: Buffer.alloc(0), method: 0,
+    madeBy: unix ? 0x0314 : 20, attributes: unix ? ((0x41ed << 16) | 0x10) >>> 0 : 0x10 }
 }
 
 // Standard single-disk ZIP with independent Node/zlib method-8 payloads.
@@ -16,11 +22,12 @@ export function distributionZip(files: readonly ZipMember[]): Buffer {
   for (const file of files) {
     const name = Buffer.from(file.name), local = Buffer.alloc(30), record = Buffer.alloc(46)
     local.writeUInt32LE(0x04034b50); local.writeUInt16LE(20, 4)
-    local.writeUInt16LE(0x800, 6); local.writeUInt16LE(8, 8)
+    local.writeUInt16LE(0x800, 6); local.writeUInt16LE(file.method ?? 8, 8)
     local.writeUInt32LE(file.crc, 14); local.writeUInt32LE(file.packed.length, 18)
     local.writeUInt32LE(file.size, 22); local.writeUInt16LE(name.length, 26)
-    record.writeUInt32LE(0x02014b50); record.writeUInt16LE(20, 4)
+    record.writeUInt32LE(0x02014b50); record.writeUInt16LE(file.madeBy ?? 20, 4)
     local.copy(record, 6, 4, 28); record.writeUInt32LE(offset, 42)
+    record.writeUInt32LE(file.attributes ?? 0, 38)
     bodies.push(local, name, file.packed); records.push(record, name)
     offset += local.length + name.length + file.packed.length
   }

@@ -246,8 +246,16 @@ export async function readZip(source: ByteSource, codecs: ZipCodecs,
     offset = address(startDisk, offset)
     bounds(offset, 30, centralOffset)
     const decoded = await filename(rawName, flags, extra, codecs),
-      name = normalizePath(decoded),
-      unix = madeBy >>> 8 === 3 ? (attributes >>> 16) & 0xf000 : 0
+      unix = madeBy >>> 8 === 3 ? (attributes >>> 16) & 0xf000 : 0,
+      // In Shift_JIS, 0x5c may finish a character such as ソ. Classify an
+      // actual decoded separator before normalization removes a trailing slash.
+      directory = /[\\/]$/.test(decoded) || !!(attributes & 16) || unix === 0x4000,
+      // Ordinary directory writers can include the selected '.' itself as
+      // './'. It is metadata for the import root, never an empty file key.
+      // Only an empty relative dot directory gets this exception; regular
+      // file types and all other paths retain the existing normalization.
+      relativeRoot = directory && size === 0 && (unix === 0 || unix === 0x4000) && /^\.(?:[\\/]\.)*[\\/]?$/.test(decoded),
+      name = normalizePath(decoded, relativeRoot)
     entries.push({
       name,
       rawName,
@@ -258,9 +266,7 @@ export async function readZip(source: ByteSource, codecs: ZipCodecs,
       size,
       offset,
       zip64,
-      // In Shift_JIS, 0x5c may finish a character such as ソ. Classify an
-      // actual decoded separator before normalization removes a trailing slash.
-      directory: /[\\/]$/.test(decoded) || !!(attributes & 16) || unix === 0x4000,
+      directory,
       symlink: unix === 0xa000,
     })
   }

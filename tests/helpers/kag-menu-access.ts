@@ -21,9 +21,17 @@ export const menuAccessStory = String.raw`*title|Keyboard title
 [jump target=*checkpoint]
 `
 
+// The constructor loads system variables and builds bookmark menu captions
+// before AfterInit2. Configure the save namespace through its stock hook.
+export const menuAccessConfigSource = String.raw`
+function KAGWindow_config_override(){
+ saveThumbnail=false;saveDataMode="";dataName="keyboard";saveDataLocation=System.dataPath;
+}
+`
+
 export const menuAccessGameSource = String.raw`
-kag.saveThumbnail=false;kag.saveDataMode="";kag.dataName="keyboard";kag.saveDataLocation=System.dataPath;
 kag.goToStartMenuItem.shortcut="Shift+Esc";
+kag.showHistoryMenuItem.shortcut="Ctrl+;";
 var keyboardActions="";
 var keyboardMenu=new MenuItem(kag,"Access(&Z)");kag.menu.add(keyboardMenu);
 var keyboardOnce=new MenuItem(kag,"Once(&O)"),keyboardDisabled=new MenuItem(kag,"Disabled(&D)"),

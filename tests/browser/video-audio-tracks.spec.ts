@@ -11,8 +11,22 @@ import { pointerPixel } from '../helpers/pointer-pixel.ts'
 import { installHandoffReadbacks, type ProbeWindow } from '../helpers/video-handoff-capture.ts'
 import { installVideoSeekRegistrations, observeVideoSeekRegistrations } from '../helpers/video-seek-registration.ts'
 
-async function audible(page: Page, frequency: number) {
-  await page.locator('canvas').scrollIntoViewIfNeeded()
+async function audible(page: Page, frequency: number, viewports: unknown[]) {
+  const canvas = page.locator('canvas[data-window-id]'), rectangle = () => canvas.evaluate((node) => {
+    const box = node.getBoundingClientRect()
+    return { left: box.left, top: box.top, right: box.right, bottom: box.bottom,
+      width: box.width, height: box.height, viewportWidth: innerWidth, viewportHeight: innerHeight }
+  }), inside = (box: Awaited<ReturnType<typeof rectangle>>) => box.width > 0 && box.height > 0 &&
+    box.left >= 0 && box.top >= 0 && box.right <= box.viewportWidth && box.bottom <= box.viewportHeight
+  await expect(canvas).toBeVisible()
+  const before = await rectangle(), scrolled = !inside(before)
+  // The actual bilingual switch already returned while Firefox's subsequent
+  // Playwright stability wait never finished. Audio observation needs the
+  // real visible canvas, not a second animation-frame stability barrier.
+  if (scrolled) await canvas.evaluate((node) => node.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'instant' }))
+  const after = await rectangle()
+  viewports.push({ frequency, before, scrolled, after })
+  expect(inside(after), 'The complete game canvas is in the viewport before observing its sound').toBe(true)
   await expect(async () => {
     const button = page.getByRole('button', { name: '播放视频', exact: true })
     if (await button.isVisible()) await button.click({ timeout: 500 })
@@ -39,7 +53,7 @@ for (const container of ['multitrack', 'fragmented', 'interleaved', 'inherited',
       } : undefined
     const tones = reference?.fixtures[0]?.audioTracks.map((track) => track.tone) ?? [440, 880]
     if (bilingual) { expect(reference?.complete).toBe(true); expect([...tones].sort()).toEqual([440, 880]) }
-    const failures: unknown[] = [], errors: string[] = [], inheritedPictures: unknown[] = [],
+    const failures: unknown[] = [], errors: string[] = [], inheritedPictures: unknown[] = [], viewports: unknown[] = [],
       observations: { stage: string; value: VideoAudioObservation }[] = [],
       capture = async (stage: string) => observations.push({ stage, value: await observeVideoAudio(page) }),
       source = String.raw`
@@ -77,7 +91,7 @@ Debug.message("tracks-ready="+movie.numberOfAudioStream+","+movie.enabledAudioSt
       await expect(page.locator('#logs')).toContainText('tracks-ready=2,0', bilingual ? { timeout: 90000 } : {})
       await expect(page.locator('#evaluate')).toBeEnabled()
       if ((await page.locator('#sound-toggle').textContent()) === '开启声音') await page.locator('#sound-toggle').click()
-      await audible(page, tones[0]!)
+      await audible(page, tones[0]!, viewports)
       await capture('initial-' + tones[0])
       // Keep both clock samples inside one real TJS operation. Starting well
       // into the file makes a restart at zero fail even if its tone is correct.
@@ -86,14 +100,14 @@ Debug.message("tracks-ready="+movie.numberOfAudioStream+","+movie.enabledAudioSt
         await page.mouse.click(point.x, point.y)
         await expect(page.getByText('dub-choice:1,play,1', { exact: true })).toBeVisible({ timeout: 30000 })
       } else await evaluate(page, '(function(){movie.position=2000;var before=movie.position;movie.selectAudioStream(1);var after=movie.position;Debug.message("playing-switch-position="+before+","+after);return movie.enabledAudioStream+","+movie.status+","+(before>=2000 && after>=before-1 && after<=before+1000);})()', '1,play,1')
-      await audible(page, tones[1]!)
+      await audible(page, tones[1]!, viewports)
       await capture('selected-' + tones[1])
       await evaluate(page, '(function(){movie.audioVolume=0;return movie.enabledAudioStream;})()', '1')
       await expect.poll(async () => Math.max(0, ...(await observeVideoAudio(page)).graphs.map((graph) => graph.peak))).toBeLessThan(0.001)
       await capture('disabled')
       const disabledUrls = (await observeVideoAudio(page)).createdUrls
       await evaluate(page, '(function(){movie.enabledAudioStream=1;movie.audioVolume=100000;return movie.enabledAudioStream;})()', '1')
-      await audible(page, tones[1]!)
+      await audible(page, tones[1]!, viewports)
       expect((await observeVideoAudio(page)).createdUrls).toBe(disabledUrls)
 
       // A paused switch must retain the same presented video frame. The layer
@@ -146,18 +160,18 @@ Debug.message("tracks-ready="+movie.numberOfAudioStream+","+movie.enabledAudioSt
       await expect(page.locator('video[data-video-id]')).toHaveCount(1)
       await capture('paused-switch')
       await evaluate(page, '(function(){movie.playRate=2;movie.play();return movie.playRate;})()', '2')
-      await audible(page, 2 * tones[0]!)
+      await audible(page, 2 * tones[0]!, viewports)
       await capture('track-' + tones[0] + '-at-double-rate')
       // The MPEG contains an intentional half-second of silence. Keep the
       // loop in the audible part of each fixture when measuring its language.
       const loop = bilingual ? [16, 38] : [6, 18]
       await evaluate(page, `(function(){movie.playRate=1;movie.selectAudioStream(1);movie.setSegmentLoop(${loop[0]},${loop[1]});return movie.enabledAudioStream;})()`, '1')
-      await audible(page, tones[1]!)
+      await audible(page, tones[1]!, viewports)
       await expect(page.locator('#logs')).toContainText('track-period=3')
       await page.locator('#pause').click()
       await expect.poll(() => page.locator('video[data-video-id]').evaluate((node) => (node as HTMLVideoElement).paused)).toBe(true)
       await page.locator('#pause').click()
-      await audible(page, tones[1]!)
+      await audible(page, tones[1]!, viewports)
       await capture('segment-loop-resumed')
       expect((await observeVideoAudio(page)).liveUrls).toBe(1)
       await page.locator('#stop').click()
@@ -185,7 +199,7 @@ Debug.message("tracks-ready="+movie.numberOfAudioStream+","+movie.enabledAudioSt
         try { await info.attach(attachment, { body: gzipSync(bytes), contentType: 'application/gzip' }) }
         catch (error) { failures.push(error) }
       }
-      await info.attach('video-track-output', { body: JSON.stringify({ backend, binary, container, observations, errors,
+      await info.attach('video-track-output', { body: JSON.stringify({ backend, binary, container, observations, errors, viewports,
         media, registrations, inheritedPictures: inherited ? inheritedPictures : undefined,
         production: fragmented ? production : undefined,
         productionDropped: readbacks && 'dropped' in readbacks ? readbacks.dropped : undefined,
