@@ -3,7 +3,7 @@ import { crc32, createDeflateRaw, deflateRawSync } from 'node:zlib'
 import { longCompressedWave, xp3BackSample, xp3FarSample } from './xp3-segment-fixtures.ts'
 import { xp3Fixture } from './xp3-fixtures.ts'
 
-interface ZipMember { name: string; size: number; crc: number; packed: Buffer; method?: 0 | 8; madeBy?: number; attributes?: number }
+interface ZipMember { name: string; size: number; crc: number; packed: Buffer; method?: 0 | 8 | 20 | 93; madeBy?: number; attributes?: number }
 export function member(name: string, bytes: Uint8Array | string): ZipMember {
   const plain = typeof bytes === 'string' ? Buffer.from(bytes) : bytes
   return { name, size: plain.length, crc: crc32(plain), packed: deflateRawSync(plain) }

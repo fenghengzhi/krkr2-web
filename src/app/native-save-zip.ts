@@ -10,7 +10,7 @@ export function createNativeSaveZipPicker(root: HTMLElement, options: {
 }) {
   root.innerHTML = `
     <button type="button" id="choose-save-zip" class="file-button secondary" disabled>从 ZIP 中选择存档目录</button>
-    <input id="save-directory-zip" type="file" accept=".zip,application/zip" hidden>
+    <input id="save-directory-zip" type="file" accept=".zip,.zipx,application/zip" hidden>
     <button type="button" id="choose-save-backup" class="file-button secondary" disabled>从浏览器备份选择存档目录</button>
     <input id="save-directory-backup" type="file" accept=".json,application/json" hidden>
     <section id="save-zip-panel" aria-label="导入 ZIP 中的存档目录" hidden>

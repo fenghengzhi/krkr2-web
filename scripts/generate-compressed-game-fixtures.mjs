@@ -1,7 +1,7 @@
 import { spawnSync } from 'node:child_process'
-import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
+import { compressedGameFixtureInputs } from './compressed-game-inputs.mjs'
 
 /** Independent standard-library authors share only their game inputs and readback checks. */
 export async function generateCompressedGameFixtures(codec) {
@@ -9,13 +9,10 @@ export async function generateCompressedGameFixtures(codec) {
   if (process.env.GITHUB_ACTIONS !== 'true' || process.env.RUNNER_ENVIRONMENT !== 'github-hosted')
     throw new Error('Independent ZIP ' + codec.toUpperCase() + ' authoring requires a GitHub-hosted runner')
 
-  const { customEntryDistribution } = await import('../tests/helpers/custom-entry-distribution.ts'),
-    { nativeSdkSaveFiles, nativeSdkSaveReference } = await import('../tests/helpers/native-saves.ts'),
-    { bzip2LargeSize, bzip2PatternBytes, bzip2PatternBlock } = await import('../tests/helpers/bzip2-game.ts'),
-    directory = resolve('out/verification/' + codec + '-games'), hash = bytes => createHash('sha256').update(bytes).digest('hex'),
-    seed = bzip2PatternBlock(), manifest = { version: 1, codec, method: codec === 'bzip2' ? 12 : 14, status: 'generating', commit: process.env.GITHUB_SHA,
-      python: '', records: [], commands: [], nativeReference: nativeSdkSaveReference,
-      large: { size: bzip2LargeSize, blockBytes: bzip2PatternBytes, seedSha256: hash(seed) },
+  const inputs = await compressedGameFixtureInputs(), directory = resolve('out/verification/' + codec + '-games'),
+    manifest = { version: 1, codec, method: codec === 'bzip2' ? 12 : 14, status: 'generating', commit: process.env.GITHUB_SHA,
+      python: '', records: [], commands: [], nativeReference: inputs.nativeReference,
+      large: inputs.large,
       scope: 'System Python zipfile.ZIP_' + codec.toUpperCase() + ' author and independent readback. Original KAG bytes and fixed SDK parser bookmark are unchanged. The large member is streamed, never retained as a whole plain file.' }
   mkdirSync(directory, { recursive: true })
   const save = () => writeFileSync(join(directory, 'manifest.json'), JSON.stringify(manifest, null, 2) + '\n')
@@ -23,19 +20,8 @@ export async function generateCompressedGameFixtures(codec) {
   save()
   try {
     temporary = mkdtempSync(join(process.env.RUNNER_TEMP, 'krkr-' + codec + '-'))
-    const games = [], reference = []
-    for (const binary of [false, true]) {
-      const id = binary ? 'bytecode' : 'source', fixture = await customEntryDistribution(binary), file = join(temporary, id + '-base.zip')
-      writeFileSync(file, fixture.bytes)
-      games.push({ id, file, inputs: fixture.evidence.files, originalSha256: fixture.evidence.originalSha256 })
-    }
-    for (const [name, bytes] of nativeSdkSaveFiles()) {
-      const file = join(temporary, name); writeFileSync(file, bytes)
-      reference.push({ name, file, size: bytes.length, sha256: hash(bytes) })
-    }
-    const seedFile = join(temporary, 'pattern.bin'), input = join(temporary, 'inputs.json')
-    writeFileSync(seedFile, seed)
-    writeFileSync(input, JSON.stringify({ codec, games, reference, seedFile, largeSize: bzip2LargeSize }))
+    const input = join(temporary, 'inputs.json')
+    writeFileSync(input, JSON.stringify({ codec, ...await inputs.prepare(temporary) }))
     const python = String.raw`
 import sys,json,zipfile,hashlib,zlib,struct,bz2,platform
 from pathlib import Path

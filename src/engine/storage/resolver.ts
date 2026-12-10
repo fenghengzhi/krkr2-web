@@ -3,6 +3,7 @@ import type { CddaDiscs } from './cdda.ts'
 import { resourceReadBounds } from './resource-source.ts'
 import { StorageArchives, type OpenArchive } from './archives.ts'
 import { TvpError } from '../system/tvp-error.ts'
+import { isArchiveName } from '../../formats/archive-names.ts'
 
 import { discAddress, discStoragePath, extractStorageName, nativeDiscPath, normalizeResourcePath, parseStoragePath, storageDirectoryPath } from './public-path.ts'
 
@@ -362,7 +363,7 @@ export class StorageResolver {
         // materializing it. An embedding's ordinary read-only image or sound
         // must not be read in full to look for an unrelated optional asset.
         if (aliasSearch === 'identified' && !raw.source && !raw.archiveKind && mounted.archiveAliases !== true &&
-            !this.archives.recognized(raw) && !/\.(?:xp3|zip|exe)$/i.test(raw.name)) continue
+            !this.archives.recognized(raw) && !isArchiveName(raw.name)) continue
         if (raw.source && this.reader.probeArchive && !await this.archives.candidate(raw)) continue
         const index = await this.archives.open(raw)
         if (index) for (const [name, resource] of index.entries) {
@@ -488,7 +489,7 @@ export class StorageResolver {
         if (child.directory) directories.push(childPath + '/')
         else {
           entries.push({ name: childPath, size: child.size })
-          if (/\.(?:xp3|zip|exe)$/i.test(child.name)) directories.push(childPath + '>')
+          if (isArchiveName(child.name)) directories.push(childPath + '>')
         }
       }
       this.check()

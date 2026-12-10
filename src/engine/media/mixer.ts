@@ -39,6 +39,13 @@ interface Fade {
   delay: number
   next: number
 }
+interface PreparedWaveSeek {
+  position: number
+  preparation?: number
+  flags: number[]
+  source: FilteredWaveSource
+  chain: AudioFilterChain
+}
 interface Voice {
   id: number
   kind: SoundKind
@@ -64,6 +71,7 @@ interface Voice {
   sourcePipeline?: boolean
   /** Ordinary self-modifying conditional SLI uses WaveImpl's 8 Hz Decode units. */
   decodeUnitFrames?: number
+  preparedSeek?: PreparedWaveSeek
   speakerMix?: StereoSpeakerMix
   expandedQuad?: boolean
   spatialGains?: readonly [number, number]
@@ -220,6 +228,7 @@ export class AudioMixer {
     activeWindows: readonly number[] = [],
     conversion = false,
     decodeUnitFrames?: number,
+    preparingSeek = false,
   ): PhaseVocoderFilter[] {
     if (filters.length > 4) throw new Error('Audio filter chain exceeds four stages')
     if (filters.length && asset.kind === 'midi') throw new Error('Audio filters require PCM audio')
@@ -255,6 +264,7 @@ export class AudioMixer {
     }
     const smooth = asset.kind !== 'midi' && asset.loops.links.some((link) => link.smooth)
     reserve(asset.channels, next, activeWindows, smooth || conversion || !!decodeUnitFrames, decodeUnitFrames)
+    if (preparingSeek) bytes += audioFilterChainMemoryBytes(asset.channels, decodeUnitFrames)
     if ((next.length || smooth) && asset.kind !== 'midi') bytes += filteredWaveSourceMemoryBytes(asset)
     for (const voice of this.voices.values()) {
       if (voice.id === id || !voice.asset) continue
@@ -266,6 +276,7 @@ export class AudioMixer {
       const otherSmooth = voice.asset.kind !== 'midi' && voice.asset.loops.links.some((link) => link.smooth)
       reserve(voice.asset.channels, connected, voice.filterChain?.windows() ?? [],
         otherSmooth || !!voice.outputConversion || !!voice.decodeUnitFrames, voice.decodeUnitFrames)
+      if (voice.preparedSeek) bytes += audioFilterChainMemoryBytes(voice.asset.channels, voice.decodeUnitFrames)
       if ((connected.length || otherSmooth) && voice.asset.kind !== 'midi')
         bytes += filteredWaveSourceMemoryBytes(voice.asset)
     }
@@ -275,6 +286,12 @@ export class AudioMixer {
   }
   command(command: MixerCommand): AudioResult {
     const start = this.pending.length
+    if (command.op === 'seekSource' && command.cancel) {
+      const voice = this.voices.get(command.id)
+      if (voice?.stream?.asset.streamId === command.streamId &&
+          voice.preparedSeek?.preparation === command.preparation) voice.preparedSeek = undefined
+      return { events: [], sourceReady: true }
+    }
     if (command.op === 'streamData') {
       this.voices.get(command.request.id)?.stream?.accept(command.request, command.data, command.error)
       return { events: [] }
@@ -409,7 +426,10 @@ export class AudioMixer {
         settings = voice.settings
       if (command.op === 'playSource' && (!voice.stream || voice.stream.asset.streamId !== command.streamId))
         throw new Error('Audio source play belongs to a retired stream')
-      if (command.op === 'play' || command.op === 'playSource') voice.stream?.finishPlaybackSeek()
+      if (command.op === 'play' || command.op === 'playSource') {
+        voice.stream?.finishPlaybackSeek()
+        voice.preparedSeek = undefined
+      }
       if ((command.op === 'play' || command.op === 'playSource') && voice.asset && (voice.status !== 'play' || voice.bufferReleased)) {
         // Conditional ordinary SLI already uses native 1/8-second Decode
         // units. StartPlay fills four of them even when Paused; decoding flag
@@ -475,6 +495,19 @@ export class AudioMixer {
         const position = command.position
         if (!Number.isFinite(position) || position < 0 || position > voice.asset!.sampleCount)
           throw new Error('Sound position is outside the stream')
+        if (command.restart || voice.preparedSeek && (voice.preparedSeek.position !== position ||
+            voice.preparedSeek.preparation !== command.preparation)) voice.preparedSeek = undefined
+        if (voice.preparedSeek || this.restartsConditionalWave(voice)) {
+          // Fixed SetSamplePosition stops the device and calls StartPlay,
+          // which decodes four units before the script can edit its flags.
+          // Keep the old public cursor/queue until the candidate is complete.
+          // This voice alone is held while its bounded pages are unavailable.
+          if (!this.primeWaveSeek(voice, position, command.preparation))
+            return { snapshot: this.snapshot(id), events: this.pending.splice(start), sourceReady: false }
+          this.prefetchStream(voice)
+          voice.epoch = this.nextEpoch++
+          return { snapshot: this.snapshot(id), events: this.pending.splice(start), sourceReady: true }
+        }
         // A playing ordinary Wave seek follows native SetSamplePosition's
         // StopPlay -> SetPosition -> StartPlay, including StartPlay's four
         // 1/8-second units. A destination page with only a few samples left
@@ -526,7 +559,14 @@ export class AudioMixer {
           else if (property === 'position') {
             if (number < 0 || number > (voice.asset?.sampleCount ?? 0))
               throw new Error('Sound position is outside the stream')
-            this.seek(voice, number)
+            const prime = !voice.stream && this.restartsConditionalWave(voice)
+            if (prime) {
+              voice.preparedSeek = undefined
+              if (!this.primeWaveSeek(voice, number)) {
+                voice.preparedSeek = undefined
+                throw new Error('Buffered Wave seek could not prepare its playback units')
+              }
+            } else this.seek(voice, number)
             // Request a public seek's destination before the next output
             // block, including while paused/stopped. Internal SLI traversal
             // keeps its own atomic range preflight instead of prefetching.
@@ -545,12 +585,14 @@ export class AudioMixer {
         if (command.index < 0 || command.index >= 16 || !Number.isInteger(command.index))
           throw new Error('Invalid wave flag')
         voice.flags[command.index] = clamp(Math.trunc(command.value), 0, 9999)
+        if (voice.preparedSeek) voice.preparedSeek.flags[command.index] = voice.flags[command.index]!
         voice.linkDirty = true
       } else if (command.op === 'resetFlags') {
         // ClearFlags holds FlagsCS once. Do not expose sixteen intermediate
         // combinations to a playing SLI branch, or replace the array borrowed
         // by a live filtered source. Already decoded PCM stays queued.
         voice.flags.fill(0)
+        voice.preparedSeek?.flags.fill(0)
         voice.linkDirty = true
       } else if (command.op === 'fade') {
         if (command.time <= 0 || command.delay < 0)
@@ -596,27 +638,44 @@ export class AudioMixer {
   private resetFilters(voice: Voice): void {
     voice.filterChain = undefined
     voice.filterSource = undefined
+    voice.preparedSeek = undefined
+  }
+  private restartsConditionalWave(voice: Voice): boolean {
+    return !!voice.decodeUnitFrames && voice.status === 'play' && !voice.settings.paused && !voice.bufferReleased
+  }
+  private primeWaveSeek(voice: Voice, position: number, preparation?: number): boolean {
+    try {
+      if (!voice.preparedSeek) {
+        this.filters(voice.id, voice.asset!, voice.filters ?? [], [], !!voice.outputConversion, voice.decodeUnitFrames, true)
+        const flags = [...voice.flags], queue = this.filterQueue(voice, position, flags)
+        voice.preparedSeek = { position, preparation, flags, ...queue }
+      }
+      const prepared = voice.preparedSeek
+      voice.filterBudget = newAudioFilterBudget(128)
+      prepared.chain.setBudget(voice.filterBudget)
+      if (!prepared.chain.prime()) return false
+      this.seek(voice, position)
+      voice.flags = prepared.flags
+      voice.filterSource = prepared.source
+      voice.filterChain = prepared.chain
+      return true
+    } catch (error) { voice.preparedSeek = undefined; throw error }
+  }
+  private filterQueue(voice: Voice, position: number, flags: number[]) {
+    const source = new FilteredWaveSource(voice.asset as WaveAsset, position, flags,
+      () => voice.settings.looping, () => voice.filterBudget!, voice.stream, !!voice.decodeUnitFrames),
+      chain = new AudioFilterChain(voice.asset!.channels, voice.filters ?? [], source,
+        voice.outputConversion ? (data, frames) => convertWaveOutput(data, frames,
+          voice.outputConversion!, voice.filters?.length ? 'f32' : voice.asset!.pcmEncoding) : undefined,
+        voice.decodeUnitFrames)
+    return { source, chain }
   }
   private filtered(voice: Voice, budget: AudioFilterBudget): AudioFilterChain {
     voice.filterBudget = budget
     if (!voice.filterChain) {
-      voice.filterSource = new FilteredWaveSource(
-        voice.asset as WaveAsset,
-        voice.settings.position,
-        voice.flags,
-        () => voice.settings.looping,
-        () => voice.filterBudget!,
-        voice.stream,
-        !!voice.decodeUnitFrames,
-      )
-      voice.filterChain = new AudioFilterChain(
-        voice.asset!.channels,
-        voice.filters ?? [],
-        voice.filterSource,
-        voice.outputConversion ? (data, frames) => convertWaveOutput(data, frames,
-          voice.outputConversion!, voice.filters?.length ? 'f32' : voice.asset!.pcmEncoding) : undefined,
-        voice.decodeUnitFrames,
-      )
+      const queue = this.filterQueue(voice, voice.settings.position, voice.flags)
+      voice.filterSource = queue.source
+      voice.filterChain = queue.chain
     }
     voice.filterChain.setBudget(budget)
     return voice.filterChain
@@ -950,7 +1009,7 @@ export class AudioMixer {
           if (voice.synth && settings.volume !== previousVolume)
             voice.synth.setBufferVolume(midiBufferVolume(settings.volume, settings.volume2))
         }
-        if (!asset || settings.paused || voice.status !== 'play' || waiting) continue
+        if (!asset || settings.paused || voice.status !== 'play' || waiting || voice.preparedSeek) continue
         try {
           const step = (voice.kind === 'wave' && settings.frequency === 0
             ? asset.sampleRate : settings.frequency) / this.sampleRate

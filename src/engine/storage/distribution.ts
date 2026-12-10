@@ -4,6 +4,7 @@ import { selectBootDisc } from './boot-disc.ts'
 import { distributionDiscBindings } from './cdda.ts'
 import { mountExternalPatches, selectExternalPatches } from './external-patches.ts'
 import { namedXp3Lookup } from './named-xp3.ts'
+import { isZipName, isZipOrExecutableName } from '../../formats/archive-names.ts'
 import { copyGameProject, copyProjectSelection, findProjectExecutable, packagedProjectPath, selectProjectLazy, type GameProject, type ProjectSelection } from './project.ts'
 import { discAddress, extractStorageName, extractStoragePath, nativeDiscPath, parseStoragePath, toPublicStoragePath } from './public-path.ts'
 
@@ -330,7 +331,7 @@ async function prepareBaseProject(resources: Resource[], setting: ProjectSelecti
     // Disc and explicitly selected registry sources beside the release stay
     // isolated. They must not become installed scripts or AutoPath assets.
     const discImports = resources.filter((file) => file !== archive && !file.aliasOf && !file.name.includes('>'))
-    const hasDiscImports = discImports.length > 0 && (setting.registryFile !== undefined || discImports.some((file) => isDiscMedium(file.name) || /\.zip$/i.test(file.name)) ||
+    const hasDiscImports = discImports.length > 0 && (setting.registryFile !== undefined || discImports.some((file) => isDiscMedium(file.name) || isZipName(file.name)) ||
       discs?.some((disc) => disc.cue.includes('>')))
     return { resources: members, project: copyGameProject({ ...project, distribution: archive.name })!,
       ...(index.directories?.length && { directories: index.directories }),
@@ -346,7 +347,7 @@ async function prepareBaseProject(resources: Resource[], setting: ProjectSelecti
     return mounted
   }
   const originals = resources.filter((file) => !file.aliasOf && !file.name.includes('>'))
-  const relativeZip = selection.executable && /\.zip$/i.test(selection.executable) &&
+  const relativeZip = selection.executable && isZipName(selection.executable) &&
       !/^(?:[a-z][a-z0-9+.-]*:|[\\/])/i.test(selection.executable) ? selection.executable : undefined,
     bareZip = relativeZip && !relativeZip.includes('/') ? relativeZip : undefined,
     selectedExe = selection.executable && parseStoragePath(selection.executable, relativeZip ? selection.executableDirectory : '')
@@ -362,7 +363,7 @@ async function prepareBaseProject(resources: Resource[], setting: ProjectSelecti
     packageInDirectory = !!relativeZip && !!preferred,
     packageSelection = named ? { ...selection, executable: undefined,
       executableDirectory: packageInDirectory ? '' : selection.executableDirectory } : selection
-  if (selection.mode === 'auto' && selectedExe && /\.zip$/i.test(selectedExe) && !named)
+  if (selection.mode === 'auto' && selectedExe && isZipName(selectedExe) && !named)
     throw new Error('未找到指定的游戏发行包：' + selection.executable)
   if (packaged) {
     if (!named) throw new Error('找不到所选发行包：' + packaged.distribution)
@@ -373,14 +374,14 @@ async function prepareBaseProject(resources: Resource[], setting: ProjectSelecti
   // A disc-qualified project or entry can select media from the only
   // imported release, even when no physical ISO appears beside that ZIP.
   const outer = named || (originals.length === 1 ? originals[0] : undefined)
-  if (outer && /\.(?:zip|exe)$/i.test(outer.name) && (wantsDisc(selection) || entryDisc)) {
+  if (outer && isZipOrExecutableName(outer.name) && (wantsDisc(selection) || entryDisc)) {
     const mounted = await mountDistribution(outer, packageSelection)
     if (mounted) return mounted
   }
   if (!outer && selectedExe && isDiscMedium(selectedExe) && !discAddress(selectedExe)) {
     let chosen: Awaited<ReturnType<typeof mountDistribution>>
     for (const file of originals) {
-      if (!/\.(?:zip|exe)$/i.test(file.name)) continue
+      if (!isZipOrExecutableName(file.name)) continue
       const bindings = distributionDiscBindings(discs, file.name)
       if (bindings && !bindings.some(disc => parseStoragePath(disc.cue).toLowerCase() === selectedExe.toLowerCase())) continue
       const mounted = await mountDistribution(file, selection, 'candidate')
@@ -399,7 +400,7 @@ async function prepareBaseProject(resources: Resource[], setting: ProjectSelecti
   }
   if (selection.mode === 'root' && !/\.xp3$/i.test(selectedExe ?? '')) return { resources, project: await select(resources, selection) }
   // An explicit outer.zip>entry keeps that archive address resolvable.
-  if (outer && /\.(?:zip|exe)$/i.test(outer.name) && !(entryInArchive && entryName === outer.name.toLowerCase())) {
+  if (outer && isZipOrExecutableName(outer.name) && !(entryInArchive && entryName === outer.name.toLowerCase())) {
     // A relative package beside the program directory keeps the old outer
     // location meaning. An explicitly addressed/root package can instead use
     // the directory field to choose one of its inner games.
@@ -414,7 +415,7 @@ async function prepareBaseProject(resources: Resource[], setting: ProjectSelecti
     // explicitly named packages and frozen projects retain their priority.
     let chosen: Awaited<ReturnType<typeof mountDistribution>>
     for (const file of originals) {
-      if (!/\.(?:zip|exe)$/i.test(file.name)) continue
+      if (!isZipOrExecutableName(file.name)) continue
       const mounted = await mountDistribution(file, selection, 'candidate')
       if (!mounted) continue
       if (chosen) throw new Error('多个发行包包含所选游戏' + (innerDirectory ? '目录' : '程序') + '，请在“游戏程序名或发行包”选择“' +
@@ -456,7 +457,7 @@ async function prepareBaseProject(resources: Resource[], setting: ProjectSelecti
     const registry = setting.registryFile && parseStoragePath(setting.registryFile),
       registryRoot = registry?.includes('>') ? registry.slice(0, registry.indexOf('>')) : undefined
     if (!tryOrdinary && nativeArchives.length === 1 && registryRoot &&
-        originals.some((file) => /\.zip$/i.test(file.name)) &&
+        originals.some((file) => isZipName(file.name)) &&
         nativeArchives[0]!.name.toLowerCase() === registryRoot.toLowerCase()) {
       try {
         const index = await reader.open(nativeArchives[0]!, checkpoint)
@@ -471,7 +472,7 @@ async function prepareBaseProject(resources: Resource[], setting: ProjectSelecti
     if (tryOrdinary) {
       let ordinary: Awaited<ReturnType<typeof mountDistribution>>
       for (const file of originals) {
-        if (!/\.zip$/i.test(file.name)) continue
+        if (!isZipName(file.name)) continue
         const mounted = await mountDistribution(file, selection, 'candidate')
         if (!mounted) continue
         if (ordinary) throw new Error('找到多个 ZIP 游戏发行包，请在“游戏程序名或发行包”填写所选发行包的路径，例如“' +

@@ -44,6 +44,7 @@ test('portable input accepts folders, loose slots, and raw-deflated desktop ZIPs
     [file('slot1.bmp', 1), file('slot2.kdt', 2)])
   const packed = distributionZip([member(layer.path, layer.bytes), member(settings.path, settings.bytes)])
   assert.deepEqual(await readNativeSaves([new File([Uint8Array.from(packed)], 'export.zip')], false), [layer, settings])
+  assert.deepEqual(await readNativeSaves([new File([Uint8Array.from(packed)], 'export.ZIPX')], false), [layer, settings])
   await assert.rejects(readNativeSaves([folderFile('A/a', bytes(1)), folderFile('B/b', bytes(2))], true), /完整的存档目录/)
   await assert.rejects(readNativeSaves([new File([], 'Slot.ksd'), new File([], 'slot.KSD')], false), /重复/)
   await assert.rejects(writeNativeSaves([file('one'), file('one/slot')]), /同名/)
@@ -60,7 +61,7 @@ test('browse a desktop backup and read only the selected save directory relative
     { ...sibling, crc: (sibling.crc ^ 1) >>> 0 },
     member('Readme.txt', 'backup'),
   ]
-  const zip = new File([Uint8Array.from(distributionZip(files))], 'full-backup.zip')
+  const zip = new File([Uint8Array.from(distributionZip(files))], 'full-backup.zipx')
   let cancelled = false
   const archive = await openNativeSaveZip(zip, () => { if (cancelled) throw new Error('session ended') })
   assert.deepEqual(archive.directory('').children, ['Game/'])

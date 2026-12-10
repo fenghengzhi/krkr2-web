@@ -22,7 +22,7 @@ test('installed ZIP and self-extracting games retain explicit empty save folders
     directoryMember('./Release/Savedata/Slot01/'), directoryMember('Release/Logs', false),
     directoryMember('Release/StorageOnly/Deep/'), member('Release/empty.dat', ''),
   ]), directories = ['Release/Savedata/Slot01', 'Release/Logs', 'Release/StorageOnly/Deep']
-  for (const file of [packed(zip), packed(Buffer.concat([Buffer.from('MZ inert wrapper'), zip]), 'setup.exe')]) {
+  for (const file of [packed(zip), packed(zip, 'release.ZIPX'), packed(Buffer.concat([Buffer.from('MZ inert wrapper'), zip]), 'setup.exe')]) {
     const mount = await prepareProject([file], { mode: 'auto' }, reader, checkpoint)
     assert.deepEqual(mount.project, { directory: 'Release/data.xp3>', executableDirectory: 'Release/', distribution: file.name })
     assert.deepEqual(mount.directories, directories)
@@ -87,7 +87,7 @@ test('a ZIP or self-extracting release can select a named XP3 next to other proj
       member('Story/Reader.exe', 'ordinary game launcher'), member('Story/Setup.exe', 'setup utility'),
       member('Docs/notes.txt', 'notes')],
     zip = distributionZip(packedEntries), note = packed(Buffer.from('release notes'), 'readme.txt')
-  for (const file of [packed(zip, 'release.zip'), packed(Buffer.concat([Buffer.from('MZ inert wrapper'), zip]), 'release.exe')]) {
+  for (const file of [packed(zip, 'release.zip'), packed(zip, 'release.zipx'), packed(Buffer.concat([Buffer.from('MZ inert wrapper'), zip]), 'release.exe')]) {
     const explicit = { mode: 'auto' as const, executable: file.name + '>Story/main.XP3' },
       mount = await prepareProject([note, file], explicit, reader, checkpoint, 'scenario/boot.tjs')
     assert.deepEqual(mount.project, { directory: 'Story/Main.xp3>', executableDirectory: 'Story/', distribution: file.name })
@@ -207,6 +207,7 @@ test('several normal ZIP games require an explicit package and retain confirmed 
   await assert.rejects(prepareProject([note, ambiguousInside, first], { mode: 'auto' }, reader, checkpoint, 'boot.tjs'), /多个游戏/)
   const sfx = packed(Buffer.concat([Buffer.from('MZ inert prefix'), await ambiguousInside.source!.read(0, ambiguousInside.size)]), 'collection.exe')
   for (const [archive, name] of [[ambiguousInside, 'BOTH.ZIP'], [ambiguousInside, 'game://./both.zip'],
+    [{ ...ambiguousInside, name: 'both.zipx' }, 'BOTH.ZIPX'],
     [sfx, 'game://./collection.exe']] as const) {
     const requested = copyProjectSelection({ mode: 'auto', executable: name, executableDirectory: 'two/' })
     assert.deepEqual(copyProjectSelection(requested), requested, 'UI and Worker normalization must retain the package address')
@@ -220,7 +221,7 @@ test('several normal ZIP games require an explicit package and retain confirmed 
   }
   await assert.rejects(prepareProject([note, ambiguousInside, first],
     { mode: 'auto', executable: 'both.zip', executableDirectory: 'Missing/' }, reader, checkpoint, 'boot.tjs'), /Project directory not found/)
-  for (const [name, path] of [['both.zip', 'Two/both.zip'], ['Packages/both.zip', 'Two/Packages/both.zip'],
+  for (const [name, path] of [['both.zip', 'Two/both.zip'], ['both.zipx', 'Two/both.zipx'], ['Packages/both.zip', 'Two/Packages/both.zip'],
     ['Packages\\both.zip', 'Two/Packages/both.zip']] as const) {
     const localPackage = packed(distributionZip([member('startup.tjs', '"local package root"')]), path),
       requested = copyProjectSelection({ mode: 'auto', executable: name, executableDirectory: 'Two/' }),
@@ -242,7 +243,7 @@ test('several normal ZIP games require an explicit package and retain confirmed 
     tracked = { ...reader, async open(resource: Resource, check: () => Promise<void>) {
       inspected.push(resource.name); return reader.open(resource, check)
     } }
-  for (const name of ['Missing.zip', 'game://./Missing.zip'])
+  for (const name of ['Missing.zip', 'game://./Missing.zip', 'Missing.zipx', 'game://./Missing.zipx'])
     await assert.rejects(prepareProject([otherPackage], { mode: 'auto', executable: name }, tracked, checkpoint), /未找到指定的游戏发行包/)
   assert.deepEqual(inspected, [], 'A missing chosen package must not inspect the only other ZIP or its namesake inner ZIP')
   assert.deepEqual(copyProjectSelection({ mode: 'auto', executable: 'Tools/Story.exe', executableDirectory: 'Two/' }),

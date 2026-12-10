@@ -1,5 +1,7 @@
 # 当前实现范围
 
+ZIP 读取器已接入 Zstandard 方法 93 和旧编号 20，覆盖发行包和桌面存档。普通整文件读取上限为 64 MiB，大成员可分段访问，解码帧窗口上限为 64 MiB。第 219 批等待托管验证。[实现与验收](../decisions/219-zstandard-releases-window-focus-and-music-seeks.md)
+
 ZIP 读取器已接入 LZMA（方法 14），供游戏发行包和桌面存档使用。整文件读取上限为 64 MiB，更大的成员可以分段读取，首次读取需完成成员 CRC 校验。当前实现的有效字典上限为 32 MiB。第 209 批另修订了多标签页导入同名存档和 MIDI 音量，托管结果待回收。[第 209 批范围与证据](../decisions/209-lzma-games-save-imports-and-midi.md)
 
 原版 KRKR2 中，如果转场在脚本设置 `System.eventDisabled=true` 期间结束，画面仍会切换，完成通知会被丢弃。恢复事件后，等待这条通知的 KAG 剧本仍停在 `[wt]`。第 207 批据此修订 Web 转场，并用允许点击跳过的场景验收玩家能否接着读下去。原版行为已有托管记录，Web 结果待回收。[第 207 批原版对照与游玩验收](../decisions/207-hosted-build-and-stock-gameplay.md)

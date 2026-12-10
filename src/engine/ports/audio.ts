@@ -144,7 +144,7 @@ export type MixerCommand =
   | { op: 'wavePosition'; id: number; position: readonly [number, number, number] }
   /** Commit a streamed seek only after its target sample has reached the
    * consumer cache. No render tick or change to the old play state is needed. */
-  | { op: 'seekSource'; id: number; streamId: number; position: number }
+  | { op: 'seekSource'; id: number; streamId: number; position: number; preparation?: number; restart?: boolean; cancel?: boolean }
   /** Prepare Wave startup PCM before publishing play status. restart marks
    * the first attempt; page-delivery retries retain the same decoded units. */
   | { op: 'playSource'; id: number; streamId: number; restart?: boolean }

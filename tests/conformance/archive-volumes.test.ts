@@ -101,6 +101,31 @@ test('ZIP64 locator, directory and member offsets are relative to their own disk
   for (const [i, f] of index!.entries.entries()) assert.deepEqual(await f.read(), await reference!.entries[i]!.read())
 })
 
+test('ZIPX byte parts and WinZip zx-numbered disks retain their distinct normal naming and startup paths', async () => {
+  const plain = Buffer.from('An independently split game chapter'),
+    archive = distributionZip([member('Release/startup.tjs', '42'), member('Release/chapter.txt', plain)]),
+    first = centralRecords(archive).records[1]!,
+    chunks = splitZipFixture(archive, [first.data + 3]),
+    raw = [volume('Release.ZIPX.002', archive.subarray(31)), volume('Release.ZIPX.001', archive.subarray(0, 31))],
+    disks = [volume('Release.ZIPX', chunks[1]!), volume('Release.ZX01', chunks[0]!)]
+  for (const files of [raw, disks]) {
+    const [joined] = await joinArchiveVolumes(files, step)
+    assert.equal(joined!.name, 'Release.ZIPX')
+    const index = await archiveReader.open(joined!, step)
+    assert.deepEqual(index!.entries.map(entry => entry.name), ['Release/startup.tjs', 'Release/chapter.txt'])
+    assert.deepEqual(Buffer.from(await index!.entries[1]!.read()), plain)
+    const mounted = await prepareProject([joined!], { mode: 'auto' }, archiveReader, step)
+    assert.deepEqual(mounted.project, { directory: 'Release/', executableDirectory: 'Release/', distribution: 'Release.ZIPX' })
+    assert.deepEqual((await prepareProject([joined!], { mode: 'root', ...mounted.project! }, archiveReader, step)).project, mounted.project)
+  }
+  await assert.rejects(joinArchiveVolumes([disks[1]!], step), /最后一卷.*release\.zipx/)
+  await assert.rejects(joinArchiveVolumes([disks[0]!, volume('Release.zx02', chunks[0]!)], step), /缺少分卷 1/)
+  await assert.rejects(joinArchiveVolumes([disks[0]!, disks[1]!, { ...disks[1]! }], step), /重名/)
+  // A ZIP final is not the final disk of the similarly named ZIPX set.
+  const independent = volume('Release.zip', archive), unpaired = await joinArchiveVolumes([disks[1]!, independent], step)
+  assert.deepEqual(unpaired, [disks[1]!, independent])
+})
+
 test('a ZIP release containing numbered data.xp3 parts selects the same project after library reopen', async () => {
   const xp3 = xp3Fixture({ 'startup.tjs': '"game"' }, { compressed: true }).bytes
   const archive = distributionZip([member('Edition/data.xp3.002', xp3.subarray(7)), member('Edition/data.xp3.001', xp3.subarray(0, 7))])

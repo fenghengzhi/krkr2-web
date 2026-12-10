@@ -4,6 +4,7 @@ import { StorageResolver } from './resolver.ts'
 import { zipNameEncoding, type ZipNameEncoding } from '../../formats/zip/names.ts'
 import { legacyNameEncoding, type LegacyNameEncoding } from '../../formats/text/legacy-names.ts'
 import { scriptEncoding, type ScriptEncoding } from '../script/text-encoding.ts'
+import { isZipName, isZipOrExecutableName } from '../../formats/archive-names.ts'
 import { discAddress, extractStorageName, extractStoragePath, nativeDiscPath, normalizeResourcePath, parseStoragePath, storageDirectoryPath, storageFilePath, toPublicStoragePath } from './public-path.ts'
 
 /** Host startup configuration; these are not TJS Storages properties. */
@@ -75,8 +76,8 @@ function distributionPath(value: unknown): string {
  * TJS sees just the installed XP3 and its root after the ZIP is expanded. */
 function packagedXp3Root(input: unknown) {
   if (typeof input !== 'string' || input.length > 4096) return
-  const match = /^([^>]+\.(?:zip|exe))>([^>]+\.xp3)>([^>]*)$/i.exec(input)
-  if (!match) return
+  const match = /^([^>]+)>([^>]+\.xp3)>([^>]*)$/i.exec(input)
+  if (!match || !isZipOrExecutableName(match[1]!)) return
   const archive = storageFilePath(match[2]!)
   return { distribution: distributionPath(match[1]), directory: directory(archive + '>' + match[3]!),
     programDirectory: extractStoragePath(archive) }
@@ -93,7 +94,7 @@ export function packagedProjectPath(path: string): { distribution: string; membe
   const separator = path.indexOf('>')
   if (separator < 0 || discAddress(path)) return
   const distribution = path.slice(0, separator), member = path.slice(separator + 1)
-  if (/\.(?:zip|exe)$/i.test(distribution) && (isDiscMedium(member) || /\.xp3$/i.test(member)))
+  if (isZipOrExecutableName(distribution) && (isDiscMedium(member) || /\.xp3$/i.test(member)))
     return { distribution, member }
 }
 function bootDiscPath(value: unknown): string {
@@ -136,7 +137,7 @@ export function copyProjectSelection(value?: ProjectSelection): ProjectSelection
   let launcher: { executable?: string } = {}
   if (value.executable !== undefined) {
     const optical = typeof value.executable === 'string' && isDiscMedium(value.executable),
-      relativeZip = value.mode === 'auto' && typeof value.executable === 'string' && /\.zip$/i.test(value.executable) &&
+      relativeZip = value.mode === 'auto' && typeof value.executable === 'string' && isZipName(value.executable) &&
         !/^(?:[a-z][a-z0-9+.-]*:|[\\/])/i.test(value.executable)
     if (typeof value.executable === 'string' && (optical || /\.xp3$/i.test(value.executable)) &&
         value.executable.includes('>') && value.executable.length <= 4096) {

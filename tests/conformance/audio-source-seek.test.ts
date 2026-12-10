@@ -31,6 +31,109 @@ function opening(read: (offset: number, length: number) => Promise<Uint8Array>, 
 }
 const seek = { op: 'set', id: 1, property: 'position', value: 16391 } as const
 
+test('conditional Wave seek stages four units, isolates old cancellation and releases its hold after ordinary failures', { timeout: 30000 }, async (t) => {
+  for (const action of ['complete', 'pause', 'edit', 'replace', 'stop', 'cancel', 'timeout', 'error'] as const) {
+    const target = 16384, held = deferred(), entered = deferred(), mixer = new AudioMixer(8000),
+      plane = (position: number, frames: number, right = false) => Float32Array.from({ length: frames }, (_, at) => {
+        const frame = position + at, value = frame < target ? .125 : frame < target + 400 ? .25 : frame < target + 800 ? .5 : -.25
+        return right ? -value / 2 : value
+      }), data = (position: number, frames: number) => [plane(position, frames), plane(position, frames, true)],
+      asset: StreamingPcmAsset = { kind: 'stream', streamId: 1, sampleRate: 8000, sampleCount: 32000, channels: 2, bits: 16,
+        initial: [{ position: 0, data: data(0, 4096) }], loops: {
+          links: [
+            { from: 800, to: 0, condition: 'no', variable: -1, reference: 0, smooth: false },
+            { from: target + 400, to: 24576, condition: 'eq', variable: 0, reference: 1, smooth: false },
+            { from: target + 800, to: target, condition: 'no', variable: -1, reference: 0, smooth: false },
+            { from: 24976, to: target, condition: 'no', variable: -1, reference: 0, smooth: false },
+          ], labels: [{ position: target + 400, name: 'middle' }, { position: 24576, name: 'next' }],
+        } }, jobs: Promise<unknown>[] = [], commands: Array<{ preparation?: number; cancel?: boolean }> = []
+    let expire = () => {}, failRead = false
+    const coordinator = new SourceSeeks((callback) => { expire = callback; return () => {} }),
+      send: Parameters<SourceSeeks['run']>[1] = async (command) => {
+        if (command.op === 'seekSource') commands.push({ preparation: command.preparation, cancel: command.cancel })
+        const result = mixer.command(command)
+        for (const request of mixer.takeStreamRequests()) {
+          const job = coordinator.track(request, (async () => {
+            if (request.position === target) { entered.resolve(); await held.promise }
+            mixer.command({ op: 'streamData', request, ...(failRead && request.position === target
+              ? { error: 'Held conditional seek page failed' } : { data: data(request.position, request.frames) }) })
+          })())
+          jobs.push(job); void job.catch(() => {})
+        }
+        return result
+      }, render = (frames: number) => {
+        const left = new Float32Array(frames), right = new Float32Array(frames), events = mixer.render(left, right)
+        return { left: [...left], right: [...right], events }
+      }, request = { op: 'seekSource' as const, id: 1, streamId: 1, position: target }
+    try {
+      mixer.command({ op: 'load', id: 1, kind: 'wave', asset, settings: defaultSoundSettings() })
+      mixer.command({ op: 'playSource', id: 1, streamId: 1, restart: true })
+      for (const request of mixer.takeStreamRequests()) mixer.command({ op: 'streamData', request, data: data(request.position, request.frames) })
+      assert.deepEqual(render(160).left, Array(160).fill(.125))
+      const before = mixer.snapshot(1), pending = coordinator.run(request, send)
+      void pending.catch(() => {})
+      await observed(t.signal, entered.promise)
+      assert.deepEqual(render(32), { left: Array(32).fill(0), right: Array(32).fill(0), events: [] })
+      assert.equal(mixer.snapshot(1).position, before.position); assert.equal(mixer.snapshot(1).epoch, before.epoch)
+      if (action === 'pause') mixer.command({ op: 'set', id: 1, property: 'paused', value: true })
+      if (action === 'edit') {
+        mixer.command({ op: 'flag', id: 1, index: 0, value: 9 }); mixer.command({ op: 'resetFlags', id: 1 })
+        mixer.command({ op: 'flag', id: 1, index: 0, value: 1 })
+      }
+      if (action === 'replace') {
+        const retired = assert.rejects(pending, /superseded/)
+        coordinator.cancel({ op: 'set', id: 1, property: 'position', value: target })
+        mixer.command({ op: 'flag', id: 1, index: 0, value: 1 })
+        const newer = coordinator.run(request, send)
+        await retired
+        assert.deepEqual(render(32).left, Array(32).fill(0), 'Old cancellation cannot release the newer same-target hold')
+        held.resolve(); assert.equal((await newer).sourceReady, true)
+        const next = render(800)
+        assert.deepEqual(next.left, [...Array(400).fill(.25), ...Array(400).fill(-.25)])
+        assert.deepEqual(next.events.flatMap(event => event.type === 'label' ? [event.label] : []), ['next'])
+        assert.notEqual(commands[0]!.preparation, commands.find(command => !command.cancel && command.preparation !== commands[0]!.preparation)!.preparation)
+      } else if (action === 'stop' || action === 'cancel' || action === 'timeout') {
+        const rejected = assert.rejects(pending, /superseded|cancelled|timed out/)
+        if (action === 'timeout') expire()
+        else if (action === 'cancel') coordinator.cancel()
+        else { coordinator.cancel({ op: 'stop', id: 1 }); mixer.command({ op: 'stop', id: 1 }) }
+        await rejected
+        assert(commands.some(command => command.cancel && command.preparation === commands[0]!.preparation))
+        assert.deepEqual(render(32).left, Array(32).fill(action === 'stop' ? 0 : .125), 'A retired preparation cannot leave an otherwise playable old voice frozen')
+        held.resolve(); await Promise.all(jobs)
+        assert.equal(mixer.snapshot(1).position, action === 'stop' ? 0 : before.position + 32)
+      } else if (action === 'error') {
+        failRead = true
+        const rejected = assert.rejects(pending, /Held conditional seek page failed/)
+        held.resolve(); await rejected
+        assert.equal(mixer.snapshot(1).position, before.position); assert.equal(mixer.snapshot(1).epoch, before.epoch)
+        assert(commands.some(command => command.cancel))
+        // Keep the existing stream-wide read-error policy. Cleanup discards
+        // the private preparation; it does not pretend failed media can play.
+      } else {
+        held.resolve(); const ready = await pending
+        assert.equal(ready.sourceReady, true); assert.equal(ready.snapshot?.position, target); assert.equal(ready.events.length, 0)
+        mixer.command({ op: 'flag', id: 1, index: 0, value: 1 })
+        if (action === 'pause') {
+          assert.equal(ready.snapshot?.paused, true); assert.deepEqual(render(32).left, Array(32).fill(0))
+          assert.equal(mixer.snapshot(1).position, target)
+          mixer.command({ op: 'set', id: 1, property: 'paused', value: false })
+        }
+        const old = [...Array(400).fill(.25), ...Array(400).fill(.5)], next = [...Array(400).fill(.25), ...Array(400).fill(-.25)],
+          expected = action === 'edit' ? [...old, ...Array.from({ length: 4 }, () => next).flat()] : Array.from({ length: 5 }, () => old).flat(),
+          heard = render(4000)
+        assert.deepEqual(heard.left, expected); assert.deepEqual(heard.right, expected.map(value => -value / 2))
+        assert.deepEqual(heard.events.flatMap(event => event.type === 'label' ? [event.label] : []),
+          action === 'edit' ? ['middle', 'next', 'next', 'next', 'next'] : Array(5).fill('middle'))
+      }
+      assert(mixer.inspectStreams().pending <= 4); assert(mixer.inspectStreams().bytes <= 16 * 4096 * 2 * 4)
+    } finally {
+      held.resolve(); await Promise.allSettled(jobs); coordinator.cancel(); mixer.command({ op: 'shutdown' })
+      assert.equal(mixer.inspect().voices, 0)
+    }
+  }
+})
+
 test('a real streamed Wave or CD seek preserves active, paused and stopped transport until its required target PCM arrives', { timeout: 30000 }, async (t) => {
   for (const kind of ['wave', 'cdda'] as const) for (const mode of ['playing', 'paused', 'stopped']) {
     const clock = new AudioClock(), entered = deferred(), release = deferred(), output: number[] = [],
@@ -430,7 +533,10 @@ test('destination read failures and a bounded seek timeout reject without a fabr
   const coordinator = new SourceSeeks((callback) => { expire = callback; return () => { cleared++ } }), gate = deferred(),
     request = { id: 1, streamId: 1, serial: 1, position: 16384, frames: 4096 }
   const tracked = coordinator.track(request, gate.promise), pending = coordinator.run({ op: 'seekSource', id: 1, streamId: 1, position: 16391 },
-    async () => { attempts++; return { sourceReady: false, events: [] } })
+    async (command) => {
+      if (command.op === 'seekSource' && command.cancel) return { sourceReady: true, events: [] }
+      attempts++; return { sourceReady: false, events: [] }
+    })
   const rejected = assert.rejects(pending, /target page timed out/)
   expire(); await rejected; gate.resolve(); await tracked
   assert.equal(cleared, 1); assert.equal(attempts, 1)
@@ -455,12 +561,12 @@ test('destination read failures and a bounded seek timeout reject without a fabr
       ? { op: 'seekSource', id: 1, streamId: 1, position: 16391 }
       : { op: 'playSource', id: 1, streamId: 1 }, async (command) => {
       rounds++
-      if (command.op === 'playSource') restarts.push(command.restart)
+      restarts.push(command.restart)
       if (rounds <= 3) await fast.track({ ...request, serial: rounds, position: rounds * 4096 }, Promise.resolve())
       return { sourceReady: rounds > 3, events: [] }
     })
     assert.equal(result.sourceReady, true); assert.equal(rounds, 4)
-    if (mode === 'play') assert.deepEqual(restarts, [true, undefined, undefined, undefined])
+    assert.deepEqual(restarts, [true, undefined, undefined, undefined])
   }
   for (const other of [{ id: 2, streamId: 1 }, { id: 1, streamId: 2 }]) {
     const unrelated = new SourceSeeks(() => () => {})

@@ -1366,6 +1366,72 @@ test('shortcut activity follows DOM focus immediately while the first Worker act
   }
 })
 
+test('page focus restores the retained game textarea after an ordered release without replaying held input', async () => {
+  const release = deferred(), f = fixture(async packet => {
+    if (packet.type === 'deactivate') await release.promise
+  })
+  try {
+    f.coordinator.focus(101); await settle()
+    const textarea = f.textareas[0]!
+    f.key(textarea, 'a'); await settle()
+    f.packets.length = 0
+    f.dispatch(f.page, 'blur'); await settle()
+    assert.equal(f.document.activeElement, textarea, 'A top-level blur can retain the focused DOM element')
+    assert.equal(f.coordinator.isActive(101), false)
+    assert.deepEqual(f.keys.at(-1), [])
+    f.dispatch(f.page, 'focus')
+    assert.equal(f.coordinator.isActive(101), true)
+    assert.equal(f.document.activeElement, textarea)
+    // Browsers can additionally report element focus/focusin; these and a
+    // repeated top-level focus must not generate another script activation.
+    f.dispatch(textarea, 'focus')
+    const focusin = new Event('focusin'); Object.defineProperty(focusin, 'target', { value: textarea })
+    f.document.dispatchEvent(focusin); f.dispatch(f.page, 'focus')
+    f.key(textarea, 'b'); f.key(textarea, 'b', false)
+    assert.deepEqual(f.packets.map(packet => packet.type), ['deactivate'])
+    release.resolve(); await settle()
+    assert.deepEqual(f.packets.map(packet => [packet.windowId, packet.type,
+      packet.type === 'keyDown' || packet.type === 'keyUp' ? packet.key : undefined]), [
+      [101, 'deactivate', undefined], [101, 'activate', undefined], [101, 'keyDown', 66], [101, 'keyUp', 66],
+    ])
+    assert.deepEqual(f.keys.at(-1), []); assert.deepEqual(f.errors, [])
+  } finally { release.resolve(); f.close() }
+})
+
+test('page focus uses the current DOM owner and respects host, hidden, paused and modal controls', async () => {
+  const transient = new Set<EventTarget>(), f = fixture(undefined, true, target => !!target && transient.has(target)),
+    host = f.canvas(), menu = f.canvas(), popup = f.canvas(), view = { ...new WindowState().view(), visible: true }
+  f.rootB.append(menu); transient.add(popup)
+  const returnToPage = () => { f.dispatch(f.page, 'blur'); f.dispatch(f.page, 'focus') }
+  try {
+    f.coordinator.focus(101); await settle()
+    host.focus(); returnToPage()
+    assert.equal(f.coordinator.isActive(101), false)
+    assert.equal(f.document.activeElement, host)
+    // The current element, including a second Window's own menu, determines
+    // the owner; no cached pre-blur Window is resurrected.
+    menu.focus(); returnToPage(); await settle()
+    assert.equal(f.coordinator.isActive(202), true)
+    assert.equal(f.coordinator.isActive(101), false)
+    assert.equal(f.document.activeElement, menu)
+    f.coordinator.setWindow(202, { ...view, blocked: true }); returnToPage()
+    assert.equal(f.coordinator.isActive(202), false)
+    f.coordinator.setWindow(202, { ...view, visible: false }); returnToPage()
+    assert.equal(f.coordinator.isActive(202), false)
+    f.coordinator.setWindow(202, { ...view, focusable: false }); returnToPage()
+    assert.equal(f.coordinator.isActive(202), false)
+    f.coordinator.setWindow(202, view); f.coordinator.setSuspended(true); returnToPage()
+    assert.equal(f.coordinator.isActive(202), false)
+    host.focus(); f.coordinator.setSuspended(false); returnToPage()
+    assert.equal(f.coordinator.isActive(202), false)
+    popup.focus(); returnToPage()
+    assert.equal(f.coordinator.isActive(101), false); assert.equal(f.coordinator.isActive(202), false)
+    f.coordinator.focus(101); f.coordinator.detach(101, 1); returnToPage()
+    assert.equal(f.coordinator.isActive(101), false)
+    await settle(); assert.deepEqual(f.errors, [])
+  } finally { f.close() }
+})
+
 test('menus share their Window focus while transient popup focus preserves the prior Window', async () => {
   const transient = new Set<EventTarget>(),
     f = fixture(undefined, true, (target) => !!target && transient.has(target)),

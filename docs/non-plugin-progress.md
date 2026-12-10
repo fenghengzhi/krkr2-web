@@ -2,6 +2,8 @@
 
 整体目标：完成 KRKR2 Web 模拟器，先实现插件以外的功能，让游戏从资源加载、TJS／KAG 执行、画面与输入、音视频到存档和退出贯通运行。补齐接口之外，还要核对原版行为、处理失败与资源生命周期，并通过 GitHub-hosted Actions 的批量验证和真实游戏验收。当前目标未完成；各批次是这个目标的子任务，未报告、失败或取消的验证不能计为通过。
 
+第 219 批处理 Zstandard 游戏和桌面书签、ZIPX 发行包、切回窗口后继续输入姓名，以及正在播放的条件配乐定位。第 200 批 Firefox 的八项双音轨换轨验收中，两项通过、六项失败。第 207 至 219 批均待托管验证。[219 实现与验收](decisions/219-zstandard-releases-window-focus-and-music-seeks.md)
+
 第 218 批处理 ZIP 游戏空目录里的首次存档、按本地化目录名寻找章节和原版菜单状态。第 200 批 Firefox 游戏库的剩余失败已定位到第二视频轨显示后的定位等待。第 207 至 218 批均待托管验证。[218 实现与验收](decisions/218-empty-bookmark-folders-and-menu-state.md)
 
 第 217 批处理光盘游戏的启动目录、从游戏库重开和按路径选择 ZIP 内的光盘，并修订脚本改变条件配乐时已经解码的乐句。第 207 至 217 批均待托管验证。[217 实现与验收](decisions/217-disc-game-roots-and-conditional-music.md)

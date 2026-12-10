@@ -27,6 +27,13 @@ for (const binary of [false, true]) test(`a packaged ${binary ? 'CUE in a split 
   const config = mount.configFiles?.find((file) => file.name === 'file://./g/discgame/story.cf')
   assert(config)
   assert.equal(Buffer.from(await config.read()).toString(), 'disc-edition=pressing\r\n')
+  const zipxName = outer.replace(/\.zip$/i, '.zipx'), zipxInputs = media.map(file => file.name === outer ? { ...file, name: zipxName } : file),
+    zipxBindings = [{ drive: 'G', cue: zipxName + '>' + disc }]
+  assert.notEqual(zipxName, outer)
+  const zipx = await prepareProject(zipxInputs, { mode: 'auto', executable: zipxName + '>' + disc }, reader, checkpoint, 'startup.tjs', zipxBindings)
+  assert.deepEqual(zipx.project, { ...mount.project, distribution: zipxName })
+  assert.deepEqual((await prepareProject(zipxInputs, { mode: 'root', ...zipx.project! },
+    reader, checkpoint, 'startup.tjs', zipxBindings)).project, zipx.project)
   const named = await prepareProject(media, { mode: 'auto', executable: (outer + '>' + disc).toUpperCase() },
     reader, checkpoint, 'startup.tjs', bindings)
   assert.deepEqual(named.project, mount.project)

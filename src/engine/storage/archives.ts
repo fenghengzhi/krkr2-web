@@ -1,5 +1,6 @@
 import type { ArchiveReader, Resource } from '../ports/storage.ts'
 import { discAddress, normalizeResourcePath } from './public-path.ts'
+import { isArchiveName } from '../../formats/archive-names.ts'
 
 export interface OpenArchive {
   readonly name: string
@@ -192,7 +193,7 @@ export class StorageArchives {
   }
   async candidate(resource: Resource): Promise<boolean> {
     if (this.disposed) throw new Error('Archive storage is disposed')
-    if (resource.archiveKind || /\.(xp3|zip|exe)$/i.test(resource.name)) return true
+    if (resource.archiveKind || isArchiveName(resource.name)) return true
     if (!this.reader?.probeArchive) return false
     const key = 'probe\0' + resource.name, existing = this.flights.get(key),
       token = resource.cacheToken ?? resource

@@ -23,8 +23,8 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
       await attachPhaseCapture(info, `branch-paused-${serial}`, silence, { before })
       for (const plane of silence.channels) expect(plane).toEqual(Array(plane.length).fill(0))
       expect((await nativePhasePosition(page)).snapshot.position).toBe(before.snapshot.position)
-    }, hear = async (serial: number, x: number, middle: boolean, scripted = false) => {
-      await beginPhaseCapture(page, 2); await click(x)
+    }, hear = async (serial: number, x: number, middle: boolean, scripted = false, y = 30) => {
+      await beginPhaseCapture(page, 2); await click(x, y)
       await expect(page.getByText(`branch-choice:${serial}:${middle ? 'middle' : 'next'}`, { exact: true })).toBeVisible()
       const output = await endPhaseCapture(page)
       const windows: [number, number, number][] = [[.012, .042, 400], [.062, .092, middle ? 800 : 1200],
@@ -85,6 +85,12 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
       await evaluate(page, '[branchMusic.flags[0],branchMusic.samplePosition,branchMusic.journal.count].join("|")', '1|0|0')
       await hear(3, 30, true, true); await pause(3)
       await hear(4, 210, false)
+      await click(30, 135)
+      await expect(page.getByText('branch-quiet-ready:4', { exact: true })).toBeVisible()
+      await evaluate(page, '[branchMusic.status,branchMusic.flags[0]].join("|")', 'play|0')
+      // The old loop is real silent PCM, so first audible output identifies
+      // the public seek without substituting a timer or a callback timestamp.
+      await hear(5, 180, true, true, 135)
       await info.attach('conditional-game-choice', { body: await canvas.screenshot(), contentType: 'image/png' })
       const focus = await pointerPixel(canvas, 10, 75)
       await page.mouse.click(focus.x, focus.y); await page.keyboard.press('Escape')

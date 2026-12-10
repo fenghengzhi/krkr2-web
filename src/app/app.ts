@@ -3,6 +3,7 @@ import { attachGameFileDrop } from './game-file-drop.ts'
 import { createPlayer } from '../player/create-player.ts'
 import { demoFiles } from './demo.ts'
 import { readNativeSaves, writeNativeSaves } from '../player/native-saves.ts'
+import { isZipName } from '../formats/archive-names.ts'
 import { legacyNameEncoding, legacyNameEncodings } from '../formats/text/legacy-names.ts'
 import { zipNameEncoding, zipNameEncodings, type ZipNameEncoding } from '../formats/zip/names.ts'
 import { scriptEncoding, scriptEncodings } from '../engine/script/text-encoding.ts'
@@ -912,7 +913,7 @@ export function mountApp(root: HTMLDivElement): void {
       // Desktop backups commonly wrap the original savedata directory in
       // one or more folders. Inspect the actual directory once: flat archives
       // keep direct import, while a wrapped backup offers a data-relative root.
-      if (id === 'native-save-files' && files.length === 1 && /\.zip$/i.test(files[0]!.name)) {
+      if (id === 'native-save-files' && files.length === 1 && isZipName(files[0]!.name)) {
         zipSaves?.importFile(files[0]!)
         return
       }

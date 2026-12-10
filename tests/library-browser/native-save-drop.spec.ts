@@ -101,7 +101,7 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
             member('旧版/' + (path === 'notes/player.txt' ? 'savedata/' : 'SAVEDATA/') + path, bytes)),
           member('旧版/Savedata.old/migration0.bmp', 'other directory'), member('旧版/data.xp3', 'game resource'),
         ]), open = async () => {
-          const dropped = await dropImportFiles(page, [{ path: '旧版备份.zip', bytes: wrapped }], target)
+          const dropped = await dropImportFiles(page, [{ path: backend === 'asyncify' ? '旧版备份.zipx' : '旧版备份.zip', bytes: wrapped }], target)
           expect(dropped.prevented).toBe(true)
           await expect(page.locator('#save-zip-panel')).toBeVisible()
           const directory = page.getByLabel('ZIP 内的存档目录', { exact: true })

@@ -2,6 +2,7 @@ import type { SessionClient } from '../player/session-client.ts'
 import { readNativeSaveBlobs } from '../player/native-saves.ts'
 import type { BrowserDropTree } from '../protocol/storage-drop.ts'
 import { attachGameFileDrop, gameDropFiles } from './game-file-drop.ts'
+import { isZipName } from '../formats/archive-names.ts'
 
 export function nativeSaveDropFiles(tree: BrowserDropTree) {
   if (!tree.entries.some((entry) => entry.kind === 'file')) throw new Error('拖入的目录中没有存档文件')
@@ -31,7 +32,7 @@ export function createNativeSaveDrop(root: HTMLElement, options: {
     async load(files, directory) {
       const owner = session, selectedAt = revision
       if (!owner || blocked) return
-      if (!directory && files.length === 1 && /\.zip$/i.test(files[0]!.path)) {
+      if (!directory && files.length === 1 && isZipName(files[0]!.path)) {
         const file = files[0]!
         options.openZip(file.blob instanceof File ? file.blob : new File([file.blob], file.path))
         return

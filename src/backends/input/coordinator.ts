@@ -253,8 +253,16 @@ export class BrowserInputCoordinator {
     document.addEventListener('visibilitychange', () => this.syncGamepad(), { signal: this.abort.signal })
     window.addEventListener('focus', (event) => {
       if (event.target !== window) return
-      if (!this.closed && !document.hidden)
+      if (!this.closed && !document.hidden) {
         this.options.windowPopup?.({ type: 'application', active: true })
+        // Returning from another application need not hide this page or
+        // refocus its textarea. WM_SETFOCUS reactivates the native Window;
+        // reconcile the current DOM owner without moving focus or restoring
+        // keys/capture that were released on blur. The serial queue keeps its
+        // previous deactivation ahead of this activation and the next key.
+        this.focusVersion++
+        this.observeFocus(document.activeElement)
+      }
       this.syncGamepad()
     }, { signal: this.abort.signal })
   }

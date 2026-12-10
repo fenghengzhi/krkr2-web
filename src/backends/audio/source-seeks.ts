@@ -7,6 +7,7 @@ interface SourceOperation { streamId: number; completed: number; cancel(error: E
  * tick or all background reads. Decoder permits remain with their owner. */
 export class SourceSeeks {
   private readonly active = new Map<number, SourceOperation>()
+  private nextPreparation = 1
   private readonly reads = new Set<{ request: PcmReadRequest; done: Promise<unknown> }>()
   constructor(private readonly timeout: (expire: () => void) => () => void = (expire) => {
     const timer = setTimeout(expire, 20000); return () => clearTimeout(timer)
@@ -31,6 +32,10 @@ export class SourceSeeks {
     }
   }
   async run(command: Seek, send: (command: Seek) => Promise<AudioResult>): Promise<AudioResult> {
+    if (command.op === 'seekSource') {
+      if (!Number.isSafeInteger(this.nextPreparation)) throw new Error('Audio seek preparation identity exhausted')
+      command = { ...command, preparation: this.nextPreparation++ }
+    }
     let failure: Error | undefined, reject!: (error: Error) => void
     const cancelled = new Promise<never>((_resolve, fail) => { reject = fail }),
       cancel = (error: Error) => { failure ??= error; reject(failure) },
@@ -45,7 +50,7 @@ export class SourceSeeks {
     try {
       for (;;) {
         check()
-        const attempt = command.op === 'playSource' && first ? { ...command, restart: true } : command
+        const attempt = first ? { ...command, restart: true } : command
         first = false
         const result = await Promise.race([send(attempt), cancelled])
         check()
@@ -70,6 +75,19 @@ export class SourceSeeks {
         // request. Once it exists, unrelated prefetch cannot delay the seek.
         await Promise.race([Promise.race(waiting.map((read) => read.done)), cancelled])
       }
+    } catch (error) {
+      if (command.op === 'seekSource') {
+        // Retire only this preparation, including when a newer seek uses
+        // the same target. The command is sent even after timeout/cancel;
+        // the already-settled cancellation keeps a suspended endpoint from
+        // extending the failed public call while its cleanup is in flight.
+        try { await Promise.race([send({ ...command, cancel: true }), cancelled]) }
+        catch (cleanup) {
+          if (failure === undefined) throw new AggregateError([error, cleanup],
+            `${error instanceof Error ? error.message : String(error)}; audio seek preparation retirement failed`, { cause: error })
+        }
+      }
+      throw error
     } finally {
       clearTimeout()
       if (this.active.get(command.id) === progress) this.active.delete(command.id)

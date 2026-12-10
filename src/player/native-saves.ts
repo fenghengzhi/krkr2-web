@@ -5,6 +5,7 @@ import { checkedCrc32 } from '../formats/binary/crc32.ts'
 import { readZip } from '../formats/zip/archive.ts'
 import { zipNameCodecs } from '../backends/files/zip-names.ts'
 import type { ZipNameEncoding } from '../formats/zip/names.ts'
+import { isZipName } from '../formats/archive-names.ts'
 
 export const maxNativeSaveArchiveBytes = 96 * 1024 * 1024
 type Check = () => Promise<void>
@@ -125,7 +126,7 @@ export async function readNativeSaves(files: readonly File[], folder: boolean,
   active: () => void = () => {}, zipEncoding?: ZipNameEncoding): Promise<SaveFile[]> {
   const check = checkpoint(active)
   await check()
-  if (!folder && files.length === 1 && /\.zip$/i.test(files[0]!.name)) {
+  if (!folder && files.length === 1 && isZipName(files[0]!.name)) {
     const file = files[0]!
     if (file.size > maxNativeSaveArchiveBytes) throw new Error('存档 ZIP 超过大小限制')
     return (await openNativeSaveZip(file, active, zipEncoding)).read('')

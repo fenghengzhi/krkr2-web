@@ -46,6 +46,22 @@ test('script-only conditional music retains four startup units across flag edits
       hear(nextPhrase, ['next'])
       mixer.command({ op: 'set', id: 1, property: 'position', value: 0 })
       hear(nextPhrase, ['next'])
+      mixer.command({ op: 'flag', id: 1, index: 0, value: 0 })
+      const positioned = mixer.command(streamed
+        ? { op: 'seekSource', id: 1, streamId: 1, position: 0, preparation: 1, restart: true }
+        : { op: 'set', id: 1, property: 'position', value: 0 })
+      assert.equal(positioned.events.length, 0); assert.equal(positioned.snapshot?.position, 0)
+      if (streamed) assert.equal(positioned.sourceReady, true)
+      mixer.command({ op: 'flag', id: 1, index: 0, value: 1 })
+      hear(Array.from({ length: 5 }, () => oldPhrase).flat(), Array(5).fill('middle'))
+      hear(nextPhrase, ['next'])
+      mixer.command({ op: 'set', id: 1, property: 'paused', value: true })
+      mixer.command({ op: 'flag', id: 1, index: 0, value: 0 })
+      mixer.command(streamed ? { op: 'seekSource', id: 1, streamId: 1, position: 0, preparation: 2, restart: true }
+        : { op: 'set', id: 1, property: 'position', value: 0 })
+      mixer.command({ op: 'flag', id: 1, index: 0, value: 1 })
+      mixer.command({ op: 'set', id: 1, property: 'paused', value: false })
+      hear(nextPhrase, ['next'])
       mixer.command({ op: 'stop', id: 1 }); mixer.command({ op: 'flag', id: 1, index: 0, value: 0 })
       assert.equal(play().events.length, 0)
       hear(oldPhrase, ['middle'])
@@ -173,6 +189,18 @@ test('conditional music reserves a source-rate-bounded playback queue independen
     assert.equal(mixer.inspect().voices, 10); assert.equal(mixer.inspectStreams().bytes, 0)
     mixer.command({ op: 'close', id: 1 })
     mixer.command({ op: 'load', id: 11, kind: 'wave', asset, settings: defaultSoundSettings() })
+    assert.equal(mixer.inspect().voices, 10)
+    mixer.command({ op: 'play', id: 2 })
+    const before = mixer.snapshot(2)
+    assert.throws(() => mixer.command({ op: 'seekSource', id: 2, streamId: 1, position: 123, preparation: 1, restart: true }),
+      /Audio filter session budget exceeded/)
+    assert.deepEqual(mixer.snapshot(2), before, 'Rejected candidate allocation keeps the old transport')
+    mixer.command({ op: 'close', id: 3 })
+    assert.equal(mixer.command({ op: 'seekSource', id: 2, streamId: 1, position: 123, preparation: 2, restart: true }).sourceReady, false)
+    assert.throws(() => mixer.command({ op: 'load', id: 12, kind: 'wave', asset, settings: defaultSoundSettings() }),
+      /Audio filter session budget exceeded/, 'The pending second queue remains charged to the session')
+    mixer.command({ op: 'seekSource', id: 2, streamId: 1, position: 123, preparation: 2, cancel: true })
+    mixer.command({ op: 'load', id: 12, kind: 'wave', asset, settings: defaultSoundSettings() })
     assert.equal(mixer.inspect().voices, 10)
   } finally { mixer.command({ op: 'shutdown' }) }
 })

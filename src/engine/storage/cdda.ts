@@ -14,6 +14,7 @@ import { TvpError } from '../system/tvp-error.ts'
 import { discAddress, extractStorageName, storageFilePath, toPublicStoragePath } from './public-path.ts'
 import type { AudioResourceSources, AudioSourceLease } from './audio-sources.ts'
 import { StorageResolver } from './resolver.ts'
+import { isZipName } from '../../formats/archive-names.ts'
 
 /** A ZIP distribution mounts its members at the import root. A binding may
  * use that root directly or spell out the selected outer ZIP's address. */
@@ -110,7 +111,7 @@ export class CddaDiscs {
     const check = () => this.storage.checkpoint(), candidates = await opticalFiles(files, check)
     let failed = false
     if (!candidates.length) for (const file of files) {
-      if (!/\.zip$/i.test(file.name)) continue
+      if (!isZipName(file.name)) continue
       try {
         candidates.push(...await opticalFiles(await imports.archiveEntries(file), check))
       } catch (error) {

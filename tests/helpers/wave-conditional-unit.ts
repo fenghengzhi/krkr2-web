@@ -11,13 +11,15 @@ Label {Position=100;Name=':[0]=1';}
 Label {Position=400;Name='middle';}
 Label {Position=1200;Name='next';}
 `
-export const scriptConditionalSli = conditionalSli.replace("Label {Position=100;Name=':[0]=1';}\n", '')
+export const scriptConditionalSli = conditionalSli.replace("Label {Position=100;Name=':[0]=1';}\n", '') +
+  'Link {From=24000;To=16000;}\n'
 export function conditionalFiles() {
-  const pcm = wave(Array.from({ length: 32000 * 2 }, (_, at) => {
+  const samples = Array.from({ length: 32000 * 2 }, (_, at) => {
     const frame = Math.floor(at / 2), value = frame < 400 ? .125 : frame < 800 ? .25 : frame < 1200 ? .375 : .5
     return at % 2 ? -value / 2 : value
-  }), 8000, 2)
-  return { 'conditional.wav': pcm, 'scripted.wav': pcm,
+  })
+  return { 'conditional.wav': wave(samples, 8000, 2),
+    'scripted.wav': wave(samples.map((value, at) => at >= 32000 ? 0 : value), 8000, 2),
     'conditional.wav.sli': new TextEncoder().encode(conditionalSli), 'scripted.wav.sli': new TextEncoder().encode(scriptConditionalSli) }
 }
 export function conditionalGameFiles() {
@@ -27,8 +29,8 @@ export function conditionalGameFiles() {
       sample = Math.round(Math.sin(at * 2 * Math.PI * frequency / rate) * 4096) / 16384
     samples.push(sample, -sample / 2)
   }
-  const pcm = wave(samples, rate, 2)
-  return { 'conditional.wav': pcm, 'scripted.wav': pcm,
+  return { 'conditional.wav': wave(samples, rate, 2),
+    'scripted.wav': wave(samples.map((value, at) => at >= 32000 ? 0 : value), rate, 2),
     'conditional.wav.sli': new TextEncoder().encode(conditionalSli), 'scripted.wav.sli': new TextEncoder().encode(scriptConditionalSli) }
 }
 export const conditionalSdkExpected = 'middle|1|play'
@@ -75,13 +77,23 @@ function branchScripted(){
  branchMusic.flags[0]=0;branchMusic.paused=true;branchMusic.play();branchMusic.flags[0]=1;
  branchSerial++;Debug.message("branch-scripted-ready:"+branchSerial);
 }
+function branchQuiet(){
+ branchClose();branchMusic=new ConditionalMusic();branchMusic.open("scripted.wav");
+ branchMusic.flags[0]=0;branchMusic.samplePosition=16000;branchMusic.play();
+ Debug.message("branch-quiet-ready:"+branchSerial);
+}
+function branchSeek(){
+ branchMusic.first="";branchMusic.journal.clear();branchSerial++;
+ branchMusic.samplePosition=0;branchMusic.flags[0]=1;
+ Debug.message("branch-seek:"+branchSerial);
+}
 function branchMenu(){
  branchStart(true);Debug.message("branch-primed:"+[branchMusic.flags[0],branchMusic.samplePosition,branchMusic.journal.count].join("|"));
  // The first four Decode units are already chosen. This ordinary script
  // write must not retroactively replace their first middle phrase.
  branchMusic.flags[0]=1;
- branchWindow=new Window();branchWindow.caption="Conditional music phrases";branchWindow.setInnerSize(240,120);branchWindow.visible=true;
- var root=new Layer(branchWindow,null);branchWindow.add(root);root.holdAlpha=false;root.setSize(240,120);root.fillRect(0,0,240,120,0xff202020);
+ branchWindow=new Window();branchWindow.caption="Conditional music phrases";branchWindow.setInnerSize(240,150);branchWindow.visible=true;
+ var root=new Layer(branchWindow,null);branchWindow.add(root);root.holdAlpha=false;root.setSize(240,150);root.fillRect(0,0,240,150,0xff202020);
  branchPanel=new Layer(branchWindow,root);branchWindow.add(branchPanel);branchPanel.holdAlpha=false;branchPanel.setPos(0,60,240,30);branchPanel.fillRect(0,0,240,30,0xff404060);branchPanel.visible=true;
  for(var i=0;i<4;i++){
   var button=new Layer(branchWindow,root);branchWindow.add(button);button.holdAlpha=false;button.setPos(i*60,0,58,60);
@@ -93,6 +105,10 @@ function branchMenu(){
  }
  var scripted=new Layer(branchWindow,root);branchWindow.add(scripted);scripted.holdAlpha=false;scripted.setPos(0,90,240,30);
  scripted.fillRect(0,0,240,30,0xff406070);scripted.visible=true;scripted.onClick=function(){global.branchScripted();};
+ var quiet=new Layer(branchWindow,root),seek=new Layer(branchWindow,root);branchWindow.add(quiet);branchWindow.add(seek);
+ quiet.holdAlpha=false;quiet.setPos(0,120,118,30);quiet.fillRect(0,0,118,30,0xff305060);quiet.visible=true;
+ seek.holdAlpha=false;seek.setPos(120,120,118,30);seek.fillRect(0,0,118,30,0xff506030);seek.visible=true;
+ quiet.onClick=function(){global.branchQuiet();};seek.onClick=function(){global.branchSeek();};
  branchWindow.onKeyDown=function(key,shift){if(key==27){global.branchMusic.stop();global.Debug.message("branch-stopped");}};
  Debug.message("branch-ready");
 }
@@ -108,8 +124,8 @@ function branchSdkTick(){
   if(++branchSdkTicks>200)branchSdkFinish("unexpected-error:Conditional music label timed out");
  }catch(e){branchSdkFinish("unexpected-error:"+e.message);}
 }
-function branchSdkStart(scripted=false){
+function branchSdkStart(scripted=false,seek=false){
  branchSdkTicks=0;branchSdkTimer=new Timer(global,"branchSdkTick");branchSdkTimer.interval=20;branchSdkTimer.enabled=true;
- try{if(scripted){branchScripted();branchMusic.paused=false;}else branchStart();}catch(e){branchSdkFinish("unexpected-error:"+e.message);}
+ try{if(seek){branchQuiet();branchSeek();}else if(scripted){branchScripted();branchMusic.paused=false;}else branchStart();}catch(e){branchSdkFinish("unexpected-error:"+e.message);}
 }
 `

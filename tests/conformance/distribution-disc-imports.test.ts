@@ -59,15 +59,15 @@ test('automatic companion ZIP selection counts separate pressings and skips a no
   const makeDiscs = () => new CddaDiscs({ currentDirectory: '', exact: async () => undefined,
     exists: async () => false, cues: async () => [], read: (resource) => resource.read(),
     decodeText: decodePlainText, checkpoint }, undefined, 'Game.zip', imports)
-  imports.mount([file('Manual.zip', 'unavailable manual'), file('Disc1.zip', distributionZip([
+  imports.mount([file('Manual.zip', 'unavailable manual'), file('Disc1.zipx', distributionZip([
     member('CD/Play.cue', cue), member('CD/theme.wav', 'first recording'),
   ]))])
   const discs = makeDiscs()
   assert.equal(opens.length, 0)
   const chosen = await discs.prepare('1')
-  assert.equal(chosen?.cue, 'Disc1.zip>CD/Play.cue'); assert.equal(chosen?.drive, 'D')
+  assert.equal(chosen?.cue, 'Disc1.zipx>CD/Play.cue'); assert.equal(chosen?.drive, 'D')
   const first = [...opens]
-  assert(first.includes('Disc1.zip'))
+  assert(first.includes('Disc1.zipx'))
   assert.deepEqual(await discs.drives(), ['D']); assert.deepEqual(opens, first)
   imports.mount([file('Disc2.zip', distributionZip([member('CD/Extra.iso', 'second disc')]))])
   await assert.rejects(makeDiscs().prepare('1'), /require explicit/)

@@ -59,6 +59,18 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
       expect(await read('kag.current.links[1].target')).toBe('*confirm')
       await focus()
       await page.keyboard.type('TEMP')
+      // Controlled top-level focus return with no visibility change or DOM
+      // refocus. Actual keyboard input must immediately reach stock EditLayer;
+      // calling focus() here would conceal the missing Window activation.
+      const returned = await keyboard.evaluate(element => {
+        const before = document.activeElement === element, visible = !document.hidden
+        window.dispatchEvent(new FocusEvent('blur'))
+        const retained = document.activeElement === element
+        window.dispatchEvent(new FocusEvent('focus'))
+        return { before, retained, after: document.activeElement === element, visible }
+      })
+      expect(returned).toEqual({ before: true, retained: true, after: true, visible: true })
+      observations.push({ controlledPageFocusReturn: returned })
       await page.keyboard.press('Control+a', { delay: 200 })
       await page.keyboard.type('ALICXEX')
       const deleteFromKeyboard = async (inputType: 'deleteContentBackward' | 'deleteContentForward') => {
@@ -110,7 +122,7 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
     for (const report of [
       () => info.attach('name-focus-author-source', { body: nameFocusSource + '\n' + nameFocusStory, contentType: 'text/plain' }),
       () => info.attach('name-focus-observations', { body: JSON.stringify({ backend, binary, observations, errors,
-        scope: 'Unmodified KAG template. The authored game checks Layer.focus before offering Confirm. Typing, Control+A and two DOM deletion intentions correct the name. Tab and Enter confirm it. Save, load and restart preserve the chapter. Left Ctrl+F8 changes the hero, right Ctrl+F8 reloads the original bookmark. Console reads observe after key release.' }, null, 2), contentType: 'application/json' }),
+        scope: 'Unmodified KAG template. The authored game checks Layer.focus before offering Confirm. A controlled top-level blur/focus pair keeps the textarea and visible page unchanged; subsequent real Control+A and typing must reach EditLayer without refocusing. This does not claim an OS application-switch observation. Two DOM deletion intentions correct the name. Tab and Enter confirm it. Save, load and restart preserve the chapter. Left Ctrl+F8 changes the hero, right Ctrl+F8 reloads the original bookmark. Console reads observe after key release.' }, null, 2), contentType: 'application/json' }),
       async () => info.attach('name-focus-log', { body: await page.locator('#logs').innerText(), contentType: 'text/plain' }),
     ]) try { await report() } catch (error) { failures.push(error) }
     try {
