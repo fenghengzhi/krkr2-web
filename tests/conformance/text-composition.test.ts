@@ -93,22 +93,30 @@ test('Alpha and AddAlpha text ignore holdAlpha for RGB and destination alpha', (
   assert.equal(held.pixels.data[11], 0)
 })
 
-test('opaque text holds or clears alpha across the entire intersecting glyph box', () => {
-  const regular = new Bitmap(3, 1, 0x7f123456),
-    held = new Bitmap(3, 1, 0x7f123456)
-  regular.composite(glyph, 0, 0, 1, 255, false)
-  held.composite(glyph, 0, 0, 1, 255, true)
-  for (let pixel = 0; pixel < 3; pixel++) {
-    const at = pixel * 4
-    assert.deepEqual(
-      held.pixels.data.subarray(at, at + 3),
-      regular.pixels.data.subarray(at, at + 3),
-    )
-    assert.equal(held.pixels.data[at + 3], 0x7f)
-    assert.equal(regular.pixels.data[at + 3], 0)
-  }
-  // Coverage zero still clears opaque alpha, as TVPApplyColorMap65 does.
-  assert.deepEqual([...regular.pixels.data.subarray(0, 4)], [0x12, 0x34, 0x56, 0])
+test('full-opacity host text keeps uncovered mask pixels and attenuates ink within the clip', () => {
+  const regular = new Bitmap(5, 1, 0x7f123456), held = new Bitmap(5, 1, 0x7f123456),
+    alphas = (bitmap: Bitmap) => [...bitmap.pixels.data.filter((_, at) => at % 4 === 3)]
+  for (const image of [regular, held]) image.setClip({ x: 1, y: 0, width: 3, height: 1 })
+  regular.composite(glyph, 1, 0, 1, 255, false)
+  held.composite(glyph, 1, 0, 1, 255, true)
+  assert.deepEqual(alphas(regular), [127, 127, 63, 0, 127])
+  assert.deepEqual(alphas(held), [127, 127, 127, 127, 127])
+  assert.deepEqual(regular.pixels.data.filter((_, at) => at % 4 !== 3), held.pixels.data.filter((_, at) => at % 4 !== 3))
+  regular.composite(glyph, 1, 0, 1, 255, false)
+  assert.deepEqual(alphas(regular), [127, 127, 31, 0, 127])
+  regular.composite(glyph, 1, 0, 1, 254, false)
+  assert.deepEqual(alphas(regular), [127, 0, 0, 0, 127])
+
+  // 0/64/128/192/255 are the encodings of native coverage 0/16/32/48/64.
+  // Host antialiasing also supplies intermediate values such as 1 and 254.
+  const coverage = [0, 1, 64, 128, 192, 254, 255],
+    ramp = { width: coverage.length, height: 1, data: Uint8Array.from(coverage.flatMap(a => [255, 255, 255, a])) },
+    partialMask = new Bitmap(ramp.width, 1, 0x40000000),
+    fullMask = new Bitmap(ramp.width, 1, 0xff000000)
+  partialMask.composite(ramp, 0, 0, 1)
+  fullMask.composite(ramp, 0, 0, 1)
+  assert.deepEqual(alphas(partialMask), [64, 63, 48, 32, 16, 0, 0])
+  assert.deepEqual(alphas(fullMask), [255, 254, 191, 127, 63, 1, 0])
 })
 
 test('text update state follows clipped glyph rectangles, including zero-coverage intersections', () => {

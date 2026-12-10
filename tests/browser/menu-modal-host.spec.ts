@@ -292,6 +292,7 @@ test('a lone Alt release enters and leaves the active game menu without stealing
   // A menu accelerator still owns its chord. Releasing its Alt must not
   // reopen the bar after that command has returned to the game.
   await page.evaluate(() => window.menuModalHost.shortcut(11, 'Alt+X'))
+  const shortcutCommand = menu.getByRole('button', { name: 'Choose 11 Alt+X', exact: true })
   await page.keyboard.press('Alt+x'); await expect(canvas).toBeFocused()
   expect(await page.evaluate(() => window.menuModalHost.actions())).toEqual([
     { type: 'choose', windowId: 11, id: 112, popup: undefined },
@@ -307,7 +308,11 @@ test('a lone Alt release enters and leaves the active game menu without stealing
   await page.keyboard.press('Alt'); await expect(canvas).toBeFocused()
   await page.evaluate(() => window.menuModalHost.active(11))
   await page.keyboard.press('Alt'); await expect(heading).toBeFocused()
-  await page.keyboard.press('ArrowDown'); await expect(command).toBeFocused()
+  // The visible shortcut hint now contributes to this button's accessible
+  // name. Still require the exact caption, hint, and real keyboard focus.
+  await page.keyboard.press('ArrowDown'); await expect(shortcutCommand).toBeFocused()
+  await expect(shortcutCommand.locator('span')).toHaveText('Choose 11')
+  await expect(shortcutCommand.locator('kbd')).toHaveText('Alt+X')
   await page.keyboard.press('Enter'); await expect(canvas).toBeFocused()
   expect(await page.evaluate(() => window.menuModalHost.actions())).toEqual([
     { type: 'choose', windowId: 11, id: 112, popup: undefined },

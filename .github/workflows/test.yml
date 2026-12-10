@@ -1176,6 +1176,7 @@ jobs:
             tests/conformance/audio-source-play.test.ts tests/conformance/audio-source-seek.test.ts \
             tests/conformance/audio-pcm-source.test.ts tests/conformance/audio-wave-reopen.test.ts \
             tests/integration/boot-disc-range.test.ts tests/integration/layer-focus-result.test.ts tests/integration/kag-rewind.test.ts \
+            tests/integration/event-actions.test.ts \
             tests/integration/zip-custom-entry.test.ts tests/integration/udf-vat-game.test.ts \
             tests/integration/wave-source-seek.test.ts tests/integration/wave-source-play.test.ts | tee out/ci/game-loading-and-playback.tap
       - name: Check game scripts against their selected Windows code pages
@@ -1242,7 +1243,8 @@ jobs:
         if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
         run: |
           node --import tsx --test --test-concurrency=2 --test-reporter=tap \
-            tests/integration/layer-color-opacity.test.ts tests/integration/transition-alpha.test.ts tests/conformance/midi-channel-mode.test.ts \
+            tests/integration/layer-color-opacity.test.ts tests/conformance/text-composition.test.ts \
+            tests/integration/transition-alpha.test.ts tests/conformance/midi-channel-mode.test.ts \
             tests/integration/midi-channel-mode.test.ts tests/conformance/midi-rhythm.test.ts \
             tests/integration/midi-rhythm.test.ts tests/integration/transition-events.test.ts \
             tests/integration/midi-program-replay.test.ts tests/integration/cdda.test.ts | tee out/ci/game-fade-and-music.tap

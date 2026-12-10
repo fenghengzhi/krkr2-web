@@ -390,9 +390,16 @@ export class Bitmap extends ImagePlane {
       for (let x = area.x; x < area.x + area.width; x++) {
         const src = ((y - top) * image.width + x - left) * 4,
           dst = (y * this.width + x) * 4
-        const sa = (image.data[src + 3]! * byte(Math.abs(opacity))) / 65025,
+        const coverage = image.data[src + 3]!,
+          sa = (coverage * byte(Math.abs(opacity))) / 65025,
           da = data[dst + 3]! / 255
-        if (face === 1 && !holdAlpha) data[dst + 3] = 0
+        if (face === 1 && !holdAlpha) {
+          // Stock's full-opacity opaque glyph interpolates the mask toward
+          // zero. Preserve the host raster's 8-bit coverage between native
+          // levels (0, 4, ... 252, 255). The partial-opacity kernel clears it.
+          data[dst + 3] = opacity === 255 && coverage !== 255
+            ? (data[dst + 3]! * (256 - coverage)) >>> 8 : 0
+        }
         if (!sa) continue
         if (opacity < 0) {
           data[dst + 3] = Math.round(data[dst + 3]! * (1 - sa))

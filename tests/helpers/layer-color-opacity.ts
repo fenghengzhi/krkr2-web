@@ -147,6 +147,30 @@ function colorOpacityMenu(){
  colorOpacityWindow.visible=true;colorOpacityWindow.update();
  var result=colorOpacityState();Debug.message("color-opacity-ready:"+result);return result;
 }
+// Leave the mask writable. Pick a black pixel between two strokes of a
+// single O so the click is inside the actual glyph box on each host font.
+function colorOpacityLetterButton(){
+ var layer=global.colorOpacityButton;
+ layer.holdAlpha=false;layer.fillRect(0,0,320,60,0xff000000);
+ layer.font.height=32;layer.drawText(8,4,"O",0xffffff,255,false);
+ global.colorOpacityWindow.update();
+ layer.onClick=function(x,y){global.colorOpacityStory="LETTER SELECTED";Debug.message("chapter-letter-click:"+x+","+y);};
+ for(var y=4;y<56;y++){
+  var stroke=false,hole=-1;
+  for(var x=8;x<56;x++){
+   var rgb=layer.getMainPixel(x,y);
+   if(rgb==0xffffff){
+    if(hole>=0){
+     Debug.message("chapter-letter-hole:"+hole+","+y+","+x);
+     return [layer.getMaskPixel(hole,y),layer.getMaskPixel(x,y),
+      int(global.colorOpacityRoot.getLayerAt(hole,100+y)===layer)].join("|");
+    }
+    stroke=true;
+   }else if(stroke && rgb==0 && hole<0)hole=x;
+  }
+ }
+ throw new Exception("Could not locate an interior pixel of the O button");
+}
 `
 
 /** Every pixel of the scene, independent of the platform's button font. */

@@ -5,7 +5,11 @@ class Timer {
     __action = action; __actionName = actionName;
     __eventId = __host("Events.create", "timer", this);
   }
-  function onTimer() { if(__actionName == "") return __action(); return __action[__actionName](); }
+  function onTimer() {
+    if(__action===null)return;
+    var event=%[type:"onTimer",target:this];
+    if(__actionName == "") return __action(event); return __action[__actionName](event);
+  }
   function finalize() {} // Native invalidation closes the registered event source.
   ${['interval', 'enabled', 'capacity', 'mode']
     .map(
@@ -22,7 +26,11 @@ class AsyncTrigger {
     __action = action; __actionName = actionName;
     __eventId = __host("Events.create", "trigger", this);
   }
-  function onFire() { if(__actionName == "") return __action(); return __action[__actionName](); }
+  function onFire() {
+    if(__action===null)return;
+    var event=%[type:"onFire",target:this];
+    if(__actionName == "") return __action(event); return __action[__actionName](event);
+  }
   function trigger() { __host("Events.trigger", __eventId); }
   function cancel() { __host("Events.cancel", __eventId); }
   function finalize() {} // A direct finalize() call does not invalidate the instance.

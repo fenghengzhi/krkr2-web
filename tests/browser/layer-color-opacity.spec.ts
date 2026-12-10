@@ -47,13 +47,27 @@ Debug.message("chapter-hit="+(colorOpacityRoot.getLayerAt(40,130)===colorOpacity
         await info.attach('chapter-opacity-' + phase, { body: await canvas.screenshot({ scale: 'css', timeout: 5000 }), contentType: 'image/png' })
         await info.attach('chapter-opacity-' + phase + '-rgba', { body: Buffer.from(captured!.rgba), contentType: 'application/octet-stream' })
       }
+      await evaluate(page, 'colorOpacityLetterButton()', '255|0|1')
+      const hole = await page.getByText(/^chapter-letter-hole:\d+,\d+,\d+$/).innerText()
+      const [x, y, strokeX] = hole.slice('chapter-letter-hole:'.length).split(',').map(Number) as [number, number, number]
+      await expect.poll(async () => {
+        const image = await canvasPixels(canvas)
+        if (!image) return false
+        const red = (at: number) => image.rgba[((100 + y) * image.width + at) * 4]
+        return red(x) === red(300) && red(x)! < 16 && red(strokeX) === 255
+      }).toBe(true)
+      const point = await pointerPixel(canvas, x, 100 + y)
+      await page.mouse.click(point.x, point.y)
+      await expect(page.getByText(`chapter-letter-click:${x},${y}`, { exact: true })).toBeVisible()
+      await evaluate(page, 'colorOpacityStory', 'LETTER SELECTED')
+      observations.push({ unheldLetterHole: { x, y }, click: point })
       await expect(page.locator('#logs .error')).toHaveCount(0)
     } catch (error) { failures.push(error) }
     try {
       await info.attach('chapter-opacity-observations', { contentType: 'application/json', body: JSON.stringify({
         source: layerColorOpacitySource, observations, logs: await page.locator('#logs').innerText(),
         failures: failures.map((error) => error instanceof Error ? error.message : String(error)),
-        scope: 'Two real Layer button clicks at the unchanged (40,130) restore then continue a chapter. Before each click, public Layer reads require button-local (40,30) mask 255, veil mask 1 and root hit identity equal to the button. Label drawing preserves the filled button mask. The ordinary fade visits 96,32,-32 opacity; each complete scene RGBA byte and the raw intermediate pixels are literal assertions. Platform button glyphs remain visible in the unmodified screenshots and full canvas attachments.' }, null, 2) })
+        scope: 'Two real Layer button clicks at the unchanged (40,130) restore then continue a chapter. Before each click, public Layer reads require button-local (40,30) mask 255, veil mask 1 and root hit identity equal to the button. Label drawing preserves the filled button mask. The ordinary fade visits 96,32,-32 opacity; each complete scene RGBA byte and the raw intermediate pixels are literal assertions. After the two chapter clicks, an ordinary unheld O label exposes its stroke and counter masks; a real click inside the counter selects the letter. Screenshots and full canvas bytes preserve the original chapter phases.' }, null, 2) })
     } catch (error) { failures.push(error) }
     try { await game.stop() } catch (error) { failures.push(error) }
     if (failures.length === 1) throw failures[0]
