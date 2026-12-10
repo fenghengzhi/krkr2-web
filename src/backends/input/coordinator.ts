@@ -369,7 +369,7 @@ export class BrowserInputCoordinator {
       keyboard: (event) =>
         current() && this.active === surface && (!event || !this.hostKeyEvents.has(event)),
       popupHidePosted: (event) => this.popupHideKeyEvents.has(event),
-      menuCover: (target) => current() && surface.menuActive && this.options.popupWindow?.(target) === windowId,
+      menuCover: (target) => current() && this.options.popupWindow?.(target) === windowId,
       mouse: (type, buttons) => {
         if (!current() || (this.mouseOwner && this.mouseOwner !== surface)) return false
         if (type === 'down') this.mouseOwner = surface

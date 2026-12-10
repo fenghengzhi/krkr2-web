@@ -13,6 +13,8 @@ export interface RawForm2Sectors {
 export interface DiscVolumeTrack {
   file: string
   first: number
+  /** Byte position of INDEX 01 if earlier tracks in this FILE use a different stride. */
+  firstByte?: number
   end?: number
   layout: SectorLayout
   scrambled?: true
@@ -49,6 +51,7 @@ export class TrackReader {
   readonly canBorrow: boolean
   readonly rawSectorCount: number
   private readonly track: DiscVolumeTrack
+  private readonly firstByte: number
   private readonly borrow: ByteSource['borrowBlob']
   private readonly raw?: RawForm2Sectors['read']
   constructor(private readonly source: ByteSource, track: DiscVolumeTrack, private readonly join?: ArchiveReader['joinBlobs']) {
@@ -60,31 +63,32 @@ export class TrackReader {
         (track.scrambled && bytes !== 2352) ||
         !((bytes === 2048 && payload === 0) || (bytes === 2352 && (payload === 16 || payload === 24)) ||
           (bytes === 2336 && payload === 8))) invalid('unsupported track geometry')
-    const end = Math.min(Math.floor(source.size / bytes), track.end ?? Infinity)
-    if (track.first > end) invalid('track starts after its data')
-    this.size = (end - track.first) * sectorSize
+    this.firstByte = track.firstByte ?? track.first * bytes
+    if (!Number.isSafeInteger(this.firstByte) || this.firstByte < 0) invalid('unsupported track geometry')
+    if (this.firstByte > source.size) invalid('track starts after its data')
+    this.size = Math.min(Math.floor((source.size - this.firstByte) / bytes), (track.end ?? Infinity) - track.first) * sectorSize
     if (!Number.isSafeInteger(this.size)) invalid('track size is not an exact byte offset')
     this.canBorrow = bytes === sectorSize && payload === 0 && !!this.borrow
     this.rawSectorCount = track.rawForm2?.sectors ?? (bytes === 2352 && payload === 24 ? this.size / sectorSize : 0)
     if (!Number.isSafeInteger(this.rawSectorCount) || this.rawSectorCount < 0) invalid('invalid raw sector capacity')
     this.raw = track.rawForm2?.read.bind(track.rawForm2)
   }
-  private async readSectors(fileSector: number, length: number): Promise<Uint8Array> {
-    const raw = await this.source.read(fileSector * this.track.layout.bytes, length)
+  private async readSectors(sector: number, length: number): Promise<Uint8Array> {
+    const raw = await this.source.read(this.firstByte + sector * this.track.layout.bytes, length)
     return this.track.scrambled && raw.length === length ? descrambleCdSectors(raw) : raw
   }
   /** Recognition needs only the header, including the XA mode bytes if present. */
   async recognitionHeader(sector: number, length: number): Promise<Uint8Array | undefined> {
     const { payload } = this.track.layout
     range(sector * sectorSize, length, this.size)
-    const raw = await this.readSectors(this.track.first + sector, payload + length)
+    const raw = await this.readSectors(sector, payload + length)
     if (raw.length === payload + length && isDataSector(raw, this.track.layout)) return raw.subarray(payload)
   }
   async borrowBlob(offset: number, length: number, checkpoint?: () => void | Promise<void>) {
     range(offset, length, this.size)
     if (!this.canBorrow || !this.borrow) throw new Error('Disc track has no contiguous Blob backing')
     await checkpoint?.()
-    const blob = await this.borrow(this.track.first * sectorSize + offset, length, checkpoint)
+    const blob = await this.borrow(this.firstByte + offset, length, checkpoint)
     await checkpoint?.()
     if (blob.size !== length) invalid('borrowed Blob has an inconsistent size')
     return blob
@@ -93,8 +97,8 @@ export class TrackReader {
     if (!this.canBorrow) return
     return extentBorrower(extents, (offset, length, check) => this.borrowBlob(offset, length, check), this.join)
   }
-  /** XA movie access does not relax ordinary Form 1 reads or UDF geometry.
-   * MODE2/2336 has no original sync/MSF header and is not exposed as raw2352. */
+  /** Headerless MODE2/2336 needs the CUE map to provide absolute disc time.
+   * The selected track alone still suffices for ordinary Form 1 / UDF access. */
   async readRawForm2(firstLba: number, count: number): Promise<Uint8Array> {
     range(firstLba, count, this.rawSectorCount)
     if (count > Math.floor(maxRead / 2352)) invalid('single raw read exceeds 64 MiB')
@@ -102,7 +106,7 @@ export class TrackReader {
     if (this.track.layout.bytes !== 2352 || this.track.layout.payload !== 24) invalid('no raw Mode 2 sector mapping')
     const output = new Uint8Array(count * 2352)
     for (let at = 0; at < count;) {
-      const take = Math.min(count - at, Math.floor(65536 / 2352)), bytes = await this.readSectors(this.track.first + firstLba + at, take * 2352)
+      const take = Math.min(count - at, Math.floor(65536 / 2352)), bytes = await this.readSectors(firstLba + at, take * 2352)
       if (bytes.length !== take * 2352) invalid('short raw sector read')
       for (let sector = 0; sector < take; sector++)
         if (!isRawForm2Sector(bytes.subarray(sector * 2352, (sector + 1) * 2352))) invalid('expected raw Mode 2 Form 2 sector')
@@ -119,7 +123,7 @@ export class TrackReader {
       const at = offset + written, sector = Math.floor(at / sectorSize), within = at % sectorSize,
         sectors = Math.min(Math.floor(65536 / stride), Math.ceil((within + length - written) / sectorSize)),
         count = Math.min(length - written, sectors * sectorSize - within),
-        raw = await this.readSectors(this.track.first + sector, sectors * stride)
+        raw = await this.readSectors(sector, sectors * stride)
       if (raw.length !== sectors * stride) invalid('short sector read')
       if (stride === sectorSize) out.set(raw.subarray(within, within + count), written)
       else {

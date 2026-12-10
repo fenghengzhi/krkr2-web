@@ -60,7 +60,7 @@ export type InputPacket = {
       button: number
       clicks: number
     }
-  | { type: 'leave' | 'cancel' | 'activate' | 'deactivate' | 'mouseKeyTick' | 'popupHide' }
+  | { type: 'enter' | 'leave' | 'cancel' | 'activate' | 'deactivate' | 'mouseKeyTick' | 'popupHide' }
   | { type: 'wheel'; x: number; y: number; shift: number; delta: number }
   | { type: 'keyDown' | 'keyUp'; key: number; shift: number; systemKey?: boolean;
       /** DOM Meta is not a TShiftState bit. Preserve it solely for host

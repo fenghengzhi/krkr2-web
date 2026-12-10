@@ -55,27 +55,50 @@ async function readEntries(entries: SaveDirectoryEntry[], check: Check): Promise
 
 /** Both desktop archives and browser backups offer explicit, data-relative
  * subtree selection. No decoding or writes happen during directory browsing. */
-export function createSaveDirectory(name: string, entries: readonly SaveDirectoryEntry[], active: () => void) {
-  const check = checkpoint(active)
+export function createSaveDirectory(name: string, entries: readonly SaveDirectoryEntry[], active: () => void,
+  windowsPaths = false) {
+  const check = checkpoint(active), key = (path: string) => windowsPaths ? path.toLowerCase() : path
+  const relativeTo = (prefix: string): ((path: string) => string | undefined) => {
+    if (!windowsPaths) return path => path.startsWith(prefix) ? path.slice(prefix.length) : undefined
+    if (prefix && !prefix.endsWith('/')) throw new Error('请选择备份中的目录')
+    const parts = prefix ? prefix.slice(0, -1).split('/').map(key) : []
+    return path => {
+      let at = 0
+      for (const part of parts) {
+        const end = path.indexOf('/', at)
+        if (end < 0 || key(path.slice(at, end)) !== part) return
+        at = end + 1
+      }
+      // Case mapping can change UTF-16 length. Cut at the member's actual
+      // separator rather than the displayed directory's character offset.
+      return path.slice(at)
+    }
+  }
   return {
     name,
     directory(prefix: string) {
       active()
-      const children = new Set<string>()
+      const children = new Map<string, string>(), relative = relativeTo(prefix)
       let count = 0, size = 0
       for (const entry of entries) {
-        if (!entry.name.startsWith(prefix)) continue
+        const path = relative(entry.name)
+        if (path === undefined) continue
         count++; size += entry.size
-        const slash = entry.name.indexOf('/', prefix.length)
-        if (slash !== -1) children.add(entry.name.slice(0, slash + 1))
+        const slash = path.indexOf('/')
+        if (slash !== -1) {
+          const child = prefix + path.slice(0, slash + 1), folded = key(child)
+          if (!children.has(folded)) children.set(folded, child)
+        }
       }
-      return { children: [...children].sort(), count, size, fits: count > 0 && count <= MAX_SAVE_FILES && size <= MAX_SAVE_BYTES }
+      return { children: [...children.values()].sort(), count, size, fits: count > 0 && count <= MAX_SAVE_FILES && size <= MAX_SAVE_BYTES }
     },
     async read(prefix: string) {
       if (prefix && !prefix.endsWith('/')) throw new Error('请选择备份中的目录')
-      const selected = entries.filter((entry) => entry.name.startsWith(prefix)).map((entry) => ({
-        ...entry, name: entry.name.slice(prefix.length),
-      }))
+      const relative = relativeTo(prefix), selected: SaveDirectoryEntry[] = []
+      for (const entry of entries) {
+        const name = relative(entry.name)
+        if (name !== undefined) selected.push({ ...entry, name })
+      }
       return readEntries(selected, check)
     },
   }
@@ -89,9 +112,12 @@ export async function openNativeSaveZip(file: File, active: () => void, zipEncod
   const entries = await readZip(new BlobSource(file), { ...zipNameCodecs(zipEncoding),
     inflate: (bytes, size) => inflateRaw(bytes, size, check), checkpoint: check })
   await check()
+  // A desktop ZIP can retain older directory casing when files are updated.
+  // Select that Windows directory once, but preserve every member name and
+  // let readEntries reject genuinely conflicting relative filenames.
   return createSaveDirectory(file.name, entries.map((entry) => ({
     name: entry.name, size: entry.size, read: () => entry.read(),
-  })), active)
+  })), active, true)
 }
 
 /** Data-directory-relative files, containing their original bytes. */

@@ -2557,6 +2557,54 @@ test('measured viewport coordinates drive physical input and IME independently o
   } finally { f.close() }
 })
 
+test('Window entry is distinct from movement and survives a real leave, hiding and same-window popup cover', async () => {
+  const env = dom(), canvas = env.canvas(), child = env.canvas(), popup = env.canvas(),
+    packets: InputPacket[] = [], errors: unknown[] = [],
+    coordinator = new BrowserInputCoordinator(async packet => { packets.push(packet) }, async () => {},
+      () => {}, error => errors.push(error), { gamepad: false, popupWindow: target => target === popup ? 101 : undefined })
+  canvas.append(child)
+  const boundaries = () => packets.filter(packet => packet.type === 'enter' || packet.type === 'leave').map(packet => packet.type)
+  try {
+    coordinator.attach(101, 1, canvas as unknown as HTMLCanvasElement)
+    coordinator.setWindow(101, { ...new WindowState().view(), visible: true })
+    coordinator.setInput(101, inputView())
+    env.dispatch(canvas, 'mouseenter')
+    env.dispatch(child, 'mouseenter')
+    await settle()
+    assert.deepEqual(boundaries(), ['enter'])
+    assert.equal(packets.some(packet => packet.type === 'move' || packet.type === 'activate'), false)
+    coordinator.setMenuActive(101, 1, true)
+    env.dispatch(canvas, 'mouseleave', { relatedTarget: popup, clientX: 40, clientY: 10 })
+    coordinator.setMenuActive(101, 1, false)
+    env.dispatch(canvas, 'mouseenter', { relatedTarget: popup })
+    await settle()
+    assert.deepEqual(boundaries(), ['enter'], 'Uncovering the same Window does not enter it a second time')
+    env.mouse(canvas, 'mouseleave', 0, 810)
+    env.dispatch(canvas, 'mouseenter')
+    await settle()
+    assert.deepEqual(boundaries(), ['enter', 'leave', 'enter'])
+    coordinator.setMenuActive(101, 1, true)
+    env.dispatch(canvas, 'mouseleave', { relatedTarget: popup, clientX: 40, clientY: 10 })
+    coordinator.setMenuActive(101, 1, false)
+    env.dispatch(canvas, 'mouseenter', { relatedTarget: env.page })
+    await settle()
+    assert.deepEqual(boundaries(), ['enter', 'leave', 'enter', 'enter'],
+      'A real return from outside the popup is not mistaken for uncovering the canvas')
+    coordinator.setWindow(101, { ...new WindowState().view(), visible: false })
+    env.dispatch(canvas, 'mouseenter')
+    await settle()
+    assert.deepEqual(boundaries(), ['enter', 'leave', 'enter', 'enter'])
+    coordinator.setWindow(101, { ...new WindowState().view(), visible: true })
+    coordinator.setWindow(101, { ...new WindowState().view(), visible: true })
+    await settle()
+    assert.deepEqual(boundaries(), ['enter', 'leave', 'enter', 'enter'], 'Showing a Window does not fabricate pointer input')
+    env.dispatch(canvas, 'mouseenter')
+    await settle()
+    assert.deepEqual(boundaries(), ['enter', 'leave', 'enter', 'enter', 'enter'])
+    assert.deepEqual(errors, [])
+  } finally { coordinator.close(); env.restore() }
+})
+
 test('a real leave observes position before a blocked popup input completes and carries its original sequence', { timeout: 30000 }, async () => {
   const env = dom(), canvas = env.canvas(), root = env.canvas(), gate = deferred(),
     packets: InputPacket[] = [], observations: { x: number; y: number; sequence?: number }[] = [],

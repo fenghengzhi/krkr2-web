@@ -6,6 +6,8 @@
 
 当前已跑通真实 TJS 脚本、异步资源读取、XP3/ZIP、图层/像素、浏览器文字、KAGParser、输入/焦点/模态、计时调度、菜单、Wave/MIDI 声音和 MP4 视频。图形部分包含 26 种像素运算、子树透明度、三种内置转场、截图/缩放/仿射、BMP/PNG/TLG 存档与图像缓存；原有 KAG 已跑通对话/选择、历史记录、转场、缩略图保存和刷新读档。**完整图形与系统 API、流式媒体、旧视频编码及商业游戏兼容仍未完成。** 详细行为与限制见 [当前兼容范围](docs/compatibility/current.md)。
 
+第 215 批修订 Windows 存档 ZIP 的目录选择、鼠标重新进入游戏窗口的事件，并接入 MODE2/2336 光盘镜像的过场影片。这些改动等待托管验证。[215 实现与验收](docs/decisions/215-windows-saves-window-entry-and-disc-movies.md)
+
 第 214 批让游戏能从挂载的 BIN/CUE 光盘按原盘符路径打开 Video CD 过场，等待托管验证。[214 实现与验收](docs/decisions/214-xa-game-disc-movies.md)
 
 第 213 批接入 Video CD 的 DAT 过场，并修订软键盘在原版姓名框里向前或向后删除字符的行为，等待托管验证。[213 实现与 Firefox 游玩结果](docs/decisions/213-vcd-movies-and-name-editing.md)

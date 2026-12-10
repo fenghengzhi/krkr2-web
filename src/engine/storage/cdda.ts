@@ -38,7 +38,7 @@ function distributionMember(cue: string, distribution?: string): string | undefi
 
 type BoundDisc = CddaDisc & { imported?: boolean; picked?: StorageResolver; revision?: number }
 function dataTrackKey(track: DiscVolumeTrack): string {
-  return [track.first, track.end, track.layout.bytes, track.layout.payload, !!track.scrambled].join('/')
+  return [track.first, track.firstByte, track.end, track.layout.bytes, track.layout.payload, !!track.scrambled].join('/')
 }
 interface DiscFile { name: string; resource?: Resource; exact(name: string): Promise<Resource | undefined> }
 interface DiscTracks { sheet: CueSheet; file(name: string): Promise<Resource> }
@@ -235,23 +235,30 @@ export class CddaDiscs {
   }
   private async rawSectors(tracks: DiscTracks): Promise<RawForm2Sectors | undefined> {
     const { sheet } = tracks
-    if (!sheet.tracks.some(track => track.mode === 'MODE2/2352')) return
-    const firstFile = sheet.tracks.find(track => track.mode !== 'AUDIO')!.file,
-      resources: (Resource | undefined)[] = Array(firstFile).fill(undefined)
+    const needAddress = sheet.tracks.some(track => track.mode === 'MODE2/2336')
+    if (!needAddress && !sheet.tracks.some(track => track.mode === 'MODE2/2352')) return
+    const volumeFile = sheet.tracks.find(track => track.mode !== 'AUDIO')!.file,
+      resources: (Resource | undefined)[] = []
     for (const [index, file] of sheet.files.entries()) {
-      if (index < firstFile) continue
-      if (!sheet.tracks.some(track => track.file === index)) { resources.push(undefined); continue }
-      if (file.type !== 'BINARY' && file.type !== 'MOTOROLA') break
-      try { resources.push(await tracks.file(file.name)) }
+      const beforeVolume = index < volumeFile
+      if ((beforeVolume && !needAddress) || !sheet.tracks.some(track => track.file === index)) continue
+      if (file.type !== 'BINARY' && file.type !== 'MOTOROLA') {
+        if (beforeVolume) continue
+        break
+      }
+      try { resources[index] = await tracks.file(file.name) }
       catch (error) {
         // A missing optional later CD audio file did not previously prevent
         // mounting the first data track. Its unknown position cannot provide
         // a later XA extent, but earlier recorded data stays usable.
-        if (error instanceof TvpError && error.tvpMessage.id === 'TVPCannotOpenStorage') break
+        if (error instanceof TvpError && error.tvpMessage.id === 'TVPCannotOpenStorage') {
+          if (beforeVolume) continue
+          break
+        }
         throw error
       }
     }
-    const keys = resources.map(file => file && (file.cacheToken ?? file)), sizes = resources.map(file => file?.size),
+    const keys = Array.from(resources, file => file && (file.cacheToken ?? file)), sizes = resources.map(file => file?.size),
       old = this.sectorMaps.get(sheet)
     if (old && keys.length === old.keys.length && keys.every((key, index) => key === old.keys[index] && sizes[index] === old.sizes[index]))
       return old.raw

@@ -846,6 +846,12 @@ export class InputController {
       return
     }
     if (!this.window().visible) return
+    if (packet.type === 'enter') {
+      // WindowForm's CM_MOUSEENTER posts a Window event only. The following
+      // ordinary move independently updates Layer hover, hit testing and focus.
+      yield { target: 0, method: 'onMouseEnter', args: [] }
+      return
+    }
     if (packet.type === 'leave') {
       yield { target: 0, method: 'onMouseLeave', args: [] }
       if (!this.capture) yield* this.mouseMove({ x: -1, y: -1 }, 0)

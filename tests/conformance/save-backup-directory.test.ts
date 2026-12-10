@@ -30,6 +30,18 @@ test('explicit backup directory migration retains the old identity and copies on
   assert.equal(target.get('New/SaveData/Old/Profile/Slot.bmp'), undefined)
   assert.equal(target.get('New/SaveData/outside.txt'), undefined)
   assert.deepEqual(await decodeBackup(oldId, backup), source, 'Migration never changes the original backup')
+  const distinct = [file('Old/Profile/slot', 1), file('old/profile/slot', 2)],
+    exactBackup = new File([encodeBackup(oldId, distinct)], 'case-distinct-browser.json'),
+    exact = await openSaveBackup(exactBackup)
+  assert.deepEqual(await decodeBackup(oldId, exactBackup), distinct, 'Whole JSON backups retain exact path keys')
+  assert.deepEqual(exact.directory('').children, ['Old/', 'old/'])
+  assert.deepEqual(await exact.read('Old/Profile/'), [file('slot', 1)])
+  assert.deepEqual(await exact.read('old/profile/'), [file('slot', 2)])
+  const unicode = await openSaveBackup(new File([encodeBackup(oldId,
+    [file('\u0130/slot', 3), file('i\u0307/slot', 4)])], 'exact-unicode.json'))
+  assert.deepEqual(unicode.directory('').children, ['i\u0307/', '\u0130/'])
+  assert.deepEqual(await unicode.read('\u0130/'), [file('slot', 3)])
+  assert.deepEqual(await unicode.read('i\u0307/'), [file('slot', 4)])
 })
 
 test('a selected conflicting directory or an invalid source path leaves all current slot bytes unchanged', async () => {

@@ -26,9 +26,9 @@ function paired32(bytes, at) {
 }
 // Deliberately independent of the product CUE/ISO readers. Record the author's
 // physical addresses, rather than constructing a second ISO with guessed TOC.
-function inspectDisc(bin, cue) {
+function inspectDisc(bin, cue, sectorBytes = 2352, fileName = 'chapter-vcd.bin') {
   const tracks = []; let current
-  check(/^FILE "chapter-vcd\.bin" BINARY\s*$/m.test(cue), 'CUE must refer to its local BIN')
+  check(cue.split(/\r?\n/).filter(line => /^FILE /.test(line)).map(line => line.trim()).join('') === `FILE "${fileName}" BINARY`, 'CUE must refer to its local BIN')
   for (const line of cue.split(/\r?\n/)) {
     const track = /^\s*TRACK (\d+) (\S+)\s*$/.exec(line), index = /^\s*INDEX (00|01) (\d+):(\d+):(\d+)\s*$/.exec(line)
     if (track) { current = { number: Number(track[1]), mode: track[2], index0: null, index1: -1 }; tracks.push(current) }
@@ -37,20 +37,22 @@ function inspectDisc(bin, cue) {
       current[index[1] === '00' ? 'index0' : 'index1'] = Number(index[2]) * 4500 + Number(index[3]) * 75 + Number(index[4])
     }
   }
-  const totalSectors = bin.length / 2352
+  const totalSectors = bin.length / sectorBytes
   check(Number.isInteger(totalSectors) && tracks.length === 2 && tracks.every((track, index) =>
-    track.number === index + 1 && track.mode === 'MODE2/2352' && track.index1 >= 0), 'Expected two normal VCD Mode2 tracks')
+    track.number === index + 1 && track.mode === `MODE2/${sectorBytes}` && track.index1 >= 0), 'Expected two normal VCD Mode2 tracks')
   check(tracks[0].index1 === 0 && tracks[1].index1 > 16 && tracks[1].index1 < totalSectors &&
     (tracks[1].index0 === null || tracks[1].index0 < tracks[1].index1), 'Unexpected VCD physical track geometry')
   const raw = lba => {
     check(Number.isSafeInteger(lba) && lba >= 0 && lba < totalSectors, 'ISO extent outside authored BIN')
-    const bytes = bin.subarray(lba * 2352, (lba + 1) * 2352)
-    check(bytes[0] === 0 && bytes[11] === 0 && bytes.subarray(1, 11).every(byte => byte === 255) && bytes[15] === 2 &&
-      bytes.subarray(16, 20).equals(bytes.subarray(20, 24)), 'Expected Mode2 duplicated subheaders')
-    return bytes
+    const bytes = bin.subarray(lba * sectorBytes, (lba + 1) * sectorBytes)
+    if (sectorBytes === 2352) check(bytes[0] === 0 && bytes[11] === 0 &&
+      bytes.subarray(1, 11).every(byte => byte === 255) && bytes[15] === 2, 'Expected raw Mode2 header')
+    const subheaderAndData = bytes.subarray(sectorBytes === 2352 ? 16 : 0)
+    check(subheaderAndData.subarray(0, 4).equals(subheaderAndData.subarray(4, 8)), 'Expected Mode2 duplicated subheaders')
+    return subheaderAndData
   }, form1 = lba => {
-    const bytes = raw(lba); check(!(bytes[18] & 32), 'ISO metadata must use Form1')
-    return bytes.subarray(24, 24 + 2048)
+    const bytes = raw(lba); check(!(bytes[2] & 32), 'ISO metadata must use Form1')
+    return bytes.subarray(8, 8 + 2048)
   }, record = bytes => {
     check(bytes.length >= 34 && bytes[0] === bytes.length && bytes[32] > 0, 'Incomplete ISO directory record')
     const nameBytes = bytes.subarray(33, 33 + bytes[32]), su = 33 + bytes[32] + (bytes[32] % 2 ? 0 : 1),
@@ -87,16 +89,16 @@ function inspectDisc(bin, cue) {
   let videoSectors = 0, audioSectors = 0, paddingSectors = 0
   for (let i = 0; i < sectors; i++) {
     const bytes = raw(movie.extent + i)
-    check(!!(bytes[18] & 32) && bytes[16] === movie.fileNumber, 'Movie includes a non-Form2 or different-file sector')
-    if (bytes[18] & 2) videoSectors++
-    if (bytes[18] & 4) audioSectors++
-    if (!(bytes[18] & 6)) paddingSectors++
+    check(!!(bytes[2] & 32) && bytes[0] === movie.fileNumber, 'Movie includes a non-Form2 or different-file sector')
+    if (bytes[2] & 2) videoSectors++
+    if (bytes[2] & 4) audioSectors++
+    if (!(bytes[2] & 6)) paddingSectors++
   }
   check(videoSectors > 0 && audioSectors > 0, 'VCD movie must contain real audio and video sectors')
-  return { volume, tracks, firstDataIndex1: tracks[0].index1, totalSectors,
+  return { volume, sectorBytes, tracks, firstDataIndex1: tracks[0].index1, totalSectors,
     pvdSha256: sha(pvd), root: rootEntries, mpegav: entries,
     movie: { ...movie, path: 'MPEGAV/AVSEQ01.DAT', sectors, videoSectors, audioSectors, paddingSectors,
-      rawSha256: sha(bin.subarray(movie.extent * 2352, (movie.extent + sectors) * 2352)) } }
+      rawSha256: sha(bin.subarray(movie.extent * sectorBytes, (movie.extent + sectors) * sectorBytes)) } }
 }
 function probe(file, name) {
   const metadata = JSON.parse(run('ffprobe', ['-v', 'error', '-f', 'mpeg', '-show_streams', '-show_format', '-of', 'json', file], name + '.probe')),
@@ -111,7 +113,8 @@ function probe(file, name) {
     audio?.codec_name === 'mp2' && audio.sample_rate === '44100' && audio.channels === 2, 'VCD streams changed')
   return { metadata, packets, origin, normalizedVideoTimes }
 }
-let failure, author, source, layout, readback
+let failure, author, source, layout, readback, compact, compactFailure
+const compactFiles = []
 try {
   const referenceBytes = readFileSync(join(sourceDirectory, 'vcd-reference.json')), reference = JSON.parse(referenceBytes),
     entry = reference.fixtures.find(item => item.file === 'legacy-vcd.mpg'), input = join(sourceDirectory, 'legacy-vcd.mpg'), bytes = readFileSync(input)
@@ -168,8 +171,50 @@ try {
   check(JSON.stringify(readback.decoded) === JSON.stringify(entry.decoded), 'VCD changed decoded pictures or PCM')
   readback.decodedMatched = true
 } catch (error) { failure = error }
-finally { rmSync(temporary, { recursive: true, force: true }) }
+// Preserve the original 2352 author/readback result even if the second author
+// fails. Its existing consumer does not depend on the 2336 manifest.
 writeFileSync(path('manifest.json'), JSON.stringify({ schema: 1, commit: process.env.GITHUB_SHA, runId: process.env.GITHUB_RUN_ID,
-  complete: !failure, failure: failure ? String(failure) : undefined, author, source, files, layout, readback, commands,
+  complete: !failure, failure: failure ? String(failure) : undefined, author, source, files, layout, readback, commands: [...commands],
   scope: 'Independent vcdimager VCD2 author; vcd-info ISO/XA listing and vcdxrip MPEG extraction. Track padding may differ; compressed media, normalized timing, all 100 decoded pictures and all PCM remain identical to the independent PAL mux reference.' }, null, 2) + '\n')
+const baseManifestSha256 = sha(readFileSync(path('manifest.json'))), compactCommandStart = commands.length
+if (!failure) try {
+  const input = join(sourceDirectory, 'legacy-vcd.mpg'), bin = readFileSync(path('chapter-vcd.bin'))
+  // Author a second real BIN from the same mux, not by deleting bytes from
+  // the first image. Keep the writer's CUE even when its mode is mislabeled.
+  run('vcdimager', ['--type=vcd2', '--sector-2336', '--bin-file=chapter-vcd-2336.bin',
+    '--cue-file=chapter-vcd-2336.author.cue', '--iso-volume-label=KRKR_VCD', input], 'author-2336')
+  const compactBin = readFileSync(path('chapter-vcd-2336.bin')),
+    authorCue = readFileSync(path('chapter-vcd-2336.author.cue')),
+    authorText = authorCue.toString('utf8'), modes = [...authorText.matchAll(/^\s*TRACK \d+ (\S+)\s*$/gm)].map(match => match[1])
+  for (const [name, buffer] of [['chapter-vcd-2336.bin', compactBin], ['chapter-vcd-2336.author.cue', authorCue]])
+    compactFiles.push({ name, bytes: buffer.length, sha256: sha(buffer) })
+  check(modes.length === 2 && modes.every(mode => mode === 'MODE2/2352' || mode === 'MODE2/2336'), 'Unexpected 2336 author CUE modes')
+  const playableCue = Buffer.from(authorText.replace(/^(\s*TRACK \d+ )MODE2\/2352(?=\s*$)/gm, '$1MODE2/2336'))
+  writeFileSync(path('chapter-vcd-2336.cue'), playableCue)
+  compactFiles.push({ name: 'chapter-vcd-2336.cue', bytes: playableCue.length, sha256: sha(playableCue) })
+  compact = { complete: false, file: 'chapter-vcd-2336.bin', cue: 'chapter-vcd-2336.cue', authorCue: 'chapter-vcd-2336.author.cue',
+    authorModes: modes, cueModeCorrected: !playableCue.equals(authorCue),
+    cueCorrection: 'Only TRACK MODE2/2352 tokens, when emitted for --sector-2336, become MODE2/2336; all file names, flags and indices are preserved.',
+    layout: inspectDisc(compactBin, playableCue.toString('utf8'), 2336, 'chapter-vcd-2336.bin'),
+    movieSectorsCompared: 0, movieSectorBytesMatched: false }
+  check(compact.layout.totalSectors === layout.totalSectors && compact.layout.firstDataIndex1 === layout.firstDataIndex1 &&
+    compact.layout.volume === layout.volume && compact.layout.tracks.every((track, index) =>
+      track.number === layout.tracks[index].number && track.index0 === layout.tracks[index].index0 && track.index1 === layout.tracks[index].index1),
+    '2336 author changed physical disc geometry')
+  for (const field of ['extent', 'dataLength', 'sectors', 'attributes', 'attributesHex', 'fileNumber', 'xaHex'])
+    check(compact.layout.movie[field] === layout.movie[field], '2336 author changed movie ' + field)
+  for (let i = 0; i < layout.movie.sectors; i++) {
+    const lba = layout.movie.extent + i
+    check(compactBin.subarray(lba * 2336, (lba + 1) * 2336).equals(bin.subarray(lba * 2352 + 16, (lba + 1) * 2352)),
+      `2336 author changed movie sector ${i} (disc LBA ${lba})`)
+    compact.movieSectorsCompared++
+  }
+  compact.movieSectorBytesMatched = true; compact.complete = true
+} catch (error) { compactFailure = error }
+rmSync(temporary, { recursive: true, force: true })
+writeFileSync(path('manifest-2336.json'), JSON.stringify({ schema: 1, commit: process.env.GITHUB_SHA, runId: process.env.GITHUB_RUN_ID,
+  ...compact, complete: !failure && !compactFailure, failure: failure ? '2352 reference incomplete' : compactFailure ? String(compactFailure) : undefined,
+  baseManifestSha256, author, source, files: compactFiles, commands: commands.slice(compactCommandStart),
+  scope: 'A second independent --sector-2336 author output is compared sector-for-sector with every original movie byte 16..2351, reusing the completed 2352 media reference. The original author CUE is retained beside any mode-only correction.' }, null, 2) + '\n')
 if (failure) throw failure
+if (compactFailure) throw compactFailure

@@ -19,11 +19,13 @@ export function discVolumeTrack(sheet: CueSheet): DiscVolumeTrack | 'audio' | un
   if (index === -1) return 'audio'
   const track = sheet.tracks[index]!, layout = layouts.get(track.mode), file = sheet.files[track.file]!
   if (!layout || file.type !== 'BINARY') return
-  for (const previous of sheet.tracks.slice(0, index)) {
-    if (previous.file === track.file && layout.bytes !== 2352) return
-  }
-  const next = sheet.tracks[index + 1]
-  return { file: file.name, layout, first: track.indices.get(1)!, ...(sheet.scrambledData ? { scrambled: true } : {}),
+  const first = track.indices.get(1)!, next = sheet.tracks[index + 1]
+  const mixed = layout.bytes !== 2352 && sheet.tracks.slice(0, index).some(previous => previous.file === track.file)
+  // Every preceding track is audio. Sectors from this track's own stored
+  // pregap onward use its data stride, even when both tracks share one BIN.
+  const boundary = track.indices.get(0) ?? first
+  return { file: file.name, layout, first, ...(mixed && { firstByte: boundary * 2352 + (first - boundary) * layout.bytes }),
+    ...(sheet.scrambledData ? { scrambled: true } : {}),
     end: next?.file === track.file ? next.indices.get(0) ?? next.indices.get(1) : !next ? sheet.leadOut : undefined }
 }
 

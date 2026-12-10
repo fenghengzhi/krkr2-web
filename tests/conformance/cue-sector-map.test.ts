@@ -73,10 +73,70 @@ test('multi-FILE ISO XA LBAs include generated gaps and a nonzero volume origin 
     afterAudio = cueForm2Sectors(leading, [undefined, data.value, movie.value])
   assert(afterAudio); assert.equal(afterAudio.sectors, 100)
   assert.deepEqual(await afterAudio.read(20, 2), movieBytes.slice(0, 2352 * 2))
+  const shortened = parseCue('FILE lead.mp3 MP3\nTRACK 01 AUDIO\nINDEX 01 00:00:00\n' +
+    'FILE movie.bin BINARY\nTRACK 02 MODE2/2336\nINDEX 01 00:00:00')
+  const missingClock = cueForm2Sectors(shortened, [undefined, source(movieBytes.subarray(16, 2352)).value])
+  assert(missingClock)
+  await assert.rejects(missingClock.read(0, 1), /absolute address/)
   const form1 = new Uint8Array(2336); form1.set([1, 0, 8, 0, 1, 0, 8, 0]); form1.fill(7, 8, 2056)
   const old = new TrackReader(source(form1).value, { file: 'cooked.bin', first: 0, layout: { bytes: 2336, payload: 8 } })
   assert.deepEqual(await old.read(0, 2048), new Uint8Array(2048).fill(7))
   assert.equal(old.rawSectorCount, 0)
+})
+
+test('MODE2/2336 movies retain all stored bytes and recover the absolute BCD clock across a minute', async () => {
+  const cue = parseCue('FILE intro.bin BINARY\nTRACK 01 AUDIO\nINDEX 01 00:00:00\nPOSTGAP 00:00:03\n' +
+    'FILE data.bin BINARY\nTRACK 02 MODE2/2352\nINDEX 01 00:00:00\n' +
+    'FILE movie.bin BINARY\nTRACK 03 MODE2/2336\nPREGAP 00:00:02\nINDEX 00 00:00:00\nINDEX 01 00:00:01')
+  const audio = { size: 4338 * 2352, read: async () => { throw new Error('Only the audio duration is needed') } }
+  const bodies = new Uint8Array(4 * 2336), raw = sectors(4)
+  for (let i = 0; i < 4; i++) {
+    bodies.set(raw.subarray(i * 2352 + 16, (i + 1) * 2352), i * 2336)
+    bodies.set([0xff, i, 0x11, 0x22], (i + 1) * 2336 - 4)
+  }
+  const file = source(bodies), map = cueForm2Sectors(cue, [audio, source(sectors(5)).value, file.value]); assert(map)
+  const reconstructed = await map.read(8, 3)
+  assert.deepEqual(file.reads, [[2336, 3 * 2336]])
+  const clocks = [[0x00, 0x59, 0x74], [0x01, 0x00, 0x00], [0x01, 0x00, 0x01]]
+  for (const [i, clock] of clocks.entries()) {
+    const sector = reconstructed.subarray(i * 2352, (i + 1) * 2352)
+    assert.deepEqual([...sector.subarray(0, 16)], [0, ...Array(10).fill(255), 0, ...clock, 2])
+    assert.deepEqual(sector.subarray(16), bodies.subarray((i + 1) * 2336, (i + 2) * 2336))
+  }
+  await assert.rejects(map.read(7, 1), /gap/)
+  assert.equal((await map.read(11, 0)).length, 0)
+})
+
+test('stored and generated track-one pregaps supply the 00:02:00 address exactly once', async () => {
+  for (const [indices, stored] of [['INDEX 00 00:00:00\nINDEX 01 00:02:00', 150],
+    ['PREGAP 00:02:00\nINDEX 01 00:00:00', 0], ['INDEX 01 00:00:00', 0]] as const) {
+    const cue = parseCue('FILE scene.bin BINARY\nTRACK 01 MODE2/2336\n' + indices)
+    const movie = sectors(1).subarray(16), disc = new Uint8Array((stored + 1) * 2336)
+    disc.set(movie, stored * 2336)
+    const map = cueForm2Sectors(cue, [source(disc).value]); assert(map)
+    assert.equal(map.sectors, 1)
+    assert.deepEqual([...(await map.read(0, 1)).subarray(12, 16)], [0, 2, 0, 2])
+    disc[stored * 2336 + 2] = disc[stored * 2336 + 6] = 8
+    await assert.rejects(map.read(0, 1), /Form 2/)
+  }
+})
+
+test('one mixed-width BIN supplies its data track, shortened movie sectors and subsequent full sectors at their byte offsets', async () => {
+  const cue = parseCue('FILE disc.bin BINARY\nTRACK 01 AUDIO\nINDEX 01 00:00:00\n' +
+    'TRACK 02 MODE2/2336\nINDEX 00 00:00:03\nINDEX 01 00:00:04\nTRACK 03 MODE2/2352\nINDEX 01 00:00:08')
+  const compact = sectors(5, index => index === 4, 80), last = sectors(2)
+  const bytes = Buffer.concat([Buffer.alloc(3 * 2352), ...Array.from({ length: 5 }, (_, i) =>
+    compact.subarray(i * 2352 + 16, (i + 1) * 2352)), last])
+  const file = source(bytes), track = discVolumeTrack(cue), map = cueForm2Sectors(cue, [file.value])
+  assert(track && track !== 'audio' && map)
+  const reader = new TrackReader(file.value, { ...track, rawForm2: map })
+  assert.equal(reader.size, 4 * 2048)
+  assert.deepEqual(await reader.read(0, 16), new Uint8Array(16).fill(81))
+  const joined = await reader.readRawForm2(3, 3)
+  assert.deepEqual([...joined.subarray(12, 16)], [0, 2, 7, 2])
+  assert.deepEqual(joined.subarray(16, 2352), compact.subarray(4 * 2352 + 16))
+  assert.deepEqual(joined.subarray(2352), last)
+  assert.deepEqual(file.reads.map(([offset]) => offset), [3 * 2352 + 2336, 3 * 2352 + 4 * 2336, 3 * 2352 + 5 * 2336])
 })
 
 // Independent ECMA-119 records: one Form 1 directory BIN names four XA movie

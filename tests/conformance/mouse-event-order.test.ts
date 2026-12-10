@@ -25,6 +25,7 @@ a.cursor=crCross;a.hint="A";b.cursor=crIBeam;b.hint="B";
 win.onMouseMove=function(x,y,shift){trace.add("window:move:"+x+","+y+":"+shift);};
 win.onMouseDown=function(x,y,button,shift){trace.add("window:down:"+x+","+y+":"+shift);};
 win.onMouseUp=function(x,y,button,shift){trace.add("window:up:"+x+","+y+":"+shift);};
+win.onMouseEnter=function(){trace.add("window:enter");};
 win.onMouseLeave=function(){trace.add("window:leave");};
 function reset(){trace.clear();}
 function events(){return trace.join("|");}
@@ -77,6 +78,29 @@ async function fixture(binary: boolean, body = '') {
 
 for (const binary of [false, true]) {
   const mode = binary ? 'bytecode' : 'source'
+
+  test(`${mode}: entering the Window precedes its next move without inventing Layer hover`, async () => {
+    const f = await fixture(binary)
+    try {
+      await f.session.input({ type: 'enter', windowId: f.windowId })
+      await f.session.idle()
+      assert.deepEqual(await f.trace(true), ['window:enter'])
+      assert.equal(await f.session.evaluate('win.focusedLayer===null'), '1')
+      await f.mouse('move', 5, 5)
+      assert.deepEqual(await f.trace(), ['window:enter', 'window:move:5,5:0', 'a:enter', 'a:move:5,5:0'])
+      await f.run('reset')
+      await f.session.input({ type: 'leave', windowId: f.windowId })
+      await f.session.idle()
+      assert.deepEqual(await f.trace(), ['window:leave', 'a:leave'])
+      await f.run('reset')
+      await f.session.input({ type: 'enter', windowId: f.windowId })
+      await f.session.idle()
+      assert.deepEqual(await f.trace(true), ['window:enter'])
+      await f.mouse('move', 105, 5)
+      assert.deepEqual(await f.trace(), ['window:enter', 'window:move:105,5:0', 'b:enter', 'b:move:5,5:0'])
+      assert.equal(await f.session.evaluate('win.focusedLayer===null'), '1')
+    } finally { await f.stop() }
+  })
 
   test(`${mode}: a direct down hits once and captures without inventing enter or move`, async () => {
     const f = await fixture(binary)

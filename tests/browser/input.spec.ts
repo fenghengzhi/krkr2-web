@@ -7,7 +7,15 @@ import { pointerPixel } from '../helpers/pointer-pixel.ts'
 const source = String.raw`
 var window=new Window();window.setInnerSize(160,80);window.visible=true;
 var root=new Layer(window,null);root.setSize(160,80);root.fillRect(0,0,160,80,0xff101010);
-var text="",tabs="",clicked="",keys="",touches=0,position="",hovered="",downTargets="";
+var text="",tabs="",clicked="",keys="",touches=0,position="",hovered="",downTargets="",windowBoundary="",windowEnters=0,windowLeaves=0;
+window.onMouseEnter=function(){
+  windowBoundary+="E"+(++windowEnters);root.fillRect(0,60,160,20,0xff207040);
+  Debug.message("window-boundary:"+windowBoundary);
+};
+window.onMouseLeave=function(){
+  windowBoundary+="L"+(++windowLeaves);root.fillRect(0,60,160,20,0xff703020);
+  Debug.message("window-boundary:"+windowBoundary);
+};
 class Control extends Layer {
   function Control(name,x){super.Layer(global.window,root);this.name=name;left=x;visible=true;focusable=true;imeMode=imOpen;fillRect(0,0,32,32,0xffffffff);cursor=crHandPoint;hint="button "+name;}
   function onMouseMove(x,y,shift){if(!(shift & ssLeft))hovered=name;}
@@ -37,6 +45,7 @@ for (const backend of ['asyncify', 'jspi'])
       backend === 'jspi' && !(await page.evaluate(() => 'Suspending' in WebAssembly)),
       'JSPI unavailable',
     )
+    await page.mouse.move(0, 0)
     await page
       .locator('#files')
       .setInputFiles({ name: 'startup.tjs', mimeType: 'text/plain', buffer: Buffer.from(source) })
@@ -44,8 +53,27 @@ for (const backend of ['asyncify', 'jspi'])
     await expect(page.locator('#evaluate')).toBeEnabled()
     const canvas = page.locator('canvas'), a = await pointerPixel(canvas, 10, 10), b = await pointerPixel(canvas, 70, 10)
     await page.mouse.move(a.x, a.y)
+    await expect(page.getByText('window-boundary:E1', { exact: true })).toBeVisible()
     await expect(canvas).toHaveCSS('cursor', 'pointer')
     await expect(canvas).toHaveAttribute('title', 'button a')
+    // Crossing real Layer controls is internal to one Window. A subsequent
+    // actual client departure and return must pair its Window callbacks.
+    await page.mouse.move(b.x, b.y)
+    await expect(canvas).toHaveAttribute('title', 'button b')
+    await page.mouse.move(a.x, a.y)
+    await expect(canvas).toHaveAttribute('title', 'button a')
+    expect(await page.locator('#logs p span').filter({ hasText: /^window-boundary:/ }).allTextContents())
+      .toEqual(['window-boundary:E1'])
+    await page.mouse.move(0, 0)
+    await expect(page.getByText('window-boundary:E1L1', { exact: true })).toBeVisible()
+    await page.mouse.move(a.x, a.y)
+    await expect(page.getByText('window-boundary:E1L1E2', { exact: true })).toBeVisible()
+    await expect.poll(() => canvas.evaluate(node => {
+      const source = node as HTMLCanvasElement, copy = new OffscreenCanvas(source.width, source.height),
+        context = copy.getContext('2d')!
+      context.drawImage(source, 0, 0)
+      return [...context.getImageData(80, 70, 1, 1).data]
+    })).toEqual([32, 112, 64, 255])
     await page.mouse.down()
     await page.mouse.move(b.x, b.y)
     await page.mouse.up()

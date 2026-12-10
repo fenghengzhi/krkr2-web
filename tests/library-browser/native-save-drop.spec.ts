@@ -93,14 +93,22 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
         expect(dropped.calls).toBe(1); expect(dropped.synchronous).toBe(true); expect(dropped.prevented).toBe(true)
         observations.push({ directoryDrop: dropped })
       } else {
-        const wrapped = distributionZip([...saved].map(([path, bytes]) => member('旧版/Savedata/' + path, bytes)).concat([
+        // Updated desktop ZIPs may retain different spellings of the same
+        // Windows directory. A single choice must include the slot, sidecar,
+        // and compiled script without importing the similarly named sibling.
+        const wrapped = distributionZip([member('旧版/Savedata/migration0.bmp', slot),
+          ...[...saved].filter(([path]) => path !== 'migration0.bmp').map(([path, bytes]) =>
+            member('旧版/' + (path === 'notes/player.txt' ? 'savedata/' : 'SAVEDATA/') + path, bytes)),
           member('旧版/Savedata.old/migration0.bmp', 'other directory'), member('旧版/data.xp3', 'game resource'),
-        ])), open = async () => {
+        ]), open = async () => {
           const dropped = await dropImportFiles(page, [{ path: '旧版备份.zip', bytes: wrapped }], target)
           expect(dropped.prevented).toBe(true)
           await expect(page.locator('#save-zip-panel')).toBeVisible()
           const directory = page.getByLabel('ZIP 内的存档目录', { exact: true })
-          await directory.selectOption('旧版/'); await directory.selectOption('旧版/Savedata/')
+          await directory.selectOption('旧版/')
+          expect(await directory.locator('option').evaluateAll(options => options.map(option => (option as HTMLOptionElement).value)))
+            .toEqual(['', '旧版/', '旧版/Savedata.old/', '旧版/Savedata/'])
+          await directory.selectOption('旧版/Savedata/')
           await expect(page.locator('#save-zip-summary')).toContainText(`共 ${saved.size} 个文件`)
           observations.push({ zipDrop: dropped, selected: '旧版/Savedata/', sha256: saveBytesDigest(wrapped) })
         }
@@ -125,6 +133,7 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
       await expect(marker).toHaveCount(1, { timeout: 15000 })
       await expect(page.locator('#status')).toHaveText('已暂停')
       const restored = await exportNative('after-native-save-drop.zip')
+      expect(restored).toEqual(saved)
       expect(restored.get('migration0.bmp')).toEqual(slot)
       expect(restored.get('notes/player.txt')).toEqual(notes)
       expect([...restored.keys()].some((path) => path.startsWith('旧版/') || path.startsWith('game-import-') || path.startsWith('savedata/'))).toBe(false)
@@ -143,6 +152,7 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
       const fresh = await exportNative('fresh-session-restored-slot.zip')
       expect(fresh.get('migration0.bmp')).toEqual(slot)
       expect(fresh.get('notes/player.txt')).toEqual(notes)
+      if (binary) expect(fresh.get('native-save-game.cjs')).toEqual(saved.get('native-save-game.cjs'))
       await canvas.scrollIntoViewIfNeeded()
       await info.attach('native-drop-restored-game', { body: await canvas.screenshot({ timeout: 5000 }), contentType: 'image/png' })
       await expect(page.locator('#logs .error')).toHaveCount(0)

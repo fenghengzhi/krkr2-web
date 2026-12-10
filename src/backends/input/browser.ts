@@ -122,7 +122,8 @@ export interface BrowserInputHooks {
   deactivate(pageBlur: boolean, nextTarget: EventTarget | null): void
   keyboard(event?: KeyboardEvent): boolean
   popupHidePosted?(event: KeyboardEvent): boolean
-  /** A live popup covering this surface is not a physical pointer departure. */
+  /** Identify this Window's popup, including the relatedTarget just removed
+   * when it uncovers the canvas. The caller checks active cover separately. */
   menuCover?(target: EventTarget | null): boolean
   mouse(type: 'down' | 'move' | 'up', buttons: number): boolean
   cancelTouchClick(modifiers: number): void
@@ -172,6 +173,7 @@ export class BrowserInput {
   private retiredComposition = ''
   private composeTimer?: ReturnType<typeof setTimeout>
   private mouseButtons = 0
+  private mouseInside = false
   private pressed = new Set<number>()
   private touches = new Map<number, { x: number; y: number; startX: number; startY: number }>()
   private mouseTouch: number | undefined
@@ -244,6 +246,7 @@ export class BrowserInput {
       },
       options,
     )
+    canvas.addEventListener('mouseenter', (event) => this.enter(event), options)
     canvas.addEventListener('mouseleave', (event) => this.leave(event), options)
     canvas.addEventListener('contextmenu', (event) => event.preventDefault(), options)
     canvas.addEventListener(
@@ -412,6 +415,7 @@ export class BrowserInput {
     if (this.disposed || this.suspended === suspended) return
     this.suspended = suspended
     if (suspended) {
+      this.mouseInside = false
       this.wheel.clear()
       this.epoch++
       this.physicalCursor = undefined
@@ -437,6 +441,7 @@ export class BrowserInput {
     if (this.disposed || this.hostMoving === moving) return
     this.hostMoving = moving
     if (moving) {
+      this.mouseInside = false
       this.wheel.clear()
       this.mouseButtons = 0
       this.mouseTouch = undefined
@@ -740,6 +745,7 @@ export class BrowserInput {
     // change; actual pointer events over the popup are observed separately by
     // the coordinator, including while the original TJS callback is blocked.
     if (this.menuActive && this.shared?.menuCover?.(event.relatedTarget)) return
+    this.mouseInside = false
     const point = this.point(event.clientX, event.clientY), screen = this.screenEvent(event)
     this.physicalCursor = undefined
     // Like movement, a real departure is observed before its callback waits on
@@ -747,6 +753,16 @@ export class BrowserInput {
     // cursor write can then identify this queued leave as an older observation.
     const pointerSequence = this.observePointer(point.x, point.y, screen.physicalScreen)
     if (pointerSequence !== undefined) this.push({ type: 'leave', pointerSequence, ...screen })
+  }
+  private enter(event: MouseEvent): void {
+    if (this.suspended || this.disposed || this.hostMoving) return
+    // mouseenter does not bubble from child controls. A same-Window popup
+    // temporarily covering the canvas did not leave this client area either.
+    // Returning from somewhere else is a new entry: the pointer may have
+    // left the popup while the covered canvas could not observe that leave.
+    if (this.mouseInside && this.shared?.menuCover?.(event.relatedTarget)) return
+    this.mouseInside = true
+    this.push({ type: 'enter' })
   }
   private observePointer(x: number, y: number, screen?: PhysicalPointerScreen): number | undefined {
     this.retireVirtualCursor()

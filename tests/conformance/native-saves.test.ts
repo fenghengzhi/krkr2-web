@@ -88,6 +88,45 @@ test('a save subtree enforces relative collisions and its own byte budget before
   await assert.rejects(archive.read('Other/Profile/'), /重复/)
 })
 
+test('a desktop backup selects every Windows directory spelling without losing slots or hiding file conflicts', async () => {
+  const zip = (files: ReturnType<typeof member>[]) => new File([Uint8Array.from(distributionZip(files))], 'updated-backup.zip'),
+    archive = await openNativeSaveZip(zip([
+      member('Release/Savedata/Slot.BMP', bytes(66, 77, 7)),
+      member('release/savedata/Global.KSD', bytes(8)),
+      member('RELEASE/SAVEDATA/Notes/Player.txt', bytes(9)),
+      member('release/SaveData/notes/History.txt', bytes(10)),
+      member('Release/Savedata.old/Slot.BMP', bytes(99)),
+    ]), () => {})
+  assert.deepEqual(archive.directory('').children, ['Release/'])
+  assert.deepEqual(archive.directory('Release/').children, ['Release/Savedata.old/', 'Release/Savedata/'])
+  assert.deepEqual(archive.directory('Release/Savedata/'),
+    { children: ['Release/Savedata/Notes/'], count: 4, size: 6, fits: true })
+  const selected = [file('Slot.BMP', 66, 77, 7), file('Global.KSD', 8), file('Notes/Player.txt', 9), file('notes/History.txt', 10)]
+  assert.deepEqual(await archive.read('Release/Savedata/'), selected)
+  assert.deepEqual(await archive.read('release/SAVEDATA/'), selected)
+  assert.deepEqual(await archive.read('Release/Savedata/Notes/'), [file('Player.txt', 9), file('History.txt', 10)])
+  assert.deepEqual(await archive.read('Release/Savedata.old/'), [file('Slot.BMP', 99)])
+  for (const path of ['SLOT.BMP', 'slot.bmp/notes.txt']) {
+    const conflict = await openNativeSaveZip(zip([
+      member('Savedata/slot.bmp', bytes(7)), member('savedata/' + path, bytes(8)),
+    ]), () => {})
+    assert.equal(conflict.directory('Savedata/').count, 2)
+    await assert.rejects(conflict.read('Savedata/'), /重复|同名/)
+  }
+  // The repository's filename fold expands U+0130 to i + U+0307. Use each
+  // original member's separators even when either spelling is displayed.
+  const expanded = await openNativeSaveZip(zip([
+    member('\u0130/Savedata/Slot.BMP', bytes(7)), member('i\u0307/savedata/Notes/Player.txt', bytes(8)),
+    member('\u0130/savedata.old/Slot.BMP', bytes(99)),
+  ]), () => {})
+  assert.deepEqual(expanded.directory('').children, ['\u0130/'])
+  assert.deepEqual(expanded.directory('\u0130/Savedata/'),
+    { children: ['\u0130/Savedata/Notes/'], count: 2, size: 2, fits: true })
+  for (const prefix of ['\u0130/Savedata/', 'i\u0307/SAVEDATA/'])
+    assert.deepEqual(await expanded.read(prefix), [file('Slot.BMP', 7), file('Notes/Player.txt', 8)])
+  assert.deepEqual(await expanded.read('\u0130/Savedata/Notes/'), [file('Player.txt', 8)])
+})
+
 test('selecting a save folder in a backup larger than 96 MiB never reads the large game file in full', async () => {
   const template = distributionZip([member('Release/save/slot.ksd', bytes(4, 8)), member('Release/data.xp3', '')])
   const { central, records, end } = centralRecords(template), game = records[1]!

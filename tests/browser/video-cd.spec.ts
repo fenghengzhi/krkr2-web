@@ -9,16 +9,18 @@ import { videoCdGameSource } from '../helpers/video-cd-game.ts'
 import { vcdDiscInput } from '../helpers/vcd-disc.ts'
 import { legacyFrameCode } from '../helpers/legacy-video-game.ts'
 
-const cases = ['asyncify', 'jspi'].flatMap(backend => [false, true].map(binary => ({ backend, binary, disc: false })))
-cases.push({ backend: 'asyncify', binary: false, disc: true })
+const cases: { backend: string; binary: boolean; disc: false | 2352 | 2336 }[] =
+  ['asyncify', 'jspi'].flatMap(backend => [false, true].map(binary => ({ backend, binary, disc: false as const })))
+cases.push({ backend: 'asyncify', binary: false, disc: 2352 }, { backend: 'asyncify', binary: false, disc: 2336 })
 for (const { backend, binary, disc } of cases)
-  test(`${backend}/${binary ? 'bytecode' : 'source'}: ${disc ? 'a real VCD CUE and BIN mounted as D: exposes its movie, opens, seeks and plays' : 'a Video CD DAT opens, seeks and plays'} before continuing the chapter`, async ({ page }, info) => {
+  test(`${backend}/${binary ? 'bytecode' : 'source'}: ${disc ? `a real VCD ${disc === 2336 ? 'MODE2/2336 ' : ''}CUE and BIN mounted as D: exposes its movie, opens, seeks and plays` : 'a Video CD DAT opens, seeks and plays'} before continuing the chapter`, async ({ page }, info) => {
     test.setTimeout(120000)
     const failures: unknown[] = [], pictures: unknown[] = [], errors: string[] = [], directory = resolve('out/verification/video-tracks'),
       reference = JSON.parse(readFileSync(resolve(directory, 'vcd-reference.json'), 'utf8')) as {
         complete: boolean; commit: string; fixtures: { file: string; bytes: number; sha256: string; normalizedVideoTimes: number[] }[]
       }, file = 'legacy-vcd#opening.DAT', entry = reference.fixtures.find(item => item.file === file)!, bytes = readFileSync(resolve(directory, file)),
-      mounted = disc ? vcdDiscInput() : undefined, moviePath = mounted ? 'D:/MPEGAV/AVSEQ01.DAT' : file,
+      mounted = disc ? vcdDiscInput(disc) : undefined, moviePath = mounted ? 'D:/MPEGAV/AVSEQ01.DAT' : file,
+      inputImage = mounted?.files.find(file => file.name.endsWith('.bin')),
       times = mounted ? mounted.manifest.readback.normalizedVideoTimes : entry.normalizedVideoTimes
     expect(reference.complete).toBe(true); expect(entry).toBeDefined()
     if (process.env.GITHUB_SHA) expect(reference.commit).toBe(process.env.GITHUB_SHA)
@@ -49,7 +51,7 @@ for (const { backend, binary, disc } of cases)
     try {
       if (mounted) {
         await page.locator('#project-mode').selectOption('root')
-        await page.locator('#cdda-discs').fill('D=chapter-vcd.cue')
+        await page.locator('#cdda-discs').fill('D=' + mounted.files.find(file => file.name.endsWith('.cue'))!.name)
       }
       await page.locator('#files').setInputFiles([
         { name: 'startup.tjs', mimeType: 'text/plain', buffer: Buffer.from(binary
@@ -98,8 +100,8 @@ for (const { backend, binary, disc } of cases)
     try {
       await info.attach('video-cd-pictures.json.gz', { contentType: 'application/gzip', body: gzipSync(JSON.stringify(pictures)) })
       await info.attach('video-cd-observations', { contentType: 'application/json', body: JSON.stringify({
-        file: moviePath, inputObject: mounted ? 'chapter-vcd.bin' : file,
-        inputSha256: mounted ? mounted.manifest.files.find(file => file.name === 'chapter-vcd.bin')!.sha256 : entry.sha256,
+        file: moviePath, inputObject: inputImage?.name ?? file,
+        inputSha256: mounted ? mounted.manifest.files.find(file => file.name === inputImage!.name)!.sha256 : entry.sha256,
         disc: mounted?.manifest,
         played, media: await observeVideoMedia(page), logs: await page.locator('#logs').innerText(),
       }) })
