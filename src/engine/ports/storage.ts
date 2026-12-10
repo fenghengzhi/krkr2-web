@@ -43,6 +43,8 @@ export interface Resource {
 export interface ArchiveIndex {
   readonly kind: 'xp3' | 'zip'
   readonly entries: readonly Resource[]
+  /** Explicit ordinary directories relative to the archive, without trailing separators. */
+  readonly directories?: readonly string[]
 }
 /** Opening is explicit and asynchronous. A raw file can exist without being
  * a valid archive; undefined means unrecognized format, never corrupt index. */

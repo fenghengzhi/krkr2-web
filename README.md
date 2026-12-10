@@ -6,6 +6,8 @@
 
 当前已跑通真实 TJS 脚本、异步资源读取、XP3/ZIP、图层/像素、浏览器文字、KAGParser、输入/焦点/模态、计时调度、菜单、Wave/MIDI 声音和 MP4 视频。图形部分包含 26 种像素运算、子树透明度、三种内置转场、截图/缩放/仿射、BMP/PNG/TLG 存档与图像缓存；原有 KAG 已跑通对话/选择、历史记录、转场、缩略图保存和刷新读档。**完整图形与系统 API、流式媒体、旧视频编码及商业游戏兼容仍未完成。** 详细行为与限制见 [当前兼容范围](docs/compatibility/current.md)。
 
+第 218 批让原版 KAG 能在 ZIP 随包提供的空目录里首次保存书签，并修订由剧情脚本控制的菜单状态，等待托管验证。[218 实现与验收](docs/decisions/218-empty-bookmark-folders-and-menu-state.md)
+
 第 217 批修订光盘游戏的启动目录、从发行包选择光盘和游戏脚本切换配乐分支的时序，等待托管验证。[217 实现与验收](docs/decisions/217-disc-game-roots-and-conditional-music.md)
 
 第 216 批修订 KAG 切章后的标签队列、返回上章时的宏参数、转场后的图层顺序，以及 MIDI 配乐的左右声像，等待托管验证。[216 实现与验收](docs/decisions/216-chapter-queue-layer-order-and-midi-pan.md)

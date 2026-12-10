@@ -5,7 +5,7 @@ import { prepareProject } from '../../src/engine/storage/distribution.ts'
 import { copyProjectSelection } from '../../src/engine/storage/project.ts'
 import { projectIdentity } from '../../src/player/game-identity.ts'
 import type { Resource } from '../../src/engine/ports/storage.ts'
-import { member, distributionZip } from '../helpers/deflated-distribution.ts'
+import { member, directoryMember, distributionZip } from '../helpers/deflated-distribution.ts'
 import { zipFixture } from '../helpers/zip-fixtures.ts'
 import { embedXp3, xp3Fixture } from '../helpers/xp3-fixtures.ts'
 
@@ -14,6 +14,41 @@ function packed(bytes: Buffer, name = 'release.ZIP'): Resource {
   return { name, size: bytes.length, source: { size: bytes.length, read: async (at, n) => bytes.subarray(at, at + n) },
     read: async () => { throw new Error('Unexpected whole ZIP read') } }
 }
+
+test('installed ZIP and self-extracting games retain explicit empty save folders and their parent project roots on reopen', async (t) => {
+  const reader = createSessionArchiveReader(); t.after(() => reader.dispose())
+  const zip = distributionZip([
+    member('Release/data.xp3', xp3Fixture({ 'startup.tjs': '42' }).bytes),
+    directoryMember('./Release/Savedata/Slot01/'), directoryMember('Release/Logs', false),
+    directoryMember('Release/StorageOnly/Deep/'), member('Release/empty.dat', ''),
+  ]), directories = ['Release/Savedata/Slot01', 'Release/Logs', 'Release/StorageOnly/Deep']
+  for (const file of [packed(zip), packed(Buffer.concat([Buffer.from('MZ inert wrapper'), zip]), 'setup.exe')]) {
+    const mount = await prepareProject([file], { mode: 'auto' }, reader, checkpoint)
+    assert.deepEqual(mount.project, { directory: 'Release/data.xp3>', executableDirectory: 'Release/', distribution: file.name })
+    assert.deepEqual(mount.directories, directories)
+    assert.deepEqual(mount.resources.map(entry => entry.name), ['Release/data.xp3', 'Release/empty.dat'])
+    const reopened = await prepareProject([file], { mode: 'root', ...mount.project! }, reader, checkpoint)
+    assert.deepEqual(reopened.directories, directories); assert.deepEqual(reopened.project, mount.project)
+    const gameId = 'game-' + '8'.repeat(64)
+    assert.equal(await projectIdentity(gameId, reopened.project), await projectIdentity(gameId, mount.project))
+    // Neither StorageOnly nor Release needs its own explicit directory record.
+    const selected = await prepareProject([file], { mode: 'root', directory: 'Release/StorageOnly/',
+      executableDirectory: 'Release/', distribution: file.name }, reader, checkpoint)
+    assert.equal(selected.project!.directory, 'Release/StorageOnly/')
+    assert.deepEqual(selected.directories, directories)
+    await assert.rejects(prepareProject([file], { mode: 'root', directory: 'Release/Absent/',
+      executableDirectory: 'Release/', distribution: file.name }, reader, checkpoint), /Project directory not found/)
+  }
+  // Native project priority observes an actual empty content-data directory;
+  // the launcher must not silently fall back to a lower-priority data.xp3.
+  const priority = packed(distributionZip([member('Release/data.xp3', xp3Fixture({ 'startup.tjs': '42' }).bytes),
+    directoryMember('Release/content-data/EmptySlot/')]))
+  assert.equal((await prepareProject([priority], { mode: 'auto' }, reader, checkpoint)).project!.directory, 'Release/content-data/')
+  const named = packed(distributionZip([member('Release/Novel.xp3', xp3Fixture({ 'startup.tjs': '42' }).bytes),
+    directoryMember('Release/content-data/EmptySlot/')]))
+  assert.equal((await prepareProject([named], { mode: 'auto', executableDirectory: 'Release/' },
+    reader, checkpoint)).project!.directory, 'Release/content-data/')
+})
 
 test('automatic project selection opens a named XP3 by its actual startup member without reading game payloads', async (t) => {
   const reader = createSessionArchiveReader(); t.after(() => reader.dispose())

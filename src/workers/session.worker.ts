@@ -27,6 +27,7 @@ let preparedEncodings: GameEncodings = {}
 sources.signal.addEventListener('abort', () => distributionReader?.dispose(), { once: true })
 let prepared: SourceFile[] | undefined
 let preparedResources: Resource[] | undefined
+let preparedDirectories: readonly string[] | undefined
 let discImports: Resource[] | undefined
 let configFiles: Resource[] | undefined
 let preparedProject: GameProject | undefined
@@ -138,7 +139,8 @@ const api: SessionApi = {
     }
     try {
       let filesReady: SourceFile[], identity: string, requested: ProjectSelection,
-        project: GameProject | undefined, resources: Resource[] | undefined, manifestFiles: RemoteGameFile[] | undefined
+        project: GameProject | undefined, resources: Resource[] | undefined, directories: readonly string[] | undefined,
+        manifestFiles: RemoteGameFile[] | undefined
       if ('libraryId' in files) {
         libraryLease = await (await LibraryService.open()).acquire(files.libraryId, sources.signal)
         filesReady = libraryLease.files
@@ -159,6 +161,7 @@ const api: SessionApi = {
         resources = await importSources(filesReady, checkpoint, { lazyArchives: true })
         const mount = await prepareProject(resources, { ...requested, ...preparedEncodings }, distributionReader, checkpoint, entry, libraryLease?.record.cddaDiscs ?? discs)
         resources = mount.resources
+        directories = mount.directories
         discImports = mount.discImports
         configFiles = mount.configFiles
         project = mount.project
@@ -170,6 +173,7 @@ const api: SessionApi = {
       sources.signal.throwIfAborted()
       prepared = filesReady
       preparedResources = resources
+      preparedDirectories = directories
       preparedProject = project
       gameId = identity
       return manifestFiles ? { gameId: identity, files: manifestFiles } : identity
@@ -227,9 +231,10 @@ const api: SessionApi = {
         target.control.check()
       }, { lazyArchives: true })
       target.control.check()
-      target.mount(resources)
+      target.mount(resources, preparedDirectories)
       prepared = undefined
       preparedResources = undefined
+      preparedDirectories = undefined
       return target.snapshot()
     } finally {
       mounting = false
@@ -385,6 +390,7 @@ const api: SessionApi = {
     sources.close()
     prepared = undefined
     preparedResources = undefined
+    preparedDirectories = undefined
     discImports = undefined
     preparedProject = undefined
     configFiles = undefined

@@ -1,3 +1,15 @@
+// MenuItemIntf uses variant bool for these four states; group remains an
+// integer. Convert in the VM so Real 0.5 and string "0.5" remain distinct.
+const menuProperties = {
+  caption: 'string(value)',
+  checked: '!!value',
+  enabled: '!!value',
+  group: 'int(value)',
+  radio: '!!value',
+  shortcut: 'string(value)',
+  visible: '!!value',
+}
+
 export const menuClass = String.raw`
 function __krkrMenuInvalidate(owner,id,state,count) {
   try {
@@ -89,11 +101,11 @@ class MenuItem {
     getter() { return __host("Menu.index",this); }
     setter(value) { __host("Menu.index",this,int(value)); }
   }
-  ${['caption', 'checked', 'enabled', 'group', 'radio', 'shortcut', 'visible']
+  ${Object.entries(menuProperties)
     .map(
-      (name) => `property ${name} {
+      ([name, conversion]) => `property ${name} {
     getter() { return __host("Menu.get", this, "${name}"); }
-    setter(value) { __host("Menu.set", this, "${name}", ${name === 'caption' || name === 'shortcut' ? 'string' : 'int'}(value)); }
+    setter(value) { __host("Menu.set", this, "${name}", ${conversion}); }
   }`,
     )
     .join('\n')}

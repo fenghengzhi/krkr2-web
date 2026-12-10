@@ -1251,9 +1251,9 @@ export class EngineSession {
       }
     })
   }
-  mount(resources: Resource[]): void {
+  mount(resources: Resource[], directories?: readonly string[]): void {
     if (this.state !== 'ready') throw new Error('Files can only be mounted before starting a game')
-    this.storage.mount(resources)
+    this.storage.mount(resources, { directories })
     this.registry = undefined
     this.images.clear()
     this.notify()

@@ -39,7 +39,11 @@ var keyboardOnce=new MenuItem(kag,"Once(&O)"),keyboardDisabled=new MenuItem(kag,
  keyboardHidden=new MenuItem(kag,"Hidden(&D)");
 keyboardMenu.add(keyboardOnce);keyboardMenu.add(keyboardDisabled);keyboardMenu.add(new MenuItem(kag,"-"));
 keyboardMenu.add(keyboardFirst);keyboardMenu.add(keyboardSecond);keyboardMenu.add(keyboardHidden);
-keyboardDisabled.enabled=false;keyboardHidden.visible=false;keyboardOnce.shortcut="Shift+F6";
+// Author progress and an available route object are ordinary TJS truth values.
+// Decimal strings retain TJS's integer-string conversion and stay false.
+keyboardMenu.enabled=0.5;keyboardMenu.visible=%[];
+keyboardOnce.enabled=-0.5;keyboardOnce.visible=0.5;keyboardOnce.radio=0.5;keyboardOnce.checked=%[];
+keyboardDisabled.enabled="0.5";keyboardHidden.visible="0.5";keyboardOnce.shortcut="Shift+F6";
 keyboardOnce.onClick=function(){global.keyboardActions+="O";Debug.message("keyboard-actions:"+global.keyboardActions);};
 keyboardDisabled.onClick=function(){throw new Exception("Disabled menu was invoked");};
 keyboardHidden.onClick=function(){throw new Exception("Hidden menu was invoked");};
@@ -75,6 +79,9 @@ kag.onKeyDown=function(key,shift){
 };
 function keyboardShortcutState(){return [global.keyboardHintClicks,global.keyboardRouteKeys,
  global.keyboardHint.shortcut,global.keyboardHint.caption].join("|");}
+function keyboardOptionState(){return [global.keyboardMenu.enabled,global.keyboardMenu.visible,
+ global.keyboardOnce.enabled,global.keyboardOnce.visible,global.keyboardOnce.radio,global.keyboardOnce.checked,
+ global.keyboardDisabled.enabled,global.keyboardHidden.visible].join("|");}
 function keyboardGameState(){var k=global.kag;
  return [f.keyboardProgress,k.currentLabel,k.current.numLinks,k.conductor.status,int(k.historyLayer.visible),
   global.keyboardActions].join("|");

@@ -2,6 +2,7 @@ import { expect, test, type Page, type TestInfo } from '@playwright/test'
 import { evaluate } from '../helpers/browser-expression.ts'
 import { prepareSystemPage } from '../helpers/web-system-core.ts'
 import { zipFixture } from '../helpers/zip-fixtures.ts'
+import { directoryMember, distributionZip, member } from '../helpers/deflated-distribution.ts'
 
 const prefix = 'storage-selector-proof:'
 const mark = (page: Page, value: string) => page.getByText(prefix + value, { exact: true })
@@ -104,6 +105,10 @@ function selectorRun(){
   selectorCheck(archive.name=="game://./bundle.data>シーン/value.tjs","archive-canonical-name");
   selectorCheck(Scripts.evalStorage(archive.name)==42,"archive-selected-read");
   selectorMark("archive:"+archive.name);
+  var shelf=%["title"=>"Chapter archive","initialDir"=>${JSON.stringify('game://./Shelves.zip>i\u0307/empty/')},"filter"=>"Scripts|*.tjs"];
+  selectorCheck(Storages.selectFile(shelf)===1,"chapter-result");
+  selectorCheck(shelf.name=="game://./Shelves.zip>İ/Chapter.tjs" && Scripts.evalStorage(shelf.name)==7,"chapter-selected-read");
+  selectorMark("chapter-loaded");
   var mismatch=%["title"=>"Typed extension selector","initialDir"=>"game://./","filter"=>"脚本|*.tjs","filterIndex"=>1];
   selectorCheck(Storages.selectFile(mismatch)===1,"typed-result");
   selectorCheck(mismatch.name=="game://./note.txt" && [].load(mismatch.name,"utf-8")[0]=="literal typed file","typed-extension-is-not-a-write-filter");
@@ -268,6 +273,9 @@ for (const backend of ['asyncify', 'jspi']) {
           .locator('#files')
           .setInputFiles([
             { name: 'bundle.data', mimeType: 'application/octet-stream', buffer: zipFixture() },
+            { name: 'Shelves.zip', mimeType: 'application/zip', buffer: distributionZip([
+              directoryMember('İ/Empty/'), member('İ/Chapter.tjs', '7'),
+            ]) },
             ...files(binary, archiveFlow),
             textFile('note.txt', 'literal typed file'),
           ])
@@ -281,6 +289,13 @@ for (const backend of ['asyncify', 'jspi']) {
         await archive.locator('[data-entry-name="game://./bundle.data>シーン/value.tjs"]').click()
         await archive.getByRole('button', { name: '打开', exact: true }).click()
         await expect(mark(page, 'archive:game://./bundle.data>シーン/value.tjs')).toBeVisible()
+        const shelf = page.getByRole('dialog', { name: 'Chapter archive', exact: true }),
+          folder = shelf.getByLabel('目录', { exact: true })
+        await expect(folder).toHaveValue('game://./Shelves.zip>İ/Empty/')
+        await expect(shelf.getByText('此目录没有符合类型的文件。', { exact: true })).toBeVisible()
+        await folder.selectOption('game://./Shelves.zip>İ/')
+        await shelf.getByRole('button', { name: 'Chapter.tjs', exact: true }).dblclick()
+        await expect(mark(page, 'chapter-loaded')).toBeVisible()
         const typed = page.getByRole('dialog', { name: 'Typed extension selector', exact: true })
         await expect(typed.locator('[data-entry-name="game://./note.txt"]')).toHaveCount(0)
         await typed.getByRole('textbox', { name: '文件名', exact: true }).fill('note.txt')

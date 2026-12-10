@@ -9,6 +9,7 @@ import { selectProjectLazy } from '../../src/engine/storage/project.ts'
 import { xp3Fixture } from '../helpers/xp3-fixtures.ts'
 import type { ArchiveReader, Resource } from '../../src/engine/ports/storage.ts'
 import { malformedXp3 } from '../helpers/lazy-archives.ts'
+import { directoryMember, distributionZip, member } from '../helpers/deflated-distribution.ts'
 const bytesResource = (name: string, value: Uint8Array = new Uint8Array([1])): Resource => {
   const source = new BlobSource(new Blob([Uint8Array.from(value).buffer]))
   return { name, size: value.length, cacheToken: {}, source, read: () => source.read(0, source.size) }
@@ -206,6 +207,63 @@ test('new overlay files join rebuilt AutoPath tables and raw replacement retires
   assert.equal(new TextDecoder().decode(await next!.read()), '"new"')
   assert.notEqual(old!.cacheToken, next!.cacheToken)
   resolver.dispose()
+})
+
+test('a directory lookup uses the imported spelling for loose, saved and packed chapter names', async (t) => {
+  const resolver = new StorageResolver('', false, archiveReader)
+  t.after(() => resolver.dispose())
+  const chapter = 'İ/Scene/Chapter.tjs', folder = 'i\u0307/SCENE/', saved = bytesResource('İ/Scene/Bookmark.kdt')
+  resolver.mount([bytesResource(chapter), bytesResource('İ/Scene/Bonus/Final.tjs'),
+    archive('İ.xp3', { 'i\u0307/Dialogue.tjs': '42' })])
+  const loose = await resolver.listDirectory(folder, [saved])
+  assert.equal(loose.name, 'İ/Scene/')
+  assert.deepEqual(loose.entries.map(file => file.name), [chapter, saved.name])
+  assert.deepEqual(loose.directories, ['İ/Scene/Bonus/'])
+  resolver.addAutoPath(folder)
+  assert.equal((await resolver.resolveAsync('Chapter.tjs')).name, chapter)
+  assert.equal(await resolver.lookupAsync('Final.tjs'), undefined)
+  resolver.addAutoPath('İ.xp3>İ/')
+  assert.equal((await resolver.resolveAsync('Dialogue.tjs')).name, 'İ.xp3>i\u0307/Dialogue.tjs')
+  assert.equal((await resolver.listDirectory('i\u0307.xp3>i\u0307/')).name, 'İ.xp3>i\u0307/')
+  resolver.mount([bytesResource('i\u0307/scene/Second.tjs')])
+  await assert.rejects(resolver.listDirectory(folder), /Ambiguous storage directory/)
+  assert.deepEqual((await resolver.listDirectory('i\u0307/scene/')).entries.map(file => file.name), ['i\u0307/scene/Second.tjs'])
+})
+
+test('explicit empty ZIP folders can be browsed without becoming files and follow the current archive bytes', async (t) => {
+  const resolver = new StorageResolver('', false, archiveReader)
+  t.after(() => resolver.dispose())
+  const name = 'Game/Slots.zip', base = name + '>', original = bytesResource(name, distributionZip([
+    directoryMember('Profiles/Page 1/'), directoryMember('Profiles/Page 2/Empty/'), member('empty.kdt', ''),
+  ]))
+  resolver.mount([original])
+  assert.deepEqual(await resolver.listDirectory('game/slots.zip>'), {
+    name: base, directories: [base + 'Profiles/'], entries: [{ name: base + 'empty.kdt', size: 0 }],
+  })
+  const profiles = await resolver.listDirectory(base + 'profiles/')
+  assert.deepEqual(profiles.directories, [base + 'Profiles/Page 1/', base + 'Profiles/Page 2/'])
+  assert.deepEqual(await resolver.listDirectory(base + 'PROFILES/Page 2/empty/'), {
+    name: base + 'Profiles/Page 2/Empty/', entries: [], directories: [],
+  })
+  assert.equal(await resolver.findAsync(base + 'Profiles/Page 1'), undefined)
+  const replacement = bytesResource(name, distributionZip([directoryMember('Other/')]))
+  await assert.rejects(resolver.listDirectory(base + 'Profiles/', [replacement]), /Storage directory not found/)
+  assert.deepEqual((await resolver.listDirectory(base, [replacement])).directories, [base + 'Other/'])
+  const onlyInSaves = bytesResource('Saves/Book.zip', distributionZip([directoryMember('Empty/')]))
+  assert.equal((await resolver.listDirectory('saves/book.zip>empty/', [onlyInSaves])).name, 'Saves/Book.zip>Empty/')
+})
+
+test('empty folders share the archive cache budget with files', async (t) => {
+  const storage = new StorageArchives(archiveReader, async () => {}, () => ({ entries: 2, units: 1024 }))
+  t.after(() => storage.dispose())
+  const first = bytesResource('A.zip', distributionZip([directoryMember('Slot/'), member('story.ks', 'chapter')])),
+    second = bytesResource('B.zip', distributionZip([directoryMember('Empty/')])),
+    large = bytesResource('C.zip', distributionZip([directoryMember('A/'), directoryMember('B/'), directoryMember('C/')]))
+  await storage.open(first)
+  await storage.open(second)
+  assert.deepEqual(storage.known().map(index => index.name), ['B.zip'])
+  await assert.rejects(storage.open(large), /archive index exceeds available namespace metadata budget/i)
+  assert.deepEqual(storage.known().map(index => index.name), ['B.zip'])
 })
 
 test('collection aliases remain an explicit final fallback, never a way to bypass registered bad packages', async () => {

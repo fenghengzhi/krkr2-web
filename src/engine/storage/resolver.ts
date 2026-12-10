@@ -53,6 +53,47 @@ function aliasDirectory(path: string, names: Iterable<string>): string | undefin
   return match
 }
 
+/** Select one actual directory spelling before taking any child names. The
+ * Unicode fallback used for imported paths can change length (e.g. İ).
+ * Slice at the stored separator, not at an offset in the lookup string. */
+function directoryContents(path: string, resources: Iterable<Resource>, directories: Iterable<string>, root: string) {
+  const folded = path.toLowerCase(), depth = path.match(/[/>]/g)?.length ?? 0, insideArchive = path.includes('>')
+  const files: Resource[] = [], folders: string[] = [], spellings = new Set<string>()
+  const matches = (stored: string) => {
+    let prefix = path
+    if (!stored.startsWith(path)) {
+      if (!stored.toLowerCase().startsWith(folded)) return false
+      let separators = 0
+      for (let i = 0; i < stored.length; i++) {
+        if ((stored[i] === '/' || stored[i] === '>') && ++separators === depth) {
+          prefix = stored.slice(0, i + 1)
+          break
+        }
+      }
+    }
+    spellings.add(prefix)
+    return true
+  }
+  matches(root)
+  for (const file of resources) if ((insideArchive || !file.name.includes('>')) && matches(file.name)) files.push(file)
+  for (const dir of directories) if (matches(dir)) folders.push(dir)
+  const name = spellings.has(path) ? path : spellings.values().next().value
+  if (name !== path && spellings.size > 1) throw new Error(`Ambiguous storage directory: ${path}`)
+  const children = new Set<string>(), entries: Resource[] = []
+  if (name !== undefined) {
+    const length = name.length
+    const addChild = (stored: string) => {
+      const separator = stored.slice(length).search(/[/>]/)
+      if (separator < 0) return false
+      children.add(stored.slice(0, length + separator + 1))
+      return true
+    }
+    for (const file of files) if (file.name.startsWith(name) && !addChild(file.name)) entries.push(file)
+    for (const dir of folders) if (dir.startsWith(name)) addChild(dir)
+  }
+  return { name, entries, directories: children }
+}
+
 class AutoPathTable {
   private readonly groups = new Map<string, { directory: string; files: string | Map<string, string> }>()
   private count = 0
@@ -360,11 +401,10 @@ export class StorageResolver {
         }
         const directory = await this.directoryEntries(path, overlay, overlayResources, true),
           realNames = this.archiveAliases && !path.includes('>') ? new Set<string>() : undefined
-        for (const resource of directory) {
-          const relative = resource.name.slice(path.length)
-          if (!relative || relative.includes('/')) continue
-          entries.add(path, relative, resource.name)
-          realNames?.add(autoPathKey(relative))
+        for (const resource of directory.entries) {
+          const basename = extractStorageName(resource.name)
+          entries.add(path, basename, resource.name)
+          realNames?.add(autoPathKey(basename))
         }
         if (realNames) {
           const aliases = await this.aliasesAsync(overlay, aliasSearch), prefix = aliasDirectory(path, aliases.keys())
@@ -409,26 +449,26 @@ export class StorageResolver {
     return found
   }
   private async directoryEntries(path: string, overlay?: (name: string) => Resource | undefined,
-    overlayResources: readonly Resource[] = [], autoPath = false): Promise<Resource[]> {
-    const matches = (values: readonly Resource[]) => {
-      const found = values.filter((resource) => resource.name.toLowerCase().startsWith(path.toLowerCase())),
-        prefixes = new Set([...found.map((resource) => resource.name.slice(0, path.length)),
-          ...[...this.directories].filter((name) => name.toLowerCase().startsWith(path.toLowerCase())).map((name) => name.slice(0, path.length))])
-      if (prefixes.has(path)) return found.filter((resource) => resource.name.startsWith(path))
-      if (prefixes.size > 1) throw new Error(`Ambiguous storage directory: ${path}`)
-      return found
-    }, direct = matches([...new Map([...this.files.values(), ...overlayResources].map((resource) => [resource.name, resource])).values()])
+    overlayResources: readonly Resource[] = [], autoPath = false): Promise<ReturnType<typeof directoryContents>> {
     const delimiter = path.indexOf('>')
-    if (delimiter < 0) return direct.filter((resource) => !resource.name.includes('>'))
+    const mounted = () => {
+      if (!overlayResources.length) return directoryContents(path, this.files.values(), this.directories, '')
+      const files = new Map(this.files)
+      for (const resource of overlayResources) files.set(resource.name, resource)
+      return directoryContents(path, files.values(), this.directories, '')
+    }
+    if (delimiter < 0) return mounted()
     const name = path.slice(0, delimiter), revision = this.archives.discRevision(name), raw = await this.findAsync(name, overlay)
     if (revision !== this.archives.discRevision(name)) return this.directoryEntries(path, overlay, overlayResources, autoPath)
     // Explicit pre-mounted member fixtures remain usable without a container.
-    if (!raw && direct.length) return direct
-    if (!raw && autoPath && discAddress(name)) return []
-    if (!raw) throw new TvpError('TVPCannotOpenStorage', [name], `Archive resource not found: ${name}`)
+    if (!raw) {
+      const direct = mounted()
+      if (direct.name !== undefined || autoPath && discAddress(name)) return direct
+      throw new TvpError('TVPCannotOpenStorage', [name], `Archive resource not found: ${name}`)
+    }
     const index = await this.archives.open(raw)
     if (!index) throw new Error(`Unsupported archive: ${name}`)
-    return matches([...index.entries.values()])
+    return directoryContents(path, index.entries.values(), index.directories, raw.name + '>')
   }
   /** One canonical directory, never recursive. Raw containers are ordinary
    * files; their candidate archive directories open only when entered. */
@@ -436,7 +476,7 @@ export class StorageResolver {
     name: string; entries: { name: string; size: number }[]; directories: string[]
   }> {
     this.check()
-    let name = parseStoragePath(await this.qualifyDrive(path))
+    const name = parseStoragePath(await this.qualifyDrive(path))
     if (name && !/[/>]$/.test(name)) throw new Error('Expected storage directory')
     const disc = discAddress(name)
     if (disc && !name.includes('>')) {
@@ -454,49 +494,16 @@ export class StorageResolver {
       this.check()
       return { name, entries, directories }
     }
-    if (!this.directories.has(name)) {
-      const matching = [...this.directories].filter((entry) => entry.toLowerCase() === name.toLowerCase())
-      if (matching.length > 1) throw new Error(`Ambiguous storage directory: ${name}`)
-      if (matching.length === 1) name = matching[0]!
-    }
     const overlays = new Map(overlayResources.map((resource) => [resource.name, resource])),
-      source = await this.directoryEntries(name, (key) => overlays.get(key), overlayResources),
-      all = new Map([...source, ...overlayResources.filter((resource) => resource.name.toLowerCase().startsWith(name.toLowerCase()))]
-        .map((resource) => [resource.name, resource])), entries: { name: string; size: number }[] = [],
-      directories = new Set<string>()
-    if (all.size) {
-      const prefixes = new Set([...all.keys()].map((key) => key.slice(0, name.length)))
-      if (!prefixes.has(name)) {
-        if (prefixes.size > 1) throw new Error(`Ambiguous storage directory: ${name}`)
-        name = prefixes.values().next().value!
-      }
-      for (const key of all.keys()) if (!key.startsWith(name)) all.delete(key)
-    } else if (name.endsWith('>')) {
-      const raw = overlays.get(name.slice(0, -1)) ?? this.find(name.slice(0, -1))
-      if (raw) name = raw.name + '>'
-    }
-    for (const resource of all.values()) {
-      const relative = resource.name.slice(name.length), separator = relative.search(/[/>]/)
-      if (separator >= 0) directories.add(name + relative.slice(0, separator + 1))
-      else if (relative) {
-        entries.push({ name: resource.name, size: resource.size })
-        if (!name.includes('>') && await this.archives.candidate(resource)) directories.add(resource.name + '>')
-      }
-    }
-    for (const directory of this.directories) {
-      if (!directory.startsWith(name) || directory === name) continue
-      const relative = directory.slice(name.length), separator = relative.indexOf('/')
-      directories.add(name + relative.slice(0, separator + 1))
-    }
-    if (name && !all.size && !name.endsWith('>') && !this.directories.has(name)) {
-      const parent = name.replace(/[^/>]+\/$/, '')
-      if (parent !== name) {
-        const listing = await this.listDirectory(parent, overlayResources)
-        if (!listing.directories.includes(name)) throw new Error(`Storage directory not found: ${name}`)
-      }
+      listing = await this.directoryEntries(name, key => findSpelling(overlays, key), overlayResources)
+    if (listing.name === undefined) throw new Error(`Storage directory not found: ${name}`)
+    const entries: { name: string; size: number }[] = []
+    for (const resource of listing.entries) {
+      entries.push({ name: resource.name, size: resource.size })
+      if (!name.includes('>') && await this.archives.candidate(resource)) listing.directories.add(resource.name + '>')
     }
     this.check()
-    return { name, entries, directories: [...directories] }
+    return { name: listing.name, entries, directories: [...listing.directories] }
   }
   list(): { name: string; size: number }[] {
     return this.knownResources().map(({ name, size }) => ({ name, size }))

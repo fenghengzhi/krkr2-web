@@ -4,6 +4,8 @@ import { discAddress, normalizeResourcePath } from './public-path.ts'
 export interface OpenArchive {
   readonly name: string
   readonly entries: ReadonlyMap<string, Resource>
+  /** Fully qualified directory records, including the final slash. */
+  readonly directories: ReadonlySet<string>
   readonly folded: ReadonlyMap<string, readonly string[]>
   readonly units: number
 }
@@ -115,7 +117,7 @@ export class StorageArchives {
       if (job.epoch !== this.epoch) throw new Error('Archive request was retired')
       let value: OpenArchive | undefined
       if (decoded) {
-        const entries = new Map<string, Resource>(), folded = new Map<string, string[]>()
+        const entries = new Map<string, Resource>(), folded = new Map<string, string[]>(), directories = new Set<string>()
         let units = key.length
         for (const entry of decoded.entries) {
           const member = normalizeResourcePath(entry.name)
@@ -131,9 +133,18 @@ export class StorageArchives {
             throw new Error('Archive index exceeds namespace metadata budget')
           if (!(entries.size % 256)) await this.check()
         }
-        value = { name: key, entries, folded, units }
+        for (const [i, directory] of (decoded.directories ?? []).entries()) {
+          const member = normalizeResourcePath(directory)
+          if (member !== directory || member.includes('>')) throw new Error('Invalid archive directory name')
+          const name = key + '>' + member + '/'
+          if (!directories.has(name)) { directories.add(name); units += name.length }
+          if (entries.size + directories.size > 250000 || units > 16 * 1024 * 1024)
+            throw new Error('Archive index exceeds namespace metadata budget')
+          if ((i + 1) % 256 === 0) await this.check()
+        }
+        value = { name: key, entries, directories, folded, units }
         const budget = this.budget()
-        if (entries.size > budget.entries || units > budget.units)
+        if (entries.size + directories.size > budget.entries || units > budget.units)
           throw new Error('Archive index exceeds available namespace metadata budget')
         if (this.flights.get(key) === job) {
           this.cache.set(key, { source: job.resource.cacheToken ?? job.resource, value })
@@ -161,12 +172,12 @@ export class StorageArchives {
   trim(): void {
     const budget = this.budget()
     let entries = 0, units = 0
-    for (const cached of this.cache.values()) { entries += cached.value.entries.size; units += cached.value.units }
+    for (const { value } of this.cache.values()) { entries += value.entries.size + value.directories.size; units += value.units }
     while (this.cache.size > 64 || entries > budget.entries || units > budget.units) {
       const key = this.cache.keys().next().value
       if (key === undefined) break
       const removed = this.cache.get(key)!
-      entries -= removed.value.entries.size; units -= removed.value.units
+      entries -= removed.value.entries.size + removed.value.directories.size; units -= removed.value.units
       this.cache.delete(key)
     }
   }

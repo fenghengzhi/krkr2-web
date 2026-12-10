@@ -200,9 +200,14 @@ export function selectProject(resources: readonly Resource[], requested?: Projec
   if (selection.mode === 'collection') return undefined
   const files = new Map(resources.filter((file) => !file.aliasOf).map((file) => [file.name, file])),
     directories = new Set([''])
-  // Optical filesystems can supply observed directory entries without
-  // recursively enumerating their descendants merely to prove existence.
-  for (const path of knownDirectories) directories.add(directory(path))
+  // Observed ZIP/disc directories need not contain files. ZIP records may
+  // also omit parents; retain existing qualified optical roots as supplied.
+  for (const path of knownDirectories) {
+    const name = directory(path)
+    directories.add(name)
+    if (!discAddress(name)) for (let at = 0; at < name.length; at++)
+      if (name[at] === '/' || name[at] === '>') directories.add(name.slice(0, at + 1))
+  }
   for (const file of files.values()) {
     if (file.archiveKind || deferArchiveIndex && !file.name.includes('>')) directories.add(file.name + '>')
     for (let at = 0; at < file.name.length; at++)

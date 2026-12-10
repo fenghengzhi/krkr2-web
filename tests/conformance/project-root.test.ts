@@ -38,6 +38,12 @@ test('explicit project roots are canonical, frozen and validated independently o
   assert(Object.isFrozen(copied))
   const selection = copyProjectSelection({ mode: 'auto', executableDirectory: 'bundle/', executable: 'game.exe' })
   assert.deepEqual(copyProjectSelection(selection), selection, 'Repeated wire validation cannot prepend exeDirectory again')
+  const emptyDirectories = ['bundle/Savedata/Slot01']
+  assert.deepEqual(selectProject([], { mode: 'root', directory: 'bundle/Savedata/', executableDirectory: 'bundle/' },
+    false, emptyDirectories), project('bundle/Savedata/', 'bundle/'))
+  assert.deepEqual(selectProject([], { mode: 'root', directory: 'bundle/', executableDirectory: 'bundle/' },
+    false, emptyDirectories), project('bundle/', 'bundle/'))
+  assert.throws(() => selectProject([], { mode: 'root', directory: 'bundle/Absent/' }, false, emptyDirectories), /not found/)
 })
 
 test('a selected invalid archive or ambiguous path is an error, never a fallback to another game', () => {

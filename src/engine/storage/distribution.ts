@@ -122,6 +122,7 @@ export function discOnlyInput(names: readonly string[]): boolean {
 }
 interface PreparedProject {
   resources: Resource[]
+  directories?: readonly string[]
   project?: GameProject
   configFiles?: Resource[]
   discImports?: Resource[]
@@ -198,7 +199,8 @@ async function prepareBaseProject(resources: Resource[], setting: ProjectSelecti
   const archiveEntry = relativeEntry && !entryInArchive ? entryName : ''
   const findNamedXp3 = namedXp3Lookup(archiveEntry, reader, checkpoint)
   const locate = async (files: Resource[], choice: ProjectLocation, source: 'zip' | 'files',
-    inspect: typeof probe, hint: string, relative: boolean, allowSingleExecutable: boolean) => {
+    inspect: typeof probe, hint: string, relative: boolean, allowSingleExecutable: boolean,
+    knownDirectories?: readonly string[]) => {
     if (choice.executable && /\.xp3$/i.test(choice.executable))
       return findNamedXp3(files, choice)
     const folder = choice.executableDirectory?.toLowerCase()
@@ -208,7 +210,7 @@ async function prepareBaseProject(resources: Resource[], setting: ProjectSelecti
     const native = await locateGame(files, choice, checkpoint, inspect, source, hint, relative, false)
     if (native && !folder) return native
     if (folder) {
-      const preferred = await selectProjectLazy(files, choice, reader, checkpoint, inspect)
+      const preferred = await selectProjectLazy(files, choice, reader, checkpoint, inspect, knownDirectories)
       if (preferred && (preferred.directory !== preferred.executableDirectory ||
           files.some(file => file.name.toLowerCase() === preferred.directory.toLowerCase() + archiveEntry))) return native
     }
@@ -311,7 +313,7 @@ async function prepareBaseProject(resources: Resource[], setting: ProjectSelecti
     // A loose installed game wins over its bundled data disc. A lone setup
     // utility is only a fallback after looking for a game on the media.
     let inner = explicitDisc ? undefined : await locate(members, choice, 'zip', candidateProbe,
-      entryName, relativeEntry, !optionalZip && !containsDisc)
+      entryName, relativeEntry, !optionalZip && !containsDisc, index.directories)
     if (!inner && !explicitDisc && choice.executable && /\.xp3$/i.test(choice.executable)) return
     const disc = !inner && (explicitDisc || containsDisc && !frozen)
       ? await boot(members, choice, archive.name, optionalZip) : undefined
@@ -324,13 +326,14 @@ async function prepareBaseProject(resources: Resource[], setting: ProjectSelecti
       names.add(entry.name)
       if (names.size % 256 === 0) await checkpoint()
     }
-    const project = disc?.project ?? await select(members, inner!)
+    const project = disc?.project ?? await select(members, inner!, index.directories)
     // Disc and explicitly selected registry sources beside the release stay
     // isolated. They must not become installed scripts or AutoPath assets.
     const discImports = resources.filter((file) => file !== archive && !file.aliasOf && !file.name.includes('>'))
     const hasDiscImports = discImports.length > 0 && (setting.registryFile !== undefined || discImports.some((file) => isDiscMedium(file.name) || /\.zip$/i.test(file.name)) ||
       discs?.some((disc) => disc.cue.includes('>')))
     return { resources: members, project: copyGameProject({ ...project, distribution: archive.name })!,
+      ...(index.directories?.length && { directories: index.directories }),
       ...(hasDiscImports && { discImports }),
       ...(disc && { configFiles: disc.configFiles }) }
   }

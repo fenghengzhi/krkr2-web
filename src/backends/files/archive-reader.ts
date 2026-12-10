@@ -3,7 +3,7 @@ import type { DeflateRangePool } from '../../formats/binary/deflate-ranges.ts'
 import type { ArchiveIndex, ArchiveReader, Resource } from '../../engine/ports/storage.ts'
 import { openResourceSource } from '../../engine/storage/resource-source.ts'
 import { findXp3Archive, hasXp3Signature, readXp3 } from '../../formats/xp3/archive.ts'
-import { readZip } from '../../formats/zip/archive.ts'
+import { readZipIndex } from '../../formats/zip/archive.ts'
 import { locateExecutableZip } from '../../formats/zip/executable.ts'
 import { decodePlainText, inflate, inflateRaw } from './blob-source.ts'
 import type { ZipNameEncoding } from '../../formats/zip/names.ts'
@@ -62,10 +62,11 @@ export async function openArchive(resource: Resource, checkpoint: () => Promise<
     return { kind: 'xp3', entries: await readXp3(xp3, inflate, { checkpoint, joinBlobs: archiveReader.joinBlobs, compressedSegments: pool ?? createArchiveInflatePool() }) }
   }
   if (executableZip || resource.zipDiskOffsets || zipSignature(prefix) || /\.zip$/i.test(resource.name)) {
-    return { kind: 'zip', entries: await readZip(source, {
+    const index = await readZipIndex(source, {
       inflate: (bytes, size) => inflateRaw(bytes, size, checkpoint), checkpoint, compressedRanges: pool ?? createArchiveInflatePool(),
       ...zipNameCodecs(zipEncoding),
-    }, resource.zipDiskOffsets, executableZip) }
+    }, resource.zipDiskOffsets, executableZip)
+    return { kind: 'zip', ...index }
   }
   return undefined
 }

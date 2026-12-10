@@ -23,6 +23,11 @@ export interface ZipCodecs {
 export interface ZipResource extends Resource {
   readonly zip: { method: number; encrypted: boolean; crc32: number }
 }
+export interface ZipIndex {
+  readonly entries: ZipResource[]
+  /** Explicit ordinary directory records, relative and without trailing separators. */
+  readonly directories: readonly string[]
+}
 interface Entry {
   name: string
   rawName: Uint8Array
@@ -35,6 +40,7 @@ interface Entry {
   zip64: boolean
   directory: boolean
   symlink: boolean
+  ordinaryDirectory: boolean
 }
 function fields(bytes: Uint8Array): Map<number, Uint8Array> {
   const input = new BinaryReader(bytes),
@@ -86,9 +92,15 @@ async function filename(
   return name
 }
 
-/** Index central records without decompressing entries. Member payloads are read and checked on demand. */
+/** Compatibility file-list API. Explicit directories are available from readZipIndex. */
 export async function readZip(source: ByteSource, codecs: ZipCodecs,
   volumes: readonly number[] = [0], executable?: ExecutableZipLocation): Promise<ZipResource[]> {
+  return (await readZipIndex(source, codecs, volumes, executable)).entries
+}
+
+/** Index central records without decompressing entries. Member payloads are read and checked on demand. */
+export async function readZipIndex(source: ByteSource, codecs: ZipCodecs,
+  volumes: readonly number[] = [0], executable?: ExecutableZipLocation): Promise<ZipIndex> {
   const check = () => codecs.checkpoint()
   if (!Number.isSafeInteger(source.size) || source.size < 22)
     throw new Error('Truncated ZIP archive')
@@ -269,6 +281,7 @@ export async function readZip(source: ByteSource, codecs: ZipCodecs,
       zip64,
       directory,
       symlink: unix === 0xa000,
+      ordinaryDirectory: directory && size === 0 && (unix === 0 || unix === 0x4000) && name !== '',
     })
   }
   if (((diskCount !== 0xffff || zip64Disk === undefined) && diskCount !== counts[lastDisk]) ||
@@ -284,7 +297,7 @@ export async function readZip(source: ByteSource, codecs: ZipCodecs,
       offsets.map((offset, index) => [offset, offsets[index + 1] ?? centralOffset]),
     )
   let memberRanges: DeflateRangePool | undefined
-  return entries
+  const resources = entries
     .filter((entry) => !entry.directory)
     .map((entry): ZipResource => {
       const supported = () => {
@@ -444,4 +457,6 @@ export async function readZip(source: ByteSource, codecs: ZipCodecs,
         },
       }
     })
+  return { entries: resources,
+    directories: [...new Set(entries.filter(entry => entry.ordinaryDirectory).map(entry => entry.name))] }
 }

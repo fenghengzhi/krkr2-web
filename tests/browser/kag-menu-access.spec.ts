@@ -31,6 +31,7 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
       expect(leaf).toBeDefined(); expect(heading).toBeDefined()
       expect(leaf!.height).toBe(heading!.height); expect(leaf!.font).toBe(heading!.font)
       expect(leaf!.padding).toBe(heading!.padding); expect(leaf!.border).toBe(heading!.border)
+      expect(await read('keyboardOptionState()')).toBe('1|1|1|1|1|1|0|0')
     }
     const state = async (progress: number, label: string, links: number, actions: string) => {
       await expect.poll(() => read('keyboardGameState()'), { timeout: 15000 }).toBe(`${progress}|${label}|${links}|0|0|${actions}`)
@@ -152,6 +153,9 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
       const access = menu.locator('details').filter({ has: page.locator('summary', { hasText: /^Access$/ }) })
       await expect(access).toHaveAttribute('open', '')
       await expect(access.getByRole('button', { name: /Once/ })).toBeFocused()
+      await expect(access.getByRole('button', { name: /Once/ })).toHaveAttribute('aria-pressed', 'true')
+      await expect(access.getByRole('button', { name: 'Disabled', exact: true })).toBeDisabled()
+      await expect(access.getByRole('button', { name: 'Hidden', exact: true })).toHaveCount(0)
       await expect(access.getByRole('button', { name: /Chapter key/ }).locator('kbd')).toHaveText('Shift+F7')
       await page.keyboard.press('d'); await expect(access.getByRole('button', { name: 'First', exact: true })).toBeFocused()
       await page.keyboard.press('d'); await expect(access.getByRole('button', { name: 'Second', exact: true })).toBeFocused()
@@ -283,7 +287,7 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
     for (const report of [
       () => info.attach('keyboard-menu-source', { body: menuAccessConfigSource + '\n' + menuAccessStory + '\n' + menuAccessGameSource, contentType: 'text/plain' }),
       () => info.attach('keyboard-menu-observations', { body: JSON.stringify({ backend, binary, observations, errors,
-        scope: 'Unchanged KAG template menu/History/bookmark/Confirm handlers. Real Alt-release opens Save/Load, F10 opens the other menus, with arrows/access keys/Enter and Yes/No pointer or Escape; explicit Shift+F7 is cleared by its menu callback, then the same key enters a chapter through the authored Window handler despite the retained caption hint. Shift+Esc cancels an active menu first; from game focus it opens the original Return to Title confirmation, with both No and Yes tested. Console only observes. Authored story and observer are source or compiled bytecode.' }, null, 2), contentType: 'application/json' }),
+        scope: 'Unchanged KAG template menu/History/bookmark/Confirm handlers. Author menu states use Real progress and Object route values, with decimal-string disabled/hidden controls and a visible checked radio item. Real Alt-release opens Save/Load, F10 opens the other menus, with arrows/access keys/Enter and Yes/No pointer or Escape; explicit Shift+F7 is cleared by its menu callback, then the same key enters a chapter through the authored Window handler despite the retained caption hint. Shift+Esc cancels an active menu first; from game focus it opens the original Return to Title confirmation, with both No and Yes tested. Console only observes. Authored story and observer are source or compiled bytecode.' }, null, 2), contentType: 'application/json' }),
       async () => info.attach('keyboard-menu-log', { body: await page.locator('#logs').innerText(), contentType: 'text/plain' }),
     ]) try { await report() } catch (error) { failures.push(error) }
     try {
