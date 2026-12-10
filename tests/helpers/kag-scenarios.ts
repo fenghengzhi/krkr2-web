@@ -119,6 +119,7 @@ function kagResumePoint(d){
   return restored+"|"+q.getNextTag().tagname+"|"+q.callStackDepth+"|"+int(q.macroParams===null);
 }
 function kagObserve(id){
+  if(id.indexOf("event-property-")==0){try{return eventPropertyObserve(id);}catch(e){return e.message;}}
   if(id.indexOf("event-action-")==0){try{return eventActionObserve(id);}catch(e){return e.message;}}
   if(id.indexOf("macro-directory-")==0){try{return kagMacroDirectoryObserve(id);}catch(e){return e.message;}}
   if(id.indexOf("control-property-")==0){try{return kagControlPropertyObserve(id);}catch(e){return e.message;}}

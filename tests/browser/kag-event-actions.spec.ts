@@ -25,9 +25,11 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
       await expect(canvas).toHaveAttribute('width', '640'); await expect(canvas).toHaveAttribute('height', '480')
       await state('menu|0||0|*menu|2|0')
       expect(await read('eventRouteEvents()')).toBe('none')
+      expect(await read('eventRouteOptions()')).toBe('none')
     }, chapter = async (choice: number, visits: number, events = completedEvents) => {
       await state(`chapter|${choice}|COURIER ROUTE ${choice}|${visits}|*chapter|3|0`)
       expect(await read('eventRouteEvents()')).toBe(events)
+      expect(await read('eventRouteOptions()')).toBe(events === 'none' ? 'none' : 'String|String|String|400|0|1')
     }, backup = async (label: string) => {
       await page.locator('#save-format').selectOption('backup')
       const [download] = await Promise.all([

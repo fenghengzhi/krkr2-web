@@ -6,6 +6,8 @@
 
 当前已跑通真实 TJS 脚本、异步资源读取、XP3/ZIP、图层/像素、浏览器文字、KAGParser、输入/焦点/模态、计时调度、菜单、Wave/MIDI 声音和 MP4 视频。图形部分包含 26 种像素运算、子树透明度、三种内置转场、截图/缩放/仿射、BMP/PNG/TLG 存档与图像缓存；原有 KAG 已跑通对话/选择、历史记录、转场、缩略图保存和刷新读档。**完整图形与系统 API、流式媒体、旧视频编码及商业游戏兼容仍未完成。** 详细行为与限制见 [当前兼容范围](docs/compatibility/current.md)。
 
+第 211 批修订了从 KAG 标签设置剧情倒计时和异步触发器的行为。取回的历史 WebKit 报告还记录了旧影片的颜色与定位问题。[211 实现与 WebKit 结果](docs/decisions/211-kag-timer-options.md)
+
 第 210 批修订普通文字按钮在字形空白处的点击，以及定时器和异步触发器交给游戏脚本的事件对象。本批等待托管验证。[210 实现与历史游玩报告](docs/decisions/210-text-hit-masks-and-event-actions.md)
 
 第 209 批接入采用 LZMA 压缩的游戏 ZIP，修订跨标签页导入同名存档，以及 MIDI 声道音量和乐句渐弱。本批待托管验证。[209 实现与书签互通结果](docs/decisions/209-lzma-games-save-imports-and-midi.md)

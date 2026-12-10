@@ -4,6 +4,8 @@
 export const eventActionExpected: Readonly<Record<string, string>> = {
   'event-action-timer': '10|20|30|40|1:onTimer:1:1,1:onTimer:1:1,1:onTimer:1:1,1:onTimer:1:1|1|1|4|1|1|1',
   'event-action-trigger': '10|20|30|40|1:onFire:1:1,1:onFire:1:1,1:onFire:1:1,1:onFire:1:1|1|1|4|1|1|1',
+  'event-property-timer': '25|2|2|0|1|0|0|0|0',
+  'event-property-trigger': '0|1|2|0|0',
 }
 export const eventActionSource = String.raw`
 var eventActionOwner;
@@ -42,11 +44,33 @@ function eventActionObserve(id){
  if(failed){if(cleanup.count)Debug.message("event-action-cleanup:"+cleanup.join("|"));throw primary;}
  if(cleanup.count)throw new Exception(cleanup.join("|"));return result;
 }
+function eventPropertyObserve(id){
+ var source,result,failed=false,primary;
+ try{
+  if(id=="event-property-timer"){
+   source=new Timer(null);source.interval="12.5";source.capacity="2.9";source.mode="2";
+   result=[int(source.interval*2),source.capacity,source.mode].join("|");
+   source.enabled="0.5";result+="|"+source.enabled;
+   source.enabled=0.5;result+="|"+source.enabled;
+   source.enabled=void;result+="|"+source.enabled;
+   source.interval=void;source.capacity=void;source.mode=void;
+   result+="|"+[int(source.interval),source.capacity,source.mode].join("|");
+  }else if(id=="event-property-trigger"){
+   source=new AsyncTrigger(null);source.cached="0.5";result=string(source.cached);
+   source.cached=0.5;result+="|"+source.cached;
+   source.mode="2";result+="|"+source.mode;
+   source.cached=void;source.mode=void;result+="|"+[source.cached,source.mode].join("|");
+  }else throw new Exception("Unknown event property control");
+ }catch(error){failed=true;primary=error;}
+ if(source!==void){try{invalidate source;}catch(error){if(failed)Debug.message("event-property-cleanup:"+error.message);else throw error;}}
+ if(failed)throw primary;return result;
+}
 class EventRouteAction {
  var timer,trigger,ticks=0,fires=0,types,targets,records,completed;
- function EventRouteAction(callback){
+ function EventRouteAction(callback,delay=400,cached=true,mode=atmNormal){
   types=[];targets=[];records=[];completed=callback;
-  timer=new Timer(this);trigger=new AsyncTrigger(this,"action");timer.interval=400;
+  timer=new Timer(this);trigger=new AsyncTrigger(this,"action");
+  timer.interval=delay;trigger.cached=cached;trigger.mode=mode;
  }
  function start(){timer.enabled=true;}
  function action(event){
@@ -66,33 +90,37 @@ class EventRouteAction {
 
 export const eventActionGameSource = eventActionSource + String.raw`
 kag.saveThumbnail=false;kag.saveDataMode="";kag.dataName="eventroute";kag.saveDataLocation=System.dataPath;
-var eventRoute,eventRouteStage="menu",eventRouteRendered="",eventRouteVisits=0;
+var eventRoute,eventRouteStage="menu",eventRouteRendered="",eventRouteVisits=0,eventRouteKinds="";
 function eventRouteComplete(){
  f.eventChoice=7;global.eventRouteStage="confirmed";kag.process("","*chapter");
 }
-function eventRouteStart(){
+function eventRouteStart(delay,cached,mode){
  if(global.eventRoute!==void)throw new Exception("The route countdown was already started");
- global.eventRoute=new EventRouteAction(global.eventRouteComplete);
+ global.eventRouteKinds=[typeof delay,typeof cached,typeof mode].join("|");
+ global.eventRoute=new EventRouteAction(global.eventRouteComplete,delay,cached,mode);
  kag.add(eventRoute.timer);kag.add(eventRoute.trigger);
  global.eventRouteStage="waiting";eventRoute.start();
 }
 function eventRouteState(){return [global.eventRouteStage,f.eventChoice,global.eventRouteRendered,
  global.eventRouteVisits,kag.currentLabel,kag.current.numLinks,kag.conductor.status].join("|");}
 function eventRouteEvents(){return global.eventRoute===void?"none":eventRoute.state();}
+function eventRouteOptions(){return global.eventRoute===void?"none":global.eventRouteKinds+"|"+
+ [int(eventRoute.timer.interval),eventRoute.trigger.cached,eventRoute.trigger.mode].join("|");}
 function eventRouteStored(){var saved=Scripts.evalStorage(kag.getBookMarkFileNameAtNum(0));
  return saved.user.eventChoice+"|"+saved.core.mainConductor.curLabel;}
 Debug.message("event-route-ready");
 `
-export const eventActionStory = String.raw`*menu|Delivery choice
+export const eventActionStory = String.raw`[macro name=courierwait]
+[eval exp="eventRouteStart(mp.delay,mp.cached,mp.mode)"]
+[endmacro]
+*menu|Delivery choice
 [cm][hr][eval exp="f.eventChoice=0"][eval exp="global.eventRouteStage='menu'"]
 [nowait]A LETTER IS SEALED[endnowait]
 [r][link target=*wait]Wait for the courier[endlink] / [link target=*load]Load route[endlink]
 [s]
 *wait
 [cm][hr][nowait]WAITING FOR THE COURIER[endnowait]
-[iscript]
-eventRouteStart();
-[endscript]
+[courierwait delay=400 cached=0.5 mode=1]
 [s]
 *chapter|Courier route
 [cm][hr][eval exp="global.eventRouteStage='chapter'"][nowait]COURIER ROUTE [emb exp=f.eventChoice][endnowait]

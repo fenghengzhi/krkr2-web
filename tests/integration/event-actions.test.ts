@@ -22,14 +22,15 @@ for (const binary of [false, true]) test(`${binary ? 'bytecode' : 'source'}: Tim
     'startup.tjs': (binary
       ? 'Scripts.compileStorage("event-actions.tjs","savedata/event-actions.cjs",false,true,false);Scripts.execStorage("savedata/event-actions.cjs");'
       : 'Scripts.execStorage("event-actions.tjs");') + String.raw`
-var chosen=0,zeroArgs=0,route=new EventRouteAction(function(){global.chosen=7;});route.start();
+var chosen=0,zeroArgs=0,route=new EventRouteAction(function(){global.chosen=7;},"400","0.5","1");route.start();
 var noargs=new Timer(function(){global.zeroArgs++;global.noargs.enabled=false;},"");noargs.interval=400;noargs.enabled=true;
 `,
   }, { now: clock.now, schedule: clock.schedule })
   try {
     await session.start()
     for (const [id, expected] of Object.entries(eventActionExpected))
-      assert.equal(await session.evaluate(`eventActionObserve(${JSON.stringify(id)})`), expected)
+      assert.equal(await session.evaluate(`${id.startsWith('event-property-') ? 'eventPropertyObserve' : 'eventActionObserve'}(${JSON.stringify(id)})`), expected)
+    assert.equal(await session.evaluate('[int(route.timer.interval),route.trigger.cached,route.trigger.mode].join("|")'), '400|0|1')
     assert.equal(await session.evaluate('chosen'), '0')
     clock.advance(399); await session.idle()
     assert.equal(await session.evaluate('route.ticks'), '0')
@@ -39,6 +40,16 @@ var noargs=new Timer(function(){global.zeroArgs++;global.noargs.enabled=false;},
     clock.advance(1200); await session.idle()
     assert.equal(await session.evaluate('route.state()'), '1|1|onTimer,onFire|1,1|1|1')
     assert.equal(await session.evaluate('zeroArgs'), '1')
+    // String "0.5" follows TJS integer conversion for bool (false), whereas
+    // the Real 0.5 is true. Verify the actual queued trigger coalescing too.
+    await session.evaluate('Scripts.exec(' + JSON.stringify(String.raw`
+var repeated=0,repeatedTrigger=new AsyncTrigger(function(){global.repeated++;},"");
+repeatedTrigger.cached="0.5";repeatedTrigger.mode="1";
+System.eventDisabled=true;repeatedTrigger.trigger();repeatedTrigger.trigger();System.eventDisabled=false;
+`) + ')')
+    await session.idle(); assert.equal(await session.evaluate('repeated'), '2')
+    await session.evaluate('Scripts.exec("repeatedTrigger.cached=0.5;System.eventDisabled=true;repeatedTrigger.trigger();repeatedTrigger.trigger();System.eventDisabled=false;")')
+    await session.idle(); assert.equal(await session.evaluate('repeated'), '3')
     if (binary) assert.equal(Buffer.from(session.exportSaves().find(file => file.path === 'savedata/event-actions.cjs')!.bytes).toString('ascii', 0, 4), 'TJS2')
     assert.deepEqual(logs, [])
   } finally { await session.stop() }
