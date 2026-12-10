@@ -3,15 +3,18 @@ import test from 'node:test'
 import { headless } from '../helpers/headless.ts'
 import { kagRewindExpected, kagRewindFiles, kagRewindSource } from '../helpers/kag-rewind.ts'
 import { kagRoutingExpected, kagRoutingFiles, kagRoutingSource } from '../helpers/kag-routing.ts'
+import { kagMacroSlotExpected, kagMacroSlotFiles, kagMacroSlotSource } from '../helpers/kag-macro-slots.ts'
 
 for (const binary of [false, true])
   test(`${binary ? 'bytecode' : 'source'}: chapter callbacks select dialogue and restore the caller's bookmark across scenario changes`, { timeout: 60000 }, async () => {
-    const { session } = await headless({ ...kagRewindFiles, ...kagRoutingFiles, 'rewind.tjs': kagRewindSource + kagRoutingSource,
+    const { session } = await headless({ ...kagRewindFiles, ...kagRoutingFiles, ...kagMacroSlotFiles,
+      'rewind.tjs': kagRewindSource + kagRoutingSource + kagMacroSlotSource,
       'startup.tjs': binary
         ? 'Scripts.compileStorage("rewind.tjs","savedata/rewind.cjs",false,true,false);Scripts.execStorage("savedata/rewind.cjs");'
         : 'Scripts.execStorage("rewind.tjs");' }), failures: unknown[] = []
     try {
       await session.start()
+      assert.equal(await session.evaluate('kagMacroSlotObserve("slots-resume-caller")'), kagMacroSlotExpected['slots-resume-caller'])
       for (const [name, expected] of Object.entries(kagRewindExpected))
         assert.equal(await session.evaluate(`kagRewindObserve(${JSON.stringify(name)})`), expected, name)
       for (const [name, expected] of Object.entries(kagRoutingExpected))

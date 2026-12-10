@@ -108,70 +108,81 @@ export class LayerTree {
         (!withChildren && (a.children.length !== 0 || b.children.length !== 0)))
     )
       throw new Error('Cannot exchange Layers across primary managers')
-    const old = new Map(
-      this.ids().map((id) => {
-        const layer = this.get(id)
-        return [id, { parent: layer.parent, children: [...layer.children], primary: layer.primary }]
-      }),
-    )
-    const swap = (id: number) => (id === first ? second : id === second ? first : id)
-    if (!withChildren) {
-      // Permute the two vertices while retaining every tree position. This
-      // also handles a primary layer or an ancestor/descendant pair.
-      for (const id of this.ids()) {
-        const source = old.get(swap(id))!,
-          layer = this.get(id)
-        layer.parent = swap(source.parent)
-        layer.children = source.children.map(swap)
-        layer.primary = source.primary
+    const mode = (parent: number) => !parent || this.get(parent).absoluteOrderMode,
+      original = (layer: LayerState) => ({ parent: layer.parent, primary: layer.primary,
+        absoluteMode: mode(layer.parent), index: Number(this.property(layer.id, 'absolute')) }),
+      beforeA = original(a), beforeB = original(b)
+    let ancestor = 0, descendant = 0, branch = 0
+    if (this.contains(first, second)) { ancestor = first; descendant = second }
+    else if (this.contains(second, first)) { ancestor = second; descendant = first }
+    if (ancestor) {
+      branch = descendant
+      while (this.get(branch).parent !== ancestor) branch = this.get(branch).parent
+    }
+    // Follow native Part/Join order. Absolute insertion assigns last+1, and
+    // Exchange restores a saved index only when the destination parent's
+    // ordering mode agrees with the layer's original parent. A simple vertex
+    // permutation loses these depths (and changes the topmost clickable layer).
+    const revisions = new Map<number, number>(), remember = (parent: number) => {
+      if (parent && !revisions.has(parent)) revisions.set(parent, this.get(parent).childrenRevision)
+    }
+    const part = (id: number) => {
+      const layer = this.get(id)
+      remember(layer.parent)
+      this.detachFromParent(layer)
+    }
+    const join = (id: number, parent: number) => {
+      const layer = this.get(id)
+      layer.parent = parent
+      remember(parent)
+      if (parent) this.addChild(this.get(parent), layer)
+    }
+    const restore = (id: number, index: number, absolute = false) => {
+      remember(this.get(id).parent)
+      this.order(id, index, absolute)
+    }
+    part(first); part(second)
+    if (branch && branch !== descendant) part(branch)
+    const children = (layer: LayerState) => layer.children.map(id =>
+      ({ id, index: Number(this.property(id, 'absolute')) }))
+    const childrenA = withChildren ? [] : children(a), childrenB = withChildren ? [] : children(b)
+    for (const child of childrenA) part(child.id)
+    for (const child of childrenB) part(child.id)
+    join(first, beforeB.parent === first ? second : beforeB.parent)
+    join(second, beforeA.parent === second ? first : beforeA.parent)
+    for (const child of childrenA) join(child.id, second)
+    for (const child of childrenB) join(child.id, first)
+    if (!withChildren && a.absoluteOrderMode && b.absoluteOrderMode) {
+      for (const child of childrenA) restore(child.id, child.index, true)
+      for (const child of childrenB) restore(child.id, child.index, true)
+    }
+    if (branch && branch !== descendant) join(branch, descendant)
+    a.primary = beforeB.primary
+    b.primary = beforeA.primary
+    if (a.parent === b.parent && a.parent && !mode(a.parent) &&
+        !beforeA.absoluteMode && !beforeB.absoluteMode) {
+      // Same relative parent: exchange the two original positions.
+      if (beforeA.index < beforeB.index) {
+        restore(second, beforeA.index); restore(first, beforeB.index)
+      } else {
+        restore(first, beforeB.index); restore(second, beforeA.index)
       }
     } else {
-      let ancestor = 0,
-        descendant = 0,
-        branch = 0
-      if (this.contains(first, second)) {
-        ancestor = first
-        descendant = second
-      } else if (this.contains(second, first)) {
-        ancestor = second
-        descendant = first
-      }
-      if (ancestor) {
-        branch = descendant
-        while (old.get(branch)!.parent !== ancestor) branch = old.get(branch)!.parent
-      }
-      for (const id of this.ids()) {
-        const layer = this.get(id),
-          source = old.get(id)!
-        if (id !== first && id !== second) layer.children = source.children.map(swap)
-      }
-      a.parent = old.get(second)!.parent
-      b.parent = old.get(first)!.parent
-      a.primary = old.get(second)!.primary
-      b.primary = old.get(first)!.primary
-      if (ancestor) {
-        const upper = this.get(ancestor),
-          lower = this.get(descendant)
-        upper.children = old.get(ancestor)!.children.filter((id) => id !== branch)
-        lower.children = [
-          ...old.get(descendant)!.children,
-          branch === descendant ? ancestor : branch,
-        ]
-        if (branch === descendant) upper.parent = descendant
-        else this.get(branch).parent = descendant
-      }
+      // Other cases retain each object's own index, target first. If the
+      // parent mode changed, keep the value assigned by the ordinary Join.
+      if (b.parent && mode(b.parent) === beforeB.absoluteMode)
+        restore(second, beforeB.index, beforeB.absoluteMode)
+      if (a.parent && mode(a.parent) === beforeA.absoluteMode)
+        restore(first, beforeA.index, beforeA.absoluteMode)
     }
     ;[a.left, b.left] = [b.left, a.left]
     ;[a.top, b.top] = [b.top, a.top]
     ;[a.visible, b.visible] = [b.visible, a.visible]
-    ;[a.absolute, b.absolute] = [b.absolute, a.absolute]
-    for (const layer of this.layers.values()) {
-      const previous = old.get(layer.id)!.children
-      if (
-        layer.children.length !== previous.length ||
-        layer.children.some((child, index) => child !== previous[index])
-      )
-        layer.childrenRevision++
+    // No script runs inside this tree edit. Publish one cache invalidation
+    // for each touched child list, preserving the ordinary exchange revision.
+    for (const [id, revision] of revisions) {
+      const layer = this.get(id)
+      layer.childrenRevision = revision + Number(layer.childrenRevision !== revision)
     }
   }
   create(parent: number, windowId = 0): number {
@@ -244,6 +255,14 @@ export class LayerTree {
       layer.absolute = (this.get(last).absolute + 1) | 0
     parent.children.push(layer.id)
     parent.childrenRevision++
+  }
+  private detachFromParent(layer: LayerState): void {
+    if (layer.parent) {
+      const parent = this.get(layer.parent)
+      parent.children.splice(parent.children.indexOf(layer.id), 1)
+      parent.childrenRevision++
+    }
+    layer.parent = 0
   }
   get(id: number): LayerState {
     const layer = this.layers.get(id)
@@ -621,11 +640,7 @@ export class LayerTree {
   reparent(id: number, parent: number): void {
     this.validateParent(id, parent)
     const layer = this.get(id)
-    if (layer.parent) {
-      const children = this.get(layer.parent).children
-      children.splice(children.indexOf(id), 1)
-      this.get(layer.parent).childrenRevision++
-    }
+    this.detachFromParent(layer)
     layer.parent = parent
     if (parent) this.addChild(this.get(parent), layer)
   }
@@ -1112,13 +1127,8 @@ export class LayerTree {
    * remaining native invalidation callbacks. Children remain valid. */
   detach(id: number): void {
     const layer = this.get(id)
-    if (layer.parent) {
-      const children = this.get(layer.parent).children
-      children.splice(children.indexOf(id), 1)
-      this.get(layer.parent).childrenRevision++
-    }
+    this.detachFromParent(layer)
     for (const child of layer.children) this.get(child).parent = 0
-    layer.parent = 0
     layer.primary = false
     layer.children = []
     layer.childrenRevision++

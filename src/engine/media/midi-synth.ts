@@ -4,7 +4,7 @@ import { resetsNativeSmfModule } from './midi-reset.ts'
 interface Channel {
   level: number
   expression: number
-  pan: number
+  pan: readonly [number, number]
   program: number
   bend: number
   pitch: MidiPitch
@@ -28,7 +28,7 @@ interface Note {
 const channel = (bufferVolume = 127, previous?: Channel, percussion = false): Channel => ({
   level: Math.trunc(100 * bufferVolume / 127) / 127,
   expression: 1,
-  pan: previous?.pan ?? 0,
+  pan: previous?.pan ?? [Math.SQRT1_2, Math.SQRT1_2],
   program: previous?.program ?? 0,
   bend: 0,
   pitch: new MidiPitch(previous?.pitch),
@@ -38,6 +38,15 @@ const channel = (bufferVolume = 127, previous?: Channel, percussion = false): Ch
   percussion: previous?.percussion ?? percussion,
 })
 const tau = 2 * Math.PI
+function panGains(value: number): readonly [number, number] {
+  // Selected Microsoft GM device curve, not a transformation of the MIDI
+  // bytes sent by KRKR. SynthEngine.cpp 4db4520, ControlChange / UpdateVoice:
+  // centered procedural instruments have no additional DLS region pan.
+  const offset = ((value & 127) - 64) / 127
+  if (offset === 0) return [Math.SQRT1_2, Math.SQRT1_2]
+  const angle = (Math.max(-.5, Math.min(.5, offset)) + .5) * Math.PI / 2
+  return [Math.cos(angle), Math.sin(angle)]
+}
 const defaultReceivers = () => Array.from({ length: 16 }, (_, part) => [part])
 // Module-level reset recognition is separate from KRKR's F0-prefix volume
 // resend. The receive-channel command also accepts a longer part-data block.
@@ -285,7 +294,7 @@ export class MidiSynth {
     else if (kind === 0xb0) {
       if (a === 7) c.level = b / 127
       else if (a === 11) c.expression = b / 127
-      else if (a === 10) c.pan = (b - 64) / 64
+      else if (a === 10) c.pan = panGains(b)
       else if (a === 1) c.modulation = b / 127
       else if (a === 64) {
         c.sustain = b >= 64
@@ -314,7 +323,7 @@ export class MidiSynth {
     // CC121=0 preserves device CC7 and pan. A file's separate volume
     // resend is applied on its input channel after this device reset.
     if (value === 0) reset.level = previous.level
-    else reset.pan = 0
+    else reset.pan = [Math.SQRT1_2, Math.SQRT1_2]
     this.channels[id] = reset
     for (const note of this.notes)
       if (note.channel === id && !note.held && note.released === undefined) note.released = this.time
@@ -408,8 +417,8 @@ export class MidiSynth {
       // another sound-buffer gain. Instrument/velocity modeling stays separate.
       const value = wave * envelope * note.velocity * (c.level * c.level) *
         (c.expression * c.expression) * 0.15 * this.masterGain
-      this.left += value * (c.pan > 0 ? 1 - c.pan : 1)
-      this.right += value * (c.pan < 0 ? 1 + c.pan : 1)
+      this.left += value * c.pan[0]
+      this.right += value * c.pan[1]
     }
   }
 }

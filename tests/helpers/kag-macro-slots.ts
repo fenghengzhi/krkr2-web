@@ -7,6 +7,7 @@ export const kagMacroSlotFiles = {
   'slots-nested.ks': '*entry\n[macro name=inner][emit actor=%actor][endmacro]\\\n[macro name=outer][enter actor=%actor][inner actor=one][inner actor=two][leave actor=%actor][endmacro]\\\n[outer actor=A][outer actor=B][done]\\\n',
   'slots-call.ks': '*entry\n[macro name=scene][call storage=slots-chapter.ks target=*chapter][endmacro]\\\n[scene actor=A][scene actor=B][done]\\\n',
   'slots-chapter.ks': '*chapter\n[emit actor=%actor][return]\\\n',
+  'slots-caller.ks': '*entry\n[macro name=visit][call storage=slots-chapter.ks target=*chapter][resumed actor=%actor][endmacro]\\\n[visit actor=A][done]\\\n',
 }
 
 export const kagMacroSlotExpected: Readonly<Record<string, string>> = {
@@ -17,6 +18,7 @@ export const kagMacroSlotExpected: Readonly<Record<string, string>> = {
   'slots-assign': '1|1|A|copy|2|1|1|1|A|B|1|1',
   'slots-bookmark': 'A|B|A|1|A|1|1|B|1|1',
   'slots-self-assign': '1|0|0|1|A',
+  'slots-resume-caller': 'A|1|1|B|1|0|1|A|1|1|C|1|0|1',
 }
 
 export const kagMacroSlotSource = String.raw`
@@ -35,6 +37,12 @@ function kagSlotFinish(p){
     if(t.tagname=="done")return;
   }
   throw new Exception("Macro-slot control exceeded tag budget");
+}
+function kagSlotReturnToCaller(p,newActor){
+  var first=p.macroParams,result=p.callStackDepth;
+  p.popMacroArgs();result+="|"+int(p.macroParams===null);
+  first.actor=newActor;result+="|"+kagSlotNext(p,"resumed").actor+"|"+int(p.macroParams===first)+"|"+p.callStackDepth;
+  kagSlotFinish(p);return result+"|"+int(p.macroParams===null);
 }
 function kagMacroSlotRun(id,p,q){
   var first,second,outer,inner,d,s,result;
@@ -87,6 +95,11 @@ function kagMacroSlotRun(id,p,q){
       result+="|"+kagSlotNext(p,"emit").actor+"|"+int(first!==p.macroParams)+"|"+p.callStackDepth;
       result+="|"+kagSlotNext(p,"emit").actor+"|"+int(first!==p.macroParams);
       kagSlotFinish(p);return result+"|"+int(p.macroParams===null);
+    case "slots-resume-caller":
+      p.loadScenario("slots-caller.ks");result=kagSlotNext(p,"emit").actor;d=p.store();
+      (Dictionary.saveStruct incontextof d)("slot-caller.tjs");result+="|"+kagSlotReturnToCaller(p,"B");
+      q.restore(Scripts.evalStorage("slot-caller.tjs"));
+      return result+"|"+kagSlotNext(q,"emit").actor+"|"+kagSlotReturnToCaller(q,"C");
     case "slots-self-assign":
       // Native operator= clears MacroArgs before reading ref's depth. Do not
       // continue the now-unbalanced expansion; clear safely after observing.

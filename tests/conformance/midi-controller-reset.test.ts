@@ -4,7 +4,8 @@ import { AudioMixer } from '../../src/engine/media/mixer.ts'
 import { defaultSoundSettings } from '../../src/engine/ports/audio.ts'
 import { decodeMidi } from '../../src/formats/audio/midi.ts'
 import { midi } from '../helpers/audio.ts'
-import { midiControllerResetFile, midiLatePanFile } from '../helpers/midi-controller-reset.ts'
+import { MidiSynth } from '../../src/engine/media/midi-synth.ts'
+import { midiControllerResetFile, midiLatePanFile, midiPanCases } from '../helpers/midi-controller-reset.ts'
 
 function player(bytes?: Uint8Array, looping = false) {
   const mixer = new AudioMixer(44100)
@@ -24,6 +25,33 @@ const raw = (mixer: AudioMixer, bytes: number[]) => mixer.command({ op: 'midiOut
 const close = (...mixers: AudioMixer[]) => {
   for (const mixer of mixers) { mixer.command({ op: 'shutdown' }); assert.equal(mixer.inspect().voices, 0) }
 }
+
+test('MIDI CC10 applies the independent GM equal-power gains to every held sample on its addressed channel', () => {
+  for (const fromFile of [false, true]) for (const channel of [0, 7]) {
+    const actual = new MidiSynth(), reference = new MidiSynth(),
+      send = (synth: MidiSynth, status: number, data: number[]) => fromFile
+        ? synth.message({ status, data }) : synth.rawMessage({ status, data })
+    for (const synth of [actual, reference]) {
+      send(synth, 0xc0 + channel, [80])
+      send(synth, 0xb0 + channel, [7, 127])
+      send(synth, 0xb0 + channel, [10, 0])
+      send(synth, 0x90 + channel, [69, 100])
+    }
+    let frame = 0
+    for (const { value, gains } of midiPanCases) {
+      send(actual, 0xb0 + channel, [10, value])
+      send(actual, 0xb0 + (channel === 0 ? 7 : 0), [10, 127])
+      for (const end = frame + 4410; frame < end; frame++) {
+        actual.render(frame / 44100, 1 / 44100); reference.render(frame / 44100, 1 / 44100)
+        assert(Math.abs(actual.left - reference.left * gains[0]) < 1e-14, `CC10=${value}, left ${frame}`)
+        assert(Math.abs(actual.right - reference.left * gains[1]) < 1e-14, `CC10=${value}, right ${frame}`)
+        assert(Math.abs(actual.left ** 2 + actual.right ** 2 - reference.left ** 2) < 1e-14)
+        if (value === 0) assert.equal(actual.right, 0)
+        if (value === 64) assert.equal(actual.left, actual.right)
+      }
+    }
+  }
+})
 
 test('SMF CC121 distinguishes zero and nonzero pan reset while KRKR resends its own CC7 on either path', () => {
   for (const channel of [0, 7]) for (const value of [0, 1] as const) {
@@ -74,7 +102,8 @@ test('late-score pan survives same-song loops and Stop/Play, while early Stop, e
   try {
     const center = render(actual), left = render(reference)
     assert.deepEqual(center.left, center.right); assert(left.right.every((sample) => sample === 0))
-    assert.deepEqual(center.left, left.left)
+    for (let frame = 0; frame < center.left.length; frame++)
+      assert(Math.abs(center.left[frame]! - left.left[frame]! * Math.SQRT1_2) < 1e-8)
     for (let cycle = 0; cycle < 3; cycle++) assert.deepEqual(render(actual), render(reference))
     actual.command({ op: 'stop', id: 1 }); actual.command({ op: 'play', id: 1 })
     assert.deepEqual(render(actual), render(reference))

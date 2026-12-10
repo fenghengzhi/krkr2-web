@@ -1,5 +1,16 @@
 import { midi } from './audio.ts'
 
+// Independent angles for Microsoft's CC10 curve: neutral DLS region pan,
+// controller values 0/32/64/96/127. These are reference gains, not the
+// portable synth's helper. The procedural instrument bank is not gm.dls.
+export const midiPanCases = [
+  { value: 0, gains: [1, 0] },
+  { value: 32, gains: [Math.cos(63 * Math.PI / 508), Math.sin(63 * Math.PI / 508)] },
+  { value: 64, gains: [Math.SQRT1_2, Math.SQRT1_2] },
+  { value: 96, gains: [Math.cos(191 * Math.PI / 508), Math.sin(191 * Math.PI / 508)] },
+  { value: 127, gains: [Math.cos(253 * Math.PI / 508), Math.sin(253 * Math.PI / 508)] },
+] as const
+
 /** MIDIImpl.cpp 495–515 resends scaled CC7=100 after in-score CC121;
  * StartPlay 932–953 sends CC121=0. The older Windows GS device preserves
  * channel volume/pan for value 0, resetting them only for a nonzero value:
@@ -39,13 +50,22 @@ function controllerZero(){MIDISoundBuffer.midiOut(<% b0 79 00 %>);Debug.message(
 function controllerOne(){MIDISoundBuffer.midiOut(<% b0 79 01 %>);Debug.message("controller-one");}
 function controllerStop(){controllerMusic.stop();Debug.message("controller-stopped");}
 function controllerPlay(){controllerMusic.play();Debug.message("controller-replayed");}
+function controllerPan(index){
+ var messages=[<% b0 0a 00 %>,<% b0 0a 20 %>,<% b0 0a 40 %>,<% b0 0a 60 %>,<% b0 0a 7f %>];
+ MIDISoundBuffer.midiOut(messages[index]);Debug.message("controller-pan:"+index);
+}
 function controllerMenu(){
- global.controllerWindow=new Window();controllerWindow.caption="MIDI stereo controller reset";controllerWindow.setInnerSize(320,60);
- var root=new Layer(controllerWindow,null);controllerWindow.add(root);root.setSize(320,60);root.holdAlpha=false;root.fillRect(0,0,320,60,0xff183048);
+ global.controllerWindow=new Window();controllerWindow.caption="MIDI stereo controller reset";controllerWindow.setInnerSize(320,120);
+ var root=new Layer(controllerWindow,null);controllerWindow.add(root);root.setSize(320,120);root.holdAlpha=false;root.fillRect(0,0,320,120,0xff183048);
  for(var i=0;i<4;i++){
   var b=new Layer(controllerWindow,root);controllerWindow.add(b);b.setPos(i*80,0,78,60);b.holdAlpha=false;
   b.fillRect(0,0,78,60,0xff285038+i*0x101010);b.visible=true;b.action=i;
   b.onClick=function(){if(this.action==0)global.controllerZero();else if(this.action==1)global.controllerOne();else if(this.action==2)global.controllerStop();else global.controllerPlay();};
+ }
+ for(var i=0;i<5;i++){
+  var b=new Layer(controllerWindow,root);controllerWindow.add(b);b.setPos(i*64,60,62,60);b.holdAlpha=false;
+  b.fillRect(0,0,62,60,0xff385078+i*0x101010);b.visible=true;b.action=i;
+  b.onClick=function(){global.controllerPan(this.action);};
  }
  global.controllerStart("reset-long.mid",false);controllerWindow.visible=true;Debug.message("controller-menu-ready");
 }

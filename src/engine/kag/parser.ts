@@ -163,9 +163,11 @@ export class KagParser {
     return
   }
   private *popTo(depth: number): Task {
-    if (depth < 0 || depth > this.macroDepth) throw new Error('KAG macro argument stack underflow')
-    this.macroDepth = depth
+    if (depth < 0) throw new Error('KAG macro argument stack underflow')
+    // An explicit pop in the called chapter hides the caller's dictionary.
+    // Return restores its saved depth in the retained TJS slot pool.
     yield* this.effect('popParams', depth)
+    this.macroDepth = depth
     return
   }
   private *breakCondition(): Task {

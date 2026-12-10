@@ -182,13 +182,13 @@ test('scroll rectangles preserve raw channels and the moving plane wins each sta
 })
 test('structural exchanges keep a single primary tree for siblings and ancestors', () => {
   for (const withChildren of [false, true])
-    for (const depth of [1, 3]) {
+    for (const depth of [1, 3]) for (const reverse of [false, true]) {
       const layers = new LayerTree(),
-        root = layers.create(0)
+        root = layers.create(0), rootChild = layers.create(root)
       let descendant = root
       for (let i = 0; i < depth; i++) descendant = layers.create(descendant)
       const leaf = layers.create(descendant)
-      layers.exchange(root, descendant, withChildren)
+      layers.exchange(reverse ? descendant : root, reverse ? root : descendant, withChildren)
       assert.equal(layers.get(descendant).primary, true)
       assert.equal(layers.get(root).primary, false)
       for (const id of layers.ids()) {
@@ -196,6 +196,9 @@ test('structural exchanges keep a single primary tree for siblings and ancestors
         for (const child of layers.get(id).children) assert.equal(layers.get(child).parent, id)
       }
       assert.equal(layers.get(leaf).parent, withChildren ? descendant : root)
+      assert.equal(layers.get(rootChild).parent, withChildren ? root : descendant)
+      if (depth === 1)
+        assert.deepEqual(layers.get(descendant).children, withChildren ? [leaf, root] : [root, rootChild])
     }
 })
 test('scroll stay modes keep the selected image stationary rather than swapping the two flags', () => {

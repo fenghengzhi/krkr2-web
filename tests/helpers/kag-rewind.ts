@@ -77,7 +77,8 @@ function kagRewindObserve(id){
 /** These game-owned hooks use the original KAGMainWindow scenario-filter
  * API. The auxiliary tags are inspected, never dispatched to game handlers. */
 export const kagRewindGameFiles = {
-  'first.ks': '*start|Dynamic chapter\n[cm]\n[macro name=scene][call storage=virtual-chapter.ks][endmacro]\n[scene value=PLAYER]\n[eval exp="global.rewindGamePhase=3"]\n[s]\n',
+  'first.ks': '*start|Dynamic chapter\n[cm]\n[macro name=scene][call storage=virtual-chapter.ks][endmacro]\n[scene value=PLAYER]\n[eval exp="global.rewindGamePhase=3"]\n[l]\n[queuedchapter]\n',
+  'rewind-epilogue.ks': '*epilogue|After returning\n[cm][hr][nowait]EPILOGUE [emb exp=f.rewindActor][endnowait]\n[eval exp="global.rewindGamePhase=4"][s]\n',
   'rewind-game-probe.ks': '[macro name=aux][if exp=true][probe value=%value][endif][endmacro]\n[aux value=AUX]\n',
   'virtual-chapter.ks': '[iscript]\nthrow new Exception("The scenario filter was not used");\n[endscript]\n',
 }
@@ -92,6 +93,13 @@ const chapter = String.raw`*chapter|Generated chapter
 `
 export const kagRewindGameSource = `var rewindGameChapter=${JSON.stringify(chapter)};` + String.raw`
 var rewindGamePhase=0,rewindGameBefore="",rewindGameAfter="";
+kag.tagHandlers.queuedchapter=function(elm){
+ var p=global.kag.conductor;global.f.rewindActor="MISSING";
+ p.enqueueTag(%[tagname:"chapteractor",actor:"PLAYER"]);
+ p.curStorage="rewind-epilogue.ks";
+ return 0;
+};
+kag.tagHandlers.chapteractor=function(elm){global.f.rewindActor=elm.actor;return 0;};
 kag.onConductorScenarioLoad=function(name){
  if(name!="virtual-chapter.ks")return true;
  var p=global.kag.conductor;

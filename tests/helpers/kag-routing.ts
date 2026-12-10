@@ -25,12 +25,14 @@ export const kagRoutingExpected: Readonly<Record<string, string>> = {
   'routing-page-choice': '2|NOON|routing-book.ks|2',
   'routing-script-choice': '2|N|1|Noon[done]|oon|routing-caption.ks',
   'routing-caption-bookmark': 'D|1|1|0|1|0|1|chapter|MapHOME|1|0|routing-return.ks',
+  'routing-storage-property': '1|N|N|LABEL|1|routing-next.ks,routing-next.ks,routing-label.ks',
 }
 export const kagRoutingSource = String.raw`
 var routingChapterParser;
 class RoutingParser extends KAGParser {
-  var mode="",jumps=0,calls=0,changedTarget="",loaded=[],chapterNumber="";
+  var mode="",jumps=0,calls=0,changedTarget="",loaded=[],chapterNumber="",publicLoads=0;
   function RoutingParser(){super.KAGParser();debugLevel=tkdlNone;}
+  function loadScenario(name){publicLoads++;super.loadScenario(name);}
   function onScenarioLoaded(name){loaded.add(name);}
   function openSelectedChapter(){
     loadScenario(mode=="page-choice"?"routing-book.ks":"routing-caption.ks");
@@ -78,6 +80,11 @@ function kagRoutingRun(id,p){
   var result;
   p.mode=id.substr(8);
   switch(p.mode){
+    case "storage-property":
+      p.loadScenario("routing-next.ks");result=p.publicLoads+"|"+p.getNextTag().text;
+      p.curStorage="routing-next.ks";result+="|"+p.getNextTag().text;
+      p.curStorage="routing-label.ks";p.goToLabel("*dest");
+      return result+"|"+kagRoutingDrain(p)+"|"+p.publicLoads+"|"+p.loaded.join(",");
     case "reload":
       p.loadScenario("routing-start.ks");result=kagRoutingDrain(p);
       return result+"|"+p.curStorage+"|"+p.curLabel+"|"+p.jumps+"|"+p.loaded.join(",");

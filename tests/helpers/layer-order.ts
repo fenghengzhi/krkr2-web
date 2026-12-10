@@ -1,4 +1,4 @@
-// Sequential observations of the same three overlapping game layers.
+// Sequential sibling observations, followed by independent public transitions.
 export const layerOrderCases = [
   { id: 'order-append', expected: '1|portrait:1000,history:2000000,notice:2000001|notice' },
   { id: 'order-tie', expected: '1|portrait:1000,notice:2000000,history:2000000|history' },
@@ -10,6 +10,13 @@ export const layerOrderCases = [
   { id: 'order-sibling-hit', expected: 'portrait,history,notice,history' },
   { id: 'order-nested-hit', expected: 'portrait,history,1,portrait' },
   { id: 'order-query-args', expected: 'order-count,order-count,portrait,history' },
+  { id: 'order-trans-absolute-tree', expected: 'a:10,block:20,b:30|b|0,1|a,b|1' },
+  { id: 'order-trans-absolute-nodes', expected: 'a:10,block:20,b:30|b|0,1|b,a|1' },
+  { id: 'order-trans-relative-tree', expected: 'b:0,block:1,a:2|block|0,1|a,b|1' },
+  { id: 'order-trans-relative-nodes', expected: 'b:0,block:1,a:2|block|0,1|b,a|1' },
+  { id: 'order-trans-mixed-parents', expected: 'pblock:10,b:11|qblock:0,a:1|b|0,1|1' },
+  { id: 'order-trans-reverse-parents', expected: 'pblock:0,b:1|qblock:10,a:11|b|0,1|1' },
+  { id: 'order-trans-absolute-parents', expected: 'pblock:10,b:40|a:20,qblock:30|b|0,1|1' },
 ] as const
 
 export const layerOrderSource = String.raw`
@@ -25,7 +32,36 @@ function orderPanel(title,color){
 var orderPortrait=orderPanel("portrait",0xffa03020),orderHistory=orderPanel("history",0xff20a030),orderNotice;
 orderPortrait.absolute=1000;orderHistory.absolute=2000000;
 orderWindow.visible=true;
+function transitionOrderPanel(win,parent,title,color){
+  var layer=new Layer(win,parent);win.add(layer);layer.name=title;layer.type=ltOpaque;layer.holdAlpha=false;
+  layer.setSize(32,32);layer.fillRect(0,0,32,32,color);layer.visible=true;return layer;
+}
+function transitionOrderRow(parent){var list=parent.children,values=[];
+ for(var i=0;i<list.count;i++)values.add(list[i].name+":"+list[i].absolute);return values.join(",");}
+function transitionOrderRun(id){
+ var win=new Window(),root=new Layer(win,null);win.add(root);root.setSize(96,32);win.setInnerSize(96,32);win.visible=true;
+ var separate=id.indexOf("parents")>=0,p=root,q=root;
+ if(separate){p=transitionOrderPanel(win,root,"p",0xff101010);q=transitionOrderPanel(win,root,"q",0xff101010);q.left=48;}
+ var a,block,b,pblock,qblock;
+ if(separate){
+  pblock=transitionOrderPanel(win,p,"pblock",0xff208040);a=transitionOrderPanel(win,p,"a",0xffc83c14);
+  qblock=transitionOrderPanel(win,q,"qblock",0xff208040);b=transitionOrderPanel(win,q,"b",0xff2060d0);
+  if(id!="order-trans-reverse-parents"){pblock.absolute=10;a.absolute=20;}
+  if(id!="order-trans-mixed-parents"){qblock.absolute=id=="order-trans-absolute-parents"?30:10;b.absolute=id=="order-trans-absolute-parents"?40:20;}
+ }else{
+  a=transitionOrderPanel(win,root,"a",0xffc83c14);block=transitionOrderPanel(win,root,"block",0xff208040);b=transitionOrderPanel(win,root,"b",0xff2060d0);
+  if(id.indexOf("absolute")>=0){a.absolute=10;block.absolute=20;b.absolute=30;}
+ }
+ b.visible=false;
+ var ca=new Layer(win,a),cb=new Layer(win,b),completion=%[a:a,b:b,count:0];win.add(ca);win.add(cb);
+ a.onTransitionCompleted=function(dest,src){if(dest!==this.a || src!==this.b)throw new Exception("Transition identity");this.count++;} incontextof completion;
+ a.beginTransition("crossfade",id.indexOf("nodes")<0,b,%[time:1000,selfupdate:true]);a.stopTransition();
+ var result=separate ? [transitionOrderRow(p),transitionOrderRow(q),root.getLayerAt(8,8).name,int(a.visible)+","+int(b.visible),completion.count].join("|") :
+  [transitionOrderRow(root),root.getLayerAt(8,8).name,int(a.visible)+","+int(b.visible),ca.parent.name+","+cb.parent.name,completion.count].join("|");
+ invalidate win;return result;
+}
 function layerOrderRun(id){
+ if(id.indexOf("order-trans-")==0)return transitionOrderRun(id);
  var prefix="";
  if(id=="order-append")orderNotice=orderPanel("notice",0xff3020a0);
  if(id=="order-tie")orderNotice.absolute=orderHistory.absolute;

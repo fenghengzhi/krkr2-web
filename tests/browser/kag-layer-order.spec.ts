@@ -2,12 +2,14 @@ import { readFile } from 'node:fs/promises'
 import { expect, test } from '@playwright/test'
 import { evaluate } from '../helpers/browser-expression.ts'
 import { readScreenshotPng } from '../helpers/screenshot-png.ts'
+import { pointerPixel } from '../helpers/pointer-pixel.ts'
+import { kagGameControls } from '../helpers/kag-game-controls.ts'
 
 const scene = String.raw`
 class OrderMenuLayer extends global.KAGLayer {
  function OrderMenuLayer(win,par){super.KAGLayer(win,par);}
 }
-var orderGroup,orderHistory,orderButton;
+var orderGroup,orderHistory,orderButton,orderPartner,orderStart,orderSelected="",orderWithChildren=false;
 function orderKagLayer(title,color){
  var layer=new OrderMenuLayer(kag,orderGroup);kag.add(layer);
  layer.name=title;layer.type=ltOpaque;layer.setSize(32,24);
@@ -25,12 +27,29 @@ function orderKagSetup(){
 function orderKagState(){
  return orderButton.absolute+","+orderHistory.getLayerAt(16,12).name;
 }
+function orderKagTransitionSetup(children){
+ global.orderWithChildren=children;
+ orderPartner=orderKagLayer("partner",0xff2060d0);orderPartner.absolute=2000003;orderPartner.visible=false;
+ orderHistory.absolute=2000002;
+ orderPartner.onClick=function(x,y){global.orderSelected="partner";f.orderChoice=7;Debug.message("order-route-selected:7");};
+ orderStart=new Layer(kag,kag.fore.base);kag.add(orderStart);orderStart.setPos(80,24,120,24);orderStart.setImageSize(120,24);
+ orderStart.type=ltOpaque;orderStart.holdAlpha=false;orderStart.fillRect(0,0,120,24,0xff604020);
+ orderStart.holdAlpha=true;orderStart.font.height=14;orderStart.drawText(4,4,"Show route",0xffffff);
+ orderStart.visible=true;orderStart.absolute=2100000;
+ orderStart.onClick=function(x,y){
+  this.enabled=false;global.orderButton.beginTransition(%[method:"crossfade",time:100,children:global.orderWithChildren],global.orderPartner);
+ };
+ return orderKagTransitionState();
+}
+function orderKagTransitionState(){return [orderButton.absolute,orderHistory.absolute,orderPartner.absolute,
+ orderGroup.getLayerAt(16,12).name,int(orderButton.visible),int(orderPartner.visible),kag.transCount,global.orderSelected].join("|");}
 Debug.message("layer-order-ready");
 `
 
 for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
   test(`${backend}/${binary ? 'bytecode' : 'source'}: KAG restores the saved depth of a menu layer above the history panel`, async ({ page }, info) => {
     test.setTimeout(90000)
+    const observations: unknown[] = [], { read } = kagGameControls(page, observations)
     await page.goto(`/?backend=${backend}`)
     test.skip(backend === 'jspi' && !await page.evaluate(() => 'Suspending' in WebAssembly), 'JSPI unavailable')
     const original = await readFile(new URL('../fixtures/compatibility/kag3_template.xp3', import.meta.url))
@@ -47,6 +66,11 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
       if (await exit.isVisible()) await exit.click()
       const canvas = page.locator('.game-window[data-window-id] canvas[data-window-id]')
       await expect(canvas).toHaveCount(1)
+      const sample = async () => {
+        const image = readScreenshotPng(await canvas.screenshot())
+        const at = (Math.floor(image.height * 36 / 480) * image.width + Math.floor(image.width * 40 / 640)) * 4
+        return [...image.rgba.subarray(at, at + 4)]
+      }
       const steps = [
         { expression: 'orderKagSetup()', state: '2000001,button', rgb: [200,60,20] },
         { expression: '(orderButton.setOptions(%[index:2000000]),orderKagState())', state: '2000000,history', rgb: [32,64,128] },
@@ -56,13 +80,24 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
       ]
       for (const step of steps) {
         await evaluate(page, step.expression, step.state)
-        await expect.poll(async () => {
-          const image = readScreenshotPng(await canvas.screenshot())
-          const at = (Math.floor(image.height * 36 / 480) * image.width + Math.floor(image.width * 40 / 640)) * 4
-          return [...image.rgba.subarray(at, at + 4)]
-        }).toEqual([...step.rgb, 255])
+        await expect.poll(sample).toEqual([...step.rgb, 255])
       }
       await info.attach('restored-kag-layer', { body: await canvas.screenshot(), contentType: 'image/png' })
+      await evaluate(page, `orderKagTransitionSetup(${binary ? 'true' : 'false'})`,
+        '2000001|2000002|2000003|history|1|0|0|')
+      const start = await pointerPixel(canvas, 140, 36)
+      await page.mouse.click(start.x, start.y)
+      // Public KAGLayer.beginTransition/onTransitionCompleted perform the
+      // ordinary counter and final exchange; no script stop or ordering fixup.
+      await expect.poll(() => read('orderKagTransitionState()'), { timeout: 15000 })
+        .toBe('2000001|2000002|2000003|partner|0|1|0|')
+      await expect.poll(sample).toEqual([32, 96, 208, 255])
+      const choice = await pointerPixel(canvas, 40, 36)
+      await page.mouse.click(choice.x, choice.y)
+      await expect(page.getByText('order-route-selected:7', { exact: true })).toBeVisible()
+      await evaluate(page, 'orderKagTransitionState()+"|"+f.orderChoice',
+        '2000001|2000002|2000003|partner|0|1|0|partner|7')
+      await info.attach('transitioned-kag-layer', { body: await canvas.screenshot(), contentType: 'image/png' })
       await expect(page.locator('#logs .error')).toHaveCount(0)
     } finally {
       if (await page.locator('#stop').isEnabled()) await page.locator('#stop').press('Enter')

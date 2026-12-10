@@ -6,7 +6,7 @@ import { defaultSoundSettings } from '../../src/engine/ports/audio.ts'
 import { decodeMidi } from '../../src/formats/audio/midi.ts'
 import { AudioClock } from '../helpers/audio.ts'
 import { headless } from '../helpers/headless.ts'
-import { midiControllerFiles, midiControllerSource } from '../helpers/midi-controller-reset.ts'
+import { midiControllerFiles, midiControllerSource, midiPanCases } from '../helpers/midi-controller-reset.ts'
 
 for (const binary of [false, true])
   test(`${binary ? 'bytecode' : 'source'}: game MIDI resets preserve stereo placement and separate raw device volume from the SMF owner`, { timeout: 60000 }, async () => {
@@ -41,6 +41,10 @@ for (const binary of [false, true])
       await take(100, renderReference(4410)); assert(output[1]!.every((sample) => sample === 0))
       await session.evaluate('controllerOne()'); referenceRaw(0xb0, 7, 100, 0xb0, 10, 64, 0xb0, 11, 127)
       await take(100, renderReference(4410)); assert.deepEqual(output[0], output[1])
+      for (const [index, entry] of midiPanCases.entries()) {
+        await session.evaluate(`controllerPan(${index})`); referenceRaw(0xb0, 10, entry.value)
+        await take(100, renderReference(4410))
+      }
 
       openReference('reset-long.mid'); await session.evaluate('controllerStart("reset-long.mid",false)')
       await take(100, renderReference(4410))

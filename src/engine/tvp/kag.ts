@@ -112,7 +112,9 @@ class KAGParser {
           case "eraseMacro":
             result = delete __kagMacros[a[0]]; break;
           case "pushParams": __kagPushParams(__kagResolveTag(a[0].value,references,a[0].references)); break;
-          case "popParams": __kagParamDepth = a[0]; break;
+          case "popParams":
+            if(a[0]>__kagParams.count)throw new Exception("Missing KAG macro argument slot");
+            __kagParamDepth = a[0]; break;
           case "clearParams": __kagClearParams(); break;
           case "readRestoreParams":
             savedParams=[];result=__kagReadRestoreParams(restoring,savedParams);break;
@@ -253,7 +255,9 @@ class KAGParser {
   property mp { getter() { return macroParams; } }
   property curStorage {
     getter() { return __host("KAG.get", __kagId, "curStorage"); }
-    setter(value) { loadScenario(value); }
+    // The native setter invokes the parser directly. BaseConductor overrides
+    // the public method to discard queued tags only on explicit method calls.
+    setter(value) { __kagRun("loadScenario", string(value)); }
   }
   ${['curLine', 'curPos', 'curLineStr', 'curLabel', 'callStackDepth']
     .map(

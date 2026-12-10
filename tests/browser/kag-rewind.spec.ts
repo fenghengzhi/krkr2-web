@@ -53,13 +53,16 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
         // Original MessageLayer/MainWindow receives the real player click.
         await page.mouse.click(box!.x + box!.width * 0.5, box!.y + box!.height * 0.8)
       }
-      await expect.poll(readState, { timeout: 15000 }).toBe('3|CONTINUE PLAYER|0|s|0|1|AUX,2,1|PLAYER,1,0')
+      await expect.poll(readState, { timeout: 15000 }).toBe('3|CONTINUE PLAYER|1|l|0|1|AUX,2,1|PLAYER,1,0')
+      await canvas.click({ position: { x: 20, y: 20 } })
+      await expect.poll(readState, { timeout: 15000 }).toBe('4|EPILOGUE PLAYER|0|s|0|1|AUX,2,1|PLAYER,1,0')
+      await info.attach('queued-epilogue', { body: await canvas.screenshot(), contentType: 'image/png' })
       await expect(page.locator('#logs .error')).toHaveCount(0); expect(errors).toEqual([])
     } catch (error) { failures.push(error) }
     try {
       await info.attach('rewind-game-inputs', { body: JSON.stringify({ files: kagRewindGameFiles, game: kagRewindGameSource }, null, 2), contentType: 'application/json' })
       await info.attach('rewind-game-observations', { body: JSON.stringify({ backend, binary, observations, errors,
-        scope: 'Unmodified original KAG template with authored documented scenario-filter hooks. Only the authored hook script is compiled. Actual line-wait clicks, caller parameters, conditional reset, exact History text and return stack are asserted.' }, null, 2), contentType: 'application/json' })
+        scope: 'Original KAG template with authored chapter hooks. Checks line-wait clicks, caller parameters, conditional reset, return stack, and the queued actor tag rendered in the epilogue after assigning curStorage.' }, null, 2), contentType: 'application/json' })
       await info.attach('rewind-game-log', { body: await page.locator('#logs').innerText(), contentType: 'text/plain' })
     } catch (error) { failures.push(error) }
     try {
