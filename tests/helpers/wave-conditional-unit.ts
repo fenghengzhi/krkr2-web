@@ -11,13 +11,15 @@ Label {Position=100;Name=':[0]=1';}
 Label {Position=400;Name='middle';}
 Label {Position=1200;Name='next';}
 `
-export const conditionalFiles = () => ({
-  'conditional.wav': wave(Array.from({ length: 32000 * 2 }, (_, at) => {
+export const scriptConditionalSli = conditionalSli.replace("Label {Position=100;Name=':[0]=1';}\n", '')
+export function conditionalFiles() {
+  const pcm = wave(Array.from({ length: 32000 * 2 }, (_, at) => {
     const frame = Math.floor(at / 2), value = frame < 400 ? .125 : frame < 800 ? .25 : frame < 1200 ? .375 : .5
     return at % 2 ? -value / 2 : value
-  }), 8000, 2),
-  'conditional.wav.sli': new TextEncoder().encode(conditionalSli),
-})
+  }), 8000, 2)
+  return { 'conditional.wav': pcm, 'scripted.wav': pcm,
+    'conditional.wav.sli': new TextEncoder().encode(conditionalSli), 'scripted.wav.sli': new TextEncoder().encode(scriptConditionalSli) }
+}
 export function conditionalGameFiles() {
   const rate = 8000, frames = 32000, samples: number[] = []
   for (let at = 0; at < frames; at++) {
@@ -25,7 +27,9 @@ export function conditionalGameFiles() {
       sample = Math.round(Math.sin(at * 2 * Math.PI * frequency / rate) * 4096) / 16384
     samples.push(sample, -sample / 2)
   }
-  return { 'conditional.wav': wave(samples, rate, 2), 'conditional.wav.sli': new TextEncoder().encode(conditionalSli) }
+  const pcm = wave(samples, rate, 2)
+  return { 'conditional.wav': pcm, 'scripted.wav': pcm,
+    'conditional.wav.sli': new TextEncoder().encode(conditionalSli), 'scripted.wav.sli': new TextEncoder().encode(scriptConditionalSli) }
 }
 export const conditionalSdkExpected = 'middle|1|play'
 export const conditionalPrimedSdkExpected = '1|play|0|0|1|0'
@@ -66,13 +70,18 @@ function branchRestart(flag){
  branchMusic.first="";branchMusic.journal.clear();branchSerial++;branchMusic.paused=false;
  Debug.message("branch-restart:"+branchSerial+":"+flag);
 }
+function branchScripted(){
+ branchClose();branchMusic=new ConditionalMusic();branchMusic.open("scripted.wav");
+ branchMusic.flags[0]=0;branchMusic.paused=true;branchMusic.play();branchMusic.flags[0]=1;
+ branchSerial++;Debug.message("branch-scripted-ready:"+branchSerial);
+}
 function branchMenu(){
  branchStart(true);Debug.message("branch-primed:"+[branchMusic.flags[0],branchMusic.samplePosition,branchMusic.journal.count].join("|"));
  // The first four Decode units are already chosen. This ordinary script
  // write must not retroactively replace their first middle phrase.
  branchMusic.flags[0]=1;
- branchWindow=new Window();branchWindow.caption="Conditional music phrases";branchWindow.setInnerSize(240,90);branchWindow.visible=true;
- var root=new Layer(branchWindow,null);branchWindow.add(root);root.holdAlpha=false;root.setSize(240,90);root.fillRect(0,0,240,90,0xff202020);
+ branchWindow=new Window();branchWindow.caption="Conditional music phrases";branchWindow.setInnerSize(240,120);branchWindow.visible=true;
+ var root=new Layer(branchWindow,null);branchWindow.add(root);root.holdAlpha=false;root.setSize(240,120);root.fillRect(0,0,240,120,0xff202020);
  branchPanel=new Layer(branchWindow,root);branchWindow.add(branchPanel);branchPanel.holdAlpha=false;branchPanel.setPos(0,60,240,30);branchPanel.fillRect(0,0,240,30,0xff404060);branchPanel.visible=true;
  for(var i=0;i<4;i++){
   var button=new Layer(branchWindow,root);branchWindow.add(button);button.holdAlpha=false;button.setPos(i*60,0,58,60);
@@ -82,6 +91,8 @@ function branchMenu(){
   else if(i==2)button.onClick=function(){global.branchRestart(0);};
   else button.onClick=function(){global.branchRestart(1);};
  }
+ var scripted=new Layer(branchWindow,root);branchWindow.add(scripted);scripted.holdAlpha=false;scripted.setPos(0,90,240,30);
+ scripted.fillRect(0,0,240,30,0xff406070);scripted.visible=true;scripted.onClick=function(){global.branchScripted();};
  branchWindow.onKeyDown=function(key,shift){if(key==27){global.branchMusic.stop();global.Debug.message("branch-stopped");}};
  Debug.message("branch-ready");
 }
@@ -97,8 +108,8 @@ function branchSdkTick(){
   if(++branchSdkTicks>200)branchSdkFinish("unexpected-error:Conditional music label timed out");
  }catch(e){branchSdkFinish("unexpected-error:"+e.message);}
 }
-function branchSdkStart(){
+function branchSdkStart(scripted=false){
  branchSdkTicks=0;branchSdkTimer=new Timer(global,"branchSdkTick");branchSdkTimer.interval=20;branchSdkTimer.enabled=true;
- try{branchStart();}catch(e){branchSdkFinish("unexpected-error:"+e.message);}
+ try{if(scripted){branchScripted();branchMusic.paused=false;}else branchStart();}catch(e){branchSdkFinish("unexpected-error:"+e.message);}
 }
 `

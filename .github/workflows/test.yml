@@ -695,6 +695,10 @@ jobs:
         if: steps.disc-volumes.outcome == 'success'
         continue-on-error: true
         run: node --import tsx scripts/generate-boot-disc.mjs
+      - name: Author the KAG disc with a nested startup directory
+        if: steps.disc-volumes.outcome == 'success'
+        continue-on-error: true
+        run: node --import tsx scripts/generate-boot-disc.mjs --nested
       - name: Master a mixed-mode CloneCD game disc and check the IMG against its original tracks
         id: clone-cd-game
         if: steps.boot-discs.outcome == 'success'
@@ -1242,7 +1246,8 @@ jobs:
         if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
         run: |
           node --import tsx --test --test-concurrency=2 --test-reporter=tap \
-            tests/conformance/distribution.test.ts tests/conformance/boot-project.test.ts tests/conformance/wave-conditional-unit.test.ts \
+            tests/conformance/distribution.test.ts tests/conformance/boot-project.test.ts tests/conformance/disc-distribution.test.ts \
+            tests/conformance/wave-conditional-unit.test.ts \
             tests/integration/wave-conditional-unit.test.ts | tee out/ci/game-patches-and-conditional-music.tap
       - name: Read libcdio's original Nero music and XA data images
         if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}

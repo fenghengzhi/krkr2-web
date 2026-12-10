@@ -164,9 +164,6 @@ function readSliExpression(name: string) {
       !Number.isInteger(literal) || literal < 0 || literal > 0x7fffffff) return undefined
   return { index, operator, indirect, literal }
 }
-/** Identify real flag-writing labels without evaluating or changing flags. */
-export const sliExpressionTarget = (name: string): number | undefined => readSliExpression(name)?.index
-
 export function applySliExpression(flags: number[], name: string): boolean {
   const expression = readSliExpression(name)
   if (!expression) return false

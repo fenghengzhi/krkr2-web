@@ -9,24 +9,31 @@ import { resourceReadBounds } from './resource-source.ts'
 import { StorageResolver } from './resolver.ts'
 
 type Location = Exclude<ProjectSelection, { mode: 'collection' }>
-type Select = (files: Resource[], selection: Location) => Promise<GameProject | undefined>
+type Select = (files: Resource[], selection: Location, knownDirectories?: readonly string[]) => Promise<GameProject | undefined>
 
 /** Inspect directory metadata for project selection. Each file reads its own
  * extents only if selection actually needs its executable, config or index. */
-async function projectFiles(fs: DiscFilesystem, directories: string[], recursive: boolean, checkpoint: () => Promise<void>): Promise<Resource[]> {
-  const files: Resource[] = [], pending = [...new Set(directories)]
+async function projectFiles(fs: DiscFilesystem, directories: string[], recursive: boolean, checkpoint: () => Promise<void>) {
+  const files: Resource[] = [], knownDirectories = new Set<string>(), pending = [...new Set(directories)]
   let count = 0, units = 0
   while (pending.length) {
     await checkpoint()
     const prefix = pending.pop()!
     const entries = await fs.list(prefix)
     if (!entries) continue
+    // A shallow reopen may find only child directories, with no direct file
+    // from which project selection could infer this root. An actual listing,
+    // including an empty one, proves existence; the requested path alone does not.
+    if (!recursive) knownDirectories.add(prefix)
     for (const entry of entries) {
       const name = prefix + entry.name
       if (++count > 250000 || (units += name.length) > 16 * 1024 * 1024)
         throw new Error('Disc project directory exceeds the game namespace budget')
       if (count % 256 === 0) await checkpoint()
-      if (entry.directory) { if (recursive) pending.push(name + '/'); continue }
+      if (entry.directory) {
+        if (recursive) pending.push(name + '/')
+        continue
+      }
       const source = { size: entry.size, async read(offset: number, length: number) {
         const file = await fs.file(name)
         if (!file || file.size !== entry.size) throw new Error('Disc file disappeared: ' + name)
@@ -38,7 +45,7 @@ async function projectFiles(fs: DiscFilesystem, directories: string[], recursive
       } })
     }
   }
-  return files
+  return { files, directories: [...knownDirectories] }
 }
 
 export async function selectBootDisc(resources: Resource[], selection: Location, supplied: readonly CddaDisc[] | undefined,
@@ -95,22 +102,31 @@ export async function selectBootDisc(resources: Resource[], selection: Location,
       const exeDir = relative(selection.executableDirectory ?? '')
       const exe = launcher && launcher !== named ? toPublicStoragePath(relative(launcher)) : undefined
       let choice: Location = { mode: 'auto', executableDirectory: exeDir, executable: exe }
+      const exePath = exe && parseStoragePath(exe)
+      const selectedXp3 = exePath && /\.xp3$/i.test(exePath) ? exePath : undefined
       if (selection.mode === 'root') {
         const directory = relative(selection.directory)
-        choice = { mode: 'root', directory, executableDirectory: exeDir || extractStoragePath(directory.split('>')[0]!), executable: exe }
+        const program = selectedXp3 ?? directory.split('>', 1)[0]!
+        choice = { mode: 'root', directory, executableDirectory: exeDir || extractStoragePath(program), executable: exe }
       }
       const roots = [choice.executableDirectory ?? '']
-      if (choice.mode === 'root') roots.push(choice.directory.includes('>')
-        ? extractStoragePath(choice.directory.split('>', 1)[0]!) : choice.directory)
+      if (choice.mode === 'root') {
+        if (exePath) roots.push(extractStoragePath(exePath))
+        // A separately selected XP3 interprets this field inside the pack.
+        // Its directory index is opened after the file is found on the disc.
+        if (!selectedXp3) roots.push(choice.directory.includes('>')
+          ? extractStoragePath(choice.directory.split('>', 1)[0]!) : choice.directory)
+      }
       // Keep recorded filenames for XP3/ZIP resolution. Canonical file-medium
       // paths below follow the original Win32 ASCII case folding.
-      const files = await projectFiles(mounted.filesystem, roots, choice.mode !== 'root', checkpoint).catch(async (error: unknown) => {
+      const listed = await projectFiles(mounted.filesystem, roots, choice.mode !== 'root', checkpoint).catch(async (error: unknown) => {
         if (!optionalMedia || named || expectedDrive || error instanceof Error && error.name === 'AbortError') throw error
         await checkpoint()
         return undefined
       })
-      if (!files?.length) return
-      const inner = await select(files, choice)
+      if (!listed || !listed.files.length && !listed.directories.length) return
+      const { files, directories } = listed
+      const inner = await select(files, choice, directories)
       if (!inner) return
       const qualify = (path: string) => discStoragePath(drive, parseStoragePath(path))
       const project = copyGameProject({ bootDisc: file.name, directory: qualify(inner.directory),

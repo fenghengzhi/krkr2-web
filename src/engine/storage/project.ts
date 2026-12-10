@@ -195,11 +195,14 @@ async function findCombinedExecutable(executables: readonly Resource[], probe: (
  * search an arbitrary descendant for a startup script. A selected but broken
  * project is an error, not permission to fall back to a different game. */
 export function selectProject(resources: readonly Resource[], requested?: ProjectSelection,
-  deferArchiveIndex = false): GameProject | undefined {
+  deferArchiveIndex = false, knownDirectories: readonly string[] = []): GameProject | undefined {
   const selection = copyProjectSelection(requested)
   if (selection.mode === 'collection') return undefined
   const files = new Map(resources.filter((file) => !file.aliasOf).map((file) => [file.name, file])),
     directories = new Set([''])
+  // Optical filesystems can supply observed directory entries without
+  // recursively enumerating their descendants merely to prove existence.
+  for (const path of knownDirectories) directories.add(directory(path))
   for (const file of files.values()) {
     if (file.archiveKind || deferArchiveIndex && !file.name.includes('>')) directories.add(file.name + '>')
     for (let at = 0; at < file.name.length; at++)
@@ -239,12 +242,13 @@ export function selectProject(resources: readonly Resource[], requested?: Projec
  * the self-combined EXE step probes an XP3 mark; no archive index is opened. */
 export async function selectProjectLazy(resources: readonly Resource[], requested: ProjectSelection | undefined,
   reader: ArchiveReader, checkpoint: () => Promise<void>,
-  probe = (file: Resource) => reader.probeXp3(file, checkpoint)): Promise<GameProject | undefined> {
+  probe = (file: Resource) => reader.probeXp3(file, checkpoint),
+  knownDirectories: readonly string[] = []): Promise<GameProject | undefined> {
   const selection = copyProjectSelection(requested)
   if (selection.mode === 'collection') return undefined
   if (selection.mode === 'root' && selection.directory.includes('>') && !selection.directory.endsWith('>')) {
     const delimiter = selection.directory.indexOf('>'),
-      root = selectProject(resources, { ...selection, directory: selection.directory.slice(0, delimiter + 1) }, true)!,
+      root = selectProject(resources, { ...selection, directory: selection.directory.slice(0, delimiter + 1) }, true, knownDirectories)!,
       resolver = new StorageResolver('', false, reader, checkpoint)
     resolver.mount([...resources])
     try {
@@ -253,7 +257,7 @@ export async function selectProjectLazy(resources: readonly Resource[], requeste
     } finally { resolver.dispose() }
   }
   const selected = selectProject(resources, selection.mode === 'auto'
-    ? { ...selection, executable: undefined } : selection, true)!
+    ? { ...selection, executable: undefined } : selection, true, knownDirectories)!
   if (selection.mode !== 'auto') return selected
   const fallback = selected.executableDirectory,
     atSelfStep = selected.directory.toLowerCase() === fallback.toLowerCase() ||

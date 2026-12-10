@@ -27,7 +27,9 @@ for (const binary of [false, true]) test(`${binary ? 'bytecode' : 'source'}: ori
       assert.equal(await session.evaluate('riffMusic.samplePosition'), '40')
       await session.evaluate('(riffMusic.paused=true,0)'); await take(20, [])
       await session.evaluate('(riffMusic.samplePosition=20,riffMusic.paused=false,0)'); await take(20, waveRiffPcm.slice(20, 40))
-      await session.evaluate('(riffMusic.flags[0]=1,0)')
+      // Explicitly positioning at the tail discards the already decoded loop;
+      // changing its flag alone must leave that queued audio intact.
+      await session.evaluate('(riffMusic.flags[0]=1,riffMusic.samplePosition=40,0)')
       await take(40, [...waveRiffPcm.slice(40), ...Array<number>(20).fill(0)])
       assert.equal(await session.evaluate('riffMusic.status+":"+riffMusic.samplePosition'), 'stop:0')
       await session.evaluate('(riffMusic.play(),0)'); await take(20, waveRiffPcm.slice(0, 20))

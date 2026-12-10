@@ -1,7 +1,7 @@
 import { readFile } from 'node:fs/promises'
 import { createHash } from 'node:crypto'
 import { test, expect } from '../helpers/library-browser.ts'
-import { discBootInput, discReleaseInput, localizedDiscRelease } from '../helpers/disc-boot.ts'
+import { discBootInput, discReleaseInput, localizedDiscRelease, nestedBootDiscInput, nestedBootEntry } from '../helpers/disc-boot.ts'
 import { aiffReference } from '../helpers/cdda-aiff.ts'
 import { flacReference } from '../helpers/cdda-flac.ts'
 import { udfGameDisc, udfMetadataGameDisc, udfSparableGameDisc } from '../helpers/udf-game-discs.ts'
@@ -25,7 +25,7 @@ const editions = [
     { kind: 'disc', binary, label: binary ? 'CUE+ISO bytecode' : 'ISO-only source', suffix: '',
       names: binary ? ['boot.cue', 'boot-bytecode.iso'] : ['boot-source.iso'], open: () => discBootInput(binary) },
     { kind: 'zip', binary, label: 'ZIP release ' + (binary ? 'CUE+ISO bytecode' : 'ISO-only source'), suffix: ' ZIP',
-      names: binary ? ['StoryBytecode.zip.003', 'StoryBytecode.zip.002', 'StoryBytecode.zip.001'] : ['StorySource.zip'],
+      names: binary ? ['StoryBytecode.zip.003', 'StoryBytecode.zip.002', 'StoryBytecode.zip.001', 'Readme.txt'] : ['StorySource.zip'],
       open: () => discReleaseInput(binary) },
     { kind: 'localized-zip', binary, label: binary ? 'Windows-949 CUE' : 'Windows-1251 CUE', suffix: ' localized ZIP',
       names: ['Release.zip'], open: () => localizedDiscRelease(binary) },
@@ -34,6 +34,8 @@ const editions = [
     { kind: binary ? 'nero-zip' : 'nero', binary, label: binary ? 'Nero ETNF bytecode in ZIP' : 'Nero DAOX mixed-mode source', suffix: ' NRG',
       names: binary ? ['release.zip'] : ['Story.nrg'], open: () => neroGameInput(binary) },
   ]),
+  { kind: 'nested', binary: false, label: 'Joliet game with a nested startup script', suffix: ' nested',
+    names: ['boot-nested.iso'], open: nestedBootDiscInput },
   { kind: 'aifc', binary: false, label: 'CUE with an AIFF-C audio track', suffix: ' AIFF-C',
     names: ['game.cue', 'boot-source.iso', 'Music.AIFC'],
     open: () => bootDiscWithMusic('Music.AIFC', 'AIFF', 'audio/aiff', aiffReference().files.get('disc-alaw.aifc')!) },
@@ -60,13 +62,17 @@ for (const backend of ['asyncify', 'jspi']) for (const edition of editions) {
   test(`${backend}/${edition.label}: importing the complete disc boots original KAG and restores its chapter after library refresh`, async ({ page }, info) => {
     test.setTimeout(180000)
     const input = edition.open(),
+      files = kind === 'zip' && binary ? [...input.files,
+        { name: 'Readme.txt', mimeType: 'text/plain', buffer: Buffer.from('Boot the release from Media/boot.cue.') }] : input.files,
       drive = packaged ? 'G' : 'D', medium = `file://./${drive.toLowerCase()}/`,
       gameDirectory = oem ? '表game/' : 'discgame/',
+      workingDirectory = medium + gameDirectory + (kind === 'nested' ? 'data/' : 'data.xp3>'),
+      startup = workingDirectory + (kind === 'nested' ? 'scenario/engine.xp3>startup.tjs' : 'startup.tjs'),
       localizedCue = 'Release.zip>Media/' + (binary ? 'Диск.cue' : '한글.cue'),
       mapping = nero && packaged ? 'G=release.zip>Story.nrg' : localized ? 'G=' + localizedCue
         : packaged ? (binary ? 'G=Media/boot.cue' : 'G=StorySource.zip>Media/boot-source.iso') : '',
       launcher = nero && packaged ? 'release.zip>Story.nrg' : localized ? localizedCue
-        : packaged && binary ? 'StoryBytecode.zip>Media/boot.cue' : '',
+        : packaged && binary ? 'Media/boot.cue' : '',
       errors: string[] = [], observations: unknown[] = [], failures: unknown[] = [],
       title = `Boot disc ${backend} ${binary}${edition.suffix}`, canvas = page.locator('#stage canvas[data-window-id]'),
       item = page.locator('.library-game').filter({ has: page.getByRole('heading', { name: title, exact: true }) }),
@@ -80,9 +86,11 @@ for (const backend of ['asyncify', 'jspi']) for (const edition of editions) {
       if (await leave.isVisible()) await leave.click()
       await expect.poll(() => read('discState()')).toBe('*choice|2|0|0')
       expect(await read('discBootPaths()')).toBe([
-        medium + gameDirectory, medium + gameDirectory + 'data.xp3>', 'game://./savedata/',
-        medium + gameDirectory + 'data.xp3>startup.tjs', medium + gameDirectory + 'patch.xp3>first.ks', medium + gameDirectory,
+        medium + gameDirectory, workingDirectory, 'game://./savedata/',
+        startup, medium + gameDirectory + 'patch.xp3>first.ks', medium + gameDirectory,
       ].join('|'))
+      if (kind === 'nested')
+        expect(await read('Storages.getPlacedPath("scenario/boot.tjs")')).toBe(workingDirectory + nestedBootEntry)
       expect(await read('System.exeName+"|"+System.getArgument("-disc-edition")'))
         .toBe(medium + gameDirectory + 'story.exe|pressing')
       if (oem) expect(await read('discOemPaths()')).toBe(`${drive}|${medium}表/表.ks|42`)
@@ -126,6 +134,8 @@ for (const backend of ['asyncify', 'jspi']) for (const edition of editions) {
     try {
       if (binary || packaged || udf || kind === 'ccd' || oem || nero) await page.locator('#project-mode').selectOption('auto')
       await expect(page.locator('#project-mode')).toHaveValue(binary || packaged || udf || kind === 'ccd' || oem || nero ? 'auto' : 'collection')
+      if (kind === 'disc' && binary) await page.locator('#entry').fill('D:/DiscGame/data.xp3>startup.tjs')
+      if (kind === 'nested') await page.locator('#entry').fill(nestedBootEntry)
       await page.locator('#cdda-discs').fill(mapping)
       if (oem) {
         await expect(page.locator('#disc-name-encoding')).toHaveValue('cp437')
@@ -140,9 +150,9 @@ for (const backend of ['asyncify', 'jspi']) for (const edition of editions) {
         await page.locator('#project-exe-directory').fill('')
         await page.locator('#project-executable').fill(launcher)
       }
-      expect(input.files.map((file) => file.name)).toEqual(edition.names)
+      expect(files.map((file) => file.name)).toEqual(edition.names)
       observations.push({ kind, packaged, sparable: kind === 'udf-sparable', drive, mapping, launcher,
-        files: input.files.map((file) => ({ name: file.name, bytes: file.buffer.length,
+        files: files.map((file) => ({ name: file.name, bytes: file.buffer.length,
           sha256: createHash('sha256').update(file.buffer).digest('hex') })) })
       const picker = page.locator('#files')
       // The application consumes and clears FileList in its change handler
@@ -157,10 +167,10 @@ for (const backend of ['asyncify', 'jspi']) for (const edition of editions) {
         return selected
       })
       try {
-        await picker.setInputFiles(input.files)
+        await picker.setInputFiles(files)
         const selected = await selection.jsonValue()
         observations.push({ selected })
-        expect(selected).toEqual(input.files.map((file) => ({ name: file.name, size: file.buffer.length })))
+        expect(selected).toEqual(files.map((file) => ({ name: file.name, size: file.buffer.length })))
       } finally { await selection.dispose() }
       await ready()
       if (nero) {

@@ -48,6 +48,7 @@ const expected: Record<string, string> = { open: 'open', names: '0|10|40|41|400|
   ...waveFreeExpected,
   ...labelOrderExpected,
   'wave-conditional-first': conditionalSdkExpected,
+  'wave-conditional-scripted': conditionalSdkExpected,
   'wave-conditional-primed': conditionalPrimedSdkExpected,
   ...Object.fromEntries(Object.entries(waveReopenExpected).map(([id, value]) => ['wave-reopen-' + id, value])),
   ...Object.fromEntries(Object.entries(soundOpenExpected).map(([kind, value]) => ['sound-open-' + kind, value])),
@@ -130,7 +131,7 @@ if (process.argv[2] === 'prepare') {
     ...Object.keys(waveFadeExpected).map((id) =>
       `try{record("fade-${id}|"+waveFadeObserve("${id}"));}catch(e){record("fade-${id}|unexpected-error:"+e.message);}`),
     'waveTailAfter=function(id,result){if(id=="done"){global.record("done");global.System.exit();}else global.record(id+"|"+result);};',
-    'branchAfter=function(result){global.record("wave-conditional-first|"+result);global.waveTailSdkStart();};',
+    'branchAfter=function(result){global.record("wave-conditional-first|"+result);global.branchAfter=function(result){global.record("wave-conditional-scripted|"+result);global.waveTailSdkStart();};global.branchSdkStart(true);};',
     'waveSeekAfter=function(result){global.record("wave-seek-labels|"+result);global.branchSdkStart();};',
     'fadeDelayedAfter=function(result){global.record("fade-delayed|"+result);global.waveSeekSdkStart();};fadeDelayedStart();',
   ].join('\n'), 'utf16le')
@@ -165,8 +166,8 @@ if (process.argv[2] === 'prepare') {
   const complete = sdk.commit === manifest.commit && sdk.state === 'observed' && sdk.exitCode === 0 &&
     lines.length === results.length + 2 && lines[0] === 'start' && lines.at(-1) === 'done' && results.every((r) => r.matched)
   save('comparison.json', { commit: manifest.commit, complete, observationSha256: digest(raw), results,
-    conditionalWave: { planned: 2, matched: results.filter((row) => row.id.startsWith('wave-conditional-') && row.matched).length,
-      scope: 'Ordinary Wave StartPlay decodes flag expressions even when paused, without advancing the audible cursor or delivering labels. Actual playback delivers the first middle phrase before the later branch. Fixed Decode chooses its boundary before flag labels; no-device errors remain failures.' },
+    conditionalWave: { planned: 3, matched: results.filter((row) => row.id.startsWith('wave-conditional-') && row.matched).length,
+      scope: 'Ordinary Wave StartPlay decodes four queued units even when paused, without advancing the audible cursor or delivering labels. Both SLI expressions and later script flag writes preserve the first selected middle phrase. Fixed Decode chooses its boundary before flag labels; no-device errors remain failures.' },
     waveRelease: { planned: Object.keys(waveFreeExpected).length,
       matched: results.filter((row) => row.id.startsWith('wave-free-') && row.matched).length,
       scope: 'Public static/instance freeDirectSound: unloaded controls retain fade, two paused playing Wave buffers stop in creation order, retain labels/flags/looping and can play again. Missing DirectSound remains a failed device observation; hardware PCM equivalence is not claimed.' },

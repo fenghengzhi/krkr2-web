@@ -32,6 +32,19 @@ for (const binary of [false, true]) test(`a packaged ${binary ? 'CUE in a split 
   assert.deepEqual(named.project, mount.project)
   assert.deepEqual((await prepareProject(media, { mode: 'auto', executable: disc },
     reader, checkpoint, 'startup.tjs', bindings)).project, mount.project)
+  const notes = resource('Readme.txt', Buffer.from('Pressing notes')),
+    manual = resource('Manual.zip', distributionZip([member('Examples/' + disc, 'example only')])),
+    filesWithNotes = [manual, notes, ...media], choice = { mode: 'auto' as const, executable: disc }
+  const withNotes = await prepareProject(filesWithNotes, choice, reader, checkpoint, 'startup.tjs', bindings)
+  assert.deepEqual(withNotes.project, mount.project)
+  assert.deepEqual((await prepareProject(filesWithNotes, { mode: 'root', ...withNotes.project! },
+    reader, checkpoint, 'startup.tjs', bindings)).project, mount.project)
+  assert.equal(withNotes.resources.some(file => file.name === manual.name || file.name === notes.name), false)
+  const otherRelease = { ...media.find(file => file.name === outer)!, name: 'Collector.zip' }
+  assert.deepEqual((await prepareProject([otherRelease, ...filesWithNotes], choice, reader, checkpoint, 'startup.tjs', bindings)).project,
+    mount.project)
+  await assert.rejects(prepareProject([...filesWithNotes, otherRelease], choice, reader, checkpoint),
+    (error: unknown) => error instanceof Error && error.message.includes(outer + '>' + disc) && error.message.includes('Collector.zip>' + disc))
   const explicitRoot = await prepareProject(media, { mode: 'root', executableDirectory: 'G:/DiscGame/', directory: 'G:/DiscGame/data.xp3>' },
     reader, checkpoint, 'startup.tjs', bindings)
   assert.deepEqual(explicitRoot.project, mount.project)

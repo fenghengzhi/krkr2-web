@@ -40,9 +40,9 @@ for (const binary of [false, true]) test(`${binary ? 'bytecode' : 'source'}: a p
     assert.equal(await session.evaluate('resetMusicFlags()'), Array(16).fill(0).join(','))
     audio.armed = false
     assert.deepEqual(audio.controls.map((command) => command.op), ['resetFlags'])
-    await settleAudioPages(audio); clock.advance(40); await session.idle()
-    assert.deepEqual(output[0], [...Array(20).fill(.25), ...Array(40).fill(.5)])
-    assert.deepEqual(output[1], [...Array(20).fill(-.25), ...Array(40).fill(-.5)])
+    await settleAudioPages(audio); clock.advance(520); await session.idle()
+    assert.deepEqual(output[0], [...Array(500).fill(.25), ...Array(40).fill(.5)])
+    assert.deepEqual(output[1], [...Array(500).fill(-.25), ...Array(40).fill(-.5)])
     assert.equal(await session.evaluate('resetMusic.status+":"+resetMusic.seen.join(",")'), 'play:next')
     await session.evaluate('(resetMusic.paused=true,resetMusic.flags.reset(),0)')
     output.forEach((plane) => { plane.length = 0 }); clock.advance(20); await session.idle()

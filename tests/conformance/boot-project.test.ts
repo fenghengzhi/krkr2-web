@@ -5,10 +5,12 @@ import { createHash } from 'node:crypto'
 import { createSessionArchiveReader } from '../../src/backends/files/archive-reader.ts'
 import type { Resource } from '../../src/engine/ports/storage.ts'
 import { prepareProject } from '../../src/engine/storage/distribution.ts'
+import { selectBootDisc } from '../../src/engine/storage/boot-disc.ts'
+import { selectProjectLazy } from '../../src/engine/storage/project.ts'
 import { normalizeSystemDataPath } from '../../src/engine/system/environment.ts'
 import { projectIdentity } from '../../src/player/game-identity.ts'
 import { gameSettings } from '../../src/player/library/records.ts'
-import { discBootInput } from '../helpers/disc-boot.ts'
+import { discBootInput, nestedBootDiscInput, nestedBootEntry } from '../helpers/disc-boot.ts'
 
 function media(name: string, bytes: Uint8Array, reads: number[] = []): Resource {
   return { name, size: bytes.length, source: { size: bytes.length, read: async (at, length) => {
@@ -41,6 +43,21 @@ test('a named original KAG project on a Joliet disc keeps its optical root and b
     executableDirectory: 'file://./g/discgame/' })
   const explicit = await prepareProject([image], { mode: 'auto', executable: 'G:/DiscGame/Novel.xp3' }, reader, step, 'startup.tjs', mapping)
   assert.deepEqual(explicit.project, selected.project)
+  for (const entry of ['G:/DiscGame/Novel.xp3>startup.tjs', 'file://./g/discgame/novel.xp3>startup.tjs']) {
+    const fromEntry = await prepareProject([image], { mode: 'auto' }, reader, step, entry, mapping)
+    assert.deepEqual(fromEntry.project, selected.project)
+    assert.equal(await projectIdentity(base, fromEntry.project), await projectIdentity(base, selected.project))
+    assert(fromEntry.configFiles?.some(file => file.name === 'file://./g/discgame/story.cf'))
+  }
+  await assert.rejects(prepareProject([image], { mode: 'auto' }, reader, step, 'G:/Other/Novel.xp3>startup.tjs', mapping),
+    /没有找到 KRKR2 游戏入口/)
+  const scenario = await prepareProject([image], { mode: 'root', directory: 'scenario/', executable: 'G:/DiscGame/Novel.xp3' },
+    reader, step, 'first.ks', mapping)
+  assert.deepEqual(scenario.project, { ...selected.project, directory: 'file://./g/discgame/novel.xp3>scenario/' })
+  const movedScenario = await prepareProject([image], { mode: 'root', ...scenario.project! }, reader, step, 'first.ks',
+    [{ drive: 'H', cue: record.name }])
+  assert.equal(movedScenario.project?.directory, 'file://./h/discgame/novel.xp3>scenario/')
+  assert.equal(await projectIdentity(base, scenario.project), await projectIdentity(base, movedScenario.project))
   const reopened = await prepareProject([image], { mode: 'root', ...selected.project! }, reader, step, 'startup.tjs',
     [{ drive: 'H', cue: record.name }])
   assert.equal(reopened.project?.directory, 'file://./h/discgame/novel.xp3>')
@@ -88,4 +105,60 @@ test('CUE plus its data file is one game; a second distinct disc requires a choi
   assert.notEqual(await projectIdentity(base, selected.project), await projectIdentity(base, alternate.project))
   await assert.rejects(prepareProject([source], { mode: 'root', ...selected.project! }, reader, step), /找不到启动光盘/)
   await assert.rejects(prepareProject(both, { mode: 'root', ...selected.project! }, reader, step, 'startup.tjs', []), /没有绑定/)
+})
+
+test('a frozen optical working root with only a nested startup keeps actual directory evidence without rescanning descendants', async (t) => {
+  const reader = createSessionArchiveReader(); t.after(() => reader.dispose())
+  const { files } = nestedBootDiscInput(), input = files[0]!, reads: number[] = [],
+    image = media(input.name, input.buffer, reads), mapping = [{ drive: 'G', cue: input.name }],
+    opened = await prepareProject([image], { mode: 'auto' }, reader, step, nestedBootEntry, mapping)
+  assert.deepEqual(opened.project, { bootDisc: input.name, directory: 'file://./g/discgame/data/',
+    executableDirectory: 'file://./g/discgame/' })
+  const frozen = { mode: 'root' as const, ...opened.project! }
+  let selections = 0
+  const shallow = await selectBootDisc([image], frozen, mapping, reader, step, reader.decodeText,
+    async (listed, choice, directories) => {
+      selections++
+      assert.deepEqual(new Set(directories), new Set(['discgame/data/', 'discgame/']))
+      assert(listed.some(file => file.name.toLowerCase() === 'discgame/story.exe'))
+      assert(listed.some(file => file.name.toLowerCase() === 'discgame/story.cf'))
+      assert(!listed.some(file => file.name.toLowerCase().startsWith('discgame/data/')),
+        'Reopening a frozen root reads its directory listing, not the nested script or engine archive')
+      await assert.rejects(selectProjectLazy(listed, choice, reader, step), /Project directory not found/,
+        'The listed files alone cannot establish this working directory')
+      return selectProjectLazy(listed, choice, reader, step, undefined, directories)
+    })
+  assert.equal(selections, 1); assert.deepEqual(shallow?.project, opened.project)
+  const replay = await prepareProject([image], frozen, reader, step, nestedBootEntry, mapping)
+  assert.deepEqual(replay.project, opened.project)
+  for (const mount of [opened, replay]) {
+    const config = mount.configFiles?.find(file => file.name === 'file://./g/discgame/story.cf')
+    assert(config)
+    assert.equal(Buffer.from(await config.read()).toString(), 'disc-edition=pressing\r\n')
+  }
+  const moved = await prepareProject([image], frozen, reader, step, nestedBootEntry, [{ drive: 'H', cue: input.name }])
+  assert.deepEqual(moved.project, { ...opened.project, directory: 'file://./h/discgame/data/',
+    executableDirectory: 'file://./h/discgame/' })
+  assert.equal(await projectIdentity(base, moved.project), await projectIdentity(base, opened.project))
+  assert(reads.length > 0 && Math.max(...reads) <= 65536, 'The normal boot/reopen route keeps disc reads bounded')
+})
+
+test('optical project selection accepts a listed empty root but rejects an absent frozen root', async (t) => {
+  const reader = createSessionArchiveReader(); t.after(() => reader.dispose())
+  const input = nestedBootDiscInput().files[0]!, image = media(input.name, input.buffer),
+    empty = { mode: 'root' as const, bootDisc: input.name, directory: 'file://./d/discgame/empty/',
+      executableDirectory: 'file://./d/discgame/empty/' }
+  let selections = 0
+  const observed = await selectBootDisc([image], empty, undefined, reader, step, reader.decodeText,
+    async (files, choice, directories) => {
+      selections++; assert.deepEqual(files, []); assert.deepEqual(directories, ['discgame/empty/'])
+      return selectProjectLazy(files, choice, reader, step, undefined, directories)
+    })
+  assert.equal(selections, 1)
+  const prepared = await prepareProject([image], empty, reader, step, nestedBootEntry)
+  assert.deepEqual(prepared.project, observed?.project)
+  assert.deepEqual(prepared.project, { bootDisc: input.name, directory: empty.directory,
+    executableDirectory: empty.executableDirectory })
+  await assert.rejects(prepareProject([image], { ...empty, directory: 'file://./d/discgame/absent/',
+    executableDirectory: 'file://./d/discgame/' }, reader, step, nestedBootEntry), /Project directory not found/)
 })

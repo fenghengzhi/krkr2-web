@@ -180,8 +180,8 @@ async function prepareBaseProject(resources: Resource[], setting: ProjectSelecti
     }
     return combined
   }
-  const select = async (files: Resource[], choice: ProjectLocation) => {
-    const project = (await selectProjectLazy(files, choice, reader, checkpoint, probe))!
+  const select = async (files: Resource[], choice: ProjectLocation, knownDirectories?: readonly string[]) => {
+    const project = (await selectProjectLazy(files, choice, reader, checkpoint, probe, knownDirectories))!
     if (!choice.executable) return project
     const chosen = findProjectExecutable(files, project, choice.executable)
     if (choice.mode === 'auto' && !chosen) throw new Error('未找到指定的游戏程序：' + choice.executable)
@@ -217,10 +217,18 @@ async function prepareBaseProject(resources: Resource[], setting: ProjectSelecti
     return locateGame(files, choice, checkpoint, inspect, source, hint, relative)
   }
   const boot = (sources: Resource[], location: ProjectLocation, distribution?: string, optionalMedia = false) =>
-    selectBootDisc(sources, location, distributionDiscBindings(discs, distribution), reader, checkpoint, readCue, async (files, choice) => {
+    selectBootDisc(sources, location, distributionDiscBindings(discs, distribution), reader, checkpoint, readCue, async (files, choice, knownDirectories) => {
+      // A drive-qualified XP3 member identifies the archive at that exact
+      // disc path. Treating the container as a relative startup filename
+      // would make the disc root the project's working and program directory.
+      const container = entryDisc?.path.match(/^([^>]+\.xp3)>.+$/i)?.[1]
+      if (container && choice.mode === 'auto' && !choice.executable && !choice.executableDirectory) {
+        const archived = await findNamedXp3(files, { mode: 'auto', executable: toPublicStoragePath(container) })
+        return archived && select(files, archived, knownDirectories)
+      }
       const hint = entryDisc ? entryDisc.path.split('>', 1)[0]!.toLowerCase() : entryName
       const game = await locate(files, choice, 'files', probe, hint, relativeEntry || !!entryDisc, false)
-      return game && select(files, game)
+      return game && select(files, game, knownDirectories)
     }, entryDisc?.drive, distribution, optionalMedia, setting.discNameEncoding)
   const mountDistribution = async (archive: Resource, choice: ProjectLocation,
     mode: 'selected' | 'frozen' | 'candidate' = 'selected') => {
@@ -243,7 +251,14 @@ async function prepareBaseProject(resources: Resource[], setting: ProjectSelecti
     }
     // A named inner launcher is evidence only in a package which actually
     // contains it. Do not let its missing path select an unrelated ZIP root.
-    if (optionalZip && choice.executable && !hasExecutable(index.entries, parseStoragePath(choice.executable))) return
+    if (optionalZip && choice.executable) {
+      const selected = parseStoragePath(choice.executable)
+      // Disc selectors are exact paths relative to an installed release.
+      // A same-named image deeper in a manual is a different medium.
+      if (isDiscMedium(selected) && !discAddress(selected)) {
+        if (!index.entries.some(file => file.name.toLowerCase() === selected.toLowerCase())) return
+      } else if (!hasExecutable(index.entries, selected)) return
+    }
     const candidateProbe = optionalZip ? async (file: Resource) => {
       try { return await probe(file) }
       catch (error) {
@@ -358,6 +373,20 @@ async function prepareBaseProject(resources: Resource[], setting: ProjectSelecti
   if (outer && /\.(?:zip|exe)$/i.test(outer.name) && (wantsDisc(selection) || entryDisc)) {
     const mounted = await mountDistribution(outer, packageSelection)
     if (mounted) return mounted
+  }
+  if (!outer && selectedExe && isDiscMedium(selectedExe) && !discAddress(selectedExe)) {
+    let chosen: Awaited<ReturnType<typeof mountDistribution>>
+    for (const file of originals) {
+      if (!/\.(?:zip|exe)$/i.test(file.name)) continue
+      const bindings = distributionDiscBindings(discs, file.name)
+      if (bindings && !bindings.some(disc => parseStoragePath(disc.cue).toLowerCase() === selectedExe.toLowerCase())) continue
+      const mounted = await mountDistribution(file, selection, 'candidate')
+      if (!mounted) continue
+      if (chosen) throw new Error('多个发行包包含所选光盘，请选择“' + chosen.project.distribution + '>' +
+        chosen.project.bootDisc + '”或“' + mounted.project.distribution + '>' + mounted.project.bootDisc + '”。')
+      chosen = mounted
+    }
+    if (chosen) return chosen
   }
   if (wantsDisc(selection) ||
       (onlyDiscs && (entryDisc || selection.executableDirectory || selection.executable || selection.mode === 'root' && !selection.distribution))) {

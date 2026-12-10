@@ -28,6 +28,49 @@ function discBootPaths(){return [System.exePath,Storages.getFullPath("./"),Syste
     { name: 'AfterInit2.tjs', mimeType: 'application/octet-stream', buffer: wide(hook) }]
 }
 
+export const nestedBootEntry = 'scenario/boot.tjs'
+
+/** A separate pressing keeps the original disc game/observer, but its working
+ * directory contains only a child directory. Reopen must not infer that the
+ * working directory disappeared from the absence of immediate files. */
+export function nestedBootProjectFiles() {
+  const bootstrap = String.raw`
+var nestedBootArchive=System.exePath+"data/scenario/engine.xp3>";
+Storages.addAutoPath(nestedBootArchive);
+Storages.addAutoPath(nestedBootArchive+"scenario/");
+Storages.addAutoPath(nestedBootArchive+"system/");
+Scripts.execStorage(nestedBootArchive+"startup.tjs");
+`
+  return [...discBootProjectFiles(false).map(file => file.name === 'data.xp3'
+    ? { ...file, name: 'data/scenario/engine.xp3' } : file),
+    { name: 'data/' + nestedBootEntry, mimeType: 'application/octet-stream', buffer: wide(bootstrap) }]
+}
+
+interface DiscBootImage {
+  name: string; mode: string; bytes: number; sha256: string;
+  files: Array<{ name: string; bytes: number; sha256: string }>; independentlyExtracted: string[]
+}
+interface NestedBootManifest {
+  schema: 1; complete: boolean; commit: string; entry: string; emptyDirectory: string; image: DiscBootImage
+}
+export function nestedBootDiscInput() {
+  const directory = new URL('../../out/verification/disc-volumes/', import.meta.url),
+    manifest = JSON.parse(readFileSync(new URL('boot-nested-manifest.json', directory), 'utf8')) as NestedBootManifest,
+    image = manifest.image, name = 'boot-nested.iso', buffer = readFileSync(new URL(name, directory)),
+    hash = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex'),
+    expected = nestedBootProjectFiles()
+  if (manifest.schema !== 1 || !manifest.complete || manifest.entry !== nestedBootEntry ||
+      manifest.emptyDirectory !== discBootDirectory + '/Empty/' || !image || image.name !== name || image.mode !== 'nested' ||
+      buffer.length !== image.bytes || hash(buffer) !== image.sha256 ||
+      (process.env.GITHUB_SHA && manifest.commit !== process.env.GITHUB_SHA) ||
+      expected.some(file => {
+        const name = discBootDirectory + '/' + file.name, row = image.files.find(item => item.name === name)
+        return !row || row.bytes !== file.buffer.length || row.sha256 !== hash(file.buffer) ||
+          !image.independentlyExtracted.includes('/' + name)
+      })) throw new Error('Incomplete or mismatched nested boot disc input')
+  return { files: [{ name, mimeType: 'application/octet-stream', buffer }], manifest, image }
+}
+
 export interface DiscBootManifest {
   schema: 1
   complete: boolean

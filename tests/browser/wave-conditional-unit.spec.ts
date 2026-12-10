@@ -14,8 +14,8 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
     test.skip(backend === 'jspi' && !await page.evaluate(() => 'Suspending' in WebAssembly), 'JSPI unavailable')
     const canvas = page.locator('.game-window').filter({ has: page.locator('.game-window-title', {
       hasText: /^Conditional music phrases$/,
-    }) }).locator('canvas[data-window-id]'), click = async (x: number) => {
-      const point = await pointerPixel(canvas, x, 30); await page.mouse.click(point.x, point.y)
+    }) }).locator('canvas[data-window-id]'), click = async (x: number, y = 30) => {
+      const point = await pointerPixel(canvas, x, y); await page.mouse.click(point.x, point.y)
     }, pause = async (serial: number) => {
       await click(90); await expect(page.getByText(`branch-paused:${serial}`, { exact: true })).toBeVisible()
       const before = await nativePhasePosition(page)
@@ -23,16 +23,18 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
       await attachPhaseCapture(info, `branch-paused-${serial}`, silence, { before })
       for (const plane of silence.channels) expect(plane).toEqual(Array(plane.length).fill(0))
       expect((await nativePhasePosition(page)).snapshot.position).toBe(before.snapshot.position)
-    }, hear = async (serial: number, x: number, middle: boolean) => {
+    }, hear = async (serial: number, x: number, middle: boolean, scripted = false) => {
       await beginPhaseCapture(page, 2); await click(x)
       await expect(page.getByText(`branch-choice:${serial}:${middle ? 'middle' : 'next'}`, { exact: true })).toBeVisible()
       const output = await endPhaseCapture(page)
-      await attachPhaseCapture(info, `branch-${serial}-actual-music`, output, { middle, sourceRate: 8000,
-        windows: [[.012, .042, 400], [.062, .092, middle ? 800 : 1200], [.162, .192, 1200]] })
+      const windows: [number, number, number][] = [[.012, .042, 400], [.062, .092, middle ? 800 : 1200],
+        [.162, .192, scripted ? 800 : 1200]]
+      if (scripted) windows.push([.562, .592, 1200])
+      await attachPhaseCapture(info, `branch-${serial}-actual-music`, output, { middle, scripted, sourceRate: 8000, windows })
       expect(output.channels).toHaveLength(2)
       const left = output.channels[0]!, right = output.channels[1]!, first = left.findIndex((sample) => Math.abs(sample) > .002)
       expect(first).toBeGreaterThanOrEqual(0)
-      expect(left.length - first).toBeGreaterThan(output.sampleRate * .3)
+      expect(left.length - first).toBeGreaterThan(output.sampleRate * (scripted ? .6 : .3))
       let zeros = 0, longest = 0
       for (let frame = first; frame < left.length; frame++) {
         if (!Number.isFinite(left[frame]!) || !Number.isFinite(right[frame]!) || right[frame] !== -left[frame]! / 2)
@@ -40,7 +42,7 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
         zeros = left[frame] === 0 ? zeros + 1 : 0; longest = Math.max(longest, zeros)
       }
       expect(longest).toBeLessThanOrEqual(Math.ceil(output.sampleRate / 8000) * 2)
-      for (const [from, to, tone] of [[.012, .042, 400], [.062, .092, middle ? 800 : 1200], [.162, .192, 1200]] as const) {
+      for (const [from, to, tone] of windows) {
         const start = first + Math.round(from * output.sampleRate), end = first + Math.round(to * output.sampleRate),
           amplitudes = [400, 800, 1200].map((frequency) => {
             let real = 0, imaginary = 0
@@ -55,6 +57,9 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
           else expect(amplitudes[index]).toBeLessThan(.01)
       }
       await evaluate(page, '[branchMusic.first,branchMusic.flags[0],branchMusic.status].join("|")', `${middle ? 'middle' : 'next'}|1|play`)
+      if (scripted) await evaluate(page,
+        '[branchMusic.journal[0],branchMusic.journal[1],branchMusic.journal[2],branchMusic.journal[3],branchMusic.journal[4],branchMusic.journal[5]].join(",")',
+        'middle,middle,middle,middle,middle,next')
     }
     try {
       await page.locator('#files').setInputFiles([
@@ -74,7 +79,12 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
       await evaluate(page, '[branchMusic.flags[0],branchMusic.samplePosition,branchMusic.journal.count].join("|")', '1|0|0')
       await hear(0, 30, true); await pause(0)
       await hear(1, 150, true); await pause(1)
-      await hear(2, 210, false)
+      await hear(2, 210, false); await pause(2)
+      await click(120, 105)
+      await expect(page.getByText('branch-scripted-ready:3', { exact: true })).toBeVisible()
+      await evaluate(page, '[branchMusic.flags[0],branchMusic.samplePosition,branchMusic.journal.count].join("|")', '1|0|0')
+      await hear(3, 30, true, true); await pause(3)
+      await hear(4, 210, false)
       await info.attach('conditional-game-choice', { body: await canvas.screenshot(), contentType: 'image/png' })
       const focus = await pointerPixel(canvas, 10, 75)
       await page.mouse.click(focus.x, focus.y); await page.keyboard.press('Escape')

@@ -27,7 +27,7 @@ import {
 import { FilteredWaveSource, filteredWaveSourceMemoryBytes } from './filtered-wave-source.ts'
 import { phaseVocoderMemoryBytes, validatePhaseVocoderParameters } from './phase-vocoder.ts'
 import { StreamPcm, streamPageFrames, streamPagesPerVoice, streamRequestsPerVoice, streamPcmReservation } from './stream-pcm.ts'
-import { applySliExpression, sliExpressionTarget } from '../../formats/audio/sli.ts'
+import { applySliExpression } from '../../formats/audio/sli.ts'
 import { waveAudioGains } from './wave-audio.ts'
 import { convertWaveOutput } from './wave-output.ts'
 import { waveSpeakerMix, type StereoSpeakerMix } from './wave-speaker-mask.ts'
@@ -80,14 +80,11 @@ interface Voice {
 const clamp = (value: number, min: number, max: number) => Math.max(min, Math.min(max, value))
 function conditionalDecodeFrames(kind: SoundKind, asset: AudioAsset, filters: readonly PhaseVocoderFilter[]): number | undefined {
   if (kind !== 'wave' || asset.kind === 'midi' || filters.length || asset.loops.links.some((link) => link.smooth)) return
-  let conditional = 0
+  // Native Decode selects its next link before rendering each unit, whether
+  // flags come from SLI expressions or from the game script. Ordinary flag
+  // writes must not replace PCM that StartPlay already queued.
   for (const link of asset.loops.links)
-    if (link.condition !== 'no' && link.variable >= 0 && link.variable < 16) conditional |= 1 << link.variable
-  if (!conditional) return
-  for (const label of asset.loops.labels) {
-    const target = sliExpressionTarget(label.name)
-    if (target !== undefined && (conditional & (1 << target))) return Math.floor(asset.sampleRate / 8)
-  }
+    if (link.condition !== 'no' && link.variable >= 0 && link.variable < 16) return Math.floor(asset.sampleRate / 8)
 }
 const lowerBound = <T>(items: T[], position: number, key: (item: T) => number): number => {
   let left = 0,

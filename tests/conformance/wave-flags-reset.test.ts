@@ -23,19 +23,22 @@ test('one Wave reset selects the legitimate next SLI phrase in buffered and stre
     mixer.command({ op: 'create', id: 2, settings: defaultSoundSettings() })
     mixer.command({ op: 'flag', id: 2, index: 0, value: 73 })
     for (const index of [0, 15]) mixer.command({ op: 'flag', id: 1, index, value: 1 })
-    mixer.command({ op: 'play', id: 1 })
+    const play = () => mixer.command(stream ? { op: 'playSource', id: 1, streamId: 1, restart: true } : { op: 'play', id: 1 })
+    play()
     assert.deepEqual(render(mixer, 20).left, Array(20).fill(.25))
     const reset = mixer.command({ op: 'resetFlags', id: 1 }).snapshot!
     assert.deepEqual(reset.flags, Array(16).fill(0)); assert.equal(reset.position, 20); assert.equal(reset.status, 'play')
-    const next = render(mixer, 60)
-    assert.deepEqual(next.left, [...Array(20).fill(.25), ...Array(40).fill(.5)])
-    assert.deepEqual(next.right, [...Array(20).fill(-.25), ...Array(40).fill(-.5)])
+    // Four 125-frame startup units remain queued. Their last source cursor is
+    // 20, so the next unit adds 20 old samples before the selected next phrase.
+    const next = render(mixer, 540)
+    assert.deepEqual(next.left, [...Array(500).fill(.25), ...Array(40).fill(.5)])
+    assert.deepEqual(next.right, [...Array(500).fill(-.25), ...Array(40).fill(-.5)])
     assert.deepEqual(next.labels, ['next']); assert.equal(mixer.snapshot(2).flags[0], 73)
     // A deliberately partial clear is a different, audible third phrase.
     // This negative control makes the old sixteen-message path distinguishable.
     mixer.command({ op: 'stop', id: 1 })
     mixer.command({ op: 'flag', id: 1, index: 15, value: 1 })
-    mixer.command({ op: 'play', id: 1 })
+    play()
     const partial = render(mixer, 60)
     assert.deepEqual(partial.left, [...Array(40).fill(.25), ...Array(20).fill(-.75)])
     assert.deepEqual(partial.labels, ['wrong'])
