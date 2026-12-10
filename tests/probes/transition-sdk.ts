@@ -115,7 +115,7 @@ if (process.argv[2] === 'prepare') {
     transitionEventsHelperSha256: sha(readFileSync('tests/helpers/transition-events.ts')),
     cases,
     files: Object.entries(files).map(([name, bytes]) => ({ name, bytes: bytes.length, sha256: sha(bytes) })),
-    scope: 'Original transitions including deferred completion during event suspension, gamma, layer order, hit targets, thumbnail resampling, alpha rows, shared images, transformed sprites, Layer booleans, closed video color controls, default Layer font, bitmap-owned text metrics, signed font mapping identity, ordinary focus results, colorRect opacity by drawing face and Window option conversions.',
+    scope: 'Original transitions including layer exchange and notification suppression under public System.eventDisabled, gamma, layer order, hit targets, thumbnail resampling, alpha rows, shared images, transformed sprites, Layer booleans, closed video color controls, default Layer font, bitmap-owned text metrics, signed font mapping identity, ordinary focus results, colorRect opacity by drawing face and Window option conversions.',
   })
 } else if (process.argv[2] === 'compare') {
   mkdirSync(output, { recursive: true })
@@ -196,7 +196,7 @@ if (process.argv[2] === 'prepare') {
       matched: results.filter((row) => thumbnailStretchCases.some(({ id }) => id === row.id) && row.matched).length },
     sharedImages: { planned: sharedImageCases.length, matched: results.filter((row) => row.id.startsWith('shared-') && row.matched).length },
     alphaRows: { planned: layerAlphaRows.length,
-      matched: results.filter((row) => row.id.startsWith('alpha-row-') && row.matched).length },
+      matched: results.filter((row) => layerAlphaRows.some(({ id }) => id === row.id) && row.matched).length },
     sprites: { planned: spriteSamplingCases.length,
       matched: results.filter((row) => row.id.startsWith('sprite-') && row.matched).length },
     inputBooleans: { planned: layerInputBooleanCases.length,

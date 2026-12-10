@@ -174,7 +174,7 @@ export function vatImage(revision: 0x150 | 0x201, binary = false) {
     program = ascii(`System.exitOnNoWindowStartup=false;
 var vatChapter=Scripts.evalStorage("chapter.tjs");
 var vatPhysical=[].load("G:/Physical.txt").join("");
-function vatSave(){var b=%[];b.chapter=vatChapter;b.route=7;b.saveStruct(System.dataPath+"vat-slot.tjs");}
+function vatSave(){var b=%[];b.chapter=vatChapter;b.route=7;(Dictionary.saveStruct incontextof b)(System.dataPath+"vat-slot.tjs");}
 function vatLoad(){var b=Scripts.evalStorage(System.dataPath+"vat-slot.tjs");return [b.chapter,b.route].join("|");}
 `), startup = ascii(binary
       ? 'Scripts.compileStorage("game.tjs",System.dataPath+"vat.cjs",false,true,false);Scripts.execStorage(System.dataPath+"vat.cjs");'

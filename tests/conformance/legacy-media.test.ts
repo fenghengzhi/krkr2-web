@@ -17,6 +17,12 @@ interface InputReference {
   videoCodec: string; videoTag: string
   fps: number; normalizedVideoTimes: number[]
   audioInputOffset: number
+  timestampInputs?: {
+    sourceSha256: string
+    containerPackets: { packets: unknown[] }
+    generatedPackets: { packets: unknown[] }
+    decodedTail: unknown[]
+  }
   audioTracks?: { index: number; codec: string; streamId: string; tone: number }[]
 }
 
@@ -89,6 +95,14 @@ for (const group of [
     try {
       const bytes = new Uint8Array(readFileSync(resolve(fixtures, entry.file)))
       assert.equal(bytes.length, entry.bytes); assert.equal(hash(bytes), entry.sha256)
+      if (group.output === 'vc1') {
+        observation.sourceTimestampInputs = entry.timestampInputs
+        assert(entry.timestampInputs)
+        assert.equal(entry.timestampInputs.sourceSha256, entry.sha256)
+        assert(entry.timestampInputs.containerPackets.packets.length > 0)
+        assert(entry.timestampInputs.generatedPackets.packets.length > 0)
+        assert.equal(entry.timestampInputs.decodedTail.length, 3)
+      }
       if (entry.file === 'legacy-avc-pcm-alaw.mov') assert.equal(entry.audioTag, 'alaw')
       if (entry.file === 'legacy-msvideo1-mulaw.avi') assert.equal(entry.audioTagValue, 7)
       // Each CLI invocation is a fresh native process, as in the real Worker.

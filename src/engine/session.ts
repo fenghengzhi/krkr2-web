@@ -638,6 +638,7 @@ export class EngineSession {
       () => this.fontCatalog.ensure(),
     )
     this.fontCatalog = new FontCatalog({
+      nameDecoder: encoding => bytes => this.deps.readText(bytes, '', encoding, 'plain'),
       // Never enumerate unopened packages just to discover optional fonts.
       files: () => this.storage.knownResources().map((file) => this.saves.resource(file.name) ?? file),
       resolve: (name) => this.resolveResource(name),
@@ -904,7 +905,6 @@ export class EngineSession {
         },
         (id) => this.layerObjects?.owner(id),
         (id) => this.layerObjects?.isClosing(id) ?? true,
-        () => this.systemEvents?.disabled ?? false,
       )
       this.sounds = new SoundService(
         this.runtime,

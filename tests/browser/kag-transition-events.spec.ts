@@ -6,7 +6,7 @@ import { kagGameControls } from '../helpers/kag-game-controls.ts'
 import { transitionEventsGameSource, transitionEventsImages, transitionEventsStory } from '../helpers/transition-events.ts'
 
 for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
-  test(`${backend}/${binary ? 'bytecode' : 'source'}: original KAG resumes its transition wait after a suspended final-frame update`, async ({ page }, info) => {
+  test(`${backend}/${binary ? 'bytecode' : 'source'}: original KAG distinguishes restored transition notifications from a skipped notification and allows its authored click continuation`, async ({ page }, info) => {
     test.setTimeout(150000)
     const failures: unknown[] = [], observations: unknown[] = [], errors: string[] = [],
       { read, clickLink } = kagGameControls(page, observations, { firstReadTimeout: 30000 }),
@@ -15,9 +15,7 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
     page.on('pageerror', error => errors.push(error.message))
     await page.goto(`/?backend=${backend}`)
     test.skip(backend === 'jspi' && !await page.evaluate(() => 'Suspending' in WebAssembly), 'JSPI unavailable')
-    const scene = async (phase: number, label: string, color: number) => {
-      await expect.poll(() => read('transitionStoryState()'), { timeout: 15000 })
-        .toBe(`${phase}|${phase}|${label}|1|0|0|${color}`)
+    const screen = async (name: string, color: number) => {
       // Strict whole patch above the message frame, at intrinsic resolution.
       // This is the actual new background, not a scripted getMainPixel oracle.
       const rgba = [(color >>> 16) & 255, (color >>> 8) & 255, color & 255, 255]
@@ -29,8 +27,13 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
           for (let c = 0; c < 4; c++) if (pixels.rgba[(y * 640 + x) * 4 + c] !== rgba[c]) return false
         return true
       }).toBe(true)
-      await info.attach(`transition-scene-${phase}`, { body: await canvas.screenshot(), contentType: 'image/png' })
-      observations.push({ phase, label, color, width: pixels!.width, height: pixels!.height })
+      await info.attach(name, { body: await canvas.screenshot(), contentType: 'image/png' })
+      observations.push({ screen: name, color, width: pixels!.width, height: pixels!.height })
+    }
+    const scene = async (phase: number, label: string, color: number, retainedScriptFlag = 0) => {
+      await expect.poll(() => read('transitionStoryState()'), { timeout: 15000 })
+        .toBe(`${phase}|${phase}|${label}|1|0|${retainedScriptFlag}|${color}`)
+      await screen(`transition-scene-${phase}`, color)
     }
     try {
       expect(createHash('sha256').update(original).digest('hex')).toBe('5a1bdb7d33b7077a47ebfb889524c381216c44b65e8dc69d6c9cbb3453458644')
@@ -49,18 +52,34 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
       await expect(canvas).toHaveCount(1)
       await scene(0, '*menu', 0xa04020)
       await clickLink(0, '*blue'); await scene(1, '*blue-ready', 0x2070b0)
-      expect(await read('transitionStoryBlocked.join("/")')).toBe(`2|1|1|1|1|0|${0x2070b0}`)
-      await clickLink(0, '*green'); await scene(2, '*green-ready', 0x308050)
-      expect(await read('transitionStoryBlocked.join("/")')).toBe(`2|1|1|1|1|0|${0x2070b0}/2|1|1|1|1|0|${0x308050}`)
+      expect(await read('transitionStoryBlocked.join("/")')).toBe(`2|1|1|1|1|0|${0xa04020}`)
+      expect(await read('transitionStoryRestored.count')).toBe('0')
+      await clickLink(0, '*green')
+      await expect.poll(() => read('transitionStoryRestored.join("/")')).toBe(`2|1|1|0|1|${0x308050}`)
+      expect(await read('transitionStoryBlocked.join("/")')).toBe(`2|1|1|1|1|0|${0xa04020}/2|1|1|1|0|1|${0x308050}`)
+      const waiting = `1|1|*green|1|1|1|${0x308050}`
+      expect(await read('transitionStoryState()')).toBe(waiting)
+      expect(await read('kag.conductor.lastTagName+"|"+int(System.eventDisabled)')).toBe('wt|0')
+      await screen('completed-green-frame-without-notification', 0x308050)
+      // Event restoration and a real painted frame do not replay the lost
+      // notification. Original wt(canskip=true) has its own click handler;
+      // use that normal player action, never trigger a conductor callback.
+      expect(await read('transitionStoryState()')).toBe(waiting)
+      expect(await read('int(kag.primaryLayer.getLayerAt(620,20)===kag.primaryLayer)')).toBe('1')
+      await canvas.scrollIntoViewIfNeeded(); const box = await canvas.boundingBox(); expect(box).not.toBeNull()
+      await canvas.click({ position: { x: 620 * box!.width / 640, y: 20 * box!.height / 480 } })
+      // KAG's script-only inTransition flag was normally reset by the
+      // discarded callback. Its click handler resets transCount and proceeds.
+      await scene(2, '*green-ready', 0x308050, 1)
       await clickLink(0, '*finish')
-      await expect.poll(() => read('transitionStoryState()')).toBe(`3|2|*finish|0|0|0|${0x308050}`)
+      await expect.poll(() => read('transitionStoryState()')).toBe(`3|2|*finish|0|0|1|${0x308050}`)
       expect(await read('kag.historyLayer.currentLine')).toBe('TRANSITIONS COMPLETE')
       await expect(page.locator('#logs .error')).toHaveCount(0); expect(errors).toEqual([])
     } catch (error) { failures.push(error) }
     for (const report of [
       () => info.attach('transition-events-author', { body: transitionEventsGameSource + '\n' + transitionEventsStory, contentType: 'text/plain' }),
       async () => info.attach('transition-events-observations', { body: JSON.stringify({ backend, binary, observations, errors,
-        logs: await page.locator('#logs').innerText(), scope: 'Original KAG trans/wt handlers; real links start two scene changes. A normal Timer temporarily disables events during explicit Window.update and a composed screenshot. The last image stays available, layer exchange and KAG completion occur only after event restoration, and wt continues exactly once.' }, null, 2), contentType: 'application/json' }),
+        logs: await page.locator('#logs').innerText(), scope: 'Original KAG trans/wt handlers. Blue restores events before reaching the last frame and resumes through its ordinary notification. Green reaches the last frame with notifications disabled: layers exchange, the callback is discarded and restoring events cannot release wt. A real click uses the authored canskip=true path to continue exactly once. Background-only exchange retains the displayed message children. No manual callback or conductor trigger.' }, null, 2), contentType: 'application/json' }),
     ]) try { await report() } catch (error) { failures.push(error) }
     try {
       if (await page.locator('#stop').isEnabled()) await page.locator('#stop').press('Enter', { timeout: 5000 })

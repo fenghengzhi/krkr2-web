@@ -28,6 +28,13 @@ for (const revision of [0x150, 0x201] as const)
             assert.equal(await session.evaluate('[vatChapter,vatPhysical,Storages.getFullPath("chapter.tjs"),System.exePath].join("|")'),
               'chapter-two|physical-two|file://./g/data/chapter.tjs|file://./g/')
             assert.equal(await session.evaluate(`Storages.searchCD(${JSON.stringify(latest.label)})`), 'G')
+            const before = session.exportSaves().find((file) => file.path === 'savedata/vat-slot.tjs')
+            if (reopen) {
+              assert(before, 'The fresh session receives the original bookmark before loading it')
+              assert.deepEqual(before.bytes, saved, 'Booting the recorded disc does not recreate the bookmark')
+            } else assert.equal(before, undefined, 'The disc contains no prewritten save')
+            // Stock KAG binds the static Dictionary.saveStruct to its data
+            // object. The authored script uses that same native save path.
             if (!reopen) await session.evaluate('vatSave()')
             assert.equal(await session.evaluate('vatLoad()'), 'chapter-two|7')
             const slot = session.exportSaves().find((file) => file.path === 'savedata/vat-slot.tjs'); assert(slot)

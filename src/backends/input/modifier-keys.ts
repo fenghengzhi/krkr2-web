@@ -6,7 +6,7 @@ const pairs = [
   { key: 18, left: 0xa4, code: 'Alt' },
 ]
 
-export function physicalKey(event: Pick<KeyboardEvent, 'code' | 'location' | 'keyCode'>, key: number): number {
+export function physicalKey(event: { code: string; location: number; keyCode: number }, key: number): number {
   const pair = pairs.find((entry) => entry.key === key)
   if (!pair) return key
   if (event.location === 1 || event.location === 2) return pair.left + event.location - 1

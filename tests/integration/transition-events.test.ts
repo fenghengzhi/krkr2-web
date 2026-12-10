@@ -5,7 +5,7 @@ import { AudioClock } from '../helpers/audio.ts'
 import { transitionEventCases, transitionEventsSource } from '../helpers/transition-events.ts'
 
 for (const binary of [false, true])
-  test(`${binary ? 'bytecode' : 'source'}: a completed transition keeps its final image until event delivery resumes`, async () => {
+  test(`${binary ? 'bytecode' : 'source'}: public event suppression exchanges completed transition layers without replaying the notification`, async () => {
     const clock = new AudioClock(), failures: unknown[] = [], { session, events } = await headless({
       'transition-events.tjs': transitionEventsSource,
       'startup.tjs': 'System.exitOnNoWindowStartup=false;System.exitOnWindowClose=false;' + (binary
@@ -18,8 +18,8 @@ for (const binary of [false, true])
         assert.equal(await session.evaluate(`transitionEventObserve(${JSON.stringify(row.id)})`), row.expected, row.id)
         assert.equal(session.snapshot().eventDisabled, false)
       }
-      // Ordinary system-time transitions use the same completion gate and
-      // need no script callback. Advance only the injected host clock.
+      // Ordinary system-time transitions also finish without a notification.
+      // They need no script callback; advance only the injected host clock.
       await session.evaluate('Scripts.exec(' + JSON.stringify(String.raw`
 var plainTransitionWindow=new Window(),plainTransitionDone=0;
 plainTransitionWindow.setInnerSize(2,1);
@@ -42,10 +42,10 @@ plainTransitionWindow.update();System.eventDisabled=true;
       assert.equal(await session.evaluate('(function(){plainTransitionWindow.update();' +
         'plainTransitionShot.piledCopy(0,0,plainTransitionRoot,0,0,2,1);' +
         'return [plainTransitionDone,int(plainTransitionFore.visible),int(plainTransitionBack.visible),' +
-        'int(plainTransitionShot.getMainPixel(0,0)==0x2070b0)].join("|");})()'), '0|1|0|1')
+        'int(plainTransitionShot.getMainPixel(0,0)==0x2070b0)].join("|");})()'), '0|0|1|1')
       assert.equal(await session.evaluate('(function(){System.eventDisabled=false;plainTransitionWindow.update();' +
         'var result=[plainTransitionDone,int(plainTransitionFore.visible),int(plainTransitionBack.visible)].join("|");' +
-        'invalidate plainTransitionWindow;return result;})()'), '1|0|1')
+        'invalidate plainTransitionWindow;return result;})()'), '0|0|1')
       assert.equal(events.filter(event => event.type === 'log' && event.level === 'error').length, 0)
     } catch (error) { failures.push(error) }
     try {

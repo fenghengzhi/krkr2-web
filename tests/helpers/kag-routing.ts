@@ -9,7 +9,7 @@ export const kagRoutingFiles = {
   'routing-call.ks': '[call target=*sub]OLD[done]\\\n',
   'routing-call-next.ks': 'ZDATA[done]\\\n*sub\nS[return]\\\n',
   'routing-contents.ks': '*contents|Choose chapter\nOLD[done]\n',
-  'routing-script.ks': '@iscript\nopenSelectedChapter();\n@endscript\nOLD[done]\n',
+  'routing-script.ks': '@iscript\nglobal.routingChapterParser.openSelectedChapter();\n@endscript\nOLD[done]\n',
   'routing-book.ks': '2\n;chapter title\n.NOON[done]\n',
   'routing-caption.ks': '2\n.[emb exp="\'Noon\'"][done]\n',
   'routing-return.ks': '*title\n[emb exp="\'Dawn\'"][mark]\\\n@call storage=routing-notes.ks target=*notes\nHOME[done]\n',
@@ -27,6 +27,7 @@ export const kagRoutingExpected: Readonly<Record<string, string>> = {
   'routing-caption-bookmark': 'D|1|1|0|1|0|1|chapter|MapHOME|1|0|routing-return.ks',
 }
 export const kagRoutingSource = String.raw`
+var routingChapterParser;
 class RoutingParser extends KAGParser {
   var mode="",jumps=0,calls=0,changedTarget="",loaded=[],chapterNumber="";
   function RoutingParser(){super.KAGParser();debugLevel=tkdlNone;}
@@ -36,7 +37,16 @@ class RoutingParser extends KAGParser {
     chapterNumber=getNextTag().text;
   }
   function onLabel(name,page){if(mode=="page-choice" && name=="*contents")openSelectedChapter();}
-  function onScript(source,name,line){if(mode=="script-choice")Scripts.exec(source,name,line,this);}
+  function onScript(source,name,line){
+    if(mode!="script-choice")return;
+    // Stock 2.32 executes an iscript body in the global context. Expose
+    // this game's parser for the duration of the script, as KAG exposes kag.
+    var previous=global.routingChapterParser;
+    global.routingChapterParser=this;
+    try{Scripts.exec(source,name,line);}
+    catch(e){global.routingChapterParser=previous;throw e;}
+    global.routingChapterParser=previous;
+  }
   function onJump(t){
     jumps++;
     if(jumps>3)throw new Exception("Routing callback exceeded its finite input bound");
@@ -91,6 +101,7 @@ function kagRoutingRun(id,p){
       return p.chapterNumber+"|"+result+"|"+p.curStorage+"|"+p.curLine;
     case "script-choice":
       p.loadScenario("routing-script.ks");result=p.getNextTag().text+"|"+p.curPos+"|"+p.curLineStr;
+      if(global.routingChapterParser!==void)throw new Exception("Chapter script retained its parser");
       return p.chapterNumber+"|"+result+"|"+kagRoutingDrain(p)+"|"+p.curStorage;
     case "caption-bookmark":
       p.loadScenario("routing-return.ks");result=p.getNextTag().text;

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import test from 'node:test'
+import { legacyNameDecoder } from '../../src/backends/files/text-decoder.ts'
 import { FontCatalog } from '../../src/engine/graphics/font-catalog.ts'
 import { FontService, type NamedFontFace } from '../../src/engine/graphics/fonts.ts'
 import type { FontSpec } from '../../src/engine/ports/graphics.ts'
@@ -15,7 +16,7 @@ test('localized family lookup follows its collection style group and a distinct 
   const altered = (await fontCollectionFiles('Selection Mono')).files['dialogue.ttc']
   const makeFile = (bytes: Buffer) => ({ name: 'Story.ttc', size: bytes.length, read: async () => bytes })
   let file = makeFile(altered), names = new Map<string, NamedFontFace[]>()
-  const catalog = new FontCatalog({ files: () => [file], resolve: () => file, bind: (map) => { names = map },
+  const catalog = new FontCatalog({ nameDecoder: legacyNameDecoder, files: () => [file], resolve: () => file, bind: (map) => { names = map },
     check() {}, yield: async () => {}, warn: (message) => { throw new Error(message) }, wait: (work) => work })
   await catalog.prepare()
   assert.deepEqual(names.get('selection mono')!.map((f) => f.faceIndex), [1])
@@ -36,7 +37,7 @@ test('a one-font embedding uses independent collection members across catalog re
     decode: async () => { throw new Error('unexpected image') }, text: () => { throw new Error('unexpected raster') },
     async loadFont(bytes) {
       const { family } = await readFontMetadata({ size: bytes.length,
-        read: async (at, size) => bytes.subarray(at, at + size) })
+        read: async (at, size) => bytes.subarray(at, at + size) }, legacyNameDecoder)
       opened.push(family)
       return { face: family, dispose() { released.push(family) } }
     },
@@ -46,7 +47,7 @@ test('a one-font embedding uses independent collection members across catalog re
     while (!step.done) step = work.next()
     return step.value
   })
-  const catalog = new FontCatalog({ files: () => [file], resolve: () => file, bind: (names) => fonts.registerNamed(names),
+  const catalog = new FontCatalog({ nameDecoder: legacyNameDecoder, files: () => [file], resolve: () => file, bind: (names) => fonts.registerNamed(names),
     check() {}, yield: async () => {}, warn: (text) => { throw new Error(text) }, wait: (work) => work })
   try {
     await catalog.prepare()

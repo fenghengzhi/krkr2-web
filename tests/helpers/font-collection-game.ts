@@ -17,7 +17,7 @@ const utf16be = (text: string) => Buffer.from(text, 'utf16le').swap16()
 const translations = [
   [[1, 0x411, utf16be('物語ゴシック')], [3, 0x804, Buffer.from('bcf2cce5', 'hex')]],
   [[2, 0x411, utf16be('物語等幅')], [4, 0x404, Buffer.from('a4a4a4e5', 'hex')],
-    [5, 0x412, Buffer.from('c7d1b1db', 'hex')]],
+    [5, 0x412, Buffer.from('c7d1b1db', 'hex')], [5, 0x412, Buffer.from('8141', 'hex')]],
   [],
 ] as const
 function addFamilyNames(table: Buffer, additions: readonly (readonly [number, number, Buffer])[]) {
@@ -99,6 +99,7 @@ export const fontCollectionCases = [
   { face: '简体', bold: true, file: false, width: 36, reference: 2 },
   { face: '中文', bold: false, file: false, width: 28, reference: 1 },
   { face: '物語等幅', bold: false, file: false, width: 28, reference: 1 },
+  { face: '갂', bold: false, file: false, width: 28, reference: 1 },
   { face: '한글', bold: false, file: false, width: 28, reference: 1 },
 ] as const
 export const fontCollectionLists = {

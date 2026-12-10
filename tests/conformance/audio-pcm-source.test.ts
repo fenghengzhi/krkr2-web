@@ -174,12 +174,37 @@ test('recognized non-finite WAVE data fails on its requested range without poiso
   } finally { await source.close() }
 })
 
+test('G.711 WAVE ranges decode A-law and mu-law codewords to exact signed PCM', async () => {
+  const formats = [
+    { tag: 6, bytes: [0x2a, 0xd5, 0x55, 0xd4, 0x54, 0xaa], samples: [-32256, 8, -8, 24, -24, 32256] },
+    { tag: 7, bytes: [0x00, 0xff, 0x7f, 0xfe, 0x7e, 0x80], samples: [-32124, 0, 0, 8, -8, 32124] },
+  ]
+  for (const { tag, bytes, samples } of formats) {
+    // WAVEFORMATEX, mono, 8 kHz and one byte per sample with no extension.
+    const fmt = Uint8Array.of(tag, 0, 1, 0, 0x40, 0x1f, 0, 0, 0x40, 0x1f, 0, 0, 1, 0, 8, 0, 0, 0)
+    const source = await opened(riff(chunk('fmt ', fmt), chunk('fact', Uint8Array.of(samples.length, 0, 0, 0)),
+      chunk('data', Uint8Array.from(bytes))))
+    try {
+      assert.equal(source.info.sampleCount, samples.length)
+      assert.equal(source.info.pcmEncoding, 's16')
+      assert.deepEqual([...(await source.read(0, samples.length))[0]!], samples.map(value => value / 32768))
+    } finally { await source.close() }
+  }
+})
+
 test('unsupported formats leave a borrowed ByteSource usable for the bounded fallback', async () => {
   const bytes = new Uint8Array([0x49, 0x44, 0x33, 0, 0, 0]), resource = memory(bytes)
   assert.equal(await openPortablePcmSource(resource), undefined)
   assert.deepEqual(await resource.read(0, bytes.length), bytes)
-  const compressed = wave([0.25]); view(compressed).setUint16(20, 6, true)
-  assert.equal(await openPortablePcmSource(memory(compressed)), undefined)
+  // One complete mono IMA ADPCM block (nine silent frames). This codec uses
+  // the fallback. A-law and mu-law are handled by the portable reader.
+  const imaFormat = Uint8Array.of(0x11, 0, 1, 0, 0x40, 0x1f, 0, 0, 0xc7, 0x1b, 0, 0, 8, 0, 4, 0, 2, 0, 9, 0)
+  const compressed = riff(chunk('fmt ', imaFormat), chunk('fact', Uint8Array.of(9, 0, 0, 0)), chunk('data', new Uint8Array(8)))
+  const borrowed = memory(compressed)
+  assert.equal(await openPortablePcmSource(borrowed), undefined)
+  assert.deepEqual(await borrowed.read(0, compressed.length), compressed)
+  const invalidAlaw = wave([0.25]); view(invalidAlaw).setUint16(20, 6, true)
+  await assert.rejects(openPortablePcmSource(memory(invalidAlaw)), /G.711 WAVE requires eight bits/)
 })
 
 test('PCM request reservations bound queued work and recover after the in-flight range completes', async () => {

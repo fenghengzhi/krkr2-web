@@ -53,6 +53,9 @@ jobs:
       - name: Check the engine without DOM types
         if: ${{ !cancelled() && steps.install-types.outcome == 'success' }}
         run: ./node_modules/.bin/tsc -p tsconfig.engine.json 2>&1 | tee out/ci/types-tsconfig.engine.json.log
+      - name: Check the Web Worker without window types
+        if: ${{ !cancelled() && steps.install-types.outcome == 'success' }}
+        run: ./node_modules/.bin/tsc -p tsconfig.worker.json 2>&1 | tee out/ci/types-tsconfig.worker.json.log
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         if: ${{ !cancelled() }}
         with:

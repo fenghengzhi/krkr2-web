@@ -295,6 +295,31 @@ function generateMovieFixtures(directory, prefix) {
         throw new Error(`Unexpected hosted legacy stream inventory: ${item.file} ${JSON.stringify(metadata.streams)}`)
       const timeline = JSON.parse(run('ffprobe', [...probe, '-fflags', '+genpts', '-select_streams', 'v:0', '-show_frames', '-of', 'json', path(item.file)], item.file + '.frames'))
       if (timeline.frames.length !== frames) throw new Error(`Unexpected hosted legacy frame count: ${item.file}`)
+      let timestampInputs
+      if (item.video === 'vc1') {
+        // Keep the container's own timestamps separately from parser/genpts
+        // output. FFmpeg versions can infer different durations for the final
+        // delayed picture; neither inference is silently made the new oracle.
+        const entries = 'stream=index,codec_name,time_base,extradata,extradata_size:packet=stream_index,pts,pts_time,dts,dts_time,duration,duration_time,pos,size,flags,data_hash',
+          packetView = (flags, label) => JSON.parse(run('ffprobe', [...probe, '-fflags', flags,
+            '-select_streams', 'v:0', '-show_streams', '-show_packets', '-show_data', '-show_data_hash', 'sha256',
+            '-show_entries', entries, '-of', 'json', path(item.file)], item.file + '.' + label)),
+          containerPackets = packetView('+noparse+nofillin', 'container-packets'),
+          generatedPackets = packetView('+genpts', 'generated-packets')
+        if (!containerPackets.packets?.length || !generatedPackets.packets?.length)
+          throw new Error('Missing independent VC-1 packet timestamp observations')
+        if ([...containerPackets.packets, ...generatedPackets.packets].some((packet) =>
+          typeof packet.data_hash !== 'string' || !/^SHA256:[a-f0-9]{64}$/i.test(packet.data_hash)))
+          throw new Error('Missing independent VC-1 packet identity')
+        const last = generatedPackets.packets.at(-1), dts = Number(last.dts), duration = Number(last.duration)
+        timestampInputs = { scope: 'Original ASF demux without parser/fill-in; separately parsed packets with +genpts; decoded tail unchanged.',
+          sourceSha256: sha(readFileSync(path(item.file))), containerPackets, generatedPackets,
+          lastGeneratedPacketDtsPlusDuration: Number.isSafeInteger(dts) && Number.isSafeInteger(duration) ? dts + duration : null,
+          matchingContainerPackets: containerPackets.packets.map((packet, index) => ({ index, ...packet }))
+            .filter((packet) => packet.data_hash === last.data_hash),
+          decodedTail: timeline.frames.slice(-3) }
+        writeFileSync(path(item.file + '.timestamp-inputs.json'), JSON.stringify(timestampInputs, null, 2) + '\n')
+      }
       if (item.video === 'msmpeg4v3' && (!timeline.frames.some((frame) => frame.pict_type === 'I') ||
           !timeline.frames.some((frame) => frame.pict_type === 'P')))
         throw new Error(`DIV3 fixture must retain both intra and inter pictures: ${item.file}`)
@@ -373,7 +398,7 @@ function generateMovieFixtures(directory, prefix) {
         decodedAudio: decodedTracks[0],
         ...(bilingual && { audioTracks: decodedTracks }), audioInputOffset: item.audioOffset ?? 0,
         fps: itemFps, authoredVideoDuration: frames / itemFps, commonStart, normalizedVideoTimes,
-        inferredTimestampIndices, timeScope, metadata, timeline,
+        inferredTimestampIndices, timeScope, metadata, timeline, ...(timestampInputs && { timestampInputs }),
         independentRgba: { file: item.file + '.rgba', bytes: decoded.length, sha256: sha(decoded) }, checks })
     }
   } catch (error) { failure = error }

@@ -63,7 +63,7 @@ export const midiRhythmFiles = () => ({
 })
 export const midiRhythmSource = String.raw`
 System.exitOnNoWindowStartup=false;
-var rhythmMusic=new MIDISoundBuffer(null),rhythmSerial=0;
+var rhythmMusic=new MIDISoundBuffer(null),rhythmSerial=0,rhythmSaved=0;
 function rhythmStart(index){
  var names=["rhythm-reference.mid","rhythm-gs.mid","rhythm-melodic.mid","melodic-reference.mid","layered-gs.mid","layered-reference.mid"];
  rhythmMusic.open(names[index]);rhythmMusic.looping=true;rhythmMusic.play();

@@ -2,7 +2,7 @@ import type { FontCharset, FontDescriptor } from '../ports/fonts.ts'
 import type { FontSpec } from '../ports/graphics.ts'
 import type { Resource } from '../ports/storage.ts'
 import type { NamedFontFace } from './fonts.ts'
-import { readFontFaces, validFontName, type FontMetadata } from '../../formats/font/metadata.ts'
+import { readFontFaces, validFontName, type FontMetadata, type FontNameDecoder } from '../../formats/font/metadata.ts'
 import { fontFamilyNames } from './font-family.ts'
 
 // Generic CSS families are virtual Unicode fonts. Their physical outline format
@@ -70,6 +70,7 @@ export function validateSystemFonts(input: FontDescriptor[]): FontDescriptor[] {
   })
 }
 interface CatalogDependencies {
+  nameDecoder: FontNameDecoder
   files(): Resource[] | Promise<Resource[]>
   resolve(name: string): Resource | Promise<Resource>
   bind(fonts: Map<string, NamedFontFace[]>): void
@@ -177,7 +178,7 @@ export class FontCatalog {
                 return part
               },
             },
-            () => this.deps.check(),
+            this.deps.nameDecoder, () => this.deps.check(),
           )
           for await (const face of faces) entries.push(face)
         } catch (error) {

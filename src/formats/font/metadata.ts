@@ -34,7 +34,9 @@ const codePages: [number, number][] = [
 ]
 const view = (bytes: Uint8Array) => new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
 const text = (bytes: Uint8Array) => String.fromCharCode(...bytes)
-const windowsNameEncodings: Readonly<Record<number, string | undefined>> = { 3: 'gbk', 4: 'big5', 5: 'euc-kr' }
+type FontNameEncoding = 'gbk' | 'big5' | 'euc-kr'
+export type FontNameDecoder = (encoding: FontNameEncoding) => (bytes: Uint8Array) => string | Promise<string>
+const windowsNameEncodings: Readonly<Record<number, FontNameEncoding | undefined>> = { 3: 'gbk', 4: 'big5', 5: 'euc-kr' }
 // Mac OS Roman byte mappings (Unicode Consortium's VENDORS/APPLE/ROMAN.TXT).
 const macRoman =
   '\xc4\xc5\xc7\xc9\xd1\xd6\xdc\xe1\xe0\xe2\xe4\xe3\xe5\xe7\xe9\xe8\xea\xeb\xed\xec\xee\xef\xf1\xf3\xf2\xf4\xf6\xf5\xfa\xf9\xfb\xfc\u2020\xb0\xa2\xa3\xa7\u2022\xb6\xdf\xae\xa9\u2122\xb4\xa8\u2260\xc6\xd8\u221e\xb1\u2264\u2265\xa5\xb5\u2202\u2211\u220f\u03c0\u222b\xaa\xba\u03a9\xe6\xf8\xbf\xa1\xac\u221a\u0192\u2248\u2206\xab\xbb\u2026\xa0\xc0\xc3\xd5\u0152\u0153\u2013\u2014\u201c\u201d\u2018\u2019\xf7\u25ca\xff\u0178\u2044\u20ac\u2039\u203a\ufb01\ufb02\u2021\xb7\u201a\u201e\u2030\xc2\xca\xc1\xcb\xc8\xcd\xce\xcf\xcc\xd3\xd4\uf8ff\xd2\xda\xdb\xd9\u0131\u02c6\u02dc\xaf\u02d8\u02d9\u02da\xb8\u02dd\u02db\u02c7'
@@ -66,9 +68,10 @@ export function validFontName(name: unknown): name is string {
 /** Reads only metadata tables; glyph data and outlines remain in the font backend. */
 export async function readFontMetadata(
   source: ByteSource,
+  decoder: FontNameDecoder,
   check: () => void = () => {},
 ): Promise<FontMetadata> {
-  for await (const first of readFontFaces(source, check)) return first
+  for await (const first of readFontFaces(source, decoder, check)) return first
   throw new Error('Font has no faces')
 }
 
@@ -76,6 +79,7 @@ export async function readFontMetadata(
  * count only once against the file's metadata budget. */
 export async function* readFontFaces(
   source: ByteSource,
+  decoder: FontNameDecoder,
   check: () => void = () => {},
 ): AsyncGenerator<FontMetadata> {
   let readBytes = 0
@@ -107,7 +111,9 @@ export async function* readFontFaces(
   const header = await read(0, 12)
   const collection = collectionHeader(view(header), source.size)
   if (!collection) {
-    yield await readFaceMetadata(source.size, read, 0, header)
+    const face = await readFaceMetadata(source.size, read, 0, header, decoder)
+    check()
+    yield face
     return
   }
   shared = new Map()
@@ -115,7 +121,9 @@ export async function* readFontFaces(
   for (let i = 0; i < collection.count; i++) {
     const offset = offsets.getUint32(i * 4)
     if (offset < collection.end) throw new Error('Font collection face overlaps header')
-    yield await readFaceMetadata(source.size, read, offset, await read(offset, 12))
+    const face = await readFaceMetadata(source.size, read, offset, await read(offset, 12), decoder)
+    check()
+    yield face
   }
 }
 
@@ -124,6 +132,7 @@ async function readFaceMetadata(
   read: (offset: number, length: number) => Promise<Uint8Array>,
   offset: number,
   header: Uint8Array,
+  decoder: FontNameDecoder,
 ): Promise<FontMetadata> {
   const h = view(header),
     signature = h.getUint32(0),
@@ -173,7 +182,7 @@ async function readFaceMetadata(
       throw new Error('Invalid font language records')
   }
   const families: { value: string; score: number }[] = []
-  const decoders = new Map<string, TextDecoder>()
+  const decoders = new Map<FontNameEncoding, ReturnType<FontNameDecoder>>()
   for (let i = 0; i < entries; i++) {
     const at = 6 + i * 12,
       platform = n.getUint16(at),
@@ -195,9 +204,9 @@ async function readFaceMetadata(
       // OpenType Windows name records 3/4/5 use CP936/950/949;
       // Windows records for encoding ID 2 (ShiftJIS cmap) use UTF-16BE here.
       try {
-        let decoder = decoders.get(codePage)
-        if (!decoder) { decoder = new TextDecoder(codePage, { fatal: true }); decoders.set(codePage, decoder) }
-        value = decoder.decode(bytes).trim()
+        let decode = decoders.get(codePage)
+        if (!decode) { decode = decoder(codePage); decoders.set(codePage, decode) }
+        value = (await decode(bytes)).trim()
       } catch { continue }
     } else value = decodeName(bytes, unicode).trim()
     if (validFontName(value))

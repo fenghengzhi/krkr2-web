@@ -24,7 +24,6 @@ interface Transition extends TransitionFrame {
   hasCallback: boolean
   tick: number
   selfupdate: boolean
-  completionPrevented?: boolean
 }
 export class SceneTransitions {
   private states = new Map<number, Transition>()
@@ -50,7 +49,6 @@ export class SceneTransitions {
     private readonly fail: (error: unknown) => void,
     private readonly owner?: (id: number) => ScriptWeakObject | undefined,
     private readonly isClosing: (id: number) => boolean = () => false,
-    private readonly eventsDisabled: () => boolean = () => false,
   ) {}
   get active(): boolean {
     return this.states.size > 0
@@ -264,11 +262,11 @@ export class SceneTransitions {
   }
   private *finishByHandler(state: Transition): InputOperation {
     if (this.states.get(state.destination) !== state) return
-    // Native StopTransitionByHandler retains the terminal image and both
-    // layers while script events are disabled. Manual stop still exchanges
-    // immediately; only automatic completion waits to notify the game.
-    if (this.eventsDisabled()) state.completionPrevented = true
-    else yield* this.finish(state.destination)
+    // Stock's internal TVPEventDisabled is distinct from the public
+    // System.eventDisabled state. The latter suppresses the immediate
+    // completion notification, but still exchanges the layers now. The
+    // normal event bridge applies that suppression without a later replay.
+    yield* this.finish(state.destination)
   }
   *advance(windowId?: number, subtree?: number, draw?: () => void): InputOperation {
     if (this.advancing || this.pausedAt !== undefined || this.disposed) { draw?.(); return }
@@ -286,10 +284,6 @@ export class SceneTransitions {
         // A synchronous Layer.Complete visits its own tree, not unrelated
         // sibling/window transitions. Window completion retains its full pass.
         if (subtree !== undefined && !this.layers.contains(subtree, state.destination)) continue
-        if (state.completionPrevented && !state.selfupdate) {
-          yield* this.finishByHandler(state)
-          continue
-        }
         if (!state.selfupdate && !this.layers.property(state.destination, 'nodeVisible')) {
           yield* this.finishByHandler(state)
           continue

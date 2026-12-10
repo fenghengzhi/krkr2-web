@@ -6,7 +6,9 @@
 
 当前已跑通真实 TJS 脚本、异步资源读取、XP3/ZIP、图层/像素、浏览器文字、KAGParser、输入/焦点/模态、计时调度、菜单、Wave/MIDI 声音和 MP4 视频。图形部分包含 26 种像素运算、子树透明度、三种内置转场、截图/缩放/仿射、BMP/PNG/TLG 存档与图像缓存；原有 KAG 已跑通对话/选择、历史记录、转场、缩略图保存和刷新读档。**完整图形与系统 API、流式媒体、旧视频编码及商业游戏兼容仍未完成。** 详细行为与限制见 [当前兼容范围](docs/compatibility/current.md)。
 
-第 206 批支持从自行命名的 XP3 启动及从合集中指定主包，并修订多轨分片 MP4 的配音选择。新增行为等待托管验证。[206 实现与托管证据](docs/decisions/206-named-xp3-and-fragmented-movies.md)
+第 207 批修订托管构建、对白字体、转场通知及书签和配乐验收。第 206 批构建失败，普通游戏作业跳过。最近成功构建的第 200 批普通游戏加载报告为 296 项通过、5 项失败。本批修订待托管验证。[207 实现与托管证据](docs/decisions/207-hosted-build-and-stock-gameplay.md)
+
+第 206 批支持从自行命名的 XP3 启动及从合集中指定主包，并修订多轨分片 MP4 的配音选择。该批生产构建被类型错误阻断，新增玩家路线尚无该批结果。[206 实现与托管证据](docs/decisions/206-named-xp3-and-fragmented-movies.md)
 
 第 205 批支持给 ZIP 或目录游戏加载单独发布的 XP3 剧情补丁，新增 Windows-1250 和 Windows-1254 本地化编码，并修订自定义转场时钟与条件配乐的起播行为。新增行为等待托管验证。[205 实现与托管证据](docs/decisions/205-external-kag-patches-and-playback.md)
 

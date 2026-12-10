@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { readFile } from 'node:fs/promises'
 import { fontCandidates } from '../../src/engine/graphics/font-candidates.ts'
+import { legacyNameDecoder } from '../../src/backends/files/text-decoder.ts'
 import { FontService } from '../../src/engine/graphics/fonts.ts'
 import { FontCatalog } from '../../src/engine/graphics/font-catalog.ts'
 import type { FontSpec, GraphicsDecoder } from '../../src/engine/ports/graphics.ts'
@@ -82,6 +83,7 @@ test('optional discovery is shared, warns once for excessive files, and explicit
   const warnings: string[] = [], bindings: string[][] = []
   let entries = 129, enumerations = 0, cancelled = false
   const catalog = new FontCatalog({
+    nameDecoder: legacyNameDecoder,
     files: () => { enumerations++; return Array.from({ length: entries }, (_, i) => ({ name: `${i}.ttf`, size: 1, read: async () => new Uint8Array([0]) })) },
     resolve: async () => { throw new Error('Unexpected file lookup') },
     bind: (fonts) => bindings.push([...fonts.keys()]), check: () => { if (cancelled) throw new Error('cancelled') },
@@ -110,7 +112,7 @@ test('ordinary lazy discovery borrows metadata ranges, ignores corrupt optional 
     read: async () => { wholeReads++; throw new Error('Discovery must not load glyph bytes') } },
     bad = { name: 'bad.ttf', size: 1, read: async () => new Uint8Array([0]) },
     later = { name: 'wide.ttf', size: wide.length, read: async () => wide },
-    catalog = new FontCatalog({ files: () => { enumerations++; return added ? [good, bad, later] : [good, bad] },
+    catalog = new FontCatalog({ nameDecoder: legacyNameDecoder, files: () => { enumerations++; return added ? [good, bad, later] : [good, bad] },
       resolve: async () => good, bind: (fonts) => bindings.push([...fonts.keys()]),
       check() {}, yield: async () => {}, warn: (message) => warnings.push(message), wait: (work) => work })
   await catalog.ensure(); await catalog.ensure()
@@ -135,6 +137,7 @@ test('an explicit file request behind lazy discovery gets one supplemental scan,
     let release!: () => void, enumerations = 0, resolutions = 0, cancelled = false
     const gate = new Promise<void>((resolve) => { release = resolve }), bindings: string[][] = [],
       catalog = new FontCatalog({
+        nameDecoder: legacyNameDecoder,
         files: async () => { if (++enumerations === 1) await gate; return [] },
         resolve: async (name) => { resolutions++; return { name, size: bytes.length, read: async () => bytes } },
         bind: (fonts) => bindings.push([...fonts.keys()]),

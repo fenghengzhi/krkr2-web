@@ -37,7 +37,9 @@ test('CUE FLAC 16/24-bit has exact independent PCM, with or without seek tables,
         }
         const full = createHash('sha256')
         for (let start = 0; start < variant.frames; start += 4096) {
-          const count = Math.min(4096, variant.frames - start), actual = await source.read(start, count), raw = Buffer.alloc(count * 8)
+          const count = Math.min(4096, variant.frames - start)
+          const actual: Float32Array[] = await source.read(start, count)
+          const raw = Buffer.alloc(count * 8)
           assert.deepEqual(actual.map((plane) => plane.length), [count, count])
           for (let frame = 0; frame < count; frame++) for (let channel = 0; channel < 2; channel++) {
             const value = actual[channel]![frame]!

@@ -1,6 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
+import { legacyNameDecoder } from '../../src/backends/files/text-decoder.ts'
 import { readFontFaces, readFontMetadata, validFontName } from '../../src/formats/font/metadata.ts'
 import { standaloneFontBytes } from '../../src/formats/font/collection.ts'
 import { cssFontFamily, cssFontStack } from '../../src/backends/text/browser/families.ts'
@@ -40,7 +41,7 @@ test('font filtering matches all 256 original native flag and charset combinatio
 test('font metadata reads real name/post/OS2/cmap records, Mac Roman and first collection face', async () => {
   for (const row of reference.cases) {
     const bytes = await readFile(new URL(row.file, root)),
-      actual = await readFontMetadata(source(bytes))
+      actual = await readFontMetadata(source(bytes), legacyNameDecoder)
     assert.deepEqual(
       actual,
       {
@@ -58,11 +59,11 @@ test('font metadata reads real name/post/OS2/cmap records, Mac Roman and first c
 })
 test('a dialogue collection retains localized Windows family names with their physical faces', async () => {
   const { files } = await fontCollectionFiles(), faces = []
-  for await (const face of readFontFaces(source(files['dialogue.ttc'])))
+  for await (const face of readFontFaces(source(files['dialogue.ttc']), legacyNameDecoder))
     faces.push([face.family, (face.familyAliases ?? []).slice().sort()])
   assert.deepEqual(faces, [
     ['Selection Latin', ['物語ゴシック', '简体'].sort()],
-    ['Selection Mono', ['物語等幅', '中文', '한글'].sort()],
+    ['Selection Mono', ['物語等幅', '中文', '한글', '갂'].sort()],
     ['Selection Latin', []],
   ])
 })
@@ -83,20 +84,20 @@ test('metadata reads bounded headers without glyph outlines and rejects broken d
       readBytes += length
       return bytes.subarray(offset, offset + length)
     },
-  })
+  }, legacyNameDecoder)
   assert(readBytes < bytes.length)
   const broken = Buffer.from(bytes)
   broken.writeUInt32BE(bytes.length + 1, 20)
-  await assert.rejects(readFontMetadata(source(broken)), /directory/)
-  await assert.rejects(readFontMetadata(source(bytes.subarray(0, 11))), /budget/)
+  await assert.rejects(readFontMetadata(source(broken), legacyNameDecoder), /directory/)
+  await assert.rejects(readFontMetadata(source(bytes.subarray(0, 11)), legacyNameDecoder), /budget/)
   await assert.rejects(
-    readFontMetadata(source(bytes), () => {
+    readFontMetadata(source(bytes), legacyNameDecoder, () => {
       throw new Error('cancelled')
     }),
     /cancelled/,
   )
   await assert.rejects(
-    readFontMetadata({ size: bytes.length, read: async () => new Uint8Array() }),
+    readFontMetadata({ size: bytes.length, read: async () => new Uint8Array() }, legacyNameDecoder),
     /Truncated/,
   )
 })
@@ -120,9 +121,9 @@ test('collection metadata follows each directory, shares table reads and leaves 
     reads.add(range)
     for (const [start, size] of glyphs) assert(at + length <= start || at >= start + size)
     return ttc.subarray(at, at + length)
-  } })) metadata.push(face)
+  } }, legacyNameDecoder)) metadata.push(face)
   for (const [i, name] of ['latin.ttf', 'mono.ttf'].entries())
-    assert.deepEqual(metadata[i], await readFontMetadata(source(await readFile(new URL(name, root)))))
+    assert.deepEqual(metadata[i], await readFontMetadata(source(await readFile(new URL(name, root))), legacyNameDecoder))
   assert.equal(metadata.length, 2)
 })
 
@@ -131,8 +132,8 @@ test('a single-face loader receives the selected collection member with standalo
   const original = Buffer.from(ttc)
   for (const [index, file] of ['latin.ttf', 'mono.ttf'].entries()) {
     const member = Buffer.from(standaloneFontBytes(ttc, index)), dir = ttc.readUInt32BE(12 + 4 * index)
-    assert.deepEqual(await readFontMetadata(source(member)),
-      await readFontMetadata(source(await readFile(new URL(file, root)))))
+    assert.deepEqual(await readFontMetadata(source(member), legacyNameDecoder),
+      await readFontMetadata(source(await readFile(new URL(file, root))), legacyNameDecoder))
     let sum = 0
     for (let i = 0; i < member.length; i += 4) sum = (sum + member.readUInt32BE(i)) >>> 0
     assert.equal(sum, 0xb1b0afba)

@@ -1,11 +1,13 @@
-/** Stock LayerIntf.cpp StopTransitionByHandler/InvokeTransition and
- * BeforeCompletion/AfterCompletion defer handler completion while events are
- * disabled. Manual stop remains immediate. These are source-derived values;
- * the existing original-SDK job supplies the independent observations. */
+/** The batch-206 stock SDK observed the first three exact rows. Public
+ * System.eventDisabled only discards the immediate completion notification;
+ * it is not LayerIntf's internal TVPEventDisabled gate. Restoring it before
+ * the terminal update is the ordinary positive control, derived from the
+ * same public entry points and included in the existing SDK comparison. */
 export const transitionEventCases = [
-  { id: 'transition-events-window', expected: '0|1|1|0|1/1|1|0|1|1|1' },
-  { id: 'transition-events-snapshot', expected: '0|1|1|0|1/1|1|0|1|1|1' },
-  { id: 'transition-events-manual', expected: '0|1|1|0|1/0|1|0|1|1|0' },
+  { id: 'transition-events-window', expected: '0|0|0|1|1/0|1|0|1|1|0' },
+  { id: 'transition-events-snapshot', expected: '0|0|0|1|1/0|1|0|1|1|0' },
+  { id: 'transition-events-manual', expected: '0|0|0|1|1/0|1|0|1|1|0' },
+  { id: 'transition-events-resume-before-end', expected: '0|1|1|0|0/1|1|0|1|1|1' },
 ] as const
 
 export const transitionEventsSource = String.raw`
@@ -32,12 +34,13 @@ function transitionEventObserve(id){
   var clock=%[tick:0,read:function(){return this.tick;}];
   fore.beginTransition("crossfade",true,back,%[time:100,selfupdate:true,
    callback:id=="transition-events-snapshot"?(clock.read incontextof clock):global.transitionEventClock]);
-  System.eventDisabled=true;global.transitionEventTick=100;clock.tick=100;
+  System.eventDisabled=true;
+  global.transitionEventTick=id=="transition-events-resume-before-end"?0:100;clock.tick=global.transitionEventTick;
   if(id=="transition-events-snapshot")shot.piledCopy(0,0,root,0,0,2,1);else w.update();
   shot.piledCopy(0,0,root,0,0,2,1);
   var blocked=[global.transitionEventDone,int(root.children[0]===fore),int(fore.visible),int(back.visible),int(shot.getMainPixel(0,0)==0x2070b0)].join("|");
   if(id=="transition-events-manual")fore.stopTransition();
-  System.eventDisabled=false;
+  System.eventDisabled=false;global.transitionEventTick=100;clock.tick=100;
   if(id=="transition-events-snapshot")shot.piledCopy(0,0,root,0,0,2,1);else w.update();
   var after=[global.transitionEventDone,int(root.children[0]===back),int(fore.visible),int(back.visible),int(global.transitionEventIdentities)].join("|");
   w.update();fore.stopTransition();result=blocked+"/"+after+"|"+global.transitionEventDone;
@@ -51,7 +54,7 @@ function transitionEventObserve(id){
 /** Author-controlled transition clock and ordinary Timer, used by the stock
  * KAG trans/wt tags. No replacement of KAG completion or conductor handlers. */
 export const transitionEventsGameSource = String.raw`
-var transitionStoryTick=0,transitionStoryPhase=0,transitionStoryBlocked=[],transitionStoryVisits=0;
+var transitionStoryTick=0,transitionStoryPhase=0,transitionStoryBlocked=[],transitionStoryRestored=[],transitionStoryVisits=0;
 var transitionStoryTimer,transitionStoryShot;
 var transitionStoryClockOwner=%[value:0,read:function(){return this.value;}];
 function transitionStoryClock(){return global.transitionStoryTick;}
@@ -61,16 +64,19 @@ function transitionStoryArm(){
 function transitionStoryAdvance(){
  if(kag.conductor.status!=2 || kag.conductor.lastTagName!="wt")return;
  global.transitionStoryTimer.enabled=false;
- var fore=kag.fore.base,back=kag.back.base;
- System.eventDisabled=true;global.transitionStoryTick=100;global.transitionStoryClockOwner.value=100;kag.update();
- global.transitionStoryShot.piledCopy(0,0,fore,0,0,640,480);
+ var fore=kag.fore.base,back=kag.back.base,terminalSuppressed=global.transitionStoryPhase==1;
+ System.eventDisabled=true;
+ global.transitionStoryTick=terminalSuppressed?100:0;global.transitionStoryClockOwner.value=global.transitionStoryTick;kag.update();
+ global.transitionStoryShot.piledCopy(0,0,kag.primaryLayer,0,0,640,480);
  global.transitionStoryBlocked.add([kag.conductor.status,kag.transCount,int(fore.inTransition),int(kag.fore.base===fore),
   int(fore.visible),int(back.visible),global.transitionStoryShot.getMainPixel(8,8)].join("|"));
- System.eventDisabled=false;kag.update();
+ System.eventDisabled=false;global.transitionStoryTick=100;global.transitionStoryClockOwner.value=100;kag.update();
+ if(terminalSuppressed)global.transitionStoryRestored.add([kag.conductor.status,kag.transCount,
+  int(fore.inTransition),int(fore.visible),int(back.visible),kag.primaryLayer.getMainPixel(8,8)].join("|"));
 }
 function transitionStoryState(){return [global.transitionStoryPhase,global.transitionStoryVisits,
  kag.currentLabel,kag.current.numLinks,kag.transCount,int(kag.fore.base.inTransition),
- kag.fore.base.getMainPixel(8,8)].join("|");}
+ kag.primaryLayer.getMainPixel(8,8)].join("|");}
 transitionStoryTimer=new Timer(transitionStoryAdvance,"");transitionStoryTimer.enabled=false;
 transitionStoryShot=new Layer(kag,kag.fore.base);kag.add(transitionStoryShot);
 transitionStoryShot.setSize(640,480);transitionStoryShot.type=ltOpaque;
@@ -98,9 +104,11 @@ export const transitionEventsStory = String.raw`[image layer=base page=fore stor
 [backlay]
 [image layer=base page=back storage=transition-green]
 [eval exp="global.transitionStoryTick=0,global.transitionStoryClockOwner.value=0"]
-[trans method=crossfade time=100 selfupdate=1 callback="&(transitionStoryClockOwner.read incontextof transitionStoryClockOwner)"]
+; Background-only exchange retains the displayed message children. The
+; author allows a normal click to continue wt if its notification is disabled.
+[trans method=crossfade time=100 children=false selfupdate=1 callback="&(transitionStoryClockOwner.read incontextof transitionStoryClockOwner)"]
 [eval exp="transitionStoryArm()"]
-[wt canskip=false]
+[wt canskip=true]
 *green-ready|Green scene
 [cm][hr][nowait]GREEN SCENE READY[endnowait]
 [eval exp="global.transitionStoryPhase=2,global.transitionStoryVisits++"]

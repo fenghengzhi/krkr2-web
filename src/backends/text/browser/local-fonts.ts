@@ -1,5 +1,6 @@
 import type { FontDescriptor } from '../../../engine/ports/fonts.ts'
 import { readFontMetadata, validFontName } from '../../../formats/font/metadata.ts'
+import { legacyNameDecoder } from '../../files/text-decoder.ts'
 import { BlobSource } from '../../files/blob-source.ts'
 
 interface LocalFont {
@@ -60,7 +61,7 @@ export async function readLocalFonts(
     try {
       const blob = await abortable(font.blob(), signal),
         metadata = await abortable(
-          readFontMetadata(new BlobSource(blob), () => signal.throwIfAborted()),
+          readFontMetadata(new BlobSource(blob), legacyNameDecoder, () => signal.throwIfAborted()),
           signal,
         )
       descriptor = {

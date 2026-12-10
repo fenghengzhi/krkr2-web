@@ -1,6 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
+import { legacyNameDecoder } from '../../src/backends/files/text-decoder.ts'
 import { headless } from '../helpers/headless.ts'
 import type { FontSelectionRequest } from '../../src/engine/ports/fonts.ts'
 import { FontCatalog, filterFonts, genericFonts } from '../../src/engine/graphics/font-catalog.ts'
@@ -136,7 +137,7 @@ test('metadata discovery deduplicates pending work and cancels stalled reads', {
     },
   }
   const control = new ExecutionControl(),
-    catalog = new FontCatalog({
+    catalog = new FontCatalog({ nameDecoder: legacyNameDecoder,
       files: () => [resource],
       resolve: () => resource,
       bind: () => {},
@@ -190,7 +191,7 @@ test('catalog binds each family style once, prioritizes active files and skips c
     bad = resource('bad.ttf', new Uint8Array(20)),
     warnings: string[] = []
   const bindings: Map<string, import('../../src/engine/graphics/fonts.ts').NamedFontFace[]>[] = []
-  const catalog = new FontCatalog({
+  const catalog = new FontCatalog({ nameDecoder: legacyNameDecoder,
     files: () => [archived, boldFace, active, bad],
     resolve: () => active,
     bind: (fonts) => {
