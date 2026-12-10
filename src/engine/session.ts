@@ -2914,8 +2914,10 @@ export class EngineSession {
       ) throw new Error('Invalid PaintBox mouse coordinates')
     }
     if (packet.clickPaintBoxPoint !== undefined) {
-      const point = packet.clickPaintBoxPoint
-      if (packet.type !== 'up' || packet.clicks !== 1 && packet.clicks !== 2 || !point || typeof point !== 'object' ||
+      const point = packet.clickPaintBoxPoint,
+        clickCarrier = packet.type === 'up' && (packet.clicks === 1 || packet.clicks === 2) ||
+          packet.type === 'down' && packet.button === 0 && packet.clicks === 2 && !packet.touchPrimary
+      if (!clickCarrier || !point || typeof point !== 'object' ||
           ![point.x, point.y].every((value) =>
             Number.isInteger(value) && value >= -2147483648 && value <= 2147483647))
         throw new Error('Invalid PaintBox click coordinates')
@@ -3025,13 +3027,26 @@ export class EngineSession {
     if (this.stalePointerMove(packet, windowId)) return ignoredAdmission()
     if (packet.type === 'activate' || packet.type === 'down' || packet.type === 'keyDown')
       this.applicationActive = true
+    let popupTargets: WindowRecord[] | undefined
+    if (packet.type === 'down' && packet.button === 0 && packet.clicks === 2 && packet.clickPaintBoxPoint) {
+      // VCL queues DblClick before the second MouseDown's PopupHide prelude.
+      // Use the existing independent click receipt, preserving its validity,
+      // cancellation and dispatch gates instead of combining script callbacks.
+      popupTargets = this.popupHideTargets(windowId)
+      if (this.eventReceipts.size + this.fileDropReceiptReservations.size + popupTargets.length + 2 > 65536)
+        throw new Error('Event receipt budget exceeded')
+      const { clickPaintBoxPoint: point, ...down } = packet
+      preludes.push(this.acceptFormInput({ type: 'click', windowId, x: point.x, y: point.y,
+        paintBoxPoint: { ...point }, button: 0, shift: 0, clicks: 2 }, false, additionalValid, preludes))
+      packet = { ...down, clicks: 0 }
+    }
     // WindowForm posts popup input events before mouse down and before system
     // key trapping/conversion. Script postInputEvent invokes InternalKeyDown
     // directly: no OS system-key prelude/trap selection, but mouse-key
     // conversion can itself create a real Form mouse-down prelude.
     if (packet.type === 'down' ||
         (packet.type === 'keyDown' && packet.systemKey && !packet.popupHidePosted))
-      preludes.push(this.queuePopupHide(windowId, 1))
+      preludes.push(this.queuePopupHide(windowId, 1, popupTargets))
     if (packet.type === 'down' || packet.type === 'move') {
       const record = this.windowMouseKeys(window), point = { x: packet.x, y: packet.y,
         paintBoxPoint: { ...packet.paintBoxPoint! } }
@@ -3302,21 +3317,25 @@ export class EngineSession {
     this.applicationActive = message.active
     return admission
   }
-  private queuePopupHide(sourceWindowId?: number, reserve = 0): SessionAdmission {
+  private popupHideTargets(sourceWindowId?: number): WindowRecord[] {
     if (this.control.cancelled || !this.windows || !['running', 'paused'].includes(this.state))
-      return ignoredAdmission()
+      return []
     const popup = (window: WindowRecord) =>
       window.state.visible && !window.state.focusable && window.state.stayOnTop
     if (sourceWindowId !== undefined) {
       const source = this.registeredWindow(sourceWindowId)
       if (!source || !source.state.visible || this.windowModals?.blocked(sourceWindowId) || popup(source))
-        return ignoredAdmission()
+        return []
     }
     // The original Form snapshots eligibility as it posts in reverse Window
     // registration order, not activation/stack order. It does not coalesce.
-    const targets = this.windows.registered().reverse().filter(popup),
-      generation = this.windowInputGeneration, admissions: SessionAdmission[] = []
-    if (this.eventReceipts.size + targets.length + reserve > 65536)
+    return this.windows.registered().reverse().filter(popup)
+  }
+  private queuePopupHide(sourceWindowId?: number, reserve = 0,
+    targets = this.popupHideTargets(sourceWindowId)): SessionAdmission {
+    if (!targets.length) return ignoredAdmission()
+    const generation = this.windowInputGeneration, admissions: SessionAdmission[] = []
+    if (this.eventReceipts.size + this.fileDropReceiptReservations.size + targets.length + reserve > 65536)
       throw new Error('Event receipt budget exceeded')
     try {
       for (const window of targets) {

@@ -79,12 +79,17 @@ if (process.argv[2] === 'prepare') {
       [event.x, event.y, event.button, event.shift].every(Number.isInteger)) &&
     exact(points(downs), [[40, 30], [40, 30], [40, 30], [41, 31]]) &&
     exact(points(ups), [[40, 30], [240, 90], [40, 30], [240, 90]]) &&
-    doubles.length === 2 && exact(points(doubles)[0], [40, 30]) &&
-    (exact(points(doubles)[1], [40, 30]) || exact(points(doubles)[1], [41, 31])) &&
+    exact(windows.map(event => event.kind), ['down', 'click', 'up', 'double', 'down', 'up',
+      'down', 'click', 'up', 'double', 'down', 'up']) &&
+    exact(events.map(event => [event.role, event.kind, event.x, event.y, event.button, event.shift]),
+      windows.flatMap(event => ['window', 'left'].map(role =>
+        [role, event.kind, event.x, event.y, event.button, event.shift]))) &&
+    exact(downs.map(event => event.shift), [8, 72, 8, 72]) && ups.every(event => event.shift === 0) &&
+    doubles.length === 2 && exact(points(doubles), [[40, 30], [40, 30]]) &&
     layerDoubles.length === 2 && layerDoubles.every(event => event.role === 'left') &&
     exact(points(layerDoubles), points(doubles))
   save('comparison.json', { commit: process.env.GITHUB_SHA, complete, sdk, driver,
     events, rawSha256: sha(bytes), samePressDouble: points(doubles)[0], differentPressDouble: points(doubles)[1],
-    scope: 'Complete normal SDK observation with exact equal-press DoubleClick coordinates. The different-press coordinate and callback order are recorded, not predetermined. No claim of physical hardware input or of Web double-click ordering equivalence.' })
-  assert(complete, 'Original mouse input observation incomplete or equal-press coordinate differs; preserve raw evidence')
+    scope: 'Complete normal SDK observation with exact equal and adjacent press DoubleClick coordinates and order, fixed by the archived 206 stock result and WindowForm LastMouseDown. DoubleClick precedes the second MouseDown, whose shift includes ssDouble. No claim of physical hardware input or of browser/OS double-click recognition thresholds.' })
+  assert(complete, 'Original mouse input observation incomplete or first-press DoubleClick coordinate differs; preserve raw evidence')
 }

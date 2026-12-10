@@ -94,6 +94,20 @@ export function discBootInput(binary: boolean) {
 
 export function localizedDiscRelease(binary: boolean) {
   const { files, manifest } = discBootInput(binary), iso = files.find((file) => file.name.endsWith('.iso'))!
+  // Keep the independently authored/read-back ISO byte-for-byte. This CUE
+  // stores its 2048-byte user sectors and raw 2352-byte stereo sectors in one
+  // BIN, so INDEX is a count of sectors rather than a fixed-width byte offset.
+  const dataSectors = iso.buffer.length / 2048, audioSectors = 4 * 75,
+    frames = audioSectors * 588, pcm = Buffer.alloc(audioSectors * 2352),
+    dataMode = binary ? 'MODE2/2048' : 'MODE1/2048',
+    stamp = [Math.floor(dataSectors / (75 * 60)), Math.floor(dataSectors / 75) % 60, dataSectors % 75]
+      .map(value => String(value).padStart(2, '0')).join(':')
+  if (!Number.isSafeInteger(dataSectors) || dataSectors <= 0) throw new Error('Boot ISO must contain complete 2048-byte sectors')
+  for (let i = 0; i < frames; i++) {
+    pcm.writeInt16LE(Math.round(8192 * Math.sin(2 * Math.PI * 440 * i / 44100)), i * 4)
+    pcm.writeInt16LE(Math.round(4096 * Math.sin(2 * Math.PI * 660 * i / 44100)), i * 4 + 2)
+  }
+  const bin = Buffer.concat([iso.buffer, pcm]), hash = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex')
   // Literal unflagged Windows ZIP names; no standalone ISO fallback. The
   // mounted CUE must find the .bin before the original KAG game can start.
   const stem = Buffer.from(binary ? 'c4e8f1ea' : 'c7d1b1db', 'hex') // Диск or 한글
@@ -102,9 +116,18 @@ export function localizedDiscRelease(binary: boolean) {
   // Its image has a Unicode ZIP name, independent of both legacy settings.
   const image = binary ? '한글.bin' : 'Диск.bin'
   const imageBytes = Buffer.from(binary ? 'c7d1b1db' : 'c4e8f1ea', 'hex')
-  const cue = Buffer.concat([Buffer.from('FILE "'), imageBytes, Buffer.from('.bin" BINARY\r\n TRACK 01 MODE1/2048\r\n INDEX 01 00:00:00\r\n')])
-  const buffer = legacyZip([{ name: cueName, bytes: cue }, { name: 'Media/' + image, utf8: true, bytes: iso.buffer }])
-  return { files: [{ name: 'Release.zip', mimeType: 'application/zip', buffer }], manifest }
+  const cue = Buffer.concat([Buffer.from('FILE "'), imageBytes,
+    Buffer.from(`.bin" BINARY\r\n TRACK 01 ${dataMode}\r\n INDEX 01 00:00:00\r\n TRACK 02 AUDIO\r\n INDEX 01 ${stamp}\r\n`)])
+  const buffer = legacyZip([{ name: cueName, bytes: cue }, { name: 'Media/' + image, utf8: true, bytes: bin }]),
+    mixedSectors = {
+      author: 'Independent boot ISO followed by authored signed-16 little-endian stereo PCM; no product CUE/sector parser',
+      file: image, bytes: bin.length, sha256: hash(bin), cueHex: cue.toString('hex'),
+      data: { mode: dataMode, byteOffset: 0, bytes: iso.buffer.length, sectors: dataSectors, sectorBytes: 2048, sha256: hash(iso.buffer) },
+      audio: { mode: 'AUDIO', index01: stamp, byteOffset: iso.buffer.length, bytes: pcm.length,
+        sectors: audioSectors, sectorBytes: 2352, frames, rate: 44100, channels: 2, bits: 16,
+        frequencies: [440, 660], amplitudes: [.25, .125], sha256: hash(pcm) },
+    }
+  return { files: [{ name: 'Release.zip', mimeType: 'application/zip', buffer }], manifest, mixedSectors }
 }
 
 interface DiscRelease {

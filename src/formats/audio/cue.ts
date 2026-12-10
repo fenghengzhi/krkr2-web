@@ -6,10 +6,27 @@ export interface CueTrack {
   pregap: number; postgap: number; flags: string[]
 }
 export interface CueSheet { files: CueFile[]; tracks: CueTrack[]; leadOut?: number; scrambledData?: true }
-export type CuePart = ({ kind: 'file'; file: number; startFrame: number; endFrame?: number } |
+export type CuePart = ({ kind: 'file'; file: number; startFrame: number; endFrame?: number; byteOffset?: number } |
   { kind: 'silence'; frames: number }) & { preEmphasis?: true }
 export const cueLimits = { bytes: 1024 * 1024, lines: 32768, files: 99, tracks: 99 } as const
 const invalid = (reason: string): never => { throw new Error(`Invalid CUE sheet: ${reason}`) }
+const sectorBytes = new Map([['AUDIO', 2352], ['MODE1/2048', 2048], ['MODE1/2352', 2352],
+  ['MODE2/2048', 2048], ['MODE2/2336', 2336], ['MODE2/2352', 2352], ['CDI/2352', 2352]])
+
+/** A FILE has its own sector clock. The incoming track owns its recorded
+ * INDEX 00 sectors. Generated gaps have no representation in this byte map. */
+export function cueFileLayout(tracks: readonly CueTrack[]) {
+  const layout: { track: CueTrack; sector: number; byte: number; stride: number }[] = []
+  for (const track of tracks) {
+    const stride = sectorBytes.get(track.mode)
+    if (!stride) return
+    const previous = layout.at(-1), sector = previous ? track.indices.get(0) ?? track.indices.get(1)! : 0
+    if (previous && sector < previous.track.indices.get(1)!) return invalid('overlapping recorded tracks')
+    const byte = previous ? previous.byte + (sector - previous.sector) * previous.stride : 0
+    layout.push({ track, sector, byte, stride })
+  }
+  return layout
+}
 function time(value: string): number {
   const match = /^(\d{1,5}):(\d{2}):(\d{2})$/.exec(value)
   if (!match || Number(match[2]) > 59 || Number(match[3]) > 74) return invalid('invalid CD frame time')
@@ -96,7 +113,21 @@ export function cueTrackParts(sheet: CueSheet, number: number): CuePart[] | unde
   const next = sheet.tracks[at + 1], parts: CuePart[] = [], currentFlags = flags(track),
     nextStart = next?.indices.get(1), nextPregap = next?.indices.get(0) ?? nextStart
   const endFrame = next?.file === track.file ? nextPregap : !next ? sheet.leadOut : undefined
-  parts.push({ kind: 'file', file: track.file, startFrame: track.indices.get(1)!, ...(endFrame === undefined ? {} : { endFrame }), ...currentFlags })
+  function appendFile(owner: CueTrack, startFrame: number, endFrame: number | undefined, emphasis: { preEmphasis?: true }) {
+    const type = sheet.files[owner.file]!.type
+    let byteOffset: number | undefined
+    if (type === 'BINARY' || type === 'MOTOROLA') {
+      const layout = cueFileLayout(sheet.tracks.filter(item => item.file === owner.file))
+      if (!layout) throw new Error('Unsupported CUE raw track sector size')
+      if (layout.some(item => item.stride !== 2352)) {
+        const extent = layout.find(item => item.track === owner)!
+        byteOffset = extent.byte + (startFrame - extent.sector) * extent.stride
+      }
+    }
+    parts.push({ kind: 'file', file: owner.file, startFrame, ...(endFrame === undefined ? {} : { endFrame }),
+      ...(byteOffset === undefined ? {} : { byteOffset }), ...emphasis })
+  }
+  appendFile(track, track.indices.get(1)!, endFrame, currentFlags)
   if (track.postgap) parts.push({ kind: 'silence', frames: track.postgap, ...currentFlags })
   if (next) {
     if (next.pregap) parts.push({ kind: 'silence', frames: next.pregap,
@@ -104,12 +135,8 @@ export function cueTrackParts(sheet: CueSheet, number: number): CuePart[] | unde
     const start = next.file === track.file ? nextPregap! : 0
     if (nextStart! > start) {
       if (next.mode !== 'AUDIO') throw new Error('CUE data-track pregap cannot be decoded as audio')
-      parts.push({ kind: 'file', file: next.file, startFrame: start, endFrame: nextStart!, ...flags(next) })
+      appendFile(next, start, nextStart, flags(next))
     }
-  }
-  for (const part of parts) if (part.kind === 'file' && ['BINARY', 'MOTOROLA'].includes(sheet.files[part.file]!.type)) {
-    if (sheet.tracks.some((value) => value.file === part.file && !['AUDIO', 'MODE1/2352', 'MODE2/2352', 'CDI/2352'].includes(value.mode)))
-      throw new Error('CUE mixed or non-2352-byte raw sectors are not supported')
   }
   return parts
 }

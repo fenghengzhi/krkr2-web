@@ -36,10 +36,11 @@ export type InputPacket = {
    * Window callbacks must not reinterpret this point after a queued zoom or
    * layer-origin change. Touch events never use this field. */
   paintBoxPoint?: { x: number; y: number }
-  /** A browser mouse-up can also deliver Click/DoubleClick. The stock Form
-   * reads its last mouse-down PaintBox point; MouseUp keeps the release point.
-   * Only up/clicks=1 or 2 carries this snapshot. The browser supplies a double
-   * snapshot only when both press samples agree (VCL order is then irrelevant). */
+  /** The stock Form reads the prior MouseDown point for DoubleClick, before
+   * the second MouseDown updates it. A primary down/clicks=2 carries this
+   * snapshot and dispatches DoubleClick first; its subsequent up has clicks=0.
+   * Up/clicks=1 or 2 remains supported for Click and legacy embedding packets,
+   * with MouseUp retaining the actual release coordinates. */
   clickPaintBoxPoint?: { x: number; y: number }
   /** The first primary touch synthesizes a left mouse-down. Its approach
    * belongs to that same operation, so newer physical observations cannot

@@ -7,7 +7,7 @@ import { discVolumeTrack, readDiscVolumeLabel, type DiscVolumeTrack } from '../.
 import { cueForm2Sectors } from '../../formats/disc/cue-sectors.ts'
 import type { RawForm2Sectors } from '../../formats/disc/track.ts'
 import { openDiscFilesystem, type DiscFilesystem } from '../../formats/disc/filesystem.ts'
-import { openResourceSource, resourceReadBounds } from './resource-source.ts'
+import { openResourceSource, resourceReadBounds, resourceViewBounds } from './resource-source.ts'
 import { ExecutionCancelled } from '../scheduler/control.ts'
 import type { ArchiveReader, ByteSource, Resource } from '../ports/storage.ts'
 import { TvpError } from '../system/tvp-error.ts'
@@ -58,7 +58,7 @@ async function opticalFiles(files: Iterable<Resource>, checkpoint: () => Promise
 }
 
 type SelectedPart = ({ kind: 'silence'; frames: number } | {
-  kind: 'file'; resource: Resource; encoding: 'encoded' | 's16le' | 's16be'; startFrame: number; endFrame?: number
+  kind: 'file'; resource: Resource; encoding: 'encoded' | 's16le' | 's16be'; startFrame: number; endFrame?: number; byteOffset?: number
 }) & { preEmphasis?: true }
 export interface CddaSelection { readonly drive: string; readonly cue: string; readonly track: number; readonly parts?: readonly SelectedPart[]; readonly revision?: number }
 /** Marks only this resolver's explicit-drive rejection, not provider errors. */
@@ -471,7 +471,7 @@ export async function openCddaSelection(selection: CddaSelection, sources: Audio
   try {
     for (const part of selection.parts) {
       if (part.kind === 'silence') { parts.push(part); continue }
-      const { resource, ...range } = part
+      const { resource, byteOffset, ...range } = part
       let entry = leases.find((entry) => entry.resource === resource)
       if (!entry) {
         const lease = await sources.open(resource, valid)
@@ -479,7 +479,15 @@ export async function openCddaSelection(selection: CddaSelection, sources: Audio
         size += lease.source.size; bufferedBytes += lease.bufferedBytes
         if (!Number.isSafeInteger(size)) throw new Error('Combined CDDA sources exceed safe byte offsets')
       }
-      parts.push({ ...range, offset: entry.offset, size: entry.lease.source.size })
+      const fileSize = entry.lease.source.size
+      if (byteOffset === undefined) parts.push({ ...range, offset: entry.offset, size: fileSize })
+      else {
+        const size = range.endFrame === undefined ? fileSize - byteOffset : (range.endFrame - range.startFrame) * 2352
+        resourceViewBounds(fileSize, byteOffset, size)
+        if (size % 2352) throw new Error('Raw CDDA interval ends in a partial audio sector')
+        if (size) parts.push({ kind: 'file', encoding: range.encoding, offset: entry.offset + byteOffset, size, startFrame: 0,
+          ...(range.preEmphasis && { preEmphasis: true }) })
+      }
     }
     return { bufferedBytes, release, cdda: { parts }, source: { size, read: async (offset, length) => {
       if (released || !valid()) throw new Error('CDDA source owner has expired')

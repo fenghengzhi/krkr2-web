@@ -163,9 +163,10 @@ test('only the primary mouse button synthesizes VCL Click and DblClick while all
         await settle()
         const observed = packets.flatMap((packet) => packet.type === 'down' || packet.type === 'up'
           ? [[packet.type, packet.button, packet.shift, packet.clicks, packet.clickPaintBoxPoint]] : [])
-        const clicks = domButton === 0 ? detail || 1 : 0
+        const double = domButton === 0 && detail === 2,
+          clicks = domButton === 0 && !double ? detail || 1 : 0
         assert.deepEqual(observed, [
-          ['down', tvpButton, shift, 0, undefined],
+          ['down', tvpButton, shift | (double ? 64 : 0), double ? 2 : 0, double ? { x: 80, y: 40 } : undefined],
           ['up', tvpButton, 0, clicks, clicks ? { x: 80, y: 40 } : undefined],
         ])
         assert(packets.every((packet) => packet.touchPrimary === undefined))
@@ -180,18 +181,32 @@ test('only the primary mouse button synthesizes VCL Click and DblClick while all
     mouse('mouseup', 0, 0, 1)
     await settle()
     assert.deepEqual(packets.flatMap((packet) => packet.type === 'up' ? [packet.clicks] : []), [0, 1])
-    // Equal press points have a definite Form DblClick origin. Different
-    // press points retain the old unannotated path pending the VCL oracle.
-    for (const [x, point] of [[80, { x: 80, y: 40 }], [120, undefined]] as const) {
+    // The SDK observes DblClick before the second MouseDown, retaining the
+    // first press even when the second sample moves one pixel.
+    for (const x of [80, 81]) {
       mouse('mousedown', 0, 1, 1, 80); mouse('mouseup', 0, 0, 1, 80)
       await settle(); packets.length = 0
       mouse('mousedown', 0, 1, 2, x); mouse('mouseup', 0, 0, 2, 240)
       await settle()
       const up = packets.find(packet => packet.type === 'up')
+      const down = packets.find(packet => packet.type === 'down')
       assert(up?.type === 'up')
-      assert.equal(up.clicks, 2); assert.equal(up.x, 240)
-      assert.deepEqual(up.clickPaintBoxPoint, point)
+      assert(down?.type === 'down')
+      assert.equal(down.clicks, 2); assert.equal(down.x, x); assert.equal(down.shift, 72)
+      assert.deepEqual(down.clickPaintBoxPoint, { x: 80, y: 40 })
+      assert.equal(up.clicks, 0); assert.equal(up.x, 240); assert.equal(up.shift, 0)
+      assert.equal(up.clickPaintBoxPoint, undefined)
     }
+    // A host pause retires the previous gesture. A second-count event without
+    // an admitted first press must not revive coordinates from that gesture.
+    coordinator.setSuspended(true); coordinator.setSuspended(false)
+    canvas.focus(); await settle(); packets.length = 0
+    mouse('mousedown', 0, 1, 2, 81); mouse('mouseup', 0, 0, 2, 240)
+    await settle()
+    const resumedUp = packets.find(packet => packet.type === 'up')
+    assert(resumedUp?.type === 'up')
+    assert.equal(resumedUp.clicks, 2); assert.equal(resumedUp.x, 240)
+    assert.equal(resumedUp.clickPaintBoxPoint, undefined)
     assert.deepEqual(errors, [])
   } finally { coordinator.close(); env.restore() }
 })

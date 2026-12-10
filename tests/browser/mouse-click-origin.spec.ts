@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test'
-import { mouseClickOriginExpected, mouseDoubleOriginExpected, mouseClickOriginSource } from '../helpers/mouse-click-origin.ts'
+import { mouseClickOriginExpected, mouseNativeDoubleOriginExpected, mouseAdjacentDoubleOriginExpected, mouseClickOriginSource } from '../helpers/mouse-click-origin.ts'
 import { launchWindowAttention } from '../helpers/web-window-attention.ts'
 import { pointerPixel } from '../helpers/pointer-pixel.ts'
 import { canvasPixels } from '../helpers/canvas-pixels.ts'
@@ -25,29 +25,36 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
         for (const type of ['mousedown', 'mouseup'] as const)
           target.addEventListener(type, (event) => {
             const rect = target.getBoundingClientRect()
-            if (window.clickOriginEvents.length < 16) window.clickOriginEvents.push({ type,
+            if (window.clickOriginEvents.length < 24) window.clickOriginEvents.push({ type,
               x: (event.clientX - rect.left) * 320 / rect.width,
               y: (event.clientY - rect.top) * 180 / rect.height,
               button: event.button, detail: event.detail, trusted: event.isTrusted })
           })
       })
       let round = 0
-      for (const [index, downX, upX, selected, double] of [
-        [0, 40, 240, 'left', false], [1, 240, 40, 'right', false],
-        [0, 40, 240, 'left', true], [1, 240, 40, 'right', true],
+      for (const [index, downX, upX, selected, mode] of [
+        [0, 40, 240, 'left', 'single'], [1, 240, 40, 'right', 'single'],
+        [0, 40, 240, 'left', 'equal'], [1, 240, 40, 'right', 'equal'],
+        [0, 40, 240, 'left', 'adjacent'], [1, 240, 40, 'right', 'adjacent'],
       ] as const) {
-        const down = await pointerPixel(canvas, downX, 30)
+        const double = mode !== 'single', delta = mode === 'adjacent' ? 1 : 0,
+          first = await pointerPixel(canvas, downX, 30), down = await pointerPixel(canvas, downX + delta, 30 + delta)
         if (double) {
-          // Both press samples are identical. This isolates the fixed Form's
-          // saved point from the unproven order of VCL's second down event.
-          await page.mouse.click(down.x, down.y, { clickCount: 1 }); round++
+          // The second press is either equal or one pixel away, matching the
+          // two controlled SDK gestures. Release still crosses the choice.
+          await page.mouse.click(first.x, first.y, { clickCount: 1 }); round++
         }
-        const count = double ? 2 : 1, trace = (double ? mouseDoubleOriginExpected : mouseClickOriginExpected)[index]
+        const count = double ? 2 : 1, trace = (mode === 'adjacent' ? mouseAdjacentDoubleOriginExpected
+          : double ? mouseNativeDoubleOriginExpected : mouseClickOriginExpected)[index]
         await page.mouse.move(down.x, down.y); await page.mouse.down({ clickCount: count }); pressed = true
+        const doubleMarker = `drag-double:${round}:${selected}:${downX - (selected === 'right' ? 160 : 0)},30`
+        if (double) await expect(page.getByText(doubleMarker, { exact: true })).toBeVisible({ timeout: 20000 })
+        await expect(page.getByText(`drag-down:${round}:${double ? '72|72' : '8|8'}`, { exact: true })).toBeVisible()
         const up = await pointerPixel(canvas, upX, 90)
         await page.mouse.move(up.x, up.y); await page.mouse.up({ clickCount: count }); pressed = false
         await expect(page.getByText(`drag-choice:${++round}:${selected}:${trace}`, { exact: true }))
           .toBeVisible({ timeout: 20000 })
+        if (double) await expect(page.getByText(doubleMarker, { exact: true })).toHaveCount(1)
         await expect.poll(async () => {
           const image = captured = await canvasPixels(canvas)
           if (image.width !== 320 || image.height !== 180) return { dimensions: [image.width, image.height] }
@@ -60,9 +67,9 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
           }
           return null
         }).toBeNull()
-        observations.push({ selected, double, down: [downX, 30], up: [upX, 90], trace,
+        observations.push({ selected, mode, firstDown: [downX, 30], down: [downX + delta, 30 + delta], up: [upX, 90], trace,
           width: captured!.width, height: captured!.height, bounds: captured!.bounds, devicePixelRatio: captured!.devicePixelRatio })
-        const label = `drag-selected-${double ? 'double-' : ''}${selected}`
+        const label = `drag-selected-${mode}-${selected}`
         await info.attach(label, { body: await canvas.screenshot({ scale: 'css', timeout: 5000 }), contentType: 'image/png' })
         await info.attach(label + '-rgba', { body: Buffer.from(captured!.rgba), contentType: 'application/octet-stream' })
       }
@@ -75,6 +82,10 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
           ['mousedown', 40, 30, 0, 2, true], ['mouseup', 240, 90, 0, 2, true],
           ['mousedown', 240, 30, 0, 1, true], ['mouseup', 240, 30, 0, 1, true],
           ['mousedown', 240, 30, 0, 2, true], ['mouseup', 40, 90, 0, 2, true],
+          ['mousedown', 40, 30, 0, 1, true], ['mouseup', 40, 30, 0, 1, true],
+          ['mousedown', 41, 31, 0, 2, true], ['mouseup', 240, 90, 0, 2, true],
+          ['mousedown', 240, 30, 0, 1, true], ['mouseup', 240, 30, 0, 1, true],
+          ['mousedown', 241, 31, 0, 2, true], ['mouseup', 40, 90, 0, 2, true],
         ])
       await expect(page.locator('#logs .error')).toHaveCount(0)
     } catch (error) { failures.push(error) }
@@ -87,7 +98,7 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
         observations, events: await page.evaluate(() => window.clickOriginEvents),
         source: mouseClickOriginSource, logs: await page.locator('#logs').innerText(),
         lastCanvas: captured && { width: captured.width, height: captured.height, bounds: captured.bounds, devicePixelRatio: captured.devicePixelRatio },
-        scope: 'Trusted left-button down/move/up, with explicit browser click counts, inside the same game canvas. Click and equal-press DoubleClick use the saved point while MouseUp keeps release; both actions and every backing pixel stay strict. Screen PNGs retain fractional CSS placement. VCL double-event timing and different-press positions remain unverified and retain the previous Web behavior.' }, null, 2) })
+        scope: 'Trusted left-button down/move/up, with explicit browser click counts, inside the same game canvas. Equal/adjacent-press DoubleClick uses the stock first point before the second MouseDown with ssDouble, observable while held; MouseUp keeps release and does not repeat DoubleClick. All actions and every backing pixel stay strict. Screen PNGs retain fractional CSS placement. This verifies native callback order for admitted primary browser double clicks, not OS double-click recognition thresholds.' }, null, 2) })
     } catch (error) { failures.push(error) }
     try { if (pressed) await page.mouse.up() } catch (error) { failures.push(error) }
     try { await game.stop() } catch (error) { failures.push(error) }

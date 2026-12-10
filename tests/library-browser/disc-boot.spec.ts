@@ -9,6 +9,8 @@ import { cloneCdDiscInput, scrambledCloneCdDiscInput } from '../helpers/clone-cd
 import { oemGameDiscInput } from '../helpers/oem-game-disc.ts'
 import { neroGameInput } from '../helpers/nero-game.ts'
 import { kagGameControls } from '../helpers/kag-game-controls.ts'
+import { attachPhaseCapture, beginPhaseCapture, closePhaseCapture, endPhaseCapture,
+  observeNativePhaseMixer, openPhaseCapture, phaseMetrics } from '../helpers/web-phase-vocoder.ts'
 
 function bootDiscWithMusic(name: string, cueType: string, mimeType: string, bytes: Uint8Array) {
   const disc = discBootInput(false),
@@ -78,9 +80,10 @@ for (const backend of ['asyncify', 'jspi']) for (const edition of editions) {
       item = page.locator('.library-game').filter({ has: page.getByRole('heading', { name: title, exact: true }) }),
       { read, clickLink } = kagGameControls(page, observations)
     page.on('pageerror', (error) => errors.push(error.message))
+    if (localized) await observeNativePhaseMixer(page)
     await page.goto(`/?backend=${backend}`)
     test.skip(backend === 'jspi' && !await page.evaluate(() => 'Suspending' in WebAssembly), 'JSPI unavailable')
-    const ready = async () => {
+    const ready = async (stage: 'initial' | 'reopened') => {
       await expect(page.getByText(`story-disc-ready:${drive}:/|Moon disc scene|81`, { exact: true })).toBeVisible({ timeout: 45000 })
       const leave = page.locator('.leave-fullscreen')
       if (await leave.isVisible()) await leave.click()
@@ -99,6 +102,35 @@ for (const backend of ['asyncify', 'jspi']) for (const edition of editions) {
         expect(await read(`(function(){var music=new CDDASoundBuffer(null);music.open("${drive}:2");music.play();` +
           'var result=[music.status,music.totalTime,music.channels,music.bits].join("|");music.stop();invalidate music;return result;})()'))
           .toBe(nero ? 'play|4000|2|16' : kind === 'aifc' ? 'play|3000|2|16' : 'play|6001|2|32')
+      }
+      if (localized) {
+        if (await page.locator('#sound-toggle').textContent() === '开启声音') await page.locator('#sound-toggle').click()
+        await expect(page.locator('#sound-status')).toHaveText('声音已开启。')
+        // Public script playback on the same drive that already supplied the
+        // untouched KAG XP3. Keep the object owned by its real game Window.
+        expect(await read(`(function(){global.discBootMusic=new CDDASoundBuffer(null);kag.add(global.discBootMusic);` +
+          `global.discBootMusic.open("${drive}:2");global.discBootMusic.volume=100000;` +
+          'global.discBootMusic.looping=true;global.discBootMusic.play();' +
+          'return [global.discBootMusic.status,global.discBootMusic.totalTime,global.discBootMusic.channels,global.discBootMusic.bits].join("|");})()'))
+          .toBe('play|4000|2|16')
+        // Attach only after real play has created the app's mixer. Observe its
+        // output; do not provide replacement PCM or alter the playback clock.
+        await openPhaseCapture(page)
+        await beginPhaseCapture(page, .4)
+        const recording = await endPhaseCapture(page), metrics = phaseMetrics(recording)
+        await attachPhaseCapture(info, 'mixed-sector-music-' + stage, recording)
+        observations.push({ mixedSectorPlayback: stage, drive, metrics })
+        expect(metrics).toHaveLength(2)
+        for (const [channel, frequency, amplitude] of [[0, 440, .25], [1, 660, .125]] as const) {
+          const measured = metrics[channel]!
+          expect(measured.nonfinite).toBe(0)
+          expect(measured.audibleSeconds).toBeGreaterThan(.38)
+          expect(Math.abs(measured.spectrum.peakHz - frequency)).toBeLessThanOrEqual(3)
+          expect(Math.abs(measured.rms - amplitude / Math.SQRT2)).toBeLessThan(.002)
+        }
+        expect(await read('(function(){global.discBootMusic.stop();var status=global.discBootMusic.status;' +
+          'kag.remove(global.discBootMusic);invalidate global.discBootMusic;global.discBootMusic=void;return status;})()')).toBe('stop')
+        await closePhaseCapture(page)
       }
       expect(await read('Storages.getPlacedPath("game://./startup.tjs")')).not.toBe('game://./startup.tjs')
     }, chapter = async (progress: number, visits: number) => {
@@ -152,6 +184,7 @@ for (const backend of ['asyncify', 'jspi']) for (const edition of editions) {
       }
       expect(files.map((file) => file.name)).toEqual(edition.names)
       observations.push({ kind, packaged, sparable: kind === 'udf-sparable', drive, mapping, launcher,
+        ...('mixedSectors' in input ? { mixedSectors: input.mixedSectors } : {}),
         files: files.map((file) => ({ name: file.name, bytes: file.buffer.length,
           sha256: createHash('sha256').update(file.buffer).digest('hex') })) })
       const picker = page.locator('#files')
@@ -172,7 +205,7 @@ for (const backend of ['asyncify', 'jspi']) for (const edition of editions) {
         observations.push({ selected })
         expect(selected).toEqual(files.map((file) => ({ name: file.name, size: file.buffer.length })))
       } finally { await selection.dispose() }
-      await ready()
+      await ready('initial')
       if (nero) {
         // A running disc game uses the same public swap controls as a game
         // installed on a hard disk. Its startup binding remains persistent.
@@ -231,7 +264,7 @@ for (const backend of ['asyncify', 'jspi']) for (const edition of editions) {
         observations.push({ nextImportDiscEncoding: 'cp437', savedDiscEncoding: 'shift_jis' })
       }
       await item.getByRole('button', { name: '启动', exact: true }).click()
-      await ready()
+      await ready('reopened')
       const reopened = await backup()
       expect(reopened.gameId).toBe(before.gameId)
       expect(reopened.slot.equals(before.slot)).toBe(true)
@@ -243,9 +276,11 @@ for (const backend of ['asyncify', 'jspi']) for (const edition of editions) {
       await expect(page.locator('#logs .error')).toHaveCount(0); expect(errors).toEqual([])
     } catch (error) { failures.push(error) }
     for (const finish of [
-      () => info.attach('disc-boot-input', { body: JSON.stringify(input.manifest, null, 2), contentType: 'application/json' }),
+      () => info.attach('disc-boot-input', { body: JSON.stringify({ ...input.manifest,
+        ...('mixedSectors' in input ? { mixedSectors: input.mixedSectors } : {}) }, null, 2), contentType: 'application/json' }),
       () => info.attach('disc-boot-observations', { body: JSON.stringify({ observations, errors }), contentType: 'application/json' }),
       async () => info.attach('disc-boot-log', { body: await page.locator('#logs').innerText(), contentType: 'text/plain' }),
+      ...(localized ? [() => closePhaseCapture(page)] : []),
       stop,
     ]) try { await finish() } catch (error) { failures.push(error) }
     if (failures.length === 1) throw failures[0]

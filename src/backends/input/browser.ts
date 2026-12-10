@@ -180,7 +180,6 @@ export class BrowserInput {
   private primaryClickCount = 0
   private readonly wheel = new VerticalWheel()
   private lastMouseDownPoint?: { x: number; y: number }
-  private doubleClickPoint?: { x: number; y: number }
   private view?: WindowView
   private input?: InputView
   private sourceWindowId?: number
@@ -427,7 +426,6 @@ export class BrowserInput {
       this.mouseTouch = undefined
       this.primaryClickCount = 0
       this.lastMouseDownPoint = undefined
-      this.doubleClickPoint = undefined
       this.touches.clear()
       this.pressed.clear()
       this.releasePointerCaptures()
@@ -448,7 +446,6 @@ export class BrowserInput {
       this.touches.clear()
       this.primaryClickCount = 0
       this.lastMouseDownPoint = undefined
-      this.doubleClickPoint = undefined
       this.pressed.clear()
       this.cancelComposition()
       this.releasePointerCaptures()
@@ -723,19 +720,22 @@ export class BrowserInput {
       // down and up path; they must not also activate a game choice.
       if (event.button === 0) this.primaryClickCount = event.detail || 1
     }
-    const shift = shiftState(event), clicks = type === 'up' && event.button === 0 ? this.primaryClickCount : 0
+    const shift = shiftState(event), clicks = event.button !== 0 ? 0
+      : type === 'up' ? this.primaryClickCount
+      : type === 'down' && this.primaryClickCount === 2 && this.lastMouseDownPoint && this.view ? 2 : 0
     this.modifiers(shift)
     this.push({
       type,
       ...p,
       button,
-      shift,
+      // VCL includes ssDouble on the second primary MouseDown only.
+      shift: shift | (type === 'down' && clicks === 2 ? 64 : 0),
       clicks,
       ...this.screenEvent(event),
     })
     if (type === 'up') {
       this.mouseButtons = event.buttons
-      if (event.button === 0) { this.primaryClickCount = 0; this.doubleClickPoint = undefined }
+      if (event.button === 0) this.primaryClickCount = 0
     }
   }
   private leave(event: MouseEvent): void {
@@ -945,7 +945,6 @@ export class BrowserInput {
     this.mouseButtons = 0
     this.primaryClickCount = 0
     this.lastMouseDownPoint = undefined
-    this.doubleClickPoint = undefined
     this.touches.clear()
     this.releasePointerCaptures()
     this.mouseTouch = undefined
@@ -1006,19 +1005,18 @@ export class BrowserInput {
       if (sequence === undefined) return
       // WindowForm's Click later uses exactly the point posted for MouseDown,
       // not another projection sampled around focus/hook callbacks.
+      const clickPoint = packet.type === 'down' && packet.clicks === 2 && capturedPoint
+        ? this.lastMouseDownPoint && { ...this.lastMouseDownPoint }
+        : packet.type === 'up' && packet.clicks === 1 ? this.lastMouseDownPoint : undefined
       if (packet.type === 'down') {
-        // The stock Form's DblClick also uses LastMouseDownX/Y. With equal
-        // press samples that point is unambiguous regardless of the VCL
-        // DblClick/second-MouseDown ordering. Different press positions keep
-        // the existing Web path until the original UI order is observed.
-        this.doubleClickPoint = this.primaryClickCount === 2 && capturedPoint &&
-          capturedPoint.x === this.lastMouseDownPoint?.x && capturedPoint.y === this.lastMouseDownPoint?.y
-          ? { ...capturedPoint } : undefined
+        // The stock Form receives DblClick before the second MouseDown, so
+        // its LastMouseDownX/Y still hold the previous press. The controlled
+        // SDK input confirms this even when the second press moves one pixel.
+        // Carry it on this down packet and consume the pending double, so
+        // the matching up delivers only MouseUp, never another DoubleClick.
+        if (packet.clicks === 2 && clickPoint) this.primaryClickCount = 0
         this.lastMouseDownPoint = capturedPoint && { ...capturedPoint }
       }
-      const clickPoint = packet.type === 'up'
-        ? packet.clicks === 1 ? this.lastMouseDownPoint : packet.clicks === 2 ? this.doubleClickPoint : undefined
-        : undefined
       // VCL captures PaintBox-relative integers before the Window callback.
       // Preserve this origin snapshot while the packet waits behind earlier
       // input; raw coordinates still feed physical observation and takeover.

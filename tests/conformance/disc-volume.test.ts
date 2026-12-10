@@ -13,7 +13,7 @@ const sheet = (mode: string, filename: string, index = '00:00:00') =>
 
 test('reads independently authored ISO and Joliet labels from cooked and raw data tracks at their CUE INDEX', async () => {
   const plain = image('plain'), joliet = image('joliet')
-  for (const [mode, stride, payload] of [['MODE1/2048', 2048, 0], ['MODE1/2352', 2352, 16],
+  for (const [mode, stride, payload] of [['MODE1/2048', 2048, 0], ['MODE2/2048', 2048, 0], ['MODE1/2352', 2352, 16],
     ['MODE2/2336', 2336, 8], ['MODE2/2352', 2352, 24]] as const) {
     for (const [bytes, expected] of [[plain, 'KRKR_PLAIN'], [joliet, 'KIRIKIRI_DISC']] as const) {
       const track = discVolumeTrack(parseCue(sheet(mode, 'data.bin', '00:02:00')))
@@ -27,7 +27,7 @@ test('reads independently authored ISO and Joliet labels from cooked and raw dat
           reads.push(sector)
           const raw = Buffer.alloc(stride)
           if (stride === 2352) { raw.fill(255, 1, 11); raw[15] = mode.startsWith('MODE1') ? 1 : 2 }
-          if (mode.startsWith('MODE2')) { raw[payload - 6] = 8; raw[payload - 2] = 8 }
+          if (mode.startsWith('MODE2') && payload) { raw[payload - 6] = 8; raw[payload - 2] = 8 }
           bytes.copy(raw, payload, sector * 2048, (sector + 1) * 2048)
           return raw.subarray(0, length)
         },

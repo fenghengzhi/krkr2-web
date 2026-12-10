@@ -1306,6 +1306,7 @@ jobs:
         if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
         run: |
           node --import tsx --test --test-concurrency=2 --test-reporter=tap \
+            tests/conformance/disc-volume.test.ts tests/conformance/cdda.test.ts \
             tests/conformance/disc-filesystem.test.ts tests/conformance/cue-sector-map.test.ts \
             tests/integration/oem-game-disc.test.ts | tee out/ci/game-oem-disc.tap
       - name: Verify layer fades, alpha transitions and overlapping MIDI notes in games

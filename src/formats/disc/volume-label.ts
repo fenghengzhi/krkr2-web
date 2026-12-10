@@ -8,6 +8,7 @@ export { isDataSector, type DiscVolumeTrack } from './track.ts'
 const layouts = new Map<string, SectorLayout>([
   ['MODE1/2048', { bytes: 2048, payload: 0 }],
   ['MODE1/2352', { bytes: 2352, payload: 16 }],
+  ['MODE2/2048', { bytes: 2048, payload: 0 }],
   ['MODE2/2336', { bytes: 2336, payload: 8 }],
   ['MODE2/2352', { bytes: 2352, payload: 24 }],
 ])

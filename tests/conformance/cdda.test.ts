@@ -63,7 +63,7 @@ test('CUE rejects invalid coordinates and explicitly separates unsupported physi
     'FILE a WAVE\nTRACK 01 AUDIO\nINDEX 01 00:00:75', 'FILE a WAVE\nTRACK 01 AUDIO\nINDEX 01 00:00:00\nINDEX 00 00:00:00',
     'FILE a WAVE\nTRACK 01 AUDIO\nINDEX 01 00:00:00\nTRACK 01 AUDIO\nINDEX 01 00:01:00'])
     assert.throws(() => sheet(text), /Invalid CUE/)
-  assert.throws(() => cueTrackParts(sheet('FILE a BINARY\nTRACK 01 MODE1/2048\nINDEX 01 00:00:00\nTRACK 02 AUDIO\nINDEX 01 00:01:00'), 2), /non-2352/)
+  assert.throws(() => cueTrackParts(sheet('FILE a BINARY\nTRACK 01 UNKNOWN\nINDEX 01 00:00:00\nTRACK 02 AUDIO\nINDEX 01 00:01:00'), 2), /sector size/)
   assert.throws(() => cueTrackParts(sheet('FILE a WAVE\nTRACK 01 AUDIO\nFLAGS 4CH\nINDEX 01 00:00:00'), 1), /channel processing/)
   assert.throws(() => parseCue('x'.repeat(1024 * 1024 + 1)), /budget/)
 })
@@ -160,6 +160,53 @@ function resolver(files: Record<string, Uint8Array>, cues: string[], discs?: Par
     exact: async (name) => resources.get(name), cues: async () => cues,
     read: (resource) => resource.read(), decodeText: decodePlainText, checkpoint: async () => {} }, discs)
 }
+
+test('a mixed-width game BIN plays only the selected stereo sectors across stored and generated gaps', async () => {
+  for (const [mode, width, type] of [['MODE1/2048', 2048, 'BINARY'], ['MODE2/2048', 2048, 'BINARY'],
+    ['MODE2/2336', 2336, 'MOTOROLA']] as const) {
+    const cue = encode(`FILE "game.bin" ${type}\nTRACK 01 ${mode}\nINDEX 01 00:00:00\n` +
+      'TRACK 02 AUDIO\nINDEX 00 00:00:03\nINDEX 01 00:00:04\nPOSTGAP 00:00:01\n' +
+      'TRACK 03 AUDIO\nPREGAP 00:00:01\nINDEX 00 00:00:06\nINDEX 01 00:00:07'),
+      prefix = 3 * width, pcm = raw(6, type === 'BINARY'), bytes = Buffer.concat([Buffer.alloc(prefix, 0x55), pcm]),
+      reads: [number, number][] = [], data: Resource = { name: 'game.bin', size: bytes.length, source: {
+        size: bytes.length, async read(at, length) { reads.push([at, length]); return bytes.subarray(at, at + length) },
+      }, async read() { throw new Error('Mixed game BIN must remain range-backed') } },
+      sheet: Resource = { name: 'game.cue', size: cue.length, async read() { return cue } },
+      discs = new CddaDiscs({ currentDirectory: '', exists: async () => false, cues: async () => [sheet.name],
+        exact: async name => name === sheet.name ? sheet : name === data.name ? data : undefined,
+        read: file => file.read(), decodeText: decodePlainText, checkpoint: async () => {} }),
+      sources = new AudioResourceSources(async () => {})
+    try {
+      for (const [track, expected] of [[2, [-.5, .125, 0, 0, -.125]], [3, [.25, -.5]]] as const) {
+        const lease = await openCddaSelection((await discs.prepare('D:' + track))!, sources, () => true)
+        try {
+          const decoder = await openCddaPcmSource(lease.source, lease.cdda, {}, openPortablePcmSource)
+          try {
+            assert.equal(decoder.info.sampleCount, expected.length * 588)
+            for (const sector of expected.keys()) {
+              const [left, right] = await decoder.read(sector * 588 + 587, 1)
+              assert.equal(left![0], expected[sector]); assert.equal(right![0], expected[sector]! / 2)
+            }
+            const cross = await decoder.read(587, 2)
+            assert.deepEqual([...cross[0]!], expected.slice(0, 2))
+          } finally { await decoder.close() }
+        } finally { lease.release() }
+      }
+      assert(reads.length > 0)
+      assert(reads.every(([at, length]) => at >= prefix + 2352 && at + length <= bytes.length))
+      assert.deepEqual(sources.inspect(), { bufferedBytes: 0, leases: 0 })
+    } finally { discs.dispose(); sources.dispose() }
+
+    // A short final audio sector must never be completed from adjacent data.
+    const truncated = resolver({ 'game.cue': cue, 'game.bin': bytes.subarray(0, bytes.length - 1) }, ['game.cue']),
+      pool = new AudioResourceSources(async () => {})
+    try {
+      const last = await truncated.prepare('D:3')
+      await assert.rejects(openCddaSelection(last!, pool, () => true), /partial audio sector/)
+      assert.deepEqual(pool.inspect(), { bufferedBytes: 0, leases: 0 })
+    } finally { truncated.dispose(); pool.dispose() }
+  }
+})
 
 test('CD de-emphasis follows the track flags through postgap and the following INDEX 00, including random reads', async () => {
   const cue = encode('FILE music.bin BINARY\nTRACK 01 AUDIO\nFLAGS DCP PRE\nINDEX 01 00:00:01\nPOSTGAP 00:00:01\n' +

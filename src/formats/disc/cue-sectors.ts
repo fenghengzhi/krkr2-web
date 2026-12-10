@@ -1,13 +1,11 @@
 import type { ByteSource } from '../../engine/ports/storage.ts'
-import type { CueSheet } from '../audio/cue.ts'
+import { cueFileLayout, type CueSheet } from '../audio/cue.ts'
 import { descrambleCdSectors } from './cd-scrambler.ts'
 import { isRawForm2Sector, type RawForm2Sectors } from './track.ts'
 import { writeMode2Header } from './xa-sector.ts'
 
 const rawBytes = 2352, maximumRead = 64 * 1024 * 1024
 interface Extent { start: number; end: number; byteOffset: number; source: ByteSource; stride: number }
-const widths = new Map([['AUDIO', 2352], ['MODE1/2048', 2048], ['MODE1/2352', 2352],
-  ['MODE2/2336', 2336], ['MODE2/2352', 2352], ['CDI/2352', 2352]])
 
 /** Absolute time of sector zero of the FILE containing the ISO track, before
  * adding the generated gaps in that FILE. Earlier tracks can only be audio. */
@@ -44,15 +42,15 @@ export function cueForm2Sectors(sheet: CueSheet, files: readonly (ByteSource | u
     if (!tracks.length) continue
     if (file.type !== 'BINARY' && file.type !== 'MOTOROLA') break
     const source = files[fileIndex]
-    if (!source || tracks.some(track => !widths.has(track.mode))) break
+    if (!source) break
+    const layout = cueFileLayout(tracks)
+    if (!layout) break
     if (!Number.isSafeInteger(source.size) || source.size < 0) throw new Error('Invalid CUE sector source size')
-    let inserted = 0, fileSector = 0, fileByte = 0
-    for (const [index, track] of tracks.entries()) {
-      const stride = widths.get(track.mode)!, first = track.indices.get(1)!, next = tracks[index + 1]
-      // A recorded INDEX 00 is stored using the incoming track's sector size.
-      // A generated gap changes only the disc address, never the byte offset.
+    let inserted = 0, lastSector = 0
+    for (const [index, { track, stride, sector: fileSector, byte: fileByte }] of layout.entries()) {
+      const first = track.indices.get(1)!
       const available = fileSector + Math.floor((source.size - fileByte) / stride)
-      const end = next?.indices.get(0) ?? next?.indices.get(1) ?? Math.min(available,
+      const end = layout[index + 1]?.sector ?? Math.min(available,
         sheet.files.length === 1 ? sheet.leadOut ?? Infinity : Infinity)
       if (!Number.isSafeInteger(first) || first < fileSector || !Number.isSafeInteger(end) || end < first || end > available)
         throw new Error('CUE track has no complete physical sector range')
@@ -61,11 +59,10 @@ export function cueForm2Sectors(sheet: CueSheet, files: readonly (ByteSource | u
       if (track === volume) origin = start
       if (file.type === 'BINARY' && (track.mode === 'MODE2/2352' || track.mode === 'MODE2/2336') && first < end)
         extents.push({ start, end: discEnd + inserted + end, byteOffset: fileByte + (first - fileSector) * stride, source, stride })
-      fileByte += (end - fileSector) * stride
-      fileSector = end
+      lastSector = end
       inserted += track.postgap
     }
-    discEnd += fileSector + inserted
+    discEnd += lastSector + inserted
     if (!Number.isSafeInteger(discEnd)) throw new Error('CUE disc address exceeds exact sector arithmetic')
   }
   if (origin === undefined || !extents.length) return
