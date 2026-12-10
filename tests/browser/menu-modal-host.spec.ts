@@ -218,7 +218,7 @@ const parent = '.game-window[data-window-id="11"]',
   overlay = '.game-menu-overlay',
   popup = '.game-menu-popup'
 
-test('a chapter popup stays usable on resize, including a second-level submenu and right-button dismissal', async ({ page }) => {
+test('a chapter popup stays usable on resize, including a second-level submenu and right-button dismissal', async ({ page }, info) => {
   const errors = await launch(page), menu = page.locator(popup)
   await page.setViewportSize({ width: 850, height: 520 })
   await page.locator(parent + ' canvas').focus()
@@ -249,7 +249,23 @@ test('a chapter popup stays usable on resize, including a second-level submenu a
   await expect(menu).toBeVisible()
   const corner = await menu.boundingBox()
   expect(corner!.x).toBe(0); expect(corner!.y).toBe(0)
-  await page.mouse.click(470, 310, { button: 'right' }); await expect(menu).toHaveCount(0)
+  const outside = await page.locator(`${overlay}[data-window-id="11"][data-request-id="66"]`).evaluate(element => {
+    const bounds = element.getBoundingClientRect(), panel = element.querySelector('.game-menu-popup')!.getBoundingClientRect(),
+      points = [{ x: 470, y: 310 }, { x: bounds.left + bounds.width / 2, y: (panel.bottom + bounds.bottom) / 2 }]
+        .map(point => {
+          const hit = document.elementFromPoint(point.x, point.y)
+          return { ...point, backdrop: hit === element,
+            insidePanel: point.x >= panel.left && point.x < panel.right && point.y >= panel.top && point.y < panel.bottom,
+            hit: hit && { tag: hit.tagName, className: hit.getAttribute('class') } }
+        })
+    return { points, chosen: points.find(point => point.backdrop && !point.insidePanel), bounds: bounds.toJSON(), panel: panel.toJSON(),
+      viewport: [innerWidth, innerHeight], client: [document.documentElement.clientWidth, document.documentElement.clientHeight] }
+  })
+  await info.attach('popup-dismiss-pointer', { body: JSON.stringify(outside), contentType: 'application/json' })
+  // Keep the historical point whenever it reaches this request's backdrop.
+  // A scrollbar or another surface must not stand in for an outside click.
+  expect(outside.chosen).toBeDefined(); expect(outside.chosen!.backdrop).toBe(true); expect(outside.chosen!.insidePanel).toBe(false)
+  await page.mouse.click(outside.chosen!.x, outside.chosen!.y, { button: 'right' }); await expect(menu).toHaveCount(0)
   expect(await page.evaluate(() => window.menuModalHost.actions().at(-1))).toEqual(
     { type: 'dismiss', windowId: 11, popup: { windowId: 11, requestId: 66 } })
   await page.evaluate(() => {

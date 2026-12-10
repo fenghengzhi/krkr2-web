@@ -28,6 +28,10 @@ const cursors: Record<number, string> = {
   [-22]: 'move',
   1: 'vertical-text',
 }
+function deletionKey(inputType: string): number | undefined {
+  if (inputType === 'deleteContentBackward') return 8
+  if (inputType === 'deleteContentForward') return 46
+}
 export function virtualKey(event: Pick<KeyboardEvent, 'key' | 'code' | 'keyCode'>): number {
   if (event.key === 'Shift') return 16
   if (event.key === 'Control') return 17
@@ -310,6 +314,21 @@ export class BrowserInput {
       options,
     )
     this.text.addEventListener(
+      'beforeinput',
+      (event) => {
+        const inputEvent = event as InputEvent, key = deletionKey(inputEvent.inputType)
+        if (key === undefined || event.defaultPrevented || this.composing || inputEvent.isComposing || !this.keyboard()) return
+        // The game owns the text and selection. Its textarea can already be
+        // empty, in which case this editing intention produces no input event.
+        if (event.cancelable) event.preventDefault()
+        if (this.pressed.has(key)) return
+        this.push({ type: 'keyDown', key, shift: 0 })
+        if (key === 8) this.push({ type: 'text', text: '\b' })
+        this.push({ type: 'keyUp', key, shift: 0 })
+      },
+      options,
+    )
+    this.text.addEventListener(
       'input',
       (event) => {
         if (!this.keyboard()) {
@@ -318,6 +337,12 @@ export class BrowserInput {
         }
         const inputEvent = event as InputEvent
         if (this.composing || inputEvent.isComposing) return
+        if (deletionKey(inputEvent.inputType) !== undefined) {
+          // A noncancelable deletion may still change the DOM. Its remaining
+          // text is not a new insertion into the game.
+          this.text.value = ''
+          return
+        }
         const value = this.text.value,
           compositionInput =
             !inputEvent.inputType ||

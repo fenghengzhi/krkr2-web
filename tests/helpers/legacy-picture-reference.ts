@@ -14,8 +14,9 @@ interface DisplayFrame {
 /** Hosted system decoders observe the produced MP4 independently of the WASM
  * converter and the Web MP4 reader. Do not generate timestamps, change the
  * frame rate, or scale the picture: all 100 authored frames must survive. */
-export function inspectLegacyPictures(moviePath: string, sourceTimes: readonly number[], observation: Record<string, unknown>) {
-  const width = 96, height = 64, expectedFrames = 100, frameBytes = width * height * 4,
+export function inspectLegacyPictures(moviePath: string, sourceTimes: readonly number[], observation: Record<string, unknown>,
+  width = 96, height = 64) {
+  const expectedFrames = 100, frameBytes = width * height * 4,
     probe = ['-v', 'error', '-select_streams', 'v:0', '-show_frames',
       '-show_entries', 'frame=pts_time,best_effort_timestamp_time,width,height', '-of', 'json', moviePath],
     decode = ['-v', 'error', '-i', moviePath, '-map', '0:v:0', '-threads:v', '1', '-vsync', '0', '-pix_fmt', 'rgba', '-f', 'rawvideo', 'pipe:1'],
@@ -48,7 +49,7 @@ export function inspectLegacyPictures(moviePath: string, sourceTimes: readonly n
     const parsed = JSON.parse(metadata.toString('utf8')) as { frames?: DisplayFrame[] }
     assert(Array.isArray(parsed.frames), 'Independent ffprobe must report display frames')
     report.probedFrames = parsed.frames
-    const rgba = run('ffmpeg', decode, '.picture-decode', 8 * 1024 ** 2, 60000)
+    const rgba = run('ffmpeg', decode, '.picture-decode', Math.max(8 * 1024 ** 2, frameBytes * expectedFrames + 4096), 60000)
     report.bytes = rgba.length; report.sha256 = hash(rgba); report.decodedFrames = rgba.length / frameBytes
     if (report.probedFrames.length !== expectedFrames)
       report.failures.push(`Display timestamps: ${report.probedFrames.length} / ${expectedFrames}`)
@@ -61,7 +62,7 @@ export function inspectLegacyPictures(moviePath: string, sourceTimes: readonly n
         row: typeof report.frames[number] = { index, expectedCode: index, expectedTime: sourceTimes[index],
           sha256: hash(pixels), center: Array.from(pixels.subarray(center, center + 4)), errors }
       report.frames.push(row)
-      try { row.code = legacyFrameCode(pixels) } catch (error) { errors.push(String(error)) }
+      try { row.code = legacyFrameCode(pixels, width, height) } catch (error) { errors.push(String(error)) }
       if (row.code !== index) errors.push(`Picture marker: ${row.code} / source frame ${index}`)
       if (!timestamp || timestamp.width !== width || timestamp.height !== height)
         errors.push(`Display frame dimensions: ${timestamp?.width}x${timestamp?.height} / ${width}x${height}`)

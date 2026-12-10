@@ -53,6 +53,7 @@ export interface LegacyMediaModule {
     mount(filesystem: unknown, options: { blobs: { name: string; data: Blob }[] }, mountpoint: string): void
     unmount(path: string): void
     open(path: string, flags: string): { node: LegacyFsNode }
+    read(stream: { node: LegacyFsNode }, buffer: Uint8Array, offset: number, length: number, position: number): number
     close(stream: unknown): void
     unlink(path: string): void
     writeFile(path: string, bytes: Uint8Array): void

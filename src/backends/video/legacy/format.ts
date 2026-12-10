@@ -18,7 +18,10 @@ export function movieStorageExtension(name: string): string {
 export function legacyVideoFormat(name: string): LegacyVideoFormat | undefined {
   switch (movieStorageExtension(name)) {
     case '.mpg':
-    case '.mpeg': return 'mpeg'
+    case '.mpeg':
+    // Stock dsmovie::ParseVideoType selects MPEG1VideoCD for .dat. Sector
+    // containers use the converter's read-only MPEG user-data view.
+    case '.dat': return 'mpeg'
     case '.mpv':
     case '.m1v': return 'mpegvideo'
     case '.avi': return 'avi'

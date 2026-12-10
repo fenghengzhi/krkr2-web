@@ -58,6 +58,8 @@ for (const group of [
     required: ['legacy-msvideo1.avi', 'legacy-div3.avi', 'legacy-msvideo1-mulaw.avi'] },
   { label: 'MPEG-2 with selectable AC-3 and DVD LPCM', reference: 'dvd-audio-reference.json', output: 'dvd-audio',
     required: ['legacy-bilingual.mpg'] },
+  { label: 'PAL Video CD MPEG payload and raw or RIFF CDXA sectors', reference: 'vcd-reference.json', output: 'vcd',
+    required: ['legacy-vcd.mpg', 'legacy-vcd#opening.DAT', 'legacy-vcd-raw.dat'] },
 ]) test(`the actual single-thread legacy WASM decodes authored ${group.label} into complete selectable MP4 timelines`, { timeout: 600000 }, async () => {
   const directory = resolve('.generated/legacy-media'), fixtures = resolve('out/verification/video-tracks'),
     output = resolve('out/ci', group.output), hash = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex'),
@@ -189,8 +191,8 @@ for (const group of [
       // A timestamp mismatch must retain the independent picture/PCM result
       // too, rather than hide whether frames or sound survived conversion.
       try { assert.deepEqual(timingFailures, []) } catch (error) { decodedFailures.push(error) }
-      if (['windows-media', 'wmv9', 'vc1', 'quicktime', 'avi-adpcm', 'dvd-audio'].includes(group.output)) try {
-        const picture = inspectLegacyPictures(moviePath, entry.normalizedVideoTimes, observation)
+      if (['windows-media', 'wmv9', 'vc1', 'quicktime', 'avi-adpcm', 'dvd-audio', 'vcd'].includes(group.output)) try {
+        const picture = inspectLegacyPictures(moviePath, entry.normalizedVideoTimes, observation, reference.width, reference.height)
         if (bitmap) for (const frame of picture.frames) {
           const expected = legacyVideoColors[frame.index < 40 ? 0 : frame.index < 70 ? 1 : 2]
           for (let channel = 0; channel < 3; channel++)
@@ -240,6 +242,15 @@ for (const group of [
       observation.matched = true
     } catch (error) { observation.error = String(error); failures.push(error) }
     finally { observation.log = log }
+  }
+  if (group.output === 'vcd') {
+    const log: string[] = [], engine = await factory({ wasmBinary, noInitialRun: true,
+      print: line => log.push(line), printErr: line => log.push(line), locateFile: name => resolve(directory, name) })
+    try {
+      assert.throws(() => convertLegacyMovie(engine, new TextEncoder().encode('ordinary chapter data, not a movie'), 'mpeg', log),
+        /Legacy movie conversion failed/)
+      observations.push({ input: 'non-video.dat', rejected: true, log })
+    } catch (error) { observations.push({ input: 'non-video.dat', error: String(error), log }); failures.push(error) }
   }
   writeFileSync(resolve(output, 'comparison.json'), JSON.stringify({ complete: !failures.length, manifest, cinepak: reference.cinepak,
     scope: 'Real pinned WASM decoding and encoding, independent source timestamps and system FFmpeg audio readback. Windows Media, QuickTime, ADPCM/G.711 AVI and bilingual MPEG check all 100 picture markers and display timestamps within 0.1 ms. H.264 with PCM or G.711 retains every encoded video packet and timestamp; G.711 sound is independently decoded from the AAC output. Bilingual MPEG also checks independent silence and tone windows for each decoded audio track.',

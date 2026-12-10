@@ -32,7 +32,8 @@ test('legacy movie conversion retains the game name and sends owned MP4 bytes an
   const routes = [['op.MPG?mode=1', 'mpeg'], ['opening.mpeg', 'mpeg'], ['disc.xp3>cut.MPV', 'mpegvideo'],
     ['ending.m1v', 'mpegvideo'], ['video/opening.AVI', 'avi'], ['opening.WMV?width=96', 'asf'],
     ['data.xp3>video/intro.asf', 'asf'], ['movie.wma', 'asf'],
-    ['disc#1.xp3>chapter#2/end#1.AVI?scene=last', 'avi']] as const
+    ['disc#1.xp3>chapter#2/end#1.AVI?scene=last', 'avi'],
+    ['disc#1.xp3>mpegav/AVSEQ01.DAT?chapter=1', 'mpeg']] as const
   const seen: LegacyVideoFormat[] = [], input = Uint8Array.of(0, 0, 1, 0xba, 3, 4)
   const f = transport(async (data, format, signal) => {
     signal.throwIfAborted()

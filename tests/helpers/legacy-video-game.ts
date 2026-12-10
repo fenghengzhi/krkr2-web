@@ -42,11 +42,11 @@ export const legacyVideoColors = [[220, 30, 30], [25, 210, 35], [30, 45, 220]] a
 
 /** Author markers are intentionally coarse enough to survive MPEG/JPEG and
  * H.264 conversion. They identify every frame without fixed decoded bytes. */
-export function legacyFrameCode(pixels: ArrayLike<number>): number {
-  if (pixels.length !== 96 * 64 * 4) throw new Error('Wrong legacy movie frame dimensions')
+export function legacyFrameCode(pixels: ArrayLike<number>, width = 96, height = 64): number {
+  if (pixels.length !== width * height * 4) throw new Error('Wrong legacy movie frame dimensions')
   let code = 0
   for (let bit = 0; bit < 7; bit++) {
-    const at = (52 * 96 + 12 + bit * 12) * 4,
+    const at = (52 * width + 12 + bit * 12) * 4,
       level = (pixels[at]! + pixels[at + 1]! + pixels[at + 2]!) / 3
     if (level > 180) code |= 1 << bit
     else if (level > 70) throw new Error(`Ambiguous legacy frame marker at bit ${bit}: ${level}`)

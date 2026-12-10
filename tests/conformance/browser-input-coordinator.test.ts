@@ -1857,6 +1857,43 @@ test('ordinary input uses the Window route while composition retains exact Layer
   }
 })
 
+test('editing intentions deliver one deletion through the focused window outside composition', async () => {
+  const f = fixture(), editor = f.textareas[0]!
+  try {
+    f.coordinator.setInput(101, inputView({ keyboardRoute: {
+      windowId: 101, revision: 12, inputRevision: 50, focused: 11, imeMode: 1,
+    } }))
+    f.coordinator.focus(101)
+    assert.equal(f.dispatch(f.textareas[1]!, 'beforeinput', { inputType: 'deleteContentBackward' }).defaultPrevented, false)
+    f.dispatch(editor, 'compositionstart')
+    assert.equal(f.dispatch(editor, 'beforeinput', { inputType: 'deleteContentBackward' }).defaultPrevented, false)
+    f.dispatch(editor, 'compositionend', { data: '' })
+    assert.equal(f.dispatch(editor, 'beforeinput', { inputType: 'deleteWordBackward' }).defaultPrevented, false)
+
+    assert(f.dispatch(editor, 'beforeinput', { inputType: 'deleteContentBackward' }).defaultPrevented)
+    const key = { key: 'Delete', code: 'Delete', keyCode: 46 }
+    f.dispatch(editor, 'keydown', key)
+    assert(f.dispatch(editor, 'beforeinput', { inputType: 'deleteContentForward' }).defaultPrevented)
+    f.dispatch(editor, 'keyup', key)
+
+    editor.dispatchEvent(Object.assign(new Event('beforeinput'), { inputType: 'deleteContentForward' }))
+    editor.value = 'remaining DOM text'
+    f.dispatch(editor, 'input', { inputType: 'deleteContentForward' })
+    await settle()
+    assert.equal(editor.value, '')
+    assert.deepEqual(f.packets.flatMap(packet => {
+      if (packet.type !== 'text' && packet.type !== 'keyDown' && packet.type !== 'keyUp') return []
+      assert.equal(packet.windowId, 101)
+      assert.equal(packet.keyboardInputRevision, 50)
+      return [[packet.type, packet.type === 'text' ? packet.text : packet.key]]
+    }), [
+      ['keyDown', 8], ['text', '\b'], ['keyUp', 8],
+      ['keyDown', 46], ['keyUp', 46], ['keyDown', 46], ['keyUp', 46],
+    ])
+    assert.deepEqual(f.errors, [])
+  } finally { f.close() }
+})
+
 test('host action keyup tails cannot enter a restored game but isolated keyups still can', async () => {
   const f = fixture(),
     editor = f.canvas(),

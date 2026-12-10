@@ -404,6 +404,7 @@ jobs:
       mpeg2-xvid-fixtures: ${{ steps.mpeg2-xvid-fixtures.outcome }}
       avi-adpcm-fixtures: ${{ steps.avi-adpcm-fixtures.outcome }}
       dvd-audio-fixtures: ${{ steps.dvd-audio-fixtures.outcome }}
+      vcd-fixtures: ${{ steps.vcd-fixtures.outcome }}
       large-dib-fixtures: ${{ steps.large-dib-fixtures.outcome }}
       deflate64-fixtures: ${{ steps.deflate64-fixtures.outcome }}
       lzma-fixtures: ${{ steps.lzma-fixtures.outcome }}
@@ -635,6 +636,10 @@ jobs:
           generateLargeDibFixture(directory)
           JS
           gzip -n out/verification/video-tracks/legacy-large-dib.avi
+      - name: Author and independently read PAL Video CD payload and RIFF CDXA sectors
+        id: vcd-fixtures
+        continue-on-error: true
+        run: node scripts/generate-vcd-video-fixtures.mjs 2>&1 | tee out/ci/vcd-fixtures.log
       - name: Encode and independently decode long Vorbis music
         id: long-vorbis-fixture
         continue-on-error: true
@@ -819,7 +824,7 @@ jobs:
         if: >-
           ${{ !cancelled() && (steps.quicktime-fixtures.outcome == 'success' || steps.quicktime-fixtures.outcome == 'failure' ||
           steps.wmv9-readback.outcome == 'failure' || steps.vc1-readback.outcome == 'failure' ||
-          hashFiles('out/verification/video-tracks/windows-media-reference.json', 'out/verification/video-tracks/avi-adpcm-reference.json') != '') }}
+          hashFiles('out/verification/video-tracks/windows-media-reference.json', 'out/verification/video-tracks/avi-adpcm-reference.json', 'out/verification/video-tracks/vcd-reference.json') != '') }}
         with:
           name: independent-cutscene-readback
           path: |
@@ -840,6 +845,8 @@ jobs:
             out/verification/video-tracks/avi-adpcm-reference.json
             out/verification/video-tracks/legacy-msvideo1*.avi
             out/verification/video-tracks/legacy-div3.avi
+            out/verification/video-tracks/vcd*
+            out/verification/video-tracks/legacy-vcd*
           if-no-files-found: error
           retention-days: 90
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
@@ -1113,6 +1120,11 @@ jobs:
         env:
           FIXTURE_OUTCOME: ${{ needs.build.outputs.large-dib-fixtures }}
         run: test "$FIXTURE_OUTCOME" = success
+      - name: Require complete Video CD payload and sector references
+        if: ${{ !cancelled() }}
+        env:
+          FIXTURE_OUTCOME: ${{ needs.build.outputs.vcd-fixtures }}
+        run: test "$FIXTURE_OUTCOME" = success
 
   cutscene-conversion:
     name: Check Windows Media, QuickTime and AVI game cutscenes after WebAssembly conversion
@@ -1142,7 +1154,7 @@ jobs:
       - name: Check original movie routing and decode each converted MP4 with the system reader
         run: |
           mkdir -p out/ci
-          node --import tsx --test --test-name-pattern='ASF with WMV1|Windows Media 9|VC-1 Advanced Profile|QuickTime|AVI with MS Video 1' tests/conformance/legacy-media.test.ts tests/conformance/legacy-video-port.test.ts 2>&1 | tee out/ci/cutscene-comparison.log
+          node --import tsx --test --test-name-pattern='ASF with WMV1|Windows Media 9|VC-1 Advanced Profile|QuickTime|AVI with MS Video 1|PAL Video CD|CDXA|legacy movie conversion retains' tests/conformance/legacy-media.test.ts tests/conformance/legacy-video-port.test.ts tests/conformance/video-cd.test.ts 2>&1 | tee out/ci/cutscene-comparison.log
       - name: Compare selected video frames and audio samples in fragments with inherited offsets
         if: ${{ !cancelled() }}
         run: |

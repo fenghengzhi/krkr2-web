@@ -60,7 +60,18 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
       await focus()
       await page.keyboard.type('TEMP')
       await page.keyboard.press('Control+a', { delay: 200 })
-      await page.keyboard.type('ALICE')
+      await page.keyboard.type('ALICXEX')
+      const deleteFromKeyboard = async (inputType: 'deleteContentBackward' | 'deleteContentForward') => {
+        const cancelled = await keyboard.evaluate((element, inputType) => {
+          const event = new InputEvent('beforeinput', { inputType, bubbles: true, cancelable: true })
+          return !element.dispatchEvent(event)
+        }, inputType)
+        expect(cancelled).toBe(true)
+      }
+      await deleteFromKeyboard('deleteContentBackward') // ALICXE|
+      await page.keyboard.press('ArrowLeft')
+      await page.keyboard.press('ArrowLeft')
+      await deleteFromKeyboard('deleteContentForward') // ALIC|E
       // Native EditLayer owns the selection/text; f.hero is only assigned by
       // the stock [commit] after activating Confirm. Tab reaches the original
       // MessageLayer's link through LinkEditLayer.onSearchNextFocusable.
@@ -99,7 +110,7 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
     for (const report of [
       () => info.attach('name-focus-author-source', { body: nameFocusSource + '\n' + nameFocusStory, contentType: 'text/plain' }),
       () => info.attach('name-focus-observations', { body: JSON.stringify({ backend, binary, observations, errors,
-        scope: 'Unmodified KAG template. The authored game checks Layer.focus before offering Confirm. Typing, Control+A, Tab and Enter commit the name. Save, load and restart preserve the chapter. Left Ctrl+F8 changes the hero, right Ctrl+F8 reloads the original bookmark. Console reads observe after key release.' }, null, 2), contentType: 'application/json' }),
+        scope: 'Unmodified KAG template. The authored game checks Layer.focus before offering Confirm. Typing, Control+A and two DOM deletion intentions correct the name. Tab and Enter confirm it. Save, load and restart preserve the chapter. Left Ctrl+F8 changes the hero, right Ctrl+F8 reloads the original bookmark. Console reads observe after key release.' }, null, 2), contentType: 'application/json' }),
       async () => info.attach('name-focus-log', { body: await page.locator('#logs').innerText(), contentType: 'text/plain' }),
     ]) try { await report() } catch (error) { failures.push(error) }
     try {

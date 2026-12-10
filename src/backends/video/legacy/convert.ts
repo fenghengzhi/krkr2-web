@@ -1,5 +1,6 @@
 import { isLegacyVideoFormat, type LegacyVideoFormat, type VideoConversion } from './format.ts'
 import { checkLegacyInputSize, legacyMediaLimits, type LegacyMediaModule } from './module.ts'
+import { videoCdPayload } from '../../../formats/video/video-cd.ts'
 
 /** Paged output avoids MEMFS's geometric growth plus old-buffer copy. MP4's
  * normal seeks and faststart reads use the same bounded random-access file. */
@@ -52,10 +53,32 @@ export function convertLegacyMovie(module: LegacyMediaModule, input: Blob | Uint
   const blob = input instanceof Blob, size = blob ? input.size : input.byteLength
   checkLegacyInputSize(size, blob)
   if (!isLegacyVideoFormat(format)) throw new Error('Invalid legacy movie conversion request')
-  module.FS.mkdir('/input')
+  const fs = module.FS, sourcePath = '/input/source', vcdPath = '/vcd.mpg'
+  let source: ReturnType<typeof fs.open> | undefined, decoderPath = sourcePath
+  fs.mkdir('/input')
   try {
-    if (blob) module.FS.mount(module.WORKERFS, { blobs: [{ name: 'source', data: input }] }, '/input')
-    else module.FS.writeFile('/input/source', input)
+    if (blob) fs.mount(module.WORKERFS, { blobs: [{ name: 'source', data: input }] }, '/input')
+    else fs.writeFile(sourcePath, input)
+    if (format === 'mpeg') {
+      const stream = fs.open(sourcePath, 'r')
+      source = stream
+      const payload = videoCdPayload(size, (buffer, offset, length, position) =>
+        fs.read(stream, buffer, offset, length, position))
+      if (payload) {
+        const file = fs.open(vcdPath, 'w+')
+        decoderPath = vcdPath
+        try {
+          // MEMFS stat and SEEK_END use usedBytes. The MPEG demuxer reads
+          // this logical file while the original stays in WORKERFS or MEMFS.
+          file.node.usedBytes = payload.size
+          file.node.stream_ops = { ...file.node.stream_ops,
+            read: (_stream, buffer, offset, length, position) => payload.read(buffer, offset, length, position) }
+        } finally { fs.close(file) }
+      } else {
+        fs.close(stream)
+        source = undefined
+      }
+    }
     const output = outputFile(module)
     const status = module.runLegacy([
       '-hide_banner', '-nostdin', '-loglevel', 'error', '-xerror', '-max_alloc', '67108864',
@@ -64,7 +87,7 @@ export function convertLegacyMovie(module: LegacyMediaModule, input: Blob | Uint
       // from the packet order/durations, including the delayed final picture,
       // before the CLI's decoder-flush clock substitutes a nominal next DTS.
       ...(format === 'asf' ? ['-fflags', '+genpts'] : []),
-      '-err_detect', 'explode', '-max_pixels', '16777216', '-max_streams', '16', '-f', format, '-i', '/input/source',
+      '-err_detect', 'explode', '-max_pixels', '16777216', '-max_streams', '16', '-f', format, '-i', decoderPath,
       // CLI applies one input-wide origin, not a separate zero for each track.
       '-map', '0:v', '-map', '0:a?', '-sn', '-dn', '-copyts', '-start_at_zero', '-map_metadata', '-1',
       ...(video === 'copy' ? ['-c:v', 'copy', '-copytb', '1'] : [
@@ -87,7 +110,9 @@ export function convertLegacyMovie(module: LegacyMediaModule, input: Blob | Uint
   } finally {
     // This independent native instance is retired after one call. Preserve
     // the primary codec result if best-effort filesystem cleanup fails.
-    try { if (blob) module.FS.unmount('/input'); else module.FS.unlink('/input/source') } catch {}
+    try { if (source) fs.close(source) } catch {}
+    try { if (decoderPath === vcdPath) fs.unlink(vcdPath) } catch {}
+    try { if (blob) fs.unmount('/input'); else fs.unlink(sourcePath) } catch {}
     try { module.FS.unlink('/output.mp4') } catch {}
   }
 }
