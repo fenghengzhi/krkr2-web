@@ -4,12 +4,18 @@ import type { SessionClient } from '../player/session-client.ts'
 const chooseDirectory = '?'
 
 function sourceDirectories(paths: string[]): string[] {
-  const directories = new Set([''])
+  // readDirectory selects a Windows directory case-insensitively. Represent
+  // it once, including saves whose keys predate the stored game profile.
+  const directories = new Map([['', '']])
   for (const path of paths) {
-    for (let slash = path.indexOf('/'); slash >= 0; slash = path.indexOf('/', slash + 1))
-      directories.add(path.slice(0, slash + 1))
+    let parent = ''
+    for (const component of path.split('/').slice(0, -1)) {
+      const name = parent + component + '/', key = name.toLowerCase()
+      parent = directories.get(key) ?? name
+      directories.set(key, parent)
+    }
   }
-  return [...directories].sort()
+  return [...directories.values()].sort()
 }
 
 export function createSaveTransfer(root: HTMLElement, options: {

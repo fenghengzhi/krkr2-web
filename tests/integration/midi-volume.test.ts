@@ -2,11 +2,12 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { HeadlessAudioBackend } from '../../src/backends/audio/headless.ts'
 import { AudioMixer } from '../../src/engine/media/mixer.ts'
+import { MidiSynth } from '../../src/engine/media/midi-synth.ts'
 import { defaultSoundSettings } from '../../src/engine/ports/audio.ts'
 import { decodeMidi } from '../../src/formats/audio/midi.ts'
 import { AudioClock } from '../helpers/audio.ts'
 import { headless } from '../helpers/headless.ts'
-import { midiVolumeCases, midiVolumeFiles, midiVolumePublicExpected, midiVolumeSource } from '../helpers/midi-volume.ts'
+import { midiVolumeCases, midiVolumeFile, midiVolumeFiles, midiVolumePublicExpected, midiVolumeSource } from '../helpers/midi-volume.ts'
 
 for (const binary of [false, true])
   test(`${binary ? 'bytecode' : 'source'}: real MIDI music uses integer channel volume through open, setters, pause, fade and cleanup`, { timeout: 60000 }, async () => {
@@ -28,6 +29,14 @@ for (const binary of [false, true])
         reference.command({ op: 'load', id: 1, kind: 'midi', asset: decodeMidi(files[`midi-reference-${entry.name}.mid`]!), settings: defaultSoundSettings() })
         reference.command({ op: 'play', id: 1 }); reference.render(expectedL, expectedR)
         clock.advance(20); await session.idle()
+        const full = new MidiSynth(decodeMidi(midiVolumeFile(127))), gain = (entry.output / 127) ** 2
+        let sourcePosition = 0
+        for (let frame = 0; frame < 20; frame++) {
+          full.render(sourcePosition / 44100, 1 / 1000); sourcePosition += 44.1
+          const expected = Math.fround(full.left * gain)
+          assert(Math.abs(left[frame]! - expected) <= Math.abs(expected) * 2e-7 + 1e-12,
+            `${entry.name}: independent device gain at ${frame}`)
+        }
         assert.deepEqual(left.splice(0), Array.from(expectedL), entry.name)
         assert.deepEqual(right.splice(0), Array.from(expectedR), entry.name)
         assert.equal(await session.evaluate('[music.status,music.volume,music.volume2].join(",")'), `play,${entry.volume},${entry.volume2}`)

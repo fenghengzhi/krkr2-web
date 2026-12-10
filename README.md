@@ -6,6 +6,8 @@
 
 当前已跑通真实 TJS 脚本、异步资源读取、XP3/ZIP、图层/像素、浏览器文字、KAGParser、输入/焦点/模态、计时调度、菜单、Wave/MIDI 声音和 MP4 视频。图形部分包含 26 种像素运算、子树透明度、三种内置转场、截图/缩放/仿射、BMP/PNG/TLG 存档与图像缓存；原有 KAG 已跑通对话/选择、历史记录、转场、缩略图保存和刷新读档。**完整图形与系统 API、流式媒体、旧视频编码及商业游戏兼容仍未完成。** 详细行为与限制见 [当前兼容范围](docs/compatibility/current.md)。
 
+第 209 批接入采用 LZMA 压缩的游戏 ZIP，修订跨标签页导入同名存档，以及 MIDI 声道音量和乐句渐弱。本批待托管验证。[209 实现与书签互通结果](docs/decisions/209-lzma-games-save-imports-and-midi.md)
+
 第 208 批修订含当前目录标记的游戏 ZIP、剧情图层的点击范围、标点菜单快捷键和 MP3 光盘配乐跳转后的预读，并补强重开游戏后的书签验收。本批待托管验证。[208 实现与历史结果](docs/decisions/208-game-packages-layer-sizing-and-bookmarks.md)
 
 第 207 批修订托管构建、对白字体、转场通知及书签和配乐验收。第 206 批构建失败，普通游戏作业跳过。最近成功构建的第 200 批普通游戏加载报告为 296 项通过、5 项失败。本批修订待托管验证。[207 实现与托管证据](docs/decisions/207-hosted-build-and-stock-gameplay.md)

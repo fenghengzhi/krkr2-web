@@ -157,6 +157,25 @@ test('native import publishes only a committed batch, preserving later writes ac
   assert.deepEqual((await disk.load()).find((entry) => entry.path.endsWith('/Slot.A'))!.bytes, bytes(11))
 })
 
+test('desktop imports resolve slots written in another tab and keep conflicting imports atomic', async () => {
+  const disk = new MemorySaveStore(), target = new SaveOverlay(disk), otherTab = new SaveOverlay(disk)
+  await target.initialize(); await otherTab.initialize()
+  const directory = 'Game/Saves/'
+  otherTab.write(directory + 'Slot.KDT', bytes(99))
+  otherTab.write(directory + 'Chapter', bytes(42))
+  await otherTab.flush()
+  const original = await disk.load()
+  await assert.rejects(target.import([file('slot.kdt', 7), file('chapter/notes', 8)], directory), /同名/)
+  assert.equal(target.count, 0)
+  assert.deepEqual(await disk.load(), original)
+  await target.import([file('slot.kdt', 7), file('Notes/Player.txt', 8)], directory)
+  assert.deepEqual(target.export(directory), [file('Slot.KDT', 7), file('Notes/Player.txt', 8)])
+  const reopened = new SaveOverlay(disk)
+  await reopened.initialize()
+  assert.deepEqual(reopened.export(directory), [file('Slot.KDT', 7), file('Chapter', 42), file('Notes/Player.txt', 8)])
+  assert.deepEqual(reopened.get(directory + 'SLOT.kdt'), bytes(7))
+})
+
 test('replacing a large original slot and adding its successor uses the final batch size regardless of order', async () => {
   const old = new Uint8Array(33 * 1024 * 1024); old[0] = 41
   let committed: string[] = []

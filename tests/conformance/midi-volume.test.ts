@@ -13,6 +13,45 @@ test('MIDI public volume pairs use the two original integer quantization stages'
     assert.equal(midiBufferVolume(entry.volume, entry.volume2), entry.buffer, entry.name)
 })
 
+test('held MIDI notes use the independent GS/DLS volume and expression attenuation after wire quantization', () => {
+  // DlsUnits.h (Microsoft MIDI 4db4520): each 7-bit controller contributes
+  // 40*log10(value/127) dB. These literal squared fractions independently
+  // scale the same full-controller instrument; no controller-aware reference
+  // synth is used to calculate the expected attenuation.
+  const rows = [
+    { volume: 127, expression: 127, gain: 1 },
+    { volume: 64, expression: 127, gain: 4096 / 16129 },
+    { volume: 127, expression: 32, gain: 1024 / 16129 },
+    { volume: 64, expression: 32, gain: 4194304 / 260144641 },
+    { volume: 1, expression: 127, gain: 1 / 16129 },
+    { volume: 0, expression: 127, gain: 0 },
+    { volume: 127, expression: 0, gain: 0 },
+    { volume: 127, expression: 127, gain: 1 },
+  ]
+  const actual = new MidiSynth(), reference = new MidiSynth()
+  for (const synth of [actual, reference]) {
+    synth.rawMessage({ status: 0xc0, data: [48] })
+    synth.rawMessage({ status: 0xb0, data: [7, 127] })
+    synth.rawMessage({ status: 0x90, data: [69, 100] })
+  }
+  let frame = 0
+  for (const row of rows) {
+    actual.rawMessage({ status: 0xb0, data: [7, row.volume] })
+    actual.rawMessage({ status: 0xb0, data: [11, row.expression] })
+    let audible = false
+    for (let end = frame + 160; frame < end; frame++) {
+      actual.render(frame / 1000, .001); reference.render(frame / 1000, .001)
+      const expected = reference.left * row.gain
+      assert(Math.abs(actual.left - expected) <= 1e-14, `${row.volume}/${row.expression}/${frame}`)
+      assert.equal(actual.right, actual.left)
+      if (!row.gain) assert.equal(actual.left, 0)
+      audible ||= actual.left !== 0
+    }
+    assert.equal(audible, row.gain !== 0)
+    assert.equal(actual.activeNotes, 1, 'Volume changes must not replace or restart the held note')
+  }
+})
+
 test('SMF notes and channel resets produce the same complete PCM as literal rewritten CC7 controls', () => {
   const send = (synth: MidiSynth, status: number, ...data: number[]) => synth.message({ status, data })
   for (const entry of midiVolumeCases) {

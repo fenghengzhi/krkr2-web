@@ -18,6 +18,8 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
         const box = await canvas.boundingBox(); expect(box).not.toBeNull()
         await canvas.click({ position: { x: x * box!.width / 320, y: 30 * box!.height / 60 }, timeout: 5000 })
       }, capture = async (name: string, frequency: number | null) => {
+        if (frequency !== null)
+          await expect.poll(async () => (await nativePhasePosition(page)).snapshot.position).toBeGreaterThan(4410)
         const before = frequency === null
           ? (await phaseCommand(page, { op: 'inspect', id: voiceId! })).snapshot!
           : (await nativePhasePosition(page)).snapshot
@@ -31,9 +33,24 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
           expect(metrics[index]!.nonfinite).toBe(0)
           if (frequency === null) expect(output.channels[index]).toEqual(Array(output.channels[index]!.length).fill(0))
           else {
-            expect(metrics[index]!.rms).toBeGreaterThan(0.01)
+            if (before.volume === 80000) expect(metrics[index]!.rms).toBeGreaterThan(0.01)
             expect(Math.abs(metrics[index]!.spectrum.peakHz - frequency)).toBeLessThanOrEqual(2)
           }
+        }
+        if (frequency !== null) {
+          // The authored CC100 becomes CC79 at volume80000, CC19 at20000.
+          // Keep the quiet fade audible at its independently squared device
+          // gain, rather than requiring the old linear-volume RMS floor.
+          expect([80000, 20000]).toContain(before.volume)
+          const cc = before.volume === 80000 ? 79 : 19, expected = .15 * 100 / 127 * (cc / 127) ** 2,
+            samples = output.channels[0]!
+          let real = 0, imaginary = 0
+          for (let frame = 0; frame < samples.length; frame++) {
+            const angle = 2 * Math.PI * frequency * frame / output.sampleRate
+            real += samples[frame]! * Math.cos(angle); imaginary += samples[frame]! * Math.sin(angle)
+          }
+          const amplitude = 2 * Math.hypot(real, imaginary) / samples.length
+          expect(Math.abs(amplitude / expected - 1)).toBeLessThan(.001)
         }
         return { before, after: output.completionPosition!.observation!.snapshot }
       }

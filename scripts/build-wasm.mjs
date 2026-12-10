@@ -36,7 +36,7 @@ function hashSources(directory) {
   )) {
     const path = `${directory}/${entry.name}`
     // Fonts and image codecs have their own source manifests and WASM assets.
-    if (['native/fonts', 'native/image-zlib', 'native/image-jpeg', 'native/legacy-media', 'native/zip-bzip2', 'third_party/unicode'].includes(path)) continue
+    if (['native/fonts', 'native/image-zlib', 'native/image-jpeg', 'native/legacy-media', 'native/zip-bzip2', 'native/zip-lzma', 'third_party/unicode'].includes(path)) continue
     if (entry.isDirectory()) hashSources(path)
     else if (/\.(c|cc|cpp|h|hpp|inc|y|py|in|txt)$/.test(entry.name)) {
       sourceHasher.update(path + '\0').update(readFileSync(resolve(root, path)))
@@ -133,6 +133,7 @@ console.log(`WASM manifest: ${manifestPath}`)
 // The allocation diagnostics exercise only TJS.
 if (!allocatorDiagnostic) {
   run(process.execPath, ['scripts/build-zip-bzip2.mjs'])
+  run(process.execPath, ['scripts/build-zip-lzma.mjs'])
   run(process.execPath, ['scripts/build-fonts.mjs'])
   if (process.env.KRKR_SEPARATE_PNG_BUILD !== '1')
     run(process.execPath, ['scripts/build-image-zlib.mjs'])

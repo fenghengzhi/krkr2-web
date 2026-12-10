@@ -4,8 +4,9 @@ import { test, expect } from '../helpers/library-browser.ts'
 import { customEntryBootstrap, customEntryDistribution, customEntryObserver, customEntryPaths, customEntryStory } from '../helpers/custom-entry-distribution.ts'
 import { distributionZip, member } from '../helpers/deflated-distribution.ts'
 import { bzip2GameInput } from '../helpers/bzip2-game.ts'
+import { lzmaGameInput } from '../helpers/lzma-game.ts'
 
-for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true]) for (const container of ['zip', 'sfx', 'deflate64', 'bzip2', 'siblings'] as const)
+for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true]) for (const container of ['zip', 'sfx', 'deflate64', 'bzip2', 'lzma', 'siblings'] as const)
   test(`${backend}/${binary ? 'bytecode' : 'source'}/${container}: a chosen ZIP entry launches the original game and retains its route when reopened from the library`, async ({ page }, info) => {
     test.setTimeout(150000)
     const failures: unknown[] = [], errors: string[] = [], observations: unknown[] = []
@@ -14,6 +15,7 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true]) 
     await page.goto(`/?backend=${backend}`)
     test.skip(backend === 'jspi' && !await page.evaluate(() => 'Suspending' in WebAssembly), 'JSPI unavailable')
     const fixture = container === 'bzip2' ? await bzip2GameInput(binary)
+      : container === 'lzma' ? await lzmaGameInput(binary)
       : await customEntryDistribution(binary, container === 'siblings' ? 'zip' : container),
       title = `Custom entry ${backend} ${binary ? 'compiled' : 'source'} ${container}`,
       item = page.locator('.library-game').filter({ has: page.getByRole('heading', { name: title, exact: true }) }),
@@ -42,7 +44,7 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true]) 
       await expect(canvas).toHaveCount(1)
       await expect(canvas).toHaveAttribute('width', '640'); await expect(canvas).toHaveAttribute('height', '480')
       expect(await read('customPaths()')).toBe(customEntryPaths)
-      if (container === 'bzip2') expect(await read('(function(){var bookmark=Scripts.evalStorage(System.exePath+"Reference/native-bookmark.tjs");' +
+      if (container === 'bzip2' || container === 'lzma') expect(await read('(function(){var bookmark=Scripts.evalStorage(System.exePath+"Reference/native-bookmark.tjs");' +
         'return [bookmark.curLabel,bookmark.macroArgs[0].actor,bookmark.callStack.count].join("|");})()')).toBe('*chapter|Alice|1')
     }
     const state = async (progress: number, visits: number, choice = false) => {
@@ -161,7 +163,7 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true]) 
     } catch (error) { failures.push(error) }
     for (const report of [
       () => info.attach('custom-entry-observations', { body: JSON.stringify({ input: fixture.evidence, observations, errors,
-        scope: 'Player-selected ZIP startup, including sibling packages and notes, inert MZ-prefixed EXE, shared 7-Zip Deflate64 and Python BZIP2 input, unmodified original KAG system, real route/save/load links, frozen library project/entry/backend despite editing the next import before saving, and unchanged native bookmark bytes after a full refresh. The BZIP2 release also reads an unchanged fixed SDK parser bookmark. The host never executes the input stub.' }, null, 2), contentType: 'application/json' }),
+        scope: 'Player-selected ZIP startup, including sibling packages and notes, inert MZ-prefixed EXE, shared 7-Zip Deflate64 and independently authored Python BZIP2/LZMA input, unmodified original KAG system, real route/save/load links, frozen library project/entry/backend despite editing the next import before saving, and unchanged native bookmark bytes after a full refresh. The BZIP2 and LZMA releases also read an unchanged fixed SDK parser bookmark. The host never executes the input stub.' }, null, 2), contentType: 'application/json' }),
       () => info.attach('custom-entry-input', { body: fixture.bytes, contentType: fixture.mimeType }),
       () => info.attach('custom-entry-source', { body: customEntryBootstrap + '\n' + customEntryStory + '\n' + customEntryObserver, contentType: 'text/plain' }),
       async () => info.attach('custom-entry-logs', { body: await page.locator('#logs').innerText(), contentType: 'text/plain' }),

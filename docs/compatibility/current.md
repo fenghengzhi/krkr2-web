@@ -1,5 +1,7 @@
 # 当前实现范围
 
+ZIP 读取器已接入 LZMA（方法 14），供游戏发行包和桌面存档使用。整文件读取上限为 64 MiB，更大的成员可以分段读取，首次读取需完成成员 CRC 校验。当前实现的有效字典上限为 32 MiB。第 209 批另修订了多标签页导入同名存档和 MIDI 音量，托管结果待回收。[第 209 批范围与证据](../decisions/209-lzma-games-save-imports-and-midi.md)
+
 原版 KRKR2 中，如果转场在脚本设置 `System.eventDisabled=true` 期间结束，画面仍会切换，完成通知会被丢弃。恢复事件后，等待这条通知的 KAG 剧本仍停在 `[wt]`。第 207 批据此修订 Web 转场，并用允许点击跳过的场景验收玩家能否接着读下去。原版行为已有托管记录，Web 结果待回收。[第 207 批原版对照与游玩验收](../decisions/207-hosted-build-and-stock-gameplay.md)
 
 自动模式可按入口脚本识别自行命名的 XP3，也可显式选择 ZIP 中某个 XP3。第 206 批同时处理分片 MP4 中轨道间继承样本地址的情形。新增行为等待 GitHub-hosted Actions 验收。[实现范围与历史报告](../decisions/206-named-xp3-and-fragmented-movies.md)

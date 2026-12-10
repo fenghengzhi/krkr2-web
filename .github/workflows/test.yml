@@ -406,6 +406,7 @@ jobs:
       dvd-audio-fixtures: ${{ steps.dvd-audio-fixtures.outcome }}
       large-dib-fixtures: ${{ steps.large-dib-fixtures.outcome }}
       deflate64-fixtures: ${{ steps.deflate64-fixtures.outcome }}
+      lzma-fixtures: ${{ steps.lzma-fixtures.outcome }}
       udf-discs: ${{ steps.udf-discs.outcome }}
       udf-sparable-disc: ${{ steps.udf-sparable-disc.outcome }}
       long-vorbis-fixture: ${{ steps.long-vorbis-fixture.outcome }}
@@ -437,8 +438,9 @@ jobs:
             .generated/wasm
             .generated/fonts
             .generated/zip-bzip2
+            .generated/zip-lzma
             public/licenses/freetype
-          key: kernels-v1-${{ runner.os }}-${{ runner.arch }}-emsdk-6.0.9-${{ hashFiles('native/**', 'third_party/**', 'scripts/build-wasm.mjs', 'scripts/build-fonts.mjs', 'scripts/build-zip-bzip2.mjs', 'public/licenses/bzip2/LICENSE.txt', 'scripts/build-image-zlib.mjs', 'scripts/build-image-jpeg.mjs', 'scripts/prepare-emscripten-ports.py', 'scripts/generate-tvp-messages.py') }}
+          key: kernels-v1-${{ runner.os }}-${{ runner.arch }}-emsdk-6.0.9-${{ hashFiles('native/**', 'third_party/**', 'scripts/build-wasm.mjs', 'scripts/build-fonts.mjs', 'scripts/build-zip-bzip2.mjs', 'public/licenses/bzip2/LICENSE.txt', 'scripts/build-zip-lzma.mjs', 'public/licenses/zip-lzma/LICENSE.txt', 'scripts/build-image-zlib.mjs', 'scripts/build-image-jpeg.mjs', 'scripts/prepare-emscripten-ports.py', 'scripts/generate-tvp-messages.py') }}
       - name: Install native build tools
         if: steps.kernels.outputs.cache-hit != 'true'
         run: |
@@ -473,6 +475,7 @@ jobs:
             .generated/wasm
             .generated/fonts
             .generated/zip-bzip2
+            .generated/zip-lzma
             public/licenses/freetype
           key: ${{ steps.kernels.outputs.cache-primary-key }}
       - uses: ./.github/actions/restore-image-kernel
@@ -522,6 +525,24 @@ jobs:
             out/verification/bzip2-games/readback.json
             out/verification/bzip2-games/author.*.log
             .generated/zip-bzip2/source.json
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 90
+      - name: Author LZMA game releases and desktop save archives with Python
+        id: lzma-fixtures
+        continue-on-error: true
+        timeout-minutes: 8
+        run: |
+          mkdir -p out/verification/lzma-games
+          node --import tsx scripts/generate-lzma-game-fixtures.mjs 2>&1 | tee out/ci/lzma-fixtures.log
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        if: ${{ always() && (steps.lzma-fixtures.outcome == 'success' || steps.lzma-fixtures.outcome == 'failure') }}
+        with:
+          name: lzma-game-authoring
+          path: |
+            out/ci/lzma-fixtures.log
+            out/verification/lzma-games/
+            .generated/zip-lzma/source.json
           include-hidden-files: true
           if-no-files-found: error
           retention-days: 90
@@ -756,7 +777,7 @@ jobs:
             public/licenses/image-zlib public/licenses/image-jpeg public/licenses/legacy-media \
             out/verification/pwa/site-a out/verification/pwa/site-b \
             out/verification/pwa/fixture-artifacts.json out/verification/video-tracks \
-            out/verification/deflate64-games out/verification/bzip2-games \
+            out/verification/deflate64-games out/verification/bzip2-games out/verification/lzma-games \
             out/verification/long-vorbis out/verification/vorbis-speakers \
             out/verification/cdda-aiff out/verification/cdda-mp3 out/verification/cdda-flac out/verification/disc-volumes \
             out/verification/clone-cd-game out/verification/oem-game-disc \
@@ -1181,6 +1202,15 @@ jobs:
       - name: Open BZIP2 game resources and read desktop saves
         if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
         run: node --import tsx --test --test-reporter=tap tests/conformance/zip-bzip2.test.ts | tee out/ci/game-zip-bzip2.tap
+      - name: Open LZMA game resources and read desktop saves
+        if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
+        env:
+          FIXTURE_OUTCOME: ${{ needs.build.outputs.lzma-fixtures }}
+        run: |
+          test "$FIXTURE_OUTCOME" = success
+          sudo apt-get update
+          sudo apt-get install -y liblzma-dev
+          node --import tsx --test --test-reporter=tap tests/conformance/zip-lzma.test.ts | tee out/ci/game-zip-lzma.tap
       - name: Restore external KAG patches and prime conditional music
         if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
         run: |
@@ -1279,6 +1309,8 @@ jobs:
           sudo sysctl -w "kernel.core_pattern=$GITHUB_WORKSPACE/out/native-cores/core.%e.%p" > out/ci/core-pattern.log
       - name: Install the independent media decoder
         run: sudo apt-get install -y ffmpeg
+      - name: Install the independent ZIP LZMA reference encoder
+        run: sudo apt-get install -y liblzma-dev
       - name: Run Node tests
         run: |
           ulimit -c unlimited

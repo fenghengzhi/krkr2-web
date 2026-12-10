@@ -2,6 +2,7 @@ import { BinaryReader } from '../binary/reader.ts'
 import { checkedCrc32 } from '../binary/crc32.ts'
 import { inflateDeflate64 } from './deflate64.ts'
 import { inflateBzip2 } from './bzip2.ts'
+import { inflateZipLzma } from './lzma.ts'
 import { type DeflateRange, DeflateRangePool } from '../binary/deflate-ranges.ts'
 import { MAX_RESOURCE_BYTES } from '../../engine/ports/storage.ts'
 import { normalizePath } from '../../engine/storage/resolver.ts'
@@ -290,7 +291,7 @@ export async function readZip(source: ByteSource, codecs: ZipCodecs,
         const { name, flags, method } = entry
         if (entry.symlink) throw new Error(`ZIP symbolic links are not supported: ${name}`)
         if (flags & 0x2041) throw new Error(`Encrypted ZIP member is not supported: ${name}`)
-        if (method !== 0 && method !== 8 && method !== 9 && method !== 12)
+        if (method !== 0 && method !== 8 && method !== 9 && method !== 12 && method !== 14)
           throw new Error(`Unsupported ZIP compression method ${method}: ${name}`)
         if (flags & ~0x80e) throw new Error(`Unsupported ZIP member flags: ${name}`)
       }
@@ -388,7 +389,9 @@ export async function readZip(source: ByteSource, codecs: ZipCodecs,
       // cancellation never rejects or poisons another reader's shared flight.
       const verifyStored = () => verified ??= Promise.resolve().then(() => scanStored())
       const readable = !entry.symlink && !(entry.flags & ~0x80e) && !(entry.flags & 0x2041)
-      const decode = entry.method === 9 ? inflateDeflate64 : entry.method === 12 ? inflateBzip2 : undefined
+      const decode = entry.method === 9 ? inflateDeflate64 : entry.method === 12 ? inflateBzip2 : entry.method === 14
+        ? (source: ByteSource, offset: number, length: number, check: () => void | Promise<void>) =>
+          inflateZipLzma(source, offset, length, check, entry.size, !!(entry.flags & 2)) : undefined
       const pool = !readable ? undefined : decode
         ? codecs.compressedRanges ?? (memberRanges ??= new DeflateRangePool(decode, false))
         : entry.method === 8 ? codecs.compressedRanges : undefined

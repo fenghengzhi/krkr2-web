@@ -122,7 +122,11 @@ for (const backend of ['asyncify', 'jspi']) for (const legacy of [false, true])
       await info.attach('old-edition-retained-files.json', { body: JSON.stringify(originals), contentType: 'application/json' })
       if (legacy) {
         // Use only the real files produced above. Rebuild the original v1 layout
-        // without the newer reserved-game profile rows, after closing the app.
+        // with one file recorded using a different spelling of its directory.
+        const marker = originals.find((row) => row.path === old.dataDirectory + 'source-only.txt')!
+        expect(marker).toBeDefined()
+        marker.path = old.dataDirectory.toLowerCase() + 'source-only.txt'
+        originals.sort((a, b) => a.path.localeCompare(b.path))
         await page.goto('/wasm/manifest.json')
         const inventory = await page.evaluate(async ({ gameId, rows }) => {
           await new Promise<void>((resolve, reject) => {
@@ -160,7 +164,7 @@ for (const backend of ['asyncify', 'jspi']) for (const legacy of [false, true])
       expect(before.gameId).not.toBe(oldBackup.gameId)
       const targetSlot = desktop, targetNotes = fileBytes(before, next.dataDirectory + 'notes/player.txt'),
         targetOnly = fileBytes(before, next.dataDirectory + 'target-only.txt'), targetOutside = fileBytes(before, next.root + 'outside.txt'),
-        from = originals.filter((file) => file.path.startsWith(old.dataDirectory)),
+        from = originals.filter((file) => file.path.toLowerCase().startsWith(old.dataDirectory.toLowerCase())),
         targetName = (path: string) => next.dataDirectory + path.slice(old.dataDirectory.length),
         existing = new Set([...before.files.map((file) => file.path.toLowerCase()), (next.dataDirectory + 'PORTABLE0.KDT').toLowerCase()]),
         kept = from.filter((file) => existing.has(targetName(file.path).toLowerCase())).length
@@ -177,6 +181,8 @@ for (const backend of ['asyncify', 'jspi']) for (const legacy of [false, true])
       expect(await page.locator('#transfer-directory option').evaluateAll((options) => options.map((option) => (option as HTMLOptionElement).value)))
         .toEqual(expect.arrayContaining(['', old.root, old.dataDirectory, old.dataDirectory + 'notes/']))
       if (legacy) {
+        const paths = await page.locator('#transfer-directory option').evaluateAll(options => options.map(option => (option as HTMLOptionElement).value.toLowerCase()))
+        expect(paths.length).toBe(new Set(paths).size)
         await expect(page.locator('#transfer-directory')).toHaveValue('?')
         await expect(page.locator('#confirm-save-transfer')).toBeDisabled()
         await page.locator('#transfer-directory').selectOption(old.dataDirectory)

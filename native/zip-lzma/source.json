@@ -1,0 +1,11 @@
+{
+  "version": "7-Zip 24.09",
+  "base": "https://raw.githubusercontent.com/ip7z/7zip/24.09/C/",
+  "files": {
+    "LzmaDec.c": "b9ca2b8707400347c75d6fef288d1354a3b4cf93e8da42f26207b8bd4c4d5e59",
+    "LzmaDec.h": "3aaf07b4ae4173a2d103179455dc7089b5ddbc7fc3db3c0e40964a7499c69266",
+    "7zTypes.h": "5de943c886d5d7bbcf16203e9b292a9e7be327b43fe3dfd9f4ad07d6d0870ef6",
+    "Precomp.h": "fea249c753dfbbdd69d9397e91497205452b784279f70cad4658dc567cd2f85f",
+    "Compiler.h": "959dac87ac7109502f6467e910d0722b932176e243153bf8c663479aa8c29b20"
+  }
+}

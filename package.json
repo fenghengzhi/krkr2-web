@@ -6,6 +6,7 @@
   "scripts": {
     "dev": "vite",
     "build:wasm": "node scripts/build-wasm.mjs",
+    "build:zip-lzma": "node scripts/build-zip-lzma.mjs",
     "build:fonts": "node scripts/build-fonts.mjs",
     "typecheck:app": "tsc -p tsconfig.json && tsc -p tsconfig.worker.json && tsc -p tsconfig.engine.json",
     "typecheck:tools": "tsc -p tsconfig.tools.json",

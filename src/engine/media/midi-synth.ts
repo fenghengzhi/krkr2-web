@@ -400,7 +400,14 @@ export class MidiSynth {
       // Original SMF playback rewrites CC7 as integer channelVolume *
       // BufferVolume / 127, including first notes and controller/module resets.
       // The independent raw midiOut synth keeps BufferVolume=127.
-      const value = wave * envelope * note.velocity * c.level * c.expression * 0.15 * this.masterGain
+      // Selected Microsoft GS/DLS controller law: channel volume and
+      // expression each contribute 40*log10(value/127) dB (SynthEngine
+      // 4db4520 UpdateVoice, DlsUnits::ConcaveTransformDb). The equivalent
+      // linear amplitudes are squared; zero remains exact Web silence.
+      // This follows the device side after KRKR's integer CC7 rewrite, not
+      // another sound-buffer gain. Instrument/velocity modeling stays separate.
+      const value = wave * envelope * note.velocity * (c.level * c.level) *
+        (c.expression * c.expression) * 0.15 * this.masterGain
       this.left += value * (c.pan > 0 ? 1 - c.pan : 1)
       this.right += value * (c.pan < 0 ? 1 + c.pan : 1)
     }

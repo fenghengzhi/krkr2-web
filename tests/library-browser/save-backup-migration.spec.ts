@@ -142,6 +142,25 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
       await selectBackup()
       const imported = page.locator('#logs p span').filter({ hasText: /^存档已导入/ })
       await expect(imported).toHaveCount(0)
+      // Another connection to this game's save namespace commits after the
+      // importer has selected the old directory. It uses Windows casing for
+      // a file that existed only in the source edition at session startup.
+      const existingPath = next.dataDirectory + 'Source-Only.TXT'
+      await page.evaluate(async ({ gameId, path }) => {
+        const db = await new Promise<IDBDatabase>((resolve, reject) => {
+          const request = indexedDB.open('krkr2-web', 1)
+          request.onsuccess = () => resolve(request.result)
+          request.onerror = () => reject(request.error)
+        })
+        try {
+          await new Promise<void>((resolve, reject) => {
+            const tx = db.transaction('saves', 'readwrite')
+            tx.oncomplete = () => resolve()
+            tx.onabort = () => reject(tx.error)
+            tx.objectStore('saves').add({ gameId, path, bytes: Uint8Array.of(99), updatedAt: Date.now() })
+          })
+        } finally { db.close() }
+      }, { gameId: before.value.gameId, path: existingPath })
       await page.locator('#import-save-zip-directory').click()
       await expect(imported).toHaveCount(1)
       const after = await backup('current-edition-after-migration.json')
@@ -150,7 +169,9 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
       expect(bytesAt(after.value, next.dataDirectory + 'notes/player.txt')).toEqual(sourceNotes)
       expect(bytesAt(after.value, next.dataDirectory + 'target-only.txt')).toEqual(targetOnly)
       expect(bytesAt(after.value, next.root + 'outside.txt')).toEqual(outside)
-      expect(bytesAt(after.value, next.dataDirectory + 'source-only.txt')).toEqual(bytesAt(exported.value, old.dataDirectory + 'source-only.txt'))
+      const sourceOnly = bytesAt(exported.value, old.dataDirectory + 'source-only.txt')
+      expect(bytesAt(after.value, existingPath)).toEqual(sourceOnly)
+      expect(after.value.files.filter(file => file.path.toLowerCase() === existingPath.toLowerCase())).toHaveLength(1)
       expect(after.value.files.some((file) => file.path.startsWith(old.root) || file.path === next.dataDirectory + 'outside.txt')).toBe(false)
       await page.locator('#pause').click(); await expect(page.locator('#status')).toHaveText('运行中')
       await state('new', 99, 3)
@@ -167,6 +188,8 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
       await ready(next); await state('new', 0, 1, true)
       const reopened = await backup('library-reopened-migrated-backup.json')
       expect(reopened.value.gameId).toBe(before.value.gameId)
+      expect(bytesAt(reopened.value, existingPath)).toEqual(sourceOnly)
+      expect(reopened.value.files.filter(file => file.path.toLowerCase() === existingPath.toLowerCase())).toHaveLength(1)
       expect(bytesAt(reopened.value, next.dataDirectory + 'portable0.kdt')).toEqual(sourceSlot)
       await clickLink(2, '*load'); await state('new', 7, 2)
       expect(await read('transferNotes()')).toBe('notes:7')

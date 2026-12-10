@@ -10,7 +10,7 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
     const failures: unknown[] = [], errors: string[] = [], observations: unknown[] = [],
       half = (8192 / 16383) ** 2, fine = (8193 / 16383) ** 2,
       // Authored wire values and KRKR's floor(100*63/127)=49 owner CC7.
-      gains = [1, half, 0, fine, fine * 49 / 100, fine * 49 / 100, 49 / 100, 49 / 100]
+      gains = [1, half, 0, fine, fine * 2401 / 10000, fine * 2401 / 10000, 2401 / 10000, 2401 / 10000]
     page.on('pageerror', (error) => errors.push(error.message))
     await observeNativePhaseMixer(page); await page.goto(`/?backend=${backend}`)
     test.skip(backend === 'jspi' && !await page.evaluate(() => 'Suspending' in WebAssembly), 'JSPI unavailable')
