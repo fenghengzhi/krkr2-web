@@ -61,6 +61,66 @@ function author(entries: Uint8Array[], blocks = 40) {
   return { source, regions, reads, header }
 }
 
+function withXaAttributes(record: Uint8Array) {
+  const entry = new Uint8Array(record.length + 14)
+  entry.set(record)
+  entry[0] = entry.length
+  entry.set([0, 7, 0, 4, 0x35, 0x55, 0x58, 0x41, 3, 0, 0, 0, 0, 0], record.length)
+  return entry
+}
+
+test('an XA directory exposes one Windows header across interleaved and continued movie sections', async () => {
+  const image = author([withXaAttributes(dirent('SCENE.DAT;1', 30, 2 * sector, 128, 1, 1)),
+    withXaAttributes(dirent('SCENE.DAT;1', 36, sector + 1)), dirent('DATA.DAT;1', 35, 4)])
+  image.header.set(ascii('CD-XA001'), 1024)
+  image.regions.set(35 * sector, ascii('GAME'))
+  const rawSize = 2352, disc = new Uint8Array(40 * rawSize)
+  for (let i = 0; i < 40; i++) {
+    const raw = disc.subarray(i * rawSize, (i + 1) * rawSize)
+    raw.fill(255, 1, 11); raw[15] = 2
+    if ([30, 32, 36].includes(i)) {
+      raw[16] = raw[20] = 3
+      raw[18] = raw[22] = 0x62
+      raw.fill(i, 24, rawSize)
+    } else if (image.regions.has(i * sector)) raw.set(image.regions.get(i * sector)!, 24)
+  }
+  const fs = await openDiscFilesystem(bufferSource(disc), track(0, rawSize, 24)); assert(fs)
+  const file = await fs.file('scene.dat'); assert(file)
+  const size = 44 + 3 * rawSize
+  assert.equal(file.size, size)
+  assert.deepEqual(await fs.list(), [
+    { name: 'SCENE.DAT', size, directory: false }, { name: 'DATA.DAT', size: 4, directory: false },
+  ])
+  const header = Buffer.from(await file.read(0, 44))
+  assert.equal(header.toString('ascii', 0, 4), 'RIFF')
+  assert.equal(header.readUInt32LE(4), size - 8)
+  assert.equal(header.toString('ascii', 8, 16), 'CDXAfmt ')
+  assert.equal(header.readUInt32LE(16), 16)
+  assert.deepEqual([...header.subarray(20, 36)], [0, 0, 0, 0, 0x35, 0x55, 0x58, 0x41, 3, 0, 0, 0, 0, 0, 0, 0])
+  assert.equal(header.toString('ascii', 36, 40), 'data')
+  assert.equal(header.readUInt32LE(40), size - 44)
+  const expected = Buffer.concat([header, ...[30, 32, 36].map(i => disc.subarray(i * rawSize, (i + 1) * rawSize))])
+  for (const [offset, length] of [[0, size], [42, 12], [44 + rawSize - 2, 29], [size - 1, 1], [size, 0]] as const)
+    assert.deepEqual(Buffer.from(await file.read(offset, length)), expected.subarray(offset, offset + length))
+  assert.deepEqual(await contents(await fs.file('DATA.DAT')), ascii('GAME'))
+})
+
+test('Joliet uses the XA marker from the selected descriptor', async () => {
+  const disc = author([])
+  const supplementary = disc.header.slice()
+  disc.header.set(ascii('CD-XA001'), 1024)
+  supplementary[0] = 2
+  supplementary.set(ascii('%/E'), 88)
+  supplementary.set(dirent(0, 21, sector, 2), 156)
+  disc.regions.set(18 * sector, disc.regions.get(17 * sector)!)
+  disc.regions.set(17 * sector, supplementary)
+  disc.regions.set(21 * sector, directory(21, 21, [withXaAttributes(dirent(Uint8Array.of(0, 65), 35, 4))]))
+  disc.regions.set(35 * sector, ascii('GAME'))
+  const fs = await openDiscFilesystem(disc.source, track()); assert(fs)
+  assert.deepEqual(await fs.list(), [{ name: 'A', size: 4, directory: false }])
+  assert.deepEqual(await contents(await fs.file('A')), ascii('GAME'))
+})
+
 test('the primary ISO code page determines file names and volume labels, including a Shift-JIS trail byte 5c', async () => {
   for (const [encoding, hex, title] of [
     ['cp437', '9b', '¢'], ['cp850', '9b', 'ø'], ['cp866', '84', 'Д'],

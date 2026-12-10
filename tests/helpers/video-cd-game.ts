@@ -1,4 +1,4 @@
-export const videoCdGame = String.raw`
+export function videoCdGameSource(file: string) { return String.raw`
 System.exitOnNoWindowStartup=false;System.exitOnWindowClose=false;
 var vcdWindow=new Window();vcdWindow.caption="Video CD chapter";vcdWindow.setInnerSize(352,352);
 var vcdRoot=new Layer(vcdWindow,null);vcdWindow.add(vcdRoot);vcdRoot.setSize(352,352);
@@ -16,8 +16,8 @@ for(var i=0;i<3;i++){
  else button.onClick=function(){global.vcdMovie.stop();global.vcdPicture.visible=false;global.vcdRoot.fillRect(0,0,352,288,0xff208040);global.vcdChapter=1;global.Debug.message("vcd-chapter:"+global.vcdChapter+":"+global.vcdMovie.status);};
 }
 vcdWindow.visible=true;
-vcdMovie.open("legacy-vcd#opening.DAT");
+vcdMovie.open(${JSON.stringify(file)});
 Debug.message("vcd-open:"+[vcdMovie.originalWidth,vcdMovie.originalHeight,int(vcdMovie.fps),vcdMovie.numberOfAudioStream,vcdMovie.numberOfVideoStream].join(":"));
 vcdMovie.pause();vcdMovie.frame=0;
 Debug.message("vcd-ready:"+vcdMovie.position+":"+vcdMovie.status);
-`
+` }

@@ -405,6 +405,7 @@ jobs:
       avi-adpcm-fixtures: ${{ steps.avi-adpcm-fixtures.outcome }}
       dvd-audio-fixtures: ${{ steps.dvd-audio-fixtures.outcome }}
       vcd-fixtures: ${{ steps.vcd-fixtures.outcome }}
+      vcd-disc-fixture: ${{ steps.vcd-disc-fixture.outcome }}
       large-dib-fixtures: ${{ steps.large-dib-fixtures.outcome }}
       deflate64-fixtures: ${{ steps.deflate64-fixtures.outcome }}
       lzma-fixtures: ${{ steps.lzma-fixtures.outcome }}
@@ -640,6 +641,13 @@ jobs:
         id: vcd-fixtures
         continue-on-error: true
         run: node scripts/generate-vcd-video-fixtures.mjs 2>&1 | tee out/ci/vcd-fixtures.log
+      - name: Author and independently extract a normal VCD BIN and CUE
+        id: vcd-disc-fixture
+        if: ${{ !cancelled() && steps.vcd-fixtures.outcome == 'success' }}
+        continue-on-error: true
+        run: |
+          sudo apt-get update && sudo apt-get install -y vcdimager
+          node scripts/generate-vcd-disc-fixture.mjs 2>&1 | tee out/ci/vcd-disc-fixture.log
       - name: Encode and independently decode long Vorbis music
         id: long-vorbis-fixture
         continue-on-error: true
@@ -846,6 +854,7 @@ jobs:
             out/verification/video-tracks/legacy-msvideo1*.avi
             out/verification/video-tracks/legacy-div3.avi
             out/verification/video-tracks/vcd*
+            out/verification/video-tracks/vcd-disc/
             out/verification/video-tracks/legacy-vcd*
           if-no-files-found: error
           retention-days: 90
@@ -1125,6 +1134,11 @@ jobs:
         env:
           FIXTURE_OUTCOME: ${{ needs.build.outputs.vcd-fixtures }}
         run: test "$FIXTURE_OUTCOME" = success
+      - name: Require an independently authored VCD disc and MPEG readback
+        if: ${{ !cancelled() }}
+        env:
+          FIXTURE_OUTCOME: ${{ needs.build.outputs.vcd-disc-fixture }}
+        run: test "$FIXTURE_OUTCOME" = success
 
   cutscene-conversion:
     name: Check Windows Media, QuickTime and AVI game cutscenes after WebAssembly conversion
@@ -1250,7 +1264,8 @@ jobs:
         if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
         run: |
           node --import tsx --test --test-concurrency=2 --test-reporter=tap \
-            tests/conformance/disc-filesystem.test.ts tests/integration/oem-game-disc.test.ts | tee out/ci/game-oem-disc.tap
+            tests/conformance/disc-filesystem.test.ts tests/conformance/cue-sector-map.test.ts \
+            tests/integration/oem-game-disc.test.ts | tee out/ci/game-oem-disc.tap
       - name: Verify layer fades, alpha transitions and overlapping MIDI notes in games
         if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
         run: |

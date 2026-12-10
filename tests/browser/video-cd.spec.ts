@@ -5,16 +5,21 @@ import { gzipSync } from 'node:zlib'
 import { test, expect, observeVideoFrames } from '../helpers/video-presentation-browser.ts'
 import { installHandoffReadbacks, type ProbeWindow } from '../helpers/video-handoff-capture.ts'
 import { installVideoAudioProbe, observeVideoAudio, observeVideoMedia, type VideoAudioObservation } from '../helpers/video-audio-probe.ts'
-import { videoCdGame } from '../helpers/video-cd-game.ts'
+import { videoCdGameSource } from '../helpers/video-cd-game.ts'
+import { vcdDiscInput } from '../helpers/vcd-disc.ts'
 import { legacyFrameCode } from '../helpers/legacy-video-game.ts'
 
-for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
-  test(`${backend}/${binary ? 'bytecode' : 'source'}: a Video CD DAT opens, seeks and plays before continuing the chapter`, async ({ page }, info) => {
+const cases = ['asyncify', 'jspi'].flatMap(backend => [false, true].map(binary => ({ backend, binary, disc: false })))
+cases.push({ backend: 'asyncify', binary: false, disc: true })
+for (const { backend, binary, disc } of cases)
+  test(`${backend}/${binary ? 'bytecode' : 'source'}: ${disc ? 'a real VCD CUE and BIN mounted as D: exposes its movie, opens, seeks and plays' : 'a Video CD DAT opens, seeks and plays'} before continuing the chapter`, async ({ page }, info) => {
     test.setTimeout(120000)
     const failures: unknown[] = [], pictures: unknown[] = [], errors: string[] = [], directory = resolve('out/verification/video-tracks'),
       reference = JSON.parse(readFileSync(resolve(directory, 'vcd-reference.json'), 'utf8')) as {
         complete: boolean; commit: string; fixtures: { file: string; bytes: number; sha256: string; normalizedVideoTimes: number[] }[]
-      }, file = 'legacy-vcd#opening.DAT', entry = reference.fixtures.find(item => item.file === file)!, bytes = readFileSync(resolve(directory, file))
+      }, file = 'legacy-vcd#opening.DAT', entry = reference.fixtures.find(item => item.file === file)!, bytes = readFileSync(resolve(directory, file)),
+      mounted = disc ? vcdDiscInput() : undefined, moviePath = mounted ? 'D:/MPEGAV/AVSEQ01.DAT' : file,
+      times = mounted ? mounted.manifest.readback.normalizedVideoTimes : entry.normalizedVideoTimes
     expect(reference.complete).toBe(true); expect(entry).toBeDefined()
     if (process.env.GITHUB_SHA) expect(reference.commit).toBe(process.env.GITHUB_SHA)
     expect(bytes.length).toBe(entry.bytes); expect(createHash('sha256').update(bytes).digest('hex')).toBe(entry.sha256)
@@ -35,19 +40,23 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
       expect(sample.media.paused).toBe(true); expect(sample.media.seeking).toBe(false)
       expect(sample.media.position).toBe(time); expect([sample.media.width, sample.media.height]).toEqual([352, 288])
       let expected = 0
-      for (const [frame, pts] of entry.normalizedVideoTimes.entries()) if (pts <= time + 1e-6) expected = frame
+      for (const [frame, pts] of times.entries()) if (pts <= time + 1e-6) expected = frame
       expect(legacyFrameCode(sample.media.pixels, 352, 288)).toBe(expected)
       expect([sample.paint.width, sample.paint.height]).toEqual([352, 352])
       expect(sample.paint.pixels.slice(0, 352 * 288 * 4)).toEqual(sample.media.pixels)
     }
     let played: { time: number; audio: VideoAudioObservation }[] = []
     try {
+      if (mounted) {
+        await page.locator('#project-mode').selectOption('root')
+        await page.locator('#cdda-discs').fill('D=chapter-vcd.cue')
+      }
       await page.locator('#files').setInputFiles([
         { name: 'startup.tjs', mimeType: 'text/plain', buffer: Buffer.from(binary
           ? 'Scripts.compileStorage("vcd.tjs","savedata/vcd.cjs",false,true,false);Scripts.execStorage("savedata/vcd.cjs");'
           : 'Scripts.execStorage("vcd.tjs");') },
-        { name: 'vcd.tjs', mimeType: 'text/plain', buffer: Buffer.from(videoCdGame) },
-        { name: file, mimeType: 'application/octet-stream', buffer: bytes },
+        { name: 'vcd.tjs', mimeType: 'text/plain', buffer: Buffer.from(videoCdGameSource(moviePath)) },
+        ...(mounted ? mounted.files : [{ name: file, mimeType: 'application/octet-stream', buffer: bytes }]),
       ])
       await expect(page.getByText('vcd-open:352:288:25:1:1', { exact: true })).toBeVisible({ timeout: 90000 })
       await expect(page.getByText('vcd-ready:0:pause', { exact: true })).toBeVisible()
@@ -89,7 +98,10 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
     try {
       await info.attach('video-cd-pictures.json.gz', { contentType: 'application/gzip', body: gzipSync(JSON.stringify(pictures)) })
       await info.attach('video-cd-observations', { contentType: 'application/json', body: JSON.stringify({
-        file, inputSha256: entry.sha256, played, media: await observeVideoMedia(page), logs: await page.locator('#logs').innerText(),
+        file: moviePath, inputObject: mounted ? 'chapter-vcd.bin' : file,
+        inputSha256: mounted ? mounted.manifest.files.find(file => file.name === 'chapter-vcd.bin')!.sha256 : entry.sha256,
+        disc: mounted?.manifest,
+        played, media: await observeVideoMedia(page), logs: await page.locator('#logs').innerText(),
       }) })
     } catch (error) { failures.push(error) }
     try {

@@ -1,0 +1,146 @@
+import assert from 'node:assert/strict'
+import test from 'node:test'
+import { parseCue } from '../../src/formats/audio/cue.ts'
+import { cueForm2Sectors } from '../../src/formats/disc/cue-sectors.ts'
+import { discVolumeTrack } from '../../src/formats/disc/volume-label.ts'
+import { TrackReader } from '../../src/formats/disc/track.ts'
+import { CddaDiscs } from '../../src/engine/storage/cdda.ts'
+import type { ByteSource, Resource } from '../../src/engine/ports/storage.ts'
+
+function sectors(count: number, form2: (sector: number) => boolean = () => true, seed = 0) {
+  const bytes = new Uint8Array(count * 2352)
+  for (let sector = 0; sector < count; sector++) {
+    const at = sector * 2352
+    bytes.fill(255, at + 1, at + 11); bytes[at + 15] = 2
+    bytes.set([1, 0, form2(sector) ? 0x62 : 8, 0], at + 16)
+    bytes.set(bytes.subarray(at + 16, at + 20), at + 20)
+    bytes.fill((sector + seed) & 255, at + 24, at + 2352)
+  }
+  return bytes
+}
+function source(bytes: Uint8Array) {
+  const reads: [number, number][] = [], value: ByteSource = { size: bytes.length, async read(at, count) {
+    reads.push([at, count]); return bytes.slice(at, at + count)
+  } }
+  return { value, reads }
+}
+
+test('same-BIN ISO XA addresses retain actual track INDEX 01 and exclude both recorded pregaps and audio', async () => {
+  const cue = parseCue('FILE album.bin BINARY\nTRACK 01 MODE2/2352\nINDEX 01 00:00:00\n' +
+    'TRACK 02 MODE2/2352\nINDEX 00 00:00:10\nINDEX 01 00:00:12\n' +
+    'TRACK 03 AUDIO\nINDEX 00 00:00:22\nINDEX 01 00:00:24'),
+    bytes = sectors(30, sector => sector >= 10), file = source(bytes), raw = cueForm2Sectors(cue, [file.value]), track = discVolumeTrack(cue)
+  assert(raw); assert(track && track !== 'audio')
+  assert.equal(raw.sectors, 30)
+  const reader = new TrackReader(file.value, { ...track, rawForm2: raw })
+  assert.equal(reader.size, 10 * 2048); assert.equal(reader.rawSectorCount, 30)
+  assert.deepEqual(await reader.read(2048, 2048), new Uint8Array(2048).fill(1))
+  assert.deepEqual(await reader.readRawForm2(12, 10), bytes.slice(12 * 2352, 22 * 2352))
+  for (const [start, count] of [[10, 1], [21, 2], [22, 1], [24, 1]] as const)
+    await assert.rejects(reader.readRawForm2(start, count), /gap, audio track/)
+  await assert.rejects(reader.read(12 * 2048, 2048), /outside/)
+  assert(file.reads.every(([, count]) => count <= 65536))
+  const single = new TrackReader(file.value, { file: 'album.bin', first: 12, end: 22, layout: { bytes: 2352, payload: 24 } })
+  assert.equal(single.rawSectorCount, 10)
+  assert.deepEqual(await single.readRawForm2(0, 1), bytes.slice(12 * 2352, 13 * 2352))
+  await assert.rejects(single.read(0, 2048), /unsupported or incomplete data sector/)
+})
+
+test('multi-FILE ISO XA LBAs include generated gaps and a nonzero volume origin without using compressed audio byte lengths', async () => {
+  const cue = parseCue('FILE lead.bin BINARY\nTRACK 01 AUDIO\nINDEX 01 00:00:00\n' +
+    'FILE data.bin BINARY\nTRACK 02 MODE2/2352\nPREGAP 00:00:03\nINDEX 01 00:00:02\n' +
+    'FILE movie.bin BINARY\nTRACK 03 MODE2/2352\nPREGAP 00:00:05\nINDEX 01 00:00:01\nPOSTGAP 00:00:02\n' +
+    'FILE music.bin BINARY\nTRACK 04 AUDIO\nINDEX 01 00:00:00'),
+    data = source(sectors(20, () => false)), movieBytes = sectors(80, () => true, 100), movie = source(movieBytes),
+    raw = cueForm2Sectors(cue, [source(sectors(4)).value, data.value, movie.value, source(sectors(6)).value]),
+    track = discVolumeTrack(cue)
+  assert(raw); assert(track && track !== 'audio')
+  // Physical origin=4+3+2=9. Movie INDEX01=4+3+20+5+1=33;
+  // movie ends at112, generated POSTGAP ends114, audio ends120.
+  assert.equal(raw.sectors, 111)
+  const reader = new TrackReader(data.value, { ...track, rawForm2: raw })
+  assert.equal(reader.size, 18 * 2048); assert.equal(reader.rawSectorCount, 111)
+  assert.deepEqual(await reader.readRawForm2(24, 40), movieBytes.slice(2352, 41 * 2352))
+  assert.deepEqual(movie.reads, [[2352, 27 * 2352], [28 * 2352, 13 * 2352]])
+  for (const at of [18, 23, 103, 104, 105, 110]) await assert.rejects(reader.readRawForm2(at, 1), /gap, audio track/)
+  const unknown = parseCue('FILE data.bin BINARY\nTRACK 01 MODE2/2352\nINDEX 01 00:00:00\n' +
+    'FILE music.mp3 MP3\nTRACK 02 AUDIO\nINDEX 01 00:00:00\n' +
+    'FILE movie.bin BINARY\nTRACK 03 MODE2/2352\nINDEX 01 00:00:00')
+  assert.equal(cueForm2Sectors(unknown, [data.value, { size: 1234567, read: async () => { throw new Error('No compressed audio probing') } }, movie.value])!.sectors, 20)
+  const leading = parseCue('FILE lead.mp3 MP3\nTRACK 01 AUDIO\nINDEX 01 00:00:00\n' +
+    'FILE data.bin BINARY\nTRACK 02 MODE2/2352\nINDEX 01 00:00:00\n' +
+    'FILE movie.bin BINARY\nTRACK 03 MODE2/2352\nINDEX 01 00:00:00'),
+    afterAudio = cueForm2Sectors(leading, [undefined, data.value, movie.value])
+  assert(afterAudio); assert.equal(afterAudio.sectors, 100)
+  assert.deepEqual(await afterAudio.read(20, 2), movieBytes.slice(0, 2352 * 2))
+  const form1 = new Uint8Array(2336); form1.set([1, 0, 8, 0, 1, 0, 8, 0]); form1.fill(7, 8, 2056)
+  const old = new TrackReader(source(form1).value, { file: 'cooked.bin', first: 0, layout: { bytes: 2336, payload: 8 } })
+  assert.deepEqual(await old.read(0, 2048), new Uint8Array(2048).fill(7))
+  assert.equal(old.rawSectorCount, 0)
+})
+
+// Independent ECMA-119 records: one Form 1 directory BIN names four XA movie
+// sectors in the next FILE. Both inserted discs deliberately share this BIN.
+function xaDirectory() {
+  const encode = (text: string) => new TextEncoder().encode(text)
+  const both = (bytes: Uint8Array, at: number, value: number, width: 2 | 4) => {
+    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
+    if (width === 2) { view.setUint16(at, value, true); view.setUint16(at + 2, value) }
+    else { view.setUint32(at, value, true); view.setUint32(at + 4, value) }
+  }
+  const record = (name: string | number, block: number, size: number, directory = false, xa = false) => {
+    const id = typeof name === 'number' ? Uint8Array.of(name) : encode(name),
+      base = 33 + id.length + (id.length % 2 === 0 ? 1 : 0), bytes = new Uint8Array(base + (xa ? 14 : 0))
+    bytes[0] = bytes.length; both(bytes, 2, block, 4); both(bytes, 10, size, 4)
+    bytes[25] = directory ? 2 : 0; both(bytes, 28, 1, 2); bytes[32] = id.length; bytes.set(id, 33)
+    if (xa) bytes.set([0, 0, 0, 0, 0x35, 0x55, 0x58, 0x41, 1, 0, 0, 0, 0, 0], base)
+    return bytes
+  }
+  const pvd = new Uint8Array(2048), end = new Uint8Array(2048), directory = new Uint8Array(2048)
+  pvd[0] = 1; pvd.set(encode('CD001'), 1); pvd[6] = 1
+  pvd.fill(32, 40, 72); pvd.set(encode('SAME_DIRECTORY'), 40)
+  both(pvd, 80, 36, 4); both(pvd, 120, 1, 2); both(pvd, 124, 1, 2); both(pvd, 128, 2048, 2)
+  pvd.set(record(0, 20, 2048, true), 156); pvd[881] = 1; pvd.set(encode('CD-XA001'), 1024)
+  end[0] = 255; end.set(encode('CD001'), 1); end[6] = 1
+  let at = 0
+  for (const entry of [record(0, 20, 2048, true), record(1, 20, 2048, true), record('SCENE.DAT;1', 32, 4 * 2048, false, true)]) {
+    directory.set(entry, at); at += entry.length
+  }
+  const bytes = sectors(32, () => false)
+  for (const [block, data] of [[16, pvd], [17, end], [20, directory]] as const) bytes.set(data, block * 2352 + 24)
+  return bytes
+}
+
+test('changing CUE discs with a shared directory BIN refreshes the movie source while repeated mounts reuse its filesystem', async () => {
+  const encode = (text: string) => new TextEncoder().encode(text), movieA = sectors(4, () => true, 50), movieB = sectors(4, () => true, 150),
+    cue = (movie: string) => encode('FILE data.bin BINARY\nTRACK 01 MODE2/2352\nINDEX 01 00:00:00\n' +
+      `FILE ${movie} BINARY\nTRACK 02 MODE2/2352\nINDEX 01 00:00:00`),
+    resources = new Map<string, Resource>(Object.entries({ 'first.cue': cue('first.bin'), 'second.cue': cue('second.bin'),
+      'data.bin': xaDirectory(), 'first.bin': movieA, 'second.bin': movieB }).map(([name, bytes]) => [name,
+      { name, size: bytes.length, source: source(bytes).value, read: async () => bytes.slice() }])),
+    discs = new CddaDiscs({ currentDirectory: '', exists: async name => resources.has(name),
+      exact: async name => resources.get(name), cues: async () => ['first.cue'], read: resource => resource.read(),
+      decodeText: bytes => new TextDecoder().decode(bytes), checkpoint: async () => {} }, [{ drive: 'D', cue: 'first.cue' }])
+  try {
+    const first = await discs.filesystem('D'); assert(first)
+    assert.equal(await discs.filesystem('D'), first)
+    const old = await first.file('SCENE.DAT'); assert(old)
+    assert.equal(old.size, 44 + movieA.length)
+    assert.deepEqual(await old.read(44, movieA.length), movieA)
+    assert.equal(await discs.searchVolume('SAME_DIRECTORY'), 'D')
+    const changes: string[] = []
+    await discs.change({ kind: 'insert', drive: 'D', cue: 'second.cue' }, undefined, drive => { changes.push(drive) })
+    assert.deepEqual(changes, ['D'])
+    const second = await discs.filesystem('D'); assert(second)
+    assert.notEqual(second, first); assert.equal(await discs.filesystem('D'), second)
+    const fresh = await second.file('scene.dat'); assert(fresh)
+    assert.deepEqual(await fresh.read(0, 44), await old.read(0, 44))
+    assert.deepEqual(await fresh.read(44, movieB.length), movieB)
+    assert.deepEqual(await old.read(44, movieA.length), movieA, 'existing immutable readers keep their original bytes')
+    await discs.change({ kind: 'reset', drive: 'D' }, undefined, drive => { changes.push(drive) })
+    const reset = await discs.filesystem('D'); assert(reset)
+    const restored = await reset.file('SCENE.DAT'); assert(restored)
+    assert.deepEqual(await restored.read(44, movieA.length), movieA)
+    assert.deepEqual(changes, ['D', 'D'])
+  } finally { discs.dispose() }
+})

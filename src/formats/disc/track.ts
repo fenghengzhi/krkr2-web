@@ -1,14 +1,26 @@
 import { extentBorrower } from '../../engine/storage/resource-source.ts'
 import type { ArchiveReader, ByteSource } from '../../engine/ports/storage.ts'
 import { descrambleCdSectors } from './cd-scrambler.ts'
+import { hasForm2Header } from './xa-sector.ts'
 
 export interface SectorLayout { bytes: number; payload: number }
+/** Sector addresses are relative to the mounted volume's INDEX 01, as ISO
+ * extent LBAs are. Only recorded data-track sectors are exposed by read. */
+export interface RawForm2Sectors {
+  readonly sectors: number
+  read(firstLba: number, count: number): Promise<Uint8Array>
+}
 export interface DiscVolumeTrack {
   file: string
   first: number
   end?: number
   layout: SectorLayout
   scrambled?: true
+  rawForm2?: RawForm2Sectors
+}
+
+export function isRawForm2Sector(bytes: Uint8Array): boolean {
+  return bytes.length === 2352 && hasForm2Header(bytes)
 }
 
 export function isDataSector(bytes: Uint8Array, { bytes: stride, payload }: SectorLayout): boolean {
@@ -35,8 +47,10 @@ function range(offset: number, length: number, size: number) {
 export class TrackReader {
   readonly size: number
   readonly canBorrow: boolean
+  readonly rawSectorCount: number
   private readonly track: DiscVolumeTrack
   private readonly borrow: ByteSource['borrowBlob']
+  private readonly raw?: RawForm2Sectors['read']
   constructor(private readonly source: ByteSource, track: DiscVolumeTrack, private readonly join?: ArchiveReader['joinBlobs']) {
     this.track = { ...track, layout: { ...track.layout } }
     this.borrow = source.borrowBlob?.bind(source)
@@ -51,6 +65,9 @@ export class TrackReader {
     this.size = (end - track.first) * sectorSize
     if (!Number.isSafeInteger(this.size)) invalid('track size is not an exact byte offset')
     this.canBorrow = bytes === sectorSize && payload === 0 && !!this.borrow
+    this.rawSectorCount = track.rawForm2?.sectors ?? (bytes === 2352 && payload === 24 ? this.size / sectorSize : 0)
+    if (!Number.isSafeInteger(this.rawSectorCount) || this.rawSectorCount < 0) invalid('invalid raw sector capacity')
+    this.raw = track.rawForm2?.read.bind(track.rawForm2)
   }
   private async readSectors(fileSector: number, length: number): Promise<Uint8Array> {
     const raw = await this.source.read(fileSector * this.track.layout.bytes, length)
@@ -75,6 +92,23 @@ export class TrackReader {
   fileBorrower(extents: { start: number; size: number }[]): ByteSource['borrowBlob'] {
     if (!this.canBorrow) return
     return extentBorrower(extents, (offset, length, check) => this.borrowBlob(offset, length, check), this.join)
+  }
+  /** XA movie access does not relax ordinary Form 1 reads or UDF geometry.
+   * MODE2/2336 has no original sync/MSF header and is not exposed as raw2352. */
+  async readRawForm2(firstLba: number, count: number): Promise<Uint8Array> {
+    range(firstLba, count, this.rawSectorCount)
+    if (count > Math.floor(maxRead / 2352)) invalid('single raw read exceeds 64 MiB')
+    if (this.raw) return this.raw(firstLba, count)
+    if (this.track.layout.bytes !== 2352 || this.track.layout.payload !== 24) invalid('no raw Mode 2 sector mapping')
+    const output = new Uint8Array(count * 2352)
+    for (let at = 0; at < count;) {
+      const take = Math.min(count - at, Math.floor(65536 / 2352)), bytes = await this.readSectors(this.track.first + firstLba + at, take * 2352)
+      if (bytes.length !== take * 2352) invalid('short raw sector read')
+      for (let sector = 0; sector < take; sector++)
+        if (!isRawForm2Sector(bytes.subarray(sector * 2352, (sector + 1) * 2352))) invalid('expected raw Mode 2 Form 2 sector')
+      output.set(bytes, at * 2352); at += take
+    }
+    return output
   }
   async read(offset: number, length: number): Promise<Uint8Array> {
     range(offset, length, this.size)

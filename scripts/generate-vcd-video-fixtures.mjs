@@ -62,7 +62,8 @@ function cdxa(payload) {
   // Windows CDFS CdXAFileHeader: RIFF('CDXA' fmt(Owner, Attr, 'XA', FileNum, Reserved) data(raw2352)).
   const header = Buffer.alloc(44)
   header.write('RIFF'); header.writeUInt32LE(36 + sectors.length, 4); header.write('CDXA', 8)
-  header.write('fmt ', 12); header.writeUInt32LE(16, 16); header.writeUInt16LE(0x1000, 24)
+  // Attributes are the original ISO XA directory's two bytes (big endian).
+  header.write('fmt ', 12); header.writeUInt32LE(16, 16); header.writeUInt16BE(0x1000, 24)
   header.write('XA', 26); header[28] = 1; header.write('data', 36); header.writeUInt32LE(sectors.length, 40)
   return { sectors, wrapped: Buffer.concat([header, sectors]), count, padded, audio, video }
 }

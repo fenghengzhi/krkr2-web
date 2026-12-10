@@ -4,10 +4,12 @@ import { parseCloneCd } from '../../formats/disc/ccd.ts'
 import { neroTrackSource, readNeroLayout } from '../../formats/disc/nrg.ts'
 import { dosNameDecoder, type LegacyNameEncoding } from '../../formats/text/legacy-names.ts'
 import { discVolumeTrack, readDiscVolumeLabel, type DiscVolumeTrack } from '../../formats/disc/volume-label.ts'
+import { cueForm2Sectors } from '../../formats/disc/cue-sectors.ts'
+import type { RawForm2Sectors } from '../../formats/disc/track.ts'
 import { openDiscFilesystem, type DiscFilesystem } from '../../formats/disc/filesystem.ts'
 import { openResourceSource, resourceReadBounds } from './resource-source.ts'
 import { ExecutionCancelled } from '../scheduler/control.ts'
-import type { ArchiveReader, Resource } from '../ports/storage.ts'
+import type { ArchiveReader, ByteSource, Resource } from '../ports/storage.ts'
 import { TvpError } from '../system/tvp-error.ts'
 import { discAddress, extractStorageName, storageFilePath, toPublicStoragePath } from './public-path.ts'
 import type { AudioResourceSources, AudioSourceLease } from './audio-sources.ts'
@@ -85,7 +87,9 @@ export class CddaDiscs {
   private readonly sheets = new WeakMap<object, { sheet: CueSheet; image?: object; imageName?: string }>()
   private readonly nero = new WeakMap<object, DiscTracks>()
   private readonly labels = new WeakMap<object, { geometry: string; value: string }>()
-  private readonly filesystems = new WeakMap<object, { geometry: string; fs: DiscFilesystem }>()
+  private readonly filesystems = new WeakMap<object, { geometry: string; raw?: RawForm2Sectors; fs: DiscFilesystem }>()
+  private readonly sectorMaps = new WeakMap<CueSheet, { keys: readonly (object | undefined)[];
+    sizes: readonly (number | undefined)[]; raw?: RawForm2Sectors }>()
   private importedCues?: string[]
   private readonly overrides = new Map<string, BoundDisc | null>()
   private readonly revisions = new Map<string, number>()
@@ -229,6 +233,42 @@ export class CddaDiscs {
     if (!file) throw new TvpError('TVPCannotOpenStorage', [toPublicStoragePath(logical)])
     return file
   }
+  private async rawSectors(tracks: DiscTracks): Promise<RawForm2Sectors | undefined> {
+    const { sheet } = tracks
+    if (!sheet.tracks.some(track => track.mode === 'MODE2/2352')) return
+    const firstFile = sheet.tracks.find(track => track.mode !== 'AUDIO')!.file,
+      resources: (Resource | undefined)[] = Array(firstFile).fill(undefined)
+    for (const [index, file] of sheet.files.entries()) {
+      if (index < firstFile) continue
+      if (!sheet.tracks.some(track => track.file === index)) { resources.push(undefined); continue }
+      if (file.type !== 'BINARY' && file.type !== 'MOTOROLA') break
+      try { resources.push(await tracks.file(file.name)) }
+      catch (error) {
+        // A missing optional later CD audio file did not previously prevent
+        // mounting the first data track. Its unknown position cannot provide
+        // a later XA extent, but earlier recorded data stays usable.
+        if (error instanceof TvpError && error.tvpMessage.id === 'TVPCannotOpenStorage') break
+        throw error
+      }
+    }
+    const keys = resources.map(file => file && (file.cacheToken ?? file)), sizes = resources.map(file => file?.size),
+      old = this.sectorMaps.get(sheet)
+    if (old && keys.length === old.keys.length && keys.every((key, index) => key === old.keys[index] && sizes[index] === old.sizes[index]))
+      return old.raw
+    const sources = resources.map((file): ByteSource | undefined => {
+      if (!file) return
+      let opened: Promise<Awaited<ReturnType<typeof openResourceSource>>> | undefined
+      return { size: file.size, read: async (offset, length) => {
+        await this.storage.checkpoint()
+        opened ??= openResourceSource(file, { checkpoint: () => this.storage.checkpoint() })
+        const bytes = await (await opened).source.read(offset, length)
+        await this.storage.checkpoint()
+        return bytes
+      } }
+    }), raw = cueForm2Sectors(sheet, sources)
+    this.sectorMaps.set(sheet, { keys, sizes, raw })
+    return raw
+  }
   /** A standalone ISO supplies a single cooked data track. A CUE supplies
    * actual sector geometry and resolves FILE relative to the sheet. */
   private async mountedVolume(disc: BoundDisc, labelOnly = false,
@@ -247,7 +287,12 @@ export class CddaDiscs {
     const track = discVolumeTrack(sheet)
     if (track === 'audio' || (disc.volumeLabel !== undefined && labelOnly))
       return { file: await tracks.file(sheet.files[sheet.tracks[0]!.file]!.name) }
-    if (track) return { file: await tracks.file(track.file), track }
+    if (track) {
+      // Nero's per-track sources preserve its established Form 1/CDDA reads,
+      // but its synthetic CUE does not describe a complete disc LBA mapping.
+      const rawForm2 = labelOnly || /\.nrg$/i.test(cue.name) ? undefined : await this.rawSectors(tracks)
+      return { file: await tracks.file(track.file), track: { ...track, rawForm2 } }
+    }
   }
   async drives(): Promise<string[]> {
     return [...new Set([...(await this.bindings(false)).map((disc) => disc.drive), ...this.overrides.keys()])]
@@ -268,11 +313,11 @@ export class CddaDiscs {
     const image = file.cacheToken ?? file
     const geometry = dataTrackKey(track)
     const cached = this.filesystems.get(image)
-    if (cached?.geometry === geometry) return { filesystem: cached.fs, image: file.name }
+    if (cached?.geometry === geometry && cached.raw === track.rawForm2) return { filesystem: cached.fs, image: file.name }
     const { source } = await openResourceSource(file, { checkpoint: () => this.storage.checkpoint() })
     const fs = await openDiscFilesystem(source, track, this.storage.joinBlobs, this.storage.decodeName)
     if (fs) {
-      this.filesystems.set(image, { geometry, fs })
+      this.filesystems.set(image, { geometry, raw: track.rawForm2, fs })
       return { filesystem: fs, image: file.name }
     }
   }
