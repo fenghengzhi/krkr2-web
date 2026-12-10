@@ -164,7 +164,8 @@ export class SessionClient {
     if (this.disposed) throw new Error('Session client is disposed')
     // The library copies exactly the sources that established this game's
     // identity, even if the remote directory listing is edited after launch.
-    this.preparedFiles = typeof result === 'string' ? (Array.isArray(files) ? files : undefined) : result.files
+    this.preparedFiles = typeof result !== 'string' ? result.files
+      : Array.isArray(files) ? files : 'files' in files ? files.files : undefined
     return typeof result === 'string' ? result : result.gameId
   }
   mount() {

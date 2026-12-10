@@ -10,6 +10,7 @@ import {
   gameSettings,
   libraryId,
   validateRecord,
+  summary,
   LIBRARY_BLOCK_BYTES as B,
   type LibraryRecord,
 } from '../../src/player/library/records.ts'
@@ -114,6 +115,15 @@ test('library manifests reject unsafe identities, paths, digests, budgets and se
     assert.throws(() => gameSettings({ title: 'Game', entry, backend: 'auto' }))
   for (const [entry, expected] of [['/start', 'game://./start'], ['game:///x>start', 'game://./x>start'], ['x>start', 'x>start']] as const)
     assert.equal(gameSettings({ title: 'Game', entry, backend: 'auto' }).entry, expected)
+})
+test('library manifests retain imported empty directories outside the catalog and accept old records unchanged', () => {
+  const old = record(), next = { ...old, directories: ['Savedata/Slots', '保存/Empty'] }
+  assert.equal(validateRecord(old), old)
+  assert.equal(Object.hasOwn(old, 'directories'), false)
+  assert.equal(validateRecord(next), next)
+  assert.deepEqual(summary(next), summary(old), 'Directories must not become catalog or game identity fields')
+  for (const directories of [['empty.bin'], ['empty.bin/Slot'], ['Savedata/../Slots'], ['Savedata/Slots/']])
+    assert.throws(() => validateRecord({ ...old, directories }))
 })
 test('OPFS copy handles short writes, Unicode names and empty files, and hashes actual copied bytes', async () => {
   const bytes = Uint8Array.from({ length: 2003 }, (_, i) => i % 251),

@@ -8,6 +8,7 @@ import { HttpRangePool } from '../backends/files/http-range.ts'
 import { gameIdentity, projectIdentity } from '../player/game-identity.ts'
 import { copyGameEncodings, copyProjectSelection, type GameEncodings, type GameProject, type ProjectSelection } from '../engine/storage/project.ts'
 import { discOnlyInput, prepareProject } from '../engine/storage/distribution.ts'
+import { copyImportDirectories } from '../engine/storage/import-directories.ts'
 import { discAddress, discStoragePath, nativeDiscPath } from '../engine/storage/public-path.ts'
 import { createSessionArchiveReader } from '../backends/files/archive-reader.ts'
 import { prepareDroppedResources } from '../backends/files/drop-resources.ts'
@@ -144,6 +145,7 @@ const api: SessionApi = {
       if ('libraryId' in files) {
         libraryLease = await (await LibraryService.open()).acquire(files.libraryId, sources.signal)
         filesReady = libraryLease.files
+        directories = libraryLease.record.directories
         identity = libraryLease.record.gameId
         requested = libraryLease.record.project ? { mode: 'root', ...libraryLease.record.project } : { mode: 'collection' }
       } else {
@@ -151,15 +153,19 @@ const api: SessionApi = {
         if ('manifestUrl' in files) {
           manifestFiles = await readRemoteManifest(files.manifestUrl, sources)
           files = manifestFiles
+        } else if ('directories' in files) {
+          directories = copyImportDirectories(files.directories, files.files)
+          files = files.files
         }
         filesReady = await resolveFiles(files, checkpoint, sources)
         identity = await gameIdentity(filesReady, checkpoint)
       }
       preparedEncodings = copyGameEncodings(libraryLease?.record ?? requested)
-      if (requested.mode !== 'collection' || (!libraryLease && discOnlyInput(filesReady.map((file) => file.path)))) {
+      if (requested.mode !== 'collection' || directories?.length || (!libraryLease && discOnlyInput(filesReady.map((file) => file.path)))) {
         distributionReader = createSessionArchiveReader(undefined, preparedEncodings.zipEncoding)
         resources = await importSources(filesReady, checkpoint, { lazyArchives: true })
-        const mount = await prepareProject(resources, { ...requested, ...preparedEncodings }, distributionReader, checkpoint, entry, libraryLease?.record.cddaDiscs ?? discs)
+        const mount = await prepareProject(resources, { ...requested, ...preparedEncodings }, distributionReader, checkpoint,
+          entry, libraryLease?.record.cddaDiscs ?? discs, undefined, directories)
         resources = mount.resources
         directories = mount.directories
         discImports = mount.discImports

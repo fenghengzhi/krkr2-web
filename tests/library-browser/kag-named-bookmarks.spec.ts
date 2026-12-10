@@ -5,9 +5,10 @@ import { namedBookmarkSource, namedBookmarkStory } from '../helpers/kag-named-bo
 import { kagGameControls } from '../helpers/kag-game-controls.ts'
 import { directoryMember, distributionZip, member } from '../helpers/deflated-distribution.ts'
 import { xp3Fixture } from '../helpers/xp3-fixtures.ts'
+import { chooseImportDirectory, dropImportDirectory, removeImportDirectory } from '../helpers/game-import-drop.ts'
 
-for (const backend of ['asyncify', 'jspi'] as const)
-  test(`${backend}: stock KAG first saves a named bookmark into an empty ZIP directory and reads it after library reopen`, async ({ page }, info) => {
+for (const container of ['zip', 'drop', 'picker'] as const) for (const backend of ['asyncify', 'jspi'] as const)
+  test(`${backend}: stock KAG first saves a named bookmark into an empty ${container === 'zip' ? 'ZIP directory' : container === 'drop' ? 'dropped directory' : 'chosen directory'} and reads it after library reopen`, async ({ page }, info) => {
     test.setTimeout(180000)
     const failures: unknown[] = [], errors: string[] = [], observations: unknown[] = [],
       binary = backend === 'jspi', author = namedBookmarkSource(false, ''),
@@ -15,6 +16,7 @@ for (const backend of ['asyncify', 'jspi'] as const)
       original = await readFile(new URL('../fixtures/compatibility/kag3_template.xp3', import.meta.url)),
       wide = (text: string) => Buffer.from('\ufeff' + text, 'utf16le'),
       prefix = 'Release/', saveRoot = prefix + 'savedata/', emptyDirectory = saveRoot + 'Chapters/',
+      unwrittenDirectory = saveRoot + 'Unwritten/',
       filename = '旅のしおり.kdt', slotPath = emptyDirectory + filename, publicSlot = 'game://./' + slotPath,
       empty = directoryMember(emptyDirectory, !binary),
       files = [
@@ -25,9 +27,10 @@ for (const backend of ['asyncify', 'jspi'] as const)
           ? 'Scripts.compileStorage(System.exePath+"named-bookmarks.tjs",System.dataPath+"named-bookmarks.cjs",false,true,false);Scripts.execStorage(System.dataPath+"named-bookmarks.cjs");'
           : 'Scripts.execStorage(System.exePath+"named-bookmarks.tjs");') },
         { name: prefix + 'AfterInit2.tjs', bytes: wide('Debug.message("named-bookmarks-ready");') },
-      ], archive = distributionZip([...files.map(file => member(file.name, file.bytes)), empty]),
-      title = 'Empty bookmark folder ' + backend, canvas = page.locator('#stage canvas[data-window-id]'),
+      ], archive = container === 'zip' ? distributionZip([...files.map(file => member(file.name, file.bytes)), empty]) : undefined,
+      title = 'Empty bookmark folder ' + backend + (container === 'zip' ? '' : ' ' + container), canvas = page.locator('#stage canvas[data-window-id]'),
       item = page.locator('.library-game').filter({ has: page.getByRole('heading', { name: title, exact: true }) })
+    let droppedDirectory: string | undefined
     page.on('pageerror', error => errors.push(error.message))
     await page.goto(`/?backend=${backend}`)
     test.skip(backend === 'jspi' && !await page.evaluate(() => 'Suspending' in WebAssembly), 'JSPI unavailable')
@@ -63,6 +66,7 @@ for (const backend of ['asyncify', 'jspi'] as const)
         slot = inFolder.find(file => file.path === slotPath), body = slot && Buffer.from(slot.base64, 'base64')
       expect(data.gameId).not.toBe('')
       expect(inFolder.map(file => file.path)).toEqual(saved ? [slotPath] : [])
+      expect(data.files.filter(file => file.path.startsWith(unwrittenDirectory))).toEqual([])
       if (saved) {
         expect(body).toBeDefined()
         expect(body!.toString('utf16le')).toContain('namedValue'); expect(body!.toString('utf16le')).toContain('*checkpoint')
@@ -85,13 +89,33 @@ for (const backend of ['asyncify', 'jspi'] as const)
       expect(files.some(file => file.name.startsWith(emptyDirectory))).toBe(false)
       expect([empty.size, empty.packed.length, empty.crc, empty.method]).toEqual([0, 0, 0, 0])
       await page.locator('#project-mode').selectOption('auto')
-      await page.locator('#files').setInputFiles({ name: 'NamedBookmarks.zip', mimeType: 'application/zip', buffer: archive })
+      if (container === 'zip')
+        await page.locator('#files').setInputFiles({ name: 'NamedBookmarks.zip', mimeType: 'application/zip', buffer: archive! })
+      else {
+        const inputs = files.map(file => ({ path: file.name, bytes: file.bytes })), directories = [emptyDirectory, unwrittenDirectory],
+          selected = container === 'drop' ? await dropImportDirectory(page, inputs, '#game-file-import', directories)
+            : await chooseImportDirectory(page, inputs, directories)
+        droppedDirectory = selected.name; observations.push({ [container]: selected })
+        if ('calls' in selected) {
+          expect(selected.calls).toBe(1); expect(selected.synchronous).toBe(true)
+          expect(selected.prevented).toBe(true); expect(selected.overPrevented).toBe(true)
+        }
+        expect(selected.directories).toEqual(directories.map(path => ({ path, children: [] })))
+        expect(selected.files).toEqual(files.map(file => ({ path: file.name, bytes: file.bytes.length })))
+      }
       await ready()
       const pristine = await backup('named-empty-before-first-save.json', false)
       expect(await read(`int(Storages.isExistentStorage(${JSON.stringify(publicSlot)}))`)).toBe('0')
       await clickLink(0, '*seven'); await state(7, 2)
       const save = await open(true)
       await expect(save.getByLabel('目录', { exact: true })).toHaveValue('game://./' + saveRoot)
+      if (container !== 'zip') {
+        await save.getByRole('button', { name: 'Unwritten/', exact: true }).click()
+        await expect(save.getByLabel('目录', { exact: true })).toHaveValue('game://./' + unwrittenDirectory)
+        await expect(save.locator('.storage-selector')).toHaveAttribute('aria-busy', 'false')
+        await expect(save.locator('.storage-selector-file')).toHaveCount(0)
+        await save.getByLabel('目录', { exact: true }).selectOption('game://./' + saveRoot)
+      }
       await save.getByRole('button', { name: 'Chapters/', exact: true }).click()
       await expect(save.getByLabel('目录', { exact: true })).toHaveValue('game://./' + emptyDirectory)
       await expect(save.locator('.storage-selector')).toHaveAttribute('aria-busy', 'false')
@@ -107,7 +131,12 @@ for (const backend of ['asyncify', 'jspi'] as const)
       await clickLink(0, '*ninety'); await state(99, 3)
       await page.locator('#library-title').fill(title); await page.locator('#save-library').click()
       await expect(item).toBeVisible(); await expect(page.locator('#cancel-library')).toBeHidden()
-      await stop(); await page.reload()
+      await stop()
+      if (droppedDirectory) {
+        await removeImportDirectory(page, droppedDirectory)
+        observations.push({ removedDropSourceBeforeReload: droppedDirectory }); droppedDirectory = undefined
+      }
+      await page.reload()
       expect(await page.locator('#files').evaluate(node => (node as HTMLInputElement).files?.length ?? 0)).toBe(0)
       await item.getByRole('button', { name: '启动', exact: true }).click()
       await ready()
@@ -119,6 +148,14 @@ for (const backend of ['asyncify', 'jspi'] as const)
       // in its system variables. Revisit the folder through the actual picker.
       expect([saveRoot, emptyDirectory].map(path => 'game://./' + path)).toContain(await folder.inputValue())
       await folder.selectOption('game://./' + saveRoot)
+      if (container !== 'zip') {
+        await load.getByRole('button', { name: 'Unwritten/', exact: true }).click()
+        await expect(folder).toHaveValue('game://./' + unwrittenDirectory)
+        await expect(load.locator('.storage-selector')).toHaveAttribute('aria-busy', 'false')
+        await expect(load.locator('.storage-selector-file')).toHaveCount(0)
+        await expect(load.getByText('此目录没有符合类型的文件。', { exact: true })).toBeVisible()
+        await folder.selectOption('game://./' + saveRoot)
+      }
       await load.getByRole('button', { name: 'Chapters/', exact: true }).click()
       await expect(folder).toHaveValue('game://./' + emptyDirectory)
       await entry.click(); await expect(load.getByLabel('文件名', { exact: true })).toHaveValue(filename)
@@ -132,14 +169,15 @@ for (const backend of ['asyncify', 'jspi'] as const)
     } catch (error) { failures.push(error) }
     for (const report of [
       () => info.attach('named-empty-author', { body: author + '\n' + namedBookmarkStory, contentType: 'text/plain' }),
-      () => info.attach('named-empty-observations', { body: JSON.stringify({ backend, binary, observations, errors,
-        archive: { bytes: archive.length, sha256: createHash('sha256').update(archive).digest('hex'),
+      () => info.attach('named-empty-observations', { body: JSON.stringify({ backend, binary, container, observations, errors,
+        archive: archive && { bytes: archive.length, sha256: createHash('sha256').update(archive).digest('hex'),
           files: files.map(file => file.name), emptyDirectory: { name: empty.name, size: empty.size, method: empty.method,
             compressedBytes: empty.packed.length, attributes: empty.attributes, madeBy: empty.madeBy } },
-        scope: 'Unmodified original KAG, explicit empty ZIP directory with no placeholder file, real Save menu navigation and first named bookmark, then OPFS library refresh/reopen and real Load with the same complete bookmark bytes. Existing overwrite/thumbnail/device tests are unchanged.' }, null, 2), contentType: 'application/json' }),
+        scope: 'Unmodified original KAG, empty ZIP entry or native OPFS directory with no placeholder file, real Save menu navigation and first named bookmark, then library refresh/reopen and real Load with the same complete bookmark bytes. Directory drop uses a test-authored DragEvent/accessor; the real Choose Folder button calls a controlled native-picker slot with cancel then a real OPFS handle. Neither claims an OS file-manager gesture. The source tree is removed after library save and Stop, while a never-written sibling directory must survive library reopening.' }, null, 2), contentType: 'application/json' }),
       async () => info.attach('named-empty-log', { body: await page.locator('#logs').innerText(), contentType: 'text/plain' }),
     ]) try { await report() } catch (error) { failures.push(error) }
     try { await stop() } catch (error) { failures.push(error) }
+    if (droppedDirectory) try { await removeImportDirectory(page, droppedDirectory) } catch (error) { failures.push(error) }
     if (failures.length === 1) throw failures[0]
-    if (failures.length) throw new AggregateError(failures, 'Named bookmark in an empty ZIP directory or library cleanup failed', { cause: failures[0] })
+    if (failures.length) throw new AggregateError(failures, 'Named bookmark in an empty game directory or library cleanup failed', { cause: failures[0] })
   })

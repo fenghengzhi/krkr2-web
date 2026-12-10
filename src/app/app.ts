@@ -1,5 +1,5 @@
 import { createGamePads } from './game-pads.ts'
-import { attachGameFileDrop } from './game-file-drop.ts'
+import { attachGameFileDrop, gameDirectoryPicker } from './game-file-drop.ts'
 import { createPlayer } from '../player/create-player.ts'
 import { demoFiles } from './demo.ts'
 import { readNativeSaves, writeNativeSaves } from '../player/native-saves.ts'
@@ -127,7 +127,7 @@ export function mountApp(root: HTMLDivElement): void {
   })
   type Player = ReturnType<typeof createPlayer>
   let player: Player | undefined
-  let currentLaunch: { entry: string; backend: BackendPreference } | undefined
+  let currentLaunch: { entry: string; backend: BackendPreference; directories?: readonly string[] } | undefined
   let saveJob: Player | undefined
   let saveImportOwner: Player | undefined, saveImportRevision = 0
   let savePickerOwner: { player: Player; revision: number } | undefined
@@ -402,6 +402,7 @@ export function mountApp(root: HTMLDivElement): void {
     // game's startup script and backend preference with this launch, just as
     // its resolved project and encodings are kept in the Session snapshot.
     const launchSettings = {
+      ...('directories' in files && { directories: files.directories }),
       entry: el<HTMLInputElement>('entry').value.trim() || 'startup.tjs',
       backend: el<HTMLSelectElement>('backend').value as BackendPreference,
     }
@@ -728,8 +729,7 @@ export function mountApp(root: HTMLDivElement): void {
               snapshot?.title && snapshot.title !== 'krkr2-web'
                 ? snapshot.title
                 : files[0]?.path.replace(/\.[^/.]+$/, '') || 'Game',
-            entry: currentLaunch.entry,
-            backend: currentLaunch.backend,
+            ...currentLaunch,
             ...(snapshot?.project ? { project: snapshot.project } : {}),
             ...(snapshot?.zipEncoding ? { zipEncoding: snapshot.zipEncoding } : {}),
             ...(snapshot?.scriptEncoding ? { scriptEncoding: snapshot.scriptEncoding } : {}),
@@ -808,12 +808,12 @@ export function mountApp(root: HTMLDivElement): void {
       })
       .catch(report)
   })
-  const launchLocal = (files: LocalGameFile[], directory: boolean) => {
+  const launchLocal = (files: LocalGameFile[], directory: boolean, directories?: string[]) => {
     if (directory && el<HTMLSelectElement>('project-mode').value === 'collection') {
       el<HTMLSelectElement>('project-mode').value = 'auto'
       updateProjectControls()
     }
-    return launch(files)
+    return launch(directories?.length ? { files, directories } : files)
   }
   gameFileDrop = attachGameFileDrop(el('game-file-import'), {
     available: () => !busy && !library?.busy && !stopRequested,
@@ -829,7 +829,15 @@ export function mountApp(root: HTMLDivElement): void {
     ['choose-files', 'files'],
     ['choose-folder', 'folder'],
   ] as const) {
-    el(button).addEventListener('click', () => el<HTMLInputElement>(input).click())
+    el(button).addEventListener('click', () => {
+      const picker = input === 'folder' ? gameDirectoryPicker(window) : undefined
+      if (picker) {
+        void gameFileDrop?.chooseDirectory(picker)
+        return
+      }
+      gameFileDrop?.cancel()
+      el<HTMLInputElement>(input).click()
+    })
     el<HTMLInputElement>(input).addEventListener('change', (event) => {
       const element = event.currentTarget as HTMLInputElement
       const selected = Array.from(element.files ?? [])

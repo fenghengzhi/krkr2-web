@@ -3,6 +3,7 @@ import { isDiscMedium, type CddaDisc } from '../ports/cdda.ts'
 import { selectBootDisc } from './boot-disc.ts'
 import { distributionDiscBindings } from './cdda.ts'
 import { mountExternalPatches, selectExternalPatches } from './external-patches.ts'
+import { checkImportDirectoryConflicts } from './import-directories.ts'
 import { namedXp3Lookup } from './named-xp3.ts'
 import { isZipName, isZipOrExecutableName } from '../../formats/archive-names.ts'
 import { copyGameProject, copyProjectSelection, findProjectExecutable, packagedProjectPath, selectProjectLazy, type GameProject, type ProjectSelection } from './project.ts'
@@ -59,9 +60,10 @@ function hasExecutable(entries: readonly Resource[], selected: string): boolean 
   return entries.some((file) => !file.aliasOf && !file.name.includes('>') &&
     (bare ? extractStorageName(file.name) : file.name).toLowerCase() === folded)
 }
-function hasDirectory(entries: readonly Resource[], directory: string): boolean {
+function hasDirectory(entries: readonly Resource[], directory: string, known?: readonly string[]): boolean {
   const folded = directory.toLowerCase()
-  return entries.some((file) => !file.aliasOf && !file.name.includes('>') && file.name.toLowerCase().startsWith(folded))
+  return entries.some((file) => !file.aliasOf && !file.name.includes('>') && file.name.toLowerCase().startsWith(folded)) ||
+    !!known?.some(path => (path.toLowerCase() + '/').startsWith(folded))
 }
 async function locateGame(entries: readonly Resource[], selection: ProjectLocation,
   checkpoint: () => Promise<void>, probe: (file: Resource) => Promise<boolean>, source: 'zip' | 'files',
@@ -131,27 +133,36 @@ interface PreparedProject {
 
 export async function prepareProject(resources: Resource[], requested: ProjectSelection, reader: ArchiveReader,
   checkpoint: () => Promise<void>, entry = 'startup.tjs', discs?: readonly CddaDisc[],
-  decodeText: ArchiveReader['decodeText'] = reader.decodeText?.bind(reader)): Promise<PreparedProject> {
+  decodeText: ArchiveReader['decodeText'] = reader.decodeText?.bind(reader), looseDirectories?: readonly string[]): Promise<PreparedProject> {
   const setting = copyProjectSelection(requested)
-  if (!setting.externalPatches) return prepareBaseProject(resources, setting, reader, checkpoint, entry, discs, decodeText)
-  const { patches, game } = await selectExternalPatches(resources, setting.externalPatches, reader, checkpoint)
-  if (!game.length) throw new Error('请同时选择游戏本体和外置补丁。')
-  const base = await prepareBaseProject(game, { ...setting, externalPatches: undefined }, reader, checkpoint, entry, discs, decodeText)
-  if (!base.project) throw new Error('未找到外置补丁对应的游戏目录。')
-  const project = copyGameProject({ ...base.project, externalPatches: patches.map(file => file.name) })!
-  await checkpoint()
-  // A loose import keeps its original directory. A packaged game exposes only
-  // its installed members; explicit registry/disc addresses may still refer
-  // to the physical patch beside the ZIP via the separate import resolver.
-  const installed = project.distribution ? base.resources : resources
-  return { ...base, project, resources: mountExternalPatches(installed, project.executableDirectory, patches),
-    ...(project.distribution && (setting.registryFile || discs?.length) && {
-      discImports: [...(base.discImports ?? []), ...patches],
-    }) }
+  const external = setting.externalPatches && await selectExternalPatches(resources, setting.externalPatches, reader, checkpoint)
+  if (external && !external.game.length) throw new Error('请同时选择游戏本体和外置补丁。')
+  const location = external ? { ...setting, externalPatches: undefined } : setting
+  const base = await prepareBaseProject(external?.game ?? resources, location, reader, checkpoint, entry, discs, decodeText, looseDirectories)
+  if (external) {
+    if (!base.project) throw new Error('未找到外置补丁对应的游戏目录。')
+    const { patches } = external
+    const project = copyGameProject({ ...base.project, externalPatches: patches.map(file => file.name) })!
+    await checkpoint()
+    const installed = project.distribution ? base.resources : resources
+    base.resources = mountExternalPatches(installed, project.executableDirectory, patches)
+    base.project = project
+    if (project.distribution && (setting.registryFile || discs?.length))
+      base.discImports = [...(base.discImports ?? []), ...patches]
+  }
+  // Installed ZIP members form their own namespace. Loose folders alongside
+  // the package belong to the import and cannot supply an in-game save path.
+  const directories = base.project?.distribution ? base.directories : looseDirectories
+  if (directories?.length) {
+    checkImportDirectoryConflicts(directories, new Set(base.resources.filter(file => !file.aliasOf).map(file => file.name)))
+    base.directories = directories
+  }
+  return base
 }
 
 async function prepareBaseProject(resources: Resource[], setting: ProjectSelection, reader: ArchiveReader,
-  checkpoint: () => Promise<void>, entry: string, discs: readonly CddaDisc[] | undefined, decodeText: ArchiveReader['decodeText']): Promise<PreparedProject> {
+  checkpoint: () => Promise<void>, entry: string, discs: readonly CddaDisc[] | undefined, decodeText: ArchiveReader['decodeText'],
+  looseDirectories?: readonly string[]): Promise<PreparedProject> {
   const readCue = decodeText && ((bytes: Uint8Array) => decodeText(bytes, setting.cueEncoding))
   const collection = setting.mode === 'collection'
   const onlyDiscs = discOnlyInput(resources.map((file) => file.name))
@@ -398,7 +409,7 @@ async function prepareBaseProject(resources: Resource[], setting: ProjectSelecti
     if (!mounted) throw new Error('找不到指定的启动光盘。')
     return mounted
   }
-  if (selection.mode === 'root' && !/\.xp3$/i.test(selectedExe ?? '')) return { resources, project: await select(resources, selection) }
+  if (selection.mode === 'root' && !/\.xp3$/i.test(selectedExe ?? '')) return { resources, project: await select(resources, selection, looseDirectories) }
   // An explicit outer.zip>entry keeps that archive address resolvable.
   if (outer && isZipOrExecutableName(outer.name) && !(entryInArchive && entryName === outer.name.toLowerCase())) {
     // A relative package beside the program directory keeps the old outer
@@ -408,7 +419,7 @@ async function prepareBaseProject(resources: Resource[], setting: ProjectSelecti
     if (mounted) return mounted
   }
   const innerExecutable = selectedExe && /\.(?:exe|xp3)$/i.test(selectedExe) && !hasExecutable(originals, selectedExe),
-    innerDirectory = !selection.executable && selection.executableDirectory && !hasDirectory(originals, selection.executableDirectory)
+    innerDirectory = !selection.executable && selection.executableDirectory && !hasDirectory(originals, selection.executableDirectory, looseDirectories)
   if (!named && !outer && !entryInArchive && (innerExecutable || innerDirectory)) {
     // Choosing a program or its directory means the same thing beside a
     // README/manual ZIP as for a release imported alone. Real loose paths,
@@ -427,11 +438,11 @@ async function prepareBaseProject(resources: Resource[], setting: ProjectSelecti
   if (selectedExe && /\.xp3$/i.test(selectedExe)) {
     const xp3 = await findNamedXp3(originals, selection)
     if (!xp3) throw new Error('未找到指定的 XP3 游戏包：' + selectedExe)
-    return { resources, project: await select(resources, xp3) }
+    return { resources, project: await select(resources, xp3, looseDirectories) }
   }
   if (selection.executableDirectory) {
-    const choice = await locate(originals, selection, 'files', probe, entryName, relativeEntry, false)
-    return { resources, project: await select(resources, choice ?? selection) }
+    const choice = await locate(originals, selection, 'files', probe, entryName, relativeEntry, false, looseDirectories)
+    return { resources, project: await select(resources, choice ?? selection, looseDirectories) }
   }
   const location = await locateGame(originals, selection, checkpoint, probe, 'files', entryName, relativeEntry)
   if (!location && !outer && !entryInArchive && !selection.executable) {
@@ -486,7 +497,7 @@ async function prepareBaseProject(resources: Resource[], setting: ProjectSelecti
     const mounted = await boot(resources, selection)
     if (mounted) return mounted
     const xp3 = await findNamedXp3(originals, selection)
-    if (xp3) return { resources, project: await select(resources, xp3) }
+    if (xp3) return { resources, project: await select(resources, xp3, looseDirectories) }
   }
-  return { resources, project: await select(resources, location ?? selection) }
+  return { resources, project: await select(resources, location ?? selection, looseDirectories) }
 }

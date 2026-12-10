@@ -44,8 +44,22 @@ export async function chooseGameDirectory(page: Page, directory: string) {
       mode: document.querySelector<HTMLSelectElement>('#project-mode')?.value,
       executableDirectory: document.querySelector<HTMLInputElement>('#project-exe-directory')?.value,
       root: document.querySelector<HTMLInputElement>('#project-root')?.value })), before = initial.before,
-    choosing = page.waitForEvent('filechooser', { timeout: 5000 })
-  const [chooser] = await Promise.all([choosing, page.locator('#choose-folder').click({ timeout: 5000 })])
+    picker = await page.evaluateHandle(() => {
+      // These existing cases exercise the real FileList fallback. Native
+      // directory-handle selection has its own controlled OPFS game cases.
+      const descriptor = Object.getOwnPropertyDescriptor(window, 'showDirectoryPicker')
+      Object.defineProperty(window, 'showDirectoryPicker', { configurable: true, value: undefined })
+      return descriptor
+    })
+  const choosing = page.waitForEvent('filechooser', { timeout: 5000 })
+  let chooser: Awaited<typeof choosing>
+  try { [chooser] = await Promise.all([choosing, page.locator('#choose-folder').click({ timeout: 5000 })]) }
+  finally {
+    try { await page.evaluate(descriptor => {
+      if (descriptor) Object.defineProperty(window, 'showDirectoryPicker', descriptor)
+      else Reflect.deleteProperty(window, 'showDirectoryPicker')
+    }, picker) } finally { await picker.dispose() }
+  }
   expect(await chooser.element().getAttribute('id')).toBe('folder')
   expect(await chooser.element().getAttribute('webkitdirectory')).not.toBeNull()
   expect(chooser.isMultiple()).toBe(true)

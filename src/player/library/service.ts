@@ -5,6 +5,7 @@ import { resolveFiles, type SourceFile } from '../../backends/files/source-files
 import { gameIdentity, projectIdentity } from '../game-identity.ts'
 import { copyGameEncodings, copyGameProject } from '../../engine/storage/project.ts'
 import { prepareProject } from '../../engine/storage/distribution.ts'
+import { copyImportDirectories } from '../../engine/storage/import-directories.ts'
 import { importSources } from '../../backends/files/import-resources.ts'
 import { createSessionArchiveReader } from '../../backends/files/archive-reader.ts'
 import type {
@@ -105,6 +106,7 @@ export class LibraryService {
       for (const file of request.files)
         if (typeof file.path !== 'string' || file.path.length > 1024)
           throw new Error('Library paths must not exceed 1024 characters')
+      const directories = copyImportDirectories(request.directories, request.files)
       if (games.length >= MAX_LIBRARY_GAMES)
         throw new Error('Library exceeds 256 games; remove an unused entry first')
       const http = new HttpRangePool({ cacheBytes: 0 })
@@ -143,11 +145,27 @@ export class LibraryService {
         // and project together without downloading XP3/ZIP headers again.
         if (selected && selected.gameId !== identity)
           throw new Error('Game sources changed; reload the game before saving it to the library')
-        if (requestedProject && !(prior?.reopenable && identity === prior.gameId)) {
+        let reuseProject = !!requestedProject && !!prior?.reopenable && identity === prior.gameId
+        if (reuseProject) {
+          try {
+            const accepted = selected ? request : await this.index.requestFor(prior!.id)
+            // Directory metadata is deliberately absent from game identity.
+            // A reselected input may add/remove folders without changing any
+            // pinned bytes, so the old project's approval cannot cover it.
+            reuseProject = JSON.stringify(copyImportDirectories(accepted.directories, accepted.files)) ===
+              JSON.stringify(directories)
+          } catch {
+            await checkpoint()
+            reuseProject = false
+          }
+        }
+        if (requestedProject ? !reuseProject : directories !== undefined) {
           const reader = createSessionArchiveReader(undefined, encodings.zipEncoding)
           try {
             project = (await prepareProject(await importSources(sources, checkpoint, { lazyArchives: true }),
-              { mode: 'root', ...requestedProject, ...encodings }, reader, checkpoint, settings.entry, settings.cddaDiscs)).project
+              requestedProject ? { mode: 'root', ...requestedProject, ...encodings } : { mode: 'collection', ...encodings },
+              reader, checkpoint, settings.entry, settings.cddaDiscs,
+              undefined, directories)).project
           } finally { reader.dispose() }
           identity = await projectIdentity(sourceGameId, project)
         }
@@ -182,6 +200,7 @@ export class LibraryService {
               ? {}
               : { remoteIdentity: source.remoteIdentity }),
           })),
+          ...(directories === undefined ? {} : { directories }),
         })
         const estimate = await this.storage.estimate().catch(() => ({}) as StorageEstimate)
         if (
@@ -196,7 +215,8 @@ export class LibraryService {
           const remote = request.files.flatMap((file) => 'url' in file ? [{ path: file.path, url: remoteUrl(file.url) }] : [])
           const reopenable = remote.length === sources.length
           await this.index.startDownload({ id, gameId: identity, title: settings.title, size: total, layout, reopenable },
-            reopenable ? { files: remote, expectedGameId: identity, ...settings, ...encodings, project } : undefined, signal)
+            reopenable ? { files: remote, expectedGameId: identity, ...settings, ...encodings, project,
+              ...(directories === undefined ? {} : { directories }) } : undefined, signal)
           durable = true
         }
         for (const [index, source] of sources.entries()) {

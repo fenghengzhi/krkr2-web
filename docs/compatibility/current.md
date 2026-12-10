@@ -1,5 +1,7 @@
 # 当前实现范围
 
+游戏文件夹通过拖入或目录句柄载入时会保留空子目录。游戏库记录目录路径，因此关闭原始目录后仍能在游戏里浏览先前未使用过的书签目录。浏览器只提供文件列表时，可还原随文件出现的目录。第 221 批等待托管验证。[文件夹导入与存档验收](../decisions/221-loose-game-folders-and-first-bookmarks.md)
+
 ZIP 读取器已接入 Zstandard 方法 93 和旧编号 20，覆盖发行包和桌面存档。普通整文件读取上限为 64 MiB，大成员可分段访问，解码帧窗口上限为 64 MiB。第 219 批等待托管验证。[实现与验收](../decisions/219-zstandard-releases-window-focus-and-music-seeks.md)
 
 ZIP 读取器已接入 LZMA（方法 14），供游戏发行包和桌面存档使用。整文件读取上限为 64 MiB，更大的成员可以分段读取，首次读取需完成成员 CRC 校验。当前实现的有效字典上限为 32 MiB。第 209 批另修订了多标签页导入同名存档和 MIDI 音量，托管结果待回收。[第 209 批范围与证据](../decisions/209-lzma-games-save-imports-and-midi.md)

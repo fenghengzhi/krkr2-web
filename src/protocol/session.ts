@@ -14,7 +14,7 @@ import type { DroppedTree } from '../engine/ports/storage-drop.ts'
 import type { WindowFileDropIdentity } from '../engine/ports/window-file-drop.ts'
 import type { ImageJpegPrecision } from '../engine/ports/image-jpeg.ts'
 import type { CddaDisc, DiscChange } from '../engine/ports/cdda.ts'
-export const PROTOCOL_VERSION = 78
+export const PROTOCOL_VERSION = 79
 export interface WindowFileDropRequest extends WindowFileDropIdentity {
   readonly generation: number
   readonly tree: DroppedTree<Blob>
@@ -28,8 +28,10 @@ export interface RemoteGameFile {
   url: string
 }
 export type GameFile = LocalGameFile | RemoteGameFile
-/** manifestUrl here identifies a published game directory listing. */
-export type GameInput = GameFile[] | { libraryId: string } | { manifestUrl: string }
+/** Directory handles can also report folders with no files beneath them.
+ * manifestUrl identifies a published game directory listing. */
+export type GameInput = GameFile[] | { files: LocalGameFile[]; directories: readonly string[] } |
+  { libraryId: string } | { manifestUrl: string }
 export type BackendPreference = 'auto' | 'asyncify' | 'jspi'
 export interface InitializeRequest {
   systemFonts: FontDescriptor[]

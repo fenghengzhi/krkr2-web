@@ -37,6 +37,8 @@ export interface LibraryDownload {
 export interface LibraryImport extends GameEncodings {
   operation: string
   files: GameFile[]
+  /** Explicit host-import directories; separate from game identity and catalog metadata. */
+  directories?: readonly string[]
   title: string
   entry: string
   backend: BackendPreference

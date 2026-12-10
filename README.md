@@ -6,6 +6,8 @@
 
 当前已跑通真实 TJS 脚本、异步资源读取、XP3/ZIP、图层/像素、浏览器文字、KAGParser、输入/焦点/模态、计时调度、菜单、Wave/MIDI 声音和 MP4 视频。图形部分包含 26 种像素运算、子树透明度、三种内置转场、截图/缩放/仿射、BMP/PNG/TLG 存档与图像缓存；原有 KAG 已跑通对话/选择、历史记录、转场、缩略图保存和刷新读档。**完整图形与系统 API、流式媒体、旧视频编码及商业游戏兼容仍未完成。** 详细行为与限制见 [当前兼容范围](docs/compatibility/current.md)。
 
+第 221 批保留导入游戏文件夹中的空目录。原版 KAG 可以在预设的书签目录首次保存，从游戏库重开时也能找到尚未使用的目录。新增行为等待托管验证。[221 实现与验收](docs/decisions/221-loose-game-folders-and-first-bookmarks.md)
+
 第 220 批让游戏能从同一个混合模式光盘 BIN 读取章节和播放 CD 音轨，并依据原版输入修订双击剧情按钮的行为。新增行为等待托管验证。[220 实现与验收](docs/decisions/220-mixed-disc-music-and-double-clicks.md)
 
 第 219 批接入 Zstandard 游戏包与书签备份，识别 `.zipx` 文件，并修订切回游戏后的键盘输入和剧情脚本跳转配乐的行为。新增行为等待托管验证。[219 实现与验收](docs/decisions/219-zstandard-releases-window-focus-and-music-seeks.md)

@@ -24,6 +24,14 @@ interface CapturedItem {
 }
 export interface CapturedDrop { readonly items: readonly CapturedItem[] }
 
+/** Call the native picker during its button gesture and observe rejection
+ * before enumeration can be canceled. Reuse the same directory traversal. */
+export function captureDirectoryPicker(picker: () => PromiseLike<HandleCapability>): CapturedDrop {
+  const pending = picker(), handle = Promise.resolve(pending).then((value): HandleOutcome => ({ handle: value }),
+    (error): HandleOutcome => ({ error }))
+  return { items: [{ handle }] }
+}
+
 /** This function must run synchronously inside the drop event. Capability
  * acquisition is never deferred until the coordinator eventually dispatches
  * the item. Every started handle promise has a rejection observer immediately. */

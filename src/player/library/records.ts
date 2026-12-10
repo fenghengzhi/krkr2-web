@@ -3,6 +3,7 @@ import { normalizePath } from '../../engine/storage/resolver.ts'
 import { copyGameEncodings, copyGameProject, type GameProject } from '../../engine/storage/project.ts'
 import { nativeDiscPath, storageFilePath, toPublicStoragePath } from '../../engine/storage/public-path.ts'
 import { copyCddaDiscs } from '../../engine/ports/cdda.ts'
+import { copyImportDirectories } from '../../engine/storage/import-directories.ts'
 
 export const LIBRARY_DIRECTORY = 'krkr2-library-v1'
 export const LIBRARY_DATABASE = 'krkr2-library'
@@ -33,6 +34,8 @@ export interface LibraryFile {
 export interface LibraryRecord extends LibraryGame {
   version: 1
   files: LibraryFile[]
+  /** Normalized relative directories from the original host import, not installed archive members. */
+  directories?: readonly string[]
 }
 export function libraryId(id: string): string {
   if (!/^entry-[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(id))
@@ -110,6 +113,9 @@ export function validateRecord(value: unknown): LibraryRecord {
     if (total > MAX_LIBRARY_BYTES || hashes > 65536)
       throw new Error('Library entry exceeds its storage or manifest budget')
   }
+  const directories = copyImportDirectories(record.directories, record.files)
+  if (JSON.stringify(directories) !== JSON.stringify(record.directories))
+    throw new Error('Invalid library directory metadata')
   if (
     record.size !== total ||
     new TextEncoder().encode(JSON.stringify(record)).length > 8 * 1024 * 1024

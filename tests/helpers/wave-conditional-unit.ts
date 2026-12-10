@@ -35,6 +35,42 @@ export function conditionalGameFiles() {
 }
 export const conditionalSdkExpected = 'middle|1|play'
 export const conditionalPrimedSdkExpected = '1|play|0|0|1|0'
+/** Stock-only observation. A paused StartPlay has already queued real PCM;
+ * SetSamplePosition only changes LoopManager when DSBufferPlaying is false.
+ * Record which label is first after resume, without assuming an L2 queue
+ * length or using this observation as a Web playback expectation. */
+export const conditionalPausedSeekSdkSource = String.raw`
+var branchPausedSeekTimer,branchPausedSeekTicks=0,branchPausedSeekDone=false,branchPausedSeekTrace=[],branchPausedSeekAfter;
+function branchPausedSeekState(){
+ return [branchMusic.status,branchMusic.paused,branchMusic.samplePosition,branchMusic.journal.count].join("|");
+}
+function branchPausedSeekFinish(result){
+ if(branchPausedSeekDone)return;branchPausedSeekDone=true;
+ if(branchPausedSeekTimer!==void && isvalid branchPausedSeekTimer){branchPausedSeekTimer.enabled=false;invalidate branchPausedSeekTimer;}
+ branchPausedSeekTimer=void;
+ try{branchClose();}catch(e){result+="|cleanup:"+e.message;}
+ branchPausedSeekAfter(result);
+}
+function branchPausedSeekTick(){
+ try{
+  if(branchMusic.first!=""){
+   branchPausedSeekFinish(branchPausedSeekTrace.join("|")+"|"+branchMusic.first+"|"+branchMusic.journal.join(",")+
+    "|"+[branchMusic.status,branchMusic.paused,branchMusic.samplePosition].join("|"));return;
+  }
+  if(++branchPausedSeekTicks>200)branchPausedSeekFinish("unexpected-error:Paused seek label timed out|"+branchPausedSeekTrace.join("|"));
+ }catch(e){branchPausedSeekFinish("unexpected-error:"+e.message+"|"+branchPausedSeekTrace.join("|"));}
+}
+function branchPausedSeekStart(){
+ branchPausedSeekTicks=0;branchPausedSeekDone=false;branchPausedSeekTrace=[];
+ try{
+  branchClose();branchMusic=new ConditionalMusic();branchMusic.open("scripted.wav");branchMusic.flags[0]=0;
+  branchMusic.paused=true;branchMusic.play();branchPausedSeekTrace.add(branchPausedSeekState());
+  branchMusic.samplePosition=1200;branchPausedSeekTrace.add(branchPausedSeekState());
+  branchMusic.paused=false;branchPausedSeekTrace.add(branchPausedSeekState());
+  branchPausedSeekTimer=new Timer(global,"branchPausedSeekTick");branchPausedSeekTimer.interval=20;branchPausedSeekTimer.enabled=true;
+ }catch(e){branchPausedSeekFinish("unexpected-error:"+e.message+"|"+branchPausedSeekTrace.join("|"));}
+}
+`
 export const conditionalSource = String.raw`
 System.exitOnNoWindowStartup=false;
 var branchMusic,branchWindow,branchPanel,branchSerial=0;

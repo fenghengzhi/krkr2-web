@@ -18,7 +18,8 @@ import { waveResetFiles, waveResetExpected, waveResetSource } from '../helpers/w
 import { waveRiffFiles, waveRiffNames, waveRiffSdkExpected, waveRiffSource } from '../helpers/wave-riff-layout.ts'
 import { waveMaskFiles, waveMaskSdkExpected, waveMaskSdkNames, waveMaskSdkSource } from '../helpers/wave-speaker-mask.ts'
 import { waveFreeExpected, waveFreeFiles, waveFreeSource } from '../helpers/wave-free.ts'
-import { conditionalFiles, conditionalSdkExpected, conditionalPrimedSdkExpected, conditionalSource } from '../helpers/wave-conditional-unit.ts'
+import { conditionalFiles, conditionalSdkExpected, conditionalPrimedSdkExpected, conditionalSource,
+  conditionalPausedSeekSdkSource } from '../helpers/wave-conditional-unit.ts'
 import { labelOrderFiles, labelOrderExpected, labelOrderSource } from '../helpers/wave-label-order.ts'
 import { createLongCompressedXp3, xp3CompressedAudioHeader, xp3SegmentScript, xp3SegmentText } from '../helpers/xp3-segment-fixtures.ts'
 
@@ -128,11 +129,13 @@ if (process.argv[2] === 'prepare') {
     waveSeekSource,
     waveTailSource,
     conditionalSource,
+    conditionalPausedSeekSdkSource,
     'try{record("wave-conditional-primed|"+branchSdkPrimed());}catch(e){record("wave-conditional-primed|unexpected-error:"+e.message);}',
     ...Object.keys(waveFadeExpected).map((id) =>
       `try{record("fade-${id}|"+waveFadeObserve("${id}"));}catch(e){record("fade-${id}|unexpected-error:"+e.message);}`),
     'waveTailAfter=function(id,result){if(id=="done"){global.record("done");global.System.exit();}else global.record(id+"|"+result);};',
-    'branchAfter=function(result){global.record("wave-conditional-first|"+result);global.branchAfter=function(result){global.record("wave-conditional-scripted|"+result);global.branchAfter=function(result){global.record("wave-conditional-seek|"+result);global.waveTailSdkStart();};global.branchSdkStart(false,true);};global.branchSdkStart(true);};',
+    'branchPausedSeekAfter=function(result){global.record("wave-paused-seek-observation|"+result);global.waveTailSdkStart();};',
+    'branchAfter=function(result){global.record("wave-conditional-first|"+result);global.branchAfter=function(result){global.record("wave-conditional-scripted|"+result);global.branchAfter=function(result){global.record("wave-conditional-seek|"+result);global.branchPausedSeekStart();};global.branchSdkStart(false,true);};global.branchSdkStart(true);};',
     'waveSeekAfter=function(result){global.record("wave-seek-labels|"+result);global.branchSdkStart();};',
     'fadeDelayedAfter=function(result){global.record("fade-delayed|"+result);global.waveSeekSdkStart();};fadeDelayedStart();',
   ].join('\n'), 'utf16le')
@@ -164,9 +167,32 @@ if (process.argv[2] === 'prepare') {
     return { id, expected: value, observed, matched,
       state: !observed.length ? 'unreported' : unavailable ? 'no-sound-driver' : matched ? 'matched' : 'mismatched' }
   })
+  const pausedSeekRows = lines.filter(line => line.startsWith('wave-paused-seek-observation|'))
+    .map(line => line.slice('wave-paused-seek-observation|'.length)),
+    fields = pausedSeekRows.length === 1 ? pausedSeekRows[0]!.split('|') : [],
+    number = (at: number) => /^\d+$/.test(fields[at] ?? '') && Number.isSafeInteger(Number(fields[at])),
+    observed = fields.length === 17 && [0, 4, 8, 14].every(at => fields[at] === 'play') &&
+      fields[1] === '1' && fields[5] === '1' && fields[9] === '0' && fields[15] === '0' &&
+      [2, 6, 10, 16].every(at => number(at) && Number(fields[at]) < 32000) &&
+      fields[3] === '0' && fields[7] === '0' && number(11) &&
+      (fields[12] === 'middle' || fields[12] === 'next') &&
+      fields[13]!.split(',').every(label => label === 'middle' || label === 'next') &&
+      fields[13]!.split(',')[0] === fields[12],
+    pausedSeek = { commit: manifest.commit, observed,
+      state: pausedSeekRows.some(line => /DirectSoundCreate failed\.\/HR=88780078/i.test(line)) ? 'no-sound-driver'
+        : observed ? 'observed' : pausedSeekRows.length ? 'incomplete' : 'unreported',
+      raw: pausedSeekRows,
+      ...(observed && { primed: { status: fields[0], paused: fields[1], samplePosition: Number(fields[2]), labels: 0 },
+        sought: { status: fields[4], paused: fields[5], samplePosition: Number(fields[6]), labels: 0 },
+        resumed: { status: fields[8], paused: fields[9], samplePosition: Number(fields[10]), labels: Number(fields[11]) },
+        firstLabel: fields[12], labels: fields[13]!.split(','),
+        afterFirstLabel: { status: fields[14], paused: fields[15], samplePosition: Number(fields[16]) } }),
+      scope: 'Observation only: public paused=true, Play prefill, samplePosition=1200, then resume on the existing 8-kHz scripted.wav. Both possible first labels are retained without an expected queue length or a Web compatibility verdict. The ordinary onLabel handler captures the first label; a 20-ms Timer reads the subsequent state. No physical PCM recording is claimed. Existing ordinary and active-seek controls remain strict.' }
+  save('paused-seek-observation.json', pausedSeek)
   const complete = sdk.commit === manifest.commit && sdk.state === 'observed' && sdk.exitCode === 0 &&
-    lines.length === results.length + 2 && lines[0] === 'start' && lines.at(-1) === 'done' && results.every((r) => r.matched)
+    lines.length === results.length + 3 && lines[0] === 'start' && lines.at(-1) === 'done' && results.every((r) => r.matched) && observed
   save('comparison.json', { commit: manifest.commit, complete, observationSha256: digest(raw), results,
+    pausedSeekObservation: pausedSeek,
     conditionalWave: { planned: 4, matched: results.filter((row) => row.id.startsWith('wave-conditional-') && row.matched).length,
       scope: 'Ordinary Wave StartPlay decodes four queued units even when paused, without advancing the audible cursor or delivering labels. Both SLI expressions and later script flag writes preserve the first selected middle phrase. Fixed Decode chooses its boundary before flag labels; no-device errors remain failures.' },
     waveRelease: { planned: Object.keys(waveFreeExpected).length,
