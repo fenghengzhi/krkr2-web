@@ -4,9 +4,10 @@ import { test, expect } from '../helpers/library-browser.ts'
 import { combinedLauncherDistribution, combinedLauncherPaths, combinedLauncherStory } from '../helpers/combined-launcher.ts'
 import { kagGameControls } from '../helpers/kag-game-controls.ts'
 import { xp3Fixture } from '../helpers/xp3-fixtures.ts'
+import { distributionZip, member } from '../helpers/deflated-distribution.ts'
 
-for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
-  test(`${backend}/${binary ? 'bytecode observer' : 'source observer'}: original KAG chooses the selected external patch2 story and preserves it with its bookmark after library refresh`, async ({ page }, info) => {
+for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true]) for (const packaged of [false, true])
+  test(`${backend}/${binary ? 'bytecode observer' : 'source observer'}: original KAG chooses the selected external patch2 story${packaged ? ' from ZIP updates' : ''} and preserves it with its bookmark after library refresh`, async ({ page }, info) => {
     test.setTimeout(150000)
     const failures: unknown[] = [], errors: string[] = [], observations: unknown[] = [],
       { read, clickLink } = kagGameControls(page, observations, { firstReadTimeout: 30000 }),
@@ -17,12 +18,25 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
       lower = xp3Fixture({ 'first.ks': wide(lowerStory), 'external-only.tjs': wide('"external-one"') }, { compressed: true }),
       upper = xp3Fixture({ 'first.ks': wide(upperStory), 'winner.tjs': wide('"external-two"') }, { compressed: true }),
       skipped = xp3Fixture({ 'first.ks': wide(skippedStory), 'winner.tjs': wide('"external-four"') }, { compressed: true }),
-      inputs = [
-        { name: 'Game.zip', mimeType: 'application/zip', buffer: fixture.bytes },
+      updates = packaged ? [
+        { name: 'Routes.zip', mimeType: 'application/zip', buffer: distributionZip([
+          member('Other/patch2.xp3', skipped.bytes), member('中文/patch2.xp3.002', upper.bytes.subarray(9)),
+          member('中文/patch2.xp3.001', upper.bytes.subarray(0, 9)), member('private.tjs', '42'),
+          member('Tools/startup.tjs', 'throw "Wrong project";'),
+        ]) },
+        { name: 'Update.zipx', mimeType: 'application/zip', buffer: distributionZip([
+          member('Files/patch4.xp3', skipped.bytes), member('Files/patch.xp3', lower.bytes),
+        ]) },
+      ] : [
         { name: 'patch.xp3', mimeType: 'application/octet-stream', buffer: lower.bytes },
         { name: 'patch2.xp3', mimeType: 'application/octet-stream', buffer: upper.bytes },
         { name: 'patch4.xp3', mimeType: 'application/octet-stream', buffer: skipped.bytes },
-      ], title = `External KAG patches ${backend} ${binary ? 'compiled' : 'source'}`,
+      ],
+      inputs = [{ name: 'Game.zip', mimeType: 'application/zip', buffer: fixture.bytes }, ...updates],
+      formOrder = packaged ? ['update.zipx', 'Routes.zip>中文/patch2.xp3'] : ['patch4.xp3', 'patch2.xp3', 'patch.xp3'],
+      frozen = packaged ? ['Routes.zip>中文/patch2.xp3', 'Update.zipx>Files/patch.xp3', 'Update.zipx>Files/patch4.xp3']
+        : ['patch.xp3', 'patch2.xp3', 'patch4.xp3'],
+      title = `External KAG patches ${backend} ${binary ? 'compiled' : 'source'}${packaged ? ' ZIP' : ''}`,
       canvas = page.locator('#stage canvas[data-window-id]'),
       item = page.locator('.library-game').filter({ has: page.getByRole('heading', { name: title, exact: true }) }),
       expectedPaths = combinedLauncherPaths.replace('Release/patch.xp3>', 'Release/patch2.xp3>')
@@ -46,6 +60,10 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
         'Scripts.evalStorage(System.exePath+"patch4.xp3>winner.tjs")].join("|")')).toBe('1|external-four')
       expect(await read('Scripts.evalStorage("winner.tjs")')).toBe('external-two')
       expect(await read('Storages.getPlacedPath("winner.tjs")')).toBe('game://./Release/patch2.xp3>winner.tjs')
+      if (packaged) {
+        expect(await read('int(Storages.isExistentStorage("private.tjs"))')).toBe('0')
+        expect(await read('int(Storages.isExistentStorage("game://./Routes.zip"))')).toBe('0')
+      }
     }, state = async (progress: number, visits: number, choice = false) => {
       await expect.poll(() => read('combinedState()'), { timeout: 15000 }).toBe(choice
         ? `0|EXTERNAL PATCH TWO|${visits}|*choice|2|0`
@@ -83,7 +101,7 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
       await page.locator('#project-exe-directory').fill(''); await page.locator('#project-executable').fill('')
       // The file list and form deliberately have different orders. Neither
       // order may substitute for original KAG's numbered-patch registration.
-      await page.locator('#project-patches').fill('patch4.xp3\npatch2.xp3\npatch.xp3')
+      await page.locator('#project-patches').fill(formOrder.join('\n'))
       await page.locator('#files').setInputFiles(inputs)
       await ready(); await state(0, 1, true)
       await clickLink(0, '*selected'); await state(7, 2)
@@ -97,7 +115,7 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
       await page.locator('#project-patches').fill('missing-next-import/patch9.xp3')
       await page.locator('#library-title').fill(title); await page.locator('#save-library').click()
       await expect(item).toBeVisible(); await expect(page.locator('#cancel-library')).toBeHidden()
-      await expect(item).toContainText('外置补丁：patch.xp3、patch2.xp3、patch4.xp3')
+      await expect(item).toContainText('外置补丁：' + frozen.join('、'))
       await state(99, 4)
       await stop(); await page.reload()
       expect(await page.locator('#files').evaluate(node => (node as HTMLInputElement).files?.length ?? 0)).toBe(0)
@@ -116,9 +134,9 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
     for (const report of [
       () => info.attach('external-patch-inputs', { body: JSON.stringify({ original: fixture.evidence,
         external: inputs.slice(1).map(({ name, buffer }) => ({ name, bytes: buffer.length,
-          sha256: createHash('sha256').update(buffer).digest('hex') })), formOrder: ['patch4.xp3', 'patch2.xp3', 'patch.xp3'],
+          sha256: createHash('sha256').update(buffer).digest('hex') })), formOrder, frozen, packaged,
         lowerStory, upperStory, skippedStory,
-        scope: 'Original KAG system unchanged. Real files selection imports Game.zip plus three independent XP3 files; external same-name patch replaces the installed one, stock numbered patch priority selects patch2 and stops at absent patch3. Patch4 remains explicitly readable but cannot supply a bare story/resource alias. Real story links save/load, and OPFS library reopen restores frozen patches and exact bookmark bytes despite different next-import settings.' }, null, 2), contentType: 'application/json' }),
+        scope: 'Original KAG system unchanged. Game.zip with three external XP3s, loose or selected from two ZIP updates. Stock numbered patch priority selects patch2 and stops at absent patch3. Patch4 remains explicitly readable but cannot supply the story. Story links save and load. OPFS reopen restores the selected patches and exact bookmark bytes despite different next-import settings.' }, null, 2), contentType: 'application/json' }),
       () => info.attach('external-patch-observations', { body: JSON.stringify({ observations, errors }, null, 2), contentType: 'application/json' }),
       async () => info.attach('external-patch-logs', { body: await page.locator('#logs').innerText(), contentType: 'text/plain' }),
     ]) try { await report() } catch (error) { failures.push(error) }

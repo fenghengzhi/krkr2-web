@@ -1,6 +1,7 @@
 import type { ArchiveReader, Resource } from '../ports/storage.ts'
 import { isDiscMedium } from '../ports/cdda.ts'
 import { StorageResolver } from './resolver.ts'
+import { isPatchName } from './external-patches.ts'
 import { zipNameEncoding, type ZipNameEncoding } from '../../formats/zip/names.ts'
 import { legacyNameEncoding, type LegacyNameEncoding } from '../../formats/text/legacy-names.ts'
 import { scriptEncoding, type ScriptEncoding } from '../script/text-encoding.ts'
@@ -45,15 +46,25 @@ export type ProjectSelection = ({ mode: 'collection' } |
 /** Frozen logical addresses, relative to the imported namespace. */
 export interface GameProject extends GamePatches { directory: string; executableDirectory: string; executable?: string; distribution?: string; bootDisc?: string }
 
-function copyPatches(value: unknown): GamePatches {
+function copyPatches(value: unknown, allowPackage = false): GamePatches {
   if (value === undefined) return {}
   if (!Array.isArray(value) || value.length > 10000) throw new Error('无效的外置补丁列表。')
   if (!value.length) return {}
   const names = new Set<string>(), paths: string[] = []
   for (const input of value) {
-    if (typeof input !== 'string' || input.length > 4096 || input.includes('>')) throw new Error('无效的外置补丁路径。')
-    const path = normalizeResourcePath(input), name = extractStorageName(path).toLowerCase()
-    if (!/^patch(?:[2-9]|[1-9]\d+)?\.xp3$/.test(name)) throw new Error('外置补丁应使用 patch.xp3、patch2.xp3 等原版文件名。')
+    if (typeof input !== 'string' || input.length > 4096 || /[\\/]$/.test(input)) throw new Error('无效的外置补丁路径。')
+    const [outer, inner, extra] = input.split('>'), source = normalizeResourcePath(outer!)
+    if (extra !== undefined || inner !== undefined && !isZipOrExecutableName(source))
+      throw new Error('请使用 ZIP 发行包中的 XP3 补丁路径。')
+    // A package by itself is an import hint. The library stores only the
+    // actual resolved files, never a scan instruction for a future launch.
+    if (allowPackage && inner === undefined && isZipOrExecutableName(source)) {
+      paths.push(source)
+      continue
+    }
+    const path = inner === undefined ? source : source + '>' + normalizeResourcePath(inner),
+      name = extractStorageName(path).toLowerCase()
+    if (!isPatchName(name)) throw new Error('外置补丁应使用 patch.xp3、patch2.xp3 等原版文件名。')
     if (names.has(name)) throw new Error('选中了同名外置补丁：' + name)
     names.add(name)
     paths.push(path)
@@ -122,7 +133,7 @@ export function copyGameProject(value?: GameProject): GameProject | undefined {
 export function copyProjectSelection(value?: ProjectSelection): ProjectSelection {
   if (value === undefined) return { mode: 'collection' }
   if (!value || typeof value !== 'object') throw new Error('Invalid project selection')
-  const encodings = copyGameEncodings(value), patches = copyPatches(value.externalPatches)
+  const encodings = copyGameEncodings(value), patches = copyPatches(value.externalPatches, true)
   if (value.mode === 'collection' && patches.externalPatches) throw new Error('请先选择游戏位置，再添加外置补丁。')
   if (value.mode === 'collection') return { mode: 'collection', ...encodings }
   if (value.mode !== 'auto' && value.mode !== 'root') throw new Error('Unknown project selection')

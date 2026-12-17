@@ -663,21 +663,34 @@ public:
         if(shuttingDown) return TJS_E_INVALIDOBJECT;
         if(count < 1) return TJS_E_BADPARAMCOUNT;
         ttstr name(*args[0]);
-        if(name == u"KAG.writeTagProperty") {
-            if(count != 5) return TJS_E_BADPARAMCOUNT;
+        if(name == u"KAG.writeTagProperty" || name == u"KAG.readMacroProperty") {
+            const bool readMacro = name == u"KAG.readMacroProperty";
+            if(count != (readMacro ? 4 : 5)) return TJS_E_BADPARAMCOUNT;
             if(result) *result = static_cast<tjs_int>(0);
-            // Only invoke the default setter of a script property already
-            // forwarded by KAG. No member names or raw writes cross this API.
+            // Only dispatch the default member of a property already in the
+            // tag or macro dictionary. No raw writes or member names cross.
             if(args[2]->Type() != tvtObject) return TJS_S_OK;
             const auto property = args[2]->AsObjectClosureNoAddRef();
             auto* code = dynamic_cast<tTJSInterCodeContext*>(property.Object);
             if(!code || !code->IsLifetimeValid() || code->GetContextType() != ctProperty)
                 return TJS_S_OK;
-            auto* tag = dynamic_cast<tTJSDictionaryObject*>(args[4]->AsObjectNoAddRef());
-            if(!tag) return TJS_E_INVALIDTYPE;
+            auto* dictionary = dynamic_cast<tTJSDictionaryObject*>(args[count - 1]->AsObjectNoAddRef());
+            if(!dictionary) return TJS_E_INVALIDTYPE;
+            if(readMacro) {
+                // KAGParser.cpp:1695 treats a failed PropGet (e.g. a
+                // setter-only macro) as no expansion. A thrown getter still
+                // aborts parsing. Convert only a successfully returned body.
+                tTJSVariant body;
+                const auto status = property.PropGet(0, nullptr, nullptr, &body, dictionary);
+                if(result) {
+                    if(TJS_SUCCEEDED(status) && body.Type() != tvtVoid) *result = ttstr(body);
+                    else result->Clear();
+                }
+                return TJS_S_OK;
+            }
             // Stock KAG ignores a negative PropSet status (e.g. a getter-only
             // property). An exception raised inside a setter still propagates.
-            property.PropSet(0, nullptr, nullptr, args[3], tag);
+            property.PropSet(0, nullptr, nullptr, args[3], dictionary);
             if(result) *result = static_cast<tjs_int>(1);
             return TJS_S_OK;
         }

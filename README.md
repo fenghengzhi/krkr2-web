@@ -6,7 +6,9 @@
 
 当前已跑通真实 TJS 脚本、异步资源读取、XP3/ZIP、图层/像素、浏览器文字、KAGParser、输入/焦点/模态、计时调度、菜单、Wave/MIDI 声音和 MP4 视频。图形部分包含 26 种像素运算、子树透明度、三种内置转场、截图/缩放/仿射、BMP/PNG/TLG 存档与图像缓存；原有 KAG 已跑通对话/选择、历史记录、转场、缩略图保存和刷新读档。**完整图形与系统 API、流式媒体、旧视频编码及商业游戏兼容仍未完成。** 详细行为与限制见 [当前兼容范围](docs/compatibility/current.md)。
 
-第 223 批修订 KAG 宏生成的剧情选项、暂停配乐定位、暂停过场跳转与换配音时的画面恢复，以及旧 AVI、MPEG 和 WMV 影片的颜色。第 222 批合并验证因构建、类型检查和原版对照失败，新增行为等待托管验证。[223 实现与验收](docs/decisions/223-kag-macro-routes-and-cutscene-recovery.md)
+第 224 批支持直接从 ZIP 更新包选择剧情补丁，修订宏生成选项与按钮隐藏后的鼠标事件，并接入 Microsoft ADPCM 光盘配乐。新增行为等待托管验证。[224 使用方法与验收](docs/decisions/224-packaged-updates-and-choice-controls.md)
+
+第 223 批修订 KAG 宏生成的剧情选项、暂停配乐定位、暂停过场跳转与换配音时的画面恢复，以及旧 AVI、MPEG 和 WMV 影片的颜色。已取回工具类型检查、旧影片转换器构建与部分原版对照。原版 KAG 两项仍有差异。[223 实现与验收](docs/decisions/223-kag-macro-routes-and-cutscene-recovery.md)
 
 第 222 批修订从 XP3 补丁包打开章节和单图层窗口的焦点查找，并接入 CUE 光盘里的 IMA ADPCM 配乐。新增行为等待托管验证。[222 实现与验收](docs/decisions/222-xp3-chapters-and-disc-music.md)
 
@@ -233,7 +235,9 @@ Layer 与 Font 已分开管理原生生命周期：图层树使用弱关系，ch
 
 如果文件名正确，但启动脚本报文字转换错误或游戏对白显示乱码，在载入前选择“无 BOM 的脚本与剧情编码”。旧汉化版常用 GBK 或 Big5，中欧、西欧及土耳其版本可分别选择 Windows-1250、Windows-1252 或 Windows-1254。默认自动模式先尝试 UTF-8，再尝试 Shift_JIS。加入游戏库时会保存本次选择。
 
-单独发布的剧情补丁可以与本体一起导入。在自动识别或指定目录模式下，先在“外置 XP3 补丁”填入路径，每行一个，再选择游戏和补丁文件。例如同时选择 `Game.zip` 和 `patch2.xp3` 时，在框中填 `patch2.xp3`。游戏库会记住这套补丁，不同补丁选择使用各自的存档。要沿用旧版进度，可在暂停时选择“从其他版本复制存档”。[外置补丁与游戏库](docs/decisions/205-external-kag-patches-and-playback.md)
+剧情补丁可以与本体一起导入。在自动识别或指定目录模式下，先在“外置 XP3 补丁”填入路径，每行一个，再选择游戏和补丁文件。单独的补丁可填 `patch2.xp3`。若补丁在更新包内，填 `Update.zip` 可选中包内所有按原版命名的补丁。若有多种翻译，用 `Update.zip>中文/patch2.xp3` 指定要用的文件。[更新包与分卷](docs/decisions/224-packaged-updates-and-choice-controls.md)
+
+游戏库会记住这套补丁，不同补丁选择使用各自的存档。要沿用旧版进度，可在暂停时选择“从其他版本复制存档”。[外置补丁与游戏库](docs/decisions/205-external-kag-patches-and-playback.md)
 
 导入游戏时，把游戏 EXE、随附的 `.cf` 和原有存档目录一起选入。播放器会读取 EXE 内嵌的默认设置，再应用外部配置。资源合并在游戏 EXE 里时，即使旁边还有安装器，自动模式也能按内嵌 XP3 找到游戏。若有多个内嵌游戏，或需要为散装游戏指定哪个 EXE 的配置生效，在“游戏程序名”填入平时启动的文件名。存档目录里的同名 `.cfu` 在下次启动时生效。[原版启动配置](docs/decisions/138-game-startup-configuration.md) · [内嵌设置与旧脚本模式](docs/decisions/139-embedded-game-options-and-script-modes.md) · [多程序发行包](docs/decisions/144-combined-games-macro-values-and-audio-cues.md)
 

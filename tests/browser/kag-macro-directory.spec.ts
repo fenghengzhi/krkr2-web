@@ -60,8 +60,10 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
       ])
       await ready(); await state(0, 1, true, '')
       await clickLink(0, '*selected'); await state(7, 2)
+      expect(await read('directoryGameRegistrations.join("|")'))
+        .toBe('write:endmacro:directory-game-chapter.ks[macropop]|read:directoryroute|selected:7')
       await clickLink(0, '*save'); await state(7, 3)
-      expect(await read('directoryGameStored()')).toBe('7|directory-game-chapter.ks|*checkpoint|1|1')
+      expect(await read('directoryGameStored()')).toBe('7|directory-game-chapter.ks|*checkpoint|1|1|1|1|0')
       const saved = await backup('directory-saved.json')
       await clickLink(1, '*change'); await state(99, 4)
       await clickLink(2, '*load'); await state(7, 5)
@@ -70,6 +72,7 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
       const reopened = await backup('directory-reopened.json')
       expect(reopened.gameId).toBe(saved.gameId); expect(reopened.slot.equals(saved.slot)).toBe(true)
       await clickLink(1, '*load'); await state(7, 2, false, '')
+      expect(await read('directoryGameRegistrations.count')).toBe('0')
       await info.attach('directory-restarted-chapter', { body: await canvas.screenshot({ timeout: 5000 }), contentType: 'image/png' })
       await clickLink(3, '*return')
       await expect.poll(() => read('directoryGameState()'), { timeout: 15000 }).toBe('7|RETURN 7|3|*returned|0|0|0|1|')
@@ -79,7 +82,7 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
     for (const report of [
       () => info.attach('directory-source', { body: kagMacroDirectoryStory + '\n' + kagMacroDirectoryChapter + '\n' + kagMacroDirectoryGameSource, contentType: 'text/plain' }),
       () => info.attach('directory-observations', { body: JSON.stringify({ backend, binary, observations, errors,
-        scope: 'Unmodified stock KAG Conductor reads a real macros.call property before executing its built-in call. Actual choice/save/change/load/restart keeps the selected chapter and saved caller; the author removes the executable property before the checkpoint. Read-only console observations never advance the plot.' }, null, 2), contentType: 'application/json' }),
+        scope: 'Stock KAG registers a chapter through a write-only macro property, expands a locked macro and passes its score to the game handler. macros.call redirects the real call. Save, change, load, restart and return preserve the selected chapter and caller without serializing the properties or rerunning registration.' }, null, 2), contentType: 'application/json' }),
       async () => info.attach('directory-log', { body: await page.locator('#logs').innerText(), contentType: 'text/plain' }),
     ]) try { await report() } catch (error) { failures.push(error) }
     try {

@@ -1,16 +1,16 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { HeadlessAudioBackend } from '../../src/backends/audio/headless.ts'
-import { imaGame, imaReference } from '../helpers/cdda-ima.ts'
+import { adpcmCodecs, adpcmGame, adpcmReference } from '../helpers/cdda-ima.ts'
 import { AudioClock, settleAudioPages } from '../helpers/audio.ts'
 import { headless } from '../helpers/headless.ts'
 
-for (const binary of [false, true])
-  test(`${binary ? 'bytecode' : 'source'}: CDDA game buttons play, seek, pause and loop IMA WAVE against independent PCM`, { timeout: 60000 }, async () => {
-    const { files, decoded, record } = imaReference(), clock = new AudioClock(), output: number[][] = [[], []],
+for (const codec of adpcmCodecs) for (const binary of [false, true])
+  test(`${binary ? 'bytecode' : 'source'}: CDDA game buttons play, seek, pause and loop ${codec} WAVE against independent PCM`, { timeout: 60000 }, async () => {
+    const { files, decoded, record } = adpcmReference(codec), clock = new AudioClock(), output: number[][] = [[], []],
       audio = new HeadlessAudioBackend({ now: () => clock.now, schedule: clock.schedule }, (left, right) => {
         output[0]!.push(...left); output[1]!.push(...right)
-      }, 44100), { session } = await headless(imaGame(binary, files), { audio, now: () => clock.now, schedule: clock.schedule })
+      }, 44100), { session } = await headless(adpcmGame(codec, binary, files), { audio, now: () => clock.now, schedule: clock.schedule })
     const clear = () => { for (const plane of output) plane.length = 0 }
     try {
       await session.start()

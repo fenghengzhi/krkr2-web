@@ -23,7 +23,7 @@ export async function openPortablePcmSource(source: ByteSource, options: PcmSour
       : signature === 'OggS' ? await openVorbisPcmSource(context)
       : options.cddaFile && signature !== 'RIFF' ? await openMp3PcmSource(context)
       : await openWavePcmSource(context, prefix, { samplerLoops: options.waveSamplerLoops, narrowS32: options.waveNarrowS32,
-        nativeRiff: options.waveNativeRiff, imaAdpcm: options.cddaFile })
+        nativeRiff: options.waveNativeRiff, discAdpcm: options.cddaFile })
     if (!result) context.close()
     else context.assertOpen()
     return result

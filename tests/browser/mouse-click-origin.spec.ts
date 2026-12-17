@@ -3,9 +3,48 @@ import { mouseClickOriginExpected, mouseNativeDoubleOriginExpected, mouseAdjacen
 import { launchWindowAttention } from '../helpers/web-window-attention.ts'
 import { pointerPixel } from '../helpers/pointer-pixel.ts'
 import { canvasPixels } from '../helpers/canvas-pixels.ts'
+import { captureChoices, captureChoiceEvents, captureChoiceGame } from '../helpers/mouse-choice-capture.ts'
 
 interface ClickOriginEvent { type: string; x: number; y: number; button: number; detail: number; trusted: boolean }
 declare global { interface Window { clickOriginEvents: ClickOriginEvent[] } }
+
+for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
+  test(`${backend}/${binary ? 'bytecode' : 'source'}: a closing choice receives its own release before the story accepts another click`, async ({ page }, info) => {
+    test.setTimeout(90000)
+    const game = await launchWindowAttention(page, backend, binary, captureChoiceGame),
+      canvas = game.surface('Choice release').locator('canvas[data-window-id]'), failures: unknown[] = []
+    try {
+      await expect(canvas).toHaveJSProperty('width', 320)
+      await expect(canvas).toHaveJSProperty('height', 180)
+      for (const [index, choice] of captureChoices.entries()) {
+        const point = await pointerPixel(canvas, choice.x, 136)
+        await page.mouse.click(point.x, point.y)
+        const line = `choice-released:${index + 1}:${captureChoiceEvents(choice).join(',')}`
+        await expect(page.getByText(line, { exact: true })).toBeVisible()
+        // Only a Layer MouseUp paints the next 80-pixel story progress tile.
+        // Check all previous tiles and the still untouched remainder, too.
+        await expect.poll(async () => {
+          const { width, rgba } = await canvasPixels(canvas)
+          for (let y = 0; y < 80; y++) for (let x = 0; x < 320; x++) {
+            const tile = Math.floor(x / 80), color = tile <= index ? captureChoices[tile]!.color : [16, 24, 32, 255]
+            for (let channel = 0; channel < 4; channel++) {
+              const value = rgba[(y * width + x) * 4 + channel]
+              if (value !== color[channel]) return { x, y, channel, value, expected: color[channel] }
+            }
+          }
+          return null
+        }).toBeNull()
+      }
+      await expect(page.locator('#logs .error')).toHaveCount(0)
+    } catch (error) { failures.push(error) }
+    try { await info.attach('choice-releases', { body: await canvas.screenshot({ timeout: 5000 }), contentType: 'image/png' }) }
+    catch (error) { failures.push(error) }
+    try { await info.attach('choice-events', { body: await page.locator('#logs').innerText(), contentType: 'text/plain' }) }
+    catch (error) { failures.push(error) }
+    try { await game.stop() } catch (error) { failures.push(error) }
+    if (failures.length === 1) throw failures[0]
+    if (failures.length) throw new AggregateError(failures, 'Choice release or cleanup failed', { cause: failures[0] })
+  })
 
 for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
   test(`${backend}/${binary ? 'bytecode' : 'source'}: dragging a choice keeps its original Click position and the current release`, async ({ page }, info) => {

@@ -4,6 +4,33 @@ import { headless } from '../helpers/headless.ts'
 import { mouseClickOriginExpected, mouseDoubleOriginExpected, mouseNativeDoubleOriginExpected,
   mouseAdjacentDoubleOriginExpected, mouseClickOriginSource } from '../helpers/mouse-click-origin.ts'
 import type { InputPacket } from '../../src/engine/ports/input.ts'
+import { captureChoices, captureChoiceEvents, captureChoiceGame } from '../helpers/mouse-choice-capture.ts'
+
+for (const binary of [false, true])
+  test(`${binary ? 'bytecode' : 'source'}: closing a story panel during Click preserves its button's matching MouseUp until explicit release`, async () => {
+    const { session } = await headless({ 'choice.tjs': captureChoiceGame, 'startup.tjs': binary
+      ? 'Scripts.compileStorage("choice.tjs","savedata/choice.cjs",false,true,false);Scripts.execStorage("savedata/choice.cjs");'
+      : 'Scripts.execStorage("choice.tjs");' })
+    try {
+      await session.start()
+      const windowId = Number(await session.evaluate('choiceWindow.__windowId'))
+      for (const [index, choice] of captureChoices.entries()) {
+        const point = { x: choice.x, y: 136 }
+        await session.input({ type: 'move', windowId, ...point, button: 0, clicks: 0, shift: 0 })
+        await session.input({ type: 'down', windowId, ...point, button: 0, clicks: 0, shift: 8 })
+        await session.input({ type: 'up', windowId, ...point, button: 0, clicks: 1, shift: 0, clickPaintBoxPoint: point })
+        assert.equal(await session.evaluate('choiceLog.join(",")'), captureChoiceEvents(choice).join(','))
+        assert.equal(await session.evaluate('choiceReceipts'), String(index + 1))
+        assert.equal(await session.evaluate(`choiceRoot.getLayerAt(${point.x},136)===null`),
+          choice.choice === 'disable' ? '1' : '0')
+      }
+      assert.equal(await session.evaluate('choiceRoot.getLayerAt(160,136,false,true).name'), 'disable')
+      assert.equal(await session.evaluate('choiceRoot.getLayerAt(56,136).name'), 'story')
+    } finally {
+      await session.stop()
+      assert(Object.values(session.inspectOwnership()).every(value => value === 0))
+    }
+  })
 
 for (const binary of [false, true])
   test(`${binary ? 'bytecode' : 'source'}: a native Click retains down coordinates while release and physical cursor keep their current point`, async () => {

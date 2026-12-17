@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { kagControlSource, kagExpected, kagFiles } from '../helpers/kag-scenarios.ts'
+import { releaseCases, releaseSource } from './tag-release.ts'
 
 assert.equal(process.env.GITHUB_ACTIONS, 'true')
 assert.equal(process.env.RUNNER_ENVIRONMENT, 'github-hosted')
@@ -13,6 +14,8 @@ const read = (name: string) => readFileSync(resolve(game, name))
 const save = (name: string, value: unknown) => writeFileSync(resolve(output, name), JSON.stringify(value, null, 2) + '\n')
 const nativeFile = 'native-bookmark.tjs'
 const controlsFile = 'kag-controls.tjs'
+const controlsSource = kagControlSource + '\n' + releaseSource
+const releaseFile = 'dictionary-release.txt'
 // Historical observations are diagnostic only. Both implicit-release cases
 // still require the same exact cross-engine result as the other controls.
 const releaseHistory = new Map([
@@ -25,7 +28,7 @@ if (process.argv[2] === 'prepare') {
   assert.equal(process.env.RUNNER_OS, 'Windows')
   mkdirSync(game, { recursive: true })
   for (const [name, source] of Object.entries(kagFiles)) writeFileSync(resolve(game, name), textBytes(source))
-  const controls = textBytes(kagControlSource)
+  const controls = textBytes(controlsSource)
   writeFileSync(resolve(game, controlsFile), controls)
   const startup = textBytes([
     'System.exitOnNoWindowStartup=false;',
@@ -39,6 +42,9 @@ if (process.argv[2] === 'prepare') {
     'mark("bookmark:begin");',
     `var bookmark=kagSavePoint();(Dictionary.saveStruct incontextof bookmark)("${nativeFile}");`,
     'mark("bookmark:end");record("done");',
+    // Preserve the original scenario journal and bookmark independently.
+    'var releaseRows=[];',
+    ...releaseCases.map(id => `mark("dictionary:${id}");releaseRows.add("${id}|"+tagReleaseSample("${id}"));releaseRows.save("${releaseFile}");`),
     '}catch(error){record("fatal|"+error.message);mark("fatal|"+error.message);}',
     'mark("exit:requested");System.exit();',
   ].join('\n'))
@@ -53,7 +59,7 @@ if (process.argv[2] === 'prepare') {
   assert.equal(manifest.controls.name, controlsFile)
   assert.equal(manifest.controls.bytes, read(controlsFile).length)
   assert.equal(manifest.controls.sha256, sha(read(controlsFile)))
-  assert.deepEqual(read(controlsFile), textBytes(kagControlSource))
+  assert.deepEqual(read(controlsFile), textBytes(controlsSource))
   const raw = existsSync(resolve(game, 'native-events.txt')) ? read('native-events.txt') : Buffer.alloc(0)
   const lines = raw.toString(raw[0] === 255 && raw[1] === 254 ? 'utf16le' : 'utf8').replace(/^\ufeff/, '').trimEnd().split(/\r?\n/)
   const sdk = JSON.parse(readFileSync(resolve(output, 'sdk-process.json'), 'utf8').replace(/^\ufeff/, ''))
@@ -68,26 +74,38 @@ if (process.argv[2] === 'prepare') {
       ...(prior && { priorImplicitRelease: { sdkRun: '50095760285', webRun: '48216440709', ...prior } }) }
   })
   const bookmark = existsSync(resolve(game, nativeFile)) ? read(nativeFile) : undefined
+  const journal = existsSync(resolve(game, releaseFile)) ? read(releaseFile) : Buffer.alloc(0)
+  const rows = journal.toString(journal[0] === 255 && journal[1] === 254 ? 'utf16le' : 'utf8')
+    .replace(/^\ufeff/, '').trimEnd().split(/\r?\n/).filter(Boolean)
+  const dictionary = releaseCases.map((id, index) => {
+    const row = rows[index], observed = row?.startsWith(id + '|') ? row.slice(id.length + 1) : undefined
+    return { id, observed, complete: !!observed && /^0\|(0\|[01]|1\|1)\|1$/.test(observed) }
+  })
+  const dictionaryComplete = rows.length === dictionary.length && dictionary.every(row => row.complete)
   const complete = sdk.state === 'observed' && sdk.exitCode === 0 && sdk.commit === manifest.commit && !!bookmark?.length &&
-    lines.length === results.length + 2 && lines[0] === 'start' && lines.at(-1) === 'done' && results.every((r) => r.matched)
+    lines.length === results.length + 2 && lines[0] === 'start' && lines.at(-1) === 'done' && results.every((r) => r.matched) &&
+    dictionaryComplete
   save('comparison.json', { commit: manifest.commit, complete, results, observationsSha256: sha(raw), bookmarkSha256: bookmark && sha(bookmark),
+    dictionary, dictionaryComplete, dictionarySha256: sha(journal), stages: ['before clear', 'after clear', 'after reuse', 'after compact'],
     progress, progressSha256: sha(progressRaw), lastPhase: progress.at(-1),
     unreported: results.filter((result) => result.state === 'unreported').map((result) => result.id),
     scope: 'The separate progress journal localizes a non-returning control; it never turns a timeout or absent result into a native semantic result.' })
   assert(complete, 'Incomplete original SDK scenario or bookmark observations')
 } else if (process.argv[2] === 'web') {
   const native = JSON.parse(readFileSync(resolve(output, 'comparison.json'), 'utf8')) as {
-    commit: string; complete: boolean; bookmarkSha256?: string; results: { id: string; found: string[] }[] }
+    commit: string; complete: boolean; bookmarkSha256?: string; results: { id: string; found: string[] }[]
+    dictionary: { id: string; observed?: string; complete: boolean }[] }
   assert.equal(native.commit, process.env.GITHUB_SHA)
   assert.equal(JSON.parse(readFileSync('out/ci/build-info.json', 'utf8')).commit, native.commit)
   const bookmark = read(nativeFile)
   assert.equal(sha(bookmark), native.bookmarkSha256)
   const { headless } = await import('../helpers/headless.ts')
   const results: { mode: string; id: string; observed: string; expected: string; original?: string[]; matched: boolean }[] = []
+  const dictionary: { mode: string; id: string; observed: string; original?: string; matched: boolean }[] = []
   const cleanup: string[] = []
   for (const mode of ['source', 'bytecode']) {
     const entries = Object.fromEntries(Object.keys(kagFiles).map((name) => [name, read(name)]))
-    const { session } = await headless({ ...entries, [nativeFile]: bookmark, 'controls.tjs': kagControlSource,
+    const { session } = await headless({ ...entries, [nativeFile]: bookmark, 'controls.tjs': controlsSource,
       'startup.tjs': mode === 'source' ? 'Scripts.execStorage("controls.tjs");'
         : 'Scripts.compileStorage("controls.tjs","savedata/controls.cjs",false,true,false);Scripts.execStorage("savedata/controls.cjs");' })
     try {
@@ -100,10 +118,16 @@ if (process.argv[2] === 'prepare') {
       const id = 'import-original-bookmark', expected = 'Alice|1|Alice|live|1|Alice|live|finished|0|1'
       const observed = await session.evaluate(`kagResumePoint(Scripts.evalStorage("${nativeFile}"))`)
       results.push({ mode, id, observed, expected, matched: expected === observed })
+      for (const key of releaseCases) {
+        const sample = await session.evaluate(`tagReleaseSample("${key}")`), stock = native.dictionary.find(row => row.id === key)
+        dictionary.push({ mode, id: key, observed: sample, original: stock?.observed,
+          matched: stock?.complete === true && stock.observed === sample })
+      }
     } finally {
       try { await session.stop(); assert.equal(session.snapshot().handles, 0) } catch (error) { cleanup.push(String(error)) }
-      save('web-comparison.json', { commit: native.commit, bookmarkSha256: sha(bookmark), results, cleanup })
+      save('web-comparison.json', { commit: native.commit, bookmarkSha256: sha(bookmark), results, dictionary, cleanup })
     }
   }
-  assert(native.complete && results.every((r) => r.matched) && !cleanup.length, 'KAG SDK and Web behavior differed')
+  assert(native.complete && results.every((r) => r.matched) && dictionary.length === releaseCases.length * 2 &&
+    dictionary.every(row => row.matched) && !cleanup.length, 'KAG SDK and Web behavior differed')
 } else throw new Error('Expected prepare, native or web')

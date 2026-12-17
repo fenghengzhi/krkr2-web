@@ -4,13 +4,15 @@
 
 ## 后续工作
 
-1. 下一批开始时取回上一次 GitHub-hosted Actions 结果，先确认生产构建和类型检查，再核对此前跳过的 Node、浏览器及游戏加载验收。失败、取消和缺少报告的项目都不计为通过。
-2. 核对原版和 Web 的 KAG 对象释放顺序、单图层焦点查找、条件配乐暂停定位。分别记录 Windows 和 Wine 的声音结果。
+1. 下一批取回第 223 批剩余报告和第 224 批已有的 GitHub-hosted Actions 结果，先确认生产构建和类型检查，再核对此前跳过的 Node、浏览器及游戏加载验收。失败、取消和缺少报告的项目都不计为通过。
+2. 对比普通 TJS 字典和 KAG 的对象释放顺序，核对选章、鼠标捕获、从更新包重开和读档。分别记录 Windows 与 Wine 的声音结果，并检查浏览器音轨定位。
 3. 继续追踪 WebKit 过场颜色与跳帧、Firefox 换配音和 VC-1 末帧时间。用真实游戏验证剧情、书签和重开时的连续性。
 
 ## 批次记录
 
-第 223 批修订 KAG 宏生成选项时的游标和只读属性处理、暂停配乐定位、过场跳帧与换配音恢复，以及旧 AVI、MPEG 和 WMV 过场的颜色声明。修订待托管验证。[223 实现与验收](decisions/223-kag-macro-routes-and-cutscene-recovery.md)
+第 224 批支持从更新包选取 XP3 补丁，修订 KAG 宏定义和鼠标捕获，接入 Microsoft ADPCM 光盘配乐。新增行为等待托管验证。[224 实现与上批报告](decisions/224-packaged-updates-and-choice-controls.md)
+
+[第 223 批托管运行](https://github.com/fenghengzhi/krkr2-web/actions/runs/50102150338)对应 `023b488`。工具类型检查通过，旧影片转换器已经构建。原版图层与转场匹配 178/178，KAG 匹配 152/154，声音在 Windows 匹配 55/72，在 Wine 匹配 72/72。生产构建、过场和游戏验收等报告待回收。[223 实现与验收](decisions/223-kag-macro-routes-and-cutscene-recovery.md)
 
 第 207 至 222 批的合并运行 `c7d7221` 失败。旧影片转换器和工具类型检查失败，生产构建缺少转换器，Node、浏览器与游戏加载作业跳过。原版 KAG 匹配 145/147，图层及转场有 156 项匹配、22 项未报告，声音在 Windows 匹配 55/72，在 Wine 匹配 72/72。下方保留各批最初记录。[第 222 批托管运行](https://github.com/fenghengzhi/krkr2-web/actions/runs/50095760285)
 

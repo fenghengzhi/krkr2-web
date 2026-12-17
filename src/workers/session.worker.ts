@@ -209,7 +209,7 @@ const api: SessionApi = {
     // or embedding host. Legacy records still accept the host's existing option.
     const savedDiscs = libraryLease?.record.cddaDiscs
     session = createSession(savedDiscs === undefined ? request : { ...request, cddaDiscs: savedDiscs },
-      preparedProject, preparedProject?.distribution ? distributionReader : undefined, preparedEncodings, discImports)
+      preparedProject, distributionReader, preparedEncodings, discImports)
     discImports = undefined
     generation = request.generation
     session.control.onCancel(() => sources.close())

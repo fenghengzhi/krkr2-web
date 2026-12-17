@@ -534,8 +534,12 @@ export class KagParser {
       if (condition && this.excludeLevel === -1) {
         if (kind === 'endmacro') {
           if (!this.recording) throw new TvpError('TVPKAGSyntaxError')
-          yield* this.effect('setMacro', this.recording.name, this.recording.source + '[macropop]')
+          // Stock closes recording before Macros.PropSet. A script setter
+          // can read the live endmacro tag, reenter the parser, or throw.
+          const { name, source: body } = this.recording
           this.recording = undefined
+          yield* this.tagEffect(state, 'setMacro', name, body + '[macropop]')
+          clearPublishedTag = true
         }
         if (this.recording) {
           this.recordText(token.raw)

@@ -1,11 +1,9 @@
-import type { LoopInfo } from '../../engine/ports/audio.ts'
-import { audioView, OwnedPcmSource, PcmSourceContext } from './pcm-source.ts'
-
-export interface ImaWaveFormat { channels: number; sampleRate: number; align: number; samplesPerBlock: number }
+import { audioView } from './pcm-source.ts'
+import type { AdpcmWaveFormat } from './wav-adpcm-source.ts'
 
 /** The ordinary four-bit WAVE_FORMAT_DVI_ADPCM layout. This is a virtual-CD
  * reader, not an extension to the stock WaveSoundBuffer format dispatch. */
-export function readImaWaveFormat(bytes: Uint8Array): ImaWaveFormat | undefined {
+export function readImaWaveFormat(bytes: Uint8Array): AdpcmWaveFormat | undefined {
   if (bytes.length < 2 || audioView(bytes).getUint16(0, true) !== 0x11) return
   if (bytes.length < 20) throw new Error('Truncated IMA WAVE format')
   const view = audioView(bytes), channels = view.getUint16(2, true), sampleRate = view.getUint32(4, true),
@@ -14,7 +12,8 @@ export function readImaWaveFormat(bytes: Uint8Array): ImaWaveFormat | undefined 
       view.getUint16(16, true) < 2 || align < 4 * channels || (align - 4 * channels) % (4 * channels) !== 0 ||
       samplesPerBlock !== 1 + (align - 4 * channels) * 2 / channels)
     throw new Error('Unsupported IMA WAVE block format')
-  return { channels, sampleRate, align, samplesPerBlock }
+  return { codec: 'IMA', channels, sampleRate, align, samplesPerBlock,
+    blockFrames: length => blockFrames(length, channels), decode: block => decodeBlock(block, channels) }
 }
 
 // Standard IMA index and step tables. WAVE uses low nibble first, with four
@@ -55,34 +54,4 @@ function decodeBlock(bytes: Uint8Array, channels: number): Float32Array[] {
     }
   }
   return result
-}
-
-/** Each block supplies its own predictor/index. Seeking therefore needs one
- * bounded block, with no replay or whole-track PCM allocation. */
-export class ImaWavePcmSource extends OwnedPcmSource {
-  private cached?: { block: number; data: Float32Array[] }
-  constructor(context: PcmSourceContext, private readonly format: ImaWaveFormat,
-    private readonly dataOffset: number, private readonly dataBytes: number, fact: number | undefined, loops: LoopInfo) {
-    const complete = Math.floor(dataBytes / format.align), tail = dataBytes % format.align,
-      capacity = complete * format.samplesPerBlock + (tail ? blockFrames(tail, format.channels) : 0),
-      sampleCount = fact || capacity
-    if (sampleCount > capacity) throw new Error('IMA WAVE fact exceeds encoded samples')
-    super({ sampleRate: format.sampleRate, sampleCount, channels: format.channels, bits: 16, pcmEncoding: 's16', loops }, context)
-  }
-  protected async readFrames(position: number, frames: number): Promise<Float32Array[]> {
-    const { channels, align, samplesPerBlock } = this.format,
-      output = Array.from({ length: channels }, () => new Float32Array(frames))
-    for (let written = 0; written < frames;) {
-      const block = Math.floor((position + written) / samplesPerBlock), offset = (position + written) % samplesPerBlock
-      if (this.cached?.block !== block) {
-        const bytes = await this.context.read(this.dataOffset + block * align, Math.min(align, this.dataBytes - block * align))
-        this.cached = { block, data: decodeBlock(bytes, channels) }
-      }
-      const data = this.cached.data, count = Math.min(frames - written, data[0]!.length - offset)
-      for (let channel = 0; channel < channels; channel++) output[channel]!.set(data[channel]!.subarray(offset, offset + count), written)
-      written += count
-    }
-    return output
-  }
-  protected override async dispose(): Promise<void> { this.cached = undefined }
 }

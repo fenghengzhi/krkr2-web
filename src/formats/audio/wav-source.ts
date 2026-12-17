@@ -3,12 +3,14 @@ import { audioTag, audioView, OwnedPcmSource, PcmSourceContext, pcmSourceLimits,
 
 import { readWaveFormat, waveInfo, copyWaveSamples, type WaveFormat } from './wav-format.ts'
 import { nativeWaveLayout } from './wav-native.ts'
-import { ImaWavePcmSource, readImaWaveFormat, type ImaWaveFormat } from './wav-ima-source.ts'
+import { AdpcmWavePcmSource, type AdpcmWaveFormat } from './wav-adpcm-source.ts'
+import { readImaWaveFormat } from './wav-ima-source.ts'
+import { maxMsAdpcmFormatSize, readMsAdpcmFormat } from './wav-ms-adpcm.ts'
 
 /** Range-based counterpart of decodeWav. Generic disc files can also contain
- * G.711 or smpl loops. Metadata reads skip data bodies until playback. */
+ * G.711, IMA or Microsoft ADPCM and smpl loops. Metadata reads skip data bodies until playback. */
 export async function openWavePcmSource(context: PcmSourceContext, initial: Uint8Array,
-  options: { samplerLoops?: boolean; narrowS32?: boolean; nativeRiff?: boolean; imaAdpcm?: boolean } = {}): Promise<PcmSource | undefined> {
+  options: { samplerLoops?: boolean; narrowS32?: boolean; nativeRiff?: boolean; discAdpcm?: boolean } = {}): Promise<PcmSource | undefined> {
   if (initial.length < 12 || audioTag(initial, 0) !== 'RIFF' || audioTag(initial, 8) !== 'WAVE') return
   if (options.nativeRiff) {
     const task = nativeWaveLayout(context.source.size)
@@ -20,7 +22,7 @@ export async function openWavePcmSource(context: PcmSourceContext, initial: Uint
   const end = audioView(initial).getUint32(4, true) + 8
   if (end < 12 || end > context.source.size) throw new Error('Truncated WAVE file')
   let format: WaveFormat | undefined, data: { offset: number; length: number } | undefined, chunks = 0, loopRecords = 0
-  let ima: ImaWaveFormat | undefined, fact: number | undefined
+  let adpcm: AdpcmWaveFormat | undefined, fact: number | undefined, formats = 0, payloads = 0, facts = 0
   const loops = emptyLoops()
   for (let at = 12; at + 8 <= end;) {
     if (++chunks > pcmSourceLimits.waveChunks) throw new Error('WAVE metadata chunk budget exceeded')
@@ -28,13 +30,17 @@ export async function openWavePcmSource(context: PcmSourceContext, initial: Uint
       start = at + 8, limit = start + length, tag = audioTag(chunk, 0)
     if (limit > end) throw new Error(`Truncated WAVE ${tag} chunk`)
     if (tag === 'fmt ') {
-      const header = await context.read(start, Math.min(length, 40))
+      const header = await context.read(start, Math.min(length, options.discAdpcm ? maxMsAdpcmFormatSize : 40))
+      if (++formats > 1 && adpcm?.codec === 'Microsoft ADPCM') throw new Error('Duplicate Microsoft ADPCM WAVE format')
       format = readWaveFormat(header, 'generic')
-      ima = options.imaAdpcm ? readImaWaveFormat(header) : undefined
-    } else if (tag === 'data') data = { offset: start, length }
-    else if (options.imaAdpcm && tag === 'fact' && length >= 4 && fact === undefined)
-      fact = audioView(await context.read(start, 4)).getUint32(0, true)
-    else if (options.samplerLoops !== false && tag === 'smpl' && length >= 36) {
+      adpcm = options.discAdpcm ? readImaWaveFormat(header) ?? readMsAdpcmFormat(header, length) : undefined
+    } else if (tag === 'data') {
+      payloads++
+      data = { offset: start, length }
+    } else if (options.discAdpcm && tag === 'fact') {
+      facts++
+      if (length >= 4 && fact === undefined) fact = audioView(await context.read(start, 4)).getUint32(0, true)
+    } else if (options.samplerLoops !== false && tag === 'smpl' && length >= 36) {
       const header = await context.read(start, 36), count = audioView(header).getUint32(28, true)
       if (count > (length - 36) / 24) throw new Error('Truncated WAVE sample loop')
       if (count > pcmSourceLimits.waveLoops - loopRecords) throw new Error('WAVE loop metadata budget exceeded')
@@ -49,9 +55,11 @@ export async function openWavePcmSource(context: PcmSourceContext, initial: Uint
     }
     at = limit + (length & 1)
   }
-  if (!format && !ima) return
+  if (!format && !adpcm) return
   if (!data) throw new Error('Unsupported WAVE PCM format')
-  if (ima) return new ImaWavePcmSource(context, ima, data.offset, data.length, fact, loops)
+  if (adpcm?.codec === 'Microsoft ADPCM' && (formats !== 1 || payloads !== 1 || !data.length || facts > 1 || (facts && fact === undefined)))
+    throw new Error('Invalid Microsoft ADPCM WAVE chunk layout')
+  if (adpcm) return new AdpcmWavePcmSource(context, adpcm, data.offset, data.length, fact, loops)
   return new WavePcmSource(context, format!, data.offset, data.length, loops, options.narrowS32)
 }
 

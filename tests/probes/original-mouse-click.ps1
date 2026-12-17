@@ -79,6 +79,13 @@ try {
     # Separate the two authored sequences by the actual system preference.
     if ($second[0] -eq 40) { Start-Sleep -Milliseconds ([int]$state.doubleClickTime+80) }
   }
+  # Independent, widely separated presses on the row below the two drag
+  # targets. Revisit the first point after its choice panel disappears.
+  foreach ($pointX in 56,160,264,56) {
+    Set-OwnedPoint $pointX 136
+    Send-OwnedButton $true; Start-Sleep -Milliseconds 20; Send-OwnedButton $false
+    Start-Sleep -Milliseconds 30
+  }
   $state.complete = $true
 } catch { $state.error=$_.Exception.ToString(); throw }
 finally {

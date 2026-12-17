@@ -1,6 +1,8 @@
 # 当前实现范围
 
-第 223 批处理 KAG 宏转发标签属性、暂停时定位条件配乐、影片跳帧与切换配音。旧 AVI、MPEG 和 WMV 的颜色推断仅用于部分没有颜色声明的格式。第 222 批未完成应用构建，本批等待托管验证。KAG 临时对象的释放时机和 VC-1 末帧时间仍有差异。[223 实现、限制与原版对照](../decisions/223-kag-macro-routes-and-cutscene-recovery.md)
+第 224 批可从 ZIP、ZIPX 或自解压 ZIP 中选取 XP3 补丁，保留分卷路径与游戏库的补丁选择。另修订 KAG 宏字典属性、按钮被隐藏或禁用后的鼠标捕获，接入 CUE 中的 Microsoft ADPCM 音轨。新增行为等待托管验证。[224 使用方法、限制与对照](../decisions/224-packaged-updates-and-choice-controls.md)
+
+第 223 批处理 KAG 宏转发标签属性、暂停时定位条件配乐、影片跳帧与切换配音。旧 AVI、MPEG 和 WMV 的颜色推断仅用于部分没有颜色声明的格式。转换器已构建，实际影片验收待回收。原版图层与转场 178/178 项匹配，KAG 152/154 项匹配。KAG 临时对象的释放时机和 VC-1 末帧时间仍需核对。[223 实现、限制与原版对照](../decisions/223-kag-macro-routes-and-cutscene-recovery.md)
 
 游戏文件夹通过拖入或目录句柄载入时会保留空子目录。游戏库记录目录路径，因此关闭原始目录后仍能在游戏里浏览先前未使用过的书签目录。浏览器只提供文件列表时，可还原随文件出现的目录。第 221 批等待托管验证。[文件夹导入与存档验收](../decisions/221-loose-game-folders-and-first-bookmarks.md)
 

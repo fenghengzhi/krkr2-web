@@ -416,6 +416,7 @@ jobs:
       long-vorbis-fixture: ${{ steps.long-vorbis-fixture.outcome }}
       cdda-aiff-fixtures: ${{ steps.cdda-aiff-fixtures.outcome }}
       cdda-ima-fixtures: ${{ steps.cdda-ima-fixtures.outcome }}
+      cdda-ms-adpcm-fixtures: ${{ steps.cdda-ms-adpcm-fixtures.outcome }}
       cdda-mp3-fixtures: ${{ steps.cdda-mp3-fixtures.outcome }}
       cdda-flac-fixtures: ${{ steps.cdda-flac-fixtures.outcome }}
     steps:
@@ -776,6 +777,12 @@ jobs:
         run: |
           mkdir -p out/verification/cdda-ima
           node scripts/generate-cdda-ima.mjs 2>&1 | tee out/ci/cdda-ima.log
+      - name: Encode and independently decode Microsoft ADPCM disc tracks
+        id: cdda-ms-adpcm-fixtures
+        continue-on-error: true
+        run: |
+          mkdir -p out/verification/cdda-ms-adpcm
+          node scripts/generate-cdda-ms-adpcm.mjs 2>&1 | tee out/ci/cdda-ms-adpcm.log
       - name: Encode CD music and independently decode its MP3 track boundaries
         id: cdda-mp3-fixtures
         continue-on-error: true
@@ -833,7 +840,8 @@ jobs:
             out/verification/pwa/fixture-artifacts.json out/verification/video-tracks \
             out/verification/deflate64-games out/verification/bzip2-games out/verification/lzma-games out/verification/zstd-games \
             out/verification/long-vorbis out/verification/vorbis-speakers \
-            out/verification/cdda-aiff out/verification/cdda-ima out/verification/cdda-mp3 out/verification/cdda-flac out/verification/disc-volumes \
+            out/verification/cdda-aiff out/verification/cdda-ima out/verification/cdda-ms-adpcm \
+            out/verification/cdda-mp3 out/verification/cdda-flac out/verification/disc-volumes \
             out/verification/clone-cd-game out/verification/oem-game-disc \
             out/verification/jpeg-fixtures/inputs \
             out/verification/jpeg-fixtures/case-manifest.json out/verification/jpeg-fixtures/codes.json
@@ -1023,6 +1031,15 @@ jobs:
             out/ci/cdda-ima.log
           if-no-files-found: error
           retention-days: 90
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        if: ${{ !cancelled() && (steps.cdda-ms-adpcm-fixtures.outcome == 'success' || steps.cdda-ms-adpcm-fixtures.outcome == 'failure') }}
+        with:
+          name: cdda-ms-adpcm-fixture-evidence
+          path: |
+            out/verification/cdda-ms-adpcm/
+            out/ci/cdda-ms-adpcm.log
+          if-no-files-found: error
+          retention-days: 90
 
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         if: ${{ !cancelled() && (steps.cdda-flac-fixtures.outcome == 'success' || steps.cdda-flac-fixtures.outcome == 'failure') }}
@@ -1102,6 +1119,11 @@ jobs:
         if: ${{ !cancelled() }}
         env:
           FIXTURE_OUTCOME: ${{ needs.build.outputs.cdda-ima-fixtures }}
+        run: test "$FIXTURE_OUTCOME" = success
+      - name: Require independently decoded Microsoft ADPCM disc tracks
+        if: ${{ !cancelled() }}
+        env:
+          FIXTURE_OUTCOME: ${{ needs.build.outputs.cdda-ms-adpcm-fixtures }}
         run: test "$FIXTURE_OUTCOME" = success
       - name: Require independently decoded FLAC disc tracks
         if: ${{ !cancelled() }}
@@ -1271,7 +1293,7 @@ jobs:
             tests/conformance/audio-source-play.test.ts tests/conformance/audio-source-seek.test.ts \
             tests/conformance/audio-pcm-source.test.ts tests/conformance/audio-wave-reopen.test.ts \
             tests/integration/boot-disc-range.test.ts tests/integration/layer-focus-result.test.ts tests/integration/kag-rewind.test.ts \
-            tests/integration/event-actions.test.ts tests/integration/kag-parameter-setters.test.ts \
+            tests/integration/event-actions.test.ts tests/integration/kag-parameter-setters.test.ts tests/integration/kag-macro-directory.test.ts \
             tests/integration/zip-custom-entry.test.ts tests/integration/udf-vat-game.test.ts \
             tests/integration/wave-source-seek.test.ts tests/integration/wave-source-play.test.ts | tee out/ci/game-loading-and-playback.tap
       - name: Check game scripts against their selected Windows code pages
@@ -1320,7 +1342,7 @@ jobs:
         run: |
           node --import tsx --test --test-concurrency=2 --test-reporter=tap \
             tests/conformance/distribution.test.ts tests/conformance/boot-project.test.ts tests/conformance/disc-distribution.test.ts \
-            tests/conformance/wave-conditional-unit.test.ts \
+            tests/conformance/wave-conditional-unit.test.ts tests/integration/packaged-patches.test.ts \
             tests/integration/wave-conditional-unit.test.ts | tee out/ci/game-patches-and-conditional-music.tap
       - name: Read libcdio's original Nero music and XA data images
         if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
@@ -1367,7 +1389,7 @@ jobs:
           node --import tsx --test --test-concurrency=2 --test-reporter=tap \
             tests/conformance/mp3-source.test.ts tests/conformance/mp3-tags.test.ts tests/integration/cdda-mp3.test.ts \
             tests/conformance/cdda-aiff.test.ts tests/integration/cdda-aiff.test.ts \
-            tests/conformance/cdda-ima.test.ts tests/integration/cdda-ima.test.ts \
+            tests/conformance/cdda-ima.test.ts tests/conformance/cdda-ms-adpcm.test.ts tests/integration/cdda-ima.test.ts \
             tests/conformance/flac-source.test.ts tests/integration/cdda-flac.test.ts \
             tests/integration/window-system-shortcuts.test.ts tests/integration/key-state.test.ts | tee out/ci/game-disc-and-keyboard.tap
       - name: Check startup options, game menus and bitmap drawing through the Web player

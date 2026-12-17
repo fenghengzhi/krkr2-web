@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { createSessionArchiveReader } from '../../src/backends/files/archive-reader.ts'
 import { prepareProject } from '../../src/engine/storage/distribution.ts'
-import { copyProjectSelection } from '../../src/engine/storage/project.ts'
+import { copyGameProject, copyProjectSelection, projectExecutableResource } from '../../src/engine/storage/project.ts'
 import { projectIdentity } from '../../src/player/game-identity.ts'
 import type { Resource } from '../../src/engine/ports/storage.ts'
 import { member, directoryMember, distributionZip } from '../helpers/deflated-distribution.ts'
@@ -154,6 +154,132 @@ test('selected external XP3 patches follow their installed game and saved librar
   const source = await reader.open(external, checkpoint)
   assert.equal(Buffer.from(await source!.entries.find(file => file.name === 'settings.reg')!.read()).toString(), 'REGEDIT4\r\n')
   await assert.rejects(prepareProject([zip, one], { mode: 'root', ...project }, reader, checkpoint), /未找到.*Patch2/)
+})
+
+test('ZIP updates select canonical XP3 members once and reopen without rediscovering other patches or launchers', async (t) => {
+  const reader = createSessionArchiveReader(); t.after(() => reader.dispose())
+  const patch = (text: string) => xp3Fixture({ 'chapter.tjs': text }, { compressed: true }).bytes,
+    one = patch('one'), two = patch('two'),
+    packageBytes = distributionZip([
+      member('Tools/startup.tjs', 'throw "wrong launcher"'), member('Tools/patch1.xp3', 'not a KAG patch'),
+      member('修正/Patch2.xp3.002', two.subarray(7)), member('修正/Patch2.xp3.001', two.subarray(0, 7)),
+      member('修正/PATCH.xp3', one), member('readme.txt', 'instructions'),
+    ]), game = packed(distributionZip([member('Game/data/startup.tjs', '42'), member('Game/patch.xp3', patch('old'))]))
+  for (const update of [packed(packageBytes, 'Files/Update.zip'), packed(packageBytes, 'Files/Update.ZIPX'),
+    packed(Buffer.concat([Buffer.from('MZ inert installer'), packageBytes]), 'Files/Update.exe')]) {
+    const names = [update.name + '>修正/PATCH.xp3', update.name + '>修正/Patch2.xp3']
+    const automatic = await prepareProject([update, game], { mode: 'auto', externalPatches: [update.name.toLowerCase()] }, reader, checkpoint)
+    assert.deepEqual(automatic.project, { directory: 'Game/data/', executableDirectory: 'Game/', distribution: game.name,
+      externalPatches: names })
+    let indexes = 0
+    const opened = { ...reader,
+      async open(file: Resource, check: () => Promise<void>) {
+        if (file === update) indexes++
+        return reader.open(file, check)
+      },
+      async openDistribution(file: Resource, check: () => Promise<void>) {
+        if (file === update) indexes++
+        return reader.openDistribution(file, check)
+      },
+    }
+    const replay = await prepareProject([game, update], { mode: 'root', ...automatic.project! }, opened, checkpoint)
+    assert.equal(indexes, 1); assert.deepEqual(replay.project, automatic.project)
+    const manual = await prepareProject([game, update], { mode: 'auto', externalPatches:
+      [update.name + '>修正\\patch2.XP3', update.name + '>修正/./patch.xp3'] }, reader, checkpoint)
+    assert.deepEqual(manual.project, automatic.project)
+    for (const result of [automatic, manual, replay]) {
+      assert.deepEqual(result.resources.map(item => item.name).sort(), ['Game/Patch2.xp3', 'Game/data/startup.tjs', 'Game/patch.xp3'])
+      for (const [name, text] of [['Game/patch.xp3', 'one'], ['Game/Patch2.xp3', 'two']] as const) {
+        const installed = result.resources.find(file => file.name === name)!
+        assert.equal(installed.archiveAliases, false)
+        reader.compact()
+        const index = await reader.open(installed, checkpoint)
+        assert.equal(Buffer.from(await index!.entries[0]!.read()).toString(), text)
+      }
+    }
+    const recovery = packed(distributionZip([member('修正/PATCH.xp3', one),
+      member('修正/Patch2.xp3', two), member('new/patch3.xp3', patch('new'))]), 'Files/Update.zip')
+    if (update.name === recovery.name) {
+      const frozen = await prepareProject([game, recovery], { mode: 'root', ...automatic.project! }, reader, checkpoint)
+      assert.deepEqual(frozen.project, automatic.project)
+      assert(!frozen.resources.some(file => file.name.endsWith('patch3.xp3')))
+    }
+  }
+})
+
+test('an explicit patch language isolates the chosen input, even beside incomplete parts and a corrupt alternative', async (t) => {
+  const reader = createSessionArchiveReader(); t.after(() => reader.dispose())
+  const chapter = (text: string) => xp3Fixture({ 'first.ks': text }).bytes,
+    editions = [member('繁體/patch.xp3', chapter('TC')), member('简体/Patch.xp3', chapter('SC'))],
+    update = packed(distributionZip(editions), 'Update.zip'),
+    game = packed(Buffer.from('42'), 'Game/data/startup.tjs'),
+    choose = (file: Resource, ...paths: string[]) => prepareProject([file, game], { mode: 'auto', externalPatches: paths }, reader, checkpoint)
+  await assert.rejects(choose(update, update.name), /同名外置补丁.*繁體.*简体/)
+  await assert.rejects(choose(update, update.name, 'Update.zip>繁體/patch.xp3'), /重复/)
+  const corrupt = { ...editions[0]!, crc: (editions[0]!.crc ^ 1) >>> 0 }
+  const damaged = packed(distributionZip([corrupt, editions[1]!, member('Bad/patch2.xp3.001', 'part 1'),
+    member('Bad/patch2.xp3.003', 'part 3')]), update.name)
+  const tc = 'Update.zip>繁體/patch.xp3', sc = 'Update.zip>简体/Patch.xp3'
+  await assert.rejects(choose(damaged, tc), /CRC32/)
+  await assert.rejects(choose(damaged, 'Update.zip>Bad/patch2.xp3'), /缺少分卷/)
+  const mounted = await choose(damaged, sc), other = await choose(update, tc)
+  assert.deepEqual(mounted.project, { directory: 'Game/data/', executableDirectory: 'Game/', externalPatches: [sc] })
+  const identity = 'game-' + '1'.repeat(64)
+  assert.notEqual(await projectIdentity(identity, other.project), await projectIdentity(identity, (await choose(update, sc)).project))
+  assert.deepEqual(Buffer.from(await mounted.resources.find(file => file.name === 'Game/Patch.xp3')!.read()), chapter('SC'))
+  const folded = packed(distributionZip([member('sc/patch.xp3.001', 'bad'), member('SC/patch.xp3', chapter('SC')),
+    member('sc/patch.xp3.003', 'tail')]), update.name)
+  const exact = await choose(folded, 'Update.zip>SC/patch.xp3')
+  assert.deepEqual(exact.project?.externalPatches, ['Update.zip>SC/patch.xp3'])
+  await assert.rejects(choose(folded, 'Update.zip>sc/patch.xp3'), /分卷/)
+  const second = chapter('split'), both = packed(distributionZip([member('SC/patch.xp3', chapter('SC')),
+    member('sc/patch.xp3.001', second.subarray(0, 8)), member('sc/patch.xp3.002', second.subarray(8))]), update.name)
+  const split = await choose(both, 'Update.zip>sc/patch.xp3')
+  assert.deepEqual(Buffer.from(await split.resources.find(file => file.name === 'Game/patch.xp3')!.read()), second)
+  await assert.rejects(choose(both, 'Update.zip>Sc/patch.xp3'), /分卷|不唯一/)
+  await assert.rejects(choose(update, 'Update.zip>patch.xp3'), /未找到/)
+  await assert.rejects(choose(packed(distributionZip([member('data.xp3', chapter('base'))]), update.name), update.name), /没有 patch/)
+  await assert.rejects(choose(packed(distributionZip([member('patch.xp3', 'wrong contents')]), update.name), update.name), /不是 XP3/)
+  for (const path of ['patch.xp3>patch2.xp3', 'Update.zip>Inner.zip>patch.xp3', 'Update.zip>../patch.xp3',
+    'Update.zip>/patch.xp3', 'Update.zip>patch.xp3/', 'Update.zip>data.xp3', 'https://host/patch.xp3'])
+    assert.throws(() => copyProjectSelection({ mode: 'auto', externalPatches: [path] }), path)
+  assert.throws(() => copyGameProject({ directory: '', executableDirectory: '', externalPatches: [update.name] }))
+})
+
+test('a selected self-extracting update cannot become the loose game launcher or hide its configuration', async (t) => {
+  const reader = createSessionArchiveReader(); t.after(() => reader.dispose())
+  const game = packed(xp3Fixture({ 'startup.tjs': '42' }).bytes, 'Game/data.xp3'),
+    launcher = packed(Buffer.from('MZ inert game'), 'Game/Novel.exe'),
+    zip = distributionZip([member('patch.xp3', xp3Fixture({ 'first.ks': 'chapter' }).bytes)]),
+    update = packed(Buffer.concat([Buffer.from('MZ inert updater'), zip]), 'Game/Update.exe')
+  for (const exe of [undefined, launcher]) {
+    const mount = await prepareProject([game, update, ...(exe ? [exe] : [])],
+      { mode: 'auto', externalPatches: [update.name] }, reader, checkpoint)
+    assert.equal(projectExecutableResource(mount.configFiles ?? mount.resources, mount.project!), exe)
+    assert(!mount.resources.some(file => file.name === update.name))
+  }
+})
+
+test('one ZIP can be explicitly selected as both the release and patch source without enabling updater discovery', async (t) => {
+  const reader = createSessionArchiveReader(); t.after(() => reader.dispose())
+  const patch = xp3Fixture({ 'first.ks': 'selected' }).bytes,
+    bundle = packed(distributionZip([member('Game/data/startup.tjs', '42'), member('Optional/patch.xp3', patch)])),
+    externalPatches = [bundle.name + '>Optional/patch.xp3']
+  await assert.rejects(prepareProject([bundle], { mode: 'auto', externalPatches }, reader, checkpoint), /选择游戏本体/)
+  const mounted = await prepareProject([bundle], { mode: 'auto', executable: bundle.name, externalPatches }, reader, checkpoint)
+  const reopened = await prepareProject([bundle], { mode: 'root', ...mounted.project! }, reader, checkpoint)
+  for (const game of [mounted, reopened]) {
+    assert.equal(game.project?.distribution, bundle.name)
+    assert.deepEqual(game.project?.externalPatches, externalPatches)
+    assert.deepEqual(Buffer.from(await game.resources.find(file => file.name === 'Game/patch.xp3')!.read()), patch)
+  }
+  const cancelled = new Error('Patch selection cancelled')
+  let opened = false
+  const aborting = { ...reader, async open(file: Resource, step: () => Promise<void>) {
+    const index = await reader.open(file, step); opened = true; return index
+  } }
+  await assert.rejects(prepareProject([bundle], { mode: 'auto', executable: bundle.name, externalPatches },
+    aborting, async () => { if (opened) throw cancelled }), (error: unknown) => error === cancelled)
 })
 
 test('loose games install only the external patches selected by the player', async (t) => {

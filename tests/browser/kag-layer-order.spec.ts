@@ -39,6 +39,12 @@ function orderKagTransitionSetup(children){
  orderStart.onClick=function(x,y){
   this.enabled=false;global.orderButton.beginTransition(%[method:"crossfade",time:100,children:global.orderWithChildren],global.orderPartner);
  };
+ orderStart.onMouseUp=function(x,y,button,shift){
+  // Click disabled this button and started another panel's transition.
+  // The same button must still finish the press before the new link opens.
+  global.Debug.message("order-button-up:"+[int(this.enabled),x,y,button,shift].join("|"));
+  (global.Layer.onMouseUp incontextof this)(x,y,button,shift);
+ };
  return orderKagTransitionState();
 }
 function orderKagTransitionState(){return [orderButton.absolute,orderHistory.absolute,orderPartner.absolute,
@@ -87,6 +93,7 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
         '2000001|2000002|2000003|history|1|0|0|')
       const start = await pointerPixel(canvas, 140, 36)
       await page.mouse.click(start.x, start.y)
+      await expect(page.getByText('order-button-up:0|60|12|0|0', { exact: true })).toBeVisible()
       // Public KAGLayer.beginTransition/onTransitionCompleted perform the
       // ordinary counter and final exchange; no script stop or ordering fixup.
       await expect.poll(() => read('orderKagTransitionState()'), { timeout: 15000 })
@@ -97,6 +104,7 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
       await expect(page.getByText('order-route-selected:7', { exact: true })).toBeVisible()
       await evaluate(page, 'orderKagTransitionState()+"|"+f.orderChoice',
         '2000001|2000002|2000003|partner|0|1|0|partner|7')
+      await expect(page.locator('#logs p span').filter({ hasText: /^order-button-up:/ })).toHaveCount(1)
       await info.attach('transitioned-kag-layer', { body: await canvas.screenshot(), contentType: 'image/png' })
       await expect(page.locator('#logs .error')).toHaveCount(0)
     } finally {

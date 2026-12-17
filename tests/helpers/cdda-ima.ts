@@ -2,39 +2,44 @@ import { createHash } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 
-interface ImaRecording {
+interface AdpcmRecording {
   name: string; channels: number; frames: number; bytes: number; sha256: string
   referenceFile: string; referenceSha256: string
-  layout: { tag: number; bits: number; align: number; samplesPerBlock: number; fact: number }
+  layout: { tag: number; bits: number; align: number; samplesPerBlock: number; fact: number
+    data: { offset: number; bytes: number } }
 }
-export function imaReference() {
-  const directory = resolve('out/verification/cdda-ima'),
+export const adpcmCodecs = ['IMA', 'Microsoft ADPCM'] as const
+type AdpcmCodec = typeof adpcmCodecs[number]
+export function adpcmReference(codec: AdpcmCodec) {
+  const microsoft = codec === 'Microsoft ADPCM', samplesPerBlock = microsoft ? 500 : 505,
+    directory = resolve(microsoft ? 'out/verification/cdda-ms-adpcm' : 'out/verification/cdda-ima'),
     record = JSON.parse(readFileSync(resolve(directory, 'reference.json'), 'utf8')) as {
-      schema: number; complete: boolean; commit?: string; rate: number; sourceFrames: number; variants: ImaRecording[]
+      schema: number; complete: boolean; commit?: string; rate: number; sourceFrames: number; variants: AdpcmRecording[]
     }, hash = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex'),
     expected = new Map([['mono.wav', 1], ['stereo.wav', 2], ['stereo-tail.wav', 2]]), files = new Map<string, Buffer>(), decoded = new Map<string, Buffer>()
+  if (microsoft) expected.set('predictors.wav', 2)
   if (record.schema !== 1 || !record.complete || record.rate !== 44100 || record.sourceFrames !== 132337 ||
-      (process.env.GITHUB_SHA && record.commit !== process.env.GITHUB_SHA)) throw new Error('Incomplete hosted IMA reference')
+      (process.env.GITHUB_SHA && record.commit !== process.env.GITHUB_SHA)) throw new Error('Incomplete hosted ' + codec + ' reference')
   for (const item of record.variants) {
     if (expected.get(item.name) !== item.channels || !expected.delete(item.name) || item.referenceFile !== item.name + '.s16le' ||
-        !Number.isSafeInteger(item.frames) || item.frames < record.sourceFrames || item.frames >= record.sourceFrames + 505 ||
-        item.layout.tag !== 17 || item.layout.bits !== 4 || item.layout.align !== item.channels * 256 ||
-        item.layout.samplesPerBlock !== 505 || item.layout.fact !== item.frames ||
-        (item.name === 'stereo-tail.wav' && item.frames !== record.sourceFrames)) throw new Error('Unexpected IMA reference entry')
+        !Number.isSafeInteger(item.frames) || item.frames < record.sourceFrames || item.frames >= record.sourceFrames + samplesPerBlock ||
+        item.layout.tag !== (microsoft ? 2 : 17) || item.layout.bits !== 4 || item.layout.align !== item.channels * 256 ||
+        item.layout.samplesPerBlock !== samplesPerBlock || item.layout.fact !== item.frames ||
+        (item.name === 'stereo-tail.wav' && item.frames !== record.sourceFrames)) throw new Error('Unexpected ' + codec + ' reference entry')
     const bytes = readFileSync(resolve(directory, item.name)), raw = readFileSync(resolve(directory, item.referenceFile))
     if (bytes.length !== item.bytes || hash(bytes) !== item.sha256 || raw.length !== item.frames * item.channels * 2 ||
-        hash(raw) !== item.referenceSha256) throw new Error('Hosted IMA reference bytes differ: ' + item.name)
+        hash(raw) !== item.referenceSha256) throw new Error('Hosted ' + codec + ' reference bytes differ: ' + item.name)
     files.set(item.name, bytes); decoded.set(item.name, raw)
   }
-  if (expected.size) throw new Error('Missing hosted IMA reference')
+  if (expected.size) throw new Error('Missing hosted ' + codec + ' reference')
   return { record, files, decoded }
 }
 
 export const imaCue = 'FILE "stereo-tail.wav" WAVE\n TRACK 01 AUDIO\n INDEX 01 00:00:00\n TRACK 02 AUDIO\n INDEX 01 00:02:00\n' +
   'FILE "mono.wav" WAVE\n TRACK 03 AUDIO\n INDEX 01 00:00:00\n TRACK 04 AUDIO\n INDEX 01 00:02:00\n'
-const program = String.raw`
+const program = (codec: AdpcmCodec) => String.raw`
 var imaMusic=new CDDASoundBuffer(null),imaWindow=new Window(),imaSerial=0;
-imaWindow.caption="IMA CD music";imaWindow.setInnerSize(320,120);
+imaWindow.caption="${codec} CD music";imaWindow.setInnerSize(320,120);
 function imaChoose(n){
  if(n<=3){imaMusic.open("D:"+n);imaMusic.looping=true;imaMusic.paused=false;imaMusic.play();}
  else if(n==4)imaMusic.paused=!imaMusic.paused;
@@ -51,8 +56,8 @@ for(var i=0;i<6;i++){
 }
 imaWindow.visible=true;Debug.message("ima-ready");
 `
-export function imaGame(binary: boolean, files: ReadonlyMap<string, Buffer>): Record<string, string | Uint8Array> {
+export function adpcmGame(codec: AdpcmCodec, binary: boolean, files: ReadonlyMap<string, Buffer>): Record<string, string | Uint8Array> {
   return { 'startup.tjs': binary
     ? 'Scripts.compileStorage("ima.tjs",System.dataPath+"ima.cjs",false,true,false);Scripts.execStorage(System.dataPath+"ima.cjs");'
-    : 'Scripts.execStorage("ima.tjs");', 'ima.tjs': program, 'disc.cue': imaCue, ...Object.fromEntries(files) }
+    : 'Scripts.execStorage("ima.tjs");', 'ima.tjs': program(codec), 'disc.cue': imaCue, ...Object.fromEntries(files) }
 }

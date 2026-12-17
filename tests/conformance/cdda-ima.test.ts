@@ -3,7 +3,7 @@ import test from 'node:test'
 import { openPortablePcmSource } from '../../src/backends/audio/pcm-source.ts'
 import { openCddaPcmSource } from '../../src/formats/audio/cdda-source.ts'
 import { decodeWav } from '../../src/formats/audio/wav.ts'
-import { imaReference } from '../helpers/cdda-ima.ts'
+import { adpcmReference } from '../helpers/cdda-ima.ts'
 import { deferred } from '../helpers/http-server.ts'
 
 function chunk(name: string, bytes: Buffer) {
@@ -60,7 +60,7 @@ test('IMA CD WAVE preserves nibble order, stereo four-byte groups, independent b
 })
 
 test('IMA CD WAVE reads the complete FFmpeg mono/stereo reference and exact 75 Hz CUE cuts', async () => {
-  const { record, files, decoded } = imaReference()
+  const { record, files, decoded } = adpcmReference('IMA')
   for (const item of record.variants) {
     const bytes = files.get(item.name)!, raw = decoded.get(item.name)!, reader = await open(bytes); assert(reader)
     try {

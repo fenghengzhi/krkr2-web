@@ -486,9 +486,10 @@ export class InputController {
         yield* this.focus(next, true)
         if (ownershipEpoch !== this.ownershipEpoch) return undefined
       }
-      if (this.capture && this.layers.has(this.capture) &&
-        (!this.visible(this.capture) || !this.enabled(this.capture)))
-        this.release()
+      // LayerManager::BlurTree drops hover/focus, but keeps CaptureOwner.
+      // A Click handler may already have hidden or disabled the choice by
+      // the time PrimaryMouseUp delivers the matching release to that button.
+      // Touch contacts retain their separate per-contact cancellation policy.
       for (const [id, layer] of this.touchCapture)
         if (!this.visible(layer) || !this.enabled(layer)) this.release(id)
       yield* this.recheckPointer()
@@ -747,7 +748,9 @@ export class InputController {
     return undefined
   }
   private *recheckPointer(): InputOperation {
-    if (!this.mouseDepth && !this.hitDepth)
+    // A property change must not re-enter a just-blurred captured layer.
+    // The next actual move or last-button Up performs the manager recheck.
+    if (!this.capture && !this.mouseDepth && !this.hitDepth)
       // A native ForceMouseRecheck reuses LastMouseMove primary coordinates.
       // Both hit testing and notifications retain that sample after a later
       // Window transform. Native rechecks also use zero modifier flags.

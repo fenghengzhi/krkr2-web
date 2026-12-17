@@ -131,24 +131,61 @@ interface PreparedProject {
   discImports?: Resource[]
 }
 
+function selectedLauncher(originals: readonly Resource[], selection: ProjectLocation) {
+  const relativeZip = selection.executable && isZipName(selection.executable) &&
+      !/^(?:[a-z][a-z0-9+.-]*:|[\\/])/i.test(selection.executable) ? selection.executable : undefined,
+    bareZip = relativeZip && !relativeZip.includes('/') ? relativeZip : undefined,
+    selectedExe = selection.executable && parseStoragePath(selection.executable, relativeZip ? selection.executableDirectory : '')
+  const packaged = selectedExe ? packagedProjectPath(selectedExe) : undefined
+  const imported = (name: string | undefined) => {
+    const matches = name ? originals.filter((file) => file.name.toLowerCase() === name.toLowerCase()) : [],
+      exact = matches.find((file) => file.name === name)
+    if (!exact && matches.length > 1) throw new Error('Ambiguous executable: ' + name)
+    return exact ?? matches[0]
+  }, preferred = imported(packaged?.distribution ?? selectedExe),
+    named = preferred ?? (bareZip ? imported(bareZip) : undefined),
+    packageInDirectory = !!relativeZip && !!preferred,
+    packageSelection = named ? { ...selection, executable: undefined,
+      executableDirectory: packageInDirectory ? '' : selection.executableDirectory } : selection
+  return { selectedExe, packaged, named, packageSelection }
+}
+
 export async function prepareProject(resources: Resource[], requested: ProjectSelection, reader: ArchiveReader,
   checkpoint: () => Promise<void>, entry = 'startup.tjs', discs?: readonly CddaDisc[],
   decodeText: ArchiveReader['decodeText'] = reader.decodeText?.bind(reader), looseDirectories?: readonly string[]): Promise<PreparedProject> {
   const setting = copyProjectSelection(requested)
   const external = setting.externalPatches && await selectExternalPatches(resources, setting.externalPatches, reader, checkpoint)
-  if (external && !external.game.length) throw new Error('请同时选择游戏本体和外置补丁。')
   const location = external ? { ...setting, externalPatches: undefined } : setting
-  const base = await prepareBaseProject(external?.game ?? resources, location, reader, checkpoint, entry, discs, decodeText, looseDirectories)
+  let game = resources
+  if (external && location.mode !== 'collection') {
+    // An updater can itself contain a launcher or a sample startup.tjs. It
+    // identifies the game only when explicitly selected as its distribution.
+    const selected = location.mode === 'root' && location.distribution ? location.distribution
+      : location.executable ? selectedLauncher(resources.filter(file => !file.aliasOf && !file.name.includes('>')), location).named?.name : undefined
+    const excluded = new Set(external.sources.filter(file =>
+      file.name !== selected || !isZipOrExecutableName(file.name)).map(file => file.name))
+    game = resources.filter(file => !excluded.has((file.aliasOf ?? file.name).split('>', 1)[0]!))
+    if (!game.length) throw new Error('请同时选择游戏本体和外置补丁。若补丁在游戏发行包内，请同时指定该发行包。')
+  }
+  const base = await prepareBaseProject(game, location, reader, checkpoint, entry, discs, decodeText, looseDirectories)
   if (external) {
     if (!base.project) throw new Error('未找到外置补丁对应的游戏目录。')
     const { patches } = external
     const project = copyGameProject({ ...base.project, externalPatches: patches.map(file => file.name) })!
     await checkpoint()
-    const installed = project.distribution ? base.resources : resources
+    // A loose XP3 keeps its original address for existing games. A ZIP
+    // updater is only a source of selected files, never an installed EXE
+    // whose .cf could change the game's launcher or save directory.
+    const packages = external.sources.filter(file => isZipOrExecutableName(file.name))
+    const wrappers = new Set(packages.map(file => file.name))
+    const installed = project.distribution ? base.resources : wrappers.size
+      ? resources.filter(file => !wrappers.has((file.aliasOf ?? file.name).split('>', 1)[0]!)) : resources
     base.resources = mountExternalPatches(installed, project.executableDirectory, patches)
     base.project = project
-    if (project.distribution && (setting.registryFile || discs?.length))
-      base.discImports = [...(base.discImports ?? []), ...patches]
+    if (setting.registryFile || discs?.length) {
+      const companions = project.distribution ? external.sources.filter(file => file.name !== project.distribution) : packages
+      if (companions.length) base.discImports = [...(base.discImports ?? []), ...companions]
+    }
   }
   // Installed ZIP members form their own namespace. Loose folders alongside
   // the package belong to the import and cannot supply an in-game save path.
@@ -358,22 +395,7 @@ async function prepareBaseProject(resources: Resource[], setting: ProjectSelecti
     return mounted
   }
   const originals = resources.filter((file) => !file.aliasOf && !file.name.includes('>'))
-  const relativeZip = selection.executable && isZipName(selection.executable) &&
-      !/^(?:[a-z][a-z0-9+.-]*:|[\\/])/i.test(selection.executable) ? selection.executable : undefined,
-    bareZip = relativeZip && !relativeZip.includes('/') ? relativeZip : undefined,
-    selectedExe = selection.executable && parseStoragePath(selection.executable, relativeZip ? selection.executableDirectory : '')
-  const packaged = selectedExe ? packagedProjectPath(selectedExe) : undefined
-  const requestedFile = packaged?.distribution ?? selectedExe
-  const imported = (name: string | undefined) => {
-    const matches = name ? originals.filter((file) => file.name.toLowerCase() === name.toLowerCase()) : [],
-      exact = matches.find((file) => file.name === name)
-    if (!exact && matches.length > 1) throw new Error('Ambiguous executable: ' + name)
-    return exact ?? matches[0]
-  }, preferred = imported(requestedFile),
-    named = preferred ?? (bareZip ? imported(bareZip) : undefined),
-    packageInDirectory = !!relativeZip && !!preferred,
-    packageSelection = named ? { ...selection, executable: undefined,
-      executableDirectory: packageInDirectory ? '' : selection.executableDirectory } : selection
+  const { selectedExe, packaged, named, packageSelection } = selectedLauncher(originals, selection)
   if (selection.mode === 'auto' && selectedExe && isZipName(selectedExe) && !named)
     throw new Error('未找到指定的游戏发行包：' + selection.executable)
   if (packaged) {

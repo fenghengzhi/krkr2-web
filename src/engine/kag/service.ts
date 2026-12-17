@@ -95,9 +95,9 @@ export class KagService {
     }
     const id = integer(data(0)),
       parser = this.parser(id)
-    // Older kernels pass this operation through to the host. Let their TJS
-    // binding perform its regular assignment without snapshotting the tag.
-    if (operation === 'KAG.writeTagProperty') return 0n
+    // Older kernels route property helpers through the host. Fall back to
+    // ordinary TJS dispatch without snapshotting the live dictionaries.
+    if (operation === 'KAG.writeTagProperty' || operation === 'KAG.readMacroProperty') return 0n
     if (operation === 'KAG.destroy') {
       this.parsers.delete(id)
       for (const [token, entry] of this.tasks) if (entry.parser === id) this.tasks.delete(token)

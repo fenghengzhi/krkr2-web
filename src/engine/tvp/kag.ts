@@ -86,8 +86,20 @@ class KAGParser {
               if(!__host("KAG.writeTagProperty",__kagId,&__kagTag[tagArgs[0]],&field.value,__kagTag))
                 __kagTag[tagArgs[0]]=&field.value;
             }
+            else if(tagOperation=="setMacro"){
+              if(!__host("KAG.writeTagProperty",__kagId,&__kagMacros[tagArgs[0]],tagArgs[1],__kagMacros))
+                __kagMacros[tagArgs[0]]=tagArgs[1];
+            }
             else if(tagOperation=="getMacro"){
-              result=__kagMacros[tagArgs[0]];if(result!==void)result=string(result);
+              var body=&__kagMacros[tagArgs[0]];
+              if(typeof body=="Object"){
+                // The native property reader returns only a string or void.
+                // Zero requests ordinary dispatch for other objects and old kernels.
+                result=__host("KAG.readMacroProperty",__kagId,body,__kagMacros);
+                if(result===0)result=__kagMacros[tagArgs[0]];
+              }else result=body;
+              body=void;
+              if(result!==void)result=string(result);
             }else throw new Exception("Unknown KAG tag operation");
             result=%[value:result,tag:__kagEncodeFields(references,__kagTag,__kagTagList,true)];
             tagPacket=void;tagArgs=void;
@@ -109,7 +121,6 @@ class KAGParser {
             break;
           case "string": result=string(&references[a[0]]);break;
           case "boolean": result = !!a[0]; break;
-          case "setMacro": __kagMacros[a[0]] = a[1]; break;
           case "eraseMacro":
             result = delete __kagMacros[a[0]]; break;
           case "pushParams": __kagPushParams(__kagResolveTag(a[0].value,references,a[0].references)); break;

@@ -179,6 +179,44 @@ a.onMouseUp=function(x,y,button,shift){trace.add("a:up:"+x+","+y);win.setZoom(4,
     } finally { await f.stop() }
   })
 
+  for (const property of ['visible', 'enabled'] as const)
+    test(`${mode}: setting ${property} false while dragging blurs the hover but keeps MouseMove and MouseUp on the button`, async () => {
+      const f = await fixture(binary, `function closePanel(){a.${property}=false;b.opacity=200;}`)
+      try {
+        await f.mouse('move', 5, 5)
+        await f.mouse('down', 5, 5)
+        await f.run('reset')
+        await f.run('closePanel')
+        assert.deepEqual(await f.trace(true), ['a:leave'], 'No immediate re-entry during a property update')
+        await f.mouse('move', 105, 5, 8)
+        await f.mouse('up', 105, 5)
+        assert.deepEqual(await f.trace(), [
+          'a:leave', 'window:move:105,5:8', 'a:enter', 'a:move:105,5:8',
+          'window:up:105,5', 'a:up:105,5:0', 'a:leave', 'b:enter',
+        ])
+        assert.deepEqual(f.view(), { cursor: -4, hint: 'B' })
+        await f.run('reset')
+        await f.mouse('move', 106, 6)
+        assert.deepEqual(await f.trace(), ['window:move:106,6:0', 'b:move:6,6:0'])
+      } finally { await f.stop() }
+    })
+
+  test(`${mode}: exchanging two visible panels parts both trees and releases their old captured control`, async () => {
+    const f = await fixture(binary, String.raw`
+function swapChoices(){a.beginTransition("crossfade",true,b,%[selfupdate:true,time:1000]);a.stopTransition();}
+`)
+    try {
+      await f.mouse('move', 5, 5)
+      await f.mouse('down', 5, 5)
+      await f.run('swapChoices')
+      assert.equal(await f.session.evaluate('int(a.visible && b.visible && root.getLayerAt(5,5)===b)'), '1')
+      await f.run('reset')
+      await f.mouse('up', 5, 5)
+      assert.deepEqual(await f.trace(), ['window:up:5,5', 'b:up:5,5:0'])
+      assert.equal(await f.run('errors'), '')
+    } finally { await f.stop() }
+  })
+
   test(`${mode}: throwing Layer up leaves capture and last move intact until a later successful up`, async () => {
     const f = await fixture(binary, String.raw`
 var armed=true;

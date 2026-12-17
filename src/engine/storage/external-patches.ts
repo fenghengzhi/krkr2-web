@@ -1,34 +1,102 @@
 import type { ArchiveReader, Resource } from '../ports/storage.ts'
+import { isZipOrExecutableName } from '../../formats/archive-names.ts'
 import { extractStorageName } from './public-path.ts'
+
+export const isPatchName = (name: string) => /^patch(?:[2-9]|[1-9]\d+)?\.xp3$/i.test(name)
+
+// Preserve exact spelling first. Never pick one translation by ZIP order.
+function select(matches: ReadonlyMap<string, Resource[]>, path: string): Resource {
+  const candidates = matches.get(path.toLowerCase())
+  if (!candidates?.length) throw new Error('未找到已导入的外置补丁：' + path)
+  const exact = candidates.filter(file => file.name === path), found = exact.length ? exact : candidates
+  if (found.length !== 1) throw new Error('外置补丁路径不唯一：' + path)
+  return found[0]!
+}
+function add(matches: Map<string, Resource[]>, file: Resource) {
+  const key = file.name.toLowerCase(), candidates = matches.get(key) ?? []
+  candidates.push(file)
+  matches.set(key, candidates)
+}
+
+async function packageMembers(source: Resource, wanted: (string | undefined)[], reader: ArchiveReader,
+  checkpoint: () => Promise<void>): Promise<Resource[]> {
+  const all = wanted.includes(undefined)
+  if (all && wanted.length !== 1) throw new Error('请勿重复选择整个补丁包和包内的文件：' + source.name)
+  const index = /\.exe$/i.test(source.name) && reader.openDistribution
+    ? await reader.openDistribution(source, checkpoint) : await reader.open(source, checkpoint)
+  await checkpoint()
+  if (index?.kind !== 'zip') throw new Error('所选补丁包不是 ZIP：' + source.name)
+  const paths = new Map(wanted.map(name => [name?.toLowerCase(), name]))
+  const exactFiles = new Set<string>(), exactStarts = new Set<string>(), otherEditions = new Set<string>()
+  const parts: Resource[] = []
+  for (const [i, file] of index.entries.entries()) {
+    if (i % 256 === 0) await checkpoint()
+    // Join only the selected patch's byte volumes. A broken split archive in
+    // another edition must not prevent opening the selected translation.
+    const path = file.name.replace(/\.\d{3,}$/, '')
+    const key = path.toLowerCase()
+    if (!isPatchName(extractStorageName(path)) || !all && !paths.has(key)) continue
+    if (!all && (file.name === path || /\.0{2,}1$/.test(file.name))) {
+      if (paths.get(key) !== path) otherEditions.add(key)
+      else if (file.name === path) exactFiles.add(key)
+      else exactStarts.add(key)
+    }
+    parts.push(file)
+  }
+  // Volume joining folds case. Isolate complete files from stray parts.
+  // A lone split may mix casing, but two editions need exact paths.
+  const selected = !exactFiles.size && !exactStarts.size ? parts : parts.filter(file => {
+    const path = file.name.replace(/\.\d{3,}$/, ''), key = path.toLowerCase()
+    return paths.get(key) === path || !(exactFiles.has(key) || exactStarts.has(key) && otherEditions.has(key))
+  })
+  const members = reader.joinVolumes ? await reader.joinVolumes(selected, checkpoint) : selected
+  await checkpoint()
+  if (all && members.length > 10000) throw new Error('外置补丁数量超出限制。')
+  const matches = new Map<string, Resource[]>()
+  for (const member of members) {
+    if (!isPatchName(extractStorageName(member.name))) throw new Error('外置补丁分卷不完整：' + member.name)
+    add(matches, member)
+  }
+  const chosen = wanted.flatMap(path => path === undefined ? members : [select(matches, path)])
+  if (!chosen.length) throw new Error('补丁包中没有 patch.xp3、patch2.xp3 等文件：' + source.name)
+  return chosen.map(member => ({ ...member, name: source.name + '>' + member.name }))
+}
 
 // Explicitly selected inputs are made available beside the program. KAG's
 // original Initialize.tjs decides which patch numbers to register, and when.
 export async function selectExternalPatches(resources: Resource[], paths: readonly string[],
   reader: ArchiveReader, checkpoint: () => Promise<void>) {
-  const wanted = new Set(paths.map(path => path.toLowerCase())), matches = new Map<string, Resource[]>()
-  for (const file of resources) {
+  const matches = new Map<string, Resource[]>()
+  for (const [i, file] of resources.entries()) {
+    if (i % 256 === 0) await checkpoint()
     if (file.aliasOf || file.name.includes('>')) continue
-    const key = file.name.toLowerCase()
-    if (wanted.has(key)) {
-      const candidates = matches.get(key) ?? []
-      candidates.push(file)
-      matches.set(key, candidates)
+    add(matches, file)
+  }
+  const sources = new Map<Resource, (string | undefined)[]>()
+  for (const path of paths) {
+    const [outer, member] = path.split('>'), source = select(matches, outer!), requested = sources.get(source) ?? []
+    requested.push(member)
+    sources.set(source, requested)
+  }
+  const patches: Resource[] = [], installed = new Map<string, string>()
+  for (const [source, requested] of sources) {
+    await checkpoint()
+    const entries = isZipOrExecutableName(source.name)
+      ? await packageMembers(source, requested, reader, checkpoint) : [source]
+    for (const patch of entries) {
+      if (patches.length >= 10000 || patch.name.length > 4096) throw new Error('外置补丁数量或路径长度超出限制。')
+      const name = extractStorageName(patch.name).toLowerCase(), prior = installed.get(name)
+      if (prior) throw new Error('选中了同名外置补丁，请只指定其中一个完整路径：' + prior + '、' + patch.name)
+      installed.set(name, patch.name)
+      patches.push(patch)
     }
   }
-  const patches: Resource[] = []
-  for (const path of paths) {
+  for (const patch of patches) {
     await checkpoint()
-    const candidates = matches.get(path.toLowerCase())
-    if (!candidates?.length) throw new Error('未找到已导入的外置补丁：' + path)
-    const exact = candidates.filter(file => file.name === path), found = exact.length ? exact : candidates
-    if (found.length !== 1) throw new Error('外置补丁路径不唯一：' + path)
-    const patch = found[0]!
-    if (!await reader.probeXp3(patch, checkpoint)) throw new Error('外置补丁不是 XP3 文件：' + path)
-    patches.push(patch)
+    if (!await reader.probeXp3(patch, checkpoint)) throw new Error('外置补丁不是 XP3 文件：' + patch.name)
   }
   await checkpoint()
-  const selected = new Set(patches.map(patch => patch.name))
-  return { patches, game: resources.filter(file => !selected.has((file.aliasOf ?? file.name).split('>', 1)[0]!)) }
+  return { patches, sources: [...sources.keys()] }
 }
 
 export function mountExternalPatches(resources: Resource[], directory: string, patches: Resource[]): Resource[] {
