@@ -6,6 +6,8 @@
 
 当前已跑通真实 TJS 脚本、异步资源读取、XP3/ZIP、图层/像素、浏览器文字、KAGParser、输入/焦点/模态、计时调度、菜单、Wave/MIDI 声音和 MP4 视频。图形部分包含 26 种像素运算、子树透明度、三种内置转场、截图/缩放/仿射、BMP/PNG/TLG 存档与图像缓存；原有 KAG 已跑通对话/选择、历史记录、转场、缩略图保存和刷新读档。**完整图形与系统 API、流式媒体、旧视频编码及商业游戏兼容仍未完成。** 详细行为与限制见 [当前兼容范围](docs/compatibility/current.md)。
 
+第 242 批支持虚拟光盘中同一首曲目跨文件切换声道布局，修订 TJS 实数在双精度上限附近的转换。补上混合采样率 CD 用例缺少的导出。改动待托管验证。[242 配乐、实数与原版对照](docs/decisions/242-disc-speakers-and-decimal-limits.md)
+
 第 241 批调整剧情标志的整数运算、条件编译和二进制存档，增加重开游戏后读回两条相邻路线的检查。改动待托管验证。[241 整数、选章和读档](docs/decisions/241-integer-flags-and-conditional-scripts.md)
 
 第 240 批支持游戏指定的四倍、八倍字形采样，修订 Windows Media 片头的首帧恢复和视频定位构建错误。改动待托管验证。[240 片头与对白文字](docs/decisions/240-opening-clocks-and-glyph-sampling.md)

@@ -10,6 +10,7 @@
 //---------------------------------------------------------------------------
 
 #include "tjsCommHead.h"
+#include "tjsDecimal.h"
 #include <clocale>
 #include <cstdlib>
 
@@ -640,7 +641,8 @@ namespace TJS {
         const double result = std::strtod(token.c_str(), &end);
         if(endPtr)
             *endPtr = const_cast<tjs_char *>(string + (end - token.c_str()));
-        return result;
+        return Decimal::AtUpperLimit(
+            std::string_view(token.c_str(), end - token.c_str()), result);
     }
 
     // FIXME: 效率低下

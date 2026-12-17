@@ -1,4 +1,18 @@
-# Original SDK modal observations
+# Original SDK observations
+
+## Decimal values
+
+[`decimal-232r2.tsv`](decimal-232r2.tsv) pairs the 396 tokens in
+`decimal/inputs.json` with the saved literal bits in `decimal/scale-native.json`
+from [Windows run 50138995335, attempt 1](https://github.com/fenghengzhi/krkr2-web/actions/runs/50138995335/artifacts/17169864345).
+The source commit was `7f436c08256e4697889c2dd8d66ef19bfb2ef730`. The archived
+literal, converted and restored files have the same SHA-256,
+`822d1e58c269f26e562fa2c356e2fb0973b110976c6873a1163e355fc41a5795`.
+The Web integration test checks the original scale script digest and all
+input spellings before comparing those raw bits. Live SDK comparisons still
+require same-commit Windows output.
+
+## Modal observations
 
 These fixtures execute only through `original-runtime.yml` on GitHub-hosted
 Windows 2022 and Windows 2025 runners. They load the pinned executable from the

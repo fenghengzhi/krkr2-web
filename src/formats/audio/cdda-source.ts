@@ -1,11 +1,47 @@
 import type { ByteSource } from '../../engine/ports/storage.ts'
 import type { CddaPcmTrack } from '../../engine/ports/cdda.ts'
 import { emptyLoops } from '../../engine/ports/audio.ts'
+import { pcmSpeakerMix, type StereoSpeakerMix } from '../../engine/media/wave-speaker-mask.ts'
 import { OwnedPcmSource, PcmSourceContext, pcmSourceLimits, type PcmSource, type PcmSourceOptions } from './pcm-source.ts'
 import { cdRate, CddaRateConverter } from './cdda-rate.ts'
 
 type OpenEncoded = (source: ByteSource, options?: PcmSourceOptions) => Promise<PcmSource | undefined>
-interface Segment { start: number; count: number; decoder?: PcmSource; converter?: CddaRateConverter; offset: number; preEmphasis?: true }
+interface Segment {
+  start: number; count: number; decoder?: PcmSource; converter?: CddaRateConverter; offset: number
+  preEmphasis?: true; stereoMix?: StereoSpeakerMix
+}
+
+// A stream has a single layout, even when the next file's recorded INDEX 00
+// belongs to this song. Preserve all original planes whenever possible.
+function trackLayout(segments: Segment[], fallback: PcmSource) {
+  const first = segments.find(part => part.decoder)?.decoder ?? fallback
+  const { channels, speakerMask } = first.info
+  const mixed = segments.some(({ decoder }) => decoder &&
+    (decoder.info.channels !== channels || decoder.info.speakerMask !== speakerMask))
+  if (!mixed) return { channels, ...(speakerMask === undefined ? {} : { speakerMask }) }
+  // Fold each extent by its own labels. Unlabelled mono and stereo keep
+  // the ordinary duplicate/copy path, including in mixed-rate tracks.
+  for (const part of segments) if (part.decoder) {
+    const info = part.decoder.info
+    part.stereoMix = pcmSpeakerMix(info.channels, info.speakerMask)
+  }
+  return { channels: 2 }
+}
+
+// Two scratch planes, at most 128 KiB. Keep the accumulator unrounded
+// until the de-emphasis filter (if any) has processed the stereo timeline.
+const mixBlockFrames = 8192
+function stereoPlanes(planes: Float32Array[], mix: StereoSpeakerMix, frames: number) {
+  const left = new Float64Array(frames), right = new Float64Array(frames)
+  for (let channel = 0; channel < mix.length; channel++) {
+    const [l, r] = mix[channel]!, source = planes[channel]!
+    for (let i = 0; i < frames; i++) {
+      left[i] += source[i]! * l
+      right[i] += source[i]! * r
+    }
+  }
+  return [left, right]
+}
 
 /** Fit the 50/15 µs CD playback curve |(1+s·15µs)/(1+s·50µs)| at
  * DC, one quarter of the sample rate, and Nyquist. A first-order shelf
@@ -43,11 +79,12 @@ class CddaTrackSource extends OwnedPcmSource {
   private filterMemory?: Float64Array
   private nextPosition = -1
   constructor(context: PcmSourceContext, private readonly segments: Segment[],
-    private readonly decoders: readonly PcmSource[], sampleRate: number, channels: number, count: number, bits: number) {
-    super({ sampleRate, channels, bits, sampleCount: count, loops: emptyLoops() }, context)
+    private readonly decoders: readonly PcmSource[], sampleRate: number, count: number, bits: number) {
+    const layout = trackLayout(segments, decoders[0]!)
+    super({ sampleRate, ...layout, bits, sampleCount: count, loops: emptyLoops() }, context)
     if (segments.some((segment) => segment.preEmphasis)) {
       this.emphasis = cdDeEmphasis(sampleRate)
-      this.filterMemory = new Float64Array(channels)
+      this.filterMemory = new Float64Array(layout.channels)
     }
   }
   protected async readFrames(position: number, frames: number): Promise<Float32Array[]> {
@@ -63,14 +100,15 @@ class CddaTrackSource extends OwnedPcmSource {
       if (!segment.preEmphasis) memory?.fill(0)
       for (let at = segment.preEmphasis ? start : Math.max(position, start); at < stop;) {
         await this.context.checkpoint()
-        const count = Math.min(stop - at, pcmSourceLimits.readFrames), relative = at - segment.start,
+        const count = Math.min(stop - at, segment.stereoMix ? mixBlockFrames : pcmSourceLimits.readFrames), relative = at - segment.start,
           planes = segment.converter ? await segment.converter.read(relative, count, this.context)
             : await segment.decoder?.read(segment.offset + relative, count)
         this.context.assertOpen()
         if (segment.decoder && (!planes || planes.length !== segment.decoder.info.channels || planes.some((plane) => plane.length !== count)))
           throw new Error('Truncated CDDA segment decode')
+        const routed = planes && segment.stereoMix ? stereoPlanes(planes, segment.stereoMix, count) : planes
         for (let channel = 0; channel < output.length; channel++) {
-          const input = planes?.[planes.length === 1 ? 0 : channel], destination = output[channel]!
+          const input = routed?.[routed.length === 1 ? 0 : channel], destination = output[channel]!
           if (segment.preEmphasis && filter && memory) {
             let state = memory[channel]!
             for (let i = 0; i < count; i++) {
@@ -123,7 +161,7 @@ export async function openCddaPcmSource(source: ByteSource, track: CddaPcmTrack,
     if (!track || !Array.isArray(track.parts) || !track.parts.length || track.parts.length > 8)
       throw new Error('Invalid CDDA segment inventory')
     const parts = track.parts.map((part) => ({ ...part }))
-    let rate = 0, channels = 0, bits = 0, total = 0
+    let rate = 0, bits = 0, total = 0
     // Open file metadata first so a leading generated gap uses the actual rate.
     for (const part of parts) {
       if (part.kind === 'silence') {
@@ -158,16 +196,8 @@ export async function openCddaPcmSource(source: ByteSource, track: CddaPcmTrack,
             !Number.isInteger(info.sampleRate) || info.sampleRate < 1000 || info.sampleRate > 384000 ||
             !Number.isInteger(info.channels) || info.channels < 1 || info.channels > 8)
           throw new Error('Invalid CDDA decoder metadata')
-        if (!rate) { rate = info.sampleRate; channels = info.channels; bits = info.bits }
-        else {
-          // Separate rips can place the next recorded pregap in a file
-          // with another sample clock. Keep uniform tracks sample-exact.
-          if (rate !== info.sampleRate) rate = cdRate
-          if (channels !== info.channels) {
-            if (Math.max(channels, info.channels) > 2) throw new Error('Incompatible multichannel CUE layouts')
-            channels = 2
-          }
-        }
+        if (!rate) { rate = info.sampleRate; bits = info.bits }
+        else if (rate !== info.sampleRate) rate = cdRate
       }
     }
     if (!rate) throw new Error('CUE audio track has no file-backed samples')
@@ -201,7 +231,7 @@ export async function openCddaPcmSource(source: ByteSource, track: CddaPcmTrack,
     }
     if (!total) throw new Error('CUE audio track has no playable samples')
     await context.checkpoint()
-    return new CddaTrackSource(context, segments, [...decoders.values()], rate, channels, total, bits)
+    return new CddaTrackSource(context, segments, [...decoders.values()], rate, total, bits)
   } catch (error) {
     context.close()
     const results = await Promise.allSettled([...decoders.values()].map((decoder) => decoder.close())),

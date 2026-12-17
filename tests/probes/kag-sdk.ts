@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { kagControlSource, kagExpected, kagFiles } from '../helpers/kag-scenarios.ts'
-import { releaseCases, releaseSource } from './tag-release.ts'
+import { releaseCases, releaseExpected, releaseSource } from './tag-release.ts'
 
 assert.equal(process.env.GITHUB_ACTIONS, 'true')
 assert.equal(process.env.RUNNER_ENVIRONMENT, 'github-hosted')
@@ -87,12 +87,13 @@ if (process.argv[2] === 'prepare') {
     .replace(/^\ufeff/, '').trimEnd().split(/\r?\n/).filter(Boolean)
   const dictionary = releaseCases.map((id, index) => {
     const row = rows[index], observed = row?.startsWith(id + '|') ? row.slice(id.length + 1) : undefined
-    return { id, observed, complete: !!observed && /^0\|(0\|[01]|1\|1)\|1$/.test(observed) }
+    return { id, observed, expected: releaseExpected[id], matched: observed === releaseExpected[id],
+      complete: !!observed && /^0\|(0\|[01]|1\|1)\|1$/.test(observed) }
   })
   const dictionaryComplete = rows.length === dictionary.length && dictionary.every(row => row.complete)
   const complete = sdk.state === 'observed' && sdk.exitCode === 0 && sdk.commit === manifest.commit && !!bookmark?.length &&
     lines.length === results.length + 2 && lines[0] === 'start' && lines.at(-1) === 'done' && results.every((r) => r.matched) &&
-    dictionaryComplete && routes.every(id => routeHashes[id])
+    dictionaryComplete && dictionary.every(row => row.matched) && routes.every(id => routeHashes[id])
   save('comparison.json', { commit: manifest.commit, complete, results, observationsSha256: sha(raw), bookmarkSha256: bookmark && sha(bookmark),
     routeHashes,
     dictionary, dictionaryComplete, dictionarySha256: sha(journal), stages: ['before clear', 'after clear', 'after reuse', 'after compact'],

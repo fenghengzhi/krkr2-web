@@ -2,6 +2,14 @@
 // TJS frames. Remove the parser entirely and observe the same assignment at
 // the same call depth, without reading the field into another temporary.
 export const releaseCases = ['temporary', 'local', 'clear-local', 'compact-before'] as const
+// The same four observations were recorded on Windows by runs
+// 50138995335, 50143035606 and 50147138661 (kag/dictionary-release.txt).
+export const releaseExpected = {
+  temporary: '0|0|1|1',
+  local: '0|0|1|1',
+  'clear-local': '0|0|1|1',
+  'compact-before': '0|1|1|1',
+} as const
 export const releaseSource = String.raw`
 var tagReleaseCounts=%[];
 class TagReleaseWitness {

@@ -91,6 +91,9 @@ jobs:
             ffprobe -version
           } 2>&1 | tee out/ci/wave-speaker-mask-reference/setup.log
       - run: node --import tsx tests/probes/wave-speaker-mask-reference.ts
+      - name: Compare multi-file CD tracks with the independently routed FFmpeg recordings
+        if: ${{ !cancelled() && hashFiles('out/ci/wave-speaker-mask-reference/comparison.json') != '' }}
+        run: node --import tsx tests/probes/cdda-speaker-reference.ts
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         if: always()
         with:
@@ -1315,6 +1318,14 @@ jobs:
           node --import tsx --test --test-concurrency=2 --test-reporter=tap \
             tests/conformance/udf-revisions.test.ts tests/conformance/udf.test.ts \
             tests/integration/udf-revisions.test.ts | tee out/ci/game-recorded-chapters.tap
+      - name: Check CD speaker layouts, mixed-rate dialogue, and chapter audio loops
+        if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
+        run: |
+          node --import tsx --test --test-concurrency=2 --test-reporter=tap \
+            tests/conformance/cdda-speaker-layout.test.ts tests/integration/cdda-speaker-layout.test.ts \
+            tests/conformance/wave-speakers.test.ts tests/conformance/wave-speaker-mask.test.ts \
+            tests/conformance/wave-output.test.ts tests/conformance/wave-quad.test.ts \
+            tests/conformance/cdda.test.ts | tee out/ci/game-cd-speaker-layout.tap
       - name: Check full-width route flags in scripts, compiled games and saved KAG chapters
         if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
         run: |
@@ -1406,6 +1417,7 @@ jobs:
         run: |
           node --import tsx --test --test-concurrency=2 --test-reporter=tap \
             tests/conformance/variant-stack.test.ts tests/conformance/object-lifetime.test.ts \
+            tests/integration/dictionary-release.test.ts \
             tests/integration/kag-eof.test.ts tests/integration/kag-live-tags.test.ts \
             tests/integration/kag-condition-stack.test.ts | tee out/ci/game-register-lifetime.tap
       - name: Reopen compressed releases and exercise chapter, input and media changes

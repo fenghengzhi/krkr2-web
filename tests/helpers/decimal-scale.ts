@@ -40,3 +40,51 @@ function decimalScaleObserve(prefix){
     [${decimalScaleCases.map(row => JSON.stringify(row.token)).join(',')}]);
 }
 `
+
+// Hold back samples from around the starts of the last two binary exponents,
+// the start of decimal order 308, and interior regions far from DBL_MAX.
+// Pick values between binary64 grid points where nearest and truncation
+// disagree. Use only integer arithmetic to produce the decimal strings.
+function frontierCases() {
+  const rows: { group: string; token: string }[] = []
+  function add(group: string, token: string) { rows.push({ group, token }) }
+  for (const e of [1022, 1023]) {
+    const step = 1n << BigInt(e - 52), top = (1n << 53n) - 1n
+    const first = 1n << 52n
+    const indices = [first, first + 1n, first + (1n << 48n), first + (1n << 49n),
+      first + (1n << 50n), first + (1n << 51n), top - (1n << 45n), top - 65536n, top - 64n, top - 4n, top - 1n, top]
+    if (e === 1023) indices.push(10n ** 308n / step - 1n, 10n ** 308n / step, 10n ** 308n / step + 1n)
+    for (const index of indices) {
+      for (const quarter of [0n, 1n, 2n, 3n]) {
+        const integer = index * step + quarter * step / 4n, digits = integer.toString()
+        const group = 'power-' + e + '/' + index + '/quarter-' + quarter
+        add(group + '/exact', digits + '.0')
+        add(group + '/19', digits[0] + '.' + digits.slice(1, 19) + 'e' + (digits.length - 1))
+      }
+    }
+  }
+  for (const normalized of ['1', '1.01', '1.2345678901234567', '1.45', '1.71', '1.75', '1.79']) {
+    for (const exponent of [0, 22, 300, 306, 307, 308]) {
+      const group = 'order-' + exponent + '/' + normalized
+      add(group, normalized + 'e' + exponent)
+      add(group, '-' + normalized + 'E+' + exponent)
+    }
+  }
+  // The preceding sweep stops at a few neighbours of each integer
+  // quotient. Vary the entire twentieth digit on either side of overflow.
+  for (const prefix of ['1.797693134862315708', '1.797693134862315907']) {
+    for (let digit = 0; digit <= 9; digit++) {
+      add('tail/' + prefix, prefix + digit + 'e308')
+      add('tail/' + prefix, prefix + digit + '99999999999e308')
+    }
+  }
+  return rows
+}
+
+export const decimalFrontierCases = frontierCases()
+export const decimalFrontierSource = `
+function decimalFrontierObserve(prefix){
+  return decimalSave(prefix+"frontier-",[${decimalFrontierCases.map(row => row.token).join(',')}],
+    [${decimalFrontierCases.map(row => JSON.stringify(row.token)).join(',')}]);
+}
+`

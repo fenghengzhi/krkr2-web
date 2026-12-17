@@ -9,6 +9,7 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
     try {
       const canvas = game.surface('Decimal layout').locator('canvas[data-window-id]')
       for (const name of ['converted', 'literal', 'restored']) {
+        await evaluate(page, `decimalLimits(Scripts.evalStorage(System.dataPath+"boundary-${name}.tjs"))`, '1,1,1,1,1,1')
         await evaluate(page, `decimalPosition(Scripts.evalStorage(System.dataPath+"${name}.tjs"))`, '64,7')
         await expect.poll(() => canvas.evaluate((element) => {
           const source = element as HTMLCanvasElement

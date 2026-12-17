@@ -33,7 +33,7 @@ import { applySliExpression } from '../../formats/audio/sli.ts'
 import { waveAudioGains } from './wave-audio.ts'
 import { validateWaveBuffers, wavePrefetchFrames, waveStartupUnits, waveUnitFrames } from './wave-buffers.ts'
 import { convertWaveOutput } from './wave-output.ts'
-import { waveSpeakerMix, type StereoSpeakerMix } from './wave-speaker-mask.ts'
+import { pcmSpeakerMix, type StereoSpeakerMix } from './wave-speaker-mask.ts'
 import { wavePosition, waveSpatialSource, waveSpatialGains } from './wave-spatial.ts'
 interface Fade {
   target: number
@@ -368,7 +368,7 @@ export class AudioMixer {
           !Number.isInteger(asset.bits) || asset.bits < 8 || asset.bits > Number(asset.pcmEncoding.slice(1)) ||
           (asset.pcmEncoding.startsWith('f') && asset.bits !== Number(asset.pcmEncoding.slice(1)))))
         throw new Error('Invalid PCM storage encoding')
-      const speakerMix = asset.kind === 'midi' ? undefined : waveSpeakerMix(asset.channels, asset.speakerMask)
+      const speakerMix = asset.kind === 'midi' ? undefined : pcmSpeakerMix(asset.channels, asset.speakerMask)
       let bytes =
         asset.kind === 'pcm' ? asset.data.reduce((sum, data) => sum + data.byteLength, 0)
           : asset.kind === 'stream' ? streamPcmReservation(asset.channels) : 0
@@ -1148,18 +1148,6 @@ export class AudioMixer {
             l = sample(0)
             const channels = voice.outputConversion === 'i16m' ? 1 : asset.channels
             r = channels === 1 ? l : sample(1)
-            if (channels === 4) {
-              l += sample(2) * 0.70710678
-              r += sample(3) * 0.70710678
-            } else if (channels >= 3) {
-              const center = sample(2) * 0.70710678
-              l += center
-              r += center
-              if (channels >= 5) l += sample(4) * 0.70710678
-              if (channels >= 6) r += sample(5) * 0.70710678
-              if (channels >= 7) l += sample(6) * 0.5
-              if (channels >= 8) r += sample(7) * 0.5
-            }
           }
           const pan = settings.pan / 100000
           left[frame] += l * (gains?.left ?? discGain * (pan > 0 ? 1 - pan : 1))

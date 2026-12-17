@@ -35,6 +35,13 @@ export const decimalBoundaryTokens = [
   '0.17976931348623157e309', '1.7976931348623157e307', '1.7976931348623157',
 ] as const
 
+// Original 2.32r2 run 45755797755, repeated in 50138995335. These are
+// literal, converted and restored bits from the native player.
+export const decimalBoundaryBits = ['7feffffffffffffb', '7feffffffffffffd', '7feffffffffffffd',
+  '7feffffffffffffe', '7feffffffffffffe', '7fefffffffffffff', '7fefffffffffffff',
+  'ffeffffffffffffe', '7feffffffffffffe', '7feffffffffffffe', '7fb9999999999999', '3ffcc359e067a348']
+export const decimalStockBits = decimalCases.map(item => 'stockBits' in item ? item.stockBits : doubleBits(item.value))
+
 export function doubleBits(value: number): string {
   const view = new DataView(new ArrayBuffer(8))
   view.setFloat64(0, value)
@@ -96,6 +103,12 @@ function decimalPosition(saved){
   point.visible=true;return point.left+","+point.top;
 }
 decimalObserve(System.dataPath);
+decimalBoundaryObserve(System.dataPath);
+function decimalLimits(saved){
+ var last=0x1.FFFFFFFFFFFFFp1023,previous=0x1.FFFFFFFFFFFFEp1023;
+ return [int(saved[4]===previous),int(saved[6]===last),int(saved[7]===-previous),
+   int(saved[8]===previous),int(saved[9]===previous),int(real("1.797693134862316e308")===Infinity)].join(",");
+}
 decimalPosition(Scripts.evalStorage(System.dataPath+"converted.tjs"));
 decimalsWindow.visible=true;
 `
