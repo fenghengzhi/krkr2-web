@@ -414,6 +414,7 @@ jobs:
       udf-sparable-disc: ${{ steps.udf-sparable-disc.outcome }}
       long-vorbis-fixture: ${{ steps.long-vorbis-fixture.outcome }}
       cdda-aiff-fixtures: ${{ steps.cdda-aiff-fixtures.outcome }}
+      cdda-ima-fixtures: ${{ steps.cdda-ima-fixtures.outcome }}
       cdda-mp3-fixtures: ${{ steps.cdda-mp3-fixtures.outcome }}
       cdda-flac-fixtures: ${{ steps.cdda-flac-fixtures.outcome }}
     steps:
@@ -768,6 +769,12 @@ jobs:
         run: |
           mkdir -p out/verification/cdda-aiff
           node scripts/generate-cdda-aiff.mjs 2>&1 | tee out/ci/cdda-aiff.log
+      - name: Encode and independently decode IMA ADPCM disc tracks
+        id: cdda-ima-fixtures
+        continue-on-error: true
+        run: |
+          mkdir -p out/verification/cdda-ima
+          node scripts/generate-cdda-ima.mjs 2>&1 | tee out/ci/cdda-ima.log
       - name: Encode CD music and independently decode its MP3 track boundaries
         id: cdda-mp3-fixtures
         continue-on-error: true
@@ -825,7 +832,7 @@ jobs:
             out/verification/pwa/fixture-artifacts.json out/verification/video-tracks \
             out/verification/deflate64-games out/verification/bzip2-games out/verification/lzma-games out/verification/zstd-games \
             out/verification/long-vorbis out/verification/vorbis-speakers \
-            out/verification/cdda-aiff out/verification/cdda-mp3 out/verification/cdda-flac out/verification/disc-volumes \
+            out/verification/cdda-aiff out/verification/cdda-ima out/verification/cdda-mp3 out/verification/cdda-flac out/verification/disc-volumes \
             out/verification/clone-cd-game out/verification/oem-game-disc \
             out/verification/jpeg-fixtures/inputs \
             out/verification/jpeg-fixtures/case-manifest.json out/verification/jpeg-fixtures/codes.json
@@ -995,6 +1002,15 @@ jobs:
             out/ci/cdda-aiff.log
           if-no-files-found: error
           retention-days: 90
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        if: ${{ !cancelled() && (steps.cdda-ima-fixtures.outcome == 'success' || steps.cdda-ima-fixtures.outcome == 'failure') }}
+        with:
+          name: cdda-ima-fixture-evidence
+          path: |
+            out/verification/cdda-ima/
+            out/ci/cdda-ima.log
+          if-no-files-found: error
+          retention-days: 90
 
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         if: ${{ !cancelled() && (steps.cdda-flac-fixtures.outcome == 'success' || steps.cdda-flac-fixtures.outcome == 'failure') }}
@@ -1069,6 +1085,11 @@ jobs:
         if: ${{ !cancelled() }}
         env:
           FIXTURE_OUTCOME: ${{ needs.build.outputs.cdda-mp3-fixtures }}
+        run: test "$FIXTURE_OUTCOME" = success
+      - name: Require independently decoded IMA ADPCM disc tracks
+        if: ${{ !cancelled() }}
+        env:
+          FIXTURE_OUTCOME: ${{ needs.build.outputs.cdda-ima-fixtures }}
         run: test "$FIXTURE_OUTCOME" = success
       - name: Require independently decoded FLAC disc tracks
         if: ${{ !cancelled() }}
@@ -1232,6 +1253,7 @@ jobs:
           node --import tsx --test --test-concurrency=2 --test-reporter=tap \
             tests/conformance/windows-korean-text.test.ts tests/conformance/legacy-zip-names.test.ts \
             tests/conformance/zip-directories.test.ts tests/conformance/lazy-archives.test.ts \
+            tests/conformance/xp3-embedded.test.ts tests/conformance/storage-public-paths.test.ts \
             tests/conformance/game-file-drop.test.ts tests/conformance/loose-directories.test.ts \
             tests/conformance/library-resume.test.ts tests/conformance/opfs.test.ts \
             tests/conformance/audio-source-play.test.ts tests/conformance/audio-source-seek.test.ts \
@@ -1333,6 +1355,7 @@ jobs:
           node --import tsx --test --test-concurrency=2 --test-reporter=tap \
             tests/conformance/mp3-source.test.ts tests/conformance/mp3-tags.test.ts tests/integration/cdda-mp3.test.ts \
             tests/conformance/cdda-aiff.test.ts tests/integration/cdda-aiff.test.ts \
+            tests/conformance/cdda-ima.test.ts tests/integration/cdda-ima.test.ts \
             tests/conformance/flac-source.test.ts tests/integration/cdda-flac.test.ts \
             tests/integration/window-system-shortcuts.test.ts tests/integration/key-state.test.ts | tee out/ci/game-disc-and-keyboard.tap
       - name: Check startup options, game menus and bitmap drawing through the Web player

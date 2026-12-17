@@ -22,6 +22,7 @@ import { conditionalFiles, conditionalSdkExpected, conditionalPrimedSdkExpected,
   conditionalPausedSeekSdkSource } from '../helpers/wave-conditional-unit.ts'
 import { labelOrderFiles, labelOrderExpected, labelOrderSource } from '../helpers/wave-label-order.ts'
 import { createLongCompressedXp3, xp3CompressedAudioHeader, xp3SegmentScript, xp3SegmentText } from '../helpers/xp3-segment-fixtures.ts'
+import { xp3PathArchive, xp3PathExpected, xp3PathReadSource } from '../helpers/xp3-path-game.ts'
 
 assert.equal(process.env.GITHUB_ACTIONS, 'true')
 assert.equal(process.env.RUNNER_ENVIRONMENT, 'github-hosted')
@@ -55,8 +56,12 @@ const expected: Record<string, string> = { open: 'open', names: '0|10|40|41|400|
   ...Object.fromEntries(Object.entries(waveReopenExpected).map(([id, value]) => ['wave-reopen-' + id, value])),
   ...Object.fromEntries(Object.entries(soundOpenExpected).map(([kind, value]) => ['sound-open-' + kind, value])),
   'xp3-decoder': [xp3SegmentScript, xp3SegmentText, 'stop', '48000', '0', '12000', '36320736', '1452000'].join('~'),
-  'xp3-compressed': [xp3SegmentScript, xp3SegmentText, xp3CompressedAudioHeader, 'closed'].join('~') }
-const precision = wavePrecisionFiles(), files = { ...sliNativeFiles(), ...precision, ...wavePositionFiles(), ...waveFrequencyFiles(), ...soundOpenFiles(), ...waveReopenFiles(), ...waveSeekFiles(), ...waveTailFiles(), ...waveResetFiles(), ...waveRiffFiles(), ...waveMaskFiles(), ...waveFreeFiles(), ...conditionalFiles(), ...labelOrderFiles() }
+  'xp3-compressed': [xp3SegmentScript, xp3SegmentText, xp3CompressedAudioHeader, 'closed'].join('~'),
+  'xp3-paths-raw': xp3PathExpected, 'xp3-paths-zlib': xp3PathExpected }
+const pathArchives = [false, true].map(compressed => ({ id: 'xp3-paths-' + (compressed ? 'zlib' : 'raw'),
+  name: 'path-' + (compressed ? 'zlib' : 'raw') + '.xp3', ...xp3PathArchive(compressed) })),
+  precision = wavePrecisionFiles(), files = { ...sliNativeFiles(), ...precision, ...wavePositionFiles(), ...waveFrequencyFiles(), ...soundOpenFiles(), ...waveReopenFiles(), ...waveSeekFiles(), ...waveTailFiles(), ...waveResetFiles(), ...waveRiffFiles(), ...waveMaskFiles(), ...waveFreeFiles(), ...conditionalFiles(), ...labelOrderFiles(),
+    ...Object.fromEntries(pathArchives.map(archive => [archive.name, Uint8Array.from(archive.bytes)])) }
 const save = (name: string, data: unknown) => writeFileSync(resolve(output, name), JSON.stringify(data, null, 2) + '\n')
 if (process.argv[2] === 'prepare') {
   mkdirSync(game, { recursive: true })
@@ -67,6 +72,10 @@ if (process.argv[2] === 'prepare') {
     'System.exitOnNoWindowStartup=false;System.exitOnWindowClose=false;',
     'var rows=[];function record(s){rows.add(s);rows.save("native-events.txt");}',
     'record("start");System.exceptionHandler=function(e){record("fatal|"+e.message);System.exit();return true;};',
+    // These ordinary archive controls complete before any sound object or
+    // device-dependent playback can prevent later observations.
+    xp3PathReadSource,
+    ...pathArchives.map(archive => `try{record("${archive.id}|"+xp3PathRead("${archive.name}>"));}catch(e){record("${archive.id}|unexpected-error:"+e.message);}`),
     sliNativeSource,
     wavePositionSource,
     waveBooleanSource,
@@ -142,6 +151,7 @@ if (process.argv[2] === 'prepare') {
   writeFileSync(resolve(game, 'startup.tjs'), startup)
   save('inputs.json', { commit: process.env.GITHUB_SHA, startupSha256: digest(startup),
     files: Object.entries(files).map(([name, bytes]) => ({ name, sha256: digest(bytes) })),
+    xp3PathArchives: pathArchives.map(({ id, name, evidence }) => ({ id, name, ...evidence })),
     xp3Archive: { name: archiveName, bytes: archive.bytes.length, sha256: archive.sha256,
       waveBytes: archive.wave.size, waveSha256: archive.waveSha256, entries: archive.entries,
       scope: '72-MiB WAVE in one zlib segment with mixed-segment script and text. SDK checks decoder/labels at open, then creates a paused playback buffer for output format and duration.' } })
@@ -150,6 +160,7 @@ if (process.argv[2] === 'prepare') {
   assert.equal(manifest.commit, process.env.GITHUB_SHA)
   assert.equal(digest(readFileSync(resolve(game, 'startup.tjs'))), manifest.startupSha256)
   for (const [name, bytes] of Object.entries(files)) assert.deepEqual(new Uint8Array(readFileSync(resolve(game, name))), bytes)
+  assert.deepEqual(manifest.xp3PathArchives, pathArchives.map(({ id, name, evidence }) => ({ id, name, ...evidence })))
   const archiveBytes = readFileSync(resolve(game, 'compressed-audio.xp3'))
   assert.equal(manifest.xp3Archive.name, 'compressed-audio.xp3')
   assert.equal(archiveBytes.length, manifest.xp3Archive.bytes)
@@ -192,6 +203,9 @@ if (process.argv[2] === 'prepare') {
   const complete = sdk.commit === manifest.commit && sdk.state === 'observed' && sdk.exitCode === 0 &&
     lines.length === results.length + 3 && lines[0] === 'start' && lines.at(-1) === 'done' && results.every((r) => r.matched) && observed
   save('comparison.json', { commit: manifest.commit, complete, observationSha256: digest(raw), results,
+    xp3Paths: { planned: pathArchives.length, matched: results.filter(row => row.id.startsWith('xp3-paths-') && row.matched).length,
+      archives: manifest.xp3PathArchives,
+      scope: 'The same raw/zlib one-index XP3 chapter inputs used by the KAG browser: leading member slash, backslashes, repeated internal separators, rooted >// address and segment high bit 0x20 with low method 0/1. Direct Array.load/Scripts.evalStorage before sound creation; no continued-index visibility assumption.' },
     pausedSeekObservation: pausedSeek,
     conditionalWave: { planned: 4, matched: results.filter((row) => row.id.startsWith('wave-conditional-') && row.matched).length,
       scope: 'Ordinary Wave StartPlay decodes four queued units even when paused, without advancing the audible cursor or delivering labels. Both SLI expressions and later script flag writes preserve the first selected middle phrase. Fixed Decode chooses its boundary before flag labels; no-device errors remain failures.' },

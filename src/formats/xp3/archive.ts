@@ -2,6 +2,7 @@ import { TvpError } from '../../engine/system/tvp-error.ts'
 import { CompressionError } from '../binary/compression-error.ts'
 import type { Xp3Segment, Xp3SegmentPool } from './segments.ts'
 import { BinaryReader } from '../binary/reader.ts'
+import { normalizeArchiveMemberSeparators } from '../archive-names.ts'
 import type { ArchiveReader, ByteSource, Inflater, Resource } from '../../engine/ports/storage.ts'
 import { MAX_RESOURCE_BYTES } from '../../engine/ports/storage.ts'
 import { borrowResourceBlob, extentBorrower, resourceReadBounds, resourceViewBounds } from '../../engine/storage/resource-source.ts'
@@ -116,10 +117,10 @@ export async function readXp3(
           protectedStorage = !!(data.u32() & 0x80000000)
           fileSize = data.u64()
           archivedSize = data.u64()
-          name = data.utf16(data.u16())
+          name = normalizeArchiveMemberSeparators(data.utf16(data.u16()))
         } else if (field === 'segm') {
           while (data.remaining) {
-            const method = data.u32()
+            const method = data.u32() & 7 // TVP_XP3_SEGM_ENCODE_METHOD_MASK
             if (method > 1) throw new Error(`Unsupported XP3 segment compression: ${method}`)
             const segment = {
               compressed: method === 1, logical: logicalSize,

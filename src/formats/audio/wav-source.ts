@@ -3,11 +3,12 @@ import { audioTag, audioView, OwnedPcmSource, PcmSourceContext, pcmSourceLimits,
 
 import { readWaveFormat, waveInfo, copyWaveSamples, type WaveFormat } from './wav-format.ts'
 import { nativeWaveLayout } from './wav-native.ts'
+import { ImaWavePcmSource, readImaWaveFormat, type ImaWaveFormat } from './wav-ima-source.ts'
 
 /** Range-based counterpart of decodeWav. Generic disc files can also contain
  * G.711 or smpl loops. Metadata reads skip data bodies until playback. */
 export async function openWavePcmSource(context: PcmSourceContext, initial: Uint8Array,
-  options: { samplerLoops?: boolean; narrowS32?: boolean; nativeRiff?: boolean } = {}): Promise<PcmSource | undefined> {
+  options: { samplerLoops?: boolean; narrowS32?: boolean; nativeRiff?: boolean; imaAdpcm?: boolean } = {}): Promise<PcmSource | undefined> {
   if (initial.length < 12 || audioTag(initial, 0) !== 'RIFF' || audioTag(initial, 8) !== 'WAVE') return
   if (options.nativeRiff) {
     const task = nativeWaveLayout(context.source.size)
@@ -19,6 +20,7 @@ export async function openWavePcmSource(context: PcmSourceContext, initial: Uint
   const end = audioView(initial).getUint32(4, true) + 8
   if (end < 12 || end > context.source.size) throw new Error('Truncated WAVE file')
   let format: WaveFormat | undefined, data: { offset: number; length: number } | undefined, chunks = 0, loopRecords = 0
+  let ima: ImaWaveFormat | undefined, fact: number | undefined
   const loops = emptyLoops()
   for (let at = 12; at + 8 <= end;) {
     if (++chunks > pcmSourceLimits.waveChunks) throw new Error('WAVE metadata chunk budget exceeded')
@@ -26,8 +28,12 @@ export async function openWavePcmSource(context: PcmSourceContext, initial: Uint
       start = at + 8, limit = start + length, tag = audioTag(chunk, 0)
     if (limit > end) throw new Error(`Truncated WAVE ${tag} chunk`)
     if (tag === 'fmt ') {
-      format = readWaveFormat(await context.read(start, Math.min(length, 40)), 'generic')
+      const header = await context.read(start, Math.min(length, 40))
+      format = readWaveFormat(header, 'generic')
+      ima = options.imaAdpcm ? readImaWaveFormat(header) : undefined
     } else if (tag === 'data') data = { offset: start, length }
+    else if (options.imaAdpcm && tag === 'fact' && length >= 4 && fact === undefined)
+      fact = audioView(await context.read(start, 4)).getUint32(0, true)
     else if (options.samplerLoops !== false && tag === 'smpl' && length >= 36) {
       const header = await context.read(start, 36), count = audioView(header).getUint32(28, true)
       if (count > (length - 36) / 24) throw new Error('Truncated WAVE sample loop')
@@ -43,9 +49,10 @@ export async function openWavePcmSource(context: PcmSourceContext, initial: Uint
     }
     at = limit + (length & 1)
   }
-  if (!format) return
+  if (!format && !ima) return
   if (!data) throw new Error('Unsupported WAVE PCM format')
-  return new WavePcmSource(context, format, data.offset, data.length, loops, options.narrowS32)
+  if (ima) return new ImaWavePcmSource(context, ima, data.offset, data.length, fact, loops)
+  return new WavePcmSource(context, format!, data.offset, data.length, loops, options.narrowS32)
 }
 
 class WavePcmSource extends OwnedPcmSource {

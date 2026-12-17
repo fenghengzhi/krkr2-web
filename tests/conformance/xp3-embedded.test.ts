@@ -3,10 +3,57 @@ import assert from 'node:assert/strict'
 import { BlobSource, inflate } from '../../src/backends/files/blob-source.ts'
 import { findXp3Archive, readXp3 } from '../../src/formats/xp3/archive.ts'
 import { importSources } from '../../src/backends/files/import-resources.ts'
+import { archiveReader } from '../../src/backends/files/archive-reader.ts'
+import { StorageResolver } from '../../src/engine/storage/resolver.ts'
+import { prepareProject } from '../../src/engine/storage/distribution.ts'
 import { embedXp3, xp3Fixture, xp3Signature } from '../helpers/xp3-fixtures.ts'
 import type { ByteSource } from '../../src/engine/ports/storage.ts'
 
 const source = (bytes: Uint8Array): ByteSource => new BlobSource(new Blob([Uint8Array.from(bytes).buffer]))
+
+for (const compressed of [false, true])
+  test('rooted XP3 names and segment flags in ' + (compressed ? 'zlib' : 'raw') + ' game data', async () => {
+    const files = { '/startup.tjs': '42', '\\Scenario//Chapter.tjs': '"chapter"' }
+    const { bytes } = xp3Fixture(files, { compressed, segmentFlags: 0x80000020 })
+    const input = { path: 'Game.xp3', source: source(bytes) }
+    const entries = await readXp3(input.source, inflate)
+    assert.deepEqual(entries.map((entry) => entry.name), ['startup.tjs', 'Scenario/Chapter.tjs'])
+    assert.equal(entries[0]!.xp3.protected, false)
+    assert.equal(Buffer.from(await entries[0]!.read()).toString(), '42')
+
+    const eager = await importSources([input], async () => {})
+    assert.deepEqual(eager.map((file) => file.name), [
+      'Game.xp3', 'startup.tjs', 'Game.xp3>startup.tjs', 'Scenario/Chapter.tjs', 'Game.xp3>Scenario/Chapter.tjs',
+    ])
+    const resolver = new StorageResolver('', false, archiveReader)
+    try {
+      const checkpoint = async () => {}
+      const lazy = await importSources([input], checkpoint, { lazyArchives: true })
+      const { project, resources } = await prepareProject(lazy, { mode: 'auto' }, archiveReader, checkpoint)
+      assert.equal(project?.directory, 'Game.xp3>')
+      resolver.mount(resources)
+      resolver.addAutoPath('Game.xp3>///Scenario/')
+      const chapter = await resolver.resolveAsync('Chapter.tjs')
+      assert.equal(chapter.name, 'Game.xp3>Scenario/Chapter.tjs')
+      assert.equal(chapter, await resolver.resolveAsync('Game.xp3>///Scenario//Chapter.tjs'))
+      assert.equal(Buffer.from(await chapter.source!.read(1, 7)).toString(), 'chapter')
+      assert.equal(Buffer.from(await chapter.read()).toString(), '"chapter"')
+    } finally { resolver.dispose() }
+  })
+
+test('unknown XP3 compression is reported using the encoded method and another archive stays readable', async () => {
+  const files = { '/startup.tjs': '42' }
+  const resolver = new StorageResolver('', false, archiveReader)
+  try {
+    resolver.mount(await importSources([
+      { path: 'unknown.xp3', source: source(xp3Fixture(files, { segmentFlags: 0x22 }).bytes) },
+      { path: 'supported.xp3', source: source(xp3Fixture(files, { segmentFlags: 0x20 }).bytes) },
+    ], async () => {}, { lazyArchives: true }))
+    await assert.rejects(resolver.resolveAsync('unknown.xp3>startup.tjs'), /Unsupported XP3 segment compression: 2$/)
+    const recovery = await resolver.resolveAsync('supported.xp3>startup.tjs')
+    assert.equal(Buffer.from(await recovery.read()).toString(), '42')
+  } finally { resolver.dispose() }
+})
 
 for (const compressed of [false, true]) for (const continuation of [false, true])
   test(`embedded XP3 ${compressed ? 'zlib' : 'raw'}/${continuation ? 'continued' : 'single'} keeps all index and payload offsets relative to its mark`, async () => {

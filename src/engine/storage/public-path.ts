@@ -1,4 +1,5 @@
 import { TvpError } from '../system/tvp-error.ts'
+import { normalizeArchiveMemberSeparators } from '../../formats/archive-names.ts'
 
 /** Public game storage addresses are names in one session, never network URLs. */
 const publicRoot = 'game://./'
@@ -62,7 +63,7 @@ function normalizeComponents(path: string): string {
   if (path.indexOf('>', delimiter + 1) >= 0)
     throw new Error('Nested archive addresses are not supported')
   const archive = normalizeRelativePath(path.slice(0, delimiter), 'storage', false)
-  const member = path.slice(delimiter + 1)
+  const member = normalizeArchiveMemberSeparators(path.slice(delimiter + 1))
   const normalized = normalizeRelativePath(member, 'storage', true)
   return archive + '>' + normalized + (normalized && directoryEnding(member) ? '/' : '')
 }

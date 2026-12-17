@@ -8,7 +8,7 @@ export const xp3Signature = Buffer.from([88, 80, 51, 13, 10, 32, 10, 26, 139, 10
 /** Authored XP3 records with explicit little-endian archive-relative offsets.
  * This writer is independent of the production reader and native mark scan. */
 export function xp3Fixture(files: Record<string, string | Uint8Array>,
-  options: { compressed?: boolean; continuation?: boolean } = {},
+  options: { compressed?: boolean; continuation?: boolean; segmentFlags?: number } = {},
 ): { bytes: Buffer; indexOffsets: number[]; segmentOffsets: number[] } {
   const payloads: Buffer[] = [], records: Buffer[] = [], segmentOffsets: number[] = []
   let position = 19
@@ -20,7 +20,8 @@ export function xp3Fixture(files: Record<string, string | Uint8Array>,
     segmentOffsets.push(position)
     records.push(chunk('File', Buffer.concat([
       chunk('info', Buffer.concat([u32(0), u64(bytes.length), u64(payload.length), characters, text])),
-      chunk('segm', Buffer.concat([u32(Number(!!options.compressed)), u64(position), u64(bytes.length), u64(payload.length)])),
+      chunk('segm', Buffer.concat([u32(((options.segmentFlags ?? 0) | Number(!!options.compressed)) >>> 0),
+        u64(position), u64(bytes.length), u64(payload.length)])),
       // The zlib trailer supplies an independent Adler-32, including for raw
       // payload fixtures; do not use the production archive reader's helper.
       chunk('adlr', u32(encoded.readUInt32BE(encoded.length - 4))),

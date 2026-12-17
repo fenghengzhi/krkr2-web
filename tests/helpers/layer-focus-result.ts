@@ -15,10 +15,53 @@ export const layerFocusCases = [
   { id: 'focus-panel-hide', expected: '1|1|panel|before:B:1,focus:B:1|1|1|1' },
   { id: 'focus-panel-disable', expected: '1|1|panel|before:B:1,focus:B:1|1|1|1' },
   { id: 'focus-panel-outside', expected: '1|1|0|1' },
+  { id: 'focus-neighbor-single', expected: '1|1|1|1|1|next:none,prev:none,next:none,prev:none|1|1|1|next:none' },
+  { id: 'focus-neighbor-child', expected: '1|1|1|1|1|next:root,prev:root,next:root,prev:root' },
 ] as const
 
 export const layerFocusSource = String.raw`
 var focusResultLog=[],focusResultDirections=[],focusResultRedirect=void,focusPanelSearch=[];
+// LayerIntf.cpp 1040/1061 and 3042-3118: a single root has no adjacent
+// candidate, but the public properties/methods still send onSearch*Focusable.
+// With another tree node, the search may wrap back to its starting layer.
+class FocusNeighborLayer extends Layer {
+ var searches=[],openChoices=false,choice=null;
+ function FocusNeighborLayer(w){super.Layer(w,null);name="root";setSize(80,40);visible=true;focusable=true;joinFocusChain=true;}
+ function onSearchNextFocusable(layer){
+  searches.add("next:"+(layer===null?"none":layer.name));
+  if(openChoices && layer===null){
+   choice=new Layer(window,this);window.add(choice);choice.name="choice";
+   choice.setSize(40,20);choice.visible=true;choice.focusable=true;
+   choice.holdAlpha=false;choice.fillRect(0,0,40,20,0xff336699);layer=choice;
+  }
+  super.onSearchNextFocusable(layer);
+ }
+ function onSearchPrevFocusable(layer){
+  searches.add("prev:"+(layer===null?"none":layer.name));super.onSearchPrevFocusable(layer);
+ }
+}
+function focusNeighborRun(id,owned){
+ var w=new Window();owned.add(w);var root=new FocusNeighborLayer(w);w.add(root);root.focus();
+ var expected=null,caller=root,result=[];
+ if(id=="focus-neighbor-child"){
+  var decoration=new Layer(w,root);w.add(decoration);decoration.visible=true;decoration.focusable=false;
+  expected=root;caller=decoration;
+ }
+ result.add(int(root.nextFocusable===expected));result.add(int(root.prevFocusable===expected));
+ // Methods navigate from the manager's current focus, even when invoked on
+ // the nonfocusable decoration; properties above query their own receiver.
+ result.add(int(caller.focusNext()===expected));result.add(int(caller.focusPrev()===expected));
+ result.add(int(w.focusedLayer===root));result.add(root.searches.join(","));
+ if(id=="focus-neighbor-single"){
+  // A bitmap-only title can build its first selectable control when keyboard
+  // navigation has no candidate, then redirect the same ordinary search.
+  root.openChoices=true;root.searches.clear();var selected=root.focusNext();
+  result.add(int(selected===root.choice));result.add(int(w.focusedLayer===root.choice));
+  result.add(int(root.choice!==null && root.choice.visible && root.choice.parent===root));
+  result.add(root.searches.join(","));
+ }
+ return result.join("|");
+}
 class FocusResultLayer extends Layer {
  function FocusResultLayer(w,p,n){super.Layer(w,p);name=n;setSize(8,8);visible=true;focusable=true;}
  function onBeforeFocus(layer,previous,direction){
@@ -41,6 +84,7 @@ class FocusReturnLayer extends FocusResultLayer {
 }
 function layerFocusRun(id,owned){
  global.focusResultLog.clear();global.focusResultDirections.clear();global.focusResultRedirect=void;
+ if(id.substr(0,15)=="focus-neighbor-")return focusNeighborRun(id,owned);
  var w=new Window();owned.add(w);var root=new Layer(w,null);w.add(root);root.setSize(8,8);root.visible=true;
  var a=new FocusResultLayer(w,root,"A"),b=new FocusResultLayer(w,root,"B"),c=new FocusResultLayer(w,root,"C");
  w.add(a);w.add(b);w.add(c);var results=[];

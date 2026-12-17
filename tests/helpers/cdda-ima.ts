@@ -1,0 +1,58 @@
+import { createHash } from 'node:crypto'
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
+
+interface ImaRecording {
+  name: string; channels: number; frames: number; bytes: number; sha256: string
+  referenceFile: string; referenceSha256: string
+  layout: { tag: number; bits: number; align: number; samplesPerBlock: number; fact: number }
+}
+export function imaReference() {
+  const directory = resolve('out/verification/cdda-ima'),
+    record = JSON.parse(readFileSync(resolve(directory, 'reference.json'), 'utf8')) as {
+      schema: number; complete: boolean; commit?: string; rate: number; sourceFrames: number; variants: ImaRecording[]
+    }, hash = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex'),
+    expected = new Map([['mono.wav', 1], ['stereo.wav', 2], ['stereo-tail.wav', 2]]), files = new Map<string, Buffer>(), decoded = new Map<string, Buffer>()
+  if (record.schema !== 1 || !record.complete || record.rate !== 44100 || record.sourceFrames !== 132337 ||
+      (process.env.GITHUB_SHA && record.commit !== process.env.GITHUB_SHA)) throw new Error('Incomplete hosted IMA reference')
+  for (const item of record.variants) {
+    if (expected.get(item.name) !== item.channels || !expected.delete(item.name) || item.referenceFile !== item.name + '.s16le' ||
+        !Number.isSafeInteger(item.frames) || item.frames < record.sourceFrames || item.frames >= record.sourceFrames + 505 ||
+        item.layout.tag !== 17 || item.layout.bits !== 4 || item.layout.align !== item.channels * 256 ||
+        item.layout.samplesPerBlock !== 505 || item.layout.fact !== item.frames ||
+        (item.name === 'stereo-tail.wav' && item.frames !== record.sourceFrames)) throw new Error('Unexpected IMA reference entry')
+    const bytes = readFileSync(resolve(directory, item.name)), raw = readFileSync(resolve(directory, item.referenceFile))
+    if (bytes.length !== item.bytes || hash(bytes) !== item.sha256 || raw.length !== item.frames * item.channels * 2 ||
+        hash(raw) !== item.referenceSha256) throw new Error('Hosted IMA reference bytes differ: ' + item.name)
+    files.set(item.name, bytes); decoded.set(item.name, raw)
+  }
+  if (expected.size) throw new Error('Missing hosted IMA reference')
+  return { record, files, decoded }
+}
+
+export const imaCue = 'FILE "stereo-tail.wav" WAVE\n TRACK 01 AUDIO\n INDEX 01 00:00:00\n TRACK 02 AUDIO\n INDEX 01 00:02:00\n' +
+  'FILE "mono.wav" WAVE\n TRACK 03 AUDIO\n INDEX 01 00:00:00\n TRACK 04 AUDIO\n INDEX 01 00:02:00\n'
+const program = String.raw`
+var imaMusic=new CDDASoundBuffer(null),imaWindow=new Window(),imaSerial=0;
+imaWindow.caption="IMA CD music";imaWindow.setInnerSize(320,120);
+function imaChoose(n){
+ if(n<=3){imaMusic.open("D:"+n);imaMusic.looping=true;imaMusic.paused=false;imaMusic.play();}
+ else if(n==4)imaMusic.paused=!imaMusic.paused;
+ else if(n==5)imaMusic.samplePosition=44100;
+ else imaMusic.stop();
+ Debug.message("ima-action:"+(++imaSerial)+":"+n+":"+imaMusic.status+":"+imaMusic.paused);
+}
+var imaRoot=new Layer(imaWindow,null);imaWindow.add(imaRoot);imaRoot.setSize(320,120);
+imaRoot.holdAlpha=false;imaRoot.fillRect(0,0,320,120,0xff182838);
+for(var i=0;i<6;i++){
+ var b=new Layer(imaWindow,imaRoot);imaWindow.add(b);b.setPos((i%3)*106,i<3?0:60,100,56);
+ b.holdAlpha=false;b.fillRect(0,0,100,56,[0xff306040,0xff503070,0xff205080][i%3]);
+ b.action=i+1;b.onClick=function(){global.imaChoose(this.action);};b.visible=true;
+}
+imaWindow.visible=true;Debug.message("ima-ready");
+`
+export function imaGame(binary: boolean, files: ReadonlyMap<string, Buffer>): Record<string, string | Uint8Array> {
+  return { 'startup.tjs': binary
+    ? 'Scripts.compileStorage("ima.tjs",System.dataPath+"ima.cjs",false,true,false);Scripts.execStorage(System.dataPath+"ima.cjs");'
+    : 'Scripts.execStorage("ima.tjs");', 'ima.tjs': program, 'disc.cue': imaCue, ...Object.fromEntries(files) }
+}

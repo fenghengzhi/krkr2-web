@@ -67,6 +67,9 @@ const canonicalCases = [
   ['data.XP3>Dir/../scene.TJS', 'game://./data.XP3>scene.TJS'],
   ['data.XP3>Dir/../', 'game://./data.XP3>'],
   ['data.XP3>Dir/', 'game://./data.XP3>Dir/'],
+  ['data.XP3>///', 'game://./data.XP3>'],
+  ['data.XP3>///Scenario//Chapter.tjs', 'game://./data.XP3>Scenario/Chapter.tjs'],
+  ['data.XP3>\\Scenario\\\\Chapter.tjs', 'game://./data.XP3>Scenario/Chapter.tjs'],
   ['release/data/script/.../scene.tjs', 'game://./release/scene.tjs'],
   ['release/data/script/chapters/....', 'game://./release/'],
   ['release/data/.../pack.xp3>script/chapters/.../scene.tjs', 'game://./pack.xp3>scene.tjs'],
@@ -81,6 +84,8 @@ const invalidAddresses = [
   'pack.xp3>dir/.../scene.tjs',
   'a/../../outside.tjs',
   'pack.xp3>../outside.tjs',
+  'pack.xp3>///../outside.tjs',
+  'pack.xp3>///file:outside.tjs',
   'pack.xp3>dir/../../outside.tjs',
   'outer.xp3>inner.xp3>scene.tjs',
   '\\\\server\\share\\scene.tjs',
@@ -152,6 +157,8 @@ test('public canonical names are idempotent and preserve directory and archive b
   assert.equal(storageDirectoryPath('game://./'), '')
   assert.equal(storageDirectoryPath('game://./Folder/'), 'Folder/')
   assert.equal(storageDirectoryPath('game://./pack.xp3>'), 'pack.xp3>')
+  assert.equal(storageDirectoryPath('Game.xp3>///'), 'Game.xp3>')
+  assert.throws(() => normalizeResourcePath('/Game.xp3'), /Invalid resource path/)
   assert.equal(storageDirectoryPath('game://./pack.xp3>scene/'), 'pack.xp3>scene/')
   assert.equal(normalizeResourcePath('import/.../scene.tjs'), 'import/.../scene.tjs')
   assert.equal(getFullStoragePath('file://./d/disc/script/.../scene.tjs'), 'file://./d/scene.tjs')
@@ -350,12 +357,13 @@ var orderingComplete=true;
 Storages.addAutoPath("game://./");
 demand(Storages.getPlacedPath("absent/root-only.tjs"),"game://./root-only.tjs","root basename search");
 demand(Scripts.evalStorage(Storages.getPlacedPath("absent/root-only.tjs")),"root","root read");
-Storages.addAutoPath("pack.xp3>");
+Storages.addAutoPath("pack.xp3>///");
 demand(Storages.getPlacedPath("pick.tjs"),"game://./pack.xp3>pick.tjs","archive root");
-Storages.addAutoPath("game://./pack.xp3>scene/");
+Storages.addAutoPath("game://./pack.xp3>///scene/");
 demand(Storages.getPlacedPath("pick.tjs"),"game://./pack.xp3>scene/pick.tjs","archive directory");
 demand(Scripts.evalStorage(Storages.getPlacedPath("pick.tjs")),"archive directory","archive readback");
 demand(Storages.getPlacedPath("pack.xp3>pick.tjs"),"game://./pack.xp3>pick.tjs","explicit archive member");
+demand(Scripts.evalStorage("pack.xp3>///scene//pick.tjs"),"archive directory","rooted member read");
 Storages.removeAutoPath("pack.xp3>scene/./");
 demand(Scripts.evalStorage(Storages.getPlacedPath("pick.tjs")),"archive root","archive root restored");
 Storages.removeAutoPath("game://./pack.xp3>");
@@ -367,7 +375,7 @@ var archiveSearchComplete=true;
       {
         'root-only.tjs': '"root"',
         'pack.xp3>pick.tjs': '"archive root"',
-        'pack.xp3>scene/pick.tjs': '"archive directory"',
+        'pack.xp3>///scene/pick.tjs': '"archive directory"',
       },
     )
     try {

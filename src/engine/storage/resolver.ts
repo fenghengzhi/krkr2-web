@@ -3,7 +3,7 @@ import type { CddaDiscs } from './cdda.ts'
 import { resourceReadBounds } from './resource-source.ts'
 import { StorageArchives, type OpenArchive } from './archives.ts'
 import { TvpError } from '../system/tvp-error.ts'
-import { isArchiveName } from '../../formats/archive-names.ts'
+import { isArchiveName, normalizeArchiveMemberSeparators } from '../../formats/archive-names.ts'
 
 import { discAddress, discStoragePath, extractStorageName, nativeDiscPath, normalizeResourcePath, parseStoragePath, storageDirectoryPath } from './public-path.ts'
 
@@ -16,7 +16,7 @@ export function normalizeStorageName(input: string, directory = false): string {
   if (input.indexOf('>', delimiter + 1) >= 0)
     throw new Error('Nested archive addresses are not supported')
   const archive = normalizePath(input.slice(0, delimiter))
-  const entry = input.slice(delimiter + 1)
+  const entry = normalizeArchiveMemberSeparators(input.slice(delimiter + 1))
   return archive + '>' + (directory && !entry ? '' : normalizePath(entry))
 }
 

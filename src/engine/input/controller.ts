@@ -223,7 +223,10 @@ export class InputController {
       start = order.indexOf(id),
       direction = forward ? 1 : -1
     let found = 0
-    for (let n = 1; n <= order.length; n++) {
+    // Native _GetNext/PrevFocusable rejects an initial self-neighbor in a
+    // one-node tree. Still deliver the search event below, with a null target.
+    // A larger tree may legitimately wrap back to its only focusable layer.
+    for (let n = 1; order.length > 1 && n <= order.length; n++) {
       const candidate = order[(start + n * direction + order.length * 2) % order.length]!
       if (this.focusable(candidate) && this.layers.get(candidate).joinFocusChain) {
         found = candidate
