@@ -12,6 +12,7 @@
 #define tjsVariantH
 
 #include "tjsInterface.h"
+#include "tjsInteger.h"
 #include "tjsVariantString.h"
 #include "tjsString.h"
 #include "Cleanup.h"
@@ -1071,20 +1072,22 @@ namespace TJS {
 
         TJS_CONST_METHOD_DEF(tTJSVariant, operator>>,
                              (const tTJSVariant &rhs)) {
-            return (tTVInteger)(AsInteger() >> (tjs_int)rhs.AsInteger());
+            const auto value = AsInteger();
+            return IntegerMath::ShiftRight(value, rhs.AsInteger());
         }
 
         TJS_METHOD_DEF(void, operator>>=, (const tTJSVariant &rhs));
 
         TJS_CONST_METHOD_DEF(tTJSVariant, rbitshift, (tjs_int count)) {
-            return (tTVInteger)((tjs_uint64)AsInteger() >> count);
+            return IntegerMath::ShiftRightUnsigned(AsInteger(), count);
         }
 
         TJS_METHOD_DEF(void, rbitshiftequal, (const tTJSVariant &rhs));
 
         TJS_CONST_METHOD_DEF(tTJSVariant, operator<<,
                              (const tTJSVariant &rhs)) {
-            return (tTVInteger)(AsInteger() << (tjs_int)rhs.AsInteger());
+            const auto value = AsInteger();
+            return IntegerMath::ShiftLeft(value, rhs.AsInteger());
         }
 
         TJS_METHOD_DEF(void, operator<<=, (const tTJSVariant &rhs));
@@ -1093,7 +1096,7 @@ namespace TJS {
             tTVInteger r = rhs.AsInteger();
             if(r == 0)
                 TJSThrowDivideByZero();
-            return (tTVInteger)(AsInteger() % r);
+            return IntegerMath::Remainder(AsInteger(), r);
         }
 
         TJS_METHOD_DEF(void, operator%=, (const tTJSVariant &rhs));
@@ -1110,7 +1113,7 @@ namespace TJS {
             tTVInteger r = rhs.AsInteger();
             if(r == 0)
                 TJSThrowDivideByZero();
-            return (tTVInteger)(AsInteger() / r);
+            return IntegerMath::Divide(AsInteger(), r);
         }
 
         TJS_METHOD_DEF(void, idivequal, (const tTJSVariant &rhs));
@@ -1127,7 +1130,7 @@ namespace TJS {
     public:
         TJS_METHOD_DEF(void, operator*=, (const tTJSVariant &rhs)) {
             if(vt == tvtInteger && rhs.vt == tvtInteger) {
-                Integer *= rhs.Integer;
+                Integer = IntegerMath::Multiply(Integer, rhs.Integer);
                 return;
             }
             InternalMul(rhs);
@@ -1176,7 +1179,7 @@ namespace TJS {
     public:
         TJS_METHOD_DEF(void, changesign, ()) {
             if(vt == tvtInteger) {
-                Integer = -Integer;
+                Integer = IntegerMath::Negate(Integer);
                 return;
             }
             InternalChangeSign();
@@ -1194,7 +1197,7 @@ namespace TJS {
     public:
         TJS_METHOD_DEF(void, operator-=, (const tTJSVariant &rhs)) {
             if(vt == tvtInteger && rhs.vt == tvtInteger) {
-                Integer -= rhs.Integer;
+                Integer = IntegerMath::Subtract(Integer, rhs.Integer);
                 return;
             }
             InternalSub(rhs);
@@ -1228,7 +1231,7 @@ namespace TJS {
                 }
 
                 if(vt == tvtInteger) {
-                    return Integer + rhs.Integer;
+                    return IntegerMath::Add(Integer, rhs.Integer);
                 }
             }
 

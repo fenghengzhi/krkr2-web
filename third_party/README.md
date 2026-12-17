@@ -11,6 +11,8 @@ The project builds these sources directly. It does not link libraries from the n
 
 Local changes to the TJS snapshot:
 
+- `tjsInteger.h` shares fixed-width arithmetic across folding and runtime operations, including signed division at the lower integer limit. Integer token accumulation uses unsigned arithmetic. Compound numeric assignments convert operands before releasing their source. Bytecode and KBAD select the four-byte integer range by its format width. KBAD writes small negative integers using the existing single-byte tags.
+- Conditional compilation keeps its own signed 32-bit expressions. The preprocessor detects missing delimiters and zero divisors, skips inactive assignments, and lets host cancellation unwind through the parser.
 - Decimal real tokens use the Web C library’s `strtod` on the ASCII token extracted by the TJS lexer. The original 2.32 Windows configuration uses `wcstod`. The bytecode constant pool uses the same bitwise real identity as the source compiler, including the sign of zero. The original snapshot hashes remain recorded in `tjs2/source.json`.
 - The class compiler accounts for temporaries used to evaluate the base class expression. This preserves qualified names such as `Window.PassThroughDrawDevice` in the frame size recorded in exported bytecode.
 

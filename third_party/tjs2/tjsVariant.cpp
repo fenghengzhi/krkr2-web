@@ -927,9 +927,7 @@ namespace TJS {
     //---------------------------------------------------------------------------
     void tTJSVariant::operator|=(const tTJSVariant &rhs) {
         tTVInteger l = AsInteger();
-        ReleaseContent();
-        vt = tvtInteger;
-        Integer = l | rhs.AsInteger();
+        *this = l | rhs.AsInteger();
     }
 
     //---------------------------------------------------------------------------
@@ -942,7 +940,7 @@ namespace TJS {
             TJSSetFPUE();
             Real += 1.0;
         } else if(vt == tvtInteger)
-            Integer++;
+            Integer = IntegerMath::Add(Integer, 1);
         else if(vt == tvtVoid)
             vt = tvtInteger, Integer = 1;
         else
@@ -959,7 +957,7 @@ namespace TJS {
             TJSSetFPUE();
             Real -= 1.0;
         } else if(vt == tvtInteger)
-            Integer--;
+            Integer = IntegerMath::Subtract(Integer, 1);
         else if(vt == tvtVoid)
             vt = tvtInteger, Integer = -1;
         else
@@ -969,41 +967,31 @@ namespace TJS {
     //---------------------------------------------------------------------------
     void tTJSVariant::operator^=(const tTJSVariant &rhs) {
         tjs_int64 l = AsInteger();
-        ReleaseContent();
-        vt = tvtInteger;
-        Integer = l ^ rhs.AsInteger();
+        *this = l ^ rhs.AsInteger();
     }
 
     //---------------------------------------------------------------------------
     void tTJSVariant::operator&=(const tTJSVariant &rhs) {
         tTVInteger l = AsInteger();
-        ReleaseContent();
-        vt = tvtInteger;
-        Integer = l & rhs.AsInteger();
+        *this = l & rhs.AsInteger();
     }
 
     //---------------------------------------------------------------------------
     void tTJSVariant::operator>>=(const tTJSVariant &rhs) {
         tTVInteger l = AsInteger();
-        ReleaseContent();
-        vt = tvtInteger;
-        Integer = l >> (tjs_int)rhs.AsInteger();
+        *this = IntegerMath::ShiftRight(l, rhs.AsInteger());
     }
 
     //---------------------------------------------------------------------------
     void tTJSVariant::rbitshiftequal(const tTJSVariant &rhs) {
         tTVInteger l = AsInteger();
-        ReleaseContent();
-        vt = tvtInteger;
-        Integer = (tjs_int64)((tjs_uint64)l >> (tjs_int)rhs);
+        *this = IntegerMath::ShiftRightUnsigned(l, rhs.AsInteger());
     }
 
     //---------------------------------------------------------------------------
     void tTJSVariant::operator<<=(const tTJSVariant &rhs) {
         tTVInteger l = AsInteger();
-        ReleaseContent();
-        vt = tvtInteger;
-        Integer = l << (tjs_int)rhs.AsInteger();
+        *this = IntegerMath::ShiftLeft(l, rhs.AsInteger());
     }
 
     //---------------------------------------------------------------------------
@@ -1014,7 +1002,7 @@ namespace TJS {
         tTVInteger l = AsInteger();
         ReleaseContent();
         vt = tvtInteger;
-        Integer = l % r;
+        Integer = IntegerMath::Remainder(l, r);
     }
 
     //---------------------------------------------------------------------------
@@ -1035,19 +1023,21 @@ namespace TJS {
             TJSThrowDivideByZero();
         ReleaseContent();
         vt = tvtInteger;
-        Integer = l / r;
+        Integer = IntegerMath::Divide(l, r);
     }
 
     //---------------------------------------------------------------------------
     void tTJSVariant::InternalMul(const tTJSVariant &rhs) {
         tTJSVariant l;
         AsNumber(l);
-        ReleaseContent();
+        // The right operand can alias the destination or throw during
+        // conversion. Keep the original value alive through both reads.
         tTJSVariant r;
         rhs.AsNumber(r);
+        ReleaseContent();
         if(l.vt == tvtInteger && r.vt == tvtInteger) {
             vt = tvtInteger;
-            Integer = l.Integer * r.Integer;
+            Integer = IntegerMath::Multiply(l.Integer, r.Integer);
             return;
         }
         vt = tvtReal;
@@ -1096,7 +1086,7 @@ namespace TJS {
         ReleaseContent();
         if(val.vt == tvtInteger) {
             vt = tvtInteger;
-            Integer = -val.Integer;
+            Integer = IntegerMath::Negate(val.Integer);
         } else {
             vt = tvtReal;
             TJSSetFPUE();
@@ -1108,12 +1098,12 @@ namespace TJS {
     void tTJSVariant::InternalSub(const tTJSVariant &rhs) {
         tTJSVariant l;
         AsNumber(l);
-        ReleaseContent();
         tTJSVariant r;
         rhs.AsNumber(r);
+        ReleaseContent();
         if(l.vt == tvtInteger && r.vt == tvtInteger) {
             vt = tvtInteger;
-            Integer = l.Integer - r.Integer;
+            Integer = IntegerMath::Subtract(l.Integer, r.Integer);
             return;
         }
         vt = tvtReal;
@@ -1167,10 +1157,7 @@ namespace TJS {
             }
 
             if(vt == tvtInteger) {
-                tTVInteger l = Integer;
-                ReleaseContent();
-                vt = tvtInteger;
-                Integer = l + rhs.Integer;
+                Integer = IntegerMath::Add(Integer, rhs.Integer);
                 return;
             }
         }
@@ -1198,9 +1185,7 @@ namespace TJS {
 
         TJSSetFPUE();
         tTVReal l = AsReal();
-        ReleaseContent();
-        vt = tvtReal;
-        Real = l + rhs.AsReal();
+        *this = l + rhs.AsReal();
     }
 
     //---------------------------------------------------------------------------

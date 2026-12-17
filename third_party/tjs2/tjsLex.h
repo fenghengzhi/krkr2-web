@@ -104,6 +104,8 @@ namespace TJS {
 
         tTJSSkipCommentResult SkipUntil_endif();
 
+        tjs_int32 ReadPPExpression(bool evaluate);
+
         tTJSSkipCommentResult ProcessPPStatement();
 
         tjs_int GetToken(tjs_int &n);

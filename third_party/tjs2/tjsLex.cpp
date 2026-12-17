@@ -568,7 +568,7 @@ namespace TJS {
                                           const tjs_char **ptr,
                                           tjs_int (*validdigits)(tjs_char ch),
                                           tjs_int basebits) {
-        tjs_int64 v = 0;
+        tjs_uint64 v = 0;
         while(true) {
             v <<= basebits;
             v += validdigits(**ptr);
@@ -604,7 +604,9 @@ namespace TJS {
 
     static bool TJSParseDecimalInteger(tTJSVariant &val, const tjs_char **pp) {
         int n;
-        tjs_int64 num = 0;
+        // Accumulate modulo 2^64, including the magnitude of INT64_MIN.
+        // The surrounding number parser applies the optional sign later.
+        tjs_uint64 num = 0;
         while((n = TJSDecNum(**pp)) != -1) {
             num *= 10;
             num += n;
@@ -1047,7 +1049,7 @@ namespace TJS {
         // skip until @endif
         tjs_int exl = IfLevel;
         IfLevel++;
-        while(true) {
+        while(*Current) {
             if(*Current == TJS_W('/')) {
                 switch(TJSSkipComment(&Current)) {
                     case scrEnded:
@@ -1064,15 +1066,13 @@ namespace TJS {
                 }
             } else if(*Current == TJS_W('@')) {
                 Current++;
-                bool skipp = false;
-
                 if(!TJS_strncmp(Current, TJS_W("if"), 2)) {
                     IfLevel++;
                     Current += 2;
-                    skipp = true;
+                    ReadPPExpression(false);
                 } else if(!TJS_strncmp(Current, TJS_W("set"), 3)) {
                     Current += 3;
-                    skipp = true;
+                    ReadPPExpression(false);
                 } else if(!TJS_strncmp(Current, TJS_W("endif"), 5)) {
                     // endif
                     Current += 5;
@@ -1084,139 +1084,64 @@ namespace TJS {
                             return scrEnded;
                         return scrContinue;
                     }
-                } else {
-                    // skipp = false
-                }
-
-                if(skipp) {
-                    // skip parenthesises
-                    if(!TJSSkipSpace(&Current))
-                        TJS_eTJSCompileError(TJSPPError, Block,
-                                             (tjs_int)(Current - Script));
-
-                    if(*Current != TJS_W('('))
-                        TJS_eTJSCompileError(TJSPPError, Block,
-                                             (tjs_int)(Current - Script));
-
-                    TJSNext(&Current);
-                    tjs_int plevel = 0;
-                    while(*Current && (plevel || *Current != TJS_W(')'))) {
-                        if(*Current == TJS_W('('))
-                            plevel++;
-                        else if(*Current == TJS_W(')'))
-                            plevel--;
-                        TJSNext(&Current);
-                    }
-                    if(!*Current)
-                        TJS_eTJSCompileError(TJSPPError, Block,
-                                             (tjs_int)(Current - Script));
-                    TJSNext(&Current);
-                    if(!*Current)
-                        TJS_eTJSCompileError(TJSPPError, Block,
-                                             (tjs_int)(Current - Script));
                 }
             } else {
-                if(!TJSNext(&Current))
-                    TJS_eTJSCompileError(TJSPPError, Block,
-                                         (tjs_int)(Current - Script));
+                TJSNext(&Current);
             }
+        }
+
+        TJS_eTJSCompileError(TJSPPError, Block, (tjs_int)(Current - Script));
+        return scrEnded;
+    }
+
+    //---------------------------------------------------------------------------
+    tjs_int32 tTJSLexicalAnalyzer::ReadPPExpression(bool evaluate) {
+        // Current follows the directive name. In a disabled branch only
+        // balance parentheses. Even assignments must be skipped there.
+        if(!TJSSkipSpace(&Current) || *Current != TJS_W('('))
+            TJS_eTJSCompileError(TJSPPError, Block, (tjs_int)(Current - Script));
+
+        TJSNext(&Current);
+        const tjs_char *start = Current;
+        tjs_int depth = 0;
+        while(*Current) {
+            if(*Current == TJS_W('(')) {
+                ++depth;
+            } else if(*Current == TJS_W(')')) {
+                if(!depth)
+                    break;
+                --depth;
+            }
+            TJSNext(&Current);
+        }
+        if(!*Current)
+            TJS_eTJSCompileError(TJSPPError, Block, (tjs_int)(Current - Script));
+        const auto length = (tjs_int)(Current - start);
+        TJSNext(&Current);
+        if(!evaluate)
+            return 0;
+        try {
+            return ParsePPExpression(start, length);
+        } catch(const eTJS &) {
+            TJS_eTJSCompileError(TJSPPError, Block, (tjs_int)(Current - Script));
+            return 0;
         }
     }
 
     //---------------------------------------------------------------------------
     tTJSSkipCommentResult tTJSLexicalAnalyzer::ProcessPPStatement() {
-        // process pre-prosessor statements.
-        // here "Current" points '@'.
-        const tjs_char *org = Current;
-
-        Current++;
-
-        if(!TJS_strncmp(Current, TJS_W("set"), 3)) {
-            // set statement
+        const tjs_char *org = Current++;
+        const bool assigning = !TJS_strncmp(Current, TJS_W("set"), 3);
+        if(assigning || !TJS_strncmp(Current, TJS_W("if"), 2)) {
             Block->NotifyUsingPreProcessor();
-            Current += 3;
-            if(!TJSSkipSpace(&Current))
-                TJS_eTJSCompileError(TJSPPError, Block,
-                                     (tjs_int)(Current - Script));
-
-            if(*Current != TJS_W('('))
-                TJS_eTJSCompileError(TJSPPError, Block,
-                                     (tjs_int)(Current - Script));
-
-            TJSNext(&Current);
-            const tjs_char *st = Current;
-            tjs_int plevel = 0;
-            while(*Current && (plevel || *Current != TJS_W(')'))) {
-                if(*Current == TJS_W('('))
-                    plevel++;
-                else if(*Current == TJS_W(')'))
-                    plevel--;
-                TJSNext(&Current);
+            Current += assigning ? 3 : 2;
+            const auto result = ReadPPExpression(true);
+            if(!assigning) {
+                if(!result)
+                    return SkipUntil_endif();
+                ++IfLevel;
             }
-            const tjs_char *ed = Current;
-
-            TJSNext(&Current);
-
-            try {
-                ParsePPExpression(st,
-                                  (tjs_int)(ed - st)); // evaluate exp
-            } catch(...) {
-                TJS_eTJSCompileError(TJSPPError, Block,
-                                     (tjs_int)(Current - Script));
-            }
-
-            TJSSkipSpace(&Current);
-            if(!*Current)
-                return scrEnded;
-
-            return scrContinue;
-        }
-
-        if(!TJS_strncmp(Current, TJS_W("if"), 2)) {
-            // if statement
-
-            Block->NotifyUsingPreProcessor();
-            Current += 2;
-            if(!TJSSkipSpace(&Current))
-                TJS_eTJSCompileError(TJSPPError, Block,
-                                     (tjs_int)(Current - Script));
-
-            if(*Current != TJS_W('('))
-                TJS_eTJSCompileError(TJSPPError, Block,
-                                     (tjs_int)(Current - Script));
-
-            TJSNext(&Current);
-            const tjs_char *st = Current;
-            tjs_int plevel = 0;
-            while(*Current && (plevel || *Current != TJS_W(')'))) {
-                if(*Current == TJS_W('('))
-                    plevel++;
-                else if(*Current == TJS_W(')'))
-                    plevel--;
-                TJSNext(&Current);
-            }
-            const tjs_char *ed = Current;
-
-            TJSNext(&Current);
-
-            tjs_int32 ret;
-
-            try {
-                ret = ParsePPExpression(st, (tjs_int)(ed - st)); // evaluate exp
-            } catch(...) {
-                TJS_eTJSCompileError(TJSPPError, Block,
-                                     (tjs_int)(Current - Script));
-            }
-
-            if(!ret)
-                return SkipUntil_endif(); // skip to endif
-
-            IfLevel++;
-
-            TJSSkipSpace(&Current);
-            if(!*Current)
-                return scrEnded;
-            return scrContinue;
+            return TJSSkipSpace(&Current) ? scrContinue : scrEnded;
         }
 
         if(!TJS_strncmp(Current, TJS_W("endif"), 5)) {
@@ -1599,20 +1524,9 @@ namespace TJS {
 
         *p = 0;
 
-        auto *parser = new TJSPP::tTJSPPExprParser(Block->GetTJS(), buf);
-        ownedBuffer.release();
-
-        tjs_int32 result;
-        try {
-            result = parser->Parse();
-        } catch(...) {
-            delete parser;
-            throw;
-        }
-
-        delete parser;
-
-        return result;
+        TJSPP::tTJSPPExprParser parser(Block->GetTJS(), buf);
+        ownedBuffer.release(); // parser owns the copy through cancellation
+        return parser.Parse();
     }
 
     //---------------------------------------------------------------------------

@@ -168,7 +168,7 @@ namespace TJS {
                     return TYPE_BYTE;
                 } else if(val >= SHRT_MIN && val <= SHRT_MAX) {
                     return TYPE_SHORT;
-                } else if(val >= LONG_MIN && val <= LONG_MAX) {
+                } else if(val >= INT32_MIN && val <= INT32_MAX) {
                     return TYPE_INTEGER;
                 } else {
                     return TYPE_LONG;

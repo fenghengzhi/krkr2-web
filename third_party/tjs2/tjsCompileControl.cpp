@@ -203,7 +203,7 @@ namespace TJSPP {
                 try {
                     if(!TJSParseNumber(val, &Current))
                         return parser::token::PT_ERROR;
-                } catch(...) {
+                } catch(const eTJS &) {
                     return parser::token::PT_ERROR;
                 }
                 value = (tjs_int32)(tTVInteger)val;

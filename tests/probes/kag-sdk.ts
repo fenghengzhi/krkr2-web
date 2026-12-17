@@ -13,6 +13,7 @@ const sha = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('he
 const read = (name: string) => readFileSync(resolve(game, name))
 const save = (name: string, value: unknown) => writeFileSync(resolve(output, name), JSON.stringify(value, null, 2) + '\n')
 const nativeFile = 'native-bookmark.tjs'
+const routes = ['flags-east', 'flags-west']
 const controlsFile = 'kag-controls.tjs'
 const controlsSource = kagControlSource + '\n' + releaseSource
 const releaseFile = 'dictionary-release.txt'
@@ -77,6 +78,10 @@ if (process.argv[2] === 'prepare') {
       ...(prior && { priorImplicitRelease: { sdkRun: '50095760285', webRun: '48216440709', ...prior } }) }
   })
   const bookmark = existsSync(resolve(game, nativeFile)) ? read(nativeFile) : undefined
+  const routeHashes = Object.fromEntries(routes.map(id => {
+    const file = id + '.tjs'
+    return [id, existsSync(resolve(game, file)) ? sha(read(file)) : null]
+  }))
   const journal = existsSync(resolve(game, releaseFile)) ? read(releaseFile) : Buffer.alloc(0)
   const rows = journal.toString(journal[0] === 255 && journal[1] === 254 ? 'utf16le' : 'utf8')
     .replace(/^\ufeff/, '').trimEnd().split(/\r?\n/).filter(Boolean)
@@ -87,8 +92,9 @@ if (process.argv[2] === 'prepare') {
   const dictionaryComplete = rows.length === dictionary.length && dictionary.every(row => row.complete)
   const complete = sdk.state === 'observed' && sdk.exitCode === 0 && sdk.commit === manifest.commit && !!bookmark?.length &&
     lines.length === results.length + 2 && lines[0] === 'start' && lines.at(-1) === 'done' && results.every((r) => r.matched) &&
-    dictionaryComplete
+    dictionaryComplete && routes.every(id => routeHashes[id])
   save('comparison.json', { commit: manifest.commit, complete, results, observationsSha256: sha(raw), bookmarkSha256: bookmark && sha(bookmark),
+    routeHashes,
     dictionary, dictionaryComplete, dictionarySha256: sha(journal), stages: ['before clear', 'after clear', 'after reuse', 'after compact'],
     progress, progressSha256: sha(progressRaw), lastPhase: progress.at(-1),
     unreported: results.filter((result) => result.state === 'unreported').map((result) => result.id),
@@ -97,6 +103,7 @@ if (process.argv[2] === 'prepare') {
 } else if (process.argv[2] === 'web') {
   const native = JSON.parse(readFileSync(resolve(output, 'comparison.json'), 'utf8')) as {
     commit: string; complete: boolean; bookmarkSha256?: string; results: { id: string; found: string[] }[]
+    routeHashes: Record<string, string | null>
     dictionary: { id: string; observed?: string; complete: boolean }[] }
   assert.equal(native.commit, process.env.GITHUB_SHA)
   assert.equal(JSON.parse(readFileSync('out/ci/build-info.json', 'utf8')).commit, native.commit)
@@ -108,6 +115,13 @@ if (process.argv[2] === 'prepare') {
   const cleanup: string[] = [], failures: { mode: string; error: string }[] = []
   for (const mode of ['source', 'bytecode']) {
     const entries = Object.fromEntries(Object.keys(kagFiles).map((name) => [name, read(name)]))
+    // Mount original files separately from the ones flagObserve writes.
+    for (const id of routes) {
+      if (!native.routeHashes[id]) continue
+      const bytes = read(id + '.tjs')
+      assert.equal(sha(bytes), native.routeHashes[id])
+      entries['stock-' + id + '.tjs'] = bytes
+    }
     const { session } = await headless({ ...entries, [nativeFile]: bookmark, 'controls.tjs': controlsSource,
       'startup.tjs': mode === 'source' ? 'Scripts.execStorage("controls.tjs");'
         : 'Scripts.compileStorage("controls.tjs","savedata/controls.cjs",false,true,false);Scripts.execStorage("savedata/controls.cjs");' })
@@ -121,6 +135,17 @@ if (process.argv[2] === 'prepare') {
       const id = 'import-original-bookmark', expected = 'Alice|1|Alice|live|1|Alice|live|finished|0|1'
       const observed = await session.evaluate(`kagResumePoint(Scripts.evalStorage("${nativeFile}"))`)
       results.push({ mode, id, observed, expected, matched: expected === observed })
+      for (const route of routes) {
+        const file = 'stock-' + route + '.tjs', original = native.results.find(row => row.id === route)?.found
+        try {
+          assert(entries[file], 'Missing original bookmark ' + file)
+          const value = await session.evaluate(`flagLoad("${file}")`)
+          results.push({ mode, id: 'import-' + route, original, observed: value, expected: kagExpected[route],
+            matched: original?.length === 1 && original[0] === value && value === kagExpected[route] })
+        } catch (error) {
+          results.push({ mode, id: 'import-' + route, original, observed: String(error), expected: kagExpected[route], matched: false })
+        }
+      }
       for (const key of releaseCases) {
         const stock = native.dictionary.find(row => row.id === key)
         try {
@@ -138,7 +163,7 @@ if (process.argv[2] === 'prepare') {
       save('web-comparison.json', { commit: native.commit, bookmarkSha256: sha(bookmark), results, dictionary, cleanup, failures })
     }
   }
-  assert(native.complete && !failures.length && results.length === 2 * (Object.keys(kagExpected).length + 1) &&
+  assert(native.complete && !failures.length && results.length === 2 * (Object.keys(kagExpected).length + 1 + routes.length) &&
     results.every((r) => r.matched) && dictionary.length === releaseCases.length * 2 &&
     dictionary.every(row => row.matched) && !cleanup.length, 'KAG SDK and Web behavior differed')
 } else throw new Error('Expected prepare, native or web')

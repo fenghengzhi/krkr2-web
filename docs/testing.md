@@ -2,6 +2,8 @@
 
 本项目的测试和可执行验证探测统一在 GitHub 托管 runner 上运行。本地只进行开发与代码检查，不运行 Node 测试、Playwright、专项探测或 `npm run check`，也不使用本机 self-hosted runner。
 
+第 241 批用 `tjs-integers-native.log` 核对整数运算，用 `integer/native.json` 与 `integer/web.json` 对照原版、脚本和存档。查看 `game-route-flags.tap`、两份原版 KAG 书签和浏览器重开后的画面，分别确认条件编译、跨章节返回和选中路线。[241 验收和第 227 至 230 批补收](decisions/241-integer-flags-and-conditional-scripts.md)
+
 第 240 批的 `game-lettering-and-openings.tap` 检查字形采样、片头时钟和暂停定位。Windows 原版新增 `glyph-res4` 和 `glyph-res8`。浏览器的 `glyph-coverage` 记录实际字体边缘，`retain-warm-opening` 核对真实首帧、开头时钟和播放器释放。[240 验收与第 225 至 227 批结果](decisions/240-opening-clocks-and-glyph-sampling.md)
 
 第 239 批的 `game-wave-buffers.tap` 检查预读范围、跳转和分支音乐。Wine 在独立原版进程中运行三种配置，检查 `original-sound-wine/wave-buffers/comparison.json` 的暂停标志与剧情标签。浏览器另存 `overture` 录音和 `overture-chapter` 画面。嵌入游戏与标签页切换的焦点结果分别记录。[239 验收与五组补收记录](decisions/239-wave-buffers-and-focus.md)

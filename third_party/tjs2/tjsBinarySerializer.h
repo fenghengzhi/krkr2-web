@@ -119,7 +119,8 @@ namespace TJS {
 
         static inline void PutInteger(tTJSBinaryStream *stream, tjs_int64 b) {
             if(b < 0) {
-                if(b >= TYPE_NEGATIVE_FIX_NUM_MIN) {
+                // The tag is the two's-complement representation of -32.
+                if(b >= static_cast<tjs_int8>(TYPE_NEGATIVE_FIX_NUM_MIN)) {
                     tjs_uint8 tmp[1];
                     tmp[0] = (tjs_uint8)b;
                     stream->Write(tmp, sizeof(tmp));
@@ -135,7 +136,7 @@ namespace TJS {
                     tmp[1] = (tjs_uint8)(v & 0xff);
                     tmp[2] = (tjs_uint8)((v >> 8) & 0xff);
                     stream->Write(tmp, sizeof(tmp));
-                } else if(b >= LONG_MIN) {
+                } else if(b >= INT32_MIN) {
                     auto v = (tjs_int32)b;
                     tjs_uint8 tmp[5];
                     tmp[0] = TYPE_INT32;

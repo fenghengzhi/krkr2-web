@@ -98,8 +98,9 @@ namespace TJS {
     //---------------------------------------------------------------------------
     // some wchar_t support functions
     //---------------------------------------------------------------------------
-    tjs_int TJS_atoi(const tjs_char *s) {
-        int r = 0;
+    template <typename Unsigned>
+    static Unsigned TJSReadDecimalDigits(const tjs_char *s) {
+        Unsigned r = 0;
         bool sign = false;
         while(*s && *s <= 0x20)
             s++; // skip spaces
@@ -122,87 +123,44 @@ namespace TJS {
         if(sign)
             r = -r;
         return r;
+    }
+
+    tjs_int TJS_atoi(const tjs_char *s) {
+        return static_cast<tjs_int>(TJSReadDecimalDigits<tjs_uint>(s));
     }
 
     tjs_int64 TJS_atoll(const tjs_char *s) {
-        tjs_int64 r = 0;
-        bool sign = false;
-        while(*s && *s <= 0x20)
-            s++; // skip spaces
-        if(!*s)
-            return 0;
-        if(*s == TJS_W('-')) {
-            sign = true;
-            s++;
-            while(*s && *s <= 0x20)
-                s++; // skip spaces
-            if(!*s)
-                return 0;
-        }
-
-        while(*s >= TJS_W('0') && *s <= TJS_W('9')) {
-            r *= 10;
-            r += *s - TJS_W('0');
-            s++;
-        }
-        if(sign)
-            r = -r;
-        return r;
+        return static_cast<tjs_int64>(TJSReadDecimalDigits<tjs_uint64>(s));
     }
 
     //---------------------------------------------------------------------------
+    template <typename Unsigned, typename Signed>
+    static tjs_char *TJSWriteDecimalDigits(Signed value, tjs_char *string) {
+        tjs_char *out = string;
+        Unsigned magnitude = static_cast<Unsigned>(value);
+        if(value < 0) {
+            *out++ = TJS_W('-');
+            // Negate in the unsigned type so the minimum value also fits.
+            magnitude = -magnitude;
+        }
+        tjs_char digits[20]; // Enough for every 64-bit magnitude.
+        tjs_char *end = digits;
+        do {
+            *end++ = TJS_W('0') + magnitude % 10;
+            magnitude /= 10;
+        } while(magnitude);
+        while(end != digits)
+            *out++ = *--end;
+        *out = 0;
+        return string;
+    }
+
     tjs_char *TJS_int_to_str(tjs_int value, tjs_char *string) {
-        tjs_char *ostring = string;
-
-        if(value < 0)
-            *(string++) = TJS_W('-'), value = -value;
-
-        tjs_char buf[40];
-
-        tjs_char *p = buf;
-
-        do {
-            *(p++) = (value % 10) + TJS_W('0');
-            value /= 10;
-        } while(value);
-
-        p--;
-        while(buf <= p)
-            *(string++) = *(p--);
-        *string = 0;
-
-        return ostring;
+        return TJSWriteDecimalDigits<tjs_uint>(value, string);
     }
 
-    //---------------------------------------------------------------------------
     tjs_char *TJS_tTVInt_to_str(tjs_int64 value, tjs_char *string) {
-        if(value == TJS_UI64_VAL(0x8000000000000000)) {
-            // this is a special number which we must avoid normal
-            // conversion
-            TJS_strcpy(string, TJS_W("-9223372036854775808"));
-            return string;
-        }
-
-        tjs_char *ostring = string;
-
-        if(value < 0)
-            *(string++) = TJS_W('-'), value = -value;
-
-        tjs_char buf[40];
-
-        tjs_char *p = buf;
-
-        do {
-            *(p++) = (value % 10) + TJS_W('0');
-            value /= 10;
-        } while(value);
-
-        p--;
-        while(buf <= p)
-            *(string++) = *(p--);
-        *string = 0;
-
-        return ostring;
+        return TJSWriteDecimalDigits<tjs_uint64>(value, string);
     }
 
     //---------------------------------------------------------------------------

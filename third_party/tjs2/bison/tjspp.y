@@ -100,14 +100,16 @@ expr
 	| expr ">" expr				{ $$ = $1 > $3; }
 	| expr ">=" expr			{ $$ = $1 >= $3; }
 	| expr "<=" expr			{ $$ = $1 <= $3; }
-	| expr "+" expr				{ $$ = $1 + $3; }
-	| expr "-" expr				{ $$ = $1 - $3; }
-	| expr "%" expr				{ $$ = $1 % $3; }
-    | expr "*" expr				{ $$ = $1 * $3; }
-	| expr "/" expr				{ if($3==0) { YYABORT; } else { $$ = $1 / $3; } }
+	/* Each directive subexpression has a signed 32-bit result. Widen the
+	   operation first, including division and remainder of INT32_MIN by -1. */
+	| expr "+" expr				{ $$ = static_cast<tjs_int32>(tjs_int64($1) + $3); }
+	| expr "-" expr				{ $$ = static_cast<tjs_int32>(tjs_int64($1) - $3); }
+	| expr "%" expr				{ if($3 == 0) YYABORT; $$ = static_cast<tjs_int32>(tjs_int64($1) % $3); }
+	| expr "*" expr				{ $$ = static_cast<tjs_int32>(tjs_int64($1) * $3); }
+	| expr "/" expr				{ if($3 == 0) YYABORT; $$ = static_cast<tjs_int32>(tjs_int64($1) / $3); }
 	| "!" expr					{ $$ = ! $2; }
 	| "+" expr %prec PT_UN		{ $$ = + $2; }
-    | "-" expr %prec PT_UN		{ $$ = - $2; }
+	| "-" expr %prec PT_UN		{ $$ = static_cast<tjs_int32>(-tjs_int64($2)); }
 	| "(" expr ")"				{ $$ = $2; }
 	| PT_NUM					{ $$ = $1; }
 	| PT_SYMBOL					{ $$ = ptr->GetTJS()->GetPPValue(ptr->GetString($1)); }

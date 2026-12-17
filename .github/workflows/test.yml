@@ -473,6 +473,11 @@ jobs:
           c++ -std=c++17 -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer \
             -Ithird_party/tjs2 tests/native/string-append.cpp -o out/ci/string-append-native
           out/ci/string-append-native 2>&1 | tee out/ci/string-append-native.log
+      - name: Compare TJS route arithmetic against 128-bit integer operations
+        run: |
+          c++ -std=c++20 -O2 -g -fsanitize=undefined -fno-sanitize-recover=all \
+            -Ithird_party/tjs2 tests/native/tjs-integers.cpp -o out/ci/tjs-integers-native
+          out/ci/tjs-integers-native 2>&1 | tee out/ci/tjs-integers-native.log
       - name: Build Asyncify, JSPI, fonts and archive codecs
         if: steps.kernels.outputs.cache-hit != 'true'
         env:
@@ -1310,6 +1315,12 @@ jobs:
           node --import tsx --test --test-concurrency=2 --test-reporter=tap \
             tests/conformance/udf-revisions.test.ts tests/conformance/udf.test.ts \
             tests/integration/udf-revisions.test.ts | tee out/ci/game-recorded-chapters.tap
+      - name: Check full-width route flags in scripts, compiled games and saved KAG chapters
+        if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
+        run: |
+          node --import tsx --test --test-concurrency=2 --test-reporter=tap \
+            tests/integration/integer-saves.test.ts tests/integration/kag-route-flags.test.ts \
+            tests/integration/kag-real-params.test.ts | tee out/ci/game-route-flags.tap
       - name: Check resampled chapter glyphs and opening clocks after silent video warmup
         if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
         run: |
@@ -2277,6 +2288,16 @@ jobs:
       - name: Compare the exact real numbers saved by the original SDK
         if: ${{ !cancelled() && steps.prepare_decimal.outcome == 'success' }}
         run: node --import tsx tests/probes/decimal-sdk.ts native
+      - name: Prepare 64-bit TJS route flag calculations and saves
+        id: prepare_integer
+        if: ${{ !cancelled() && matrix.corpus == 'authored' && steps.install_eri_reference.outcome == 'success' }}
+        run: node --import tsx tests/probes/integer-sdk.ts prepare
+      - name: Save route flags and edge cases on the original Windows engine
+        if: ${{ !cancelled() && steps.prepare_integer.outcome == 'success' }}
+        run: ./tests/probes/original-eri.ps1 -Project integer
+      - name: Compare the original integer observations to independent BigInt results
+        if: ${{ !cancelled() && steps.prepare_integer.outcome == 'success' }}
+        run: node --import tsx tests/probes/integer-sdk.ts native
       - name: Prepare MIDI open controls for the original SDK
         id: prepare_midi
         if: ${{ !cancelled() && matrix.corpus == 'authored' && steps.install_eri_reference.outcome == 'success' }}
@@ -2393,6 +2414,9 @@ jobs:
       - name: Read original saved decimal values in source and bytecode Web sessions
         if: ${{ !cancelled() }}
         run: node --import tsx tests/probes/decimal-sdk.ts web
+      - name: Compare 64-bit route calculations and imported Windows saves in both Web script modes
+        if: ${{ !cancelled() }}
+        run: node --import tsx tests/probes/integer-sdk.ts web
       - name: Install Chromium for the original SDK comparisons
         id: sdk_chromium
         if: ${{ !cancelled() && steps.prepare_sdk_consumers.outcome == 'success' }}
@@ -2410,6 +2434,7 @@ jobs:
           path: |
             out/verification/native-eri/kag
             out/verification/native-eri/decimal
+            out/verification/native-eri/integer
             out/verification/kag-bookmark-browser
           if-no-files-found: error
           retention-days: 90
