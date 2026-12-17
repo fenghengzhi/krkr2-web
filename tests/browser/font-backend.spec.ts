@@ -49,6 +49,40 @@ self.onmessage=async({data})=>{const observations={phase:'start'};try{${body}}ca
   return result as T
 }
 
+test('maximum-size resampled letters stay monochrome in both rasterizers without changing ordinary text limits', async ({ page }, info) => {
+  const result = await runWorker<number[]>(page, info, `
+const backend=new BrowserGraphics(load),loaded=await backend.loadFont(new Uint8Array(data)),counts=[];
+try {
+ const options={antialiased:false,shadowLevel:0,shadowColor:0,shadowWidth:0,shadowX:0,shadowY:0};
+ for(const rasterScale of [4,8]){
+  const height=256*rasterScale,large={...font,face:'serif',height,rasterScale};
+  const pageGlyph=backend.text('V',height,0xffffff,large,options);
+  const fileGlyph=backend.glyph('A',{...large,face:loaded.face},false);
+  for(const glyph of [pageGlyph,fileGlyph]){
+   check(glyph.width>256 && glyph.height>256 && glyph.width<=4096 && glyph.height<=4096,'invalid large glyph');
+   let ink=0;
+   for(let i=0;i<glyph.width*glyph.height;i++){
+    const value=glyph.coverage?glyph.coverage[i]:glyph.data[4*i+3];
+    check(value===0||value===255,'non-binary supersample');
+    if(value)ink++;
+   }
+   counts.push(ink);
+  }
+  for(const [text,spec,aa] of [['V',{...large,rasterScale:undefined},false],['VV',large,false],['V',large,true]]){
+   let rejected=false;
+   try{backend.text(text,height,0xffffff,spec,{...options,antialiased:aa});}catch(e){rejected=String(e).includes('drawing budget');}
+   check(rejected,'normal text raster exceeded its limit');
+  }
+ }
+ check(backend.measure('AA',{...font,face:loaded.face}).width===20,'changed nominal advance');
+} finally {loaded.dispose();backend.dispose();}
+postMessage(counts);`, [...await readFile('tests/fixtures/font/narrow.ttf')])
+  expect(result).toHaveLength(4)
+  expect(result.every(value => value > 0)).toBe(true)
+  expect(result[2]).toBeGreaterThan(result[0]!)
+  expect(result[3]).toBeGreaterThan(result[1]!)
+})
+
 test('the Canvas font loader selects each collection member and releases its FontFace', async ({ page }, info) => {
   const bytes = await readFile('tests/fixtures/font-selection/collection.ttc')
   const widths = await runWorker<number[]>(page, info, `

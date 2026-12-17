@@ -24,6 +24,21 @@ test('MP4 B-frames and edit lists resolve to presentation-order frame times', as
   await assert.rejects(readVideoTimeline(source.subarray(0, source.length - 1)), /Truncated/)
 })
 
+test('a three-picture MP4 keeps its 43 ms lead-in without shifting the public opening clock', async () => {
+  const input = readFileSync(resolve('out/verification/video-tracks/opening-clock.mp4'))
+  const timeline = await readVideoTimeline(input)
+  assert(timeline)
+  assert.deepEqual(timeline.times, [43, 1043, 2043])
+  assert.equal(timeline.audioStreams, 1)
+  assert.equal(timeline.videoStreams, 1)
+  assert.equal(videoClockSnapshot(timeline, 0, timeline.duration).frame, 0)
+  assert.equal(videoPresentedFrameAt(timeline, 0), undefined)
+  assert.equal(videoReportedFrameAt(timeline, 0), undefined)
+  assert.equal(videoPresentedFrameAt(timeline, 43), 0)
+  assert.equal(videoReportedFrameAt(timeline, 99), 0)
+  assert.equal(videoReportedFrameAt(timeline, 1043), 1)
+})
+
 test('public media time rounds position and frame independently while total time truncates', () => {
   const timeline = { times: [0, 40, 80, 120], frameDuration: 40, duration: 160.75, audioStreams: 0, videoStreams: 1 }
   assert.deepEqual(videoClockSnapshot(timeline, 59.6, 160.75),

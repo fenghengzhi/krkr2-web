@@ -137,6 +137,8 @@ export interface FontSpec {
   faceIsFileName?: boolean
   /** Internal logical-face orientation, retained when a family becomes a backend handle. */
   verticalFace?: boolean
+  /** Internal supersampling of a single monochrome glyph. */
+  rasterScale?: 4 | 8
 }
 export interface TextOptions {
   antialiased: boolean

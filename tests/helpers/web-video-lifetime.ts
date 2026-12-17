@@ -21,6 +21,7 @@ export type WebVideoLifetimeCase =
   | 'cue-callback-barrier'
   | 'switch-pause-clock'
   | 'switch-opening-clock'
+  | 'retain-warm-opening'
   | 'switch-audio-duration'
   | 'public-seek-index'
   | 'paused-layer-recovery'
@@ -135,6 +136,13 @@ export async function exerciseWebVideoLifetime(name: WebVideoLifetimeCase, bytes
       if (name === 'switch-pause-clock' || name === 'switch-audio-duration' || name === 'switch-opening-clock') element.muted = true
       audio.add(element)
       connected++
+      if (name === 'retain-warm-opening') {
+        if (!(element instanceof HTMLVideoElement)) throw new Error('Expected a real video element')
+        const clock = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, 'currentTime')!
+        Object.defineProperty(element, 'currentTime', { configurable: true,
+          get: () => clock.get!.call(element),
+          set(value: number) { opening.writes.push(value); clock.set!.call(element, value) } })
+      }
       if (name === 'switch-opening-clock' && connected === 2) {
         // Reproduce the archived Firefox range on a real replacement.
         // Only the declared range and forwarding of an actual callback
@@ -417,6 +425,41 @@ export async function exerciseWebVideoLifetime(name: WebVideoLifetimeCase, bytes
           switchEvidence.push({ phase: 'superseded-and-closed', position: newer.snapshot!.position, writes: writes.slice() })
         }
       }
+    } else if (name === 'retain-warm-opening') {
+      const timeline = await readVideoTimeline(bytes)
+      if (!timeline || timeline.audioStreams !== 1 || timeline.videoStreams !== 1 ||
+          timeline.times.length !== 3 || timeline.times.some((time, i) => Math.abs(time - (43 + 1000 * i)) > .001))
+        throw new Error('Expected three real pictures after a 43 ms audio lead-in')
+      // Delay forwarding a native callback, never replace its metadata, the
+      // media clock, readback, seekable range or the native playback request.
+      holdFrames = true
+      const loading = send({ op: 'open', id: 7, epoch: 1, name: 'opening-clock.mp4', bytes, timeline,
+        settings: { ...defaultVideoSettings(), mode: 1 } })
+      await Promise.race([loading, until(() => {
+        const [element] = audio
+        return !!element && held.size === 1 && !element.paused && !element.seeking && element.currentTime >= .1
+      })])
+      const [video] = audio
+      if (!(video instanceof HTMLVideoElement) || held.size !== 1)
+        throw new Error('Missed real opening callback during private playback')
+      const [id, heldFrame] = held.entries().next().value!, before = video.currentTime,
+        picture = () => {
+          const ctx = new OffscreenCanvas(64, 48).getContext('2d', { willReadFrequently: true })!
+          ctx.drawImage(video, 0, 0)
+          return ctx.getImageData(0, 0, 64, 48).data
+        }, original = picture()
+      check(video.muted && before >= .1 && before < 1.043 && !!video.closest('.video-presentation-surface') &&
+        Math.abs(heldFrame.metadata.mediaTime - .043) < .000001 && heldFrame.metadata.presentedFrames > 0 &&
+        original.some(value => value !== 0), 'Warmup did not present the first picture privately')
+      held.delete(id); frames.delete(id); holdFrames = false
+      heldFrame.callback(heldFrame.now, heldFrame.metadata)
+      const opened = await loading, result = picture()
+      check(video.paused && !video.seeking && video.currentTime === 0 && opened.snapshot?.position === 0 &&
+        opening.writes.length === 2 && Math.abs(opening.writes[0]! - .043) < .000001 && opening.writes[1] === 0 &&
+        original.every((value, at) => value === result[at]) && !frames.size &&
+        !document.querySelector('.video-presentation-surface'), 'The confirmed opening was replaced or took an extra seek')
+      switchEvidence.push({ phase: 'warm-opening', before, metadata: heldFrame.metadata, writes: opening.writes.slice(),
+        snapshot: opened.snapshot, comparedBytes: original.length })
     } else if (name === 'switch-opening-clock') {
       const timeline = await readVideoTimeline(bytes)
       if (!timeline || timeline.audioStreams !== 2 || Math.abs(timeline.times[0]! - 1000 / 6) > .001)

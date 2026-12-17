@@ -25,7 +25,8 @@ import { VideoEncodedResources, type VideoEncodedSource, type VideoEncodedVarian
 import { VideoSampleHistory, videoSeekTime, videoSeekIndexPending, seekVideoClock, waitForClockPresentation,
   pausedSeekExcursion, pausedVisibleRetry, frameRetryTarget, positionPresentationTarget, type ClockPresentationTarget, type ClockPresentationRecovery } from './clock-seek.ts'
 import { VideoPeriod } from '../../../engine/media/video-period.ts'
-import { firstFrameRecoveryExcursion, firstFrameRecoveryPosition, holdInitialVideoClock, pauseVideoForClock, recoverVideoFirstFrame } from './first-frame-recovery.ts'
+import { canRetainOpeningPicture, firstFrameRecoveryExcursion, firstFrameRecoveryPosition,
+  holdInitialVideoClock, pauseVideoForClock, recoverVideoFirstFrame } from './first-frame-recovery.ts'
 import { LayerReadback, layerReadbackIsEarly } from './layer-readback.ts'
 import {
   createVideoMixingSurface,
@@ -524,7 +525,7 @@ export class WebVideoHost {
     if (movie.settings.mode !== 1 || movie.element.readyState < 2) return
     return this.decodedPixels(movie)
   }
-  private decodedPixels(movie: Movie): Pixels {
+  private decodedPixels(movie: Movie, clear = false): Pixels {
     if (movie.element.readyState < 2) throw new Error('Video has no decoded image')
     const width = movie.element.videoWidth,
       height = movie.element.videoHeight
@@ -536,6 +537,7 @@ export class WebVideoHost {
       surface.height = height
     }
     const context = surface.getContext('2d', { willReadFrequently: true })!
+    if (clear) context.clearRect(0, 0, width, height)
     context.drawImage(movie.element, 0, 0)
     return {
       width,
@@ -962,6 +964,31 @@ export class WebVideoHost {
       } catch (error) { done(error) }
     })
   }
+  private async restoreOpeningPicture(movie: Movie, stage: VideoStage, seconds: number): Promise<boolean> {
+    const video = movie.element
+    const frames = movie.presentedFrames ?? 0
+    if (stage.previous || !movie.timeline || !Number.isSafeInteger(frames) || frames <= 0 ||
+        !canRetainOpeningPicture(video, movie.timeline, movie.presentedTime, seconds)) return false
+    const width = video.videoWidth, height = video.videoHeight, bytes = width * height * 4
+    if (!Number.isSafeInteger(bytes) || bytes <= 0 || width > 4096 || height > 4096 ||
+        bytes * 2 > 128 * 1024 * 1024 - this.retainedFrameBytes) return false
+    this.retainedFrameBytes += bytes * 2
+    try {
+      const before = this.decodedPixels(movie, true)
+      // A draw that wrote no pixels cannot be evidence of a retained frame.
+      if (!before.data.some(value => value !== 0)) return false
+      await this.seekSeconds(movie, seconds, { exact: true })
+      this.stageCurrent(stage)
+      if (!video.paused || video.seeking || video.readyState < 2 ||
+          !(Math.abs(video.currentTime - seconds) <= 1e-6) || video.videoWidth !== width || video.videoHeight !== height)
+        return false
+      // Clear the scratch canvas so a decoder that drew nothing at zero
+      // cannot accidentally pass the comparison using the first readback.
+      const after = this.decodedPixels(movie, true)
+      for (let i = 0; i < before.data.length; i++) if (before.data[i] !== after.data[i]) return false
+      return true
+    } finally { this.retainedFrameBytes -= bytes * 2 }
+  }
   private async loadFirstFrame(movie: Movie, replacementSeconds?: number): Promise<boolean> {
     // loadeddata may precede the first decoded/presented image. In particular,
     // an immediate paused seek can otherwise be overwritten by that initial
@@ -1160,6 +1187,11 @@ export class WebVideoHost {
           await this.seekSeconds(movie, first / 1000)
           this.stageCurrent(stage)
         }
+        // WebKit can deliver a 43 ms opening, pause at 53 ms and then
+        // never resubmit 43 ms after an unnecessary detour to 83 ms. Only
+        // retain the actual warmup submission if its entire image survives
+        // returning to the earlier audio clock. Otherwise re-establish it.
+        if (restoreTime !== undefined && await this.restoreOpeningPicture(movie, stage, restoreTime)) return false
         const excursion = !stage.previous || replayed
           ? firstFrameRecoveryExcursion(element, timeline, movie.presentedTime) : undefined
         if (excursion !== undefined) {

@@ -17,6 +17,12 @@ import { browserVerticalGlyph, isVerticalFace } from '../../../engine/graphics/v
 // Canvas rotates in the opposite direction to Font.angle.
 const quarterTurns = [[1, 0], [0, -1], [-1, 0], [0, 1]] as const
 
+function rasterHeightLimit(text: string, spec?: FontSpec, options?: TextOptions): number {
+  const scale = spec?.rasterScale
+  return text.length === 1 && options?.antialiased === false && (scale === 4 || scale === 8)
+    ? 256 * scale : 256
+}
+
 export class BrowserGraphics implements GraphicsDecoder {
   private fontSequence = 0
   private rasterRevision = 0
@@ -313,7 +319,7 @@ export class BrowserGraphics implements GraphicsDecoder {
   ): TextPixels {
     if (!spec || !isVerticalFace(spec) || !text.length)
       return this.canvasText(text, size, color, spec, options)
-    if (text.length > 8192 || !Number.isFinite(size) || size < 1 || size > 256)
+    if (text.length > 8192 || !Number.isFinite(size) || size < 1 || size > rasterHeightLimit(text, spec, options))
       throw new Error('Text exceeds drawing budget')
     const pieces: { image: TextPixels; x: number; y: number }[] = [],
       geometry = fontGeometry(spec.angle, 0),
@@ -386,7 +392,7 @@ export class BrowserGraphics implements GraphicsDecoder {
     options?: TextOptions,
     originX = 0,
   ): TextPixels {
-    if (text.length > 8192 || !Number.isFinite(size) || size < 1 || size > 256)
+    if (text.length > 8192 || !Number.isFinite(size) || size < 1 || size > rasterHeightLimit(text, spec, options))
       throw new Error('Text exceeds drawing budget')
     const fontSpec = spec ?? {
       height: size,

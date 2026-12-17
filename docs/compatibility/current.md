@@ -1,5 +1,7 @@
 # 当前实现范围
 
+第 240 批接入 `-aamethod=res4` 和 `res8`。按原字号排字，缩小黑白字形后再加阴影。系统字体与 Windows GDI 的轮廓仍可能不同。过场预热若停在已确认的首帧内，可在完整图像一致时直接恢复更早的片头时钟。改动待托管验证。[240 适用范围与限制](../decisions/240-opening-clocks-and-glyph-sampling.md)
+
 第 239 批支持 `-wsl1len` 与 `-wsl2len`。普通条件配乐按第一级容量决定开播时预先选定的乐句。连续流式音乐按第二级容量预读，仍受每个声音 16 页缓存限制。游戏窗口切换时采用焦点事件指示的状态。改动待托管验证。[239 适用范围与限制](../decisions/239-wave-buffers-and-focus.md)
 
 第 238 批按游戏原尺寸合成图层，再整体缩放。支持 `-dbstyle`、`-usedb=yes` 和 `-smoothzoom=no`。绘图后端仍为 WebGL 或 CPU 合成。换配音时，若首幅画面晚于零且无法跳回零时刻，会等待新播放器在原位置提交画面。改动待托管验证。[238 使用范围与限制](../decisions/238-scaled-chapters-and-opening-frames.md)

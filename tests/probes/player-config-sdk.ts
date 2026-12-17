@@ -9,6 +9,7 @@ import { patchCaseExpected, patchCaseFiles, patchCaseSource } from '../helpers/p
 import { launcherExpected, launcherFiles, launcherTraceSource } from '../helpers/launcher-map.ts'
 import { cdVolumeExpected, cdVolumeSource } from '../helpers/cd-volume-options.ts'
 import { drawOptionsExpected, drawOptionsSource } from '../helpers/draw-options.ts'
+import { glyphMethodSource } from '../helpers/glyph-resampling.ts'
 
 assert.equal(process.env.GITHUB_ACTIONS, 'true')
 assert.equal(process.env.RUNNER_ENVIRONMENT, 'github-hosted')
@@ -84,6 +85,11 @@ const cases: ConfigCase[] = [
   { id: 'draw-options', args: [], directory: 'Profiles', configs: {
     'krkr.cf': defaults + 'dbstyle=gdi\r\n', 'Profiles/krkr.cfu': 'dbstyle=d3d\r\n',
   }, expected: { ...common }, modes: 'global:0:1|star|1|73', cacheLimit: 1048576 },
+  ...['res4', 'res8'].map(method => ({
+    id: 'glyph-' + method, args: [], directory: 'Profiles', configs: {
+      'krkr.cf': defaults + 'aamethod=api\r\n', 'Profiles/krkr.cfu': 'aamethod=' + method + '\r\n',
+    }, expected: { ...common }, modes: 'global:0:1|star|1|73', cacheLimit: 1048576,
+  })),
 ]
 const script = (id: string) => String.raw`
 System.exitOnNoWindowStartup=false;System.exitOnWindowClose=false;
@@ -96,6 +102,7 @@ ${id === 'embedded-empty' ? patchCaseSource : ''}
 ${id === 'launcher-map' ? launcherTraceSource : ''}
 ${id === 'cd-volume' ? cdVolumeSource : ''}
 ${id === 'draw-options' ? drawOptionsSource : ''}
+${id.startsWith('glyph-') ? glyphMethodSource : ''}
 record("start");
 System.exceptionHandler=function(e){record("fatal|"+e.message.escape());System.exit();return true;};
 try{
@@ -116,6 +123,7 @@ try{
  ${id === 'launcher-map' ? 'record("launcher|"+launcherTrace());' : ''}
  ${id === 'cd-volume' ? 'record("cd-volume|"+cdVolumeReport());' : ''}
  ${id === 'draw-options' ? 'record("draw-options|"+drawOptionsReport());' : ''}
+ ${id.startsWith('glyph-') ? 'record("glyph|"+glyphMethodReport());' : ''}
  var proof=${JSON.stringify('config-proof:' + id + '|')}+argument("-route")+"|"+argument("-datapath");
  [proof].save(System.dataPath+"config-proof.txt");
  record("saved|"+[].load(System.dataPath+"config-proof.txt")[0]);record("done");
@@ -223,7 +231,9 @@ if (process.argv[2] === 'inspect-stock') {
       ? ['segments|' + expectedVideoSegments, 'patch-search|' + patchCaseExpected] : []),
       ...(item.id === 'launcher-map' ? ['launcher|' + launcherExpected] : []),
       ...(item.id === 'cd-volume' ? ['cd-volume|' + cdVolumeExpected] : []),
-      ...(item.id === 'draw-options' ? ['draw-options|' + drawOptionsExpected] : []), `saved|${expectedProof}`, 'done']
+      ...(item.id === 'draw-options' ? ['draw-options|' + drawOptionsExpected] : []),
+      ...(item.id.startsWith('glyph-') ? ['glyph|' + (item.id.slice(6) + '|').repeat(3) + 'mono'] : []),
+      `saved|${expectedProof}`, 'done']
     let expected = [...prefix, ...(item.cacheLimit === 'auto' ? ['<host automatic cache observations>'] : cacheRows(item.cacheLimit)), ...suffix]
     try {
       processState = JSON.parse(readFileSync(resolve(directory, 'sdk-process.json'), 'utf8').replace(/^\ufeff/, ''))
@@ -271,6 +281,6 @@ if (process.argv[2] === 'inspect-stock') {
   writeFileSync(resolve(root, 'comparison.json'), JSON.stringify({ commit: process.env.GITHUB_SHA,
     planned: cases.length, reported: results.filter((row) => row.actual.length > 0).length, complete, results, embeddedOptions, embeddedErrors,
     startupScriptModes: observeScriptModes ? 'included in per-case comparison' : 'not run on the stock SDK in this application batch',
-    scope: 'Original Windows processes compare configuration, startup message mapping, archive addressing, low memory object order, graphic cache limits and saved data files. The unconfigured automatic cache tier is checked against the supported sizes.' }, null, 2))
+    scope: 'Original Windows processes compare configuration, startup messages, archive addressing, low memory object order, graphic cache limits, drawing options, glyph coverage levels and saved data files. The unconfigured automatic cache tier is checked against the supported sizes.' }, null, 2))
   assert(complete, 'Original external configuration precedence or data-directory observations differ')
 } else throw new Error('Expected inspect-stock, prepare or compare')

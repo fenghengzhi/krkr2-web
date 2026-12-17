@@ -1,6 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { firstFrameRecoveryExcursion, firstFrameRecoveryPosition, holdInitialVideoClock, pauseVideoForClock, recoverVideoFirstFrame } from '../../src/backends/video/browser/first-frame-recovery.ts'
+import { canRetainOpeningPicture, firstFrameRecoveryExcursion, firstFrameRecoveryPosition,
+  holdInitialVideoClock, pauseVideoForClock, recoverVideoFirstFrame } from '../../src/backends/video/browser/first-frame-recovery.ts'
 import type { VideoTimeline } from '../../src/engine/ports/video.ts'
 
 test('a frozen opening before the first addressable MP4 picture waits for presentation after loadeddata', () => {
@@ -22,6 +23,29 @@ test('a frozen opening before the first addressable MP4 picture waits for presen
   video.seekable.length = 1
   video.seekable.start = () => 0
   assert.equal(holdInitialVideoClock(video, first, 0), false)
+})
+
+test('WebKit WMV and VC-1 warmups may return directly only while stopped within the first confirmed picture', () => {
+  const ranges = { length: 1, start: () => 0, end: () => 4.043 }
+  for (const [first, currentTime] of [[43, .05300935799975521], [43, .05279431699976123],
+    [43, .0671822330001082], [43, .04917331666654102], [40, .056528416666460544]] as const) {
+    const timeline: VideoTimeline = { times: [first, first + 40, first + 80], duration: first + 120,
+      frameDuration: 40, videoStreams: 1, audioStreams: 1 },
+      video = { paused: true, seeking: false, readyState: 4, currentTime, seekable: ranges }
+    assert(canRetainOpeningPicture(video, timeline, first, 0))
+    assert(canRetainOpeningPicture(video, timeline, first, .02))
+    for (const restore of [NaN, -1, first / 1000, currentTime])
+      assert(!canRetainOpeningPicture(video, timeline, first, restore))
+    for (const previous of [undefined, NaN, 0, first + 1, first + 40])
+      assert(!canRetainOpeningPicture(video, timeline, previous, 0))
+    for (const changed of [{ paused: false }, { seeking: true }, { readyState: 1 },
+      { seekable: { ...ranges, length: 0 } }, { seekable: { ...ranges, start: () => first / 1000 } },
+      { seekable: { length: 2, start: (i: number) => i ? .04 : 0, end: (i: number) => i ? 4 : .02 } },
+      ...[0, first / 1000, (first + 39.9999) / 1000, (first + 40) / 1000, NaN].map(currentTime => ({ currentTime }))])
+      assert(!canRetainOpeningPicture({ ...video, ...changed }, timeline, first, 0))
+    for (const times of [[], [0, 40], [first, first], [first, Infinity], [first, first + 125]])
+      assert(!canRetainOpeningPicture(video, { ...timeline, times }, first, 0))
+  }
 })
 
 test('first-frame restoration leaves the already-presented sample only when its stopped clock needs to return', () => {

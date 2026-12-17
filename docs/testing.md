@@ -2,6 +2,8 @@
 
 本项目的测试和可执行验证探测统一在 GitHub 托管 runner 上运行。本地只进行开发与代码检查，不运行 Node 测试、Playwright、专项探测或 `npm run check`，也不使用本机 self-hosted runner。
 
+第 240 批的 `game-lettering-and-openings.tap` 检查字形采样、片头时钟和暂停定位。Windows 原版新增 `glyph-res4` 和 `glyph-res8`。浏览器的 `glyph-coverage` 记录实际字体边缘，`retain-warm-opening` 核对真实首帧、开头时钟和播放器释放。[240 验收与第 225 至 227 批结果](decisions/240-opening-clocks-and-glyph-sampling.md)
+
 第 239 批的 `game-wave-buffers.tap` 检查预读范围、跳转和分支音乐。Wine 在独立原版进程中运行三种配置，检查 `original-sound-wine/wave-buffers/comparison.json` 的暂停标志与剧情标签。浏览器另存 `overture` 录音和 `overture-chapter` 画面。嵌入游戏与标签页切换的焦点结果分别记录。[239 验收与五组补收记录](decisions/239-wave-buffers-and-focus.md)
 
 第 238 批的 `game-drawing-options.tap` 和 Windows 原版 `draw-options` 记录绘图设备偏好和重建。浏览器的 `chapter-zoom-pixels` 记录缩放前后逐通道误差和显卡资源。影片的 `switch-opening-clock` 使用真实解码器和受控定位范围，另查未修改定位范围的 `numbered-interleaved`。 [238 验收与第 225 批补收记录](decisions/238-scaled-chapters-and-opening-frames.md)

@@ -90,6 +90,25 @@ const numberedSource = resolve(directory, 'presentation-numbered.rgb'),
   numberedInterleaved = resolve(directory, 'numbered-interleaved.mp4'),
   numberedVariable = resolve(directory, 'numbered-variable.mp4')
 writeFileSync(numberedSource, numberedRaw)
+// A long first sample makes it possible to delay delivery of a real first
+// frame until the decoder has advanced within that picture, even on a busy
+// hosted desktop. The 43 ms lead-in is the observed WMV1 conversion offset.
+const slowPictures = resolve(directory, 'opening-pictures.mp4'),
+  openingClock = resolve(directory, 'opening-clock.mp4')
+run(['-f', 'rawvideo', '-pixel_format', 'rgb24', '-video_size', '64x48', '-framerate', '1', '-i', numberedSource,
+  '-frames:v', '3', '-an', '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '12', '-pix_fmt', 'yuv420p',
+  '-threads', '1', '-g', '1', '-bf', '0', '-video_track_timescale', '1000', slowPictures])
+run(['-itsoffset', '0.043', '-i', slowPictures, '-i', regular, '-map', '0:v:0', '-map', '1:a:0',
+  '-c', 'copy', '-video_track_timescale', '1000', '-use_editlist', '1', '-movflags', '+faststart', openingClock])
+const openingPackets = JSON.parse(execFileSync('ffprobe', ['-v', 'error', '-show_packets',
+  '-show_entries', 'packet=pts_time', '-select_streams', 'v:0', '-of', 'json', openingClock],
+  { encoding: 'utf8', timeout: 30000 })).packets.map(packet => Number(packet.pts_time))
+if (openingPackets.length !== 3 || openingPackets.some((time, i) => time !== [0.043, 1.043, 2.043][i]))
+  throw new Error('Opening pictures did not retain the 43 ms offset')
+writeFileSync(resolve(directory, 'opening-clock.json'), JSON.stringify({
+  commit: process.env.GITHUB_SHA, runId: process.env.GITHUB_RUN_ID, openingPackets,
+  sha256: createHash('sha256').update(readFileSync(openingClock)).digest('hex'),
+}, null, 2) + '\n')
 run(['-f', 'rawvideo', '-pixel_format', 'rgb24', '-video_size', '64x48', '-framerate', '12', '-i', numberedSource,
   '-i', regular, '-map', '0:v:0', '-map', '1:a', '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '12',
   '-pix_fmt', 'yuv420p', '-g', '12', '-bf', '2', '-threads', '1', '-c:a', 'copy', '-t', '6',

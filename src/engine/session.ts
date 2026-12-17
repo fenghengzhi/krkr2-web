@@ -5994,6 +5994,7 @@ export class EngineSession {
               shadowX: clipInteger(11),
               shadowY: clipInteger(12),
             },
+            this.systemArguments.get('-aamethod') ?? 'auto',
           )
         const session = this,
           left = clipInteger(1),

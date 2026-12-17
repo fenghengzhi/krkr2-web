@@ -1,5 +1,5 @@
 import type { VideoTimeline } from '../../../engine/ports/video.ts'
-import { videoFrameAt, videoPresentedFrameAt, videoSampleStarted } from '../../../engine/media/video-time.ts'
+import { videoFrameAt, videoPresentedFrameAt, videoReportedFrameAt, videoSampleStarted } from '../../../engine/media/video-time.ts'
 
 /** Use the media element's addressable clock when waiting for a paused frame.
  * At a gap's midpoint HTML uses the current playback position to choose

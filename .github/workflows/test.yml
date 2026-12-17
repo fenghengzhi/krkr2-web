@@ -1310,6 +1310,13 @@ jobs:
           node --import tsx --test --test-concurrency=2 --test-reporter=tap \
             tests/conformance/udf-revisions.test.ts tests/conformance/udf.test.ts \
             tests/integration/udf-revisions.test.ts | tee out/ci/game-recorded-chapters.tap
+      - name: Check resampled chapter glyphs and opening clocks after silent video warmup
+        if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
+        run: |
+          node --import tsx --test --test-concurrency=2 --test-reporter=tap \
+            tests/conformance/glyph-resampling.test.ts tests/integration/glyph-resampling.test.ts \
+            tests/conformance/video-first-frame-recovery.test.ts tests/conformance/video-clock-presentation.test.ts \
+            tests/conformance/video.test.ts | tee out/ci/game-lettering-and-openings.tap
       - name: Check Wave queue settings, branching music and playback seeks
         if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
         run: |
@@ -1463,13 +1470,12 @@ jobs:
             curl --fail --location --retry 3 --silent --show-error "$base/$file" -o "out/ci/nero-reference/$file"
           done
           node --import tsx tests/probes/nero-reference.ts 2>&1 | tee out/ci/nero-reference/readback.log
-      - name: Check click and touch input, movie pause events and seeking
+      - name: Check click and touch input and movie hotspots
         if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
         run: |
           node --import tsx --test --test-concurrency=2 --test-reporter=tap \
             tests/conformance/browser-input-coordinator.test.ts tests/integration/input.test.ts \
-            tests/integration/mouse-click-origin.test.ts tests/integration/video-hotspots.test.ts tests/conformance/video-first-frame-recovery.test.ts \
-            tests/conformance/video-clock-presentation.test.ts | tee out/ci/game-mouse-and-movie.tap
+            tests/integration/mouse-click-origin.test.ts tests/integration/video-hotspots.test.ts | tee out/ci/game-mouse-and-movie.tap
       - name: Verify burst labels, native event cleanup and media release
         if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
         run: |

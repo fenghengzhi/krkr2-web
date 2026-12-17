@@ -20,6 +20,9 @@ static int32_t indexed_metrics[12];
 static int32_t glyph[8];
 static unsigned char *pixels;
 static size_t pixel_capacity;
+/* TJS accepts up to 256 pixels. The rasterizer can receive an internal
+   8x monochrome glyph. Outline and bitmap limits remain 4096 per axis. */
+#define MAX_RASTER_HEIGHT (256 * 8)
 static int pixel(FT_Pos value) { return (int)((value + 32) >> 6); }
 static Font *lookup(int id) { return id > 0 && id <= 64 && fonts[id-1].face ? &fonts[id-1] : NULL; }
 static int ascent(FT_Face face) {
@@ -27,7 +30,7 @@ static int ascent(FT_Face face) {
 }
 static int prepare(int id, int height, int flags, unsigned code, int fallback) {
   Font *font = lookup(id);
-  if (!font || height < 1 || height > 256 || code > 65535) { error_code = -1; return 0; }
+  if (!font || height < 1 || height > MAX_RASTER_HEIGHT || code > 65535) { error_code = -1; return 0; }
   FT_Face face = font->face;
   error_code = FT_Set_Pixel_Sizes(face, 0, height);
   if (error_code) return 0;
@@ -53,7 +56,7 @@ EMSCRIPTEN_KEEPALIVE int krfont_abi(void) { return 2; }
 EMSCRIPTEN_KEEPALIVE int krfont_error(void) { return error_code; }
 EMSCRIPTEN_KEEPALIVE int krfont_version(void) { return FREETYPE_MAJOR * 10000 + FREETYPE_MINOR * 100 + FREETYPE_PATCH; }
 EMSCRIPTEN_KEEPALIVE int krfont_ascent(int id, int height) {
-  Font *font=lookup(id);if(!font||height<1||height>256){error_code=-1;return 0;}
+  Font *font=lookup(id);if(!font||height<1||height>MAX_RASTER_HEIGHT){error_code=-1;return 0;}
   error_code=FT_Set_Pixel_Sizes(font->face,0,height);return error_code?0:ascent(font->face);
 }
 EMSCRIPTEN_KEEPALIVE int krfont_has(int id, unsigned code) {

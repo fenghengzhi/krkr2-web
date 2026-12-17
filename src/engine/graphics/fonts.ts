@@ -1,6 +1,7 @@
 import type {
   FontSpec,
   GraphicsDecoder,
+  RasterGlyph,
   TextOptions,
   TextPixels,
   LoadedFont,
@@ -8,7 +9,7 @@ import type {
 import type { Resource } from '../ports/storage.ts'
 import { ExecutionCancelled, SerialQueue } from '../scheduler/control.ts'
 import { readPrerenderedFont, type PrerenderedFont } from '../../formats/font/prerendered.ts'
-import { colorGlyph, rasterGlyph, shadowGlyph, type GlyphMask } from './glyph.ts'
+import { colorGlyph, rasterGlyph, resampleGlyph, shadowGlyph, type GlyphMask } from './glyph.ts'
 import { GlyphCache, type CharacterRaster } from './glyph-cache.ts'
 import { fontGeometry } from './font.ts'
 import { isVerticalFace } from './vertical.ts'
@@ -61,6 +62,7 @@ export class FontService {
   private readonly retiredFiles = new Set<FileFont>()
   private readonly compactRetiredFiles = new Set<FileFont>()
   private readonly characters = new GlyphCache()
+  private layerScale?: 1 | 4 | 8
   private cacheEpoch = 0
   private measureRevision = 0
   private namedFiles = new Map<string, NamedFontFace[]>()
@@ -354,16 +356,17 @@ export class FontService {
     }
     return this.finish(work(this.graphics))
   }
-  draw(text: string, spec: FontSpec, color: number, options: TextOptions): Promise<TextDraw[]> {
+  draw(text: string, spec: FontSpec, color: number, options: TextOptions, layerMethod?: string): Promise<TextDraw[]> {
     const font = { ...spec },
       settings = { ...options }
-    return this.rasterOperation(() => this.drawText(text, font, color, settings))
+    return this.rasterOperation(() => this.drawText(text, font, color, settings, layerMethod))
   }
   private async drawText(
     text: string,
     spec: FontSpec,
     color: number,
     options: TextOptions,
+    layerMethod?: string,
   ): Promise<TextDraw[]> {
     if (text.length > 8192) throw new Error('Text exceeds drawing budget')
     if (
@@ -387,6 +390,14 @@ export class FontService {
       geometry = fontGeometry(spec.angle, ascent),
       revision = graphics.glyphCacheRevision, bindings = this.measureRevision,
       characters = this.characters
+    // TVPGetCharacter freezes the method before looking for a mapped glyph
+    // or checking the AA flag. Browser dialog previews never enter that path.
+    const layer = layerMethod !== undefined && !!text.charCodeAt(0)
+    if (layer) this.layerScale ??= layerMethod === 'res4' ? 4 : layerMethod === 'res8' ? 8 : 1
+    const scale = layer && options.antialiased ? this.layerScale! : 1,
+      rasterFont: FontSpec = scale === 1 ? prepared :
+        { ...prepared, height: prepared.height * scale, rasterScale: scale }
+    let rasterSamples = 0
     // Resolve the actual physical face even on hits. Compaction, a mapping
     // change or a replaced font during a cooperative yield retires this draw's
     // cache access while its private images remain usable until return.
@@ -396,7 +407,14 @@ export class FontService {
     if (revision !== undefined && reusable() && spec.face.length <= 1024 && prepared.face.length <= 1024) {
       characters.useRevision(revision)
       prefix = JSON.stringify([mapping, fontKey(prepared), prepared.height, isVerticalFace(prepared), ascent,
-        options.antialiased, options.shadowLevel, options.shadowWidth])
+        options.antialiased, options.shadowLevel, options.shadowWidth, scale])
+    }
+    const nominalAdvance = (character: string) => {
+      const metrics = graphics.measure?.(character, prepared)
+      if (metrics) return Math.round(metrics.drawAdvance ?? metrics.width)
+      const cell = graphics.glyph?.(character, prepared, true)
+      if (!cell) throw new Error('Font metrics require a graphics backend')
+      return cell.advance
     }
     const rasterize = function* (code: number, character: string): Generator<void, CharacterRaster> {
       const glyph = mapped?.find(code)
@@ -413,7 +431,12 @@ export class FontService {
         dx = glyph.incX
         dy = spec.angle < 1800 ? -Math.abs(glyph.incY) : Math.abs(glyph.incY)
       } else {
-        const native = graphics.glyph?.(character, prepared, options.antialiased)
+        // Keep pen metrics at the original size, including with hinted faces
+        // whose large advances would not divide back to the same width.
+        const aa = scale === 1 && options.antialiased,
+          originalAdvance = scale === 1 ? undefined : nominalAdvance(character),
+          native = graphics.glyph?.(character, rasterFont, aa)
+        let advance: number, raster: TextPixels | RasterGlyph
         if (native) {
           if (
             !Number.isInteger(native.width) ||
@@ -429,26 +452,24 @@ export class FontService {
             native.coverage.length !== native.width * native.height
           )
             throw new Error('Invalid font glyph')
-          mask = yield* rasterGlyph(native)
-          const advance = geometry.advance(native.advance)
-          dx = advance.x
-          dy = advance.y
+          raster = native
+          advance = originalAdvance ?? native.advance
         } else {
-          if (!graphics.measure) throw new Error('Font metrics require a graphics backend')
-          const metrics = graphics.measure(character, prepared),
-            width = Math.round(metrics.drawAdvance ?? metrics.width),
-            raster = graphics.text(character, Math.abs(spec.height), 0xffffff, prepared, {
-              ...options,
-              shadowLevel: 0,
-              shadowWidth: 0,
-              shadowX: 0,
-              shadowY: 0,
-            })
-          mask = yield* rasterGlyph(raster)
-          const advance = geometry.advance(width)
-          dx = advance.x
-          dy = advance.y
+          advance = originalAdvance ?? nominalAdvance(character)
+          raster = graphics.text(character, Math.abs(rasterFont.height), 0xffffff, rasterFont, {
+            ...options, antialiased: aa, shadowLevel: 0, shadowWidth: 0, shadowX: 0, shadowY: 0,
+          })
         }
+        if (scale !== 1) {
+          rasterSamples += raster.width * raster.height
+          if (!Number.isSafeInteger(rasterSamples) || rasterSamples > 64 * 1024 * 1024)
+            throw new Error('Glyph resampling exceeds 64 million samples')
+        }
+        mask = yield* rasterGlyph(raster)
+        if (scale !== 1) mask = yield* resampleGlyph(mask, scale)
+        const pen = geometry.advance(advance)
+        dx = pen.x
+        dy = pen.y
       }
       return { mask, dx, dy }
     }

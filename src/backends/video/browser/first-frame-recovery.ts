@@ -17,6 +17,30 @@ export function holdInitialVideoClock(video: Pick<HTMLMediaElement, 'currentTime
   return !ranges.length || ranges.start(0) > replacementSeconds
 }
 
+/** Returning to an opening audio lead-in doesn't require decoding picture 1
+ * if the warmup submitted picture 0 and stopped within that same picture.
+ * The caller must still check every pixel across the return to the old clock.
+ * Do not infer picture 0 from a clock within the empty edit itself. */
+export function canRetainOpeningPicture(
+  video: Pick<HTMLMediaElement, 'currentTime' | 'paused' | 'seeking' | 'readyState' | 'seekable'>,
+  timeline: VideoTimeline, presentedTime: number | undefined, restoreSeconds: number,
+): boolean {
+  const first = timeline.times[0], next = timeline.times[1] ?? timeline.duration,
+    stopped = video.currentTime * 1000
+  if (!video.paused || video.seeking || video.readyState < 2 ||
+      first === undefined || !Number.isFinite(first) || !Number.isFinite(next) ||
+      !Number.isFinite(timeline.duration) || next > timeline.duration ||
+      !(restoreSeconds >= 0 && restoreSeconds * 1000 < first) ||
+      presentedTime === undefined || videoPresentedFrameAt(timeline, presentedTime) !== 0 ||
+      // Allow for DOM timestamp rounding at either edge. An unchanged first
+      // clock already takes the normal no-op path.
+      !(stopped > first + .001 && stopped < next - .001)) return false
+  const ranges = video.seekable
+  for (let i = 0; i < ranges.length; i++)
+    if (ranges.start(i) <= restoreSeconds && ranges.end(i) >= video.currentTime) return true
+  return false
+}
+
 /** Enter a sample away from a fractional-microsecond edge. Both rounding
  * directions must remain in the selected sample for an interior address. */
 function privateSamplePosition(video: Pick<HTMLMediaElement, 'seekable'>,

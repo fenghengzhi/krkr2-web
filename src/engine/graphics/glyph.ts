@@ -5,7 +5,7 @@ export interface GlyphMask {
   left: number
   top: number
   coverage: Uint8Array
-  /** Mapped TFT coverage is encoded losslessly as min(255, nativeLevel * 4). */
+  /** Mapped TFT and resampled coverage use min(255, nativeLevel * 4). */
   native65?: boolean
 }
 
@@ -47,6 +47,30 @@ export function* rasterGlyph(raster: TextPixels | RasterGlyph): Generator<void, 
 
 const decode65 = (value: number) => value === 255 ? 64 : value >>> 2
 const encode65 = (level: number) => Math.min(255, level * 4)
+
+/** LayerBitmapImpl's Resample4/8 start at the monochrome black box,
+ * before applying the shadow. Missing samples along the right and bottom
+ * edges stay unlit. Signed bearings divide toward zero. */
+export function* resampleGlyph(mask: GlyphMask, scale: 4 | 8): Generator<void, GlyphMask> {
+  const width = Math.ceil(mask.width / scale), height = Math.ceil(mask.height / scale),
+    coverage = new Uint8Array(width * height), weight = scale === 4 ? 4 : 1
+  for (let y = 0; y < height; y++) {
+    const bottom = Math.min(mask.height, (y + 1) * scale)
+    for (let x = 0; x < width; x++) {
+      if (((y * width + x) & 127) === 0) yield
+      const right = Math.min(mask.width, (x + 1) * scale)
+      let count = 0
+      for (let sy = y * scale; sy < bottom; sy++) {
+        const row = sy * mask.width
+        for (let sx = x * scale; sx < right; sx++) if (mask.coverage[row + sx]! >= 128) count++
+      }
+      coverage[y * width + x] = encode65(count * weight)
+    }
+  }
+  return { width, height, left: Math.trunc(mask.left / scale) || 0, top: Math.trunc(mask.top / scale) || 0,
+    coverage, native65: true }
+}
+
 export function* colorGlyph(mask: GlyphMask, color: number): Generator<void, TextPixels> {
   const data = new Uint8Array(mask.coverage.length * 4)
   for (let i = 0; i < mask.coverage.length; i++) {

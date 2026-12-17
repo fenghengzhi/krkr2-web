@@ -1,5 +1,6 @@
 import { test, expect } from '@playwright/test'
 import { readFileSync } from 'node:fs'
+import { createHash } from 'node:crypto'
 import { resolve } from 'node:path'
 import { build } from 'vite'
 import type { WebVideoLifetimeCase } from '../helpers/web-video-lifetime.ts'
@@ -42,6 +43,7 @@ for (const name of [
   'cue-callback-barrier',
   'switch-pause-clock',
   'switch-opening-clock',
+  'retain-warm-opening',
   'switch-audio-duration',
   'public-seek-index',
   'paused-layer-recovery',
@@ -49,6 +51,13 @@ for (const name of [
   test(`browser video resources: ${name}`, async ({ page }) => {
     const errors: string[] = []
     page.on('pageerror', (error) => errors.push(error.message))
+    let warmOpening: Buffer | undefined
+    if (name === 'retain-warm-opening') {
+      warmOpening = readFileSync(resolve('out/verification/video-tracks/opening-clock.mp4'))
+      const reference = JSON.parse(readFileSync(resolve('out/verification/video-tracks/opening-clock.json'), 'utf8'))
+      expect(reference).toMatchObject({ commit: process.env.GITHUB_SHA, runId: process.env.GITHUB_RUN_ID,
+        openingPackets: [.043, 1.043, 2.043], sha256: createHash('sha256').update(warmOpening).digest('hex') })
+    }
     await page.route('**/video-host-lifetime.html', (route) =>
       route.fulfill({
         contentType: 'text/html',
@@ -64,7 +73,7 @@ for (const name of [
     await page.route('**/video-host-lifetime.mp4', (route) =>
       route.fulfill({
         contentType: 'video/mp4',
-        body: readFileSync(name === 'switch-opening-clock'
+        body: warmOpening ?? readFileSync(name === 'switch-opening-clock'
           ? resolve('out/verification/video-tracks/numbered-interleaved.mp4')
           : name === 'switch-pause-clock' || name === 'switch-audio-duration'
           ? resolve('out/verification/video-tracks/numbered-multitrack.mp4')
@@ -106,6 +115,7 @@ for (const name of [
     }
     if (name === 'switch-pause-clock') expect(result.switchEvidence).toHaveLength(5)
     if (name === 'switch-opening-clock') expect(result.switchEvidence).toHaveLength(1)
+    if (name === 'retain-warm-opening') expect(result.switchEvidence).toHaveLength(1)
     if (name === 'switch-audio-duration') expect(result.switchEvidence).toHaveLength(2)
     if (name === 'public-seek-index') expect(result.switchEvidence).toHaveLength(3)
     if (name === 'paused-layer-recovery') expect(result.switchEvidence).toHaveLength(2)
