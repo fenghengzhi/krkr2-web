@@ -16,8 +16,14 @@ async function remove(directory: FileSystemDirectoryHandle, name: string) {
 async function openDirectory() {
   if (!globalThis.navigator?.storage?.getDirectory || !navigator.locks)
     throw new Error('Large range-backed movies require browser file storage and Web Locks')
-  const root = await navigator.storage.getDirectory()
-  const directory = await root.getDirectoryHandle(temporaryMovieDirectory, { create: true })
+  let directory: FileSystemDirectoryHandle
+  try {
+    const root = await navigator.storage.getDirectory()
+    directory = await root.getDirectoryHandle(temporaryMovieDirectory, { create: true })
+  } catch (error) {
+    throw new Error('无法打开大型影片的临时目录。请在普通浏览窗口中允许本站使用存储空间，并检查剩余磁盘空间。' +
+      String(error), { cause: error })
+  }
   // A terminated game worker releases its Web Locks. Another tab may still
   // be playing or writing a different movie in this same origin.
   for await (const name of (directory as FileSystemDirectoryHandle & { keys(): AsyncIterable<string> }).keys()) {

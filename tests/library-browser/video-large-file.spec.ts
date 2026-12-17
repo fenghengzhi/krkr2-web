@@ -96,7 +96,7 @@ Debug.message("library-cutscene-menu");
     expect(pictures.count).toBeLessThanOrEqual(4)
   } catch (error) { failures.push(error) }
   try {
-    if (await page.locator('#stop').isEnabled()) await page.locator('#stop').click()
+    if (await page.locator('#stop').isEnabled()) await page.locator('#stop').press('Enter', { timeout: 5000 })
     await expect(page.locator('#status')).toHaveText('待机')
     await expect(page.locator('video')).toHaveCount(0)
   } catch (error) { failures.push(error) }

@@ -15,17 +15,26 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
       expect(range).toBeDefined(); expect(range!.gapStart).toBe(deliveredEvents)
       expect(range!.start - range!.gapStart).toBe(output.gapEvents!.length)
       expect(range!.end - range!.start).toBe(output.events.length)
+      const labels: (string | undefined)[] = []
       for (const { message } of [...output.gapEvents!, ...output.events])
         if (message.type === 'event' && message.event.type === 'label') {
-          expect(message.event.label).toBe('phrase'); deliveredLabels++
+          labels.push(message.event.label)
         }
+      // Check every name in order, without writing a Playwright step for
+      // each of the 500 labels per second in the two-millisecond loop.
+      expect(labels).toEqual(Array(labels.length).fill('phrase'))
+      deliveredLabels += labels.length
       deliveredEvents = range!.end
     }
     page.on('pageerror', (error) => errors.push(error.message))
     await observeNativePhaseMixer(page); await page.goto(`/?backend=${backend}`)
     test.skip(backend === 'jspi' && !await page.evaluate(() => 'Suspending' in WebAssembly), 'JSPI unavailable')
     const canvas = page.locator('.game-window').filter({ has: page.locator('.game-window-title', { hasText: /^Surround music$/ }) }).locator('canvas[data-window-id]'),
-      click = async (x: number) => { const point = await pointerPixel(canvas, x, 30); await page.mouse.click(point.x, point.y) },
+      click = async (x: number) => {
+        const point = await pointerPixel(canvas, x, 30), box = await canvas.boundingBox()
+        if (!box) throw new Error('Surround sound button is outside the game')
+        await canvas.click({ position: { x: point.x - box.x, y: point.y - box.y }, timeout: 5000 })
+      },
       silence = async (label: string) => {
         await expect.poll(() => page.locator('#sound-level').evaluate((node) => (node as HTMLMeterElement).value)).toBe(0)
         await beginPhaseCapture(page, .1); const output = await endPhaseCapture(page)
@@ -47,6 +56,15 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
         ...Object.entries(waveMaskFiles()).map(([name, bytes]) => ({ name, mimeType: name.endsWith('.wav') ? 'audio/wav' : 'text/plain', buffer: Buffer.from(bytes) })),
       ])
       await expect(page.getByText('mask-menu-ready', { exact: true })).toBeVisible(); await expect(canvas).toBeVisible()
+      await canvas.evaluate(node => {
+        const presses: { type: string; x: number; y: number; trusted: boolean }[] = []
+        Reflect.set(window, 'speakerPresses', presses)
+        for (const type of ['pointerdown', 'pointerup'])
+          node.addEventListener(type, event => {
+            if (event instanceof PointerEvent && presses.length < 64)
+              presses.push({ type, x: event.offsetX, y: event.offsetY, trusted: event.isTrusted })
+          }, { capture: true, passive: true })
+      })
       if (await page.locator('#sound-toggle').textContent() === '开启声音') await page.locator('#sound-toggle').click()
       await expect(page.locator('#sound-status')).toHaveText('声音已开启。')
       for (const [index, entry] of waveMaskCases.entries()) {
@@ -97,6 +115,7 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
       await expect(page.locator('#logs .error')).toHaveCount(0); expect(errors).toEqual([])
     } catch (error) { failures.push(error) }
     try { await info.attach('wave-mask-observations', { body: JSON.stringify({ observations, errors, deliveredEvents, deliveredLabels,
+      presses: await page.evaluate(() => Reflect.get(window, 'speakerPresses')),
       logs: await page.locator('#logs').innerText() }, null, 2), contentType: 'application/json' }) }
     catch (error) { failures.push(error) }
     try { if (capturing) await closePhaseCapture(page) } catch (error) { failures.push(error) }

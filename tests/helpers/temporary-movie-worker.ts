@@ -17,6 +17,18 @@ self.onmessage = async () => {
     const source = { size: 3, read: async (at: number, length: number) => input.slice(at, at + length) }
     const control = { check() {}, async checkpoint() {}, onCancel: () => () => {} }
     const signal = new AbortController().signal
+    phase = 'deniedMovieDirectory'
+    let denied = '', preservedCause = false
+    const failure = new DOMException('storage unavailable', 'UnknownError')
+    const storage = navigator.storage, original = Object.getOwnPropertyDescriptor(storage, 'getDirectory')
+    Object.defineProperty(storage, 'getDirectory', { configurable: true, value: async () => { throw failure } })
+    try { await first.stage(source, control, signal) }
+    catch (error) { denied = String(error); preservedCause = error instanceof Error && error.cause === failure }
+    finally {
+      if (original) Object.defineProperty(storage, 'getDirectory', original)
+      else Reflect.deleteProperty(storage, 'getDirectory')
+    }
+    // Retry on the same store with real OPFS. A rejected directory promise must not stick.
     phase = 'stageFirstMovie'
     const a = await first.stage(source, control, signal)
     phase = 'createAbandonedAndUnrelatedFiles'
@@ -49,7 +61,7 @@ self.onmessage = async () => {
     finish(input)
     phase = 'closeMovieStores'
     await Promise.all([first.close(), second.close()])
-    self.postMessage({ live: recovery.includes(a.blob.name) && recovery.includes(b.blob.name),
+    self.postMessage({ denied, preservedCause, live: recovery.includes(a.blob.name) && recovery.includes(b.blob.name),
       orphan: recovery.includes(abandoned), count: recovery.length, preserved, shortRead, cancellation, afterCancellation })
   } catch (error) {
     self.postMessage({ phase, error: String(error) })

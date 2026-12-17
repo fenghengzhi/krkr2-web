@@ -29,6 +29,7 @@ test('temporary movie storage keeps a live movie through recovery and removes ca
     } finally { worker.terminate() }
   }, entry)
   await info.attach('temporary-movie-storage-result', { body: JSON.stringify(result), contentType: 'application/json' })
-  expect(result).toEqual({ live: true, orphan: false, count: 3, preserved: [7, 23, 199],
+  expect(result).toEqual({ denied: expect.stringMatching(/大型影片.*存储空间.*storage unavailable/), preservedCause: true,
+    live: true, orphan: false, count: 3, preserved: [7, 23, 199],
     shortRead: expect.stringContaining('invalid range'), cancellation: 'AbortError', afterCancellation: ['unrelated'] })
 })

@@ -17,6 +17,7 @@ export type WebVideoLifetimeCase =
   | 'shutdown-failure'
   | 'cancel-failure'
   | 'hidden-first-frames'
+  | 'converted-loop-controls'
   | 'cue-callback-barrier'
   | 'switch-pause-clock'
   | 'switch-audio-duration'
@@ -187,7 +188,8 @@ export async function exerciseWebVideoLifetime(name: WebVideoLifetimeCase, bytes
       data.error ? job.reject(new Error(data.error)) : job.resolve(data.result ?? { events: [] })
     } else if (data.type === 'event') {
       if (data.event.type === 'error') messages.push(data.event.message)
-      if (name === 'cue-callback-barrier') cueEvents.push(data.event)
+      if (name === 'cue-callback-barrier' || (name === 'converted-loop-controls' && data.event.type !== 'frame'))
+        cueEvents.push(data.event)
       if (holdReceipt && data.event.type === 'frame') {
         heldReceipts.push({ serial: data.serial, event: { ...data.event, type: 'frame' } })
         return
@@ -237,6 +239,56 @@ export async function exerciseWebVideoLifetime(name: WebVideoLifetimeCase, bytes
         (await rejected(open())).includes('video-insert-primary'),
         'Cleanup replaced insertion error',
       )
+    } else if (name === 'converted-loop-controls') {
+      // The video port's converted payload is ordinary MP4. Hold only the
+      // readiness observation during each reload, after a real natural EOF.
+      const timeline = await readVideoTimeline(bytes)
+      if (!timeline?.audioStreams) throw new Error('Expected an indexed movie with audio')
+      await send({ op: 'open', id: 7, epoch: 1, name: 'converted.mp4', bytes, timeline, converted: true,
+        settings: { ...defaultVideoSettings(), mode: 1, loop: true, playRate: 2 } })
+      const video = node.querySelector('video')!, original = video.src, load = video.load.bind(video),
+        play = video.play.bind(video), ready = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, 'readyState')!.get!
+      let holdReady = false, restarts = 0, plays = 0
+      video.muted = true
+      video.play = () => { plays++; return play() }
+      video.load = () => {
+        if (video.hasAttribute('src')) {
+          check(video.ended && video.src === original, 'Decoder reloaded outside the original natural EOF')
+          holdReady = true
+          restarts++
+        }
+        load()
+      }
+      Object.defineProperty(video, 'readyState', { configurable: true, get: () => holdReady ? 0 : ready.call(video) })
+      for (const [index, op] of (['pause', 'stop', 'close'] as const).entries()) {
+        const epoch = index + 2
+        await send({ op: 'play', id: 7, epoch })
+        await until(() => holdReady && restarts === index + 1)
+        const received = new Promise<void>((resolve) => {
+          const observe = ({ data }: MessageEvent<VideoRequest>) => {
+            if (data.command?.op !== op) return
+            channel.port1.removeEventListener('message', observe)
+            resolve()
+          }
+          channel.port1.addEventListener('message', observe)
+        })
+        const waiting = op === 'close' ? rejected(send({ op: 'inspect', id: 7, epoch })) : undefined
+        // A direct host may reuse its epoch. Stop must still win the race.
+        const outcome = send({ op, id: 7, epoch })
+        await received
+        holdReady = false
+        const result = await outcome
+        if (op === 'close') {
+          check((await waiting!).includes('cancelled') && !video.isConnected && !urls.size && !audio.size,
+            'Closing a reloading movie did not cancel its waiter and release the graph')
+        } else {
+          check(result.snapshot?.status === op && result.snapshot.position === 0 && video.paused &&
+            video.playbackRate === 2 && video.src === original && audio.size === 1 && urls.size === 1,
+          'Reload lost the stopped clock, graph or playback settings')
+        }
+        check(plays === index + 1 && !cueEvents.length, 'A stale loop restarted playback or notified the game')
+        cueEvidence.push({ op, plays, restarts, status: result.snapshot?.status, position: result.snapshot?.position })
+      }
     } else if (name === 'paused-layer-recovery') {
       const timeline = await readVideoTimeline(bytes)
       if (!timeline || timeline.times.length !== 18) throw new Error('Expected the real 18-frame colour movie')

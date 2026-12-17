@@ -326,7 +326,7 @@ export class PortVideoBackend implements VideoBackend {
         checkpoint()
         let result: VideoResult
         try {
-          result = await this.send({ ...outgoing, timeline }, outgoing.bytes instanceof Uint8Array ? undefined : () => {
+          result = await this.send({ ...outgoing, timeline, converted: convertedCharge > 0 }, outgoing.bytes instanceof Uint8Array ? undefined : () => {
             if (this.closed || this.openings.get(id) !== ticket) return
             // Same epoch retirement cannot close a later graph. Do not wait for
             // the lost open reply; the host processes close while open awaits IO.

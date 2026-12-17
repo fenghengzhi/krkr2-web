@@ -6,6 +6,8 @@
 
 当前已跑通真实 TJS 脚本、异步资源读取、XP3/ZIP、图层/像素、浏览器文字、KAGParser、输入/焦点/模态、计时调度、菜单、Wave/MIDI 声音和 MP4 视频。图形部分包含 26 种像素运算、子树透明度、三种内置转场、截图/缩放/仿射、BMP/PNG/TLG 存档与图像缓存；原有 KAG 已跑通对话/选择、历史记录、转场、缩略图保存和刷新读档。**完整图形与系统 API、流式媒体、旧视频编码及商业游戏兼容仍未完成。** 详细行为与限制见 [当前兼容范围](docs/compatibility/current.md)。
 
+第 229 批修订暂停过场的换轨和定位、旧影片循环时的配音，以及连续声音标签的处理。大影片无法打开临时目录时会提示检查站点存储。改动等待托管验证。[229 实现与六份历史报告](docs/decisions/229-movie-loops-and-label-delivery.md)
+
 第 228 批为光盘启动的游戏加入只读外置 XP3 补丁，修订暂停过场定位和准备播放后的画面。改动等待托管验证。[228 使用方法与 Firefox 报告](docs/decisions/228-boot-disc-patches-and-paused-video.md)
 
 第 227 批修订剧情脚本对象释放和中断时机、过场切换配音、首帧恢复和旋转字幕。修订等待托管验证。[227 实现与原版对照](docs/decisions/227-returned-registers-and-cutscene-audio.md)

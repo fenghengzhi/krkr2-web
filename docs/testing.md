@@ -2,6 +2,8 @@
 
 本项目的测试和可执行验证探测统一在 GitHub 托管 runner 上运行。本地只进行开发与代码检查，不运行 Node 测试、Playwright、专项探测或 `npm run check`，也不使用本机 self-hosted runner。
 
+第 229 批起，Firefox 和 WebKit 的普通、游戏库套件增加分组，精简的 `browser-log-*` 也包含 `browser-job.json`。游戏专项增加 `game-event-cleanup.tap`，检查 512 个声音标签、回调释放、媒体关闭与转码标识。普通浏览器套件另查实际换轨画面、第二轮配音和大文件的存储权限。[229 验收与历史缺项](decisions/229-movie-loops-and-label-delivery.md)
+
 第 228 批的 `game-patches-and-conditional-music.tap` 增加启动盘补丁、换盘和重开检查，`game-mouse-and-movie.tap` 增加暂停解码器的同位置重试。游戏库作业另用原版 KAG 读取补丁并核对重开后的书签字节。大型 AVI 的 `large-dib` 附件包含实际视频定位和画面回调注册记录。[228 验收与历史失败](decisions/228-boot-disc-patches-and-paused-video.md)
 
 第 227 批的游戏专项单独保留 `game-register-lifetime.tap`，包含寄存器、对象释放、KAG 中断和条件分支检查。需同时核对原生 AddressSanitizer、UndefinedBehaviorSanitizer 和 ThreadSanitizer 作业，Node 的 Asyncify 与 JSPI 记录、Windows 原版及 Web 的 KAG 字典报告，以及实际游戏按钮和音视频回放。单项结果不代表整批通过。[227 验收范围](decisions/227-returned-registers-and-cutscene-audio.md)
@@ -251,7 +253,7 @@ Windows ERI 对照分两组。手工输入的结果存入 `original-eri-referenc
 | 作业                       | 范围                                                                 |
 | -------------------------- | -------------------------------------------------------------------- |
 | Node                       | `tests/conformance`、`tests/integration`，含真实 WASM                |
-| Browser × 10               | 三浏览器 × 三套件共九个逻辑组合；仅 WebKit 常规套件分为两个作业      |
+| Browser × 28               | Chromium 6 组，Firefox 和 WebKit 各 11 组，共九个浏览器与套件组合    |
 | Chromium trusted lifecycle | 独立浏览器进程的真实隐藏、恢复、冻结与取消                           |
 | Direct runtime             | 三浏览器 × Asyncify/JSPI，直接验证 compile、转储、调用栈、异常和取消 |
 | All tests                  | 要求所有上述作业成功；失败、取消或跳过均不能通过汇总门槛             |
@@ -260,15 +262,25 @@ Chromium/Firefox 套件使用 Ubuntu 24.04，WebKit 套件使用 GitHub 托管�
 
 Playwright 1.63 的 Linux WebKit 在本次云端检查中不能创建 Worker WebGL2，即使使用 Xvfb 也失败。其上游版本的 [OffscreenCanvas 创建路径](https://github.com/WebKit/WebKit/blob/4d05d732e5a84f32675bef4cc135a2e7a9269a87/Source/WebCore/html/OffscreenCanvas.cpp) 受 `allowWebGLInWorkers` 控制，[Cocoa 配置](https://github.com/WebKit/WebKit/blob/4d05d732e5a84f32675bef4cc135a2e7a9269a87/Source/WTF/wtf/PlatformEnableCocoa.h) 启用了该能力。因此 WebKit 图形和持久场景放在 macOS 上验证；不需要渲染的直接 WASM 探测仍覆盖 Linux WebKit。这不表示 Linux GTK WebKit 可以运行当前播放器。
 
-浏览器和套件形成十个独立作业，一个组合失败不会取消其他组合。WebKit 常规套件使用 [Playwright 分片](https://playwright.dev/docs/test-sharding) `--shard=1/2` 和 `--shard=2/2`，分别在两个托管 macOS runner 执行，每片仍为 1 个 worker；不启用 `fullyParallel`，保留文件内原有顺序。分片按测试分组分配，不能据此假定两片用例数或耗时严格相等。游戏库、PWA、Chromium 和 Firefox 套件保持未分片，九个逻辑组合的用例集合不变。正常完整运行由 14 个 job 变为 15 个，浏览器能力预检由 9 次变为 10 次；这不增加工作流触发频率。All tests 必须等待两个分片及其余作业全部成功。
+第 229 批起，[Playwright 分片](https://playwright.dev/docs/test-sharding)按下表分配给独立的 GitHub 托管 runner。一次推送仍只发起一批。普通和游戏库作业上限为 75 分钟，PWA 为 45 分钟。保持文件内顺序，未开启 `fullyParallel`。分组的用例数和耗时可能不同。任何一组失败都不会取消其他组，汇总作业要求全部成功。
 
-每个作业完成后立即上传报告，不必等待同一浏览器的其他套件；GitHub reporter 同时提供错误注释。保留现有用例断言、超时和零自动重试。Chromium、Firefox 与原生生命周期使用 2 个 worker。在相同构建和 macOS 镜像上，媒体启动诊断双并发 6 次有 2 次失败，单并发 6 次全部通过；记录显示争用期间 Blob 读取和媒体加载明显延迟，见 [双并发记录](https://github.com/fenghengzhi/krkr2-web/actions/runs/34809235409) 和 [单并发对照](https://github.com/fenghengzhi/krkr2-web/actions/runs/34809666778)。原有 WebKit 网络模拟排除仍由 PWA 配置明确控制。
+| 浏览器 | 普通 | 游戏库 | PWA | 每组 worker 数 |
+| --- | ---: | ---: | ---: | ---: |
+| Chromium | 4 | 1 | 1 | 2 |
+| Firefox | 8 | 2 | 1 | 1 |
+| WebKit | 8 | 2 | 1 | 1 |
+
+早期的分片记录仅适用于当时的工作流。浏览器和套件形成十个独立作业，一个组合失败不会取消其他组合。WebKit 常规套件使用 [Playwright 分片](https://playwright.dev/docs/test-sharding) `--shard=1/2` 和 `--shard=2/2`，分别在两个托管 macOS runner 执行，每片仍为 1 个 worker；不启用 `fullyParallel`，保留文件内原有顺序。分片按测试分组分配，不能据此假定两片用例数或耗时严格相等。游戏库、PWA、Chromium 和 Firefox 套件保持未分片，九个逻辑组合的用例集合不变。正常完整运行由 14 个 job 变为 15 个，浏览器能力预检由 9 次变为 10 次；这不增加工作流触发频率。All tests 必须等待两个分片及其余作业全部成功。
+
+每个作业完成后立即上传报告，不必等待同一浏览器的其他套件；GitHub reporter 同时提供错误注释。保留现有用例断言、超时和零自动重试。早期 Chromium、Firefox 与原生生命周期使用 2 个 worker。在相同构建和 macOS 镜像上，媒体启动诊断双并发 6 次有 2 次失败，单并发 6 次全部通过；记录显示争用期间 Blob 读取和媒体加载明显延迟，见 [双并发记录](https://github.com/fenghengzhi/krkr2-web/actions/runs/34809235409) 和 [单并发对照](https://github.com/fenghengzhi/krkr2-web/actions/runs/34809666778)。原有 WebKit 网络模拟排除仍由 PWA 配置明确控制。
 
 每个作业上传日志、JSON 报告以及可用的失败截图/trace，配置保留 90 天（仍受仓库／组织上限约束）。`test-build` 含 commit、run ID 和运行次数，另含带哈希的 WASM manifest 与离线发布清单。Actions 详情页的 Artifacts 可下载这些文件；需要长期保存的阶段证据应另行归档。原件缺失、取消或未报告均不计为通过。
 
 107 起，主 workflow 使用 `cancel-in-progress: false` 与 `queue: max` 保留等待中的批次；仍按大批推送、下轮取回结果，不实时轮询。消息表的四项生成／C++ 语法预检在内核缓存之前执行。独立菜单生命周期诊断用同次构建，在 default／liftoff-only 两模式下各固定三次执行原二十四个定义，并保留完整日志与可取得的原 core；它不增加普通测试定义，也不能用有限重复通过来证明历史堆崩溃已解决。
 
-两个 WebKit 常规产物分别命名为 `browser-results-webkit-browser-shard-1-of-2` 和 `browser-results-webkit-browser-shard-2-of-2`，其余产物名称保持原样。每份浏览器产物的 `out/ci/browser-job.json` 记录 project、suite、shard/index/total、worker 数、commit、run ID、attempt 和实际还原的 build-info；未分片的 shard 字段为 null。两片均通过 `prepare-tests` 获取同次运行的唯一 `test-build`。归档时保留独立目录、作业日志、JSON、trace 和原生崩溃清单，不能覆盖合并同名 `results.json`，也不能用一片成功替代完整 WebKit 结果。取消、超时、未报告或缺失结果仍分别记录；历史未分片产物与数字保持原样。首次分片运行尚未完成验证，不能提前声称解决了超时。
+每个分组从 `prepare-tests` 获取同次运行的 `test-build`。完整报告和精简日志使用相同的浏览器、套件和分片后缀，例如 `browser-results-webkit-browser-shard-1-of-8` 和 `browser-log-firefox-library-shard-2-of-2`。按提交、运行次数和分组分别保存附件，核对 `browser-job.json` 内实际还原的构建信息。用例完成数和作业状态分别记录。增加分组是否足以完成长套件仍待验证。
+
+早期两分片阶段的归档说明保留如下。两个 WebKit 常规产物分别命名为 `browser-results-webkit-browser-shard-1-of-2` 和 `browser-results-webkit-browser-shard-2-of-2`，其余产物名称保持原样。每份浏览器产物的 `out/ci/browser-job.json` 记录 project、suite、shard/index/total、worker 数、commit、run ID、attempt 和实际还原的 build-info；未分片的 shard 字段为 null。两片均通过 `prepare-tests` 获取同次运行的唯一 `test-build`。归档时保留独立目录、作业日志、JSON、trace 和原生崩溃清单，不能覆盖合并同名 `results.json`，也不能用一片成功替代完整 WebKit 结果。取消、超时、未报告或缺失结果仍分别记录；历史未分片产物与数字保持原样。首次分片运行尚未完成验证，不能提前声称解决了超时。
 
 ## 远程运行
 

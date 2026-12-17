@@ -100,6 +100,11 @@ function legacyAction(action){
  Debug.message("legacy-action:"+legacyIndex+":"+action+":"+legacyMovie.status);
 }
 function legacyState(){return [legacyIndex,legacyMovie.status,legacyMovie.frame,legacyMovie.position,legacyPrepareCount,legacyDropped].join("|");}
+function legacyLoops(){
+ var result=[];
+ for(var i=0;i<legacyEvents.count;i++)if(legacyEvents[i].indexOf("period:0:")==0)result.add(legacyEvents[i]);
+ return result.join("|");
+}
 var legacyLabels=["Next","Red frame","Green frame","Blue seek","Prepare","Play","Pause","Stop"],legacyButtons=[];
 for(var i=0;i<8;i++){
  var button=new Layer(legacyWindow,legacyRoot);button.setPos((i%4)*50,72+(i\4)*28,48,24);

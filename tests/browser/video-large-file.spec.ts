@@ -2,7 +2,10 @@ import { mkdtemp, rm } from 'node:fs/promises'
 import { execFileSync } from 'node:child_process'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { mergeTests, type Page, type TestInfo } from '@playwright/test'
 import { test, expect, observeVideoFrames } from '../helpers/video-presentation-browser.ts'
+import { test as profileTest } from '../helpers/library-browser.ts'
+import { installVideoSeekRegistrations, observeVideoSeekRegistrations } from '../helpers/video-seek-registration.ts'
 import { installVideoAudioProbe, observeVideoAudio, observeVideoMedia } from '../helpers/video-audio-probe.ts'
 import { largeVideoGame } from '../helpers/large-video-game.ts'
 import { largeVideoDisc } from '../helpers/large-video-disc.ts'
@@ -27,11 +30,17 @@ button.onClick=function(){
 report();
 `
 
-for (const mode of ['loose', 'xp3', 'disc', 'raw-cue', 'deflated-zip']) for (const backend of ['asyncify', 'jspi'])
-  test(`${backend}/${mode}: play a two-track movie whose packets and index are past 144 MiB`, async ({ page }, info) => {
-    test.setTimeout(120000)
+// Only raw sectors and compressed files require an actual writable OPFS
+// profile. Keep contiguous file/XP3/ISO playback in an ephemeral context.
+const stagedTest = mergeTests(test, profileTest)
+for (const mode of ['loose', 'xp3', 'disc', 'raw-cue', 'deflated-zip']) for (const backend of ['asyncify', 'jspi']) {
+  const staged = mode === 'raw-cue' || mode === 'deflated-zip'
+  const title = `${backend}/${mode}: play a two-track movie whose packets and index are past 144 MiB`
+  const scenario = async ({ page }: { page: Page }, info: TestInfo) => {
+    info.setTimeout(120000)
     await installVideoAudioProbe(page)
     await installVideoSourceObservation(page)
+    await installVideoSeekRegistrations(page)
     await observeVideoFrames(page)
     await page.goto('/?backend=' + backend)
     test.skip(backend === 'jspi' && !await page.evaluate(() => 'Suspending' in WebAssembly), 'JSPI unavailable')
@@ -40,7 +49,6 @@ for (const mode of ['loose', 'xp3', 'disc', 'raw-cue', 'deflated-zip']) for (con
     const canvas = page.locator('canvas[data-window-id]').first()
     try {
       const disc = mode === 'disc' || mode === 'raw-cue'
-      const staged = mode === 'raw-cue' || mode === 'deflated-zip'
       const asset = disc
         ? await largeVideoDisc(directory, game.replace('film.open("cutscene.mp4")', 'film.open("D:/MOVIE.MP4")'), mode === 'raw-cue')
         : await largeVideoGame(directory, mode === 'xp3', game)
@@ -129,7 +137,7 @@ for (const mode of ['loose', 'xp3', 'disc', 'raw-cue', 'deflated-zip']) for (con
         await expect(page.getByText('cutscene-closed', { exact: true })).toBeVisible()
         await expect.poll(temporarySizes).toEqual([])
       }
-      await page.locator('#stop').click()
+      await page.locator('#stop').press('Enter')
       await expect(page.locator('#status')).toHaveText('待机')
       await expect(page.locator('video')).toHaveCount(0)
       const stopped = await observeVideoAudio(page)
@@ -139,7 +147,11 @@ for (const mode of ['loose', 'xp3', 'disc', 'raw-cue', 'deflated-zip']) for (con
     } finally {
       try {
         await info.attach('large-cutscene', { body: JSON.stringify({ mode, backend, observations, errors,
+          registrations: await observeVideoSeekRegistrations(page),
           media: await observeVideoMedia(page), logs: await page.locator('#logs').innerText() }), contentType: 'application/json' })
       } finally { await rm(directory, { recursive: true, force: true }) }
     }
-  })
+  }
+  if (staged) stagedTest(title, scenario)
+  else test(title, scenario)
+}

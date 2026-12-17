@@ -47,6 +47,7 @@ test('legacy movie conversion retains the game name and sends owned MP4 bytes an
       await f.port.command(open(name, bytes, index + 1))
       const outgoing = f.opens.at(-1)!
       assert.equal(outgoing.name, name); assert.deepEqual(outgoing.timeline, timeline)
+      assert.equal(outgoing.converted, true)
       assert(!(outgoing.bytes instanceof Uint8Array)); assert(outgoing.bytes.blob instanceof Blob)
       assert.equal(outgoing.bytes.buffered, true); assert.equal(outgoing.bytes.blob.type, 'video/mp4')
       assert.deepEqual(new Uint8Array(await outgoing.bytes.blob.arrayBuffer()), encoded)
@@ -66,6 +67,7 @@ test('MP4 and WebM stored under a legacy name retain their bytes and avoid a cod
     await f.port.command(open('renamed.mpg', webm, 2))
     for (const [index, expected] of [mp4, webm].entries()) {
       const payload = f.opens[index]!.bytes
+      assert.equal(f.opens[index]!.converted, false)
       assert(!(payload instanceof Uint8Array)); assert(payload.blob instanceof Blob)
       assert.equal(payload.buffered, index !== 0); assert.equal(payload.blob.type, index ? 'video/webm' : 'video/mp4')
       assert.deepEqual(new Uint8Array(await payload.blob.arrayBuffer()), Uint8Array.from(expected))

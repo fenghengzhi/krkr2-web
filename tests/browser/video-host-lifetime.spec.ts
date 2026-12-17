@@ -38,6 +38,7 @@ for (const name of [
   'shutdown-failure',
   'cancel-failure',
   'hidden-first-frames',
+  'converted-loop-controls',
   'cue-callback-barrier',
   'switch-pause-clock',
   'switch-audio-duration',
@@ -64,7 +65,8 @@ for (const name of [
         contentType: 'video/mp4',
         body: readFileSync(name === 'switch-pause-clock' || name === 'switch-audio-duration'
           ? resolve('out/verification/video-tracks/numbered-multitrack.mp4')
-          : new URL('../fixtures/video/colors.mp4', import.meta.url)),
+          : new URL(name === 'converted-loop-controls' ? '../fixtures/video/colors-sound.mp4' :
+            '../fixtures/video/colors.mp4', import.meta.url)),
       }),
     )
     await page.goto('/video-host-lifetime.html')
@@ -95,6 +97,10 @@ for (const name of [
     ]).toEqual([0, 0, 0, 0, 0])
     expect(result.messages).toEqual([])
     if (name === 'cue-callback-barrier') expect(result.cueEvidence).toHaveLength(6)
+    if (name === 'converted-loop-controls') {
+      expect(result.createdUrls).toBe(1)
+      expect(result.cueEvidence).toHaveLength(3)
+    }
     if (name === 'switch-pause-clock') expect(result.switchEvidence).toHaveLength(5)
     if (name === 'switch-audio-duration') expect(result.switchEvidence).toHaveLength(2)
     if (name === 'public-seek-index') expect(result.switchEvidence).toHaveLength(3)

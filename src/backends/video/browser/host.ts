@@ -23,7 +23,7 @@ import { selectVideoTimeline } from '../../../formats/video/mp4.ts'
 import { legacyVideoFormat, movieStorageExtension } from '../legacy/format.ts'
 import { VideoEncodedResources, type VideoEncodedSource, type VideoEncodedVariant } from './encoded-source.ts'
 import { VideoSampleHistory, videoSeekTime, videoSeekIndexPending, seekVideoClock, waitForClockPresentation,
-  pausedSeekExcursion, positionPresentationTarget, type ClockPresentationTarget, type ClockPresentationRecovery } from './clock-seek.ts'
+  pausedSeekExcursion, pausedVisibleRetry, frameRetryTarget, positionPresentationTarget, type ClockPresentationTarget, type ClockPresentationRecovery } from './clock-seek.ts'
 import { VideoPeriod } from '../../../engine/media/video-period.ts'
 import { firstFrameRecoveryExcursion, pauseVideoForClock, recoverVideoFirstFrame } from './first-frame-recovery.ts'
 import {
@@ -42,6 +42,8 @@ interface Movie {
   source: VideoEncodedSource
   variant: VideoEncodedVariant
   mime: string
+  converted: boolean
+  loopReload?: Promise<void>
   lastSelectedIndex: number
   presentedTime?: number
   presentedFrames?: number
@@ -342,7 +344,7 @@ export class WebVideoHost {
     attempt(() => this.trimParking())
     if (failed) throw primary
   }
-  private park(movie: Movie): void {
+  private park(movie: Movie, preparing = false): void {
     if (!this.parking) {
       const parking = document.createElement('div')
       parking.className = 'video-parking'
@@ -361,7 +363,10 @@ export class WebVideoHost {
       document.body.append(parking)
       this.parking = parking
     }
-    movie.container.style.visibility = 'hidden'
+    // A track candidate needs a paintable surface through its *last* seek.
+    // Its inert parking parent has zero opacity. Moving the decoder back into
+    // a hidden container after preload can suppress its only paused callback.
+    movie.container.style.visibility = preparing ? 'visible' : 'hidden'
     this.parking.append(movie.container)
   }
   private trimParking(): void {
@@ -647,7 +652,7 @@ export class WebVideoHost {
     this.emit({ type: 'error', message: error instanceof Error ? error.message : String(error) })
   }
   private play(movie: Movie): void {
-    if (movie.disposed || movie.switching || this.isPaused) return
+    if (movie.disposed || movie.switching || movie.loopReload || this.isPaused) return
     const epoch = movie.epoch
     this.arm(movie)
     void movie.element.play().then(
@@ -749,7 +754,7 @@ export class WebVideoHost {
     const epoch = movie.epoch, { exact, resolvedTarget, refreshPaused } = options
     if (!Number.isFinite(time) || time < 0 || time > movie.element.duration)
       throw new Error('Video position is outside the stream')
-    if (exact && !movie.element.seeking && movie.element.readyState >= 2 && movie.element.currentTime === time) return
+    if (exact && !refreshPaused && !movie.element.seeking && movie.element.readyState >= 2 && movie.element.currentTime === time) return
     const target = exact || resolvedTarget ? videoSeekTime(movie.element, time) : await this.seekTarget(movie, time)
     if (movie.disposed || movie.epoch !== epoch) throw new Error('Video seek was closed or superseded')
     if (exact && target !== time) throw new Error('Selected track cannot seek to the current video position')
@@ -783,7 +788,7 @@ export class WebVideoHost {
     current()
     const seek = (milliseconds: number, refreshPaused = false) => exactSeconds === undefined
       ? this.seekSeconds(movie, milliseconds / 1000, { resolvedTarget: true, refreshPaused })
-      : this.seekSeconds(movie, exactSeconds, { exact: true })
+      : this.seekSeconds(movie, exactSeconds, { exact: true, refreshPaused })
     // A true no-op has no seek event or new compositor submission to await.
     if (!movie.element.seeking && movie.element.readyState >= 2 &&
         Math.abs(movie.element.currentTime * 1000 - position) <= 0.00001 &&
@@ -803,23 +808,19 @@ export class WebVideoHost {
     const epoch = movie.epoch
     position = await this.seekTarget(movie, position / 1000) * 1000
     this.current(movie, epoch)
-    const timeline = movie.timeline!, target = positionPresentationTarget(timeline, position),
+    const timeline = movie.timeline!, target = frameSeek && movie.settings.mode !== 1
+      ? frameRetryTarget(timeline, position) : positionPresentationTarget(timeline, position),
       privateSeek = { epoch, position }
     // Only a Layer movie can move the internal decoder without flashing a
     // different image in the game's overlay. Its two bound layers keep their
     // last complete pixels until the actual requested image is available.
-    const recovery: ClockPresentationRecovery | undefined = movie.settings.mode === 1 || movie.settings.mode === 0 ? {
+    const recovery: ClockPresentationRecovery | undefined = movie.settings.mode !== 3 ? {
       schedule: (retry) => this.timeouts.start(1000, retry),
       alternate: () => {
         if (this.isPaused || movie.status === 'play' ||
             movie.element.ownerDocument.visibilityState !== 'visible') return
-        // Reissue a stalled visible seek only at its exact indexed sample.
-        // Never show an adjacent picture or accept seeked as presentation.
-        if (movie.settings.mode === 0) {
-          const video = movie.element
-          return video.paused && !video.seeking && video.readyState >= 2 &&
-            Math.abs(video.currentTime * 1000 - position) <= 0.001 && target.exact(position) ? position : undefined
-        }
+        if (movie.settings.mode === 0 || movie.settings.mode === 2)
+          return pausedVisibleRetry(movie.element, position, target)
         if (movie.settings.mode !== 1) return
         const time = pausedSeekExcursion(movie.element, timeline, position)
         if (time !== undefined) movie.privateSeek = privateSeek
@@ -864,11 +865,12 @@ export class WebVideoHost {
       const previousFrames = movie.presentedFrames ?? 0
       const observations: unknown[] = [{ phase: 'request', position, historicalPresentation,
         current: movie.element.currentTime * 1000, width: expected.width, height: expected.height }]
-      let cancelTimeout = () => {}
+      let cancelTimeout = () => {}, cancelRetry = () => {}, registration = 0
       const done = (error?: unknown) => {
         if (settled) return
         settled = true
         cancelTimeout()
+        cancelRetry()
         if (callback !== undefined) movie.element.cancelVideoFrameCallback(callback)
         movie.abort.signal.removeEventListener('abort', cancel)
         if (error) reject(new Error(`${error instanceof Error ? error.message : String(error)}; retained frame ${JSON.stringify({
@@ -886,9 +888,10 @@ export class WebVideoHost {
         } catch (error) { done(error) }
       }, cancel = () => done(new Error('Video operation cancelled')),
         request = () => {
+          const attempt = ++registration
           callback = movie.element.requestVideoFrameCallback((_now, metadata) => {
+            if (settled || attempt !== registration) return
             callback = undefined
-            if (settled) return
             if (requireFresh && (!Number.isSafeInteger(metadata.presentedFrames) || metadata.presentedFrames <= previousFrames)) {
               request()
               return
@@ -912,9 +915,31 @@ export class WebVideoHost {
         request()
         const seek = exactSeconds === undefined ? this.seek(movie, position) : this.seekSeconds(movie, exactSeconds, { exact: true })
         void seek.then(() => {
+          if (settled) return
           sought = true
           observations.push({ phase: 'seeked', position: movie.element.currentTime * 1000,
             readyState: movie.element.readyState })
+          // Some muted warmups stop producing callbacks at pause even
+          // though seeked arrives. Refresh the exact frozen clock once.
+          // The original image comparison and deadline still own the switch.
+          if (requireFresh && !presented && exactSeconds !== undefined && movie.timeline) {
+            const target = frameRetryTarget(movie.timeline, position)
+            cancelRetry = this.timeouts.start(1000, () => {
+              if (settled || presented || this.isPaused || movie.disposed ||
+                  movie.element.ownerDocument.visibilityState !== 'visible' ||
+                  pausedVisibleRetry(movie.element, position, target) === undefined) return
+              try {
+                sought = false
+                if (callback !== undefined) movie.element.cancelVideoFrameCallback(callback)
+                observations.push({ phase: 'refresh', position })
+                request()
+                void this.seekSeconds(movie, exactSeconds, { exact: true, refreshPaused: true }).then(() => {
+                  sought = true
+                  complete()
+                }, done)
+              } catch (error) { done(error) }
+            })
+          }
           complete()
         }, done)
       } catch (error) { done(error) }
@@ -935,7 +960,7 @@ export class WebVideoHost {
       laterTarget = !!stage.previous && target !== undefined && Number.isFinite(target) && target > 0 &&
         !!movie.timeline && target < movie.timeline.duration && videoFrameAt(movie.timeline, target) > 0
     const ensurePrivatePresentation = () => {
-      if (presentation.element) return
+      if (presentation.element || (stage.previous && movie.container.parentElement === this.parking)) return
       const surface = presentation.element = document.createElement('div')
       surface.className = 'video-presentation-surface'
       surface.inert = true
@@ -1067,7 +1092,7 @@ export class WebVideoHost {
             if (!presented && movie.timeline?.times.length && movie.timeline.times[0]! >= 0) {
               movie.firstFrameRecovery = recoverVideoFirstFrame(element, {
                 schedule: (callback, delay) => this.timeouts.start(delay, callback),
-                replayOnEnded: !!stage.previous,
+                replayOnEnded: !!stage.previous || movie.settings.mode === 1,
                 rearm: requestPresentation,
                 allowed: () => !settled && !presented && !this.closed && !this.isPaused &&
                   element.ownerDocument.visibilityState === 'visible' && !movie.disposed &&
@@ -1092,6 +1117,15 @@ export class WebVideoHost {
         // a fresh real presentation when seeking back, before restoring an
         // initial empty edit's original zero clock. No warmed frame is published.
         const timeline = movie.timeline!, first = Math.max(0, timeline.times[0]!)
+        // A real replay callback may precede seeked on the automatic rewind.
+        // Finish that seek before deciding whether a second frame is needed.
+        // Never reuse a different sample, an old registration or a moving clock.
+        if (replayed && element.paused && element.seeking &&
+            Math.abs(element.currentTime - first / 1000) <= 1e-8 &&
+            movie.presentedTime !== undefined && videoPresentedFrameAt(timeline, movie.presentedTime) === 0) {
+          await this.seekSeconds(movie, first / 1000)
+          this.stageCurrent(stage)
+        }
         const excursion = !stage.previous || replayed
           ? firstFrameRecoveryExcursion(element, timeline, movie.presentedTime) : undefined
         if (excursion !== undefined) {
@@ -1239,6 +1273,7 @@ export class WebVideoHost {
       container.append(element)
       const movie: Movie = { id: stage.id, epoch, windowId: stage.windowId, element, container,
         source: stage.source, variant: stage.variant!, url: stage.variant!.url, mime,
+        converted: stage.previous?.converted ?? false,
         bytes: stage.source.size, lastSelectedIndex: selected, settings: { ...settings }, status: 'stop',
         timeline, mixerMetadata: stage.previous?.mixerMetadata,
         blocked: false, disposed: false, period: new VideoPeriod(settings.periodEventFrame, stage.previous?.period.past), seeking: false,
@@ -1272,6 +1307,34 @@ export class WebVideoHost {
         this.fail(new Error(`Video playback failed: ${element.error?.message ?? element.error?.code}`))
     }, { signal: movie.abort.signal })
   }
+  private restartLoop(movie: Movie): Promise<void> {
+    const { element, timeline } = movie
+    if (!element.ended || movie.settings.mode !== 1 || !movie.converted || !timeline?.audioStreams)
+      return this.seek(movie, 0)
+    // A zero seek after natural EOF can feed the *previous* AAC tail to
+    // Web Audio on the next pass. Restart the decoder from the same verified
+    // Blob. The two game Layers retain their last pixels and there is still
+    // just one element, one audio graph and one encoded-source lease.
+    this.cancelFrame(movie)
+    movie.seeking = true
+    const width = element.videoWidth, height = element.videoHeight
+    movie.loopReload = this.wait(movie, 'loadeddata', () => element.readyState >= 2 && !element.seeking,
+      () => element.load(), 100, 'Looping video did not reload its first sample').then(() => {
+      if (movie.disposed) throw new Error('Video operation cancelled')
+      if (element.videoWidth !== width || element.videoHeight !== height || !Number.isFinite(element.duration) ||
+          !Number.isFinite(element.currentTime) || (element.currentTime !== 0 && Math.abs(element.currentTime - videoSeekTime(element, 0)) > 1e-6))
+        throw new Error('Looping video did not return to the opening clock and dimensions')
+      element.playbackRate = movie.settings.playRate
+      element.preservesPitch = false
+      movie.seenSamples.dispose()
+      movie.seenSamples = new VideoSampleHistory(timeline.times.length)
+      movie.presentedFrames = movie.presentedTime = undefined
+    }).finally(() => {
+      movie.seeking = false
+      movie.loopReload = undefined
+    })
+    return movie.loopReload
+  }
   private finishPlayback(movie: Movie): void {
     if (movie.disposed || movie.seeking || movie.status !== 'play') return
     // Wait for the game callback/cue, not its separate screen receipt: disabled
@@ -1281,7 +1344,7 @@ export class WebVideoHost {
       const epoch = movie.epoch,
         active = () => !movie.disposed && this.movies.get(movie.id) === movie &&
           movie.epoch === epoch && movie.status === 'play'
-      void this.seek(movie, 0).then(() => {
+      void this.restartLoop(movie).then(() => {
         if (!active()) return
         movie.period.rewind()
         this.emit({ type: 'period', id: movie.id, epoch: movie.epoch, snapshot: this.snapshot(movie), reason: 0 })
@@ -1337,6 +1400,7 @@ export class WebVideoHost {
       stage.variant = variant
       this.stageCurrent(stage)
       const movie = this.createMovie(stage, command.epoch, command.settings, timeline, mime, selected)
+      movie.converted = command.converted === true
       // Legacy direct hosts do not supply the object latch. Their initial
       // setting is equivalent to setting a cue on an unopened frame-zero graph.
       movie.period.past = command.periodEventPast ?? (command.settings.periodEventFrame <= 0)
@@ -1413,7 +1477,7 @@ export class WebVideoHost {
       stage.variant = variant
       this.stageCurrent(stage)
       candidate = this.createMovie(stage, stage.epoch, settings, timeline, movie.mime, index)
-      this.park(candidate)
+      this.park(candidate, true)
       const skippedRestore = await this.loadMovie(candidate, clockSeconds)
       this.stageCurrent(stage)
       // encoded.select keeps this same video track, sample times and payloads.
@@ -1581,6 +1645,18 @@ export class WebVideoHost {
     let movie = this.get(command.id)
     const events: VideoEvent[] = []
     if (command.epoch < movie.epoch) throw new Error('Video operation was superseded')
+    if (movie.loopReload) {
+      // Stop and Pause revoke the old playback epoch before the pending
+      // reload can restart sound. Close, cancellation and replacement Open
+      // already bypass this wait and abort it through disposeMovie.
+      if (command.op === 'stop' || command.op === 'pause') {
+        movie.epoch = command.epoch
+        movie.status = command.op
+      }
+      await movie.loopReload
+      this.current(movie)
+      if (command.epoch < movie.epoch) throw new Error('Video operation was superseded')
+    }
     const opening = this.stages.get(movie.id)
     if (opening && !opening.previous)
       throw new Error('Video is still opening; only close or replacement open is available')

@@ -86,7 +86,7 @@ export function recoverVideoFirstFrame(video: StartupVideo, options: {
   /** The private open has completed a real forward seek across its initial
    * empty edit and is still paused at its first sample, without any rVFC. */
   initialSampleSeek?(): boolean
-  /** Only a private track replacement may replay an exhausted warmup. */
+  /** A private replacement or hidden Layer may replay an exhausted warmup. */
   replayOnEnded?: boolean
   /** Register on the now loaded decoder before its one permitted replay. */
   rearm?(): void

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { readVideoTimeline } from '../../src/formats/video/mp4.ts'
 import { hasClockAlignedPresentation, VideoSampleHistory, videoSeekTime, videoSeekIndexPending, seekVideoClock, waitForClockPresentation, pausedSeekExcursion, positionPresentationTarget,
-  type ClockPresentationSource, type ClockPresentationTarget } from '../../src/backends/video/browser/clock-seek.ts'
+  pausedVisibleRetry, frameRetryTarget, type ClockPresentationSource, type ClockPresentationTarget } from '../../src/backends/video/browser/clock-seek.ts'
 import type { VideoTimeline } from '../../src/engine/ports/video.ts'
 import { videoFrameAt, videoPresentedFrameAt, videoReportedFrameAt } from '../../src/engine/media/video-time.ts'
 
@@ -266,6 +266,23 @@ test('Prepare refreshes a settled zero clock once without replacing a pending se
     }, true)
     assert.deepEqual(writes, mode === 'settled' ? [0] : [], mode)
   }
+})
+
+test('mixer and overlay refreshes keep the exact stopped clock including a truncated 12 fps frame', () => {
+  const timeline = sourceClock(Array.from({ length: 72 }, (_, i) => i * 1000 / 12), 6000).timeline
+  for (const position of [833.3333, 3000]) {
+    const video = { currentTime: position / 1000, paused: true, readyState: 4, seeking: false }
+    const target = frameRetryTarget(timeline, position)
+    assert.equal(pausedVisibleRetry(video, position, target), position)
+    assert(target.contains(position === 3000 ? 3000 : 833.333))
+    assert(!target.contains(position === 3000 ? 0 : 750))
+    for (const change of [{ paused: false }, { readyState: 1 }, { seeking: true }, { currentTime: 0 }])
+      assert.equal(pausedVisibleRetry({ ...video, ...change }, position, target), undefined)
+  }
+  const before = positionPresentationTarget(timeline, 833.3333)
+  assert(before.contains(750))
+  assert(!before.exact(833.3333))
+  assert(!frameRetryTarget(timeline, 834).exact(834))
 })
 
 test('a stalled visible frame seek repeats in place and requires a new submission at the requested sample', async () => {

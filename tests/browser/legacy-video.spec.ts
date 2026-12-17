@@ -207,18 +207,24 @@ for (const group of [
         traces.push({ file: item.file, prepare: events })
         await info.attach(item.file + '-prepared', { body: await canvas.screenshot({ timeout: 5000 }), contentType: 'image/png' })
         await click(5); await activate()
-        const played = await canvas.evaluate(async (node) => {
+        const played = await canvas.evaluate(async (node, checkLoop) => {
           const stage = node as HTMLCanvasElement, video = document.querySelector<HTMLVideoElement>('video[data-video-id]')!,
             sample = new OffscreenCanvas(stage.width, stage.height), context = sample.getContext('2d', { willReadFrequently: true })!,
             records: { time: number; paused: boolean; color: number[]; audio: VideoAudioObservation }[] = [], end = performance.now() + 6000
-          while (performance.now() < end && records.length < 160) {
+          let reachedEnd = false, looped = false
+          // Retain the original six-second capture. Also observe the second
+          // opening even when reloading the decoder takes an extra moment.
+          while (records.length < 200 && performance.now() < end + 4000) {
+            if (performance.now() >= end && (!checkLoop || looped && video.currentTime >= 1.4)) break
+            if (video.currentTime >= 3.3) reachedEnd = true
+            if (reachedEnd && video.currentTime < 1) looped = true
             context.drawImage(stage, 0, 0)
             records.push({ time: video.currentTime, paused: video.paused, color: [...context.getImageData(48, 32, 1, 1).data],
               audio: (window as unknown as ObservedWindow).videoAudioObservation() })
             await new Promise((resolve) => setTimeout(resolve, 50))
           }
           return records
-        })
+        }, item.audio)
         readings.push({ file: item.file, played })
         const intervals = item.audioOffset ? [[1.05, 1.35, 0, 440], [2.15, 2.55, 1, 660], [3.35, 3.65, 2, 880]] as const
           : [[.75, 1.3, 0, 440], [1.9, 2.45, 1, 660], [3.1, 3.65, 2, 880]] as const
@@ -242,6 +248,21 @@ for (const group of [
             silent = played.filter((sample) => sample.time >= low && sample.time <= high && !sample.paused)
           expect(silent.length).toBeGreaterThanOrEqual(2)
           for (const sample of silent) expect(sample.audio.graphs[0]!.peak).toBeLessThan(.005)
+          const lastScene = played.findIndex(sample => sample.time >= 3.3)
+          const replay = played.findIndex((sample, i) => i > lastScene && sample.time < 1)
+          expect(lastScene).toBeGreaterThanOrEqual(0)
+          expect(replay).toBeGreaterThan(lastScene)
+          const head = played.slice(replay).filter(sample => !sample.paused)
+          const [start, end] = intervals[0]
+          // The assertions above check every pass. Require enough samples
+          // from the replay independently, including the silent lead-in.
+          expect(head.filter(sample => sample.time >= low && sample.time <= high).length).toBeGreaterThanOrEqual(2)
+          expect(head.filter(sample => sample.time >= start && sample.time <= end).length).toBeGreaterThanOrEqual(2)
+          const loops = (await read('legacyLoops()')).split('|')
+          expect(loops).toHaveLength(1)
+          expect(loops[0]).toMatch(/^period:0:play:/)
+          expect((await observeVideoAudio(page)).liveUrls).toBe(1)
+          traces.push({ file: item.file, replay, loops })
         }
         await click(7)
         await expect(page.getByText(`legacy-action:${index}:7:stop`, { exact: true })).toBeVisible()

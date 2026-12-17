@@ -122,6 +122,9 @@ export class SoundService {
   get pendingCloses(): number {
     return this.closes.size
   }
+  get needsCloseCheckpoint(): boolean {
+    return !!(this.closes.size || this.closeErrors.length)
+  }
   private cancelEvents(sound: Sound): void {
     sound.version++
     this.cancelQueued(sound)

@@ -179,6 +179,24 @@ export interface ClockPresentationRecovery {
   contains(mediaTime: number): boolean
 }
 
+/** Overlay and mixer pictures are visible while paused. Only reissue a
+ * settled seek at the exact same indexed sample, never a neighbouring one. */
+export function pausedVisibleRetry(video: Pick<HTMLVideoElement, 'paused' | 'seeking' | 'readyState' | 'currentTime'>,
+  position: number, target: ClockPresentationTarget): number | undefined {
+  if (video.paused && !video.seeking && video.readyState >= 2 &&
+      Math.abs(video.currentTime * 1000 - position) <= 0.001 && target.exact(position)) return position
+}
+
+/** SetFrame truncates to 100 ns. At 12 fps, frame 10 requests 833.3333 ms,
+ * just before the rational PTS. A repeat at that unchanged clock may receive
+ * the uniquely rounded PTS. Time-based seeks retain their half-open intervals. */
+export function frameRetryTarget(timeline: VideoTimeline, position: number): ClockPresentationTarget {
+  const sample = videoPresentedFrameAt(timeline, position)
+  if (sample === undefined) return positionPresentationTarget(timeline, position)
+  const exact = (time: number) => videoPresentedFrameAt(timeline, time) === sample
+  return { exact, contains: exact }
+}
+
 export function waitForClockPresentation(
   video: HTMLVideoElement,
   position: number,

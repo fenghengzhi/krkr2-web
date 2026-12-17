@@ -95,6 +95,8 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true]) 
         expect(after.screen).toEqual(before.screen)
         expect(after.production?.source).not.toBe(before.production?.source)
         expect((await gate()).frames.some((frame) => frame.mode === mode && frame.counter > 0)).toBe(true)
+        for (const seek of (await gate()).seeks.filter(entry => entry.mode === mode))
+          expect(seek).toMatchObject({ private: true, visibility: 'visible', parkingOpacity: '0' })
         if (replay) {
           const observed = await gate()
           expect(observed.ends).toHaveLength(1)

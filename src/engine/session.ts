@@ -2547,6 +2547,15 @@ export class EngineSession {
         this.parkCheckpoint(checkpoint)
         return { kind: 'value', value: 0n }
       }
+      // A short SLI loop can post hundreds of labels per second. Keep the
+      // native continuation above for every event (it can run finalizers).
+      // Once inside, skip the empty input pumps and publish/commit round trips
+      // only if there is no receipt, transfer or media cleanup left to settle.
+      if (!checkpoint.tail && !this.eventReceipts.size && !this.inputControllers.ownershipPending &&
+          !this.sounds?.needsCloseCheckpoint && !this.videos?.needsCloseCheckpoint) {
+        this.checkpoints.delete(id)
+        return { kind: 'value', value: 0n }
+      }
       return { kind: 'value', value: 1n }
     }
     if (operation === 'Checkpoint.ownership')

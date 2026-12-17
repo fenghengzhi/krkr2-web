@@ -101,6 +101,8 @@ export type VideoCommand =
       bytes: Uint8Array | VideoBlobPayload
       name: string
       settings: VideoSettings
+      /** The port produced a new MP4, including legacy QuickTime audio. */
+      converted?: boolean
       periodEventPast?: boolean
       /** Object-owned Prepare latch; the graph only tags actual frame events. */
       prepareToken?: number

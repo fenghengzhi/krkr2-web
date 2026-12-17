@@ -119,6 +119,9 @@ export class VideoService {
   get pendingCloses(): number {
     return this.closes.size
   }
+  get needsCloseCheckpoint(): boolean {
+    return !!(this.closes.size || this.closeErrors.length)
+  }
   /** Native continuations: they invoke retained TJS closures on the existing
    * VM stack, never enter the runtime from a suspended host import. */
   continuation(operation: string, args: ScriptValue[]): HostReply | undefined {

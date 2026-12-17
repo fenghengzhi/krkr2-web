@@ -29,7 +29,7 @@ export interface FirstFrameRecoveryGate {
     ended: boolean; source: string }>
   ends: Array<{ paused: boolean; ended: boolean; trusted: boolean; position: number; duration: number; source: string }>
   frames: Array<{ mode: string; time: number; counter: number; at: number; clock: number; phase: 'warmup' | 'target' | 'withheld' }>
-  seeks: Array<{ mode: string; time: number; private: boolean }>
+  seeks: Array<{ mode: string; time: number; private: boolean; visibility: string; parkingOpacity: string | null }>
   blockedRewinds: number
   replayRegistrations: number
   release(): void
@@ -71,7 +71,11 @@ export async function installFirstFrameRecoveryGate(page: Page): Promise<void> {
     Object.defineProperty(HTMLMediaElement.prototype, 'currentTime', { ...currentTime,
       set(value: number) {
         const state = this instanceof HTMLVideoElement && videos.get(this)
-        if (state) gate.seeks.push({ mode: state.mode, time: value, private: !this.hasAttribute('data-video-id') })
+        if (state) {
+          const parking = this.closest('.video-parking')
+          gate.seeks.push({ mode: state.mode, time: value, private: !this.hasAttribute('data-video-id'),
+            visibility: getComputedStyle(this).visibility, parkingOpacity: parking && getComputedStyle(parking).opacity })
+        }
         currentTime.set!.call(this, value)
       },
     })
