@@ -22,6 +22,10 @@ export type WebVideoLifetimeCase =
   | 'switch-pause-clock'
   | 'switch-opening-clock'
   | 'retain-warm-opening'
+  | 'replace-silent-layer'
+  | 'close-rebuilt-layer'
+  | 'reject-rebuilt-audio'
+  | 'rebuilt-deadline'
   | 'switch-audio-duration'
   | 'public-seek-index'
   | 'paused-layer-recovery'
@@ -72,6 +76,9 @@ export async function exerciseWebVideoLifetime(name: WebVideoLifetimeCase, bytes
     heldReceipts: Array<{ serial: number; event: VideoEvent & { type: 'frame' } }> = []
   const switchEvidence: unknown[] = [],
     playClocks: Array<{ element: HTMLMediaElement; position: number }> = []
+  const rebuilding = name === 'replace-silent-layer' || name === 'close-rebuilt-layer' ||
+    name === 'reject-rebuilt-audio' || name === 'rebuilt-deadline'
+  const stalled: { element?: HTMLVideoElement; rebuiltAt?: number; mutedClocks: number[] } = { mutedClocks: [] }
   const partialIndex: { element?: HTMLMediaElement; reads: number; presented: boolean } = { reads: 0, presented: false }
   const opening = { reads: 0, writes: [] as number[], first: .166667 }
   let holdReceipt = false
@@ -136,6 +143,20 @@ export async function exerciseWebVideoLifetime(name: WebVideoLifetimeCase, bytes
       if (name === 'switch-pause-clock' || name === 'switch-audio-duration' || name === 'switch-opening-clock') element.muted = true
       audio.add(element)
       connected++
+      if (rebuilding && stalled.element) stalled.rebuiltAt = performance.now()
+      if (rebuilding && (name === 'reject-rebuilt-audio' ? connected === 2 : connected === 1)) {
+        if (!(element instanceof HTMLVideoElement)) throw new Error('Expected a video decoder')
+        stalled.element = element
+        const quality = element.getVideoPlaybackQuality.bind(element)
+        // Reproduce the zero-count paused preload. All moving counters,
+        // timestamps and withheld callbacks come from the real browser.
+        element.getVideoPlaybackQuality = () => element.paused
+          ? { creationTime: performance.now(), totalVideoFrames: 0, droppedVideoFrames: 0, corruptedVideoFrames: 0 }
+          : quality()
+        element.addEventListener('timeupdate', () => {
+          if (!element.paused && element.muted) stalled.mutedClocks.push(element.currentTime)
+        })
+      }
       if (name === 'retain-warm-opening') {
         if (!(element instanceof HTMLVideoElement)) throw new Error('Expected a real video element')
         const clock = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, 'currentTime')!
@@ -262,6 +283,80 @@ export async function exerciseWebVideoLifetime(name: WebVideoLifetimeCase, bytes
         (await rejected(open())).includes('video-insert-primary'),
         'Cleanup replaced insertion error',
       )
+    } else if (rebuilding) {
+      const timeline = await readVideoTimeline(bytes)
+      if (!timeline || timeline.audioStreams !== 2 || timeline.videoStreams !== 1)
+        throw new Error('Decoder recovery needs one real picture and two language tracks')
+      const settings = { ...defaultVideoSettings(), mode: 1 as const, visible: true }
+      const start = () => send({ op: 'open', id: 7, epoch: 1, name: 'numbered.mp4', bytes, timeline, settings })
+      const read = (video: HTMLVideoElement) => {
+        const drawing = new OffscreenCanvas(64, 48).getContext('2d', { willReadFrequently: true })!
+        drawing.drawImage(video, 0, 0)
+        return drawing.getImageData(0, 0, 64, 48).data
+      }
+      if (name === 'reject-rebuilt-audio') {
+        await start()
+        await send({ op: 'pause', id: 7, epoch: 1 })
+        await send({ op: 'seek', id: 7, epoch: 1, position: 1000 })
+        const first = node.querySelector<HTMLVideoElement>('video')!, before = read(first)
+        holdFrames = true
+        const switching = rejected(send({ op: 'set', id: 7, epoch: 2, settings: { ...settings, enabledAudioStream: 1 } }))
+        await until(() => !!stalled.element && held.size === 1)
+        failAudioConnect = true
+        const failure = await switching
+        check(failure.includes('selected-audio-connect') && !failAudioConnect,
+          'The replacement audio connection did not fail as requested')
+        const result = await send({ op: 'inspect', id: 7, epoch: 2 }), after = read(first)
+        check(result.snapshot?.status === 'pause' && result.snapshot.enabledAudioStream === 0 &&
+          result.snapshot.position === 1000 && first.currentTime === 1 && first.isConnected && first.paused &&
+          !first.seeking && before.every((value, i) => value === after[i]) &&
+          !stalled.element!.isConnected && !held.size && !frames.size && urls.size === 1 && audio.size === 1 &&
+          !document.querySelector('.video-parking'), 'Failed decoder replacement changed the committed movie')
+        switchEvidence.push({ failure, snapshot: result.snapshot, comparedBytes: after.length, clocks: stalled.mutedClocks })
+      } else {
+        holdFrames = true
+        const started = performance.now(), loading = start()
+        let settled = false
+        void loading.then(() => { settled = true }, () => { settled = true })
+        await until(() => held.size === 1)
+        const previous = stalled.element!, original = previous.currentSrc, before = read(previous),
+          stale = held.values().next().value!
+        await until(() => connected === 2 && held.size === 1)
+        const next = [...audio][0] as HTMLVideoElement
+        check(!previous.isConnected && !previous.hasAttribute('src') && !audio.has(previous) && audio.size === 1 &&
+          next.isConnected && next !== previous && next.currentSrc === original && urls.has(original) && createdUrls === 1 &&
+          cancelledFrames === 1 && stalled.mutedClocks.some(clock => clock >= .75),
+        'The decoder was not changed in place on the original encoded video')
+        stale.callback(stale.now, stale.metadata)
+        await new Promise<void>((resolve) => setTimeout(resolve, 30))
+        check(!settled && held.size === 1, 'A late callback on the discarded element completed the new opening')
+        const [id, actual] = [...held.entries()][0]!
+        switchEvidence.push({ original, clocks: stalled.mutedClocks, stale: stale.metadata, fresh: actual.metadata })
+        if (name === 'replace-silent-layer') {
+          holdFrames = false
+          frames.delete(id); held.delete(id)
+          actual.callback(actual.now, actual.metadata)
+          const opened = await loading, picture = read(next)
+          check(opened.snapshot?.position === 0 && next.paused && next.currentTime === 0 && !next.seeking &&
+            next.parentElement?.parentElement?.classList.contains('video-plane') &&
+            before.every((value, i) => value === picture[i]) && picture[3] === 255 &&
+            !document.querySelector('.video-presentation-surface'), 'The real opening picture or layer clock changed')
+        } else {
+          const stopped = rejected(loading)
+          if (name === 'close-rebuilt-layer') await send({ op: 'close', id: 7, epoch: 2 })
+          const reason = await stopped, finished = performance.now(), elapsed = finished - started,
+            secondWait = finished - stalled.rebuiltAt!
+          if (name === 'rebuilt-deadline') {
+            check(reason.includes('first frame timed out') && reason.includes('discardedWarmup') &&
+              elapsed >= 14500 && secondWait > 0 && secondWait < 14500 && connected === 2,
+            'A stalled replacement renewed the deadline or started another decoder')
+          } else check(reason.includes('cancelled'), 'Closing the second decoder did not retire its open')
+          actual.callback(actual.now, actual.metadata)
+          check(!next.isConnected && !audio.size && !urls.size && !frames.size && !held.size &&
+            !document.querySelector('.video-presentation-surface'), 'A cancelled or expired rebuild retained resources')
+          switchEvidence.push({ reason, elapsed, secondWait })
+        }
+      }
     } else if (name === 'converted-loop-controls') {
       // The video port's converted payload is ordinary MP4. Hold only the
       // readiness observation during each reload, after a real natural EOF.

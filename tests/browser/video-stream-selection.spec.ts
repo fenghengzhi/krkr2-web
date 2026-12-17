@@ -17,7 +17,7 @@ for (const container of ['multitrack', 'interleaved']) for (const mode of [1, 2]
     const failures: unknown[] = [], readings: unknown[] = []
     let game: Awaited<ReturnType<typeof launchWindowAttention>> | undefined
     await installVideoAudioProbe(page)
-    await installVideoSeekRegistrations(page)
+    await installVideoSeekRegistrations(page, true)
     await installHandoffReadbacks(page)
     await observeVideoFrames(page)
     await page.goto(`/?backend=${backend}`)

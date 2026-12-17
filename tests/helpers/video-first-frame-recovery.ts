@@ -1,6 +1,6 @@
 import type { Page } from '@playwright/test'
 
-export const videoFirstFrameRecoverySource = (replay: boolean) => String.raw`
+export const videoFirstFrameRecoverySource = (replay: boolean, rebuild = false) => String.raw`
 var recoveryWindow=new Window();recoveryWindow.caption="Cutscene recovery";recoveryWindow.setInnerSize(160,80);
 var recoveryRoot=new Layer(recoveryWindow,null);recoveryWindow.add(recoveryRoot);recoveryRoot.setSize(160,80);
 recoveryRoot.holdAlpha=false;recoveryRoot.fillRect(0,0,160,80,0xff102030);
@@ -15,6 +15,7 @@ var recoveryRound=0,recoveryButton=new Layer(recoveryWindow,recoveryRoot);recove
 recoveryButton.setPos(0,56,160,24);recoveryButton.holdAlpha=false;
 recoveryButton.fillRect(0,0,160,24,0xff408060);recoveryButton.visible=true;
 recoveryButton.onClick=function(){
+ ${rebuild ? 'if(global.recoveryRound==1){global.recoveryMovie.play();global.Debug.message("cutscene-resumed:"+global.recoveryMovie.enabledAudioStream);return;}' : ''}
  global.recoveryMovie.enabledAudioStream=${replay ? '0' : 'global.recoveryRound==1?0:1'};
  global.Debug.message("cutscene-recovered:"+global.recoveryRound+":"+global.recoveryMovie.status+":"+global.recoveryMovie.frame);
  global.recoveryRound++;
@@ -22,7 +23,7 @@ recoveryButton.onClick=function(){
 recoveryWindow.visible=true;recoveryWindow.update();Debug.message("cutscene-recovery-ready");
 `
 
-export type RecoveryMode = 'recover' | 'denied' | 'cancel' | 'replay'
+export type RecoveryMode = 'recover' | 'denied' | 'cancel' | 'replay' | 'rebuild'
 export interface FirstFrameRecoveryGate {
   arm: RecoveryMode | undefined
   attempts: Array<{ mode: string; muted: boolean; private: boolean; oldTime: number | null; at: number; gains?: number[];
@@ -32,6 +33,7 @@ export interface FirstFrameRecoveryGate {
   seeks: Array<{ mode: string; time: number; private: boolean; visibility: string; parkingOpacity: string | null }>
   blockedRewinds: number
   replayRegistrations: number
+  progress: { clock: number; total: number; dropped: number; muted: boolean }[]
   release(): void
   late(): void
   pending(): number
@@ -56,7 +58,8 @@ export async function installFirstFrameRecoveryGate(page: Page): Promise<void> {
       videos = new WeakMap<HTMLVideoElement, { mode: RecoveryMode; released: boolean }>(),
       waiting = new Map<number, Waiting>(), late: Waiting[] = []
     let next = -1
-    const gate: FirstFrameRecoveryGate = { arm: undefined, attempts: [], frames: [], ends: [], seeks: [], blockedRewinds: 0, replayRegistrations: 0,
+    const gate: FirstFrameRecoveryGate = { arm: undefined, attempts: [], frames: [], ends: [], seeks: [], progress: [],
+      blockedRewinds: 0, replayRegistrations: 0,
       release() {
         for (const [id, entry] of waiting) if (entry.frame && !entry.cancelled) {
           const state = videos.get(entry.video)!
@@ -84,8 +87,9 @@ export async function installFirstFrameRecoveryGate(page: Page): Promise<void> {
         entry.native = undefined; entry.frame = { now, metadata }
         const state = videos.get(entry.video)!
         gate.frames.push({ mode: state.mode, time: metadata.mediaTime, counter: metadata.presentedFrames, at: now,
-          clock: entry.video.currentTime, phase: state.mode === 'replay' && !state.released ? 'withheld' : 'warmup' })
-        if (state.released && state.mode !== 'cancel' && !entry.cancelled) {
+          clock: entry.video.currentTime, phase: state.mode === 'rebuild' || (state.mode === 'replay' && !state.released)
+            ? 'withheld' : 'warmup' })
+        if (state.released && state.mode !== 'cancel' && state.mode !== 'rebuild' && !entry.cancelled) {
           // Hold only the real zero sample until a genuinely later sample is
           // available. This ensures the old unconditional rewind is exercised.
           if (state.mode === 'recover' && metadata.mediaTime === 0) {
@@ -101,6 +105,11 @@ export async function installFirstFrameRecoveryGate(page: Page): Promise<void> {
       let state = videos.get(this)
       if (!state && gate.arm && !this.hasAttribute('data-video-id')) {
         state = { mode: gate.arm, released: false }; gate.arm = undefined; videos.set(this, state)
+        if (state.mode === 'rebuild') this.addEventListener('timeupdate', () => {
+          if (this.paused || gate.progress.length >= 96) return
+          const { totalVideoFrames, droppedVideoFrames } = quality.call(this)
+          gate.progress.push({ clock: this.currentTime, total: totalVideoFrames, dropped: droppedVideoFrames, muted: this.muted })
+        })
         if (state.mode === 'replay') this.addEventListener('ended', (event) => {
           gate.ends.push({ paused: this.paused, ended: this.ended, trusted: event.isTrusted,
             position: this.currentTime, duration: this.duration, source: this.currentSrc })
@@ -151,6 +160,10 @@ export async function installFirstFrameRecoveryGate(page: Page): Promise<void> {
       // restart of the same naturally ended element can release a real frame.
       if (state.mode === 'replay' && !video.ended) return play.call(video)
       state.released = true
+      // Suppress only this element's callback. The muted playback clock and
+      // quality counters now come straight from the decoder. Any replacement
+      // has a distinct identity and gets the browser's own unmodified rVFC.
+      if (state.mode === 'rebuild') return play.call(video)
       for (const [id, entry] of waiting) if (entry.video === video) {
         if (entry.native !== undefined) cancel.call(video, entry.native)
         entry.frame = undefined

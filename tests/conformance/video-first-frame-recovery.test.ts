@@ -1,7 +1,8 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { canRetainOpeningPicture, firstFrameRecoveryExcursion, firstFrameRecoveryPosition,
-  holdInitialVideoClock, pauseVideoForClock, recoverVideoFirstFrame } from '../../src/backends/video/browser/first-frame-recovery.ts'
+  holdInitialVideoClock, pauseVideoForClock, recoverVideoFirstFrame, watchSilentProgress,
+  type SilentProgress } from '../../src/backends/video/browser/first-frame-recovery.ts'
 import type { VideoTimeline } from '../../src/engine/ports/video.ts'
 
 test('a frozen opening before the first addressable MP4 picture waits for presentation after loadeddata', () => {
@@ -106,6 +107,85 @@ test('the VCD opening returns through the first actual picture before restoring 
   assert.equal(firstFrameRecoveryPosition({ ...video, seekable: { ...video.seekable, end: () => .02 } }, timeline, 0), 20)
   assert.equal(firstFrameRecoveryPosition({ ...video, seekable: { ...video.seekable, length: 0 } }, timeline, 0), first)
   assert.equal(video.currentTime, .05091111111111111)
+})
+
+function silentDecoder() {
+  let allowed = true, throwing = false, reads = 0
+  const progress: SilentProgress[] = []
+  const video = Object.assign(new EventTarget(), {
+    currentTime: 0, muted: true, paused: false, ended: false, seeking: false, readyState: 4,
+    error: null, isConnected: true, total: 0, dropped: 0,
+    ownerDocument: Object.assign(new EventTarget(), { visibilityState: 'visible' as DocumentVisibilityState }),
+    getVideoPlaybackQuality() {
+      reads++
+      if (throwing) throw new Error('Quality unavailable')
+      return { totalVideoFrames: this.total, droppedVideoFrames: this.dropped } as VideoPlaybackQuality
+    },
+  })
+  const close = watchSilentProgress(video, () => allowed, (event) => progress.push(event))
+  return {
+    video, close, progress, reads: () => reads, allow(value: boolean) { allowed = value },
+    denyQuality(value: boolean) { throwing = value },
+    advance(clock: number, total: number, dropped = 0) {
+      Object.assign(video, { currentTime: clock, total, dropped })
+      video.dispatchEvent(new Event('timeupdate'))
+    },
+  }
+}
+
+test('only sustained muted playback without presentation can retire a warmup decoder once', () => {
+  const f = silentDecoder()
+  f.advance(1, 10)
+  f.advance(1.749, 15, 2)
+  f.advance(1.75, 16, 4)
+  assert.equal(f.progress.length, 0)
+  f.advance(1.75, 17, 4)
+  assert.deepEqual(f.progress, [{ from: 1, to: 1.75, frames: 3 }])
+  const reads = f.reads()
+  f.close(); f.close()
+  f.advance(3, 45)
+  assert.equal(f.reads(), reads)
+  assert.equal(f.progress.length, 1)
+})
+
+test('interrupted, dropped and unobservable playback cannot accumulate evidence across the gap', () => {
+  for (const event of ['pause', 'seeking', 'waiting', 'ended', 'emptied', 'visibilitychange', 'permission', 'quality']) {
+    const f = silentDecoder()
+    f.advance(0, 0)
+    if (event === 'visibilitychange') f.video.ownerDocument.dispatchEvent(new Event(event))
+    else if (event === 'permission') { f.allow(false); f.advance(1, 12); f.allow(true) }
+    else if (event === 'quality') { f.denyQuality(true); f.advance(1, 12); f.denyQuality(false) }
+    else f.video.dispatchEvent(new Event(event))
+    f.advance(2, 24)
+    f.advance(2.5, 30)
+    assert.equal(f.progress.length, 0, event)
+    f.advance(3, 36)
+    assert.deepEqual(f.progress, [{ from: 2, to: 3, frames: 12 }], event)
+    f.close()
+  }
+  for (const changed of [{ paused: true }, { seeking: true }, { ended: true }, { muted: false },
+    { isConnected: false }, { readyState: 1 }, { error: { code: 3 } }]) {
+    const f = silentDecoder()
+    f.advance(0, 0)
+    Object.assign(f.video, changed)
+    f.advance(1, 12)
+    assert.equal(f.progress.length, 0)
+    f.close()
+  }
+  const f = silentDecoder()
+  f.advance(0, 0)
+  f.video.ownerDocument.visibilityState = 'hidden'; f.advance(1, 12)
+  f.video.ownerDocument.visibilityState = 'visible'; f.advance(2, 24)
+  f.advance(3, 36, 12)
+  f.advance(4, 5, 6)
+  f.advance(5, NaN)
+  f.advance(6, 12.5)
+  f.advance(NaN, 24)
+  f.advance(8, 25)
+  f.advance(7, 26)
+  f.advance(8, 2)
+  f.close(); f.advance(9, 12)
+  assert.deepEqual(f.progress, [])
 })
 
 function fixture(initialSeek = false, replayOnEnded = false, armError?: Error) {

@@ -10,8 +10,11 @@ import { installVideoAudioChannelProbe, observeVideoAudioChannels } from '../hel
 import { installHandoffReadbacks, captureHandoff } from '../helpers/video-handoff-capture.ts'
 import { compareFirstFrameParents } from '../helpers/video-first-frame-controls.ts'
 
-for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true]) for (const replay of [false, true]) {
-  const scenario = replay ? 'an exhausted audio replacement replays silently once and restores the paused opening image'
+for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
+for (const path of ['recover', 'replay', 'rebuild'] as const) {
+  const replay = path === 'replay', rebuild = path === 'rebuild'
+  const scenario = rebuild ? 'a silent decoder with no delivered frames is replaced without losing the two paused layers'
+    : replay ? 'an exhausted audio replacement replays silently once and restores the paused opening image'
     : 'a stalled cutscene candidate recovers with a real silent frame and preserves the paused game'
   test(`${backend}/${binary ? 'bytecode' : 'source'}: ${scenario}`, async ({ page }, info) => {
     test.setTimeout(90000)
@@ -25,10 +28,10 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true]) 
     const gate = () => page.evaluate(() => {
       const gate = (window as unknown as FirstFrameRecoveryWindow).firstFrameRecoveryGate
       return { attempts: gate.attempts, ends: gate.ends, frames: gate.frames, seeks: gate.seeks, replayRegistrations: gate.replayRegistrations,
-        blockedRewinds: gate.blockedRewinds, pending: gate.pending() }
+        blockedRewinds: gate.blockedRewinds, pending: gate.pending(), progress: gate.progress }
     })
     try {
-      game = await launchWindowAttention(page, backend, binary, videoFirstFrameRecoverySource(replay),
+      game = await launchWindowAttention(page, backend, binary, videoFirstFrameRecoverySource(replay, rebuild),
         [{ name: 'cutscene.mp4', mimeType: 'video/mp4',
           buffer: readFileSync(resolve('out/verification/video-tracks/numbered-multitrack.mp4')) }], true)
       await expect(page.getByText('cutscene-recovery-ready', { exact: true })).toBeVisible()
@@ -51,7 +54,7 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true]) 
           return value
         }, before = await capture()
       expect((await gate()).attempts).toEqual([])
-      const modes: RecoveryMode[] = replay ? ['replay'] : ['recover', 'denied', 'cancel']
+      const modes: RecoveryMode[] = rebuild ? ['rebuild'] : replay ? ['replay'] : ['recover', 'denied', 'cancel']
       if (replay) expect(before.media.position).toBe(0)
       for (const [round, mode] of modes.entries()) {
         await page.evaluate((mode: RecoveryMode) => {
@@ -63,7 +66,7 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true]) 
         expect(attempt.mode).toBe(mode); expect(attempt.private).toBe(true); expect(attempt.muted).toBe(true)
         expect(attempt.gains).toEqual([0, 0]); expect(attempt.oldTime).toBe(before.media.position)
         const finished = page.getByText(`cutscene-recovered:${round}:pause:${replay ? 0 : 10}`, { exact: true })
-        if (mode !== 'recover') {
+        if (mode !== 'recover' && mode !== 'rebuild') {
           await expect(finished).toHaveCount(0)
           const held = await capture()
           expect(held.media).toEqual(before.media); expect(held.paint).toEqual(before.paint)
@@ -94,7 +97,49 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true]) 
         expect(after.media).toEqual(before.media); expect(after.paint).toEqual(before.paint)
         expect(after.screen).toEqual(before.screen)
         expect(after.production?.source).not.toBe(before.production?.source)
-        expect((await gate()).frames.some((frame) => frame.mode === mode && frame.counter > 0)).toBe(true)
+        if (rebuild) {
+          const observed = await gate(), media = await observeVideoMedia(page)
+          const loads = media.events.filter((e) => e.event === 'loadeddata' && e.source === attempt.source)
+          expect(media.dropped).toBe(0)
+          expect(loads).toHaveLength(2)
+          expect(loads[0]!.identity).not.toBe(loads[1]!.identity)
+          expect(media.videos).toHaveLength(1)
+          expect(media.videos[0]!.identity).toBe(loads[1]!.identity)
+          expect(Number(media.videos[0]!.presentedFrames)).toBeGreaterThan(0)
+          expect(observed.progress.every(sample => sample.muted)).toBe(true)
+          expect(observed.progress.some(sample => sample.clock >= .75 && sample.total - sample.dropped >= 3)).toBe(true)
+          expect(observed.pending).toBe(0)
+          expect(after.production?.source).toBe(attempt.source)
+          await page.evaluate(() => (window as unknown as FirstFrameRecoveryWindow).firstFrameRecoveryGate.late())
+          const stable = await capture()
+          expect(stable.media).toEqual(after.media)
+          expect(stable.paint).toEqual(after.paint)
+          expect(stable.production?.source).toBe(attempt.source)
+          const paused = await observeVideoAudioChannels(page)
+          expect(paused.createdGraphs).toBe(3)
+          expect(paused.releasedGraphs).toBe(2)
+          expect(paused.graphs).toHaveLength(1)
+          expect(paused.errors).toEqual([])
+          observations.push({ phase: 'new-decoder', loads, observed, paused })
+          if (await page.locator('#sound-toggle').textContent() === '开启声音')
+            await page.locator('#sound-toggle').press('Enter')
+          await canvas.click({ position: { x: 80, y: 65 } })
+          await expect(page.getByText('cutscene-resumed:1', { exact: true })).toBeVisible()
+          await expect(async () => {
+            const activation = page.getByRole('button', { name: '播放视频', exact: true })
+            if (await activation.isVisible()) await activation.click({ timeout: 500 })
+            const sound = await observeVideoAudioChannels(page), playing = await observeVideoMedia(page)
+            expect(playing.videos).toHaveLength(1)
+            expect(playing.videos[0]!.identity).toBe(loads[1]!.identity)
+            expect(playing.videos[0]!.position).toBeGreaterThan(before.media.position + .2)
+            expect(sound.graphs).toHaveLength(1)
+            for (const channel of sound.graphs[0]!.output) {
+              expect(channel.peak).toBeGreaterThan(.01)
+              expect(Math.abs(channel.frequency - 880)).toBeLessThan(25)
+            }
+            observations.push({ phase: 'resumed', sound, playing: playing.videos })
+          }).toPass({ timeout: 10000 })
+        } else expect((await gate()).frames.some((frame) => frame.mode === mode && frame.counter > 0)).toBe(true)
         for (const seek of (await gate()).seeks.filter(entry => entry.mode === mode))
           expect(seek).toMatchObject({ private: true, visibility: 'visible', parkingOpacity: '0' })
         if (replay) {
@@ -150,7 +195,7 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true]) 
     // Only after the original assertion has failed, reserve foreground time
     // for its attachments, the two bounded controls and independent cleanup.
     // Product rVFC/seek waits and every original assertion keep their limits.
-    const compareParents = failures.length > 0 && !replay && backend === 'asyncify' && !binary
+    const compareParents = failures.length > 0 && path === 'recover' && backend === 'asyncify' && !binary
     if (compareParents) test.setTimeout(info.timeout + 60000)
     try { await info.attach('first-frame-recovery-pixels.json.gz', {
       contentType: 'application/gzip', body: gzipSync(JSON.stringify(pixels)) }) } catch (error) { failures.push(error) }
@@ -167,7 +212,10 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true]) 
       if (game) await game.waitForStopped()
       else await expect(page.locator('#status')).toHaveText('待机')
       expect((await observeVideoAudio(page)).liveUrls).toBe(0)
-      expect((await observeVideoAudioChannels(page)).graphs).toHaveLength(0)
+      const closed = await observeVideoAudioChannels(page)
+      expect(closed.graphs).toHaveLength(0)
+      expect(closed.releasedGraphs).toBe(closed.createdGraphs)
+      expect(closed.liveProbeNodes).toBe(0)
       await expect(page.locator('video,.video-presentation-surface')).toHaveCount(0)
     } catch (error) { failures.push(error) }
     if (failures.length === 1) throw failures[0]

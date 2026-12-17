@@ -12,7 +12,7 @@ for (const passive of backend === 'asyncify' && !binary ? [false, true] : [false
   test(`${backend}/${binary ? 'bytecode' : 'source'}/${container}${passive ? '/host-only' : ''}: audio handoff preserves every decoded and drawn byte at a frozen clock`, async ({ page }, info) => {
     test.setTimeout(90000)
     const failures: unknown[] = [], readings: unknown[] = [], rawReadbacks: unknown[] = [], gpuComparisons: unknown[] = []
-    await installVideoSeekRegistrations(page)
+    await installVideoSeekRegistrations(page, true)
     await observeVideoFrames(page, { passive })
     await installVideoAudioProbe(page)
     await installHandoffReadbacks(page)

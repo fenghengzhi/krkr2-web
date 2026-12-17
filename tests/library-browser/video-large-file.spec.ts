@@ -15,7 +15,7 @@ test('a saved XP3 plays its 144 MiB cutscene from verified OPFS blocks after ref
   try {
     await observeVideoFrames(page)
     await installVideoSourceObservation(page)
-    await installVideoSeekRegistrations(page)
+    await installVideoSeekRegistrations(page, true)
     await installVideoAudioProbe(page)
     await page.goto('/?backend=asyncify')
     const { paths, size } = await largeVideoGame(directory, true, `

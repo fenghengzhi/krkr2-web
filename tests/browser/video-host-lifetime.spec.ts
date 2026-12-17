@@ -44,11 +44,16 @@ for (const name of [
   'switch-pause-clock',
   'switch-opening-clock',
   'retain-warm-opening',
+  'replace-silent-layer',
+  'close-rebuilt-layer',
+  'reject-rebuilt-audio',
+  'rebuilt-deadline',
   'switch-audio-duration',
   'public-seek-index',
   'paused-layer-recovery',
 ] as const satisfies readonly WebVideoLifetimeCase[])
   test(`browser video resources: ${name}`, async ({ page }) => {
+    const rebuild = ['replace-silent-layer', 'close-rebuilt-layer', 'reject-rebuilt-audio', 'rebuilt-deadline'].includes(name)
     const errors: string[] = []
     page.on('pageerror', (error) => errors.push(error.message))
     let warmOpening: Buffer | undefined
@@ -75,7 +80,7 @@ for (const name of [
         contentType: 'video/mp4',
         body: warmOpening ?? readFileSync(name === 'switch-opening-clock'
           ? resolve('out/verification/video-tracks/numbered-interleaved.mp4')
-          : name === 'switch-pause-clock' || name === 'switch-audio-duration'
+          : name === 'switch-pause-clock' || name === 'switch-audio-duration' || rebuild
           ? resolve('out/verification/video-tracks/numbered-multitrack.mp4')
           : new URL(name === 'converted-loop-controls' ? '../fixtures/video/colors-sound.mp4' :
             '../fixtures/video/colors.mp4', import.meta.url)),
@@ -97,7 +102,7 @@ for (const name of [
     expect(result.revokedUrls).toBe(result.createdUrls)
     expect(result.connected).toBe(
       name === 'cue-callback-barrier' ? 5 : ['switch-pause-clock', 'switch-audio-duration'].includes(name) ? 3 :
-        ['shutdown-failure', 'supersede-first-frame', 'cancel-failure', 'hidden-first-frames', 'public-seek-index', 'switch-opening-clock'].includes(name) ? 2 : 1,
+        rebuild || ['shutdown-failure', 'supersede-first-frame', 'cancel-failure', 'hidden-first-frames', 'public-seek-index', 'switch-opening-clock'].includes(name) ? 2 : 1,
     )
     expect(result.observerCloses).toBe(1)
     expect([
@@ -116,6 +121,10 @@ for (const name of [
     if (name === 'switch-pause-clock') expect(result.switchEvidence).toHaveLength(5)
     if (name === 'switch-opening-clock') expect(result.switchEvidence).toHaveLength(1)
     if (name === 'retain-warm-opening') expect(result.switchEvidence).toHaveLength(1)
+    if (rebuild) {
+      expect(result.createdUrls).toBe(name === 'reject-rebuilt-audio' ? 2 : 1)
+      expect(result.switchEvidence).toHaveLength(name === 'close-rebuilt-layer' || name === 'rebuilt-deadline' ? 2 : 1)
+    }
     if (name === 'switch-audio-duration') expect(result.switchEvidence).toHaveLength(2)
     if (name === 'public-seek-index') expect(result.switchEvidence).toHaveLength(3)
     if (name === 'paused-layer-recovery') expect(result.switchEvidence).toHaveLength(2)

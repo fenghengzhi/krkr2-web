@@ -1,5 +1,12 @@
 import type { Page } from '@playwright/test'
 
+interface PageRefreshes {
+  requested: number
+  delivered: number
+  cancelled: number
+  lastRequest?: number
+  lastDelivery?: number
+}
 export interface VideoSeekRegistrations {
   events: { identity: number; event: 'request' | 'cancel' | 'frame' | 'seek'; at: number;
     source: string; videoId: string | null;
@@ -7,23 +14,62 @@ export interface VideoSeekRegistrations {
     presentationTime?: number; mediaTime?: number; presentedFrames?: number;
     callbackNow?: number; currentTime?: number; seeking?: boolean; readyState?: number }[]
   dropped: number
+  refreshes?: PageRefreshes
+  warmups?: { identity: number; at: number; position: number; ready: number; pending: number; visibility: string;
+    total?: number; dropped?: number; refreshes: PageRefreshes }[]
+  omittedWarmups?: number
 }
 type ObservedWindow = Window & { videoSeekRegistrations(): VideoSeekRegistrations }
 
 /** Pass through the actual DOM methods and callback metadata. This adds no
  * rVFC, seek, paint, timer or playback operation of its own. */
-export async function installVideoSeekRegistrations(page: Page): Promise<void> {
-  await page.addInitScript(() => {
-    const states = new WeakMap<HTMLVideoElement, { identity: number; pending: Set<number> }>(),
+export async function installVideoSeekRegistrations(page: Page, recordRefreshes = false): Promise<void> {
+  await page.addInitScript((recordRefreshes: boolean) => {
+    const states = new WeakMap<HTMLVideoElement, { identity: number; pending: Set<number>; seen: boolean }>(),
       events: VideoSeekRegistrations['events'] = [], request = HTMLVideoElement.prototype.requestVideoFrameCallback,
       cancel = HTMLVideoElement.prototype.cancelVideoFrameCallback,
       clock = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, 'currentTime')!
-    let serial = 0, dropped = 0
-    ;(window as unknown as ObservedWindow).videoSeekRegistrations = () => ({ events: events.map((event) => ({ ...event })), dropped })
+    const refreshes: PageRefreshes = { requested: 0, delivered: 0, cancelled: 0 },
+      warmups: NonNullable<VideoSeekRegistrations['warmups']> = []
+    let serial = 0, dropped = 0, omittedWarmups = 0
+    ;(window as unknown as ObservedWindow).videoSeekRegistrations = () => ({
+      events: events.map((event) => ({ ...event })), dropped,
+      ...(recordRefreshes ? { refreshes: { ...refreshes }, warmups: warmups.slice(), omittedWarmups } : {}),
+    })
     if (typeof request !== 'function' || typeof cancel !== 'function' || !clock?.set || !clock.get) return
+    if (recordRefreshes) {
+      // Count the page's existing requests. Adding our own animation loop
+      // could mask a stalled refresh or change when a real rVFC is delivered.
+      const requestRefresh = window.requestAnimationFrame, cancelRefresh = window.cancelAnimationFrame
+      window.requestAnimationFrame = function (this: Window, callback: FrameRequestCallback) {
+        const handle = requestRefresh.call(this, function (this: unknown, time: number) {
+          refreshes.delivered++
+          refreshes.lastDelivery = performance.now()
+          callback.call(this, time)
+        })
+        refreshes.requested++
+        refreshes.lastRequest = performance.now()
+        return handle
+      }
+      window.cancelAnimationFrame = function (this: Window, handle: number) {
+        cancelRefresh.call(this, handle)
+        refreshes.cancelled++
+      }
+      document.addEventListener('timeupdate', ({ target }) => {
+        if (!(target instanceof HTMLVideoElement) || target.paused || !target.muted) return
+        const value = states.get(target)
+        if (!value || value.seen || !value.pending.size) return
+        if (warmups.length >= 256) { omittedWarmups++; return }
+        let quality: VideoPlaybackQuality | undefined
+        try { quality = target.getVideoPlaybackQuality?.() } catch { /* optional observation */ }
+        warmups.push({ identity: value.identity, at: performance.now(), position: target.currentTime, ready: target.readyState,
+          pending: value.pending.size, visibility: document.visibilityState, total: quality?.totalVideoFrames,
+          dropped: quality?.droppedVideoFrames, refreshes: { ...refreshes } })
+      }, true)
+    }
     const state = (video: HTMLVideoElement) => {
       let value = states.get(video)
-      if (!value) { value = { identity: ++serial, pending: new Set<number>() }; states.set(video, value) }
+      if (!value) { value = { identity: ++serial, pending: new Set<number>(), seen: false }; states.set(video, value) }
       return value
     }, record = (video: HTMLVideoElement, entry: Omit<VideoSeekRegistrations['events'][number], 'source' | 'videoId'>) => {
       if (events.length < 2048) events.push({ ...entry, source: video.currentSrc || video.src,
@@ -33,6 +79,7 @@ export async function installVideoSeekRegistrations(page: Page): Promise<void> {
       const value = state(this)
       let handle = 0
       handle = request.call(this, (now, metadata) => {
+        value.seen = true
         value.pending.delete(handle)
         record(this, { identity: value.identity, event: 'frame', handle, at: performance.now(), pending: value.pending.size,
           presentationTime: metadata.presentationTime, mediaTime: metadata.mediaTime, presentedFrames: metadata.presentedFrames,
@@ -61,7 +108,7 @@ export async function installVideoSeekRegistrations(page: Page): Promise<void> {
         clock.set!.call(this, target)
       },
     })
-  })
+  }, recordRefreshes)
 }
 export const observeVideoSeekRegistrations = (page: Page): Promise<VideoSeekRegistrations> =>
   page.evaluate(() => (window as unknown as ObservedWindow).videoSeekRegistrations())

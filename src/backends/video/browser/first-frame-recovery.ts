@@ -4,6 +4,63 @@ import { videoFrameAt, videoPresentedFrameAt, videoSampleStarted } from '../../.
 type StartupVideo = Pick<HTMLVideoElement, 'paused' | 'ended' | 'muted' | 'readyState' | 'play' | 'pause' |
   'getVideoPlaybackQuality'> & Pick<EventTarget, 'addEventListener' | 'removeEventListener'>
 
+type WarmupVideo = Pick<HTMLVideoElement, 'currentTime' | 'paused' | 'muted' | 'seeking' | 'ended' |
+  'readyState' | 'error' | 'isConnected' | 'getVideoPlaybackQuality'> &
+  Pick<EventTarget, 'addEventListener' | 'removeEventListener'> & {
+    ownerDocument: Pick<Document, 'visibilityState'> & Pick<EventTarget, 'addEventListener' | 'removeEventListener'>
+  }
+
+export interface SilentProgress {
+  from: number
+  to: number
+  frames: number
+}
+
+/** A private decoder may run an entire movie without ever delivering the
+ * armed first-frame callback. Allow its owner to discard that decoder once.
+ * These counters are only evidence of a moving warmup, never of presentation. */
+export function watchSilentProgress(video: WarmupVideo, allowed: () => boolean,
+  stalled: (progress: SilentProgress) => void): () => void {
+  let start: { clock: number; count: number } | undefined, closed = false
+  const reset = () => { start = undefined }
+  const sample = () => {
+    if (closed) return
+    if (!allowed() || video.ownerDocument.visibilityState !== 'visible' ||
+        !video.isConnected || !video.muted || video.paused || video.seeking || video.ended ||
+        video.readyState < 2 || video.error || typeof video.getVideoPlaybackQuality !== 'function') return reset()
+    const clock = video.currentTime
+    let quality: VideoPlaybackQuality
+    try { quality = video.getVideoPlaybackQuality() } catch { return reset() }
+    const { totalVideoFrames: total, droppedVideoFrames: dropped } = quality
+    if (!Number.isFinite(clock) || clock < 0 || !Number.isSafeInteger(total) ||
+        !Number.isSafeInteger(dropped) || dropped < 0 || total < dropped) return reset()
+    const count = total - dropped
+    if (!start || start.clock > clock || start.count > count) {
+      start = { clock, count }
+      return
+    }
+    // A single late paint, queued packets, or a running audio stream alone
+    // cannot displace the first decoder. Never span a seek or a suspension.
+    if (clock - start.clock < .75 || count - start.count < 3) return
+    const progress = { from: start.clock, to: clock, frames: count - start.count }
+    close()
+    stalled(progress)
+  }
+  const resetEvents = ['pause', 'seeking', 'waiting', 'emptied', 'ended']
+  const close = () => {
+    if (closed) return
+    closed = true
+    video.removeEventListener('timeupdate', sample)
+    video.ownerDocument.removeEventListener('visibilitychange', reset)
+    for (const name of resetEvents) video.removeEventListener(name, reset)
+    reset()
+  }
+  video.addEventListener('timeupdate', sample)
+  video.ownerDocument.addEventListener('visibilitychange', reset)
+  for (const name of resetEvents) video.addEventListener(name, reset)
+  return close
+}
+
 /** An MP4 with an initial empty edit can expose a paused zero clock even
  * though the earliest settable time is the first picture (e.g. 1/6 s).
  * Moving that replacement decoder would lose the only exact handoff clock.

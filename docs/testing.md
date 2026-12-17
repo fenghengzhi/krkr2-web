@@ -2,6 +2,8 @@
 
 本项目的测试和可执行验证探测统一在 GitHub 托管 runner 上运行。本地只进行开发与代码检查，不运行 Node 测试、Playwright、专项探测或 `npm run check`，也不使用本机 self-hosted runner。
 
+第 244 批用 `video-host-ownership` 检查替换前后的视频元素与释放顺序，结合 `first-frame-recovery-observations` 和画面归档核对双层画面、迟到回调和恢复后的 880 Hz 声音。原游戏换轨用例另存页面刷新和静音预热的观察记录。[244 验收及第 236 至 239 批补收](decisions/244-cutscene-decoder-recovery.md)
+
 第 243 批在 `large-cutscene` 中分别检查 OPFS、拒绝文件写入后的 IndexedDB 和浏览器默认临时会话。用 `indexed-movie-storage-result` 核对跨块读取与异常退出回收，用 `game-chapter-and-media.tap` 核对影片释放通知和存储预算。[243 验收和第 233 至 236 批补收](decisions/243-temporary-movie-storage.md)
 
 第 242 批在 `game-cd-speaker-layout.tap`、`disc-layout.json` 和浏览器录音中核对光盘声道。实数有 396 个历史对照及 340 个新样本，分别检查 `scale-*.json` 和 `frontier-*.json`。字典释放顺序另见 `game-register-lifetime.tap`。[242 验收和第 230 至 233 批补收](decisions/242-disc-speakers-and-decimal-limits.md)

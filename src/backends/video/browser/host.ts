@@ -26,7 +26,8 @@ import { VideoSampleHistory, videoSeekTime, videoSeekIndexPending, seekVideoCloc
   pausedSeekExcursion, pausedVisibleRetry, frameRetryTarget, positionPresentationTarget, type ClockPresentationTarget, type ClockPresentationRecovery } from './clock-seek.ts'
 import { VideoPeriod } from '../../../engine/media/video-period.ts'
 import { canRetainOpeningPicture, firstFrameRecoveryExcursion, firstFrameRecoveryPosition,
-  holdInitialVideoClock, pauseVideoForClock, recoverVideoFirstFrame } from './first-frame-recovery.ts'
+  holdInitialVideoClock, pauseVideoForClock, recoverVideoFirstFrame,
+  watchSilentProgress, type SilentProgress } from './first-frame-recovery.ts'
 import { LayerReadback, layerReadbackIsEarly } from './layer-readback.ts'
 import {
   createVideoMixingSurface,
@@ -90,6 +91,13 @@ interface VideoStage {
   movie?: Movie
   variant?: VideoEncodedVariant
   disposed: boolean
+}
+interface FirstFrameWait {
+  expire?: () => void
+  discarded?: SilentProgress
+}
+class UnpresentedWarmup extends Error {
+  constructor(readonly progress: SilentProgress) { super('Muted video advanced without a first presentation') }
 }
 interface VideoWindow {
   epoch: number
@@ -989,7 +997,7 @@ export class WebVideoHost {
       return true
     } finally { this.retainedFrameBytes -= bytes * 2 }
   }
-  private async loadFirstFrame(movie: Movie, replacementSeconds?: number): Promise<boolean> {
+  private async loadFirstFrame(movie: Movie, opening: FirstFrameWait, replacementSeconds?: number): Promise<boolean> {
     // loadeddata may precede the first decoded/presented image. In particular,
     // an immediate paused seek can otherwise be overwritten by that initial
     // image, and layer readback can copy transparent pixels instead of a frame.
@@ -1023,15 +1031,16 @@ export class WebVideoHost {
           presented = false,
           settled = false
         let callback: number | undefined, registration = 0
-        let cancelTimeout = () => {}, cancelIndexWait = () => {}, holdingInitialClock = false, waitedForOpening = false
+        let stopWatching = () => {}, cancelIndexWait = () => {}, holdingInitialClock = false, waitedForOpening = false
         const resumeRecovery = () => movie.firstFrameRecovery?.resume()
         const done = (error?: unknown) => {
           if (settled) return
           settled = true
           const failures: unknown[] = error === undefined ? [] : [error]
           let pause: Promise<void> | undefined
-          for (const release of [cancelTimeout, () => cancelIndexWait(),
-            () => { if (callback !== undefined) movie.element.cancelVideoFrameCallback(callback) },
+          opening.expire = undefined
+          for (const release of [stopWatching, () => cancelIndexWait(),
+            () => { if (callback !== undefined) element.cancelVideoFrameCallback(callback) },
             () => movie.abort.signal.removeEventListener('abort', cancel),
             () => {
               element.removeEventListener('canplaythrough', resumeRecovery)
@@ -1075,7 +1084,7 @@ export class WebVideoHost {
         const cancel = () => done(new Error('Video operation cancelled'))
         movie.abort.signal.addEventListener('abort', cancel, { once: true })
         if (movie.abort.signal.aborted) return cancel()
-        cancelTimeout = this.timeouts.start(15000, () => {
+        opening.expire = () => {
           // Preserve the actual stalled phase before rollback retires the
           // candidate. These observations never release the presentation gate:
           // loadeddata/decoded counters alone do not prove a submitted frame.
@@ -1098,12 +1107,13 @@ export class WebVideoHost {
               independentTime: element.dataset.presentedTime, independentFrames: element.dataset.presentedFrames,
               initialSampleSeek, holdingInitialClock, waitedForOpening, replacementSeconds,
               recoveryStarted: recovered, recoveryReplayed: movie.firstFrameRecovery?.replayed,
+              discardedWarmup: opening.discarded,
               autoplayDenied: movie.firstFrameRecovery?.denied,
               quality: quality && { total: quality.totalVideoFrames, dropped: quality.droppedVideoFrames,
                 creationTime: quality.creationTime } }
           } catch (error) { observation = { observationError: String(error) } }
           done(new Error('Video first frame timed out; ' + JSON.stringify(observation)))
-        })
+        }
         try {
           // Loading a second hidden/layer movie must not depend on its game's
           // visibility, clipping or a surface that has not yet been presented.
@@ -1147,17 +1157,25 @@ export class WebVideoHost {
             }
             loaded = true
             if (!presented && movie.timeline?.times.length && movie.timeline.times[0]! >= 0) {
+              const allowed = () => !settled && !presented && !this.closed && !this.isPaused &&
+                element.ownerDocument.visibilityState === 'visible' && !movie.disposed && movie.element === element &&
+                !stage.disposed && !stage.abort.signal.aborted && this.stages.get(movie.id) === stage &&
+                stage.movie === movie && !movie.seeking
+              const privateOpening = !!stage.previous || movie.settings.mode === 1
               movie.firstFrameRecovery = recoverVideoFirstFrame(element, {
                 schedule: (callback, delay) => this.timeouts.start(delay, callback),
-                replayOnEnded: !!stage.previous || movie.settings.mode === 1,
+                replayOnEnded: privateOpening,
                 rearm: requestPresentation,
-                allowed: () => !settled && !presented && !this.closed && !this.isPaused &&
-                  element.ownerDocument.visibilityState === 'visible' && !movie.disposed &&
-                  !stage.disposed && !stage.abort.signal.aborted && this.stages.get(movie.id) === stage &&
-                  stage.movie === movie && !movie.seeking,
+                allowed,
                 initialSampleSeek: () => initialSampleSeek !== undefined && !element.seeking &&
                   Math.abs(element.currentTime * 1000 - initialSampleSeek) < 0.001,
-                started: () => { ensurePrivatePresentation(); restoreTime ??= element.currentTime; recovered = true },
+                started: () => {
+                  ensurePrivatePresentation()
+                  restoreTime ??= element.currentTime
+                  recovered = true
+                  if (privateOpening && !opening.discarded)
+                    stopWatching = watchSilentProgress(element, allowed, (progress) => done(new UnpresentedWarmup(progress)))
+                },
                 failed: done,
               })
               element.addEventListener('canplaythrough', resumeRecovery)
@@ -1205,8 +1223,8 @@ export class WebVideoHost {
             exact: (time) => videoPresentedFrameAt(timeline, time) === excursion.frame,
           })
         }
-        const opening = firstFrameRecoveryPosition(element, timeline, restoreTime)
-        await this.seekClockPresented(movie, opening, () => this.stageCurrent(stage), undefined, {
+        const openingPosition = firstFrameRecoveryPosition(element, timeline, restoreTime)
+        await this.seekClockPresented(movie, openingPosition, () => this.stageCurrent(stage), undefined, {
           contains: (time) => videoReportedFrameAt(timeline, time) === 0,
           exact: (time) => videoPresentedFrameAt(timeline, time) === 0,
         })
@@ -1323,8 +1341,7 @@ export class WebVideoHost {
     }
     if (errors.length) throw errors.length === 1 ? errors[0] : new AggregateError(errors, 'Video candidate cleanup failed')
   }
-  private createMovie(stage: VideoStage, epoch: number, settings: VideoSettings,
-    timeline: VideoTimeline | undefined, mime: string, selected: number): Movie {
+  private createElement(stage: VideoStage): HTMLVideoElement {
     const element = document.createElement('video')
     element.playsInline = true
     element.preload = 'auto'
@@ -1333,6 +1350,19 @@ export class WebVideoHost {
       element.dataset.videoId = String(stage.id)
       element.dataset.windowId = String(stage.windowId)
     }
+    return element
+  }
+  private disconnectDecoder(element: HTMLVideoElement, audio?: Movie['audio']): void {
+    const failures: unknown[] = []
+    for (const release of [() => audio?.close(), () => element.pause(),
+      () => element.removeAttribute('src'), () => element.load()]) {
+      try { release() } catch (error) { failures.push(error) }
+    }
+    if (failures.length) throw failures[0]
+  }
+  private createMovie(stage: VideoStage, epoch: number, settings: VideoSettings,
+    timeline: VideoTimeline | undefined, mime: string, selected: number): Movie {
+    const element = this.createElement(stage)
     let audio: Movie['audio'] | undefined, container: HTMLDivElement | undefined
     try {
       audio = this.audio.connectMedia(element)
@@ -1354,13 +1384,36 @@ export class WebVideoHost {
     } catch (error) {
       // The stage still owns the source and URL when DOM/audio acquisition has
       // not reached a Movie. Preserve the original construction failure.
-      for (const release of [() => audio?.close(), () => element.pause(), () => {
-        element.removeAttribute('src'); element.load()
-      }, () => container?.remove()]) {
+      for (const release of [() => this.disconnectDecoder(element, audio), () => container?.remove()]) {
         try { release() } catch {}
       }
       throw error
     }
+  }
+  private replaceUnpresentedDecoder(movie: Movie, stage: VideoStage): void {
+    this.stageCurrent(stage)
+    if (stage.movie !== movie || movie.disposed || movie.presentedTime !== undefined || movie.firstFrameRecovery ||
+        movie.element.parentElement !== movie.container || movie.status !== 'stop')
+      throw new Error('Video decoder is no longer awaiting its first presentation')
+    // The failed wait has already retired its callbacks and returned the
+    // element from any private surface. Keep the exact source, URL, lifetime,
+    // selected tracks and parked owner. Never disturb the committed movie.
+    const previous = movie.element, previousAudio = movie.audio, element = this.createElement(stage)
+    element.style.cssText = previous.style.cssText
+    const audio = this.audio.connectMedia(element)
+    try {
+      audio.set(0, 0)
+      this.stageCurrent(stage)
+      movie.container.replaceChild(element, previous)
+    } catch (error) {
+      try { this.disconnectDecoder(element, audio) } catch (cleanup) {
+        throw new AggregateError([error, cleanup], 'Video decoder replacement failed', { cause: error })
+      }
+      throw error
+    }
+    movie.element = element
+    movie.audio = audio
+    this.disconnectDecoder(previous, previousAudio)
   }
   private bindMovie(movie: Movie): void {
     const element = movie.element
@@ -1428,7 +1481,21 @@ export class WebVideoHost {
     }
   }
   private async loadMovie(movie: Movie, replacementSeconds?: number): Promise<boolean> {
-    const skippedRestore = await this.loadFirstFrame(movie, replacementSeconds)
+    const stage = this.stages.get(movie.id)!, opening: FirstFrameWait = {}
+    // A replacement shares the first decoder's deadline. A timeout, decode
+    // failure or denied autoplay never gives it another 15 seconds.
+    const cancelTimeout = this.timeouts.start(15000, () => opening.expire?.())
+    let skippedRestore: boolean
+    try {
+      try { skippedRestore = await this.loadFirstFrame(movie, opening, replacementSeconds) }
+      catch (error) {
+        if (!(error instanceof UnpresentedWarmup)) throw error
+        opening.discarded = error.progress
+        this.replaceUnpresentedDecoder(movie, stage)
+        this.stageCurrent(stage)
+        skippedRestore = await this.loadFirstFrame(movie, opening, replacementSeconds)
+      }
+    } finally { cancelTimeout() }
     if (!movie.element.videoWidth || movie.element.videoWidth > 4096 || movie.element.videoHeight > 4096 ||
         !Number.isFinite(movie.element.duration)) throw new Error('Invalid video dimensions or duration')
     if (movie.settings.mode === 2 && !movie.mixerMetadata)
@@ -1852,10 +1919,7 @@ export class WebVideoHost {
     attempt(() => {
       movie.element.onended = movie.element.ontimeupdate = null
     })
-    attempt(() => movie.audio.close())
-    attempt(() => movie.element.pause())
-    attempt(() => movie.element.removeAttribute('src'))
-    attempt(() => movie.element.load())
+    attempt(() => this.disconnectDecoder(movie.element, movie.audio))
     attempt(() => movie.container.remove())
     attempt(() => this.trimParking())
     attempt(() => {
