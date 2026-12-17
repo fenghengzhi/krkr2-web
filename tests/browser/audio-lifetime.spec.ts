@@ -61,6 +61,15 @@ async function exercise(page: Page, name: WebAudioLifetimeCase) {
   return result
 }
 
+test('an interrupted device wakes before worklet acknowledgement while keeping game pause and mute', async ({ page }) => {
+  const result = await exercise(page, 'resume-after-interruption')
+  expect(result.replies.create?.status).toBe('fulfilled')
+  expect(result.resumeRequests).toBe(6)
+  expect(result.pauses).toEqual([false, true, false, true, false, true, true, true])
+  expect(result.lastState?.error).toBeUndefined()
+  expect(result.lastState?.muted).toBe(true)
+})
+
 test('closing a voice invalidates its pending browser decode before PCM can load', async ({
   page,
 }) => {

@@ -462,6 +462,11 @@ export class WebVideoHost {
   }
   activate(windowId?: number): void {
     this.audio.activate()
+    this.resumePlayback(windowId)
+  }
+  /** The player's sound control has already handled the user gesture for
+   * audio. Only retry media elements whose game status still permits play. */
+  resumePlayback(windowId?: number): void {
     for (const movie of this.movies.values())
       if (movie.status === 'play' && (windowId === undefined || movie.windowId === windowId))
         this.play(movie)

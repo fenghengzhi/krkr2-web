@@ -2,6 +2,8 @@
 
 本项目的测试和可执行验证探测统一在 GitHub 托管 runner 上运行。本地只进行开发与代码检查，不运行 Node 测试、Playwright、专项探测或 `npm run check`，也不使用本机 self-hosted runner。
 
+第 236 批在 `game-split-saves-and-disc-audio.tap` 中检查按文件恢复、分卷、路径冲突和取消。浏览器比较导入前后导出的整份存档，原版 KAG 再实际读档。真实 Chromium 窗口测试在 `audio-device-return` 中记录挂起前后设备与影片时钟。Video CD 的 `video-cd-observations` 保留 4.5 秒内采样数、媒体时间、音频时钟、画面计数和额外观察时间。[236 验收条件与历史报告](decisions/236-selective-bookmarks-and-audio-return.md)
+
 第 235 批在 `game-recorded-chapters.tap` 中记录 UDF 追加目录、跨区段读取、XP3 启动与 KAG 读档。独立制盘结果见 `udf-vat-reference` 下的 `strategy-4096-worm` 和 `strategy-4096-dvd`，原 VAT 两组单列。过场报告 `vc1/comparison.json` 另收 H.264 时间字段和末三包。浏览器检查脚本时钟、实际画面及游戏库重开。[235 验收与上次结果](decisions/235-recorded-chapters-and-vc1-timing.md)
 
 第 234 批起，浏览器的 `browser-log-*` 和 `browser-results-*` 归档均收集 `browser-events.jsonl`。在同一提交、运行、尝试和分组内，按 `plan` 中的用例 ID 和重试序号匹配 `begin`、`end`。用例结束状态与作业终态分别记录。取消后没有 `end` 的用例不计为通过。跨批次按文件和完整标题查找。图层更新和光盘重采样另看 `game-textures-and-cd-loops.tap`。[234 逐像素、逐样本及开场验收](decisions/234-dialogue-textures-and-disc-loops.md)

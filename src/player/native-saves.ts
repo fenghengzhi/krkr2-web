@@ -49,11 +49,48 @@ async function readEntries(entries: SaveDirectoryEntry[], check: Check): Promise
   const result: SaveFile[] = []
   for (const entry of entries) {
     await check()
-    result.push({ path: entry.name, bytes: await entry.read() })
+    const bytes = await entry.read()
+    if (bytes.byteLength !== entry.size) throw new Error('存档文件大小与目录记录不符：' + entry.name)
+    result.push({ path: entry.name, bytes })
   }
   await check()
   return result
 }
+
+// An item is identified by its ordinal in this one directory view. Matching
+// by a folded filename here would silently select both SLOT.BMP and slot.bmp.
+// The complete selected batch is still validated before the first read.
+function fileSelection(entries: SaveDirectoryEntry[], check: Check) {
+  const flags = new Uint8Array(entries.length)
+  let count = 0, size = 0n
+  const total = entries.reduce((sum, entry) => sum + BigInt(entry.size), 0n)
+  const all = (include: boolean) => {
+    flags.fill(Number(include))
+    count = include ? entries.length : 0
+    size = include ? total : 0n
+  }
+  return {
+    files: entries.map(({ name, size }, index) => ({ name, size, index })),
+    get count() { return count },
+    get size() { return Number(size) },
+    get fits() { return count > 0 && count <= MAX_SAVE_FILES && size <= BigInt(MAX_SAVE_BYTES) },
+    all,
+    has(index: number) { return flags[index] === 1 },
+    set(index: number, include: boolean) {
+      if (!Number.isInteger(index) || index < 0 || index >= entries.length) throw new Error('无效的存档文件选择')
+      const delta = Number(include) - flags[index]!
+      flags[index] = Number(include)
+      count += delta
+      size += BigInt(delta) * BigInt(entries[index]!.size)
+    },
+    read() {
+      // Capture the set before any checkpoint can suspend for a UI event.
+      return readEntries(entries.filter((_, index) => flags[index]), check)
+    },
+  }
+}
+
+export type SaveFileSelection = ReturnType<typeof fileSelection>
 
 /** Both desktop archives and browser backups offer explicit, data-relative
  * subtree selection. No decoding or writes happen during directory browsing. */
@@ -76,6 +113,16 @@ export function createSaveDirectory(name: string, entries: readonly SaveDirector
       return path.slice(at)
     }
   }
+  const contents = (prefix: string) => {
+    active()
+    if (prefix && !prefix.endsWith('/')) throw new Error('请选择备份中的目录')
+    const relative = relativeTo(prefix), selected: SaveDirectoryEntry[] = []
+    for (const entry of entries) {
+      const name = relative(entry.name)
+      if (name !== undefined) selected.push({ ...entry, name })
+    }
+    return selected
+  }
   return {
     name,
     directory(prefix: string) {
@@ -94,15 +141,8 @@ export function createSaveDirectory(name: string, entries: readonly SaveDirector
       }
       return { children: [...children.values()].sort(), count, size, fits: count > 0 && count <= MAX_SAVE_FILES && size <= MAX_SAVE_BYTES }
     },
-    async read(prefix: string) {
-      if (prefix && !prefix.endsWith('/')) throw new Error('请选择备份中的目录')
-      const relative = relativeTo(prefix), selected: SaveDirectoryEntry[] = []
-      for (const entry of entries) {
-        const name = relative(entry.name)
-        if (name !== undefined) selected.push({ ...entry, name })
-      }
-      return readEntries(selected, check)
-    },
+    select(prefix: string) { return fileSelection(contents(prefix), check) },
+    async read(prefix: string) { return readEntries(contents(prefix), check) },
   }
 }
 

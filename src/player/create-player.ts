@@ -578,7 +578,7 @@ export function createPlayer(
     clipboard,
     toggleAudio() {
       audio.toggle()
-      video.activate()
+      video.resumePlayback()
     },
     get gameId() {
       return identity

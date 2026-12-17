@@ -37,3 +37,63 @@ for (const backend of ['asyncify', 'jspi'])
     await page.locator('#stop').click()
     await expect(page.locator('video')).toHaveCount(0)
   })
+
+for (const backend of ['asyncify', 'jspi'])
+  test(`${backend}: a suspended device recovers on real foregrounding without overriding pause or mute`,
+    async ({ native, baseURL }, info) => {
+      const { page } = native, observations: unknown[] = []
+      await injectAudioProbe(page)
+      const movie = await loadMedia(page, backend, baseURL), toggle = page.locator('#sound-toggle')
+      const device = async (suspend = false) => page.evaluate(async suspend => {
+        const node = (globalThis as typeof globalThis & { __audioProbe: AudioWorkletNode }).__audioProbe
+        const context = node.context as AudioContext
+        if (suspend) await context.suspend()
+        return { state: context.state, time: context.currentTime, rate: context.sampleRate,
+          movie: document.querySelector('video')?.currentTime }
+      }, suspend)
+      try {
+        await expect(toggle).toHaveText('静音')
+        await toggle.click()
+        await expect(toggle).toHaveText('取消静音')
+        await page.locator('#pause').click()
+        await expect(page.locator('#status')).toHaveText('已暂停')
+        await expect(movie).toHaveJSProperty('paused', true)
+        const held = await audioPosition(page), before = await device(true)
+        observations.push({ held, before })
+        expect(before.state).toBe('suspended')
+        await expect(toggle).toHaveText('开启声音')
+        await native.hide()
+        const hidden = await device()
+        observations.push({ hidden })
+        expect(hidden.state).toBe('suspended')
+        await native.show()
+        await expect.poll(async () => (await device()).state).toBe('running')
+        await expect(toggle).toHaveText('取消静音')
+        await expect(page.locator('#status')).toHaveText('已暂停')
+        await expect.poll(async () => (await device()).time).toBeGreaterThan(before.time + .1)
+        const after = await device()
+        observations.push({ after })
+        expect(await audioPosition(page)).toBe(held)
+        expect(after.movie).toBe(before.movie)
+        await expect(movie).toHaveJSProperty('paused', true)
+
+        await page.locator('#pause').click()
+        await expect(page.locator('#status')).toHaveText('运行中')
+        await expect(movie).toHaveJSProperty('paused', false)
+        await expect.poll(() => audioPosition(page)).not.toBe(held)
+        await expect.poll(async () => (await device()).movie).not.toBe(before.movie)
+        await expect(toggle).toHaveText('取消静音')
+        await toggle.click()
+        await expect(toggle).toHaveText('静音')
+        await evaluate(page, 'sound.status', 'play')
+        await evaluate(page, 'movie.status', 'play')
+        observations.push({ continued: await device(), audio: await audioPosition(page) })
+        const events = await nativeEvents(page)
+        for (const visibility of ['hidden', 'visible'])
+          expect(events.some(row => row.trusted && row.event === 'visibilitychange' && row.visibility === visibility)).toBe(true)
+      } finally {
+        await info.attach('audio-device-return', { body: JSON.stringify(observations), contentType: 'application/json' })
+        if (await page.locator('#stop').isEnabled()) await page.locator('#stop').click()
+        await expect(movie).toHaveCount(0)
+      }
+    })

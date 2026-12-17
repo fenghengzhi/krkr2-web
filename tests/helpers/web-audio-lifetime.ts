@@ -17,6 +17,7 @@ export type WebAudioLifetimeCase =
   | 'open-supersedes-decode'
   | 'close-during-initialize'
   | 'shutdown-during-decode'
+  | 'resume-after-interruption'
 
 function deferred<T>() {
   let resolve!: (value: T) => void
@@ -50,8 +51,12 @@ export async function exerciseWebAudioLifetime(name: WebAudioLifetimeCase) {
     contextCloses = 0
 
   const started = (index: number) => (decodeStarted[index] ??= deferred<void>())
+  const interruptions = name === 'resume-after-interruption', pauses: boolean[] = [],
+    resumes: { accept(): void; reject(error: Error): void }[] = []
+  let device!: FakeContext
   class FakeContext {
-    state: AudioContextState = 'running'
+    state: AudioContextState | 'interrupted' = interruptions ? 'suspended' : 'running'
+    constructor() { device = this }
     onstatechange: (() => void) | null = null
     destination = {}
     audioWorklet = {
@@ -60,7 +65,11 @@ export async function exerciseWebAudioLifetime(name: WebAudioLifetimeCase) {
         await initialization.promise
       },
     }
-    async resume() {}
+    resume() {
+      if (!interruptions) return Promise.resolve()
+      return new Promise<void>((accept, reject) => resumes.push({ accept: () => accept(), reject }))
+    }
+    change(state: AudioContextState | 'interrupted') { this.state = state; this.onstatechange?.() }
     async close() {
       contextCloses++
       this.state = 'closed'
@@ -87,6 +96,7 @@ export async function exerciseWebAudioLifetime(name: WebAudioLifetimeCase) {
         }
         // Mirror MessagePort transfer ownership, including detached PCM buffers.
         const { serial, command } = structuredClone(message, { transfer })
+        if (command.op === 'pauseAll') pauses.push(command.paused)
         const sample =
           command.op === 'load' && command.asset.kind === 'pcm'
             ? command.asset.data[0]![0]
@@ -174,7 +184,55 @@ export async function exerciseWebAudioLifetime(name: WebAudioLifetimeCase) {
     initialization.resolve()
     replies.create = await creating
 
-    if (name !== 'close-during-initialize') {
+    if (interruptions) {
+      const check = (ok: boolean, detail: string) => { if (!ok) throw new Error(detail) }
+      await host.setPagePaused(true)
+      await host.setPagePaused(false)
+      check(resumes.length === 1, 'A page transition tried to unlock an initially blocked device')
+      host.activate()
+      check(resumes.length === 2, 'A pending autoplay request blocked a user activation')
+      device.change('running'); resumes[1]!.accept(); resumes[0]!.reject(new Error('obsolete request'))
+      await Promise.resolve()
+      check(!states.at(-1)?.error && states.at(-1)?.state === 'running', 'Obsolete autoplay rejection won')
+      host.toggle()
+
+      // The platform interrupted audio before it told the page to stop.
+      device.change('interrupted')
+      await host.setPagePaused(true)
+      window.dispatchEvent(new Event('focus'))
+      check(resumes.length === 2, 'A paused page activated the device')
+      const returning = host.setPagePaused(false)
+      // The fake worklet schedules its reply on a microtask. The device
+      // request must already have been sent in this same turn.
+      check(resumes.length === 3 && pauses.at(-1) === false, 'Recovery was waiting for a worklet reply')
+      window.dispatchEvent(new Event('focus'))
+      check(resumes.length === 3, 'A second activation raced device recovery')
+      device.change('running'); resumes[2]!.accept()
+      await returning
+      check(states.at(-1)?.muted === true, 'Interruption cleared user mute')
+
+      await request({ op: 'pauseAll', paused: true })
+      await host.setPagePaused(true)
+      device.change('suspended')
+      await host.setPagePaused(false)
+      check(resumes.length === 4 && pauses.at(-1) === true, 'Foregrounding removed the game pause')
+      resumes[3]!.reject(new Error('device temporarily busy'))
+      await Promise.resolve()
+      check(!!states.at(-1)?.error?.includes('temporarily busy'), 'Current device rejection was lost')
+      host.activate()
+      device.change('running'); resumes[4]!.accept()
+      await Promise.resolve()
+      check(!states.at(-1)?.error && states.at(-1)?.muted === true, 'Device retry did not keep mute or clear the failure')
+
+      device.change('interrupted')
+      window.dispatchEvent(new Event('focus'))
+      check(resumes.length === 6, 'A focus return without a page pause failed to wake the device')
+      await host.close()
+      const count = states.length
+      resumes[5]!.reject(new Error('late rejection'))
+      await Promise.resolve()
+      check(states.length === count && !device.onstatechange, 'Closed device published a late callback')
+    } else if (name !== 'close-during-initialize') {
       const opening = open()
       await started(0).promise
       if (name === 'close-during-decode') {
@@ -217,6 +275,8 @@ export async function exerciseWebAudioLifetime(name: WebAudioLifetimeCase) {
     postsAfterClose,
     contextCloses,
     decoderCalls: decoding.length,
+    pauses,
+    resumeRequests: resumes.length,
     pendingReplies: pending.size,
     lastState: states.at(-1),
   }

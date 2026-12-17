@@ -38,11 +38,13 @@ export class WebAudioHost {
   private closing?: Promise<void>
   private paused = false
   private pagePaused = false
-  private resumeOnPage = false
+  private deviceStarted = false
+  private resumeRequest?: object
   private globalVolume = 100000
   private focusMode = 0
   private focusMuteVolume = 0
-  private focusChanged = () => {
+  private focusChanged = (event: Event) => {
+    if (event.type !== 'blur' && !document.hidden) this.recoverDevice()
     void this.updateFocus().catch((error) =>
       this.fail(error instanceof Error ? error : new Error(String(error))),
     )
@@ -76,7 +78,7 @@ export class WebAudioHost {
     document.addEventListener('visibilitychange', this.focusChanged)
   }
   private notify(): void {
-    this.state.peak = this.pagePaused
+    this.state.peak = this.pagePaused || this.state.state !== 'running'
       ? 0
       : Math.max(this.workletPeak, ...[...this.media].map((source) => source.peak))
     this.state.maxPeak = Math.max(this.state.maxPeak, this.state.peak)
@@ -215,30 +217,45 @@ export class WebAudioHost {
     } satisfies AudioMessage)
     this.notify()
   }
+  private deviceChanged = () => {
+    if (this.closed || this.failure || !this.context) return
+    const state = this.context.state
+    this.state.state = state === 'running' || state === 'closed' ? state : 'suspended'
+    if (state === 'running') {
+      this.deviceStarted = true
+      this.state.error = undefined
+      this.resumeRequest = undefined
+    }
+    this.notify()
+  }
+  private recoverDevice(): void {
+    // The device can stop before the tab receives visibilitychange. Remember
+    // actual playback permission across that ordering, but leave an initially
+    // blocked context to the user's next activation.
+    if (!this.pagePaused && this.deviceStarted && !this.resumeRequest && this.context &&
+        this.context.state !== 'running' && this.context.state !== 'closed') this.activate()
+  }
   activate(): void {
     if (this.closed || this.failure) return
     try {
       if (!this.context) {
         this.context = new AudioContext({ latencyHint: 'interactive' })
-        this.context.onstatechange = () => {
-          if (this.closed || this.failure) return
-          this.state.state =
-            this.context!.state === 'running'
-              ? 'running'
-              : this.context!.state === 'closed'
-                ? 'closed'
-                : 'suspended'
-          this.notify()
-        }
+        this.context.onstatechange = this.deviceChanged
       }
-      this.state.state = this.context.state === 'running' ? 'running' : 'suspended'
-      this.notify()
-      if (this.pagePaused) return
-      void this.context.resume().catch((error) => {
-        this.state.error = String(error)
-        this.notify()
-      })
+      this.deviceChanged()
+      if (this.pagePaused || this.context.state === 'running' || this.context.state === 'closed') return
+      // A new explicit user gesture must be able to replace a pending
+      // autoplay request. Its late reply cannot overwrite a newer state.
+      const request = this.resumeRequest = {}
+      const settled = (error?: unknown) => {
+        if (this.closed || this.failure || this.resumeRequest !== request) return
+        this.resumeRequest = undefined
+        if (error !== undefined) this.state.error = String(error)
+        this.deviceChanged()
+      }
+      void this.context.resume().then(() => settled(), settled)
     } catch (error) {
+      this.resumeRequest = undefined
       this.state.state = 'unavailable'
       this.state.error = String(error)
       this.notify()
@@ -256,15 +273,18 @@ export class WebAudioHost {
   async setPagePaused(paused: boolean): Promise<void> {
     if (this.closed || this.pagePaused === paused) return
     this.pagePaused = paused
-    if (paused) this.resumeOnPage = this.context?.state === 'running'
+    if (paused) {
+      this.resumeRequest = undefined
+      if (this.context?.state === 'running') this.deviceStarted = true
+    }
     if (this.gain) this.gain.gain.value = paused || this.state.muted ? 0 : 1
     this.workletPeak = 0
     this.notify()
-    if (this.node)
-      await this.send(this.node, { op: 'pauseAll', paused: this.paused || this.pagePaused })
-    if (!this.pagePaused && this.resumeOnPage && this.context?.state === 'suspended')
-      this.activate()
-    if (!this.pagePaused) this.resumeOnPage = false
+    // Queue the game pause flag first. Some devices cannot acknowledge
+    // worklet commands until their context is running again.
+    const updated = this.node && this.send(this.node, { op: 'pauseAll', paused: this.paused || this.pagePaused })
+    if (!paused) this.recoverDevice()
+    await updated
   }
   private async initialize(): Promise<AudioWorkletNode> {
     if (this.closed) throw new Error('Audio host is closed')
@@ -446,6 +466,8 @@ export class WebAudioHost {
   close(): Promise<void> {
     if (this.closing) return this.closing
     this.closed = true
+    this.resumeRequest = undefined
+    if (this.context) this.context.onstatechange = null
     this.operations.clear()
     this.closing = Promise.resolve().then(async () => {
       let primary: unknown,

@@ -275,6 +275,69 @@ h1 {
   border-color: #2a3544;
   color: #9cacbf;
 }
+#save-zip-panel, #save-zip-panel select {
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+#choose-archive-files {
+  margin: 8px 0;
+}
+#save-file-selection {
+  min-width: 0;
+  margin: 0;
+  padding: 10px;
+  border: 1px solid #334154;
+  border-radius: 7px;
+  color: #c5d4e1;
+  font-size: 12px;
+}
+.save-selection-tools:not([hidden]) {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin: 8px 0;
+}
+.save-selection-tools button {
+  padding: 6px 9px;
+  font-size: 12px;
+}
+.save-selection-tools span {
+  margin-left: auto;
+  color: #b0bccc;
+  font-variant-numeric: tabular-nums;
+}
+.save-selection-files {
+  overflow-y: auto;
+  max-height: min(18rem, 42vh);
+  overscroll-behavior: contain;
+}
+.save-selection-files label {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  padding: 9px 5px;
+  border-top: 1px solid #243140;
+  color: #d5e0ec;
+  font-size: 12px;
+  cursor: pointer;
+}
+.save-selection-files label:has(:checked) {
+  background: #20312f;
+}
+.save-selection-files input {
+  margin: 0;
+  width: 15px;
+  height: 15px;
+  accent-color: #76dfc1;
+}
+.save-selection-files small {
+  color: #a7bacc;
+  font-size: 11px;
+}
 label {
   font-size: 11px;
   color: #8495aa;

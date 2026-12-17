@@ -67,7 +67,7 @@ export function mountApp(root: HTMLDivElement): void {
   const el = <T extends HTMLElement>(id: string) => root.querySelector<T>(`#${id}`)!
   const nativeSaveCard = el('native-save-hint').closest('section')!
   nativeSaveCard.id = 'save-file-import'
-  el('native-save-hint').append(' 可拖入存档文件、单个 savedata 目录或 ZIP。分卷 ZIP 请用“导入存档”一次选中全部分卷，或一起拖到这里。拖入的 ZIP 和分卷包会先显示目录，确认后再导入。')
+  el('native-save-hint').append(' 可拖入存档文件、单个 savedata 目录或 ZIP。分卷 ZIP 请用“导入存档”一次选中全部分卷，或一起拖到这里。只恢复部分文件时，请用“从 ZIP 中选择存档目录”或拖入 ZIP，选好目录后点击“挑选存档文件”。')
   const nativeSaveDropStatus = document.createElement('p')
   nativeSaveDropStatus.id = 'native-save-drop-status'
   nativeSaveDropStatus.className = 'muted'

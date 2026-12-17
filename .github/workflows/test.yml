@@ -1355,6 +1355,7 @@ jobs:
         run: |
           node --import tsx --test --test-concurrency=2 --test-reporter=tap \
             tests/conformance/native-saves.test.ts tests/conformance/native-save-drop.test.ts \
+            tests/conformance/save-file-selection.test.ts tests/conformance/save-backup-directory.test.ts \
             tests/conformance/cdda-mixed.test.ts tests/integration/cdda-disc.test.ts \
             tests/conformance/mouse-event-order.test.ts tests/integration/decimal-reals.test.ts \
             | tee out/ci/game-split-saves-and-disc-audio.tap

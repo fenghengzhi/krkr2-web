@@ -37,19 +37,33 @@ for (const { backend, binary, disc } of cases)
       const box = await canvas.boundingBox(); expect(box).not.toBeNull()
       await canvas.click({ position: { x: (index * 112 + 54) * box!.width / 352, y: 320 * box!.height / 352 } })
     }
+    // Keep the two complete RGBA planes. Serializing the unused GPU/CPU
+    // comparisons as millions of individual Playwright values can stall
+    // the same runner that is driving the real-time audio device.
     const capture = async (time: number) => {
-      const sample = await canvas.evaluate(node => (window as unknown as ProbeWindow).handoffReadbacks.capture(
-        document.querySelector<HTMLVideoElement>('video[data-video-id]')!, node as HTMLCanvasElement))
-      pictures.push({ time, media: sample.media, paint: sample.paint })
+      const sample = await canvas.evaluate(node => {
+        const { media, paint } = (window as unknown as ProbeWindow).handoffReadbacks.capture(
+          document.querySelector<HTMLVideoElement>('video[data-video-id]')!, node as HTMLCanvasElement)
+        const encode = (pixels: number[]) => {
+          let data = ''
+          for (let i = 0; i < pixels.length; i += 8192) data += String.fromCharCode(...pixels.slice(i, i + 8192))
+          return btoa(data)
+        }
+        return { media: { ...media, pixels: encode(media.pixels) }, paint: { ...paint, pixels: encode(paint.pixels) } }
+      })
+      const media = Buffer.from(sample.media.pixels, 'base64'), paint = Buffer.from(sample.paint.pixels, 'base64')
+      pictures.push({ time, media: { ...sample.media, pixels: [...media] }, paint: { ...sample.paint, pixels: [...paint] } })
       expect(sample.media.paused).toBe(true); expect(sample.media.seeking).toBe(false)
       expect(sample.media.position).toBe(time); expect([sample.media.width, sample.media.height]).toEqual([352, 288])
       let expected = 0
       for (const [frame, pts] of times.entries()) if (pts <= time + 1e-6) expected = frame
-      expect(legacyFrameCode(sample.media.pixels, 352, 288)).toBe(expected)
+      expect(legacyFrameCode(media, 352, 288)).toBe(expected)
       expect([sample.paint.width, sample.paint.height]).toEqual([352, 352])
-      expect(sample.paint.pixels.slice(0, 352 * 288 * 4)).toEqual(sample.media.pixels)
+      expect(paint.length).toBe(352 * 352 * 4)
+      expect(paint.subarray(0, 352 * 288 * 4).equals(media), 'Complete paused movie rectangle').toBe(true)
     }
-    let played: { time: number; audio: VideoAudioObservation }[] = []
+    let played: { elapsed: number; time: number; ready: boolean; audio: VideoAudioObservation; presentedTime: string | undefined;
+      presentedFrames: string | undefined; jointPauseMs: number }[] = []
     try {
       if (mounted) {
         await page.locator('#project-mode').selectOption('root')
@@ -79,9 +93,24 @@ for (const { backend, binary, disc } of cases)
       }).toPass({ timeout: 15000 })
       played = await page.evaluate(async () => {
         const video = document.querySelector<HTMLVideoElement>('video[data-video-id]')!, probe = window as unknown as { videoAudioObservation(): VideoAudioObservation },
-          rows: { time: number; audio: VideoAudioObservation }[] = [], end = performance.now() + 4500
-        while (performance.now() < end && rows.length < 96) {
-          if (!video.paused) rows.push({ time: video.currentTime, audio: probe.videoAudioObservation() })
+          rows: typeof played = [], start = performance.now()
+        let jointPauseMs = 0
+        // Retain the original 4.5 seconds. Only add time when consecutive
+        // observations prove that BOTH the running audio device and a ready,
+        // playing decoder stopped advancing. A video-only stall, long JS
+        // task, playback suspension or missing audio must not extend the test.
+        while (performance.now() - start < 4500 + jointPauseMs && rows.length < 160) {
+          if (!video.paused) {
+            const elapsed = performance.now() - start, audio = probe.videoAudioObservation(), time = video.currentTime,
+              ready = video.readyState >= 3 && !video.seeking && !video.error && !document.hidden,
+              previous = rows.at(-1), graph = audio.graphs[0], old = previous?.audio.graphs[0]
+            if (previous?.ready && ready && elapsed - previous.elapsed <= 125 &&
+                time === previous.time && audio.graphs.length === 1 && previous.audio.graphs.length === 1 &&
+                graph?.state === 'running' && old?.state === 'running' && graph.time === old.time)
+              jointPauseMs = Math.min(3000, jointPauseMs + elapsed - previous.elapsed)
+            rows.push({ elapsed, time, ready, audio, presentedTime: video.dataset.presentedTime,
+              presentedFrames: video.dataset.presentedFrames, jointPauseMs })
+          }
           await new Promise(resolve => setTimeout(resolve, 50))
         }
         return rows
@@ -89,6 +118,8 @@ for (const { backend, binary, disc } of cases)
       for (const [low, high, hz] of [[.8, 1.3, 440], [1.95, 2.45, 660], [3.15, 3.65, 880]] as const) {
         const phase = played.filter(row => row.time >= low && row.time <= high)
         expect(phase.length).toBeGreaterThanOrEqual(2)
+        expect(new Set(phase.map(row => row.time)).size).toBeGreaterThanOrEqual(2)
+        expect(new Set(phase.map(row => row.audio.graphs[0]?.time)).size).toBeGreaterThanOrEqual(2)
         for (const row of phase) {
           expect(row.audio.graphs).toHaveLength(1); expect(row.audio.graphs[0]!.peak).toBeGreaterThan(.04)
           expect(Math.abs(row.audio.graphs[0]!.frequency - hz)).toBeLessThan(30)
@@ -97,9 +128,13 @@ for (const { backend, binary, disc } of cases)
       await click(2); await expect(page.getByText('vcd-chapter:1:stop', { exact: true })).toBeVisible()
       const chapter = await canvas.evaluate(node => {
         const context = new OffscreenCanvas(352, 352).getContext('2d')!; context.drawImage(node as HTMLCanvasElement, 0, 0)
-        return [...context.getImageData(0, 0, 352, 288).data]
+        const pixels = context.getImageData(0, 0, 352, 288).data
+        let data = ''
+        for (let i = 0; i < pixels.length; i += 8192) data += String.fromCharCode(...pixels.subarray(i, i + 8192))
+        return btoa(data)
       })
-      expect(chapter).toEqual(Array.from({ length: 352 * 288 }, () => [32, 128, 64, 255]).flat())
+      const expected = Buffer.alloc(352 * 288 * 4, Buffer.from([32, 128, 64, 255]))
+      expect(Buffer.from(chapter, 'base64').equals(expected), 'All pixels after the chapter resumes').toBe(true)
       await expect.poll(async () => (await observeVideoAudio(page)).graphs[0]?.peak ?? 0).toBeLessThan(.005)
       await info.attach('video-cd-chapter', { body: await canvas.screenshot(), contentType: 'image/png' })
     } catch (error) { failures.push(error) }
@@ -109,7 +144,8 @@ for (const { backend, binary, disc } of cases)
         file: moviePath, inputObject: inputImage?.name ?? file,
         inputSha256: mounted ? mounted.manifest.files.find(file => file.name === inputImage!.name)!.sha256 : entry.sha256,
         disc: mounted?.manifest,
-        played, media: await observeVideoMedia(page), registrations: await observeVideoSeekRegistrations(page),
+        played, samplesInFirst4500ms: played.filter(row => row.elapsed < 4500).length,
+        media: await observeVideoMedia(page), registrations: await observeVideoSeekRegistrations(page),
         logs: await page.locator('#logs').innerText(),
       }) })
     } catch (error) { failures.push(error) }

@@ -322,6 +322,56 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
       expect(fromParts).toEqual(selected)
       await resume()
       expect(await read('nativeStoredState()')).toBe('7|*checkpoint')
+      if (binary) {
+        // Preserve local options and sidecars when repairing only the KAG
+        // slot. The same named slot in another directory is not a candidate.
+        await clickLink(0, '*save'); await state(99, 9)
+        expect(await read('nativeStoredState()')).toBe('99|*checkpoint')
+        await pause()
+        const current = nativeSaveZipFiles(await download('native', 'before-single-slot.zip'))
+        expect(current.get('notes/player.txt')).not.toEqual(notes)
+        const packed = distributionZip([
+          member('Saves/migration0.bmp', bookmark!),
+          member('saves/notes/player.txt', notes!),
+          ...Array.from({ length: 42 }, (_, index) => member('Saves/Other/' + index + '.kdt', 'unused')),
+          member('Other/migration0.bmp', 'wrong slot'),
+        ])
+        const parts = saveBackupParts(packed, backend === 'asyncify' ? 'zipx' : 'zip')
+        const choosing = page.waitForEvent('filechooser')
+        await page.locator('#import-saves').click()
+        await (await choosing).setFiles(parts.map(({ path, bytes }) => ({ name: path, mimeType: 'application/octet-stream', buffer: bytes })))
+        const directory = page.getByLabel('ZIP 内的存档目录', { exact: true }), pick = page.locator('#save-file-selection'),
+          apply = page.getByRole('button', { name: '导入所选文件', exact: true }),
+          slotChoice = pick.getByRole('checkbox', { name: 'migration0.bmp', exact: true })
+        await directory.selectOption('Saves/')
+        await page.getByRole('button', { name: '挑选存档文件', exact: true }).click()
+        await expect(apply).toBeDisabled()
+        await expect(pick.getByRole('checkbox')).toHaveCount(20)
+        await slotChoice.check()
+        await pick.getByRole('button', { name: '下一页', exact: true }).click()
+        await expect(slotChoice).toHaveCount(0)
+        await pick.getByRole('button', { name: '上一页', exact: true }).click()
+        await expect(slotChoice).toBeChecked()
+        await directory.selectOption('Saves/Other/')
+        await expect(apply).toBeDisabled()
+        await directory.selectOption('Saves/')
+        await expect(slotChoice).not.toBeChecked()
+        await pick.getByRole('searchbox').fill('MIGRATION')
+        await expect(pick.getByRole('checkbox')).toHaveCount(1)
+        await pick.getByRole('button', { name: '全选匹配项' }).click()
+        await expect(page.locator('#save-zip-summary')).toContainText('已选 1 / 44 个文件')
+        await pick.getByRole('searchbox').fill('')
+        await expect(slotChoice).toBeChecked()
+        await info.attach('single-slot-selection', { body: await pick.screenshot(), contentType: 'image/png' })
+        const beforeOne = await marker.count()
+        await apply.click()
+        await expect(marker).toHaveCount(beforeOne + 1)
+        const repaired = nativeSaveZipFiles(await download('native', 'after-single-slot.zip'))
+        expect(repaired).toEqual(new Map(current).set('migration0.bmp', bookmark!))
+        await resume()
+        expect(await read('nativeStoredState()')).toBe('7|*checkpoint')
+        expect(await read('[].load(System.dataPath+"notes/player.txt")[0]')).toBe('native-sidecar:99')
+      }
       await page.reload(); await start(); await state(7, 1)
       await clickLink(1, '*change'); await state(99, 2)
       await clickLink(2, '*load'); await state(7, 3)

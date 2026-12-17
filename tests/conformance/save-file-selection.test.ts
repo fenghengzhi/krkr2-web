@@ -1,0 +1,94 @@
+import assert from 'node:assert/strict'
+import test from 'node:test'
+import { MAX_SAVE_BYTES, MAX_SAVE_FILES } from '../../src/engine/ports/saves.ts'
+import { createSaveDirectory, openNativeSaveZip } from '../../src/player/native-saves.ts'
+import { encodeBackup, openSaveBackup } from '../../src/player/save-backup.ts'
+import { distributionZip, member } from '../helpers/deflated-distribution.ts'
+import { saveBackupParts } from '../helpers/split-zip.ts'
+
+test('file choices fit the selected bytes even in a large game backup and validate before reading any member', async () => {
+  const reads: number[] = []
+  const archive = createSaveDirectory('distribution', Array.from({ length: MAX_SAVE_FILES + 1 }, (_, i) => ({
+    name: 'data/' + (i ? 'slot' + i + '.bmp' : 'movie.mpg'), size: i ? 1 : MAX_SAVE_BYTES,
+    async read() { reads.push(i); return Uint8Array.of(i) },
+  })), () => {})
+  const selection = archive.select('data/')
+  assert.equal(selection.count, 0)
+  assert.equal(selection.fits, false)
+  await assert.rejects(selection.read(), /没有存档/)
+  selection.all(true)
+  assert.equal(selection.count, MAX_SAVE_FILES + 1)
+  assert.equal(selection.fits, false)
+  await assert.rejects(selection.read(), /数量/)
+  selection.all(false); selection.set(0, true); selection.set(1, true)
+  assert.equal(selection.size, MAX_SAVE_BYTES + 1)
+  await assert.rejects(selection.read(), /总量/)
+  assert.deepEqual(reads, [])
+  selection.set(0, false); selection.set(1, true); selection.set(MAX_SAVE_FILES, true)
+  assert.equal(selection.size, 2); assert.equal(selection.count, 2)
+  assert.equal(selection.fits, true)
+  assert.throws(() => selection.set(0.5, true), /无效/)
+  assert.throws(() => selection.set(MAX_SAVE_FILES + 1, true), /无效/)
+  const pending = selection.read()
+  selection.all(false); selection.set(2, true)
+  assert.deepEqual(await pending, [
+    { path: 'slot1.bmp', bytes: Uint8Array.of(1) },
+    { path: 'slot' + MAX_SAVE_FILES + '.bmp', bytes: Uint8Array.of(MAX_SAVE_FILES) },
+  ])
+  assert.deepEqual(reads, [1, MAX_SAVE_FILES])
+  assert.equal(archive.select('data/').count, 0)
+})
+
+for (const format of ['zip', 'zipx', 'bytes'] as const)
+  test(format + ' can recover one slot across volumes while skipping an unrelated corrupt member', async () => {
+    const broken = member('data/Preferences.tjs', 'broken'), slot = Uint8Array.of(66, 77, 0, 0xff, 7)
+    const packed = distributionZip([member('Data/Book/01.bmp', slot), { ...broken, crc: (broken.crc ^ 1) >>> 0 },
+      member('DATA/Book/02.bmp', 'leave this one'), member('Data.old/Book/01.bmp', 'other directory')])
+    const files = saveBackupParts(packed, format).map(part => new File([Uint8Array.from(part.bytes)], part.path))
+    let active = true
+    const archive = await openNativeSaveZip(files, () => { if (!active) throw new Error('retired') })
+    const choice = archive.select('Data/')
+    assert.deepEqual(choice.files.map(row => row.name), ['Book/01.bmp', 'Preferences.tjs', 'Book/02.bmp'])
+    choice.set(0, true)
+    assert.deepEqual(await choice.read(), [{ path: 'Book/01.bmp', bytes: slot }])
+    choice.set(1, true)
+    await assert.rejects(choice.read(), /CRC32/)
+    choice.set(1, false)
+    assert.deepEqual(await choice.read(), [{ path: 'Book/01.bmp', bytes: slot }])
+    active = false
+    await assert.rejects(choice.read(), /retired/)
+  })
+
+test('matching old backup names remain separate choices and cannot overwrite each other within a transaction', async () => {
+  const backup = encodeBackup('old', [
+    { path: 'a/saves/slot.kdt', bytes: Uint8Array.of(1) },
+    { path: 'a/saves/SLOT.kdt', bytes: Uint8Array.of(2) },
+    { path: 'a/saves/empty.txt', bytes: new Uint8Array() },
+    { path: 'a/saves.old/slot.kdt', bytes: Uint8Array.of(3) },
+  ])
+  const archive = await openSaveBackup(new File([backup], 'old.json'))
+  assert.equal(archive.gameId, 'old')
+  const selection = archive.select('a/saves/')
+  selection.all(true); await assert.rejects(selection.read(), /重复/)
+  selection.set(0, false)
+  assert.deepEqual(await selection.read(), [
+    { path: 'SLOT.kdt', bytes: Uint8Array.of(2) }, { path: 'empty.txt', bytes: new Uint8Array() },
+  ])
+  selection.set(1, false)
+  assert.equal(selection.fits, true); assert.equal(selection.size, 0)
+  assert.deepEqual(await selection.read(), [{ path: 'empty.txt', bytes: new Uint8Array() }])
+  await assert.rejects(archive.read('a/saves/'), /重复/)
+})
+
+test('cancellation while a selected file is being read cannot hand off a partial save', async () => {
+  let resumed = false
+  const archive = createSaveDirectory('saves', [
+    { name: 'slot.bmp', size: 1, async read() { resumed = true; return Uint8Array.of(7) } },
+    { name: 'state.ksd', size: 1, async read() { throw new Error('Read beyond cancellation') } },
+  ], () => { if (resumed) throw new Error('resumed') })
+  const choice = archive.select('')
+  choice.all(true)
+  await assert.rejects(choice.read(), /resumed/)
+  const bad = createSaveDirectory('saves', [{ name: 'slot.bmp', size: 1, async read() { return new Uint8Array() } }], () => {})
+  await assert.rejects(bad.read(''), /大小/)
+})
