@@ -4,11 +4,15 @@
 
 ## 后续工作
 
-1. 下一批取回第 223 批 Firefox 和 WebKit 普通套件报告，按提交核对第 224 至 226 批已有的 GitHub-hosted Actions 结果。检查分卷重开、过场跳转、选项点击和配乐。失败、取消和缺少报告的项目都不计为通过。
-2. 对比普通 TJS 字典和 KAG 的对象释放顺序，核对选章、鼠标捕获、从更新包和光盘重开后的读档。分别记录 Windows 与 Wine 的声音结果。
+1. 下一批取回第 223 批 Firefox 和 WebKit 第 1、2、4 组及游戏库报告，按提交核对第 224 至 227 批已有的 GitHub-hosted Actions 结果。失败、取消和缺少报告的项目都不计为通过。
+2. 对比第 227 批前后普通 TJS 字典和 KAG 的对象释放顺序，检查寄存器回收、终结器重入和停止时的资源清理。核对选章、鼠标捕获、从分卷更新包和光盘重开后的读档。分别记录 Windows 与 Wine 的声音结果。
 3. 检查第 225 批修订后的 VC-1 末包时间、压缩光盘读取、配乐跳转和字体命中。继续追踪 WebKit 过场颜色与跳帧、Firefox 换配音。
 
 ## 批次记录
+
+第 227 批修订游戏脚本和内置类的寄存器复用、KAG 终结器触发中断的时点、过场切换配音、预热时首帧恢复和旋转字幕。修订待托管验证。[227 实现与证据](decisions/227-returned-registers-and-cutscene-audio.md)
+
+补收[第 223 批](https://github.com/fenghengzhi/krkr2-web/actions/runs/50102150338)两个普通浏览器套件的第 3 组。Firefox 377 项通过、15 项失败，WebKit 378 项通过、14 项失败。其余分组仍需核对。
 
 第 226 批修订 ZIP 内分卷 XP3 的解压队列、窗口滚动、旋转文字装饰、暂停过场定位、流式配乐与 MIDI 总音量。修订待验证。[226 实现与证据](decisions/226-packaged-chapters-and-media-seeks.md)
 

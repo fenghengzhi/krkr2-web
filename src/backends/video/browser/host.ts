@@ -942,7 +942,7 @@ export class WebVideoHost {
         let loaded = false,
           presented = false,
           settled = false
-        let callback: number | undefined
+        let callback: number | undefined, registration = 0
         let cancelTimeout = () => {}
         const resumeRecovery = () => movie.firstFrameRecovery?.resume()
         const done = (error?: unknown) => {
@@ -979,6 +979,19 @@ export class WebVideoHost {
         const complete = () => {
           if (loaded && presented) done()
         }
+        const requestPresentation = () => {
+          const attempt = ++registration
+          if (callback !== undefined) element.cancelVideoFrameCallback(callback)
+          callback = element.requestVideoFrameCallback((_now, metadata) => {
+            if (settled || registration !== attempt) return
+            callback = undefined
+            try {
+              this.observePresentation(movie, metadata)
+              presented = true
+              complete()
+            } catch (error) { done(error) }
+          })
+        }
         const cancel = () => done(new Error('Video operation cancelled'))
         movie.abort.signal.addEventListener('abort', cancel, { once: true })
         if (movie.abort.signal.aborted) return cancel()
@@ -991,7 +1004,7 @@ export class WebVideoHost {
             const element = movie.element, rect = element.getBoundingClientRect(),
               style = getComputedStyle(element), container = getComputedStyle(movie.container),
               quality = element.getVideoPlaybackQuality?.()
-            observation = { phase: 'load-first-frame', loaded, presented, callbackHandle: callback,
+            observation = { phase: 'load-first-frame', loaded, presented, callbackHandle: callback, registration,
               id: movie.id, epoch: movie.epoch, windowId: movie.windowId, mode: movie.settings.mode,
               videoStream: movie.settings.enabledVideoStream, audioStream: movie.settings.enabledAudioStream,
               currentTime: element.currentTime, seeking: element.seeking, paused: element.paused,
@@ -1019,15 +1032,7 @@ export class WebVideoHost {
           const rect = movie.element.getBoundingClientRect(), style = getComputedStyle(movie.element)
           if (!movie.element.isConnected || style.visibility !== 'visible' || style.display === 'none' ||
               rect.width <= 0 || rect.height <= 0) ensurePrivatePresentation()
-          callback = movie.element.requestVideoFrameCallback((_now, metadata) => {
-            callback = undefined
-            if (settled) return
-            try {
-              this.observePresentation(movie, metadata)
-              presented = true
-              complete()
-            } catch (error) { done(error) }
-          })
+          requestPresentation()
           void this.wait(movie, 'loadeddata', () => element.readyState >= 2, () => {
             element.src = movie.url
             element.load()
@@ -1052,6 +1057,7 @@ export class WebVideoHost {
               movie.firstFrameRecovery = recoverVideoFirstFrame(element, {
                 schedule: (callback, delay) => this.timeouts.start(delay, callback),
                 replayOnEnded: !!stage.previous,
+                rearm: requestPresentation,
                 allowed: () => !settled && !presented && !this.closed && !this.isPaused &&
                   element.ownerDocument.visibilityState === 'visible' && !movie.disposed &&
                   !stage.disposed && !stage.abort.signal.aborted && this.stages.get(movie.id) === stage &&

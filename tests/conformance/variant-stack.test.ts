@@ -57,6 +57,33 @@ class PoolFinal {
 }
 function releaseFrame(){var owner=new PoolFinal("outer");return 42;}
 function failedFrame(){var a=new PoolFinal("throw"),b=new PoolFinal("last");return 77;}
+var released=[];
+class Payload {
+ var label;
+ function Payload(value){label=value;}
+ function finalize(){
+   global.released.add(label);
+   if(label=="throw")throw new global.Exception("reused-register-error");
+ }
+}
+function fillPayload(box,label){box.payload=new Payload(label);}
+function retirePayload(how){
+ var box=%[],other=%[];
+ fillPayload(box,how);
+ if(how=="before")System.doCompact(5);
+ box.clear();
+ var atClear=released.count;
+ bindingWork();
+ var afterBinding=released.count;
+ if(how=="wait")__host("Pool.wait");
+ if(how=="after" || how=="wait")System.doCompact(5);
+ var afterCompact=released.count;
+ if(how=="throw")grow(0,0);
+ fillPayload(other,"next");
+ var afterReuse=released.count;
+ other.clear();System.doCompact(5);System.doCompact(5);
+ return [atClear,afterBinding,afterCompact,afterReuse,released.join(",")].join("|");
+}
 `
 
 async function fixture(binary: boolean) {
@@ -93,7 +120,10 @@ async function fixture(binary: boolean) {
       }
       throw new Error(`Unexpected pool host operation ${operation}`)
     }, { wasmBinary, variant, control })
-  try { await vm.execute(binary ? await vm.compile(source, 'pool.tjs') : source, 'pool.tjs') }
+  try {
+    await vm.execute('function bindingWork(){var a=1,b=2,c=3,d=4,e=5,f=6,g=7,h=8;return a+h;}', 'binding.tjs', false, 'binding')
+    await vm.execute(binary ? await vm.compile(source, 'pool.tjs') : source, 'pool.tjs')
+  }
   catch (error) {
     try { await vm.dispose() } catch (cleanup) { throw new AggregateError([error, cleanup], 'Pool setup and cleanup failed') }
     throw error
@@ -117,6 +147,36 @@ async function using(binary: boolean, run: (f: Awaited<ReturnType<typeof fixture
 
 for (const binary of [false, true]) {
   const mode = `${variant}/${binary ? 'bytecode' : 'source'}`
+  test(`${mode}: game registers survive binding calls, then release on reuse, compact or host return`, { timeout: 60000 }, async () => {
+    await using(binary, async f => {
+      for (const [how, counts] of [['before', '1|1|1|1'], ['after', '0|0|1|1'], ['reuse', '0|0|0|1']]) {
+        assert.equal(await f.expression(`(released.clear(),retirePayload("${how}"))`), counts + '|' + how + ',next')
+        assert.equal(f.stats().usingSlots, 0)
+      }
+      await assert.rejects(f.expression('(released.clear(),retirePayload("throw"))'), /reused-register-error/)
+      assert.equal(f.stats().usingSlots, 0)
+      assert.equal(await f.expression('released.join(",")'), 'throw')
+      assert.equal(await f.expression('grow(3,0)'), 222n)
+    })
+  })
+  for (const stop of [false, true]) test(`${mode}: a suspended dictionary release drains on ${stop ? 'Stop' : 'compact'}`, { timeout: 60000 }, async () => {
+    await using(binary, async f => {
+      const work = f.expression('retirePayload("wait")'), settled = Promise.allSettled([work])
+      try {
+        await Promise.race([f.entered.promise, work.then(() => { throw new Error('No host suspension') })])
+        const suspended = f.stats()
+        assert(suspended.usingSlots > 0)
+        f.control.pause()
+        assert.deepEqual(f.stats(), suspended)
+        if (stop) f.control.cancel()
+        else f.control.resume()
+        f.held.release()
+        if (stop) await assert.rejects(work, /cancel/i)
+        else assert.equal(await work, '0|0|1|1|wait,next')
+        assert.equal(f.stats().usingSlots, 0)
+      } finally { f.control.resume(); f.held.release(); await settled }
+    })
+  })
   test(`${mode}: real compact releases unused register blocks while every live local survives`, { timeout: 60000 }, async (t) => {
     await using(binary, async (f) => {
       assert.equal(await f.expression('grow(48,0)'), 267n)

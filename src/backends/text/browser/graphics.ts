@@ -451,11 +451,10 @@ export class BrowserGraphics implements GraphicsDecoder {
       ctx.shadowOffsetX = shadowX
       ctx.shadowOffsetY = shadowY
     }
-    // Font.angle is in tenths of a degree. Exact quarter turns must keep
-    // decoration rectangles axis-aligned: a residual cosine can otherwise
-    // select a different antialiasing path at different bitmap origins.
-    if (axes) ctx.transform(c, s, -s, c, 0, 0)
-    else ctx.rotate(angle)
+    // Let the browser rotate the glyph with its normal text rasterizer.
+    // Only the bounds and orthogonal decoration edges need the exact axes.
+    // Forcing a snapped matrix on text can change its monochrome coverage.
+    if (angle) ctx.rotate(angle)
     ctx.fillStyle = `#${(color & 0xffffff).toString(16).padStart(6, '0')}`
     ctx.fillText(text, originX, baseline)
     if (fontSpec.underline || fontSpec.strikeout) {

@@ -31,6 +31,7 @@ export interface FirstFrameRecoveryGate {
   frames: Array<{ mode: string; time: number; counter: number; at: number; clock: number; phase: 'warmup' | 'target' | 'withheld' }>
   seeks: Array<{ mode: string; time: number; private: boolean }>
   blockedRewinds: number
+  replayRegistrations: number
   release(): void
   late(): void
   pending(): number
@@ -55,7 +56,7 @@ export async function installFirstFrameRecoveryGate(page: Page): Promise<void> {
       videos = new WeakMap<HTMLVideoElement, { mode: RecoveryMode; released: boolean }>(),
       waiting = new Map<number, Waiting>(), late: Waiting[] = []
     let next = -1
-    const gate: FirstFrameRecoveryGate = { arm: undefined, attempts: [], frames: [], ends: [], seeks: [], blockedRewinds: 0,
+    const gate: FirstFrameRecoveryGate = { arm: undefined, attempts: [], frames: [], ends: [], seeks: [], blockedRewinds: 0, replayRegistrations: 0,
       release() {
         for (const [id, entry] of waiting) if (entry.frame && !entry.cancelled) {
           const state = videos.get(entry.video)!
@@ -116,6 +117,7 @@ export async function installFirstFrameRecoveryGate(page: Page): Promise<void> {
         })
       }
       if (!state || state.released) return request.call(this, callback)
+      if (state.mode === 'replay' && this.ended && this.paused) gate.replayRegistrations++
       const id = next--, entry: Waiting = { video: this, callback, cancelled: false }
       waiting.set(id, entry); armNative(id, entry)
       return id

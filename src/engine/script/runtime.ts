@@ -200,7 +200,7 @@ export interface ScriptRuntime extends HostContext, HostObjectLifetime {
   unbindDependent(binding: ScriptDependent): void
   /** Exact function/object plus bound context identity, stable while retained. */
   objectIdentity(object: ScriptObject): string
-  execute(source: string | Uint8Array, name?: string, expression?: boolean): Promise<ScriptValue>
+  execute(source: string | Uint8Array, name?: string, expression?: boolean, role?: 'binding'): Promise<ScriptValue>
   compile(source: string, name?: string, expression?: boolean): Promise<Uint8Array>
   setConsoleOutput(handler: ConsoleHandler | null): void
   invoke(callback: ScriptObject, args?: ScriptValue[], member?: string): Promise<ScriptValue>

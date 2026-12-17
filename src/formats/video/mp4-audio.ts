@@ -384,7 +384,7 @@ async function selectTracks(bytes: Mp4Data, selection: Mp4TrackSelection,
         if (base > bytes.length) throw new Error('MP4 fragment base is outside file')
         at += 8
       }
-      const selectedBase = inherited && keep ? retainedBase! : base
+      const inheritedOffsets: { field: number; position: number }[] = []
       for (const bit of [2, 8, 16, 32]) if (flags & bit) {
         need(tfhd, at, 4)
         if (bit === 2 && (!view.getUint32(at) || view.getUint32(at) > byId.get(id)!.descriptions)) throw new Error('Invalid MP4 fragment sample description')
@@ -413,12 +413,7 @@ async function selectTracks(bytes: Mp4Data, selection: Mp4TrackSelection,
         if (flags & 1) {
           position = base + view.getInt32(field)
           knownEnd = true
-          if (keep && selectedBase !== base) {
-            const offset = position - selectedBase
-            if (!Number.isSafeInteger(offset) || offset < -0x80000000 || offset > 0x7fffffff)
-              throw new Error('Selected MP4 run offset exceeds its signed 32-bit field')
-            writes.push({ at: field, value: offset, width: 4 })
-          }
+          if (keep && inherited) inheritedOffsets.push({ field, position })
           field += 4
         }
         if (flags & 4) field += 4
@@ -448,6 +443,22 @@ async function selectTracks(bytes: Mp4Data, selection: Mp4TrackSelection,
         }
         previousEnd = position
         counts.push(samples)
+      }
+      if (inheritedOffsets.length) {
+        // Some browser demuxers read a later traf's offsets from the moof,
+        // even when the original muxer inherited the previous track's end.
+        // Make the address unambiguous for *every* kept traf, including the
+        // first language. This flag consumes no space. A distant mdat can
+        // still require the inherited base to fit all signed trun offsets.
+        const fits = (offset: number) => offset >= -0x80000000 && offset <= 0x7fffffff
+        const relative = inheritedOffsets.every(({ position }) => fits(position - moof.start))
+        const selectedBase = relative ? moof.start : retainedBase!
+        if (relative) writes.push({ at: tfhd.body, value: flags | 0x020000, width: 4 })
+        if (selectedBase !== base) for (const { field, position } of inheritedOffsets) {
+          const offset = position - selectedBase
+          if (!fits(offset)) throw new Error('Selected MP4 run offset exceeds its signed 32-bit field')
+          writes.push({ at: field, value: offset, width: 4 })
+        }
       }
       // FFmpeg mov_read_moof initializes the implicit offset to moof start;
       // mov_read_trun advances it to the final run's actual data end. Keep a

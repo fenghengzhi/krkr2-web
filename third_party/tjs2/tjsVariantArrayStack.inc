@@ -6,7 +6,7 @@ static std::atomic<std::uint64_t> TJSCompactVariantArrayMagic{0};
 static std::mutex TJSVariantArrayStackMutex;
 static std::set<tTJSVariantArrayStack*> TJSVariantArrayStacks;
 
-tTJSVariantArrayStack::tTJSVariantArrayStack() {
+tTJSVariantArrayStack::tTJSVariantArrayStack(bool retainFrames) : RetainFrames(retainFrames) {
     NumArraysAllocated = NumArraysUsing = 0;
     Arrays = nullptr;
     Current = nullptr;
@@ -40,6 +40,7 @@ void tTJSVariantArrayStack::IncreaseVariantArray(tjs_int num) {
         Arrays = next;
         Arrays[NumArraysUsing].Array = values.release();
         Arrays[NumArraysUsing].Allocated = num;
+        Arrays[NumArraysUsing].RetiredEnd = 0;
         ++NumArraysAllocated;
     }
     Current = Arrays + NumArraysUsing;
@@ -53,15 +54,15 @@ void tTJSVariantArrayStack::DecreaseVariantArray() {
 }
 
 void tTJSVariantArrayStack::InternalCompact() {
-    // MetadataMutex is held. Deallocate clears every returned slot (even when
-    // a finalizer throws) BEFORE reducing NumArraysUsing. New slots start void.
-    // Consequently every retired block is all-void: delete[] cannot call TJS,
-    // yield, allocate, or reenter the registry. Never inspect an active tail.
-    while(NumArraysAllocated > NumArraysUsing) {
+    // Registry callers may be on another thread. Only the VM owner can
+    // release nonempty register tails, outside both locks. Do not move any
+    // descriptor while that pass is in progress, even during a callback.
+    if(OperationDisabledCount) return;
+    while(NumArraysAllocated > NumArraysUsing && !Arrays[NumArraysAllocated - 1].RetiredEnd) {
         --NumArraysAllocated;
         delete[] Arrays[NumArraysAllocated].Array;
     }
-    if(!NumArraysUsing) {
+    if(!NumArraysAllocated) {
         TJS_free(Arrays);
         Arrays = nullptr;
         Current = nullptr;
@@ -87,39 +88,99 @@ tTJSVariantArrayStackStats tTJSVariantArrayStack::Inspect() const {
     return result;
 }
 
-tTJSVariant* tTJSVariantArrayStack::Allocate(tjs_int num) {
-    std::lock_guard<std::mutex> metadata(MetadataMutex);
-    if(!OperationDisabledCount && num < TJS_VA_ONE_ALLOC_MAX) {
-        if(!Current || Current->Using + num > Current->Allocated)
-            IncreaseVariantArray(TJS_VA_ONE_ALLOC_MAX);
-        auto* result = Current->Array + Current->Using;
-        Current->Using += num;
-        return result;
-    }
-    return new tTJSVariant[num];
-}
-
-void tTJSVariantArrayStack::Deallocate(tjs_int num, tTJSVariant* ptr) {
-    // Same-stack execution is LIFO, including nested finalizers. Keep this
-    // frame registered while Clear may suspend or reenter TJS. Global compact
-    // may run concurrently but cannot touch any block still marked in use.
-    std::exception_ptr failure;
+static void TJSClearRegisterRange(tTJSVariant* ptr, tjs_int num, std::exception_ptr& failure) {
     for(tjs_int i = 0; i < num; ++i) {
         try { ptr[i].Clear(); }
         catch(...) { if(!failure) failure = std::current_exception(); }
     }
+}
+
+void tTJSVariantArrayStack::ClearReturned() {
+    if(!RetainFrames) return;
+    tjs_int blocks;
+    {
+        std::lock_guard<std::mutex> metadata(MetadataMutex);
+        if(OperationDisabledCount) return;
+        ++OperationDisabledCount;
+        blocks = NumArraysAllocated;
+    }
+    // Reentrant calls use direct arrays until this pass has finished. A
+    // nested doCompact cannot collect the same values a second time.
+    std::exception_ptr failure;
+    for(tjs_int i = blocks; i > 0; --i) {
+        auto& block = Arrays[i - 1];
+        if(block.RetiredEnd > block.Using)
+            TJSClearRegisterRange(block.Array + block.Using, block.RetiredEnd - block.Using, failure);
+        block.RetiredEnd = 0;
+    }
+    {
+        std::lock_guard<std::mutex> metadata(MetadataMutex);
+        --OperationDisabledCount;
+    }
+    if(failure) std::rethrow_exception(failure);
+}
+
+tTJSVariant* tTJSVariantArrayStack::Allocate(tjs_int num) {
+    tTJSVariant* result;
+    tjs_int reused = 0;
     {
         std::lock_guard<std::mutex> metadata(MetadataMutex);
         if(!OperationDisabledCount && num < TJS_VA_ONE_ALLOC_MAX) {
+            if(!Current || Current->Using + num > Current->Allocated)
+                IncreaseVariantArray(TJS_VA_ONE_ALLOC_MAX);
+            result = Current->Array + Current->Using;
+            if(Current->RetiredEnd > Current->Using)
+                reused = std::min(num, Current->RetiredEnd - Current->Using);
+            Current->Using += num;
+            if(Current->Using >= Current->RetiredEnd) Current->RetiredEnd = 0;
+        } else result = new tTJSVariant[num];
+        ++FrameCount;
+    }
+    if(reused) {
+        // Reclaim the overlapping slots before even untrusted bytecode can
+        // read them. The new extent is live while any finalizer reenters.
+        std::exception_ptr failure;
+        TJSClearRegisterRange(result, reused, failure);
+        if(failure) {
+            try { Deallocate(num, result, false); } catch(...) {}
+            std::rethrow_exception(failure);
+        }
+    }
+    return result;
+}
+
+bool tTJSVariantArrayStack::MayRetain(tjs_int num) const {
+    return RetainFrames && FrameCount > 1 && !OperationDisabledCount && num < TJS_VA_ONE_ALLOC_MAX;
+}
+
+void tTJSVariantArrayStack::Deallocate(tjs_int num, tTJSVariant* ptr, bool completed) {
+    // Like the original pool, returning a successful nested frame need not
+    // drop its last references. Direct frames and error unwinds stay eager.
+    // The outermost return is a Web host boundary: never retain game roots
+    // across separate requests, including a cancelled session.
+    const bool pooled = !OperationDisabledCount && num < TJS_VA_ONE_ALLOC_MAX;
+    const auto generation = TJSCompactVariantArrayMagic.load(std::memory_order_relaxed);
+    const bool deferred = !OperationDisabledCount && CompactVariantArrayMagic != generation;
+    const bool retain = completed && MayRetain(num) && !deferred;
+    std::exception_ptr failure;
+    if(!retain) TJSClearRegisterRange(ptr, num, failure);
+    if(RetainFrames && !OperationDisabledCount && (FrameCount == 1 || !completed || deferred)) {
+        try { ClearReturned(); } catch(...) { if(!failure) failure = std::current_exception(); }
+    }
+    {
+        std::lock_guard<std::mutex> metadata(MetadataMutex);
+        --FrameCount;
+        if(pooled) {
+            if(retain) Current->RetiredEnd = std::max(Current->RetiredEnd, Current->Using);
             Current->Using -= num;
             if(!Current->Using) DecreaseVariantArray();
         } else {
             delete[] ptr; // all slots are now void, including throwing Clear.
         }
-        const auto generation = TJSCompactVariantArrayMagic.load(std::memory_order_relaxed);
-        if(!OperationDisabledCount && CompactVariantArrayMagic != generation) {
+        const auto latest = TJSCompactVariantArrayMagic.load(std::memory_order_relaxed);
+        if(!OperationDisabledCount && CompactVariantArrayMagic != latest) {
             InternalCompact();
-            CompactVariantArrayMagic = generation;
+            CompactVariantArrayMagic = latest;
         }
     }
     if(failure) std::rethrow_exception(failure);

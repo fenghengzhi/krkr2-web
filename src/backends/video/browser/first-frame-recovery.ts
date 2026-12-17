@@ -18,17 +18,20 @@ export function firstFrameRecoveryExcursion(video: Pick<HTMLMediaElement, 'curre
     return undefined
   const current = videoFrameAt(timeline, video.currentTime * 1000)
   // A delayed callback can still report the first sample while the stopped
-  // decoder already holds the second. Avoid both identities, without scanning
-  // a long movie or inventing a point between its actual presentation times.
+  // decoder already holds the second. Avoid both identities without scanning
+  // a long movie. For a boundary between DOM microseconds, enter the sample
+  // from its interior: rounding the public clock down can resubmit frame 0.
   for (const frame of [1, 2]) {
-    const position = timeline.times[frame]
-    if (frame === current || position === undefined || !Number.isFinite(position) ||
-        position <= first || position >= timeline.duration || videoPresentedFrameAt(timeline, position) !== frame)
+    const start = timeline.times[frame], end = timeline.times[frame + 1] ?? timeline.duration
+    if (frame === current || start === undefined || !Number.isFinite(start) || !Number.isFinite(end) ||
+        start <= first || start >= end || end > timeline.duration || videoPresentedFrameAt(timeline, start) !== frame)
       continue
+    const position = Number.isInteger(start * 1000) ? start : start + (end - start) / 2
     for (let index = 0; index < video.seekable.length; index++) {
-      const start = video.seekable.start(index), end = video.seekable.end(index)
-      if (Number.isFinite(start) && Number.isFinite(end) && start <= position / 1000 && position / 1000 <= end)
-        return { position, frame }
+      const from = video.seekable.start(index) * 1000, to = video.seekable.end(index) * 1000
+      if (!Number.isFinite(from) || !Number.isFinite(to) || from > start || to < start) continue
+      const address = Math.min(position, to)
+      if (address < end && videoFrameAt(timeline, address) === frame) return { position: address, frame }
     }
   }
   return undefined
@@ -85,6 +88,8 @@ export function recoverVideoFirstFrame(video: StartupVideo, options: {
   initialSampleSeek?(): boolean
   /** Only a private track replacement may replay an exhausted warmup. */
   replayOnEnded?: boolean
+  /** Register on the now loaded decoder before its one permitted replay. */
+  rearm?(): void
   started(): void
   failed(error: unknown): void
 }) {
@@ -115,9 +120,13 @@ export function recoverVideoFirstFrame(video: StartupVideo, options: {
       if (options.replayOnEnded) video.addEventListener('ended', ended)
     }
     if (!video.paused) return
-    // play() on ended media seeks back to its earliest position. Keep the
-    // original callback, muted graph, restoration target and deadline.
-    if (replay === 'requested') replay = 'spent'
+    // play() on ended media seeks back to its earliest position. A request
+    // made before src/load has already missed every decoded sample. Arm a
+    // fresh one on this same muted decoder under the existing deadline.
+    if (replay === 'requested') {
+      replay = 'spent'
+      try { options.rearm?.() } catch (error) { options.failed(error); return }
+    }
     pending = true
     retry = false
     try {

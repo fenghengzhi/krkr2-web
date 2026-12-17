@@ -22,8 +22,8 @@ self.onmessage=({data})=>{
    const width=384,height=224,size=128,canvas=new OffscreenCanvas(width,height),
     ctx=canvas.getContext('2d'),pixels=new Uint8Array(width*height*4),metrics=[];
    for(let at=0;at<pixels.length;at+=4)pixels.set([16,24,32,255],at);
-   const angle=data.style===5?900:data.style===6?2700:0;
-   let x=data.style===6?256:64,y=data.style===5?200:24;
+   const angle=data.style===5?900:data.style>=6?2700:0;
+   let x=data.style>=6?256:64,y=data.style===5?200:24;
    for(const character of 'AV') {
     ctx.setTransform(1,0,0,1,0,0);ctx.clearRect(0,0,width,height);ctx.font=font;ctx.textBaseline='alphabetic';ctx.fillStyle='#ffffff';
     const m=ctx.measureText(character),baseline=m.fontBoundingBoxAscent??size*.8,thickness=size/16;

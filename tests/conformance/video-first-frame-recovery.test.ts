@@ -27,8 +27,24 @@ test('first-frame restoration leaves the already-presented sample only when its 
     timeline, 43), { position: 123, frame: 2 })
 })
 
-function fixture(initialSeek = false, replayOnEnded = false) {
-  let expire!: () => void, cancelled = false, allowed = true, starts = 0, plays = 0,
+test('a bilingual opening can privately enter a 25 fps picture with a fractional microsecond timestamp', () => {
+  const first = 16 / 3, times = [first, first + 40, first + 80, first + 120],
+    timeline: VideoTimeline = { times, duration: first + 160, frameDuration: 40, audioStreams: 2, videoStreams: 1 },
+    video = { currentTime: .00985734133327365, seekable: { length: 1, start: () => 0, end: () => 4 } }
+  const step = firstFrameRecoveryExcursion(video, timeline, first)
+  assert(step)
+  assert.equal(step.frame, 1)
+  assert(Math.abs(step.position - (times[1]! + 20)) < 1e-9)
+  assert(Math.floor(step.position * 1000) / 1000 > times[1]!)
+  assert(Math.ceil(step.position * 1000) / 1000 < times[2]!)
+  const partial = { ...video, seekable: { ...video.seekable, end: () => .05 } }
+  assert.deepEqual(firstFrameRecoveryExcursion(partial, timeline, first), { position: 50, frame: 1 })
+  assert.equal(firstFrameRecoveryExcursion(video, timeline, times[1]), undefined)
+  assert.equal(video.currentTime, .00985734133327365)
+})
+
+function fixture(initialSeek = false, replayOnEnded = false, armError?: Error) {
+  let expire!: () => void, cancelled = false, allowed = true, starts = 0, plays = 0, rearms = 0,
     resolve!: () => void, reject!: (error: unknown) => void
   const errors: unknown[] = [], state = Object.assign(new EventTarget(), {
     paused: true, ended: false, muted: false, readyState: 4, frames: 0,
@@ -40,6 +56,12 @@ function fixture(initialSeek = false, replayOnEnded = false) {
     pause() { this.paused = true },
   }), recovery = recoverVideoFirstFrame(state, {
     replayOnEnded,
+    rearm() {
+      assert(state.ended && state.paused && state.muted)
+      assert.equal(plays, 1)
+      rearms++
+      if (armError) throw armError
+    },
     schedule(callback, delay) { assert.equal(delay, 1000); expire = callback; return () => { cancelled = true } },
     allowed: () => allowed,
     initialSampleSeek: () => initialSeek,
@@ -52,7 +74,7 @@ function fixture(initialSeek = false, replayOnEnded = false) {
     },
     initialSeek: (value: boolean) => { initialSeek = value },
     resolve: () => resolve(), reject: (error: unknown) => reject(error),
-    get starts() { return starts }, get plays() { return plays }, get cancelled() { return cancelled } }
+    get starts() { return starts }, get plays() { return plays }, get rearms() { return rearms }, get cancelled() { return cancelled } }
 }
 
 test('an exhausted replacement may replay once under the original pending presentation deadline', async () => {
@@ -64,20 +86,34 @@ test('an exhausted replacement may replay once under the original pending presen
     if (!pending) { f.resolve(); await Promise.resolve() }
     f.state.dispatchEvent(new Event('ended'))
     assert.equal(f.plays, 1, 'a stale event while the video is playing cannot spend the replay')
+    assert.equal(f.rearms, 0)
     f.end()
     if (pending) {
       assert.equal(f.plays, 1)
       f.resolve(); await Promise.resolve()
     }
     assert.deepEqual([f.plays, f.starts, f.state.muted, f.cancelled, f.recovery.replayed], [2, 1, true, false, true])
+    assert.equal(f.rearms, 1)
     f.resolve(); await Promise.resolve()
     f.end(); f.end()
     f.recovery.suspend(); f.recovery.resume(); f.recovery.resume()
     assert.deepEqual([f.plays, f.state.paused, f.cancelled], [2, true, false])
     f.recovery.close()
     f.end()
+    assert.equal(f.rearms, 1)
     assert.deepEqual([f.plays, f.state.muted, f.cancelled, f.errors.length], [2, false, true, 0])
   }
+})
+
+test('a replacement cannot replay unobserved if the loaded decoder rejects frame registration', async () => {
+  const failure = new Error('Registration failed'), f = fixture(false, true, failure)
+  f.expire(); f.resolve(); await Promise.resolve()
+  f.end(); f.end(); f.recovery.resume()
+  assert.equal(f.plays, 1)
+  assert.equal(f.rearms, 1)
+  assert.deepEqual(f.errors, [failure])
+  f.recovery.close()
+  assert.equal(f.state.muted, false)
 })
 
 test('exhaustion respects activity, cancellation, policy denial and ordinary open boundaries', async () => {

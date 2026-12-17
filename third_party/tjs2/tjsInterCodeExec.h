@@ -31,6 +31,8 @@ namespace TJS {
             tTJSVariant *Array;
             tjs_int Using;
             tjs_int Allocated;
+            // Only [Using, RetiredEnd) can contain returned game values.
+            tjs_int RetiredEnd;
         };
 
         tVariantArray *Arrays; // array of array
@@ -39,6 +41,8 @@ namespace TJS {
         tVariantArray *Current;
         std::uint64_t CompactVariantArrayMagic;
         tjs_int OperationDisabledCount;
+        tjs_int FrameCount = 0;
+        const bool RetainFrames;
         mutable std::mutex MetadataMutex;
 
         void IncreaseVariantArray(tjs_int num);
@@ -48,13 +52,18 @@ namespace TJS {
         void InternalCompact();
 
     public:
-        tTJSVariantArrayStack();
+        explicit tTJSVariantArrayStack(bool retainFrames = false);
 
         ~tTJSVariantArrayStack();
 
         tTJSVariant *Allocate(tjs_int num);
 
-        void Deallocate(tjs_int num, tTJSVariant *ptr);
+        bool MayRetain(tjs_int num) const;
+
+        void Deallocate(tjs_int num, tTJSVariant *ptr, bool completed = true);
+
+        // Owner VM only. Unlike registry compaction, this can run script.
+        void ClearReturned();
 
         void Compact();
 

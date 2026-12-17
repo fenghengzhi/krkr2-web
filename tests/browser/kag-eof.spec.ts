@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
 import { expect, test } from '@playwright/test'
-import { kagEofFiles, kagEofGameSource, kagEofStory } from '../helpers/kag-eof.ts'
+import { kagEofFiles, kagEofGameSource, kagEofStory, kagEofSource, kagEofExpected } from '../helpers/kag-eof.ts'
 
 for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
   test(`${backend}/${binary ? 'bytecode' : 'source'}: original KAG follows a generated menu option retained after parser EOF`, async ({ page }, info) => {
@@ -34,7 +34,8 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
         { name: 'kag3_template.xp3', mimeType: 'application/octet-stream', buffer: original },
         { name: 'first.ks', mimeType: 'text/plain', buffer: utf16(kagEofStory) },
         { name: 'eof-choice.ks', mimeType: 'text/plain', buffer: utf16(kagEofFiles['eof-choice.ks']) },
-        { name: 'eof-game.tjs', mimeType: 'text/plain', buffer: utf16(kagEofGameSource) },
+        { name: 'eof-finalize.ks', mimeType: 'text/plain', buffer: utf16(kagEofFiles['eof-finalize.ks']) },
+        { name: 'eof-game.tjs', mimeType: 'text/plain', buffer: utf16(kagEofSource + '\n' + kagEofGameSource) },
         { name: 'AfterInit2.tjs', mimeType: 'text/plain', buffer: utf16(binary
           ? 'Scripts.compileStorage("eof-game.tjs","savedata/eof-game.cjs",false,true,false);Scripts.execStorage("savedata/eof-game.cjs");'
           : 'Scripts.execStorage("eof-game.tjs");') },
@@ -47,6 +48,8 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
       await expect(canvas).toHaveAttribute('width', '640'); await expect(canvas).toHaveAttribute('height', '480')
       await expect.poll(() => read('eofGameState()'), { timeout: 15000 })
         .toBe('0|1|CONTINUE|*picked|*choice|CONTINUE|0|s|1')
+      for (const id of ['eof-finalize', 'eof-compact-finalize', 'eof-finalize-after', 'eof-owned-finalize'])
+        expect(await read(`kagEofObserve("${id}")`)).toBe(kagEofExpected[id])
       const link = (await read(`(function(){var m=kag.current,l=m.links[0],x=l.x[0]+(l.w[0]>>1),y=l.y[0]+(l.h[0]>>1);
         if(!l.fixed[0]){x+=m.lineLayerOriginX+m.getLineLayerLeftOffset();y+=m.lineLayerOriginY+m.getLineLayerTopOffset();}
         for(var p=m;p!==null;p=p.parent){x+=p.left;y+=p.top;}
@@ -72,7 +75,8 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
       await expect(page.locator('#logs .error')).toHaveCount(0); expect(errors).toEqual([])
     } catch (error) { failures.push(error) }
     try {
-      await info.attach('generated-menu-input', { body: JSON.stringify({ choice: kagEofFiles['eof-choice.ks'], story: kagEofStory, script: kagEofGameSource }, null, 2), contentType: 'application/json' })
+      await info.attach('generated-menu-input', { body: JSON.stringify({ choice: kagEofFiles['eof-choice.ks'],
+        delayed: kagEofFiles['eof-finalize.ks'], story: kagEofStory, script: kagEofSource + '\n' + kagEofGameSource }, null, 2), contentType: 'application/json' })
       await info.attach('generated-menu-observations', { body: JSON.stringify({ backend, binary, observations, errors,
         scope: 'Original KAG template and actual link/line-wait clicks. An authored auxiliary KAGParser reads the final option through EOF; its live dictionary supplies the original link target and caption. Only the authored TJS is compiled.' }, null, 2), contentType: 'application/json' })
       await info.attach('generated-menu-log', { body: await page.locator('#logs').innerText(), contentType: 'text/plain' })

@@ -112,7 +112,7 @@ namespace TJS {
 
         // ensure variant array stack for function stack
         //	TJSVariantArrayStackAddRef();
-        VariantArrayStack = new tTJSVariantArrayStack;
+        VariantArrayStack = new tTJSVariantArrayStack(true);
 
         // ensure hash table for reserved words
         TJSReservedWordsHashAddRef();
@@ -211,6 +211,11 @@ namespace TJS {
     }
 
     //---------------------------------------------------------------------------
+    void tTJS::SetInstallingBindings(bool installing) {
+        if(installing && !BindingStack) BindingStack = new tTJSVariantArrayStack;
+        InstallingBindings = installing;
+    }
+
     void tTJS::Cleanup() {
         krkr::CleanupErrors cleanup;
         cleanup.suppress();
@@ -218,6 +223,8 @@ namespace TJS {
         //	TJSVariantArrayStackRelease();
         delete VariantArrayStack;
         VariantArrayStack = nullptr;
+        delete BindingStack;
+        BindingStack = nullptr;
 
         if(Global) {
             auto* global = Global;
@@ -525,6 +532,7 @@ namespace TJS {
     //---------------------------------------------------------------------------
     void tTJS::DoGarbageCollection() {
         // do garbage collection
+        VariantArrayStack->ClearReturned();
         TJSVariantArrayStackCompactNow();
         TJSCompactStringHeap();
     }

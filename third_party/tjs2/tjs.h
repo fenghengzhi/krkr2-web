@@ -121,6 +121,8 @@ namespace TJS {
         tTJSScriptCache *Cache;
 
         class tTJSVariantArrayStack *VariantArrayStack = nullptr;
+        tTJSVariantArrayStack *BindingStack = nullptr;
+        bool InstallingBindings = false;
 
     public:
         iTJSDispatch2 *GetGlobal();
@@ -132,6 +134,13 @@ namespace TJS {
         tTJSVariantArrayStack *GetVariantArrayStack() {
             return VariantArrayStack;
         }
+        // Web implementations of native TVP classes do not occupy slots in
+        // the original game's register pool. Select at compilation time, so
+        // a game callback from a binding still uses the game's own stack.
+        tTJSVariantArrayStack *GetContextStack() {
+            return InstallingBindings ? BindingStack : VariantArrayStack;
+        }
+        void SetInstallingBindings(bool installing);
 
     private:
         void AddScriptBlock(tTJSScriptBlock *block);

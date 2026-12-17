@@ -29,7 +29,7 @@ jobs:
           git rev-parse HEAD > out/ci/variant-stack/commit.txt
           c++ --version > out/ci/variant-stack/compiler.txt
           uname -a > out/ci/variant-stack/kernel.txt
-          sha256sum third_party/tjs2/tjsVariantArrayStack.inc tests/native/variant-stack.cpp > out/ci/variant-stack/sources.sha256
+          sha256sum third_party/tjs2/tjsVariantArrayStack.inc third_party/tjs2/tjsInterCodeExec.h tests/native/variant-stack.cpp > out/ci/variant-stack/sources.sha256
       - name: Build the production pool with instrumented variant and allocator hooks
         env:
           SANITIZER: ${{ matrix.sanitizer }}

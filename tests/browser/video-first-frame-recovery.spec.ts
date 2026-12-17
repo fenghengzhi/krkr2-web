@@ -24,7 +24,7 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true]) 
     test.skip(backend === 'jspi' && !await page.evaluate(() => 'Suspending' in WebAssembly), 'JSPI unavailable')
     const gate = () => page.evaluate(() => {
       const gate = (window as unknown as FirstFrameRecoveryWindow).firstFrameRecoveryGate
-      return { attempts: gate.attempts, ends: gate.ends, frames: gate.frames, seeks: gate.seeks,
+      return { attempts: gate.attempts, ends: gate.ends, frames: gate.frames, seeks: gate.seeks, replayRegistrations: gate.replayRegistrations,
         blockedRewinds: gate.blockedRewinds, pending: gate.pending() }
     })
     try {
@@ -98,6 +98,7 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true]) 
         if (replay) {
           const observed = await gate()
           expect(observed.ends).toHaveLength(1)
+          expect(observed.replayRegistrations).toBe(1)
           const end = observed.ends[0]!, restart = observed.attempts[1]!
           expect(end).toMatchObject({ trusted: true, paused: true, ended: true, source: attempt.source })
           expect(end.position).toBeCloseTo(end.duration, 5)

@@ -399,8 +399,8 @@ namespace TJS {
         }
 
     private:
-        iTJSDispatch2 *Dispatch1;
-        iTJSDispatch2 *Dispatch2;
+        iTJSDispatch2 *Dispatch1 = nullptr;
+        iTJSDispatch2 *Dispatch2 = nullptr;
 
     public:
         tjs_uint AddRef() override { return 1; }
@@ -709,7 +709,20 @@ namespace TJS {
             }
             ExecuteCode(ra, start_ip, args, numargs, result);
         } catch(...) { failure = std::current_exception(); }
-        try { TJSVariantArrayStack->Deallocate(num_alloc, regs); }
+        // The object proxy is on this C++ call stack. Clear even copies of
+        // it before returning. Non-object registers have no finalizers and
+        // need not keep string or octet payloads alive until slot reuse.
+        if(!failure && TJSVariantArrayStack->MayRetain(num_alloc)) {
+            for(tjs_int i = 0; i < num_alloc; ++i) {
+                if(regs[i].Type() == tvtObject) {
+                    const auto& value = regs[i].AsObjectClosureNoAddRef();
+                    if(value.Object != &proxy && value.ObjThis != &proxy && regs + i != ra - 2) continue;
+                }
+                try { regs[i].Clear(); }
+                catch(...) { failure = std::current_exception(); break; }
+            }
+        }
+        try { TJSVariantArrayStack->Deallocate(num_alloc, regs, !failure); }
         catch(...) { if(!failure) failure = std::current_exception(); }
         if(traced) TJSStackTracerPop();
         if(failure) { cleanup.suppress(); std::rethrow_exception(failure); }

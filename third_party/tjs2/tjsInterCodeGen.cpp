@@ -252,7 +252,7 @@ namespace TJS // following is in the namespace
             }
 
             Block = block;
-            TJSVariantArrayStack = block->GetTJS()->GetVariantArrayStack();
+            TJSVariantArrayStack = block->GetTJS()->GetContextStack();
 
             if(ContextType == ctClass) {
                 // add class information to the class instance
@@ -351,7 +351,7 @@ namespace TJS // following is in the namespace
         AsGlobalContextMode = false;
         ContextType = type;
         Block = block;
-        TJSVariantArrayStack = block->GetTJS()->GetVariantArrayStack();
+        TJSVariantArrayStack = block->GetTJS()->GetContextStack();
         // Registration may allocate. No throwing operation follows adoption.
         block->Add(this);
         if(ContextType != ctTopLevel) block->AddRef();

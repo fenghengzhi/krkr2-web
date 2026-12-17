@@ -23,7 +23,9 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
       await expect(canvas).toHaveJSProperty('width', 384)
       await expect(canvas).toHaveJSProperty('height', 224)
       await canvas.scrollIntoViewIfNeeded()
-      for (const style of [0, 1, 2, 3, 4, 5, 6]) {
+      // Repeat the same 270-degree glyphs with both lines, no decorations
+      // and underline only. The tip of the V is outside both rules.
+      for (const style of [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]) {
         await expect(page.getByText(`subtitle-decoration:${style}`, { exact: true })).toBeVisible({ timeout: 20000 })
         const pageReference = await page.evaluate((style) => {
           // Keep the original page context as an independent comparison. In
@@ -33,8 +35,8 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
           const width = 384, height = 224, size = 128, glyph = new OffscreenCanvas(width, height),
             ctx = glyph.getContext('2d')!, pixels = new Uint8Array(width * height * 4), metrics: unknown[] = []
           for (let at = 0; at < pixels.length; at += 4) pixels.set([16, 24, 32, 255], at)
-          const angle = style === 5 ? 900 : style === 6 ? 2700 : 0
-          let x = style === 6 ? 256 : 64, y = style === 5 ? 200 : 24
+          const angle = style === 5 ? 900 : style >= 6 ? 2700 : 0
+          let x = style >= 6 ? 256 : 64, y = style === 5 ? 200 : 24
           for (const character of 'AV') {
             ctx.setTransform(1, 0, 0, 1, 0, 0)
             ctx.clearRect(0, 0, width, height)
@@ -95,7 +97,7 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
         await info.attach(`subtitle-style-${style}-worker-reference-rgba`, { body: Buffer.from(reference.pixels), contentType: 'application/octet-stream' })
         await info.attach(`subtitle-style-${style}-page-reference-rgba`, { body: Buffer.from(pagePixels), contentType: 'application/octet-stream' })
         await expect(page.locator('#logs .error')).toHaveCount(0)
-        if (style < 6) {
+        if (style < 9) {
           const box = await canvas.boundingBox()
           expect(box).not.toBeNull()
           await page.mouse.click(box!.x + box!.width / 2, box!.y + box!.height * .85)
@@ -110,7 +112,7 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
     try {
       await info.attach('subtitle-decoration-observations', { body: JSON.stringify({ observations, pageErrors,
         logs: await page.locator('#logs').innerText(), source: textDecorationGameSource,
-        scope: 'Actual source/bytecode Layer.drawText, seven complete backing-canvas RGBA comparisons against an independent Worker Canvas and real player clicks, including 90/270-degree decorated text. Worker glyphs retain browser rotate; orthogonal decorations use independently placed rectangle edges, with no production font/raster code. Original page-context metrics, hashes and full RGBA (including rotate-based decorations) remain separately observable; generic font selection can differ between these contexts. Unmodified screen PNGs retain fractional CSS placement separately. This does not claim Win32 raster equality.' }, null, 2), contentType: 'application/json' })
+        scope: 'Ten complete Layer.drawText RGBA comparisons against an independent Worker Canvas using real player clicks, including every 270-degree decoration combination. Worker glyphs use browser rotation and independently positioned rectangles. The page reports its own metrics and full images because font selection can differ across contexts. Screen PNGs preserve fractional CSS placement. This exercises the browser font path.' }, null, 2), contentType: 'application/json' })
     } catch (error) { failures.push(error) }
     try {
       if (await page.locator('#stop').isEnabled()) await page.locator('#stop').press('Enter', { timeout: 5000 })

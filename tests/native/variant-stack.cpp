@@ -1,6 +1,7 @@
 // GitHub-hosted only. Compile the shipped pool implementation itself with
 // instrumented value/allocator boundaries. Actual TJS finalizers and suspended
 // source/bytecode execution are tested separately against the shipped WASM.
+#include <algorithm>
 #include <atomic>
 #include <cassert>
 #include <cstddef>
@@ -181,6 +182,83 @@ void directLargeFrame() {
     stack.Deallocate(1024, large);
     assert(finalized == 1 && liveValues == 0 && liveArrays == 0);
 }
+void returnedGameRegisters() {
+    Stack stack(true);
+    auto* outer = stack.Allocate(80);
+    outer[79].value = 12;
+    auto* values = stack.Allocate(120);
+    unsigned calls = 0;
+    values[0].value = 51;
+    values[0].finalize = [&] { ++calls; assert(stack.Inspect().UsingSlots == 81); };
+    values[119].finalize = [&] {
+        ++calls;
+        auto* nested = stack.Allocate(10);
+        nested[3].value = 19;
+        stack.ClearReturned();
+        TJS::TJSVariantArrayStackCompactNow();
+        assert(nested[3].value == 19 && outer[79].value == 12);
+        stack.Deallocate(10, nested);
+    };
+    stack.Deallocate(120, values);
+    assert(calls == 0);
+    auto* reuse = stack.Allocate(1);
+    assert(calls == 1 && reuse == values && !reuse->value);
+    stack.Deallocate(1, reuse);
+    auto* extra = stack.Allocate(960);
+    extra[959].finalize = [&] {
+        ++calls;
+        // No pool growth before the first release. Allow the nested direct
+        // array in the remaining active block's finalizer.
+        assert(failArray && failTable);
+        failArray = failTable = false;
+    };
+    stack.Deallocate(960, extra);
+    // The global sweep cannot run the owning VM's callbacks, even for a
+    // returned whole block. An explicit collection on the owner can.
+    TJS::TJSVariantArrayStackCompactNow();
+    assert(calls == 1 && stack.Inspect().AllocatedBlocks == 2);
+    failArray = failTable = true;
+    stack.ClearReturned();
+    TJS::TJSVariantArrayStackCompactNow();
+    assert(calls == 3 && stack.Inspect().AllocatedBlocks == 1);
+    assert(stack.Inspect().UsingSlots == 80 && outer[79].value == 12);
+    auto* pending = stack.Allocate(2);
+    pending[1].finalize = [&] { ++calls; };
+    stack.Deallocate(2, pending);
+    assert(calls == 3);
+    stack.Deallocate(80, outer);
+    assert(calls == 4);
+    TJS::TJSVariantArrayStackCompactNow(); empty(stack);
+}
+void returnedRegisterFailure() {
+    for(bool compact : {false, true}) {
+        Stack stack(true);
+        auto* outer = stack.Allocate(25);
+        auto* child = stack.Allocate(10);
+        unsigned calls = 0;
+        child[0].finalize = [&] { ++calls; throw std::runtime_error("returned first"); };
+        child[1].finalize = [&] { ++calls; throw std::runtime_error("returned second"); };
+        stack.Deallocate(10, child);
+        assert(calls == 0);
+        bool failed = false;
+        try {
+            if(compact) stack.ClearReturned();
+            else stack.Allocate(10);
+        } catch(const std::runtime_error& error) { failed = std::string(error.what()) == "returned first"; }
+        assert(failed && calls == 2 && stack.Inspect().UsingSlots == 25);
+        child = stack.Allocate(10);
+        child[3].finalize = [&] { ++calls; };
+        stack.Deallocate(10, child, false); // script failure cleans up immediately
+        assert(calls == 3);
+        child = stack.Allocate(10);
+        child[7].finalize = [&] { ++calls; };
+        TJS::TJSVariantArrayStackCompact();
+        stack.Deallocate(10, child);
+        assert(calls == 4);
+        stack.Deallocate(25, outer);
+        TJS::TJSVariantArrayStackCompactNow(); empty(stack);
+    }
+}
 void suspendedOwnerOnAnotherThread() {
     std::atomic<Stack*> observed{nullptr};
     std::atomic<bool> resume{false};
@@ -214,7 +292,7 @@ void concurrentRegistryAndMetadata() {
     for(unsigned id = 0; id < 4; ++id) owners.emplace_back([&, id] {
         while(!go.load()) std::this_thread::yield();
         for(unsigned iteration = 0; iteration < 200; ++iteration) {
-            Stack stack;
+            Stack stack(iteration % 2 == 0);
             auto* outer = stack.Allocate(600);
             outer[599].value = static_cast<int>(id + 100);
             auto* inner = stack.Allocate(700);
@@ -245,8 +323,10 @@ int main() {
     finalizerReentryAndFailure();
     allocationFailuresAndNoAllocateCompact();
     directLargeFrame();
+    returnedGameRegisters();
+    returnedRegisterFailure();
     suspendedOwnerOnAnotherThread();
     concurrentRegistryAndMetadata();
     assert(liveArrays == 0 && liveValues == 0 && liveTables == 0 && destructorCallbacks == 0);
-    std::cout << "PASS: 6 production variant-pool scenarios; active addresses, throwing/reentrant Clear, allocation failure, suspended owner and concurrent registry\n";
+    std::cout << "PASS: 8 production variant-pool scenarios, including returned registers, throwing cleanup and concurrent registry\n";
 }

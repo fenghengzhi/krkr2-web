@@ -4,12 +4,16 @@ import { createHash } from 'node:crypto'
 import { gzipSync } from 'node:zlib'
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
-import { evaluate } from '../helpers/browser-expression.ts'
+import { evaluate as submitExpression } from '../helpers/browser-expression.ts'
 import { installVideoAudioProbe, observeVideoAudio, observeVideoMedia, type VideoAudioObservation } from '../helpers/video-audio-probe.ts'
 import { legacyFrameCode } from '../helpers/legacy-video-game.ts'
 import { pointerPixel } from '../helpers/pointer-pixel.ts'
 import { installHandoffReadbacks, type ProbeWindow } from '../helpers/video-handoff-capture.ts'
 import { installVideoSeekRegistrations, observeVideoSeekRegistrations } from '../helpers/video-seek-registration.ts'
+
+// Firefox can stall the actionability wait for the console button after a
+// real language click. Use the console's own submit key for script reads.
+const evaluate = (page: Page, expression: string, expected: string) => submitExpression(page, expression, expected, 'enter')
 
 async function audible(page: Page, frequency: number, viewports: unknown[]) {
   const canvas = page.locator('canvas[data-window-id]'), rectangle = () => canvas.evaluate((node) => {

@@ -17,7 +17,8 @@ export const kagLiveExpected: Readonly<Record<string, string>> = {
   'live-read': 'choice:NEXT:7:1|NEXT:7|TAIL|1',
   'live-write': 'choice|AFTER|written|AFTER|1|1|ACTOR|tail',
   'live-compact-condition': 'if|YES|1|1|done|0',
-  'live-condition': 'if|YES|1|1|done|0',
+  'live-condition': 'if|YES|1|0|done|0',
+  'live-condition-after': 'if|YES|1|0|done|0|1|1',
   'live-owned-condition': 'if|YES|1|1|1|0|1|choice:YES|1|done|0|1',
   'live-errors': 'live-tag-syntax|choice|KEEP|12|1|live-tag-exception|choice|KEEP|yes|1|1|NEXT:7',
   'live-forward': 'ACTOR|END|1|1|done|1',
@@ -98,9 +99,14 @@ function kagLiveRun(id,p,q){
    liveSeed(p,"live-compact-condition.ks");row=p.getNextTag();result=liveSeen+"|"+row.label+"|"+int(row.scratch===void);
    return result+"|"+liveReleased+"|"+p.getNextTag().tagname+"|"+p.store().IfLevel;
   case "live-condition":
+  case "live-condition-after":
    global.liveReleased=0;
    liveSeed(p,"live-condition.ks");row=p.getNextTag();result=liveSeen+"|"+row.label+"|"+int(row.scratch===void);
-   return result+"|"+liveReleased+"|"+p.getNextTag().tagname+"|"+p.store().IfLevel;
+   result+="|"+liveReleased+"|"+p.getNextTag().tagname+"|"+p.store().IfLevel;
+   System.doCompact(clIdle);
+   if(id=="live-condition")return result;
+   result+="|"+liveReleased;System.doCompact(clIdle);
+   return result+"|"+liveReleased;
   case "live-owned-condition":
    // The player holds this object across the branch and explicitly releases
    // it after the choice appears. Both engines must deliver exactly one event.

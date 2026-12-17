@@ -15,7 +15,8 @@ export const kagEofExpected: Readonly<Record<string, string>> = {
   'eof-clear': '1|CONTINUE|retained|1|AFTER|1',
   'eof-error': '1|1|1|AFTER',
   'eof-compact-finalize': '1:0|interrupt|1:0|1|1|S',
-  'eof-finalize': '1:0|interrupt|1:0|1|S',
+  'eof-finalize': '|ch|1:1|1|E',
+  'eof-finalize-after': '|ch|1:1|1|E|1:2|interrupt|1:2|C',
   'eof-owned-finalize': 'S|1|1|1:1|interrupt|1:1|1|E',
 }
 export const kagEofSource = String.raw`
@@ -30,9 +31,8 @@ class EofTagValue {
   p.interrupt();
  }
 }
-// Historical implicit-release probe. Stock 147/148 retained a reference past
-// DicClear (its register pool does not clear every returned frame). Keep that
-// original comparison visible; the owned control below fixes the release site.
+// The SDK retains the helper's object past DicClear. The compact and owned
+// controls observe different release sites for the very same parser input.
 function eofAttachValue(tag){tag.payload=new EofTagValue();}
 function eofFieldCount(value){
  var fields=[],count=0;fields.assign(value);
@@ -74,10 +74,17 @@ function kagEofRun(id,p){
    next=p.getNextTag();result=global.eofFinalizeAt+"|"+next.tagname+"|"+p.curLine+":"+p.curPos;
    return result+"|"+int(next===held)+"|"+int(held.payload===void)+"|"+p.getNextTag().text;
   case "eof-finalize":
+  case "eof-finalize-after":
    p.loadScenario("eof-finalize.ks");held=p.getNextTag();
    global.eofFinalizeParser=p;global.eofFinalizeAt="";eofAttachValue(held);
    next=p.getNextTag();result=global.eofFinalizeAt+"|"+next.tagname+"|"+p.curLine+":"+p.curPos+"|"+int(next===held);
-   return result+"|"+p.getNextTag().text;
+   result+="|"+p.getNextTag().text;
+   // Finish the original observation before releasing the register, while
+   // the parser is still alive for the finalizer's reentrant interrupt.
+   System.doCompact(clIdle);
+   if(id=="eof-finalize")return result;
+   next=p.getNextTag();
+   return result+"|"+global.eofFinalizeAt+"|"+next.tagname+"|"+p.curLine+":"+p.curPos+"|"+p.getNextTag().text;
   case "eof-owned-finalize":
    p.loadScenario("eof-finalize.ks");held=p.getNextTag();
    global.eofFinalizeParser=p;global.eofFinalizeAt="";

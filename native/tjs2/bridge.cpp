@@ -1983,6 +1983,14 @@ API Reply* krkr_execute(Vm* vm, const void* source, unsigned length, const tjs_c
     return captureVm(vm, [&](tTJSVariant& value) {
         if(mode == 2) loadBinary(vm, static_cast<const tjs_uint8*>(source), length, &value, nullptr, name);
         else if(mode == 1) vm->engine->EvalExpression(static_cast<const tjs_char*>(source), &value, nullptr, name);
+        else if(mode == 3) {
+            vm->engine->SetInstallingBindings(true);
+            struct Restore {
+                tTJS* engine;
+                ~Restore() { engine->SetInstallingBindings(false); }
+            } restore{vm->engine};
+            vm->engine->ExecScript(static_cast<const tjs_char*>(source), &value, nullptr, name);
+        }
         else vm->engine->ExecScript(static_cast<const tjs_char*>(source), &value, nullptr, name);
     });
 }

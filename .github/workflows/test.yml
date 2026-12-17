@@ -1309,6 +1309,13 @@ jobs:
             tests/integration/kag-partial-state.test.ts tests/integration/kag-native-bookmark.test.ts \
             tests/integration/zip-custom-entry.test.ts tests/integration/udf-vat-game.test.ts \
             tests/integration/wave-source-seek.test.ts tests/integration/wave-source-play.test.ts | tee out/ci/game-loading-and-playback.tap
+      - name: Compare register cleanup, parser interrupts and branch decisions
+        if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
+        run: |
+          node --import tsx --test --test-concurrency=2 --test-reporter=tap \
+            tests/conformance/variant-stack.test.ts tests/conformance/object-lifetime.test.ts \
+            tests/integration/kag-eof.test.ts tests/integration/kag-live-tags.test.ts \
+            tests/integration/kag-condition-stack.test.ts | tee out/ci/game-register-lifetime.tap
       - name: Reopen compressed releases and exercise chapter, input and media changes
         if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
         run: |

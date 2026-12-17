@@ -146,6 +146,28 @@ function packetReference(name: string, source: Uint8Array) {
   }
   return result
 }
+/** A player can now locate every retained fragment without reading the
+ * preceding track, including the default soundtrack of a shared moof. */
+function checkFragmentAddresses(bytes: Uint8Array, packets: ReturnType<typeof packetReference>) {
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength), seen = new Map<number, number>()
+  for (const moof of boxes(bytes).filter(box => box.kind === 'moof')) {
+    for (const traf of inside(bytes, moof).filter(box => box.kind === 'traf')) {
+      const contents = inside(bytes, traf), header = required(contents, 'tfhd'),
+        id = view.getUint32(header.body + 4), reference = packets.get(id)!
+      assert.equal(view.getUint32(header.body) & 0x020001, 0x020000)
+      for (const run of contents.filter(box => box.kind === 'trun')) {
+        const first = seen.get(id) ?? 0, samples = view.getUint32(run.body + 4)
+        assert(samples > 0)
+        assert(view.getUint32(run.body) & 1)
+        assert.equal(moof.start + view.getInt32(run.body + 8), reference[first]!.offset)
+        seen.set(id, first + samples)
+      }
+    }
+  }
+  assert.equal(seen.size, 2)
+  for (const [id, count] of seen) assert.equal(count, packets.get(id)!.length)
+}
+
 function randomAccess(bytes: Uint8Array) {
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength), result: Array<{
     box: RawBox; id: number; offset: number; offsetAt: number; offsetWidth: number; ordinal: number; ordinalAt: number; ordinalWidth: number
@@ -290,6 +312,7 @@ for (const name of ['multitrack.mp4', 'fragmented.mp4', 'separate-fragments.mp4'
         }
       }
       assert(sharedFragments > 0 && fragments > 1, 'Actual muxing must share all three tracks and span multiple fragments')
+      checkFragmentAddresses(chosen.bytes, independent)
       await compareDecoded(name, chosen.bytes, 0, index)
     }
   })
@@ -310,6 +333,7 @@ test('inherited fragment bases survive removing the first video and an interveni
   for (const data of boxes(source).filter((box) => box.kind === 'mdat'))
     assert.deepEqual(chosen.bytes.subarray(data.start, data.end), source.subarray(data.start, data.end))
   assert.equal(hash(source), sourceHash)
+  checkFragmentAddresses(chosen.bytes, reference)
   await compareDecoded(name, chosen.bytes, 1, 1)
 })
 

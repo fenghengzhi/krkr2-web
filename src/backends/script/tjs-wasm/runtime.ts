@@ -953,6 +953,7 @@ export class TjsWasmRuntime implements ScriptRuntime {
     source: string | Uint8Array,
     name = 'script.tjs',
     expression = false,
+    role?: 'binding',
   ): Promise<ScriptValue> {
     this.assertAlive()
     if (typeof source === 'string' && source.includes('\0'))
@@ -967,7 +968,7 @@ export class TjsWasmRuntime implements ScriptRuntime {
         input,
         source.length,
         label,
-        typeof source !== 'string' ? 2 : expression ? 1 : 0,
+        typeof source !== 'string' ? 2 : expression ? 1 : role === 'binding' ? 3 : 0,
       ])
     } finally {
       this.call('free', input)
