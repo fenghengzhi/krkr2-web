@@ -44,7 +44,10 @@ if (process.argv[2] === 'prepare') {
     'mark("bookmark:end");record("done");',
     // Preserve the original scenario journal and bookmark independently.
     'var releaseRows=[];',
-    ...releaseCases.map(id => `mark("dictionary:${id}");releaseRows.add("${id}|"+tagReleaseSample("${id}"));releaseRows.save("${releaseFile}");`),
+    ...releaseCases.map(id => `mark("dictionary:${id}");
+      try{releaseRows.add("${id}|"+tagReleaseSample("${id}"));}
+      catch(e){releaseRows.add("${id}|error:"+e.message.escape());}
+      releaseRows.save("${releaseFile}");`),
     '}catch(error){record("fatal|"+error.message);mark("fatal|"+error.message);}',
     'mark("exit:requested");System.exit();',
   ].join('\n'))
@@ -101,8 +104,8 @@ if (process.argv[2] === 'prepare') {
   assert.equal(sha(bookmark), native.bookmarkSha256)
   const { headless } = await import('../helpers/headless.ts')
   const results: { mode: string; id: string; observed: string; expected: string; original?: string[]; matched: boolean }[] = []
-  const dictionary: { mode: string; id: string; observed: string; original?: string; matched: boolean }[] = []
-  const cleanup: string[] = []
+  const dictionary: { mode: string; id: string; observed?: string; original?: string; error?: string; matched: boolean }[] = []
+  const cleanup: string[] = [], failures: { mode: string; error: string }[] = []
   for (const mode of ['source', 'bytecode']) {
     const entries = Object.fromEntries(Object.keys(kagFiles).map((name) => [name, read(name)]))
     const { session } = await headless({ ...entries, [nativeFile]: bookmark, 'controls.tjs': controlsSource,
@@ -119,15 +122,23 @@ if (process.argv[2] === 'prepare') {
       const observed = await session.evaluate(`kagResumePoint(Scripts.evalStorage("${nativeFile}"))`)
       results.push({ mode, id, observed, expected, matched: expected === observed })
       for (const key of releaseCases) {
-        const sample = await session.evaluate(`tagReleaseSample("${key}")`), stock = native.dictionary.find(row => row.id === key)
-        dictionary.push({ mode, id: key, observed: sample, original: stock?.observed,
-          matched: stock?.complete === true && stock.observed === sample })
+        const stock = native.dictionary.find(row => row.id === key)
+        try {
+          const sample = await session.evaluate(`tagReleaseSample("${key}")`)
+          dictionary.push({ mode, id: key, observed: sample, original: stock?.observed,
+            matched: stock?.complete === true && stock.observed === sample })
+        } catch (error) {
+          dictionary.push({ mode, id: key, original: stock?.observed, error: String(error), matched: false })
+        }
       }
+    } catch (error) {
+      failures.push({ mode, error: error instanceof Error ? error.stack ?? error.message : String(error) })
     } finally {
       try { await session.stop(); assert.equal(session.snapshot().handles, 0) } catch (error) { cleanup.push(String(error)) }
-      save('web-comparison.json', { commit: native.commit, bookmarkSha256: sha(bookmark), results, dictionary, cleanup })
+      save('web-comparison.json', { commit: native.commit, bookmarkSha256: sha(bookmark), results, dictionary, cleanup, failures })
     }
   }
-  assert(native.complete && results.every((r) => r.matched) && dictionary.length === releaseCases.length * 2 &&
+  assert(native.complete && !failures.length && results.length === 2 * (Object.keys(kagExpected).length + 1) &&
+    results.every((r) => r.matched) && dictionary.length === releaseCases.length * 2 &&
     dictionary.every(row => row.matched) && !cleanup.length, 'KAG SDK and Web behavior differed')
 } else throw new Error('Expected prepare, native or web')

@@ -1,6 +1,7 @@
 import { MAX_SAVE_BYTES, MAX_SAVE_FILES, type SaveFile } from '../engine/ports/saves.ts'
 import { validateNativeSavePaths } from '../engine/storage/native-save-paths.ts'
 import { BlobSource, inflateRaw } from '../backends/files/blob-source.ts'
+import { joinArchiveVolumes } from '../backends/files/archive-volumes.ts'
 import { checkedCrc32 } from '../formats/binary/crc32.ts'
 import { readZip } from '../formats/zip/archive.ts'
 import { zipNameCodecs } from '../backends/files/zip-names.ts'
@@ -105,18 +106,42 @@ export function createSaveDirectory(name: string, entries: readonly SaveDirector
   }
 }
 
+const bytePart = /\.zipx?\.\d{3,}$/i, diskPart = /\.zx?\d{2,}$/i
+
+/** A partial backup must never be written to savedata as loose slots.
+ * Folder imports bypass this detection and preserve every game-owned file. */
+export function isNativeSaveZipSelection(names: readonly string[]): boolean {
+  if (names.some(name => bytePart.test(name) || diskPart.test(name))) return true
+  if (names.length === 1) return isZipName(names[0]!)
+  // A two-disk PKZIP set can use an EXE as disk zero. Other loose
+  // selections may include opaque, game-owned ZIPs alongside their slots.
+  const programs = new Set(names.filter(name => /\.exe$/i.test(name)).map(name => name.slice(0, -4).toLowerCase()))
+  return names.some(name => /\.zip$/i.test(name) && programs.has(name.slice(0, -4).toLowerCase()))
+}
+
 /** Index only. A desktop backup can contain a large game alongside its saves.
- * The save limits and full member CRCs apply to the selected subtree. */
-export async function openNativeSaveZip(file: File, active: () => void, zipEncoding?: ZipNameEncoding) {
+ * All volumes remain ranged. The save limits and full member CRCs apply to
+ * the selected subtree, including members crossing physical disk boundaries. */
+export async function openNativeSaveZip(input: File | readonly File[], active: () => void, zipEncoding?: ZipNameEncoding) {
   const check = checkpoint(active)
+  const files = 'name' in input ? [input] : [...input]
+  if (!files.length || files.length > MAX_SAVE_FILES) throw new Error('请选择一套完整的存档 ZIP 分卷')
+  const parts = files.map(file => {
+    const source = new BlobSource(file)
+    return { name: file.name, size: file.size, source, read: () => source.read(0, source.size) }
+  })
   await check()
-  const entries = await readZip(new BlobSource(file), { ...zipNameCodecs(zipEncoding),
-    inflate: (bytes, size) => inflateRaw(bytes, size, check), checkpoint: check })
+  const joined = await joinArchiveVolumes(parts, check), archive = joined[0]
+  if (joined.length !== 1 || !archive?.source || (files.length > 1 && !isZipName(archive.name)) ||
+      diskPart.test(archive.name)) throw new Error('请一次选择同一套存档 ZIP 的全部分卷，不要混入其他文件')
+  const entries = await readZip(archive.source, { ...zipNameCodecs(zipEncoding),
+    inflate: (bytes, size) => inflateRaw(bytes, size, check), checkpoint: check }, archive.zipDiskOffsets)
   await check()
   // A desktop ZIP can retain older directory casing when files are updated.
   // Select that Windows directory once, but preserve every member name and
   // let readEntries reject genuinely conflicting relative filenames.
-  return createSaveDirectory(file.name, entries.map((entry) => ({
+  const name = files.length > 1 ? `${archive.name}（${files.length} 卷）` : archive.name
+  return createSaveDirectory(name, entries.map((entry) => ({
     name: entry.name, size: entry.size, read: () => entry.read(),
   })), active, true)
 }
@@ -126,10 +151,10 @@ export async function readNativeSaves(files: readonly File[], folder: boolean,
   active: () => void = () => {}, zipEncoding?: ZipNameEncoding): Promise<SaveFile[]> {
   const check = checkpoint(active)
   await check()
-  if (!folder && files.length === 1 && isZipName(files[0]!.name)) {
-    const file = files[0]!
-    if (file.size > maxNativeSaveArchiveBytes) throw new Error('存档 ZIP 超过大小限制')
-    return (await openNativeSaveZip(file, active, zipEncoding)).read('')
+  if (!folder && isNativeSaveZipSelection(files.map(file => file.name))) {
+    if (files.reduce((size, file) => size + file.size, 0) > maxNativeSaveArchiveBytes)
+      throw new Error('存档 ZIP 超过大小限制')
+    return (await openNativeSaveZip(files, active, zipEncoding)).read('')
   }
   let root: string | undefined
   const entries = files.map((file) => {

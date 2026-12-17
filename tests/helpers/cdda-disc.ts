@@ -13,6 +13,23 @@ class GameDisc extends CDDASoundBuffer {
  function GameDisc(){super.CDDASoundBuffer(null);}
  function onStatusChanged(value){if(value=="stop" && global.cdFinishCycle){global.cdFinishCycle=false;Debug.message("disc-cycle-complete");}}
 }
+
+/** Track 2 starts one CD frame into a 32 kHz mono rip. Its final silent
+ * sector and track 3's recorded stereo INDEX 00 complete exactly two seconds.
+ * Adjacent music has deliberately distinct levels on both sides. */
+export function mixedCddaGame(binary: boolean, menu = false) {
+  const game = cddaGame(binary, menu)
+  delete game['audio/disc.wav']
+  game['disc.cue'] = [
+    'FILE "audio/first.wav" WAVE', ' TRACK 01 AUDIO', ' INDEX 01 00:00:00',
+    ' TRACK 02 AUDIO', ' INDEX 01 00:00:01', ' POSTGAP 00:00:01',
+    'FILE "audio/next.wav" WAVE', ' TRACK 03 AUDIO', ' INDEX 00 00:00:00', ' INDEX 01 00:01:00',
+  ].join('\n')
+  game['audio/first.wav'] = wave(Array.from({ length: 32000 }, (_, frame) => frame < 426 ? -.75 : .25), 32000)
+  game['audio/next.wav'] = wave(Array.from({ length: 2 * 48000 * 2 }, (_, i) =>
+    i < 96000 ? (i % 2 ? .375 : -.5) : (i % 2 ? -.75 : .75)), 48000, 2)
+  return game
+}
 var cd=new GameDisc();
 function cdOpen(name){cd.open(name);return [cd.status,cd.totalTime,cd.samplePosition,cd.channels,cd.bits].join(",");}
 function cdSeek(ms){cd.position=ms;return cd.samplePosition;}

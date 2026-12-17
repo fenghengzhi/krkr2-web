@@ -15,6 +15,8 @@ import { StorageResolver } from '../../src/engine/storage/resolver.ts'
 import { distributionZip, member } from '../helpers/deflated-distribution.ts'
 import { splitZipFixture } from '../helpers/split-zip.ts'
 import { xp3Fixture } from '../helpers/xp3-fixtures.ts'
+import { nativeSdkSaveFiles } from '../helpers/native-saves.ts'
+import { openNativeSaveZip } from '../../src/player/native-saves.ts'
 import { centralRecords, zipFixture } from '../helpers/zip-fixtures.ts'
 
 const step = async () => {}
@@ -194,5 +196,26 @@ test('a stock Info-ZIP split game release opens from all submitted files and ver
     assert.deepEqual(Buffer.from(await entry.read()), music)
     const span = await entry.source!.borrowBlob!(64000, 70000, step)
     assert.deepEqual(Buffer.from(await span.arrayBuffer()), music.subarray(64000, 134000))
+  } finally { await rm(directory, { recursive: true, force: true }) }
+})
+
+test('Info-ZIP splits an original SDK bookmark across disks beside unrelated game files', { timeout: 30000 }, async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'krkr-save-volumes-'))
+  try {
+    const saves = nativeSdkSaveFiles(), files = [...saves.keys()].map(name => 'Game/savedata/' + name)
+    await mkdir(join(directory, 'Game/savedata'), { recursive: true })
+    await writeFile(join(directory, 'Game/prefix.bin'), Buffer.alloc(64 * 1024 - 1024, 7))
+    for (const [name, data] of saves) await writeFile(join(directory, 'Game/savedata', name), data)
+    await promisify(execFile)('zip', ['-q', '-0', '-s', '64k', 'backup.zip', 'Game/prefix.bin', ...files], { cwd: directory })
+    const first = await readFile(join(directory, 'backup.z01')), last = await readFile(join(directory, 'backup.zip')),
+      bookmark = saves.get('native-bookmark.tjs')!, at = first.indexOf(bookmark.subarray(0, 32))
+    assert(at >= 0 && at + bookmark.length > first.length)
+    assert(Buffer.concat([first.subarray(at), last]).subarray(0, bookmark.length).equals(bookmark))
+    const archive = await openNativeSaveZip([
+      new File([Uint8Array.from(last)], 'backup.zip'), new File([Uint8Array.from(first)], 'backup.z01'),
+    ], () => {})
+    const restored = await archive.read('Game/savedata/')
+    assert.equal(restored.length, saves.size)
+    assert.deepEqual(new Map(restored.map(({ path, bytes }) => [path, Buffer.from(bytes)])), saves)
   } finally { await rm(directory, { recursive: true, force: true }) }
 })

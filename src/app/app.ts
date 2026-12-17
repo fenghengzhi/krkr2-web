@@ -2,7 +2,7 @@ import { createGamePads } from './game-pads.ts'
 import { attachGameFileDrop, gameDirectoryPicker } from './game-file-drop.ts'
 import { createPlayer } from '../player/create-player.ts'
 import { demoFiles } from './demo.ts'
-import { readNativeSaves, writeNativeSaves } from '../player/native-saves.ts'
+import { isNativeSaveZipSelection, readNativeSaves, writeNativeSaves } from '../player/native-saves.ts'
 import { isZipName } from '../formats/archive-names.ts'
 import { legacyNameEncoding, legacyNameEncodings } from '../formats/text/legacy-names.ts'
 import { zipNameEncoding, zipNameEncodings, type ZipNameEncoding } from '../formats/zip/names.ts'
@@ -67,7 +67,7 @@ export function mountApp(root: HTMLDivElement): void {
   const el = <T extends HTMLElement>(id: string) => root.querySelector<T>(`#${id}`)!
   const nativeSaveCard = el('native-save-hint').closest('section')!
   nativeSaveCard.id = 'save-file-import'
-  el('native-save-hint').append(' 也可将存档文件、单个 savedata 目录或 ZIP 拖到这里；ZIP 会先显示目录选择，确认后再导入。')
+  el('native-save-hint').append(' 可拖入存档文件、单个 savedata 目录或 ZIP。分卷 ZIP 请用“导入存档”一次选中全部分卷，或一起拖到这里。拖入的 ZIP 和分卷包会先显示目录，确认后再导入。')
   const nativeSaveDropStatus = document.createElement('p')
   nativeSaveDropStatus.id = 'native-save-drop-status'
   nativeSaveDropStatus.className = 'muted'
@@ -878,7 +878,7 @@ export function mountApp(root: HTMLDivElement): void {
   })
   nativeSaveDrop = createNativeSaveDrop(nativeSaveCard, {
     run: (action) => saveTransfer((current, check) => action(current.session, check)),
-    openZip: (file) => zipSaves?.open(file),
+    openZip: (files) => zipSaves?.openZip(files),
     resetZip: () => zipSaves?.reset(),
     imported: logImport,
     status: (message) => { setText(nativeSaveDropStatus, message); nativeSaveDropStatus.hidden = !message && el<HTMLSelectElement>('save-format').value !== 'native' },
@@ -921,10 +921,11 @@ export function mountApp(root: HTMLDivElement): void {
       // Desktop backups commonly wrap the original savedata directory in
       // one or more folders. Inspect the actual directory once: flat archives
       // keep direct import, while a wrapped backup offers a data-relative root.
-      if (id === 'native-save-files' && files.length === 1 && isZipName(files[0]!.name)) {
-        zipSaves?.importFile(files[0]!)
+      if (id === 'native-save-files' && isNativeSaveZipSelection(files.map(file => file.name))) {
+        zipSaves?.openZip(files, files.length === 1 && isZipName(files[0]!.name))
         return
       }
+      zipSaves?.reset()
       saveTransfer(async (current, check) => {
         const sameSelection = () => saveImportOwner === current && saveImportRevision === selectedAt
         const active = () => {

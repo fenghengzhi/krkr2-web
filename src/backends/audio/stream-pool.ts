@@ -179,7 +179,8 @@ export class PcmStreamPool {
       await this.schedule(record, async () => {
         const options = { checkpoint: () => this.assertCurrent(record), signal: record.abort.signal, cddaFile: command.kind === 'cdda',
           waveSamplerLoops: command.kind !== 'wave', waveNarrowS32: waveNarrowS32(command), waveNativeRiff: command.kind === 'wave' },
-          decoder = command.cdda ? await openCddaPcmSource(command.source, command.cdda, options, this.openSource)
+          decoder = command.cdda ? await openCddaPcmSource(command.source, command.cdda,
+            { ...options, yieldControl: () => new Promise<void>(resolve => setTimeout(resolve, 0)) }, this.openSource)
             : command.kind === 'midi' ? undefined : await this.openSource(command.source, options)
         // Register even a late decoder so retirement closes its actual state.
         record.decoder = decoder

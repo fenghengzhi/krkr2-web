@@ -6,7 +6,7 @@ import { once } from 'node:events'
 import { resolve, extname } from 'node:path'
 import { createHash } from 'node:crypto'
 import { build } from 'vite'
-import { chromium, firefox, webkit } from '@playwright/test'
+import { chromium, firefox, webkit, type Browser } from '@playwright/test'
 
 const out = 'out/verification/vm-console',
   bundleRoot = resolve(out, 'runtime'),
@@ -60,14 +60,24 @@ const address = server.address()
 assert(address && typeof address !== 'string')
 const results: unknown[] = [],
   failures: unknown[] = []
+const browsers = ['chromium', 'firefox', 'webkit'] as const, backends = ['asyncify', 'jspi'] as const
+const planned = browsers.length * backends.length
+const report = (finished: boolean) => writeFile(out + '/runtime-browser.json', JSON.stringify({
+  commit: process.env.GITHUB_SHA, runId: process.env.GITHUB_RUN_ID, attempt: process.env.GITHUB_RUN_ATTEMPT,
+  ...(finished && { verifiedAt: new Date().toISOString() }),
+  planned, finished, complete: finished && results.length === planned && !failures.length,
+  bundleSha256, manifest, results, failures,
+}, null, 2) + '\n')
 try {
-  for (const name of ['chromium', 'firefox', 'webkit'] as const)
-    for (const backend of ['asyncify', 'jspi'] as const) {
-      const browser = await { chromium, firefox, webkit }[name].launch(),
-        page = await browser.newPage(),
-        errors: string[] = []
-      page.on('pageerror', (e) => errors.push(e.message))
+  await report(false)
+  for (const name of browsers)
+    for (const backend of backends) {
+      let browser: Browser | undefined
+      const errors: string[] = []
       try {
+        browser = await { chromium, firefox, webkit }[name].launch()
+        const page = await browser.newPage()
+        page.on('pageerror', (e) => errors.push(e.message))
         await page.goto(`http://127.0.0.1:${address.port}/`)
         const result = await page.evaluate(async (backend) => {
           const url = '/runtime.mjs'
@@ -85,19 +95,15 @@ try {
         failures.push(failure)
         console.error(`FAIL ${name}/${backend}: ${String(error)}`)
       } finally {
-        await browser.close()
+        try { await browser?.close() }
+        catch (error) { failures.push({ browser: name, backend, cleanupError: String(error) }) }
+        await report(false)
       }
     }
   assert.equal(hash(await readFile(bundleRoot + '/runtime.mjs')), bundleSha256)
   assert.deepEqual(JSON.parse(await readFile('dist/wasm/manifest.json', 'utf8')), manifest)
-  await writeFile(
-    out + '/runtime-browser.json',
-    JSON.stringify(
-      { verifiedAt: new Date().toISOString(), bundleSha256, manifest, results, failures },
-      null,
-      2,
-    ) + '\n',
-  )
+  await report(true)
+  assert.equal(results.length, planned)
   assert.deepEqual(failures, [], 'Direct runtime failures remain failures; no retries')
 } finally {
   server.closeAllConnections()

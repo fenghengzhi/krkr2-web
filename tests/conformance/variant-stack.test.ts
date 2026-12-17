@@ -71,7 +71,7 @@ function retirePayload(how){
  var box=%[],other=%[];
  fillPayload(box,how);
  if(how=="before")System.doCompact(5);
- box.clear();
+ (Dictionary.clear incontextof box)();
  var atClear=released.count;
  bindingWork();
  var afterBinding=released.count;
@@ -81,7 +81,7 @@ function retirePayload(how){
  if(how=="throw")grow(0,0);
  fillPayload(other,"next");
  var afterReuse=released.count;
- other.clear();System.doCompact(5);System.doCompact(5);
+ (Dictionary.clear incontextof other)();System.doCompact(5);System.doCompact(5);
  return [atClear,afterBinding,afterCompact,afterReuse,released.join(",")].join("|");
 }
 `

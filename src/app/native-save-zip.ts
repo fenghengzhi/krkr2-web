@@ -68,7 +68,8 @@ export function createNativeSaveZipPicker(root: HTMLElement, options: {
   input.addEventListener('cancel', () => { pickerRevision = undefined })
   chooseBackup.addEventListener('click', () => { pickerRevision = revision; backupInput.click() })
   backupInput.addEventListener('cancel', () => { pickerRevision = undefined })
-  const open = (file: File, kind: 'zip' | 'backup' = 'zip', importFlat = false) => {
+  const open = (selection: { zip: readonly File[]; importFlat?: boolean } | { backup: File }) => {
+    const kind = 'zip' in selection ? 'zip' : 'backup'
     if (!session || busy || (kind === 'zip' && !nativeFormat)) return
     reset()
     sourceKind = kind
@@ -81,38 +82,40 @@ export function createNativeSaveZipPicker(root: HTMLElement, options: {
         check()
         if (openedAt !== revision) throw new Error('存档目录选择已关闭')
       }
+      let submitted = false
       try {
-        const index = kind === 'zip' ? await openNativeSaveZip(file, active, options.encoding()) : await openSaveBackup(file, active)
+        const index = 'zip' in selection ? await openNativeSaveZip(selection.zip, active, options.encoding())
+          : await openSaveBackup(selection.backup, active)
         active()
-        // The main import button keeps its one-step flat-ZIP behavior. Only
-        // real subdirectories require choosing a root; neither archive names
-        // nor conventional savedata spellings decide where files are written.
-        if (importFlat && index.directory('').children.length === 0) {
-          if (file.size > maxNativeSaveArchiveBytes) throw new Error('存档 ZIP 超过大小限制')
+        // Preserve direct import for one flat ZIP. Always confirm a set of
+        // volumes, including a set with only top-level files.
+        if ('zip' in selection && selection.importFlat && selection.zip.length === 1 && index.directory('').children.length === 0) {
+          if (selection.zip[0]!.size > maxNativeSaveArchiveBytes) throw new Error('存档 ZIP 超过大小限制')
           const entries = await index.read('')
           active()
+          submitted = true
           await current.importSaves(entries, 'data-directory')
-          active()
-          reset()
+          check()
+          if (openedAt === revision) reset()
           options.imported()
           return
         }
         archive = index
         sourceGameId = 'gameId' in index && typeof index.gameId === 'string' ? index.gameId : undefined
         navigate('')
-      } catch (error) { if (openedAt === revision) throw error }
+      } catch (error) { if (submitted || openedAt === revision) throw error }
     })
   }
   input.addEventListener('change', () => {
     const file = input.files?.[0], selectedAt = pickerRevision
     input.value = ''
     pickerRevision = undefined
-    if (file && selectedAt === revision) open(file)
+    if (file && selectedAt === revision) open({ zip: [file] })
   })
   backupInput.addEventListener('change', () => {
     const file = backupInput.files?.[0], selectedAt = pickerRevision
     backupInput.value = ''; pickerRevision = undefined
-    if (file && selectedAt === revision) open(file, 'backup')
+    if (file && selectedAt === revision) open({ backup: file })
   })
   directory.addEventListener('change', () => {
     if (directory.value === '?') return
@@ -124,19 +127,22 @@ export function createNativeSaveZipPicker(root: HTMLElement, options: {
     const selected = archive, prefix = directory.value, openedAt = revision
     if (!selected || confirm.disabled) return
     options.run(async (current, check) => {
+      let submitted = false
       try {
         const entries = await selected.read(prefix)
         check()
         if (openedAt !== revision) return
+        submitted = true
         await current.importSaves(entries, 'data-directory')
         check()
-        if (openedAt === revision) { reset(); options.imported() }
-      } catch (error) { if (openedAt === revision) throw error }
+        if (openedAt === revision) reset()
+        options.imported()
+      } catch (error) { if (submitted || openedAt === revision) throw error }
     })
   })
   return {
-    reset, open,
-    importFile(file: File) { open(file, 'zip', true) },
+    reset,
+    openZip(files: readonly File[], importFlat = false) { open({ zip: [...files], importFlat }) },
     update(current: SessionClient | undefined, blocked: boolean, native = true) {
       busy = blocked
       if (session !== current || nativeFormat !== native) { session = current; nativeFormat = native; reset() }

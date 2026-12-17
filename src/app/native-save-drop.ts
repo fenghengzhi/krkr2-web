@@ -1,8 +1,7 @@
 import type { SessionClient } from '../player/session-client.ts'
-import { readNativeSaveBlobs } from '../player/native-saves.ts'
+import { isNativeSaveZipSelection, readNativeSaveBlobs } from '../player/native-saves.ts'
 import type { BrowserDropTree } from '../protocol/storage-drop.ts'
 import { attachGameFileDrop, gameDropFiles } from './game-file-drop.ts'
-import { isZipName } from '../formats/archive-names.ts'
 
 export function nativeSaveDropFiles(tree: BrowserDropTree) {
   if (!tree.entries.some((entry) => entry.kind === 'file')) throw new Error('拖入的目录中没有存档文件')
@@ -15,7 +14,7 @@ export function nativeSaveDropFiles(tree: BrowserDropTree) {
  * existing data-directory import transaction; ZIPs require directory choice. */
 export function createNativeSaveDrop(root: HTMLElement, options: {
   run(action: (session: SessionClient, check: () => void) => Promise<void>): void
-  openZip(file: File): void
+  openZip(files: File[]): void
   resetZip?(): void
   imported(): void
   status(message: string): void
@@ -32,9 +31,8 @@ export function createNativeSaveDrop(root: HTMLElement, options: {
     async load(files, directory) {
       const owner = session, selectedAt = revision
       if (!owner || blocked) return
-      if (!directory && files.length === 1 && isZipName(files[0]!.path)) {
-        const file = files[0]!
-        options.openZip(file.blob instanceof File ? file.blob : new File([file.blob], file.path))
+      if (!directory && isNativeSaveZipSelection(files.map(file => file.path))) {
+        options.openZip(files.map(({ path, blob }) => blob instanceof File && blob.name === path ? blob : new File([blob], path)))
         return
       }
       options.resetZip?.()

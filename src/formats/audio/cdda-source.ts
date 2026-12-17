@@ -2,9 +2,10 @@ import type { ByteSource } from '../../engine/ports/storage.ts'
 import type { CddaPcmTrack } from '../../engine/ports/cdda.ts'
 import { emptyLoops } from '../../engine/ports/audio.ts'
 import { OwnedPcmSource, PcmSourceContext, pcmSourceLimits, type PcmSource, type PcmSourceOptions } from './pcm-source.ts'
+import { cdRate, CddaRateConverter } from './cdda-rate.ts'
 
 type OpenEncoded = (source: ByteSource, options?: PcmSourceOptions) => Promise<PcmSource | undefined>
-interface Segment { start: number; count: number; decoder?: PcmSource; offset: number; preEmphasis?: true }
+interface Segment { start: number; count: number; decoder?: PcmSource; converter?: CddaRateConverter; offset: number; preEmphasis?: true }
 
 /** Fit the 50/15 µs CD playback curve |(1+s·15µs)/(1+s·50µs)| at
  * DC, one quarter of the sample rate, and Nyquist. A first-order shelf
@@ -62,13 +63,14 @@ class CddaTrackSource extends OwnedPcmSource {
       if (!segment.preEmphasis) memory?.fill(0)
       for (let at = segment.preEmphasis ? start : Math.max(position, start); at < stop;) {
         await this.context.checkpoint()
-        const count = Math.min(stop - at, pcmSourceLimits.readFrames),
-          planes = await segment.decoder?.read(segment.offset + at - segment.start, count)
+        const count = Math.min(stop - at, pcmSourceLimits.readFrames), relative = at - segment.start,
+          planes = segment.converter ? await segment.converter.read(relative, count, this.context)
+            : await segment.decoder?.read(segment.offset + relative, count)
         this.context.assertOpen()
-        if (segment.decoder && (!planes || planes.length !== output.length || planes.some((plane) => plane.length !== count)))
+        if (segment.decoder && (!planes || planes.length !== segment.decoder.info.channels || planes.some((plane) => plane.length !== count)))
           throw new Error('Truncated CDDA segment decode')
         for (let channel = 0; channel < output.length; channel++) {
-          const input = planes?.[channel], destination = output[channel]!
+          const input = planes?.[planes.length === 1 ? 0 : channel], destination = output[channel]!
           if (segment.preEmphasis && filter && memory) {
             let state = memory[channel]!
             for (let i = 0; i < count; i++) {
@@ -104,7 +106,11 @@ class CddaTrackSource extends OwnedPcmSource {
     this.retireDecoders()
     return super.close()
   }
-  protected override dispose(): Promise<void> { return this.retireDecoders() }
+  protected override dispose(): Promise<void> {
+    this.segments.length = 0
+    this.filterMemory = undefined
+    return this.retireDecoders()
+  }
 }
 
 /** A track is exposed as its own PCM timeline. No mixer seek, loop or page can
@@ -153,28 +159,44 @@ export async function openCddaPcmSource(source: ByteSource, track: CddaPcmTrack,
             !Number.isInteger(info.channels) || info.channels < 1 || info.channels > 8)
           throw new Error('Invalid CDDA decoder metadata')
         if (!rate) { rate = info.sampleRate; channels = info.channels; bits = info.bits }
-        else if (rate !== info.sampleRate || channels !== info.channels)
-          throw new Error('CUE segments with different sample rates or channel counts are not supported')
+        else {
+          // Separate rips can place the next recorded pregap in a file
+          // with another sample clock. Keep uniform tracks sample-exact.
+          if (rate !== info.sampleRate) rate = cdRate
+          if (channels !== info.channels) {
+            if (Math.max(channels, info.channels) > 2) throw new Error('Incompatible multichannel CUE layouts')
+            channels = 2
+          }
+        }
       }
     }
     if (!rate) throw new Error('CUE audio track has no file-backed samples')
-    const sample = (frames: number) => {
-      if (!Number.isSafeInteger(frames) || frames < 0 || !Number.isSafeInteger(frames * rate))
+    const sample = (frames: number, clock = rate) => {
+      if (!Number.isSafeInteger(frames) || frames < 0 || !Number.isSafeInteger(frames * clock))
         throw new Error('CDDA frame range exceeds safe sample arithmetic')
-      return Math.floor(frames * rate / 75)
+      return Math.floor(frames * clock / 75)
     }
     for (const part of parts) {
-      let decoder: PcmSource | undefined, offset = 0, count: number
+      let decoder: PcmSource | undefined, converter: CddaRateConverter | undefined, offset = 0, count: number
       if (part.kind === 'silence') count = sample(part.frames)
       else {
         decoder = decoders.get(`${part.offset}:${part.size}:${part.encoding}`)!
-        offset = sample(part.startFrame)
-        const end = part.endFrame === undefined ? decoder.info.sampleCount : sample(part.endFrame)
+        const inputRate = decoder.info.sampleRate
+        offset = sample(part.startFrame, inputRate)
+        const end = part.endFrame === undefined ? decoder.info.sampleCount : sample(part.endFrame, inputRate)
         if (offset > end || end > decoder.info.sampleCount) throw new Error('CUE INDEX exceeds its audio file')
         count = end - offset
+        if (count && inputRate !== rate) {
+          converter = new CddaRateConverter(decoder, offset, count, part.startFrame)
+          // Recorded boundaries are exact CD frames. Only a physical EOF
+          // without a following INDEX uses the file's actual partial sector.
+          count = part.endFrame === undefined
+            ? converter.framesToEnd()
+            : sample(part.endFrame) - sample(part.startFrame)
+        }
       }
       if (!Number.isSafeInteger(total + count)) throw new Error('CDDA track exceeds safe sample range')
-      if (count) segments.push({ start: total, count, offset, decoder, preEmphasis: part.preEmphasis })
+      if (count) segments.push({ start: total, count, offset, decoder, converter, preEmphasis: part.preEmphasis })
       total += count
     }
     if (!total) throw new Error('CUE audio track has no playable samples')

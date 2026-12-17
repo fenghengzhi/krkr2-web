@@ -27,3 +27,17 @@ export function splitZipFixture(archive: Buffer, cuts: number[]): Buffer[] {
   bytes.writeUInt32LE(central - starts[directoryDisk]!, end + 16)
   return starts.map((at, i) => bytes.subarray(at, starts[i + 1] ?? bytes.length))
 }
+
+/** Three disks in chooser order. Split a real slot's compressed bytes and
+ * put the second central record on a different disk from the first. */
+export function saveBackupParts(archive: Buffer, format: 'zip' | 'zipx' | 'bytes') {
+  const { records } = centralRecords(archive)
+  const first = records[0]!, cut = first.data + 1
+  if (archive.readUInt32LE(first.at + 20) < 2 || records.length < 2) throw new Error('Expected a slot and a sidecar')
+  const parts = format === 'bytes'
+    ? [archive.subarray(0, 9), archive.subarray(9, cut), archive.subarray(cut)]
+    : splitZipFixture(archive, [cut, records[1]!.at])
+  const extensions = format === 'zip' ? ['Z01', 'z02', 'zip'] : format === 'zipx'
+    ? ['zx01', 'ZX02', 'zipx'] : ['ZIP.001', 'zip.002', 'zip.003']
+  return [2, 0, 1].map(i => ({ path: `${i === 1 ? '旧版backup' : '旧版Backup'}.${extensions[i]}`, bytes: parts[i]! }))
+}

@@ -8,6 +8,7 @@ import { StorageResolver } from '../../src/engine/storage/resolver.ts'
 import { MemorySaveStore, type SaveFile } from '../../src/engine/ports/saves.ts'
 import { member, distributionZip } from '../helpers/deflated-distribution.ts'
 import { centralRecords } from '../helpers/zip-fixtures.ts'
+import { saveBackupParts } from '../helpers/split-zip.ts'
 
 const bytes = (...values: number[]) => Uint8Array.from(values)
 const file = (path: string, ...values: number[]) => ({ path, bytes: bytes(...values) })
@@ -74,6 +75,46 @@ test('browse a desktop backup and read only the selected save directory relative
   await assert.rejects(archive.read('Game/Savedata'), /目录/)
   cancelled = true
   await assert.rejects(archive.read('Game/Savedata/'), /session ended/)
+})
+
+for (const format of ['zip', 'zipx', 'bytes'] as const)
+  test(`${format}: a multi-volume desktop backup keeps original disk coordinates, data-relative paths and CRCs`, async () => {
+    const thumbnail = bytes(66, 77, 0, 255, 254, 7, 0, 32), sidecar = bytes(200, 1, 4)
+    const volumes = (archive: Buffer) => saveBackupParts(archive, format).map(part => {
+      const volume = new File([Uint8Array.from(part.bytes)], part.path)
+      volume.arrayBuffer = async () => { throw new Error('Must use ranged reads') }
+      return volume
+    })
+    const sibling = member('Old/SaveData.old/slot.bmp', bytes(99))
+    const files = volumes(distributionZip([
+      member('Old/SaveData/slot.bmp', thumbnail), member('Old/SAVEDATA/章/side.ksd', sidecar),
+      { ...sibling, crc: (sibling.crc ^ 1) >>> 0 },
+    ]))
+    let cancelled = false
+    const archive = await openNativeSaveZip(files, () => { if (cancelled) throw new Error('game resumed') })
+    assert.match(archive.name, /3 卷/)
+    assert.deepEqual(archive.directory('Old/').children, ['Old/SaveData.old/', 'Old/SaveData/'])
+    const expected = [file('slot.bmp', ...thumbnail), file('章/side.ksd', ...sidecar)]
+    assert.deepEqual(await archive.read('Old/SaveData/'), expected)
+    await assert.rejects(archive.read('Old/SaveData.old/'), /CRC32/)
+    cancelled = true
+    await assert.rejects(archive.read('Old/SaveData/'), /game resumed/)
+    assert.deepEqual(await readNativeSaves(volumes(distributionZip([
+      member('slot.bmp', thumbnail), member('章/side.ksd', sidecar),
+    ])), false), expected)
+    for (const partial of [[files[0]!, files[2]!], [files[1]!, files[2]!], [files[0]!],
+      [...files, files[1]!], [...files, new File(['other'], 'loose.kdt')]])
+      await assert.rejects(readNativeSaves(partial, false), /ZIP|分卷/)
+  })
+
+test('a chosen folder preserves archive-shaped save files and direct import applies a combined physical size limit', async () => {
+  const folder = [folderFile('Saved/Player.z01', bytes(7)), folderFile('Saved/Player.zip', bytes(8))]
+  assert.deepEqual(await readNativeSaves(folder, true), [file('Player.z01', 7), file('Player.zip', 8)])
+  assert.deepEqual(await readNativeSaves([folder[1]!, new File([bytes(9)], 'other.kdt')], false),
+    [file('Player.zip', 8), file('other.kdt', 9)])
+  const slab = new Blob([new Uint8Array(1024 * 1024)])
+  const pieces = ['saved.zip.001', 'saved.zip.002'].map(name => new File(Array<Blob>(49).fill(slab), name))
+  await assert.rejects(readNativeSaves(pieces, false), /ZIP 超过大小限制/)
 })
 
 test('a save subtree enforces relative collisions and its own byte budget before reading members', async () => {

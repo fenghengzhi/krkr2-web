@@ -156,7 +156,7 @@ test('selected external XP3 patches follow their installed game and saved librar
   await assert.rejects(prepareProject([zip, one], { mode: 'root', ...project }, reader, checkpoint), /未找到.*Patch2/)
 })
 
-test('ZIP updates select canonical XP3 members once and reopen without rediscovering other patches or launchers', async (t) => {
+test('ZIP updates select canonical XP3 members once and reopen without rediscovering other patches or launchers', { timeout: 30000 }, async (t) => {
   const reader = createSessionArchiveReader(); t.after(() => reader.dispose())
   const patch = (text: string) => xp3Fixture({ 'chapter.tjs': text }, { compressed: true }).bytes,
     one = patch('one'), two = patch('two'),

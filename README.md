@@ -6,6 +6,8 @@
 
 当前已跑通真实 TJS 脚本、异步资源读取、XP3/ZIP、图层/像素、浏览器文字、KAGParser、输入/焦点/模态、计时调度、菜单、Wave/MIDI 声音和 MP4 视频。图形部分包含 26 种像素运算、子树透明度、三种内置转场、截图/缩放/仿射、BMP/PNG/TLG 存档与图像缓存；原有 KAG 已跑通对话/选择、历史记录、转场、缩略图保存和刷新读档。**完整图形与系统 API、流式媒体、旧视频编码及商业游戏兼容仍未完成。** 详细行为与限制见 [当前兼容范围](docs/compatibility/current.md)。
 
+第 231 批支持从分卷 ZIP 恢复原版存档，以及从采样率不同的文件连续播放同一段光盘配乐。改动待托管验证。[231 使用方法与第 224 批报告](docs/decisions/231-split-saves-and-mixed-disc-audio.md)
+
 第 230 批接入游戏的 `memusage=low` 启动配置，在连续对话中复用字形，并允许在浏览器无法报告剩余空间时尝试保存游戏库。新增低内存模式下选分支、保存、重开和读档的验收。改动待托管验证。[230 实现与第 223 批浏览器汇总](docs/decisions/230-low-memory-and-dialogue.md)
 
 第 229 批修订暂停过场的换轨和定位、旧影片循环时的配音，以及连续声音标签的处理。大影片无法打开临时目录时会提示检查站点存储。改动等待托管验证。[229 实现与六份历史报告](docs/decisions/229-movie-loops-and-label-delivery.md)
@@ -256,6 +258,8 @@ Layer 与 Font 已分开管理原生生命周期：图层树使用弱关系，ch
 导入游戏时，把游戏 EXE、随附的 `.cf` 和原有存档目录一起选入。播放器会读取 EXE 内嵌的默认设置，再应用外部配置。资源合并在游戏 EXE 里时，即使旁边还有安装器，自动模式也能按内嵌 XP3 找到游戏。若有多个内嵌游戏，或需要为散装游戏指定哪个 EXE 的配置生效，在“游戏程序名”填入平时启动的文件名。存档目录里的同名 `.cfu` 在下次启动时生效。[原版启动配置](docs/decisions/138-game-startup-configuration.md) · [内嵌设置与旧脚本模式](docs/decisions/139-embedded-game-options-and-script-modes.md) · [多程序发行包](docs/decisions/144-combined-games-macro-values-and-audio-cues.md)
 
 从桌面版继续游玩时，载入对应游戏，暂停后在“存档与备份”选择“原版游戏存档”，导入存档文件、目录或 ZIP，再用游戏自己的读档菜单恢复。要带回桌面版，可导出 `savedata.zip` 并解压到该游戏的存档目录。[原版存档迁移](docs/decisions/136-native-saves-scenario-loading-and-video-cues.md)
+
+桌面备份分卷时，用“导入存档”一次选齐 `savedata.zip.001` 起的所有编号卷，或一起拖入存档区。对于 `.z01`、`.zx01` 起的分卷，还要选入同名的最后一卷 `.zip` 或 `.zipx`。核对卷数，在包内选中存档目录后点击“导入此目录”。整份游戏备份通常只需选其中的 `savedata/`。游戏自行写入的 ZIP 文件可随整个存档目录原样导入。
 
 载入后可点击“保存当前游戏”，将资源保存在浏览器游戏库中。刷新或重开浏览器后，可直接从库中启动并继续使用原存档；也可修改启动设置、移除资源或取消正在进行的导入。远程来源会完整保存，之后读取游戏资源不再依赖原服务器。设计与存储限制见 [OPFS 游戏库](docs/decisions/017-game-library.md)。
 

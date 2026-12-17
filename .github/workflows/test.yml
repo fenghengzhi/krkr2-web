@@ -1320,6 +1320,14 @@ jobs:
             tests/integration/kag-partial-state.test.ts tests/integration/kag-native-bookmark.test.ts \
             tests/integration/zip-custom-entry.test.ts tests/integration/udf-vat-game.test.ts \
             tests/integration/wave-source-seek.test.ts tests/integration/wave-source-play.test.ts | tee out/ci/game-loading-and-playback.tap
+      - name: Restore multi-volume game saves and check mixed-rate disc audio and mouse capture
+        if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
+        run: |
+          node --import tsx --test --test-concurrency=2 --test-reporter=tap \
+            tests/conformance/native-saves.test.ts tests/conformance/native-save-drop.test.ts \
+            tests/conformance/cdda-mixed.test.ts tests/integration/cdda-disc.test.ts \
+            tests/conformance/mouse-event-order.test.ts tests/integration/decimal-reals.test.ts \
+            | tee out/ci/game-split-saves-and-disc-audio.tap
       - name: Compare register cleanup, parser interrupts and branch decisions
         if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
         run: |
@@ -1330,8 +1338,10 @@ jobs:
       - name: Reopen compressed releases and exercise chapter, input and media changes
         if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
         run: |
-          sudo apt-get update
-          sudo apt-get install -y zip
+          if ! command -v zip; then
+            sudo apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 update
+            sudo apt-get install -y zip
+          fi
           node --import tsx --test --test-concurrency=2 --test-reporter=tap \
             tests/conformance/archive-volumes.test.ts tests/conformance/dropped-storage.test.ts \
             tests/conformance/multiwindow-input.test.ts tests/integration/mouse-button-choice.test.ts \
@@ -1470,6 +1480,7 @@ jobs:
         with:
           name: game-loading-and-playback
           path: |
+            out/ci/build-info.json
             out/ci/game-*.tap
             out/ci/nero-reference/readback.json
             out/ci/nero-reference/readback.log
@@ -1860,8 +1871,16 @@ jobs:
         with:
           persist-credentials: false
       - uses: ./.github/actions/prepare-tests
-      - run: npx playwright install --with-deps chromium firefox webkit
+        id: prepare
+      - name: Prepare browser system packages
+        timeout-minutes: 6
+        run: npx playwright install-deps chromium firefox webkit 2>&1 | tee out/ci/runtime-packages.log
+      - name: Install browsers for the direct runtime comparisons
+        if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
+        timeout-minutes: 6
+        run: npx playwright install chromium firefox webkit 2>&1 | tee out/ci/runtime-browsers.log
       - name: Run direct compile, dump, exception and cancellation probes
+        if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
         run: node --import tsx tests/probes/vm-runtime-browser.ts 2>&1 | tee out/ci/runtime.log
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         if: always()

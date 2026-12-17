@@ -192,7 +192,7 @@ a.onMouseUp=function(x,y,button,shift){trace.add("a:up:"+x+","+y);win.setZoom(4,
         await f.mouse('up', 105, 5)
         assert.deepEqual(await f.trace(), [
           'a:leave', 'window:move:105,5:8', 'a:enter', 'a:move:105,5:8',
-          'window:up:105,5', 'a:up:105,5:0', 'a:leave', 'b:enter',
+          'window:up:105,5:0', 'a:up:105,5:0', 'a:leave', 'b:enter',
         ])
         assert.deepEqual(f.view(), { cursor: -4, hint: 'B' })
         await f.run('reset')
@@ -212,7 +212,7 @@ function swapChoices(){a.beginTransition("crossfade",true,b,%[selfupdate:true,ti
       assert.equal(await f.session.evaluate('int(a.visible && b.visible && root.getLayerAt(5,5)===b)'), '1')
       await f.run('reset')
       await f.mouse('up', 5, 5)
-      assert.deepEqual(await f.trace(), ['window:up:5,5', 'b:up:5,5:0'])
+      assert.deepEqual(await f.trace(), ['window:up:5,5:0', 'b:up:5,5:0'])
       assert.equal(await f.run('errors'), '')
     } finally { await f.stop() }
   })

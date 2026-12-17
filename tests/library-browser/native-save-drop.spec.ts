@@ -3,10 +3,12 @@ import { test, expect } from '../helpers/library-browser.ts'
 import { kagGameControls } from '../helpers/kag-game-controls.ts'
 import { dropImportDirectory, dropImportFiles, removeImportDirectory } from '../helpers/game-import-drop.ts'
 import { distributionZip, member } from '../helpers/deflated-distribution.ts'
+import { saveBackupParts } from '../helpers/split-zip.ts'
 import { nativeSaveGameSource, nativeSaveStory, nativeSaveZipFiles, saveBytesDigest } from '../helpers/native-saves.ts'
 
-for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
-  test(`${backend}/${binary ? 'bytecode/ZIP' : 'source/directory'}: dropping original KAG saves replaces the selected slot only while paused and survives a fresh game session`, async ({ page }, info) => {
+for (const backend of ['asyncify', 'jspi']) for (const format of ['source/directory', 'bytecode/ZIP', 'bytecode/split ZIP'])
+  test(`${backend}/${format}: dropping original KAG saves replaces the selected slot only while paused and survives a fresh game session`, async ({ page }, info) => {
+    const binary = format !== 'source/directory', split = format === 'bytecode/split ZIP'
     test.setTimeout(210000)
     const failures: unknown[] = [], observations: unknown[] = [], errors: string[] = [], directories: string[] = []
     page.on('pageerror', (error) => errors.push(error.message))
@@ -100,10 +102,12 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
           ...[...saved].filter(([path]) => path !== 'migration0.bmp').map(([path, bytes]) =>
             member('旧版/' + (path === 'notes/player.txt' ? 'savedata/' : 'SAVEDATA/') + path, bytes)),
           member('旧版/Savedata.old/migration0.bmp', 'other directory'), member('旧版/data.xp3', 'game resource'),
-        ]), open = async () => {
-          const dropped = await dropImportFiles(page, [{ path: backend === 'asyncify' ? '旧版备份.zipx' : '旧版备份.zip', bytes: wrapped }], target)
+        ]), parts = split ? saveBackupParts(wrapped, backend === 'asyncify' ? 'zipx' : 'zip')
+          : [{ path: backend === 'asyncify' ? '旧版备份.zipx' : '旧版备份.zip', bytes: wrapped }], open = async () => {
+          const dropped = await dropImportFiles(page, parts, target)
           expect(dropped.prevented).toBe(true)
           await expect(page.locator('#save-zip-panel')).toBeVisible()
+          if (split) await expect(page.locator('#save-zip-summary')).toContainText('3 卷')
           const directory = page.getByLabel('ZIP 内的存档目录', { exact: true })
           await directory.selectOption('旧版/')
           expect(await directory.locator('option').evaluateAll(options => options.map(option => (option as HTMLOptionElement).value)))
@@ -111,6 +115,15 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
           await directory.selectOption('旧版/Savedata/')
           await expect(page.locator('#save-zip-summary')).toContainText(`共 ${saved.size} 个文件`)
           observations.push({ zipDrop: dropped, selected: '旧版/Savedata/', sha256: saveBytesDigest(wrapped) })
+        }
+        if (split) {
+          // The first numbered disk is missing. No physical part may be
+          // published as a loose save and an intact retry must still work.
+          await dropImportFiles(page, [parts[0]!, parts[2]!], target)
+          await expect(page.locator('#logs .error').last()).toContainText('缺少分卷')
+          await expect(page.locator('#save-zip-panel')).toBeHidden()
+          expect(await exportNative('after-missing-disk.zip')).toEqual(current)
+          await page.locator('#clear-log').click()
         }
         await open()
         await expect(marker).toHaveCount(0)

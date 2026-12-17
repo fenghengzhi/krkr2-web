@@ -4,6 +4,7 @@ import { dirname, join } from 'node:path'
 import { inflateSync } from 'node:zlib'
 import { expect, test } from '@playwright/test'
 import { distributionZip, member } from '../helpers/deflated-distribution.ts'
+import { saveBackupParts } from '../helpers/split-zip.ts'
 import { kagGameLinkClick } from '../helpers/kag-game-controls.ts'
 import { nativeSaveGameSource, nativeSaveStory, nativeSaveZipFiles, nativeSdkResult,
   nativeSdkSaveFiles, nativeSdkSaveReference, saveBytesDigest } from '../helpers/native-saves.ts'
@@ -268,19 +269,26 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
         member('旧版/SaveData.old/migration0.bmp', 'different slot'),
         member('旧版/Assets/scene.txt', 'game content'),
       ])
-      const chooseDirectory = async (mainImport = false) => {
+      const chooseDirectory = async (mainImport = false, split = false) => {
         const marker = page.locator('#logs p span').filter({ hasText: /^存档已导入/ }), before = await marker.count()
-        const beforeWrapped = nativeSaveZipFiles(await download('native', mainImport ? 'before-main-wrapped-import.zip' : 'before-directory-wrapped-import.zip'))
+        const prefix = split ? 'volume' : mainImport ? 'main' : 'directory'
+        const beforeWrapped = nativeSaveZipFiles(await download('native', `before-${prefix}-wrapped-import.zip`))
         const choosing = page.waitForEvent('filechooser')
         if (mainImport) await page.locator('#import-saves').click()
         else await page.getByRole('button', { name: '从 ZIP 中选择存档目录' }).click()
         const chooser = await choosing
         expect(await chooser.element().getAttribute('id')).toBe(mainImport ? 'native-save-files' : 'save-directory-zip')
         if (!mainImport) expect(await chooser.element().getAttribute('accept')).toContain('.zipx')
-        await chooser.setFiles({ name: backend === 'asyncify' ? '旧版备份.zipx' : '旧版备份.zip', mimeType: 'application/zip', buffer: wrapped })
+        if (split) {
+          expect(chooser.isMultiple()).toBe(true)
+          const parts = saveBackupParts(wrapped, 'bytes')
+          await chooser.setFiles(parts.map(({ path, bytes }) => ({ name: path, mimeType: 'application/octet-stream', buffer: bytes })))
+          imports.push({ parts: parts.map(part => ({ name: part.path, sha256: saveBytesDigest(part.bytes) })) })
+          await expect(page.locator('#save-zip-summary')).toContainText('3 卷')
+        } else await chooser.setFiles({ name: backend === 'asyncify' ? '旧版备份.zipx' : '旧版备份.zip', mimeType: 'application/zip', buffer: wrapped })
         await expect(page.locator('#save-zip-panel')).toBeVisible()
         await expect(marker).toHaveCount(before)
-        expect(nativeSaveZipFiles(await download('native', mainImport ? 'main-import-still-unmodified.zip' : 'directory-picker-still-unmodified.zip')))
+        expect(nativeSaveZipFiles(await download('native', `${prefix}-${mainImport ? 'import' : 'picker'}-still-unmodified.zip`)))
           .toEqual(beforeWrapped)
         const selector = page.getByLabel('ZIP 内的存档目录', { exact: true })
         await selector.selectOption('旧版/')
@@ -300,6 +308,18 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
       expect(selected.get('notes/player.txt')).toEqual(entries.get('notes/player.txt'))
       expect([...selected.keys()].some((name) => name.startsWith('旧版/'))).toBe(false)
       imports.push({ mode: 'main-import-selected-desktop-backup-directory', directory: '旧版/SaveData/', sha256: saveBytesDigest(wrapped) })
+      await resume()
+      expect(await read('nativeStoredState()')).toBe('7|*checkpoint')
+      // Re-save the live 99 before importing the three physical volumes.
+      // A successful earlier one-file import cannot satisfy this readback.
+      await clickLink(0, '*save'); await state(99, 8)
+      expect(await read('nativeStoredState()')).toBe('99|*checkpoint')
+      await pause(); await chooseDirectory(true, true)
+      const beforeParts = await marker.count()
+      await page.locator('#import-save-zip-directory').click()
+      await expect(marker).toHaveCount(beforeParts + 1)
+      const fromParts = nativeSaveZipFiles(await download('native', 'selected-volume-directory.zip'))
+      expect(fromParts).toEqual(selected)
       await resume()
       expect(await read('nativeStoredState()')).toBe('7|*checkpoint')
       await page.reload(); await start(); await state(7, 1)

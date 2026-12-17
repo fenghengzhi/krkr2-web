@@ -20,7 +20,7 @@ function tagReleaseSample(id){
  put(box,id);
  if(id=="compact-before")System.doCompact(clIdle);
  var before=global.tagReleaseCounts[id];
- box.clear();
+ (Dictionary.clear incontextof box)();
  var dropped=global.tagReleaseCounts[id];
  put(again,other);
  var reused=global.tagReleaseCounts[id];
