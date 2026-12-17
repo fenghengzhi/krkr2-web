@@ -124,7 +124,6 @@ export function copyGameProject(value?: GameProject): GameProject | undefined {
     ...(value.distribution === undefined ? {} : { distribution: distributionPath(value.distribution) }) }
   if (result.executableDirectory.includes('>')) throw new Error('Executable directory cannot be inside an archive')
   const drive = discAddress(result.executableDirectory)?.drive
-  if (drive && result.externalPatches) throw new Error('启动光盘是只读的，请选择安装目录或 ZIP 游戏后添加外置补丁。')
   if (Boolean(drive) !== Boolean(result.bootDisc) || discAddress(result.directory)?.drive !== drive ||
       (result.executable && discAddress(result.executable)?.drive !== drive))
     throw new Error('Disc project paths must refer to the same boot disc')

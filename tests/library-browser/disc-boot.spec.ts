@@ -2,6 +2,9 @@ import { readFile } from 'node:fs/promises'
 import { createHash } from 'node:crypto'
 import { test, expect } from '../helpers/library-browser.ts'
 import { discBootInput, discReleaseInput, localizedDiscRelease, nestedBootDiscInput, nestedBootEntry } from '../helpers/disc-boot.ts'
+import { discStoryMenu } from '../helpers/disc-story.ts'
+import { distributionZip, member } from '../helpers/deflated-distribution.ts'
+import { xp3Fixture } from '../helpers/xp3-fixtures.ts'
 import { aiffReference } from '../helpers/cdda-aiff.ts'
 import { flacReference } from '../helpers/cdda-flac.ts'
 import { udfGameDisc, udfMetadataGameDisc, udfSparableGameDisc } from '../helpers/udf-game-discs.ts'
@@ -22,7 +25,24 @@ function bootDiscWithMusic(name: string, cueType: string, mimeType: string, byte
   ] }
 }
 
+function patchedDisc(binary: boolean) {
+  const game = binary ? discReleaseInput(true) : discBootInput(false)
+  const menu = '[eval exp="f.discEdition=Scripts.evalStorage(\'edition-id.tjs\')"]\n' +
+    discStoryMenu.replace('Open the story disc', 'Open the translated story')
+  const patch = xp3Fixture({ 'first.ks': Buffer.from('\ufeff' + menu, 'utf16le'),
+    'edition-id.tjs': '"translated"' }, { compressed: true }).bytes
+  const update = binary ? { name: 'Update.zip', mimeType: 'application/zip', buffer: distributionZip([
+    member('中文/patch2.xp3.002', patch.subarray(9)), member('中文/patch2.xp3.001', patch.subarray(0, 9)),
+    member('other/patch2.xp3', 'unselected'), member('startup.tjs', 'throw "wrong game";'),
+  ]) } : { name: 'PATCH.xp3', mimeType: 'application/octet-stream', buffer: patch }
+  return { ...game, files: [...game.files, update] }
+}
+
 const editions = [
+  { kind: 'patched-disc', binary: false, label: 'ISO with a replacement XP3', suffix: ' patched ISO',
+    names: ['boot-source.iso', 'PATCH.xp3'], open: () => patchedDisc(false) },
+  { kind: 'patched-zip', binary: true, label: 'CUE in a split release with a split patch2', suffix: ' patched CUE',
+    names: ['StoryBytecode.zip.003', 'StoryBytecode.zip.002', 'StoryBytecode.zip.001', 'Update.zip'], open: () => patchedDisc(true) },
   ...[false, true].flatMap((binary) => [
     { kind: 'disc', binary, label: binary ? 'CUE+ISO bytecode' : 'ISO-only source', suffix: '',
       names: binary ? ['boot.cue', 'boot-bytecode.iso'] : ['boot-source.iso'], open: () => discBootInput(binary) },
@@ -60,7 +80,8 @@ const editions = [
 
 for (const backend of ['asyncify', 'jspi']) for (const edition of editions) {
   const { binary, kind } = edition, localized = kind === 'localized-zip', nero = kind === 'nero' || kind === 'nero-zip',
-    packaged = kind === 'zip' || localized || kind === 'nero-zip', udf = kind.startsWith('udf'), oem = kind === 'oem'
+    patch = kind === 'patched-zip' ? 'Update.zip>中文/patch2.xp3' : kind === 'patched-disc' ? 'PATCH.xp3' : '',
+    packaged = kind === 'zip' || kind === 'patched-zip' || localized || kind === 'nero-zip', udf = kind.startsWith('udf'), oem = kind === 'oem'
   test(`${backend}/${edition.label}: importing the complete disc boots original KAG and restores its chapter after library refresh`, async ({ page }, info) => {
     test.setTimeout(180000)
     const input = edition.open(),
@@ -90,8 +111,14 @@ for (const backend of ['asyncify', 'jspi']) for (const edition of editions) {
       await expect.poll(() => read('discState()')).toBe('*choice|2|0|0')
       expect(await read('discBootPaths()')).toBe([
         medium + gameDirectory, workingDirectory, 'game://./savedata/',
-        startup, medium + gameDirectory + 'patch.xp3>first.ks', medium + gameDirectory,
+        startup, medium + gameDirectory + (kind === 'patched-zip' ? 'patch2.xp3' : 'patch.xp3') + '>first.ks', medium + gameDirectory,
       ].join('|'))
+      if (patch) {
+        expect(await read('f.discEdition')).toBe('translated')
+        const imported = 'game://./' + patch.split('>')[0]
+        expect(await read('Storages.getPlacedPath("' + imported + '")')).not.toBe(imported)
+        await expect(page.locator('#project-status')).toContainText(patch)
+      }
       if (kind === 'nested')
         expect(await read('Storages.getPlacedPath("scenario/boot.tjs")')).toBe(workingDirectory + nestedBootEntry)
       expect(await read('System.exeName+"|"+System.getArgument("-disc-edition")'))
@@ -164,8 +191,10 @@ for (const backend of ['asyncify', 'jspi']) for (const edition of editions) {
       return { bytes, gameId: saved.gameId, slot: Buffer.from(slot.base64, 'base64') }
     }
     try {
-      if (binary || packaged || udf || kind === 'ccd' || oem || nero) await page.locator('#project-mode').selectOption('auto')
-      await expect(page.locator('#project-mode')).toHaveValue(binary || packaged || udf || kind === 'ccd' || oem || nero ? 'auto' : 'collection')
+      const auto = binary || packaged || udf || kind === 'ccd' || oem || nero || !!patch
+      if (auto) await page.locator('#project-mode').selectOption('auto')
+      await expect(page.locator('#project-mode')).toHaveValue(auto ? 'auto' : 'collection')
+      if (patch) await page.locator('#project-patches').fill(patch)
       if (kind === 'disc' && binary) await page.locator('#entry').fill('D:/DiscGame/data.xp3>startup.tjs')
       if (kind === 'nested') await page.locator('#entry').fill(nestedBootEntry)
       await page.locator('#cdda-discs').fill(mapping)
@@ -206,7 +235,7 @@ for (const backend of ['asyncify', 'jspi']) for (const edition of editions) {
         expect(selected).toEqual(files.map((file) => ({ name: file.name, size: file.buffer.length })))
       } finally { await selection.dispose() }
       await ready('initial')
-      if (nero) {
+      if (nero || patch) {
         // A running disc game uses the same public swap controls as a game
         // installed on a hard disk. Its startup binding remains persistent.
         await page.locator('#live-disc summary').click()
@@ -214,16 +243,19 @@ for (const backend of ['asyncify', 'jspi']) for (const edition of editions) {
         await page.locator('#eject-disc').click()
         await expect(page.locator('#live-disc-status')).toHaveText(`${drive} 盘已弹出。`)
         expect(await read('Storages.searchCD("KRKR_STORY")')).toBe('')
-        const path = packaged ? 'release.zip>Story.nrg' : 'Story.nrg'
+        const path = patch ? (packaged ? 'Media/boot.cue' : 'boot-source.iso')
+          : packaged ? 'release.zip>Story.nrg' : 'Story.nrg'
         await page.locator('#live-disc-path').fill(path)
         await page.locator('#insert-disc').click()
         await expect(page.locator('#live-disc-status')).toHaveText(`${drive} 盘已换入 ${path}`)
         expect(await read('Storages.searchCD("KRKR_STORY")')).toBe(drive)
         expect(await read(`Scripts.evalStorage("${drive}:/Routes/開幕.tjs")`)).toBe('42')
+        if (patch) expect(await read('int(Storages.isExistentStorage("edition-id.tjs"))')).toBe('0')
         await page.locator('#reset-disc').click()
         await expect(page.locator('#live-disc-status')).toHaveText(`${drive} 盘已恢复启动时的设置。`)
         expect(await read('Storages.searchCD("KRKR_STORY")')).toBe(drive)
-        observations.push({ neroLiveSwap: path, restoredStartupDrive: drive })
+        if (patch) expect(await read('Scripts.evalStorage("edition-id.tjs")')).toBe('translated')
+        observations.push({ ...(patch ? { patch, liveSwap: path } : { neroLiveSwap: path }), restoredStartupDrive: drive })
         await page.locator('#live-disc summary').click()
       }
       await clickLink(0, '*enter'); await chapter(42, 1)
@@ -236,6 +268,11 @@ for (const backend of ['asyncify', 'jspi']) for (const edition of editions) {
       await page.locator('#library-title').fill(title); await page.locator('#save-library').click()
       await expect(item).toBeVisible(); await expect(page.locator('#cancel-library')).toBeHidden()
       await stop(); await page.reload()
+      if (patch) {
+        await expect(item).toContainText('外置补丁：' + patch)
+        await page.locator('#project-mode').selectOption('auto')
+        await page.locator('#project-patches').fill('Missing.zip')
+      }
       if (localized) {
         const preferred = binary ? 'euc-kr' : 'windows-1251'
         const editor = item.getByLabel('无 BOM 的 CUE 文件编码'), save = item.getByRole('button', { name: '保存设置', exact: true })

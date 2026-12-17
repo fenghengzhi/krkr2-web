@@ -14,6 +14,7 @@ import { TvpError } from '../system/tvp-error.ts'
 import { discAddress, extractStorageName, storageFilePath, toPublicStoragePath } from './public-path.ts'
 import type { AudioResourceSources, AudioSourceLease } from './audio-sources.ts'
 import { StorageResolver } from './resolver.ts'
+import type { BootDiscPatches } from './boot-patches.ts'
 import { isZipName } from '../../formats/archive-names.ts'
 
 /** A ZIP distribution mounts its members at the import root. A binding may
@@ -84,7 +85,8 @@ export function discNameDecoder(reader?: ArchiveReader, encoding: LegacyNameEnco
 export class CddaDiscs {
   private readonly supplied?: readonly CddaDisc[]
   constructor(private readonly storage: CddaStorage, discs?: readonly CddaDisc[],
-    private readonly distribution?: string, private readonly imports?: DiscImports) { this.supplied = copyCddaDiscs(discs) }
+    private readonly distribution?: string, private readonly imports?: DiscImports,
+    private readonly patches?: BootDiscPatches) { this.supplied = copyCddaDiscs(discs) }
   private readonly sheets = new WeakMap<object, { sheet: CueSheet; image?: object; imageName?: string }>()
   private readonly nero = new WeakMap<object, DiscTracks>()
   private readonly labels = new WeakMap<object, { geometry: string; value: string }>()
@@ -280,12 +282,12 @@ export class CddaDiscs {
   /** A standalone ISO supplies a single cooked data track. A CUE supplies
    * actual sector geometry and resolves FILE relative to the sheet. */
   private async mountedVolume(disc: BoundDisc, labelOnly = false,
-    checkReplacement?: () => void): Promise<{ file: Resource; track?: DiscVolumeTrack } | undefined> {
+    checkReplacement?: () => void): Promise<{ medium: string; file: Resource; track?: DiscVolumeTrack } | undefined> {
     const binding = await this.bindingFile(disc)
     const cue = binding.resource
     if (!cue) return
     if (/\.iso$/i.test(cue.name)) return {
-      file: cue, track: { file: cue.name, first: 0, layout: { bytes: 2048, payload: 0 } },
+      medium: cue.name, file: cue, track: { file: cue.name, first: 0, layout: { bytes: 2048, payload: 0 } },
     }
     const tracks = await this.tracks(cue, binding, true), sheet = tracks.sheet
     if (checkReplacement) for (const file of sheet.files) {
@@ -294,12 +296,12 @@ export class CddaDiscs {
     }
     const track = discVolumeTrack(sheet)
     if (track === 'audio' || (disc.volumeLabel !== undefined && labelOnly))
-      return { file: await tracks.file(sheet.files[sheet.tracks[0]!.file]!.name) }
+      return { medium: cue.name, file: await tracks.file(sheet.files[sheet.tracks[0]!.file]!.name) }
     if (track) {
       // Nero's per-track sources preserve its established Form 1/CDDA reads,
       // but its synthetic CUE does not describe a complete disc LBA mapping.
       const rawForm2 = labelOnly || /\.nrg$/i.test(cue.name) ? undefined : await this.rawSectors(tracks)
-      return { file: await tracks.file(track.file), track: { ...track, rawForm2 } }
+      return { medium: cue.name, file: await tracks.file(track.file), track: { ...track, rawForm2 } }
     }
   }
   async drives(): Promise<string[]> {
@@ -315,6 +317,12 @@ export class CddaDiscs {
     })
     if (!mounted?.track) return
     const result = await this.dataFilesystem(mounted.file, mounted.track)
+    if (result && this.patches?.drive === drive && !this.overrides.has(drive) && this.current(disc)) {
+      // A CUE/CCD binding names the sheet, even when its data track lives
+      // in a different file. A user insertion never inherits this binding.
+      if (mounted.medium !== this.patches.medium) throw new Error('启动光盘与所选补丁不匹配。')
+      result.filesystem = await this.patches.view(result.filesystem, () => this.storage.checkpoint())
+    }
     return this.current(disc) ? result : this.openDataDisc(drive)
   }
   private async dataFilesystem(file: Resource, track: DiscVolumeTrack) {

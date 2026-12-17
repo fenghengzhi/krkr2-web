@@ -5,7 +5,7 @@ import { xp3Fixture } from './xp3-fixtures.ts'
 export const discStoryCue = 'FILE "story.iso" BINARY\n TRACK 01 MODE1/2048\n INDEX 01 00:00:00\n'
 export const discStoryImage = () => readFileSync(new URL('../../out/verification/disc-volumes/story.iso', import.meta.url))
 
-const menu = `[eval exp="f.discProgress=0"]
+export const discStoryMenu = `[eval exp="f.discProgress=0"]
 *choice|Disc opening
 [cm][hr][nowait]Open the story disc[endnowait]
 [r][link target=*enter]Read chapter[endlink] / [link target=*load]Load chapter[endlink]
@@ -37,7 +37,7 @@ export function discStoryProject(binary: boolean) {
     : 'Scripts.execStorage(System.exePath+"story-observer.tjs");'
   const files = [
     { name: 'data.xp3', buffer: original },
-    { name: 'patch.xp3', buffer: xp3Fixture({ 'first.ks': wide(menu) }).bytes },
+    { name: 'patch.xp3', buffer: xp3Fixture({ 'first.ks': wide(discStoryMenu) }).bytes },
     { name: 'AfterInit2.tjs', buffer: wide(hook) },
     { name: 'story-observer.tjs', buffer: wide(observer) },
   ]

@@ -44,11 +44,14 @@ export function videoSeekIndexPending(video: Pick<HTMLMediaElement, 'seekable' |
  * Join an existing same-target seek without restarting it; a clock match is
  * complete only once seeking is false and decoded data is available. */
 export async function seekVideoClock(video: Pick<HTMLMediaElement, 'currentTime' | 'paused' | 'seeking' | 'readyState'>,
-  time: number, wait: (ready: () => boolean, start?: () => void) => Promise<void>): Promise<void> {
+  time: number, wait: (ready: () => boolean, start?: () => void) => Promise<void>, refreshPaused = false): Promise<void> {
   const playing = !video.paused, changed = Math.abs(video.currentTime - time) > 1e-8,
     ready = () => !video.seeking && video.readyState >= 2 &&
       (playing ? video.currentTime >= time - 1e-6 : Math.abs(video.currentTime - time) < 1e-6)
-  if (changed || !ready()) await wait(ready, changed ? () => { video.currentTime = time } : undefined)
+  // A stopped decoder can still hold a picture ahead of its published
+  // clock after Prepare. Only refresh an already settled, paused clock.
+  const assign = changed || refreshPaused && !playing && ready()
+  if (assign || !ready()) await wait(ready, assign ? () => { video.currentTime = time } : undefined)
 }
 
 export interface ClockPresentationSource {
@@ -171,6 +174,7 @@ export function pausedSeekExcursion(
 
 export interface ClockPresentationRecovery {
   schedule(retry: () => void): () => void
+  /** Returning the target itself requests a fresh submission in place. */
   alternate(): number | undefined
   contains(mediaTime: number): boolean
 }
@@ -181,7 +185,7 @@ export function waitForClockPresentation(
   previousFrames: number,
   signal: AbortSignal,
   current: () => void,
-  seek: (milliseconds: number) => Promise<void>,
+  seek: (milliseconds: number, refreshPaused?: boolean) => Promise<void>,
   deadline: (expired: () => void) => () => void,
   observe: (metadata: VideoFrameCallbackMetadata) => void,
   source?: ClockPresentationSource,
@@ -189,7 +193,7 @@ export function waitForClockPresentation(
   recovery?: ClockPresentationRecovery,
 ): Promise<void> {
   return new Promise((resolve, reject) => {
-    let startedAt = performance.now(), retrying = false
+    let startedAt = performance.now(), retrying = false, highestCounter = previousFrames
     let settled = false, sought = false, presented = false, callback: number | undefined
     let cancelTimeout = () => {}, cancelRecovery = () => {}
     const done = (error?: unknown) => {
@@ -225,6 +229,8 @@ export function waitForClockPresentation(
             // browser backdates compositor timestamps, including revisiting a
             // seen sample. Interval-only reports still require timestamp proof.
             const expected = target ?? (retrying ? recovery : undefined)
+            if (Number.isSafeInteger(metadata.presentedFrames))
+              highestCounter = Math.max(highestCounter, metadata.presentedFrames)
             if ((expected && !expected.contains(mediaTime)) ||
                 !Number.isSafeInteger(metadata.presentedFrames) || metadata.presentedFrames <= previousFrames ||
                 ((!Number.isFinite(metadata.presentationTime) || metadata.presentationTime < startedAt) &&
@@ -249,14 +255,16 @@ export function waitForClockPresentation(
       sought = false
       if (callback !== undefined) video.cancelVideoFrameCallback(callback)
       callback = undefined
-      // The intermediate clock is private. Its delayed submission cannot
-      // satisfy the return leg, even for an average-rate frame request.
-      await seek(alternate)
+      // The visible overlay must stay at the requested time. A hidden
+      // Layer decoder may leave it, but cannot publish its detour.
+      const repeat = alternate === position
+      if (!repeat) await seek(alternate)
       if (settled) return
       current()
+      previousFrames = highestCounter
       startedAt = performance.now()
       request()
-      await seek(position)
+      await seek(position, repeat)
       sought = true
       complete()
     }

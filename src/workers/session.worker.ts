@@ -30,6 +30,7 @@ let prepared: SourceFile[] | undefined
 let preparedResources: Resource[] | undefined
 let preparedDirectories: readonly string[] | undefined
 let discImports: Resource[] | undefined
+let bootPatches: Resource[] | undefined
 let configFiles: Resource[] | undefined
 let preparedProject: GameProject | undefined
 let gameId: string | undefined
@@ -169,6 +170,7 @@ const api: SessionApi = {
         resources = mount.resources
         directories = mount.directories
         discImports = mount.discImports
+        bootPatches = mount.bootPatches
         configFiles = mount.configFiles
         project = mount.project
         const actual = await projectIdentity(libraryLease?.record.sourceGameId ?? identity, project)
@@ -209,8 +211,9 @@ const api: SessionApi = {
     // or embedding host. Legacy records still accept the host's existing option.
     const savedDiscs = libraryLease?.record.cddaDiscs
     session = createSession(savedDiscs === undefined ? request : { ...request, cddaDiscs: savedDiscs },
-      preparedProject, distributionReader, preparedEncodings, discImports)
+      preparedProject, distributionReader, preparedEncodings, discImports, bootPatches)
     discImports = undefined
+    bootPatches = undefined
     generation = request.generation
     session.control.onCancel(() => sources.close())
     await session.initialize(configFiles ?? preparedResources)
@@ -398,6 +401,7 @@ const api: SessionApi = {
     preparedResources = undefined
     preparedDirectories = undefined
     discImports = undefined
+    bootPatches = undefined
     preparedProject = undefined
     configFiles = undefined
     if (frameTimer) clearInterval(frameTimer)

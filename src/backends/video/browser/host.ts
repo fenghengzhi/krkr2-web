@@ -721,10 +721,10 @@ export class WebVideoHost {
       }
     })
   }
-  private async seek(movie: Movie, position: number, resolvedTarget = false): Promise<void> {
+  private async seek(movie: Movie, position: number): Promise<void> {
     if (!Number.isFinite(position) || position < 0 || position > movie.element.duration * 1000)
       throw new Error('Video position is outside the stream')
-    return this.seekSeconds(movie, position / 1000, false, resolvedTarget)
+    return this.seekSeconds(movie, position / 1000)
   }
   private async seekTarget(movie: Movie, time: number): Promise<number> {
     const epoch = movie.epoch, current = () => {
@@ -743,8 +743,10 @@ export class WebVideoHost {
     current()
     return videoSeekTime(movie.element, time)
   }
-  private async seekSeconds(movie: Movie, time: number, exact = false, resolvedTarget = false): Promise<void> {
-    const epoch = movie.epoch
+  private async seekSeconds(movie: Movie, time: number, options: {
+    exact?: boolean; resolvedTarget?: boolean; refreshPaused?: boolean
+  } = {}): Promise<void> {
+    const epoch = movie.epoch, { exact, resolvedTarget, refreshPaused } = options
     if (!Number.isFinite(time) || time < 0 || time > movie.element.duration)
       throw new Error('Video position is outside the stream')
     if (exact && !movie.element.seeking && movie.element.readyState >= 2 && movie.element.currentTime === time) return
@@ -760,7 +762,7 @@ export class WebVideoHost {
       await seekVideoClock(movie.element, time, (ready, start) => this.wait(movie, 'seeked', () => {
         if (movie.disposed || movie.epoch !== epoch) throw new Error('Video seek was closed or superseded')
         return ready()
-      }, start, 100))
+      }, start, 100), refreshPaused)
     } finally {
       // An older waiter may settle after another public seek has started.
       // Only its owner can clear the new seek's playback/cue barrier.
@@ -779,8 +781,9 @@ export class WebVideoHost {
     // seeks adopt the nearest position in the media element's seekable ranges.
     if (exactSeconds === undefined && !resolvedTarget) position = await this.seekTarget(movie, position / 1000) * 1000
     current()
-    const seek = (milliseconds: number) => exactSeconds === undefined
-      ? this.seek(movie, milliseconds, true) : this.seekSeconds(movie, exactSeconds, true)
+    const seek = (milliseconds: number, refreshPaused = false) => exactSeconds === undefined
+      ? this.seekSeconds(movie, milliseconds / 1000, { resolvedTarget: true, refreshPaused })
+      : this.seekSeconds(movie, exactSeconds, { exact: true })
     // A true no-op has no seek event or new compositor submission to await.
     if (!movie.element.seeking && movie.element.readyState >= 2 &&
         Math.abs(movie.element.currentTime * 1000 - position) <= 0.00001 &&
@@ -805,11 +808,19 @@ export class WebVideoHost {
     // Only a Layer movie can move the internal decoder without flashing a
     // different image in the game's overlay. Its two bound layers keep their
     // last complete pixels until the actual requested image is available.
-    const recovery: ClockPresentationRecovery | undefined = movie.settings.mode === 1 ? {
+    const recovery: ClockPresentationRecovery | undefined = movie.settings.mode === 1 || movie.settings.mode === 0 ? {
       schedule: (retry) => this.timeouts.start(1000, retry),
       alternate: () => {
-        if (this.isPaused || movie.status === 'play' || movie.settings.mode !== 1 ||
+        if (this.isPaused || movie.status === 'play' ||
             movie.element.ownerDocument.visibilityState !== 'visible') return
+        // Reissue a stalled visible seek only at its exact indexed sample.
+        // Never show an adjacent picture or accept seeked as presentation.
+        if (movie.settings.mode === 0) {
+          const video = movie.element
+          return video.paused && !video.seeking && video.readyState >= 2 &&
+            Math.abs(video.currentTime * 1000 - position) <= 0.001 && target.exact(position) ? position : undefined
+        }
+        if (movie.settings.mode !== 1) return
         const time = pausedSeekExcursion(movie.element, timeline, position)
         if (time !== undefined) movie.privateSeek = privateSeek
         return time
@@ -899,7 +910,7 @@ export class WebVideoHost {
       cancelTimeout = this.timeouts.start(15000, () => done(new Error('Video retained frame timed out')))
       try {
         request()
-        const seek = exactSeconds === undefined ? this.seek(movie, position) : this.seekSeconds(movie, exactSeconds, true)
+        const seek = exactSeconds === undefined ? this.seek(movie, position) : this.seekSeconds(movie, exactSeconds, { exact: true })
         void seek.then(() => {
           sought = true
           observations.push({ phase: 'seeked', position: movie.element.currentTime * 1000,
@@ -1610,7 +1621,12 @@ export class WebVideoHost {
           : 0
       if (!(command.op === 'rewind' && command.silent) && movie.status !== 'play' && movie.timeline?.times.length)
         await this.seekPresented(movie, time, command.op === 'seek' && command.frame !== undefined)
-      else await this.seek(movie, time)
+      else if (command.op === 'rewind' && command.silent && movie.prepareToken && movie.settings.mode === 1) {
+        // Prepare keeps the first delivered Layer pixels. Independently
+        // restore the paused decoder even if its stopped clock still reads
+        // zero after the compositor advanced during the game's callbacks.
+        await this.seekSeconds(movie, 0, { refreshPaused: true })
+      } else await this.seek(movie, time)
       this.current(movie, command.epoch)
       if (command.op === 'rewind') movie.period.rewind()
       else if (command.frame !== undefined) movie.period.seekFrame(command.frame)
@@ -1628,8 +1644,13 @@ export class WebVideoHost {
     } else if (command.op === 'stop' || command.op === 'pause') {
       movie.status = command.op === 'pause' ? 'pause' : 'stop'
       movie.blocked = false
-      movie.element.pause()
       this.cancelFrame(movie)
+      if (movie.prepareToken && movie.settings.mode === 1) {
+        await pauseVideoForClock(movie.element, movie.abort.signal, {
+          schedule: (callback, delay) => this.timeouts.start(delay, callback),
+          stop: () => movie.element.pause(),
+        })
+      } else movie.element.pause()
       this.layout()
     }
     this.current(movie, command.epoch)

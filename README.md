@@ -6,6 +6,8 @@
 
 当前已跑通真实 TJS 脚本、异步资源读取、XP3/ZIP、图层/像素、浏览器文字、KAGParser、输入/焦点/模态、计时调度、菜单、Wave/MIDI 声音和 MP4 视频。图形部分包含 26 种像素运算、子树透明度、三种内置转场、截图/缩放/仿射、BMP/PNG/TLG 存档与图像缓存；原有 KAG 已跑通对话/选择、历史记录、转场、缩略图保存和刷新读档。**完整图形与系统 API、流式媒体、旧视频编码及商业游戏兼容仍未完成。** 详细行为与限制见 [当前兼容范围](docs/compatibility/current.md)。
 
+第 228 批为光盘启动的游戏加入只读外置 XP3 补丁，修订暂停过场定位和准备播放后的画面。改动等待托管验证。[228 使用方法与 Firefox 报告](docs/decisions/228-boot-disc-patches-and-paused-video.md)
+
 第 227 批修订剧情脚本对象释放和中断时机、过场切换配音、首帧恢复和旋转字幕。修订等待托管验证。[227 实现与原版对照](docs/decisions/227-returned-registers-and-cutscene-audio.md)
 
 第 226 批修订分卷游戏重开、窗口滚动、旋转文字、分片影片跳转与配乐。新增行为等待托管验证。[226 实现与第 223 批报告](docs/decisions/226-packaged-chapters-and-media-seeks.md)
@@ -242,6 +244,8 @@ Layer 与 Font 已分开管理原生生命周期：图层树使用弱关系，ch
 如果文件名正确，但启动脚本报文字转换错误或游戏对白显示乱码，在载入前选择“无 BOM 的脚本与剧情编码”。旧汉化版常用 GBK 或 Big5，中欧、西欧及土耳其版本可分别选择 Windows-1250、Windows-1252 或 Windows-1254。默认自动模式先尝试 UTF-8，再尝试 Shift_JIS。加入游戏库时会保存本次选择。
 
 剧情补丁可以与本体一起导入。在自动识别或指定目录模式下，先在“外置 XP3 补丁”填入路径，每行一个，再选择游戏和补丁文件。单独的补丁可填 `patch2.xp3`。若补丁在更新包内，填 `Update.zip` 可选中包内所有按原版命名的补丁。若有多种翻译，用 `Update.zip>中文/patch2.xp3` 指定要用的文件。[更新包与分卷](docs/decisions/224-packaged-updates-and-choice-controls.md)
+
+直接从光盘启动时，补丁只对启动盘的程序目录生效，原镜像保持只读。换盘后不会带上这套补丁。要回到补丁版，请选择“恢复启动时的光盘”。[启动盘与补丁](docs/decisions/228-boot-disc-patches-and-paused-video.md)
 
 游戏库会记住这套补丁，不同补丁选择使用各自的存档。要沿用旧版进度，可在暂停时选择“从其他版本复制存档”。[外置补丁与游戏库](docs/decisions/205-external-kag-patches-and-playback.md)
 

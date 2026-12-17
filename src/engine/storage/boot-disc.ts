@@ -136,7 +136,7 @@ export async function selectBootDisc(resources: Resource[], selection: Location,
         executableDirectory: qualify(inner.executableDirectory), executable: inner.executable && qualify(inner.executable) })!
       const configFiles = files.filter((item) => /\.(?:exe|cf|cfu)$/i.test(item.name))
         .map((item) => ({ ...item, name: qualify(item.name) }))
-      return { resources, project, configFiles }
+      return { resources, project, configFiles, bootFilesystem: mounted.filesystem }
     }
     // A sheet and its referenced ISO describe one disc. A different ISO
     // alongside that sheet may contain a second game requiring a choice.

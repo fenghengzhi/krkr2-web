@@ -1375,6 +1375,7 @@ jobs:
         run: |
           node --import tsx --test --test-concurrency=2 --test-reporter=tap \
             tests/conformance/distribution.test.ts tests/conformance/boot-project.test.ts tests/conformance/disc-distribution.test.ts \
+            tests/conformance/boot-disc-patches.test.ts tests/integration/boot-disc-patches.test.ts \
             tests/conformance/wave-conditional-unit.test.ts tests/integration/packaged-patches.test.ts \
             tests/integration/wave-conditional-unit.test.ts | tee out/ci/game-patches-and-conditional-music.tap
       - name: Read libcdio's original Nero music and XA data images

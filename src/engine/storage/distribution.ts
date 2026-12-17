@@ -1,6 +1,8 @@
 import type { ArchiveReader, Resource } from '../ports/storage.ts'
 import { isDiscMedium, type CddaDisc } from '../ports/cdda.ts'
 import { selectBootDisc } from './boot-disc.ts'
+import type { DiscFilesystem } from '../../formats/disc/filesystem.ts'
+import { bootDiscPatches } from './boot-patches.ts'
 import { distributionDiscBindings } from './cdda.ts'
 import { mountExternalPatches, selectExternalPatches } from './external-patches.ts'
 import { checkImportDirectoryConflicts } from './import-directories.ts'
@@ -129,6 +131,7 @@ interface PreparedProject {
   project?: GameProject
   configFiles?: Resource[]
   discImports?: Resource[]
+  bootPatches?: Resource[]
 }
 
 function selectedLauncher(originals: readonly Resource[], selection: ProjectLocation) {
@@ -167,7 +170,7 @@ export async function prepareProject(resources: Resource[], requested: ProjectSe
     game = resources.filter(file => !excluded.has((file.aliasOf ?? file.name).split('>', 1)[0]!))
     if (!game.length) throw new Error('请同时选择游戏本体和外置补丁。若补丁在游戏发行包内，请同时指定该发行包。')
   }
-  const base = await prepareBaseProject(game, location, reader, checkpoint, entry, discs, decodeText, looseDirectories)
+  const { bootFilesystem, ...base } = await prepareBaseProject(game, location, reader, checkpoint, entry, discs, decodeText, looseDirectories)
   if (external) {
     if (!base.project) throw new Error('未找到外置补丁对应的游戏目录。')
     const { patches } = external
@@ -178,9 +181,17 @@ export async function prepareProject(resources: Resource[], requested: ProjectSe
     // whose .cf could change the game's launcher or save directory.
     const packages = external.sources.filter(file => isZipOrExecutableName(file.name))
     const wrappers = new Set(packages.map(file => file.name))
-    const installed = project.distribution ? base.resources : wrappers.size
-      ? resources.filter(file => !wrappers.has((file.aliasOf ?? file.name).split('>', 1)[0]!)) : resources
-    base.resources = mountExternalPatches(installed, project.executableDirectory, patches)
+    if (project.bootDisc) {
+      // Validate against the selected pressing before storing a library
+      // record. Never install a drive address in the loose resource map.
+      if (!bootFilesystem) throw new Error('无法读取启动光盘的游戏目录。')
+      await bootDiscPatches(project, patches)!.view(bootFilesystem, checkpoint)
+      base.bootPatches = patches
+    } else {
+      const installed = project.distribution ? base.resources : wrappers.size
+        ? resources.filter(file => !wrappers.has((file.aliasOf ?? file.name).split('>', 1)[0]!)) : resources
+      base.resources = mountExternalPatches(installed, project.executableDirectory, patches)
+    }
     base.project = project
     if (setting.registryFile || discs?.length) {
       const companions = project.distribution ? external.sources.filter(file => file.name !== project.distribution) : packages
@@ -199,7 +210,7 @@ export async function prepareProject(resources: Resource[], requested: ProjectSe
 
 async function prepareBaseProject(resources: Resource[], setting: ProjectSelection, reader: ArchiveReader,
   checkpoint: () => Promise<void>, entry: string, discs: readonly CddaDisc[] | undefined, decodeText: ArchiveReader['decodeText'],
-  looseDirectories?: readonly string[]): Promise<PreparedProject> {
+  looseDirectories?: readonly string[]): Promise<PreparedProject & { bootFilesystem?: DiscFilesystem }> {
   const readCue = decodeText && ((bytes: Uint8Array) => decodeText(bytes, setting.cueEncoding))
   const collection = setting.mode === 'collection'
   const onlyDiscs = discOnlyInput(resources.map((file) => file.name))
@@ -384,7 +395,7 @@ async function prepareBaseProject(resources: Resource[], setting: ProjectSelecti
     return { resources: members, project: copyGameProject({ ...project, distribution: archive.name })!,
       ...(index.directories?.length && { directories: index.directories }),
       ...(hasDiscImports && { discImports }),
-      ...(disc && { configFiles: disc.configFiles }) }
+      ...(disc && { configFiles: disc.configFiles, bootFilesystem: disc.bootFilesystem }) }
   }
   if (collection) return await boot(resources, selection) ?? { resources }
   if (selection.mode === 'root' && selection.distribution !== undefined) {

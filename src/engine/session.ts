@@ -37,6 +37,7 @@ import { copyGameProject, registryResourceFile, type GameProject } from './stora
 import { legacyNameEncoding, type LegacyNameEncoding } from '../formats/text/legacy-names.ts'
 import { zipNameEncoding, type ZipNameEncoding } from '../formats/zip/names.ts'
 import { CddaDiscs, discNameDecoder } from './storage/cdda.ts'
+import { bootDiscPatches } from './storage/boot-patches.ts'
 import { copyCddaDiscs, isDiscMedium, isDiscSheet, type CddaDisc, type DiscChange } from './ports/cdda.ts'
 import {
   chopStorageExt,
@@ -267,6 +268,7 @@ export interface SessionDependencies {
   /** Imported virtual CDs. Omission discovers a unique project CUE as D:. */
   cddaDiscs?: readonly CddaDisc[]
   discImports?: { resources: Resource[]; archives: ArchiveReader }
+  bootPatches?: readonly Resource[]
   project?: GameProject
   zipEncoding?: ZipNameEncoding
   discNameEncoding?: LegacyNameEncoding
@@ -621,7 +623,7 @@ export class EngineSession {
       decodeText: (bytes) => this.deps.readText(bytes, '',
         this.cueEncoding === 'auto' || plainTextBom(bytes) ? undefined : this.cueEncoding, 'plain'),
       cues: () => this.discoverGameDiscs(),
-    }, cddaDiscs, this.project?.distribution, imports)
+    }, cddaDiscs, this.project?.distribution, imports, bootDiscPatches(this.project, deps.bootPatches))
     this.storage = new StorageResolver(this.project?.directory ?? '', !this.project, deps.archives, this.storageCheckpoint, this.cddaDiscs)
     this.windowGeometry = deps.windowGeometry ?? new HeadlessWindowGeometry()
     this.detachGeometry = this.windowGeometry.subscribe((observation) => this.observeWindowScroll(observation))

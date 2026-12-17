@@ -251,6 +251,61 @@ function sample(mediaTime: number, presentationTime: number): VideoFrameCallback
     presentedFrames: 8, width: 64, height: 48 }
 }
 
+test('Prepare refreshes a settled zero clock once without replacing a pending seek or a playing clock', async () => {
+  for (const mode of ['settled', 'seeking', 'playing', 'decoding']) {
+    const writes: number[] = [], video = {
+      paused: mode !== 'playing', seeking: mode === 'seeking', readyState: mode === 'decoding' ? 1 : 4,
+      get currentTime() { return 0 }, set currentTime(value: number) { writes.push(value); video.seeking = true },
+    }
+    await seekVideoClock(video, 0, async (ready, start) => {
+      start?.()
+      assert.equal(ready(), false)
+      video.seeking = false
+      video.readyState = 4
+      assert.equal(ready(), true)
+    }, true)
+    assert.deepEqual(writes, mode === 'settled' ? [0] : [], mode)
+  }
+})
+
+test('a stalled visible frame seek repeats in place and requires a new submission at the requested sample', async () => {
+  const callbacks = new Map<number, VideoFrameRequestCallback>(), writes: number[] = [], observed: number[] = []
+  const controller = new AbortController()
+  let handle = 0, clock = 3.84, cancelled = 0, retry!: () => void
+  const video = {
+    paused: true, seeking: false, readyState: 4,
+    get currentTime() { return clock },
+    set currentTime(time: number) { assert.equal(callbacks.size, 1); writes.push(time); clock = time },
+    requestVideoFrameCallback(fn: VideoFrameRequestCallback) { callbacks.set(++handle, fn); return handle },
+    cancelVideoFrameCallback(id: number) { callbacks.delete(id) },
+  }
+  const send = (number: number, seconds: number, at = performance.now()) => {
+    const fn = callbacks.get(handle)!
+    callbacks.delete(handle)
+    fn(performance.now(), { ...sample(seconds, at), presentedFrames: number })
+  }
+  const work = waitForClockPresentation(video as HTMLVideoElement, 2000, 2, controller.signal, () => {},
+    (position, refresh) => seekVideoClock(video, position / 1000, async (ready, start) => {
+      start?.(); assert(ready())
+    }, refresh), () => () => { cancelled++ }, metadata => observed.push(metadata.presentedFrames),
+    undefined, undefined, { alternate: () => 2000, contains: time => time === 2000,
+      schedule(fn) { retry = fn; return () => { cancelled++ } } })
+  try {
+    await new Promise<void>(resolve => setImmediate(resolve))
+    send(3, 2, -1)
+    const retired = callbacks.get(handle)!
+    retry(); retry()
+    assert.deepEqual(writes, [2, 2])
+    retired(performance.now(), sample(2, performance.now()))
+    send(3, 2); send(4, 1.96)
+    assert.deepEqual(observed, [])
+    send(5, 2)
+    await work
+    assert.deepEqual(observed, [5])
+    assert.equal(callbacks.size, 0); assert.equal(cancelled, 2)
+  } finally { controller.abort(); await work.catch(() => {}) }
+})
+
 test('a stalled paused layer can leave only for a distinct, addressable source sample', () => {
   const timeline = sourceClock([40, 80, 960, 1000, 1040], 1080).timeline
   const video = { ...seekable([[0, 1.08]], 1, 1.08), paused: true, seeking: false, readyState: 4 }

@@ -2,6 +2,8 @@
 
 本项目的测试和可执行验证探测统一在 GitHub 托管 runner 上运行。本地只进行开发与代码检查，不运行 Node 测试、Playwright、专项探测或 `npm run check`，也不使用本机 self-hosted runner。
 
+第 228 批的 `game-patches-and-conditional-music.tap` 增加启动盘补丁、换盘和重开检查，`game-mouse-and-movie.tap` 增加暂停解码器的同位置重试。游戏库作业另用原版 KAG 读取补丁并核对重开后的书签字节。大型 AVI 的 `large-dib` 附件包含实际视频定位和画面回调注册记录。[228 验收与历史失败](decisions/228-boot-disc-patches-and-paused-video.md)
+
 第 227 批的游戏专项单独保留 `game-register-lifetime.tap`，包含寄存器、对象释放、KAG 中断和条件分支检查。需同时核对原生 AddressSanitizer、UndefinedBehaviorSanitizer 和 ThreadSanitizer 作业，Node 的 Asyncify 与 JSPI 记录、Windows 原版及 Web 的 KAG 字典报告，以及实际游戏按钮和音视频回放。单项结果不代表整批通过。[227 验收范围](decisions/227-returned-registers-and-cutscene-audio.md)
 
 第 226 批起，`node-reports` 同时保留逐项执行事件与可能的记录错误。若 TAP 只有开头几项，可从 `node-execution-events.jsonl` 区分已完成、失败和仍缺结束记录的项目。游戏专项另保留 `game-chapter-and-media.tap`，覆盖分卷游戏重开、输入、视频和声音。作业取消或缺少最终汇总时仍按未完成记录。[第 226 批验收和历史报告](decisions/226-packaged-chapters-and-media-seeks.md)

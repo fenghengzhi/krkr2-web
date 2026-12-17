@@ -6,6 +6,7 @@ import { createGunzip } from 'node:zlib'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { test, expect, observeVideoFrames } from '../helpers/video-presentation-browser.ts'
+import { installVideoSeekRegistrations, observeVideoSeekRegistrations } from '../helpers/video-seek-registration.ts'
 import { installVideoAudioProbe, observeVideoAudio, observeVideoMedia } from '../helpers/video-audio-probe.ts'
 import { installVideoSourceObservation, observeVideoSources } from '../helpers/video-source-observation.ts'
 import { legacyFrameCode } from '../helpers/legacy-video-game.ts'
@@ -28,6 +29,7 @@ Debug.message("dib-open:"+[film.originalWidth,film.originalHeight,film.fps,film.
 for (const backend of ['asyncify', 'jspi']) for (const distribution of ['files', 'xp3'])
 test(`${backend}/${distribution}: a full-size uncompressed AVI opens from disk, seeks into its final scene and plays its soundtrack`, async ({ page }, info) => {
   test.setTimeout(300000)
+  await installVideoSeekRegistrations(page)
   await installVideoAudioProbe(page); await installVideoSourceObservation(page); await observeVideoFrames(page)
   await page.goto('/?backend=' + backend)
   test.skip(backend === 'jspi' && !await page.evaluate(() => 'Suspending' in WebAssembly), 'JSPI unavailable')
@@ -91,7 +93,8 @@ test(`${backend}/${distribution}: a full-size uncompressed AVI opens from disk, 
     }).toPass({ timeout: 15000 })
     await expect(page.locator('#logs .error')).toHaveCount(0); expect(errors).toEqual([])
   } catch (error) { failures.push(error) }
-  try { Object.assign(evidence, { errors, media: await observeVideoMedia(page), logs: await page.locator('#logs').innerText() })
+  try { Object.assign(evidence, { errors, media: await observeVideoMedia(page),
+    registrations: await observeVideoSeekRegistrations(page), logs: await page.locator('#logs').innerText() })
     await info.attach('large-dib', { body: JSON.stringify(evidence, null, 2), contentType: 'application/json' })
   } catch (error) { failures.push(error) }
   try {

@@ -35,7 +35,7 @@ import { copyCddaDiscs } from '../engine/ports/cdda.ts'
 import { copyJpegPrecision } from './jpeg-precision.ts'
 
 export function createSession(request: InitializeRequest, project?: GameProject, distribution?: ArchiveReader,
-  encodings: GameEncodings = {}, discImports?: Resource[]): EngineSession {
+  encodings: GameEncodings = {}, discImports?: Resource[], bootPatches?: Resource[]): EngineSession {
   // Reject invalid configuration before any port backend or surface owns the
   // transferred channels. Player validates template syntax before preparation;
   // only here is the frozen executable directory available for path bounds.
@@ -56,6 +56,7 @@ export function createSession(request: InitializeRequest, project?: GameProject,
     archives,
     project: storageProject, ...encodings,
     cddaDiscs,
+    bootPatches,
     discImports: distribution && discImports ? { resources: discImports, archives: distribution } : undefined,
     systemFonts: request.systemFonts,
     systemColors,
