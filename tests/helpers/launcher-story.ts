@@ -75,7 +75,7 @@ export const launchExpected = [
 export const sceneExpected = (route: string) =>
   [route, '*' + route, 'game://./Release/routes.xp3#route.ks', 'route.ks', 'route.ks'].join('|')
 
-export function launcherStory(binary: boolean): Record<string, Buffer> {
+export function launcherStory(binary: boolean, routeFiles: Record<string, Uint8Array> = {}): Record<string, Buffer> {
   const files = launcherFiles()
   return {
     'Release/Novel.exe': Buffer.from('Only the name of the launcher is needed.'),
@@ -91,6 +91,7 @@ export function launcherStory(binary: boolean): Record<string, Buffer> {
       'play.tjs': program, 'intro.ks': '[intro value=game]\\\n', 'msgmap.tjs': files['game/msgmap.tjs'],
     }, { compressed: true }).bytes,
     'Release/routes.xp3': xp3Fixture({
+      ...routeFiles,
       'route.ks': chapter, 'hero.png': imageFixture('main.png'), 'hero_m.png': imageFixture('mask.png'),
       'hero_p.png': imageFixture('palette-2x1.png'),
     }, { compressed: true }).bytes,

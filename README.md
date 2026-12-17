@@ -6,6 +6,8 @@
 
 当前已跑通真实 TJS 脚本、异步资源读取、XP3/ZIP、图层/像素、浏览器文字、KAGParser、输入/焦点/模态、计时调度、菜单、Wave/MIDI 声音和 MP4 视频。图形部分包含 26 种像素运算、子树透明度、三种内置转场、截图/缩放/仿射、BMP/PNG/TLG 存档与图像缓存；原有 KAG 已跑通对话/选择、历史记录、转场、缩略图保存和刷新读档。**完整图形与系统 API、流式媒体、旧视频编码及商业游戏兼容仍未完成。** 详细行为与限制见 [当前兼容范围](docs/compatibility/current.md)。
 
+第 235 批接入 UDF 光盘追加目录与章节的读取，调整 VC-1 转换时保留的帧率。改动待托管验证。[235 实现和第 225 批部分结果](docs/decisions/235-recorded-chapters-and-vc1-timing.md)
+
 第 234 批让普通图层在逐字绘制时只上传修改区域，调整虚拟光盘曲目首尾的衔接和 Video CD 的开场定位。改动待托管验证。[234 实现和第 224 批终态](docs/decisions/234-dialogue-textures-and-disc-loops.md)
 
 第 233 批调整配乐跳转时的缓存和过场图层的取帧时机，针对跳转后短暂静音、暂停时显示上一帧的问题。改动待托管验证。[233 改动与第 224 批浏览器报告](docs/decisions/233-playing-seeks-and-movie-layers.md)

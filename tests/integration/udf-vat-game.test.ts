@@ -20,9 +20,9 @@ for (const revision of [0x150, 0x201] as const)
         assert.deepEqual(initial.project, { directory: 'file://./g/data/', executableDirectory: 'file://./g/', bootDisc: source.name })
         let saved: Uint8Array | undefined
         for (const reopen of [false, true]) {
-          const prepared = reopen ? await prepareProject([source], { mode: 'root', ...initial.project! },
-            reader, async () => {}, 'startup.tjs', [drive]) : initial,
-            { session } = await headless({}, { project: prepared.project, saveStore: saves, cddaDiscs: [drive] })
+          const prepared: typeof initial = reopen ? await prepareProject([source], { mode: 'root', ...initial.project! },
+            reader, async () => {}, 'startup.tjs', [drive]) : initial
+          const { session } = await headless({}, { project: prepared.project, saveStore: saves, cddaDiscs: [drive] })
           try {
             assert.deepEqual(prepared.project, initial.project, 'The disc root remains the program directory across library reopen')
             session.mount(prepared.resources); await session.start()

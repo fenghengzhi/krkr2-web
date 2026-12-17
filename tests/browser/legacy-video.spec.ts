@@ -93,9 +93,9 @@ for (const group of [
         expect(await page.locator('video[data-video-id]').evaluate((video) => !(video as HTMLVideoElement).paused)).toBe(true)
       }).toPass({ timeout: 15000 })
     }
-    const capture = async (phase: string, frame: number, sourceTimes: number[], prepared = false) => {
+    const capture = async (phase: string, frame: number, sourceTimes: number[], prepared = false, position = frame * 40) => {
       let expectedSourceFrame = 0
-      for (const [index, time] of sourceTimes.entries()) if (time <= frame / 25 + 1e-6) expectedSourceFrame = index
+      for (const [index, time] of sourceTimes.entries()) if (time <= position / 1000 + 1e-6) expectedSourceFrame = index
       const sample = await canvas.evaluate((node) => {
         const canvas = node as HTMLCanvasElement,
           video = document.querySelector<HTMLVideoElement>(`video[data-video-id][data-window-id="${canvas.dataset.windowId}"]`)
@@ -105,7 +105,7 @@ for (const group of [
             [video.seekable.start(i), video.seekable.end(i)]) }
       })
       const digest = (pixels: readonly number[]) => createHash('sha256').update(Uint8Array.from(pixels)).digest('hex'),
-        compact = { phase, clockFrame: frame, expectedSourceFrame, prepared, dropped: sample.dropped,
+        compact = { phase, clockFrame: frame, requestedPosition: position, expectedSourceFrame, prepared, dropped: sample.dropped,
           sourceStartSeconds: sourceTimes[0], expectedFrameStartSeconds: sourceTimes[expectedSourceFrame],
           nextFrameStartSeconds: sourceTimes[expectedSourceFrame + 1], mediaDuration: sample.duration, seekable: sample.seekable,
           media: { position: sample.media.position, paused: sample.media.paused, seeking: sample.media.seeking,
@@ -117,7 +117,7 @@ for (const group of [
       try {
       expect(sample.dropped).toBe(0); expect(sample.production).toBeDefined()
       expect([sample.media.width, sample.media.height]).toEqual([96, 64])
-      expect(sample.media.position).toBe(frame / 25)
+      expect(sample.media.position).toBe(position / 1000)
       compact.media.frame = legacyFrameCode(sample.media.pixels)
       const actual = sample.production!.pixels, displayedFrame = legacyFrameCode(actual), colorPhase = displayedFrame < 40 ? 0 : displayedFrame < 70 ? 1 : 2,
         at = (32 * 96 + 48) * 4
@@ -191,6 +191,16 @@ for (const group of [
           await expect(page.getByText(`legacy-action:${index}:${action}:pause`, { exact: true })).toBeVisible()
           expect(await read('legacyMovie.frame+"|"+legacyMovie.position')).toBe(`${frame}|${frame * 40}`)
           await capture(item.file + '-seek-' + frame, frame, source.normalizedVideoTimes)
+        }
+        if (group.cases === vc1Cases) {
+          // The public frame counter rounds at exactly the boundary of the
+          // last, short interval. Read back both layers in both directions.
+          for (const [request, frame, position, marker] of [
+            ['frame=99', 99, 3960, 98], ['position=3980', 100, 3980, 99], ['position=3970', 99, 3970, 98],
+          ] as const) {
+            expect(await read('(legacyMovie.' + request + ',legacyMovie.frame+"|"+legacyMovie.position)')).toBe(frame + '|' + position)
+            expect(await capture(item.file + '-' + request, frame, source.normalizedVideoTimes, false, position)).toBe(marker)
+          }
         }
         await click(4)
         await expect(page.getByText(`legacy-action:${index}:4:play`, { exact: true })).toBeVisible()

@@ -86,16 +86,16 @@ export function extendedEntry(block: number, size: number, allocations: Uint8Arr
   bytes.set(allocations, 216)
   return descriptor(266, block, bytes, 3)
 }
-export interface Entry { name: string; icb: number; partition?: number; directory?: boolean; wide?: boolean; deleted?: boolean; version?: number }
-export function directoryBytes(block: number, parent: number, entries: readonly Entry[], inline = false, partition = 0, tagVersion = 2): Uint8Array {
+export interface Entry { name: string; icb: number; partition?: number; directory?: boolean; wide?: boolean; deleted?: boolean; version?: number; pair?: boolean }
+export function directoryBytes(block: number, parent: number, entries: readonly Entry[], inline = false, partition = 0, tagVersion = 2, parentPair = false): Uint8Array {
   const parts: Uint8Array[] = []
   let offset = inline ? 176 : 0
-  for (const entry of [{ name: '', icb: parent, directory: true, partition }, ...entries]) {
+  for (const entry of [{ name: '', icb: parent, directory: true, partition, pair: parentPair }, ...entries]) {
     const name = entry.name ? cs0(entry.name, entry.wide) : new Uint8Array(),
       bytes = new Uint8Array(Math.ceil((38 + name.length) / 4) * 4), view = dataView(bytes)
     view.setUint16(16, entry.version ?? 1, true)
     bytes[18] = (entry.directory ? 2 : 0) | (!entry.name ? 8 : 0) | (entry.deleted ? 4 : 0)
-    bytes[19] = name.length; bytes.set(longAd(blockSize, entry.icb, 0, entry.partition ?? partition), 20); bytes.set(name, 38)
+    bytes[19] = name.length; bytes.set(longAd(entry.pair ? 2 * blockSize : blockSize, entry.icb, 0, entry.partition ?? partition), 20); bytes.set(name, 38)
     parts.push(descriptor(257, block + Math.floor(offset / blockSize), bytes, tagVersion)); offset += bytes.length
   }
   return concat(parts)

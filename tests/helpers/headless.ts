@@ -13,6 +13,7 @@ import { createSessionArchiveReader } from '../../src/backends/files/archive-rea
 import type { ModuleFactory, WasmManifest } from '../../src/backends/script/tjs-wasm/module.ts'
 import { createHeadlessImageInflaterProvider } from './image-zlib.ts'
 import { createHeadlessImageJpegProvider } from './image-jpeg.ts'
+import type { Resource } from '../../src/engine/ports/storage.ts'
 
 const directory = resolve('.generated/wasm')
 const manifest: WasmManifest = JSON.parse(readFileSync(resolve(directory, 'manifest.json'), 'utf8'))
@@ -27,6 +28,7 @@ export const createHeadlessRuntime: SessionDependencies['createRuntime'] = (hand
 export async function headless(
   files: Record<string, string | Uint8Array> = {},
   overrides: Partial<SessionDependencies> = {},
+  configFiles?: readonly Resource[],
 ) {
   const logs: string[] = []
   const events: EngineEvent[] = []
@@ -67,7 +69,7 @@ export async function headless(
     const bytes = typeof text === 'string' ? new TextEncoder().encode(text) : text
     return { name, size: bytes.length, read: async () => bytes }
   })
-  await session.initialize(resources)
+  await session.initialize(configFiles ?? resources)
   session.mount(resources)
   return { session, logs, events }
 }

@@ -2,12 +2,16 @@ import type { ByteSource } from '../../engine/ports/storage.ts'
 import type { DiscEntry, DiscFilesystem } from './filesystem.ts'
 import { discPathParts, foldDiscName } from './path.ts'
 import type { TrackReader } from './track.ts'
-import { readAllocatedRuns, descriptor, parseFileEntry, longAddress, mappedExtent, runIndex, udfBlock, udfError, UdfFormatError, viewOf,
-  type IcbAddress, type UdfRun } from './udf-allocation.ts'
+import { readAllocatedRuns, descriptor, readCurrentFileEntry, longAddress, runIndex, udfBlock, udfError, UdfFormatError, viewOf,
+  type IcbExtent, type UdfRun } from './udf-allocation.ts'
 import { readUdfVolume, udfText, type UdfVolume } from './udf-volume.ts'
 
-interface Node { type: number; source: ByteSource; runs: UdfRun[]; icb: IcbAddress; embedded: boolean }
-interface Child { name: string; icb: IcbAddress; directory: boolean }
+interface Node { type: number; source: ByteSource; runs: UdfRun[]; icb: IcbExtent; embedded: boolean }
+interface Child { name: string; icb: IcbExtent; directory: boolean }
+
+// Two logical partitions can point at the same physical sector. Short
+// allocations and embedded directory tags depend on the logical address.
+const addressKey = (icb: IcbExtent) => icb.partition * 0x100000000 + icb.block
 
 // Readers may retain an individual file view independently of either cache.
 // Only metadata and embedded bytes are charged here, never a DVD payload.
@@ -70,11 +74,14 @@ class UdfFilesystem implements DiscFilesystem {
 
   get label(): string { return this.volume.label }
 
-  private async node(icb: IcbAddress): Promise<Node> {
-    const block = mappedExtent(this.volume.partitions, icb, udfBlock).physical, cached = this.nodes.get(block)
-    if (cached) return cached
-    const bytes = await this.reader.read(block * udfBlock, udfBlock)
-    const { mode, type, size, allocation, embedded } = parseFileEntry(bytes, icb.block)
+  private async node(start: IcbExtent): Promise<Node> {
+    const block = addressKey(start), cached = this.nodes.get(block)
+    if (cached) {
+      if (cached.icb.length !== start.length) return udfError('inconsistent file entry extent')
+      return cached
+    }
+    const { icb, file } = await readCurrentFileEntry(this.reader, this.volume.partitions, start)
+    const { mode, type, size, allocation, embedded } = file
     const inline = embedded ? allocation.slice(0, size) : undefined
     const runs = embedded ? [] : await readAllocatedRuns(this.reader, this.volume.partitions, allocation, mode, icb.partition, size)
     return this.nodes.save(block, { icb, type, embedded, runs, source: extentSource(this.reader, size, runs, inline) },
@@ -82,7 +89,7 @@ class UdfFilesystem implements DiscFilesystem {
   }
 
   private async directory(node: Node): Promise<Map<string, Child>> {
-    const block = mappedExtent(this.volume.partitions, node.icb, udfBlock).physical, cached = this.dirs.get(block)
+    const block = addressKey(node.icb), cached = this.dirs.get(block)
     if (cached) return cached
     if (node.source.size > 8 * 1024 * 1024) return udfError('directory exceeds 8 MiB')
     const bytes = await node.source.read(0, node.source.size), view = viewOf(bytes), entries = new Map<string, Child>()

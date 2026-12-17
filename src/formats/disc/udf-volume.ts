@@ -2,11 +2,11 @@ import type { TrackReader } from './track.ts'
 import { readVirtualPartition } from './udf-vat.ts'
 
 import { readAllocatedRuns, descriptor, parseFileEntry, longAddress, mappedExtent, udfBlock, udfError, UdfFormatError, viewOf,
-  type IcbAddress, type SparedPacket, type UdfPartition } from './udf-allocation.ts'
+  type IcbExtent, type SparedPacket, type UdfPartition } from './udf-allocation.ts'
 
 // The root ICB is relative to a logical partition. The volume recognition
 // sequence and anchor use absolute 2048-byte sectors within this track.
-export interface UdfVolume { label: string; partitions: UdfPartition[]; root: IcbAddress; mirror?: () => Promise<UdfVolume> }
+export interface UdfVolume { label: string; partitions: UdfPartition[]; root: IcbExtent; mirror?: () => Promise<UdfVolume> }
 
 /** OSTA Compressed Unicode uses either one byte per code unit or UCS-2BE. */
 export function udfText(bytes: Uint8Array): string {

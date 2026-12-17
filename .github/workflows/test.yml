@@ -1163,7 +1163,7 @@ jobs:
           cache: npm
       - if: ${{ !cancelled() }}
         run: npm ci
-      - name: Author and compare independent UDF 1.50 and 2.01 VAT images
+      - name: Compare independent UDF VAT and strategy 4096 images with Linux
         if: ${{ !cancelled() }}
         env:
           KRKR_UDF_VAT_REFERENCE: '1'
@@ -1185,7 +1185,7 @@ jobs:
           path: out/verification/disc-volumes
       - name: Verify paths, file bytes and metadata mirror recovery
         if: ${{ !cancelled() }}
-        run: node --import tsx --test tests/conformance/udf.test.ts tests/conformance/udf-metadata-game.test.ts
+        run: node --import tsx --test tests/conformance/udf.test.ts tests/conformance/udf-revisions.test.ts tests/conformance/udf-metadata-game.test.ts
 
   legacy-fixture-result:
     name: Independent legacy movie fixture verification
@@ -1305,7 +1305,13 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/prepare-tests
         id: prepare
+      - name: Check updated optical directory and chapter records, XP3 startup and KAG bookmark restore
+        run: |
+          node --import tsx --test --test-concurrency=2 --test-reporter=tap \
+            tests/conformance/udf-revisions.test.ts tests/conformance/udf.test.ts \
+            tests/integration/udf-revisions.test.ts | tee out/ci/game-recorded-chapters.tap
       - name: Check dialogue texture updates, disc loop boundaries and worklet clocks
+        if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
         run: |
           node --import tsx --test --test-concurrency=2 --test-reporter=tap \
             tests/conformance/texture-update.test.ts tests/conformance/composition.test.ts \

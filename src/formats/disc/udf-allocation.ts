@@ -5,6 +5,7 @@ export class UdfFormatError extends Error {}
 export function udfError(reason: string): never { throw new UdfFormatError('UDF: ' + reason) }
 export const viewOf = (bytes: Uint8Array) => new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
 export interface IcbAddress { block: number; partition: number }
+export interface IcbExtent extends IcbAddress { length: number }
 export interface SparedPacket { original: number; physical: number }
 export interface UdfPartition {
   start: number
@@ -14,8 +15,8 @@ export interface UdfPartition {
   sparing?: { packetSize: number; packets: SparedPacket[] }
 }
 
-export function longAddress(view: DataView, at: number): IcbAddress {
-  return { block: view.getUint32(at + 4, true), partition: view.getUint16(at + 8, true) }
+export function longAddress(view: DataView, at: number): IcbExtent {
+  return { block: view.getUint32(at + 4, true), partition: view.getUint16(at + 8, true), length: view.getUint32(at, true) }
 }
 /** Return the first physically contiguous portion of a logical extent. Most
  * DVD files span thousands of unchanged packets and need only one run. */
@@ -147,8 +148,13 @@ export async function readAllocatedRuns(reader: TrackReader, partitions: UdfPart
 
 export function parseFileEntry(bytes: Uint8Array, location: number) {
   const view = descriptor(bytes, location)
+  if (view.getUint16(20, true) !== 4) return udfError('expected a direct file entry')
+  return fileEntry(bytes, view)
+}
+
+function fileEntry(bytes: Uint8Array, view: DataView) {
   const id = view.getUint16(0, true), type = bytes[27]!, mode = view.getUint16(34, true) & 7
-  if ((id !== 261 && id !== 266) || view.getUint16(20, true) !== 4)
+  if (id !== 261 && id !== 266)
     return udfError('expected a direct file entry or extended file entry')
   const base = id === 261 ? 176 : 216, start = base + view.getUint32(base - 8, true), length = view.getUint32(base - 4, true)
   const size = Number(view.getBigUint64(56, true))
@@ -156,4 +162,46 @@ export function parseFileEntry(bytes: Uint8Array, location: number) {
   const allocation = bytes.subarray(start, start + length), embedded = mode === 3
   if (embedded && size > allocation.length) return udfError('truncated embedded file')
   return { mode, type, size, allocation, embedded }
+}
+
+function checkPair(view: DataView) {
+  if (view.getUint16(20, true) !== 4096 || view.getUint16(22, true) !== 1 || view.getUint16(24, true) !== 2)
+    udfError('invalid strategy 4096 ICB pair')
+}
+
+/** UDF 1.02 §6.6. A write-once file can have several generations. The
+ * next logical block contains either an indirect entry, a terminal entry
+ * or an unwritten slot. Never open superseded payloads on the way to the
+ * last entry. Embedded directory tags use the final direct entry location. */
+export async function readCurrentFileEntry(reader: TrackReader, partitions: UdfPartition[], icb: IcbExtent) {
+  let seen: Set<number> | undefined, firstType: number | undefined
+  for (;;) {
+    if (seen && seen.size >= 256) return udfError('strategy 4096 hierarchy exceeds 256 file entries')
+    const { physical } = mappedExtent(partitions, icb, udfBlock)
+    if (seen?.has(physical)) return udfError('repeated strategy 4096 file entry')
+    const bytes = await reader.read(physical * udfBlock, udfBlock), view = descriptor(bytes, icb.block)
+    const file = fileEntry(bytes, view)
+    if (!seen && view.getUint16(20, true) === 4) return { icb, file }
+    checkPair(view)
+    if (icb.length !== 2 * udfBlock) return udfError('invalid strategy 4096 extent length')
+    firstType ??= file.type
+    if (file.type !== firstType) return udfError('file type changed in strategy 4096 hierarchy')
+    seen ??= new Set<number>()
+    seen.add(physical)
+
+    // The next logical sector may be remapped to a different physical packet.
+    const block = icb.block + 1, slot = mappedExtent(partitions, { partition: icb.partition, block }, udfBlock)
+    const tail = await reader.read(slot.physical * udfBlock, udfBlock)
+    if (tail.every(byte => byte === 0)) return { icb, file }
+    const link = descriptor(tail, block), id = link.getUint16(0, true)
+    checkPair(link)
+    const checked = link.getUint16(10, true)
+    if (id === 260 && tail[27] === 11 && checked >= 20) return { icb, file }
+    if (id !== 259 || tail[27] !== 3 || checked < 36)
+      return udfError('expected an indirect or terminal entry')
+    const next = longAddress(link, 36)
+    if (!next.length) return { icb, file }
+    if (next.length !== 2 * udfBlock) return udfError('invalid strategy 4096 indirect extent')
+    icb = next
+  }
 }

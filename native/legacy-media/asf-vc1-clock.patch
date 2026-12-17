@@ -50,3 +50,33 @@
                  } else {
                      st->r_frame_rate.num = st->time_base.den;
                      st->r_frame_rate.den = st->time_base.num;
+--- a/fftools/ffmpeg.c
++++ b/fftools/ffmpeg.c
+@@ -3067,3 +3067,26 @@
+         enc_ctx->framerate = ost->frame_rate;
+-
++
++        /* ASF may supply only DTS. Even when the last inferred display
++         * interval is short, the VC-1 sequence header still specifies a
++         * picture rate. OpenH264 omits VUI timing, so preserve the nominal
++         * rate separately from the actual, possibly uneven MP4 samples. */
++        if (dec_ctx && dec_ctx->codec_id == AV_CODEC_ID_VC1 &&
++            enc_ctx->codec_id == AV_CODEC_ID_H264 && !ost->bsf_ctx &&
++            !strcmp(input_files[ist->file_index]->ctx->iformat->name, "asf") &&
++            dec_ctx->framerate.num > 0 && dec_ctx->framerate.den > 0) {
++            const AVBitStreamFilter *bsf = av_bsf_get_by_name("h264_metadata");
++            AVRational ticks = av_mul_q(dec_ctx->framerate, (AVRational){2, 1});
++            if (!bsf)
++                return AVERROR_BSF_NOT_FOUND;
++            ret = av_bsf_alloc(bsf, &ost->bsf_ctx);
++            if (ret < 0)
++                return ret;
++            ret = av_opt_set_q(ost->bsf_ctx->priv_data, "tick_rate", ticks, 0);
++            if (ret < 0)
++                return ret;
++            ret = av_opt_set_int(ost->bsf_ctx->priv_data, "fixed_frame_rate_flag", 0, 0);
++            if (ret < 0)
++                return ret;
++        }
++
+         ost->st->avg_frame_rate = ost->frame_rate;

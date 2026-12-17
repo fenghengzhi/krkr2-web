@@ -1,13 +1,14 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { createHash } from 'node:crypto'
-import { execFileSync } from 'node:child_process'
+import { execFileSync, spawnSync } from 'node:child_process'
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { convertLegacyMovie } from '../../src/backends/video/legacy/convert.ts'
 import { validateLegacyMediaManifest, type LegacyMediaFactory, type LegacyMediaManifest } from '../../src/backends/video/legacy/module.ts'
 import { readVideoTimelineBlob } from '../../src/formats/video/mp4.ts'
+import { videoClockFrameTime, videoClockSnapshot, videoFrameAt } from '../../src/engine/media/video-time.ts'
 import { legacyVideoFormat } from '../../src/backends/video/legacy/format.ts'
 import { inspectLegacyAudio } from '../helpers/legacy-audio-reference.ts'
 import { inspectLegacyPictures } from '../helpers/legacy-picture-reference.ts'
@@ -81,6 +82,18 @@ function h264Signal(file: string) {
 
 function colorFields(input: ColorMetadata) {
   return [input.color_primaries, input.color_transfer, input.color_space].map(value => value ?? 'unknown')
+}
+
+// Independent of the game's MP4 parser and of FFprobe's guesses from the
+// packet intervals. Read the actual timing fields in the output SPS.
+function sequenceClock(file: string) {
+  const trace = spawnSync('ffmpeg', ['-hide_banner', '-loglevel', 'info', '-i', file, '-map', '0:v:0',
+    '-c:v', 'copy', '-bsf:v', 'trace_headers', '-frames:v', '1', '-f', 'null', '-'],
+  { encoding: 'utf8', timeout: 30000, maxBuffer: 4 * 1024 * 1024 })
+  if (trace.error) throw trace.error
+  assert.equal(trace.status, 0, trace.stderr.slice(-1024))
+  const fields = [...trace.stderr.matchAll(/\b(timing_info_present_flag|num_units_in_tick|time_scale|fixed_frame_rate_flag)\s+[01]+\s*=\s*(\d+)/g)]
+  return Object.fromEntries(fields.map(([, key, value]) => [key!, Number(value)])) as Record<string, number>
 }
 
 const sdMovies = new Set([
@@ -296,7 +309,9 @@ for (const group of [
       assert.equal(timeline.videoTracks![0]!.height, reference.height)
       const fps = entry.file === 'legacy-ntsc.mpv' ? 30000 / 1001 : reference.fps
       assert.equal(entry.fps, fps)
-      assert(Math.abs(timeline.frameDuration - 1000 / fps) < .001)
+      observation.expectedFrameDuration = 1000 / fps
+      try { assert(Math.abs(timeline.frameDuration - 1000 / fps) < .001) }
+      catch (error) { decodedFailures.push(error) }
       const expected = entry.normalizedVideoTimes.map((time) => time * 1000)
       observation.expectedTimes = expected
       assert.equal(expected.length, reference.frames)
@@ -317,6 +332,21 @@ for (const group of [
       // too, rather than hide whether frames or sound survived conversion.
       try { assert.deepEqual(timingFailures, []) } catch (error) { decodedFailures.push(error) }
       if (group.output === 'vc1') {
+        try {
+          const vui = sequenceClock(moviePath), packets = videoPackets(moviePath)
+          observation.vui = vui
+          observation.pictureTail = packets.slice(-3)
+          assert.equal(vui.timing_info_present_flag, 1)
+          assert.equal(vui.fixed_frame_rate_flag, 0)
+          assert(vui.num_units_in_tick! > 0)
+          assert.equal(vui.time_scale! / (2 * vui.num_units_in_tick!), fps)
+          assert.deepEqual(packets.slice(-3).map(p => [Number(p.pts_time), Number(p.duration_time)]),
+            [[3.92, .04], [3.96, .02], [3.98, .04]])
+          assert.equal(timeline.duration, 4020)
+          assert.equal(videoClockFrameTime(timeline, 99, timeline.duration), 3960)
+          assert.equal(videoClockSnapshot(timeline, 3980, timeline.duration).frame, 100)
+          assert.deepEqual([3960, 3979, 3980, 4000].map(t => videoFrameAt(timeline, t)), [98, 98, 99, 99])
+        } catch (error) { decodedFailures.push(error) }
         // Keep the ordinary product invocation above untouched. Trace a
         // second instance so the independent ASF packet report can be aligned
         // with the pinned decoder, filter and encoder at drain time.
