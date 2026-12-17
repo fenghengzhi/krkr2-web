@@ -603,6 +603,22 @@ function run(){var result=Storages.selectFile(params);Scripts.execStorage(params
     }
   })
 
+  test(`${mode}: an archive choice keeps host paths stable and returns the configured delimiter to the game`, async () => {
+    const f = await fixture(binary, String.raw`
+function run(){
+ var params=%[title:"Story",initialDir:"pack.xp3#scenario/",filter:"Scripts|*.tjs"];
+ var result=Storages.selectFile(params);
+ return [result,params.name,params.filterIndex,Scripts.evalStorage(params.name)].join("|");
+}
+`, {}, { arguments: new Map([['-arcdelim', '#']]) })
+    try {
+      const opening = f.open(), dialog = await f.waitSelector('Story', 1, opening)
+      assert.equal(dialog.selector.initialDirectory, 'game://./pack.xp3>scenario/')
+      assert.equal(await f.choose(dialog, 'game://./pack.xp3>scenario/member.tjs'), true)
+      assert.equal(await f.settled(opening), '1|game://./pack.xp3#scenario/member.tjs|1|archive member')
+    } finally { await f.stop() }
+  })
+
   test(`${mode}: opening distinguishes an archive member from a writable flat overlay with the same suffix`, async () => {
     const f = await fixture(
       binary,

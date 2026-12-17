@@ -18,9 +18,9 @@ import {
 
 /** Browser-local means this game's VFS, not an OS path. Conversion applies the
  * frozen current directory but never performs an auto-path search. */
-export function getWebLocalName(input: string, currentDirectory = ''): string {
+export function getWebLocalName(input: string, currentDirectory = '', displayName = input): string {
   const path = parseStoragePath(input, currentDirectory)
-  if (path.includes('>')) throw new TvpError('TVPCannotGetLocalName', [input], 'Archive members do not have a local name')
+  if (path.includes('>')) throw new TvpError('TVPCannotGetLocalName', [displayName], 'Archive members do not have a local name')
   const disc = discAddress(path)
   const name = disc ? disc.drive.toLowerCase() + ':\\' + disc.path.replaceAll('/', '\\') : toPublicStoragePath(path)
   if (name.length > helpPathLimit) throw new Error('Local storage name exceeds 4096 characters')

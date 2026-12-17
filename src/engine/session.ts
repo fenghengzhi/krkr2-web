@@ -48,6 +48,7 @@ import {
   getFullStoragePath,
   nativeDiscPath,
   parseStoragePath,
+  ScriptStoragePaths,
   storageWritePath,
   toPublicStoragePath,
 } from './storage/public-path.ts'
@@ -355,6 +356,8 @@ export class EngineSession {
   readonly control = new ExecutionControl()
   private readonly queue = new SerialQueue()
   private readonly storage: StorageResolver
+  private paths = new ScriptStoragePaths()
+  private messageMap?: Resource
   private readonly storageCheckpoint: () => Promise<void>
   private readonly dropped: DropStorage
   private readonly project?: GameProject
@@ -366,7 +369,7 @@ export class EngineSession {
   private readonly registryImports?: StorageResolver
   private readonly cddaDiscs: CddaDiscs
   private readonly images = new ImageLoader(
-    (name, optionalImage) => this.findResource(name, optionalImage),
+    (name, optionalImage) => this.findCanonicalResource(name, optionalImage),
     (bytes, selection, progress) => decodeSelectedImage(bytes, selection, {
       finish: (work) => this.finishImageGraphics(work),
       inflate: (compressed, length) => this.deps.inflateImage(compressed, length),
@@ -403,7 +406,11 @@ export class EngineSession {
       yield: () => this.yieldGraphics(),
       wait: () => this.control.paused ? this.control.wait() : undefined,
     },
-    (name) => nativeDiscPath(name) ?? getFullStoragePath(name, this.project?.directory),
+    (name) => {
+      const path = this.paths.fromScript(name)
+      return nativeDiscPath(path) ?? getFullStoragePath(path, this.storage.currentDirectory)
+    },
+    (name) => this.paths.toScript(name),
   )
   private readonly cursors = new CursorStorage(
     (name) => this.findResource(name),
@@ -603,7 +610,8 @@ export class EngineSession {
       decodeName: discNameDecoder(deps.archives, this.discNameEncoding),
       joinBlobs: deps.archives?.joinBlobs,
       currentDirectory: boot ? '' : this.project?.directory ?? '',
-      exists: async (name) => {
+      exists: async (scriptName) => {
+        const name = this.paths.fromScript(scriptName)
         const overlay = (candidate: string) => this.saves.resource(candidate)
         if (this.storage.lookup(name, overlay)) return true
         // A numeric existing file wins over track syntax. This check searches
@@ -677,7 +685,7 @@ export class EngineSession {
     }, (path) => this.storage.assertWritable(path))
     this.dropped = new DropStorage(this.storage, () => this.saves.list().map((file) => file.name),
       async () => { this.control.check(); await deps.yieldToHost(); this.control.check() },
-      () => this.images.clear())
+      () => this.images.clear(), (name) => this.paths.toScript(name))
     this.diagnostics = new DebugLog(this.saves, deps.wallNow ?? Date.now, (entry) =>
       deps.event({ type: 'log', level: entry.level, text: entry.text }),
     )
@@ -686,9 +694,11 @@ export class EngineSession {
       async (name) =>
         this.withTextError(name, async () => this.deps.readText(await this.readResource(name), '', this.textEncoding.codec)),
       (text) => this.log(text),
+      () => this.paths.delimiter,
     )
     this.control.onCancel(() => {
       this.terminateRequested = false
+      this.messageMap = undefined
       this.pendingCompact = 0
       this.maintenance?.close()
       for (const drop of this.pendingFileDrops.values()) { drop.cancelled = true; drop.cancelWait() }
@@ -786,9 +796,11 @@ export class EngineSession {
         if (startup) {
           for (const [name, value] of startup.arguments) this.systemArguments.set(name, value)
           this.systemEnvironment.selectExecutable(startup.executable, startup.dataDirectory)
+          this.messageMap = startup.messageMap
         }
       }
       this.control.check()
+      this.paths = new ScriptStoragePaths(this.systemArguments.get('-arcdelim'))
       this.windowSystemShortcuts = new WindowSystemShortcuts(this.systemArguments, (message) => this.log(message))
       const jpegPrecision = this.systemArguments.get('-jpegdec')
       this.jpegPrecision = jpegPrecision === 'low' || jpegPrecision === 'high' ? jpegPrecision : 'normal'
@@ -1288,13 +1300,37 @@ export class EngineSession {
     this.setState('running')
     this.applyPause()
     return this.execute(async () => {
-      const resource = await this.resolveResource(entry)
-      return this.runtime!.execute(
-        await this.withTextError(toPublicStoragePath(resource.name), async () =>
-          this.deps.decodeScript(await resource.read(), '', this.textEncoding.codec)),
-        resource.name,
-      )
+      const map = this.messageMap
+      this.messageMap = undefined
+      if (map) {
+        const directory = extractStoragePath(map.name)
+        const switchDirectory = directory !== this.storage.currentDirectory
+        const reset = () => { this.kag.compact(); this.images.namespaceChanged() }
+        if (switchDirectory) reset()
+        try {
+          await this.storage.inLauncherDirectory(directory, async () => {
+            this.discard(await this.executeStartupFile(map))
+          })
+        } finally { if (switchDirectory) reset() }
+        if (this.exitRequested || this.exitAfterOperation || this.terminateRequested) return
+        await this.control.wait()
+        this.control.check()
+      }
+      // The entry is selected by the player in the imported namespace.
+      const resource = await this.findCanonicalResource(entry)
+      if (!resource) throw new TvpError('TVPCannotFindStorage', [entry], 'Resource not found: ' + entry)
+      return this.executeStartupFile(resource)
     }, 1, true).then(() => undefined)
+  }
+  private async executeStartupFile(resource: Resource): Promise<ScriptValue> {
+    const source = await this.withTextError(this.paths.toScript(toPublicStoragePath(resource.name)), async () => {
+      const bytes = await cancelable(resource.read(), this.control)
+      this.control.check()
+      return cancelable(Promise.resolve(this.deps.decodeScript(bytes, '', this.textEncoding.codec)), this.control)
+    })
+    await this.control.wait()
+    this.control.check()
+    return this.runtime!.execute(source, this.paths.toScript(resource.name))
   }
   evaluate(source: string): Promise<string> {
     if (!['ready', 'running'].includes(this.state))
@@ -4451,6 +4487,10 @@ export class EngineSession {
     return resource
   }
   private async findResource(name: string, optionalCompanion = false): Promise<Resource | undefined> {
+    if (this.paths.delimiter !== '>' && name.includes('>')) return
+    return this.findCanonicalResource(this.paths.fromScript(name), optionalCompanion)
+  }
+  private async findCanonicalResource(name: string, optionalCompanion = false): Promise<Resource | undefined> {
     this.materializeLogs()
     return this.storage.lookupAsync(name, (candidate) => this.saves.resource(candidate),
       this.saves.list().map((file) => this.saves.resource(file.name)!), optionalCompanion ? 'identified' : 'all')
@@ -4458,12 +4498,15 @@ export class EngineSession {
   private async resourceExists(name: string): Promise<boolean> {
     return !!await this.findResource(name)
   }
+  private qualifyScriptPath(name: string): Promise<string> {
+    return this.storage.qualifyDrive(this.paths.fromScript(name))
+  }
   private async storageWriteTarget(name: string, mode: StreamMode): Promise<string> {
-    const requested = storageWritePath(await this.storage.qualifyDrive(name), this.project?.directory)
+    const requested = storageWritePath(await this.qualifyScriptPath(name), this.storage.currentDirectory)
     this.storage.assertWritable(requested)
     this.materializeLogs()
     if (mode.hasOffset || mode.append) {
-      const existing = await this.findResource(toPublicStoragePath(requested))
+      const existing = await this.findCanonicalResource(toPublicStoragePath(requested))
       if (existing) {
         const target = storageWritePath(existing.name)
         this.storage.assertWritable(target)
@@ -5017,12 +5060,12 @@ export class EngineSession {
         const resource = await this.resolveResource(text(0))
         return {
           kind: 'script',
-          source: await this.withTextError(toPublicStoragePath(resource.name), async () => this.deps.decodeScript(
+          source: await this.withTextError(this.paths.toScript(toPublicStoragePath(resource.name)), async () => this.deps.decodeScript(
             await resource.read(),
             typeof args[1] === 'string' ? args[1] : '',
             this.textEncoding.codec,
           )),
-          name: resource.name.replace(/^.*[\\/>]/, ''),
+          name: extractStorageName(resource.name),
           context: isScriptObject(args[2]) ? args[2] : undefined,
           expression: args[3] === 1n,
         }
@@ -5073,7 +5116,7 @@ export class EngineSession {
         value = await this.storageWriteTarget(text(0), this.textWriterMode(text(0), text(1)))
         break
       case 'Storage.validateWrite':
-        storageWritePath(await this.storage.qualifyDrive(text(0)), this.project?.directory)
+        storageWritePath(await this.qualifyScriptPath(text(0)), this.storage.currentDirectory)
         value = await this.storageWriteTarget(text(0), parseStreamMode(text(1)))
         break
       case 'Storage.writeText':
@@ -5118,7 +5161,7 @@ export class EngineSession {
           },
         }
       case 'Storages.selectFilePath':
-        value = normalizeSelectorPath(getFullStoragePath(await this.storage.qualifyDrive(text(0)), this.project?.directory))
+        value = normalizeSelectorPath(getFullStoragePath(await this.qualifyScriptPath(text(0)), this.storage.currentDirectory))
         break
       case 'Storages.selectFile': {
         this.materializeLogs()
@@ -5126,6 +5169,7 @@ export class EngineSession {
           this.storage,
           this.saves,
           this.systemEnvironment.dataPath,
+          this.paths,
         ).prepare(args.slice(1)), this.control)
         this.control.check()
         return this.systemDialogs!.showStorageSelector(
@@ -5166,9 +5210,9 @@ export class EngineSession {
         break
       case 'System.shellExecute':
         value = BigInt(await openHelpDocument(text(0), text(1), {
-          currentDirectory: this.project?.directory,
-          qualifyDrive: (name) => this.storage.qualifyDrive(name),
-          find: (name) => this.findResource(name),
+          currentDirectory: this.storage.currentDirectory,
+          qualifyDrive: (name) => this.qualifyScriptPath(name),
+          find: (name) => this.findCanonicalResource(name),
           decode: (bytes) => this.withTextError(text(0), () => this.deps.readText(bytes, '', this.textEncoding.codec)),
           host: this.help,
           control: this.control,
@@ -5181,37 +5225,37 @@ export class EngineSession {
         value = await this.cddaDiscs.searchVolume(text(0))
         break
       case 'Storages.getLocalName':
-        value = getWebLocalName(await this.storage.qualifyDrive(text(0)), this.project?.directory)
+        value = getWebLocalName(await this.qualifyScriptPath(text(0)), this.storage.currentDirectory, text(0))
         break
       case 'Storages.getFullPath':
-        value = getFullStoragePath(await this.storage.qualifyDrive(text(0)), this.project?.directory)
+        value = this.paths.toScript(getFullStoragePath(await this.qualifyScriptPath(text(0)), this.storage.currentDirectory))
         break
       case 'Storages.extractStorageExt':
-        value = extractStorageExt(text(0))
+        value = extractStorageExt(text(0), this.paths.delimiter)
         break
       case 'Storages.extractStorageName':
-        value = extractStorageName(text(0))
+        value = extractStorageName(text(0), this.paths.delimiter)
         break
       case 'Storages.extractStoragePath':
-        value = extractStoragePath(text(0))
+        value = extractStoragePath(text(0), this.paths.delimiter)
         break
       case 'Storages.chopStorageExt':
-        value = chopStorageExt(text(0))
+        value = chopStorageExt(text(0), this.paths.delimiter)
         break
       case 'Storages.exists':
         value = BigInt(await this.resourceExists(text(0)))
         break
       case 'Storages.getPlacedPath': {
         const resource = await this.findResource(text(0))
-        value = resource ? toPublicStoragePath(resource.name) : ''
+        value = resource ? this.paths.toScript(toPublicStoragePath(resource.name)) : ''
         break
       }
       case 'Storages.addAutoPath':
-        this.storage.addAutoPath(await this.storage.qualifyDrive(text(0)))
+        this.storage.addAutoPath(await this.qualifyScriptPath(text(0)))
         this.images.namespaceChanged()
         break
       case 'Storages.removeAutoPath':
-        this.storage.removeAutoPath(await this.storage.qualifyDrive(text(0)))
+        this.storage.removeAutoPath(await this.qualifyScriptPath(text(0)))
         this.images.namespaceChanged()
         break
       case 'Events.create': {

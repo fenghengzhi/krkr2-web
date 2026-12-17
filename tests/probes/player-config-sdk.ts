@@ -6,6 +6,7 @@ import { startupScriptModesSource } from '../helpers/startup-script-modes.ts'
 import { lowMemoryReport, lowMemorySource } from '../helpers/low-memory.ts'
 import { expectedVideoSegments, videoSegmentSource } from '../helpers/video-segment.ts'
 import { patchCaseExpected, patchCaseFiles, patchCaseSource } from '../helpers/patch-case.ts'
+import { launcherExpected, launcherFiles, launcherTraceSource } from '../helpers/launcher-map.ts'
 
 assert.equal(process.env.GITHUB_ACTIONS, 'true')
 assert.equal(process.env.RUNNER_ENVIRONMENT, 'github-hosted')
@@ -72,6 +73,9 @@ const cases: ConfigCase[] = [
   { id: 'low-memory-explicit', args: [], directory: 'Profiles', configs: {
     'krkr.cf': defaults + 'memusage=normal\r\n', 'Profiles/krkr.cfu': 'memusage=low\r\n',
   }, expected: { ...common }, modes: 'global:0:1|star|1|73', cacheLimit: 1048576 },
+  { id: 'launcher-map', args: [], directory: 'Profiles', configs: {
+    'krkr.cf': defaults + 'arcdelim=!\r\n', 'Profiles/krkr.cfu': 'arcdelim=#more\r\n',
+  }, expected: { ...common }, modes: 'global:0:1|star|1|73', cacheLimit: 1048576 },
 ]
 const script = (id: string) => String.raw`
 System.exitOnNoWindowStartup=false;System.exitOnWindowClose=false;
@@ -81,6 +85,7 @@ function argument(name){var value=System.getArgument(name);return value===void?"
 ${id.startsWith('low-memory-') ? lowMemorySource : ''}
 ${id === 'embedded-empty' ? videoSegmentSource : ''}
 ${id === 'embedded-empty' ? patchCaseSource : ''}
+${id === 'launcher-map' ? launcherTraceSource : ''}
 record("start");
 System.exceptionHandler=function(e){record("fatal|"+e.message.escape());System.exit();return true;};
 try{
@@ -98,6 +103,7 @@ try{
  ${observeScriptModes ? 'Scripts.execStorage("modes.tjs");record("modes|"+startupScriptModes());' : ''}
  ${id === 'embedded-empty' ? 'var segmentWindow=new Window();var segmentMovie=new VideoOverlay(segmentWindow);record("segments|"+segmentChecks(segmentMovie));invalidate segmentMovie;invalidate segmentWindow;' : ''}
  ${id === 'embedded-empty' ? 'record("patch-search|"+patchCaseTrace());' : ''}
+ ${id === 'launcher-map' ? 'record("launcher|"+launcherTrace());' : ''}
  var proof=${JSON.stringify('config-proof:' + id + '|')}+argument("-route")+"|"+argument("-datapath");
  [proof].save(System.dataPath+"config-proof.txt");
  record("saved|"+[].load(System.dataPath+"config-proof.txt")[0]);record("done");
@@ -164,6 +170,12 @@ if (process.argv[2] === 'inspect-stock') {
       writeFileSync(target, data)
       files.push({ name: 'game/' + name, bytes: data.length, sha256: sha(data) })
     }
+    if (item.id === 'launcher-map') for (const [name, data] of Object.entries(launcherFiles())) {
+      const target = resolve(directory, name)
+      mkdirSync(dirname(target), { recursive: true })
+      writeFileSync(target, data)
+      files.push({ name, bytes: data.length, sha256: sha(data) })
+    }
     manifest.push({ id: item.id, args: item.args, expectedDataDirectory: item.directory,
       expectedArguments: item.expected, expectedModes: observeScriptModes ? item.modes : null, expectedCacheLimit: item.cacheLimit, files })
   }
@@ -196,7 +208,8 @@ if (process.argv[2] === 'inspect-stock') {
     ], suffix = [...(item.id.startsWith('low-memory-') && item.cacheLimit !== 'auto'
       ? ['memory|' + lowMemoryReport(item.cacheLimit)] : []),
       ...(observeScriptModes ? [`modes|${item.modes}`] : []), ...(item.id === 'embedded-empty'
-      ? ['segments|' + expectedVideoSegments, 'patch-search|' + patchCaseExpected] : []), `saved|${expectedProof}`, 'done']
+      ? ['segments|' + expectedVideoSegments, 'patch-search|' + patchCaseExpected] : []),
+      ...(item.id === 'launcher-map' ? ['launcher|' + launcherExpected] : []), `saved|${expectedProof}`, 'done']
     let expected = [...prefix, ...(item.cacheLimit === 'auto' ? ['<host automatic cache observations>'] : cacheRows(item.cacheLimit)), ...suffix]
     try {
       processState = JSON.parse(readFileSync(resolve(directory, 'sdk-process.json'), 'utf8').replace(/^\ufeff/, ''))
@@ -244,6 +257,6 @@ if (process.argv[2] === 'inspect-stock') {
   writeFileSync(resolve(root, 'comparison.json'), JSON.stringify({ commit: process.env.GITHUB_SHA,
     planned: cases.length, reported: results.filter((row) => row.actual.length > 0).length, complete, results, embeddedOptions, embeddedErrors,
     startupScriptModes: observeScriptModes ? 'included in per-case comparison' : 'not run on the stock SDK in this application batch',
-    scope: 'Original Windows processes compare configuration, low memory object order, graphic cache limits and saved data files. The unconfigured automatic cache tier is checked against the supported sizes.' }, null, 2))
+    scope: 'Original Windows processes compare configuration, startup message mapping, archive addressing, low memory object order, graphic cache limits and saved data files. The unconfigured automatic cache tier is checked against the supported sizes.' }, null, 2))
   assert(complete, 'Original external configuration precedence or data-directory observations differ')
 } else throw new Error('Expected inspect-stock, prepare or compare')

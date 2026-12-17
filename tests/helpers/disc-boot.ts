@@ -25,6 +25,8 @@ function discBootPaths(){return [System.exePath,Storages.getFullPath("./"),Syste
     // Windows reference always runs the separately pinned original SDK.
     { name: 'Story.exe', mimeType: 'application/octet-stream', buffer: Buffer.from('Authored launcher name only. No executable image.\r\n') },
     { name: 'Story.cf', mimeType: 'text/plain', buffer: Buffer.from('disc-edition=pressing\r\n') },
+    { name: 'msgmap.tjs', mimeType: 'application/octet-stream',
+      buffer: wide('var discBootMapPath=Storages.getPlacedPath("msgmap.tjs");') },
     { name: 'AfterInit2.tjs', mimeType: 'application/octet-stream', buffer: wide(hook) }]
 }
 

@@ -123,31 +123,62 @@ export function storageWritePath(input: string, currentDirectory = ''): string {
   return path
 }
 
-function separator(character: string | undefined): boolean {
-  return character === '/' || character === '\\' || character === '>'
+/** Only scripts use -arcdelim. Imported names, package indexes, saved project
+ * roots and host dialogs keep one stable spelling across sessions. */
+export class ScriptStoragePaths {
+  readonly delimiter: string
+  constructor(option?: string) {
+    const first = option?.[0]
+    if (first && /[\x00-\x1f.:/\\\ud800-\udfff]/.test(first))
+      throw new Error('Invalid archive delimiter in -arcdelim')
+    this.delimiter = first || '>'
+  }
+  private prefixLength(path: string): number {
+    // A drive or medium is separate from its path. In particular, a
+    // delimiter letter must never rewrite "game" into a new storage scheme.
+    return /^(?:file:[\\/]{2}\.[\\/][a-z][\\/]|game:[\\/]{2}|[a-z]:[\\/])/i.exec(path)?.[0].length ?? 0
+  }
+  fromScript(path: string): string {
+    if (this.delimiter === '>') return path
+    // '>' is reserved by the internal address space. Accepting it as a
+    // second delimiter would open an archive the script never addressed.
+    if (path.includes('>')) throw new TvpError('TVPCannotFindStorage', [path], 'Reserved storage character')
+    const start = this.prefixLength(path)
+    return path.slice(0, start) + path.slice(start).replaceAll(this.delimiter, '>')
+  }
+  toScript(path: string): string {
+    if (this.delimiter === '>') return path
+    if (path.includes(this.delimiter, this.prefixLength(path)))
+      throw new Error('Storage name contains the configured archive delimiter')
+    return path.replaceAll('>', () => this.delimiter)
+  }
 }
-function basenameStart(path: string): number {
-  for (let i = path.length - 1; i >= 0; i--) if (separator(path[i])) return i + 1
+
+function separator(character: string | undefined, delimiter: string): boolean {
+  return character === '/' || character === '\\' || character === delimiter
+}
+function basenameStart(path: string, delimiter: string): number {
+  for (let i = path.length - 1; i >= 0; i--) if (separator(path[i], delimiter)) return i + 1
   return 0
 }
-function extensionStart(path: string): number {
+function extensionStart(path: string, delimiter: string): number {
   for (let i = path.length - 1; i >= 0; i--) {
-    if (separator(path[i])) break
+    if (separator(path[i], delimiter)) break
     if (path[i] === '.') return i
   }
   return path.length
 }
 
 // These are lexical TJS operations, deliberately independent of media validation.
-export function extractStorageExt(path: string): string {
-  return path.slice(extensionStart(path))
+export function extractStorageExt(path: string, delimiter = '>'): string {
+  return path.slice(extensionStart(path, delimiter))
 }
-export function extractStorageName(path: string): string {
-  return path.slice(basenameStart(path))
+export function extractStorageName(path: string, delimiter = '>'): string {
+  return path.slice(basenameStart(path, delimiter))
 }
-export function extractStoragePath(path: string): string {
-  return path.slice(0, basenameStart(path))
+export function extractStoragePath(path: string, delimiter = '>'): string {
+  return path.slice(0, basenameStart(path, delimiter))
 }
-export function chopStorageExt(path: string): string {
-  return path.slice(0, extensionStart(path))
+export function chopStorageExt(path: string, delimiter = '>'): string {
+  return path.slice(0, extensionStart(path, delimiter))
 }

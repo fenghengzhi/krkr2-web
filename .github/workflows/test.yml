@@ -1320,6 +1320,14 @@ jobs:
             tests/integration/kag-partial-state.test.ts tests/integration/kag-native-bookmark.test.ts \
             tests/integration/zip-custom-entry.test.ts tests/integration/udf-vat-game.test.ts \
             tests/integration/wave-source-seek.test.ts tests/integration/wave-source-play.test.ts | tee out/ci/game-loading-and-playback.tap
+      - name: Check launcher messages, configured XP3 paths and KAG branch restoration
+        if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
+        run: |
+          node --import tsx --test --test-concurrency=2 --test-reporter=tap \
+            tests/conformance/launcher-map.test.ts tests/conformance/project-config.test.ts \
+            tests/conformance/embedded-config.test.ts tests/integration/game-config.test.ts \
+            tests/integration/launcher-map.test.ts tests/integration/system-messages.test.ts \
+            | tee out/ci/game-launcher-map.tap
       - name: Restore multi-volume game saves and check mixed-rate disc audio and mouse capture
         if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
         run: |

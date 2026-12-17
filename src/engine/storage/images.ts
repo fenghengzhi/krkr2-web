@@ -70,6 +70,7 @@ export class ImageLoader {
     private readonly finish: <T>(work: Generator<void, T>) => Promise<T>,
     private readonly scheduler: ImageScheduler,
     private readonly normalize: (name: string) => string = (name) => name,
+    private readonly displayName: (name: string) => string = (name) => name,
   ) {
     this.cache = new ProcessedImageCache((request, observations) => this.process(request, observations))
   }
@@ -158,7 +159,7 @@ export class ImageLoader {
       const format = handlers[ext]
       // Selection precedes storage lookup: a valid image with an unknown
       // suffix must not be opened or offered to a sniffing decoder.
-      if (!format) throw new TvpError('TVPUnknownGraphicFormat', [name], `Unknown image format: ${name}`)
+      if (!format) throw new TvpError('TVPUnknownGraphicFormat', [this.displayName(name)], `Unknown image format: ${name}`)
       const resource = await this.lookup(name, observations)
       return resource ? { resource, format, requestedName: name } : undefined
     }
@@ -174,7 +175,7 @@ export class ImageLoader {
   private async resolveSelected(name: string, observations?: ProcessedImageObservations): Promise<SelectedImage> {
     const selected = await this.findSelected(name, observations)
     if (!selected) throw new TvpError(this.extension(name) ? 'TVPCannotOpenStorage' : 'TVPCannotSuggestGraphicExtension',
-      [name], `Image resource not found: ${name}`)
+      [this.displayName(name)], `Image resource not found: ${name}`)
     return selected
   }
   async resolve(name: string): Promise<Resource> {
@@ -348,7 +349,7 @@ export class ImageLoader {
       return {
         image,
         province: await this.provincePlane({ name: processed.provinceName, key: 0, mode: 'palettized',
-          width: image.width, height: image.height }, processed.provinceName),
+          width: image.width, height: image.height }, this.displayName(processed.provinceName)),
       }
     } catch (cause) {
       throw new ProvinceImageLoadError(image, cause)

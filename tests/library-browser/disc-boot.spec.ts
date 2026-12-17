@@ -123,6 +123,7 @@ for (const backend of ['asyncify', 'jspi']) for (const edition of editions) {
         expect(await read('Storages.getPlacedPath("scenario/boot.tjs")')).toBe(workingDirectory + nestedBootEntry)
       expect(await read('System.exeName+"|"+System.getArgument("-disc-edition")'))
         .toBe(medium + gameDirectory + 'story.exe|pressing')
+      expect(await read('discBootMapPath')).toBe(medium + gameDirectory + 'msgmap.tjs')
       if (oem) expect(await read('discOemPaths()')).toBe(`${drive}|${medium}表/表.ks|42`)
       if (kind === 'aifc' || kind === 'flac' || nero) {
         if (await page.locator('#sound-toggle').textContent() === '开启声音') await page.locator('#sound-toggle').click()

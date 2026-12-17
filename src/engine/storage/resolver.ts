@@ -143,7 +143,7 @@ export class StorageResolver {
   private disposed = false
   private readonly autoTables = new Map<AliasSearch, AutoPathTable>()
   private readonly collectionTables = new Map<AliasSearch, Map<string, string>>()
-  constructor(readonly currentDirectory = '', private readonly archiveAliases = true,
+  constructor(private directory = '', private readonly archiveAliases = true,
     private readonly reader?: ArchiveReader, private readonly checkpoint: () => Promise<void> = async () => {},
     private readonly discs?: Pick<CddaDiscs, 'drives' | 'filesystem'>) {
     this.archives = new StorageArchives(reader, checkpoint, () => ({
@@ -158,6 +158,17 @@ export class StorageResolver {
   private readonly autoPaths = new Map<string, string>()
   private directories = new Set<string>()
   private readonlyRoots = new Set<string>()
+  get currentDirectory(): string { return this.directory }
+  /** During TVPInitializeBaseSystems, relative script I/O belongs to the
+   * launcher. AutoPaths registered then keep their absolute addresses. */
+  async inLauncherDirectory(directory: string, operation: () => Promise<void>): Promise<void> {
+    const project = this.directory
+    if (directory === project) return operation()
+    this.directory = directory
+    this.invalidateSearch()
+    try { await operation() }
+    finally { this.directory = project; this.invalidateSearch() }
+  }
   async qualifyDrive(path: string): Promise<string> {
     const disc = discAddress(nativeDiscPath(path) ?? path)
     if (!disc) return path

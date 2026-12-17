@@ -48,6 +48,7 @@ test('a named original KAG project on a Joliet disc keeps its optical root and b
     assert.deepEqual(fromEntry.project, selected.project)
     assert.equal(await projectIdentity(base, fromEntry.project), await projectIdentity(base, selected.project))
     assert(fromEntry.configFiles?.some(file => file.name === 'file://./g/discgame/story.cf'))
+    assert(fromEntry.configFiles?.some(file => file.name === 'file://./g/discgame/msgmap.tjs'))
   }
   await assert.rejects(prepareProject([image], { mode: 'auto' }, reader, step, 'G:/Other/Novel.xp3>startup.tjs', mapping),
     /没有找到 KRKR2 游戏入口/)

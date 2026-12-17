@@ -2,6 +2,7 @@ import { Scenario } from './scenario.ts'
 import { KagTagSyntaxError, lexTag, lowerKagName, type Attribute, type LexedTag } from './lexer.ts'
 import { KagReference, integer, list, record, string, tagReferences, type Data, type RecordData } from './data.ts'
 import { TvpError } from '../system/tvp-error.ts'
+import { extractStorageName } from '../storage/public-path.ts'
 
 export interface Effect {
   kind: string
@@ -50,6 +51,7 @@ function parseHex(value: Data, restoring = false): number[] {
 /** State machine for the native KAGParser contract. Effects are resumed by a
  * TJS trampoline: expression evaluation never re-enters a suspended JS frame. */
 export class KagParser {
+  constructor(private readonly archiveDelimiter = '>') {}
   private scenario?: Scenario
   private storageName = ''
   private storageShortName = ''
@@ -201,7 +203,7 @@ export class KagParser {
     yield* this.breakCondition()
     if (loaded) {
       this.storageName = name
-      this.storageShortName = name.replace(/^.*[\\/>]/, '')
+      this.storageShortName = extractStorageName(name, this.archiveDelimiter)
     }
     if (loaded && this.debugLevel >= 1) yield* this.effect('log', `Scenario loaded : ${name}`)
     yield* this.callback('onScenarioLoaded', name)

@@ -16,6 +16,7 @@ import {
   extractStorageName,
   extractStoragePath,
   parseStoragePath,
+  ScriptStoragePaths,
   storageFilePath,
   storageWritePath,
   toPublicStoragePath,
@@ -43,6 +44,7 @@ export class StorageSelector {
     private readonly resources: StorageResolver,
     private readonly saves: SaveOverlay,
     private readonly dataPath: string,
+    private readonly paths = new ScriptStoragePaths(),
   ) {}
 
   private virtualDirectories() {
@@ -105,7 +107,8 @@ export class StorageSelector {
       (typeof args[3] === 'string' && args[3].length > 4096)
     )
       throw new Error('File selector option exceeds 4096 characters')
-    if (/[\\/>\0]/.test(extension)) throw new Error('Invalid file selector default extension')
+    if (/[\\/>\0]/.test(extension) || extension.includes(this.paths.delimiter))
+      throw new Error('Invalid file selector default extension')
     const requestedName = name ? parseStoragePath(await this.resources.qualifyDrive(name), this.resources.currentDirectory) : '',
       existingName =
         requestedName && !/[/>]$/.test(requestedName) && (!save || !requestedName.includes('>'))
@@ -239,6 +242,6 @@ export class StorageSelector {
     if (!request.save && !existing) throw new Error('选择的文件不存在。')
     if (request.save && existing && !overwrite) throw new Error('文件已存在，请确认覆盖。')
     const selected = normalizeSelectorPath(existing?.name ?? path)
-    return storageSelectorResult(filterIndex, selected)
+    return storageSelectorResult(filterIndex, this.paths.toScript(selected))
   }
 }

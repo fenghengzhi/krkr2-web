@@ -12,6 +12,37 @@ export interface EmbeddedConfigReader {
   warn?(message: string): void
 }
 
+/** SysInitImpl's fixed security string is independent of ordinary XOPT
+ * settings. ConfMainFrameUnit scans the first 4 MiB without alignment.
+ * Only look for it when the selected program actually has a sibling map. */
+export async function launcherAllowsMessageMap(resource: Resource, { checkpoint, warn }: Pick<EmbeddedConfigReader, 'checkpoint' | 'warn'>): Promise<boolean> {
+  const prefix = '-- TVPSystemSecurityOptions disablemsgmap(',
+    limit = 4 * 1024 * 1024, end = Math.min(resource.size, limit)
+  if (end < prefix.length) return true
+  if (!resource.source && resource.size > lastOffset) {
+    warn?.(`Skipping msgmap.tjs for ${resource.name}: cannot read launcher settings without a range source`)
+    return false
+  }
+  const { source } = await openResourceSource(resource, { fallbackLimit: lastOffset, checkpoint })
+  // Carry signature bytes across page boundaries. Never read the entire
+  // combined XP3 to locate a flag. A disabled copy always takes precedence.
+  let matched = 0
+  for (let offset = 0; offset < end; offset += blockSize) {
+    const bytes = await source.read(offset, Math.min(blockSize, end - offset))
+    for (const byte of bytes) {
+      if (matched === prefix.length) {
+        if (byte !== 48) return false
+        matched++
+      } else if (matched === prefix.length + 1) {
+        if (byte !== 41) return false
+        matched = 0
+      } else if (byte === prefix.charCodeAt(matched)) matched++
+      else matched = byte === 45 ? (matched === 2 ? 2 : 1) : 0
+    }
+  }
+  return matched < prefix.length
+}
+
 /** Read only XOPT's ordinary first configuration string. SysInitImpl searches
  * 16-byte-aligned offsets in [512 KiB, 5 MiB), then skips the 16-byte signature
  * and LE capacity field. ConfMainFrameUnit defines that capacity as the entire

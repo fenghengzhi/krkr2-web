@@ -1,5 +1,7 @@
 # 当前实现范围
 
+第 232 批支持所选程序的启动消息映射和脚本使用的归档分隔符。程序内的 `disablemsgmap` 非零时跳过相邻的 `msgmap.tjs`。脚本可以按配置使用 `routes.xp3#route.ks`，播放器项目路径仍写作 `routes.xp3>route.ks`。暂不支持嵌套归档和文件名与分隔符冲突的情况。改动待托管验证。[232 支持范围和限制](../decisions/232-launcher-messages-and-archive-paths.md)
+
 第 231 批支持分卷 ZIP 和 ZIPX 中的原版存档。分卷须一次选齐并确认目录，所选内容仍限 10000 个文件、64 MiB。CUE 一首曲目跨不同采样率的录音时按 44.1 kHz 输出。单声道和双声道相接时输出双声道，暂不混用声道数不同的多声道布局。改动待托管验证。[231 处理方式与证据](../decisions/231-split-saves-and-mixed-disc-audio.md)
 
 第 230 批接入原版启动选项 `-memusage=low`。自动图像缓存上限为零，显式 `-gclim` 仍生效。启动后修改参数只改变脚本读到的值。字形及其阴影合计最多保留 100 项，常规模式为 1300 项，Web 端另限制字形遮罩和键的合计大小。游戏库仍需浏览器允许站点文件读写，空间估算可缺省。改动待托管验证。[230 范围与限制](../decisions/230-low-memory-and-dialogue.md)

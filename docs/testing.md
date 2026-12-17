@@ -2,6 +2,8 @@
 
 本项目的测试和可执行验证探测统一在 GitHub 托管 runner 上运行。本地只进行开发与代码检查，不运行 Node 测试、Playwright、专项探测或 `npm run check`，也不使用本机 self-hosted runner。
 
+第 232 批在 `game-launcher-map.tap` 与 Windows 原版 `original-player-config` 的 `launcher-map` 记录中对照启动消息和归档路径。游戏库另查 ZIP 内多份 XP3 的分支书签，以及光盘程序目录在重开时的实际盘符。三浏览器的兼容性清单与普通套件分别计数。[232 验收与第 224 批补收记录](decisions/232-launcher-messages-and-archive-paths.md)
+
 第 231 批起，`game-loading-and-playback` 包含构建标识和 `game-split-saves-and-disc-audio.tap`。直接运行时保留系统依赖与浏览器安装日志，每次尝试后记录当前结果，核对两个后端和三种浏览器是否全部执行。原版 KAG 普通字典的四项记录要逐项对照。十进制实数另存 `scale-native.json` 与 `scale-web.json`，原来的 18 组比较独立保留。[231 验收与历史记录](decisions/231-split-saves-and-mixed-disc-audio.md)
 
 第 230 批增加 `game-low-memory-and-dialogue.tap` 和两项 Windows 原版低内存配置对照。核对字典枚举、图像缓存、XP3、字形和内存整理。游戏库用原版 KAG 模板检查低内存启动、保存、重开与读档。原版教程的控制台读数另记录回复耗时。多声道对照保存工具准备日志，未执行对照时单独标记。[230 验收与第 223 批浏览器汇总](decisions/230-low-memory-and-dialogue.md)

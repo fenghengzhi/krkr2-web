@@ -134,7 +134,7 @@ export async function selectBootDisc(resources: Resource[], selection: Location,
       const qualify = (path: string) => discStoragePath(drive, parseStoragePath(path))
       const project = copyGameProject({ bootDisc: file.name, directory: qualify(inner.directory),
         executableDirectory: qualify(inner.executableDirectory), executable: inner.executable && qualify(inner.executable) })!
-      const configFiles = files.filter((item) => /\.(?:exe|cf|cfu)$/i.test(item.name))
+      const configFiles = files.filter((item) => /\.(?:exe|cf|cfu)$|(?:^|\/)msgmap\.tjs$/i.test(item.name))
         .map((item) => ({ ...item, name: qualify(item.name) }))
       return { resources, project, configFiles, bootFilesystem: mounted.filesystem }
     }

@@ -2,7 +2,7 @@ import { MAX_RESOURCE_BYTES, type Resource } from '../ports/storage.ts'
 import { projectExecutableResource, type GameProject } from '../storage/project.ts'
 import { chopStorageExt, extractStorageName, extractStoragePath } from '../storage/public-path.ts'
 import { parseEngineConfig } from './config-file.ts'
-import { readEmbeddedConfig } from './embedded-config.ts'
+import { launcherAllowsMessageMap, readEmbeddedConfig } from './embedded-config.ts'
 import { normalizeSystemDataPath } from './environment.ts'
 
 interface ConfigReader {
@@ -23,16 +23,18 @@ export async function readProjectConfig(
   const launcher = projectExecutableResource(files, project)
   if (!launcher) return
   const executable = launcher.name
+  const installed = (name: string) => {
+    const folded = name.toLowerCase()
+    return files.filter((entry) => !entry.aliasOf && entry.name.toLowerCase() === folded)
+  }
+  const loose = (name: string, matches = installed(name)) => {
+    const exact = matches.find((entry) => entry.name === name)
+    if (!exact && matches.length > 1) throw new Error('Ambiguous engine configuration: ' + name)
+    return exact ?? matches[0]
+  }
   const options = async (name: string) => {
     await check()
-    let file = saved(name)
-    if (!file) {
-      const folded = name.toLowerCase()
-      const matches = files.filter((entry) => !entry.aliasOf && entry.name.toLowerCase() === folded)
-      file = matches.find((entry) => entry.name === name)
-      if (!file && matches.length > 1) throw new Error('Ambiguous engine configuration: ' + name)
-      file ??= matches[0]
-    }
+    const file = saved(name) ?? loose(name)
     if (!file) return new Map<string, string>()
     let text: string
     try {
@@ -54,5 +56,10 @@ export async function readProjectConfig(
   const dataDirectory = normalizeSystemDataPath(host.get('-datapath') ?? defaults.get('-datapath') ?? embedded.get('-datapath'),
     extractStoragePath(executable))
   const user = await options(dataDirectory + extractStorageName(stem) + '.cfu')
-  return { executable, dataDirectory, arguments: new Map([...embedded, ...defaults, ...user, ...host]) }
+  // Do not resolve the pre-start script through saves, archive aliases,
+  // project-relative search or AutoPaths. Only the installed sibling counts.
+  const mapName = extractStoragePath(executable) + 'msgmap.tjs', candidates = installed(mapName)
+  const messageMap = candidates.length && await launcherAllowsMessageMap(launcher, { checkpoint: check, warn })
+    ? loose(mapName, candidates) : undefined
+  return { executable, dataDirectory, arguments: new Map([...embedded, ...defaults, ...user, ...host]), messageMap }
 }

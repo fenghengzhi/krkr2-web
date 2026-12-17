@@ -46,7 +46,8 @@ export class DropStorage {
   constructor(private readonly resolver: StorageResolver,
     private readonly savedNames: () => readonly string[],
     private readonly checkpoint: () => Promise<void>,
-    private readonly beforePublish: () => void = () => {}) {}
+    private readonly beforePublish: () => void = () => {},
+    private readonly checkPath?: (name: string) => void) {}
 
   private check(valid?: () => boolean): void {
     if (this.disposed) throw new Error('Dropped storage is disposed')
@@ -152,6 +153,9 @@ export class DropStorage {
     for (let index = 0; index < roots.length; index++) directories.add(prefix + index + '/')
     for (const entry of entries) {
       const name = names[entry.root]! + (entry.path ? '/' + entry.path : '')
+      // A delimiter collision must fail before anything is mounted. All
+      // dropped paths are loose files or directories, never archive members.
+      this.checkPath?.(name)
       if (name.length + 'game://./'.length + (entry.kind === 'directory' ? 1 : 0) > dropLimits.pathUnits)
         throw new Error('Dropped public path exceeds 4096 characters')
       if (entry.kind === 'directory') directories.add(name + '/')

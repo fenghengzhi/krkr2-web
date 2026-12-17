@@ -16,6 +16,7 @@ export class KagService {
   constructor(
     private readonly read: (name: string) => Promise<string>,
     private readonly log: (text: string) => void,
+    private readonly archiveDelimiter: () => string = () => '>',
   ) {}
   private parser(id: number): KagParser {
     const parser = this.parsers.get(id)
@@ -90,7 +91,7 @@ export class KagService {
     if (operation === 'KAG.create') {
       if (this.parsers.size >= 256) throw new Error('KAG parser instance budget exceeded')
       const id = this.nextId++
-      this.parsers.set(id, new KagParser())
+      this.parsers.set(id, new KagParser(this.archiveDelimiter()))
       return BigInt(id)
     }
     const id = integer(data(0)),
