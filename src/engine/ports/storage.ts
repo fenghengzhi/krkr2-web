@@ -62,6 +62,8 @@ export interface ArchiveReader {
   discNameDecoder?(encoding: LegacyNameEncoding): (bytes: Uint8Array) => string
   /** Release shared decoded segment caches. Open resource handles stay usable. */
   compact?(): void
+  /** Disable shared XP3 segment retention for this game, including installed archives. */
+  useLowMemory?(): void
   open(resource: Resource, checkpoint: () => Promise<void>): Promise<ArchiveIndex | undefined>
   /** Inspect a prospective ZIP installer without indexing a native combined EXE. */
   openDistribution?(resource: Resource, checkpoint: () => Promise<void>): Promise<ArchiveIndex | undefined>

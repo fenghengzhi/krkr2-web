@@ -1896,12 +1896,15 @@ API void krkr_set_script_operators(int globalEval, int compatAsterisk) {
     TJSUnaryAsteriskIgnoresPropAccess = compatAsterisk != 0;
 }
 
-API Vm* krkr_create(int debugMode) {
+static Vm* createVm(int debugMode, bool lowMemory) {
     auto vm = std::make_unique<Vm>();
     // Each module owns exactly one VM. Set immutable creation options before
     // tTJS acquires its balanced debug object map and stack tracer references.
     TJSEnableDebugMode = debugMode != 0;
     TJSWarnOnExecutionOnDeletingObject = TJSEnableDebugMode;
+    // SysInitImpl selects the smallest object table before constructing the
+    // engine. RebuildHash consults the same per-module limit after startup.
+    TJSObjectHashBitsLimit = lowMemory ? 0 : 32;
     krkr_set_script_operators(0, 0);
     vm->engine = new tTJS();
     krkr::initializeTvpMessages();
@@ -1919,6 +1922,8 @@ API Vm* krkr_create(int debugMode) {
     global->PropSet(TJS_MEMBERENSURE, u"__host", nullptr, &value, global);
     return vm.release();
 }
+API Vm* krkr_create(int debugMode) { return createVm(debugMode, false); }
+API Vm* krkr_create_low_memory(int debugMode) { return createVm(debugMode, true); }
 extern "C" bool krkr_vm_is_shutting_down() { return shuttingDown; }
 API void krkr_destroy(Vm* vm) { delete vm; }
 API void krkr_set_console(Vm* vm, int enabled) { vm->engine->SetConsoleOutput(enabled ? vm->console.get() : nullptr); }

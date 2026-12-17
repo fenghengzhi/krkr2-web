@@ -78,10 +78,21 @@ jobs:
           node-version: '24.19.0'
           cache: npm
       - run: npm ci
-      - run: sudo apt-get update && sudo apt-get install -y ffmpeg
+      - name: Prepare FFmpeg and record tool versions before the speaker comparison
+        timeout-minutes: 6
+        run: |
+          mkdir -p out/ci/wave-speaker-mask-reference
+          {
+            if ! command -v ffmpeg || ! command -v ffprobe; then
+              sudo apt-get -o Acquire::Retries=2 -o Acquire::https::Timeout=20 -o Acquire::http::Timeout=20 update
+              sudo apt-get -o Acquire::Retries=2 -o Acquire::https::Timeout=20 -o Acquire::http::Timeout=20 install -y --no-install-recommends ffmpeg
+            fi
+            ffmpeg -version
+            ffprobe -version
+          } 2>&1 | tee out/ci/wave-speaker-mask-reference/setup.log
       - run: node --import tsx tests/probes/wave-speaker-mask-reference.ts
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
-        if: ${{ !cancelled() }}
+        if: always()
         with:
           name: wave-speaker-mask-reference
           path: out/ci/wave-speaker-mask-reference/
@@ -1444,6 +1455,16 @@ jobs:
             tests/conformance/font-metadata.test.ts tests/conformance/font-collection.test.ts \
             tests/integration/font-collection.test.ts tests/conformance/image-loading.test.ts \
             tests/integration/image-adaptive-key.test.ts | tee out/ci/game-startup-and-drawing.tap
+      - name: Compare low memory startup, character reuse and compact behavior
+        if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
+        run: |
+          node --import tsx --test --test-concurrency=2 --test-reporter=tap \
+            tests/conformance/low-memory.test.ts tests/conformance/glyph-cache.test.ts \
+            tests/conformance/graphic-cache-option.test.ts \
+            tests/conformance/compact-caches.test.ts tests/conformance/glyph.test.ts \
+            tests/integration/low-memory.test.ts tests/integration/graphic-cache-limit.test.ts \
+            tests/integration/fonts.test.ts tests/integration/system-compact.test.ts \
+            | tee out/ci/game-low-memory-and-dialogue.tap
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         if: ${{ always() }}
         with:

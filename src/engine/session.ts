@@ -287,7 +287,7 @@ export interface SessionDependencies {
   createRuntime: (
     handler: HostHandler,
     control: ExecutionControl,
-    options: { debugMode: boolean },
+    options: { debugMode: boolean; lowMemory?: boolean },
   ) => Promise<ScriptRuntime>
   graphics: GraphicsDecoder
   inflateImage: Inflater
@@ -794,12 +794,21 @@ export class EngineSession {
       this.jpegPrecision = jpegPrecision === 'low' || jpegPrecision === 'high' ? jpegPrecision : 'normal'
       const holdAlpha = this.systemArguments.get('-holdalpha')
       this.layers.defaultHoldAlpha = holdAlpha === 'yes' || holdAlpha === 'true'
+      // Freeze SysInitImpl's choice after reading all configuration sources.
+      // A later System.setArgument changes the text, not the running VM.
+      const lowMemory = this.systemArguments.get('-memusage')?.split('\0', 1)[0] === 'low'
+      if (lowMemory) {
+        this.fonts.useLowMemory()
+        this.composer.useLowMemory()
+        this.deps.archives?.useLowMemory?.()
+      }
       this.runtime = await this.deps.createRuntime((...args) => this.host(...args), this.control, {
         debugMode: this.systemArguments.get('-debug') === 'yes',
+        ...(lowMemory && { lowMemory }),
       })
       this.control.check()
       const systemCacheBytes = graphicCacheSystemLimit(this.systemArguments.get('-gclim'),
-        this.runtime.parseOptionInteger?.bind(this.runtime))
+        this.runtime.parseOptionInteger?.bind(this.runtime), lowMemory ? 0 : undefined)
       this.images.configureSystemLimit(systemCacheBytes)
       this.debug = new DebugService(this.diagnostics, this.runtime, this.systemArguments)
       this.runtime.setConsoleOutput((text) =>
@@ -5746,6 +5755,7 @@ export class EngineSession {
             }
             this.dirty = true
             if (visual && before !== this.layers.property(number(0), visualProperty)) {
+              if (visualProperty === 'cached' && before) this.composer.releaseUnused(number(0))
               if (previousWindow !== undefined) this.invalidateWindow(previousWindow)
               this.invalidateLayer(number(0))
             }

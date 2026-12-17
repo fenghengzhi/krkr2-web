@@ -33,9 +33,16 @@ const compositionType = (layer: LayerState): number =>
 function forDisplay(image: Pixels, type: number): Pixels {
   const result = { ...image, data: image.data.slice() }
   if (type === 12) return result
+  // Opaque backdrops and text panels never use their stored mask on screen.
+  // Keep the raw plane for subsequent Layer reads and skip three multiplies
+  // per pixel on the most common full-window path.
+  if (!usesAlpha(type)) {
+    for (let at = 3; at < result.data.length; at += 4) result.data[at] = 255
+    return result
+  }
   for (let at = 0; at < result.data.length; at += 4) {
-    const alpha = usesAlpha(type) ? image.data[at + 3]! : 255
-    result.data[at + 3] = alpha
+    const alpha = image.data[at + 3]!
+    if (alpha === 255) continue
     for (let c = 0; c < 3; c++)
       result.data[at + c] = Math.round((image.data[at + c]! * alpha) / 255)
   }
@@ -68,10 +75,26 @@ export class SceneComposer {
   private cache = new Map<string, Cached>()
   private bytes = 0
   private revision = 1
+  private lowMemory = false
   constructor(
     private readonly layers: LayerTree,
     private readonly transition: (id: number) => TransitionFrame | undefined = () => undefined,
   ) {}
+  useLowMemory(): void {
+    this.clear()
+    this.lowMemory = true
+  }
+  private retained(id: number): boolean {
+    return !this.lowMemory || this.layers.get(id).cached || !!this.transition(id)
+  }
+  releaseUnused(id: number): void {
+    if (this.retained(id)) return
+    for (const [key, value] of this.cache)
+      if (Number(key.split(':')[1]) === id) {
+        this.cache.delete(key)
+        this.bytes -= value.pixels.data.length
+      }
+  }
   private needsRawComposition(id: number, includeTransitions: boolean, visited = new Set<number>()): boolean {
     if (visited.has(id)) return false
     visited.add(id)
@@ -232,6 +255,13 @@ export class SceneComposer {
     )
   }
   private cached(key: string, signature: string, create: () => Pixels): Composed {
+    // In low memory mode a completed image can serve its current draw, but
+    // only explicit Layer caches and running transitions keep it between draws.
+    if (this.lowMemory && !this.retained(Number(key.split(':')[1]))) {
+      const pixels = create()
+      if (pixels.data.length > MAX_CACHE_BYTES) throw new Error('Composited image exceeds 64 MiB budget')
+      return { pixels, revision: this.revision++ }
+    }
     const old = this.cache.get(key)
     if (old?.signature === signature) {
       this.cache.delete(key)
@@ -511,11 +541,13 @@ export class SceneComposer {
         (primaryId === undefined || layer.id === primaryId))
         visit(layer, offsetX, offsetY, { x: 0, y: 0, width, height })
     }
-    for (const [key, value] of this.cache)
-      if (!this.layers.has(Number(key.split(':')[1]))) {
+    for (const [key, value] of this.cache) {
+      const id = Number(key.split(':')[1])
+      if (!this.layers.has(id) || !this.retained(id)) {
         this.cache.delete(key)
         this.bytes -= value.pixels.data.length
       }
+    }
     return result
   }
   clear(): void {

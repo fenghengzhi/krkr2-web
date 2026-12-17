@@ -19,6 +19,8 @@ const quarterTurns = [[1, 0], [0, -1], [-1, 0], [0, 1]] as const
 
 export class BrowserGraphics implements GraphicsDecoder {
   private fontSequence = 0
+  private rasterRevision = 0
+  get glyphCacheRevision(): number { return this.rasterRevision }
   private readonly measurement = new OffscreenCanvas(1, 1).getContext('2d')!
   private readonly raster = new OffscreenCanvas(1, 1)
   private readonly nativeFaces = new Map<string, NativeFileFont>()
@@ -57,6 +59,7 @@ export class BrowserGraphics implements GraphicsDecoder {
   }
   compact(): void {
     if (this.disposed) return
+    this.rasterRevision++
     // Glyph results own their bytes. The reusable canvas can shrink while an
     // asynchronous text operation retains a completed glyph image.
     this.raster.width = this.raster.height = 1
@@ -80,11 +83,12 @@ export class BrowserGraphics implements GraphicsDecoder {
       const face = kernel.open(bytes, faceIndex),
         family = `krkr-file-font-${++this.fontSequence}`
       this.nativeFaces.set(family, face)
+      this.rasterRevision++
       return {
         face: family,
         dispose: () => {
           face.dispose()
-          this.nativeFaces.delete(family)
+          if (this.nativeFaces.delete(family)) this.rasterRevision++
         },
       }
     }
@@ -96,8 +100,12 @@ export class BrowserGraphics implements GraphicsDecoder {
     await face.load()
     if (this.disposed) throw new Error('Font backend is disposed')
     fonts.add(face)
+    this.rasterRevision++
     const dispose = () => {
-      if (this.browserFaces.delete(dispose)) fonts.delete(face)
+      if (this.browserFaces.delete(dispose)) {
+        this.rasterRevision++
+        fonts.delete(face)
+      }
     }
     this.browserFaces.add(dispose)
     return {
@@ -289,6 +297,7 @@ export class BrowserGraphics implements GraphicsDecoder {
   dispose() {
     if (this.disposed) return
     this.disposed = true
+    this.rasterRevision++
     this.systemFaces.clear()
     for (const face of this.nativeFaces.values()) face.dispose()
     this.nativeFaces.clear()

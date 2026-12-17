@@ -2,6 +2,7 @@ import { expect, test, type Locator, type Page, type TestInfo } from '@playwrigh
 import { evaluate } from '../helpers/browser-expression.ts'
 import { graphicCacheButtons, graphicCacheGameFiles, graphicCacheGameSource } from '../helpers/graphic-cache-game.ts'
 import { readScreenshotPng } from '../helpers/screenshot-png.ts'
+import { lowMemoryReport, lowMemorySource } from '../helpers/low-memory.ts'
 
 interface CacheState {
   label: string; generation: number; state: string; revision: number
@@ -75,8 +76,9 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
     }
     try {
       const images = graphicCacheGameFiles()
-      for (const limitMiB of [undefined, configuredMiB]) {
-        const run = limitMiB === undefined ? 'default' : String(limitMiB), upper = (limitMiB ?? 64) * mib
+      for (const limitMiB of [undefined, configuredMiB, 0]) {
+        const run = limitMiB === undefined ? 'default' : limitMiB === 0 ? 'auto' : String(limitMiB),
+          upper = (limitMiB ?? 64) * mib
         let step = 0, shown = 0x101010
         const check = async (action: string, limit: number, entries: number, hits: number, misses: number, bytes = entries * mib) => {
           const label = `graphic-cache:${run}:${step}:${action}:${limit}:${shown}`
@@ -104,11 +106,12 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
         await page.locator('#files').setInputFiles([
           { name: 'CacheGame.exe', mimeType: 'application/octet-stream', buffer: Buffer.from([77, 90]) },
           ...(limitMiB === undefined ? [] : [{ name: 'CacheGame.cf', mimeType: 'text/plain',
-            buffer: Buffer.from(`gclim=${limitMiB}\r\n`, 'ascii') }]),
+            buffer: Buffer.from(limitMiB === 0 ? 'memusage=low\r\ngclim=auto\r\n' : `gclim=${limitMiB}\r\n`, 'ascii') }]),
           { name: 'startup.tjs', mimeType: 'text/plain', buffer: Buffer.from(binary
             ? 'Scripts.compileStorage("cache-game.tjs","savedata/cache-game.cjs",false,true,false);Scripts.execStorage("savedata/cache-game.cjs");'
             : 'Scripts.execStorage("cache-game.tjs");') },
-          { name: 'cache-game.tjs', mimeType: 'text/plain', buffer: Buffer.from(graphicCacheGameSource) },
+          { name: 'cache-game.tjs', mimeType: 'text/plain', buffer: Buffer.from(
+            (limitMiB === 0 ? lowMemorySource : '') + graphicCacheGameSource) },
           ...Object.entries(images).map(([name, bytes]) => ({ name, mimeType: 'image/bmp', buffer: Buffer.from(bytes) })),
         ])
         await expect(canvas).toHaveJSProperty('width', 384); await expect(canvas).toHaveJSProperty('height', 160)
@@ -117,6 +120,18 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
         await click('auto')
         const loaded = limitMiB ?? 3
         await check('auto', upper, loaded, 0, loaded)
+        if (limitMiB === 0) {
+          // Auto with a zero ceiling skips preloading but retains the last
+          // freshly decoded image until another image is inserted.
+          await evaluate(page, 'memoryReport()', lowMemoryReport(0))
+          await click('red', 0xff0000); await check('red', 0, 1, 0, 1)
+          await click('red', 0xff0000); await check('red', 0, 1, 1, 1)
+          await click('blue', 0x0000ff); await check('blue', 0, 1, 1, 2)
+          await click('zero'); await check('zero', 0, 0, 1, 2)
+          await expect(page.locator('#logs .error')).toHaveCount(0)
+          await stop()
+          continue
+        }
         await click('red', 0xff0000); await check('red', upper, loaded, 1, loaded)
         if (limitMiB === undefined) { await stop(); continue }
 

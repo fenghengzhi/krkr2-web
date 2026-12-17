@@ -9,6 +9,7 @@ test('denied game storage leaves temporary loading and saves available', async (
   )
   await page.goto('/?backend=asyncify')
   await expect(page.locator('#library-status')).toContainText('Storage denied for this context')
+  await expect(page.locator('#library-status')).toContainText('直接打开游戏文件游玩')
   await expect(page.locator('#save-library')).toBeDisabled()
   await page
     .locator('#files')

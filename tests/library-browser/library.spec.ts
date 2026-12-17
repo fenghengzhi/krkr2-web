@@ -148,6 +148,30 @@ test('another tab cannot remove a running library game, and removal releases bot
   expect(await libraryDirectories(page)).toEqual([])
 })
 
+test('unavailable optional quota reports still allow a real import, refresh and restored game', async ({ page }) => {
+  await injectLibraryWorker(page, `
+    Object.defineProperty(navigator.storage,'estimate',{value:()=>{throw new DOMException('Estimate denied','NotAllowedError')}});
+    Object.defineProperty(navigator.storage,'persisted',{value:undefined});
+  `)
+  await page.goto('/?backend=asyncify')
+  await load(page)
+  await save(page, 'Storage without quota estimates')
+  await expect(page.locator('#library-status')).toContainText('1 个游戏')
+  await expect(page.locator('#library-status')).not.toContainText('已获准保留数据')
+  await expect(page.locator('#library-status')).not.toContainText('站点已用')
+  const before = await libraryDirectories(page)
+  expect(before).toHaveLength(1)
+  await page.reload()
+  await expect(page.locator('#library-games h3')).toHaveText('Storage without quota estimates')
+  await page.locator('.library-game').getByRole('button', { name: '启动', exact: true }).click()
+  await expect(page.locator('#logs')).toContainText('zip-ready:42:1')
+  await page.locator('#stop').press('Enter')
+  await expect(page.locator('#status')).toHaveText('待机')
+  await page.locator('.library-game').getByRole('button', { name: '移除资源' }).click()
+  await expect(page.locator('.library-game')).toHaveCount(0)
+  expect(await libraryDirectories(page)).toEqual([])
+})
+
 for (const [stage, source, error] of [
   [
     'quota estimate',

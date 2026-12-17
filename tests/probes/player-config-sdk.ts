@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto'
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
 import { startupScriptModesSource } from '../helpers/startup-script-modes.ts'
+import { lowMemoryReport, lowMemorySource } from '../helpers/low-memory.ts'
 import { expectedVideoSegments, videoSegmentSource } from '../helpers/video-segment.ts'
 import { patchCaseExpected, patchCaseFiles, patchCaseSource } from '../helpers/patch-case.ts'
 
@@ -65,12 +66,19 @@ const cases: ConfigCase[] = [
     'krkr.cf': defaults.replace('gclim=1', 'gclim=2'), 'Profiles/krkr.cfu': user, 'CliProfiles/krkr.cfu': cliUser, 'IgnoredAgain/krkr.cfu': trap,
   }, expected: { ...common, flag: 'cli-directory-flag', route: 'cli-directory-user', datapath: '$(exepath)/CliProfiles', useronly: 'cli-directory',
     holdalpha: 'disabled', evalcontext: 'other', unaryaster: 'other' }, modes: 'instance:1:0|amp|0|255', cacheLimit: 1048576 },
+  { id: 'low-memory-auto', args: [], directory: 'Profiles', configs: {
+    'krkr.cf': defaults.replace('gclim=1', 'memusage=low'),
+  }, expected: { ...common, gclim: null }, modes: 'global:0:1|star|1|73', cacheLimit: 0 },
+  { id: 'low-memory-explicit', args: [], directory: 'Profiles', configs: {
+    'krkr.cf': defaults + 'memusage=normal\r\n', 'Profiles/krkr.cfu': 'memusage=low\r\n',
+  }, expected: { ...common }, modes: 'global:0:1|star|1|73', cacheLimit: 1048576 },
 ]
 const script = (id: string) => String.raw`
 System.exitOnNoWindowStartup=false;System.exitOnWindowClose=false;
 var records=[];
 function record(value){records.add(value);records.save("native-events.txt");}
 function argument(name){var value=System.getArgument(name);return value===void?"<void>":string(value).escape();}
+${id.startsWith('low-memory-') ? lowMemorySource : ''}
 ${id === 'embedded-empty' ? videoSegmentSource : ''}
 ${id === 'embedded-empty' ? patchCaseSource : ''}
 record("start");
@@ -86,6 +94,7 @@ try{
  System.graphicCacheLimit=-2;record("cache|negative|"+System.graphicCacheLimit);
  System.graphicCacheLimit=0;record("cache|zero|"+System.graphicCacheLimit);
  System.graphicCacheLimit=gcsAuto;record("cache|restored|"+System.graphicCacheLimit);
+ ${id.startsWith('low-memory-') ? 'record("memory|"+memoryReport());' : ''}
  ${observeScriptModes ? 'Scripts.execStorage("modes.tjs");record("modes|"+startupScriptModes());' : ''}
  ${id === 'embedded-empty' ? 'var segmentWindow=new Window();var segmentMovie=new VideoOverlay(segmentWindow);record("segments|"+segmentChecks(segmentMovie));invalidate segmentMovie;invalidate segmentWindow;' : ''}
  ${id === 'embedded-empty' ? 'record("patch-search|"+patchCaseTrace());' : ''}
@@ -184,7 +193,9 @@ if (process.argv[2] === 'inspect-stock') {
       journalSha256: string | undefined, proofSha256: string | undefined
     const prefix = ['start', 'exe|<exe>/', `data|<exe>/${item.directory.toLowerCase()}/`,
       ...Object.entries(item.expected).map(([key, value]) => `argument|${key}|${value === null ? '<void>' : escape(value)}`),
-    ], suffix = [...(observeScriptModes ? [`modes|${item.modes}`] : []), ...(item.id === 'embedded-empty'
+    ], suffix = [...(item.id.startsWith('low-memory-') && item.cacheLimit !== 'auto'
+      ? ['memory|' + lowMemoryReport(item.cacheLimit)] : []),
+      ...(observeScriptModes ? [`modes|${item.modes}`] : []), ...(item.id === 'embedded-empty'
       ? ['segments|' + expectedVideoSegments, 'patch-search|' + patchCaseExpected] : []), `saved|${expectedProof}`, 'done']
     let expected = [...prefix, ...(item.cacheLimit === 'auto' ? ['<host automatic cache observations>'] : cacheRows(item.cacheLimit)), ...suffix]
     try {
@@ -233,6 +244,6 @@ if (process.argv[2] === 'inspect-stock') {
   writeFileSync(resolve(root, 'comparison.json'), JSON.stringify({ commit: process.env.GITHUB_SHA,
     planned: cases.length, reported: results.filter((row) => row.actual.length > 0).length, complete, results, embeddedOptions, embeddedErrors,
     startupScriptModes: observeScriptModes ? 'included in per-case comparison' : 'not run on the stock SDK in this application batch',
-    scope: 'Five original Windows processes compare the embedded baseline and external configuration controls, graphic cache limits and saved data files. The observed automatic cache tier is checked against the supported sizes.' }, null, 2))
+    scope: 'Original Windows processes compare configuration, low memory object order, graphic cache limits and saved data files. The unconfigured automatic cache tier is checked against the supported sizes.' }, null, 2))
   assert(complete, 'Original external configuration precedence or data-directory observations differ')
 } else throw new Error('Expected inspect-stock, prepare or compare')

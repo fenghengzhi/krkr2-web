@@ -78,9 +78,10 @@ export async function openArchive(resource: Resource, checkpoint: () => Promise<
 
 /** The playing Session owns a shared cache and bounded forward inflater cursors
  * across all its archives. Metadata-only callers can use archiveReader. */
-export function createSessionArchiveReader(distribution?: Pick<ArchiveReader, 'compact'>, zipEncoding?: ZipNameEncoding) {
+export function createSessionArchiveReader(distribution?: Pick<ArchiveReader, 'compact' | 'useLowMemory'>, zipEncoding?: ZipNameEncoding) {
   const pool = createArchiveInflatePool(true)
   return { ...archiveReader, open: (resource: Resource, checkpoint: () => Promise<void>) => openArchive(resource, checkpoint, pool, zipEncoding),
     openDistribution: (resource: Resource, checkpoint: () => Promise<void>) => openArchive(resource, checkpoint, pool, zipEncoding, true),
+    useLowMemory() { pool.useLowMemory(); distribution?.useLowMemory?.() },
     compact() { pool.compact(); distribution?.compact?.() }, dispose() { pool.dispose() } }
 }

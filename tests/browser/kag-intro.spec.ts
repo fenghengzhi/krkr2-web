@@ -33,7 +33,8 @@ for (const backend of ['asyncify', 'jspi'])
     const canvas = page.locator('#stage canvas[data-window-id]')
     const read = async (expression: string): Promise<string> => {
       const prefix = `intro-read-${++evaluation}:`, first = startupRead, began = Date.now(),
-        observation = { prefix, phase: first ? 'startup' : 'gameplay', budgetMs: first ? 30000 : 5000, elapsedMs: 0, complete: false, value: '' }
+        observation = { prefix, phase: first ? 'startup' : 'gameplay', budgetMs: first ? 30000 : 5000,
+          elapsedMs: 0, replyMs: -1, complete: false, value: '' }
       startupRead = false
       if (consoleReads.length < 256) consoleReads.push(observation)
       try {
@@ -41,20 +42,39 @@ for (const backend of ['asyncify', 'jspi'])
         // A query should not move the physical pointer out of the game or
         // scroll the canvas. Keep the actual console handler and its RPC;
         // only its UI-only button activation is programmatic.
-        await page.evaluate((source) => {
+        // A full route issues over a hundred independent observations.
+        // Subscribe before the click so fast replies don't incur a locator
+        // polling interval each. Keep the real UI result and visibility check.
+        const sent = Date.now()
+        const reply = await page.evaluate(async ({ source, prefix, budget }) => {
           const input = document.querySelector<HTMLInputElement>('#expression')!,
-            button = document.querySelector<HTMLButtonElement>('#evaluate')!
+            button = document.querySelector<HTMLButtonElement>('#evaluate')!,
+            logs = document.querySelector('#logs')!, start = performance.now()
           if (button.disabled) throw new Error('Introduction observation console is not ready')
           input.focus({ preventScroll: true })
           input.value = source
-          button.click()
-        }, `${JSON.stringify(prefix)}+string(Scripts.eval(${JSON.stringify(expression)}))`)
+          const pending: { observer?: MutationObserver; timer?: number } = {}
+          try {
+            return await new Promise<{ value: string; latency: number }>((resolve, reject) => {
+              pending.observer = new MutationObserver(records => {
+                for (const record of records) for (const child of record.addedNodes) {
+                  const line = child instanceof HTMLParagraphElement ? child.querySelector('span')?.textContent : undefined
+                  if (line?.startsWith(prefix)) resolve({ value: line.slice(prefix.length), latency: performance.now() - start })
+                }
+              })
+              pending.observer.observe(logs, { childList: true })
+              pending.timer = window.setTimeout(() => reject(new Error('Missing Introduction console reply ' + prefix)), budget)
+              button.click()
+            })
+          } finally { pending.observer?.disconnect(); window.clearTimeout(pending.timer) }
+        }, { prefix, budget: observation.budgetMs, source: `${JSON.stringify(prefix)}+string(Scripts.eval(${JSON.stringify(expression)}))` })
+        observation.replyMs = reply.latency
         const output = page.locator('#logs p span').filter({ hasText: new RegExp('^' + prefix) }).last()
         // The first read can queue behind the original startup's background
         // decode. It uses the existing startup budget; every subsequent read
         // retains the 5-second transaction bound, with no retry or new click.
-        await expect(output).toBeVisible({ timeout: observation.budgetMs })
-        const value = ((await output.textContent()) ?? '').slice(prefix.length)
+        await expect(output).toBeVisible({ timeout: Math.max(1, observation.budgetMs - (Date.now() - sent)) })
+        const value = reply.value
         observation.value = value
         observation.complete = true
         return value

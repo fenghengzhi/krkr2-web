@@ -37,7 +37,7 @@ export class LibraryService {
     private readonly index: Pick<LibraryIndex, 'get' | 'catalog' | 'startDownload' | 'requestFor' | 'hashes' | 'saveHash' | 'put' | 'remove'>,
     private readonly files: Pick<OpfsLibraryFiles, 'write' | 'sources' | 'remove' | 'recover'>,
     private readonly locks: LockManager,
-    private readonly storage: Pick<StorageManager, 'estimate' | 'persisted'>,
+    private readonly storage: Partial<Pick<StorageManager, 'estimate' | 'persisted'>>,
   ) {}
   static async open(): Promise<LibraryService> {
     if (
@@ -46,17 +46,24 @@ export class LibraryService {
       typeof FileSystemFileHandle === 'undefined' ||
       !('createSyncAccessHandle' in FileSystemFileHandle.prototype)
     )
-      throw new Error('This browser cannot keep a game library; use temporary file loading')
+      throw new Error('此浏览器无法保存游戏库。仍可直接打开游戏文件游玩。')
     let files: OpfsLibraryFiles
     try {
       files = await OpfsLibraryFiles.open()
     } catch (error) {
       throw new Error(
-        'Browser game storage is unavailable; try a regular browsing window. ' +
+        '无法打开游戏库。请在普通浏览窗口中允许站点存储后刷新列表，或直接打开游戏文件游玩。' +
           (error instanceof Error ? error.message : String(error)),
+        { cause: error },
       )
     }
     return new LibraryService(new LibraryIndex(), files, navigator.locks, navigator.storage)
+  }
+  private async estimate(): Promise<StorageEstimate> {
+    // Estimates are advisory. The actual file writes, flush and index
+    // transaction remain mandatory even if quota reporting is unavailable.
+    try { return await this.storage.estimate?.() ?? {} }
+    catch { return {} }
   }
   async list(): Promise<LibraryStatus> {
     const { games, downloads } = await this.locks.request(LIBRARY_WRITE_LOCK, { ifAvailable: true }, async (lock) => {
@@ -64,16 +71,18 @@ export class LibraryService {
       if (lock) await this.files.recover(new Set([...catalog.games, ...catalog.downloads].map((record) => record.id)))
       return catalog
     })
-    const [estimate, persisted] = await Promise.allSettled([
-      this.storage.estimate(),
-      this.storage.persisted(),
+    // Quota and persistence reports are optional. A missing or synchronously
+    // denied StorageManager method cannot invalidate an already opened library.
+    const [estimate, persisted] = await Promise.all([
+      this.estimate(),
+      Promise.resolve().then(() => this.storage.persisted?.()).catch(() => false),
     ])
     return {
       available: true,
       games: games.sort((a, b) => b.createdAt - a.createdAt).map(summary),
       downloads: downloads.map(({ id, title, gameId, size, reopenable }) => ({ id, title, gameId, size, reopenable })),
-      ...(estimate.status === 'fulfilled' ? estimate.value : {}),
-      persisted: persisted.status === 'fulfilled' && persisted.value,
+      ...estimate,
+      persisted: persisted === true,
     }
   }
   async importGame(
@@ -202,7 +211,7 @@ export class LibraryService {
           })),
           ...(directories === undefined ? {} : { directories }),
         })
-        const estimate = await this.storage.estimate().catch(() => ({}) as StorageEstimate)
+        const estimate = await this.estimate()
         if (
           !prior && estimate.quota !== undefined &&
           estimate.usage !== undefined &&

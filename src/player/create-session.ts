@@ -139,6 +139,8 @@ export function createSession(request: InitializeRequest, project?: GameProject,
           throw new Error('WASM manifest is missing native text stream support')
         if (manifest.capabilities?.nativeHelp !== 1)
           throw new Error('WASM manifest is missing native help support')
+        if (options.lowMemory && manifest.capabilities?.nativeLowMemory !== 1)
+          throw new Error('WASM manifest is missing low memory startup support')
         const supportsJspi = 'Suspending' in WebAssembly && 'promising' in WebAssembly
         const variant: WasmVariant =
           request.backend === 'auto'
@@ -157,6 +159,7 @@ export function createSession(request: InitializeRequest, project?: GameProject,
         return await TjsWasmRuntime.create(imported.default, handler, {
           variant,
           debugMode: options.debugMode,
+          lowMemory: options.lowMemory,
           control,
           locateFile: () => wasmUrl,
         })

@@ -45,6 +45,19 @@ async function using(
   if (failures.length) throw new AggregateError(failures, 'Native startup option conversion or cleanup failed', { cause: failures[0] })
 }
 
+test('a low memory game cannot silently start a normal VM on an older runtime', { timeout: 60000 }, async () => {
+  assert.equal(manifest.capabilities?.nativeLowMemory, 1)
+  let created = false
+  await assert.rejects(TjsWasmRuntime.create(async options => {
+    const module = await factory(options)
+    assert.equal(typeof module._krkr_create_low_memory, 'function')
+    delete module._krkr_create_low_memory
+    module._krkr_create = () => { created = true; return 0 }
+    return module
+  }, () => { throw new Error('Unexpected host') }, { wasmBinary, lowMemory: true }), /missing low memory startup support/)
+  assert.equal(created, false)
+})
+
 test('startup strings use the original TJS number grammar and signed32 conversion without executing script', { timeout: 60000 }, async () => {
   await using(async ({ vm }) => {
     const handles = vm.inspect().handles

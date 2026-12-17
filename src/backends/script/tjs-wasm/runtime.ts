@@ -52,6 +52,7 @@ export class TjsWasmRuntime implements ScriptRuntime {
       locateFile?: ModuleOptions['locateFile']
       wasmBinary?: Uint8Array
       debugMode?: boolean
+      lowMemory?: boolean
     } = {},
   ): Promise<TjsWasmRuntime> {
     const runtime = new TjsWasmRuntime(
@@ -113,7 +114,9 @@ export class TjsWasmRuntime implements ScriptRuntime {
         runtime.call('krkr_native_midi_version') !== 1 ||
         typeof runtime.module._krkr_value_set_midi_out_function !== 'function')
       throw new Error('TJS WASM is missing native MIDI output support')
-    runtime.vm = runtime.call('krkr_create', Number(options.debugMode === true))
+    if (options.lowMemory && typeof runtime.module._krkr_create_low_memory !== 'function')
+      throw new Error('TJS WASM is missing low memory startup support')
+    runtime.vm = runtime.call(options.lowMemory ? 'krkr_create_low_memory' : 'krkr_create', Number(options.debugMode === true))
     if (!runtime.vm) throw new Error('TJS VM initialization failed')
     return runtime
   }

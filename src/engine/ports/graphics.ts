@@ -85,6 +85,9 @@ export interface GraphicsDecoder {
   hasFont?(face: string): boolean | Promise<boolean>
   measureGlyph?(character: string, font: FontSpec): GlyphMetrics
   glyph?(character: string, font: FontSpec, antialiased: boolean): RasterGlyph | undefined
+  /** Stable per-character rasterization. Change this value when font handles
+   * or fallback bindings change. Dynamic providers can omit it to opt out. */
+  readonly glyphCacheRevision?: number
   /** Release reusable raster scratch buffers, never loaded/live font handles. */
   compact?(): void
   dispose?(): void

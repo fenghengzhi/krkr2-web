@@ -5,15 +5,15 @@ import { combinedLauncherDistribution, combinedLauncherPaths, combinedLauncherSt
 import { distributionZip, member } from '../helpers/deflated-distribution.ts'
 import { centralRecords } from '../helpers/zip-fixtures.ts'
 
-for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
-  test(`${backend}/${binary ? 'bytecode observer' : 'source observer'}: a combined game beside installer and tools restores its clicked KAG route from the library`, async ({ page }, info) => {
+for (const backend of ['asyncify', 'jspi']) for (const memory of ['normal', 'low'] as const) for (const binary of [false, true])
+  test(`${backend}/${memory === 'low' ? 'low memory/' : ''}${binary ? 'bytecode observer' : 'source observer'}: a combined game beside installer and tools restores its clicked KAG route from the library`, async ({ page }, info) => {
     test.setTimeout(150000)
     const failures: unknown[] = [], errors: string[] = [], observations: unknown[] = []
     let sequence = 0
     page.on('pageerror', (error) => errors.push(error.message))
     await page.goto(`/?backend=${backend}`)
     test.skip(backend === 'jspi' && !await page.evaluate(() => 'Suspending' in WebAssembly), 'JSPI unavailable')
-    const fixture = await combinedLauncherDistribution(binary, false, true), collection = await combinedLauncherDistribution(binary, true, true),
+    const fixture = await combinedLauncherDistribution(binary, false, true, memory), collection = await combinedLauncherDistribution(binary, true, true, memory),
       title = `Combined KAG ${backend} ${binary ? 'compiled' : 'source'}`,
       item = page.locator('.library-game').filter({ has: page.getByRole('heading', { name: title, exact: true }) }),
       canvas = page.locator('#stage canvas[data-window-id]')
@@ -40,6 +40,7 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
       await expect(canvas).toHaveCount(1)
       await expect(canvas).toHaveAttribute('width', '640'); await expect(canvas).toHaveAttribute('height', '480')
       expect(await read('combinedPaths()')).toBe(combinedLauncherPaths)
+      if (memory === 'low') expect(await read('[System.getArgument("-memusage"),System.getArgument("-gclim"),System.graphicCacheLimit].join("|")')).toBe('low|auto|0')
     }
     const state = async (progress: number, visits: number, choice = false) => {
       await expect.poll(() => read('combinedState()'), { timeout: 15000 }).toBe(choice
@@ -167,7 +168,7 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
       await expect(page.locator('#logs .error')).toHaveCount(0); expect(errors).toEqual([])
     } catch (error) { failures.push(error) }
     const reports = [
-      () => info.attach('combined-launcher-observations', { body: JSON.stringify({ backend, binary,
+      () => info.attach('combined-launcher-observations', { body: JSON.stringify({ backend, binary, memory,
         input: fixture.evidence, collection: collection.evidence, observations, errors,
         scope: 'ZIP with an explicit ./ root directory, nested relative directories and ./Release/ file names. Automatic multi-EXE startup followed by choosing its inner Game.exe, its program directory beside manuals, and an explicit multi-game ZIP plus inner directory beside a second package. Original KAG route/save/load link clicks, exact normalized launcher/configuration/storage paths, unchanged bookmark bytes and persistent-library reopen. Only the authored observer is compiled; no native EXE executes.' }, null, 2), contentType: 'application/json' }),
       () => info.attach('combined-launcher-input', { body: fixture.bytes, contentType: 'application/zip' }),

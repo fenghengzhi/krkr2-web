@@ -9,6 +9,7 @@ import type { Resource } from '../ports/storage.ts'
 import { ExecutionCancelled, SerialQueue } from '../scheduler/control.ts'
 import { readPrerenderedFont, type PrerenderedFont } from '../../formats/font/prerendered.ts'
 import { colorGlyph, rasterGlyph, shadowGlyph, type GlyphMask } from './glyph.ts'
+import { GlyphCache, type CharacterRaster } from './glyph-cache.ts'
 import { fontGeometry } from './font.ts'
 import { isVerticalFace } from './vertical.ts'
 import { fontCandidates } from './font-candidates.ts'
@@ -59,6 +60,7 @@ export class FontService {
   private readonly activeFiles = new Set<FileFont>()
   private readonly retiredFiles = new Set<FileFont>()
   private readonly compactRetiredFiles = new Set<FileFont>()
+  private readonly characters = new GlyphCache()
   private cacheEpoch = 0
   private measureRevision = 0
   private namedFiles = new Map<string, NamedFontFace[]>()
@@ -78,6 +80,10 @@ export class FontService {
   private check(): void {
     if (this.disposed) throw new ExecutionCancelled()
   }
+  private bindingsChanged(): void {
+    this.measureRevision++
+    this.characters.clear()
+  }
   registerNamed(fonts: Map<string, NamedFontFace[]>): void {
     this.check()
     if (fonts.size !== this.namedFiles.size || [...fonts].some(([name, faces]) => {
@@ -85,7 +91,7 @@ export class FontService {
       return !previous || faces.length !== previous.length || faces.some((face, i) =>
         (face.resource.cacheToken ?? face.resource) !== (previous[i]!.resource.cacheToken ?? previous[i]!.resource) ||
         face.faceIndex !== previous[i]!.faceIndex || face.bold !== previous[i]!.bold || face.italic !== previous[i]!.italic)
-    })) this.measureRevision++
+    })) this.bindingsChanged()
     this.namedFiles = new Map(
       [...fonts]
         .filter(([, faces]) => faces.length)
@@ -95,10 +101,14 @@ export class FontService {
   registerSystem(names: readonly string[]): void {
     this.check()
     const current = new Set(names.map((name) => name.toLowerCase()))
-    if (current.size !== this.systemNames.size || [...current].some((name) => !this.systemNames.has(name))) this.measureRevision++
+    if (current.size !== this.systemNames.size || [...current].some((name) => !this.systemNames.has(name))) this.bindingsChanged()
     this.systemNames = current
   }
   get metricsRevision(): number { return this.measureRevision }
+  useLowMemory(): void {
+    this.cacheEpoch++
+    this.characters.useLowMemory()
+  }
   private wait<T>(value: Promise<T>): Promise<T> {
     // A shared never-settling cancellation Promise would retain settled race
     // results, including evicted font faces, until the entire session stops.
@@ -145,6 +155,7 @@ export class FontService {
   }
   compact(): void {
     this.cacheEpoch++
+    this.characters.clear()
     for (const entry of this.files.values()) {
       this.retiredFiles.add(entry)
       if (this.activeFiles.has(entry)) this.compactRetiredFiles.add(entry)
@@ -173,7 +184,7 @@ export class FontService {
       token = resource.cacheToken ?? resource,
       old = this.mappings.get(key)
     let source = this.sources.get(token)
-    if (source === old && source) { this.measureRevision++; return }
+    if (source === old && source) { this.bindingsChanged(); return }
     if (!source) {
       if (resource.size > 32 * 1024 * 1024) throw new Error('Pre-rendered font exceeds 32 MiB')
       const font = await this.finish(readPrerenderedFont(await this.wait(resource.read())))
@@ -190,7 +201,7 @@ export class FontService {
     source.refs++
     this.sources.set(token, source)
     this.mappings.set(key, source)
-    this.measureRevision++
+    this.bindingsChanged()
   }
   unmap(spec: FontSpec): void {
     this.check()
@@ -198,7 +209,7 @@ export class FontService {
       entry = this.mappings.get(key)
     if (!entry) return
     this.mappings.delete(key)
-    this.measureRevision++
+    this.bindingsChanged()
     if (--entry.refs === 0) this.sources.delete(entry.token)
   }
   private async prepare(spec: FontSpec): Promise<FontSpec> {
@@ -367,11 +378,80 @@ export class FontService {
       Math.abs(options.shadowY) > 4096
     )
       throw new Error('Text shadow exceeds drawing budget')
-    const prepared = await this.prepare(spec),
-      mapped = this.mappings.get(fontKey(spec))?.font,
+    const epoch = this.cacheEpoch,
+      prepared = await this.prepare(spec),
+      mapping = fontKey(spec),
+      mapped = this.mappings.get(mapping)?.font,
       graphics = this.graphics,
       ascent = Math.trunc(graphics.measure?.('', prepared).ascent ?? Math.abs(spec.height) * 0.8),
-      geometry = fontGeometry(spec.angle, ascent)
+      geometry = fontGeometry(spec.angle, ascent),
+      revision = graphics.glyphCacheRevision, bindings = this.measureRevision,
+      characters = this.characters
+    // Resolve the actual physical face even on hits. Compaction, a mapping
+    // change or a replaced font during a cooperative yield retires this draw's
+    // cache access while its private images remain usable until return.
+    const reusable = () => epoch === this.cacheEpoch && bindings === this.measureRevision &&
+      revision !== undefined && revision === graphics.glyphCacheRevision
+    let prefix: string | undefined
+    if (revision !== undefined && reusable() && spec.face.length <= 1024 && prepared.face.length <= 1024) {
+      characters.useRevision(revision)
+      prefix = JSON.stringify([mapping, fontKey(prepared), prepared.height, isVerticalFace(prepared), ascent,
+        options.antialiased, options.shadowLevel, options.shadowWidth])
+    }
+    const rasterize = function* (code: number, character: string): Generator<void, CharacterRaster> {
+      const glyph = mapped?.find(code)
+      let mask: GlyphMask, dx: number, dy: number
+      if (glyph) {
+        mask = {
+          width: glyph.width,
+          height: glyph.height,
+          left: glyph.originX + geometry.ascentX,
+          top: -glyph.originY + geometry.ascentY,
+          coverage: glyph.coverage,
+          native65: true,
+        }
+        dx = glyph.incX
+        dy = spec.angle < 1800 ? -Math.abs(glyph.incY) : Math.abs(glyph.incY)
+      } else {
+        const native = graphics.glyph?.(character, prepared, options.antialiased)
+        if (native) {
+          if (
+            !Number.isInteger(native.width) ||
+            !Number.isInteger(native.height) ||
+            native.width < 0 ||
+            native.height < 0 ||
+            native.width > 4096 ||
+            native.height > 4096 ||
+            [native.left, native.top, native.advance].some(
+              (value) => !Number.isSafeInteger(value) || Math.abs(value) > 16777216,
+            ) ||
+            !(native.coverage instanceof Uint8Array) ||
+            native.coverage.length !== native.width * native.height
+          )
+            throw new Error('Invalid font glyph')
+          mask = yield* rasterGlyph(native)
+          const advance = geometry.advance(native.advance)
+          dx = advance.x
+          dy = advance.y
+        } else {
+          if (!graphics.measure) throw new Error('Font metrics require a graphics backend')
+          const metrics = graphics.measure(character, prepared),
+            width = Math.round(metrics.drawAdvance ?? metrics.width),
+            raster = graphics.text(character, Math.abs(spec.height), 0xffffff, prepared, {
+              ...options,
+              shadowLevel: 0,
+              shadowWidth: 0,
+              shadowX: 0,
+              shadowY: 0,
+            })
+          mask = yield* rasterGlyph(raster)
+          const advance = geometry.advance(width)
+          dx = advance.x
+          dy = advance.y
+        }
+      }
+      return { mask, dx, dy }
+    }
     const work = function* (): Generator<void, TextDraw[]> {
       const fronts: TextDraw[] = [],
         shadows: TextDraw[] = [],
@@ -387,65 +467,27 @@ export class FontService {
         const code = text.charCodeAt(i)
         let cached = cache.get(code)
         if (!cached) {
-          const glyph = mapped?.find(code)
-          let mask: GlyphMask, dx: number, dy: number
-          if (glyph) {
-            mask = {
-              width: glyph.width,
-              height: glyph.height,
-              left: glyph.originX + geometry.ascentX,
-              top: -glyph.originY + geometry.ascentY,
-              coverage: glyph.coverage,
-              native65: true,
-            }
-            dx = glyph.incX
-            dy = spec.angle < 1800 ? -Math.abs(glyph.incY) : Math.abs(glyph.incY)
-          } else {
-            const native = graphics.glyph?.(text[i]!, prepared, options.antialiased)
-            if (native) {
-              if (
-                !Number.isInteger(native.width) ||
-                !Number.isInteger(native.height) ||
-                native.width < 0 ||
-                native.height < 0 ||
-                native.width > 4096 ||
-                native.height > 4096 ||
-                [native.left, native.top, native.advance].some(
-                  (value) => !Number.isSafeInteger(value) || Math.abs(value) > 16777216,
-                ) ||
-                !(native.coverage instanceof Uint8Array) ||
-                native.coverage.length !== native.width * native.height
-              )
-                throw new Error('Invalid font glyph')
-              mask = yield* rasterGlyph(native)
-              const advance = geometry.advance(native.advance)
-              dx = advance.x
-              dy = advance.y
-            } else {
-              if (!graphics.measure) throw new Error('Font metrics require a graphics backend')
-              const metrics = graphics.measure(text[i]!, prepared),
-                width = Math.round(metrics.drawAdvance ?? metrics.width),
-                raster = graphics.text(text[i]!, Math.abs(spec.height), 0xffffff, prepared, {
-                  ...options,
-                  shadowLevel: 0,
-                  shadowWidth: 0,
-                  shadowX: 0,
-                  shadowY: 0,
-                })
-              mask = yield* rasterGlyph(raster)
-              const advance = geometry.advance(width)
-              dx = advance.x
-              dy = advance.y
-            }
+          const key = prefix === undefined ? undefined : prefix + ':' + code
+          let raster = key && reusable() ? characters.get(key) : undefined
+          if (!raster) {
+            raster = yield* rasterize(code, text[i]!)
+            if (key && reusable()) characters.put(key, raster)
           }
-          const front = yield* colorGlyph(mask, color),
-            shadow =
-              options.shadowLevel && mask.width && mask.height
-                ? yield* colorGlyph(
-                    yield* shadowGlyph(mask, options.shadowLevel, options.shadowWidth),
-                    options.shadowColor,
-                  )
-                : undefined
+          const { mask, dx, dy } = raster, front = yield* colorGlyph(mask, color)
+          let shadow: TextPixels | undefined
+          if (options.shadowLevel && mask.width && mask.height) {
+            let blur = mask
+            if (options.shadowLevel !== 255 || options.shadowWidth !== 0) {
+              const shadowKey = key && key + ':blur'
+              let blurred = shadowKey && reusable() ? characters.get(shadowKey) : undefined
+              if (!blurred) {
+                blurred = { mask: yield* shadowGlyph(mask, options.shadowLevel, options.shadowWidth), dx, dy }
+                if (shadowKey && reusable()) characters.put(shadowKey, blurred)
+              }
+              blur = blurred.mask
+            }
+            shadow = yield* colorGlyph(blur, options.shadowColor)
+          }
           bytes += front.data.length + (shadow?.data.length ?? 0)
           if (bytes > 64 * 1024 * 1024) throw new Error('Text raster exceeds 64 MiB')
           cached = { front, shadow, dx, dy, native65: mask.native65 }

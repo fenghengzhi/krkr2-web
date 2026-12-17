@@ -85,6 +85,7 @@ interface LargeSegment {
 export class DeflateRangePool {
   private small = new Map<DeflateRange, Uint8Array>()
   private bytes = 0
+  private cacheXp3 = true
   private verified = new WeakSet<DeflateRange>()
   private large = new Map<DeflateRange, LargeSegment>()
   // An installed XP3 can read compressed volumes in its ZIP distribution.
@@ -98,6 +99,16 @@ export class DeflateRangePool {
   private disposed = false
   private readonly waiters = new Set<(error: Error) => void>()
   constructor(private readonly inflate: InflateChunks, private readonly keepCursor: boolean) {}
+
+  useLowMemory(): void {
+    this.cacheXp3 = false
+    // Project discovery may already have read scripts or configuration.
+    // Keep ZIP integrity state and active large-stream cursors independent.
+    for (const [segment, data] of this.small) if (!segment.zip) {
+      this.small.delete(segment)
+      this.bytes -= data.length
+    }
+  }
 
   private async enqueue(level: number | 'disc', source: ByteSource, segment: DeflateRange, offset: number,
     target: Uint8Array, checkpoint?: Checkpoint): Promise<void> {
@@ -131,8 +142,11 @@ export class DeflateRangePool {
         target.set(window.bytes.subarray(offset - window.start, offset - window.start + target.length))
         return
       }
-      const start = small ? 0 : offset, buffer = small ? new Uint8Array(segment.size) : target.length < cacheBytes
-        ? new Uint8Array(Math.min(cacheBytes, segment.size - start)) : target
+      // With a zero segment limit decode through the trailer for every small
+      // XP3 read, copying only the requested slice into the caller's buffer.
+      const retain = small && (this.cacheXp3 || !!segment.zip), start = retain ? 0 : offset,
+        buffer = retain ? new Uint8Array(segment.size) : small || target.length >= cacheBytes
+          ? target : new Uint8Array(Math.min(cacheBytes, segment.size - start))
       let cursor = state.cursor
       state.cursor = undefined
       let copied = 0, failure: { error: unknown } | undefined
@@ -154,7 +168,7 @@ export class DeflateRangePool {
         if (full) await cursor.finish(start, buffer)
         else await cursor.advance(start + buffer.length, start + copied, buffer.subarray(copied))
         await check()
-        if (epoch === this.epoch && small) {
+        if (epoch === this.epoch && retain && (this.cacheXp3 || segment.zip)) {
           for (const [old, data] of this.small) {
             if (this.bytes + buffer.length <= cacheBytes) break
             this.small.delete(old); this.bytes -= data.length

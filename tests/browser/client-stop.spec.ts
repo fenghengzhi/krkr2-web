@@ -1,4 +1,5 @@
-import { test, expect } from '@playwright/test'
+import { test, expect, type Page, type TestInfo } from '@playwright/test'
+import { test as storageTest } from '../helpers/library-browser.ts'
 import {
   buildClientStopEmbedding,
   observeClientStopBoundary,
@@ -11,10 +12,11 @@ test.describe('actual RPC client watchdog settlement and cleanup', () => {
     bundle = await buildClientStopEmbedding()
   })
 
-  for (const kind of ['session', 'library'] as const)
-    test(`${kind}: a withheld actual shutdown reply retains its watchdog outcome and permits a fresh client`, async ({
-      page,
-    }, info) => {
+  // WebKit ephemeral contexts reject OPFS. Every library case below needs
+  // to commit a real game before its cancellation or recovery is observable.
+  for (const kind of ['session', 'library'] as const) {
+    const title = `${kind}: a withheld actual shutdown reply retains its watchdog outcome and permits a fresh client`
+    const run = async ({ page }: { page: Page }, info: TestInfo) => {
       const errors: string[] = []
       page.on('pageerror', (error) => errors.push(error.message))
       await observeClientStopBoundary(page)
@@ -110,9 +112,12 @@ test.describe('actual RPC client watchdog settlement and cleanup', () => {
             ),
           })
       }
-    })
+    }
+    if (kind === 'library') storageTest(title, run)
+    else test(title, run)
+  }
 
-  test('library: a completed real import wins over a delayed cancel reply without terminating its client', async ({ page }, info) => {
+  storageTest('library: a completed real import wins over a delayed cancel reply without terminating its client', async ({ page }, info) => {
     await observeClientStopBoundary(page); await openClientStopEmbedding(page, bundle)
     const result = await page.evaluate(async (entry) => {
       const module = await import(entry) as typeof import('../helpers/library-client-boundary.ts')
@@ -131,7 +136,7 @@ test.describe('actual RPC client watchdog settlement and cleanup', () => {
     expect(result.afterRecovery.channels[0]!.closed).toEqual([1, 1])
   })
 
-  test('library: a failed connection releases its import and retries through the same real client', async ({ page }, info) => {
+  storageTest('library: a failed connection releases its import and retries through the same real client', async ({ page }, info) => {
     await observeClientStopBoundary(page); await openClientStopEmbedding(page, bundle)
     for (const phase of ['construction', 'post'] as const) {
       const result = await page.evaluate(async ({ entry, phase }) => {

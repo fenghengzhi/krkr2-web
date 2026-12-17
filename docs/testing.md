@@ -2,6 +2,8 @@
 
 本项目的测试和可执行验证探测统一在 GitHub 托管 runner 上运行。本地只进行开发与代码检查，不运行 Node 测试、Playwright、专项探测或 `npm run check`，也不使用本机 self-hosted runner。
 
+第 230 批增加 `game-low-memory-and-dialogue.tap` 和两项 Windows 原版低内存配置对照。核对字典枚举、图像缓存、XP3、字形和内存整理。游戏库用原版 KAG 模板检查低内存启动、保存、重开与读档。原版教程的控制台读数另记录回复耗时。多声道对照保存工具准备日志，未执行对照时单独标记。[230 验收与第 223 批浏览器汇总](decisions/230-low-memory-and-dialogue.md)
+
 第 229 批起，Firefox 和 WebKit 的普通、游戏库套件增加分组，精简的 `browser-log-*` 也包含 `browser-job.json`。游戏专项增加 `game-event-cleanup.tap`，检查 512 个声音标签、回调释放、媒体关闭与转码标识。普通浏览器套件另查实际换轨画面、第二轮配音和大文件的存储权限。[229 验收与历史缺项](decisions/229-movie-loops-and-label-delivery.md)
 
 第 228 批的 `game-patches-and-conditional-music.tap` 增加启动盘补丁、换盘和重开检查，`game-mouse-and-movie.tap` 增加暂停解码器的同位置重试。游戏库作业另用原版 KAG 读取补丁并核对重开后的书签字节。大型 AVI 的 `large-dib` 附件包含实际视频定位和画面回调注册记录。[228 验收与历史失败](decisions/228-boot-disc-patches-and-paused-video.md)
