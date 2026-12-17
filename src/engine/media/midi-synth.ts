@@ -416,9 +416,16 @@ export class MidiSynth {
       // This follows the device side after KRKR's integer CC7 rewrite, not
       // another sound-buffer gain. Instrument/velocity modeling stays separate.
       const value = wave * envelope * note.velocity * (c.level * c.level) *
-        (c.expression * c.expression) * 0.15 * this.masterGain
+        (c.expression * c.expression) * 0.15
       this.left += value * c.pan[0]
       this.right += value * c.pan[1]
+    }
+    // Universal Master Volume scales the complete module output. A mute
+    // keeps oscillator phase, note lifetimes and controller changes running.
+    if (!this.masterGain) this.left = this.right = 0
+    else {
+      this.left *= this.masterGain
+      this.right *= this.masterGain
     }
   }
 }

@@ -219,8 +219,13 @@ export function createGameWindows(
       box(surface.scrollbox, viewport.x - client.x, viewport.y - client.y,
         viewport.width + scrollbars.vertical, viewport.height + scrollbars.horizontal)
       surface.scrollbox.style.overflow = view.showScrollBars ? 'auto' : 'hidden'
-      const spaceWidth = measured.fullscreenCrop ? viewport.width + scroll.maxX : Math.max(viewport.width, paintBox.x - viewport.x + scroll.x + paintBox.width)
-      const spaceHeight = measured.fullscreenCrop ? viewport.height + scroll.maxY : Math.max(viewport.height, paintBox.y - viewport.y + scroll.y + paintBox.height)
+      // Hidden scrollbars have zero measured range. An oversized spacer
+      // otherwise keeps overflow:hidden programmatically scrollable.
+      const useRange = !view.showScrollBars || measured.fullscreenCrop,
+        spaceWidth = useRange ? viewport.width + scroll.maxX
+          : Math.max(viewport.width, paintBox.x - viewport.x + scroll.x + paintBox.width),
+        spaceHeight = useRange ? viewport.height + scroll.maxY
+          : Math.max(viewport.height, paintBox.y - viewport.y + scroll.y + paintBox.height)
       surface.scrollSpace.style.width = `${spaceWidth}px`
       surface.scrollSpace.style.height = `${spaceHeight}px`
       const previousScroll = surface.presentedScroll
@@ -228,13 +233,16 @@ export function createGameWindows(
       // observation round-trip. Repeated Window state must not write the old
       // position over it. New coordinates, bounds or a measured revision are
       // still authoritative, including script-driven geometry resets.
-      if (!previousScroll || previousScroll.revision !== measured.revision ||
+      // display:none reports a zero offset and ignores scroll writes. Defer
+      // the measured offset until the scrollbox has a layout box again.
+      if (!view.visible) surface.presentedScroll = undefined
+      else if (!previousScroll || previousScroll.revision !== measured.revision ||
           previousScroll.x !== scroll.x || previousScroll.y !== scroll.y ||
           previousScroll.maxX !== scroll.maxX || previousScroll.maxY !== scroll.maxY) {
         if (surface.scrollbox.scrollLeft !== scroll.x) surface.scrollbox.scrollLeft = scroll.x
         if (surface.scrollbox.scrollTop !== scroll.y) surface.scrollbox.scrollTop = scroll.y
+        surface.presentedScroll = { ...scroll, revision: measured.revision }
       }
-      surface.presentedScroll = { ...scroll, revision: measured.revision }
       box(surface.content, 0, 0, viewport.width, viewport.height)
       canvas.style.aspectRatio = `${viewport.width} / ${viewport.height}`
       surface.content.style.overflow = 'hidden'
@@ -758,7 +766,7 @@ export function createGameWindows(
       surface.observer.observe(canvas)
       scrollbox.addEventListener('scroll', () => {
         const geometry = domGeometry(surface)
-        if (!live(surface) || !geometry || surface.view.blocked) return
+        if (!live(surface) || !geometry || !surface.view.visible || surface.view.blocked) return
         const x = Math.max(0, Math.min(geometry.scroll.maxX, Math.round(scrollbox.scrollLeft))),
           y = Math.max(0, Math.min(geometry.scroll.maxY, Math.round(scrollbox.scrollTop)))
         if (x === geometry.scroll.x && y === geometry.scroll.y) return

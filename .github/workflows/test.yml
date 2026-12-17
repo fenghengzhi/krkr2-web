@@ -1309,6 +1309,19 @@ jobs:
             tests/integration/kag-partial-state.test.ts tests/integration/kag-native-bookmark.test.ts \
             tests/integration/zip-custom-entry.test.ts tests/integration/udf-vat-game.test.ts \
             tests/integration/wave-source-seek.test.ts tests/integration/wave-source-play.test.ts | tee out/ci/game-loading-and-playback.tap
+      - name: Reopen compressed releases and exercise chapter, input and media changes
+        if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y zip
+          node --import tsx --test --test-concurrency=2 --test-reporter=tap \
+            tests/conformance/archive-volumes.test.ts tests/conformance/dropped-storage.test.ts \
+            tests/conformance/multiwindow-input.test.ts tests/integration/mouse-button-choice.test.ts \
+            tests/integration/registry.test.ts tests/integration/udf-disc.test.ts \
+            tests/conformance/video-resource-source.test.ts tests/conformance/video-fragment-duration.test.ts \
+            tests/conformance/audio-stream-mixer.test.ts tests/conformance/wave-loop-resampling.test.ts \
+            tests/conformance/wave-smooth.test.ts tests/conformance/wave-tail.test.ts tests/integration/wave-riff-layout.test.ts \
+            tests/conformance/midi-master-volume.test.ts tests/integration/midi-master-volume.test.ts | tee out/ci/game-chapter-and-media.tap
       - name: Check game scripts against their selected Windows code pages
         if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
         run: |
@@ -1534,6 +1547,8 @@ jobs:
           path: |
             out/ci/build-info.json
             out/ci/*.tap
+            out/ci/node-execution-events.jsonl
+            out/ci/node-execution-events-error.json
             out/ci/node-crashes/*.backtrace
           retention-days: 90
       - name: Preserve original Node core bytes

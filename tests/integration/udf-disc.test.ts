@@ -28,9 +28,13 @@ test('a UDF game keeps its directory, mounted archives and save when the same dr
   const bootHook = await sourceText()
   assert.match(bootHook, /Scripts\.execStorage/)
   assert.doesNotMatch(bootHook, /Scripts\.compileStorage/)
+  // Keep the main Window and its title layer alive between the TJS calls.
+  // Dropping the last references at the end of the first expression closes
+  // the game before the drive can change, with exitOnWindowClose enabled.
   assert.equal(await session.evaluate(`(function(){
     var drive=Storages.searchCD("krkr_story"),scene=Scripts.evalStorage(drive+":/Routes/開幕.tjs");
     var window=new Window(), layer=new Layer(window,null);
+    global.udfWindow=window;window.add(layer);
     layer.loadImages(drive+":/Art/Title.bmp");
     var locked=0;try{["change"].save(drive+":/Routes/開幕.tjs");}catch(e){locked++;}
     [scene].save(System.dataPath+"udf-slot.txt");
@@ -44,6 +48,7 @@ test('a UDF game keeps its directory, mounted archives and save when the same dr
   assert.equal(await session.evaluate('int(Storages.isExistentStorage("G:/Routes/開幕.tjs"))'), '0')
   await session.changeDisc({ kind: 'reset', drive: 'G' })
   assert.equal(await sourceText(), bootHook)
+  assert.equal(await session.evaluate('udfWindow.primaryLayer.getMainPixel(0,0)'), String(0x336699))
   assert.equal(await session.evaluate('[].load(System.dataPath+"udf-slot.txt")[0]'), '42')
   assert(session.exportSaves().some((file) => file.path === 'savedata/udf-slot.txt'))
 })

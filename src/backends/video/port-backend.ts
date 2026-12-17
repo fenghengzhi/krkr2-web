@@ -22,6 +22,7 @@ import { checkLegacyInputSize } from './legacy/module.ts'
 
 type LegacyConverter = typeof transcodeLegacyMovie
 type MoviePayload = { blob: Blob; buffered: boolean }
+class VideoRequestTimeout extends Error {}
 
 function waitForVideo<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
   let off = () => {}
@@ -323,18 +324,26 @@ export class PortVideoBackend implements VideoBackend {
         })()
         const timeline = await waitForVideo(metadata, ticket.signal)
         checkpoint()
+        let result: VideoResult
         try {
-          return await this.send({ ...outgoing, timeline }, outgoing.bytes instanceof Uint8Array ? undefined : () => {
+          result = await this.send({ ...outgoing, timeline }, outgoing.bytes instanceof Uint8Array ? undefined : () => {
             if (this.closed || this.openings.get(id) !== ticket) return
             // Same epoch retirement cannot close a later graph. Do not wait for
             // the lost open reply; the host processes close while open awaits IO.
             void this.send({ op: 'close', id, epoch: outgoing.epoch }).catch(() => {})
           }, prepared?.staged && !convertedCharge ? prepared.retain() : undefined)
         } catch (error) {
+          // Preserve a missed port deadline even if the open no longer owns
+          // the graph. Only the owner above can issue the matching close.
+          if (error instanceof VideoRequestTimeout) throw error
           checkpoint()
           if (quickTimeFailure) throw withOriginalError(error)
           throw error
         }
+        // The host can finish an old open after the same overlay has
+        // already started loading a replacement. Never publish that reply.
+        checkpoint()
+        return result
       } finally {
         offSource?.()
         if (this.openings.get(id) === ticket) this.openings.delete(id)
@@ -370,7 +379,7 @@ export class PortVideoBackend implements VideoBackend {
       const cancelTimeout = this.timeouts.start(20000, () => {
         this.pending.delete(serial)
         onTimeout?.()
-        reject(new Error(`Video ${command.op} timed out`))
+        reject(new VideoRequestTimeout(`Video ${command.op} timed out`))
       })
       this.pending.set(serial, { resolve, reject, cancelTimeout })
       try {

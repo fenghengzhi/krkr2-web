@@ -23,7 +23,7 @@ import { selectVideoTimeline } from '../../../formats/video/mp4.ts'
 import { legacyVideoFormat, movieStorageExtension } from '../legacy/format.ts'
 import { VideoEncodedResources, type VideoEncodedSource, type VideoEncodedVariant } from './encoded-source.ts'
 import { VideoSampleHistory, videoSeekTime, videoSeekIndexPending, seekVideoClock, waitForClockPresentation,
-  pausedSeekExcursion, type ClockPresentationTarget, type ClockPresentationRecovery } from './clock-seek.ts'
+  pausedSeekExcursion, positionPresentationTarget, type ClockPresentationTarget, type ClockPresentationRecovery } from './clock-seek.ts'
 import { VideoPeriod } from '../../../engine/media/video-period.ts'
 import { firstFrameRecoveryExcursion, pauseVideoForClock, recoverVideoFirstFrame } from './first-frame-recovery.ts'
 import {
@@ -800,8 +800,7 @@ export class WebVideoHost {
     const epoch = movie.epoch
     position = await this.seekTarget(movie, position / 1000) * 1000
     this.current(movie, epoch)
-    const timeline = movie.timeline!, target = videoFrameAt(timeline, position),
-      contains = (time: number) => videoReportedFrameAt(timeline, time) === target,
+    const timeline = movie.timeline!, target = positionPresentationTarget(timeline, position),
       privateSeek = { epoch, position }
     // Only a Layer movie can move the internal decoder without flashing a
     // different image in the game's overlay. Its two bound layers keep their
@@ -815,7 +814,7 @@ export class WebVideoHost {
         if (time !== undefined) movie.privateSeek = privateSeek
         return time
       },
-      contains,
+      contains: target.contains,
     } : undefined
     // A normal time seek still selects the containing source sample. Firefox
     // can report the requested clock inside that sample (the frozen interleaved
@@ -824,10 +823,7 @@ export class WebVideoHost {
     // interval. Average-frame seeks retain their distinct clock-only contract.
     try {
       await this.seekClockPresented(movie, position, () => this.current(movie, epoch), undefined,
-        frameSeek ? undefined : {
-          contains,
-          exact: (time) => videoPresentedFrameAt(timeline, time) === target,
-        }, true, recovery)
+        frameSeek ? undefined : target, true, recovery)
     } finally {
       if (movie.privateSeek === privateSeek) movie.privateSeek = undefined
     }

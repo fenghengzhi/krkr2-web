@@ -66,6 +66,31 @@ test('conditional-link previews do not publish target labels and respect live fl
   } finally { mixer.command({ op: 'shutdown' }) }
 })
 
+test('a fractional conditional stream interpolates until an integral seek restores native Decode units', () => {
+  const source = asset(true), mixer = new AudioMixer(2000)
+  source.loops.links[0]!.condition = 'eq'; source.loops.links[0]!.reference = 1
+  source.loops.labels = [{ position: 0, name: ':[1]++' }]
+  const seek = (position: number) => mixer.command({ op: 'seekSource', id: 1, streamId: 1, position, restart: true })
+  try {
+    mixer.command({ op: 'load', id: 1, asset: stream(source), settings: defaultSoundSettings() })
+    assert.equal(seek(3.5).sourceReady, true)
+    mixer.command({ op: 'set', id: 1, property: 'frequency', value: 500 })
+    assert.equal(mixer.command({ op: 'playSource', id: 1, streamId: 1, restart: true }).sourceReady, true)
+    assert.equal(render(mixer, 1).left[0], .6875)
+    mixer.command({ op: 'flag', id: 1, index: 0, value: 1 })
+    const crossing = render(mixer, 2)
+    assert.deepEqual([...crossing.left], [-.25, -.5])
+    assert.equal(mixer.snapshot(1).flags[1], 1)
+    const restarted = seek(0)
+    assert.equal(restarted.sourceReady, true)
+    assert.equal(restarted.snapshot?.position, 0)
+    assert.deepEqual(restarted.events, [])
+    // Four 125-frame startup units include exactly 125 four-frame loops.
+    assert.equal(restarted.snapshot?.flags[1], 126)
+    assert.equal(render(mixer, 1).left[0], -.5)
+  } finally { mixer.command({ op: 'shutdown' }) }
+})
+
 test('a fractional hard join reserves its distant interpolation sample before consuming any audio or labels', () => {
   const length = streamPageFrames * 5, left = new Float32Array(length).fill(.875)
   left[4095] = .75; left[12288] = -.25

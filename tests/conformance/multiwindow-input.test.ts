@@ -311,9 +311,14 @@ for (const interruptedCallback of ['onBlur', 'onFocus'])
     assert.equal((f.owners.get(`${f.a}:focus`) as ScriptWeakObject).id, 1000 + f.a)
   })
 
-for (const interruptAt of ['ownership', 'search'])
-  test(`transient reset during modal removal at ${interruptAt} completes its manager transaction`, () => {
+for (const interruptAt of ['ownership', 'search']) for (const child of [false, true])
+  test(`transient reset during modal removal at ${interruptAt} completes its manager transaction (${child ? 'wrap' : 'single'})`, () => {
     const f = fixture()
+    if (child) {
+      const decoration = f.layers.create(f.a)
+      f.layers.get(decoration).visible = true
+      f.layers.get(decoration).focusable = false
+    }
     f.drain(f.host('Input.mode', [BigInt(f.a), 1n]))
     assert.equal(f.owners.has(`${f.a}:modal:${f.a}`), true)
     const operation = f.host('Input.mode', [BigInt(f.a), 0n]),
@@ -323,10 +328,17 @@ for (const interruptAt of ['ownership', 'search'])
     assert.equal(drop.target, null)
     if (interruptAt === 'search') assert.equal(f.next(operation).method, 'onSearchNextFocusable')
     f.ca.resetTransient()
-    f.drain(operation)
+    assert.equal(f.ca.focused, f.a)
+    assert.equal((f.owners.get(`${f.a}:focus`) as ScriptWeakObject).id, 1000 + f.a)
+    const events = f.drain(operation)
     assert.deepEqual(f.ca.modal, [])
     assert.equal(f.owners.has(`${f.a}:modal:${f.a}`), false)
-    assert.equal((f.owners.get(`${f.a}:focus`) as ScriptWeakObject).id, 1000 + f.a)
+    // LayerManager::RemoveModeFrom always calls SetFocusTo, including a
+    // null next neighbor. A decoration lets the search wrap to the root.
+    assert.equal(f.ca.focused, child ? f.a : 0)
+    assert.equal(events.filter(event => event.method === 'onBlur').length, child ? 0 : 1)
+    if (child) assert.equal((f.owners.get(`${f.a}:focus`) as ScriptWeakObject).id, 1000 + f.a)
+    else assert.equal(f.owners.has(`${f.a}:focus`), false)
   })
 
 test('a structural change finishes its action but cannot reacquire hover after Window removal', () => {

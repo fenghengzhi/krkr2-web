@@ -11,6 +11,9 @@ export interface ImmutableBlob {
 }
 export interface ByteSource {
   readonly size: number
+  /** Number of enclosing archives needed to read this byte range. Kept
+   * across volume joins and subviews so decompression can await its input. */
+  readonly archiveDepth?: number
   read(offset: number, length: number): Promise<Uint8Array>
   /** Borrow existing immutable backing, after the resource's required integrity
    * checks. Implementations must not materialize new byte buffers as a borrowed

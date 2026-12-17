@@ -37,16 +37,22 @@ function headers(bytes: Uint8Array) {
 const fixture = (name: string) => Uint8Array.from(readFileSync(`out/verification/video-tracks/${name}.mp4`))
 interface PacketReport {
   sha256: string
-  streams: Array<{ id: string; index: number; time_base: string }>
-  packets: Array<{ stream_index: number; pts: number; dts: number; duration: number; pos: string; size: string; data_hash: string }>
+  streams: Array<{ id: string; index: number; time_base: string; codec_name: string; start_pts: number; duration_ts: number }>
+  packets: Array<{ stream_index: number; pts: number; dts: number; duration: number; flags: string; pos: string; size: string; data_hash: string }>
 }
 
-for (const name of ['fragmented', 'separate-fragments', 'interleaved'])
+for (const name of ['fragmented', 'separate-fragments', 'interleaved', 'inherited'])
   test(`finite ${name} selected media publishes complete durations without changing any FFmpeg packet or PTS`, async () => {
     const source = fixture(name), original = headers(source), sourceHash = hash(source),
       report = JSON.parse(readFileSync(`out/verification/video-tracks/${name}.mp4.packets.json`, 'utf8')) as PacketReport,
       timeline = await readVideoTimeline(source)
     assert.equal(report.sha256, sourceHash)
+    const video = report.streams.find(stream => stream.codec_name === 'h264')!
+    assert.equal(video.time_base, '1/12288')
+    const starts = report.packets.filter(packet => packet.stream_index === video.index && packet.flags.includes('K'))
+      .map(packet => ({ decodeTime: packet.dts * 1000 / 12288, presentationTime: packet.pts * 1000 / 12288 }))
+    assert.equal(starts.length, 12)
+    assert.deepEqual(timeline?.videoTracks?.[0]?.fragmentStarts, starts)
     assert.equal(original.duration.value, 0n)
     assert(original.tracks.every((track) => track.media.value === 0n && track.track.value === 0n))
     for (const audio of [0, 1]) {
@@ -61,15 +67,26 @@ for (const name of ['fragmented', 'separate-fragments', 'interleaved'])
         assert.equal(stream.time_base, `1/${track.scale}`)
         const packets = report.packets.filter((packet) => packet.stream_index === stream.index)
         assert(packets.length > 50)
-        let end = 0n
+        assert(Number.isSafeInteger(stream.start_pts) && Number.isSafeInteger(stream.duration_ts))
+        const end = BigInt(stream.start_pts) + BigInt(stream.duration_ts)
+        let lastPacketEnd = 0n
         for (const packet of packets) {
           assert(Number.isSafeInteger(packet.pts) && Number.isSafeInteger(packet.duration))
           const packetEnd = BigInt(packet.pts) + BigInt(packet.duration)
-          if (packetEnd > end) end = packetEnd
+          if (packetEnd > lastPacketEnd) lastPacketEnd = packetEnd
+          if (packetEnd > end) {
+            // ffprobe reports a whole decoded AAC block even though this
+            // six-second source ends 256 samples into the final block.
+            assert.equal(stream.codec_name, 'aac')
+            assert.equal(packet, packets.at(-1))
+            assert.equal(packet.duration, 1024)
+            assert.equal(end - BigInt(packet.pts), 256n)
+          }
           const at = Number(packet.pos), length = Number(packet.size)
           assert.equal(hash(result.bytes.subarray(at, at + length)), packet.data_hash.slice(7).toLowerCase(),
             'The independent ffprobe packet bytes, including delayed audio, remain at their original offsets')
         }
+        assert.equal(lastPacketEnd, stream.codec_name === 'aac' ? end + 768n : end)
         assert.equal(track.media.value, end)
         const movieTicks = (end * BigInt(actual.scale) + BigInt(track.scale) - 1n) / BigInt(track.scale)
         assert.equal(track.track.value, movieTicks)
@@ -83,6 +100,7 @@ for (const name of ['fragmented', 'separate-fragments', 'interleaved'])
           'Every retained fragment timestamp, sample duration and payload byte is unchanged by header completion')
       }
       const after = await readVideoTimeline(result.bytes)
+      assert.deepEqual(after?.videoTracks?.[0]?.fragmentStarts, starts)
       assert.deepEqual(after?.times, timeline?.times); assert.equal(after?.duration, timeline?.duration)
       const blob = new Blob([source]), reads: Array<[number, number]> = [],
         media = boxes(source).filter((box) => box.kind === 'mdat'),

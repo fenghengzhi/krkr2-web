@@ -52,9 +52,29 @@ test('the registry is lazy and isolated from other sessions and remounted game f
   mount(registryText.replace('ffffffff', '00000011'))
   assert.equal(await session.evaluate(read), '17')
   assert.equal(reads, 2)
-  const other = wide(registryText)
-  session.mount([{ name: 'Other/prefs.reg', size: other.length, read: async () => { reads++; return other } }])
-  assert.equal(await session.evaluate('(function(){Storages.addAutoPath("Other/");try{var value=' + read +
-    ';return "unexpected";}catch(e){return "missing";}})()'), 'missing')
-  assert.equal(reads, 2)
+  // mount adds paths and replaces only matching names. An AutoPath sibling
+  // cannot override the exact file that remains mounted in this session.
+  let siblingReads = 0
+  const other = wide(registryText), sibling = { name: 'Other/prefs.reg', size: other.length,
+    read: async () => { siblingReads++; return other } }
+  session.mount([sibling])
+  await session.evaluate('Storages.addAutoPath("Other/")')
+  assert.equal(await session.evaluate(read), '17')
+  assert.equal(reads, 3)
+  assert.equal(siblingReads, 0)
+
+  // A fresh game has only the sibling. Ordinary storage search must find
+  // it, while the player's explicit registry address remains unavailable.
+  const missing = await headless({}, { registryFile: 'prefs.reg' })
+  t.after(() => missing.session.stop())
+  missing.session.mount([sibling])
+  assert.equal(await missing.session.evaluate(`(function(){
+    Storages.addAutoPath("Other/");
+    System.assignMessage("TVPCannotOpenStorage","registry-missing:%1");
+    try{return ${read};}catch(e){return e.message;}
+  })()`), 'registry-missing:game://./prefs.reg')
+  assert.equal(siblingReads, 0)
+  // Generic placement can inspect package signatures in collection mode.
+  // Perform that independent lookup after measuring registry I/O.
+  assert.equal(await missing.session.evaluate('Storages.getPlacedPath("prefs.reg")'), 'game://./Other/prefs.reg')
 })

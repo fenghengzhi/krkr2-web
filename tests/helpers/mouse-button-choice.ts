@@ -4,14 +4,16 @@
 export const mouseButtonChoiceSource = String.raw`
 System.exitOnWindowClose=false;
 var buttonChoices=0,buttonMenus=0,buttonHistory=0,buttonDoubles=0,buttonOwnerHits=0;
-var buttonTrace=[],buttonPhase=0,buttonColor=0xff204060;
+var buttonTrace=[],buttonTraceClosed=true,buttonPhase=0,buttonColor=0xff204060;
 function buttonState(){return [buttonChoices,buttonMenus,buttonHistory,buttonDoubles,buttonOwnerHits].join(",");}
 function buttonRecord(name,x,y,button=void){
+  // Native DoubleClick starts a new sequence before the second MouseDown.
+  if(global.buttonTraceClosed){global.buttonTrace.clear();global.buttonTraceClosed=false;}
   global.buttonTrace.add(name+":"+x+","+y+(button===void?"":":"+button));
 }
 class ButtonWindow extends Window {
   function ButtonWindow(){super.Window();}
-  function onMouseDown(x,y,button,shift){global.buttonTrace.clear();global.buttonRecord("window-down",x,y,button);}
+  function onMouseDown(x,y,button,shift){global.buttonRecord("window-down",x,y,button);}
   function onClick(x,y){global.buttonRecord("window-click",x,y);}
   function onDoubleClick(x,y){global.buttonRecord("window-double",x,y);}
   function onMouseUp(x,y,button,shift){global.buttonRecord("window-up",x,y,button);}
@@ -21,7 +23,10 @@ class ButtonWindow extends Window {
     // Layer events below have a Layer name and describe a game control.
     if(!(event.target instanceof "Layer"))return;
     var name=event.target.name;
-    if(event.type=="onMouseDown")global.buttonRecord(name+"-down",event.x,event.y,event.button);
+    if(event.type=="onMouseDown"){
+      global.buttonRecord(name+"-down",event.x,event.y,event.button);
+      global.Debug.message("button-press:"+(global.buttonPhase+1)+":"+event.shift+"|"+global.buttonTrace.join("|"));
+    }
     if(event.type=="onClick"){
       global.buttonRecord(name+"-click",event.x,event.y);
       if(event.target===global.buttonChoice){global.buttonChoices++;global.buttonColor=0xff703060;}
@@ -39,6 +44,7 @@ class ButtonWindow extends Window {
       global.buttonRoot.fillRect(0,120,240,40,global.buttonColor);
       global.buttonRoot.update();global.buttonWindow.update();global.buttonPhase++;
       global.Debug.message("button-choice:"+global.buttonPhase+":"+global.buttonState()+"|"+global.buttonTrace.join("|"));
+      global.buttonTraceClosed=true;
     }
   }
 }
@@ -59,11 +65,16 @@ var buttonChoice=new ButtonChoice(buttonWindow,buttonRoot);
 buttonWindow.add(buttonRoot);buttonWindow.add(buttonChoice);buttonWindow.visible=true;buttonWindow.update();
 `
 
-export function mouseButtonTrace(button: number, kind: 'none' | 'click' | 'double', x = 80): string {
+export function mouseButtonTrace(button: number, kind: 'none' | 'click' | 'double', x: number,
+  doubleDelivery: 'press' | 'release'): string {
   const target = x >= 40 ? 'choice' : 'root', events = [
     `window-down:${x},40:${button}`, `${target}-down:${x},40:${button}`,
   ]
-  if (kind !== 'none') events.push(`window-${kind}:${x},40`, `${target}-${kind}:${x},40`)
+  // The SDK posts DoubleClick before the second press. Older embedding
+  // packets can still carry a double click on release.
+  if (kind === 'double' && doubleDelivery === 'press')
+    events.unshift(`window-double:${x},40`, `${target}-double:${x},40`)
+  else if (kind !== 'none') events.push(`window-${kind}:${x},40`, `${target}-${kind}:${x},40`)
   events.push(`window-up:${x},40:${button}`, `${target}-up:${x},40:${button}`)
   return events.join('|')
 }

@@ -31,8 +31,12 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
       observations.push({ screen: name, color, width: pixels!.width, height: pixels!.height })
     }
     const scene = async (phase: number, label: string, color: number, retainedScriptFlag = 0) => {
+      // MainWindow declares transCount without an initializer. Only the
+      // first KAGLayer.beginTransition increments it from void to one.
       await expect.poll(() => read('transitionStoryState()'), { timeout: 15000 })
-        .toBe(`${phase}|${phase}|${label}|1|0|${retainedScriptFlag}|${color}`)
+        .toBe(`${phase}|${phase}|${label}|1|${phase === 0 ? '' : 0}|${retainedScriptFlag}|${color}`)
+      await expect.poll(() => read('[int(kag.transCount===void),int(kag.transCount),kag.conductor.status,kag.conductor.lastTagName].join("|")'))
+        .toBe(`${phase === 0 ? 1 : 0}|0|0|s`)
       await screen(`transition-scene-${phase}`, color)
     }
     try {
@@ -54,9 +58,11 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
       await clickLink(0, '*blue'); await scene(1, '*blue-ready', 0x2070b0)
       expect(await read('transitionStoryBlocked.join("/")')).toBe(`2|1|1|1|1|0|${0xa04020}`)
       expect(await read('transitionStoryRestored.count')).toBe('0')
+      expect((await read('transitionStoryClocks.join("/")')).split('/')).toEqual(expect.arrayContaining(['global:1:0', 'global:0:100']))
       await clickLink(0, '*green')
       await expect.poll(() => read('transitionStoryRestored.join("/")')).toBe(`2|1|1|0|1|${0x308050}`)
       expect(await read('transitionStoryBlocked.join("/")')).toBe(`2|1|1|1|1|0|${0xa04020}/2|1|1|1|0|1|${0x308050}`)
+      expect((await read('transitionStoryClocks.join("/")')).split('/')).toContain('bound:1:100')
       const waiting = `1|1|*green|1|1|1|${0x308050}`
       expect(await read('transitionStoryState()')).toBe(waiting)
       expect(await read('kag.conductor.lastTagName+"|"+int(System.eventDisabled)')).toBe('wt|0')

@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
 import { expect, test } from '@playwright/test'
 import { kagGameControls } from '../helpers/kag-game-controls.ts'
-import { labelOrderFiles, labelOrderGameSource, labelOrderStory } from '../helpers/wave-label-order.ts'
+import { labelOrderConfig, labelOrderFiles, labelOrderGameSource, labelOrderStory } from '../helpers/wave-label-order.ts'
 import { observeNativePhaseMixer, openPhaseCapture, closePhaseCapture, beginPhaseCapture, endPhaseCapture,
   attachPhaseCapture, nativePhasePosition, type CapturedPhaseAudio } from '../helpers/web-phase-vocoder.ts'
 
@@ -89,6 +89,7 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
       const wide = (source: string) => Buffer.from('\ufeff' + source, 'utf16le')
       await page.locator('#files').setInputFiles([
         { name: 'kag3_template.xp3', mimeType: 'application/octet-stream', buffer: original },
+        { name: 'Override2.tjs', mimeType: 'text/plain', buffer: wide(labelOrderConfig) },
         { name: 'first.ks', mimeType: 'text/plain', buffer: wide(labelOrderStory) },
         { name: 'label-order.tjs', mimeType: 'text/plain', buffer: wide(labelOrderGameSource) },
         { name: 'AfterInit2.tjs', mimeType: 'text/plain', buffer: wide(binary
@@ -101,6 +102,7 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
       await expect(canvas).toHaveCount(1)
       if (await page.locator('#sound-toggle').textContent() === '开启声音') await page.locator('#sound-toggle').click()
       await expect(page.locator('#sound-status')).toHaveText('声音已开启。')
+      expect(await read('kag.bgm.type')).toBe('Wave')
       await clickLink(0, '*play')
       // Stock BGM resolves labels[start] before Play. paused=true is an
       // ordinary playbgm option and makes its exact first cursor observable.
@@ -128,7 +130,7 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
       await expect(page.locator('#logs .error')).toHaveCount(0); expect(errors).toEqual([])
     } catch (error) { failures.push(error) }
     for (const report of [
-      () => info.attach('kag-chorus-author-source', { body: labelOrderGameSource + '\n' + labelOrderStory,
+      () => info.attach('kag-chorus-author-source', { body: [labelOrderConfig, labelOrderGameSource, labelOrderStory].join('\n'),
         contentType: 'text/plain' }),
       () => info.attach('kag-chorus-sli', { body: Buffer.from(files['label-order.wav.sli']!), contentType: 'text/plain' }),
       async () => info.attach('kag-chorus-observations', { body: JSON.stringify({ backend, binary, errors, observations,

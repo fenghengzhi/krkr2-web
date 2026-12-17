@@ -263,7 +263,8 @@ test('system glyph decorations retain every pixel beyond the em box, including r
   const result = await runWorker<{ cases: number; formerlyClipped: number }>(page, info, `
 const backend=new BrowserGraphics(), face=new FontFace('krkr-decoration',new Uint8Array(data));
 await face.load();self.fonts.add(face);
-let cases=0,formerlyClipped=0;const rotationDifferences=[];observations.rotationDifferences=rotationDifferences;
+let cases=0,formerlyClipped=0;const rotationDifferences=[],shadowOriginDifferences=[];
+observations.rotationDifferences=rotationDifferences;observations.shadowOriginDifferences=shadowOriginDifferences;
 try {
  for(const size of [24,96])for(const angle of [0,450,900,1800,2700])for(const style of [0,1,2,3])for(const shadow of [false,true]){
   const spec={...font,face:'krkr-decoration',height:size,angle,underline:!!(style&1),strikeout:!!(style&2)},
@@ -274,9 +275,9 @@ try {
   measuring.font=size+'px "krkr-decoration",sans-serif';
   const metrics=measuring.measureText('AV'),baseline=metrics.fontBoundingBoxAscent,thickness=Math.max(1,size/16);
   check(baseline>=size,'Authored high ascent must expose decoration outside the em box');
-  const reference=(axisRectangles)=>{
+  const reference=(axisRectangles,ox=256,oy=256)=>{
    const canvas=new OffscreenCanvas(512,512),ctx=canvas.getContext('2d');
-   ctx.font=measuring.font;ctx.translate(256,256);ctx.rotate(-angle*Math.PI/1800);ctx.fillStyle='#ffffff';
+   ctx.font=measuring.font;ctx.translate(ox,oy);ctx.rotate(-angle*Math.PI/1800);ctx.fillStyle='#ffffff';
    if(shadow){ctx.shadowColor='#224466';ctx.shadowBlur=2;ctx.shadowOffsetX=3;ctx.shadowOffsetY=4;}
    // Keep the browser's independent rotate path for every glyph. For right
    // angles, also build decorations directly from their transformed edges,
@@ -284,7 +285,7 @@ try {
    ctx.fillText('AV',0,baseline);
    const line=(y)=>{
     if(!axisRectangles || angle%900){ctx.fillRect(0,y,metrics.width,thickness);return;}
-    ctx.setTransform(1,0,0,1,256,256);
+    ctx.setTransform(1,0,0,1,ox,oy);
     if(angle===0)ctx.fillRect(0,y,metrics.width,thickness);
     else if(angle===900)ctx.fillRect(y,-metrics.width,thickness,metrics.width);
     else if(angle===1800)ctx.fillRect(-metrics.width,-y-thickness,metrics.width,thickness);
@@ -292,16 +293,32 @@ try {
    };
    if(style&1)line(baseline+thickness);
    if(style&2)line(baseline-size*.3);
-   return ctx.getImageData(0,0,512,512).data;
+   return ctx.getImageData(ox-256,oy-256,512,512).data;
   };
-  const originalRotate=reference(false),expected=angle%900===0?reference(true):originalRotate,
+  const originalRotate=reference(false),centered=angle%900===0?reference(true):originalRotate,
    actual=backend.text('AV',size,0xffffff,spec,options),
-   placed=new Uint8Array(expected.length),x0=256+actual.left,y0=256+actual.top;
+   placed=new Uint8Array(centered.length),x0=256+actual.left,y0=256+actual.top;
   check(x0>=0&&y0>=0&&x0+actual.width<=512&&y0+actual.height<=512,'Reference canvas contains complete raster');
   for(let y=0;y<actual.height;y++)placed.set(actual.data.subarray(y*actual.width*4,(y+1)*actual.width*4),((y0+y)*512+x0)*4);
   observations.case={size,angle,style,shadow,bounds:[actual.left,actual.top,actual.width,actual.height],baseline};
-  for(let i=0;i<expected.length;i++)if(expected[i]!==originalRotate[i]){
-   rotationDifferences.push({size,angle,style,shadow,index:i,axisRectangle:expected[i],originalRotate:originalRotate[i]});break;
+  for(let i=0;i<centered.length;i++)if(centered[i]!==originalRotate[i]){
+   rotationDifferences.push({size,angle,style,shadow,index:i,axisRectangle:centered[i],originalRotate:originalRotate[i]});break;
+  }
+  // An integer translation can change Canvas shadow rounding. Measure this
+  // directly with two standalone, equally sized canvases. The centered one
+  // independently guards every edge. Compare all RGBA bytes at the raster's
+  // actual drawing origin and retain every translated difference as evidence.
+  const expected=shadow?reference(angle%900===0,-actual.left,-actual.top):centered;
+  if(shadow){
+   const differences=[];
+   for(let at=0;at<centered.length;at+=4){
+    const x=(at/4)%512,y=Math.floor(at/2048);
+    if(centered[at+3]&&(x<x0||y<y0||x>=x0+actual.width||y>=y0+actual.height))
+     throw new Error('Centered shadow outside raster '+JSON.stringify({...observations.case,x,y}));
+    for(let c=0;c<4;c++)if(centered[at+c]!==expected[at+c])
+     differences.push([x,y,c,centered[at+c],expected[at+c],placed[at+c]]);
+   }
+   if(differences.length)shadowOriginDifferences.push({...observations.case,differences});
   }
   let mismatch=-1;for(let i=0;i<expected.length;i++)if(expected[i]!==placed[i]){mismatch=i;break;}
   if(mismatch!==-1){
@@ -348,7 +365,7 @@ try {
   cases++;
  }
 }finally{self.fonts.delete(face);backend.dispose();}
-postMessage({cases,formerlyClipped,rotationDifferences});
+postMessage({cases,formerlyClipped,rotationDifferences,shadowOriginDifferences});
 `, [...highAscentFont(await readFile('tests/fixtures/font/narrow.ttf'))])
   expect(result.cases).toBe(80)
   expect(result.formerlyClipped).toBeGreaterThan(0)

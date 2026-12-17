@@ -421,6 +421,7 @@ export async function readZipIndex(source: ByteSource, codecs: ZipCodecs,
       let position: Promise<number> | undefined, compressed: DeflateRange | undefined
       const range: ByteSource | undefined = readable && ((entry.method === 0 && entry.size === entry.stored) || pool) ? {
         size: entry.size,
+        archiveDepth: (source.archiveDepth ?? 0) + 1,
         ...(entry.method === 0 && source.borrowBlob ? {
           async borrowBlob(offset: number, length: number, checkpoint?: () => void | Promise<void>) {
             resourceViewBounds(entry.size, offset, length)

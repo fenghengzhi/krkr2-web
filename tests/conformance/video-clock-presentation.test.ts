@@ -1,6 +1,8 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { hasClockAlignedPresentation, VideoSampleHistory, videoSeekTime, videoSeekIndexPending, seekVideoClock, waitForClockPresentation, pausedSeekExcursion,
+import { readFileSync } from 'node:fs'
+import { readVideoTimeline } from '../../src/formats/video/mp4.ts'
+import { hasClockAlignedPresentation, VideoSampleHistory, videoSeekTime, videoSeekIndexPending, seekVideoClock, waitForClockPresentation, pausedSeekExcursion, positionPresentationTarget,
   type ClockPresentationSource, type ClockPresentationTarget } from '../../src/backends/video/browser/clock-seek.ts'
 import type { VideoTimeline } from '../../src/engine/ports/video.ts'
 import { videoFrameAt, videoPresentedFrameAt, videoReportedFrameAt } from '../../src/engine/media/video-time.ts'
@@ -127,6 +129,35 @@ test('clock frame seek accepts a fresh 0.666667 PTS at the exact 0.5 media clock
   assert.equal(f.callbacks.size, 0)
 })
 
+test('a decode-boundary seek accepts only its fresh fragment sync picture or the normal sample', async () => {
+  const times = Array.from({ length: 72 }, (_, frame) => (frame + 2) * 1000 / 12),
+    base = { times, duration: 74000 / 12, frameDuration: 1000 / 12 },
+    track = { ...base, id: 1, width: 64, height: 48 },
+    timeline: VideoTimeline = { ...base, videoStreams: 2, audioStreams: 2, selectedVideoStream: 1,
+      videoTracks: [track, { ...track, id: 2, fragmentStarts: [
+        { decodeTime: 2000, presentationTime: times[24]! }, { decodeTime: 2500, presentationTime: times[30]! },
+      ] }] },
+    target = positionPresentationTarget(timeline, 2500), f = fixture(false, undefined, target, 2500)
+  try {
+    assert(target.exact(2500))
+    assert(!target.exact(2666.667))
+    assert(!positionPresentationTarget({ ...timeline, selectedVideoStream: 0 }, 2500).contains(2666.667))
+    assert(!positionPresentationTarget(timeline, 2500.001).contains(2666.667))
+    assert(!positionPresentationTarget(timeline, 2000).contains(2666.667))
+    assert(positionPresentationTarget(timeline, 2000).contains(2166.667))
+    f.seeked()
+    for (const mediaTime of [2.416667, 2.583333, 2.67, 2.75]) f.fire({ mediaTime })
+    f.fire({ mediaTime: 2.666667, presentedFrames: 7 })
+    f.fire({ mediaTime: 2.666667, presentationTime: -1 })
+    await Promise.resolve()
+    assert.equal(f.outcome, 'pending')
+    f.fire({ mediaTime: 2.666667 })
+    await f.pending
+    assert.deepEqual(f.observed, [2.666667])
+    assert.equal(f.state.currentTime, 2.5)
+  } finally { f.abort.abort(); await f.pending.catch(() => {}) }
+})
+
 test('an earliest-position seek still requires a newly submitted first sample and the actual clamped clock', async () => {
   const timeline: VideoTimeline = { times: [1000 / 6, 250, 1000 / 3], duration: 1000,
     frameDuration: 1000 / 12, videoStreams: 1, audioStreams: 2 },
@@ -235,6 +266,18 @@ test('a stalled paused layer can leave only for a distinct, addressable source s
   assert.equal(pausedSeekExcursion({ ...video, currentTime: 0 }, timeline, 0), undefined)
   assert.equal(pausedSeekExcursion({ ...video, currentTime: .8333333 },
     sourceClock([0, 500, 750, 2500 / 3, 1000]).timeline, 833.3333), 500)
+})
+
+test('paused recovery agrees with public seeks at edited MP4 frame boundaries', async () => {
+  const timeline = await readVideoTimeline(readFileSync(new URL('../fixtures/video/colors.mp4', import.meta.url)))
+  assert(timeline)
+  assert.equal(timeline.videoTracks?.[0]?.fragmentStarts, undefined)
+  for (const position of [500, 1000]) {
+    const video = { ...seekable([[0, 2]], position / 1000, 2), paused: true, seeking: false, readyState: 4 }
+    const frame = position === 500 ? 6 : 12
+    assert.equal(videoFrameAt(timeline, position), frame)
+    assert.equal(pausedSeekExcursion(video, timeline, position), timeline.times[frame - 1])
+  }
 })
 
 test('a paused layer retries once inside its original deadline and publishes only the fresh return frame', async () => {

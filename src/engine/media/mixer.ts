@@ -22,6 +22,7 @@ import {
   AudioFilterChain,
   audioFilterChainMemoryBytes,
   newAudioFilterBudget,
+  playbackBlockFrames,
   type AudioFilterBudget,
 } from './audio-filter-chain.ts'
 import { FilteredWaveSource, filteredWaveSourceMemoryBytes } from './filtered-wave-source.ts'
@@ -436,7 +437,7 @@ export class AudioMixer {
         // expressions is separate from delivering the queued audible labels.
         // The synchronous embedding-only stream `play` keeps its established
         // non-waiting path; normal streamed backends use playSource.
-        const prime = !!voice.decodeUnitFrames && (command.op === 'playSource' || !voice.stream)
+        const prime = this.usesConditionalQueue(voice, settings.position) && (command.op === 'playSource' || !voice.stream)
         if (prime) {
           if (voice.ended || settings.position >= voice.asset.sampleCount) this.seek(voice, 0, true)
           else if (command.op === 'play' || (command.op === 'playSource' && command.restart)) this.resetFilters(voice)
@@ -501,14 +502,14 @@ export class AudioMixer {
         // later pause during streamed I/O stops output but must not turn
         // that in-flight restart into a paused decoder-only seek. Above,
         // a new operation (even to the same position) retired the old one.
-        if (!voice.preparedSeek && this.retainsPausedWaveQueue(voice)) {
+        if (!voice.preparedSeek && this.retainsPausedWaveQueue(voice, position)) {
           const step = (settings.frequency === 0 ? voice.asset!.sampleRate : settings.frequency) / this.sampleRate
           if (!voice.stream.ready(Math.floor(position), Math.ceil(step) + 2))
             return { snapshot: this.snapshot(id), events: this.pending.splice(start), sourceReady: false }
           this.seekPausedWaveQueue(voice, position)
           return { snapshot: this.snapshot(id), events: this.pending.splice(start), sourceReady: true }
         }
-        if (voice.preparedSeek || this.restartsConditionalWave(voice)) {
+        if (voice.preparedSeek || this.restartsConditionalWave(voice, position)) {
           // Fixed SetSamplePosition stops the device and calls StartPlay,
           // which decodes four units before the script can edit its flags.
           // Keep the old public cursor/queue until the candidate is complete.
@@ -570,11 +571,11 @@ export class AudioMixer {
           else if (property === 'position') {
             if (number < 0 || number > (voice.asset?.sampleCount ?? 0))
               throw new Error('Sound position is outside the stream')
-            if (this.retainsPausedWaveQueue(voice)) {
+            if (this.retainsPausedWaveQueue(voice, number)) {
               this.seekPausedWaveQueue(voice, number)
               return { snapshot: this.snapshot(id), events: this.pending.splice(start) }
             }
-            const prime = !voice.stream && this.restartsConditionalWave(voice)
+            const prime = !voice.stream && this.restartsConditionalWave(voice, number)
             if (prime) {
               voice.preparedSeek = undefined
               if (!this.primeWaveSeek(voice, number)) {
@@ -635,6 +636,10 @@ export class AudioMixer {
     this.event(voice, 'fade')
   }
   private seek(voice: Voice, position: number, rewind = false): void {
+    if (voice.decodeUnitFrames) voice.sourcePipeline = this.usesConditionalQueue(voice, position)
+    this.moveCursor(voice, position, rewind)
+  }
+  private moveCursor(voice: Voice, position: number, rewind = false): void {
     voice.ended = false
     voice.settings.position = position
     voice.labelIndex = lowerBound(
@@ -655,11 +660,18 @@ export class AudioMixer {
     voice.filterSource = undefined
     voice.preparedSeek = undefined
   }
-  private restartsConditionalWave(voice: Voice): boolean {
-    return !!voice.decodeUnitFrames && voice.status === 'play' && !voice.settings.paused && !voice.bufferReleased
+  private usesConditionalQueue(voice: Voice, position: number): boolean {
+    // TJS Wave positions and native Decode units are integral. A direct
+    // mixer client can also seek between samples. Preserve that fractional
+    // phase with the hard-link interpolator instead of truncating it in
+    // FilteredWaveSource. Internal jumps keep that path until the next seek.
+    return !!voice.decodeUnitFrames && (!!voice.outputConversion || Number.isInteger(position))
   }
-  private retainsPausedWaveQueue(voice: Voice): boolean {
-    return !!voice.decodeUnitFrames && voice.status === 'play' && voice.settings.paused && !voice.bufferReleased &&
+  private restartsConditionalWave(voice: Voice, position: number): boolean {
+    return this.usesConditionalQueue(voice, position) && voice.status === 'play' && !voice.settings.paused && !voice.bufferReleased
+  }
+  private retainsPausedWaveQueue(voice: Voice, position: number): boolean {
+    return this.usesConditionalQueue(voice, position) && voice.status === 'play' && voice.settings.paused && !voice.bufferReleased &&
       !!voice.filterSource && !!voice.filterChain
   }
   private seekPausedWaveQueue(voice: Voice, position: number): void {
@@ -766,7 +778,7 @@ export class AudioMixer {
         if (visited?.has(settings.position)) break
         ;(visited ??= new Set()).add(settings.position)
         const overshoot = settings.position - link.from
-        this.seek(voice, link.to + overshoot)
+        this.moveCursor(voice, link.to + overshoot)
         continue
       }
       if (settings.position >= asset.sampleCount) {
@@ -780,7 +792,7 @@ export class AudioMixer {
         // enter this playback boundary.
         this.labelsThrough(voice, asset.sampleCount)
         if (settings.looping) {
-          this.seek(voice, settings.position % asset.sampleCount, true)
+          this.moveCursor(voice, settings.position % asset.sampleCount, true)
           continue
         }
         // WaveImpl flushes endpoint labels, then ResetSamplePositions and
@@ -909,10 +921,17 @@ export class AudioMixer {
     const neighbor = this.interpolationNeighbor(voice)
     return neighbor === undefined || voice.stream!.ready(neighbor, 1)
   }
-  private prefetchStream(voice: Voice): void {
+  private prefetchStream(voice: Voice, rolling = false): void {
     const stream = voice.stream
     if (!stream) return
     if (voice.sourcePipeline) {
+      // A plain Smooth source can jump in its very first Decode block.
+      // Leave capacity for both crossfade ranges instead of filling the
+      // remaining slots with speculative pages from the abandoned phrase.
+      if (!rolling && !voice.outputConversion && !voice.filters?.length && !voice.decodeUnitFrames) {
+        stream.ready(Math.floor(voice.settings.position), playbackBlockFrames)
+        return
+      }
       // A converted/filtered Decode consumes a block, not just its first two
       // frames. Warm the same bounded physical pages on seek/play as during
       // playback, including the next page when starting near a page boundary.
@@ -932,7 +951,10 @@ export class AudioMixer {
       // While a playing seek is still preparing, keep only the old current
       // and adjacent page hot. Its distant rolling window must not compete
       // with the destination. Successful commit restores ordinary prefetch.
-      pages = stream.preparingPlaybackSeek(voice.clock) ? 2 : (voice.kind === 'wave' || voice.kind === 'cdda') && !voice.asset!.loops.links.length
+      // On a cold cursor, reserve one of the four slots for a superseding
+      // seek. The rolling window grows once the current page is resident.
+      pages = stream.preparingPlaybackSeek(voice.clock) ? 2 : !stream.ready(position, 1) ? streamRequestsPerVoice - 1 :
+        (voice.kind === 'wave' || voice.kind === 'cdda') && !voice.asset!.loops.links.length
         // A whole-track loop also warms its first two pages below. At high
         // rates, keep both ends within the same sixteen-page reservation.
         ? Math.min(streamPagesPerVoice - (voice.settings.looping ? 2 : 1),
@@ -1112,7 +1134,7 @@ export class AudioMixer {
             chain.advance(step, label)
             settings.position = chain.sourcePosition()
           } else this.advance(voice, step)
-          if (voice.stream && frame === left.length - 1) this.prefetchStream(voice)
+          if (voice.stream && frame === left.length - 1) this.prefetchStream(voice, true)
         } catch (error) {
           voice.status = 'stop'
           voice.fade = undefined

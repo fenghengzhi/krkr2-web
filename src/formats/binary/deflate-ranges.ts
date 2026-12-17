@@ -87,18 +87,19 @@ export class DeflateRangePool {
   private bytes = 0
   private verified = new WeakSet<DeflateRange>()
   private large = new Map<DeflateRange, LargeSegment>()
-  // An archive on a virtual disc can require a read of the compressed disc
-  // image itself. Serialize those two levels independently so an inner read
-  // never queues its own input behind itself. The cache and stop remain shared.
-  private readonly tails = { base: Promise.resolve(), nested: Promise.resolve() }
-  readonly read: DeflateRangeReader['read'] = (...args) => this.enqueue('base', ...args)
-  readonly nested: DeflateRangeReader = { read: (...args) => this.enqueue('nested', ...args) }
+  // An installed XP3 can read compressed volumes in its ZIP distribution.
+  // Serialize siblings, but never queue an input behind its own consumer.
+  // Files on a virtual drive form the final level regardless of whether the
+  // original image came from a file or an installed archive.
+  private readonly tails = new Map<number | 'disc', Promise<void>>()
+  readonly read: DeflateRangeReader['read'] = (source, ...args) => this.enqueue(source.archiveDepth ?? 0, source, ...args)
+  readonly disc: DeflateRangeReader = { read: (...args) => this.enqueue('disc', ...args) }
   private epoch = 0
   private disposed = false
   private readonly waiters = new Set<(error: Error) => void>()
   constructor(private readonly inflate: InflateChunks, private readonly keepCursor: boolean) {}
 
-  private async enqueue(level: keyof typeof this.tails, source: ByteSource, segment: DeflateRange, offset: number,
+  private async enqueue(level: number | 'disc', source: ByteSource, segment: DeflateRange, offset: number,
     target: Uint8Array, checkpoint?: Checkpoint): Promise<void> {
     resourceReadBounds(segment.size, offset, target.length)
     const check = async () => {
@@ -106,7 +107,7 @@ export class DeflateRangePool {
       await checkpoint?.()
       if (this.disposed) throw new Error('Compressed archive reader is disposed')
     }
-    const read = this.tails[level].then(async () => {
+    const read = (this.tails.get(level) ?? Promise.resolve()).then(async () => {
       await check()
       const epoch = this.epoch, cached = this.small.get(segment)
       if (cached) {
@@ -180,7 +181,7 @@ export class DeflateRangePool {
         }
       }
     })
-    this.tails[level] = read.catch(() => {})
+    this.tails.set(level, read.catch(() => {}))
     // A stalled underlying source can drain later. Stop wakes its callers now.
     return new Promise<void>((resolve, reject) => {
       if (this.disposed) reject(new Error('Compressed archive reader is disposed'))

@@ -275,6 +275,21 @@ export async function phaseCommand(page: Page, command: MixerCommand): Promise<A
     command,
   )
 }
+/** Close replies carry no snapshot. Retire the observer's last play snapshot
+ * only after the release mixer itself confirms that this exact id is gone. */
+export async function expectPhaseVoiceClosed(page: Page, id: number) {
+  await page.evaluate(async (id) => {
+    const root = globalThis as PhaseWindow
+    if (!root.__phaseObservedVoices?.has(id)) throw new Error('Missing observed voice ' + id)
+    try { await root.__phaseCapture!.send({ op: 'inspect', id }) }
+    catch (error) {
+      if (!(error instanceof Error) || error.message !== 'Audio voice is closed') throw error
+      root.__phaseObservedVoices.delete(id)
+      return
+    }
+    throw new Error('Invalidated voice is still open: ' + id)
+  }, id)
+}
 /** Read the unique playing voice, or an explicitly retained real voice id
  * when observing its paused/stopped lifetime. Never substitute another id. */
 export async function nativePhasePosition(page: Page, voiceId?: number) {

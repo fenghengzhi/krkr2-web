@@ -5,7 +5,7 @@ import { dropLimits, type DropResourceTree } from '../../src/engine/ports/storag
 import { StorageResolver } from '../../src/engine/storage/resolver.ts'
 import { SaveOverlay } from '../../src/engine/storage/save-overlay.ts'
 import { MemorySaveStore } from '../../src/engine/ports/saves.ts'
-import { archiveReader } from '../../src/backends/files/archive-reader.ts'
+import { archiveReader, createSessionArchiveReader } from '../../src/backends/files/archive-reader.ts'
 import { BlobSource } from '../../src/backends/files/blob-source.ts'
 import { xp3Fixture } from '../helpers/xp3-fixtures.ts'
 import type { ByteSource } from '../../src/engine/ports/storage.ts'
@@ -14,8 +14,8 @@ const source = (value = 'text'): ByteSource => new BlobSource(new Blob([value]))
 const fileTree = (name = 'same.txt', reader = source()): DropResourceTree => ({ roots: [{ name, kind: 'file' }],
   entries: [{ root: 0, path: '', kind: 'file', source: reader }] })
 const gate = () => { let release!: () => void; const promise = new Promise<void>((resolve) => { release = resolve }); return { promise, release } }
-function fixture(checkpoint = async () => {}) {
-  const resolver = new StorageResolver('', true, archiveReader), saved = new SaveOverlay(new MemorySaveStore(),
+function fixture(checkpoint = async () => {}, reader = archiveReader) {
+  const resolver = new StorageResolver('', true, reader), saved = new SaveOverlay(new MemorySaveStore(),
     () => resolver.invalidateSearch(), (path) => resolver.assertWritable(path)),
     storage = new DropStorage(resolver, () => saved.list().map((file) => file.name), checkpoint)
   return { resolver, saved, storage, close() { storage.dispose(); resolver.clear(); resolver.dispose(); saved.close() } }
@@ -103,6 +103,30 @@ test('dropped archives use the shared lazy reader and never add naked collection
     f.resolver.addAutoPath(name! + '>')
     assert.equal((await f.resolver.lookupAsync('member.tjs'))?.name, '.krkr-drop-1/0/pack.xp3>member.tjs')
   } finally { f.close() }
+})
+
+test('dropping a compressed member preserves the source depth for reads on the same decoder pool', { timeout: 15000 }, async () => {
+  const reader = createSessionArchiveReader(), step = async () => {}, f = fixture(step, reader)
+  try {
+    const pack = xp3Fixture({ 'chapter.ks': 'next' }, { compressed: true }).bytes,
+      outer = xp3Fixture({ 'pack.xp3': pack }, { compressed: true }).bytes,
+      index = await reader.open({ name: 'delivery.xp3', size: outer.length, read: async () => outer }, step),
+      member = index!.entries[0]!.source!
+    let reads = 0
+    const input = { size: member.size, archiveDepth: member.archiveDepth,
+      read(offset: number, length: number) { reads++; return member.read(offset, length) } }
+    const pending = f.storage.commit(fileTree('pack.xp3', input), () => true)
+    input.archiveDepth = 0 // The host changes its descriptor after admission.
+    const [name] = await pending
+    assert.equal((await f.resolver.findAsync(name!))?.source?.archiveDepth, 1)
+    assert.equal(reads, 0)
+    const chapter = await f.resolver.findAsync(name! + '>chapter.ks')
+    assert.equal(chapter?.source?.archiveDepth, 2)
+    const indexed = reads
+    reader.compact()
+    assert.equal(new TextDecoder().decode(await chapter!.read()), 'next')
+    assert(reads > indexed)
+  } finally { f.close(); reader.dispose() }
 })
 
 test('large dropped sources remain ranged and declared Session budgets reject additional sources without reading bytes', async () => {

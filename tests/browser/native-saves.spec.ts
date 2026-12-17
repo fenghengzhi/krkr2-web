@@ -82,20 +82,24 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
       await expect(page.locator('#status')).toHaveText('运行中')
       await expect(page.locator('#import-saves')).toBeDisabled()
     }
-    const importFiles = async (selected: { name: string; mimeType: string; buffer: Buffer }[], label: string) => {
+    const importFiles = async (selected: { name: string; mimeType: string; buffer: Buffer }[],
+      label: 'multiple-raw-native-files' | 'single-native-ZIP') => {
       const marker = page.locator('#logs p span').filter({ hasText: /^存档已导入/ }), before = await marker.count(),
         choosing = page.waitForEvent('filechooser', { timeout: 5000 })
       await page.locator('#import-saves').click()
       const chooser = await choosing
       expect(await chooser.element().getAttribute('id')).toBe('native-save-files')
       await chooser.setFiles(selected)
-      if (selected.length === 1 && /\.zip$/i.test(selected[0]!.name)) {
-        // This original data ZIP includes notes/. The player can explicitly
-        // retain its root; the genuinely flat ZIP route has no extra step.
+      if (label === 'single-native-ZIP') {
+        // Both the ZIP and ZIPX runs include notes/. Leave the files
+        // untouched until the player confirms the root in the same panel.
+        expect(selected).toHaveLength(1)
+        expect(selected[0]!.name).toMatch(/\.zipx?$/i)
         await expect(page.locator('#save-zip-panel')).toBeVisible()
         await expect(page.getByLabel('ZIP 内的存档目录', { exact: true })).toHaveValue('')
         await expect(marker).toHaveCount(before)
         await page.locator('#import-save-zip-directory').click()
+        await expect(page.locator('#save-zip-panel')).toBeHidden()
       }
       await expect(marker).toHaveCount(before + 1)
       imports.push({ mode: label, files: selected.map((file) => ({ name: file.name, bytes: file.buffer.length, sha256: saveBytesDigest(file.buffer) })) })

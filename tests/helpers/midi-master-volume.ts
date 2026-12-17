@@ -27,7 +27,7 @@ export const midiMasterFiles = () => ({
 })
 export const midiMasterSource = String.raw`
 System.exitOnNoWindowStartup=false;
-var masterMusic=new MIDISoundBuffer(null),masterStep=0;
+var masterMusic=new MIDISoundBuffer(null),masterStep=0,masterSaved=0;
 function masterStart(name,loop=false){masterMusic.open(name);masterMusic.looping=loop;masterMusic.play();return masterMusic.status;}
 function masterQuiet(){MIDISoundBuffer.midiOut(<%f0 7f 10 04 01 00 40 f7%>);}
 function masterMute(){MIDISoundBuffer.midiOut(<%f0 7f 00 04 01 00 00 f7%>);}

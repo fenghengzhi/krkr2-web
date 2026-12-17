@@ -126,8 +126,8 @@ test('ZIPX byte parts and WinZip zx-numbered disks retain their distinct normal 
   assert.deepEqual(unpaired, [disks[1]!, independent])
 })
 
-test('a ZIP release containing numbered data.xp3 parts selects the same project after library reopen', async () => {
-  const xp3 = xp3Fixture({ 'startup.tjs': '"game"' }, { compressed: true }).bytes
+test('a ZIP release containing numbered data.xp3 parts selects the same project after library reopen', { timeout: 15000 }, async () => {
+  const xp3 = xp3Fixture({ 'startup.tjs': '"game"', 'next.ks': '@jump target=*continue' }, { compressed: true }).bytes
   const archive = distributionZip([member('Edition/data.xp3.002', xp3.subarray(7)), member('Edition/data.xp3.001', xp3.subarray(0, 7))])
   const inputs = [volume('release.zip.002', archive.subarray(31)), volume('release.zip.001', archive.subarray(0, 31))]
     .map((f) => ({ path: f.name, source: f.source! }))
@@ -141,12 +141,38 @@ test('a ZIP release containing numbered data.xp3 parts selects the same project 
     const storage = new StorageResolver(mount.project!.directory, false, reader, step)
     try {
       storage.mount(replay.resources)
-      const entry = await storage.lookupAsync('startup.tjs')
+      const entry = await storage.lookupAsync('startup.tjs'), chapter = await storage.lookupAsync('next.ks')
+      assert.equal(entry?.source?.archiveDepth, 2)
       assert.equal(Buffer.from(await entry!.read()).toString(), '"game"')
+      reader.compact()
+      const [startup, next] = await Promise.all([entry!.read(), chapter!.read()])
+      assert.equal(Buffer.from(startup).toString(), '"game"')
+      assert.equal(Buffer.from(next).toString(), '@jump target=*continue')
     } finally { storage.dispose() }
     const eager = await importSources(inputs, step)
     assert(eager.some((f) => f.name === 'release.zip' && f.archiveKind === 'zip'))
   } finally { reader.dispose() }
+})
+
+test('a split XP3 patch and a packaged game can load the chapter with the same archive reader', { timeout: 15000 }, async (t) => {
+  const reader = createSessionArchiveReader()
+  t.after(() => reader.dispose())
+  const chapter = xp3Fixture({ 'first.ks': 'chosen' }, { compressed: true }).bytes,
+    game = xp3Fixture({ 'startup.tjs': 'game' }, { compressed: true }).bytes,
+    zip = distributionZip([member('setup/data.xp3', game)]),
+    release = volume('Release.zip', zip), update = volume('Update.zip', distributionZip([
+      member('story/patch.xp3.001', chapter.subarray(0, 11)), member('story/patch.xp3.002', chapter.subarray(11)),
+    ]))
+  const prepared = await prepareProject([release, update], { mode: 'auto', externalPatches: [update.name] }, reader, step)
+  const storage = new StorageResolver(prepared.project!.directory, false, reader, step)
+  t.after(() => storage.dispose())
+  storage.mount(prepared.resources)
+  const start = await storage.lookupAsync('startup.tjs'), choice = await storage.lookupAsync('game://./setup/patch.xp3>first.ks')
+  for (let attempt = 0; attempt < 2; attempt++) {
+    reader.compact()
+    const texts = await Promise.all([choice!.read(), start!.read(), choice!.read()])
+    assert.deepEqual(texts.map(text => Buffer.from(text).toString()), ['chosen', 'game', 'chosen'])
+  }
 })
 
 test('a stock Info-ZIP split game release opens from all submitted files and verifies a multi-volume stored asset', async () => {

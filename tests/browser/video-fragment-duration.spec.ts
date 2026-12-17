@@ -8,8 +8,8 @@ import { installVideoAudioProbe, observeVideoAudio, observeVideoMedia } from '..
 import { installHandoffReadbacks } from '../helpers/video-handoff-capture.ts'
 import { selectionReadbacks } from '../helpers/video-selection-capture.ts'
 
-function expectColorSpan(pixels: readonly number[], color: 'red' | 'green') {
-  const rgba = color === 'red' ? [255, 0, 0, 255] : [0, 255, 0, 255]
+function expectColorSpan(pixels: readonly number[], color: 'red' | 'green' | 'blue') {
+  const rgba = color === 'red' ? [255, 0, 0, 255] : color === 'green' ? [0, 255, 0, 255] : [0, 0, 255, 255]
   // The authored flat colors pass through H.264 and YUV conversion.
   expect(pixels).toHaveLength(64 * 48 * 4)
   expect(pixels.every((value, at) => at % 4 === 3 ? value === 255 : Math.abs(value - rgba[at % 4]!) < 16)).toBe(true)
@@ -103,6 +103,15 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
           expect(video.before.duration).toBeGreaterThan(6)
           expect(Number(video.before.presentedFrames)).toBeGreaterThan(0)
           const image = video.capture!
+          if (expectedSeconds === 2 || expectedSeconds === 2.5) {
+            // Each six-frame fragment begins with a sync picture delayed by
+            // two 12 fps ticks. Independently observe the decoder callback
+            // and require the entire raster of the picture it submitted.
+            const pts = Number(video.before.presentedTime), sync = Math.abs(pts - (expectedSeconds + 1 / 6)) <= .000001
+            if (!sync) expect(Math.abs(pts - expectedSeconds)).toBeLessThanOrEqual(.000001)
+            expectColorSpan(image.reads.cpu, expectedSeconds === 2
+              ? (sync ? 'green' : 'red') : (sync ? 'blue' : 'green'))
+          }
           expect([image.media.width, image.media.height]).toEqual([64, 48])
           expect(image.reads.cpuRepeated).toEqual(image.reads.cpu); expect(image.reads.cpuRedrawn).toEqual(image.reads.cpu)
           if (displayed === 'movie') {
@@ -153,17 +162,20 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
         await evaluate(page, '(function(){fragmentMovie.position=0;return fragmentMovie.position;})()',
           String(Math.trunc(firstClock! * 1000 + .5)))
         expect(await capture('time-zero-addressable-sample', firstClock!)).toEqual(firstImage)
-        // This movie repeats six red, six green and six blue pictures. At
-        // 2 seconds the repeated red span can match the opening exactly.
-        // Seek well inside green as well, retaining the two-second checks.
-        await evaluate(page, '(function(){fragmentMovie.position=2500;return fragmentMovie.position;})()', '2500')
-        const green = await capture('green-chapter', 2.5)
+        // Exercise unambiguous red and green positions in addition to the
+        // two exact decode boundaries and the real language buttons.
+        await evaluate(page, '(function(){fragmentMovie.position=1750;return fragmentMovie.position;})()', '1750')
+        expectColorSpan(await capture('red-interior', 1.75), 'red')
+        await evaluate(page, '(function(){fragmentMovie.position=2250;return fragmentMovie.position;})()', '2250')
+        const green = await capture('green-interior', 2.25)
         expectColorSpan(green, 'green')
         expect(green).not.toEqual(firstImage)
+        await evaluate(page, '(function(){fragmentMovie.position=2500;return fragmentMovie.position;})()', '2500')
+        const boundary = await capture('chapter-boundary', 2.5)
+        expect(boundary).not.toEqual(firstImage)
         await click(2, 'pause', 0)
         const before = await capture('initial-two-second-frame')
-        expectColorSpan(before, 'red')
-        expect(before).not.toEqual(green)
+        expect(before).not.toEqual(boundary)
         await click(1, 'pause', 1)
         expect(await capture('paused-language-one')).toEqual(before)
         await click(0, 'play', 1); readings.push({ container, phase: 'language-one-playing', audio: await audio(880) })

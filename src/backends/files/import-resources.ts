@@ -36,6 +36,7 @@ export async function importSources(
       size: source.size,
       source: {
         size: source.size,
+        archiveDepth: source.archiveDepth,
         ...(source.borrowBlob ? { async borrowBlob(offset: number, length: number, check?: () => void | Promise<void>) {
           return borrowResourceBlob(source, offset, length, async () => { await checkpoint(); await check?.() })
         } } : {}),

@@ -458,15 +458,19 @@ export class BrowserGraphics implements GraphicsDecoder {
     else ctx.rotate(angle)
     ctx.fillStyle = `#${(color & 0xffffff).toString(16).padStart(6, '0')}`
     ctx.fillText(text, originX, baseline)
-    if (fontSpec.underline)
-      ctx.fillRect(
-        originX,
-        underlineY,
-        metrics.width,
-        lineThickness,
-      )
-    if (fontSpec.strikeout)
-      ctx.fillRect(originX, strikeoutY, metrics.width, lineThickness)
+    if (fontSpec.underline || fontSpec.strikeout) {
+      // Give orthogonal decorations and their Canvas shadows axis-aligned
+      // device rectangles, even when the text runs up or down the page.
+      if (axes) ctx.setTransform(1, 0, 0, 1, -left, -top)
+      const line = (y: number) => {
+        if (!axes) return ctx.fillRect(originX, y, metrics.width, lineThickness)
+        const x0 = originX * c - y * s, y0 = originX * s + y * c,
+          dx = metrics.width * c - lineThickness * s, dy = metrics.width * s + lineThickness * c
+        ctx.fillRect(x0 + Math.min(dx, 0), y0 + Math.min(dy, 0), Math.abs(dx), Math.abs(dy))
+      }
+      if (fontSpec.underline) line(underlineY)
+      if (fontSpec.strikeout) line(strikeoutY)
+    }
     const data = new Uint8Array(ctx.getImageData(0, 0, width, height).data.buffer)
     if (options && !options.antialiased)
       for (let i = 3; i < data.length; i += 4) data[i] = data[i]! >= 128 ? 255 : 0

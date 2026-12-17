@@ -98,6 +98,7 @@ export async function openResourceSource(
       throw new Error('Resource source size or reader mismatch')
     return { mode: 'range', bufferedBytes: 0, source: {
       size,
+      archiveDepth: original.archiveDepth,
       ...(original.borrowBlob ? { async borrowBlob(offset: number, length: number, check?: () => void | Promise<void>) {
         return borrowResourceBlob(original, offset, length, async () => { await checkpoint?.(); await check?.() })
       } } : {}),

@@ -35,6 +35,8 @@ export function selectVideoTimeline(original: VideoTimeline, index: number): Vid
     ids.add(track.id)
     if (track.times.length > MAX_SAMPLES || (frames += track.times.length) > MAX_SAMPLES * 2)
       throw new Error('Video stream catalog frame budget exceeded')
+    if (track.fragmentStarts && (!Array.isArray(track.fragmentStarts) || track.fragmentStarts.length > track.times.length))
+      throw new Error('Invalid video fragment start table')
   }
   for (const track of catalog) {
     let previous = -1
@@ -42,6 +44,13 @@ export function selectVideoTimeline(original: VideoTimeline, index: number): Vid
       if (!Number.isFinite(time) || time < 0 || time < previous || time > track.duration)
         throw new Error('Invalid video stream catalog presentation time')
       previous = time
+    }
+    let lastDecode = -1
+    for (const { decodeTime, presentationTime } of track.fragmentStarts ?? []) {
+      if (!Number.isFinite(decodeTime) || !Number.isFinite(presentationTime) || decodeTime <= lastDecode ||
+          decodeTime < 0 || presentationTime <= decodeTime || presentationTime >= track.duration)
+        throw new Error('Invalid video fragment clock')
+      lastDecode = decodeTime
     }
   }
   return { ...original, times: selected.times, duration: selected.duration,
@@ -226,7 +235,25 @@ async function parseVideoTimeline(bytes: Mp4Data, options: VideoTimelineOptions)
     }
     if (times.some((time) => !Number.isFinite(time)) || !Number.isFinite(duration) || duration < 0)
       throw new Error('Invalid MP4 presentation time')
-    catalog.push({ id: track.id, width, height, times, duration, frameDuration })
+    const entry: VideoTrackTimeline = { id: track.id, width, height, times, duration, frameDuration }
+    // A paused decoder can enter a fragment at its first sync picture's
+    // DTS and report that picture's later CTS. Only retain actual fragment
+    // boundaries. Edits, reordered fragment clocks and non-sync starts
+    // cannot establish such a correspondence on the public clock.
+    if (!track.edits?.length && info.isFragmented) {
+      const starts: NonNullable<VideoTrackTimeline['fragmentStarts']> = []
+      let previous = -1
+      for (let i = 0; i < samples.length; i++) {
+        const sample = samples[i]!
+        if (sample.moof_number === undefined || sample.moof_number === samples[i - 1]?.moof_number) continue
+        if (!Number.isSafeInteger(sample.dts) || sample.dts <= previous) { starts.length = 0; break }
+        previous = sample.dts
+        if (!sample.is_sync || sample.cts <= sample.dts || !sample.duration) continue
+        starts.push({ decodeTime: sample.dts * 1000 / track.timescale, presentationTime: sample.cts * 1000 / track.timescale })
+      }
+      if (starts.length) entry.fragmentStarts = starts
+    }
+    catalog.push(entry)
   }
   const first = catalog[0]!
   await options.checkpoint?.()

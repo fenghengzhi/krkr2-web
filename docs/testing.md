@@ -2,6 +2,8 @@
 
 本项目的测试和可执行验证探测统一在 GitHub 托管 runner 上运行。本地只进行开发与代码检查，不运行 Node 测试、Playwright、专项探测或 `npm run check`，也不使用本机 self-hosted runner。
 
+第 226 批起，`node-reports` 同时保留逐项执行事件与可能的记录错误。若 TAP 只有开头几项，可从 `node-execution-events.jsonl` 区分已完成、失败和仍缺结束记录的项目。游戏专项另保留 `game-chapter-and-media.tap`，覆盖分卷游戏重开、输入、视频和声音。作业取消或缺少最终汇总时仍按未完成记录。[第 226 批验收和历史报告](decisions/226-packaged-chapters-and-media-seeks.md)
+
 第 225 批起，下一批回收结果时可先下载同一次运行的 `node-reports`、`browser-log-*` 和 `cutscene-reports`，再按失败项目查询原有的完整附件。精简报告含 TAP、浏览器文本日志或转换器对照，不能代替整次运行的结论。需核对提交、实际执行项和中断状态。每批仍一次推送，不实时轮询。[第 225 批验收和历史报告](decisions/225-disc-reopen-and-cutscene-timing.md)
 
 第 186 批从保留物理扇区扰码的混合模式盘启动原版 KAG，核对独立解码的 MP3 音乐样本，并在剧情中通过键盘选章和存读档。浏览器与游戏库作业的执行及上传时间上限增加到 75 分钟。[186 实现与托管证据](decisions/186-disc-sectors-and-game-controls.md)

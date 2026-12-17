@@ -229,6 +229,22 @@ test('parallel metadata reservations remain charged until a cancelled real sourc
   } finally { gate.resolve(); await f.close() }
 })
 
+test('a delayed successful open cannot publish its old frame after the replacement has replied', { timeout: 10000 }, async () => {
+  const f = port(async () => undefined)
+  try {
+    f.hold()
+    const source = { blob: new Blob(), buffered: false }, first = f.next('open')
+    const stale = assert.rejects(f.backend.command(opening(source, 3, 1)), /superseded/)
+    const old = await first, second = f.next('open'), current = f.backend.command(opening(source, 3, 2))
+    const replacement = await second
+    f.channel.port2.postMessage({ type: 'reply', serial: replacement.serial, result: { events: [] } })
+    assert.deepEqual(await current, { events: [] })
+    f.channel.port2.postMessage({ type: 'reply', serial: old.serial, result: { events: [] } })
+    await stale
+    assert.equal(f.requests.filter(request => request.command.op === 'close').length, 0)
+  } finally { await f.close() }
+})
+
 test('timed-out Blob opens retire only their matching graph, with a bounded close and no late reply resurrection', { timeout: 60000 }, async () => {
   let now = 0
   const jobs = new Set<{ at: number; callback(): void }>(), timeouts = new PausableTimeouts({ now: () => now,

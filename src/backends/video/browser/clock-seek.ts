@@ -1,5 +1,5 @@
 import type { VideoTimeline } from '../../../engine/ports/video.ts'
-import { videoFrameAt, videoPresentedFrameAt } from '../../../engine/media/video-time.ts'
+import { videoFrameAt, videoPresentedFrameAt, videoSampleStarted } from '../../../engine/media/video-time.ts'
 
 /** Use the media element's addressable clock when waiting for a paused frame.
  * At a gap's midpoint HTML uses the current playback position to choose
@@ -119,6 +119,30 @@ export interface ClockPresentationTarget {
   exact(mediaTime: number): boolean
 }
 
+/** Chromium can submit a fragment's sync picture at the exact decode
+ * boundary. The later CTS must match that one indexed picture. It never
+ * substitutes for a fresh timestamp or shifts other positions in the GOP. */
+export function positionPresentationTarget(timeline: VideoTimeline, position: number): ClockPresentationTarget {
+  const target = videoFrameAt(timeline, position),
+    starts = timeline.videoTracks?.[timeline.selectedVideoStream ?? 0]?.fragmentStarts
+  let sync: number | undefined
+  if (starts?.length) {
+    let low = 0, high = starts.length
+    while (low < high) {
+      const middle = (low + high) >>> 1
+      if (starts[middle]!.decodeTime < position) low = middle + 1
+      else high = middle
+    }
+    const start = starts[low]
+    if (start?.decodeTime === position) sync = videoPresentedFrameAt(timeline, start.presentationTime)
+  }
+  return {
+    contains: (time) => videoReportedFrameAt(timeline, time) === target ||
+      (sync !== undefined && videoPresentedFrameAt(timeline, time) === sync),
+    exact: (time) => videoPresentedFrameAt(timeline, time) === target,
+  }
+}
+
 /** A same-time assignment can be discarded by a paused decoder. For a
  * stalled Layer readback, choose a different, currently addressable sample
  * so returning to the requested clock causes a real decode. */
@@ -134,7 +158,7 @@ export function pausedSeekExcursion(
   // A requested clock is not a rounded compositor timestamp. Use the same
   // interval as the public seek even just before a fractional PTS boundary.
   const frame = videoFrameAt(timeline, position), start = timeline.times[frame]
-  if (start === undefined || position < start || position >= timeline.duration ||
+  if (start === undefined || !videoSampleStarted(start, position) || position >= timeline.duration ||
       videoPresentedFrameAt(timeline, start) !== frame) return
   for (const index of [frame - 1, frame + 1]) {
     const time = timeline.times[index]

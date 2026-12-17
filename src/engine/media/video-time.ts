@@ -38,12 +38,19 @@ export function videoClockFrameUpdate(mode: VideoMode, clockFrame: number, rende
   return clockFrame + 1 < rendererFrame || clockFrame - 1 > rendererFrame ? clockFrame : rendererFrame
 }
 
+// Subtracting an edit-list origin from a fractional PTS can put an integral
+// frame boundary a few ulps past its clock. Use the same precision for the
+// binary search and for rejecting clocks before the first sample.
+export function videoSampleStarted(start: number, time: number): boolean {
+  return start <= time + 1e-6
+}
+
 export function videoFrameAt(timeline: VideoTimeline, time: number): number {
   let low = 0,
     high = timeline.times.length
   while (low < high) {
     const mid = (low + high) >>> 1
-    if (timeline.times[mid]! <= time + 1e-6) low = mid + 1
+    if (videoSampleStarted(timeline.times[mid]!, time)) low = mid + 1
     else high = mid
   }
   return Math.max(0, low - 1)

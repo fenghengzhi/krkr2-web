@@ -12,8 +12,12 @@ interface Reading {
 const stateExpression = `(function(){var state=${kagIntroStateExpression};if(state=="pending")return state;
   return [state,int(kag.autoMode),kag.skipMode,int(kag.inStable),int(kag.inSleep),
     int(kag.autoModeMenuItem.checked),int(kag.getCurrentRead()),kag.autoModePageWait,kag.autoModeLineWait].join("|");})()`
+// HistoryLayer.reline reserves its last ring slot for currentLine. At [l]
+// that text is still live. dispInit would commit it on opening the history
+// panel, which would also interrupt the automatic reading under test.
 const historyExpression = String.raw`(function(){var h=kag.historyLayer,lines=[];
-  for(var i=0;i<h.dataLines;i++)lines.add(string(h.getLine(i)));return lines.join("\n");})()`
+  for(var i=0;i<h.dataLines-1;i++)lines.add(string(h.getLine(i)));
+  lines.add(h.currentLine);return lines.join("\n");})()`
 const cursor = (state: Reading) => [state.label, state.row, state.column, state.status,
   state.tag, state.links, state.background, state.image]
 const normalize = (text: string) => text.replace(/\s+/g, ' ').trim()
@@ -98,7 +102,7 @@ for (const backend of ['asyncify', 'jspi'])
       expect(first.read).toBe(false)
       expect(await read('int(kag.autoRecordPageShowing)')).toBe('1')
       const firstHistory = await read(historyExpression)
-      expect(normalize(firstHistory)).toContain(routePhrases[0])
+      expect(normalize(firstHistory)).toBe('Kirikiri is software used to perform various tasks ' + routePhrases[0])
 
       await key('a')
       await until('automatic reading has advanced', (value) => value.auto && value.checked && value.skip === 0 &&

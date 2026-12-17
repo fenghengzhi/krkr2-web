@@ -3,12 +3,13 @@ import { evaluate } from '../helpers/browser-expression.ts'
 import { pointerPixel } from '../helpers/pointer-pixel.ts'
 import { conditionalGameFiles, conditionalSource } from '../helpers/wave-conditional-unit.ts'
 import { observeNativePhaseMixer, openPhaseCapture, closePhaseCapture, beginPhaseCapture,
-  endPhaseCapture, attachPhaseCapture, nativePhasePosition } from '../helpers/web-phase-vocoder.ts'
+  endPhaseCapture, attachPhaseCapture, expectPhaseVoiceClosed, nativePhasePosition } from '../helpers/web-phase-vocoder.ts'
 
 for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
   test(`${backend}/${binary ? 'bytecode' : 'source'}: conditional music plays its first middle phrase and drives the game branch before later-loop transitions`, async ({ page }, info) => {
     test.setTimeout(120000)
     const failures: unknown[] = [], errors: string[] = []
+    let voiceId: number | undefined
     page.on('pageerror', (error) => errors.push(error.message))
     await observeNativePhaseMixer(page); await page.goto(`/?backend=${backend}`)
     test.skip(backend === 'jspi' && !await page.evaluate(() => 'Suspending' in WebAssembly), 'JSPI unavailable')
@@ -19,10 +20,12 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
     }, pause = async (serial: number) => {
       await click(90); await expect(page.getByText(`branch-paused:${serial}`, { exact: true })).toBeVisible()
       const before = await nativePhasePosition(page)
+      expect(before.snapshot.id).toBe(voiceId)
+      expect(before.snapshot.paused).toBe(true)
       await beginPhaseCapture(page, .1); const silence = await endPhaseCapture(page)
       await attachPhaseCapture(info, `branch-paused-${serial}`, silence, { before })
       for (const plane of silence.channels) expect(plane).toEqual(Array(plane.length).fill(0))
-      expect((await nativePhasePosition(page)).snapshot.position).toBe(before.snapshot.position)
+      expect((await nativePhasePosition(page, voiceId)).snapshot.position).toBe(before.snapshot.position)
     }, hear = async (serial: number, x: number, middle: boolean, scripted = false, y = 30, flag = 1, futureNext = true) => {
       await beginPhaseCapture(page, 2); await click(x, y)
       await expect(page.getByText(`branch-choice:${serial}:${middle ? 'middle' : 'next'}`, { exact: true })).toBeVisible()
@@ -31,6 +34,22 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
         [.162, .192, scripted ? 800 : 1200]]
       if (scripted) windows.push([.562, .592, futureNext ? 1200 : 800])
       await attachPhaseCapture(info, `branch-${serial}-actual-music`, output, { middle, scripted, flag, futureNext, sourceRate: 8000, windows })
+      const labels = output.events.flatMap(({ message }) =>
+        message.type === 'event' && message.event.type === 'label' &&
+          (message.event.label === 'middle' || message.event.label === 'next') ? [message.event] : [])
+      expect(labels[0]?.label).toBe(middle ? 'middle' : 'next')
+      const playing = labels[0]!.id
+      expect([...new Set(labels.map(event => event.id))]).toEqual([playing])
+      if (voiceId !== undefined) {
+        // These game buttons invalidate the old object and construct a new
+        // one. Stop/Play and ordinary paused seeks keep the original id.
+        if ([3, 6, 8, 9].includes(serial)) {
+          expect(playing).not.toBe(voiceId)
+          await expectPhaseVoiceClosed(page, voiceId)
+        } else expect(playing).toBe(voiceId)
+      }
+      voiceId = playing
+      expect((await nativePhasePosition(page)).snapshot.id).toBe(playing)
       expect(output.channels).toHaveLength(2)
       const left = output.channels[0]!, right = output.channels[1]!, first = left.findIndex((sample) => Math.abs(sample) > .002)
       expect(first).toBeGreaterThanOrEqual(0)

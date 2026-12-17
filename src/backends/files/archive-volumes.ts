@@ -6,9 +6,10 @@ import { isArchiveName } from '../../formats/archive-names.ts'
 /** A logical archive spanning physical game inputs. The library keeps each
  * original file and its own checksums, even when a read crosses volumes. */
 function join(name: string, files: Resource[], pkzip: boolean, checkpoint: () => Promise<void>): Resource {
-  let size = 0
+  let size = 0, archiveDepth = 0
   const starts = files.map((file) => {
     const start = size
+    archiveDepth = Math.max(archiveDepth, file.source?.archiveDepth ?? 0)
     size += file.size
     if (!Number.isSafeInteger(file.size) || file.size <= 0 || !Number.isSafeInteger(size))
       throw new Error('Invalid archive volume size: ' + file.name)
@@ -30,6 +31,7 @@ function join(name: string, files: Resource[], pkzip: boolean, checkpoint: () =>
   }
   const source: ByteSource = {
     size,
+    archiveDepth,
     async read(offset, length) {
       resourceReadBounds(size, offset, length)
       await checkpoint()

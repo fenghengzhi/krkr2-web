@@ -34,8 +34,12 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
           point = await pointerPixel(canvas, step.x, 40)
         await page.mouse.move(point.x, point.y)
         await page.mouse.down({ button, clickCount: detail }); pressed = button
+        const trace = mouseButtonTrace(step.button, step.kind, step.x, 'press')
+        if (step.kind === 'double') {
+          const held = trace.split('|').slice(0, 4).join('|')
+          await expect(page.getByText(`button-press:${index + 1}:72|${held}`, { exact: true })).toBeVisible()
+        }
         await page.mouse.up({ button, clickCount: detail }); pressed = undefined
-        const trace = mouseButtonTrace(step.button, step.kind, step.x)
         await expect(page.getByText(`button-choice:${index + 1}:${step.state}|${trace}`, { exact: true }))
           .toBeVisible({ timeout: 15000 })
         await expect.poll(async () => {
@@ -63,7 +67,7 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
       await info.attach('mouse-button-choice', { contentType: 'application/json', body: JSON.stringify({
         source: mouseButtonChoiceSource, observations, inputs: await page.evaluate(() => window.buttonChoiceInputs),
         logs: await page.locator('#logs').innerText(),
-        scope: 'Trusted primary/secondary/auxiliary down/up with explicit click counts. Native VCL only synthesizes Click/DoubleClick for the primary button. Existing primary double-click ordering is retained; action-owner hit notifications are forbidden and fractional true hit arbitration is exercised.' }, null, 2) })
+        scope: 'Trusted primary/secondary/auxiliary down/up with explicit click counts. Only the primary button activates a choice. DoubleClick precedes the second MouseDown with ssDouble while held. The complete release trace excludes duplicate actions and checks fractional hit arbitration.' }, null, 2) })
     } catch (error) { failures.push(error) }
     try { if (pressed) await page.mouse.up({ button: pressed }) } catch (error) { failures.push(error) }
     try { await game.stop() } catch (error) { failures.push(error) }

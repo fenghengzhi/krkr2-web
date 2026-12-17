@@ -33,7 +33,7 @@ interface ReferenceManifest {
   fixtures: ReferenceFixture[]
 }
 
-const names = ['multitrack', 'fragmented', 'interleaved', 'separate-fragments',
+const names = ['multitrack', 'fragmented', 'interleaved', 'separate-fragments', 'inherited',
   'numbered-multitrack', 'numbered-fragmented', 'numbered-interleaved', 'numbered-separate-fragments',
   'numbered-variable'] as const,
   directory = resolve('out/verification/video-tracks'), hash = (bytes: Uint8Array) =>

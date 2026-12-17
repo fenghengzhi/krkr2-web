@@ -21,7 +21,12 @@ function render(mixer: AudioMixer, frames: number) {
  * applied to its unrounded procedural samples, before the real float32 sink. */
 function masterReference(frames: number, gain: (frame: number) => number) {
   const synth = new MidiSynth(decodeMidi(masterPlain())), output = new Float32Array(frames)
-  for (let at = 0; at < frames; at++) { synth.render(at / rate, 1 / rate); output[at] = synth.left * gain(at) }
+  for (let at = 0; at < frames; at++) {
+    synth.render(at / rate, 1 / rate)
+    const level = gain(at)
+    // The silent output buffer starts at +0, even for a negative oscillator.
+    output[at] = level === 0 ? 0 : synth.left * level
+  }
   return output
 }
 
@@ -63,6 +68,24 @@ test('raw master volume affects active channels without changing their controlle
     for (const synth of [actual, reference]) synth.rawMessage({ status: 0x90 + channel, data: [69, 100] })
     actual.render(.04, 1 / rate); reference.render(.04, 1 / rate)
     assert.equal(actual.left, reference.left, 'GM reset restores full master volume on its addressed module')
+  }
+})
+
+test('one master gain follows the sum of independently panned notes and mute preserves both phases', () => {
+  const actual = new MidiSynth(), plain = new MidiSynth()
+  for (const synth of [actual, plain]) for (const [channel, key, pan] of [[0, 69, 17], [1, 72, 92], [2, 50, 67]]) {
+    synth.rawMessage({ status: 0xb0 + channel, data: [10, pan] })
+    synth.rawMessage({ status: 0x90 + channel, data: [key, 91] })
+  }
+  for (const [phase, volume] of [8192, 0, 8193, 16383].entries()) {
+    actual.rawMessage({ status: 0xf7, data: [0xf0, ...masterPacket(volume)] })
+    const gain = (volume / 16383) ** 2
+    for (let sample = 0; sample < 512; sample++) {
+      const time = (phase * 512 + sample) / rate
+      actual.render(time, 1 / rate); plain.render(time, 1 / rate)
+      assert.equal(actual.left, gain === 0 ? 0 : plain.left * gain)
+      assert.equal(actual.right, gain === 0 ? 0 : plain.right * gain)
+    }
   }
 })
 

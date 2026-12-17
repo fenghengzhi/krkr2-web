@@ -55,9 +55,22 @@ function transitionEventObserve(id){
  * KAG trans/wt tags. No replacement of KAG completion or conductor handlers. */
 export const transitionEventsGameSource = String.raw`
 var transitionStoryTick=0,transitionStoryPhase=0,transitionStoryBlocked=[],transitionStoryRestored=[],transitionStoryVisits=0;
-var transitionStoryTimer,transitionStoryShot;
-var transitionStoryClockOwner=%[value:0,read:function(){return this.value;}];
-function transitionStoryClock(){return global.transitionStoryTick;}
+var transitionStoryTimer,transitionStoryShot,transitionStoryClocks=[];
+var transitionStoryClockOwner=%[value:0,read:function(){
+ global.transitionStoryClocks.add("bound:"+int(global.System.eventDisabled)+":"+this.value);
+ return this.value;
+}];
+function transitionStoryClock(){
+ global.transitionStoryClocks.add("global:"+int(global.System.eventDisabled)+":"+global.transitionStoryTick);
+ return global.transitionStoryTick;
+}
+function transitionStoryPrepare(){
+ // KAGParser.cpp:2188 stringifies & expressions. A % macro parameter
+ // keeps the original TJS variant, including a clock's bound receiver.
+ var mp=global.kag.conductor.macroParams,owner=global.transitionStoryClockOwner;
+ global.transitionStoryTick=0;owner.value=0;
+ mp.clock=global.transitionStoryPhase==0?global.transitionStoryClock:(owner.read incontextof owner);
+}
 function transitionStoryArm(){
  global.transitionStoryTimer.interval=40;global.transitionStoryTimer.enabled=true;
 }
@@ -83,7 +96,10 @@ transitionStoryShot.setSize(640,480);transitionStoryShot.type=ltOpaque;
 Debug.message("transition-events-ready");
 `
 
-export const transitionEventsStory = String.raw`[image layer=base page=fore storage=transition-red]
+export const transitionEventsStory = String.raw`[macro name=storyfade][eval exp="transitionStoryPrepare()"][trans method=crossfade time=100 children=%children|true selfupdate=1 callback=%clock][endmacro]
+[image layer=base page=fore storage=transition-red]
+; Reserve the top strip for the background and the later primary-layer click.
+[position layer=message0 page=fore left=16 top=64 width=608 height=384 visible=true]
 *menu|Scene transition
 [cm][hr][nowait]BEFORE TRANSITION[endnowait][r]
 [link target=*blue]Show blue scene[endlink]
@@ -91,8 +107,7 @@ export const transitionEventsStory = String.raw`[image layer=base page=fore stor
 *blue
 [backlay]
 [image layer=base page=back storage=transition-blue]
-[eval exp="global.transitionStoryTick=0,global.transitionStoryClockOwner.value=0"]
-[trans method=crossfade time=100 selfupdate=1 callback=&transitionStoryClock]
+[storyfade]
 [eval exp="transitionStoryArm()"]
 [wt canskip=false]
 *blue-ready|Blue scene
@@ -103,10 +118,9 @@ export const transitionEventsStory = String.raw`[image layer=base page=fore stor
 *green
 [backlay]
 [image layer=base page=back storage=transition-green]
-[eval exp="global.transitionStoryTick=0,global.transitionStoryClockOwner.value=0"]
 ; Background-only exchange retains the displayed message children. The
 ; author allows a normal click to continue wt if its notification is disabled.
-[trans method=crossfade time=100 children=false selfupdate=1 callback="&(transitionStoryClockOwner.read incontextof transitionStoryClockOwner)"]
+[storyfade children=false]
 [eval exp="transitionStoryArm()"]
 [wt canskip=true]
 *green-ready|Green scene

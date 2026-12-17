@@ -39,7 +39,7 @@ export async function findXp3Archive(source: ByteSource,
       if (!(at % (64 * 1024))) await options.checkpoint?.()
       if (!hasXp3Signature(bytes, at)) continue
       const base = offset + at, size = source.size - base
-      return { offset: base, source: { size,
+      return { offset: base, source: { size, archiveDepth: source.archiveDepth,
         ...(source.borrowBlob ? { async borrowBlob(offset: number, length: number, checkpoint?: () => void | Promise<void>) {
           resourceViewBounds(size, offset, length)
           return borrowResourceBlob(source, base + offset, length, async () => { await options.checkpoint?.(); await checkpoint?.() })
@@ -190,7 +190,7 @@ export async function readXp3(
             async () => { await options.checkpoint?.(); await check?.() }), options.joinBlobs)
         : undefined
       const ranged = !options.verifyAdler32 && (options.compressedSegments || allStored)
-        ? { size: fileSize, read: readRange, ...(borrowBlob && { borrowBlob }) }
+        ? { size: fileSize, archiveDepth: (source.archiveDepth ?? 0) + 1, read: readRange, ...(borrowBlob && { borrowBlob }) }
         : undefined
       resources.push({
         name,

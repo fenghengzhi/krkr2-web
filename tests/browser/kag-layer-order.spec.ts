@@ -47,8 +47,11 @@ function orderKagTransitionSetup(children){
  };
  return orderKagTransitionState();
 }
+// MainWindow declares transCount without an initializer. KAGLayer's first
+// begin/completion pair converts that void value to a numeric counter.
 function orderKagTransitionState(){return [orderButton.absolute,orderHistory.absolute,orderPartner.absolute,
- orderGroup.getLayerAt(16,12).name,int(orderButton.visible),int(orderPartner.visible),kag.transCount,global.orderSelected].join("|");}
+ orderGroup.getLayerAt(16,12).name,int(orderButton.visible),int(orderPartner.visible),
+ kag.transCount===void?"void":kag.transCount,global.orderSelected].join("|");}
 Debug.message("layer-order-ready");
 `
 
@@ -90,7 +93,7 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
       }
       await info.attach('restored-kag-layer', { body: await canvas.screenshot(), contentType: 'image/png' })
       await evaluate(page, `orderKagTransitionSetup(${binary ? 'true' : 'false'})`,
-        '2000001|2000002|2000003|history|1|0|0|')
+        '2000001|2000002|2000003|history|1|0|void|')
       const start = await pointerPixel(canvas, 140, 36)
       await page.mouse.click(start.x, start.y)
       await expect(page.getByText('order-button-up:0|60|12|0|0', { exact: true })).toBeVisible()

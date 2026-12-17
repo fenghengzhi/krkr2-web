@@ -70,6 +70,30 @@ test('a starving stream leaves its source position and boundary labels unchanged
   assert.equal(mixer.snapshot(1).position, 1)
 })
 
+test('a cold sequential play leaves a decoder slot for an immediate distant seek', () => {
+  const source = pcm(32 * streamPageFrames), mixer = new AudioMixer(48000), target = 20 * streamPageFrames
+  source.loops.labels.push({ position: 0, name: 'old' }, { position: target, name: 'chapter' })
+  try {
+    mixer.command({ op: 'load', id: 1, asset: streamed(source, false), settings: defaultSoundSettings() })
+    mixer.command({ op: 'play', id: 1 })
+    const pending = mixer.takeStreamRequests()
+    assert.deepEqual(pending.map(request => request.position), [0, 4096, 8192])
+    mixer.command({ op: 'set', id: 1, property: 'position', value: target })
+    const destination = mixer.takeStreamRequests()
+    assert.deepEqual(destination.map(request => request.position), [target])
+    assert.equal(mixer.inspectStreams().pending, 4)
+    const supplyPage = (request: typeof pending[number]) => mixer.command({ op: 'streamData', request,
+      data: source.data.map(channel => channel.slice(request.position, request.position + request.frames)) })
+    supplyPage(destination[0]!)
+    const heard = render(mixer)
+    assert.equal(heard.left[0], source.data[0]![target])
+    assert.deepEqual(heard.events.flatMap(event => event.type === 'label' ? [event.label] : []), ['chapter'])
+    for (const request of pending) supplyPage(request)
+    assert.equal(render(mixer).left[0], source.data[0]![target + 1])
+    assert.equal(mixer.snapshot(1).position, target + 2)
+  } finally { mixer.command({ op: 'shutdown' }) }
+})
+
 test('streamed source samples, smooth loops and flag labels match full PCM across page misses', () => {
   const source = pcm(32768), regular = new AudioMixer(48000), stream = new AudioMixer(48000)
   source.loops.links.push({ from: 24576, to: 12288, smooth: true, condition: 'no', variable: 0, reference: 0 })

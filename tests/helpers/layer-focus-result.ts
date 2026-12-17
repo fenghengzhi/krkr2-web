@@ -17,6 +17,7 @@ export const layerFocusCases = [
   { id: 'focus-panel-outside', expected: '1|1|0|1' },
   { id: 'focus-neighbor-single', expected: '1|1|1|1|1|next:none,prev:none,next:none,prev:none|1|1|1|next:none' },
   { id: 'focus-neighbor-child', expected: '1|1|1|1|1|next:root,prev:root,next:root,prev:root' },
+  { id: 'focus-neighbor-mode', expected: '1|1|next:none|1|1|next:root' },
 ] as const
 
 export const layerFocusSource = String.raw`
@@ -62,6 +63,16 @@ class FocusNeighborLayer extends Layer {
 function focusNeighborRun(id,owned){
  var w=new Window();owned.add(w);var root=new FocusNeighborLayer(w);w.add(root);root.focus();
  var expected=null,caller=root,result=[];
+ if(id=="focus-neighbor-mode"){
+  // LayerManager.cpp:749-768 assigns the next focus even when it is null.
+  root.setMode();result.add(int(w.focusedLayer===root));
+  root.removeMode();root.checkSearch();result.add(int(w.focusedLayer===null));
+  result.add(root.searches.join(","));root.searches.clear();
+  var child=new Layer(w,root);w.add(child);child.visible=true;child.focusable=false;
+  root.setMode();result.add(int(w.focusedLayer===root));
+  root.removeMode();root.checkSearch();result.add(int(w.focusedLayer===root));
+  result.add(root.searches.join(","));return result.join("|");
+ }
  if(id=="focus-neighbor-child"){
   var decoration=new Layer(w,root);w.add(decoration);decoration.visible=true;decoration.focusable=false;
   expected=root;caller=decoration;

@@ -57,6 +57,10 @@ function labelOrderStart(){
 Debug.message("label-order-source-ready");
 `
 
+// The template also supports MIDI games. Select Wave through the stock
+// pre-construction hook so BGM.playBuffer can resolve the WAV's SLI labels.
+export const labelOrderConfig = 'function BGM_config_override(){type="Wave";}'
+
 export const labelOrderGameSource = String.raw`
 var labelOrderPhase=0;
 function labelOrderGameState(){var b=kag.bgm.currentBuffer;

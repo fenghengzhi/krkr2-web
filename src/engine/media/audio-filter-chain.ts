@@ -222,7 +222,8 @@ interface PlaybackBlock {
   frames: number
   complete: boolean
 }
-const playbackBlockFrames = 256, playbackBlocks = 4
+export const playbackBlockFrames = 256
+const playbackBlocks = 4
 const playbackBlockCount = (frames: number) => Math.max(playbackBlocks, Math.ceil(384 / frames) + 1)
 /** Playback lookahead only; per-stage scratch/DSP and source fades are separate. */
 export const audioFilterChainMemoryBytes = (channels: number, blockFrames = playbackBlockFrames): number =>

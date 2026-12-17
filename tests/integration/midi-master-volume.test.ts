@@ -22,7 +22,8 @@ for (const binary of [false, true])
     let reference = new MidiSynth(decodeMidi(masterPlain())), at = 0
     const samples = (frames: number, gain: (frame: number) => number) => Array.from({ length: frames }, () => {
       reference.render(at / 44100, 1 / 44100)
-      return Math.fround(reference.left * gain(at++))
+      const level = gain(at++)
+      return level === 0 ? 0 : Math.fround(reference.left * level)
     })
     try {
       await session.start()

@@ -138,14 +138,20 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true]) 
         expectWindowedGeometry(optionGeometry, decorated, decorated)
         await expect(scrollbox).toHaveCSS('overflow', decorated ? 'auto' : 'hidden')
         if (decorated) {
+          expect(optionGeometry.geometry.scroll.maxX).toBeGreaterThanOrEqual(72)
           expect(optionGeometry.geometry.scroll.maxY).toBeGreaterThan(0)
+          if (phase === 'object') expect([optionGeometry.scroll.x, optionGeometry.scroll.y]).toEqual([0, 0])
           // Use the same real scrollbox path as the geometry controls above;
           // a canvas wheel is a game event, not a native scrollbar command.
-          await scrollbox.evaluate((element) => element.scrollTo(0, 80))
-          await expect.poll(() => scrollbox.evaluate((element) => element.scrollTop)).toBe(80)
+          await scrollbox.evaluate((element) => element.scrollTo(72, 80))
+          await expect.poll(() => scrollbox.evaluate((element) => [element.scrollLeft, element.scrollTop])).toEqual([72, 80])
         } else {
           expect(optionGeometry.geometry.scrollbars).toEqual({ horizontal: 0, vertical: 0 })
+          expect(optionGeometry.geometry.scroll).toEqual({ x: 0, y: 0, maxX: 0, maxY: 0 })
           expect(optionGeometry.scroll.x).toBe(0); expect(optionGeometry.scroll.y).toBe(0)
+          await clickViewport(page, surface, 24, 24)
+          await expect(page.getByText('geometry-window=24,24', { exact: true })).toBeVisible()
+          await expect(page.getByText('geometry-layer=24,24', { exact: true })).toBeVisible()
         }
         // A real click activates the other game window. The chosen option
         // alone decides whether the first window still stacks above it.

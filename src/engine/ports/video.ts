@@ -30,6 +30,8 @@ export interface VideoTrackTimeline {
   times: number[]
   duration: number
   frameDuration: number
+  /** Unedited fragment starts with a delayed sync picture, in milliseconds. */
+  fragmentStarts?: { decodeTime: number; presentationTime: number }[]
 }
 export interface VideoTimeline {
   times: number[]

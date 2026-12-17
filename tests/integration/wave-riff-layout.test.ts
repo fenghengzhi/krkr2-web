@@ -26,7 +26,12 @@ for (const binary of [false, true]) test(`${binary ? 'bytecode' : 'source'}: ori
       assert.equal(await session.evaluate('riffMusic.seen.join(",")'), 'head,loop,loop')
       assert.equal(await session.evaluate('riffMusic.samplePosition'), '40')
       await session.evaluate('(riffMusic.paused=true,0)'); await take(20, [])
-      await session.evaluate('(riffMusic.samplePosition=20,riffMusic.paused=false,0)'); await take(20, waveRiffPcm.slice(20, 40))
+      // With the device paused, SetSamplePosition moves the decoder only.
+      // The queued tail at frame 40 is still audible on resume.
+      assert.equal(await session.evaluate('(riffMusic.samplePosition=20,riffMusic.samplePosition)'), '40')
+      await session.evaluate('riffMusic.paused=false'); await take(20, waveRiffPcm.slice(40))
+      // A playing seek does restart the device at the selected loop phrase.
+      await session.evaluate('riffMusic.samplePosition=20'); await take(20, waveRiffPcm.slice(20, 40))
       // Explicitly positioning at the tail discards the already decoded loop;
       // changing its flag alone must leave that queued audio intact.
       await session.evaluate('(riffMusic.flags[0]=1,riffMusic.samplePosition=40,0)')

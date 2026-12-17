@@ -6,6 +6,8 @@
 
 当前已跑通真实 TJS 脚本、异步资源读取、XP3/ZIP、图层/像素、浏览器文字、KAGParser、输入/焦点/模态、计时调度、菜单、Wave/MIDI 声音和 MP4 视频。图形部分包含 26 种像素运算、子树透明度、三种内置转场、截图/缩放/仿射、BMP/PNG/TLG 存档与图像缓存；原有 KAG 已跑通对话/选择、历史记录、转场、缩略图保存和刷新读档。**完整图形与系统 API、流式媒体、旧视频编码及商业游戏兼容仍未完成。** 详细行为与限制见 [当前兼容范围](docs/compatibility/current.md)。
 
+第 226 批修订分卷游戏重开、窗口滚动、旋转文字、分片影片跳转与配乐。新增行为等待托管验证。[226 实现与第 223 批报告](docs/decisions/226-packaged-chapters-and-media-seeks.md)
+
 第 225 批修订光盘游戏重开、压缩镜像里的章节读取、KAG 书签、文字按钮、配乐定位和 VC-1 末帧时间。新增行为等待托管验证。[225 实现与上批结果](docs/decisions/225-disc-reopen-and-cutscene-timing.md)
 
 第 224 批支持直接从 ZIP 更新包选择剧情补丁，修订宏生成选项与按钮隐藏后的鼠标事件，并接入 Microsoft ADPCM 光盘配乐。新增行为等待托管验证。[224 使用方法与验收](docs/decisions/224-packaged-updates-and-choice-controls.md)

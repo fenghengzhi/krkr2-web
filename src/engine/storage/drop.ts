@@ -113,7 +113,8 @@ export class DropStorage {
       const source = entry.source, size = source?.size
       if (!source || !Number.isSafeInteger(size) || size < 0 || size > dropLimits.sourceBytes || typeof source.read !== 'function')
         throw new Error('Invalid dropped file capability')
-      return { root: entry.root, path, kind: 'file', source: { size, read: source.read.bind(source),
+      return { root: entry.root, path, kind: 'file', source: { size, archiveDepth: source.archiveDepth,
+        read: source.read.bind(source),
         ...(source.borrowBlob ? { borrowBlob: source.borrowBlob.bind(source) } : {}),
       } }
     }), byName = new Map<string, SnapshotEntry>(), charge = empty()
@@ -156,7 +157,8 @@ export class DropStorage {
       if (entry.kind === 'directory') directories.add(name + '/')
       else {
         const original = entry.source!, source: ByteSource = {
-          size: original.size, read: (offset, length) => this.read(original, offset, length),
+          size: original.size, archiveDepth: original.archiveDepth,
+          read: (offset, length) => this.read(original, offset, length),
           ...(original.borrowBlob ? { borrowBlob: (offset: number, length: number, checkpoint?: () => void | Promise<void>) => {
             this.check()
             return this.wait(borrowResourceBlob(original, offset, length, async () => {

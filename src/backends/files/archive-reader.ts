@@ -56,7 +56,7 @@ export async function openArchive(resource: Resource, checkpoint: () => Promise<
   const mz = !native && prefix[0] === 0x4d && prefix[1] === 0x5a
   // The disc image itself may be a compressed member opened by this same
   // session. A bound drive always reads from imports, never another drive.
-  const ranges = discAddress(resource.name) ? pool?.nested : pool
+  const ranges = discAddress(resource.name) ? pool?.disc : pool
   const executableZip = mz && !resource.zipDiskOffsets ? await locateExecutableZip(source, checkpoint) : undefined
   // A stored XP3 inside a ZIP installer can itself be aligned. Identify the
   // outer ZIP directory before looking for a self-combined KRKR executable.
