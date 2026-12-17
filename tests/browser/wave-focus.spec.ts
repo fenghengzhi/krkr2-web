@@ -10,3 +10,10 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
     test.skip(browserName === 'chromium', 'Real Chromium tab focus is verified by the same scenario in the trusted-lifecycle job')
     await runWaveFocus(page, info, backend, binary, baseURL!, 'playwright-defaults')
   })
+
+// A visible game frame loses real window focus when the reader clicks into
+// the surrounding page. Keep the top-level tab checks above independent.
+for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
+  test(`${backend}/${binary ? 'bytecode' : 'source'}: embedded game music follows trusted focus between the story and reading notes`, async ({ page, baseURL }, info) => {
+    await runWaveFocus(page, info, backend, binary, baseURL!, 'embedded-game')
+  })

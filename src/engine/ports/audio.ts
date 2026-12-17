@@ -89,6 +89,9 @@ export interface PhaseVocoderFilter {
   time: number
 }
 export interface SoundSettings {
+  /** Frozen Wave output and decoder queue lengths in 1/8-second units. */
+  waveL1Units?: number
+  waveL2Units?: number
   /** Frozen native -wsforcecnv output policy; absent keeps existing output. */
   waveConversion?: WaveConversion
   /** Frozen -wsexpandquad output option; absent preserves the source layout. */
@@ -140,7 +143,7 @@ export type MixerCommand =
   /** Wave freeDirectSound destroys rendering buffers after Stop callbacks,
    * retaining the open decoder, loop manager and inherited fade controls. */
   | { op: 'releaseWaveBuffer'; id: number }
-  | { op: 'set'; id: number; property: Exclude<keyof SoundSettings, 'waveConversion' | 'waveExpandQuad' | 'waveUse3d' | 'wavePosition'>; value: number | boolean }
+  | { op: 'set'; id: number; property: 'volume' | 'volume2' | 'pan' | 'frequency' | 'looping' | 'paused' | 'position'; value: number | boolean }
   | { op: 'wavePosition'; id: number; position: readonly [number, number, number] }
   /** Commit a streamed seek only after its target sample has reached the
    * consumer cache. No render tick or change to the old play state is needed. */

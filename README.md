@@ -6,6 +6,8 @@
 
 当前已跑通真实 TJS 脚本、异步资源读取、XP3/ZIP、图层/像素、浏览器文字、KAGParser、输入/焦点/模态、计时调度、菜单、Wave/MIDI 声音和 MP4 视频。图形部分包含 26 种像素运算、子树透明度、三种内置转场、截图/缩放/仿射、BMP/PNG/TLG 存档与图像缓存；原有 KAG 已跑通对话/选择、历史记录、转场、缩略图保存和刷新读档。**完整图形与系统 API、流式媒体、旧视频编码及商业游戏兼容仍未完成。** 详细行为与限制见 [当前兼容范围](docs/compatibility/current.md)。
 
+第 239 批读取游戏的两级 Wave 缓冲长度，调整剧情分支配乐开播、跳转和窗口失焦时的音量处理。改动待托管验证。[239 分支配乐与窗口焦点](docs/decisions/239-wave-buffers-and-focus.md)
+
 第 238 批支持按游戏设置平滑缩放或保留像素边缘，修订片头暂停时切换配音的定位处理。改动待托管验证。[238 画面缩放与片头换配音](docs/decisions/238-scaled-chapters-and-opening-frames.md)
 
 第 237 批接入游戏设置的定时器、滚轮、输入法和光盘音量选项。游戏关闭滚轮后，可在画布上滚动网页，点击仍能推进对白。改动待托管验证。[237 参数和原版对照](docs/decisions/237-window-input-timers-and-disc-volume.md)

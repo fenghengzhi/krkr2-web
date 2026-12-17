@@ -1,5 +1,7 @@
 # 当前实现范围
 
+第 239 批支持 `-wsl1len` 与 `-wsl2len`。普通条件配乐按第一级容量决定开播时预先选定的乐句。连续流式音乐按第二级容量预读，仍受每个声音 16 页缓存限制。游戏窗口切换时采用焦点事件指示的状态。改动待托管验证。[239 适用范围与限制](../decisions/239-wave-buffers-and-focus.md)
+
 第 238 批按游戏原尺寸合成图层，再整体缩放。支持 `-dbstyle`、`-usedb=yes` 和 `-smoothzoom=no`。绘图后端仍为 WebGL 或 CPU 合成。换配音时，若首幅画面晚于零且无法跳回零时刻，会等待新播放器在原位置提交画面。改动待托管验证。[238 使用范围与限制](../decisions/238-scaled-chapters-and-opening-frames.md)
 
 第 237 批支持 `-laxtimer`、`-wheel`、`-controlime` 和 `-cdvol`。定时器在脚本启动前读取选项，滚轮和输入法在创建第一个窗口时读取。浏览器使用画布滚轮事件和文本输入提示。虚拟光驱采用混音音量，不改系统音量。改动待托管验证。[237 生效时间与限制](../decisions/237-window-input-timers-and-disc-volume.md)

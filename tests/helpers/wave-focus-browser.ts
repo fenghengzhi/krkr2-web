@@ -1,4 +1,4 @@
-import { expect, test, type Page, type TestInfo } from '@playwright/test'
+import { expect, test, type Frame, type Page, type TestInfo } from '@playwright/test'
 import { evaluate } from './browser-expression.ts'
 import { pointerPixel } from './pointer-pixel.ts'
 import { xp3Fixture } from './xp3-fixtures.ts'
@@ -14,7 +14,7 @@ type FocusWindow = typeof globalThis & { __phaseNativeMixer?: AudioWorkletNode;
 
 /** Passive command/reply barrier. Preserve every real postMessage argument;
  * this cannot create a focus event, change PCM, or send a mixer setting. */
-async function observeFocusCommands(page: Page) {
+async function observeFocusCommands(page: Page | Frame) {
   await page.evaluate(() => {
     const root = globalThis as FocusWindow, port = root.__phaseNativeMixer!.port,
       send = port.postMessage, rows = root.__focusCommands = [] as FocusObservation[],
@@ -49,13 +49,30 @@ async function observeFocusCommands(page: Page) {
   })
 }
 
-export async function runWaveFocus(page: Page, info: TestInfo, backend: string, binary: boolean,
-  baseURL: string, connection: 'playwright-defaults' | 'chromium-no-defaults'): Promise<void> {
+async function openEmbeddedGame(driver: Page, url: string): Promise<Frame> {
+  const shelf = new URL('/focus-with-notes.html', url).href
+  await driver.route(shelf, route => route.fulfill({ contentType: 'text/html',
+    body: `<!doctype html><title>Reading notes</title>
+      <iframe name="story" title="Story" allow="autoplay"
+        style="position:fixed;inset:0 auto auto 0;border:0;width:calc(100% - 210px);height:100%"></iframe>
+      <label style="position:fixed;right:10px;top:20px">Notes<input id="notes" style="display:block;width:170px"></label>` }))
+  await driver.goto(shelf)
+  const frame = driver.frame({ name: 'story' })
+  if (!frame) throw new Error('Missing story frame')
+  await frame.goto(url)
+  return frame
+}
+
+export async function runWaveFocus(driver: Page, info: TestInfo, backend: string, binary: boolean,
+  baseURL: string, connection: 'playwright-defaults' | 'chromium-no-defaults' | 'embedded-game'): Promise<void> {
     info.setTimeout(120000)
-    const context = page.context(), failures: unknown[] = [], errors: string[] = [], observations: unknown[] = []
+    const context = driver.context(), failures: unknown[] = [], errors: string[] = [], observations: unknown[] = []
     let other: Page | undefined
-    page.on('pageerror', (error) => errors.push(error.message))
-    await observeNativePhaseMixer(page); await page.goto(new URL(`/?backend=${backend}`, baseURL).href)
+    driver.on('pageerror', (error) => errors.push(error.message))
+    await observeNativePhaseMixer(driver)
+    const url = new URL(`/?backend=${backend}`, baseURL).href, embedded = connection === 'embedded-game',
+      page = embedded ? await openEmbeddedGame(driver, url) : driver
+    if (!embedded) await driver.goto(url)
     test.skip(backend === 'jspi' && !await page.evaluate(() => 'Suspending' in WebAssembly), 'JSPI unavailable')
     const canvas = page.locator('.game-window').filter({ has: page.locator('.game-window-title', { hasText: /^Background music level$/ }) }).locator('canvas[data-window-id]'),
       environment = () => page.evaluate(() => ({ focused: document.hasFocus(), hidden: document.hidden,
@@ -68,20 +85,27 @@ export async function runWaveFocus(page: Page, info: TestInfo, backend: string, 
         }).toEqual({ focused: !muted, muted, volume: 25000, acknowledged: true })
       }, switchFocus = async (background: boolean) => {
         const before = await environment()
-        if (background) {
+        if (embedded) {
+          const target = background ? driver.locator('#notes') : page.locator('#expression')
+          await target.click()
+          await expect(target).toBeFocused()
+        } else if (background) {
           if (!other) {
             other = await context.newPage(); await other.goto('about:blank')
             await other.setContent('<button>Read another page while music continues</button>')
           }
           await other.bringToFront(); await other.getByRole('button').click()
-        } else await page.bringToFront()
+        } else await driver.bringToFront()
         await waitFocus(background)
         const after = await environment(), events = after.events.slice(before.events.length)
         expect(after.dropped).toBe(0)
         expect(after.commands.length).toBeGreaterThan(before.commands.length)
+        // The frame's document focus getter can settle after the trusted
+        // event. waitFocus above requires both that state and mixer delivery.
         expect(events.some((event) => event.type === (background ? 'blur' : 'focus') &&
-          event.trusted && event.focused === !background)).toBe(true)
-        observations.push({ stage: background ? 'actual-tab-deactivated' : 'actual-tab-activated', before, after })
+          event.trusted && (embedded ? !event.hidden : event.focused === !background))).toBe(true)
+        if (embedded) expect(after.hidden).toBe(false)
+        observations.push({ stage: (embedded ? 'embedded-window' : 'actual-tab') + (background ? '-deactivated' : '-activated'), before, after })
       }, hear = async (stage: string, muted: boolean) => {
         const before = await nativePhasePosition(page), state = await environment(), seconds = muted ? 1.25 : .5
         expect(before.snapshot.status).toBe('play'); expect(before.snapshot.paused).toBe(false)
@@ -111,7 +135,8 @@ export async function runWaveFocus(page: Page, info: TestInfo, backend: string, 
         if (muted) expect(output.events.filter(({ message }) => message.type === 'event' && message.event.type === 'label').length).toBeGreaterThan(0)
         observations.push({ stage, state, before, after, amplitude, expected })
       }, click = async (x: number, marker: string) => {
-        const point = await pointerPixel(canvas, x, 30); await page.mouse.click(point.x, point.y)
+        // The borderless story frame starts at the top-left of the viewport.
+        const point = await pointerPixel(canvas, x, 30); await driver.mouse.click(point.x, point.y)
         await expect(page.getByText(marker, { exact: true })).toHaveCount(1)
       }
     try {
@@ -153,17 +178,18 @@ export async function runWaveFocus(page: Page, info: TestInfo, backend: string, 
       await expect(page.locator('#logs .error')).toHaveCount(0); expect(errors).toEqual([])
     } catch (error) { failures.push(error) }
     try { await info.attach('wave-focus-observations', { body: JSON.stringify({ connection, project: info.project.name,
-      scope: 'Real browser tab activation and trusted top-level focus events, original mixer commands and captured PCM. No synthetic focus or volume.',
+      scope: embedded ? 'Trusted focus between the visible game frame and its parent notes field, mixer replies and PCM. No tab switch.'
+        : 'Real browser tab activation and trusted top-level focus events, original mixer commands and captured PCM. No synthetic focus or volume.',
       observations, state: await environment(),
       errors, logs: await page.locator('#logs').innerText() }), contentType: 'application/json' }) }
     catch (error) { failures.push(error) }
-    try { await other?.close(); await page.bringToFront() } catch (error) { failures.push(error) }
+    try { await other?.close(); await driver.bringToFront() } catch (error) { failures.push(error) }
     try { await page.evaluate(() => (globalThis as FocusWindow).__closeFocusObserver?.()); await closePhaseCapture(page) }
     catch (error) { failures.push(error) }
     try {
       if (await page.locator('#stop').isEnabled()) await page.locator('#stop').press('Enter', { timeout: 5000 })
       await expect(page.locator('#status')).toHaveText('待机'); await expect(canvas).toHaveCount(0)
-      await expect.poll(() => page.workers().filter((worker) => worker.url().includes('session.worker')).length).toBe(0)
+      await expect.poll(() => driver.workers().filter((worker) => worker.url().includes('session.worker')).length).toBe(0)
       expect(errors).toEqual([])
     } catch (error) { failures.push(error) }
     if (failures.length) throw new AggregateError(failures, 'Wave background music or cleanup failed', { cause: failures[0] })

@@ -43,7 +43,16 @@ export class WebAudioHost {
   private globalVolume = 100000
   private focusMode = 0
   private focusMuteVolume = 0
+  private windowFocused = document.hasFocus()
   private focusChanged = (event: Event) => {
+    // Match the application's activation path. During window blur the
+    // document can still report its old focus, including in an iframe.
+    // Moving between game controls does not deactivate the window.
+    if (event.type === 'visibilitychange') this.windowFocused = document.hasFocus()
+    else {
+      if (event.target !== window) return
+      this.windowFocused = event.type === 'focus'
+    }
     if (event.type !== 'blur' && !document.hidden) this.recoverDevice()
     void this.updateFocus().catch((error) =>
       this.fail(error instanceof Error ? error : new Error(String(error))),
@@ -197,7 +206,7 @@ export class WebAudioHost {
   }
   private async updateFocus(): Promise<AudioResult> {
     const muted =
-      (this.focusMode >= 1 && document.hidden) || (this.focusMode >= 2 && !document.hasFocus())
+      (this.focusMode >= 1 && document.hidden) || (this.focusMode >= 2 && !this.windowFocused)
     return this.node && !this.closed
       ? this.send(this.node, { op: 'waveMuted', muted, volume: this.focusMuteVolume })
       : { events: [] }

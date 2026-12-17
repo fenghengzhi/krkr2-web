@@ -18,6 +18,7 @@ export type WebAudioLifetimeCase =
   | 'close-during-initialize'
   | 'shutdown-during-decode'
   | 'resume-after-interruption'
+  | 'window-focus-order'
 
 function deferred<T>() {
   let resolve!: (value: T) => void
@@ -52,6 +53,7 @@ export async function exerciseWebAudioLifetime(name: WebAudioLifetimeCase) {
 
   const started = (index: number) => (decodeStarted[index] ??= deferred<void>())
   const interruptions = name === 'resume-after-interruption', pauses: boolean[] = [],
+    focusLevels: { muted: boolean; volume?: number }[] = [],
     resumes: { accept(): void; reject(error: Error): void }[] = []
   let device!: FakeContext
   class FakeContext {
@@ -97,6 +99,7 @@ export async function exerciseWebAudioLifetime(name: WebAudioLifetimeCase) {
         // Mirror MessagePort transfer ownership, including detached PCM buffers.
         const { serial, command } = structuredClone(message, { transfer })
         if (command.op === 'pauseAll') pauses.push(command.paused)
+        if (command.op === 'waveMuted') focusLevels.push({ muted: command.muted, volume: command.volume })
         const sample =
           command.op === 'load' && command.asset.kind === 'pcm'
             ? command.asset.data[0]![0]
@@ -232,6 +235,37 @@ export async function exerciseWebAudioLifetime(name: WebAudioLifetimeCase) {
       resumes[5]!.reject(new Error('late rejection'))
       await Promise.resolve()
       check(states.length === count && !device.onstatechange, 'Closed device published a late callback')
+    } else if (name === 'window-focus-order') {
+      // Controlled ordering only. Real, trusted focus and PCM are covered by
+      // wave-focus.spec.ts in the game frame and the separate tab scenario.
+      const focused = Object.getOwnPropertyDescriptor(document, 'hasFocus'),
+        visibility = Object.getOwnPropertyDescriptor(document, 'hidden')
+      let oldReading = true, hidden = false
+      try {
+        Object.defineProperty(document, 'hasFocus', { configurable: true, value: () => oldReading })
+        Object.defineProperty(document, 'hidden', { configurable: true, get: () => hidden })
+        document.dispatchEvent(new Event('visibilitychange'))
+        focusLevels.length = 0
+        replies.foreground = await request({ op: 'focusMode', mode: 2, muteVolume: 25000 })
+        document.body.dispatchEvent(new Event('blur', { bubbles: true }))
+        window.dispatchEvent(new Event('blur'))
+        replies.away = await request({ op: 'focusMode', mode: 2, muteVolume: 40000 })
+        replies.minimize = await request({ op: 'focusMode', mode: 1, muteVolume: 40000 })
+        hidden = true
+        document.dispatchEvent(new Event('visibilitychange'))
+        oldReading = false
+        hidden = false
+        document.dispatchEvent(new Event('visibilitychange'))
+        replies.visible = await request({ op: 'focusMode', mode: 2, muteVolume: 40000 })
+        window.dispatchEvent(new Event('focus'))
+        await host.close()
+        window.dispatchEvent(new Event('blur'))
+      } finally {
+        if (focused) Object.defineProperty(document, 'hasFocus', focused)
+        else Reflect.deleteProperty(document, 'hasFocus')
+        if (visibility) Object.defineProperty(document, 'hidden', visibility)
+        else Reflect.deleteProperty(document, 'hidden')
+      }
     } else if (name !== 'close-during-initialize') {
       const opening = open()
       await started(0).promise
@@ -276,6 +310,7 @@ export async function exerciseWebAudioLifetime(name: WebAudioLifetimeCase) {
     contextCloses,
     decoderCalls: decoding.length,
     pauses,
+    focusLevels,
     resumeRequests: resumes.length,
     pendingReplies: pending.size,
     lastState: states.at(-1),

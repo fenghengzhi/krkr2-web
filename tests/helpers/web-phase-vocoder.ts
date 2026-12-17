@@ -1,4 +1,4 @@
-import { expect, type Page, type TestInfo } from '@playwright/test'
+import { expect, type Frame, type Page, type TestInfo } from '@playwright/test'
 import { readFile } from 'node:fs/promises'
 import { createHash } from 'node:crypto'
 import type { AudioMessage } from '../../src/protocol/audio.ts'
@@ -182,7 +182,7 @@ export async function observeNativePhaseMixer(page: Page) {
 }
 
 /** A real AudioContext and release node, or a capture tap on the real app node. */
-export async function openPhaseCapture(page: Page, releaseUrl?: string) {
+export async function openPhaseCapture(page: Page | Frame, releaseUrl?: string) {
   await page.evaluate(
     async ({ releaseUrl, captureModule }) => {
       const root = globalThis as PhaseWindow,
@@ -292,7 +292,7 @@ export async function expectPhaseVoiceClosed(page: Page, id: number) {
 }
 /** Read the unique playing voice, or an explicitly retained real voice id
  * when observing its paused/stopped lifetime. Never substitute another id. */
-export async function nativePhasePosition(page: Page, voiceId?: number) {
+export async function nativePhasePosition(page: Page | Frame, voiceId?: number) {
   return page.evaluate(async (voiceId) => {
     const root = globalThis as PhaseWindow,
       state = root.__phaseCapture!,
@@ -347,7 +347,7 @@ export async function loadPhasePcm(
 }
 
 export async function beginPhaseCapture(
-  page: Page,
+  page: Page | Frame,
   seconds: number,
   options: { pauseVoiceOnComplete?: number; positionVoiceOnComplete?: number } = {},
 ) {
@@ -507,7 +507,7 @@ export async function beginPhaseCapture(
     { seconds, options },
   )
 }
-export async function endPhaseCapture(page: Page): Promise<CapturedPhaseAudio> {
+export async function endPhaseCapture(page: Page | Frame): Promise<CapturedPhaseAudio> {
   return page.evaluate(async () => {
     const state = (globalThis as PhaseWindow).__phaseCapture!
     try {
@@ -519,7 +519,7 @@ export async function endPhaseCapture(page: Page): Promise<CapturedPhaseAudio> {
     }
   })
 }
-export async function closePhaseCapture(page: Page) {
+export async function closePhaseCapture(page: Page | Frame) {
   await page.evaluate(async () => {
     const root = globalThis as PhaseWindow,
       state = root.__phaseCapture

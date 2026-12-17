@@ -2,6 +2,8 @@
 
 本项目的测试和可执行验证探测统一在 GitHub 托管 runner 上运行。本地只进行开发与代码检查，不运行 Node 测试、Playwright、专项探测或 `npm run check`，也不使用本机 self-hosted runner。
 
+第 239 批的 `game-wave-buffers.tap` 检查预读范围、跳转和分支音乐。Wine 在独立原版进程中运行三种配置，检查 `original-sound-wine/wave-buffers/comparison.json` 的暂停标志与剧情标签。浏览器另存 `overture` 录音和 `overture-chapter` 画面。嵌入游戏与标签页切换的焦点结果分别记录。[239 验收与五组补收记录](decisions/239-wave-buffers-and-focus.md)
+
 第 238 批的 `game-drawing-options.tap` 和 Windows 原版 `draw-options` 记录绘图设备偏好和重建。浏览器的 `chapter-zoom-pixels` 记录缩放前后逐通道误差和显卡资源。影片的 `switch-opening-clock` 使用真实解码器和受控定位范围，另查未修改定位范围的 `numbered-interleaved`。 [238 验收与第 225 批补收记录](decisions/238-scaled-chapters-and-opening-frames.md)
 
 第 237 批在 `game-window-timer-volume.tap` 中检查计时器积压、窗口选项和 CD 音量。Windows 原版另存 `mouse-wheel/comparison.json`、`cd-volume` 配置读数和 `event-property-timer-wide` 属性记录。浏览器检查原版 KAG 对白、滚轮坐标、输入位置和提交文本。[237 验收和第 225 批游戏库报告](decisions/237-window-input-timers-and-disc-volume.md)

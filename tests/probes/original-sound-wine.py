@@ -18,6 +18,29 @@ def checked_bytes(data, size, digest, label):
     return data
 
 
+def observe_wave_buffers(output, engine, env):
+    # The engine freezes its options in the first Wave constructor. Launch
+    # fresh processes and keep the main sound comparison's result independent.
+    for l1 in (250, 375, 1000):
+        game = output / "wave-buffers" / str(l1)
+        result = {"commit": os.environ["GITHUB_SHA"], "l1": l1, "exitCode": None}
+        if not game.is_dir():
+            continue
+        try:
+            if not (game / "startup.tjs").is_file() or (game / "overture.txt").exists():
+                raise RuntimeError("Expected a fresh Wave buffer project")
+            with (game / "wine.log").open("wb") as log:
+                project = subprocess.check_output(["winepath", "-w", str(game)], env=env,
+                                                  stderr=log, timeout=30, text=True).strip()
+                run = subprocess.run(["wine", str(engine), project, "-forcelog=yes"], env=env,
+                                     cwd=game, stdout=log, stderr=subprocess.STDOUT, timeout=30)
+                result["exitCode"] = run.returncode
+        except Exception as error:
+            result["error"] = str(error)
+        finally:
+            (game / "process.json").write_text(json.dumps(result, indent=2) + "\n")
+
+
 def main():
     if (os.environ.get("GITHUB_ACTIONS"), os.environ.get("RUNNER_ENVIRONMENT"), os.environ.get("RUNNER_OS")) != (
         "true", "github-hosted", "Linux",
@@ -65,6 +88,7 @@ def main():
                 if not (game / "native-events.txt").is_file():
                     raise RuntimeError("The original executable exited without observations")
                 state["state"] = "observed"
+                observe_wave_buffers(output, engine, env)
             finally:
                 primary_error = sys.exc_info()[0] is not None
                 try:

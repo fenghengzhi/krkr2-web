@@ -31,6 +31,7 @@ import type { EventClock } from '../scheduler/events.ts'
 import { MidiOutputExecutor } from './midi-output.ts'
 import { CddaDiscs, InvalidCddaDrive, openCddaSelection, type CddaSelection } from '../storage/cdda.ts'
 import { waveConversionOption, waveExpandQuadOption } from './wave-output.ts'
+import { waveBufferOptions, type WaveBufferSettings } from './wave-buffers.ts'
 import { waveUse3dOption, wavePosition } from './wave-spatial.ts'
 import { readWaveFocusOptions, type WaveFocusOptions } from './wave-focus.ts'
 interface Sound {
@@ -76,6 +77,7 @@ export class SoundService {
   private globalVolume = 100000
   private globalFocusMode = 0
   private waveOptionsInitialized = false
+  private waveBuffers: WaveBufferSettings = {}
   private cddaOptionsInitialized = false
   private waveConversion?: WaveConversion
   private waveExpandQuad = false
@@ -328,6 +330,7 @@ export class SoundService {
       return this.waveOptionsInitialized ? undefined : scriptList([
         this.getSoundOption('-wsmute'), this.getSoundOption('-wsmutevol'), this.getSoundOption('-wsforcecnv'),
         this.getSoundOption('-wsexpandquad'), this.getSoundOption('-wsuse3d'),
+        this.getSoundOption('-wsl1len'), this.getSoundOption('-wsl2len'),
       ])
     }
     if (operation === 'Sound.initCdda') {
@@ -356,15 +359,17 @@ export class SoundService {
       if (kind === 'wave' && !this.waveOptionsInitialized) {
         if (!isScriptObject(args[2])) throw new Error('Wave options require their native conversion')
         const options = context.snapshot(args[2])
-        if (options.type !== 'array' || options.items.length !== 5) throw new Error('Invalid Wave startup options')
-        const [mode, percent, conversion, quad, use3d] = options.items
+        if (options.type !== 'array' || options.items.length !== 7) throw new Error('Invalid Wave startup options')
+        const [mode, percent, conversion, quad, use3d, l1, l2] = options.items
         if ((mode !== undefined && typeof mode !== 'string') || (percent !== undefined && typeof percent !== 'bigint') ||
             (conversion !== undefined && typeof conversion !== 'string') || (quad !== undefined && typeof quad !== 'string') ||
-            (use3d !== undefined && typeof use3d !== 'string')) throw new Error('Invalid Wave startup options')
+            (use3d !== undefined && typeof use3d !== 'string') || (l1 !== undefined && typeof l1 !== 'bigint') ||
+            (l2 !== undefined && typeof l2 !== 'bigint')) throw new Error('Invalid Wave startup options')
         const focus = readWaveFocusOptions(mode, percent === undefined ? undefined : Number(BigInt.asIntN(32, percent)))
         this.waveConversion = waveConversionOption(conversion)
         this.waveExpandQuad = waveExpandQuadOption(quad, use3d)
         this.waveUse3d = waveUse3dOption(use3d)
+        this.waveBuffers = waveBufferOptions(l1, l2)
         this.waveFocus = focus
         this.waveOptionsInitialized = true
         if (this.backend && (focus.mode || focus.volume))
@@ -399,6 +404,7 @@ export class SoundService {
             id,
             epoch: 0,
             ...defaultSoundSettings(),
+            ...(kind === 'wave' ? this.waveBuffers : {}),
             ...(kind === 'wave' && this.waveConversion ? { waveConversion: this.waveConversion } : {}),
             ...(kind === 'wave' && this.waveExpandQuad ? { waveExpandQuad: true } : {}),
             ...(kind === 'wave' && this.waveUse3d ? { waveUse3d: true, wavePosition: [0, 0, 0] as const } : {}),

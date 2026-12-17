@@ -7,9 +7,13 @@ class __SoundBase {
     __soundKind=kind;__soundOwner=owner;__filters=[];
     var options=kind=="wave"?__host("Sound.waveOptions"):void;
     // Native sound options initialize in the first Wave constructor. Convert
-    // its string through this VM's real int operation before handing it back;
+    // numeric options through this VM's real int operation before handing them back;
     // the host must not reenter a running VM to parse an option.
-    if(options!==void && options[1]!==void)options[1]=int(options[1]);
+    if(options!==void){
+      if(options[1]!==void)options[1]=int(options[1]);
+      if(options[5]!==void)options[5]=int(options[5]);
+      if(options[6]!==void)options[6]=int(options[6]);
+    }
     __soundId=__host("Sound.create",kind,this,options);
   }
   function __soundRun(method,args,filters=void) {

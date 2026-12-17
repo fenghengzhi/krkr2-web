@@ -1310,6 +1310,13 @@ jobs:
           node --import tsx --test --test-concurrency=2 --test-reporter=tap \
             tests/conformance/udf-revisions.test.ts tests/conformance/udf.test.ts \
             tests/integration/udf-revisions.test.ts | tee out/ci/game-recorded-chapters.tap
+      - name: Check Wave queue settings, branching music and playback seeks
+        if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
+        run: |
+          node --import tsx --test --test-concurrency=2 --test-reporter=tap \
+            tests/conformance/wave-buffers.test.ts tests/integration/wave-buffers.test.ts \
+            tests/integration/wave-source-seek.test.ts tests/integration/wave-focus.test.ts \
+            tests/conformance/audio-stream-backend.test.ts | tee out/ci/game-wave-buffers.tap
       - name: Check drawing options, scaled chapter selection and retained Window frames
         if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
         run: |
@@ -2172,6 +2179,9 @@ jobs:
       - name: Prepare the same SLI and WAVE project as the Windows comparison
         id: prepare_sound
         run: node --import tsx tests/probes/sli-sdk.ts prepare --wine-pulse
+      - name: Prepare independent projects for each Wave buffer length
+        id: prepare_buffers
+        run: node --import tsx tests/probes/wave-buffers-sdk.ts prepare
       - name: Start a 32-bit Wine environment and a stereo output device
         run: |
           sudo dpkg --add-architecture i386
@@ -2186,6 +2196,9 @@ jobs:
       - name: Compare the original script observations
         if: ${{ !cancelled() && steps.prepare_sound.outcome == 'success' }}
         run: node --import tsx tests/probes/sli-sdk.ts compare --wine-pulse
+      - name: Compare the stock queued flags and first two audible music labels
+        if: ${{ !cancelled() && steps.prepare_buffers.outcome == 'success' }}
+        run: node --import tsx tests/probes/wave-buffers-sdk.ts compare
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         if: always()
         with:

@@ -61,6 +61,19 @@ async function exercise(page: Page, name: WebAudioLifetimeCase) {
   return result
 }
 
+test('Wave honors window events before the focus getter changes and ignores focus within the game', async ({ page }) => {
+  const result = await exercise(page, 'window-focus-order')
+  expect(Object.values(result.replies).map(reply => reply.status)).toEqual(Array(5).fill('fulfilled'))
+  expect(result.focusLevels).toEqual([
+    { muted: false, volume: 25000 }, { muted: true, volume: 25000 },
+    { muted: true, volume: 40000 }, { muted: false, volume: 40000 },
+    { muted: true, volume: 40000 }, { muted: false, volume: 40000 },
+    { muted: true, volume: 40000 }, { muted: false, volume: 40000 },
+  ])
+  expect(result.decoderCalls).toBe(0)
+  expect(result.lastState?.error).toBeUndefined()
+})
+
 test('an interrupted device wakes before worklet acknowledgement while keeping game pause and mute', async ({ page }) => {
   const result = await exercise(page, 'resume-after-interruption')
   expect(result.replies.create?.status).toBe('fulfilled')

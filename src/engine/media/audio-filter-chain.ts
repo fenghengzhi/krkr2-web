@@ -293,13 +293,14 @@ export class AudioFilterChain {
     }
     return block
   }
-  /** Stock StartPlay decodes four device units before testing Paused. Keep
+  /** Stock StartPlay decodes up to four device units before testing Paused. Keep
    * them in the existing queue: flag expressions run now, but sourcePosition
    * and audible labels are committed only by prepare/advance. A page wait
    * resumes the partially filled unit rather than decoding earlier units again. */
-  prime(): boolean {
+  prime(units = playbackBlocks): boolean {
+    if (!Number.isInteger(units) || units < 1 || units > playbackBlocks) throw new Error('Invalid Wave startup queue')
     this.starved = false
-    for (let offset = 0; offset < 4; offset++) {
+    for (let offset = 0; offset < units; offset++) {
       const block = this.block(offset)
       this.fill(block)
       if (!block.complete) { this.starved = true; return false }

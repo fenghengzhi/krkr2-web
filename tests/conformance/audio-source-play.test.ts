@@ -29,6 +29,34 @@ const opening = (read: (offset: number, length: number) => Promise<Uint8Array>):
   loops: { links: [], labels: [{ position: 0, name: 'begin' }, { position: 24000, name: 'half' }] }, settings: defaultSoundSettings(),
 })
 
+test('a 250 ms Wave can start converted music while the first L2-only page is still decoding', { timeout: 30000 }, async (t) => {
+  const entered = deferred(), release = deferred(), clock = new AudioClock(), events: AudioEvent[] = [],
+    output: number[] = [], audio = new HeadlessAudioBackend({ now: () => clock.now, schedule: clock.schedule },
+      left => output.push(...left), rate)
+  audio.listen(event => events.push(event))
+  try {
+    const command = opening(async (offset, length) => {
+      if (offset === 44 + 12288 * 2) { entered.resolve(); await release.promise }
+      return bytes.slice(offset, offset + length)
+    })
+    await audio.command({ ...command, settings: { ...command.settings, waveConversion: 'i16m', waveL1Units: 2, waveL2Units: 6 } })
+    const started = await audio.command({ op: 'play', id: 1 })
+    assert.equal(started.sourceReady, true)
+    assert.equal(started.snapshot?.position, 0)
+    await observed(t.signal, entered.promise)
+    assert.equal(events.length, 0)
+    clock.advance(240)
+    assert.deepEqual(output, Array(11520).fill(.25))
+    assert(audio.mixer.inspectStreams().pending <= 4)
+    release.resolve()
+    await settleAudioPages(audio)
+    clock.advance(40)
+    assert.deepEqual(output, Array(13440).fill(.25))
+    assert.equal(audio.mixer.snapshot(1).position, 13440)
+    assert.deepEqual(events.map(event => event.type === 'label' ? event.label : event.type), ['begin'])
+  } finally { release.resolve(); await audio.close(); assert.equal(clock.tasks.size, 0) }
+})
+
 test('ordinary WAVE play primes the four native 125 ms units and keeps exact PCM through a delayed rolling read', { timeout: 30000 }, async (t) => {
   const first = deferred(), firstEntered = deferred(), later = deferred(), laterEntered = deferred(),
     clock = new AudioClock(), output: number[] = [], events: AudioEvent[] = [], reads: number[] = [],

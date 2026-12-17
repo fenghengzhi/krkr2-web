@@ -31,6 +31,7 @@ import { phaseVocoderMemoryBytes, validatePhaseVocoderParameters } from './phase
 import { StreamPcm, streamPageFrames, streamPagesPerVoice, streamRequestsPerVoice, streamPcmReservation } from './stream-pcm.ts'
 import { applySliExpression } from '../../formats/audio/sli.ts'
 import { waveAudioGains } from './wave-audio.ts'
+import { validateWaveBuffers, wavePrefetchFrames, waveStartupUnits, waveUnitFrames } from './wave-buffers.ts'
 import { convertWaveOutput } from './wave-output.ts'
 import { waveSpeakerMix, type StereoSpeakerMix } from './wave-speaker-mask.ts'
 import { wavePosition, waveSpatialSource, waveSpatialGains } from './wave-spatial.ts'
@@ -88,13 +89,16 @@ interface Voice {
   gains?: { volume: number; volume2: number; globalVolume: number; pan: number; focusVolume: number; left: number; right: number }
 }
 const clamp = (value: number, min: number, max: number) => Math.max(min, Math.min(max, value))
+// Pure output conversion (i16/i16m, including 3D downmix) does not change
+// the number or order of source frames. SLI jumps and filters can do both.
+const sequentialSource = (voice: Voice) => !voice.filters?.length && !voice.asset!.loops.links.length
 function conditionalDecodeFrames(kind: SoundKind, asset: AudioAsset, filters: readonly PhaseVocoderFilter[]): number | undefined {
   if (kind !== 'wave' || asset.kind === 'midi' || filters.length || asset.loops.links.some((link) => link.smooth)) return
   // Native Decode selects its next link before rendering each unit, whether
   // flags come from SLI expressions or from the game script. Ordinary flag
   // writes must not replace PCM that StartPlay already queued.
   for (const link of asset.loops.links)
-    if (link.condition !== 'no' && link.variable >= 0 && link.variable < 16) return Math.floor(asset.sampleRate / 8)
+    if (link.condition !== 'no' && link.variable >= 0 && link.variable < 16) return waveUnitFrames(asset.sampleRate)
 }
 const lowerBound = <T>(items: T[], position: number, key: (item: T) => number): number => {
   let left = 0,
@@ -207,6 +211,8 @@ export class AudioMixer {
     if (!this.voices.has(id) && this.voices.size >= 256)
       throw new Error('Audio voice budget exceeded')
     const { volume, volume2, pan, frequency, looping, paused, position, waveConversion, waveExpandQuad, waveUse3d } = settings
+    const { waveL1Units, waveL2Units } = settings
+    if (kind === 'wave') validateWaveBuffers(settings)
     if (waveConversion !== undefined && waveConversion !== 'i16' && waveConversion !== 'i16m')
       throw new Error('Invalid Wave output conversion')
     if (waveExpandQuad !== undefined && typeof waveExpandQuad !== 'boolean') throw new Error('Invalid Wave quad expansion')
@@ -216,6 +222,8 @@ export class AudioMixer {
       kind,
       epoch: this.nextEpoch++,
       settings: { volume, volume2, pan, frequency, looping, paused, position,
+        ...(kind === 'wave' && waveL1Units !== undefined ? { waveL1Units } : {}),
+        ...(kind === 'wave' && waveL2Units !== undefined ? { waveL2Units } : {}),
         ...(kind === 'wave' && waveConversion ? { waveConversion } : {}),
         ...(kind === 'wave' && waveExpandQuad ? { waveExpandQuad: true } : {}),
         ...(kind === 'wave' && waveUse3d ? { waveUse3d: true, wavePosition: wavePosition(settings.wavePosition) ?? [0, 0, 0] } : {}) },
@@ -442,7 +450,7 @@ export class AudioMixer {
       }
       if ((command.op === 'play' || command.op === 'playSource') && voice.asset && (voice.status !== 'play' || voice.bufferReleased)) {
         // Conditional ordinary SLI already uses native 1/8-second Decode
-        // units. StartPlay fills four of them even when Paused; decoding flag
+        // units. StartPlay fills up to four even when Paused; decoding flag
         // expressions is separate from delivering the queued audible labels.
         // The synchronous embedding-only stream `play` keeps its established
         // non-waiting path; normal streamed backends use playSource.
@@ -450,16 +458,17 @@ export class AudioMixer {
         if (prime) {
           if (voice.ended || settings.position >= voice.asset.sampleCount) this.seek(voice, 0, true)
           else if (command.op === 'play' || (command.op === 'playSource' && command.restart)) this.resetFilters(voice)
-          if (!this.filtered(voice, newAudioFilterBudget(128)).prime())
+          if (!this.filtered(voice, newAudioFilterBudget(128)).prime(waveStartupUnits(settings)))
             return { snapshot: this.snapshot(id), events: this.pending.splice(start), sourceReady: false }
         }
-        if (command.op === 'playSource' && voice.kind === 'wave' && !voice.sourcePipeline && !voice.asset.loops.links.length) {
-          // Fixed WaveImpl::StartPlay fills four 1/8-second device units
+        if (command.op === 'playSource' && voice.kind === 'wave' && sequentialSource(voice)) {
+          // WaveImpl::StartPlay fills up to four 1/8-second device units
           // before starting playback. Prime ordinary physical PCM without
           // moving the audible cursor or publishing labels. Linked/filtered
           // queues retain their own control/decode-ahead contract.
           const position = voice.ended || settings.position >= voice.asset.sampleCount ? 0 : settings.position,
-            frames = Math.min(4 * Math.floor(voice.asset.sampleRate / 8), streamPageFrames * (streamPagesPerVoice - 1))
+            frames = Math.min(waveStartupUnits(settings) * waveUnitFrames(voice.asset.sampleRate),
+              streamPageFrames * (streamPagesPerVoice - 1))
           // The existing 16-page reservation remains a hard Web bound at high
           // rates. Short files stop at actual EOF; no following chunk is read.
           if (!voice.stream!.ready(Math.floor(position), frames))
@@ -520,7 +529,7 @@ export class AudioMixer {
         }
         if (voice.preparedSeek || this.restartsConditionalWave(voice, position)) {
           // Fixed SetSamplePosition stops the device and calls StartPlay,
-          // which decodes four units before the script can edit its flags.
+          // which decodes up to four units before the script can edit its flags.
           // Keep the old public cursor/queue until the candidate is complete.
           // This voice alone is held while its bounded pages are unavailable.
           if (!this.primeWaveSeek(voice, position, command.preparation))
@@ -530,7 +539,7 @@ export class AudioMixer {
           return { snapshot: this.snapshot(id), events: this.pending.splice(start), sourceReady: true }
         }
         // A playing ordinary Wave seek follows native SetSamplePosition's
-        // StopPlay -> SetPosition -> StartPlay, including StartPlay's four
+        // StopPlay -> SetPosition -> StartPlay, including its initial L1
         // 1/8-second units. A destination page with only a few samples left
         // cannot declare the resumed transport ready while those units load.
         // Virtual CD audio needs the same bounded handover: a slow encoded
@@ -542,11 +551,12 @@ export class AudioMixer {
         const step = (voice.kind === 'wave' && settings.frequency === 0
           ? voice.asset!.sampleRate : settings.frequency) / this.sampleRate,
           restartFrames = (voice.kind === 'wave' || voice.kind === 'cdda') && voice.status === 'play' && !settings.paused &&
-            !voice.sourcePipeline && !voice.asset!.loops.links.length
+            sequentialSource(voice)
             // Leave two old interpolation pages and all four in-flight old
             // reads room to finish; the unaligned target needs one extra page.
-            // At normal rates this still holds all four native startup units.
-            ? Math.min(voice.kind === 'wave' ? 4 * Math.floor(voice.asset!.sampleRate / 8) : Math.ceil(voice.asset!.sampleRate / 2),
+            // At normal rates this holds all requested native startup units.
+            ? Math.min(voice.kind === 'wave' ? waveStartupUnits(settings) * waveUnitFrames(voice.asset!.sampleRate)
+              : Math.ceil(voice.asset!.sampleRate / 2),
               streamPageFrames * (streamPagesPerVoice - streamRequestsPerVoice - 3)) : 0
         if (!voice.bufferReleased) {
           if (!restartFrames) voice.stream.finishPlaybackSeek()
@@ -707,7 +717,7 @@ export class AudioMixer {
       const prepared = voice.preparedSeek
       voice.filterBudget = newAudioFilterBudget(128)
       prepared.chain.setBudget(voice.filterBudget)
-      if (!prepared.chain.prime()) return false
+      if (!prepared.chain.prime(waveStartupUnits(voice.settings))) return false
       this.seek(voice, position)
       voice.flags = prepared.flags
       voice.filterSource = prepared.source
@@ -940,7 +950,8 @@ export class AudioMixer {
   private prefetchStream(voice: Voice, rolling = false): void {
     const stream = voice.stream
     if (!stream) return
-    if (voice.sourcePipeline) {
+    const sequential = sequentialSource(voice)
+    if (voice.sourcePipeline && !sequential) {
       // A plain Smooth source can jump in its very first Decode block.
       // Leave capacity for both crossfade ranges instead of filling the
       // remaining slots with speculative pages from the abandoned phrase.
@@ -961,7 +972,11 @@ export class AudioMixer {
     // (including interpolation and loop neighbors) through its preflight.
     if (stream.preparingPlaybackSeek(voice.clock, position, voice.settings.looping)) return
     const first = Math.floor(position / streamPageFrames) * streamPageFrames,
-      // Default WaveImpl L2 duration is 1000 ms. Ordinary sequential Wave
+      // Once output is advancing, count Wave's horizon from the current
+      // sample. The prefix of a partly played page is already spent. Initial
+      // speculative reads stay page-aligned so a pending seek gets priority.
+      spent = rolling && voice.kind === 'wave' ? position - first : 0,
+      // WaveImpl L2 defaults to 1000 ms. Ordinary sequential Wave
       // playback can fill that physical window ahead of time without running
       // SLI decisions or filters. Virtual CD tracks use the same Web buffering
       // window: three pages at 44.1 kHz leave only ~186 ms for the next decode,
@@ -971,11 +986,11 @@ export class AudioMixer {
       // On a cold cursor, reserve one of the four slots for a superseding
       // seek. The rolling window grows once the current page is resident.
       pages = !stream.ready(position, 1) ? streamRequestsPerVoice - 1 :
-        (voice.kind === 'wave' || voice.kind === 'cdda') && !voice.asset!.loops.links.length
+        (voice.kind === 'wave' || voice.kind === 'cdda') && sequential
         // A whole-track loop also warms its first two pages below. At high
         // rates, keep both ends within the same sixteen-page reservation.
         ? Math.min(streamPagesPerVoice - (voice.settings.looping ? 2 : 1),
-          Math.max(3, Math.ceil(8 * Math.floor(stream.asset.sampleRate / 8) / streamPageFrames))) : 3,
+          Math.max(3, Math.ceil((spent + wavePrefetchFrames(voice.settings, stream.asset.sampleRate)) / streamPageFrames))) : 3,
       end = Math.min(stream.asset.sampleCount, first + pages * streamPageFrames)
     // A public seek near a page end needs its following PCM before the first
     // output quantum, not only after that quantum has already starved. Keep
