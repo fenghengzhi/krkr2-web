@@ -1305,7 +1305,15 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/prepare-tests
         id: prepare
+      - name: Check dialogue texture updates, disc loop boundaries and worklet clocks
+        run: |
+          node --import tsx --test --test-concurrency=2 --test-reporter=tap \
+            tests/conformance/texture-update.test.ts tests/conformance/composition.test.ts \
+            tests/conformance/graphics.test.ts tests/conformance/cdda-loop.test.ts \
+            tests/conformance/worklet-stats.test.ts tests/conformance/wave-loop-resampling.test.ts \
+            tests/conformance/audio-stream-mixer.test.ts | tee out/ci/game-textures-and-cd-loops.tap
       - name: Check localized game inputs, focus results and streamed sound
+        if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
         run: |
           node --import tsx --test --test-concurrency=2 --test-reporter=tap \
             tests/conformance/windows-korean-text.test.ts tests/conformance/legacy-zip-names.test.ts \
@@ -1747,7 +1755,7 @@ jobs:
           fi
           bash scripts/ci-browser.sh npx playwright test -c "$krkr_playwright_config" \
             --project="$KRKR_TEST_BROWSER" --workers="$KRKR_TEST_WORKERS" \
-            "${krkr_shard_args[@]}" --reporter=list,json,github 2>&1 | tee out/ci/results.log
+            "${krkr_shard_args[@]}" --reporter=list,json,github,./tests/helpers/hosted-browser-reporter.ts 2>&1 | tee out/ci/results.log
       - name: Preserve new hosted macOS browser crash reports
         if: ${{ always() && runner.os == 'macOS' && runner.environment == 'github-hosted' }}
         run: |
@@ -1847,6 +1855,7 @@ jobs:
           name: browser-log-${{ matrix.browser }}-${{ matrix.batch.suite }}${{ matrix.batch.shardIndex && format('-shard-{0}-of-{1}', matrix.batch.shardIndex, matrix.batch.shardTotal) || '' }}
           path: |
             out/ci/browser-job.json
+            out/ci/browser-events.jsonl
             out/ci/build-info.json
             out/ci/capabilities.log
             out/ci/results.log

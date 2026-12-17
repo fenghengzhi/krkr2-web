@@ -2,6 +2,8 @@
 
 本项目的测试和可执行验证探测统一在 GitHub 托管 runner 上运行。本地只进行开发与代码检查，不运行 Node 测试、Playwright、专项探测或 `npm run check`，也不使用本机 self-hosted runner。
 
+第 234 批起，浏览器的 `browser-log-*` 和 `browser-results-*` 归档均收集 `browser-events.jsonl`。在同一提交、运行、尝试和分组内，按 `plan` 中的用例 ID 和重试序号匹配 `begin`、`end`。用例结束状态与作业终态分别记录。取消后没有 `end` 的用例不计为通过。跨批次按文件和完整标题查找。图层更新和光盘重采样另看 `game-textures-and-cd-loops.tap`。[234 逐像素、逐样本及开场验收](decisions/234-dialogue-textures-and-disc-loops.md)
+
 第 233 批在 `game-loading-and-playback.tap` 中检查音频跳转前后样本和读页顺序，在 `game-video-layers.tap` 中检查图层取帧、准备播放和回调顺序。另取浏览器的 MP3 录音、回调内图层颜色、完整解码图像、停止后的画面请求及窗口点击坐标。[233 验收与六份历史报告](decisions/233-playing-seeks-and-movie-layers.md)
 
 第 232 批在 `game-launcher-map.tap` 与 Windows 原版 `original-player-config` 的 `launcher-map` 记录中对照启动消息和归档路径。游戏库另查 ZIP 内多份 XP3 的分支书签，以及光盘程序目录在重开时的实际盘符。三浏览器的兼容性清单与普通套件分别计数。[232 验收与第 224 批补收记录](decisions/232-launcher-messages-and-archive-paths.md)

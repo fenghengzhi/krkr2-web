@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { firstFrameRecoveryExcursion, pauseVideoForClock, recoverVideoFirstFrame } from '../../src/backends/video/browser/first-frame-recovery.ts'
+import { firstFrameRecoveryExcursion, firstFrameRecoveryPosition, pauseVideoForClock, recoverVideoFirstFrame } from '../../src/backends/video/browser/first-frame-recovery.ts'
 import type { VideoTimeline } from '../../src/engine/ports/video.ts'
 
 test('first-frame restoration leaves the already-presented sample only when its stopped clock needs to return', () => {
@@ -41,6 +41,26 @@ test('a bilingual opening can privately enter a 25 fps picture with a fractional
   assert.deepEqual(firstFrameRecoveryExcursion(partial, timeline, first), { position: 50, frame: 1 })
   assert.equal(firstFrameRecoveryExcursion(video, timeline, times[1]), undefined)
   assert.equal(video.currentTime, .00985734133327365)
+})
+
+test('the VCD opening returns through the first actual picture before restoring the empty edit at zero', () => {
+  const first = 982 / 90, timeline: VideoTimeline = { times: [first, first + 40, first + 80],
+    duration: first + 120, frameDuration: 40, audioStreams: 1, videoStreams: 1 },
+    video = { currentTime: .05091111111111111, seekable: { length: 1, start: () => 0, end: () => 4 } }
+  const opening = firstFrameRecoveryPosition(video, timeline, 0)
+  assert(Math.abs(opening - first - 20) < 1e-9)
+  assert(Math.floor(opening * 1000) / 1000 > first)
+  assert(Math.ceil(opening * 1000) / 1000 < timeline.times[1]!)
+  assert.equal(firstFrameRecoveryPosition({ ...video, currentTime: .0109111 }, timeline, 0), first)
+  for (const restore of [undefined, .03, -.1, NaN])
+    assert.equal(firstFrameRecoveryPosition(video, timeline, restore), first)
+  assert.equal(firstFrameRecoveryPosition(video, { ...timeline, times: [0, 40, 80] }, 0), 0)
+  assert.equal(firstFrameRecoveryPosition(video, { ...timeline, times: [10, 50, 90] }, 0), 10)
+  assert.equal(firstFrameRecoveryPosition(video, { ...timeline, times: [first, first, first + 80] }, 0), first)
+  assert.equal(firstFrameRecoveryPosition(video, { ...timeline, times: [first, first + .0001] }, 0), first)
+  assert.equal(firstFrameRecoveryPosition({ ...video, seekable: { ...video.seekable, end: () => .02 } }, timeline, 0), 20)
+  assert.equal(firstFrameRecoveryPosition({ ...video, seekable: { ...video.seekable, length: 0 } }, timeline, 0), first)
+  assert.equal(video.currentTime, .05091111111111111)
 })
 
 function fixture(initialSeek = false, replayOnEnded = false, armError?: Error) {

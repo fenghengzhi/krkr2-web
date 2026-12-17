@@ -49,6 +49,8 @@ export class Bitmap extends ImagePlane {
   }
   clip: Rect
   revision = nextRevision++
+  private frameRevision?: number
+  private damage?: Rect
   constructor(width: number, height: number, color = 0x00ffffff) {
     dimension(width)
     dimension(height)
@@ -56,8 +58,36 @@ export class Bitmap extends ImagePlane {
     this.clip = { x: 0, y: 0, width, height }
     this.fill(this.clip, color, 0, false)
   }
-  touch(): void {
+  touch(area?: Rect): void {
     this.revision = nextRevision++
+    // Before a renderer has seen this bitmap there is nothing to patch.
+    // Unknown writes, including an escaped mutable view, need a full upload.
+    if (this.frameRevision === undefined) return
+    if (!area || this.hasMutableView || (area.width === this.width && area.height === this.height)) {
+      this.frameRevision = undefined
+      this.damage = undefined
+      return
+    }
+    const old = this.damage
+    if (!old) this.damage = { ...area }
+    else {
+      const right = Math.max(old.x + old.width, area.x + area.width),
+        bottom = Math.max(old.y + old.height, area.y + area.height)
+      old.x = Math.min(old.x, area.x)
+      old.y = Math.min(old.y, area.y)
+      old.width = right - old.x
+      old.height = bottom - old.y
+    }
+  }
+  /** Each ordinary frame still carries the complete image. A skipped or
+   * failed presentation leaves the GPU on an older revision, so it cannot
+   * consume the next revision's rectangle as a standalone replacement. */
+  frameUpdate(): { from: number; area: Rect } | undefined {
+    const from = this.frameRevision, area = this.damage
+    this.frameRevision = this.revision
+    this.damage = undefined
+    if (from !== undefined && area && !this.hasMutableView &&
+        (area.width < this.width || area.height < this.height)) return { from, area }
   }
   share(check: CheckImageShare): Bitmap {
     const other = new Bitmap(0, 0)
@@ -121,7 +151,7 @@ export class Bitmap extends ImagePlane {
       data[index * 4 + 1] = (value >>> 8) & 255
       data[index * 4 + 2] = value & 255
     }
-    this.touch()
+    this.touch({ x, y, width: 1, height: 1 })
     return true
   }
   adjustGamma(channels: GammaChannel[], additive = false): void {
@@ -153,7 +183,7 @@ export class Bitmap extends ImagePlane {
           }
         }
       }
-    this.touch()
+    this.touch(area)
   }
   fill(rect: Rect, color: number, face: number, holdAlpha: boolean): boolean {
     if (face === 3) throw new Error('Province drawing requires a ProvincePlane')
@@ -173,7 +203,7 @@ export class Bitmap extends ImagePlane {
           if (face !== 1 || !holdAlpha) data[p + 3] = (color >>> 24) & 255
         }
       }
-    this.touch()
+    this.touch(area)
     return true
   }
   copy(
@@ -204,7 +234,7 @@ export class Bitmap extends ImagePlane {
           for (let c = 0; c < (face === 1 && holdAlpha ? 3 : 4); c++)
             this.storage.data[dst * 4 + c] = pixels[src * 4 + c]!
       }
-    this.touch()
+    this.touch(target)
     return true
   }
   copyPixels(
@@ -233,7 +263,7 @@ export class Bitmap extends ImagePlane {
           to = (y * this.width + x) * 4
         for (let c = 0; c < (holdAlpha ? 3 : 4); c++) this.storage.data[to + c] = data[from + c]!
       }
-    this.touch()
+    this.touch(target)
     return true
   }
   color(rect: Rect, color: number, opacity: number, face: number): boolean {
@@ -252,7 +282,7 @@ export class Bitmap extends ImagePlane {
       for (let x = area.x; x < area.x + area.width; x++) {
         blendColor(data, (y * this.width + x) * 4, channels, opacity, face)
       }
-    this.touch()
+    this.touch(area)
     return true
   }
   affine(
@@ -308,7 +338,7 @@ export class Bitmap extends ImagePlane {
           else blendPixel(this.storage.data, at, pixels.data, from, mode, face, amount, holdAlpha)
         }
     }
-    if (changed) this.touch()
+    if (changed) this.touch(this.clip)
     return changed
   }
   operate(
@@ -357,7 +387,7 @@ export class Bitmap extends ImagePlane {
           holdAlpha,
         )
     }
-    this.touch()
+    this.touch(target)
     return true
   }
   /** Rasterized glyph input uses straight RGBA; an additive-alpha destination
@@ -383,7 +413,7 @@ export class Bitmap extends ImagePlane {
       for (let y = area.y; y < area.y + area.height; y++)
         colorMap65Row(data, (y * this.width + area.x) * 4, image.data,
           ((y - top) * image.width + area.x - left) * 4, area.width, face, opacity, holdAlpha)
-      this.touch()
+      this.touch(area)
       return true
     }
     for (let y = area.y; y < area.y + area.height; y++)
@@ -425,7 +455,7 @@ export class Bitmap extends ImagePlane {
         }
         if (face !== 1) data[dst + 3] = Math.round(alpha * 255)
       }
-    this.touch()
+    this.touch(area)
     // Native update rectangles follow the clipped glyph box, even when its
     // coverage is entirely zero; they do not compare before/after pixels.
     return true
@@ -461,6 +491,6 @@ export class Bitmap extends ImagePlane {
     if (!this.clip.width || !this.clip.height) return
     this.independ()
     grayscale(this.storage, this.clip)
-    if (this.clip.width && this.clip.height) this.touch()
+    this.touch(this.clip)
   }
 }

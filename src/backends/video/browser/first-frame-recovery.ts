@@ -1,8 +1,37 @@
 import type { VideoTimeline } from '../../../engine/ports/video.ts'
-import { videoFrameAt, videoPresentedFrameAt } from '../../../engine/media/video-time.ts'
+import { videoFrameAt, videoPresentedFrameAt, videoSampleStarted } from '../../../engine/media/video-time.ts'
 
 type StartupVideo = Pick<HTMLVideoElement, 'paused' | 'ended' | 'muted' | 'readyState' | 'play' | 'pause' |
   'getVideoPlaybackQuality'> & Pick<EventTarget, 'addEventListener' | 'removeEventListener'>
+
+/** Enter a sample away from a fractional-microsecond edge. Both rounding
+ * directions must remain in the selected sample for an interior address. */
+function privateSamplePosition(video: Pick<HTMLMediaElement, 'seekable'>,
+  timeline: VideoTimeline, frame: number): number | undefined {
+  const start = timeline.times[frame], end = timeline.times[frame + 1] ?? timeline.duration
+  if (start === undefined || !Number.isFinite(start) || !Number.isFinite(end) || start < 0 ||
+      start >= end || end > timeline.duration || videoPresentedFrameAt(timeline, start) !== frame) return
+  const position = Number.isInteger(start * 1000) ? start : start + (end - start) / 2
+  for (let index = 0; index < video.seekable.length; index++) {
+    const from = video.seekable.start(index) * 1000, to = video.seekable.end(index) * 1000
+    if (!Number.isFinite(from) || !Number.isFinite(to) || from > start || to < start) continue
+    const address = Math.min(position, to)
+    if (Math.floor(address * 1000) / 1000 >= start && Math.ceil(address * 1000) / 1000 < end &&
+        videoFrameAt(timeline, address) === frame) return address
+  }
+}
+
+/** VCD and MPEG openings can start after their audio. A private return
+ * from a later picture must submit the opening sample before the original
+ * empty edit's clock is restored. Never change a public seek or handoff. */
+export function firstFrameRecoveryPosition(video: Pick<HTMLMediaElement, 'currentTime' | 'seekable'>,
+  timeline: VideoTimeline, restoreSeconds: number | undefined): number {
+  const first = Math.max(0, timeline.times[0]!), next = timeline.times[1]
+  if (!first || Number.isInteger(first * 1000) || restoreSeconds === undefined ||
+      !(restoreSeconds >= 0 && restoreSeconds * 1000 < first) ||
+      next === undefined || !videoSampleStarted(next, video.currentTime * 1000)) return first
+  return privateSamplePosition(video, timeline, 0) ?? first
+}
 
 /** Some paused decoders do not submit a frame again when a startup warmup
  * returns to the very sample it just presented. Only that observed sample
@@ -22,17 +51,10 @@ export function firstFrameRecoveryExcursion(video: Pick<HTMLMediaElement, 'curre
   // a long movie. For a boundary between DOM microseconds, enter the sample
   // from its interior: rounding the public clock down can resubmit frame 0.
   for (const frame of [1, 2]) {
-    const start = timeline.times[frame], end = timeline.times[frame + 1] ?? timeline.duration
-    if (frame === current || start === undefined || !Number.isFinite(start) || !Number.isFinite(end) ||
-        start <= first || start >= end || end > timeline.duration || videoPresentedFrameAt(timeline, start) !== frame)
-      continue
-    const position = Number.isInteger(start * 1000) ? start : start + (end - start) / 2
-    for (let index = 0; index < video.seekable.length; index++) {
-      const from = video.seekable.start(index) * 1000, to = video.seekable.end(index) * 1000
-      if (!Number.isFinite(from) || !Number.isFinite(to) || from > start || to < start) continue
-      const address = Math.min(position, to)
-      if (address < end && videoFrameAt(timeline, address) === frame) return { position: address, frame }
-    }
+    const start = timeline.times[frame]
+    if (frame === current || start === undefined || start <= first) continue
+    const position = privateSamplePosition(video, timeline, frame)
+    if (position !== undefined) return { position, frame }
   }
   return undefined
 }

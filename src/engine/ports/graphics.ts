@@ -22,6 +22,9 @@ export interface FrameLayer extends Rect {
   id: number
   pixels: Pixels
   revision: number
+  /** Only valid on top of the indicated full image. Offsets are in the
+   * bitmap's pixel coordinates, before layer clipping, scrolling or zoom. */
+  update?: { from: number; area: Rect }
   opacity: number
   clip: Rect
   source: Rect

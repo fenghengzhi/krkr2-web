@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test'
-import { adpcmCodecs, adpcmGame, adpcmReference } from '../helpers/cdda-ima.ts'
+import { adpcmCodecs, adpcmGame, adpcmReference, discOutputWindow } from '../helpers/cdda-ima.ts'
 import { xp3Fixture } from '../helpers/xp3-fixtures.ts'
 import { pointerPixel } from '../helpers/pointer-pixel.ts'
 import { observeNativePhaseMixer, nativePhasePosition, openPhaseCapture, closePhaseCapture,
@@ -35,7 +35,7 @@ for (const codec of adpcmCodecs) for (const backend of ['asyncify', 'jspi']) for
         for (const channel of capture.channels) expect(channel).toEqual(Array(Math.ceil(capture.sampleRate * .1)).fill(0))
       }, listen = async (track: number, phase: string) => {
         const item = reference.record.variants.find(v => v.name === (track === 3 ? 'mono.wav' : 'stereo-tail.wav'))!,
-          raw = reference.decoded.get(item.name)!, before = (await nativePhasePosition(page)).snapshot,
+          raw = reference.decoded.get(item.name)!, inspection = await nativePhasePosition(page), before = inspection.snapshot,
           start = track === 2 ? 88200 : 0, frames = track === 2 ? item.frames - start : 88200
         voiceId = before.id
         expect(before.status).toBe('play'); expect(before.paused).toBe(false); expect(before.looping).toBe(true)
@@ -46,20 +46,50 @@ for (const codec of adpcmCodecs) for (const backend of ['asyncify', 'jspi']) for
           metrics = await attachPhaseCapture(info, `${prefix}-${track}-${phase}`, capture), spectra: unknown[] = []
         expect(capture.completionPosition?.error).toBeUndefined(); expect(after).toBeDefined()
         expect(after!.status).toBe('play'); expect(after!.position).toBeGreaterThanOrEqual(0); expect(after!.position).toBeLessThan(frames)
+        expect(after!.epoch).toBe(before.epoch); expect(after!.id).toBe(before.id)
         expect(capture.channels).toHaveLength(2)
+        const cursor = (serial: number) => {
+          for (const { message } of [...capture.gapEvents!, ...capture.events])
+            if (message.type === 'reply' && message.serial === serial && message.renderCursor)
+              return message.renderCursor
+          throw new Error('Missing real mixer render cursor for inspect ' + serial)
+        }, initial = cursor(inspection.serial), final = cursor(capture.completionPosition!.requestSerial),
+          length = Math.ceil(capture.sampleRate * .25), firstFrame = capture.endFrame - length,
+          positionAt = (frame: number) =>
+            (initial.sourcePosition + (frame - initial.outputFrame) * 44100 / capture.sampleRate) % frames,
+          from = positionAt(firstFrame), wrapped = from + (length - 1) * 44100 / capture.sampleRate >= frames,
+          clockError = Math.abs(positionAt(final.outputFrame) - final.sourcePosition)
+        observations.push({ track, phase, before, after, metrics, spectra,
+          initial, final, firstFrame, from, wrapped, clockError })
+        expect(initial.outputFrame).toBeLessThanOrEqual(firstFrame)
+        expect(final.outputFrame).toBeGreaterThanOrEqual(capture.endFrame)
+        expect(Math.floor(initial.sourcePosition)).toBe(before.position)
+        expect(Math.floor(final.sourcePosition)).toBe(after!.position)
+        expect(Math.min(clockError, Math.abs(frames - clockError))).toBeLessThan(.00001)
         for (let channel = 0; channel < 2; channel++) {
-          const actual = capture.channels[channel]!, expected = Float32Array.from({ length: 11025 }, (_, i) =>
-            raw.readInt16LE(((start + 11025 + i) * item.channels + channel % item.channels) * 2) / 32768)
-          expect(actual).toHaveLength(Math.ceil(capture.sampleRate * .25))
+          const actual = capture.channels[channel]!,
+            expected = discOutputWindow(raw, item.channels, channel, start, frames, from, capture.sampleRate, length),
+            midTrack = discOutputWindow(raw, item.channels, channel, start, frames, 11025, 44100, 11025)
+          expect(actual).toHaveLength(length)
           expect(metrics[channel]!.nonfinite).toBe(0); expect(metrics[channel]!.audibleSeconds).toBeGreaterThan(.23)
-          for (const hz of [440, 550, 880]) {
-            const value = amplitude(actual, capture.sampleRate, hz), wanted = amplitude(expected, 44100, hz)
-            spectra.push({ channel, hz, value, wanted })
-            expect(Math.abs(value - wanted), `${track}/${phase}/${channel}/${hz}`).toBeLessThan(.006)
+          let maxError = 0, index = -1
+          for (let i = 0; i < length; i++) {
+            const error = Math.abs(actual[i]! - expected[i]!)
+            if (error > maxError) { maxError = error; index = i }
           }
+          spectra.push({ channel, maxError, index, actual: actual[index], reference: expected[index] })
+          for (const hz of [440, 550, 880]) {
+            // A 44137-frame loop cuts the 880 Hz tone between cycles.
+            // Retain the old middle-of-track comparison separately.
+            const value = amplitude(actual, capture.sampleRate, hz), wanted = amplitude(expected, capture.sampleRate, hz),
+              middle = amplitude(midTrack, 44100, hz)
+            spectra.push({ channel, hz, value, wanted, middle })
+            expect(Math.abs(value - wanted), `${track}/${phase}/${channel}/${hz}`).toBeLessThan(.006)
+            if (!wrapped) expect(Math.abs(value - middle)).toBeLessThan(.006)
+          }
+          expect(maxError, `${track}/${phase}/${channel}/sample-${index}`).toBeLessThan(.000001)
         }
         if (track === 3) expect(capture.channels[0]).toEqual(capture.channels[1])
-        observations.push({ track, phase, before, after, metrics, spectra })
       }
     try {
       await page.locator('#project-mode').selectOption('auto')

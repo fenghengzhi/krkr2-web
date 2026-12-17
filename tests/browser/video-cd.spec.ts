@@ -8,6 +8,7 @@ import { installVideoAudioProbe, observeVideoAudio, observeVideoMedia, type Vide
 import { videoCdGameSource } from '../helpers/video-cd-game.ts'
 import { vcdDiscInput } from '../helpers/vcd-disc.ts'
 import { legacyFrameCode } from '../helpers/legacy-video-game.ts'
+import { installVideoSeekRegistrations, observeVideoSeekRegistrations, pendingVideoRequests } from '../helpers/video-seek-registration.ts'
 
 const cases: { backend: string; binary: boolean; disc: false | 2352 | 2336 }[] =
   ['asyncify', 'jspi'].flatMap(backend => [false, true].map(binary => ({ backend, binary, disc: false as const })))
@@ -26,6 +27,7 @@ for (const { backend, binary, disc } of cases)
     if (process.env.GITHUB_SHA) expect(reference.commit).toBe(process.env.GITHUB_SHA)
     expect(bytes.length).toBe(entry.bytes); expect(createHash('sha256').update(bytes).digest('hex')).toBe(entry.sha256)
     page.on('pageerror', error => errors.push(error.message))
+    await installVideoSeekRegistrations(page)
     await observeVideoFrames(page, { passive: true }); await installHandoffReadbacks(page); await installVideoAudioProbe(page)
     await page.goto(`/?backend=${backend}`)
     test.skip(backend === 'jspi' && !await page.evaluate(() => 'Suspending' in WebAssembly), 'JSPI unavailable')
@@ -62,6 +64,10 @@ for (const { backend, binary, disc } of cases)
       ])
       await expect(page.getByText('vcd-open:352:288:25:1:1', { exact: true })).toBeVisible({ timeout: 90000 })
       await expect(page.getByText('vcd-ready:0:pause', { exact: true })).toBeVisible()
+      const opening = await observeVideoSeekRegistrations(page)
+      expect(opening.dropped).toBe(0)
+      expect(opening.events.some(event => event.event === 'frame' && event.presentedFrames! > 0 &&
+        event.mediaTime! >= 0 && event.mediaTime! < times[1]!)).toBe(true)
       await capture(0); await click(0)
       await expect(page.getByText('vcd-seek:2000:50:pause', { exact: true })).toBeVisible(); await capture(2)
       if ((await page.locator('#sound-toggle').textContent()) === '开启声音') await page.locator('#sound-toggle').click()
@@ -103,7 +109,8 @@ for (const { backend, binary, disc } of cases)
         file: moviePath, inputObject: inputImage?.name ?? file,
         inputSha256: mounted ? mounted.manifest.files.find(file => file.name === inputImage!.name)!.sha256 : entry.sha256,
         disc: mounted?.manifest,
-        played, media: await observeVideoMedia(page), logs: await page.locator('#logs').innerText(),
+        played, media: await observeVideoMedia(page), registrations: await observeVideoSeekRegistrations(page),
+        logs: await page.locator('#logs').innerText(),
       }) })
     } catch (error) { failures.push(error) }
     try {
@@ -114,6 +121,7 @@ for (const { backend, binary, disc } of cases)
       await expect.poll(() => page.workers().filter(worker => /session\.worker|transcode/.test(worker.url())).length).toBe(0)
       const audio = await observeVideoAudio(page)
       expect(audio.graphs).toHaveLength(0); expect(audio.liveUrls).toBe(0); expect(errors).toEqual([])
+      expect(pendingVideoRequests(await observeVideoSeekRegistrations(page))).toEqual([])
     } catch (error) { failures.push(error) }
     if (failures.length === 1) throw failures[0]
     if (failures.length) throw new AggregateError(failures, 'Video CD chapter or cleanup failed', { cause: failures[0] })

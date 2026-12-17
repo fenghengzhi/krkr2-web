@@ -12,10 +12,12 @@ test('the real Worklet reports silent output during pause while preserving the m
     process(inputs: Float32Array[][], outputs: Float32Array[][]): boolean
   }
   let Registered: new () => Processor
-  const names = ['sampleRate', 'AudioWorkletProcessor', 'registerProcessor']
+  let outputFrame = 48000
+  const names = ['sampleRate', 'currentFrame', 'AudioWorkletProcessor', 'registerProcessor']
   const previous = names.map((name) => Object.getOwnPropertyDescriptor(globalThis, name))
   Object.defineProperties(globalThis, {
     sampleRate: { configurable: true, value: 1000 },
+    currentFrame: { configurable: true, get: () => outputFrame },
     AudioWorkletProcessor: {
       configurable: true,
       value: class {
@@ -40,6 +42,7 @@ test('the real Worklet reports silent output during pause while preserving the m
       right = new Float32Array(128)
     const render = () => {
       assert.equal(processor.process([], [[left, right]]), true)
+      outputFrame += left.length
     }
     const stats = () => messages.filter((message) => message.type === 'stats')
     command({
@@ -67,11 +70,18 @@ test('the real Worklet reports silent output during pause while preserving the m
     const inspect = messages.at(-1)!
     assert(inspect.type === 'reply')
     assert.equal(inspect.result?.snapshot?.position, 256)
+    assert.deepEqual(inspect.renderCursor, { outputFrame: 48000 + 6 * 128, sourcePosition: 256 })
     command({ op: 'pauseAll', paused: false })
     render()
     render()
     assert.equal(stats().at(-1)?.frames, 512)
     assert.equal(stats().at(-1)?.peak, 0.5)
+    command({ op: 'set', id: 1, property: 'position', value: 73.375 })
+    command({ op: 'inspect', id: 1 })
+    const fractional = messages.at(-1)!
+    assert(fractional.type === 'reply')
+    assert.equal(fractional.result?.snapshot?.position, 73)
+    assert.deepEqual(fractional.renderCursor, { outputFrame: 48000 + 8 * 128, sourcePosition: 73.375 })
   } finally {
     for (const [i, name] of names.entries()) {
       if (previous[i]) Object.defineProperty(globalThis, name, previous[i]!)

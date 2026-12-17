@@ -8,6 +8,9 @@ interface GpuState {
   restored: number
   programs: number
   uploads: number
+  subUploads: number
+  subPixels: number
+  lastUpdate?: { x: number; y: number; width: number; height: number; offset: number }
   draws: number
   failProgram: number
   failTexture: number
@@ -35,7 +38,7 @@ export async function injectGpu(
   await page.route('**/assets/session.worker-*.js*', async (route) => {
     const response = await route.fetch()
     const instrumentation = `(() => {
-      const stats = self.__gpuTest = { lost:0, restored:0, programs:0, uploads:0, draws:0,
+      const stats = self.__gpuTest = { lost:0, restored:0, programs:0, uploads:0, subUploads:0, subPixels:0, draws:0,
         failProgram:0, failTexture:0, loseOnUpload:${loseOnUpload} };
       const get = OffscreenCanvas.prototype.getContext;
       OffscreenCanvas.prototype.getContext = function(...args) {
@@ -49,6 +52,14 @@ export async function injectGpu(
         gl.createProgram = () => { stats.programs++; if(stats.failProgram>0){stats.failProgram--;return null;} return program(); };
         gl.createTexture = () => { if(stats.failTexture>0){stats.failTexture--;return null;} return texture(); };
         gl.texImage2D = (...args) => { stats.uploads++; if(stats.loseOnUpload){stats.loseOnUpload=false;stats.extension.loseContext();} return upload(...args); };
+        const patch = gl.texSubImage2D.bind(gl);
+        gl.texSubImage2D = (...args) => {
+          const [, , x, y, width, height, , , , offset] = args;
+          stats.subUploads++; stats.subPixels += width * height;
+          stats.lastUpdate = {x, y, width, height, offset};
+          if(stats.loseOnUpload){stats.loseOnUpload=false;stats.extension.loseContext();}
+          return patch(...args);
+        };
         gl.drawArrays = (...args) => { stats.draws++; return draw(...args); };
         if (${loseAtCreation}) stats.extension.loseContext();
         return gl;
@@ -73,7 +84,7 @@ export async function gpuWorker(page: Page): Promise<Worker> {
 }
 export function gpuStats(worker: Worker) {
   return worker.evaluate(() => {
-    const { gl, extension, lost, restored, programs, uploads, draws } = (
+    const { gl, extension, lost, restored, programs, uploads, subUploads, subPixels, lastUpdate, draws } = (
       globalThis as InstrumentedGlobal
     ).__gpuTest
     return {
@@ -81,6 +92,10 @@ export function gpuStats(worker: Worker) {
       restored,
       programs,
       uploads,
+      subUploads,
+      subPixels,
+      lastUpdate,
+      rowLength: gl.isContextLost() ? undefined : gl.getParameter(gl.UNPACK_ROW_LENGTH) as number,
       draws,
       isLost: gl.isContextLost(),
       extension: !!extension,

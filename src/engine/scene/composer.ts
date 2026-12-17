@@ -517,7 +517,7 @@ export class SceneComposer {
       if (bitmap) {
         const image = transition
           ? this.displayMain(layer.id)
-          : { pixels: bitmap.readPixels, revision: bitmap.revision }
+          : { pixels: bitmap.readPixels, revision: bitmap.revision, update: bitmap.frameUpdate() }
         result.push({
           ...rect,
           id: transition ? -layer.id : layer.id,

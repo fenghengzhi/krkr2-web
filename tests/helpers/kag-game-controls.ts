@@ -58,21 +58,46 @@ export function kagGameLinkClick(page: Page, read: (expression: string) => Promi
   }
 }
 
+/** Route checks can issue hundreds of observations. Subscribe before
+ * pressing the real console button so a fast response doesn't incur a
+ * locator polling interval. The visible numbered reply remains mandatory. */
+export async function readGameConsole(page: Page, expression: string, prefix: string, budget: number, focus = true) {
+  await expect(page.locator('#evaluate')).toBeEnabled()
+  const sent = Date.now()
+  const reply = await page.evaluate(async ({ source, prefix, budget, focus }) => {
+    const input = document.querySelector<HTMLInputElement>('#expression')!,
+      button = document.querySelector<HTMLButtonElement>('#evaluate')!,
+      logs = document.querySelector('#logs')!, start = performance.now()
+    if (button.disabled) throw new Error('Game observation console is not ready')
+    if (focus) input.focus({ preventScroll: true })
+    input.value = source
+    const pending: { observer?: MutationObserver; timer?: number } = {}
+    try {
+      return await new Promise<{ value: string; latency: number }>((resolve, reject) => {
+        pending.observer = new MutationObserver(records => {
+          for (const record of records) for (const child of record.addedNodes) {
+            const line = child instanceof HTMLParagraphElement ? child.querySelector('span')?.textContent : undefined
+            if (line?.startsWith(prefix)) resolve({ value: line.slice(prefix.length), latency: performance.now() - start })
+          }
+        })
+        pending.observer.observe(logs, { childList: true })
+        pending.timer = window.setTimeout(() => reject(new Error('Missing game console reply ' + prefix)), budget)
+        button.click()
+      })
+    } finally { pending.observer?.disconnect(); window.clearTimeout(pending.timer) }
+  }, { prefix, budget, focus, source: `${JSON.stringify(prefix)}+string(Scripts.eval(${JSON.stringify(expression)}))` })
+  const output = page.locator('#logs p span').filter({ hasText: new RegExp('^' + prefix) }).last()
+  await expect(output).toBeVisible({ timeout: Math.max(1, budget - (Date.now() - sent)) })
+  return reply
+}
+
 /** Inspect the active KAG game and click its actual rendered link rectangles. */
 export function kagGameControls(page: Page, observations: unknown[], options: { firstReadTimeout?: number } = {}) {
   let sequence = 0
   const read = async (expression: string) => {
-    const prefix = `kag-game-read-${++sequence}:`
-    await expect(page.locator('#evaluate')).toBeEnabled()
-    await page.evaluate((source) => {
-      const input = document.querySelector<HTMLInputElement>('#expression')!, button = document.querySelector<HTMLButtonElement>('#evaluate')!
-      if (button.disabled) throw new Error('Game observer is unavailable')
-      input.focus({ preventScroll: true }); input.value = source; button.click()
-    }, `${JSON.stringify(prefix)}+string(Scripts.eval(${JSON.stringify(expression)}))`)
-    const line = page.locator('#logs p span').filter({ hasText: new RegExp('^' + prefix) }).last()
-    await expect(line).toBeVisible({ timeout: sequence === 1 ? options.firstReadTimeout ?? 5000 : 5000 })
-    const value = ((await line.textContent()) ?? '').slice(prefix.length)
-    if (observations.length < 160) observations.push({ expression, value })
+    const prefix = `kag-game-read-${++sequence}:`, began = Date.now(),
+      { value, latency } = await readGameConsole(page, expression, prefix, sequence === 1 ? options.firstReadTimeout ?? 5000 : 5000)
+    if (observations.length < 160) observations.push({ expression, value, replyMs: latency, elapsedMs: Date.now() - began })
     return value
   }
   const clickLink = kagGameLinkClick(page, read, observations)

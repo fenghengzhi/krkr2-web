@@ -1,5 +1,6 @@
 import { expect, test } from '@playwright/test'
 import { originalIntroduction } from '../helpers/kag-intro-package.ts'
+import { readGameConsole } from '../helpers/kag-game-controls.ts'
 import { kagIntroSource, kagIntroStateExpression } from '../helpers/kag-intro-observation.ts'
 
 interface Reading {
@@ -22,18 +23,8 @@ for (const backend of ['asyncify', 'jspi'])
     test.skip(backend === 'jspi' && !await page.evaluate(() => 'Suspending' in WebAssembly), 'JSPI unavailable')
     const read = async (expression: string) => {
       const prefix = `intro-history-read-${++sequence}:`
-      await expect(page.locator('#evaluate')).toBeEnabled()
-      // The real console focuses its own input. Observations run only after
-      // releasing the player's key, never while relying on its pressed state.
-      await page.evaluate((source) => {
-        const field = document.querySelector<HTMLInputElement>('#expression')!,
-          button = document.querySelector<HTMLButtonElement>('#evaluate')!
-        if (button.disabled) throw new Error('Introduction observer is unavailable')
-        field.value = source; button.click()
-      }, `${JSON.stringify(prefix)}+string(Scripts.eval(${JSON.stringify(expression)}))`)
-      const line = page.locator('#logs p span').filter({ hasText: new RegExp('^' + prefix) }).last()
-      await expect(line).toBeVisible({ timeout: sequence === 1 ? 30000 : 5000 })
-      return ((await line.textContent()) ?? '').slice(prefix.length)
+      // Preserve the keyboard route's own focus. Read only after key release.
+      return (await readGameConsole(page, expression, prefix, sequence === 1 ? 30000 : 5000, false)).value
     }
     const reading = async (): Promise<Reading | undefined> => {
       const raw = await read(kagIntroStateExpression)

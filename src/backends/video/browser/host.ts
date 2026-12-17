@@ -25,7 +25,7 @@ import { VideoEncodedResources, type VideoEncodedSource, type VideoEncodedVarian
 import { VideoSampleHistory, videoSeekTime, videoSeekIndexPending, seekVideoClock, waitForClockPresentation,
   pausedSeekExcursion, pausedVisibleRetry, frameRetryTarget, positionPresentationTarget, type ClockPresentationTarget, type ClockPresentationRecovery } from './clock-seek.ts'
 import { VideoPeriod } from '../../../engine/media/video-period.ts'
-import { firstFrameRecoveryExcursion, pauseVideoForClock, recoverVideoFirstFrame } from './first-frame-recovery.ts'
+import { firstFrameRecoveryExcursion, firstFrameRecoveryPosition, pauseVideoForClock, recoverVideoFirstFrame } from './first-frame-recovery.ts'
 import { LayerReadback, layerReadbackIsEarly } from './layer-readback.ts'
 import {
   createVideoMixingSurface,
@@ -1151,7 +1151,8 @@ export class WebVideoHost {
             exact: (time) => videoPresentedFrameAt(timeline, time) === excursion.frame,
           })
         }
-        await this.seekClockPresented(movie, first, () => this.stageCurrent(stage), undefined, {
+        const opening = firstFrameRecoveryPosition(element, timeline, restoreTime)
+        await this.seekClockPresented(movie, opening, () => this.stageCurrent(stage), undefined, {
           contains: (time) => videoReportedFrameAt(timeline, time) === 0,
           exact: (time) => videoPresentedFrameAt(timeline, time) === 0,
         })

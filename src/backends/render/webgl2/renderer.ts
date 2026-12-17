@@ -7,7 +7,7 @@ export class WebGLRenderer implements Renderer {
   private status: RendererStatus = { state: 'lost', generation: 0 }
   private disposed = false
   private readonly listeners = new Set<(status: RendererStatus) => void>()
-  private readonly textures = new Map<number, { texture: WebGLTexture; revision: number }>()
+  private readonly textures = new Map<number, { texture: WebGLTexture; revision: number; width: number; height: number }>()
   private readonly lost = (event: Event) => {
     if (this.disposed) return
     event.preventDefault()
@@ -142,26 +142,35 @@ export class WebGLRenderer implements Renderer {
       if (!cached) {
         const texture = gl.createTexture()
         if (!texture) throw new Error('Could not allocate a WebGL texture')
-        cached = { texture, revision: -1 }
+        cached = { texture, revision: -1, width: 0, height: 0 }
         this.textures.set(layer.id, cached)
-      }
-      gl.bindTexture(gl.TEXTURE_2D, cached.texture)
-      if (cached.revision !== layer.revision) {
+        gl.bindTexture(gl.TEXTURE_2D, texture)
         gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST)
         gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST)
         gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE)
         gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE)
-        gl.texImage2D(
-          gl.TEXTURE_2D,
-          0,
-          gl.RGBA,
-          layer.pixels.width,
-          layer.pixels.height,
-          0,
-          gl.RGBA,
-          gl.UNSIGNED_BYTE,
-          layer.pixels.data,
-        )
+      } else gl.bindTexture(gl.TEXTURE_2D, cached.texture)
+      const { pixels, update } = layer,
+        allocated = cached.width === pixels.width && cached.height === pixels.height
+      if (!allocated || cached.revision !== layer.revision) {
+        const area = allocated && update?.from === cached.revision ? update.area : undefined
+        if (area && Number.isInteger(area.x) && Number.isInteger(area.y) && Number.isInteger(area.width) &&
+            Number.isInteger(area.height) && area.x >= 0 && area.y >= 0 && area.width > 0 && area.height > 0 &&
+            area.x + area.width <= pixels.width && area.y + area.height <= pixels.height) {
+          // Upload straight from the original rows, including a clipped
+          // glyph's first column. The next layer may have a different pitch.
+          const offset = (area.y * pixels.width + area.x) * 4
+          gl.pixelStorei(gl.UNPACK_ROW_LENGTH, pixels.width)
+          try {
+            gl.texSubImage2D(gl.TEXTURE_2D, 0, area.x, area.y, area.width, area.height,
+              gl.RGBA, gl.UNSIGNED_BYTE, pixels.data, offset)
+          } finally { gl.pixelStorei(gl.UNPACK_ROW_LENGTH, 0) }
+        } else {
+          gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, pixels.width, pixels.height, 0,
+            gl.RGBA, gl.UNSIGNED_BYTE, pixels.data)
+          cached.width = pixels.width
+          cached.height = pixels.height
+        }
         cached.revision = layer.revision
       }
       gl.scissor(

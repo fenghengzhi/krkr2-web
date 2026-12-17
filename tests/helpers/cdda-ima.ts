@@ -10,6 +10,18 @@ interface AdpcmRecording {
     data: { offset: number; bytes: number } }
 }
 export const adpcmCodecs = ['IMA', 'Microsoft ADPCM'] as const
+/** Resample the independent FFmpeg PCM in the actual device interval.
+ * Preserve INDEX 01 and the partial final sector. The source clock comes
+ * from an earlier inspect reply, never from fitting the captured signal. */
+export function discOutputWindow(raw: Buffer, channels: number, channel: number, start: number, frames: number,
+  sourcePosition: number, deviceRate: number, length: number): Float32Array {
+  const sample = (index: number) => raw.readInt16LE(((start + index) * channels + channel % channels) * 2) / 32768
+  return Float32Array.from({ length }, (_, i) => {
+    const position = (sourcePosition + i * 44100 / deviceRate) % frames,
+      first = Math.floor(position), fraction = position - first
+    return sample(first) * (1 - fraction) + sample((first + 1) % frames) * fraction
+  })
+}
 type AdpcmCodec = typeof adpcmCodecs[number]
 export function adpcmReference(codec: AdpcmCodec) {
   const microsoft = codec === 'Microsoft ADPCM', samplesPerBlock = microsoft ? 500 : 505,

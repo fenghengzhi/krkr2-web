@@ -167,6 +167,12 @@ export class AudioMixer {
     return voice.gains = { volume, volume2, pan, globalVolume: this.globalVolume, focusVolume,
       ...waveAudioGains(volume, volume2, this.globalVolume, pan, this.waveMuted, this.waveMuteVolume) }
   }
+  /** Device resampling needs the fractional playhead. Script snapshots
+   * keep their original integral samplePosition. */
+  sourcePosition(id: number): number {
+    const voice = this.get(id)
+    return voice.bufferReleased ? 0 : voice.settings.position
+  }
   snapshot(id: number): SoundSnapshot {
     const voice = this.get(id),
       asset = voice.asset
@@ -836,6 +842,11 @@ export class AudioMixer {
    * Integer samples and ordinary sequential runs allocate no preview state. */
   private interpolationNeighbor(voice: Voice): number | undefined {
     const position = voice.settings.position, next = Math.ceil(position), asset = voice.asset!
+    // A virtual CD loops the selected track, including any partial final
+    // sector. Interpolate into its first sample, never the adjacent track
+    // or a held tail. The stream preflight must acquire the head page too.
+    if (voice.kind === 'cdda' && !voice.sourcePipeline && !asset.loops.links.length)
+      return voice.settings.looping && next !== position && next === asset.sampleCount ? 0 : undefined
     if (voice.kind !== 'wave' || next === position || voice.sourcePipeline ||
         next < Math.min(this.link(voice)?.from ?? asset.sampleCount, asset.sampleCount)) return
     // Reuse one tiny snapshot even for deliberately very short looping tones.
