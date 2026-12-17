@@ -1,5 +1,6 @@
 import type {
   FrameLayer,
+  FrameProjection,
   Renderer,
   RendererReadiness,
   RendererStatus,
@@ -23,6 +24,7 @@ interface PendingFrame {
   layers: FrameLayer[]
   width: number
   height: number
+  projection?: FrameProjection
 }
 
 class DeferredWindowRenderer implements Renderer {
@@ -134,9 +136,9 @@ class DeferredWindowRenderer implements Renderer {
     })
   }
 
-  present(layers: FrameLayer[], width: number, height: number): boolean {
+  present(layers: FrameLayer[], width: number, height: number, _windowId?: number, projection?: FrameProjection): boolean {
     if (this.disposed) return false
-    this.frame = { layers, width, height }
+    this.frame = { layers, width, height, projection: projection && { ...projection } }
     return this.flush()
   }
 
@@ -154,12 +156,13 @@ class DeferredWindowRenderer implements Renderer {
     try {
       // Complete initial setup without waiting for the VM's first composition.
       // On recovery this direct replay can also resume a paused VM.
-      const frame = this.frame ?? { layers: [], width: 1, height: 1 }
+      const frame: PendingFrame = this.frame ?? { layers: [], width: 1, height: 1 }
       const result = renderer.present(
         frame.layers,
         frame.width,
         frame.height,
         this.identity.windowId,
+        frame.projection,
       )
       if (this.disposed || this.renderer !== renderer) return false
       if (result !== false) {
@@ -345,8 +348,8 @@ export class WorkerWindowSurfaces implements Renderer {
     return this.renderers.waitWindowReady(windowId)
   }
 
-  present(layers: FrameLayer[], width: number, height: number, windowId = 0): void | boolean {
-    return this.renderers.present(layers, width, height, windowId)
+  present(layers: FrameLayer[], width: number, height: number, windowId = 0, projection?: FrameProjection): void | boolean {
+    return this.renderers.present(layers, width, height, windowId, projection)
   }
 
   subscribe(listener: (status: RendererStatus) => void): () => void {

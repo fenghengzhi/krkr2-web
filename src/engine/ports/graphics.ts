@@ -18,6 +18,13 @@ export interface Rect {
   width: number
   height: number
 }
+/** Finish the layer tree in primary pixels, then sample the complete image
+ * into this destination in Window pixels. Clipping happens after scaling. */
+export interface FrameProjection extends Rect {
+  sourceWidth: number
+  sourceHeight: number
+  smooth: boolean
+}
 export interface FrameLayer extends Rect {
   id: number
   pixels: Pixels
@@ -48,7 +55,7 @@ export interface Renderer {
    * without host surface identities use the explicit headless epoch zero. */
   windowSurfaceEpoch?(windowId: number): number | undefined
   /** false means the frame was not presented and must remain dirty. */
-  present(layers: FrameLayer[], width: number, height: number, windowId?: number): void | boolean
+  present(layers: FrameLayer[], width: number, height: number, windowId?: number, projection?: FrameProjection): void | boolean
   /** Delivers the current status immediately, then any changes. */
   subscribe?(listener: (status: RendererStatus) => void): () => void
   retry?(): void

@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { BrowserWindowSurfaces } from '../../src/player/window-surfaces.ts'
 import { WorkerWindowSurfaces } from '../../src/workers/window-surfaces.ts'
-import type { FrameLayer, Renderer, RendererStatus } from '../../src/engine/ports/graphics.ts'
+import type { FrameLayer, FrameProjection, Renderer, RendererStatus } from '../../src/engine/ports/graphics.ts'
 import type {
   WindowSurfaceIdentity,
   WindowSurfaceReply,
@@ -73,14 +73,14 @@ const attach = (windowId = 1, surfaceEpoch = 1, generation = 7): WindowSurfaceRe
 })
 
 class FakeRenderer implements Renderer {
-  readonly frames: { layers: FrameLayer[]; width: number; height: number; windowId?: number }[] = []
+  readonly frames: { layers: FrameLayer[]; width: number; height: number; windowId?: number; projection?: FrameProjection }[] = []
   readonly listeners = new Set<(status: RendererStatus) => void>()
   status: RendererStatus = { state: 'restoring', generation: 0 }
   disposals = 0
   retries = 0
   autoReady = true
-  present(layers: FrameLayer[], width: number, height: number, windowId?: number): boolean {
-    this.frames.push({ layers, width, height, windowId })
+  present(layers: FrameLayer[], width: number, height: number, windowId?: number, projection?: FrameProjection): boolean {
+    this.frames.push({ layers, width, height, windowId, ...(projection && { projection }) })
     if (this.autoReady && this.status.state === 'restoring') this.publish('ready')
     return this.status.state === 'ready'
   }
@@ -132,6 +132,28 @@ test('draw-device recreation replays only its retained Window frame on the same 
     assert.deepEqual(made[2]!.renderer.frames.at(-1), { layers, width: 2, height: 1, windowId: 1 })
   } finally { surfaces.dispose() }
   assert.deepEqual(made.map(({ renderer }) => renderer.disposals), [1, 1, 1])
+})
+
+test('pending and recreated surfaces retain the captured projection until a direct frame replaces it', () => {
+  const port = new FakePort(), made: FakeRenderer[] = []
+  const surfaces = new WorkerWindowSurfaces(port.port, 7, { createRenderer() {
+    const renderer = new FakeRenderer(); made.push(renderer); return renderer
+  } })
+  try {
+    surfaces.openWindow(1)
+    const projection = { x: -4, y: 2, width: 36, height: 20, sourceWidth: 18, sourceHeight: 10, smooth: true },
+      original = { ...projection }
+    assert.equal(surfaces.present([], 32, 20, 1, projection), false)
+    projection.x = 100
+    projection.smooth = false
+    port.receive(attach(1))
+    assert.deepEqual(made[0]!.frames.at(-1)?.projection, original)
+    surfaces.recreateWindow(1)
+    assert.deepEqual(made[1]!.frames.at(-1)?.projection, original)
+    assert.equal(surfaces.present([], 18, 10, 1), true)
+    surfaces.recreateWindow(1)
+    assert.deepEqual(made[2]!.frames.at(-1), { layers: [], width: 18, height: 10, windowId: 1 })
+  } finally { surfaces.dispose() }
 })
 
 test('output recreation tolerates synchronous reentry and retirement without a second renderer or late resurrection', () => {

@@ -7,7 +7,10 @@ function wheelAxisState(){return [global.wheelPhase,kag.currentLabel,kag.mainCon
  kag.mainConductor.curPos,kag.mainConductor.status,int(kag.clickWaiting),kag.mainConductor.lastTagName,
  int(kag.historyLayer.visible)].join("|");}
 function wheelAxisHistory(){var h=kag.historyLayer,lines=[];
- for(var i=0;i<h.dataLines;i++)lines.add(string(h.getLine(i)));return lines.join("\n");}
+ // Before dispInit opens History, the last ring slot is still being written.
+ for(var i=0;i<h.dataLines-1;i++)lines.add(string(h.getLine(i)));
+ if(h.dataLines)lines.add(h.visible?string(h.getLine(h.dataLines-1)):h.currentLine);
+ return lines.join("\n");}
 Debug.message("wheel-axis-ready");
 `
 

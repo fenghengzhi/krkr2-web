@@ -1,7 +1,28 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { firstFrameRecoveryExcursion, firstFrameRecoveryPosition, pauseVideoForClock, recoverVideoFirstFrame } from '../../src/backends/video/browser/first-frame-recovery.ts'
+import { firstFrameRecoveryExcursion, firstFrameRecoveryPosition, holdInitialVideoClock, pauseVideoForClock, recoverVideoFirstFrame } from '../../src/backends/video/browser/first-frame-recovery.ts'
 import type { VideoTimeline } from '../../src/engine/ports/video.ts'
+
+test('a frozen opening before the first addressable MP4 picture waits for presentation after loadeddata', () => {
+  const first = 1000 / 6, video = {
+    currentTime: 0, paused: true, seeking: false,
+    seekable: { length: 1, start: () => .166667, end: () => 1.34 },
+  }
+  assert.equal(holdInitialVideoClock(video, first, 0), true)
+  assert.equal(holdInitialVideoClock({ ...video, seekable: { ...video.seekable, end: () => 6.166666 } }, first, 0), true)
+  assert.equal(holdInitialVideoClock({ ...video, currentTime: .125 }, first, .125), true)
+  for (const target of [undefined, .1, .166667, 1, NaN, -1])
+    assert.equal(holdInitialVideoClock(video, first, target), false)
+  for (const time of [0, -1, undefined, NaN, Infinity])
+    assert.equal(holdInitialVideoClock(video, time, 0), false)
+  for (const change of [{ paused: false }, { seeking: true }, { currentTime: .166667 }])
+    assert.equal(holdInitialVideoClock({ ...video, ...change }, first, 0), false)
+  video.seekable.length = 0
+  assert.equal(holdInitialVideoClock(video, first, 0), true)
+  video.seekable.length = 1
+  video.seekable.start = () => 0
+  assert.equal(holdInitialVideoClock(video, first, 0), false)
+})
 
 test('first-frame restoration leaves the already-presented sample only when its stopped clock needs to return', () => {
   const timeline: VideoTimeline = { times: [43, 83, 123, 163], duration: 203, frameDuration: 40,

@@ -41,6 +41,7 @@ for (const name of [
   'converted-loop-controls',
   'cue-callback-barrier',
   'switch-pause-clock',
+  'switch-opening-clock',
   'switch-audio-duration',
   'public-seek-index',
   'paused-layer-recovery',
@@ -63,7 +64,9 @@ for (const name of [
     await page.route('**/video-host-lifetime.mp4', (route) =>
       route.fulfill({
         contentType: 'video/mp4',
-        body: readFileSync(name === 'switch-pause-clock' || name === 'switch-audio-duration'
+        body: readFileSync(name === 'switch-opening-clock'
+          ? resolve('out/verification/video-tracks/numbered-interleaved.mp4')
+          : name === 'switch-pause-clock' || name === 'switch-audio-duration'
           ? resolve('out/verification/video-tracks/numbered-multitrack.mp4')
           : new URL(name === 'converted-loop-controls' ? '../fixtures/video/colors-sound.mp4' :
             '../fixtures/video/colors.mp4', import.meta.url)),
@@ -85,7 +88,7 @@ for (const name of [
     expect(result.revokedUrls).toBe(result.createdUrls)
     expect(result.connected).toBe(
       name === 'cue-callback-barrier' ? 5 : ['switch-pause-clock', 'switch-audio-duration'].includes(name) ? 3 :
-        ['shutdown-failure', 'supersede-first-frame', 'cancel-failure', 'hidden-first-frames', 'public-seek-index'].includes(name) ? 2 : 1,
+        ['shutdown-failure', 'supersede-first-frame', 'cancel-failure', 'hidden-first-frames', 'public-seek-index', 'switch-opening-clock'].includes(name) ? 2 : 1,
     )
     expect(result.observerCloses).toBe(1)
     expect([
@@ -102,6 +105,7 @@ for (const name of [
       expect(result.cueEvidence).toHaveLength(3)
     }
     if (name === 'switch-pause-clock') expect(result.switchEvidence).toHaveLength(5)
+    if (name === 'switch-opening-clock') expect(result.switchEvidence).toHaveLength(1)
     if (name === 'switch-audio-duration') expect(result.switchEvidence).toHaveLength(2)
     if (name === 'public-seek-index') expect(result.switchEvidence).toHaveLength(3)
     if (name === 'paused-layer-recovery') expect(result.switchEvidence).toHaveLength(2)

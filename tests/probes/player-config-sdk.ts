@@ -8,6 +8,7 @@ import { expectedVideoSegments, videoSegmentSource } from '../helpers/video-segm
 import { patchCaseExpected, patchCaseFiles, patchCaseSource } from '../helpers/patch-case.ts'
 import { launcherExpected, launcherFiles, launcherTraceSource } from '../helpers/launcher-map.ts'
 import { cdVolumeExpected, cdVolumeSource } from '../helpers/cd-volume-options.ts'
+import { drawOptionsExpected, drawOptionsSource } from '../helpers/draw-options.ts'
 
 assert.equal(process.env.GITHUB_ACTIONS, 'true')
 assert.equal(process.env.RUNNER_ENVIRONMENT, 'github-hosted')
@@ -80,6 +81,9 @@ const cases: ConfigCase[] = [
   { id: 'cd-volume', args: [], directory: 'Profiles', configs: {
     'krkr.cf': defaults + 'cdvol=mixer\r\n', 'Profiles/krkr.cfu': 'cdvol=DIRECT\r\n',
   }, expected: { ...common }, modes: 'global:0:1|star|1|73', cacheLimit: 1048576 },
+  { id: 'draw-options', args: [], directory: 'Profiles', configs: {
+    'krkr.cf': defaults + 'dbstyle=gdi\r\n', 'Profiles/krkr.cfu': 'dbstyle=d3d\r\n',
+  }, expected: { ...common }, modes: 'global:0:1|star|1|73', cacheLimit: 1048576 },
 ]
 const script = (id: string) => String.raw`
 System.exitOnNoWindowStartup=false;System.exitOnWindowClose=false;
@@ -91,6 +95,7 @@ ${id === 'embedded-empty' ? videoSegmentSource : ''}
 ${id === 'embedded-empty' ? patchCaseSource : ''}
 ${id === 'launcher-map' ? launcherTraceSource : ''}
 ${id === 'cd-volume' ? cdVolumeSource : ''}
+${id === 'draw-options' ? drawOptionsSource : ''}
 record("start");
 System.exceptionHandler=function(e){record("fatal|"+e.message.escape());System.exit();return true;};
 try{
@@ -110,6 +115,7 @@ try{
  ${id === 'embedded-empty' ? 'record("patch-search|"+patchCaseTrace());' : ''}
  ${id === 'launcher-map' ? 'record("launcher|"+launcherTrace());' : ''}
  ${id === 'cd-volume' ? 'record("cd-volume|"+cdVolumeReport());' : ''}
+ ${id === 'draw-options' ? 'record("draw-options|"+drawOptionsReport());' : ''}
  var proof=${JSON.stringify('config-proof:' + id + '|')}+argument("-route")+"|"+argument("-datapath");
  [proof].save(System.dataPath+"config-proof.txt");
  record("saved|"+[].load(System.dataPath+"config-proof.txt")[0]);record("done");
@@ -216,7 +222,8 @@ if (process.argv[2] === 'inspect-stock') {
       ...(observeScriptModes ? [`modes|${item.modes}`] : []), ...(item.id === 'embedded-empty'
       ? ['segments|' + expectedVideoSegments, 'patch-search|' + patchCaseExpected] : []),
       ...(item.id === 'launcher-map' ? ['launcher|' + launcherExpected] : []),
-      ...(item.id === 'cd-volume' ? ['cd-volume|' + cdVolumeExpected] : []), `saved|${expectedProof}`, 'done']
+      ...(item.id === 'cd-volume' ? ['cd-volume|' + cdVolumeExpected] : []),
+      ...(item.id === 'draw-options' ? ['draw-options|' + drawOptionsExpected] : []), `saved|${expectedProof}`, 'done']
     let expected = [...prefix, ...(item.cacheLimit === 'auto' ? ['<host automatic cache observations>'] : cacheRows(item.cacheLimit)), ...suffix]
     try {
       processState = JSON.parse(readFileSync(resolve(directory, 'sdk-process.json'), 'utf8').replace(/^\ufeff/, ''))

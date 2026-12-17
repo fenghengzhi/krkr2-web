@@ -1,5 +1,6 @@
 import type {
   FrameLayer,
+  FrameProjection,
   Renderer,
   RendererReadiness,
   RendererStatus,
@@ -219,11 +220,11 @@ export class WindowRendererRegistry implements Renderer {
   }
 
   /** Missing/zero IDs represent no surface, never an implicit current Window. */
-  present(layers: FrameLayer[], width: number, height: number, windowId = 0): void | boolean {
+  present(layers: FrameLayer[], width: number, height: number, windowId = 0, projection?: FrameProjection): void | boolean {
     const entry = this.windows.get(windowId)
     if (this.disposed || !entry?.renderer || entry.opening || !this.drawable(entry)) return false
     try {
-      const result = entry.renderer.present(layers, width, height, windowId)
+      const result = entry.renderer.present(layers, width, height, windowId, projection)
       return this.current(windowId, entry) && this.drawable(entry) ? result : false
     } catch (error) {
       this.fail(windowId, entry, error)

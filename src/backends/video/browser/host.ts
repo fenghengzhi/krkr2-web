@@ -25,7 +25,7 @@ import { VideoEncodedResources, type VideoEncodedSource, type VideoEncodedVarian
 import { VideoSampleHistory, videoSeekTime, videoSeekIndexPending, seekVideoClock, waitForClockPresentation,
   pausedSeekExcursion, pausedVisibleRetry, frameRetryTarget, positionPresentationTarget, type ClockPresentationTarget, type ClockPresentationRecovery } from './clock-seek.ts'
 import { VideoPeriod } from '../../../engine/media/video-period.ts'
-import { firstFrameRecoveryExcursion, firstFrameRecoveryPosition, pauseVideoForClock, recoverVideoFirstFrame } from './first-frame-recovery.ts'
+import { firstFrameRecoveryExcursion, firstFrameRecoveryPosition, holdInitialVideoClock, pauseVideoForClock, recoverVideoFirstFrame } from './first-frame-recovery.ts'
 import { LayerReadback, layerReadbackIsEarly } from './layer-readback.ts'
 import {
   createVideoMixingSurface,
@@ -996,14 +996,14 @@ export class WebVideoHost {
           presented = false,
           settled = false
         let callback: number | undefined, registration = 0
-        let cancelTimeout = () => {}
+        let cancelTimeout = () => {}, cancelIndexWait = () => {}, holdingInitialClock = false, waitedForOpening = false
         const resumeRecovery = () => movie.firstFrameRecovery?.resume()
         const done = (error?: unknown) => {
           if (settled) return
           settled = true
           const failures: unknown[] = error === undefined ? [] : [error]
           let pause: Promise<void> | undefined
-          for (const release of [cancelTimeout,
+          for (const release of [cancelTimeout, () => cancelIndexWait(),
             () => { if (callback !== undefined) movie.element.cancelVideoFrameCallback(callback) },
             () => movie.abort.signal.removeEventListener('abort', cancel),
             () => {
@@ -1069,7 +1069,8 @@ export class WebVideoHost {
               containerStyle: { display: container.display, visibility: container.visibility, opacity: container.opacity },
               presentedTime: movie.presentedTime, presentedFrames: movie.presentedFrames,
               independentTime: element.dataset.presentedTime, independentFrames: element.dataset.presentedFrames,
-              initialSampleSeek, recoveryStarted: recovered, recoveryReplayed: movie.firstFrameRecovery?.replayed,
+              initialSampleSeek, holdingInitialClock, waitedForOpening, replacementSeconds,
+              recoveryStarted: recovered, recoveryReplayed: movie.firstFrameRecovery?.replayed,
               autoplayDenied: movie.firstFrameRecovery?.denied,
               quality: quality && { total: quality.totalVideoFrames, dropped: quality.droppedVideoFrames,
                 creationTime: quality.creationTime } }
@@ -1086,16 +1087,28 @@ export class WebVideoHost {
           if (!movie.element.isConnected || style.visibility !== 'visible' || style.display === 'none' ||
               rect.width <= 0 || rect.height <= 0) ensurePrivatePresentation()
           requestPresentation()
-          void this.wait(movie, 'loadeddata', () => element.readyState >= 2, () => {
-            element.src = movie.url
-            element.load()
-          }).then(async () => {
+          const afterLoad = async (): Promise<void> => {
             if (settled) return
             const first = movie.timeline?.times[0], start = element.currentTime
+            // During the original open the native callback can follow
+            // loadeddata by one display tick. Give it one index check before
+            // an irreversible seek. A replacement must keep the old clock.
+            const frozen = stage.previous ? replacementSeconds : waitedForOpening ? undefined : 0
+            holdingInitialClock = !presented && holdInitialVideoClock(element, first, frozen)
+            if (holdingInitialClock) {
+              waitedForOpening = true
+              // Keep the real request armed. A replacement can resume
+              // startup seeking if its index grows to include the old clock.
+              // The same deadline and cancellation own this wait too.
+              loaded = true
+              cancelIndexWait = this.timeouts.start(100, () => { void afterLoad().catch(done) })
+              return
+            }
             if (!presented && first !== undefined && first > start * 1000 && element.paused) {
               // An MP4 edit may start the video after its audio. At the original
               // clock there is no picture to submit. Seek the private staged
               // element to the first sample while its real callback is armed.
+              loaded = false
               restoreTime = start
               await this.seek(movie, first)
               if (settled) return
@@ -1123,7 +1136,11 @@ export class WebVideoHost {
               element.addEventListener('canplaythrough', resumeRecovery)
             }
             complete()
-          }).catch(done)
+          }
+          void this.wait(movie, 'loadeddata', () => element.readyState >= 2, () => {
+            element.src = movie.url
+            element.load()
+          }).then(afterLoad).catch(done)
         } catch (error) {
           done(error)
         }

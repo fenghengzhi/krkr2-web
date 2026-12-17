@@ -34,7 +34,7 @@ export function createProgram(gl: WebGL2RenderingContext): GpuProgram {
     const fragment = compile(
       gl.FRAGMENT_SHADER,
       `#version 300 es
-      precision mediump float; uniform sampler2D image; uniform float opacity; uniform int layerType; in vec2 uv; out vec4 color;
+      precision highp float; uniform highp sampler2D image; uniform float opacity; uniform int layerType; in vec2 uv; out vec4 color;
       void main() { color = texture(image, uv); if(layerType==1) color.a=1.; if(layerType==12)color.rgb*=opacity; color.a *= opacity; }`,
     )
     program = gl.createProgram()

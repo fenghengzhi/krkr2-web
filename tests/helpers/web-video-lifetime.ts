@@ -20,6 +20,7 @@ export type WebVideoLifetimeCase =
   | 'converted-loop-controls'
   | 'cue-callback-barrier'
   | 'switch-pause-clock'
+  | 'switch-opening-clock'
   | 'switch-audio-duration'
   | 'public-seek-index'
   | 'paused-layer-recovery'
@@ -71,6 +72,7 @@ export async function exerciseWebVideoLifetime(name: WebVideoLifetimeCase, bytes
   const switchEvidence: unknown[] = [],
     playClocks: Array<{ element: HTMLMediaElement; position: number }> = []
   const partialIndex: { element?: HTMLMediaElement; reads: number; presented: boolean } = { reads: 0, presented: false }
+  const opening = { reads: 0, writes: [] as number[], first: .166667 }
   let holdReceipt = false
   const originalCreate = document.createElement,
     originalUrl = URL.createObjectURL,
@@ -130,9 +132,22 @@ export async function exerciseWebVideoLifetime(name: WebVideoLifetimeCase, bytes
     activate() {},
     connectMedia(element: HTMLMediaElement) {
       if (failAudioConnect) { failAudioConnect = false; throw new Error('selected-audio-connect') }
-      if (name === 'switch-pause-clock' || name === 'switch-audio-duration') element.muted = true
+      if (name === 'switch-pause-clock' || name === 'switch-audio-duration' || name === 'switch-opening-clock') element.muted = true
       audio.add(element)
       connected++
+      if (name === 'switch-opening-clock' && connected === 2) {
+        // Reproduce the archived Firefox range on a real replacement.
+        // Only the declared range and forwarding of an actual callback
+        // are controlled. The old graph's clock must really be zero.
+        Object.defineProperty(element, 'seekable', { configurable: true, get() {
+          opening.reads++
+          return { length: 1, start: () => opening.first, end: () => opening.reads < 2 ? 1.34 : 6.166666 }
+        } })
+        const clock = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, 'currentTime')!
+        Object.defineProperty(element, 'currentTime', { configurable: true,
+          get: () => clock.get!.call(element),
+          set(value: number) { opening.writes.push(value); clock.set!.call(element, value) } })
+      }
       if (name === 'switch-pause-clock' && connected >= 2) {
         partialIndex.element = element
         partialIndex.presented = false
@@ -402,6 +417,43 @@ export async function exerciseWebVideoLifetime(name: WebVideoLifetimeCase, bytes
           switchEvidence.push({ phase: 'superseded-and-closed', position: newer.snapshot!.position, writes: writes.slice() })
         }
       }
+    } else if (name === 'switch-opening-clock') {
+      const timeline = await readVideoTimeline(bytes)
+      if (!timeline || timeline.audioStreams !== 2 || Math.abs(timeline.times[0]! - 1000 / 6) > .001)
+        throw new Error('Expected two real audio tracks and an initial one-sixth second edit')
+      const settings = { ...defaultVideoSettings(), visible: true }
+      await send({ op: 'open', id: 7, epoch: 1, name: 'edited.mp4', bytes, timeline, settings })
+      await send({ op: 'pause', id: 7, epoch: 1 })
+      const first = node.querySelector<HTMLVideoElement>('video')!,
+        picture = (video: HTMLVideoElement) => {
+          const context = new OffscreenCanvas(video.videoWidth, video.videoHeight).getContext('2d', { willReadFrequently: true })!
+          context.drawImage(video, 0, 0)
+          return context.getImageData(0, 0, video.videoWidth, video.videoHeight).data
+        }, original = picture(first)
+      check(first.currentTime === 0 && first.paused && original.length === 64 * 48 * 4,
+        'The original decoder did not retain the zero clock and opening picture')
+      holdFrames = true
+      let committed = false
+      const switching = send({ op: 'set', id: 7, epoch: 2, settings: { ...settings, enabledAudioStream: 1 } })
+        .then(value => { committed = true; return value })
+      await Promise.race([until(() => held.size === 1 && opening.reads >= 2), switching])
+      check(!committed && !opening.writes.length && first.currentTime === 0 && first.isConnected &&
+        audio.size === 2 && urls.size === 2, 'A partial index moved or retired the paused graph before presentation')
+      const [id, heldFrame] = [...held.entries()][0]!
+      check(heldFrame.metadata.presentedFrames > 0 && Math.abs(heldFrame.metadata.mediaTime - 1 / 6) < .00001,
+        'The retained replacement callback did not present the opening picture')
+      holdFrames = false
+      held.delete(id); frames.delete(id)
+      heldFrame.callback(heldFrame.now, heldFrame.metadata)
+      const selected = await switching, second = node.querySelector<HTMLVideoElement>('video')!,
+        replacement = picture(second)
+      check(second !== first && second.paused && second.currentTime === 0 && !second.seeking &&
+        !opening.writes.length && selected.snapshot?.enabledAudioStream === 1 && selected.snapshot.status === 'pause' &&
+        selected.snapshot.position === 0 && replacement.length === original.length &&
+        original.every((value, at) => value === replacement[at]) &&
+        audio.size === 1 && urls.size === 1 && !frames.size, 'The switched decoder lost the exact clock, pixels or resource ownership')
+      switchEvidence.push({ phase: 'initial-empty-edit', ...opening, selected: selected.snapshot,
+        presented: heldFrame.metadata, comparedBytes: original.length })
     } else if (name === 'switch-audio-duration') {
       const timeline = await readVideoTimeline(bytes)
       if (!timeline || timeline.audioStreams !== 2 || timeline.videoStreams !== 1)

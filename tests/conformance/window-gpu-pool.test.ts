@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import type { FrameLayer, Renderer, RendererStatus } from '../../src/engine/ports/graphics.ts'
+import type { FrameLayer, FrameProjection, Renderer, RendererStatus } from '../../src/engine/ports/graphics.ts'
 import { WindowGpuPool } from '../../src/backends/render/webgl2/window-pool.ts'
 
 type Bitmap = ImageBitmap & { frame: number; consumed: boolean; closes: number }
@@ -16,10 +16,14 @@ function fixture() {
     status = { state, generation: status.generation + 1 }
     for (const listener of [...listeners]) listener({ ...status })
   }
-  const renderer: Renderer = {
+  const projections: (FrameProjection | undefined)[] = []
+  let primaryReleases = 0
+  const renderer: Renderer & { releasePrimary(): void } = {
+    releasePrimary() { primaryReleases++ },
     subscribe(listener) { listeners.add(listener); listener({ ...status }); return () => { listeners.delete(listener) } },
-    present(layers) {
+    present(layers, _width, _height, _windowId, projection) {
       if (status.state === 'lost' || status.state === 'failed') return false
+      projections.push(projection)
       latest = layers[0]?.id ?? 0
       onDraw?.()
       if (status.state === 'restoring') emit('ready')
@@ -64,12 +68,35 @@ function fixture() {
     return { adapter, state, statuses }
   }
   return { pool, output, emit, bitmaps, disposed: () => disposed,
+    projections, primaryReleases: () => primaryReleases,
     retries: () => retries, retryFailure: (value: boolean) => { failRetry = value },
     captureFailure: (value: boolean) => { failCapture = value },
     onDraw: (value: (() => void) | undefined) => { onDraw = value },
     disposalFailure: (value: Error) => { disposalError = value },
     listeners: () => listeners.size }
 }
+
+test('the shared primary plane survives direct overlays until the last buffered output retires', () => {
+  const f = fixture(), a = f.output(), b = f.output(), overlay = f.output(),
+    smooth = { x: -2, y: 0, width: 4, height: 4, sourceWidth: 1, sourceHeight: 1, smooth: true },
+    point = { ...smooth, smooth: false }
+  try {
+    assert.equal(a.adapter.present(frame(1), 2, 4, 1, smooth), true)
+    assert.equal(b.adapter.present(frame(2), 2, 4, 2, point), true)
+    assert.equal(overlay.adapter.present(frame(3), 1, 1), true)
+    assert.deepEqual(f.projections, [smooth, point, undefined])
+    a.adapter.dispose()
+    assert.equal(f.primaryReleases(), 0)
+    assert.equal(b.adapter.present(frame(4), 1, 1), true)
+    assert.equal(f.primaryReleases(), 1)
+    assert.deepEqual(overlay.state.frames, [3])
+    assert.equal(b.adapter.present(frame(5), 2, 4, 2, smooth), true)
+    b.adapter.dispose()
+    assert.equal(f.primaryReleases(), 2)
+    assert.equal(overlay.adapter.present(frame(6), 1, 1), true)
+    assert.equal(f.primaryReleases(), 2)
+  } finally { f.pool.dispose() }
+})
 
 test('one shared GPU commits eight independent Window outputs and retiring one preserves survivors', () => {
   const f = fixture(), outputs = Array.from({ length: 8 }, () => f.output())

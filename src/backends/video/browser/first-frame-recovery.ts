@@ -4,6 +4,19 @@ import { videoFrameAt, videoPresentedFrameAt, videoSampleStarted } from '../../.
 type StartupVideo = Pick<HTMLVideoElement, 'paused' | 'ended' | 'muted' | 'readyState' | 'play' | 'pause' |
   'getVideoPlaybackQuality'> & Pick<EventTarget, 'addEventListener' | 'removeEventListener'>
 
+/** An MP4 with an initial empty edit can expose a paused zero clock even
+ * though the earliest settable time is the first picture (e.g. 1/6 s).
+ * Moving that replacement decoder would lose the only exact handoff clock.
+ * The frame callback must still prove presentation at the retained clock. */
+export function holdInitialVideoClock(video: Pick<HTMLMediaElement, 'currentTime' | 'paused' | 'seeking' | 'seekable'>,
+  firstMilliseconds: number | undefined, replacementSeconds: number | undefined): boolean {
+  if (replacementSeconds === undefined || firstMilliseconds === undefined ||
+      !Number.isFinite(firstMilliseconds) || !(replacementSeconds >= 0 && replacementSeconds * 1000 < firstMilliseconds) ||
+      !video.paused || video.seeking || video.currentTime !== replacementSeconds) return false
+  const ranges = video.seekable
+  return !ranges.length || ranges.start(0) > replacementSeconds
+}
+
 /** Enter a sample away from a fractional-microsecond edge. Both rounding
  * directions must remain in the selected sample for an interior address. */
 function privateSamplePosition(video: Pick<HTMLMediaElement, 'seekable'>,

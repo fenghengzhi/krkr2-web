@@ -1,5 +1,7 @@
 # 当前实现范围
 
+第 238 批按游戏原尺寸合成图层，再整体缩放。支持 `-dbstyle`、`-usedb=yes` 和 `-smoothzoom=no`。绘图后端仍为 WebGL 或 CPU 合成。换配音时，若首幅画面晚于零且无法跳回零时刻，会等待新播放器在原位置提交画面。改动待托管验证。[238 使用范围与限制](../decisions/238-scaled-chapters-and-opening-frames.md)
+
 第 237 批支持 `-laxtimer`、`-wheel`、`-controlime` 和 `-cdvol`。定时器在脚本启动前读取选项，滚轮和输入法在创建第一个窗口时读取。浏览器使用画布滚轮事件和文本输入提示。虚拟光驱采用混音音量，不改系统音量。改动待托管验证。[237 生效时间与限制](../decisions/237-window-input-timers-and-disc-volume.md)
 
 第 236 批可以从 ZIP、分卷存档和浏览器备份恢复选中的文件，保留其他槽位和设置。每个槽所需的配套文件由玩家选择。窗口返回前台时，可请求恢复曾运行的音频设备，保留玩家的暂停和静音设置。真实设备中断与浏览器授权仍需实测。[236 实现范围和待验证项](../decisions/236-selective-bookmarks-and-audio-return.md)

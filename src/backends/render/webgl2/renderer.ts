@@ -1,9 +1,11 @@
-import type { FrameLayer, Renderer, RendererStatus } from '../../../engine/ports/graphics.ts'
+import type { FrameLayer, FrameProjection, Renderer, RendererStatus } from '../../../engine/ports/graphics.ts'
 import { createProgram, type GpuProgram } from './program.ts'
+import { PrimarySurface } from './primary-surface.ts'
 
 export class WebGLRenderer implements Renderer {
   private readonly gl: WebGL2RenderingContext
   private program?: GpuProgram
+  private primary?: PrimarySurface
   private status: RendererStatus = { state: 'lost', generation: 0 }
   private disposed = false
   private readonly listeners = new Set<(status: RendererStatus) => void>()
@@ -44,10 +46,17 @@ export class WebGLRenderer implements Renderer {
   private markLost(): void {
     // Browser-invalidated handles and uniform locations can never be reused.
     this.textures.clear()
+    this.primary = undefined
     this.program = undefined
     this.publish('lost')
   }
+  releasePrimary(): void {
+    if (!this.primary) return
+    if (!this.gl.isContextLost()) this.primary.dispose()
+    this.primary = undefined
+  }
   private release(): void {
+    this.releasePrimary()
     if (!this.gl.isContextLost()) {
       for (const cached of this.textures.values()) this.gl.deleteTexture(cached.texture)
       if (this.program) this.gl.deleteProgram(this.program.handle)
@@ -102,7 +111,7 @@ export class WebGLRenderer implements Renderer {
       throw new Error(`WebGL operation failed (0x${error.toString(16)})`)
     if (this.gl.isContextLost()) throw new Error('WebGL context was lost during rendering')
   }
-  present(layers: FrameLayer[], width: number, height: number): boolean {
+  present(layers: FrameLayer[], width: number, height: number, _windowId?: number, projection?: FrameProjection): boolean {
     if (this.disposed) return false
     if (this.gl.isContextLost()) {
       this.markLost()
@@ -110,7 +119,7 @@ export class WebGLRenderer implements Renderer {
     }
     if (!['ready', 'restoring'].includes(this.status.state) || !this.program) return false
     try {
-      this.draw(layers, width, height)
+      this.draw(layers, width, height, projection)
       this.checkError()
       if (this.status.state === 'restoring') this.publish('ready')
       return true
@@ -119,17 +128,48 @@ export class WebGLRenderer implements Renderer {
       return false
     }
   }
-  private draw(layers: FrameLayer[], width: number, height: number): void {
-    const gl = this.gl,
-      program = this.program!
+  private draw(layers: FrameLayer[], width: number, height: number, projection?: FrameProjection): void {
+    const gl = this.gl, program = this.program!
     if (this.canvas.width !== width) this.canvas.width = width
     if (this.canvas.height !== height) this.canvas.height = height
+    gl.useProgram(program.handle)
+    if (!projection || !layers.length) {
+      this.drawLayers(layers, width, height)
+      return
+    }
+    const { sourceWidth, sourceHeight } = projection
+    if (!this.primary || this.primary.width !== sourceWidth || this.primary.height !== sourceHeight) {
+      this.releasePrimary()
+      this.primary = new PrimarySurface(gl, sourceWidth, sourceHeight)
+    }
+    gl.bindFramebuffer(gl.FRAMEBUFFER, this.primary.framebuffer)
+    try {
+      this.drawLayers(layers, sourceWidth, sourceHeight)
+    } finally { gl.bindFramebuffer(gl.FRAMEBUFFER, null) }
+
+    // GL framebuffer textures have their first row at the bottom. Preserve
+    // the entire PaintBox rectangle, even when scrolling clips an edge.
+    this.clear(width, height)
+    this.primary.bindImage(projection.smooth)
+    gl.uniform4f(program.rectangle, projection.x, projection.y, projection.width, projection.height)
+    gl.uniform4f(program.sourceUV, 0, 1, 1, -1)
+    gl.uniform1f(program.opacity, 1)
+    gl.uniform1i(program.layerType, 1)
+    gl.blendFuncSeparate(gl.ONE, gl.ZERO, gl.ONE, gl.ZERO)
+    gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4)
+    gl.bindTexture(gl.TEXTURE_2D, null)
+  }
+  private clear(width: number, height: number): void {
+    const gl = this.gl
     gl.viewport(0, 0, width, height)
     gl.disable(gl.SCISSOR_TEST)
     gl.clearColor(0.03, 0.04, 0.06, 1)
     gl.clear(gl.COLOR_BUFFER_BIT)
-    gl.useProgram(program.handle)
-    gl.uniform2f(program.resolution, width, height)
+    gl.uniform2f(this.program!.resolution, width, height)
+  }
+  private drawLayers(layers: FrameLayer[], width: number, height: number): void {
+    const gl = this.gl, program = this.program!
+    this.clear(width, height)
     const live = new Set(layers.map((layer) => layer.id))
     for (const [id, cached] of this.textures)
       if (!live.has(id)) {

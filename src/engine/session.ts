@@ -454,7 +454,7 @@ export class EngineSession {
     if (recreate) this.deps.renderer.recreateWindow?.(windowId)
     this.windowPresentedVersions.delete(windowId)
     this.invalidateWindow(windowId)
-  })
+  }, name => this.systemArguments.get(name))
   private preparingFrame = false
   private readonly windowUpdates = new WindowUpdates()
   private paintedLayers = new Set<number>()
@@ -3838,18 +3838,22 @@ export class EngineSession {
         primaryId = this.inputControllers.get(target.id)?.root() ?? 0,
         primary = this.layers.has(primaryId) ? this.layers.get(primaryId) : undefined,
         geometry = drawDeviceGeometry(window, primary?.width ?? 0, primary?.height ?? 0),
-        drawer = primary ? this.drawDevices.prepare(target.id, viewportWidth, viewportHeight, primary.width, primary.height) : 0
+        zoomed = !!primary && (geometry.width !== primary.width || geometry.height !== primary.height),
+        drawer = primary ? this.drawDevices.prepare(target.id, viewportWidth, viewportHeight, primary.width, primary.height,
+          zoomed, target.id === this.windows?.mainId) : 0,
+        drawing = window.visible && window.viewportWidth > 0 && window.viewportHeight > 0 &&
+          drawer !== 0 && geometry.width > 0 && geometry.height > 0,
+        projection = drawing && primary ? this.drawDevices.projection(target.id, geometry, primary.width, primary.height) : undefined
       const presented = this.deps.renderer.present(
-        window.visible && window.viewportWidth > 0 && window.viewportHeight > 0 &&
-          drawer && primary && primary.width > 0 && primary.height > 0
+        drawing
           ? this.composer.frame(
-              viewportWidth,
-              viewportHeight,
-              geometry.x,
-              geometry.y,
-              geometry.width / primary.width,
+              projection?.sourceWidth ?? viewportWidth,
+              projection?.sourceHeight ?? viewportHeight,
+              projection ? 0 : geometry.x,
+              projection ? 0 : geometry.y,
+              1,
               target.id,
-              geometry.height / primary.height,
+              1,
               primaryId,
               drawer === 1,
             )
@@ -3857,6 +3861,7 @@ export class EngineSession {
         viewportWidth,
         viewportHeight,
         target.id,
+        projection,
       )
       if (presented === false) complete = false
       else {
@@ -4985,9 +4990,13 @@ export class EngineSession {
         else if (operation === 'System.addContinuous') this.systemEvents!.add(args[0], number(1))
         else this.systemEvents!.remove(args[0])
         break
-      case 'System.setArgument':
-        this.systemArguments.set(text(0), text(1))
+      case 'System.setArgument': {
+        const name = text(0), setting = text(1), old = this.systemArguments.get(name)
+        this.systemArguments.set(name, setting)
+        // Resample the last completed images without invoking game onPaint.
+        if (name === '-smoothzoom' && (setting === 'no') !== (old === 'no')) this.dirty = true
         break
+      }
       case 'System.tick':
         value = BigInt(Math.trunc(this.deps.now()))
         break

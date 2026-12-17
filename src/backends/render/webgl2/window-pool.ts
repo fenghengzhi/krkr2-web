@@ -1,4 +1,4 @@
-import type { FrameLayer, Renderer, RendererStatus } from '../../../engine/ports/graphics.ts'
+import type { FrameLayer, FrameProjection, Renderer, RendererStatus } from '../../../engine/ports/graphics.ts'
 import { WebGLRenderer } from './renderer.ts'
 
 /** One GPU context per Session, with independently committed Window bitmaps.
@@ -6,6 +6,7 @@ import { WebGLRenderer } from './renderer.ts'
  * acquire WebGL and retain their own last frame when another Window draws. */
 export class WindowGpuPool {
   private readonly outputs = new Set<WindowBitmapRenderer>()
+  private readonly buffered = new Set<WindowBitmapRenderer>()
   private status: RendererStatus = { state: 'restoring', generation: 0 }
   private unsubscribe?: () => void
   private transition = 0
@@ -15,7 +16,7 @@ export class WindowGpuPool {
 
   constructor(
     private readonly canvas: OffscreenCanvas = new OffscreenCanvas(1, 1),
-    private readonly renderer: Renderer = new WebGLRenderer(canvas),
+    private readonly renderer: Renderer & { releasePrimary?(): void } = new WebGLRenderer(canvas),
   ) {
     this.unsubscribe = renderer.subscribe?.((status) => this.changed(status))
   }
@@ -42,13 +43,16 @@ export class WindowGpuPool {
     }
   }
 
-  present(output: WindowBitmapRenderer, layers: FrameLayer[], width: number, height: number): boolean {
+  present(output: WindowBitmapRenderer, layers: FrameLayer[], width: number, height: number, projection?: FrameProjection): boolean {
     if (this.disposed || !this.outputs.has(output) || this.drawing || !this.drawable()) return false
     let bitmap: ImageBitmap | undefined
     let failed = false
+    const buffered = this.buffered.size > 0 || !!projection
     this.drawing = true
     try {
-      if (this.renderer.present(layers, width, height) === false || this.disposed || !this.outputs.has(output))
+      if (projection && layers.length) this.buffered.add(output)
+      else this.buffered.delete(output)
+      if (this.renderer.present(layers, width, height, undefined, projection) === false || this.disposed || !this.outputs.has(output))
         return false
       bitmap = this.canvas.transferToImageBitmap()
       const owned = bitmap
@@ -63,6 +67,7 @@ export class WindowGpuPool {
     } finally {
       bitmap?.close()
       this.drawing = false
+      if (buffered && !this.buffered.size && !this.disposed) this.renderer.releasePrimary?.()
       // Publish only after releasing the drawing guard. A ready notification
       // may synchronously request another Window's frame.
       if (failed && !this.disposed && this.outputs.has(output)) output.notify()
@@ -90,7 +95,11 @@ export class WindowGpuPool {
     }
   }
 
-  retire(output: WindowBitmapRenderer): void { this.outputs.delete(output) }
+  retire(output: WindowBitmapRenderer): void {
+    this.outputs.delete(output)
+    if (this.buffered.delete(output) && !this.buffered.size && !this.drawing && !this.disposed)
+      this.renderer.releasePrimary?.()
+  }
 
   dispose(): void {
     if (this.disposed) return
@@ -160,9 +169,9 @@ class WindowBitmapRenderer implements Renderer {
       }
     } finally { if (!consumed) bitmap.close() }
   }
-  present(layers: FrameLayer[], width: number, height: number): boolean {
+  present(layers: FrameLayer[], width: number, height: number, _windowId?: number, projection?: FrameProjection): boolean {
     if (this.disposed || this.status.state === 'failed' || this.status.state === 'lost') return false
-    return this.pool.present(this, layers, width, height)
+    return this.pool.present(this, layers, width, height, projection)
   }
   retry(): void { if (!this.disposed) this.pool.retry(this) }
   dispose(): void {

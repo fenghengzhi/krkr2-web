@@ -1310,6 +1310,14 @@ jobs:
           node --import tsx --test --test-concurrency=2 --test-reporter=tap \
             tests/conformance/udf-revisions.test.ts tests/conformance/udf.test.ts \
             tests/integration/udf-revisions.test.ts | tee out/ci/game-recorded-chapters.tap
+      - name: Check drawing options, scaled chapter selection and retained Window frames
+        if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
+        run: |
+          node --import tsx --test --test-concurrency=2 --test-reporter=tap \
+            tests/conformance/draw-devices.test.ts tests/conformance/window-surfaces.test.ts \
+            tests/conformance/window-renderers.test.ts tests/conformance/window-gpu-pool.test.ts \
+            tests/conformance/window-geometry.test.ts tests/integration/window-draw-device.test.ts \
+            tests/integration/draw-options.test.ts | tee out/ci/game-drawing-options.tap
       - name: Check timer backlogs, first Window input options and virtual CD mixer controls
         if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
         run: |

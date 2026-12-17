@@ -2,6 +2,41 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { DrawDevices } from '../../src/engine/scene/draw-devices.ts'
 
+test('a main Window can request double buffering without changing an unscaled secondary Window', () => {
+  const args = new Map([['-usedb', 'yes']]), devices = new DrawDevices(() => {}, name => args.get(name))
+  const destination = { x: -13, y: 7, width: 50, height: 20 }
+  try {
+    const first = devices.create('first'), second = devices.create('second')
+    devices.attach(1, first, 'first')
+    devices.attach(2, second, 'second')
+    const select = (id: number, zoomed = false) => {
+      devices.prepare(id, 40, 80, 50, 20, zoomed, id === 1)
+      return devices.projection(id, zoomed ? { ...destination, width: 75, height: 30 } : destination, 50, 20)
+    }
+    const expected = { ...destination, sourceWidth: 50, sourceHeight: 20, smooth: true }
+    assert.deepEqual(select(1), expected)
+    assert.equal(select(2), undefined)
+    args.set('-usedb', 'YES')
+    assert.deepEqual(select(1), expected)
+    devices.recreate(first)
+    assert.equal(select(1), undefined)
+    assert.deepEqual(select(2, true), { ...expected, width: 75, height: 30 })
+    args.set('-smoothzoom', 'no')
+    assert.deepEqual(select(2, true), { ...expected, width: 75, height: 30, smooth: false })
+    args.set('-smoothzoom', 'NO')
+    assert.deepEqual(select(2, true), { ...expected, width: 75, height: 30 })
+    assert.equal(select(2), undefined)
+    devices.setPreferred(second, 3)
+    assert.equal(select(2), undefined)
+    devices.recreate(second)
+    assert.deepEqual(select(2), expected)
+    assert.equal(devices.prepare(2, 40, 80, 0, 20), 0)
+    assert.equal(devices.projection(2, destination, 50, 20), undefined)
+    devices.detach(1)
+    assert.equal(select(1, true), undefined)
+  } finally { devices.dispose() }
+})
+
 test('draw devices defer backend hints and publish ownership before reentrant output retirement', () => {
   const resets: [number, boolean][] = []
   let retire = false
