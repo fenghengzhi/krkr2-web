@@ -5,6 +5,7 @@ export const eventActionExpected: Readonly<Record<string, string>> = {
   'event-action-timer': '10|20|30|40|1:onTimer:1:1,1:onTimer:1:1,1:onTimer:1:1,1:onTimer:1:1|1|1|4|1|1|1',
   'event-action-trigger': '10|20|30|40|1:onFire:1:1,1:onFire:1:1,1:onFire:1:1,1:onFire:1:1|1|1|4|1|1|1',
   'event-property-timer': '25|2|2|0|1|0|0|0|0',
+  'event-property-timer-wide': '6|-1|65536|7|1|17',
   'event-property-trigger': '0|1|2|0|0',
 }
 export const eventActionSource = String.raw`
@@ -55,6 +56,13 @@ function eventPropertyObserve(id){
    source.enabled=void;result+="|"+source.enabled;
    source.interval=void;source.capacity=void;source.mode=void;
    result+="|"+[int(source.interval),source.capacity,source.mode].join("|");
+  }else if(id=="event-property-timer-wide"){
+   source=new Timer(null);result=string(source.capacity);
+   source.capacity=-1;result+="|"+source.capacity;
+   source.capacity=65536;result+="|"+source.capacity;
+   source.capacity=4294967303;source.mode=4294967297;
+   result+="|"+source.capacity+"|"+source.mode;
+   source.mode=17;result+="|"+source.mode;
   }else if(id=="event-property-trigger"){
    source=new AsyncTrigger(null);source.cached="0.5";result=string(source.cached);
    source.cached=0.5;result+="|"+source.cached;

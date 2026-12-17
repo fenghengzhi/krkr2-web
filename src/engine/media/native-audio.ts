@@ -1,3 +1,9 @@
+/** WaveImpl, MIDIImpl and CDDAImpl truncate both controls before multiplying.
+ * Inputs have already been narrowed to tjs_int and clamped to 0..100000. */
+export function combineSoundVolumes(first: number, second: number): number {
+  return Math.trunc(Math.trunc(first / 10) * Math.trunc(second / 10) / 1000)
+}
+
 /** KRKR2 2.32stable WaveImpl.cpp:515–568; shared by Wave and VideoOverlay. */
 const attenuationTable = Array.from({ length: 101 }, (_, index) =>
   index === 0 ? -10000 : Math.trunc(Math.log10(index / 100) * 5000))

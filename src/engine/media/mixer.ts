@@ -17,6 +17,7 @@ import {
 } from '../ports/audio.ts'
 import { MidiSynth } from './midi-synth.ts'
 import { midiBufferVolume } from './midi-volume.ts'
+import { combineSoundVolumes } from './native-audio.ts'
 import { midiOutputSteps } from './midi-output.ts'
 import {
   AudioFilterChain,
@@ -1055,6 +1056,7 @@ export class AudioMixer {
         this.event(voice, 'ended')
       }
       let gains = voice.kind === 'wave' ? this.waveGains(voice) : undefined
+      let discGain = voice.kind === 'cdda' ? combineSoundVolumes(settings.volume, settings.volume2) / 100000 : 1
       if (voice.synth) voice.synth.setBufferVolume(midiBufferVolume(settings.volume, settings.volume2))
       let chain: AudioFilterChain | undefined, neighbor: number | undefined, waiting = false
       const label = (name: string, position: number) => {
@@ -1075,6 +1077,8 @@ export class AudioMixer {
             settings.volume = clamp(settings.volume + voice.fade.delta, 0, 100000)
           }
           if (gains && settings.volume !== previousVolume) gains = this.waveGains(voice)
+          if (voice.kind === 'cdda' && settings.volume !== previousVolume)
+            discGain = combineSoundVolumes(settings.volume, settings.volume2) / 100000
           if (voice.synth && settings.volume !== previousVolume)
             voice.synth.setBufferVolume(midiBufferVolume(settings.volume, settings.volume2))
         }
@@ -1142,10 +1146,9 @@ export class AudioMixer {
               if (channels >= 8) r += sample(7) * 0.5
             }
           }
-          const gain = asset.kind === 'midi' ? 1 : ((settings.volume / 100000) * settings.volume2) / 100000,
-            pan = settings.pan / 100000
-          left[frame] += l * (gains?.left ?? gain * (pan > 0 ? 1 - pan : 1))
-          right[frame] += r * (gains?.right ?? gain * (pan < 0 ? 1 + pan : 1))
+          const pan = settings.pan / 100000
+          left[frame] += l * (gains?.left ?? discGain * (pan > 0 ? 1 - pan : 1))
+          right[frame] += r * (gains?.right ?? discGain * (pan < 0 ? 1 + pan : 1))
           if (chain) {
             chain.advance(step, label)
             settings.position = chain.sourcePosition()

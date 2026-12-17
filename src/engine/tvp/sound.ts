@@ -105,7 +105,10 @@ class MIDISoundBuffer extends __SoundBase {
 }
 MIDISoundBuffer.midiOut=__host("Sound.global","midiOutMethod");
 class CDDASoundBuffer extends __SoundBase {
-  function CDDASoundBuffer(owner){super.__SoundBase("cdda",owner);}
+  function CDDASoundBuffer(owner){
+    __host("Sound.initCdda");
+    super.__SoundBase("cdda",owner);
+  }
   function open(args*){
     if(args.count<1){__soundRun("prepareOpen",[]);return;}
     var storage=string(args[0]),ticket=__soundRun("prepareCdda",[storage]);

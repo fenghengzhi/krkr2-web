@@ -6,6 +6,7 @@ import { HeadlessAudioBackend } from '../../src/backends/audio/headless.ts'
 import type { SessionDependencies } from '../../src/engine/session.ts'
 import type { Resource } from '../../src/engine/ports/storage.ts'
 import { soundLoopingExpected, soundLoopingSource } from '../helpers/sound-looping.ts'
+import { cdVolumeExpected, cdVolumeSource } from '../helpers/cd-volume-options.ts'
 
 const cue = 'FILE "audio/disc.wav" WAVE\nTRACK 01 AUDIO\nINDEX 01 00:00:00\nTRACK 02 AUDIO\nINDEX 01 00:00:02\n'
 const script = String.raw`
@@ -47,6 +48,52 @@ async function using(binary: boolean, discs: SessionDependencies['cddaDiscs'],
 }
 for (const binary of [false, true]) {
   const label = binary ? 'bytecode' : 'source'
+  test(`${label}: CD volume mode retries the current holder and freezes after the first valid construction`, async (t) => {
+    const { session } = await headless({
+      'krkr.exe': 'launcher', 'krkr.cf': 'cdvol=mixer\r\n', 'savedata/krkr.cfu': 'cdvol=DIRECT\r\n',
+      'game/volume.tjs': cdVolumeSource,
+      'game/startup.tjs': 'System.exitOnNoWindowStartup=false;' + (binary
+        ? 'Scripts.compileStorage("volume.tjs",System.dataPath+"volume.cjs",false,true,false);Scripts.execStorage(System.dataPath+"volume.cjs");'
+        : 'Scripts.execStorage("volume.tjs");') +
+        'var wave=new WaveSoundBuffer(null),midi=new MIDISoundBuffer(null);var report=cdVolumeReport();',
+    }, { project: { directory: 'game/', executableDirectory: '' } })
+    t.after(async () => {
+      await session.stop()
+      assert(Object.values(session.inspectOwnership()).every(count => count === 0))
+    })
+    await session.start()
+    assert.equal(await session.evaluate('report'), cdVolumeExpected)
+  })
+
+  for (const mode of ['mixer', 'direct'])
+    test(`${label}: virtual CD ${mode} combines integer faders before applying linear gain to the selected track`, async (t) => {
+      const clock = new AudioClock(), heard: number[] = [],
+        audio = new HeadlessAudioBackend({ now: () => clock.now, schedule: clock.schedule }, left => heard.push(...left), 44100),
+        { session } = await headless({
+          'disc.cue': cue, 'audio/disc.wav': pcm(), 'cdda.tjs': script,
+          'startup.tjs': `System.setArgument("-cdvol","${mode}");` + (binary
+            ? 'Scripts.compileStorage("cdda.tjs","savedata/cdda.cjs",false,true,false);Scripts.execStorage("savedata/cdda.cjs");'
+            : 'Scripts.execStorage("cdda.tjs");'),
+        }, { audio, now: () => clock.now, schedule: clock.schedule, arguments: new Map([['-cdvol', 'invalid']]) })
+      t.after(async () => {
+        await session.stop()
+        assert.equal(clock.tasks.size, 0)
+        assert.equal(audio.mixer.inspectStreams().voices, 0)
+      })
+      await session.start()
+      assert.equal(await session.evaluate('cdOpen("D:1")'), 'opened')
+      assert.equal(await session.evaluate('(cd.looping=true,cd.volume=50009,cd.volume2=33339,cdPlay())'), 'playing')
+      clock.advance(60); await session.idle()
+      // Track 1 is +0.25. 5000 * 3333 / 1000 = 16665 in CDDAImpl.
+      assert.equal(heard.length, 2646)
+      assert(heard.every(sample => sample === Math.fround(0.25 * 0.16665)))
+      heard.length = 0
+      assert.equal(await session.evaluate('(cd.volume=9,cd.volume)'), '9')
+      clock.advance(20); await session.idle()
+      assert.deepEqual(heard, Array(882).fill(0))
+      assert.equal(await session.evaluate('cd.status'), 'play')
+    })
+
   test(`${label}: actual CDDA CUE open, seek, stop and looping stay within selected PCM sectors`, { timeout: 60000 }, async () => {
     let unrelatedReads = 0
     await using(binary, undefined, async ({ session, clock, output }) => {

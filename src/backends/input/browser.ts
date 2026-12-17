@@ -271,7 +271,16 @@ export class BrowserInput {
         if (this.suspended || this.disposed || this.hostMoving) { this.wheel.clear(); return }
         this.physicalCursor = { x: event.clientX, y: event.clientY }
         const p = this.point(event.clientX, event.clientY), screen = this.screenEvent(event),
-          delta = this.wheel.sample(event.deltaY, event.deltaMode, this.canvas.clientHeight)
+          mode = this.input?.wheelMode
+        // WindowForm polls DirectInput only for the focused Form outside
+        // menu loops. Disabled/inactive wheels still move the physical
+        // pointer, but the browser retains the entire scrolling gesture.
+        if (mode === 'none' || (mode === 'dinput' && (!this.active || this.menuActive))) {
+          this.wheel.clear()
+          this.observePointer(p.x, p.y, screen.physicalScreen)
+          return
+        }
+        const delta = this.wheel.sample(event.deltaY, event.deltaMode, this.canvas.clientHeight)
         // Horizontal scrolling has no stock onMouseWheel equivalent. Leave
         // it to the page/scrollbox, while still observing the physical cursor.
         // A fractional vertical gesture belongs to the game even before it
@@ -402,6 +411,7 @@ export class BrowserInput {
     // ownership. Only identity/focus/route changes retire an in-flight edit;
     // zoom, attention coordinates and CSS resize never restart composition.
     if ((this.input || this.composing) && this.keyboardRoute !== signature) this.cancelComposition()
+    if (this.input?.wheelMode !== input.wheelMode) this.wheel.clear()
     this.keyboardRoute = signature
     this.input = input
     this.sourceWindowId = sourceWindowId
@@ -488,7 +498,10 @@ export class BrowserInput {
           .filter(Boolean)
           .join(' ') || 'none'
       : ''
-    this.text.inputMode = (route?.imeMode ?? this.input?.imeMode) === 0 ? 'none' : 'text'
+    // AcquireImeControl still positions the caret when -controlime=no.
+    // Leave the keyboard choice to the browser and preserve composition.
+    if (this.input?.controlIme === false) this.text.removeAttribute('inputmode')
+    else this.text.inputMode = (route?.imeMode ?? this.input?.imeMode) === 0 ? 'none' : 'text'
   }
   refreshCursor(): void {
     // Asset-clear events also arrive while Stop has already suspended input.

@@ -76,6 +76,7 @@ export class SoundService {
   private globalVolume = 100000
   private globalFocusMode = 0
   private waveOptionsInitialized = false
+  private cddaOptionsInitialized = false
   private waveConversion?: WaveConversion
   private waveExpandQuad = false
   private waveUse3d = false
@@ -103,7 +104,7 @@ export class SoundService {
       resolve(name: string): Resource | Promise<Resource>
       checkpoint(): void | Promise<void>
     },
-    private readonly getWaveOption: (name: string) => string | undefined = () => undefined,
+    private readonly getSoundOption: (name: string) => string | undefined = () => undefined,
   ) {
     this.midiOutput = new MidiOutputExecutor(midiClock,
       (message) => this.command({ op: 'midiMessage', message }))
@@ -325,9 +326,23 @@ export class SoundService {
     if (operation === 'Sound.waveOptions') {
       if (this.disposed || this.cancelling) throw new Error('Sound service is disposed')
       return this.waveOptionsInitialized ? undefined : scriptList([
-        this.getWaveOption('-wsmute'), this.getWaveOption('-wsmutevol'), this.getWaveOption('-wsforcecnv'),
-        this.getWaveOption('-wsexpandquad'), this.getWaveOption('-wsuse3d'),
+        this.getSoundOption('-wsmute'), this.getSoundOption('-wsmutevol'), this.getSoundOption('-wsforcecnv'),
+        this.getSoundOption('-wsexpandquad'), this.getSoundOption('-wsuse3d'),
       ])
+    }
+    if (operation === 'Sound.initCdda') {
+      if (this.disposed || this.cancelling) throw new Error('Sound service is disposed')
+      // CDDAImpl initializes before Construct checks the owner. An invalid
+      // option throws before the initialized flag is set, allowing a retry.
+      // A virtual drive lacks the Windows registry volume data, so direct
+      // follows BeforeOpenMedia's fallback to mixer volume.
+      if (!this.cddaOptionsInitialized) {
+        const value = this.getSoundOption('-cdvol') ?? 'mixer'
+        if (value !== 'mixer' && value !== 'direct')
+          throw new TvpError('TVPCommandLineParamIgnoredAndDefaultUsed', ['-cdvol', value])
+        this.cddaOptionsInitialized = true
+      }
+      return undefined
     }
     if (operation === 'Sound.create') {
       if (this.disposed) throw new Error('Sound service is disposed')
@@ -907,14 +922,14 @@ export class SoundService {
       // WaveImpl takes a tjs_int, after the public setter's TJS integer
       // conversion. Preserve its low 32 bits before the gain/pan clamp or frequency
       // sentinel dispatch (in particular 2^32 becomes original-frequency zero).
-      // MIDIImpl's two volume controls use the same signed tjs_int narrowing.
+      // MIDIImpl and CDDAImpl use the same narrowing for both volume controls.
       const wavePosition = sound.kind === 'wave' && (property === 'position' || property === 'samplePosition') &&
         sound.snapshot.sampleRate > 0 && sound.snapshot.sampleCount > 0
       // Keep the original int64 until native uint64 arithmetic/range rejection
       // is complete; numeric() deliberately rejects unsafe Number conversion.
       let setting = wavePosition && typeof input[1] === 'bigint' ? 0
-        : ((sound.kind === 'wave' && ['pan', 'frequency', 'volume', 'volume2'].includes(property)) ||
-          (sound.kind === 'midi' && (property === 'volume' || property === 'volume2'))) && typeof input[1] === 'bigint'
+        : (property === 'volume' || property === 'volume2' ||
+          (sound.kind === 'wave' && (property === 'pan' || property === 'frequency'))) && typeof input[1] === 'bigint'
           ? Number(BigInt.asIntN(32, input[1])) : numeric(1)
       if (property === 'volume' || property === 'volume2')
         setting = Math.max(0, Math.min(100000, setting))

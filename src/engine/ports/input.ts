@@ -31,8 +31,9 @@ export type InputPacket = {
    * embedding input and script-posted events. */
   pointerSequence?: number
   physicalScreen?: PhysicalPointerScreen
-  /** Legacy mouse integer coordinates relative to the PaintBox at event
-   * capture/admission time. Raw x/y remain Window client observation values.
+  /** Legacy callback coordinates captured relative to the PaintBox, except
+   * message-mode wheel callbacks which use the message's screen point.
+   * Raw x/y remain Window client observation values.
    * Window callbacks must not reinterpret this point after a queued zoom or
    * layer-origin change. Touch events never use this field. */
   paintBoxPoint?: { x: number; y: number }
@@ -106,6 +107,9 @@ export interface VirtualCursor {
   basePhysicalSequence: number
 }
 export interface InputView {
+  /** WindowForm samples both when the first Window is created. */
+  wheelMode?: 'dinput' | 'message' | 'none'
+  controlIme?: boolean
   /** Frozen WindowForm shortcuts. Optional for older embeddings; only these
    * keys suppress browser defaults/text while their keyDown reaches the host. */
   systemShortcuts?: readonly { key: number; shift: number }[]

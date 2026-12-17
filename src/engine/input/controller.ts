@@ -831,8 +831,8 @@ export class InputController {
     }
   }
   private *dispatchPacket(packet: InputPacket): InputOperation {
-    // The Window receives the PaintBox integer point captured at admission.
-    // Retain it across callbacks; only the destination size is sampled later.
+    // Retain the Form's captured point (screen for message-mode wheel,
+    // PaintBox otherwise) across callbacks. Sample the destination size later.
     const mousePoint = packet.type === 'down' || packet.type === 'up' ||
       packet.type === 'move' || packet.type === 'wheel' || packet.type === 'click'
       ? packet.paintBoxPoint

@@ -128,7 +128,7 @@ class Queue {
   }
 }
 
-function setup() {
+function setup(laxTimers = false) {
   const objects = new Lifetime(),
     clock = new Clock(),
     queue = new Queue(),
@@ -139,6 +139,7 @@ function setup() {
     queue.dispatch,
     (error) => errors.push(error),
     queue.cancel,
+    laxTimers,
   )
   return { events, objects, clock, queue, errors }
 }
@@ -211,6 +212,85 @@ test('timer capacity excludes a running callback while pause discards only queue
   assert.equal(clock.tasks.size, 1)
   objects.drop(owner)
   assert.equal(clock.tasks.size, 0)
+})
+
+test('a late wake keeps 40 periods but collapses 41, then restarts at a full interval', async () => {
+  const { events, objects, clock, queue } = setup(), owner = objects.owner()
+  const id = events.create('timer', owner)
+  events.set(id, 'capacity', 0)
+  events.set(id, 'interval', 10)
+  events.set(id, 'enabled', 1)
+  clock.advance(407)
+  assert.equal(queue.jobs.length, 40)
+  while (queue.jobs.length) queue.take().resolve()
+  clock.advance(3)
+  assert.equal(queue.jobs.length, 1, 'ordinary catch-up preserves the original phase')
+  queue.take().resolve()
+  clock.advance(417)
+  assert.equal(queue.jobs.length, 1)
+  clock.advance(3)
+  assert.equal(queue.jobs.length, 1, 'the abandoned phase cannot fire again')
+  clock.advance(7)
+  assert.equal(queue.jobs.length, 2)
+  events.dispose()
+  await settle()
+  assert.equal(objects.leases.size, 0)
+  assert.equal(clock.tasks.size, 0)
+})
+
+test('changing timer priority or restarting preserves queued jobs, rewriting the same interval cancels them', async () => {
+  const { events, objects, clock, queue } = setup(), id = events.create('timer', objects.owner())
+  events.set(id, 'interval', 10)
+  events.set(id, 'enabled', 1)
+  clock.advance(16)
+  events.set(id, 'mode', 1)
+  clock.advance(4)
+  assert.deepEqual(queue.jobs.map(job => job.event.priority), [1, 0])
+  clock.advance(6)
+  events.set(id, 'enabled', 1)
+  events.set(id, 'mode', 17)
+  clock.advance(4)
+  assert.deepEqual(queue.jobs.map(job => job.event.priority), [1, 0])
+  clock.advance(6)
+  assert.deepEqual(queue.jobs.map(job => job.event.priority), [1, 0, 1])
+  assert(queue.jobs.every(job => job.event.valid()))
+  events.set(id, 'interval', 10)
+  await settle()
+  assert.equal(queue.jobs.length, 0)
+  assert.equal(objects.leases.size, 0)
+  clock.advance(10)
+  assert.equal(queue.jobs.length, 1)
+  events.dispose()
+  await settle()
+  assert.equal(objects.leases.size, 0)
+})
+
+test('lax timers have one pending lease per owner, independent of signed capacity and active callbacks', async () => {
+  const { events, objects, clock, queue } = setup(true)
+  for (const capacity of [-1, 0, 65536]) {
+    const id = events.create('timer', objects.owner())
+    events.set(id, 'interval', 10)
+    events.set(id, 'capacity', capacity)
+    events.set(id, 'enabled', 1)
+    assert.equal(events.get(id).capacity, capacity)
+  }
+  clock.advance(50)
+  assert.equal(queue.jobs.length, 3)
+  const running = queue.take()
+  clock.advance(50)
+  clock.advance(50)
+  assert.equal(queue.jobs.length, 3)
+  assert.equal(objects.leases.size, 4)
+  events.pause(true)
+  await settle()
+  assert.equal(objects.leases.size, 1)
+  running.resolve()
+  events.resume()
+  clock.advance(10)
+  assert.equal(queue.jobs.length, 3)
+  events.dispose()
+  await settle()
+  assert.equal(objects.leases.size, 0)
 })
 
 test('cached replacement and cancellation release every queued trigger lease', async () => {

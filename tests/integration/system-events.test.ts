@@ -306,6 +306,48 @@ w.onKeyDown=function(key,shift){keys.add("D"+System.getKeyState(key));};w.onKeyU
   }
 })
 
+for (const binary of [false, true]) for (const choice of ['yes', 'YES', 'no']) {
+  test(`${binary ? 'bytecode' : 'source'}: -laxtimer=${choice} freezes the per-owner backlog at class registration`, async (t) => {
+    const clock = new Clock(), limited = choice === 'yes'
+    const { session } = await headless({
+      'krkr.exe': 'launcher', 'krkr.cf': 'laxtimer=no\r\n', 'savedata/krkr.cfu': 'laxtimer=' + choice + '\r\n',
+      'game/startup.tjs': 'System.exitOnNoWindowStartup=false;' + (binary
+        ? 'Scripts.compileStorage("ticks.tjs",System.dataPath+"ticks.cjs",false,true,false);Scripts.execStorage(System.dataPath+"ticks.cjs");'
+        : 'Scripts.execStorage("ticks.tjs");'),
+      'game/ticks.tjs': `
+var initial=System.getArgument("-laxtimer"),a=0,b=0,fires=0;
+System.setArgument("-laxtimer",initial=="yes"?"no":"yes");
+var slow=new Timer(function(){a++;},""), fast=new Timer(function(){b++;},"");
+slow.interval=20;fast.interval=10;fast.capacity=0;fast.mode=atmExclusive;
+slow.enabled=true;fast.enabled=true;
+var uncached=new AsyncTrigger(function(){fires++;},"");uncached.cached=false;
+uncached.trigger();uncached.trigger();uncached.trigger();
+function counts(){return [a,b,fires,slow.capacity,fast.capacity].join("|");}
+`,
+    }, { now: clock.now, schedule: clock.schedule, project: { directory: 'game/', executableDirectory: '' } })
+    t.after(() => session.stop())
+    await session.start()
+    await session.idle()
+    assert.equal(await session.evaluate('initial'), choice)
+    assert.equal(await session.evaluate('counts()'), '0|0|3|6|0')
+    clock.advance(160)
+    await session.idle()
+    assert.equal(await session.evaluate('counts()'), limited ? '1|1|3|6|0' : '6|16|3|6|0')
+    await session.evaluate('slow.capacity=2')
+    clock.advance(80)
+    await session.idle()
+    assert.equal(await session.evaluate('counts()'), limited ? '2|2|3|2|0' : '8|24|3|2|0')
+    clock.advance(10)
+    await session.idle()
+    assert.equal(await session.evaluate('counts()'), limited ? '2|3|3|2|0' : '8|25|3|2|0')
+    await session.evaluate('(slow.capacity=4294967295,fast.capacity=65536,fast.mode=4294967298,0)')
+    clock.advance(30)
+    await session.idle()
+    assert.equal(await session.evaluate('fast.mode'), '2')
+    assert.equal(await session.evaluate('counts()'), limited ? '3|4|3|-1|65536' : '8|28|3|-1|65536')
+  })
+}
+
 test('timer capacity counts queued callbacks instead of a callback already running', async () => {
   const clock = new Clock()
   let entered!: () => void, finish!: (value: string) => void

@@ -7,6 +7,7 @@ import { lowMemoryReport, lowMemorySource } from '../helpers/low-memory.ts'
 import { expectedVideoSegments, videoSegmentSource } from '../helpers/video-segment.ts'
 import { patchCaseExpected, patchCaseFiles, patchCaseSource } from '../helpers/patch-case.ts'
 import { launcherExpected, launcherFiles, launcherTraceSource } from '../helpers/launcher-map.ts'
+import { cdVolumeExpected, cdVolumeSource } from '../helpers/cd-volume-options.ts'
 
 assert.equal(process.env.GITHUB_ACTIONS, 'true')
 assert.equal(process.env.RUNNER_ENVIRONMENT, 'github-hosted')
@@ -76,6 +77,9 @@ const cases: ConfigCase[] = [
   { id: 'launcher-map', args: [], directory: 'Profiles', configs: {
     'krkr.cf': defaults + 'arcdelim=!\r\n', 'Profiles/krkr.cfu': 'arcdelim=#more\r\n',
   }, expected: { ...common }, modes: 'global:0:1|star|1|73', cacheLimit: 1048576 },
+  { id: 'cd-volume', args: [], directory: 'Profiles', configs: {
+    'krkr.cf': defaults + 'cdvol=mixer\r\n', 'Profiles/krkr.cfu': 'cdvol=DIRECT\r\n',
+  }, expected: { ...common }, modes: 'global:0:1|star|1|73', cacheLimit: 1048576 },
 ]
 const script = (id: string) => String.raw`
 System.exitOnNoWindowStartup=false;System.exitOnWindowClose=false;
@@ -86,6 +90,7 @@ ${id.startsWith('low-memory-') ? lowMemorySource : ''}
 ${id === 'embedded-empty' ? videoSegmentSource : ''}
 ${id === 'embedded-empty' ? patchCaseSource : ''}
 ${id === 'launcher-map' ? launcherTraceSource : ''}
+${id === 'cd-volume' ? cdVolumeSource : ''}
 record("start");
 System.exceptionHandler=function(e){record("fatal|"+e.message.escape());System.exit();return true;};
 try{
@@ -104,6 +109,7 @@ try{
  ${id === 'embedded-empty' ? 'var segmentWindow=new Window();var segmentMovie=new VideoOverlay(segmentWindow);record("segments|"+segmentChecks(segmentMovie));invalidate segmentMovie;invalidate segmentWindow;' : ''}
  ${id === 'embedded-empty' ? 'record("patch-search|"+patchCaseTrace());' : ''}
  ${id === 'launcher-map' ? 'record("launcher|"+launcherTrace());' : ''}
+ ${id === 'cd-volume' ? 'record("cd-volume|"+cdVolumeReport());' : ''}
  var proof=${JSON.stringify('config-proof:' + id + '|')}+argument("-route")+"|"+argument("-datapath");
  [proof].save(System.dataPath+"config-proof.txt");
  record("saved|"+[].load(System.dataPath+"config-proof.txt")[0]);record("done");
@@ -209,7 +215,8 @@ if (process.argv[2] === 'inspect-stock') {
       ? ['memory|' + lowMemoryReport(item.cacheLimit)] : []),
       ...(observeScriptModes ? [`modes|${item.modes}`] : []), ...(item.id === 'embedded-empty'
       ? ['segments|' + expectedVideoSegments, 'patch-search|' + patchCaseExpected] : []),
-      ...(item.id === 'launcher-map' ? ['launcher|' + launcherExpected] : []), `saved|${expectedProof}`, 'done']
+      ...(item.id === 'launcher-map' ? ['launcher|' + launcherExpected] : []),
+      ...(item.id === 'cd-volume' ? ['cd-volume|' + cdVolumeExpected] : []), `saved|${expectedProof}`, 'done']
     let expected = [...prefix, ...(item.cacheLimit === 'auto' ? ['<host automatic cache observations>'] : cacheRows(item.cacheLimit)), ...suffix]
     try {
       processState = JSON.parse(readFileSync(resolve(directory, 'sdk-process.json'), 'utf8').replace(/^\ufeff/, ''))

@@ -18,7 +18,7 @@ interface EventSource {
   enabled: boolean
   interval: number
   capacity: number
-  mode: 0 | 1 | 2
+  mode: number
   cached: boolean
   next: number
 }
@@ -45,6 +45,7 @@ export class ScriptEvents {
     private readonly dispatch: (event: ScriptEventPost) => Promise<void>,
     private readonly onError: (error: unknown) => void,
     private readonly cancelQueued: (source: object) => void = () => {},
+    private readonly laxTimers = false,
   ) {}
 
   get count(): number {
@@ -93,22 +94,31 @@ export class ScriptEvents {
         if (value < 0 || value > 2147483647)
           throw new Error('Timer interval is outside the supported range')
         value = Math.round(value * 65536) / 65536
-        if (source.interval === value) return
         source.interval = value
+        // SetInterval restarts even an unchanged running interval and
+        // cancels its pending notifications. A stopped timer only stores it.
+        if (!source.enabled) return
         break
       case 'enabled':
-        if (source.enabled === !!value) return
         source.enabled = !!value
+        if (source.enabled) {
+          // SetEnabled(true) restarts the clock without cancelling events.
+          source.next = (this.pausedAt ?? this.clock.now()) + source.interval
+          this.arm()
+          return
+        }
         break
       case 'capacity':
-        if (!Number.isInteger(value) || value < 0 || value > 65535)
-          throw new Error('Timer capacity must be between 0 and 65535')
+        if (!Number.isInteger(value)) throw new Error('Invalid timer capacity')
         source.capacity = value
         return
       case 'mode':
-        if (![0, 1, 2].includes(value)) throw new Error('Invalid event mode')
+        if (!Number.isInteger(value)) throw new Error('Invalid event mode')
         if (source.mode === value) return
-        source.mode = value as 0 | 1 | 2
+        source.mode = value
+        // BaseTimer changes future priority only. AsyncTrigger::SetMode
+        // explicitly cancels any undelivered events on a change.
+        if (source.type === 'timer') return
         break
       case 'cached':
         if (source.cached === !!value) return
@@ -120,7 +130,7 @@ export class ScriptEvents {
     source.version++
     source.pending = 0
     this.cancelQueued(source)
-    source.next = this.clock.now() + source.interval
+    source.next = (this.pausedAt ?? this.clock.now()) + source.interval
     this.arm()
   }
   trigger(id: number): void {
@@ -151,9 +161,15 @@ export class ScriptEvents {
       this.arm()
     }
   }
+  // BaseTimer::Fire limits the queue for each owner. Scripts still see
+  // their original capacity, including the zero (unlimited) sentinel.
+  private queueLimit(source: EventSource): number {
+    if (source.type === 'trigger') return 65535
+    return this.laxTimers ? 1 : Math.min(source.capacity || 65535, 65535)
+  }
   private post(source: EventSource): void {
     if (this.disposed || this.sources.get(source.id) !== source) return
-    if (source.pending >= (source.type === 'trigger' ? 65535 : source.capacity || 65535)) return
+    if (source.pending >= this.queueLimit(source)) return
     let callback: ScriptObject | undefined
     try {
       callback = this.objects.upgrade(source.owner)
@@ -229,8 +245,12 @@ export class ScriptEvents {
           )
             continue
           const due = Math.floor((now - source.next) / source.interval) + 1
-          source.next += due * source.interval
-          const count = Math.max(0, Math.min(due, (source.capacity || 65535) - source.pending))
+          // TimerImpl::Execute collapses an excessively late wake before
+          // applying the owner's queue capacity. Resume from the current
+          // tick in that case, discarding the old partial interval too.
+          const overdue = due > 40
+          source.next = overdue ? now + source.interval : source.next + due * source.interval
+          const count = Math.max(0, Math.min(overdue ? 1 : due, this.queueLimit(source) - source.pending))
           for (let i = 0; i < count; i++) this.post(source)
         }
         this.arm()

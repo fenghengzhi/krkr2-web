@@ -1310,6 +1310,15 @@ jobs:
           node --import tsx --test --test-concurrency=2 --test-reporter=tap \
             tests/conformance/udf-revisions.test.ts tests/conformance/udf.test.ts \
             tests/integration/udf-revisions.test.ts | tee out/ci/game-recorded-chapters.tap
+      - name: Check timer backlogs, first Window input options and virtual CD mixer controls
+        if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
+        run: |
+          node --import tsx --test --test-concurrency=2 --test-reporter=tap \
+            tests/conformance/script-events.test.ts tests/integration/system-events.test.ts \
+            tests/conformance/browser-input-coordinator.test.ts tests/integration/window-input-options.test.ts \
+            tests/integration/gamepad-settings.test.ts tests/integration/cdda.test.ts \
+            tests/conformance/midi-volume.test.ts tests/conformance/wave-gain.test.ts \
+            tests/conformance/wave-focus.test.ts | tee out/ci/game-window-timer-volume.tap
       - name: Check dialogue texture updates, disc loop boundaries and worklet clocks
         if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
         run: |
@@ -2287,6 +2296,16 @@ jobs:
       - name: Preserve the observed window and layer coordinates
         if: ${{ !cancelled() && steps.prepare_mouse_click.outcome == 'success' }}
         run: node --import tsx tests/probes/mouse-click-sdk.ts compare
+      - name: Prepare the original Window in wheel message mode
+        if: ${{ !cancelled() && matrix.corpus == 'authored' && steps.install_eri_reference.outcome == 'success' }}
+        id: prepare_mouse_wheel
+        run: node --import tsx tests/probes/mouse-wheel-sdk.ts prepare
+      - name: Send a controlled wheel notch to the foreground SDK Window
+        if: ${{ !cancelled() && steps.prepare_mouse_wheel.outcome == 'success' }}
+        run: ./tests/probes/original-eri.ps1 -Project mouse-wheel
+      - name: Compare original wheel coordinates to the observed screen point
+        if: ${{ !cancelled() && steps.prepare_mouse_wheel.outcome == 'success' }}
+        run: node --import tsx tests/probes/mouse-wheel-sdk.ts compare
       - name: Prepare safe original transition option controls
         if: ${{ !cancelled() && matrix.corpus == 'authored' && steps.install_eri_reference.outcome == 'success' }}
         id: prepare_transition

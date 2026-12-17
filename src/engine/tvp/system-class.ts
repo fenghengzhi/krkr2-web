@@ -17,7 +17,7 @@ const methods = [
     String.raw`function(name,value) {
     var n=string(name),v=string(value);
     global.__host("System.setArgument",n,v);
-    if((n=="-paddelay" || n=="-padinterval") && global.__host("Input.padConfigured"))
+    if((n=="-paddelay" || n=="-padinterval") && global.__host("Input.windowConfigured"))
       global.__host("Input.padRepeat",n,int(v));
   }`,
   ],

@@ -439,7 +439,7 @@ export class EngineSession {
   }
   private inputs?: InputService
   private inputView = ''
-  private gamepadSettings?: NonNullable<InputView['gamepad']>
+  private windowInputOptions?: Required<Pick<InputView, 'gamepad' | 'wheelMode' | 'controlIme'>>
   private readonly windowInputViews = new Map<number, string>()
   private readonly keyboardRoutes = new Map<
     number,
@@ -969,6 +969,7 @@ export class EngineSession {
           if (!this.control.cancelled) this.fail(error)
         },
         (source) => this.systemEvents!.cancelSource(source),
+        this.systemArguments.get('-laxtimer') === 'yes',
       )
       this.videos = new VideoService(
         this.runtime,
@@ -3025,6 +3026,7 @@ export class EngineSession {
         (typeof packet.popupHidePosted !== 'boolean' || packet.type !== 'keyDown' || !packet.systemKey))
       throw new Error('Invalid popup system key prelude')
     if (this.activity.state !== 'visible') return ignoredAdmission()
+    if (packet.type === 'wheel' && this.windowInputOptions?.wheelMode === 'none') return ignoredAdmission()
     const windowId = packet.windowId ?? this.windowId,
       window = this.registeredWindow(windowId),
       controller = this.inputControllers.get(windowId)
@@ -3237,6 +3239,13 @@ export class EngineSession {
   private captureMousePoint(packet: InputPacket, window: WindowRecord): InputPacket {
     if (packet.type !== 'move' && packet.type !== 'down' && packet.type !== 'up' && packet.type !== 'wheel' && packet.type !== 'click')
       return packet
+    // FormMouseWheel forwards the signed WM_MOUSEWHEEL point unchanged.
+    // Keep client coordinates separate for cursor observation. A legacy
+    // embedding without a screen sample can still provide its own point.
+    if (packet.type === 'wheel' && this.windowInputOptions?.wheelMode === 'message' && packet.physicalScreen) {
+      const screen = copyPhysicalScreen(packet.physicalScreen)
+      return { ...packet, physicalScreen: screen, paintBoxPoint: { x: screen.x << 16 >> 16, y: screen.y << 16 >> 16 } }
+    }
     return {
       ...packet,
       paintBoxPoint: { ...(packet.paintBoxPoint ?? paintBoxPoint(window.state, packet.x, packet.y)) },
@@ -3743,6 +3752,8 @@ export class EngineSession {
   /** Publish cursor authority without requesting a frame or reentering TJS.
    * Physical observation can call this while a script is suspended. */
   private presentInputViews(): void {
+    const options = this.windowInputOptions
+    const settings = () => options && { ...options, gamepad: { ...options.gamepad } }
     for (const window of this.windows?.registered() ?? []) {
       const view = this.inputControllers.get(window.id)?.view()
       if (!view) continue
@@ -3750,7 +3761,7 @@ export class EngineSession {
         input: InputView = {
           ...view, keyboardRoute: this.keyboardRoute(window),
           systemShortcuts: this.windowSystemShortcuts?.keys(),
-          ...(this.gamepadSettings ? { gamepad: { ...this.gamepadSettings } } : {}),
+          ...settings(),
           virtualCursor: cursor ? { ...cursor.view } : null,
         }
       const serialized = JSON.stringify(input)
@@ -3764,7 +3775,7 @@ export class EngineSession {
       input: InputView = {
         ...this.inputController.view(),
         systemShortcuts: this.windowSystemShortcuts?.keys(),
-        ...(this.gamepadSettings ? { gamepad: { ...this.gamepadSettings } } : {}),
+        ...settings(),
         ...(active ? { keyboardRoute: this.keyboardRoute(active) } : {}),
         virtualCursor: cursor ? { ...cursor.view } : null,
       },
@@ -4788,20 +4799,27 @@ export class EngineSession {
       operation !== 'Debug.visible'
     )
       return this.debug!.host(operation, args)
-    if (operation === 'Input.padConfigured')
-      return { kind: 'value', value: this.gamepadSettings ? 1n : 0n }
-    if (operation === 'Input.configurePad' || operation === 'Input.padRepeat') {
+    if (operation === 'Input.windowConfigured')
+      return { kind: 'value', value: this.windowInputOptions ? 1n : 0n }
+    if (operation === 'Input.configureWindow' || operation === 'Input.padRepeat') {
       const integer = (index: number) => {
         const value = args[index]
         if (typeof value !== 'bigint') throw new Error('Invalid gamepad timing argument')
         return Number(BigInt.asIntN(32, value))
       }
-      if (operation === 'Input.configurePad') {
-        if (!this.gamepadSettings)
-          this.gamepadSettings = { enabled: args[0] === 1n, delay: integer(1), interval: integer(2) }
-      } else if (this.gamepadSettings) {
-        if (args[0] === '-paddelay') this.gamepadSettings.delay = integer(1)
-        else if (args[0] === '-padinterval') this.gamepadSettings.interval = integer(1)
+      if (operation === 'Input.configureWindow') {
+        if (!this.windowInputOptions) {
+          const wheel = this.systemArguments.get('-wheel') ?? 'dinput'
+          this.windowInputOptions = {
+            wheelMode: wheel === 'dinput' || wheel === 'message' ? wheel : 'none',
+            controlIme: this.systemArguments.get('-controlime') !== 'no',
+            gamepad: { enabled: args[0] === 1n, delay: integer(1), interval: integer(2) },
+          }
+        }
+      } else if (this.windowInputOptions) {
+        const { gamepad } = this.windowInputOptions
+        if (args[0] === '-paddelay') gamepad.delay = integer(1)
+        else if (args[0] === '-padinterval') gamepad.interval = integer(1)
         else throw new Error('Unknown gamepad repeat argument')
       }
       this.presentInputViews()
@@ -5374,9 +5392,13 @@ export class EngineSession {
         value = property === 'interval' ? Number(field) : BigInt(Number(field))
         break
       }
-      case 'Events.set':
-        this.events!.set(number(0), text(1), number(2))
+      case 'Events.set': {
+        const property = text(1), raw = args[2]
+        this.events!.set(number(0), property,
+          (property === 'capacity' || property === 'mode') && typeof raw === 'bigint'
+            ? Number(BigInt.asIntN(32, raw)) : number(2))
         break
+      }
       case 'Events.trigger':
         this.events!.trigger(number(0))
         break

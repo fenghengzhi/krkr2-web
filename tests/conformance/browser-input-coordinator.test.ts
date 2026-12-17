@@ -49,6 +49,9 @@ function dom() {
       return this === target || this.children.some((child) => child.contains(target))
     }
     setAttribute(_name: string, _value: string): void {}
+    removeAttribute(name: string): void {
+      if (name === 'inputmode') this.inputMode = ''
+    }
     focus(): void {
       if (document.activeElement === this) return
       const previous = document.activeElement
@@ -376,6 +379,64 @@ function fixture(
     },
   }
 }
+
+test('Window wheel options retain page scrolling and discard residuals at focus, menu and mode changes', async () => {
+  const f = fixture(),
+    wheel = (deltaY: number) => f.dispatch(f.a, 'wheel', {
+      clientX: 20, clientY: 10, deltaX: 0, deltaY, deltaMode: 0,
+      buttons: 0, shiftKey: false, ctrlKey: false, altKey: false,
+    }).defaultPrevented,
+    configure = (wheelMode: InputView['wheelMode']) => f.coordinator.setInput(101, inputView({ wheelMode }))
+  try {
+    f.coordinator.setWindow(101, { ...new WindowState().view(), visible: true })
+    configure('dinput')
+    f.a.focus()
+    assert.equal(wheel(-.75), true)
+    f.coordinator.focus(202)
+    assert.equal(wheel(-120), false)
+    f.coordinator.focus(101)
+    assert.equal(wheel(-.5), true)
+    f.coordinator.setMenuActive(101, 1, true)
+    assert.equal(wheel(-120), false)
+    f.coordinator.setMenuActive(101, 1, false)
+    assert.equal(wheel(-.75), true)
+    configure('none')
+    const previous = f.pointers.length
+    assert.equal(wheel(-120), false)
+    assert.equal(wheel(120), false)
+    assert.equal(f.pointers.length, previous + 2)
+    configure('message')
+    assert.equal(wheel(-.25), true)
+    assert.equal(wheel(120), true)
+    configure('dinput')
+    assert.equal(wheel(-120), true)
+    await settle()
+    assert.deepEqual(f.packets.flatMap(packet => packet.type === 'wheel' ? [packet.delta] : []), [-120, 120])
+    assert.deepEqual(f.errors, [])
+  } finally { f.close() }
+})
+
+test('without IME control the browser owns keyboard hints and a routed composition still commits once', async () => {
+  const f = fixture(), editor = f.textareas[0]!
+  try {
+    const route = { windowId: 202, revision: 22, focused: 33, imeMode: 0 }
+    f.coordinator.setInput(101, inputView({ keyboardRoute: route }))
+    assert.equal(editor.inputMode, 'none')
+    f.coordinator.setInput(101, inputView({ keyboardRoute: route, controlIme: false }))
+    f.coordinator.focus(101)
+    assert.equal(editor.inputMode, '')
+    f.dispatch(editor, 'compositionstart')
+    f.coordinator.setInput(101, inputView({ keyboardRoute: { ...route, imeMode: 2 }, controlIme: false }))
+    assert.equal(editor.inputMode, '')
+    f.dispatch(editor, 'compositionend', { data: '雪' })
+    editor.value = '雪'
+    f.dispatch(editor, 'input', { inputType: 'insertFromComposition' })
+    await settle()
+    assert.deepEqual(f.packets.flatMap(packet => packet.type === 'text'
+      ? [[packet.windowId, packet.keyboardRouteRevision, packet.text]] : []), [[101, 22, '雪']])
+    assert.deepEqual(f.errors, [])
+  } finally { f.close() }
+})
 
 test('horizontal wheel remains native page scrolling and fractional vertical input never becomes a zero game event', async () => {
   const f = fixture(),

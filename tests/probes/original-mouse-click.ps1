@@ -1,4 +1,4 @@
-param([Parameter(Mandatory)][Diagnostics.Process]$Process, [Parameter(Mandatory)][string]$Output)
+param([Parameter(Mandatory)][Diagnostics.Process]$Process, [Parameter(Mandatory)][string]$Output, [switch]$WheelOnly)
 $ErrorActionPreference = 'Stop'
 if ($env:GITHUB_ACTIONS -cne 'true' -or $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:RUNNER_OS -cne 'Windows') {
   throw 'Original mouse input requires GitHub-hosted Windows.'
@@ -20,6 +20,10 @@ public static class OriginalMouseInput {
   [DllImport("user32.dll")] public static extern uint SendInput(uint count,Input[] input,int size);
   public static uint Button(uint flags) {
     var item=new Input { Type=0, Value=new Mouse { Flags=flags } };
+    return SendInput(1,new[]{item},Marshal.SizeOf(typeof(Input)));
+  }
+  public static uint WheelUp() {
+    var item=new Input { Type=0, Value=new Mouse { Flags=0x0800, Data=120 } };
     return SendInput(1,new[]{item},Marshal.SizeOf(typeof(Input)));
   }
 }
@@ -67,6 +71,21 @@ try {
   [void][OriginalMouseInput]::GetWindowThreadProcessId([OriginalMouseInput]::WindowFromPoint($script:origin),[ref]$owner)
   if ($owner -ne $Process.Id) { throw 'PaintBox origin does not hit the owned game.' }
   $state.origin = @{x=$script:origin.X;y=$script:origin.Y}
+  if ($WheelOnly) {
+    Set-OwnedPoint 63 39
+    $position = [OriginalMouseInput+Point]::new()
+    if (![OriginalMouseInput]::GetCursorPos([ref]$position)) { throw 'Could not observe the wheel point.' }
+    [void][OriginalMouseInput]::GetWindowThreadProcessId([OriginalMouseInput]::WindowFromPoint($position),[ref]$owner)
+    if ($owner -ne $Process.Id -or $position.X -ne ($script:origin.X+63) -or $position.Y -ne ($script:origin.Y+39)) {
+      throw 'Wheel point must be inside the original game at the requested offset.'
+    }
+    Assert-OwnedForeground
+    $sent = [OriginalMouseInput]::WheelUp()
+    $journal.Add([ordered]@{ kind='wheel'; sent=$sent; x=$position.X; y=$position.Y; delta=120 })
+    if ($sent -ne 1) { throw 'The controlled wheel input was not accepted.' }
+    $state.complete = $true
+    return
+  }
   $state.doubleClickTime = [OriginalMouseInput]::GetDoubleClickTime()
   foreach ($second in @(@(40,30),@(41,31))) {
     Set-OwnedPoint 40 30
