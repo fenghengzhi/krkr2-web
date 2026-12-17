@@ -23,7 +23,8 @@ export interface LegacyMediaManifest {
   toolchain: '6.0.9'
   source: { manifestSha256: string; ffmpegSha256: string; openh264Sha256: string; buildSha256: string; postSha256: string; elementaryClockSha256: string;
     /** Optional for previously published/offline ABI-1 assets. New builds verify the patch hash. */
-    rgbColorSha256?: string }
+    rgbColorSha256?: string
+    asfVc1ClockSha256?: string }
   assets: Record<'mjs' | 'wasm', { file: string; bytes: number; sha256: string }>
 }
 export function validateLegacyMediaManifest(value: LegacyMediaManifest): void {

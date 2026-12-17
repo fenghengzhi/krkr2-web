@@ -9,6 +9,55 @@ import { selectSoftwareFrame } from '../helpers/software-frame.ts'
 import { layerColorOpacityCases, layerColorOpacityFrame, layerColorOpacitySource, layerColorOpacityStates } from '../helpers/layer-color-opacity.ts'
 
 for (const binary of [false, true])
+  test(`${binary ? 'bytecode' : 'source'}: a shadowed label remains clickable between padded system and file fallback glyphs`, async () => {
+    // Both host formats have a 3x3 ring inside an 11x9 raster. At the
+    // button's origin (8,8) the first ring starts at (7,23). Each space
+    // advances six pixels and contributes no ink, mask or shadow.
+    const box = { width: 11, height: 9, left: -3, top: 12, padded: true },
+      ink = new Uint8Array(99)
+    for (let y = 3; y <= 5; y++) for (let x = 2; x <= 4; x++)
+      if (y !== 4 || x !== 3) ink[y * box.width + x] = 255
+    const { session } = await headless({
+      'startup.tjs': binary
+        ? 'Scripts.compileStorage("label.tjs","savedata/label.cjs",false,true,false);Scripts.execStorage("savedata/label.cjs");'
+        : 'Scripts.execStorage("label.tjs");',
+      'label.tjs': layerColorOpacitySource + String.raw`
+colorOpacityMenu();
+colorOpacityButton.imageModified=false;
+colorOpacityButton.drawText(8,8," ",0xffffff,128,true,512,0,2,0,0);
+var blankModified=int(colorOpacityButton.imageModified),spaceState=colorOpacitySpaceButton();
+var labelMasks=[];
+for(var x=0;x<44;x++)labelMasks.add(colorOpacityButton.getMaskPixel(x,24));
+`,
+    }, { graphics: {
+      decode: async () => { throw new Error('Unexpected image decode') },
+      measure: (text, font) => ({ width: text === ' ' ? 6 : text.length * 5, height: font.height }),
+      glyph: (ch) => ch === 'V' ? { ...box, coverage: ink, advance: 5 } : undefined,
+      text: (ch) => {
+        const data = new Uint8Array(ink.length * 4)
+        if (ch !== ' ') ink.forEach((value, i) => { data[i * 4 + 3] = value })
+        return { ...box, data }
+      },
+    } })
+    try {
+      await session.start()
+      assert.equal(await session.evaluate('blankModified'), '0')
+      assert.equal(await session.evaluate('spaceState'), '0|255|1|255|0|1')
+      // Each 3x3 box plus the (1,1) radius-one shadow covers five columns.
+      assert.equal(await session.evaluate('labelMasks.join(",")'), Array.from({ length: 44 },
+        (_, x) => (x >= 7 && x <= 11) || (x >= 36 && x <= 40) ? 0 : 255).join(','))
+      const windowId = Number(await session.evaluate('colorOpacityWindow.__windowId'))
+      await session.input({ type: 'down', windowId, x: 25, y: 124, button: 0, shift: 8, clicks: 0 })
+      await session.input({ type: 'up', windowId, x: 25, y: 124, button: 0, shift: 0, clicks: 1 })
+      await session.idle()
+      assert.equal(await session.evaluate('colorOpacityStory'), 'SPACED LABEL SELECTED')
+    } finally {
+      await session.stop()
+      assert(Object.values(session.inspectOwnership()).every((value) => value === 0))
+    }
+  })
+
+for (const binary of [false, true])
   test(`${binary ? 'bytecode' : 'source'}: an opaque chapter fade can cross zero and continue through the actual Layer button`, { timeout: 60000 }, async () => {
     const directory = new URL('../../.generated/fonts/', import.meta.url),
       manifest = JSON.parse(await readFile(new URL('manifest.json', directory), 'utf8')) as FontManifest,

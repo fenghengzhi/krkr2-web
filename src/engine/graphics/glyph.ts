@@ -1,4 +1,4 @@
-import type { TextPixels } from '../ports/graphics.ts'
+import type { RasterGlyph, TextPixels } from '../ports/graphics.ts'
 export interface GlyphMask {
   width: number
   height: number
@@ -8,6 +8,43 @@ export interface GlyphMask {
   /** Mapped TFT coverage is encoded losslessly as min(255, nativeLevel * 4). */
   native65?: boolean
 }
+
+/** 2.32stable LayerBitmapImpl draws only the BlackBox of each glyph.
+ * Canvas also reserves the em box and a safety margin. Keep interior zeroes
+ * (they participate in the opaque mask operation), but exclude that padding
+ * before clipping or expanding a shadow. Supplied native boxes are exact. */
+export function* rasterGlyph(raster: TextPixels | RasterGlyph): Generator<void, GlyphMask> {
+  if ('coverage' in raster && !raster.padded) return raster
+  const pixels = 'coverage' in raster ? raster.coverage : raster.data,
+    stride = 'coverage' in raster ? 1 : 4, alpha = stride - 1
+  let x0 = 0, y0 = 0, x1 = raster.width, y1 = raster.height
+  if (raster.padded) {
+    x0 = raster.width
+    y0 = raster.height
+    x1 = y1 = 0
+    for (let y = 0, i = 0; y < raster.height; y++) {
+      for (let x = 0; x < raster.width; x++, i++) {
+        if ((i & 4095) === 0) yield
+        if (!pixels[i * stride + alpha]) continue
+        x0 = Math.min(x0, x)
+        y0 = Math.min(y0, y)
+        x1 = Math.max(x1, x + 1)
+        y1 = y + 1
+      }
+    }
+    if (!y1) return { width: 0, height: 0, left: 0, top: 0, coverage: new Uint8Array() }
+  }
+  const width = x1 - x0, height = y1 - y0, coverage = new Uint8Array(width * height)
+  for (let y = y0, i = 0; y < y1; y++) {
+    let src = (y * raster.width + x0) * stride + alpha
+    for (let x = x0; x < x1; x++, src += stride) {
+      coverage[i++] = pixels[src]!
+      if ((i & 4095) === 0) yield
+    }
+  }
+  return { width, height, left: (raster.left ?? 0) + x0, top: (raster.top ?? 0) + y0, coverage }
+}
+
 const decode65 = (value: number) => value === 255 ? 64 : value >>> 2
 const encode65 = (level: number) => Math.min(255, level * 4)
 export function* colorGlyph(mask: GlyphMask, color: number): Generator<void, TextPixels> {

@@ -1,6 +1,7 @@
 import { createArchiveInflatePool } from './archive-inflater.ts'
 import type { DeflateRangePool } from '../../formats/binary/deflate-ranges.ts'
 import type { ArchiveIndex, ArchiveReader, Resource } from '../../engine/ports/storage.ts'
+import { discAddress } from '../../engine/storage/public-path.ts'
 import { openResourceSource } from '../../engine/storage/resource-source.ts'
 import { findXp3Archive, hasXp3Signature, readXp3 } from '../../formats/xp3/archive.ts'
 import { readZipIndex } from '../../formats/zip/archive.ts'
@@ -53,6 +54,9 @@ export async function openArchive(resource: Resource, checkpoint: () => Promise<
   await checkpoint()
   const native = /\.xp3$/i.test(resource.name) || hasXp3Signature(prefix)
   const mz = !native && prefix[0] === 0x4d && prefix[1] === 0x5a
+  // The disc image itself may be a compressed member opened by this same
+  // session. A bound drive always reads from imports, never another drive.
+  const ranges = discAddress(resource.name) ? pool?.nested : pool
   const executableZip = mz && !resource.zipDiskOffsets ? await locateExecutableZip(source, checkpoint) : undefined
   // A stored XP3 inside a ZIP installer can itself be aligned. Identify the
   // outer ZIP directory before looking for a self-combined KRKR executable.
@@ -60,11 +64,11 @@ export async function openArchive(resource: Resource, checkpoint: () => Promise<
     ? (await findXp3Archive(source, { checkpoint }))?.source : undefined
   if (xp3) {
     if (distributionOnly) return
-    return { kind: 'xp3', entries: await readXp3(xp3, inflate, { checkpoint, joinBlobs: archiveReader.joinBlobs, compressedSegments: pool ?? createArchiveInflatePool() }) }
+    return { kind: 'xp3', entries: await readXp3(xp3, inflate, { checkpoint, joinBlobs: archiveReader.joinBlobs, compressedSegments: ranges ?? createArchiveInflatePool() }) }
   }
   if (executableZip || resource.zipDiskOffsets || zipSignature(prefix) || isZipName(resource.name)) {
     const index = await readZipIndex(source, {
-      inflate: (bytes, size) => inflateRaw(bytes, size, checkpoint), checkpoint, compressedRanges: pool ?? createArchiveInflatePool(),
+      inflate: (bytes, size) => inflateRaw(bytes, size, checkpoint), checkpoint, compressedRanges: ranges ?? createArchiveInflatePool(),
       ...zipNameCodecs(zipEncoding),
     }, resource.zipDiskOffsets, executableZip)
     return { kind: 'zip', ...index }

@@ -63,8 +63,7 @@ function branchPausedSeekTick(){
 function branchPausedSeekStart(){
  branchPausedSeekTicks=0;branchPausedSeekDone=false;branchPausedSeekTrace=[];
  try{
-  branchClose();branchMusic=new ConditionalMusic();branchMusic.open("scripted.wav");branchMusic.flags[0]=0;
-  branchMusic.paused=true;branchMusic.play();branchPausedSeekTrace.add(branchPausedSeekState());
+  branchPrimeScripted();branchPausedSeekTrace.add(branchPausedSeekState());
   branchMusic.samplePosition=1200;branchPausedSeekTrace.add(branchPausedSeekState());
   branchMusic.paused=false;branchPausedSeekTrace.add(branchPausedSeekState());
   branchPausedSeekTimer=new Timer(global,"branchPausedSeekTick");branchPausedSeekTimer.interval=20;branchPausedSeekTimer.enabled=true;
@@ -113,9 +112,12 @@ function branchStopRestart(flag){
  branchMusic.first="";branchMusic.journal.clear();branchSerial++;branchMusic.play();branchMusic.paused=false;
  Debug.message("branch-restart:"+branchSerial+":"+flag);
 }
-function branchScripted(){
+function branchPrimeScripted(){
  branchClose();branchMusic=new ConditionalMusic();branchMusic.open("scripted.wav");
- branchMusic.flags[0]=0;branchMusic.paused=true;branchMusic.play();branchMusic.flags[0]=1;
+ branchMusic.flags[0]=0;branchMusic.paused=true;branchMusic.play();
+}
+function branchScripted(){
+ branchPrimeScripted();branchMusic.flags[0]=1;
  branchSerial++;Debug.message("branch-scripted-ready:"+branchSerial);
 }
 function branchQuiet(){

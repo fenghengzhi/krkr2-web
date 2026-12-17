@@ -17,9 +17,14 @@ export const partialBookmarkFiles = {
 [cm][hr][nowait]RETURN [emb exp=f.partialResult][endnowait]
 [partialmark phase=returned]
 [if exp="global.partialOrigin=='file'"][r][link target=*live]Open saved branch[endlink][endif]
+[if exp="global.partialOrigin=='live'"][r][link target=*nested]Resume in a side story[endlink][endif]
 [s]
 *live
 [call storage=chapter.ks target=*branch]
+[jump target=*returned]
+[s]
+*nested
+[call storage=chapter.ks target=*parent]
 [jump target=*returned]
 [s]
 `,
@@ -48,6 +53,26 @@ export const partialBookmarkFiles = {
 [partialbranch]
 [partialbad]
 [s]
+*parent
+[call storage=inner.ks target=*entry]
+[eval exp="f.partialResult+=1"]
+[cm][hr][nowait]CHAPTER [emb exp=f.partialResult][endnowait]
+[partialmark phase=parent]
+[r][link target=*return]Return to main story[endlink]
+[s]
+`,
+  'inner.ks': String.raw`*entry
+[partialnested]
+[partialbad]
+[s]
+*destination
+[eval exp="f.partialResult=103"]
+[cm][hr][nowait]SIDE STORY [emb exp=f.partialResult][endnowait]
+[partialmark phase=inner]
+[r][link target=*return]Back to chapter[endlink]
+[s]
+*return
+[return]
 `,
   'live.ks': String.raw`*wrong
 [partialbad]
@@ -80,6 +105,11 @@ class PartialBranchSlot {
  property ExcludeLevelStack {getter(){return parser.store().IfLevel==1?"ffffffff":"";}}
  property IfLevelExecutedStack {getter(){return parser.store().ExcludeLevelStack=="ffffffff"?"0":"1";}}
 }
+class PartialInnerSlot {
+ var slot,reads=0;
+ function PartialInnerSlot(data){slot=data;}
+ property curLabel {getter(){reads++;return slot.curLabel;}}
+}
 function partialApply(origin){
  var p=global.kag.conductor,d;
  if(p!==global.partialOwner || p.callStackDepth!=1 || p.curStorage!="chapter.ks")
@@ -103,6 +133,13 @@ kag.tagHandlers.partialbranch=function(elm){
  if(p.curStorage!="chapter.ks" || p.callStackDepth!=1)throw new Exception("Missing caller for the saved branch");
  global.partialOrigin="live";
  p.restore(new PartialBranchSlot(p,d));global.partialRestores++;return 0;
+};
+kag.tagHandlers.partialnested=function(elm){
+ var p=global.kag.conductor,slot=new PartialInnerSlot(Scripts.evalStorage(System.dataPath+"partial-bookmark.tjs"));
+ if(p.curStorage!="inner.ks" || p.callStackDepth!=2)throw new Exception("Missing side story caller");
+ p.restore(slot);
+ if(slot.reads!=1 || p.callStackDepth!=2)throw new Exception("Side story bookmark lost its callers");
+ global.partialOrigin="nested";global.partialRestores++;return 0;
 };
 kag.tagHandlers.partialbad=function(elm){global.partialFallthrough++;throw new Exception("Restore fell through instead of selecting its label");};
 kag.tagHandlers.partialmark=function(elm){

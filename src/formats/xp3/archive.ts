@@ -1,6 +1,7 @@
 import { TvpError } from '../../engine/system/tvp-error.ts'
 import { CompressionError } from '../binary/compression-error.ts'
-import type { Xp3Segment, Xp3SegmentPool } from './segments.ts'
+import type { Xp3Segment } from './segments.ts'
+import type { DeflateRangeReader } from '../binary/deflate-ranges.ts'
 import { BinaryReader } from '../binary/reader.ts'
 import { normalizeArchiveMemberSeparators } from '../archive-names.ts'
 import type { ArchiveReader, ByteSource, Inflater, Resource } from '../../engine/ports/storage.ts'
@@ -64,7 +65,7 @@ function inflateError(error: unknown): never {
 export async function readXp3(
   source: ByteSource,
   inflate: Inflater,
-  options: { verifyAdler32?: boolean; checkpoint?: () => void | Promise<void>; compressedSegments?: Xp3SegmentPool; joinBlobs?: ArchiveReader['joinBlobs'] } = {},
+  options: { verifyAdler32?: boolean; checkpoint?: () => void | Promise<void>; compressedSegments?: DeflateRangeReader; joinBlobs?: ArchiveReader['joinBlobs'] } = {},
 ): Promise<Xp3Resource[]> {
   const located = await findXp3Archive(source, options)
   if (!located) throw new Error('XP3 signature not found')

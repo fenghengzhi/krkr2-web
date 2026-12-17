@@ -1269,6 +1269,18 @@ jobs:
           name: cutscene-conversion
           path: out/ci/
           retention-days: 90
+      # Fetch the preceding batch's measurements without downloading each
+      # movie, PCM track and image. The full reports above stay intact.
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        if: always()
+        with:
+          name: cutscene-reports
+          path: |
+            out/ci/cutscene-*
+            out/ci/*/comparison.json
+            out/ci/vc1/*.timestamps.log
+            .generated/legacy-media/manifest.json
+          retention-days: 90
 
   game-loading-and-playback:
     name: Game disc loading, focus and Wave playback
@@ -1294,6 +1306,7 @@ jobs:
             tests/conformance/audio-pcm-source.test.ts tests/conformance/audio-wave-reopen.test.ts \
             tests/integration/boot-disc-range.test.ts tests/integration/layer-focus-result.test.ts tests/integration/kag-rewind.test.ts \
             tests/integration/event-actions.test.ts tests/integration/kag-parameter-setters.test.ts tests/integration/kag-macro-directory.test.ts \
+            tests/integration/kag-partial-state.test.ts tests/integration/kag-native-bookmark.test.ts \
             tests/integration/zip-custom-entry.test.ts tests/integration/udf-vat-game.test.ts \
             tests/integration/wave-source-seek.test.ts tests/integration/wave-source-play.test.ts | tee out/ci/game-loading-and-playback.tap
       - name: Check game scripts against their selected Windows code pages
@@ -1412,6 +1425,7 @@ jobs:
             out/ci/nero-reference/readback.log
             out/ci/vorbis-speakers/
             out/ci/cdda-mp3/
+            out/ci/cdda-flac/
           if-no-files-found: warn
           retention-days: 90
 
@@ -1512,6 +1526,15 @@ jobs:
         with:
           name: node-results
           path: out/ci/
+          retention-days: 90
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        if: always()
+        with:
+          name: node-reports
+          path: |
+            out/ci/build-info.json
+            out/ci/*.tap
+            out/ci/node-crashes/*.backtrace
           retention-days: 90
       - name: Preserve original Node core bytes
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
@@ -1729,6 +1752,15 @@ jobs:
             out/ci/
             test-results/
             out/verification/graphics/
+          retention-days: 90
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        if: always()
+        with:
+          name: browser-log-${{ matrix.browser }}-${{ matrix.batch.suite }}${{ matrix.batch.shardIndex && format('-shard-{0}-of-{1}', matrix.batch.shardIndex, matrix.batch.shardTotal) || '' }}
+          path: |
+            out/ci/build-info.json
+            out/ci/capabilities.log
+            out/ci/results.log
           retention-days: 90
 
   native-activity:

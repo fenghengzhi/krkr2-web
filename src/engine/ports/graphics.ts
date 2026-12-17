@@ -96,6 +96,8 @@ export interface RasterGlyph {
   top: number
   coverage: Uint8Array
   advance: number
+  /** Includes host raster padding outside the actual glyph box. */
+  padded?: boolean
 }
 export interface GlyphMetrics {
   left: number
@@ -134,4 +136,6 @@ export interface TextOptions {
 export interface TextPixels extends Pixels {
   left?: number
   top?: number
+  /** Includes host raster padding outside the actual glyph box. */
+  padded?: boolean
 }

@@ -107,7 +107,10 @@ export async function selectBootDisc(resources: Resource[], selection: Location,
       if (selection.mode === 'root') {
         const directory = relative(selection.directory)
         const program = selectedXp3 ?? directory.split('>', 1)[0]!
-        choice = { mode: 'root', directory, executableDirectory: exeDir || extractStoragePath(program), executable: exe }
+        // A saved drive root such as file://./g/ becomes '' on this disc.
+        // Keep it distinct from an omitted launcher directory on first import.
+        const specified = !!selection.executableDirectory
+        choice = { mode: 'root', directory, executableDirectory: specified ? exeDir : extractStoragePath(program), executable: exe }
       }
       const roots = [choice.executableDirectory ?? '']
       if (choice.mode === 'root') {

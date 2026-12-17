@@ -663,6 +663,24 @@ public:
         if(shuttingDown) return TJS_E_INVALIDOBJECT;
         if(count < 1) return TJS_E_BADPARAMCOUNT;
         ttstr name(*args[0]);
+        if(name == u"KAG.readBookmarkField") {
+            if(count != 3) return TJS_E_BADPARAMCOUNT;
+            auto* bookmark = args[1]->AsObjectNoAddRef();
+            if(!bookmark) return TJS_E_INVALIDOBJECT;
+            const ttstr key(*args[2]);
+            if(key != u"macros" && key != u"macroArgs" && key != u"macroArgStackDepth" &&
+               key != u"callStack" && key != u"storageName" && key != u"storageShortName" &&
+               key != u"curLabel" && key != u"ExcludeLevel" && key != u"IfLevel" &&
+               key != u"ExcludeLevelStack" && key != u"IfLevelExecutedStack" && key != u"macroArgStackBase")
+                return TJS_E_MEMBERNOTFOUND;
+            // KAGParser.cpp:728-906 starts every optional top-level read with
+            // a void variant. Missing or write-only fields leave it untouched.
+            // A getter can reenter the parser or throw on this same TJS stack.
+            tTJSVariant value;
+            bookmark->PropGet(0, key.c_str(), nullptr, &value, bookmark);
+            if(result) *result = value;
+            return TJS_S_OK;
+        }
         if(name == u"KAG.writeTagProperty" || name == u"KAG.readMacroProperty") {
             const bool readMacro = name == u"KAG.readMacroProperty";
             if(count != (readMacro ? 4 : 5)) return TJS_E_BADPARAMCOUNT;

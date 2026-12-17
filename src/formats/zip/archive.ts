@@ -4,7 +4,7 @@ import { inflateDeflate64 } from './deflate64.ts'
 import { inflateBzip2 } from './bzip2.ts'
 import { inflateZipLzma } from './lzma.ts'
 import { inflateZipZstd } from './zstd.ts'
-import { type DeflateRange, DeflateRangePool } from '../binary/deflate-ranges.ts'
+import { type DeflateRange, DeflateRangePool, type DeflateRangeReader } from '../binary/deflate-ranges.ts'
 import { MAX_RESOURCE_BYTES } from '../../engine/ports/storage.ts'
 import { normalizePath } from '../../engine/storage/resolver.ts'
 import type { ByteSource, Inflater, Resource } from '../../engine/ports/storage.ts'
@@ -18,7 +18,7 @@ export interface ZipCodecs {
   utf8(bytes: Uint8Array): string
   /** Checks cancellation and cooperatively yields to the host while doing index/CRC work. */
   checkpoint(): Promise<void>
-  compressedRanges?: DeflateRangePool
+  compressedRanges?: DeflateRangeReader
   legacyName?(bytes: Uint8Array): string
 }
 export interface ZipResource extends Resource {

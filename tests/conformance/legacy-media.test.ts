@@ -21,6 +21,13 @@ interface ColorMetadata {
   color_range?: string
 }
 
+interface ReferencePacket {
+  pts?: number
+  dts?: number
+  duration?: number
+  data_hash: string
+}
+
 interface InputReference {
   file: string; bytes: number; sha256: string; audioCodec: string | null; audioTag: string | null; audioTagValue: number | null
   videoCodec: string; videoTag: string
@@ -29,8 +36,8 @@ interface InputReference {
   metadata: { streams: (ColorMetadata & { codec_type: string; pix_fmt?: string })[] }
   timestampInputs?: {
     sourceSha256: string
-    containerPackets: { packets: unknown[] }
-    generatedPackets: { packets: unknown[] }
+    containerPackets: { packets: ReferencePacket[] }
+    generatedPackets: { packets: ReferencePacket[] }
     decodedTail: unknown[]
   }
   audioTracks?: { index: number; codec: string; streamId: string; tone: number }[]
@@ -86,6 +93,7 @@ async function legacyKernel() {
   const directory = resolve('.generated/legacy-media'),
     manifest = JSON.parse(readFileSync(resolve(directory, 'manifest.json'), 'utf8')) as LegacyMediaManifest
   validateLegacyMediaManifest(manifest)
+  assert.equal(manifest.source.asfVc1ClockSha256, hash(readFileSync(resolve('native/legacy-media/asf-vc1-clock.patch'))))
   assert.equal(manifest.source.rgbColorSha256, hash(readFileSync(resolve('native/legacy-media/rgb-bitmap-colors.patch'))))
   for (const kind of ['mjs', 'wasm'] as const) {
     const bytes = readFileSync(resolve(directory, manifest.assets[kind].file))
@@ -329,6 +337,22 @@ for (const group of [
           assert.equal(decoded.length, reference.frames)
           assert.deepEqual(videoPackets(tracePath), videoPackets(moviePath),
             'The diagnostic must retain the ordinary conversion’s picture packets, timestamps and durations')
+          // Check the timestamp at its point of inference as well as on the
+          // decoded frames. ASF stores decode times in milliseconds.
+          const demuxed = trace.filter(line => line.startsWith('demuxer ->') && line.includes('type:video')),
+            ordinary = entry.timestampInputs!.containerPackets.packets,
+            generated = entry.timestampInputs!.generatedPackets.packets
+          observation.demuxerTail = demuxed.slice(-3)
+          assert.equal(demuxed.length, generated.length)
+          assert.equal(ordinary.length, generated.length)
+          const last = generated.at(-1)!, raw = ordinary.at(-1)!, packet = demuxed.at(-1)!
+          assert.equal(last.data_hash, raw.data_hash)
+          assert.equal(last.dts, raw.dts)
+          assert(last.dts !== undefined && last.duration !== undefined && last.duration > 0)
+          assert.equal(last.pts, raw.pts ?? last.dts + last.duration)
+          assert.equal(Number(/\bpkt_dts:(-?\d+)/.exec(packet)?.[1]), last.dts)
+          assert.equal(Number(/\bpkt_pts:(-?\d+)/.exec(packet)?.[1]), last.pts)
+          assert.equal(Number(/\bduration:(\d+)/.exec(packet)?.[1]), last.duration)
         } catch (error) { decodedFailures.push(error) }
         finally { writeFileSync(moviePath + '.timestamps.log', trace.join('\n') + '\n') }
       }

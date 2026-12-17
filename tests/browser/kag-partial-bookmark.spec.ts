@@ -120,13 +120,21 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
       await state('branch|BRANCH 91|live.ks|*destination|1|91|0|2|0|live|1|1|0')
       await info.attach('partial-live-branch', { body: await canvas.screenshot({ timeout: 5000 }), contentType: 'image/png' })
       await click(0, '*return')
-      await state('returned|RETURN 91|first.ks|*returned|0|91|0|2|0|live|1|0|0')
+      await state('returned|RETURN 91|first.ks|*returned|0|91|0|2|0|live|1|1|0')
+      await click(0, '*nested')
+      await state('inner|SIDE STORY 103|inner.ks|*destination|2|103|0|3|0|nested|1|1|0')
+      await info.attach('partial-nested-bookmark', { body: await canvas.screenshot({ timeout: 5000 }), contentType: 'image/png' })
+      await click(0, '*return')
+      await state('parent|CHAPTER 104|chapter.ks|*parent|1|104|0|3|0|nested|1|1|0')
+      await click(0, '*return')
+      await state('returned|RETURN 104|first.ks|*returned|0|104|0|3|0|nested|1|0|0')
+      expect(await read('partialFileState()')).toBe('*destination|1|1')
       expect(errors).toEqual([])
     } catch (error) { failures.push(error) }
     for (const report of [
       () => info.attach('partial-bookmark-inputs', { body: JSON.stringify({ files: partialBookmarkFiles, source: partialBookmarkSource }, null, 2), contentType: 'application/json' }),
       () => info.attach('partial-bookmark-observations', { body: JSON.stringify({ backend, binary, observations, errors,
-        scope: 'The original KAG Conductor reads a label-only bookmark from memory and disk, then returns to its caller. After refresh, a separate branch uses that saved label and reads the active parser inside bookmark getters. The resulting chapter must display BRANCH 91 and return to the original caller.' }, null, 2), contentType: 'application/json' }),
+        scope: 'The original KAG Conductor reads a label-only bookmark from memory and disk, then returns to its caller. After refresh, bookmark getters select BRANCH 91. A class with only a label getter then restores SIDE STORY 103 and returns through CHAPTER 104 to RETURN 104.' }, null, 2), contentType: 'application/json' }),
       async () => info.attach('partial-bookmark-logs', { body: await page.locator('#logs').innerText(), contentType: 'text/plain' }),
     ]) try { await report() } catch (error) { failures.push(error) }
     try { await stop() } catch (error) { failures.push(error) }

@@ -137,7 +137,7 @@ class KAGParser {
             __kagParamDepth=a[0].count;result=__kagParams.count;
             break;
           case "restoreCallCount":
-            savedFrames=restoring.callStack;
+            savedFrames=__host("KAG.readBookmarkField",restoring,"callStack");
             if(savedFrames!==void){
               if(savedFrames===null || typeof savedFrames!="Object")throw new Exception("Malformed KAG call stack");
               var frameCount=savedFrames.count;
@@ -154,7 +154,7 @@ class KAGParser {
               IfLevelExecutedStack:string(f.IfLevelExecutedStack)];
             break;
           case "restoreField":
-            var field=a[0],value=restoring[field];
+            var field=a[0],value=__host("KAG.readBookmarkField",restoring,field);
             if(value!==void)result=field=="ExcludeLevel" || field=="IfLevel" || field=="macroArgStackBase"
               ? int(value) : string(value);
             break;
@@ -209,7 +209,7 @@ class KAGParser {
   function restore(data) {
     // Native applies optional macros before inspecting macroArgs, including
     // when a later malformed-save error is raised. Omitted macros keep them.
-    var macros=data.macros;
+    var macros=__host("KAG.readBookmarkField",data,"macros");
     if(macros!==void)(Dictionary.assign incontextof __kagMacros)(macros);
     __kagRun("restore",void,data);
   }
@@ -218,7 +218,7 @@ class KAGParser {
     // Only the fields consumed by KAG cross the host boundary. Games can
     // keep live callbacks and other private data beside their parser state.
     var shape=%[],params=[];
-    var args=data.macroArgs;
+    var args=__host("KAG.readBookmarkField",data,"macroArgs");
     if(args===void){
       if(__kagParams.count)__host("KAG.malformedSave",__kagId);
       shape.macroArgStackDepth=0;
@@ -226,7 +226,7 @@ class KAGParser {
       var count=args.count;
       if(count>4096)throw new Exception("Malformed KAG macro depth");
       __kagClearParams();
-      shape.macroArgStackDepth=data.macroArgStackDepth;
+      shape.macroArgStackDepth=__host("KAG.readBookmarkField",data,"macroArgStackDepth");
       if(data instanceof "Dictionary")shape.macroArgNames=data.macroArgNames;
       for(var i=0;i<count;i++){
         var values=%[];(Dictionary.assign incontextof values)(args[i]);

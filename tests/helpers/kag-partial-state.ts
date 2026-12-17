@@ -24,6 +24,12 @@ export const kagPartialExpected: Readonly<Record<string, string>> = {
   'partial-live-route': 'Alice|0|Bob:1|partial-live.ks:partial-macro.ks|requested-short|-1/0//;1/0//;1/1//;1/1/ffffffff/;1/1/ffffffff/0|partial-live.ks|Bob|finished|0',
   'partial-live-frames': 'start|0,1|resumed|middle|home|0',
   'partial-getter-recovery': 'chapter stopped|1/0//|partial-live.ks|resumed|0',
+  'partial-label-only': 'start|1|partial-inner.ks|*resume|2|resumed|middle|1|home|0',
+  'partial-saved-callers': 'start|partial-inner.ks|*resume|2|resumed|middle|1|home|0',
+  'partial-write-only': 'before|1|selected|home|0',
+  'partial-sparse-arguments': 'Alice|1|1|Bob|Bob',
+  'partial-missing-arguments': 'Alice|partial-bad-save|0|1|Alice',
+  'partial-sparse-recovery': 'before|label stopped|*start|1|selected|home|0',
 }
 
 export const kagPartialSource = String.raw`
@@ -103,6 +109,36 @@ class PartialStoppedBookmark extends PartialRouteBookmark {
  function PartialStoppedBookmark(value,owner){super.PartialRouteBookmark(value,owner);}
  property IfLevel {getter(){throw new Exception("chapter stopped");}}
 }
+// Restore clears its temporary before each top-level PropGet. These are
+// ordinary class instances with no placeholders for the absent fields.
+class PartialLabelBookmark {
+ var parser,reads=0;
+ function PartialLabelBookmark(owner){parser=owner;}
+ property curLabel {getter(){reads++;return parser.callStackDepth==2?"*resume":"*start";}}
+}
+class PartialCallerBookmark {
+ var storageName,callStack,curLabel;
+ function PartialCallerBookmark(data){storageName=data.storageName;callStack=data.callStack;curLabel=data.curLabel;}
+}
+class PartialWriteOnlyBookmark {
+ var curLabel="*selected";
+ property callStack {setter(value){throw new Exception("Unexpected call stack write");}}
+}
+class PartialVoiceBookmark {
+ var macroArgs=[%[actor:"Bob"]],macroArgStackDepth=1,curLabel="*next";
+}
+class PartialThrowBookmark {
+ property curLabel {getter(){throw new Exception("label stopped");}}
+}
+function partialReturnTwice(p){
+ var result=p.curStorage+"|"+p.curLabel+"|"+p.callStackDepth;
+ result+="|"+p.getNextTag().value+"|"+p.getNextTag().value+"|"+p.callStackDepth;
+ return result+"|"+p.getNextTag().value+"|"+p.callStackDepth;
+}
+function partialReplayCallers(p){
+ p.restore(new PartialCallerBookmark(Scripts.evalStorage("partial-callers.tjs")));
+ return partialReturnTwice(p);
+}
 function partialChapter(p){
  p.loadScenario("partial-main.ks");
  var before=p.getNextTag().value;
@@ -164,6 +200,32 @@ function kagPartialRun(id,p){
   result+="|"+partialConditionState(p)+"|"+p.curStorage;
   p.restore(%[macroArgs:[],macroArgStackDepth:0,storageName:"partial-inner.ks",curLabel:"*resume"]);
   return result+"|"+p.getNextTag().value+"|"+p.store().IfLevel;
+ case "partial-label-only":
+  p.loadScenario("partial-outer.ks");result=p.getNextTag().value;
+  d=new PartialLabelBookmark(p);p.restore(d);
+  return result+"|"+d.reads+"|"+partialReturnTwice(p);
+ case "partial-saved-callers":
+  p.loadScenario("partial-outer.ks");result=p.getNextTag().value;s=p.store();
+  d=%[storageName:s.storageName,curLabel:"*resume",callStack:s.callStack];
+  (Dictionary.saveStruct incontextof d)("partial-callers.tjs");p.clear();
+  return result+"|"+partialReplayCallers(p);
+ case "partial-write-only":
+  result=partialChapter(p);p.restore(new PartialWriteOnlyBookmark());
+  return result+"|"+p.callStackDepth+"|"+p.getNextTag().value+"|"+p.getNextTag().route+"|"+p.callStackDepth;
+ case "partial-sparse-arguments":
+  p.loadScenario("partial-macro.ks");result=p.getNextTag().value;p.restore(new PartialVoiceBookmark());
+  s=p.store();result+="|"+s.macroArgStackBase+"|"+s.macroArgStackDepth+"|"+p.getNextTag().value;
+  p.goToLabel("*next");return result+"|"+p.getNextTag().value;
+ case "partial-missing-arguments":
+  p.loadScenario("partial-macro.ks");result=p.getNextTag().value;s=p.store();d=new PartialLabelBookmark(p);
+  System.assignMessage("TVPKAGMalformedSaveData","partial-bad-save");
+  try{p.restore(d);return "unexpected success";}catch(error){result+="|"+error.message;}
+  result+="|"+d.reads+"|"+int(p.macroParams===null);
+  s.curLabel="*next";p.restore(s);return result+"|"+p.getNextTag().value;
+ case "partial-sparse-recovery":
+  result=partialChapter(p);
+  try{p.restore(new PartialThrowBookmark());return "unexpected success";}catch(error){result+="|"+error.message;}
+  return result+"|"+p.curLabel+"|"+p.callStackDepth+"|"+p.getNextTag().value+"|"+p.getNextTag().route+"|"+p.callStackDepth;
  }
  throw new Exception("Unknown partial bookmark control");
 }

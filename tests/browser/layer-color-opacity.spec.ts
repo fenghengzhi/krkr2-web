@@ -61,13 +61,34 @@ Debug.message("chapter-hit="+(colorOpacityRoot.getLayerAt(40,130)===colorOpacity
       await expect(page.getByText(`chapter-letter-click:${x},${y}`, { exact: true })).toBeVisible()
       await evaluate(page, 'colorOpacityStory', 'LETTER SELECTED')
       observations.push({ unheldLetterHole: { x, y }, click: point })
+      await evaluate(page, 'colorOpacitySpaceButton()', '0|255|1|255|0|1')
+      const target = await page.getByText(/^chapter-space-target:\d+$/).innerText(),
+        gap = Number(target.slice('chapter-space-target:'.length))
+      await expect.poll(async () => {
+        const image = await canvasPixels(canvas)
+        let left = false, right = false
+        for (let row = 100; row < 160; row++) for (let col = 0; col < 320; col++) {
+          const red = image.rgba[(row * 320 + col) * 4]!
+          if (col === gap && (red >= 16 || red !== image.rgba[(row * 320 + 300) * 4])) return false
+          if (red >= 96) {
+            left ||= col < gap
+            right ||= col > gap
+          }
+        }
+        return left && right
+      }).toBe(true)
+      const gapPoint = await pointerPixel(canvas, gap, 124)
+      await page.mouse.click(gapPoint.x, gapPoint.y)
+      await expect(page.getByText(`chapter-space-click:${gap},24`, { exact: true })).toBeVisible()
+      await evaluate(page, 'colorOpacityStory', 'SPACED LABEL SELECTED')
+      observations.push({ partialOpacityTextGap: { x: gap, y: 24 }, click: gapPoint })
       await expect(page.locator('#logs .error')).toHaveCount(0)
     } catch (error) { failures.push(error) }
     try {
       await info.attach('chapter-opacity-observations', { contentType: 'application/json', body: JSON.stringify({
         source: layerColorOpacitySource, observations, logs: await page.locator('#logs').innerText(),
         failures: failures.map((error) => error instanceof Error ? error.message : String(error)),
-        scope: 'Two real Layer button clicks at the unchanged (40,130) restore then continue a chapter. Before each click, public Layer reads require button-local (40,30) mask 255, veil mask 1 and root hit identity equal to the button. Label drawing preserves the filled button mask. The ordinary fade visits 96,32,-32 opacity; each complete scene RGBA byte and the raw intermediate pixels are literal assertions. After the two chapter clicks, an ordinary unheld O label exposes its stroke and counter masks; a real click inside the counter selects the letter. Screenshots and full canvas bytes preserve the original chapter phases.' }, null, 2) })
+        scope: 'Two real Layer button clicks at (40,130) restore then continue a chapter. Public reads require local (40,30) mask 255, veil mask 1 and the correct target. Screenshots and complete scene RGBA bytes cover opacity 96,32,-32. A click inside the O counter selects the letter. The final click selects a half-opacity label through the gap between two visible letters. Its shadow and blank spaces must leave the gap mask intact.' }, null, 2) })
     } catch (error) { failures.push(error) }
     try { await game.stop() } catch (error) { failures.push(error) }
     if (failures.length === 1) throw failures[0]

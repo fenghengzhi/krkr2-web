@@ -24,6 +24,7 @@ for (const revision of [0x150, 0x201] as const)
             reader, async () => {}, 'startup.tjs', [drive]) : initial,
             { session } = await headless({}, { project: prepared.project, saveStore: saves, cddaDiscs: [drive] })
           try {
+            assert.deepEqual(prepared.project, initial.project, 'The disc root remains the program directory across library reopen')
             session.mount(prepared.resources); await session.start()
             assert.equal(await session.evaluate('[vatChapter,vatPhysical,Storages.getFullPath("chapter.tjs"),System.exePath].join("|")'),
               'chapter-two|physical-two|file://./g/data/chapter.tjs|file://./g/')

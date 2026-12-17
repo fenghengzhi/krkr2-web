@@ -1,7 +1,10 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
+import { createSessionArchiveReader } from '../../src/backends/files/archive-reader.ts'
 import type { ByteSource } from '../../src/engine/ports/storage.ts'
 import { neroTrackSource, readNeroLayout } from '../../src/formats/disc/nrg.ts'
+import { legacyZip } from '../helpers/legacy-zip-names.ts'
+import { xp3Fixture } from '../helpers/xp3-fixtures.ts'
 
 const chunk = (id: string, bytes: Buffer) => {
   const head = Buffer.alloc(8)
@@ -62,3 +65,57 @@ test('legacy twelve-byte TINF rows preserve the track length and recorded mode',
   assert.equal(image.sheet.tracks[0]!.mode, 'AUDIO')
   assert.equal(neroTrackSource(source, image.files.get('1')!).size, raw.length)
 })
+
+test('compressed ZIP and XP3 extents on a zipped ETNF track can refill and stop through one session reader',
+  { timeout: 10000 }, async (t) => {
+    // Address two known extents directly to isolate decoder scheduling from
+    // ISO lookup, scripting and audio. The full game exercises those together.
+    const scenes = legacyZip([{ name: 'Bonus.tjs', bytes: '9*9' }]),
+      voices = xp3Fixture({ 'voice.bin': 'voice' }, { compressed: true }).bytes,
+      data = Buffer.alloc(3 * 2048), row = Buffer.alloc(20), footer = Buffer.alloc(8)
+    assert(scenes.length < 2048 && voices.length < 2048)
+    scenes.copy(data, 0); voices.copy(data, 2048); data[4096] = 77
+    row.writeUInt32BE(data.length, 4)
+    footer.write('NERO'); footer.writeUInt32BE(data.length, 4)
+    const disc = Buffer.concat([data, chunk('ETNF', row), chunk('END!', Buffer.alloc(0)), footer]),
+      release = legacyZip([{ name: 'Story.nrg', bytes: disc }]), reader = createSessionArchiveReader(),
+      checkpoint = async () => {}, whole = async (): Promise<never> => { throw new Error('Whole archive read') }
+    let reads = 0, stall: (() => Promise<void>) | undefined
+    t.after(() => reader.dispose())
+    const outer = await reader.open({ name: 'release.zip', size: release.length, read: whole,
+      source: { size: release.length, async read(at, length) {
+        reads++; await stall?.()
+        return release.subarray(at, at + length)
+      } } }, checkpoint)
+    const image = outer!.entries[0]!.source!, layout = await readNeroLayout(image),
+      track = neroTrackSource(image, layout.files.get('1')!)
+    const extent = async (name: string, start: number, size: number) => {
+      const index = await reader.open({ name: 'file://./d/' + name, size, read: whole,
+        source: { size, read: (at, n) => track.read(start + at, n) } }, checkpoint)
+      return index!.entries[0]!
+    }
+    const bonus = await extent('scenes.zip', 0, scenes.length), voice = await extent('voices.xp3', 2048, voices.length)
+    const readBoth = async () => {
+      const [script, sample, marker] = await Promise.all([bonus.read(), voice.source!.read(1, 3), track.read(4096, 1)])
+      assert.equal(Buffer.from(script).toString(), '9*9')
+      assert.equal(Buffer.from(sample).toString(), 'oic')
+      assert.equal(marker[0], 77)
+    }
+    const warm = reads
+    await readBoth()
+    assert.equal(reads, warm)
+    reader.compact()
+    await readBoth()
+    assert(reads > warm)
+    reader.compact()
+    let signal!: () => void, releaseInput!: () => void
+    const started = new Promise<void>(resolve => { signal = resolve }),
+      gate = new Promise<void>(resolve => { releaseInput = resolve })
+    stall = () => { signal(); return gate }
+    const active = bonus.read(), queued = voice.source!.read(1, 3)
+    try {
+      await started
+      reader.dispose()
+      await Promise.all([assert.rejects(active, /disposed/), assert.rejects(queued, /disposed/)])
+    } finally { releaseInput() }
+  })

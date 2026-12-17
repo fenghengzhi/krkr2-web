@@ -19,6 +19,9 @@ export const layerColorOpacityCases = [
   { id: 'color-alpha-positive', expected: `${0xff0000},128,${0xff5555},192,${0xff7f7f},255|1` },
   { id: 'color-alpha-repeat', expected: `${0x204060},100,${0x204060},164,${0x204060},228|1` },
   { id: 'color-addalpha-positive', expected: `${0x800000},129,${0x902030},193,${0xff7f7f},255;${0x800000},229,${0x902030},255,${0xff7f7f},255|1` },
+  // 2.32stable LayerBitmapImpl.cpp:2053-2100,2461-2470,2496-2542.
+  // A clip in the gap intersects neither ink box nor its shadow.
+  { id: 'color-opaque-spaced-label', expected: '0|255|1|255|0' },
 ] as const
 const fadeTrace = `96:${0x3b4f63},${0x633b13};32:${0x536f8b},${0x8b531b};-32:${0x5f7f9f},${0x9f5f1f}`
 export const layerColorOpacityStates = [
@@ -37,13 +40,28 @@ function colorOpacityReset(layer){
  for(var x=0;x<3;x++){layer.setMainPixel(x,0,colors[x]);layer.setMaskPixel(x,0,masks[x]);}
  layer.setClip(1,0,1,1);layer.imageModified=false;
 }
+function colorOpacitySpacedLabel(layer){
+ layer.type=ltOpaque;layer.face=dfOpaque;layer.holdAlpha=false;layer.setClip();
+ layer.fillRect(0,0,320,60,0xff000000);
+ layer.font.face="Arial";layer.font.height=32;
+ var x=8+layer.font.getTextWidth("A  ");
+ layer.setClip(x-1,23,3,3);layer.imageModified=false;
+ layer.drawText(8,8,"A    V",0xffffff,128,true,255,0x404040,1,1,1);
+ var clipped=int(layer.imageModified),mask=layer.getMaskPixel(x,24);
+ layer.setClip();layer.imageModified=false;
+ layer.drawText(8,8,"A    V",0xffffff,128,true,255,0x404040,1,1,1);
+ return [x,[clipped,mask,int(layer.imageModified),layer.getMaskPixel(x,24),layer.getMainPixel(x,24)].join("|")];
+}
 function layerColorOpacityObserve(id){
  var w=void,failed=false,primary,result;
  try{
   w=new Window();var root=new Layer(w,null);w.add(root);
   var layer=new Layer(w,root);w.add(layer);layer.setImageSize(3,1);layer.setSize(3,1);
   var rows=[];
-  if(id=="color-opaque-negative"){
+  if(id=="color-opaque-spaced-label"){
+   layer.setImageSize(320,60);layer.setSize(320,60);
+   result=colorOpacitySpacedLabel(layer)[1];
+  }else if(id=="color-opaque-negative"){
    var opacities=[-1,-255,-300];
    for(var hold=0;hold<2;hold++)for(var i=0;i<opacities.count;i++){
     colorOpacityReset(layer);layer.type=ltOpaque;layer.face=dfAuto;layer.holdAlpha=hold;
@@ -170,6 +188,13 @@ function colorOpacityLetterButton(){
   }
  }
  throw new Exception("Could not locate an interior pixel of the O button");
+}
+function colorOpacitySpaceButton(){
+ var layer=global.colorOpacityButton,row=colorOpacitySpacedLabel(layer),x=row[0];
+ layer.onClick=function(x,y){global.colorOpacityStory="SPACED LABEL SELECTED";Debug.message("chapter-space-click:"+x+","+y);};
+ global.colorOpacityWindow.update();
+ Debug.message("chapter-space-target:"+x);
+ return row[1]+"|"+int(global.colorOpacityRoot.getLayerAt(x,124)===layer);
 }
 `
 

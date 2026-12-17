@@ -32,7 +32,7 @@ function opening(read: (offset: number, length: number) => Promise<Uint8Array>, 
 const seek = { op: 'set', id: 1, property: 'position', value: 16391 } as const
 
 test('conditional Wave seek stages four units, isolates old cancellation and releases its hold after ordinary failures', { timeout: 30000 }, async (t) => {
-  for (const action of ['complete', 'pause', 'edit', 'replace', 'stop', 'cancel', 'timeout', 'error'] as const) {
+  for (const action of ['complete', 'pause', 'edit', 'pause-edit', 'replace', 'pause-replace', 'stop', 'cancel', 'timeout', 'error'] as const) {
     const target = 16384, held = deferred(), entered = deferred(), mixer = new AudioMixer(8000),
       plane = (position: number, frames: number, right = false) => Float32Array.from({ length: frames }, (_, at) => {
         const frame = position + at, value = frame < target ? .125 : frame < target + 400 ? .25 : frame < target + 800 ? .5 : -.25
@@ -75,12 +75,34 @@ test('conditional Wave seek stages four units, isolates old cancellation and rel
       await observed(t.signal, entered.promise)
       assert.deepEqual(render(32), { left: Array(32).fill(0), right: Array(32).fill(0), events: [] })
       assert.equal(mixer.snapshot(1).position, before.position); assert.equal(mixer.snapshot(1).epoch, before.epoch)
-      if (action === 'pause') mixer.command({ op: 'set', id: 1, property: 'paused', value: true })
-      if (action === 'edit') {
+      const pause = action === 'pause' || action === 'pause-edit' || action === 'pause-replace',
+        edit = action === 'edit' || action === 'pause-edit'
+      if (pause) mixer.command({ op: 'set', id: 1, property: 'paused', value: true })
+      if (edit) {
         mixer.command({ op: 'flag', id: 1, index: 0, value: 9 }); mixer.command({ op: 'resetFlags', id: 1 })
         mixer.command({ op: 'flag', id: 1, index: 0, value: 1 })
       }
-      if (action === 'replace') {
+      if (action === 'pause-replace') {
+        // A new seek issued after pausing is distinct from a retry of the
+        // first seek. Only the new one preserves the old audible queue.
+        const retired = assert.rejects(pending, /superseded/)
+        coordinator.cancel({ op: 'set', id: 1, property: 'position', value: target })
+        const newer = coordinator.run(request, send)
+        await retired
+        held.resolve()
+        const ready = await newer
+        assert.equal(ready.sourceReady, true); assert.equal(ready.snapshot?.position, before.position)
+        assert.equal(ready.snapshot?.epoch, before.epoch); assert.equal(ready.snapshot?.paused, true)
+        assert.deepEqual(ready.events, [])
+        mixer.command({ op: 'set', id: 1, property: 'paused', value: false })
+        const old = render(4000 - 160)
+        assert.deepEqual(old.left, Array(3840).fill(.125)); assert.deepEqual(old.right, Array(3840).fill(-.0625))
+        assert.deepEqual(old.events, [])
+        const resumed = render(800)
+        assert.deepEqual(resumed.left, [...Array(400).fill(.25), ...Array(400).fill(.5)])
+        assert.deepEqual(resumed.right, resumed.left.map(value => -value / 2))
+        assert.deepEqual(resumed.events.flatMap(event => event.type === 'label' ? [event.label] : []), ['middle'])
+      } else if (action === 'replace') {
         const retired = assert.rejects(pending, /superseded/)
         coordinator.cancel({ op: 'set', id: 1, property: 'position', value: target })
         mixer.command({ op: 'flag', id: 1, index: 0, value: 1 })
@@ -114,17 +136,18 @@ test('conditional Wave seek stages four units, isolates old cancellation and rel
         held.resolve(); const ready = await pending
         assert.equal(ready.sourceReady, true); assert.equal(ready.snapshot?.position, target); assert.equal(ready.events.length, 0)
         mixer.command({ op: 'flag', id: 1, index: 0, value: 1 })
-        if (action === 'pause') {
+        assert.notEqual(ready.snapshot?.epoch, before.epoch)
+        if (pause) {
           assert.equal(ready.snapshot?.paused, true); assert.deepEqual(render(32).left, Array(32).fill(0))
           assert.equal(mixer.snapshot(1).position, target)
           mixer.command({ op: 'set', id: 1, property: 'paused', value: false })
         }
         const old = [...Array(400).fill(.25), ...Array(400).fill(.5)], next = [...Array(400).fill(.25), ...Array(400).fill(-.25)],
-          expected = action === 'edit' ? [...old, ...Array.from({ length: 4 }, () => next).flat()] : Array.from({ length: 5 }, () => old).flat(),
+          expected = edit ? [...old, ...Array.from({ length: 4 }, () => next).flat()] : Array.from({ length: 5 }, () => old).flat(),
           heard = render(4000)
         assert.deepEqual(heard.left, expected); assert.deepEqual(heard.right, expected.map(value => -value / 2))
         assert.deepEqual(heard.events.flatMap(event => event.type === 'label' ? [event.label] : []),
-          action === 'edit' ? ['middle', 'next', 'next', 'next', 'next'] : Array(5).fill('middle'))
+          edit ? ['middle', 'next', 'next', 'next', 'next'] : Array(5).fill('middle'))
       }
       assert(mixer.inspectStreams().pending <= 4); assert(mixer.inspectStreams().bytes <= 16 * 4096 * 2 * 4)
     } finally {

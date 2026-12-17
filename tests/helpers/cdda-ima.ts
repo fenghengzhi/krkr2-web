@@ -5,6 +5,7 @@ import { resolve } from 'node:path'
 interface AdpcmRecording {
   name: string; channels: number; frames: number; bytes: number; sha256: string
   referenceFile: string; referenceSha256: string
+  strictDecode?: boolean; ungroupedBytes?: number
   layout: { tag: number; bits: number; align: number; samplesPerBlock: number; fact: number
     data: { offset: number; bytes: number } }
 }
@@ -17,10 +18,12 @@ export function adpcmReference(codec: AdpcmCodec) {
       schema: number; complete: boolean; commit?: string; rate: number; sourceFrames: number; variants: AdpcmRecording[]
     }, hash = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex'),
     expected = new Map([['mono.wav', 1], ['stereo.wav', 2], ['stereo-tail.wav', 2]]), files = new Map<string, Buffer>(), decoded = new Map<string, Buffer>()
-  if (microsoft) expected.set('predictors.wav', 2)
+  expected.set(microsoft ? 'predictors.wav' : 'stereo-aligned.wav', 2)
   if (record.schema !== 1 || !record.complete || record.rate !== 44100 || record.sourceFrames !== 132337 ||
       (process.env.GITHUB_SHA && record.commit !== process.env.GITHUB_SHA)) throw new Error('Incomplete hosted ' + codec + ' reference')
   for (const item of record.variants) {
+    if (!microsoft && (item.strictDecode !== (item.name !== 'stereo-tail.wav') ||
+      item.ungroupedBytes !== (item.name === 'stereo-tail.wav' ? 3 : 0))) throw new Error('Missing IMA packet boundary evidence')
     if (expected.get(item.name) !== item.channels || !expected.delete(item.name) || item.referenceFile !== item.name + '.s16le' ||
         !Number.isSafeInteger(item.frames) || item.frames < record.sourceFrames || item.frames >= record.sourceFrames + samplesPerBlock ||
         item.layout.tag !== (microsoft ? 2 : 17) || item.layout.bits !== 4 || item.layout.align !== item.channels * 256 ||
@@ -32,6 +35,8 @@ export function adpcmReference(codec: AdpcmCodec) {
     files.set(item.name, bytes); decoded.set(item.name, raw)
   }
   if (expected.size) throw new Error('Missing hosted ' + codec + ' reference')
+  if (!microsoft && !decoded.get('stereo-aligned.wav')!.equals(decoded.get('stereo-tail.wav')!))
+    throw new Error('The short IMA track changed when trimming incomplete groups')
   return { record, files, decoded }
 }
 

@@ -4,7 +4,7 @@ import { spawnSync } from 'node:child_process'
 import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import test from 'node:test'
-import { openDiscFilesystem } from '../../src/formats/disc/filesystem.ts'
+import { openDiscFilesystem, type DiscEntry } from '../../src/formats/disc/filesystem.ts'
 import { readDiscVolumeLabel } from '../../src/formats/disc/volume-label.ts'
 
 // Dedicated hosted authoring step only. Normal Node runs do not require root
@@ -29,6 +29,7 @@ for (const revision of ['1.50', '2.01'] as const)
         mount = join(temporary, 'mount'), image = join(directory, name + '.udf'),
         commands: unknown[] = [], failures: unknown[] = [], observation: Record<string, unknown> = {
           revision, label, commit: process.env.GITHUB_SHA, run: process.env.GITHUB_RUN_ID,
+          linuxComplete: false, webComplete: false,
           scope: 'Unmodified independent mkudffs write-once VAT output. udfinfo reads volume metadata; Linux mounts the actual empty root read-only. Web compares the same original. Payload and rewritten-file coverage is separate, not claimed here.',
           sources: ['https://github.com/pali/udftools/blob/master/mkudffs/main.c',
             'https://github.com/pali/udftools/blob/master/mkudffs/mkudffs.c'],
@@ -80,29 +81,49 @@ for (const revision of ['1.50', '2.01'] as const)
         observation.udfinfo = independent
         assert.equal(independent.label, label); assert.equal(independent.accesstype, 'writeonce')
         assert.equal(Number(independent.vatblock), vatBlock)
-        // Treat a timed-out mount as potentially attached until umount proves
-        // otherwise; cleanup must never descend into a lingering filesystem.
+        const base = revision === '1.50' ? 176 : 216, entry = vatBlock * blockSize,
+          attributes = bytes.readUInt32LE(entry + base - 8), allocation = bytes.readUInt32LE(entry + base - 4)
+        observation.vat = { attributes, allocation, mode: bytes.readUInt16LE(entry + 34) & 7,
+          beforeAttributes: bytes.readUInt32LE(entry + base), afterAttributes: bytes.readUInt32LE(entry + base + attributes) }
+        // Keep both readers observable if either one rejects this original
+        // disc. In particular Linux can reject the inline VAT before the Web
+        // reader has had a chance to inspect its extended attributes.
+        let actualRoot: readonly DiscEntry[] | undefined
+        try {
+          const source = { size: bytes.length, async read(offset: number, length: number) {
+            assert(offset >= 0 && length > 0 && length <= 65536 && offset + length <= bytes.length)
+            return bytes.subarray(offset, offset + length)
+          } }, track = { file: name + '.udf', first: 0, layout: { bytes: blockSize, payload: 0 } },
+            actualLabel = await readDiscVolumeLabel(source, track), filesystem = await openDiscFilesystem(source, track)
+          assert(filesystem)
+          actualRoot = await filesystem.list()
+          observation.web = { label: actualLabel, root: actualRoot }
+          assert.equal(actualLabel, independent.label)
+          assert.equal(independent.numfiles, '0'); assert.equal(independent.numdirs, '1')
+          assert.deepEqual(actualRoot, [])
+          assert.equal(await filesystem.file('startup.tjs'), undefined)
+          observation.webComplete = true
+        } catch (error) { observation.webComplete = false; failures.push(error) }
+        observation.kernel = (await run('uname', ['-r'])).trim()
+        // Treat an interrupted mount as possibly attached until the kernel
+        // confirms otherwise. A rejected mount is still a failed comparison.
         mounted = true
-        await run('sudo', ['mount', '-t', 'udf', '-o', 'loop,ro', image, mount])
+        await run('sudo', ['-n', 'mount', '-t', 'udf', '-o', 'loop,ro,bs=2048,nosuid,nodev,noexec', image, mount])
         const roots = (await readdir(mount)).sort()
         observation.linuxRoot = roots
         assert.deepEqual(roots, [])
-        await run('sudo', ['umount', mount]); mounted = false
+        await run('sudo', ['-n', 'umount', mount]); mounted = false
         assert.equal(digest(await readFile(image)), digest(bytes), 'Independent read-only mount preserves the original')
-        const source = { size: bytes.length, async read(offset: number, length: number) {
-          assert(offset >= 0 && length > 0 && length <= 65536 && offset + length <= bytes.length)
-          return bytes.subarray(offset, offset + length)
-        } }, track = { file: name + '.udf', first: 0, layout: { bytes: blockSize, payload: 0 } },
-          actualLabel = await readDiscVolumeLabel(source, track), filesystem = await openDiscFilesystem(source, track)
-        assert(filesystem)
-        const actualRoot = await filesystem.list()
-        observation.web = { label: actualLabel, root: actualRoot }
-        assert.equal(actualLabel, independent.label)
+        observation.linuxComplete = true
         assert.deepEqual(actualRoot, roots)
-        assert.equal(await filesystem.file('startup.tjs'), undefined)
       } catch (error) { failures.push(error) }
       finally {
-        if (mounted) try { await run('sudo', ['umount', mount]); mounted = false } catch (error) { failures.push(error) }
+        if (mounted) {
+          const status = spawnSync('mountpoint', ['-q', mount], { timeout: 10000 }).status
+          observation.cleanupMountpointStatus = status
+          if (status === 32) mounted = false
+          else try { await run('sudo', ['-n', 'umount', mount]); mounted = false } catch (error) { failures.push(error) }
+        }
         // Never recursively delete a mount which failed to detach.
         if (!mounted) try { await rm(temporary, { recursive: true, force: true }) } catch (error) { failures.push(error) }
         try {

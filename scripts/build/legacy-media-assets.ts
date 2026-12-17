@@ -13,6 +13,7 @@ export function legacyMediaAssets(root: string): Plugin {
   for (const [file, expected] of [
     ['native/legacy-media/source.json', manifest.source.manifestSha256],
     ['native/legacy-media/elementary-mpeg1-clock.patch', manifest.source.elementaryClockSha256],
+    ['native/legacy-media/asf-vc1-clock.patch', manifest.source.asfVc1ClockSha256],
     ['native/legacy-media/rgb-bitmap-colors.patch', manifest.source.rgbColorSha256],
     ['native/legacy-media/post.js', manifest.source.postSha256],
     ['scripts/build-legacy-media.mjs', manifest.source.buildSha256],

@@ -49,6 +49,9 @@ const h264 = resolve(sources, source.openh264.directory), ffmpeg = resolve(sourc
     'CFLAGS_OPT=-O2', 'STATIC_LDFLAGS=-lc++ -lm', `PREFIX=${prefix}`]
 const clockPatch = resolve(root, 'native/legacy-media/elementary-mpeg1-clock.patch'),
   clockSource = resolve(ffmpeg, 'fftools/ffmpeg.c'),
+  vc1Patch = resolve(root, 'native/legacy-media/asf-vc1-clock.patch'),
+  vc1Hashes = () => Object.fromEntries(['libavformat/internal.h', 'libavformat/demux.c']
+    .map(file => [file, hash(readFileSync(resolve(ffmpeg, file)))])),
   colorPatch = resolve(root, 'native/legacy-media/rgb-bitmap-colors.patch'),
   colorSources = ['libavfilter/vf_scale.c', 'libavformat/mov.c', 'libavformat/avidec.c', 'fftools/ffmpeg.c'],
   colorHashes = () => Object.fromEntries(colorSources.map(file => [file, hash(readFileSync(resolve(ffmpeg, file)))]))
@@ -57,6 +60,10 @@ console.log(JSON.stringify({ phase: 'elementary-clock-patch-input',
   sourceSha256: hash(readFileSync(clockSource)), patchSha256: hash(readFileSync(clockPatch)) }))
 run('patch', ['--batch', '--fuzz=0', '--verbose', '-p1', '-i', clockPatch], ffmpeg)
 console.log(JSON.stringify({ phase: 'elementary-clock-patch-output', sourceSha256: hash(readFileSync(clockSource)) }))
+console.log(JSON.stringify({ phase: 'asf-vc1-clock-patch-input',
+  sourceSha256: vc1Hashes(), patchSha256: hash(readFileSync(vc1Patch)) }))
+run('patch', ['--batch', '--fuzz=0', '--verbose', '-p1', '-i', vc1Patch], ffmpeg)
+console.log(JSON.stringify({ phase: 'asf-vc1-clock-patch-output', sourceSha256: vc1Hashes() }))
 console.log(JSON.stringify({ phase: 'rgb-bitmap-colors-patch-input',
   sourceSha256: colorHashes(), patchSha256: hash(readFileSync(colorPatch)) }))
 run('patch', ['--batch', '--fuzz=0', '--verbose', '-p1', '-i', colorPatch], ffmpeg)
@@ -97,14 +104,15 @@ for (const kind of ['mjs', 'wasm']) {
 const licenses = resolve(root, 'public/licenses/legacy-media')
 mkdirSync(licenses, { recursive: true })
 copyFileSync(clockPatch, resolve(licenses, 'elementary-mpeg1-clock.patch'))
+copyFileSync(vc1Patch, resolve(licenses, 'asf-vc1-clock.patch'))
 copyFileSync(colorPatch, resolve(licenses, 'rgb-bitmap-colors.patch'))
 copyFileSync(resolve(ffmpeg, 'COPYING.LGPLv2.1'), resolve(licenses, 'FFmpeg-LICENSE.txt'))
 copyFileSync(resolve(h264, 'LICENSE'), resolve(licenses, 'OpenH264-LICENSE.txt'))
-writeFileSync(resolve(licenses, 'CREDITS.txt'), `Legacy movie compatibility transcoding.\nFFmpeg ${source.ffmpeg.version}, LGPL-2.1-or-later; OpenH264 ${source.openh264.version}, BSD-2-Clause.\nNo GPL or nonfree components are enabled. This build modifies the FFmpeg CLI clock for raw MPEG-1 video. The clock change is included in elementary-mpeg1-clock.patch. rgb-bitmap-colors.patch describes the actual limited BT.601 conversion of unprofiled QuickTime QTRLE/RPZA and plain 16-bit MS Video 1 AVI bitmaps as sRGB. For untagged 8-bit 4:2:0 MPEG-1/2 and WMV3 at up to 720 by 576, the same patch supplies limited BT.601 video metadata with BT.709 primaries and transfer. The defaults exclude extended AVI headers, QuickTime color and gamma declarations, ICC/HDR side data, and copied H.264.\nSource/relink recipe: native/legacy-media/source.json and scripts/build-legacy-media.mjs in this application's source repository.\n${source.ffmpeg.url}\nSHA-256 ${source.ffmpeg.sha256}\n${source.openh264.url}\nSHA-256 ${source.openh264.sha256}\nThe reproducible build accepts replacement source libraries by changing the manifest; the independent module's JavaScript ABI is public in src/backends/video/legacy/module.ts.\nH.264/AAC output is a lossy compatibility conversion, not a DirectShow pixel/audio identity claim.\n`)
+writeFileSync(resolve(licenses, 'CREDITS.txt'), `Legacy movie compatibility transcoding.\nFFmpeg ${source.ffmpeg.version}, LGPL-2.1-or-later; OpenH264 ${source.openh264.version}, BSD-2-Clause.\nNo GPL or nonfree components are enabled. This build modifies the FFmpeg CLI clock for raw MPEG-1 video. The clock change is included in elementary-mpeg1-clock.patch. asf-vc1-clock.patch applies the FFmpeg 6.1 field clock to inferred ASF VC-1 packet durations. rgb-bitmap-colors.patch describes the actual limited BT.601 conversion of unprofiled QuickTime QTRLE/RPZA and plain 16-bit MS Video 1 AVI bitmaps as sRGB. For untagged 8-bit 4:2:0 MPEG-1/2 and WMV3 at up to 720 by 576, the same patch supplies limited BT.601 video metadata with BT.709 primaries and transfer. The defaults exclude extended AVI headers, QuickTime color and gamma declarations, ICC/HDR side data, and copied H.264.\nSource/relink recipe: native/legacy-media/source.json and scripts/build-legacy-media.mjs in this application's source repository.\n${source.ffmpeg.url}\nSHA-256 ${source.ffmpeg.sha256}\n${source.openh264.url}\nSHA-256 ${source.openh264.sha256}\nThe reproducible build accepts replacement source libraries by changing the manifest; the independent module's JavaScript ABI is public in src/backends/video/legacy/module.ts.\nH.264/AAC output is a lossy compatibility conversion, not a DirectShow pixel/audio identity claim.\n`)
 const manifest = { abi: 1, library: 'FFmpeg', version: source.ffmpeg.version, openh264: source.openh264.version, toolchain,
   source: { manifestSha256: hash(sourceBytes), ffmpegSha256: source.ffmpeg.sha256, openh264Sha256: source.openh264.sha256,
     buildSha256: hash(readFileSync(fileURLToPath(import.meta.url))), elementaryClockSha256: hash(readFileSync(clockPatch)),
-    rgbColorSha256: hash(readFileSync(colorPatch)),
+    rgbColorSha256: hash(readFileSync(colorPatch)), asfVc1ClockSha256: hash(readFileSync(vc1Patch)),
     postSha256: hash(readFileSync(resolve(root, 'native/legacy-media/post.js'))) }, assets }
 writeFileSync(resolve(output, 'manifest.json'), JSON.stringify(manifest, null, 2) + '\n')
 console.log(JSON.stringify(manifest, null, 2))

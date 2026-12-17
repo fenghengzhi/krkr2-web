@@ -8,7 +8,7 @@ import type {
 import type { Resource } from '../ports/storage.ts'
 import { ExecutionCancelled, SerialQueue } from '../scheduler/control.ts'
 import { readPrerenderedFont, type PrerenderedFont } from '../../formats/font/prerendered.ts'
-import { colorGlyph, shadowGlyph, type GlyphMask } from './glyph.ts'
+import { colorGlyph, rasterGlyph, shadowGlyph, type GlyphMask } from './glyph.ts'
 import { fontGeometry } from './font.ts'
 import { isVerticalFace } from './vertical.ts'
 import { fontCandidates } from './font-candidates.ts'
@@ -417,7 +417,7 @@ export class FontService {
                 native.coverage.length !== native.width * native.height
               )
                 throw new Error('Invalid font glyph')
-              mask = native
+              mask = yield* rasterGlyph(native)
               const advance = geometry.advance(native.advance)
               dx = advance.x
               dy = advance.y
@@ -432,17 +432,7 @@ export class FontService {
                   shadowX: 0,
                   shadowY: 0,
                 })
-              mask = {
-                width: raster.width,
-                height: raster.height,
-                left: raster.left ?? 0,
-                top: raster.top ?? 0,
-                coverage: new Uint8Array(raster.width * raster.height),
-              }
-              for (let p = 0; p < mask.coverage.length; p++) {
-                mask.coverage[p] = raster.data[p * 4 + 3]!
-                if ((p & 4095) === 0) yield
-              }
+              mask = yield* rasterGlyph(raster)
               const advance = geometry.advance(width)
               dx = advance.x
               dy = advance.y

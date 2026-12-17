@@ -59,8 +59,10 @@ for (const binary of [false, true])
       // Preserve the exact public sequence from the hosted stock observation.
       // It observed a zero public cursor and old middle label after the seek;
       // the later four-unit boundary below tests this Web queue, not native L2 size.
-      await session.evaluate('branchClose();branchMusic=new ConditionalMusic();branchMusic.open("scripted.wav");' +
-        'branchMusic.flags[0]=0;branchMusic.paused=true;branchMusic.play();')
+      // evaluate() accepts one expression. The shared game function runs
+      // the whole SDK sequence, including creation after the old close.
+      await session.evaluate('branchPrimeScripted()')
+      assert.equal(await session.evaluate('branchMusic.flags[0]'), '0')
       const pausedState = '[branchMusic.status,branchMusic.paused,branchMusic.samplePosition,branchMusic.journal.count].join("|")'
       assert.equal(await session.evaluate(pausedState), 'play|1|0|0')
       await session.evaluate('branchMusic.samplePosition=1200')

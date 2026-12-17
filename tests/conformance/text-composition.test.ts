@@ -1,6 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { Bitmap } from '../../src/engine/graphics/bitmap.ts'
+import { rasterGlyph } from '../../src/engine/graphics/glyph.ts'
 import { LayerTree } from '../../src/engine/scene/layers.ts'
 import type { Pixels } from '../../src/engine/ports/graphics.ts'
 
@@ -9,6 +10,27 @@ const glyph: Pixels = {
   height: 1,
   data: new Uint8Array([255, 64, 32, 0, 255, 64, 32, 128, 255, 64, 32, 255]),
 }
+
+test('only padded host rasters shrink to ink, retaining interior zeroes and faint antialias samples', () => {
+  function finish(work: ReturnType<typeof rasterGlyph>) {
+    for (;;) {
+      const step = work.next()
+      if (step.done) return step.value
+    }
+  }
+  const box = { width: 5, height: 3, left: -4, top: -1 },
+    coverage = new Uint8Array([0,0,0,0,0, 0,1,0,254,0, 0,0,0,0,0]),
+    data = Uint8Array.from([...coverage].flatMap((alpha) => [255,255,255,alpha])),
+    expected = { width: 3, height: 1, left: -3, top: 0, coverage: new Uint8Array([1,0,254]) }
+  assert.deepEqual(finish(rasterGlyph({ ...box, coverage, advance: 9, padded: true })), expected)
+  assert.deepEqual(finish(rasterGlyph({ ...box, data, padded: true })), expected)
+  assert.deepEqual(finish(rasterGlyph({ ...box, data })), { ...box, coverage })
+  const native = { ...box, advance: 9, coverage: new Uint8Array(15) }
+  assert.deepEqual(finish(rasterGlyph(native)), native)
+  assert.deepEqual(finish(rasterGlyph({ ...native, padded: true })), {
+    width: 0, height: 0, left: 0, top: 0, coverage: new Uint8Array(),
+  })
+})
 
 test('text composition rejects unsupported faces before touching empty or transparent glyphs', () => {
   for (const [face, opacity] of [

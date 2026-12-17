@@ -171,7 +171,15 @@ async function metadata(context: PcmSourceContext): Promise<Layout | undefined> 
   if (!format!.points.length || format!.points[0]!.position !== 0) format!.points.unshift({ offset: at, position: 0 })
   if (!format!.samples && at < context.source.size) {
     const input = new FlacInput(context, format!)
-    let frame = await input.frame(Math.max(at, context.source.size - format!.frameBytes * 2 - 16), true)
+    // With both sizes missing, the maximum legal frame is a poor estimate
+    // of the actual final packet. Probe a short suffix first. If it begins
+    // inside the final packet, expand backwards to the original search bound.
+    const end = context.source.size, bound = Math.min(end - at, format!.frameBytes * 2 + 16)
+    let span = Math.min(16384, bound), frame = await input.frame(end - span, true)
+    while (!frame && span < bound) {
+      span = Math.min(bound, span * 2)
+      frame = await input.frame(end - span, true)
+    }
     if (!frame) throw new Error('FLAC has no final audio frame')
     while (frame.end < context.source.size) frame = (await input.frame(frame.end))!
     format!.samples = frame.position + frame.samples

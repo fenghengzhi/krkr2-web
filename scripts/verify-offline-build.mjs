@@ -161,6 +161,11 @@ export async function verifyOfflineBuild(directory, base = '/') {
   assert(clockPatch, 'The published FFmpeg clock source change must remain available offline')
   assert.equal(clockPatch.mime, 'text/plain', clockPatchPath)
   assert.equal(hash(await read(clockPatchPath)), legacy.source.elementaryClockSha256, clockPatchPath)
+  const vc1PatchPath = 'licenses/legacy-media/asf-vc1-clock.patch',
+    vc1Patch = manifest.assets.find((asset) => asset.path === vc1PatchPath)
+  assert(vc1Patch, 'The published ASF VC-1 timing change must remain available offline')
+  assert.equal(vc1Patch.mime, 'text/plain', vc1PatchPath)
+  assert.equal(hash(await read(vc1PatchPath)), legacy.source.asfVc1ClockSha256, vc1PatchPath)
   const colorPatchPath = 'licenses/legacy-media/rgb-bitmap-colors.patch',
     colorPatch = manifest.assets.find((asset) => asset.path === colorPatchPath)
   assert(colorPatch, 'The published RGB bitmap color source change must remain available offline')

@@ -49,7 +49,11 @@ for (const codec of adpcmCodecs) for (const binary of [false, true])
         clear(); clock.advance(20); await session.idle(); compare(44100)
         await session.evaluate(`imaMusic.samplePosition=${length - 441}`); await settleAudioPages(audio)
         clear(); clock.advance(20); await session.idle(); compare(length - 441)
-        await session.evaluate(`imaMusic.looping=false;imaMusic.samplePosition=${length - 441}`); await settleAudioPages(audio)
+        // Console evaluation accepts one expression. Make both writes explicit
+        // and observe the actual position before rendering the last half-page.
+        await session.evaluate('imaMusic.looping=false')
+        await session.evaluate(`imaMusic.samplePosition=${length - 441}`); await settleAudioPages(audio)
+        assert.equal(await session.evaluate('[int(imaMusic.looping),imaMusic.samplePosition].join("|")'), '0|' + (length - 441))
         clear(); clock.advance(20); await session.idle(); compare(length - 441, false)
         assert.equal(await session.evaluate('imaMusic.status'), 'stop')
         await click(6)

@@ -68,7 +68,7 @@ test('CUE FLAC 16/24-bit has exact independent PCM, with or without seek tables,
 
 test('FLAC skips optional metadata and streams unspecified frame sizes without repeated song reads', { timeout: 180000 }, async () => {
   const { files, manifest, windows } = flacReference(), variant = manifest.variants.find((row) => row.name === 'first')!,
-    encoded = files.get(variant.file)!, prefix = encoded.slice(0, 42), ranges: { at: number; length: number }[] = [],
+    encoded = files.get(variant.file)!, prefix = Uint8Array.from(encoded.subarray(0, 42)), ranges: { at: number; length: number }[] = [],
     padding = 0xffffff, blocks = 8, audioAt = 42 + blocks * (4 + padding), body = encoded.subarray(variant.metadata.audioOffset)
   prefix[4] = 0
   // Ordinary legal PADDING blocks. Their 128 MiB bodies are sparse immutable
@@ -88,7 +88,9 @@ test('FLAC skips optional metadata and streams unspecified frame sizes without r
     const far = variant.windows.find((row) => row.name === 'far80')!
     assert.deepEqual(await opened.read(far.start, 4096), windows.get(far.file)!.map((plane) => plane.slice(0, 4096)))
   } finally { await opened.close() }
-  const unspecified = encoded.slice()
+  // The hosted input is a Node Buffer. Buffer.slice() would alias the
+  // original STREAMINFO across the independent metadata cases below.
+  const unspecified = Uint8Array.from(encoded)
   unspecified[21]! &= 240; unspecified.fill(0, 22, 26)
   const unknown = await openPortablePcmSource(memory(unspecified), { cddaFile: true })
   assert(unknown)
@@ -97,29 +99,34 @@ test('FLAC skips optional metadata and streams unspecified frame sizes without r
     const tail = variant.windows.find((row) => row.name === 'tail')!
     assert.deepEqual(await unknown.read(tail.start, tail.frames), windows.get(tail.file))
   } finally { await unknown.close() }
-  const unknownSize = encoded.slice(), streamed: number[] = []
-  unknownSize.fill(0, 15, 18) // STREAMINFO maximum frame byte count may be unknown.
-  const sequential = await openPortablePcmSource({ size: unknownSize.length, async read(at, length) {
-    streamed.push(length); return unknownSize.subarray(at, at + length)
-  } }, { cddaFile: true })
-  assert(sequential)
-  try {
-    const full = createHash('sha256')
-    for (let at = 0; at < variant.frames; at += 4096) {
-      const actual = await sequential.read(at, 4096), raw = Buffer.alloc(actual[0]!.length * 8)
-      for (let i = 0; i < actual[0]!.length; i++) for (let channel = 0; channel < 2; channel++)
-        raw.writeFloatLE(actual[channel]![i]!, i * 8 + channel * 4)
-      full.update(raw)
-    }
-    assert.equal(full.digest('hex'), variant.fullPcmSha256)
-    assert(streamed.reduce((sum, length) => sum + length, 0) <= encoded.length + 65536,
-      'unknown maximum frame size still consumes the encoded song once through a sliding window')
-    assert(streamed.every((length) => length <= 65536))
-  } finally { await sequential.close() }
+  for (const knownLength of [true, false]) {
+    const unknownSize = Uint8Array.from(knownLength ? encoded : unspecified), streamed: number[] = []
+    unknownSize.fill(0, 15, 18) // STREAMINFO maximum frame byte count may be unknown.
+    const sequential = await openPortablePcmSource({ size: unknownSize.length, async read(at, length) {
+      streamed.push(length); return unknownSize.subarray(at, at + length)
+    } }, { cddaFile: true })
+    assert(sequential)
+    try {
+      assert.equal(sequential.info.sampleCount, variant.frames)
+      const opened = streamed.reduce((sum, length) => sum + length, 0)
+      assert(opened <= variant.metadata.audioOffset + (knownLength ? 16 : 65536), 'open reads only metadata and any required tail')
+      const full = createHash('sha256')
+      for (let at = 0; at < variant.frames; at += 4096) {
+        const actual = await sequential.read(at, 4096), raw = Buffer.alloc(actual[0]!.length * 8)
+        for (let i = 0; i < actual[0]!.length; i++) for (let channel = 0; channel < 2; channel++)
+          raw.writeFloatLE(actual[channel]![i]!, i * 8 + channel * 4)
+        full.update(raw)
+      }
+      assert.equal(full.digest('hex'), variant.fullPcmSha256)
+      const transferred = streamed.reduce((sum, length) => sum + length, 0)
+      assert(transferred <= encoded.length + 65536, `unknown frame size, known length=${knownLength}: read ${transferred}/${encoded.length}`)
+      assert(streamed.every((length) => length <= 65536))
+    } finally { await sequential.close() }
+  }
   // A normally constructed empty 6.1 FLAC stream has WAVE-order channels
   // (FL, FR, FC, LFE, BC, SL, SR). Check the public AudioInfo field directly;
   // stereo playback cannot detect a misspelled multi-channel mask property.
-  const surround = encoded.slice(0, 42)
+  const surround = Uint8Array.from(encoded.subarray(0, 42))
   surround[4] = 128
   surround[20] = (surround[20]! & 240) | (6 << 1) | 1
   surround[21] = 0x70; surround.fill(0, 22, 42)
@@ -130,6 +137,7 @@ test('FLAC skips optional metadata and streams unspecified frame sizes without r
     assert.equal(empty.info.sampleCount, 0)
     assert.deepEqual((await empty.read(0, 1)).map((plane) => plane.length), [0, 0, 0, 0, 0, 0, 0])
   } finally { await empty.close() }
+  assert.equal(createHash('sha256').update(encoded).digest('hex'), variant.sha256)
 })
 
 test('closing an ordinary pending FLAC seek cancels its range and leaves the borrowed audio usable', { timeout: 60000 }, async () => {

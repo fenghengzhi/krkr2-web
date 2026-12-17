@@ -168,15 +168,15 @@ export function image(blocks = 1024, label = 'STORY_DISC', wideLabel = false) {
 // location and ends the transaction. The 1.50 label EA follows the erratum's
 // LVExtensionEA (also documented in the independent udftools osta_udf.h).
 // https://13thmonkey.org/documentation/UDF/udf201.pdf
-export function vatImage(revision: 0x150 | 0x201, binary = false) {
+export function vatImage(revision: 0x150 | 0x201, binary = false, controls = '') {
   const disc = image(1024, 'VAT_ORIGINAL'), tagVersion = revision === 0x150 ? 2 : 3,
     oldLast = 735, latestLast = 1023, capacity = 2048, sector = (block: number) => block * blockSize,
     program = ascii(`System.exitOnNoWindowStartup=false;
 var vatChapter=Scripts.evalStorage("chapter.tjs");
 var vatPhysical=[].load("G:/Physical.txt").join("");
-function vatSave(){var b=%[];b.chapter=vatChapter;b.route=7;(Dictionary.saveStruct incontextof b)(System.dataPath+"vat-slot.tjs");}
+function vatSave(route=7){var b=%[];b.chapter=vatChapter;b.route=route;(Dictionary.saveStruct incontextof b)(System.dataPath+"vat-slot.tjs");}
 function vatLoad(){var b=Scripts.evalStorage(System.dataPath+"vat-slot.tjs");return [b.chapter,b.route].join("|");}
-`), startup = ascii(binary
+` + controls), startup = ascii(binary
       ? 'Scripts.compileStorage("game.tjs",System.dataPath+"vat.cjs",false,true,false);Scripts.execStorage(System.dataPath+"vat.cjs");'
       : 'Scripts.execStorage("game.tjs");'), shared = new Uint8Array(blockSize).fill(17)
   disc.regions.get(sector(17))!.set(ascii(revision === 0x150 ? 'NSR02' : 'NSR03'), 1)

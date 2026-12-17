@@ -497,7 +497,11 @@ export class AudioMixer {
           throw new Error('Sound position is outside the stream')
         if (command.restart || voice.preparedSeek && (voice.preparedSeek.position !== position ||
             voice.preparedSeek.preparation !== command.preparation)) voice.preparedSeek = undefined
-        if (this.retainsPausedWaveQueue(voice)) {
+        // WaveImpl chooses whether to restart at SetSamplePosition. A
+        // later pause during streamed I/O stops output but must not turn
+        // that in-flight restart into a paused decoder-only seek. Above,
+        // a new operation (even to the same position) retired the old one.
+        if (!voice.preparedSeek && this.retainsPausedWaveQueue(voice)) {
           const step = (settings.frequency === 0 ? voice.asset!.sampleRate : settings.frequency) / this.sampleRate
           if (!voice.stream.ready(Math.floor(position), Math.ceil(step) + 2))
             return { snapshot: this.snapshot(id), events: this.pending.splice(start), sourceReady: false }

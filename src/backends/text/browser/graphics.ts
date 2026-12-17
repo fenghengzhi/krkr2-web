@@ -257,6 +257,7 @@ export class BrowserGraphics implements GraphicsDecoder {
           left: raster.left ?? 0,
           top: raster.top ?? 0,
           coverage,
+          padded: raster.padded,
           advance: this.measure(character, fallback).drawAdvance,
         }
       }
@@ -279,6 +280,7 @@ export class BrowserGraphics implements GraphicsDecoder {
           fontGeometry(font.angle, native.ascent(Math.abs(font.height))).ascentX,
         top: raster.top ?? 0,
         coverage,
+        padded: raster.padded,
         advance: this.measure(character, fallback).drawAdvance,
       }
     }
@@ -340,7 +342,7 @@ export class BrowserGraphics implements GraphicsDecoder {
       x += advance.x
       y += advance.y
     }
-    if (!pieces.length) return { width: 1, height: 1, data: new Uint8Array(4), left: 0, top: 0 }
+    if (!pieces.length) return { width: 1, height: 1, data: new Uint8Array(4), left: 0, top: 0, padded: true }
     if (pieces.length === 1) return pieces[0]!.image
     const canvas = this.raster,
       stamp = new OffscreenCanvas(1, 1),
@@ -363,6 +365,7 @@ export class BrowserGraphics implements GraphicsDecoder {
       height: canvas.height,
       left,
       top,
+      padded: true,
       data: new Uint8Array(context.getImageData(0, 0, canvas.width, canvas.height).data.buffer),
     }
   }
@@ -473,6 +476,7 @@ export class BrowserGraphics implements GraphicsDecoder {
       data,
       left,
       top,
+      padded: true,
     }
   }
 }

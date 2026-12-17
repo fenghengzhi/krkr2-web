@@ -1,0 +1,52 @@
+--- a/libavformat/internal.h
++++ b/libavformat/internal.h
+@@ -198,10 +198,13 @@
+     /**
+      * The public context.
+      */
+     AVStream pub;
+-
++
++    /* Inferred ASF VC-1 field period, independent of the picture rate. */
++    AVRational krkr_vc1_period;
++
+     /**
+      * Set to 1 if the codec allows reordering, so pts can be different
+      * from dts.
+      */
+     int reorder;
+--- a/libavformat/demux.c
++++ b/libavformat/demux.c
+@@ -664,7 +664,11 @@
+     *pden = 0;
+     switch (st->codecpar->codec_type) {
+     case AVMEDIA_TYPE_VIDEO:
+-        if (st->r_frame_rate.num && (!pc || !codec_framerate.num)) {
++        if (!pc && sti->krkr_vc1_period.num && pkt->pts == AV_NOPTS_VALUE &&
++            pkt->dts != AV_NOPTS_VALUE && pkt->duration <= 0) {
++            *pnum = sti->krkr_vc1_period.num;
++            *pden = sti->krkr_vc1_period.den;
++        } else if (st->r_frame_rate.num && (!pc || !codec_framerate.num)) {
+             *pnum = st->r_frame_rate.den;
+             *pden = st->r_frame_rate.num;
+         } else if (st->time_base.num * 1000LL > st->time_base.den) {
+@@ -2865,8 +2869,19 @@
+             if (!st->r_frame_rate.num) {
+                 if (    avctx->time_base.den * (int64_t) st->time_base.num
+                     <= avctx->time_base.num * (uint64_t)avctx->ticks_per_frame * st->time_base.den) {
++                    /* FFmpeg 6.1 derives the fallback rate of field-capable
++                     * codecs from twice the declared picture rate. Keep that
++                     * clock for missing ASF timestamps only. The encoder
++                     * still receives the original nominal picture rate. */
++                    if (avctx->codec_id == AV_CODEC_ID_VC1 && (ic->flags & AVFMT_FLAG_GENPTS) &&
++                        !strcmp(ic->iformat->name, "asf") &&
++                        avctx->framerate.num > 0 && avctx->framerate.den > 0) {
++                        AVRational field = av_inv_q(av_mul_q(avctx->framerate, (AVRational){2, 1}));
++                        if (av_cmp_q(st->time_base, field) <= 0)
++                            sti->krkr_vc1_period = field;
++                    }
+                     av_reduce(&st->r_frame_rate.num, &st->r_frame_rate.den,
+                               avctx->time_base.den, (int64_t)avctx->time_base.num * avctx->ticks_per_frame, INT_MAX);
+                 } else {
+                     st->r_frame_rate.num = st->time_base.den;
+                     st->r_frame_rate.den = st->time_base.num;
