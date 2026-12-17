@@ -7,6 +7,7 @@ var fcRoot=new Layer(fcWindow,null);fcWindow.add(fcRoot);fcRoot.setSize(160,80);
 var fcLeft=new Layer(fcWindow,fcRoot),fcRight=new Layer(fcWindow,fcRoot);
 fcWindow.add(fcLeft);fcWindow.add(fcRight);fcLeft.setSize(64,48);fcRight.setPos(80,0,64,48);fcLeft.visible=fcRight.visible=true;
 var fcLog=[],fcRound=-1,fcActive=false,fcChanged=false,fcPeriods=0,fcNames=["cancel","future","tail","close"];
+var fcLeftColor=-1,fcRightColor=-1;
 function fcFinish(){
  if(!fcActive)return;fcActive=false;
  if(fcMovie.status!="unload")fcMovie.pause();
@@ -16,6 +17,10 @@ class FrameCuePlayer extends VideoOverlay {
  function FrameCuePlayer(w){super.VideoOverlay(w);}
  function onFrameUpdate(f){
   if(!global.fcActive)return;
+  // Observe the game images inside the actual callback, before a later
+  // pause or screen repaint could hide a one-picture mismatch.
+  global.fcLeftColor=global.fcLeft.getMainPixel(32,24)&0xffffff;
+  global.fcRightColor=global.fcRight.getMainPixel(32,24)&0xffffff;
   global.fcLog.add("frame:"+f+":"+status);
   if(!global.fcChanged && f>=2){
    global.fcChanged=true;
@@ -37,7 +42,7 @@ fcMovie.open("colors.mp4");fcMovie.pause();fcMovie.frame=0;
 function fcNext(){
  if(fcActive || fcRound>=3)return;
  fcRound++;fcMovie.pause();fcMovie.frame=0;fcMovie.periodEventFrame=fcRound==2?17:2;
- fcLog.clear();fcPeriods=0;fcChanged=false;fcActive=true;fcMovie.play();
+ fcLog.clear();fcPeriods=0;fcChanged=false;fcLeftColor=fcRightColor=-1;fcActive=true;fcMovie.play();
  Debug.message("frame-cue-start:"+fcNames[fcRound]);
 }
 var fcNextButton=new Layer(fcWindow,fcRoot);fcWindow.add(fcNextButton);fcNextButton.setPos(0,56,160,24);

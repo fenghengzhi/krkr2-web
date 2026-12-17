@@ -31,16 +31,22 @@ geometryEnter.onClick=function(){
   Debug.message("geometry-fullscreen="+[geoWin.width,geoWin.height,geoWin.innerWidth,geoWin.innerHeight,
     geoWin.zoomNumer,geoWin.zoomDenom,int(geoWin.fullScreen)].join(","));
 };
-var geometryOptions,geometryOptionRoot;
+var geometryOptions,geometryOptionRoot,geometryOptionHits=0;
 function geometryOptionChanged(name){Debug.message("geometry-options:"+name+":"+windowOptionState(global.geoWin));}
 function geometryOptionSetup(){
  paintGeometry(640,480);geoWin.setInnerSize(260,160);
- global.geometryOptions=new Window();geometryOptions.caption="Window options";geometryOptions.setPos(420,0);geometryOptions.setInnerSize(240,80);
+ global.geometryOptions=new Window();geometryOptions.caption="Window options";geometryOptions.setPos(420,0);
  global.geometryOptionRoot=new Layer(geometryOptions,null);geometryOptions.add(geometryOptionRoot);
  geometryOptionRoot.type=ltOpaque;geometryOptionRoot.setSize(240,80);geometryOptionRoot.fillRect(0,0,240,80,0x204060);
+ geometryOptionRoot.onMouseDown=function(x,y,button,shift){
+  global.geometryOptionHits++;
+  global.Debug.message("geometry-options-hit:"+global.geometryOptionHits+":"+x+","+y);
+ };
  var enable=new MenuItem(geometryOptions,"Enable options"),hide=new MenuItem(geometryOptions,"Hide options"),
   show=new MenuItem(geometryOptions,"Show regular"),object=new MenuItem(geometryOptions,"Object options");
  geometryOptions.menu.add(enable);geometryOptions.menu.add(hide);geometryOptions.menu.add(show);geometryOptions.menu.add(object);
+ // Menu wrapping consumes client space when the outer box is fixed.
+ geometryOptions.setInnerSize(240,80);
  enable.onClick=function(){global.windowOptionAssign(global.geoWin,0.5);global.geometryOptionChanged("enable");};
  hide.onClick=function(){global.windowOptionAssign(global.geoWin,"0.5");global.geometryOptionChanged("hide");};
  show.onClick=function(){global.geoWin.visible=1;global.geometryOptionChanged("show");};
@@ -124,6 +130,10 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true]) 
       await info.attach('window-geometry-scrolled-surface', { body: await surface.screenshot(), contentType: 'image/png' })
       await evaluate(page, '(geometryOptionSetup(),0)', '0')
       const options = game.surface('Window options'), scrollbox = surface.locator('.game-window-scrollbox')
+      const controls = await readWindowGeometry(options)
+      records.push({ phase: 'option-controls', ...controls })
+      expect(controls.backing).toEqual({ width: 240, height: 80 })
+      let hits = 0
       for (const [caption, phase, expected, shown, decorated] of [
         ['Enable options', 'enable', '1,1,1,1', true, true],
         ['Hide options', 'hide', '0,0,0,0', false, false],
@@ -155,7 +165,8 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true]) 
         }
         // A real click activates the other game window. The chosen option
         // alone decides whether the first window still stacks above it.
-        await options.locator('canvas').click({ position: { x: 8, y: 8 } })
+        await clickViewport(page, options, 8, 8)
+        await expect(page.getByText(`geometry-options-hit:${++hits}:8,8`, { exact: true })).toBeVisible()
         await expect(options).toHaveAttribute('data-active', 'true')
         await expect.poll(async () => Number(await surface.evaluate((element) => (element as HTMLElement).style.zIndex)) >
           Number(await options.evaluate((element) => (element as HTMLElement).style.zIndex))).toBe(decorated)

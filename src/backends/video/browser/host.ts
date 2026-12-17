@@ -26,6 +26,7 @@ import { VideoSampleHistory, videoSeekTime, videoSeekIndexPending, seekVideoCloc
   pausedSeekExcursion, pausedVisibleRetry, frameRetryTarget, positionPresentationTarget, type ClockPresentationTarget, type ClockPresentationRecovery } from './clock-seek.ts'
 import { VideoPeriod } from '../../../engine/media/video-period.ts'
 import { firstFrameRecoveryExcursion, pauseVideoForClock, recoverVideoFirstFrame } from './first-frame-recovery.ts'
+import { LayerReadback, layerReadbackIsEarly } from './layer-readback.ts'
 import {
   createVideoMixingSurface,
   releaseVideoMixingSurface,
@@ -57,6 +58,7 @@ interface Movie {
   timeline?: VideoTimeline
   mixerMetadata?: { width: number; height: number; timeline?: VideoTimeline }
   callback?: number
+  readback: LayerReadback
   inFlight?: number
   inFlightMode?: VideoSettings['mode']
   frameCallbackDone?: boolean
@@ -552,6 +554,7 @@ export class WebVideoHost {
     }
   }
   private cancelFrame(movie: Movie): void {
+    movie.readback.cancel()
     if (movie.callback !== undefined) {
       const callback = movie.callback
       movie.callback = undefined
@@ -568,7 +571,7 @@ export class WebVideoHost {
     if (movie.disposed || movie.switching || this.isPaused || movie.status !== 'play' || movie.callback !== undefined)
       return
     const epoch = movie.epoch, prepareToken = movie.prepareToken
-    const callback = movie.element.requestVideoFrameCallback((_now, metadata) => {
+    const callback = movie.element.requestVideoFrameCallback((now, metadata) => {
       // A callback already queued by the browser can survive cancellation.
       // Neither an earlier epoch nor an earlier Prepare may consume this arm.
       if (movie.callback !== callback) return
@@ -580,10 +583,19 @@ export class WebVideoHost {
         if (this.advanceClock(movie, false)) return
         const s = movie.settings
         if (movie.inFlight === undefined && (s.mode === 1 || s.mode === 2)) {
-          const event = this.frame(movie, metadata.mediaTime * 1000)
-          event.prepareToken = prepareToken
-          event.deferredPeriod = true
-          this.emit(event, true, movie)
+          const submitted = metadata.mediaTime * 1000,
+            early = () => s.mode === 1 && !movie.element.ended &&
+              layerReadbackIsEarly(movie.timeline, movie.element.currentTime * 1000, submitted)
+          movie.readback.submit(now, early, () => {
+            if (movie.disposed || movie.switching || movie.seeking || this.isPaused || movie.status !== 'play' ||
+                movie.inFlight !== undefined || movie.epoch !== epoch || movie.prepareToken !== prepareToken) return
+            try {
+              const event = this.frame(movie, submitted)
+              event.prepareToken = prepareToken
+              event.deferredPeriod = true
+              this.emit(event, true, movie)
+            } catch (error) { this.fail(error) }
+          })
         }
         // EC_UPDATE tests its cue after the immediate game frame callback.
         // The Worker will send periodTake after that callback's mutations.
@@ -643,7 +655,7 @@ export class WebVideoHost {
     // owns the cue, even between callbacks: timeupdate can round to frame 17
     // before the last actual delivered frame 16 is replaced. A later delivered
     // frame >= the cue consumes it once; a missing rVFC never fabricates a frame.
-    if (fallbackPeriod && (s.mode === 0 || !movie.hasPlaybackFrame) &&
+    if (fallbackPeriod && !movie.readback.pending && (s.mode === 0 || !movie.hasPlaybackFrame) &&
         (movie.inFlight === undefined || movie.frameCallbackDone))
       this.period(movie, videoClockFrameAt(clockTimeline, time))
     return false
@@ -1188,6 +1200,7 @@ export class WebVideoHost {
       movie.period.set(settings.periodEventFrame, this.snapshot(movie).frame)
     movie.colorFilter = setMovieColorFilter(movie.element, movie.container, color ?? defaultVideoColors, movie.colorFilter)
     if (settings.mode !== movie.settings.mode) {
+      movie.readback.cancel()
       movie.hasPlaybackFrame = false
       movie.inFlightMode = undefined
     }
@@ -1278,7 +1291,7 @@ export class WebVideoHost {
         timeline, mixerMetadata: stage.previous?.mixerMetadata,
         blocked: false, disposed: false, period: new VideoPeriod(settings.periodEventFrame, stage.previous?.period.past), seeking: false,
         prepareToken: stage.previous?.prepareToken ?? 0,
-        hasPlaybackFrame: false,
+        hasPlaybackFrame: false, readback: new LayerReadback(window),
         seenSamples: new VideoSampleHistory(timeline?.times.length ?? 0),
         abort: stage.abort, audio }
       stage.movie = movie
@@ -1337,6 +1350,9 @@ export class WebVideoHost {
   }
   private finishPlayback(movie: Movie): void {
     if (movie.disposed || movie.seeking || movie.status !== 'play') return
+    // A real final submission may still be waiting for its compositor
+    // refresh. Deliver that picture before checking the callback barrier.
+    movie.readback.finish()
     // Wait for the game callback/cue, not its separate screen receipt: disabled
     // user events still finish this internal continuation and allow natural EOF.
     if (movie.inFlight !== undefined && !movie.frameCallbackDone) { movie.endedPending = true; return }

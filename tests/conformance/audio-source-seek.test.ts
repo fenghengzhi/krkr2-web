@@ -335,6 +335,97 @@ test('old Wave or CD background prefetch cannot evict a destination startup wind
   }
 })
 
+test('a distant live seek keeps the old audio resident without sending the serial decoder back between destination pages', () => {
+  // Firefox batch 224. Between the two groups of MP3 target requests
+  // the old voice moved from 77263 to 96314. Despite already having read
+  // 102400 it requested that page again before resuming at 1789952.
+  const rate = 44100, page = 4096, target = 1764000, origin = 77263, first = 1761280,
+    old = (at: number) => .25 + (at % 113) / 1024,
+    next = (at: number) => .5 + (at % 101) / 1024,
+    planes = (at: number) => [Float32Array.from({ length: page }, (_, i) => at < first ? old(at + i) : next(at + i))]
+  for (const kind of ['wave', 'cdda'] as const) for (const looping of [false, true]) {
+    const mixer = new AudioMixer(rate),
+      render = (frames: number, start: number, sample: (at: number) => number) => {
+        for (let i = 0; i < frames; i += 128) {
+          const count = Math.min(128, frames - i), left = new Float32Array(count), right = new Float32Array(count)
+          assert.deepEqual(mixer.render(left, right), [])
+          assert.deepEqual(left, Float32Array.from({ length: count }, (_, j) => sample(start + i + j)))
+          assert.deepEqual(right, left)
+        }
+        assert.equal(mixer.snapshot(1).position, start + frames)
+      },
+      seek = (preparation: number) => mixer.command({ op: 'seekSource', id: 1, streamId: 1, position: target, preparation }),
+      supply = (requests: PcmReadRequest[]) => {
+        for (const request of requests) mixer.command({ op: 'streamData', request, data: planes(request.position) })
+        assert(mixer.inspectStreams().bytes <= 16 * page * 4)
+      }
+    try {
+      mixer.command({ op: 'load', id: 1, kind, settings: { ...defaultSoundSettings(), looping },
+        asset: { kind: 'stream', streamId: 1, sampleRate: rate, sampleCount: 2646137,
+          channels: 1, bits: 16, loops: emptyLoops(),
+          initial: Array.from({ length: 16 }, (_, i) => ({ position: (i + 13) * page, data: planes((i + 13) * page) })) } })
+      mixer.command({ op: 'set', id: 1, property: 'position', value: origin })
+      mixer.command({ op: 'play', id: 1 })
+      assert.deepEqual(mixer.takeStreamRequests(), [])
+      const epoch = mixer.snapshot(1).epoch
+      assert.equal(seek(11).sourceReady, false)
+      const initial = mixer.takeStreamRequests()
+      assert.deepEqual(initial.map(r => r.position), [1761280, 1765376, 1769472, 1773568])
+      render(96314 - origin, origin, old)
+      supply(initial)
+      assert.equal(seek(11).sourceReady, false)
+      const rest = mixer.takeStreamRequests()
+      assert.deepEqual(rest.map(r => r.position), [1777664, 1781760, 1785856])
+      supply(rest)
+      mixer.command({ op: 'seekSource', id: 1, streamId: 1, position: target, preparation: 10, cancel: true })
+      render(8192, 96314, old)
+      assert.equal(mixer.snapshot(1).epoch, epoch)
+      assert.deepEqual(mixer.takeStreamRequests(), [], 'a retained page must not restart the MP3 reservoir')
+      assert.equal(seek(11).sourceReady, true)
+      const following = mixer.takeStreamRequests()
+      assert.deepEqual(following.map(r => r.position), [1789952, 1794048, 1798144, 1802240])
+      supply(following)
+      render(40000, target, next)
+      assert(mixer.inspectStreams().pending <= 4)
+    } finally { mixer.command({ op: 'shutdown' }) }
+  }
+})
+
+test('a backwards seek preserves the live loop across a short final page and out-of-order replies', () => {
+  const page = 4096, sampleCount = 40 * page - 37, cursor = 38 * page + 100,
+    target = 20 * page + 22, frames = 6 * page,
+    block = (index: number) => ({ position: index * page,
+      data: [new Float32Array(Math.min(page, sampleCount - index * page)).fill(index + 1)] }),
+    stream = new StreamPcm(1, { kind: 'stream', streamId: 8, sampleRate: 48000, sampleCount,
+      channels: 1, bits: 16, loops: emptyLoops(),
+      initial: [38, 39, ...Array.from({ length: 14 }, (_, i) => i)].map(block) })
+  for (const indices of [[20, 21, 22, 23], [24, 25, 26]]) {
+    assert.equal(stream.readyForPlaybackSeek(target, frames, 0, cursor, true, 1), false)
+    const requests = stream.takeRequests()
+    assert.deepEqual(requests.map(request => request.position / page), indices)
+    for (const request of requests.reverse()) stream.accept(request, block(request.position / page).data)
+    assert.equal(stream.inspect().pages, 16)
+  }
+  assert.equal(stream.sample(0, cursor), 39)
+  assert.equal(stream.sample(0, sampleCount - 1), 40)
+  for (let i = 0; i < 7; i++) assert.equal(stream.sample(0, i * page), i + 1)
+  assert.equal(stream.readyForPlaybackSeek(target, frames, 1, 0, true, 1), true)
+  assert.equal(stream.preparingPlaybackSeek(1), false)
+  assert.deepEqual(stream.takeRequests(), [])
+})
+
+test('a cancelled ordinary seek releases its old-page protection without touching a replacement', () => {
+  const stream = new StreamPcm(1, { kind: 'stream', streamId: 8, sampleRate: 44100,
+    sampleCount: 2000000, channels: 1, bits: 16, loops: emptyLoops(), initial: [] })
+  assert.equal(stream.readyForPlaybackSeek(1764000, 22050, 0, 77263, true, 1), false)
+  assert.equal(stream.readyForPlaybackSeek(1764000, 22050, 1, 81000, true, 2), false)
+  stream.cancelPlaybackSeek(1)
+  assert.equal(stream.preparingPlaybackSeek(2), true)
+  stream.cancelPlaybackSeek(2)
+  assert.equal(stream.preparingPlaybackSeek(2), false)
+  assert.equal(stream.inspect().pending, 4)
+})
+
 test('CD playback keeps exact stereo PCM through a delayed post-seek page and a bounded whole-track loop', () => {
   // Batch 200's three MP3 recordings stopped at 1789950 for 674 frames:
   // page 1789952 was requested ~182 ms before use; the next replies were

@@ -65,3 +65,15 @@ export async function installVideoSeekRegistrations(page: Page): Promise<void> {
 }
 export const observeVideoSeekRegistrations = (page: Page): Promise<VideoSeekRegistrations> =>
   page.evaluate(() => (window as unknown as ObservedWindow).videoSeekRegistrations())
+
+/** Handles can have the same numeric value on different decoders. The final
+ * pending count for each identity must reach zero before the page is closed. */
+export function pendingVideoRequests(registrations: VideoSeekRegistrations) {
+  if (registrations.dropped) throw new Error('Incomplete video callback history')
+  const pending = new Map<number, number>()
+  for (const event of registrations.events) {
+    if (event.pending) pending.set(event.identity, event.pending)
+    else pending.delete(event.identity)
+  }
+  return [...pending].map(([identity, count]) => ({ identity, count }))
+}

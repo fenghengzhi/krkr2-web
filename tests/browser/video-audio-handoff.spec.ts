@@ -4,15 +4,16 @@ import { test, expect, observeVideoFrames } from '../helpers/video-presentation-
 import { launchWindowAttention } from '../helpers/web-window-attention.ts'
 import { installVideoAudioProbe, observeVideoAudio, observeVideoMedia } from '../helpers/video-audio-probe.ts'
 import { captureHandoff, installHandoffReadbacks } from '../helpers/video-handoff-capture.ts'
-import { installVideoSeekRegistrations, observeVideoSeekRegistrations } from '../helpers/video-seek-registration.ts'
+import { installVideoSeekRegistrations, observeVideoSeekRegistrations, pendingVideoRequests } from '../helpers/video-seek-registration.ts'
 
 for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
-for (const container of ['numbered-multitrack', 'numbered-interleaved']) {
-  test(`${backend}/${binary ? 'bytecode' : 'source'}/${container}: audio handoff preserves every decoded and drawn byte at a frozen clock`, async ({ page }, info) => {
+for (const container of ['numbered-multitrack', 'numbered-interleaved'])
+for (const passive of backend === 'asyncify' && !binary ? [false, true] : [false]) {
+  test(`${backend}/${binary ? 'bytecode' : 'source'}/${container}${passive ? '/host-only' : ''}: audio handoff preserves every decoded and drawn byte at a frozen clock`, async ({ page }, info) => {
     test.setTimeout(90000)
     const failures: unknown[] = [], readings: unknown[] = [], rawReadbacks: unknown[] = [], gpuComparisons: unknown[] = []
     await installVideoSeekRegistrations(page)
-    await observeVideoFrames(page)
+    await observeVideoFrames(page, { passive })
     await installVideoAudioProbe(page)
     await installHandoffReadbacks(page)
     await page.goto(`/?backend=${backend}`)
@@ -45,8 +46,11 @@ movie.enabledAudioStream=1;
       const surface = game.surface('handoff')
       const capture = async () => {
         const value = { ...await captureHandoff(page, surface, (raw) => rawReadbacks.push(raw)),
-          resources: await observeVideoAudio(page) }
+          resources: await observeVideoAudio(page), pending: pendingVideoRequests(await observeVideoSeekRegistrations(page)) }
         readings.push(value)
+        // The movie is paused and every seek has finished. Only the
+        // independent observer on the current element may still be armed.
+        expect(value.pending.map(entry => entry.count)).toEqual(passive ? [] : [1])
         expect(value.production, 'the host must have read the real current source').toBeDefined()
         expect(value.production!.willReadFrequently).toBe(true)
         expect([value.production!.width, value.production!.height]).toEqual([64, 48])
@@ -99,10 +103,10 @@ movie.enabledAudioStream=1;
     // These already copied bytes do not depend on a responsive page. A
     // compositor/protocol error must not erase the completed readback evidence.
     try { await info.attach('handoff-completed-readbacks', { contentType: 'application/json',
-      body: JSON.stringify({ backend, binary, container, readings, rawReadbacks, gpuComparisons }) }) }
+      body: JSON.stringify({ backend, binary, container, passive, readings, rawReadbacks, gpuComparisons }) }) }
     catch (error) { failures.push(error) }
     try { await info.attach('numbered-complete-frame-handoff', { contentType: 'application/json', body: JSON.stringify({
-      backend, binary, container, readings, rawReadbacks, gpuComparisons,
+      backend, binary, container, passive, readings, rawReadbacks, gpuComparisons,
       media: await observeVideoMedia(page), registrations: await observeVideoSeekRegistrations(page),
       logs: await page.locator('#logs').innerText(),
     }) }) } catch (error) { failures.push(error) }
@@ -115,6 +119,9 @@ movie.enabledAudioStream=1;
       await expect(page.locator('video,.video-plane')).toHaveCount(0)
       const resources = await observeVideoAudio(page)
       expect(resources.liveUrls).toBe(0); expect(resources.graphs).toHaveLength(0)
+      const retired = await observeVideoSeekRegistrations(page)
+      await info.attach('handoff-retired-requests', { contentType: 'application/json', body: JSON.stringify(retired) })
+      expect(pendingVideoRequests(retired)).toEqual([])
     } catch (error) { failures.push(error) }
     if (failures.length === 1) throw failures[0]
     if (failures.length) throw new AggregateError(failures, 'Complete numbered image handoff and cleanup failed', { cause: failures[0] })

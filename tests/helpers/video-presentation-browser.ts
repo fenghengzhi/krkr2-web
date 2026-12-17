@@ -18,17 +18,47 @@ export async function observeVideoFrames(page: Page, options: { passive?: boolea
       }
       return
     }
+    // A paused decoder removed by a track change may never present again.
+    // Keep exactly one independent observation per live element and cancel
+    // it on retirement. Moving a decoder from parking to the game in one
+    // turn leaves it connected and must not discard its pending request.
+    const observers = new Map<HTMLVideoElement, { handle: number }>()
+    const retire = (video: HTMLVideoElement) => {
+      const observer = observers.get(video)
+      if (!observer) return
+      observers.delete(video)
+      if (!observers.size) removals.disconnect()
+      video.cancelVideoFrameCallback(observer.handle)
+    }
+    const removals = new MutationObserver(() => {
+      for (const video of observers.keys()) if (!video.isConnected) retire(video)
+    })
+    document.addEventListener('emptied', (event) => {
+      if (!(event.target instanceof HTMLVideoElement)) return
+      retire(event.target)
+      delete event.target.dataset.presentedTime
+      delete event.target.dataset.presentedFrames
+    }, true)
     document.addEventListener(
       'loadedmetadata',
       (event) => {
         if (!(event.target instanceof HTMLVideoElement)) return
         const video = event.target
+        retire(video)
+        const observer = { handle: 0 }
         const frame: VideoFrameRequestCallback = (_now, metadata) => {
+          if (observers.get(video) !== observer) return
           video.dataset.presentedTime = String(metadata.mediaTime)
           video.dataset.presentedFrames = String(metadata.presentedFrames)
-          if (video.isConnected) video.requestVideoFrameCallback(frame)
+          if (video.isConnected) observer.handle = video.requestVideoFrameCallback(frame)
+          else {
+            observers.delete(video)
+            if (!observers.size) removals.disconnect()
+          }
         }
-        video.requestVideoFrameCallback(frame)
+        observer.handle = video.requestVideoFrameCallback(frame)
+        if (!observers.size) removals.observe(document, { childList: true, subtree: true })
+        observers.set(video, observer)
       },
       true,
     )

@@ -289,8 +289,10 @@ export class AudioMixer {
     const start = this.pending.length
     if (command.op === 'seekSource' && command.cancel) {
       const voice = this.voices.get(command.id)
-      if (voice?.stream?.asset.streamId === command.streamId &&
-          voice.preparedSeek?.preparation === command.preparation) voice.preparedSeek = undefined
+      if (voice?.stream?.asset.streamId === command.streamId) {
+        voice.stream.cancelPlaybackSeek(command.preparation)
+        if (voice.preparedSeek?.preparation === command.preparation) voice.preparedSeek = undefined
+      }
       return { events: [], sourceReady: true }
     }
     if (command.op === 'streamData') {
@@ -542,7 +544,8 @@ export class AudioMixer {
         if (!voice.bufferReleased) {
           if (!restartFrames) voice.stream.finishPlaybackSeek()
           const frames = Math.max(Math.ceil(step) + 2, restartFrames),
-            ready = restartFrames ? voice.stream.readyForPlaybackSeek(Math.floor(position), frames, voice.clock)
+            ready = restartFrames ? voice.stream.readyForPlaybackSeek(Math.floor(position), frames, voice.clock,
+              settings.position, settings.looping, command.preparation)
               : voice.stream.ready(Math.floor(position), frames)
           if (!ready) return { snapshot: this.snapshot(id), events: this.pending.splice(start), sourceReady: false }
         }
@@ -571,6 +574,7 @@ export class AudioMixer {
           else if (property === 'position') {
             if (number < 0 || number > (voice.asset?.sampleCount ?? 0))
               throw new Error('Sound position is outside the stream')
+            voice.stream?.finishPlaybackSeek()
             if (this.retainsPausedWaveQueue(voice, number)) {
               this.seekPausedWaveQueue(voice, number)
               return { snapshot: this.snapshot(id), events: this.pending.splice(start) }
@@ -939,8 +943,12 @@ export class AudioMixer {
       stream.prefetch(voice.settings.position)
       return
     }
-    const position = Math.floor(voice.settings.position),
-      first = Math.floor(position / streamPageFrames) * streamPageFrames,
+    const position = Math.floor(voice.settings.position)
+    // Until the new playhead commits, an old speculative request can force
+    // two long decoder resets. Still request every sample needed by render
+    // (including interpolation and loop neighbors) through its preflight.
+    if (stream.preparingPlaybackSeek(voice.clock, position, voice.settings.looping)) return
+    const first = Math.floor(position / streamPageFrames) * streamPageFrames,
       // Default WaveImpl L2 duration is 1000 ms. Ordinary sequential Wave
       // playback can fill that physical window ahead of time without running
       // SLI decisions or filters. Virtual CD tracks use the same Web buffering
@@ -948,12 +956,9 @@ export class AudioMixer {
       // shorter than the observed MP3 seek-recovery read. This is not an MCI
       // device-buffer claim. Keep the old minimum and existing bounded
       // cache/4-request admission; do not issue a whole-file decode job.
-      // While a playing seek is still preparing, keep only the old current
-      // and adjacent page hot. Its distant rolling window must not compete
-      // with the destination. Successful commit restores ordinary prefetch.
       // On a cold cursor, reserve one of the four slots for a superseding
       // seek. The rolling window grows once the current page is resident.
-      pages = stream.preparingPlaybackSeek(voice.clock) ? 2 : !stream.ready(position, 1) ? streamRequestsPerVoice - 1 :
+      pages = !stream.ready(position, 1) ? streamRequestsPerVoice - 1 :
         (voice.kind === 'wave' || voice.kind === 'cdda') && !voice.asset!.loops.links.length
         // A whole-track loop also warms its first two pages below. At high
         // rates, keep both ends within the same sixteen-page reservation.

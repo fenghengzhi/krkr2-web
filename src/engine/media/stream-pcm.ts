@@ -13,7 +13,14 @@ export class StreamPcm implements PcmAccess {
   private readonly pending = new Map<number, PcmReadRequest>()
   private readonly requests: PcmReadRequest[] = []
   private readonly released = new Set<number>()
-  private playbackSeekUntil = 0
+  private playbackSeek?: {
+    preparation?: number
+    until: number
+    first: number
+    end: number
+    cursor: number
+    looping: boolean
+  }
   private serial = 1
   private failure?: Error
   private preflightPages?: Set<number>
@@ -35,7 +42,25 @@ export class StreamPcm implements PcmAccess {
       for (const value of channel) if (!Number.isFinite(value)) throw new Error('Non-finite streamed PCM')
     this.pages.delete(position)
     this.pages.set(position, data)
-    while (this.pages.size > streamPagesPerVoice) this.pages.delete(this.pages.keys().next().value!)
+    if (this.pages.size > streamPagesPerVoice) this.evict()
+  }
+  private evict(): void {
+    const seek = this.playbackSeek
+    let victim = this.pages.keys().next().value!
+    if (seek) {
+      // Normal rolling prefetch touched the far end of the old queue last.
+      // Ordinary LRU would drop the *next* old page just as the destination
+      // arrives, making one serial MP3 decoder seek back and forth. Protect
+      // the staged range and keep the nearest remaining playback pages.
+      let farthest = -1
+      for (const page of this.pages.keys()) {
+        if (page >= seek.first && page < seek.end) continue
+        const distance = page >= seek.cursor ? page - seek.cursor
+          : seek.looping ? this.asset.sampleCount - seek.cursor + page : Infinity
+        if (distance > farthest) { victim = page; farthest = distance }
+      }
+    }
+    this.pages.delete(victim)
   }
   accept(request: PcmReadRequest, data?: Float32Array[], error?: string): void {
     const pending = this.pending.get(request.position)
@@ -56,25 +81,34 @@ export class StreamPcm implements PcmAccess {
     this.preflightPages = new Set()
   }
   endPreflight(): void { this.preflightPages = undefined }
-  preparingPlaybackSeek(clock: number): boolean {
-    if (clock >= this.playbackSeekUntil) this.finishPlaybackSeek()
-    return this.playbackSeekUntil > 0
+  preparingPlaybackSeek(clock: number, cursor?: number, looping?: boolean): boolean {
+    const seek = this.playbackSeek
+    if (!seek) return false
+    if (clock >= seek.until) { this.finishPlaybackSeek(); return false }
+    if (cursor !== undefined) seek.cursor = Math.floor(cursor / streamPageFrames) * streamPageFrames
+    if (looping !== undefined) seek.looping = looping
+    return true
   }
-  /** Temporarily shorten the old voice's speculative horizon, preserving
-   * its immediate samples while the independent destination is prepared. */
-  readyForPlaybackSeek(position: number, frames: number, clock: number): boolean {
+  /** Keep both playheads within the same 16-page cache during a live seek. */
+  readyForPlaybackSeek(position: number, frames: number, clock: number,
+    cursor = 0, looping = false, preparation?: number): boolean {
     // SourceSeeks bounds a host operation to 20 seconds. This advisory horizon
     // also expires if a timed-out caller never makes another mixer request.
     // A newer attempt owns its own deadline; no delayed callback clears it.
-    this.playbackSeekUntil = clock + 20
+    this.playbackSeek = { until: clock + 20, preparation, looping,
+      cursor: Math.floor(cursor / streamPageFrames) * streamPageFrames,
+      first: Math.floor(position / streamPageFrames) * streamPageFrames, end: position + frames }
     try {
       const ready = this.ready(position, frames)
       if (ready) this.finishPlaybackSeek()
       return ready
     } catch (error) { this.finishPlaybackSeek(); throw error }
   }
+  cancelPlaybackSeek(preparation: number | undefined): void {
+    if (this.playbackSeek?.preparation === preparation) this.finishPlaybackSeek()
+  }
   finishPlaybackSeek(): void {
-    this.playbackSeekUntil = 0
+    this.playbackSeek = undefined
   }
   ready(position: number, frames: number): boolean {
     if (this.failure) throw this.failure

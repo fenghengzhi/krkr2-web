@@ -1,5 +1,7 @@
 # 当前实现范围
 
+第 233 批调整播放中的普通流式 Wave 和虚拟光盘音轨跳转，在原有缓存预算内保留下一段所需的样本。图层影片在画面通知领先媒体时钟一帧时推迟复制。慢速解码、连续换轨和高帧率过场仍待浏览器验证。[233 支持范围与限制](../decisions/233-playing-seeks-and-movie-layers.md)
+
 第 232 批支持所选程序的启动消息映射和脚本使用的归档分隔符。程序内的 `disablemsgmap` 非零时跳过相邻的 `msgmap.tjs`。脚本可以按配置使用 `routes.xp3#route.ks`，播放器项目路径仍写作 `routes.xp3>route.ks`。暂不支持嵌套归档和文件名与分隔符冲突的情况。改动待托管验证。[232 支持范围和限制](../decisions/232-launcher-messages-and-archive-paths.md)
 
 第 231 批支持分卷 ZIP 和 ZIPX 中的原版存档。分卷须一次选齐并确认目录，所选内容仍限 10000 个文件、64 MiB。CUE 一首曲目跨不同采样率的录音时按 44.1 kHz 输出。单声道和双声道相接时输出双声道，暂不混用声道数不同的多声道布局。改动待托管验证。[231 处理方式与证据](../decisions/231-split-saves-and-mixed-disc-audio.md)

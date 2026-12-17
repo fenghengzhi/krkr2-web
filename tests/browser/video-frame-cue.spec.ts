@@ -63,10 +63,11 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
           if (await activation.isVisible()) await activation.click({ timeout: 500 })
           await expect(page.getByText(expected, { exact: true })).toHaveCount(1, { timeout: 500 })
         }).toPass({ timeout: 15000 })
-        const trace = (await read('fcLog.join("|")')).split('|'),
+        const [left, right, ...trace] = (await read('fcLeftColor+"|"+fcRightColor+"|"+fcLog.join("|")')).split('|'),
           period = trace.findIndex((entry) => entry.startsWith('period:')),
           frames = trace.filter((entry) => entry.startsWith('frame:')).map((entry) => Number(entry.split(':')[1]))
-        traces.push({ name, trace })
+        traces.push({ name, trace, left, right })
+        expect(left).toBe(right)
         expect(frames.length).toBeGreaterThan(0)
         if (name === 'cancel') {
           expect(trace).toContain('cancel'); expect(period).toBe(-1); expect(frames.at(-1)).toBeGreaterThanOrEqual(12)
@@ -92,7 +93,13 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
           for (const pixels of paint) expect(pixels).toEqual(red)
           expect((await observeVideoAudio(page)).liveUrls).toBe(0)
         } else {
-          const pixels = await capture(name)
+          const pixels = await capture(name), center = (24 * 64 + 32) * 4
+          expect(Number(left)).toBe(pixels[center]! * 65536 + pixels[center + 1]! * 256 + pixels[center + 2]!)
+          if (name === 'cancel' || name === 'tail') {
+            // The final six samples in colors.mp4 are blue. Reading green
+            // from both the game and the paused element is still too early.
+            expect(pixels[center + 2]!).toBeGreaterThan(Math.max(pixels[center]!, pixels[center + 1]!))
+          }
           expect(pixels).not.toEqual(red)
         }
         await expect(page.locator('#logs .error')).toHaveCount(0)

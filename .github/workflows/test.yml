@@ -1320,6 +1320,14 @@ jobs:
             tests/integration/kag-partial-state.test.ts tests/integration/kag-native-bookmark.test.ts \
             tests/integration/zip-custom-entry.test.ts tests/integration/udf-vat-game.test.ts \
             tests/integration/wave-source-seek.test.ts tests/integration/wave-source-play.test.ts | tee out/ci/game-loading-and-playback.tap
+      - name: Check video layer pixels, frame callbacks and cue delivery
+        if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
+        run: |
+          node --import tsx --test --test-concurrency=2 --test-reporter=tap \
+            tests/conformance/video-layer-readback.test.ts tests/conformance/video-frame-update.test.ts \
+            tests/conformance/video-period.test.ts tests/integration/video-frame-cue.test.ts \
+            tests/integration/video-frame-update.test.ts tests/integration/video-period.test.ts \
+            tests/integration/video-prepare.test.ts | tee out/ci/game-video-layers.tap
       - name: Check launcher messages, configured XP3 paths and KAG branch restoration
         if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
         run: |

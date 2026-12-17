@@ -68,7 +68,20 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
           silentStart = -1
         }
       }
-      observations.push({ variant: variant.name, track, phase, before, after, metrics, spectra, silentGaps })
+      // A single reader serves both the old cursor and the incoming seek.
+      // Preserve the interleaving even when the spectrum assertion fails.
+      const messages = [...capture.gapEvents!, ...capture.events],
+        reads = messages.flatMap(({ contextTime, message }) =>
+          message.type === 'streamRead' ? [{ contextTime, ...message.request }] : []),
+        targetPage = Math.floor(40 * before.sampleRate / 4096) * 4096,
+        firstTarget = reads.findIndex(request => request.position === targetPage),
+        backtracks = phase === 'seek' && firstTarget >= 0
+          ? reads.slice(firstTarget).filter(request => request.position < targetPage) : []
+      observations.push({ variant: variant.name, track, phase, before, after, metrics, spectra, silentGaps, reads, backtracks })
+      for (const { message } of messages) if (message.type === 'stats' && message.streamVoices === 1) {
+        expect(message.streamPending).toBeLessThanOrEqual(4)
+        expect(message.streamBytes).toBeLessThanOrEqual(16 * 4096 * 2 * 4)
+      }
       // These seek windows contain continuous authored tones. First/last
       // audible times span an internal underrun; do not turn this additional
       // check into a rule against legitimate silence at a track boundary.

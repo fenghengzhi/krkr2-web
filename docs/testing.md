@@ -2,6 +2,8 @@
 
 本项目的测试和可执行验证探测统一在 GitHub 托管 runner 上运行。本地只进行开发与代码检查，不运行 Node 测试、Playwright、专项探测或 `npm run check`，也不使用本机 self-hosted runner。
 
+第 233 批在 `game-loading-and-playback.tap` 中检查音频跳转前后样本和读页顺序，在 `game-video-layers.tap` 中检查图层取帧、准备播放和回调顺序。另取浏览器的 MP3 录音、回调内图层颜色、完整解码图像、停止后的画面请求及窗口点击坐标。[233 验收与六份历史报告](decisions/233-playing-seeks-and-movie-layers.md)
+
 第 232 批在 `game-launcher-map.tap` 与 Windows 原版 `original-player-config` 的 `launcher-map` 记录中对照启动消息和归档路径。游戏库另查 ZIP 内多份 XP3 的分支书签，以及光盘程序目录在重开时的实际盘符。三浏览器的兼容性清单与普通套件分别计数。[232 验收与第 224 批补收记录](decisions/232-launcher-messages-and-archive-paths.md)
 
 第 231 批起，`game-loading-and-playback` 包含构建标识和 `game-split-saves-and-disc-audio.tap`。直接运行时保留系统依赖与浏览器安装日志，每次尝试后记录当前结果，核对两个后端和三种浏览器是否全部执行。原版 KAG 普通字典的四项记录要逐项对照。十进制实数另存 `scale-native.json` 与 `scale-web.json`，原来的 18 组比较独立保留。[231 验收与历史记录](decisions/231-split-saves-and-mixed-disc-audio.md)
