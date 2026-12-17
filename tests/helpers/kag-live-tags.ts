@@ -5,6 +5,8 @@ export const kagLiveFiles = {
   'live-read.ks': '@seed\n@choice label=NEXT score=7 echo=&liveRead() later=TAIL cond="liveHeld.score==7 && liveHeld.echo==\'NEXT:7\'"\n',
   'live-write.ks': '@seed\n@choice old=remove label=BEFORE edit=&liveEdit() caption=&liveHeld.label later=tail\n',
   'live-condition.ks': '@seed\n[if exp="liveCondition()"]\n@choice label=YES\n[else]\n@choice label=NO\n[endif][done]\n',
+  'live-compact-condition.ks': '@seed\n[if exp="liveCompactCondition()"]\n@choice label=YES\n[else]\n@choice label=NO\n[endif][done]\n',
+  'live-owned-condition.ks': '@seed\n[if exp="liveOwnedCondition()"]\n@choice label=YES\n[else]\n@choice label=NO\n[endif][done]\n',
   'live-syntax.ks': '@seed\n[choice label=KEEP score=12 broken=\'\n',
   'live-throw.ks': '@seed\n@choice label=KEEP changed=&liveThrow() later=NO\n',
   'live-forward.ks': '[macro name=m][mark][choice old=drop * label=&liveHeld.actor.name copy=%actor][endmacro][m tail=END][done]\n',
@@ -14,7 +16,9 @@ export const kagLiveFiles = {
 export const kagLiveExpected: Readonly<Record<string, string>> = {
   'live-read': 'choice:NEXT:7:1|NEXT:7|TAIL|1',
   'live-write': 'choice|AFTER|written|AFTER|1|1|ACTOR|tail',
+  'live-compact-condition': 'if|YES|1|1|done|0',
   'live-condition': 'if|YES|1|1|done|0',
+  'live-owned-condition': 'if|YES|1|1|1|0|1|choice:YES|1|done|0|1',
   'live-errors': 'live-tag-syntax|choice|KEEP|12|1|live-tag-exception|choice|KEEP|yes|1|1|NEXT:7',
   'live-forward': 'ACTOR|END|1|1|done|1',
   'live-bookmark': 'RESUME 7|1|RESUME 7|1|AFTER|0',
@@ -30,6 +34,13 @@ class LiveTagActor {
 class LiveTagDrop {
  function finalize(){global.liveReleased++;}
 }
+class LiveOwnedDrop {
+ function finalize(){
+  global.liveOwnedReleased++;
+  global.liveOwnedAt=global.liveHeld.tagname+":"+global.liveHeld.label;
+ }
+}
+var liveOwned=void,liveOwnedReleased=0,liveOwnedAt="";
 var liveHeld=void,liveActor=void,liveSeen="",liveReleased=0;
 function liveRead(){
  global.liveSeen=liveHeld.tagname+":"+liveHeld.label+":"+liveHeld.score+":"+int(liveHeld.later===void);
@@ -40,6 +51,18 @@ function liveEdit(){
  return "written";
 }
 function liveCondition(){global.liveSeen=liveHeld.tagname;liveHeld.scratch=new LiveTagDrop();return liveHeld.tagname=="if";}
+function liveAttachScratch(tag){tag.scratch=new LiveTagDrop();}
+function liveCompactCondition(){
+ global.liveSeen=liveHeld.tagname;liveAttachScratch(liveHeld);
+ // The retired function can still have the last temporary in the stock
+ // register pool. Compact before returning to KAG with the field intact.
+ System.doCompact(clIdle);
+ return liveHeld.tagname=="if" && liveReleased==0;
+}
+function liveOwnedCondition(){
+ global.liveSeen=liveHeld.tagname;liveHeld.scratch=global.liveOwned;
+ return liveHeld.tagname=="if" && liveHeld.scratch===global.liveOwned;
+}
 function liveThrow(){liveHeld.changedByScript="yes";throw new Exception("live-tag-exception");}
 function liveCaption(){
  if(liveHeld.tagname!="choice" || liveHeld.score!="7")throw new Exception("Current choice fields were not published");
@@ -70,10 +93,23 @@ function kagLiveRun(id,p,q){
   case "live-write":
    liveSeed(p,"live-write.ks");global.liveActor=new LiveTagActor();row=p.getNextTag();
    return row.tagname+"|"+row.label+"|"+row.edit+"|"+row.caption+"|"+int(row.old===void)+"|"+int(row.actor===liveActor)+"|"+row.action()+"|"+row.later;
+  case "live-compact-condition":
+   global.liveReleased=0;
+   liveSeed(p,"live-compact-condition.ks");row=p.getNextTag();result=liveSeen+"|"+row.label+"|"+int(row.scratch===void);
+   return result+"|"+liveReleased+"|"+p.getNextTag().tagname+"|"+p.store().IfLevel;
   case "live-condition":
    global.liveReleased=0;
    liveSeed(p,"live-condition.ks");row=p.getNextTag();result=liveSeen+"|"+row.label+"|"+int(row.scratch===void);
    return result+"|"+liveReleased+"|"+p.getNextTag().tagname+"|"+p.store().IfLevel;
+  case "live-owned-condition":
+   // The player holds this object across the branch and explicitly releases
+   // it after the choice appears. Both engines must deliver exactly one event.
+   global.liveOwnedReleased=0;global.liveOwnedAt="";global.liveOwned=new LiveOwnedDrop();
+   liveSeed(p,"live-owned-condition.ks");row=p.getNextTag();
+   result=[liveSeen,row.label,int(row===liveHeld),int(row.scratch===void),int(isvalid liveOwned),liveOwnedReleased,p.store().IfLevel].join("|");
+   invalidate liveOwned;
+   result+="|"+liveOwnedAt+"|"+liveOwnedReleased;global.liveOwned=void;
+   return result+"|"+p.getNextTag().tagname+"|"+p.store().IfLevel+"|"+liveOwnedReleased;
   case "live-errors":
    System.assignMessage("TVPKAGSyntaxError","live-tag-syntax");
    liveSeed(p,"live-syntax.ks");try{p.getNextTag();}catch(e){firstError=e.message;}
@@ -99,7 +135,8 @@ function kagLiveRun(id,p,q){
 function kagLiveObserve(id){
  var p=void,q=void,result,failed=false,primary,cleanup=[];
  try{p=new LiveTagParser();q=new LiveTagParser();result=kagLiveRun(id,p,q);}catch(e){failed=true;primary=e;}
- global.liveHeld=void;global.liveActor=void;
+ try{if(global.liveOwned!==void && isvalid global.liveOwned)invalidate global.liveOwned;}catch(e){cleanup.add(e.message);}
+ global.liveOwned=void;global.liveHeld=void;global.liveActor=void;
  try{if(p!==void && isvalid p)invalidate p;}catch(e){cleanup.add(e.message);}
  try{if(q!==void && isvalid q)invalidate q;}catch(e){cleanup.add(e.message);}
  if(failed){if(cleanup.count)Debug.message("live-cleanup:"+cleanup.join("|"));throw primary;}

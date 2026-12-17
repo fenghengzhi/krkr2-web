@@ -250,6 +250,7 @@ jobs:
             out/ci/legacy-media.log
             out/native/legacy-media/commands.json
             out/native/legacy-media/source/ffmpeg-5.1.9/ffbuild/config.log
+            out/native/legacy-media/source/ffmpeg-5.1.9/**/*.rej
             .generated/legacy-media/manifest.json
           retention-days: 90
 
@@ -878,6 +879,17 @@ jobs:
           path: |
             out/verification/video-tracks/inherited.mp4*
             out/verification/video-tracks/video-inherited.mp4*
+            out/verification/video-tracks/legacy-video-reference.json
+            out/verification/video-tracks/legacy-program.mpg
+            out/verification/video-tracks/legacy-mjpeg.avi
+            out/verification/video-tracks/legacy-elementary.m1v
+            out/verification/video-tracks/legacy-ntsc.mpv
+            out/verification/video-tracks/legacy-cinepak.avi
+            out/verification/video-tracks/mpeg2-xvid-reference.json
+            out/verification/video-tracks/legacy-mpeg2.mpg
+            out/verification/video-tracks/legacy-xvid.avi
+            out/verification/video-tracks/dvd-audio-reference.json
+            out/verification/video-tracks/legacy-bilingual.mpg
             out/verification/video-tracks/wmv9*
             out/verification/video-tracks/vc1*
             out/verification/video-tracks/legacy-wmv9*
@@ -1195,7 +1207,7 @@ jobs:
         run: test "$FIXTURE_OUTCOME" = success
 
   cutscene-conversion:
-    name: Check Windows Media, QuickTime and AVI game cutscenes after WebAssembly conversion
+    name: Check MPEG, Windows Media, QuickTime and AVI game cutscenes after WebAssembly conversion
     needs: [build, legacy-media-kernel]
     if: ${{ !cancelled() && needs.legacy-media-kernel.result == 'success' && needs.build.outputs.cutscene-artifact != '' }}
     runs-on: ubuntu-24.04
@@ -1222,7 +1234,7 @@ jobs:
       - name: Check original movie routing and decode each converted MP4 with the system reader
         run: |
           mkdir -p out/ci
-          node --import tsx --test --test-name-pattern='ASF with WMV1|Windows Media 9|VC-1 Advanced Profile|QuickTime|AVI with MS Video 1|PAL Video CD|CDXA|legacy movie conversion retains' tests/conformance/legacy-media.test.ts tests/conformance/legacy-video-port.test.ts tests/conformance/video-cd.test.ts 2>&1 | tee out/ci/cutscene-comparison.log
+          node --import tsx --test tests/conformance/legacy-media.test.ts tests/conformance/legacy-video-port.test.ts tests/conformance/video-cd.test.ts 2>&1 | tee out/ci/cutscene-comparison.log
       - name: Compare selected video frames and audio samples in fragments with inherited offsets
         if: ${{ !cancelled() }}
         run: |
@@ -1259,7 +1271,7 @@ jobs:
             tests/conformance/audio-source-play.test.ts tests/conformance/audio-source-seek.test.ts \
             tests/conformance/audio-pcm-source.test.ts tests/conformance/audio-wave-reopen.test.ts \
             tests/integration/boot-disc-range.test.ts tests/integration/layer-focus-result.test.ts tests/integration/kag-rewind.test.ts \
-            tests/integration/event-actions.test.ts \
+            tests/integration/event-actions.test.ts tests/integration/kag-parameter-setters.test.ts \
             tests/integration/zip-custom-entry.test.ts tests/integration/udf-vat-game.test.ts \
             tests/integration/wave-source-seek.test.ts tests/integration/wave-source-play.test.ts | tee out/ci/game-loading-and-playback.tap
       - name: Check game scripts against their selected Windows code pages

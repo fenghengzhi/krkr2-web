@@ -30,7 +30,7 @@
 +            out->color_range = AVCOL_RANGE_MPEG;
 +        }
 +    }
-+    // The MOV bitmap eligibility marker is internal, never encoder metadata.
++    // The bitmap eligibility marker is internal, never encoder metadata.
 +    av_dict_set(&out->metadata, "krkr_bitmap_rgb", NULL, 0);
 +
      av_reduce(&out->sample_aspect_ratio.num, &out->sample_aspect_ratio.den,
@@ -49,33 +49,99 @@
 +}
 +
  static int mov_read_colr(MOVContext *c, AVIOContext *pb, MOVAtom atom)
-@@ -1622,1 +1633,5 @@
-     st = c->fc->streams[c->fc->nb_streams - 1];
-+
+@@ -1624,3 +1635,7 @@
 +    ret = mov_read_krkr_color_extension(c, pb, atom);
 +    if (ret < 0)
 +        return ret;
++
+     ret = ffio_read_size(pb, color_parameter_type, 4);
+     if (ret < 0)
+         return ret;
 @@ -7650,1 +7665,2 @@
 +{ MKTAG('g','a','m','a'), mov_read_krkr_color_extension },
  { MKTAG('c','t','t','s'), mov_read_ctts }, /* composition time to sample */
+--- a/libavformat/avidec.c
++++ b/libavformat/avidec.c
+@@ -846,1 +846,12 @@
++                    /* Only a plain 16-bit BITMAPINFOHEADER can opt in. An
++                     * extended DIB or trailing strf data can describe color
++                     * even when this demuxer does not expose it on AVFrame. */
++                    if (st->codecpar->codec_id == AV_CODEC_ID_MSVIDEO1 &&
++                        st->codecpar->bits_per_coded_sample == 16 &&
++                        size == 40 && esize == 40) {
++                        ret = av_dict_set(&st->metadata, "krkr_msvideo1_rgb555", "1", 0);
++                        if (ret < 0)
++                            return ret;
++                    }
++
+                     /* This is needed to get the pict type which is necessary
 --- a/fftools/ffmpeg.c
 +++ b/fftools/ffmpeg.c
-@@ -2221,1 +2221,18 @@
-         return ret;
+@@ -2152,1 +2152,51 @@
++// A profile can occur on just the first packet of a track.
++static int krkr_profiled_video(const AVStream *stream, const AVFrame *frame)
++{
++    return av_stream_get_side_data(stream, AV_PKT_DATA_ICC_PROFILE, NULL) ||
++           av_stream_get_side_data(stream, AV_PKT_DATA_MASTERING_DISPLAY_METADATA, NULL) ||
++           av_stream_get_side_data(stream, AV_PKT_DATA_CONTENT_LIGHT_LEVEL, NULL) ||
++           av_stream_get_side_data(stream, AV_PKT_DATA_DYNAMIC_HDR10_PLUS, NULL) ||
++           av_stream_get_side_data(stream, AV_PKT_DATA_DOVI_CONF, NULL) ||
++           av_frame_get_side_data(frame, AV_FRAME_DATA_ICC_PROFILE) ||
++           av_frame_get_side_data(frame, AV_FRAME_DATA_MASTERING_DISPLAY_METADATA) ||
++           av_frame_get_side_data(frame, AV_FRAME_DATA_CONTENT_LIGHT_LEVEL) ||
++           av_frame_get_side_data(frame, AV_FRAME_DATA_DYNAMIC_HDR_PLUS) ||
++           av_frame_get_side_data(frame, AV_FRAME_DATA_DYNAMIC_HDR_VIVID) ||
++           av_frame_get_side_data(frame, AV_FRAME_DATA_DOVI_RPU_BUFFER) ||
++           av_frame_get_side_data(frame, AV_FRAME_DATA_DOVI_METADATA);
++}
 +
-+    // Only unprofiled QuickTime bitmap codecs opt into the compatibility
-+    // default. Keep eligibility stable per track: ICC can occur on only the
-+    // first packet, and gama/unknown colr are not decoded into frame fields.
-+    // AVI (including V4/V5 headers), YUV codecs and stream copy do not opt in.
-+    if (!strcmp(input_files[ist->file_index]->ctx->iformat->name, "mov,mp4,m4a,3gp,3g2,mj2") &&
-+        (ist->dec_ctx->codec_id == AV_CODEC_ID_QTRLE || ist->dec_ctx->codec_id == AV_CODEC_ID_RPZA) &&
-+        !av_dict_get(ist->st->metadata, "krkr_color_extension", NULL, 0) &&
-+        !av_stream_get_side_data(ist->st, AV_PKT_DATA_ICC_PROFILE, NULL) &&
-+        !av_stream_get_side_data(ist->st, AV_PKT_DATA_MASTERING_DISPLAY_METADATA, NULL) &&
-+        !av_stream_get_side_data(ist->st, AV_PKT_DATA_CONTENT_LIGHT_LEVEL, NULL) &&
-+        !av_stream_get_side_data(ist->st, AV_PKT_DATA_DYNAMIC_HDR10_PLUS, NULL) &&
-+        !av_stream_get_side_data(ist->st, AV_PKT_DATA_DOVI_CONF, NULL)) {
++static int krkr_bitmap_track(const InputStream *ist, const AVFrame *frame)
++{
++    const char *format = input_files[ist->file_index]->ctx->iformat->name;
++    enum AVCodecID codec = ist->dec_ctx->codec_id;
++
++    if (codec == AV_CODEC_ID_MSVIDEO1)
++        return !strcmp(format, "avi") && frame->format == AV_PIX_FMT_RGB555 &&
++               !ist->st->codecpar->extradata_size &&
++               av_dict_get(ist->st->metadata, "krkr_msvideo1_rgb555", NULL, 0);
++    // QuickTime gama and some colr extensions have no decoded frame fields.
++    return (codec == AV_CODEC_ID_QTRLE || codec == AV_CODEC_ID_RPZA) &&
++           !strcmp(format, "mov,mp4,m4a,3gp,3g2,mj2") &&
++           !av_dict_get(ist->st->metadata, "krkr_color_extension", NULL, 0);
++}
++
++static int krkr_untagged_sd_video(const InputStream *ist, const AVFrame *frame)
++{
++    const char *format = input_files[ist->file_index]->ctx->iformat->name;
++    const AVCodecParameters *par = ist->st->codecpar;
++    enum AVCodecID codec = ist->dec_ctx->codec_id;
++
++    if (frame->format != AV_PIX_FMT_YUV420P || frame->width > 720 || frame->height > 576 ||
++        frame->color_primaries != AVCOL_PRI_UNSPECIFIED || par->color_primaries != AVCOL_PRI_UNSPECIFIED ||
++        frame->color_trc != AVCOL_TRC_UNSPECIFIED || par->color_trc != AVCOL_TRC_UNSPECIFIED ||
++        frame->colorspace != AVCOL_SPC_UNSPECIFIED || par->color_space != AVCOL_SPC_UNSPECIFIED ||
++        (frame->color_range != AVCOL_RANGE_UNSPECIFIED && frame->color_range != AVCOL_RANGE_MPEG) ||
++        (par->color_range != AVCOL_RANGE_UNSPECIFIED && par->color_range != AVCOL_RANGE_MPEG))
++        return 0;
++    return ((codec == AV_CODEC_ID_MPEG1VIDEO || codec == AV_CODEC_ID_MPEG2VIDEO) &&
++            (!strcmp(format, "mpeg") || !strcmp(format, "mpegvideo"))) ||
++           (codec == AV_CODEC_ID_WMV3 && !strcmp(format, "asf"));
++}
++
+ static int decode_video(InputStream *ist, AVPacket *pkt, int *got_output, int64_t *duration_pts, int eof,
+@@ -2223,2 +2273,15 @@
++    if (krkr_bitmap_track(ist, decoded_frame) && !krkr_profiled_video(ist->st, decoded_frame)) {
 +        err = av_dict_set(&decoded_frame->metadata, "krkr_bitmap_rgb", "1", 0);
 +        if (err < 0)
 +            goto fail;
++    } else if (krkr_untagged_sd_video(ist, decoded_frame) && !krkr_profiled_video(ist->st, decoded_frame)) {
++        // Windows 8-bit SD video convention: limited 601 YCbCr with 709
++        // primaries and transfer. The encoder consumes the original planes.
++        decoded_frame->color_primaries = AVCOL_PRI_BT709;
++        decoded_frame->color_trc = AVCOL_TRC_BT709;
++        decoded_frame->colorspace = AVCOL_SPC_SMPTE170M;
++        decoded_frame->color_range = AVCOL_RANGE_MPEG;
 +    }
++
+     if(ist->top_field_first>=0)
+         decoded_frame->top_field_first = ist->top_field_first;

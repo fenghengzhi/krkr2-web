@@ -27,25 +27,85 @@ test('first-frame restoration leaves the already-presented sample only when its 
     timeline, 43), { position: 123, frame: 2 })
 })
 
-function fixture(initialSeek = false) {
+function fixture(initialSeek = false, replayOnEnded = false) {
   let expire!: () => void, cancelled = false, allowed = true, starts = 0, plays = 0,
     resolve!: () => void, reject!: (error: unknown) => void
-  const errors: unknown[] = [], state = {
-    paused: true, muted: false, readyState: 4, frames: 0,
+  const errors: unknown[] = [], state = Object.assign(new EventTarget(), {
+    paused: true, ended: false, muted: false, readyState: 4, frames: 0,
     getVideoPlaybackQuality() { return { totalVideoFrames: this.frames } as VideoPlaybackQuality },
-    play() { plays++; state.paused = false; return new Promise<void>((yes, no) => { resolve = yes; reject = no }) },
-    pause() { state.paused = true },
-  }, recovery = recoverVideoFirstFrame(state, {
+    play() {
+      plays++; this.paused = false; this.ended = false
+      return new Promise<void>((yes, no) => { resolve = yes; reject = no })
+    },
+    pause() { this.paused = true },
+  }), recovery = recoverVideoFirstFrame(state, {
+    replayOnEnded,
     schedule(callback, delay) { assert.equal(delay, 1000); expire = callback; return () => { cancelled = true } },
     allowed: () => allowed,
     initialSampleSeek: () => initialSeek,
     started() { starts++ }, failed(error) { errors.push(error) },
   })
   return { state, recovery, errors, expire: () => expire(), allow: (value: boolean) => { allowed = value },
+    end() {
+      Object.assign(state, { paused: true, ended: true, readyState: 2, frames: 72 })
+      state.dispatchEvent(new Event('ended'))
+    },
     initialSeek: (value: boolean) => { initialSeek = value },
     resolve: () => resolve(), reject: (error: unknown) => reject(error),
     get starts() { return starts }, get plays() { return plays }, get cancelled() { return cancelled } }
 }
+
+test('an exhausted replacement may replay once under the original pending presentation deadline', async () => {
+  for (const initialSeek of [false, true]) for (const pending of [false, true]) {
+    const f = fixture(initialSeek, true)
+    if (initialSeek) f.state.frames = 2
+    f.expire()
+    assert.equal(f.recovery.replayed, false)
+    if (!pending) { f.resolve(); await Promise.resolve() }
+    f.state.dispatchEvent(new Event('ended'))
+    assert.equal(f.plays, 1, 'a stale event while the video is playing cannot spend the replay')
+    f.end()
+    if (pending) {
+      assert.equal(f.plays, 1)
+      f.resolve(); await Promise.resolve()
+    }
+    assert.deepEqual([f.plays, f.starts, f.state.muted, f.cancelled, f.recovery.replayed], [2, 1, true, false, true])
+    f.resolve(); await Promise.resolve()
+    f.end(); f.end()
+    f.recovery.suspend(); f.recovery.resume(); f.recovery.resume()
+    assert.deepEqual([f.plays, f.state.paused, f.cancelled], [2, true, false])
+    f.recovery.close()
+    f.end()
+    assert.deepEqual([f.plays, f.state.muted, f.cancelled, f.errors.length], [2, false, true, 0])
+  }
+})
+
+test('exhaustion respects activity, cancellation, policy denial and ordinary open boundaries', async () => {
+  for (const mode of ['open', 'suspended', 'inactive', 'retired', 'denied'] as const) {
+    const f = fixture(false, mode !== 'open')
+    f.expire(); f.resolve(); await Promise.resolve()
+    if (mode === 'suspended' || mode === 'retired') f.recovery.suspend()
+    if (mode === 'inactive') f.allow(false)
+    f.end()
+    if (mode !== 'denied') assert.equal(f.plays, 1)
+    assert.equal(f.recovery.replayed, mode === 'denied')
+    if (mode === 'retired') f.recovery.close()
+    if (mode === 'denied') {
+      f.reject(new DOMException('Replay denied', 'NotAllowedError')); await Promise.resolve()
+      assert.equal(f.recovery.denied, 'Replay denied')
+      assert.equal(f.state.muted, false)
+    }
+    f.allow(true)
+    f.recovery.resume()
+    assert.equal(f.plays, mode === 'open' || mode === 'retired' ? 1 : 2)
+    assert.equal(f.recovery.replayed, f.plays === 2)
+    const plays = f.plays
+    f.recovery.close()
+    f.resolve(); await Promise.resolve()
+    f.end(); f.recovery.resume()
+    assert.deepEqual([f.plays, f.state.paused, f.state.muted, f.errors.length], [plays, true, false, 0])
+  }
+})
 
 test('first-frame recovery leaves ordinary preloading, submitted images and inactive candidates alone', () => {
   for (const initialSeek of [false, true]) for (const reason of ['ordinary', 'loading', 'submitted', 'inactive', 'no-quality', 'playing'] as const) {

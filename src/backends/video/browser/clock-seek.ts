@@ -1,5 +1,5 @@
 import type { VideoTimeline } from '../../../engine/ports/video.ts'
-import { videoPresentedFrameAt } from '../../../engine/media/video-time.ts'
+import { videoFrameAt, videoPresentedFrameAt } from '../../../engine/media/video-time.ts'
 
 /** Use the media element's addressable clock when waiting for a paused frame.
  * At a gap's midpoint HTML uses the current playback position to choose
@@ -119,26 +119,60 @@ export interface ClockPresentationTarget {
   exact(mediaTime: number): boolean
 }
 
+/** A same-time assignment can be discarded by a paused decoder. For a
+ * stalled Layer readback, choose a different, currently addressable sample
+ * so returning to the requested clock causes a real decode. */
+export function pausedSeekExcursion(
+  video: Pick<HTMLVideoElement, 'paused' | 'seeking' | 'readyState' | 'currentTime' | 'seekable' | 'duration'>,
+  timeline: VideoTimeline, position: number,
+): number | undefined {
+  const ranges = video.seekable
+  if (!video.paused || video.seeking || video.readyState < 2 || !ranges.length ||
+      !Number.isFinite(position) || !Number.isFinite(video.currentTime) || !Number.isFinite(video.duration) ||
+      position < 0 || position >= video.duration * 1000 ||
+      Math.abs(video.currentTime * 1000 - position) > 0.001) return
+  // A requested clock is not a rounded compositor timestamp. Use the same
+  // interval as the public seek even just before a fractional PTS boundary.
+  const frame = videoFrameAt(timeline, position), start = timeline.times[frame]
+  if (start === undefined || position < start || position >= timeline.duration ||
+      videoPresentedFrameAt(timeline, start) !== frame) return
+  for (const index of [frame - 1, frame + 1]) {
+    const time = timeline.times[index]
+    if (time === undefined || time < 0 || time >= timeline.duration || time >= video.duration * 1000 ||
+        videoPresentedFrameAt(timeline, time) !== index || Math.abs(time - position) <= 0.001) continue
+    for (let range = 0; range < ranges.length; range++)
+      if (ranges.start(range) <= time / 1000 && time / 1000 <= ranges.end(range)) return time
+  }
+}
+
+export interface ClockPresentationRecovery {
+  schedule(retry: () => void): () => void
+  alternate(): number | undefined
+  contains(mediaTime: number): boolean
+}
+
 export function waitForClockPresentation(
   video: HTMLVideoElement,
   position: number,
   previousFrames: number,
   signal: AbortSignal,
   current: () => void,
-  seek: () => Promise<void>,
+  seek: (milliseconds: number) => Promise<void>,
   deadline: (expired: () => void) => () => void,
   observe: (metadata: VideoFrameCallbackMetadata) => void,
   source?: ClockPresentationSource,
   target?: ClockPresentationTarget,
+  recovery?: ClockPresentationRecovery,
 ): Promise<void> {
   return new Promise((resolve, reject) => {
-    const startedAt = performance.now()
+    let startedAt = performance.now(), retrying = false
     let settled = false, sought = false, presented = false, callback: number | undefined
-    let cancelTimeout = () => {}
+    let cancelTimeout = () => {}, cancelRecovery = () => {}
     const done = (error?: unknown) => {
       if (settled) return
       settled = true
       cancelTimeout()
+      cancelRecovery()
       if (callback !== undefined) video.cancelVideoFrameCallback(callback)
       signal.removeEventListener('abort', cancel)
       error ? reject(error) : resolve()
@@ -146,16 +180,17 @@ export function waitForClockPresentation(
       if (settled || !sought || !presented) return
       try {
         current()
-        if (video.seeking || video.readyState < 2 ||
+        if (video.seeking || video.readyState < 2 || !Number.isFinite(video.currentTime) ||
             Math.abs(video.currentTime * 1000 - position) > 0.001)
           throw new Error('Video frame seek changed the requested media clock')
         done()
       } catch (error) { done(error) }
     }, cancel = () => done(new Error('Video operation cancelled')),
       request = () => {
+        const attempt = retrying
         callback = video.requestVideoFrameCallback((_now, metadata) => {
+          if (settled || attempt !== retrying) return
           callback = undefined
-          if (settled) return
           try {
             current()
             // A counter increase remains mandatory for either timestamp
@@ -165,7 +200,8 @@ export function waitForClockPresentation(
             // exact PTS before this shared gate. Preserve that domain when a
             // browser backdates compositor timestamps, including revisiting a
             // seen sample. Interval-only reports still require timestamp proof.
-            if ((target && !target.contains(mediaTime)) ||
+            const expected = target ?? (retrying ? recovery : undefined)
+            if ((expected && !expected.contains(mediaTime)) ||
                 !Number.isSafeInteger(metadata.presentedFrames) || metadata.presentedFrames <= previousFrames ||
                 ((!Number.isFinite(metadata.presentationTime) || metadata.presentationTime < startedAt) &&
                  !target?.exact(mediaTime) &&
@@ -180,6 +216,26 @@ export function waitForClockPresentation(
           } catch (error) { done(error) }
         })
       }
+    const retry = async () => {
+      if (!recovery || settled || retrying || presented) return
+      current()
+      const alternate = recovery.alternate()
+      if (alternate === undefined) return
+      retrying = true
+      sought = false
+      if (callback !== undefined) video.cancelVideoFrameCallback(callback)
+      callback = undefined
+      // The intermediate clock is private. Its delayed submission cannot
+      // satisfy the return leg, even for an average-rate frame request.
+      await seek(alternate)
+      if (settled) return
+      current()
+      startedAt = performance.now()
+      request()
+      await seek(position)
+      sought = true
+      complete()
+    }
     signal.addEventListener('abort', cancel, { once: true })
     if (signal.aborted) { cancel(); return }
     cancelTimeout = deadline(() => done(new Error('Video frame seek presentation timed out')))
@@ -190,8 +246,13 @@ export function waitForClockPresentation(
       // next-frame notification and does not replay a submission missed before
       // registration. Timestamp/counter checks above still reject old frames.
       request()
-      const pending = seek()
-      void pending.then(() => { sought = true; complete() }, done)
+      void seek(position).then(() => {
+        if (settled) return
+        sought = true
+        if (recovery && !presented)
+          cancelRecovery = recovery.schedule(() => { void retry().catch(done) })
+        complete()
+      }).catch(done)
     } catch (error) { done(error) }
   })
 }

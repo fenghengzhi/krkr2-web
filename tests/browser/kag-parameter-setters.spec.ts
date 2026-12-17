@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
 import { expect, test } from '@playwright/test'
 import { kagSetterGameMenu, kagSetterGameSource, kagSetterStory } from '../helpers/kag-parameter-setters.ts'
+import { kagGameLinkClick } from '../helpers/kag-game-controls.ts'
 
 for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
   test(`${backend}/${binary ? 'bytecode' : 'source'}: original KAG uses forwarded macro setters to prepare a route and restore its chapter after restart`, async ({ page }, info) => {
@@ -33,6 +34,8 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
       if (await fullscreen.isVisible()) await fullscreen.click()
       await expect(canvas).toHaveCount(1)
       await expect(canvas).toHaveAttribute('width', '640'); await expect(canvas).toHaveAttribute('height', '480')
+      expect(await read('[setterModel.marker,setterGameChoice.destination,int((&setterGameChoice.destination)===(&setterModel.destination))].join("|")'))
+        .toBe('*|*selected|1')
     }
     const state = async (progress: number, visits: number, choice = false) => {
       await expect.poll(() => read('setterGameState()'), { timeout: 15000 }).toBe((choice
@@ -40,21 +43,7 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
         : `${progress}|CHAPTER ${progress}|${visits}|*checkpoint|3|0|ROUTE 7|*selected`) + '|7')
       await expect(page.locator('#logs .error')).toHaveCount(0)
     }
-    const click = async (index: number, target: string) => {
-      const fields = (await read(`(function(){var m=kag.current,l=m.links[${index}],x=l.x[0]+(l.w[0]>>1),y=l.y[0]+(l.h[0]>>1);
-        if(!l.fixed[0]){x+=m.lineLayerOriginX+m.getLineLayerLeftOffset();y+=m.lineLayerOriginY+m.getLineLayerTopOffset();}
-        for(var p=m;p!==null;p=p.parent){x+=p.left;y+=p.top;}
-        return [x,y,l.w[0],l.h[0],l.target,int(m.selProcessLock)].join("|");})()`)).split('|')
-      expect(fields).toHaveLength(6); expect(fields[4]).toBe(target); expect(fields[5]).toBe('0')
-      const [x, y, width, height] = fields.slice(0, 4).map(Number)
-      expect(width).toBeGreaterThan(0); expect(height).toBeGreaterThan(0)
-      expect(x).toBeGreaterThanOrEqual(0); expect(x).toBeLessThan(640)
-      expect(y).toBeGreaterThanOrEqual(0); expect(y).toBeLessThan(480)
-      await canvas.scrollIntoViewIfNeeded({ timeout: 5000 })
-      const box = await canvas.boundingBox(); expect(box).not.toBeNull()
-      observations.push({ target, x, y, box })
-      await canvas.click({ position: { x: x! * box!.width / 640, y: y! * box!.height / 480 }, timeout: 5000 })
-    }
+    const click = kagGameLinkClick(page, read, observations)
     const backup = async (name: string) => {
       await page.locator('#save-format').selectOption('backup')
       const [download] = await Promise.all([page.waitForEvent('download', { timeout: 10000 }), page.locator('#export-saves').click()])
@@ -104,7 +93,7 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
     for (const report of [
       () => info.attach('setter-source', { body: kagSetterStory + '\n' + kagSetterGameMenu + '\n' + kagSetterGameSource, contentType: 'text/plain' }),
       () => info.attach('setter-observations', { body: JSON.stringify({ backend, binary, observations, errors,
-        scope: 'Stock KAG template; ordinary attribute writes invoke a forwarded macro setter to update the actual visible link, route and score. Real save/change/load/restart use the native bookmark. Console expressions only observe.' }, null, 2), contentType: 'application/json' }),
+        scope: 'Stock KAG template. The tagname setter selects the route at the live * cursor. A getter-only destination survives a conflicting attribute. The player clicks the generated link, saves, changes chapter progress, loads and restarts with the same bookmark. Console expressions only observe.' }, null, 2), contentType: 'application/json' }),
       async () => info.attach('setter-log', { body: await page.locator('#logs').innerText(), contentType: 'text/plain' }),
     ]) try { await report() } catch (error) { failures.push(error) }
     try {

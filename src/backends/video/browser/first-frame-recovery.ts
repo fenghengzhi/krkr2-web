@@ -1,8 +1,8 @@
 import type { VideoTimeline } from '../../../engine/ports/video.ts'
 import { videoFrameAt, videoPresentedFrameAt } from '../../../engine/media/video-time.ts'
 
-type StartupVideo = Pick<HTMLVideoElement, 'paused' | 'muted' | 'readyState' | 'play' | 'pause' |
-  'getVideoPlaybackQuality'>
+type StartupVideo = Pick<HTMLVideoElement, 'paused' | 'ended' | 'muted' | 'readyState' | 'play' | 'pause' |
+  'getVideoPlaybackQuality'> & Pick<EventTarget, 'addEventListener' | 'removeEventListener'>
 
 /** Some paused decoders do not submit a frame again when a startup warmup
  * returns to the very sample it just presented. Only that observed sample
@@ -83,14 +83,25 @@ export function recoverVideoFirstFrame(video: StartupVideo, options: {
   /** The private open has completed a real forward seek across its initial
    * empty edit and is still paused at its first sample, without any rVFC. */
   initialSampleSeek?(): boolean
+  /** Only a private track replacement may replay an exhausted warmup. */
+  replayOnEnded?: boolean
   started(): void
   failed(error: unknown): void
 }) {
   const muted = video.muted
   let elapsed = false, started = false, closed = false, suspended = false,
     pending = false, retry = false, denied: string | undefined
+  let replay: 'disabled' | 'waiting' | 'requested' | 'spent' = options.replayOnEnded ? 'waiting' : 'disabled'
+  const ended = () => {
+    if (!started || closed || replay !== 'waiting' || !video.ended || !video.paused) return
+    replay = 'requested'
+    resume()
+  }
   const resume = () => {
     if (!elapsed || closed || suspended || denied || !options.allowed()) return
+    // The exhausted decoder has no more frames to submit. Only an actual
+    // ended event grants one restart, even across page or game suspension.
+    if (video.ended && replay !== 'requested') return
     if (pending) { retry = true; return }
     if (!started) {
       // Ordinary preloading still requires zero decoded frames. A completed
@@ -101,14 +112,20 @@ export function recoverVideoFirstFrame(video: StartupVideo, options: {
       try { options.started() } catch (error) { options.failed(error); return }
       started = true
       video.muted = true
+      if (options.replayOnEnded) video.addEventListener('ended', ended)
     }
     if (!video.paused) return
+    // play() on ended media seeks back to its earliest position. Keep the
+    // original callback, muted graph, restoration target and deadline.
+    if (replay === 'requested') replay = 'spent'
     pending = true
+    retry = false
     try {
       void video.play().then(() => {
         pending = false
         if (closed) return
         if (suspended || !options.allowed()) video.pause()
+        else if (replay === 'requested' && retry) resume()
       }, (error: unknown) => {
         pending = false
         if (closed) return
@@ -129,6 +146,7 @@ export function recoverVideoFirstFrame(video: StartupVideo, options: {
   const cancel = options.schedule(() => { elapsed = true; resume() }, 1000)
   return {
     get started() { return started },
+    get replayed() { return replay === 'spent' },
     get denied() { return denied },
     resume() { suspended = false; resume() },
     suspend() { suspended = true; if (started && !closed) video.pause() },
@@ -136,6 +154,7 @@ export function recoverVideoFirstFrame(video: StartupVideo, options: {
       if (closed) return
       closed = true
       cancel()
+      if (options.replayOnEnded) video.removeEventListener('ended', ended)
       if (started) { try { video.pause() } finally { video.muted = muted } }
     },
   }

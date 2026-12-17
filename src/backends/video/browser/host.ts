@@ -22,7 +22,8 @@ import type { CursorRasterLayer, CursorScene } from '../../input/cursor.ts'
 import { selectVideoTimeline } from '../../../formats/video/mp4.ts'
 import { legacyVideoFormat, movieStorageExtension } from '../legacy/format.ts'
 import { VideoEncodedResources, type VideoEncodedSource, type VideoEncodedVariant } from './encoded-source.ts'
-import { VideoSampleHistory, videoSeekTime, videoSeekIndexPending, seekVideoClock, waitForClockPresentation, type ClockPresentationTarget } from './clock-seek.ts'
+import { VideoSampleHistory, videoSeekTime, videoSeekIndexPending, seekVideoClock, waitForClockPresentation,
+  pausedSeekExcursion, type ClockPresentationTarget, type ClockPresentationRecovery } from './clock-seek.ts'
 import { VideoPeriod } from '../../../engine/media/video-period.ts'
 import { firstFrameRecoveryExcursion, pauseVideoForClock, recoverVideoFirstFrame } from './first-frame-recovery.ts'
 import {
@@ -67,6 +68,7 @@ interface Movie {
   prepareToken: number
   seeking: boolean
   seekOperation?: object
+  privateSeek?: { epoch: number; position: number }
   firstFrameRecovery?: ReturnType<typeof recoverVideoFirstFrame>
   abort: AbortController
   audio: ReturnType<WebAudioHost['connectMedia']>
@@ -472,7 +474,8 @@ export class WebVideoHost {
     // uses the active track's sample timeline separately.
     return movie.mixerMetadata?.timeline ?? movie.timeline
   }
-  private snapshot(movie: Movie, time = movie.element.currentTime * 1000): VideoSnapshot {
+  private snapshot(movie: Movie, time = movie.privateSeek?.epoch === movie.epoch
+    ? movie.privateSeek.position : movie.element.currentTime * 1000): VideoSnapshot {
     const duration = Number.isFinite(movie.element.duration) ? movie.element.duration * 1000 : 0,
       timeline = movie.timeline
     return {
@@ -769,19 +772,20 @@ export class WebVideoHost {
     }
   }
   private async seekClockPresented(movie: Movie, position: number, current: () => void, exactSeconds?: number,
-    target?: ClockPresentationTarget, resolvedTarget = false): Promise<void> {
+    target?: ClockPresentationTarget, resolvedTarget = false, recovery?: ClockPresentationRecovery): Promise<void> {
     current()
     // A selected-track replacement must preserve its frozen old-graph clock,
     // including when the new track cannot address it. Only public/startup
     // seeks adopt the nearest position in the media element's seekable ranges.
     if (exactSeconds === undefined && !resolvedTarget) position = await this.seekTarget(movie, position / 1000) * 1000
     current()
-    const seek = () => exactSeconds === undefined ? this.seek(movie, position, true) : this.seekSeconds(movie, exactSeconds, true)
+    const seek = (milliseconds: number) => exactSeconds === undefined
+      ? this.seek(movie, milliseconds, true) : this.seekSeconds(movie, exactSeconds, true)
     // A true no-op has no seek event or new compositor submission to await.
     if (!movie.element.seeking && movie.element.readyState >= 2 &&
         Math.abs(movie.element.currentTime * 1000 - position) <= 0.00001 &&
         movie.presentedTime !== undefined && (!target || target.contains(movie.presentedTime))) {
-      await seek()
+      await seek(position)
       current()
       return
     }
@@ -790,23 +794,43 @@ export class WebVideoHost {
       (expired) => this.timeouts.start(15000, expired), (metadata) => this.observePresentation(movie, metadata),
       movie.timeline && movie.presentedTime !== undefined && movie.seenSamples.available
         ? { timeline: movie.timeline, previousTime: movie.presentedTime, seenSamples: movie.seenSamples }
-        : undefined, target)
+        : undefined, target, recovery)
   }
   private async seekPresented(movie: Movie, position: number, frameSeek = false): Promise<void> {
     const epoch = movie.epoch
     position = await this.seekTarget(movie, position / 1000) * 1000
     this.current(movie, epoch)
-    const timeline = movie.timeline!, target = videoFrameAt(timeline, position)
+    const timeline = movie.timeline!, target = videoFrameAt(timeline, position),
+      contains = (time: number) => videoReportedFrameAt(timeline, time) === target,
+      privateSeek = { epoch, position }
+    // Only a Layer movie can move the internal decoder without flashing a
+    // different image in the game's overlay. Its two bound layers keep their
+    // last complete pixels until the actual requested image is available.
+    const recovery: ClockPresentationRecovery | undefined = movie.settings.mode === 1 ? {
+      schedule: (retry) => this.timeouts.start(1000, retry),
+      alternate: () => {
+        if (this.isPaused || movie.status === 'play' || movie.settings.mode !== 1 ||
+            movie.element.ownerDocument.visibilityState !== 'visible') return
+        const time = pausedSeekExcursion(movie.element, timeline, position)
+        if (time !== undefined) movie.privateSeek = privateSeek
+        return time
+      },
+      contains,
+    } : undefined
     // A normal time seek still selects the containing source sample. Firefox
     // can report the requested clock inside that sample (the frozen interleaved
     // stream reports 1 s between PTS 0.938070 and 1.021403), not its exact PTS.
     // Require a fresh submission and the requested clock as well as that sample
     // interval. Average-frame seeks retain their distinct clock-only contract.
-    return this.seekClockPresented(movie, position, () => this.current(movie, epoch), undefined,
-      frameSeek ? undefined : {
-        contains: (time) => videoReportedFrameAt(timeline, time) === target,
-        exact: (time) => videoPresentedFrameAt(timeline, time) === target,
-      }, true)
+    try {
+      await this.seekClockPresented(movie, position, () => this.current(movie, epoch), undefined,
+        frameSeek ? undefined : {
+          contains,
+          exact: (time) => videoPresentedFrameAt(timeline, time) === target,
+        }, true, recovery)
+    } finally {
+      if (movie.privateSeek === privateSeek) movie.privateSeek = undefined
+    }
   }
   private async seekRetainedFrame(movie: Movie, position: number, expected: Pixels, historicalPresentation?: number,
     exactSeconds?: number, requireFresh = false): Promise<void> {
@@ -893,7 +917,7 @@ export class WebVideoHost {
     // loadeddata may precede the first decoded/presented image. In particular,
     // an immediate paused seek can otherwise be overwritten by that initial
     // image, and layer readback can copy transparent pixels instead of a frame.
-    let restoreTime: number | undefined, initialSampleSeek: number | undefined, recovered = false, primary: unknown
+    let restoreTime: number | undefined, initialSampleSeek: number | undefined, recovered = false, replayed = false, primary: unknown
     const presentation: { element?: HTMLDivElement } = {},
       stage = this.stages.get(movie.id)!, element = movie.element,
       // Only a private replacement has another authoritative destination.
@@ -938,6 +962,7 @@ export class WebVideoHost {
               const recovery = movie.firstFrameRecovery
               movie.firstFrameRecovery = undefined
               if (recovery?.started && !failures.length) {
+                replayed = recovery.replayed
                 pause = pauseVideoForClock(element, movie.abort.signal, {
                   schedule: (callback, delay) => this.timeouts.start(delay, callback),
                   stop: () => recovery.close(),
@@ -982,7 +1007,8 @@ export class WebVideoHost {
               containerStyle: { display: container.display, visibility: container.visibility, opacity: container.opacity },
               presentedTime: movie.presentedTime, presentedFrames: movie.presentedFrames,
               independentTime: element.dataset.presentedTime, independentFrames: element.dataset.presentedFrames,
-              initialSampleSeek, recoveryStarted: recovered, autoplayDenied: movie.firstFrameRecovery?.denied,
+              initialSampleSeek, recoveryStarted: recovered, recoveryReplayed: movie.firstFrameRecovery?.replayed,
+              autoplayDenied: movie.firstFrameRecovery?.denied,
               quality: quality && { total: quality.totalVideoFrames, dropped: quality.droppedVideoFrames,
                 creationTime: quality.creationTime } }
           } catch (error) { observation = { observationError: String(error) } }
@@ -1029,6 +1055,7 @@ export class WebVideoHost {
             if (!presented && movie.timeline?.times.length && movie.timeline.times[0]! >= 0) {
               movie.firstFrameRecovery = recoverVideoFirstFrame(element, {
                 schedule: (callback, delay) => this.timeouts.start(delay, callback),
+                replayOnEnded: !!stage.previous,
                 allowed: () => !settled && !presented && !this.closed && !this.isPaused &&
                   element.ownerDocument.visibilityState === 'visible' && !movie.disposed &&
                   !stage.disposed && !stage.abort.signal.aborted && this.stages.get(movie.id) === stage &&
@@ -1052,7 +1079,7 @@ export class WebVideoHost {
         // a fresh real presentation when seeking back, before restoring an
         // initial empty edit's original zero clock. No warmed frame is published.
         const timeline = movie.timeline!, first = Math.max(0, timeline.times[0]!)
-        const excursion = !stage.previous
+        const excursion = !stage.previous || replayed
           ? firstFrameRecoveryExcursion(element, timeline, movie.presentedTime) : undefined
         if (excursion !== undefined) {
           // The first real warmup submission may still be the first sample

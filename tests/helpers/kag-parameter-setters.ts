@@ -4,6 +4,8 @@
 export const kagSetterFiles = {
   'setter-order.ks': '[macro name=m][mark][choice before=DROP * score=7 score=9 plain=first plain=last caption=&setterHeld.caption tail=END][endmacro][m][done]\n',
   'setter-name.ks': '[macro name=m][mark][choice * tail=END][endmacro][m][done]\n',
+  'setter-forward.ks': '[macro name=m][mark][choice * destination=*wrong target=&setterHeld.destination][endmacro][m][done]\n',
+  'setter-redirect.ks': '[selection target=*selected caption=REPLACED][done]\n',
   'setter-plain-name.ks': '@seed\n@choice rename=&setterRename() * tail=END\n',
   'setter-values.ks': '[macro name=m][mark][choice * input=%actor input=%number input=%bytes][endmacro][m][done]\n',
   'setter-error.ks': '[macro name=m][mark][choice first=KEEP * broken=7 later=NO][endmacro][m][done]\n',
@@ -13,6 +15,10 @@ export const kagSetterFiles = {
 export const kagSetterExpected: Readonly<Record<string, string>> = {
   'setter-order': '9|ROUTE 9|*selected|choice|7,9|1|1|last|END|done|1',
   'setter-name': 'choice|choice|1|END|choice|renamed|END',
+  'setter-forward': 'choice|*|*selected|*selected|1|1|done',
+  'setter-redirect': 'choice|*|setter-redirect.ks|true|*selected|REPLACED|1|1|done',
+  'setter-denied': 'locked|1|END|done',
+  'setter-interrupted': 'route-error|*|*|1|1|choice|END',
   'setter-values': 'Object,Real,Octet|1|Real|1|1|1|done',
   'setter-error': 'setter-error|choice|yes|1|1|1|7|9|done',
   'setter-bookmark': '7|ROUTE 7|1|1|7|ROUTE 7|1|AFTER|0',
@@ -23,6 +29,19 @@ class SetterParser extends KAGParser {
 }
 class SetterModel {
  var score=0,writes=[],names=[],values=[],valueTypes=[],label="unset";
+ var marker="",route="*wrong",redirect=false,failRoute=false;
+ property routeTag {
+  getter(){return label;}
+  setter(value){
+   var parser=global.setterParser;
+   label=string(value);marker=parser.curLineStr[parser.curPos];
+   route=marker=="*" && label=="choice"?"*selected":"*wrong";
+   if(failRoute)throw new Exception("route-error");
+   if(redirect)parser.loadScenario("setter-redirect.ks");
+  }
+ }
+ property lockedTag {getter(){return "locked";}}
+ property destination {getter(){return route;}}
  property points {
   getter(){return score;}
   setter(value){
@@ -44,12 +63,18 @@ class SetterModel {
   setter(value){score=int(value);global.setterHeld.changed="yes";throw new Exception("setter-error");}
  }
 }
-var setterHeld=void,setterModel=void;
+var setterHeld=void,setterModel=void,setterParser=void;
 function setterSeed(p,file){
- global.setterHeld=void;global.setterModel=new SetterModel();
+ global.setterHeld=void;global.setterModel=new SetterModel();global.setterParser=p;
  p.loadScenario(file);global.setterHeld=p.getNextTag();
  if(setterHeld.tagname!="mark")throw new Exception("Missing setter macro seed");
  var args=p.macroParams;&args.score=&global.setterModel.points;
+}
+function setterRouteSeed(p,file){
+ setterSeed(p,file);
+ var args=p.macroParams;
+ &args.tagname=&global.setterModel.routeTag;
+ &args.destination=&global.setterModel.destination;
 }
 function setterRename(){global.setterHeld.tagname="changed";return "renamed";}
 function setterDrain(p){
@@ -80,6 +105,30 @@ function kagSetterRun(id,p,q){
   p.loadScenario("setter-plain-name.ks");global.setterHeld=p.getNextTag();row=p.getNextTag();
   return result+"|"+row.tagname+"|"+row.rename+"|"+row.tail;
  }
+ if(id=="setter-forward"){
+  setterRouteSeed(p,"setter-forward.ks");row=p.getNextTag();
+  result=[row.tagname,setterModel.marker,row.destination,row.target,
+   int((&row.destination)===(&setterModel.destination)),int(row===setterHeld)].join("|");
+  return result+"|"+p.getNextTag().tagname;
+ }
+ if(id=="setter-redirect"){
+  setterRouteSeed(p,"setter-name.ks");setterModel.redirect=true;row=p.getNextTag();
+  result=[row.tagname,setterModel.marker,p.curStorage,row.selection,row.target,row.caption,
+   int(row.tail===void),int(p.macroParams===null)].join("|");
+  return result+"|"+p.getNextTag().tagname;
+ }
+ if(id=="setter-denied"){
+  setterSeed(p,"setter-name.ks");args=p.macroParams;&args.tagname=&setterModel.lockedTag;
+  row=p.getNextTag();result=[row.tagname,int((&row.tagname)===(&setterModel.lockedTag)),row.tail].join("|");
+  return result+"|"+p.getNextTag().tagname;
+ }
+ if(id=="setter-interrupted"){
+  setterRouteSeed(p,"setter-name.ks");setterModel.failRoute=true;
+  var failure="missing";try{p.getNextTag();}catch(e){failure=e.message;}
+  result=[failure,setterModel.marker,p.curLineStr[p.curPos],int(setterHeld.tail===void),
+   int((&setterHeld.tagname)===(&setterModel.routeTag))].join("|");
+  setterRouteSeed(p,"setter-name.ks");row=p.getNextTag();return result+"|"+row.tagname+"|"+row.tail;
+ }
  if(id=="setter-values"){
   setterSeed(p,"setter-values.ks");args=p.macroParams;
   var actor=%[name:"PLAYER"],bytes=<%12 ab%>;args.actor=actor;args.number=-0.0;args.bytes=bytes;
@@ -108,7 +157,7 @@ function kagSetterRun(id,p,q){
 function kagSetterObserve(id){
  var p=void,q=void,result,failed=false,primary,cleanup=[];
  try{p=new SetterParser();q=new SetterParser();result=kagSetterRun(id,p,q);}catch(e){failed=true;primary=e;}
- global.setterHeld=void;global.setterModel=void;
+ global.setterHeld=void;global.setterModel=void;global.setterParser=void;
  try{if(p!==void && isvalid p)invalidate p;}catch(e){cleanup.add(e.message);}
  try{if(q!==void && isvalid q)invalidate q;}catch(e){cleanup.add(e.message);}
  if(failed){if(cleanup.count)Debug.message("setter-cleanup:"+cleanup.join("|"));throw primary;}
@@ -123,11 +172,11 @@ function kagSetterResumeFile(path){
 }
 `
 
-export const kagSetterGameMenu = '[macro name=route][mark][choice * score=7 caption=&setterHeld.caption][endmacro][route][done]\n'
+export const kagSetterGameMenu = '[macro name=route][mark][choice * score=7 caption=&setterHeld.caption destination=*wrong target=&setterHeld.destination][endmacro][route][done]\n'
 export const kagSetterGameSource = kagSetterSource + String.raw`
 kag.saveThumbnail=false;kag.saveDataMode="";kag.dataName="setter";kag.saveDataLocation=System.dataPath;
 var setterGameParser=new SetterParser(),setterGameChoice=void,setterGameVisits=0,setterGameRendered="";
-setterSeed(setterGameParser,"setter-game-menu.ks");setterGameChoice=setterGameParser.getNextTag();
+setterRouteSeed(setterGameParser,"setter-game-menu.ks");setterGameChoice=setterGameParser.getNextTag();
 if(setterGameChoice.caption!="ROUTE 7" || setterGameChoice.target!="*selected" || setterGameChoice.score!==7 || setterModel.writes.join(",")!="7")
  throw new Exception("The forwarded macro setter did not prepare the player choice");
 function setterGameState(){return [f.setterProgress,global.setterGameRendered,global.setterGameVisits,kag.currentLabel,kag.current.numLinks,kag.conductor.status,global.setterGameChoice.caption,global.setterGameChoice.target,global.setterModel.writes.join(",")].join("|");}

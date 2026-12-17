@@ -21,6 +21,7 @@ export type WebVideoLifetimeCase =
   | 'switch-pause-clock'
   | 'switch-audio-duration'
   | 'public-seek-index'
+  | 'paused-layer-recovery'
 const check = (value: unknown, message: string) => {
   if (!value) throw new Error(message)
 }
@@ -236,6 +237,55 @@ export async function exerciseWebVideoLifetime(name: WebVideoLifetimeCase, bytes
         (await rejected(open())).includes('video-insert-primary'),
         'Cleanup replaced insertion error',
       )
+    } else if (name === 'paused-layer-recovery') {
+      const timeline = await readVideoTimeline(bytes)
+      if (!timeline || timeline.times.length !== 18) throw new Error('Expected the real 18-frame colour movie')
+      await send({ op: 'open', id: 7, epoch: 1, name: 'colors.mp4', bytes, timeline,
+        settings: { ...defaultVideoSettings(), mode: 1, visible: true } })
+      await send({ op: 'pause', id: 7, epoch: 1 })
+      const video = node.querySelector('video')!, clock = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, 'currentTime')!,
+        seeking = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, 'seeking')!,
+        writes: number[] = [], context = new OffscreenCanvas(64, 48).getContext('2d', { willReadFrequently: true })!
+      // Withhold the first submission and delay reporting the intermediate
+      // seek as complete until the game has inspected its public clock.
+      // All clocks, rVFC metadata and pixels come from the real MP4.
+      let inspecting = false
+      Object.defineProperty(video, 'seeking', { configurable: true, get() { return inspecting || seeking.get!.call(video) } })
+      Object.defineProperty(video, 'currentTime', { configurable: true, get() { return clock.get!.call(video) },
+        set(value: number) {
+          writes.push(value)
+          if (writes.length === 2) { holdFrames = false; inspecting = true }
+          clock.set!.call(video, value)
+        },
+      })
+      for (const [epoch, position] of [[2, 1000], [3, 500]] as const) {
+        writes.length = 0
+        holdFrames = true
+        const pendingSeek = send({ op: 'seek', id: 7, epoch, ...(epoch === 2 ? { frame: 12 } : { position }) })
+        let during: VideoResult
+        try {
+          await Promise.race([until(() => inspecting), pendingSeek.then(() => { throw new Error('Skipped private recovery') })])
+          during = await send({ op: 'inspect', id: 7, epoch })
+          check(during.snapshot?.position === position && during.events.length === 0 && writes.length === 2,
+            'The private decoder position escaped through inspection')
+        } finally { inspecting = false }
+        const result = await pendingSeek, event = result.events.find((value) => value.type === 'frame')
+        check(writes.length === 3 && writes[0] === position / 1000 && writes[2] === writes[0] &&
+          writes[1] === timeline.times[epoch === 2 ? 11 : 5]! / 1000, 'Expected one private sample and a return to the requested clock')
+        check(!held.size && video.paused && !video.seeking && video.currentTime === position / 1000 &&
+          result.snapshot?.status === 'pause' && result.snapshot.position === position,
+        'The paused decoder did not return to its public clock')
+        if (result.events.length !== 1 || event?.type !== 'frame' || !event.pixels)
+          throw new Error('Recovery must deliver exactly one game frame')
+        context.drawImage(video, 0, 0)
+        const rgba = context.getImageData(0, 0, 64, 48).data, expected = epoch === 2 ? 2 : 1
+        check(rgba.length === event.pixels.data.length && rgba.every((channel, i) => channel === event.pixels!.data[i]),
+          'The game did not receive the complete final decoder image')
+        for (let at = 0; at < rgba.length; at += 4)
+          check(rgba[at + expected]! > 240 && rgba[at]! < 15 && rgba[at + 3 - expected]! < 15 && rgba[at + 3] === 255,
+            'Intermediate colour escaped the private recovery')
+        switchEvidence.push({ epoch, writes: writes.slice(), during: during.snapshot, snapshot: result.snapshot, rgba: Array.from(rgba) })
+      }
     } else if (name === 'public-seek-index') {
       const timeline = await readVideoTimeline(bytes)
       if (!timeline || timeline.times.length !== 18) throw new Error('Expected the real 18-frame colour movie')

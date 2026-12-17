@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs'
 import { createHash } from 'node:crypto'
 import { resolve } from 'node:path'
 import { test, expect, observeVideoFrames } from '../helpers/video-presentation-browser.ts'
+import { installVideoSeekRegistrations, observeVideoSeekRegistrations } from '../helpers/video-seek-registration.ts'
 import { installHandoffReadbacks, type ProbeWindow } from '../helpers/video-handoff-capture.ts'
 import { installVideoAudioProbe, observeVideoAudio, observeVideoMedia, type VideoAudioObservation } from '../helpers/video-audio-probe.ts'
 import { legacyFrameCode, legacyVideoCases, windowsMediaCases, windows9Cases, vc1Cases, quickTimeCases, quickTimeAppleCases, mpeg2XvidCases, aviAdpcmCases, legacyVideoColors, legacyVideoGame } from '../helpers/legacy-video-game.ts'
@@ -31,6 +32,7 @@ for (const group of [
       failures: unknown[] = [], errors: string[] = [], readings: unknown[] = [], traces: unknown[] = []
     let sequence = 0, failedCapture: unknown
     page.on('pageerror', (error) => errors.push(error.message))
+    await installVideoSeekRegistrations(page)
     await observeVideoFrames(page)
     await installHandoffReadbacks(page)
     await installVideoAudioProbe(page)
@@ -257,6 +259,7 @@ for (const group of [
       () => info.attach('legacy-video-evidence', { body: JSON.stringify({ backend, binary, manifest, readings, traces, errors, failedCapture }), contentType: 'application/json' }),
       () => info.attach('legacy-video-authored-game', { body: legacyVideoGameSource, contentType: 'text/plain' }),
       async () => info.attach('legacy-video-runtime', { body: JSON.stringify({ opens: await page.evaluate(() => (window as unknown as ObservedWindow).legacyConvertedOpens()),
+        registrations: await observeVideoSeekRegistrations(page),
         media: await observeVideoMedia(page), audio: await observeVideoAudio(page), logs: await page.locator('#logs').innerText() }), contentType: 'application/json' }),
     ]) try { await report() } catch (error) { failures.push(error) }
     try {

@@ -23,14 +23,14 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
       await attachPhaseCapture(info, `branch-paused-${serial}`, silence, { before })
       for (const plane of silence.channels) expect(plane).toEqual(Array(plane.length).fill(0))
       expect((await nativePhasePosition(page)).snapshot.position).toBe(before.snapshot.position)
-    }, hear = async (serial: number, x: number, middle: boolean, scripted = false, y = 30) => {
+    }, hear = async (serial: number, x: number, middle: boolean, scripted = false, y = 30, flag = 1, futureNext = true) => {
       await beginPhaseCapture(page, 2); await click(x, y)
       await expect(page.getByText(`branch-choice:${serial}:${middle ? 'middle' : 'next'}`, { exact: true })).toBeVisible()
       const output = await endPhaseCapture(page)
       const windows: [number, number, number][] = [[.012, .042, 400], [.062, .092, middle ? 800 : 1200],
         [.162, .192, scripted ? 800 : 1200]]
-      if (scripted) windows.push([.562, .592, 1200])
-      await attachPhaseCapture(info, `branch-${serial}-actual-music`, output, { middle, scripted, sourceRate: 8000, windows })
+      if (scripted) windows.push([.562, .592, futureNext ? 1200 : 800])
+      await attachPhaseCapture(info, `branch-${serial}-actual-music`, output, { middle, scripted, flag, futureNext, sourceRate: 8000, windows })
       expect(output.channels).toHaveLength(2)
       const left = output.channels[0]!, right = output.channels[1]!, first = left.findIndex((sample) => Math.abs(sample) > .002)
       expect(first).toBeGreaterThanOrEqual(0)
@@ -56,10 +56,10 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
           if (frequency === tone) expect(amplitudes[index]).toBeGreaterThan(.20)
           else expect(amplitudes[index]).toBeLessThan(.01)
       }
-      await evaluate(page, '[branchMusic.first,branchMusic.flags[0],branchMusic.status].join("|")', `${middle ? 'middle' : 'next'}|1|play`)
+      await evaluate(page, '[branchMusic.first,branchMusic.flags[0],branchMusic.status].join("|")', `${middle ? 'middle' : 'next'}|${flag}|play`)
       if (scripted) await evaluate(page,
         '[branchMusic.journal[0],branchMusic.journal[1],branchMusic.journal[2],branchMusic.journal[3],branchMusic.journal[4],branchMusic.journal[5]].join(",")',
-        'middle,middle,middle,middle,middle,next')
+        `middle,middle,middle,middle,middle,${futureNext ? 'next' : 'middle'}`)
     }
     try {
       await page.locator('#files').setInputFiles([
@@ -78,19 +78,28 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
       for (const plane of primed.channels) expect(plane).toEqual(Array(plane.length).fill(0))
       await evaluate(page, '[branchMusic.flags[0],branchMusic.samplePosition,branchMusic.journal.count].join("|")', '1|0|0')
       await hear(0, 30, true); await pause(0)
-      await hear(1, 150, true); await pause(1)
-      await hear(2, 210, false); await pause(2)
+      await hear(1, 60, true, false, 165); await pause(1)
+      await hear(2, 180, false, false, 165); await pause(2)
       await click(120, 105)
       await expect(page.getByText('branch-scripted-ready:3', { exact: true })).toBeVisible()
       await evaluate(page, '[branchMusic.flags[0],branchMusic.samplePosition,branchMusic.journal.count].join("|")', '1|0|0')
       await hear(3, 30, true, true); await pause(3)
-      await hear(4, 210, false)
+      await hear(4, 180, false, false, 165); await pause(4)
+      // Keep both original paused-seek buttons. Start a known paused queue
+      // through the game's existing scripted control, then choose each flag:
+      // neither button may discard its five already-decoded middle phrases.
+      await click(120, 105)
+      await expect(page.getByText('branch-scripted-ready:5', { exact: true })).toBeVisible()
+      await hear(6, 150, true, true, 30, 0, false); await pause(6)
+      await click(120, 105)
+      await expect(page.getByText('branch-scripted-ready:7', { exact: true })).toBeVisible()
+      await hear(8, 210, true, true); await pause(8)
       await click(30, 135)
-      await expect(page.getByText('branch-quiet-ready:4', { exact: true })).toBeVisible()
+      await expect(page.getByText('branch-quiet-ready:8', { exact: true })).toBeVisible()
       await evaluate(page, '[branchMusic.status,branchMusic.flags[0]].join("|")', 'play|0')
       // The old loop is real silent PCM, so first audible output identifies
       // the public seek without substituting a timer or a callback timestamp.
-      await hear(5, 180, true, true, 135)
+      await hear(9, 180, true, true, 135)
       await info.attach('conditional-game-choice', { body: await canvas.screenshot(), contentType: 'image/png' })
       const focus = await pointerPixel(canvas, 10, 75)
       await page.mouse.click(focus.x, focus.y); await page.keyboard.press('Escape')

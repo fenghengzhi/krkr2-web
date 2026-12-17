@@ -108,6 +108,11 @@ function branchRestart(flag){
  branchMusic.first="";branchMusic.journal.clear();branchSerial++;branchMusic.paused=false;
  Debug.message("branch-restart:"+branchSerial+":"+flag);
 }
+function branchStopRestart(flag){
+ branchMusic.stop();branchMusic.paused=true;branchMusic.flags[0]=flag;branchMusic.samplePosition=0;
+ branchMusic.first="";branchMusic.journal.clear();branchSerial++;branchMusic.play();branchMusic.paused=false;
+ Debug.message("branch-restart:"+branchSerial+":"+flag);
+}
 function branchScripted(){
  branchClose();branchMusic=new ConditionalMusic();branchMusic.open("scripted.wav");
  branchMusic.flags[0]=0;branchMusic.paused=true;branchMusic.play();branchMusic.flags[0]=1;
@@ -128,8 +133,8 @@ function branchMenu(){
  // The first four Decode units are already chosen. This ordinary script
  // write must not retroactively replace their first middle phrase.
  branchMusic.flags[0]=1;
- branchWindow=new Window();branchWindow.caption="Conditional music phrases";branchWindow.setInnerSize(240,150);branchWindow.visible=true;
- var root=new Layer(branchWindow,null);branchWindow.add(root);root.holdAlpha=false;root.setSize(240,150);root.fillRect(0,0,240,150,0xff202020);
+ branchWindow=new Window();branchWindow.caption="Conditional music phrases";branchWindow.setInnerSize(240,180);branchWindow.visible=true;
+ var root=new Layer(branchWindow,null);branchWindow.add(root);root.holdAlpha=false;root.setSize(240,180);root.fillRect(0,0,240,180,0xff202020);
  branchPanel=new Layer(branchWindow,root);branchWindow.add(branchPanel);branchPanel.holdAlpha=false;branchPanel.setPos(0,60,240,30);branchPanel.fillRect(0,0,240,30,0xff404060);branchPanel.visible=true;
  for(var i=0;i<4;i++){
   var button=new Layer(branchWindow,root);branchWindow.add(button);button.holdAlpha=false;button.setPos(i*60,0,58,60);
@@ -145,6 +150,10 @@ function branchMenu(){
  quiet.holdAlpha=false;quiet.setPos(0,120,118,30);quiet.fillRect(0,0,118,30,0xff305060);quiet.visible=true;
  seek.holdAlpha=false;seek.setPos(120,120,118,30);seek.fillRect(0,0,118,30,0xff506030);seek.visible=true;
  quiet.onClick=function(){global.branchQuiet();};seek.onClick=function(){global.branchSeek();};
+ var stopMiddle=new Layer(branchWindow,root),stopNext=new Layer(branchWindow,root);branchWindow.add(stopMiddle);branchWindow.add(stopNext);
+ stopMiddle.holdAlpha=false;stopMiddle.setPos(0,150,118,30);stopMiddle.fillRect(0,0,118,30,0xff208040);stopMiddle.visible=true;
+ stopNext.holdAlpha=false;stopNext.setPos(120,150,118,30);stopNext.fillRect(0,0,118,30,0xff804020);stopNext.visible=true;
+ stopMiddle.onClick=function(){global.branchStopRestart(0);};stopNext.onClick=function(){global.branchStopRestart(1);};
  branchWindow.onKeyDown=function(key,shift){if(key==27){global.branchMusic.stop();global.Debug.message("branch-stopped");}};
  Debug.message("branch-ready");
 }

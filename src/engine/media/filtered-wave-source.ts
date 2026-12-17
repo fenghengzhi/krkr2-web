@@ -61,6 +61,15 @@ export class FilteredWaveSource implements FilterPcmSource {
     if (--this.budget().sourceSteps < 0)
       throw new Error('Audio filter source-control budget exceeded')
   }
+  /** WaveLoopManager::SetPosition changes future decoder reads, not PCM or
+   * labels already held by the downstream playback/filter queues. */
+  setPosition(position: number): void {
+    this.position = this.decoderPosition = Math.trunc(position)
+    this.crossfadeLength = this.crossfadePosition = 0
+    this.eofLabelsQueued = false
+    this.pendingUnit = undefined
+    this.starved = false
+  }
   private reserveRead(frames: number): void {
     const budget = this.budget()
     if (frames > budget.sourceFrames) throw new Error('Audio filter source-read budget exceeded')

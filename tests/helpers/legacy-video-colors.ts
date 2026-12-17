@@ -53,6 +53,41 @@ export function declaredBitmapMovie(input: Buffer, declaration: 'nclc' | 'icc' |
   return { bytes, profile }
 }
 
+/** Replace only the FFmpeg-authored MS Video 1 stream format, borrowing
+ * space from its adjacent JUNK reservation. All media and index offsets stay
+ * at their original positions. Both extended DIBs carry explicit color data. */
+export function extendedBitmapAvi(input: Buffer, declaration: 'avi-v4' | 'avi-v5') {
+  assert.equal(input.toString('ascii', 0, 4), 'RIFF')
+  assert.equal(input.toString('ascii', 8, 12), 'AVI ')
+  const stream = input.indexOf('vidsMSVC')
+  assert(stream >= 8 && input.toString('ascii', stream - 8, stream - 4) === 'strh')
+  const at = stream + input.readUInt32LE(stream - 4), dib = at + 8, junk = dib + 40
+  assert.equal(input.toString('ascii', at, at + 4), 'strf')
+  assert.equal(input.readUInt32LE(at + 4), 40)
+  assert.equal(input.readUInt32LE(dib), 40)
+  assert.equal(input.readUInt16LE(dib + 14), 16)
+  assert.equal(input.toString('ascii', dib + 16, dib + 20), 'MSVC')
+  assert.equal(input.toString('ascii', junk, junk + 4), 'JUNK')
+  const profile = declaration === 'avi-v5' ? bitmapProfile() : undefined,
+    header = profile ? 124 : 108, length = header + (profile?.length ?? 0),
+    remaining = input.readUInt32LE(junk + 4) - (length - 40)
+  assert(remaining >= 0 && length % 2 === 0)
+  const bytes = Buffer.from(input)
+  bytes.fill(0, junk, dib + length)
+  bytes.writeUInt32LE(length, at + 4)
+  bytes.writeUInt32LE(header, dib)
+  bytes.writeUInt32LE(profile ? 0x4d424544 : 0x73524742, dib + 56) // PROFILE_EMBEDDED or LCS_sRGB
+  if (profile) {
+    bytes.writeUInt32LE(4, dib + 108) // LCS_GM_IMAGES
+    bytes.writeUInt32LE(header, dib + 112)
+    bytes.writeUInt32LE(profile.length, dib + 116)
+    profile.copy(bytes, dib + header)
+  }
+  bytes.write('JUNK', dib + length, 'ascii')
+  bytes.writeUInt32LE(remaining, dib + length + 4)
+  return { bytes, profile }
+}
+
 /** Small authored ICC v2 RGB display profile with a gamma-2.2 curve and
  * D50-adapted RGB colorants. It is a profile-preservation negative control,
  * not a replacement color oracle for the untagged bitmap fixture. */

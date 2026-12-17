@@ -83,7 +83,8 @@ class KAGParser {
             else if(tagOperation=="get")result=__kagEncodeValue(references,__kagTag[tagArgs[0]]);
             else if(tagOperation=="set"){
               var field=__kagResolveTag(tagArgs[1].value,references,tagArgs[1].references);
-              __kagTag[tagArgs[0]]=&field.value;
+              if(!__host("KAG.writeTagProperty",__kagId,&__kagTag[tagArgs[0]],&field.value,__kagTag))
+                __kagTag[tagArgs[0]]=&field.value;
             }
             else if(tagOperation=="getMacro"){
               result=__kagMacros[tagArgs[0]];if(result!==void)result=string(result);

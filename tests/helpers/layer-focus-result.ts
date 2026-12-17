@@ -24,21 +24,40 @@ var focusResultLog=[],focusResultDirections=[],focusResultRedirect=void,focusPan
 // LayerIntf.cpp 1040/1061 and 3042-3118: a single root has no adjacent
 // candidate, but the public properties/methods still send onSearch*Focusable.
 // With another tree node, the search may wrap back to its starting layer.
+function focusNeighborFailure(error,phase){
+ var trace="";try{if(error.trace!==void)trace=string(error.trace);}catch(ignored){}
+ return phase+": "+error.message+(trace==""?"":" | "+trace.split("\r").join("").split("\n").join(" <- "));
+}
 class FocusNeighborLayer extends Layer {
- var searches=[],openChoices=false,choice=null;
+ var searches=[],openChoices=false,choice=null,searchError=void;
  function FocusNeighborLayer(w){super.Layer(w,null);name="root";setSize(80,40);visible=true;focusable=true;joinFocusChain=true;}
  function onSearchNextFocusable(layer){
-  searches.add("next:"+(layer===null?"none":layer.name));
-  if(openChoices && layer===null){
-   choice=new Layer(window,this);window.add(choice);choice.name="choice";
-   choice.setSize(40,20);choice.visible=true;choice.focusable=true;
-   choice.holdAlpha=false;choice.fillRect(0,0,40,20,0xff336699);layer=choice;
-  }
-  super.onSearchNextFocusable(layer);
+  var phase="next:candidate";
+  try{
+   searches.add("next:"+(layer===null?"none":layer.name));
+   if(openChoices && layer===null){
+    phase="next:create-choice";
+    // Inside a Layer subclass, the inherited constructor method shadows the
+    // global class. Stock KAGLayer.tjs uses global.Layer for this same reason.
+    choice=new global.Layer(window,this);window.add(choice);choice.name="choice";
+    phase="next:configure-choice";
+    choice.setSize(40,20);choice.visible=true;choice.focusable=true;
+    choice.holdAlpha=false;choice.fillRect(0,0,40,20,0xff336699);layer=choice;
+   }
+   phase="next:redirect";super.onSearchNextFocusable(layer);
+  }catch(e){if(searchError===void)searchError=focusNeighborFailure(e,phase);}
  }
  function onSearchPrevFocusable(layer){
-  searches.add("prev:"+(layer===null?"none":layer.name));super.onSearchPrevFocusable(layer);
+  var phase="prev:candidate";
+  try{
+   searches.add("prev:"+(layer===null?"none":layer.name));
+   phase="prev:redirect";super.onSearchPrevFocusable(layer);
+  }catch(e){if(searchError===void)searchError=focusNeighborFailure(e,phase);}
  }
+ // Native immediate events report uncaught callback errors to the application
+ // handler before the outer case can catch them. Re-throw after the public
+ // call so its existing per-case record stays red and later controls still run.
+ function checkSearch(){if(searchError!==void)throw new Exception(searchError);}
 }
 function focusNeighborRun(id,owned){
  var w=new Window();owned.add(w);var root=new FocusNeighborLayer(w);w.add(root);root.focus();
@@ -47,15 +66,17 @@ function focusNeighborRun(id,owned){
   var decoration=new Layer(w,root);w.add(decoration);decoration.visible=true;decoration.focusable=false;
   expected=root;caller=decoration;
  }
- result.add(int(root.nextFocusable===expected));result.add(int(root.prevFocusable===expected));
+ result.add(int(root.nextFocusable===expected));root.checkSearch();
+ result.add(int(root.prevFocusable===expected));root.checkSearch();
  // Methods navigate from the manager's current focus, even when invoked on
  // the nonfocusable decoration; properties above query their own receiver.
- result.add(int(caller.focusNext()===expected));result.add(int(caller.focusPrev()===expected));
+ result.add(int(caller.focusNext()===expected));root.checkSearch();
+ result.add(int(caller.focusPrev()===expected));root.checkSearch();
  result.add(int(w.focusedLayer===root));result.add(root.searches.join(","));
  if(id=="focus-neighbor-single"){
   // A bitmap-only title can build its first selectable control when keyboard
   // navigation has no candidate, then redirect the same ordinary search.
-  root.openChoices=true;root.searches.clear();var selected=root.focusNext();
+  root.openChoices=true;root.searches.clear();var selected=root.focusNext();root.checkSearch();
   result.add(int(selected===root.choice));result.add(int(w.focusedLayer===root.choice));
   result.add(int(root.choice!==null && root.choice.visible && root.choice.parent===root));
   result.add(root.searches.join(","));

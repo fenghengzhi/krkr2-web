@@ -18,7 +18,7 @@ const read = (asset: PcmAsset, at: number, frames: number) => asset.data.map((pl
 const stream = (asset: PcmAsset): StreamingPcmAsset => ({ ...asset, kind: 'stream', streamId: 1,
   initial: [{ position: 0, data: read(asset, 0, 4096) }] })
 
-test('script-only conditional music retains four startup units across flag edits and clears them only on explicit seek or replay', () => {
+test('script-only conditional music retains four startup units across flag edits and restarts on active seek or Stop/Play', () => {
   for (const streamed of [false, true]) for (const paused of [false, true]) {
     const asset = source(), mixer = new AudioMixer(8000)
     asset.loops = parseSliBytes(new TextEncoder().encode(scriptConditionalSli))
@@ -56,10 +56,12 @@ test('script-only conditional music retains four startup units across flag edits
       hear(Array.from({ length: 5 }, () => oldPhrase).flat(), Array(5).fill('middle'))
       hear(nextPhrase, ['next'])
       mixer.command({ op: 'set', id: 1, property: 'paused', value: true })
+      mixer.command({ op: 'stop', id: 1 })
       mixer.command({ op: 'flag', id: 1, index: 0, value: 0 })
       mixer.command(streamed ? { op: 'seekSource', id: 1, streamId: 1, position: 0, preparation: 2, restart: true }
         : { op: 'set', id: 1, property: 'position', value: 0 })
       mixer.command({ op: 'flag', id: 1, index: 0, value: 1 })
+      play()
       mixer.command({ op: 'set', id: 1, property: 'paused', value: false })
       hear(nextPhrase, ['next'])
       mixer.command({ op: 'stop', id: 1 }); mixer.command({ op: 'flag', id: 1, index: 0, value: 0 })
@@ -103,6 +105,95 @@ test('normal and paused conditional Wave startup decodes four units without publ
   }
 })
 
+test('paused conditional Wave seek retains the audible queue and its labels before decoding the requested phrase', () => {
+  // Same ordinary file/SLI and paused Play -> seek 1200 -> resume operation
+  // as run 50095760285's stock observation: public cursor zero, first label
+  // middle at 400. The following 4000-frame boundary is our already-bounded
+  // four-unit queue, not a claim about native decoder-thread L2 occupancy.
+  for (const streamed of [false, true]) {
+    const files = conditionalFiles(), asset = decodeWav(files['scripted.wav'])!, mixer = new AudioMixer(8000)
+    asset.loops = parseSliBytes(files['scripted.wav.sli'])
+    const seek = (position: number) => mixer.command(streamed
+      ? { op: 'seekSource', id: 1, streamId: 1, position, preparation: 1, restart: true }
+      : { op: 'set', id: 1, property: 'position', value: position }),
+      play = () => mixer.command(streamed ? { op: 'playSource', id: 1, streamId: 1, restart: true } : { op: 'play', id: 1 }),
+      hear = (values: number[], labels: string[]) => {
+        const output = render(mixer, values.length)
+        assert.deepEqual([...output.left], values); assert.deepEqual([...output.right], values.map(value => -value / 2))
+        assert.deepEqual(output.events.flatMap(event => event.type === 'label' ? [event.label] : []), labels)
+        return output
+      }
+    try {
+      mixer.command({ op: 'load', id: 1, kind: 'wave', asset: streamed ? stream(asset) : asset, settings: defaultSoundSettings() })
+      mixer.command({ op: 'set', id: 1, property: 'paused', value: true }); play()
+      const primed = mixer.snapshot(1), positioned = seek(1200)
+      assert.equal(positioned.events.length, 0); assert.deepEqual(positioned.snapshot, primed)
+      if (streamed) assert.equal(positioned.sourceReady, true)
+      const silent = render(mixer, 160)
+      assert(silent.left.every(value => value === 0)); assert.equal(silent.events.length, 0)
+      assert.deepEqual(mixer.snapshot(1), primed)
+      mixer.command({ op: 'set', id: 1, property: 'paused', value: false })
+      hear(Array(400).fill(.125), [])
+      const first = hear([.25], ['middle']).events.find(event => event.type === 'label')
+      assert(first?.type === 'label')
+      assert.equal(first.snapshot.position, 400); assert.equal(first.epoch, primed.epoch)
+      const oldPhrase = [...Array<number>(400).fill(.125), ...Array<number>(400).fill(.25)]
+      hear([...Array<number>(399).fill(.25), ...Array.from({ length: 4 }, () => oldPhrase).flat()], Array(4).fill('middle'))
+      hear(Array(400).fill(.5), ['next'])
+      // Stop really discards the old queue, unlike paused decoder positioning.
+      mixer.command({ op: 'stop', id: 1 }); mixer.command({ op: 'set', id: 1, property: 'paused', value: true })
+      seek(1200); play(); mixer.command({ op: 'set', id: 1, property: 'paused', value: false })
+      hear(Array(400).fill(.5), ['next'])
+    } finally { mixer.command({ op: 'shutdown' }); assert.equal(mixer.inspect().voices, 0) }
+  }
+})
+
+test('paused conditional Wave cross-page seek waits for data before changing future decoding and retains the old queue on read failure', () => {
+  for (const failed of [false, true]) {
+    const files = conditionalFiles(), asset = decodeWav(files['scripted.wav'])!, mixer = new AudioMixer(8000)
+    asset.loops = parseSliBytes(files['scripted.wav.sli'])
+    asset.loops.labels.push({ position: 12288, name: 'far' })
+    const seek = { op: 'seekSource', id: 1, streamId: 1, position: 12288, preparation: 1 } as const
+    try {
+      mixer.command({ op: 'load', id: 1, kind: 'wave', asset: stream(asset), settings: defaultSoundSettings() })
+      mixer.command({ op: 'set', id: 1, property: 'paused', value: true })
+      mixer.command({ op: 'playSource', id: 1, streamId: 1, restart: true })
+      for (const request of mixer.takeStreamRequests())
+        mixer.command({ op: 'streamData', request, data: read(asset, request.position, request.frames) })
+      const before = mixer.snapshot(1), waiting = mixer.command({ ...seek, restart: true })
+      assert.equal(waiting.sourceReady, false); assert.equal(waiting.events.length, 0)
+      assert.deepEqual(waiting.snapshot, before)
+      const requests = mixer.takeStreamRequests(), target = requests.find(request => request.position === 12288)
+      assert(target); assert.equal(requests.length, 1)
+      assert(render(mixer, 160).left.every(value => value === 0)); assert.deepEqual(mixer.snapshot(1), before)
+      mixer.command(failed ? { op: 'streamData', request: target, error: 'held target read failed' }
+        : { op: 'streamData', request: target, data: read(asset, target.position, target.frames) })
+      if (failed) assert.throws(() => mixer.command(seek), /held target read failed/)
+      else assert.equal(mixer.command(seek).sourceReady, true)
+      assert.deepEqual(mixer.snapshot(1), before)
+      mixer.command({ op: 'set', id: 1, property: 'paused', value: false })
+      const left = new Float32Array(4000), right = new Float32Array(4000), events = mixer.render(left, right),
+        oldPhrase = [...Array<number>(400).fill(.125), ...Array<number>(400).fill(.25)],
+        expected = Array.from({ length: 5 }, () => oldPhrase).flat()
+      assert.deepEqual([...left], expected); assert.deepEqual([...right], expected.map(value => -value / 2))
+      assert.deepEqual(events.flatMap(event => event.type === 'label' ? [event.label] : []), Array(5).fill('middle'))
+      // The final output frame prefetches the next pages and reports any
+      // latched I/O error after the old PCM and its labels have been mixed.
+      assert.deepEqual(events.flatMap(event => event.type === 'error' ? [event.message] : []),
+        failed ? ['held target read failed'] : [])
+      assert.equal(mixer.snapshot(1).status, failed ? 'stop' : 'play')
+      if (!failed) {
+        const later = render(mixer, 160)
+        assert.deepEqual([...later.left], Array(160).fill(.5)); assert.deepEqual([...later.right], Array(160).fill(-.25))
+        assert.deepEqual(later.events.flatMap(event => event.type === 'label' ? [event.label] : []), ['far'])
+      }
+      // A failed stream retains its existing failure policy; preserving the
+      // old queue is not a promise that subsequent failed reads can play.
+      mixer.command({ op: 'stop', id: 1 }); assert.equal(mixer.snapshot(1).position, 0)
+    } finally { mixer.command({ op: 'shutdown' }); assert.equal(mixer.inspectStreams().pending, 0) }
+  }
+})
+
 test('a flag label cannot retroactively enable a conditional link inside the fixed native Decode unit', () => {
   for (const streamed of [false, true]) {
     const asset = source(), mixer = new AudioMixer(8000)
@@ -118,9 +209,11 @@ test('a flag label cannot retroactively enable a conditional link inside the fix
       assert.equal(mixer.snapshot(1).flags[0], 1); assert.equal(mixer.snapshot(1).position, 400)
       mixer.command({ op: 'set', id: 1, property: 'paused', value: true })
       const before = mixer.snapshot(1); assert(render(mixer, 160).left.every((sample) => sample === 0)); assert.deepEqual(mixer.snapshot(1), before)
+      mixer.command({ op: 'stop', id: 1 })
       mixer.command({ op: 'flag', id: 1, index: 0, value: 0 })
       mixer.command({ op: 'set', id: 1, property: 'position', value: 0 })
       mixer.command({ op: 'set', id: 1, property: 'paused', value: false })
+      mixer.command({ op: 'play', id: 1 })
       assert.deepEqual([...render(mixer, 1000).left], expected.slice(0, 1000))
       mixer.command({ op: 'set', id: 1, property: 'position', value: 0 })
       assert.deepEqual([...render(mixer, 1000).left], [...Array(400).fill(.125), ...Array(400).fill(.5), ...Array(200).fill(.125)])

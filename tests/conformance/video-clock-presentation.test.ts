@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { hasClockAlignedPresentation, VideoSampleHistory, videoSeekTime, videoSeekIndexPending, seekVideoClock, waitForClockPresentation,
+import { hasClockAlignedPresentation, VideoSampleHistory, videoSeekTime, videoSeekIndexPending, seekVideoClock, waitForClockPresentation, pausedSeekExcursion,
   type ClockPresentationSource, type ClockPresentationTarget } from '../../src/backends/video/browser/clock-seek.ts'
 import type { VideoTimeline } from '../../src/engine/ports/video.ts'
 import { videoFrameAt, videoPresentedFrameAt, videoReportedFrameAt } from '../../src/engine/media/video-time.ts'
@@ -219,6 +219,94 @@ function sample(mediaTime: number, presentationTime: number): VideoFrameCallback
   return { mediaTime, presentationTime, expectedDisplayTime: presentationTime,
     presentedFrames: 8, width: 64, height: 48 }
 }
+
+test('a stalled paused layer can leave only for a distinct, addressable source sample', () => {
+  const timeline = sourceClock([40, 80, 960, 1000, 1040], 1080).timeline
+  const video = { ...seekable([[0, 1.08]], 1, 1.08), paused: true, seeking: false, readyState: 4 }
+  assert.equal(pausedSeekExcursion(video, timeline, 1000), 960)
+  assert.equal(pausedSeekExcursion({ ...video, currentTime: 1.01 }, timeline, 1010), 960)
+  assert.equal(pausedSeekExcursion({ ...video, ...seekable([[1, 1.08]], 1) }, timeline, 1000), 1040)
+  for (const changed of [{ currentTime: 0 }, { seeking: true }, { paused: false }, { readyState: 1 },
+    { duration: NaN }, { duration: 1 },
+    seekable([], 1), seekable([[.99, 1.01]], 1)])
+    assert.equal(pausedSeekExcursion({ ...video, ...changed }, timeline, 1000), undefined)
+  assert.equal(pausedSeekExcursion(video, sourceClock([1000]).timeline, 1000), undefined)
+  assert.equal(pausedSeekExcursion(video, sourceClock([960, 1000, 1000, 1040]).timeline, 1000), undefined)
+  assert.equal(pausedSeekExcursion({ ...video, currentTime: 0 }, timeline, 0), undefined)
+  assert.equal(pausedSeekExcursion({ ...video, currentTime: .8333333 },
+    sourceClock([0, 500, 750, 2500 / 3, 1000]).timeline, 833.3333), 500)
+})
+
+test('a paused layer retries once inside its original deadline and publishes only the fresh return frame', async () => {
+  for (const ending of ['success', 'abort', 'retire', 'deadline', 'normal'] as const) {
+    const controller = new AbortController(), observed: number[] = [], writes: number[] = [],
+      callbacks = new Map<number, VideoFrameRequestCallback>()
+    let cancelled = 0, id = 0, retired = false, deadlineCleared = false, settled = false
+    let retry!: () => void, expire!: () => void, resume!: () => void
+    const held = new Promise<void>((resolve) => { resume = resolve })
+    const video = { currentTime: 0, seeking: false, readyState: 4,
+      requestVideoFrameCallback(callback: VideoFrameRequestCallback) { callbacks.set(++id, callback); return id },
+      cancelVideoFrameCallback(handle: number) { callbacks.delete(handle) },
+    }
+    const pending = waitForClockPresentation(video as HTMLVideoElement, 1000, 7, controller.signal,
+      () => { if (retired) throw new Error('superseded') },
+      async (position) => {
+        writes.push(position)
+        video.currentTime = position / 1000
+        if (position === 960) await held
+      }, (timeout) => { expire = timeout; return () => { deadlineCleared = true } },
+      (metadata) => observed.push(metadata.mediaTime), undefined, undefined, {
+        alternate: () => 960, contains: (time) => time === 1000,
+        schedule(work) { retry = work; return () => { cancelled++ } },
+      })
+    void pending.then(() => { settled = true }, () => { settled = true })
+    const send = (handle: number, seconds: number) => {
+      const callback = callbacks.get(handle)!
+      callbacks.delete(handle)
+      callback(performance.now(), sample(seconds, performance.now()))
+    }
+    try {
+      const original = callbacks.get(1)!
+      await Promise.resolve()
+      if (ending === 'normal') {
+        send(1, 1)
+        await pending
+        retry()
+        assert.deepEqual(writes, [1000])
+      } else {
+        retry()
+        assert.deepEqual(writes, [1000, 960])
+        assert.equal(callbacks.size, 0)
+        if (ending === 'abort') controller.abort()
+        if (ending === 'retire') retired = true
+        if (ending === 'deadline') expire()
+        resume()
+        if (ending === 'success') {
+          await held
+          await Promise.resolve()
+          assert.deepEqual(writes, [1000, 960, 1000])
+          original(performance.now(), sample(1, performance.now()))
+          send(2, .96)
+          await Promise.resolve()
+          assert.equal(settled, false)
+          assert.deepEqual(observed, [])
+          retry()
+          send(3, 1)
+          await pending
+          assert.deepEqual(writes, [1000, 960, 1000])
+          assert.equal(video.currentTime, 1)
+        } else {
+          await assert.rejects(pending, /cancelled|superseded|timed out/)
+          assert.deepEqual(writes, [1000, 960])
+        }
+      }
+      assert.deepEqual(observed, ending === 'success' || ending === 'normal' ? [1] : [])
+      assert.equal(callbacks.size, 0)
+      assert.equal(cancelled, 1)
+      assert(deadlineCleared)
+    } finally { resume(); controller.abort(); await pending.catch(() => {}) }
+  }
+})
 
 test('per-decoder sample history retains every bit beyond 4096 and releases independently at graph retirement', () => {
   const oldGraph = new VideoSampleHistory(8195), nextGraph = new VideoSampleHistory(17),

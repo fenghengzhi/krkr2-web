@@ -663,6 +663,24 @@ public:
         if(shuttingDown) return TJS_E_INVALIDOBJECT;
         if(count < 1) return TJS_E_BADPARAMCOUNT;
         ttstr name(*args[0]);
+        if(name == u"KAG.writeTagProperty") {
+            if(count != 5) return TJS_E_BADPARAMCOUNT;
+            if(result) *result = static_cast<tjs_int>(0);
+            // Only invoke the default setter of a script property already
+            // forwarded by KAG. No member names or raw writes cross this API.
+            if(args[2]->Type() != tvtObject) return TJS_S_OK;
+            const auto property = args[2]->AsObjectClosureNoAddRef();
+            auto* code = dynamic_cast<tTJSInterCodeContext*>(property.Object);
+            if(!code || !code->IsLifetimeValid() || code->GetContextType() != ctProperty)
+                return TJS_S_OK;
+            auto* tag = dynamic_cast<tTJSDictionaryObject*>(args[4]->AsObjectNoAddRef());
+            if(!tag) return TJS_E_INVALIDTYPE;
+            // Stock KAG ignores a negative PropSet status (e.g. a getter-only
+            // property). An exception raised inside a setter still propagates.
+            property.PropSet(0, nullptr, nullptr, args[3], tag);
+            if(result) *result = static_cast<tjs_int>(1);
+            return TJS_S_OK;
+        }
         if(name == u"Transition.closure") {
             if(count != 2) return TJS_E_BADPARAMCOUNT;
             args[1]->AsObjectClosureNoAddRef();

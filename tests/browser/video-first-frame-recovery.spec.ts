@@ -4,14 +4,16 @@ import { gzipSync } from 'node:zlib'
 import { test, expect, observeVideoFrames } from '../helpers/video-presentation-browser.ts'
 import { launchWindowAttention } from '../helpers/web-window-attention.ts'
 import { installFirstFrameRecoveryGate, videoFirstFrameRecoverySource,
-  type FirstFrameRecoveryWindow } from '../helpers/video-first-frame-recovery.ts'
+  type FirstFrameRecoveryWindow, type RecoveryMode } from '../helpers/video-first-frame-recovery.ts'
 import { installVideoAudioProbe, observeVideoAudio, observeVideoMedia } from '../helpers/video-audio-probe.ts'
 import { installVideoAudioChannelProbe, observeVideoAudioChannels } from '../helpers/video-audio-channel-probe.ts'
 import { installHandoffReadbacks, captureHandoff } from '../helpers/video-handoff-capture.ts'
 import { compareFirstFrameParents } from '../helpers/video-first-frame-controls.ts'
 
-for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
-  test(`${backend}/${binary ? 'bytecode' : 'source'}: a stalled cutscene candidate recovers with a real silent frame and preserves the paused game`, async ({ page }, info) => {
+for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true]) for (const replay of [false, true]) {
+  const scenario = replay ? 'an exhausted audio replacement replays silently once and restores the paused opening image'
+    : 'a stalled cutscene candidate recovers with a real silent frame and preserves the paused game'
+  test(`${backend}/${binary ? 'bytecode' : 'source'}: ${scenario}`, async ({ page }, info) => {
     test.setTimeout(90000)
     const failures: unknown[] = [], pixels: unknown[] = [], observations: unknown[] = []
     let game: Awaited<ReturnType<typeof launchWindowAttention>> | undefined
@@ -22,11 +24,11 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
     test.skip(backend === 'jspi' && !await page.evaluate(() => 'Suspending' in WebAssembly), 'JSPI unavailable')
     const gate = () => page.evaluate(() => {
       const gate = (window as unknown as FirstFrameRecoveryWindow).firstFrameRecoveryGate
-      return { attempts: gate.attempts, frames: gate.frames, seeks: gate.seeks,
+      return { attempts: gate.attempts, ends: gate.ends, frames: gate.frames, seeks: gate.seeks,
         blockedRewinds: gate.blockedRewinds, pending: gate.pending() }
     })
     try {
-      game = await launchWindowAttention(page, backend, binary, videoFirstFrameRecoverySource,
+      game = await launchWindowAttention(page, backend, binary, videoFirstFrameRecoverySource(replay),
         [{ name: 'cutscene.mp4', mimeType: 'video/mp4',
           buffer: readFileSync(resolve('out/verification/video-tracks/numbered-multitrack.mp4')) }], true)
       await expect(page.getByText('cutscene-recovery-ready', { exact: true })).toBeVisible()
@@ -49,17 +51,20 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
           return value
         }, before = await capture()
       expect((await gate()).attempts).toEqual([])
-      for (const [round, mode] of ['recover', 'denied', 'cancel'].entries()) {
-        await page.evaluate((mode) => {
-          ;(window as unknown as FirstFrameRecoveryWindow).firstFrameRecoveryGate.arm = mode as 'recover' | 'denied' | 'cancel'
+      const modes: RecoveryMode[] = replay ? ['replay'] : ['recover', 'denied', 'cancel']
+      if (replay) expect(before.media.position).toBe(0)
+      for (const [round, mode] of modes.entries()) {
+        await page.evaluate((mode: RecoveryMode) => {
+          ;(window as unknown as FirstFrameRecoveryWindow).firstFrameRecoveryGate.arm = mode
         }, mode)
         await canvas.click({ position: { x: 80, y: 65 } })
         await expect.poll(async () => (await gate()).attempts.length).toBe(round + 1)
         const attempt = (await gate()).attempts[round]!
         expect(attempt.mode).toBe(mode); expect(attempt.private).toBe(true); expect(attempt.muted).toBe(true)
         expect(attempt.gains).toEqual([0, 0]); expect(attempt.oldTime).toBe(before.media.position)
+        const finished = page.getByText(`cutscene-recovered:${round}:pause:${replay ? 0 : 10}`, { exact: true })
         if (mode !== 'recover') {
-          await expect(page.getByText(`cutscene-recovered:${round}:pause:10`, { exact: true })).toHaveCount(0)
+          await expect(finished).toHaveCount(0)
           const held = await capture()
           expect(held.media).toEqual(before.media); expect(held.paint).toEqual(before.paint)
           expect(held.screen).toEqual(before.screen)
@@ -83,12 +88,39 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
           await expect.poll(async () => (await gate()).frames.some((frame) => frame.mode === 'denied')).toBe(true)
           await page.evaluate(() => (window as unknown as FirstFrameRecoveryWindow).firstFrameRecoveryGate.release())
         }
-        await expect(page.getByText(`cutscene-recovered:${round}:pause:10`, { exact: true })).toBeVisible()
+        if (replay) await expect(finished).toBeVisible({ timeout: 15000 })
+        else await expect(finished).toBeVisible()
         const after = await capture()
         expect(after.media).toEqual(before.media); expect(after.paint).toEqual(before.paint)
         expect(after.screen).toEqual(before.screen)
         expect(after.production?.source).not.toBe(before.production?.source)
         expect((await gate()).frames.some((frame) => frame.mode === mode && frame.counter > 0)).toBe(true)
+        if (replay) {
+          const observed = await gate()
+          expect(observed.ends).toHaveLength(1)
+          const end = observed.ends[0]!, restart = observed.attempts[1]!
+          expect(end).toMatchObject({ trusted: true, paused: true, ended: true, source: attempt.source })
+          expect(end.position).toBeCloseTo(end.duration, 5)
+          expect(attempt.ended).toBe(false)
+          expect(restart).toMatchObject({ private: true, muted: true, gains: [0, 0], oldTime: before.media.position,
+            source: attempt.source, ended: true })
+          const warmup = observed.frames.find((frame) => frame.phase === 'warmup')!,
+            final = observed.frames.at(-1)!
+          expect(warmup.counter).toBeGreaterThan(0)
+          // Restoring a stopped clock may briefly visit another indexed
+          // sample. Only the actual opening sample can complete the switch.
+          expect(final.time).toBeGreaterThanOrEqual(0)
+          expect(final.time).toBeLessThan(1 / 12)
+          if (observed.seeks.length) {
+            expect(observed.seeks.every((seek) => seek.private)).toBe(true)
+            expect(observed.seeks.at(-1)!.time).toBe(0)
+            expect(final.phase).toBe('target')
+            expect(final.counter).toBeGreaterThan(warmup.counter)
+          }
+          expect(observed.pending).toBe(0)
+          expect(after.production?.source).toBe(attempt.source)
+          observations.push({ phase: 'replayed-opening', gate: observed, position: after.media.position })
+        }
         if (mode === 'recover') {
           const observed = await gate(), warmup = observed.frames.filter((frame) => frame.mode === mode && frame.phase === 'warmup'),
             seeks = observed.seeks.filter((seek) => seek.mode === mode),
@@ -110,12 +142,12 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
         expect((await observeVideoAudio(page)).liveUrls).toBe(1)
         expect((await observeVideoAudioChannels(page)).graphs).toHaveLength(1)
       }
-      expect((await gate()).attempts.map((attempt) => attempt.mode)).toEqual(['recover', 'denied', 'cancel'])
+      expect((await gate()).attempts.map((attempt) => attempt.mode)).toEqual(replay ? ['replay', 'replay'] : modes)
     } catch (error) { failures.push(error) }
     // Only after the original assertion has failed, reserve foreground time
     // for its attachments, the two bounded controls and independent cleanup.
     // Product rVFC/seek waits and every original assertion keep their limits.
-    const compareParents = failures.length > 0 && backend === 'asyncify' && !binary
+    const compareParents = failures.length > 0 && !replay && backend === 'asyncify' && !binary
     if (compareParents) test.setTimeout(info.timeout + 60000)
     try { await info.attach('first-frame-recovery-pixels.json.gz', {
       contentType: 'application/gzip', body: gzipSync(JSON.stringify(pixels)) }) } catch (error) { failures.push(error) }
@@ -138,3 +170,4 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
     if (failures.length === 1) throw failures[0]
     if (failures.length) throw new AggregateError(failures, 'Cutscene startup recovery or cleanup failed', { cause: failures[0] })
   })
+}

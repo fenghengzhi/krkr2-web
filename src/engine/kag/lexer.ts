@@ -57,8 +57,11 @@ export function lexTag(line: string, start: number, lineCommand: boolean) {
       }
       if (pos >= line.length) fail()
       if (line[pos] === '*') {
-        pos++
+        // KAG resets tagname while CurPos still points at the asterisk.
+        // A forwarded setter can select a new line before the increment.
         resume(yield { name: '', value: '', entity: false, parameter: false, forward: true, end: pos })
+        if (pos === line.length) fail()
+        pos++
         continue
       }
       const attributeStart = pos

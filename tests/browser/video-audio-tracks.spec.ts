@@ -153,7 +153,7 @@ Debug.message("tracks-ready="+movie.numberOfAudioStream+","+movie.enabledAudioSt
             return [picture(document.querySelector<HTMLVideoElement>('video[data-video-id]')!),
               picture(document.querySelector<HTMLCanvasElement>('canvas[data-window-id]')!)]
           })
-          return pictures.map(legacyFrameCode)
+          return pictures.map((pixels) => legacyFrameCode(pixels))
         }).toEqual([expected, expected])
       }
       await evaluate(page, '(function(){movie.selectAudioStream(2);movie.enabledAudioStream=-1;return movie.enabledAudioStream==0 && movie.frame==beforeFrame;})()', '1')

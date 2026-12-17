@@ -1,5 +1,7 @@
 # 当前实现范围
 
+第 223 批处理 KAG 宏转发标签属性、暂停时定位条件配乐、影片跳帧与切换配音。旧 AVI、MPEG 和 WMV 的颜色推断仅用于部分没有颜色声明的格式。第 222 批未完成应用构建，本批等待托管验证。KAG 临时对象的释放时机和 VC-1 末帧时间仍有差异。[223 实现、限制与原版对照](../decisions/223-kag-macro-routes-and-cutscene-recovery.md)
+
 游戏文件夹通过拖入或目录句柄载入时会保留空子目录。游戏库记录目录路径，因此关闭原始目录后仍能在游戏里浏览先前未使用过的书签目录。浏览器只提供文件列表时，可还原随文件出现的目录。第 221 批等待托管验证。[文件夹导入与存档验收](../decisions/221-loose-game-folders-and-first-bookmarks.md)
 
 ZIP 读取器已接入 Zstandard 方法 93 和旧编号 20，覆盖发行包和桌面存档。普通整文件读取上限为 64 MiB，大成员可分段访问，解码帧窗口上限为 64 MiB。第 219 批等待托管验证。[实现与验收](../decisions/219-zstandard-releases-window-focus-and-music-seeks.md)

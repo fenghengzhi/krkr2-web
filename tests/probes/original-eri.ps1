@@ -41,6 +41,49 @@ try {
     throw 'Original SDK executable does not match its recorded size and SHA-256.'
   }
   $state.fileVersion = (Get-Item $engine).VersionInfo.FileVersion
+  if ($Project -eq 'sli') {
+    # Record the hosted machine independently of the actual SDK playback.
+    # Missing services/devices must never prevent the non-playback controls
+    # from running or substitute for the SDK's DirectSoundCreate result.
+    $audio = [ordered]@{ commit = $env:GITHUB_SHA; image = $env:ImageVersion; services = @(); errors = @() }
+    foreach ($name in 'AudioEndpointBuilder','Audiosrv') {
+      $row = [ordered]@{ name = $name }
+      $audio.services += $row
+      try {
+        $service = Get-Service -Name $name
+        $row.before = [string]$service.Status
+        $row.startType = [string]$service.StartType
+        if ($service.Status -eq 'Stopped' -and $service.StartType -ne 'Disabled') {
+          Start-Service -Name $name
+        }
+        $row.after = [string](Get-Service -Name $name).Status
+      } catch { $row.error = $_.Exception.Message }
+    }
+    try {
+      Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+public sealed class KrkrSoundOutputs {
+  private delegate bool Visit(IntPtr guid, IntPtr description, IntPtr driver, IntPtr context);
+  [DllImport("dsound.dll", ExactSpelling = true)]
+  private static extern int DirectSoundEnumerateW(Visit visit, IntPtr context);
+  public int HResult { get; }
+  public int Devices { get; private set; }
+  public bool PrimaryAlias { get; private set; }
+  public KrkrSoundOutputs() {
+    HResult = DirectSoundEnumerateW((guid, description, driver, context) => {
+      // The null GUID identifies the default alias, not another device.
+      if (guid == IntPtr.Zero) PrimaryAlias = true;
+      else Devices++;
+      return true;
+    }, IntPtr.Zero);
+  }
+}
+'@
+      $audio.directSound = [KrkrSoundOutputs]::new()
+    } catch { $audio.errors += $_.Exception.Message }
+    $audio | ConvertTo-Json -Depth 4 | Set-Content (Join-Path $output 'sound-outputs.json') -Encoding utf8
+  }
   if ($Project -eq 'transition') {
     # The original default face is a narrow CP932 source literal converted
     # through TJS_mbstowcs(CP_ACP). Preserve this runner's real Windows ACP;

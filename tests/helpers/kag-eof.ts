@@ -14,6 +14,7 @@ export const kagEofExpected: Readonly<Record<string, string>> = {
   'eof-blank': '1|0|after|1|0',
   'eof-clear': '1|CONTINUE|retained|1|AFTER|1',
   'eof-error': '1|1|1|AFTER',
+  'eof-compact-finalize': '1:0|interrupt|1:0|1|1|S',
   'eof-finalize': '1:0|interrupt|1:0|1|S',
   'eof-owned-finalize': 'S|1|1|1:1|interrupt|1:1|1|E',
 }
@@ -63,6 +64,15 @@ function kagEofRun(id,p){
    p.loadScenario("eof-bad.ks");try{p.getNextTag();}catch(error){failed=true;}
    result=int(failed)+"|"+eofFieldCount(held);
    p.loadScenario("eof-next.ks");next=p.getNextTag();return result+"|"+int(next===held)+"|"+held.label;
+  case "eof-compact-finalize":
+   p.loadScenario("eof-finalize.ks");held=p.getNextTag();
+   global.eofFinalizeParser=p;global.eofFinalizeAt="";eofAttachValue(held);
+   // Drop the retired helper's temporary while the dictionary still owns
+   // the payload. Only clearing the next tag can now run its finalizer.
+   System.doCompact(clIdle);
+   if(global.eofFinalizeAt!="")throw new Exception("Compaction released the live payload");
+   next=p.getNextTag();result=global.eofFinalizeAt+"|"+next.tagname+"|"+p.curLine+":"+p.curPos;
+   return result+"|"+int(next===held)+"|"+int(held.payload===void)+"|"+p.getNextTag().text;
   case "eof-finalize":
    p.loadScenario("eof-finalize.ks");held=p.getNextTag();
    global.eofFinalizeParser=p;global.eofFinalizeAt="";eofAttachValue(held);

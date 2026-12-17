@@ -497,6 +497,13 @@ export class AudioMixer {
           throw new Error('Sound position is outside the stream')
         if (command.restart || voice.preparedSeek && (voice.preparedSeek.position !== position ||
             voice.preparedSeek.preparation !== command.preparation)) voice.preparedSeek = undefined
+        if (this.retainsPausedWaveQueue(voice)) {
+          const step = (settings.frequency === 0 ? voice.asset!.sampleRate : settings.frequency) / this.sampleRate
+          if (!voice.stream.ready(Math.floor(position), Math.ceil(step) + 2))
+            return { snapshot: this.snapshot(id), events: this.pending.splice(start), sourceReady: false }
+          this.seekPausedWaveQueue(voice, position)
+          return { snapshot: this.snapshot(id), events: this.pending.splice(start), sourceReady: true }
+        }
         if (voice.preparedSeek || this.restartsConditionalWave(voice)) {
           // Fixed SetSamplePosition stops the device and calls StartPlay,
           // which decodes four units before the script can edit its flags.
@@ -559,6 +566,10 @@ export class AudioMixer {
           else if (property === 'position') {
             if (number < 0 || number > (voice.asset?.sampleCount ?? 0))
               throw new Error('Sound position is outside the stream')
+            if (this.retainsPausedWaveQueue(voice)) {
+              this.seekPausedWaveQueue(voice, number)
+              return { snapshot: this.snapshot(id), events: this.pending.splice(start) }
+            }
             const prime = !voice.stream && this.restartsConditionalWave(voice)
             if (prime) {
               voice.preparedSeek = undefined
@@ -642,6 +653,22 @@ export class AudioMixer {
   }
   private restartsConditionalWave(voice: Voice): boolean {
     return !!voice.decodeUnitFrames && voice.status === 'play' && !voice.settings.paused && !voice.bufferReleased
+  }
+  private retainsPausedWaveQueue(voice: Voice): boolean {
+    return !!voice.decodeUnitFrames && voice.status === 'play' && voice.settings.paused && !voice.bufferReleased &&
+      !!voice.filterSource && !!voice.filterChain
+  }
+  private seekPausedWaveQueue(voice: Voice, position: number): void {
+    // Fixed WaveImpl::SetSamplePosition does not StopPlay/StartPlay while its
+    // paused device is stopped. GetSamplePosition still reads the old L1
+    // segments, and their pending labels remain valid. Keep our existing
+    // bounded conditional-Wave queue; only later Decode reads use this seek.
+    // The hosted stock paused-Play/seek-1200 observation retains cursor zero
+    // and first delivers the old "middle" label at 400. Its L2 queue length
+    // is device/thread dependent and is not inferred here.
+    voice.preparedSeek = undefined
+    voice.stream?.finishPlaybackSeek()
+    voice.filterSource!.setPosition(position)
   }
   private primeWaveSeek(voice: Voice, position: number, preparation?: number): boolean {
     try {

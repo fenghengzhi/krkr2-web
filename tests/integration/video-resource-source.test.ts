@@ -69,6 +69,7 @@ for (const binary of [false, true]) test(`${binary ? 'bytecode' : 'source'}: Vid
     const namedMovie = opens[2]!
     assert.equal(namedMovie.name, 'data.xp3>movies#2/end#1.avi?route=2')
     assert(!(namedMovie.bytes instanceof Uint8Array))
+    assert(namedMovie.bytes.blob instanceof Blob)
     assert.equal(namedMovie.bytes.blob.type, 'video/mp4')
     assert.deepEqual(video.inspectSources(), { preparations: 0, bufferedBytes: 0, metadataBytes: 0 })
     const opening = session.evaluate('openSourceMovie("held-movie.mp4")')

@@ -13,6 +13,14 @@ const read = (name: string) => readFileSync(resolve(game, name))
 const save = (name: string, value: unknown) => writeFileSync(resolve(output, name), JSON.stringify(value, null, 2) + '\n')
 const nativeFile = 'native-bookmark.tjs'
 const controlsFile = 'kag-controls.tjs'
+// Historical observations are diagnostic only. Both implicit-release cases
+// still require the same exact cross-engine result as the other controls.
+const releaseHistory = new Map([
+  ['eof-finalize', { sdk: '|ch|1:1|1|E', web: '1:0|interrupt|1:0|1|S',
+    paired: ['eof-compact-finalize', 'eof-owned-finalize'] }],
+  ['live-condition', { sdk: 'if|YES|1|0|done|0', web: 'if|YES|1|1|done|0',
+    paired: ['live-compact-condition', 'live-owned-condition'] }],
+])
 if (process.argv[2] === 'prepare') {
   assert.equal(process.env.RUNNER_OS, 'Windows')
   mkdirSync(game, { recursive: true })
@@ -55,7 +63,9 @@ if (process.argv[2] === 'prepare') {
   const results = Object.entries(kagExpected).map(([id, expected]) => {
     const found = lines.filter((line) => line.startsWith(id + '|')).map((line) => line.slice(id.length + 1))
     const matched = found.length === 1 && found[0] === expected
-    return { id, expected, found, matched, state: !found.length ? 'unreported' : matched ? 'matched' : 'mismatched' }
+    const prior = releaseHistory.get(id)
+    return { id, expected, found, matched, state: !found.length ? 'unreported' : matched ? 'matched' : 'mismatched',
+      ...(prior && { priorImplicitRelease: { sdkRun: '50095760285', webRun: '48216440709', ...prior } }) }
   })
   const bookmark = existsSync(resolve(game, nativeFile)) ? read(nativeFile) : undefined
   const complete = sdk.state === 'observed' && sdk.exitCode === 0 && sdk.commit === manifest.commit && !!bookmark?.length &&
@@ -73,7 +83,7 @@ if (process.argv[2] === 'prepare') {
   const bookmark = read(nativeFile)
   assert.equal(sha(bookmark), native.bookmarkSha256)
   const { headless } = await import('../helpers/headless.ts')
-  const results: { mode: string; id: string; observed: string; expected: string; matched: boolean }[] = []
+  const results: { mode: string; id: string; observed: string; expected: string; original?: string[]; matched: boolean }[] = []
   const cleanup: string[] = []
   for (const mode of ['source', 'bytecode']) {
     const entries = Object.fromEntries(Object.keys(kagFiles).map((name) => [name, read(name)]))
@@ -84,7 +94,8 @@ if (process.argv[2] === 'prepare') {
       await session.start()
       for (const [id, expected] of Object.entries(kagExpected)) {
         const observed = await session.evaluate(`kagObserve("${id}")`), original = native.results.find((r) => r.id === id)?.found
-        results.push({ mode, id, observed, expected, matched: original?.length === 1 && original[0] === observed && expected === observed })
+        results.push({ mode, id, observed, expected, original,
+          matched: original?.length === 1 && original[0] === observed && expected === observed })
       }
       const id = 'import-original-bookmark', expected = 'Alice|1|Alice|live|1|Alice|live|finished|0|1'
       const observed = await session.evaluate(`kagResumePoint(Scripts.evalStorage("${nativeFile}"))`)
