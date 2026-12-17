@@ -11,6 +11,7 @@ import { largeVideoGame } from '../helpers/large-video-game.ts'
 import { largeVideoDisc } from '../helpers/large-video-disc.ts'
 import { installVideoSourceObservation, observeVideoSources } from '../helpers/video-source-observation.ts'
 import { temporaryMovieDirectory } from '../../src/backends/files/temporary-movies.ts'
+import { temporaryMovieDatabase } from '../../src/backends/files/indexeddb-movies.ts'
 import { pointerPixel } from '../helpers/pointer-pixel.ts'
 
 const game = String.raw`
@@ -30,14 +31,54 @@ button.onClick=function(){
 report();
 `
 
-// Only raw sectors and compressed files require an actual writable OPFS
-// profile. Keep contiguous file/XP3/ISO playback in an ephemeral context.
+async function denyMovieStorage(page: Page, denial: 'directory' | 'writer') {
+  const target = denial === 'directory' ? "navigator.storage, 'getDirectory'" :
+    "FileSystemFileHandle.prototype, 'createSyncAccessHandle'"
+  const failure = `Object.defineProperty(${target}, {value:async()=>{
+    throw new DOMException('Denied movie ${denial}', 'NotAllowedError')
+  }});`
+  await page.context().route('**/assets/session.worker-*.js*', async (route) => {
+    const response = await route.fetch()
+    if (!response.ok()) throw new Error('Missing hosted session worker script')
+    await route.fulfill({ response, headers: { ...response.headers(), 'cache-control': 'no-store' },
+      body: failure + '\n' + await response.text() })
+  })
+}
+
+function indexedInventory(page: Page) {
+  return page.evaluate((name) => new Promise<{ movies: number; offsets: number[] }>((resolve, reject) => {
+    const request = indexedDB.open(name)
+    request.onupgradeneeded = () => request.transaction!.abort()
+    request.onerror = () => reject(request.error)
+    request.onsuccess = () => {
+      const db = request.result, transaction = db.transaction(['movies', 'parts'])
+      const movies = transaction.objectStore('movies').getAllKeys(), parts = transaction.objectStore('parts').getAllKeys()
+      transaction.onabort = () => { db.close(); reject(transaction.error) }
+      transaction.oncomplete = () => {
+        db.close()
+        const offsets = parts.result.map((key) => Array.isArray(key) && key[0] === movies.result[0] ? Number(key[1]) : -1)
+        resolve({ movies: movies.result.length, offsets })
+      }
+    }
+  }), temporaryMovieDatabase)
+}
+
+// Keep the strict OPFS checks, force each setup failure in its own profile
+// and also exercise the original unmodified ephemeral contexts.
 const stagedTest = mergeTests(test, profileTest)
-for (const mode of ['loose', 'xp3', 'disc', 'raw-cue', 'deflated-zip']) for (const backend of ['asyncify', 'jspi']) {
-  const staged = mode === 'raw-cue' || mode === 'deflated-zip'
-  const title = `${backend}/${mode}: play a two-track movie whose packets and index are past 144 MiB`
+const cases = [
+  ['loose', 'direct'], ['xp3', 'direct'], ['disc', 'direct'],
+  ['raw-cue', 'opfs'], ['deflated-zip', 'opfs'],
+  ['raw-cue', 'indexed'], ['deflated-zip', 'indexed'],
+  ['raw-cue', 'ephemeral'], ['deflated-zip', 'ephemeral'],
+] as const
+for (const [mode, storage] of cases) for (const backend of ['asyncify', 'jspi']) {
+  const staged = storage !== 'direct', ephemeral = storage === 'ephemeral'
+  const variant = ephemeral || storage === 'indexed' ? mode + '-' + storage : mode
+  const title = `${backend}/${variant}: play a two-track movie whose packets and index are past 144 MiB`
   const scenario = async ({ page }: { page: Page }, info: TestInfo) => {
     info.setTimeout(120000)
+    if (storage === 'indexed') await denyMovieStorage(page, mode === 'raw-cue' ? 'directory' : 'writer')
     await installVideoAudioProbe(page)
     await installVideoSourceObservation(page)
     await installVideoSeekRegistrations(page)
@@ -66,16 +107,32 @@ for (const mode of ['loose', 'xp3', 'disc', 'raw-cue', 'deflated-zip']) for (con
         await page.locator('#project-mode').selectOption('auto')
         await page.locator('#files').setInputFiles(join(directory, 'Release.zip'))
       } else await page.locator('#files').setInputFiles(asset.paths)
-      await expect.poll(async () => (await observeVideoSources(page)).opens.length, { timeout: staged ? 70000 : 30000 }).toBe(1)
+      await expect.poll(async () => (await observeVideoSources(page)).opens.length > 0 || await page.locator('#logs .error').count() > 0,
+        { timeout: staged ? 70000 : 30000 }).toBe(true)
+      expect(await page.locator('#logs .error').allTextContents()).toEqual([])
       const sources = await observeVideoSources(page)
       observations.push(sources)
       expect(sources.dropped).toBe(0)
       expect(sources.opens).toHaveLength(1)
       expect(sources.opens[0]).toMatchObject({ kind: 'blob', buffered: false, bytes: asset.size })
-      if (staged) {
-        const sizes = await temporarySizes()
+      const block = 1024 * 1024
+      const expectedParts = { movies: 1, offsets: Array.from({ length: Math.ceil(asset.size / block) }, (_, i) => i * block) }
+      let indexed = storage === 'indexed'
+      if (storage === 'opfs' || ephemeral) {
+        const sizes = await temporarySizes().catch((error) => {
+          if (!ephemeral) throw error
+          observations.push({ unavailableDirectory: String(error) })
+          return []
+        })
         observations.push({ temporaryFilesAtOpen: sizes })
-        expect(sizes).toEqual([asset.size])
+        indexed = ephemeral && !sizes.length
+        if (!indexed) expect(sizes).toEqual([asset.size])
+      }
+      if (indexed) {
+        const parts = await indexedInventory(page)
+        observations.push({ indexedAtOpen: parts })
+        expect(parts).toEqual(expectedParts)
+        if (storage === 'indexed' && mode === 'deflated-zip') expect(await temporarySizes()).toEqual([])
       }
       await expect(page.getByText('cutscene:0|2|2|0|0|64|48|1000|pause', { exact: true })).toBeVisible({ timeout: 30000 })
       const picture = async (alternate: boolean) => {
@@ -118,6 +175,7 @@ for (const mode of ['loose', 'xp3', 'disc', 'raw-cue', 'deflated-zip']) for (con
       await pressButton()
       await expect(page.getByText('cutscene:1|2|2|1|1|80|60|3000|pause', { exact: true })).toBeVisible({ timeout: 30000 })
       await picture(true)
+      if (indexed) expect(await indexedInventory(page)).toEqual(expectedParts)
       if ((await page.locator('#sound-toggle').textContent()) === '开启声音') await page.locator('#sound-toggle').click()
       await pressButton()
       await expect(page.getByText('cutscene-playing', { exact: true })).toBeVisible()
@@ -135,7 +193,8 @@ for (const mode of ['loose', 'xp3', 'disc', 'raw-cue', 'deflated-zip']) for (con
       if (staged) {
         await pressButton()
         await expect(page.getByText('cutscene-closed', { exact: true })).toBeVisible()
-        await expect.poll(temporarySizes).toEqual([])
+        if (indexed) await expect.poll(() => indexedInventory(page)).toEqual({ movies: 0, offsets: [] })
+        else await expect.poll(temporarySizes).toEqual([])
       }
       await page.locator('#stop').press('Enter')
       await expect(page.locator('#status')).toHaveText('待机')
@@ -146,12 +205,12 @@ for (const mode of ['loose', 'xp3', 'disc', 'raw-cue', 'deflated-zip']) for (con
       expect(errors).toEqual([])
     } finally {
       try {
-        await info.attach('large-cutscene', { body: JSON.stringify({ mode, backend, observations, errors,
+        await info.attach('large-cutscene', { body: JSON.stringify({ mode, variant, backend, observations, errors,
           registrations: await observeVideoSeekRegistrations(page),
           media: await observeVideoMedia(page), logs: await page.locator('#logs').innerText() }), contentType: 'application/json' })
       } finally { await rm(directory, { recursive: true, force: true }) }
     }
   }
-  if (staged) stagedTest(title, scenario)
+  if (staged && !ephemeral) stagedTest(title, scenario)
   else test(title, scenario)
 }

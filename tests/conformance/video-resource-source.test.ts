@@ -7,6 +7,7 @@ import { join } from 'node:path'
 import { BlobSource, inflate } from '../../src/backends/files/blob-source.ts'
 import { importSources } from '../../src/backends/files/import-resources.ts'
 import { prepareVideoBlob } from '../../src/backends/files/video-source.ts'
+import { TemporaryMovieFiles } from '../../src/backends/files/temporary-movies.ts'
 import { PortVideoBackend } from '../../src/backends/video/port-backend.ts'
 import { PausableTimeouts } from '../../src/backends/shared/pausable-timeouts.ts'
 import { ExecutionCancelled } from '../../src/engine/scheduler/control.ts'
@@ -188,6 +189,52 @@ test('source leases enforce aggregate buffered bytes, maximum borrowed size and 
     await assert.rejects(f.backend.prepareSource(oversized, controls().control), /source budget/)
     assert.equal(f.backend.inspectSources().preparations, 0)
   } finally { c.cancel(); gate.resolve(new Uint8Array(1024 * 1024)); for (const lease of leases) lease.release(); await f.close() }
+})
+
+test('staged movies stay charged through the last host release and the storage deletion commit', { timeout: 30000 }, async (t) => {
+  const f = port(async () => undefined), size = videoSourceLimits.bufferedBytes + 1
+  const resource = (size: number): Resource => ({
+    name: 'movie.mp4', size, read: neverRead, source: { size, read: neverRead },
+  })
+  const next = resource(videoSourceLimits.borrowedBytes - size + 1)
+  const started = deferred<void>(), deletion = deferred<void>(), reachedStorage = new Error('Reservation accepted')
+  let releases = 0
+  // Browser tests own the actual OPFS and IndexedDB operations. Hold the
+  // deletion here so the host acknowledgement cannot race the budget check.
+  t.mock.method(TemporaryMovieFiles.prototype, 'stage', async (source: { size: number }) => {
+    if (source.size === next.size) throw reachedStorage
+    assert.equal(source.size, size)
+    const block = new Blob([new Uint8Array(1024 * 1024)])
+    return {
+      blob: new File([...Array<Blob>(128).fill(block), Uint8Array.of(17)], 'temporary.mp4'),
+      async release() { releases++; started.resolve(); await deletion.promise },
+    }
+  })
+  const attempt = () => f.backend.prepareSource(next, controls().control)
+  try {
+    const prepared = await f.backend.prepareSource(resource(size), controls().control)
+    assert.equal(prepared.bytes.buffered, false)
+    assert.equal(prepared.bytes.blob.size, size)
+    for (const id of [1, 2]) await f.backend.command(opening(prepared.bytes, id))
+    prepared.release()
+    const [one, two] = f.requests
+    assert(one?.holdSource && two?.holdSource)
+    assert.notEqual(one.serial, two.serial)
+    const drop = (serial: number) => f.channel.port2.postMessage({ type: 'sourceReleased', serial })
+    drop(two.serial); drop(two.serial); drop(two.serial + 100)
+    await f.backend.command({ op: 'close', id: 2, epoch: 1 })
+    assert.equal(releases, 0)
+    await assert.rejects(attempt(), /preparation budget/)
+    drop(one.serial)
+    await started.promise
+    assert.equal(releases, 1)
+    await assert.rejects(attempt(), /preparation budget/)
+    deletion.resolve()
+    await new Promise<void>((resolve) => setImmediate(resolve))
+    await assert.rejects(attempt(), (error) => error === reachedStorage)
+    assert.deepEqual(f.backend.inspectSources(), { preparations: 0, bufferedBytes: 0, metadataBytes: 0 })
+  } finally { deletion.resolve(); await f.close() }
+  assert.equal(releases, 1)
 })
 
 test('a real Blob crosses the video port with its exact metadata, bytes and buffered provenance', { timeout: 60000 }, async () => {

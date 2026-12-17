@@ -2,6 +2,8 @@
 
 本项目的测试和可执行验证探测统一在 GitHub 托管 runner 上运行。本地只进行开发与代码检查，不运行 Node 测试、Playwright、专项探测或 `npm run check`，也不使用本机 self-hosted runner。
 
+第 243 批在 `large-cutscene` 中分别检查 OPFS、拒绝文件写入后的 IndexedDB 和浏览器默认临时会话。用 `indexed-movie-storage-result` 核对跨块读取与异常退出回收，用 `game-chapter-and-media.tap` 核对影片释放通知和存储预算。[243 验收和第 233 至 236 批补收](decisions/243-temporary-movie-storage.md)
+
 第 242 批在 `game-cd-speaker-layout.tap`、`disc-layout.json` 和浏览器录音中核对光盘声道。实数有 396 个历史对照及 340 个新样本，分别检查 `scale-*.json` 和 `frontier-*.json`。字典释放顺序另见 `game-register-lifetime.tap`。[242 验收和第 230 至 233 批补收](decisions/242-disc-speakers-and-decimal-limits.md)
 
 第 241 批用 `tjs-integers-native.log` 核对整数运算，用 `integer/native.json` 与 `integer/web.json` 对照原版、脚本和存档。查看 `game-route-flags.tap`、两份原版 KAG 书签和浏览器重开后的画面，分别确认条件编译、跨章节返回和选中路线。[241 验收和第 227 至 230 批补收](decisions/241-integer-flags-and-conditional-scripts.md)

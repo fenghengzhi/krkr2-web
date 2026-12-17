@@ -1,6 +1,7 @@
 import type { ByteSource } from '../../engine/ports/storage.ts'
 import type { VideoSourceControl } from '../../engine/ports/video.ts'
 import { ExecutionCancelled } from '../../engine/scheduler/control.ts'
+import { createIndexedMovie, recoverIndexedMovies } from './indexeddb-movies.ts'
 import type { LibraryWriter } from './opfs-library.ts'
 
 export const temporaryMovieDirectory = 'krkr2-web-temporary-movies-v1'
@@ -8,34 +9,56 @@ const generatedName = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[
 const lockName = (name: string) => temporaryMovieDirectory + '/' + name
 type MovieFile = Omit<FileSystemFileHandle, 'createSyncAccessHandle'> & { createSyncAccessHandle(): Promise<LibraryWriter> }
 
+interface TemporaryMovie {
+  write(bytes: Uint8Array, offset: number): number | Promise<number>
+  finish(size: number): Promise<File>
+  discard(): Promise<void>
+}
+
+// A terminated worker releases its Web Locks. A live movie in another
+// tab must survive recovery, including one that is still being written.
+async function reclaim(key: unknown, discard: (name: string) => Promise<void>) {
+  if (typeof key !== 'string' || !generatedName.test(key)) return
+  await navigator.locks.request(lockName(key), { ifAvailable: true }, async (lock) => {
+    if (lock) await discard(key)
+  })
+}
+
 async function remove(directory: FileSystemDirectoryHandle, name: string) {
   try { await directory.removeEntry(name) }
   catch (error) { if (!(error instanceof DOMException && error.name === 'NotFoundError')) throw error }
 }
 
 async function openDirectory() {
-  if (!globalThis.navigator?.storage?.getDirectory || !navigator.locks)
-    throw new Error('Large range-backed movies require browser file storage and Web Locks')
-  let directory: FileSystemDirectoryHandle
-  try {
-    const root = await navigator.storage.getDirectory()
-    directory = await root.getDirectoryHandle(temporaryMovieDirectory, { create: true })
-  } catch (error) {
-    throw new Error('无法打开大型影片的临时目录。请在普通浏览窗口中允许本站使用存储空间，并检查剩余磁盘空间。' +
-      String(error), { cause: error })
-  }
-  // A terminated game worker releases its Web Locks. Another tab may still
-  // be playing or writing a different movie in this same origin.
-  for await (const name of (directory as FileSystemDirectoryHandle & { keys(): AsyncIterable<string> }).keys()) {
-    if (generatedName.test(name))
-      await navigator.locks.request(lockName(name), { ifAvailable: true }, async (lock) => {
-        if (lock) await remove(directory, name)
-      })
-  }
+  const root = await navigator.storage.getDirectory()
+  const directory = await root.getDirectoryHandle(temporaryMovieDirectory, { create: true })
+  for await (const key of (directory as FileSystemDirectoryHandle & { keys(): AsyncIterable<string> }).keys())
+    await reclaim(key, (name) => remove(directory, name))
+  // Storage permissions are independent. An optional sweep must not disable
+  // a working file system. The next fallback will retry before writing.
+  try { await recoverIndexedMovies(reclaim) } catch { /* IndexedDB unavailable */ }
   return directory
 }
 
-async function copyMovie(source: ByteSource, size: number, writer: LibraryWriter, control: VideoSourceControl, check: () => void) {
+function localMovie(directory: FileSystemDirectoryHandle, name: string, handle: MovieFile, writer: LibraryWriter): TemporaryMovie {
+  let closed = false
+  return {
+    write: (bytes, at) => writer.write(bytes, { at }),
+    async finish(size) {
+      writer.flush()
+      if (writer.getSize() !== size) throw new Error('Temporary movie size mismatch')
+      closed = true
+      writer.close()
+      return handle.getFile()
+    },
+    async discard() {
+      try { if (!closed) writer.close() }
+      finally { await remove(directory, name) }
+    },
+  }
+}
+
+async function copyMovie(source: ByteSource, size: number, movie: TemporaryMovie, control: VideoSourceControl, check: () => void) {
   for (let offset = 0; offset < size;) {
     await control.checkpoint()
     check()
@@ -44,7 +67,8 @@ async function copyMovie(source: ByteSource, size: number, writer: LibraryWriter
     check()
     if (!(bytes instanceof Uint8Array) || bytes.length !== length) throw new Error('Video resource returned an invalid range')
     for (let at = 0; at < length;) {
-      const count = writer.write(bytes.subarray(at), { at: offset + at })
+      const count = await movie.write(bytes.subarray(at), offset + at)
+      check()
       if (!Number.isSafeInteger(count) || count <= 0 || count > length - at) throw new Error('Incomplete temporary movie write')
       at += count
       if (at < length) { await control.checkpoint(); check() }
@@ -59,14 +83,36 @@ export class TemporaryMovieFiles {
   private closed = false
   private cleanupError?: unknown
 
+  // Choose the backing store before consuming a single input byte. Read,
+  // integrity, quota and flush failures during a copy must never replay it.
+  private async create(name: string, check: () => void): Promise<TemporaryMovie> {
+    let directory: FileSystemDirectoryHandle | undefined, handle: MovieFile | undefined
+    try {
+      this.directory ??= openDirectory().catch((error) => { this.directory = undefined; throw error })
+      directory = await this.directory
+      handle = await directory.getFileHandle(name, { create: true }) as MovieFile
+      if (!handle.createSyncAccessHandle) throw new Error('No synchronous file writer')
+      return localMovie(directory, name, handle, await handle.createSyncAccessHandle())
+    } catch (error) {
+      if (directory && handle) await remove(directory, name)
+      check()
+      try { return await createIndexedMovie(name, reclaim) }
+      catch (fallback) {
+        check()
+        throw new AggregateError([error, fallback],
+          '无法打开大型影片的临时存储。请在普通浏览窗口中允许本站使用存储空间，并检查剩余磁盘空间。' +
+          ' OPFS ' + String(error) + ' / IndexedDB ' + String(fallback), { cause: error })
+      }
+    }
+  }
+
   async stage(source: ByteSource, control: VideoSourceControl, signal: AbortSignal): Promise<{ blob: File; release(): Promise<void> }> {
     if (this.closed) throw new ExecutionCancelled()
     const size = source.size
-    this.directory ??= openDirectory().catch((error) => { this.directory = undefined; throw error })
-    const directory = await this.directory
     control.check()
     signal.throwIfAborted()
-    if (this.closed) throw new ExecutionCancelled()
+    if (!globalThis.navigator?.locks)
+      throw new Error('暂存大型影片需要 Web Locks。请使用支持此功能的浏览器并在安全上下文中打开游戏。')
     const name = crypto.randomUUID()
     let end!: () => void, ended = false
     const lifetime = new Promise<void>((resolve) => { end = resolve })
@@ -77,26 +123,21 @@ export class TemporaryMovieFiles {
     signal.addEventListener('abort', release, { once: true })
     const work = navigator.locks.request(lockName(name), async () => {
       check()
-      const handle = await directory.getFileHandle(name, { create: true }) as MovieFile
+      const movie = await this.create(name, check)
       try {
-        if (!handle.createSyncAccessHandle) throw new Error('Large range-backed movies require writable browser file storage in the game worker')
-        const writer = await handle.createSyncAccessHandle()
-        try {
-          // A provider can still be waiting on network IO when the game exits.
-          // Its continuation checks ended before touching the closed writer.
-          await Promise.race([copyMovie(source, size, writer, control, check), lifetime])
-          check()
-          writer.flush()
-          if (writer.getSize() !== size) throw new Error('Temporary movie size mismatch')
-        } finally { writer.close() }
-        const file = await handle.getFile()
+        check()
+        // A provider can still be waiting on network IO when the game exits.
+        // Its continuation checks ended before touching the closed writer.
+        await Promise.race([copyMovie(source, size, movie, control, check), lifetime])
+        check()
+        const file = await movie.finish(size)
         check()
         if (file.size !== size || size !== source.size) throw new Error('Temporary movie source size changed')
         signal.removeEventListener('abort', release)
         publish(file)
         await lifetime
       } finally {
-        try { await remove(directory, name) }
+        try { await movie.discard() }
         catch (error) { this.cleanupError ??= error; throw error }
       }
     }).catch(fail).finally(() => {

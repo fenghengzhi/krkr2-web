@@ -18,13 +18,22 @@ self.onmessage = async () => {
     const control = { check() {}, async checkpoint() {}, onCancel: () => () => {} }
     const signal = new AbortController().signal
     phase = 'deniedMovieDirectory'
-    let denied = '', preservedCause = false
+    let denied = '', preservedCause = false, deniedReads = 0
     const failure = new DOMException('storage unavailable', 'UnknownError')
+    const unavailable = new DOMException('database unavailable', 'SecurityError')
     const storage = navigator.storage, original = Object.getOwnPropertyDescriptor(storage, 'getDirectory')
+    const open = Object.getOwnPropertyDescriptor(indexedDB, 'open')
     Object.defineProperty(storage, 'getDirectory', { configurable: true, value: async () => { throw failure } })
-    try { await first.stage(source, control, signal) }
-    catch (error) { denied = String(error); preservedCause = error instanceof Error && error.cause === failure }
+    Object.defineProperty(indexedDB, 'open', { configurable: true, value: () => { throw unavailable } })
+    try { await first.stage({ size: 3, read: async () => { deniedReads++; return input } }, control, signal) }
+    catch (error) {
+      denied = String(error)
+      preservedCause = error instanceof AggregateError && error.cause === failure &&
+        error.errors[0] === failure && error.errors[1] === unavailable
+    }
     finally {
+      if (open) Object.defineProperty(indexedDB, 'open', open)
+      else Reflect.deleteProperty(indexedDB, 'open')
       if (original) Object.defineProperty(storage, 'getDirectory', original)
       else Reflect.deleteProperty(storage, 'getDirectory')
     }
@@ -61,7 +70,7 @@ self.onmessage = async () => {
     finish(input)
     phase = 'closeMovieStores'
     await Promise.all([first.close(), second.close()])
-    self.postMessage({ denied, preservedCause, live: recovery.includes(a.blob.name) && recovery.includes(b.blob.name),
+    self.postMessage({ denied, preservedCause, deniedReads, live: recovery.includes(a.blob.name) && recovery.includes(b.blob.name),
       orphan: recovery.includes(abandoned), count: recovery.length, preserved, shortRead, cancellation, afterCancellation })
   } catch (error) {
     self.postMessage({ phase, error: String(error) })
