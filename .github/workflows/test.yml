@@ -1607,7 +1607,8 @@ jobs:
           node --import tsx --test --test-concurrency=2 --test-reporter=tap \
             tests/conformance/distribution.test.ts tests/conformance/boot-project.test.ts tests/conformance/disc-distribution.test.ts \
             tests/conformance/boot-disc-patches.test.ts tests/integration/boot-disc-patches.test.ts \
-            tests/conformance/wave-conditional-unit.test.ts tests/integration/packaged-patches.test.ts \
+            tests/conformance/wave-conditional-unit.test.ts tests/conformance/conditional-prefetch.test.ts \
+            tests/integration/packaged-patches.test.ts \
             tests/integration/wave-conditional-unit.test.ts | tee out/ci/game-patches-and-conditional-music.tap
       - name: Read libcdio's original Nero music and XA data images
         if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
@@ -1632,13 +1633,14 @@ jobs:
             tests/integration/sound-lifetime.test.ts tests/integration/session-checkpoints.test.ts \
             tests/integration/video-checkpoints.test.ts tests/conformance/legacy-video-port.test.ts \
             | tee out/ci/game-event-cleanup.tap
-      - name: Check JSPI label delivery while a player changes the music
+      - name: Check JSPI music changes, label delivery and saved Ogg playback
         if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
         env:
           KRKR_WAVE_VARIANT: jspi
         run: |
           node --experimental-wasm-jspi --import tsx --test --test-reporter=tap \
-            tests/integration/wave-label-burst.test.ts | tee out/ci/game-wave-labels-jspi.tap
+            tests/integration/wave-label-burst.test.ts tests/integration/vorbis-chain.test.ts \
+            | tee out/ci/game-wave-labels-jspi.tap
       - name: Verify primary ISO code pages and chapters across a disc change
         if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
         run: |

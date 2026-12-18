@@ -164,6 +164,21 @@ function readSliExpression(name: string) {
       !Number.isInteger(literal) || literal < 0 || literal > 0x7fffffff) return undefined
   return { index, operator, indirect, literal }
 }
+/** Reading a branch never runs a label expression. The decoder, interpolator
+ * and speculative page reader all use the same link priority and predicate. */
+export function matchesSliLink(link: LoopLink, flags: readonly number[], looping: boolean): boolean {
+  if (link.whenLooping && !looping) return false
+  if (link.variable === -1 || link.condition === 'no') return true
+  const value = flags[link.variable] ?? 0
+  switch (link.condition) {
+    case 'eq': return value === link.reference
+    case 'ne': return value !== link.reference
+    case 'gt': return value > link.reference
+    case 'ge': return value >= link.reference
+    case 'lt': return value < link.reference
+    case 'le': return value <= link.reference
+  }
+}
 export function applySliExpression(flags: number[], name: string): boolean {
   const expression = readSliExpression(name)
   if (!expression) return false

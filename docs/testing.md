@@ -2,6 +2,8 @@
 
 本项目的测试和可执行验证探测统一在 GitHub 托管 runner 上运行。本地只进行开发与代码检查，不运行 Node 测试、Playwright、专项探测或 `npm run check`，也不使用本机 self-hosted runner。
 
+第 291 批在 `game-patches-and-conditional-music.tap` 检查迟到的分支读取、两声道、标签和错误处理。在 `game-vorbis-speakers.tap` 和 `game-wave-labels-jspi.tap` 核对两种暂停顺序、存档和重开后的播放位置。游戏库查看 `music-bookmark`、两份 `music.ksd` 和实际录音。[291 托管证据](decisions/291-conditional-music-bookmarks.md)
+
 第 290 批核对 `game-swap-discs.json` 的制盘摘要、`game-swap-discs.tap` 和 `game-swap-discs-jspi.tap` 的同名章节、双光驱和中途换盘，以及 `game-device-files.tap` 的文件确认。浏览器查看 `retained-disc-selector`、`chapter-disc-results`、两次启动的截图和书签。游戏专项作业时限改为 15 分钟，之前中断的影片步骤单独限 10 分钟。[290 证据与待核对场景](decisions/290-reloading-disc-chapters.md)
 
 第 289 批核对 `game-event-cleanup.tap`、`game-wave-labels-jspi.tap` 的点击换曲与标签顺序，`game-text-units.tap` 和 `game-text-units-jspi.tap` 的原生返回，以及 `game-lettering-and-openings.tap` 的暂停和首帧。浏览器对照 `wave-mask-observations`、`switch-opening-retry`、`movie-open-playback`、`movie-choice-observations` 和混合画面的采样值。[289 报告与待核对场景](decisions/289-wave-labels-and-paused-movies.md)

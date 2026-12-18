@@ -7,7 +7,7 @@
 import type { LoopLink, PcmAccess, WaveAsset } from '../ports/audio.ts'
 import type { AudioFilterBudget, FilterPcmSource } from './audio-filter-chain.ts'
 import { WaveSegmentQueue } from './audio-segments.ts'
-import { applySliExpression } from '../../formats/audio/sli.ts'
+import { applySliExpression, matchesSliLink } from '../../formats/audio/sli.ts'
 import { fillWaveCrossfade } from './wave-crossfade.ts'
 
 const lowerBound = <T>(items: T[], position: number, key: (item: T) => number): number => {
@@ -75,31 +75,12 @@ export class FilteredWaveSource implements FilterPcmSource {
     if (frames > budget.sourceFrames) throw new Error('Audio filter source-read budget exceeded')
     budget.sourceFrames -= frames
   }
-  private match(link: LoopLink): boolean {
-    if (link.whenLooping && !this.looping()) return false
-    if (link.variable === -1 || link.condition === 'no') return true
-    const value = this.flags[link.variable] ?? 0
-    switch (link.condition) {
-      case 'eq':
-        return value === link.reference
-      case 'ne':
-        return value !== link.reference
-      case 'gt':
-        return value > link.reference
-      case 'ge':
-        return value >= link.reference
-      case 'lt':
-        return value < link.reference
-      case 'le':
-        return value <= link.reference
-    }
-  }
   private nearest(position: number, ignoreConditions = false): LoopLink | undefined {
     const links = this.asset.loops.links
     for (let i = lowerBound(links, position, (link) => link.from); i < links.length; i++) {
       this.step()
       const link = links[i]!
-      if (ignoreConditions || this.match(link)) return link
+      if (ignoreConditions || matchesSliLink(link, this.flags, this.looping())) return link
     }
     return undefined
   }

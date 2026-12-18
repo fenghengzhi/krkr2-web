@@ -29,7 +29,7 @@ import {
 import { FilteredWaveSource, filteredWaveSourceMemoryBytes } from './filtered-wave-source.ts'
 import { phaseVocoderMemoryBytes, validatePhaseVocoderParameters } from './phase-vocoder.ts'
 import { StreamPcm, streamPageFrames, streamPagesPerVoice, streamRequestsPerVoice, streamPcmReservation } from './stream-pcm.ts'
-import { applySliExpression } from '../../formats/audio/sli.ts'
+import { applySliExpression, matchesSliLink } from '../../formats/audio/sli.ts'
 import { waveAudioGains } from './wave-audio.ts'
 import { validateWaveBuffers, wavePrefetchFrames, waveStartupUnits, waveUnitFrames } from './wave-buffers.ts'
 import { convertWaveOutput } from './wave-output.ts'
@@ -714,6 +714,7 @@ export class AudioMixer {
     voice.preparedSeek = undefined
     voice.stream?.finishPlaybackSeek()
     voice.filterSource!.setPosition(position)
+    this.prefetchStream(voice)
   }
   private primeWaveSeek(voice: Voice, position: number, preparation?: number): boolean {
     try {
@@ -752,28 +753,6 @@ export class AudioMixer {
     voice.filterChain.setBudget(budget)
     return voice.filterChain
   }
-  private match(voice: Voice, link: LoopLink): boolean {
-    if (link.whenLooping && !voice.settings.looping) return false
-    const value = voice.flags[link.variable] ?? 0,
-      reference = link.reference
-    if (link.variable === -1) return true
-    switch (link.condition) {
-      case 'no':
-        return true
-      case 'eq':
-        return value === reference
-      case 'ne':
-        return value !== reference
-      case 'gt':
-        return value > reference
-      case 'ge':
-        return value >= reference
-      case 'lt':
-        return value < reference
-      case 'le':
-        return value <= reference
-    }
-  }
   private link(voice: Voice): LoopLink | undefined {
     if (voice.linkDirty) {
       voice.linkDirty = false
@@ -784,7 +763,7 @@ export class AudioMixer {
         i < links.length;
         i++
       ) {
-        if (this.match(voice, links[i]!)) {
+        if (matchesSliLink(links[i]!, voice.flags, voice.settings.looping)) {
           voice.link = links[i]
           break
         }
@@ -1000,6 +979,14 @@ export class AudioMixer {
       return
     }
     if (voice.sourcePipeline && !sequential) {
+      if (voice.decodeUnitFrames && voice.filterSource) {
+        // The audible cursor can trail the decoder by four complete units,
+        // or belong to another phrase after a paused seek. Warm the next
+        // Decode and one more unit while the current PCM is still playing.
+        stream.prefetchConditional(voice.filterSource.position, 2 * voice.decodeUnitFrames,
+          voice.settings.looping, voice.flags)
+        return
+      }
       // A plain Smooth source can jump in its very first Decode block.
       // Leave capacity for both crossfade ranges instead of filling the
       // remaining slots with speculative pages from the abandoned phrase.

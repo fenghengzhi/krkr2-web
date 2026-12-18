@@ -82,9 +82,35 @@ function chainMenu(){
 }
 `
 
-export function vorbisChainFiles(binary: boolean, menu = false) {
-  const pack = xp3Fixture({ 'opening.ogg': loadVorbisChain().bytes, 'opening.ogg.sli': cues }, { compressed: true })
-  return { 'music.xp3': pack.bytes, 'opening.tjs': program, 'startup.tjs': (binary
+function game(binary: boolean, source: string, sli: string, start: string) {
+  const pack = xp3Fixture({ 'opening.ogg': loadVorbisChain().bytes, 'opening.ogg.sli': sli }, { compressed: true })
+  return { 'music.xp3': pack.bytes, 'opening.tjs': source, 'startup.tjs': (binary
     ? 'Scripts.compileStorage("opening.tjs",System.dataPath+"opening.cjs",false,true,false);Scripts.execStorage(System.dataPath+"opening.cjs");'
-    : 'Scripts.execStorage("opening.tjs");') + (menu ? 'chainMenu();' : '') }
+    : 'Scripts.execStorage("opening.tjs");') + start }
+}
+
+export function vorbisChainFiles(binary: boolean, menu = false) {
+  return game(binary, program, cues, menu ? 'chainMenu();' : '')
+}
+
+// Both starts park the device at the same audible sample. Only the first
+// start redirects future Decode calls. The bookmark stores one integer,
+// so reopening must play the bridge that the live queue skipped.
+export function vorbisBookmarkFiles(binary: boolean) {
+  return game(binary, program + String.raw`
+function chainBook(){
+ var slot=System.dataPath+"music.ksd",again=Storages.isExistentStorage(slot);
+ var cue=again?Scripts.evalStorage(slot)[0]:47520;
+ chainMusic.open("music.xp3>opening.ogg");chainMusic.flags[0]=3;
+ chainMusic.samplePosition=cue;chainMusic.paused=true;chainMusic.play();
+ if(!again){chainMusic.samplePosition=95520;cue=chainSave();}
+ global.chainWindow=new Window();chainWindow.caption="Continue music";chainWindow.setInnerSize(240,64);
+ var root=new Layer(chainWindow,null);chainWindow.add(root);root.setSize(240,64);root.holdAlpha=false;
+ root.fillRect(0,0,240,64,again?0xff335577:0xff205030);
+ root.drawText(10,12,"Play from "+cue,0xffffff);
+ root.onClick=function(){global.chainMusic.paused=false;global.Debug.message("chain-listening");};
+ chainWindow.visible=true;
+ Debug.message("chain-book:"+int(again)+":"+cue+":"+chainMusic.samplePosition+":"+chainMusic.history.count);
+}
+`, cues + "Label {Position=80000;Name='bridge';}\n", 'chainBook();')
 }
