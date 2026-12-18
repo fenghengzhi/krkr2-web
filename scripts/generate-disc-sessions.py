@@ -19,7 +19,8 @@ destination = root / "sessions"
 destination.mkdir(exist_ok=True)
 report = {
     "commit": os.environ["GITHUB_SHA"], "run": os.environ["GITHUB_RUN_ID"],
-    "attempt": os.environ["GITHUB_RUN_ATTEMPT"], "commands": [], "images": [], "complete": False,
+    "attempt": os.environ["GITHUB_RUN_ATTEMPT"], "commands": [], "images": [], "directories": [],
+    "kernelComplete": False, "isoinfoComplete": False, "complete": False,
 }
 
 
@@ -47,19 +48,57 @@ def master(directory, output, label, *options):
 
 
 def inspect(image, lba, expected):
-    # -T tells isoinfo to read the descriptor set of the selected session
-    # while resolving directory and file extents from the start of the disc.
-    reader = ["isoinfo", "-i", image, "-J", "-T", lba]
+    # Use the same ordinary Joliet invocation as the boot ISO at LBA 0.
+    # Only an appended descriptor set needs the multisession offset.
+    reader = ["isoinfo", *(["-T", lba] if lba else []), "-i", image, "-J"]
     listing = run(*reader, "-f")
-    paths = {line.split(";", 1)[0].lower(): line for line in listing.decode(errors="replace").splitlines()}
-    results = {}
+    entries = listing.decode(errors="replace").splitlines()
+    record = {"lba": lba, "listing": entries, "isoinfo": {}, "kernel": {}}
+    report["directories"].append(record)
+    paths = {}
+    for entry in entries:
+        name = entry.removesuffix(";1").lower()
+        if name in paths:
+            raise ValueError(f"Ambiguous Joliet path {name} at sector {lba}")
+        paths[name] = entry
     for name, original in expected.items():
-        path = paths["/" + name.lower()]
+        path = paths.get("/" + name.lower())
+        if path is None:
+            record.setdefault("unlisted", []).append(name)
+            continue
         payload = run(*reader, "-x", path)
+        record["isoinfo"][name] = digest(payload)
         if payload != original:
             raise ValueError(f"Independent readback differs for {path}")
-        results[name] = digest(payload)
-    return results
+
+    # Read the *unchanged complete image* via the kernel as well. Select
+    # the descriptor sector without shifting any earlier file extents.
+    # norock forces the Joliet names even though genisoimage -M needs -R.
+    hashes = {name: digest(data) for name, data in expected.items()}
+    mount = Path(tempfile.mkdtemp(prefix="krkr-joliet-"))
+    try:
+        options = f"loop,ro,nosuid,nodev,noexec,norock,utf8,sbsector={lba}"
+        run("sudo", "-n", "mount", "-t", "iso9660", "-o", options, image, mount)
+        try:
+            record["mount"] = json.loads(run("findmnt", "-J", "--mountpoint", mount))
+            [volume] = record["mount"]["filesystems"]
+            if volume["fstype"] != "iso9660" or "ro" not in volume["options"].split(","):
+                raise ValueError(f"Not a read-only ISO mount at sector {lba}")
+            for name, original in expected.items():
+                payload = (mount / name).read_bytes()
+                record["kernel"][name] = digest(payload)
+                if payload != original:
+                    raise ValueError(f"Kernel readback differs for {name} at sector {lba}")
+        finally:
+            run("sudo", "-n", "umount", mount)
+    finally:
+        # Never recursively remove a directory if unmounting failed.
+        if not mount.is_mount():
+            mount.rmdir()
+    record["isoinfoComplete"] = record["isoinfo"] == hashes
+    record["kernelComplete"] = record["kernel"] == hashes
+    print(json.dumps(record), flush=True)
+    return hashes
 
 
 def author(mode, work):
@@ -123,7 +162,12 @@ try:
     for mode in ("source", "bytecode"):
         with tempfile.TemporaryDirectory() as temp:
             author(mode, Path(temp))
-    report["complete"] = True
+    directories = report["directories"]
+    for key in ("kernelComplete", "isoinfoComplete"):
+        report[key] = len(directories) == 3 and all(row[key] for row in directories)
+    report["complete"] = report["kernelComplete"] and report["isoinfoComplete"]
+    if not report["complete"]:
+        raise ValueError("Incomplete independent Joliet readback, see directories in manifest.json")
 except Exception as error:
     report["error"] = str(error)
     raise

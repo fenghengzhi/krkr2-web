@@ -11,6 +11,23 @@ import { discSessions } from '../helpers/disc-sessions.ts'
 import { sessionLayout as layout, sessionSource as input } from '../helpers/session-sources.ts'
 
 const hash = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex')
+test('isoinfo and Linux read back the same project in each original and appended Joliet directory', () => {
+  const { manifest } = discSessions(false, 'ETNF')
+  const expected = [{ lba: 0, readback: manifest.original }, ...manifest.images]
+  assert.equal(manifest.directories.length, expected.length)
+  for (const [index, { lba, readback }] of expected.entries()) {
+    const record = manifest.directories[index]!
+    assert.equal(record.lba, lba)
+    assert.deepEqual(record.kernel, readback)
+    assert.equal(record.kernelComplete, true)
+    assert.deepEqual(record.isoinfo, readback, JSON.stringify({ lba, listing: record.listing }))
+    assert.equal(record.isoinfoComplete, true)
+  }
+  assert.equal(manifest.kernelComplete, true)
+  assert.equal(manifest.isoinfoComplete, true)
+  assert.equal(manifest.complete, true)
+})
+
 for (const format of ['CCD', 'full CCD', 'DAOX', 'DAOI', 'ETNF', 'ETN2'] as const)
   for (const binary of [false, true]) test(`${format} ${binary ? 'CD Extra' : 'appended chapter'} reads old and new extents from the latest Joliet namespace`, async t => {
     const game = discSessions(binary, format), { row } = game, reads: number[][] = [],

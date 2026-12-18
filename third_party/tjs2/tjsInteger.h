@@ -29,11 +29,11 @@ namespace TJS::IntegerMath {
         return b == -1 ? 0 : a % b;
     }
 
-    // The stock Win32 runtime takes a signed 32-bit count. Its 64-bit
-    // shifts exhaust the value at 64. Model negative counts as short
-    // shifts based on the observed 1 << -1 == 2147483648 in 2.32r2.
+    // 2.32r2 distinguishes 127 (exhausted), 255 (31) and 256 (0).
+    // The signed low byte selects the short, long or exhausted case.
+    // Only the low five bits participate in a short shift.
     constexpr tjs_int32 ShiftCount(tTVInteger count) {
-        const auto n = static_cast<tjs_int32>(count);
+        const auto n = static_cast<tjs_int8>(count);
         return n < 0 ? (n & 31) : n;
     }
     constexpr tTVInteger ShiftLeft(tTVInteger value, tTVInteger count) {

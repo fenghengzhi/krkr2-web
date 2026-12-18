@@ -34,36 +34,63 @@ for (const writer of ['asyncify', 'jspi'] as const) {
         const files: Record<string, string> = writing
           ? { ...routeFlagFiles, 'route.tjs': source, 'startup.tjs': integerStartup(true) }
           : { ...routeFlagFiles, 'startup.tjs': 'System.exitOnNoWindowStartup=false;Scripts.execStorage(System.dataPath+"route.cjs");' }
-        const { session } = await headless(files, { createRuntime: kernels[variant], saveStore })
+        const { session, logs } = await headless(files, { createRuntime: kernels[variant], saveStore })
         const failures: unknown[] = []
+        let exported: SaveFile[] | undefined
+        let phase = 'startup'
+        const branch = async (operation: string, expected: string) => {
+          phase = operation
+          // Report the original TJS exception before it crosses the VM as
+          // an opaque object. Every error string still fails the comparison.
+          const observed = await session.evaluate(`(function(){
+            try{return ${operation};}catch(e){return "exception:"+e.message;}
+          })()`)
+          t.diagnostic(JSON.stringify({ variant, writing, operation, expected, observed }))
+          // A bad slot should not hide the other branch or the durable bytes.
+          try { assert.equal(observed, expected, operation) } catch (error) { failures.push(error) }
+        }
         try {
           await session.start()
           assert.equal(session.snapshot().backend, variant)
           if (kind === 'branches') {
             if (writing) for (const [name, code, binary] of slots)
-              assert.equal(await session.evaluate(`flagSave(System.dataPath+"${name}.kdt",${code},${binary})`), flagExpected(code).split('|')[1])
+              await branch(`flagSave(System.dataPath+"${name}.kdt",${code},${binary})`, flagExpected(code).split('|')[1]!)
             for (const [name, code] of [...slots].reverse())
-              assert.equal(await session.evaluate(`flagLoad(System.dataPath+"${name}.kdt")`), flagExpected(code))
+              await branch(`flagLoad(System.dataPath+"${name}.kdt")`, flagExpected(code))
           } else {
+            phase = 'shift calculations and reloaded values'
             if (writing) assert.equal(await session.evaluate('routeWrite(System.dataPath+"words",shiftResults(),true)'), String(expected.length))
             checkNumbers(await session.evaluate('routeCheck(shiftResults())'))
             for (const suffix of ['.tjs', '-restored.tjs', '.bin'])
               checkNumbers(await session.evaluate(`routeCheck(Scripts.evalStorage(System.dataPath+"words${suffix}"))`))
           }
-          const saved = session.exportSaves()
-          const compiled = saved.find(file => file.path === 'savedata/route.cjs')
+          phase = 'export'
+          exported = session.exportSaves().map(file => ({ path: file.path, bytes: file.bytes.slice() }))
+          t.diagnostic(JSON.stringify({ variant, kind, writing, files: fingerprint(exported) }))
+          const compiled = exported.find(file => file.path === 'savedata/route.cjs')
           assert(compiled)
           assert.equal(Buffer.from(compiled.bytes).toString('ascii', 0, 4), 'TJS2')
-          if (writing) original = saved.map(file => ({ path: file.path, bytes: file.bytes.slice() }))
-          else assert.deepEqual(fingerprint(saved), fingerprint(original))
-          t.diagnostic(JSON.stringify({ variant, kind, writing, files: fingerprint(saved) }))
-        } catch (error) { failures.push(error) }
+          if (writing) original = exported
+          else assert.deepEqual(fingerprint(exported), fingerprint(original))
+        } catch (error) {
+          t.diagnostic(JSON.stringify({ variant, writing, kind, phase, failure: String(error), logs: logs.slice(-6) }))
+          failures.push(error)
+          if (writing && !exported) {
+            try { exported = session.exportSaves() } catch (error) { failures.push(error) }
+          }
+        }
         try {
           await session.stop()
           assert.equal(session.snapshot().handles, 0)
           assert(Object.values(session.inspectOwnership()).every(count => count === 0))
-          assert.deepEqual(fingerprint(await saveStore.load()), fingerprint(original))
-        } catch (error) { failures.push(error) }
+          const durable = fingerprint(await saveStore.load())
+          if (failures.length && writing) t.diagnostic(JSON.stringify({ variant, partialWrite: durable }))
+          if (!writing) assert.deepEqual(durable, fingerprint(original))
+          else if (exported) assert.deepEqual(durable, fingerprint(exported))
+        } catch (error) {
+          t.diagnostic(JSON.stringify({ variant, writing, kind, phase: 'cleanup', failure: String(error) }))
+          failures.push(error)
+        }
         if (failures.length === 1) throw failures[0]
         if (failures.length) throw new AggregateError(failures, 'Route transfer or cleanup failed', { cause: failures[0] })
       }

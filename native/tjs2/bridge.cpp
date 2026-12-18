@@ -822,7 +822,10 @@ static tjs_error readKagCallFrame(const tTJSVariant& source, tTJSVariant* result
         switch(field.kind) {
             case Kind::Text: converted = ttstr(value); break;
             case Kind::Integer: converted = static_cast<tjs_int>(value); break;
-            case Kind::Boolean: converted = static_cast<tjs_int>(static_cast<bool>(value)); break;
+            // A mutable variant also converts to iTJSDispatch2*. That
+            // non-const overload can win before the conversion to bool.
+            // A stored lineBufferUsing is normally the integer 0 or 1.
+            case Kind::Boolean: converted = static_cast<tjs_int>(value.operator bool()); break;
         }
         const auto written = output->PropSet(TJS_MEMBERENSURE | TJS_IGNOREPROP, field.name, nullptr,
                                              &converted, output.get());

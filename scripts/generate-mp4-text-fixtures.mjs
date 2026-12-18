@@ -38,7 +38,11 @@ for (const fragmented of [false, true]) {
     run('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-y', '-i', source, '-f', 'srt', '-i', captionFile,
       ...(!fragmented ? ['-f', 'ffmetadata', '-i', chapterFile] : []),
       '-map', '0:v:0', '-map', '0:a:0', '-map', '1:s:0', ...(fragmented ? ['-map', '0:v:1'] : []),
-      '-map', '0:a:1', '-map_metadata', '-1', '-map_chapters', fragmented ? '-1' : '2',
+      // A bare -map_metadata -1 also turns off chapter metadata in
+      // FFmpeg 6.1. Preserve the chapter titles from input 2 while
+      // suppressing automatic global and stream metadata separately.
+      '-map', '0:a:1', '-map_metadata:g', '-1', '-map_metadata:s', '-1',
+      '-map_chapters', fragmented ? '-1' : '2',
       '-metadata:s:a:0', 'title=Original', '-metadata:s:a:1', 'title=Dubbed', '-metadata:s:s:0', 'title=Dialogue',
       '-metadata:s:s:0', 'language=eng', '-disposition:s:0', '0', '-c', 'copy', '-c:s', 'mov_text',
       '-movflags', fragmented ? '+empty_moov+omit_tfhd_offset+frag_keyframe' : '+faststart', name])
@@ -51,6 +55,9 @@ for (const fragmented of [false, true]) {
         !(audio[0].index < texts[0].index && texts[0].index < audio[1].index))
       throw new Error('Missing or reordered movie tracks')
     const chapters = metadata.chapters ?? []
+    report.chapterReadback ??= {}
+    report.chapterReadback[name] = chapters
+    save()
     if (chapters.length !== (fragmented ? 0 : 2) || chapters.some((chapter, i) =>
       chapter.tags.title !== titles[i] || Number(chapter.start_time) !== i * 3 || Number(chapter.end_time) !== (i + 1) * 3))
       throw new Error('Chapter markers changed during independent muxing')

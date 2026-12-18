@@ -51,14 +51,23 @@ export const kagNoticeExpected: Readonly<Record<string, string>> = {
 
 export const kagNoticeSource = String.raw`
 class TraceReader extends KAGParser {
- var rows=[],mode,held;
+ var rows=[],mode,held,journal=false;
  function TraceReader(id){super.KAGParser();mode=id;ignoreCR=true;}
- function onScenarioLoaded(name){rows.add("loaded:"+name);}
- function onLabel(name,page){rows.add("label:"+name);}
- function onScript(body,name,line){rows.add("script:"+name+":"+line);}
- function onCall(t){rows.add("call:"+t.target);return true;}
- function onReturn(t){rows.add("return:"+callStackDepth);return true;}
- function onAfterReturn(){rows.add("after:"+callStackDepth);if(mode=="trace-start")debugLevel=tkdlVerbose;}
+ function note(value){rows.add(value);if(journal)Debug.message("kag-callback:"+value);}
+ function onScenarioLoaded(name){
+  note("loaded:"+name);
+  // 2.32r2 exposes the parser callbacks but no Debug.addLoggingHandler.
+  // In the shared run make the two changes at the loaded callback instead.
+  if(journal && mode=="trace-level")debugLevel=tkdlNone;
+  if(journal && mode=="trace-reload" && name=="trace-direct.ks"){
+   debugLevel=tkdlNone;loadScenario("trace-start.ks");
+  }
+ }
+ function onLabel(name,page){note("label:"+name);}
+ function onScript(body,name,line){note("script:"+name+":"+line);}
+ function onCall(t){note("call:"+t.target);return true;}
+ function onReturn(t){note("return:"+callStackDepth);return true;}
+ function onAfterReturn(){note("after:"+callStackDepth);if(mode=="trace-start")debugLevel=tkdlVerbose;}
  function observe(line){
   var message=line.substr(9);
   if(message=="================================================================================"){
@@ -77,7 +86,7 @@ class TraceReader extends KAGParser {
  function scene(){
   var row=getNextTag();
   if(row===void || row.tagname!="scene")throw new Exception("Missing scene");
-  rows.add(row.place);
+  note(row.place);
  }
  function run(){
   switch(mode){
@@ -103,7 +112,7 @@ class TraceReader extends KAGParser {
     try{callLabel("*nowhere");}catch(e){rows.add(e.message);}
     rows.add(callStackDepth);break;
    case "trace-assignment":
-    var source=new KAGParser();
+    var source=new global.KAGParser();
     source.debugLevel=tkdlNone;source.ignoreCR=true;source.loadScenario("trace-home.ks");
     rows.add(source.getNextTag().place);
     assign(source incontextof %[]);
@@ -135,4 +144,26 @@ function kagNoticeObserve(id){
  try{result=p.run();}catch(e){Debug.removeLoggingHandler(observer);invalidate p;throw e;}
  Debug.removeLoggingHandler(observer);invalidate p;return result;
 }
+function kagNoticeJournal(id){
+ var p=new TraceReader(id),result;
+ p.journal=true;
+ Debug.message("kag-start:"+id);
+ try{result=p.run();}catch(e){result="error:"+e.message;}
+ Debug.message("kag-end:"+id);
+ invalidate p;return result;
+}
 `
+
+// Callback results for the stock and Web file-logging runs. The probe
+// separately compares the complete interleaved engine and callback lines.
+export const kagJournalExpected: Readonly<Record<string, string>> = {
+  'trace-cross-file': 'loaded:trace-home.ks|label:*gate|call:*dock|loaded:trace-port.ks|label:*dock|PORT|return:1|loaded:trace-home.ks|after:0|HOME',
+  'trace-start': 'loaded:trace-start.ks|label:*sub|return:1|loaded:trace-start.ks|after:0|HOME',
+  'trace-direct': 'loaded:trace-direct.ks|label:*sub|return:1|after:0|label:*out|PIER',
+  'trace-macro': 'loaded:trace-macro.ks|label:*gate|script:trace-macro.ks:7|FERRY|[scene place=%place][macropop]',
+  'trace-level': '1|loaded:trace-start.ks|loaded:trace-start.ks|0|HOME|-1',
+  'trace-reload': 'loaded:trace-direct.ks|loaded:trace-start.ks|HOME',
+  'trace-label-cache': kagNoticeExpected['trace-label-cache']!,
+  'trace-arguments': kagNoticeExpected['trace-arguments']!,
+  'trace-assignment': kagNoticeExpected['trace-assignment']!,
+}

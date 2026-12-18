@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { kagControlSource, kagExpected, kagFiles } from '../helpers/kag-scenarios.ts'
+import { kagJournalExpected, kagNoticeExpected } from '../helpers/kag-notifications.ts'
 import { releaseCases, releaseExpected, releaseSource } from './tag-release.ts'
 
 assert.equal(process.env.GITHUB_ACTIONS, 'true')
@@ -16,6 +17,31 @@ const nativeFile = 'native-bookmark.tjs'
 const routes = ['flags-east', 'flags-west', 'return-frame-ticket']
 const controlsFile = 'kag-controls.tjs'
 const controlsSource = kagControlSource + '\n' + releaseSource
+assert.deepEqual(Object.keys(kagJournalExpected).sort(), Object.keys(kagNoticeExpected).sort())
+const shared = { ...kagExpected, ...kagJournalExpected }
+const observe = (id: string) => Object.hasOwn(kagJournalExpected, id)
+  ? `kagNoticeJournal("${id}")` : `kagObserve("${id}")`
+const importing = (expression: string) => `(function(){
+  try{return ${expression};}catch(e){return "exception:"+e.message;}
+})()`
+
+// The 2.32r2 executable has Debug.startLogToFile but no script logging
+// handlers. Require the actual ordered engine messages between the same
+// markers in both engines. Preserve spaces, including those on separators.
+function readJournal(bytes: Uint8Array) {
+  const lines = new TextDecoder('utf-16le').decode(bytes).split(/\r?\n/)
+    .map(line => line.replace(/^\d{2}:\d{2}:\d{2} /, ''))
+  return Object.keys(kagJournalExpected).map(id => {
+    const start = 'kag-start:' + id, end = 'kag-end:' + id
+    const first = lines.indexOf(start), last = lines.indexOf(end)
+    const messages = first >= 0 && last > first ? lines.slice(first + 1, last) : []
+    const complete = first >= 0 && last > first && first === lines.lastIndexOf(start) && last === lines.lastIndexOf(end) &&
+      messages.some(message => message.startsWith('kag-callback:')) &&
+      (id !== 'trace-cross-file' || (messages.includes('trace-home.ks : call stack depth before calling : 0') &&
+        messages.includes('trace-home.ks : returned to : *gate line offset 2')))
+    return { id, complete, messages }
+  })
+}
 const releaseFile = 'dictionary-release.txt'
 // Historical observations are diagnostic only. Both implicit-release cases
 // still require the same exact cross-engine result as the other controls.
@@ -39,7 +65,9 @@ if (process.argv[2] === 'prepare') {
     // Keep authored controls out of startup's initial compilation unit. A
     // syntax error is then recorded after the minimal journal is installed.
     `try{Scripts.execStorage("${controlsFile}");mark("setup:end");`,
-    ...Object.keys(kagExpected).map((id) => `mark("control:begin:${id}");record("${id}|"+kagObserve("${id}"));mark("control:end:${id}");`),
+    'try{Debug.logLocation=Storages.extractStoragePath(Storages.getPlacedPath("startup.tjs"));Debug.startLogToFile(true);}catch(e){mark("console-error:"+e.message);}',
+    'try{mark("logging-handler:"+typeof Debug.addLoggingHandler);}catch(e){mark("logging-handler-error:"+e.message);}',
+    ...Object.keys(shared).map((id) => `mark("control:begin:${id}");record("${id}|"+${observe(id)});mark("control:end:${id}");`),
     'mark("bookmark:begin");',
     `var bookmark=kagSavePoint();(Dictionary.saveStruct incontextof bookmark)("${nativeFile}");`,
     'mark("bookmark:end");record("done");',
@@ -70,7 +98,7 @@ if (process.argv[2] === 'prepare') {
   const progressRaw = existsSync(resolve(game, 'native-progress.txt')) ? read('native-progress.txt') : Buffer.alloc(0),
     progress = progressRaw.toString(progressRaw[0] === 255 && progressRaw[1] === 254 ? 'utf16le' : 'utf8')
       .replace(/^\ufeff/, '').trimEnd().split(/\r?\n/).filter(Boolean)
-  const results = Object.entries(kagExpected).map(([id, expected]) => {
+  const results = Object.entries(shared).map(([id, expected]) => {
     const found = lines.filter((line) => line.startsWith(id + '|')).map((line) => line.slice(id.length + 1))
     const matched = found.length === 1 && found[0] === expected
     const prior = releaseHistory.get(id)
@@ -91,11 +119,16 @@ if (process.argv[2] === 'prepare') {
       complete: !!observed && /^0\|(0\|[01]|1\|1)\|1$/.test(observed) }
   })
   const dictionaryComplete = rows.length === dictionary.length && dictionary.every(row => row.complete)
-  const complete = sdk.state === 'observed' && sdk.exitCode === 0 && sdk.commit === manifest.commit && !!bookmark?.length &&
+  const consoleFile = 'krkr.console.log'
+  const log = existsSync(resolve(game, consoleFile)) ? read(consoleFile) : Buffer.alloc(0)
+  const traces = readJournal(log)
+  const complete = sdk.state === 'observed' && sdk.exitCode === 0 && sdk.commit === manifest.commit &&
+    sdk.run === process.env.GITHUB_RUN_ID && !!bookmark?.length &&
     lines.length === results.length + 2 && lines[0] === 'start' && lines.at(-1) === 'done' && results.every((r) => r.matched) &&
+    traces.every(trace => trace.complete) &&
     dictionaryComplete && dictionary.every(row => row.matched) && routes.every(id => routeHashes[id])
-  save('comparison.json', { commit: manifest.commit, complete, results, observationsSha256: sha(raw), bookmarkSha256: bookmark && sha(bookmark),
-    routeHashes,
+  save('comparison.json', { commit: manifest.commit, run: sdk.run, complete, results, observationsSha256: sha(raw), bookmarkSha256: bookmark && sha(bookmark),
+    routeHashes, traces, consoleSha256: sha(log),
     dictionary, dictionaryComplete, dictionarySha256: sha(journal), stages: ['before clear', 'after clear', 'after reuse', 'after compact'],
     progress, progressSha256: sha(progressRaw), lastPhase: progress.at(-1),
     unreported: results.filter((result) => result.state === 'unreported').map((result) => result.id),
@@ -103,19 +136,32 @@ if (process.argv[2] === 'prepare') {
   assert(complete, 'Incomplete original SDK scenario or bookmark observations')
 } else if (process.argv[2] === 'web') {
   const native = JSON.parse(readFileSync(resolve(output, 'comparison.json'), 'utf8')) as {
-    commit: string; complete: boolean; bookmarkSha256?: string; results: { id: string; found: string[] }[]
-    routeHashes: Record<string, string | null>
+    commit: string; run: string; complete: boolean; bookmarkSha256?: string; results: { id: string; found: string[] }[]
+    routeHashes: Record<string, string | null>; traces: ReturnType<typeof readJournal>; consoleSha256: string
     dictionary: { id: string; observed?: string; complete: boolean }[] }
   assert.equal(native.commit, process.env.GITHUB_SHA)
+  assert.equal(native.run, process.env.GITHUB_RUN_ID)
   assert.equal(JSON.parse(readFileSync('out/ci/build-info.json', 'utf8')).commit, native.commit)
-  const bookmark = read(nativeFile)
-  assert.equal(sha(bookmark), native.bookmarkSha256)
+  const bookmark = existsSync(resolve(game, nativeFile)) ? read(nativeFile) : undefined
+  if (bookmark) assert.equal(sha(bookmark), native.bookmarkSha256)
   const { headless } = await import('../helpers/headless.ts')
   const results: { mode: string; id: string; observed: string; expected: string; original?: string[]; matched: boolean }[] = []
   const dictionary: { mode: string; id: string; observed?: string; original?: string; error?: string; matched: boolean }[] = []
+  const traces: { mode: string; id: string; messages: string[]; matched: boolean }[] = []
+  const consoleSha256: Record<string, string> = {}
+  const webHandlers: { mode: string; id: string; observed: string; expected: string; matched: boolean }[] = []
+  const log = existsSync(resolve(game, 'krkr.console.log')) ? read('krkr.console.log') : Buffer.alloc(0)
+  assert.equal(sha(log), native.consoleSha256)
+  assert.deepEqual(readJournal(log), native.traces)
   const cleanup: string[] = [], failures: { mode: string; error: string }[] = []
+  const publish = (complete = false) => save('web-comparison.json', {
+    commit: native.commit, run: native.run, complete, bookmarkSha256: bookmark && sha(bookmark),
+    results, traces, consoleSha256, webHandlers, dictionary, cleanup, failures,
+  })
+  publish()
   for (const mode of ['source', 'bytecode']) {
     const entries = Object.fromEntries(Object.keys(kagFiles).map((name) => [name, read(name)]))
+    if (bookmark) entries[nativeFile] = bookmark
     // Keep original files separate from bookmarks created by the Web VM.
     for (const id of routes) {
       if (!native.routeHashes[id]) continue
@@ -123,25 +169,47 @@ if (process.argv[2] === 'prepare') {
       assert.equal(sha(bytes), native.routeHashes[id])
       entries['stock-' + id + '.tjs'] = bytes
     }
-    const { session } = await headless({ ...entries, [nativeFile]: bookmark, 'controls.tjs': controlsSource,
+    const { session } = await headless({ ...entries, 'controls.tjs': controlsSource,
       'startup.tjs': mode === 'source' ? 'Scripts.execStorage("controls.tjs");'
         : 'Scripts.compileStorage("controls.tjs","savedata/controls.cjs",false,true,false);Scripts.execStorage("savedata/controls.cjs");' })
     try {
       await session.start()
-      for (const [id, expected] of Object.entries(kagExpected)) {
-        const observed = await session.evaluate(`kagObserve("${id}")`), original = native.results.find((r) => r.id === id)?.found
+      await session.evaluate('Debug.startLogToFile(true)')
+      for (const [id, expected] of Object.entries(shared)) {
+        const observed = await session.evaluate(observe(id)), original = native.results.find((r) => r.id === id)?.found
         results.push({ mode, id, observed, expected, original,
           matched: original?.length === 1 && original[0] === observed && expected === observed })
       }
+      const outputLog = session.exportSaves().find(entry => entry.path === 'savedata/krkr.console.log')
+      if (outputLog) {
+        writeFileSync(resolve(output, 'web-' + mode + '.log'), outputLog.bytes)
+        consoleSha256[mode] = sha(outputLog.bytes)
+      }
+      for (const trace of readJournal(outputLog?.bytes ?? new Uint8Array())) {
+        const reference = native.traces.find(row => row.id === trace.id)
+        traces.push({ mode, ...trace, matched: trace.complete && reference?.complete === true &&
+          JSON.stringify(trace.messages) === JSON.stringify(reference.messages) })
+      }
+      // Keep every interactive handler case, including reentrant changes
+      // during logging, separate from the 2.32r2 common API comparison.
+      for (const [id, expected] of Object.entries(kagNoticeExpected)) {
+        const observed = await session.evaluate(`kagObserve("${id}")`)
+        webHandlers.push({ mode, id, observed, expected, matched: observed === expected })
+      }
       const id = 'import-original-bookmark', expected = 'Alice|1|Alice|live|1|Alice|live|finished|0|1'
-      const observed = await session.evaluate(`kagResumePoint(Scripts.evalStorage("${nativeFile}"))`)
-      results.push({ mode, id, observed, expected, matched: expected === observed })
+      try {
+        assert(bookmark?.length, 'Missing original bookmark ' + nativeFile)
+        const observed = await session.evaluate(importing(`kagResumePoint(Scripts.evalStorage("${nativeFile}"))`))
+        results.push({ mode, id, observed, expected, matched: expected === observed })
+      } catch (error) {
+        results.push({ mode, id, observed: String(error), expected, matched: false })
+      }
       for (const route of routes) {
         const file = 'stock-' + route + '.tjs', original = native.results.find(row => row.id === route)?.found
         try {
           assert(entries[file], 'Missing original bookmark ' + file)
           const restore = route === 'return-frame-ticket' ? 'tripImport' : 'flagLoad'
-          const value = await session.evaluate(`${restore}("${file}")`)
+          const value = await session.evaluate(importing(`${restore}("${file}")`))
           results.push({ mode, id: 'import-' + route, original, observed: value, expected: kagExpected[route],
             matched: original?.length === 1 && original[0] === value && value === kagExpected[route] })
         } catch (error) {
@@ -162,10 +230,14 @@ if (process.argv[2] === 'prepare') {
       failures.push({ mode, error: error instanceof Error ? error.stack ?? error.message : String(error) })
     } finally {
       try { await session.stop(); assert.equal(session.snapshot().handles, 0) } catch (error) { cleanup.push(String(error)) }
-      save('web-comparison.json', { commit: native.commit, bookmarkSha256: sha(bookmark), results, dictionary, cleanup, failures })
+      publish()
     }
   }
-  assert(native.complete && !failures.length && results.length === 2 * (Object.keys(kagExpected).length + 1 + routes.length) &&
+  const complete = native.complete && !failures.length && results.length === 2 * (Object.keys(shared).length + 1 + routes.length) &&
+    traces.length === Object.keys(kagJournalExpected).length * 2 && traces.every(row => row.matched) &&
+    webHandlers.length === Object.keys(kagNoticeExpected).length * 2 && webHandlers.every(row => row.matched) &&
     results.every((r) => r.matched) && dictionary.length === releaseCases.length * 2 &&
-    dictionary.every(row => row.matched) && !cleanup.length, 'KAG SDK and Web behavior differed')
+    dictionary.every(row => row.matched) && !cleanup.length
+  publish(complete)
+  assert(complete, 'KAG SDK and Web behavior differed')
 } else throw new Error('Expected prepare, native or web')

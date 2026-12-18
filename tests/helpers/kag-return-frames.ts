@@ -8,12 +8,14 @@ export const returnFiles = {
 }
 
 export const tripResult = 'WEST|9007199254741029|2|HILL|1|STATION|0|1,0|1'
+const bufferFlags = [0, 1, 0, 0, 0, 1, 1, 1, 1, 1, 1]
 export const returnExpected: Readonly<Record<string, string>> = {
   'return-frame-class': 's0,p0,s1,p1|1,1|2,0|' + tripResult,
   'return-frame-void': '1,1|' + tripResult,
   'return-frame-word': 's0,p0,s1,p1|1,1|2,0|' + tripResult,
   'return-frame-retry': 'stopped at pier|1|s0,p0,s1,p1|' + tripResult,
   'return-frame-ticket': tripResult,
+  'return-frame-buffer': bufferFlags.map((flag, i) => flag + ':' + bufferFlags[bufferFlags.length - 1 - i]).join(','),
 }
 
 export const returnSource = String.raw`
@@ -102,6 +104,16 @@ function returnFrameRun(id,p){
   return tripLoad(p,"return-frame-ticket.tjs");
  }
  d=tripStart(p);
+ if(id=="return-frame-buffer"){
+  var values=[0,1,void,null,"0","1",-1,0.25,[],%[],4294967296];
+  for(var i=0;i<values.count;i++){
+   d.callStack[0].lineBufferUsing=values[i];
+   d.callStack[1].lineBufferUsing=values[values.count-1-i];
+   p.restore(d);s=p.store();
+   seen.add(int(s.callStack[0].lineBufferUsing)+":"+int(s.callStack[1].lineBufferUsing));
+  }
+  return seen.join(",");
+ }
  if(id=="return-frame-void"){
   delete d.callStack[0].lineBuffer;d.callStack[1].lineBuffer=void;
   p.restore(d);s=p.store();

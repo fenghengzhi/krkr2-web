@@ -2623,12 +2623,12 @@ jobs:
         id: sdk_chromium
         if: ${{ !cancelled() && steps.prepare_sdk_consumers.outcome == 'success' }}
         run: npx playwright install --with-deps chromium
-      - name: Restore the SDK bookmark through the Chromium player
-        if: ${{ !cancelled() && steps.sdk_chromium.outcome == 'success' && hashFiles('out/verification/native-eri/kag/game/native-bookmark.tjs') != '' }}
+      - name: Restore SDK bookmarks and import both original route saves through the Chromium player
+        if: ${{ !cancelled() && steps.sdk_chromium.outcome == 'success' && hashFiles('out/verification/native-eri/kag/comparison.json') != '' }}
         env:
           KRKR_KAG_SDK_IMPORT: '1'
           PLAYWRIGHT_JSON_OUTPUT_NAME: out/verification/kag-bookmark-browser/results.json
-        run: npx playwright test tests/browser/kag-macro-bookmark.spec.ts tests/browser/kag-return-frames.spec.ts --project=chromium --output=out/verification/kag-bookmark-browser --reporter=list,json
+        run: npx playwright test tests/browser/kag-macro-bookmark.spec.ts tests/browser/kag-return-frames.spec.ts tests/browser/kag-route-flags.spec.ts --project=chromium --output=out/verification/kag-bookmark-browser --reporter=list,json
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         if: always()
         with:

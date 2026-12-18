@@ -8,7 +8,12 @@ interface Image {
   mode: 'source' | 'bytecode'; baseBytes: number; baseSha256: string; audioLba: number
   leadOut: number; lba: number; bytes: number; sha256: string; readback: Record<string, string>
 }
-interface Manifest { commit: string; run: string; complete: boolean; original: Record<string, string>; images: Image[] }
+interface Manifest {
+  commit: string; run: string; complete: boolean; kernelComplete: boolean; isoinfoComplete: boolean
+  original: Record<string, string>; images: Image[]
+  directories: { lba: number; listing: string[]; isoinfo: Record<string, string>; kernel: Record<string, string>
+    isoinfoComplete: boolean; kernelComplete: boolean }[]
+}
 
 const file = (name: string, buffer: Buffer) => ({ name, buffer, mimeType: 'application/octet-stream' })
 const hash = (buffer: Buffer) => createHash('sha256').update(buffer).digest('hex')
@@ -21,7 +26,9 @@ function load(binary: boolean) {
     base = binary ? Buffer.alloc(0) : readFileSync(new URL('base.iso', root)),
     update = readFileSync(new URL(mode + '.iso', root)),
     template = '5a1bdb7d33b7077a47ebfb889524c381216c44b65e8dc69d6c9cbb3453458644'
-  if (!manifest.complete || !row || manifest.images.length !== 2 ||
+  // The independent reader comparison requires both sets below. Keep the
+  // game tests runnable on kernel-verified images if isoinfo omits a name.
+  if (!manifest.kernelComplete || manifest.directories.length !== 3 || !row || manifest.images.length !== 2 ||
       (process.env.GITHUB_SHA && process.env.GITHUB_SHA !== manifest.commit) ||
       base.length !== row.baseBytes || hash(base) !== row.baseSha256 || update.length !== row.bytes ||
       hash(update) !== row.sha256 || manifest.original['DiscGame/data.xp3'] !== template ||
@@ -178,5 +185,5 @@ export function sessionMovieTracks(base: Buffer, update: Buffer, format: Session
 export function discSessions(binary: boolean, format: SessionFormat, zipped = false) {
   const data = load(binary)
   return { ...pack(data, format, zipped), row: data.row, audio: data.audio, marker: binary ? 'enhanced edition' : 'appended chapter',
-    manifest: { ...data.manifest, format, zipped, scope: 'Hosted genisoimage sessions and isoinfo readback, test-authored tracks and TOC' } }
+    manifest: { ...data.manifest, format, zipped, scope: 'Hosted genisoimage sessions with Linux Joliet readback and separate isoinfo evidence, test-authored tracks and TOC' } }
 }
