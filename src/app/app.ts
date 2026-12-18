@@ -25,7 +25,7 @@ import { createCddaSettings, parseCddaSettings, textEncodingLabels } from './cdd
 import { createLiveDiscControls } from './live-disc.ts'
 import type { CddaDisc } from '../engine/ports/cdda.ts'
 import { createSaveTransfer } from './save-transfer.ts'
-import { createSaveExport } from './save-export.ts'
+import { createSaveExport, saveStatusText } from './save-export.ts'
 import { createSavePicker } from './save-picker.ts'
 import { createNativeSaveZipPicker } from './native-save-zip.ts'
 import { createNativeSaveDrop } from './native-save-drop.ts'
@@ -313,9 +313,7 @@ export function mountApp(root: HTMLDivElement): void {
     saveExport?.update(player?.session, savesBusy, nativeSaves)
     el<HTMLButtonElement>('import-saves').disabled = savesBusy || !savesPaused
     el<HTMLButtonElement>('choose-native-save-folder').disabled = savesBusy || !savesPaused
-    setText(saveStatus, player && snapshot
-      ? `${snapshot.saveFiles} 个存档文件${snapshot.pendingSaves ? `，${snapshot.pendingSaves} 个等待保存。可先导出备份。` : '，已保存到此浏览器。导入前请暂停游戏。'}`
-      : idleSaveStatus)
+    setText(saveStatus, player && snapshot ? saveStatusText(snapshot) : idleSaveStatus)
     for (const id of ['choose-files', 'choose-folder', 'load-url', 'remote-kind', 'remote-url', 'remote-name'])
       el<HTMLInputElement>(id).disabled = busy
     if (snapshot) {
@@ -965,9 +963,9 @@ export function mountApp(root: HTMLDivElement): void {
     if (!source || !player) return
     el('expression').focus()
     log(`› ${source}`)
-    void player.session
-      .evaluate(source)
-      .then((value) => log(value))
-      .catch(report)
+    const owner = player
+    void owner.session.evaluateForConsole(source).catch(error => {
+      if (owner === player && !owner.session.isDisposed) report(error)
+    })
   })
 }

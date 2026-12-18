@@ -3,6 +3,8 @@ import test from 'node:test'
 import type { HostHandler } from '../../src/engine/script/runtime.ts'
 import { headless, loadHeadlessRuntime } from '../helpers/headless.ts'
 import { layerTransferCases, layerTransferSource, oldAlphaPositions } from '../helpers/layer-transfers.ts'
+import { layerOrderCases, layerOrderSource } from '../helpers/layer-order.ts'
+import { layerJournal, layerJournalIds, layerObservation } from '../helpers/layer-journal.ts'
 
 const variant = process.env.KRKR_TEXT_VARIANT ?? 'asyncify'
 if (variant !== 'asyncify' && variant !== 'jspi') throw new Error('Unexpected drawing VM')
@@ -66,6 +68,40 @@ function transferRepeat(){
  return transferPixel(7);
 }
 `
+
+for (const binary of [false, true]) {
+  test(variant + (binary ? '/bytecode' : '/source') + ': file-logged Layer trees and warnings agree with live handlers',
+    { timeout: 60000 }, async t => {
+      const { session } = await headless({
+        'startup.tjs': binary
+          ? 'Scripts.compileStorage("journal.tjs","savedata/journal.cjs",false,true,false);Scripts.execStorage("savedata/journal.cjs");'
+          : 'Scripts.execStorage("journal.tjs");',
+        'journal.tjs': 'Debug.startLogToFile(true);\n' + layerOrderSource + layerTransferSource,
+      }, { createRuntime: create })
+      try {
+        await session.start()
+        for (const id of layerJournalIds) {
+          const row = [...layerOrderCases, ...layerTransferCases].find(row => row.id === id)!
+          const status = await session.evaluate(layerObservation(id))
+          const log = session.exportSaves().find(item => item.path === 'savedata/krkr.console.log')
+          assert(log)
+          const evidence = layerJournal(log.bytes, id, status)
+          t.diagnostic(JSON.stringify({ id, ...evidence }))
+          assert.equal(evidence.observed, row.expected)
+          const method = id.startsWith('order-') ? 'layerOrderRun' : 'layerTransferRun'
+          assert.equal(await session.evaluate(`${method}("${id}")`), row.expected)
+          assert.equal(layerJournal(log.bytes, id, 'error').observed, undefined)
+          assert.equal(layerJournal(new Uint8Array(), id, status).observed, undefined)
+          assert.equal(layerJournal(Buffer.concat([log.bytes, log.bytes]), id, status).observed, undefined)
+        }
+        await session.evaluate('(layerTransferClose(),layerOrderClose())')
+      } finally {
+        await session.stop()
+        assert.equal(session.snapshot().handles, 0)
+        assert(Object.values(session.inspectOwnership()).every(n => n === 0))
+      }
+    })
+}
 
 for (const binary of [false, true]) for (const direct of [false, true]) {
   const label = [variant, binary ? 'bytecode' : 'source', direct ? 'direct' : 'suspendable'].join('/')

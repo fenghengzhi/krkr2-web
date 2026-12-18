@@ -11,6 +11,35 @@ async function backup(page: Page) {
   }
 }
 for (const backend of ['asyncify', 'jspi']) {
+  test(backend + ': the console retains the result after more game messages than the visible history', async ({ page }, info) => {
+    await page.goto('/?backend=' + backend)
+    test.skip(backend === 'jspi' && !await page.evaluate(() => 'Suspending' in WebAssembly), 'JSPI unavailable')
+    await page.locator('#files').setInputFiles({
+      name: 'startup.tjs', mimeType: 'text/plain', buffer: Buffer.from(`
+        System.exitOnNoWindowStartup=false;Debug.startLogToFile();
+        function burst(){
+          for(var i=0;i<256;i++)Debug.message("burst-row-"+i);
+          return "burst-result";
+        }
+        Debug.message("burst-ready");
+      `),
+    })
+    await expect(page.getByText('burst-ready', { exact: true })).toBeVisible()
+    await evaluate(page, 'burst()', 'burst-result')
+    const log = page.locator('#logs p span')
+    await expect(log).toHaveCount(200)
+    const rows = await log.allTextContents()
+    expect(rows.slice(0, -1)).toEqual(Array.from({ length: 199 }, (_, i) => 'burst-row-' + (57 + i)))
+    expect(rows.at(-1)).toMatch(/^test-result-\d+:burst-result$/)
+    const file = (await backup(page)).files.find(f => f.path === 'savedata/krkr.console.log')
+    const saved = Buffer.from(file!.base64, 'base64').toString('utf16le')
+    expect(saved.match(/burst-row-\d+/g)).toEqual(Array.from({ length: 256 }, (_, i) => 'burst-row-' + i))
+    expect(saved).not.toContain('burst-result')
+    await info.attach('console-burst', { body: JSON.stringify({ rows, saved }), contentType: 'application/json' })
+    await page.locator('#stop').click()
+    await expect(page.locator('#status')).toHaveText('待机')
+  })
+
   test(`${backend}: diagnostic-only database failures leave the game running and stopping available`, async ({
     page,
   }) => {
@@ -37,6 +66,7 @@ for (const backend of ['asyncify', 'jspi']) {
     )
     await evaluate(page, 'Debug.startLogToFile()', '')
     await expect(page.locator('#logs')).toContainText('日志提交失败')
+    await expect(page.locator('#save-status')).toContainText('仅有 1 个日志文件待写入')
     await expect(page.locator('#status')).toHaveText('运行中')
     await evaluate(page, 'counter+=1', '2')
     const saved = await backup(page)
@@ -168,7 +198,7 @@ Debug.message("debug-ready");
       )
     await page.locator('#evaluate').click()
     await expect(page.locator('#logs .error')).toContainText(['primary-browser-error'])
-    await expect(page.locator('#save-status')).toContainText('等待保存')
+    await expect(page.locator('#save-status')).toContainText('1 个等待保存，另有 1 个日志文件待写入')
     const saved = await backup(page)
     expect(saved.files.map((file) => file.path).sort()).toEqual([
       'savedata/keep.txt',

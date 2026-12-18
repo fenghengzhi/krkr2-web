@@ -43,6 +43,17 @@ test('index the real MP4 submission separately from the rounded playback clock b
   assert.equal(layerReadbackIsEarly({ ...timeline, times: [0, 10, 95, 300] }, 94, 300), false)
 })
 
+test('a rounded Firefox VFR submission waits for the actual sample even when both DOM clocks coincide', () => {
+  const variable = { times: [0, 1000 / 12, 250, 1000 / 3], duration: 500, frameDuration: 1000 / 12,
+    videoStreams: 1, audioStreams: 1 }
+  for (const clock of [83.332, 83.333, 83.3331]) assert(layerReadbackIsEarly(variable, clock, 83.333))
+  for (const clock of [1000 / 12, 83.334, 245.333, 250, NaN, -1])
+    assert.equal(layerReadbackIsEarly(variable, clock, 83.333), false)
+  assert.equal(layerReadbackIsEarly(variable, 83.333, 83.33), false)
+  assert.equal(layerReadbackIsEarly(variable, 83.333, 250), false)
+  assert.equal(layerReadbackIsEarly({ ...variable, times: [0, 1000 / 12, 1000 / 12] }, 83.333, 83.333), false)
+})
+
 test('copy after the compositor advances, with no synthetic updates and no delay for current pictures', () => {
   const { reader, requests, refresh } = scheduler(), images: string[] = []
   let bitmap = 'green'

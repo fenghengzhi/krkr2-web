@@ -177,6 +177,9 @@ export class SessionClient {
   evaluate(source: string) {
     return this.call('evaluate', source)
   }
+  evaluateForConsole(source: string) {
+    return this.call('evaluateForConsole', source)
+  }
   pause() {
     return this.call('pause')
   }

@@ -142,8 +142,8 @@ test('a second file write failing halfway through a restore rolls back both file
   await restore()
   await expect(page.locator('#logs')).toContainText('Second save write failed')
   await expect(page.locator('#logs')).not.toContainText('存档已导入')
-  expect(await exportSystemSaves(page)).toEqual(before)
-  const stored = await page.evaluate(async (gameId) => {
+  expect(await exportSystemSaves(page, 'paused')).toEqual(before)
+  const readStored = () => page.evaluate(async (gameId) => {
     const db = await new Promise<IDBDatabase>((resolve, reject) => {
       const open = indexedDB.open('krkr2-web', 1)
       open.onsuccess = () => resolve(open.result)
@@ -159,17 +159,29 @@ test('a second file write failing halfway through a restore rolls back both file
       })
     } finally { db.close() }
   }, before.gameId)
+  const stored = await readStored()
   expect(stored).toEqual(before.files)
   const writes = () => worker.evaluate(() => (self as unknown as { writes: string[] }).writes)
   const paths = backup.files.map((file) => file.path)
   expect(await writes()).toEqual(paths)
   await restore()
   await expect(page.locator('#logs')).toContainText('存档已导入')
-  expect(await exportSystemSaves(page)).toEqual(backup)
+  expect(await exportSystemSaves(page, 'paused')).toEqual(backup)
+  const committed = await readStored()
+  expect(committed).toEqual(backup.files)
   const attempts = await writes()
   expect(attempts).toEqual([...paths, ...paths])
+  await stopSystemPage(page, setup.errors)
+  await page.reload()
+  await page.locator('#files').setInputFiles(game)
+  await expect(page.getByText('persistent-count=5', { exact: true })).toBeVisible()
+  const reopened = await exportSystemSaves(page)
+  expect(reopened.gameId).toBe(before.gameId)
+  expect(reopened.files.map(file => file.path)).toEqual(paths)
+  expect(reopened.files[1]).toEqual(backup.files[1])
+  expect(await readStored()).toEqual(reopened.files)
   await info.attach('restore-rollback', {
-    body: JSON.stringify({ before, stored, attempts, backup }), contentType: 'application/json',
+    body: JSON.stringify({ before, stored, attempts, backup, committed, reopened }), contentType: 'application/json',
   })
   await stopSystemPage(page, setup.errors)
 })

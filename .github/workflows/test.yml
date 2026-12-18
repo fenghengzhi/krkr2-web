@@ -1387,7 +1387,7 @@ jobs:
           node --import tsx --test --test-concurrency=2 --test-reporter=tap \
             tests/conformance/immediate-integer.test.ts tests/conformance/immediate-state.test.ts \
             tests/conformance/text-metric-cache.test.ts tests/conformance/glyph-cache.test.ts \
-            tests/conformance/font-candidates.test.ts \
+            tests/conformance/font-candidates.test.ts tests/integration/layer-default-font.test.ts \
             tests/integration/kag-notifications.test.ts \
             tests/integration/kag-text-units.test.ts tests/integration/kag.test.ts \
             tests/integration/kag-entity-cursor.test.ts tests/integration/layer-transfers.test.ts | tee out/ci/game-text-units.tap
@@ -1408,7 +1408,7 @@ jobs:
             tests/conformance/glyph-resampling.test.ts tests/integration/glyph-resampling.test.ts \
             tests/integration/freetype.test.ts \
             tests/conformance/video-first-frame-recovery.test.ts tests/conformance/video-held-opening.test.ts \
-            tests/conformance/video-clock-presentation.test.ts \
+            tests/conformance/video-clock-presentation.test.ts tests/conformance/video-layer-readback.test.ts \
             tests/conformance/video-paused-seek.test.ts tests/conformance/video-private-opening.test.ts \
             tests/conformance/video-presentation-refresh.test.ts \
             tests/conformance/video.test.ts | tee out/ci/game-lettering-and-openings.tap
@@ -1493,6 +1493,7 @@ jobs:
             tests/conformance/native-saves.test.ts tests/conformance/native-save-drop.test.ts \
             tests/conformance/save-file-selection.test.ts tests/conformance/save-backup-directory.test.ts \
             tests/conformance/save-backup-exact.test.ts tests/conformance/indexeddb-connection.test.ts \
+            tests/conformance/debug-log.test.ts tests/integration/debug.test.ts tests/integration/vm-console.test.ts \
             tests/conformance/cdda-mixed.test.ts tests/integration/cdda-disc.test.ts \
             tests/conformance/mouse-event-order.test.ts tests/integration/decimal-reals.test.ts \
             | tee out/ci/game-split-saves-and-disc-audio.tap

@@ -213,6 +213,9 @@ for (const binary of [false, true]) for (const direct of [false, true])
   test(`${variant}/${binary ? 'bytecode' : 'source'}/${direct ? 'direct' : 'ordinary'}: repeated zero waits and resolved widths preserve the fast-forward page`,
     { timeout: 60000 }, async t => {
       const counts = { cached: 0, widths: 0, repeated: 0, intervals: 0, cells: 0, draws: 0 }, faces = new Set<string>()
+      // The first 32 letters use Font.height, the rest write the backing
+      // dictionary. A Real from the setter prevents packing the first half.
+      const hits = { setter: { cells: 0, widths: 0 }, dictionary: { cells: 0, widths: 0 } }
       const widths = new Map<string, number>(), story = 'AB'.repeat(32)
       const { session } = await headless({
         'skip.tjs': skipPage, 'speed.ks': story + '[done]',
@@ -253,12 +256,20 @@ for (const binary of [false, true]) for (const direct of [false, true])
           }
           if (direct) observe.immediateWidth = (...args) => {
             const width = handler.immediateWidth!(...args)
-            if (width !== undefined) counts.cached++
+            if (width !== undefined) {
+              counts.cached++
+              if (args[2].entries.height === 12n) hits.setter.widths++
+              if (args[2].entries.height === 16n) hits.dictionary.widths++
+            }
             return width
           }
           if (direct) observe.immediateText = (...args) => {
             const hit = handler.immediateText!(...args)
-            if (hit) counts.cells++
+            if (hit) {
+              counts.cells++
+              if (args[5].entries.height === 12n) hits.setter.cells++
+              if (args[5].entries.height === 16n) hits.dictionary.cells++
+            }
             return hit
           }
           return create(observe, control, options)
@@ -266,9 +277,10 @@ for (const binary of [false, true]) for (const direct of [false, true])
       })
       try {
         await session.start()
+        assert.equal(await session.evaluate('[typeof f.height,typeof f.__data.height,f.height].join("|")'), 'Integer|Integer|12')
         counts.intervals = counts.widths = counts.cached = counts.repeated = 0
         const start = performance.now(), value = await session.evaluate('skipPage()')
-        t.diagnostic(JSON.stringify({ variant, binary, direct, ms: performance.now() - start, ...counts }))
+        t.diagnostic(JSON.stringify({ variant, binary, direct, ms: performance.now() - start, ...counts, hits }))
         assert.equal(value, [1024, story, 16, 'done', 0, 1].join('|'))
         assert.deepEqual([...faces], ['serif'])
         assert.equal(counts.cached + counts.widths, 64)
@@ -277,6 +289,10 @@ for (const binary of [false, true]) for (const direct of [false, true])
         if (direct) {
           assert(counts.cells >= 56 && counts.draws >= 4)
           assert(counts.cached >= 56 && counts.widths >= 4)
+          for (const half of Object.values(hits)) {
+            assert(half.cells >= 28 && half.cells <= 30)
+            assert(half.widths >= 28 && half.widths <= 30)
+          }
           assert(counts.repeated >= 60 && counts.intervals >= 2)
         } else assert.deepEqual(counts, { cached: 0, widths: 64, repeated: 0, intervals: 66, cells: 0, draws: 64 })
         assert.equal(session.inspectOwnership().kagOperations, 0)
@@ -360,6 +376,7 @@ for (const binary of [false, true])
           const files = session.exportSaves()
           const image = (name: string) => files.find(row => row.path === 'savedata/' + name + '.bmp')!.bytes
           const before = image('before'), after = image('after')
+          t.diagnostic(JSON.stringify({ variant, binary, direct, paints, ordinary, state, bytes: after.length }))
           assert.equal(state, '1|0|1|16')
           assert.deepEqual(image('retained'), before)
           assert.notDeepEqual(after, before)
@@ -368,7 +385,6 @@ for (const binary of [false, true])
             assert(paints.includes('R') && paints.includes('雪') && paints.length >= 26)
             assert(ordinary.length >= 5)
           } else assert.equal(paints.length, 0)
-          t.diagnostic(JSON.stringify({ direct, paints, ordinary, state, bytes: after.length }))
           return { state, before, after }
         } finally {
           await session.stop()

@@ -91,10 +91,10 @@ function transferNotice(line){
  var at=line.indexOf("old:Layer.");
  if(at>=0)global.transferWarnings.add(line.substr(at+10));
 }
-function transferDeprecated(){
+function transferDeprecated(fileLog=false){
  var dst=global.transferOutput,src=global.transferInput;
  global.transferWarnings=[];
- Debug.addLoggingHandler(transferNotice);
+ if(!fileLog)Debug.addLoggingHandler(transferNotice);
  try{
   dst.pileRect(0,0,src,0,0,1,1,255,void);
   dst.blendRect(0,0,src,0,0,1,1,255);
@@ -106,7 +106,8 @@ function transferDeprecated(){
   dst.affinePile(src,0,0,1,1,true,1,0,0,1,0,0,255,0,0);
   dst.affineBlend(src,0,0,1,1,true,1,0,0,1,0,0,255,0,0);
   dst.operateAffine(src,0,0,1,1,true,1,0,0,1,0,0,omOpaque,255,0,0);
- }catch(e){Debug.removeLoggingHandler(transferNotice);throw e;}
+ }catch(e){if(!fileLog)Debug.removeLoggingHandler(transferNotice);throw e;}
+ if(fileLog)return "done";
  Debug.removeLoggingHandler(transferNotice);
  return global.transferWarnings.join(",");
 }
@@ -132,7 +133,7 @@ function transferWide(){
  dst.piledCopy(n+3,0,src,0,0,1,1);
  return [transferPixel(0),transferPixel(1),transferPixel(2),transferPixel(3)].join(",");
 }
-function layerTransferRun(which){
+function layerTransferRun(which,fileLog=false){
  System.assignMessage("TJSNativeClassCrash","context");
  System.assignMessage("TJSBadParamCount","count");
  System.assignMessage("TJSVariantConvertErrorToObject","object");
@@ -145,7 +146,7 @@ function layerTransferRun(which){
  transferOutput.face=dfAlpha;transferOutput.holdAlpha=false;transferOutput.setClip();
  transferOutput.fillRect(0,0,8,4,0x49000000);
  if(which=="transfer-clip")return transferClip();
- if(which=="transfer-deprecated")return transferDeprecated();
+ if(which=="transfer-deprecated")return transferDeprecated(fileLog);
  if(which=="transfer-auto")return transferAuto();
  if(which=="transfer-wide")return transferWide();
  return transferBadCalls(which);

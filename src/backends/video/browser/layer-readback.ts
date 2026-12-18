@@ -5,10 +5,13 @@ import { videoFrameAt, videoPresentedFrameAt } from '../../../engine/media/video
  * N-1. Only delay an actual, uniquely indexed submission immediately ahead
  * of the media clock. Cadence-rounded frame numbers are not sample IDs. */
 export function layerReadbackIsEarly(timeline: VideoTimeline | undefined, clock: number, submitted: number): boolean {
-  if (!timeline || !Number.isFinite(clock) || clock < 0 || submitted <= clock) return false
+  if (!timeline || !Number.isFinite(clock) || clock < 0) return false
+  // Firefox can round both mediaTime and currentTime down to 0.083333 s.
+  // The submission identifies the 1/12 s picture, but the playback clock
+  // still belongs to its predecessor. Compare against the indexed boundary.
   const frame = videoPresentedFrameAt(timeline, submitted)
   return frame !== undefined && frame > 0 && clock >= timeline.times[frame - 1]! &&
-    videoFrameAt(timeline, clock) === frame - 1
+    clock < timeline.times[frame]! && videoFrameAt(timeline, clock) === frame - 1
 }
 
 type Refresh = Pick<Window, 'requestAnimationFrame' | 'cancelAnimationFrame'>

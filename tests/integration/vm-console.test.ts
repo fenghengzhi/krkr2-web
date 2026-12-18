@@ -36,6 +36,30 @@ test('VM warnings enter Debug history, observers and the persistent log before t
   }
 })
 
+test('console answers follow their log burst, bypass Debug observers and leave direct evaluations private', async () => {
+  const { session, logs } = await headless({ 'startup.tjs': `
+    System.exitOnNoWindowStartup=false;Debug.startLogToFile();
+    var calls=0;Debug.addLoggingHandler(function(){global.calls++;});
+    function burst(){for(var i=0;i<256;i++)Debug.message("row-"+i);return "answer-"+global.calls;}
+  ` })
+  try {
+    await session.start()
+    const first = session.evaluateForConsole('burst()')
+    const second = session.evaluateForConsole('(Debug.message("after"),"final-answer")')
+    await Promise.all([first, second])
+    assert.deepEqual(logs, [...Array.from({ length: 256 }, (_, i) => 'row-' + i), 'answer-256', 'after', 'final-answer'])
+    assert.equal(await session.evaluate('calls'), '257')
+    assert.equal(logs.length, 259)
+    const history = await session.evaluate('Debug.getLastLog()')
+    const file = session.exportSaves().find(row => row.path === 'savedata/krkr.console.log')
+    assert(file)
+    for (const log of [history, Buffer.from(file.bytes).toString('utf16le')]) {
+      assert.match(log, /row-255\r\n\d{2}:\d{2}:\d{2} after\r\n/)
+      assert(!log.includes('answer'))
+    }
+  } finally { await session.stop() }
+})
+
 test('Scripts.dump writes UTF-16 independently of observers and a later session replaces the old dump', async () => {
   const store = new MemorySaveStore(),
     first = await headless(

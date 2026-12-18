@@ -71,7 +71,7 @@ function layerDumpObserver(line){
  // Strip only the clock and the two process-specific addresses.
  global.layerDumpRows.add(line.substr(9,objectBegin-9)+tail.substr(end+1));
 }
-function layerDumpOrder(subtree){
+function layerDumpOrder(subtree,fileLog=false){
  var win=new Window(),root=new Layer(win,null),help=new Layer(win,root),
   page=new Layer(win,root),note=new Layer(win,page);
  win.add(root);win.add(help);win.add(page);win.add(note);
@@ -80,16 +80,17 @@ function layerDumpOrder(subtree){
  page.name="Page";page.setPos(-2,3,20,10);page.visible=false;page.setProvincePixel(0,0,9);
  note.name="";note.setPos(5,-1,10,4);note.visible=true;note.opacity=0;note.type=ltPsOverlay;
  help.absolute=40;page.absolute=-7;
- global.layerDumpRows=[];Debug.addLoggingHandler(layerDumpObserver);
+ global.layerDumpRows=[];
+ if(!fileLog)Debug.addLoggingHandler(layerDumpObserver);
  var receiver=subtree?page:root,ok;
  try{ok=int(receiver.dump(17)===void);}
- catch(e){Debug.removeLoggingHandler(layerDumpObserver);invalidate win;throw e;}
- Debug.removeLoggingHandler(layerDumpObserver);
- var row=ok+"|"+global.layerDumpRows.join("|");
+ catch(e){if(!fileLog)Debug.removeLoggingHandler(layerDumpObserver);invalidate win;throw e;}
+ if(!fileLog)Debug.removeLoggingHandler(layerDumpObserver);
+ var row=fileLog?string(ok):ok+"|"+global.layerDumpRows.join("|");
  invalidate win;return row;
 }
-function layerOrderRun(id){
- if(id=="order-dump-tree" || id=="order-dump-subtree")return layerDumpOrder(id=="order-dump-subtree");
+function layerOrderRun(id,fileLog=false){
+ if(id=="order-dump-tree" || id=="order-dump-subtree")return layerDumpOrder(id=="order-dump-subtree",fileLog);
  if(id.indexOf("order-trans-")==0)return transitionOrderRun(id);
  var prefix="";
  if(id=="order-append")orderNotice=orderPanel("notice",0xff3020a0);

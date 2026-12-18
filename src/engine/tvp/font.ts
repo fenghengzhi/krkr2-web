@@ -25,11 +25,30 @@ class Font {
     __data.face=selected;__data.faceIsFileName=false;
     __host("Font.attention",this,__data,true);return true;
   }
-  ${['height', 'face', 'bold', 'italic', 'underline', 'strikeout', 'angle', 'faceIsFileName']
+  // Layer takes a signed tjs_int before normalizing either property.
+  // Math.abs returns a Real, which also prevents the VM from packing
+  // the otherwise integer-only font parameters for every character.
+  property height {
+    getter() { return __data.height; }
+    setter(value) {
+      var n=(int(value)<<32)>>32;
+      __data.height=n<0 && n!=-2147483648 ? -n : n;
+      __host("Font.attention",this,__data);
+    }
+  }
+  property angle {
+    getter() { return __data.angle; }
+    setter(value) {
+      var n=((int(value)<<32)>>32)%3600;
+      __data.angle=n<0 ? n+3600 : n;
+      __host("Font.attention",this,__data);
+    }
+  }
+  ${['face', 'bold', 'italic', 'underline', 'strikeout', 'faceIsFileName']
     .map(
       (name) => `property ${name} {
     getter() { return __data.${name}; }
-    setter(value) { __data.${name}=${name === 'face' ? 'string(value)' : name === 'height' ? 'Math.abs(int(value))' : name === 'angle' ? '((int(value)%3600)+3600)%3600' : 'int(!!value)'};__host("Font.attention",this,__data); }
+    setter(value) { __data.${name}=${name === 'face' ? 'string(value)' : 'int(!!value)'};__host("Font.attention",this,__data); }
   }`,
     )
     .join('\n')}

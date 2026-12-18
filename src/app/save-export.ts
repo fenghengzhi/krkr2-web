@@ -1,4 +1,5 @@
 import type { SaveFile, SaveScope } from '../engine/ports/saves.ts'
+import type { SessionSnapshot } from '../engine/session.ts'
 import { createSaveSelection, writeNativeSaves, type SaveFileSelection } from '../player/native-saves.ts'
 import { writeBackup } from '../player/save-backup.ts'
 import type { SessionClient } from '../player/session-client.ts'
@@ -6,6 +7,15 @@ import { setText } from './dom.ts'
 import { createSaveFileList, formatSaveSize } from './save-file-selection.ts'
 
 type ExportJob = (session: SessionClient, check: () => void, gameId: string) => Promise<void>
+
+export function saveStatusText({ saveFiles, pendingSaves, pendingGameSaves }:
+  Pick<SessionSnapshot, 'saveFiles' | 'pendingSaves' | 'pendingGameSaves'>): string {
+  if (!pendingSaves) return `${saveFiles} 个存档文件，已保存到此浏览器。导入前请暂停游戏。`
+  const logs = pendingSaves - pendingGameSaves
+  if (!logs) return `${saveFiles} 个存档文件，${pendingGameSaves} 个等待保存。可先导出备份。`
+  const progress = pendingGameSaves ? `游戏存档有 ${pendingGameSaves} 个等待保存，另有` : '仅有'
+  return `共 ${saveFiles} 个文件。${progress} ${logs} 个日志文件待写入。可先导出备份。`
+}
 
 export function createSaveExport(root: HTMLElement, options: {
   run(action: ExportJob): void

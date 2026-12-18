@@ -427,7 +427,7 @@ test('paused recovery agrees with public seeks at edited MP4 frame boundaries', 
   }
 })
 
-test('a paused layer retries once inside its original deadline and publishes only the fresh return frame', async () => {
+test('a paused layer retries once inside its original deadline and publishes only the fresh return frame', { timeout: 10000 }, async () => {
   for (const ending of ['success', 'abort', 'retire', 'deadline', 'normal'] as const) {
     const controller = new AbortController(), observed: number[] = [], writes: number[] = [],
       callbacks = new Map<number, VideoFrameRequestCallback>()
@@ -450,16 +450,18 @@ test('a paused layer retries once inside its original deadline and publishes onl
         schedule(work) { retry = work; return () => { cancelled++ } },
       })
     void pending.then(() => { settled = true }, () => { settled = true })
-    const send = (handle: number, seconds: number) => {
-      const callback = callbacks.get(handle)!
+    const send = (handle: number, seconds: number, presentedFrames: number) => {
+      const callback = callbacks.get(handle)
+      assert(callback, 'No pending frame request ' + handle + ' in ' + ending)
       callbacks.delete(handle)
-      callback(performance.now(), sample(seconds, performance.now()))
+      callback(performance.now(), { ...sample(seconds, performance.now()), presentedFrames })
     }
     try {
       const original = callbacks.get(1)!
       await Promise.resolve()
       if (ending === 'normal') {
-        send(1, 1)
+        send(1, 1, 8)
+        assert.deepEqual(observed, [1])
         await pending
         retry()
         assert.deepEqual(writes, [1000])
@@ -476,12 +478,16 @@ test('a paused layer retries once inside its original deadline and publishes onl
           await Promise.resolve()
           assert.deepEqual(writes, [1000, 960, 1000])
           original(performance.now(), sample(1, performance.now()))
-          send(2, .96)
+          send(2, .96, 8)
+          // The previous sample consumed counter 8. Even a callback at the
+          // requested PTS cannot reuse that counter for a different picture.
+          send(3, 1, 8)
           await Promise.resolve()
           assert.equal(settled, false)
           assert.deepEqual(observed, [])
           retry()
-          send(3, 1)
+          send(4, 1, 9)
+          assert.deepEqual(observed, [1])
           await pending
           assert.deepEqual(writes, [1000, 960, 1000])
           assert.equal(video.currentTime, 1)

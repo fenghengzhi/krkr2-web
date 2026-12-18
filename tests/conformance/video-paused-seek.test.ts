@@ -474,7 +474,9 @@ test('an interior visible retry must keep a unique sample, original clock and co
 test('a visible VFR seek with no submission or a backdated repeat must reacquire picture 1 before returning frame 2', async t => {
   let now = 9978
   t.mock.method(performance, 'now', () => now)
-  for (const mode of ['missing', 'seen', 'adjacent', 'time', 'resubmitted', 'cancel', 'changed', 'clock'] as const) {
+  for (const mode of ['missing', 'seen', 'adjacent', 'time', 'resubmitted', 'cancel', 'changed', 'clock',
+    'rounded', 'rounded-late', 'rounded-cancel'] as const) {
+    const rounded = mode.startsWith('rounded')
     now = 9978
     const position = requestedFrameTwo, target = frameRetryTarget(variable, position), controller = new AbortController()
     const callbacks = new Map<number, VideoFrameRequestCallback>(), timers = new Map<number, () => void>()
@@ -538,8 +540,8 @@ test('a visible VFR seek with no submission or a backdated repeat must reacquire
             } }).result
         },
       }, () => watch('settled-' + writes.length))
-    const failure = mode === 'cancel' ? /cancelled/ : mode === 'changed' ? /changed the submitted picture/
-      : mode === 'clock' ? /restore the requested clock/ : undefined
+    const failure = mode === 'cancel' || mode === 'rounded-cancel' ? /cancelled/ : mode === 'changed' ? /changed the submitted picture/
+      : mode === 'clock' ? /restore the requested clock/ : mode === 'rounded-late' ? /left the submitted sample/ : undefined
     const result = failure ? assert.rejects(outcome, failure) : outcome
     try {
       await tick()
@@ -570,15 +572,32 @@ test('a visible VFR seek with no submission or a backdated repeat must reacquire
         frame(position / 1000, 7) // requested clock is not an actual PTS
         assert.equal(reads, 0)
         if (mode === 'cancel') controller.abort()
-        else frame(1 / 12, 8)
+        else if (rounded) {
+          video.currentTime = .083333
+          frame(.083333, 35)
+          assert.equal(reads, 0)
+          assert.deepEqual(published, [])
+          const copy = timers.get(8)
+          assert(copy, 'The rounded timestamp must defer the readback')
+          if (mode === 'rounded-cancel') controller.abort()
+          else timers.delete(8)
+          video.currentTime = mode === 'rounded-late' ? .25 : .245333
+          copy()
+        } else frame(1 / 12, 8)
         await result
-        if (mode !== 'cancel') {
-          assert.equal(reads, 2)
+        if (mode === 'cancel' || mode === 'rounded-late' || mode === 'rounded-cancel') {
+          assert.equal(reads, 0)
+          assert.equal(writes.length, 3)
+        } else {
+          // A bad restore is rejected before capturing the second image.
+          // A changed image still needs both readbacks to detect the mismatch.
+          assert.equal(reads, mode === 'clock' ? 1 : 2, mode)
           assert.deepEqual(writes[3], [position, false])
+          if (mode === 'clock') assert.equal(video.currentTime, position / 1000 + .1)
         }
       }
       if (!failure) assert.equal(video.currentTime, position / 1000)
-      assert.deepEqual(published, failure ? [] : [1 / 12])
+      assert.deepEqual(published, failure ? [] : [rounded ? .083333 : 1 / 12])
       assert.deepEqual(watches, mode === 'resubmitted' ? ['settled-1', 'settled-2'] : ['settled-1', 'settled-2', 'moving'])
       assert.equal(watching.size, 0)
       assert.equal(video.paused, true)

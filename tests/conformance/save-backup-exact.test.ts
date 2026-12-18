@@ -3,6 +3,7 @@ import test from 'node:test'
 import { committedSaveSizes, MAX_SAVE_BYTES, MAX_SAVE_FILES, MemorySaveStore, type SaveFile } from '../../src/engine/ports/saves.ts'
 import { SaveOverlay } from '../../src/engine/storage/save-overlay.ts'
 import { decodeBackup, encodeBackup, openExactBackup, writeBackup } from '../../src/player/save-backup.ts'
+import { saveStatusText } from '../../src/app/save-export.ts'
 
 const id = 'game-' + '3'.repeat(64)
 const file = (path: string, ...bytes: number[]): SaveFile => ({ path, bytes: Uint8Array.from(bytes) })
@@ -134,6 +135,27 @@ test('selective export retains exact keys and rejects duplicate, forged, out-of-
   assert.deepEqual(saves.export('Game/Data/', [folder[1]!]), [file('章/Slot.KDT', 9)])
   const fromDisk = await disk.load()
   assert.deepEqual(fromDisk, [file(upper.path, 99), lower, file(notes.path, 21), gallery])
+})
+
+test('the player distinguishes pending progress and logs even when a game writes the log path', async () => {
+  const disk = new MemorySaveStore(), overlay = new SaveOverlay(disk)
+  const status = () => saveStatusText({ saveFiles: overlay.count, pendingSaves: overlay.pending,
+    pendingGameSaves: overlay.pendingGameWrites })
+  const log = 'savedata/krkr.console.log'
+  overlay.writeDiagnostic(log, Uint8Array.of(1))
+  assert.equal(status(), '共 1 个文件。仅有 1 个日志文件待写入。可先导出备份。')
+  overlay.write('savedata/slot', Uint8Array.of(2))
+  overlay.writeDiagnostic('other/krkr.console.log', Uint8Array.of(3))
+  assert.equal(status(), '共 3 个文件。游戏存档有 1 个等待保存，另有 2 个日志文件待写入。可先导出备份。')
+  overlay.write(log, Uint8Array.of(4))
+  overlay.writeDiagnostic(log, Uint8Array.of(4, 5))
+  assert.equal(status(), '共 3 个文件。游戏存档有 2 个等待保存，另有 1 个日志文件待写入。可先导出备份。')
+  assert.deepEqual(overlay.export(), [file(log, 4, 5), file('savedata/slot', 2), file('other/krkr.console.log', 3)])
+  await overlay.flush()
+  assert.match(status(), /^3 个存档文件，已保存/)
+  assert.deepEqual(await disk.load(), overlay.export())
+  overlay.write('savedata/slot', Uint8Array.of(6))
+  assert.match(status(), /^3 个存档文件，1 个等待保存。/)
 })
 
 test('ordinary writes cannot strand a backup above the file limit, including a concurrent commit from a second session', async () => {

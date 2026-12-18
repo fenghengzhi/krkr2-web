@@ -2,6 +2,8 @@
 
 本项目的测试和可执行验证探测统一在 GitHub 托管 runner 上运行。本地只进行开发与代码检查，不运行 Node 测试、Playwright、专项探测或 `npm run check`，也不使用本机 self-hosted runner。
 
+第 287 批复查 `node-files.json` 的文件结束记录。查看 `game-text-units*.tap` 的两段字号命中与图层日志、`game-lettering-and-openings.tap` 的帧计数与取整、`game-split-saves-and-disc-audio.tap` 的备份和控制台。浏览器核对 `platform-pages`、`vfr-seek-registrations`、`console-burst`、`pending-all.json` 与 `restore-rollback`。待托管验证。[287 验收与第 248、284 批结果](decisions/287-dialogue-video-and-save-recovery.md)
+
 第 286 批在 `original-kag-bookmark-comparison` 查看 191 个共同场景、4 份原版书签、9 段文件日志、Web 日志回调和两种模式的整数存档。Chromium 另从原版存档选择器导入两条路线。跨后端、字幕章节和多段光盘分别查 `route-transfer.tap`、`cutscene-timed-text.tap` 与 `game-disc-sessions.tap`。待托管验证。[286 验收及第 248、284 批结果](decisions/286-kag-bookmark-returns.md)
 
 第 285 批复查 `tools-typecheck-log` 的 14 条错误。图层和软件输出分别查看 `game-low-memory-and-dialogue.tap`、`game-drawing-options.tap`，原版 KAG 启动和读档查看 `combined-launcher-observations` 与 `software-low-memory-route`。待托管验证。[285 验收与第 248、284 批报告](decisions/285-low-memory-scenes.md)

@@ -2,6 +2,8 @@ export const layerDefaultFontCases = [
   { id: 'default-font-state', expected: '1|-12|0|0|0|0|0|1|-12|1' },
   { id: 'default-font-setter', expected: '12|12|24|-12|1' },
   { id: 'default-font-metrics', expected: '1|1|12|12|-12|12' },
+  { id: 'default-font-integers', expected: 'Integer:-12:Integer:0|Integer:14:Integer:3599|Integer:23:Integer:2700|Integer:18:Integer:107|Integer:0:Integer:0|-12|0' },
+  { id: 'default-font-extremes', expected: '-2147483648|2752|2147483647|847|1|3599|12|0' },
 ] as const
 
 /** TVPConstructDefaultFont uses a Japanese narrow literal and lfHeight=-12.
@@ -10,6 +12,10 @@ export const layerDefaultFontCases = [
 export const layerDefaultFontSource = String.raw`
 var defaultFontExpectedCodes="65325,65331,32,65328,12468,12471,12483,12463",defaultFontObservedCodes="";
 function defaultFontCodes(face){var codes=[];for(var i=0;i<face.length;i++)codes.add(#(face.charAt(i)));return codes.join(",");}
+function defaultFontNumbers(f){
+ var h=f.height,a=f.angle;
+ return [typeof h,h,typeof a,a].join(":");
+}
 function defaultFontRun(id,a,b){
  var f=a.font,g=b.font;
  global.defaultFontObservedCodes=defaultFontCodes(f.face);
@@ -22,6 +28,24 @@ function defaultFontRun(id,a,b){
  if(id=="default-font-metrics"){
   g.face=f.face;g.height=12;var first=f.getTextWidth("AV"),second=g.getTextWidth("AV");
   return [int(first>0),int(first==second),f.getTextHeight("AV"),g.getTextHeight("AV"),f.height,g.height].join("|");
+ }
+ if(id=="default-font-integers"){
+  var states=[defaultFontNumbers(f)];
+  f.height=-14.75;f.angle=-3601.75;states.add(defaultFontNumbers(f));
+  f.height=4294967273;f.angle=4294966396;states.add(defaultFontNumbers(f));
+  f.height="-4294967314";f.angle="4294967403";states.add(defaultFontNumbers(f));
+  f.height=4294967296;f.angle=-4294967296;states.add(defaultFontNumbers(f));
+  return states.join("|")+"|"+g.height+"|"+g.angle;
+ }
+ if(id=="default-font-extremes"){
+  var sizes=[];
+  // Observe the stored values without asking the renderer to allocate
+  // a glyph at an extreme height. Reset both fields before returning.
+  f.height=2147483648;f.angle=2147483648;sizes.add(f.height);sizes.add(f.angle);
+  f.height=2147483647;f.angle=2147483647;sizes.add(f.height);sizes.add(f.angle);
+  f.height=4294967295;f.angle=4294967295;sizes.add(f.height);sizes.add(f.angle);
+  f.height=-12;f.angle=0;sizes.add(f.height);sizes.add(f.angle);
+  return sizes.join("|");
  }
  throw new Exception("Unknown default Font control");
 }

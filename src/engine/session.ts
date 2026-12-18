@@ -211,7 +211,9 @@ export interface SessionSnapshot {
   height: number
   title: string
   saveFiles: number
+  /** All uncommitted files, including diagnostic-only writes. */
   pendingSaves: number
+  pendingGameSaves: number
   imageCacheBytes: number
   /** Owned processed payload/name/metadata accounting, not total VM heap. */
   imageCacheResidentBytes: number
@@ -1382,6 +1384,13 @@ export class EngineSession {
     if (!['ready', 'running'].includes(this.state))
       return Promise.reject(new Error('Session cannot evaluate scripts in its current state'))
     return this.execute(() => this.runtime!.execute(source, 'console.tjs', true))
+  }
+  async evaluateForConsole(source: string): Promise<void> {
+    const text = await this.evaluate(source)
+    // Evaluation can emit more messages than the page retains. Its RPC
+    // response can overtake the event port, so publish the result through
+    // that same port. Console output must not reenter Debug or its files.
+    if (!this.control.cancelled) this.deps.event({ type: 'log', level: 'info', text })
   }
   private execute(operation: () => Promise<ScriptValue>, priority: 0 | 1 | 2 = 1, startup = false): Promise<string> {
     return this.queue.enqueue(async () => {
@@ -4293,6 +4302,7 @@ export class EngineSession {
       title: this.title,
       saveFiles: this.saves.count,
       pendingSaves: this.saves.pending,
+      pendingGameSaves: this.saves.pendingGameWrites,
       ...this.images.snapshot(),
       ...this.cursors.snapshot(),
     }

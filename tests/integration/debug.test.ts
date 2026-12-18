@@ -199,6 +199,7 @@ test('a primary script exception survives a simultaneous commit failure and its 
   assert(exported.includes('! context'))
   assert(exported.includes('primary-script-error'))
   assert.equal(session.snapshot().pendingSaves, 2)
+  assert.equal(session.snapshot().pendingGameSaves, 1)
   await assert.rejects(session.stop(), /disk-failure/)
   store.fail = false
   await session.stop()
@@ -324,6 +325,7 @@ test('a diagnostic-only transaction failure keeps scripts running, avoids retry 
     await session.start()
     assert.equal(session.snapshot().state, 'running')
     assert.equal(session.snapshot().pendingSaves, 1)
+    assert.equal(session.snapshot().pendingGameSaves, 0)
     const exported = content(session.exportSaves())
     assert(exported.includes('before-quota'))
     for (let i = 0; i < 3; i++) await session.evaluate('Debug.message("after-quota")')

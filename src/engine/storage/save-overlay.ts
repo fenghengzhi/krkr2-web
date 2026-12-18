@@ -270,8 +270,11 @@ export class SaveOverlay {
   get pending(): number {
     return this.dirty.size
   }
+  get pendingGameWrites(): number {
+    return this.gameWrites.size
+  }
   get hasPendingGameWrites(): boolean {
-    return this.gameWrites.size > 0
+    return this.pendingGameWrites > 0
   }
   get count(): number {
     return this.files.size

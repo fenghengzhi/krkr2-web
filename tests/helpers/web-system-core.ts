@@ -127,8 +127,11 @@ export interface SystemBackup {
   gameId: string
   files: { path: string; base64: string }[]
 }
-export async function exportSystemSaves(page: Page): Promise<SystemBackup> {
-  await expect(page.locator('#evaluate')).toBeEnabled()
+export async function exportSystemSaves(page: Page, state: 'active' | 'paused' = 'active'): Promise<SystemBackup> {
+  if (state === 'paused') {
+    await expect(page.locator('#status')).toHaveText('已暂停')
+    await expect(page.locator('#evaluate')).toBeDisabled()
+  } else await expect(page.locator('#evaluate')).toBeEnabled()
   await expect(page.locator('#save-status')).toContainText('已保存')
   await expect(page.locator('#export-saves')).toBeEnabled()
   const [download] = await Promise.all([

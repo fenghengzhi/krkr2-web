@@ -180,13 +180,16 @@ test('a game write arriving during a diagnostic transaction keeps its critical s
     })
   saves.writeDiagnostic(file, new Uint8Array([1]))
   assert.equal(saves.hasPendingGameWrites, false)
+  assert.deepEqual([saves.pending, saves.pendingGameWrites], [1, 0])
   const flush = saves.flush()
   saves.write(file, new Uint8Array([2]))
   saves.writeDiagnostic(file, new Uint8Array([2, 3]))
   assert.equal(saves.hasPendingGameWrites, true)
+  assert.deepEqual([saves.pending, saves.pendingGameWrites], [1, 1])
   commits[0]!.done()
   await second
   assert.equal(saves.hasPendingGameWrites, true)
+  assert.deepEqual([saves.pending, saves.pendingGameWrites], [1, 1])
   assert.deepEqual([...commits[1]!.files[0]!.bytes], [2, 3])
   commits[1]!.done()
   await flush
@@ -194,4 +197,5 @@ test('a game write arriving during a diagnostic transaction keeps its critical s
   assert.equal(saves.hasPendingGameWrites, false)
   saves.writeDiagnostic(file, new Uint8Array([4]))
   assert.equal(saves.hasPendingGameWrites, false)
+  assert.deepEqual([saves.pending, saves.pendingGameWrites], [1, 0])
 })

@@ -6,6 +6,7 @@ import { transitionOptionCases, transitionOptionFiles, transitionOptionsSource }
 import { layerGammaCases, layerGammaExpected, layerGammaSource } from '../helpers/layer-gamma.ts'
 import { layerTransferCases, layerTransferSource } from '../helpers/layer-transfers.ts'
 import { layerOrderCases, layerOrderSource } from '../helpers/layer-order.ts'
+import { layerJournal, layerJournalIds, layerObservation } from '../helpers/layer-journal.ts'
 import { thumbnailStretchCases, thumbnailStretchSource } from '../helpers/thumbnail-stretch.ts'
 import { sharedImageCases, sharedImageSource } from '../helpers/layer-image-sharing.ts'
 import { layerAlphaRows, layerAlphaSource } from '../helpers/layer-alpha-rows.ts'
@@ -33,6 +34,8 @@ const cases = [...transitionOptionCases, ...layerGammaCases.map((row) => ({ id: 
   ...mappedTextCases.map((row) => ({ id: row.id, expected: mappedTextExpected(row) })), ...fontMappingHeightCases, ...layerFocusCases, ...layerColorOpacityCases, ...windowOptionCases,
   ...imageAdaptiveCases.map((row) => ({ id: row.id, expected: imageAdaptiveExpected(row) })), ...transitionEventCases, ...layerTransferCases]
 const save = (name: string, data: unknown) => writeFileSync(resolve(output, name), JSON.stringify(data, null, 2) + '\n')
+const observeLayer = ({ id }: { id: string }) =>
+  `try{record("${id}|"+${layerObservation(id)});}catch(e){record("${id}|error:"+e.message);}`
 
 if (process.argv[2] === 'prepare') {
   mkdirSync(game, { recursive: true })
@@ -48,8 +51,9 @@ if (process.argv[2] === 'prepare') {
     layerGammaSource,
     ...layerGammaCases.map(({ id }) => `record("${id}|"+layerGammaRun("${id}"));`),
     'layerGammaClose();',
+    'try{Debug.logLocation=Storages.extractStoragePath(Storages.getPlacedPath("startup.tjs"));Debug.startLogToFile(true);}catch(e){record("file-log-error|"+e.message);}',
     layerOrderSource,
-    ...layerOrderCases.map(({ id }) => `try{record("${id}|"+layerOrderRun("${id}"));}catch(e){record("${id}|error:"+e.message);}`),
+    ...layerOrderCases.map(observeLayer),
     'layerOrderClose();',
     thumbnailStretchSource,
     ...thumbnailStretchCases.map(({ id }) => `try{record("${id}|"+thumbnailStretchRun("${id}"));}catch(e){record("${id}|error:"+e.message);}`),
@@ -91,7 +95,7 @@ if (process.argv[2] === 'prepare') {
     transitionEventsSource,
     ...transitionEventCases.map(({ id }) => `try{record("${id}|"+transitionEventObserve("${id}"));}catch(e){record("${id}|error:"+e.message);}`),
     layerTransferSource,
-    ...layerTransferCases.map(({ id }) => `try{record("${id}|"+layerTransferRun("${id}"));}catch(e){record("${id}|error:"+e.message);}`),
+    ...layerTransferCases.map(observeLayer),
     'layerTransferClose();',
     'record("done");System.exit();',
   ].join('\n'), 'utf16le')
@@ -102,6 +106,7 @@ if (process.argv[2] === 'prepare') {
     gammaHelperSha256: sha(readFileSync('tests/helpers/layer-gamma.ts')),
     transferHelperSha256: sha(readFileSync('tests/helpers/layer-transfers.ts')),
     orderHelperSha256: sha(readFileSync('tests/helpers/layer-order.ts')),
+    journalHelperSha256: sha(readFileSync('tests/helpers/layer-journal.ts')),
     thumbnailHelperSha256: sha(readFileSync('tests/helpers/thumbnail-stretch.ts')),
     sharedImageHelperSha256: sha(readFileSync('tests/helpers/layer-image-sharing.ts')),
     alphaRowHelperSha256: sha(readFileSync('tests/helpers/layer-alpha-rows.ts')),
@@ -133,6 +138,7 @@ if (process.argv[2] === 'prepare') {
   const manifest = loadJson('inputs.json'), sdk = loadJson('sdk-process.json')
   if (manifest?.commit !== process.env.GITHUB_SHA) evidenceErrors.push('Input commit differs from this checkout')
   if (sdk?.commit !== process.env.GITHUB_SHA) evidenceErrors.push('SDK process commit differs from this checkout')
+  if (sdk?.run !== process.env.GITHUB_RUN_ID) evidenceErrors.push('SDK run differs from this checkout')
   if (JSON.stringify(manifest?.cases) !== JSON.stringify(cases)) evidenceErrors.push('Case manifest differs')
   const expectedFiles = Object.entries(files).map(([name, bytes]) => ({ name, bytes: bytes.length, sha256: sha(bytes) }))
   if (JSON.stringify(manifest?.files) !== JSON.stringify(expectedFiles)) evidenceErrors.push('Fixture hash manifest differs')
@@ -142,6 +148,7 @@ if (process.argv[2] === 'prepare') {
     [resolve('tests/helpers/layer-gamma.ts'), manifest?.gammaHelperSha256],
     [resolve('tests/helpers/layer-transfers.ts'), manifest?.transferHelperSha256],
     [resolve('tests/helpers/layer-order.ts'), manifest?.orderHelperSha256],
+    [resolve('tests/helpers/layer-journal.ts'), manifest?.journalHelperSha256],
     [resolve('tests/helpers/thumbnail-stretch.ts'), manifest?.thumbnailHelperSha256],
     [resolve('tests/helpers/layer-image-sharing.ts'), manifest?.sharedImageHelperSha256],
     [resolve('tests/helpers/layer-alpha-rows.ts'), manifest?.alphaRowHelperSha256],
@@ -180,14 +187,19 @@ if (process.argv[2] === 'prepare') {
     if (observedFontCodes !== fontPlatform?.faceCodes) evidenceErrors.push('Default-font face differs from the original narrow literal decoded by actual ACP')
   } else evidenceErrors.push('Missing default-font face observation')
   const path = resolve(game, 'native-events.txt'), raw = existsSync(path) ? readFileSync(path) : Buffer.alloc(0)
+  const logPath = resolve(game, 'krkr.console.log')
+  const log = existsSync(logPath) ? readFileSync(logPath) : Buffer.alloc(0)
   const lines = raw.toString(raw[0] === 255 && raw[1] === 254 ? 'utf16le' : 'utf8')
     .replace(/^\ufeff/, '').trimEnd().split(/\r?\n/)
   const results = cases.map(({ id, expected }) => {
-    const observed = lines.filter((line) => line.startsWith(id + '|')).map((line) => line.slice(id.length + 1))
-    return { id, expected, observed, matched: observed.length === 1 && observed[0] === expected }
+    const recorded = lines.filter((line) => line.startsWith(id + '|')).map((line) => line.slice(id.length + 1))
+    const journal = layerJournalIds.includes(id) ? layerJournal(log, id, recorded[0] ?? '') : undefined
+    const observed = !journal ? recorded : journal.observed === undefined ? [] : [journal.observed]
+    return { id, expected, recorded, journal, observed,
+      matched: recorded.length === 1 && observed.length === 1 && observed[0] === expected }
   })
   const sequenceMatches = lines.length === results.length + 2 && lines[0] === 'start' && lines.at(-1) === 'done' &&
-    results.every((row, index) => lines[index + 1] === row.id + '|' + row.expected)
+    results.every((row, index) => row.matched && lines[index + 1] === row.id + '|' + row.recorded[0])
   const complete = evidenceErrors.length === 0 && sdk?.state === 'observed' && sdk.exitCode === 0 &&
     sdk.timedOut === false && sequenceMatches && results.every((row) => row.matched)
   save('comparison.json', {
@@ -233,7 +245,7 @@ if (process.argv[2] === 'prepare') {
       matched: results.filter((row) => imageAdaptiveCases.some(({ id }) => id === row.id) && row.matched).length },
     complete, sequenceMatches, evidenceErrors, sdkState: sdk?.state ?? 'unreported',
     sdkExitCode: sdk?.exitCode ?? null, sdkTimedOut: sdk?.timedOut ?? null, results, lines,
-    observationSha256: sha(raw),
+    observationSha256: sha(raw), consoleSha256: sha(log), run: sdk?.run,
     scope: 'Stock SDK option reads, gamma, hit targets, resampling, alpha rows, shared images, transformed sprite pixels, Layer booleans, unopened VideoOverlay color controls, default font properties, bitmap-owned text metrics, ordinary focus results, face-specific colorRect opacity, Window option conversions and Layer transfer arguments and warnings. Default face is checked against the actual Windows ACP. Web rendering and input hints are recorded separately.',
   })
   assert(complete, 'Original transition option observations differ or are incomplete')
