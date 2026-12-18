@@ -32,11 +32,22 @@ function atom(type: string, data: Buffer) {
   return Buffer.concat([header, data])
 }
 
-/** Insert only a sample-description declaration in the independent QTRLE MOV.
- * Its mdat precedes the final moov, so no media/chunk offsets are rewritten. */
-export function declaredBitmapMovie(input: Buffer, declaration: 'nclc' | 'icc' | 'gamma') {
+/** Compare the original SPS/PPS and the entire decoder configuration even
+ * when the container adds a display hint and converts the sound to AAC. */
+export function movieAvcConfiguration(bytes: Uint8Array): Buffer {
+  const input = Buffer.from(bytes), { entry, extensions } = movieVideoEntry(input)
+  assert(['avc1', 'avc3'].includes(entry.type))
+  const config = extensions.filter(box => box.type === 'avcC')
+  assert.equal(config.length, 1)
+  return input.subarray(config[0]!.at + 8, config[0]!.end)
+}
+
+/** Insert only a sample-description declaration. The mdat precedes the
+ * final moov, so no media/chunk offsets are rewritten. */
+export function declaredQuickTimeMovie(input: Buffer, declaration: 'nclc' | 'icc' | 'gamma' | 'unspecified',
+  tag: 'rle ' | 'mp4v' | 'avc1') {
   const { moov, entry, parents, extensions } = movieVideoEntry(input)
-  assert.equal(entry.type, 'rle '); assert.equal(moov.end, input.length)
+  assert.equal(entry.type, tag); assert.equal(moov.end, input.length)
   assert(boxes(input).some(box => box.type === 'mdat' && box.end <= moov.at))
   assert(!extensions.some(box => box.type === 'colr' || box.type === 'gama'))
   const profile = declaration === 'icc' ? bitmapProfile() : undefined
@@ -45,8 +56,9 @@ export function declaredBitmapMovie(input: Buffer, declaration: 'nclc' | 'icc' |
     const data = Buffer.alloc(4); data.writeUInt32BE(Math.round(2.2 * 65536)); extra = atom('gama', data)
   } else if (profile) extra = atom('colr', Buffer.concat([Buffer.from('prof'), profile]))
   else {
-    const data = Buffer.alloc(10); data.write('nclc'); data.writeUInt16BE(1, 4)
-    data.writeUInt16BE(1, 6); data.writeUInt16BE(1, 8); extra = atom('colr', data)
+    const data = Buffer.alloc(10); data.write('nclc')
+    for (const at of [4, 6, 8]) data.writeUInt16BE(declaration === 'unspecified' ? 2 : 1, at)
+    extra = atom('colr', data)
   }
   const bytes = Buffer.concat([input.subarray(0, entry.end), extra, input.subarray(entry.end)])
   for (const parent of parents) bytes.writeUInt32BE(parent.size + extra.length, parent.at)

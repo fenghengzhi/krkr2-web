@@ -1,7 +1,6 @@
 import { createHash } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
 import { expect, test } from '@playwright/test'
-import { canvasPixels } from '../helpers/canvas-pixels.ts'
 import { kagGameControls } from '../helpers/kag-game-controls.ts'
 import { transitionEventsGameSource, transitionEventsImages, transitionEventsStory } from '../helpers/transition-events.ts'
 
@@ -19,16 +18,34 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
       // Strict whole patch above the message frame, at intrinsic resolution.
       // This is the actual new background, not a scripted getMainPixel oracle.
       const rgba = [(color >>> 16) & 255, (color >>> 8) & 255, color & 255, 255]
-      let pixels: Awaited<ReturnType<typeof canvasPixels>> | undefined
-      await expect.poll(async () => {
-        pixels = await canvasPixels(canvas)
-        if (pixels.width !== 640 || pixels.height !== 480) return false
-        for (let y = 4; y < 20; y++) for (let x = 4; x < 20; x++)
-          for (let c = 0; c < 4; c++) if (pixels.rgba[(y * 640 + x) * 4 + c] !== rgba[c]) return false
-        return true
-      }).toBe(true)
+      // Keep the same intrinsic drawing and every channel of the 16x16
+      // patch. Avoid marshalling 1,228,800 numbers across Playwright per poll.
+      const samples: { width: number; height: number; elapsedMs: number; mismatch: number; actual?: number }[] = []
+      try {
+        await expect.poll(async () => {
+          const start = Date.now()
+          const pixels = await canvas.evaluate(node => {
+            const source = node as HTMLCanvasElement, { width, height } = source
+            const buffer = new OffscreenCanvas(width, height)
+            const ctx = buffer.getContext('2d', { willReadFrequently: true })!
+            ctx.drawImage(source, 0, 0)
+            return { width, height, rgba: Array.from(ctx.getImageData(4, 4, 16, 16).data) }
+          })
+          const mismatch = pixels.rgba.findIndex((value, i) => value !== rgba[i % 4])
+          samples.push({ width: pixels.width, height: pixels.height, elapsedMs: Date.now() - start,
+            mismatch, actual: mismatch < 0 ? undefined : pixels.rgba[mismatch] })
+          return pixels.width === 640 && pixels.height === 480 && pixels.rgba.length === 1024 && mismatch < 0
+        }).toBe(true)
+      } catch (error) {
+        observations.push({ screen: name, color, samples, failed: true })
+        // The automatic failure screenshot runs after the player is stopped.
+        try { await info.attach(name + '-failed', { body: await canvas.screenshot({ timeout: 3000 }), contentType: 'image/png' }) }
+        catch (capture) { observations.push({ captureError: String(capture) }) }
+        throw error
+      }
       await info.attach(name, { body: await canvas.screenshot(), contentType: 'image/png' })
-      observations.push({ screen: name, color, width: pixels!.width, height: pixels!.height })
+      const { width, height } = samples.at(-1)!
+      observations.push({ screen: name, color, width, height, samples })
     }
     const scene = async (phase: number, label: string, color: number, retainedScriptFlag = 0) => {
       // MainWindow declares transCount without an initializer. Only the

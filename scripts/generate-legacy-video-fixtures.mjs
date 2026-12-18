@@ -339,7 +339,10 @@ function generateMovieFixtures(directory, prefix) {
         '-threads:v', '1', '-vsync', '0', '-pix_fmt', 'rgba', '-f', 'rawvideo', path(item.file + '.rgba')], item.file + '.decode')
       const decoded = readFileSync(path(item.file + '.rgba'))
       if (decoded.length !== width * height * 4 * frames) throw new Error(`Incomplete independent legacy decode: ${item.file}`)
-      const checkedFrames = item.elementary || completeReadback || prefix === 'mpeg2-xvid' || prefix === 'avi-adpcm' || bilingual || item.scale
+      // A 1 s seek in WMV1 lands at picture 23, with a 43 ms leading edit.
+      // Keep the actual source frame for every possible clock, including offsets.
+      const checkedFrames = item.elementary || completeReadback || prefix === 'windows-media' ||
+        prefix === 'mpeg2-xvid' || prefix === 'avi-adpcm' || bilingual || item.scale
         ? Array.from({ length: frames }, (_, i) => i) : [0, 25, 50, 80]
       const checks = checkedFrames.map((frame) => {
         const phase = frame < 40 ? 0 : frame < 70 ? 1 : 2, at = (frame * width * height + 32 * width + 48) * 4,

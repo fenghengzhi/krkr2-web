@@ -970,7 +970,8 @@ export class WebVideoHost {
     // Visible modes first retry in place, then cover the decoder before
     // attempting to play through a frame the paused graph never submitted.
     const recovery: ClockPresentationRecovery | undefined = movie.settings.mode !== 3 ? {
-      schedule: (retry) => this.timeouts.start(1000, retry),
+      schedule: (retry, delay = 1000) => this.timeouts.start(delay, retry),
+      excursion: movie.settings.mode === 1 ? { timeline, history: movie.seenSamples } : undefined,
       departed: frameSeek ? departedFrame(timeline, movie.element.currentTime * 1000, position) : undefined,
       alternate: () => {
         if (this.isPaused || movie.status === 'play' ||
@@ -1020,7 +1021,8 @@ export class WebVideoHost {
     }
     const later = position < timeline.duration && videoFrameAt(timeline, position) > 0
     const recovery: ClockPresentationRecovery | undefined = later ? {
-      schedule: retry => this.timeouts.start(1000, retry),
+      schedule: (retry, delay = 1000) => this.timeouts.start(delay, retry),
+      excursion: { timeline, history: movie.seenSamples },
       departed: departedFrame(timeline, video.currentTime * 1000, position),
       alternate: () => {
         if (this.isPaused || video.ownerDocument.visibilityState !== 'visible' || video.error ||

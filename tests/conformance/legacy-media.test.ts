@@ -12,7 +12,7 @@ import { videoClockFrameTime, videoClockSnapshot, videoFrameAt } from '../../src
 import { legacyVideoFormat } from '../../src/backends/video/legacy/format.ts'
 import { inspectLegacyAudio } from '../helpers/legacy-audio-reference.ts'
 import { inspectLegacyPictures } from '../helpers/legacy-picture-reference.ts'
-import { declaredBitmapMovie, extendedBitmapAvi, movieColorDeclaration } from '../helpers/legacy-video-colors.ts'
+import { declaredQuickTimeMovie, extendedBitmapAvi, movieAvcConfiguration, movieColorDeclaration } from '../helpers/legacy-video-colors.ts'
 import { legacyVideoColors } from '../helpers/legacy-video-game.ts'
 
 interface ColorMetadata {
@@ -80,6 +80,15 @@ function h264Signal(file: string) {
   return { width, height, color_range, color_space, color_transfer, color_primaries }
 }
 
+function checkAvcCopy(inputPath: string, outputPath: string, input: Uint8Array, output: Uint8Array,
+  observation: Record<string, unknown>) {
+  const avcc = movieAvcConfiguration(input), copied = movieAvcConfiguration(output)
+  const sourceSignal = h264Signal(inputPath), signal = h264Signal(outputPath)
+  Object.assign(observation, { avcc: hash(avcc), copiedAvcc: hash(copied), sourceSignal, signal, metadata: outputMetadata(outputPath) })
+  assert.deepEqual(copied, avcc, 'Preserve the full video decoder configuration')
+  assert.deepEqual(signal, sourceSignal, 'An MP4 display hint must leave the encoded AVC color and range untouched')
+}
+
 function colorFields(input: ColorMetadata) {
   return [input.color_primaries, input.color_transfer, input.color_space].map(value => value ?? 'unknown')
 }
@@ -98,7 +107,8 @@ function sequenceClock(file: string) {
 
 const sdMovies = new Set([
   'legacy-program.mpg', 'legacy-elementary.m1v', 'legacy-ntsc.mpv', 'legacy-mpeg2.mpg',
-  'legacy-xvid.avi', 'legacy-div3.avi',
+  'legacy-xvid.avi', 'legacy-div3.avi', 'legacy-part2.mp4',
+  'legacy-wmv1.wmv', 'legacy-wmv2.wmv', 'legacy-vc1.wmv',
   'legacy-bilingual.mpg', 'legacy-vcd.mpg', 'legacy-vcd#opening.DAT', 'legacy-vcd-raw.dat', 'legacy-vcd-2336.dat', 'legacy-wmv9.wmv',
 ])
 
@@ -238,6 +248,100 @@ test('AVI color defaults stop at the SD size on both axes for Xvid and DivX 3', 
   if (failures.length) throw new AggregateError(failures, 'AVI color boundary checks failed')
 })
 
+test('Windows Media and QuickTime SD colors respect picture size, explicit profiles and unmodified AVC',
+  { timeout: 240000 }, async () => {
+    const output = resolve('out/ci/windows-quicktime-color'), { manifest, create } = await legacyKernel()
+    const observations: Record<string, unknown>[] = [], failures: unknown[] = []
+    mkdirSync(output, { recursive: true })
+    const inputs = [
+      ['wmv1', 'WMV1', 'asf'], ['wmv2', 'WMV2', 'asf'], ['mpeg4', 'mp4v', 'mov'], ['libx264', 'avc1', 'mov'],
+    ] as const
+    for (const [codec, tag, format] of inputs) {
+      // All variants have four progressive pictures. Change only one axis
+      // for the boundary pairs. The same coded packets test MOV extensions.
+      const variants = ['sd', 'wide', 'tall', ...(format === 'mov' ? ['nclc', 'icc', 'gamma', 'unspecified'] as const : []),
+        ...(tag === 'avc1' ? ['full', 'transfer', 'avc3'] as const : [])] as const
+      for (const variant of variants) {
+        const name = tag + '-' + variant, width = variant === 'wide' ? 736 : 720, height = variant === 'tall' ? 592 : 576
+        const copy = tag === 'avc1', mux = format === 'asf' ? 'asf' : 'mp4'
+        const path = resolve(output, name + '-input.' + mux), target = resolve(output, name + '-output.mp4')
+        const args = ['-v', 'error', '-y', '-f', 'lavfi', '-i', 'testsrc2=size=' + width + 'x' + height + ':rate=25',
+          '-frames:v', '4', '-an', '-threads:v', '1', '-c:v', codec, '-bf', '0', '-pix_fmt', 'yuv420p',
+          ...(copy ? ['-preset', 'veryfast', '-crf', '20'] : ['-q:v', '5']),
+          ...(variant === 'full' ? ['-x264-params', 'fullrange=on'] : []),
+          ...(variant === 'transfer' ? ['-x264-params', 'transfer=bt709'] : []),
+          ...(variant === 'avc3' ? ['-tag:v', 'avc3'] : []), '-f', mux, path]
+        const log: string[] = [], row: Record<string, unknown> = { name, log }
+        observations.push(row)
+        try {
+          let profile: Buffer | undefined
+          if ((tag === 'mp4v' || tag === 'avc1') &&
+              (variant === 'nclc' || variant === 'icc' || variant === 'gamma' || variant === 'unspecified')) {
+            const base = resolve(output, tag + '-sd-input.mp4')
+            const declared = declaredQuickTimeMovie(readFileSync(base), variant, tag)
+            writeFileSync(path, declared.bytes)
+            profile = declared.profile
+            assert.deepEqual(videoPackets(path), videoPackets(base))
+            row.base = base
+          } else {
+            row.args = args
+            execFileSync('ffmpeg', args, { timeout: 30000 })
+          }
+          const input = readFileSync(path)
+          const source = JSON.parse(execFileSync('ffprobe', ['-v', 'error', '-select_streams', 'v:0', '-show_streams',
+            '-of', 'json', path], { encoding: 'utf8', timeout: 30000 })).streams[0] as ColorMetadata & {
+            width: number; height: number; codec_tag_string: string; pix_fmt: string
+          }
+          Object.assign(row, { source, inputSha256: hash(input) })
+          assert.deepEqual([source.codec_tag_string, source.width, source.height], [variant === 'avc3' ? 'avc3' : tag, width, height])
+          if (variant === 'full') assert.equal(source.color_range, 'pc')
+          else assert.equal(source.pix_fmt, 'yuv420p')
+          if (variant === 'transfer') assert.equal(source.color_transfer, 'bt709')
+          else if (variant !== 'nclc') assert.deepEqual(colorFields(source), ['unknown', 'unknown', 'unknown'])
+          const engine = await create(log)
+          observeExit(engine, row)
+          const movie = convertLegacyMovie(engine, input, format, log, copy ? 'copy' : 'encode')
+          const bytes = new Uint8Array(await movie.arrayBuffer()), color = movieColorDeclaration(bytes)
+          writeFileSync(target, bytes)
+          const signal = h264Signal(target)
+          Object.assign(row, { color, signal, outputSha256: hash(bytes), metadata: outputMetadata(target) })
+          assert.equal(row.decoderExit, 0)
+          assert.equal(row.hostExitAfter, row.hostExitBefore)
+          assert.deepEqual([signal.width, signal.height], [width, height])
+          assert.deepEqual((await readVideoTimelineBlob(movie))?.times, [0, 40, 80, 120])
+          if (copy) {
+            const original = videoPackets(path)
+            assert.equal(original.length, 4)
+            assert.deepEqual(videoPackets(target), original)
+            checkAvcCopy(path, target, input, bytes, row)
+          }
+          if (variant === 'sd') {
+            assert.deepEqual(color, { type: 'nclx', primaries: 1, transfer: 1, matrix: 6, fullRange: false })
+            if (!copy) {
+              assert.deepEqual(colorFields(signal), ['bt709', 'bt709', 'smpte170m'])
+              assert.equal(signal.color_range, 'tv')
+            }
+          } else if (variant === 'nclc') {
+            assert.deepEqual(color, { type: 'nclx', primaries: 1, transfer: 1, matrix: 1, fullRange: false })
+          } else if (variant === 'icc') {
+            assert(profile)
+            assert.equal(color?.type, 'prof')
+            assert.deepEqual(color?.profile, profile)
+          } else {
+            assert.equal(color, undefined, 'Do not supply an inferred display description for ' + name)
+            if (!copy) assert.deepEqual(colorFields(signal), ['unknown', 'unknown', 'unknown'])
+          }
+          row.matched = true
+        } catch (error) {
+          row.error = error instanceof Error ? error.stack : String(error)
+          failures.push(error)
+        }
+      }
+    }
+    writeFileSync(resolve(output, 'comparison.json'), JSON.stringify({ complete: !failures.length, manifest, observations }, null, 2) + '\n')
+    if (failures.length) throw new AggregateError(failures, 'Windows Media or QuickTime color comparisons failed', { cause: failures[0] })
+  })
+
 for (const group of [
   { label: 'MPEG and AVI', reference: 'legacy-video-reference.json', output: 'legacy-media',
     required: ['legacy-program.mpg', 'legacy-mjpeg.avi', 'legacy-elementary.m1v', 'legacy-ntsc.mpv'] },
@@ -319,8 +423,10 @@ for (const group of [
       if (bitmap || sdMovie) {
         try {
           if (sdMovie) {
-            assert(['mpeg1video', 'mpeg2video', 'wmv3', 'mpeg4', 'msmpeg4v3'].includes(entry.videoCodec))
-            if (entry.videoCodec === 'mpeg4' || entry.videoCodec === 'msmpeg4v3') assert.equal(format, 'avi')
+            assert(['mpeg1video', 'mpeg2video', 'wmv1', 'wmv2', 'wmv3', 'vc1', 'mpeg4', 'msmpeg4v3'].includes(entry.videoCodec))
+            if (entry.file === 'legacy-part2.mp4') assert.equal(format, 'mov')
+            else if (entry.videoCodec === 'mpeg4' || entry.videoCodec === 'msmpeg4v3') assert.equal(format, 'avi')
+            else if (['wmv1', 'wmv2', 'wmv3', 'vc1'].includes(entry.videoCodec)) assert.equal(format, 'asf')
             assert(reference.width <= 720 && reference.height <= 576)
             assert.equal(sourceVideo.pix_fmt, 'yuv420p')
             assert(['tv', 'unknown'].includes(sourceVideo.color_range ?? 'unknown'))
@@ -389,7 +495,13 @@ for (const group of [
         assert.equal(original.length, reference.frames)
         assert(original.some((packet) => packet.pts_time !== packet.dts_time), 'The source must have reordered pictures')
         assert.deepEqual(copied, original, 'Changing the audio must preserve the H.264 packets and their presentation and decode times')
-        assert.deepEqual(movieColorDeclaration(converted), movieColorDeclaration(bytes), 'Copied video keeps its color declaration')
+        const inputPath = resolve(fixtures, entry.file)
+        assert.equal(movieColorDeclaration(bytes), undefined)
+        assert.equal(sourceVideo.pix_fmt, 'yuv420p')
+        assert.deepEqual(colorFields(sourceVideo), ['unknown', 'unknown', 'unknown'])
+        assert.equal(sourceVideo.color_range ?? 'unknown', 'unknown')
+        checkAvcCopy(inputPath, moviePath, bytes, converted, observation)
+        assert.deepEqual(color, { type: 'nclx', primaries: 1, transfer: 1, matrix: 6, fullRange: false })
       } catch (error) { decodedFailures.push(error) }
       for (const [index, time] of timeline.times.entries())
         if (!(Math.abs(time - expected[index]!) < .1))
@@ -455,7 +567,7 @@ for (const group of [
       }
       if (sdMovie || ['windows-media', 'wmv9', 'vc1', 'quicktime', 'avi-adpcm', 'dvd-audio', 'vcd'].includes(group.output)) try {
         const picture = inspectLegacyPictures(moviePath, entry.normalizedVideoTimes, observation, reference.width, reference.height)
-        if (bitmap || sdMovie) for (const frame of picture.frames) {
+        if (bitmap || sdMovie || copyVideo) for (const frame of picture.frames) {
           const expected = legacyVideoColors[frame.index < 40 ? 0 : frame.index < 70 ? 1 : 2]
           for (let channel = 0; channel < 3; channel++)
             assert(Math.abs(frame.center[channel]! - expected[channel]!) <= 32, `Independent color at frame ${frame.index}, channel ${channel}`)
@@ -471,7 +583,7 @@ for (const group of [
         for (const declaration of declarations) try {
           const avi = declaration === 'avi-v4' || declaration === 'avi-v5',
             prefix = aviTag && aviTag !== 'MSVC' ? 'declared-' + aviTag + '-' : 'declared-'
-          const authored = avi ? extendedBitmapAvi(Buffer.from(bytes), declaration, aviTag) : declaredBitmapMovie(Buffer.from(bytes), declaration),
+          const authored = avi ? extendedBitmapAvi(Buffer.from(bytes), declaration, aviTag) : declaredQuickTimeMovie(Buffer.from(bytes), declaration, 'rle '),
             inputPath = resolve(output, `${prefix}${declaration}.${format}`),
             outputPath = resolve(output, `${prefix}${declaration}.mp4`), messages: string[] = [],
             row: Record<string, unknown> = { declaration, inputSha256: hash(authored.bytes) }
@@ -528,7 +640,7 @@ for (const group of [
     } catch (error) { row.error = String(error); failures.push(error) }
   }
   writeFileSync(resolve(output, 'comparison.json'), JSON.stringify({ complete: !failures.length, manifest, cinepak: reference.cinepak,
-    scope: 'Real pinned WASM conversion, independent source timestamps and FFmpeg audio readback. Windows Media, QuickTime, MS Video 1, DivX 3 and MPEG-1/2 check all 100 picture markers and display timestamps within 0.1 ms. Unprofiled bitmap and SD cases compare all 100 authored colors, MP4 colr and H.264 VUI. Copied H.264 keeps its encoded video packets and timestamps. Bilingual MPEG checks silence and tone windows for both audio tracks.',
+    scope: 'Real pinned WASM conversion, independent source timestamps and FFmpeg audio readback. Windows Media, QuickTime, MS Video 1, DivX 3 and MPEG-1/2 check all 100 picture markers and display timestamps within 0.1 ms. Unprofiled bitmap and SD cases compare all 100 authored colors, MP4 colr and H.264 VUI. Copied unmarked SD avc1 gains only a container color description and keeps avcC, elementary signal, video packets and timestamps. Bilingual MPEG checks silence and tone windows for both audio tracks.',
     observations }, null, 2) + '\n')
   if (failures.length === 1) throw failures[0]
   if (failures.length) throw new AggregateError(failures, 'Legacy movie conversions failed', { cause: failures[0] })

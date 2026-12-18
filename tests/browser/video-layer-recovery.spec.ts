@@ -118,13 +118,25 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true]) 
           request = video.requestVideoFrameCallback.bind(video),
           playback: PrivatePlayback = { held: 0, attempts: [] }
         view.layerPlayback = playback
-        // Hold only the two paused registrations. The private playback and
-        // its PTS, samples and readbacks must come from the actual browser.
+        // Withhold the notifications armed for the two destination seeks.
+        // An intervening private sample now has its own independent callback.
+        const clock = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, 'currentTime')!
+        let pending: { hold: boolean } | undefined
         video.requestVideoFrameCallback = callback => {
-          const hold = video.paused && !video.muted && playback.held < 2
-          if (hold) playback.held++
-          return request((now, data) => { if (!hold) callback(now, data) })
+          const registration = pending = { hold: false }
+          return request((now, data) => { if (!registration.hold) callback(now, data) })
         }
+        Object.defineProperty(video, 'currentTime', {
+          ...clock,
+          set(value: number) {
+            if (pending && value === 3.025 && video.paused && !video.muted && playback.held < 2) {
+              pending.hold = true
+              playback.held++
+            }
+            pending = undefined
+            clock.set!.call(video, value)
+          },
+        })
         video.addEventListener('playing', () => {
           const draw = new OffscreenCanvas(160, 80).getContext('2d', { willReadFrequently: true })!
           draw.drawImage(canvas, 0, 0)

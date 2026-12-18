@@ -2,6 +2,8 @@
 
 本项目的测试和可执行验证探测统一在 GitHub 托管 runner 上运行。本地只进行开发与代码检查，不运行 Node 测试、Playwright、专项探测或 `npm run check`，也不使用本机 self-hosted runner。
 
+第 263 批用 23 个短片检查 Windows Media 和 QuickTime 颜色描述的适用边界。八个独立 XP3 场景核对实际影片、游戏读回和两张图层。另按 WMV1、VC-1 的画面时间重放暂停定位次序，保留 KAG 转场失败时的首屏。[263 验收和第 243 批逐项记录](decisions/263-windows-quicktime-color-and-paused-seeks.md)
+
 第 262 批对照 Windows 原版、Web 源码和字节码的两层剧本返回，检查菜单关闭、退出重试、读取中停机和解析器名额。浏览器另核对 XP3 重开后的三幕画面、原版书签与 64 位票号。[262 验收和第 243 批浏览器汇总](decisions/262-kag-return-frames-and-reader-lifetime.md)
 
 第 261 批在 `game-lettering-and-openings.tap` 检查回零和迟到的画面回调。在 `video-host-ownership` 复查三种显示模式、暂停换配音与取消，在 `video-cd-observations` 检查首幅通知、返回时钟、三段音调和后续章节。双语 MPEG 和交错 MP4 另记录实际读图。[261 验收和第 243 批现场](decisions/261-cutscene-rewind-and-language.md)

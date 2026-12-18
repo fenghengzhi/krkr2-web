@@ -197,7 +197,9 @@ export function pausedSeekExcursion(
 }
 
 export interface ClockPresentationRecovery {
-  schedule(retry: () => void): () => void
+  schedule(retry: () => void, delay?: number): () => void
+  /** Only a hidden decoder may submit a neighbouring picture privately. */
+  excursion?: { timeline: VideoTimeline; history: VideoSampleHistory }
   /** A delayed playback frame can arrive on the first paused request. */
   departed?(mediaTime: number): boolean
   /** Returning the target itself requests a fresh submission in place. */
@@ -256,12 +258,14 @@ export function waitForClockPresentation(
   return new Promise((resolve, reject) => {
     let startedAt = performance.now(), retrying = false, highestCounter = previousFrames
     let settled = false, sought = false, presented = false, callback: number | undefined
-    let cancelTimeout = () => {}, cancelRecovery = () => {}, replay: AbortController | undefined
+    let cancelTimeout = () => {}, cancelRecovery = () => {}, cancelVisit = () => {}
+    let replay: AbortController | undefined
     const done = (error?: unknown) => {
       if (settled) return
       settled = true
       cancelTimeout()
       cancelRecovery()
+      cancelVisit()
       replay?.abort()
       if (callback !== undefined) video.cancelVideoFrameCallback(callback)
       signal.removeEventListener('abort', cancel)
@@ -291,10 +295,13 @@ export function waitForClockPresentation(
             // browser backdates compositor timestamps, including revisiting a
             // seen sample. Interval-only reports still require timestamp proof.
             const expected = target ?? (retrying ? recovery : undefined)
+            // A late private frame can still arrive on the return registration.
+            // Its counter cannot be reused to acknowledge a different picture.
+            const counterBefore = attempt && recovery?.excursion ? highestCounter : previousFrames
             if (Number.isSafeInteger(metadata.presentedFrames))
               highestCounter = Math.max(highestCounter, metadata.presentedFrames)
             if ((expected && !expected.contains(mediaTime)) || (!attempt && recovery?.departed?.(mediaTime)) ||
-                !Number.isSafeInteger(metadata.presentedFrames) || metadata.presentedFrames <= previousFrames ||
+                !Number.isSafeInteger(metadata.presentedFrames) || metadata.presentedFrames <= counterBefore ||
                 ((!Number.isFinite(metadata.presentationTime) || metadata.presentationTime < startedAt) &&
                  !target?.exact(mediaTime) &&
                  !(source && hasClockAlignedPresentation(source, position, video.currentTime,
@@ -326,6 +333,49 @@ export function waitForClockPresentation(
       presented = true
       complete()
     }
+    // A paused seeked can precede the neighbouring sample by a refresh.
+    // Reversing the clock immediately can then leave only that sample on
+    // screen. Drain its callback before returning, without delivering it to
+    // the game. A missing callback may delay the retry, never satisfy it.
+    const visit = async (time: number, { timeline, history }: NonNullable<ClockPresentationRecovery['excursion']>,
+      schedule: ClockPresentationRecovery['schedule']) => {
+      const index = videoPresentedFrameAt(timeline, time)
+      if (index === undefined) return seek(time)
+      let closed = false, handle: number | undefined, release!: () => void, clear = () => {}
+      const submitted = new Promise<void>(resolve => { release = resolve })
+      const finish = cancelVisit = () => {
+        if (closed) return
+        closed = true
+        clear()
+        if (handle !== undefined) video.cancelVideoFrameCallback(handle)
+        release()
+      }
+      const arm = () => {
+        handle = video.requestVideoFrameCallback((_now, metadata) => {
+          if (closed || settled) return
+          handle = undefined
+          try {
+            current()
+            if (Number.isSafeInteger(metadata.presentedFrames) && metadata.presentedFrames > highestCounter) {
+              highestCounter = metadata.presentedFrames
+              const frame = videoPresentedFrameAt(timeline, metadata.mediaTime * 1000)
+              history.record(frame)
+              if (frame === index) { finish(); return }
+            }
+            arm()
+          } catch (error) { done(error) }
+        })
+      }
+      try {
+        arm()
+        await seek(time)
+        if (closed || settled) return
+        current()
+        // The public deadline covers the seek, this pause and any replay.
+        clear = schedule(finish, 100)
+        await submitted
+      } finally { finish() }
+    }
     const retry = async () => {
       if (!recovery || settled || retrying || presented) return
       current()
@@ -338,7 +388,10 @@ export function waitForClockPresentation(
       // A Layer decoder or parked track may leave the target temporarily.
       // An uncovered, visible overlay must stay at the requested time.
       const repeat = alternate === position
-      if (!repeat) await seek(alternate)
+      if (!repeat) {
+        if (recovery.excursion) await visit(alternate, recovery.excursion, recovery.schedule)
+        else await seek(alternate)
+      }
       if (settled) return
       current()
       previousFrames = highestCounter

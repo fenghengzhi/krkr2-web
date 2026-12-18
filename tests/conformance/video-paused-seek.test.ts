@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { pausedOpeningPosition, pausedSeekLeadIn, replayPausedSample, seekPausedOpening } from '../../src/backends/video/browser/paused-seek.ts'
-import { positionPresentationTarget, waitForClockPresentation } from '../../src/backends/video/browser/clock-seek.ts'
+import { pausedSeekExcursion, positionPresentationTarget, VideoSampleHistory, waitForClockPresentation } from '../../src/backends/video/browser/clock-seek.ts'
 import type { VideoTimeline } from '../../src/engine/ports/video.ts'
 
 const timeline: VideoTimeline = { times: Array.from({ length: 60 }, (_, i) => i * 100),
@@ -328,3 +328,100 @@ test('cancellation, original deadline, muted playback limit, policy denial and i
     assert(f.video.paused)
   }
 })
+
+for (const [codec, firstTime, neighbour, target] of [['WMV1', 43, 923, 963], ['VC-1', 40, 960, 1000]] as const)
+  test(codec + ': seeking back from a neighbouring frame waits for its private submission and a fresh target',
+    { timeout: 15000 }, async () => {
+      const times = Array.from({ length: 100 }, (_, i) => firstTime + i * 40)
+      if (codec === 'VC-1') times[99] = 3980
+      const movie: VideoTimeline = { times, frameDuration: 40, duration: codec === 'WMV1' ? 4043 : 4020,
+        videoStreams: 1, audioStreams: 1 }
+      for (const mode of ['late', 'during-seek', 'missing', 'cancel', 'deadline', 'retire', 'failed'] as const) {
+        const writes: number[] = [], published: number[] = [], controller = new AbortController()
+        const callbacks = new Map<number, VideoFrameRequestCallback>(), timers = new Map<number, () => void>()
+        const history = new VideoSampleHistory(100)
+        let id = 0, retired = false
+        const video = { ...stopped, currentTime: 0, duration: movie.duration / 1000,
+          seekable: { ...ranges, end: () => movie.duration / 1000 },
+          requestVideoFrameCallback(fn: VideoFrameRequestCallback) { callbacks.set(++id, fn); return id },
+          cancelVideoFrameCallback(handle: number) { callbacks.delete(handle) } }
+        const schedule = (fn: () => void, delay = 1000) => {
+          assert(!timers.has(delay))
+          timers.set(delay, fn)
+          return () => { timers.delete(delay) }
+        }
+        const fire = (delay: number) => {
+          const fn = timers.get(delay)
+          assert(fn, 'Expected a timer at ' + delay)
+          timers.delete(delay)
+          fn()
+        }
+        const send = (time: number, serial: number) => {
+          const callback = callbacks.get(id)
+          assert(callback, 'Expected a callback in ' + mode)
+          callbacks.delete(id)
+          callback(performance.now(), metadata(time / 1000, serial))
+        }
+        const expected = positionPresentationTarget(movie, 1000)
+        const pending = waitForClockPresentation(video as unknown as HTMLVideoElement, 1000, 1, controller.signal,
+          () => { if (retired) throw new Error('superseded') },
+          async position => {
+            writes.push(position)
+            video.currentTime = position / 1000
+            if (position !== neighbour) return
+            assert.equal(callbacks.size, 1, 'Arm the private callback before entering the adjacent sample')
+            if (mode === 'failed') throw new Error('failed seek')
+            if (mode === 'during-seek') send(neighbour, 2)
+          }, expire => schedule(expire, 15000), data => published.push(data.mediaTime),
+          undefined, undefined, { schedule, excursion: { timeline: movie, history },
+            alternate: () => pausedSeekExcursion(video, movie, 1000), contains: expected.contains })
+        const failure = mode === 'cancel' ? /cancelled/ : mode === 'deadline' ? /timed out/ :
+          mode === 'retire' ? /superseded/ : mode === 'failed' ? /failed seek/ : undefined
+        const rejected = failure && assert.rejects(pending, failure)
+        try {
+          await tick()
+          const expiredFirst = callbacks.get(id)!
+          fire(1000)
+          await tick()
+          expiredFirst(performance.now(), metadata(target / 1000, 95))
+          assert.deepEqual(published, [])
+          if (mode !== 'during-seek') assert.deepEqual(writes, [1000, neighbour])
+          const late = callbacks.get(id)
+          if (mode === 'cancel') controller.abort()
+          else if (mode === 'deadline') fire(15000)
+          else if (mode === 'retire') { retired = true; send(neighbour, 2) }
+          else if (mode === 'missing') fire(100)
+          else if (mode === 'late') {
+            send(neighbour, 1) // stale counter
+            send(firstTime, 2) // fresh counter for another sample
+            await tick()
+            assert.deepEqual(writes, [1000, neighbour])
+            assert(timers.has(100) && timers.has(15000))
+            send(neighbour, 3)
+          }
+          if (rejected) {
+            await rejected
+            assert.deepEqual(writes, [1000, neighbour])
+            assert.deepEqual(published, [])
+          } else {
+            await tick()
+            assert.deepEqual(writes, [1000, neighbour, 1000])
+            assert.equal(history.has(times.indexOf(neighbour)), mode !== 'missing')
+            assert(!timers.has(100) && timers.has(15000))
+            if (mode === 'missing') late!(performance.now(), metadata(target / 1000, 94))
+            send(target, mode === 'late' ? 3 : mode === 'missing' ? 1 : 2)
+            send(neighbour, 4)
+            send(target, 4) // same compositor counter as the late neighbouring picture
+            assert.deepEqual(published, [], 'Neither a reused counter nor the intermediate picture may be shown')
+            send(target, 5)
+            await pending
+            assert.equal(video.currentTime, 1)
+            assert.deepEqual(published, [target / 1000])
+          }
+          assert.equal(timers.size + callbacks.size, 0, mode)
+        } finally {
+          controller.abort()
+          await pending.catch(() => {})
+        }
+      }
+    })

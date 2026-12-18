@@ -5,21 +5,27 @@ import { gzipSync } from 'node:zlib'
 import { expect, test } from '@playwright/test'
 import { xp3Fixture } from '../helpers/xp3-fixtures.ts'
 import { legacyFrameCode, legacyVideoColors, legacyVideoGame } from '../helpers/legacy-video-game.ts'
-import { movieColorDeclaration } from '../helpers/legacy-video-colors.ts'
+import { movieAvcConfiguration, movieColorDeclaration } from '../helpers/legacy-video-colors.ts'
 import { installHandoffReadbacks, type ProbeWindow } from '../helpers/video-handoff-capture.ts'
-import { installVideoAudioProbe, observeVideoAudio } from '../helpers/video-audio-probe.ts'
+import { installVideoAudioProbe, observeVideoAudio, observeVideoMedia } from '../helpers/video-audio-probe.ts'
+import { installVideoSeekRegistrations, observeVideoSeekRegistrations } from '../helpers/video-seek-registration.ts'
 import { pointerPixel } from '../helpers/pointer-pixel.ts'
 
 interface MovieReference {
   complete: boolean
-  fixtures: { file: string; sha256: string; videoTag: string; checks: { frame: number; color: number[] }[] }[]
+  fixtures: { file: string; sha256: string; videoTag: string; normalizedVideoTimes: number[]; checks: { frame: number; color: number[] }[] }[]
 }
 
-// Give each AVI its own game. The multi-file controls also exercise sound
-// and looping, but a failure on a preceding movie can prevent reaching AVI.
-for (const [name, group, tag] of [['legacy-xvid.avi', 'mpeg2-xvid', 'XVID'], ['legacy-div3.avi', 'avi-adpcm', 'DIV3']] as const)
+// Load each movie in its own game. The existing multi-file tests require
+// all preceding playback and audio checks to succeed before the next open.
+for (const [name, group, tag] of [
+  ['legacy-xvid.avi', 'mpeg2-xvid', 'XVID'], ['legacy-div3.avi', 'avi-adpcm', 'DIV3'],
+  ['legacy-wmv1.wmv', 'windows-media', 'WMV1'], ['legacy-wmv2.wmv', 'windows-media', 'WMV2'],
+  ['legacy-vc1.wmv', 'vc1', 'WVC1'], ['legacy-part2.mp4', 'quicktime', 'mp4v'],
+  ['legacy-avc-pcm.mov', 'quicktime', 'avc1'], ['legacy-avc-pcm-alaw.mov', 'quicktime', 'avc1'],
+] as const)
 for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
-  test(`${backend}/${binary ? 'bytecode' : 'source'}/${tag}: an XP3 cutscene preserves untagged SD colors in both Layers`, async ({ page }, info) => {
+  test(`${backend}/${binary ? 'bytecode' : 'source'}/${tag}${tag === 'avc1' ? '/' + name : ''}: an XP3 cutscene preserves untagged SD colors in both Layers`, async ({ page }, info) => {
     test.setTimeout(150000)
     const errors: string[] = [], failures: unknown[] = [], samples: unknown[] = [], images: unknown[] = [],
       directory = resolve('out/verification/video-tracks'), file = 'movie/' + name,
@@ -29,7 +35,10 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
     expect(source.videoTag).toBe(tag)
     expect(source.sha256).toBe(createHash('sha256').update(bytes).digest('hex'))
     expect(source.checks).toHaveLength(100)
+    expect(source.normalizedVideoTimes).toHaveLength(100)
+    expect(source.normalizedVideoTimes.every(Number.isFinite)).toBe(true)
     page.on('pageerror', error => errors.push(error.message))
+    await installVideoSeekRegistrations(page)
     await installHandoffReadbacks(page)
     await installVideoAudioProbe(page)
     await page.goto(`/?backend=${backend}`)
@@ -49,7 +58,7 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
         const video = element as HTMLVideoElement
         if (!video.currentSrc.startsWith('blob:')) throw new Error('Expected a converted local movie')
         const movie = await (await fetch(video.currentSrc)).blob()
-        if (movie.type !== 'video/mp4' || movie.size > 2 * 1024 * 1024) throw new Error('Unexpected AVI conversion')
+        if (movie.type !== 'video/mp4' || movie.size > 2 * 1024 * 1024) throw new Error('Unexpected cutscene conversion')
         return new Promise<string>((resolve, reject) => {
           const reader = new FileReader()
           reader.onerror = () => reject(reader.error)
@@ -60,6 +69,7 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
       const mp4 = Buffer.from(data, 'base64'), color = movieColorDeclaration(mp4)
       converted = { bytes: mp4.length, sha256: createHash('sha256').update(mp4).digest('hex'), color }
       expect(color).toEqual({ type: 'nclx', primaries: 1, transfer: 1, matrix: 6, fullRange: false })
+      if (tag === 'avc1') expect(movieAvcConfiguration(mp4)).toEqual(movieAvcConfiguration(bytes))
       for (const [action, frame, phase] of [[0, 0, 0], [1, 25, 0], [2, 50, 1], [3, 80, 2]] as const) {
         if (action) {
           const point = await pointerPixel(canvas, action * 50 + 24, 84)
@@ -71,13 +81,19 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
           if (!video.paused || video.seeking || video.readyState < 2) throw new Error('Unsettled movie clock')
           return (window as unknown as ProbeWindow).handoffReadbacks.capture(video, node as HTMLCanvasElement)
         })
-        images.push({ frame, media: value.media, layers: value.paint })
+        // Some ASF streams have sound before picture zero. Compare with
+        // the independent source picture at the requested game clock.
+        let picture = 0
+        for (const [i, time] of source.normalizedVideoTimes.entries()) if (time <= frame / 25 + 1e-6) picture = i
+        if (group === 'avi-adpcm' || group === 'mpeg2-xvid' || group === 'quicktime') expect(picture).toBe(frame)
+        images.push({ frame, picture, media: value.media, layers: value.paint })
         const offset = (32 * 96 + 48) * 4, center = value.media.pixels.slice(offset, offset + 4),
-          decoded = source.checks.find(check => check.frame === frame)!.color
-        samples.push({ frame, time: value.media.position, center, decoded, authored: legacyVideoColors[phase] })
+          decoded = source.checks.find(check => check.frame === picture)!.color
+        samples.push({ frame, picture, pts: source.normalizedVideoTimes[picture], time: value.media.position,
+          center, decoded, authored: legacyVideoColors[phase] })
         expect(value.dropped).toBe(0)
         expect(value.media.position).toBeCloseTo(frame / 25, 6)
-        expect(legacyFrameCode(value.media.pixels)).toBe(frame)
+        expect(legacyFrameCode(value.media.pixels)).toBe(picture)
         expect(value.production?.pixels).toEqual(value.media.pixels)
         expect(center[3]).toBe(255)
         for (let channel = 0; channel < 3; channel++) {
@@ -98,9 +114,12 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
       await expect(page.locator('#logs .error')).toHaveCount(0)
     } catch (error) { failures.push(error) }
     try {
-      await info.attach('avi-colors', { contentType: 'application/json',
-        body: JSON.stringify({ name, tag, input: source.sha256, converted, samples, errors, logs: await page.locator('#logs').innerText() }) })
-      await info.attach('avi-images.json.gz', { contentType: 'application/gzip', body: gzipSync(JSON.stringify(images)) })
+      const prefix = name.endsWith('.avi') ? 'avi' : 'cutscene'
+      await info.attach(prefix + '-colors', { contentType: 'application/json',
+        body: JSON.stringify({ name, tag, input: source.sha256, converted, samples, errors,
+          logs: await page.locator('#logs').innerText(), media: await observeVideoMedia(page),
+          registrations: await observeVideoSeekRegistrations(page) }) })
+      await info.attach(prefix + '-images.json.gz', { contentType: 'application/gzip', body: gzipSync(JSON.stringify(images)) })
     } catch (error) { failures.push(error) }
     try {
       const modal = page.locator('dialog[open]:visible').getByRole('button', { name: '停止游戏', exact: true })
@@ -112,5 +131,5 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
       expect(await observeVideoAudio(page)).toMatchObject({ liveUrls: 0, graphs: [] })
     } catch (error) { failures.push(error) }
     if (failures.length === 1) throw failures[0]
-    if (failures.length) throw new AggregateError(failures, 'AVI colors or cleanup failed', { cause: failures[0] })
+    if (failures.length) throw new AggregateError(failures, 'Cutscene colors or cleanup failed', { cause: failures[0] })
   })
