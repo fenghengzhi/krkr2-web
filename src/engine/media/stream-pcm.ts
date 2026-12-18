@@ -1,4 +1,4 @@
-import type { PcmAccess, PcmReadRequest, StreamingPcmAsset } from '../ports/audio.ts'
+import type { LoopLink, PcmAccess, PcmReadRequest, StreamingPcmAsset } from '../ports/audio.ts'
 
 export const streamPageFrames = 4096
 export const streamPagesPerVoice = 16
@@ -9,6 +9,14 @@ export const streamPcmReservation = (channels: number) => streamPageFrames * str
  * requests; stale replies cannot select a new voice or advance its position. */
 export class StreamPcm implements PcmAccess {
   readonly asset: StreamingPcmAsset
+  /** Physical reads can follow these links without executing script flags,
+   * moving the decoder's logical cursor, or guessing either side of a fade. */
+  readonly fixedRoute: boolean
+  private readonly nonLoopingLinks: readonly LoopLink[]
+  // Reuse scratch storage on the worklet's rolling path. Only a pending
+  // live seek keeps a separate page list between mixer commands.
+  private readonly planned: number[] = []
+  private readonly visited = new Set<number>()
   private readonly pages = new Map<number, Float32Array[]>()
   private readonly pending = new Map<number, PcmReadRequest>()
   private readonly requests: PcmReadRequest[] = []
@@ -16,8 +24,7 @@ export class StreamPcm implements PcmAccess {
   private playbackSeek?: {
     preparation?: number
     until: number
-    first: number
-    end: number
+    pages: number[]
     cursor: number
     looping: boolean
   }
@@ -30,6 +37,13 @@ export class StreamPcm implements PcmAccess {
         !Number.isInteger(asset.channels) || asset.channels < 1 || asset.channels > 8 ||
         asset.initial.length > streamPagesPerVoice) throw new Error('Invalid PCM stream metadata')
     this.asset = { ...asset, initial: [] }
+    const links = asset.loops.links
+    this.fixedRoute = links.every((link, i) => !link.smooth && (link.condition === 'no' || link.variable === -1) &&
+      Number.isSafeInteger(link.from) && Number.isSafeInteger(link.to) &&
+      link.from >= 0 && link.from <= asset.sampleCount && link.to >= 0 && link.to < asset.sampleCount &&
+      (i === 0 || links[i - 1]!.from <= link.from))
+    this.nonLoopingLinks = this.fixedRoute && links.some(link => link.whenLooping)
+      ? links.filter(link => !link.whenLooping) : links
     for (const block of asset.initial) this.store(block.position, block.data)
   }
   private store(position: number, data: Float32Array[]): void {
@@ -52,11 +66,11 @@ export class StreamPcm implements PcmAccess {
       // Ordinary LRU would drop the *next* old page just as the destination
       // arrives, making one serial MP3 decoder seek back and forth. Protect
       // the staged range and keep the nearest remaining playback pages.
+      const live = this.playbackPages(seek.cursor, streamPageFrames * streamPagesPerVoice, seek.looping)
       let farthest = -1
       for (const page of this.pages.keys()) {
-        if (page >= seek.first && page < seek.end) continue
-        const distance = page >= seek.cursor ? page - seek.cursor
-          : seek.looping ? this.asset.sampleCount - seek.cursor + page : Infinity
+        if (seek.pages.includes(page)) continue
+        const index = live.indexOf(page), distance = index < 0 ? Infinity : index
         if (distance > farthest) { victim = page; farthest = distance }
       }
     }
@@ -85,9 +99,53 @@ export class StreamPcm implements PcmAccess {
     const seek = this.playbackSeek
     if (!seek) return false
     if (clock >= seek.until) { this.finishPlaybackSeek(); return false }
-    if (cursor !== undefined) seek.cursor = Math.floor(cursor / streamPageFrames) * streamPageFrames
+    if (cursor !== undefined) seek.cursor = cursor
     if (looping !== undefined) seek.looping = looping
     return true
+  }
+  /** Collect distinct pages in playback order. A second visit to the same
+   * jump target cannot expose another page on a fixed route. Only preview
+   * bounded work even for malformed chains of zero-length jumps. */
+  private playbackPages(position: number, frames: number, looping: boolean, limit = streamPagesPerVoice): number[] {
+    if (!this.fixedRoute) throw new Error('PCM playback route requires a decoder decision')
+    if (!Number.isFinite(position) || position < 0 || position > this.asset.sampleCount ||
+        !Number.isSafeInteger(frames) || frames < 0) throw new Error('Invalid PCM playback extent')
+    const links = looping ? this.asset.loops.links : this.nonLoopingLinks, pages = this.planned
+    pages.length = 0
+    this.visited.clear()
+    // Honor the mixer's 4096-jump guard to find the first audible span.
+    // Once we have PCM, limit speculative work on dense short phrases.
+    for (let hops = 0; frames > 0 && hops < (pages.length ? 64 : 4096); hops++) {
+      let low = 0, high = links.length
+      while (low < high) {
+        const middle = (low + high) >>> 1
+        if (links[middle]!.from < position) low = middle + 1
+        else high = middle
+      }
+      const link = links[low], boundary = link?.from ?? this.asset.sampleCount,
+        start = Math.floor(position), end = Math.min(start + frames, boundary)
+      for (let page = Math.floor(start / streamPageFrames) * streamPageFrames; page < end; page += streamPageFrames) {
+        if (!pages.includes(page)) pages.push(page)
+        if (pages.length >= limit) return pages
+      }
+      frames -= end - start
+      if (!frames || (!link && !looping)) break
+      position = link?.to ?? 0
+      if (this.visited.has(position)) break
+      this.visited.add(position)
+    }
+    return pages
+  }
+  private pagesReady(pages: readonly number[]): boolean {
+    if (this.failure) throw this.failure
+    let ready = true
+    // Touch resident pages even after a miss. Issue up to four reads now
+    // and let actual deliveries wake the host for the remaining pages.
+    for (const page of pages) if (!this.ready(page, 1)) ready = false
+    return ready
+  }
+  readyForPlayback(position: number, frames: number, looping: boolean): boolean {
+    return this.pagesReady(this.playbackPages(position, frames, looping))
   }
   /** Keep both playheads within the same 16-page cache during a live seek. */
   readyForPlaybackSeek(position: number, frames: number, clock: number,
@@ -95,17 +153,21 @@ export class StreamPcm implements PcmAccess {
     // SourceSeeks bounds a host operation to 20 seconds. This advisory horizon
     // also expires if a timed-out caller never makes another mixer request.
     // A newer attempt owns its own deadline; no delayed callback clears it.
-    this.playbackSeek = { until: clock + 20, preparation, looping,
-      cursor: Math.floor(cursor / streamPageFrames) * streamPageFrames,
-      first: Math.floor(position / streamPageFrames) * streamPageFrames, end: position + frames }
     try {
-      const ready = this.ready(position, frames)
+      // The target may span several unrelated physical extents. Leave two
+      // live interpolation pages and room for all previous decoder replies.
+      const pages = this.playbackPages(position, frames, looping, streamPagesPerVoice - streamRequestsPerVoice - 2).slice()
+      this.playbackSeek = { until: clock + 20, preparation, looping, cursor, pages }
+      const ready = this.pagesReady(pages)
       if (ready) this.finishPlaybackSeek()
       return ready
     } catch (error) { this.finishPlaybackSeek(); throw error }
   }
   cancelPlaybackSeek(preparation: number | undefined): void {
     if (this.playbackSeek?.preparation === preparation) this.finishPlaybackSeek()
+  }
+  continuesPlaybackSeek(preparation: number | undefined): boolean {
+    return !!this.playbackSeek && this.playbackSeek.preparation === preparation
   }
   finishPlaybackSeek(): void {
     this.playbackSeek = undefined

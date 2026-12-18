@@ -94,6 +94,8 @@ const clamp = (value: number, min: number, max: number) => Math.max(min, Math.mi
 // Pure output conversion (i16/i16m, including 3D downmix) does not change
 // the number or order of source frames. SLI jumps and filters can do both.
 const sequentialSource = (voice: Voice) => !voice.filters?.length && !voice.asset!.loops.links.length
+const fixedPlayback = (voice: Voice) => !!voice.stream?.fixedRoute && !voice.filters?.length &&
+  (voice.kind === 'wave' || (voice.kind === 'cdda' && !voice.asset!.loops.links.length))
 function conditionalDecodeFrames(kind: SoundKind, asset: AudioAsset, filters: readonly PhaseVocoderFilter[]): number | undefined {
   if (kind !== 'wave' || asset.kind === 'midi' || filters.length || asset.loops.links.some((link) => link.smooth)) return
   // Native Decode selects its next link before rendering each unit, whether
@@ -466,17 +468,16 @@ export class AudioMixer {
           if (!this.filtered(voice, newAudioFilterBudget(128)).prime(waveStartupUnits(settings)))
             return { snapshot: this.snapshot(id), events: this.pending.splice(start), sourceReady: false }
         }
-        if (command.op === 'playSource' && voice.kind === 'wave' && sequentialSource(voice)) {
+        const staged = command.op === 'playSource' && voice.kind === 'wave' && fixedPlayback(voice)
+        if (staged) {
           // WaveImpl::StartPlay fills up to four 1/8-second device units
-          // before starting playback. Prime ordinary physical PCM without
-          // moving the audible cursor or publishing labels. Linked/filtered
-          // queues retain their own control/decode-ahead contract.
+          // before starting playback. Follow known hard jumps without
+          // executing any labels or changing the audible cursor. Conditional,
+          // crossfaded and time-filtered queues retain their own readiness.
           const position = voice.ended || settings.position >= voice.asset.sampleCount ? 0 : settings.position,
             frames = Math.min(waveStartupUnits(settings) * waveUnitFrames(voice.asset.sampleRate),
               streamPageFrames * (streamPagesPerVoice - 1))
-          // The existing 16-page reservation remains a hard Web bound at high
-          // rates. Short files stop at actual EOF; no following chunk is read.
-          if (!voice.stream!.ready(Math.floor(position), frames))
+          if (!voice.stream!.readyForPlayback(position, frames, settings.looping))
             return { snapshot: this.snapshot(id), events: this.pending.splice(start), sourceReady: false }
         }
         voice.bufferReleased = false
@@ -484,7 +485,7 @@ export class AudioMixer {
           if (voice.ended || settings.position >= voice.asset.sampleCount) this.seek(voice, 0, true)
           else this.resetFilters(voice)
         }
-        this.prefetchStream(voice)
+        this.prefetchStream(voice, staged && !sequentialSource(voice))
         voice.status = 'play'
         voice.epoch = this.nextEpoch++
       } else if (command.op === 'stop') {
@@ -551,12 +552,12 @@ export class AudioMixer {
         // track seek must not publish a cursor backed by only a few samples.
         // Its half-second staging policy is Web buffering, not a claim about
         // the original MCI driver's hardware queue.
-        // Paused/stopped, linked and filtered routes retain their own target
-        // readiness; no audible cursor or label changes before this commit.
+        // A pause after the first attempt cannot shorten a pending restart.
+        // A new seek while paused still only needs its immediate target.
         const step = (voice.kind === 'wave' && settings.frequency === 0
           ? voice.asset!.sampleRate : settings.frequency) / this.sampleRate,
-          restartFrames = (voice.kind === 'wave' || voice.kind === 'cdda') && voice.status === 'play' && !settings.paused &&
-            sequentialSource(voice)
+          continuing = !command.restart && voice.stream.continuesPlaybackSeek(command.preparation),
+          restartFrames = fixedPlayback(voice) && voice.status === 'play' && (!settings.paused || continuing)
             // Leave two old interpolation pages and all four in-flight old
             // reads room to finish; the unaligned target needs one extra page.
             // At normal rates this holds all requested native startup units.
@@ -566,13 +567,14 @@ export class AudioMixer {
         if (!voice.bufferReleased) {
           if (!restartFrames) voice.stream.finishPlaybackSeek()
           const frames = Math.max(Math.ceil(step) + 2, restartFrames),
-            ready = restartFrames ? voice.stream.readyForPlaybackSeek(Math.floor(position), frames, voice.clock,
+            ready = restartFrames ? voice.stream.readyForPlaybackSeek(position, frames, voice.clock,
               settings.position, settings.looping, command.preparation)
-              : voice.stream.ready(Math.floor(position), frames)
+              : fixedPlayback(voice) ? voice.stream.readyForPlayback(position, frames, settings.looping)
+                : voice.stream.ready(Math.floor(position), frames)
           if (!ready) return { snapshot: this.snapshot(id), events: this.pending.splice(start), sourceReady: false }
         }
         this.seek(voice, position)
-        if (!voice.bufferReleased) this.prefetchStream(voice)
+        if (!voice.bufferReleased) this.prefetchStream(voice, restartFrames > 0 && !sequentialSource(voice))
         voice.epoch = this.nextEpoch++
         return { snapshot: this.snapshot(id), events: this.pending.splice(start), sourceReady: true }
       } else if (command.op === 'wavePosition') {
@@ -963,12 +965,13 @@ export class AudioMixer {
     }
     return !preflight || ((voice.status !== 'play' || this.streamReady(voice)) && ready)
   }
-  private streamRangeReady(stream: StreamPcm, start: number, end: number): boolean {
-    return stream.ready(Math.floor(start), Math.floor(end) - Math.floor(start) + 2)
-  }
   private streamReady(voice: Voice, advance = 0): boolean {
-    const position = voice.settings.position
-    return this.streamRangeReady(voice.stream!, position, position + advance)
+    const position = voice.settings.position, start = Math.floor(position), stream = voice.stream!,
+      end = Math.floor(position + advance) + 2,
+      jump = voice.kind === 'wave' && stream.fixedRoute ? this.link(voice) : undefined
+    // At a hard jump the extra interpolation sample is at the destination.
+    // Do not stall on an unused page immediately past a page-aligned cut.
+    return stream.ready(start, Math.max(0, Math.min(end, jump?.from ?? end) - start))
   }
   private streamInterpolationReady(voice: Voice): boolean {
     const neighbor = this.interpolationNeighbor(voice)
@@ -977,7 +980,25 @@ export class AudioMixer {
   private prefetchStream(voice: Voice, rolling = false): void {
     const stream = voice.stream
     if (!stream) return
-    const sequential = sequentialSource(voice)
+    const sequential = sequentialSource(voice), position = Math.floor(voice.settings.position)
+    // Old speculative reads can force a serial decoder to seek back and
+    // forth. Real render preflight can still request the old playhead.
+    if (stream.preparingPlaybackSeek(voice.clock, voice.settings.position, voice.settings.looping)) return
+    if (!sequential && fixedPlayback(voice)) {
+      const warmup = 3 * streamPageFrames - position % streamPageFrames
+      let frames = warmup
+      if (rolling) frames = Math.max(warmup, wavePrefetchFrames(voice.settings, stream.asset.sampleRate))
+      else {
+        // Cold, non-waiting calls keep the short warmup. At a nearby cut
+        // the next two physical pages start at the selected destination.
+        const link = this.link(voice), boundary = link?.from ?? stream.asset.sampleCount,
+          target = link?.to ?? (voice.settings.looping ? 0 : undefined)
+        if (target !== undefined && boundary - position <= warmup)
+          frames = boundary - position + 2 * streamPageFrames - target % streamPageFrames
+      }
+      stream.readyForPlayback(voice.settings.position, frames, voice.settings.looping)
+      return
+    }
     if (voice.sourcePipeline && !sequential) {
       // A plain Smooth source can jump in its very first Decode block.
       // Leave capacity for both crossfade ranges instead of filling the
@@ -993,21 +1014,11 @@ export class AudioMixer {
       stream.prefetch(voice.settings.position)
       return
     }
-    const position = Math.floor(voice.settings.position)
-    // Until the new playhead commits, an old speculative request can force
-    // two long decoder resets. Still request every sample needed by render
-    // (including interpolation and loop neighbors) through its preflight.
-    if (stream.preparingPlaybackSeek(voice.clock, position, voice.settings.looping)) return
     const first = Math.floor(position / streamPageFrames) * streamPageFrames,
       link = this.link(voice),
       boundary = link?.from ?? stream.asset.sampleCount,
       target = link?.to ?? (voice.settings.looping ? 0 : undefined),
-      // A single hard backward link has just one possible next phrase.
-      // Do not speculate through flags, smooth links, filters or chains of
-      // links. Keep the existing short warmup on a public seek or play.
-      fixedLoop = rolling && voice.kind === 'wave' && !voice.sourcePipeline &&
-        stream.asset.loops.links.length === 1 && link?.condition === 'no' && link.to < link.from,
-      buffered = fixedLoop || (sequential && (voice.kind === 'wave' || voice.kind === 'cdda')),
+      buffered = sequential && (voice.kind === 'wave' || voice.kind === 'cdda'),
       // WaveImpl L2 defaults to 1000 ms. Use the same Web buffering window
       // for CD audio, without assuming a physical MCI device buffer size.
       horizon = buffered ? wavePrefetchFrames(voice.settings, stream.asset.sampleRate) : 0,
@@ -1019,7 +1030,6 @@ export class AudioMixer {
         ? Math.min(streamPagesPerVoice - (target !== undefined ? 2 : 1),
           Math.max(3, Math.ceil((spent + horizon) / streamPageFrames))) : 3,
       end = Math.min(stream.asset.sampleCount, first + pages * streamPageFrames),
-      // Preflight needs interpolation neighbours at an interior jump.
       tailEnd = Math.min(end, Math.floor(boundary) + 2)
     stream.ready(position, Math.max(0, tailEnd - position))
     if (target === undefined || boundary < position || boundary > end) return
@@ -1036,7 +1046,6 @@ export class AudioMixer {
         room = (streamPagesPerVoice - tailPages) * streamPageFrames,
         needed = horizon - (boundary - position) + (target - targetPage)
       head = Math.min(room, Math.max(head, Math.ceil(needed)))
-      if (fixedLoop) head = Math.min(head, Math.floor(boundary) + 2 - targetPage)
     }
     stream.ready(targetPage, head)
   }

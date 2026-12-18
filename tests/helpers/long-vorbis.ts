@@ -50,7 +50,11 @@ function longMenu(){
  var buttons=[far,back,loop,pause,edge];for(var i=0;i<5;i++){longWindow.add(buttons[i]);buttons[i].setPos(i*80,0,76,60);buttons[i].holdAlpha=false;buttons[i].fillRect(0,0,76,60,0xff206040+i*0x101010);buttons[i].visible=true;}
  far.onClick=function(){global.longSeek(4080000);global.Debug.message("long-far");};
  back.onClick=function(){global.longSeek(2304000);global.Debug.message("long-back");};
- loop.onClick=function(){global.longStart(true);global.longSeek(4032000);global.Debug.message("long-loop");};
+ loop.onClick=function(x,y){
+  var nearCut=x>=56;
+  global.longStart(true);global.longSeek(nearCut?4127963:4032000);
+  global.Debug.message(nearCut?"long-cut":"long-loop");
+ };
  pause.onClick=function(){global.longMusic.paused=!global.longMusic.paused;global.Debug.message("long-pause:"+global.longMusic.paused);};
  edge.onClick=function(){global.longSeek(192007);global.Debug.message("long-page-edge");};
  longStart();longWindow.visible=true;Debug.message("long-ready");

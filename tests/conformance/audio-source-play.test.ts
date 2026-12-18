@@ -168,17 +168,30 @@ test('the normal audio port publishes play only after startup PCM delivery even 
   } finally { release.resolve(); try { await audio.close() } finally { channel.port2.close() } }
 })
 
-test('startup prefetch retains the 16-page/four-read bound and leaves linked, filtered and CDDA routing on their established path', () => {
+test('startup waits for deterministic SLI PCM within 16 pages/four reads and keeps smooth, filtered and CDDA readiness separate', () => {
   const asset = (sampleRate = 48000): StreamingPcmAsset => ({ kind: 'stream', streamId: 1, sampleRate,
     sampleCount: sampleRate * 2, channels: 1, bits: 16, loops: emptyLoops(),
     initial: [0, 4096].map((position) => ({ position, data: [new Float32Array(4096).fill(.25)] })) })
-  for (const mode of ['cdda', 'linked', 'filtered']) {
+  for (const mode of ['cdda', 'linked', 'smooth', 'filtered']) {
     const mixer = new AudioMixer(48000), source = asset()
-    if (mode === 'linked') source.loops.links.push({ from: 40000, to: 10000, smooth: false, condition: 'no', variable: 0, reference: 0 })
+    if (mode === 'linked' || mode === 'smooth')
+      source.loops.links.push({ from: 40000, to: 10000, smooth: mode === 'smooth', condition: 'no', variable: 0, reference: 0 })
     try {
       mixer.command({ op: 'load', id: 1, kind: mode === 'cdda' ? 'cdda' : 'wave', asset: source, settings: defaultSoundSettings(),
         ...(mode === 'filtered' ? { filters: [{ type: 'phase-vocoder' as const, id: 1, window: 512, overlap: 4, pitch: 1, time: 1 }] } : {}) })
-      const result = mixer.command({ op: 'playSource', id: 1, streamId: 1 })
+      const start = () => mixer.command({ op: 'playSource', id: 1, streamId: 1 })
+      let result = start()
+      if (mode === 'linked') {
+        const pages = mixer.takeStreamRequests()
+        assert.deepEqual(pages.map(r => r.position), [8192, 12288, 16384, 20480])
+        for (const request of pages.reverse()) {
+          assert.equal(result.sourceReady, false)
+          assert.equal(result.snapshot?.status, 'stop')
+          assert.deepEqual(result.events, [])
+          mixer.command({ op: 'streamData', request, data: [new Float32Array(request.frames).fill(.25)] })
+          result = start()
+        }
+      }
       assert.equal(result.sourceReady, true); assert.equal(result.snapshot?.status, 'play')
     } finally { mixer.command({ op: 'shutdown' }) }
   }

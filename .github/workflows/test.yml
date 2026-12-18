@@ -1427,6 +1427,12 @@ jobs:
             tests/conformance/graphics.test.ts tests/conformance/cdda-loop.test.ts \
             tests/conformance/worklet-stats.test.ts tests/conformance/wave-loop-resampling.test.ts \
             tests/conformance/audio-stream-mixer.test.ts | tee out/ci/game-textures-and-cd-loops.tap
+      - name: Verify SLI playback across delayed decoder pages and distant Ogg seeks
+        if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
+        run: |
+          node --import tsx --test --test-concurrency=2 --test-reporter=tap \
+            tests/conformance/linked-playback.test.ts tests/conformance/wave-buffers.test.ts \
+            tests/integration/long-vorbis.test.ts | tee out/ci/game-linked-playback.tap
       - name: Check localized game inputs, focus results and streamed sound
         if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
         run: |

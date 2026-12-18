@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test'
-import { longVorbisFiles, longVorbisSource } from '../helpers/long-vorbis.ts'
+import { longVorbisFiles, longVorbisSource, longVorbisLoopStart, longVorbisLoopEnd } from '../helpers/long-vorbis.ts'
 import { pointerPixel } from '../helpers/pointer-pixel.ts'
 import { observeNativePhaseMixer, openPhaseCapture, closePhaseCapture, beginPhaseCapture,
   endPhaseCapture, attachPhaseCapture, nativePhasePosition } from '../helpers/web-phase-vocoder.ts'
@@ -18,14 +18,34 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
         const point = await pointerPixel(canvas, x, 30)
         await page.mouse.click(point.x, point.y)
         await expect(page.getByText(marker, { exact: true })).toBeVisible()
-      }, capture = async (name: string, hz: number, seconds = .5) => {
+      }, capture = async (name: string, hz: number, seconds = .5, target?: number) => {
         const before = await nativePhasePosition(page)
         expect(before.snapshot.status).toBe('play'); expect(before.snapshot.paused).toBe(false)
         await beginPhaseCapture(page, seconds, { positionVoiceOnComplete: before.snapshot.id })
-        const output = await endPhaseCapture(page), metrics = await attachPhaseCapture(info, name, output, { hz, before }),
-          after = output.completionPosition?.observation?.snapshot
+        const output = await endPhaseCapture(page), metrics = await attachPhaseCapture(info, name, output, { hz, before, target }),
+          after = output.completionPosition?.observation?.snapshot,
+          packets = [...(output.gapEvents ?? []), ...output.events].map(row => row.message),
+          cursor = (serial?: number) => packets.flatMap(message =>
+            message.type === 'reply' && message.serial === serial && message.renderCursor ? [message.renderCursor] : [])[0],
+          first = cursor(before.serial), last = cursor(output.completionPosition?.requestSerial),
+          period = longVorbisLoopEnd - longVorbisLoopStart,
+          drift = first && last ? (last.outputFrame - first.outputFrame) * before.snapshot.frequency / output.sampleRate -
+            (last.sourcePosition - first.sourcePosition) : undefined,
+          missing = drift === undefined ? undefined : target === undefined ? drift : drift - Math.round(drift / period) * period,
+          gaps = output.channels.map(plane => {
+            const runs: [number, number][] = []
+            for (let i = 0; i < plane.length;) {
+              if (plane[i] !== 0) { i++; continue }
+              const start = i++
+              while (i < plane.length && plane[i] === 0) i++
+              if (i - start >= 16) runs.push([start, i])
+            }
+            return runs
+          })
+        observations.push({ name, hz, before, after, metrics, target, first, last, missing, gaps })
         expect(output.channels).toHaveLength(2); expect(after).toBeDefined()
         expect(after!.id).toBe(before.snapshot.id); expect(after!.status).toBe('play')
+        expect(after!.epoch).toBe(before.snapshot.epoch)
         expect(output.completionPosition?.error).toBeUndefined()
         expect(output.channels[0]).toHaveLength(Math.ceil(output.sampleRate * seconds))
         for (let channel = 0; channel < 2; channel++) {
@@ -35,11 +55,7 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
           expect(metric.rms).toBeLessThan(channel ? .16 : .26)
           expect(Math.abs(metric.spectrum.peakHz - hz)).toBeLessThanOrEqual(1)
           const plane = output.channels[channel]!, window = Math.round(output.sampleRate / 20)
-          let zeros = 0
-          for (let frame = 0; frame < plane.length; frame++) {
-            zeros = plane[frame] === 0 ? zeros + 1 : 0
-            if (zeros >= 16) throw new Error(`${name} channel ${channel} has a silent gap ending at ${frame}`)
-          }
+          expect(gaps[channel], name + ' silent ranges on channel ' + channel).toEqual([])
           for (let at = 0; at + window <= plane.length; at += window) {
             let square = 0
             for (let i = at; i < at + window; i++) square += plane[i]! * plane[i]!
@@ -47,7 +63,25 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
               throw new Error(`${name} channel ${channel} lost its phrase at sample ${at}`)
           }
         }
-        observations.push({ name, hz, before, after, metrics })
+        if (target !== undefined) {
+          // Inspect replies pair real device frames and unrounded source
+          // cursors. A missing quantum must fail even outside the WAV tap.
+          expect(first).toBeDefined(); expect(last).toBeDefined()
+          expect(Math.abs(missing!)).toBeLessThan(.05)
+          const commit = packets.findIndex(message => message.type === 'reply' && message.result?.sourceReady &&
+            message.result.snapshot?.epoch === before.snapshot.epoch && message.result.snapshot?.position === target)
+          expect(commit).toBeGreaterThan(0)
+          const reads = packets.slice(0, commit).flatMap(message => message.type === 'streamRead' &&
+            message.request.id === before.snapshot.id ? [message.request] : [])
+          const active = Math.max(...reads.map(r => r.streamId)), required = new Set<number>()
+          for (let at = 0; at < 24000; at++) {
+            const frame = target + at, source = frame >= longVorbisLoopEnd ? frame - period : frame
+            required.add(Math.floor(source / 4096) * 4096)
+          }
+          const selected = reads.filter(r => r.streamId === active && required.has(r.position)).map(r => r.position)
+          observations.push({ name, commit, active, selected, required: [...required] })
+          expect(selected).toEqual([...required])
+        }
         return { before: before.snapshot, after: after! }
       }
     try {
@@ -86,7 +120,7 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
       await click(198, 'long-loop')
       // Three real seconds cross the distant 86s -> 84s link. Record all
       // output, including the seam; a bounded per-window check rejects gaps.
-      const looping = await capture('distant-sli-phrase-and-seam', 880, 3)
+      const looping = await capture('distant-sli-phrase-and-seam', 880, 3, longVorbisLoopStart)
       expect(looping.before.position).toBeGreaterThanOrEqual(84 * 48000)
       expect(looping.after.position).toBeLessThan(86 * 48000)
       // Observe distinct game-owned events, not repeated log rows that the UI
@@ -100,6 +134,11 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
         return [...context.getImageData(390, 90, 1, 1).data]
       })).toEqual([32, 128, 64, 255])
       await info.attach('long-vorbis-story-hooks', { contentType: 'image/png', body: await canvas.screenshot() })
+      await click(227, 'long-cut')
+      const near = await capture('distant-sli-last-37-frames', 880, .5, longVorbisLoopEnd - 37)
+      expect(near.before.epoch).not.toBe(looping.before.epoch)
+      expect(near.after.position).toBeGreaterThanOrEqual(longVorbisLoopStart)
+      expect(near.after.position).toBeLessThan(longVorbisLoopEnd)
       await expect(page.locator('#logs .error')).toHaveCount(0); expect(errors).toEqual([])
     } catch (error) { failures.push(error) }
     try { await info.attach('long-vorbis-game', { contentType: 'application/json', body: JSON.stringify({ observations, errors, logs: await page.locator('#logs').innerText() }, null, 2) }) }
