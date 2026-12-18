@@ -25,7 +25,25 @@ test('a paused 3 s seek can only replay from an earlier sample in the same seeka
     assert.equal(pausedSeekLeadIn(stopped, { ...timeline, times }, 3000), undefined)
 })
 
-function fixture(fault?: 'deny' | 'changed' | 'empty' | 'clock') {
+test('a Layer can approach the indexed picture containing its clock without crossing an edit or an ambiguous boundary', () => {
+  const edited = { ...timeline, times: [5.333333, 45.333333, 85.333333, 125.333333, 165.333333, 205.333333, 245.333333],
+    frameDuration: 40, duration: 285.333333 }
+  const source = { ...stopped, currentTime: .24 }
+  assert.equal(pausedSeekLeadIn(source, edited, 240), undefined)
+  assert.equal(pausedSeekLeadIn(source, edited, 240, true), 5.334)
+  assert.equal(pausedSeekLeadIn({ ...source, seekable: { ...ranges, start: () => .17 } }, edited, 240, true), 170)
+  for (const seekable of [{ ...ranges, start: () => .21 }, { ...ranges, end: () => .23 },
+    { length: 2, start: (i: number) => i ? .21 : 0, end: (i: number) => i ? 6 : .208 }])
+    assert.equal(pausedSeekLeadIn({ ...source, seekable }, edited, 240, true), undefined)
+  for (const position of [0, 5.333333, 205.333, 245.333, 285.333333, NaN])
+    assert.equal(pausedSeekLeadIn({ ...source, currentTime: position / 1000 }, edited, position, true), undefined)
+  const inherited = { ...timeline, times: [1000 / 6, 250, 1000 / 3, 1250 / 3, 500, 1750 / 3] }
+  assert.equal(pausedSeekLeadIn({ ...source, currentTime: .5 }, inherited, 500, true), 300)
+  assert.equal(pausedSeekLeadIn(source, { ...edited, times: [0, 205, 205, 245] }, 240, true), undefined)
+})
+
+function fixture(fault?: 'deny' | 'changed' | 'empty' | 'clock', layer = false) {
+  const position = layer ? 3025 : 3000
   const callbacks = new Map<number, VideoFrameRequestCallback>(), submissions: number[] = [], writes: number[] = []
   const deadlines = new Map<number, () => void>(), controller = new AbortController()
   let serial = 0, plays = 0, reads = 0
@@ -63,18 +81,18 @@ function fixture(fault?: 'deny' | 'changed' | 'empty' | 'clock') {
   }
   const seek = async (milliseconds: number) => {
     writes.push(milliseconds)
-    video.currentTime = milliseconds / 1000 + (fault === 'clock' && writes.length === 4 ? .1 : 0)
+    video.currentTime = milliseconds / 1000 + (fault === 'clock' && writes.length === (layer ? 5 : 4) ? .1 : 0)
   }
   let replay: ReturnType<typeof replayPausedSample> | undefined
   const element = video as unknown as HTMLVideoElement
-  const target = positionPresentationTarget(timeline, 3000)
-  const wait = waitForClockPresentation(element, 3000, 1, controller.signal, () => {}, seek,
+  const target = positionPresentationTarget(timeline, position)
+  const wait = waitForClockPresentation(element, position, 1, controller.signal, () => {}, seek,
     expired => schedule(expired, 15000), record => submissions.push(record.mediaTime), undefined, target,
-    { schedule: callback => schedule(callback, 1000), alternate: () => 3000, contains: target.contains,
+    { schedule: callback => schedule(callback, 1000), alternate: () => layer ? 2900 : 3000, contains: target.contains,
       replay(previousFrames, signal) {
-        const start = pausedSeekLeadIn(video, timeline, 3000)
+        const start = pausedSeekLeadIn(video, timeline, position, layer)
         assert.equal(start, 2800)
-        replay = replayPausedSample(element, { start, position: 3000, previousFrames, signal, schedule, timeline,
+        replay = replayPausedSample(element, { start, position, layer, previousFrames, signal, schedule, timeline,
           current() {}, seek, capture() {
             reads++
             return fault === 'empty' ? new Uint8Array(8) :
@@ -88,7 +106,7 @@ function fixture(fault?: 'deny' | 'changed' | 'empty' | 'clock') {
     fire(1000)
     await tick()
     const repeated = callbacks.get(2)!
-    assert.deepEqual(writes, [3000, 3000])
+    assert.deepEqual(writes, layer ? [3025, 2900, 3025] : [3000, 3000])
     fire(1000)
     await tick()
     retired(performance.now(), metadata(3, 96))
@@ -98,6 +116,33 @@ function fixture(fault?: 'deny' | 'changed' | 'empty' | 'clock') {
   return { wait, callbacks, deadlines, video, submissions, writes, frame, recover, controller, fire,
     replay: () => replay!, plays: () => plays, reads: () => reads }
 }
+
+test('a Layer with two missing submissions plays through its target then restores the original interior clock', async () => {
+  for (const outcome of ['success', 'changed', 'clock', 'cancel', 'deadline'] as const) {
+    const f = fixture(outcome === 'changed' || outcome === 'clock' ? outcome : undefined, true)
+    const failed = outcome === 'success' ? undefined : assert.rejects(f.wait, outcome === 'changed' ? /changed the submitted picture/
+      : outcome === 'clock' ? /restore the requested clock/ : outcome === 'cancel' ? /cancelled/ : /presentation timed out/)
+    await f.recover()
+    assert.equal(f.plays(), 1)
+    assert.deepEqual(f.writes, [3025, 2900, 3025, 2800])
+    f.frame(2.9, 3)
+    f.frame(3.025, 4) // Merely reporting the requested clock is insufficient during playback.
+    f.frame(3, 4)
+    assert.equal(f.reads(), 0)
+    if (outcome === 'cancel') f.replay().cancel()
+    else if (outcome === 'deadline') f.fire(15000)
+    else f.frame(3, 5)
+    await (failed ?? f.wait)
+    assert.deepEqual(f.submissions, failed ? [] : [3])
+    if (!failed) {
+      assert.equal(f.reads(), 2)
+      assert.equal(f.video.currentTime, 3.025)
+      assert.deepEqual(f.writes, [3025, 2900, 3025, 2800, 3025])
+    }
+    assert(f.video.paused)
+    assert.equal(f.callbacks.size + f.deadlines.size, 0)
+  }
+})
 
 test('two missing 3 s submissions require a fresh indexed target and exact picture after stopping', async () => {
   const f = fixture()

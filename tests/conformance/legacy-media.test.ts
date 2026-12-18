@@ -98,6 +98,7 @@ function sequenceClock(file: string) {
 
 const sdMovies = new Set([
   'legacy-program.mpg', 'legacy-elementary.m1v', 'legacy-ntsc.mpv', 'legacy-mpeg2.mpg',
+  'legacy-xvid.avi', 'legacy-div3.avi',
   'legacy-bilingual.mpg', 'legacy-vcd.mpg', 'legacy-vcd#opening.DAT', 'legacy-vcd-raw.dat', 'legacy-vcd-2336.dat', 'legacy-wmv9.wmv',
 ])
 
@@ -190,6 +191,53 @@ test('legacy movie conversion retains MPEG-2 color declarations and limits infer
   if (failures.length) throw new AggregateError(failures, 'MPEG-2 color controls failed', { cause: failures[0] })
 })
 
+test('AVI color defaults stop at the SD size on both axes for Xvid and DivX 3', { timeout: 180000 }, async () => {
+  const output = resolve('out/ci/avi-color'), { manifest, create } = await legacyKernel(),
+    observations: Record<string, unknown>[] = [], failures: unknown[] = []
+  mkdirSync(output, { recursive: true })
+  for (const [codec, tag] of [['mpeg4', 'XVID'], ['msmpeg4', 'DIV3']] as const)
+    for (const [width, height] of [[720, 576], [736, 576], [720, 592]] as const) {
+      const name = tag + '-' + width + 'x' + height, inputPath = resolve(output, name + '.avi'),
+        outputPath = resolve(output, name + '.mp4'), args = ['-v', 'error', '-y', '-f', 'lavfi',
+          '-i', 'testsrc2=size=' + width + 'x' + height + ':rate=25', '-frames:v', '4', '-an',
+          '-threads:v', '1', '-c:v', codec, '-vtag', tag, '-pix_fmt', 'yuv420p', '-q:v', '6', '-bf', '0', '-f', 'avi', inputPath],
+        log: string[] = [], row: Record<string, unknown> = { name, args, log }
+      observations.push(row)
+      try {
+        execFileSync('ffmpeg', args, { timeout: 30000 })
+        const input = readFileSync(inputPath), at = input.indexOf('strf'),
+          source = JSON.parse(execFileSync('ffprobe', ['-v', 'error', '-show_streams', '-of', 'json', inputPath],
+            { encoding: 'utf8', timeout: 30000 })).streams[0] as ColorMetadata & { codec_tag_string: string; pix_fmt: string }
+        Object.assign(row, { source, inputSha256: hash(input) })
+        assert(at > 0)
+        assert.deepEqual([input.readUInt32LE(at + 4), input.readUInt32LE(at + 8)], [40, 40])
+        assert.deepEqual([source.codec_tag_string, source.pix_fmt], [tag, 'yuv420p'])
+        assert.deepEqual(colorFields(source), ['unknown', 'unknown', 'unknown'])
+        const module = await create(log)
+        observeExit(module, row)
+        const movie = convertLegacyMovie(module, input, 'avi', log), bytes = new Uint8Array(await movie.arrayBuffer())
+        writeFileSync(outputPath, bytes)
+        const color = movieColorDeclaration(bytes), signal = h264Signal(outputPath)
+        Object.assign(row, { outputSha256: hash(bytes), color, signal, metadata: outputMetadata(outputPath) })
+        assert.equal(row.decoderExit, 0)
+        assert.equal(row.hostExitAfter, row.hostExitBefore)
+        assert.deepEqual([signal.width, signal.height], [width, height])
+        assert.deepEqual((await readVideoTimelineBlob(movie))?.times, [0, 40, 80, 120])
+        if (width === 720 && height === 576) {
+          assert.deepEqual(color, { type: 'nclx', primaries: 1, transfer: 1, matrix: 6, fullRange: false })
+          assert.deepEqual(colorFields(signal), ['bt709', 'bt709', 'smpte170m'])
+          assert.equal(signal.color_range, 'tv')
+        } else {
+          assert.equal(color, undefined)
+          assert.deepEqual(colorFields(signal), ['unknown', 'unknown', 'unknown'])
+        }
+        row.matched = true
+      } catch (error) { row.error = String(error); failures.push(error) }
+    }
+  writeFileSync(resolve(output, 'comparison.json'), JSON.stringify({ complete: !failures.length, manifest, observations }, null, 2) + '\n')
+  if (failures.length) throw new AggregateError(failures, 'AVI color boundary checks failed')
+})
+
 for (const group of [
   { label: 'MPEG and AVI', reference: 'legacy-video-reference.json', output: 'legacy-media',
     required: ['legacy-program.mpg', 'legacy-mjpeg.avi', 'legacy-elementary.m1v', 'legacy-ntsc.mpv'] },
@@ -271,7 +319,8 @@ for (const group of [
       if (bitmap || sdMovie) {
         try {
           if (sdMovie) {
-            assert(['mpeg1video', 'mpeg2video', 'wmv3'].includes(entry.videoCodec))
+            assert(['mpeg1video', 'mpeg2video', 'wmv3', 'mpeg4', 'msmpeg4v3'].includes(entry.videoCodec))
+            if (entry.videoCodec === 'mpeg4' || entry.videoCodec === 'msmpeg4v3') assert.equal(format, 'avi')
             assert(reference.width <= 720 && reference.height <= 576)
             assert.equal(sourceVideo.pix_fmt, 'yuv420p')
             assert(['tv', 'unknown'].includes(sourceVideo.color_range ?? 'unknown'))
@@ -413,15 +462,18 @@ for (const group of [
         }
       }
       catch (error) { decodedFailures.push(error) }
+      const aviTag = entry.file === 'legacy-msvideo1.avi' ? 'MSVC' : entry.file === 'legacy-xvid.avi' ? 'XVID'
+        : entry.file === 'legacy-div3.avi' ? 'DIV3' : undefined
       const declarations = entry.file === 'legacy-animation.mov' ? ['nclc', 'icc', 'gamma'] as const
-        : entry.file === 'legacy-msvideo1.avi' ? ['avi-v4', 'avi-v5'] as const : []
+        : aviTag ? ['avi-v4', 'avi-v5'] as const : []
       if (declarations.length) {
         const controls: unknown[] = []; observation.declaredBitmapControls = controls
         for (const declaration of declarations) try {
-          const avi = declaration === 'avi-v4' || declaration === 'avi-v5'
-          const authored = avi ? extendedBitmapAvi(Buffer.from(bytes), declaration) : declaredBitmapMovie(Buffer.from(bytes), declaration),
-            inputPath = resolve(output, `declared-${declaration}.${format}`),
-            outputPath = resolve(output, `declared-${declaration}.mp4`), messages: string[] = [],
+          const avi = declaration === 'avi-v4' || declaration === 'avi-v5',
+            prefix = aviTag && aviTag !== 'MSVC' ? 'declared-' + aviTag + '-' : 'declared-'
+          const authored = avi ? extendedBitmapAvi(Buffer.from(bytes), declaration, aviTag) : declaredBitmapMovie(Buffer.from(bytes), declaration),
+            inputPath = resolve(output, `${prefix}${declaration}.${format}`),
+            outputPath = resolve(output, `${prefix}${declaration}.mp4`), messages: string[] = [],
             row: Record<string, unknown> = { declaration, inputSha256: hash(authored.bytes) }
           controls.push(row); writeFileSync(inputPath, authored.bytes)
           assert.deepEqual(videoPackets(inputPath), videoPackets(resolve(fixtures, entry.file)), 'Color controls retain every independent source video packet')

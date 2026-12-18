@@ -51,6 +51,7 @@ for (const name of [
   'retain-zero-opening',
   'paused-mixer-recovery',
   'paused-overlay-recovery',
+  'paused-layer-playback',
   'replace-silent-layer',
   'close-rebuilt-layer',
   'reject-rebuilt-audio',
@@ -92,7 +93,7 @@ for (const name of [
           : name === 'switch-opening-clock'
           ? resolve('out/verification/video-tracks/numbered-interleaved.mp4')
           : name === 'switch-pause-clock' || name === 'switch-audio-duration' || rebuild || name.startsWith('switch-batch') ||
-            name === 'paused-mixer-recovery' || name === 'paused-overlay-recovery'
+            name === 'paused-mixer-recovery' || name === 'paused-overlay-recovery' || name === 'paused-layer-playback'
           ? resolve('out/verification/video-tracks/numbered-multitrack.mp4')
           : new URL(name === 'converted-loop-controls' ? '../fixtures/video/colors-sound.mp4' :
             '../fixtures/video/colors.mp4', import.meta.url)),
@@ -136,16 +137,20 @@ for (const name of [
       expect(result.switchEvidence).toMatchObject([{ phase: name, audio: live, urls: live,
         sample: { old: true, parked: true, graphs: 2, urls: 2, time: 0 } }])
     }
-    if (name === 'switch-opening-clock') expect(result.switchEvidence).toHaveLength(1)
+    if (name === 'switch-opening-clock') expect(result.switchEvidence).toMatchObject([
+      { phase: 'initial-empty-edit', writes: [], selected: { position: 0 } },
+      { phase: 'explicit-zero', frame: { position: 167 }, time: { position: 167 }, comparedBytes: 12288 },
+    ])
     if (name === 'switch-selected-opening') {
       expect(result.switchEvidence).toHaveLength(2)
       expect(result.switchEvidence[0]).toMatchObject({ pending: 0, comparedBytes: 19200 })
       expect(result.switchEvidence[1]).toMatchObject({ pending: 0, changedBytes: 1, preserved: 1 })
     }
     if (name === 'retain-warm-opening' || name === 'retain-zero-opening') expect(result.switchEvidence).toHaveLength(1)
-    if (name === 'paused-mixer-recovery' || name === 'paused-overlay-recovery') {
+    if (name === 'paused-mixer-recovery' || name === 'paused-overlay-recovery' || name === 'paused-layer-playback') {
       expect(result.switchEvidence).toHaveLength(2)
-      expect(result.switchEvidence[0]).toMatchObject({ frame: 36, comparedBytes: 12288 })
+      expect(result.switchEvidence[0]).toMatchObject({ frame: 36, comparedBytes: 12288,
+        position: name === 'paused-layer-playback' ? 3025 : 3000 })
     }
     if (rebuild) {
       expect(result.createdUrls).toBe(name === 'reject-rebuilt-audio' ? 2 : 1)

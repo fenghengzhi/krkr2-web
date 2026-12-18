@@ -53,20 +53,20 @@ export function declaredBitmapMovie(input: Buffer, declaration: 'nclc' | 'icc' |
   return { bytes, profile }
 }
 
-/** Replace only the FFmpeg-authored MS Video 1 stream format, borrowing
+/** Replace only the FFmpeg-authored AVI stream format, borrowing
  * space from its adjacent JUNK reservation. All media and index offsets stay
  * at their original positions. Both extended DIBs carry explicit color data. */
-export function extendedBitmapAvi(input: Buffer, declaration: 'avi-v4' | 'avi-v5') {
+export function extendedBitmapAvi(input: Buffer, declaration: 'avi-v4' | 'avi-v5', tag: 'MSVC' | 'DIV3' | 'XVID' = 'MSVC') {
   assert.equal(input.toString('ascii', 0, 4), 'RIFF')
   assert.equal(input.toString('ascii', 8, 12), 'AVI ')
-  const stream = input.indexOf('vidsMSVC')
+  const stream = input.indexOf('vids' + tag)
   assert(stream >= 8 && input.toString('ascii', stream - 8, stream - 4) === 'strh')
   const at = stream + input.readUInt32LE(stream - 4), dib = at + 8, junk = dib + 40
   assert.equal(input.toString('ascii', at, at + 4), 'strf')
   assert.equal(input.readUInt32LE(at + 4), 40)
   assert.equal(input.readUInt32LE(dib), 40)
-  assert.equal(input.readUInt16LE(dib + 14), 16)
-  assert.equal(input.toString('ascii', dib + 16, dib + 20), 'MSVC')
+  assert.equal(input.readUInt16LE(dib + 14), tag === 'MSVC' ? 16 : 24)
+  assert.equal(input.toString('ascii', dib + 16, dib + 20), tag)
   assert.equal(input.toString('ascii', junk, junk + 4), 'JUNK')
   const profile = declaration === 'avi-v5' ? bitmapProfile() : undefined,
     header = profile ? 124 : 108, length = header + (profile?.length ?? 0),

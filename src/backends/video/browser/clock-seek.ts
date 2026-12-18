@@ -120,6 +120,30 @@ export function hasClockAlignedPresentation(source: ClockPresentationSource, pos
 export interface ClockPresentationTarget {
   contains(mediaTime: number): boolean
   exact(mediaTime: number): boolean
+  /** A completed Prepare may still show a later picture at clock zero. */
+  refreshPaused?: boolean
+}
+
+/** Prepare rewinds without redrawing the game Layer. A new submission is
+ * needed if the decoder has left a uniquely indexed opening at zero. If
+ * playback never left that picture, a second callback may never arrive. */
+export function preparedOpeningTarget(
+  video: Pick<HTMLVideoElement, 'currentTime' | 'duration' | 'seekable'>,
+  timeline: VideoTimeline | undefined, presentedTime: number | undefined,
+): ClockPresentationTarget | undefined {
+  if (!timeline || timeline.times[0] !== 0 || videoPresentedFrameAt(timeline, 0) !== 0 ||
+      videoSeekTime(video, 0) !== 0) return
+  const next = timeline.times[1]
+  if (next === undefined || !Number.isFinite(next) || next <= 0 || next >= timeline.duration ||
+      !(videoSampleStarted(next, video.currentTime * 1000) ||
+        presentedTime !== undefined && videoSampleStarted(next, presentedTime))) return
+  // A later sync sample with decode time zero is not the first picture.
+  // In particular, never substitute a stale frame reported after seeked.
+  return {
+    refreshPaused: true,
+    contains: time => videoReportedFrameAt(timeline, time) === 0,
+    exact: time => videoPresentedFrameAt(timeline, time) === 0,
+  }
 }
 
 /** Chromium can submit a fragment's sync picture at the exact decode
@@ -177,7 +201,7 @@ export interface ClockPresentationRecovery {
   /** Returning the target itself requests a fresh submission in place. */
   alternate(): number | undefined
   contains(mediaTime: number): boolean
-  /** Only after an in-place repeat also settled without a picture. The
+  /** Only after the second seek also settled without a picture. The
    * decoder must actually submit the requested sample and return paused. */
   replay?(previousFrames: number, signal: AbortSignal): Promise<VideoFrameCallbackMetadata> | undefined
 }
@@ -307,7 +331,7 @@ export function waitForClockPresentation(
       await seek(position, repeat)
       if (settled) return
       sought = true
-      if (repeat && !presented && recovery.replay)
+      if (!presented && recovery.replay)
         cancelRecovery = recovery.schedule(() => { void replaySample().catch(done) })
       complete()
     }

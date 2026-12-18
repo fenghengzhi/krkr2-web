@@ -3,14 +3,29 @@ import { videoFrameAt, videoPresentedFrameAt } from '../../../engine/media/video
 import { pauseVideoForClock } from './first-frame-recovery.ts'
 import { layerReadbackIsEarly } from './layer-readback.ts'
 
+/** Visible modes can replay only an exact boundary under their cover.
+ * A Layer already has its own image. Its public clock can also lie inside
+ * a sample (for instance 240 ms on a movie with a leading video edit). */
+function replayFrame(timeline: VideoTimeline, position: number, layer: boolean): number | undefined {
+  const exact = videoPresentedFrameAt(timeline, position)
+  if (!layer) return exact
+  const frame = videoFrameAt(timeline, position), first = timeline.times[frame],
+    next = timeline.times[frame + 1] ?? timeline.duration
+  if (first === undefined || !Number.isFinite(first) || !Number.isFinite(next) ||
+      first < 0 || first > position + .000001 || next > timeline.duration ||
+      next - position <= .001 || videoPresentedFrameAt(timeline, first) !== frame ||
+      (exact !== undefined && exact !== frame)) return
+  return frame
+}
+
 /** A paused graph may deliver seeked twice without submitting a picture.
- * Only approach an unambiguous frame boundary from an earlier sample in
- * the same addressable range. Never cross an edit gap or play into EOF. */
+ * Both the source sample and the requested clock must be in the same
+ * addressable range as the lead-in. Never cross an edit gap or play into EOF. */
 export function pausedSeekLeadIn(
   video: Pick<HTMLVideoElement, 'currentTime' | 'duration' | 'paused' | 'seeking' | 'readyState' | 'seekable'>,
-  timeline: VideoTimeline, position: number,
+  timeline: VideoTimeline, position: number, layer = false,
 ): number | undefined {
-  const frame = videoPresentedFrameAt(timeline, position)
+  const frame = replayFrame(timeline, position, layer)
   if (frame === undefined || frame === 0 || !video.paused || video.seeking || video.readyState < 2 ||
       !Number.isFinite(video.currentTime) || Math.abs(video.currentTime * 1000 - position) > .001 ||
       !(position >= 0 && position < timeline.duration && position < video.duration * 1000)) return
@@ -18,7 +33,7 @@ export function pausedSeekLeadIn(
   for (let i = 0; i < video.seekable.length; i++) {
     const from = video.seekable.start(i) * 1000, to = video.seekable.end(i) * 1000
     if (!Number.isFinite(from) || !Number.isFinite(to) || from < 0 || from > to) continue
-    const start = Math.ceil(Math.max(from, first, position - 200) * 1000) / 1000
+    const start = Math.ceil(Math.max(from, first, (layer ? target : position) - 200) * 1000) / 1000
     if (start + 1 < target && Math.max(target, position) <= to && start <= position && videoFrameAt(timeline, start) < frame)
       return start
   }
@@ -56,6 +71,7 @@ interface SampleReplay {
   start: number
   position: number
   timeline: VideoTimeline
+  layer?: boolean
   previousFrames: number
   signal: AbortSignal
   schedule(callback: () => void, delay: number): () => void
@@ -70,7 +86,7 @@ interface SampleReplay {
  * Neither a matching static picture nor the media clock alone can succeed. */
 export function replayPausedSample(video: HTMLVideoElement, options: SampleReplay) {
   const { signal, position, current, schedule, timeline } = options
-  const target = videoPresentedFrameAt(timeline, position)
+  const target = replayFrame(timeline, position, !!options.layer)
   let settled = false, suspended = false, stopping = false, generation = 0
   let highest = options.previousFrames, handle: number | undefined, cancelLimit = () => {}, cancelRead = () => {}
   const pause = new AbortController()

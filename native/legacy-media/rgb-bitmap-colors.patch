@@ -62,7 +62,7 @@
  { MKTAG('c','t','t','s'), mov_read_ctts }, /* composition time to sample */
 --- a/libavformat/avidec.c
 +++ b/libavformat/avidec.c
-@@ -846,1 +846,12 @@
+@@ -846,1 +846,22 @@
 +                    /* Only a plain 16-bit BITMAPINFOHEADER can opt in. An
 +                     * extended DIB or trailing strf data can describe color
 +                     * even when this demuxer does not expose it on AVFrame. */
@@ -74,10 +74,20 @@
 +                            return ret;
 +                    }
 +
++                    /* Record the container layout here. MPEG-4 parsing can
++                     * populate codec extradata later even for a plain DIB. */
++                    if (size == 40 && esize == 40 &&
++                        (st->codecpar->codec_id == AV_CODEC_ID_MPEG4 ||
++                         st->codecpar->codec_id == AV_CODEC_ID_MSMPEG4V3)) {
++                        ret = av_dict_set(&st->metadata, "krkr_avi_mpeg4_dib", "1", 0);
++                        if (ret < 0)
++                            return ret;
++                    }
++
                      /* This is needed to get the pict type which is necessary
 --- a/fftools/ffmpeg.c
 +++ b/fftools/ffmpeg.c
-@@ -2152,1 +2152,51 @@
+@@ -2152,1 +2152,54 @@
 +// A profile can occur on just the first packet of a track.
 +static int krkr_profiled_video(const AVStream *stream, const AVFrame *frame)
 +{
@@ -125,11 +135,14 @@
 +        return 0;
 +    return ((codec == AV_CODEC_ID_MPEG1VIDEO || codec == AV_CODEC_ID_MPEG2VIDEO) &&
 +            (!strcmp(format, "mpeg") || !strcmp(format, "mpegvideo"))) ||
++           ((codec == AV_CODEC_ID_MPEG4 || codec == AV_CODEC_ID_MSMPEG4V3) &&
++            !strcmp(format, "avi") &&
++            av_dict_get(ist->st->metadata, "krkr_avi_mpeg4_dib", NULL, 0)) ||
 +           (codec == AV_CODEC_ID_WMV3 && !strcmp(format, "asf"));
 +}
 +
  static int decode_video(InputStream *ist, AVPacket *pkt, int *got_output, int64_t *duration_pts, int eof,
-@@ -2223,2 +2273,15 @@
+@@ -2223,2 +2276,15 @@
 +    if (krkr_bitmap_track(ist, decoded_frame) && !krkr_profiled_video(ist->st, decoded_frame)) {
 +        err = av_dict_set(&decoded_frame->metadata, "krkr_bitmap_rgb", "1", 0);
 +        if (err < 0)

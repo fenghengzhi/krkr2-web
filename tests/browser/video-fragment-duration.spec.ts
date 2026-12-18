@@ -8,6 +8,7 @@ import { evaluate } from '../helpers/browser-expression.ts'
 import { installVideoAudioProbe, observeVideoAudio, observeVideoMedia } from '../helpers/video-audio-probe.ts'
 import { installHandoffReadbacks } from '../helpers/video-handoff-capture.ts'
 import { selectionReadbacks } from '../helpers/video-selection-capture.ts'
+import { installVideoSeekRegistrations, observeVideoSeekRegistrations } from '../helpers/video-seek-registration.ts'
 
 function expectColorSpan(pixels: readonly number[], color: 'red' | 'green' | 'blue') {
   const rgba = color === 'red' ? [255, 0, 0, 255] : color === 'green' ? [0, 255, 0, 255] : [0, 0, 255, 255]
@@ -54,6 +55,7 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
     test.setTimeout(120000)
     const failures: unknown[] = [], errors: string[] = [], readings: unknown[] = []
     page.on('pageerror', (error) => errors.push(error.message))
+    await installVideoSeekRegistrations(page)
     await installVideoAudioProbe(page); await installHandoffReadbacks(page); await observeVideoFrames(page)
     await page.goto(`/?backend=${backend}`)
     test.skip(backend === 'jspi' && !await page.evaluate(() => 'Suspending' in WebAssembly), 'JSPI unavailable')
@@ -78,6 +80,7 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
       }
     try {
       for (const container of ['fragmented', 'interleaved']) {
+        const startEvent = (await observeVideoSeekRegistrations(page)).events.length
         await page.locator('#files').setInputFiles([
           { name: 'startup.tjs', mimeType: 'text/plain', buffer: Buffer.from(binary
             ? 'Scripts.compileStorage("language.tjs","savedata/language.cjs",false,true,false);Scripts.execStorage("savedata/language.cjs");'
@@ -148,18 +151,40 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
         // may expose the empty edit at zero or start their seekable range at
         // its end. Both must submit the actual first PTS, without moving A/V.
         expect(firstClock!).toBeLessThanOrEqual(1 / 6 + .000001)
-        expect(Math.abs(origin.clock - firstClock!)).toBeLessThanOrEqual(.000001)
         expect(Math.abs(origin.first - 1 / 6)).toBeLessThanOrEqual(.000001)
         expect(origin.frames).toBeGreaterThan(0)
+        // Firefox can already have the first real image at zero without
+        // ever receiving a seek. Opening keeps that clock (required for a
+        // paused language switch). The explicit frame/time setters below
+        // must still move to and report the actual seekable start.
+        const preroll = origin.clock === 0 && firstClock! > 0
+        if (preroll) {
+          expect(Math.abs(firstClock! - 1 / 6)).toBeLessThanOrEqual(.000001)
+          const observed = await observeVideoSeekRegistrations(page), opened = observed.events.slice(startEvent)
+          expect(observed.dropped).toBe(0)
+          expect(opened.filter(event => event.event === 'seek')).toEqual([])
+          expect(opened.some(event => event.event === 'frame' && event.currentTime === 0 &&
+            event.mediaTime !== undefined && Math.abs(event.mediaTime - 1 / 6) <= .000001)).toBe(true)
+          await evaluate(page, 'fragmentMovie.position+","+fragmentMovie.frame', '0,0')
+        } else expect(Math.abs(origin.clock - firstClock!)).toBeLessThanOrEqual(.000001)
         // Open/paused preroll makes the sample available to the decoder.
         // The original layer player leaves the game's own artwork in place
         // until a frame is delivered. Verify the complete two title panels.
-        const firstImage = await capture('opened-first-sample', firstClock!, 'title')
+        const firstImage = await capture('opened-first-sample', preroll ? 0 : firstClock!, 'title')
         await evaluate(page, 'fragmentUpdates', '0')
         expectColorSpan(firstImage, 'red')
         await evaluate(page, '(function(){fragmentMovie.frame=0;return fragmentMovie.position;})()',
           String(Math.trunc(firstClock! * 1000 + .5)))
         expect(await capture('frame-zero-addressable-sample', firstClock!)).toEqual(firstImage)
+        if (preroll) {
+          const events = (await observeVideoSeekRegistrations(page)).events.slice(startEvent)
+          const requested = events.find(event => event.event === 'seek')?.target
+          expect(requested).toBeDefined()
+          expect(Math.abs(requested! - firstClock!)).toBeLessThanOrEqual(.000001)
+          expect(events.some(event => event.event === 'frame' && event.currentTime !== undefined &&
+            Math.abs(event.currentTime - firstClock!) <= .000001 && event.mediaTime !== undefined &&
+            Math.abs(event.mediaTime - 1 / 6) <= .000001)).toBe(true)
+        }
         await evaluate(page, '(function(){fragmentMovie.position=0;return fragmentMovie.position;})()',
           String(Math.trunc(firstClock! * 1000 + .5)))
         expect(await capture('time-zero-addressable-sample', firstClock!)).toEqual(firstImage)
@@ -193,6 +218,7 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
       expect(errors).toEqual([])
     } catch (error) { failures.push(error) }
     try { await info.attach('fragment-cutscene-observations', { body: JSON.stringify({ readings, errors,
+      registrations: await observeVideoSeekRegistrations(page),
       media: await observeVideoMedia(page), logs: await page.locator('#logs').innerText() }, null, 2), contentType: 'application/json' }) }
     catch (error) { failures.push(error) }
     try { await stop() } catch (error) { failures.push(error) }

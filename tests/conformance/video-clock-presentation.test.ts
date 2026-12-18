@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { readVideoTimeline } from '../../src/formats/video/mp4.ts'
 import { hasClockAlignedPresentation, VideoSampleHistory, videoSeekTime, videoSeekIndexPending, seekVideoClock, waitForClockPresentation, pausedSeekExcursion, positionPresentationTarget,
-  pausedVisibleRetry, frameRetryTarget, type ClockPresentationSource, type ClockPresentationTarget } from '../../src/backends/video/browser/clock-seek.ts'
+  pausedVisibleRetry, frameRetryTarget, preparedOpeningTarget, type ClockPresentationSource, type ClockPresentationTarget } from '../../src/backends/video/browser/clock-seek.ts'
 import type { VideoTimeline } from '../../src/engine/ports/video.ts'
 import { videoFrameAt, videoPresentedFrameAt, videoReportedFrameAt } from '../../src/engine/media/video-time.ts'
 
@@ -114,6 +114,47 @@ function fixture(aborted = false, source?: ClockPresentationSource,
     get outcome() { return outcome }, get timerCleared() { return timerCleared },
   }
 }
+
+test('Prepare keeps a real opening and refuses the later buffer delivered around the zero-clock seek', async () => {
+  const timeline: VideoTimeline = { times: Array.from({ length: 100 }, (_, i) => i * 40),
+    frameDuration: 40, duration: 4000, videoStreams: 1, audioStreams: 1 }
+  const stopped = (seconds: number) => seekable([[0, 4]], seconds, 4)
+  for (const [time, picture, after] of [
+    // WebKit MPEG-2, MPEG-1 and RPZA. The clock stops far beyond the
+    // submitted 40 ms picture. An 80 ms picture reached a zero clock.
+    [.35318916666665245, 40, true], [.3528337083334918, 40, false], [.3349604999998519, 40, true],
+    [0, 80, true], [.12, 0, false],
+  ] as const) {
+    const target = preparedOpeningTarget(stopped(time), timeline, picture)
+    assert(target?.refreshPaused)
+    const f = fixture(false, undefined, target, 0)
+    try {
+      if (after) f.seeked()
+      f.fire({ mediaTime: .08, presentedFrames: 8 })
+      if (!after) f.seeked()
+      await Promise.resolve()
+      assert.equal(f.state.currentTime, 0)
+      assert.equal(f.outcome, 'pending')
+      assert.deepEqual(f.observed, [])
+      f.fire({ mediaTime: 0, presentedFrames: 7 })
+      assert.deepEqual(f.observed, [])
+      f.fire({ mediaTime: 0, presentedFrames: 9 })
+      await f.pending
+      assert.deepEqual(f.observed, [0])
+      assert.equal(f.callbacks.size, 0)
+      assert(f.timerCleared)
+    } finally { f.abort.abort(); await f.pending.catch(() => {}) }
+  }
+  for (const time of [0, .001, .039999]) assert.equal(preparedOpeningTarget(stopped(time), timeline, 0), undefined)
+  for (const times of [[], [0], [0, 0, 40], [43, 83, 123], [-40, 0, 40]])
+    assert.equal(preparedOpeningTarget(stopped(.35), { ...timeline, times }, 40), undefined)
+  assert.equal(preparedOpeningTarget(stopped(.35), undefined, 40), undefined)
+  assert.equal(preparedOpeningTarget(seekable([[.04, 4]], .35), timeline, 40), undefined)
+  const edited = { ...timeline, videoTracks: [{ ...timeline, id: 1, width: 96, height: 64,
+    fragmentStarts: [{ decodeTime: 0, presentationTime: 80 }] }] }
+  assert.equal(positionPresentationTarget(edited, 0).contains(80), true)
+  assert.equal(preparedOpeningTarget(stopped(.35), edited, 40)?.contains(80), false)
+})
 
 test('clock frame seek accepts a fresh 0.666667 PTS at the exact 0.5 media clock only after seek completion', async () => {
   const f = fixture()

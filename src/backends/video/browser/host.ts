@@ -23,7 +23,8 @@ import { selectVideoTimeline } from '../../../formats/video/mp4.ts'
 import { legacyVideoFormat, movieStorageExtension } from '../legacy/format.ts'
 import { VideoEncodedResources, type VideoEncodedSource, type VideoEncodedVariant } from './encoded-source.ts'
 import { VideoSampleHistory, videoSeekTime, videoSeekIndexPending, seekVideoClock, waitForClockPresentation,
-  pausedSeekExcursion, pausedVisibleRetry, frameRetryTarget, positionPresentationTarget, type ClockPresentationTarget, type ClockPresentationRecovery } from './clock-seek.ts'
+  pausedSeekExcursion, pausedVisibleRetry, frameRetryTarget, positionPresentationTarget, preparedOpeningTarget,
+  type ClockPresentationTarget, type ClockPresentationRecovery } from './clock-seek.ts'
 import { VideoPeriod } from '../../../engine/media/video-period.ts'
 import { canRetainOpeningPicture, canRetainSelectedOpening, firstFrameRecoveryExcursion, firstFrameRecoveryPosition,
   holdInitialVideoClock, pauseVideoForClock, recoverVideoFirstFrame,
@@ -466,7 +467,7 @@ export class WebVideoHost {
           width: '100%',
           height: '100%',
           objectFit: 'fill',
-          opacity: movie.seekReplay ? '0' : String(s.mode === 2 ? s.mixingMovieAlpha : 1),
+          opacity: !layer && movie.seekReplay ? '0' : String(s.mode === 2 ? s.mixingMovieAlpha : 1),
         })
         blocked ||= movie.blocked && movie.status === 'play'
       }
@@ -761,15 +762,17 @@ export class WebVideoHost {
       throw new Error('Video position is outside the stream')
     return this.seekSeconds(movie, position / 1000)
   }
-  private async seekTarget(movie: Movie, time: number): Promise<number> {
+  private async seekTarget(movie: Movie, time: number, publicSeek = false): Promise<number> {
     const epoch = movie.epoch, current = () => {
       if (movie.disposed || movie.epoch !== epoch) throw new Error('Video seek was closed or superseded')
     }
     current()
-    // An already initiated same-target DOM seek needs its seeked/data wait,
-    // not another index acquisition or setter. The clock gate still checks
-    // the final stopped position before publishing the result.
-    if (Math.abs(movie.element.currentTime - time) <= 1e-8) return time
+    // Firefox can show the first PTS at a preloaded clock of zero even
+    // though the settable range starts later. Preserve that stopped clock
+    // for a handoff. An explicit paused seek uses an addressable endpoint,
+    // just as it does after playback. Join any seek already in flight.
+    if (Math.abs(movie.element.currentTime - time) <= 1e-8)
+      return publicSeek && !movie.element.seeking ? videoSeekTime(movie.element, time) : time
     if (videoSeekIndexPending(movie.element, movie.timeline, time))
       await this.wait(movie, 'progress', () => {
         current()
@@ -816,11 +819,11 @@ export class WebVideoHost {
     // seeks adopt the nearest position in the media element's seekable ranges.
     if (exactSeconds === undefined && !resolvedTarget) position = await this.seekTarget(movie, position / 1000) * 1000
     current()
-    const seek = (milliseconds: number, refreshPaused = false) => exactSeconds === undefined
+    const seek = (milliseconds: number, refreshPaused = target?.refreshPaused === true) => exactSeconds === undefined
       ? this.seekSeconds(movie, milliseconds / 1000, { resolvedTarget: true, refreshPaused })
       : this.seekSeconds(movie, exactSeconds, { exact: true, refreshPaused })
     // A true no-op has no seek event or new compositor submission to await.
-    if (!movie.element.seeking && movie.element.readyState >= 2 &&
+    if (!target?.refreshPaused && !movie.element.seeking && movie.element.readyState >= 2 &&
         Math.abs(movie.element.currentTime * 1000 - position) <= 0.00001 &&
         movie.presentedTime !== undefined && (!target || target.contains(movie.presentedTime))) {
       await seek(position)
@@ -834,17 +837,20 @@ export class WebVideoHost {
         ? { timeline: movie.timeline, previousTime: movie.presentedTime, seenSamples: movie.seenSamples }
         : undefined, target, recovery)
   }
-  private replayVisibleSeek(movie: Movie, position: number, previousFrames: number, signal: AbortSignal) {
-    const video = movie.element, timeline = movie.timeline, epoch = movie.epoch
+  private replayPausedSeek(movie: Movie, position: number, previousFrames: number, signal: AbortSignal) {
+    const video = movie.element, timeline = movie.timeline, epoch = movie.epoch,
+      layer = movie.settings.mode === 1
     if (this.isPaused || !timeline || movie.seekReplay || movie.switching || movie.status === 'play' ||
         video.error || !video.isConnected || video.ownerDocument.visibilityState !== 'visible' ||
-        (movie.settings.mode !== 0 && movie.settings.mode !== 2)) return
-    const start = pausedSeekLeadIn(video, timeline, position)
+        movie.settings.mode === 3) return
+    const start = pausedSeekLeadIn(video, timeline, position, layer)
     if (start === undefined) return
-    const width = video.videoWidth, height = video.videoHeight, reserved = width * height * 4 * 3
+    const width = video.videoWidth, height = video.videoHeight, reserved = width * height * 4 * (layer ? 2 : 3)
     if (!width || !height || width > 4096 || height > 4096 ||
         reserved > 128 * 1024 * 1024 - this.retainedFrameBytes) return
-    const release = coverPausedVideo(video), muted = video.muted, rate = video.playbackRate
+    // Layer mode already keeps the last delivered image on both game
+    // surfaces. Never expose the hidden decoder or paint a third copy.
+    const release = layer ? undefined : coverPausedVideo(video), muted = video.muted, rate = video.playbackRate
     const marker = { epoch, position }
     movie.privateSeek = marker
     this.retainedFrameBytes += reserved
@@ -856,7 +862,7 @@ export class WebVideoHost {
     }
     const restore = () => {
       this.retainedFrameBytes -= reserved
-      release()
+      release?.()
       if (movie.privateSeek !== marker) return
       movie.privateSeek = undefined
       movie.seekReplay = undefined
@@ -871,7 +877,7 @@ export class WebVideoHost {
       video.muted = true
       video.playbackRate = .5
       const replay = replayPausedSample(video, {
-        position, start, signal, previousFrames, current, timeline,
+        position, start, signal, previousFrames, current, timeline, layer,
         schedule: (callback, delay) => this.timeouts.start(delay, callback),
         seek: (milliseconds, operation) => this.seekSeconds(movie, milliseconds / 1000, { resolvedTarget: true, signal: operation }),
         capture: () => this.decodedPixels(movie, true).data,
@@ -890,12 +896,12 @@ export class WebVideoHost {
       return result
     } catch (error) { restore(); throw error }
   }
-  private async seekPresented(movie: Movie, position: number, frameSeek = false): Promise<void> {
+  private async seekPresented(movie: Movie, position: number, frameSeek = false, opening?: ClockPresentationTarget): Promise<void> {
     const epoch = movie.epoch
-    position = await this.seekTarget(movie, position / 1000) * 1000
+    position = await this.seekTarget(movie, position / 1000, true) * 1000
     this.current(movie, epoch)
-    const timeline = movie.timeline!, target = frameSeek && movie.settings.mode !== 1
-      ? frameRetryTarget(timeline, position) : positionPresentationTarget(timeline, position),
+    const timeline = movie.timeline!, target = opening ?? (frameSeek && movie.settings.mode !== 1
+      ? frameRetryTarget(timeline, position) : positionPresentationTarget(timeline, position)),
       privateSeek = { epoch, position }
     // A Layer can seek away immediately behind its two existing images.
     // Visible modes first retry in place, then cover the decoder before
@@ -913,7 +919,7 @@ export class WebVideoHost {
         return time
       },
       contains: target.contains,
-      replay: (previous, signal) => this.replayVisibleSeek(movie, position, previous, signal),
+      replay: (previous, signal) => this.replayPausedSeek(movie, position, previous, signal),
     } : undefined
     // A normal time seek still selects the containing source sample. Firefox
     // can report the requested clock inside that sample (the frozen interleaved
@@ -1959,10 +1965,12 @@ export class WebVideoHost {
       if (!(command.op === 'rewind' && command.silent) && movie.status !== 'play' && movie.timeline?.times.length)
         await this.seekPresented(movie, time, command.op === 'seek' && command.frame !== undefined)
       else if (command.op === 'rewind' && command.silent && movie.prepareToken && movie.settings.mode === 1) {
-        // Prepare keeps the first delivered Layer pixels. Independently
-        // restore the paused decoder even if its stopped clock still reads
-        // zero after the compositor advanced during the game's callbacks.
-        await this.seekSeconds(movie, 0, { refreshPaused: true })
+        // The real first picture must replace a later decoded frame without
+        // a second Layer update or period event. A leading edit can have a
+        // different earliest addressable time. Preserve that clock policy.
+        const opening = preparedOpeningTarget(movie.element, movie.timeline, movie.presentedTime)
+        if (opening) await this.seekPresented(movie, 0, false, opening)
+        else await this.seekSeconds(movie, 0, { refreshPaused: true })
       } else await this.seek(movie, time)
       this.current(movie, command.epoch)
       if (command.op === 'rewind') movie.period.rewind()
