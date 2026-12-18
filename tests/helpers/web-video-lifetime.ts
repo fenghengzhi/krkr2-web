@@ -29,6 +29,11 @@ export type WebVideoLifetimeCase =
   | 'playback-pause-handoff'
   | 'switch-pause-clock'
   | 'switch-opening-clock'
+  | 'held-edit-retry'
+  | 'held-edit-close'
+  | 'held-edit-mismatch'
+  | 'held-edit-wrong-frame'
+  | 'held-edit-deadline'
   | 'fragment-duration-open'
   | 'fragment-duration-close'
   | 'fragment-duration-rejected'
@@ -122,6 +127,7 @@ export async function exerciseWebVideoLifetime(name: WebVideoLifetimeCase, bytes
   const refreshed: { clock: number; paused: boolean; muted: boolean; held: number }[] = []
   const partialIndex: { element?: HTMLMediaElement; reads: number; presented: boolean } = { reads: 0, presented: false }
   const opening = { reads: 0, writes: [] as number[], first: .166667 }
+  const heldEdit = name.startsWith('held-edit-'), edited = name === 'switch-opening-clock' || heldEdit
   let waitingForIndex = false
   const durationCase = name.startsWith('fragment-duration-'),
     durations: { decoder: number; actual: number; reported: number; source: string }[] = []
@@ -202,10 +208,10 @@ export async function exerciseWebVideoLifetime(name: WebVideoLifetimeCase, bytes
     activate() {},
     connectMedia(element: HTMLMediaElement) {
       if (failAudioConnect) { failAudioConnect = false; throw new Error('selected-audio-connect') }
-      if (watchPause || name === 'switch-audio-duration' || name === 'switch-opening-clock') element.muted = true
+      if (watchPause || name === 'switch-audio-duration' || edited) element.muted = true
       audio.add(element)
       connected++
-      if (durationCase || name === 'switch-opening-clock') {
+      if (durationCase || edited) {
         const decoder = connected, actual = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, 'duration')!.get!
         // Inject only the archived double duration. Media bytes, timestamps,
         // subsequent real duration and frame callbacks come from the browser.
@@ -264,7 +270,7 @@ export async function exerciseWebVideoLifetime(name: WebVideoLifetimeCase, bytes
           get: () => clock.get!.call(element),
           set(value: number) { opening.writes.push(value); clock.set!.call(element, value) } })
       }
-      if (name === 'switch-opening-clock' && !element.hasAttribute('data-video-id')) {
+      if (edited && !element.hasAttribute('data-video-id')) {
         // Reproduce the archived Firefox range on a real replacement.
         // Only the declared range and forwarding of an actual callback
         // are controlled. The old graph's clock must really be zero.
@@ -1287,6 +1293,113 @@ export async function exerciseWebVideoLifetime(name: WebVideoLifetimeCase, bytes
       }
       check(durations[0]?.reported === 12.333 && !!durations[1]?.source && durations[0]?.source !== durations[1]?.source &&
         !urls.has(durations[0]!.source), 'The initial doubled URL was not retired')
+    } else if (heldEdit) {
+      const timeline = await readVideoTimeline(bytes)
+      if (!timeline || timeline.audioStreams !== 2 || Math.abs(timeline.times[0]! - 1000 / 6) > .001)
+        throw new Error('Missing the indexed audio lead-in')
+      const settings = { ...defaultVideoSettings(), mode: 1 as const, visible: true }
+      await send({ op: 'open', id: 7, epoch: 1, name: 'edited.mp4', bytes, timeline, settings })
+      await send({ op: 'pause', id: 7, epoch: 1 })
+      const first = node.querySelector<HTMLVideoElement>('video')!,
+        context = new OffscreenCanvas(64, 48).getContext('2d', { willReadFrequently: true })!,
+        picture = (video: HTMLVideoElement) => {
+          context.clearRect(0, 0, 64, 48)
+          context.drawImage(video, 0, 0)
+          return context.getImageData(0, 0, 64, 48).data
+        }, source = picture(first), baseline = { connected, createdUrls, cancelledFrames },
+        candidates: HTMLVideoElement[] = []
+      check(first.currentTime === 0 && first.paused && source[3] === 255, 'Expected a paused picture at zero')
+      prepareCandidate = video => { candidates.push(video) }
+      holdFrames = true
+      const start = performance.now()
+      let settled = false, restartAt = start
+      const switching = send({ op: 'set', id: 7, epoch: 2, settings: { ...settings, enabledAudioStream: 1 } })
+      void switching.then(() => { settled = true }, () => { settled = true })
+      await Promise.race([until(() => held.size === 1 && opening.reads >= 2), switching])
+      const stale = held.values().next().value!, stalled = candidates[0]!, url = stalled.currentSrc
+      check(!settled && candidates.length === 1 && stale.metadata.presentedFrames > 0 &&
+        stalled.paused && stalled.currentTime === 0 && !opening.writes.length && first.isConnected,
+      'A held initial callback moved a decoder')
+      if (name === 'held-edit-retry') {
+        host.setPagePaused(true)
+        await new Promise<void>(resolve => setTimeout(resolve, 1150))
+        check(!settled && candidates.length === 1 && audio.has(stalled), 'The hidden page replaced a decoder')
+        restartAt = performance.now()
+        host.setPagePaused(false)
+      }
+      await Promise.race([until(() => candidates.length === 2 && held.size === 1), switching])
+      const next = candidates[1]!, [id, fresh] = [...held][0]!, rebuilt = performance.now()
+      check(!settled && rebuilt - restartAt >= 990 && connected === baseline.connected + 2 &&
+        cancelledFrames === baseline.cancelledFrames + 1 && createdUrls === baseline.createdUrls + 1 &&
+        urls.has(url) && audio.size === 2 && audio.has(first) && audio.has(next) && !audio.has(stalled) &&
+        !stalled.isConnected && !stalled.hasAttribute('src') && next.currentSrc === url &&
+        next.paused && next.currentTime === 0 && next.isConnected && gain.volume === 0 &&
+        fresh.metadata.presentedFrames > 0 && Math.abs(fresh.metadata.mediaTime - 1 / 6) < .00001 &&
+        !opening.writes.length, 'Frozen replacement changed the URL, clock or graph ownership')
+      stale.callback(stale.now, stale.metadata)
+      await new Promise<void>(resolve => setTimeout(resolve, 30))
+      check(!settled && first.isConnected && first.paused && first.currentTime === 0 && held.size === 1 &&
+        picture(first).every((value, index) => value === source[index]), 'A late callback changed the committed picture')
+      let changed = 0, failure: string | undefined, selected: VideoResult | undefined
+      if (name === 'held-edit-close' || name === 'held-edit-deadline') {
+        const stopped = rejected(switching)
+        if (name === 'held-edit-close') await send({ op: 'close', id: 7, epoch: 3 })
+        failure = await stopped
+        if (name === 'held-edit-close') {
+          check(failure.includes('cancelled') && !urls.size && !audio.size && !first.isConnected,
+            'Closing a frozen language change did not stop both graphs')
+        } else {
+          check(failure.includes('first frame timed out') && failure.includes('replacedAtFrozenClock') &&
+            performance.now() - start >= 14500 && performance.now() - rebuilt < 14500,
+          'The new decoder acquired its own timeout')
+        }
+        fresh.callback(fresh.now, fresh.metadata)
+      } else {
+        const prototype = Object.getPrototypeOf(context) as OffscreenCanvasRenderingContext2D,
+          readback = prototype.getImageData
+        if (name === 'held-edit-mismatch')
+          prototype.getImageData = function (this: OffscreenCanvasRenderingContext2D, ...args: Parameters<typeof readback>) {
+            const result = readback.apply(this, args)
+            if (!changed && result.width === 64 && result.height === 48) {
+              result.data[result.data.length - 2] ^= 1
+              changed++
+            }
+            return result
+          }
+        try {
+          holdFrames = false
+          frames.delete(id); held.delete(id)
+          fresh.callback(fresh.now, name === 'held-edit-wrong-frame'
+            ? { ...fresh.metadata, mediaTime: timeline.times[1]! / 1000 } : fresh.metadata)
+          if (name === 'held-edit-retry') selected = await switching
+          else {
+            failure = await rejected(switching)
+            check(name === 'held-edit-mismatch' ? changed === 1 && failure.includes('complete presented image')
+              : failure.includes('lost its frozen opening picture'), 'The wrong sample or changed pixel was not rejected')
+          }
+        } finally { prototype.getImageData = readback }
+      }
+      let comparedBytes = 0
+      if (name !== 'held-edit-close') {
+        const active = selected ? next : first, other = selected ? first : next,
+          state = await send({ op: 'inspect', id: 7, epoch: 2 }), after = picture(active)
+        check(node.querySelector('video') === active && !other.isConnected && active.currentTime === 0 &&
+          active.paused && !active.seeking && audio.has(active) && audio.size === 1 && urls.size === 1 &&
+          state.snapshot?.enabledAudioStream === (selected ? 1 : 0) && state.snapshot.status === 'pause' &&
+          state.snapshot.position === 0 && after.every((byte, index) => byte === source[index]),
+        'The selected language, clock, or full picture was not preserved')
+        if (selected) {
+          const event = selected.events.find(value => value.type === 'frame')
+          check(event?.type === 'frame' && event.pixels?.data.length === source.length &&
+            event.pixels.data.every((byte, index) => byte === source[index]), 'The Layer received a different picture')
+        }
+        comparedBytes = after.length
+      }
+      check(!frames.size && !held.size && !opening.writes.length && candidates.length === 2 &&
+        !document.querySelector('.video-parking'), 'A frozen decoder, clock assignment or callback survived')
+      switchEvidence.push({ phase: name, failure, selected: selected?.snapshot, changed, comparedBytes,
+        writes: opening.writes, elapsed: performance.now() - start, stalled: stale.metadata, fresh: fresh.metadata,
+        live: audio.size, retries: candidates.length - 1 })
     } else if (name === 'switch-opening-clock') {
       const timeline = await readVideoTimeline(bytes)
       if (!timeline || timeline.audioStreams !== 2 || Math.abs(timeline.times[0]! - 1000 / 6) > .001)

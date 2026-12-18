@@ -47,6 +47,11 @@ for (const name of [
   'playback-pause-handoff',
   'switch-pause-clock',
   'switch-opening-clock',
+  'held-edit-retry',
+  'held-edit-close',
+  'held-edit-mismatch',
+  'held-edit-wrong-frame',
+  'held-edit-deadline',
   'fragment-duration-open',
   'fragment-duration-rejected',
   'fragment-duration-close',
@@ -87,6 +92,7 @@ for (const name of [
 ] as const satisfies readonly WebVideoLifetimeCase[])
   test(`browser video resources: ${name}`, async ({ page }) => {
     const durationCase = name.startsWith('fragment-duration-')
+    const heldEdit = name.startsWith('held-edit-')
     const refreshRebuilt = name === 'refresh-rebuilt-layer' || name === 'refresh-rebuilt-stall'
     const rebuild = refreshRebuilt || ['replace-silent-layer', 'close-rebuilt-layer', 'reject-rebuilt-audio', 'rebuilt-deadline'].includes(name)
     const returning = name.startsWith('edit-return-'), replay = name === 'switch-replay-audio' ||
@@ -121,7 +127,7 @@ for (const name of [
           ? resolve('out/verification/video-tracks/fragmented.mp4')
           : name === 'switch-selected-opening'
           ? resolve('out/verification/video-tracks/video-multitrack.mp4')
-          : name === 'switch-opening-clock'
+          : name === 'switch-opening-clock' || heldEdit
           ? resolve('out/verification/video-tracks/numbered-interleaved.mp4')
           : name === 'switch-pause-clock' || name === 'switch-audio-duration' || name === 'switch-opening-audio' || replay ||
             rebuild || name.startsWith('refresh-') || name.startsWith('switch-batch') || name.startsWith('playback-pause-') ||
@@ -146,7 +152,7 @@ for (const name of [
     expect(errors).toEqual([])
     expect(result.audioCloses).toBe(result.connected)
     expect(result.revokedUrls).toBe(result.createdUrls)
-    const correctedOpening = name === 'switch-opening-clock' &&
+    const correctedOpening = (name === 'switch-opening-clock' || heldEdit) &&
       [12.333, 19 / 3].some(value => Math.abs((result.durations[0]?.reported ?? 0) - value) < .002)
     if (durationCase) {
       expect(result.durations[0]?.reported).toBe(12.333)
@@ -161,7 +167,8 @@ for (const name of [
       ])
     }
     expect(result.connected).toBe(
-      durationCase ? (name === 'fragment-duration-open' ? 4 : 2) : correctedOpening ? 3 :
+      durationCase ? (name === 'fragment-duration-open' ? 4 : 2) :
+      heldEdit ? (correctedOpening ? 4 : 3) : correctedOpening ? 3 :
       name === 'cue-callback-barrier' ? 5 : ['switch-pause-clock', 'switch-audio-duration', 'switch-selected-opening', 'switch-opening-audio'].includes(name) ? 3 :
         rebuild || replay || name.startsWith('switch-batch') || name === 'playback-pause-handoff' || ['shutdown-failure', 'supersede-first-frame', 'cancel-failure', 'hidden-first-frames', 'public-seek-index', 'switch-opening-clock'].includes(name) ? 2 : 1,
     )
@@ -203,6 +210,16 @@ for (const name of [
       { phase: 'initial-empty-edit', writes: [], selected: { position: 0 } },
       { phase: 'explicit-zero', frame: { position: 167 }, time: { position: 167 }, comparedBytes: 12288 },
     ])
+    if (heldEdit) {
+      expect(result.createdUrls).toBe(result.connected - 1)
+      expect(result.switchEvidence).toMatchObject([{
+        phase: name, retries: 1, writes: [], changed: name === 'held-edit-mismatch' ? 1 : 0,
+        live: name === 'held-edit-close' ? 0 : 1, comparedBytes: name === 'held-edit-close' ? 0 : 12288,
+        ...(name === 'held-edit-retry'
+          ? { selected: { status: 'pause', position: 0, enabledAudioStream: 1 } }
+          : { failure: expect.any(String) }),
+      }])
+    }
     if (name === 'switch-selected-opening' || name === 'switch-opening-audio') {
       expect(result.switchEvidence).toHaveLength(2)
       expect(result.switchEvidence[0]).toMatchObject({ pending: 0, comparedBytes: name === 'switch-opening-audio' ? 12288 : 19200 })

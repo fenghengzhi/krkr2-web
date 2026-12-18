@@ -31,6 +31,7 @@ import { canRetainOpeningPicture, canRetainSelectedOpening, firstFrameRecoveryEx
   watchSilentProgress, type SilentProgress } from './first-frame-recovery.ts'
 import { LayerReadback, layerReadbackIsEarly } from './layer-readback.ts'
 import { PresentationRefresh } from './presentation-refresh.ts'
+import { confirmedHeldOpening, watchHeldOpening, type HeldOpening } from './held-opening.ts'
 import { coverPausedVideo, pausedOpeningPosition, pausedSeekLeadIn, replayPausedSample, seekPausedOpening } from './paused-seek.ts'
 import {
   createVideoMixingSurface,
@@ -82,6 +83,7 @@ interface Movie {
   privateSeek?: { epoch: number; position: number }
   privateDecoder?: { result: Promise<unknown>; cancel(): void; suspend?(): void; resume?(): void }
   firstFrameRecovery?: ReturnType<typeof recoverVideoFirstFrame>
+  heldOpening?: ReturnType<typeof watchHeldOpening>
   abort: AbortController
   audio: ReturnType<WebAudioHost['connectMedia']>
   surface?: OffscreenCanvas
@@ -102,6 +104,10 @@ interface FirstFrameWait {
   expire?: () => void
   discarded?: SilentProgress
   rearmed?: SilentProgress
+  frozen?: HeldOpening
+}
+class StalledOpeningClock extends Error {
+  constructor(readonly frozen: HeldOpening) { super('No initial presentation at the frozen audio switch clock') }
 }
 class UnpresentedWarmup extends Error {
   constructor(readonly progress: SilentProgress) { super('Muted video advanced without a first presentation') }
@@ -155,6 +161,7 @@ export class WebVideoHost {
     for (const movie of movies) {
       movie.refresh.setPaused(this.isPaused)
       if (this.isPaused) {
+        movie.heldOpening?.reset()
         movie.firstFrameRecovery?.suspend()
         movie.privateDecoder?.suspend?.()
         this.cancelFrame(movie)
@@ -1185,6 +1192,7 @@ export class WebVideoHost {
           let pause: Promise<void> | undefined
           opening.expire = undefined
           for (const release of [stopWatching, () => cancelIndexWait(), () => cancelRefresh?.(),
+            () => { movie.heldOpening?.close(); movie.heldOpening = undefined },
             () => { if (callback !== undefined) element.cancelVideoFrameCallback(callback) },
             () => movie.abort.signal.removeEventListener('abort', cancel),
             () => {
@@ -1256,6 +1264,7 @@ export class WebVideoHost {
               originalFragmentHeaders: movie.variant.fragments?.original,
               recoveryStarted: recovered, recoveryReplayed: movie.firstFrameRecovery?.replayed,
               discardedWarmup: opening.discarded, rearmedWarmup: opening.rearmed,
+              replacedAtFrozenClock: opening.frozen,
               autoplayDenied: movie.firstFrameRecovery?.denied,
               quality: quality && { total: quality.totalVideoFrames, dropped: quality.droppedVideoFrames,
                 creationTime: quality.creationTime } }
@@ -1281,6 +1290,7 @@ export class WebVideoHost {
               // An unfilled header can expose only the first buffered segment.
               // Keep the presentation request armed and the original deadline.
               loaded = false
+              movie.heldOpening?.reset()
               cancelIndexWait = this.timeouts.start(100, () => { void afterLoad().catch(done) })
               return
             }
@@ -1289,16 +1299,29 @@ export class WebVideoHost {
             // loadeddata by one display tick. Give it one index check before
             // an irreversible seek. A replacement must keep the old clock.
             const frozen = stage.previous ? replacementSeconds : waitedForOpening ? undefined : 0
-            holdingInitialClock = !presented && holdInitialVideoClock(element, first, frozen)
+            holdingInitialClock = !presented && (!!opening.frozen || holdInitialVideoClock(element, first, frozen))
             if (holdingInitialClock) {
               waitedForOpening = true
+              const previous = stage.previous
+              if (!opening.frozen && !opening.discarded && previous?.status === 'pause' && movie.timeline &&
+                  previous.settings.enabledVideoStream === movie.settings.enabledVideoStream &&
+                  frozen !== undefined && !this.isPaused) {
+                movie.heldOpening ??= watchHeldOpening(element, previous.element, movie.timeline, frozen,
+                  previous.presentedTime, previous.presentedFrames)
+                const stalled = movie.heldOpening?.check(performance.now())
+                if (stalled) return done(new StalledOpeningClock(stalled))
+              }
               // Keep the real request armed. A replacement can resume
-              // startup seeking if its index grows to include the old clock.
+              // startup seeking if its index grows to include the old clock,
+              // except for the final attempt explicitly held at that clock.
               // The same deadline and cancellation own this wait too.
               loaded = true
-              cancelIndexWait = this.timeouts.start(100, () => { void afterLoad().catch(done) })
+              if (!opening.frozen)
+                cancelIndexWait = this.timeouts.start(100, () => { void afterLoad().catch(done) })
               return
             }
+            movie.heldOpening?.close()
+            movie.heldOpening = undefined
             if (!presented && first !== undefined && first > start * 1000 && element.paused) {
               // An MP4 edit may start the video after its audio. At the original
               // clock there is no picture to submit. Seek the private staged
@@ -1332,7 +1355,7 @@ export class WebVideoHost {
                   restoreTime ??= element.currentTime
                   recovered = true
                   if (privateOpening) stopWatching = watchSilentProgress(element, allowed, progress => {
-                    if (!opening.discarded) return done(new UnpresentedWarmup(progress))
+                    if (!opening.discarded && !opening.frozen) return done(new UnpresentedWarmup(progress))
                     // The replacement is also running without a presentation.
                     // Give the pending registration the next paint, then arm
                     // once on the moving decoder. Neither the refresh nor the
@@ -1705,16 +1728,22 @@ export class WebVideoHost {
           skippedRestore = await this.loadFirstFrame(movie, opening, replacementSeconds)
           this.stageCurrent(stage)
           if (!this.fragmentIndexReady(movie)) throw new Error('Video lost its complete fragment index')
+          if (opening.frozen && (!movie.timeline || !confirmedHeldOpening(movie.element, movie.timeline,
+              opening.frozen, movie.presentedTime, movie.presentedFrames)))
+            throw new Error('Selected audio track lost its frozen opening picture')
           break
         } catch (error) {
           // A late durationchange during a private clock restoration can
           // outlive the first-frame wait. Do not start an unbounded new wait.
           if (restoring) throw new Error('Video first frame timed out restoring its opening clock', { cause: error })
           if (expired) throw error
-          // At most one duration correction and one stalled warmup per open.
+          // One duration correction and at most one stalled decoder per open.
           if (error instanceof OverstatedFragmentDuration && movie.variant.fragments && !movie.variant.fragments.original)
             this.replaceOpeningDecoder(movie, stage, true)
-          else if (error instanceof UnpresentedWarmup && !opening.discarded) {
+          else if (error instanceof StalledOpeningClock && !opening.frozen && !opening.discarded) {
+            opening.frozen = error.frozen
+            this.replaceOpeningDecoder(movie, stage)
+          } else if (error instanceof UnpresentedWarmup && !opening.discarded && !opening.frozen) {
             opening.discarded = error.progress
             this.replaceOpeningDecoder(movie, stage)
           } else throw error

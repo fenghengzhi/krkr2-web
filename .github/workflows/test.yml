@@ -19,7 +19,9 @@ permissions:
   contents: read
 
 concurrency:
-  group: tests-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}${{ inputs.node-only && '-node-diagnostic' || inputs.runtime-only && '-runtime-diagnostic' || '' }}
+  # A marked push can check accumulated changes while earlier commits wait.
+  # One additional group per branch, with the same jobs and evidence policy.
+  group: tests-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}${{ inputs.node-only && '-node-diagnostic' || inputs.runtime-only && '-runtime-diagnostic' || github.event_name == 'push' && contains(github.event.head_commit.message, '[checkpoint]') && '-checkpoint' || '' }}
   # Keep the running suite and its evidence when a follow-up fix is queued.
   cancel-in-progress: false
   # Keep earlier pending batches too; the default single slot replaces them.
@@ -1399,13 +1401,14 @@ jobs:
             tests/integration/kag-notifications.test.ts \
             tests/integration/kag-text-units.test.ts tests/integration/kag-return-lifetime.test.ts \
             tests/integration/layer-transfers.test.ts | tee out/ci/game-text-units-jspi.tap
-      - name: Check resampled chapter glyphs and opening clocks after silent video warmup
+      - name: Check resampled chapter glyphs, frozen language changes and opening clocks after silent video warmup
         if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
         run: |
           node --import tsx --test --test-concurrency=2 --test-reporter=tap \
             tests/conformance/glyph-resampling.test.ts tests/integration/glyph-resampling.test.ts \
             tests/integration/freetype.test.ts \
-            tests/conformance/video-first-frame-recovery.test.ts tests/conformance/video-clock-presentation.test.ts \
+            tests/conformance/video-first-frame-recovery.test.ts tests/conformance/video-held-opening.test.ts \
+            tests/conformance/video-clock-presentation.test.ts \
             tests/conformance/video-paused-seek.test.ts tests/conformance/video-private-opening.test.ts \
             tests/conformance/video-presentation-refresh.test.ts \
             tests/conformance/video.test.ts | tee out/ci/game-lettering-and-openings.tap

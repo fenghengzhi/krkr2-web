@@ -4,7 +4,8 @@ import { test, expect, observeVideoFrames } from '../helpers/video-presentation-
 import { launchWindowAttention } from '../helpers/web-window-attention.ts'
 import { installVideoAudioProbe, observeVideoAudio, observeVideoMedia } from '../helpers/video-audio-probe.ts'
 import { captureHandoff, installHandoffReadbacks } from '../helpers/video-handoff-capture.ts'
-import { installVideoSeekRegistrations, observeVideoSeekRegistrations, pendingVideoRequests, type VideoSeekRegistrations } from '../helpers/video-seek-registration.ts'
+import { checkVideoRefreshCleanup, installVideoSeekRegistrations, observeVideoSeekRegistrations,
+  pendingVideoRequests, type VideoSeekRegistrations } from '../helpers/video-seek-registration.ts'
 
 /** Look for an older decoder being retired between sibling callbacks.
  * Only compare submissions sharing an actual decoder, count and timestamp. */
@@ -91,6 +92,10 @@ movie.enabledAudioStream=1;
       const zero = await capture()
       await run('(function(){movie.selectAudioStream(0);return movie.enabledAudioStream+","+movie.status;})()', '0,pause')
       const zeroSelected = await capture()
+      expect(zeroSelected.resources.liveUrls).toBe(1)
+      expect(zeroSelected.resources.graphs).toHaveLength(1)
+      if (container === 'numbered-interleaved' && zero.media.position === 0)
+        expect(zeroSelected.media.position).toBe(0)
       gpuComparisons.push({ phase: 'zero-audio-switch', before: zero.reads.default, after: zeroSelected.reads.default,
         difference: zeroSelected.reads.default.map((value, at) => value - zero.reads.default[at]!) })
       expect(zeroSelected.reads.cpu).toEqual(zero.reads.cpu)
@@ -136,11 +141,12 @@ movie.enabledAudioStream=1;
       else if (await page.locator('#stop').isEnabled()) await page.locator('#stop').press('Enter', { timeout: 5000 })
       if (game) await game.waitForStopped()
       else await expect(page.locator('#status')).toHaveText('待机')
-      await expect(page.locator('video,.video-plane')).toHaveCount(0)
+      await expect(page.locator('video,.video-plane,.video-parking,.video-presentation-surface,.video-refresh')).toHaveCount(0)
       const resources = await observeVideoAudio(page)
       expect(resources.liveUrls).toBe(0); expect(resources.graphs).toHaveLength(0)
       const retired = await observeVideoSeekRegistrations(page)
       await info.attach('handoff-retired-requests', { contentType: 'application/json', body: JSON.stringify(retired) })
+      checkVideoRefreshCleanup(retired)
       expect(pendingVideoRequests(retired)).toEqual([])
     } catch (error) { failures.push(error) }
     if (failures.length === 1) throw failures[0]

@@ -2,6 +2,10 @@
 
 本项目的测试和可执行验证探测统一在 GitHub 托管 runner 上运行。本地只进行开发与代码检查，不运行 Node 测试、Playwright、专项探测或 `npm run check`，也不使用本机 self-hosted runner。
 
+第 284 批在 `game-lettering-and-openings.tap` 检查初始时钟和画面身份，浏览器查 `video-host-ownership` 与 `numbered-complete-frame-handoff`。测试覆盖重建、取消、错帧、像素变化和原启动期限。待托管验证。[284 验收与第 248 批普通浏览器记录](decisions/284-frozen-opening-audio.md)
+
+推送的最后一条提交消息含 `[checkpoint]` 时，Tests 使用该分支上单独的共享队列。积压较多时可以用它验证一次累计改动。每次推送仍只启动一个 Tests 工作流，检查范围沿用该提交的原有选择。普通推送、手动诊断和拉取请求的队列不变。两条推送队列都保留早前的任务，回收时按提交和运行编号区分。
+
 第 283 批在 `game-window-timer-volume.tap` 检查拖动、按键与脚本返回。浏览器查看 `begin-move-dom-observation`、`window-press-retirement` 和 Pad 几何用例。Windows 两个系统的原生报告分别核对 7 项记录、有效观察、失败与清理。待托管验证。[283 验收与第 248 批结果](decisions/283-window-drag-release.md)
 
 第 282 批在 `game-text-units.tap` 和 `game-text-units-jspi.tap` 核对绘字与存档顺序、暂停和取消、共享图像及 BMP 字节。浏览器附件 `platform-pages` 逐页对照缓存命中与回退、裁剪区外像素、剧本位置和整页摘要。待托管验证。[282 验收与第 247 批最终结果](decisions/282-cached-dialogue-drawing.md)
