@@ -44,6 +44,12 @@ for (const name of [
   'switch-pause-clock',
   'switch-opening-clock',
   'switch-selected-opening',
+  'switch-opening-audio',
+  'switch-replay-audio',
+  'switch-cancel-replay',
+  'edit-return-layer',
+  'edit-return-overlay',
+  'edit-return-mixer',
   'switch-batch',
   'switch-batch-close',
   'switch-batch-drift',
@@ -63,10 +69,11 @@ for (const name of [
 ] as const satisfies readonly WebVideoLifetimeCase[])
   test(`browser video resources: ${name}`, async ({ page }) => {
     const rebuild = ['replace-silent-layer', 'refresh-rebuilt-layer', 'close-rebuilt-layer', 'reject-rebuilt-audio', 'rebuilt-deadline'].includes(name)
+    const returning = name.startsWith('edit-return-'), replay = name === 'switch-replay-audio' || name === 'switch-cancel-replay'
     const errors: string[] = []
     page.on('pageerror', (error) => errors.push(error.message))
     let warmOpening: Buffer | undefined
-    if (name === 'retain-warm-opening' || name === 'retain-zero-opening') {
+    if (name === 'retain-warm-opening' || name === 'retain-zero-opening' || returning) {
       const zero = name === 'retain-zero-opening'
       warmOpening = readFileSync(resolve('out/verification/video-tracks/', zero ? 'opening-pictures.mp4' : 'opening-clock.mp4'))
       const reference = JSON.parse(readFileSync(resolve('out/verification/video-tracks/opening-clock.json'), 'utf8'))
@@ -93,7 +100,8 @@ for (const name of [
           ? resolve('out/verification/video-tracks/video-multitrack.mp4')
           : name === 'switch-opening-clock'
           ? resolve('out/verification/video-tracks/numbered-interleaved.mp4')
-          : name === 'switch-pause-clock' || name === 'switch-audio-duration' || rebuild || name.startsWith('switch-batch') ||
+          : name === 'switch-pause-clock' || name === 'switch-audio-duration' || name === 'switch-opening-audio' || replay ||
+            rebuild || name.startsWith('switch-batch') ||
             name === 'paused-mixer-recovery' || name === 'paused-overlay-recovery' || name === 'paused-layer-playback'
           ? resolve('out/verification/video-tracks/numbered-multitrack.mp4')
           : new URL(name === 'converted-loop-controls' ? '../fixtures/video/colors-sound.mp4' :
@@ -115,8 +123,8 @@ for (const name of [
     expect(result.audioCloses).toBe(result.connected)
     expect(result.revokedUrls).toBe(result.createdUrls)
     expect(result.connected).toBe(
-      name === 'cue-callback-barrier' ? 5 : ['switch-pause-clock', 'switch-audio-duration', 'switch-selected-opening'].includes(name) ? 3 :
-        rebuild || name.startsWith('switch-batch') || ['shutdown-failure', 'supersede-first-frame', 'cancel-failure', 'hidden-first-frames', 'public-seek-index', 'switch-opening-clock'].includes(name) ? 2 : 1,
+      name === 'cue-callback-barrier' ? 5 : ['switch-pause-clock', 'switch-audio-duration', 'switch-selected-opening', 'switch-opening-audio'].includes(name) ? 3 :
+        rebuild || replay || name.startsWith('switch-batch') || ['shutdown-failure', 'supersede-first-frame', 'cancel-failure', 'hidden-first-frames', 'public-seek-index', 'switch-opening-clock'].includes(name) ? 2 : 1,
     )
     expect(result.observerCloses).toBe(1)
     expect([
@@ -142,11 +150,18 @@ for (const name of [
       { phase: 'initial-empty-edit', writes: [], selected: { position: 0 } },
       { phase: 'explicit-zero', frame: { position: 167 }, time: { position: 167 }, comparedBytes: 12288 },
     ])
-    if (name === 'switch-selected-opening') {
+    if (name === 'switch-selected-opening' || name === 'switch-opening-audio') {
       expect(result.switchEvidence).toHaveLength(2)
-      expect(result.switchEvidence[0]).toMatchObject({ pending: 0, comparedBytes: 19200 })
+      expect(result.switchEvidence[0]).toMatchObject({ pending: 0, comparedBytes: name === 'switch-opening-audio' ? 12288 : 19200 })
       expect(result.switchEvidence[1]).toMatchObject({ pending: 0, changedBytes: 1, preserved: 1 })
     }
+    if (returning) expect(result.switchEvidence).toMatchObject([
+      { phase: 'returned', position: name === 'edit-return-mixer' ? 20 : 0, comparedBytes: 12288 },
+      { phase: 'cancelled', live: name === 'edit-return-mixer' ? 1 : 0 },
+    ])
+    if (replay) expect(result.switchEvidence).toMatchObject([{
+      phase: name, live: 1, comparedBytes: name === 'switch-replay-audio' ? 12288 : 0,
+    }])
     if (name === 'retain-warm-opening' || name === 'retain-zero-opening') expect(result.switchEvidence).toHaveLength(1)
     if (name === 'paused-mixer-recovery' || name === 'paused-overlay-recovery' || name === 'paused-layer-playback') {
       expect(result.switchEvidence).toHaveLength(2)

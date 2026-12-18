@@ -1,5 +1,6 @@
 import { readFileSync } from 'node:fs'
 import { enableGameSound } from '../helpers/enable-game-sound.ts'
+import { evaluate } from '../helpers/browser-expression.ts'
 import { resolve } from 'node:path'
 import { createHash } from 'node:crypto'
 import { gzipSync } from 'node:zlib'
@@ -78,6 +79,7 @@ for (const { backend, binary, disc, compact } of cases) {
       expect([sample.paint.width, sample.paint.height]).toEqual([352, 352])
       expect(paint.length).toBe(352 * 352 * 4)
       expect(paint.subarray(0, 352 * 288 * 4).equals(media), 'Complete paused movie rectangle').toBe(true)
+      return media
     }
     let played: { elapsed: number; time: number; ready: boolean; audio: VideoAudioObservation; presentedTime: string | undefined;
       presentedFrames: string | undefined; jointPauseMs: number }[] = []
@@ -99,9 +101,20 @@ for (const { backend, binary, disc, compact } of cases) {
       expect(opening.dropped).toBe(0)
       expect(opening.events.some(event => event.event === 'frame' && event.presentedFrames! > 0 &&
         event.mediaTime! >= 0 && event.mediaTime! < times[1]!)).toBe(true)
-      await capture(0); await click(0)
+      const firstPicture = await capture(0)
+      await click(0)
       await expect(page.getByText('vcd-seek:2000:50:pause', { exact: true })).toBeVisible(); await capture(2)
+      if (compact) {
+        // Exercise Rewind and SetFrame separately with the same real disc
+        // data. Keep the original single-click SetPosition + Play below.
+        const reset = binary ? 'vcdMovie.frame=0' : 'vcdMovie.rewind()'
+        await evaluate(page, `(function(){${reset};return vcdMovie.position+","+vcdMovie.frame+","+vcdMovie.status;})()`, '0,0,pause', 'enter')
+        expect((await capture(0)).equals(firstPicture), 'All returned opening pixels').toBe(true)
+        await evaluate(page, '(function(){vcdMovie.position=2000;return vcdMovie.frame;})()', '50', 'enter')
+        await capture(2)
+      }
       await enableGameSound(page)
+      const beforeReturn = await observeVideoSeekRegistrations(page)
       await click(1); await expect(page.getByText('vcd-play:play', { exact: true })).toBeVisible()
       await expect(async () => {
         const activate = page.getByRole('button', { name: '播放视频', exact: true })
@@ -132,6 +145,19 @@ for (const { backend, binary, disc, compact } of cases) {
         }
         return rows
       })
+      await expect(page.getByText('vcd-return:0:0:pause', { exact: true })).toBeVisible()
+      const afterReturn = await observeVideoSeekRegistrations(page)
+      const back = afterReturn.events.slice(beforeReturn.events.length)
+      const prior = beforeReturn.events.filter(e => e.event === 'frame').at(-1)!
+      expect(afterReturn.dropped).toBe(0)
+      const address = back.findIndex(e => e.event === 'seek' && e.from === 2 &&
+        e.target! > 0 && e.target! < times[1]! && e.pending > 0)
+      const picture = back.findIndex(e => e.event === 'frame' && e.mediaTime! >= 0 &&
+        e.mediaTime! < times[1]! && e.presentedFrames! > prior.presentedFrames!)
+      const zero = back.findIndex(e => e.event === 'seek' && e.target === 0)
+      expect(address).toBeGreaterThanOrEqual(0)
+      expect(picture).toBeGreaterThan(address)
+      expect(zero).toBeGreaterThan(picture)
       for (const [low, high, hz] of [[.8, 1.3, 440], [1.95, 2.45, 660], [3.15, 3.65, 880]] as const) {
         const phase = played.filter(row => row.time >= low && row.time <= high)
         expect(phase.length).toBeGreaterThanOrEqual(2)

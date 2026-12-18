@@ -101,7 +101,8 @@ export function canRetainOpeningPicture(
 /** A newly selected decoder may already have submitted its first sample
  * at zero. Restoring the outgoing track's interior clock does not always
  * submit it a second time. Require a real opening PTS and an uninterrupted
- * addressable interval. The caller must compare the candidate to itself. */
+ * addressable interval. For a language change it must also keep the
+ * outgoing graph's complete image, even with a single video track. */
 export function canRetainSelectedOpening(
   video: Pick<HTMLVideoElement, 'currentTime' | 'paused' | 'seeking' | 'ended' | 'error' |
     'videoWidth' | 'videoHeight' | 'readyState' | 'duration' | 'seekable'>,
@@ -109,7 +110,8 @@ export function canRetainSelectedOpening(
 ): boolean {
   const track = timeline.videoTracks?.[timeline.selectedVideoStream ?? 0],
     end = timeline.times[1] ?? timeline.duration, position = seconds * 1000
-  if (!track || timeline.videoStreams < 2 || video.videoWidth !== track.width || video.videoHeight !== track.height ||
+  if (!track || (timeline.videoStreams < 2 && timeline.audioStreams < 2) ||
+      video.videoWidth !== track.width || video.videoHeight !== track.height ||
       !video.paused || video.ended || video.seeking || video.error || video.readyState < 2 || video.currentTime !== 0 ||
       timeline.times[0] !== 0 || presentedTime === undefined || videoPresentedFrameAt(timeline, presentedTime) !== 0 ||
       !Number.isFinite(end) || !Number.isFinite(timeline.duration) || end > timeline.duration ||

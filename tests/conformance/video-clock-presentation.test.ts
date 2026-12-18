@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { readVideoTimeline } from '../../src/formats/video/mp4.ts'
 import { hasClockAlignedPresentation, VideoSampleHistory, videoSeekTime, videoSeekIndexPending, seekVideoClock, waitForClockPresentation, pausedSeekExcursion, positionPresentationTarget,
-  pausedVisibleRetry, frameRetryTarget, preparedOpeningTarget, type ClockPresentationSource, type ClockPresentationTarget } from '../../src/backends/video/browser/clock-seek.ts'
+  pausedVisibleRetry, frameRetryTarget, preparedOpeningTarget, departedFrame, type ClockPresentationSource, type ClockPresentationTarget } from '../../src/backends/video/browser/clock-seek.ts'
 import type { VideoTimeline } from '../../src/engine/ports/video.ts'
 import { videoFrameAt, videoPresentedFrameAt, videoReportedFrameAt } from '../../src/engine/media/video-time.ts'
 
@@ -324,6 +324,40 @@ test('mixer and overlay refreshes keep the exact stopped clock including a trunc
   assert(before.contains(750))
   assert(!before.exact(833.3333))
   assert(!frameRetryTarget(timeline, 834).exact(834))
+})
+
+test('a late playback callback from 2.583 s cannot release a paused SetFrame at 500 ms', async () => {
+  const times = Array.from({ length: 72 }, (_, frame) => (frame + 2) * 1000 / 12)
+  const timeline = sourceClock(times, 74000 / 12).timeline
+  const old = 2588.640483000071, departed = departedFrame(timeline, old, 500)
+  assert(departed)
+  assert(departed(2583.3333333333335))
+  assert(departed(old))
+  assert(!departed(500))
+  assert(!departed(666.667))
+  assert.equal(departedFrame(timeline, old, 2500), undefined)
+  assert.equal(departedFrame(timeline, 500, 500), undefined)
+  assert.equal(departedFrame(timeline, NaN, 500), undefined)
+  const edited = { ...timeline, videoTracks: [{ ...timeline, id: 1, width: 64, height: 48,
+    fragmentStarts: [{ decodeTime: 500, presentationTime: times[6]! }] }] }
+  assert.equal(departedFrame(edited, 680, 500)?.(666.667), false, 'A real fragment sync image is eligible')
+  let callback!: VideoFrameRequestCallback, serial = 0
+  const observed: number[] = [], controller = new AbortController()
+  const video = { currentTime: old / 1000, seeking: false, readyState: 4,
+    requestVideoFrameCallback(fn: VideoFrameRequestCallback) { callback = fn; return ++serial },
+    cancelVideoFrameCallback() {} }
+  const result = waitForClockPresentation(video as HTMLVideoElement, 500, 7, controller.signal, () => {},
+    async time => { video.currentTime = time / 1000 }, () => () => {}, frame => observed.push(frame.mediaTime),
+    undefined, undefined, { schedule: () => () => {}, alternate: () => undefined, contains: () => true, departed })
+  try {
+    callback(performance.now(), sample(2.5833333333333335, performance.now()))
+    await Promise.resolve()
+    assert.deepEqual(observed, [])
+    assert.equal(serial, 2)
+    callback(performance.now(), { ...sample(.5, performance.now()), presentedFrames: 9 })
+    await result
+    assert.deepEqual(observed, [.5])
+  } finally { controller.abort(); await result.catch(() => {}) }
 })
 
 test('a stalled visible frame seek repeats in place and requires a new submission at the requested sample', async () => {

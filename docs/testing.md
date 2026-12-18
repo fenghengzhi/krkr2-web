@@ -2,6 +2,8 @@
 
 本项目的测试和可执行验证探测统一在 GitHub 托管 runner 上运行。本地只进行开发与代码检查，不运行 Node 测试、Playwright、专项探测或 `npm run check`，也不使用本机 self-hosted runner。
 
+第 261 批在 `game-lettering-and-openings.tap` 检查回零和迟到的画面回调。在 `video-host-ownership` 复查三种显示模式、暂停换配音与取消，在 `video-cd-observations` 检查首幅通知、返回时钟、三段音调和后续章节。双语 MPEG 和交错 MP4 另记录实际读图。[261 验收和第 243 批现场](decisions/261-cutscene-rewind-and-language.md)
+
 第 260 批验证跨线程传递的 MP4 索引、完整选轨结果与资源归还，复查原始光盘、ZIP、HTTP 和游戏库中的大影片。临时存储覆盖文件合并时取消、二进制分块损坏与额度恢复。另检查重建后的解码器在静音播放中再次注册画面回调。[260 验收和第 243 批分组记录](decisions/260-large-cutscene-storage-and-selection.md)
 
 第 259 批在两张图层上核对准备回调选帧和暂停时钟，检查静音播放期间的图像与双声道输出。对比分片影片在打开、换轨和主动定位时的起始位置。独立转档与压缩 XP3 场景分别检查两种 AVI 的码流、时钟与实际颜色。[259 验收和第 243 批分组记录](decisions/259-paused-cutscenes-and-avi-color.md)

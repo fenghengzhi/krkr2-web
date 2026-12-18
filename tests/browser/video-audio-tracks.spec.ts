@@ -50,7 +50,7 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
 for (const container of ['multitrack', 'fragmented', 'interleaved', 'inherited', 'bilingual-mpeg', 'timed-text-chapters']) {
   test(`${backend}/${binary ? 'bytecode' : 'source'}/${container}: VideoOverlay switches ${container === 'bilingual-mpeg' ? 'AC-3 and DVD LPCM dialogue' : 'real AAC tracks'} while preserving its media clock and layer`, async ({ page }, info) => {
     test.setTimeout(container === 'bilingual-mpeg' ? 180000 : 90000)
-    const bilingual = container === 'bilingual-mpeg', fragmented = container === 'fragmented',
+    const bilingual = container === 'bilingual-mpeg', readTracks = bilingual || container === 'fragmented' || container === 'interleaved',
       chapters = container === 'timed-text-chapters', inherited = container === 'inherited', interactive = bilingual || inherited || chapters,
       directory = resolve('out/verification/video-tracks'),
       name = chapters ? 'scene.xp3>movie/river.mp4' : bilingual ? 'legacy-bilingual.mpg' : 'tracks.mp4',
@@ -80,9 +80,9 @@ dub.onClick=function(){global.movie.position=2000;var before=global.movie.positi
 Debug.message("tracks-ready="+movie.numberOfAudioStream+","+movie.enabledAudioStream);
 `
     await installVideoAudioProbe(page)
-    if (fragmented || interactive) await installVideoSeekRegistrations(page, interactive)
+    if (readTracks || interactive) await installVideoSeekRegistrations(page, interactive)
     await observeVideoFrames(page)
-    if (fragmented) await installHandoffReadbacks(page)
+    if (readTracks) await installHandoffReadbacks(page)
     page.on('pageerror', (error) => errors.push(error.message))
     await page.goto(`/?backend=${backend}`)
     test.skip(backend === 'jspi' && !(await page.evaluate(() => 'Suspending' in WebAssembly)), 'JSPI unavailable')
@@ -196,9 +196,9 @@ Debug.message("tracks-ready="+movie.numberOfAudioStream+","+movie.enabledAudioSt
     } catch (error) { failures.push(error) }
     try {
       const media = await observeVideoMedia(page).catch((error: unknown) => ({ observationError: String(error) })),
-        registrations = fragmented || interactive ? await observeVideoSeekRegistrations(page)
+        registrations = readTracks || interactive ? await observeVideoSeekRegistrations(page)
           .catch((error: unknown) => ({ observationError: String(error) })) : undefined,
-        readbacks = fragmented ? await page.evaluate(() => (window as unknown as ProbeWindow).handoffReadbacks.readProductions())
+        readbacks = readTracks ? await page.evaluate(() => (window as unknown as ProbeWindow).handoffReadbacks.readProductions())
           .catch((error: unknown) => ({ observationError: String(error) })) : undefined, production: unknown[] = []
       // These are copies of getImageData results the host already consumed,
       // including a rejected parked candidate. Do not paint, seek or split the
@@ -211,7 +211,7 @@ Debug.message("tracks-ready="+movie.numberOfAudioStream+","+movie.enabledAudioSt
       }
       await info.attach('video-track-output', { body: JSON.stringify({ backend, binary, container, observations, errors, viewports,
         media, registrations, inheritedPictures: inherited || chapters ? inheritedPictures : undefined,
-        production: fragmented ? production : undefined,
+        production: readTracks ? production : undefined,
         productionDropped: readbacks && 'dropped' in readbacks ? readbacks.dropped : undefined,
         productionObservationError: readbacks && 'observationError' in readbacks ? readbacks.observationError : undefined,
         logs: await page.locator('#logs').innerText() }, null, 2), contentType: 'application/json' })

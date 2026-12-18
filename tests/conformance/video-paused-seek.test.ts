@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { pausedSeekLeadIn, replayPausedSample } from '../../src/backends/video/browser/paused-seek.ts'
+import { pausedOpeningPosition, pausedSeekLeadIn, replayPausedSample, seekPausedOpening } from '../../src/backends/video/browser/paused-seek.ts'
 import { positionPresentationTarget, waitForClockPresentation } from '../../src/backends/video/browser/clock-seek.ts'
 import type { VideoTimeline } from '../../src/engine/ports/video.ts'
 
@@ -11,6 +11,88 @@ const stopped = { currentTime: 3, paused: true, seeking: false, readyState: 4, d
 const tick = () => new Promise<void>(resolve => setImmediate(resolve))
 const metadata = (mediaTime: number, presentedFrames: number) =>
   ({ mediaTime, presentedFrames, presentationTime: performance.now() } as VideoFrameCallbackMetadata)
+
+const first = 982 / 90 // 982 ticks on the 90 kHz clock of the Video CD conversion
+const opening: VideoTimeline = { times: Array.from({ length: 100 }, (_, i) => first + i * 40),
+  duration: first + 4000, frameDuration: 40, videoStreams: 1, audioStreams: 1 }
+
+test('returning to the sound before picture zero requires two clocks in the same continuous range', () => {
+  const video = { ...stopped, currentTime: 2 }
+  for (const position of [0, 3, 10])
+    assert(Math.abs(pausedOpeningPosition(video, opening, position)! - (first + 20)) < 1e-9)
+  assert.equal(pausedOpeningPosition(video, { ...opening, times: [43, 1043, 2043] }, 20), 543)
+  for (const position of [first - .0001, first, first + 1, 2000, -1, NaN, Infinity])
+    assert.equal(pausedOpeningPosition(video, opening, position), undefined)
+  for (const change of [{ paused: false }, { seeking: true }, { currentTime: 0 }, { currentTime: .023 },
+    { currentTime: NaN }, { duration: Infinity }, { readyState: 1 }, { seekable: { ...ranges, length: 0 } },
+    { seekable: { ...ranges, start: () => first / 1000 } }, { seekable: { ...ranges, end: () => .02 } },
+    { seekable: { length: 2, start: (i: number) => i ? .012 : 0, end: (i: number) => i ? 4 : .011 } }])
+    assert.equal(pausedOpeningPosition({ ...video, ...change }, opening, 0), undefined)
+  for (const times of [[], [first], [0, 40], [first, first], [first, first + .001], [first, 4900], [NaN, 40]])
+    assert.equal(pausedOpeningPosition(video, { ...opening, times }, 0), undefined)
+})
+
+test('a Video CD rewind requires the new first picture, exact sound clock and all channels after the return', async () => {
+  for (const mode of ['success', 'interior', 'changed', 'empty', 'clock', 'closed', 'return-cancelled', 'superseded'] as const) {
+    const writes: number[] = [], tasks = new Map<number, VideoFrameRequestCallback>(), abort = new AbortController()
+    let serial = 0, captures = 0, retired = false
+    const position = mode === 'interior' ? 5 : 0
+    const video = { ...stopped, currentTime: 2,
+      requestVideoFrameCallback(fn: VideoFrameRequestCallback) { tasks.set(++serial, fn); return serial },
+      cancelVideoFrameCallback(handle: number) { tasks.delete(handle) } }
+    const middle = pausedOpeningPosition(video, opening, position)!
+    const send = (milliseconds: number, count: number) => {
+      const job = tasks.get(serial)!
+      tasks.delete(serial)
+      job(performance.now(), metadata(milliseconds / 1000, count))
+    }
+    const result = seekPausedOpening(video as unknown as HTMLVideoElement, {
+      position, middle, timeline: opening, previousFrames: 4, signal: abort.signal,
+      current() { if (retired) throw new Error('Superseded') },
+      async seek(time) {
+        assert.equal(tasks.size, writes.length ? 0 : 1)
+        writes.push(time)
+        video.currentTime = time / 1000
+        if (time !== position) return
+        if (mode === 'return-cancelled') abort.abort()
+        if (mode === 'clock') video.currentTime += .001
+        if (mode === 'superseded') retired = true
+      },
+      capture() {
+        captures++
+        return mode === 'empty' ? new Uint8Array(8) :
+          Uint8Array.of(0, 2, 3, 255, 5, 7, 9, mode === 'changed' && captures > 1 ? 254 : 255)
+      },
+    })
+    await tick()
+    assert.deepEqual(writes, [middle])
+    send(first + 1960, 5) // 1.970911 s was the last image at 2 seconds.
+    send(first + 40, 6)
+    send(first, 4)
+    assert.equal(captures, 0)
+    assert.equal(tasks.size, 1)
+    if (mode === 'closed') {
+      const late = tasks.get(serial)!
+      abort.abort()
+      late(performance.now(), metadata(first / 1000, 9))
+      await assert.rejects(result, /cancelled/)
+      assert.equal(captures, 0)
+    } else {
+      send(mode === 'interior' ? middle : first, 7)
+      if (mode === 'success' || mode === 'interior') {
+        const { metadata, pixels } = await result
+        assert.equal(metadata.presentedFrames, 7)
+        assert.deepEqual(pixels, Uint8Array.of(0, 2, 3, 255, 5, 7, 9, 255))
+        assert.equal(video.currentTime, position / 1000)
+        assert.equal(captures, 2)
+      } else await assert.rejects(result, mode === 'changed' ? /changed the opening picture/ :
+        mode === 'empty' ? /readable opening/ : mode === 'superseded' ? /Superseded/ : /opening clock/)
+      assert.deepEqual(writes, mode === 'empty' ? [middle] : [middle, position])
+    }
+    assert.equal(tasks.size, 0)
+    assert(video.paused)
+  }
+})
 
 test('a paused 3 s seek can only replay from an earlier sample in the same seekable range', () => {
   assert.equal(pausedSeekLeadIn(stopped, timeline, 3000), 2800)

@@ -12,7 +12,11 @@ for(var i=0;i<3;i++){
  button.holdAlpha=true;
  button.font.height=14;button.drawText(8,10,["Chapter scene","Play film","Continue"][i],0xffffff);button.visible=true;
  if(i==0)button.onClick=function(){global.vcdMovie.pause();global.vcdMovie.position=2000;global.Debug.message("vcd-seek:"+global.vcdMovie.position+":"+global.vcdMovie.frame+":"+global.vcdMovie.status);};
- else if(i==1)button.onClick=function(){global.vcdMovie.position=0;global.vcdMovie.play();global.Debug.message("vcd-play:"+global.vcdMovie.status);};
+ else if(i==1)button.onClick=function(){
+  global.vcdMovie.position=0;
+  global.Debug.message("vcd-return:"+global.vcdMovie.position+":"+global.vcdMovie.frame+":"+global.vcdMovie.status);
+  global.vcdMovie.play();global.Debug.message("vcd-play:"+global.vcdMovie.status);
+ };
  else button.onClick=function(){global.vcdMovie.stop();global.vcdPicture.visible=false;global.vcdRoot.fillRect(0,0,352,288,0xff208040);global.vcdChapter=1;global.Debug.message("vcd-chapter:"+global.vcdChapter+":"+global.vcdMovie.status);};
 }
 vcdWindow.visible=true;

@@ -86,6 +86,19 @@ test('a paused track switch can keep the selected first picture at the saved Web
     assert(!canRetainSelectedOpening(video, { ...timeline, ...change }, 0, seconds))
 })
 
+test('a second language with just one picture track can return to WebKit’s paused 25.614 ms opening', () => {
+  const seconds = .025613874999862674, track = { id: 1, width: 64, height: 48,
+    times: [0, 1000 / 12, 2000 / 12], duration: 250, frameDuration: 1000 / 12 }
+  const timeline: VideoTimeline = { ...track, videoStreams: 1, audioStreams: 2, videoTracks: [track] }
+  const video = { videoWidth: 64, videoHeight: 48, paused: true, ended: false, seeking: false,
+    error: null, readyState: 4, currentTime: 0, duration: 6, seekable: { length: 1, start: () => 0, end: () => 6 } }
+  assert(canRetainSelectedOpening(video, timeline, 0, seconds))
+  assert(!canRetainSelectedOpening(video, { ...timeline, audioStreams: 1 }, 0, seconds))
+  assert(!canRetainSelectedOpening(video, timeline, 0, 1 / 12))
+  assert(!canRetainSelectedOpening(video, timeline, 1000 / 12, seconds))
+  assert(!canRetainSelectedOpening({ ...video, currentTime: .1 }, timeline, 0, seconds))
+})
+
 test('first-frame restoration leaves the already-presented sample only when its stopped clock needs to return', () => {
   const timeline: VideoTimeline = { times: [43, 83, 123, 163], duration: 203, frameDuration: 40,
     audioStreams: 1, videoStreams: 1 },

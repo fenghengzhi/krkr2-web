@@ -198,6 +198,8 @@ export function pausedSeekExcursion(
 
 export interface ClockPresentationRecovery {
   schedule(retry: () => void): () => void
+  /** A delayed playback frame can arrive on the first paused request. */
+  departed?(mediaTime: number): boolean
   /** Returning the target itself requests a fresh submission in place. */
   alternate(): number | undefined
   contains(mediaTime: number): boolean
@@ -224,6 +226,19 @@ export function frameRetryTarget(timeline: VideoTimeline, position: number): Clo
   return { exact, contains: exact }
 }
 
+/** SetFrame addresses the average frame clock, so the browser can submit a
+ * different PTS, particularly a fragment's sync picture. A late submission
+ * of the sample we just left is distinct from either target on a long jump.
+ * Do not apply this to adjacent frames or a seek within one sample. */
+export function departedFrame(timeline: VideoTimeline, from: number, position: number) {
+  if (!timeline.times.length || !Number.isFinite(from) || from < 0 || from >= timeline.duration ||
+      !Number.isFinite(position) || position < 0 || position >= timeline.duration) return
+  const old = videoFrameAt(timeline, from), next = videoFrameAt(timeline, position)
+  if (Math.abs(old - next) < 2 || videoPresentedFrameAt(timeline, timeline.times[old]!) !== old) return
+  const target = positionPresentationTarget(timeline, position)
+  return (time: number) => videoReportedFrameAt(timeline, time) === old && !target.contains(time)
+}
+
 export function waitForClockPresentation(
   video: HTMLVideoElement,
   position: number,
@@ -231,7 +246,8 @@ export function waitForClockPresentation(
   signal: AbortSignal,
   current: () => void,
   seek: (milliseconds: number, refreshPaused?: boolean) => Promise<void>,
-  deadline: (expired: () => void) => () => void,
+  // A caller spanning more than one seek may provide its deadline via signal.
+  deadline: ((expired: () => void) => () => void) | undefined,
   observe: (metadata: VideoFrameCallbackMetadata) => void,
   source?: ClockPresentationSource,
   target?: ClockPresentationTarget,
@@ -277,7 +293,7 @@ export function waitForClockPresentation(
             const expected = target ?? (retrying ? recovery : undefined)
             if (Number.isSafeInteger(metadata.presentedFrames))
               highestCounter = Math.max(highestCounter, metadata.presentedFrames)
-            if ((expected && !expected.contains(mediaTime)) ||
+            if ((expected && !expected.contains(mediaTime)) || (!attempt && recovery?.departed?.(mediaTime)) ||
                 !Number.isSafeInteger(metadata.presentedFrames) || metadata.presentedFrames <= previousFrames ||
                 ((!Number.isFinite(metadata.presentationTime) || metadata.presentationTime < startedAt) &&
                  !target?.exact(mediaTime) &&
@@ -319,8 +335,8 @@ export function waitForClockPresentation(
       sought = false
       if (callback !== undefined) video.cancelVideoFrameCallback(callback)
       callback = undefined
-      // The visible overlay must stay at the requested time. A hidden
-      // Layer decoder may leave it, but cannot publish its detour.
+      // A Layer decoder or parked track may leave the target temporarily.
+      // An uncovered, visible overlay must stay at the requested time.
       const repeat = alternate === position
       if (!repeat) await seek(alternate)
       if (settled) return
@@ -337,7 +353,7 @@ export function waitForClockPresentation(
     }
     signal.addEventListener('abort', cancel, { once: true })
     if (signal.aborted) { cancel(); return }
-    cancelTimeout = deadline(() => done(new Error('Video frame seek presentation timed out')))
+    if (deadline) cancelTimeout = deadline(() => done(new Error('Video frame seek presentation timed out')))
     try {
       current()
       // Arm before assigning currentTime. The media/compositor thread can

@@ -1,7 +1,73 @@
 import type { VideoTimeline } from '../../../engine/ports/video.ts'
-import { videoFrameAt, videoPresentedFrameAt } from '../../../engine/media/video-time.ts'
+import { videoFrameAt, videoPresentedFrameAt, videoReportedFrameAt } from '../../../engine/media/video-time.ts'
 import { pauseVideoForClock } from './first-frame-recovery.ts'
+import { waitForClockPresentation } from './clock-seek.ts'
 import { layerReadbackIsEarly } from './layer-readback.ts'
+
+/** An audio lead-in has an addressable clock but no picture of its own.
+ * When returning from a later sample, first obtain the opening picture
+ * inside its interval. Never cross an unseekable gap to bridge the two.
+ * Public positions and the returned address are in milliseconds. */
+export function pausedOpeningPosition(
+  video: Pick<HTMLVideoElement, 'currentTime' | 'duration' | 'paused' | 'seeking' | 'readyState' | 'seekable'>,
+  timeline: VideoTimeline, position: number,
+): number | undefined {
+  const [first, next] = timeline.times
+  if (!video.paused || video.seeking || video.readyState < 2 ||
+      !Number.isFinite(video.currentTime) || !Number.isFinite(video.duration) ||
+      !Number.isFinite(timeline.duration) || !(position >= 0 && position < first - .001) ||
+      !(next > first && next <= timeline.duration && next <= video.currentTime * 1000) ||
+      videoPresentedFrameAt(timeline, first) !== 0) return
+  // Both DOM microsecond rounding directions must stay inside frame 0.
+  const middle = (first + next) / 2
+  if (middle <= first + .001 || middle >= next - .001 || middle >= video.duration * 1000) return
+  const ranges = video.seekable
+  for (let i = 0; i < ranges.length; i++) {
+    const from = ranges.start(i) * 1000, to = ranges.end(i) * 1000
+    if (from >= 0 && from <= position && Number.isFinite(to) && to >= middle) return middle
+  }
+}
+
+interface OpeningSeek {
+  position: number
+  middle: number
+  timeline: VideoTimeline
+  previousFrames: number
+  signal: AbortSignal
+  current(): void
+  seek(milliseconds: number): Promise<void>
+  capture(): Uint8Array
+}
+
+/** The owner holds one deadline and a private clock across both seeks.
+ * A seeked at zero can leave the last image from several seconds into
+ * the movie. Demand a real opening submission and compare both readbacks
+ * before returning that observation to the player's history. */
+export async function seekPausedOpening(video: HTMLVideoElement, options: OpeningSeek) {
+  const { timeline, signal, position, middle, previousFrames, current, seek, capture } = options
+  const frame: { submitted?: VideoFrameCallbackMetadata } = {}
+  const stopped = (time: number) => {
+    current()
+    if (signal.aborted || !video.paused || video.error || video.seeking || video.readyState < 2 ||
+        !(Math.abs(video.currentTime * 1000 - time) <= .001))
+      throw new Error('Paused video lost the requested opening clock')
+  }
+  await waitForClockPresentation(video, middle, previousFrames, signal, current, seek,
+    undefined, metadata => { frame.submitted = metadata }, undefined, {
+      contains: time => videoReportedFrameAt(timeline, time) === 0,
+      exact: time => videoPresentedFrameAt(timeline, time) === 0,
+    })
+  stopped(middle)
+  if (!frame.submitted) throw new Error('Paused video did not submit the opening picture')
+  const before = capture()
+  if (!before.some(value => value !== 0)) throw new Error('Paused video submitted no readable opening picture')
+  await seek(position)
+  stopped(position)
+  const after = capture()
+  if (before.length !== after.length || before.some((value, at) => value !== after[at]))
+    throw new Error('Paused video changed the opening picture while restoring its clock')
+  return { metadata: frame.submitted, pixels: after }
+}
 
 /** Visible modes can replay only an exact boundary under their cover.
  * A Layer already has its own image. Its public clock can also lie inside
