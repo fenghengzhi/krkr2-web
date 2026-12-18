@@ -1,4 +1,5 @@
 import { expect, test } from '@playwright/test'
+import { enableGameSound } from '../helpers/enable-game-sound.ts'
 import { evaluate } from '../helpers/browser-expression.ts'
 import { surroundCddaGame } from '../helpers/cdda-disc.ts'
 import { pointerPixel } from '../helpers/pointer-pixel.ts'
@@ -19,8 +20,7 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
       await page.locator('#files').setInputFiles({ name: 'data.xp3', mimeType: 'application/octet-stream',
         buffer: xp3Fixture(surroundCddaGame(binary, true), { compressed: true }).bytes })
       await expect(page.getByText('disc-loop-menu-ready', { exact: true })).toBeVisible({ timeout: 30000 })
-      if (await page.locator('#sound-toggle').textContent() === '开启声音') await page.locator('#sound-toggle').click()
-      await expect(page.locator('#sound-status')).toHaveText('声音已开启。')
+      await enableGameSound(page)
       const play = await pointerPixel(page.locator('#stage canvas[data-window-id]'), 58, 30)
       await page.mouse.click(play.x, play.y)
       await expect(page.getByText('disc-loop:1', { exact: true })).toBeVisible()

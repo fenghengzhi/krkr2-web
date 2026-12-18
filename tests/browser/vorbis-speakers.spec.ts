@@ -1,4 +1,5 @@
 import { expect, test } from '@playwright/test'
+import { enableGameSound } from '../helpers/enable-game-sound.ts'
 import { evaluate } from '../helpers/browser-expression.ts'
 import { pointerPixel } from '../helpers/pointer-pixel.ts'
 import { vorbisAmplitude as amplitude, loadVorbisSpeakers, vorbisSpeakerCases, vorbisSpeakerFiles, vorbisSpeakerSource,
@@ -93,8 +94,7 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
       ])
       await expect(page.getByText('vorbis-menu-ready', { exact: true })).toBeVisible()
       await expect(canvas).toBeVisible()
-      if (await page.locator('#sound-toggle').textContent() === '开启声音') await page.locator('#sound-toggle').click()
-      await expect(page.locator('#sound-status')).toHaveText('声音已开启。')
+      await enableGameSound(page)
       for (const [index, entry] of vorbisSpeakerCases.entries()) {
         await click(38, `vorbis-track:${index + 1}:${entry.name}`)
         await evaluate(page, 'vorbisMusic.channels+"|"+vorbisMusic.status', `${entry.channels}|play`)

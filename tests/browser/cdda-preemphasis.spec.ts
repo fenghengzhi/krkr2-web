@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto'
+import { enableGameSound } from '../helpers/enable-game-sound.ts'
 import { expect, test } from '@playwright/test'
 import { wave } from '../helpers/audio.ts'
 import { pointerPixel } from '../helpers/pointer-pixel.ts'
@@ -117,8 +118,7 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
         { name: 'pre.cue', mimeType: 'text/plain', buffer: Buffer.from(cue(true)) },
       ])
       await expect(page.getByText('cd-pre-ready', { exact: true })).toBeVisible({ timeout: 30000 })
-      if (await page.locator('#sound-toggle').textContent() === '开启声音') await page.locator('#sound-toggle').click()
-      await expect(page.locator('#sound-status')).toHaveText('声音已开启。')
+      await enableGameSound(page)
       await click(0, 'D:1'); await openPhaseCapture(page)
       const plain = await capture('plain-loop')
       await seek('D:1'); const plainSeek = await capture('plain-seek-loop')

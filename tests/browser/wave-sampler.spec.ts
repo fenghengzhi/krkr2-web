@@ -1,4 +1,5 @@
 import { expect, test } from '@playwright/test'
+import { enableGameSound } from '../helpers/enable-game-sound.ts'
 import { evaluate } from '../helpers/browser-expression.ts'
 import { waveSamplerGameFiles, waveSamplerSource } from '../helpers/wave-sampler.ts'
 import { observeNativePhaseMixer, openPhaseCapture, closePhaseCapture, beginPhaseCapture,
@@ -67,8 +68,8 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
         ...Object.entries(waveSamplerGameFiles()).map(([name, bytes]) => ({ name, mimeType: 'application/octet-stream', buffer: Buffer.from(bytes) })),
       ])
       await expect(page.getByText('sampler-menu-ready', { exact: true })).toBeVisible(); await expect(canvas).toBeVisible()
-      if (await page.locator('#sound-toggle').textContent() === '开启声音') await page.locator('#sound-toggle').click()
-      await expect(page.locator('#sound-status')).toHaveText('声音已开启。'); await openPhaseCapture(page)
+      await enableGameSound(page)
+      await openPhaseCapture(page)
       await whole('actual-whole-song-loop')
 
       await beginPhaseCapture(page, 3)

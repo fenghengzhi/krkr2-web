@@ -1,4 +1,5 @@
 import { readFileSync } from 'node:fs'
+import { enableGameSound } from '../helpers/enable-game-sound.ts'
 import { resolve } from 'node:path'
 import { test, expect } from '@playwright/test'
 import { evaluate } from '../helpers/browser-expression.ts'
@@ -81,7 +82,7 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true]) 
     }
     const activate = async () => {
       await page.locator('canvas[data-window-id]').scrollIntoViewIfNeeded()
-      if ((await page.locator('#sound-toggle').textContent()) === '开启声音') await page.locator('#sound-toggle').click()
+      await enableGameSound(page)
       await expect(async () => {
         const button = page.getByRole('button', { name: '播放视频', exact: true })
         if (await button.isVisible()) await button.click({ timeout: 500 })

@@ -1,4 +1,5 @@
 import { expect, test } from '@playwright/test'
+import { enableGameSound } from '../helpers/enable-game-sound.ts'
 import { aiffGame, aiffReference } from '../helpers/cdda-aiff.ts'
 import { xp3Fixture } from '../helpers/xp3-fixtures.ts'
 import { pointerPixel } from '../helpers/pointer-pixel.ts'
@@ -19,8 +20,7 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
       await page.locator('#files').setInputFiles({ name: 'data.xp3', mimeType: 'application/octet-stream',
         buffer: xp3Fixture(aiffGame(binary, files)).bytes })
       await expect(page.getByText('cd-select-ready', { exact: true })).toBeVisible()
-      if (await page.locator('#sound-toggle').textContent() === '开启声音') await page.locator('#sound-toggle').click()
-      await expect(page.locator('#sound-status')).toHaveText('声音已开启。')
+      await enableGameSound(page)
       for (const track of [2, 3, 4, 1, 6, 7]) {
         const point = await pointerPixel(canvas, (track - 1) % 4 * 80 + 38, track > 4 ? 96 : 32)
         await page.mouse.click(point.x, point.y)

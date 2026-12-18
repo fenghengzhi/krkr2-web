@@ -1,4 +1,5 @@
 import { expect, test } from '@playwright/test'
+import { enableGameSound } from '../helpers/enable-game-sound.ts'
 import { evaluate } from '../helpers/browser-expression.ts'
 import { kagGameControls } from '../helpers/kag-game-controls.ts'
 import { pointerPixel } from '../helpers/pointer-pixel.ts'
@@ -70,8 +71,7 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
       await expect(page.getByText('spatial-ready:yes', { exact: true })).toBeVisible()
       await expect(canvas).toBeVisible()
       await evaluate(page, 'System.exeName', 'game://./Spatial.exe')
-      if (await page.locator('#sound-toggle').textContent() === '开启声音') await page.locator('#sound-toggle').click()
-      await expect(page.locator('#sound-status')).toHaveText('声音已开启。')
+      await enableGameSound(page)
       // spatialMenu has completed the first real play, so the actual mixer
       // node exists before its output is tapped.
       await openPhaseCapture(page)

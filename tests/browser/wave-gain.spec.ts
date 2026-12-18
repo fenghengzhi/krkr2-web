@@ -1,4 +1,5 @@
 import { expect, test } from '@playwright/test'
+import { enableGameSound } from '../helpers/enable-game-sound.ts'
 import { evaluate } from '../helpers/browser-expression.ts'
 import { waveGainCases, waveGainFiles, waveGainPublicExpected, waveGainReadback, waveGainSamples,
   waveGainSource } from '../helpers/wave-gain.ts'
@@ -24,8 +25,7 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
       await expect(page.getByText('wave-gain-ready', { exact: true })).toBeVisible()
       await evaluate(page, 'waveGainPublicControls()', waveGainPublicExpected)
       await evaluate(page, 'waveGainStart()', 'play')
-      if (await page.locator('#sound-toggle').textContent() === '开启声音') await page.locator('#sound-toggle').click()
-      await expect(page.locator('#sound-status')).toHaveText('声音已开启。')
+      await enableGameSound(page)
       await openPhaseCapture(page)
       for (const row of waveGainCases) {
         await evaluate(page, `waveGainSet(${row.volume},${row.volume2},${row.globalVolume},${row.pan})`, waveGainReadback(row))

@@ -1,4 +1,5 @@
 import { expect, test } from '@playwright/test'
+import { enableGameSound } from '../helpers/enable-game-sound.ts'
 import { waveResetFiles, waveResetSource } from '../helpers/wave-flags-reset.ts'
 import { pointerPixel } from '../helpers/pointer-pixel.ts'
 import { observeNativePhaseMixer, openPhaseCapture, closePhaseCapture, beginPhaseCapture,
@@ -73,8 +74,8 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
         ...Object.entries(waveResetFiles(true)).map(([name, bytes]) => ({ name, mimeType: 'application/octet-stream', buffer: Buffer.from(bytes) })),
       ])
       await expect(page.getByText('reset-ready', { exact: true })).toBeVisible(); await expect(canvas).toBeVisible()
-      if (await page.locator('#sound-toggle').textContent() === '开启声音') await page.locator('#sound-toggle').click()
-      await expect(page.locator('#sound-status')).toHaveText('声音已开启。'); await openPhaseCapture(page)
+      await enableGameSound(page)
+      await openPhaseCapture(page)
       await capture('old-game-phrase', 440)
       const before = (await controls()).length
       await beginPhaseCapture(page, 1)

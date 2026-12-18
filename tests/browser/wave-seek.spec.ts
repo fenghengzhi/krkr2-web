@@ -1,4 +1,5 @@
 import { expect, test } from '@playwright/test'
+import { enableGameSound } from '../helpers/enable-game-sound.ts'
 import { evaluate } from '../helpers/browser-expression.ts'
 import { waveSeekFiles, waveSeekSource } from '../helpers/wave-seek.ts'
 import { observeNativePhaseMixer, openPhaseCapture, closePhaseCapture, beginPhaseCapture,
@@ -33,8 +34,7 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
       ])
       await expect(page.getByText('wave-seek-button-ready', { exact: true })).toBeVisible()
       await evaluate(page, '(waveSeekInvalid(seekMusic,1323000),[seekMusic.samplePosition,seekMusic.position,seekMusic.paused,seekMusic.status].join("|"))', '44|0|1|play')
-      if (await page.locator('#sound-toggle').textContent() === '开启声音') await page.locator('#sound-toggle').click()
-      await expect(page.locator('#sound-status')).toHaveText('声音已开启。')
+      await enableGameSound(page)
       await openPhaseCapture(page)
       const capture = async (name: string, expected: number) => {
         await beginPhaseCapture(page, 0.2)

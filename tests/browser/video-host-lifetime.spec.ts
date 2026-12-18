@@ -44,6 +44,9 @@ for (const name of [
   'switch-pause-clock',
   'switch-opening-clock',
   'switch-selected-opening',
+  'switch-batch',
+  'switch-batch-close',
+  'switch-batch-drift',
   'retain-warm-opening',
   'retain-zero-opening',
   'paused-mixer-recovery',
@@ -88,7 +91,7 @@ for (const name of [
           ? resolve('out/verification/video-tracks/video-multitrack.mp4')
           : name === 'switch-opening-clock'
           ? resolve('out/verification/video-tracks/numbered-interleaved.mp4')
-          : name === 'switch-pause-clock' || name === 'switch-audio-duration' || rebuild ||
+          : name === 'switch-pause-clock' || name === 'switch-audio-duration' || rebuild || name.startsWith('switch-batch') ||
             name === 'paused-mixer-recovery' || name === 'paused-overlay-recovery'
           ? resolve('out/verification/video-tracks/numbered-multitrack.mp4')
           : new URL(name === 'converted-loop-controls' ? '../fixtures/video/colors-sound.mp4' :
@@ -111,7 +114,7 @@ for (const name of [
     expect(result.revokedUrls).toBe(result.createdUrls)
     expect(result.connected).toBe(
       name === 'cue-callback-barrier' ? 5 : ['switch-pause-clock', 'switch-audio-duration', 'switch-selected-opening'].includes(name) ? 3 :
-        rebuild || ['shutdown-failure', 'supersede-first-frame', 'cancel-failure', 'hidden-first-frames', 'public-seek-index', 'switch-opening-clock'].includes(name) ? 2 : 1,
+        rebuild || name.startsWith('switch-batch') || ['shutdown-failure', 'supersede-first-frame', 'cancel-failure', 'hidden-first-frames', 'public-seek-index', 'switch-opening-clock'].includes(name) ? 2 : 1,
     )
     expect(result.observerCloses).toBe(1)
     expect([
@@ -128,6 +131,11 @@ for (const name of [
       expect(result.cueEvidence).toHaveLength(3)
     }
     if (name === 'switch-pause-clock') expect(result.switchEvidence).toHaveLength(5)
+    if (name.startsWith('switch-batch')) {
+      const live = name === 'switch-batch-close' ? 0 : 1
+      expect(result.switchEvidence).toMatchObject([{ phase: name, audio: live, urls: live,
+        sample: { old: true, parked: true, graphs: 2, urls: 2, time: 0 } }])
+    }
     if (name === 'switch-opening-clock') expect(result.switchEvidence).toHaveLength(1)
     if (name === 'switch-selected-opening') {
       expect(result.switchEvidence).toHaveLength(2)

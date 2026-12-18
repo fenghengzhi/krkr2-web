@@ -1,4 +1,5 @@
 import { expect, test } from '@playwright/test'
+import { enableGameSound } from '../helpers/enable-game-sound.ts'
 import { createHash } from 'node:crypto'
 import { midiPitchFiles, midiPitchSource } from '../helpers/midi-pitch.ts'
 import { pointerPixel } from '../helpers/pointer-pixel.ts'
@@ -44,8 +45,7 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
       await expect(canvas).toBeVisible()
       await expect(canvas).toHaveJSProperty('width', 160)
       await expect(canvas).toHaveJSProperty('height', 60)
-      if (await page.locator('#sound-toggle').textContent() === '开启声音') await page.locator('#sound-toggle').click()
-      await expect(page.locator('#sound-status')).toHaveText('声音已开启。')
+      await enableGameSound(page)
       await openPhaseCapture(page)
       for (const [stage, expected] of stages.entries()) {
         if (stage) {

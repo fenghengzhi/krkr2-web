@@ -57,7 +57,14 @@ export function mountApp(root: HTMLDivElement): void {
             <div id="remote-name-fields"><label for="remote-name">文件名（可选）</label><input id="remote-name" placeholder="使用链接中的文件名" spellcheck="false"></div>
             <button class="file-button secondary" id="load-url" type="submit">载入链接 <span>↗</span></button></form><label for="entry">启动脚本</label><input id="entry" value="startup.tjs" spellcheck="false"><label for="backend">执行后端</label><select id="backend"><option value="auto">自动选择</option><option value="jspi">JSPI</option><option value="asyncify">Asyncify</option></select><label class="background-setting"><input id="script-debug" type="checkbox">脚本调试</label><p class="muted background-note">下次启动时记录调用栈，用于定位脚本错误。</p><label class="background-setting"><input id="pause-background" type="checkbox" checked>切到后台时暂停</label><p class="muted background-note">关闭后可在后台继续运行；浏览器冻结页面时仍会暂停。</p></section>
           <section class="card support"><p class="eyebrow">CURRENT BUILD</p><h2>基础运行时已接通</h2><p>TJS、KAG 解析、菜单、基础图层、计时器与存档文件。</p><p class="muted">完整 KAG 画面与音视频仍在实现中，暂不支持完整商业游戏。</p></section>
-          <section class="card"><p class="eyebrow">AUDIO</p><h2>声音</h2><p id="sound-status">载入游戏后开启声音。</p><button class="file-button" id="sound-toggle" disabled>开启声音</button><meter id="sound-level" min="0" max="1" value="0" aria-label="声音电平"></meter></section>
+          <section class="card"><p class="eyebrow">AUDIO</p><h2>声音</h2>
+            <div class="sound-controls">
+              <p id="sound-status" role="status">载入游戏后开启声音。</p>
+              <button class="file-button" id="sound-enable" disabled hidden>开启声音</button>
+              <button class="file-button secondary" id="sound-toggle" disabled>静音</button>
+            </div>
+            <meter id="sound-level" min="0" max="1" value="0" aria-label="声音电平"></meter>
+          </section>
           <section class="card"><p class="eyebrow">SAVE FILES</p><h2>存档与备份</h2><p id="save-status">游戏存档保存在此浏览器，可导出备份。</p><label for="save-format">存档格式</label><select id="save-format"><option value="backup">浏览器备份（JSON）</option><option value="native">原版游戏存档</option></select><p class="muted" id="native-save-hint" hidden>暂停游戏后可选择文件、存档目录或 ZIP。ZIP 内的文件会放入当前游戏的存档目录，同名文件将被覆盖。导出的 ZIP 包含游戏在此浏览器写入或导入的存档。</p><button class="file-button" id="export-saves" disabled>导出存档 <span>↓</span></button><button class="file-button secondary" id="import-saves" disabled>导入存档 <span>↑</span></button><input id="save-file" type="file" accept="application/json,.json" hidden><input id="native-save-files" type="file" multiple hidden><div id="native-folder-control" hidden><button type="button" class="file-button secondary" id="choose-native-save-folder" disabled>导入存档目录</button></div><div id="native-save-zip-picker"></div><input id="native-save-folder" type="file" webkitdirectory multiple hidden><div id="version-save-transfer"></div></section>
         </aside>
       </div>
@@ -497,24 +504,22 @@ export function mountApp(root: HTMLDivElement): void {
         },
         (audio) => {
           if (current !== generation) return
-          const button = el<HTMLButtonElement>('sound-toggle'),
+          const enable = el<HTMLButtonElement>('sound-enable'),
+            button = el<HTMLButtonElement>('sound-toggle'),
+            status = el('sound-status'),
             meter = el<HTMLMeterElement>('sound-level')
+          // Device permission may arrive between pointerdown and click. Neither
+          // that gesture nor a held Space key may turn into a mute command.
+          enable.hidden = enable.disabled = audio.state !== 'suspended'
           button.disabled = audio.state === 'closed' || audio.state === 'unavailable'
-          setText(
-            button,
-            audio.state !== 'running' ? '开启声音' : audio.muted ? '取消静音' : '静音',
-          )
-          el('sound-status').textContent = audio.error
-            ? audio.error
-            : audio.state === 'running'
-              ? audio.muted
-                ? '声音已静音。'
-                : '声音已开启。'
-              : audio.state === 'suspended'
-                ? '点击开启声音后播放。'
-                : audio.state === 'closed'
-                  ? '声音已关闭。'
-                  : '浏览器音频不可用。'
+          setText(button, audio.muted ? '取消静音' : '静音')
+          const description = audio.error || (audio.state === 'running'
+            ? audio.muted ? '声音已静音。' : '声音已开启。'
+            : audio.state === 'suspended'
+              ? audio.muted ? '开启后仍会保持静音。' : ''
+              : audio.state === 'closed' ? '声音已关闭。' : '浏览器音频不可用。')
+          status.hidden = !description
+          setText(status, description)
           meter.value = audio.muted ? 0 : audio.peak
           meter.dataset.maxPeak = String(audio.maxPeak)
           meter.dataset.frames = String(audio.frames)
@@ -793,7 +798,8 @@ export function mountApp(root: HTMLDivElement): void {
   el('stop').addEventListener('click', () => {
     void stop().catch(report)
   })
-  el('sound-toggle').addEventListener('click', () => player?.toggleAudio())
+  el('sound-enable').addEventListener('click', () => player?.activateAudio())
+  el('sound-toggle').addEventListener('click', () => player?.toggleMute())
   el('restart').addEventListener('click', () => {
     if (lastFiles) void launch(lastFiles).catch(report)
   })

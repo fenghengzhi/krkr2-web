@@ -1,4 +1,5 @@
 import { readFileSync } from 'node:fs'
+import { enableGameSound } from '../helpers/enable-game-sound.ts'
 import { gzipSync } from 'node:zlib'
 import { createHash } from 'node:crypto'
 import { test, expect, observeVideoFrames } from '../helpers/video-presentation-browser.ts'
@@ -86,7 +87,7 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
         ])
         await expect(page.getByText(`fragment-menu-ready:${container}`, { exact: true })).toBeVisible()
         await expect(page.locator('#evaluate')).toBeEnabled()
-        if (await page.locator('#sound-toggle').textContent() === '开启声音') await page.locator('#sound-toggle').click()
+        await enableGameSound(page)
         let serial = 0
         const click = async (action: number, status: string, stream: number) => {
           const point = await pointerPixel(canvas, action * 55 + 25, 76)

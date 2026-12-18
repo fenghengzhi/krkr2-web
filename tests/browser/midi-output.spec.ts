@@ -1,4 +1,5 @@
 import { expect, test, type Page } from '@playwright/test'
+import { enableGameSound } from '../helpers/enable-game-sound.ts'
 import { evaluate } from '../helpers/browser-expression.ts'
 import { launchWindowAttention } from '../helpers/web-window-attention.ts'
 import { installWorkerRpcObservation, observeWorkerRpc } from '../helpers/worker-rpc-observation.ts'
@@ -137,8 +138,7 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
     try {
       game = await launchWindowAttention(page, backend, binary, source, [], true)
       await expect(page.locator('#sound-toggle')).toBeEnabled()
-      if ((await page.locator('#sound-toggle').textContent()) === '开启声音') await page.locator('#sound-toggle').click()
-      await expect(page.locator('#sound-status')).toHaveText('声音已开启。')
+      await enableGameSound(page)
       await emit('basics', 'ready', [
         { kind: 'short', status: 0xc0, data: [5] }, { kind: 'short', status: 0xd0, data: [32] },
         { kind: 'short', status: 0xf1, data: [24] }, { kind: 'short', status: 0xf1, data: [25] },

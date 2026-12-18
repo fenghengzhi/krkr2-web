@@ -63,6 +63,7 @@ export async function exerciseWebAudioLifetime(name: WebAudioLifetimeCase) {
     resumes: { accept(): void; reject(error: Error): void }[] = []
   let device!: FakeContext
   class FakeContext {
+    readonly level = { value: 1 }
     state: AudioContextState | 'interrupted' = interruptions ? 'suspended' : 'running'
     constructor() { device = this }
     onstatechange: (() => void) | null = null
@@ -83,7 +84,7 @@ export async function exerciseWebAudioLifetime(name: WebAudioLifetimeCase) {
       this.state = 'closed'
     }
     createGain() {
-      return { gain: { value: 1 }, connect() {}, disconnect() {} }
+      return { gain: this.level, connect() {}, disconnect() {} }
     }
     decodeAudioData() {
       const job = deferred<AudioBuffer>()
@@ -187,6 +188,7 @@ export async function exerciseWebAudioLifetime(name: WebAudioLifetimeCase) {
   }
   let voicesAtBoundary: { id: number; sample?: number }[] = []
   try {
+    if (interruptions) host.toggleMute()
     const creating = create()
     await initializationStarted.promise
     if (name === 'close-during-initialize') replies.close = await request({ op: 'close', id: 7 })
@@ -195,6 +197,11 @@ export async function exerciseWebAudioLifetime(name: WebAudioLifetimeCase) {
 
     if (interruptions) {
       const check = (ok: boolean, detail: string) => { if (!ok) throw new Error(detail) }
+      check(device.level.value === 0 && states.at(-1)?.muted === true && resumes.length === 1,
+        'Mute before output construction requested device access or lost the zero gain')
+      host.toggleMute()
+      check(device.level.value === 1 && !states.at(-1)?.muted && resumes.length === 1,
+        'Removing mute while suspended changed the device request')
       await host.setPagePaused(true)
       await host.setPagePaused(false)
       check(resumes.length === 1, 'A page transition tried to unlock an initially blocked device')
@@ -203,7 +210,10 @@ export async function exerciseWebAudioLifetime(name: WebAudioLifetimeCase) {
       device.change('running'); resumes[1]!.accept(); resumes[0]!.reject(new Error('obsolete request'))
       await Promise.resolve()
       check(!states.at(-1)?.error && states.at(-1)?.state === 'running', 'Obsolete autoplay rejection won')
-      host.toggle()
+      host.activate()
+      check(resumes.length === 2 && !states.at(-1)?.muted && device.level.value === 1,
+        'A late activation toggled mute on a running device')
+      host.toggleMute()
 
       // The platform interrupted audio before it told the page to stop.
       device.change('interrupted')
@@ -238,6 +248,8 @@ export async function exerciseWebAudioLifetime(name: WebAudioLifetimeCase) {
       check(resumes.length === 6, 'A focus return without a page pause failed to wake the device')
       await host.close()
       const count = states.length
+      host.toggleMute()
+      host.activate()
       resumes[5]!.reject(new Error('late rejection'))
       await Promise.resolve()
       check(states.length === count && !device.onstatechange, 'Closed device published a late callback')

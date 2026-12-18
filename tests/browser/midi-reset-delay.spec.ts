@@ -1,4 +1,5 @@
 import { expect, test } from '@playwright/test'
+import { enableGameSound } from '../helpers/enable-game-sound.ts'
 import { evaluate } from '../helpers/browser-expression.ts'
 import { midiResetDelayFiles, midiResetDelaySource } from '../helpers/midi-reset-delay.ts'
 import { observeNativePhaseMixer, openPhaseCapture, closePhaseCapture, beginPhaseCapture,
@@ -56,8 +57,7 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
       ])
       await expect(page.getByText('reset-menu-ready', { exact: true })).toBeVisible()
       await expect(canvas).toBeVisible()
-      if (await page.locator('#sound-toggle').textContent() === '开启声音') await page.locator('#sound-toggle').click()
-      await expect(page.locator('#sound-status')).toHaveText('声音已开启。')
+      await enableGameSound(page)
       await openPhaseCapture(page)
       await capture('one-native-reset-per-loop', .05)
       await click(38); await expect(page.getByText('reset-selected:1', { exact: true })).toBeVisible()

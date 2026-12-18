@@ -1,4 +1,5 @@
 import { readFileSync } from 'node:fs'
+import { enableGameSound } from '../helpers/enable-game-sound.ts'
 import { resolve } from 'node:path'
 import { createHash } from 'node:crypto'
 import { gzipSync } from 'node:zlib'
@@ -124,7 +125,7 @@ movie.originalWidth,movie.originalHeight,movie.numberOfVideoStream,movie.layer1=
       // image. Switching back proves the original multi-track source survived.
       await evaluate(page, '(movie.enabledAudioStream=0,movie.enabledVideoStream+","+movie.enabledAudioStream)', '1,0')
       await capture(1)
-      if ((await page.locator('#sound-toggle').textContent()) === '开启声音') await page.locator('#sound-toggle').click()
+      await enableGameSound(page)
       await evaluate(page, '(movie.loop=true,movie.play(),movie.status)', 'play')
       const audible = async () => {
         await expect(async () => {

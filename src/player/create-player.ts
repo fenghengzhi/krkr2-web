@@ -576,9 +576,11 @@ export function createPlayer(
     session,
     pads: options.pads,
     clipboard,
-    toggleAudio() {
-      audio.toggle()
-      video.resumePlayback()
+    activateAudio() {
+      video.activate()
+    },
+    toggleMute() {
+      audio.toggleMute()
     },
     get gameId() {
       return identity

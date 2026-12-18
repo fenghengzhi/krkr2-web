@@ -1,4 +1,5 @@
 import { test, expect } from '../helpers/library-browser.ts'
+import { enableGameSound } from '../helpers/enable-game-sound.ts'
 import { prepareOffline } from '../helpers/offline-browser.ts'
 import { pwaServer } from '../helpers/pwa-server.ts'
 import { readFileSync } from 'node:fs'
@@ -39,8 +40,7 @@ for (const backend of ['asyncify', 'jspi'])
       await page.locator('.library-game').getByRole('button', { name: '启动', exact: true }).click()
       await expect(page.locator('#logs')).toContainText('offline-media=44100,1')
       await expect(page.locator('#evaluate')).toBeEnabled()
-      if ((await page.locator('#sound-toggle').textContent()) === '开启声音')
-        await page.locator('#sound-toggle').click()
+      await enableGameSound(page)
       await expect
         .poll(() =>
           page

@@ -1,4 +1,5 @@
 import { expect, test } from '@playwright/test'
+import { enableGameSound } from '../helpers/enable-game-sound.ts'
 import { httpServer } from '../helpers/http-server.ts'
 import { evaluate } from '../helpers/browser-expression.ts'
 import { createLongCompressedXp3, xp3AudioRegions, xp3CompressedAudioHeader, xp3SegmentScript } from '../helpers/xp3-segment-fixtures.ts'
@@ -35,8 +36,7 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
       await evaluate(page, 'xp3CompressedText()', fixture.segmentText)
       await evaluate(page, 'xp3CompressedOpen()', xp3CompressedAudioHeader)
       await evaluate(page, '(xp3Audio.play(),xp3Audio.status)', 'play')
-      if (await page.locator('#sound-toggle').textContent() === '开启声音') await page.locator('#sound-toggle').click()
-      await expect(page.locator('#sound-status')).toHaveText('声音已开启。')
+      await enableGameSound(page)
       await openPhaseCapture(page)
       const capture = async (region: (typeof xp3AudioRegions)[number]) => {
         await expect(page.getByText(`xp3-compressed-label:${region.id}:${region.id}`, { exact: true })).toBeVisible({ timeout: 15000 })

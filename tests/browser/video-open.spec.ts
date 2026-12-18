@@ -1,4 +1,5 @@
 import { readFileSync } from 'node:fs'
+import { enableGameSound } from '../helpers/enable-game-sound.ts'
 import { resolve } from 'node:path'
 import { test, expect, observeVideoFrames } from '../helpers/video-presentation-browser.ts'
 import { videoOpenSource } from '../helpers/video-open.ts'
@@ -70,8 +71,7 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
         { name: 'clip.mp4', mimeType: 'video/mp4', buffer: readFileSync(resolve('out/verification/video-tracks/multitrack.mp4')) },
       ])
       await expect(page.getByText('movie-open-ready', { exact: true })).toBeVisible()
-      if (await page.locator('#sound-toggle').textContent() === '开启声音') await page.locator('#sound-toggle').click()
-      await expect(page.locator('#sound-status')).toHaveText('声音已开启。')
+      await enableGameSound(page)
       const beforeAudio = await audio(-1505), beforeMedia = (await observeVideoMedia(page)).videos[0]!,
         beforeResources = await observeVideoAudio(page), beforeGraph = beforeAudio.graphs[0]!.id,
         canvas = page.locator('canvas[data-window-id]').first(), click = () => canvas.click({ position: { x: 40, y: 65 } })

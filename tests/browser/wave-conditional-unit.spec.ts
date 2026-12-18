@@ -1,4 +1,5 @@
 import { expect, test } from '@playwright/test'
+import { enableGameSound } from '../helpers/enable-game-sound.ts'
 import { evaluate } from '../helpers/browser-expression.ts'
 import { pointerPixel } from '../helpers/pointer-pixel.ts'
 import { conditionalGameFiles, conditionalSource } from '../helpers/wave-conditional-unit.ts'
@@ -90,8 +91,8 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
       ])
       await expect(page.getByText('branch-ready', { exact: true })).toBeVisible()
       await expect(page.getByText('branch-primed:1|0|0', { exact: true })).toBeVisible()
-      if (await page.locator('#sound-toggle').textContent() === '开启声音') await page.locator('#sound-toggle').click()
-      await expect(page.locator('#sound-status')).toHaveText('声音已开启。'); await openPhaseCapture(page)
+      await enableGameSound(page)
+      await openPhaseCapture(page)
       await beginPhaseCapture(page, .1); const primed = await endPhaseCapture(page)
       await attachPhaseCapture(info, 'conditional-paused-startup', primed)
       for (const plane of primed.channels) expect(plane).toEqual(Array(plane.length).fill(0))

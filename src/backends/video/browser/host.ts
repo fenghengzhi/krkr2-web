@@ -475,11 +475,7 @@ export class WebVideoHost {
   }
   activate(windowId?: number): void {
     this.audio.activate()
-    this.resumePlayback(windowId)
-  }
-  /** The player's sound control has already handled the user gesture for
-   * audio. Only retry media elements whose game status still permits play. */
-  resumePlayback(windowId?: number): void {
+    // Only retry media elements whose game status still permits play.
     for (const movie of this.movies.values())
       if (movie.status === 'play' && (windowId === undefined || movie.windowId === windowId))
         this.play(movie)
@@ -931,24 +927,23 @@ export class WebVideoHost {
       if (movie.privateSeek === privateSeek) movie.privateSeek = undefined
     }
   }
+  private verifyRetainedFrame(movie: Movie, expected: Pixels): void {
+    const actual = this.decodedPixels(movie, true)
+    if (actual.width !== expected.width || actual.height !== expected.height ||
+        actual.data.length !== expected.data.length)
+      throw new Error('Selected audio track changed the decoded image dimensions')
+    for (let at = 0; at < actual.data.length; at++)
+      if (actual.data[at] !== expected.data[at])
+        throw new Error('Selected audio track did not preserve the complete presented image')
+  }
   private async seekRetainedFrame(movie: Movie, position: number, expected: Pixels, historicalPresentation?: number,
     exactSeconds?: number, requireFresh = false): Promise<void> {
-    const sameImage = () => {
-        const actual = this.decodedPixels(movie)
-        if (actual.width !== expected.width || actual.height !== expected.height ||
-            actual.data.length !== expected.data.length)
-          throw new Error('Selected audio track changed the decoded image dimensions')
-        for (let at = 0; at < actual.data.length; at++)
-          if (actual.data[at] !== expected.data[at])
-            throw new Error('Selected audio track did not preserve the complete presented image')
-      }
     // A zero-distance handoff already has this candidate's completed first
-    // presentation. Compare its entire image instead of waiting for a seek
-    // that would not happen. This is not a cached old-graph frame identity.
+    // presentation. Both paths compare the entire image at commit, after
+    // the remaining callbacks for this submission have run.
     if (!movie.element.seeking && movie.element.readyState >= 2 &&
         Math.abs(movie.element.currentTime * 1000 - position) <= 0.00001) {
       if (movie.abort.signal.aborted) throw new Error('Video operation cancelled')
-      sameImage()
       return
     }
     await new Promise<void>((resolve, reject) => {
@@ -974,7 +969,6 @@ export class WebVideoHost {
         try {
           if (movie.element.seeking || Math.abs(movie.element.currentTime * 1000 - position) > 0.001)
             throw new Error('Selected audio track changed the paused media clock')
-          sameImage()
           done()
         } catch (error) { done(error) }
       }, cancel = () => done(new Error('Video operation cancelled')),
@@ -1650,6 +1644,25 @@ export class WebVideoHost {
       throw error
     }
   }
+  private finishPresentationBatch(stage: VideoStage): Promise<void> {
+    // A video callback can resume the entire promise chain between two
+    // callbacks for the same frame. Leave both decoders connected and
+    // paused until the browser has finished delivering that batch. Waiting
+    // for another video frame would deadlock a stopped or paused movie.
+    const signal = stage.abort.signal
+    return new Promise<void>((resolve, reject) => {
+      const stop = this.timeouts.start(0, () => {
+        signal.removeEventListener('abort', cancel)
+        resolve()
+      })
+      const cancel = () => {
+        stop()
+        reject(new Error('Video operation cancelled'))
+      }
+      if (signal.aborted) cancel()
+      else signal.addEventListener('abort', cancel, { once: true })
+    })
+  }
   private async settings(movie: Movie, settings: VideoSettings): Promise<Movie> {
     const index = settings.enabledAudioStream < 0 ? movie.lastSelectedIndex : settings.enabledAudioStream,
       videoChanged = settings.enabledVideoStream !== movie.settings.enabledVideoStream
@@ -1771,6 +1784,16 @@ export class WebVideoHost {
         if (!opening) await this.seekClockPresented(candidate, position, () => this.stageCurrent(stage), clockSeconds)
       }
       this.stageCurrent(stage)
+      cancelRangeDeadline?.()
+      cancelRangeDeadline = undefined
+      await this.finishPresentationBatch(stage)
+      this.stageCurrent(stage)
+      // Neither callback delivery nor an old seek completion authorizes a
+      // different picture or an advancing clock after yielding to the page.
+      if (element.error || !element.paused || element.seeking || element.readyState < 2 ||
+          !(Math.abs(element.currentTime * 1000 - position) <= .001))
+        throw new Error('Selected track lost the frozen video clock before commit')
+      if (retained) this.verifyRetainedFrame(candidate, retained)
       candidate.period = new VideoPeriod(movie.period.frame, movie.period.past)
       candidate.blocked = movie.blocked
       this.bindMovie(candidate)

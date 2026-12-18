@@ -271,11 +271,10 @@ export class WebAudioHost {
       this.notify()
     }
   }
-  toggle(): void {
-    if (!this.context || this.context.state !== 'running') {
-      this.activate()
-      return
-    }
+  toggleMute(): void {
+    if (this.closed || this.failure || !this.context || this.context.state === 'closed') return
+    // The preference also applies to a suspended device and to an output
+    // created later. Only an explicit activation should request permission.
     this.state.muted = !this.state.muted
     if (this.gain) this.gain.gain.value = this.state.muted || this.pagePaused ? 0 : 1
     this.notify()

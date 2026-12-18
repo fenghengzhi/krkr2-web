@@ -1,4 +1,5 @@
 import { expect, test } from '@playwright/test'
+import { enableGameSound } from '../helpers/enable-game-sound.ts'
 import { evaluate } from '../helpers/browser-expression.ts'
 import { smoothCycle, smoothShortCycle, smoothSamples, waveSmoothFiles, waveSmoothSource } from '../helpers/wave-smooth.ts'
 import { observeNativePhaseMixer, openPhaseCapture, closePhaseCapture, beginPhaseCapture,
@@ -36,8 +37,8 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
         ...Object.entries(waveSmoothFiles()).map(([name, bytes]) => ({ name, mimeType: 'application/octet-stream', buffer: Buffer.from(bytes) })),
       ])
       await expect(page.getByText('smooth-button-ready', { exact: true })).toBeVisible()
-      if (await page.locator('#sound-toggle').textContent() === '开启声音') await page.locator('#sound-toggle').click()
-      await expect(page.locator('#sound-status')).toHaveText('声音已开启。'); await openPhaseCapture(page)
+      await enableGameSound(page)
+      await openPhaseCapture(page)
       await beginPhaseCapture(page, 0.05)
       const initial = await endPhaseCapture(page)
       for (const channel of initial.channels) expect(channel).toEqual(Array(channel.length).fill(0))

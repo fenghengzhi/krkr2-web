@@ -1,4 +1,5 @@
 import { expect, test } from '@playwright/test'
+import { enableGameSound } from '../helpers/enable-game-sound.ts'
 import { evaluate } from '../helpers/browser-expression.ts'
 import { waveSpeakerCases, waveSpeakerFiles, waveSpeakerSource } from '../helpers/wave-speakers.ts'
 import { observeNativePhaseMixer, openPhaseCapture, closePhaseCapture, beginPhaseCapture,
@@ -27,8 +28,7 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
       ])
       await expect(page.getByText('speaker-buttons-ready', { exact: true })).toBeVisible()
       await expect(canvas).toBeVisible()
-      if (await page.locator('#sound-toggle').textContent() === '开启声音') await page.locator('#sound-toggle').click()
-      await expect(page.locator('#sound-status')).toHaveText('声音已开启。')
+      await enableGameSound(page)
       let selection = 0, capturing = false
       for (const row of waveSpeakerCases) {
         let reference: number[][] | undefined

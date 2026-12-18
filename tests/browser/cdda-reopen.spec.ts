@@ -1,4 +1,5 @@
 import { expect, test } from '@playwright/test'
+import { enableGameSound } from '../helpers/enable-game-sound.ts'
 import { evaluate } from '../helpers/browser-expression.ts'
 import { pointerPixel } from '../helpers/pointer-pixel.ts'
 import { cddaReopenDiscs, cddaReopenFiles, cddaReopenSource } from '../helpers/cdda-reopen.ts'
@@ -61,8 +62,8 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
           buffer: Buffer.from(typeof bytes === 'string' ? new TextEncoder().encode(bytes) : bytes) })),
       ])
       await expect(page.getByText('disc-reopen-ready', { exact: true })).toBeVisible(); await expect(canvas).toBeVisible()
-      if (await page.locator('#sound-toggle').textContent() === '开启声音') await page.locator('#sound-toggle').click()
-      await expect(page.locator('#sound-status')).toHaveText('声音已开启。'); await openPhaseCapture(page)
+      await enableGameSound(page)
+      await openPhaseCapture(page)
       await capture('original-disc-track-440', 440)
       await click(0); const original = await capture('fading-original-440', 440, true)
       await click(1)

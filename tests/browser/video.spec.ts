@@ -1,4 +1,5 @@
 import type { Page } from '@playwright/test'
+import { enableGameSound } from '../helpers/enable-game-sound.ts'
 import { test, expect, observeVideoFrames } from '../helpers/video-presentation-browser.ts'
 import { readFileSync } from 'node:fs'
 import { evaluate } from '../helpers/browser-expression.ts'
@@ -223,8 +224,7 @@ movie.audioVolume=50000;movie.audioBalance=-100000;Debug.message("overlay-ready=
       '(function(){movie.visible=true;movie.setSegmentLoop(6,12);movie.setPeriodEvent(8);movie.play();return movie.status;})()',
       'play',
     )
-    if ((await page.locator('#sound-toggle').textContent()) === '开启声音')
-      await page.locator('#sound-toggle').click()
+    await enableGameSound(page)
     await waitForPlayback(page, 'overlay-period=3')
     await expect(page.locator('#logs')).toContainText('overlay-period=1')
     await expect

@@ -1,4 +1,5 @@
 import { expect, test, type Frame, type Page, type TestInfo } from '@playwright/test'
+import { enableGameSound } from './enable-game-sound.ts'
 import type { CapturedPhaseAudio } from './web-phase-vocoder.ts'
 import type { SoundSnapshot } from '../../src/engine/ports/audio.ts'
 import { watchWaveFocus, type FocusWindow } from './wave-focus-observer.ts'
@@ -138,8 +139,7 @@ export async function runWaveFocus(driver: Page, info: TestInfo, backend: string
       await page.locator('#files').setInputFiles(focusRelease(binary))
       await expect(page.getByText('focus-ready:0:deactive:25', { exact: true })).toBeVisible()
       await expect(canvas).toBeVisible(); await evaluate(page, 'focusMonitor()', 'game://./Focus.exe')
-      if (await page.locator('#sound-toggle').textContent() === '开启声音') await page.locator('#sound-toggle').click()
-      await expect(page.locator('#sound-status')).toHaveText('声音已开启。')
+      await enableGameSound(page)
       await openPhaseCapture(page); await page.evaluate(watchWaveFocus); await hear('foreground-music', false)
 
       await switchFocus(true); await hear('background-music-at-shipped-level', true)

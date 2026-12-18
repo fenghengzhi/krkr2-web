@@ -1,4 +1,5 @@
 import { expect, test } from '@playwright/test'
+import { enableGameSound } from '../helpers/enable-game-sound.ts'
 import { pointerPixel } from '../helpers/pointer-pixel.ts'
 import { waveLoopResamplingFiles, waveLoopResamplingSource } from '../helpers/wave-loop-resampling.ts'
 import { observeNativePhaseMixer, openPhaseCapture, closePhaseCapture, beginPhaseCapture,
@@ -48,8 +49,8 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
         ...Object.entries(waveLoopResamplingFiles()).map(([name, data]) => ({ name, mimeType: 'application/octet-stream', buffer: Buffer.from(data) })),
       ])
       await expect(page.getByText('resample-menu-ready', { exact: true })).toBeVisible(); await expect(canvas).toBeVisible()
-      if (await page.locator('#sound-toggle').textContent() === '开启声音') await page.locator('#sound-toggle').click()
-      await expect(page.locator('#sound-status')).toHaveText('声音已开启。'); await openPhaseCapture(page)
+      await enableGameSound(page)
+      await openPhaseCapture(page)
       await capture('whole-song-join')
       await click(1, 'play:0'); await capture('streamed-hard-sli-join')
       await click(2, 'play:1')

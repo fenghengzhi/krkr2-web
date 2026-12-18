@@ -1,4 +1,5 @@
 import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
+import { enableGameSound } from '../helpers/enable-game-sound.ts'
 import { createReadStream, createWriteStream } from 'node:fs'
 import { createHash } from 'node:crypto'
 import { pipeline } from 'node:stream/promises'
@@ -68,7 +69,7 @@ test(`${backend}/${distribution}: a full-size uncompressed AVI opens from disk, 
     expect(opens.opens[0]!.bytes).toBeGreaterThan(8); expect(opens.opens[0]!.bytes).toBeLessThan(128 * 1024 ** 2)
     const video = page.locator('video[data-video-id]')
     await expect(video).toBeVisible()
-    if (await page.locator('#sound-toggle').textContent() === '开启声音') await page.locator('#sound-toggle').click()
+    await enableGameSound(page)
     const finish = await pointerPixel(canvas, 48, 159); await page.mouse.click(finish.x, finish.y)
     await expect(page.getByText('dib-final:96|3840', { exact: true })).toBeVisible()
     await expect.poll(async () => {

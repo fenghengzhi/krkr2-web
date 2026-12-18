@@ -1,4 +1,5 @@
 import { mkdtemp, rm } from 'node:fs/promises'
+import { enableGameSound } from '../helpers/enable-game-sound.ts'
 import { execFileSync } from 'node:child_process'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -176,7 +177,7 @@ for (const [mode, storage] of cases) for (const backend of ['asyncify', 'jspi'])
       await expect(page.getByText('cutscene:1|2|2|1|1|80|60|3000|pause', { exact: true })).toBeVisible({ timeout: 30000 })
       await picture(true)
       if (indexed) expect(await indexedInventory(page)).toEqual(expectedParts)
-      if ((await page.locator('#sound-toggle').textContent()) === '开启声音') await page.locator('#sound-toggle').click()
+      await enableGameSound(page)
       await pressButton()
       await expect(page.getByText('cutscene-playing', { exact: true })).toBeVisible()
       await expect(async () => {

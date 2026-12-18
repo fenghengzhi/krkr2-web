@@ -1,4 +1,5 @@
 import { expect, test } from '@playwright/test'
+import { enableGameSound } from '../helpers/enable-game-sound.ts'
 import { pointerPixel } from '../helpers/pointer-pixel.ts'
 import { midiMasterFiles, midiMasterSource } from '../helpers/midi-master-volume.ts'
 import { observeNativePhaseMixer, openPhaseCapture, closePhaseCapture, beginPhaseCapture,
@@ -24,8 +25,8 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
         ...Object.entries(midiMasterFiles()).map(([name, data]) => ({ name, mimeType: 'audio/midi', buffer: Buffer.from(data) })),
       ])
       await expect(page.getByText('master-stage:0:play', { exact: true })).toBeVisible(); await expect(canvas).toBeVisible()
-      if (await page.locator('#sound-toggle').textContent() === '开启声音') await page.locator('#sound-toggle').click()
-      await expect(page.locator('#sound-status')).toHaveText('声音已开启。'); await openPhaseCapture(page)
+      await enableGameSound(page)
+      await openPhaseCapture(page)
       let original = 0
       for (let stage = 0; stage < gains.length; stage++) {
         if (stage) {

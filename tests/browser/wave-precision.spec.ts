@@ -1,4 +1,5 @@
 import { expect, test } from '@playwright/test'
+import { enableGameSound } from '../helpers/enable-game-sound.ts'
 import { evaluate } from '../helpers/browser-expression.ts'
 import { wavePrecisionGame } from '../helpers/extensible-wave.ts'
 
@@ -16,8 +17,7 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
       await expect(page.getByText('precision-ready', { exact: true })).toBeVisible()
       await evaluate(page, 'precisionOpen("12-in-16.wav")', '12,2,48000,133,0,stop')
       await evaluate(page, 'precisionOpen("20-in-24.wav")', '20,2,48000,120,0,stop')
-      if (await page.locator('#sound-toggle').textContent() === '开启声音') await page.locator('#sound-toggle').click()
-      await expect(page.locator('#sound-status')).toHaveText('声音已开启。')
+      await enableGameSound(page)
       await evaluate(page, 'precisionPlay()', 'started')
       await expect(page.getByText('precision-ended', { exact: true })).toBeVisible()
       await expect.poll(() => page.locator('#sound-level').evaluate((el) => Number((el as HTMLElement).dataset.maxPeak))).toBeGreaterThan(0.3)

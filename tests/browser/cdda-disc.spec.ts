@@ -1,4 +1,5 @@
 import { expect, test } from '@playwright/test'
+import { enableGameSound } from '../helpers/enable-game-sound.ts'
 import { evaluate } from '../helpers/browser-expression.ts'
 import { cddaGame, mixedCddaGame } from '../helpers/cdda-disc.ts'
 import { xp3Fixture } from '../helpers/xp3-fixtures.ts'
@@ -22,8 +23,7 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
       await expect(page.getByText('disc-loop-menu-ready', { exact: true })).toBeVisible()
       await evaluate(page, 'cdOpen("2")', 'stop,1000,0,2,16')
       await evaluate(page, 'cdSeek(500)', '22050')
-      if ((await page.locator('#sound-toggle').textContent()) === '开启声音') await page.locator('#sound-toggle').click()
-      await expect(page.locator('#sound-status')).toHaveText('声音已开启。')
+      await enableGameSound(page)
       await evaluate(page, 'cdPlay(true)', 'play')
       const meter = page.locator('#sound-level')
       await expect.poll(() => meter.evaluate((el) => Number((el as HTMLElement).dataset.maxPeak))).toBeGreaterThan(0.3)
@@ -87,8 +87,7 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
       await page.locator('#files').setInputFiles({ name: 'data.xp3', mimeType: 'application/octet-stream',
         buffer: xp3Fixture(mixedCddaGame(binary, true), { compressed: true }).bytes })
       await expect(page.getByText('disc-loop-menu-ready', { exact: true })).toBeVisible({ timeout: 30000 })
-      if (await page.locator('#sound-toggle').textContent() === '开启声音') await page.locator('#sound-toggle').click()
-      await expect(page.locator('#sound-status')).toHaveText('声音已开启。')
+      await enableGameSound(page)
       const canvas = page.locator('#stage canvas[data-window-id]'), play = await pointerPixel(canvas, 58, 30)
       await page.mouse.click(play.x, play.y)
       await expect(page.getByText('disc-loop:1', { exact: true })).toBeVisible()

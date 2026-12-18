@@ -1,4 +1,5 @@
 import { expect, test } from '@playwright/test'
+import { enableGameSound } from '../helpers/enable-game-sound.ts'
 import { evaluate } from '../helpers/browser-expression.ts'
 import { musicDistribution } from '../helpers/deflated-distribution.ts'
 import { httpServer } from '../helpers/http-server.ts'
@@ -19,8 +20,7 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true]) 
       await page.locator('#load-url').click()
       await expect(page.getByText('distribution-ready:updated', { exact: true })).toBeVisible({ timeout: 45000 })
       await evaluate(page, 'Storages.getPlacedPath("chapter.tjs")', 'game://./Release/patch.xp3>chapter.tjs')
-      if (await page.locator('#sound-toggle').textContent() === '开启声音') await page.locator('#sound-toggle').click()
-      await expect(page.locator('#sound-status')).toHaveText('声音已开启。')
+      await enableGameSound(page)
       await openPhaseCapture(page)
       for (const region of [xp3AudioRegions[0], xp3AudioRegions[2], xp3AudioRegions[1]]) {
         await evaluate(page, `(playFrom(${region.startSample}),music.status)`, 'play')

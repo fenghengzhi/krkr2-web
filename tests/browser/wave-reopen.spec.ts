@@ -1,4 +1,5 @@
 import { expect, test } from '@playwright/test'
+import { enableGameSound } from '../helpers/enable-game-sound.ts'
 import { evaluate } from '../helpers/browser-expression.ts'
 import { waveReopenExpected, waveReopenFiles, waveReopenSource } from '../helpers/wave-reopen.ts'
 import { observeNativePhaseMixer, openPhaseCapture, closePhaseCapture, beginPhaseCapture,
@@ -40,8 +41,7 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
       await expect(page.getByText('reopen-button-ready', { exact: true })).toBeVisible()
       for (const [kind, expected] of Object.entries(waveReopenExpected))
         await evaluate(page, `waveReopenObserve("${kind}")`, expected)
-      if (await page.locator('#sound-toggle').textContent() === '开启声音') await page.locator('#sound-toggle').click()
-      await expect(page.locator('#sound-status')).toHaveText('声音已开启。')
+      await enableGameSound(page)
       const button = page.locator('canvas[data-window-id]').first(),
         click = async (stage: number, expected: string) => {
           await button.click({ position: { x: 40, y: 25 } })

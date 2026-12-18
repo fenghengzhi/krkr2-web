@@ -2,6 +2,8 @@
 
 本项目的测试和可执行验证探测统一在 GitHub 托管 runner 上运行。本地只进行开发与代码检查，不运行 Node 测试、Playwright、专项探测或 `npm run check`，也不使用本机 self-hosted runner。
 
+第 258 批检查按住授权按钮时设备恢复、静音后的实际输出和换配音时同一帧的回调顺序。另测提交前关闭和候选时钟偏移。[258 验收与第 243 批部分结果](decisions/258-sound-and-video-controls.md)
+
 第 257 批用 game-linked-playback.tap 检查长 Ogg 定位、回跳前 37 帧的播放和延迟交付。浏览器同时比较设备帧、源游标、实际页请求和两声道的连续零值。[257 验收及第 242、243 批结果](decisions/257-linked-music-playback.md)
 
 第 256 批在两种内核中逐字检查 1024 个码元。Windows 和 Web 另对照五组 KAG 脚本，浏览器比较点击翻页前后的剧情游标和整幅画面，并保留原版教程按 F 后未完成的查询。[256 验收方法与历史结果](decisions/256-dialogue-and-fast-forward.md)

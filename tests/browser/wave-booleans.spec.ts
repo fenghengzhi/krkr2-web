@@ -1,4 +1,5 @@
 import { expect, test } from '@playwright/test'
+import { enableGameSound } from '../helpers/enable-game-sound.ts'
 import { evaluate } from '../helpers/browser-expression.ts'
 import { waveBooleanExpected, waveBooleanFiles, waveBooleanSource } from '../helpers/wave-booleans.ts'
 import { observeNativePhaseMixer, openPhaseCapture, closePhaseCapture, beginPhaseCapture,
@@ -44,8 +45,7 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
       await expect(page.getByText('wave-bool-menu:play,1,1', { exact: true })).toBeVisible()
       for (const [name, expected] of Object.entries(waveBooleanExpected))
         await evaluate(page, `waveBooleanObserve("${name}")`, expected)
-      if (await page.locator('#sound-toggle').textContent() === '开启声音') await page.locator('#sound-toggle').click()
-      await expect(page.locator('#sound-status')).toHaveText('声音已开启。')
+      await enableGameSound(page)
       await openPhaseCapture(page)
       await capture('initial-real-paused', [0, 0])
       await evaluate(page, 'waveBooleanState()', 'play,1,1,0,0')

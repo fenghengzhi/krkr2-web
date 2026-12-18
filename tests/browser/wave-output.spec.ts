@@ -1,4 +1,5 @@
 import { expect, test } from '@playwright/test'
+import { enableGameSound } from '../helpers/enable-game-sound.ts'
 import { evaluate } from '../helpers/browser-expression.ts'
 import { pointerPixel } from '../helpers/pointer-pixel.ts'
 import { xp3Fixture } from '../helpers/xp3-fixtures.ts'
@@ -79,8 +80,8 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
         await expect(page.getByText(`output-ready:${mode}:16:${channels}`, { exact: true })).toBeVisible()
         if (mode === 'i16m') await evaluate(page, 'System.exeName', 'game://./Output.exe')
         await expect(canvas).toBeVisible()
-        if (await page.locator('#sound-toggle').textContent() === '开启声音') await page.locator('#sound-toggle').click()
-        await expect(page.locator('#sound-status')).toHaveText('声音已开启。'); await openPhaseCapture(page)
+        await enableGameSound(page)
+        await openPhaseCapture(page)
         await hear('dual-voice-music', false)
         await click(40, `output-action:0:play:0:16:${channels}`)
         await hear('opposite-channel-dialogue', true)

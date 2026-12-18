@@ -1,4 +1,5 @@
 import { expect, test } from '@playwright/test'
+import { enableGameSound } from '../helpers/enable-game-sound.ts'
 import { evaluate } from '../helpers/browser-expression.ts'
 import { pointerPixel } from '../helpers/pointer-pixel.ts'
 import { waveMaskCases, waveMaskFiles, waveMaskSource } from '../helpers/wave-speaker-mask.ts'
@@ -66,8 +67,7 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
               presses.push({ type, x: event.offsetX, y: event.offsetY, trusted: event.isTrusted })
           }, { capture: true, passive: true })
       })
-      if (await page.locator('#sound-toggle').textContent() === '开启声音') await page.locator('#sound-toggle').click()
-      await expect(page.locator('#sound-status')).toHaveText('声音已开启。')
+      await enableGameSound(page)
       for (const [index, entry] of waveMaskCases.entries()) {
         await click(38)
         await expect(page.getByText(`mask-selected:${index}:${entry.name}`, { exact: true })).toBeVisible()

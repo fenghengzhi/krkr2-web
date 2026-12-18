@@ -275,6 +275,27 @@ h1 {
   border-color: #2a3544;
   color: #9cacbf;
 }
+.sound-controls {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 8px;
+}
+.sound-controls .file-button {
+  justify-content: center;
+  margin: 0;
+}
+.sound-controls #sound-status {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.sound-controls #sound-status:has(+ #sound-enable:not([hidden])) {
+  grid-column: 1 / -1;
+}
+#sound-toggle {
+  grid-column: 2;
+  min-width: 7em;
+}
 #save-zip-panel, #save-zip-panel select {
   min-width: 0;
   max-width: 100%;

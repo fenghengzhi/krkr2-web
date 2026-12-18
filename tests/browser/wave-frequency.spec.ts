@@ -1,4 +1,5 @@
 import { expect, test } from '@playwright/test'
+import { enableGameSound } from '../helpers/enable-game-sound.ts'
 import { evaluate } from '../helpers/browser-expression.ts'
 import { waveFrequencyExpected, waveFrequencyFiles, waveFrequencySource } from '../helpers/wave-frequency.ts'
 import { observeNativePhaseMixer, openPhaseCapture, closePhaseCapture, beginPhaseCapture, endPhaseCapture,
@@ -23,8 +24,7 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
       await expect(page.getByText('wave-frequency-ready', { exact: true })).toBeVisible()
       await evaluate(page, 'waveFrequencyObserve()', waveFrequencyExpected)
       await evaluate(page, '(function(){global.fqMusic=new WaveSoundBuffer(null);fqMusic.open("frequency-tone.wav");fqMusic.looping=true;fqMusic.frequency=16000;fqMusic.play();return fqMusic.frequency;})()', '16000')
-      if (await page.locator('#sound-toggle').textContent() === '开启声音') await page.locator('#sound-toggle').click()
-      await expect(page.locator('#sound-status')).toHaveText('声音已开启。')
+      await enableGameSound(page)
       // This established helper taps the actual application mixer output into
       // a copy-only worklet. It neither synthesizes expected PCM nor changes
       // the voice's frequency, pause or source position.

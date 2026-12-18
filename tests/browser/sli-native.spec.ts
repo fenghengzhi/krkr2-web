@@ -1,4 +1,5 @@
 import { test, expect } from '@playwright/test'
+import { enableGameSound } from '../helpers/enable-game-sound.ts'
 import { evaluate } from '../helpers/browser-expression.ts'
 import { sliNativeFiles, sliNativeSource, sliNativeLabels, sliNativeFlags, sliInvalidNames } from '../helpers/sli-native-fixtures.ts'
 
@@ -26,8 +27,7 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
       }
       await evaluate(page, 'sliTryOpen("native.wav")', 'open')
       await evaluate(page, 'sliSound.labels["\\\"quoted\\\""].name', '"quoted"')
-      if ((await page.locator('#sound-toggle').textContent()) === '开启声音') await page.locator('#sound-toggle').click()
-      await expect(page.locator('#sound-status')).toHaveText('声音已开启。')
+      await enableGameSound(page)
       await evaluate(page, 'sliBegin()', '0')
       await expect(page.getByText('sli-finished:' + sliNativeFlags.join(','), { exact: true })).toBeVisible()
       await evaluate(page, 'sliSound.status', 'stop')

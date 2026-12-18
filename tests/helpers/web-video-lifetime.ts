@@ -1,4 +1,5 @@
 import { WebVideoHost } from '../../src/backends/video/browser/host.ts'
+import { PausableTimeouts } from '../../src/backends/shared/pausable-timeouts.ts'
 import type { WebAudioHost } from '../../src/backends/audio/web/host.ts'
 import {
   defaultVideoSettings,
@@ -22,6 +23,9 @@ export type WebVideoLifetimeCase =
   | 'switch-pause-clock'
   | 'switch-opening-clock'
   | 'switch-selected-opening'
+  | 'switch-batch'
+  | 'switch-batch-close'
+  | 'switch-batch-drift'
   | 'retain-warm-opening'
   | 'retain-zero-opening'
   | 'paused-mixer-recovery'
@@ -774,6 +778,84 @@ export async function exerciseWebVideoLifetime(name: WebVideoLifetimeCase, bytes
         audio.size === 1 && urls.size === 1 && !frames.size, 'The switched decoder lost the exact clock, pixels or resource ownership')
       switchEvidence.push({ phase: 'initial-empty-edit', ...opening, selected: selected.snapshot,
         presented: heldFrame.metadata, comparedBytes: original.length })
+    } else if (name === 'switch-batch' || name === 'switch-batch-close' || name === 'switch-batch-drift') {
+      const timeline = await readVideoTimeline(bytes)
+      if (!timeline || timeline.audioStreams !== 2 || timeline.videoStreams !== 1)
+        throw new Error('Presentation order requires a numbered movie with two languages')
+      const settings = { ...defaultVideoSettings(), mode: 1 as const, visible: true }
+      await send({ op: 'open', id: 7, epoch: 1, name: 'numbered.mp4', bytes, timeline, settings })
+      await send({ op: 'pause', id: 7, epoch: 1 })
+      const first = node.querySelector('video')!, picture = (video: HTMLVideoElement) => {
+        const context = new OffscreenCanvas(64, 48).getContext('2d', { willReadFrequently: true })!
+        context.drawImage(video, 0, 0)
+        return context.getImageData(0, 0, 64, 48).data
+      }, before = picture(first), request = HTMLVideoElement.prototype.requestVideoFrameCallback,
+        schedule = PausableTimeouts.prototype.start
+      let second: HTMLVideoElement | undefined, sibling: number | undefined, scheduled = false
+      const seen: { old: boolean; parked: boolean; graphs: number; urls: number; time: number; frames: number }[] = []
+      // Request another real callback for the very same presentation, after
+      // the host request. Let the browser decide when the frame is submitted.
+      HTMLVideoElement.prototype.requestVideoFrameCallback = function (callback) {
+        const handle = request.call(this, callback)
+        if (this !== first && !second) {
+          second = this
+          sibling = originalRequest.call(this, (_now, metadata) => {
+            sibling = undefined
+            seen.push({ old: first.isConnected && node.querySelector('video') === first && first.paused,
+              parked: !!this.closest('.video-parking') && !this.hasAttribute('data-video-id'),
+              graphs: audio.size, urls: urls.size, time: metadata.mediaTime, frames: metadata.presentedFrames })
+          })
+        }
+        return handle
+      }
+      // Freeze only the new task after the host has the real frame, so that
+      // cancellation and a superseding clock are deterministic on every engine.
+      PausableTimeouts.prototype.start = function (delay, expire) {
+        if (delay === 0 && second && !scheduled) {
+          scheduled = true
+          if (name !== 'switch-batch') host!.setRequestTimeoutsPaused(true)
+        }
+        return schedule.call(this, delay, expire)
+      }
+      try {
+        const selection = send({ op: 'set', id: 7, epoch: 2, settings: { ...settings, enabledAudioStream: 1 } })
+          .then(result => ({ result, error: '' }), error => ({ result: undefined, error: String(error) }))
+        await Promise.race([until(() => scheduled && seen.length === 1), selection])
+        const candidate = second as HTMLVideoElement | undefined
+        if (!candidate || !scheduled || seen.length !== 1)
+          throw new Error('Selected movie did not reach the real sibling presentation and commit task')
+        const sample = seen[0]!
+        check(sample.old && sample.parked && sample.graphs === 2 && sample.urls === 2 &&
+          sample.frames > 0 && sample.time === 0, 'A frame callback observed a partially committed selection')
+        if (name === 'switch-batch-close') await send({ op: 'close', id: 7, epoch: 3 })
+        if (name === 'switch-batch-drift') {
+          candidate.currentTime = 1
+          await until(() => candidate.currentTime === 1 && !candidate.seeking && candidate.readyState >= 2)
+          host.setRequestTimeoutsPaused(false)
+        }
+        const { result, error } = await selection
+        if (name === 'switch-batch-close') {
+          check(error.includes('cancelled') && !first.isConnected && !candidate.isConnected &&
+            !audio.size && !urls.size && !frames.size, 'Closing waited for or published a queued handoff')
+        } else {
+          const moved = name === 'switch-batch-drift', current = moved ? first : candidate,
+            retired = moved ? candidate : first, after = picture(current)
+          check(moved ? error.includes('lost the frozen video clock') :
+            !error && result?.snapshot?.enabledAudioStream === 1 && result.snapshot.status === 'pause',
+          'The stopped selection did not honor a change between presentation and commit')
+          const state = await send({ op: 'inspect', id: 7, epoch: 2 })
+          check(node.querySelector('video') === current && !retired.isConnected && current.paused &&
+            current.currentTime === 0 && state.snapshot?.enabledAudioStream === (moved ? 0 : 1) &&
+            before.every((value, at) => value === after[at]) && audio.size === 1 && urls.size === 1 && !frames.size,
+          'The active language, clock, image or resource ownership changed after selection')
+        }
+        switchEvidence.push({ phase: name, sample, error, selected: result?.snapshot, audio: audio.size, urls: urls.size })
+      } finally {
+        PausableTimeouts.prototype.start = schedule
+        HTMLVideoElement.prototype.requestVideoFrameCallback = request
+        if (sibling !== undefined && second) originalCancel.call(second, sibling)
+        host.setRequestTimeoutsPaused(false)
+      }
     } else if (name === 'switch-audio-duration') {
       const timeline = await readVideoTimeline(bytes)
       if (!timeline || timeline.audioStreams !== 2 || timeline.videoStreams !== 1)

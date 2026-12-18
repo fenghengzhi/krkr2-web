@@ -1,4 +1,5 @@
 import { expect, type Page, type TestInfo } from '@playwright/test'
+import { enableGameSound } from './enable-game-sound.ts'
 import { readFile, writeFile } from 'node:fs/promises'
 import { wave } from './audio.ts'
 
@@ -160,8 +161,7 @@ Debug.message("lifecycle-media-ready");
     },
   ])
   await expect(page.locator('#logs')).toContainText('lifecycle-media-ready')
-  if ((await page.locator('#sound-toggle').textContent()) === '开启声音')
-    await page.locator('#sound-toggle').click()
+  await enableGameSound(page)
   const movie = page.locator('video')
   await expect(async () => {
     const button = page.getByRole('button', { name: '播放视频', exact: true })

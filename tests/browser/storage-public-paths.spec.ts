@@ -1,4 +1,5 @@
 import { magnifyPixelWindow } from '../helpers/pixel-window.ts'
+import { enableGameSound } from '../helpers/enable-game-sound.ts'
 import { expect, test, type Page } from '@playwright/test'
 import { readFile } from 'node:fs/promises'
 import { resolve } from 'node:path'
@@ -365,8 +366,7 @@ for (const backend of ['asyncify', 'jspi'] as const) {
         expect(blue[2]).toBeGreaterThan(220)
         expect(blue[0]).toBeLessThan(30)
         await evaluate(page, '(function(){sound.play();return sound.frequency;})()', '44100')
-        if ((await page.locator('#sound-toggle').textContent()) === '开启声音')
-          await page.locator('#sound-toggle').click()
+        await enableGameSound(page)
         await expect(page.locator('#logs')).toContainText(prefix + 'audio-label:canonical-cue')
         await expect
           .poll(() =>

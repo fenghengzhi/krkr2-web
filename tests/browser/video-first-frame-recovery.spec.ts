@@ -1,4 +1,5 @@
 import { readFileSync } from 'node:fs'
+import { enableGameSound } from '../helpers/enable-game-sound.ts'
 import { resolve } from 'node:path'
 import { gzipSync } from 'node:zlib'
 import { test, expect, observeVideoFrames } from '../helpers/video-presentation-browser.ts'
@@ -121,8 +122,7 @@ for (const path of ['recover', 'replay', 'rebuild'] as const) {
           expect(paused.graphs).toHaveLength(1)
           expect(paused.errors).toEqual([])
           observations.push({ phase: 'new-decoder', loads, observed, paused })
-          if (await page.locator('#sound-toggle').textContent() === '开启声音')
-            await page.locator('#sound-toggle').press('Enter')
+          await enableGameSound(page, 'enter')
           await canvas.click({ position: { x: 80, y: 65 } })
           await expect(page.getByText('cutscene-resumed:1', { exact: true })).toBeVisible()
           await expect(async () => {

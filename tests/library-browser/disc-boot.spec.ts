@@ -1,4 +1,5 @@
 import { readFile } from 'node:fs/promises'
+import { enableGameSound } from '../helpers/enable-game-sound.ts'
 import { createHash } from 'node:crypto'
 import { test, expect } from '../helpers/library-browser.ts'
 import { discBootInput, discReleaseInput, localizedDiscRelease, nestedBootDiscInput, nestedBootEntry } from '../helpers/disc-boot.ts'
@@ -132,7 +133,7 @@ for (const backend of ['asyncify', 'jspi']) for (const edition of editions) {
       expect(await read('discBootMapPath')).toBe(medium + gameDirectory + 'msgmap.tjs')
       if (oem) expect(await read('discOemPaths()')).toBe(`${drive}|${medium}表/表.ks|42`)
       if (kind === 'aifc' || kind === 'flac' || nero) {
-        if (await page.locator('#sound-toggle').textContent() === '开启声音') await page.locator('#sound-toggle').click()
+        await enableGameSound(page)
         expect(await read(`(function(){var music=new CDDASoundBuffer(null);music.open("${drive}:2");music.play();` +
           'var result=[music.status,music.totalTime,music.channels,music.bits].join("|");music.stop();invalidate music;return result;})()'))
           .toBe(nero ? 'play|4000|2|16' : kind === 'aifc' ? 'play|3000|2|16' : 'play|6001|2|32')
@@ -144,8 +145,7 @@ for (const backend of ['asyncify', 'jspi']) for (const edition of editions) {
         expect(selected).toBe(binary ? 'enhanced edition|0|' : 'appended chapter|1|')
       }
       if (localized || multi) {
-        if (await page.locator('#sound-toggle').textContent() === '开启声音') await page.locator('#sound-toggle').click()
-        await expect(page.locator('#sound-status')).toHaveText('声音已开启。')
+        await enableGameSound(page)
         // Public script playback on the same drive that already supplied the
         // untouched KAG XP3. Keep the object owned by its real game Window.
         expect(await read(`(function(){global.discBootMusic=new CDDASoundBuffer(null);kag.add(global.discBootMusic);` +

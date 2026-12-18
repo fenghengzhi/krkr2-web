@@ -1,4 +1,5 @@
 import { expect, test } from '@playwright/test'
+import { enableGameSound } from '../helpers/enable-game-sound.ts'
 import { evaluate } from '../helpers/browser-expression.ts'
 import { midiVolumeFiles, midiVolumePublicExpected, midiVolumeSource } from '../helpers/midi-volume.ts'
 import { observeNativePhaseMixer, openPhaseCapture, closePhaseCapture, beginPhaseCapture,
@@ -45,8 +46,7 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
       ])
       await expect(page.getByText('midi-volume-button-ready', { exact: true })).toBeVisible()
       await evaluate(page, 'midiVolumePublicControls()', midiVolumePublicExpected)
-      if (await page.locator('#sound-toggle').textContent() === '开启声音') await page.locator('#sound-toggle').click()
-      await expect(page.locator('#sound-status')).toHaveText('声音已开启。')
+      await enableGameSound(page)
       const button = page.locator('canvas[data-window-id]').first(), click = async (stage: number) => {
         await button.click({ position: { x: 40, y: 25 } })
         await expect(page.getByText(`midi-volume-step:${stage}:play`, { exact: true })).toHaveCount(1)

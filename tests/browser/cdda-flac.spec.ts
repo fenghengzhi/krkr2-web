@@ -1,4 +1,5 @@
 import { expect, test } from '@playwright/test'
+import { enableGameSound } from '../helpers/enable-game-sound.ts'
 import { flacGame, flacReference, type FlacVariant } from '../helpers/cdda-flac.ts'
 import { xp3Fixture } from '../helpers/xp3-fixtures.ts'
 import { pointerPixel } from '../helpers/pointer-pixel.ts'
@@ -89,8 +90,7 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
       await page.locator('#files').setInputFiles({ name: 'data.xp3', mimeType: 'application/octet-stream',
         buffer: xp3Fixture(flacGame(binary, reference.files)).bytes })
       await expect(page.getByText('flac-ready', { exact: true })).toBeVisible()
-      if (await page.locator('#sound-toggle').textContent() === '开启声音') await page.locator('#sound-toggle').click()
-      await expect(page.locator('#sound-status')).toHaveText('声音已开启。')
+      await enableGameSound(page)
       for (const track of [1, 2, 3]) {
         const variant = reference.manifest.variants.find((row) => row.name === (track <= 2 ? 'first' : 'second'))!
         await click(40, `flac-choice:${track}:${track}:play:${[48000, 48003, 6001][track - 1]}`)

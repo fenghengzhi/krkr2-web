@@ -1,4 +1,5 @@
 import { readFileSync } from 'node:fs'
+import { enableGameSound } from '../helpers/enable-game-sound.ts'
 import { resolve } from 'node:path'
 import { createHash } from 'node:crypto'
 import { gzipSync } from 'node:zlib'
@@ -100,7 +101,7 @@ for (const { backend, binary, disc, compact } of cases) {
         event.mediaTime! >= 0 && event.mediaTime! < times[1]!)).toBe(true)
       await capture(0); await click(0)
       await expect(page.getByText('vcd-seek:2000:50:pause', { exact: true })).toBeVisible(); await capture(2)
-      if ((await page.locator('#sound-toggle').textContent()) === '开启声音') await page.locator('#sound-toggle').click()
+      await enableGameSound(page)
       await click(1); await expect(page.getByText('vcd-play:play', { exact: true })).toBeVisible()
       await expect(async () => {
         const activate = page.getByRole('button', { name: '播放视频', exact: true })

@@ -1,4 +1,5 @@
 import { test, expect } from '@playwright/test'
+import { enableGameSound } from '../helpers/enable-game-sound.ts'
 import { wave, midi } from '../helpers/audio.ts'
 import { midiOpenCases, midiOpenSource } from '../helpers/midi-contract.ts'
 import { readFileSync } from 'node:fs'
@@ -59,9 +60,7 @@ var music=new MIDISoundBuffer(null);music.open("tone.mid");music.looping=true;
     // if autoplay is suspended, before the separate explicit unlock gesture.
     await expect(page.locator('#logs')).toContainText('audio-ready=3,44100')
     await expect(page.locator('#evaluate')).toBeEnabled()
-    if ((await page.locator('#sound-toggle').textContent()) === '开启声音')
-      await page.locator('#sound-toggle').click()
-    await expect(page.locator('#sound-status')).toHaveText('声音已开启。')
+    await enableGameSound(page)
     await expect
       .poll(() =>
         page.locator('#sound-level').evaluate((el) => Number((el as HTMLElement).dataset.maxPeak)),
@@ -137,8 +136,7 @@ var music=new MIDISoundBuffer(null);music.open("tone.mid");music.looping=true;
       ])
       await expect(page.locator('#logs')).toContainText('encoded-ready=44100,44100,250')
       await expect(page.locator('#evaluate')).toBeEnabled()
-      if ((await page.locator('#sound-toggle').textContent()) === '开启声音')
-        await page.locator('#sound-toggle').click()
+      await enableGameSound(page)
       await expect(page.locator('#logs')).toContainText('encoded-label=ogg')
       await expect(page.locator('#logs')).toContainText('encoded-label=ogg-tail')
       await expect

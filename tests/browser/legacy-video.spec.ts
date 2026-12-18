@@ -1,4 +1,5 @@
 import { readFileSync } from 'node:fs'
+import { enableGameSound } from '../helpers/enable-game-sound.ts'
 import { createHash } from 'node:crypto'
 import { resolve } from 'node:path'
 import { test, expect, observeVideoFrames } from '../helpers/video-presentation-browser.ts'
@@ -86,7 +87,7 @@ for (const group of [
     }
     const activate = async () => {
       await canvas.scrollIntoViewIfNeeded({ timeout: 5000 })
-      if ((await page.locator('#sound-toggle').textContent()) === '开启声音') await page.locator('#sound-toggle').click()
+      await enableGameSound(page)
       await expect(async () => {
         const button = page.getByRole('button', { name: '播放视频', exact: true })
         if (await button.isVisible()) await button.click({ timeout: 500 })

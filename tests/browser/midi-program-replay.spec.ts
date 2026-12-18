@@ -1,4 +1,5 @@
 import { expect, test } from '@playwright/test'
+import { enableGameSound } from '../helpers/enable-game-sound.ts'
 import { evaluate } from '../helpers/browser-expression.ts'
 import { midiProgramReplayFiles, midiProgramReplaySource } from '../helpers/midi-program-replay.ts'
 import { observeNativePhaseMixer, openPhaseCapture, closePhaseCapture, beginPhaseCapture,
@@ -60,8 +61,8 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
       ])
       await expect(page.getByText('program-menu-ready', { exact: true })).toBeVisible(); await expect(canvas).toBeVisible()
       await evaluate(page, 'programMusic.looping', '1')
-      if (await page.locator('#sound-toggle').textContent() === '开启声音') await page.locator('#sound-toggle').click()
-      await expect(page.locator('#sound-status')).toHaveText('声音已开启。'); await openPhaseCapture(page)
+      await enableGameSound(page)
+      await openPhaseCapture(page)
       // Observe two complete periods before measuring the retained program;
       // the original first piano note is intentionally different.
       await beginPhaseCapture(page, .4)

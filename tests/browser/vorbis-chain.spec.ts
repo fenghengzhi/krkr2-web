@@ -1,4 +1,5 @@
 import { expect, test } from '@playwright/test'
+import { enableGameSound } from '../helpers/enable-game-sound.ts'
 import { pointerPixel } from '../helpers/pointer-pixel.ts'
 import { loadVorbisChain, vorbisChainFiles } from '../helpers/vorbis-chain.ts'
 import { vorbisAmplitude } from '../helpers/vorbis-speakers.ts'
@@ -58,8 +59,7 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
             buffer: typeof value === 'string' ? Buffer.from(value) : value })))
         await expect(page.getByText('chain-menu-ready', { exact: true })).toBeVisible()
         await expect(canvas).toBeVisible()
-        if (await page.locator('#sound-toggle').textContent() === '开启声音') await page.locator('#sound-toggle').click()
-        await expect(page.locator('#sound-status')).toHaveText('声音已开启。')
+        await enableGameSound(page)
         await click(0, 'chain-part:1'); await openPhaseCapture(page)
         await capture(0, 'intro-mono')
         await click(2, 'chain-part:3'); await capture(2, 'hall-surround')

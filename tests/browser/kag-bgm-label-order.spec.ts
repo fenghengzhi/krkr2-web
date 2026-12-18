@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto'
+import { enableGameSound } from '../helpers/enable-game-sound.ts'
 import { readFile } from 'node:fs/promises'
 import { expect, test } from '@playwright/test'
 import { kagGameControls } from '../helpers/kag-game-controls.ts'
@@ -100,8 +101,7 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
       await expect(page.getByText('label-order-game-ready', { exact: true })).toBeVisible({ timeout: 45000 })
       const exit = page.locator('.leave-fullscreen'); if (await exit.isVisible()) await exit.click()
       await expect(canvas).toHaveCount(1)
-      if (await page.locator('#sound-toggle').textContent() === '开启声音') await page.locator('#sound-toggle').click()
-      await expect(page.locator('#sound-status')).toHaveText('声音已开启。')
+      await enableGameSound(page)
       expect(await read('kag.bgm.type')).toBe('Wave')
       await clickLink(0, '*play')
       // Stock BGM resolves labels[start] before Play. paused=true is an

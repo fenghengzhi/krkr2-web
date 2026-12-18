@@ -1,4 +1,5 @@
 import { expect, test } from '@playwright/test'
+import { enableGameSound } from '../helpers/enable-game-sound.ts'
 import { createHash } from 'node:crypto'
 import { midiSustainFiles, midiSustainSource } from '../helpers/midi-sustain.ts'
 import { pointerPixel } from '../helpers/pointer-pixel.ts'
@@ -58,8 +59,7 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
       await expect(page.getByText('sustain-ready', { exact: true })).toBeVisible()
       await expect(canvas).toBeVisible(); await expect(canvas).toHaveJSProperty('width', 240)
       await expect(canvas).toHaveJSProperty('height', 60)
-      if (await page.locator('#sound-toggle').textContent() === '开启声音') await page.locator('#sound-toggle').click()
-      await expect(page.locator('#sound-status')).toHaveText('声音已开启。')
+      await enableGameSound(page)
       await openPhaseCapture(page)
       await expect.poll(async () => (await nativePhasePosition(page)).snapshot.position).toBeGreaterThan(8820)
       const opening = await capture('sustain-opening', .5); audible(opening)

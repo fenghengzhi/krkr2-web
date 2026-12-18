@@ -1,4 +1,5 @@
 import { test, expect, observeVideoFrames } from '../helpers/video-presentation-browser.ts'
+import { enableGameSound } from '../helpers/enable-game-sound.ts'
 import type { Page } from '@playwright/test'
 import { createHash } from 'node:crypto'
 import { gzipSync } from 'node:zlib'
@@ -79,7 +80,7 @@ dub.onClick=function(){global.movie.position=2000;var before=global.movie.positi
 Debug.message("tracks-ready="+movie.numberOfAudioStream+","+movie.enabledAudioStream);
 `
     await installVideoAudioProbe(page)
-    if (fragmented) await installVideoSeekRegistrations(page)
+    if (fragmented || interactive) await installVideoSeekRegistrations(page, interactive)
     await observeVideoFrames(page)
     if (fragmented) await installHandoffReadbacks(page)
     page.on('pageerror', (error) => errors.push(error.message))
@@ -99,7 +100,7 @@ Debug.message("tracks-ready="+movie.numberOfAudioStream+","+movie.enabledAudioSt
       await expect(page.locator('#logs')).toContainText('tracks-ready=2,0', bilingual ? { timeout: 90000 } : {})
       await expect(page.locator('#evaluate')).toBeEnabled()
       if (chapters) await evaluate(page, 'movie.numberOfVideoStream+","+movie.numberOfAudioStream', '1,2')
-      if ((await page.locator('#sound-toggle').textContent()) === '开启声音') await page.locator('#sound-toggle').click()
+      await enableGameSound(page)
       await audible(page, tones[0]!, viewports)
       await capture('initial-' + tones[0])
       // Keep both clock samples inside one real TJS operation. Starting well
@@ -195,7 +196,7 @@ Debug.message("tracks-ready="+movie.numberOfAudioStream+","+movie.enabledAudioSt
     } catch (error) { failures.push(error) }
     try {
       const media = await observeVideoMedia(page).catch((error: unknown) => ({ observationError: String(error) })),
-        registrations = fragmented ? await observeVideoSeekRegistrations(page)
+        registrations = fragmented || interactive ? await observeVideoSeekRegistrations(page)
           .catch((error: unknown) => ({ observationError: String(error) })) : undefined,
         readbacks = fragmented ? await page.evaluate(() => (window as unknown as ProbeWindow).handoffReadbacks.readProductions())
           .catch((error: unknown) => ({ observationError: String(error) })) : undefined, production: unknown[] = []

@@ -1,4 +1,5 @@
 import { expect, test } from '@playwright/test'
+import { enableGameSound } from '../helpers/enable-game-sound.ts'
 import { canvasPixels } from '../helpers/canvas-pixels.ts'
 import { pointerPixel } from '../helpers/pointer-pixel.ts'
 import { overtureFiles, overtureSource } from '../helpers/wave-buffers.ts'
@@ -27,8 +28,7 @@ for (const backend of ['asyncify', 'jspi']) for (const compiled of [false, true]
           { name: 'data.xp3', mimeType: 'application/octet-stream', buffer: xp3Fixture(files).bytes },
         ])
         await expect(page.getByText(`overture-ready:play|1|0|0|${l1 / 125}`, { exact: true })).toBeVisible({ timeout: 30000 })
-        if (await page.locator('#sound-toggle').textContent() === '开启声音') await page.locator('#sound-toggle').click()
-        await expect(page.locator('#sound-status')).toHaveText('声音已开启。')
+        await enableGameSound(page)
         await openPhaseCapture(page)
         const queued = (await nativePhasePosition(page)).snapshot
         expect(queued).toMatchObject({ waveL1Units: l1 / 125, waveL2Units: 2, status: 'play', paused: true, position: 0 })

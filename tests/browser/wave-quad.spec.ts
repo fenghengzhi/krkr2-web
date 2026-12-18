@@ -1,4 +1,5 @@
 import { expect, test } from '@playwright/test'
+import { enableGameSound } from '../helpers/enable-game-sound.ts'
 import { evaluate } from '../helpers/browser-expression.ts'
 import { pointerPixel } from '../helpers/pointer-pixel.ts'
 import { xp3Fixture } from '../helpers/xp3-fixtures.ts'
@@ -62,8 +63,8 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
       await info.attach('quad-release-config', { body: config, contentType: 'text/plain' })
       await expect(page.getByText('quad-ready:yes:4', { exact: true })).toBeVisible()
       await evaluate(page, 'System.exeName', 'game://./Quad.exe')
-      if (await page.locator('#sound-toggle').textContent() === '开启声音') await page.locator('#sound-toggle').click()
-      await expect(page.locator('#sound-status')).toHaveText('声音已开启。'); await openPhaseCapture(page)
+      await enableGameSound(page)
+      await openPhaseCapture(page)
       await hear(0)
       await click(40, 'quad-stage:1:4'); await hear(1)
       await click(120, 'quad-pause:1:1'); const paused = await nativePhasePosition(page)

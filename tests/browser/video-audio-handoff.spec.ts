@@ -4,7 +4,24 @@ import { test, expect, observeVideoFrames } from '../helpers/video-presentation-
 import { launchWindowAttention } from '../helpers/web-window-attention.ts'
 import { installVideoAudioProbe, observeVideoAudio, observeVideoMedia } from '../helpers/video-audio-probe.ts'
 import { captureHandoff, installHandoffReadbacks } from '../helpers/video-handoff-capture.ts'
-import { installVideoSeekRegistrations, observeVideoSeekRegistrations, pendingVideoRequests } from '../helpers/video-seek-registration.ts'
+import { installVideoSeekRegistrations, observeVideoSeekRegistrations, pendingVideoRequests, type VideoSeekRegistrations } from '../helpers/video-seek-registration.ts'
+
+/** Look for an older decoder being retired between sibling callbacks.
+ * Only compare submissions sharing an actual decoder, count and timestamp. */
+function interleavedCancellations({ events }: VideoSeekRegistrations) {
+  const last = new Map<number, number>(), interrupted = []
+  for (const [at, event] of events.entries()) {
+    if (event.event !== 'frame') continue
+    const previous = last.get(event.identity)
+    last.set(event.identity, at)
+    if (previous === undefined || events[previous]!.presentedFrames !== event.presentedFrames ||
+        events[previous]!.callbackNow !== event.callbackNow) continue
+    for (const earlier of events.slice(previous + 1, at))
+      if (earlier.event === 'cancel' && earlier.identity < event.identity)
+        interrupted.push({ before: events[previous], cancelled: earlier, after: event })
+  }
+  return interrupted
+}
 
 for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
 for (const container of ['numbered-multitrack', 'numbered-interleaved'])
@@ -45,12 +62,15 @@ movie.enabledAudioStream=1;
         buffer: readFileSync(resolve(`out/verification/video-tracks/${container}.mp4`)) }], true)
       const surface = game.surface('handoff')
       const capture = async () => {
-        const value = { ...await captureHandoff(page, surface, (raw) => rawReadbacks.push(raw)),
-          resources: await observeVideoAudio(page), pending: pendingVideoRequests(await observeVideoSeekRegistrations(page)) }
+        const picture = await captureHandoff(page, surface, (raw) => rawReadbacks.push(raw)),
+          registrations = await observeVideoSeekRegistrations(page)
+        const value = { ...picture, resources: await observeVideoAudio(page),
+          pending: pendingVideoRequests(registrations), interrupted: interleavedCancellations(registrations) }
         readings.push(value)
         // The movie is paused and every seek has finished. Only the
         // independent observer on the current element may still be armed.
         expect(value.pending.map(entry => entry.count)).toEqual(passive ? [] : [1])
+        expect(value.interrupted).toEqual([])
         expect(value.production, 'the host must have read the real current source').toBeDefined()
         expect(value.production!.willReadFrequently).toBe(true)
         expect([value.production!.width, value.production!.height]).toEqual([64, 48])

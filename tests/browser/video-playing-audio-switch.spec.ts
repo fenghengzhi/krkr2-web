@@ -1,4 +1,5 @@
 import { test, expect } from '@playwright/test'
+import { enableGameSound } from '../helpers/enable-game-sound.ts'
 import { readFileSync } from 'node:fs'
 import { createHash } from 'node:crypto'
 import { resolve } from 'node:path'
@@ -82,7 +83,7 @@ movie.open("numbered.mp4");movie.pause();movie.frame=12;
       buffer: movieBytes }]),
       failures: unknown[] = [], readings: unknown[] = []
     try {
-      if ((await page.locator('#sound-toggle').textContent()) === '开启声音') await page.locator('#sound-toggle').click()
+      await enableGameSound(page)
       for (const stream of [1, 0, 1]) {
         await evaluate(page, '(movie.position=1000,movie.play(),movie.status)', 'play')
         const previous = await page.locator('video[data-video-id]').evaluate((node) => (node as HTMLVideoElement).currentTime)

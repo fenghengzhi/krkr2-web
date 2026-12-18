@@ -1,4 +1,5 @@
 import { expect, test } from '@playwright/test'
+import { enableGameSound } from '../helpers/enable-game-sound.ts'
 import { evaluate } from '../helpers/browser-expression.ts'
 import { soundOpenExpected, soundOpenFiles, soundOpenSource } from '../helpers/sound-open.ts'
 
@@ -21,8 +22,7 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
       for (const [kind, expected] of Object.entries(soundOpenExpected))
         await evaluate(page, `soundOpenObserve("${kind}")`, expected)
       await evaluate(page, '(function(){global.openSound=new OpenWave();openSound.open("open-keep.wav");global.oldOpenLabels=openSound.labels;openSound.looping=true;openSound.play();openSound.fade(0,1000000000);return openSound.status;})()', 'play')
-      if (await page.locator('#sound-toggle').textContent() === '开启声音') await page.locator('#sound-toggle').click()
-      await expect(page.locator('#sound-status')).toHaveText('声音已开启。')
+      await enableGameSound(page)
       const meter = () => page.locator('#sound-level').evaluate((el) => (el as HTMLMeterElement).value)
       await expect.poll(meter).toBe(0.25)
       await evaluate(page, 'soundOpenErrors(openSound)', 'open-count|open-string')

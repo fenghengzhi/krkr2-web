@@ -1,4 +1,5 @@
 import { test, expect } from '@playwright/test'
+import { enableGameSound } from '../helpers/enable-game-sound.ts'
 import { httpServer } from '../helpers/http-server.ts'
 import { longAudioArchive, longWave } from '../helpers/streaming-audio.ts'
 import { evaluate } from '../helpers/browser-expression.ts'
@@ -57,7 +58,7 @@ Debug.message("stream-ready="+sound.frequency);
       bytesAtOpen = sent
       expect(bytesAtOpen).toBeLessThan(4 * 1024 * 1024)
       await expect(page.locator('#evaluate')).toBeEnabled()
-      if ((await page.locator('#sound-toggle').textContent()) === '开启声音') await page.locator('#sound-toggle').click()
+      await enableGameSound(page)
       await expect(page.locator('#logs')).toContainText('stream-label=prefix')
       const meter = page.locator('#sound-level')
       await expect.poll(() => meter.evaluate((node) => Number((node as HTMLElement).dataset.maxPeak))).toBeGreaterThan(0.1)

@@ -1,4 +1,5 @@
 import { test, expect } from '../helpers/library-browser.ts'
+import { enableGameSound } from '../helpers/enable-game-sound.ts'
 import { cddaLibraryGame } from '../helpers/cdda-library.ts'
 import { readScreenshotPng } from '../helpers/screenshot-png.ts'
 import { streamPcmReservation, streamRequestsPerVoice } from '../../src/engine/media/stream-pcm.ts'
@@ -59,8 +60,7 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
       observations.push({ name, duration, screenshot: [image.width, image.height] })
     }
     const tone = async (name: string, hz: number) => {
-      if (await page.locator('#sound-toggle').textContent() === '开启声音') await page.locator('#sound-toggle').click()
-      await expect(page.locator('#sound-status')).toHaveText('声音已开启。')
+      await enableGameSound(page)
       if (!capturing) { await openPhaseCapture(page); capturing = true }
       // Keep the original half-second measurement. After reload also tap
       // the running two-second track for more than one complete revolution.

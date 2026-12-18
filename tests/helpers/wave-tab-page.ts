@@ -128,7 +128,8 @@ async function run() {
   input.dispatchEvent(new Event('change', { bubbles: true }))
   await marker('focus-ready:0:deactive:25')
   await evaluate('focusMonitor()', 'game://./Focus.exe')
-  if (el('sound-toggle').textContent === '开启声音') await click(el('sound-toggle'))
+  const enable = el<HTMLButtonElement>('sound-enable')
+  if (!enable.disabled) await click(enable)
   await waitFor('audio', () => el('sound-status').textContent === '声音已开启。')
   const canvas = document.querySelector<HTMLCanvasElement>('canvas[data-window-id]')!
   await openCaptureInPage({ captureModule })

@@ -1,4 +1,5 @@
 import { expect, test } from '@playwright/test'
+import { enableGameSound } from '../helpers/enable-game-sound.ts'
 import { evaluate } from '../helpers/browser-expression.ts'
 import { waveFadeExpected, waveFadeDelayedExpected, waveFadeFiles, waveFadeSource } from '../helpers/wave-fade.ts'
 
@@ -18,8 +19,7 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
         ...Object.entries(waveFadeFiles()).map(([name, bytes]) => ({ name, mimeType: 'application/octet-stream', buffer: Buffer.from(bytes) })),
       ])
       await expect(page.getByText('wave-fade-ready', { exact: true })).toBeVisible()
-      if (await page.locator('#sound-toggle').textContent() === '开启声音') await page.locator('#sound-toggle').click()
-      await expect(page.locator('#sound-status')).toHaveText('声音已开启。')
+      await enableGameSound(page)
       for (const [id, expected] of Object.entries(waveFadeExpected))
         await evaluate(page, `waveFadeObserve("${id}")`, expected)
       await evaluate(page, 'fadeDelayedStart()', 'waiting')

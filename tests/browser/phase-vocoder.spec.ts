@@ -1,4 +1,5 @@
 import { test, expect } from '@playwright/test'
+import { enableGameSound } from '../helpers/enable-game-sound.ts'
 import type { Page, TestInfo } from '@playwright/test'
 import type { AudioEvent, SoundEvent } from '../../src/engine/ports/audio.ts'
 import { wave } from '../helpers/audio.ts'
@@ -444,8 +445,7 @@ sound.looping=true;sound.play();Debug.message("phase-native-ready");
       ])
       await expect(page.getByText('phase-native-ready', { exact: true })).toBeVisible()
       await expect(page.locator('#evaluate')).toBeEnabled()
-      if ((await page.locator('#sound-toggle').textContent()) === '开启声音')
-        await page.locator('#sound-toggle').click()
+      await enableGameSound(page)
       await openPhaseCapture(page)
       try {
         await beginPhaseCapture(page, 0.55)

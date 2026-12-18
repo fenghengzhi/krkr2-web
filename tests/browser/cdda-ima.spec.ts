@@ -1,4 +1,5 @@
 import { expect, test } from '@playwright/test'
+import { enableGameSound } from '../helpers/enable-game-sound.ts'
 import { adpcmCodecs, adpcmGame, adpcmReference, discOutputWindow } from '../helpers/cdda-ima.ts'
 import { xp3Fixture } from '../helpers/xp3-fixtures.ts'
 import { pointerPixel } from '../helpers/pointer-pixel.ts'
@@ -96,8 +97,7 @@ for (const codec of adpcmCodecs) for (const backend of ['asyncify', 'jspi']) for
       await page.locator('#files').setInputFiles({ name: 'data.xp3', mimeType: 'application/octet-stream',
         buffer: xp3Fixture(adpcmGame(codec, binary, reference.files)).bytes })
       await expect(page.getByText('ima-ready', { exact: true })).toBeVisible()
-      if (await page.locator('#sound-toggle').textContent() === '开启声音') await page.locator('#sound-toggle').click()
-      await expect(page.locator('#sound-status')).toHaveText('声音已开启。')
+      await enableGameSound(page)
       for (const track of [2, 1, 3]) {
         await click(track)
         if (!capturing) { await openPhaseCapture(page); capturing = true }
