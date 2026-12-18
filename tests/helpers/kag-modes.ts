@@ -3,11 +3,13 @@
 export const kagModeFiles = {
   'mode-route.ks': '[if exp=true]YES[else]NO[endif][jump target=*end]BAD\n*end\nEND[done]\n',
   'mode-lines.ks': 'X\nY[done]\n',
+  'mode-continuation.ks': '[macro name=road]B[endmacro]\\\n[road][done]\n',
 }
 export const kagModeExpected: Readonly<Record<string, string>> = {
   'mode-values': '11,11,00,00,11,11,11,00,00,00,00|11,11,11,11',
   'mode-routing': 'YESEND|*end|11|if|0',
   'mode-lines': 'XY|X/Y',
+  'mode-continuation': '\\B|B',
   'mode-debug': '0|1|2',
 }
 export const kagModeSource = String.raw`
@@ -46,6 +48,9 @@ function kagModeRun(id,p){
   case "mode-lines":
    p.ignoreCR=0.5;p.loadScenario("mode-lines.ks");result=modeDrain(p);
    p.ignoreCR=0.0;p.loadScenario("mode-lines.ks");return result+"|"+modeDrain(p);
+  case "mode-continuation":
+   p.ignoreCR=true;p.loadScenario("mode-continuation.ks");result=modeDrain(p);
+   p.ignoreCR=false;p.loadScenario("mode-continuation.ks");return result+"|"+modeDrain(p);
   case "mode-debug":
    p.debugLevel=0.5;result=string(p.debugLevel);p.debugLevel=2;
    // Compare the native conversion for the very same object; do not change

@@ -2,6 +2,8 @@
 
 本项目的测试和可执行验证探测统一在 GitHub 托管 runner 上运行。本地只进行开发与代码检查，不运行 Node 测试、Playwright、专项探测或 `npm run check`，也不使用本机 self-hosted runner。
 
+第 250 批用 `integer/native.json` 对照原版的整数计算与重存，`integer/web.json` 记录源码、字节码和导入结果。`node-reports/route-transfer.tap` 检查 Asyncify 与 JSPI 双向读档。[250 验收及第 241 批已发布的报告](decisions/250-route-shifts-and-saves.md)
+
 第 249 批用 `vorbis-speaker-reference` 的 `chain.json` 核对独立重采样，用 `game-vorbis-speakers.tap` 对照分块读取、剧情标记和重新读档。浏览器 `vorbis-chain.spec.ts` 记录三段实播声音和暂停结果。[249 验收及第 240 批最终结果](decisions/249-vorbis-chains.md)
 
 第 248 批在 `game-lettering-and-openings.tap` 记录片头和暂停定位检查。浏览器用 `video-host-ownership` 核对第 36 帧、真实暂停和中途关闭。游戏库用 `library-cutscene-stages` 区分片头、选轨和第 3 秒定位。[248 验收及第 240 批 Firefox 和 WebKit 游戏库第 2 组报告](decisions/248-library-cutscene-presentation.md)

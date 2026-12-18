@@ -29,15 +29,25 @@ namespace TJS::IntegerMath {
         return b == -1 ? 0 : a % b;
     }
 
-    // Explicitly retain the Web runtime's six-bit shift count even when
-    // operands are folded in C++ before a Wasm instruction is emitted.
+    // The stock Win32 runtime takes a signed 32-bit count. Its 64-bit
+    // shifts exhaust the value at 64. Model negative counts as short
+    // shifts based on the observed 1 << -1 == 2147483648 in 2.32r2.
+    constexpr tjs_int32 ShiftCount(tTVInteger count) {
+        const auto n = static_cast<tjs_int32>(count);
+        return n < 0 ? (n & 31) : n;
+    }
     constexpr tTVInteger ShiftLeft(tTVInteger value, tTVInteger count) {
-        return static_cast<tTVInteger>(static_cast<tjs_uint64>(value) << (count & 63));
+        const auto n = ShiftCount(count);
+        if (n >= 64) return 0;
+        return static_cast<tTVInteger>(static_cast<tjs_uint64>(value) << n);
     }
     constexpr tTVInteger ShiftRight(tTVInteger value, tTVInteger count) {
-        return value >> (count & 63);
+        const auto n = ShiftCount(count);
+        return value >> (n >= 64 ? 63 : n);
     }
     constexpr tTVInteger ShiftRightUnsigned(tTVInteger value, tTVInteger count) {
-        return static_cast<tTVInteger>(static_cast<tjs_uint64>(value) >> (count & 63));
+        const auto n = ShiftCount(count);
+        if (n >= 64) return 0;
+        return static_cast<tTVInteger>(static_cast<tjs_uint64>(value) >> n);
     }
 } // namespace TJS::IntegerMath

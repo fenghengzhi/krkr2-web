@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto'
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { directiveCases, directiveScript, integerCases, integerEdges, integerSaveValues, integerScript, integerStartup } from '../helpers/integer-saves.ts'
+import { shiftCases, shiftScript } from '../helpers/integer-shifts.ts'
 
 assert.equal(process.env.RUNNER_ENVIRONMENT, 'github-hosted')
 assert.equal(process.env.GITHUB_ACTIONS, 'true')
@@ -17,6 +18,7 @@ const groups = [
   { name: 'values', call: 'routeNumbers()', rows: integerCases },
   { name: 'switches', call: 'routeChoices()', rows: directiveCases },
   { name: 'edges', call: 'routeLimits(-9223372036854775808)', rows: integerEdges },
+  { name: 'shifts', call: 'shiftResults()', rows: shiftCases },
 ]
 const start = script(`
 System.exitOnNoWindowStartup=false;
@@ -27,14 +29,16 @@ try{
  Scripts.execStorage("route.tjs");
  ${groups.map(({ name, call }) => `try{
    ${name === 'switches' ? 'Scripts.execStorage("conditions.tjs");' : ''}
+   ${name === 'shifts' ? 'Scripts.execStorage("shift-forms.tjs");' : ''}
    record("${name}|"+routeWrite("${name}",${call},false));
  }catch(e){record("${name}-error|"+e.message);}`).join('\n')}
  record("done");
 }catch(e){record("error|"+e.message);}
 System.exit();
 `)
-const main = script(integerScript), switches = script(directiveScript)
+const main = script(integerScript), switches = script(directiveScript), shifts = script(shiftScript)
 const manifest = { commit: process.env.GITHUB_SHA, run: process.env.GITHUB_RUN_ID, route: sha(main), startup: sha(start), switches: sha(switches),
+  shifts: sha(shifts),
   cases: groups.map(({ name, rows }) => ({ name, items: rows.map(({ id, expression, value }) => ({ id, expression, value: String(value) })) })) }
 
 type Result = { name: string; sha256?: string; values?: string[]; matched: boolean; differences?: unknown[]; error?: string }
@@ -51,12 +55,14 @@ if (process.argv[2] === 'prepare') {
   mkdirSync(game, { recursive: true })
   writeFileSync(resolve(game, 'route.tjs'), main)
   writeFileSync(resolve(game, 'conditions.tjs'), switches)
+  writeFileSync(resolve(game, 'shift-forms.tjs'), shifts)
   writeFileSync(resolve(game, 'startup.tjs'), start)
   save('inputs.json', manifest)
 } else {
   assert.deepEqual(load('inputs.json'), manifest)
   assert.equal(sha(read('route.tjs')), manifest.route)
   assert.equal(sha(read('conditions.tjs')), manifest.switches)
+  assert.equal(sha(read('shift-forms.tjs')), manifest.shifts)
   assert.equal(sha(read('startup.tjs')), manifest.startup)
   if (process.argv[2] === 'native') {
     const processState = load('sdk-process.json')
@@ -92,12 +98,14 @@ if (process.argv[2] === 'prepare') {
     const publish = (complete = false) => save('web.json', { commit: manifest.commit, run: manifest.run, complete, results })
     publish()
     for (const bytecode of [false, true]) {
-      const { session } = await headless({ ...inputs, 'route.tjs': main, 'conditions.tjs': switches, 'startup.tjs': integerStartup(bytecode) })
+      const { session } = await headless({ ...inputs, 'route.tjs': main, 'conditions.tjs': switches,
+        'shift-forms.tjs': shifts, 'startup.tjs': integerStartup(bytecode) })
       try {
         await session.start()
         for (const { name, call, rows } of groups) {
           try {
             if (name === 'switches') await session.evaluate(`Scripts.exec(${JSON.stringify(integerStartup(bytecode, 'conditions'))})`)
+            if (name === 'shifts') await session.evaluate(`Scripts.exec(${JSON.stringify(integerStartup(bytecode, 'shift-forms'))})`)
             assert.equal(await session.evaluate(`routeWrite(System.dataPath+"${name}",${call},false)`), String(rows.length))
             if (inputs['stock-' + name + '.tjs'])
               await session.evaluate(`(function(){var a=Scripts.evalStorage("stock-${name}.tjs");routeCheck(a);

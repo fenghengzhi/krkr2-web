@@ -17,15 +17,15 @@ for (const [base, prefix] of [[2, '0b'], [8, '0'], [16, '0x']] as const) {
   for (const n of [-min, mask, mask + 38n]) token('base-' + base + '-' + n, prefix + n.toString(base), n)
 }
 
-function operation(id: string, op: string, left: bigint, right: bigint, exact: bigint) {
+function operation(id: string, op: string, left: bigint, right: bigint, exact: bigint, assigned = exact) {
   const fn = 'routeOp' + operators.length, args = `(${left},${right})`, value = signed(exact)
   operators.push(`function ${fn}(a,b){return a ${op} b;}
 function ${fn}Set(a,b){a ${op}= b;return a;}
 function ${fn}Field(a,b){var state=%[flags:a];state.flags ${op}= b;return state.flags;}`)
   samples.push({ id: id + '-constant', expression: `((${left}) ${op} (${right}))`, value },
     { id: id + '-dynamic', expression: fn + args, value },
-    { id: id + '-assign', expression: fn + 'Set' + args, value },
-    { id: id + '-field', expression: fn + 'Field' + args, value })
+    { id: id + '-assign', expression: fn + 'Set' + args, value: signed(assigned) },
+    { id: id + '-field', expression: fn + 'Field' + args, value: signed(assigned) })
 }
 operation('last-plus-one', '+', max, 1n, max + 1n)
 operation('first-minus-one', '-', min, 1n, min - 1n)
@@ -35,9 +35,11 @@ operation('integer-divide', '\\', min, 3n, min / 3n)
 operation('negative-remainder', '%', min, 3n, min % 3n)
 operation('top-bit', '<<', 1n, 63n, min)
 operation('lose-top-bit', '<<', min + 5n, 1n, 10n)
-operation('keep-sign', '>>', min, 63n, -1n)
-operation('read-sign', '>>>', min, 63n, 1n)
-operation('read-mask', '>>>', -1n, 1n, max)
+// 2.32r2 run 50177364363, integer/native.json. The last two
+// columns in these rows are expression and compound-assignment results.
+operation('keep-sign', '>>', min, 63n, -1n, 1n)
+operation('read-sign', '>>>', min, 63n, 1n, -1n)
+operation('read-mask', '>>>', -1n, 1n, max, -1n)
 operation('route-mask', '|', min, 37n, min + 37n)
 operation('clear-sign', '&', min + 37n, max, 37n)
 operation('toggle-sign', '^', min + 37n, min, 37n)
@@ -88,11 +90,11 @@ export const integerEdges: readonly Sample[] = [
   { id: 'negate-divisor-set', expression: 'routeDivideSet(n,-1)', value: min },
   { id: 'negate-remainder', expression: 'routeMod(n,-1)', value: 0n },
   { id: 'negate-remainder-set', expression: 'routeModSet(n,-1)', value: 0n },
-  { id: 'shift-64', expression: 'routeShift(37,64)', value: 37n },
-  { id: 'shift-65', expression: 'routeShift(37,65)', value: 74n },
-  { id: 'shift-negative', expression: 'routeShift(1,-1)', value: min },
-  { id: 'right-64', expression: 'routeRight(n,64)', value: min },
-  { id: 'logical-65', expression: 'routeLogical(n,65)', value: 1n << 62n },
+  { id: 'shift-64', expression: 'routeShift(37,64)', value: 0n },
+  { id: 'shift-65', expression: 'routeShift(37,65)', value: 0n },
+  { id: 'shift-negative', expression: 'routeShift(1,-1)', value: 2147483648n },
+  { id: 'right-64', expression: 'routeRight(n,64)', value: -1n },
+  { id: 'logical-65', expression: 'routeLogical(n,65)', value: 0n },
 ]
 
 export const integerScript = String.raw`
@@ -126,7 +128,7 @@ function routeWrite(prefix,values,binary){
 }
 `
 
-export function integerStartup(bytecode: boolean, script: 'route' | 'conditions' = 'route') {
+export function integerStartup(bytecode: boolean, script: 'route' | 'conditions' | 'shift-forms' = 'route') {
   return 'System.exitOnNoWindowStartup=false;' + (bytecode
     ? `Scripts.compileStorage("${script}.tjs",System.dataPath+"${script}.cjs",false,true,false);Scripts.execStorage(System.dataPath+"${script}.cjs");`
     : `Scripts.execStorage("${script}.tjs");`)

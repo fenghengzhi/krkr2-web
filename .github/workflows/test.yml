@@ -1618,6 +1618,12 @@ jobs:
             --test-reporter=tap --test-reporter-destination=out/ci/node.tap \
             --test-reporter=./scripts/record-node-test-events.mjs --test-reporter-destination=stdout \
             tests/conformance/*.test.ts tests/integration/*.test.ts 2>&1 | tee out/ci/node.log
+      - name: Restore game routes and compiled shift instructions across Asyncify and JSPI sessions
+        if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
+        run: |
+          ulimit -c unlimited
+          node --experimental-wasm-jspi --import tsx --test --test-reporter=tap \
+            tests/probes/route-transfer.ts | tee out/ci/route-transfer.tap
       - name: Check variant pool reclamation through the JSPI kernel
         if: ${{ always() && steps.prepare.outcome == 'success' }}
         env:

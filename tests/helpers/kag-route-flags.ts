@@ -1,6 +1,7 @@
+// With ignoreCR enabled a trailing backslash is a story character.
 export const routeFlagFiles = {
-  'flag-entry.ks': '*entry\n[macro name=journey][choose][call storage=flag-crossing.ks target=*bridge][home flags=%flags][endmacro]\\\n[journey][done]\\\n',
-  'flag-crossing.ks': '*bridge\n[branch flags=%flags turns=%turns bonus=%bonus][return]\\\n',
+  'flag-entry.ks': '*entry\n[macro name=journey][choose][call storage=flag-crossing.ks target=*bridge][home flags=%flags][endmacro]\n[journey][done]\n',
+  'flag-crossing.ks': '*bridge\n[branch flags=%flags turns=%turns bonus=%bonus][return]\n',
 }
 
 // Two neighboring branches. Both would lose their low bits in a JS double.
@@ -14,7 +15,7 @@ class FlagParser extends KAGParser {
 }
 function flagNext(p,name){
  var tag=p.getNextTag();
- if(tag===void || tag.tagname!=name)throw new Exception("Expected flag tag "+name);
+ if(tag===void || tag.tagname!=name)throw new Exception("Expected flag tag "+name+", got "+(tag===void?"EOF":tag.tagname));
  return tag;
 }
 function flagRead(p){
@@ -23,6 +24,10 @@ function flagRead(p){
   throw new Exception("Route flag type was lost");
  var route=(flags & 255)==37?"east":(flags & 255)==38?"west":"lost";
  if((flags >>> 63)!=1 || ((flags >>> 53)&1)!=1)route="lost";
+ // Check the original compound forms on the restored high bit as well.
+ var unlocked=flags,mask=%[bonus:flags];
+ unlocked>>=63;mask.bonus>>>=63;
+ if(unlocked!==1 || mask.bonus!==bonus)throw new Exception("Restored flag shift changed the route");
  if(flagNext(p,"home").flags!==flags)throw new Exception("Route changed on return");
  flagNext(p,"done");
  return [route,flags,turns,bonus,depth,p.callStackDepth,int(p.macroParams===null)].join("|");

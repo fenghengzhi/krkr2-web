@@ -4,6 +4,7 @@ import { MemorySaveStore } from '../../src/engine/ports/saves.ts'
 import { binaryHeader } from '../helpers/binary-scripts.ts'
 import { headless } from '../helpers/headless.ts'
 import { directiveCases, directiveScript, integerCases, integerEdges, integerSaveValues, integerScript, integerStartup } from '../helpers/integer-saves.ts'
+import { shiftCases, shiftScript } from '../helpers/integer-shifts.ts'
 
 const compact = [
   ['-33', 'd0df'], ['-32', 'e0'], ['-1', 'ff'], ['0', '00'], ['127', '7f'], ['128', 'cc80'],
@@ -37,6 +38,7 @@ const groups = [
   ['values', 'routeNumbers()', integerCases],
   ['switches', 'routeChoices()', directiveCases],
   ['edges', 'routeLimits(-9223372036854775808)', integerEdges],
+  ['shifts', 'shiftResults()', shiftCases],
 ] as const
 
 for (const bytecode of [false, true]) {
@@ -44,18 +46,20 @@ for (const bytecode of [false, true]) {
   test(mode + ': route arithmetic keeps the same integer types and bits after reloading text and KBAD in a new VM', async () => {
     const saveStore = new MemorySaveStore()
     const files = { 'startup.tjs': integerStartup(bytecode), 'route.tjs': integerScript + directiveScript,
-      'legacy.bin': new Uint8Array([...binaryHeader, 0x92, 0xd0, 0xe0, 0xd0, 0xff]) }
+      'shift-forms.tjs': shiftScript, 'legacy.bin': new Uint8Array([...binaryHeader, 0x92, 0xd0, 0xe0, 0xd0, 0xff]) }
     for (const reopening of [false, true]) {
       const { session } = await headless(files, { saveStore })
       try {
         await session.start()
         if (!reopening) {
+          await session.evaluate(`Scripts.exec(${JSON.stringify(integerStartup(bytecode, 'shift-forms'))})`)
           for (const [prefix, call, rows] of groups)
             assert.equal(await session.evaluate(`routeWrite(System.dataPath+"${prefix}",${call},true)`), String(rows.length))
           await session.evaluate(`(function(){[${compact.map(([x]) => x).join(',')}].saveStruct(System.dataPath+"small.bin","b");return 1;})()`)
         }
         const saves = new Map(session.exportSaves().map(item => [item.path, item.bytes]))
         if (bytecode) assert.equal(Buffer.from(saves.get('savedata/route.cjs')!).toString('ascii', 0, 4), 'TJS2')
+        if (bytecode) assert.equal(Buffer.from(saves.get('savedata/shift-forms.cjs')!).toString('ascii', 0, 4), 'TJS2')
         assert.deepEqual(Buffer.from(saves.get('savedata/small.bin')!), Buffer.concat([
           binaryHeader, Buffer.from([0x9f]), Buffer.from(compact.map(([, hex]) => hex).join(''), 'hex'),
         ]))
@@ -114,7 +118,7 @@ for (const bytecode of [false, true]) {
       await session.start()
       assert.equal(await session.evaluate('integerSelf()'), 'Real|3|144|0|3|2|0')
       assert.equal(await session.evaluate('integerErrors()'), '2|-9223372036854775808|4|String|1234567890123456789')
-      assert.equal(await session.evaluate('integerConstants()'), '-9223372036854775808|0|1|9223372036854775807')
+      assert.equal(await session.evaluate('integerConstants()'), '-9223372036854775808|0|0|0')
       assert.equal(await session.evaluate('17+25'), '42')
     } finally { await session.stop() }
   })

@@ -10,20 +10,25 @@ import { TjsWasmRuntime } from '../../src/backends/script/tjs-wasm/runtime.ts'
 import { readScript, readText, writeText } from '../../src/backends/files/text-codecs.ts'
 import { inflateImage, deflateImage } from '../../src/backends/files/blob-source.ts'
 import { createSessionArchiveReader } from '../../src/backends/files/archive-reader.ts'
-import type { ModuleFactory, WasmManifest } from '../../src/backends/script/tjs-wasm/module.ts'
+import type { ModuleFactory, WasmManifest, WasmVariant } from '../../src/backends/script/tjs-wasm/module.ts'
 import { createHeadlessImageInflaterProvider } from './image-zlib.ts'
 import { createHeadlessImageJpegProvider } from './image-jpeg.ts'
 import type { Resource } from '../../src/engine/ports/storage.ts'
 
 const directory = resolve('.generated/wasm')
 const manifest: WasmManifest = JSON.parse(readFileSync(resolve(directory, 'manifest.json'), 'utf8'))
-const assets = manifest.variants.asyncify!
-const { default: factory } = (await import(
-  pathToFileURL(resolve(directory, assets.mjs.file)).href
-)) as { default: ModuleFactory }
-const wasmBinary = new Uint8Array(readFileSync(resolve(directory, assets.wasm.file)))
-export const createHeadlessRuntime: SessionDependencies['createRuntime'] = (handler, control, options) =>
-  TjsWasmRuntime.create(factory, handler, { control, wasmBinary, ...options })
+export async function loadHeadlessRuntime(variant: WasmVariant): Promise<SessionDependencies['createRuntime']> {
+  const assets = manifest.variants[variant]
+  if (!assets) throw new Error(`Missing ${variant} test kernel`)
+  const { default: factory } = (await import(
+    pathToFileURL(resolve(directory, assets.mjs.file)).href
+  )) as { default: ModuleFactory }
+  const wasmBinary = new Uint8Array(readFileSync(resolve(directory, assets.wasm.file)))
+  const create: SessionDependencies['createRuntime'] = (handler, control, options) =>
+    TjsWasmRuntime.create(factory, handler, { control, wasmBinary, variant, ...options })
+  return create
+}
+export const createHeadlessRuntime = await loadHeadlessRuntime('asyncify')
 
 export async function headless(
   files: Record<string, string | Uint8Array> = {},

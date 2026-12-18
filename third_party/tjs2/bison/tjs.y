@@ -556,9 +556,12 @@ assign_expr
 	| cond_expr "*=" assign_expr				{ $$ = cc->MakeNP2(token::T_ASTERISKEQUAL, $1, $3); }
 	| cond_expr "||=" assign_expr				{ $$ = cc->MakeNP2(token::T_LOGICALOREQUAL, $1, $3); }
 	| cond_expr "&&=" assign_expr				{ $$ = cc->MakeNP2(token::T_LOGICALANDEQUAL, $1, $3); }
-	| cond_expr ">>=" assign_expr				{ $$ = cc->MakeNP2(token::T_RARITHSHIFTEQUAL, $1, $3); }
+	/* KRKR2 2.32r2 pairs the assignment token aliases in reverse.
+	   Emit the observed operations here, keeping the ordinary shifts and
+	   existing SAR/SR bytecode (including member variants) unchanged. */
+	| cond_expr ">>=" assign_expr				{ $$ = cc->MakeNP2(token::T_RBITSHIFTEQUAL, $1, $3); }
 	| cond_expr "<<=" assign_expr				{ $$ = cc->MakeNP2(token::T_LARITHSHIFTEQUAL, $1, $3); }
-	| cond_expr ">>>=" assign_expr				{ $$ = cc->MakeNP2(token::T_RBITSHIFTEQUAL, $1, $3); }
+	| cond_expr ">>>=" assign_expr				{ $$ = cc->MakeNP2(token::T_RARITHSHIFTEQUAL, $1, $3); }
 ;
 
 
