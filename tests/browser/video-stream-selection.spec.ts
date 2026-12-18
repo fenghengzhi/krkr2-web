@@ -11,10 +11,11 @@ import { installHandoffReadbacks } from '../helpers/video-handoff-capture.ts'
 import { selectionReadbacks, referencePanel, selectionRegion, selectionScreen } from '../helpers/video-selection-capture.ts'
 
 for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
-for (const container of ['multitrack', 'interleaved']) for (const mode of [1, 2]) {
+for (const container of ['multitrack', 'interleaved', 'timed-text-fragments']) for (const mode of [1, 2]) {
   test(`${backend}/${binary ? 'bytecode' : 'source'}/${container}/mode${mode}: video selection changes the complete image while retaining audio, clock and bindings`, async ({ page }, info) => {
     test.setTimeout(150000)
     const failures: unknown[] = [], readings: unknown[] = []
+    const stem = container === 'timed-text-fragments' ? container : 'video-' + container
     let game: Awaited<ReturnType<typeof launchWindowAttention>> | undefined
     await installVideoAudioProbe(page)
     await installVideoSeekRegistrations(page, true)
@@ -35,9 +36,9 @@ movie.enabledAudioStream=1;
 var ref0=new VideoOverlay(win);ref0.mode=vomLayer;ref0.layer1=r0;ref0.open("ref0.mp4");ref0.audioVolume=0;ref0.pause();ref0.position=1000;
 var ref1=new VideoOverlay(win);ref1.mode=vomLayer;ref1.layer1=r1;ref1.open("ref1.mp4");ref1.audioVolume=0;ref1.pause();ref1.position=1000;
 `, [
-        { name: 'tracks.mp4', mimeType: 'video/mp4', buffer: readFileSync(resolve(`out/verification/video-tracks/video-${container}.mp4`)) },
+        { name: 'tracks.mp4', mimeType: 'video/mp4', buffer: readFileSync(resolve(`out/verification/video-tracks/${stem}.mp4`)) },
         ...[0, 1].map((index) => ({ name: `ref${index}.mp4`, mimeType: 'video/mp4',
-          buffer: readFileSync(resolve(`out/verification/video-tracks/video-${container}-reference-${index}.mp4`)) })),
+          buffer: readFileSync(resolve(`out/verification/video-tracks/${stem}-reference-${index}.mp4`)) })),
       ], true)
       await expect(page.locator('video[data-video-id]')).toHaveCount(3)
       const capture = async (stream: number) => {

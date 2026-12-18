@@ -818,6 +818,11 @@ jobs:
       - name: Generate shared project-owned video track fixtures
         run: |
           node scripts/generate-video-track-fixtures.mjs 2>&1 | tee out/ci/video-track-fixtures.log
+      - name: Mux MP4 chapter markers and dialogue between two language tracks
+        id: timed-text
+        continue-on-error: true
+        run: |
+          node scripts/generate-mp4-text-fixtures.mjs 2>&1 | tee out/ci/video-timed-text.log
       - name: Generate and independently decode legacy movie fixtures
         id: legacy-fixtures
         continue-on-error: true
@@ -906,6 +911,7 @@ jobs:
           path: |
             out/verification/video-tracks/inherited.mp4*
             out/verification/video-tracks/video-inherited.mp4*
+            out/verification/video-tracks/timed-text*
             out/verification/video-tracks/legacy-video-reference.json
             out/verification/video-tracks/legacy-program.mpg
             out/verification/video-tracks/legacy-mjpeg.avi
@@ -1276,6 +1282,12 @@ jobs:
         run: |
           mkdir -p out/ci
           node --import tsx --test --test-reporter=tap tests/conformance/legacy-media.test.ts tests/conformance/legacy-video-port.test.ts tests/conformance/video-cd.test.ts 2>&1 | tee out/ci/cutscene-comparison.log
+      - name: Read back selected cutscenes including timed text and chapters
+        if: ${{ !cancelled() }}
+        run: |
+          mkdir -p out/ci
+          node --import tsx --test --test-reporter=tap tests/conformance/video-timed-text.test.ts \
+            2>&1 | tee out/ci/cutscene-timed-text.tap
       - name: Compare selected video frames and audio samples in fragments with inherited offsets
         if: ${{ !cancelled() }}
         run: |

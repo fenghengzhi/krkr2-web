@@ -1,5 +1,6 @@
 import { Mp4Data, mp4Tag, mp4SelectionStarts, readMp4Blob, cooperateMp4,
   type Mp4BlobSource, type Mp4MetadataOptions, type Mp4Patch } from './mp4-source.ts'
+import { checkChapterList, checkTimedTextEntry, checkTrackKind } from './mp4-text.ts'
 export type { Mp4BlobSource, Mp4MetadataOptions, Mp4Patch } from './mp4-source.ts'
 
 export interface SelectedMp4Audio {
@@ -141,10 +142,20 @@ async function selectTracks(bytes: Mp4Data, selection: Mp4TrackSelection,
     if (value > BigInt(Number.MAX_SAFE_INTEGER)) throw new Error(`MP4 ${box.kind} offset exceeds safe integer range`)
     return Number(value)
   }
-  const metadata = (box: Box) => {
-    for (const meta of children(box, ['meta'])) {
+  const metadata = (box: Box, track = false) => {
+    const items = children(box, track ? ['meta', 'name', 'kind'] : ['meta', 'chpl'])
+    if (!track) one(items, 'chpl', false)
+    for (const meta of items) {
       if (padding.includes(meta.kind)) continue
+      if (meta.kind === 'chpl') {
+        checkChapterList(bytes, meta, full(meta, [0, 1]).version)
+        continue
+      }
+      // FFmpeg writes the literal UTF-8 track title without a box header
+      // inside name. It does not participate in selecting a stream.
+      if (meta.kind === 'name') continue
       full(meta)
+      if (meta.kind === 'kind') { checkTrackKind(bytes, meta); continue }
       for (const item of list(meta.body + 4, meta.end)) {
         if (padding.includes(item.kind)) continue
         if (item.kind === 'hdlr') { full(item); need(item, item.body, 24); continue }
@@ -193,11 +204,12 @@ async function selectTracks(bytes: Mp4Data, selection: Mp4TrackSelection,
   const movieTimescale = view.getUint32(mvhd.body + (mvhdVersion ? 20 : 12))
   if (!movieTimescale) throw new Error('MP4 movie timescale must be positive')
   const tracks: Track[] = [], ids = new Set<number>()
+  const chapterTracks = new Set<number>(), chapterReferences = new Set<number>()
   for (const box of movie.filter((item) => item.kind === 'trak')) {
     await cooperate()
     if (tracks.length >= 256) throw new Error('MP4 track budget exceeded')
-    const track = children(box, ['tkhd', 'mdia', 'edts', 'udta']), header = one(track, 'tkhd')!, version = full(header, [0, 1], 0xf).version
-    for (const box of track.filter((item) => item.kind === 'udta')) metadata(box)
+    const track = children(box, ['tkhd', 'mdia', 'edts', 'udta', 'tref']), header = one(track, 'tkhd')!, version = full(header, [0, 1], 0xf).version
+    for (const box of track.filter((item) => item.kind === 'udta')) metadata(box, true)
     need(header, header.body, version ? 96 : 84)
     exact(header, header.body + (version ? 96 : 84))
     const id = view.getUint32(header.body + (version ? 20 : 12))
@@ -211,8 +223,8 @@ async function selectTracks(bytes: Mp4Data, selection: Mp4TrackSelection,
     if (!timescale) throw new Error('MP4 media timescale must be positive')
     const hdlr = one(mdia, 'hdlr')!
     full(hdlr); need(hdlr, hdlr.body, 24)
-    const handler = tag(bytes, hdlr.body + 8)
-    if (handler !== 'soun' && handler !== 'vide') throw new Error(`Unsupported MP4 track handler ${handler}`)
+    const handler = tag(bytes, hdlr.body + 8), text = ['sbtl', 'subt', 'text'].includes(handler)
+    if (handler !== 'soun' && handler !== 'vide' && !text) throw new Error(`Unsupported MP4 track handler ${handler}`)
     const edit = one(track, 'edts', false)
     let editDuration: number | undefined, durationComputable = true
     if (edit) {
@@ -234,12 +246,36 @@ async function selectTracks(bytes: Mp4Data, selection: Mp4TrackSelection,
         if (!Number.isSafeInteger(editDuration)) durationComputable = false
       }
     }
-    const minf = children(one(mdia, 'minf')!, ['smhd', 'vmhd', 'nmhd', 'dinf', 'stbl'])
+    const minf = children(one(mdia, 'minf')!, ['smhd', 'vmhd', 'nmhd', 'gmhd', 'dinf', 'stbl'])
+    const generic = one(minf, 'gmhd', false)
+    const expectedHeader = handler === 'soun' ? 'smhd' : handler === 'vide' ? 'vmhd' : generic ? 'gmhd' : 'nmhd'
+    const mediaHeaders = minf.filter(item => ['smhd', 'vmhd', 'nmhd', 'gmhd'].includes(item.kind))
+    if (mediaHeaders.length !== 1 || mediaHeaders[0]!.kind !== expectedHeader)
+      throw new Error(`MP4 media header disagrees with track handler ${handler}`)
+    if (generic) {
+      if (handler !== 'text') throw new Error('Unsupported MP4 generic media handler')
+      const parts = children(generic, ['gmin', 'text']), gmin = one(parts, 'gmin')!, style = one(parts, 'text')!
+      full(gmin); exact(gmin, gmin.body + 16); exact(style, style.body + 36)
+      chapterTracks.add(id)
+    }
     for (const header of minf.filter((item) => ['smhd', 'vmhd', 'nmhd'].includes(item.kind))) {
       full(header, [0], header.kind === 'vmhd' ? 1 : 0)
       exact(header, header.body + (header.kind === 'vmhd' ? 12 : header.kind === 'smhd' ? 8 : 4))
     }
-    one(minf, handler === 'soun' ? 'smhd' : 'vmhd')
+    // Only chapter references can cross tracks. Resolve after all stsd
+    // entries are checked, including forward references and removed tracks.
+    const tref = one(track, 'tref', false)
+    if (tref) {
+      const chap = one(children(tref, ['chap']), 'chap')!, size = chap.end - chap.body
+      if (generic || !size || size % 4 || size > 256 * 4) throw new Error('Invalid MP4 chapter reference list')
+      const targets = new Set<number>()
+      for (let at = chap.body; at < chap.end; at += 4) {
+        const target = view.getUint32(at)
+        if (!target || target === id || targets.has(target)) throw new Error('Invalid MP4 chapter reference')
+        targets.add(target)
+        chapterReferences.add(target)
+      }
+    }
     const data = children(one(minf, 'dinf')!, ['dref']), dref = one(data, 'dref')!
     full(dref); need(dref, dref.body, 8)
     const refs = list(dref.body + 8, dref.end)
@@ -254,11 +290,18 @@ async function selectTracks(bytes: Mp4Data, selection: Mp4TrackSelection,
     const entries = list(stsd.body + 8, stsd.end)
     if (!entries.length || entries.length > 256 || entries.length !== view.getUint32(stsd.body + 4)) throw new Error('Invalid MP4 sample description count')
     for (const entry of entries) {
+      need(entry, entry.body, 8)
+      const reference = view.getUint16(entry.body + 6)
+      if (!reference || reference > refs.length) throw new Error('Invalid MP4 sample data reference')
+      if (text) {
+        if (entry.kind !== (generic ? 'text' : 'tx3g'))
+          throw new Error(`Unsupported or encrypted MP4 sample entry ${entry.kind} for handler ${handler}`)
+        checkTimedTextEntry(bytes, entry, list)
+        continue
+      }
       const audio = handler === 'soun', supported = audio ? ['mp4a', 'Opus', 'fLaC', 'ac-3', 'ec-3', 'alac'] : ['avc1', 'avc2', 'avc3', 'avc4', 'hvc1', 'hev1', 'av01', 'vp08', 'vp09']
       if (!supported.includes(entry.kind)) throw new Error(`Unsupported or encrypted MP4 sample entry ${entry.kind}`)
       need(entry, entry.body, audio ? 28 : 78)
-      const reference = view.getUint16(entry.body + 6)
-      if (!reference || reference > refs.length) throw new Error('Invalid MP4 sample data reference')
       if (audio && view.getUint16(entry.body + 8)) throw new Error('Unsupported MP4 audio sample entry version')
       for (const child of list(entry.body + (audio ? 28 : 78), entry.end))
         if (!['esds', 'dOps', 'dfLa', 'dac3', 'dec3', 'alac', 'avcC', 'hvcC', 'av1C', 'vpcC', 'btrt', 'pasp', 'colr', 'clap', 'fiel', 'mdcv', 'clli', ...padding].includes(child.kind))
@@ -331,7 +374,11 @@ async function selectTracks(bytes: Mp4Data, selection: Mp4TrackSelection,
       samples: sizeSamples, regularSamples: sizeSamples, mediaHeader: mdhd, timescale, editDuration, durationComputable,
       end: 0, decodeEnd: 0 })
   }
+  for (const target of chapterReferences)
+    if (!chapterTracks.has(target)) throw new Error('MP4 chapter reference does not point to a chapter track')
   if (tableSamples > MAX_SAMPLES * 2) throw new Error('MP4 aggregate sample budget exceeded')
+  // Timed text keeps its IDs, enabled state, edits, fragments and payload.
+  // VideoOverlay numbers the two selectable categories independently.
   const audio = tracks.filter((track) => track.handler === 'soun'),
     video = tracks.filter((track) => track.handler === 'vide'),
     selectedAudio = audioIndex === undefined ? undefined : audio[audioIndex],

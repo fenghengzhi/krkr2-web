@@ -10,6 +10,7 @@ import { legacyFrameCode } from '../helpers/legacy-video-game.ts'
 import { pointerPixel } from '../helpers/pointer-pixel.ts'
 import { installHandoffReadbacks, type ProbeWindow } from '../helpers/video-handoff-capture.ts'
 import { installVideoSeekRegistrations, observeVideoSeekRegistrations } from '../helpers/video-seek-registration.ts'
+import { xp3Fixture } from '../helpers/xp3-fixtures.ts'
 
 // Firefox can stall the actionability wait for the console button after a
 // real language click. Use the console's own submit key for script reads.
@@ -45,13 +46,13 @@ async function audible(page: Page, frequency: number, viewports: unknown[]) {
 }
 
 for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
-for (const container of ['multitrack', 'fragmented', 'interleaved', 'inherited', 'bilingual-mpeg']) {
+for (const container of ['multitrack', 'fragmented', 'interleaved', 'inherited', 'bilingual-mpeg', 'timed-text-chapters']) {
   test(`${backend}/${binary ? 'bytecode' : 'source'}/${container}: VideoOverlay switches ${container === 'bilingual-mpeg' ? 'AC-3 and DVD LPCM dialogue' : 'real AAC tracks'} while preserving its media clock and layer`, async ({ page }, info) => {
     test.setTimeout(container === 'bilingual-mpeg' ? 180000 : 90000)
     const bilingual = container === 'bilingual-mpeg', fragmented = container === 'fragmented',
-      inherited = container === 'inherited', interactive = bilingual || inherited,
+      chapters = container === 'timed-text-chapters', inherited = container === 'inherited', interactive = bilingual || inherited || chapters,
       directory = resolve('out/verification/video-tracks'),
-      name = bilingual ? 'legacy-bilingual.mpg' : 'tracks.mp4',
+      name = chapters ? 'scene.xp3>movie/river.mp4' : bilingual ? 'legacy-bilingual.mpg' : 'tracks.mp4',
       reference = bilingual ? JSON.parse(readFileSync(resolve(directory, 'dvd-audio-reference.json'), 'utf8')) as {
         complete: boolean; fixtures: { normalizedVideoTimes: number[]; audioTracks: { tone: number }[] }[]
       } : undefined
@@ -90,10 +91,14 @@ Debug.message("tracks-ready="+movie.numberOfAudioStream+","+movie.enabledAudioSt
           ? 'Scripts.compileStorage("tracks.tjs","savedata/tracks.cjs",false,true,false);Scripts.execStorage("savedata/tracks.cjs");'
           : 'Scripts.execStorage("tracks.tjs");') },
         { name: 'tracks.tjs', mimeType: 'text/plain', buffer: Buffer.from(source) },
-        { name, mimeType: bilingual ? 'video/mpeg' : 'video/mp4', buffer: readFileSync(resolve(directory, bilingual ? name : container + '.mp4')) },
+        chapters ? { name: 'scene.xp3', mimeType: 'application/octet-stream', buffer: xp3Fixture({
+          'movie/river.mp4': readFileSync(resolve(directory, container + '.mp4')),
+        }, { compressed: true }).bytes }
+          : { name, mimeType: bilingual ? 'video/mpeg' : 'video/mp4', buffer: readFileSync(resolve(directory, bilingual ? name : container + '.mp4')) },
       ])
       await expect(page.locator('#logs')).toContainText('tracks-ready=2,0', bilingual ? { timeout: 90000 } : {})
       await expect(page.locator('#evaluate')).toBeEnabled()
+      if (chapters) await evaluate(page, 'movie.numberOfVideoStream+","+movie.numberOfAudioStream', '1,2')
       if ((await page.locator('#sound-toggle').textContent()) === '开启声音') await page.locator('#sound-toggle').click()
       await audible(page, tones[0]!, viewports)
       await capture('initial-' + tones[0])
@@ -131,7 +136,7 @@ Debug.message("tracks-ready="+movie.numberOfAudioStream+","+movie.enabledAudioSt
           }
         return { clock: media.currentTime, paused: media.paused, seeking: media.seeking,
           width: media.videoWidth, height: media.videoHeight, media: read(media), layer: read(canvas) }
-      }), beforePicture = inherited ? await picture() : undefined
+      }), beforePicture = inherited || chapters ? await picture() : undefined
       if (beforePicture) inheritedPictures.push({ stage: 'paused-language-2', ...beforePicture })
       await evaluate(page, '(function(){movie.enabledAudioStream=0;return movie.frame==beforeFrame && image.getMainPixel(1,1)==beforePixel;})()', '1')
       if (beforePicture) {
@@ -204,7 +209,7 @@ Debug.message("tracks-ready="+movie.numberOfAudioStream+","+movie.enabledAudioSt
         catch (error) { failures.push(error) }
       }
       await info.attach('video-track-output', { body: JSON.stringify({ backend, binary, container, observations, errors, viewports,
-        media, registrations, inheritedPictures: inherited ? inheritedPictures : undefined,
+        media, registrations, inheritedPictures: inherited || chapters ? inheritedPictures : undefined,
         production: fragmented ? production : undefined,
         productionDropped: readbacks && 'dropped' in readbacks ? readbacks.dropped : undefined,
         productionObservationError: readbacks && 'observationError' in readbacks ? readbacks.observationError : undefined,

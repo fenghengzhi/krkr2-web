@@ -7,41 +7,11 @@ import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import { selectMp4AudioTrack, selectMp4Tracks } from '../../src/formats/video/mp4-audio.ts'
 import { readVideoTimeline } from '../../src/formats/video/mp4.ts'
+import { boxes, changeType, inside, required, text, tracks, type RawBox } from '../helpers/mp4-test-boxes.ts'
 
-interface RawBox { kind: string; start: number; body: number; end: number }
 interface Sample { offset: number; size: number; dts: number; cts: number; duration: number; data: string }
-const text = (bytes: Uint8Array, at: number) => String.fromCharCode(...bytes.subarray(at, at + 4))
 const hash = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex')
 const fixture = (name: string) => new Uint8Array(readFileSync(resolve('out/verification/video-tracks', name)))
-function boxes(bytes: Uint8Array, start = 0, end = bytes.length): RawBox[] {
-  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength), result: RawBox[] = []
-  for (let at = start; at < end;) {
-    const short = view.getUint32(at), header = short === 1 ? 16 : 8,
-      size = short === 1 ? Number(view.getBigUint64(at + 8)) : short || end - at
-    assert(size >= header && size <= end - at)
-    result.push({ kind: text(bytes, at + 4), start: at, body: at + header, end: at + size })
-    at += size
-  }
-  return result
-}
-const inside = (bytes: Uint8Array, box: RawBox) => boxes(bytes, box.body, box.end)
-function required(items: RawBox[], kind: string): RawBox {
-  const found = items.filter((box) => box.kind === kind)
-  assert.equal(found.length, 1, kind)
-  return found[0]!
-}
-function tracks(bytes: Uint8Array) {
-  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
-  return inside(bytes, required(boxes(bytes), 'moov')).filter((box) => box.kind === 'trak').map((box) => {
-    const contents = inside(bytes, box), header = required(contents, 'tkhd'), version = bytes[header.body]!,
-      media = inside(bytes, required(contents, 'mdia')), handler = required(media, 'hdlr')
-    return { box, header, media, id: view.getUint32(header.body + (version ? 20 : 12)),
-      kind: text(bytes, handler.body + 8), alternate: header.body + (version ? 46 : 34) }
-  })
-}
-function type(bytes: Uint8Array, box: RawBox, kind: string): void {
-  bytes.set([...kind].map((character) => character.charCodeAt(0)), box.start + 4)
-}
 function append(...parts: Uint8Array[]): Uint8Array {
   const bytes = new Uint8Array(parts.reduce((length, part) => length + part.length, 0))
   let at = 0
@@ -386,7 +356,7 @@ test('duplicate IDs, unknown handlers, external data and encrypted sample entrie
   const encrypted = original.slice(), encryptedTrack = tracks(encrypted).find((track) => track.kind === 'soun')!,
     encryptedMinf = inside(encrypted, required(encryptedTrack.media, 'minf')),
     stsd = required(inside(encrypted, required(encryptedMinf, 'stbl')), 'stsd')
-  type(encrypted, boxes(encrypted, stsd.body + 8, stsd.end)[0]!, 'enca')
+  changeType(encrypted, boxes(encrypted, stsd.body + 8, stsd.end)[0]!, 'enca')
   await assert.rejects(selectMp4AudioTrack(encrypted, 0), /encrypted/)
   await assert.rejects(selectMp4AudioTrack(append(original, box('uuid', new Uint8Array(16))), 0), /Unsupported/)
 })

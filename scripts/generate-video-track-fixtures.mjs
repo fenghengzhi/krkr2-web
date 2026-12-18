@@ -2,6 +2,7 @@ import { execFileSync, spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
 import { resolve } from 'node:path'
+import { sameTimestamp } from './video-reference-time.mjs'
 
 // This is executable verification setup, and must never run on a developer's
 // computer or a self-hosted runner. All tests receive these exact shared files.
@@ -238,11 +239,6 @@ const packetReports = new Map(), videoSelectionFiles = [
   return { file: file.split('/').at(-1), bytes: bytes.length, sha256, probeCommand, metadata,
     packetCount: packetOutput.packets.length }
 })
-const sameTimestamp = (left, leftBase, right, rightBase) => {
-  if (!Number.isSafeInteger(left) || !Number.isSafeInteger(right)) return false
-  const [ln, ld] = leftBase.split('/').map(BigInt), [rn, rd] = rightBase.split('/').map(BigInt)
-  return ld > 0n && rd > 0n && BigInt(left) * ln * rd === BigInt(right) * rn * ld
-}
 const referenceBindings = containerReferences.map(({ source, index, file }) => {
   const original = packetReports.get(source), reference = packetReports.get(file),
     originalTrack = original.streams.filter((stream) => stream.codec_type === 'video')[index],
