@@ -5338,6 +5338,9 @@ export class EngineSession {
       case 'Menu.state':
         value = this.menuItems!.state(args[0])
         break
+      case 'Menu.order':
+        value = this.menuItems!.order(args[0])
+        break
       case 'Menu.view':
         value = BigInt(this.menuItems!.get(args[0]).view)
         break
@@ -5395,8 +5398,7 @@ export class EngineSession {
         if (
           this.activity.state !== 'visible' ||
           item.closing ||
-          (window && !window.state.visible) ||
-          (!window && this.menus.windowId(item.view) !== undefined)
+          !window || !window.state.visible
         ) {
           value = 0n
           break

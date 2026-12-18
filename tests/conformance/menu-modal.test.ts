@@ -68,7 +68,7 @@ async function fixture() {
     owner: weak(),
     state: weak(),
     children: new Map(),
-    nextSlot: 0,
+    freeSlots: [],
     closing: false,
     finished: false,
   }

@@ -234,6 +234,48 @@ export function createGameMenus(
     if (active instanceof HTMLButtonElement) return active
     if (active.tagName === 'SUMMARY' && active.parentElement instanceof HTMLDetailsElement) return active.parentElement
   }
+  const rememberSelection = () => {
+    const active = document.activeElement
+    const root = popupPanel?.contains(active) ? popupPanel : bar.contains(active) ? bar : undefined
+    if (!root) return
+    // A script can rebuild the open menu during a timer or a modal wait.
+    // Moving an existing node with insertBefore can also drop DOM focus.
+    const path: { group: HTMLElement; id: number; index: number }[] = []
+    for (let node = focusedItem(); node;) {
+      const group: HTMLElement | null = node.parentElement, item = itemViews.get(node)
+      if (!group || !item) return
+      path.push({ group, id: item.id, index: entries(group).indexOf(node) })
+      if (group === root) break
+      node = group.parentElement instanceof HTMLDetailsElement ? group.parentElement : undefined
+    }
+    return () => {
+      if (disposed || modal || !running || document.hidden || !root.isConnected || root.closest('[inert]')) return
+      if (root === bar ? container.hidden || eventDisabled || current.popup || options.active?.() === false
+        : root !== popupPanel) return
+      // A different window or an input that gained focus owns the keyboard.
+      if (document.activeElement && document.activeElement !== active && document.activeElement !== document.body) return
+      for (const { group, id, index } of path) {
+        if (!root.contains(group) || group.closest('details:not([open])')) continue
+        const rows = entries(group)
+        if (!rows.length) continue
+        const retained = rows.findIndex(entry => itemViews.get(entry)?.id === id)
+        const at = retained >= 0 ? retained : Math.min(Math.max(0, index), rows.length - 1)
+        const row = rows[at]!
+        if (control(row) !== document.activeElement || at !== index) focus(row)
+        return
+      }
+      if (root === popupPanel) {
+        // An empty popup can be populated later and must still accept Escape.
+        const first = entries(root)[0]
+        if (first) focus(first)
+        else root.focus({ preventScroll: true })
+      } else {
+        const previous = barFocus
+        closeBar(false)
+        if (previous && canRestoreFocus(previous)) previous.focus({ preventScroll: true })
+      }
+    }
+  }
   const positionPopup = () => {
     const popup = current.popup
     if (!overlay || !popupPanel || !popup) return
@@ -259,6 +301,7 @@ export function createGameMenus(
   }
   const render = () => {
     if (disposed) return
+    const restoreSelection = rememberSelection()
     const visible = current.root?.visible && current.root.children.some((item) => item.visible)
     container.hidden = !visible
     build(bar, visible ? current.root!.children : [], current.root?.enabled)
@@ -280,6 +323,7 @@ export function createGameMenus(
         document.addEventListener('scroll', positionPopup, { ...listeners, capture: true })
         popupRequest = popup.requestId
         popupPanel = groupElement()
+        popupPanel.tabIndex = -1
         popupPanel.classList.add('game-menu-popup')
         trackPopupButtons(overlay, popupPanel, popup.flags, listeners.signal, enter, () => dismiss(popup))
         overlay.append(popupPanel)
@@ -292,6 +336,7 @@ export function createGameMenus(
       if (fresh) {
         const first = entries(panel)[0]
         if (first) focus(first)
+        else panel.focus({ preventScroll: true })
       }
     } else {
       // A child modal owns focus. Its parent's popup may still be unwinding
@@ -299,6 +344,7 @@ export function createGameMenus(
       removePopup(!modal)
     }
     if (!visible || !running || eventDisabled || modal) closeBar(!modal)
+    restoreSelection?.()
     publishOpened()
   }
   const keydown = (event: KeyboardEvent) => {

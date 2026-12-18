@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { headless } from '../helpers/headless.ts'
 import type { SessionDependencies } from '../../src/engine/session.ts'
 import { menuLifetimeScript } from '../helpers/menu-lifetime-script.ts'
-import { returnedCases, returnedObjectSource } from '../helpers/returned-objects.ts'
+import { rebuiltMenuCases, rebuiltMenuSource, returnedCases, returnedObjectSource } from '../helpers/returned-objects.ts'
 import { readScript } from '../../src/backends/files/text-codecs.ts'
 
 async function fixture(binary: boolean, extra = '', overrides: Partial<SessionDependencies> = {}) {
@@ -76,6 +76,55 @@ for (const binary of [false, true]) {
       await session.idle()
       assert.deepEqual(session.inspectOwnership(), baseline, id)
     }
+  })
+
+  for (const { id, expression, expected } of rebuiltMenuCases) {
+    test(`${mode}: menu registration and native properties / ${id}`, async t => {
+      const f = await fixture(binary, rebuiltMenuSource)
+      try {
+        const observed = await f.session.evaluate(expression)
+        t.diagnostic(JSON.stringify({ mode, id, observed }))
+        assert.equal(observed, expected)
+        await f.session.evaluate('System.doCompact(clIdle)')
+        await f.restored()
+      } finally { await f.session.stop() }
+    })
+  }
+
+  test(`${mode}: menu retry keeps unvisited children after removal and slot reuse in a finalizer`, async () => {
+    const f = await fixture(binary, String.raw`
+class PruneRoute extends MenuItem {
+ function PruneRoute(){super.MenuItem(null,"prune");}
+ function finalize(){
+  global.menuVisits+="P";
+  global.routes.remove(global.later);
+ }
+}
+`)
+    try {
+      await f.execute(`
+var routes=new MenuItem(null),later=new OwnedMenu(null,"later"),prune=new PruneRoute(),bad=new FailingMenu();
+routes.add(later);routes.add(prune);routes.add(bad);
+routes.remove(later);routes.insert(later,0);
+var registered=routes.children,order=registered[0].caption+"|"+registered[1].caption+"|"+registered[2].caption;
+menuFail=true;var refused=false;
+try{invalidate routes;}catch(e){refused=e.message.indexOf("menu-finalizer-retry")>=0;}
+`)
+      assert.equal(await f.session.evaluate(
+        '[order,refused,menuVisits,int(isvalid routes),int(isvalid prune),int(isvalid bad),' +
+        'int(isvalid later),int(later.parent===null),menuItemDeaths].join("|")'),
+      'prune|failure|later|1|PF|1|0|1|1|1|0')
+      await f.execute('menuFail=false;routes.add(later);')
+      assert.equal(await f.session.evaluate(
+        '[int(registered===routes.children),registered.count,registered[0].caption,registered[1].caption].join("|")'),
+      '1|2|failure|later')
+      await f.execute('invalidate routes;')
+      assert.equal(await f.session.evaluate('[menuVisits,menuItemDeaths,int(isvalid later),int(isvalid bad)].join("|")'),
+        'PFF|1|0|0')
+      await f.execute('delete global.routes;delete global.later;delete global.prune;delete global.bad;' +
+        'delete global.registered;System.doCompact(clIdle);')
+      await f.restored()
+    } finally { await f.session.stop() }
   })
 
   test(

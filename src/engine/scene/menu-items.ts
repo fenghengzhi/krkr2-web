@@ -1,7 +1,9 @@
 import {
   isScriptObject,
+  scriptList,
   scriptRecord,
   type HostReply,
+  type ScriptList,
   type ScriptObject,
   type ScriptRuntime,
   type ScriptValue,
@@ -17,8 +19,11 @@ export interface MenuRecord {
   readonly state: ScriptWeakObject
   readonly window?: WindowRecord
   parent?: MenuRecord
+  parentSlot?: number
+  /** Keys address private script references. Map iteration preserves registration
+   * order even when a newly added item reuses an earlier child's slot. */
   readonly children: Map<number, MenuRecord>
-  nextSlot: number
+  readonly freeSlots: number[]
   closing: boolean
   finished: boolean
 }
@@ -67,7 +72,7 @@ export class MenuService {
         state: privateState,
         window,
         children: new Map(),
-        nextSlot: 0,
+        freeSlots: [],
         closing: false,
         finished: false,
       }
@@ -108,6 +113,14 @@ export class MenuService {
   state(value: ScriptValue): ScriptWeakObject {
     return this.get(value).state
   }
+  private slots(item: MenuRecord) {
+    // Snapshot only indices. A finalizer can remove a later child, so the
+    // script must read each owning reference only when it reaches that slot.
+    return scriptList(Array.from(item.children.keys(), slot => BigInt(slot)))
+  }
+  order(value: ScriptValue): ScriptList {
+    return this.slots(this.get(value))
+  }
   set(value: ScriptValue, property: string, next: string | number): void {
     const item = this.get(value)
     // Only a native root MenuItem forwards visibility to the Window menu bar.
@@ -131,16 +144,17 @@ export class MenuService {
     if (!child || !this.tree.has(child.view) || !this.tree.has(parent.view)) return null
     if (parent.closing || child.closing) throw new Error('Cannot insert a menu during invalidation')
     if (child.window) throw new Error('Cannot reparent the window menu')
-    if (parent.nextSlot >= 65536) throw new Error('Menu registration budget exceeded')
-    const oldParent = child.parent,
-      oldSlot = oldParent && [...oldParent.children].find(([, value]) => value === child)?.[0]
+    const oldParent = child.parent, oldSlot = child.parentSlot
+    if (oldParent !== parent && parent.children.size >= 65536)
+      throw new Error('Menu registration budget exceeded')
     this.tree.insert(parent.view, child.view, index ?? this.tree.get(parent.view).children.length)
     // Moving the visual index does not change native registration order/cache.
     if (oldParent === parent) return null
-    if (oldParent && oldSlot !== undefined) oldParent.children.delete(oldSlot)
-    const slot = parent.nextSlot++
+    if (oldParent && oldSlot !== undefined) this.unregister(oldParent, oldSlot)
+    const slot = parent.freeSlots.pop() ?? parent.children.size
     parent.children.set(slot, child)
     child.parent = parent
+    child.parentSlot = slot
     return scriptRecord({
       state: parent.state,
       slot,
@@ -155,10 +169,9 @@ export class MenuService {
     // Native Remove guards the platform pointer before consulting membership.
     if (!child || !this.tree.has(child.view) || !this.tree.has(parent.view)) return null
     this.tree.remove(parent.view, child.view)
-    const slot = [...parent.children].find(([, value]) => value === child)?.[0]
-    if (slot === undefined) return null
-    parent.children.delete(slot)
-    if (child.parent === parent) child.parent = undefined
+    const slot = child.parentSlot
+    if (child.parent !== parent || slot === undefined) return null
+    this.unregister(parent, slot)
     return scriptRecord({ state: parent.state, slot })
   }
   index(value: ScriptValue, index?: number): number {
@@ -177,17 +190,26 @@ export class MenuService {
     if (!this.cleanup) throw new Error('Menu cleanup is not bound')
     item.closing = true
     this.cancel(item)
-    return { kind: 'invoke', callback: this.cleanup, args: [owner, id, item.state, item.nextSlot] }
+    return { kind: 'invoke', callback: this.cleanup, args: [owner, id, item.state, this.slots(item)] }
   }
   abort(id: number): void {
     const item = this.records.get(id)
     if (item) item.closing = false
   }
+  private unregister(parent: MenuRecord, slot: number): void {
+    const child = parent.children.get(slot)
+    if (!child) return
+    if (child.parent === parent) {
+      child.parent = undefined
+      child.parentSlot = undefined
+    }
+    parent.children.delete(slot)
+    if (parent.children.size) parent.freeSlots.push(slot)
+    else parent.freeSlots.length = 0
+  }
   releaseSlot(id: number, slot: number): void {
-    const item = this.records.get(id),
-      child = item?.children.get(slot)
-    if (child && child.parent === item) child.parent = undefined
-    item?.children.delete(slot)
+    const item = this.records.get(id)
+    if (item?.closing) this.unregister(item, slot)
   }
   finish(id: number): void {
     const item = this.records.get(id)
@@ -196,8 +218,13 @@ export class MenuService {
     this.records.delete(id)
     this.cancel(item)
     item.parent = undefined
-    for (const child of item.children.values()) if (child.parent === item) child.parent = undefined
+    item.parentSlot = undefined
+    for (const child of item.children.values()) if (child.parent === item) {
+      child.parent = undefined
+      child.parentSlot = undefined
+    }
     item.children.clear()
+    item.freeSlots.length = 0
     if (!item.window) {
       this.views.delete(item.view)
       if (this.tree.has(item.view)) this.tree.detach(item.view)

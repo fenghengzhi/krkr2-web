@@ -1,26 +1,26 @@
-// MenuItemIntf uses variant bool for these four states; group remains an
-// integer. Convert in the VM so Real 0.5 and string "0.5" remain distinct.
+// Convert in the VM so Real 0.5 and string "0.5" remain distinct. Mask
+// the native BYTE group here before a 64-bit Integer crosses into Number.
 const menuProperties = {
   caption: 'string(value)',
   checked: '!!value',
   enabled: '!!value',
-  group: 'int(value)',
+  group: 'int(value) & 255',
   radio: '!!value',
   shortcut: 'string(value)',
   visible: '!!value',
 }
 
 export const menuClass = String.raw`
-function __krkrMenuInvalidate(owner,id,state,count) {
+function __krkrMenuInvalidate(owner,id,state,slots) {
   try {
-    for(var i=0;i<count;i++) {
-      var child=state.owned[i];
+    for(var i=0;i<slots.count;i++) {
+      var slot=slots[i],child=state.owned[slot];
       if(child!==void && child!==null) {
         invalidate child;
-        state.owned[i]=null;
+        state.owned[slot]=null;
         child=null;
       }
-      __host("Menu.releaseSlot",id,i);
+      __host("Menu.releaseSlot",id,slot);
     }
     state.owned.clear();
     state.cache=null;
@@ -87,9 +87,9 @@ class MenuItem {
     if(!state.cacheValid) {
       (state.clear incontextof state.cache)();
       if(isvalid state.cache) {
-        var count=0;
-        for(var i=0;i<state.owned.count;i++) {
-          var child=state.owned[i];
+        var count=0,slots=__host("Menu.order",this);
+        for(var i=0;i<slots.count;i++) {
+          var child=state.owned[slots[i]];
           if(child!==void && child!==null)state.cache[count++]=child;
         }
       }

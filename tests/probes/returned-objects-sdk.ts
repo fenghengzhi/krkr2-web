@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { resolve } from 'node:path'
-import { returnedCases, returnedObjectSource } from '../helpers/returned-objects.ts'
+import { rebuiltMenuCases, rebuiltMenuSource, returnedCases, returnedObjectSource } from '../helpers/returned-objects.ts'
 
 assert.equal(process.env.GITHUB_ACTIONS, 'true')
 assert.equal(process.env.RUNNER_ENVIRONMENT, 'github-hosted')
@@ -15,13 +15,14 @@ const root = resolve('out/verification/native-eri/returned-objects'), game = res
   read = (file: string) => readFileSync(resolve(game, file)),
   journal = 'native-events.txt'
 assert(commit && run)
-const controls = source(returnedObjectSource)
+const controls = source(returnedObjectSource + rebuiltMenuSource)
+const cases = [...returnedCases, ...rebuiltMenuCases]
 const startup = source([
   'System.exitOnNoWindowStartup=false;',
   'var rows=[];function record(s){rows.add(s);rows.save("native-events.txt");}',
   'System.exceptionHandler=function(e){record("fatal|"+e.message.escape());System.exit();return true;};',
   'record("start");try{Scripts.execStorage("objects.tjs");',
-  ...returnedCases.map(({ id, expression }) => `record("begin|${id}");
+  ...cases.map(({ id, expression }) => `record("begin|${id}");
     try{record("${id}|"+${expression});}catch(e){record("${id}|error:"+e.message.escape());}`),
   'record("done");}catch(error){record("fatal|"+error.message.escape());}System.exit();',
 ].join('\n'))
@@ -39,7 +40,7 @@ if (process.argv[2] === 'prepare') {
   const sdk = JSON.parse(decode(readFileSync(resolve(root, 'sdk-process.json')))),
     raw = existsSync(resolve(game, journal)) ? read(journal) : Buffer.alloc(0),
     lines = decode(raw).trimEnd().split(/\r?\n/),
-    native = returnedCases.map(({ id, expected }, i) => {
+    native = cases.map(({ id, expected }, i) => {
       const line = lines[2 + 2 * i]
       const observed = lines[1 + 2 * i] === 'begin|' + id && line?.startsWith(id + '|') ? line.slice(id.length + 1) : undefined
       return { id, expected, observed, matched: observed === expected }
@@ -63,7 +64,7 @@ if (process.argv[2] === 'prepare') {
         : 'Scripts.execStorage("objects.tjs");' })
       try {
         await session.start()
-        for (const [i, { expression, id, expected }] of returnedCases.entries()) {
+        for (const [i, { expression, id, expected }] of cases.entries()) {
           const original = native[i]!.observed
           try {
             const observed = await session.evaluate(expression)
@@ -84,7 +85,7 @@ if (process.argv[2] === 'prepare') {
         } catch (error) { failures.push(String(error)) }
       }
     }
-    const matched = complete && !failures.length && results.length === returnedCases.length * 2
+    const matched = complete && !failures.length && results.length === cases.length * 2
     save('web-comparison.json', { commit, run, complete: matched, journalSha256: sha(raw), controlsSha256: sha(controls), results, failures })
     assert(matched, 'Returned object lifetime differed from the original, or evidence is incomplete')
   }

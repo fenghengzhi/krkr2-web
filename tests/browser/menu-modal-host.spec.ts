@@ -19,6 +19,7 @@ interface MenuModalHost {
   active(windowId: number): void
   shortcut(windowId: number, value: string): void
   cascades(windowId: number, chapters?: number): void
+  chapters(windowId: number, popup: number | null, order: number[], disabled?: number[]): void
   actions(): MenuHostAction[]
   escapes(): { target: string; prevented: boolean }[]
   focusChanges(): string[]
@@ -186,6 +187,15 @@ async function launch(page: Page) {
         const root = roots.get(windowId)!
         root.children[0]!.children[0]!.shortcut = value
         views.get(windowId)!.update({ root })
+      },
+      chapters(windowId, request, order, disabled = []) {
+        const root = roots.get(windowId)!, menu = root.children[0]!
+        menu.children = order.map(id => ({
+          ...node(windowId * 10 + 20 + id, 'Chapter ' + id),
+          enabled: !disabled.includes(id),
+        }))
+        views.get(windowId)!.update({ root, popup: request === null ? undefined :
+          { windowId, requestId: request, id: menu.id, x: 12, y: 20, flags: 0 } })
       },
       cascades(windowId, chapters = 0) {
         const root = roots.get(windowId)!, base = windowId * 10
@@ -565,6 +575,90 @@ test('font selection suppresses an existing popup without cancelling it or resto
   await page.locator(popup).getByRole('button', { name: 'Choose 11' }).click()
   expect(await page.evaluate(() => window.menuModalHost.actions())).toEqual([
     { type: 'choose', windowId: 11, id: 112, popup: { windowId: 11, requestId: 502 } },
+  ])
+  expect(errors).toEqual([])
+})
+
+for (const request of [null, 701]) {
+  test(`keyboard selection survives chapter reordering and removal in a ${request ? 'popup' : 'menu bar'}`, async ({ page }) => {
+    const errors = await launch(page)
+    const canvas = page.locator(parent + ' canvas')
+    const list = request ? page.locator(popup) : page.locator(parent + ' .game-window-menu')
+    const chapter = (index: number) => list.getByRole('button', { name: 'Chapter ' + index, exact: true })
+    const update = (order: number[], disabled: number[] = []) => page.evaluate(({ request, order, disabled }) =>
+      window.menuModalHost.chapters(11, request, order, disabled), { request, order, disabled })
+    await canvas.focus()
+    await update([1, 2, 3])
+    if (!request) {
+      await page.keyboard.press('F10')
+      await page.keyboard.press('ArrowDown')
+    }
+    await expect(chapter(1)).toBeFocused()
+    await page.keyboard.press('ArrowDown')
+    await expect(chapter(2)).toBeFocused()
+    const original = await chapter(2).elementHandle()
+    await update([2, 3, 1])
+    await expect(chapter(2)).toBeFocused()
+    expect(await original!.evaluate(node => node === document.activeElement)).toBe(true)
+    await update([2, 3, 1], [2])
+    await expect(chapter(3)).toBeFocused()
+    await update([2, 1], [2])
+    await expect(chapter(1)).toBeFocused()
+    expect(await page.evaluate(() => window.menuModalHost.actions())).toEqual([])
+    await page.keyboard.press('Enter')
+    await expect(canvas).toBeFocused()
+    expect(await page.evaluate(() => window.menuModalHost.actions())).toEqual([
+      { type: 'choose', windowId: 11, id: 131, popup: request ? { requestId: request, windowId: 11 } : undefined },
+    ])
+    expect(errors).toEqual([])
+  })
+}
+
+test('replacing an open cascade returns keyboard selection to the surviving popup', async ({ page }) => {
+  const errors = await launch(page)
+  const canvas = page.locator(parent + ' canvas'), panel = page.locator(popup)
+  await canvas.focus()
+  await page.evaluate(() => {
+    window.menuModalHost.cascades(11)
+    window.menuModalHost.popup(11, 704)
+  })
+  await page.keyboard.press('ArrowRight')
+  await page.keyboard.press('ArrowRight')
+  await expect(panel.getByRole('button', { name: 'Slow' })).toBeFocused()
+  await page.evaluate(() => window.menuModalHost.chapters(11, 704, [7, 8]))
+  await expect(panel.getByRole('button', { name: 'Chapter 7' })).toBeFocused()
+  await page.keyboard.press('ArrowDown')
+  await page.keyboard.press('Enter')
+  await expect(canvas).toBeFocused()
+  expect(await page.evaluate(() => window.menuModalHost.actions())).toEqual([
+    { type: 'choose', windowId: 11, id: 138, popup: { windowId: 11, requestId: 704 } },
+  ])
+  expect(errors).toEqual([])
+})
+
+test('an empty chapter popup keeps Escape and can refill without taking focus from another window', async ({ page }) => {
+  const errors = await launch(page)
+  const canvas = page.locator(parent + ' canvas'), elsewhere = page.locator(child + ' canvas')
+  const panel = page.locator(popup)
+  await canvas.focus()
+  await page.evaluate(() => window.menuModalHost.chapters(11, 702, []))
+  await expect(panel).toBeFocused()
+  await page.evaluate(() => window.menuModalHost.chapters(11, 702, [1, 2], [1]))
+  await expect(panel.getByRole('button', { name: 'Chapter 2' })).toBeFocused()
+  await page.evaluate(() => window.menuModalHost.chapters(11, 702, [1], [1]))
+  await expect(panel).toBeFocused()
+  await page.keyboard.press('Escape')
+  await expect(canvas).toBeFocused()
+  await expect(panel).toHaveCount(0)
+  await page.evaluate(() => window.menuModalHost.chapters(11, 703, [3]))
+  await expect(panel.getByRole('button', { name: 'Chapter 3' })).toBeFocused()
+  await elsewhere.focus()
+  await page.evaluate(() => window.menuModalHost.chapters(11, 703, [4, 5]))
+  await expect(elsewhere).toBeFocused()
+  await page.evaluate(() => window.menuModalHost.clearPopup(11))
+  await expect(elsewhere).toBeFocused()
+  expect(await page.evaluate(() => window.menuModalHost.actions())).toEqual([
+    { type: 'dismiss', windowId: 11, popup: { windowId: 11, requestId: 702 } },
   ])
   expect(errors).toEqual([])
 })

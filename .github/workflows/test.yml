@@ -1483,7 +1483,8 @@ jobs:
         run: |
           node --import tsx --test --test-concurrency=2 --test-reporter=tap \
             tests/conformance/variant-stack.test.ts tests/conformance/object-lifetime.test.ts \
-            tests/conformance/menu-actions.test.ts tests/integration/menu-lifetime.test.ts \
+            tests/conformance/menu-actions.test.ts tests/conformance/menu-registration.test.ts \
+            tests/integration/menu-lifetime.test.ts \
             tests/integration/dictionary-release.test.ts \
             tests/integration/kag-eof.test.ts tests/integration/kag-live-tags.test.ts \
             tests/integration/kag-condition-stack.test.ts \
