@@ -6,6 +6,8 @@
 
 当前已跑通真实 TJS 脚本、异步资源读取、XP3/ZIP、图层/像素、浏览器文字、KAGParser、输入/焦点/模态、计时调度、菜单、Wave/MIDI 声音和 MP4 视频。图形部分包含 26 种像素运算、子树透明度、三种内置转场、截图/缩放/仿射、BMP/PNG/TLG 存档与图像缓存；原有 KAG 已跑通对话/选择、历史记录、转场、缩略图保存和刷新读档。**完整图形与系统 API、流式媒体、旧视频编码及商业游戏兼容仍未完成。** 详细行为与限制见 [当前兼容范围](docs/compatibility/current.md)。
 
+第 278 批让无法在 Worker 中创建 WebGL2 的浏览器尝试用 Canvas 2D 显示游戏。窗口、缩放、点击和原版 KAG 教程待托管验证。[278 软件绘制](docs/decisions/278-software-window-presentation.md)
+
 第 277 批改进原版 KAG 的已读快进。连续绘字时可复用浏览器测过的单字宽度，反复将定时器置零时减少宿主调用。能否在原有时限内抵达选项页待托管验证。[277 教程快进](docs/decisions/277-kag-fast-forward-widths-and-timers.md)
 
 第 276 批补齐 KAG 加载、跳转、调用和返回时的日志通知。游戏脚本可以在下一条剧情指令前读取资源、更新分支条件或保存书签。待托管验证。[276 KAG 回调与剧情进度](docs/decisions/276-kag-logging-callbacks.md)
@@ -270,7 +272,7 @@ npm run dev
 
 打开终端显示的本地地址，点击“运行示例”。画面由 `examples/minimal/` 中的 TJS 脚本与 PNG 驱动。也可以选择该目录，或导入自己的 `startup.tjs` 及其资源。页面支持暂停、停止、重新开始、TJS 表达式求值及存档文件备份。含声音的脚本可使用 WAV、Vorbis、MP3 或 MIDI 资源；浏览器阻止自动播放时，点击“开启声音”。
 
-HTTPS 或 localhost 静态托管即可运行，无需 SharedArrayBuffer 或跨源隔离响应头。默认检测 JSPI，缺少支持时选择 Asyncify；两套产物共用同一份 TJS 源码。当前渲染要求 Worker 中支持 OffscreenCanvas + WebGL2。
+HTTPS 或 localhost 静态托管即可运行，无需 SharedArrayBuffer 或跨源隔离响应头。默认检测 JSPI，缺少支持时选择 Asyncify。两套产物共用同一份 TJS 源码。渲染要求能把画布交给 Worker。优先使用 OffscreenCanvas WebGL2，初次无法使用时尝试 Canvas 2D 软件绘制。
 
 游戏可通过 `Layer.font.getList` 枚举字体，通过 `doUserSelect` 打开带预览的选择窗口。默认提供游戏字体和通用家族；支持的浏览器还可在用户点击后读取本机字体。文件字体使用独立 FreeType WASM，枚举与交互使用 TypeScript/Web API。范围见 [字体选择](docs/decisions/025-font-selection.md)。
 
@@ -367,7 +369,7 @@ Layer 与 Font 已分开管理原生生命周期：图层树使用弱关系，ch
 
 脚本可使用 `System.eventDisabled`、连续回调和异常处理函数；事件禁用时保留 VM，媒体时钟继续推进。队列顺序、回调身份、菜单门控和限制见 [System 事件](docs/decisions/021-system-events.md)。
 
-`Layer.font` 已支持预渲染字形映射、字体文件、`getGlyphDrawRect` 和 `Rect` 值对象。游戏自带字体由独立 FreeType WASM 测量和栅格化，系统字体使用 Canvas；排版、映射、阴影和最终合成仍由 TypeScript/WebGL 管理。设计与兼容边界见 [字体几何与后端](docs/decisions/024-font-geometry.md)。
+`Layer.font` 已支持预渲染字形映射、字体文件、`getGlyphDrawRect` 和 `Rect` 值对象。游戏自带字体由独立 FreeType WASM 测量和栅格化，系统字体使用 Canvas。排版、映射和阴影由 TypeScript 处理，最终画面可由 WebGL2 或软件绘制输出。设计与兼容边界见 [字体几何与后端](docs/decisions/024-font-geometry.md)。
 
 ## 构建依赖
 
@@ -397,7 +399,7 @@ src/protocol/     跨线程协议
 src/pwa/          应用缓存、版本更新与 Service Worker
 src/engine/       脚本契约、KAGParser、调度、TVP、图层/菜单与资源语义
 src/formats/      字节读取、XP3、PNG/GIF/BMP/TLG、WAV、MIDI、SLI 等格式
-src/backends/     TJS WASM、文件、WebGL2、Canvas/FreeType 字体、音频解码、AudioWorklet 与视频宿主
+src/backends/     TJS WASM、文件、WebGL2 与软件绘制、Canvas/FreeType 字体、音频解码、AudioWorklet 与视频宿主
 src/workers/      显式会话 Worker 入口
 native/           TJS WASM 桥与独立 FreeType 字体内核
 third_party/      固定版本源码、原始哈希及许可证

@@ -31,7 +31,7 @@
 | 生命周期、事件调度、TVP 对象 | TypeScript | 引擎不依赖 DOM、Vite 或某个 UI 框架 |
 | TJS 源码与字节码执行 | 单独的 TJS2 WASM 后端 | 保留语言语义；不把 TJS 文本替换成 JS 后交给 `eval` |
 | KAGParser | TypeScript | 提供兼容接口；游戏的宏、扩展和流程继续由其脚本控制 |
-| Layer、Bitmap、转场、命中检测 | TS 语义模型 + WebGL2 后端 | 先有明确的绘图操作与像素语义，再接 GPU |
+| Layer、Bitmap、转场、命中检测 | TS 语义模型、WebGL2 与 Canvas 2D | 游戏位图与显示后端分离，两种输出共用场景和输入坐标 |
 | 文本 | Canvas 系统字体 + 独立 FreeType WASM 文件字体 | TypeScript 控制布局和覆盖值合成；文件字体的度量差异已有测量依据 |
 | 文件索引、XP3/ZIP 结构解析 | TypeScript + DataView | 压缩、专有编码等算法可独立使用 WASM |
 | 资源来源 | File/Blob、Fetch、可选文件系统句柄 | 文件来源不决定引擎的资源查找规则 |
@@ -255,7 +255,7 @@ XP3 读取和“游戏导入”是两件事。默认接受完整游戏文件集�
 
 **8. 图像、文字与媒体的兼容边界**
 
-`scene/` 定义图层所有权、父子坐标、裁剪、排序与事件目标；`graphics/` 定义位图修改、混合和转场操作；WebGL2 后端负责实现这些操作。Layer 既涉及显示，也可能涉及脚本可读写的像素状态，不能只把它映射成 DOM 节点或通用场景库的 sprite。
+`scene/` 定义图层所有权、父子坐标、裁剪、排序与事件目标。`graphics/` 定义位图修改、混合和转场操作。Layer 的像素状态可由脚本读写。WebGL2 与[软件绘制](decisions/278-software-window-presentation.md)接收同一组已裁剪图层、位图和窗口投影，缩放时对已经合成的主图采样。
 
 必须明确 RGB/alpha 的表示、预乘与转换、整数舍入、采样、mask/province 命中信息以及 CPU/GPU 的数据权威。脚本同步读取像素时先保证写入可见，再执行必要回读；以后再按测量优化，不能为避免 readback 返回旧像素。GPU 混合模式不能直接当成 TVP 对应名称的语义证明。
 
@@ -283,7 +283,7 @@ XP3 读取和“游戏导入”是两件事。默认接受完整游戏文件集�
 
 **10. 构建与能力基线**
 
-浏览器启动先生成能力报告，再选择已经验证的后端组合。基础路线使用 Worker、单线程 WASM、消息传输、WebGL2、Web Audio 和浏览器存储；SharedArrayBuffer、pthread、WebGPU 均不作为默认要求。
+基础路线使用 Worker、单线程 WASM、消息传输、OffscreenCanvas、Web Audio 和浏览器存储。Worker 在接收第一扇窗口时检查 WebGL2 与 ImageBitmap 输出能力，初次不可用时尝试 Canvas 2D。同一会话后续窗口复用所选后端。SharedArrayBuffer、pthread、WebGPU 均不作为默认要求。
 
 JSPI/Asyncify、OffscreenCanvas、具体音视频 codec、文件选择器和 OPFS 分别检测。缺少目录选择器时提供普通文件输入；缺少缓存能力时允许预算内临时读取。能力降级只有通过对应案例后才能在兼容报告中标成支持，目标浏览器首轮覆盖 Chromium、Firefox、WebKit。
 

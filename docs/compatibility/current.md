@@ -1,5 +1,7 @@
 # 当前实现范围
 
+第 278 批让 Worker 在初次无法使用 WebGL2 输出时，尝试直接向各窗口的 Canvas 2D 提交像素。软件绘制需要能移交 Worker 的画布和 2D 上下文，连续重画大场景可能更慢。已运行的 WebGL2 仍走原有恢复流程。待托管验证。[278 输出条件与限制](../decisions/278-software-window-presentation.md)
+
 第 277 批优化 KAG 快进时的单字宽度查询和零间隔定时器。浏览器只复用当前字体下已有的宽度。字体切换、首次测量和有待发事件的定时器仍执行完整操作。待托管验证。[277 适用条件与限制](../decisions/277-kag-fast-forward-widths-and-timers.md)
 
 第 276 批让 KAG 日志处理器在当前解析操作中运行。详细模式补充剧本行、宏体与调用栈深度。返回期间替换调用栈会中止原返回操作。超长剧本只截短日志。待托管验证。[276 回调顺序与限制](../decisions/276-kag-logging-callbacks.md)
@@ -476,7 +478,7 @@ Layer、完整多窗口、其他图形／系统接口、流式媒体与菜单 po
 
 [此前 VM 控制台阶段报告](https://github.com/fenghengzhi/krkr2-web/actions/runs/34812958010)绑定该阶段结果、应用/发布哈希和 487 份证据，保存在 `out/verification/vm-console-matrix.json`。历史失败和未覆盖范围继续保留，见 [测试说明](../testing.md)。
 
-平台限制：当前渲染要求 Worker OffscreenCanvas WebGL2。Playwright 1.63 的 Linux GTK WebKit 在云端无法创建该上下文，暂不能运行播放器；WebKit 的完整场景使用 GitHub 托管 macOS 验证。Linux Chromium/Firefox 与不依赖渲染的 Linux WebKit WASM 探测分别保留，见 [测试说明](../testing.md)。
+播放需要 Worker OffscreenCanvas。Playwright 1.63 的 Linux GTK WebKit 在此前云端检查中无法创建 Worker WebGL2，第 278 批为它增加了单独的软件绘制检查，能否完整游玩仍待确认。WebKit 的完整图形和持久化场景继续使用 GitHub 托管 macOS 验证。保留 Linux Chromium、Firefox 与直接运行时探测，见[测试说明](../testing.md)。
 
 此前 VM 控制台阶段已将 Console/Controller 对齐为原生类对象，接入编译警告、异步 compile、异常代码输出及独立 `Scripts.dump()` 文件。38 项 Node 专项、36 项浏览器面板/VM 检查、6 项独立运行时探测和 6 项冷离线检查通过；后续完整回归改由 GitHub Actions 执行并通过，另有 [66 项原 KAG 与离线升级检查](https://github.com/fenghengzhi/krkr2-web/actions/runs/34812505215)通过。该阶段使用 TJS ABI 3、字体 ABI 2、会话协议 9，范围见 [VM 控制台](../decisions/029-vm-console.md)。
 
@@ -502,8 +504,8 @@ Debug 已支持历史与重要消息、文件开关和目录、日志观察回�
 | 资源查找     | 相对路径、明确的挂载顺序、精确匹配后大小写回退、目录/归档 auto-path（后注册优先）、basename 回退；冲突时报错                                                                                                                                       |
 | 图像         | TS PNG/GIF/TLG5/TLG6 解码、PNG/TLG 标签和调色板索引；未压缩 BMP 1/4/8/24/32 位读取、8/24/32 位写入及 PNG/TLG 的 RGB/RGBA 写出；PNG zlib 使用 Web 压缩/解压；尺寸上限 4096 × 4096                                                                   |
 | 图层         | 显示/图像尺寸与偏移、默认 32×32 图像、父子/相对与绝对顺序、重挂/销毁、ARGB 填色、clip、复制、26 种混合、mask/province 像素和命中；每实例可写 neutralColor、无主图 opaque 填色                                                                      |
-| 渲染         | Worker 中的 OffscreenCanvas + WebGL2；CPU 位图为像素权威，隔离合成需要整体透明度的子树与转场图像；按 revision 上传纹理                                                                                                                             |
-| 图形恢复     | 上下文丢失时保留 VM/CPU 像素并暂停；重建程序、uniform 和纹理后提交首帧；保留用户暂停意图，失败可重试显示/备份/停止                                                                                                                                 |
+| 渲染         | Worker 中优先使用 WebGL2，首次无法使用时尝试 Canvas 2D。CPU 位图保留脚本像素，场景合成器处理子树和转场。WebGL2 按版本上传纹理，软件绘制提交整帧 |
+| 图形恢复     | 上下文丢失时保留 VM 和 CPU 像素并暂停。WebGL2 重建程序、uniform 和纹理，Canvas 2D 恢复后重画。成功提交才恢复就绪，保留用户暂停意图，失败可重试显示、备份或停止 |
 | 转场/截图    | 三种内置转场、脚本时钟/暂停、图层树交换与完成回调；onPaint、piledCopy、stretchCopy、BMP 图像存档                                                                                                                                                   |
 | 计时与触发   | Timer 的间隔/容量/启停、AsyncTrigger 的缓存/取消与优先级队列；暂停时冻结计时                                                                                                                                                                       |
 | KAGParser    | TypeScript 词法与状态机；标签、宏/参数转发、条件、emb、内嵌脚本、跳转/调用栈、store/restore/assign、回调与中断                                                                                                                                     |

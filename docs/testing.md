@@ -2,6 +2,8 @@
 
 本项目的测试和可执行验证探测统一在 GitHub 托管 runner 上运行。本地只进行开发与代码检查，不运行 Node 测试、Playwright、专项探测或 `npm run check`，也不使用本机 self-hosted runner。
 
+第 278 批在 `game-drawing-options.tap` 检查像素和窗口恢复，在 `software-renderer.spec.ts` 检查双窗口、缩放选项及原版 KAG 教程。Linux WebKit 补充组见 `software-window-results`，与 macOS WebKit 和 `runtime-results` 分开核对。待托管验证。[278 验收与第 247 批结果](decisions/278-software-window-presentation.md)
+
 第 277 批在 `game-text-units.tap` 和 `game-text-units-jspi.tap` 对照逐字测量与定时器，浏览器在 `platform-pages` 对比整页像素摘要，在 `original-reading-modes` 对比按 F 前后各项调用计数和到达选项时的状态。待托管验证。[277 验收和第 246 批最终结果](decisions/277-kag-fast-forward-widths-and-timers.md)
 
 第 276 批在原版与 Web 对照 9 组 KAG 日志和解析器行为。查 `kag/comparison.json`、`kag/web-comparison.json` 的 `trace-` 记录、两份 `game-text-units*.tap` 和浏览器渡船短篇的 `ferry-pages`。待托管验证。[276 验收及第 246 批 Firefox 游戏库结果](decisions/276-kag-logging-callbacks.md)
@@ -356,7 +358,7 @@ Windows ERI 对照分两组。手工输入的结果存入 `original-eri-referenc
 
 Chromium/Firefox 套件使用 Ubuntu 24.04，WebKit 套件使用 GitHub 托管的 macOS 15。Linux runner 上的 Firefox 使用 Xvfb 虚拟显示和 Mesa 软件渲染；所有持久浏览器重开都沿用同一显示模式。套件开始前先在 Worker 中创建 WebGL2 上下文、清屏并读取像素，同时检查 JSPI；能力缺失会明确失败，避免每个场景重复超时。Chromium 和 macOS WebKit 保持 headless。Linux 作业提供 PulseAudio 虚拟输出设备，让真实 AudioContext/AudioWorklet 推进音频时钟；不替换页面的音频 API。WebKit 保留 DOM/网络 trace 和失败截图，关闭会明显拖慢协议操作的连续截图采集。
 
-Playwright 1.63 的 Linux WebKit 在本次云端检查中不能创建 Worker WebGL2，即使使用 Xvfb 也失败。其上游版本的 [OffscreenCanvas 创建路径](https://github.com/WebKit/WebKit/blob/4d05d732e5a84f32675bef4cc135a2e7a9269a87/Source/WebCore/html/OffscreenCanvas.cpp) 受 `allowWebGLInWorkers` 控制，[Cocoa 配置](https://github.com/WebKit/WebKit/blob/4d05d732e5a84f32675bef4cc135a2e7a9269a87/Source/WTF/wtf/PlatformEnableCocoa.h) 启用了该能力。因此 WebKit 图形和持久场景放在 macOS 上验证；不需要渲染的直接 WASM 探测仍覆盖 Linux WebKit。这不表示 Linux GTK WebKit 可以运行当前播放器。
+Playwright 1.63 的 Linux WebKit 在本次云端检查中不能创建 Worker WebGL2，即使使用 Xvfb 也失败。其上游版本的 [OffscreenCanvas 创建路径](https://github.com/WebKit/WebKit/blob/4d05d732e5a84f32675bef4cc135a2e7a9269a87/Source/WebCore/html/OffscreenCanvas.cpp) 受 `allowWebGLInWorkers` 控制，[Cocoa 配置](https://github.com/WebKit/WebKit/blob/4d05d732e5a84f32675bef4cc135a2e7a9269a87/Source/WTF/wtf/PlatformEnableCocoa.h) 启用了该能力。完整 WebKit 图形和持久化场景放在 macOS 上验证。直接 WASM 探测继续覆盖 Linux WebKit。第 278 批新增的 Linux WebKit 播放器检查单独记录软件绘制结果，原有 GPU 探测和历史缺测记录保留。
 
 第 229 批起，[Playwright 分片](https://playwright.dev/docs/test-sharding)按下表分配给独立的 GitHub 托管 runner。一次推送仍只发起一批。普通和游戏库作业上限为 75 分钟，PWA 为 45 分钟。保持文件内顺序，未开启 `fullyParallel`。分组的用例数和耗时可能不同。任何一组失败都不会取消其他组，汇总作业要求全部成功。
 

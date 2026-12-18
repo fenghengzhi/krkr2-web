@@ -3,7 +3,6 @@ import { createProgram, type GpuProgram } from './program.ts'
 import { PrimarySurface } from './primary-surface.ts'
 
 export class WebGLRenderer implements Renderer {
-  private readonly gl: WebGL2RenderingContext
   private program?: GpuProgram
   private primary?: PrimarySurface
   private status: RendererStatus = { state: 'lost', generation: 0 }
@@ -18,10 +17,7 @@ export class WebGLRenderer implements Renderer {
   private readonly restored = () => {
     if (!this.disposed) this.rebuild()
   }
-  constructor(private readonly canvas: OffscreenCanvas) {
-    const gl = canvas.getContext('webgl2', { alpha: false, antialias: false })
-    if (!gl) throw new Error('WebGL2 in OffscreenCanvas is required')
-    this.gl = gl
+  constructor(private readonly canvas: OffscreenCanvas, private readonly gl: WebGL2RenderingContext) {
     canvas.addEventListener('webglcontextlost', this.lost)
     canvas.addEventListener('webglcontextrestored', this.restored)
     this.rebuild()

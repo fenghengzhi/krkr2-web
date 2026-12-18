@@ -1413,7 +1413,7 @@ jobs:
         run: |
           node --import tsx --test --test-concurrency=2 --test-reporter=tap \
             tests/conformance/draw-devices.test.ts tests/conformance/window-surfaces.test.ts \
-            tests/conformance/draw-device-geometry.test.ts \
+            tests/conformance/draw-device-geometry.test.ts tests/conformance/software-frame.test.ts \
             tests/conformance/window-renderers.test.ts tests/conformance/window-gpu-pool.test.ts \
             tests/conformance/window-geometry.test.ts tests/integration/window-draw-device.test.ts \
             tests/integration/draw-options.test.ts | tee out/ci/game-drawing-options.tap
@@ -2069,11 +2069,11 @@ jobs:
           retention-days: 90
 
   runtime:
-    name: Direct runtime / three browsers
+    name: ${{ inputs.runtime-only && 'Direct runtime / three browsers' || 'Direct runtime / three browsers and software Windows / Linux WebKit' }}
     if: ${{ !inputs.node-only }}
     needs: build
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: ${{ inputs.runtime-only && 15 || 25 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -2097,6 +2097,33 @@ jobs:
           path: |
             out/ci/
             out/verification/vm-console/
+          retention-days: 90
+      # Supplement the GPU matrix on the runner that already has Linux WebKit.
+      # Keep the normal macOS WebKit capability checks and direct VM evidence.
+      - name: Exercise software Windows and unmodified games on Linux WebKit
+        if: ${{ !cancelled() && !inputs.runtime-only && steps.prepare.outcome == 'success' }}
+        timeout-minutes: 12
+        env:
+          KRKR_TEST_BROWSER: webkit
+          KRKR_TEST_SUITE: software-windows
+          LIBGL_ALWAYS_SOFTWARE: '1'
+          PLAYWRIGHT_JSON_OUTPUT_NAME: out/verification/software-windows/linux-webkit.json
+        run: |
+          mkdir -p out/verification/software-windows
+          npx playwright test -c playwright.config.ts --project=webkit --workers=1 \
+            --reporter=list,json,github,./tests/helpers/hosted-browser-reporter.ts \
+            tests/browser/software-renderer.spec.ts tests/browser/player.spec.ts \
+            tests/browser/graphics.spec.ts tests/browser/blending.spec.ts \
+            tests/browser/kag-notifications.spec.ts 2>&1 | tee out/verification/software-windows/linux-webkit.log
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: ${{ always() && !inputs.runtime-only }}
+        with:
+          name: software-window-results
+          path: |
+            out/ci/build-info.json
+            out/ci/browser-events.jsonl
+            out/verification/software-windows/
+            test-results/
           retention-days: 90
 
   compatibility:

@@ -1,5 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { SoftwareWindowPool } from '../../src/backends/render/software-window-pool.ts'
 import { BrowserWindowSurfaces } from '../../src/player/window-surfaces.ts'
 import { WorkerWindowSurfaces } from '../../src/workers/window-surfaces.ts'
 import type { FrameLayer, FrameProjection, Renderer, RendererStatus } from '../../src/engine/ports/graphics.ts'
@@ -983,4 +984,119 @@ test('worker disposal retains both backend cleanup errors while retiring all sur
   assert.equal(port.listeners.size, 0)
   port.receive(attach(3))
   assert.equal(worker.getStatuses().size, 0)
+})
+
+class SoftwareCanvas extends EventTarget {
+  width = 1
+  height = 1
+  lost = false
+  queryLoss = true
+  fail = false
+  commits = 0
+  last: number[] = []
+  get handle() { return this as unknown as OffscreenCanvas }
+  getContext(name: string) {
+    assert.equal(name, '2d')
+    return {
+      isContextLost: this.queryLoss ? () => this.lost : undefined,
+      createImageData: (width: number, height: number) => ({ width, height, data: new Uint8ClampedArray(width * height * 4) }),
+      putImageData: (image: ImageData, x: number, y: number) => {
+        if (this.fail) throw new Error('Cannot commit software frame')
+        assert.deepEqual([x, y, image.width, image.height], [0, 0, this.width, this.height])
+        this.last = [...image.data]
+        this.commits++
+      },
+    }
+  }
+}
+
+test('software Windows keep independent frames, replay after loss and retry failures without changing surface identity', async () => {
+  const port = new FakePort(), pool = new SoftwareWindowPool()
+  const worker = new WorkerWindowSurfaces(port.port, 7, { createRenderer: canvas => pool.attach(canvas) })
+  const first = new SoftwareCanvas(), second = new SoftwareCanvas()
+  const scene = (channel: number): FrameLayer[] => {
+    const area = { width: 2, height: 1, x: 0, y: 0 }
+    return [{ ...area, id: 3, type: 1, revision: 1, source: area, clip: area, opacity: 1,
+      pixels: { width: 2, height: 1, data: Uint8Array.of(channel, 1, 2, 0, 3, 4, channel, 0) } }]
+  }
+  const color = (channel: number) => [channel, 1, 2, 255, 3, 4, channel, 255]
+  try {
+    worker.openWindow(1)
+    worker.openWindow(2)
+    const waiting = [worker.waitWindowReady(1).promise, worker.waitWindowReady(2).promise]
+    assert.equal(worker.present(scene(5), 2, 1, 1), false)
+    port.receive({ ...attach(1), canvas: first.handle })
+    port.receive({ ...attach(2), canvas: second.handle })
+    await Promise.all(waiting)
+    assert.equal(worker.present(scene(42), 2, 1, 2), true)
+    assert.deepEqual(first.last, color(5))
+    assert.deepEqual(second.last, color(42))
+    first.lost = true
+    const loss = new Event('contextlost', { cancelable: true })
+    first.dispatchEvent(loss)
+    assert.equal(loss.defaultPrevented, false)
+    assert.equal(worker.getStatus(1)?.state, 'lost')
+    assert.equal(worker.present(scene(21), 2, 1, 2), true)
+    const before = first.commits
+    worker.retry(1)
+    assert.equal(first.commits, before)
+    first.lost = false
+    first.dispatchEvent(new Event('contextrestored'))
+    assert.equal(worker.getStatus(1)?.state, 'ready')
+    assert.equal(first.commits, before + 1)
+    assert.deepEqual(first.last, color(5))
+    first.fail = true
+    assert.equal(worker.present(scene(99), 2, 1, 1), false)
+    assert.equal(worker.getStatus(1)?.state, 'failed')
+    assert.deepEqual(first.last, color(5))
+    first.fail = false
+    worker.retry(1)
+    assert.equal(worker.getStatus(1)?.state, 'ready')
+    assert.deepEqual(first.last, color(99))
+    worker.recreateWindow(1)
+    assert.equal(worker.windowSurfaceEpoch(1), 1)
+    assert.deepEqual(first.last, color(99))
+    assert.deepEqual(second.last, color(21))
+    worker.closeWindow(1)
+    const committed = first.commits
+    first.dispatchEvent(new Event('contextrestored'))
+    assert.equal(first.commits, committed)
+    assert.deepEqual([first.width, first.height], [0, 0])
+    assert.equal(worker.present(scene(17), 2, 1, 2), true)
+    assert.deepEqual(second.last, color(17))
+  } finally { worker.dispose(); pool.dispose() }
+  assert.deepEqual([second.width, second.height], [0, 0])
+  assert.equal(port.closed, 1)
+  assert.throws(() => pool.attach(first.handle), /disposed/)
+})
+
+test('missing 2D output remains retryable on a new canvas and only an attached software Window is announced', async () => {
+  let notices = 0
+  const port = new FakePort(), pool = new SoftwareWindowPool(() => { notices++ })
+  const worker = new WorkerWindowSurfaces(port.port, 7, { createRenderer: canvas => pool.attach(canvas) })
+  const canvas = new SoftwareCanvas()
+  canvas.queryLoss = false
+  try {
+    worker.openWindow(1)
+    const waiting = worker.waitWindowReady(1)
+    port.receive({ ...attach(1), canvas: { getContext: () => null } })
+    assert.equal(worker.getStatus(1)?.state, 'failed')
+    assert.match(worker.getStatus(1)?.message ?? '', /OffscreenCanvas 2D/)
+    assert.equal(notices, 0)
+    worker.retry(1)
+    assert.equal(worker.windowSurfaceEpoch(1), 2)
+    port.receive({ ...attach(1, 1), canvas: canvas.handle })
+    assert.equal(canvas.commits, 0)
+    port.receive({ ...attach(1, 2), canvas: canvas.handle })
+    await waiting.promise
+    assert.equal(worker.getStatus(1)?.state, 'ready')
+    assert.deepEqual(canvas.last, [8,10,15,255])
+    canvas.dispatchEvent(new Event('contextlost'))
+    worker.retry(1)
+    assert.equal(worker.getStatus(1)?.state, 'lost')
+    canvas.dispatchEvent(new Event('contextrestored'))
+    assert.equal(worker.getStatus(1)?.state, 'ready')
+    worker.recreateWindow(1)
+    assert.equal(notices, 1)
+  } finally { worker.dispose(); pool.dispose() }
 })

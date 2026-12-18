@@ -1,4 +1,4 @@
-import { EngineSession } from '../engine/session.ts'
+import { EngineSession, type EngineEvent } from '../engine/session.ts'
 import { TjsWasmRuntime } from '../backends/script/tjs-wasm/runtime.ts'
 import type {
   ModuleFactory,
@@ -51,6 +51,10 @@ export function createSession(request: InitializeRequest, project?: GameProject,
   if (dataPath !== undefined) arguments_.set('-datapath', dataPath)
   if (jpegPrecision !== undefined) arguments_.set('-jpegdec', jpegPrecision)
   let sequence = 0
+  const event = (entry: EngineEvent) => {
+    const message: SessionEvent = { ...entry, generation: request.generation, sequence: ++sequence }
+    request.events.postMessage(message)
+  }
   const archives = createSessionArchiveReader(distribution, encodings.zipEncoding)
   const session: EngineSession = new EngineSession({
     archives,
@@ -69,7 +73,9 @@ export function createSession(request: InitializeRequest, project?: GameProject,
     windowGeometry: request.geometry ? new PortWindowGeometry(request.geometry, request.generation) : undefined,
     arguments: arguments_,
     yieldToHost: () => new Promise((resolve) => setTimeout(resolve, 0)),
-    renderer: new WorkerWindowSurfaces(request.surfaces, request.generation),
+    renderer: new WorkerWindowSurfaces(request.surfaces, request.generation, {
+      onSoftwareRendering: () => event({ type: 'log', level: 'info', text: 'WebGL2 输出不可用，使用 Canvas 2D 软件绘制。' }),
+    }),
     graphics: new BrowserGraphics(() =>
       loadFontKernel(new URL('../' + fontManifestFile, request.manifestUrl).href, session.control),
     ),
@@ -96,14 +102,7 @@ export function createSession(request: InitializeRequest, project?: GameProject,
       ? new PortClipboardBackend(request.clipboard, request.generation)
       : undefined,
     help: request.help ? new PortHelpBackend(request.help, request.generation) : undefined,
-    event: (event) => {
-      const message: SessionEvent = {
-        ...event,
-        generation: request.generation,
-        sequence: ++sequence,
-      }
-      request.events.postMessage(message)
-    },
+    event,
     async createRuntime(handler, control, options) {
       const controller = new AbortController()
       const unsubscribe = control.onCancel(() => controller.abort())

@@ -6,6 +6,7 @@ import type {
   RendererStatus,
 } from '../engine/ports/graphics.ts'
 import { WindowRendererRegistry } from '../backends/render/window-renderers.ts'
+import { SoftwareWindowPool } from '../backends/render/software-window-pool.ts'
 import { WindowGpuPool } from '../backends/render/webgl2/window-pool.ts'
 import {
   hasWindowSurfaceIdentity,
@@ -16,6 +17,7 @@ import {
 
 export interface WorkerWindowSurfacesOptions {
   maxWindows?: number
+  onSoftwareRendering?(): void
   /** A factory owns any partial GPU resources it creates before throwing. */
   createRenderer?(canvas: OffscreenCanvas, identity: WindowSurfaceIdentity): Renderer
 }
@@ -287,7 +289,7 @@ export class WorkerWindowSurfaces implements Renderer {
   private readonly windows = new Map<number, DeferredWindowRenderer>()
   private readonly renderers: WindowRendererRegistry
   private readonly owned = new WeakSet<Renderer>()
-  private gpu?: WindowGpuPool
+  private pool?: WindowGpuPool | SoftwareWindowPool
   private disposed = false
 
   windowSurfaceEpoch(windowId: number): number | undefined {
@@ -301,7 +303,10 @@ export class WorkerWindowSurfaces implements Renderer {
   ) {
     if (!Number.isSafeInteger(generation) || generation < 1)
       throw new RangeError('Surface session generation must be a positive safe integer')
-    const create = options.createRenderer ?? ((canvas) => (this.gpu ??= new WindowGpuPool()).attach(canvas))
+    const create = options.createRenderer ?? ((canvas) => {
+      this.pool ??= WindowGpuPool.create() ?? new SoftwareWindowPool(options.onSoftwareRendering)
+      return this.pool.attach(canvas)
+    })
     this.renderers = new WindowRendererRegistry((windowId) => {
       const renderer = new DeferredWindowRenderer(
         { generation, windowId, surfaceEpoch: 1 },
@@ -374,7 +379,7 @@ export class WorkerWindowSurfaces implements Renderer {
     this.port.removeEventListener('message', this.receive)
     const errors: unknown[] = []
     try { this.renderers.dispose() } catch (error) { errors.push(error) }
-    try { this.gpu?.dispose() } catch (error) { errors.push(error) }
+    try { this.pool?.dispose() } catch (error) { errors.push(error) }
     this.windows.clear()
     try { this.port.close() } catch (error) { errors.push(error) }
     if (errors.length === 1) throw errors[0]

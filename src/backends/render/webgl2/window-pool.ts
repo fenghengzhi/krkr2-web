@@ -14,9 +14,20 @@ export class WindowGpuPool {
   private retrying = false
   private disposed = false
 
+  /** Select a backend once, before transferring any Window into a drawing
+   * mode. A lost context or failed shader must keep its normal retry path. */
+  static create(): WindowGpuPool | undefined {
+    const canvas = new OffscreenCanvas(1, 1)
+    if (typeof canvas.transferToImageBitmap !== 'function') return
+    let gl: WebGL2RenderingContext | null
+    try { gl = canvas.getContext('webgl2', { alpha: false, antialias: false }) }
+    catch { return }
+    if (gl) return new WindowGpuPool(canvas, new WebGLRenderer(canvas, gl))
+  }
+
   constructor(
-    private readonly canvas: OffscreenCanvas = new OffscreenCanvas(1, 1),
-    private readonly renderer: Renderer & { releasePrimary?(): void } = new WebGLRenderer(canvas),
+    private readonly canvas: OffscreenCanvas,
+    private readonly renderer: Renderer & { releasePrimary?(): void },
   ) {
     this.unsubscribe = renderer.subscribe?.((status) => this.changed(status))
   }

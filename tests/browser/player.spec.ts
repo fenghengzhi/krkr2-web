@@ -7,15 +7,9 @@ for (const backend of ['asyncify', 'jspi']) {
     const errors: string[] = []
     page.on('pageerror', (error) => errors.push(error.message))
     await page.goto(`/?backend=${backend}`)
-    const capabilities = await page.evaluate(() => ({
-      jspi: 'Suspending' in WebAssembly && 'promising' in WebAssembly,
-      webgl: !!new OffscreenCanvas(1, 1).getContext('webgl2'),
-    }))
-    test.skip(
-      !capabilities.webgl,
-      'OffscreenCanvas WebGL2 is unavailable in this browser environment',
-    )
-    test.skip(backend === 'jspi' && !capabilities.jspi, 'JSPI is not implemented by this browser')
+    // An unavailable WebGL2 context must still run through software presentation.
+    test.skip(backend === 'jspi' && !await page.evaluate(() =>
+      'Suspending' in WebAssembly && 'promising' in WebAssembly), 'JSPI is not implemented by this browser')
     await page.getByRole('button', { name: '运行示例' }).click()
     await expect(page.locator('#logs')).toContainText('会话就绪')
     await expect(page.locator('#runtime-info')).toContainText(backend.toUpperCase())
