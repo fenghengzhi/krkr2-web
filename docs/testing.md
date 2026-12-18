@@ -2,6 +2,8 @@
 
 本项目的测试和可执行验证探测统一在 GitHub 托管 runner 上运行。本地只进行开发与代码检查，不运行 Node 测试、Playwright、专项探测或 `npm run check`，也不使用本机 self-hosted runner。
 
+第 265 批用 `game-split-saves-and-disc-audio.tap` 检查同一游戏备份的精确路径、分块处理、取消和多标签页容量冲突。浏览器用真实文件选择器恢复进度，游戏库重开后检查 KAG 章节、图鉴和笔记。另在停止过场时记录尚未提交的换轨请求。[265 验收和第 244 批已发布的结果](decisions/265-backup-restore-and-cutscene-stop.md)
+
 第 264 批在 `udf-vat-reference/session-201` 留存 Linux 制盘镜像、目录摘要和两种封装的逐文件比对。在 `game-recorded-chapters.tap` 检查旧包引用、跨区段取数、备用目录和分支读档。游戏库保留停机前的页面状态和日志。[264 验收和第 243 批游戏库失败](decisions/264-multisession-udf-games.md)
 
 第 263 批用 23 个短片检查 Windows Media 和 QuickTime 颜色描述的适用边界。八个独立 XP3 场景核对实际影片、游戏读回和两张图层。另按 WMV1、VC-1 的画面时间重放暂停定位次序，保留 KAG 转场失败时的首屏。[263 验收和第 243 批逐项记录](decisions/263-windows-quicktime-color-and-paused-seeks.md)

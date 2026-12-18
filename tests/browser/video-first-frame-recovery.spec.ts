@@ -29,7 +29,7 @@ for (const path of ['recover', 'replay', 'rebuild'] as const) {
     const gate = () => page.evaluate(() => {
       const gate = (window as unknown as FirstFrameRecoveryWindow).firstFrameRecoveryGate
       return { attempts: gate.attempts, ends: gate.ends, frames: gate.frames, seeks: gate.seeks, replayRegistrations: gate.replayRegistrations,
-        blockedRewinds: gate.blockedRewinds, pending: gate.pending(), progress: gate.progress }
+        blockedRewinds: gate.blockedRewinds, pending: gate.pending(), progress: gate.progress, stop: gate.stop }
     })
     try {
       game = await launchWindowAttention(page, backend, binary, videoFirstFrameRecoverySource(replay, rebuild),
@@ -37,9 +37,12 @@ for (const path of ['recover', 'replay', 'rebuild'] as const) {
           buffer: readFileSync(resolve('out/verification/video-tracks/numbered-multitrack.mp4')) }], true)
       await expect(page.getByText('cutscene-recovery-ready', { exact: true })).toBeVisible()
       const surface = game.surface('Cutscene recovery'), canvas = surface.locator('canvas[data-window-id]'),
-        capture = async () => {
+        collect = async () => {
           const value = await captureHandoff(page, surface, (readback) => pixels.push(readback))
           pixels.push(value)
+          return value
+        },
+        checkImage = (value: Awaited<ReturnType<typeof collect>>) => {
           expect(value.media.paused).toBe(true); expect(value.media.seeking).toBe(false)
           expect(value.production?.pixels).toEqual(value.reads.cpu)
           expect(value.reads.cpuRepeated).toEqual(value.reads.cpu)
@@ -53,7 +56,7 @@ for (const path of ['recover', 'replay', 'rebuild'] as const) {
             expect(painted).toEqual(value.reads.cpu)
           }
           return value
-        }, before = await capture()
+        }, capture = async () => checkImage(await collect()), before = await capture()
       expect((await gate()).attempts).toEqual([])
       const modes: RecoveryMode[] = rebuild ? ['rebuild'] : replay ? ['replay'] : ['recover', 'denied', 'cancel']
       if (replay) expect(before.media.position).toBe(0)
@@ -62,31 +65,44 @@ for (const path of ['recover', 'replay', 'rebuild'] as const) {
           ;(window as unknown as FirstFrameRecoveryWindow).firstFrameRecoveryGate.arm = mode
         }, mode)
         await canvas.click({ position: { x: 80, y: 65 } })
-        await expect.poll(async () => (await gate()).attempts.length).toBe(round + 1)
+        if (mode === 'cancel') {
+          // Wait for the first actual post-play rVFC, not the preload
+          // callback. Avoid a long polling interval on the moving decoder.
+          await expect.poll(async () => (await gate()).frames.some(frame =>
+            frame.mode === 'cancel' && frame.phase === 'warmup'), { intervals: [25] }).toBe(true)
+        } else await expect.poll(async () => (await gate()).attempts.length).toBe(round + 1)
         const attempt = (await gate()).attempts[round]!
         expect(attempt.mode).toBe(mode); expect(attempt.private).toBe(true); expect(attempt.muted).toBe(true)
         expect(attempt.gains).toEqual([0, 0]); expect(attempt.oldTime).toBe(before.media.position)
         const finished = page.getByText(`cutscene-recovered:${round}:pause:${replay ? 0 : 10}`, { exact: true })
         if (mode !== 'recover' && mode !== 'rebuild') {
           await expect(finished).toHaveCount(0)
-          const held = await capture()
+          // Capture the live picture and both graphs, then issue Stop before
+          // comparing large pixel arrays. The browser keeps decoding while
+          // the test runner processes these arrays and may replace a stalled
+          // decoder during that time.
+          const [held, audio] = await Promise.all([collect(), observeVideoAudioChannels(page)])
+          if (mode === 'cancel') {
+            await page.locator('#stop').press('Enter')
+            await game.waitForStopped()
+            await page.evaluate(() => (window as unknown as FirstFrameRecoveryWindow).firstFrameRecoveryGate.late())
+          }
+          const observed = await gate()
+          observations.push({ phase: mode, gate: observed, audio })
+          checkImage(held)
           expect(held.media).toEqual(before.media); expect(held.paint).toEqual(before.paint)
           expect(held.screen).toEqual(before.screen)
-          const audio = await observeVideoAudioChannels(page)
           expect(audio.graphs).toHaveLength(2); expect(audio.errors).toEqual([])
           for (const graph of audio.graphs) for (const channel of graph.output) expect(channel.peak).toBe(0)
-          observations.push({ phase: mode, gate: await gate(), audio })
-        }
-        if (mode === 'cancel') {
-          // Keep the real warmup frame outstanding, then use the actual Stop
-          // control while the game's public selectAudioStream call is pending.
-          await expect.poll(async () => (await gate()).frames.some((frame) => frame.mode === 'cancel')).toBe(true)
-          await page.locator('#stop').press('Enter')
-          await game.waitForStopped()
-          await page.evaluate(() => (window as unknown as FirstFrameRecoveryWindow).firstFrameRecoveryGate.late())
-          await expect(page.locator('video,.video-presentation-surface')).toHaveCount(0)
-          expect((await gate()).pending).toBe(0)
-          break
+          if (mode === 'cancel') {
+            expect(observed.stop).toMatchObject({ trusted: true, pending: 1, private: true, muted: true,
+              warmup: true, source: attempt.source, oldTime: before.media.position })
+            expect(observed.stop!.at).toBeGreaterThanOrEqual(attempt.at)
+            expect(observed.pending).toBe(0)
+            await expect(finished).toHaveCount(0)
+            await expect(page.locator('video,.video-presentation-surface')).toHaveCount(0)
+            break
+          }
         }
         if (mode === 'denied') {
           await expect.poll(async () => (await gate()).frames.some((frame) => frame.mode === 'denied')).toBe(true)

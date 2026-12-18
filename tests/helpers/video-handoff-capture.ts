@@ -141,13 +141,21 @@ export async function captureHandoff(page: Page, surface: Locator,
     return { x: box.x, y: box.y, width: box.width, height: box.height,
       viewportWidth: innerWidth, viewportHeight: innerHeight, dpr: devicePixelRatio }
   })
-  const samples = await canvas.evaluate((node) => {
+  const payload = await canvas.evaluate((node) => {
     const canvas = node as HTMLCanvasElement,
       video = document.querySelector<HTMLVideoElement>(`video[data-video-id][data-window-id="${canvas.dataset.windowId}"]`)
     if (!video || video.readyState < 2 || !video.paused || video.seeking)
       throw new Error('Handoff capture requires the real paused, decoded video')
-    return (window as unknown as ProbeWindow).handoffReadbacks.capture(video, canvas)
+    // A protocol object per channel took about a second to transfer for
+    // a 64 x 48 picture and its Layer readbacks. Serialize all integers in
+    // one string. No sampling, rounding or image encoding is involved.
+    const sample = (window as unknown as ProbeWindow).handoffReadbacks.capture(video, canvas)
+    if (!Number.isFinite(sample.media.position) ||
+        (sample.production && (!Number.isFinite(sample.production.position) || !Number.isFinite(sample.production.at))))
+      throw new Error('Non-finite media clock in paused handoff')
+    return JSON.stringify(sample)
   })
+  const samples = JSON.parse(payload) as ReturnType<HandoffProbe['capture']>
   // Preserve completed raw observations even if the independent compositor
   // screenshot fails. This callback never runs inside the browser or VM.
   onReadbacks?.(samples)

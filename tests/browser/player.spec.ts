@@ -70,15 +70,70 @@ for (const backend of ['asyncify', 'jspi'])
     await expect(page.locator('#logs')).toContainText('persistent-count=2')
     await expect(page.locator('#evaluate')).toBeEnabled()
     await page.locator('#pause').click()
-    await page
-      .locator('#save-file')
-      .setInputFiles({ name: 'backup.json', mimeType: 'application/json', buffer: backup })
+    // The Worker acknowledges Pause asynchronously. Use the real picker
+    // so the file belongs to the confirmed pause of this game.
+    const picker = page.waitForEvent('filechooser')
+    await page.locator('#import-saves').click()
+    const chooser = await picker
+    expect(await chooser.element().getAttribute('id')).toBe('save-file')
+    await chooser.setFiles({ name: 'backup.json', mimeType: 'application/json', buffer: backup })
     await expect(page.locator('#logs')).toContainText('存档已导入')
     await page.locator('#pause').click()
     await page.locator('#expression').fill('[].load("savedata/counter.txt")[0]')
     await page.locator('#evaluate').click()
     await expect(page.locator('#logs p span').last()).toHaveText('1')
+    await page.locator('#stop').click()
+    await expect(page.locator('#status')).toHaveText('待机')
+    await page.reload()
+    await page.locator('#files').setInputFiles(file)
+    await expect(page.locator('#logs')).toContainText('persistent-count=2')
+    await expect(page.locator('#logs .error')).toHaveCount(0)
   })
+
+test('retired file chooser events cannot apply a backup or cancel the next pause’s choice', async ({ page }) => {
+  await page.goto('/')
+  const script = 'System.exitOnNoWindowStartup=false; ["latest"].save("savedata/route.txt","utf-8"); Debug.message("route-ready");'
+  await page.locator('#files').setInputFiles({ name: 'startup.tjs', mimeType: 'text/plain', buffer: Buffer.from(script) })
+  await expect(page.getByText('route-ready', { exact: true })).toBeVisible()
+  const button = page.locator('#import-saves'), pause = page.locator('#pause')
+  const choose = async () => {
+    const pending = page.waitForEvent('filechooser')
+    await button.click()
+    return pending
+  }
+  const exportFiles = async () => {
+    const pending = page.waitForEvent('download')
+    await page.locator('#export-saves').click()
+    const download = await pending
+    return JSON.parse((await readFile((await download.path())!)).toString()) as {
+      gameId: string; files: Array<{ path: string; base64: string }>
+    }
+  }
+  const first = await exportFiles()
+  const input = (path: string) => ({ name: 'route.json', mimeType: 'application/json',
+    buffer: Buffer.from(JSON.stringify({ ...first, files: [{ path, base64: 'Bw==' }] })) })
+  await pause.click()
+  await expect(button).toBeEnabled()
+  // An unsolicited input event, even during a pause, has no owner.
+  await page.locator('#save-file').setInputFiles(input('savedata/unsolicited'))
+  expect(await exportFiles()).toEqual(first)
+  const old = await choose()
+  await pause.click()
+  await expect(page.locator('#status')).toHaveText('运行中')
+  await pause.click()
+  const fresh = await choose()
+  // Deliver a late cancellation from the old input while the second chooser
+  // is live. The file for the current pause still goes through the real picker.
+  await old.element().evaluate(input => input.dispatchEvent(new Event('cancel', { bubbles: true })))
+  await fresh.setFiles(input('savedata/restored'))
+  await expect(page.locator('#logs p span').filter({ hasText: /^存档已导入/ })).toHaveCount(1)
+  const after = await exportFiles()
+  expect(after.files).toHaveLength(first.files.length + 1)
+  expect(after.files).toEqual(expect.arrayContaining([...first.files, { path: 'savedata/restored', base64: 'Bw==' }]))
+  await expect(page.locator('#logs .error')).toHaveCount(0)
+  await page.locator('#stop').click()
+  await expect(page.locator('#status')).toHaveText('待机')
+})
 
 test('a missing startup script reports a useful error and allows recovery', async ({ page }) => {
   await page.goto('/')

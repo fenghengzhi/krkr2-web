@@ -17,7 +17,7 @@ export interface SaveDirectoryEntry { name: string; size: number; read(): Promis
 export async function readNativeSaveBlobs(files: readonly { path: string; blob: Blob }[],
   active: () => void = () => {}): Promise<SaveFile[]> {
   return readEntries(files.map(({ path, blob }) => ({ name: path, size: blob.size,
-    read: async () => new Uint8Array(await blob.arrayBuffer()) })), checkpoint(active))
+    read: async () => new Uint8Array(await blob.arrayBuffer()) })), saveCheckpoint(active))
 }
 
 function validateEntries(entries: readonly { name: string; size: number }[]): void {
@@ -31,7 +31,7 @@ function validateEntries(entries: readonly { name: string; size: number }[]): vo
   validateNativeSavePaths(entries.map((entry) => entry.name))
 }
 
-function checkpoint(active: () => void): Check {
+export function saveCheckpoint(active: () => void): Check {
   let deadline = performance.now() + 8
   return async () => {
     active()
@@ -60,7 +60,7 @@ async function readEntries(entries: SaveDirectoryEntry[], check: Check): Promise
 // An item is identified by its ordinal in this one directory view. Matching
 // by a folded filename here would silently select both SLOT.BMP and slot.bmp.
 // The complete selected batch is still validated before the first read.
-function fileSelection(entries: SaveDirectoryEntry[], check: Check) {
+export function createSaveSelection(entries: SaveDirectoryEntry[], read: (selected: SaveDirectoryEntry[]) => Promise<SaveFile[]>) {
   const flags = new Uint8Array(entries.length)
   let count = 0, size = 0n
   const total = entries.reduce((sum, entry) => sum + BigInt(entry.size), 0n)
@@ -85,18 +85,18 @@ function fileSelection(entries: SaveDirectoryEntry[], check: Check) {
     },
     read() {
       // Capture the set before any checkpoint can suspend for a UI event.
-      return readEntries(entries.filter((_, index) => flags[index]), check)
+      return read(entries.filter((_, index) => flags[index]))
     },
   }
 }
 
-export type SaveFileSelection = ReturnType<typeof fileSelection>
+export type SaveFileSelection = ReturnType<typeof createSaveSelection>
 
 /** Both desktop archives and browser backups offer explicit, data-relative
  * subtree selection. No decoding or writes happen during directory browsing. */
 export function createSaveDirectory(name: string, entries: readonly SaveDirectoryEntry[], active: () => void,
   windowsPaths = false) {
-  const check = checkpoint(active), key = (path: string) => windowsPaths ? path.toLowerCase() : path
+  const check = saveCheckpoint(active), key = (path: string) => windowsPaths ? path.toLowerCase() : path
   const relativeTo = (prefix: string): ((path: string) => string | undefined) => {
     if (!windowsPaths) return path => path.startsWith(prefix) ? path.slice(prefix.length) : undefined
     if (prefix && !prefix.endsWith('/')) throw new Error('请选择备份中的目录')
@@ -141,7 +141,7 @@ export function createSaveDirectory(name: string, entries: readonly SaveDirector
       }
       return { children: [...children.values()].sort(), count, size, fits: count > 0 && count <= MAX_SAVE_FILES && size <= MAX_SAVE_BYTES }
     },
-    select(prefix: string) { return fileSelection(contents(prefix), check) },
+    select(prefix: string) { return createSaveSelection(contents(prefix), files => readEntries(files, check)) },
     async read(prefix: string) { return readEntries(contents(prefix), check) },
   }
 }
@@ -163,7 +163,7 @@ export function isNativeSaveZipSelection(names: readonly string[]): boolean {
  * All volumes remain ranged. The save limits and full member CRCs apply to
  * the selected subtree, including members crossing physical disk boundaries. */
 export async function openNativeSaveZip(input: File | readonly File[], active: () => void, zipEncoding?: ZipNameEncoding) {
-  const check = checkpoint(active)
+  const check = saveCheckpoint(active)
   const files = 'name' in input ? [input] : [...input]
   if (!files.length || files.length > MAX_SAVE_FILES) throw new Error('请选择一套完整的存档 ZIP 分卷')
   const parts = files.map(file => {
@@ -189,7 +189,7 @@ export async function openNativeSaveZip(input: File | readonly File[], active: (
 /** Data-directory-relative files, containing their original bytes. */
 export async function readNativeSaves(files: readonly File[], folder: boolean,
   active: () => void = () => {}, zipEncoding?: ZipNameEncoding): Promise<SaveFile[]> {
-  const check = checkpoint(active)
+  const check = saveCheckpoint(active)
   await check()
   if (!folder && isNativeSaveZipSelection(files.map(file => file.name))) {
     if (files.reduce((size, file) => size + file.size, 0) > maxNativeSaveArchiveBytes)
@@ -217,7 +217,7 @@ export async function writeNativeSaves(files: readonly SaveFile[], active: () =>
   validateEntries(files.map((file) => ({ name: file.path, size: file.bytes.length })))
   active()
   const snapshot = files.map(({ path, bytes }) => ({ path, bytes: Uint8Array.from(bytes) }))
-  const check = checkpoint(active), encoder = new TextEncoder()
+  const check = saveCheckpoint(active), encoder = new TextEncoder()
   const contents: BlobPart[] = [], directory: BlobPart[] = []
   let offset = 0, directoryBytes = 0
   for (const { path, bytes } of snapshot) {

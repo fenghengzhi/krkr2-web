@@ -301,6 +301,9 @@ h1 {
   max-width: 100%;
   overflow-wrap: anywhere;
 }
+#save-zip-panel label[hidden] {
+  display: none;
+}
 #choose-archive-files {
   margin: 8px 0;
 }

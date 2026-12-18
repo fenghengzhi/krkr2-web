@@ -166,7 +166,7 @@ export class SaveOverlay {
       const staged = new Map<string, Uint8Array>(), versions = new Map<string, number>()
       const plan = (stored?: SaveFile[]): SaveFile[] => {
         check?.()
-        const current = directory === undefined ? this.files : new Map(this.files)
+        const current = new Map(this.files)
         // Another tab may have saved since this game started. A still-dirty
         // local write takes precedence over that persisted snapshot.
         if (stored) for (const file of stored) {
@@ -203,14 +203,15 @@ export class SaveOverlay {
             result.copied++
           }
         }
-        if (directory !== undefined) {
-          validateNativeSavePaths(staged.keys(), current.keys())
-          for (const [path, bytes] of staged) current.set(path, bytes)
-          if (current.size > MAX_SAVE_FILES) throw new Error('合并后存档超过文件数量限制')
-          let bytes = 0
-          for (const file of current.values()) bytes += file.byteLength
-          if (bytes > MAX_SAVE_BYTES) throw new Error('合并后存档超过 64 MiB 大小限制')
-        } else this.checkBudget(staged)
+        if (directory !== undefined) validateNativeSavePaths(staged.keys(), current.keys())
+        // A restore can fit this tab and overflow the persisted game, or
+        // vice versa. Neither check should publish another tab's files.
+        for (const [path, bytes] of staged) current.set(path, bytes)
+        if (current.size > MAX_SAVE_FILES) throw new Error('合并后存档超过文件数量限制')
+        let bytes = 0
+        for (const file of current.values()) bytes += file.byteLength
+        if (bytes > MAX_SAVE_BYTES) throw new Error('合并后存档超过 64 MiB 大小限制')
+        if (stored) this.checkBudget(staged)
         this.staged = staged
         if (directory !== undefined) this.nativeTargets = new Map([...staged.keys()].map((path) => [path.toLowerCase(), path]))
         return [...batch].map(([path, bytes]) => ({ path, bytes: bytes.slice() }))
@@ -218,9 +219,9 @@ export class SaveOverlay {
       try {
         // IndexedDB commits all slots in one transaction. Only publish to the
         // running game after success; keep later ordinary writes dirty.
-        // Native ZIP, folder, and version imports use Windows filenames.
-        // Resolve their spelling against the slots present at commit time.
-        if (directory !== undefined && this.store.update) await this.store.update(plan)
+        // Resolve native filename spelling and the total size of every
+        // restore in the same transaction as the actual slot updates.
+        if (this.store.update) await this.store.update(plan)
         else {
           const batch = plan()
           if (batch.length) await this.store.commit(batch)

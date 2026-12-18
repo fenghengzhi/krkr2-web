@@ -7,7 +7,7 @@ import { isZipName } from '../formats/archive-names.ts'
 import { legacyNameEncoding, legacyNameEncodings } from '../formats/text/legacy-names.ts'
 import { zipNameEncoding, zipNameEncodings, type ZipNameEncoding } from '../formats/zip/names.ts'
 import { scriptEncoding, scriptEncodings } from '../engine/script/text-encoding.ts'
-import { encodeBackup, decodeBackup } from '../player/save-backup.ts'
+import { writeBackup, decodeBackup } from '../player/save-backup.ts'
 import type { BackendPreference, GameInput, LocalGameFile } from '../protocol/session.ts'
 import type { SessionSnapshot } from '../engine/session.ts'
 import type { DebugPanel, DebugVisibility } from '../engine/diagnostics/panels.ts'
@@ -25,6 +25,7 @@ import { createCddaSettings, parseCddaSettings, textEncodingLabels } from './cdd
 import { createLiveDiscControls } from './live-disc.ts'
 import type { CddaDisc } from '../engine/ports/cdda.ts'
 import { createSaveTransfer } from './save-transfer.ts'
+import { createSavePicker } from './save-picker.ts'
 import { createNativeSaveZipPicker } from './native-save-zip.ts'
 import { createNativeSaveDrop } from './native-save-drop.ts'
 import { createOfflinePanel } from './offline.ts'
@@ -137,7 +138,8 @@ export function mountApp(root: HTMLDivElement): void {
   let currentLaunch: { entry: string; backend: BackendPreference; directories?: readonly string[] } | undefined
   let saveJob: Player | undefined
   let saveImportOwner: Player | undefined, saveImportRevision = 0
-  let savePickerOwner: { player: Player; revision: number } | undefined
+  const savePicker = createSavePicker()
+  let pauseRequest: symbol | undefined
   let lastFiles: GameInput | undefined
   let snapshot: SessionSnapshot | undefined
   let currentCddaDiscs: readonly CddaDisc[] | undefined
@@ -280,7 +282,7 @@ export function mountApp(root: HTMLDivElement): void {
       !snapshot || ['failed', 'stopping', 'stopped'].includes(snapshot.state)
     updateMenus()
     el<HTMLButtonElement>('pause').disabled =
-      !snapshot || !['running', 'paused'].includes(snapshot.state)
+      !snapshot || !['running', 'paused'].includes(snapshot.state) || !!pauseRequest || stopRequested
     setText(
       el('pause'),
       snapshot?.userPaused ? '继续' : snapshot?.state === 'paused' ? '保持暂停' : '暂停',
@@ -291,9 +293,10 @@ export function mountApp(root: HTMLDivElement): void {
       busy || !snapshot || !['ready', 'running'].includes(snapshot.state)
     const nativeSaves = el<HTMLSelectElement>('save-format').value === 'native'
     const savesBusy = !player || busy || saveJob === player
-    const savesPaused = snapshot?.state === 'paused' && !stopRequested
+    const savesPaused = snapshot?.state === 'paused' && !stopRequested && !pauseRequest
     const importOwner = savesPaused ? player : undefined
     if (saveImportOwner !== importOwner) {
+      savePicker.invalidate()
       saveImportOwner = importOwner
       saveImportRevision++
     }
@@ -305,8 +308,8 @@ export function mountApp(root: HTMLDivElement): void {
     nativeSaveDropStatus.hidden = !nativeSaves && !nativeSaveDropStatus.textContent
     el('native-zip-options').hidden = !nativeSaves
     el<HTMLButtonElement>('export-saves').disabled = savesBusy
-    el<HTMLButtonElement>('import-saves').disabled = savesBusy || snapshot?.state !== 'paused'
-    el<HTMLButtonElement>('choose-native-save-folder').disabled = savesBusy || snapshot?.state !== 'paused'
+    el<HTMLButtonElement>('import-saves').disabled = savesBusy || !savesPaused
+    el<HTMLButtonElement>('choose-native-save-folder').disabled = savesBusy || !savesPaused
     if (snapshot)
       el('save-status').textContent =
         `${snapshot.saveFiles} 个存档文件${snapshot.pendingSaves ? `，${snapshot.pendingSaves} 个等待保存。可先导出备份。` : '，已保存到此浏览器。导入前请暂停游戏。'}`
@@ -347,6 +350,7 @@ export function mountApp(root: HTMLDivElement): void {
       previousHelp = gameHelp,
       cleanupErrors: unknown[] = []
     stopRequested = true
+    pauseRequest = undefined
     gameClipboard = undefined
     gameHelp = undefined
     clipboardSelecting = false
@@ -806,14 +810,22 @@ export function mountApp(root: HTMLDivElement): void {
   el('retry-graphics').addEventListener('click', () => {
     void player?.session.retryGraphics().catch(report)
   })
-  el('pause').addEventListener('click', () => {
-    const operation = snapshot?.userPaused ? player?.session.resume() : player?.session.pause()
-    void operation
-      ?.then((result) => {
-        acceptSnapshot(result)
-        update()
-      })
-      .catch(report)
+  el('pause').addEventListener('click', async () => {
+    const current = player, resume = snapshot?.userPaused
+    if (!current || pauseRequest || stopRequested) return
+    // Invalidate pending save choices at Resume, before the Worker can run.
+    // Do not enable import on Pause until this session acknowledges it.
+    const request = Symbol()
+    pauseRequest = request
+    update()
+    try {
+      const result = await (resume ? current.session.resume() : current.session.pause())
+      if (pauseRequest === request) acceptSnapshot(result)
+    } catch (error) {
+      if (pauseRequest === request) report(error)
+    } finally {
+      if (pauseRequest === request) { pauseRequest = undefined; update() }
+    }
   })
   const launchLocal = (files: LocalGameFile[], directory: boolean, directories?: string[]) => {
     if (directory && el<HTMLSelectElement>('project-mode').value === 'collection') {
@@ -859,12 +871,17 @@ export function mountApp(root: HTMLDivElement): void {
     })
   }
   el('clear-log').addEventListener('click', () => el('logs').replaceChildren())
-  el('save-format').addEventListener('change', update)
+  el('save-format').addEventListener('change', () => {
+    savePicker.invalidate()
+    saveImportRevision++
+    update()
+  })
   const saveTransfer = (action: (current: Player, check: () => void) => Promise<void>) => {
     const current = player, epoch = generation
     if (!current || busy || saveJob === current) return
     const valid = () => player === current && generation === epoch && !stopRequested && !current.session.isDisposed
     const check = () => { if (!valid()) throw new Error('游戏已关闭') }
+    savePicker.invalidate()
     saveJob = current
     update()
     void action(current, check).catch((error) => { if (valid()) report(error) }).finally(() => {
@@ -880,7 +897,8 @@ export function mountApp(root: HTMLDivElement): void {
   const logImport = () => log('存档已导入，请通过游戏的读档功能恢复进度')
   zipSaves = createNativeSaveZipPicker(el('native-save-zip-picker'), {
     encoding: saveZipEncoding,
-    run: (action) => saveTransfer((current, check) => action(current.session, check)),
+    picker: savePicker,
+    run: (action) => saveTransfer((current, check) => action(current.session, check, current.gameId)),
     imported: logImport,
   })
   nativeSaveDrop = createNativeSaveDrop(nativeSaveCard, {
@@ -897,7 +915,7 @@ export function mountApp(root: HTMLDivElement): void {
     saveTransfer(async (current, check) => {
       const files = await current.session.exportSaves(native ? 'data-directory' : 'all')
       check()
-      const blob = native ? await writeNativeSaves(files, check) : encodeBackup(current.gameId, files)
+      const blob = native ? await writeNativeSaves(files, check) : await writeBackup(current.gameId, files, check)
       check()
       const url = URL.createObjectURL(blob), link = document.createElement('a')
       link.href = url
@@ -908,23 +926,10 @@ export function mountApp(root: HTMLDivElement): void {
     })
   })
   const chooseSave = (id: string) => {
-    if (!player || saveImportOwner !== player) return
-    savePickerOwner = { player, revision: saveImportRevision }
-    el<HTMLInputElement>(id).click()
-  }
-  el('import-saves').addEventListener('click', () =>
-    chooseSave(el<HTMLSelectElement>('save-format').value === 'native' ? 'native-save-files' : 'save-file'))
-  el('choose-native-save-folder').addEventListener('click', () => chooseSave('native-save-folder'))
-  for (const id of ['save-file', 'native-save-files', 'native-save-folder']) {
-    const input = el<HTMLInputElement>(id)
-    input.addEventListener('cancel', () => { savePickerOwner = undefined })
-    input.addEventListener('change', () => {
-      const files = Array.from(input.files ?? []), owner = savePickerOwner
-      input.value = ''
-      savePickerOwner = undefined
-      if (!files.length || !player || saveImportOwner !== player ||
-        owner && (owner.player !== player || owner.revision !== saveImportRevision)) return
-      const selectedAt = saveImportRevision
+    const owner = player, selectedAt = saveImportRevision
+    if (!owner || saveImportOwner !== owner || saveJob === owner || busy) return
+    savePicker.choose(el<HTMLInputElement>(id), files => {
+      if (saveImportOwner !== owner || selectedAt !== saveImportRevision) return
       // Desktop backups commonly wrap the original savedata directory in
       // one or more folders. Inspect the actual directory once: flat archives
       // keep direct import, while a wrapped backup offers a data-relative root.
@@ -943,7 +948,9 @@ export function mountApp(root: HTMLDivElement): void {
         try {
           active()
           const native = id !== 'save-file'
-          const entries = native ? await readNativeSaves(files, id === 'native-save-folder', active, saveZipEncoding()) : await decodeBackup(current.gameId, files[0]!)
+          const entries = native
+            ? await readNativeSaves(files, id === 'native-save-folder', active, saveZipEncoding())
+            : await decodeBackup(current.gameId, files[0]!, active)
           active()
           // Resume retires a pending selection/read. Once handed to the
           // Session, preserve the existing atomic import and report its result.
@@ -957,6 +964,9 @@ export function mountApp(root: HTMLDivElement): void {
       })
     })
   }
+  el('import-saves').addEventListener('click', () =>
+    chooseSave(el<HTMLSelectElement>('save-format').value === 'native' ? 'native-save-files' : 'save-file'))
+  el('choose-native-save-folder').addEventListener('click', () => chooseSave('native-save-folder'))
   el('console').addEventListener('submit', (event) => {
     event.preventDefault()
     const source = el<HTMLInputElement>('expression').value.trim()

@@ -1468,12 +1468,13 @@ jobs:
             tests/conformance/registry-configuration.test.ts tests/integration/registry-imports.test.ts \
             tests/integration/launcher-map.test.ts tests/integration/system-messages.test.ts \
             | tee out/ci/game-launcher-map.tap
-      - name: Restore multi-volume game saves and check mixed-rate disc audio and mouse capture
+      - name: Restore exact backup files and multi-volume saves and check mixed-rate disc audio and mouse capture
         if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
         run: |
           node --import tsx --test --test-concurrency=2 --test-reporter=tap \
             tests/conformance/native-saves.test.ts tests/conformance/native-save-drop.test.ts \
             tests/conformance/save-file-selection.test.ts tests/conformance/save-backup-directory.test.ts \
+            tests/conformance/save-backup-exact.test.ts \
             tests/conformance/cdda-mixed.test.ts tests/integration/cdda-disc.test.ts \
             tests/conformance/mouse-event-order.test.ts tests/integration/decimal-reals.test.ts \
             | tee out/ci/game-split-saves-and-disc-audio.tap

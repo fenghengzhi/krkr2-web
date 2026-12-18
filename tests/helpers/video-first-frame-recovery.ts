@@ -34,6 +34,8 @@ export interface FirstFrameRecoveryGate {
   blockedRewinds: number
   replayRegistrations: number
   progress: { clock: number; total: number; dropped: number; muted: boolean }[]
+  stop?: { at: number; trusted: boolean; pending: number; private: boolean; muted: boolean; clock: number;
+    oldTime: number | null; source: string; warmup: boolean }
   release(): void
   late(): void
   pending(): number
@@ -71,6 +73,21 @@ export async function installFirstFrameRecoveryGate(page: Page): Promise<void> {
       pending: () => waiting.size,
     }
     ;(window as unknown as FirstFrameRecoveryWindow).firstFrameRecoveryGate = gate
+    // Observe the user's actual Stop before the host handles it. A slow
+    // assertion on the runner must not mistake a completed rebuild for
+    // cancellation of a still-private decoder.
+    document.addEventListener('click', event => {
+      if (!(event.target instanceof Element) || !event.target.closest('#stop')) return
+      for (const entry of waiting.values()) {
+        const video = entry.video, state = videos.get(video)
+        if (state?.mode !== 'cancel') continue
+        const old = document.querySelector<HTMLVideoElement>('video[data-video-id]')
+        gate.stop = { at: performance.now(), trusted: event.isTrusted, pending: waiting.size,
+          private: !video.hasAttribute('data-video-id'), muted: video.muted, clock: video.currentTime,
+          oldTime: old?.currentTime ?? null, source: video.currentSrc, warmup: state.released && !!entry.frame }
+        break
+      }
+    }, true)
     Object.defineProperty(HTMLMediaElement.prototype, 'currentTime', { ...currentTime,
       set(value: number) {
         const state = this instanceof HTMLVideoElement && videos.get(this)
@@ -87,7 +104,7 @@ export async function installFirstFrameRecoveryGate(page: Page): Promise<void> {
         entry.native = undefined; entry.frame = { now, metadata }
         const state = videos.get(entry.video)!
         gate.frames.push({ mode: state.mode, time: metadata.mediaTime, counter: metadata.presentedFrames, at: now,
-          clock: entry.video.currentTime, phase: state.mode === 'rebuild' || (state.mode === 'replay' && !state.released)
+          clock: entry.video.currentTime, phase: state.mode === 'rebuild' || (!state.released && (state.mode === 'replay' || state.mode === 'cancel'))
             ? 'withheld' : 'warmup' })
         if (state.released && state.mode !== 'cancel' && state.mode !== 'rebuild' && !entry.cancelled) {
           // Hold only the real zero sample until a genuinely later sample is

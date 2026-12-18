@@ -30,14 +30,28 @@ for (const container of ['zip', 'drop', 'picker'] as const) for (const backend o
       ], archive = container === 'zip' ? distributionZip([...files.map(file => member(file.name, file.bytes)), empty]) : undefined,
       title = 'Empty bookmark folder ' + backend + (container === 'zip' ? '' : ' ' + container), canvas = page.locator('#stage canvas[data-window-id]'),
       item = page.locator('.library-game').filter({ has: page.getByRole('heading', { name: title, exact: true }) })
-    let droppedDirectory: string | undefined
-    page.on('pageerror', error => errors.push(error.message))
+    let droppedDirectory: string | undefined, phase = 'initial launch', sequence = 0
+    // Keep the lifecycle trace in the runner process. A crashed renderer
+    // cannot supply #logs, a final screenshot or Worker state on demand.
+    const started = Date.now(), lifecycle: unknown[] = []
+    const record = (event: string, details: unknown = null) => {
+      lifecycle.push({ ms: Date.now() - started, phase, event, details })
+    }
+    page.on('worker', worker => {
+      const id = ++sequence
+      record('worker', { id, script: worker.url().split('/').at(-1) })
+      worker.on('close', () => record('worker closed', id))
+    })
+    page.on('crash', () => record('page crashed'))
+    page.on('domcontentloaded', () => record('document ready'))
+    page.on('pageerror', error => { errors.push(error.message); record('page error', error.message) })
     await page.goto(`/?backend=${backend}`)
     test.skip(backend === 'jspi' && !await page.evaluate(() => 'Suspending' in WebAssembly), 'JSPI unavailable')
     const state = (value: number, visits: number, opening = false) => expect.poll(() => read('namedState()'), { timeout: 15000 })
       .toBe(opening ? `0|TITLE|${visits}|*title|1|0|1` : `${value}|CHAPTER ${value}|${visits}|*checkpoint|2|0|1`)
     const ready = async () => {
       await expect(page.getByText('named-bookmarks-ready', { exact: true })).toBeVisible({ timeout: 45000 })
+      record('AfterInit2.tjs ready')
       const exit = page.locator('.leave-fullscreen'); if (await exit.isVisible()) await exit.click()
       await expect(page.locator('#status')).toHaveText('运行中')
       await expect(page.locator('#project-status')).toContainText('Release/data.xp3>')
@@ -128,17 +142,24 @@ for (const container of ['zip', 'drop', 'picker'] as const) for (const backend o
       expect(await read(`namedStored(${JSON.stringify(publicSlot)})`)).toBe('7|*checkpoint')
       const saved = await backup('named-empty-first-bookmark.json', true)
       expect(saved.gameId).toBe(pristine.gameId)
+      record('exported bookmark', { gameId: saved.gameId, bytes: saved.slot!.length,
+        sha256: createHash('sha256').update(saved.slot!).digest('hex') })
       await clickLink(0, '*ninety'); await state(99, 3)
       await page.locator('#library-title').fill(title); await page.locator('#save-library').click()
       await expect(item).toBeVisible(); await expect(page.locator('#cancel-library')).toBeHidden()
+      phase = 'stop after library save'
       await stop()
+      record('stopped', { workers: page.workers().length })
       if (droppedDirectory) {
         await removeImportDirectory(page, droppedDirectory)
         observations.push({ removedDropSourceBeforeReload: droppedDirectory }); droppedDirectory = undefined
       }
+      phase = 'reload'
       await page.reload()
       expect(await page.locator('#files').evaluate(node => (node as HTMLInputElement).files?.length ?? 0)).toBe(0)
+      phase = 'library reopen'
       await item.getByRole('button', { name: '启动', exact: true }).click()
+      record('launch clicked')
       await ready()
       const reopened = await backup('named-empty-library-reopened.json', true)
       expect(reopened.gameId).toBe(saved.gameId); expect(reopened.slot).toEqual(saved.slot)
@@ -161,6 +182,7 @@ for (const container of ['zip', 'drop', 'picker'] as const) for (const backend o
       await entry.click(); await expect(load.getByLabel('文件名', { exact: true })).toHaveValue(filename)
       await expect(load).toBeVisible()
       await entry.dblclick(); await closed(); await state(7, 2)
+      record('bookmark followed')
       expect(await read(`namedStored(${JSON.stringify(publicSlot)})`)).toBe('7|*checkpoint')
       const loaded = await backup('named-empty-library-loaded.json', true)
       expect(loaded.gameId).toBe(saved.gameId); expect(loaded.slot).toEqual(saved.slot)
@@ -169,7 +191,7 @@ for (const container of ['zip', 'drop', 'picker'] as const) for (const backend o
     } catch (error) { failures.push(error) }
     for (const report of [
       () => info.attach('named-empty-author', { body: author + '\n' + namedBookmarkStory, contentType: 'text/plain' }),
-      () => info.attach('named-empty-observations', { body: JSON.stringify({ backend, binary, container, observations, errors,
+      () => info.attach('named-empty-observations', { body: JSON.stringify({ backend, binary, container, observations, errors, lifecycle,
         archive: archive && { bytes: archive.length, sha256: createHash('sha256').update(archive).digest('hex'),
           files: files.map(file => file.name), emptyDirectory: { name: empty.name, size: empty.size, method: empty.method,
             compressedBytes: empty.packed.length, attributes: empty.attributes, madeBy: empty.madeBy } },
