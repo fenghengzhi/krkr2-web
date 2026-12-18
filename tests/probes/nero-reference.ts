@@ -57,7 +57,7 @@ for (const [index, lsn] of [826, 1051, 1276, 1501].entries()) {
   const name = 'MPEG2/AVSEQ0' + (index + 1) + '.MPG', movie = await filesystem.file(name)
   assert(movie)
   assert.equal(movie.size, 44 + 75 * 2352)
-  const file = Buffer.from(await movie.read(0, movie.size))
+  const file: Buffer = Buffer.from(await movie.read(0, movie.size))
   assert.equal(file.toString('ascii', 8, 12), 'CDXA')
   const payload = videoCdPayload(file.length, (buffer, offset, length, pos) => file.copy(buffer, offset, pos, pos + length))
   assert(payload)

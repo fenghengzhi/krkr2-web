@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
 import { test, expect } from '../helpers/library-browser.ts'
+import { readGameConsole } from '../helpers/kag-game-controls.ts'
 import { combinedLauncherDistribution, combinedLauncherPaths, combinedLauncherStory, combinedLauncherObserver } from '../helpers/combined-launcher.ts'
 import { distributionZip, member } from '../helpers/deflated-distribution.ts'
 import { centralRecords } from '../helpers/zip-fixtures.ts'
@@ -9,7 +10,7 @@ for (const backend of ['asyncify', 'jspi']) for (const memory of ['normal', 'low
   test(`${backend}/${memory === 'low' ? 'low memory/' : ''}${binary ? 'bytecode observer' : 'source observer'}: a combined game beside installer and tools restores its clicked KAG route from the library`, async ({ page }, info) => {
     test.setTimeout(150000)
     const failures: unknown[] = [], errors: string[] = [], observations: unknown[] = []
-    let sequence = 0
+    let sequence = 0, started = 0, stage = ''
     page.on('pageerror', (error) => errors.push(error.message))
     await page.goto(`/?backend=${backend}`)
     test.skip(backend === 'jspi' && !await page.evaluate(() => 'Suspending' in WebAssembly), 'JSPI unavailable')
@@ -17,22 +18,26 @@ for (const backend of ['asyncify', 'jspi']) for (const memory of ['normal', 'low
       title = `Combined KAG ${backend} ${binary ? 'compiled' : 'source'}`,
       item = page.locator('.library-game').filter({ has: page.getByRole('heading', { name: title, exact: true }) }),
       canvas = page.locator('#stage canvas[data-window-id]')
+    const begin = (name: string) => {
+      stage = name
+      started = performance.now()
+    }
     const read = async (expression: string): Promise<string> => {
       const prefix = `combined-read-${++sequence}:`
-      await expect(page.locator('#evaluate')).toBeEnabled()
-      await page.evaluate((source) => {
-        const input = document.querySelector<HTMLInputElement>('#expression')!, button = document.querySelector<HTMLButtonElement>('#evaluate')!
-        if (button.disabled) throw new Error('Combined game observer is unavailable')
-        input.focus({ preventScroll: true }); input.value = source; button.click()
-      }, `${JSON.stringify(prefix)}+string(Scripts.eval(${JSON.stringify(expression)}))`)
-      const output = page.locator('#logs p span').filter({ hasText: new RegExp('^' + prefix) }).last()
-      await expect(output).toBeVisible({ timeout: 5000 })
-      const value = ((await output.textContent()) ?? '').slice(prefix.length)
-      if (observations.length < 160) observations.push({ expression, value })
-      return value
+      const sent = performance.now()
+      try {
+        const { value, latency } = await readGameConsole(page, expression, prefix, 5000)
+        if (observations.length < 160)
+          observations.push({ stage, prefix, expression, value, replyMs: latency, elapsedMs: performance.now() - sent })
+        return value
+      } catch (error) {
+        observations.push({ stage, prefix, expression, elapsedMs: performance.now() - sent, error: String(error) })
+        throw error
+      }
     }
     const ready = async () => {
       await expect(page.getByText('combined-launcher-ready', { exact: true })).toBeVisible({ timeout: 45000 })
+      observations.push({ stage, readyMs: performance.now() - started })
       const exit = page.locator('.leave-fullscreen')
       if (await exit.isVisible()) await exit.click()
       await expect(page.locator('#status')).toHaveText('运行中')
@@ -100,6 +105,7 @@ for (const backend of ['asyncify', 'jspi']) for (const memory of ['normal', 'low
       }
       await page.locator('#project-mode').selectOption('auto')
       await page.locator('#project-exe-directory').fill(''); await page.locator('#project-executable').fill('')
+      begin('auto')
       await page.locator('#files').setInputFiles({ name: 'combined-edition.zip', mimeType: 'application/zip', buffer: fixture.bytes })
       await ready(); await state(0, 1, true)
       // Keep the original automatic launch, then import the same release as
@@ -107,6 +113,7 @@ for (const backend of ['asyncify', 'jspi']) for (const memory of ['normal', 'low
       // Only the chosen Game.exe may supply configuration, patches and saves.
       await stop(); await page.locator('#clear-log').click()
       await page.locator('#project-executable').fill('game.exe')
+      begin('executable')
       await page.locator('#files').setInputFiles([
         { name: 'combined-edition.zip', mimeType: 'application/zip', buffer: fixture.bytes },
         { name: 'Readme.txt', mimeType: 'text/plain', buffer: Buffer.from('Choose Game.exe inside the release.') },
@@ -126,6 +133,7 @@ for (const backend of ['asyncify', 'jspi']) for (const memory of ['normal', 'low
       await stop(); await page.locator('#clear-log').click()
       await page.locator('#project-executable').fill('')
       await page.locator('#project-exe-directory').fill('release/')
+      begin('directory')
       await page.locator('#restart').click()
       await ready(); await state(0, 1, true)
       // Keep the earlier inner-directory route, then choose both an outer
@@ -134,6 +142,7 @@ for (const backend of ['asyncify', 'jspi']) for (const memory of ['normal', 'low
       await info.attach('combined-directory-selection-log', { body: await page.locator('#logs').innerText(), contentType: 'text/plain' })
       await stop(); await page.locator('#clear-log').click()
       await page.locator('#project-executable').fill(binary ? 'game://./Collection.zip' : 'Collection.zip')
+      begin('collection')
       await page.locator('#files').setInputFiles([
         { name: 'Collection.zip', mimeType: 'application/zip', buffer: collection.bytes },
         { name: 'Other.zip', mimeType: 'application/zip', buffer: distributionZip([
@@ -157,6 +166,7 @@ for (const backend of ['asyncify', 'jspi']) for (const memory of ['normal', 'low
       await page.locator('#project-root').fill('Release/Tools/')
       await page.locator('#project-exe-directory').fill('Release/')
       await page.locator('#project-executable').fill('Setup.exe')
+      begin('library')
       await item.getByRole('button', { name: '启动', exact: true }).click()
       await ready(); await state(0, 1, true)
       expect(await read('combinedStoredState()')).toBe('7|*checkpoint')

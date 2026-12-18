@@ -9,11 +9,13 @@ const timeline: VideoTimeline = {
 }
 
 function scene() {
-  const document = Object.assign(new EventTarget(), { visibilityState: 'visible' })
+  const visibility: { visibilityState: DocumentVisibilityState } = { visibilityState: 'visible' }
+  const document = Object.assign(new EventTarget(), visibility)
+  const seekable = (): TimeRanges => ({ length: 1, start: () => .166667, end: () => 1.34 })
   const player = () => Object.assign(new EventTarget(), {
     ownerDocument: document, isConnected: true, paused: true, seeking: false, ended: false,
     readyState: 4, videoWidth: 64, videoHeight: 48, currentTime: 0, error: null as MediaError | null,
-    seekable: { length: 1, start: () => .166667, end: () => 1.34 },
+    seekable: seekable(),
   })
   const video = player(), previous = player()
   const wait = watchHeldOpening(video, previous, timeline, 0, 166.666, 1)!

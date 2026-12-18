@@ -14,11 +14,40 @@ interface Cached extends Composed {
   signature: string
 }
 const MAX_CACHE_BYTES = 64 * 1024 * 1024
-const blank = (width: number, height: number): Pixels => ({
-  width,
-  height,
-  data: new Uint8Array(width * height * 4),
-})
+function fitsViewport(layer: LayerState, image: Pixels): boolean {
+  return layer.imageLeft === 0 && layer.imageTop === 0 && layer.width === image.width && layer.height === image.height
+}
+function copyRows(target: Pixels, source: Pixels, left: number, top: number, area: Rect): void {
+  if (!area.width || !area.height) return
+  if (area.width === source.width && area.width === target.width) {
+    const stride = area.width * 4, from = (area.y - top) * stride
+    target.data.set(source.data.subarray(from, from + area.height * stride), area.y * stride)
+    return
+  }
+  for (let y = area.y; y < area.y + area.height; y++) {
+    const from = ((y - top) * source.width + area.x - left) * 4
+    target.data.set(source.data.subarray(from, from + area.width * 4), (y * target.width + area.x) * 4)
+  }
+}
+/** Raw planes start with a copy of MainImage. A premultiplied display
+ * plane over a transparent destination at full strength is also a copy. */
+function layerBase(layer: LayerState, main?: Pixels, fill = 0): Pixels {
+  const { width, height, imageLeft, imageTop } = layer
+  if (main && fitsViewport(layer, main)) return { width, height, data: main.data.slice() }
+  const pixels = { width, height, data: new Uint8Array(width * height * 4) }
+  const area = main && intersect({ x: 0, y: 0, width, height },
+    { x: imageLeft, y: imageTop, width: main.width, height: main.height })
+  if (fill && (!area || area.width !== width || area.height !== height)) {
+    for (let at = 0; at < pixels.data.length; at += 4) {
+      pixels.data[at] = (fill >>> 16) & 255
+      pixels.data[at + 1] = (fill >>> 8) & 255
+      pixels.data[at + 2] = fill & 255
+      pixels.data[at + 3] = (fill >>> 24) & 255
+    }
+  }
+  if (main && area) copyRows(pixels, main, imageLeft, imageTop, area)
+  return pixels
+}
 const ordinary = (type: number) =>
   type === 1 || type === 2 || type === 0 || type === 6 || type === 7
 // Effect and Filter also use native DisplayType=ltBinder. An assigned main
@@ -54,7 +83,7 @@ function over(
   left: number,
   top: number,
   opacity: number,
-  clip: Rect = { x: 0, y: 0, width: target.width, height: target.height },
+  clip: Rect,
 ): void {
   const area = intersect(clip, { x: left, y: top, width: source.width, height: source.height })
   for (let y = area.y; y < area.y + area.height; y++)
@@ -89,11 +118,8 @@ export class SceneComposer {
   }
   releaseUnused(id: number): void {
     if (this.retained(id)) return
-    for (const [key, value] of this.cache)
-      if (Number(key.split(':')[1]) === id) {
-        this.cache.delete(key)
-        this.bytes -= value.pixels.data.length
-      }
+    for (const key of this.cache.keys())
+      if (Number(key.split(':')[1]) === id) this.forget(key)
   }
   private needsRawComposition(id: number, includeTransitions: boolean, visited = new Set<number>()): boolean {
     if (visited.has(id)) return false
@@ -175,10 +201,18 @@ export class SceneComposer {
       }
     }
     gather(layer, 0, 0, { x: 0, y: 0, width: layer.width, height: layer.height })
+    const key = `blend-tree:${id}:${skipTransition}`
+    // The parent, transition and display conversion only read their inputs.
+    // Keep the actual revision so a retained parent can recognize an
+    // unchanged, uncached leaf even when using the small memory tier.
+    if (!children.length && main && !bitmap?.hasMutableView && fitsViewport(layer, main.pixels)) {
+      this.forget(key)
+      return main
+    }
     const type = compositionType(layer),
       fill = !layer.bitmap && layer.type === 1 ? layer.neutralColor : neutralColor(type)
     return this.cached(
-      `blend-tree:${id}:${skipTransition}`,
+      key,
       JSON.stringify([
         type,
         fill,
@@ -198,35 +232,15 @@ export class SceneComposer {
         ]),
       ]),
       () => {
-        const pixels = blank(layer.width, layer.height)
-        for (let at = 0; at < pixels.data.length; at += 4) {
-          pixels.data[at] = (fill >>> 16) & 255
-          pixels.data[at + 1] = (fill >>> 8) & 255
-          pixels.data[at + 2] = fill & 255
-          pixels.data[at + 3] = (fill >>> 24) & 255
-        }
-        if (main) {
-          const area = intersect(
-            { x: 0, y: 0, width: layer.width, height: layer.height },
-            {
-              x: layer.imageLeft,
-              y: layer.imageTop,
-              width: main.pixels.width,
-              height: main.pixels.height,
-            },
-          )
-          for (let y = area.y; y < area.y + area.height; y++) {
-            const from = ((y - layer.imageTop) * main.pixels.width + area.x - layer.imageLeft) * 4
-            pixels.data.set(
-              main.pixels.data.subarray(from, from + area.width * 4),
-              (y * pixels.width + area.x) * 4,
-            )
-          }
-        }
+        const pixels = layerBase(layer, main?.pixels, fill)
         for (const child of children) {
           const mode = compositionType(child.layer),
             face = autoFace(type),
             hold = usesAlpha(type) && mode !== 1 && mode !== 2 && mode !== 12
+          if (mode === 1 && face === 1 && child.layer.opacity === 255) {
+            copyRows(pixels, child.image.pixels, child.left, child.top, child.clip)
+            continue
+          }
           for (let y = child.clip.y; y < child.clip.y + child.clip.height; y++) {
             if (mode === 2 && face === 1) {
               blendAlphaRow(pixels.data, (y * pixels.width + child.clip.x) * 4, child.image.pixels.data,
@@ -254,6 +268,12 @@ export class SceneComposer {
       },
     )
   }
+  private forget(key: string): void {
+    const old = this.cache.get(key)
+    if (!old) return
+    this.bytes -= old.pixels.data.length
+    this.cache.delete(key)
+  }
   private cached(key: string, signature: string, create: () => Pixels): Composed {
     // In low memory mode a completed image can serve its current draw, but
     // only explicit Layer caches and running transitions keep it between draws.
@@ -268,18 +288,12 @@ export class SceneComposer {
       this.cache.set(key, old)
       return old
     }
-    if (old) {
-      this.bytes -= old.pixels.data.length
-      this.cache.delete(key)
-    }
+    if (old) this.forget(key)
     const pixels = create(),
       size = pixels.data.length
     if (size > MAX_CACHE_BYTES) throw new Error('Composited image exceeds 64 MiB budget')
-    while (this.bytes + size > MAX_CACHE_BYTES && this.cache.size) {
-      const first = this.cache.entries().next().value!
-      this.bytes -= first[1].pixels.data.length
-      this.cache.delete(first[0])
-    }
+    while (this.bytes + size > MAX_CACHE_BYTES && this.cache.size)
+      this.forget(this.cache.keys().next().value!)
     const value = { pixels, signature, revision: this.revision++ }
     this.cache.set(key, value)
     this.bytes += size
@@ -369,6 +383,10 @@ export class SceneComposer {
       }
     }
     gather(layer, 0, 0, { x: 0, y: 0, width: layer.width, height: layer.height })
+    if (!children.length && main && fitsViewport(layer, main.pixels)) {
+      this.forget(`tree:${id}`)
+      return main
+    }
     const signature = JSON.stringify([
       layer.width,
       layer.height,
@@ -385,8 +403,7 @@ export class SceneComposer {
       ]),
     ])
     return this.cached(`tree:${id}`, signature, () => {
-      const pixels = blank(layer.width, layer.height)
-      if (main) over(pixels, main.pixels, layer.imageLeft, layer.imageTop, 1)
+      const pixels = layerBase(layer, main?.pixels)
       for (const child of children)
         over(
           pixels,
@@ -541,12 +558,9 @@ export class SceneComposer {
         (primaryId === undefined || layer.id === primaryId))
         visit(layer, offsetX, offsetY, { x: 0, y: 0, width, height })
     }
-    for (const [key, value] of this.cache) {
+    for (const key of this.cache.keys()) {
       const id = Number(key.split(':')[1])
-      if (!this.layers.has(id) || !this.retained(id)) {
-        this.cache.delete(key)
-        this.bytes -= value.pixels.data.length
-      }
+      if (!this.layers.has(id) || !this.retained(id)) this.forget(key)
     }
     return result
   }

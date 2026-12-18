@@ -72,3 +72,41 @@ test('projection filters the composite once, clamps both edges, clips scrolling 
   assert.throws(() => frame.draw(out, [background], { ...scale, sourceWidth: 4097 }), /dimensions/)
   assert.throws(() => frame.draw({ ...out, width: 3 }, [background]), /image data/)
 })
+
+test('direct dialogue spans match general sampling at every mask value and across cropped atlas rows', () => {
+  const frame = new SoftwareFrame(), stride = 263, rows = 4
+  const ink = Array.from({ length: stride * rows }, (_, i): Pixel =>
+    [(i * 37) & 255, (i * 11) & 255, 255 - ((i * 17) & 255), i & 255])
+  const base = layer(262, Array.from({ length: 262 * rows }, (_, i): Pixel =>
+    [33, (i * 3) & 255, (i * 5) & 255, 0]))
+  // The transparent first sample has non-zero RGB. Another is zero in
+  // every channel. Each subsequent row starts at a different alpha value.
+  ink[stride + 3] = [11, 22, 33, 0]
+  ink[stride + 4] = [0, 0, 0, 0]
+  for (const type of [2, 12]) {
+    const panel = layer(stride, ink, { type, x: -1, y: -1, width: 261, height: 4,
+      clip: { x: 1, y: 0, width: 258, height: 3 }, source: { x: 1, y: 0, width: 261, height: 4 } })
+    const original = panel.pixels.data
+    const storage = new Uint8Array(original.length + 8).fill(71)
+    storage.set(original, 4)
+    const aligned = storage.subarray(4, 4 + original.length)
+    const unaligned = Uint8Array.of(71, ...original).subarray(1)
+    panel.pixels.data = aligned
+    const direct = plane(262, rows), general = plane(262, rows)
+    frame.draw(direct, [base, panel])
+    assert.deepEqual([...direct.data.slice(4, 8)], type === 2 ? [33, 3, 5, 255] : [44, 25, 38, 255])
+    assert.deepEqual([...direct.data.slice(8, 12)], [33, 6, 10, 255])
+    assert.deepEqual(panel.pixels.data, original)
+    panel.pixels.data = unaligned
+    frame.draw(general, [base, panel])
+    assert.deepEqual(direct.data, general.data)
+    for (const smooth of [false, true]) {
+      const projection = { x: -7, y: 1, width: 274, height: 5, sourceWidth: 262, sourceHeight: rows, smooth }
+      frame.draw(general, [base, panel], projection)
+      panel.pixels.data = aligned
+      frame.draw(direct, [base, panel], projection)
+      assert.deepEqual(direct.data, general.data)
+      panel.pixels.data = unaligned
+    }
+  }
+})

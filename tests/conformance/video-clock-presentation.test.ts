@@ -85,14 +85,14 @@ function fixture(aborted = false, source?: ClockPresentationSource,
     current = true, outcome = 'pending'
   const pendingSeek = new Promise<void>((resolve) => { resolveSeek = resolve }),
     state = {
-      currentTime: 0, readyState: 1, seeking: true,
+      currentTime: 0, readyState: 1, seeking: true, paused: true,
       requestVideoFrameCallback(callback: VideoFrameRequestCallback) {
         order.push('request'); callbacks.set(++id, callback); return id
       },
       cancelVideoFrameCallback(handle: number) { cancelled.push(handle); callbacks.delete(handle) },
     }
   if (aborted) abort.abort()
-  const pending = waitForClockPresentation(state as HTMLVideoElement, position, 7, abort.signal,
+  const pending = waitForClockPresentation(state, position, 7, abort.signal,
     () => { if (!current) throw new Error('Graph or operation was superseded') },
     () => { order.push('seek'); state.currentTime = position / 1000; return pendingSeek },
     (expired) => { expire = expired; return () => { timerCleared = true } },
@@ -343,10 +343,10 @@ test('a late playback callback from 2.583 s cannot release a paused SetFrame at 
   assert.equal(departedFrame(edited, 680, 500)?.(666.667), false, 'A real fragment sync image is eligible')
   let callback!: VideoFrameRequestCallback, serial = 0
   const observed: number[] = [], controller = new AbortController()
-  const video = { currentTime: old / 1000, seeking: false, readyState: 4,
+  const video = { currentTime: old / 1000, seeking: false, readyState: 4, paused: true,
     requestVideoFrameCallback(fn: VideoFrameRequestCallback) { callback = fn; return ++serial },
     cancelVideoFrameCallback() {} }
-  const result = waitForClockPresentation(video as HTMLVideoElement, 500, 7, controller.signal, () => {},
+  const result = waitForClockPresentation(video, 500, 7, controller.signal, () => {},
     async time => { video.currentTime = time / 1000 }, () => () => {}, frame => observed.push(frame.mediaTime),
     undefined, undefined, { schedule: () => () => {}, alternate: () => undefined, contains: () => true, departed })
   try {
@@ -376,7 +376,7 @@ test('a stalled visible frame seek repeats in place and requires a new submissio
     callbacks.delete(handle)
     fn(performance.now(), { ...sample(seconds, at), presentedFrames: number })
   }
-  const work = waitForClockPresentation(video as HTMLVideoElement, 2000, 2, controller.signal, () => {},
+  const work = waitForClockPresentation(video, 2000, 2, controller.signal, () => {},
     (position, refresh) => seekVideoClock(video, position / 1000, async (ready, start) => {
       start?.(); assert(ready())
     }, refresh), () => () => { cancelled++ }, metadata => observed.push(metadata.presentedFrames),
@@ -434,11 +434,11 @@ test('a paused layer retries once inside its original deadline and publishes onl
     let cancelled = 0, id = 0, retired = false, deadlineCleared = false, settled = false
     let retry!: () => void, expire!: () => void, resume!: () => void
     const held = new Promise<void>((resolve) => { resume = resolve })
-    const video = { currentTime: 0, seeking: false, readyState: 4,
+    const video = { currentTime: 0, seeking: false, readyState: 4, paused: true,
       requestVideoFrameCallback(callback: VideoFrameRequestCallback) { callbacks.set(++id, callback); return id },
       cancelVideoFrameCallback(handle: number) { callbacks.delete(handle) },
     }
-    const pending = waitForClockPresentation(video as HTMLVideoElement, 1000, 7, controller.signal,
+    const pending = waitForClockPresentation(video, 1000, 7, controller.signal,
       () => { if (retired) throw new Error('superseded') },
       async (position) => {
         writes.push(position)
@@ -728,11 +728,11 @@ test('the clock seek deadline rejects absent presentation and cancels its pendin
 test('a paused seek which submits its only fresh frame during the setter cannot lose its callback registration', async () => {
   const abort = new AbortController(), callbacks = new Map<number, VideoFrameRequestCallback>(), observed: number[] = []
   let serial = 0, cleared = false, requestedBeforeSeek = false, sought = false
-  const video = { currentTime: 0, readyState: 4, seeking: false,
+  const video = { currentTime: 0, readyState: 4, seeking: false, paused: true,
     requestVideoFrameCallback(callback: VideoFrameRequestCallback) { callbacks.set(++serial, callback); return serial },
     cancelVideoFrameCallback(handle: number) { callbacks.delete(handle) },
   }
-  const pending = waitForClockPresentation(video as HTMLVideoElement, 1000, 1, abort.signal, () => {}, () => {
+  const pending = waitForClockPresentation(video, 1000, 1, abort.signal, () => {}, () => {
     // Model the compositor thread completing before the JS setter returns.
     // Missing this one notification cannot be repaired by paused playback.
     requestedBeforeSeek = callbacks.size === 1

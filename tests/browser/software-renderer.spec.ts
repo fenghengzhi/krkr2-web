@@ -1,4 +1,6 @@
 import { test, expect, type Page, type Worker } from '@playwright/test'
+import { createHash } from 'node:crypto'
+import { combinedLauncherDistribution, combinedLauncherPaths } from '../helpers/combined-launcher.ts'
 import { evaluate } from '../helpers/browser-expression.ts'
 import { zoomScene } from '../helpers/draw-options.ts'
 import { projected, readPixels, width, height } from '../helpers/draw-projection.ts'
@@ -214,3 +216,73 @@ test('asyncify: unchanged KAG Introduction reaches the original menu and exits t
   await info.attach('software-introduction-log', { body: await page.locator('#logs').innerText(), contentType: 'text/plain' })
   if (failures.length) throw new AggregateError(failures, 'Software Introduction or cleanup failed', { cause: failures[0] })
 })
+
+for (const backend of ['asyncify', 'jspi']) for (const drawer of ['auto', 'gdi'] as const)
+  test(`${backend}/${drawer}: low-memory KAG on a software Window follows the selected route and restores its saved page`,
+    async ({ page }, info) => {
+      test.setTimeout(120000)
+      const observations: unknown[] = [], errors: string[] = [], failures: unknown[] = []
+      const { read, clickLink } = kagGameControls(page, observations)
+      const canvas = page.locator('#stage canvas[data-window-id]')
+      const game = await combinedLauncherDistribution(false, false, true, 'low', drawer)
+      page.on('pageerror', error => errors.push(error.message))
+      await unavailable(page, 'null')
+      await page.goto('/?backend=' + backend)
+      test.skip(backend === 'jspi' && !await page.evaluate(() => 'Suspending' in WebAssembly), 'JSPI unavailable')
+      try {
+        const started = performance.now()
+        await page.locator('#files').setInputFiles({ name: 'combined-edition.zip', mimeType: 'application/zip', buffer: game.bytes })
+        await expect(page.getByText('combined-launcher-ready', { exact: true })).toBeVisible({ timeout: 45000 })
+        observations.push({ readyMs: performance.now() - started })
+        const exit = page.locator('.leave-fullscreen')
+        if (await exit.isVisible()) await exit.click()
+        await expect(canvas).toHaveCount(1)
+        await expect(canvas).toHaveJSProperty('width', 640)
+        await expect(canvas).toHaveJSProperty('height', 480)
+        expect(await read('combinedPaths()')).toBe(combinedLauncherPaths)
+        expect(await read('System.getArgument("-memusage")+"|"+System.graphicCacheLimit')).toBe('low|0')
+        const worker = page.workers().find(w => w.url().includes('session.worker'))!
+        const displayed = async (stage: string, state: string, previous?: string) => {
+          await expect.poll(() => read('combinedState()'), { timeout: 15000 }).toBe(state)
+          await page.mouse.move(1, 1)
+          let digest = ''
+          await expect.poll(async () => {
+            const pixels = await readPixels(canvas)
+            if (pixels.length !== 640 * 480 * 4) return false
+            const colors = new Set<number>()
+            for (let i = 0; i < pixels.length; i += 4) {
+              if (pixels[i + 3] !== 255) return false
+              if (colors.size < 32) colors.add(pixels.readUInt32LE(i))
+            }
+            digest = createHash('sha256').update(pixels).digest('hex')
+            return colors.size > 10 && digest !== previous
+          }, { message: stage }).toBe(true)
+          const output = await stats(worker)
+          observations.push({ stage, digest, output })
+          expect(output.attempts).toBe(output.transfer ? 1 : 0)
+          expect(output.commits).toBeGreaterThan(0)
+          expect(output.outputs).toContainEqual([640, 480])
+          await info.attach('software-' + stage, { body: await canvas.screenshot({ timeout: 5000 }), contentType: 'image/png' })
+          return digest
+        }
+        const choice = await displayed('choice', '0|LAUNCHER READY|1|*choice|2|0')
+        expect(await read('kag.drawDevice.preferredDrawer+","+kag.drawDevice.drawer')).toBe(drawer === 'gdi' ? '2,1' : '0,4')
+        await clickLink(0, '*selected')
+        const selected = await displayed('selected', '7|PATCH ROUTE 7|2|*checkpoint|3|0', choice)
+        await clickLink(0, '*save')
+        await expect.poll(() => read('combinedState()'), { timeout: 15000 }).toBe('7|PATCH ROUTE 7|3|*checkpoint|3|0')
+        expect(await read('combinedStoredState()')).toBe('7|*checkpoint')
+        await clickLink(1, '*change')
+        const changed = await displayed('changed', '99|PATCH ROUTE 99|4|*checkpoint|3|0', selected)
+        await clickLink(2, '*load')
+        await displayed('loaded', '7|PATCH ROUTE 7|5|*checkpoint|3|0', changed)
+        await expect(page.locator('#logs .error')).toHaveCount(0)
+        expect(errors).toEqual([])
+      } catch (error) { failures.push(error) }
+      try { await close(page) } catch (error) { failures.push(error) }
+      await info.attach('software-low-memory-route', { body: JSON.stringify({ backend, drawer, input: game.evidence, observations,
+        errors, failures: failures.map(String) }, null, 2), contentType: 'application/json' })
+      await info.attach('software-low-memory-log', { body: await page.locator('#logs').innerText(), contentType: 'text/plain' })
+      if (failures.length === 1) throw failures[0]
+      if (failures.length) throw new AggregateError(failures, 'Software KAG game or cleanup failed', { cause: failures[0] })
+    })

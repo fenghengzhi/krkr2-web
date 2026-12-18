@@ -87,7 +87,7 @@ for (const binary of [false, true]) test(`${binary ? 'bytecode' : 'source'}: lon
     output.forEach(channel => { channel.length = 0 })
     clock.advance(475); await session.idle()
     for (let channel = 0; channel < 2; channel++) {
-      const reference = expected.data[channel]!
+      const reference: Float32Array = expected.data[channel]!
       assert.deepEqual(output[channel], Array.from({ length: 22800 }, (_, i) =>
         0 + reference[i < 37 ? loopEnd - 37 + i : loopStart + i - 37]!))
     }

@@ -303,7 +303,8 @@ export function departedFrame(timeline: VideoTimeline, from: number, position: n
 }
 
 export function waitForClockPresentation(
-  video: HTMLVideoElement,
+  video: Pick<HTMLVideoElement, 'currentTime' | 'paused' | 'seeking' | 'readyState' |
+    'requestVideoFrameCallback' | 'cancelVideoFrameCallback'>,
   position: number,
   previousFrames: number,
   signal: AbortSignal,

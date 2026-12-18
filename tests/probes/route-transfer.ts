@@ -15,7 +15,7 @@ const fingerprint = (files: SaveFile[]) => files.map(({ path, bytes }) =>
   [path, bytes.length, createHash('sha256').update(bytes).digest('hex')]).sort()
 
 for (const writer of ['asyncify', 'jspi'] as const) {
-  const reader = writer === 'asyncify' ? 'jspi' : 'asyncify'
+  const reader: keyof typeof kernels = writer === 'asyncify' ? 'jspi' : 'asyncify'
   for (const kind of ['branches', 'shifts'] as const) test(`${writer} to ${reader}: reload ${kind} and run the writer's bytecode without game source`,
     { timeout: 90000 }, async t => {
       const saveStore = new MemorySaveStore()
@@ -27,7 +27,7 @@ for (const writer of ['asyncify', 'jspi'] as const) {
         tokens.forEach((value, index) => assert.equal(value, expected[index], shiftCases[index]!.id))
       }
       let original: SaveFile[] = []
-      for (const variant of [writer, reader]) {
+      for (const variant of [writer, reader] as const) {
         const writing = variant === writer
         // The second VM has the .ks files and its bootstrap only. It must
         // load the exported instructions without recompiling the TJS game.

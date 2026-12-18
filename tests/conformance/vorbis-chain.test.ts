@@ -69,8 +69,8 @@ test('matching 5.0 links keep five planes, switching to 6.1 uses each link’s o
     try {
       assert.equal(source.info.channels, same ? 5 : 2)
       assert.equal(source.info.speakerMask, same ? 0x37 : undefined)
-      const before = same ? left.data : mixVorbisReference(a, left.data)
-      const after = same ? left.data : mixVorbisReference(b, right.data)
+      const before: Float32Array[] = same ? left.data : mixVorbisReference(a, left.data)
+      const after: Float32Array[] = same ? left.data : mixVorbisReference(b, right.data)
       for (const [channel, plane] of (await source.read(95712, 969)).entries()) {
         assert.deepEqual(plane.slice(0, 288), before[channel]!.slice(-288))
         assert.deepEqual(plane.slice(288), after[channel]!.slice(0, 681))

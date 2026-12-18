@@ -2,6 +2,8 @@
 
 本项目的测试和可执行验证探测统一在 GitHub 托管 runner 上运行。本地只进行开发与代码检查，不运行 Node 测试、Playwright、专项探测或 `npm run check`，也不使用本机 self-hosted runner。
 
+第 285 批复查 `tools-typecheck-log` 的 14 条错误。图层和软件输出分别查看 `game-low-memory-and-dialogue.tap`、`game-drawing-options.tap`，原版 KAG 启动和读档查看 `combined-launcher-observations` 与 `software-low-memory-route`。待托管验证。[285 验收与第 248、284 批报告](decisions/285-low-memory-scenes.md)
+
 第 284 批在 `game-lettering-and-openings.tap` 检查初始时钟和画面身份，浏览器查 `video-host-ownership` 与 `numbered-complete-frame-handoff`。测试覆盖重建、取消、错帧、像素变化和原启动期限。待托管验证。[284 验收与第 248 批普通浏览器记录](decisions/284-frozen-opening-audio.md)
 
 推送的最后一条提交消息含 `[checkpoint]` 时，Tests 使用该分支上单独的共享队列。积压较多时可以用它验证一次累计改动。每次推送仍只启动一个 Tests 工作流，检查范围沿用该提交的原有选择。普通推送、手动诊断和拉取请求的队列不变。两条推送队列都保留早前的任务，回收时按提交和运行编号区分。

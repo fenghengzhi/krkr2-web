@@ -26,7 +26,12 @@ export function blendAlphaRow(
   if (width > tail && (x & 1)) { single(); width-- }
   while (width > tail) {
     const a = source[from + 3]!, b = source[from + 7]!
-    if (full) {
+    // Empty areas dominate a dialogue layer. Skip only whole pairs so
+    // the neighbouring pixels still use the original MMX alignment.
+    if (a === 0 && b === 0) {
+      at += 8
+      from += 8
+    } else if (full) {
       const opaquePair = a === 255 && b === 255
       pixel(opaquePair ? 256 : a)
       pixel(opaquePair ? 256 : b)

@@ -9,6 +9,13 @@ type Plane = { width: number; height: number; data: Uint8ClampedArray }
 const words = (plane: Plane) => new Uint32Array(plane.data.buffer, plane.data.byteOffset, plane.width * plane.height)
 const clamp = (value: number, maximum: number) => Math.min(maximum, Math.max(0, value))
 
+function blendRgb(target: Uint8ClampedArray, at: number, data: Uint8Array, from: number,
+  alpha: number, amount: number): void {
+  const keep = 1 - alpha
+  for (let c = 0; c < 3; c++)
+    target[at + c] = Math.round(data[from + c]! * amount + target[at + c]! * keep)
+}
+
 export function frameByteCount(width: number, height: number): number {
   if (!Number.isInteger(width) || width < 1 || width > windowGeometryLimit ||
       !Number.isInteger(height) || height < 1 || height > windowGeometryLimit)
@@ -63,15 +70,30 @@ export class SoftwareFrame {
         right = Math.min(width, Math.ceil(layer.x + layer.width - .5), Math.ceil(clip.x + clip.width)),
         bottom = Math.min(target.height, Math.ceil(layer.y + layer.height - .5), Math.ceil(clip.y + clip.height))
       if (right <= left || bottom <= top) continue
-      // A common full-size backdrop has no scaling or out-of-bitmap samples.
+      // A backdrop, full-size message layer or completed group can often
+      // address the source directly, even through a clipped viewport.
       const dx = source.x - layer.x, dy = source.y - layer.y
-      if (type === 1 && opacity === 1 && source.width === layer.width && source.height === layer.height &&
+      if (opacity === 1 && source.width === layer.width && source.height === layer.height &&
           Number.isInteger(dx) && Number.isInteger(dy) && left + dx >= 0 && top + dy >= 0 &&
           right + dx <= stride && bottom + dy <= rows && !(data.byteOffset & 3)) {
         const src = new Uint32Array(data.buffer, data.byteOffset, stride * rows)
         for (let y = top; y < bottom; y++) {
           let from = (y + dy) * stride + left + dx, to = y * width + left
-          for (let x = left; x < right; x++) dest[to++] = src[from++]! | alphaMask
+          if (type === 1) {
+            for (let x = left; x < right; x++) dest[to++] = src[from++]! | alphaMask
+            continue
+          }
+          for (let x = left; x < right; x++, from++, to++) {
+            const mask = data[from * 4 + 3]!
+            if (mask === 255) {
+              dest[to] = src[from]!
+              continue
+            }
+            // Additive RGB can remain visible even with a zero mask.
+            if (!mask && (type !== 12 || !src[from])) continue
+            const alpha = mask / 255
+            blendRgb(pixels, to * 4, data, from * 4, alpha, type === 12 ? 1 : alpha)
+          }
         }
         continue
       }
@@ -85,9 +107,7 @@ export class SoftwareFrame {
           const alpha = type === 1 ? opacity : data[from + 3]! * opacity / 255
           const amount = type === 12 ? opacity : alpha
           if (!amount) continue
-          const keep = 1 - alpha
-          for (let c = 0; c < 3; c++)
-            pixels[at + c] = Math.round(data[from + c]! * amount + pixels[at + c]! * keep)
+          blendRgb(pixels, at, data, from, alpha, amount)
         }
       }
     }
