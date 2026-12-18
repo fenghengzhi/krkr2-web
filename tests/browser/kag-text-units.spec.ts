@@ -1,7 +1,5 @@
-import { createHash } from 'node:crypto'
-import { readFile } from 'node:fs/promises'
-import { test, expect, type Page, type Locator } from '@playwright/test'
-import type { WasmManifest, WasmVariant } from '../../src/backends/script/tjs-wasm/module.ts'
+import { test, expect, type Locator } from '@playwright/test'
+import { observeCells } from '../helpers/dialogue-counters.ts'
 import { evaluate } from '../helpers/browser-expression.ts'
 import { xp3Fixture } from '../helpers/xp3-fixtures.ts'
 
@@ -33,9 +31,10 @@ function trainPage(){
   }
   if(item.tagname!="ch" || line<0 || line>2)throw new Exception("Wrong platform row");
   if(line!=last){ox=8;last=line;face.bold=line==1;face.italic=line==2;}
-  var width=face.getTextWidth(item.text);
+  var width=b.font.getTextWidth(item.text);
   if(ox+width>b.width)throw new Exception("Text overflow");
   b.drawText(ox,6+line*31,item.text,0xfff7c0,255,true);
+  b.visible=true;
   ox+=width;text+=item.text;
  }
  throw new Exception("Excess platform text");
@@ -43,37 +42,6 @@ function trainPage(){
 platform.onClick=function(x,y){if(global.pageIndex==1){System.doCompact(clIdle);global.trainPage();}};
 trainWindow.visible=true;trainPage();
 `
-
-// Interpose only at the module factory. Both passes run the same built WASM,
-// player and XP3. The first pass omits the optional import. The second counts
-// committed code units without reading the VM or making any further host call.
-async function observeCells(page: Page, backend: WasmVariant, enabled: () => boolean) {
-  const metadata = JSON.parse(await readFile('.generated/wasm/manifest.json', 'utf8')) as WasmManifest
-  const pin = metadata.variants[backend]!.mjs
-  let original: Buffer | undefined
-  await page.context().route(url => url.pathname === '/wasm/' + pin.file, async route => {
-    const url = new URL(route.request().url())
-    if (url.searchParams.has('cells-original')) {
-      if (!original) throw new Error('Missing game module')
-      return route.fulfill({ body: original, contentType: 'text/javascript' })
-    }
-    const response = await route.fetch(), body = await response.body()
-    if (!response.ok() || body.length !== pin.bytes || createHash('sha256').update(body).digest('hex') !== pin.sha256)
-      throw new Error('Game kernel differs from the build manifest')
-    original = body
-    url.searchParams.set('cells-original', '1')
-    await route.fulfill({ contentType: 'text/javascript', body: `
-import factory from ${JSON.stringify(url.href)};
-export default function(options){
- const read=options.immediateInteger, proof=self.__dialogue={enabled:${enabled()},units:0};
- return factory({...options,immediateInteger:proof.enabled?(...args)=>{
-   const value=read(...args);
-   if(!args[4] && args[5]>0 && Number.isSafeInteger(value))proof.units++;
-   return value;
- }:undefined});
-}` })
-  })
-}
 
 async function frame(canvas: Locator, pageIndex: number) {
   await expect.poll(() => canvas.evaluate(node => {
@@ -114,7 +82,7 @@ for (const backend of ['asyncify', 'jspi'] as const) for (const bytecode of [fal
         enabled = direct
         await page.goto('/?backend=' + backend)
         test.skip(backend === 'jspi' && !await page.evaluate(() => 'Suspending' in WebAssembly), 'JSPI unavailable')
-        let count = 0
+        let count = 0, characters = 0
         try {
           for (const [index, rows] of pages.entries()) {
             const start = Date.now()
@@ -132,7 +100,13 @@ for (const backend of ['asyncify', 'jspi'] as const) for (const bytecode of [fal
             await info.attach((direct ? 'direct-' : 'ordinary-') + index,
               { body: await canvas.screenshot({ timeout: 5000 }), contentType: 'image/png' })
             count += text.length - rows.length
-            expect(proof).toEqual({ enabled: direct, units: direct ? count : 0 })
+            characters += text.length
+            expect(proof).toMatchObject({ enabled: direct, units: direct ? count : 0 })
+            if (direct) {
+              expect(proof.layers).toBeGreaterThanOrEqual(characters * 2)
+              expect(proof.fonts).toBeGreaterThanOrEqual(characters)
+              expect(proof.snapshots).toBeGreaterThanOrEqual(characters * 2)
+            } else expect(proof).toMatchObject({ layers: 0, fonts: 0, snapshots: 0 })
             expect(rendered.ink.every(n => n > 30)).toBe(true)
             if (direct) expect(rendered.sha256).toBe(reference[index])
             else reference.push(rendered.sha256)

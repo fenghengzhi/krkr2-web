@@ -817,6 +817,7 @@ export class EngineSession {
         this.deps.archives?.useLowMemory?.()
       }
       const handler: HostHandler = (operation, args, context) => this.host(operation, args, context)
+      handler.immediateState = (operation, id) => this.layerObjects?.immediateState(operation, id)
       handler.immediateInteger = (operation, id, key) => {
         if ((operation === 'KAG.step' && typeof key === 'number') ||
             (operation === 'KAG.get' && typeof key === 'string'))

@@ -1,0 +1,216 @@
+import assert from 'node:assert/strict'
+import test from 'node:test'
+import { setTimeout as delay } from 'node:timers/promises'
+import { ExecutionControl } from '../../src/engine/scheduler/control.ts'
+import { isScriptObject, type HostHandler, type ScriptRecord, type ScriptWeakObject } from '../../src/engine/script/runtime.ts'
+import { loadHeadlessRuntime } from '../helpers/headless.ts'
+
+const variant = process.env.KRKR_TEXT_VARIANT ?? 'asyncify'
+if (variant !== 'asyncify' && variant !== 'jspi') throw new Error('Unexpected text VM')
+const create = await loadHeadlessRuntime(variant)
+
+for (const binary of [false, true]) {
+  const mode = variant + (binary ? '/bytecode' : '/source')
+  test(mode + ': observed state respects writes, native receivers and token revocation', { timeout: 30000 }, async () => {
+    const calls: string[] = [], control = new ExecutionControl()
+    let state!: ScriptWeakObject, release!: () => void, started!: () => void
+    const writing = new Promise<void>(resolve => { started = resolve }),
+      pending = new Promise<void>(resolve => { release = resolve })
+    const handler: HostHandler = async (operation, args) => {
+      if (operation === 'bind') {
+        assert(isScriptObject(args[0]) && isScriptObject(args[1]))
+        state = vm.observe(args[0], () => calls.push('expired'))
+        vm.registerNativeLifetime(args[1], 'Font.invalidate', 37)
+        return { kind: 'value', value: undefined }
+      }
+      if (operation === 'Storage.validateTextWrite') return { kind: 'value', value: args[0] }
+      if (operation === 'Storage.writeText') {
+        calls.push('writing'); started(); await pending; calls.push('committed')
+        return { kind: 'value', value: undefined }
+      }
+      calls.push('ordinary-' + operation)
+      return { kind: 'value', value: -9n }
+    }
+    handler.immediateState = (operation, id) => {
+      calls.push(operation + '/' + id)
+      if (id === 2) return
+      if (id === 3) throw new Error('unavailable')
+      if (id === 4) return { ...state, runtime: -1 }
+      if (id === 5) return { ...state, id: state.id + 2 ** 32 }
+      return state
+    }
+    const vm = await create(handler, control, { debugMode: false })
+    const source = String.raw`
+class Box { var count=0; function Box(){} }
+var state=new Box(),font=new Box();
+__host("bind",state,font);
+var rows=["live"];rows.save("state.txt");
+var values=[__host("Layer.state",1)];
+var a=__host("Layer.state",1),b=__host("Font.state",font);
+a.count=17;
+values.add(b.count);
+values.add(state.count);
+values.add(__host("Layer.state",2));
+values.add(__host("Layer.state",3));
+values.add(__host("Layer.state",4));
+values.add(__host("Layer.state",5));
+values.add(__host("Layer.state",0x100000001));
+values.add(__host("Layer.state","1"));
+values.add(__host("Layer.state",1,0));
+values.add(__host("Font.state",%[__id:37]));
+values.add(__host("Font.state",font incontextof state));
+invalidate state;
+values.add(__host("Layer.state",1));
+invalidate font;
+values.add(__host("Font.state",font));
+`
+    try {
+      const input = binary ? await vm.compile(source, 'observed.tjs') : source
+      const running = vm.execute(input, 'observed.tjs')
+      try {
+        await Promise.race([writing, running.then(() => { throw new Error('Write did not start') })])
+        assert.deepEqual(calls, ['writing'])
+        control.pause()
+        release()
+        await delay(5)
+        assert.deepEqual(calls, ['writing', 'committed'])
+      } finally {
+        release(); control.resume(); await running
+      }
+      assert.equal(await vm.execute('values.join("|")', 'result.tjs', true),
+        [-9, 17, 17, ...Array(11).fill(-9)].join('|'))
+      const layer = 'ordinary-Layer.state', font = 'ordinary-Font.state'
+      assert.deepEqual(calls, ['writing', 'committed', layer, 'Layer.state/1', 'Font.state/37',
+        'Layer.state/2', layer, 'Layer.state/3', layer, 'Layer.state/4', layer, 'Layer.state/5', layer,
+        layer, layer, layer, font, font, 'expired', 'Layer.state/1', layer, 'ordinary-Font.invalidate', font])
+      await vm.collect()
+      const { handles, pendingHandles, weakOwners } = vm.inspect()
+      assert.deepEqual([handles, pendingHandles, weakOwners], [0, 0, 0])
+    } finally { release(); control.resume(); vm.dispose() }
+  })
+}
+
+for (const binary of [false, true]) {
+  test(variant + (binary ? '/bytecode' : '/source') + ': release drains and observer errors precede live state reads',
+    { timeout: 30000 }, async () => {
+      const calls: string[] = []
+      let token!: ScriptWeakObject
+      const handler: HostHandler = (operation, args) => {
+        if (operation === 'bind') {
+          assert(isScriptObject(args[0]) && isScriptObject(args[1]))
+          token = vm.observe(args[0], () => {})
+          vm.observe(args[1], () => { throw new Error('observer failed') })
+          return { kind: 'value', value: undefined }
+        }
+        assert.equal(operation, 'Layer.state')
+        calls.push(vm.inspect().drainingReleased ? 'draining' : 'ordinary')
+        return { kind: 'value', value: token }
+      }
+      handler.immediateState = () => { calls.push('direct'); return token }
+      const vm = await create(handler, new ExecutionControl(), { debugMode: false })
+      const source = String.raw`
+var box=%[count:0],victim=%[],failure="";
+__host("bind",box,victim);
+class Cleanup { function finalize(){__host("Layer.state",1).count++;} }
+function readAfterFailure(){
+ invalidate global.victim;
+ try{__host("Layer.state",1).count++;}catch(e){global.failure=e.message;}
+ __host("Layer.state",1).count++;
+ return global.box.count;
+}
+`
+      try {
+        await vm.execute(binary ? await vm.compile(source, 'cleanup.tjs') : source, 'cleanup.tjs')
+        const object = await vm.execute('new Cleanup()', 'owned.tjs', true)
+        assert(isScriptObject(object))
+        vm.release(object)
+        await vm.collect()
+        assert.deepEqual(calls, ['draining'])
+        assert.equal(await vm.execute('readAfterFailure()', 'read.tjs', true), 2n)
+        assert.match(String(await vm.execute('failure', 'error.tjs', true)), /observer failed/)
+        assert.deepEqual(calls, ['draining', 'direct'])
+        vm.unobserve(token)
+        assert.equal(vm.inspect().weakOwners, 0)
+        assert.equal(vm.inspect().handles, 0)
+      } finally { vm.dispose() }
+    })
+}
+
+const snapshots = String.raw`
+var attrs=%[face:"明朝😀",height:-12,angle:2700,bold:true,empty:"",lo:-2147483648,hi:2147483647];
+attrs["__proto__"]="kept";
+__host("snapshot",attrs);
+attrs.height=17;attrs.face="次";
+__host("snapshot",attrs);
+attrs.height=9007199254740993;
+__host("snapshot",attrs);
+attrs.height=0.25;
+__host("snapshot",attrs);
+attrs.height=%[child:-7];
+__host("snapshot",attrs);
+attrs.height=void;
+__host("snapshot",attrs);
+attrs.height=null;
+__host("snapshot",attrs);
+attrs.height=<%00 ff 40%>;
+__host("snapshot",attrs);
+var limits=%[];
+for(var i=0;i<16;i++)limits["key"+i]=i;
+__host("snapshot",limits);
+limits.extra="more";
+__host("snapshot",limits);
+`
+
+for (const binary of [false, true]) {
+  test(variant + (binary ? '/bytecode' : '/source') + ': packed dictionaries preserve edits, key order and non-scalar fallbacks',
+    { timeout: 30000 }, async () => {
+      const observe = async (fast: boolean) => {
+        const seen: ScriptRecord['entries'][] = []
+        let accepted = 0
+        const load = await loadHeadlessRuntime(variant, module => {
+          const pack = module._krkr_data_scalar_words!
+          assert.equal(typeof pack, 'function')
+          if (!fast) { Reflect.deleteProperty(module, '_krkr_data_scalar_words'); return }
+          module._krkr_data_scalar_words = (...args) => {
+            const pointer = pack(...args)
+            if (pointer) accepted++
+            return pointer
+          }
+        })
+        const vm = await load((operation, args, context) => {
+          assert.equal(operation, 'snapshot')
+          assert(isScriptObject(args[0]))
+          const data = context.snapshot(args[0])
+          assert(data.type === 'dictionary')
+          seen.push(data.entries)
+          return { kind: 'value', value: undefined }
+        }, new ExecutionControl(), { debugMode: false })
+        try {
+          const input = binary ? await vm.compile(snapshots, 'data.tjs') : snapshots
+          await vm.execute(input, 'data.tjs')
+          // Two mutable dictionaries, one nested child and the 16-member limit.
+          assert.equal(accepted, fast ? 4 : 0)
+          await assert.rejects(vm.execute('attrs.height=attrs;__host("snapshot",attrs);', 'cycle.tjs'), /Cyclic data/)
+          await vm.execute('attrs.height=1;', 'clear.tjs')
+          await vm.collect()
+          assert.equal(vm.inspect().handles, 0)
+          assert.equal(vm.inspect().pendingHandles, 0)
+          return seen
+        } finally { vm.dispose() }
+      }
+      const ordinary = await observe(false), direct = await observe(true)
+      assert.deepEqual(direct, ordinary)
+      assert.deepEqual(direct.map(row => Object.keys(row)), ordinary.map(row => Object.keys(row)))
+      assert.equal(Object.getPrototypeOf(direct[0]!), null)
+      assert.deepEqual({ ...direct[0] }, { face: '明朝😀', height: -12n, angle: 2700n, bold: 1n, empty: '',
+        lo: -2147483648n, hi: 2147483647n, ['__proto__']: 'kept' })
+      assert.equal(direct[1]!.face, '次')
+      assert.equal(direct[1]!.height, 17n)
+      assert.equal(direct[2]!.height, 9007199254740993n)
+      assert.equal(direct[3]!.height, .25)
+      assert.equal(direct[5]!.height, undefined)
+      assert.equal(direct[6]!.height, null)
+      assert.deepEqual(direct[7]!.height, new Uint8Array([0, 255, 64]))
+      assert.equal(direct[9]!.extra, 'more')
+    })
+}

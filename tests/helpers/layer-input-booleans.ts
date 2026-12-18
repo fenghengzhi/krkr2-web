@@ -38,6 +38,16 @@ function layerInputBooleanObserve(id){
 }
 
 var layerInputWindow,layerInputRoot,layerInputLeft,layerInputRight,layerInputPhase=0,layerInputChoice="none";
+var layerInputHits=0,layerInputLastHit="";
+function layerInputRepeatFlags(){
+ var before=global.layerInputHits,l=global.layerInputLeft;
+ var sameVisible=l.visible,sameEnabled=l.enabled;
+ for(var i=0;i<48;i++){
+  l.visible=sameVisible?0.5:"0";
+  l.enabled=sameEnabled?-0.5:"0.5";
+ }
+ return [global.layerInputLastHit,global.layerInputHits-before,l.visible,l.enabled].join("|");
+}
 function layerInputState(){
  var focus=global.layerInputWindow.focusedLayer;
  return [global.layerInputPhase,global.layerInputChoice,focus===null?"none":focus.name,
@@ -62,6 +72,7 @@ class BooleanChoice extends Layer {
  function BooleanChoice(w,parent,title,x,color){
   super.Layer(w,parent);name=title;type=ltOpaque;holdAlpha=false;setPos(x,0,120,80);fillRect(0,0,120,80,color);
  }
+ function onHitTest(x,y,hit){global.layerInputHits++;global.layerInputLastHit=name;super.onHitTest(x,y,hit);}
  function onClick(x,y){global.layerInputChoose(name);}
  function onKeyDown(key,shift){if(key==13 && !shift)global.layerInputChoose(name);else super.onKeyDown(key,shift);}
 }

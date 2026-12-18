@@ -13,6 +13,9 @@ export interface NativeModule {
 }
 
 export interface ModuleOptions {
+  /** Return a live observation token for a Layer (1) or Font (2), or zero
+   * to dispatch the original call with its unmodified arguments. */
+  immediateState?: (vm: number, kind: number, id: number) => number
   /** Private scalar import. A null key denotes a numeric argument.
    * NaN requests the full suspendable host call with the original variants. */
   immediateInteger?: (

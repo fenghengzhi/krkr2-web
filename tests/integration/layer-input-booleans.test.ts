@@ -39,11 +39,18 @@ for (const binary of [false, true])
         await session.input({ type: 'down', x: 40, y: 30, button: 0, shift: 8, clicks: 0, windowId })
         await session.input({ type: 'up', x: 40, y: 30, button: 0, shift: 0, clicks: 1, windowId })
       }
+      const repeat = async (expected: string, x = 40) => {
+        await session.input({ type: 'move', x, y: 30, button: 0, shift: 0, clicks: 0, windowId })
+        assert.equal(await session.evaluate('layerInputRepeatFlags()'), expected)
+      }
       await check(layerInputStates[0], 0)
+      await repeat('left|0|1|1')
       await key(9); await check(layerInputStates[0], 0) // Numeric string "0.5" does not join the chain.
       await click(); await check(layerInputStates[1], 1)
+      await repeat('left|0|1|0')
       await click(); await check(layerInputStates[1], 1) // Disabled choice cannot receive another click.
       await key(13); await check(layerInputStates[2], 2)
+      await repeat('right|0|0|1', 160)
       await key(9); await check(layerInputStates[2], 2) // Hidden choice cannot be reached by Tab.
       await key(13); await check(layerInputStates[3], 3)
       await key(9); await check(layerInputStates[4], 3)

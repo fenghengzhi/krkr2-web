@@ -139,6 +139,8 @@ struct Vm {
     tjs_int32 phaseVocoderClassId = -1;
     std::map<unsigned, std::unique_ptr<WeakOwner>> owners;
     unsigned nextOwner = 1;
+    // One borrowed view of up to 16 key/value pairs from a live data reply.
+    unsigned scalarWords[16 * 4];
     bool ownerUpgradeFailed = false;
     std::map<unsigned, std::unique_ptr<ObjectIdentity>> identities;
     unsigned nextIdentity = 1;
@@ -354,9 +356,17 @@ EM_JS(double, dispatch_integer, (Vm* vm, const tjs_char* name, unsigned length, 
     } catch (_) { return NaN; }
 });
 
+bool canReadImmediately(const Vm* vm) {
+    // Releasing a handle or invalidating a dependent can reenter the host.
+    // Preserve dispatch_host's normal ordering, including cleanup errors.
+    if(vm->drainingReleased || !vm->released.empty()) return false;
+    for(const auto& item : vm->dependents) if(item.second->queued) return false;
+    return true;
+}
+
 bool immediateInteger(Vm* vm, const ttstr& name, tTJSVariant& owner, tTJSVariant& argument,
                       tTJSVariant* result) {
-    if(owner.Type() != tvtInteger || vm->drainingReleased || !vm->released.empty()) return false;
+    if(owner.Type() != tvtInteger) return false;
     const auto id = owner.AsInteger();
     if(id <= 0 || id > 0x7fffffff) return false;
     const tjs_char* key = nullptr;
@@ -373,9 +383,7 @@ bool immediateInteger(Vm* vm, const ttstr& name, tTJSVariant& owner, tTJSVariant
         key = property->operator const tjs_char*();
         sizeOrToken = static_cast<int>(property->GetLength());
     } else return false;
-    // A queued dependent can reenter the host during release. Leave that
-    // boundary, including its error precedence, entirely to dispatch_host.
-    for(const auto& item : vm->dependents) if(item.second->queued) return false;
+    if(!canReadImmediately(vm)) return false;
     const auto value = dispatch_integer(vm, name.c_str(), name.GetLen(), static_cast<int>(id), key, sizeOrToken);
     if(value != value) return false;
     krkr_vm_check_cancellation();
@@ -553,6 +561,60 @@ public:
         completed = true;
     }
 };
+
+// Return the original closure, including its binding. No host handle is
+// allocated. Assigning the result can itself retire the previous value.
+bool readObservedOwner(Vm* vm, unsigned token, tTJSVariant* result) {
+    const auto found = vm->owners.find(token);
+    if(shuttingDown || found == vm->owners.end()) return false;
+    auto* owner = found->second->owner;
+    if(!owner || !owner->IsLifetimeValid()) return false;
+    if(result) *result = tTJSVariant(owner, found->second->boundContext ? owner : nullptr);
+    return true;
+}
+
+EM_JS(unsigned, dispatch_state, (Vm* vm, int kind, int id), {
+    const read = Module['immediateState'];
+    if (!read) return 0;
+    try {
+        const token = read(vm, kind, id);
+        return Number.isInteger(token) && token > 0 && token <= 0xffffffff ? token : 0;
+    } catch (_) { return 0; }
+});
+
+bool immediateState(Vm* vm, const ttstr& name, tTJSVariant& receiver, tTJSVariant* result) {
+    int kind, id;
+    if(name == u"Layer.state") {
+        if(receiver.Type() != tvtInteger) return false;
+        const auto layer = receiver.AsInteger();
+        if(layer <= 0 || layer > 0x7fffffff) return false;
+        kind = 1;
+        id = static_cast<int>(layer);
+    } else if(name == u"Font.state") {
+        // Look up the native slot directly. Never coerce a receiver or read a
+        // script member, even for an object passed through a borrowed method.
+        if(receiver.Type() != tvtObject) return false;
+        const auto closure = receiver.AsObjectClosureNoAddRef();
+        if(closure.ObjThis && closure.ObjThis != closure.Object) return false;
+        auto* object = dynamic_cast<tTJSCustomObject*>(closure.Object);
+        if(!object || !object->IsLifetimeValid()) return false;
+        const auto classId = TJSFindNativeClassID(u"krkr2-web.HostLifetime.Font.invalidate");
+        iTJSNativeInstance* instance = nullptr;
+        if(classId < 0 || TJS_FAILED(object->tTJSCustomObject::NativeInstanceSupport(
+            TJS_NIS_GETINSTANCE, classId, &instance))) return false;
+        const auto* font = dynamic_cast<HostLifetime*>(instance);
+        if(!font) return false;
+        const auto identifier = font->Identifier(vm);
+        if(identifier <= 0 || identifier > 0x7fffffff) return false;
+        kind = 2;
+        id = static_cast<int>(identifier);
+    } else return false;
+    if(!canReadImmediately(vm)) return false;
+    const auto token = dispatch_state(vm, kind, id);
+    if(!token) return false;
+    krkr_vm_check_cancellation();
+    return readObservedOwner(vm, token, result);
+}
 
 class HostConsole final : public iTJSConsoleOutput {
     Vm* vm;
@@ -740,6 +802,7 @@ public:
         if(shuttingDown) return TJS_E_INVALIDOBJECT;
         if(count < 1) return TJS_E_BADPARAMCOUNT;
         ttstr name(*args[0]);
+        if(count == 2 && immediateState(vm, name, *args[1], result)) return TJS_S_OK;
         if(count == 3 && immediateInteger(vm, name, *args[1], *args[2], result)) return TJS_S_OK;
         if(name == u"KAG.readCallFrame") {
             if(count != 2) return TJS_E_BADPARAMCOUNT;
@@ -2383,6 +2446,30 @@ API uint64_t krkr_closure_identity(Vm* vm, unsigned handle) {
 }
 API unsigned krkr_reply_arg_count(Reply* reply) { return reply->args.size(); }
 API tTJSVariant* krkr_reply_arg_at(Reply* reply, unsigned index) { return &reply->args.at(index); }
+// Fonts use a small Dictionary on each measurement and draw. Pack its
+// already-enumerated scalars without retaining members or calling properties.
+// Each string is (UTF-16 address, length), each int32 is (bits, UINT32_MAX).
+// The borrower must finish before the next request or deletion of this reply.
+API const unsigned* krkr_data_scalar_words(Vm* vm, Reply* reply) {
+    static_assert(sizeof(unsigned) == 4 && sizeof(void*) == 4, "WASM32 scalar snapshot");
+    const auto count = reply->args.size();
+    if(reply->kind != 5 || !count || count % 2 || count > sizeof(vm->scalarWords) / (2 * sizeof(unsigned)))
+        return nullptr;
+    for(std::size_t i = 0; i < count; ++i) {
+        auto* value = &reply->args[i];
+        auto* words = vm->scalarWords + 2 * i;
+        if(value->Type() == tvtString) {
+            words[0] = reinterpret_cast<unsigned>(krkr_value_data(value));
+            words[1] = krkr_value_length(value);
+        } else if((i & 1) && value->Type() == tvtInteger) {
+            const auto n = value->AsInteger();
+            if(n < -2147483648LL || n > 2147483647LL) return nullptr;
+            words[0] = static_cast<unsigned>(n);
+            words[1] = 0xffffffffu;
+        } else return nullptr;
+    }
+    return vm->scalarWords;
+}
 API unsigned krkr_value_pin(Vm* vm, tTJSVariant* value) {
     const auto id = vm->nextHandle++;
     vm->handles.emplace(id, *value);
@@ -2450,15 +2537,8 @@ API unsigned krkr_owner_upgrade(Vm* vm, unsigned token) {
 // reference must not allocate a host handle whose release would outlive the
 // native reply. Expired or explicitly revoked references become script null.
 API void krkr_value_set_owner(Vm* vm, tTJSVariant* value, unsigned token) {
-    auto found = vm->owners.find(token);
-    if(!shuttingDown && found != vm->owners.end()) {
-        auto* owner = found->second->owner;
-        if(owner && owner->IsLifetimeValid()) {
-            *value = tTJSVariant(owner, found->second->boundContext ? owner : nullptr);
-            return;
-        }
-    }
-    *value = tTJSVariant(static_cast<iTJSDispatch2*>(nullptr));
+    if(!readObservedOwner(vm, token, value))
+        *value = tTJSVariant(static_cast<iTJSDispatch2*>(nullptr));
 }
 API int krkr_owner_upgrade_failed(Vm* vm) { return vm->ownerUpgradeFailed; }
 API void krkr_owner_unobserve(Vm* vm, unsigned token) { vm->owners.erase(token); }

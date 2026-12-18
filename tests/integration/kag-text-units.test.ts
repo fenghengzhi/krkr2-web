@@ -91,3 +91,96 @@ for (const binary of [false, true]) for (const route of ['ordinary', 'direct', '
       }
     })
 }
+
+const liveFontSource = String.raw`
+var scene=new Window(),baseLayer=new Layer(scene,null),speech=new Layer(scene,baseLayer);
+speech.type=ltAlpha;speech.face=dfAlpha;speech.setSize(64,24);speech.setImageSize(64,24);speech.setClip();speech.fillRect(0,0,64,24,0);
+var original=speech.font,mirror=new Font(speech),fontData=speech.__fontData;
+baseLayer.font.height=23;original.face="sans-serif";original.height=7;
+function paintSpeech(){
+ var l=global.speech,chars="風ABC",total=0,ink=0;
+ if(l.getMaskPixel(0,0)!=0)throw new global.Exception("Expected an empty text layer");
+ for(var i=0;i<48;i++){
+  if(i==16)global.fontData.height=11;
+  if(i==32)global.mirror.height=15;
+  var f=l.font,s=chars.substr(i%4,1);
+  if(f!==global.original || f.__data!==global.fontData)
+    throw new global.Exception("Font binding was replaced");
+  total+=f.getTextWidth(s);
+  l.drawText(i,0,s,0xffffff,255,true);
+  ink+=l.getMaskPixel(i,0);
+ }
+ return [total,ink,global.baseLayer.font.height,global.mirror.height].join("|");
+}
+var during=[];
+original.finalize=function(){
+ global.during.add(global.mirror.height+","+global.speech.__fontData.height);
+ if(global.during.count==1)throw new global.Exception("try again");
+};
+function retireSpeech(){
+ try{invalidate global.speech;}catch(error){if(error.message!="try again")throw error;}
+ global.original.height=19;
+ invalidate global.speech;
+ var expired=false;
+ try{var v=global.mirror.height;}catch(error){expired=true;}
+ return [global.during.join("/"),int(expired),int(isvalid global.original),global.fontData.height].join("|");
+}
+`
+
+for (const binary of [false, true]) for (const direct of [false, true]) {
+  test(`${variant}/${binary ? 'bytecode' : 'source'}/${direct ? 'direct' : 'ordinary'}: live text state survives edits and a failed Layer cleanup`,
+    { timeout: 60000 }, async t => {
+      const reads = { layers: 0, fonts: 0, slowLayers: 0, slowFonts: 0 }, painted: number[] = []
+      const { session } = await headless({
+        'speech.tjs': liveFontSource,
+        'startup.tjs': binary ?
+          'Scripts.compileStorage("speech.tjs","savedata/speech.cjs",false,true,false);Scripts.execStorage("savedata/speech.cjs");' :
+          'Scripts.execStorage("speech.tjs");',
+      }, {
+        graphics: {
+          async decode() { throw new Error('Unexpected image') },
+          text() { throw new Error('Expected a single glyph') },
+          measure(text, font) { return { width: text.length * font.height, height: font.height, ascent: 0 } },
+          glyph(_character, font) {
+            painted.push(font.height)
+            return { left: 0, top: 0, width: 1, height: 1, advance: font.height, coverage: new Uint8Array([255]) }
+          },
+        },
+        createRuntime(handler, control, options) {
+          const observe: HostHandler = (operation, args, context) => {
+            if (operation === 'Layer.state') reads.slowLayers++
+            if (operation === 'Font.state') reads.slowFonts++
+            return handler(operation, args, context)
+          }
+          if (direct) observe.immediateState = (operation, id) => {
+            const value = handler.immediateState!(operation, id)
+            if (value) reads[operation === 'Layer.state' ? 'layers' : 'fonts']++
+            return value
+          }
+          return create(observe, control, options)
+        },
+      })
+      try {
+        await session.start()
+        for (const key of Object.keys(reads) as (keyof typeof reads)[]) reads[key] = 0
+        const start = performance.now(), result = await session.evaluate('paintSpeech()')
+        t.diagnostic(JSON.stringify({ variant, binary, direct, ms: performance.now() - start, ...reads }))
+        assert.equal(result, [16 * (7 + 11 + 15), 48 * 255, 23, 15].join('|'))
+        assert.deepEqual(painted, [7, 11, 15].flatMap(height => Array(16).fill(height)))
+        assert(reads[direct ? 'layers' : 'slowLayers'] >= 96)
+        assert(reads[direct ? 'fonts' : 'slowFonts'] >= 96)
+        if (direct) assert.equal(reads.slowLayers + reads.slowFonts, 0)
+        else assert.equal(reads.layers + reads.fonts, 0)
+        const before = { ...reads }
+        assert.equal(await session.evaluate('retireSpeech()'), '15,15/19,19|1|0|19')
+        // Each cleanup reads through a second live Font and the closing Layer.
+        assert(reads.slowLayers >= before.slowLayers + 2)
+        assert(reads.slowFonts >= before.slowFonts + 3)
+        if (direct) assert(reads.fonts > before.fonts)
+      } finally {
+        await session.stop()
+        assert.equal(session.snapshot().handles, 0)
+        assert(Object.values(session.inspectOwnership()).every(value => value === 0))
+      }
+    })
+}

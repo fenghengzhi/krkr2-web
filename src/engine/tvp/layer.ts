@@ -1,6 +1,20 @@
 import { layerLimit } from '../scene/layers.ts'
 import { DEFAULT_LAYER_FONT_FACE, DEFAULT_LAYER_FONT_HEIGHT } from '../graphics/font.ts'
 
+function layerSetter(name: string): string {
+  // KAG sets lineLayer.visible after each character. SetVisible and SetEnabled
+  // return before any manager work when the converted flag has not changed.
+  if (name === 'visible' || name === 'enabled')
+    return `var id=__id,flag=int(!!value);
+      if(__host("Layer.get",id,"${name}")!=flag)__host("Layer.set",id,"${name}",flag);`
+  let converted = 'int(value)'
+  if (name === 'cursor') converted = '(typeof value=="String"?value:int(value))'
+  else if (name === 'name' || name === 'hint') converted = 'string(value)'
+  else if (['useAttention', 'showParentHint', 'focusable', 'joinFocusChain', 'cached', 'callOnPaint',
+    'hasImage', 'imageModified'].includes(name)) converted = 'int(!!value)'
+  return `__host("Layer.set",__id,"${name}",${converted});`
+}
+
 export const layerClass = String.raw`
 function __krkrLayerInvalidate(owner,id,state) {
   try {
@@ -335,12 +349,10 @@ class Layer {
     'useAttention',
     'imeMode',
   ]
-    .map(
-      (name) => `property ${name} {
+    .map((name) => `property ${name} {
     getter(){return __host("Layer.get",__id,"${name}");}
-    setter(value){__host("Layer.set",__id,"${name}",${name === 'cursor' ? '(typeof value=="String"?value:int(value))' : ['useAttention', 'showParentHint', 'visible', 'enabled', 'focusable', 'joinFocusChain', 'cached', 'callOnPaint', 'hasImage', 'imageModified'].includes(name) ? 'int(!!value)' : `${name === 'name' || name === 'hint' ? 'string' : 'int'}(value)`});}
-  }`,
-    )
+    setter(value){${layerSetter(name)}}
+  }`)
     .join('\n')}
   ${['cursorX', 'cursorY'].map((name) => `property ${name} {
     getter(){return __host("Layer.get",__id,"${name}");}

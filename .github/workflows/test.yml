@@ -1377,16 +1377,17 @@ jobs:
         if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
         run: |
           node --import tsx --test --test-concurrency=2 --test-reporter=tap \
-            tests/conformance/immediate-integer.test.ts tests/integration/kag-text-units.test.ts \
-            tests/integration/kag.test.ts tests/integration/kag-entity-cursor.test.ts | tee out/ci/game-text-units.tap
+            tests/conformance/immediate-integer.test.ts tests/conformance/immediate-state.test.ts \
+            tests/integration/kag-text-units.test.ts tests/integration/kag.test.ts \
+            tests/integration/kag-entity-cursor.test.ts | tee out/ci/game-text-units.tap
       - name: Repeat dialogue, pause and write barriers with JSPI
         if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
         env:
           KRKR_TEXT_VARIANT: jspi
         run: |
           node --experimental-wasm-jspi --import tsx --test --test-concurrency=2 --test-reporter=tap \
-            tests/conformance/immediate-integer.test.ts tests/integration/kag-text-units.test.ts \
-            tests/integration/kag-return-lifetime.test.ts | tee out/ci/game-text-units-jspi.tap
+            tests/conformance/immediate-integer.test.ts tests/conformance/immediate-state.test.ts \
+            tests/integration/kag-text-units.test.ts tests/integration/kag-return-lifetime.test.ts | tee out/ci/game-text-units-jspi.tap
       - name: Check resampled chapter glyphs and opening clocks after silent video warmup
         if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
         run: |

@@ -2,13 +2,14 @@ import { expect, test } from '@playwright/test'
 import { layerInputBooleanSource, layerInputFrame, layerInputStates } from '../helpers/layer-input-booleans.ts'
 import { launchWindowAttention } from '../helpers/web-window-attention.ts'
 import { evaluate } from '../helpers/browser-expression.ts'
+import { readGameConsole } from '../helpers/kag-game-controls.ts'
 import { pointerPixel } from '../helpers/pointer-pixel.ts'
 import { canvasPixels } from '../helpers/canvas-pixels.ts'
 
 for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
   test(`${backend}/${binary ? 'bytecode' : 'source'}: real clicks and Tab follow native boolean choice visibility and enabled state`, async ({ page }, info) => {
     test.setTimeout(90000)
-    const failures: unknown[] = [], observations: unknown[] = [],
+    const failures: unknown[] = [], observations: unknown[] = [], flagReads: unknown[] = [],
       game = await launchWindowAttention(page, backend, binary, layerInputBooleanSource + '\nlayerInputMenu();'),
       surface = game.surface('Selectable choices'), canvas = surface.locator('canvas[data-window-id]')
     let captured: Awaited<ReturnType<typeof canvasPixels>> | undefined
@@ -39,11 +40,26 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
         const point = await pointerPixel(canvas, 40, 30)
         await page.mouse.click(point.x, point.y)
       }
+      const repeat = async (expected: string, x = 40) => {
+        const point = await pointerPixel(canvas, x, 30)
+        await page.mouse.move(point.x, point.y)
+        // Keep the pointer on the choice during the repeated writes.
+        const hit = x < 120 ? 'left' : 'right'
+        let query = 0
+        await expect.poll(async () => (await readGameConsole(page, 'layerInputLastHit',
+          'choice-hit-' + observations.length + '-' + ++query + ':', 5000, false)).value).toBe(hit)
+        const reply = await readGameConsole(page, 'layerInputRepeatFlags()', 'repeat-flags-' + observations.length + ':', 5000, false)
+        flagReads.push({ point, hit, expected, ...reply })
+        expect(reply.value).toBe(expected)
+      }
       await check(layerInputStates[0], 0)
+      await repeat('left|0|1|1')
       await key('Tab'); await check(layerInputStates[0], 0)
       await click(); await check(layerInputStates[1], 1)
+      await repeat('left|0|1|0')
       await click(); await check(layerInputStates[1], 1)
       await key('Enter'); await check(layerInputStates[2], 2)
+      await repeat('right|0|0|1', 160)
       await key('Tab'); await check(layerInputStates[2], 2)
       await key('Enter'); await check(layerInputStates[3], 3)
       await key('Tab'); await check(layerInputStates[4], 3)
@@ -56,7 +72,7 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
     ]) try { await attach() } catch (error) { failures.push(error) }
     try {
       await info.attach('layer-boolean-choices', { contentType: 'application/json', body: JSON.stringify({
-        source: layerInputBooleanSource, observations, logs: await page.locator('#logs').innerText(),
+        source: layerInputBooleanSource, observations, flagReads, logs: await page.locator('#logs').innerText(),
         lastCanvas: captured && { width: captured.width, height: captured.height, bounds: captured.bounds, devicePixelRatio: captured.devicePixelRatio },
         scope: 'Real player mouse/Tab/Enter on the actual Layer tree. Exact focus/choice state and every backing-canvas RGBA byte are checked; unmodified screen PNGs retain fractional CSS placement separately. Nonzero reals, objects and Octet activate native bool properties; numeric strings retain original integer truth conversion.' }, null, 2) })
     } catch (error) { failures.push(error) }

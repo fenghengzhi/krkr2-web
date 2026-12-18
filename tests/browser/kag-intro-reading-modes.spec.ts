@@ -1,6 +1,7 @@
 import { expect, test } from '@playwright/test'
 import { originalIntroduction } from '../helpers/kag-intro-package.ts'
 import { kagIntroSource, kagIntroStateExpression } from '../helpers/kag-intro-observation.ts'
+import { observeCells } from '../helpers/dialogue-counters.ts'
 import { kagGameControls } from '../helpers/kag-game-controls.ts'
 
 interface Reading {
@@ -28,7 +29,7 @@ const routePhrases = [
   'which performs mutual conversion between image formats with transparency.',
 ]
 
-for (const backend of ['asyncify', 'jspi'])
+for (const backend of ['asyncify', 'jspi'] as const)
   test(`${backend}: unchanged Introduction supports automatic reading, cancellation, manual continuation and skipping a read route up to its choice`, async ({ page }, info) => {
     test.setTimeout(180000)
     const failures: unknown[] = [], errors: string[] = [], observations: unknown[] = [],
@@ -36,8 +37,26 @@ for (const backend of ['asyncify', 'jspi'])
       { read, clickLink } = kagGameControls(page, observations, { firstReadTimeout: 30000 })
     let loaded = false, exited = false, pressed: string | undefined
     page.on('pageerror', (error) => errors.push(error.message))
+    await observeCells(page, backend, () => true)
     await page.goto(`/?backend=${backend}`)
     test.skip(backend === 'jspi' && !await page.evaluate(() => 'Suspending' in WebAssembly), 'JSPI unavailable')
+    const counters = async (stage: string) => {
+      const worker = page.workers().find(worker => worker.url().includes('session.worker'))
+      let timeout: ReturnType<typeof setTimeout> | undefined
+      try {
+        if (!worker) throw new Error('Missing game Worker')
+        const counts = await Promise.race([
+          worker.evaluate(() => Reflect.get(globalThis, '__dialogue')),
+          new Promise<never>((_, reject) => {
+            timeout = setTimeout(() => reject(new Error('Worker did not return counters')), 1500)
+          }),
+        ])
+        if (!counts) throw new Error('Missing dialogue counters')
+        observations.push({ stage, counts, at: Date.now() })
+      } catch (error) {
+        observations.push({ stage, counterError: String(error), at: Date.now() })
+      } finally { clearTimeout(timeout) }
+    }
     const state = async (keep = false): Promise<Reading | undefined> => {
       const raw = await read(stateExpression, keep)
       if (raw === 'pending') return
@@ -148,9 +167,13 @@ for (const backend of ['asyncify', 'jspi'])
       await clickLink(0, '*about_kirikiri')
       await until('read route entered again', (value) => isWait(value) && value.label === '*about_kirikiri' && value.read)
       expect(await read('int(kag.skipToNextStopMenuItem.enabled)')).toBe('1')
+      await counters('before F')
       await key('f')
-      const skippedChoice = await until('F stops at the same original choice',
-        (value) => isChoice(value, '*about_kirikiri4', 1) && !value.auto && !value.checked, 15000, true)
+      let skippedChoice: Reading
+      try {
+        skippedChoice = await until('F stops at the same original choice',
+          (value) => isChoice(value, '*about_kirikiri4', 1) && !value.auto && !value.checked, 15000, true)
+      } finally { await counters('after F observation') }
       const skippedHistory = await read(historyExpression)
       historyContainsRoute(skippedHistory, 2)
       expect(normalize(skippedHistory).startsWith(normalize(automaticHistory))).toBe(true)

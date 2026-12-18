@@ -60,6 +60,11 @@ export class TjsWasmRuntime implements ScriptRuntime {
       options.control ?? new ExecutionControl(),
       options.variant ?? 'asyncify',
     )
+    // Pending stream writes and owner errors must settle at the suspendable
+    // boundary before either a scalar or an observed object can be returned.
+    const canReadImmediately = (vm: number) => vm !== 0 && vm === runtime.vm && runtime.busy &&
+      !runtime.disposed && !runtime.disposing && !runtime.control.paused && !runtime.control.cancelled &&
+      !runtime.flushing && !runtime.pendingWrites.length && !runtime.ownerFailure
     runtime.module = await factory({
       locateFile: options.locateFile,
       wasmBinary: options.wasmBinary,
@@ -78,14 +83,16 @@ export class TjsWasmRuntime implements ScriptRuntime {
         runtime.module.HEAPU8.set(bytes, destination)
       },
       immediateInteger: (vm, name, length, id, key, sizeOrToken) => {
-        // A preceding stream write, owner error or pause belongs to the
-        // normal entry barrier, even for a one-character parser step.
-        if (!handler.immediateInteger || !vm || vm !== runtime.vm || !runtime.busy ||
-            runtime.disposed || runtime.disposing || runtime.control.paused || runtime.control.cancelled ||
-            runtime.flushing || runtime.pendingWrites.length || runtime.ownerFailure) return NaN
+        if (!handler.immediateInteger || !canReadImmediately(vm)) return NaN
         const value = handler.immediateInteger(runtime.readText(name, length), id,
           key ? runtime.readText(key, sizeOrToken) : sizeOrToken)
         return value !== undefined && Number.isSafeInteger(value) ? value : NaN
+      },
+      immediateState: (vm, kind, id) => {
+        if (!handler.immediateState || (kind !== 1 && kind !== 2) || !canReadImmediately(vm)) return 0
+        const state = handler.immediateState(kind === 1 ? 'Layer.state' : 'Font.state', id)
+        return state?.type === 'weak-object' && state.runtime === runtime.identity &&
+          runtime.owners.has(state.id) ? state.id : 0
       },
       hostCall: (...args) => runtime.hostCall(...args),
       shouldCancel: () => runtime.control.cancelled,
@@ -669,6 +676,20 @@ export class TjsWasmRuntime implements ScriptRuntime {
           throw new Error(String(this.readValue(this.call('krkr_reply_value', reply))))
         const count = this.call('krkr_reply_arg_count', reply)
         if ((budget -= count) < 0) throw new Error('Data snapshot exceeds member budget')
+        // Borrow only from this live reply. Read the view synchronously, with
+        // no VM calls or callbacks until all keys and values have been copied.
+        const packed = kind === 5 && count > 0 && count <= 32 &&
+          this.module._krkr_data_scalar_words?.(this.vm, reply)
+        if (packed) {
+          const entries: Record<string, ScriptValue> = Object.create(null)
+          const words = this.module.HEAPU32, first = Number(packed) >>> 2
+          for (let at = first; at < first + 2 * count; at += 4) {
+            const key = this.readText(words[at]!, words[at + 1]!)
+            const value = words[at + 2]!, length = words[at + 3]!
+            entries[key] = length === 0xffffffff ? BigInt(value | 0) : this.readText(value, length)
+          }
+          return scriptRecord(entries)
+        }
         const read = (index: number): ScriptValue => {
           const value = this.readValue(this.call('krkr_reply_arg_at', reply, index), temporary)
           return isScriptObject(value) ? visit(value, depth + 1) : value

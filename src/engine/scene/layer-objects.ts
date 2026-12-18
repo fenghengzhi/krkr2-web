@@ -68,6 +68,12 @@ export class LayerService {
     if (!layer || layer.finished) throw new Error('Layer has been invalidated')
     return layer
   }
+  immediateState(operation: 'Layer.state' | 'Font.state', id: number): ScriptWeakObject | undefined {
+    const layer = operation === 'Layer.state' ? this.records.get(id) : this.fonts.get(id)?.layer
+    // Invalidation callbacks can still access private state before final cleanup.
+    // Leave those reads and all missing-instance errors to the ordinary handler.
+    if (layer && !layer.closing && !layer.finished) return layer.state
+  }
   cast(value: ScriptValue): LayerRecord {
     if (!isScriptObject(value)) throw new Error('Expected a Layer instance')
     const id = this.objects.nativeLifetimeIdentifier(value, 'Layer.invalidate')
