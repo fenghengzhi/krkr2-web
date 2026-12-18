@@ -6,6 +6,7 @@ import { join, resolve } from 'node:path'
 import test from 'node:test'
 import { openDiscFilesystem, type DiscEntry } from '../../src/formats/disc/filesystem.ts'
 import { readDiscVolumeLabel } from '../../src/formats/disc/volume-label.ts'
+import { descriptor, shortAd } from '../helpers/udf-fixture.ts'
 
 // Dedicated hosted authoring step only. Normal Node runs do not require root
 // mounts or authoring tools; this file never generates a fixture on a developer's machine.
@@ -17,28 +18,69 @@ const enabled = process.env.KRKR_UDF_VAT_REFERENCE === '1', blockSize = 2048,
     return separator < 0 ? [] : [[line.slice(0, separator), line.slice(separator + 1)]]
   }))
 
-for (const [revision, media, vat] of [
-  ['1.50', 'cdr', true], ['2.01', 'dvdr', true],
-  ['1.02', 'worm', false], ['2.01', 'dvd', false],
+// A separate diagnostic for the Linux mount of the stock 1.50 image.
+// Preserve every recorded byte. Append the same VAT data in a new sector
+// and a new VAT ICB referring to it via a physical short allocation.
+function appendVat15Session(original: Buffer, partitionStart: number, capacity: number) {
+  const dataBlock = original.length / blockSize, previous = dataBlock - 1 - partitionStart,
+    old = original.subarray(-blockSize), entry = Buffer.alloc(blockSize), data = Buffer.alloc(blockSize)
+  assert(previous >= 0 && previous + 2 < capacity)
+  assert.equal(old.readUInt16LE(0), 261)
+  assert.equal(old.readUInt32LE(12), previous)
+  assert.equal(old[27], 0)
+  assert.equal(old.readUInt16LE(34) & 7, 3)
+  const attributes = old.readUInt32LE(168), allocation = 176 + attributes, length = old.readUInt32LE(172)
+  assert.equal(attributes, 220)
+  assert.equal(old.readUInt16LE(176), 262)
+  assert.equal(old.readUInt32LE(176 + 16), 24)
+  assert.equal(old.toString('ascii', 200 + 17, 200 + 37), '*UDF VAT LVExtension')
+  assert.equal(old.readBigUInt64LE(56), BigInt(length))
+  assert.equal(length, 44)
+  old.copy(data, 0, allocation, allocation + length)
+  assert.deepEqual([data.readUInt32LE(0), data.readUInt32LE(4)], [0, 1])
+  assert.equal(data.toString('ascii', 9, 31), '*UDF Virtual Alloc Tbl')
+  assert.equal(data.readUInt32LE(length - 4), 0xffffffff)
+  data.writeUInt32LE(previous, length - 4)
+  old.copy(entry, 0, 0, allocation)
+  const unique = old.readBigUInt64LE(160), verificationId = 200 + 48 + 2
+  assert.equal(old.readBigUInt64LE(verificationId), unique)
+  entry.writeBigUInt64LE(unique + 1n, 160)
+  entry.writeBigUInt64LE(unique + 1n, verificationId)
+  entry.writeUInt16LE(old.readUInt16LE(34) & ~7, 34)
+  entry.writeBigUInt64LE(1n, 64)
+  entry.writeUInt32LE(8, 172)
+  entry.set(shortAd(length, previous + 1), allocation)
+  descriptor(262, previous + 2, entry.subarray(176, 200))
+  descriptor(261, previous + 2, entry.subarray(0, allocation + 8))
+  return Buffer.concat([original, data, entry])
+}
+
+for (const [revision, media, vat, external] of [
+  ['1.50', 'cdr', true, false], ['1.50', 'cdr', true, true], ['2.01', 'dvdr', true, false],
+  ['1.02', 'worm', false, false], ['2.01', 'dvd', false, false],
 ] as const)
-  test(`independent mkudffs ${vat ? 'VAT' : 'strategy 4096 ' + media} ${revision} volume and root agree with Linux and the Web reader`,
+  test(`${external ? 'mkudffs with appended external' : 'independent mkudffs'} ${vat ? 'VAT' : 'strategy 4096 ' + media} ${revision} volume and root agree with Linux and the Web reader`,
     { skip: !enabled, timeout: 120000 }, async () => {
       assert.equal(process.env.GITHUB_ACTIONS, 'true')
       assert.equal(process.env.RUNNER_ENVIRONMENT, 'github-hosted')
       assert.equal(process.platform, 'linux')
       assert(process.env.RUNNER_TEMP)
-      const name = vat ? `vat-${revision.replace('.', '')}` : 'strategy-4096-' + media,
+      const name = vat ? `vat-${revision.replace('.', '')}${external ? '-external' : ''}` : 'strategy-4096-' + media,
         label = vat ? `KRKR_VAT_${revision.replace('.', '')}` : 'KRKR_ICB_' + media.toUpperCase(),
         directory = join(output, name), temporary = await mkdtemp(join(process.env.RUNNER_TEMP, 'udf-vat-')),
         mount = join(temporary, 'mount'), image = join(directory, name + '.udf'),
+        baseImage = external ? join(directory, name + '-base.udf') : image,
         commands: unknown[] = [], failures: unknown[] = [], observation: Record<string, unknown> = {
           revision, media, label, commit: process.env.GITHUB_SHA, run: process.env.GITHUB_RUN_ID,
-          linuxComplete: false, webComplete: false,
-          scope: 'Unmodified independent mkudffs output. udfinfo reads volume metadata. Linux mounts the actual empty root read-only. Web compares the same original. Payload and rewritten-file coverage is separate.',
-          sources: ['https://github.com/pali/udftools/blob/master/mkudffs/main.c',
-            'https://github.com/pali/udftools/blob/master/mkudffs/mkudffs.c'],
+          udfinfoComplete: false, linuxComplete: false, webComplete: false,
+          scope: external
+            ? 'Derived diagnostic. Two sectors appended to preserved mkudffs CD-R. udfinfo, Linux and Web all read the derived image. Original inline VAT mount tested separately.'
+            : 'Unmodified independent mkudffs output. udfinfo reads volume metadata. Linux mounts the actual empty root read-only. Web compares the same original. Payload and rewritten-file coverage is separate.',
+          sources: ['https://github.com/pali/udftools/blob/2.3/mkudffs/defaults.c',
+            'https://github.com/pali/udftools/blob/2.3/mkudffs/mkudffs.c',
+            'https://github.com/pali/udftools/blob/2.3/udfinfo/readdisc.c'],
         }
-      let mounted = false
+      let mounted = false, comparedHash: string | undefined
       await mkdir(directory, { recursive: true }); await mkdir(mount)
       const run = async (program: string, args: string[]) => {
         const result = spawnSync(program, args, { encoding: 'utf8', timeout: 30000, maxBuffer: 2 * 1024 ** 2,
@@ -55,47 +97,74 @@ for (const [revision, media, vat] of [
         // Do not pre-size or truncate the image. On sequential media mkudffs
         // writes the VAT ICB at its real last sector while PD still describes
         // the larger declared writable capacity (4096 logical blocks here).
+        // WORM reserves 255 blocks per descriptor sequence. mkudffs 2.3
+        // starts the reserve search too close to the end at >= 3072 blocks.
+        // The image capacity and the root's ICB strategy are independent.
+        const blocks = media === 'worm' ? 2048 : 4096
         const authored = fields(await run('mkudffs', ['--utf8', '--blocksize=2048',
           '--media-type=' + media, '--udfrev=' + revision,
           ...(vat ? ['--vat', ...(revision === '2.01' ? ['--closed'] : [])] : ['--strategy=4096']),
-          '--label=' + label, image, '4096'])),
-          bytes = await readFile(image)
-        observation.original = { bytes: bytes.length, sha256: digest(bytes), authored }
+          '--label=' + label, baseImage, String(blocks)])),
+          original = await readFile(baseImage)
+        observation.original = { bytes: original.length, sha256: digest(original), authored }
         assert.equal(authored.label, label); assert.equal(Number(authored.blocksize), blockSize)
-        assert.equal(Number(authored.blocks), 4096)
-        assert.equal(bytes.length % blockSize, 0)
-        const anchor = bytes.subarray(256 * blockSize, 257 * blockSize)
+        assert.equal(Number(authored.blocks), blocks)
+        assert.equal(original.length % blockSize, 0)
+        const anchor = original.subarray(256 * blockSize, 257 * blockSize)
         assert.equal(anchor.readUInt16LE(0), 2)
-        const vdsStart = anchor.readUInt32LE(20), vdsLength = anchor.readUInt32LE(16)
-        assert(vdsLength > 0 && vdsLength <= 64 * blockSize)
+        const vdsStart = anchor.readUInt32LE(20), vdsLength = anchor.readUInt32LE(16),
+          reserveStart = anchor.readUInt32LE(28), reserveLength = anchor.readUInt32LE(24)
+        observation.sequences = { vdsStart, vdsLength, reserveStart, reserveLength }
+        for (const [start, length] of [[vdsStart, vdsLength], [reserveStart, reserveLength]] as const) {
+          if (media === 'worm') assert.equal(length, 255 * blockSize)
+          else assert(length > 0 && length <= 64 * blockSize)
+          assert(start * blockSize + length <= original.length)
+        }
         const descriptors = Array.from({ length: Math.ceil(vdsLength / blockSize) }, (_, index) =>
-          bytes.subarray((vdsStart + index) * blockSize, (vdsStart + index + 1) * blockSize)),
+          original.subarray((vdsStart + index) * blockSize, (vdsStart + index + 1) * blockSize)),
           partition = descriptors.find((entry) => entry.readUInt16LE(0) === 5),
           logical = descriptors.find((entry) => entry.readUInt16LE(0) === 6)
         assert(partition && logical)
         const partitionStart = partition.readUInt32LE(188), partitionBlocks = partition.readUInt32LE(192)
+        const bytes = external ? appendVat15Session(original, partitionStart, partitionBlocks) : original
+        if (external) {
+          await writeFile(image, bytes)
+          const prefix = bytes.subarray(0, original.length)
+          observation.derived = { bytes: bytes.length, sha256: digest(bytes), prefixSha256: digest(prefix),
+            dataBlock: original.length / blockSize, previousIcb: bytes.readUInt32LE(original.length + 40) }
+          assert(prefix.equals(original))
+        }
         const layout = { actualBlocks: bytes.length / blockSize, partitionStart, partitionBlocks,
           declaredEnd: partitionStart + partitionBlocks }
         observation.layout = layout
-        const independent = fields(await run('udfinfo', ['--utf8', '--blocksize=2048', image]))
-        observation.udfinfo = independent
-        assert.equal(independent.label, label)
+        const originalBlock = Number(authored.vatblock), vatBlock = originalBlock + (external ? 2 : 0)
         if (vat) {
-          const vatBlock = Number(authored.vatblock)
-          assert(Number.isSafeInteger(vatBlock) && vatBlock >= 256)
-          assert.equal(bytes.length / blockSize - 1, vatBlock, 'Original image ends at the independently authored VAT ICB')
+          assert(Number.isSafeInteger(originalBlock) && originalBlock >= 256)
+          assert.equal(original.length / blockSize - 1, originalBlock, 'Original image ends at the independently authored VAT ICB')
+          assert.equal(bytes.length / blockSize - 1, vatBlock)
           Object.assign(layout, { vatBlock, vatDescriptor: bytes.readUInt16LE(vatBlock * blockSize),
             vatFileType: bytes[vatBlock * blockSize + 27] })
           assert.equal(bytes[vatBlock * blockSize + 27], revision === '1.50' ? 0 : 248)
           assert(partitionStart + partitionBlocks > bytes.length / blockSize,
             'Normal mkudffs VAT retains nominal partition capacity beyond the recorded session')
           assert(logical.includes(Buffer.from('*UDF Virtual Partition', 'ascii')))
-          assert.equal(independent.accesstype, 'writeonce')
-          assert.equal(Number(independent.vatblock), vatBlock)
           const base = revision === '1.50' ? 176 : 216, entry = vatBlock * blockSize,
             attributes = bytes.readUInt32LE(entry + base - 8), allocation = bytes.readUInt32LE(entry + base - 4)
-          observation.vat = { attributes, allocation, mode: bytes.readUInt16LE(entry + 34) & 7,
-            beforeAttributes: bytes.readUInt32LE(entry + base), afterAttributes: bytes.readUInt32LE(entry + base + attributes) }
+          const mode = bytes.readUInt16LE(entry + 34) & 7, start = entry + base + attributes
+          observation.vat = { attributes, allocation, mode,
+            beforeAttributes: bytes.readUInt32LE(entry + base), afterAttributes: bytes.readUInt32LE(start) }
+          if (revision === '1.50') {
+            const table = external ? (partitionStart + bytes.readUInt32LE(start + 4)) * blockSize : start
+            assert.equal(mode, external ? 0 : 3)
+            if (external) {
+              assert.equal(table, original.length)
+              assert.equal(bytes.readUInt32LE(start), 44)
+              assert.equal(bytes.readUInt32LE(table + 40), originalBlock - partitionStart)
+            }
+            const mappings = [bytes.readUInt32LE(table), bytes.readUInt32LE(table + 4)]
+            observation.mappings = mappings
+            assert.deepEqual(mappings, [0, 1])
+          }
         } else {
           // Establish the actual authoring layout directly from the original
           // image before exercising the Web filesystem or the Linux mount.
@@ -112,9 +181,20 @@ for (const [revision, media, vat] of [
           if (media === 'worm') assert(tail.every(byte => byte === 0))
           else assert.equal(tail.readUInt16LE(0), 260)
         }
-        // Keep both readers observable if either one rejects this original
-        // disc. In particular Linux can reject the inline VAT before the Web
-        // reader has had a chance to inspect its extended attributes.
+        // Each reader checks the authored label or directory independently.
+        // A failed metadata comparison still leaves the other two observable.
+        comparedHash = digest(bytes)
+        try {
+          const independent = fields(await run('udfinfo', ['--utf8', '--blocksize=2048', image]))
+          observation.udfinfo = independent
+          assert.equal(independent.label, label)
+          assert.equal(independent.numfiles, '0'); assert.equal(independent.numdirs, '1')
+          if (vat) {
+            assert.equal(independent.accesstype, 'writeonce')
+            assert.equal(Number(independent.vatblock), vatBlock)
+          }
+          observation.udfinfoComplete = true
+        } catch (error) { failures.push(error) }
         let actualRoot: readonly DiscEntry[] | undefined
         try {
           const source = { size: bytes.length, async read(offset: number, length: number) {
@@ -125,8 +205,7 @@ for (const [revision, media, vat] of [
           assert(filesystem)
           actualRoot = await filesystem.list()
           observation.web = { label: actualLabel, root: actualRoot }
-          assert.equal(actualLabel, independent.label)
-          assert.equal(independent.numfiles, '0'); assert.equal(independent.numdirs, '1')
+          assert.equal(actualLabel, label)
           assert.deepEqual(actualRoot, [])
           assert.equal(await filesystem.file('startup.tjs'), undefined)
           observation.webComplete = true
@@ -140,7 +219,6 @@ for (const [revision, media, vat] of [
         observation.linuxRoot = roots
         assert.deepEqual(roots, [])
         await run('sudo', ['-n', 'umount', mount]); mounted = false
-        assert.equal(digest(await readFile(image)), digest(bytes), 'Independent read-only mount preserves the original')
         observation.linuxComplete = true
         assert.deepEqual(actualRoot, roots)
       } catch (error) { failures.push(error) }
@@ -151,6 +229,10 @@ for (const [revision, media, vat] of [
           if (status === 32) mounted = false
           else try { await run('sudo', ['-n', 'umount', mount]); mounted = false } catch (error) { failures.push(error) }
         }
+        if (comparedHash) try {
+          observation.afterSha256 = digest(await readFile(image))
+          assert.equal(observation.afterSha256, comparedHash, 'Read-only comparison preserves the image even on a rejected mount')
+        } catch (error) { failures.push(error) }
         // Never recursively delete a mount which failed to detach.
         if (!mounted) try { await rm(temporary, { recursive: true, force: true }) } catch (error) { failures.push(error) }
         try {

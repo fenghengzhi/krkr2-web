@@ -6,7 +6,7 @@ import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { convertLegacyMovie } from '../../src/backends/video/legacy/convert.ts'
-import { validateLegacyMediaManifest, type LegacyMediaFactory, type LegacyMediaManifest } from '../../src/backends/video/legacy/module.ts'
+import { validateLegacyMediaManifest, type LegacyMediaFactory, type LegacyMediaManifest, type LegacyMediaModule } from '../../src/backends/video/legacy/module.ts'
 import { readVideoTimelineBlob } from '../../src/formats/video/mp4.ts'
 import { videoClockFrameTime, videoClockSnapshot, videoFrameAt } from '../../src/engine/media/video-time.ts'
 import { legacyVideoFormat } from '../../src/backends/video/legacy/format.ts'
@@ -98,7 +98,7 @@ function sequenceClock(file: string) {
 
 const sdMovies = new Set([
   'legacy-program.mpg', 'legacy-elementary.m1v', 'legacy-ntsc.mpv', 'legacy-mpeg2.mpg',
-  'legacy-bilingual.mpg', 'legacy-vcd.mpg', 'legacy-vcd#opening.DAT', 'legacy-vcd-raw.dat', 'legacy-wmv9.wmv',
+  'legacy-bilingual.mpg', 'legacy-vcd.mpg', 'legacy-vcd#opening.DAT', 'legacy-vcd-raw.dat', 'legacy-vcd-2336.dat', 'legacy-wmv9.wmv',
 ])
 
 const hash = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex')
@@ -106,6 +106,7 @@ async function legacyKernel() {
   const directory = resolve('.generated/legacy-media'),
     manifest = JSON.parse(readFileSync(resolve(directory, 'manifest.json'), 'utf8')) as LegacyMediaManifest
   validateLegacyMediaManifest(manifest)
+  assert.equal(manifest.source.postSha256, hash(readFileSync(resolve('native/legacy-media/post.js'))))
   assert.equal(manifest.source.asfVc1ClockSha256, hash(readFileSync(resolve('native/legacy-media/asf-vc1-clock.patch'))))
   assert.equal(manifest.source.rgbColorSha256, hash(readFileSync(resolve('native/legacy-media/rgb-bitmap-colors.patch'))))
   for (const kind of ['mjs', 'wasm'] as const) {
@@ -117,6 +118,20 @@ async function legacyKernel() {
   const create = (log: string[]) => factory({ wasmBinary, noInitialRun: true, print: line => log.push(line),
     printErr: line => log.push(line), locateFile: name => resolve(directory, name) })
   return { manifest, create }
+}
+
+// The embedded CLI owns a single decoder, not the Node process hosting it.
+// Observe its real return value without resetting or overriding either status.
+function observeExit(engine: LegacyMediaModule, row: Record<string, unknown>) {
+  const run = engine.runLegacy.bind(engine)
+  engine.runLegacy = args => {
+    row.hostExitBefore = process.exitCode ?? null
+    try {
+      const status = run(args)
+      row.decoderExit = status
+      return status
+    } finally { row.hostExitAfter = process.exitCode ?? null }
+  }
 }
 
 test('legacy movie conversion retains MPEG-2 color declarations and limits inferred color to SD pictures', { timeout: 180000 }, async () => {
@@ -191,7 +206,7 @@ for (const group of [
   { label: 'MPEG-2 with selectable AC-3 and DVD LPCM', reference: 'dvd-audio-reference.json', output: 'dvd-audio',
     required: ['legacy-bilingual.mpg'] },
   { label: 'PAL Video CD MPEG payload and raw or RIFF CDXA sectors', reference: 'vcd-reference.json', output: 'vcd',
-    required: ['legacy-vcd.mpg', 'legacy-vcd#opening.DAT', 'legacy-vcd-raw.dat'] },
+    required: ['legacy-vcd.mpg', 'legacy-vcd#opening.DAT', 'legacy-vcd-raw.dat', 'legacy-vcd-2336.dat'] },
 ]) test(`the actual single-thread legacy WASM decodes authored ${group.label} into complete selectable MP4 timelines`, { timeout: 600000 }, async () => {
   const fixtures = resolve('out/verification/video-tracks'), output = resolve('out/ci', group.output),
     { manifest, create } = await legacyKernel(),
@@ -238,9 +253,12 @@ for (const group of [
       const format = group.output === 'quicktime' ? 'mov' : legacyVideoFormat(entry.file),
         copyVideo = entry.file === 'legacy-avc-pcm.mov' || entry.file === 'legacy-avc-pcm-alaw.mov'
       assert(format)
-      const module = await create(log),
-        blob = convertLegacyMovie(module, bytes, format, log, copyVideo ? 'copy' : 'encode'),
+      const module = await create(log)
+      observeExit(module, observation)
+      const blob = convertLegacyMovie(module, bytes, format, log, copyVideo ? 'copy' : 'encode'),
         converted = new Uint8Array(await blob.arrayBuffer()), timeline = await readVideoTimelineBlob(blob)
+      assert.equal(observation.decoderExit, 0)
+      assert.equal(observation.hostExitAfter, observation.hostExitBefore)
       const moviePath = resolve(output, entry.file + '.mp4')
       writeFileSync(moviePath, converted)
       Object.assign(observation, { outputBytes: converted.length, outputSha256: hash(converted), timeline })
@@ -446,12 +464,16 @@ for (const group of [
     finally { observation.log = log }
   }
   if (group.output === 'vcd') {
-    const log: string[] = [], engine = await create(log)
+    const log: string[] = [], engine = await create(log), row: Record<string, unknown> = { input: 'non-video.dat', log }
+    observations.push(row)
+    observeExit(engine, row)
     try {
       assert.throws(() => convertLegacyMovie(engine, new TextEncoder().encode('ordinary chapter data, not a movie'), 'mpeg', log),
-        /Legacy movie conversion failed/)
-      observations.push({ input: 'non-video.dat', rejected: true, log })
-    } catch (error) { observations.push({ input: 'non-video.dat', error: String(error), log }); failures.push(error) }
+        /Legacy movie conversion failed \(-?[1-9]\d*\)/)
+      assert(Number.isInteger(row.decoderExit) && row.decoderExit !== 0)
+      row.rejected = true
+      assert.equal(row.hostExitAfter, row.hostExitBefore)
+    } catch (error) { row.error = String(error); failures.push(error) }
   }
   writeFileSync(resolve(output, 'comparison.json'), JSON.stringify({ complete: !failures.length, manifest, cinepak: reference.cinepak,
     scope: 'Real pinned WASM conversion, independent source timestamps and FFmpeg audio readback. Windows Media, QuickTime, MS Video 1, DivX 3 and MPEG-1/2 check all 100 picture markers and display timestamps within 0.1 ms. Unprofiled bitmap and SD cases compare all 100 authored colors, MP4 colr and H.264 VUI. Copied H.264 keeps its encoded video packets and timestamps. Bilingual MPEG checks silence and tone windows for both audio tracks.',

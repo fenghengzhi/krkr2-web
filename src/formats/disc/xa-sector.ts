@@ -1,10 +1,15 @@
+/** Duplicated XA file, channel, Form 2 submode and coding information. */
+export function hasForm2Subheader(bytes: Uint8Array, at = 0): boolean {
+  if (at < 0 || at + 8 > bytes.length || !(bytes[at + 2]! & 0x20)) return false
+  for (let i = 0; i < 4; i++) if (bytes[at + i] !== bytes[at + 4 + i]) return false
+  return true
+}
+
 /** Raw CD-ROM sync, Mode 2 address header and duplicated XA Form 2 subheader. */
 export function hasForm2Header(bytes: Uint8Array, at = 0): boolean {
-  if (at + 24 > bytes.length || bytes[at] !== 0 || bytes[at + 11] !== 0 || bytes[at + 15] !== 2 ||
-      !(bytes[at + 18]! & 0x20)) return false
+  if (at < 0 || at + 24 > bytes.length || bytes[at] !== 0 || bytes[at + 11] !== 0 || bytes[at + 15] !== 2) return false
   for (let i = 1; i <= 10; i++) if (bytes[at + i] !== 0xff) return false
-  for (let i = 0; i < 4; i++) if (bytes[at + 16 + i] !== bytes[at + 20 + i]) return false
-  return true
+  return hasForm2Subheader(bytes, at + 16)
 }
 
 const bcd = (value: number) => Math.floor(value / 10) * 16 + value % 10

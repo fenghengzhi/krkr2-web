@@ -56,9 +56,9 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       - uses: ./.github/actions/prepare-tests
+        id: prepare
         with:
           build-run: ${{ inputs.build-run }}
-      - run: npm run typecheck
       - name: Verify and unpack fixed compatibility fixtures
         run: python3 tests/probes/prepare-compatibility.py 2>&1 | tee out/ci/fixtures.log
       - run: npx playwright install --with-deps "${{ matrix.browser }}"
@@ -104,6 +104,12 @@ jobs:
       - name: TJS ABI 4 to current release with native Scripts compilation
         if: ${{ !cancelled() && steps.graphics.outcome == 'success' }}
         run: bash scripts/ci-browser.sh node --import tsx tests/probes/system-abi-pwa.ts out/verification/compatibility out/verification/compatibility-baselines/tjs-abi4 scripts 2>&1 | tee out/ci/tjs-abi4.log
+      # These probes use the published application. A type error in an
+      # unrelated Playwright suite must still fail the job, but should not
+      # prevent the independent KAG and upgrade reports from being written.
+      - name: Check application and tools types
+        if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
+        run: npm run typecheck 2>&1 | tee out/ci/typecheck.log
       - name: Record current compatibility inventory and missing results
         if: always()
         run: node tests/probes/compatibility-inventory.mjs out/verification/compatibility "${{ matrix.browser }}" 2>&1 | tee out/ci/compatibility-inventory.log

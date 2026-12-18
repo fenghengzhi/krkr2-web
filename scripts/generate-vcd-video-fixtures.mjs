@@ -94,27 +94,33 @@ try {
     '-framerate', '25', '-i', picture, '-f', 's16le', '-ar', String(rate), '-ac', '2', '-i', sound,
     '-map', '0:v:0', '-map', '1:a:0', '-target', 'pal-vcd', '-g', '12', '-bf', '2', '-threads', '1', '-t', '4',
     path('legacy-vcd.mpg')], 'encode')
-  const payload = readFileSync(path('legacy-vcd.mpg')), packed = cdxa(payload)
+  const payload = readFileSync(path('legacy-vcd.mpg')), packed = cdxa(payload), compact = Buffer.alloc(packed.count * 2336)
+  for (let i = 0; i < packed.count; i++)
+    packed.sectors.copy(compact, i * 2336, i * 2352 + 16, (i + 1) * 2352)
   packing = { payloadBytes: payload.length, payloadSha256: sha(payload), sectorBytes: 2352, userOffset: 24,
+    compactSectorBytes: 2336, compactUserOffset: 8,
     userBytes: 2324, sectors: packed.count, paddingSectors: packed.padded, audioSectors: packed.audio, videoSectors: packed.video }
   writeFileSync(path('legacy-vcd#opening.DAT'), packed.wrapped)
   writeFileSync(path('legacy-vcd-raw.dat'), packed.sectors)
+  writeFileSync(path('legacy-vcd-2336.dat'), compact)
   let pictureHash, audioHash
-  for (const file of ['legacy-vcd.mpg', 'legacy-vcd#opening.DAT', 'legacy-vcd-raw.dat']) {
+  for (const file of ['legacy-vcd.mpg', 'legacy-vcd#opening.DAT', 'legacy-vcd-raw.dat', 'legacy-vcd-2336.dat']) {
     let decodedPath = path(file)
     if (file !== 'legacy-vcd.mpg') {
       // Independent author-side extraction. Do not import the product view
       // or rely on a native demuxer guessing across physical sector headers.
       const stored = readFileSync(path(file)), header = file.endsWith('.DAT') ? 44 : 0,
-        count = (stored.length - header) / 2352
+        stride = file === 'legacy-vcd-2336.dat' ? 2336 : 2352, count = (stored.length - header) / stride
       if (!Number.isInteger(count)) throw new Error('Incomplete authored XA sectors')
       const extracted = Buffer.alloc(count * 2324)
       for (let sector = 0; sector < count; sector++) {
-        const start = header + sector * 2352
-        if (stored[start + 15] !== 2 || !(stored[start + 18] & 32) ||
-            !stored.subarray(start + 16, start + 20).equals(stored.subarray(start + 20, start + 24)))
+        const end = header + (sector + 1) * stride, xa = end - 2336
+        if ((stride === 2352 && stored[xa - 1] !== 2) || !(stored[xa + 2] & 32) ||
+            !stored.subarray(xa, xa + 4).equals(stored.subarray(xa + 4, xa + 8)))
           throw new Error('Authored sector is not duplicated Mode2/Form2')
-        stored.copy(extracted, sector * 2324, start + 24, start + 2348)
+        if (stored.readUInt32LE(end - 4) !== sectorEdc(stored.subarray(xa, end - 4)))
+          throw new Error('Authored sector EDC differs')
+        stored.copy(extracted, sector * 2324, xa + 8, end - 4)
       }
       if (!extracted.equals(payload)) throw new Error('XA sector users differ from the independent VCD mux bytes')
       decodedPath = join(temporary, file + '.payload.mpg'); writeFileSync(decodedPath, extracted)
@@ -163,6 +169,6 @@ try {
 finally { rmSync(temporary, { recursive: true, force: true }) }
 writeFileSync(path('vcd-reference.json'), JSON.stringify({ schema: 1, commit: process.env.GITHUB_SHA, runId: process.env.GITHUB_RUN_ID,
   complete: !failure, failure: failure ? String(failure) : undefined, width, height, frames, fps, authored, packing,
-  scope: 'Native PAL-VCD MPEG-1/MP2 authoring; independent extraction proves raw Mode2/Form2 and Windows RIFF/CDXA user bytes equal the mux output before native packet, picture and sound readback.',
+  scope: 'Native PAL-VCD MPEG-1/MP2 authoring. Independent extraction checks EDC and compares raw 2352/2336 Mode2/Form2 and Windows RIFF/CDXA user bytes to the mux output before native packet, picture and sound readback.',
   fixtures, commands }, null, 2) + '\n')
 if (failure) throw failure

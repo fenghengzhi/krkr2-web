@@ -8,6 +8,13 @@ import { StorageResolver } from '../../src/engine/storage/resolver.ts'
 import { videoCdPayload } from '../../src/formats/video/video-cd.ts'
 import { vcdDiscInput } from '../helpers/vcd-disc.ts'
 
+function source(bytes: Buffer, stride = 2352) {
+  return videoCdPayload(bytes.length, (buffer, offset, length, position) => {
+    assert(length <= 32 * stride && position >= 0 && position + length <= bytes.length)
+    return bytes.copy(buffer, offset, position, position + length)
+  })
+}
+
 test('mounted PAL Video CDs with 2352 and 2336 sectors expose identical complete CDXA files to game storage', async (t) => {
   const original = vcdDiscInput(), originalImage = original.files.find(file => file.name.endsWith('.bin'))!
   let originalCdxa: Buffer | undefined
@@ -55,6 +62,22 @@ test('mounted PAL Video CDs with 2352 and 2336 sectors expose identical complete
     assert.deepEqual(bytes.subarray(44), originalImage.buffer.subarray(recordedLba * 2352, (recordedLba + movie.sectors) * 2352))
     if (originalCdxa) assert.deepEqual(bytes, originalCdxa)
     else originalCdxa = bytes
+    if (sectorBytes === 2336) {
+      // A standalone extraction from the other author output carries no
+      // CUE, RIFF, sync or MSF, and starts with empty Form 2 sectors.
+      const bin = files.find(file => file.name.endsWith('.bin'))!.buffer,
+        movieBytes = bin.subarray(recordedLba * sectorBytes, (recordedLba + movie.sectors) * sectorBytes)
+      assert(movieBytes.subarray(8, 2332).every(byte => byte === 0))
+      const movieSource = source(movieBytes, sectorBytes)
+      assert(movieSource)
+      assert.equal(movieSource.size, movie.sectors * 2324)
+      const actual = Buffer.alloc(movieSource.size)
+      assert.equal(movieSource.read(actual, 0, actual.length, 0), actual.length)
+      for (let sector = 0; sector < movie.sectors; sector++) {
+        const start = 44 + sector * 2352 + 24
+        assert.deepEqual(actual.subarray(sector * 2324, (sector + 1) * 2324), bytes.subarray(start, start + 2324))
+      }
+    }
     for (const [offset, length] of [[0, 44], [44 + 11, 10], [44 + 2351, 36],
       [44 + 26 * 2352 + 2300, 33 * 2352]] as const) {
       assert(offset + length < size)
@@ -67,21 +90,21 @@ test('arbitrary seeks in raw and Windows CDXA movies return the original MPEG pa
   const directory = resolve('out/verification/video-tracks')
   const original = readFileSync(resolve(directory, 'legacy-vcd.mpg'))
   const raw = readFileSync(resolve(directory, 'legacy-vcd-raw.dat'))
+  const compact = readFileSync(resolve(directory, 'legacy-vcd-2336.dat'))
   const wrapped = readFileSync(resolve(directory, 'legacy-vcd#opening.DAT'))
   assert.equal(wrapped.readUInt16BE(24), 0x1000)
-  const source = (bytes: Buffer) => videoCdPayload(bytes.length, (buffer, offset, length, position) =>
-    bytes.copy(buffer, offset, position, position + length))
   assert.equal(source(original), undefined)
   assert.equal(raw.length / 2352 * 2324, original.length)
+  assert.equal(compact.length / 2336 * 2324, original.length)
   const withPadding = Buffer.concat([wrapped.subarray(0, 12),
     Buffer.from([74, 85, 78, 75, 1, 0, 0, 0, 42, 0]), wrapped.subarray(12)])
   withPadding.writeUInt32LE(withPadding.length - 8, 4)
-  for (const file of [raw, wrapped, withPadding]) {
-    const payload = source(file)
+  for (const file of [raw, compact, wrapped, withPadding]) {
+    const payload = source(file, file === compact ? 2336 : 2352)
     assert(payload)
     assert.equal(payload.size, original.length)
     // Seek forwards, backwards, across two physical reads, and past EOF.
-    for (const [position, length] of [[2323, 36 * 2324], [200, 32], [0, 2324],
+    for (const [position, length] of [[2323, 36 * 2324], [200, 32], [0, 2324], [2324, 0],
       [original.length - 1, 16], [original.length, 16], [original.length + 4, 16]] as const) {
       const buffer = Buffer.alloc(length + 4, 0xcc)
       const expected = original.subarray(position, position + length)
@@ -90,5 +113,38 @@ test('arbitrary seeks in raw and Windows CDXA movies return the original MPEG pa
       assert(buffer.subarray(0, 2).every(value => value === 0xcc))
       assert(buffer.subarray(2 + expected.length).every(value => value === 0xcc))
     }
+    assert.throws(() => payload.read(Buffer.alloc(2), 1, 2, 0), /Invalid Video CD read range/)
+    assert.throws(() => payload.read(Buffer.alloc(2), 0, 2, -1), /Invalid Video CD read range/)
+  }
+})
+
+test('compact DAT recognition needs a boundary pack and complete duplicated Form 2 subheaders', () => {
+  const padding = Buffer.alloc(2336)
+  padding.set([1, 0, 0x60, 0, 1, 0, 0x60, 0])
+  const pack = Buffer.from(padding)
+  pack.writeUInt32BE(0x000001ba, 8)
+  assert.equal(source(padding), undefined)
+  assert.equal(source(Buffer.alloc(2336, 0x62)), undefined)
+  const misplaced = Buffer.from(padding)
+  misplaced.writeUInt32BE(0x000001ba, 12)
+  assert.equal(source(Buffer.concat([misplaced, pack])), undefined)
+  const lead = Buffer.alloc(150 * 2336, padding)
+  assert.equal(source(Buffer.concat([lead, pack]))?.size, 151 * 2324)
+  assert.equal(source(Buffer.concat([lead, padding, pack])), undefined)
+  assert.throws(() => source(pack.subarray(0, -1)), /Incomplete Video CD XA sector/)
+  const truncated = pack.subarray(0, -1)
+  const shortRead = videoCdPayload(pack.length, (buffer, offset, length, position) =>
+    truncated.copy(buffer, offset, position, position + length))
+  assert(shortRead)
+  assert.throws(() => shortRead.read(Buffer.alloc(1), 0, 1, 0), /Incomplete Video CD sector data/)
+  const mismatched = Buffer.from(pack), form1 = Buffer.from(pack)
+  mismatched[5] = 1
+  form1[2] = form1[6] = 0x40
+  for (const damaged of [mismatched, form1]) {
+    assert.equal(source(damaged), undefined)
+    const file = source(Buffer.concat([pack, damaged]))
+    assert(file)
+    assert.equal(file.read(Buffer.alloc(1), 0, 1, 0), 1)
+    assert.throws(() => file.read(Buffer.alloc(1), 0, 1, 2324), /Expected a Mode 2 Form 2/)
   }
 })

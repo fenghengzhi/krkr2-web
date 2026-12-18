@@ -1275,7 +1275,7 @@ jobs:
       - name: Check original movie routing and decode each converted MP4 with the system reader
         run: |
           mkdir -p out/ci
-          node --import tsx --test tests/conformance/legacy-media.test.ts tests/conformance/legacy-video-port.test.ts tests/conformance/video-cd.test.ts 2>&1 | tee out/ci/cutscene-comparison.log
+          node --import tsx --test --test-reporter=tap tests/conformance/legacy-media.test.ts tests/conformance/legacy-video-port.test.ts tests/conformance/video-cd.test.ts 2>&1 | tee out/ci/cutscene-comparison.log
       - name: Compare selected video frames and audio samples in fragments with inherited offsets
         if: ${{ !cancelled() }}
         run: |
