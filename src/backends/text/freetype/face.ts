@@ -1,6 +1,6 @@
 import type { FontModule } from './module.ts'
 import type { FontSpec, GlyphMetrics, RasterGlyph } from '../../../engine/ports/graphics.ts'
-import { fontGeometry } from '../../../engine/graphics/font.ts'
+import { fontGeometry, rasterHeightLimit } from '../../../engine/graphics/font.ts'
 import {
   isVerticalFace,
   verticalOrientation,
@@ -122,6 +122,9 @@ export class NativeFileFont {
     return { left: left!, top: top!, right: right!, bottom: bottom!, advance: advance! }
   }
   glyph(character: string, font: FontSpec, antialiased: boolean): RasterGlyph {
+    const height = Math.abs(font.height)
+    if (!Number.isInteger(height) || height < 1 || height > rasterHeightLimit(character, font, antialiased))
+      throw new Error('FreeType glyph failed: height exceeds drawing budget')
     if (isVerticalFace(font)) {
       const shape = this.verticalShape(character, font)
       return this.transform(shape, font, (pointer) => {

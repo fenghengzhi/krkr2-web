@@ -4,11 +4,12 @@ import { AudioMixer } from '../../src/engine/media/mixer.ts'
 import { MidiSynth } from '../../src/engine/media/midi-synth.ts'
 import { defaultSoundSettings } from '../../src/engine/ports/audio.ts'
 import { decodeMidi } from '../../src/formats/audio/midi.ts'
+import { midi } from '../helpers/audio.ts'
 import { masterPacket, masterPlain, masterScore, masterTail } from '../helpers/midi-master-volume.ts'
 
 const rate = 44100, half = (8192 / 16383) ** 2, fine = (8193 / 16383) ** 2
-function player(bytes: Uint8Array, loop = false) {
-  const mixer = new AudioMixer(rate)
+function player(bytes: Uint8Array, loop = false, deviceRate = rate) {
+  const mixer = new AudioMixer(deviceRate)
   mixer.command({ op: 'load', id: 1, kind: 'midi', asset: decodeMidi(bytes), settings: { ...defaultSoundSettings(), looping: loop } })
   mixer.command({ op: 'play', id: 1 }); return mixer
 }
@@ -19,10 +20,10 @@ function render(mixer: AudioMixer, frames: number) {
 }
 /** Baseline contains no master messages. The independent gain schedule is
  * applied to its unrounded procedural samples, before the real float32 sink. */
-function masterReference(frames: number, gain: (frame: number) => number) {
+function masterReference(frames: number, gain: (frame: number) => number, deviceRate = rate) {
   const synth = new MidiSynth(decodeMidi(masterPlain())), output = new Float32Array(frames)
   for (let at = 0; at < frames; at++) {
-    synth.render(at / rate, 1 / rate)
+    synth.render(at / deviceRate, 1 / deviceRate)
     const level = gain(at)
     // The silent output buffer starts at +0, even for a negative oscillator.
     output[at] = level === 0 ? 0 : synth.left * level
@@ -35,6 +36,8 @@ test('ordinary SMF master volume changes the complete held music at EOX, includi
     const bytes = masterScore(split, device), asset = decodeMidi(bytes), mixer = player(bytes)
     try {
       assert.equal(asset.sampleCount, 22050); assert(asset.events.every((event) => event.outputTime === undefined))
+      assert.deepEqual(asset.events.filter(event => event.status === 0xf0 || event.status === 0xf7).map(event => event.time),
+        split ? [.1, .15, .2, .3, .4] : [.1, .2, .3, .4])
       const heard = render(mixer, 22050), expected = masterReference(22050,
         (frame) => frame < (split ? 6615 : 4410) ? 1 : frame < 8820 ? half : frame < 13230 ? 0 : frame < 17640 ? fine : 1)
       assert.deepEqual(heard, expected)
@@ -42,6 +45,100 @@ test('ordinary SMF master volume changes the complete held music at EOX, includi
       assert(heard.subarray(13230).some((value) => value !== 0), 'Silence must advance note phase and allow the same note to return')
     } finally { mixer.command({ op: 'shutdown' }) }
   }
+})
+
+test('score times and final sample survive tempo changes, intervening messages and stacked reset waits', () => {
+  // 100 PPQ. 20 ticks at 500000 and 20 ticks at 1000000 us per
+  // quarter reach 300 ms. Both resets at 200 ms must end by that note.
+  const reset = [0xf0, 5, 0x7e, 0x7f, 9, 1, 0xf7]
+  const score = decodeMidi(midi([
+    [20, 0xff, 0x51, 3, 0x0f, 0x42, 0x40, 20, 0xff, 0x2f, 0],
+    [10, 0xc0, 80, 20, ...reset, 0, ...reset, 0, 0xb0, 7, 120, 10, 0x90, 69, 99, 0, 0xff, 0x2f, 0],
+  ], 100))
+  assert.deepEqual(score.events.map(event => [event.time, event.outputTime]),
+    [[.05, undefined], [.2, undefined], [.2, .25], [.2, .3], [.3, undefined]])
+  assert.equal(score.sampleCount, 13230)
+  // Each tick spans a fraction of a sample. Never quantize a tempo
+  // interval, or round down an incomplete last frame.
+  const fine = decodeMidi(midi([[1, 0xc0, 80, 1, 0xff, 0x2f, 0]], 32767))
+  assert.equal(fine.sampleCount, 2)
+  for (const fps of [24, 25, 29, 30]) {
+    const fixed = decodeMidi(midi([[1, 0xff, 0x51, 3, 0, 0, 1, 9, 0xc0, 80, 0, 0xff, 0x2f, 0]],
+      ((256 - fps) << 8) | 10))
+    assert.equal(fixed.events[0]!.time, fps === 29 ? 100 / 2997 : 1 / fps)
+    assert.equal(fixed.sampleCount, Math.ceil(rate / (fps === 29 ? 29.97 : fps)))
+  }
+})
+
+test('master changes land on the first eligible output sample at different device rates, even across render calls', () => {
+  for (const device of [11025, 44100, 48000, 96000]) {
+    const score = player(masterScore(true), false, device),
+      buffered = player(masterPlain(), false, device), split = player(masterPlain(), false, device)
+    try {
+      const duration = Math.ceil(device / 2), samples = new Float32Array(duration)
+      for (let at = 0; at < duration; at += 128)
+        samples.set(render(score, Math.min(128, duration - at)), at)
+      assert.deepEqual(samples, masterReference(duration,
+        n => n * 20 < 3 * device ? 1 : n * 5 < device ? half : n * 10 < 3 * device ? 0 : n * 5 < 2 * device ? fine : 1, device))
+      assert.equal(score.snapshot(1).position, 22050)
+      render(score, 1)
+      assert.equal(score.snapshot(1).status, 'stop')
+
+      // Direct mixer clients queue raw messages on the device clock.
+      // At 11025 Hz the two 50 ms intervals end at 551.25 and 1102.5.
+      const data = Uint8Array.from([0xff, 0, 0xf0, ...masterPacket(0), 0xff, 0, 0xf0, ...masterPacket(16383)])
+      for (const mixer of [buffered, split]) mixer.command({ op: 'midiOut', data })
+      const count = Math.ceil(device / 5), expected = masterReference(count,
+        n => n * 20 < device || n * 10 >= device ? 1 : 0, device)
+      assert.deepEqual(render(buffered, count), expected)
+      const parts = new Float32Array(count)
+      for (let at = 0; at < count; at += 113)
+        parts.set(render(split, Math.min(113, count - at)), at)
+      assert.deepEqual(parts, expected)
+      assert.deepEqual(split.snapshot(1), buffered.snapshot(1))
+    } finally { for (const mixer of [score, buffered, split]) mixer.command({ op: 'shutdown' }) }
+  }
+})
+
+test('device-rate MIDI transport carries phase through pause and rate changes, and discards it on a seek', () => {
+  const mixer = player(masterScore(), false, 48000)
+  try {
+    render(mixer, 4799)
+    mixer.command({ op: 'set', id: 1, property: 'paused', value: true })
+    assert(render(mixer, 512).every(n => n === 0))
+    mixer.command({ op: 'set', id: 1, property: 'paused', value: false })
+    render(mixer, 1)
+    assert.equal(mixer.snapshot(1).position, 4410)
+    mixer.command({ op: 'set', id: 1, property: 'frequency', value: 22050 })
+    render(mixer, 9600)
+    assert.equal(mixer.snapshot(1).position, 8820)
+    assert(render(mixer, 17).every(n => n === 0))
+    mixer.command({ op: 'set', id: 1, property: 'position', value: 13230 })
+    assert(render(mixer, 200).some(n => n !== 0))
+    assert.equal(mixer.snapshot(1).position, 13230 + Math.floor(200 * 22050 / 48000))
+    mixer.command({ op: 'stop', id: 1 })
+    assert.equal(mixer.snapshot(1).position, 0)
+  } finally { mixer.command({ op: 'shutdown' }) }
+})
+
+test('fractional score loops retain the source-frame remainder and drain the final controller before the next pass', () => {
+  const tiny = player(masterPlain(1), true, 48000), tail = player(masterTail(), true, 11025)
+  try {
+    // 1 tick lasts 220.5 source frames, rounded once to 221. 160 * 221
+    // device frames cover 147 passes exactly at a 44100:48000 ratio.
+    assert.equal(tiny.snapshot(1).sampleCount, 221)
+    const frames = 160 * 221
+    for (let at = 0; at < frames; at += 127) render(tiny, Math.min(127, frames - at))
+    assert.equal(tiny.snapshot(1).position, 221)
+    render(tiny, 1)
+    assert.equal(tiny.snapshot(1).position, 0)
+    assert.equal(tiny.snapshot(1).status, 'play')
+    // The mute lies halfway between device frames 5512 and 5513.
+    const heard = render(tail, 11025)
+    assert(heard.subarray(0, 5513).some(value => value !== 0))
+    assert(heard.subarray(5513).every(value => value === 0))
+    assert.equal(tail.snapshot(1).position, 22050)
+  } finally { for (const mixer of [tiny, tail]) mixer.command({ op: 'shutdown' }) }
 })
 
 test('raw master volume affects active channels without changing their controllers; CC121 is not a module reset', () => {

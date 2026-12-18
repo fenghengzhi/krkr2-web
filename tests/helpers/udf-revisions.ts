@@ -53,7 +53,7 @@ export function revisedStory(binary: boolean) {
   disc.putFile(2, revisionSlot(2, 12))
   const stale = ascii('throw new Exception("Launched original directory");')
   disc.putFile(4, fileEntry(4, stale.length, stale, 3))
-  directory(12, [{ name: 'Release', icb: 20, pair: true }], 1)
+  directory(12, [{ name: 'Release', icb: 20, directory: true, pair: true }], 1)
   disc.putFile(13, revisionSlot(13, undefined))
 
   const children: Entry[] = [], updates = new Map<string, number>()

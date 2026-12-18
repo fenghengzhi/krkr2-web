@@ -176,7 +176,8 @@ export class MidiSynth {
   }
   /** Raw output goes straight to the module; it must neither scale its CC7
    * again nor overwrite the owning SMF track's remembered channel volume. */
-  rawMessage(event: Pick<MidiEvent, 'status' | 'data'>): void {
+  rawMessage(event: Pick<MidiEvent, 'status' | 'data'>, time = this.time): void {
+    this.time = time
     this.applyMessage(event, false)
   }
   private applyMessage(event: Pick<MidiEvent, 'status' | 'data'>, fromFile: boolean, phaseOrigins?: Float64Array): void {

@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import { headless } from '../helpers/headless.ts'
 import type { SessionDependencies } from '../../src/engine/session.ts'
 import { menuLifetimeScript } from '../helpers/menu-lifetime-script.ts'
+import { returnedCases, returnedObjectSource } from '../helpers/returned-objects.ts'
 import { readScript } from '../../src/backends/files/text-codecs.ts'
 
 async function fixture(binary: boolean, extra = '', overrides: Partial<SessionDependencies> = {}) {
@@ -50,6 +51,33 @@ async function fixture(binary: boolean, extra = '', overrides: Partial<SessionDe
 
 for (const binary of [false, true]) {
   const mode = binary ? 'bytecode' : 'source'
+  test(`${mode}: menu and script objects survive function return until their slots are reclaimed`, async t => {
+    const { session } = await headless({
+      'startup.tjs': binary
+        ? 'Scripts.compileStorage("objects.tjs","savedata/objects.cjs",false,true,false);Scripts.execStorage("savedata/objects.cjs");'
+        : 'Scripts.execStorage("objects.tjs");',
+      'objects.tjs': returnedObjectSource,
+    })
+    t.after(async () => {
+      await session.stop()
+      assert.equal(session.snapshot().handles, 0)
+      assert(Object.values(session.inspectOwnership()).every(count => count === 0))
+    })
+    await session.start()
+    // Materialize the VM's shared Array and exception classes before the
+    // ownership snapshot, just as in the repeated-window controls below.
+    await session.evaluate('Scripts.exec("Debug.getLastLog();var warm=new OwnedMenu();warm.children;invalidate warm;delete global.warm;menuItemDeaths=0;try{throw new Exception(1);}catch(e){}")')
+    await session.idle()
+    const baseline = session.inspectOwnership()
+    for (const { id, expression, expected } of returnedCases) {
+      const observed = await session.evaluate(expression)
+      t.diagnostic(JSON.stringify({ mode, id, observed }))
+      assert.equal(observed, expected, id)
+      await session.idle()
+      assert.deepEqual(session.inspectOwnership(), baseline, id)
+    }
+  })
+
   test(
     `${mode}: repeated visible Windows and their menus restore the exact native ownership baseline`,
     { timeout: 60000 },

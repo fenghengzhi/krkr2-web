@@ -3,6 +3,7 @@ import { TjsWasmRuntime } from '../../src/backends/script/tjs-wasm/runtime.ts'
 import { observeNative, checkLifetime as check } from './bytecode-lifetime.ts'
 import { executionStats } from './execution-budget.ts'
 import { ExecutionControl } from '../../src/engine/scheduler/control.ts'
+import { resurrectionSource, reuseFrameSource } from './returned-objects.ts'
 
 const classes = `
 var lifetimeLog="";
@@ -95,11 +96,10 @@ export const objectLifetimeCases = [
   },
   {
     name: 'resurrection',
-    setup: `var resurrected;class ResurrectFinal {function finalize(){lifetimeLog+="R";if(lifetimeLog==="R"){resurrected=this;throw new Exception("resurrect-first");}}}
-      function makeResurrect(){var object=new ResurrectFinal();}
-      function lifetimeRun(){var message="";try{makeResurrect();}catch(e){message=e.message;}
-      if(!(isvalid resurrected)||message.indexOf("resurrect-first")<0)throw new Exception("resurrection-lost");
-      invalidate resurrected;delete resurrected;return 42;}`,
+    setup: reuseFrameSource + resurrectionSource + `
+      function lifetimeRun(){var sample=observeResurrection();
+      if(sample!=="|1|1|R|RR")throw new Exception("resurrection-lost:"+sample);
+      return 42;}`,
     action: 'lifetimeRun()',
     error: null,
     log: 'RR',
@@ -177,7 +177,7 @@ export async function exerciseObjectLifetime(
       )
     check((await vm.execute('6*7', '', true)) === 42n, 'Finalizer poisoned the VM')
     await vm.execute(
-      'delete lifetimeRun;delete lifetimeClosure;delete bucket;delete a;delete b;delete BrokenFinal;delete ThrowingFinal;delete OtherFinal;delete RetryFinal;delete ResurrectFinal;delete resurrected;delete makeResurrect;delete CycleFinal;delete caughtObject;delete lifetimeLog;',
+      'delete lifetimeRun;delete lifetimeClosure;delete bucket;delete a;delete b;delete BrokenFinal;delete ThrowingFinal;delete OtherFinal;delete RetryFinal;delete ResurrectFinal;delete resurrected;delete makeResurrect;delete observeResurrection;delete reuseReturnedFrame;delete CycleFinal;delete caughtObject;delete lifetimeLog;',
     )
     const after = native.stats(),
       budget = executionStats(native)

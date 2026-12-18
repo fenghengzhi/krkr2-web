@@ -67,6 +67,8 @@ interface Voice {
   linkDirty: boolean
   link?: LoopLink
   synth?: MidiSynth
+  /** Score position in source frames multiplied by the device sample rate. */
+  midiUnits?: number
   filters?: PhaseVocoderFilter[]
   filterChain?: AudioFilterChain
   filterSource?: FilteredWaveSource
@@ -122,14 +124,15 @@ export class AudioMixer {
   private waveMuteVolume = 0
   private pending: AudioEvent[] = []
   private liveMidi = new MidiSynth()
+  // Deadlines in twentieths of an output frame. A 50 ms wait is exactly
+  // sampleRate units, even when it ends between two device samples.
   private midiDelayUntil: number | undefined
   private midiPending: { at: number; message: MidiOutputMessage }[] = []
   private midiPendingIndex = 0
-  private time = 0
   frames = 0
   peak = 0
   constructor(readonly sampleRate: number) {
-    if (sampleRate < 1000 || sampleRate > 384000) throw new Error('Invalid output sample rate')
+    if (!Number.isFinite(sampleRate) || sampleRate < 1000 || sampleRate > 384000) throw new Error('Invalid output sample rate')
   }
   get hasClockWork(): boolean {
     if (this.paused) return false
@@ -340,10 +343,12 @@ export class AudioMixer {
       return { events: [] }
     }
     if (command.op === 'midiOut') {
+      this.dispatchDueMidi(this.frames)
       this.midiOut(command.data)
       return { events: [] }
     }
     if (command.op === 'midiMessage') {
+      this.dispatchDueMidi(this.frames)
       this.deliverMidi(command.message)
       return { events: [] }
     }
@@ -670,6 +675,7 @@ export class AudioMixer {
     )
     voice.linkDirty = true
     if (voice.synth) {
+      voice.midiUnits = undefined
       const time = position / voice.asset!.sampleRate
       if (rewind) voice.synth.rewind(time)
       else voice.synth.seek(time)
@@ -905,6 +911,27 @@ export class AudioMixer {
       fraction = position - index
     return data[index]! * (1 - fraction) + (data[neighbor ?? index + 1] ?? data[index]!) * fraction
   }
+  private midiTime(voice: Voice): number {
+    const rate = voice.asset!.sampleRate
+    return voice.midiUnits === undefined ? voice.settings.position / rate : voice.midiUnits / (this.sampleRate * rate)
+  }
+  private advanceMidi(voice: Voice, frequency: number): void {
+    // Avoid accumulating 44100/48000 (or a speed override) as a float.
+    // A 24-hour SMF at the maximum device rate still fits in 53 bits.
+    const { settings } = voice, length = voice.asset!.sampleCount, cycle = length * this.sampleRate
+    let units = (voice.midiUnits ?? settings.position * this.sampleRate) + frequency
+    // A boundary exactly on the next output sample is handled just before
+    // rendering it. For an earlier crossing, drain final-tick events now and
+    // carry the exact remainder through the rewind, even for very short loops.
+    while (units > cycle) {
+      settings.position = length
+      voice.midiUnits = undefined
+      if (!this.prepareSample(voice)) return
+      units -= cycle
+    }
+    voice.midiUnits = units
+    settings.position = units / this.sampleRate
+  }
   private advance(voice: Voice, remaining: number, preflight = false): boolean {
     const asset = voice.asset!,
       settings = voice.settings
@@ -1058,8 +1085,22 @@ export class AudioMixer {
     right.fill(0)
     this.peak = 0
     if (this.paused) return []
-    const dt = 1 / this.sampleRate,
-      filterBudget = newAudioFilterBudget(left.length)
+    const filterBudget = newAudioFilterBudget(left.length)
+    // A queued raw controller also affects the playing scores. Mix all
+    // voices up to the next deadline before applying it to the module.
+    let start = 0
+    do {
+      this.dispatchDueMidi(this.frames + start)
+      const next = this.midiPending[this.midiPendingIndex]
+      const end = next ? Math.min(left.length, Math.ceil(next.at / 20) - this.frames) : left.length
+      this.renderSpan(left, right, start, end, filterBudget)
+      start = end
+    } while (start < left.length)
+    this.frames += left.length
+    return this.pending.splice(0)
+  }
+  private renderSpan(left: Float32Array, right: Float32Array, start: number, end: number, filterBudget: AudioFilterBudget) {
+    const dt = 1 / this.sampleRate
     for (const voice of this.voices.values()) {
       const settings = voice.settings,
         asset = voice.asset
@@ -1071,7 +1112,10 @@ export class AudioMixer {
         this.event(voice, 'ended')
       }
       let gains = voice.kind === 'wave' ? this.waveGains(voice) : undefined
-      let discGain = voice.kind === 'cdda' ? combineSoundVolumes(settings.volume, settings.volume2) / 100000 : 1
+      // A synthesized score already scales channel CC7. A PCM-backed
+      // MIDI voice, like CDDA, has no synth to apply the buffer controls.
+      const pcmVolume = voice.kind !== 'wave' && !voice.synth
+      let pcmGain = pcmVolume ? combineSoundVolumes(settings.volume, settings.volume2) / 100000 : 1
       if (voice.synth) voice.synth.setBufferVolume(midiBufferVolume(settings.volume, settings.volume2))
       let chain: AudioFilterChain | undefined, neighbor: number | undefined, waiting = false
       const label = (name: string, position: number) => {
@@ -1080,7 +1124,7 @@ export class AudioMixer {
       }
       const sample = (channel: number) =>
         chain ? chain.sample(channel) : this.pcm(voice, channel, settings.position, neighbor)
-      for (let frame = 0; frame < left.length; frame++) {
+      for (let frame = start; frame < end; frame++) {
         voice.clock += dt
         if (voice.fade && voice.clock + 1e-10 >= voice.fade.next) {
           const previousVolume = settings.volume
@@ -1092,15 +1136,15 @@ export class AudioMixer {
             settings.volume = clamp(settings.volume + voice.fade.delta, 0, 100000)
           }
           if (gains && settings.volume !== previousVolume) gains = this.waveGains(voice)
-          if (voice.kind === 'cdda' && settings.volume !== previousVolume)
-            discGain = combineSoundVolumes(settings.volume, settings.volume2) / 100000
+          if (pcmVolume && settings.volume !== previousVolume)
+            pcmGain = combineSoundVolumes(settings.volume, settings.volume2) / 100000
           if (voice.synth && settings.volume !== previousVolume)
             voice.synth.setBufferVolume(midiBufferVolume(settings.volume, settings.volume2))
         }
         if (!asset || settings.paused || voice.status !== 'play' || waiting || voice.preparedSeek) continue
         try {
-          const step = (voice.kind === 'wave' && settings.frequency === 0
-            ? asset.sampleRate : settings.frequency) / this.sampleRate
+          const frequency = voice.kind === 'wave' && settings.frequency === 0 ? asset.sampleRate : settings.frequency,
+            step = frequency / this.sampleRate
           chain = voice.sourcePipeline ? this.filtered(voice, filterBudget) : undefined
           if (chain) {
             if (!chain.canAdvance(step)) { waiting = true; continue }
@@ -1123,7 +1167,7 @@ export class AudioMixer {
           neighbor = asset.kind === 'midi' || chain ? undefined : this.interpolationNeighbor(voice)
           let l: number, r: number
           if (asset.kind === 'midi') {
-            voice.synth!.render(settings.position / asset.sampleRate, step / asset.sampleRate)
+            voice.synth!.render(this.midiTime(voice), frequency / (this.sampleRate * asset.sampleRate))
             l = voice.synth!.left
             r = voice.synth!.right
           } else if (voice.spatialGains) {
@@ -1150,12 +1194,13 @@ export class AudioMixer {
             r = channels === 1 ? l : sample(1)
           }
           const pan = settings.pan / 100000
-          left[frame] += l * (gains?.left ?? discGain * (pan > 0 ? 1 - pan : 1))
-          right[frame] += r * (gains?.right ?? discGain * (pan < 0 ? 1 + pan : 1))
+          left[frame] += l * (gains?.left ?? pcmGain * (pan > 0 ? 1 - pan : 1))
+          right[frame] += r * (gains?.right ?? pcmGain * (pan < 0 ? 1 + pan : 1))
           if (chain) {
             chain.advance(step, label)
             settings.position = chain.sourcePosition()
-          } else this.advance(voice, step)
+          } else if (voice.synth && !asset.loops.links.length && !asset.loops.labels.length) this.advanceMidi(voice, frequency)
+          else this.advance(voice, step)
           if (voice.stream && frame === left.length - 1) this.prefetchStream(voice, true)
         } catch (error) {
           voice.status = 'stop'
@@ -1168,31 +1213,30 @@ export class AudioMixer {
         }
       }
     }
-    for (let frame = 0; frame < left.length; frame++) {
-      while (this.midiPendingIndex < this.midiPending.length && this.midiPending[this.midiPendingIndex]!.at <= this.time + 1e-10)
-        this.deliverMidi(this.midiPending[this.midiPendingIndex++]!.message)
-      if (this.midiPending.length && this.midiPendingIndex === this.midiPending.length) {
-        this.midiPending = []; this.midiPendingIndex = 0
-      }
-      this.liveMidi.render(this.time, dt)
-      this.time += dt
+    for (let frame = start; frame < end; frame++) {
+      this.liveMidi.render((this.frames + frame) / this.sampleRate, dt)
       left[frame] = clamp(left[frame]! + this.liveMidi.left, -1, 1)
       right[frame] = clamp(right[frame]! + this.liveMidi.right, -1, 1)
       this.peak = Math.max(this.peak, Math.abs(left[frame]!), Math.abs(right[frame]!))
     }
-    this.frames += left.length
-    return this.pending.splice(0)
+  }
+  private dispatchDueMidi(frame: number): void {
+    while (this.midiPendingIndex < this.midiPending.length && this.midiPending[this.midiPendingIndex]!.at <= frame * 20)
+      this.deliverMidi(this.midiPending[this.midiPendingIndex++]!.message, frame)
+    if (this.midiPending.length && this.midiPendingIndex === this.midiPending.length) {
+      this.midiPending = []; this.midiPendingIndex = 0
+    }
   }
   private midiOut(bytes: Uint8Array): void {
     // Direct low-level mixer callers have a synchronous API. Keep their
     // delays on the sample clock; public TJS uses MidiOutputExecutor and
     // awaits the host deadline before sending already parsed midiMessage.
+    const now = this.frames * 20
     for (const step of midiOutputSteps(bytes)) {
-      if (step.kind === 'delay') this.midiDelayUntil = Math.max(this.time, this.midiPending.at(-1)?.at ?? this.time) + 0.05
+      if (step.kind === 'delay') this.midiDelayUntil = Math.max(now, this.midiPending.at(-1)?.at ?? now) + this.sampleRate
       else {
-        const at = Math.max(this.time, this.midiDelayUntil ?? this.time,
-          this.midiPending.at(-1)?.at ?? this.time)
-        if (at > this.time) {
+        const at = Math.max(now, this.midiDelayUntil ?? now, this.midiPending.at(-1)?.at ?? now)
+        if (at > now) {
           if (this.midiPending.length >= 65536) throw new Error('MIDI pending message budget exceeded')
           this.midiPending.push({ at, message: step })
         } else this.deliverMidi(step)
@@ -1200,14 +1244,15 @@ export class AudioMixer {
       }
     }
   }
-  private deliverMidi(message: MidiOutputMessage): void {
+  private deliverMidi(message: MidiOutputMessage, frame = this.frames): void {
     const event = message.kind === 'short' ? { status: message.status, data: message.data }
       : { status: 0xf7, data: Array.from(message.data) }
-    this.liveMidi.rawMessage(event)
+    this.liveMidi.rawMessage(event, frame / this.sampleRate)
     // Raw note-on belongs to the shared output, not one new note per loaded
     // MIDI file. Global note-off/controllers/resets still affect those voices.
     if ((event.status & 0xf0) !== 0x90 || (event.data[1] ?? 0) === 0)
-      for (const voice of this.voices.values()) voice.synth?.rawMessage(event)
+      for (const voice of this.voices.values())
+        if (voice.synth) voice.synth.rawMessage(event, this.midiTime(voice))
   }
 }
 

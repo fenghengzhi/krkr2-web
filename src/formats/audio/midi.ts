@@ -129,18 +129,23 @@ export function decodeMidi(input: Uint8Array): MidiAsset {
     position = end
   }
   events.sort((a, b) => a.tick - b.tick || a.order - b.order)
-  let time = 0,
-    tick = 0,
-    tempo = 500000
   const smpte = division & 0x8000,
     frames = smpte ? 256 - (division >> 8) : 0,
     ticksPerFrame = division & 255
   if (smpte && (![24, 25, 29, 30].includes(frames) || !ticksPerFrame))
     throw new Error('Invalid MIDI SMPTE division')
-  const seconds = (delta: number) =>
-    smpte
-      ? delta / ((frames === 29 ? 29.97 : frames) * ticksPerFrame)
-      : (delta * tempo) / division / 1000000
+  // Keep ticks, tempo changes and 50 ms reset waits on one integer clock.
+  // Adding seconds puts e.g. 0.1 + 0.1 + 0.1 just after the sample at
+  // 0.3 s, delaying an entire controller change. At 24 h even the largest
+  // PPQ denominator fits exactly. Preserve the 29.97 SMPTE time base.
+  const unitsPerSecond = smpte ? (frames === 29 ? 2997 : frames) * ticksPerFrame * 20 : division * 1000000,
+    resetWait = unitsPerSecond / 20, limit = unitsPerSecond * 86400
+  let elapsed = 0, tick = 0, unitsPerTick = smpte ? (frames === 29 ? 2000 : 20) : 500000
+  const advanceTo = (next: number) => {
+    elapsed += (next - tick) * unitsPerTick
+    if (elapsed > limit) throw new Error('MIDI duration exceeds 24-hour budget')
+    tick = next
+  }
   const result: MidiAsset = {
     kind: 'midi',
     sampleRate: 44100,
@@ -150,24 +155,24 @@ export function decodeMidi(input: Uint8Array): MidiAsset {
     events: [],
     loops: emptyLoops(),
   }
-  let waitBase = 0, waits = 0
+  let barrier = 0
   for (const event of events) {
-    time += seconds(event.tick - tick)
-    tick = event.tick
-    if (event.tempo) tempo = event.tempo
-    else {
-      const barrier = waitBase + waits / 20, outputTime = Math.max(time, barrier)
-      result.events.push({ time, ...(outputTime === time ? {} : { outputTime }), status: event.status, data: event.data })
-      if (resetsNativeSmfModule(event)) {
-        if (time > barrier) { waitBase = time; waits = 1 }
-        else waits++
-      }
+    advanceTo(event.tick)
+    if (event.tempo) {
+      if (!smpte) unitsPerTick = event.tempo
+    } else {
+      const output = Math.max(elapsed, barrier)
+      result.events.push({ time: elapsed / unitsPerSecond,
+        ...(output === elapsed ? {} : { outputTime: output / unitsPerSecond }), status: event.status, data: event.data })
+      if (resetsNativeSmfModule(event)) barrier = output + resetWait
     }
   }
-  time += seconds(endTick - tick)
-  const outputEnd = Math.max(time, waitBase + waits / 20)
-  if (!Number.isFinite(outputEnd) || outputEnd > 86400)
-    throw new Error('MIDI duration exceeds 24-hour budget')
-  result.sampleCount = Math.max(1, Math.ceil(outputEnd * result.sampleRate))
+  advanceTo(endTick)
+  const outputEnd = Math.max(elapsed, barrier)
+  if (outputEnd > limit) throw new Error('MIDI duration exceeds 24-hour budget')
+  // Multiply only the fractional second by the rate to keep the numerator
+  // exact for long songs. Round up once, including any final reset delay.
+  result.sampleCount = Math.max(1, Math.floor(outputEnd / unitsPerSecond) * result.sampleRate +
+    Math.ceil((outputEnd % unitsPerSecond) * result.sampleRate / unitsPerSecond))
   return result
 }

@@ -74,9 +74,18 @@ for (const wrapped of [false, true]) test((wrapped ? 'ZIP CUE' : 'ISO') +
         session.mount(mount.resources)
         const root = 'file://./' + drive.toLowerCase() + '/discgame/'
         assert.equal(await session.evaluate('System.exePath'), root)
-        await session.evaluate('Storages.addAutoPath(System.exePath+"patch.xp3>");Storages.addAutoPath(System.exePath+"patch2.xp3>");')
+        // The console evaluates one expression (implicit return). Register
+        // each path separately and check that a cached lookup is displaced.
         const read = () => session.evaluate('[Scripts.evalStorage("lower.tjs"),Scripts.evalStorage("route.tjs"),Storages.getPlacedPath("route.tjs")].join("|")')
-        const patched = 'first|chosen|' + root + 'patch2.xp3>route.tjs'
+        const lower = 'first|lower|' + root + 'patch.xp3>route.tjs', patched = 'first|chosen|' + root + 'patch2.xp3>route.tjs'
+        await session.evaluate('Storages.addAutoPath(System.exePath+"patch.xp3>")')
+        assert.equal(await read(), lower)
+        const addUpdate = () => session.evaluate('Storages.addAutoPath(System.exePath+"patch2.xp3>")')
+        await addUpdate()
+        assert.equal(await read(), patched)
+        await session.evaluate('Storages.removeAutoPath(System.exePath+"patch2.xp3>")')
+        assert.equal(await read(), lower)
+        await addUpdate()
         assert.equal(await read(), patched)
         assert.equal(await session.evaluate('int(Storages.isExistentStorage("game://./Translation/patch.xp3"))'), '0')
         assert.equal(await session.evaluate('int(Storages.isExistentStorage("game://./Update.zip"))'), '0')

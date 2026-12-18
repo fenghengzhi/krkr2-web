@@ -1337,6 +1337,7 @@ jobs:
         run: |
           node --import tsx --test --test-concurrency=2 --test-reporter=tap \
             tests/conformance/glyph-resampling.test.ts tests/integration/glyph-resampling.test.ts \
+            tests/integration/freetype.test.ts \
             tests/conformance/video-first-frame-recovery.test.ts tests/conformance/video-clock-presentation.test.ts \
             tests/conformance/video.test.ts | tee out/ci/game-lettering-and-openings.tap
       - name: Check Wave queue settings, branching music and playback seeks
@@ -1351,6 +1352,7 @@ jobs:
         run: |
           node --import tsx --test --test-concurrency=2 --test-reporter=tap \
             tests/conformance/draw-devices.test.ts tests/conformance/window-surfaces.test.ts \
+            tests/conformance/draw-device-geometry.test.ts \
             tests/conformance/window-renderers.test.ts tests/conformance/window-gpu-pool.test.ts \
             tests/conformance/window-geometry.test.ts tests/integration/window-draw-device.test.ts \
             tests/integration/draw-options.test.ts | tee out/ci/game-drawing-options.tap
@@ -1417,6 +1419,7 @@ jobs:
         run: |
           node --import tsx --test --test-concurrency=2 --test-reporter=tap \
             tests/conformance/variant-stack.test.ts tests/conformance/object-lifetime.test.ts \
+            tests/conformance/menu-actions.test.ts tests/integration/menu-lifetime.test.ts \
             tests/integration/dictionary-release.test.ts \
             tests/integration/kag-eof.test.ts tests/integration/kag-live-tags.test.ts \
             tests/integration/kag-condition-stack.test.ts | tee out/ci/game-register-lifetime.tap
@@ -2336,6 +2339,16 @@ jobs:
       - name: Preserve and compare native KAG control observations
         if: ${{ !cancelled() && steps.prepare_kag.outcome == 'success' }}
         run: node --import tsx tests/probes/kag-sdk.ts native
+      - name: Prepare an isolated original-player project for returned object references
+        if: ${{ !cancelled() && matrix.corpus == 'authored' && steps.install_eri_reference.outcome == 'success' }}
+        id: prepare_returned_objects
+        run: node --import tsx tests/probes/returned-objects-sdk.ts prepare
+      - name: Observe register reuse, menu parents and finalizer reentry in the original player
+        if: ${{ !cancelled() && steps.prepare_returned_objects.outcome == 'success' }}
+        run: ./tests/probes/original-eri.ps1 -Project returned-objects
+      - name: Check all original object observations, including the final exit
+        if: ${{ !cancelled() && steps.prepare_returned_objects.outcome == 'success' }}
+        run: node --import tsx tests/probes/returned-objects-sdk.ts native
       - name: Prepare WaveSoundBuffer loop, label and WAVE format controls
         if: ${{ !cancelled() && matrix.corpus == 'authored' && steps.install_eri_reference.outcome == 'success' }}
         id: prepare_sli
@@ -2423,6 +2436,9 @@ jobs:
           name: original-eri-reference
           path: out/verification/native-eri
       - run: node --import tsx tests/probes/kag-sdk.ts web
+      - name: Compare the original register and menu lifetimes with both Web script modes
+        if: ${{ !cancelled() && steps.prepare_sdk_consumers.outcome == 'success' }}
+        run: node --import tsx tests/probes/returned-objects-sdk.ts web
       - name: Read original saved decimal values in source and bytecode Web sessions
         if: ${{ !cancelled() }}
         run: node --import tsx tests/probes/decimal-sdk.ts web
@@ -2447,6 +2463,7 @@ jobs:
             out/verification/native-eri/kag
             out/verification/native-eri/decimal
             out/verification/native-eri/integer
+            out/verification/native-eri/returned-objects
             out/verification/kag-bookmark-browser
           if-no-files-found: error
           retention-days: 90

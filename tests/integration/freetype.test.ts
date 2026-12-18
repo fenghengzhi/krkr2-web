@@ -169,6 +169,16 @@ test('font masks own their bytes across later calls, styles, missing characters 
     assert.equal(rotated.top, first.top)
     for (const height of [0, 257])
       assert.throws(() => face.glyph('Q', { ...spec, height }, true), /failed/)
+    for (const rasterScale of [4, 8] as const) {
+      const height = 256 * rasterScale, large = { ...spec, height, rasterScale }
+      const mask = face.glyph('Q', large, false)
+      assert(mask.coverage.some(v => v === 255))
+      assert(mask.coverage.every(v => v === 0 || v === 255))
+      assert.throws(() => face.glyph('Q', { ...spec, height }, false), /drawing budget/)
+      assert.throws(() => face.glyph('Q', large, true), /drawing budget/)
+      assert.throws(() => face.glyph('QQ', large, false), /drawing budget/)
+      assert.throws(() => face.glyph('Q', { ...large, height: height + 1 }, false), /drawing budget/)
+    }
     assert.deepEqual(face.glyph('Q', spec, true), first)
   } finally {
     kernel.dispose()

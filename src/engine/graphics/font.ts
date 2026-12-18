@@ -4,6 +4,14 @@ import type { ScriptRecord } from '../script/runtime.ts'
  * The initial negative height is public; later Font.height writes use abs. */
 export const DEFAULT_LAYER_FONT_FACE = 'ＭＳ Ｐゴシック'
 export const DEFAULT_LAYER_FONT_HEIGHT = -12
+/** Only the single-character monochrome pass can use a scaled height.
+ * Public text and ordinary antialiased glyphs retain the 256 px limit. */
+export function rasterHeightLimit(text: string, spec?: FontSpec, antialiased?: boolean): number {
+  const scale = spec?.rasterScale
+  return text.length === 1 && antialiased === false && (scale === 4 || scale === 8)
+    ? 256 * scale : 256
+}
+
 /** Include the public signed height; a real setter can normalize -12 to 12. */
 export function fontSignature(data: ScriptRecord): string {
   const value = data.entries

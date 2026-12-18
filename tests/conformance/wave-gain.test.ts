@@ -66,6 +66,12 @@ test('Wave global attenuation leaves CDDA and MIDI-class output on their own est
     const output = render(mixer, 10)
     assert.deepEqual(output.left, Array(10).fill(0.125), kind)
     assert.deepEqual(output.right, Array(10).fill(-0.125), kind)
+    mixer.command({ op: 'set', id: 1, property: 'volume2', value: 50000 })
+    mixer.command({ op: 'fade', id: 1, target: 0, time: 120, delay: 0 })
+    const faded = render(mixer, 120)
+    assert.deepEqual(faded.left, [...Array(59).fill(.0625), ...Array(60).fill(.03125), 0], kind)
+    assert.deepEqual(faded.right, [...Array(59).fill(-.0625), ...Array(60).fill(-.03125), 0], kind)
+    assert.equal(mixer.snapshot(1).position, 130)
     mixer.command({ op: 'close', id: 1 })
   }
 })

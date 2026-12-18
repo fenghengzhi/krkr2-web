@@ -8,6 +8,7 @@ mouseWindow.setInnerSize(200,100);mouseWindow.setPos(60,40);mouseWindow.setZoom(
 var mouseRoot=new Layer(mouseWindow,null);mouseRoot.setSize(101,103);
 mouseRoot.fillRect(0,0,101,103,0xff203040);
 var mouseChild=new Layer(mouseWindow,mouseRoot);mouseChild.setPos(10,6);mouseChild.setSize(80,80);
+mouseChild.holdAlpha=false;
 mouseChild.fillRect(0,0,80,80,0xff80a0c0);mouseChild.visible=true;
 var mouseOrder=[],mouseDragging=false;
 function mouseRecord(kind,x,y){
@@ -57,6 +58,22 @@ async function observePresentation(page: Page) {
   })
 }
 
+// Read actual pixels on either side of the clipped primary, including the
+// child interior where the real mouse event must arrive.
+async function paintedPoints(canvas: Locator) {
+  return canvas.evaluate(node => {
+    const surface = node as HTMLCanvasElement
+    const context = new OffscreenCanvas(200, 100).getContext('2d')!
+    context.drawImage(surface, 0, 0)
+    const pixels = context.getImageData(0, 0, 200, 100).data
+    const points = [[1, 0], [2, 0], [52, 49], [53, 49], [2, 50], [20, 15]] as const
+    return points.map(([x, y]) => {
+      const start = (200 * y + x) * 4
+      return [...pixels.subarray(start, start + 4)]
+    })
+  })
+}
+
 async function presentedLog(page: Page, text: string) {
   await expect(page.getByText(text, { exact: true })).toBeVisible()
   await expect.poll(() => page.evaluate((text) => {
@@ -101,6 +118,8 @@ for (const backend of ['asyncify', 'jspi']) {
         await moveToClientPixel(page, canvas, 20, 15)
         await presentedLog(page, 'mouse-event:window-move:18,17')
         await presentedLog(page, 'mouse-event:layer-move:25,27')
+        const outside = [8, 10, 15, 255], root = [32, 48, 64, 255]
+        await expect.poll(() => paintedPoints(canvas)).toEqual([outside, root, root, outside, outside, [128, 160, 192, 255]])
         await page.mouse.down()
         pressed = true
         // Window onMouseDown changes zoom to 2/3 and origin to (-3,5).

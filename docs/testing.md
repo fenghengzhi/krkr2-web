@@ -2,6 +2,8 @@
 
 本项目的测试和可执行验证探测统一在 GitHub 托管 runner 上运行。本地只进行开发与代码检查，不运行 Node 测试、Playwright、专项探测或 `npm run check`，也不使用本机 self-hosted runner。
 
+第 246 批增加原版独立进程 `returned-objects`，在 `original-kag-bookmark-comparison` 中分别保存原始日志和两种 Web 脚本的读回。用 `game-register-lifetime.tap` 查菜单和终结器，用 `game-chapter-and-media.tap` 查 MIDI 逐样本、循环和跨采样率读档。[246 验收及第 240 批失败分布](decisions/246-midi-clocks-and-object-release.md)
+
 第 245 批在 `cutscene-reports` 记录解码器返回值和宿主退出状态，浏览器对照独立 DAT 与 XP3 中的影片。`udf-vat-reference` 保留原始 CD-R 的挂载结果，另列外置表对照。三组独立兼容性验收把严格类型检查放到浏览器流程之后。[245 验收与第 239、240 批归档](decisions/245-standalone-video-cd.md)
 
 第 244 批用 `video-host-ownership` 检查替换前后的视频元素与释放顺序，结合 `first-frame-recovery-observations` 和画面归档核对双层画面、迟到回调和恢复后的 880 Hz 声音。原游戏换轨用例另存页面刷新和静音预热的观察记录。[244 验收及第 236 至 239 批补收](decisions/244-cutscene-decoder-recovery.md)

@@ -1,7 +1,7 @@
 import nodeTest from 'node:test'
 import assert from 'node:assert/strict'
 import { headless } from '../helpers/headless.ts'
-import type { FrameLayer } from '../../src/engine/ports/graphics.ts'
+import type { FrameLayer, FrameProjection } from '../../src/engine/ports/graphics.ts'
 import type { InputView } from '../../src/engine/ports/input.ts'
 
 const test = (name: string, run: () => Promise<void>) => nodeTest(name, { timeout: 60000 }, run)
@@ -38,11 +38,13 @@ function moveReplacement(){replacement.setCursorPos(20,20);return [replacement.c
 `
 
 async function fixture(binary: boolean) {
-  const frames: Array<Pick<FrameLayer, 'id' | 'x' | 'y' | 'width' | 'height' | 'clip'>[]> = []
+  const frames: { layers: Pick<FrameLayer, 'id' | 'x' | 'y' | 'width' | 'height' | 'clip'>[]
+    width: number; height: number; projection?: FrameProjection }[] = []
   const f = await headless({ 'startup.tjs': '', 'device-geometry.tjs': source }, {
     renderer: {
-      present(layers) {
-        frames.push(layers.map(({ id, x, y, width, height, clip }) => ({ id, x, y, width, height, clip: { ...clip } })))
+      present(layers, width, height, _window, projection) {
+        frames.push({ width, height, projection: projection && { ...projection },
+          layers: layers.map(({ id, x, y, width, height, clip }) => ({ id, x, y, width, height, clip: { ...clip } })) })
       },
       dispose() {},
     },
@@ -89,15 +91,22 @@ for (const binary of [false, true]) {
   test(`${mode}: rendered geometry, script cursor and attention share the native rounded destination`, async () => {
     const f = await fixture(binary)
     try {
-      const frame = f.frames.at(-1)!
-      assert.equal(frame.length, 2)
+      const { layers, projection, width, height } = f.frames.at(-1)!
+      assert.deepEqual([width, height], [160, 120])
+      // The renderer composites the primary at its original size first.
+      assert.deepEqual(layers.map(layer => [layer.x, layer.y, layer.width, layer.height]),
+        [[0, 0, 101, 103], [10, 6, 40, 40]])
+      assert.deepEqual(layers[0]!.clip, { x: 0, y: 0, width: 101, height: 103 })
+      assert.deepEqual(layers[1]!.clip, { x: 10, y: 6, width: 40, height: 40 })
       // Win32 MulDiv(101,1,2)=51, MulDiv(103,1,2)=52 and origin=(2,-2).
-      assert.deepEqual([frame[0]!.x, frame[0]!.y, frame[0]!.width, frame[0]!.height], [2, -2, 51, 52])
-      assert.deepEqual(frame[0]!.clip, { x: 2, y: 0, width: 51, height: 50 })
-      assert(Math.abs(frame[1]!.x - (2 + 510 / 101)) < 1e-10)
-      assert(Math.abs(frame[1]!.y - (-2 + 312 / 103)) < 1e-10)
-      assert(Math.abs(frame[1]!.width - 2040 / 101) < 1e-10)
-      assert(Math.abs(frame[1]!.height - 2080 / 103) < 1e-10)
+      assert(projection)
+      assert.deepEqual(projection, { x: 2, y: -2, width: 51, height: 52, sourceWidth: 101, sourceHeight: 103, smooth: true })
+      const { x, y, width: w, height: h, sourceWidth, sourceHeight } = projection, child = layers[1]!
+      assert.deepEqual([Math.max(0, x), Math.max(0, y), Math.min(width, x + w), Math.min(height, y + h)], [2, 0, 53, 50])
+      assert.equal(x + child.x * w / sourceWidth, 2 + 510 / 101)
+      assert.equal(y + child.y * h / sourceHeight, -2 + 312 / 103)
+      assert.equal(child.width * w / sourceWidth, 2040 / 101)
+      assert.equal(child.height * h / sourceHeight, 2080 / 103)
       // Forward integer projection loses subpixel position: (45,50)->(22,25)
       // in PaintBox pixels. Reverse projection returns primary (43,49).
       assert.equal(await f.run('project'), '43,49')
@@ -128,7 +137,8 @@ for (const binary of [false, true]) {
     const f = await fixture(binary)
     try {
       assert.equal(await f.run('tiny'), '0,0')
-      assert.deepEqual(f.frames.at(-1), [])
+      assert.deepEqual(f.frames.at(-1)?.layers, [])
+      assert.equal(f.frames.at(-1)?.projection, undefined)
       assert.deepEqual([f.view().virtualCursor!.x, f.view().virtualCursor!.y], [0, 0])
     } finally { await f.stop() }
   })
@@ -141,13 +151,10 @@ for (const binary of [false, true]) {
       assert.equal(await f.session.evaluate('savedSecondary.__id<replacement.__id'), '1')
       const id = Number(await f.session.evaluate('replacement.__id')),
         frame = f.frames.at(-1)!
-      assert.equal(frame[0]!.id, id)
-      assert.deepEqual([frame[0]!.x, frame[0]!.y], [2, -2])
-      // FrameLayer uses floating scale ratios; 77 * (39 / 77) can be one
-      // representable value below 39. Keep the native destination to far less
-      // than a pixel, as for the child projections above.
-      assert(Math.abs(frame[0]!.width - 38) < 1e-10)
-      assert(Math.abs(frame[0]!.height - 39) < 1e-10)
+      assert.equal(frame.layers[0]!.id, id)
+      const layer = frame.layers[0]!
+      assert.deepEqual([layer.x, layer.y, layer.width, layer.height], [0, 0, 75, 77])
+      assert.deepEqual(frame.projection, { x: 2, y: -2, width: 38, height: 39, sourceWidth: 75, sourceHeight: 77, smooth: true })
       assert.equal(await f.run('moveReplacement'), '19,19')
       assert.deepEqual([f.view().virtualCursor!.x, f.view().virtualCursor!.y], [12, 8])
     } finally { await f.stop() }

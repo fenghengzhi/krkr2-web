@@ -11,9 +11,10 @@ test('strategy 4096 follows the updated root and two XP3 generations without ope
   const disc = revisedStory(false), { sector, source, reads } = disc
   assert.equal(await readDiscVolumeLabel(source, track()), recordedLabel)
   const fs = await openDiscFilesystem(source, track()); assert(fs)
-  assert.deepEqual((await fs.list())?.map(row => row.name), ['Release'])
+  assert.deepEqual((await fs.list())?.map(row => [row.name, row.directory]), [['Release', true]])
   assert.equal(await fs.file('startup.tjs'), undefined)
   const release = await fs.list('release')
+  assert(release?.every(row => !row.directory))
   assert.deepEqual(release?.map(row => [row.name, row.size]), Object.entries(disc.files)
     .map(([path, bytes]) => [path.slice('Release/'.length), bytes.length]))
   const touches = (block: number) => reads.some(([at, size]) => at <= sector(block) && at + size > sector(block))
@@ -35,6 +36,18 @@ test('strategy 4096 follows the updated root and two XP3 generations without ope
     assert(!touches(150 + at), 'A superseded payload must not be fetched')
   }
   assert(reads.reduce((total, [, n]) => total + n, 0) < 256 * 1024)
+})
+
+test('an updated root must still identify a strategy 4096 subdirectory as a directory', async () => {
+  const disc = revisedStory(false), root = disc.regions.get(disc.sector(12))!
+  const contents = root.subarray(176), child = contents.subarray(40) // 40-byte parent FID
+  assert.equal(dataView(child).getUint16(0, true), 257)
+  assert.equal(child[18], 2)
+  child[18] = 0
+  descriptor(257, 12, child)
+  descriptor(261, 12, root)
+  const fs = await openDiscFilesystem(disc.source, track()); assert(fs)
+  await assert.rejects(fs.list(), /inconsistent directory flag/)
 })
 
 test('strategy 4096 handles blank, terminal and zero-length indirect final slots, including empty files', async () => {

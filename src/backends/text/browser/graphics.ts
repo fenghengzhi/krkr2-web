@@ -9,19 +9,13 @@ import { decodeBmp } from '../../../formats/image/bmp.ts'
 import { standaloneFontBytes } from '../../../formats/font/collection.ts'
 import type { ImageDecodeSelection } from '../../../formats/image/selection.ts'
 import type { FontKernel, NativeFileFont } from '../freetype/face.ts'
-import { fontGeometry } from '../../../engine/graphics/font.ts'
+import { fontGeometry, rasterHeightLimit } from '../../../engine/graphics/font.ts'
 import { cssFontStack, isGenericFontFamily } from './families.ts'
 import { fontFamilyNames } from '../../../engine/graphics/font-family.ts'
 import { browserVerticalGlyph, isVerticalFace } from '../../../engine/graphics/vertical.ts'
 
 // Canvas rotates in the opposite direction to Font.angle.
 const quarterTurns = [[1, 0], [0, -1], [-1, 0], [0, 1]] as const
-
-function rasterHeightLimit(text: string, spec?: FontSpec, options?: TextOptions): number {
-  const scale = spec?.rasterScale
-  return text.length === 1 && options?.antialiased === false && (scale === 4 || scale === 8)
-    ? 256 * scale : 256
-}
 
 export class BrowserGraphics implements GraphicsDecoder {
   private fontSequence = 0
@@ -319,7 +313,7 @@ export class BrowserGraphics implements GraphicsDecoder {
   ): TextPixels {
     if (!spec || !isVerticalFace(spec) || !text.length)
       return this.canvasText(text, size, color, spec, options)
-    if (text.length > 8192 || !Number.isFinite(size) || size < 1 || size > rasterHeightLimit(text, spec, options))
+    if (text.length > 8192 || !Number.isFinite(size) || size < 1 || size > rasterHeightLimit(text, spec, options?.antialiased))
       throw new Error('Text exceeds drawing budget')
     const pieces: { image: TextPixels; x: number; y: number }[] = [],
       geometry = fontGeometry(spec.angle, 0),
@@ -392,7 +386,7 @@ export class BrowserGraphics implements GraphicsDecoder {
     options?: TextOptions,
     originX = 0,
   ): TextPixels {
-    if (text.length > 8192 || !Number.isFinite(size) || size < 1 || size > rasterHeightLimit(text, spec, options))
+    if (text.length > 8192 || !Number.isFinite(size) || size < 1 || size > rasterHeightLimit(text, spec, options?.antialiased))
       throw new Error('Text exceeds drawing budget')
     const fontSpec = spec ?? {
       height: size,

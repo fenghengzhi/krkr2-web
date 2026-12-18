@@ -1,19 +1,16 @@
+import { returnedMenuSource } from './returned-objects.ts'
+
 /** Cases run inside the actual TVP bridge in source and native bytecode form. */
-export const menuLifetimeScript = String.raw`
+export const menuLifetimeScript = returnedMenuSource + String.raw`
 var menuOwnerDeaths=0,menuItemDeaths=0,menuFail=false,menuVisits="";
 class MenuActionOwner {
   function finalize(){menuOwnerDeaths++;}
   function action(event){return event.target.caption;}
 }
-class OwnedMenu extends MenuItem {
-  function OwnedMenu(owner=null,caption="item"){super.MenuItem(owner,caption);}
-  function finalize(){menuItemDeaths++;}
-}
 class FailingMenu extends MenuItem {
   function FailingMenu(){super.MenuItem(null,"failure");}
   function finalize(){menuVisits+="F";if(menuFail)throw new Exception("menu-finalizer-retry");}
 }
-function menuDropParent(){var parent=new MenuItem(null),child=new OwnedMenu();parent.add(child);return child;}
 function menuLifetimeChecks(){
   var checks=[];
   var parent=new MenuItem(null,"parent"),first=new OwnedMenu(),second=new OwnedMenu();
@@ -46,8 +43,11 @@ function menuLifetimeChecks(){
   demand(menuOwnerDeaths==1,"action owner release");
   checks.add("action owner");
 
-  var child=menuDropParent();
+  var child=menuDropParent(),beforeCompact=int(isvalid child),deaths=menuItemDeaths;
+  System.doCompact(clIdle);
+  demand(beforeCompact==1,"returned frame lost parent early");
   demand(!(isvalid child),"child must not retain parent");
+  demand(menuItemDeaths==deaths+1,"parent released the child exactly once");
   checks.add("weak parent");
 
   var retry=new FailingMenu(),heldChild=new OwnedMenu();retry.add(heldChild);
