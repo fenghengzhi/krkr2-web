@@ -8,7 +8,7 @@ import { distributionZip, member } from '../helpers/deflated-distribution.ts'
 import { xp3Fixture } from '../helpers/xp3-fixtures.ts'
 import { aiffReference } from '../helpers/cdda-aiff.ts'
 import { flacReference } from '../helpers/cdda-flac.ts'
-import { udfGameDisc, udfMetadataGameDisc, udfSparableGameDisc } from '../helpers/udf-game-discs.ts'
+import { damagedMetadataGameDisc, udfGameDisc, udfMetadataGameDisc, udfSparableGameDisc } from '../helpers/udf-game-discs.ts'
 import { cloneCdDiscInput, scrambledCloneCdDiscInput } from '../helpers/clone-cd-game.ts'
 import { oemGameDiscInput } from '../helpers/oem-game-disc.ts'
 import { discSessions } from '../helpers/disc-sessions.ts'
@@ -76,6 +76,10 @@ const editions = [
     names: ['boot-udf250-metadata-source.iso'], open: () => udfMetadataGameDisc(false) },
   { kind: 'udf-bridge', binary: false, label: 'UDF 2.50 bridge source', suffix: ' UDF bridge',
     names: ['boot-udf250-bridge-source.iso'], open: () => udfMetadataGameDisc(true) },
+  { kind: 'udf-damaged', binary: false, label: 'UDF with damaged root and mirror file set', suffix: ' UDF recovered',
+    names: ['boot-udf250-metadata-source.iso'], open: () => damagedMetadataGameDisc(false) },
+  { kind: 'udf-damaged-bridge', binary: false, label: 'UDF bridge with damaged file set and mirror root', suffix: ' UDF bridge recovered',
+    names: ['boot-udf250-bridge-source.iso'], open: () => damagedMetadataGameDisc(true) },
   { kind: 'ccd', binary: false, label: 'CloneCD mixed-mode source', suffix: ' CCD',
     names: ['boot-clonecd-source.ccd', 'boot-clonecd-source.img'], open: cloneCdDiscInput },
   { kind: 'ccd', binary: false, label: 'CloneCD scrambled data and CD audio', suffix: ' scrambled CCD',
@@ -120,6 +124,13 @@ for (const backend of ['asyncify', 'jspi']) for (const edition of editions) {
         medium + gameDirectory, workingDirectory, 'game://./savedata/',
         startup, medium + gameDirectory + (kind === 'patched-zip' ? 'patch2.xp3' : 'patch.xp3') + '>first.ks', medium + gameDirectory,
       ].join('|'))
+      if (kind.startsWith('udf-damaged')) {
+        const label = await read('Storages.searchCD("KRKR_STORY")')
+        const chapter = await read(`Scripts.evalStorage("${drive}:/Routes/開幕.tjs")`)
+        observations.push({ stage, label, chapter })
+        expect(label).toBe(drive)
+        expect(chapter).toBe('42')
+      }
       if (patch) {
         expect(await read('f.discEdition')).toBe('translated')
         const imported = 'game://./' + patch.split('>')[0]

@@ -19,6 +19,10 @@ export const viewOf = (bytes: Uint8Array) => new DataView(bytes.buffer, bytes.by
 export interface IcbAddress { block: number; partition: number }
 export interface IcbExtent extends IcbAddress { length: number }
 export interface SparedPacket { original: number; physical: number }
+export interface UdfPartitionCopies {
+  partitions: UdfPartition[]
+  mirror?: () => Promise<UdfPartition[]>
+}
 export interface UdfPartition {
   start: number
   blocks: number
@@ -105,9 +109,26 @@ function* mappedRuns(partitions: UdfPartition[], address: IcbAddress, length: nu
   }
 }
 
-export async function readAllocatedRuns(reader: TrackReader, partitions: UdfPartition[], start: Uint8Array, mode: number, partition: number, size: number): Promise<UdfRun[]> {
+async function allocationTable(reader: TrackReader, partitions: UdfPartition[], address: IcbAddress, length: number, seen: Set<number>) {
+  const bytes = new Uint8Array(length)
+  let first = -1
+  for (const run of mappedRuns(partitions, address, length)) {
+    if (!run.offset) {
+      first = run.physical
+      if (seen.has(first)) return udfError('repeated allocation extent continuation')
+    }
+    bytes.set(await readUdfBytes(reader, run.physical * udfBlock, run.bytes), run.offset)
+  }
+  const next = descriptor(bytes, address.block), fields = next.getUint32(20, true)
+  if (next.getUint16(0, true) !== 258 || fields > bytes.length - 24) return udfError('bad allocation extent descriptor')
+  return { first, table: bytes.subarray(24, 24 + fields) }
+}
+
+export async function readAllocatedRuns(reader: TrackReader, partitions: UdfPartition[], start: Uint8Array, mode: number,
+  partition: number, size: number, copies?: UdfPartitionCopies): Promise<UdfRun[]> {
   if (mode !== 0 && mode !== 1) return udfError('unsupported allocation descriptor type')
   const width = mode === 0 ? 8 : 16, seen = new Set<number>(), runs: UdfRun[] = []
+  const logical = copies?.mirror ? new Set<number>() : undefined
   let table = start, written = 0, count = 0
   for (;;) {
     if (table.length % width !== 0) return udfError('incomplete allocation descriptor')
@@ -121,17 +142,22 @@ export async function readAllocatedRuns(reader: TrackReader, partitions: UdfPart
       if (kind === 3) {
         if (at + width !== table.length || length < 24 || length > 1024 * 1024 || seen.size >= 1024)
           return udfError('invalid allocation extent continuation')
-        const bytes = new Uint8Array(length)
-        for (const run of mappedRuns(partitions, address, length)) {
-          if (run.offset === 0) {
-            if (seen.has(run.physical)) return udfError('repeated allocation extent continuation')
-            seen.add(run.physical)
-          }
-          bytes.set(await readUdfBytes(reader, run.physical * udfBlock, run.bytes), run.offset)
+        // Continuations have independent tags. A recovered file entry or
+        // directory extent does not force the rest of its chain onto that copy.
+        const primary = copies?.partitions ?? partitions
+        if (logical) {
+          const key = address.partition * 0x100000000 + address.block
+          if (logical.has(key)) return udfError('repeated allocation extent continuation')
+          logical.add(key)
         }
-        const next = descriptor(bytes, address.block), fields = next.getUint32(20, true)
-        if (next.getUint16(0, true) !== 258 || fields > bytes.length - 24) return udfError('bad allocation extent descriptor')
-        continuation = bytes.subarray(24, 24 + fields)
+        let next
+        try { next = await allocationTable(reader, primary, address, length, seen) }
+        catch (error) {
+          if (!(error instanceof UdfFormatError) || !copies?.mirror || !primary[address.partition]?.metadata) throw error
+          next = await allocationTable(reader, await copies.mirror(), address, length, seen)
+        }
+        seen.add(next.first)
+        continuation = next.table
       } else {
         if (!Number.isSafeInteger(written + length)) return udfError('file length exceeds exact byte offsets')
         const visible = Math.min(length, size - written)

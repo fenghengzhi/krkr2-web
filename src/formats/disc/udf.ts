@@ -3,11 +3,38 @@ import type { DiscEntry, DiscFilesystem } from './filesystem.ts'
 import { discPathParts, foldDiscName } from './path.ts'
 import type { TrackReader } from './track.ts'
 import { readAllocatedRuns, descriptor, readCurrentFileEntry, longAddress, runIndex, udfBlock, udfError, UdfFormatError, viewOf,
-  type IcbExtent, type UdfRun } from './udf-allocation.ts'
+  type IcbExtent, type UdfPartition, type UdfRun } from './udf-allocation.ts'
 import { readUdfVolume, udfText, type UdfVolume } from './udf-volume.ts'
 
-interface Node { type: number; source: ByteSource; runs: UdfRun[]; icb: IcbExtent; embedded: boolean }
-interface Child { name: string; icb: IcbExtent; directory: boolean }
+interface Node {
+  type: number
+  source: ByteSource
+  runs: UdfRun[]
+  icb: IcbExtent
+  embedded: boolean
+  mirrored: boolean
+  directoryLayout?: { mode: number; bytes: Uint8Array }
+}
+interface Child { name: string; icb: IcbExtent; directory: boolean; offset: number }
+
+function identifier(node: Node, bytes: Uint8Array, offset: number): { length: number; child?: Child } {
+  if (bytes.length < 38) return udfError('invalid directory length or record count')
+  const chars = bytes[18]!, nameBytes = bytes[19]!, impl = viewOf(bytes).getUint16(36, true)
+  const length = Math.ceil((38 + impl + nameBytes) / 4) * 4
+  if (length > udfBlock || length > bytes.length) return udfError('incomplete file identifier')
+  let location = node.icb.block
+  if (!node.embedded) {
+    const run = node.runs[runIndex(node.runs, offset)]!
+    if (run.physical === undefined) return udfError('unrecorded directory')
+    location = run.block + Math.floor((offset - run.offset) / udfBlock)
+  }
+  const fid = descriptor(bytes.subarray(0, length), location)
+  if (fid.getUint16(0, true) !== 257) return udfError('expected a file identifier descriptor')
+  if (chars & (4 | 8)) return { length } // deleted or parent directory
+  const name = udfText(bytes.subarray(38 + impl, 38 + impl + nameBytes))
+  if (!name || /[\0\\/]/.test(name) || name === '.' || name === '..') return udfError('invalid file name')
+  return { length, child: { name, icb: longAddress(fid, 20), directory: !!(chars & 2), offset } }
+}
 
 // Two logical partitions can point at the same physical sector. Short
 // allocations and embedded directory tags depend on the logical address.
@@ -74,51 +101,118 @@ class UdfFilesystem implements DiscFilesystem {
 
   get label(): string { return this.volume.label }
 
-  private async node(start: IcbExtent): Promise<Node> {
-    const block = addressKey(start), cached = this.nodes.get(block)
-    if (cached) {
-      if (cached.icb.length !== start.length) return udfError('inconsistent file entry extent')
-      return cached
-    }
-    const { icb, file } = await readCurrentFileEntry(this.reader, this.volume.partitions, start)
+  private async readNode(start: IcbExtent, partitions: UdfPartition[], root = false): Promise<Node> {
+    const { icb, file } = await readCurrentFileEntry(this.reader, partitions, start)
     const { mode, type, size, allocation, embedded } = file
+    if (root && type !== 4) return udfError('file set root is not a directory')
     const inline = embedded ? allocation.slice(0, size) : undefined
-    const runs = embedded ? [] : await readAllocatedRuns(this.reader, this.volume.partitions, allocation, mode, icb.partition, size)
-    return this.nodes.save(block, { icb, type, embedded, runs, source: extentSource(this.reader, size, runs, inline) },
-      224 + runs.length * 64 + (inline?.length ?? 0))
+    const runs = embedded ? [] : await readAllocatedRuns(this.reader, partitions, allocation, mode, icb.partition, size, this.volume)
+    // Keep the validated allocation table for external directory data.
+    // Its alternate location does not require a second valid copy of the ICB.
+    const directoryLayout = type === 4 && !embedded && this.volume.mirror && partitions[icb.partition]?.metadata
+      ? { mode, bytes: allocation.slice() } : undefined
+    return { icb, type, embedded, runs, source: extentSource(this.reader, size, runs, inline),
+      mirrored: partitions !== this.volume.partitions, directoryLayout }
+  }
+
+  private async node(start: IcbExtent, path?: { parent: Node; child: Child }): Promise<Node> {
+    const block = addressKey(start), cached = this.nodes.get(block)
+    if (cached && cached.icb.length !== start.length) return udfError('inconsistent file entry extent')
+    const { partitions, mirror } = this.volume
+    let node = cached
+    if (!node) {
+      try { node = await this.readNode(start, partitions, !path) }
+      catch (error) {
+        if (!(error instanceof UdfFormatError) || !mirror || !partitions[start.partition]?.metadata) throw error
+        node = await this.readNode(start, await mirror(), !path)
+      }
+    }
+    if (path && (node.type === 4 || node.type === 5) && (node.type === 4) !== path.child.directory) {
+      // An already opened file keeps its identity even when another name
+      // refers to it with a contradictory directory flag.
+      node = await this.reconcileType(path.parent, path.child, node, !cached)
+    }
+    return cached ?? this.saveNode(block, node)
+  }
+
+  private saveNode(key: number, node: Node) {
+    return this.nodes.save(key, node, 240 + node.runs.length * 64 +
+      (node.embedded ? node.source.size : node.directoryLayout?.bytes.length ?? 0))
+  }
+
+  private async otherDirectory(node: Node): Promise<Node | undefined> {
+    const { partitions, mirror } = this.volume, { icb, directoryLayout } = node
+    if (!mirror || !partitions[icb.partition]?.metadata) return
+    // Negative keys keep alternate layouts in the same bounded metadata cache.
+    const key = -1 - 2 * addressKey(icb) - Number(node.mirrored), cached = this.nodes.get(key)
+    if (cached) return cached
+    const alternate = node.mirrored ? partitions : await mirror(), size = node.source.size
+    if (!directoryLayout) {
+      const other = await this.readNode(icb, alternate)
+      if (other.type !== 4 || other.source.size !== size || !other.embedded)
+        return udfError('inconsistent mirrored directory')
+      return this.saveNode(key, other)
+    }
+    const runs = await readAllocatedRuns(this.reader, alternate, directoryLayout.bytes, directoryLayout.mode, icb.partition, size, this.volume)
+    return this.saveNode(key, { ...node, runs, mirrored: !node.mirrored, source: extentSource(this.reader, size, runs) })
   }
 
   private async directory(node: Node): Promise<Map<string, Child>> {
     const block = addressKey(node.icb), cached = this.dirs.get(block)
     if (cached) return cached
-    if (node.source.size > 8 * 1024 * 1024) return udfError('directory exceeds 8 MiB')
-    const bytes = await node.source.read(0, node.source.size), view = viewOf(bytes), entries = new Map<string, Child>()
-    let charge = 128, count = 0
-    for (let at = 0; at < bytes.length;) {
-      if (++count > 65536 || bytes.length - at < 38) return udfError('invalid directory length or record count')
-      const chars = bytes[at + 18]!, nameBytes = bytes[at + 19]!, impl = view.getUint16(at + 36, true)
-      const length = Math.ceil((38 + impl + nameBytes) / 4) * 4
-      if (length > udfBlock || length > bytes.length - at) return udfError('incomplete file identifier')
-      let location = node.icb.block
-      if (!node.embedded) {
-        const run = node.runs[runIndex(node.runs, at)]!
-        if (run.physical === undefined) return udfError('unrecorded directory')
-        location = run.block + Math.floor((at - run.offset) / udfBlock)
+    const size = node.source.size
+    if (size > 8 * 1024 * 1024) return udfError('directory exceeds 8 MiB')
+    const bytes = await node.source.read(0, size), entries = new Map<string, Child>()
+    let charge = 128, count = 0, alternate: { node: Node; bytes: Uint8Array } | undefined
+    for (let at = 0; at < size;) {
+      if (++count > 65536) return udfError('invalid directory length or record count')
+      let record
+      try { record = identifier(node, bytes.subarray(at), at) }
+      catch (error) {
+        if (!(error instanceof UdfFormatError)) throw error
+        if (!alternate) {
+          const other = await this.otherDirectory(node)
+          if (!other) throw error
+          alternate = { node: other, bytes: await other.source.read(0, size) }
+        }
+        // A record can span two blocks. Validate it as a whole and advance
+        // using only the length from the successfully checked descriptor.
+        record = identifier(alternate.node, alternate.bytes.subarray(at), at)
       }
-      const fid = descriptor(bytes.subarray(at, at + length), location)
-      if (fid.getUint16(0, true) !== 257) return udfError('expected a file identifier descriptor')
-      if (!(chars & (4 | 8))) { // deleted or parent directory
-        const name = udfText(bytes.subarray(at + 38 + impl, at + 38 + impl + nameBytes))
-        if (!name || /[\0\\/]/.test(name) || name === '.' || name === '..') return udfError('invalid file name')
-        const key = foldDiscName(name)
+      const { child, length } = record
+      if (child) {
+        const key = foldDiscName(child.name)
         if (!entries.has(key)) {
-          entries.set(key, { name, icb: longAddress(fid, 20), directory: !!(chars & 2) })
-          charge += 144 + 4 * name.length
+          entries.set(key, child)
+          charge += 152 + 4 * child.name.length
         }
       }
       at += length
     }
     return this.dirs.save(block, entries, charge)
+  }
+
+  private async reconcileType(parent: Node, child: Child, node: Node, canReplace: boolean): Promise<Node> {
+    // A valid tag can still disagree with the entry it points to. Consult
+    // the other copy only at the same offset, name and logical address.
+    const copy = await this.otherDirectory(parent)
+    if (!copy) return udfError('inconsistent directory flag')
+    const data = await copy.source.read(child.offset, Math.min(udfBlock, copy.source.size - child.offset))
+    const other = identifier(copy, data, child.offset).child
+    if (!other || other.name !== child.name || addressKey(other.icb) !== addressKey(child.icb) ||
+        other.icb.length !== child.icb.length) return udfError('inconsistent directory flag')
+    if (other.directory === (node.type === 4)) {
+      child.directory = other.directory
+      return node
+    }
+    // Both identifiers agree. Check the duplicate ICB before caching a
+    // potentially incorrect type from the first one.
+    const { partitions, mirror } = this.volume
+    if (canReplace && !node.mirrored && mirror && partitions[child.icb.partition]?.metadata) {
+      const alternate = await this.readNode(child.icb, await mirror())
+      if (alternate.type === (child.directory ? 4 : 5)) return alternate
+    }
+    return udfError('inconsistent directory flag')
   }
 
   private async lookup(path: string): Promise<Node | undefined> {
@@ -128,7 +222,7 @@ class UdfFilesystem implements DiscFilesystem {
       if (node.type !== 4) return
       const child = (await this.directory(node)).get(foldDiscName(part))
       if (!child) return
-      node = await this.node(child.icb)
+      node = await this.node(child.icb, { parent: node, child })
     }
     return node
   }
@@ -141,10 +235,9 @@ class UdfFilesystem implements DiscFilesystem {
     if (!dir || dir.type !== 4) return
     const result: DiscEntry[] = []
     for (const child of (await this.directory(dir)).values()) {
-      const node = await this.node(child.icb)
+      const node = await this.node(child.icb, { parent: dir, child })
       if (node.type !== 4 && node.type !== 5) continue // Device nodes and links are not game resources.
-      if ((node.type === 4) !== child.directory) return udfError('inconsistent directory flag')
-      result.push({ name: child.name, directory: child.directory, size: node.source.size })
+      result.push({ name: child.name, directory: node.type === 4, size: node.source.size })
     }
     return result
   }
@@ -155,22 +248,8 @@ export async function openUdfVolume(reader: TrackReader, begin: number): Promise
   const volume = await readUdfVolume(reader, begin)
   if (!volume) return
   const fs = new UdfFilesystem(reader, volume)
-  const loadMirror = volume.mirror
-  if (!loadMirror) { await fs.openRoot(); return fs }
-  let mirror: Promise<UdfFilesystem> | undefined
-  const read = async <T>(operation: (copy: UdfFilesystem) => Promise<T>): Promise<T> => {
-    try { return await operation(fs) }
-    catch (error) {
-      if (!(error instanceof UdfFormatError)) throw error
-      mirror ??= loadMirror().then((copy) => new UdfFilesystem(reader, copy)).catch((failure: unknown) => {
-        mirror = undefined
-        throw failure
-      })
-      return operation(await mirror)
-    }
-  }
-  await read((copy) => copy.openRoot())
-  return { label: volume.label, file: (path) => read((copy) => copy.file(path)), list: (path) => read((copy) => copy.list(path)) }
+  await fs.openRoot()
+  return fs
 }
 
 /** A bridge advertises UDF in the recognition area adjoining the ISO

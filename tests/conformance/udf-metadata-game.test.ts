@@ -3,10 +3,14 @@ import { createHash } from 'node:crypto'
 import test from 'node:test'
 import { openDiscFilesystem } from '../../src/formats/disc/filesystem.ts'
 import { readDiscVolumeLabel } from '../../src/formats/disc/volume-label.ts'
-import { udfMetadataGameDisc } from '../helpers/udf-game-discs.ts'
+import { damagedMetadataGameDisc, udfMetadataGameDisc } from '../helpers/udf-game-discs.ts'
 
-for (const bridge of [false, true]) test(`every path and byte on the Windows-mastered ${bridge ? 'bridge' : 'UDF-only'} game disc matches independent 7-Zip extraction`, async () => {
-  const { files, manifest } = udfMetadataGameDisc(bridge), disc = files[0]!, source = {
+for (const bridge of [false, true]) for (const damaged of [false, true])
+test(`every path and byte on the Windows-mastered ${bridge ? 'bridge' : 'UDF-only'} game disc` +
+  (damaged ? ' with complementary metadata damage' : '') + ' matches independent 7-Zip extraction', async () => {
+  const repaired = damaged ? damagedMetadataGameDisc(bridge) : undefined
+  const { files, manifest } = repaired ?? udfMetadataGameDisc(bridge)
+  const disc = files[0]!, source = {
     size: disc.buffer.length,
     async read(at: number, length: number) {
       assert(at >= 0 && length > 0 && length <= 65536 && at + length <= disc.buffer.length)
@@ -32,6 +36,20 @@ for (const bridge of [false, true]) test(`every path and byte on the Windows-mas
     }
   }
   assert.deepEqual(actual, manifest.tree)
+  if (repaired) {
+    for (const { lba, intactLba } of repaired.manifest.damage.erased) {
+      // Without either remaining descriptor the damaged image cannot
+      // expose the Japanese chapter via the UDF namespace.
+      const unusable = Buffer.from(disc.buffer)
+      unusable.fill(0, intactLba * 2048, (intactLba + 1) * 2048)
+      assert(unusable.subarray(lba * 2048, (lba + 1) * 2048).every(v => v === 0))
+      const broken = { size: unusable.length, read: async (at: number, len: number) => unusable.subarray(at, at + len) }
+      if (bridge) {
+        const iso = await openDiscFilesystem(broken, track); assert(iso)
+        assert.equal(await iso.file('Routes/開幕.tjs'), undefined)
+      } else await assert.rejects(openDiscFilesystem(broken, track), /UDF:/)
+    }
+  }
 })
 
 test('a bridge with unreadable UDF anchors still serves the independently readable ISO chapter', async () => {

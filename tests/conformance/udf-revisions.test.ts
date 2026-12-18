@@ -47,7 +47,11 @@ test('an updated root must still identify a strategy 4096 subdirectory as a dire
   descriptor(257, 12, child)
   descriptor(261, 12, root)
   const fs = await openDiscFilesystem(disc.source, track()); assert(fs)
+  await assert.rejects(fs.file('Release/data.xp3'), /inconsistent directory flag/)
+  await assert.rejects(fs.list('release'), /inconsistent directory flag/)
   await assert.rejects(fs.list(), /inconsistent directory flag/)
+  await assert.rejects(fs.file('RELEASE/routes.xp3'), /inconsistent directory flag/)
+  assert(!disc.reads.some(([at]) => at === disc.sector(32)), 'Do not descend through a contradictory directory entry')
 })
 
 test('strategy 4096 handles blank, terminal and zero-length indirect final slots, including empty files', async () => {

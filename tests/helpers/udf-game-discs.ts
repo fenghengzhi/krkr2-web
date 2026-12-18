@@ -1,3 +1,4 @@
+import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 
@@ -82,4 +83,63 @@ export function udfMetadataGameDisc(bridge: boolean) {
   if (buffer.length !== manifest.bytes || createHash('sha256').update(buffer).digest('hex') !== manifest.sha256)
     throw new Error('IMAPI game disc bytes differ from the readback manifest')
   return { files: [{ name, buffer, mimeType: 'application/octet-stream' }], manifest }
+}
+
+/** Locate two independently readable copies using only the IMAPI layout.
+ * Damage a private buffer after the original and 7-Zip manifest were checked.
+ * Neither metadata file then contains a complete path to the root. */
+export function damagedMetadataGameDisc(bridge: boolean) {
+  const { files, manifest } = udfMetadataGameDisc(bridge)
+  const original = files[0]!, bytes = Buffer.from(original.buffer), block = 2048
+  const sector = (lba: number) => {
+    assert(lba >= 0 && lba < bytes.length / block)
+    return bytes.subarray(lba * block, (lba + 1) * block)
+  }
+  const anchor = sector(256), start = anchor.readUInt32LE(20)
+  const sequence = Array.from({ length: Math.ceil(anchor.readUInt32LE(16) / block) }, (_, i) => sector(start + i))
+  const lvd = sequence.find(s => s.readUInt16LE(0) === 6)
+  assert(lvd)
+  const pd = sequence.find(s => s.readUInt16LE(0) === 5 && s.readUInt16LE(22) === lvd.readUInt16LE(444))
+  assert(pd)
+  const base = pd.readUInt32LE(188)
+  function metadataSector(copy: 'primary' | 'mirror', logical: number) {
+    const entry = sector(base + manifest[copy]), id = entry.readUInt16LE(0)
+    assert(id === 261 || id === 266)
+    assert.equal(entry[27], copy === 'primary' ? 250 : 251)
+    assert.equal(entry.readUInt16LE(34) & 7, 0)
+    const header = id === 261 ? 176 : 216, first = header + entry.readUInt32LE(header - 8)
+    const end = first + entry.readUInt32LE(header - 4)
+    assert(end <= block)
+    for (let at = first; at + 8 <= end; at += 8) {
+      const extent = entry.readUInt32LE(at), count = (extent & 0x3fffffff) / block
+      assert(Number.isInteger(count))
+      if (logical < count) {
+        assert.equal(extent >>> 30, 0)
+        return base + entry.readUInt32LE(at + 4) + logical
+      }
+      logical -= count
+    }
+    throw new Error('Missing IMAPI metadata block')
+  }
+  assert.equal(lvd.readUInt16LE(256), 1)
+  const fsd = lvd.readUInt32LE(252), fileSet = sector(metadataSector('primary', fsd))
+  assert.equal(fileSet.readUInt16LE(0), 256)
+  assert.equal(fileSet.readUInt16LE(408), 1)
+  const root = fileSet.readUInt32LE(404)
+  const erased = ([['fileSet', fsd], ['root', root]] as const).map(([record, logical]) => {
+    const a = metadataSector('primary', logical), b = metadataSector('mirror', logical)
+    assert.notEqual(a, b)
+    for (const block of [sector(a), sector(b)]) {
+      assert.equal(block.readUInt32LE(12), logical)
+      if (record === 'fileSet') assert.equal(block.readUInt16LE(0), 256)
+      else assert.equal(block[27], 4)
+    }
+    const primary = (record === 'fileSet') === bridge, lba = primary ? a : b
+    return { record, logical, copy: primary ? 'primary' : 'mirror', lba, intactLba: primary ? b : a }
+  })
+  assert.equal(new Set(erased.flatMap(r => [r.lba, r.intactLba])).size, 4)
+  for (const { lba } of erased) sector(lba).fill(0)
+  const damage = { erased, sha256: createHash('sha256').update(bytes).digest('hex') }
+  assert.notEqual(damage.sha256, manifest.sha256)
+  return { files: [{ ...original, buffer: bytes }], manifest: { ...manifest, damage } }
 }

@@ -2,11 +2,11 @@ import type { TrackReader } from './track.ts'
 import { readVirtualPartition } from './udf-vat.ts'
 
 import { readAllocatedRuns, readUdfBytes, descriptor, parseFileEntry, longAddress, mappedExtent, udfBlock, udfError, UdfFormatError, viewOf,
-  type IcbExtent, type SparedPacket, type UdfPartition } from './udf-allocation.ts'
+  type IcbExtent, type SparedPacket, type UdfPartition, type UdfPartitionCopies } from './udf-allocation.ts'
 
 // The root ICB is relative to a logical partition. The volume recognition
 // sequence and anchors use absolute 2048-byte sectors on the disc.
-export interface UdfVolume { label: string; partitions: UdfPartition[]; root: IcbExtent; mirror?: () => Promise<UdfVolume> }
+export interface UdfVolume extends UdfPartitionCopies { label: string; root: IcbExtent }
 
 /** OSTA Compressed Unicode uses either one byte per code unit or UCS-2BE. */
 export function udfText(bytes: Uint8Array): string {
@@ -191,18 +191,36 @@ async function readSequence(reader: TrackReader, sequence: Extent): Promise<UdfV
   const label = volumeName(labelField)
   if (!metadata) return readFileSet(reader, partitions, lvd, label)
   const backing = partitions[0]!, map = metadata
-  const open = async (mirror: boolean) => {
-    const part = await readMetadata(reader, backing, map, mirror)
-    return readFileSet(reader, [backing, part], lvd, label)
-  }
-  try {
-    const volume = await open(false)
-    if (map.getUint8(58) & 1) volume.mirror = () => open(true)
-    return volume
-  } catch (error) {
+  // Even without duplicated contents the metadata file entry has a backup.
+  // A damaged primary map leaves no safe way to address its individual blocks.
+  let primary: UdfPartition
+  try { primary = await readMetadata(reader, backing, map, false) }
+  catch (error) {
     if (!(error instanceof UdfFormatError)) throw error
-    return open(true)
+    return readFileSet(reader, [backing, await readMetadata(reader, backing, map, true)], lvd, label)
   }
+  partitions.push(primary)
+  if (!(map.getUint8(58) & 1)) return readFileSet(reader, partitions, lvd, label)
+
+  // The two metadata files describe the same logical addresses. Resolve the
+  // second layout only on demand, independently of its file set descriptor.
+  let pending: Promise<UdfPartition[]> | undefined
+  const mirror = () => pending ??= readMetadata(reader, backing, map, true).then((copy) => {
+    if (copy.blocks !== primary.blocks) return udfError('inconsistent metadata mirror size')
+    return [backing, copy]
+  }).catch((error: unknown) => {
+    pending = undefined
+    throw error
+  })
+  let volume: UdfVolume
+  try { volume = await readFileSet(reader, partitions, lvd, label) }
+  catch (error) {
+    if (!(error instanceof UdfFormatError) || !partitions[longAddress(lvd, 248).partition]?.metadata) throw error
+    volume = await readFileSet(reader, await mirror(), lvd, label)
+  }
+  // A repaired FSD supplies the root address only. Its descendants can
+  // still be intact in the primary, even if their duplicates are damaged.
+  return { label, root: volume.root, partitions, mirror }
 }
 
 /** Called for a BEA01 extended recognition area. Do not search ordinary ISO

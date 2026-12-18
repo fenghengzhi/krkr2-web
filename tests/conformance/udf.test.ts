@@ -256,7 +256,7 @@ test('a rewritable game disc follows its newest sparing table for the root, scen
   assert(!disc.reads.some(([at]) => at >= (partitionStart + 80) * blockSize && at < (partitionStart + 96) * blockSize))
 })
 
-test('UDF metadata offsets follow separate file extents and recover a chapter entry from its mirror', async () => {
+function mirroredStory(duplicate = true) {
   const disc = image(), sector = (n: number) => n * blockSize
   for (const base of [257, 270]) {
     const lvd = new Uint8Array(510), view = dataView(lvd), at = 446
@@ -266,7 +266,7 @@ test('UDF metadata offsets follow separate file extents and recover a chapter en
     lvd[at] = 2; lvd[at + 1] = 64; entity(lvd, at + 4, '*UDF Metadata Partition')
     view.setUint16(at + 36, 1, true); view.setUint16(at + 38, 7, true)
     view.setUint32(at + 40, 4, true); view.setUint32(at + 44, 5, true); view.setUint32(at + 48, 0xffffffff, true)
-    view.setUint32(at + 52, 32, true); view.setUint16(at + 56, 16, true); lvd[at + 58] = 1
+    view.setUint32(at + 52, 32, true); view.setUint16(at + 56, 16, true); lvd[at + 58] = duplicate ? 1 : 0
     disc.put(base + 2, descriptor(6, base + 2, lvd, 3))
   }
   // Logical blocks 0..31 and 32..63 occupy different runs. The mirror
@@ -288,9 +288,17 @@ test('UDF metadata offsets follow separate file extents and recover a chapter en
     root = fileEntry(1, fid.length, shortAd(fid.length, 32), 0, true)
   for (const [logical, bytes] of [[0, fsd], [1, root], [32, fid], [33, body]] as const) {
     disc.putFile(logical < 32 ? 64 + logical : 160 + logical - 32, bytes)
-    disc.putFile(224 + logical, bytes)
+    disc.putFile(224 + logical, bytes.slice())
   }
   disc.putFile(300, chapter)
+  const at = (n: number) => sector(partitionStart + n)
+  const erase = (...blocks: number[]) => { for (const n of blocks) disc.regions.delete(at(n)) }
+  const reached = (n: number) => disc.reads.some(([start, len]) => start <= at(n) && at(n) < start + len)
+  return { ...disc, chapter, sector, erase, reached, at }
+}
+
+test('UDF metadata offsets follow separate file extents and recover a chapter entry from its mirror', async () => {
+  const disc = mirroredStory(), { chapter, sector } = disc
   const healthy = await openDiscFilesystem(disc.source, track()); assert(healthy)
   assert.deepEqual(await contents(await healthy.file('chapter.tjs')), chapter)
   assert(!disc.reads.some(([at]) => at === sector(partitionStart + 5)), 'Do not read the mirror on a healthy disc')
@@ -303,4 +311,153 @@ test('UDF metadata offsets follow separate file extents and recover a chapter en
   disc.regions.delete(sector(partitionStart + 4))
   const fromMirror = await openDiscFilesystem(disc.source, track()); assert(fromMirror)
   assert.deepEqual(await contents(await fromMirror.file('Chapter.tjs')), chapter)
+})
+
+test('an intact primary root recovers its directory and chapter without mounting the damaged mirror root', async () => {
+  const disc = mirroredStory()
+  disc.erase(224, 225, 160, 161) // backup FSD and root, main FID and chapter ICB
+  const fs = await openDiscFilesystem(disc.source, track()); assert(fs)
+  const file = await fs.file('Chapter.tjs'); assert(file)
+  assert(!disc.reached(224)); assert(!disc.reached(225))
+  assert(disc.reached(256)); assert(disc.reached(257))
+  assert(!disc.reached(300), 'Resolving the chapter must not read its body')
+  const before = disc.reads.length
+  assert.deepEqual(await fs.list(), [{ name: 'Chapter.tjs', directory: false, size: disc.chapter.length }])
+  assert.equal(await fs.file('CHAPTER.TJS'), file)
+  assert.equal(disc.reads.length, before)
+  assert.deepEqual(await contents(file), disc.chapter)
+})
+
+test('directory identifiers use intact records from both copies across a fragmented metadata boundary', async () => {
+  const disc = mirroredStory(), crossing = '街角の灯りを追って.tjs'
+  const deleted = Array.from({ length: 41 }, () => ({ name: 'line_0000', deleted: true, icb: 33 }))
+  const bytes = directoryBytes(31, 1, [...deleted, { name: crossing, wide: true, icb: 33 },
+    { name: 'Chapter.tjs', icb: 33 }], false, 1, 3)
+  const offset = 40 + 41 * 48, last = bytes.length - 52
+  assert.equal(dataView(bytes).getUint16(offset, true), 257)
+  assert(offset < blockSize && last > blockSize)
+  assert.equal(dataView(bytes).getUint16(last, true), 257)
+  const primary = bytes.slice(), mirror = bytes.slice()
+  dataView(primary).setUint16(offset + 36, 65535, true) // a bogus length must not advance the cursor
+  mirror[last + 38] ^= 1 // the second visible name only survives in the primary
+  disc.putFile(65, fileEntry(1, bytes.length, shortAd(bytes.length, 31), 0, true))
+  disc.erase(225, 256)
+  disc.putFile(95, primary.subarray(0, blockSize))
+  disc.putFile(160, primary.subarray(blockSize))
+  disc.putFile(255, mirror)
+  const fs = await openDiscFilesystem(disc.source, track()); assert(fs)
+  assert.deepEqual((await fs.list())?.map(row => row.name), [crossing, 'Chapter.tjs'])
+  const chapter = await fs.file('chapter.tjs'); assert(chapter)
+  assert.equal(await fs.file(crossing), chapter)
+  assert.deepEqual(await contents(chapter), disc.chapter)
+  assert(disc.reached(95) && disc.reached(160) && disc.reached(255) && disc.reached(256))
+  assert(!disc.reached(225))
+
+  mirror[offset + 39] ^= 1
+  const damaged = await openDiscFilesystem(disc.source, track()); assert(damaged)
+  await assert.rejects(damaged.file(crossing), /CRC mismatch/)
+  await assert.rejects(damaged.list(), /CRC mismatch/)
+})
+
+test('a contradictory directory flag is recoverable only for the same checked logical chapter', async () => {
+  for (const redirect of [false, true]) {
+    const disc = mirroredStory(), primary = disc.regions.get(disc.at(160))!
+    primary[18] = 2
+    descriptor(257, 32, primary, 3)
+    if (redirect) {
+      const mirror = disc.regions.get(disc.at(256))!
+      mirror.set(longAd(blockSize, 34, 0, 1), 20)
+      descriptor(257, 32, mirror, 3)
+    }
+    const fs = await openDiscFilesystem(disc.source, track()); assert(fs)
+    if (redirect) {
+      await assert.rejects(fs.list(), /inconsistent directory flag/)
+      await assert.rejects(fs.file('Chapter.tjs'), /inconsistent directory flag/)
+      assert(!disc.reached(162) && !disc.reached(258) && !disc.reached(300))
+    } else {
+      const file = await fs.file('Chapter.tjs'); assert(file)
+      const before = disc.reads.length
+      assert.deepEqual(await fs.list(), [{ name: 'Chapter.tjs', size: file.size, directory: false }])
+      assert.equal(disc.reads.length, before)
+      assert.deepEqual(await contents(file), disc.chapter)
+    }
+  }
+})
+
+test('metadata recovery needs a declared duplicate with matching bounds and valid descriptors', async () => {
+  for (const kind of ['undeclared', 'short', 'both']) {
+    const disc = mirroredStory(kind !== 'undeclared')
+    disc.erase(161)
+    if (kind === 'both') disc.erase(257)
+    if (kind === 'short') {
+      const entry = fileEntry(5, 32 * blockSize, shortAd(32 * blockSize, 224), 0)
+      entry[27] = 251
+      disc.putFile(5, descriptor(261, 5, entry, 3))
+    }
+    const fs = await openDiscFilesystem(disc.source, track()); assert(fs)
+    await assert.rejects(fs.file('Chapter.tjs'), kind === 'short' ? /mirror size/ : /inconsistent descriptor tag/)
+    assert.equal(disc.reached(5), kind !== 'undeclared')
+    assert.equal(disc.reached(257), kind === 'both')
+    assert(!disc.reached(300))
+  }
+})
+
+test('source cancellation never selects another copy and a failed mirror load is retriable', async () => {
+  const disc = mirroredStory(), cancelled = new Error('Disc ejected')
+  let failAt = disc.at(161)
+  const fs = await openDiscFilesystem({ size: disc.source.size, async read(at, length) {
+    if (at === failAt) throw cancelled
+    return disc.source.read(at, length)
+  } }, track())
+  assert(fs)
+  await assert.rejects(fs.file('chapter.tjs'), error => error === cancelled)
+  assert(!disc.reached(5))
+  disc.erase(161)
+  failAt = disc.at(5)
+  await assert.rejects(fs.list(), error => error === cancelled)
+  assert(!disc.reached(257))
+  failAt = -1
+  const [file, entries] = await Promise.all([fs.file('chapter.tjs'), fs.list()])
+  assert.equal(disc.reads.filter(([at]) => at === disc.at(5)).length, 1)
+  assert.equal(entries?.[0]?.name, 'Chapter.tjs')
+  assert.deepEqual(await contents(file), disc.chapter)
+})
+
+test('a recovered chapter ICB follows separate allocation tables on alternating copies without revisiting either address', async () => {
+  const disc = mirroredStory()
+  disc.erase(161) // only the mirror holds the file entry
+  disc.putFile(257, fileEntry(33, disc.chapter.length, longAd(blockSize, 34, 3, 1), 1))
+  function table(block: number, next: Uint8Array) {
+    const bytes = new Uint8Array(24 + next.length)
+    dataView(bytes).setUint32(20, next.length, true)
+    bytes.set(next, 24)
+    return descriptor(258, block, bytes, 3)
+  }
+  disc.putFile(162, table(34, longAd(blockSize, 35, 3, 1))) // main only
+  disc.putFile(259, table(35, longAd(disc.chapter.length, 300))) // mirror only
+  const fs = await openDiscFilesystem(disc.source, track()); assert(fs)
+  assert.deepEqual(await contents(await fs.file('chapter.tjs')), disc.chapter)
+  assert(disc.reached(162) && disc.reached(163) && disc.reached(259))
+  assert(!disc.reached(258), 'Prefer a valid main allocation table after recovering the file entry')
+  const loop = table(35, longAd(blockSize, 34, 3, 1))
+  disc.putFile(259, loop)
+  disc.reads.length = 0
+  const circular = await openDiscFilesystem(disc.source, track()); assert(circular)
+  await assert.rejects(circular.file('chapter.tjs'), /repeated allocation extent continuation/)
+  assert.equal(disc.reads.filter(([at]) => at === disc.at(162)).length, 1)
+  assert(!disc.reached(258) && !disc.reached(300))
+})
+
+test('two consistent identifiers can recover a wrong file type before its first cached lookup', async () => {
+  const disc = mirroredStory()
+  disc.putFile(161, fileEntry(33, 0, new Uint8Array(), 3, true))
+  const fs = await openDiscFilesystem(disc.source, track()); assert(fs)
+  assert.equal(await fs.list('Chapter.tjs'), undefined)
+  assert(disc.reached(256) && disc.reached(257))
+  assert(!disc.reached(300))
+  const before = disc.reads.length
+  const chapter = await fs.file('chapter.tjs'); assert(chapter)
+  assert.deepEqual(await fs.list(), [{ name: 'Chapter.tjs', directory: false, size: chapter.size }])
+  assert.equal(disc.reads.length, before)
+  assert.deepEqual(await contents(chapter), disc.chapter)
 })

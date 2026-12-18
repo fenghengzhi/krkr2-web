@@ -2,6 +2,8 @@
 
 本项目的测试和可执行验证探测统一在 GitHub 托管 runner 上运行。本地只进行开发与代码检查，不运行 Node 测试、Playwright、专项探测或 `npm run check`，也不使用本机 self-hosted runner。
 
+第 272 批在 `game-recorded-chapters.tap` 检查分段目录、文件入口和续表。独立光盘作业逐个比较两张受损 IMAPI 盘的文件和原盘的 7-Zip 清单。游戏库的 `disc-boot-input`、`disc-boot-observations` 和 `original-disc-bookmark` 保存损坏位置、两次启动和书签。待托管验证。[272 验收及第 245 批最终结果](decisions/272-udf-metadata-recovery.md)
+
 第 271 批在 `game-chapter-and-media.tap` 比较分片选轨文件，在 `video-host-ownership` 检查恢复、再次报错和关闭。`fragment-cutscene-observations` 记录换配音及 6.025 秒处的片尾。[271 验收及第 245 批普通套件结果](decisions/271-fragmented-cutscene-duration.md)
 
 第 270 批在 `game-text-units.tap` 与 `game-text-units-jspi.tap` 检查状态读取、存档写入和清理顺序。`platform-pages` 比较两页画面，`original-reading-modes` 记录按 F 前后的调用计数。待托管验证。[270 验收与第 245 批浏览器归档](decisions/270-kag-message-layer.md)
