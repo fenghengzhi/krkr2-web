@@ -342,6 +342,46 @@ public:
 EM_JS(int, cancellation_requested, (), {
     return Module['shouldCancel']() ? 1 : 0;
 });
+// The only arguments on this path are already integers and borrowed UTF-16
+// strings. No conversion, allocation of a native handle or JS-to-VM call is
+// allowed. NaN declines the call before any state change.
+EM_JS(double, dispatch_integer, (Vm* vm, const tjs_char* name, unsigned length, int id, const tjs_char* key, int sizeOrToken), {
+    const read = Module['immediateInteger'];
+    if (!read) return NaN;
+    try {
+        const value = read(vm, name, length, id, key, sizeOrToken);
+        return Number.isSafeInteger(value) ? value : NaN;
+    } catch (_) { return NaN; }
+});
+
+bool immediateInteger(Vm* vm, const ttstr& name, tTJSVariant& owner, tTJSVariant& argument,
+                      tTJSVariant* result) {
+    if(owner.Type() != tvtInteger || vm->drainingReleased || !vm->released.empty()) return false;
+    const auto id = owner.AsInteger();
+    if(id <= 0 || id > 0x7fffffff) return false;
+    const tjs_char* key = nullptr;
+    int sizeOrToken;
+    if(name == u"KAG.step") {
+        if(argument.Type() != tvtInteger) return false;
+        const auto token = argument.AsInteger();
+        if(token < 0 || token > 0x7fffffff) return false;
+        sizeOrToken = static_cast<int>(token);
+    } else if(name == u"Layer.get" || name == u"KAG.get") {
+        if(argument.Type() != tvtString) return false;
+        const auto property = argument.AsStringNoAddRef();
+        if(!property || !property->GetLength() || property->GetLength() > 64) return false;
+        key = property->operator const tjs_char*();
+        sizeOrToken = static_cast<int>(property->GetLength());
+    } else return false;
+    // A queued dependent can reenter the host during release. Leave that
+    // boundary, including its error precedence, entirely to dispatch_host.
+    for(const auto& item : vm->dependents) if(item.second->queued) return false;
+    const auto value = dispatch_integer(vm, name.c_str(), name.GetLen(), static_cast<int>(id), key, sizeOrToken);
+    if(value != value) return false;
+    krkr_vm_check_cancellation();
+    if(result) *result = static_cast<tjs_int64>(value);
+    return true;
+}
 EM_ASYNC_JS(Reply*, dispatch_host_raw, (Vm* vm, const tjs_char* name, unsigned length, int count, tTJSVariant** args), {
     try { return await Module['hostCall'](vm, name, length, count, args); }
     catch(error) {
@@ -663,6 +703,7 @@ public:
         if(shuttingDown) return TJS_E_INVALIDOBJECT;
         if(count < 1) return TJS_E_BADPARAMCOUNT;
         ttstr name(*args[0]);
+        if(count == 3 && immediateInteger(vm, name, *args[1], *args[2], result)) return TJS_S_OK;
         if(name == u"KAG.readBookmarkField") {
             if(count != 3) return TJS_E_BADPARAMCOUNT;
             auto* bookmark = args[1]->AsObjectNoAddRef();

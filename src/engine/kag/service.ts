@@ -10,7 +10,7 @@ export class KagService {
   private nextId = 1
   private nextToken = 1
   private parsers = new Map<number, KagParser>()
-  private tasks = new Map<number, { parser: number; task: Task; returnsTag: boolean }>()
+  private tasks = new Map<number, { parser: number; task: Task; returnsTag: boolean; clearingText?: boolean }>()
   private readonly scenarios = new Map<string, Scenario>()
   private readonly scenarioReads = new Map<string, Promise<Scenario>>()
   constructor(
@@ -49,9 +49,43 @@ export class KagService {
     this.scenarioReads.clear()
     this.scenarios.clear()
   }
+  private property(parser: KagParser, name: string): number | string | boolean {
+    switch (name) {
+      case 'curLine': case 'curPos': case 'curLineStr': case 'curStorage':
+      case 'curLabel': case 'callStackDepth': case 'ignoreCR':
+      case 'processSpecialTags': case 'debugLevel':
+        return parser[name]
+      default: throw new Error('Unknown KAG property')
+    }
+  }
+  immediateInteger(id: number, key: string | number): number | undefined {
+    const parser = this.parsers.get(id)
+    if (!parser) return
+    if (typeof key === 'string') {
+      const value = this.property(parser, key)
+      return typeof value === 'string' ? undefined : Number(value)
+    }
+    if (key === 0) {
+      if (this.nextToken > 0x7fffffff || parser.plainUnit() === undefined) return
+      // Keep the real continuation parked at DicClear. A nested parser call
+      // can move to another chapter, interrupt, or destroy this parser.
+      const task = parser.getNextTag(), first = task.next()
+      if (first.done || first.value.kind !== 'clearTag') return
+      const token = this.nextToken++
+      this.tasks.set(token, { parser: id, task, returnsTag: true, clearingText: true })
+      return token
+    }
+    const entry = this.tasks.get(key)
+    if (!entry?.clearingText || entry.parser !== id) return
+    const code = parser.takePlainUnit()
+    if (code === undefined) return
+    this.tasks.delete(key)
+    return code
+  }
   private async advance(id: number, token: number, input?: Data | Scenario): Promise<ScriptValue> {
     const task = this.tasks.get(token)
     if (!task || task.parser !== id) throw new Error('Stale KAG parser continuation')
+    task.clearingText = false
     try {
       while (true) {
         const step = task.task.next(input)
@@ -110,22 +144,7 @@ export class KagService {
     }
     else if (operation === 'KAG.resume') return this.advance(id, integer(data(1)), data(2))
     else if (operation === 'KAG.get') {
-      const property = string(data(1))
-      if (
-        ![
-          'curLine',
-          'curPos',
-          'curLineStr',
-          'curStorage',
-          'curLabel',
-          'callStackDepth',
-          'ignoreCR',
-          'processSpecialTags',
-          'debugLevel',
-        ].includes(property)
-      )
-        throw new Error('Unknown KAG property')
-      return toScript(parser[property as 'curLine'])
+      return toScript(this.property(parser, string(data(1))))
     } else if (operation === 'KAG.set') {
       const property = string(data(1))
       if (property === 'debugLevel') parser.debugLevel = integer(data(2))
@@ -136,8 +155,15 @@ export class KagService {
     else if (operation === 'KAG.assign') parser.assign(this.parser(integer(data(1))))
     else if (operation === 'KAG.interrupt') parser.interrupt()
     else if (operation === 'KAG.resetInterrupt') parser.resetInterrupt()
-    else if (operation === 'KAG.begin') {
-      const method = string(data(1))
+    else if (operation === 'KAG.begin' || operation === 'KAG.step') {
+      if (operation === 'KAG.step') {
+        const token = integer(data(1))
+        if (token) {
+          if (!this.tasks.get(token)?.clearingText) throw new Error('Stale KAG text continuation')
+          return this.advance(id, token)
+        }
+      }
+      const method = operation === 'KAG.step' ? 'getNextTag' : string(data(1))
       let task: Task
       switch (method) {
         case 'loadScenario':

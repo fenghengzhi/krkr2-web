@@ -815,7 +815,17 @@ export class EngineSession {
         this.composer.useLowMemory()
         this.deps.archives?.useLowMemory?.()
       }
-      this.runtime = await this.deps.createRuntime((...args) => this.host(...args), this.control, {
+      const handler: HostHandler = (operation, args, context) => this.host(operation, args, context)
+      handler.immediateInteger = (operation, id, key) => {
+        if ((operation === 'KAG.step' && typeof key === 'number') ||
+            (operation === 'KAG.get' && typeof key === 'string'))
+          return this.kag.immediateInteger(id, key)
+        if (operation !== 'Layer.get' || typeof key !== 'string' ||
+            key === 'cursorX' || key === 'cursorY') return
+        const field = this.layers.property(id, key)
+        return typeof field === 'string' ? undefined : Number(field)
+      }
+      this.runtime = await this.deps.createRuntime(handler, this.control, {
         debugMode: this.systemArguments.get('-debug') === 'yes',
         ...(lowMemory && { lowMemory }),
       })

@@ -38,8 +38,8 @@ for (const backend of ['asyncify', 'jspi'])
     page.on('pageerror', (error) => errors.push(error.message))
     await page.goto(`/?backend=${backend}`)
     test.skip(backend === 'jspi' && !await page.evaluate(() => 'Suspending' in WebAssembly), 'JSPI unavailable')
-    const state = async (): Promise<Reading | undefined> => {
-      const raw = await read(stateExpression)
+    const state = async (keep = false): Promise<Reading | undefined> => {
+      const raw = await read(stateExpression, keep)
       if (raw === 'pending') return
       const fields = raw.split('|'); expect(fields).toHaveLength(19)
       return { label: fields[0]!, waiting: fields[1] === '1', line: fields[2] === '1', page: fields[3] === '1',
@@ -48,10 +48,16 @@ for (const backend of ['asyncify', 'jspi'])
         stable: fields[13] === '1', sleep: fields[14] === '1', checked: fields[15] === '1', read: fields[16] === '1',
         pageWait: Number(fields[17]), lineWait: Number(fields[18]) }
     }
-    const until = async (name: string, accepts: (state: Reading) => boolean, timeout = 15000) => {
+    const until = async (name: string, accepts: (state: Reading) => boolean, timeout = 15000, keep = false) => {
       let found: Reading | undefined
-      await expect.poll(async () => { found = await state(); return !!found && accepts(found) }, { timeout, message: name }).toBe(true)
-      observations.push({ stage: name, state: found })
+      const began = Date.now()
+      try {
+        await expect.poll(async () => { found = await state(keep); return !!found && accepts(found) }, { timeout, message: name }).toBe(true)
+      } catch (error) {
+        observations.push({ failedStage: name, timeout, elapsedMs: Date.now() - began, lastReply: found, error: String(error) })
+        throw error
+      }
+      observations.push({ stage: name, state: found, elapsedMs: Date.now() - began })
       await expect(page.locator('#logs .error')).toHaveCount(0); expect(errors).toEqual([])
       return found!
     }
@@ -67,7 +73,7 @@ for (const backend of ['asyncify', 'jspi'])
       pressed = name
       await page.keyboard.press(name, { delay: 200 })
       pressed = undefined
-      observations.push({ key: name, holdMilliseconds: 200 })
+      observations.push({ key: name, holdMilliseconds: 200, released: Date.now() })
     }
     const capture = async (name: string) => {
       await canvas.scrollIntoViewIfNeeded()
@@ -144,7 +150,7 @@ for (const backend of ['asyncify', 'jspi'])
       expect(await read('int(kag.skipToNextStopMenuItem.enabled)')).toBe('1')
       await key('f')
       const skippedChoice = await until('F stops at the same original choice',
-        (value) => isChoice(value, '*about_kirikiri4', 1) && !value.auto && !value.checked)
+        (value) => isChoice(value, '*about_kirikiri4', 1) && !value.auto && !value.checked, 15000, true)
       const skippedHistory = await read(historyExpression)
       historyContainsRoute(skippedHistory, 2)
       expect(normalize(skippedHistory).startsWith(normalize(automaticHistory))).toBe(true)

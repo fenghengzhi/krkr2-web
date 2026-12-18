@@ -325,6 +325,25 @@ export class KagParser {
     this.usingLineBuffer = false
   }
 
+  /** Only an interior literal on the currently selected line. Never scan
+   * ahead of a label, command, expansion, escape or end-of-line decision.
+   * The preceding tag's destructor may change any of these conditions. */
+  plainUnit(): number | undefined {
+    if (!this.scenario || this.curLine >= this.scenario.lines.length || this.curPos <= 0 ||
+        this.interrupted || this.recording || this.excludeLevel !== -1) return
+    const code = this.lineText.charCodeAt(this.curPos)
+    if (code >= 32 && code !== 91 && code !== 92) return code
+  }
+
+  /** Called only after the old live tag and its ordering list were cleared. */
+  takePlainUnit(): number | undefined {
+    const code = this.plainUnit()
+    if (code === undefined) return
+    this.tagLine = this.curLine
+    this.curPos++
+    return code
+  }
+
   private *skipLines(): Task {
     let work = 0
     while (this.scenario && this.curLine < this.scenario.lines.length) {
@@ -500,7 +519,8 @@ export class KagParser {
       this.tagLine = this.curLine
       if (
         !this.ignoreCR &&
-        (source.slice(start) === '\\' || (start === source.length && source.endsWith('[p]')))
+        ((start + 1 === source.length && source[start] === '\\') ||
+          (start === source.length && source.endsWith('[p]')))
       ) {
         this.nextLine()
         continue

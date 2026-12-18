@@ -6,6 +6,8 @@
 
 当前已跑通真实 TJS 脚本、异步资源读取、XP3/ZIP、图层/像素、浏览器文字、KAGParser、输入/焦点/模态、计时调度、菜单、Wave/MIDI 声音和 MP4 视频。图形部分包含 26 种像素运算、子树透明度、三种内置转场、截图/缩放/仿射、BMP/PNG/TLG 存档与图像缓存；原有 KAG 已跑通对话/选择、历史记录、转场、缩略图保存和刷新读档。**完整图形与系统 API、流式媒体、旧视频编码及商业游戏兼容仍未完成。** 详细行为与限制见 [当前兼容范围](docs/compatibility/current.md)。
 
+第 256 批减少 KAG 逐字阅读时脚本挂起的次数，复用浏览器单字度量。原版教程快进后的等待、两页剧情的画面和脚本位置待托管验证。[256 阅读与快进](docs/decisions/256-dialogue-and-fast-forward.md)
+
 第 255 批调整切回游戏时的配乐和脚本激活。页面从冻结或浏览器缓存恢复时，先按游戏设置更新背景音量，再解除页面暂停。改动待托管验证。[255 配乐与焦点](docs/decisions/255-background-music-and-activation.md)
 
 第 254 批增加多区段 CloneCD 和 Nero 镜像读取。可从追加目录加载旧区段中的主包，或从首段音乐之后的 CD Extra 数据轨启动游戏。改动待托管验证。[254 导入方法与验收](docs/decisions/254-multisession-game-discs.md)

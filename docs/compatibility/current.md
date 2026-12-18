@@ -1,5 +1,7 @@
 # 当前实现范围
 
+第 256 批让 KAG 行内文字、解析位置和图层整数属性在条件允许时同步返回。清理旧标签后仍可中断或改读其他剧情。浏览器复用单字和空串的度量。原版教程的快进超时是否改善待托管验证。[256 范围与限制](../decisions/256-dialogue-and-fast-forward.md)
+
 第 255 批让 Wave 背景音量和 System 激活回调采用一致的页面焦点判断，补充从冻结、浏览器缓存及嵌入页面返回时的恢复。浏览器仍可能限制后台播放。改动待托管验证。[255 范围与限制](../decisions/255-background-music-and-activation.md)
 
 第 254 批的 CloneCD 和 Nero 读取器支持多区段 ISO 9660 与 Joliet。使用最近的数据目录，按盘面地址读取旧文件。音乐到当前区段结束为止。多区段 UDF、跨区段 XA Form 2 影片和无法确定录制位置的镜像仍不支持。改动待托管验证。[254 范围与限制](../decisions/254-multisession-game-discs.md)

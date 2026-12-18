@@ -150,11 +150,12 @@ export interface HostContext {
   unobserveIdentity?: HostObjectIdentity['unobserveIdentity']
 }
 
-export type HostHandler = (
-  operation: string,
-  args: ScriptValue[],
-  context: HostContext,
-) => HostReply | Promise<HostReply>
+export interface HostHandler {
+  (operation: string, args: ScriptValue[], context: HostContext): HostReply | Promise<HostReply>
+  /** Optional scalar path. No VM reentry, retained arguments or asynchronous
+   * work. A miss must leave the operation untouched for normal dispatch. */
+  immediateInteger?(operation: string, id: number, argument: string | number): number | undefined
+}
 export type ConsoleHandler = (text: string) => HostReply | Promise<HostReply>
 
 export interface ScriptRuntime extends HostContext, HostObjectLifetime {

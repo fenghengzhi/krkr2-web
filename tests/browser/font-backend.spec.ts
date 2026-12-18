@@ -83,6 +83,60 @@ postMessage(counts);`, [...await readFile('tests/fixtures/font/narrow.ttf')])
   expect(result[3]).toBeGreaterThan(result[1]!)
 })
 
+test('dialogue reuses Canvas cell widths and ascent only while the face and style still match', async ({ page }, info) => {
+  const result = await runWorker<{ cold: number; warm: number; fileWidth: number; externalWidth: number }>(page, info, `
+const backend=new BrowserGraphics(), reference=new BrowserGraphics(), spec={...font,face:'serif'};
+let reads=0;
+const context=backend.measurement, measure=context.measureText.bind(context);
+context.measureText=(s)=>{reads++;return measure(s);};
+const cold=(s,f)=>{
+ const start=reads, value=backend.measure(s,f);
+ check(reads>start,'Missing fresh measurement of '+s+' '+JSON.stringify(f));
+ return value;
+};
+try {
+ observations.phase='warm';
+ const samples=[['',spec],['V',spec],['V',{...spec,height:40}],['V',{...spec,bold:true}],
+   ['V',{...spec,italic:true}],['V',{...spec,face:'sans-serif'}],['風',spec],['風',{...spec,verticalFace:true}]];
+ const rows=samples.map(([s,f])=>{
+   const expected=reference.measure(s,f), actual=cold(s,f);
+   check(JSON.stringify(actual)===JSON.stringify(expected),'Cold metrics changed');
+   actual.width=actual.ascent=-1;
+   return expected;
+ });
+ observations.cold=reads;
+ for(let i=0;i<128;i++)samples.forEach(([s,f],index)=>{
+   const value=backend.measure(s,f);
+   check(JSON.stringify(value)===JSON.stringify(rows[index]),'Warm metrics changed');
+ });
+ observations.warm=reads-observations.cold;
+ observations.phase='lifetime';
+ backend.compact();cold('V',spec);
+ const loaded=await backend.loadFont(new Uint8Array(data.narrow)), file={...spec,face:loaded.face};
+ try{
+   cold('V',spec);observations.fileWidth=cold('A',file).width;
+   const start=reads;
+   check(backend.measure('A',file).width===10 && start===reads,'Loaded face was not reused');
+ }finally{loaded.dispose();}
+ cold('V',spec);cold('A',file);
+ const other={...spec,face:'added-dialogue-face'};
+ cold('A',other);
+ const external=new FontFace(other.face,new Uint8Array(data.wide));await external.load();fonts.add(external);
+ try{observations.externalWidth=cold('A',other).width;}finally{fonts.delete(external);}
+ observations.phase='capacity';
+ backend.compact();cold('V',spec);
+ for(let i=0;i<512;i++)backend.measure(String.fromCharCode(0x400+i),spec);
+ cold('V',spec);
+ observations.phase='complete';
+} finally {backend.dispose();reference.dispose();}
+postMessage(observations);
+`, { narrow: [...await readFile('tests/fixtures/font/narrow.ttf')], wide: [...await readFile('tests/fixtures/font/wide.ttf')] })
+  expect(result.cold).toBeGreaterThanOrEqual(8)
+  expect(result.warm).toBe(0)
+  expect(result.fileWidth).toBe(10)
+  expect(result.externalWidth).toBe(18)
+})
+
 test('the Canvas font loader selects each collection member and releases its FontFace', async ({ page }, info) => {
   const bytes = await readFile('tests/fixtures/font-selection/collection.ttc')
   const widths = await runWorker<number[]>(page, info, `

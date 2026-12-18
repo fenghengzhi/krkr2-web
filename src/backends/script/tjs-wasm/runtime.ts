@@ -77,6 +77,16 @@ export class TjsWasmRuntime implements ScriptRuntime {
           throw new Error('Native entropy provider returned an invalid buffer')
         runtime.module.HEAPU8.set(bytes, destination)
       },
+      immediateInteger: (vm, name, length, id, key, sizeOrToken) => {
+        // A preceding stream write, owner error or pause belongs to the
+        // normal entry barrier, even for a one-character parser step.
+        if (!handler.immediateInteger || !vm || vm !== runtime.vm || !runtime.busy ||
+            runtime.disposed || runtime.disposing || runtime.control.paused || runtime.control.cancelled ||
+            runtime.flushing || runtime.pendingWrites.length || runtime.ownerFailure) return NaN
+        const value = handler.immediateInteger(runtime.readText(name, length), id,
+          key ? runtime.readText(key, sizeOrToken) : sizeOrToken)
+        return value !== undefined && Number.isSafeInteger(value) ? value : NaN
+      },
       hostCall: (...args) => runtime.hostCall(...args),
       shouldCancel: () => runtime.control.cancelled,
       onYield: () => runtime.control.wait(),

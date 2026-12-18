@@ -59,7 +59,23 @@ class KAGParser {
     // These are ordinary VM-owned variants scoped to this invocation. Nested
     // parser calls have separate tables; no reference becomes a host handle.
     var references=void,savedParams=void,savedFrames=void;
-    var operation = __host("KAG.begin", __kagId, method, argument);
+    var operation = method=="getNextTag" ? __host("KAG.step",__kagId,0) :
+      __host("KAG.begin", __kagId, method, argument);
+    if(typeof operation=="Integer") {
+      // A literal is only a candidate until the preceding tag is released.
+      // Destructors run here, on the original TJS stack. A changed cursor
+      // can still return the full operation below, including an interrupt.
+      var clearing = operation;
+      try {
+        (Dictionary.clear incontextof __kagTag)();__kagTagList.clear();
+        operation = __host("KAG.step",__kagId,clearing);
+        if(typeof operation=="Integer")
+          return %[tagname:"ch",text:$operation,taglist:["tagname","text"]];
+      } catch(error) {
+        __host("KAG.cancel",__kagId,clearing);
+        throw error;
+      }
+    }
     while(!operation.done) {
       var token = operation.token, a = operation.args, result = void;
       try {

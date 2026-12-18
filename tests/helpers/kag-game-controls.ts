@@ -94,11 +94,22 @@ export async function readGameConsole(page: Page, expression: string, prefix: st
 /** Inspect the active KAG game and click its actual rendered link rectangles. */
 export function kagGameControls(page: Page, observations: unknown[], options: { firstReadTimeout?: number } = {}) {
   let sequence = 0
-  const read = async (expression: string) => {
+  const read = async (expression: string, keep = false) => {
     const prefix = `kag-game-read-${++sequence}:`, began = Date.now(),
-      { value, latency } = await readGameConsole(page, expression, prefix, sequence === 1 ? options.firstReadTimeout ?? 5000 : 5000)
-    if (observations.length < 160) observations.push({ expression, value, replyMs: latency, elapsedMs: Date.now() - began })
-    return value
+      budget = sequence === 1 ? options.firstReadTimeout ?? 5000 : 5000,
+      sample = { prefix, expression, budget, began }, retain = keep || observations.length < 160
+    // A route timeout can end the assertion with a request still in flight.
+    // Mark it before sending, and retain errors even past the normal cap.
+    if (retain) observations.push(sample)
+    try {
+      const { value, latency } = await readGameConsole(page, expression, prefix, budget)
+      Object.assign(sample, { value, replyMs: latency, elapsedMs: Date.now() - began })
+      return value
+    } catch (error) {
+      Object.assign(sample, { error: String(error), elapsedMs: Date.now() - began })
+      if (!retain) observations.push(sample)
+      throw error
+    }
   }
   const clickLink = kagGameLinkClick(page, read, observations)
   return { read, clickLink }

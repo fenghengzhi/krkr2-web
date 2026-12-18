@@ -13,6 +13,11 @@ export interface NativeModule {
 }
 
 export interface ModuleOptions {
+  /** Private scalar import. A null key denotes a numeric argument.
+   * NaN requests the full suspendable host call with the original variants. */
+  immediateInteger?: (
+    vm: number, operation: number, length: number, id: number, key: number, sizeOrToken: number,
+  ) => number
   /** Private synchronous entropy import; writes exactly 16 bytes or throws. */
   randomBits: (destination: number, length: number) => void
   objectInvalidated?: (vm: number, token: number) => void

@@ -2,6 +2,8 @@
 
 本项目的测试和可执行验证探测统一在 GitHub 托管 runner 上运行。本地只进行开发与代码检查，不运行 Node 测试、Playwright、专项探测或 `npm run check`，也不使用本机 self-hosted runner。
 
+第 256 批在两种内核中逐字检查 1024 个码元。Windows 和 Web 另对照五组 KAG 脚本，浏览器比较点击翻页前后的剧情游标和整幅画面，并保留原版教程按 F 后未完成的查询。[256 验收方法与历史结果](decisions/256-dialogue-and-fast-forward.md)
+
 第 255 批分别验证真实标签页切换、嵌入页面焦点和受控的页面恢复时序。检查两次往返的游戏回调、混音器确认、七段录音及停止清理。Firefox 使用独立显示中的临时配置，macOS 使用系统 WebKit 的双标签窗口。[255 验收方法与第 242 批结果](decisions/255-background-music-and-activation.md)
 
 第 254 批用 `genisoimage` 制作追加目录与 CD Extra，用 `isoinfo` 独立读回 XP3 和剧情文件。`game-disc-sessions.tap` 检查跨区段读取、音轨边界与换盘，游戏库另查录音、重开和 KAG 读档。[254 验收与第 242 批浏览器摘要](decisions/254-multisession-game-discs.md)

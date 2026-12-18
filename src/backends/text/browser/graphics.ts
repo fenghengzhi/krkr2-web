@@ -16,12 +16,15 @@ import { browserVerticalGlyph, isVerticalFace } from '../../../engine/graphics/v
 
 // Canvas rotates in the opposite direction to Font.angle.
 const quarterTurns = [[1, 0], [0, -1], [-1, 0], [0, 1]] as const
+type CanvasMetrics = { width: number; height: number; ascent: number; drawAdvance: number }
+const browserFonts = () => (globalThis as unknown as { fonts?: FontFaceSet }).fonts
 
 export class BrowserGraphics implements GraphicsDecoder {
   private fontSequence = 0
   private rasterRevision = 0
   get glyphCacheRevision(): number { return this.rasterRevision }
   private readonly measurement = new OffscreenCanvas(1, 1).getContext('2d')!
+  private readonly cellMetrics = new Map<string, CanvasMetrics>()
   private readonly raster = new OffscreenCanvas(1, 1)
   private readonly nativeFaces = new Map<string, NativeFileFont>()
   private readonly browserFaces = new Set<() => void>()
@@ -29,6 +32,10 @@ export class BrowserGraphics implements GraphicsDecoder {
   private nativePromise?: Promise<FontKernel>
   private disposed = false
   constructor(private readonly nativeLoader?: () => Promise<FontKernel>) {}
+  private invalidateRaster(): void {
+    this.rasterRevision++
+    this.cellMetrics.clear()
+  }
   hasFont(name: string): Promise<boolean> {
     if (this.disposed) return Promise.reject(new Error('Font backend is disposed'))
     const plain = name.replace(/^@/, '')
@@ -59,7 +66,7 @@ export class BrowserGraphics implements GraphicsDecoder {
   }
   compact(): void {
     if (this.disposed) return
-    this.rasterRevision++
+    this.invalidateRaster()
     // Glyph results own their bytes. The reusable canvas can shrink while an
     // asynchronous text operation retains a completed glyph image.
     this.raster.width = this.raster.height = 1
@@ -83,16 +90,16 @@ export class BrowserGraphics implements GraphicsDecoder {
       const face = kernel.open(bytes, faceIndex),
         family = `krkr-file-font-${++this.fontSequence}`
       this.nativeFaces.set(family, face)
-      this.rasterRevision++
+      this.invalidateRaster()
       return {
         face: family,
         dispose: () => {
           face.dispose()
-          if (this.nativeFaces.delete(family)) this.rasterRevision++
+          if (this.nativeFaces.delete(family)) this.invalidateRaster()
         },
       }
     }
-    const fonts = (globalThis as unknown as { fonts?: FontFaceSet }).fonts
+    const fonts = browserFonts()
     if (!fonts || typeof FontFace === 'undefined')
       throw new Error('This browser cannot load fonts in the game Worker')
     const family = `krkr-file-font-${++this.fontSequence}`,
@@ -100,10 +107,10 @@ export class BrowserGraphics implements GraphicsDecoder {
     await face.load()
     if (this.disposed) throw new Error('Font backend is disposed')
     fonts.add(face)
-    this.rasterRevision++
+    this.invalidateRaster()
     const dispose = () => {
       if (this.browserFaces.delete(dispose)) {
-        this.rasterRevision++
+        this.invalidateRaster()
         fonts.delete(face)
       }
     }
@@ -145,7 +152,7 @@ export class BrowserGraphics implements GraphicsDecoder {
   private font(spec: FontSpec): string {
     return `${spec.italic ? 'italic ' : ''}${spec.bold ? 'bold ' : ''}${Math.abs(spec.height)}px ${cssFontStack(spec.face)}`
   }
-  measure(text: string, font: FontSpec): { width: number; height: number; ascent: number; drawAdvance: number } {
+  measure(text: string, font: FontSpec): CanvasMetrics {
     if (text.length > 8192) throw new Error('Text exceeds measurement budget')
     const height = Math.abs(font.height), native = this.nativeFaces.get(font.face)
     if (native) {
@@ -154,12 +161,21 @@ export class BrowserGraphics implements GraphicsDecoder {
         width += native.advance(text[i]!, font)
       return { width, height, ascent: native.ascent(height), drawAdvance: width }
     }
+    // KAG queries one cell at a time, and each draw requests the empty
+    // string's ascent. External FontFaces can change without a revision.
+    const vertical = isVerticalFace(font), fonts = browserFonts(),
+      key = !this.disposed && text.length <= 1 && font.face.length <= 128 &&
+        height >= 1 && height <= 2048 && (!fonts || fonts.size === this.browserFaces.size)
+        ? JSON.stringify([font.face, height, font.italic, font.bold, vertical, text]) : undefined
+    if (key !== undefined) {
+      const hit = this.cellMetrics.get(key)
+      if (hit) return { ...hit }
+    }
     const context = this.measurement
     context.font = this.font(font)
     const first = context.measureText(text[0] ?? '')
     const ascent = first.fontBoundingBoxAscent ?? height * 0.8
     if (font.bold) context.font = this.font({ ...font, bold: false })
-    const vertical = isVerticalFace(font)
     let width = 0, drawAdvance = 0
     for (let i = 0; i < text.length && text.charCodeAt(i); i++) {
       const character = text[i]!, metrics = i === 0 && !font.bold ? first : context.measureText(character)
@@ -171,7 +187,12 @@ export class BrowserGraphics implements GraphicsDecoder {
       width += regularWidth + (font.bold ? Math.floor(cellHeight / 50) + 1 : 0)
       drawAdvance += regularWidth + (font.bold ? Math.floor(regularWidth / 50) + 1 : 0)
     }
-    return { width, height, ascent, drawAdvance }
+    const result = { width, height, ascent, drawAdvance }
+    if (key !== undefined) {
+      if (this.cellMetrics.size >= 512) this.cellMetrics.delete(this.cellMetrics.keys().next().value!)
+      this.cellMetrics.set(key, { ...result })
+    }
+    return result
   }
   measureGlyph(character: string, font: FontSpec) {
     const native = this.nativeFaces.get(font.face)
@@ -297,7 +318,7 @@ export class BrowserGraphics implements GraphicsDecoder {
   dispose() {
     if (this.disposed) return
     this.disposed = true
-    this.rasterRevision++
+    this.invalidateRaster()
     this.systemFaces.clear()
     for (const face of this.nativeFaces.values()) face.dispose()
     this.nativeFaces.clear()
