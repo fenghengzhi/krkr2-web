@@ -23,6 +23,7 @@ async function movePointer(
   dx: number,
   dy: number,
   resizeGrip = false,
+  preview?: () => Promise<void>,
 ) {
   await target.scrollIntoViewIfNeeded()
   const bounds = await target.boundingBox()
@@ -43,8 +44,10 @@ async function movePointer(
   ).toBe(true)
   await page.mouse.move(x, y)
   await page.mouse.down()
-  await page.mouse.move(x + dx, y + dy)
-  await page.mouse.up()
+  try {
+    await page.mouse.move(x + dx, y + dy)
+    await preview?.()
+  } finally { await page.mouse.up() }
 }
 
 /** These are explicit DOM composition events, not a claim of OS IME automation. */
@@ -200,6 +203,38 @@ for (const backend of ['asyncify', 'jspi']) {
       } finally {
         await game.stop()
       }
+    })
+
+    test(`${variant}: only the initiating pointer can cancel a Pad move or resize`, async ({ page }) => {
+      const game = await launchPads(page, backend, binary, padSource),
+        first = padSurface(page, 'First pad')
+      try {
+        for (const resize of [false, true]) {
+          const handle = first.locator(resize ? '.game-pad-resize' : '.game-pad-header')
+          await handle.evaluate(element => {
+            element.addEventListener('pointerdown', event => {
+              element.setAttribute('data-drag-pointer', String((event as PointerEvent).pointerId))
+            }, { once: true })
+          })
+          const field = resize ? 'width' : 'left', preview = resize ? '351px' : '31px'
+          await movePointer(page, handle, 31, 17, resize, async () => {
+            await expect(first).toHaveCSS(field, preview)
+            // Dispatch a different contact's cancellation on this same
+            // element, then release the real captured mouse normally.
+            const held = await handle.evaluate(element => {
+              const pointerId = Number(element.getAttribute('data-drag-pointer'))
+              element.dispatchEvent(new PointerEvent('pointercancel', {
+                bubbles: true, pointerType: 'touch', pointerId: pointerId + 1,
+              }))
+              return element.hasPointerCapture(pointerId)
+            })
+            expect(held).toBe(true)
+            await expect(first).toHaveCSS(field, preview)
+          })
+          await evaluate(page, '[first.left,first.top,first.width,first.height,first.text].join(",")',
+            resize ? '31,17,351,237,first' : '31,17,320,220,first')
+        }
+      } finally { await game.stop() }
     })
 
     test(`${variant}: Pad geometry, close and restore preserve each native instance`, async ({

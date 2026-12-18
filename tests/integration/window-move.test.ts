@@ -109,6 +109,32 @@ for (const binary of [false, true]) {
     assert(Object.values(f.session.inspectOwnership()).every((value) => value === 0))
   })
 
+  test(`${mode}: a held middle button survives the left drag and stale releases cannot end a second move`, { timeout: 60000 }, async () => {
+    const f = await fixture(binary)
+    try {
+      f.session.keyState([1])
+      const first = f.exec('win.beginMove();Debug.message("moved:"+[win.left,win.top,System.getKeyState(VK_LBUTTON),System.getKeyState(VK_MBUTTON)].join(","));win.beginMove();Debug.message("again:"+win.left+","+win.top)'),
+        request = await f.request()
+      f.session.keyState([1, 4])
+      assert(f.session.windowMove({ ...request, type: 'update', sequence: 1, left: 32, top: 53 }))
+      f.session.keyState([4])
+      assert(f.session.windowMove({ ...request, type: 'commit', sequence: 2, left: 35, top: 55 }))
+      const second = await f.request()
+      assert(f.logs.includes('moved:35,55,0,1'))
+      assert.notEqual(request.requestId, second.requestId)
+      f.session.keyState([])
+      assert(!f.session.windowMove({ ...request, type: 'cancel', sequence: 3 }))
+      assert(f.session.windowMove({ ...second, type: 'update', sequence: 1, left: 19, top: 30 }))
+      assert(f.session.windowMove({ ...second, type: 'cancel', sequence: 2 }))
+      await bounded(first)
+      assert(f.logs.includes('again:35,55'))
+      assert.deepEqual(f.position(), [35, 55])
+      assert.equal(f.session.inspectOwnership().modalScopes, 0)
+      assert.equal(await f.session.evaluate('System.getKeyState(VK_MBUTTON)'), '0')
+    } finally { await f.session.stop() }
+    assert(Object.values(f.session.inspectOwnership()).every(value => value === 0))
+  })
+
   test(`${mode}: cancel restores the original Window position and a host failure becomes a catchable TJS exception`, { timeout: 60000 }, async () => {
     const f = await fixture(binary)
     try {

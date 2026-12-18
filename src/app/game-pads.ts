@@ -1,6 +1,7 @@
 import { BrowserClipboard } from '../backends/clipboard/browser.ts'
 import { BrowserPadDownloads } from '../backends/pad/browser.ts'
 import { cssFontFamily } from '../backends/text/browser/families.ts'
+import { captureWindowDrag, releaseWindowPointer } from './window-drag.ts'
 import type { PadHost, PadHostClient } from '../player/pad-host.ts'
 import type { PadAck, PadMessage, PadSaveRequest, PadView } from '../protocol/pad.ts'
 
@@ -867,8 +868,7 @@ export function createGamePads(stage: HTMLElement): PadHost {
         width: view.model.width,
         height: view.model.height,
       },
-      abort = new AbortController(),
-      options = { signal: abort.signal }
+      abort = new AbortController()
     let ended = false
     const end = (commit: boolean) => {
       if (ended) return
@@ -877,15 +877,13 @@ export function createGamePads(stage: HTMLElement): PadHost {
       view.geometry = undefined
       view.cancelGesture = undefined
       abort.abort()
-      if (target.hasPointerCapture(pointer)) target.releasePointerCapture(pointer)
-      geometry(view)
+      try { releaseWindowPointer(target, pointer) } finally { geometry(view) }
       if (commit && result && editable(view))
         void send(view, { kind: 'geometry', mode: resizing ? 'resize' : 'move', ...result }).catch(
           (reason) => report(view, reason),
         )
     }
     const move = (next: PointerEvent) => {
-      if (next.pointerId !== pointer) return
       if (!editable(view)) {
         end(false)
         return
@@ -902,22 +900,8 @@ export function createGamePads(stage: HTMLElement): PadHost {
       geometry(view)
     }
     view.cancelGesture = () => end(false)
-    target.addEventListener('pointermove', move, options)
-    target.addEventListener(
-      'pointerup',
-      (next) => {
-        if (next.pointerId === pointer) {
-          move(next)
-          end(true)
-        }
-      },
-      options,
-    )
-    target.addEventListener('pointercancel', () => end(false), options)
-    target.addEventListener('lostpointercapture', () => end(false), options)
-    browser.addEventListener('blur', () => end(false), options)
     try {
-      target.setPointerCapture(pointer)
+      if (!captureWindowDrag(target, pointer, abort.signal, move, end)) end(false)
     } catch {
       end(false)
     }

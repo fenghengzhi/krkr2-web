@@ -1425,11 +1425,12 @@ jobs:
             tests/conformance/window-renderers.test.ts tests/conformance/window-gpu-pool.test.ts \
             tests/conformance/window-geometry.test.ts tests/integration/window-draw-device.test.ts \
             tests/integration/draw-options.test.ts | tee out/ci/game-drawing-options.tap
-      - name: Check timer backlogs, first Window input options and virtual CD mixer controls
+      - name: Check timer backlogs, Window drag and input options, and virtual CD mixer controls
         if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
         run: |
           node --import tsx --test --test-concurrency=2 --test-reporter=tap \
             tests/conformance/script-events.test.ts tests/integration/system-events.test.ts \
+            tests/conformance/window-drag.test.ts tests/conformance/window-move.test.ts tests/integration/window-move.test.ts \
             tests/conformance/browser-input-coordinator.test.ts tests/integration/window-input-options.test.ts \
             tests/integration/gamepad-settings.test.ts tests/integration/cdda.test.ts \
             tests/conformance/midi-volume.test.ts tests/conformance/wave-gain.test.ts \

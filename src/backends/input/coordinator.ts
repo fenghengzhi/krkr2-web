@@ -10,6 +10,8 @@ import { MouseKeyTicker, type MouseKeyClock } from '../../engine/input/mouse-key
 import type { BrowserDropTree } from '../../protocol/storage-drop.ts'
 import type { WindowFileDropIdentity } from '../../engine/ports/window-file-drop.ts'
 
+const pointerKeys = [[1, 1], [2, 2], [4, 4], [5, 8], [6, 16]] as const
+
 interface SurfaceInput {
   readonly id: number
   readonly epoch: number
@@ -84,6 +86,7 @@ export class BrowserInputCoordinator {
   private generation = 0
   private focusVersion = 0
   private hostMoving = false
+  private remainingMoveButtons = 0
   private nextDropSequence = 1
   private readonly cursorStates = new Map<number, BrowserCursorState>()
 
@@ -100,6 +103,16 @@ export class BrowserInputCoordinator {
       cancel: (handle: number) => window.cancelAnimationFrame(handle),
     } : undefined)
     this.mouseKeyTicker = new MouseKeyTicker(clock, () => this.tickMouseKeys())
+    // Window movement takes capture from the canvas. A cancelled pointer
+    // need not produce a mouseup, and a chord can release left on a move.
+    // Update getKeyState before the host completes the suspended TJS call.
+    for (const type of ['pointermove', 'pointerup', 'pointercancel'] as const)
+      window.addEventListener(type, (event) => {
+        if ((!this.hostMoving && !this.remainingMoveButtons) || this.closed || this.suspended ||
+            !event.isPrimary || event.pointerType !== 'mouse') return
+        this.observeMouseButtons(type === 'pointercancel' ? 0 : event.buttons, this.hostMoving,
+          this.hostMoving ? undefined : this.remainingMoveButtons)
+      }, { signal: this.abort.signal, capture: true, passive: true })
     for (const type of ['mousemove', 'mousedown', 'mouseup', 'wheel'] as const)
       window.addEventListener(type, (event) => {
         if (this.closed || !Number.isFinite(event.clientX) || !Number.isFinite(event.clientY)) return
@@ -126,13 +139,7 @@ export class BrowserInputCoordinator {
           const source = this.popupSource(event.target)
           if (!source) this.options.windowPopup?.({ type: 'application', active: false })
         }
-        if (this.hostMoving) {
-          for (const [key, mask] of [[1, 1], [2, 2], [4, 4], [5, 8], [6, 16]] as const) {
-            if (event.buttons & mask) this.pressed.add(key)
-            else { this.pressed.delete(key); this.physicalOwners.delete(key) }
-          }
-          this.keys()
-        }
+        if (this.hostMoving && !this.suspended) this.observeMouseButtons(event.buttons, true)
         // A real OS pointer is global, including when a trap-key Window is
         // not the physical target. Retire its Web cursor immediately instead
         // of waiting for a later keyboard packet or a delayed Worker view.
@@ -179,7 +186,7 @@ export class BrowserInputCoordinator {
           }
         }
         const physical = physicalKey(event, key)
-        if (this.hostMoving) {
+        if (this.hostMoving && !this.suspended) {
           this.pressed.add(physical)
           if (this.active) this.physicalOwners.set(physical, this.active.id)
           this.hostKeys.add(physical)
@@ -222,18 +229,7 @@ export class BrowserInputCoordinator {
       'mouseup',
       (event) => {
         if (this.closed || this.suspended) return
-        for (const [key, button] of [
-          [1, 1],
-          [2, 2],
-          [4, 4],
-          [5, 8],
-          [6, 16],
-        ] as const)
-          if (!(event.buttons & button)) {
-            this.pressed.delete(key)
-            this.physicalOwners.delete(key)
-          }
-        this.keys()
+        this.observeMouseButtons(event.buttons, false)
       },
       { signal: this.abort.signal, capture: true },
     )
@@ -453,11 +449,17 @@ export class BrowserInputCoordinator {
   setHostMoving(moving: boolean): void {
     if (this.closed || this.hostMoving === moving) return
     this.hostMoving = moving
+    this.remainingMoveButtons = 0
     if (moving) {
       this.mouseOwner = undefined
       // Already admitted VM work retains its native lifetime. DOM work still
       // waiting for admission now belongs to the host's movement loop.
       this.discardQueued((entry) => entry.packet?.type !== 'activate' && entry.packet?.type !== 'deactivate')
+    } else {
+      // Escape or a left-first release can leave other buttons down. Watch
+      // for their physical release even if no compatibility mouseup follows.
+      for (const [key, mask] of pointerKeys)
+        if (this.pressed.has(key)) this.remainingMoveButtons |= mask
     }
     for (const surface of this.surfaces.values()) surface.input.setHostMoving(moving)
     this.syncMouseKeyTicker()
@@ -719,8 +721,21 @@ export class BrowserInputCoordinator {
     this.syncGamepad()
   }
 
+  private observeMouseButtons(buttons: number, includePresses: boolean, observed?: number): void {
+    this.remainingMoveButtons &= buttons
+    for (const [key, mask] of pointerKeys) {
+      if (observed !== undefined && !(observed & mask)) continue
+      if (!(buttons & mask)) {
+        this.pressed.delete(key)
+        this.physicalOwners.delete(key)
+      } else if (includePresses) this.pressed.add(key)
+    }
+    this.keys()
+  }
+
   private clearPhysical(): void {
     if (this.closed) return
+    this.remainingMoveButtons = 0
     this.hostKeys.clear()
     this.pressed.clear()
     this.padKeys.clear()

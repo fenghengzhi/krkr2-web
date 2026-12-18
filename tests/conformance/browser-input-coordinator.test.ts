@@ -848,6 +848,45 @@ test('host movement keeps physical state current while suppressing game pointer/
   } finally { f.close() }
 })
 
+test('physical mouse buttons follow pointer-only releases during beginMove without forwarding game input', async () => {
+  const f = fixture()
+  try {
+    f.a.focus()
+    f.key(f.textareas[0]!, 'a')
+    f.mouse(f.a, 'mousedown', 1, 10)
+    await settle()
+    const count = f.packets.length
+    f.coordinator.setHostMoving(true)
+    const pointer = (type: string, buttons: number, pointerType = 'mouse', isPrimary = true) =>
+      f.dispatch(f.page, type, { buttons, pointerType, isPrimary })
+    assert.deepEqual(f.keys.at(-1), [1, 65])
+    pointer('pointermove', 5)
+    assert.deepEqual(f.keys.at(-1), [1, 4, 65])
+    pointer('pointercancel', 0, 'touch')
+    pointer('pointerup', 0, 'pen')
+    pointer('pointerup', 0, 'mouse', false)
+    assert.deepEqual(f.keys.at(-1), [1, 4, 65])
+    pointer('pointermove', 4)
+    assert.deepEqual(f.keys.at(-1), [4, 65])
+    f.coordinator.setHostMoving(false)
+    pointer('pointermove', 5)
+    assert.deepEqual(f.keys.at(-1), [4, 65], 'Only the held middle button belongs to the old movement')
+    pointer('pointerup', 0)
+    assert.deepEqual(f.keys.at(-1), [65])
+    f.coordinator.setHostMoving(true)
+    pointer('pointermove', 27)
+    assert.deepEqual(f.keys.at(-1), [1, 2, 5, 6, 65])
+    pointer('pointercancel', 27)
+    assert.deepEqual(f.keys.at(-1), [65])
+    f.coordinator.setHostMoving(false)
+    pointer('pointermove', 1)
+    assert.deepEqual(f.keys.at(-1), [65])
+    await settle()
+    assert.equal(f.packets.length, count)
+    assert.deepEqual(f.errors, [])
+  } finally { f.close() }
+})
+
 test('host movement drops only unadmitted DOM work and leaves an already admitted operation alive', async () => {
   const gate = deferred(), clock = gamepadSource(), f = fixture(async (packet) => {
     if (packet.type === 'keyDown' && packet.key === 65) await gate.promise

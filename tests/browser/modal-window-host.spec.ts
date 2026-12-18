@@ -581,3 +581,104 @@ for (const kind of ['move', 'resize'] as const)
       })
     }
   })
+
+test('losing the page retires a held script move and its old press before a second request', async ({ page }, info) => {
+  const errors = await launch(page), canvas = page.locator(`${first} canvas`), rows: unknown[] = []
+  await page.evaluate(() => {
+    window.modalWindowHost.update(11, { borderStyle: 0 })
+    window.modalWindowCapture = window.modalWindowHost.observeCanvasPointerCapture(11)
+    document.querySelector<HTMLCanvasElement>('.game-window[data-window-id="11"] canvas')!
+      .addEventListener('pointerdown', event => {
+        (event.currentTarget as HTMLCanvasElement).setPointerCapture(event.pointerId)
+      })
+  })
+  try {
+    for (const event of ['blur', 'pagehide'] as const) {
+      await canvas.scrollIntoViewIfNeeded()
+      const bounds = await canvas.boundingBox()
+      if (!bounds) throw new Error('Missing game window')
+      const x = bounds.x + 26, y = bounds.y + 22
+      await page.mouse.move(x, y)
+      await page.mouse.down()
+      await page.mouse.move(x + 1, y + 1)
+      const start = await page.evaluate(() => {
+        const { pointerId, nativeHasCapture } = window.modalWindowCapture.snapshot()
+        if (pointerId === undefined || !nativeHasCapture) throw new Error('Missing initial canvas capture')
+        return { pointerId, id: window.modalWindowHost.beginScriptMove(11, pointerId) }
+      })
+      await page.mouse.move(x + 31, y + 21)
+      expect(await page.evaluate(() => window.modalWindowHost.snapshot(11))).toMatchObject({
+        dragging: true, left: '50px', top: '40px',
+      })
+      // Explicit lifecycle events keep this document available for the
+      // second request. The original press and captures are from the mouse.
+      await page.evaluate(name => window.dispatchEvent(new Event(name)), event)
+      await expect.poll(() => page.evaluate(id => window.modalWindowHost.scriptMove(id).settled, start.id)).toBe(true)
+      const firstResult = await page.evaluate(id => window.modalWindowHost.scriptMove(id), start.id)
+      expect(firstResult.error).toBeUndefined()
+      expect(firstResult.messages.filter(message => message.type !== 'update').map(m => m.type)).toEqual(['cancel'])
+      expect(await page.evaluate(() => window.modalWindowHost.snapshot(11))).toMatchObject({
+        dragging: false, left: '20px', top: '20px',
+      })
+      // A still-held mouse can generate motion after focus changes. There
+      // has been no new down in this document to start a second gesture.
+      await page.mouse.move(x + 32, y + 22)
+      const delayed = await page.evaluate(pointer => window.modalWindowHost.beginScriptMove(11, pointer), start.pointerId)
+      await expect.poll(() => page.evaluate(id => window.modalWindowHost.scriptMove(id).settled, delayed)).toBe(true)
+      const secondResult = await page.evaluate(id => window.modalWindowHost.scriptMove(id), delayed)
+      rows.push({ event, start, firstResult, secondResult })
+      expect(secondResult.error).toBeUndefined()
+      expect(secondResult.messages).toEqual([
+        { type: 'commit', sequence: 1, windowId: 11, requestId: delayed, left: 20, top: 20 },
+      ])
+      await page.mouse.up()
+      await expect(page.locator(first)).not.toHaveClass(/game-window-dragging/)
+    }
+    expect(errors).toEqual([])
+  } finally {
+    await page.mouse.up()
+    const capture = await page.evaluate(() => {
+      const result = window.modalWindowCapture.snapshot()
+      window.modalWindowCapture.restore()
+      window.modalWindowHost.dispose()
+      return result
+    })
+    await info.attach('window-press-retirement', {
+      contentType: 'application/json', body: JSON.stringify({ rows, capture, errors,
+        scope: 'Mouse input and pointer captures in a real document. Blur and pagehide are dispatched by the test.' }),
+    })
+  }
+})
+
+for (const kind of ['move', 'resize'] as const)
+  test(`a ${kind} preview is rolled back on pagehide and the next press can commit`, async ({ page }) => {
+    const errors = await launch(page), handle = page.locator(
+      `${first} ${kind === 'move' ? '.game-window-title' : '.game-window-resize'}`),
+      initial = await page.evaluate(() => window.modalWindowHost.snapshot(11))
+    try {
+      await handle.scrollIntoViewIfNeeded()
+      const bounds = await handle.boundingBox()
+      if (!bounds) throw new Error('Missing drag handle')
+      const x = bounds.x + bounds.width * .5, y = bounds.y + bounds.height * .5
+      for (const hide of [true, false]) {
+        await page.mouse.move(x, y)
+        await page.mouse.down()
+        await page.mouse.move(x + 50, y + 32)
+        await expect(page.locator(first)).toHaveClass(/game-window-dragging/)
+        if (hide) {
+          await page.evaluate(() => window.dispatchEvent(new Event('pagehide')))
+          expect(await page.evaluate(() => window.modalWindowHost.snapshot(11))).toMatchObject({
+            dragging: false, left: initial.left, top: initial.top, width: initial.width, aspectRatio: initial.aspectRatio,
+          })
+        }
+        await page.mouse.up()
+        const changes = await page.evaluate(() => window.modalWindowHost.actions().filter(a => a.type === 'move' || a.type === 'resize'))
+        expect(changes).toHaveLength(hide ? 0 : 1)
+        if (!hide) expect(changes[0]).toMatchObject({ type: kind, windowId: 11 })
+      }
+      expect(errors).toEqual([])
+    } finally {
+      await page.mouse.up()
+      await page.evaluate(() => window.modalWindowHost.dispose())
+    }
+  })

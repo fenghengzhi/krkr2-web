@@ -22,6 +22,8 @@
 
 namespace fs = std::filesystem;
 constexpr UINT Begin = WM_APP + 41, Finish = WM_APP + 42, PrepareInput = WM_APP + 43;
+constexpr UINT_PTR ConfirmNeutral = 0x4b52;
+constexpr UINT NeutralIntervalMs = 125;
 constexpr ULONG_PTR ControlledInputTag = 0x4b4d4f56;
 constexpr wchar_t ClassName[] = L"KrkrHostedWindowMoveReference";
 const char* boolean(bool value) { return value ? "true" : "false"; }
@@ -77,6 +79,8 @@ struct State {
     std::atomic<DWORD> threadId{0};
     std::atomic<bool> failed{false}, invoked{false}, inCommand{false}, didReturn{false};
     std::atomic<bool> prepared{false}, neutralRequested{false}, neutralObserved{false}, controlledDownObserved{false};
+    std::atomic<bool> neutralConfirmed{false}, neutralRevoked{false};
+    ULONGLONG neutralAt = 0;
     std::atomic<LONG> inputX{0}, inputY{0};
     std::atomic<unsigned> leftDownInjections{0};
     std::atomic<unsigned> enters{0}, exits{0}, moves{0}, moving{0}, captureChanges{0};
@@ -185,7 +189,8 @@ bool observeInputDecision(State& s, HWND hwnd, UINT message, WPARAM wp, LPARAM l
     const SHORT asyncLeft = GetAsyncKeyState(VK_LBUTTON), queuedLeft = GetKeyState(VK_LBUTTON);
     const bool asyncHeld = (asyncLeft & 0x8000) != 0, queuedHeld = (queuedLeft & 0x8000) != 0,
         neutral = message == WM_MOUSEMOVE,
-        eligible = !failed && (neutral ? prepared && neutralRequested && !neutralObserved : neutralObserved),
+        eligible = !failed && (neutral ? prepared && neutralRequested && !neutralObserved :
+            neutralObserved && s.neutralConfirmed && !s.neutralRevoked),
         // The retained Win2022 journal has a real owned-child WM_MOUSEMOVE
         // at the exact target with neutral buttons, but extraInfo is zero.
         // This handshake establishes pointer state, not packet identity.
@@ -213,6 +218,14 @@ LRESULT CALLBACK windowProc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp) {
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(state));
     }
     if (!state) return DefWindowProcW(hwnd, message, wp, lp);
+    // Keep a cancellation visible even if the cursor and the foreground
+    // happen to return to the owned target before the next observation.
+    if (state->neutralObserved && !state->invoked && !state->neutralRevoked &&
+        (message == WM_CANCELMODE || message == WM_CAPTURECHANGED || message == WM_KILLFOCUS ||
+         (message == WM_ACTIVATEAPP && !wp) || (message == WM_ACTIVATE && LOWORD(wp) == WA_INACTIVE))) {
+        state->neutralRevoked = true;
+        state->record("held-input-revoked", hwnd, message, wp, lp);
+    }
     switch (message) {
     case WM_ENTERSIZEMOVE: ++state->enters; state->record("WM_ENTERSIZEMOVE", hwnd, message, wp, lp); SetEvent(state->entered.value); break;
     case WM_EXITSIZEMOVE: ++state->exits; state->record("WM_EXITSIZEMOVE", hwnd, message, wp, lp); break;
@@ -230,10 +243,32 @@ LRESULT CALLBACK windowProc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp) {
         state->record("WM_MOUSEMOVE", hwnd, message, wp, lp);
         if (observeInputDecision(*state, hwnd, message, wp, lp, tag)) {
             state->neutralObserved = true;
+            state->neutralAt = GetTickCount64();
             state->record("owned-neutral-pointer-observed", hwnd, message, wp, lp);
-            SetEvent(state->neutralSeen.value);
+            // Let pending activation and capture changes reach the owner
+            // before allowing the only button press in this case.
+            if (!SetTimer(hwnd, ConfirmNeutral, NeutralIntervalMs, nullptr)) {
+                state->error("Cannot schedule held-input confirmation");
+                SetEvent(state->neutralSeen.value);
+            }
         }
         break;
+    }
+    case WM_TIMER: {
+        if (wp != ConfirmNeutral || hwnd != state->child.load() || !state->neutralObserved) break;
+        const auto elapsed = GetTickCount64() - state->neutralAt;
+        if (elapsed < NeutralIntervalMs) return 0;
+        KillTimer(hwnd, ConfirmNeutral);
+        std::string details;
+        const bool ready = controlledTargetReady(*state, &details) && !state->neutralRevoked && !state->failed &&
+            !(GetAsyncKeyState(VK_LBUTTON) & 0x8000) && !(GetKeyState(VK_LBUTTON) & 0x8000);
+        state->record("confirm-owned-neutral", hwnd, message, wp, lp,
+            "{\"elapsedMs\":" + std::to_string(elapsed) + ",\"ready\":" + boolean(ready) +
+            ",\"revoked\":" + boolean(state->neutralRevoked) + ",\"target\":" + details + "}");
+        if (ready) state->neutralConfirmed = true;
+        else state->error("Owned neutral input was not retained");
+        SetEvent(state->neutralSeen.value);
+        return 0;
     }
     case WM_LBUTTONDOWN: {
         const LPARAM tag = GetMessageExtraInfo();
@@ -269,7 +304,8 @@ LRESULT CALLBACK windowProc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp) {
         SetEvent(state->inputPrepared.value); return 0;
     }
     case Begin: {
-        if (state->scenario.leftButton && (state->failed || !state->controlledDownObserved ||
+        if (state->scenario.leftButton && (state->failed || !state->neutralConfirmed || state->neutralRevoked ||
+            !state->controlledDownObserved ||
             !controlledTargetReady(*state) || !(GetAsyncKeyState(VK_LBUTTON) & 0x8000) || !(GetKeyState(VK_LBUTTON) & 0x8000))) {
             state->error("Owned controlled input precondition changed before synchronous command");
             SetEvent(state->returned.value); return 0;
@@ -358,6 +394,10 @@ bool mouse(State& s, POINT point, DWORD flags, const char* phase) {
     input.mi.dwFlags = MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK | flags;
     input.mi.dwExtraInfo = ControlledInputTag;
     if (flags & MOUSEEVENTF_LEFTDOWN) {
+        // The two separated neutral moves have positioned the pointer
+        // already. Keep the down independent of any new desktop motion.
+        input.mi.dx = input.mi.dy = 0;
+        input.mi.dwFlags = MOUSEEVENTF_LEFTDOWN;
         if (++s.leftDownInjections != 1) { s.error("Repeated controlled left down is forbidden"); return false; }
     }
     s.record("controlled-mouse-request", nullptr, 0, 0, 0,
@@ -389,7 +429,11 @@ bool ownedWindow(const State& s, HWND window) {
     return window && GetWindowThreadProcessId(window, &process) == s.threadId.load() && process == GetCurrentProcessId();
 }
 
-std::string observe(const Scenario& scenario, const fs::path& output) {
+struct Observation {
+    std::string json;
+    bool observed;
+};
+Observation observe(const Scenario& scenario, const fs::path& output) {
     State s(scenario, output); POINT original{}; const bool originalOk = GetCursorPos(&original) != FALSE;
     if (!originalOk || (GetAsyncKeyState(VK_LBUTTON) & 0x8000) || (GetAsyncKeyState(VK_ESCAPE) & 0x8000))
         throw std::runtime_error("Initial desktop cursor/key state is not neutral");
@@ -431,9 +475,10 @@ std::string observe(const Scenario& scenario, const fs::path& output) {
                 // its queued message cannot satisfy this exact-target handshake.
                 s.neutralRequested = true;
                 const bool moved = mouse(s, start, MOUSEEVENTF_MOVE_NOCOALESCE, "controlled-neutral-pointer");
-                if (moved && !wait(s.neutralSeen.value, 1000)) s.error("Owned child did not observe the requested neutral pointer state before deadline");
+                if (moved && !wait(s.neutralSeen.value, 1000)) s.error("Owned neutral pointer confirmation deadline exceeded");
             }
-            if (!s.failed && !controlledTargetReady(s)) s.error("Owned input target changed before controlled left down");
+            if (!s.failed && (!s.neutralConfirmed || s.neutralRevoked || !controlledTargetReady(s) ||
+                (GetAsyncKeyState(VK_LBUTTON) & 0x8000))) s.error("Owned input target changed before controlled left down");
             if (!s.failed) {
                 const bool pressed = mouse(s, start, MOUSEEVENTF_LEFTDOWN, "controlled-left-down");
                 if (pressed && !wait(s.buttonSeen.value, 1000)) s.error("Controlled left down was not observed by owned child");
@@ -492,9 +537,10 @@ std::string observe(const Scenario& scenario, const fs::path& output) {
     if (s.invoked && !buttonMatches) s.error("Button state at the actual command did not match the declared case");
     if (!s.invoked || !s.didReturn || !s.captureBeforeChild || !s.captureAfterReleaseNull || !s.releaseSucceeded)
         s.error("Command/capture observation was incomplete");
+    const bool observed = !s.failed;
     std::ostringstream row;
     row << "{\"id\":" << quote(scenario.id) << ",\"journal\":" << quote(std::string(scenario.id) + ".jsonl")
-      << ",\"status\":" << quote(s.failed ? "failed" : "observed")
+      << ",\"status\":" << quote(observed ? "observed" : "failed")
       << ",\"visible\":" << boolean(scenario.visible) << ",\"borderless\":" << boolean(scenario.borderless)
       << ",\"disabled\":" << boolean(scenario.disabled) << ",\"noActivate\":" << boolean(scenario.noActivate)
       << ",\"leftButton\":" << boolean(scenario.leftButton) << ",\"termination\":" << quote(scenario.termination)
@@ -504,13 +550,15 @@ std::string observe(const Scenario& scenario, const fs::path& output) {
       << ",\"captureAfterReleaseNull\":" << boolean(s.captureAfterReleaseNull) << ",\"buttonMatches\":" << boolean(buttonMatches)
       << ",\"inputPrepared\":" << boolean(s.prepared) << ",\"neutralInputRequested\":" << boolean(s.neutralRequested)
       << ",\"neutralPointerObserved\":" << boolean(s.neutralObserved)
+      << ",\"neutralConfirmed\":" << boolean(s.neutralConfirmed) << ",\"neutralRevoked\":" << boolean(s.neutralRevoked)
       << ",\"neutralPointerEvidence\":\"owned child delivery within 1px of target and neutral buttons; extraInfo diagnostic only\""
       << ",\"controlledLeftObserved\":" << boolean(s.controlledDownObserved) << ",\"leftDownInjections\":" << s.leftDownInjections
       << ",\"before\":" << rectangle(s.before) << ",\"after\":" << rectangle(s.after)
       << ",\"enters\":" << s.enters << ",\"exits\":" << s.exits << ",\"movingMessages\":" << s.moving
       << ",\"moveMessages\":" << s.moves << ",\"captureChanges\":" << s.captureChanges
       << ",\"records\":" << s.records << ",\"ownerThreadJoined\":true,\"cleanupConfirmed\":" << boolean(cleaned) << '}';
-    write(output / (std::string(scenario.id) + ".json"), row.str()); return row.str();
+    write(output / (std::string(scenario.id) + ".json"), row.str());
+    return {row.str(), observed};
 }
 int wmain(int argc, wchar_t** argv) {
     try {
@@ -538,11 +586,13 @@ int wmain(int argc, wchar_t** argv) {
             {"hidden-no-left-cancel", false, false, false, false, false, "cancel-mode"},
             {"noactivate-no-left-cancel", false, false, true, false, true, "cancel-mode"},
         };
-        std::vector<std::string> rows;
+        std::vector<Observation> rows;
+        size_t observed = 0;
         const auto save = [&](bool completed, bool cleanup) {
             std::ostringstream json;
             json << "{\"schema\":1,\"sourceCommit\":" << quote(environment("GITHUB_SHA"))
               << ",\"runId\":" << quote(environment("GITHUB_RUN_ID"))
+              << ",\"runAttempt\":" << quote(environment("GITHUB_RUN_ATTEMPT"))
               << ",\"fixedSource\":\"dec49af97e174d31059c3ccd7efc700ba3c6b788 WindowFormUnit.cpp:1483-1488\""
               << ",\"scope\":\"Owned HWND User32 synchronous WM_SYSCOMMAND 0xF012; not VCL or KRKR2 Layer capture, not physical hardware\""
               << ",\"globalInputUsed\":true,\"controlledSendInput\":true,\"physicalHardwareClaim\":false"
@@ -554,22 +604,23 @@ int wmain(int argc, wchar_t** argv) {
               << ",\"virtualDesktop\":[" << GetSystemMetrics(SM_XVIRTUALSCREEN) << ',' << GetSystemMetrics(SM_YVIRTUALSCREEN)
               << ',' << GetSystemMetrics(SM_CXVIRTUALSCREEN) << ',' << GetSystemMetrics(SM_CYVIRTUALSCREEN) << "]}"
               << ",\"completed\":" << boolean(completed) << ",\"classCleanupConfirmed\":" << boolean(cleanup)
-              << ",\"expectedCases\":7,\"observedCases\":" << rows.size() << ",\"cases\":[";
-            for (size_t i = 0; i < rows.size(); i++) { if (i) json << ','; json << rows[i]; }
+              << ",\"expectedCases\":7,\"recordedCases\":" << rows.size() << ",\"observedCases\":" << observed
+              << ",\"failedCases\":" << (rows.size() - observed) << ",\"cases\":[";
+            for (size_t i = 0; i < rows.size(); i++) { if (i) json << ','; json << rows[i].json; }
             json << "]}"; write(output / "observations.json", json.str());
         };
         save(false, false);
         for (const auto& scenario : cases) {
             std::cout << "BEGIN " << scenario.id << std::endl;
-            rows.push_back(observe(scenario, output)); save(false, false);
-            std::cout << "OBSERVED " << scenario.id << std::endl;
+            rows.push_back(observe(scenario, output));
+            if (rows.back().observed) ++observed;
+            save(false, false);
+            std::cout << (rows.back().observed ? "OBSERVED " : "FAILED ") << scenario.id << std::endl;
         }
         const bool cleanup = UnregisterClassW(ClassName, GetModuleHandleW(nullptr)) != FALSE;
         save(true, cleanup);
-        bool failed = !cleanup;
-        for (const auto& row : rows) if (row.find("\"status\":\"failed\"") != std::string::npos) failed = true;
-        std::cout << "COMPLETE " << rows.size() << " observations; no browser compatibility pass claim" << std::endl;
-        return failed ? 2 : 0;
+        std::cout << "COMPLETE " << observed << "/" << rows.size() << " owned User32 observations" << std::endl;
+        return cleanup && observed == rows.size() ? 0 : 2;
     } catch (const std::exception& error) {
         std::cerr << error.what() << std::endl; return 1;
     }

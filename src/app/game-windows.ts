@@ -5,6 +5,7 @@ import type { WindowMoveRequest, WindowMoveMessage } from '../engine/ports/windo
 import type { WindowGeometry, WindowGeometryRequest, WindowGeometryScroll } from '../engine/ports/window-geometry.ts'
 import { copyWindowGeometry } from '../engine/scene/window-geometry.ts'
 import { measureWindowGeometry } from './window-geometry.ts'
+import { captureWindowDrag, observeWindowInputLoss, releaseWindowPointer } from './window-drag.ts'
 import './game-windows.css'
 
 export interface WindowHostView extends WindowView {
@@ -116,14 +117,21 @@ export function createGameWindows(
     fullscreenOrder = 0,
     fullscreen: WindowElement | undefined,
     bodyOverflow: string | undefined
-  let pointer: { id: number; x: number; y: number; buttons: number } | undefined
+  let pointer: { id: number; x: number; y: number } | undefined
   let moving: WindowElement | undefined
   stage.classList.add('game-desktop')
+  observeWindowInputLoss(document, abort.signal, () => { pointer = undefined })
   for (const type of ['pointerdown', 'pointermove', 'pointerup', 'pointercancel'] as const)
     browser.addEventListener(type, (event) => {
-      if (!event.isTrusted || !event.isPrimary || disposed) return
-      pointer = { id: event.pointerId, x: event.clientX, y: event.clientY,
-        buttons: type === 'pointercancel' ? 0 : event.buttons }
+      if (!event.isTrusted || !event.isPrimary || disposed || document.hidden) return
+      // Each input device can have a primary pointer. A pen hover must not
+      // take a held mouse's place while the game is entering beginMove.
+      if (type === 'pointercancel' || !(event.buttons & 1)) {
+        if (pointer?.id === event.pointerId) pointer = undefined
+      } else if (pointer?.id === event.pointerId || type === 'pointerdown' ||
+                 (type === 'pointermove' && event.button === 0 && (event.buttons & ~1))) {
+        pointer = { id: event.pointerId, x: event.clientX, y: event.clientY }
+      }
     }, { signal: abort.signal, capture: true, passive: true })
 
   const live = (surface: WindowElement) =>
@@ -367,8 +375,7 @@ export function createGameWindows(
       bounds = (domGeometry(surface) ? surface.element : surface.canvas).getBoundingClientRect(),
       sx = bounds.width ? start.width / bounds.width : 1,
       sy = bounds.height ? start.height / bounds.height : 1,
-      gestureAbort = new AbortController(),
-      options = { signal: gestureAbort.signal, capture: true }
+      gestureAbort = new AbortController()
     let complete = false
     const finish = (commit: boolean) => {
       if (complete) return
@@ -379,20 +386,7 @@ export function createGameWindows(
       gestureAbort.abort()
       surface.element.classList.remove('game-window-dragging')
       try {
-        if (target.hasPointerCapture(pointer)) {
-          try {
-            target.releasePointerCapture(pointer)
-          } catch (error) {
-            // Pending capture ownership does not prove that the browser still
-            // has an active pointer. Only this release's expired-id result is
-            // terminal cleanup; unrelated API errors must remain observable.
-            if (
-              !(error instanceof (browser as Window & typeof globalThis).DOMException) ||
-              error.name !== 'NotFoundError'
-            )
-              throw error
-          }
-        }
+        releaseWindowPointer(target, pointer)
       } catch (error) {
         if (live(surface)) layout(surface)
         throw error
@@ -412,10 +406,7 @@ export function createGameWindows(
     surface.gesture = () => finish(false)
     surface.element.classList.add('game-window-dragging')
     const move = (next: PointerEvent) => {
-      if (next.pointerId !== pointer) return
       if (!interactive(surface)) return finish(false)
-      next.preventDefault()
-      next.stopPropagation()
       const dx = next.clientX - origin.x + stage.scrollLeft - origin.left,
         dy = next.clientY - origin.y + stage.scrollTop - origin.top,
         bounded = (value: number, min = 0, max = 0) =>
@@ -435,32 +426,8 @@ export function createGameWindows(
           }
       layout(surface)
     }
-    browser.addEventListener('pointermove', move, options)
-    browser.addEventListener(
-      'pointerup',
-      (next) => {
-        if (next.pointerId !== pointer) return
-        move(next)
-        finish(true)
-      },
-      options,
-    )
-    browser.addEventListener(
-      'pointercancel',
-      (next) => {
-        if (next.pointerId === pointer) finish(false)
-      },
-      options,
-    )
-    // Only losing the browser window cancels a captured gesture. Capturing
-    // descendant blur would also cancel it when a menu or textarea loses focus.
-    browser.addEventListener('blur', () => finish(false), {
-      signal: gestureAbort.signal,
-      capture: false,
-    })
-    target.addEventListener('lostpointercapture', () => finish(false), options)
     try {
-      target.setPointerCapture(pointer)
+      if (!captureWindowDrag(target, pointer, gestureAbort.signal, move, finish)) finish(false)
     } catch {
       finish(false)
     }
@@ -525,7 +492,7 @@ export function createGameWindows(
       // User32 SC_MOVE+2 returns immediately without entering its move loop
       // when the left button is up (both hosted Windows reference systems).
       // No page observation likewise cannot establish a held left button.
-      if (!pointer || !(pointer.buttons & 1)) {
+      if (!pointer) {
         publish({ type: 'commit', requestId: request.requestId, windowId: request.windowId,
           sequence: 1, left: request.left, top: request.top })
         return Promise.resolve()
@@ -569,13 +536,7 @@ export function createGameWindows(
             top: commit ? position.top : start.top }
           const errors: unknown[] = failure === undefined ? [] : [failure]
           try {
-            if (surface.element.hasPointerCapture(observed.id)) {
-              try { surface.element.releasePointerCapture(observed.id) }
-              catch (error) {
-                if (!(error instanceof (browser as Window & typeof globalThis).DOMException) ||
-                    error.name !== 'NotFoundError') throw error
-              }
-            }
+            releaseWindowPointer(surface.element, observed.id)
           } catch (error) { errors.push(error) }
           try {
             if (live(surface)) layout(surface)
@@ -600,8 +561,7 @@ export function createGameWindows(
           })
         }
         const move = (event: PointerEvent) => {
-          if (event.pointerId !== observed.id || complete) return
-          consume(event)
+          if (complete) return
           position = {
             left: Math.round(left + keyboardX + event.clientX - origin.x + stage.scrollLeft - origin.left),
             top: Math.round(top + keyboardY + event.clientY - origin.y + stage.scrollTop - origin.top),
@@ -626,15 +586,6 @@ export function createGameWindows(
           surface.gesture = () => finish(false)
           surface.element.classList.add('game-window-dragging')
           signal.addEventListener('abort', cancelled, { once: true })
-          browser.addEventListener('pointermove', move, options)
-          browser.addEventListener('pointerup', (event) => {
-            if (event.pointerId !== observed.id) return
-            move(event)
-            finish(true)
-          }, options)
-          browser.addEventListener('pointercancel', (event) => {
-            if (event.pointerId === observed.id) { consume(event); finish(false) }
-          }, options)
           browser.addEventListener('keydown', (event) => {
             if (event.isComposing) return
             consume(event)
@@ -648,13 +599,6 @@ export function createGameWindows(
               position = { left: position.left + dx, top: position.top + dy }
               preview()
             }
-          }, options)
-          browser.addEventListener('blur', () => finish(false), { signal: local.signal })
-          surface.element.addEventListener('lostpointercapture', (event) => {
-            // Releasing the game's canvas capture can deliver its queued loss
-            // after this ancestor has acquired the same pointer. That event
-            // bubbles through us but does not revoke the host move's capture.
-            if (event.target === surface.element && event.pointerId === observed.id) finish(false)
           }, options)
           // These compatibility events follow pointer events separately. Keep
           // them out of game callbacks, while allowing an external host control
@@ -670,7 +614,10 @@ export function createGameWindows(
                 consume(event)
             }, options)
           browser.addEventListener('keyup', consume, options)
-          if (observed.buttons) surface.element.setPointerCapture(observed.id)
+          if (!captureWindowDrag(surface.element, observed.id, local.signal, move, finish)) {
+            if (pointer?.id === observed.id) pointer = undefined
+            return finish(false)
+          }
           preview()
         } catch (error) { finish(false, false, error) }
       })

@@ -73,7 +73,8 @@ jobs:
             $status.compilerExitCode = $LASTEXITCODE
             if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $executable)) { throw 'Window move reference compilation failed.' }
             $status.stage = 'observe'
-            $process = Start-Process -FilePath $executable -ArgumentList ('"{0}"' -f $output) -WorkingDirectory $output -PassThru `
+            # The owned test HWND should not have to compete with a new console for activation.
+            $process = Start-Process -FilePath $executable -ArgumentList ('"{0}"' -f $output) -WorkingDirectory $output -NoNewWindow -PassThru `
               -RedirectStandardOutput (Join-Path $output 'stdout.log') -RedirectStandardError (Join-Path $output 'stderr.log')
             $status.processId = $process.Id; $status.state = 'running'
             $status | ConvertTo-Json -Depth 6 | Set-Content -Encoding utf8 $statusPath
@@ -88,6 +89,11 @@ jobs:
               $status.recordedCases = @($observations.cases).Count
               $status.observedCases = @($observations.cases | Where-Object { $_.status -ceq 'observed' }).Count
               $status.failedCases = @($observations.cases | Where-Object { $_.status -ceq 'failed' }).Count
+              if ($observations.runId -cne $env:GITHUB_RUN_ID -or $observations.runAttempt -cne $env:GITHUB_RUN_ATTEMPT -or
+                  $observations.recordedCases -ne $status.recordedCases -or $observations.observedCases -ne $status.observedCases -or
+                  $observations.failedCases -ne $status.failedCases -or $status.recordedCases -ne ($status.observedCases + $status.failedCases)) {
+                throw 'Owned input observation provenance or per-case totals are inconsistent.'
+              }
             }
             if ($process.ExitCode -ne 0) { throw "Window move reference exited with code $($process.ExitCode)." }
             $status.stage = 'evidence'
@@ -125,7 +131,14 @@ jobs:
                     $case.controlledLeftObserved -ne $true -or $case.leftDownInjections -ne 1) {
                   throw "Held-button preconditions were not observed exactly once: $($case.id)"
                 }
-                $phases = @('prepare-controlled-input', 'owned-neutral-pointer-observed', 'controlled-left-down', 'owned-controlled-left-observed', 'before-synchronous-SendMessage')
+                $confirmation = @($events | Where-Object { $_.phase -ceq 'confirm-owned-neutral' })
+                if ($case.neutralConfirmed -ne $true -or $case.neutralRevoked -ne $false -or
+                    $confirmation.Count -ne 1 -or $confirmation[0].details.ready -ne $true -or
+                    $confirmation[0].details.target.ready -ne $true -or $confirmation[0].details.elapsedMs -lt 125 -or
+                    @($events | Where-Object { $_.phase -ceq 'held-input-revoked' }).Count -ne 0) {
+                  throw "The owned pointer was not retained through the neutral interval: $($case.id)"
+                }
+                $phases = @('prepare-controlled-input', 'owned-neutral-pointer-observed', 'confirm-owned-neutral', 'controlled-left-down', 'owned-controlled-left-observed', 'before-synchronous-SendMessage')
                 $sequence = -1
                 foreach ($phase in $phases) {
                   $records = @($events | Where-Object { $_.phase -ceq $phase })
@@ -135,7 +148,7 @@ jobs:
                   $next = $records[0].sequence
                   if ($phase -ceq 'controlled-left-down') {
                     $requests = @($events | Where-Object { $_.phase -ceq 'controlled-mouse-request' -and ($_.details.flags -band 2) -ne 0 })
-                    if ($requests.Count -ne 1 -or $records[0].details.sent -ne 1 -or $records[0].details.requested -ne 1) {
+                    if ($requests.Count -ne 1 -or $requests[0].details.flags -ne 2 -or $records[0].details.sent -ne 1 -or $records[0].details.requested -ne 1) {
                       throw "The single controlled left down was not inserted: $($case.id)"
                     }
                     $next = $requests[0].sequence
@@ -144,6 +157,7 @@ jobs:
                   $sequence = $next
                 }
               } elseif ($case.leftDownInjections -ne 0 -or $case.inputPrepared -ne $false -or
+                        $case.neutralConfirmed -ne $false -or $case.neutralRevoked -ne $false -or
                         $case.neutralPointerObserved -ne $false -or $case.controlledLeftObserved -ne $false) {
                 throw "A no-button scenario received held-button preparation: $($case.id)"
               }

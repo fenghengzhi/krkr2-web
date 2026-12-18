@@ -8,7 +8,7 @@ declare global { interface Window { beginMoveObservation?: MoveObservation } }
 test.beforeEach(async ({ page }) => {
   await page.addInitScript(() => {
     const observation = window.beginMoveObservation = { dropped: 0, entries: [] } as MoveObservation
-    for (const type of ['pointerdown', 'pointermove', 'pointerup', 'gotpointercapture',
+    for (const type of ['pointerdown', 'pointermove', 'pointerup', 'pointercancel', 'gotpointercapture',
       'lostpointercapture', 'focus', 'blur', 'scroll']) {
       window.addEventListener(type, (event) => {
         if (observation.entries.length >= 256) { observation.dropped++; return }
@@ -19,7 +19,7 @@ test.beforeEach(async ({ page }) => {
         observation.entries.push({
           sequence: observation.entries.length, time: performance.now(), type,
           trusted: event.isTrusted, target: target ? `${target.tagName}.${target.className}` : String(event.target),
-          pointerId: pointer?.pointerId, buttons: pointer?.buttons,
+          pointerId: pointer?.pointerId, button: pointer?.button, buttons: pointer?.buttons,
           x: pointer?.clientX, y: pointer?.clientY, scrollX, scrollY,
           stageScroll: stage ? [stage.scrollLeft, stage.scrollTop] : undefined,
           moving: moving?.dataset.windowId,
@@ -37,7 +37,7 @@ test.afterEach(async ({ page }, info) => {
   })
 })
 
-function source(sole: boolean): string {
+function source(sole: boolean, checkButtons = false): string {
   return String.raw`
 System.exitOnWindowClose=false;
 var moveCalls=0,moveReturns=0,moveWaiting=false,moveMode="normal",moveTicks=0;
@@ -69,6 +69,7 @@ class MoveWindow extends Window {
     try {
       beginMove();
       global.moveReturns++;
+      ${checkButtons ? 'Debug.message("begin-move:buttons:"+int(System.getKeyState(VK_LBUTTON))+":"+int(System.getKeyState(VK_MBUTTON)));' : ''}
       Debug.message("begin-move:return:"+global.moveCalls+":"+left+","+top);
     }catch(error){Debug.message("begin-move:error:"+global.moveCalls+":"+error.message);}
     global.moveClock.enabled=false;global.moveWaiting=false;
@@ -124,6 +125,42 @@ async function noCompletionInput(page: Page) {
 }
 
 for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true]) {
+  test(`${backend}/${binary ? 'bytecode' : 'source'}: beginMove returns on left release while the middle button remains held`, async ({ page }) => {
+    test.setTimeout(90000)
+    const game = await launchWindowAttention(page, backend, binary, source(false, true)),
+      target = game.surface('Begin move target')
+    let middle = false, left = false
+    try {
+      left = true
+      const start = await begin(page, target, 1, 0)
+      await page.mouse.move(start.x + 24, start.y + 17)
+      await page.mouse.down({ button: 'middle' })
+      middle = true
+      await page.mouse.move(start.x + 47, start.y + 26)
+      await expect(target).toHaveClass(/game-window-dragging/)
+      await expect(page.getByText(/^begin-move:return:/)).toHaveCount(0)
+      await page.mouse.up({ button: 'left' })
+      left = false
+      await expect(page.getByText('begin-move:return:1:107,66', { exact: true })).toBeVisible()
+      await expect(page.getByText('begin-move:buttons:0:1', { exact: true })).toBeVisible()
+      await expect(target).not.toHaveClass(/game-window-dragging/)
+      const trace = await page.evaluate(() => window.beginMoveObservation!)
+      expect(trace.entries.some(e => e.trusted && e.buttons === 5)).toBe(true)
+      expect(trace.entries.some(e => e.trusted && e.buttons === 4 && e.button === 0 &&
+        (e.type === 'pointermove' || e.type === 'pointerup'))).toBe(true)
+      await page.mouse.move(start.x + 77, start.y + 56)
+      await page.mouse.up({ button: 'middle' })
+      middle = false
+      await evaluate(page, '[moveTarget.left,moveTarget.top,moveCalls,moveReturns,System.getKeyState(VK_MBUTTON)].join(",")', '107,66,1,1,0')
+      await noCompletionInput(page)
+      await expect(page.locator('#logs .error')).toHaveCount(0)
+    } finally {
+      if (left) await page.mouse.up()
+      if (middle) await page.mouse.up({ button: 'middle' })
+      await game.stop()
+    }
+  })
+
   test(`${backend}/${binary ? 'bytecode' : 'source'}: beginMove with the left button up returns without changing embedded placement`, async ({ page }) => {
     const game = await launchWindowAttention(page, backend, binary, source(true)),
       target = game.surface('Begin move target')

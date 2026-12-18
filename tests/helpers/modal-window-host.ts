@@ -300,7 +300,7 @@ export function installModalWindowHost() {
       moves.set(requestId, record)
       // Match the production Player -> BrowserInput handoff: revoke game
       // canvas capture, then let GameWindows own the still-held real pointer.
-      current.canvas.releasePointerCapture(pointerId)
+      if (current.canvas.hasPointerCapture(pointerId)) current.canvas.releasePointerCapture(pointerId)
       void windows.beginMove({ requestId, windowId, left: view.left, top: view.top }, 1,
         (message) => { record.messages.push(message) }, record.abort.signal).then(
         () => { record.settled = true },
