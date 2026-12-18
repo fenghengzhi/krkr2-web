@@ -26,7 +26,7 @@ export class KagService {
   private readonly scenarioReads = new Map<string, Promise<Scenario>>()
   constructor(
     private readonly read: (name: string) => Promise<string>,
-    private readonly log: (text: string) => void,
+    private readonly captureWithoutHandlers: (text: string) => boolean,
     private readonly archiveDelimiter: () => string = () => '>',
   ) {}
   get count(): number { return this.parsers.size }
@@ -131,8 +131,7 @@ export class KagService {
           if (this.tasks.get(token) !== task) throw new Error('KAG parser continuation was retired')
           continue
         }
-        if (kind === 'log') {
-          this.log(string(args[0]))
+        if (kind === 'log' && this.captureWithoutHandlers(string(args[0]))) {
           input = undefined
           continue
         }
@@ -165,6 +164,7 @@ export class KagService {
     // Older kernels route property helpers through the host. Fall back to
     // ordinary TJS dispatch without snapshotting the live dictionaries.
     if (operation === 'KAG.writeTagProperty' || operation === 'KAG.readMacroProperty') return 0n
+    if (operation === 'KAG.missingArguments') throw new TjsError('TJSBadParamCount')
     if (operation === 'KAG.invalidAssign') throw new TvpError('TVPKAGSpecifyKAGParser')
     else if (operation === 'KAG.malformedSave') parser.restoreMissingArgs()
     else if (operation === 'KAG.resume') return this.advance(id, integer(data(1)), data(2))
@@ -172,7 +172,8 @@ export class KagService {
       return toScript(this.property(parser, string(data(1))))
     } else if (operation === 'KAG.set') {
       const property = string(data(1))
-      if (property === 'debugLevel') parser.debugLevel = integer(data(2))
+      if (property === 'debugLevel')
+        parser.debugLevel = typeof args[2] === 'bigint' ? Number(BigInt.asIntN(32, args[2])) : integer(data(2)) | 0
       else if (property === 'ignoreCR' || property === 'processSpecialTags')
         parser[property] = !!data(2)
       else throw new Error('KAG property is read-only')

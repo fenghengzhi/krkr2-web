@@ -3,6 +3,7 @@ import { KagTagSyntaxError, lexTag, lowerKagName, type Attribute, type LexedTag 
 import { KagReference, integer, list, record, string, tagReferences, type Data, type RecordData } from './data.ts'
 import { TvpError } from '../system/tvp-error.ts'
 import { extractStorageName } from '../storage/public-path.ts'
+import { boundedEngineLog } from '../diagnostics/log.ts'
 
 export interface Effect {
   kind: string
@@ -95,6 +96,12 @@ export class KagParser {
   }
   private *callback(name: string, ...args: Data[]): Task {
     return yield* this.effect('callback', name, args)
+  }
+  private *log(message: string, state?: TagState): Task {
+    const text = boundedEngineLog(message)
+    // endmacro is still the live control tag when its observer runs.
+    if (state) return yield* this.tagEffect(state, 'log', text)
+    return yield* this.effect('log', text)
   }
   private *text(value: Data): Task<string> {
     return value instanceof KagReference
@@ -205,8 +212,13 @@ export class KagParser {
       this.storageName = name
       this.storageShortName = extractStorageName(name, this.archiveDelimiter)
     }
-    if (loaded && this.debugLevel >= 1) yield* this.effect('log', `Scenario loaded : ${name}`)
-    yield* this.callback('onScenarioLoaded', name)
+    // Stock selects the pair at once. A handler can change debugLevel or
+    // load another chapter between the separator and onScenarioLoaded.
+    if (loaded && this.debugLevel >= 1) {
+      yield* this.log('='.repeat(80))
+      yield* this.log(`Scenario loaded : ${name}`)
+    }
+    yield* this.callback('onScenarioLoaded', this.curStorage)
     return
   }
   *goToLabel(name: string): Task {
@@ -216,6 +228,10 @@ export class KagParser {
     this.curPos = 0
     this.usingLineBuffer = false
     this.curLabel = this.scenario.label(this.curLine)
+    if (this.debugLevel >= 1) {
+      yield* this.log('- '.repeat(40))
+      yield* this.log(`${this.storageShortName} : jumped to : ${name}`)
+    }
     yield* this.breakCondition()
   }
   private *goTo(storage: Data, target: Data): Task {
@@ -224,12 +240,15 @@ export class KagParser {
     return
   }
   *callLabel(name: string): Task {
-    this.pushCall()
+    yield* this.pushCall()
     yield* this.goToLabel(name)
     return
   }
-  private pushCall(): void {
+  private *pushCall(): Task {
+    if (this.debugLevel >= 2)
+      yield* this.log(`${this.storageShortName} : call stack depth before calling : ${this.calls.length}`)
     if (this.calls.length >= 4096) throw new Error('KAG call stack budget exceeded')
+    this.scenario?.ensureLabelCache()
     let line = this.curLine - 1,
       label = ''
     while (line >= 0) {
@@ -250,6 +269,13 @@ export class KagParser {
       ...this.conditions(),
     })
     this.macroBase = this.macroDepth
+    return
+  }
+  private requireCaller(frame: RecordData): Scenario {
+    // A logger or a chapter callback can replace the stack. Never apply the
+    // original return position to a replacement call or pop that new call.
+    if (!this.scenario || this.calls.at(-1) !== frame) throw new TvpError('TVPKAGReturnLostSync')
+    return this.scenario
   }
   private *popCall(storage: Data, target: Data): Task {
     const frame = this.calls.at(-1)
@@ -259,28 +285,34 @@ export class KagParser {
     if (string(storage) || string(target)) yield* this.goTo(storage, target)
     else {
       yield* this.loadScenario(string(frame.storage))
+      this.requireCaller(frame)
       yield* this.goToLabel(string(frame.label))
+      const { lines } = this.requireCaller(frame)
       this.curLine += integer(frame.offset)
-      if (
-        this.curLine > this.scenario!.lines.length ||
-        (this.curLine < this.scenario!.lines.length &&
-          this.scenario!.lines[this.curLine] !== frame.orgLineStr)
-      )
+      if (this.curLine > lines.length ||
+          (this.curLine < lines.length && lines[this.curLine] !== frame.orgLineStr))
         throw new TvpError('TVPKAGReturnLostSync')
       this.curPos = integer(frame.pos)
       if (frame.lineBufferUsing) {
         this.lineBuffer = string(frame.lineBuffer)
         this.lineText = this.lineBuffer
         this.usingLineBuffer = true
-      } else if (this.curLine < this.scenario!.lines.length) {
-        this.lineText = this.scenario!.lines[this.curLine]!
+      } else if (this.curLine < lines.length) {
+        this.lineText = lines[this.curLine]!
         this.usingLineBuffer = false
       }
       this.restoreConditions(frame)
+      if (this.debugLevel >= 1) {
+        const label = string(frame.label) || '(start)'
+        yield* this.log(`${this.storageShortName} : returned to : ${label} line offset ${integer(frame.offset)}`)
+      }
     }
+    this.requireCaller(frame)
     this.macroBase = integer(frame.macroArgStackBase)
     this.calls.pop()
     yield* this.callback('onAfterReturn')
+    if (this.debugLevel >= 2)
+      yield* this.log(`${this.storageShortName} : call stack depth after returning : ${this.calls.length}`)
     return
   }
   *clearCallStack(): Task {
@@ -345,6 +377,7 @@ export class KagParser {
   }
 
   private *skipLines(): Task {
+    this.scenario?.ensureLabelCache()
     let work = 0
     while (this.scenario && this.curLine < this.scenario.lines.length) {
       if (++work % 1024 === 0) yield* this.effect('yield')
@@ -389,7 +422,9 @@ export class KagParser {
       }
       this.lineText = source
       this.usingLineBuffer = false
-      return true
+      if (this.debugLevel >= 2)
+        yield* this.log(`${this.storageShortName} : ${source}`)
+      return !!this.scenario
     }
     return false
   }
@@ -560,6 +595,8 @@ export class KagParser {
           // can read the live endmacro tag, reenter the parser, or throw.
           const { name, source: body } = this.recording
           this.recording = undefined
+          if (this.debugLevel >= 2)
+            yield* this.log(`macro : ${name} : ${body}`, state)
           yield* this.tagEffect(state, 'setMacro', name, body + '[macropop]')
           clearPublishedTag = true
         }
@@ -643,7 +680,7 @@ export class KagParser {
           else {
             // Jump restarts parsing without consuming the old tag; call
             // first advances the live cursor and captures that return point.
-            if (kind === 'call') { this.advance(token); this.pushCall() }
+            if (kind === 'call') { this.advance(token); yield* this.pushCall() }
             yield* this.goTo(storage, target)
           }
           // Native goto parse_start checks EOF/no scenario before interrupt.

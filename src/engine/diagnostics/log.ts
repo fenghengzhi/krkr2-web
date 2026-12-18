@@ -20,6 +20,12 @@ const filename = 'krkr.console.log',
   maxFile = 16 * 1024 * 1024,
   maxPending = 32 * 1024 * 1024
 
+// Engine-generated diagnostics can contain entire scenario lines or macros.
+// Limit the diagnostic only. Script calls to Debug.message still check size.
+export function boundedEngineLog(text: string): string {
+  return text.length <= maxLine ? text : text.slice(0, maxLine - 10) + '…[日志截断]'
+}
+
 /** Engine-owned history and batched UTF-16LE files; independent of DOM and VM. */
 export class DebugLog {
   logToFileOnError = true

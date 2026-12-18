@@ -17,7 +17,7 @@ export class Scenario {
     this.lines = source.split(/\r\n|\r|\n/).map((line) => line.replace(/^\t+/, ''))
     if (this.lines.at(-1) === '') this.lines.pop()
   }
-  private index(): void {
+  ensureLabelCache(): void {
     if (this.labels) return
     const labels = new Map<string, number>(), counts = new Map<string, number>()
     let previous = ''
@@ -40,11 +40,11 @@ export class Scenario {
     this.labels = labels
   }
   label(line: number): string {
-    this.index()
+    this.ensureLabelCache()
     return this.aliases[line] ?? ''
   }
   find(label: string): number {
-    this.index()
+    this.ensureLabelCache()
     const line = this.labels!.get(label)
     if (line === undefined) throw new TvpError('TVPKAGLabelNotFound', [this.name, label])
     return line

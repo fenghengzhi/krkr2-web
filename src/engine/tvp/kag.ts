@@ -82,6 +82,7 @@ class KAGParser {
       var token = operation.token, a = operation.args, result = void;
       try {
         switch(operation.kind) {
+          case "log": global.__host("Debug.message",a[0]);break;
           case "clearTag":
             // The preceding tag's temporary bridge copies are no longer
             // needed. Drop them before its real Dictionary releases fields.
@@ -96,7 +97,8 @@ class KAGParser {
             if(tagOperation=="eval"){
               result=Scripts.eval(tagArgs[0],tagArgs[2],tagArgs[3],global);
               if(tagArgs[1])result=!!result;else if(result!==void)result=string(result);
-            }else if(tagOperation=="params")result=__kagEncodeParams(references);
+            }else if(tagOperation=="log")global.__host("Debug.message",tagArgs[0]);
+            else if(tagOperation=="params")result=__kagEncodeParams(references);
             else if(tagOperation=="param")result=__kagReadParam(references,tagArgs[0]);
             else if(tagOperation=="get")result=__kagEncodeValue(references,__kagTag[tagArgs[0]]);
             else if(tagOperation=="set"){
@@ -183,9 +185,18 @@ class KAGParser {
     return method=="getNextTag" && operation.value!==void
       ? __kagResolveTag(operation.value,references,operation.references) : operation.value;
   }
-  function loadScenario(name) { __kagRun("loadScenario", string(name)); }
-  function goToLabel(name) { __kagRun("goToLabel", string(name)); }
-  function callLabel(name) { __kagRun("callLabel", string(name)); }
+  function loadScenario(args*) {
+    if(!args.count)__host("KAG.missingArguments",__kagId);
+    __kagRun("loadScenario",string(&args[0]));
+  }
+  function goToLabel(args*) {
+    if(!args.count)__host("KAG.missingArguments",__kagId);
+    __kagRun("goToLabel",string(&args[0]));
+  }
+  function callLabel(args*) {
+    if(!args.count)__host("KAG.missingArguments",__kagId);
+    __kagRun("callLabel",string(&args[0]));
+  }
   function __kagClearParams() {
     __kagParams.clear(); __kagParamNames.clear(); __kagParamDepth=0;
   }
@@ -219,7 +230,9 @@ class KAGParser {
     result.macros=macros;result.macroArgs=params;
     return result;
   }
-  function restore(data) {
+  function restore(args*) {
+    if(!args.count)__host("KAG.missingArguments",__kagId);
+    var data=&args[0];
     // Native applies optional macros before inspecting macroArgs, including
     // when a later malformed-save error is raised. Omitted macros keep them.
     var macros=__host("KAG.readBookmarkField",data,"macros");
@@ -249,11 +262,12 @@ class KAGParser {
     shape.macroArgs=params;
     return shape;
   }
-  function assign(parser) {
-    if(!(parser instanceof "KAGParser")) {
-      if(typeof parser=="Object") __host("KAG.invalidAssign", __kagId);
-      throw new Exception("Expected a KAGParser");
-    }
+  function assign(args*) {
+    if(!args.count)__host("KAG.missingArguments",__kagId);
+    // Stock takes the closure's object, ignoring the bound receiver. This
+    // also performs TJS's own object conversion before the class check.
+    var parser=(&args[0]) incontextof null;
+    if(!(parser instanceof "KAGParser")) __host("KAG.invalidAssign", __kagId);
     __host("KAG.assign", __kagId, parser.__kagId);
     (Dictionary.assign incontextof __kagMacros)(parser.__kagMacros);
     __kagClearParams();

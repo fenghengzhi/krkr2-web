@@ -15,7 +15,7 @@ import { mapTextStreamError } from './system/text-stream-error.ts'
 import type { TvpMessageId } from './system/tvp-message-ids.ts'
 import { scriptEncoding, ScriptTextEncoding, type ScriptEncoding } from './script/text-encoding.ts'
 import { debugBridge } from './tvp/debug.ts'
-import { DebugLog } from './diagnostics/log.ts'
+import { boundedEngineLog, DebugLog } from './diagnostics/log.ts'
 import { DebugPanels, type DebugPanel, type DebugVisibility } from './diagnostics/panels.ts'
 import { DebugService } from './diagnostics/service.ts'
 import { WindowSystemShortcuts } from './input/system-shortcuts.ts'
@@ -695,7 +695,13 @@ export class EngineSession {
     this.kag = new KagService(
       async (name) =>
         this.withTextError(name, async () => this.deps.readText(await this.readResource(name), '', this.textEncoding.codec)),
-      (text) => this.log(text),
+      (text) => {
+        // A KAG observer runs on the parser's original script stack. Keep the
+        // common case and nested logs local when no handler can be called.
+        if (this.debug?.listening && !this.debug.delivering) return false
+        this.diagnostics.capture(text)
+        return true
+      },
       () => this.paths.delimiter,
     )
     this.control.onCancel(() => {
@@ -1571,9 +1577,7 @@ export class EngineSession {
   private recordFailure(error: unknown): void {
     const text = this.errorText(error)
     try {
-      const bounded =
-        text.length <= 256 * 1024 ? text : text.slice(0, 256 * 1024 - 10) + '…[日志截断]'
-      this.diagnostics.capture(bounded, 'error')
+      this.diagnostics.capture(boundedEngineLog(text), 'error')
       this.diagnostics.error()
     } catch (loggingError) {
       this.deps.event({ type: 'log', level: 'error', text })
