@@ -113,6 +113,19 @@ jobs:
       - name: Record current compatibility inventory and missing results
         if: always()
         run: node tests/probes/compatibility-inventory.mjs out/verification/compatibility "${{ matrix.browser }}" 2>&1 | tee out/ci/compatibility-inventory.log
+      # A later batch can retrieve the per-case inventory without fetching
+      # every recording. Always retain the full evidence separately below.
+      - name: Publish the case inventory for the next batch
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: always()
+        with:
+          name: inventory-compatibility-${{ matrix.browser }}
+          path: |
+            out/ci/build-info.json
+            out/ci/compatibility-inventory.log
+            out/ci/typecheck.log
+            out/verification/compatibility/current-inventory.json
+          retention-days: 90
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         if: always()
         with:

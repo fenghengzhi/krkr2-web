@@ -1,8 +1,18 @@
 import { test, expect } from '../helpers/library-browser.ts'
 import { cddaLibraryGame } from '../helpers/cdda-library.ts'
 import { readScreenshotPng } from '../helpers/screenshot-png.ts'
+import { streamPcmReservation, streamRequestsPerVoice } from '../../src/engine/media/stream-pcm.ts'
 import { observeNativePhaseMixer, openPhaseCapture, closePhaseCapture, beginPhaseCapture, endPhaseCapture,
-  attachPhaseCapture } from '../helpers/web-phase-vocoder.ts'
+  attachPhaseCapture, nativePhasePosition } from '../helpers/web-phase-vocoder.ts'
+
+function longestSilence(channel: number[]) {
+  let run = 0, longest = 0
+  for (const sample of channel) {
+    run = sample === 0 ? run + 1 : 0
+    longest = Math.max(longest, run)
+  }
+  return longest
+}
 
 for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
   test(`${backend}/${binary ? 'bytecode' : 'source'}: player disc bindings survive library refresh and editable mappings select the actual CUE audio`, async ({ page }, info) => {
@@ -52,16 +62,39 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
       if (await page.locator('#sound-toggle').textContent() === '开启声音') await page.locator('#sound-toggle').click()
       await expect(page.locator('#sound-status')).toHaveText('声音已开启。')
       if (!capturing) { await openPhaseCapture(page); capturing = true }
-      await beginPhaseCapture(page, 0.5)
-      const capture = await endPhaseCapture(page), metrics = await attachPhaseCapture(info, name, capture, { expectedHz: hz })
-      expect(metrics).toHaveLength(2)
-      for (const channel of metrics) {
-        expect(channel.nonfinite).toBe(0)
-        expect(channel.rms).toBeGreaterThan(0.1)
-        expect(channel.spectrum.count).toBe(8192)
-        expect(Math.abs(channel.spectrum.peakHz - hz)).toBeLessThanOrEqual(1)
+      // Keep the original half-second measurement. After reload also tap
+      // the running two-second track for more than one complete revolution.
+      for (const seconds of name === 'library-disc-d' ? [0.5, 2.25] : [0.5]) {
+        const before = seconds > 2 ? await nativePhasePosition(page) : undefined,
+          label = before ? `${name}-loop` : name
+        await beginPhaseCapture(page, seconds, { positionVoiceOnComplete: before?.snapshot.id })
+        const capture = await endPhaseCapture(page), silentFrames = capture.channels.map(longestSilence),
+          metrics = await attachPhaseCapture(info, label, capture, { expectedHz: hz, before, silentFrames })
+        observations.push({ name: label, hz, metrics, silentFrames })
+        expect(metrics).toHaveLength(2)
+        for (const channel of metrics) {
+          expect(channel.nonfinite).toBe(0)
+          expect(channel.rms).toBeGreaterThan(0.1)
+          expect(channel.spectrum.count).toBe(8192)
+          expect(Math.abs(channel.spectrum.peakHz - hz)).toBeLessThanOrEqual(1)
+        }
+        if (!before) continue
+        for (const channel of capture.channels) expect(channel).toHaveLength(Math.ceil(capture.sampleRate * seconds))
+        // The generated sine can cross zero, but has no silent sectors.
+        expect(Math.max(...silentFrames)).toBeLessThan(16)
+        const after = capture.completionPosition?.observation?.snapshot
+        expect(after).toMatchObject({ id: before.snapshot.id, epoch: before.snapshot.epoch, status: 'play',
+          looping: true, sampleRate: 44100, sampleCount: 88200, channels: 2 })
+        expect(after!.position).toBeGreaterThanOrEqual(0)
+        expect(after!.position).toBeLessThanOrEqual(after!.sampleCount)
+        const stats = capture.events.flatMap(({ message }) => message.type === 'stats' ? [message] : [])
+        expect(stats.length).toBeGreaterThan(0)
+        for (const sample of stats) {
+          expect(sample.streamVoices).toBe(1)
+          expect(sample.streamPending).toBeLessThanOrEqual(streamRequestsPerVoice)
+          expect(sample.streamBytes).toBeLessThanOrEqual(streamPcmReservation(2))
+        }
       }
-      observations.push({ name, hz, metrics })
     }
     const closeCapture = async () => {
       if (capturing) {

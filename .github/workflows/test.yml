@@ -1355,7 +1355,13 @@ jobs:
             tests/conformance/cdda-speaker-layout.test.ts tests/integration/cdda-speaker-layout.test.ts \
             tests/conformance/wave-speakers.test.ts tests/conformance/wave-speaker-mask.test.ts \
             tests/conformance/wave-output.test.ts tests/conformance/wave-quad.test.ts \
-            tests/conformance/cdda.test.ts | tee out/ci/game-cd-speaker-layout.tap
+            tests/conformance/cdda.test.ts tests/conformance/loop-prefetch.test.ts | tee out/ci/game-cd-speaker-layout.tap
+      - name: Check portable TJS decimal conversion against x86 extended precision
+        if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
+        run: |
+          c++ -std=c++20 -O2 -g -fsanitize=undefined -fno-sanitize-recover=all \
+            -Ithird_party/tjs2 tests/native/tjs-decimals.cpp -o out/ci/game-decimal-native
+          out/ci/game-decimal-native 2>&1 | tee out/ci/game-decimal-native.log
       - name: Check full-width route flags in scripts, compiled games and saved KAG chapters
         if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
         run: |
@@ -1613,6 +1619,7 @@ jobs:
           path: |
             out/ci/build-info.json
             out/ci/game-*.tap
+            out/ci/game-decimal-native.log
             out/ci/nero-reference/readback.json
             out/ci/nero-reference/readback.log
             out/ci/vorbis-speakers/

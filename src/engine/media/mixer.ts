@@ -999,41 +999,46 @@ export class AudioMixer {
     // (including interpolation and loop neighbors) through its preflight.
     if (stream.preparingPlaybackSeek(voice.clock, position, voice.settings.looping)) return
     const first = Math.floor(position / streamPageFrames) * streamPageFrames,
-      // Once output is advancing, count Wave's horizon from the current
-      // sample. The prefix of a partly played page is already spent. Initial
-      // speculative reads stay page-aligned so a pending seek gets priority.
-      spent = rolling && voice.kind === 'wave' ? position - first : 0,
-      // WaveImpl L2 defaults to 1000 ms. Ordinary sequential Wave
-      // playback can fill that physical window ahead of time without running
-      // SLI decisions or filters. Virtual CD tracks use the same Web buffering
-      // window: three pages at 44.1 kHz leave only ~186 ms for the next decode,
-      // shorter than the observed MP3 seek-recovery read. This is not an MCI
-      // device-buffer claim. Keep the old minimum and existing bounded
-      // cache/4-request admission; do not issue a whole-file decode job.
-      // On a cold cursor, reserve one of the four slots for a superseding
-      // seek. The rolling window grows once the current page is resident.
-      pages = !stream.ready(position, 1) ? streamRequestsPerVoice - 1 :
-        (voice.kind === 'wave' || voice.kind === 'cdda') && sequential
-        // A whole-track loop also warms its first two pages below. At high
-        // rates, keep both ends within the same sixteen-page reservation.
-        ? Math.min(streamPagesPerVoice - (voice.settings.looping ? 2 : 1),
-          Math.max(3, Math.ceil((spent + wavePrefetchFrames(voice.settings, stream.asset.sampleRate)) / streamPageFrames))) : 3,
-      end = Math.min(stream.asset.sampleCount, first + pages * streamPageFrames)
-    // A public seek near a page end needs its following PCM before the first
-    // output quantum, not only after that quantum has already starved. Keep
-    // the selected horizon and four outstanding-request limit.
-    // Filtered sources own their decode-ahead/control boundaries separately.
-    const link = this.link(voice),
+      link = this.link(voice),
       boundary = link?.from ?? stream.asset.sampleCount,
-      target = link?.to ?? (voice.settings.looping ? 0 : undefined)
-    stream.ready(position, Math.max(0, Math.min(end, Math.floor(boundary) + 2) - position))
-    if (target !== undefined && boundary >= position && boundary <= end) {
-      // Only an already selected jump is warmed. No flag expression, label,
-      // audible cursor or event is executed ahead of time. Avoid filling the
-      // abandoned source tail instead of the next phrase at a hard SLI link.
-      const targetPage = Math.floor(target / streamPageFrames) * streamPageFrames
-      stream.ready(targetPage, 2 * streamPageFrames)
+      target = link?.to ?? (voice.settings.looping ? 0 : undefined),
+      // A single hard backward link has just one possible next phrase.
+      // Do not speculate through flags, smooth links, filters or chains of
+      // links. Keep the existing short warmup on a public seek or play.
+      fixedLoop = rolling && voice.kind === 'wave' && !voice.sourcePipeline &&
+        stream.asset.loops.links.length === 1 && link?.condition === 'no' && link.to < link.from,
+      buffered = fixedLoop || (sequential && (voice.kind === 'wave' || voice.kind === 'cdda')),
+      // WaveImpl L2 defaults to 1000 ms. Use the same Web buffering window
+      // for CD audio, without assuming a physical MCI device buffer size.
+      horizon = buffered ? wavePrefetchFrames(voice.settings, stream.asset.sampleRate) : 0,
+      spent = rolling && buffered ? position - first : 0,
+      // Leave one request for a superseding seek at a cold cursor and
+      // two cache pages for the target at a warm looping cursor.
+      warm = stream.ready(position, 1),
+      pages = !warm ? streamRequestsPerVoice - 1 : buffered
+        ? Math.min(streamPagesPerVoice - (target !== undefined ? 2 : 1),
+          Math.max(3, Math.ceil((spent + horizon) / streamPageFrames))) : 3,
+      end = Math.min(stream.asset.sampleCount, first + pages * streamPageFrames),
+      // Preflight needs interpolation neighbours at an interior jump.
+      tailEnd = Math.min(end, Math.floor(boundary) + 2)
+    stream.ready(position, Math.max(0, tailEnd - position))
+    if (target === undefined || boundary < position || boundary > end) return
+
+    // Keep two pages for an already selected jump, but do not let a
+    // one-second queue collapse to 8192 frames on every repeat. Spend
+    // unused time at the loop head without touching the audible cursor.
+    const targetPage = Math.floor(target / streamPageFrames) * streamPageFrames
+    let head = 2 * streamPageFrames
+    if (rolling && warm && buffered) {
+      // Count the partial last page and the unplayed prefix of an
+      // unaligned target. Both ranges must fit the same 16-page cache.
+      const tailPages = Math.max(1, Math.ceil((tailEnd - first) / streamPageFrames)),
+        room = (streamPagesPerVoice - tailPages) * streamPageFrames,
+        needed = horizon - (boundary - position) + (target - targetPage)
+      head = Math.min(room, Math.max(head, Math.ceil(needed)))
+      if (fixedLoop) head = Math.min(head, Math.floor(boundary) + 2 - targetPage)
     }
+    stream.ready(targetPage, head)
   }
   private prepareStreamSample(voice: Voice, step: number): boolean | 'waiting' {
     const position = voice.settings.position, link = this.link(voice),

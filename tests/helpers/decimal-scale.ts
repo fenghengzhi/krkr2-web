@@ -88,3 +88,38 @@ function decimalFrontierObserve(prefix){
     [${decimalFrontierCases.map(row => JSON.stringify(row.token)).join(',')}]);
 }
 `
+
+// Independent inputs for the Windows player. Below the top exponent use
+// midpoints with odd lower neighbours. At the top use the exact grid lines
+// where a cast to nearest and a discarded fraction can give different bits.
+function roundingCases() {
+  const rows: { group: string; token: string }[] = []
+  for (const [power, offset] of [[1020, 0n], [1022, 1n << 50n], [1023, 1n << 47n],
+    [1023, (1n << 51n) + (1n << 48n)]] as const) {
+    const step = 1n << BigInt(power - 52)
+    for (const distance of [9n, 11n, 17n, 23n, 51n, 97n]) {
+      const index = (1n << 52n) + offset + distance
+      const target = index * step + (power === 1023 ? 0n : step / 2n)
+      const order = target.toString().length - 1
+      const base = target / 10n ** BigInt(order - 18)
+      for (const delta of [-1n, 0n, 1n]) {
+        const digits = (base + delta).toString(), group = `binary-${power}/${index}/${delta}`
+        for (const token of [
+          `${digits[0]}.${digits.slice(1)}e${order}`,
+          `-${digits}.0E+${order - 18}`,
+          `0.0${digits}0e${order + 2}`,
+          `0.0${digits}9e${order + 2}`,
+        ]) rows.push({ group, token })
+      }
+    }
+  }
+  return rows
+}
+
+export const decimalRoundingCases = roundingCases()
+export const decimalRoundingSource = `
+function decimalRoundingObserve(prefix){
+  return decimalSave(prefix+"rounding-",[${decimalRoundingCases.map(row => row.token).join(',')}],
+    [${decimalRoundingCases.map(row => JSON.stringify(row.token)).join(',')}]);
+}
+`

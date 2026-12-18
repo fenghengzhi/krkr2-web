@@ -6,6 +6,8 @@
 
 当前已跑通真实 TJS 脚本、异步资源读取、XP3/ZIP、图层/像素、浏览器文字、KAGParser、输入/焦点/模态、计时调度、菜单、Wave/MIDI 声音和 MP4 视频。图形部分包含 26 种像素运算、子树透明度、三种内置转场、截图/缩放/仿射、BMP/PNG/TLG 存档与图像缓存；原有 KAG 已跑通对话/选择、历史记录、转场、缩略图保存和刷新读档。**完整图形与系统 API、流式媒体、旧视频编码及商业游戏兼容仍未完成。** 详细行为与限制见 [当前兼容范围](docs/compatibility/current.md)。
 
+第 253 批调整虚拟光盘和 Wave 配乐的循环预读，修订 TJS 极大十进制数的输入转换。改动待托管验证。[253 循环配乐、存档数值与历史结果](docs/decisions/253-loop-prefetch-and-decimal-boundaries.md)
+
 第 252 批增加旧式 ZIP 游戏和存档的读取，支持 Shrink、四种 Reduce 和 Implode。另修订片头暂停时切换视频轨的处理。改动待托管验证。[252 旧式 ZIP、书签与换轨](docs/decisions/252-legacy-zip-games.md)
 
 第 251 批扩展 MP4 过场影片选轨，可在切换配音和画面时保留内嵌文本字幕和章节。改动待托管验证。[251 多轨过场与章节](docs/decisions/251-mp4-timed-text.md)

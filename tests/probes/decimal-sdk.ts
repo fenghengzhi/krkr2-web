@@ -4,7 +4,8 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { decimalBoundaryBits, decimalBoundaryTokens, decimalCases, decimalPaths, decimalPoolExpected, decimalSource,
   decimalStockBits, doubleBits, savedRealBits } from '../helpers/decimal-reals.ts'
-import { decimalFrontierCases, decimalFrontierSource, decimalScaleCases, decimalScaleSource } from '../helpers/decimal-scale.ts'
+import { decimalFrontierCases, decimalFrontierSource, decimalRoundingCases, decimalRoundingSource,
+  decimalScaleCases, decimalScaleSource } from '../helpers/decimal-scale.ts'
 
 assert.equal(process.env.RUNNER_ENVIRONMENT, 'github-hosted')
 assert.equal(process.env.GITHUB_ACTIONS, 'true')
@@ -17,6 +18,7 @@ const script = sourceBytes(decimalSource)
 const sweeps = [
   { name: 'scale', observe: 'decimalScaleObserve', cases: decimalScaleCases, source: decimalScaleSource },
   { name: 'frontier', observe: 'decimalFrontierObserve', cases: decimalFrontierCases, source: decimalFrontierSource },
+  { name: 'rounding', observe: 'decimalRoundingObserve', cases: decimalRoundingCases, source: decimalRoundingSource },
 ]
 const startup = sourceBytes(`
 System.exitOnNoWindowStartup=false;
@@ -46,6 +48,7 @@ if (process.argv[2] === 'prepare') {
     sourceSha256: hash(script), startupSha256: hash(startup),
     scaleSha256: hash(sourceBytes(decimalScaleSource)), scaleCases: decimalScaleCases,
     frontierSha256: hash(sourceBytes(decimalFrontierSource)), frontierCases: decimalFrontierCases,
+    roundingSha256: hash(sourceBytes(decimalRoundingSource)), roundingCases: decimalRoundingCases,
     cases: decimalCases.map((r, i) => ({ id: r.id, token: r.token, string: 'text' in r ? r.text : r.token,
       bits: decimalStockBits[i], nearestBinary64: doubleBits(r.value) })), boundaryTokens: decimalBoundaryTokens })
 } else {
@@ -96,7 +99,7 @@ if (process.argv[2] === 'prepare') {
       sweepsComplete &&= reported
     }
     assert(complete, 'Incomplete original decimal or structured save observations')
-    assert(sweepsComplete, 'Incomplete original decimal scale or frontier observations')
+    assert(sweepsComplete, 'Incomplete original decimal sweep observations')
   } else if (process.argv[2] === 'web') {
     assert.equal(JSON.parse(readFileSync('out/ci/build-info.json', 'utf8')).commit, manifest.commit)
     const { headless } = await import('../helpers/headless.ts')
@@ -185,6 +188,6 @@ if (process.argv[2] === 'prepare') {
       sweepsComplete &&= matched
     }
     assert(complete, 'Original and Web decimal observations differ')
-    assert(sweepsComplete, 'Original and Web decimal scale or frontier observations differ')
+    assert(sweepsComplete, 'Original and Web decimal sweep observations differ')
   } else throw new Error('Expected prepare, native or web')
 }

@@ -104,6 +104,14 @@ function decimalPosition(saved){
 }
 decimalObserve(System.dataPath);
 decimalBoundaryObserve(System.dataPath);
+decimalSave(System.dataPath+"route-",
+ [4.494232837155791266e307,8.988465674311581035e307,9.550244778956053259e307,9.999999999999998113e307],
+ ["4.494232837155791266e307","8.988465674311581035e307","9.550244778956053259e307","9.999999999999998113e307"]);
+function decimalRoute(saved){
+ if(saved[0]!==0x1.0000000000002p1022 || saved[1]!==0x1.0000000000000p1023)return "missed midpoint";
+ if(saved[2]!==0x1.0FFFFFFFFFFFFp1023 || saved[3]!==0x1.1CCF385EBC89Ep1023)return "missed upper exponent";
+ return "chapter seven";
+}
 function decimalLimits(saved){
  var last=0x1.FFFFFFFFFFFFFp1023,previous=0x1.FFFFFFFFFFFFEp1023;
  return [int(saved[4]===previous),int(saved[6]===last),int(saved[7]===-previous),

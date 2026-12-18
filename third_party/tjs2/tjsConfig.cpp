@@ -632,7 +632,8 @@ namespace TJS {
     double TJS_strtod(const tjs_char *string, tjs_char **endPtr) {
         // The 2.32 lexer passes an extracted ASCII decimal token to wcstod.
         // TJS uses UTF-16 here while the Web toolchain uses 32-bit wchar_t.
-        // Use the matching narrow C-library conversion for this token.
+        // Let strtod delimit the token even when the upper two decimal
+        // orders need 2.32r2-compatible rounding of the consumed prefix.
         const tjs_char *last = string;
         while(*last && *last < 128)
             ++last;
