@@ -33,6 +33,7 @@ export type WebVideoLifetimeCase =
   | 'paused-overlay-recovery'
   | 'paused-layer-playback'
   | 'replace-silent-layer'
+  | 'refresh-rebuilt-layer'
   | 'close-rebuilt-layer'
   | 'reject-rebuilt-audio'
   | 'rebuilt-deadline'
@@ -86,9 +87,11 @@ export async function exerciseWebVideoLifetime(name: WebVideoLifetimeCase, bytes
     heldReceipts: Array<{ serial: number; event: VideoEvent & { type: 'frame' } }> = []
   const switchEvidence: unknown[] = [],
     playClocks: Array<{ element: HTMLMediaElement; position: number }> = []
-  const rebuilding = name === 'replace-silent-layer' || name === 'close-rebuilt-layer' ||
+  const refreshRebuilt = name === 'refresh-rebuilt-layer'
+  const rebuilding = name === 'replace-silent-layer' || refreshRebuilt || name === 'close-rebuilt-layer' ||
     name === 'reject-rebuilt-audio' || name === 'rebuilt-deadline'
   const stalled: { element?: HTMLVideoElement; rebuiltAt?: number; mutedClocks: number[] } = { mutedClocks: [] }
+  const refreshed: { clock: number; paused: boolean; muted: boolean; held: number }[] = []
   const partialIndex: { element?: HTMLMediaElement; reads: number; presented: boolean } = { reads: 0, presented: false }
   const opening = { reads: 0, writes: [] as number[], first: .166667 }
   const interior: { seconds: number; pending: number; width: number }[] = []
@@ -121,6 +124,8 @@ export async function exerciseWebVideoLifetime(name: WebVideoLifetimeCase, bytes
     originalDisconnect.call(this)
   }
   HTMLVideoElement.prototype.requestVideoFrameCallback = function (callback) {
+    if (refreshRebuilt && connected === 2 && !this.paused)
+      refreshed.push({ clock: this.currentTime, paused: this.paused, muted: this.muted, held: held.size })
     const id = originalRequest.call(this, (now, metadata) => {
       if (partialIndex.element === this) partialIndex.presented = true
       const surface = this.closest<HTMLElement>('.video-presentation-surface')
@@ -155,7 +160,13 @@ export async function exerciseWebVideoLifetime(name: WebVideoLifetimeCase, bytes
       if (name === 'switch-pause-clock' || name === 'switch-audio-duration' || name === 'switch-opening-clock') element.muted = true
       audio.add(element)
       connected++
-      if (rebuilding && stalled.element) stalled.rebuiltAt = performance.now()
+      if (rebuilding && stalled.element) {
+        stalled.rebuiltAt = performance.now()
+        if (refreshRebuilt && element instanceof HTMLVideoElement) {
+          const quality = element.getVideoPlaybackQuality.bind(element)
+          element.getVideoPlaybackQuality = () => element.paused ? { ...quality(), totalVideoFrames: 0 } : quality()
+        }
+      }
       if (rebuilding && (name === 'reject-rebuilt-audio' ? connected === 2 : connected === 1)) {
         if (!(element instanceof HTMLVideoElement)) throw new Error('Expected a video decoder')
         stalled.element = element
@@ -361,7 +372,29 @@ export async function exerciseWebVideoLifetime(name: WebVideoLifetimeCase, bytes
         check(!settled && held.size === 1, 'A late callback on the discarded element completed the new opening')
         const [id, actual] = [...held.entries()][0]!
         switchEvidence.push({ original, clocks: stalled.mutedClocks, stale: stale.metadata, fresh: actual.metadata })
-        if (name === 'replace-silent-layer') {
+        if (refreshRebuilt) {
+          await until(() => refreshed.length > 0 && held.size === 1)
+          const [movingId, moving] = [...held.entries()][0]!
+          check(movingId !== id && moving.metadata.mediaTime > 0 &&
+            moving.metadata.presentedFrames > actual.metadata.presentedFrames &&
+            refreshed.length === 1 && refreshed[0]!.clock >= .75 && refreshed[0]!.muted &&
+            !refreshed[0]!.paused && !refreshed[0]!.held && next.muted && !next.paused && gain.volume === 0 &&
+            connected === 2 && createdUrls === 1 && cancelledFrames === 2,
+          'The replacement was not rearmed while playing privately')
+          actual.callback(actual.now, actual.metadata)
+          await new Promise<void>(resolve => setTimeout(resolve, 30))
+          check(!settled && held.size === 1, 'A late paused callback completed the refreshed opening')
+          holdFrames = false
+          frames.delete(movingId); held.delete(movingId)
+          moving.callback(moving.now, moving.metadata)
+          const opened = await loading, picture = read(next)
+          check(opened.snapshot?.position === 0 && next.paused && !next.muted && next.currentTime === 0 &&
+            !next.seeking && !held.size && !frames.size && gain.volume === settings.audioVolume &&
+            before.every((value, i) => value === picture[i]) && picture[3] === 255 &&
+            !document.querySelector('.video-presentation-surface'),
+          'Moving refresh did not restore the original opening')
+          switchEvidence.push({ refreshed, moving: moving.metadata, comparedBytes: picture.length })
+        } else if (name === 'replace-silent-layer') {
           holdFrames = false
           frames.delete(id); held.delete(id)
           actual.callback(actual.now, actual.metadata)

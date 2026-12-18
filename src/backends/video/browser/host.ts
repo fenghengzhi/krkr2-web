@@ -98,6 +98,7 @@ interface VideoStage {
 interface FirstFrameWait {
   expire?: () => void
   discarded?: SilentProgress
+  rearmed?: SilentProgress
 }
 class UnpresentedWarmup extends Error {
   constructor(readonly progress: SilentProgress) { super('Muted video advanced without a first presentation') }
@@ -193,7 +194,7 @@ export class WebVideoHost {
         const callback = release
         release = undefined
         return callback
-      })
+      }, message.selectionMetadata)
         .finally(() => release?.())
         .then(
           (result) =>
@@ -1182,7 +1183,7 @@ export class WebVideoHost {
               independentTime: element.dataset.presentedTime, independentFrames: element.dataset.presentedFrames,
               initialSampleSeek, holdingInitialClock, waitedForOpening, replacementSeconds,
               recoveryStarted: recovered, recoveryReplayed: movie.firstFrameRecovery?.replayed,
-              discardedWarmup: opening.discarded,
+              discardedWarmup: opening.discarded, rearmedWarmup: opening.rearmed,
               autoplayDenied: movie.firstFrameRecovery?.denied,
               quality: quality && { total: quality.totalVideoFrames, dropped: quality.droppedVideoFrames,
                 creationTime: quality.creationTime } }
@@ -1248,8 +1249,24 @@ export class WebVideoHost {
                   ensurePrivatePresentation()
                   restoreTime ??= element.currentTime
                   recovered = true
-                  if (privateOpening && !opening.discarded)
-                    stopWatching = watchSilentProgress(element, allowed, (progress) => done(new UnpresentedWarmup(progress)))
+                  if (privateOpening) stopWatching = watchSilentProgress(element, allowed, progress => {
+                    if (!opening.discarded) return done(new UnpresentedWarmup(progress))
+                    // The replacement is also running without a presentation.
+                    // Give the pending registration the next paint, then arm
+                    // once on the moving decoder. Neither the refresh nor the
+                    // playback counter can complete the open.
+                    const attempt = registration
+                    const paint = window.requestAnimationFrame(() => {
+                      if (!allowed() || attempt !== registration || element.paused || element.ended ||
+                          element.error || element.seeking || !element.muted || element.readyState < 2 ||
+                          !element.isConnected || element.currentTime < progress.to) return
+                      try {
+                        opening.rearmed = progress
+                        requestPresentation()
+                      } catch (error) { done(error) }
+                    })
+                    stopWatching = () => window.cancelAnimationFrame(paint)
+                  })
                 },
                 failed: done,
               })
@@ -1590,7 +1607,8 @@ export class WebVideoHost {
       movie.mixerMetadata = { width: movie.element.videoWidth, height: movie.element.videoHeight, timeline: movie.timeline }
     return skippedRestore
   }
-  private async open(command: Extract<VideoCommand, { op: 'open' }>, takeRelease?: () => (() => void) | undefined): Promise<VideoResult> {
+  private async open(command: Extract<VideoCommand, { op: 'open' }>, takeRelease?: () => (() => void) | undefined,
+    selectionMetadata?: VideoRequest['selectionMetadata']): Promise<VideoResult> {
     const windowId = command.windowId ?? 0
     if (this.retiredWindows.has(windowId)) throw new Error('Video Window is closed')
     if (!Number.isSafeInteger(windowId) || windowId < 0)
@@ -1614,7 +1632,7 @@ export class WebVideoHost {
             ? 'video/mp4'
             : ''
     const timeline = command.timeline && selectVideoTimeline(command.timeline, command.settings.enabledVideoStream),
-      source = this.encoded.source(command.bytes, takeRelease),
+      source = this.encoded.source(command.bytes, takeRelease, selectionMetadata),
       stage: VideoStage = { id: command.id, epoch: command.epoch, windowId, source, abort: new AbortController(), disposed: false },
       selected = Math.max(0, command.settings.enabledAudioStream)
     this.stages.set(stage.id, stage)
@@ -1850,7 +1868,8 @@ export class WebVideoHost {
       this.retainedFrameBytes -= reserved
     }
   }
-  private async command(command: VideoCommand, takeRelease?: () => (() => void) | undefined): Promise<VideoResult> {
+  private async command(command: VideoCommand, takeRelease?: () => (() => void) | undefined,
+    selectionMetadata?: VideoRequest['selectionMetadata']): Promise<VideoResult> {
     if (command.op === 'shutdown') {
       await this.close()
       return { events: [] }
@@ -1876,7 +1895,7 @@ export class WebVideoHost {
       this.applyPause()
       return { events: [] }
     }
-    if (command.op === 'open') return this.open(command, takeRelease)
+    if (command.op === 'open') return this.open(command, takeRelease, selectionMetadata)
     if (command.op === 'close') {
       const movie = this.movies.get(command.id), stage = this.stages.get(command.id)
       if ((movie && command.epoch < movie.epoch) || (stage && command.epoch < stage.epoch)) return { events: [] }

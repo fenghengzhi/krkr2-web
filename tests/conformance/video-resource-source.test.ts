@@ -8,6 +8,7 @@ import { BlobSource, inflate } from '../../src/backends/files/blob-source.ts'
 import { importSources } from '../../src/backends/files/import-resources.ts'
 import { prepareVideoBlob } from '../../src/backends/files/video-source.ts'
 import { TemporaryMovieFiles } from '../../src/backends/files/temporary-movies.ts'
+import { VideoEncodedResources } from '../../src/backends/video/browser/encoded-source.ts'
 import { PortVideoBackend } from '../../src/backends/video/port-backend.ts'
 import { PausableTimeouts } from '../../src/backends/shared/pausable-timeouts.ts'
 import { ExecutionCancelled } from '../../src/engine/scheduler/control.ts'
@@ -15,7 +16,9 @@ import { openResourceSource } from '../../src/engine/storage/resource-source.ts'
 import { MAX_RESOURCE_BYTES, type Resource } from '../../src/engine/ports/storage.ts'
 import { defaultVideoSettings, videoSourceLimits, type VideoCommand, type VideoSourceControl } from '../../src/engine/ports/video.ts'
 import type { VideoRequest } from '../../src/protocol/video.ts'
-import { readVideoTimeline, readVideoTimelineBlob } from '../../src/formats/video/mp4.ts'
+import { readVideoTimeline, readVideoTimelineBlob, selectVideoTimeline } from '../../src/formats/video/mp4.ts'
+import { selectMp4Tracks } from '../../src/formats/video/mp4-audio.ts'
+import { mp4MetadataSource, type Mp4Metadata } from '../../src/formats/video/mp4-source.ts'
 import { readXp3 } from '../../src/formats/xp3/archive.ts'
 import { readZip } from '../../src/formats/zip/archive.ts'
 import { xp3Fixture, embedXp3 } from '../helpers/xp3-fixtures.ts'
@@ -251,6 +254,7 @@ test('a real Blob crosses the video port with its exact metadata, bytes and buff
         assert.equal(command.bytes.buffered, !borrowed)
         assert.deepEqual(new Uint8Array(await command.bytes.blob.arrayBuffer()), bytes)
         assert.deepEqual(command.timeline, await readVideoTimeline(bytes))
+        assert.equal(f.requests.at(-1)!.selectionMetadata, undefined, 'One audio and one video track need no selection index')
       } finally { prepared.release() }
     }
     assert.deepEqual(f.backend.inspectSources(), { preparations: 0, bufferedBytes: 0, metadataBytes: 0 })
@@ -319,4 +323,83 @@ test('timed-out Blob opens retire only their matching graph, with a bounded clos
       [{ op: 'close', id: 1, epoch: 1 }, { op: 'close', id: 2, epoch: 4 }])
   } finally { await f.close() }
   assert.equal(jobs.size, 0)
+})
+
+for (const file of ['video-multitrack', 'video-interleaved', 'video-inherited'])
+test('the video port hands off only original MP4 boxes and switches tracks without rereading the Blob: ' + file, async () => {
+  const input = Uint8Array.from(readFileSync('out/verification/video-tracks/' + file + '.mp4')),
+    captured: Mp4Metadata[] = [], f = port(async (blob, options) => readVideoTimelineBlob(blob, {
+      ...options, retainSelectionMetadata(boxes) { captured.push(boxes); options?.retainSelectionMetadata?.(boxes) },
+    }))
+  const resources = new VideoEncodedResources()
+  try {
+    const media = new Blob([input.slice(0, 123), input.slice(123)])
+    await f.backend.command(opening({ blob: media, buffered: true }))
+    assert.equal(captured.length, 1)
+    assert(captured[0]!.length && captured[0]!.every(bytes => bytes.buffer.byteLength === 0))
+    assert.equal(f.backend.inspectSources().metadataBytes, 0)
+    const { command, selectionMetadata: boxes } = f.requests[0]!
+    assert(command.op === 'open' && command.timeline && !(command.bytes instanceof Uint8Array))
+    assert(boxes && boxes.length === captured[0]!.length)
+    let offset = 0, bytes = 0, payloads = 0
+    const view = new DataView(input.buffer)
+    for (const piece of boxes) {
+      const small = view.getUint32(offset), length = small === 1 ? Number(view.getBigUint64(offset + 8)) : small || input.length - offset,
+        type = String.fromCharCode(...input.subarray(offset + 4, offset + 8)),
+        retained = ['mdat', 'free', 'skip', 'wide'].includes(type) ? (small === 1 ? 16 : 8) : length
+      if (type === 'mdat') payloads++
+      assert.deepEqual(piece, input.slice(offset, offset + retained))
+      bytes += piece.length
+      offset += length
+    }
+    assert(payloads > 0 && offset === input.length && bytes < input.length)
+    const delivered = command.bytes.blob
+    assert(delivered instanceof Blob)
+    const realSlice = delivered.slice.bind(delivered)
+    // The URL may borrow immutable media views. Any attempt to materialize
+    // the original Blob's ranges a second time must fail this test.
+    Object.defineProperty(delivered, 'slice', { value(start: number, end: number) {
+      const part = realSlice(start, end)
+      Object.defineProperty(part, 'arrayBuffer', { value() { throw new Error('Re-read of transferred movie') } })
+      return part
+    } })
+    const source = resources.source(command.bytes, undefined, boxes)
+    try {
+      const charge = input.length + bytes, before = boxes.map(bytes => bytes.slice())
+      assert.equal(resources.inspect().ownedBytes, charge)
+      let checks = 0
+      await assert.rejects(resources.select(source, 0, command.timeline, 'video/mp4', () => {
+        if (++checks === 3) throw new Error('Cutscene closed')
+      }), /Cutscene closed/)
+      assert.equal(resources.inspect().ownedBytes, charge)
+      for (const [video, audio] of [[0, 0], [1, 0], [1, 1], [0, 1], [0, 0]] as const) {
+        const selected = await resources.select(source, audio, selectVideoTimeline(command.timeline, video), 'video/mp4', () => {})
+        try {
+          const reference = await selectMp4Tracks(input, { video, audio }, { completeFragmentDurations: true })
+          assert(reference)
+          assert.deepEqual(new Uint8Array(await (await fetch(selected.url)).arrayBuffer()), reference.bytes)
+          assert.deepEqual(boxes, before)
+        } finally { selected.release() }
+        assert.equal(resources.inspect().ownedBytes, charge)
+      }
+    } finally { source.release() }
+    assert.deepEqual(resources.inspect(), { sources: 0, sourceBytes: 0, ownedBytes: 0 })
+    const limited = new VideoEncodedResources({ ownedBytes: input.length + bytes - 1 })
+    assert.throws(() => limited.source((command as OpenCommand).bytes, undefined, boxes), /owned encoded resource budget/)
+    assert.deepEqual(limited.inspect(), { sources: 0, sourceBytes: 0, ownedBytes: 0 })
+  } finally { await f.close() }
+})
+
+test('transferred box ranges reject payload copies, missing extents, truncated headers and uncharged views', async () => {
+  const media = Uint8Array.of(0, 0, 0, 1, 109, 100, 97, 116, 0, 0, 0, 0, 9, 0, 0, 0)
+  const tail = Uint8Array.of(0, 0, 0, 8, 109, 111, 111, 118)
+  const size = 144 * 1024 * 1024 + tail.length
+  const index = mp4MetadataSource(size, [media, tail])
+  assert.equal(index.retainedBytes, 24)
+  assert.deepEqual(new Uint8Array(await index.slice(size - 8, size).arrayBuffer()), tail)
+  assert.throws(() => index.slice(16, 17), /missing range/)
+  assert.throws(() => index.slice(0, 17), /missing range/)
+  for (const parts of [[], [media], [media.slice(0, 8), tail], [tail, media, tail],
+    [media, tail.subarray(1)], [Uint8Array.from([...media, 1]), tail]])
+    assert.throws(() => mp4MetadataSource(size, parts), /MP4 metadata/)
 })

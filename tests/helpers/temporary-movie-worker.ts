@@ -46,6 +46,13 @@ self.onmessage = async () => {
     await directory.getFileHandle('unrelated', { create: true })
     phase = 'recoverAndStageSecondMovie'
     const b = await second.stage(source, control, signal)
+    phase = 'recoverNewlyAbandonedFile'
+    const later = crypto.randomUUID()
+    await directory.getFileHandle(later, { create: true })
+    const reopened = await first.stage(source, control, signal)
+    const current = await names()
+    const rescan = { later: current.includes(later), active: [a, b, reopened].every(item => current.includes(item.blob.name)) }
+    await reopened.release()
     phase = 'readLiveMovie'
     const recovery = await names()
     const preserved = [...new Uint8Array(await a.blob.arrayBuffer())]
@@ -70,7 +77,7 @@ self.onmessage = async () => {
     finish(input)
     phase = 'closeMovieStores'
     await Promise.all([first.close(), second.close()])
-    self.postMessage({ denied, preservedCause, deniedReads, live: recovery.includes(a.blob.name) && recovery.includes(b.blob.name),
+    self.postMessage({ rescan, denied, preservedCause, deniedReads, live: recovery.includes(a.blob.name) && recovery.includes(b.blob.name),
       orphan: recovery.includes(abandoned), count: recovery.length, preserved, shortRead, cancellation, afterCancellation })
   } catch (error) {
     self.postMessage({ phase, error: String(error) })

@@ -2,7 +2,8 @@ import type { Page } from '@playwright/test'
 
 export interface VideoSourceObservation {
   opens: { at: number; id: number | undefined; windowId: number | undefined; name: string;
-    kind: 'blob' | 'array' | 'unknown'; bytes: number | undefined; buffered: boolean | undefined }[]
+    kind: 'blob' | 'array' | 'unknown'; bytes: number | undefined; buffered: boolean | undefined
+    selection?: { boxes: string[]; bytes: number; mediaHeaders: number[] } }[]
   dropped: number
 }
 type ObservedWindow = Window & { videoSourceObservation(): VideoSourceObservation }
@@ -23,9 +24,13 @@ export async function installVideoSourceObservation(page: Page): Promise<void> {
           if (opens.length >= 64) { dropped++; return }
           const value = command.bytes, blob = value?.blob,
             kind = blob instanceof Blob ? 'blob' : value instanceof Uint8Array ? 'array' : 'unknown'
+          const metadata: Uint8Array[] | undefined = data.selectionMetadata,
+            tags = metadata?.map(bytes => String.fromCharCode(...bytes.subarray(4, 8)))
           opens.push({ at: performance.now(), id: command.id, windowId: command.windowId,
             name: command.name, kind, bytes: kind === 'blob' ? blob.size : kind === 'array' ? value.byteLength : undefined,
-            buffered: typeof value?.buffered === 'boolean' ? value.buffered : undefined })
+            buffered: typeof value?.buffered === 'boolean' ? value.buffered : undefined,
+            ...(metadata && tags ? { selection: { boxes: tags, bytes: metadata.reduce((n, bytes) => n + bytes.length, 0),
+              mediaHeaders: metadata.flatMap((bytes, i) => tags[i] === 'mdat' ? [bytes.length] : []) } } : {}) })
         })
         return channel
       },

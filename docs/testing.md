@@ -2,6 +2,8 @@
 
 本项目的测试和可执行验证探测统一在 GitHub 托管 runner 上运行。本地只进行开发与代码检查，不运行 Node 测试、Playwright、专项探测或 `npm run check`，也不使用本机 self-hosted runner。
 
+第 260 批验证跨线程传递的 MP4 索引、完整选轨结果与资源归还，复查原始光盘、ZIP、HTTP 和游戏库中的大影片。临时存储覆盖文件合并时取消、二进制分块损坏与额度恢复。另检查重建后的解码器在静音播放中再次注册画面回调。[260 验收和第 243 批分组记录](decisions/260-large-cutscene-storage-and-selection.md)
+
 第 259 批在两张图层上核对准备回调选帧和暂停时钟，检查静音播放期间的图像与双声道输出。对比分片影片在打开、换轨和主动定位时的起始位置。独立转档与压缩 XP3 场景分别检查两种 AVI 的码流、时钟与实际颜色。[259 验收和第 243 批分组记录](decisions/259-paused-cutscenes-and-avi-color.md)
 
 第 258 批检查按住授权按钮时设备恢复、静音后的实际输出和换配音时同一帧的回调顺序。另测提交前关闭和候选时钟偏移。[258 验收与第 243 批部分结果](decisions/258-sound-and-video-controls.md)

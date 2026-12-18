@@ -15,7 +15,7 @@ import { prepareVideoBlob } from '../files/video-source.ts'
 import { TemporaryMovieFiles } from '../files/temporary-movies.ts'
 import type { VideoMessage, VideoRequest } from '../../protocol/video.ts'
 import { readVideoTimeline, readVideoTimelineBlob, type VideoTimelineOptions } from '../../formats/video/mp4.ts'
-import { mp4MetadataByteLimit } from '../../formats/video/mp4-source.ts'
+import { mp4MetadataByteLimit, type Mp4Metadata } from '../../formats/video/mp4-source.ts'
 import { legacyVideoFormat, nativeMovieMime, quickTimeVideoConversion, type LegacyVideoFormat, type VideoConversion } from './legacy/format.ts'
 import { transcodeLegacyMovie } from './legacy/transcode.ts'
 import { checkLegacyInputSize } from './legacy/module.ts'
@@ -242,7 +242,12 @@ export class PortVideoBackend implements VideoBackend {
       const outgoing = { ...command, bytes, settings: { ...command.settings } }, releaseSource = prepared?.retain()
       this.sourceBytes += directCharge
       let metadata: Promise<Awaited<ReturnType<typeof readVideoTimeline>>> | undefined
-      let convertedCharge = 0
+      let convertedCharge = 0, retainedBytes = 0, selectionMetadata: Mp4Metadata | undefined
+      const releaseMetadata = () => {
+        this.metadataBytes -= retainedBytes
+        retainedBytes = 0
+        selectionMetadata = undefined
+      }
       this.retireOpening(id)
       this.openings.set(id, ticket)
       let offSource: (() => void) | undefined
@@ -256,9 +261,14 @@ export class PortVideoBackend implements VideoBackend {
             throw new Error('Video open was closed or superseded while reading metadata')
         }
         const inspect = async (media: MoviePayload | Uint8Array, acceptTracks?: VideoTimelineOptions['acceptTracks']) => {
+          releaseMetadata()
           let metadataBytes = 0
           const options: VideoTimelineOptions = {
             acceptTracks,
+            retainSelectionMetadata: boxes => {
+              selectionMetadata = boxes
+              retainedBytes = boxes.reduce((sum, bytes) => sum + bytes.length, 0)
+            },
             checkpoint: async () => { checkpoint(); await sourceControl?.checkpoint(); checkpoint() },
             yieldControl: () => new Promise<void>((resolve) => setTimeout(resolve, 0)),
             reserveMetadata: (size) => {
@@ -271,7 +281,7 @@ export class PortVideoBackend implements VideoBackend {
           }
           try {
             return media instanceof Uint8Array ? await this.readTimeline(media, options) : await this.readBlobTimeline(media.blob, options)
-          } finally { this.metadataBytes -= metadataBytes }
+          } finally { this.metadataBytes -= metadataBytes - retainedBytes }
         }
         let quickTimeFailure: Error | undefined
         const withOriginalError = (error: unknown) => new AggregateError(
@@ -326,12 +336,16 @@ export class PortVideoBackend implements VideoBackend {
         checkpoint()
         let result: VideoResult
         try {
-          result = await this.send({ ...outgoing, timeline, converted: convertedCharge > 0 }, outgoing.bytes instanceof Uint8Array ? undefined : () => {
+          const reply = this.send({ ...outgoing, timeline, converted: convertedCharge > 0 }, outgoing.bytes instanceof Uint8Array ? undefined : () => {
             if (this.closed || this.openings.get(id) !== ticket) return
             // Same epoch retirement cannot close a later graph. Do not wait for
             // the lost open reply; the host processes close while open awaits IO.
             void this.send({ op: 'close', id, epoch: outgoing.epoch }).catch(() => {})
-          }, prepared?.staged && !convertedCharge ? prepared.retain() : undefined)
+          }, prepared?.staged && !convertedCharge ? prepared.retain() : undefined, selectionMetadata)
+          // postMessage transfers ownership synchronously, before the media
+          // element starts loading. The host accounts for the retained bytes.
+          releaseMetadata()
+          result = await reply
         } catch (error) {
           // Preserve a missed port deadline even if the open no longer owns
           // the graph. Only the owner above can issue the matching close.
@@ -350,6 +364,7 @@ export class PortVideoBackend implements VideoBackend {
         // Cancelled metadata may still own a provider read and its Blob. Do
         // not advertise those held bytes as free until that operation settles.
         const release = () => {
+          releaseMetadata()
           this.sourceBytes -= directCharge
           this.convertedBytes -= convertedCharge
           releaseSource?.()
@@ -372,7 +387,8 @@ export class PortVideoBackend implements VideoBackend {
     }
     return this.send(command)
   }
-  private send(command: VideoCommand, onTimeout?: () => void, releaseFile?: () => void): Promise<VideoResult> {
+  private send(command: VideoCommand, onTimeout?: () => void, releaseFile?: () => void,
+    selectionMetadata?: Mp4Metadata): Promise<VideoResult> {
     const serial = this.next++
     if (releaseFile) this.hostFiles.set(serial, releaseFile)
     return new Promise((resolve, reject) => {
@@ -383,13 +399,15 @@ export class PortVideoBackend implements VideoBackend {
       })
       this.pending.set(serial, { resolve, reject, cancelTimeout })
       try {
+        const transfers = selectionMetadata?.map(bytes => bytes.buffer) ?? []
+        if (command.op === 'open' && command.bytes instanceof Uint8Array)
+          transfers.push(command.bytes.buffer as ArrayBuffer)
+        if (command.op === 'mixing' && command.bitmap)
+          transfers.push(command.bitmap.pixels.data.buffer as ArrayBuffer)
         this.port.postMessage(
-          { serial, command, ...(releaseFile ? { holdSource: true as const } : {}) } satisfies VideoRequest,
-          command.op === 'open' && command.bytes instanceof Uint8Array
-            ? [command.bytes.buffer as ArrayBuffer]
-            : command.op === 'mixing' && command.bitmap
-              ? [command.bitmap.pixels.data.buffer as ArrayBuffer]
-              : [],
+          { serial, command, ...(releaseFile ? { holdSource: true as const } : {}),
+            ...(selectionMetadata ? { selectionMetadata } : {}) } satisfies VideoRequest,
+          transfers,
         )
       } catch (error) {
         this.releaseHostFile(serial)

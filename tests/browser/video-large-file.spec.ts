@@ -33,9 +33,9 @@ report();
 `
 
 async function denyMovieStorage(page: Page, denial: 'directory' | 'writer') {
-  const target = denial === 'directory' ? "navigator.storage, 'getDirectory'" :
+  const target = denial === 'directory' ? "Object.getPrototypeOf(navigator.storage), 'getDirectory'" :
     "FileSystemFileHandle.prototype, 'createSyncAccessHandle'"
-  const failure = `Object.defineProperty(${target}, {value:async()=>{
+  const failure = `Object.defineProperty(${target}, {configurable:true,value:async()=>{
     throw new DOMException('Denied movie ${denial}', 'NotAllowedError')
   }});`
   await page.context().route('**/assets/session.worker-*.js*', async (route) => {
@@ -44,6 +44,26 @@ async function denyMovieStorage(page: Page, denial: 'directory' | 'writer') {
     await route.fulfill({ response, headers: { ...response.headers(), 'cache-control': 'no-store' },
       body: failure + '\n' + await response.text() })
   })
+}
+
+function indexedBacking(page: Page) {
+  return page.evaluate(async name => new Promise<{ storage: string; bytes: number; part: string }>((resolve, reject) => {
+    const open = indexedDB.open(name)
+    open.onupgradeneeded = () => open.transaction!.abort()
+    open.onerror = () => reject(open.error)
+    open.onsuccess = () => {
+      const db = open.result, tx = db.transaction(['movies', 'parts'])
+      const files = tx.objectStore('movies').getAll(undefined, 1), first = tx.objectStore('parts').getAll(undefined, 1)
+      tx.onabort = () => { db.close(); reject(tx.error) }
+      tx.oncomplete = () => {
+        db.close()
+        const file = files.result[0], part = first.result[0]
+        resolve({ storage: file instanceof File ? 'file' : file === true ? 'binary' : 'incomplete',
+          bytes: file instanceof File ? file.size : 0,
+          part: part instanceof Blob ? 'blob' : part instanceof ArrayBuffer ? 'binary' : 'missing' })
+      }
+    }
+  }), temporaryMovieDatabase)
 }
 
 function indexedInventory(page: Page) {
@@ -116,6 +136,8 @@ for (const [mode, storage] of cases) for (const backend of ['asyncify', 'jspi'])
       expect(sources.dropped).toBe(0)
       expect(sources.opens).toHaveLength(1)
       expect(sources.opens[0]).toMatchObject({ kind: 'blob', buffered: false, bytes: asset.size })
+      expect(sources.opens[0]!.selection).toMatchObject({ boxes: ['ftyp', 'mdat', 'moov'], mediaHeaders: [16] })
+      expect(sources.opens[0]!.selection!.bytes).toBeLessThan(1024 * 1024)
       const block = 1024 * 1024
       const expectedParts = { movies: 1, offsets: Array.from({ length: Math.ceil(asset.size / block) }, (_, i) => i * block) }
       let indexed = storage === 'indexed'
@@ -131,7 +153,11 @@ for (const [mode, storage] of cases) for (const backend of ['asyncify', 'jspi'])
       }
       if (indexed) {
         const parts = await indexedInventory(page)
-        observations.push({ indexedAtOpen: parts })
+        const backing = await indexedBacking(page)
+        observations.push({ indexedAtOpen: parts, backing })
+        if (ephemeral && backing.storage === 'binary')
+          expect(backing).toEqual({ storage: 'binary', bytes: 0, part: 'binary' })
+        else expect(backing).toEqual({ storage: 'file', bytes: asset.size, part: 'blob' })
         expect(parts).toEqual(expectedParts)
         if (storage === 'indexed' && mode === 'deflated-zip') expect(await temporarySizes()).toEqual([])
       }

@@ -50,6 +50,8 @@ Debug.message("library-cutscene-menu");
     const sources = await observeVideoSources(page)
     expect(sources.opens).toHaveLength(1)
     expect(sources.opens[0]).toMatchObject({ kind: 'blob', buffered: false, bytes: size })
+    expect(sources.opens[0]!.selection).toMatchObject({ boxes: ['ftyp', 'mdat', 'moov'], mediaHeaders: [16] })
+    expect(sources.opens[0]!.selection!.bytes).toBeLessThan(1024 * 1024)
     const video = page.locator('video[data-video-id]')
     await expect(video).toHaveAttribute('data-presented-frames', /^[1-9]\d*$/)
     const frame = await video.evaluate((node) => {

@@ -1,4 +1,5 @@
 import { videoSourceLimits, type VideoCommand, type VideoTimeline } from '../../../engine/ports/video.ts'
+import { mp4MetadataSource, type Mp4BlobSource, type Mp4Metadata } from '../../../formats/video/mp4-source.ts'
 import { selectMp4Tracks, selectMp4TracksBlob } from '../../../formats/video/mp4-audio.ts'
 
 export const videoEncodedLimits = Object.freeze({
@@ -10,6 +11,7 @@ export interface VideoEncodedSource {
   readonly size: number
   readonly bytes?: Uint8Array
   readonly blob?: Blob
+  readonly metadata?: Mp4BlobSource
   retain(): VideoEncodedSource
   release(): void
 }
@@ -18,7 +20,12 @@ export interface VideoEncodedVariant {
   readonly size: number
   release(): void
 }
-interface SourceRecord { data?: Blob | Uint8Array; size: number; references: number }
+interface SourceRecord {
+  data?: Blob | Uint8Array
+  metadata?: Mp4BlobSource
+  size: number
+  references: number
+}
 type OpenBytes = Extract<VideoCommand, { op: 'open' }>['bytes']
 
 /** Charge resident encoded copies separately from file views. Blob variants
@@ -41,7 +48,7 @@ export class VideoEncodedResources {
       throw new Error('Video owned encoded resource budget exceeded')
     this.ownedBytes += bytes
   }
-  source(input: OpenBytes, takeRelease?: () => (() => void) | undefined): VideoEncodedSource {
+  source(input: OpenBytes, takeRelease?: () => (() => void) | undefined, boxes?: Mp4Metadata): VideoEncodedSource {
     let data: Uint8Array | Blob, borrowed = false
     if (input instanceof Uint8Array) data = input
     else {
@@ -54,10 +61,13 @@ export class VideoEncodedResources {
       pool = borrowed ? 'borrowedBytes' : 'sourceBytes'
     if (!Number.isSafeInteger(size) || size < 0 || size > this.limits[pool] - this[pool])
       throw new Error('Video source resource budget exceeded')
-    if (!borrowed) this.charge(size)
+    if (boxes && !(data instanceof Blob)) throw new Error('MP4 metadata requires a Blob source')
+    const metadata = boxes && mp4MetadataSource(size, boxes),
+      owned = (borrowed ? 0 : size) + (metadata?.retainedBytes ?? 0)
+    this.charge(owned)
     this[pool] += size
     this.sources++
-    const record: SourceRecord = { data, size, references: 0 }, onRelease = takeRelease?.()
+    const record: SourceRecord = { data, metadata, size, references: 0 }, onRelease = takeRelease?.()
     const lease = (): VideoEncodedSource => {
       record.references++
       let live = true
@@ -69,14 +79,15 @@ export class VideoEncodedResources {
         size: record.size,
         get bytes() { const value = current(); return value instanceof Uint8Array ? value : undefined },
         get blob() { const value = current(); return value instanceof Blob ? value : undefined },
+        get metadata() { current(); return record.metadata },
         retain() { current(); return lease() },
         release: () => {
           if (!live) return
           live = false
           if (--record.references) return
-          record.data = undefined
+          record.data = record.metadata = undefined
           this[pool] -= record.size
-          if (!borrowed) this.ownedBytes -= record.size
+          this.ownedBytes -= owned
           this.sources--
           onRelease?.()
         },
@@ -143,7 +154,7 @@ export class VideoEncodedResources {
     try {
       const blob = retained.blob
       if (!blob) reserveMetadata(retained.size)
-      const selected = blob ? await selectMp4TracksBlob(blob, selection, options)
+      const selected = blob ? await selectMp4TracksBlob(retained.metadata ?? blob, selection, options)
         : await selectMp4Tracks(retained.bytes!, selection, options)
       valid()
       if (!selected) throw new Error('Alternate stream selection requires a supported MP4 container')

@@ -6,6 +6,8 @@
 
 当前已跑通真实 TJS 脚本、异步资源读取、XP3/ZIP、图层/像素、浏览器文字、KAGParser、输入/焦点/模态、计时调度、菜单、Wave/MIDI 声音和 MP4 视频。图形部分包含 26 种像素运算、子树透明度、三种内置转场、截图/缩放/仿射、BMP/PNG/TLG 存档与图像缓存；原有 KAG 已跑通对话/选择、历史记录、转场、缩略图保存和刷新读档。**完整图形与系统 API、流式媒体、旧视频编码及商业游戏兼容仍未完成。** 详细行为与限制见 [当前兼容范围](docs/compatibility/current.md)。
 
+第 260 批处理大影片临时存储和选轨超时。多轨 MP4 复用打开时已读的索引，重建后的播放器可在静音播放期间再请求一次首帧。改动待托管验证。[260 大影片与选轨](docs/decisions/260-large-cutscene-storage-and-selection.md)
+
 第 259 批调整过场暂停定位和准备播放结束时的画面，补充旧版标清 AVI 的颜色描述。改动待托管验证。[259 图层影片和 AVI 颜色](docs/decisions/259-paused-cutscenes-and-avi-color.md)
 
 第 258 批把“开启声音”和“静音”分开，避免设备刚恢复就被同一次点击静音。过场换配音时，等当前画面回调结束后再切换播放器。改动待托管验证。[258 游戏声音与影片换轨](docs/decisions/258-sound-and-video-controls.md)

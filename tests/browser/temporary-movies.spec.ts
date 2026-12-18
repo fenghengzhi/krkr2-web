@@ -38,7 +38,7 @@ test('temporary movie storage keeps a live movie through recovery and removes ca
   }, entry)
   await info.attach('temporary-movie-storage-result', { body: JSON.stringify(result), contentType: 'application/json' })
   expect(result).toEqual({ denied: expect.stringMatching(/大型影片.*存储空间.*storage unavailable.*database unavailable/),
-    preservedCause: true, deniedReads: 0,
+    preservedCause: true, deniedReads: 0, rescan: { later: false, active: true },
     live: true, orphan: false, count: 3, preserved: [7, 23, 199],
     shortRead: expect.stringContaining('invalid range'), cancellation: 'AbortError', afterCancellation: ['unrelated'] })
 })
@@ -50,7 +50,7 @@ test(`${recovery} reclaims a dead worker's IndexedDB movie parts while keeping l
   const restore = recovery === 'OPFS'
   test.skip(restore && !await page.evaluate(() => typeof indexedDB.databases === 'function'), 'Cannot list existing databases')
   const result = await page.evaluate(async ({ entry, database, directory, restore }) => {
-    type Opened = { file: File; reads: number[][] }
+    type Opened = { file: File; reads: number[][]; denials: number }
     const start = () => new Worker('/__movie-test/' + entry, { type: 'module' })
     const first = start(), writing = start(), next = start()
     function send<T>(worker: Worker, command: string) {
@@ -62,7 +62,7 @@ test(`${recovery} reclaims a dead worker's IndexedDB movie parts while keeping l
     }
     let connection: IDBDatabase | undefined
     try {
-      const { file, reads } = await send<Opened>(first, 'open')
+      const { file, reads, denials } = await send<Opened>(first, 'open')
       const db = await new Promise<IDBDatabase>((resolve, reject) => {
         const open = indexedDB.open(database)
         open.onsuccess = () => resolve(open.result)
@@ -88,7 +88,7 @@ test(`${recovery} reclaims a dead worker's IndexedDB movie parts while keeping l
       if (!abandoned) throw new Error('No marker during a pending read')
       const faults = []
       for (const mode of ['short', 'provider', 'abort', 'cancel']) {
-        const fault = await send<{ reads: number; errorText: string }>(next, mode)
+        const fault = await send<{ reads: number; aborted: number; errorText: string }>(next, mode)
         faults.push({ ...fault, unchanged: JSON.stringify(await inventory()) === JSON.stringify(before) })
       }
       writing.terminate()
@@ -103,10 +103,19 @@ test(`${recovery} reclaims a dead worker's IndexedDB movie parts while keeping l
       const block = 1024 * 1024
       const sample = async (start: number) => [...new Uint8Array(await file.slice(start, start + 5).arrayBuffer())]
       const samples = [await sample(block - 2), await sample(2 * block - 2)]
+      const sealed = await new Promise<File>((resolve, reject) => {
+        const request = db.transaction(['movies']).objectStore('movies').get(file.name)
+        request.onerror = () => reject(request.error)
+        request.onsuccess = () => resolve(request.result)
+      })
+      const sealedSamples = await Promise.all([block - 2, 2 * block - 2].map(async at =>
+        [...new Uint8Array(await sealed.slice(at, at + 5).arrayBuffer())]))
       const released = await send(first, 'release'), remaining = await inventory()
       const closed = await send(next, 'close'), final = await inventory()
       const offsets = (rows: typeof before, name: string) => rows.keys.filter(([id]) => id === name).map(([, at]) => at)
       return { size: file.size, reads, samples, partial, faults, released, closed, final, opfsSize,
+        denials: [denials, other.denials], sealed: { file: sealed instanceof File, size: sealed.size,
+          sameName: sealed.name === file.name, samples: sealedSamples },
         before: { count: before.names.length, first: offsets(before, file.name), writing: offsets(before, abandoned) },
         after: { count: after.names.length, first: offsets(after, file.name), next: offsets(after, other.file.name),
           orphan: after.names.includes(abandoned), leftover: offsets(after, abandoned) },
@@ -122,12 +131,65 @@ test(`${recovery} reclaims a dead worker's IndexedDB movie parts while keeping l
   const block = 1024 * 1024, full = [0, block, block * 2]
   expect(result).toEqual({
     size: 2 * block + 3, reads: [[0, block], [block, block], [2 * block, 3]], samples: [[20, 20, 21, 21, 21], [21, 21, 22, 22, 22]],
+    denials: [1, restore ? 4 : 5], sealed: { file: true, size: 2 * block + 3, sameName: true,
+      samples: [[20, 20, 21, 21, 21], [21, 21, 22, 22, 22]] },
     partial: { writing: true }, before: { count: 3, first: full, writing: [0] },
-    faults: [/invalid range/, /^original failure$/, /IndexedDB.*(transaction aborted|AbortError)/, /AbortError/].map((error) =>
-      ({ reads: 2, errorText: expect.stringMatching(error), unchanged: true })),
+    faults: [/invalid range/, /^original failure$/, /IndexedDB.*(transaction aborted|AbortError)/, /AbortError/].map((error, index) =>
+      ({ reads: 2, aborted: index === 2 ? 1 : 0, errorText: expect.stringMatching(error), unchanged: true })),
     opfsSize: restore ? 2 * block + 3 : 0,
     after: { count: restore ? 2 : 3, first: full, next: restore ? [] : full, orphan: false, leftover: [] },
     released: { released: true }, remaining: { count: restore ? 1 : 2, released: [], next: restore ? [] : full },
     closed: { closed: true }, final: { names: ['unrelated'], keys: [['unrelated', 0]] },
+  })
+})
+
+test('binary fallback verifies every byte, charges live files and refuses aborted consolidation', async ({ page }, info) => {
+  const entry = 'tests/helpers/temporary-indexed-movie-worker.ts'
+  await serveMovieWorker(page, entry)
+  const result = await page.evaluate(async ({ entry, database }) => {
+    const worker = new Worker('/__movie-test/' + entry, { type: 'module' })
+    const request = (command: string) => new Promise<{ file: File; previous: string }>((resolve, reject) => {
+      worker.onerror = event => reject(new Error(event.message || 'Binary storage worker failed'))
+      worker.onmessage = ({ data }) => data.error ? reject(new Error(data.error)) : resolve(data)
+      worker.postMessage(command)
+    })
+    let db: IDBDatabase | undefined
+    try {
+      const { file, previous, ...observed } = await request('binary')
+      db = await new Promise<IDBDatabase>((resolve, reject) => {
+        const open = indexedDB.open(database)
+        open.onupgradeneeded = () => open.transaction!.abort()
+        open.onsuccess = () => resolve(open.result)
+        open.onerror = () => reject(open.error)
+      })
+      const inventory = () => new Promise<{ names: number; parts: number[]; same: boolean }>((resolve, reject) => {
+        const tx = db!.transaction(['movies', 'parts'])
+        const names = tx.objectStore('movies').getAllKeys(), keys = tx.objectStore('parts').getAllKeys(),
+          parts = tx.objectStore('parts').getAll()
+        tx.onabort = () => reject(tx.error)
+        tx.oncomplete = () => resolve({ names: names.result.length,
+          same: names.result[0] === file.name && keys.result.every(key => Array.isArray(key) && key[0] === file.name),
+          parts: parts.result.map(part => part instanceof ArrayBuffer ? part.byteLength : -1) })
+      })
+      const active = await inventory(), bytes = new Uint8Array(await file.arrayBuffer())
+      let mismatches = 0
+      for (let i = 0; i < bytes.length; i++) if (bytes[i] !== ((i * 23 + 39) & 255)) mismatches++
+      await request('close')
+      return { ...observed, active, final: await inventory(), unique: previous !== file.name,
+        bytes: bytes.length, mismatches }
+    } finally { db?.close(); worker.terminate() }
+  }, { entry, database: temporaryMovieDatabase })
+  await info.attach('binary-movie-storage-result', { body: JSON.stringify(result), contentType: 'application/json' })
+  const block = 1024 * 1024
+  expect(result).toEqual({
+    active: { names: 1, same: true, parts: [block, 5] }, final: { names: 0, same: false, parts: [] },
+    bytes: block + 5, unique: true, mismatches: 0, input: [[0, block], [block, 5]],
+    quota: { reads: 0, error: expect.stringContaining('QuotaExceededError') },
+    corrupt: { reads: 2, error: expect.stringContaining('did not round-trip') },
+    seal: { reads: 2, error: expect.stringMatching(/合并失败.*(transaction aborted|AbortError)/) },
+    stopped: { reads: 2, error: 'AbortError: Execution cancelled' }, cancelledSeals: 1,
+    overflow: { reads: 0, error: expect.stringContaining('256 MiB') },
+    limit: { reads: 1, error: 'Error: Reached provider' }, restored: { reads: 1, error: 'Error: Reached provider' },
+    deniedMarkers: 7, sealAborts: 1, damaged: 1,
   })
 })

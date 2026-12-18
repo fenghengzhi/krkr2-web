@@ -1,13 +1,15 @@
 import type { VideoTimeline, VideoTrackTimeline } from '../../engine/ports/video.ts'
 import { readAvcFrameDuration } from './avc-timing.ts'
 import { Mp4Data, mp4Tag, mp4TimelineStarts, readMp4Blob, cooperateMp4,
-  type Mp4BlobSource, type Mp4MetadataOptions } from './mp4-source.ts'
+  type Mp4BlobSource, type Mp4MetadataOptions, type Mp4Metadata } from './mp4-source.ts'
 export type { Mp4BlobSource, Mp4MetadataOptions } from './mp4-source.ts'
 export interface Mp4TrackDescriptions { handler: string; entries: string[] }
 export interface VideoTimelineOptions extends Mp4MetadataOptions {
   /** A caller that supplies its own decoder can decline the original timeline
    * before MP4Box expands sample tables. Entries come from each track's stsd. */
   acceptTracks?(tracks: readonly Mp4TrackDescriptions[]): boolean
+  /** Takes ownership of the sparse metadata only for a selectable Blob. */
+  retainSelectionMetadata?(boxes: Mp4Metadata): void
 }
 const MAX_SAMPLES = 1000000
 /** Retain the original catalog while projecting one selected video timeline. */
@@ -68,7 +70,11 @@ export async function readVideoTimeline(input: Uint8Array, options: VideoTimelin
 export async function readVideoTimelineBlob(source: Mp4BlobSource,
   options: VideoTimelineOptions = {}): Promise<VideoTimeline | undefined> {
   const data = await readMp4Blob(source, mp4TimelineStarts, options)
-  return data && parseVideoTimeline(data, options)
+  if (!data) return
+  const timeline = await parseVideoTimeline(data, options)
+  if (timeline && (timeline.videoStreams > 1 || timeline.audioStreams > 1))
+    options.retainSelectionMetadata?.(data.metadata())
+  return timeline
 }
 
 /** Only a recognized, bounded inventory opts into another decoder. Leave

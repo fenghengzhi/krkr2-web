@@ -53,6 +53,7 @@ for (const name of [
   'paused-overlay-recovery',
   'paused-layer-playback',
   'replace-silent-layer',
+  'refresh-rebuilt-layer',
   'close-rebuilt-layer',
   'reject-rebuilt-audio',
   'rebuilt-deadline',
@@ -61,7 +62,7 @@ for (const name of [
   'paused-layer-recovery',
 ] as const satisfies readonly WebVideoLifetimeCase[])
   test(`browser video resources: ${name}`, async ({ page }) => {
-    const rebuild = ['replace-silent-layer', 'close-rebuilt-layer', 'reject-rebuilt-audio', 'rebuilt-deadline'].includes(name)
+    const rebuild = ['replace-silent-layer', 'refresh-rebuilt-layer', 'close-rebuilt-layer', 'reject-rebuilt-audio', 'rebuilt-deadline'].includes(name)
     const errors: string[] = []
     page.on('pageerror', (error) => errors.push(error.message))
     let warmOpening: Buffer | undefined
@@ -154,7 +155,11 @@ for (const name of [
     }
     if (rebuild) {
       expect(result.createdUrls).toBe(name === 'reject-rebuilt-audio' ? 2 : 1)
-      expect(result.switchEvidence).toHaveLength(name === 'close-rebuilt-layer' || name === 'rebuilt-deadline' ? 2 : 1)
+      expect(result.switchEvidence).toHaveLength(name === 'close-rebuilt-layer' || name === 'rebuilt-deadline' ||
+        name === 'refresh-rebuilt-layer' ? 2 : 1)
+      if (name === 'refresh-rebuilt-layer') expect(result.switchEvidence[1]).toMatchObject({
+        comparedBytes: 12288, refreshed: [{ muted: true, paused: false, held: 0 }],
+      })
     }
     if (name === 'switch-audio-duration') expect(result.switchEvidence).toHaveLength(2)
     if (name === 'public-seek-index') expect(result.switchEvidence).toHaveLength(3)

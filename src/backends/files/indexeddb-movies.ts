@@ -27,15 +27,31 @@ function openDatabase(): Promise<IDBDatabase> {
 // Wait for the transaction, including any quota failure after request success.
 // Never keep one open across a source read, a Web Lock or a pause.
 function commit<T>(db: IDBDatabase, stores: string[], mode: IDBTransactionMode,
-  start: (transaction: IDBTransaction) => IDBRequest<T>): Promise<T> {
+  start: (transaction: IDBTransaction) => IDBRequest<T>, signal?: AbortSignal): Promise<T> {
   return new Promise((resolve, reject) => {
+    signal?.throwIfAborted()
     const transaction = db.transaction(stores, mode)
-    transaction.onabort = () => reject(transaction.error ?? new Error('Temporary movie transaction aborted'))
+    const cancel = () => {
+      // A commit already in progress may no longer accept abort(). Still
+      // wait for its outcome before removing the movie under the same lock.
+      try { transaction.abort() } catch { /* commit already underway */ }
+    }
+    let failure: DOMException | null = null
+    signal?.addEventListener('abort', cancel, { once: true })
+    transaction.onabort = () => {
+      signal?.removeEventListener('abort', cancel)
+      reject(failure ?? transaction.error ?? new Error('Temporary movie transaction aborted'))
+    }
     try {
       const request = start(transaction)
-      transaction.oncomplete = () => resolve(request.result)
+      request.onerror = () => { failure = request.error }
+      transaction.oncomplete = () => {
+        signal?.removeEventListener('abort', cancel)
+        resolve(request.result)
+      }
     } catch (error) {
-      transaction.abort()
+      signal?.removeEventListener('abort', cancel)
+      cancel()
       reject(error)
     }
   })
@@ -63,12 +79,35 @@ export async function recoverIndexedMovies(reclaim: Reclaim) {
   finally { db.close() }
 }
 
-export async function createIndexedMovie(name: string, reclaim: Reclaim) {
+// An ephemeral store can accept ordinary records and still abort a Blob
+// write. Exercise that representation on the marker before reading any
+// source bytes. Never reinterpret a later data, quota or transaction error.
+async function markMovie(db: IDBDatabase, name: string, reserveBinary: () => () => void) {
+  try {
+    await commit(db, ['movies'], 'readwrite', tx =>
+      tx.objectStore('movies').add(new Blob([Uint8Array.of(1)]), name))
+    return
+  } catch (error) {
+    if (!(error instanceof DOMException) ||
+        !['UnknownError', 'DataCloneError', 'NotSupportedError'].includes(error.name)) throw error
+    const release = reserveBinary()
+    try {
+      await commit(db, ['movies'], 'readwrite', tx => tx.objectStore('movies').add(true, name))
+      return release
+    } catch (fallback) {
+      release()
+      throw new AggregateError([error, fallback], 'Temporary movie marker failed: ' + String(fallback), { cause: error })
+    }
+  }
+}
+
+export async function createIndexedMovie(name: string, reclaim: Reclaim, reserveBinary: () => () => void) {
   const db = await openDatabase()
+  let releaseBinary: (() => void) | undefined
   try {
     await recover(db, reclaim)
     // This committed marker survives a killed worker, even between part writes.
-    await commit(db, ['movies'], 'readwrite', (tx) => tx.objectStore('movies').add(true, name))
+    releaseBinary = await markMovie(db, name, reserveBinary)
   } catch (error) {
     db.close()
     throw error
@@ -79,29 +118,52 @@ export async function createIndexedMovie(name: string, reclaim: Reclaim) {
     async write(bytes: Uint8Array, offset: number) {
       const key = [name, offset], length = bytes.length
       if (offset !== written) throw new Error('Non-contiguous temporary movie write')
-      // A provider can reuse its buffer. Only retain handles read back from
-      // committed records, never an array of the in-memory input chunks.
+      // A provider can reuse its buffer. Reopen each committed record before
+      // releasing it. At most one binary block is copied into a Blob at a time.
       try {
+        const copy = Uint8Array.from(bytes)
         await commit(db, ['parts'], 'readwrite', (tx) =>
-          tx.objectStore('parts').add(new Blob([Uint8Array.from(bytes).buffer]), key))
+          tx.objectStore('parts').add(releaseBinary ? copy.buffer : new Blob([copy]), key))
         const part: unknown = await commit(db, ['parts'], 'readonly', (tx) => tx.objectStore('parts').get(key))
-        if (!(part instanceof Blob) || part.size !== length) throw new Error('Invalid temporary movie part')
-        parts.push(part)
-        written += part.size
-        return part.size
+        if (releaseBinary) {
+          if (!(part instanceof ArrayBuffer) || part.byteLength !== length)
+            throw new Error('Invalid temporary movie binary part')
+          const saved = new Uint8Array(part)
+          for (let i = 0; i < length; i++) if (saved[i] !== copy[i])
+            throw new Error('Temporary movie binary part did not round-trip')
+          parts.push(new Blob([part]))
+        } else {
+          if (!(part instanceof Blob) || part.size !== length) throw new Error('Invalid temporary movie part')
+          parts.push(part)
+        }
+        written += length
+        return length
       } catch (error) {
         throw new Error('大型影片分块存储失败，请检查本站存储权限和剩余空间。IndexedDB ' + String(error), { cause: error })
       }
     },
-    async finish(size: number) {
+    async finish(size: number, signal: AbortSignal) {
       if (written !== size) throw new Error('Temporary movie size mismatch')
       const file = new File(parts, name)
       parts.length = 0
-      return file
+      if (releaseBinary || size === 0) return file
+      // Do not send a tree of database-backed Blobs through the video port.
+      // Each selected track URL still borrows the original media ranges.
+      // Keep the marker and all parts recoverable until the final lease ends.
+      try {
+        await commit(db, ['movies'], 'readwrite', tx => tx.objectStore('movies').put(file, name), signal)
+        const stored: unknown = await commit(db, ['movies'], 'readonly', tx => tx.objectStore('movies').get(name), signal)
+        if (!(stored instanceof File) || stored.name !== name || stored.size !== size)
+          throw new Error('Invalid consolidated temporary movie')
+        return stored
+      } catch (error) {
+        signal.throwIfAborted()
+        throw new Error('大型影片合并失败，请检查本站剩余空间。IndexedDB ' + String(error), { cause: error })
+      }
     },
     async discard() {
       try { await remove(db, name) }
-      finally { parts.length = 0; db.close() }
+      finally { parts.length = 0; db.close(); releaseBinary?.() }
     },
   }
 }

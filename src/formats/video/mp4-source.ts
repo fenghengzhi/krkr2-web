@@ -11,6 +11,9 @@ export interface Mp4MetadataOptions {
    * Parser objects/sample tables are separately bounded by their existing caps. */
   reserveMetadata?(bytes: number): void
 }
+/** Top-level boxes in file order. Media data and padding contribute just
+ * their original 8/16-byte headers. Ownership moves with the open request. */
+export type Mp4Metadata = Uint8Array<ArrayBuffer>[]
 export interface Mp4Patch { offset: number; bytes: Uint8Array<ArrayBuffer> }
 export const mp4MetadataByteLimit = 64 * 1024 * 1024
 export const mp4TimelineStarts = ['ftyp', 'moov', 'free', 'skip', 'wide', 'mdat']
@@ -24,6 +27,42 @@ export async function cooperateMp4(options: Mp4MetadataOptions): Promise<void> {
   await options.checkpoint?.()
 }
 export const mp4Tag = (bytes: Uint8Array, at: number) => String.fromCharCode(...bytes.subarray(at, at + 4))
+
+/** Reuse the same immutable inventory for every track choice. The selector
+ * can only read the available ranges and always gets private, writable bytes.
+ * Validate the layout before retaining anything on the playback side. */
+export function mp4MetadataSource(size: number, boxes: Mp4Metadata): Mp4BlobSource & { retainedBytes: number } {
+  if (!Number.isSafeInteger(size) || size < 8 || !Array.isArray(boxes) || !boxes.length || boxes.length > 100000)
+    throw new Error('Invalid MP4 metadata inventory')
+  const parts = new Map<number, Uint8Array<ArrayBuffer>>()
+  let start = 0, retainedBytes = 0
+  for (const bytes of boxes) {
+    if (!(bytes instanceof Uint8Array) || !(bytes.buffer instanceof ArrayBuffer) ||
+        bytes.byteLength !== bytes.buffer.byteLength || bytes.length < 8 ||
+        bytes.length > mp4MetadataByteLimit - retainedBytes)
+      throw new Error('Invalid MP4 metadata buffer')
+    const view = new DataView(bytes.buffer), kind = mp4Tag(bytes, 4), small = view.getUint32(0),
+      header = small === 1 ? 16 : 8
+    if (bytes.length < header) throw new Error('Truncated MP4 metadata header')
+    const length = small === 1 ? Number(view.getBigUint64(8)) : small || size - start
+    if (!Number.isSafeInteger(length) || length < header || length > size - start ||
+        bytes.length !== (kind === 'mdat' || padding.includes(kind) ? header : length))
+      throw new Error('Invalid MP4 metadata extent')
+    parts.set(start, bytes)
+    retainedBytes += bytes.length
+    start += length
+  }
+  if (start !== size) throw new Error('Incomplete MP4 metadata inventory')
+  return { size, retainedBytes,
+    // readMp4Blob requests the header and then the whole box at the same
+    // offset. Never synthesize or attempt to read missing media bytes.
+    slice(at = 0, end = size) {
+      const bytes = parts.get(at)
+      if (!bytes || !Number.isSafeInteger(end) || end <= at || end - at > bytes.length)
+        throw new Error('MP4 selection requested a missing range')
+      return { async arrayBuffer() { return bytes.slice(0, end - at).buffer } }
+    } }
+}
 
 /** Metadata at original file offsets. Missing ranges are deliberately not
  * readable: a parser regression must not silently replace media with zeroes. */
@@ -65,6 +104,12 @@ export class Mp4Data {
     if (!this.contiguous) this.writes.push({ start: at, end: at + bytes.length, part })
   }
   setUint16(at: number, value: number): void { this.set([value >>> 8 & 255, value & 255], at) }
+  /** Called after timeline parsing has finished. The caller can transfer
+   * these original buffers. Synthetic padding used for MP4Box is separate. */
+  metadata(): Mp4Metadata {
+    if (this.contiguous || this.writes.length) throw new Error('Expected unmodified sparse MP4 data')
+    return this.parts.map(part => part.bytes)
+  }
   patches(): Mp4Patch[] {
     const spans: Array<{ start: number; end: number; part: Part }> = []
     for (const write of this.writes.sort((a, b) => a.start - b.start)) {
