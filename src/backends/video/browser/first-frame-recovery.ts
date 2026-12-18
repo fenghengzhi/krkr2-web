@@ -216,6 +216,40 @@ export function pauseVideoForClock(video: EventTarget & { readonly paused: boole
   })
 }
 
+/** The committed decoder owns its pause event, even if the track change
+ * that requested it is withdrawn before the browser dispatches it. */
+export class VideoPlaybackPause {
+  private wait?: Promise<void>
+  get pending(): Promise<void> | undefined { return this.wait }
+
+  start(video: EventTarget & { readonly paused: boolean; pause(): void }, lifetime: AbortSignal,
+    schedule: (callback: () => void, delay: number) => () => void, handoff?: AbortSignal): Promise<void> {
+    if (this.wait) return this.wait
+    const controller = new AbortController()
+    const close = () => controller.abort()
+    const withdraw = () => {
+      // Once paused becomes true, a queued native event still belongs to
+      // this decoder. A new command must wait for it before reusing the clock.
+      // If pause has not taken effect, let the new owner stop it directly.
+      if (video.paused) return
+      this.wait = undefined
+      close()
+    }
+    if (lifetime.aborted) close()
+    else lifetime.addEventListener('abort', close, { once: true })
+    const wait = pauseVideoForClock(video, controller.signal, { stop: () => video.pause(), schedule })
+      .finally(() => {
+        lifetime.removeEventListener('abort', close)
+        handoff?.removeEventListener('abort', withdraw)
+        if (this.wait === wait) this.wait = undefined
+      })
+    this.wait = wait
+    if (handoff?.aborted) withdraw()
+    else handoff?.addEventListener('abort', withdraw, { once: true })
+    return wait
+  }
+}
+
 /** A stalled private decoder may need to run before it submits its first image.
  * This never substitutes loadeddata, a timer or a decoded-frame count for rVFC.
  * The caller still owns that gate and must restore the starting media clock. */

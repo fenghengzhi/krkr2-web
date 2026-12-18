@@ -21,6 +21,10 @@ export type WebVideoLifetimeCase =
   | 'hidden-first-frames'
   | 'converted-loop-controls'
   | 'cue-callback-barrier'
+  | 'playback-pause-clock'
+  | 'playback-pause-page'
+  | 'playback-pause-close'
+  | 'playback-pause-handoff'
   | 'switch-pause-clock'
   | 'switch-opening-clock'
   | 'switch-selected-opening'
@@ -75,6 +79,7 @@ export async function exerciseWebVideoLifetime(name: WebVideoLifetimeCase, bytes
     createdUrls = 0,
     revokedUrls = 0,
     cancelledFrames = 0,
+    deliveredFrames = 0,
     failAudioClose = false,
     failAudioConnect = false,
     failContainer = false,
@@ -145,6 +150,7 @@ export async function exerciseWebVideoLifetime(name: WebVideoLifetimeCase, bytes
       if (holdFrames) held.set(id, { callback, now, metadata })
       else {
         frames.delete(id)
+        deliveredFrames++
         callback(now, metadata)
       }
     })
@@ -156,15 +162,27 @@ export async function exerciseWebVideoLifetime(name: WebVideoLifetimeCase, bytes
     held.delete(id)
     originalCancel.call(this, id)
   }
-  if (name === 'switch-pause-clock') HTMLMediaElement.prototype.play = function () {
+  const watchPause = name === 'switch-pause-clock' || name.startsWith('playback-pause-')
+  if (watchPause) HTMLMediaElement.prototype.play = function () {
     if (this.dataset.videoId) playClocks.push({ element: this, position: this.currentTime })
     return originalPlay.call(this)
+  }
+  const holdPause = (video: HTMLVideoElement) => {
+    // Only defer the DOM call. Both clocks and the event come from the decoder.
+    const gate: { requested?: number; frozen?: number; release?: () => void } = {}
+    Object.defineProperty(video, 'pause', { configurable: true, value() {
+      Reflect.deleteProperty(video, 'pause')
+      gate.requested = video.currentTime
+      gate.release = () => originalPause.call(video)
+    } })
+    video.addEventListener('pause', () => { gate.frozen = video.currentTime }, { once: true })
+    return gate
   }
   const output = {
     activate() {},
     connectMedia(element: HTMLMediaElement) {
       if (failAudioConnect) { failAudioConnect = false; throw new Error('selected-audio-connect') }
-      if (name === 'switch-pause-clock' || name === 'switch-audio-duration' || name === 'switch-opening-clock') element.muted = true
+      if (watchPause || name === 'switch-audio-duration' || name === 'switch-opening-clock') element.muted = true
       audio.add(element)
       connected++
       if (rebuilding && stalled.element) {
@@ -1122,6 +1140,121 @@ export async function exerciseWebVideoLifetime(name: WebVideoLifetimeCase, bytes
       'A rejected replacement lost the selected language, last image, clock or resource ownership')
       switchEvidence.push({ phase: 'dimension-rejected-at-last-frame', error: mismatch, snapshot: preserved.snapshot,
         comparedBytes: lastImage.length, clock: lastClock })
+    } else if (name.startsWith('playback-pause-')) {
+      const timeline = await readVideoTimeline(bytes)
+      check(timeline?.audioStreams === 2, 'Playback pause requires a real bilingual movie')
+      await send({ op: 'open', id: 7, epoch: 1, name: 'numbered.mp4', bytes, timeline,
+        settings: { ...defaultVideoSettings(), visible: true } })
+      const video = node.querySelector('video')!
+      await send({ op: 'play', id: 7, epoch: 1 })
+      await until(() => !video.paused && video.currentTime > .05)
+      if (name === 'playback-pause-clock') {
+        let epoch = 1
+        for (const op of ['pause', 'stop'] as const) {
+          const gate = holdPause(video), plays = playClocks.length
+          let beforeEvent = false
+          const observe = (result: VideoResult) => {
+            if (gate.frozen === undefined) beforeEvent = true
+            return result.snapshot
+          }
+          const stopped = send({ op, id: 7, epoch: ++epoch }).then(observe)
+          await until(() => gate.release !== undefined)
+          const read = send({ op: 'inspect', id: 7, epoch }).then(observe)
+          await until(() => video.currentTime > gate.requested! + .12)
+          const pendingFrames = frames.size
+          check(!beforeEvent && !video.paused && !pendingFrames && playClocks.length === plays,
+            'Script observed an unsettled ' + op + ' clock or received a frame')
+          gate.release!()
+          const [snapshot, inspected] = await Promise.all([stopped, read])
+          const frozen = gate.frozen ?? -1, position = Math.round(frozen * 1000)
+          const evidence = { phase: op, requested: gate.requested, frozen, beforeEvent, pendingFrames, snapshot, inspected }
+          check(!beforeEvent && video.paused && frozen > gate.requested! + .12 && video.currentTime === frozen &&
+            snapshot?.status === op && inspected?.status === op && snapshot.position === position &&
+            inspected.position === position && snapshot.frame === inspected.frame,
+          'Script and decoder disagree at ' + JSON.stringify(evidence))
+          switchEvidence.push(evidence)
+          await send({ op: 'play', id: 7, epoch: ++epoch })
+          check(playClocks.length === plays + 1 && playClocks[plays]?.position === frozen,
+            'Play did not resume from the public stopped clock')
+          await until(() => !video.paused && video.currentTime > frozen + .02)
+        }
+        const moving = video.currentTime, before = playClocks.length
+        Object.defineProperty(video, 'pause', { configurable: true, value() {
+          Reflect.deleteProperty(video, 'pause')
+          throw new Error('explicit-pause-denied')
+        } })
+        const error = await rejected(send({ op: 'pause', id: 7, epoch: ++epoch }))
+        const armed = frames.size, delivered = deliveredFrames
+        await until(() => video.currentTime > moving + .12 && deliveredFrames > delivered)
+        const current = await send({ op: 'inspect', id: 7, epoch })
+        check(error.includes('explicit-pause-denied') && !video.paused && current.snapshot?.status === 'play' &&
+          playClocks.length === before && armed === 1 && frames.size === 1,
+        'Failed script pause lost frame delivery or restarted the decoder')
+        switchEvidence.push({ phase: 'denied', armed, delivered: deliveredFrames - delivered,
+          moving, clock: video.currentTime, error })
+      } else if (name === 'playback-pause-page') {
+        for (const phase of ['resume', 'explicit-pause'] as const) {
+          const gate = holdPause(video), before = playClocks.length
+          host.setPagePaused(true)
+          await send({ op: 'pauseAll', paused: true })
+          const explicit = phase === 'explicit-pause' ? send({ op: 'pause', id: 7, epoch: 2 }) : undefined
+          // The second pauseAll also orders the explicit command before the
+          // visibility change without waiting for its held clock.
+          await send({ op: 'pauseAll', paused: false })
+          host.setPagePaused(false)
+          host.activate()
+          await until(() => gate.release !== undefined && video.currentTime > gate.requested! + .12)
+          check(playClocks.length === before && !frames.size && !video.paused,
+            'A resume or activation overtook the pending page pause')
+          gate.release!()
+          if (explicit) await explicit
+          else await until(() => playClocks.length > before)
+          const state = await send({ op: 'inspect', id: 7, epoch: explicit ? 2 : 1 })
+          const plays = playClocks.length - before, frozen = gate.frozen ?? -1
+          const evidence = { phase, plays, frozen, requested: gate.requested, snapshot: state.snapshot }
+          check(frozen > gate.requested! + .12 && (explicit
+            ? plays === 0 && video.paused && state.snapshot?.status === 'pause' &&
+              state.snapshot.position === Math.round(frozen * 1000)
+            : plays === 1 && playClocks[before]?.position === frozen && state.snapshot?.status === 'play'),
+          'Page and script pause disagreed ' + JSON.stringify(evidence))
+          if (!explicit) await until(() => !video.paused && video.currentTime > frozen + .02)
+          switchEvidence.push(evidence)
+        }
+      } else if (name === 'playback-pause-handoff') {
+        const settings = { ...defaultVideoSettings(), visible: true }, before = playClocks.length
+        prepareCandidate = () => { holdFrames = true }
+        const switching = rejected(send({ op: 'set', id: 7, epoch: 2,
+          settings: { ...settings, enabledAudioStream: 1 } }))
+        await until(() => held.size === 1 && connected === 2 && video.paused)
+        const late = held.values().next().value!, frozen = video.currentTime
+        holdFrames = false
+        const moved = await send({ op: 'set', id: 7, epoch: 2, settings: { ...settings, left: 3 } })
+        const error = await switching
+        late.callback(late.now, late.metadata)
+        await until(() => !video.paused && video.currentTime > frozen + .02)
+        const plays = playClocks.slice(before)
+        check(error.includes('cancelled') && plays.length === 1 && plays[0]!.element === video &&
+          plays[0]!.position === frozen && moved.snapshot?.status === 'play' && moved.snapshot.left === 3 &&
+          moved.snapshot.enabledAudioStream === 0 && node.querySelector('video') === video &&
+          !held.size && audio.size === 1 && urls.size === 1,
+        'A withdrawn language change interrupted playback or competed with the newer geometry')
+        switchEvidence.push({ phase: 'moved', plays: plays.length, frozen, snapshot: moved.snapshot, error })
+      } else {
+        const gate = holdPause(video), before = playClocks.length
+        const stop = rejected(send({ op: 'stop', id: 7, epoch: 2 }))
+        await until(() => gate.release !== undefined)
+        const read = rejected(send({ op: 'inspect', id: 7, epoch: 2 }))
+        await until(() => video.currentTime > gate.requested! + .12)
+        await send({ op: 'close', id: 7, epoch: 3 })
+        const errors = await Promise.all([stop, read])
+        gate.release!()
+        await send({ op: 'pauseAll', paused: false })
+        const cancelled = errors.filter(error => error.includes('Video pause cancelled')).length
+        const plays = playClocks.length - before
+        check(cancelled === 2 && !plays && !audio.size && !urls.size && !frames.size && !video.isConnected,
+          'Closing during Stop left a decoder or pending clock ' + JSON.stringify(errors))
+        switchEvidence.push({ phase: 'closed', cancelled, plays })
+      }
     } else if (name === 'switch-pause-clock') {
       const timeline = await readVideoTimeline(bytes)
       check(timeline?.audioStreams === 2, 'Track switch fixture requires two real audio streams')
@@ -1132,17 +1265,8 @@ export async function exerciseWebVideoLifetime(name: WebVideoLifetimeCase, bytes
       await send({ op: 'play', id: 7, epoch: 1 })
       const first = node.querySelector('video')!
       await until(() => !first.paused && first.currentTime > 2.02)
-      // Delay the actual pause operation, never a clock or frame observation.
-      // The original decoder keeps progressing until this gate calls the real
-      // DOM method and its real pause event publishes the stopped position.
-      const gate: { requested?: number; release?: () => void } = {}
-      Object.defineProperty(first, 'pause', { configurable: true, value() {
-        delete (first as unknown as { pause?: unknown }).pause
-        gate.requested = first.currentTime
-        gate.release = () => originalPause.call(first)
-      } })
-      let frozen = -1, completed = false, rejection: string | undefined
-      first.addEventListener('pause', () => { frozen = first.currentTime }, { once: true })
+      const gate = holdPause(first)
+      let completed = false, rejection: string | undefined
       const switching = send({ op: 'set', id: 7, epoch: 2,
         settings: { ...settings, enabledAudioStream: 1 } })
       void switching.then(() => { completed = true }, error => { completed = true; rejection = String(error) })
@@ -1154,6 +1278,7 @@ export async function exerciseWebVideoLifetime(name: WebVideoLifetimeCase, bytes
       // Hold the replacement's advertised range short of the real stopped
       // clock, then expose the native index without a synthetic media event.
       await until(() => completed || partialIndex.reads >= 4)
+      const frozen = gate.frozen ?? -1
       const partial = { completed, rejection, requested: gate.requested, frozen,
         paused: first.paused, time: first.currentTime, old: node.querySelector('video[data-video-id="7"]') === first,
         candidateTime: partialIndex.element?.currentTime, candidatePaused: partialIndex.element?.paused,
@@ -1174,15 +1299,14 @@ export async function exerciseWebVideoLifetime(name: WebVideoLifetimeCase, bytes
 
       // A later explicit pause owns this same decoder. The cancelled handoff
       // cannot restart it when its older pause completion is finally released.
-      const cancelled: { release?: () => void } = {}
-      Object.defineProperty(second, 'pause', { configurable: true, value() {
-        delete (second as unknown as { pause?: unknown }).pause
-        cancelled.release = () => originalPause.call(second)
-      } })
+      const cancelled = holdPause(second)
       const older = rejected(send({ op: 'set', id: 7, epoch: 3, settings }))
       await until(() => cancelled.release !== undefined)
       const playsBefore = playClocks.length
-      await send({ op: 'pause', id: 7, epoch: 4 })
+      const paused = await send({ op: 'pause', id: 7, epoch: 4 })
+      check(cancelled.frozen !== undefined && paused.snapshot?.position === Math.round(cancelled.frozen * 1000),
+        'A superseding pause replied before its stopped position ' +
+          JSON.stringify({ frozen: cancelled.frozen, snapshot: paused.snapshot }))
       check((await older).includes('cancelled'), 'A newer pause did not cancel the old handoff')
       cancelled.release!()
       const stopped = await send({ op: 'inspect', id: 7, epoch: 4 })
@@ -1202,7 +1326,10 @@ export async function exerciseWebVideoLifetime(name: WebVideoLifetimeCase, bytes
         'The controlled replacement failure was lost')
       const rollback = playClocks.slice(rollbackStart)
       check(rollback.length === 1 && rollback[0]!.element === second && rollback[0]!.position === rollbackClock,
-        'Rollback restarted the old graph from a different clock')
+        'Rollback restarted the old graph from a different clock ' + JSON.stringify({
+          rollbackClock, attempts: rollback.map(entry => ({ same: entry.element === second, clock: entry.position })),
+          currentTime: second.currentTime, paused: second.paused, connected,
+        }))
       await until(() => !second.paused && second.currentTime > rollbackClock + .02)
       const restored = await send({ op: 'inspect', id: 7, epoch: 6 })
       check(restored.snapshot?.enabledAudioStream === 1 && restored.snapshot.status === 'play' && connected === 2,

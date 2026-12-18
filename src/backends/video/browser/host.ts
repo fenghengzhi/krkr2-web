@@ -27,7 +27,7 @@ import { VideoSampleHistory, videoSeekTime, videoSeekIndexPending, seekVideoCloc
   type ClockPresentationTarget, type ClockPresentationRecovery } from './clock-seek.ts'
 import { VideoPeriod } from '../../../engine/media/video-period.ts'
 import { canRetainOpeningPicture, canRetainSelectedOpening, firstFrameRecoveryExcursion, firstFrameRecoveryPosition,
-  holdInitialVideoClock, pauseVideoForClock, recoverVideoFirstFrame,
+  holdInitialVideoClock, pauseVideoForClock, recoverVideoFirstFrame, VideoPlaybackPause,
   watchSilentProgress, type SilentProgress } from './first-frame-recovery.ts'
 import { LayerReadback, layerReadbackIsEarly } from './layer-readback.ts'
 import { coverPausedVideo, pausedOpeningPosition, pausedSeekLeadIn, replayPausedSample, seekPausedOpening } from './paused-seek.ts'
@@ -49,6 +49,7 @@ interface Movie {
   mime: string
   converted: boolean
   loopReload?: Promise<void>
+  playbackPause: VideoPlaybackPause
   lastSelectedIndex: number
   presentedTime?: number
   presentedFrames?: number
@@ -137,6 +138,10 @@ export class WebVideoHost {
     this.pagePaused = paused
     this.applyPause()
   }
+  private pausePlayback(movie: Movie, stage?: VideoStage): Promise<void> {
+    return movie.playbackPause.start(movie.element, movie.abort.signal,
+      (callback, delay) => this.timeouts.start(delay, callback), stage?.abort.signal)
+  }
   private applyPause(): void {
     const movies = new Set(this.movies.values())
     for (const stage of this.stages.values()) if (stage.movie) movies.add(stage.movie)
@@ -144,8 +149,17 @@ export class WebVideoHost {
       if (this.isPaused) {
         movie.firstFrameRecovery?.suspend()
         movie.privateDecoder?.suspend?.()
-        movie.element.pause()
         this.cancelFrame(movie)
+        if (movie.status !== 'play' || movie.loopReload || movie.privateDecoder || movie.firstFrameRecovery) {
+          // Private opening/seek playback has its own suspend and restore rules.
+          if (!movie.playbackPause.pending) movie.element.pause()
+        } else if (!movie.switching && !movie.playbackPause.pending) {
+          // Page and game suspension may overlap. If both end before the
+          // pause event, only this owner may resume the committed decoder.
+          void this.pausePlayback(movie).then(() => {
+            if (movie.status === 'play') this.play(movie)
+          }).catch(error => { if (!movie.disposed) this.fail(error) })
+        }
       } else {
         movie.firstFrameRecovery?.resume()
         movie.privateDecoder?.resume?.()
@@ -585,7 +599,8 @@ export class WebVideoHost {
       movie.seenSamples.record(videoPresentedFrameAt(movie.timeline, movie.presentedTime))
   }
   private arm(movie: Movie): void {
-    if (movie.disposed || movie.switching || this.isPaused || movie.status !== 'play' || movie.callback !== undefined)
+    if (movie.disposed || movie.switching || movie.playbackPause.pending || this.isPaused ||
+        movie.status !== 'play' || movie.callback !== undefined)
       return
     const epoch = movie.epoch, prepareToken = movie.prepareToken
     const callback = movie.element.requestVideoFrameCallback((now, metadata) => {
@@ -630,7 +645,8 @@ export class WebVideoHost {
     this.emit({ type: 'period', id: movie.id, epoch: movie.epoch, snapshot: this.snapshot(movie), reason: 1 })
   }
   private advanceClock(movie: Movie, fallbackPeriod = true): boolean {
-    if (movie.disposed || movie.switching || this.isPaused || movie.seeking || movie.status !== 'play') return true
+    if (movie.disposed || movie.switching || movie.playbackPause.pending || this.isPaused ||
+        movie.seeking || movie.status !== 'play') return true
     const s = movie.settings,
       time = movie.element.currentTime * 1000
     // Segment boundaries use the media clock in both native presentation modes
@@ -681,7 +697,7 @@ export class WebVideoHost {
     this.emit({ type: 'error', message: error instanceof Error ? error.message : String(error) })
   }
   private play(movie: Movie): void {
-    if (movie.disposed || movie.switching || movie.loopReload || this.isPaused) return
+    if (movie.disposed || movie.switching || movie.playbackPause.pending || movie.loopReload || this.isPaused) return
     const epoch = movie.epoch
     this.arm(movie)
     void movie.element.play().then(
@@ -1492,7 +1508,7 @@ export class WebVideoHost {
         timeline, mixerMetadata: stage.previous?.mixerMetadata,
         blocked: false, disposed: false, period: new VideoPeriod(settings.periodEventFrame, stage.previous?.period.past), seeking: false,
         prepareToken: stage.previous?.prepareToken ?? 0,
-        hasPlaybackFrame: false, readback: new LayerReadback(window),
+        hasPlaybackFrame: false, readback: new LayerReadback(window), playbackPause: new VideoPlaybackPause(),
         seenSamples: new VideoSampleHistory(timeline?.times.length ?? 0),
         abort: stage.abort, audio }
       stage.movie = movie
@@ -1725,10 +1741,7 @@ export class WebVideoHost {
       // The archived WebKit warmup publishes its stopped position at the real
       // pause event. Track replacement must freeze that same settled clock;
       // it cannot seek the new language to an earlier cached getter value.
-      await pauseVideoForClock(movie.element, stage.abort.signal, {
-        schedule: (callback, delay) => this.timeouts.start(delay, callback),
-        stop: () => movie.element.pause(),
-      })
+      await this.pausePlayback(movie, stage)
       this.stageCurrent(stage)
       // Keep the original DOM seconds for the new element's setter. A
       // seconds -> milliseconds -> seconds roundtrip can lose one ULP and
@@ -1876,8 +1889,9 @@ export class WebVideoHost {
         if (movie.mixing && movie.mixing.canvas.parentElement !== movie.container) {
           try { movie.container.append(movie.mixing.canvas) } catch {}
         }
+        const withdrawn = stage.disposed
         try { this.retireStage(stage) } catch {}
-        if (!this.closed && !movie.disposed && this.movies.get(movie.id) === movie &&
+        if (!withdrawn && !this.closed && !movie.disposed && this.movies.get(movie.id) === movie &&
             movie.epoch === stage.epoch && !movie.switching) {
           try { this.layout(movie.windowId) } catch {}
           if (movie.status === 'play') this.play(movie)
@@ -1970,9 +1984,24 @@ export class WebVideoHost {
       this.current(movie)
       if (command.epoch < movie.epoch) throw new Error('Video operation was superseded')
     }
-    if (command.op !== 'inspect' && command.op !== 'mixing') {
-      const stage = this.stages.get(movie.id)
-      if (stage?.previous === movie) this.retireStage(stage)
+    let interrupted: Movie | undefined
+    // Retire a superseded handoff before waiting. Its pause may have
+    // stopped this very decoder without publishing the final clock yet.
+    // Close, replacement Open and Cancel bypass this wait and abort it.
+    for (;;) {
+      if (command.op !== 'inspect' && command.op !== 'mixing' && movie.switching) {
+        interrupted = movie
+        this.retireStage(movie.switching)
+      }
+      const pending = movie.playbackPause.pending
+      if (!pending) break
+      // Take ownership of a page or handoff pause now, before a quick
+      // visibility change could restart playback. The command joins the
+      // existing wait below. Two script commands still reply in order.
+      if (movie.status === 'play' && (command.op === 'pause' || command.op === 'stop')) break
+      await pending
+      this.current(movie)
+      if (command.epoch < movie.epoch) throw new Error('Video operation was superseded')
     }
     if (movie.epoch !== command.epoch) this.cancelFrame(movie)
     movie.epoch = command.epoch
@@ -2031,19 +2060,32 @@ export class WebVideoHost {
       movie.status = 'play'
       this.play(movie)
     } else if (command.op === 'stop' || command.op === 'pause') {
-      movie.status = command.op === 'pause' ? 'pause' : 'stop'
+      const playing = movie.status === 'play', blocked = movie.blocked
+      movie.status = command.op
       movie.blocked = false
       this.cancelFrame(movie)
-      if (movie.prepareToken && movie.settings.mode === 1) {
-        await pauseVideoForClock(movie.element, movie.abort.signal, {
-          schedule: (callback, delay) => this.timeouts.start(delay, callback),
-          stop: () => movie.element.pause(),
-        })
-      } else movie.element.pause()
+      try {
+        await this.pausePlayback(movie)
+      } catch (error) {
+        // A rejected DOM pause can leave playback running. Keep delivering
+        // its real frames without replaying or seeking that moving decoder.
+        if (playing && !movie.disposed && movie.epoch === command.epoch && !movie.element.paused) {
+          movie.status = 'play'
+          movie.blocked = blocked
+          this.arm(movie)
+        }
+        throw error
+      }
+      this.current(movie, command.epoch)
       this.layout()
     }
     this.current(movie, command.epoch)
-    this.arm(movie)
+    // Geometry and other mutations can supersede a track change without
+    // changing the playback epoch. Only the winning command may restart
+    // the retained decoder, and only if it still owns playing status.
+    if (interrupted === movie && command.op !== 'play' && movie.status === 'play' && movie.element.paused)
+      this.play(movie)
+    else this.arm(movie)
     return { snapshot: this.snapshot(movie), events }
   }
   private remove(id: number): void {

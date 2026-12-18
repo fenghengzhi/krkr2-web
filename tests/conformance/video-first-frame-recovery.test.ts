@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { canRetainOpeningPicture, canRetainSelectedOpening, firstFrameRecoveryExcursion, firstFrameRecoveryPosition,
-  holdInitialVideoClock, pauseVideoForClock, recoverVideoFirstFrame, watchSilentProgress,
+  holdInitialVideoClock, pauseVideoForClock, recoverVideoFirstFrame, VideoPlaybackPause, watchSilentProgress,
   type SilentProgress } from '../../src/backends/video/browser/first-frame-recovery.ts'
 import type { VideoTimeline } from '../../src/engine/ports/video.ts'
 
@@ -456,5 +456,85 @@ test('warmup pause cancellation, missing events and synchronous cleanup errors r
     assert.equal(stops, 1)
     assert.equal(cancelled, mode === 'cancelled-before' ? 0 : 1)
     video.dispatchEvent(new Event('pause'))
+  }
+})
+
+function playbackPauseFixture() {
+  class Video extends EventTarget {
+    paused = false
+    calls = 0
+    deferred = false
+    clock = 0
+    pause() {
+      this.calls++
+      if (!this.deferred) this.paused = true
+    }
+    publish() {
+      this.clock = .47592458333315335
+      this.dispatchEvent(new Event('pause'))
+    }
+  }
+  const video = new Video(), playback = new VideoPlaybackPause(), lifetime = new AbortController(),
+    handoff = new AbortController(), deadlines = new Set<() => void>()
+  const stop = (owner?: AbortSignal) => playback.start(video, lifetime.signal, (callback, delay) => {
+    assert.equal(delay, 15000)
+    deadlines.add(callback)
+    return () => { deadlines.delete(callback) }
+  }, owner)
+  return { video, playback, lifetime, handoff, stop, deadlines }
+}
+
+test('a queued pause event still owns the decoder clock after the language change is cancelled', async () => {
+  const { video, playback, handoff, stop, deadlines } = playbackPauseFixture()
+  const first = stop(handoff.signal)
+  assert.equal(video.paused, true)
+  handoff.abort()
+  assert.equal(playback.pending, first)
+  assert.equal(stop(), first)
+  const clocks: number[] = []
+  const inspect = first.then(() => clocks.push(video.clock))
+  await Promise.resolve()
+  assert.deepEqual([video.calls, deadlines.size, clocks], [1, 1, []])
+  video.publish()
+  await inspect
+  assert.deepEqual([clocks, deadlines.size, playback.pending], [[.47592458333315335], 0, undefined])
+  video.paused = false
+  const next = stop()
+  assert.notEqual(next, first)
+  assert.equal(video.calls, 2)
+  video.publish()
+  await next
+  assert.equal(playback.pending, undefined)
+})
+
+test('a handoff which never paused cannot hold or clear a later explicit Stop', async () => {
+  const { video, playback, handoff, stop, deadlines } = playbackPauseFixture()
+  video.deferred = true
+  const stale = stop(handoff.signal)
+  handoff.abort()
+  video.deferred = false
+  const current = stop()
+  await assert.rejects(stale, /Video pause cancelled/)
+  assert.equal(playback.pending, current)
+  assert.equal(stop(), current)
+  assert.deepEqual([video.calls, deadlines.size], [2, 1])
+  video.publish()
+  await current
+  assert.deepEqual([playback.pending, deadlines.size], [undefined, 0])
+})
+
+test('closing or timing out a paused decoder rejects every waiter and drops the deadline', async () => {
+  for (const close of [true, false]) {
+    const { video, playback, lifetime, handoff, stop, deadlines } = playbackPauseFixture()
+    const read = () => stop().then(() => video.clock)
+    const first = stop(handoff.signal)
+    handoff.abort()
+    const waiters = [first, read(), read()].map(work =>
+      assert.rejects(work, close ? /Video pause cancelled/ : /Video pause timed out/))
+    if (close) lifetime.abort()
+    else for (const expire of deadlines) expire()
+    await Promise.all(waiters)
+    video.publish()
+    assert.deepEqual([video.calls, deadlines.size, playback.pending], [1, 0, undefined])
   }
 })

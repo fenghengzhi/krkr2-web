@@ -6,6 +6,8 @@
 
 当前已跑通真实 TJS 脚本、异步资源读取、XP3/ZIP、图层/像素、浏览器文字、KAGParser、输入/焦点/模态、计时调度、菜单、Wave/MIDI 声音和 MP4 视频。图形部分包含 26 种像素运算、子树透明度、三种内置转场、截图/缩放/仿射、BMP/PNG/TLG 存档与图像缓存；原有 KAG 已跑通对话/选择、历史记录、转场、缩略图保存和刷新读档。**完整图形与系统 API、流式媒体、旧视频编码及商业游戏兼容仍未完成。** 详细行为与限制见 [当前兼容范围](docs/compatibility/current.md)。
 
+第 266 批调整过场暂停和停止时的进度读取，处理换配音时移动画面、页面恢复与脚本暂停重叠的情况。待托管验证。[266 过场播放位置](docs/decisions/266-video-pause-clock.md)
+
 第 265 批支持从本游戏的 JSON 备份挑选文件，按原路径恢复章节、设置或图鉴。暂停后在“存档与备份”里选择“从本游戏备份挑选文件”。操作和游戏库重开待托管验证。[265 备份恢复与过场停止](docs/decisions/265-backup-restore-and-cutscene-stop.md)
 
 第 264 批补上 CloneCD 和 Nero 多区段 UDF 游戏盘的启动路径。新章节可以继续使用旧区段的 XP3。待托管验证。[264 多区段游戏盘](docs/decisions/264-multisession-udf-games.md)

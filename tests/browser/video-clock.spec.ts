@@ -2,6 +2,7 @@ import { test, expect, observeVideoFrames } from '../helpers/video-presentation-
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { evaluate } from '../helpers/browser-expression.ts'
+import { launchWindowAttention } from '../helpers/web-window-attention.ts'
 import { installVideoSeekRegistrations, observeVideoSeekRegistrations } from '../helpers/video-seek-registration.ts'
 
 for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
@@ -159,5 +160,82 @@ variableMovie.open("variable.mp4");variableMovie.pause();Debug.message("variable
     } catch (error) { failures.push(error) }
     if (failures.length === 1) throw failures[0]
     if (failures.length) throw new AggregateError(failures, 'VFR clock scenario and cleanup failed', { cause: failures[0] })
+  })
+}
+
+for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true]) {
+  test(`${backend}/${binary ? 'bytecode' : 'source'}: a script can read the stopped clock inside onStatusChanged`, async ({ page }, info) => {
+    const readings: unknown[] = []
+    const game = await launchWindowAttention(page, backend, binary, String.raw`
+var pauseWindow=new Window();pauseWindow.setInnerSize(96,64);pauseWindow.visible=true;
+var watchClock=false,clockChanges=[],returnedClock="";
+class PauseMovie extends VideoOverlay {
+ function PauseMovie(w){super.VideoOverlay(w);}
+ function readClock(){return status+","+position+","+frame;}
+ function onStatusChanged(value){
+  if(global.watchClock)global.clockChanges.add(value+"|"+readClock());
+ }
+}
+var pauseMovie=new PauseMovie(pauseWindow);pauseMovie.visible=true;pauseMovie.setBounds(0,0,64,48);
+pauseMovie.open("numbered.mp4");
+function readStoppedClock(action){
+ global.clockChanges.clear();global.watchClock=true;
+ if(action=="pause")pauseMovie.pause();else pauseMovie.stop();
+ global.returnedClock=pauseMovie.readClock();
+ if(action=="pause")pauseMovie.pause();else pauseMovie.stop();
+ global.watchClock=false;
+ return pauseMovie.status;
+}
+`, [{ name: 'numbered.mp4', mimeType: 'video/mp4',
+      buffer: readFileSync(resolve('out/verification/video-tracks/numbered-multitrack.mp4')) }])
+    try {
+      const movie = page.locator('video[data-video-id]')
+      await movie.evaluate(element => { (element as HTMLVideoElement).muted = true })
+      for (const action of ['pause', 'stop']) {
+        const start = await movie.evaluate(element => (element as HTMLVideoElement).currentTime)
+        await evaluate(page, '(function(){pauseMovie.play();return pauseMovie.status;})()', 'play', 'enter')
+        await expect.poll(() => movie.evaluate(element => (element as HTMLVideoElement).currentTime))
+          .toBeGreaterThan(start + .05)
+        await movie.evaluate(element => {
+          const video = element as HTMLVideoElement, pause = video.pause
+          delete video.dataset.stopped
+          delete video.dataset.requested
+          // Let the real playback clock advance before the DOM pause.
+          // Never override the clock, dispatch a pause event or supply a frame.
+          Object.defineProperty(video, 'pause', { configurable: true, value() {
+            Reflect.deleteProperty(video, 'pause')
+            const requested = video.currentTime
+            video.dataset.requested = String(requested)
+            const stop = () => {
+              if (video.currentTime < requested + .12) return
+              video.removeEventListener('timeupdate', stop)
+              pause.call(video)
+            }
+            video.addEventListener('pause', () => { video.dataset.stopped = String(video.currentTime) }, { once: true })
+            video.addEventListener('timeupdate', stop)
+          } })
+        })
+        await evaluate(page, `readStoppedClock("${action}")`, action, 'enter')
+        const native = await movie.evaluate(element => {
+          const video = element as HTMLVideoElement
+          return { requested: Number(video.dataset.requested), stopped: Number(video.dataset.stopped),
+            paused: video.paused, position: video.currentTime, ended: video.ended }
+        })
+        readings.push({ action, start, ...native })
+        expect(native.paused).toBe(true)
+        expect(native.ended).toBe(false)
+        expect(native.stopped).toBeGreaterThanOrEqual(native.requested + .12)
+        expect(native.position).toBe(native.stopped)
+        const clock = [action, Math.round(native.stopped * 1000), Math.round(native.stopped * 12)].join(',')
+        await evaluate(page, 'clockChanges.join(";")+"|"+returnedClock+"|"+pauseMovie.readClock()',
+          [action, clock, clock, clock].join('|'), 'enter')
+      }
+      await expect(page.locator('#logs .error')).toHaveCount(0)
+    } finally {
+      try {
+        await info.attach('script-pause-clock', { contentType: 'application/json',
+          body: JSON.stringify({ backend, binary, readings, logs: await page.locator('#logs').innerText() }) })
+      } finally { await game.stop() }
+    }
   })
 }
