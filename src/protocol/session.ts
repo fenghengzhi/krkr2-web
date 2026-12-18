@@ -14,7 +14,7 @@ import type { DroppedTree } from '../engine/ports/storage-drop.ts'
 import type { WindowFileDropIdentity } from '../engine/ports/window-file-drop.ts'
 import type { ImageJpegPrecision } from '../engine/ports/image-jpeg.ts'
 import type { CddaDisc, DiscChange } from '../engine/ports/cdda.ts'
-export const PROTOCOL_VERSION = 81
+export const PROTOCOL_VERSION = 82
 export interface WindowFileDropRequest extends WindowFileDropIdentity {
   readonly generation: number
   readonly tree: DroppedTree<Blob>
@@ -121,5 +121,5 @@ export interface SessionApi {
   importSaves(files: SaveFile[], scope?: SaveScope): Promise<void>
   listSaveVersions(): Promise<SaveTransferSource[]>
   saveVersionPaths(id: string): Promise<{ paths: string[]; destination: string }>
-  copyVersionSaves(id: string, directory: string, replace: boolean): Promise<SaveCopyResult>
+  copyVersionSaves(id: string, directory: string, replace: boolean, selected?: readonly string[]): Promise<SaveCopyResult>
 }

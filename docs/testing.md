@@ -2,6 +2,8 @@
 
 本项目的测试和可执行验证探测统一在 GitHub 托管 runner 上运行。本地只进行开发与代码检查，不运行 Node 测试、Playwright、专项探测或 `npm run check`，也不使用本机 self-hosted runner。
 
+第 269 批在 `cross-edition-files` 和 `save-transfer-observations.json` 检查版本间复制、保留未选文件和 KAG 读档。在 `game-register-lifetime.tap`、Windows 原版图层顺序对照及 `chapter-layer-log` 比较图层树和日志。待托管验证。[269 验收与第 245 批部分结果](decisions/269-cross-version-bookmarks-and-layer-dumps.md)
+
 第 268 批在 `nero-reference/readback.json` 对照四段原始 NRG 影片，在 `cutscene-comparison.log` 核对跨区段影片字节。浏览器用 `video-cd-observations` 记录播放和继续剧情。Node 主套件外另存两组 `event-lifetime` 报告。[268 验收与第 245 批中断记录](decisions/268-xa-movie-tracks.md)
 
 第 267 批在 `game-register-lifetime.tap` 验收菜单反复登记与清理中断，在 `native-eri/returned-objects` 比对原版登记、分组和弹出结果。浏览器用 `chapter-menu-rebuild` 记录原版 KAG 模板菜单的选章过程。[267 验收、第 244 批最终结果与第 245 批部分结果](decisions/267-rebuilding-chapter-menus.md)

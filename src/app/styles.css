@@ -296,7 +296,8 @@ h1 {
   grid-column: 2;
   min-width: 7em;
 }
-#save-zip-panel, #save-zip-panel select {
+#save-zip-panel, #save-zip-panel select,
+#transfer-panel, #transfer-panel select {
   min-width: 0;
   max-width: 100%;
   overflow-wrap: anywhere;
@@ -304,10 +305,10 @@ h1 {
 #save-zip-panel label[hidden] {
   display: none;
 }
-#choose-archive-files {
+#choose-archive-files, #choose-transfer-files {
   margin: 8px 0;
 }
-#save-file-selection {
+#save-file-selection, #transfer-file-selection {
   min-width: 0;
   margin: 0;
   padding: 10px;

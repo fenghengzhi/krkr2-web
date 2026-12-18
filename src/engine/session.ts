@@ -509,6 +509,7 @@ export class EngineSession {
   private videos?: VideoService
   private state: SessionState = 'initializing'
   private userPaused = false
+  private pauseRevision = 0
   private snapshotRevision = 0
   private activity = initialActivity()
   private applicationActive = true
@@ -1947,6 +1948,7 @@ export class EngineSession {
         !(this.graphicsStatus.state === 'restoring' && this.graphicsStatus.pending === true)) ||
       activityPaused(this.activity)
     if (paused === (this.state === 'paused')) return
+    this.pauseRevision++
     this.maintenance?.setPaused(paused)
     if (paused) {
       this.windowMoves?.cancel()
@@ -4404,11 +4406,17 @@ export class EngineSession {
   saveProfile() {
     return { title: this.title.slice(0, 200), directory: parseStoragePath(this.systemEnvironment.dataPath) }
   }
-  async copyVersionSaves(files: SaveFile[], replace: boolean) {
+  async copyVersionSaves(source: SaveFile[] | (() => Promise<SaveFile[]>), replace: boolean) {
+    // Reading another edition can span a resume and a second pause. The
+    // original confirmation belongs only to the pause that issued it.
+    const revision = this.pauseRevision
     const check = () => {
       this.control.check()
-      if (this.state !== 'paused') throw new Error('请先暂停当前游戏，再复制存档')
+      if (this.state !== 'paused' || this.pauseRevision !== revision)
+        throw new Error('请先暂停当前游戏，再复制存档')
     }
+    check()
+    const files = typeof source === 'function' ? await source() : source
     check()
     this.materializeLogs()
     // Compare exact data-directory targets using the same spelling rules as
@@ -6469,6 +6477,14 @@ export class EngineSession {
           this.layers.get(id).imageModified = true
           this.invalidateLayer(number(0))
         }
+        break
+      }
+      case 'Layer.dumpLine':
+        return this.debug!.dispatch(this.diagnostics.begin(this.layerObjects!.dumpLine(number(0), number(1))))
+      case 'Layer.dumpChildren': {
+        // A logging handler can retire the current node or shorten its list.
+        const id = number(0), children = this.layers.has(id) ? this.layers.get(id).children : []
+        value = BigInt(args.length === 1 ? children.length : children[number(1)] ?? 0)
         break
       }
       case 'Layer.children':

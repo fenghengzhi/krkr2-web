@@ -7,8 +7,18 @@ import {
   type ScriptValue,
   type ScriptWeakObject,
 } from '../script/runtime.ts'
-import { LayerTree } from './layers.ts'
+import { layerLimit, LayerTree } from './layers.ts'
 import type { WindowRecord, WindowService } from './windows.ts'
+
+// Names printed by the stock diagnostics differ from TJS constants for
+// Photoshop modes and for the ltCoverRect / ltTransparent aliases.
+const dumpTypes = [
+  'ltBinder', 'ltOpaque', 'ltAlpha', 'ltAdditive', 'ltSubtractive', 'ltMultiplicative', 'ltEffect', 'ltFilter',
+  'ltDodge', 'ltDarken', 'ltLighten', 'ltScreen', 'ltAddAlpha', 'PsNormal', 'PsAdditive', 'PsSubtractive',
+  'PsMultiplicative', 'PsScreen', 'PsOverlay', 'PsHardLight', 'PsSoftLight', 'PsColorDodge', 'PsColorDodge5',
+  'PsColorBurn', 'PsLighten', 'PsDarken', 'PsDifference', 'PsDifference5', 'PsExclusion',
+]
+const dumpId = (id: number) => id.toString(16).toUpperCase().padStart(8, '0')
 
 export interface LayerRecord {
   readonly id: number
@@ -126,6 +136,17 @@ export class LayerService {
       return !window.finished ? window.owner : null
     }
     throw new Error('Unsupported Layer relation')
+  }
+  dumpLine(id: number, level: number): string {
+    if (!Number.isInteger(level) || level < 0 || level >= layerLimit) throw new Error('Invalid layer dump depth')
+    const owner = this.get(id).owner, layer = this.tree.get(id), { left, top, width, height } = layer
+    // VM observation and layer numbers never repeat in a session. Keep the
+    // two namespaces disjoint without exposing native or Wasm addresses.
+    return '  '.repeat(level) + (layer.name || '<noname>') +
+      ' (object 0x' + dumpId(owner.id * 2 + 1) + ') (native 0x' + dumpId(id * 2) + ')' +
+      ` (${left},${top})-(${(left + width) | 0},${(top + height) | 0}) (${width}x${height}) ` +
+      (layer.visible ? 'visible' : 'invisible') + ' index=' + this.tree.property(id, 'absolute') +
+      (layer.province ? ' p ' : ' ') + (dumpTypes[layer.type] ?? 'unknown')
   }
   children(id: number): ScriptValue {
     this.get(id)

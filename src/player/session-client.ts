@@ -282,8 +282,8 @@ export class SessionClient {
   }
   listSaveVersions() { return this.call('listSaveVersions') }
   saveVersionPaths(id: string) { return this.call('saveVersionPaths', id) }
-  copyVersionSaves(id: string, directory: string, replace: boolean) {
-    return this.call('copyVersionSaves', id, directory, replace)
+  copyVersionSaves(id: string, directory: string, replace: boolean, selected?: readonly string[]) {
+    return this.call('copyVersionSaves', id, directory, replace, selected)
   }
   get isDisposed(): boolean {
     return this.disposed

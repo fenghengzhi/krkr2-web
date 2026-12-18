@@ -73,6 +73,7 @@ export interface LayerImageLoad {
   height: number
   bitmapRevision: number
 }
+export const layerLimit = 1024
 const MAX_BYTES = 64 * 1024 * 1024
 const noImageTypes = new Set([0, 6, 7])
 export class LayerTree {
@@ -187,7 +188,7 @@ export class LayerTree {
   }
   create(parent: number, windowId = 0): number {
     if (parent) this.get(parent)
-    if (this.layers.size >= 1024) throw new Error('Layer limit exceeded')
+    if (this.layers.size >= layerLimit) throw new Error('Layer limit exceeded')
     const initial = this.initialImage ??= new Bitmap(32, 32)
     if (!this.owners(initial.readPixels.data)) this.budget(initial.bytes)
     const id = this.nextId++,

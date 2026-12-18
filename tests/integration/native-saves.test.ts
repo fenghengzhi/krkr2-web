@@ -32,8 +32,20 @@ for (const binary of [false, true]) test(`${binary ? 'bytecode' : 'source'}: ori
     await assert.rejects(first.importSaves(exported, 'data-directory'), /Pause/)
     const incoming = ['章/slot.KSD', '章/DESKTOP.ksd', '章/copied.ksd'].map((path) =>
       ({ path, bytes: new TextEncoder().encode('"copied chapter 7"') }))
-    await first.pause()
-    assert.deepEqual(await first.copyVersionSaves(incoming, false), { copied: 1, kept: 2 })
+    let reads = 0, finish!: (files: SaveFile[]) => void
+    const delayed = () => { reads++; return new Promise<SaveFile[]>(resolve => { finish = resolve }) }
+    await assert.rejects(first.copyVersionSaves(delayed, true), /暂停/)
+    assert.equal(reads, 0)
+    first.pause()
+    const interrupted = first.copyVersionSaves(delayed, true)
+    assert.equal(reads, 1)
+    first.resume()
+    first.pause()
+    finish(incoming)
+    await assert.rejects(interrupted, /暂停/)
+    assert.deepEqual(first.exportSaves('data-directory'), exported)
+    assert.equal((await store.load()).some(file => file.path.endsWith('/copied.ksd')), false)
+    assert.deepEqual(await first.copyVersionSaves(async () => incoming, false), { copied: 1, kept: 2 })
     assert.equal(first.exportSaves('data-directory').some((file) => /desktop\.ksd$/i.test(file.path)), false,
       'Keeping an imported file must not publish an unnecessary browser override')
     await first.resume()

@@ -38,8 +38,7 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true]) 
       }
     }
     const chapter = async (value: number, visits: number) => {
-      await expect.poll(() => read('discState()')).toBe(`*arrival|2|0|${value}`)
-      await expect.poll(() => read('discVisits')).toBe(String(visits))
+      await expect.poll(() => read('[discState(),discVisits].join("|")')).toBe(`*arrival|2|0|${value}|${visits}`)
       expect(await read('Storages.getPlacedPath("story.ks")')).toBe(`file://./${drive.toLowerCase()}/routes/story.ks`)
       expect(await read('kag.fore.base.getMainPixel(0,0)')).toBe(String(0x336699))
       expect(await read('[kag.fore.base.width,kag.fore.base.height].join("|")')).toBe('640|480')

@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { MAX_SAVE_BYTES, MAX_SAVE_FILES } from '../../src/engine/ports/saves.ts'
+import { createVersionSelection } from '../../src/app/save-file-selection.ts'
+import { selectedVersionSaves, versionSaveDirectory } from '../../src/engine/storage/native-save-paths.ts'
 import { createSaveDirectory, openNativeSaveZip } from '../../src/player/native-saves.ts'
 import { encodeBackup, openSaveBackup } from '../../src/player/save-backup.ts'
 import { distributionZip, member } from '../helpers/deflated-distribution.ts'
@@ -91,4 +93,41 @@ test('cancellation while a selected file is being read cannot hand off a partial
   await assert.rejects(choice.read(), /resumed/)
   const bad = createSaveDirectory('saves', [{ name: 'slot.bmp', size: 1, async read() { return new Uint8Array() } }], () => {})
   await assert.rejects(bad.read(''), /大小/)
+})
+
+test('cross-edition selection keeps exact source keys and cuts directory prefixes at actual separators', () => {
+  // Lowercasing capital dotted I expands one source character to two.
+  const paths = ['İ/Save/Book/Slot.kdt', 'i\u0307/save/book/SLOT.KDT', 'İ/Save.old/Book/Slot.kdt',
+    'İ/Save/Notes/player.txt', 'İ/Save/empty.dat', 'İ/Preferences.txt']
+  const directory = 'i\u0307/SAVE/', files = createVersionSelection(paths, directory),
+    selected = () => selectedVersionSaves(versionSaveDirectory(directory), files.paths())
+  assert.equal(files.count, 0)
+  assert.throws(selected, /请选择/)
+  assert.deepEqual(files.files.map(file => file.name), ['Book/Slot.kdt', 'book/SLOT.KDT', 'Notes/player.txt', 'empty.dat'])
+  files.set(1, true)
+  files.set(1, true)
+  assert.equal(files.count, 1)
+  assert(!files.has(0))
+  assert.deepEqual([...selected()], [paths[1]])
+  files.all(true)
+  assert.equal(files.count, 4)
+  assert.throws(selected, /重复/)
+  files.set(1, false)
+  const snapshot = files.paths()
+  files.all(false)
+  assert.equal(files.count, 0)
+  assert.deepEqual([...selectedVersionSaves(versionSaveDirectory(directory), snapshot)], [paths[0], paths[3], paths[4]])
+  assert.deepEqual(createVersionSelection(paths, '').files.map(file => file.name), paths)
+})
+
+test('cross-edition copy rejects stale directory selections and ambiguous targets before opening files', () => {
+  const relative = versionSaveDirectory('Data/')
+  for (const dir of ['Data', 'Data/../', 'Data//', 'Archive.xp3>', 'game://./Data/'])
+    assert.throws(() => versionSaveDirectory(dir))
+  for (const names of [['Data/'], ['data.old/a'], ['data/s', 'outside/a'], ['Data/a', 'Data/a'],
+    ['Data/A', 'DATA/a/b'], ['Data/A', 'Data/a'], ['Data/../a'], ['Data/a>b'], ['Data//x'], ['Data/c:/slot']])
+    assert.throws(() => selectedVersionSaves(relative, names))
+  assert.throws(() => selectedVersionSaves(relative, Array(MAX_SAVE_FILES + 1).fill('Data/A')), /数量/)
+  assert.deepEqual([...selectedVersionSaves(relative, ['DATA/日本語/01.kdt', 'data/02.kdt'])],
+    ['DATA/日本語/01.kdt', 'data/02.kdt'])
 })

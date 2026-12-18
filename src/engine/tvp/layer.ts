@@ -1,3 +1,4 @@
+import { layerLimit } from '../scene/layers.ts'
 import { DEFAULT_LAYER_FONT_FACE, DEFAULT_LAYER_FONT_HEIGHT } from '../graphics/font.ts'
 
 export const layerClass = String.raw`
@@ -229,6 +230,27 @@ class Layer {
     else{
       if(args.count<4)throw new global.Exception("Layer.update requires zero or at least four arguments");
       __host("Layer.update",__id,int(args[0]),int(args[1]),int(args[2]),int(args[3]));
+    }
+  }
+  function dump() {
+    // Logging handlers are synchronous. Read each child only after the
+    // preceding handler returns. Keep numbers on the stack, not owners.
+    var host=global.__host incontextof global, current=host("Layer.identity",this);
+    var parents=[],counts=[],positions=[],depth=0,visited=0;
+    while(true){
+      if(++visited>${layerLimit})throw new global.Exception("Layer dump traversal exceeds the layer limit");
+      host("Layer.dumpLine",current,depth);
+      var count=host("Layer.dumpChildren",current);
+      if(count){
+        parents[depth]=current;counts[depth]=count;positions[depth]=0;depth++;
+      }
+      while(true){
+        if(!depth)return;
+        var i=depth-1;
+        if(positions[i]>=counts[i]){depth--;continue;}
+        current=host("Layer.dumpChildren",parents[i],positions[i]++);
+        if(current)break;
+      }
     }
   }
   function getLayerAt(args*) {

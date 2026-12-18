@@ -34,9 +34,10 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
       expect(await read('System.exePath+"|"+System.dataPath')).toBe('game://./Game/|game://./Game/savedata/')
       await volumes('D||1|0')
     }, chapter = async (value: number, visits: number) => {
-      await expect.poll(() => read('swapState()')).toBe(`*arrival|2|0|${value}`)
-      expect(await read('swapRendered')).toBe(`Moon disc scene ${value}`)
-      expect(await read('swapVisits')).toBe(String(visits))
+      // Saving returns to the same label with the same choices and value.
+      // Require all observations from the new visit in one script turn.
+      await expect.poll(() => read('[swapState(),swapVisits,swapRendered].join("|")'))
+        .toBe(`*arrival|2|0|${value}|${visits}|Moon disc scene ${value}`)
       expect(await read('kag.fore.base.getMainPixel(0,0)')).toBe(String(0x336699))
       expect(await read('[kag.fore.base.width,kag.fore.base.height].join("|")')).toBe('640|480')
       expect(await read('(function(){var b=kag.fore.base,v=[];for(var y=0;y<4;y++)for(var x=0;x<4;x++)v.add(b.getMainPixel(x,y));return v.join(",");})()'))

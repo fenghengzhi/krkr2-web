@@ -426,10 +426,10 @@ const api: SessionApi = {
     try { return { paths: await store.sourcePaths(id), destination: target.saveProfile().directory } }
     finally { store.close() }
   },
-  async copyVersionSaves(id, directory, replace) {
+  async copyVersionSaves(id, directory, replace, selected) {
     if (typeof replace !== 'boolean') throw new Error('无效的存档复制选项')
     const target = active(), store = openSaveStore()
-    try { return await target.copyVersionSaves(await store.readDirectory(id, directory), replace) }
+    try { return await target.copyVersionSaves(() => store.readDirectory(id, directory, selected), replace) }
     finally { store.close() }
   },
 }

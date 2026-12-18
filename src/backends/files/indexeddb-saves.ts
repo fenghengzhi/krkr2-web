@@ -1,5 +1,5 @@
 import { MAX_SAVE_BYTES, MAX_SAVE_FILES, type SaveFile, type SaveProfile, type SaveStore, type SaveTransferSource } from '../../engine/ports/saves.ts'
-import { normalizeResourcePath } from '../../engine/storage/public-path.ts'
+import { selectedVersionSaves, versionSaveDirectory } from '../../engine/storage/native-save-paths.ts'
 // Separate from every game-* index key. Older players still read exactly
 // their original file rows from the v1 database.
 const profileNamespace = 'krkr2-save-profiles-v1'
@@ -130,36 +130,53 @@ export class IndexedDbSaveStore implements SaveStore {
       }
     })
   }
-  async readDirectory(id: string, directory: string): Promise<SaveFile[]> {
+  async readDirectory(id: string, directory: string, selected?: readonly string[]): Promise<SaveFile[]> {
     this.checkSource(id)
-    if (directory !== '' && (typeof directory !== 'string' || directory.length > 4096 || directory.includes('>') ||
-      normalizeResourcePath(directory) + '/' !== directory)) throw new Error('无效的存档目录')
+    const relative = versionSaveDirectory(directory)
+    const wanted = selected === undefined ? undefined : selectedVersionSaves(relative, selected)
     const db = await this.open()
-    const lower = directory.toLowerCase(), depth = directory.split('/').length - 1
     return new Promise((resolve, reject) => {
       const tx = db.transaction('saves', 'readonly'), store = tx.objectStore('saves')
-      const cursor = store.index('game').openKeyCursor(id)
       const files: SaveFile[] = []
-      let total = 0, count = 0
+      let total = 0
       const fail = (message: string) => {
         reject(new Error(message))
         tx.abort()
       }
-      cursor.onsuccess = () => {
-        const item = cursor.result
-        if (!item) return
-        if (++count > MAX_SAVE_FILES) { fail('存档文件数量超过限制'); return }
-        const path = (item.primaryKey as [string, string])[1]
-        if (!path.toLowerCase().startsWith(lower)) { item.continue(); return }
-        const read = store.get(item.primaryKey)
-        read.onsuccess = () => {
-          const { bytes } = read.result as SaveRecord
-          if (!(bytes instanceof Uint8Array) || (total += bytes.byteLength) > MAX_SAVE_BYTES) {
+      // Keep all gets in the same read-only transaction. Queue one at a
+      // time to enforce the byte ceiling before cloning another record.
+      const read = (path: string, name: string, next: () => void) => {
+        const request = store.get([id, path])
+        request.onsuccess = () => {
+          const row = request.result as SaveRecord | undefined
+          if (!row) { fail('来源存档已更改，请重新选择文件'); return }
+          if (!(row.bytes instanceof Uint8Array) || (total += row.bytes.byteLength) > MAX_SAVE_BYTES) {
             fail('来源存档无效或超过大小限制')
             return
           }
-          files.push({ path: path.split('/').slice(depth).join('/'), bytes })
-          item.continue()
+          files.push({ path: name, bytes: row.bytes })
+          next()
+        }
+      }
+      if (wanted) {
+        const keys = wanted.values()
+        const next = () => {
+          const key = keys.next()
+          if (!key.done) read(key.value, relative(key.value)!, next)
+        }
+        next()
+      } else {
+        let count = 0
+        const cursor = store.index('game').openKeyCursor(id)
+        cursor.onsuccess = () => {
+          const item = cursor.result
+          if (!item) return
+          if (++count > MAX_SAVE_FILES) { fail('存档文件数量超过限制'); return }
+          const path = (item.primaryKey as [string, string])[1]
+          if (typeof path !== 'string') { fail('来源存档路径无效'); return }
+          const name = relative(path)
+          if (name === undefined) item.continue()
+          else read(path, name, () => item.continue())
         }
       }
       tx.onabort = () => reject(tx.error ?? new Error('读取旧版本存档失败'))

@@ -98,6 +98,45 @@ Debug.message("debug-ready");
     expect(errors).toEqual([])
   })
 
+  test(`${backend}: an in-game layer dump reaches the console and exported UTF-16 log in the same order`, async ({ page }, info) => {
+    await page.goto('/?backend=' + backend)
+    test.skip(backend === 'jspi' && !await page.evaluate(() => 'Suspending' in WebAssembly), 'JSPI unavailable')
+    await page.locator('#files').setInputFiles({
+      name: 'startup.tjs', mimeType: 'text/plain', buffer: Buffer.from(`
+        var win=new Window(),root=new Layer(win,null),panel=new Layer(win,root);
+        win.add(root);win.add(panel);win.setInnerSize(240,120);
+        root.name="Chapter";root.setSize(240,120);root.fillRect(0,0,240,120,0xff112233);
+        panel.name="Choice";panel.setPos(12,16,100,50);panel.type=ltOpaque;
+        panel.fillRect(0,0,100,50,0xff408060);panel.visible=true;
+        Debug.startLogToFile(true);
+        panel.onClick=function(){global.root.dump();global.Debug.message("dump-finished");};
+        win.visible=true;Debug.message("dump-ready");
+      `),
+    })
+    await expect(page.getByText('dump-ready', { exact: true })).toBeVisible()
+    const canvas = page.locator('#stage canvas[data-window-id]')
+    await canvas.scrollIntoViewIfNeeded()
+    const box = await canvas.boundingBox()
+    expect(box).not.toBeNull()
+    await canvas.click({ position: { x: box!.width / 4, y: box!.height / 3 } })
+    await expect(page.getByText('dump-finished', { exact: true })).toBeVisible()
+    const rows = await page.locator('#logs p span').filter({ hasText: /\(object 0x/ }).allTextContents()
+    expect(rows).toHaveLength(2)
+    const addresses = / \(object 0x[0-9A-F]{8}\) \(native 0x[0-9A-F]{8}\)/
+    expect(rows.map(row => row.replace(addresses, ''))).toEqual([
+      'Chapter (0,0)-(240,120) (240x120) visible index=0 ltOpaque',
+      '  Choice (12,16)-(112,66) (100x50) visible index=0 ltOpaque',
+    ])
+    const log = (await backup(page)).files.find(file => file.path === 'savedata/krkr.console.log')
+    expect(log).toBeDefined()
+    const stored = Buffer.from(log!.base64, 'base64').toString('utf16le')
+    expect(stored.split('\r\n').filter(line => line.includes('(object 0x')).map(line => line.slice(9))).toEqual(rows)
+    await info.attach('chapter-layer-log', { body: stored, contentType: 'text/plain' })
+    await expect(page.locator('#logs .error')).toHaveCount(0)
+    await page.locator('#stop').click()
+    await expect(page.locator('#status')).toHaveText('待机')
+  })
+
   test(`${backend}: a failed database commit retains the primary script error and exportable log`, async ({
     page,
   }) => {

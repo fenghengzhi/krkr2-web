@@ -10,6 +10,8 @@ export const layerOrderCases = [
   { id: 'order-sibling-hit', expected: 'portrait,history,notice,history' },
   { id: 'order-nested-hit', expected: 'portrait,history,1,portrait' },
   { id: 'order-query-args', expected: 'order-count,order-count,portrait,history' },
+  { id: 'order-dump-tree', expected: '1|Title (0,0)-(64,48) (64x48) visible index=0 ltOpaque|  Page (-2,3)-(18,13) (20x10) invisible index=-7 p ltAlpha|    <noname> (5,-1)-(15,3) (10x4) visible index=0 PsOverlay|  Help (20,8)-(31,20) (11x12) visible index=40 ltAddAlpha' },
+  { id: 'order-dump-subtree', expected: '1|Page (-2,3)-(18,13) (20x10) invisible index=-7 p ltAlpha|  <noname> (5,-1)-(15,3) (10x4) visible index=0 PsOverlay' },
   { id: 'order-trans-absolute-tree', expected: 'a:10,block:20,b:30|b|0,1|a,b|1' },
   { id: 'order-trans-absolute-nodes', expected: 'a:10,block:20,b:30|b|0,1|b,a|1' },
   { id: 'order-trans-relative-tree', expected: 'b:0,block:1,a:2|block|0,1|a,b|1' },
@@ -60,7 +62,34 @@ function transitionOrderRun(id){
   [transitionOrderRow(root),root.getLayerAt(8,8).name,int(a.visible)+","+int(b.visible),ca.parent.name+","+cb.parent.name,completion.count].join("|");
  invalidate win;return result;
 }
+var layerDumpRows=[];
+function layerDumpObserver(line){
+ var objectBegin=line.indexOf(" (object 0x"),nativeBegin=line.indexOf(" (native 0x");
+ if(objectBegin<9 || nativeBegin<=objectBegin)return;
+ var tail=line.substr(nativeBegin),end=tail.indexOf(") ");
+ if(end<0)return;
+ // Strip only the clock and the two process-specific addresses.
+ global.layerDumpRows.add(line.substr(9,objectBegin-9)+tail.substr(end+1));
+}
+function layerDumpOrder(subtree){
+ var win=new Window(),root=new Layer(win,null),help=new Layer(win,root),
+  page=new Layer(win,root),note=new Layer(win,page);
+ win.add(root);win.add(help);win.add(page);win.add(note);
+ root.setSize(64,48);root.name="Title";
+ help.name="Help";help.setPos(20,8,11,12);help.visible=true;help.type=ltAddAlpha;
+ page.name="Page";page.setPos(-2,3,20,10);page.visible=false;page.setProvincePixel(0,0,9);
+ note.name="";note.setPos(5,-1,10,4);note.visible=true;note.opacity=0;note.type=ltPsOverlay;
+ help.absolute=40;page.absolute=-7;
+ global.layerDumpRows=[];Debug.addLoggingHandler(layerDumpObserver);
+ var receiver=subtree?page:root,ok;
+ try{ok=int(receiver.dump(17)===void);}
+ catch(e){Debug.removeLoggingHandler(layerDumpObserver);invalidate win;throw e;}
+ Debug.removeLoggingHandler(layerDumpObserver);
+ var row=ok+"|"+global.layerDumpRows.join("|");
+ invalidate win;return row;
+}
 function layerOrderRun(id){
+ if(id=="order-dump-tree" || id=="order-dump-subtree")return layerDumpOrder(id=="order-dump-subtree");
  if(id.indexOf("order-trans-")==0)return transitionOrderRun(id);
  var prefix="";
  if(id=="order-append")orderNotice=orderPanel("notice",0xff3020a0);
