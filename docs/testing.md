@@ -2,6 +2,8 @@
 
 本项目的测试和可执行验证探测统一在 GitHub 托管 runner 上运行。本地只进行开发与代码检查，不运行 Node 测试、Playwright、专项探测或 `npm run check`，也不使用本机 self-hosted runner。
 
+第 273 批在 `game-split-saves-and-disc-audio.tap` 检查按文件导出、改写和容量边界。浏览器记录 `updated-selection.json`、`pending-save.json` 与 `competing-tab.json`。游戏库重开后用 `chapter-99.zip` 和 `chapter-7.json` 分别恢复原版 KAG 章节。待托管验证。[273 验收及第 246 批部分结果](decisions/273-selected-save-export.md)
+
 第 272 批在 `game-recorded-chapters.tap` 检查分段目录、文件入口和续表。独立光盘作业逐个比较两张受损 IMAPI 盘的文件和原盘的 7-Zip 清单。游戏库的 `disc-boot-input`、`disc-boot-observations` 和 `original-disc-bookmark` 保存损坏位置、两次启动和书签。待托管验证。[272 验收及第 245 批最终结果](decisions/272-udf-metadata-recovery.md)
 
 第 271 批在 `game-chapter-and-media.tap` 比较分片选轨文件，在 `video-host-ownership` 检查恢复、再次报错和关闭。`fragment-cutscene-observations` 记录换配音及 6.025 秒处的片尾。[271 验收及第 245 批普通套件结果](decisions/271-fragmented-cutscene-duration.md)

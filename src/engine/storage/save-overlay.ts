@@ -1,4 +1,4 @@
-import { MAX_SAVE_BYTES, MAX_SAVE_FILES, type SaveCopyResult, type SaveFile, type SaveStore } from '../ports/saves.ts'
+import { checkSaveGrowth, MAX_SAVE_BYTES, MAX_SAVE_FILES, type SaveCopyResult, type SaveExportEntry, type SaveFile, type SaveStore } from '../ports/saves.ts'
 import { validateNativeSavePaths } from './native-save-paths.ts'
 import { normalizePath } from './resolver.ts'
 import { parseStoragePath, storageWritePath } from './public-path.ts'
@@ -11,6 +11,9 @@ export class SaveOverlay {
   private dirty = new Map<string, number>()
   private gameWrites = new Set<string>()
   private revision = 0
+  private published = 0
+  private readonly versions = new Map<string, number>()
+  private totalBytes = 0
   private readonly lastWrite = new Map<string, number>()
   private persistence?: Promise<void>
   private flushing?: Promise<void>
@@ -22,7 +25,9 @@ export class SaveOverlay {
     private readonly assertWritable?: (path: string) => void,
   ) {}
   private publish(path: string, owned: Uint8Array): void {
+    this.totalBytes += owned.byteLength - (this.files.get(path)?.byteLength ?? 0)
     this.files.set(path, owned)
+    this.versions.set(path, ++this.published)
     this.resources.set(path, {
       name: path,
       size: owned.length,
@@ -86,10 +91,13 @@ export class SaveOverlay {
     this.changed?.(name)
   }
   private checkBudget(overrides: ReadonlyMap<string, Uint8Array>): void {
-    let total = 0
-    for (const [name, bytes] of this.files) if (!overrides.has(name)) total += bytes.length
-    for (const bytes of overrides.values()) total += bytes.length
-    if (total > MAX_SAVE_BYTES) throw new Error('Save files exceed 64 MiB budget; export or remove old saves')
+    let count = this.files.size, total = this.totalBytes
+    for (const [name, bytes] of overrides) {
+      const previous = this.files.get(name)
+      if (!previous) count++
+      total += bytes.byteLength - (previous?.byteLength ?? 0)
+    }
+    checkSaveGrowth(this.files.size, this.totalBytes, count, total)
   }
   private committed(versions: Map<string, number>): void {
     for (const [path, version] of versions) if (this.dirty.get(path) === version) {
@@ -127,12 +135,35 @@ export class SaveOverlay {
     void flush.then(completed, completed)
     return flush
   }
-  export(directory = ''): SaveFile[] {
-    const files: SaveFile[] = [], prefix = directory.toLowerCase()
+  exportIndex(directory = ''): SaveExportEntry[] {
+    const files: SaveExportEntry[] = [], prefix = directory.toLowerCase()
     const depth = directory.split('/').length - 1
     for (const [path, bytes] of this.files) if (path.toLowerCase().startsWith(prefix))
-      files.push({ path: depth ? path.split('/').slice(depth).join('/') : path, bytes: bytes.slice() })
+      files.push({ path, name: depth ? path.split('/').slice(depth).join('/') : path,
+        size: bytes.byteLength, revision: this.versions.get(path)! })
     return files
+  }
+  export(directory = '', selected?: readonly SaveExportEntry[]): SaveFile[] {
+    const entries = this.exportIndex(directory)
+    if (selected === undefined)
+      return entries.map(({ path, name }) => ({ path: name, bytes: this.files.get(path)!.slice() }))
+    if (!Array.isArray(selected) || !selected.length || selected.length > MAX_SAVE_FILES)
+      throw new Error('请选择要导出的存档文件')
+    const current = new Map(entries.map(entry => [entry.path, entry]))
+    let size = 0
+    // Validate the whole selection before copying any bytes. Never resolve
+    // a stale key by case folding or trust a caller-provided output path.
+    const wanted = Array.from(selected, request => {
+      const entry = current.get(request?.path)
+      if (!entry || request.name !== entry.name || request.size !== entry.size || request.revision !== entry.revision)
+        throw new Error('存档已更改，请重新选择要导出的文件')
+      current.delete(entry.path)
+      size += entry.size
+      return entry
+    })
+    if (size > MAX_SAVE_BYTES) throw new Error('存档总量超过 64 MiB')
+    if (directory) validateNativeSavePaths(wanted.map(entry => entry.name))
+    return wanted.map(({ path, name }) => ({ path: name, bytes: this.files.get(path)!.slice() }))
   }
   /** Directory UIs must not copy the save byte buffers to enumerate names. */
   list(): { name: string; size: number }[] {

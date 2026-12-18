@@ -60,7 +60,8 @@ async function readEntries(entries: SaveDirectoryEntry[], check: Check): Promise
 // An item is identified by its ordinal in this one directory view. Matching
 // by a folded filename here would silently select both SLOT.BMP and slot.bmp.
 // The complete selected batch is still validated before the first read.
-export function createSaveSelection(entries: SaveDirectoryEntry[], read: (selected: SaveDirectoryEntry[]) => Promise<SaveFile[]>) {
+export function createSaveSelection<T extends { name: string; size: number; sourceName?: string }>(
+  entries: T[], read: (selected: T[]) => Promise<SaveFile[]>) {
   const flags = new Uint8Array(entries.length)
   let count = 0, size = 0n
   const total = entries.reduce((sum, entry) => sum + BigInt(entry.size), 0n)
@@ -70,7 +71,8 @@ export function createSaveSelection(entries: SaveDirectoryEntry[], read: (select
     size = include ? total : 0n
   }
   return {
-    files: entries.map(({ name, size }, index) => ({ name, size, index })),
+    files: entries.map(({ name, size, sourceName }, index) =>
+      ({ name, size, index, ...(sourceName === undefined ? {} : { sourceName }) })),
     get count() { return count },
     get size() { return Number(size) },
     get fits() { return count > 0 && count <= MAX_SAVE_FILES && size <= BigInt(MAX_SAVE_BYTES) },

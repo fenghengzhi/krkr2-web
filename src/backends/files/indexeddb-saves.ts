@@ -1,4 +1,4 @@
-import { MAX_SAVE_BYTES, MAX_SAVE_FILES, type SaveFile, type SaveProfile, type SaveStore, type SaveTransferSource } from '../../engine/ports/saves.ts'
+import { committedSaveSizes, MAX_SAVE_BYTES, MAX_SAVE_FILES, type SaveFile, type SaveProfile, type SaveStore, type SaveTransferSource } from '../../engine/ports/saves.ts'
 import { selectedVersionSaves, versionSaveDirectory } from '../../engine/storage/native-save-paths.ts'
 // Separate from every game-* index key. Older players still read exactly
 // their original file rows from the v1 database.
@@ -8,6 +8,7 @@ interface ProfileRecord {
   path: string
   profile: SaveProfile
   updatedAt: number
+  saveRevision?: string
 }
 interface SaveRecord {
   gameId: string
@@ -15,7 +16,19 @@ interface SaveRecord {
   bytes: Uint8Array
   updatedAt: number
 }
+interface SaveUsage { revision: string; sizes: Map<string, number> }
+function saveSizes(files: SaveFile[]) {
+  const sizes = new Map<string, number>()
+  for (const { path, bytes } of files) {
+    if (!Number.isSafeInteger(bytes?.byteLength) || bytes.byteLength < 0)
+      throw new Error('无法读取存档文件的大小')
+    sizes.set(path, bytes.byteLength)
+  }
+  return sizes
+}
+
 export class IndexedDbSaveStore implements SaveStore {
+  private usage?: SaveUsage
   private database?: Promise<IDBDatabase>
   constructor(private readonly gameId: string, private readonly profile?: () => SaveProfile) {
     if (!gameId || gameId.length > 200) throw new Error('Invalid game identity')
@@ -41,17 +54,19 @@ export class IndexedDbSaveStore implements SaveStore {
     const database = await this.open()
     return new Promise((resolve, reject) => {
       const transaction = database.transaction('saves', 'readonly')
-      const request = transaction.objectStore('saves').index('game').getAll(this.gameId)
+      const store = transaction.objectStore('saves')
+      const request = store.index('game').getAll(this.gameId)
+      const profile = store.get([profileNamespace, this.gameId])
       transaction.onabort = () =>
         reject(transaction.error ?? new Error('Save read transaction aborted'))
       transaction.onerror = () => reject(transaction.error)
-      transaction.oncomplete = () =>
-        resolve(
-          (request.result as SaveRecord[]).map(({ path, bytes }) => ({
-            path,
-            bytes: new Uint8Array(bytes),
-          })),
-        )
+      transaction.oncomplete = () => {
+        try {
+          const files = request.result as SaveRecord[], revision = (profile.result as ProfileRecord | undefined)?.saveRevision
+          this.usage = revision ? { revision, sizes: saveSizes(files) } : undefined
+          resolve(files.map(({ path, bytes }) => ({ path, bytes: new Uint8Array(bytes) })))
+        } catch (error) { reject(error) }
+      }
     })
   }
   async commit(files: SaveFile[]): Promise<void> {
@@ -64,29 +79,55 @@ export class IndexedDbSaveStore implements SaveStore {
     const database = await this.open()
     return new Promise((resolve, reject) => {
       const transaction = database.transaction('saves', 'readwrite')
-      transaction.oncomplete = () => resolve()
+      let next: SaveUsage | undefined
+      transaction.oncomplete = () => {
+        if (next) this.usage = next
+        resolve()
+      }
       transaction.onabort = () => reject(transaction.error ?? new Error('Save transaction aborted'))
       transaction.onerror = () => reject(transaction.error)
-      const store = transaction.objectStore('saves')
-      const apply = (stored: SaveFile[]) => {
+      const store = transaction.objectStore('saves'), index = store.index('game')
+      const profile = store.get([profileNamespace, this.gameId])
+      const apply = (stored: SaveFile[], cached?: SaveUsage) => {
         try {
           const files = plan(stored)
+          if (!files.length) return
+          const sizes = committedSaveSizes(cached?.sizes ?? saveSizes(stored), files)
           const updatedAt = Date.now()
           for (const { path, bytes } of files) {
             store.put({ gameId: this.gameId, path, bytes: Uint8Array.from(bytes), updatedAt } satisfies SaveRecord)
           }
-          if (files.length && this.profile) {
-            store.put({ gameId: profileNamespace, path: this.gameId, profile: this.profile(), updatedAt })
+          const details = this.profile?.() ?? (profile.result as ProfileRecord | undefined)?.profile
+          if (details) {
+            // Distinguish commits in the same millisecond, including those
+            // made by a different tab. Publish the cache only on completion.
+            const saveRevision = crypto.getRandomValues(new Uint32Array(4)).join('-')
+            next = { revision: saveRevision, sizes }
+            store.put({ gameId: profileNamespace, path: this.gameId, profile: details, updatedAt, saveRevision })
           }
         } catch (error) {
           transaction.abort()
           reject(error)
         }
       }
-      if (readCurrent) {
-        const request = store.index('game').getAll(this.gameId, MAX_SAVE_FILES + 1)
+      const readFiles = () => {
+        const request = readCurrent ? index.getAll(this.gameId, MAX_SAVE_FILES + 1) : index.getAll(this.gameId)
         request.onsuccess = () => apply(request.result as SaveRecord[])
-      } else apply([])
+      }
+      // Restores always need the actual bytes. Ordinary game saves reuse
+      // sizes from the same database revision, never an older tab's view.
+      profile.onsuccess = () => {
+        const cached = this.usage
+        if (readCurrent || !cached || cached.revision !== (profile.result as ProfileRecord | undefined)?.saveRevision) {
+          readFiles()
+          return
+        }
+        const count = index.count(this.gameId)
+        count.onsuccess = () => {
+          if (count.result === cached.sizes.size) apply([], cached)
+          else readFiles()
+        }
+      }
     })
   }
   async sources(): Promise<SaveTransferSource[]> {

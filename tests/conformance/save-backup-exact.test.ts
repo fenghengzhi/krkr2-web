@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { MAX_SAVE_BYTES, MAX_SAVE_FILES, MemorySaveStore, type SaveFile } from '../../src/engine/ports/saves.ts'
+import { committedSaveSizes, MAX_SAVE_BYTES, MAX_SAVE_FILES, MemorySaveStore, type SaveFile } from '../../src/engine/ports/saves.ts'
 import { SaveOverlay } from '../../src/engine/storage/save-overlay.ts'
 import { decodeBackup, encodeBackup, openExactBackup, writeBackup } from '../../src/player/save-backup.ts'
 
@@ -104,4 +104,89 @@ test('an exact restore accounts for saves written by another tab and never publi
   await bounded.import([file('slot', 7), file('other', 1)])
   assert.equal(applied, true)
   assert.deepEqual(bounded.export(), [file('slot', 7), file('other', 1)])
+})
+
+test('selective export retains exact keys and rejects duplicate, forged, out-of-scope or superseded selections', async () => {
+  const disk = new MemorySaveStore(), saves = new SaveOverlay(disk)
+  const upper = file('Game/Data/章/Slot.KDT', 7), lower = file('game/data/章/Slot.KDT', 9)
+  const notes = file('Game/Data/notes.txt', 5), gallery = file('Game/gallery', 11)
+  await saves.import([upper, lower, notes, gallery])
+  const all = saves.exportIndex(), folder = saves.exportIndex('Game/Data/')
+  assert.deepEqual(folder.map(({ name, path, size }) => [name, path, size]), [
+    ['章/Slot.KDT', upper.path, 1], ['章/Slot.KDT', lower.path, 1], ['notes.txt', notes.path, 1],
+  ])
+  assert(!all.some(entry => 'bytes' in entry))
+  const selected = saves.export('', [all[1]!, all[3]!])
+  assert.deepEqual(selected, [lower, gallery])
+  selected[0]!.bytes.fill(0)
+  assert.deepEqual(saves.export('Game/Data/', [folder[1]!]), [file('章/Slot.KDT', 9)])
+  assert.throws(() => saves.export('Game/Data/', [folder[0]!, folder[1]!]), /重复/)
+  assert.throws(() => saves.export('', []), /请选择/)
+  assert.throws(() => saves.export('', [all[0]!, all[0]!]), /更改/)
+  assert.throws(() => saves.export('', [{ ...all[0]!, name: '../other' }]), /更改/)
+  assert.throws(() => saves.export('Game/Data/', [all[3]!]), /更改/)
+  assert.throws(() => saves.export('', [folder[2]!]), /更改/)
+  saves.write(notes.path, Uint8Array.of(21))
+  assert.deepEqual(saves.export('', [all[0]!, all[3]!]), [upper, gallery])
+  assert.throws(() => saves.export('', [all[0]!, all[2]!]), /更改/)
+  await saves.import([file(upper.path, 99)])
+  assert.throws(() => saves.export('Game/Data/', [folder[0]!]), /更改/)
+  assert.deepEqual(saves.export('Game/Data/', [folder[1]!]), [file('章/Slot.KDT', 9)])
+  const fromDisk = await disk.load()
+  assert.deepEqual(fromDisk, [file(upper.path, 99), lower, file(notes.path, 21), gallery])
+})
+
+test('ordinary writes cannot strand a backup above the file limit, including a concurrent commit from a second session', async () => {
+  const disk = new MemorySaveStore(), stale = new SaveOverlay(disk)
+  const initial = Array.from({ length: MAX_SAVE_FILES - 1 }, (_, i) => file('chapter/' + i, 7))
+  await disk.commit(initial)
+  await stale.initialize()
+  const latest = file('latest', 88)
+  await disk.commit([latest])
+  stale.write('chapter/0', Uint8Array.of(11))
+  stale.write('pending', Uint8Array.of(22))
+  assert.throws(() => stale.write('overflow', Uint8Array.of(33)), /数量/)
+  assert.throws(() => stale.writeDiagnostic('game.log', new Uint8Array()), /数量/)
+  assert.equal(stale.count, MAX_SAVE_FILES)
+  await assert.rejects(stale.flush(), /数量/)
+  assert.equal(stale.pending, 2)
+  assert.equal(stale.hasPendingGameWrites, true)
+  assert.deepEqual(await disk.load(), [...initial, latest])
+  const pending = stale.exportIndex().filter(entry => entry.path === 'pending')
+  assert.deepEqual(stale.export('', pending), [file('pending', 22)])
+  const other = new SaveOverlay(disk)
+  await other.initialize()
+  other.write('chapter/0', Uint8Array.of(42))
+  await other.flush()
+  assert.equal(other.pending, 0)
+  assert.deepEqual((await disk.load())[0], file('chapter/0', 42))
+})
+
+test('the combined write size is checked after replacements and legacy oversized profiles can shrink', () => {
+  const sizes = new Map([['large', MAX_SAVE_BYTES], ['empty', 0]])
+  assert.throws(() => committedSaveSizes(sizes, [file('empty', 5)]), /64 MiB/)
+  assert.equal(sizes.get('empty'), 0)
+  assert.deepEqual([...committedSaveSizes(sizes, [file('empty', 5), file('large', 1)])],
+    [['large', 1], ['empty', 1]])
+  const oversized = new Map([['older', MAX_SAVE_BYTES + 500], ['current', 9]])
+  assert.throws(() => committedSaveSizes(oversized, [file('another', 9)]), /64 MiB/)
+  assert.equal(committedSaveSizes(oversized, [file('current', 7)]).get('current'), 1)
+})
+
+test('ordinary writes also observe space reserved by an uncommitted import', async () => {
+  const initial = Array.from({ length: MAX_SAVE_FILES - 1 }, (_, i) => file('chapter/' + i, 1))
+  let entered!: () => void, release!: () => void
+  const gate = new Promise<void>(resolve => { release = resolve }), started = new Promise<void>(resolve => { entered = resolve })
+  const saves = new SaveOverlay({ load: async () => initial, async commit() { entered(); await gate }, close() {} })
+  await saves.initialize()
+  const importing = saves.import([file('slot', 7)])
+  await started
+  try {
+    assert.throws(() => saves.write('extra', new Uint8Array()), /数量/)
+    saves.write('slot', Uint8Array.of(8))
+  } finally { release() }
+  await importing
+  assert.equal(saves.pending, 1)
+  assert.equal(saves.count, MAX_SAVE_FILES)
+  assert.deepEqual(saves.get('slot'), Uint8Array.of(8))
 })

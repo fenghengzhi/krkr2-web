@@ -411,8 +411,11 @@ const api: SessionApi = {
     await libraryLease?.close()
     libraryLease = undefined
   },
-  async exportSaves(scope) {
-    return active().exportSaves(scope)
+  async listSaveFiles(scope) {
+    return active().listSaveFiles(scope)
+  },
+  async exportSaves(scope, selected) {
+    return active().exportSaves(scope, selected)
   },
   async importSaves(files, scope) {
     await active().importSaves(files, scope)

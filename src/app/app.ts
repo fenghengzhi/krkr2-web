@@ -2,12 +2,12 @@ import { createGamePads } from './game-pads.ts'
 import { attachGameFileDrop, gameDirectoryPicker } from './game-file-drop.ts'
 import { createPlayer } from '../player/create-player.ts'
 import { demoFiles } from './demo.ts'
-import { isNativeSaveZipSelection, readNativeSaves, writeNativeSaves } from '../player/native-saves.ts'
+import { isNativeSaveZipSelection, readNativeSaves } from '../player/native-saves.ts'
 import { isZipName } from '../formats/archive-names.ts'
 import { legacyNameEncoding, legacyNameEncodings } from '../formats/text/legacy-names.ts'
 import { zipNameEncoding, zipNameEncodings, type ZipNameEncoding } from '../formats/zip/names.ts'
 import { scriptEncoding, scriptEncodings } from '../engine/script/text-encoding.ts'
-import { writeBackup, decodeBackup } from '../player/save-backup.ts'
+import { decodeBackup } from '../player/save-backup.ts'
 import type { BackendPreference, GameInput, LocalGameFile } from '../protocol/session.ts'
 import type { SessionSnapshot } from '../engine/session.ts'
 import type { DebugPanel, DebugVisibility } from '../engine/diagnostics/panels.ts'
@@ -25,6 +25,7 @@ import { createCddaSettings, parseCddaSettings, textEncodingLabels } from './cdd
 import { createLiveDiscControls } from './live-disc.ts'
 import type { CddaDisc } from '../engine/ports/cdda.ts'
 import { createSaveTransfer } from './save-transfer.ts'
+import { createSaveExport } from './save-export.ts'
 import { createSavePicker } from './save-picker.ts'
 import { createNativeSaveZipPicker } from './native-save-zip.ts'
 import { createNativeSaveDrop } from './native-save-drop.ts'
@@ -66,7 +67,7 @@ export function mountApp(root: HTMLDivElement): void {
             </div>
             <meter id="sound-level" min="0" max="1" value="0" aria-label="声音电平"></meter>
           </section>
-          <section class="card"><p class="eyebrow">SAVE FILES</p><h2>存档与备份</h2><p id="save-status">游戏存档保存在此浏览器，可导出备份。</p><label for="save-format">存档格式</label><select id="save-format"><option value="backup">浏览器备份（JSON）</option><option value="native">原版游戏存档</option></select><p class="muted" id="native-save-hint" hidden>暂停游戏后可选择文件、存档目录或 ZIP。ZIP 内的文件会放入当前游戏的存档目录，同名文件将被覆盖。导出的 ZIP 包含游戏在此浏览器写入或导入的存档。</p><button class="file-button" id="export-saves" disabled>导出存档 <span>↓</span></button><button class="file-button secondary" id="import-saves" disabled>导入存档 <span>↑</span></button><input id="save-file" type="file" accept="application/json,.json" hidden><input id="native-save-files" type="file" multiple hidden><div id="native-folder-control" hidden><button type="button" class="file-button secondary" id="choose-native-save-folder" disabled>导入存档目录</button></div><div id="native-save-zip-picker"></div><input id="native-save-folder" type="file" webkitdirectory multiple hidden><div id="version-save-transfer"></div></section>
+          <section class="card"><p class="eyebrow">SAVE FILES</p><h2>存档与备份</h2><p id="save-status">游戏存档保存在此浏览器，可导出备份。</p><label for="save-format">存档格式</label><select id="save-format"><option value="backup">浏览器备份（JSON）</option><option value="native">原版游戏存档</option></select><p class="muted" id="native-save-hint" hidden>暂停游戏后可选择文件、存档目录或 ZIP。ZIP 内的文件会放入当前游戏的存档目录，同名文件将被覆盖。导出的 ZIP 包含游戏在此浏览器写入或导入的存档。</p><div id="save-export"></div><button class="file-button secondary" id="import-saves" disabled>导入存档 <span>↑</span></button><input id="save-file" type="file" accept="application/json,.json" hidden><input id="native-save-files" type="file" multiple hidden><div id="native-folder-control" hidden><button type="button" class="file-button secondary" id="choose-native-save-folder" disabled>导入存档目录</button></div><div id="native-save-zip-picker"></div><input id="native-save-folder" type="file" webkitdirectory multiple hidden><div id="version-save-transfer"></div></section>
         </aside>
       </div>
       <section class="card library-panel" id="library-panel"></section><section class="console-panel" id="debug-console"><div class="console-heading"><h2>运行记录</h2><div><button id="clear-log">清空</button><button id="hide-console" aria-label="隐藏运行记录">隐藏</button></div></div><div class="logs" id="logs" role="log" aria-live="polite"><p class="muted">等待会话启动…</p></div><form id="console"><span>›</span><input id="expression" aria-label="TJS 表达式" placeholder="输入 TJS 表达式，例如 6 * 7" autocomplete="off" spellcheck="false"><button id="evaluate" disabled>执行</button></form></section>
@@ -152,6 +153,7 @@ export function mountApp(root: HTMLDivElement): void {
   let stopping: Promise<void> | undefined
   let stopRequested = false
   let library: ReturnType<typeof createGameLibrary> | undefined
+  let saveExport: ReturnType<typeof createSaveExport> | undefined
   let versionSaves: ReturnType<typeof createSaveTransfer> | undefined
   let zipSaves: ReturnType<typeof createNativeSaveZipPicker> | undefined
   let offline: ReturnType<typeof createOfflinePanel> | undefined
@@ -307,7 +309,7 @@ export function mountApp(root: HTMLDivElement): void {
     el('native-save-hint').hidden = !nativeSaves
     nativeSaveDropStatus.hidden = !nativeSaves && !nativeSaveDropStatus.textContent
     el('native-zip-options').hidden = !nativeSaves
-    el<HTMLButtonElement>('export-saves').disabled = savesBusy
+    saveExport?.update(player?.session, savesBusy, nativeSaves)
     el<HTMLButtonElement>('import-saves').disabled = savesBusy || !savesPaused
     el<HTMLButtonElement>('choose-native-save-folder').disabled = savesBusy || !savesPaused
     if (snapshot)
@@ -910,20 +912,9 @@ export function mountApp(root: HTMLDivElement): void {
     error: report,
   })
   el('native-zip-encoding').addEventListener('change', () => zipSaves?.reset())
-  el('export-saves').addEventListener('click', () => {
-    const native = el<HTMLSelectElement>('save-format').value === 'native'
-    saveTransfer(async (current, check) => {
-      const files = await current.session.exportSaves(native ? 'data-directory' : 'all')
-      check()
-      const blob = native ? await writeNativeSaves(files, check) : await writeBackup(current.gameId, files, check)
-      check()
-      const url = URL.createObjectURL(blob), link = document.createElement('a')
-      link.href = url
-      link.download = native ? 'savedata.zip' : 'krkr2-saves.json'
-      link.click()
-      setTimeout(() => URL.revokeObjectURL(url), 1000)
-      log(`已导出 ${files.length} 个存档文件`)
-    })
+  saveExport = createSaveExport(el('save-export'), {
+    run: (action) => saveTransfer((current, check) => action(current.session, check, current.gameId)),
+    exported: (count) => log(`已导出 ${count} 个存档文件`),
   })
   const chooseSave = (id: string) => {
     const owner = player, selectedAt = saveImportRevision

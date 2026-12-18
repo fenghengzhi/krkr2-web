@@ -1,5 +1,6 @@
 import { readFile } from 'node:fs/promises'
 import { test, expect } from '../helpers/library-browser.ts'
+import { nativeSaveZipFiles } from '../helpers/native-saves.ts'
 import { saveTransferGame } from '../helpers/save-transfer-game.ts'
 import { kagGameControls } from '../helpers/kag-game-controls.ts'
 
@@ -46,6 +47,48 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
         await info.attach(name, { contentType: 'application/json', body: bytes })
         return { name, buffer: bytes, mimeType: 'application/json' }
       }
+      const subset = async (original: Backup, native: boolean) => {
+        const format = page.locator('#save-format')
+        await format.selectOption(native ? 'native' : 'backup')
+        await page.locator('#choose-export-files').click()
+        const files = page.locator('#export-file-selection'), search = files.getByRole('searchbox')
+        await search.fill('portable0')
+        await files.getByRole('checkbox', { name: native ? 'portable0.kdt' : slot, exact: true }).check()
+        await search.fill('gallery-state')
+        if (native) await expect(files.getByRole('checkbox')).toHaveCount(0)
+        else await files.getByRole('checkbox', { name: gallery, exact: true }).check()
+        await search.clear()
+        await expect(files.getByRole('checkbox', { name: native ? 'notes/player.txt' : notes, exact: true })).not.toBeChecked()
+        const pending = page.waitForEvent('download')
+        await page.locator('#export-selected').click()
+        const download = await pending
+        expect(await download.failure()).toBeNull()
+        const buffer = await readFile((await download.path())!)
+        const name = native ? 'chapter-99.zip' : 'chapter-7.json', mimeType = native ? 'application/zip' : 'application/json'
+        await info.attach(name, { contentType: mimeType, body: buffer })
+        if (native) {
+          const archive = nativeSaveZipFiles(buffer)
+          expect([...archive.keys()]).toEqual(['portable0.kdt'])
+          expect(archive.get('portable0.kdt')!.toString('base64')).toBe(original.files.find(f => f.path === slot)!.base64)
+        } else expect(JSON.parse(buffer.toString())).toEqual({ ...original,
+          files: original.files.filter(file => file.path === slot || file.path === gallery) })
+        await expect(files).toBeHidden()
+        await format.selectOption('backup')
+        return { name, buffer, mimeType }
+      }
+      const restore = async (file: { name: string; buffer: Buffer; mimeType: string }, count: number) => {
+        const native = file.name.endsWith('.zip')
+        await page.locator('#save-format').selectOption(native ? 'native' : 'backup')
+        await page.locator('#pause').click()
+        const pending = page.waitForEvent('filechooser')
+        await page.locator('#import-saves').click()
+        const chooser = await pending
+        expect(await chooser.element().getAttribute('id')).toBe(native ? 'native-save-files' : 'save-file')
+        await chooser.setFiles(file)
+        await expect(imported).toHaveCount(count)
+        await page.locator('#pause').click()
+        await expect(page.locator('#status')).toHaveText('运行中')
+      }
       const reopen = async () => {
         await page.locator('#stop').click()
         await expect(page.locator('#status')).toHaveText('待机')
@@ -67,6 +110,7 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
         await ready()
         await write(7)
         const saved = await backup('original.json'), original = JSON.parse(saved.buffer.toString()) as Backup
+        const selectedSeven = await subset(original, false)
         await page.locator('#library-title').fill(title)
         await page.locator('#save-library').click()
         await expect(item).toBeVisible()
@@ -75,6 +119,7 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
         await write(99)
         const latest = JSON.parse((await backup('new-progress.json')).buffer.toString()) as Backup
         expect(latest.gameId).toBe(original.gameId)
+        const selectedNinetyNine = await subset(latest, true)
         const content = (state: Backup, path: string) => state.files.find(file => file.path === path)!.base64
         for (const path of [slot, gallery, notes]) expect(content(latest, path)).not.toBe(content(original, path))
 
@@ -116,6 +161,24 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
         await chapter(99, 3)
         await clickLink(1, '*load')
         await chapter(7, 4)
+        await reopen()
+        await clickLink(2, '*load')
+        await chapter(7, 2)
+        expect(await read('transferNotes()')).toBe('notes:99')
+        expect(await read('[].load(System.exePath+"gallery-state.txt").join("")')).toBe('art-7')
+        await expect(page.locator('#logs .error')).toHaveCount(0)
+        // After a reload the log is empty. Both imports below use the
+        // downloads produced by this actual game, including its live KAG slot.
+        await restore(selectedNinetyNine, 1)
+        expect(await read('transferStored()')).toBe('99|*checkpoint')
+        await clickLink(1, '*load')
+        await chapter(99, 3)
+        await restore(selectedSeven, 2)
+        expect(await read('transferStored()')).toBe('7|*checkpoint')
+        await clickLink(1, '*load')
+        await chapter(7, 4)
+        expect(await read('transferNotes()')).toBe('notes:99')
+        await expect(page.locator('#logs .error')).toHaveCount(0)
         await reopen()
         await clickLink(2, '*load')
         await chapter(7, 2)

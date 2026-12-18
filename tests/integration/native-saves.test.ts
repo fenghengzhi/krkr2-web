@@ -29,6 +29,11 @@ for (const binary of [false, true]) test(`${binary ? 'bytecode' : 'source'}: ori
     await first.evaluate('["keep"].save(System.exePath+"outside.txt")')
     exported = first.exportSaves('data-directory')
     assert.deepEqual(exported, [{ path: '章/Slot.ksd', bytes: original }])
+    const chosen = first.listSaveFiles('data-directory')
+    assert.deepEqual(chosen.map(row => [row.path, row.name]), [['Edition A/User Saves/章/Slot.ksd', '章/Slot.ksd']])
+    assert.deepEqual(first.exportSaves('data-directory', chosen), exported)
+    const gallery = first.listSaveFiles().find(row => row.path.endsWith('/outside.txt'))!
+    assert.throws(() => first.exportSaves('data-directory', [gallery]), /更改/)
     await assert.rejects(first.importSaves(exported, 'data-directory'), /Pause/)
     const incoming = ['章/slot.KSD', '章/DESKTOP.ksd', '章/copied.ksd'].map((path) =>
       ({ path, bytes: new TextEncoder().encode('"copied chapter 7"') }))
@@ -56,6 +61,10 @@ for (const binary of [false, true]) test(`${binary ? 'bytecode' : 'source'}: ori
     assert.deepEqual(await first.copyVersionSaves(incoming, true), { copied: 3, kept: 0 })
     await first.resume()
     assert.equal(await first.evaluate('loadSlot()'), 'copied chapter 7')
+    assert.throws(() => first.exportSaves('data-directory', chosen), /更改/)
+    assert.equal(first.exportSaves('all', [gallery])[0]?.path, gallery.path)
+    const changed = first.listSaveFiles('data-directory').filter(row => row.name === '章/Slot.ksd')
+    assert.deepEqual(first.exportSaves('data-directory', changed), [{ path: '章/Slot.ksd', bytes: incoming[0]!.bytes }])
     assert.equal(await first.evaluate('Scripts.evalStorage(System.dataPath+"章/Desktop.ksd")'), 'copied chapter 7')
   } finally { await first.stop() }
   const second = (await open('Edition B/')).session

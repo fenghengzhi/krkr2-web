@@ -69,7 +69,7 @@ import { LayerService } from './scene/layer-objects.ts'
 import { captureVideoMixingBitmap } from './media/video-mixing.ts'
 import type { DecodedImage, GraphicsDecoder, Pixels, Renderer, RendererStatus } from './ports/graphics.ts'
 import type { ArchiveReader, ByteSource, Inflater, Resource } from './ports/storage.ts'
-import { MemorySaveStore, type SaveStore, type SaveFile, type SaveScope } from './ports/saves.ts'
+import { MemorySaveStore, type SaveStore, type SaveExportEntry, type SaveFile, type SaveScope } from './ports/saves.ts'
 import { SaveOverlay } from './storage/save-overlay.ts'
 import { StorageSelector, normalizeSelectorPath } from './storage/selector.ts'
 import type { DropResourceTree } from './ports/storage-drop.ts'
@@ -4427,9 +4427,13 @@ export class EngineSession {
     this.notify()
     return result
   }
-  exportSaves(scope: SaveScope = 'all'): SaveFile[] {
+  listSaveFiles(scope: SaveScope = 'all'): SaveExportEntry[] {
     this.materializeLogs()
-    return this.saves.export(this.saveDirectory(scope))
+    return this.saves.exportIndex(this.saveDirectory(scope))
+  }
+  exportSaves(scope: SaveScope = 'all', selected?: readonly SaveExportEntry[]): SaveFile[] {
+    this.materializeLogs()
+    return this.saves.export(this.saveDirectory(scope), selected)
   }
   async idle(): Promise<void> {
     await this.queue.drain()
