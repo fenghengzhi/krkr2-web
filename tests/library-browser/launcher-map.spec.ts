@@ -4,17 +4,19 @@ import { distributionZip, member } from '../helpers/deflated-distribution.ts'
 import { editionStory, storyEdition, storyPackage, trialEdition } from '../helpers/edition-story.ts'
 import { launchExpected, launcherStory, sceneExpected } from '../helpers/launcher-story.ts'
 import { discLaunchExpected, discSceneExpected, recordedLabel, recordedStoryBytes } from '../helpers/udf-revisions.ts'
+import { sessionLabel, sessionStory } from '../helpers/udf-sessions.ts'
 
-for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true]) for (const kind of ['zip', 'disc', 'editions']) {
-  const disc = kind === 'disc', editions = kind === 'editions', multiple = editions && binary
-  test(`${backend}/${binary ? 'bytecode' : 'source'}: ${disc ? 'updated WORM disc, ' : editions ? 'nested ZIP editions, ' : ''}configured XP3 separator and launcher messages survive a library restart and branch restore`, async ({ page }, info) => {
+for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true]) for (const kind of ['zip', 'disc', 'editions', 'sessions']) {
+  const sessions = kind === 'sessions', disc = kind === 'disc' || sessions, editions = kind === 'editions', multiple = editions && binary
+  test(`${backend}/${binary ? 'bytecode' : 'source'}: ${sessions ? 'multi-session UDF disc, ' : disc ? 'updated WORM disc, ' : editions ? 'nested ZIP editions, ' : ''}configured XP3 separator and launcher messages survive a library restart and branch restore`, async ({ page }, info) => {
     test.setTimeout(multiple ? 200000 : 120000)
-    const buffer = disc ? recordedStoryBytes(binary) : editions ? editionStory(binary, multiple) :
-      distributionZip(Object.entries(launcherStory(binary)).map(([path, bytes]) => member(path, bytes))),
-      title = (disc ? 'Recorded story ' : editions ? 'Edition story ' : 'Story map ') + backend + ' ' + binary,
+    const update = sessions ? sessionStory(binary, binary ? 'DAOX' : 'CCD', binary) : undefined,
+      title = (sessions ? 'Appended story ' : disc ? 'Recorded story ' : editions ? 'Edition story ' : 'Story map ') + backend + ' ' + binary,
       item = (name: string) => page.locator('.library-game').filter({ has: page.getByRole('heading', { name, exact: true }) }),
-      input = disc ? { name: 'Story.iso', mimeType: 'application/octet-stream', buffer }
-        : { name: editions ? storyPackage : 'Story.zip', mimeType: 'application/zip', buffer },
+      input = update?.files ?? (disc ? { name: 'Story.iso', mimeType: 'application/octet-stream', buffer: recordedStoryBytes(binary) }
+        : { name: editions ? storyPackage : 'Story.zip', mimeType: 'application/zip',
+          buffer: editions ? editionStory(binary, multiple) :
+            distributionZip(Object.entries(launcherStory(binary)).map(([path, bytes]) => member(path, bytes))) }),
       canvas = page.locator('#stage canvas[data-window-id]'), errors: string[] = [], observations: unknown[] = [],
       { read } = kagGameControls(page, observations)
     page.on('pageerror', error => errors.push(error.message))
@@ -26,7 +28,8 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true]) 
       if (await leave.isVisible()) await leave.click()
       await expect(canvas).toBeVisible()
       if (disc) {
-        expect(await read('Storages.searchCD("' + recordedLabel + '")')).toBe('G')
+        expect(await read('Storages.searchCD("' + (update ? sessionLabel : recordedLabel) + '")')).toBe('G')
+        if (update) expect(await read('Storages.searchCD("ORIGINAL")')).toBe('')
         expect(await read('System.exePath')).toBe('file://./g/release/')
       }
       if (editions) {
@@ -55,7 +58,8 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true]) 
     }
     try {
       await page.locator('#project-mode').selectOption('auto')
-      if (disc) await page.locator('#cdda-discs').fill('G=Story.iso')
+      if (disc) await page.locator('#cdda-discs').fill('G=' + (update?.path ?? 'Story.iso'))
+      if (update && binary) await page.locator('#project-executable').fill(update.path)
       if (multiple) await page.locator('#project-executable').fill(storyPackage + '>' + storyEdition)
       await page.locator('#files').setInputFiles(input)
       await ready()
@@ -94,7 +98,9 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true]) 
       }
       expect(errors).toEqual([])
     } finally {
-      await info.attach('launcher-map', { body: JSON.stringify({ kind, disc, binary, observations, errors }, null, 2), contentType: 'application/json' })
+      const beforeStop = await page.locator('#status, #project-status, #logs').allTextContents().catch(() => [])
+      await info.attach('launcher-map', { body: JSON.stringify({ kind, disc, binary, observations, errors, beforeStop }, null, 2),
+        contentType: 'application/json' })
       await stop()
     }
   })

@@ -6,30 +6,36 @@ import type { Resource } from '../../src/engine/ports/storage.ts'
 import { prepareProject } from '../../src/engine/storage/distribution.ts'
 import { headless } from '../helpers/headless.ts'
 import { discLaunchExpected, discSceneExpected, recordedLabel, revisedStory } from '../helpers/udf-revisions.ts'
+import { sessionResources } from '../helpers/session-sources.ts'
+import { sessionLabel, sessionStory } from '../helpers/udf-sessions.ts'
 
-for (const binary of [false, true]) test((binary ? 'bytecode' : 'source') +
-  ' boots the latest recorded XP3, changes branch, then restores a KAG bookmark on the same WORM disc',
+for (const binary of [false, true]) for (const kind of ['WORM', 'CCD', 'DAOX'] as const) test((binary ? 'bytecode' : 'source') +
+  ' boots the latest recorded XP3, changes branch, then restores a KAG bookmark on the same ' + kind + ' disc',
 { timeout: 60000 }, async () => {
-  const disc = revisedStory(binary), saveStore = new MemorySaveStore()
-  const image: Resource = { name: 'Story.iso', source: disc.source, size: disc.source.size,
-    read: async () => { throw new Error('Whole disc read') } }
-  const cddaDiscs = [{ drive: 'G', cue: image.name }], project = {
-    directory: 'file://./g/release/data.xp3>', executableDirectory: 'file://./g/release/', bootDisc: image.name,
-  }
+  const disc = kind === 'WORM' ? revisedStory(binary) : undefined,
+    update = kind === 'WORM' ? undefined : sessionStory(binary, kind, kind === 'DAOX'),
+    images: Resource[] = disc ? [{ name: 'Story.iso', source: disc.source, size: disc.source.size,
+      read: async () => { throw new Error('Whole disc read') } }] : sessionResources(update!.files),
+    saveStore = new MemorySaveStore(), cue = update?.path ?? 'Story.iso',
+    cddaDiscs = [{ drive: 'G', cue }], project = {
+      directory: 'file://./g/release/data.xp3>', executableDirectory: 'file://./g/release/',
+      bootDisc: update?.tracks[0]!.name ?? cue, ...(kind === 'DAOX' && { distribution: 'Sessions.zip' }),
+    }
   let firstSave: Uint8Array | undefined
   for (const reopen of [false, true]) {
-    const reader = createSessionArchiveReader()
+    const reader = createSessionArchiveReader(), archives = createSessionArchiveReader(reader)
     try {
-      const prepared = await prepareProject([image], reopen ? { mode: 'root', ...project } : { mode: 'auto' },
+      const prepared = await prepareProject(images, reopen ? { mode: 'root', ...project } : { mode: 'auto', ...(update && { executable: cue }) },
         reader, async () => {}, 'startup.tjs', cddaDiscs)
       assert.deepEqual(prepared.project, project)
       assert(prepared.configFiles)
       assert(prepared.configFiles.some(file => file.name === project.executableDirectory + 'msgmap.tjs'))
-      const { session } = await headless({}, { project: prepared.project, cddaDiscs, saveStore }, prepared.configFiles)
+      const { session } = await headless({}, { project: prepared.project, cddaDiscs, saveStore, archives }, prepared.configFiles)
       try {
         session.mount(prepared.resources)
         await session.start()
-        assert.equal(await session.evaluate('Storages.searchCD("' + recordedLabel + '")'), 'G')
+        assert.equal(await session.evaluate('Storages.searchCD("' + (update ? sessionLabel : recordedLabel) + '")'), 'G')
+        if (update) assert.equal(await session.evaluate('Storages.searchCD("ORIGINAL")'), '')
         assert.equal(await session.evaluate('launchState()'), discLaunchExpected)
         const bookmark = () => session.exportSaves().find(file => file.path === 'savedata/route.kdt')?.bytes
         if (!reopen) {
@@ -51,9 +57,9 @@ for (const binary of [false, true]) test((binary ? 'bytecode' : 'source') +
         } else assert.equal(compiled, undefined)
       } finally { await session.stop() }
       assert.equal(session.snapshot().handles, 0)
-    } finally { reader.dispose() }
+    } finally { archives.dispose(); reader.dispose() }
   }
-  for (const block of disc.updates.values()) {
+  if (disc) for (const block of disc.updates.values()) {
     const oldData = disc.sector(150 + (block - 32) / 2)
     assert(!disc.reads.some(([at, n]) => at <= oldData && at + n > oldData))
   }

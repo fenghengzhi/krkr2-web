@@ -31,11 +31,15 @@ export const recordedLabel = 'KRKR_REVISIONS'
 export const discLaunchExpected = launchExpected.replaceAll('game://./Release/', 'file://./g/release/')
 export const discSceneExpected = (route: string) => sceneExpected(route).replaceAll('game://./Release/', 'file://./g/release/')
 
-export function revisedStory(binary: boolean) {
-  const disc = image(1024, recordedLabel),
-    artwork = Buffer.concat(Array.from({ length: 128 }, (_, i) => createHash('sha256').update(String(i)).digest())),
+export function discStoryFiles(binary: boolean) {
+  const artwork = Buffer.concat(Array.from({ length: 128 }, (_, i) => createHash('sha256').update(String(i)).digest())),
     files = launcherStory(binary, { 'gallery.bin': artwork })
   assert(files['Release/routes.xp3']!.length > 2 * blockSize)
+  return files
+}
+
+export function revisedStory(binary: boolean) {
+  const disc = image(1024, recordedLabel), files = discStoryFiles(binary)
   const sector = (block: number) => (partitionStart + block) * blockSize
   for (const base of [257, 270]) {
     const pd = disc.regions.get((base + 1) * blockSize)!

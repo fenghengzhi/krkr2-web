@@ -30,13 +30,22 @@ function load(binary: boolean) {
       row.audioLba !== base.length / 2048 + (binary ? 0 : 150) || row.leadOut !== row.audioLba + 300 ||
       row.lba !== row.leadOut + 11400)
     throw new Error('Missing or inconsistent independent multi-session disc readback')
+  return { manifest, row, base, update, audio: sessionAudio() }
+}
+
+function sessionAudio() {
   const audio = Buffer.alloc(neroAudioFrames * 4)
   for (let i = 0; i < neroAudioFrames; i++) for (const channel of [0, 1])
     audio.writeInt16LE(neroAudioSample(i, channel), i * 4 + channel * 2)
-  return { manifest, row, base, update, audio }
+  return audio
 }
 
-type Input = ReturnType<typeof load>
+export function sessionPositions(baseBlocks: number) {
+  const audioLba = baseBlocks + (baseBlocks ? 150 : 0), leadOut = audioLba + 300
+  return { audioLba, leadOut, lba: leadOut + 11400 }
+}
+
+type Input = { row: ReturnType<typeof sessionPositions>; base: Buffer; audio: Buffer; update: Buffer }
 function rawTrack(bytes: Buffer, lba: number, mode: 1 | 2, scrambled: boolean) {
   const output = Buffer.alloc(bytes.length / 2048 * 2352), mask = referenceCdMask()
   for (let i = 0; i < bytes.length / 2048; i++) {
@@ -138,11 +147,21 @@ function nero({ row, audio, base, update }: Input, format: NeroFormat) {
   return [file('Append.nrg', Buffer.concat([...payloads, ...blocks, chunk('END!', Buffer.alloc(0)), footer]))]
 }
 
-export function discSessions(binary: boolean, format: NeroFormat | 'CCD' | 'full CCD', zipped = false) {
-  const data = load(binary), tracks = format === 'CCD' || format === 'full CCD'
+export type SessionFormat = NeroFormat | 'CCD' | 'full CCD'
+function pack(data: Input, format: SessionFormat, zipped: boolean) {
+  const tracks = format === 'CCD' || format === 'full CCD'
     ? clone(data, format === 'full CCD', format === 'CCD') : nero(data, format)
   const files = zipped ? [file('Sessions.zip', legacyZip(tracks.map(f => ({ name: f.name, bytes: f.buffer }))))] : tracks
-  return { files, tracks, row: data.row, audio: data.audio, marker: binary ? 'enhanced edition' : 'appended chapter',
-    path: (zipped ? 'Sessions.zip>' : '') + tracks[0]!.name,
+  return { files, tracks, path: (zipped ? 'Sessions.zip>' : '') + tracks[0]!.name }
+}
+
+export function sessionTracks(base: Buffer, update: Buffer, format: SessionFormat, zipped = false) {
+  const row = sessionPositions(base.length / 2048)
+  return { row, ...pack({ row, base, update, audio: sessionAudio() }, format, zipped) }
+}
+
+export function discSessions(binary: boolean, format: SessionFormat, zipped = false) {
+  const data = load(binary)
+  return { ...pack(data, format, zipped), row: data.row, audio: data.audio, marker: binary ? 'enhanced edition' : 'appended chapter',
     manifest: { ...data.manifest, format, zipped, scope: 'Hosted genisoimage sessions and isoinfo readback, test-authored tracks and TOC' } }
 }

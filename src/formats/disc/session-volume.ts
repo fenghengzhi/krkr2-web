@@ -8,14 +8,14 @@ interface Span { start: number; end: number; reader: TrackReader }
 const sector = 2048
 const invalid = (reason: string): never => { throw new Error('Invalid multi-session disc: ' + reason) }
 
-/** The newest ISO directory may reuse an unchanged file from an earlier
+/** The newest ISO or UDF directory may reuse an unchanged file from an earlier
  * recording. Only recorded Form 1 data is addressable. Do not concatenate
  * the tracks or synthesize zeroes for gaps between them. */
 export async function sessionVolume(sheet: CueSheet, open: (name: string) => Promise<ByteSource>) {
-  const selected = sheet.tracks[volumeTrackIndex(sheet)]
+  const selectedIndex = volumeTrackIndex(sheet), selected = sheet.tracks[selectedIndex]
   if (!selected?.recording) return invalid('missing recorded data track')
   const sources = new Map<string, ByteSource>(), spans: Span[] = []
-  let size = 0, archiveDepth = 0
+  let size = 0, archiveDepth = 0, recognitionEnd = 0
   for (const [index, track] of sheet.tracks.entries()) {
     if (track.mode === 'AUDIO') continue
     const geometry = discVolumeTrack(sheet, index), info = track.recording
@@ -25,12 +25,12 @@ export async function sessionVolume(sheet: CueSheet, open: (name: string) => Pro
     const reader = new TrackReader(source, geometry), start = info.lba * sector, end = start + reader.size
     if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start < size || !reader.size ||
         reader.size !== (info.endFrame - geometry.first) * sector) return invalid('overlapping or truncated data tracks')
+    if (index === selectedIndex) recognitionEnd = end / sector
     spans.push({ start, end, reader })
     archiveDepth = Math.max(archiveDepth, source.archiveDepth ?? 0)
     size = end
   }
-  function locate(at: number, length: number) {
-    resourceViewBounds(size, at, length)
+  function find(at: number, length: number) {
     let low = 0, high = spans.length
     while (low < high) {
       const middle = (low + high) >>> 1
@@ -38,9 +38,11 @@ export async function sessionVolume(sheet: CueSheet, open: (name: string) => Pro
       else high = middle
     }
     const span = spans[low]
-    if (!span || at < span.start || length > span.end - at)
-      return invalid('extent outside a recorded data track')
-    return span
+    if (span && at >= span.start && length >= 0 && length <= span.end - at) return span
+  }
+  function locate(at: number, length: number) {
+    resourceViewBounds(size, at, length)
+    return find(at, length) ?? invalid('extent outside a recorded data track')
   }
   const source: ByteSource = { size, archiveDepth, async read(at, length) {
     resourceReadBounds(size, at, length)
@@ -60,7 +62,14 @@ export async function sessionVolume(sheet: CueSheet, open: (name: string) => Pro
   }
   const track: DiscVolumeTrack = {
     file: sheet.files[selected.file]!.name, first: 0, layout: { bytes: sector, payload: 0 },
-    session: { lba: selected.recording.lba, checkExtent(at, length) { locate(at, length) } },
+    session: {
+      lba: selected.recording.lba, recognitionEnd,
+      // UDF 2.50 §6.10.3 requires a data track first in the last session.
+      // ISO retains its existing last-data-session behaviour for bonus audio.
+      udf: selected.recording.session === sheet.tracks.at(-1)?.recording?.session &&
+        selected.recording.session !== sheet.tracks[selectedIndex - 1]?.recording?.session,
+      recorded: (at, length) => Number.isSafeInteger(at) && Number.isSafeInteger(length) && !!find(at, length),
+    },
   }
   return { source, track }
 }

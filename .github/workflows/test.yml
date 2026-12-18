@@ -1199,14 +1199,14 @@ jobs:
           cache: npm
       - if: ${{ !cancelled() }}
         run: npm ci
-      - name: Compare independent UDF VAT and strategy 4096 images with Linux
+      - name: Compare independent UDF sessions, VAT and strategy 4096 images with Linux
         if: ${{ !cancelled() }}
         env:
           KRKR_UDF_VAT_REFERENCE: '1'
         run: |
           sudo apt-get update
           sudo apt-get install -y udftools
-          node --import tsx --test tests/conformance/udf-vat-reference.test.ts
+          node --import tsx --test --test-concurrency=1 tests/conformance/udf-vat-reference.test.ts tests/conformance/udf-session-reference.test.ts
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         if: always()
         with:
@@ -1350,7 +1350,7 @@ jobs:
       - name: Check updated optical directory and chapter records, XP3 startup and KAG bookmark restore
         run: |
           node --import tsx --test --test-concurrency=2 --test-reporter=tap \
-            tests/conformance/udf-revisions.test.ts tests/conformance/udf.test.ts \
+            tests/conformance/udf-revisions.test.ts tests/conformance/udf-sessions.test.ts tests/conformance/udf.test.ts \
             tests/integration/udf-revisions.test.ts | tee out/ci/game-recorded-chapters.tap
       - name: Check CD speaker layouts, mixed-rate dialogue, and chapter audio loops
         if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}

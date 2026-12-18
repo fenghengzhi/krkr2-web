@@ -9,19 +9,7 @@ import { AudioClock, settleAudioPages } from '../helpers/audio.ts'
 import { discSessions } from '../helpers/disc-sessions.ts'
 import { headless } from '../helpers/headless.ts'
 import { neroAudioFrames, neroAudioSample } from '../helpers/nero-game.ts'
-
-function resources(files: ReturnType<typeof discSessions>['files']): Resource[] {
-  return files.map(({ name, buffer }) => ({ name, size: buffer.length,
-    source: { size: buffer.length, async read(at, length) {
-      if (!name.endsWith('.zip')) assert(length <= 65536, 'Expected a bounded track read')
-      return buffer.subarray(at, at + length)
-    } },
-    async read() {
-      assert(name.endsWith('.ccd'), 'Only the CCD text descriptor needs a complete read')
-      return buffer
-    },
-  }))
-}
+import { sessionResources as resources } from '../helpers/session-sources.ts'
 
 for (const [binary, format, zipped] of [
   [false, 'CCD', false], [true, 'CCD', true], [false, 'DAOX', true], [true, 'ETNF', false],

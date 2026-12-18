@@ -1,5 +1,5 @@
 import type { TrackReader } from './track.ts'
-import { parseFileEntry, readAllocatedRuns, udfBlock, udfError, viewOf, type UdfPartition } from './udf-allocation.ts'
+import { parseFileEntry, readAllocatedRuns, readUdfBytes, udfBlock, udfError, viewOf, type UdfPartition } from './udf-allocation.ts'
 
 function entityName(bytes: Uint8Array, at: number): string {
   return String.fromCharCode(...bytes.subarray(at + 1, at + 24)).replace(/\0+$/, '')
@@ -39,7 +39,7 @@ async function tableContents(reader: TrackReader, file: ReturnType<typeof parseF
   for (const run of runs) {
     if (run.physical === undefined) return udfError('unrecorded virtual allocation table extent')
     for (let at = 0; at < run.length; at += 65536) {
-      const payload = await reader.read(run.physical + at, Math.min(65536, run.length - at))
+      const payload = await readUdfBytes(reader, run.physical + at, Math.min(65536, run.length - at))
       data.set(payload, run.offset + at)
     }
   }
@@ -51,8 +51,9 @@ async function tableContents(reader: TrackReader, file: ReturnType<typeof parseF
  * use physical addresses. Only the file data it maps uses virtual addresses. */
 export async function readVirtualPartition(reader: TrackReader, backing: UdfPartition, physicalIndex: number, revision: number) {
   const last = backing.blocks - 1, modern = revision >= 0x0200
-  for (let block = last; block >= Math.max(last - 3, 0); block--) {
-    const bytes = await reader.read((backing.start + block) * udfBlock, udfBlock)
+  const first = Math.max(last - 3, 0, (reader.session?.lba ?? 0) - backing.start)
+  for (let block = last; block >= first; block--) {
+    const bytes = await readUdfBytes(reader, (backing.start + block) * udfBlock, udfBlock)
     const id = viewOf(bytes).getUint16(0, true)
     if ((id !== 261 && id !== 266) || bytes[27] !== (modern ? 248 : 0)) continue
     const file = parseFileEntry(bytes, block)

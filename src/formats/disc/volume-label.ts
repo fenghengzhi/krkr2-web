@@ -48,15 +48,17 @@ export async function readDiscVolumeLabel(source: ByteSource, track: DiscVolumeT
   const reader = new TrackReader(source, track), base = track.session?.lba ?? 0
   let primary: Uint8Array | undefined
   const primaryLabel = () => primary && decodeName(primary).replace(/[\0 ]+$/, '')
-  for (let i = base + 16; i < base + 80 && (i + 1) * 2048 <= reader.size; i++) {
+  for (let i = base + 16; i < base + 80 && i < reader.recognitionEnd; i++) {
     const header = await reader.recognitionHeader(i, 91)
     if (!header) break
     const id = String.fromCharCode(...header.subarray(1, 6))
-    if (!track.session && !primary && id === 'BEA01' && header[0] === 0 && header[6] === 1)
+    if (!primary && id === 'BEA01' && header[0] === 0 && header[6] === 1)
       return (await openUdfVolume(reader, i))?.label
     if (id !== 'CD001' || header[6] !== 1) break
-    if (header[0] === 255) return !primary || track.session ? primaryLabel()
-      : (await openBridgedUdf(reader, i, true))?.label ?? primaryLabel()
+    if (header[0] === 255) {
+      if (!primary) return
+      return (await openBridgedUdf(reader, i, true))?.label ?? primaryLabel()
+    }
     const field = header.subarray(40, 72)
     if (header[0] === 1 && !primary) {
       // A bridge may contain a primary label in a different code page. Only
@@ -67,7 +69,7 @@ export async function readDiscVolumeLabel(source: ByteSource, track: DiscVolumeT
       let label = ''
       for (let p = 0; p < field.length; p += 2) label += String.fromCharCode((field[p]! << 8) | field[p + 1]!)
       const joliet = label.replace(/[\0 ]+$/, '')
-      return track.session ? joliet : (await openBridgedUdf(reader, i, false))?.label ?? joliet
+      return (await openBridgedUdf(reader, i, false))?.label ?? joliet
     }
   }
   return primaryLabel()

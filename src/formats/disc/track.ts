@@ -19,9 +19,14 @@ export interface DiscVolumeTrack {
   layout: SectorLayout
   scrambled?: true
   rawForm2?: RawForm2Sectors
-  /** A cooked, sparse disc view. ISO directory entries use absolute LBAs
-   * even when the current volume descriptor reports only the new session. */
-  session?: { lba: number; checkExtent(start: number, length: number): void }
+  /** A sparse disc view. Recognition is confined to its first data track.
+   * Physical references elsewhere on the disc still use absolute LBAs. */
+  session?: {
+    lba: number
+    recognitionEnd: number
+    udf: boolean
+    recorded(start: number, length: number): boolean
+  }
 }
 
 export function isRawForm2Sector(bytes: Uint8Array): boolean {
@@ -53,6 +58,9 @@ export class TrackReader {
   readonly size: number
   readonly canBorrow: boolean
   readonly session?: DiscVolumeTrack['session']
+  /** Exclusive sector limit for volume recognition, independent of the
+   * last recorded sector and the filesystem's accessible file extents. */
+  readonly recognitionEnd: number
   readonly rawSectorCount: number
   private readonly track: DiscVolumeTrack
   private readonly firstByte: number
@@ -73,6 +81,10 @@ export class TrackReader {
     if (this.firstByte > source.size) invalid('track starts after its data')
     this.size = Math.min(Math.floor((source.size - this.firstByte) / bytes), (track.end ?? Infinity) - track.first) * sectorSize
     if (!Number.isSafeInteger(this.size)) invalid('track size is not an exact byte offset')
+    this.recognitionEnd = track.session?.recognitionEnd ?? this.size / sectorSize
+    if (track.session && (!Number.isSafeInteger(track.session.lba) || track.session.lba < 0 ||
+        !Number.isSafeInteger(this.recognitionEnd) || this.recognitionEnd <= track.session.lba ||
+        this.recognitionEnd > this.size / sectorSize)) invalid('invalid session recognition bounds')
     this.canBorrow = bytes === sectorSize && payload === 0 && !!this.borrow
     this.rawSectorCount = track.rawForm2?.sectors ?? (bytes === 2352 && payload === 24 ? this.size / sectorSize : 0)
     if (!Number.isSafeInteger(this.rawSectorCount) || this.rawSectorCount < 0) invalid('invalid raw sector capacity')

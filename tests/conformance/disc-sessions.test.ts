@@ -1,33 +1,16 @@
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import test from 'node:test'
-import type { ByteSource } from '../../src/engine/ports/storage.ts'
 import { cueTrackParts } from '../../src/formats/audio/cue.ts'
 import { parseCloneCd } from '../../src/formats/disc/ccd.ts'
-import { neroTrackSource, readNeroLayout } from '../../src/formats/disc/nrg.ts'
+import { readNeroLayout } from '../../src/formats/disc/nrg.ts'
 import { openDiscFilesystem } from '../../src/formats/disc/filesystem.ts'
 import { readDiscVolumeLabel } from '../../src/formats/disc/volume-label.ts'
 import { sessionVolume } from '../../src/formats/disc/session-volume.ts'
 import { discSessions } from '../helpers/disc-sessions.ts'
+import { sessionLayout as layout, sessionSource as input } from '../helpers/session-sources.ts'
 
 const hash = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex')
-function input(buffer: Buffer, reads: number[][] = []): ByteSource {
-  return { size: buffer.length, async read(at, length) {
-    assert(at >= 0 && length <= 65536 && length >= 0 && at + length <= buffer.length)
-    reads.push([at, length])
-    return buffer.subarray(at, at + length)
-  }, borrowBlob: async (at, length) => new Blob([Uint8Array.from(buffer.subarray(at, at + length)).buffer]) }
-}
-async function layout(files: ReturnType<typeof discSessions>['tracks'], reads: number[][] = []) {
-  if (files.length === 2) {
-    const image = input(files[1]!.buffer, reads)
-    const sheet = await parseCloneCd(files[0]!.buffer.toString(), 'Append.img', image)
-    return { sheet, open: async (name: string) => { assert.equal(name, 'Append.img'); return image } }
-  }
-  const image = input(files[0]!.buffer, reads), { sheet, files: extents } = await readNeroLayout(image)
-  return { sheet, open: async (name: string) => neroTrackSource(image, extents.get(name)!) }
-}
-
 for (const format of ['CCD', 'full CCD', 'DAOX', 'DAOI', 'ETNF', 'ETN2'] as const)
   for (const binary of [false, true]) test(`${format} ${binary ? 'CD Extra' : 'appended chapter'} reads old and new extents from the latest Joliet namespace`, async t => {
     const game = discSessions(binary, format), { row } = game, reads: number[][] = [],

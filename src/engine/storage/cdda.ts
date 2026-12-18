@@ -47,7 +47,8 @@ function distributionMember(cue: string, distribution?: string): string | undefi
 
 type BoundDisc = CddaDisc & { imported?: boolean; picked?: StorageResolver; revision?: number }
 function dataTrackKey(track: DiscVolumeTrack): string {
-  return [track.first, track.firstByte, track.end, track.layout.bytes, track.layout.payload, !!track.scrambled].join('/')
+  return [track.first, track.firstByte, track.end, track.layout.bytes, track.layout.payload, !!track.scrambled,
+    track.session?.lba, track.session?.recognitionEnd, track.session?.udf].join('/')
 }
 interface DiscFile { name: string; resource?: Resource; exact(name: string): Promise<Resource | undefined> }
 interface DiscTracks {

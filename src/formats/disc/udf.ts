@@ -177,8 +177,8 @@ export async function openUdfVolume(reader: TrackReader, begin: number): Promise
  * descriptors. A disc with an unreadable or unsupported UDF still has
  * its separately mountable ISO directory. Source I/O errors propagate. */
 export async function openBridgedUdf(reader: TrackReader, after: number, terminated: boolean) {
-  if (reader.size <= 256 * udfBlock) return
-  for (let sector = after + 1; sector < Math.min(after + 65, reader.size / udfBlock); sector++) {
+  if ((reader.session && !reader.session.udf) || reader.size <= 256 * udfBlock) return
+  for (let sector = after + 1; sector < Math.min(after + 65, reader.recognitionEnd); sector++) {
     const header = await reader.recognitionHeader(sector, 7)
     if (!header || header[6] !== 1) return
     const id = String.fromCharCode(...header.subarray(1, 6))

@@ -3,6 +3,18 @@ import type { TrackReader } from './track.ts'
 export const udfBlock = 2048
 export class UdfFormatError extends Error {}
 export function udfError(reason: string): never { throw new UdfFormatError('UDF: ' + reason) }
+
+// Check the physical address after any VAT, sparing or metadata mapping.
+// An unrecorded address is a format error eligible for reserve metadata or
+// the ISO side of a bridge. Preserve actual source errors unchanged.
+function checkRecorded(reader: TrackReader, offset: number, length: number) {
+  if (reader.session && !reader.session.recorded(offset, length)) udfError('extent outside a recorded data track')
+}
+export function readUdfBytes(reader: TrackReader, offset: number, length: number) {
+  checkRecorded(reader, offset, length)
+  return reader.read(offset, length)
+}
+
 export const viewOf = (bytes: Uint8Array) => new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
 export interface IcbAddress { block: number; partition: number }
 export interface IcbExtent extends IcbAddress { length: number }
@@ -115,7 +127,7 @@ export async function readAllocatedRuns(reader: TrackReader, partitions: UdfPart
             if (seen.has(run.physical)) return udfError('repeated allocation extent continuation')
             seen.add(run.physical)
           }
-          bytes.set(await reader.read(run.physical * udfBlock, run.bytes), run.offset)
+          bytes.set(await readUdfBytes(reader, run.physical * udfBlock, run.bytes), run.offset)
         }
         const next = descriptor(bytes, address.block), fields = next.getUint32(20, true)
         if (next.getUint16(0, true) !== 258 || fields > bytes.length - 24) return udfError('bad allocation extent descriptor')
@@ -126,6 +138,7 @@ export async function readAllocatedRuns(reader: TrackReader, partitions: UdfPart
         if (kind === 0) {
           for (const run of mappedRuns(partitions, address, length)) {
             if (run.offset >= visible) break
+            checkRecorded(reader, run.physical * udfBlock, run.bytes)
             runs.push({ offset: written + run.offset, length: Math.min(run.bytes, visible - run.offset),
               block: run.block, physical: run.physical * udfBlock })
             if (runs.length > 131072) return udfError('too many recorded file extents')
@@ -179,7 +192,7 @@ export async function readCurrentFileEntry(reader: TrackReader, partitions: UdfP
     if (seen && seen.size >= 256) return udfError('strategy 4096 hierarchy exceeds 256 file entries')
     const { physical } = mappedExtent(partitions, icb, udfBlock)
     if (seen?.has(physical)) return udfError('repeated strategy 4096 file entry')
-    const bytes = await reader.read(physical * udfBlock, udfBlock), view = descriptor(bytes, icb.block)
+    const bytes = await readUdfBytes(reader, physical * udfBlock, udfBlock), view = descriptor(bytes, icb.block)
     const file = fileEntry(bytes, view)
     if (!seen && view.getUint16(20, true) === 4) return { icb, file }
     checkPair(view)
@@ -191,7 +204,7 @@ export async function readCurrentFileEntry(reader: TrackReader, partitions: UdfP
 
     // The next logical sector may be remapped to a different physical packet.
     const block = icb.block + 1, slot = mappedExtent(partitions, { partition: icb.partition, block }, udfBlock)
-    const tail = await reader.read(slot.physical * udfBlock, udfBlock)
+    const tail = await readUdfBytes(reader, slot.physical * udfBlock, udfBlock)
     if (tail.every(byte => byte === 0)) return { icb, file }
     const link = descriptor(tail, block), id = link.getUint16(0, true)
     checkPair(link)

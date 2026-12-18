@@ -1,11 +1,11 @@
 import type { TrackReader } from './track.ts'
 import { readVirtualPartition } from './udf-vat.ts'
 
-import { readAllocatedRuns, descriptor, parseFileEntry, longAddress, mappedExtent, udfBlock, udfError, UdfFormatError, viewOf,
+import { readAllocatedRuns, readUdfBytes, descriptor, parseFileEntry, longAddress, mappedExtent, udfBlock, udfError, UdfFormatError, viewOf,
   type IcbExtent, type SparedPacket, type UdfPartition } from './udf-allocation.ts'
 
 // The root ICB is relative to a logical partition. The volume recognition
-// sequence and anchor use absolute 2048-byte sectors within this track.
+// sequence and anchors use absolute 2048-byte sectors on the disc.
 export interface UdfVolume { label: string; partitions: UdfPartition[]; root: IcbExtent; mirror?: () => Promise<UdfVolume> }
 
 /** OSTA Compressed Unicode uses either one byte per code unit or UCS-2BE. */
@@ -34,7 +34,7 @@ function extent(view: DataView, at: number): Extent {
 }
 
 // UDF 2.01 §§2.2.9, 2.2.11. Original packet addresses are partition-relative;
-// replacement packets and sparing tables have absolute addresses on this track.
+// replacement packets and sparing tables have absolute addresses on the disc.
 async function readSparing(reader: TrackReader, part: UdfPartition, map: DataView): Promise<UdfPartition> {
   const packetSize = map.getUint16(40, true), copies = map.getUint8(42), size = map.getUint32(44, true),
     blocks = reader.size / udfBlock
@@ -47,12 +47,12 @@ async function readSparing(reader: TrackReader, part: UdfPartition, map: DataVie
       if (start + Math.ceil(size / udfBlock) > blocks) udfError('sparing table outside disc')
       // A table can span several sectors. Read its declared entries without
       // loading arbitrary padding reserved for future format updates.
-      const header = await reader.read(start * udfBlock, 56), count = viewOf(header).getUint16(48, true)
+      const header = await readUdfBytes(reader, start * udfBlock, 56), count = viewOf(header).getUint16(48, true)
       const length = 56 + 8 * count
       if (length > size) udfError('incomplete sparing table')
       const crcBytes = viewOf(header).getUint16(10, true) + 16
       if (crcBytes > size) udfError('invalid sparing table CRC length')
-      const table = await reader.read(start * udfBlock, Math.max(length, crcBytes)), view = descriptor(table, start)
+      const table = await readUdfBytes(reader, start * udfBlock, Math.max(length, crcBytes)), view = descriptor(table, start)
       if (view.getUint16(0, true) !== 0 || identifier(table, 17, 23) !== '*UDF Sparing Table')
         udfError('invalid sparing table identifier')
       const sequence = view.getUint32(52, true), packets: SparedPacket[] = []
@@ -84,7 +84,7 @@ async function readSparing(reader: TrackReader, part: UdfPartition, map: DataVie
 async function readMetadata(reader: TrackReader, backing: UdfPartition, map: DataView, mirror: boolean): Promise<UdfPartition> {
   const block = map.getUint32(mirror ? 44 : 40, true)
   const span = mappedExtent([backing], { partition: 0, block }, udfBlock)
-  const entry = parseFileEntry(await reader.read(span.physical * udfBlock, udfBlock), block)
+  const entry = parseFileEntry(await readUdfBytes(reader, span.physical * udfBlock, udfBlock), block)
   if (entry.type !== (mirror ? 251 : 250) || entry.mode !== 0 || !entry.size || entry.size % udfBlock)
     return udfError('invalid metadata file entry')
   const runs = await readAllocatedRuns(reader, [backing], entry.allocation, entry.mode, 0, entry.size)
@@ -97,7 +97,7 @@ async function readFileSet(reader: TrackReader, partitions: UdfPartition[], lvd:
   if (!fileSetBytes || fileSetBytes > 64 * udfBlock) return udfError('unsupported file set sequence')
   for (let i = 0; i < Math.ceil(fileSetBytes / udfBlock); i++) {
     const block = address.block + i, { physical } = mappedExtent(partitions, { ...address, block }, fileSetBytes - i * udfBlock)
-    const bytes = await reader.read(physical * udfBlock, udfBlock), fsd = descriptor(bytes, block)
+    const bytes = await readUdfBytes(reader, physical * udfBlock, udfBlock), fsd = descriptor(bytes, block)
     if (fsd.getUint16(0, true) === 256) {
       const root = longAddress(fsd, 400)
       mappedExtent(partitions, root, udfBlock)
@@ -121,7 +121,7 @@ async function readSequence(reader: TrackReader, sequence: Extent): Promise<UdfV
       const block = sequence.start + i
       if (visited.has(block) || visited.size >= 1024) return udfError('volume descriptor sequence exceeds its bounds')
       visited.add(block)
-      const bytes = await reader.read(block * udfBlock, udfBlock), view = descriptor(bytes, block)
+      const bytes = await readUdfBytes(reader, block * udfBlock, udfBlock), view = descriptor(bytes, block)
       const id = view.getUint16(0, true), serial = view.getUint32(16, true)
       if (id === 8) { finished = true; break }
       if (id === 3) { next = extent(view, 20); break }
@@ -208,10 +208,11 @@ async function readSequence(reader: TrackReader, sequence: Extent): Promise<UdfV
 /** Called for a BEA01 extended recognition area. Do not search ordinary ISO
  * payloads for magic bytes. Primary and reserve sequences are independent. */
 export async function readUdfVolume(reader: TrackReader, begin: number): Promise<UdfVolume | undefined> {
-  const blocks = reader.size / udfBlock
+  if (reader.session && !reader.session.udf) return
+  const start = reader.session?.lba ?? 0, blocks = reader.size / udfBlock
   let nsr = false, complete = false
-  for (let i = begin + 1; i < Math.min(blocks, begin + 64); i++) {
-    const header = await reader.read(i * udfBlock, 7), id = identifier(header, 1, 5)
+  for (let i = begin + 1; i < Math.min(reader.recognitionEnd, begin + 64); i++) {
+    const header = await readUdfBytes(reader, i * udfBlock, 7), id = identifier(header, 1, 5)
     if (header[0] !== 0 || header[6] !== 1) return
     if (id === 'NSR02' || id === 'NSR03') nsr = true
     if (id === 'TEA01') { complete = true; break }
@@ -219,11 +220,13 @@ export async function readUdfVolume(reader: TrackReader, begin: number): Promise
   if (!nsr || !complete) return
   let failure: UdfFormatError | undefined
   const sequences = new Set<number>()
-  for (const block of new Set([256, blocks - 257, blocks - 1])) {
-    if (block < 0 || block >= blocks) continue
-    const bytes = await reader.read(block * udfBlock, udfBlock)
-    if (viewOf(bytes).getUint16(0, true) !== 2) continue
+  // Only the final session can introduce a UDF tree. Its descriptors
+  // may explicitly reference earlier recordings, using absolute LBAs.
+  for (const block of new Set([start + 256, blocks - 257, blocks - 1])) {
+    if (block < start || block >= blocks) continue
     try {
+      const bytes = await readUdfBytes(reader, block * udfBlock, udfBlock)
+      if (viewOf(bytes).getUint16(0, true) !== 2) continue
       const anchor = descriptor(bytes, block)
       for (const offset of [16, 24]) {
         const seq = extent(anchor, offset)

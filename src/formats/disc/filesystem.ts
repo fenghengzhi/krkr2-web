@@ -71,7 +71,7 @@ function record(bytes: Uint8Array, key: number, volume: Omit<Volume, 'root'>): E
   const logical = xa ? Math.floor(size / sectorSize) * sectorSize : size
   const span = logical && unit ? Math.floor((logical - 1) / unit) * (unit + gap) + (logical - 1) % unit + 1 : logical
   range(start, span, xa ? volume.xaBytes! : volume.bytes)
-  if (span) volume.session?.checkExtent(start, span)
+  if (span && volume.session && !volume.session.recorded(start, span)) invalid('extent outside a recorded data track')
   return { key, identifier: rawName, name, version, size, directory, flags, xa, sections: [{ start, size, unit, gap }] }
 }
 function readVolume(bytes: Uint8Array, joliet: boolean, reader: TrackReader, decodeName: Volume['decodeName']): Volume {
@@ -234,13 +234,13 @@ export async function openDiscFilesystem(source: ByteSource, track: DiscVolumeTr
   decodeName: Volume['decodeName'] = cp437): Promise<DiscFilesystem | undefined> {
   const reader = new TrackReader(source, track, joinBlobs), base = track.session?.lba ?? 0
   const openBridge = async (at: number, terminated: boolean, fallback: Uint8Array, joliet: boolean) =>
-    (track.session ? undefined : await openBridgedUdf(reader, at, terminated)) ??
+    (await openBridgedUdf(reader, at, terminated)) ??
       new Filesystem(reader, readVolume(fallback, joliet, reader, decodeName))
   let primary: Uint8Array | undefined
-  for (let sector = base + 16; sector < base + 80 && (sector + 1) * sectorSize <= reader.size; sector++) {
+  for (let sector = base + 16; sector < base + 80 && sector < reader.recognitionEnd; sector++) {
     const bytes = await reader.read(sector * sectorSize, sectorSize)
     const id = String.fromCharCode(...bytes.subarray(1, 6))
-    if (!track.session && !primary && id === 'BEA01' && bytes[0] === 0 && bytes[6] === 1) return openUdfVolume(reader, sector)
+    if (!primary && id === 'BEA01' && bytes[0] === 0 && bytes[6] === 1) return openUdfVolume(reader, sector)
     if (id !== 'CD001' || bytes[6] !== 1) {
       if (primary) invalid('incomplete volume descriptor sequence')
       return
