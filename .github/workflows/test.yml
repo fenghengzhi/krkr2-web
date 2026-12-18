@@ -1303,7 +1303,8 @@ jobs:
       - name: Check original movie routing and decode each converted MP4 with the system reader
         run: |
           mkdir -p out/ci
-          node --import tsx --test --test-reporter=tap tests/conformance/legacy-media.test.ts tests/conformance/legacy-video-port.test.ts tests/conformance/video-cd.test.ts 2>&1 | tee out/ci/cutscene-comparison.log
+          node --import tsx --test --test-reporter=tap tests/conformance/legacy-media.test.ts tests/conformance/legacy-video-port.test.ts tests/conformance/video-cd.test.ts \
+            tests/conformance/video-cd-sessions.test.ts 2>&1 | tee out/ci/cutscene-comparison.log
       - name: Read back selected cutscenes including timed text and chapters
         if: ${{ !cancelled() }}
         run: |
@@ -1754,6 +1755,24 @@ jobs:
         run: |
           node --experimental-wasm-jspi --import tsx --test --test-name-pattern='native MIDI octet support' \
             --test-reporter=tap tests/conformance/midi-output.test.ts | tee out/ci/midi-output-jspi.tap
+      - name: Replay event lifetime independently with and without Wasm code GC
+        if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
+        run: |
+          ulimit -c unlimited
+          status=0
+          for mode in default no-wasm-code-gc; do
+            flags=()
+            if [ "$mode" = no-wasm-code-gc ]; then flags+=(--no-wasm-code-gc); fi
+            report="out/ci/event-lifetime-$mode.tap"
+            KRKR_EVENT_REPLAY="$mode" node "${flags[@]}" --import tsx --import ./scripts/record-node-test-process.mjs --test \
+              --test-reporter=tap --test-reporter-destination=stdout \
+              --test-reporter=./scripts/record-node-test-events.mjs --test-reporter-destination=stdout \
+              tests/integration/event-lifetime.test.ts 2>&1 | tee "$report" || status=1
+            awk '$1 == "#" && $2 == "tests" { tests = $3 }
+                 $1 == "#" && $2 == "pass" { passed = $3 }
+                 END { exit !(tests >= 46 && tests == passed) }' "$report" || status=1
+          done
+          exit "$status"
       - name: Record backtraces for any terminated Node process
         if: always()
         run: |
@@ -1779,6 +1798,7 @@ jobs:
             out/ci/*.tap
             out/ci/node-execution-events.jsonl
             out/ci/node-execution-events-error.json
+            out/ci/event-lifetime-*/
             out/ci/node-crashes/*.backtrace
           retention-days: 90
       - name: Preserve original Node core bytes

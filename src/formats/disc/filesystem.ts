@@ -86,7 +86,7 @@ function readVolume(bytes: Uint8Array, joliet: boolean, reader: TrackReader, dec
     invalid('unsupported volume description')
   // A VCD's ISO directory can reference movie tracks beyond its own track.
   // CDFS checks the XA signature on the selected descriptor, including Joliet.
-  const cdxa = !reader.session && String.fromCharCode(...bytes.subarray(1024, 1032)) === 'CD-XA001'
+  const cdxa = String.fromCharCode(...bytes.subarray(1024, 1032)) === 'CD-XA001'
   const available = cdxa ? Math.max(reader.size, reader.rawSectorCount * sectorSize) : reader.size
   range(0, volumeBytes, available)
   const volume = { session: reader.session, bytes: Math.min(reader.size, volumeBytes), xaBytes: cdxa ? available : undefined,

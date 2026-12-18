@@ -40,7 +40,8 @@ function serialize(value, ancestors = new Set()) {
 }
 
 export default async function* recordNodeTestEvents(source) {
-  const directory = resolve('out/ci')
+  const replay = process.env.KRKR_EVENT_REPLAY
+  const directory = resolve('out/ci', replay === 'default' || replay === 'no-wasm-code-gc' ? 'event-lifetime-' + replay : '')
   const destination = resolve(directory, 'node-execution-events.jsonl')
   const errorDestination = resolve(directory, 'node-execution-events-error.json')
   let recording = true

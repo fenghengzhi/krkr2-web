@@ -9,7 +9,10 @@ mkdirSync(directory, { recursive: true })
 const destination = resolve(directory, `${process.pid}.jsonl`)
 const record = (event, extra = {}) => appendFileSync(destination, JSON.stringify({
   event, at: new Date().toISOString(), pid: process.pid, ppid: process.ppid,
-  file: process.argv[1] ?? null, ...extra,
+  file: process.argv[1] ?? null,
+  ...(process.env.KRKR_EVENT_REPLAY && { replay: process.env.KRKR_EVENT_REPLAY,
+    wasmCodeGcDisabled: process.execArgv.includes('--no-wasm-code-gc') }),
+  ...extra,
 }) + '\n')
 record('started')
 process.on('exit', (code) => record('exit', { code }))

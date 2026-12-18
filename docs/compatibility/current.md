@@ -1,5 +1,7 @@
 # 当前实现范围
 
+第 268 批支持从多区段 CCD/IMG、NRG 和单区段多轨 NRG 的 ISO 目录读取 XA Form 2 影片。目录可以引用旧区段里的影片，或将同一文件分段存放。每个连续区段须位于一条数据轨内。待托管验证。[268 读取范围和限制](../decisions/268-xa-movie-tracks.md)
+
 第 267 批让 `MenuItem` 复用移除子项后留下的空位。`children` 和清理使用登记顺序，`index` 控制显示顺序。`group` 取低八位，脱离窗口的菜单调用 `popup()` 返回整数零。弹出菜单重排时保留键盘选择。待托管验证。[267 范围与原版依据](../decisions/267-rebuilding-chapter-menus.md)
 
 第 266 批让 `VideoOverlay.pause()` 和 `stop()` 等待浏览器确认播放位置，保留停下来的位置。页面与游戏都继续后，仍由脚本决定影片能否恢复。关闭、取消和另开影片可中止等待。待托管验证。[266 播放位置与限制](../decisions/266-video-pause-clock.md)

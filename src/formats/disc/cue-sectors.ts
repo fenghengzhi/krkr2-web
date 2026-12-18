@@ -1,11 +1,9 @@
 import type { ByteSource } from '../../engine/ports/storage.ts'
 import { cueFileLayout, type CueSheet } from '../audio/cue.ts'
-import { descrambleCdSectors } from './cd-scrambler.ts'
-import { isRawForm2Sector, type RawForm2Sectors } from './track.ts'
-import { writeMode2Header } from './xa-sector.ts'
+import type { RawForm2Sectors } from './track.ts'
+import { form2SectorMap, type Form2Extent } from './xa-sector-map.ts'
 
-const rawBytes = 2352, maximumRead = 64 * 1024 * 1024
-interface Extent { start: number; end: number; byteOffset: number; source: ByteSource; stride: number }
+const rawBytes = 2352
 
 /** Absolute time of sector zero of the FILE containing the ISO track, before
  * adding the generated gaps in that FILE. Earlier tracks can only be audio. */
@@ -31,7 +29,7 @@ function fileStartFrame(sheet: CueSheet, files: readonly (ByteSource | undefined
  * Encoded audio has no byte-derived sector length, so a later file cannot be
  * placed from its compressed size. Keep only the preceding known intervals. */
 export function cueForm2Sectors(sheet: CueSheet, files: readonly (ByteSource | undefined)[]): RawForm2Sectors | undefined {
-  const extents: Extent[] = [], volume = sheet.tracks.find(track => track.mode !== 'AUDIO')
+  const extents: Form2Extent[] = [], volume = sheet.tracks.find(track => track.mode !== 'AUDIO')
   if (!volume) return
   let discEnd = 0, origin: number | undefined
   for (const [fileIndex, file] of sheet.files.entries()) {
@@ -68,36 +66,5 @@ export function cueForm2Sectors(sheet: CueSheet, files: readonly (ByteSource | u
   if (origin === undefined || !extents.length) return
   const base = origin, sectors = discEnd - base, startFrame = fileStartFrame(sheet, files, volume.file),
     selected = extents.filter(extent => extent.end > base).map(extent => ({ ...extent, start: extent.start - base, end: extent.end - base }))
-  if (!selected.length) return
-  return { sectors, async read(firstLba, count) {
-    if (!Number.isSafeInteger(firstLba) || !Number.isSafeInteger(count) || firstLba < 0 || count < 0 ||
-        firstLba > sectors || count > sectors - firstLba || count > Math.floor(maximumRead / rawBytes))
-      throw new Error('Invalid CUE raw sector range')
-    const output = new Uint8Array(count * rawBytes)
-    let copied = 0, at = 0
-    while (copied < count) {
-      const lba = firstLba + copied
-      while (at < selected.length && selected[at]!.end <= lba) at++
-      const extent = selected[at]
-      if (!extent || lba < extent.start) throw new Error('ISO raw extent enters a CUE gap, audio track or unavailable file')
-      const { stride } = extent, take = Math.min(count - copied, extent.end - lba, Math.floor(65536 / rawBytes))
-      const data = await extent.source.read(extent.byteOffset + (lba - extent.start) * stride, take * stride)
-      if (data.length !== take * stride) throw new Error('Incomplete CUE raw sector read')
-      if (stride === rawBytes) {
-        output.set(sheet.scrambledData ? descrambleCdSectors(data) : data, copied * rawBytes)
-      } else {
-        if (startFrame === undefined) throw new Error('Cannot determine the absolute address of a MODE2/2336 movie track')
-        for (let sector = 0; sector < take; sector++) {
-          const dest = (copied + sector) * rawBytes
-          writeMode2Header(output, dest, startFrame + base + lba + sector)
-          output.set(data.subarray(sector * stride, (sector + 1) * stride), dest + 16)
-        }
-      }
-      for (let sector = copied; sector < copied + take; sector++)
-        if (!isRawForm2Sector(output.subarray(sector * rawBytes, (sector + 1) * rawBytes)))
-          throw new Error('ISO raw extent is not recorded Mode 2 Form 2 data')
-      copied += take
-    }
-    return output
-  } }
+  return form2SectorMap(selected, sectors, startFrame === undefined ? undefined : startFrame + base, sheet.scrambledData)
 }

@@ -4,8 +4,8 @@ import { descrambleCdSectors } from './cd-scrambler.ts'
 import { hasForm2Header } from './xa-sector.ts'
 
 export interface SectorLayout { bytes: number; payload: number }
-/** Sector addresses are relative to the mounted volume's INDEX 01, as ISO
- * extent LBAs are. Only recorded data-track sectors are exposed by read. */
+/** Addresses follow the ISO directory, relative to the volume INDEX 01
+ * on one recording and absolute on a multi-session disc. */
 export interface RawForm2Sectors {
   readonly sectors: number
   read(firstLba: number, count: number): Promise<Uint8Array>
@@ -114,7 +114,7 @@ export class TrackReader {
     if (!this.canBorrow) return
     return extentBorrower(extents, (offset, length, check) => this.borrowBlob(offset, length, check), this.join)
   }
-  /** Headerless MODE2/2336 needs the CUE map to provide absolute disc time.
+  /** Headerless MODE2/2336 needs the track map to provide absolute disc time.
    * The selected track alone still suffices for ordinary Form 1 / UDF access. */
   async readRawForm2(firstLba: number, count: number): Promise<Uint8Array> {
     range(firstLba, count, this.rawSectorCount)

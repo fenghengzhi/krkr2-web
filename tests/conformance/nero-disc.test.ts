@@ -119,3 +119,37 @@ test('compressed ZIP and XP3 extents on a zipped ETNF track can refill and stop 
       await Promise.all([assert.rejects(active, /disposed/), assert.rejects(queued, /disposed/)])
     } finally { releaseInput() }
   })
+
+test('a Nero DAO data track following music includes the audio and stored pregap once in its XA clock', async () => {
+  const music = 10 * 2352, start = music + 150 * 2336, raw = Buffer.alloc(start + 2 * 2336, 0xab)
+  raw.set([1, 1, 8, 0, 1, 1, 8, 0], start)
+  raw.set([1, 1, 0x62, 0x80, 1, 1, 0x62, 0x80], start + 2336)
+  const table = Buffer.alloc(82), footer = Buffer.alloc(8)
+  table.writeUInt32BE(table.length); table[20] = 1; table[21] = 2
+  table.writeUInt16BE(2352, 34); table[36] = 7; table.writeUInt32BE(music, 48)
+  table.writeUInt16BE(2336, 64); table[66] = 3; table.writeUInt32BE(music, 70)
+  table.writeUInt32BE(start, 74); table.writeUInt32BE(raw.length, 78)
+  footer.write('NERO'); footer.writeUInt32BE(raw.length, 4)
+  const cue = Buffer.from([1, 1, 1, 0, 0, 0, 2, 0, 0x41, 2, 1, 0, 0, 0, 4, 10])
+  async function layout(entries?: Buffer) {
+    const bytes = Buffer.concat([raw, ...(entries ? [chunk('CUES', entries)] : []), chunk('DAOI', table),
+      chunk('END!', Buffer.alloc(0)), footer])
+    return readNeroLayout({ size: bytes.length, read: async (at, length) => bytes.subarray(at, at + length) })
+  }
+  const { rawForm2 } = await layout(cue)
+  assert(rawForm2)
+  assert.equal(rawForm2.sectors, 2)
+  await assert.rejects(rawForm2.read(0, 1), /Form 2/)
+  const sector = await rawForm2.read(1, 1)
+  assert.deepEqual([...sector.subarray(12, 16)], [0, 4, 0x11, 2])
+  assert.deepEqual(Buffer.from(sector.subarray(16)), raw.subarray(start + 2336))
+  for (const missing of [undefined, cue.subarray(0, 8), Buffer.concat([cue, cue])]) {
+    const image = await layout(missing)
+    assert.equal(image.rawForm2, undefined)
+    assert.equal(image.sheet.tracks[1]!.indices.get(1), 150)
+  }
+  cue[15] = 9
+  assert.equal((await layout(cue)).rawForm2, undefined, 'overlapping stored pregap')
+  cue[15] = 75
+  assert.equal((await layout(cue)).rawForm2, undefined, 'invalid frame within the second')
+})

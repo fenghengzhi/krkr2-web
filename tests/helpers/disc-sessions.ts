@@ -45,24 +45,33 @@ export function sessionPositions(baseBlocks: number) {
   return { audioLba, leadOut, lba: leadOut + 11400 }
 }
 
-type Input = { row: ReturnType<typeof sessionPositions>; base: Buffer; audio: Buffer; update: Buffer }
-function rawTrack(bytes: Buffer, lba: number, mode: 1 | 2, scrambled: boolean) {
-  const output = Buffer.alloc(bytes.length / 2048 * 2352), mask = referenceCdMask()
+type Input = { row: ReturnType<typeof sessionPositions>; base: Buffer; audio: Buffer; update: Buffer; xaStride?: 2352 | 2336 | 2448 }
+function rawTrack(bytes: Buffer, lba: number, mode: 1 | 2) {
+  const output = Buffer.alloc(bytes.length / 2048 * 2352)
   for (let i = 0; i < bytes.length / 2048; i++) {
     const at = i * 2352, address = lba + i + 150
     output.fill(255, at + 1, at + 11)
     output.set([bcd(Math.floor(address / 4500)), bcd(Math.floor(address / 75) % 60), bcd(address % 75), mode], at + 12)
     if (mode === 2) output.set([0, 0, 8, 0, 0, 0, 8, 0], at + 16)
     bytes.copy(output, at + (mode === 1 ? 16 : 24), i * 2048, i * 2048 + 2048)
-    if (scrambled) for (let j = 0; j < mask.length; j++) output[at + 12 + j]! ^= mask[j]!
   }
   return output
 }
 
 /** Independent CCD writer. The IMG can contain the entire disc gap or
  * only the recorded sectors. No subchannels or error correction are made. */
-function clone({ row, audio, base, update }: Input, full: boolean, scrambled: boolean) {
-  const track = base.length ? 2 : 1, lead = row.lba + update.length / 2048
+function clone({ row, audio, base, update, xaStride }: Input, full: boolean, scrambled: boolean) {
+  if (xaStride && xaStride !== 2352) throw new Error('Expected raw CCD sectors')
+  const stride = xaStride ?? 2048, track = base.length ? 2 : 1, lead = row.lba + update.length / stride
+  const data = (bytes: Buffer, lba: number, mode: 1 | 2) => {
+    const output = xaStride ? Buffer.from(bytes) : rawTrack(bytes, lba, mode)
+    if (scrambled) {
+      const mask = referenceCdMask()
+      for (let at = 12; at < output.length; at += 2352)
+        for (let j = 0; j < mask.length; j++) output[at + j]! ^= mask[j]!
+    }
+    return output
+  }
   const lines = ['[CloneCD]', 'Version=3', '[Disc]', 'Sessions=2', 'DataTracksScrambled=' + Number(scrambled)]
   let entry = 0
   const add = (session: number, point: number, control: number, lba: number) =>
@@ -72,13 +81,13 @@ function clone({ row, audio, base, update }: Input, full: boolean, scrambled: bo
   add(1, 0xa2, 0, row.leadOut)
   add(2, track + 1, 4, row.lba)
   add(2, 0xa2, 4, lead)
-  if (base.length) lines.push('[TRACK 1]', 'MODE=1', 'INDEX 1=0')
+  if (base.length) lines.push('[TRACK 1]', xaStride ? 'MODE=2' : 'MODE=1', 'INDEX 1=0')
   lines.push(`[TRACK ${track}]`, 'MODE=0')
-  if (base.length) lines.push('INDEX 0=' + base.length / 2048)
+  if (base.length) lines.push('INDEX 0=' + base.length / stride)
   lines.push('INDEX 1=' + row.audioLba, `[TRACK ${track + 1}]`, 'MODE=2',
     'INDEX 0=' + (full ? row.lba - 150 : 0), 'INDEX 1=' + (full ? row.lba : 150))
-  const image = Buffer.concat([rawTrack(base, 0, 1, scrambled), Buffer.alloc(base.length ? 150 * 2352 : 0), audio,
-    Buffer.alloc((full ? row.lba - row.leadOut : 150) * 2352, 0xb3), rawTrack(update, row.lba, 2, scrambled)])
+  const image = Buffer.concat([data(base, 0, 1), Buffer.alloc(base.length ? 150 * 2352 : 0), audio,
+    Buffer.alloc((full ? row.lba - row.leadOut : 150) * 2352, 0xb3), data(update, row.lba, 2)])
   return [file('Append.ccd', Buffer.from(lines.join('\r\n') + '\r\n')), file('Append.img', image)]
 }
 
@@ -88,20 +97,21 @@ function chunk(name: string, payload: Buffer) {
   return Buffer.concat([head, payload])
 }
 export type NeroFormat = 'DAOX' | 'DAOI' | 'ETNF' | 'ETN2'
-function nero({ row, audio, base, update }: Input, format: NeroFormat) {
+function nero({ row, audio, base, update, xaStride }: Input, format: NeroFormat) {
+  const dataMode = xaStride === 2448 ? 17 : xaStride === 2336 ? 3 : xaStride === 2352 ? 6 : 0
   const wide = format === 'DAOX' || format === 'ETN2', dao = format.startsWith('D'),
     width = wide ? 8 : 4, size = dao ? 18 + 3 * width : wide ? 32 : 20,
     payloads: Buffer[] = [], blocks: Buffer[] = [], music = base.length ? 2 : 1
   let offset = 0
   const track = (number: number, lba: number, mode: number, bytes: Buffer) => {
-    const stride = mode === 7 ? 2352 : 2048, sectors = bytes.length / stride, begin = offset
+    const stride = mode === 7 ? 2352 : xaStride ?? 2048, sectors = bytes.length / stride, begin = offset
     if (dao) { payloads.push(Buffer.alloc(150 * stride, 0xea)); offset += 150 * stride }
     const start = offset
     payloads.push(bytes); offset += bytes.length
     return { number, lba, mode, stride, sectors, begin, start, end: offset }
   }
-  const first = [...(base.length ? [track(1, 0, 0, base)] : []), track(music, row.audioLba, 7, audio)]
-  const last = [track(music + 1, row.lba, 0, update)]
+  const first = [...(base.length ? [track(1, 0, dataMode, base)] : []), track(music, row.audioLba, 7, audio)]
+  const last = [track(music + 1, row.lba, dataMode, update)]
   for (const tracks of [first, last]) {
     const count = tracks.length, table = Buffer.alloc((dao ? 22 : 0) + size * count), sinf = Buffer.alloc(4)
     const put = (at: number, value: number) => wide ? table.writeBigUInt64BE(BigInt(value), at) : table.writeUInt32BE(value, at)
@@ -158,6 +168,11 @@ function pack(data: Input, format: SessionFormat, zipped: boolean) {
 export function sessionTracks(base: Buffer, update: Buffer, format: SessionFormat, zipped = false) {
   const row = sessionPositions(base.length / 2048)
   return { row, ...pack({ row, base, update, audio: sessionAudio() }, format, zipped) }
+}
+
+export function sessionMovieTracks(base: Buffer, update: Buffer, format: SessionFormat, xaStride: 2352 | 2336 | 2448) {
+  const row = sessionPositions(base.length / xaStride)
+  return { row, ...pack({ row, base, update, audio: sessionAudio(), xaStride }, format, false) }
 }
 
 export function discSessions(binary: boolean, format: SessionFormat, zipped = false) {

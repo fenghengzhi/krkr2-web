@@ -55,6 +55,7 @@ interface DiscTracks {
   sheet: CueSheet
   file(name: string): Promise<Resource>
   recordedSource?(name: string): ByteSource
+  neroForm2?: RawForm2Sectors
 }
 type DiscImports = Pick<StorageResolver, 'find' | 'findAsync' | 'knownResources' | 'archiveEntries'>
 
@@ -222,11 +223,12 @@ export class CddaDiscs {
     if (previous) return previous
     const open = () => openResourceSource(resource, { checkpoint: () => this.storage.checkpoint() })
     const opened = await open(), image = await readNeroLayout(opened.source), tracks = new Map<string, Resource>()
+    const volume = image.rawForm2 && discVolumeTrack(image.sheet)
     for (const [name, extent] of image.files) {
       const track = neroTrackSource(opened.source, extent), size = track.size
-      // Keep a stable track identity for filesystem caches. Byte-only imports
-      // retain the normal per-voice fallback budget and no full disc snapshot.
-      const source = opened.mode === 'range' ? track : undefined
+      // Share the XA map's opening with its directory track. Byte-only
+      // audio still needs its own per-voice fallback accounting.
+      const source = opened.mode === 'range' || (volume && volume !== 'audio' && volume.file === name) ? track : undefined
       tracks.set(name, { name: resource.name, size, ...(source && { source }), read: async () => {
         resourceReadBounds(size, 0, size)
         const reader = source ?? neroTrackSource((await open()).source, extent)
@@ -235,7 +237,7 @@ export class CddaDiscs {
     }
     // Use the same bounded opening for all the sessions in a byte-only
     // NRG. Public audio leases still account for their own track buffers.
-    const result: DiscTracks = { sheet: image.sheet, file: async (name: string) => {
+    const result: DiscTracks = { sheet: image.sheet, neroForm2: image.rawForm2, file: async (name: string) => {
       const file = tracks.get(name)
       if (!file) throw new Error('Unknown Nero track: ' + name)
       return file
@@ -335,9 +337,8 @@ export class CddaDiscs {
       return { medium: cue.name, ...mounted }
     }
     if (track) {
-      // Nero's per-track sources preserve its established Form 1/CDDA reads,
-      // but its synthetic CUE does not describe a complete disc LBA mapping.
-      const rawForm2 = labelOnly || /\.nrg$/i.test(cue.name) ? undefined : await this.rawSectors(tracks)
+      // Unaddressed Nero files still support track-local Form 1 or CDDA.
+      const rawForm2 = labelOnly ? undefined : /\.nrg$/i.test(cue.name) ? tracks.neroForm2 : await this.rawSectors(tracks)
       return { medium: cue.name, file: await tracks.file(track.file), track: { ...track, rawForm2 } }
     }
   }

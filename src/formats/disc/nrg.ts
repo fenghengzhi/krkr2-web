@@ -1,6 +1,7 @@
 import type { ByteSource } from '../../engine/ports/storage.ts'
 import { resourceReadBounds, resourceViewBounds } from '../../engine/storage/resource-source.ts'
 import type { CueSheet } from '../audio/cue.ts'
+import { form2SectorMap, type Form2Extent } from './xa-sector-map.ts'
 
 const invalid = (detail: string): never => { throw new Error('Invalid Nero disc image: ' + detail) }
 const fourCC = (bytes: Uint8Array, at = 0) => String.fromCharCode(...bytes.subarray(at, at + 4))
@@ -101,11 +102,13 @@ interface CueIndex { control: number; lba: number }
 // Keep original file extents (including a stored DAO pregap) separate
 // from the positions visible to an ISO directory on the disc. Audio keeps
 // its original global track number across the session boundary.
-function combineSessions(tables: Table[], counts: number[], cues: Map<number, CueIndex>, duplicate: boolean) {
+function combineSessions(source: ByteSource, tables: Table[], counts: number[], cues: Map<number, CueIndex>, duplicate: boolean) {
   if (!tables.length || (counts.length && (counts.length !== tables.length ||
       counts.some((count, i) => tables[i]!.sheet.tracks.length !== count))))
     return invalid('incomplete session track table')
   const sheet: CueSheet = { files: [], tracks: [] }, files = new Map<string, NeroExtent>()
+  const movies: Form2Extent[] = []
+  let base: number | undefined, complete = true
   let lastByte = 0, lastLba = 0, lastNumber = 0
   for (const [session, table] of tables.entries()) {
     for (const [i, track] of table.sheet.tracks.entries()) {
@@ -117,20 +120,31 @@ function combineSessions(tables: Table[], counts: number[], cues: Map<number, Cu
       if (control & 1) track.flags.push('PRE')
       if (control & 2) track.flags.push('DCP')
       if (control & 8) track.flags.push('4CH')
-      if (tables.length > 1) {
-        // DAO offsets are bytes, so INDEX 01 must supply the disc LBA.
-        // The ETN sector field excludes the earlier virtual TAO pregaps in
-        // this session. Old TINF has no sector field of its own.
-        const sector = table.sectors[i], first = track.indices.get(1)!,
-          lba = cue?.lba ?? (sector === undefined ? undefined : sector + 150 * i),
-          endFrame = (extent.end - extent.start) / extent.stride
-        if (duplicate || lba === undefined || lba < 0 || lba > 0xffffffff ||
-            (lastNumber && lba - first - track.pregap < lastLba) ||
-            (cue && !!(control & 4) !== (track.mode !== 'AUDIO')))
-          return invalid('missing or inconsistent session address')
+      // DAO offsets are bytes, so INDEX 01 must supply the disc LBA.
+      // The ETN sector field excludes the earlier virtual TAO pregaps in
+      // this session. Old TINF has no sector field of its own.
+      const sector = table.sectors[i], first = track.indices.get(1)!,
+        lba = cue?.lba ?? (sector === undefined ? undefined : sector + 150 * i),
+        endFrame = (extent.end - extent.start) / extent.stride
+      if (duplicate || lba === undefined || lba < 0 || lba > 0xffffffff ||
+          (lastNumber && lba - first - track.pregap < lastLba) ||
+          (cue && !!(control & 4) !== (track.mode !== 'AUDIO'))) {
+        if (tables.length > 1) return invalid('missing or inconsistent session address')
+        complete = false
+      } else {
         lastLba = lba + endFrame - first
-        if (lastLba > 0x100000000) return invalid('session exceeds the address space')
-        track.recording = { session: session + 1, lba, endFrame }
+        if (lastLba > 0x100000000) {
+          if (tables.length > 1) return invalid('session exceeds the address space')
+          complete = false
+        } else if (tables.length > 1) track.recording = { session: session + 1, lba, endFrame }
+        else if (track.mode !== 'AUDIO') {
+          // Single-session ISO addresses start at the first data INDEX 01.
+          // Track views strip any 96-byte subchannel before the XA read.
+          base ??= lba
+          if (track.mode === 'MODE2/2352' || track.mode === 'MODE2/2336')
+            movies.push({ start: lba - base, end: lastLba - base, source: neroTrackSource(source, extent),
+              byteOffset: first * extent.main, stride: extent.main })
+        }
       }
       const name = String(number)
       files.set(name, extent)
@@ -142,7 +156,10 @@ function combineSessions(tables: Table[], counts: number[], cues: Map<number, Cu
       lastByte = extent.end
     }
   }
-  return { sheet, files }
+  // A single-session Form 1 image remains usable without a complete TOC.
+  // Do not guess the gaps between tracks from their adjacent file offsets.
+  const rawForm2 = complete && base !== undefined ? form2SectorMap(movies, lastLba - base, base + 150) : undefined
+  return { sheet, files, rawForm2 }
 }
 
 export async function readNeroLayout(source: ByteSource) {
@@ -162,7 +179,7 @@ export async function readNeroLayout(source: ByteSource) {
     at += length
     if (id === 'END!') {
       if (length) return invalid('invalid end marker')
-      return combineSessions(sessions, counts, cues, duplicate)
+      return combineSessions(source, sessions, counts, cues, duplicate)
     }
     if (id === 'SINF') {
       if (counts.length >= 99 || length !== 4) return invalid('invalid session count')
@@ -180,7 +197,10 @@ export async function readNeroLayout(source: ByteSource) {
           const number = bytes[i + 1]!
           if ((bytes[i]! & 15) !== 1 || bytes[i + 2] !== 1 || !number || number > 0x99 || (number & 15) > 9) continue
           const track = (number >> 4) * 10 + (number & 15)
+          // CUES stores binary minutes, seconds and frames. An invalid
+          // time cannot be normalized into a different XA track position.
           const lba = id === 'CUEX' ? view(bytes).getInt32(i + 4) :
+            bytes[i + 6]! >= 60 || bytes[i + 7]! >= 75 ? -1 :
             (bytes[i + 5]! * 60 + bytes[i + 6]!) * 75 + bytes[i + 7]! - 150
           if (cues.has(track)) duplicate = true
           cues.set(track, { control: bytes[i]! >> 4, lba })
