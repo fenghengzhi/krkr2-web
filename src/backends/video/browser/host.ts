@@ -22,7 +22,7 @@ import type { CursorRasterLayer, CursorScene } from '../../input/cursor.ts'
 import { selectVideoTimeline } from '../../../formats/video/mp4.ts'
 import { legacyVideoFormat, movieStorageExtension } from '../legacy/format.ts'
 import { VideoEncodedResources, type VideoEncodedSource, type VideoEncodedVariant } from './encoded-source.ts'
-import { VideoSampleHistory, videoSeekTime, videoSeekIndexPending, seekVideoClock, waitForClockPresentation, privateSampleTarget,
+import { VideoSampleHistory, videoSeekTime, frozenSeekTime, matchesVideoClock, videoSeekIndexPending, seekVideoClock, waitForClockPresentation, privateSampleTarget,
   pausedSeekExcursion, pausedVisibleRetry, frameRetryTarget, positionPresentationTarget, preparedOpeningTarget, departedFrame,
   type ClockPresentationTarget, type ClockPresentationRecovery } from './clock-seek.ts'
 import { VideoPeriod } from '../../../engine/media/video-period.ts'
@@ -843,7 +843,7 @@ export class WebVideoHost {
       await seekVideoClock(movie.element, time, (ready, start) => this.wait(movie, 'seeked', () => {
         if (movie.disposed || movie.epoch !== epoch) throw new Error('Video seek was closed or superseded')
         return ready()
-      }, start, 100, undefined, options.signal), refreshPaused)
+      }, start, 100, undefined, options.signal), refreshPaused, exact ? frozenSeekTime(movie.element, time) : time)
     } finally {
       // An older waiter may settle after another public seek has started.
       // Only its owner can clear the new seek's playback/cue barrier.
@@ -863,7 +863,7 @@ export class WebVideoHost {
     if (exactSeconds === undefined && !resolvedTarget) position = await this.seekTarget(movie, position / 1000) * 1000
     current()
     // A parked decoder can visit a neighbouring sample privately. Always
-    // use the original DOM seconds when actually returning to the target.
+    // keep the original DOM seconds as the target for clock validation.
     const seek = (milliseconds: number, refreshPaused = target?.refreshPaused === true) =>
       exactSeconds !== undefined && milliseconds === position
         ? this.seekSeconds(movie, exactSeconds, { exact: true, refreshPaused })
@@ -947,7 +947,10 @@ export class WebVideoHost {
         movie.settings.mode === 3) return
     // Sample selection is independent of visibility. An interior clock
     // needs a lead-in before its actual PTS and a cover on visible planes.
-    const useInterval = hidden || target.interiorClock === position
+    // A public SetFrame at a truncated PTS can replay that exact sample
+    // behind the Layer. The two readbacks must still match after restoring
+    // the script clock. A language switch always uses its outgoing picture.
+    const useInterval = !target.truncatedFrame && (hidden || target.interiorClock === position)
     const start = pausedSeekLeadIn(video, timeline, position, useInterval, selection?.retainedTime)
     if (start === undefined) return
     const width = video.videoWidth, height = video.videoHeight, reserved = width * height * 4 * (hidden ? 2 : 3)
@@ -1011,8 +1014,8 @@ export class WebVideoHost {
     this.current(movie, epoch)
     const edit = this.seekOpeningEdit(movie, position)
     if (edit) return edit
-    const timeline = movie.timeline!, target = opening ?? (frameSeek && movie.settings.mode !== 1
-      ? frameRetryTarget(timeline, position) : positionPresentationTarget(timeline, position)),
+    const timeline = movie.timeline!, target = opening ?? (frameSeek
+      ? frameRetryTarget(timeline, position, movie.settings.mode === 1) : positionPresentationTarget(timeline, position)),
       privateSeek = { epoch, position }
     // A Layer can seek away immediately behind its two existing images.
     // Visible modes first retry in place, then cover the decoder before
@@ -1866,7 +1869,7 @@ export class WebVideoHost {
       // it cannot seek the new language to an earlier cached getter value.
       await this.pausePlayback(movie, stage)
       this.stageCurrent(stage)
-      // Keep the original DOM seconds for the new element's setter. A
+      // Keep the original DOM seconds as the new element's target. A
       // seconds -> milliseconds -> seconds roundtrip can lose one ULP and
       // move a quantized paused clock to the preceding microsecond.
       const clockSeconds = movie.element.currentTime, position = clockSeconds * 1000,
@@ -1974,7 +1977,7 @@ export class WebVideoHost {
       // Neither callback delivery nor an old seek completion authorizes a
       // different picture or an advancing clock after yielding to the page.
       if (element.error || !element.paused || element.seeking || element.readyState < 2 ||
-          !(Math.abs(element.currentTime * 1000 - position) <= .001))
+          !matchesVideoClock(element.currentTime, position))
         throw new Error('Selected track lost the frozen video clock before commit')
       if (!this.fragmentIndexReady(candidate)) throw new Error('Selected track lost its complete fragment index')
       if (retained) this.verifyRetainedFrame(candidate, retained)

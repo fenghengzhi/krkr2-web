@@ -6,6 +6,7 @@ import { resolve } from 'node:path'
 import { evaluate } from '../helpers/browser-expression.ts'
 import { launchWindowAttention } from '../helpers/web-window-attention.ts'
 import { installVideoAudioProbe, observeVideoAudio, observeVideoMedia } from '../helpers/video-audio-probe.ts'
+import { installVideoSeekRegistrations, observeVideoSeekRegistrations, pendingVideoRequests } from '../helpers/video-seek-registration.ts'
 
 interface ClockObservation { element: number; position: number; paused: boolean; committed: boolean }
 interface SwitchProbe { pauseReturns: ClockObservation[]; freezes: ClockObservation[];
@@ -39,6 +40,7 @@ for (const container of ['numbered-fragmented', 'numbered-interleaved']) {
     expect(numerator).toBeGreaterThan(0); expect(denominator).toBeGreaterThan(0)
     expect(Number.isFinite(firstSeconds)).toBe(true); expect(firstSeconds).toBeGreaterThanOrEqual(0)
     await installVideoAudioProbe(page)
+    await installVideoSeekRegistrations(page)
     await page.addInitScript(() => {
       const probe: SwitchProbe = { pauseReturns: [], freezes: [], resumes: [], seeks: [] }, ids = new WeakMap<HTMLMediaElement, number>(),
         pause = HTMLMediaElement.prototype.pause, play = HTMLMediaElement.prototype.play
@@ -110,8 +112,19 @@ movie.open("numbered.mp4");movie.pause();movie.frame=12;
         expect(frozen.committed).toBe(true); expect(resumed!.committed).toBe(true)
         const seeks = proof.seeks.filter((value) => value.element === resumed!.element),
           preparation = seeks.slice(0, -1), final = seeks.at(-1)
-        expect(final).toBeDefined(); expect(final!.requested).toBe(frozen.position)
-        expect(seeks.filter((value) => value.requested === frozen.position)).toHaveLength(1)
+        expect(final).toBeDefined()
+        const micros = Math.round(frozen.position * 1e6)
+        if (final!.requested !== frozen.position) {
+          // Independently verify the only alternate representation: the
+          // immediate next double at the same integral microsecond.
+          expect(micros / 1e6).toBe(frozen.position)
+          expect(Math.trunc(frozen.position * 1e6)).toBe(micros - 1)
+          expect(Math.trunc(final!.requested * 1e6)).toBe(micros)
+          const values = new Float64Array([frozen.position, final!.requested])
+          const bits = new BigUint64Array(values.buffer)
+          expect(bits[1]! - bits[0]!).toBe(1n)
+        }
+        expect(seeks.filter((value) => Math.abs(value.requested - frozen.position) < 1e-9)).toHaveLength(1)
         expect(seeks.every((value) => !value.committed && value.paused)).toBe(true)
         // Initial empty edits and muted first-frame recovery may seek this
         // private decoder before its handoff. They must stay at source start;
@@ -119,7 +132,9 @@ movie.open("numbered.mp4");movie.pause();movie.frame=12;
         expect(preparation.length).toBeLessThanOrEqual(3)
         for (const value of preparation)
           expect(Math.min(Math.abs(value.requested), Math.abs(value.requested - firstSeconds))).toBeLessThanOrEqual(0.000001)
-        expect(Math.abs(resumed!.position - frozen.position)).toBeLessThanOrEqual(0.000001)
+        if (final!.requested !== frozen.position && resumed!.position !== frozen.position)
+          expect([final!.requested, (micros - 1) / 1e6]).toContain(resumed!.position)
+        else expect(Math.abs(resumed!.position - frozen.position)).toBeLessThanOrEqual(0.000001)
         await expect.poll(() => page.locator('video[data-video-id]').evaluate((node) => (node as HTMLVideoElement).currentTime))
           .toBeGreaterThan(frozen.position + 0.02)
         await expect.poll(async () => {
@@ -133,16 +148,26 @@ movie.open("numbered.mp4");movie.pause();movie.frame=12;
         readings.push({ stream, proof, resources })
       }
       await evaluate(page, '(movie.pause(),movie.frame=10,movie.frame)', '10')
+      const last = await page.locator('video[data-video-id]').evaluate(node => {
+        const video = node as HTMLVideoElement
+        return { stopped: video.paused && !video.seeking, clock: video.currentTime, ready: video.readyState }
+      })
+      expect(last.stopped).toBe(true)
+      expect(last.ready).toBeGreaterThanOrEqual(2)
+      expect(Math.abs(last.clock - .8333333)).toBeLessThanOrEqual(.000001)
+      expect(pendingVideoRequests(await observeVideoSeekRegistrations(page))).toEqual([])
       await expect(page.locator('#logs .error')).toHaveCount(0)
     } catch (error) { failures.push(error) }
     try { await info.attach('playing-audio-switch-clocks', { contentType: 'application/json', body: JSON.stringify({
-      scope: 'Passive pause() returns and actual pause events are recorded separately. The actual stopped-event seconds must reach the selected graph unchanged before its committed play. Bounded private first-picture preparation is checked against independent source PTS/zero; all original frequency, resource and precise clock gates remain.',
+      scope: 'Compare the selected graph with the actual pause event. Record every setter, including a one-double conversion at an integral microsecond, and the final Layer seek after all three language changes.',
       reference: { file: reference.file, sha256: reference.sha256, firstPts, timeBase: video.time_base, firstSeconds },
       backend, binary, container, readings, latest: await page.evaluate(() => window.playingAudioSwitch),
-      media: await observeVideoMedia(page), logs: await page.locator('#logs').innerText(),
+      media: await observeVideoMedia(page), registrations: await observeVideoSeekRegistrations(page),
+      logs: await page.locator('#logs').innerText(),
     }) }) } catch (error) { failures.push(error) }
     try {
       await game.stop()
+      expect(pendingVideoRequests(await observeVideoSeekRegistrations(page))).toEqual([])
       const resources = await observeVideoAudio(page)
       expect(resources.liveUrls).toBe(0); expect(resources.graphs).toHaveLength(0)
       expect(resources.createdUrls).toBe(resources.revokedUrls)

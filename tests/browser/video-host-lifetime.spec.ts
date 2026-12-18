@@ -46,6 +46,7 @@ for (const name of [
   'playback-pause-close',
   'playback-pause-handoff',
   'switch-pause-clock',
+  'switch-microsecond-clock',
   'switch-opening-clock',
   'held-edit-retry',
   'held-edit-close',
@@ -129,7 +130,8 @@ for (const name of [
           ? resolve('out/verification/video-tracks/video-multitrack.mp4')
           : name === 'switch-opening-clock' || heldEdit
           ? resolve('out/verification/video-tracks/numbered-interleaved.mp4')
-          : name === 'switch-pause-clock' || name === 'switch-audio-duration' || name === 'switch-opening-audio' || replay ||
+          : name === 'switch-pause-clock' || name === 'switch-microsecond-clock' ||
+            name === 'switch-audio-duration' || name === 'switch-opening-audio' || replay ||
             rebuild || name.startsWith('refresh-') || name.startsWith('switch-batch') || name.startsWith('playback-pause-') ||
             name === 'paused-mixer-recovery' || name === 'paused-overlay-recovery' || name === 'paused-layer-playback' ||
             name.startsWith('paused-interior-')
@@ -170,7 +172,8 @@ for (const name of [
       durationCase ? (name === 'fragment-duration-open' ? 4 : 2) :
       heldEdit ? (correctedOpening ? 4 : 3) : correctedOpening ? 3 :
       name === 'cue-callback-barrier' ? 5 : ['switch-pause-clock', 'switch-audio-duration', 'switch-selected-opening', 'switch-opening-audio'].includes(name) ? 3 :
-        rebuild || replay || name.startsWith('switch-batch') || name === 'playback-pause-handoff' || ['shutdown-failure', 'supersede-first-frame', 'cancel-failure', 'hidden-first-frames', 'public-seek-index', 'switch-opening-clock'].includes(name) ? 2 : 1,
+        rebuild || replay || name.startsWith('switch-batch') || name === 'playback-pause-handoff' || name === 'switch-microsecond-clock' ||
+        ['shutdown-failure', 'supersede-first-frame', 'cancel-failure', 'hidden-first-frames', 'public-seek-index', 'switch-opening-clock'].includes(name) ? 2 : 1,
     )
     expect(result.observerCloses).toBe(1)
     expect([
@@ -206,6 +209,9 @@ for (const name of [
       expect(result.switchEvidence).toMatchObject([{ phase: name, audio: live, urls: live,
         sample: { old: true, parked: true, graphs: 2, urls: 2, time: 0 } }])
     }
+    if (name === 'switch-microsecond-clock') expect(result.switchEvidence).toMatchObject([
+      { phase: name, frozen: 4.027626, comparedBytes: 12288 },
+    ])
     if (name === 'switch-opening-clock') expect(result.switchEvidence).toMatchObject([
       { phase: 'initial-empty-edit', writes: [], selected: { position: 0 } },
       { phase: 'explicit-zero', frame: { position: 167 }, time: { position: 167 }, comparedBytes: 12288 },
@@ -227,7 +233,8 @@ for (const name of [
     }
     if (returning) expect(result.switchEvidence).toMatchObject([
       { phase: 'returned', position: name === 'edit-return-mixer' ? 20 : 0, comparedBytes: 12288 },
-      { phase: 'cancelled', live: name === 'edit-return-mixer' ? 1 : 0 },
+      { phase: 'cancelled', live: name === 'edit-return-mixer' ? 1 : 0,
+        comparedBytes: name === 'edit-return-mixer' ? 12288 : 0 },
     ])
     if (replay) expect(result.switchEvidence).toMatchObject([{
       phase: name, live: 1, comparedBytes: name === 'switch-cancel-replay' ? 0 : 12288,

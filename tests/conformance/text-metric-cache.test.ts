@@ -2,6 +2,39 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { Bitmap } from '../../src/engine/graphics/bitmap.ts'
 import { BitmapFontMetrics } from '../../src/engine/graphics/font-metrics.ts'
+import { FontService } from '../../src/engine/graphics/fonts.ts'
+
+test('a physical font replacement retires repeated bitmap widths even during a pending measurement', async () => {
+  let faces = 0, glyphs = 0, reads = 0
+  const service = new FontService(() => assert.fail('Unexpected file'), {
+    get systemFontRevision() { return faces },
+    get glyphCacheRevision() { return glyphs },
+    async decode() { return assert.fail('Unexpected decode') },
+    text() { return assert.fail('Unexpected raster') },
+  }, async () => assert.fail('Unexpected draw'))
+  const bitmap = new Bitmap(2, 2), cache = new BitmapFontMetrics(), revision = () => service.metricsRevision
+  const read = (width: number) => cache.measure(bitmap, 'face', revision, 'A', async () => {
+    reads++
+    return { width, height: 20 }
+  })
+  const cached = () => cache.cellWidth(bitmap, 'face', revision(), 'A', 20, () => assert.fail('Unexpected lookup'))
+  try {
+    assert.equal((await read(13)).width, 13)
+    glyphs++
+    service.compact()
+    assert.equal(cached(), 13)
+    assert.equal((await read(99)).width, 13)
+    faces++
+    assert.equal(cached(), undefined)
+    const wide = read(18)
+    faces++
+    assert.equal((await wide).width, 18)
+    assert.equal(cached(), undefined)
+    assert.equal((await read(10)).width, 10)
+    assert.equal(cached(), 10)
+    assert.equal(reads, 3)
+  } finally { service.dispose() }
+})
 
 test('bitmap text metrics keep successful empty state, retry preparation errors and do not retain a retired measurement', async () => {
   const bitmap = new Bitmap(2, 2), cache = new BitmapFontMetrics(), failure = new Error('Font preparation failed')

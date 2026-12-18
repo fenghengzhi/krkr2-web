@@ -1690,7 +1690,9 @@ jobs:
     if: ${{ !inputs.runtime-only }}
     needs: build
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    # Reserve time outside the test step for setup, the file inventory
+    # and uploads, even when a test process never returns.
+    timeout-minutes: ${{ matrix.suite == 'diagnostics' && 20 || 25 }}
     strategy:
       fail-fast: false
       matrix:
@@ -1720,6 +1722,7 @@ jobs:
         run: sudo apt-get install -y liblzma-dev zstd
       - name: Run every test in the selected Node suite
         if: matrix.suite != 'diagnostics'
+        timeout-minutes: 20
         run: |
           ulimit -c unlimited
           files=(tests/"$KRKR_NODE_SUITE"/*.test.ts)
@@ -1816,12 +1819,6 @@ jobs:
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         if: always()
         with:
-          name: node-results-${{ matrix.suite }}
-          path: out/ci/
-          retention-days: 90
-      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
-        if: always()
-        with:
           name: node-reports-${{ matrix.suite }}
           path: |
             out/ci/build-info.json
@@ -1830,8 +1827,15 @@ jobs:
             out/ci/node-files.json
             out/ci/node-execution-events.jsonl
             out/ci/node-execution-events-error.json
+            out/ci/node-processes/*.jsonl
             out/ci/event-lifetime-*/
             out/ci/node-crashes/*.backtrace
+          retention-days: 90
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        if: always()
+        with:
+          name: node-results-${{ matrix.suite }}
+          path: out/ci/
           retention-days: 90
       - name: Preserve original Node core bytes
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1

@@ -103,6 +103,9 @@ export interface GraphicsDecoder {
   /** Stable per-character rasterization. Change this value when font handles
    * or fallback bindings change. Dynamic providers can omit it to opt out. */
   readonly glyphCacheRevision?: number
+  /** Changes to the externally supplied font set can also invalidate a
+   * bitmap's previous text measurement. Scratch-buffer eviction cannot. */
+  readonly systemFontRevision?: number
   /** Release reusable raster scratch buffers, never loaded/live font handles. */
   compact?(): void
   dispose?(): void

@@ -11,7 +11,9 @@ export function watchWaveFocus() {
     send = port.postMessage, rows = root.__focusCommands = [] as FocusObservation[],
     events = root.__focusEvents = [] as FocusEventObservation[],
     focus = (event: Event) => {
-      if (event.target !== window && event.type !== 'visibilitychange') return
+      if (event.type === 'focusin') {
+        if (event.target !== document.activeElement) return
+      } else if (event.target !== window && event.type !== 'visibilitychange') return
       if (events.length >= 256) { root.__focusDropped!++; return }
       events.push({ type: event.type, trusted: event.isTrusted, focused: document.hasFocus(),
         hidden: document.hidden, at: performance.now() })
@@ -32,9 +34,11 @@ export function watchWaveFocus() {
   root.__focusDropped = 0
   window.addEventListener('focus', focus, { capture: true, passive: true })
   window.addEventListener('blur', focus, { capture: true, passive: true })
+  document.addEventListener('focusin', focus, { capture: true, passive: true })
   document.addEventListener('visibilitychange', focus, { capture: true, passive: true })
   port.addEventListener('message', reply)
   root.__closeFocusObserver = () => {
+    document.removeEventListener('focusin', focus, true)
     document.removeEventListener('visibilitychange', focus, true)
     port.postMessage = send; port.removeEventListener('message', reply)
     window.removeEventListener('focus', focus, true); window.removeEventListener('blur', focus, true)

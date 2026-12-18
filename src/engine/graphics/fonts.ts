@@ -86,6 +86,7 @@ export class FontService {
   private layerScale?: 1 | 4 | 8
   private cacheEpoch = 0
   private measureRevision = 0
+  private measuredGeneration?: number
   private systemFace?: { key: string; resolved: FontSpec; vertical?: boolean; generation?: number }
   private namedFiles = new Map<string, NamedFontFace[]>()
   private systemNames = new Set<string>()
@@ -129,7 +130,16 @@ export class FontService {
     if (current.size !== this.systemNames.size || [...current].some((name) => !this.systemNames.has(name))) this.bindingsChanged()
     this.systemNames = current
   }
-  get metricsRevision(): number { return this.measureRevision }
+  get metricsRevision(): number {
+    // A bitmap can return the width of its previous string without even
+    // asking the rasterizer. Retire that width when its physical face changes.
+    const generation = this.graphics.systemFontRevision
+    if (generation !== this.measuredGeneration) {
+      this.measuredGeneration = generation
+      this.measureRevision++
+    }
+    return this.measureRevision
+  }
   useLowMemory(): void {
     this.systemFace = undefined
     this.cacheEpoch++

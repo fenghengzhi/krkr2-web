@@ -17,17 +17,29 @@ import { browserVerticalGlyph, isVerticalFace } from '../../../engine/graphics/v
 // Canvas rotates in the opposite direction to Font.angle.
 const quarterTurns = [[1, 0], [0, -1], [-1, 0], [0, 1]] as const
 type CanvasMetrics = { width: number; height: number; ascent: number; drawAdvance: number }
+type CanvasFace = Pick<FontFace, 'status' | 'family' | 'weight' | 'style' | 'stretch' | 'unicodeRange'> & { face: FontFace }
 const browserFonts = () => (globalThis as unknown as { fonts?: FontFaceSet }).fonts
 
 export class BrowserGraphics implements GraphicsDecoder {
   private fontSequence = 0
   private rasterRevision = 0
-  get glyphCacheRevision(): number { return this.rasterRevision }
-  private readonly measurement = new OffscreenCanvas(1, 1).getContext('2d')!
+  private faceRevision = 0
+  get systemFontRevision(): number {
+    this.syncCanvasFonts()
+    return this.faceRevision
+  }
+  get glyphCacheRevision(): number {
+    this.syncCanvasFonts()
+    return this.rasterRevision
+  }
+  private canvasFaces: CanvasFace[] = []
+  private staleContexts = false
+  private measurement = new OffscreenCanvas(1, 1).getContext('2d')!
   private readonly cellMetrics = new Map<string, CanvasMetrics>()
-  private readonly raster = new OffscreenCanvas(1, 1)
+  private raster = new OffscreenCanvas(1, 1)
   private readonly nativeFaces = new Map<string, NativeFileFont>()
-  private readonly browserFaces = new Set<() => void>()
+  private readonly browserFaces = new Map<FontFace, () => void>()
+  private hasExternalFaces = false
   private readonly systemFaces = new Map<string, Promise<boolean>>()
   private nativePromise?: Promise<FontKernel>
   private disposed = false
@@ -35,6 +47,34 @@ export class BrowserGraphics implements GraphicsDecoder {
   private invalidateRaster(): void {
     this.rasterRevision++
     this.cellMetrics.clear()
+  }
+  private syncCanvasFonts(fonts = browserFonts()): void {
+    if (!fonts || this.disposed || (!fonts.size && !this.canvasFaces.length)) return
+    // A repeated CSS font string can keep an already resolved fallback on
+    // the 2D context, even after a fresh measureText. Match the ordered
+    // faces as well as the count, including a same-family replacement.
+    let changed = fonts.size !== this.canvasFaces.length, index = 0
+    if (!changed) fonts.forEach(face => {
+      const saved = this.canvasFaces[index++]
+      if (!saved || saved.face !== face || saved.status !== face.status || saved.family !== face.family ||
+          saved.weight !== face.weight || saved.style !== face.style || saved.stretch !== face.stretch ||
+          saved.unicodeRange !== face.unicodeRange) changed = true
+    })
+    if (!changed) return
+    this.canvasFaces = []
+    fonts.forEach(face => this.canvasFaces.push({ face, status: face.status, family: face.family,
+      weight: face.weight, style: face.style, stretch: face.stretch, unicodeRange: face.unicodeRange }))
+    this.hasExternalFaces = this.canvasFaces.some(({ face }) => !this.browserFaces.has(face))
+    this.faceRevision++
+    this.invalidateRaster()
+    this.staleContexts = true
+  }
+  private refreshContexts(): void {
+    if (!this.staleContexts) return
+    this.staleContexts = false
+    this.measurement = new OffscreenCanvas(1, 1).getContext('2d')!
+    this.raster.width = this.raster.height = 1
+    this.raster = new OffscreenCanvas(1, 1)
   }
   hasFont(name: string): Promise<boolean> {
     if (this.disposed) return Promise.reject(new Error('Font backend is disposed'))
@@ -107,14 +147,14 @@ export class BrowserGraphics implements GraphicsDecoder {
     await face.load()
     if (this.disposed) throw new Error('Font backend is disposed')
     fonts.add(face)
-    this.invalidateRaster()
     const dispose = () => {
-      if (this.browserFaces.delete(dispose)) {
-        this.invalidateRaster()
+      if (this.browserFaces.delete(face)) {
         fonts.delete(face)
+        this.syncCanvasFonts(fonts)
       }
     }
-    this.browserFaces.add(dispose)
+    this.browserFaces.set(face, dispose)
+    this.syncCanvasFonts(fonts)
     return {
       face: family,
       dispose,
@@ -154,9 +194,10 @@ export class BrowserGraphics implements GraphicsDecoder {
   }
   private cellKey(text: string, font: FontSpec): string | undefined {
     const height = Math.abs(font.height), fonts = browserFonts()
-    // External FontFaces can change without a revision.
+    this.syncCanvasFonts(fonts)
+    // Do not populate the synchronous width cache for externally managed faces.
     if (!this.disposed && text.length <= 1 && font.face.length <= 128 &&
-        height >= 1 && height <= 2048 && (!fonts || fonts.size === this.browserFaces.size))
+        height >= 1 && height <= 2048 && !this.hasExternalFaces)
       return JSON.stringify([font.face, height, font.italic, font.bold, isVerticalFace(font), text])
   }
   private cachedMetrics(character: string, font: FontSpec): CanvasMetrics | undefined {
@@ -186,6 +227,7 @@ export class BrowserGraphics implements GraphicsDecoder {
       const hit = this.cellMetrics.get(key)
       if (hit) return { ...hit }
     }
+    this.refreshContexts()
     const context = this.measurement
     context.font = this.font(font)
     const first = context.measureText(text[0] ?? '')
@@ -212,6 +254,8 @@ export class BrowserGraphics implements GraphicsDecoder {
   measureGlyph(character: string, font: FontSpec) {
     const native = this.nativeFaces.get(font.face)
     if (native) return native.metrics(character, font)
+    this.syncCanvasFonts()
+    this.refreshContexts()
     const context = this.measurement
     context.font = this.font(font)
     const m = context.measureText(character),
@@ -334,10 +378,11 @@ export class BrowserGraphics implements GraphicsDecoder {
     if (this.disposed) return
     this.disposed = true
     this.invalidateRaster()
+    this.canvasFaces = []
     this.systemFaces.clear()
     for (const face of this.nativeFaces.values()) face.dispose()
     this.nativeFaces.clear()
-    for (const dispose of this.browserFaces) dispose()
+    for (const dispose of this.browserFaces.values()) dispose()
     void this.nativePromise?.then((kernel) => kernel.dispose()).catch(() => {})
   }
   text(
@@ -347,6 +392,8 @@ export class BrowserGraphics implements GraphicsDecoder {
     spec?: FontSpec,
     options?: TextOptions,
   ): TextPixels {
+    this.syncCanvasFonts()
+    this.refreshContexts()
     if (!spec || !isVerticalFace(spec) || !text.length)
       return this.canvasText(text, size, color, spec, options)
     if (text.length > 8192 || !Number.isFinite(size) || size < 1 || size > rasterHeightLimit(text, spec, options?.antialiased))

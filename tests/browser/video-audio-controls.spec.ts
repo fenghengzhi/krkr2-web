@@ -6,6 +6,7 @@ import { evaluate } from '../helpers/browser-expression.ts'
 import { launchWindowAttention } from '../helpers/web-window-attention.ts'
 import { stopGeometryPage } from '../helpers/window-geometry-browser.ts'
 import { installVideoAudioProbe, observeVideoAudio, observeVideoMedia } from '../helpers/video-audio-probe.ts'
+import { installVideoSeekRegistrations, observeVideoSeekRegistrations, pendingVideoRequests } from '../helpers/video-seek-registration.ts'
 import { installVideoAudioChannelProbe, observeVideoAudioChannels,
   type VideoAudioChannelObservation } from '../helpers/video-audio-channel-probe.ts'
 
@@ -34,6 +35,7 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true]) 
     const failures: unknown[] = [], readings: { phase: string; expected: readonly (number | null)[];
       frequency: number; channels: VideoAudioChannelObservation }[] = []
     await installVideoAudioProbe(page)
+    await installVideoSeekRegistrations(page)
     await installVideoAudioChannelProbe(page)
     await page.goto(`/?backend=${backend}`)
     test.skip(backend === 'jspi' && !(await page.evaluate(() => 'Suspending' in WebAssembly)), 'JSPI unavailable')
@@ -129,8 +131,14 @@ function readAudioControls(){return movie.audioVolume+","+movie.audioBalance;}
       await expect(page.locator('#logs .error')).toHaveCount(0)
     } catch (error) { failures.push(error) }
     try {
+      await info.attach('video-control-handoff', { contentType: 'application/json', body: JSON.stringify({
+        media: await observeVideoMedia(page), registrations: await observeVideoSeekRegistrations(page),
+      }) })
+    } catch (error) { failures.push(error) }
+    try {
       if (game) await game.stop()
       else await stopGeometryPage(page)
+      expect(pendingVideoRequests(await observeVideoSeekRegistrations(page))).toEqual([])
       const channels = await observeVideoAudioChannels(page), legacy = await observeVideoAudio(page)
       expect(channels.graphs).toHaveLength(0); expect(channels.liveProbeNodes).toBe(0)
       expect(channels.createdGraphs).toBe(channels.releasedGraphs); expect(channels.errors).toEqual([])

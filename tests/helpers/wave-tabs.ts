@@ -33,7 +33,7 @@ async function observerScript() {
 }
 
 // No debugging connection. Only the browser window on this job's private
-// Xvfb display can receive keyboard shortcuts. Never target an existing user
+// Xvfb display can receive pointer input. Never target an existing user
 // profile, arbitrary X window, URL or external application.
 function firefoxInput(token: string) {
   const x11 = async (...args: string[]) =>
@@ -50,9 +50,7 @@ function firefoxInput(token: string) {
     }
     if (!owner || (await x11('getwindowfocus')) !== owner)
       throw new Error('Lost the browser window on the isolated display')
-    if (input.action === 'notes') await x11('key', '--clearmodifiers', 'ctrl+t')
-    else if (input.action === 'story') await x11('key', '--clearmodifiers', 'ctrl+Page_Up')
-    else if (input.action === 'click' && Number.isInteger(input.x) && Number.isInteger(input.y) &&
+    if (input.action === 'click' && Number.isInteger(input.x) && Number.isInteger(input.y) &&
         input.x >= 0 && input.x < 1920 && input.y >= 0 && input.y < 1600) {
       await x11('mousemove', String(input.x), String(input.y))
       if (await x11('getwindowfocus') !== owner) throw new Error('Unexpected click target')
@@ -174,6 +172,8 @@ export async function runNativeWaveTabs(info: TestInfo, project: string, backend
         'user_pref("browser.aboutwelcome.enabled", false);',
         'user_pref("browser.newtabpage.enabled", false);',
         'user_pref("browser.tabs.warnOnClose", false);',
+        'user_pref("browser.link.open_newwindow", 3);',
+        'user_pref("browser.tabs.loadDivertedInBackground", false);',
         'user_pref("media.autoplay.default", 0);',
       ].join('\n'))
     } else await execute('swiftc', ['-swift-version', '5', 'tests/probes/wave-tabs.swift', '-o', nativeApp], { timeout: 30000 })

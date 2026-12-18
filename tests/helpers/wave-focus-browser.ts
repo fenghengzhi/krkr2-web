@@ -107,8 +107,17 @@ export async function runWaveFocus(driver: Page, info: TestInfo, backend: string
         expect(after.commands.length).toBeGreaterThan(before.commands.length)
         // The frame's document focus getter can settle after the trusted
         // event. waitFocus above requires both that state and mixer delivery.
-        expect(events.some((event) => event.type === (background ? 'blur' : 'focus') &&
-          event.trusted && (embedded ? !event.hidden : event.focused === !background))).toBe(true)
+        const windowEvent = events.some((event) => event.type === (background ? 'blur' : 'focus') &&
+          event.trusted && (embedded ? !event.hidden : event.focused === !background))
+        // Firefox may only deliver a trusted focusin on the returning
+        // frame's active control. Verify both documents actually changed
+        // owners, in addition to the trusted event and the new mixer reply.
+        const returned = embedded && !background && !before.focused && !before.hidden &&
+          after.focused && !after.hidden && events.some(event => event.type === 'focusin' &&
+            event.trusted && event.focused && !event.hidden)
+        if (returned) expect(await driver.evaluate(() =>
+          document.activeElement === document.querySelector('iframe[name=story]'))).toBe(true)
+        expect(windowEvent || returned).toBe(true)
         if (embedded) expect(after.hidden).toBe(false)
         transitions += background ? 'D' : 'A'
         await expect(page.getByText('focus-app:' + transitions, { exact: true })).toHaveCount(1)

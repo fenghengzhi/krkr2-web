@@ -2,7 +2,8 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { readVideoTimeline } from '../../src/formats/video/mp4.ts'
-import { hasClockAlignedPresentation, VideoSampleHistory, videoSeekTime, videoSeekIndexPending, seekVideoClock, waitForClockPresentation, pausedSeekExcursion, positionPresentationTarget,
+import { hasClockAlignedPresentation, VideoSampleHistory, videoSeekTime, videoSeekIndexPending, seekVideoClock,
+  matchesVideoClock, frozenSeekTime, truncatedFramePair, waitForClockPresentation, pausedSeekExcursion, positionPresentationTarget,
   pausedVisibleRetry, frameRetryTarget, preparedOpeningTarget, departedFrame, type ClockPresentationSource, type ClockPresentationTarget } from '../../src/backends/video/browser/clock-seek.ts'
 import type { VideoTimeline } from '../../src/engine/ports/video.ts'
 import { videoFrameAt, videoPresentedFrameAt, videoReportedFrameAt } from '../../src/engine/media/video-time.ts'
@@ -48,6 +49,42 @@ test('a complete movie waits for an incomplete seekable prefix without changing 
   assert.equal(videoSeekIndexPending(seekable([[0.166667, 1]], 0, 6), edited, 3), true)
   assert.equal(videoSeekIndexPending(seekable([[0.166667, 6]], 0, 6), edited, 0), false)
   assert.equal(videoSeekTime(seekable([[0.166667, 6]], 0, 6), 0), 0.166667)
+})
+
+test('a frozen 4.027626 s clock survives both Chromium microsecond conversions without crossing an edit', async () => {
+  const time = 4.027626, position = time * 1000, truncate = (value: number) => Math.trunc(value * 1e6) / 1e6
+  const media = seekable([[0, 6]], 0, 6), corrected = frozenSeekTime(media, time)
+  assert.equal(truncate(time), 4.027625)
+  assert.equal(truncate(truncate(time)), 4.027624)
+  assert.equal(truncate(corrected), time)
+  assert(corrected > time && corrected - time <= Number.EPSILON * time)
+  for (const value of [0, 1.25, .8333333, time - .0000001, time + .0000001, Infinity, NaN])
+    assert.equal(frozenSeekTime(media, value), value)
+  for (const edge of [seekable([]), seekable([[0, time], [5, 6]]), seekable([[0, 6]], 0, time),
+    seekable([[0, 3], [corrected, 6]]), seekable([[0, 6]], 0, NaN)])
+    assert.equal(frozenSeekTime(edge, time), time)
+  assert(matchesVideoClock(time, position))
+  assert(matchesVideoClock(4.027625, position))
+  for (const other of [4.027624, 4.0276249999, 4.0276270001, NaN, Infinity])
+    assert(!matchesVideoClock(other, position))
+  for (const settled of [time, 4.027625]) {
+    const writes: number[] = []
+    let clock = 0
+    const video = { paused: true, seeking: false, readyState: 4,
+      get currentTime() { return clock },
+      set currentTime(value: number) { writes.push(value); clock = truncate(value); video.seeking = true } }
+    await seekVideoClock(video, time, async (ready, start) => {
+      start!()
+      assert.equal(clock, time)
+      assert(!ready())
+      video.seeking = false
+      clock = 4.027624
+      assert(!ready())
+      clock = settled
+      assert(ready())
+    }, false, corrected)
+    assert.deepEqual(writes, [corrected])
+  }
 })
 
 test('a matching media clock joins a pending seek or decoded-data wait without reissuing its setter', async () => {
@@ -324,6 +361,31 @@ test('mixer and overlay refreshes keep the exact stopped clock including a trunc
   assert(before.contains(750))
   assert(!before.exact(833.3333))
   assert(!frameRetryTarget(timeline, 834).exact(834))
+})
+
+test('Layer SetFrame retries identify both sides of the truncated clock but never a third picture', () => {
+  const times = Array.from({ length: 72 }, (_, i) => (i + 2) * 1000 / 12)
+  const timeline = { ...sourceClock(times, 74000 / 12).timeline, frameDuration: 1000 / 12 }
+  for (const position of [833.3333, 833.333]) {
+    const target = frameRetryTarget(timeline, position, true)
+    assert.deepEqual(truncatedFramePair(timeline, position), { before: 7, after: 8 })
+    assert(target.truncatedFrame)
+    assert(target.contains(750))
+    assert(target.contains(833.333))
+    assert(target.contains(833.3333333333334))
+    assert(!target.contains(666.667))
+    assert(!target.contains(900))
+    assert(!target.contains(916.667))
+    assert(!positionPresentationTarget(timeline, position).contains(833.333))
+    assert(!frameRetryTarget(timeline, position).contains(750))
+  }
+  for (const value of [0, 750, 833.3329, 833.3331, 833.3332, times[8]!, 834, NaN, Infinity])
+    assert.equal(truncatedFramePair(timeline, value), undefined)
+  for (const i of [7, 8]) {
+    const duplicate = times.slice()
+    duplicate.splice(i, 0, times[i]!)
+    assert.equal(truncatedFramePair({ ...timeline, times: duplicate }, 833.3333), undefined)
+  }
 })
 
 test('a late playback callback from 2.583 s cannot release a paused SetFrame at 500 ms', async () => {

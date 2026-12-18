@@ -85,9 +85,42 @@ async function click(node: HTMLElement, fraction = .5) {
   } finally { node.removeEventListener('pointerdown', down) }
 }
 
+// On Xvfb a shortcut can leave the original tab in front. Have the native
+// pointer open a real notes tab and retain just that tab for the return.
+// Only trusted input may create the tab. Neither document simulates focus.
+let notes: Window | null = null
+async function openNotes() {
+  if (notes) throw new Error('Previous notes tab is still open')
+  const button = document.createElement('button')
+  button.type = 'button'
+  button.textContent = 'Reading notes'
+  button.style.cssText = 'position:fixed;right:16px;top:16px;z-index:2147483647'
+  document.body.append(button)
+  let opened = false
+  button.addEventListener('click', event => {
+    if (!event.isTrusted) return
+    notes = window.open('about:blank', '_blank')
+    if (!notes) return
+    notes.document.title = 'Reading notes'
+    notes.document.body?.append('Reading notes')
+    opened = true
+  }, { once: true })
+  try {
+    await click(button)
+    await waitFor('trusted notes tab open', () => opened)
+  } finally { button.remove() }
+}
+
 async function switchTab(background: boolean) {
   const eventIndex = root.__focusEvents!.length, commandIndex = root.__focusCommands!.length
-  await native(background ? 'notes' : 'story')
+  if (root.webkit?.messageHandlers?.tabs) await native(background ? 'notes' : 'story')
+  else if (background) await openNotes()
+  else {
+    if (!notes || notes.closed) throw new Error('Missing the live notes tab')
+    notes.close()
+    await waitFor('notes tab close', () => !!notes?.closed)
+    notes = null
+  }
   await waitFor('trusted tab transition and mixer acknowledgement', () => {
     const command = root.__focusCommands!.at(-1), events = root.__focusEvents!.slice(eventIndex)
     return document.hidden === background && document.hasFocus() !== background &&
@@ -155,6 +188,7 @@ observeMixerInPage()
 window.addEventListener('load', async () => {
   try { await run() } catch (error) { errors.push(String(error)) }
   try {
+    notes?.close()
     root.__closeFocusObserver?.()
     await closeCaptureInPage()
     el('stop')?.click()

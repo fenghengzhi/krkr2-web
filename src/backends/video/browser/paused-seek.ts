@@ -1,7 +1,7 @@
 import type { VideoTimeline } from '../../../engine/ports/video.ts'
-import { videoClockFrameAt, videoClockMilliseconds, videoFrameAt, videoPresentedFrameAt } from '../../../engine/media/video-time.ts'
+import { videoFrameAt, videoPresentedFrameAt } from '../../../engine/media/video-time.ts'
 import { pauseVideoForClock } from './first-frame-recovery.ts'
-import { privateSampleTarget, waitForClockPresentation } from './clock-seek.ts'
+import { privateSampleTarget, truncatedFramePair, waitForClockPresentation } from './clock-seek.ts'
 import { layerReadbackIsEarly } from './layer-readback.ts'
 
 /** An audio lead-in has an addressable clock but no picture of its own.
@@ -87,19 +87,11 @@ function replayFrame(timeline: VideoTimeline, position: number, useInterval: boo
     // A 100 ns SetFrame truncation can land just before the next PTS.
     // Only an audio replacement owns the outgoing picture and can compare
     // its bytes after the new decoder returns to precisely the old clock.
-    if (retainedTime === undefined || exact !== frame + 1 || next <= position ||
-        position - first <= .001 || next >= timeline.duration ||
-        videoPresentedFrameAt(timeline, next) !== exact) return
-    const nominal = videoClockFrameAt(timeline, position)
-    if (nominal <= 0) return
-    const requested = videoClockMilliseconds(timeline, nominal)
-    // The media clock can publish the same 100 ns request at whole
-    // microsecond precision. Do not extend this to arbitrary nearby times.
-    const micros = Math.floor(requested * 1000 + .000001) / 1000
-    if (!(next >= requested && next - requested <= .000101) ||
-        Math.min(Math.abs(requested - position), Math.abs(micros - position)) > .000001) return
+    if (retainedTime === undefined) return
+    const pair = truncatedFramePair(timeline, position)
+    if (!pair) return
     const old = videoPresentedFrameAt(timeline, retainedTime)
-    return old === frame || old === exact ? old : undefined
+    return old === pair.before || old === pair.after ? old : undefined
   }
   return frame
 }

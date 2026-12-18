@@ -1,5 +1,6 @@
 import type { VideoTimeline } from '../../../engine/ports/video.ts'
-import { videoFrameAt, videoPresentedFrameAt, videoReportedFrameAt, videoSampleStarted } from '../../../engine/media/video-time.ts'
+import { videoClockFrameAt, videoClockMilliseconds, videoFrameAt, videoPresentedFrameAt,
+  videoReportedFrameAt, videoSampleStarted } from '../../../engine/media/video-time.ts'
 
 /** Use the media element's addressable clock when waiting for a paused frame.
  * At a gap's midpoint HTML uses the current playback position to choose
@@ -23,6 +24,35 @@ export function videoSeekTime(video: Pick<HTMLMediaElement, 'seekable' | 'curren
   return previousEnd ?? time
 }
 
+/** A frozen DOM clock can be an integral number of microseconds whose
+ * nearest double in seconds converts back to just below that integer.
+ * On an exact handoff avoid losing a microsecond in the setter, before
+ * the decoder quantizes the stopped clock a second time. */
+export function frozenSeekTime(video: Pick<HTMLMediaElement, 'seekable' | 'duration'>, time: number): number {
+  const ticks = time * 1e6, micros = Math.round(ticks)
+  if (time <= 0 || !Number.isSafeInteger(micros) || micros / 1e6 !== time || Math.trunc(ticks) !== micros - 1)
+    return time
+  const seconds = new Float64Array([time]), bits = new BigUint64Array(seconds.buffer)
+  bits[0] = bits[0]! + 1n
+  const next = seconds[0]!
+  if (!Number.isFinite(video.duration) || next > video.duration || next - time > 1e-9 ||
+      Math.trunc(next * 1e6) !== micros) return time
+  const ranges = video.seekable
+  for (let index = 0; index < ranges.length; index++)
+    if (ranges.start(index) <= time && next <= ranges.end(index)) return next
+  return time
+}
+
+/** Compare canonical integer-microsecond clocks without subtracting two
+ * inexact doubles at the one-microsecond limit. Only the known downward
+ * conversion can account for the additional floating point residue. */
+export function matchesVideoClock(seconds: number, milliseconds: number): boolean {
+  if (Math.abs(seconds * 1000 - milliseconds) <= .001) return true
+  const micros = Math.round(milliseconds * 1000), original = micros / 1e6
+  return Number.isSafeInteger(micros) && original * 1000 === milliseconds &&
+    Math.trunc(original * 1e6) === micros - 1 && seconds === (micros - 1) / 1e6
+}
+
 /** A validated complete MP4 timeline can extend past the first fragment that
  * the browser has indexed at loadeddata. Do not mistake that growing prefix
  * for the end of the movie. Genuine gaps, an unavailable timeline and targets
@@ -44,14 +74,16 @@ export function videoSeekIndexPending(video: Pick<HTMLMediaElement, 'seekable' |
  * Join an existing same-target seek without restarting it; a clock match is
  * complete only once seeking is false and decoded data is available. */
 export async function seekVideoClock(video: Pick<HTMLMediaElement, 'currentTime' | 'paused' | 'seeking' | 'readyState'>,
-  time: number, wait: (ready: () => boolean, start?: () => void) => Promise<void>, refreshPaused = false): Promise<void> {
+  time: number, wait: (ready: () => boolean, start?: () => void) => Promise<void>, refreshPaused = false,
+  setterTime = time): Promise<void> {
   const playing = !video.paused, changed = Math.abs(video.currentTime - time) > 1e-8,
     ready = () => !video.seeking && video.readyState >= 2 &&
-      (playing ? video.currentTime >= time - 1e-6 : Math.abs(video.currentTime - time) < 1e-6)
+      (playing ? video.currentTime >= time - 1e-6 : setterTime !== time
+        ? matchesVideoClock(video.currentTime, time * 1000) : Math.abs(video.currentTime - time) < 1e-6)
   // A stopped decoder can still hold a picture ahead of its published
   // clock after Prepare. Only refresh an already settled, paused clock.
   const assign = changed || refreshPaused && !playing && ready()
-  if (assign || !ready()) await wait(ready, assign ? () => { video.currentTime = time } : undefined)
+  if (assign || !ready()) await wait(ready, assign ? () => { video.currentTime = setterTime } : undefined)
 }
 
 export interface ClockPresentationSource {
@@ -123,6 +155,8 @@ export interface ClockPresentationTarget {
   /** An interior clock that can be retried in place, in milliseconds.
    * Never use this value as the sample's presentation timestamp. */
   interiorClock?: number
+  /** A Layer SetFrame truncated just before a uniquely indexed PTS. */
+  truncatedFrame?: boolean
   /** A completed Prepare may still show a later picture at clock zero. */
   refreshPaused?: boolean
   /** Only for an unpublished intermediate seek. The caller restores the
@@ -279,10 +313,35 @@ export function pausedVisibleRetry(video: Pick<HTMLVideoElement, 'paused' | 'see
       (target.exact(position) || target.interiorClock === position)) return position
 }
 
-/** SetFrame truncates to 100 ns. At 12 fps, frame 10 requests 833.3333 ms,
- * just before the rational PTS. A repeat at that unchanged clock may receive
- * the uniquely rounded PTS. Time-based seeks retain their half-open intervals. */
-export function frameRetryTarget(timeline: VideoTimeline, position: number): ClockPresentationTarget {
+/** The two possible samples when SetFrame truncates the nominal clock to
+ * 100 ns immediately before a unique PTS. A stopped DOM clock can also
+ * expose the same request truncated to whole microseconds. */
+export function truncatedFramePair(timeline: VideoTimeline, position: number) {
+  const before = videoFrameAt(timeline, position), after = before + 1,
+    first = timeline.times[before], next = timeline.times[after]
+  if (!(first >= 0 && position - first > .001 && position < next && next < timeline.duration) ||
+      videoPresentedFrameAt(timeline, first) !== before || videoPresentedFrameAt(timeline, position) !== after ||
+      videoPresentedFrameAt(timeline, next) !== after) return
+  const nominal = videoClockFrameAt(timeline, position)
+  if (nominal <= 0) return
+  const requested = videoClockMilliseconds(timeline, nominal)
+  const micros = Math.floor(requested * 1000 + .000001) / 1000
+  if (next >= requested && next - requested <= .000101 &&
+      Math.min(Math.abs(requested - position), Math.abs(micros - position)) <= .000001)
+    return { before, after }
+}
+
+/** A Layer retry after a private excursion may report the old interval's
+ * PTS or the rounded start of the next sample. This does not change time
+ * seeks, the original clock, or the fresh counter and timestamp gates. */
+export function frameRetryTarget(timeline: VideoTimeline, position: number, layer = false): ClockPresentationTarget {
+  if (layer) {
+    const interval = positionPresentationTarget(timeline, position), pair = truncatedFramePair(timeline, position)
+    if (!pair) return interval
+    const rounded = (time: number) => videoPresentedFrameAt(timeline, time) === pair.after
+    return { truncatedFrame: true, contains: time => interval.contains(time) || rounded(time),
+      exact: time => interval.exact(time) || rounded(time) }
+  }
   const sample = videoPresentedFrameAt(timeline, position)
   if (sample === undefined) return positionPresentationTarget(timeline, position)
   const exact = (time: number) => videoPresentedFrameAt(timeline, time) === sample
@@ -343,8 +402,7 @@ export function waitForClockPresentation(
       if (settled || !sought || !presented) return
       try {
         current()
-        if (video.seeking || video.readyState < 2 || !Number.isFinite(video.currentTime) ||
-            Math.abs(video.currentTime * 1000 - position) > 0.001)
+        if (video.seeking || video.readyState < 2 || !matchesVideoClock(video.currentTime, position))
           throw new Error('Video frame seek changed the requested media clock')
         done()
       } catch (error) { done(error) }

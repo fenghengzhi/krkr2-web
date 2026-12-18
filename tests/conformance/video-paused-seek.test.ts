@@ -341,6 +341,66 @@ test('cancellation, original deadline, muted playback limit, policy denial and i
   }
 })
 
+test('Layer frame 10 after switching languages can return from the 2/3 s private picture only on a fresh counter',
+  { timeout: 10000 }, async () => {
+    const movie = { ...timeline, times: Array.from({ length: 72 }, (_, i) => (i + 2) * 1000 / 12),
+      frameDuration: 1000 / 12, duration: 74000 / 12 }
+    const position = 833.3333, target = frameRetryTarget(movie, position, true)
+    for (const outcome of ['earlier', 'rounded', 'cancel'] as const) {
+      const writes: number[] = [], published: number[] = [], controller = new AbortController(),
+        callbacks = new Map<number, VideoFrameRequestCallback>(), history = new VideoSampleHistory(72)
+      let id = 0, retry!: () => void
+      const video = { ...stopped, currentTime: 1.453332, duration: movie.duration / 1000,
+        seekable: { ...ranges, start: () => .166667, end: () => 6.166666 },
+        requestVideoFrameCallback(fn: VideoFrameRequestCallback) { callbacks.set(++id, fn); return id },
+        cancelVideoFrameCallback(handle: number) { callbacks.delete(handle) } }
+      const send = (time: number, count: number, stale = false) => {
+        const callback = callbacks.get(id)!
+        callbacks.delete(id)
+        const frame = metadata(time, count)
+        callback(performance.now(), stale ? { ...frame, presentationTime: -1 } : frame)
+      }
+      const pending = waitForClockPresentation(video, position, 20, controller.signal, () => {},
+        async time => { writes.push(time); video.currentTime = time / 1000 }, undefined,
+        event => published.push(event.mediaTime), undefined, undefined, {
+          schedule(fn, delay) { if (!delay) retry = fn; return () => {} },
+          alternate: () => pausedSeekExcursion(video, movie, position), excursion: { timeline: movie, history },
+          contains: target.contains,
+        })
+      try {
+        await tick()
+        const retired = callbacks.get(id)!
+        retry()
+        await tick()
+        assert.deepEqual(writes, [position, movie.times[6]])
+        send(.666667, 21)
+        await tick()
+        assert(history.has(6))
+        assert.deepEqual(writes, [position, movie.times[6], position])
+        retired(performance.now(), metadata(.833333, 99))
+        send(.833333, 21) // repeated counter
+        send(.666667, 22) // private picture
+        send(.833333, 23, true)
+        send(.833333, 23)
+        assert.deepEqual(published, [])
+        assert.equal(video.currentTime, position / 1000)
+        if (outcome === 'cancel') {
+          const late = callbacks.get(id)!
+          controller.abort()
+          await assert.rejects(pending, /cancelled/)
+          late(performance.now(), metadata(.833333, 24))
+          assert.deepEqual(published, [])
+        } else {
+          const pts = outcome === 'earlier' ? .75 : .833333
+          send(pts, 24)
+          await pending
+          assert.deepEqual(published, [pts])
+        }
+        assert.equal(callbacks.size, 0)
+      } finally { controller.abort(); await pending.catch(() => {}) }
+    }
+  })
+
 for (const [codec, firstTime, neighbour, target] of [['WMV1', 43, 923, 963], ['VC-1', 40, 960, 1000]] as const)
   test(codec + ': seeking back from a neighbouring frame waits for its private submission and a fresh target',
     { timeout: 15000 }, async () => {

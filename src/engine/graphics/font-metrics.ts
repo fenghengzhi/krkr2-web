@@ -64,8 +64,10 @@ export class BitmapFontMetrics {
     // does not replace the native empty-text cache's initial zero metrics.
     const measured = await load(), result = entry.text === text
       ? { width: entry.width, height: entry.height } : measured
-    if (this.entries.get(bitmap) === entry && entry.allocation.deref() === bitmap.readPixels) {
-      entry.revision = revision()
+    // An asynchronous load may finish after the mapping or physical face
+    // changed. Its result belongs to this caller only, never the new face.
+    if (this.entries.get(bitmap) === entry && entry.allocation.deref() === bitmap.readPixels &&
+        entry.revision === revision()) {
       entry.text = text; entry.width = result.width; entry.height = result.height
       entry.prepared = true
     }

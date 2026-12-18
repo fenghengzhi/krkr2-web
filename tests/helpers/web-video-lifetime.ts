@@ -28,6 +28,7 @@ export type WebVideoLifetimeCase =
   | 'playback-pause-close'
   | 'playback-pause-handoff'
   | 'switch-pause-clock'
+  | 'switch-microsecond-clock'
   | 'switch-opening-clock'
   | 'held-edit-retry'
   | 'held-edit-close'
@@ -906,16 +907,38 @@ export async function exerciseWebVideoLifetime(name: WebVideoLifetimeCase, bytes
         'The private decoder changed the public clock, layer or visible picture')
         holdFrames = false
         if (failed) {
+          let retained: Uint8ClampedArray | undefined, stopped: number | undefined
           if (mode === 2) {
             const newer = await send({ op: 'seek', id: 7, epoch: 6, position: 1043 })
-            check(newer.snapshot?.position === 1043 && identify(picture(video)) === 1, 'Newer position lost to the return')
+            stopped = video.currentTime
+            retained = picture(video)
+            // Compare the exact setter separately from the clock the decoder
+            // stopped at. Converting double seconds to integer microseconds
+            // can truncate 1.043 to 1042999. Never allow a subsequent change.
+            const requested = 1.043, truncated = Math.trunc(requested * 1e6) / 1e6
+            check(writes.at(-1) === requested && (stopped === requested || stopped === truncated) &&
+              newer.snapshot?.position === 1043 && newer.snapshot.status === 'pause' &&
+              video.paused && !video.seeking && identify(retained) === 1,
+            'Newer position lost to the return ' + JSON.stringify({ writes, stopped, truncated, frame: identify(retained) }))
           } else await send({ op: 'close', id: 7, epoch: 6 })
           check((await failed).includes('cancelled'), 'The older opening request did not retire')
+          const count = writes.length
           frame.callback(frame.now, frame.metadata)
-          check(!held.size && !frames.size && !cover?.isConnected && (mode === 2
-            ? video.isConnected && video.currentTime === 1.043 && identify(picture(video)) === 1
-            : !video.isConnected && !audio.size && !urls.size), 'The late callback restored retired state')
-          switchEvidence.push({ phase: 'cancelled', writes: writes.slice(), live: audio.size })
+          if (retained) {
+            const after = await send({ op: 'inspect', id: 7, epoch: 6 }), pixels = picture(video)
+            check(video.isConnected && video.currentTime === stopped && video.paused && !video.seeking &&
+              after.snapshot?.position === 1043 && after.snapshot.status === 'pause' && !after.events.length &&
+              video.style.opacity === '0.625' && audio.size === 1 && urls.size === 1,
+            'Late opening changed the selected movie ' + JSON.stringify({ stopped, now: video.currentTime, writes,
+              opacity: video.style.opacity, audio: audio.size, urls: urls.size, position: after.snapshot?.position }))
+            check(identify(pixels) === 1 && retained.every((value, at) => value === pixels[at]),
+              'Late opening changed the replacement image')
+          } else check(!video.isConnected && !audio.size && !urls.size, 'Late opening revived a closed movie')
+          check(!held.size && !frames.size && !cover?.isConnected && writes.length === count,
+            'Late opening restored retired work ' + JSON.stringify({ held: held.size, frames: frames.size,
+              cover: cover?.isConnected, writes, count }))
+          switchEvidence.push({ phase: 'cancelled', writes: writes.slice(), live: audio.size, stopped,
+            comparedBytes: retained?.length ?? 0 })
         } else {
           held.delete(handle); frames.delete(handle)
           frame.callback(frame.now, frame.metadata)
@@ -1695,6 +1718,43 @@ export async function exerciseWebVideoLifetime(name: WebVideoLifetimeCase, bytes
           'Closing during Stop left a decoder or pending clock ' + JSON.stringify(errors))
         switchEvidence.push({ phase: 'closed', cancelled, plays })
       }
+    } else if (name === 'switch-microsecond-clock') {
+      const timeline = await readVideoTimeline(bytes), frozen = 4.027626
+      if (!timeline || timeline.audioStreams !== 2 || timeline.times[48] !== 4000)
+        throw new Error('Expected the numbered bilingual movie at four seconds')
+      const settings = { ...defaultVideoSettings(), mode: 1 as const, visible: true }
+      await send({ op: 'open', id: 7, epoch: 1, name: 'numbered.mp4', bytes, timeline, settings })
+      await send({ op: 'pause', id: 7, epoch: 1 })
+      const before = await send({ op: 'seek', id: 7, epoch: 1, position: 4027 }),
+        old = node.querySelector('video')!, event = before.events[0],
+        pixels = event?.type === 'frame' && event.pixels?.data, actual = old.currentTime
+      if (!pixels || pixels.length !== 12288 || !pixels.some(value => value !== 0) ||
+          !old.paused || old.seeking || Math.abs(actual - 4.027) > .000001)
+        throw new Error('Missing the original paused picture')
+      // Supply only the outgoing clock from the Chromium recording within
+      // the same picture. All input bytes, candidate clocks, submissions,
+      // decoded pixels and both audio connections are real host operations.
+      const clock = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, 'currentTime')!,
+        writes: number[] = [], arrivals: number[] = []
+      Object.defineProperty(old, 'currentTime', { configurable: true, get: () => frozen })
+      prepareCandidate = video => {
+        Object.defineProperty(video, 'currentTime', { configurable: true,
+          get: () => clock.get!.call(video),
+          set(value: number) { writes.push(value); clock.set!.call(video, value) } })
+        video.addEventListener('seeked', () => arrivals.push(video.currentTime))
+      }
+      const selected = await send({ op: 'set', id: 7, epoch: 2, settings: { ...settings, enabledAudioStream: 1 } }),
+        next = node.querySelector('video')!, stopped = next.currentTime, request = writes.at(-1)!,
+        frame = selected.events[0], image = frame?.type === 'frame' && frame.pixels?.data
+      const result = { phase: name, actual, frozen, writes, arrivals, stopped, comparedBytes: pixels.length }
+      check(request > frozen && request - frozen <= frozen * Number.EPSILON && Math.trunc(request * 1e6) === 4027626 &&
+        writes.filter(value => value > 4).length === 1 && [request, frozen, 4.027625].includes(stopped) &&
+        next !== old && !old.isConnected && next.paused && !next.seeking && !frames.size &&
+        selected.snapshot?.position === 4028 && selected.snapshot.status === 'pause' &&
+        selected.snapshot.enabledAudioStream === 1 && audio.size === 1 && urls.size === 1 &&
+        image && image.length === pixels.length && pixels.every((value, index) => value === image[index]),
+      'The selected track did not preserve the frozen microsecond and picture ' + JSON.stringify(result))
+      switchEvidence.push(result)
     } else if (name === 'switch-pause-clock') {
       const timeline = await readVideoTimeline(bytes)
       check(timeline?.audioStreams === 2, 'Track switch fixture requires two real audio streams')

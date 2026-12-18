@@ -97,7 +97,8 @@ for (const name of names) test(`observe independent video clock, callback and co
       let latest: Record<string, number | null> | null = null, frameRequest: number | undefined
       const state = () => ({ videoId, currentTime: video.currentTime, duration: video.duration,
         seeking: video.seeking, readyState: video.readyState, paused: video.paused,
-        ended: video.ended, metadata: latest }),
+        ended: video.ended, metadata: latest, networkState: video.networkState,
+        mediaError: video.error && { code: video.error.code, message: video.error.message } }),
         record = (event: string) => {
           if (events.length >= 1024) { droppedEvents++; return }
           events.push({ phase, event, at: performance.now(), ...state() })

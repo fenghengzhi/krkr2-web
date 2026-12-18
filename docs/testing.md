@@ -2,6 +2,8 @@
 
 本项目的测试和可执行验证探测统一在 GitHub 托管 runner 上运行。本地只进行开发与代码检查，不运行 Node 测试、Playwright、专项探测或 `npm run check`，也不使用本机 self-hosted runner。
 
+第 288 批检查 `game-lettering-and-openings.tap` 的时钟截断和图层重试、`game-text-units.tap` 的位图测宽。浏览器查看 `switch-microsecond-clock`、`edit-return-mixer`、`video-control-handoff`、`playing-audio-switch-clocks`、`font-backend-result` 和 `wave-focus-observations`。两个 Node 主套件先上传含进程记录的精简报告。核对文件完整性、汇总和退出状态。[288 报告与待核对场景](decisions/288-cutscene-clocks-and-font-changes.md)
+
 第 287 批复查 `node-files.json` 的文件结束记录。查看 `game-text-units*.tap` 的两段字号命中与图层日志、`game-lettering-and-openings.tap` 的帧计数与取整、`game-split-saves-and-disc-audio.tap` 的备份和控制台。浏览器核对 `platform-pages`、`vfr-seek-registrations`、`console-burst`、`pending-all.json` 与 `restore-rollback`。待托管验证。[287 验收与第 248、284 批结果](decisions/287-dialogue-video-and-save-recovery.md)
 
 第 286 批在 `original-kag-bookmark-comparison` 查看 191 个共同场景、4 份原版书签、9 段文件日志、Web 日志回调和两种模式的整数存档。Chromium 另从原版存档选择器导入两条路线。跨后端、字幕章节和多段光盘分别查 `route-transfer.tap`、`cutscene-timed-text.tap` 与 `game-disc-sessions.tap`。待托管验证。[286 验收及第 248、284 批结果](decisions/286-kag-bookmark-returns.md)

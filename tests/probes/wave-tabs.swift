@@ -9,11 +9,17 @@ guard ProcessInfo.processInfo.environment["RUNNER_ENVIRONMENT"] == "github-hoste
       address.scheme == "http", address.host == "127.0.0.1" else { exit(2) }
 
 final class Reader: NSObject, NSApplicationDelegate, WKScriptMessageHandler {
+    private let address: URL
     let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1120, height: 700),
                           styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
     let tabs = NSTabView()
     var story: WKWebView!
     let notes = NSTextView()
+
+    init(address: URL) {
+        self.address = address
+        super.init()
+    }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         let config = WKWebViewConfiguration()
@@ -71,7 +77,7 @@ final class Reader: NSObject, NSApplicationDelegate, WKScriptMessageHandler {
 }
 
 let app = NSApplication.shared
-let reader = Reader()
+let reader = Reader(address: address)
 app.setActivationPolicy(.regular)
 app.delegate = reader
 app.run()
