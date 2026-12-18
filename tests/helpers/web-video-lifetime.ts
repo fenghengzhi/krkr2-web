@@ -35,6 +35,7 @@ export type WebVideoLifetimeCase =
   | 'switch-selected-opening'
   | 'switch-opening-audio'
   | 'switch-replay-audio'
+  | 'switch-frame-boundary'
   | 'switch-cancel-replay'
   | 'edit-return-layer'
   | 'edit-return-overlay'
@@ -44,6 +45,9 @@ export type WebVideoLifetimeCase =
   | 'switch-batch-drift'
   | 'retain-warm-opening'
   | 'retain-zero-opening'
+  | 'opening-retry'
+  | 'opening-retry-drift'
+  | 'opening-retry-deadline'
   | 'paused-mixer-recovery'
   | 'paused-overlay-recovery'
   | 'paused-layer-playback'
@@ -246,7 +250,7 @@ export async function exerciseWebVideoLifetime(name: WebVideoLifetimeCase, bytes
           if (!element.paused && element.muted) stalled.mutedClocks.push(element.currentTime)
         })
       }
-      if (name === 'retain-warm-opening' || name === 'retain-zero-opening') {
+      if (name === 'retain-warm-opening' || name === 'retain-zero-opening' || name.startsWith('opening-retry')) {
         if (!(element instanceof HTMLVideoElement)) throw new Error('Expected a real video element')
         if (name === 'retain-zero-opening') {
           // Trigger the same stalled-preload branch without changing the
@@ -920,6 +924,105 @@ export async function exerciseWebVideoLifetime(name: WebVideoLifetimeCase, bytes
           switchEvidence.push({ phase: 'returned', position, writes: writes.slice(), metadata: frame.metadata, comparedBytes: pixels.length })
         }
       }
+    } else if (name.startsWith('opening-retry')) {
+      const deadline = name === 'opening-retry-deadline', drift = name === 'opening-retry-drift'
+      const timeline = await readVideoTimeline(bytes)
+      if (timeline?.times.length !== 3 || timeline.times.some((t, i) => Math.abs(t - (43 + 1000 * i)) > .001))
+        throw new Error('Missing numbered opening after the audio lead-in')
+      holdFrames = true
+      const started = performance.now()
+      const loading = send({ op: 'open', id: 7, epoch: 1, name: 'opening-clock.mp4', bytes, timeline,
+        settings: { ...defaultVideoSettings(), mode: 1 } })
+      await Promise.race([loading, until(() => {
+        const [element] = audio
+        return !!element && held.size === 1 && !element.paused && !element.seeking && element.currentTime >= .1
+      })])
+      const [video] = audio
+      if (!(video instanceof HTMLVideoElement) || video.currentTime >= 1.043 || !video.muted || held.size !== 1)
+        throw new Error('Missing the real first picture during muted warmup')
+      const release = () => {
+        const [id, value] = held.entries().next().value!
+        held.delete(id)
+        frames.delete(id)
+        value.callback(value.now, value.metadata)
+        return value.metadata
+      }
+      const context = new OffscreenCanvas(64, 48).getContext('2d', { willReadFrequently: true })!
+      const picture = () => {
+        context.clearRect(0, 0, 64, 48)
+        context.drawImage(video, 0, 0)
+        return context.getImageData(0, 0, 64, 48).data
+      }
+      const original = picture(), copies: Uint8ClampedArray[] = []
+      const prototype = Object.getPrototypeOf(context) as OffscreenCanvasRenderingContext2D
+      const readback = prototype.getImageData
+      let changed = 0
+      // Force loss of the first retained image. Leave media time, seeked
+      // events, decoding and every compositor timestamp under browser control.
+      prototype.getImageData = function (this: OffscreenCanvasRenderingContext2D, ...args: Parameters<typeof readback>) {
+        const image = readback.apply(this, args)
+        if (this !== context && image.width === 64 && image.height === 48) {
+          if (copies.length === 1 || drift && copies.length === 3) {
+            image.data[image.data.length - 2] ^= 1
+            changed++
+          }
+          copies.push(image.data.slice())
+        }
+        return image
+      }
+      try {
+        const first = release()
+        const returning = performance.now()
+        await until(() => opening.writes.length >= 3 && !video.seeking)
+        const delayed = held.values().next().value
+        await until(() => opening.writes.length >= 4 && !video.seeking)
+        const writes = opening.writes.slice()
+        check(!!video.closest('.video-presentation-surface') && video.paused && gain.volume === 0 &&
+          writes.length === 4 && [.043, 0, 1.043, 1.543].every((t, i) => Math.abs(t - writes[i]!) < 1e-6) &&
+          Math.abs(video.currentTime - 1.543) < 1e-6 && changed === 1 && copies.length === 2,
+        'A private retry changed the wrong clock or published its picture')
+        delayed?.callback(delayed.now, delayed.metadata)
+        check(opening.writes.length === 4, 'A retired registration advanced the opening')
+        let reason: string | undefined, retried: VideoFrameCallbackMetadata | undefined
+        if (!deadline) {
+          await until(() => held.size === 1)
+          holdFrames = false
+          retried = release()
+          check(retried.presentedFrames > first.presentedFrames && retried.mediaTime >= 1.043 - .000001 &&
+            retried.mediaTime < 2.043, 'The browser did not resubmit the intermediate picture')
+        }
+        if (drift || deadline) {
+          reason = await rejected(loading)
+          check(reason.includes(deadline ? 'timed out restoring its opening clock' : 'lost its recovered opening picture'),
+            'Unexpected private opening failure: ' + reason)
+          if (deadline) check(performance.now() - started >= 14500 && performance.now() - returning < 14500 &&
+            opening.writes.length === 4, 'A private retry renewed the opening deadline')
+          delayed?.callback(delayed.now, delayed.metadata)
+          check(!video.isConnected && !audio.size && !urls.size, 'The rejected private decoder survived')
+        } else {
+          const result = await loading
+          const actual = picture()
+          check(video.paused && !video.seeking && video.currentTime === 0 && result.snapshot?.position === 0 &&
+            original.some(value => value !== 0) && original.every((value, at) => actual[at] === value),
+          'The private sample was exposed to the game')
+        }
+        if (!deadline) {
+          check(copies.length === 4 && opening.writes.length === 6 &&
+            Math.abs(opening.writes[4]! - .043) < 1e-6 && opening.writes[5] === 0 &&
+            original.every((value, i) => copies[2]![i] === value &&
+              copies[3]![i] === (drift && i === original.length - 2 ? value ^ 1 : value)),
+          'The complete recovered frame did not survive the return to zero')
+        }
+        check(!frames.size && !held.size && !document.querySelector('.video-presentation-surface'),
+          'A private picture or callback outlived its owner')
+        switchEvidence.push({ phase: name, writes: opening.writes.slice(), first, retried, delayed: delayed?.metadata,
+          comparedBytes: deadline ? 0 : original.length, changed, reason, elapsed: performance.now() - started })
+      } catch (error) {
+        const observation = { name, writes: opening.writes, changed, copies: copies.length,
+          clock: video.currentTime, paused: video.paused, seeking: video.seeking, ready: video.readyState,
+          pending: frames.size, held: [...held.values()].map(item => item.metadata), elapsed: performance.now() - started }
+        throw new Error(String(error) + ' ' + JSON.stringify(observation), { cause: error })
+      } finally { prototype.getImageData = readback; holdFrames = false }
     } else if (name === 'retain-warm-opening' || name === 'retain-zero-opening') {
       const zero = name === 'retain-zero-opening', start = zero ? 0 : 43
       const timeline = await readVideoTimeline(bytes)
@@ -1027,19 +1130,27 @@ export async function exerciseWebVideoLifetime(name: WebVideoLifetimeCase, bytes
       'A mismatched private opening was published or damaged the previous decoder')
       switchEvidence.push({ phase: 'rejected-opening', ...interior[1], changedBytes, failure,
         preserved: preserved.snapshot?.[property], stopped })
-    } else if (name === 'switch-replay-audio' || name === 'switch-cancel-replay') {
+    } else if (name === 'switch-replay-audio' || name === 'switch-cancel-replay' || name === 'switch-frame-boundary') {
       const timeline = await readVideoTimeline(bytes), cancel = name === 'switch-cancel-replay'
+      const boundary = name === 'switch-frame-boundary', position = boundary ? 833 : 3025
       if (!timeline || timeline.audioStreams !== 2 || timeline.times.length !== 72 || timeline.times[36] !== 3000)
         throw new Error('Expected the real numbered bilingual movie')
       const settings = { ...defaultVideoSettings(), mode: 1 as const, visible: true,
         playRate: 1.25, audioVolume: 74000, audioBalance: -12000 }
       await send({ op: 'open', id: 7, epoch: 1, name: 'numbered.mp4', bytes, timeline, settings })
       await send({ op: 'pause', id: 7, epoch: 1 })
-      const seek = await send({ op: 'seek', id: 7, epoch: 1, position: 3025 }),
+      const seek = await send({ op: 'seek', id: 7, epoch: 1, ...(boundary ? { frame: 10 } : { position }) }),
         first = node.querySelector('video')!, stopped = first.currentTime, event = seek.events[0],
         before = event?.type === 'frame' && event.pixels?.data
-      if (!before || before.length !== 12288 || Math.abs(stopped - 3.025) > 1e-6)
+      if (!before || before.length !== 12288 || Math.abs(stopped - (boundary ? .8333333 : 3.025)) > 1e-6)
         throw new Error('Missing the paused source picture')
+      // Read the outgoing frame's own seven-bit stripe independently of
+      // either frame-number API. The public frame clock is always 10 here.
+      let stripe = 0
+      for (let bit = 0; bit < 7; bit++) if (before[(12 * 64 + 8 + bit * 8) * 4] > 128) stripe |= 1 << bit
+      if (boundary) check((stripe === 9 || stripe === 10) && seek.snapshot?.frame === 10 &&
+        seek.snapshot.position === 833, 'The original clock did not address either adjacent picture')
+      const presentation = boundary ? stripe / 12 : 3
       const clock = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, 'currentTime')!,
         writes: number[] = [], samples: number[] = []
       const playback: { video?: HTMLVideoElement; resume?: () => void } = {}
@@ -1074,9 +1185,9 @@ export async function exerciseWebVideoLifetime(name: WebVideoLifetimeCase, bytes
       const { video: candidate, resume } = playback, frozen = await send({ op: 'inspect', id: 7, epoch: 2 })
       if (!candidate || !resume) throw new Error('Missing the private replacement player')
       check(first.paused && first.currentTime === stopped && first.isConnected && node.querySelector('video') === first &&
-        frozen.snapshot?.position === 3025 && frozen.snapshot.enabledAudioStream === 0 &&
+        frozen.snapshot?.position === position && frozen.snapshot.enabledAudioStream === 0 &&
         candidate.muted && candidate.playbackRate === .5 && candidate.paused && candidate.closest('.video-parking') &&
-        gain.volume === 0 && gain.balance === 0 && Math.abs(candidate.currentTime - 2.8) < .000001 &&
+        gain.volume === 0 && gain.balance === 0 && Math.abs(candidate.currentTime - (presentation - .2)) <= .000001 &&
         targets === 2 && !held.size && audio.size === 2 && urls.size === 2, 'A parked replay changed the game before commit')
       if (failed) {
         await send({ op: 'pause', id: 7, epoch: 3 })
@@ -1091,14 +1202,16 @@ export async function exerciseWebVideoLifetime(name: WebVideoLifetimeCase, bytes
         check(!first.isConnected && candidate.isConnected && candidate.paused && !candidate.muted &&
           !candidate.seeking && Math.abs(candidate.currentTime - stopped) <= 1e-6 &&
           candidate.playbackRate === settings.playRate && gain.volume === settings.audioVolume && gain.balance === settings.audioBalance &&
-          samples.some(time => Math.abs(time - 3) <= .000001) && writes.at(-1) === stopped &&
-          selected.snapshot?.enabledAudioStream === 1 && selected.snapshot.status === 'pause' && selected.snapshot.position === 3025 &&
+          samples.some(time => Math.abs(time - presentation) <= .000001) && writes.at(-1) === stopped &&
+          selected.snapshot?.enabledAudioStream === 1 && selected.snapshot.status === 'pause' && selected.snapshot.position === position &&
+          (!boundary || selected.snapshot.frame === 10) &&
           frame?.type === 'frame' && before.every((value, at) => value === frame.pixels?.data[at]),
         'The recovered language did not keep the exact stopped clock, sound settings and complete image')
       }
       check(!frames.size && !held.size && audio.size === 1 && urls.size === 1 && !document.querySelector('.video-seek-picture'),
         'A replacement replay leaked callback, audio, cover or URL')
-      switchEvidence.push({ phase: name, stopped, writes, samples, targets, live: audio.size, comparedBytes: cancel ? 0 : before.length })
+      switchEvidence.push({ phase: name, stopped, stripe, presentation, writes, samples, targets, live: audio.size,
+        comparedBytes: cancel ? 0 : before.length })
     } else if (durationCase) {
       const timeline = await readVideoTimeline(bytes)
       if (!timeline || timeline.audioStreams !== 2) throw new Error('Expected a fragmented language selection')

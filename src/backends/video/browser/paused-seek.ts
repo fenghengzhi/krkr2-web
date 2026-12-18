@@ -1,7 +1,7 @@
 import type { VideoTimeline } from '../../../engine/ports/video.ts'
-import { videoFrameAt, videoPresentedFrameAt, videoReportedFrameAt } from '../../../engine/media/video-time.ts'
+import { videoClockFrameAt, videoClockMilliseconds, videoFrameAt, videoPresentedFrameAt } from '../../../engine/media/video-time.ts'
 import { pauseVideoForClock } from './first-frame-recovery.ts'
-import { waitForClockPresentation } from './clock-seek.ts'
+import { privateSampleTarget, waitForClockPresentation } from './clock-seek.ts'
 import { layerReadbackIsEarly } from './layer-readback.ts'
 
 /** An audio lead-in has an addressable clock but no picture of its own.
@@ -37,10 +37,11 @@ interface OpeningSeek {
   current(): void
   seek(milliseconds: number): Promise<void>
   capture(): Uint8Array
+  scheduleRetry?(retry: () => void): () => void
   watchRefresh?(): () => void
 }
 
-/** The owner holds one deadline and a private clock across both seeks.
+/** The owner holds one deadline and a private clock across all seeks.
  * A seeked at zero can leave the last image from several seconds into
  * the movie. Demand a real opening submission and compare both readbacks
  * before returning that observation to the player's history. */
@@ -53,12 +54,13 @@ export async function seekPausedOpening(video: HTMLVideoElement, options: Openin
         !(Math.abs(video.currentTime * 1000 - time) <= .001))
       throw new Error('Paused video lost the requested opening clock')
   }
-  await waitForClockPresentation(video, middle, previousFrames, signal, current, seek,
-    undefined, metadata => { frame.submitted = metadata }, undefined, {
-      contains: time => videoReportedFrameAt(timeline, time) === 0,
-      exact: time => videoPresentedFrameAt(timeline, time) === 0,
-    }, undefined, options.watchRefresh)
-  stopped(middle)
+  let sampleClock = middle
+  await waitForClockPresentation(video, middle, previousFrames, signal, current, time => {
+    sampleClock = time
+    return seek(time)
+  }, undefined, metadata => { frame.submitted = metadata }, undefined,
+    privateSampleTarget(video, timeline, 0, options.scheduleRetry), undefined, options.watchRefresh)
+  stopped(sampleClock)
   if (!frame.submitted) throw new Error('Paused video did not submit the opening picture')
   const before = capture()
   if (!before.some(value => value !== 0)) throw new Error('Paused video submitted no readable opening picture')
@@ -71,16 +73,34 @@ export async function seekPausedOpening(video: HTMLVideoElement, options: Openin
 }
 
 /** A hidden decoder or a covered interior seek can approach the containing
- * sample. A truncated SetFrame boundary retains the unique rounded PTS. */
-function replayFrame(timeline: VideoTimeline, position: number, useInterval: boolean): number | undefined {
+ * sample. Only a retained picture can disambiguate an interval boundary. */
+function replayFrame(timeline: VideoTimeline, position: number, useInterval: boolean,
+  retainedTime?: number): number | undefined {
   const exact = videoPresentedFrameAt(timeline, position)
   if (!useInterval) return exact
   const frame = videoFrameAt(timeline, position), first = timeline.times[frame],
     next = timeline.times[frame + 1] ?? timeline.duration
   if (first === undefined || !Number.isFinite(first) || !Number.isFinite(next) ||
       first < 0 || first > position + .000001 || next > timeline.duration ||
-      next - position <= .001 || videoPresentedFrameAt(timeline, first) !== frame ||
-      (exact !== undefined && exact !== frame)) return
+      videoPresentedFrameAt(timeline, first) !== frame) return
+  if (next - position <= .001 || (exact !== undefined && exact !== frame)) {
+    // A 100 ns SetFrame truncation can land just before the next PTS.
+    // Only an audio replacement owns the outgoing picture and can compare
+    // its bytes after the new decoder returns to precisely the old clock.
+    if (retainedTime === undefined || exact !== frame + 1 || next <= position ||
+        position - first <= .001 || next >= timeline.duration ||
+        videoPresentedFrameAt(timeline, next) !== exact) return
+    const nominal = videoClockFrameAt(timeline, position)
+    if (nominal <= 0) return
+    const requested = videoClockMilliseconds(timeline, nominal)
+    // The media clock can publish the same 100 ns request at whole
+    // microsecond precision. Do not extend this to arbitrary nearby times.
+    const micros = Math.floor(requested * 1000 + .000001) / 1000
+    if (!(next >= requested && next - requested <= .000101) ||
+        Math.min(Math.abs(requested - position), Math.abs(micros - position)) > .000001) return
+    const old = videoPresentedFrameAt(timeline, retainedTime)
+    return old === frame || old === exact ? old : undefined
+  }
   return frame
 }
 
@@ -89,9 +109,9 @@ function replayFrame(timeline: VideoTimeline, position: number, useInterval: boo
  * addressable range as the lead-in. Never cross an edit gap or play into EOF. */
 export function pausedSeekLeadIn(
   video: Pick<HTMLVideoElement, 'currentTime' | 'duration' | 'paused' | 'seeking' | 'readyState' | 'seekable'>,
-  timeline: VideoTimeline, position: number, useInterval = false,
+  timeline: VideoTimeline, position: number, useInterval = false, retainedTime?: number,
 ): number | undefined {
-  const frame = replayFrame(timeline, position, useInterval)
+  const frame = replayFrame(timeline, position, useInterval, retainedTime)
   if (frame === undefined || frame === 0 || !video.paused || video.seeking || video.readyState < 2 ||
       !Number.isFinite(video.currentTime) || Math.abs(video.currentTime * 1000 - position) > .001 ||
       !(position >= 0 && position < timeline.duration && position < video.duration * 1000)) return
@@ -138,6 +158,8 @@ interface SampleReplay {
   position: number
   timeline: VideoTimeline
   useInterval?: boolean
+  /** Outgoing PTS in milliseconds, only with a retained full-frame comparison. */
+  retainedTime?: number
   watchRefresh?(): () => void
   previousFrames: number
   signal: AbortSignal
@@ -153,7 +175,7 @@ interface SampleReplay {
  * Neither a matching static picture nor the media clock alone can succeed. */
 export function replayPausedSample(video: HTMLVideoElement, options: SampleReplay) {
   const { signal, position, current, schedule, timeline } = options
-  const target = replayFrame(timeline, position, !!options.useInterval)
+  const target = replayFrame(timeline, position, !!options.useInterval, options.retainedTime)
   let settled = false, suspended = false, stopping = false, generation = 0
   let highest = options.previousFrames, handle: number | undefined, cancelLimit = () => {}, cancelRead = () => {}
   let cancelRefresh = () => {}

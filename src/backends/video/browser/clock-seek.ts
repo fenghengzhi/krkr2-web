@@ -125,6 +125,52 @@ export interface ClockPresentationTarget {
   interiorClock?: number
   /** A completed Prepare may still show a later picture at clock zero. */
   refreshPaused?: boolean
+  /** Only for an unpublished intermediate seek. The caller restores the
+   * game's clock separately, after this particular picture is proven. */
+  privateRetry?: {
+    schedule(retry: () => void): () => void
+    address(position: number): number | undefined
+  }
+}
+
+/** Some decoders settle at the start of a frame without submitting it.
+ * During private preroll only, seek once inside the same sample. The clock
+ * and new address must share a seekable range, including after rounding. */
+export function privateSampleAddress(
+  video: Pick<HTMLVideoElement, 'currentTime' | 'duration' | 'paused' | 'seeking' | 'readyState' | 'seekable' | 'error'>,
+  timeline: VideoTimeline, frame: number, position: number,
+): number | undefined {
+  const first = timeline.times[frame], next = timeline.times[frame + 1] ?? timeline.duration
+  if (!video.paused || video.seeking || video.error || video.readyState < 2 ||
+      !Number.isFinite(video.duration) || !Number.isFinite(video.currentTime) || !Number.isFinite(position) ||
+      Math.abs(video.currentTime * 1000 - position) > .001 ||
+      first === undefined || first < 0 || !Number.isFinite(timeline.duration) ||
+      !(first <= position && position < next && next <= timeline.duration) ||
+      videoPresentedFrameAt(timeline, first) !== frame || videoReportedFrameAt(timeline, position) !== frame) return
+  for (let i = 0; i < video.seekable.length; i++) {
+    const start = video.seekable.start(i) * 1000, end = video.seekable.end(i) * 1000
+    if (!Number.isFinite(start) || !Number.isFinite(end) || start < 0 || position < start || position > end) continue
+    const left = Math.max(start, first), right = Math.min(end, next, video.duration * 1000)
+    if (position >= right) return
+    const middle = (left + right) / 2
+    // A VCD with a leading edit may already be at the midpoint.
+    const address = Math.abs(position - middle) > (right - left) / 8 ? middle : (left + middle) / 2
+    if (address > left + .001 && address < right - .001 && Math.abs(address - position) > .002 &&
+        videoReportedFrameAt(timeline, address) === frame) return address
+  }
+}
+
+export function privateSampleTarget(video: HTMLVideoElement, timeline: VideoTimeline, frame: number,
+  schedule?: (retry: () => void) => () => void): ClockPresentationTarget {
+  return {
+    contains: time => videoReportedFrameAt(timeline, time) === frame,
+    exact: time => videoPresentedFrameAt(timeline, time) === frame,
+    privateRetry: schedule && {
+      schedule,
+      address: position => video.isConnected && video.ownerDocument.visibilityState === 'visible'
+        ? privateSampleAddress(video, timeline, frame, position) : undefined,
+    },
+  }
 }
 
 /** Prepare rewinds without redrawing the game Layer. A new submission is
@@ -323,7 +369,7 @@ export function waitForClockPresentation(
             const expected = target ?? (constrained ? recovery : undefined)
             // An adjacent picture or a private excursion can arrive late.
             // Its counter cannot also prove the requested sample.
-            const counterBefore = constrained ? highestCounter : previousFrames
+            const counterBefore = constrained || target?.privateRetry ? highestCounter : previousFrames
             if (Number.isSafeInteger(metadata.presentedFrames))
               highestCounter = Math.max(highestCounter, metadata.presentedFrames)
             if ((expected && !expected.contains(mediaTime)) || (!attempt && recovery?.departed?.(mediaTime)) ||
@@ -412,9 +458,10 @@ export function waitForClockPresentation(
       } finally { finish() }
     }
     const retry = async () => {
-      if (!recovery || settled || retrying || presented) return
+      if (settled || retrying || presented) return
       current()
-      const alternate = recovery.alternate()
+      const interior = target?.privateRetry?.address(position)
+      const alternate = interior ?? recovery?.alternate()
       if (alternate === undefined) return
       retrying = true
       sought = false
@@ -424,8 +471,13 @@ export function waitForClockPresentation(
       // A Layer decoder or parked track may leave the target temporarily.
       // An uncovered, visible overlay must stay at the requested time.
       const repeat = alternate === position
-      if (!repeat) {
-        if (recovery.excursion) await visit(alternate, recovery.excursion, recovery.schedule)
+      if (interior !== undefined) {
+        // The intermediate clock may move, but the sample identity, highest
+        // observed counter and original deadline remain unchanged.
+        if (!target?.contains(interior)) throw new Error('Private seek left its sample')
+        position = interior
+      } else if (!repeat) {
+        if (recovery?.excursion) await visit(alternate, recovery.excursion, recovery.schedule)
         else await seek(alternate)
       }
       if (settled) return
@@ -436,7 +488,7 @@ export function waitForClockPresentation(
       if (settled) return
       sought = true
       watchSettled()
-      if (!presented && recovery.replay)
+      if (!presented && recovery?.replay)
         cancelRecovery = recovery.schedule(() => { void replaySample().catch(done) })
       complete()
     }
@@ -456,8 +508,11 @@ export function waitForClockPresentation(
         // Exclude indexing and decoding latency. Only a finished seek
         // without its accepted picture needs a page refresh check.
         watchSettled()
-        if (recovery && !presented)
-          cancelRecovery = recovery.schedule(() => { void retry().catch(done) })
+        if (!presented) {
+          const retryOnce = () => { void retry().catch(done) }
+          if (target?.privateRetry) cancelRecovery = target.privateRetry.schedule(retryOnce)
+          else if (recovery) cancelRecovery = recovery.schedule(retryOnce)
+        }
         complete()
       }).catch(done)
     } catch (error) { done(error) }

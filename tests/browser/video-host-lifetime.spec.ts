@@ -53,6 +53,7 @@ for (const name of [
   'switch-selected-opening',
   'switch-opening-audio',
   'switch-replay-audio',
+  'switch-frame-boundary',
   'switch-cancel-replay',
   'edit-return-layer',
   'edit-return-overlay',
@@ -62,6 +63,9 @@ for (const name of [
   'switch-batch-drift',
   'retain-warm-opening',
   'retain-zero-opening',
+  'opening-retry',
+  'opening-retry-drift',
+  'opening-retry-deadline',
   'paused-mixer-recovery',
   'paused-overlay-recovery',
   'paused-layer-playback',
@@ -85,11 +89,12 @@ for (const name of [
     const durationCase = name.startsWith('fragment-duration-')
     const refreshRebuilt = name === 'refresh-rebuilt-layer' || name === 'refresh-rebuilt-stall'
     const rebuild = refreshRebuilt || ['replace-silent-layer', 'close-rebuilt-layer', 'reject-rebuilt-audio', 'rebuilt-deadline'].includes(name)
-    const returning = name.startsWith('edit-return-'), replay = name === 'switch-replay-audio' || name === 'switch-cancel-replay'
+    const returning = name.startsWith('edit-return-'), replay = name === 'switch-replay-audio' ||
+      name === 'switch-cancel-replay' || name === 'switch-frame-boundary'
     const errors: string[] = []
     page.on('pageerror', (error) => errors.push(error.message))
     let warmOpening: Buffer | undefined
-    if (name === 'retain-warm-opening' || name === 'retain-zero-opening' || returning) {
+    if (name === 'retain-warm-opening' || name === 'retain-zero-opening' || returning || name.startsWith('opening-retry')) {
       const zero = name === 'retain-zero-opening'
       warmOpening = readFileSync(resolve('out/verification/video-tracks/', zero ? 'opening-pictures.mp4' : 'opening-clock.mp4'))
       const reference = JSON.parse(readFileSync(resolve('out/verification/video-tracks/opening-clock.json'), 'utf8'))
@@ -208,9 +213,15 @@ for (const name of [
       { phase: 'cancelled', live: name === 'edit-return-mixer' ? 1 : 0 },
     ])
     if (replay) expect(result.switchEvidence).toMatchObject([{
-      phase: name, live: 1, comparedBytes: name === 'switch-replay-audio' ? 12288 : 0,
+      phase: name, live: 1, comparedBytes: name === 'switch-cancel-replay' ? 0 : 12288,
     }])
     if (name === 'retain-warm-opening' || name === 'retain-zero-opening') expect(result.switchEvidence).toHaveLength(1)
+    if (name.startsWith('opening-retry')) {
+      expect(result.switchEvidence).toMatchObject([{
+        phase: name, changed: name === 'opening-retry-drift' ? 2 : 1,
+        comparedBytes: name === 'opening-retry-deadline' ? 0 : 12288,
+      }])
+    }
     if (name === 'paused-mixer-recovery' || name === 'paused-overlay-recovery' || name === 'paused-layer-playback' ||
         name.startsWith('paused-interior-')) {
       expect(result.switchEvidence).toHaveLength(2)

@@ -1,0 +1,223 @@
+import assert from 'node:assert/strict'
+import test from 'node:test'
+import { privateSampleAddress, privateSampleTarget, waitForClockPresentation } from '../../src/backends/video/browser/clock-seek.ts'
+import { pausedSeekLeadIn, replayPausedSample, seekPausedOpening } from '../../src/backends/video/browser/paused-seek.ts'
+import type { VideoTimeline } from '../../src/engine/ports/video.ts'
+
+// WebKit VC-1 in Tests 331. The audio begins at zero, picture 0 at 40 ms.
+// After muted startup the private request for picture 1 settled at 80 ms.
+const timeline: VideoTimeline = { times: Array.from({ length: 100 }, (_, index) => 40 + 40 * index),
+  duration: 4020, frameDuration: 40, audioStreams: 1, videoStreams: 1 }
+const stopped = { currentTime: .08, duration: 4.02, paused: true, seeking: false, readyState: 4,
+  error: null, seekable: { length: 1, start: () => 0, end: () => 4.02 } }
+const tick = () => new Promise<void>(resolve => setImmediate(resolve))
+
+test('only a paused private address with a unique frame and continuous seekable media can move inside it', () => {
+  assert.equal(privateSampleAddress(stopped, timeline, 1, 80), 100)
+  assert.equal(privateSampleAddress({ ...stopped, currentTime: .04 }, timeline, 0, 40), 60)
+  assert.equal(privateSampleAddress({ ...stopped, currentTime: .06 }, timeline, 0, 60), 50)
+  assert.equal(privateSampleAddress({ ...stopped, currentTime: 4 }, timeline, 99, 4000), 4010)
+  assert.equal(privateSampleAddress({ ...stopped, seekable: {
+    length: 2, start: i => i ? .104 : 0, end: i => i ? 4.02 : .088,
+  } }, timeline, 1, 80), 84)
+  for (const changes of [
+    { paused: false }, { seeking: true }, { readyState: 1 }, { currentTime: .080002 },
+    { error: {} as MediaError }, { duration: Infinity }, { duration: .08 }, { currentTime: NaN },
+    { seekable: { ...stopped.seekable, length: 0 } }, { seekable: { ...stopped.seekable, start: () => .081 } },
+    { seekable: { ...stopped.seekable, end: () => .080001 } },
+  ]) assert.equal(privateSampleAddress({ ...stopped, ...changes }, timeline, 1, 80), undefined)
+  for (const times of [[40, 80, 80, 120], [80, 80, 120], [40, 80, 80.001],
+    [40, 81, 120], [40, 80, NaN], [40, 80, 4030], []])
+    assert.equal(privateSampleAddress(stopped, { ...timeline, times }, 1, 80), undefined)
+  assert.equal(privateSampleAddress(stopped, timeline, 0, 80), undefined)
+})
+
+function decoder() {
+  const abort = new AbortController(), pending = new Map<number, VideoFrameRequestCallback>()
+  const writes: number[] = [], observed: number[] = []
+  let handle = 0, watching = 0, schedules = 0
+  const alarms: { retry?: () => void; expire?: () => void } = {}
+  const state = { ...stopped, isConnected: true, ownerDocument: { visibilityState: 'visible' },
+    requestVideoFrameCallback(callback: VideoFrameRequestCallback) { pending.set(++handle, callback); return handle },
+    cancelVideoFrameCallback(id: number) { pending.delete(id) },
+  }
+  const video = state as unknown as HTMLVideoElement
+  const watch = () => { watching++; return () => { watching-- } }
+  const schedule = (callback: () => void) => {
+    schedules++
+    alarms.retry = callback
+    return () => { delete alarms.retry }
+  }
+  const take = () => {
+    const callback = pending.get(handle)!
+    assert(callback)
+    pending.delete(handle)
+    return (seconds: number, count: number) => callback(performance.now(), {
+      mediaTime: seconds, presentedFrames: count, presentationTime: performance.now(),
+    } as VideoFrameCallbackMetadata)
+  }
+  const seek = async (time: number) => {
+    assert.equal(pending.size, time === 0 ? 0 : 1, 'register before assigning the private clock')
+    writes.push(time)
+    state.currentTime = time / 1000
+  }
+  const wait = () => waitForClockPresentation(video, 80, 1, abort.signal, () => {}, seek, (expired) => {
+    alarms.expire = expired
+    return () => { delete alarms.expire }
+  }, sample => observed.push(sample.mediaTime), undefined, privateSampleTarget(video, timeline, 1, schedule), undefined, watch)
+  const released = () => {
+    assert.equal(pending.size, 0)
+    assert.equal(watching, 0)
+    assert.equal(schedules, 1)
+    assert.equal(alarms.retry, undefined)
+    assert.equal(alarms.expire, undefined)
+  }
+  return { abort, alarms, observed, pending, schedule, seek, state, take, video, wait, watch, writes, released }
+}
+
+test('stalled VC-1 preroll re-arms before the intermediate seek, ignores old pictures and keeps one deadline', async () => {
+  const f = decoder(), done = f.wait()
+  await tick()
+  assert.deepEqual(f.writes, [80])
+  const deadline = f.alarms.expire
+  f.take()(1.4, 14)
+  const old = f.pending.values().next().value!
+  f.alarms.retry!()
+  await tick()
+  assert.deepEqual(f.writes, [80, 100])
+  assert.equal(f.alarms.expire, deadline)
+  old(performance.now(), { mediaTime: .08, presentedFrames: 19 } as VideoFrameCallbackMetadata)
+  f.take()(.08, 14)
+  f.take()(.12, 15)
+  f.take()(.08, 15)
+  assert.deepEqual(f.observed, [])
+  f.take()(.08, 16)
+  await done
+  assert.deepEqual(f.observed, [.08])
+  f.released()
+})
+
+test('private opening retry never outlives the owner, moves a hidden decoder or manufactures a submission', async () => {
+  for (const mode of ['cancel', 'deadline', 'hide', 'detach', 'finished'] as const) {
+    const f = decoder(), done = f.wait()
+    await tick()
+    const retry = f.alarms.retry!
+    if (mode === 'hide') f.state.ownerDocument.visibilityState = 'hidden'
+    if (mode === 'detach') f.state.isConnected = false
+    if (mode === 'finished') {
+      f.take()(.08, 2)
+      await done
+      retry()
+      assert.deepEqual(f.observed, [.08])
+      assert.deepEqual(f.writes, [80])
+    } else {
+      retry()
+      await tick()
+      const expected = mode === 'cancel' ? /cancelled/ : /timed out/
+      const rejected = assert.rejects(done, expected)
+      if (mode === 'cancel') f.abort.abort()
+      else f.alarms.expire!()
+      await rejected
+      retry()
+      assert.deepEqual(f.observed, [])
+      assert.deepEqual(f.writes, mode === 'hide' || mode === 'detach' ? [80] : [80, 100])
+    }
+    f.released()
+  }
+})
+
+test('a retried audio lead-in still needs every byte of the picture at the original clock', async () => {
+  for (const change of [false, true]) {
+    const f = decoder()
+    let copies = 0
+    const result = seekPausedOpening(f.video, {
+      timeline, middle: 60, position: 0, previousFrames: 7, signal: f.abort.signal,
+      current() {}, seek: f.seek, scheduleRetry: f.schedule, watchRefresh: f.watch,
+      capture() { return Uint8Array.of(4, 5, 6, 255, 7, 8, 9, ++copies === 2 && change ? 254 : 255) },
+    })
+    await tick()
+    f.alarms.retry!()
+    await tick()
+    assert.deepEqual(f.writes, [60, 50])
+    f.take()(.08, 8)
+    assert.equal(copies, 0)
+    f.take()(.04, 9)
+    if (change) await assert.rejects(result, /changed the opening picture/)
+    else assert.deepEqual((await result).pixels, Uint8Array.of(4, 5, 6, 255, 7, 8, 9, 255))
+    assert.equal(copies, 2)
+    assert.deepEqual(f.writes, [60, 50, 0])
+    assert.equal(f.state.currentTime, 0)
+    f.released()
+  }
+})
+
+const bilingual: VideoTimeline = { times: Array.from({ length: 72 }, (_, i) => i * 1000 / 12),
+  duration: 6000, frameDuration: 1000 / 12, audioStreams: 2, videoStreams: 1 }
+
+test('only a retained language switch can disambiguate a truncated clock with the real outgoing PTS', () => {
+  for (const position of [833.3333, 833.333]) {
+    const decoder = { ...stopped, currentTime: position / 1000, duration: 6 }
+    assert.equal(pausedSeekLeadIn(decoder, bilingual, position, true), undefined)
+    assert.equal(pausedSeekLeadIn(decoder, bilingual, position, true, 750), 550)
+    assert.equal(pausedSeekLeadIn(decoder, bilingual, position, true, 833.333333), 633.334)
+    for (const old of [0, 666.666667, 752, 800, 916.666667, NaN])
+      assert.equal(pausedSeekLeadIn(decoder, bilingual, position, true, old), undefined)
+    for (const index of [9, 10]) {
+      const times = bilingual.times.slice()
+      times.splice(index, 0, times[index]!)
+      assert.equal(pausedSeekLeadIn(decoder, { ...bilingual, times }, position, true, 750), undefined)
+    }
+    assert.equal(pausedSeekLeadIn(decoder, { ...bilingual, frameDuration: 40 }, position, true, 750), undefined)
+    assert.equal(pausedSeekLeadIn({ ...decoder, seekable: { length: 2,
+      start: (i) => i ? .8 : 0, end: (i) => i ? 6 : .76 } }, bilingual, position, true, 750), undefined)
+  }
+  for (const position of [833.3329, 833.3331, 833.3332, 833.33331])
+    assert.equal(pausedSeekLeadIn({ ...stopped, currentTime: position / 1000 }, bilingual, position, true, 750), undefined)
+})
+
+test('muted language recovery follows either proven outgoing picture, restores the original 100 ns clock and rejects drift', async () => {
+  for (const stripe of [9, 10]) for (const drift of [false, true]) {
+    const f = decoder(), position = 833.3333, retainedTime = bilingual.times[stripe]!
+    const video = Object.assign(new EventTarget(), f.state, {
+      currentTime: .8333333, muted: true,
+      async play() { video.paused = false },
+      pause() {
+        if (!video.paused) {
+          video.paused = true
+          video.dispatchEvent(new Event('pause'))
+        }
+      },
+    })
+    let copies = 0
+    const start = pausedSeekLeadIn(video, bilingual, position, true, retainedTime)!
+    assert.equal(start, stripe === 9 ? 550 : 633.334)
+    const replay = replayPausedSample(video as unknown as HTMLVideoElement, {
+      timeline: bilingual, start, position, useInterval: true, retainedTime,
+      previousFrames: 4, signal: f.abort.signal, current() {},
+      schedule(callback, delay) {
+        const handle = setTimeout(callback, delay)
+        return () => clearTimeout(handle)
+      },
+      async seek(milliseconds) {
+        f.writes.push(milliseconds)
+        video.currentTime = milliseconds / 1000
+      },
+      capture() { return Uint8Array.of(stripe, 12, 34, ++copies === 2 && drift ? 254 : 255) },
+    })
+    await tick()
+    assert.deepEqual(f.writes, [start])
+    assert.equal(video.paused, false)
+    video.currentTime = (retainedTime + 3) / 1000
+    f.take()((stripe === 9 ? 10 : 9) / 12, 5)
+    f.take()(stripe / 12, 5)
+    assert.equal(copies, 0)
+    f.take()(stripe / 12, 6)
+    if (drift) await assert.rejects(replay.result, /changed the submitted picture/)
+    else assert.equal((await replay.result).mediaTime, stripe / 12)
+    assert.equal(copies, 2)
+    assert.deepEqual(f.writes, [start, position])
+    assert.equal(video.currentTime, position / 1000)
+    assert.equal(video.paused, true)
+    assert.equal(f.pending.size, 0)
+  }
+})

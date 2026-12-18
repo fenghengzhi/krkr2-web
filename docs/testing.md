@@ -2,6 +2,8 @@
 
 本项目的测试和可执行验证探测统一在 GitHub 托管 runner 上运行。本地只进行开发与代码检查，不运行 Node 测试、Playwright、专项探测或 `npm run check`，也不使用本机 self-hosted runner。
 
+第 281 批在 `game-lettering-and-openings.tap` 检查过场片头恢复与换配音的帧边界。浏览器报告 `video-host-ownership` 新增三项片头恢复和一项暂停换配音，核对编号画面、全部像素、时钟与资源释放。待托管验证。[281 验收与第 247 批普通浏览器结果](decisions/281-cutscene-opening-and-audio-boundary.md)
+
 第 280 批在 `game-split-saves-and-disc-audio.tap` 检查连接关闭、重试与事务取消。浏览器检查原版 KAG 启动取色失败后继续阅读、三次启动的存档计数、导入中断回滚及游戏库重开。待托管验证。[280 验收与第 247 批报告](decisions/280-startup-colors-and-save-recovery.md)
 
 第 279 批在 `game-lettering-and-openings.tap`、`vfr-private-playback` 和 `video-host-ownership` 核对变帧率画面与暂停位置。Node 行为、集成和专项诊断改在同一工作流独立运行。查 `build-logs` 中的文件清单和 `node-reports-conformance`、`node-reports-integration`、`node-reports-diagnostics`。前两组各自核对 `node-files.json` 与 `node.tap`，后者单独统计。待托管验证。[279 验收与第 247 批现场](decisions/279-paused-cutscene-intervals.md)

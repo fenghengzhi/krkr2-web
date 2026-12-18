@@ -22,7 +22,7 @@ import type { CursorRasterLayer, CursorScene } from '../../input/cursor.ts'
 import { selectVideoTimeline } from '../../../formats/video/mp4.ts'
 import { legacyVideoFormat, movieStorageExtension } from '../legacy/format.ts'
 import { VideoEncodedResources, type VideoEncodedSource, type VideoEncodedVariant } from './encoded-source.ts'
-import { VideoSampleHistory, videoSeekTime, videoSeekIndexPending, seekVideoClock, waitForClockPresentation,
+import { VideoSampleHistory, videoSeekTime, videoSeekIndexPending, seekVideoClock, waitForClockPresentation, privateSampleTarget,
   pausedSeekExcursion, pausedVisibleRetry, frameRetryTarget, positionPresentationTarget, preparedOpeningTarget, departedFrame,
   type ClockPresentationTarget, type ClockPresentationRecovery } from './clock-seek.ts'
 import { VideoPeriod } from '../../../engine/media/video-period.ts'
@@ -901,6 +901,7 @@ export class WebVideoHost {
       position, middle, timeline, previousFrames: movie.presentedFrames ?? 0, signal: controller.signal, current,
       seek: time => this.seekSeconds(movie, time / 1000, { resolvedTarget: true, signal: controller.signal }),
       capture: () => this.decodedPixels(movie, true).data,
+      scheduleRetry: retry => this.timeouts.start(1000, retry),
       watchRefresh: () => movie.refresh.watch(video),
     }).then(({ metadata, pixels }) => {
       current()
@@ -931,7 +932,7 @@ export class WebVideoHost {
     return result
   }
   private replayPausedSeek(movie: Movie, position: number, previousFrames: number, signal: AbortSignal,
-    target: ClockPresentationTarget, selection?: { stage: VideoStage; seconds: number }) {
+    target: ClockPresentationTarget, selection?: { stage: VideoStage; seconds: number; retainedTime?: number }) {
     const video = movie.element, timeline = movie.timeline, epoch = movie.epoch,
       hidden = !!selection || movie.settings.mode === 1
     if (this.isPaused || !timeline || movie.privateDecoder || movie.switching || movie.status === 'play' ||
@@ -940,7 +941,7 @@ export class WebVideoHost {
     // Sample selection is independent of visibility. An interior clock
     // needs a lead-in before its actual PTS and a cover on visible planes.
     const useInterval = hidden || target.interiorClock === position
-    const start = pausedSeekLeadIn(video, timeline, position, useInterval)
+    const start = pausedSeekLeadIn(video, timeline, position, useInterval, selection?.retainedTime)
     if (start === undefined) return
     const width = video.videoWidth, height = video.videoHeight, reserved = width * height * 4 * (hidden ? 2 : 3)
     if (!width || !height || width > 4096 || height > 4096 ||
@@ -975,7 +976,7 @@ export class WebVideoHost {
       video.muted = true
       video.playbackRate = .5
       const replay = replayPausedSample(video, {
-        position, start, signal, previousFrames, current, timeline, useInterval,
+        position, start, signal, previousFrames, current, timeline, useInterval, retainedTime: selection?.retainedTime,
         watchRefresh: () => movie.refresh.watch(video),
         schedule: (callback, delay) => this.timeouts.start(delay, callback),
         seek: (milliseconds, operation) => selection && milliseconds === position
@@ -1075,7 +1076,9 @@ export class WebVideoHost {
         return pausedSeekExcursion(video, timeline, position) ?? pausedVisibleRetry(video, position, expected)
       },
       contains: expected.contains,
-      replay: (previous, signal) => this.replayPausedSeek(movie, position, previous, signal, expected, { stage, seconds }),
+      replay: (previous, signal) => this.replayPausedSeek(movie, position, previous, signal, expected, {
+        stage, seconds, retainedTime: retained ? stage.previous?.presentedTime : undefined,
+      }),
     } : undefined
     const start = video.currentTime
     try {
@@ -1097,6 +1100,11 @@ export class WebVideoHost {
       eligible = purpose === 'selection' ? canRetainSelectedOpening : canRetainOpeningPicture
     if (!movie.timeline || !Number.isSafeInteger(frames) || frames <= 0 ||
         !eligible(video, movie.timeline, movie.presentedTime, seconds)) return false
+    return this.returnWithOpeningPixels(movie, stage, seconds, purpose === 'selection')
+  }
+  private async returnWithOpeningPixels(movie: Movie, stage: VideoStage, seconds: number, selection = false): Promise<boolean> {
+    const video = movie.element
+    if (!video.paused || video.seeking || video.error || video.readyState < 2) return false
     const width = video.videoWidth, height = video.videoHeight, bytes = width * height * 4
     if (!Number.isSafeInteger(bytes) || bytes <= 0 || width > 4096 || height > 4096 ||
         bytes * 2 > 128 * 1024 * 1024 - this.retainedFrameBytes) return false
@@ -1109,7 +1117,7 @@ export class WebVideoHost {
       this.stageCurrent(stage)
       if (!video.paused || video.seeking || video.error || video.readyState < 2 ||
           !(Math.abs(video.currentTime - seconds) <= 1e-6) || video.videoWidth !== width || video.videoHeight !== height) {
-        if (purpose === 'selection') throw new Error('Selected video track lost the paused opening clock')
+        if (selection) throw new Error('Selected video track lost the paused opening clock')
         movie.presentedTime = undefined
         return false
       }
@@ -1117,7 +1125,7 @@ export class WebVideoHost {
       // cannot accidentally pass the comparison using the first readback.
       const after = this.decodedPixels(movie, true)
       for (let i = 0; i < before.data.length; i++) if (before.data[i] !== after.data[i]) {
-        if (purpose === 'selection') throw new Error('Selected video track changed the confirmed opening picture')
+        if (selection) throw new Error('Selected video track changed the confirmed opening picture')
         // At zero the old callback would otherwise make the next seek a
         // no-op even though the just-read picture demonstrably changed.
         movie.presentedTime = undefined
@@ -1389,22 +1397,29 @@ export class WebVideoHost {
         if (retain && restoreTime !== undefined && await this.restoreOpeningPicture(movie, stage, restoreTime)) return false
         if (!excursion && movie.presentedTime === undefined && first === 0)
           throw new Error('Video lost its presented opening image at zero')
+        const scheduleRetry = (retry: () => void) => this.timeouts.start(1000, retry)
         if (excursion !== undefined) {
           // The first real warmup submission may still be the first sample
           // even though pause publishes a later clock. Seeking straight back
           // can reuse that buffer without another rVFC. Change the private
           // decoder to a different, really presented sample before returning;
           // neither this image nor its zero-gain audio is exposed to the game.
-          await this.seekClockPresented(movie, excursion.position, () => this.stageCurrent(stage), undefined, {
-            contains: (time) => videoReportedFrameAt(timeline, time) === excursion.frame,
-            exact: (time) => videoPresentedFrameAt(timeline, time) === excursion.frame,
-          })
+          await this.seekClockPresented(movie, excursion.position, () => this.stageCurrent(stage), undefined,
+            privateSampleTarget(element, timeline, excursion.frame, scheduleRetry))
         }
         const openingPosition = firstFrameRecoveryPosition(element, timeline, restoreTime)
-        await this.seekClockPresented(movie, openingPosition, () => this.stageCurrent(stage), undefined, {
-          contains: (time) => videoReportedFrameAt(timeline, time) === 0,
-          exact: (time) => videoPresentedFrameAt(timeline, time) === 0,
-        })
+        const address = restoreTime === undefined ? undefined : videoSeekTime(element, restoreTime)
+        const returnToStart = address !== undefined && address >= 0 && address * 1000 <= first
+        await this.seekClockPresented(movie, openingPosition, () => this.stageCurrent(stage), undefined,
+          privateSampleTarget(element, timeline, 0, returnToStart ? scheduleRetry : undefined))
+        if (returnToStart && element.currentTime !== address) {
+          // Once a private sample has been recovered, seeked alone cannot
+          // prove it survived returning to the beginning of the audio.
+          if (movie.presentedTime === undefined || videoReportedFrameAt(timeline, movie.presentedTime) !== 0 ||
+              !await this.returnWithOpeningPixels(movie, stage, address))
+            throw new Error('Video lost its recovered opening picture while restoring the start clock')
+          return false
+        }
       }
       // Restoring an initial empty edit can clamp to the browser's earliest
       // seekable position. The real first frame is already proven above; keep
@@ -1673,20 +1688,28 @@ export class WebVideoHost {
     const stage = this.stages.get(movie.id)!, opening: FirstFrameWait = {}
     // A replacement shares the first decoder's deadline. A timeout, decode
     // failure or denied autoplay never gives it another 15 seconds.
-    let skippedRestore: boolean, expired = false
+    let skippedRestore: boolean, expired = false, restoring = false
     const cancelTimeout = this.timeouts.start(15000, () => {
       expired = true
-      opening.expire?.()
+      if (opening.expire) opening.expire()
+      else {
+        // The initial callback already arrived. A pause or private seek
+        // still belongs to this same opening, including any decoder retry.
+        restoring = true
+        stage.abort.abort()
+      }
     })
     try {
       for (;;) {
         try {
           skippedRestore = await this.loadFirstFrame(movie, opening, replacementSeconds)
+          this.stageCurrent(stage)
           if (!this.fragmentIndexReady(movie)) throw new Error('Video lost its complete fragment index')
           break
         } catch (error) {
           // A late durationchange during a private clock restoration can
           // outlive the first-frame wait. Do not start an unbounded new wait.
+          if (restoring) throw new Error('Video first frame timed out restoring its opening clock', { cause: error })
           if (expired) throw error
           // At most one duration correction and one stalled warmup per open.
           if (error instanceof OverstatedFragmentDuration && movie.variant.fragments && !movie.variant.fragments.original)
