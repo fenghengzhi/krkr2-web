@@ -45,6 +45,7 @@ export class ExecutionControl {
 export class SerialQueue {
   private queues: (() => Promise<void>)[][] = [[], [], []]
   private running = false
+  get busy(): boolean { return this.running }
   private waiters: (() => void)[] = []
   enqueue<T>(operation: () => Promise<T>, priority: 0 | 1 | 2 = 1): Promise<T> {
     const result = new Promise<T>((resolve, reject) => {

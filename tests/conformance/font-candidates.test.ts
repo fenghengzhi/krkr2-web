@@ -162,3 +162,52 @@ test('an explicit file request behind lazy discovery gets one supplemental scan,
     }
   }
 })
+
+test('cached widths follow the resolved family, catalog, generation, compaction and suspended preparation', async () => {
+  const selected: string[] = []
+  let generation = 0, release!: (value: boolean) => void
+  const pending = new Promise<boolean>(resolve => { release = resolve })
+  const graphics: GraphicsDecoder = {
+    async decode() { throw new Error('No image') },
+    text() { throw new Error('No text raster') },
+    get glyphCacheRevision() { return generation },
+    hasFont(name) { return name === 'Wait' ? pending : name === 'serif' },
+    measure(text, face) { return { width: text.length * 7, height: face.height } },
+    cachedAdvance(text, face) { selected.push(face.face); return text === 'A' ? 7 : undefined },
+    async loadFont() { return { face: 'file-1', dispose() {} } },
+  }
+  const file = { name: 'local.ttf', size: 1, read: async () => Uint8Array.of(1) }
+  const service = new FontService(() => file, graphics, finish)
+  const input = { ...spec, face: 'Unknown, serif' }
+  const read = async () => { await service.measure('A', input); await Promise.resolve() }
+  try {
+    assert.equal(service.cachedAdvance('A', input), undefined)
+    await read()
+    assert.equal(service.cachedAdvance('A', input), 7)
+    assert.equal(service.cachedAdvance('B', input), undefined)
+    for (const changes of [{ verticalFace: true }, { bold: true }, { height: 21 }, { angle: 90 }, { faceIsFileName: true }])
+      assert.equal(service.cachedAdvance('A', { ...input, ...changes }), undefined)
+    assert.deepEqual(selected, ['serif', 'serif'])
+    generation++
+    assert.equal(service.cachedAdvance('A', input), undefined)
+    await read()
+    assert.equal(service.cachedAdvance('A', input), 7)
+    const waiting = service.measure('A', { ...spec, face: 'Wait' })
+    assert.equal(service.cachedAdvance('A', input), undefined)
+    release(false)
+    await waiting
+    await read()
+    service.compact()
+    assert.equal(service.cachedAdvance('A', input), undefined)
+    await read()
+    service.registerSystem(['Unknown'])
+    assert.equal(service.cachedAdvance('A', input), undefined)
+    await read()
+    assert.equal(service.cachedAdvance('A', input), 7)
+    assert.equal(selected.at(-1), 'Unknown')
+    service.registerNamed(new Map([['unknown', [{ resource: file, bold: false, italic: false }]]]))
+    await read()
+    assert.equal(service.cachedAdvance('A', input), undefined)
+    assert.deepEqual(selected, ['serif', 'serif', 'serif', 'Unknown'])
+  } finally { release(false); service.dispose() }
+})

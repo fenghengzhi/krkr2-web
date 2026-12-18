@@ -152,6 +152,18 @@ export class BrowserGraphics implements GraphicsDecoder {
   private font(spec: FontSpec): string {
     return `${spec.italic ? 'italic ' : ''}${spec.bold ? 'bold ' : ''}${Math.abs(spec.height)}px ${cssFontStack(spec.face)}`
   }
+  private cellKey(text: string, font: FontSpec): string | undefined {
+    const height = Math.abs(font.height), fonts = browserFonts()
+    // External FontFaces can change without a revision.
+    if (!this.disposed && text.length <= 1 && font.face.length <= 128 &&
+        height >= 1 && height <= 2048 && (!fonts || fonts.size === this.browserFaces.size))
+      return JSON.stringify([font.face, height, font.italic, font.bold, isVerticalFace(font), text])
+  }
+  cachedAdvance(character: string, font: FontSpec): number | undefined {
+    if (this.nativeFaces.has(font.face)) return
+    const key = this.cellKey(character, font)
+    if (key !== undefined) return this.cellMetrics.get(key)?.width
+  }
   measure(text: string, font: FontSpec): CanvasMetrics {
     if (text.length > 8192) throw new Error('Text exceeds measurement budget')
     const height = Math.abs(font.height), native = this.nativeFaces.get(font.face)
@@ -162,11 +174,8 @@ export class BrowserGraphics implements GraphicsDecoder {
       return { width, height, ascent: native.ascent(height), drawAdvance: width }
     }
     // KAG queries one cell at a time, and each draw requests the empty
-    // string's ascent. External FontFaces can change without a revision.
-    const vertical = isVerticalFace(font), fonts = browserFonts(),
-      key = !this.disposed && text.length <= 1 && font.face.length <= 128 &&
-        height >= 1 && height <= 2048 && (!fonts || fonts.size === this.browserFaces.size)
-        ? JSON.stringify([font.face, height, font.italic, font.bold, vertical, text]) : undefined
+    // string's ascent.
+    const vertical = isVerticalFace(font), key = this.cellKey(text, font)
     if (key !== undefined) {
       const hit = this.cellMetrics.get(key)
       if (hit) return { ...hit }

@@ -3,6 +3,7 @@
 #include <emscripten/fiber.h>
 #endif
 #include <algorithm>
+#include <cmath>
 #include <cstdlib>
 #include <cstring>
 #include <malloc.h>
@@ -390,6 +391,20 @@ bool immediateInteger(Vm* vm, const ttstr& name, tTJSVariant& owner, tTJSVariant
     if(result) *result = static_cast<tjs_int64>(value);
     return true;
 }
+bool repeatedTimerZero(Vm* vm, const ttstr& name, tTJSVariant** args) {
+    // The Timer setter has already done TJS Real conversion. Never coerce
+    // another argument here or treat a rounded positive interval as zero.
+    if(args[1]->Type() != tvtInteger || args[2]->Type() != tvtString ||
+       args[3]->Type() != tvtReal || !canReadImmediately(vm)) return false;
+    const auto id = args[1]->AsInteger();
+    const auto interval = args[3]->AsReal();
+    if(id <= 0 || id > 0x7fffffff || interval != 0 || std::signbit(interval)) return false;
+    const auto* key = args[2]->AsStringNoAddRef();
+    if(!key || key->GetLength() != 8 || TJS_strcmp(key->operator const tjs_char*(), u"interval")) return false;
+    if(dispatch_integer(vm, name.c_str(), name.GetLen(), static_cast<int>(id), nullptr, 0) != 1) return false;
+    krkr_vm_check_cancellation();
+    return true;
+}
 EM_ASYNC_JS(Reply*, dispatch_host_raw, (Vm* vm, const tjs_char* name, unsigned length, int count, tTJSVariant** args), {
     try { return await Module['hostCall'](vm, name, length, count, args); }
     catch(error) {
@@ -582,6 +597,24 @@ EM_JS(unsigned, dispatch_state, (Vm* vm, int kind, int id), {
     } catch (_) { return 0; }
 });
 
+// Look up the native slot directly, including on a borrowed Font method.
+// A rebound receiver must retain ordinary host dispatch and error ordering.
+int immediateFontId(Vm* vm, tTJSVariant& receiver) {
+    if(receiver.Type() != tvtObject) return 0;
+    const auto closure = receiver.AsObjectClosureNoAddRef();
+    if(closure.ObjThis && closure.ObjThis != closure.Object) return 0;
+    auto* object = dynamic_cast<tTJSCustomObject*>(closure.Object);
+    if(!object || !object->IsLifetimeValid()) return 0;
+    const auto classId = TJSFindNativeClassID(u"krkr2-web.HostLifetime.Font.invalidate");
+    iTJSNativeInstance* instance = nullptr;
+    if(classId < 0 || TJS_FAILED(object->tTJSCustomObject::NativeInstanceSupport(
+        TJS_NIS_GETINSTANCE, classId, &instance))) return 0;
+    const auto* font = dynamic_cast<HostLifetime*>(instance);
+    if(!font) return 0;
+    const auto id = font->Identifier(vm);
+    return id > 0 && id <= 0x7fffffff ? static_cast<int>(id) : 0;
+}
+bool immediateWidth(Vm* vm, tTJSVariant** args, tTJSVariant* result);
 bool immediateState(Vm* vm, const ttstr& name, tTJSVariant& receiver, tTJSVariant* result) {
     int kind, id;
     if(name == u"Layer.state") {
@@ -591,23 +624,9 @@ bool immediateState(Vm* vm, const ttstr& name, tTJSVariant& receiver, tTJSVarian
         kind = 1;
         id = static_cast<int>(layer);
     } else if(name == u"Font.state") {
-        // Look up the native slot directly. Never coerce a receiver or read a
-        // script member, even for an object passed through a borrowed method.
-        if(receiver.Type() != tvtObject) return false;
-        const auto closure = receiver.AsObjectClosureNoAddRef();
-        if(closure.ObjThis && closure.ObjThis != closure.Object) return false;
-        auto* object = dynamic_cast<tTJSCustomObject*>(closure.Object);
-        if(!object || !object->IsLifetimeValid()) return false;
-        const auto classId = TJSFindNativeClassID(u"krkr2-web.HostLifetime.Font.invalidate");
-        iTJSNativeInstance* instance = nullptr;
-        if(classId < 0 || TJS_FAILED(object->tTJSCustomObject::NativeInstanceSupport(
-            TJS_NIS_GETINSTANCE, classId, &instance))) return false;
-        const auto* font = dynamic_cast<HostLifetime*>(instance);
-        if(!font) return false;
-        const auto identifier = font->Identifier(vm);
-        if(identifier <= 0 || identifier > 0x7fffffff) return false;
+        id = immediateFontId(vm, receiver);
+        if(!id) return false;
         kind = 2;
-        id = static_cast<int>(identifier);
     } else return false;
     if(!canReadImmediately(vm)) return false;
     const auto token = dispatch_state(vm, kind, id);
@@ -828,6 +847,11 @@ public:
         }
         if(count == 2 && immediateState(vm, name, *args[1], result)) return TJS_S_OK;
         if(count == 3 && immediateInteger(vm, name, *args[1], *args[2], result)) return TJS_S_OK;
+        if(count == 4 && name == u"Events.set" && repeatedTimerZero(vm, name, args)) {
+            if(result) result->Clear();
+            return TJS_S_OK;
+        }
+        if(count == 5 && name == u"Font.width" && immediateWidth(vm, args, result)) return TJS_S_OK;
         if(name == u"KAG.readCallFrame") {
             if(count != 2) return TJS_E_BADPARAMCOUNT;
             return readKagCallFrame(*args[1], result);
@@ -2493,6 +2517,48 @@ API const unsigned* krkr_data_scalar_words(Vm* vm, Reply* reply) {
         } else return nullptr;
     }
     return vm->scalarWords;
+}
+namespace {
+EM_JS(double, dispatch_width, (Vm* vm, int font, unsigned character, const unsigned* words, unsigned count), {
+    const read = Module['immediateWidth'];
+    if (!read) return NaN;
+    try {
+        const width = read(vm, font, character, words, count);
+        return Number.isSafeInteger(width) ? width : NaN;
+    } catch (_) { return NaN; }
+});
+bool immediateWidth(Vm* vm, tTJSVariant** args, tTJSVariant* result) {
+    if(!result || !canReadImmediately(vm) || args[1]->Type() != tvtString ||
+       args[2]->Type() != tvtObject || args[4]->Type() != tvtString) return false;
+    const auto* method = args[4]->AsStringNoAddRef();
+    const auto* text = args[1]->AsStringNoAddRef();
+    if(!method || method->GetLength() != 12 || TJS_strcmp(method->operator const tjs_char*(), u"getTextWidth") ||
+       !text || text->GetLength() != 1) return false;
+    const auto character = text->operator const tjs_char*()[0];
+    if(!character) return false;
+    const int id = immediateFontId(vm, *args[3]);
+    auto* data = dynamic_cast<tTJSDictionaryObject*>(args[2]->AsObjectNoAddRef());
+    tjs_int count = 0;
+    // GetCount includes hidden class members. Bound enumeration before
+    // allocating, then apply the ordinary snapshot limit of 16 public pairs.
+    if(!id || !data || TJS_FAILED(data->tTJSCustomObject::GetCount(&count, nullptr, nullptr, data)) ||
+       count < 1 || count > 64) return false;
+    Reply fields;
+    fields.kind = 5;
+    fields.args.reserve(32);
+    DataEnumerator callback(&fields);
+    tTJSVariantClosure closure(&callback, nullptr);
+    if(TJS_FAILED(data->tTJSCustomObject::EnumMembers(TJS_IGNOREPROP, &closure, data))) return false;
+    const auto* words = krkr_data_scalar_words(vm, &fields);
+    if(!words) return false;
+    for(std::size_t i = 1; i < 2 * fields.args.size(); i += 2)
+        if(words[i] != 0xffffffffu && words[i] > 128) return false;
+    const auto width = dispatch_width(vm, id, character, words, fields.args.size());
+    if(width != width) return false;
+    krkr_vm_check_cancellation();
+    *result = static_cast<tjs_int64>(width);
+    return true;
+}
 }
 API unsigned krkr_value_pin(Vm* vm, tTJSVariant* value) {
     const auto id = vm->nextHandle++;

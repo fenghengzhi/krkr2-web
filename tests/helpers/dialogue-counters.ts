@@ -24,14 +24,24 @@ export async function observeCells(page: Page, backend: WasmVariant, enabled: ()
     await route.fulfill({ contentType: 'text/javascript', body: `
 import factory from ${JSON.stringify(url.href)};
 export default async function(options){
- const read=options.immediateInteger, state=options.immediateState,
-       proof=self.__dialogue={enabled:${enabled()},units:0,layers:0,fonts:0,snapshots:0,hostCalls:0,yields:0};
+ const read=options.immediateInteger, state=options.immediateState, width=options.immediateWidth,
+       proof=self.__dialogue={enabled:${enabled()},units:0,layers:0,fonts:0,widthRequests:0,widths:0,timerRequests:0,timerZeros:0,snapshots:0,hostCalls:0,yields:0};
  const kernel=await factory({...options,
  hostCall:(...args)=>{proof.hostCalls++;return options.hostCall(...args)},
  onYield:(...args)=>{proof.yields++;return options.onYield(...args)},
  immediateInteger:proof.enabled?(...args)=>{
    const value=read(...args);
    if(!args[4] && args[5]>0 && Number.isSafeInteger(value))proof.units++;
+   // Numeric zero is also used by KAG.step. Only Events.set has ten units.
+   if(args[2]===10 && !args[4] && args[5]===0){
+     proof.timerRequests++;
+     if(value===1)proof.timerZeros++;
+   }
+   return value;
+ }:undefined,immediateWidth:proof.enabled?(...args)=>{
+   proof.widthRequests++;
+   const value=width(...args);
+   if(Number.isSafeInteger(value))proof.widths++;
    return value;
  }:undefined,immediateState:proof.enabled?(vm,kind,id)=>{
    const token=state(vm,kind,id);

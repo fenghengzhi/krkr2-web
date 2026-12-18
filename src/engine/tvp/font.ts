@@ -7,7 +7,10 @@ class Font {
   property __data { getter(){return __host("Font.state",this).fontData;} }
   function mapPrerenderedFont(args*) { if(args.count<1)throw new global.Exception("Missing storage for mapPrerenderedFont");__host("Font.map",__data,string(args[0]),this); }
   function unmapPrerenderedFont() { __host("Font.unmap",__data,void,this); }
-  function getTextWidth(args*) { if(args.count<1)throw new global.Exception("Missing text for getTextWidth");return __host("Font.measure",string(args[0]),__data,this${nativeFontMetrics ? ',"getTextWidth"' : ''}).width; }
+  function getTextWidth(args*) {
+    if(args.count<1)throw new global.Exception("Missing text for getTextWidth");
+    return ${nativeFontMetrics ? '__host("Font.width",string(args[0]),__data,this,"getTextWidth")' : '__host("Font.measure",string(args[0]),__data,this).width'};
+  }
   function getTextHeight(args*) { if(args.count<1)throw new global.Exception("Missing text for getTextHeight");return __host("Font.measure",string(args[0]),__data,this${nativeFontMetrics ? ',"getTextHeight"' : ''}).height; }
   function getGlyphDrawRect(args*) { if(args.count<1)throw new Exception("Missing text for getGlyphDrawRect");var r=__host("Font.bounds",string(args[0]),__data);return new Rect(r.left,r.top,r.right,r.bottom); }
   function getEscWidthX(args*) { if(args.count<1)throw new global.Exception("Missing text for getEscWidthX");return ${nativeFontMetrics ? '__host("Font.measure",string(args[0]),__data,this,"getEscWidthX").width' : 'getTextWidth(args[0])'}*Math.cos(angle*Math.PI/1800); }

@@ -214,3 +214,80 @@ for (const binary of [false, true]) {
       assert.equal(direct[9]!.extra, 'more')
     })
 }
+
+for (const binary of [false, true]) {
+  test(variant + (binary ? '/bytecode' : '/source') + ': cell widths and zero waits preserve full dispatch on writes, mixed data and invalid receivers',
+    { timeout: 30000 }, async () => {
+      const control = new ExecutionControl(), calls: string[] = [], cells: unknown[] = [], timers: unknown[] = []
+      let started!: () => void, release!: () => void
+      const writing = new Promise<void>(resolve => { started = resolve })
+      const barrier = new Promise<void>(resolve => { release = resolve })
+      const handler: HostHandler = async (operation, args) => {
+        if (operation === 'bind') {
+          assert(isScriptObject(args[0]))
+          vm.registerNativeLifetime(args[0], 'Font.invalidate', 17)
+          return { kind: 'value', value: undefined }
+        }
+        if (operation === 'Storage.validateTextWrite') return { kind: 'value', value: args[0] }
+        if (operation === 'Storage.writeText') {
+          calls.push('writing'); started(); await barrier; calls.push('committed')
+          return { kind: 'value', value: undefined }
+        }
+        calls.push(operation)
+        return { kind: 'value', value: -9n }
+      }
+      handler.immediateInteger = (op, id, value) => {
+        timers.push([op, id, value])
+        return id === 3 ? 1 : undefined
+      }
+      handler.immediateWidth = (id, ch, data) => {
+        cells.push([id, ch, data.entries.face, data.entries.height])
+        if (ch === 'B') return
+        if (ch === 'C') throw new Error('Unavailable')
+        if (ch === 'D') return 0.125
+        return 13
+      }
+      const vm = await create(handler, control, { debugMode: false })
+      const source = String.raw`
+class TestFace { function TestFace(){} }
+var face=new TestFace(),data=%[face:"AB",height:17];
+__host("bind",face);
+function cell(ch,dict,owner){return __host("Font.width",ch,dict,owner,"getTextWidth");}
+var rows=["wait"];rows.save("barrier.txt");
+var widths=[cell("A",data,face),cell("A",data,face),cell("B",data,face),cell("C",data,face),cell("D",data,face)];
+widths.add(cell("AB",data,face));widths.add(cell("",data,face));
+widths.add(cell("A",data,%[]));widths.add(cell("A",data,face incontextof data));
+widths.add(cell("A",%[height:17,child:%[]],face));
+widths.add(cell("A",%[height:17.5],face));
+widths.add(cell("A",%[height:0x100000001],face));
+var wide=%[];for(var i=0;i<17;i++)wide["key"+i]=i;
+widths.add(cell("A",wide,face));
+var waits=[int(__host("Events.set",3,"interval",0.0)===void),
+ __host("Events.set",4,"interval",0.0),__host("Events.set",3,"interval",1.5),
+ __host("Events.set",3,"interval",0),__host("Events.set",3,"enabled",0.0)];
+invalidate face;widths.add(cell("A",data,face));
+`
+      try {
+        const input = binary ? await vm.compile(source, 'cells.tjs') : source
+        const running = vm.execute(input, 'cells.tjs')
+        try {
+          await Promise.race([writing, running.then(() => { throw new Error('No write') })])
+          assert.deepEqual(calls, ['writing'])
+          control.pause()
+          release()
+          await delay(5)
+          assert.deepEqual(calls, ['writing', 'committed'])
+          assert.deepEqual(cells, [])
+        } finally { release(); control.resume(); await running }
+        assert.equal(await vm.execute('widths.join(",")', 'answer.tjs', true), [-9, 13, ...Array(12).fill(-9)].join(','))
+        assert.equal(await vm.execute('waits.join(",")', 'answer.tjs', true), '1,-9,-9,-9,-9')
+        assert.deepEqual(cells, ['A', 'B', 'C', 'D'].map(ch => [17, ch, 'AB', 17n]))
+        assert.deepEqual(timers, [['Events.set', 3, 0], ['Events.set', 4, 0]])
+        assert.equal(calls.filter(name => name === 'Font.width').length, 13)
+        assert.equal(calls.filter(name => name === 'Events.set').length, 4)
+        await vm.collect()
+        assert.equal(vm.inspect().handles, 0)
+        assert.equal(vm.inspect().pendingHandles, 0)
+      } finally { release(); control.resume(); vm.dispose() }
+    })
+}

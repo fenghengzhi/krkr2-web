@@ -25,3 +25,27 @@ test('bitmap text metrics keep successful empty state, retry preparation errors 
   assert.deepEqual(await cache.measure(bitmap, 'font', () => revision, '', load), { width: 0, height: 0 })
   cache.clear()
 })
+
+test('a cached cell changes the last string only on an exact prepared bitmap, signature and revision', async () => {
+  const bitmap = new Bitmap(3, 3), cache = new BitmapFontMetrics()
+  let lookups = 0
+  const lookup = () => { lookups++; return 13 }
+  const stale = () => { throw new Error('Unexpected lookup') }
+  assert.equal(cache.cellWidth(bitmap, 'font', 1, 'A', 16, stale), undefined)
+  cache.apply(bitmap, 'font', 1)
+  assert.equal(cache.cellWidth(bitmap, 'font', 1, 'A', 16, stale), undefined)
+  await cache.measure(bitmap, 'font', () => 1, 'A', async () => ({ width: 7, height: 16 }))
+  assert.equal(cache.cellWidth(bitmap, 'font', 1, 'A', 16, stale), 7)
+  for (const text of ['', '\0', 'AB', '🌊'])
+    assert.equal(cache.cellWidth(bitmap, 'font', 1, text, 16, stale), undefined)
+  assert.equal(cache.cellWidth(bitmap, 'font', 2, 'B', 16, stale), undefined)
+  assert.equal(cache.cellWidth(bitmap, 'other', 1, 'B', 16, stale), undefined)
+  for (const unavailable of [undefined, NaN, 0.25, 2 ** 53])
+    assert.equal(cache.cellWidth(bitmap, 'font', 1, 'B', 16, () => unavailable), undefined)
+  assert.deepEqual(await cache.measure(bitmap, 'font', () => 1, 'A', stale), { width: 7, height: 16 })
+  assert.equal(cache.cellWidth(bitmap, 'font', 1, 'B', 16, lookup), 13)
+  assert.equal(lookups, 1)
+  assert.deepEqual(await cache.measure(bitmap, 'font', () => 1, 'B', stale), { width: 13, height: 16 })
+  cache.changed(bitmap)
+  assert.equal(cache.cellWidth(bitmap, 'font', 1, 'B', 16, stale), undefined)
+})

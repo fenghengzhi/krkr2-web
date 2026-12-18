@@ -68,6 +68,10 @@ export class LayerService {
     if (!layer || layer.finished) throw new Error('Layer has been invalidated')
     return layer
   }
+  immediateFontBitmap(id: number) {
+    const layer = this.fonts.get(id)?.layer
+    if (layer && !layer.closing && !layer.finished) return this.tree.get(layer.id).bitmap
+  }
   immediateState(operation: 'Layer.state' | 'Font.state', id: number): ScriptWeakObject | undefined {
     const layer = operation === 'Layer.state' ? this.records.get(id) : this.fonts.get(id)?.layer
     // Invalidation callbacks can still access private state before final cleanup.

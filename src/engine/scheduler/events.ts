@@ -86,6 +86,15 @@ export class ScriptEvents {
     if (!source) throw new Error('Event source has been invalidated')
     return source
   }
+  /** KAG assigns zero after every tag while skipping. At interval zero the
+   * timer has no armed wake, and changing back to a positive interval always
+   * computes a new deadline. Keep invalidating any already-taken delivery. */
+  repeatZeroInterval(id: number): number | undefined {
+    const source = this.sources.get(id)
+    if (this.disposed || source?.type !== 'timer' || !Object.is(source.interval, 0) || source.pending) return
+    if (source.enabled) source.version++
+    return 1
+  }
   set(id: number, property: string, value: number): void {
     const source = this.get(id)
     if (!Number.isFinite(value)) throw new Error(`Invalid event ${property}`)

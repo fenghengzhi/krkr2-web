@@ -824,7 +824,15 @@ export class EngineSession {
       }
       const handler: HostHandler = (operation, args, context) => this.host(operation, args, context)
       handler.immediateState = (operation, id) => this.layerObjects?.immediateState(operation, id)
+      handler.immediateWidth = (id, character, data) => {
+        const bitmap = this.layerObjects?.immediateFontBitmap(id)
+        if (!bitmap) return
+        const spec = fontSpec(data)
+        return this.fontMetrics.cellWidth(bitmap, fontSignature(data), this.fonts.metricsRevision,
+          character, spec.height, () => this.fonts.cachedAdvance(character, spec))
+      }
       handler.immediateInteger = (operation, id, key) => {
+        if (operation === 'Events.set' && key === 0) return this.events?.repeatZeroInterval(id)
         if ((operation === 'KAG.step' && typeof key === 'number') ||
             (operation === 'KAG.get' && typeof key === 'string'))
           return this.kag.immediateInteger(id, key)
@@ -6110,6 +6118,7 @@ export class EngineSession {
         value = { type: 'font-metric-method', name, callback: args[1] }
         break
       }
+      case 'Font.width':
       case 'Font.measure': {
         const layer = this.layerObjects!.fontLayer(args[2])
         if (typeof args[3] === 'string' && (fontMetricMethods as readonly string[]).includes(args[3]) && !this.layers.get(layer.id).bitmap)
@@ -6120,7 +6129,7 @@ export class EngineSession {
         if (data.type !== 'dictionary') throw new Error('Expected font dictionary')
         const spec = fontSpec(data), metrics = await this.fontMetrics.measure(bitmap, fontSignature(data),
           () => this.fonts.metricsRevision, text(0), () => this.fonts.measure(text(0), spec))
-        value = scriptRecord({
+        value = operation === 'Font.width' ? BigInt(Math.round(metrics.width)) : scriptRecord({
           width: BigInt(Math.round(metrics.width)),
           height: BigInt(Math.round(metrics.height)),
         })

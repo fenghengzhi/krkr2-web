@@ -155,6 +155,9 @@ export interface HostHandler {
   /** Optional scalar path. No VM reentry, retained arguments or asynchronous
    * work. A miss must leave the operation untouched for normal dispatch. */
   immediateInteger?(operation: string, id: number, argument: string | number): number | undefined
+  /** One already measured UTF-16 unit on a live Font. A miss preserves the
+   * bitmap's last measurement for the full, suspendable operation. */
+  immediateWidth?(id: number, character: string, data: ScriptRecord): number | undefined
   /** Return an existing observation only. The id belongs to the Layer for
    * Layer.state or to the native Font instance for Font.state. No VM entry. */
   immediateState?(operation: 'Layer.state' | 'Font.state', id: number): ScriptWeakObject | undefined

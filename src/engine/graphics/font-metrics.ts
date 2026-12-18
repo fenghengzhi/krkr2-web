@@ -32,6 +32,22 @@ export class BitmapFontMetrics {
     }
     return current
   }
+  /** Keep the native one-string cache current even when another character
+   * is already measured by the renderer. A changed bitmap or unprepared
+   * entry still needs ApplyFont, copy-on-write and full font resolution. */
+  cellWidth(bitmap: Bitmap, signature: string, revision: number, text: string, height: number,
+    lookup: () => number | undefined): number | undefined {
+    const entry = this.entries.get(bitmap)
+    if (!entry?.prepared || entry.signature !== signature || entry.revision !== revision ||
+        entry.allocation.deref() !== bitmap.readPixels || text.length !== 1 || !text.charCodeAt(0)) return
+    if (entry.text === text) return entry.width
+    const width = lookup()
+    if (width === undefined || !Number.isSafeInteger(width)) return
+    entry.text = text
+    entry.width = width
+    entry.height = height
+    return width
+  }
   async measure(bitmap: Bitmap, signature: string, revision: () => number, text: string,
     load: () => Promise<{ width: number; height: number }>): Promise<{ width: number; height: number }> {
     if (text.length > 8192) throw new Error('Text exceeds measurement budget')

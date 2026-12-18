@@ -65,6 +65,7 @@ export class FontService {
   private layerScale?: 1 | 4 | 8
   private cacheEpoch = 0
   private measureRevision = 0
+  private systemFace?: { key: string; resolved: FontSpec; vertical?: boolean; generation?: number }
   private namedFiles = new Map<string, NamedFontFace[]>()
   private systemNames = new Set<string>()
   // A dialog preview may still be finishing when its suspended script resumes.
@@ -83,6 +84,7 @@ export class FontService {
     if (this.disposed) throw new ExecutionCancelled()
   }
   private bindingsChanged(): void {
+    this.systemFace = undefined
     this.measureRevision++
     this.characters.clear()
   }
@@ -108,6 +110,7 @@ export class FontService {
   }
   get metricsRevision(): number { return this.measureRevision }
   useLowMemory(): void {
+    this.systemFace = undefined
     this.cacheEpoch++
     this.characters.useLowMemory()
   }
@@ -156,6 +159,7 @@ export class FontService {
     if (errors.length) throw new AggregateError(errors, 'Font cache release failed')
   }
   compact(): void {
+    this.systemFace = undefined
     this.cacheEpoch++
     this.characters.clear()
     for (const entry of this.files.values()) {
@@ -214,9 +218,18 @@ export class FontService {
     this.bindingsChanged()
     if (--entry.refs === 0) this.sources.delete(entry.token)
   }
+  cachedAdvance(character: string, spec: FontSpec): number | undefined {
+    const saved = this.systemFace
+    if (this.disposed || this.raster.busy || !saved || spec.faceIsFileName || spec.face.length > 128 ||
+        character.length !== 1 || !character.charCodeAt(0) || saved.vertical !== spec.verticalFace ||
+        saved.generation !== this.graphics.glyphCacheRevision || saved.resolved.height !== spec.height ||
+        saved.key !== fontKey(spec) || this.mappings.has(saved.key)) return
+    return this.graphics.cachedAdvance?.(character, saved.resolved)
+  }
   private async prepare(spec: FontSpec): Promise<FontSpec> {
     this.check()
-    const epoch = this.cacheEpoch
+    const epoch = this.cacheEpoch, revision = this.measureRevision, requested = spec,
+      generation = this.graphics.glyphCacheRevision
     // Direct file and mapped PRF paths keep their existing preparation. The
     // unqualified CSS generics need no game-family discovery. A real family
     // list can discover packaged faces without a script-side getList call.
@@ -255,7 +268,15 @@ export class FontService {
         ? variants?.reduce((best, face) => (cost(face) < cost(best) ? face : best))
         : undefined
     const resource = spec.faceIsFileName ? await this.wait(Promise.resolve(this.resolve(spec.face))) : named?.resource
-    if (!resource) return spec
+    if (!resource) {
+      // A browser width is keyed by the selected face, which can be a later
+      // family in a game's fallback list. File-backed faces still resolve on
+      // every call. Never publish a selection retired during discovery.
+      if (this.graphics.cachedAdvance && requested.face.length <= 128 && spec.face.length <= 128 &&
+          epoch === this.cacheEpoch && revision === this.measureRevision)
+        this.systemFace = { key: fontKey(requested), resolved: spec, vertical: requested.verticalFace, generation }
+      return spec
+    }
     if (!this.graphics.loadFont) throw new Error('Font file loading requires a font backend')
     const token = resource.cacheToken ?? resource, faceIndex = named?.faceIndex ?? 0
     let entry = [...this.files].find((file) => file.token === token && file.faceIndex === faceIndex)
@@ -596,6 +617,7 @@ export class FontService {
   dispose(): void {
     if (this.disposed) return
     this.disposed = true
+    this.systemFace = undefined
     for (const cancel of this.waiters) cancel()
     this.waiters.clear()
     this.mappings.clear()

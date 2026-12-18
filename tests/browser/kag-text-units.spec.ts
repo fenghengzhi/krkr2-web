@@ -13,6 +13,7 @@ var trainWindow=new Window();trainWindow.caption="Platform";trainWindow.setInner
 var platform=new Layer(trainWindow,null);trainWindow.add(platform);platform.setSize(396,108);
 platform.type=ltOpaque;platform.holdAlpha=false;platform.visible=true;
 var trainReader=new KAGParser(),pageIndex=0,trainStatus="";
+var trainTimer=new Timer(null);trainTimer.interval=0;trainTimer.enabled=true;
 trainReader.debugLevel=tkdlNone;trainReader.ignoreCR=true;trainReader.loadScenario("platform.ks");
 function trainPage(){
  var p=global.trainReader,b=global.platform,face=b.font,base=global.pageIndex*3,ox=8,text="",last=-1;
@@ -35,7 +36,7 @@ function trainPage(){
   if(ox+width>b.width)throw new Exception("Text overflow");
   b.drawText(ox,6+line*31,item.text,0xfff7c0,255,true);
   b.visible=true;
-  ox+=width;text+=item.text;
+  ox+=width;text+=item.text;global.trainTimer.interval=0;
  }
  throw new Exception("Excess platform text");
 }
@@ -105,8 +106,12 @@ for (const backend of ['asyncify', 'jspi'] as const) for (const bytecode of [fal
             if (direct) {
               expect(proof.layers).toBeGreaterThanOrEqual(characters * 2)
               expect(proof.fonts).toBeGreaterThanOrEqual(characters)
-              expect(proof.snapshots).toBeGreaterThanOrEqual(characters * 2)
-            } else expect(proof).toMatchObject({ layers: 0, fonts: 0, snapshots: 0 })
+              // Direct widths consume the same packed snapshot inside WASM.
+              expect(proof.snapshots + proof.widths).toBeGreaterThanOrEqual(characters * 2)
+              expect(proof.widthRequests).toBeGreaterThanOrEqual(characters - 3)
+              expect(proof.widths).toBeGreaterThan(0)
+              expect(proof.timerZeros).toBeGreaterThanOrEqual(characters - 3)
+            } else expect(proof).toMatchObject({ layers: 0, fonts: 0, widthRequests: 0, widths: 0, timerRequests: 0, timerZeros: 0, snapshots: 0 })
             expect(rendered.ink.every(n => n > 30)).toBe(true)
             if (direct) expect(rendered.sha256).toBe(reference[index])
             else reference.push(rendered.sha256)

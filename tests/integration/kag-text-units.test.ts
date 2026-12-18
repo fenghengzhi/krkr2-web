@@ -184,3 +184,95 @@ for (const binary of [false, true]) for (const direct of [false, true]) {
       }
     })
 }
+
+const skipPage = String.raw`
+var tripWindow=new Window(),line=new Layer(tripWindow,null);
+var reader=new KAGParser(),clock=new Timer(null),f=line.font;
+reader.debugLevel=tkdlNone;reader.ignoreCR=true;
+line.setSize(128,24);line.setImageSize(128,24);line.setClip();
+f.height=12;f.face="Absent,serif";clock.interval=0;clock.enabled=true;
+function skipPage(){
+ var p=global.reader,t=global.clock,font=global.f,box=global.line,data=font.__data,sum=0,seen="";
+ p.loadScenario("speed.ks");
+ for(var i=0;i<64;i++){
+  var unit=p.getNextTag();
+  if(unit===void || unit.tagname!="ch")throw new Exception("Missing dialogue");
+  var ch=unit.text;
+  if(i==32)data.height=16;
+  sum+=font.getTextWidth(ch);
+  box.drawText(i,0,ch,0xffffff,255,true);
+  seen+=ch;t.interval=0;
+ }
+ var height=font.getTextHeight("B");
+ t.interval=25;t.interval=0;
+ return [sum,seen,height,p.getNextTag().tagname,int(t.interval),t.enabled].join("|");
+}
+`
+
+for (const binary of [false, true]) for (const direct of [false, true])
+  test(`${variant}/${binary ? 'bytecode' : 'source'}/${direct ? 'direct' : 'ordinary'}: repeated zero waits and resolved widths preserve the fast-forward page`,
+    { timeout: 60000 }, async t => {
+      const counts = { cached: 0, widths: 0, repeated: 0, intervals: 0 }, faces = new Set<string>()
+      const widths = new Map<string, number>(), story = 'AB'.repeat(32)
+      const { session } = await headless({
+        'skip.tjs': skipPage, 'speed.ks': story + '[done]',
+        'startup.tjs': binary
+          ? 'Scripts.compileStorage("skip.tjs","savedata/skip.cjs",false,true,false);Scripts.execStorage("savedata/skip.cjs");'
+          : 'Scripts.execStorage("skip.tjs");',
+      }, {
+        graphics: {
+          async decode() { throw new Error('Unexpected image') },
+          text() { throw new Error('Expected a single glyph') },
+          hasFont(name) { return name === 'serif' },
+          measure(text, font) {
+            faces.add(font.face)
+            const width = text ? font.height + (text === 'B' ? 3 : 1) : 0
+            widths.set([font.face, font.height, text].join('/'), width)
+            return { width, height: font.height, ascent: 0 }
+          },
+          cachedAdvance(ch, font) { return widths.get([font.face, font.height, ch].join('/')) },
+          glyph(_character, font) {
+            return { left: 0, top: 0, width: 1, height: 1, advance: font.height, coverage: new Uint8Array([255]) }
+          },
+        },
+        createRuntime(handler, control, options) {
+          const observe: HostHandler = (operation, args, context) => {
+            if (operation === 'Events.set' && args[1] === 'interval') counts.intervals++
+            if (operation === 'Font.width') counts.widths++
+            return handler(operation, args, context)
+          }
+          observe.immediateState = handler.immediateState
+          observe.immediateInteger = (operation, id, key) => {
+            if (!direct && operation === 'Events.set') return
+            const value = handler.immediateInteger!(operation, id, key)
+            if (operation === 'Events.set' && value === 1) counts.repeated++
+            return value
+          }
+          if (direct) observe.immediateWidth = (...args) => {
+            const width = handler.immediateWidth!(...args)
+            if (width !== undefined) counts.cached++
+            return width
+          }
+          return create(observe, control, options)
+        },
+      })
+      try {
+        await session.start()
+        counts.intervals = counts.widths = counts.cached = counts.repeated = 0
+        const start = performance.now(), value = await session.evaluate('skipPage()')
+        t.diagnostic(JSON.stringify({ variant, binary, direct, ms: performance.now() - start, ...counts }))
+        assert.equal(value, [1024, story, 16, 'done', 0, 1].join('|'))
+        assert.deepEqual([...faces], ['serif'])
+        assert.equal(counts.cached + counts.widths, 64)
+        assert.equal(counts.repeated + counts.intervals, 66)
+        if (direct) {
+          assert(counts.cached >= 56 && counts.widths >= 4)
+          assert(counts.repeated >= 60 && counts.intervals >= 2)
+        } else assert.deepEqual(counts, { cached: 0, widths: 64, repeated: 0, intervals: 66 })
+        assert.equal(session.inspectOwnership().kagOperations, 0)
+      } finally {
+        await session.stop()
+        assert.equal(session.snapshot().handles, 0)
+        assert(Object.values(session.inspectOwnership()).every(value => value === 0))
+      }
+    })

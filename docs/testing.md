@@ -2,6 +2,8 @@
 
 本项目的测试和可执行验证探测统一在 GitHub 托管 runner 上运行。本地只进行开发与代码检查，不运行 Node 测试、Playwright、专项探测或 `npm run check`，也不使用本机 self-hosted runner。
 
+第 277 批在 `game-text-units.tap` 和 `game-text-units-jspi.tap` 对照逐字测量与定时器，浏览器在 `platform-pages` 对比整页像素摘要，在 `original-reading-modes` 对比按 F 前后各项调用计数和到达选项时的状态。待托管验证。[277 验收和第 246 批最终结果](decisions/277-kag-fast-forward-widths-and-timers.md)
+
 第 276 批在原版与 Web 对照 9 组 KAG 日志和解析器行为。查 `kag/comparison.json`、`kag/web-comparison.json` 的 `trace-` 记录、两份 `game-text-units*.tap` 和浏览器渡船短篇的 `ferry-pages`。待托管验证。[276 验收及第 246 批 Firefox 游戏库结果](decisions/276-kag-logging-callbacks.md)
 
 第 275 批在 `game-lettering-and-openings.tap` 与 `video-host-ownership` 检查页面刷新停顿、继续播放、定位和取消。用 `refreshAttempts` 对照实际影片回调和页面刷新。另查 `game-textures-and-cd-loops.tap` 的设备帧和两份 `fade-time-*.json` 的淡出时长。待托管验证。[275 过场刷新与第 246 批新增报告](decisions/275-cutscene-page-refresh.md)

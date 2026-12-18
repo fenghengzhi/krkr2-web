@@ -87,6 +87,9 @@ export interface GraphicsDecoder {
   /** Some system-font backends use a different advance for the drawn glyph
    * than the width reported to the script, particularly for synthetic bold. */
   measure?(text: string, font: FontSpec): { width: number; height: number; ascent?: number; drawAdvance?: number }
+  /** Read only an existing single-unit width for the resolved system face.
+   * No font loading, rasterization, VM entry or state change on this path. */
+  cachedAdvance?(character: string, font: FontSpec): number | undefined
   loadFont?(bytes: Uint8Array): Promise<LoadedFont>
   /** Backends with indexed collection support can use the original bytes. */
   loadFontFace?(bytes: Uint8Array, faceIndex: number): Promise<LoadedFont>

@@ -88,6 +88,12 @@ export class TjsWasmRuntime implements ScriptRuntime {
           key ? runtime.readText(key, sizeOrToken) : sizeOrToken)
         return value !== undefined && Number.isSafeInteger(value) ? value : NaN
       },
+      immediateWidth: (vm, font, character, words, count) => {
+        if (!handler.immediateWidth || !canReadImmediately(vm)) return NaN
+        const data = runtime.scalarDictionary(words, count)
+        const width = handler.immediateWidth(font, String.fromCharCode(character), data)
+        return width !== undefined && Number.isSafeInteger(width) ? width : NaN
+      },
       immediateState: (vm, kind, id) => {
         if (!handler.immediateState || (kind !== 1 && kind !== 2) || !canReadImmediately(vm)) return 0
         const state = handler.immediateState(kind === 1 ? 'Layer.state' : 'Font.state', id)
@@ -659,6 +665,16 @@ export class TjsWasmRuntime implements ScriptRuntime {
     if (identity === 0n) throw new Error('Released TJS object handle')
     return `${this.identity}:${identity}`
   }
+  private scalarDictionary(pointer: number, count: number): ScriptRecord {
+    const entries: Record<string, ScriptValue> = Object.create(null)
+    const words = this.module.HEAPU32, first = pointer >>> 2
+    for (let at = first; at < first + 2 * count; at += 4) {
+      const key = this.readText(words[at]!, words[at + 1]!)
+      const value = words[at + 2]!, length = words[at + 3]!
+      entries[key] = length === 0xffffffff ? BigInt(value | 0) : this.readText(value, length)
+    }
+    return scriptRecord(entries)
+  }
   snapshot(object: ScriptObject): ScriptRecord | ScriptList {
     this.assertObject(object)
     const ancestors = new Set<number>()
@@ -680,16 +696,7 @@ export class TjsWasmRuntime implements ScriptRuntime {
         // no VM calls or callbacks until all keys and values have been copied.
         const packed = kind === 5 && count > 0 && count <= 32 &&
           this.module._krkr_data_scalar_words?.(this.vm, reply)
-        if (packed) {
-          const entries: Record<string, ScriptValue> = Object.create(null)
-          const words = this.module.HEAPU32, first = Number(packed) >>> 2
-          for (let at = first; at < first + 2 * count; at += 4) {
-            const key = this.readText(words[at]!, words[at + 1]!)
-            const value = words[at + 2]!, length = words[at + 3]!
-            entries[key] = length === 0xffffffff ? BigInt(value | 0) : this.readText(value, length)
-          }
-          return scriptRecord(entries)
-        }
+        if (packed) return this.scalarDictionary(Number(packed), count)
         const read = (index: number): ScriptValue => {
           const value = this.readValue(this.call('krkr_reply_arg_at', reply, index), temporary)
           return isScriptObject(value) ? visit(value, depth + 1) : value
