@@ -37,12 +37,16 @@ for (const [name, pressing] of [
   } finally { await session.stop() }
 })
 
-for (const wrapped of [false, true]) test((wrapped ? 'ZIP CUE' : 'ISO') +
+for (const format of ['ISO', 'ZIP CUE', 'nested ZIP CUE']) test(format +
   ' applies chosen XP3 files to the boot drive only and restores them with its save after rebinding', async () => {
-  const { files } = discBootInput(wrapped), image = files.find(file => file.name.endsWith('.iso'))!,
-    medium = wrapped ? 'Media/boot.cue' : image.name, cue = wrapped ? 'Pressing.zip>' + medium : medium,
-    game = wrapped ? input('Pressing.zip', distributionZip(files.map(file => member('Media/' + file.name, file.buffer)))) :
-      input(image.name, image.buffer),
+  const wrapped = format !== 'ISO', nested = format === 'nested ZIP CUE',
+    { files } = discBootInput(wrapped), image = files.find(file => file.name.endsWith('.iso'))!,
+    medium = wrapped ? 'Media/boot.cue' : image.name,
+    distribution = nested ? 'Box.zip>Discs/Pressing.zip' : wrapped ? 'Pressing.zip' : undefined,
+    cue = distribution ? distribution + '>' + medium : medium,
+    pressing = () => distributionZip(files.map(file => member('Media/' + file.name, file.buffer))),
+    game = nested ? input('Box.zip', distributionZip([member('Discs/Pressing.zip', pressing()), member('private.tjs', '42')]))
+      : wrapped ? input('Pressing.zip', pressing()) : input(image.name, image.buffer),
     first = xp3Fixture({ 'lower.tjs': '"first"', 'route.tjs': '"lower"' }).bytes,
     next = xp3Fixture({ 'route.tjs': '"chosen"' }, { compressed: true }).bytes,
     update = distributionZip([member('中文/PATCH2.XP3.002', next.subarray(11)), member('中文/PATCH2.XP3.001', next.subarray(0, 11)),
@@ -60,6 +64,7 @@ for (const wrapped of [false, true]) test((wrapped ? 'ZIP CUE' : 'ISO') +
         outer, step, 'startup.tjs', cddaDiscs)
       const project = mount.project
       assert(project)
+      assert.equal(project.distribution, distribution)
       assert.equal(project.bootDisc, medium)
       assert.deepEqual(project.externalPatches, selected)
       assert.deepEqual(mount.bootPatches?.map(file => file.name).sort(), selected)

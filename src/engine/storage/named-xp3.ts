@@ -36,7 +36,7 @@ export function namedXp3Lookup(entry: string, reader: ArchiveReader, checkpoint:
     return present
   }
 
-  return async (files: readonly Resource[], choice: Selection): Promise<Selection | undefined> => {
+  return async (files: readonly Resource[], choice: Selection, distribution?: string): Promise<Selection | undefined> => {
     const folder = choice.executableDirectory ?? '', wanted = choice.executable && parseStoragePath(choice.executable)
     if (wanted ? !/\.xp3$/i.test(wanted) : choice.mode === 'root' || !entry) return
     const candidates = files.filter(file => !file.aliasOf && !file.name.includes('>') && /\.xp3$/i.test(file.name))
@@ -68,7 +68,11 @@ export function namedXp3Lookup(entry: string, reader: ArchiveReader, checkpoint:
       if (folder && extractStoragePath(file.name).toLowerCase() !== folder.toLowerCase()) continue
       if (files.length > 1 && companion.test(extractStorageName(file.name))) continue
       if (!await containsEntry(file)) continue
-      if (found) throw new Error('多个 XP3 游戏包包含入口脚本，请在“游戏程序名或发行包”指定“' + found.name + '”或“' + file.name + '”。')
+      if (found) {
+        const prefix = distribution ? distribution + '>' : ''
+        throw new Error('多个 XP3 游戏包包含入口脚本，请在“游戏程序名或发行包”指定“' +
+          prefix + found.name + '”或“' + prefix + file.name + '”。')
+      }
       found = file
     }
     return found && root(found)

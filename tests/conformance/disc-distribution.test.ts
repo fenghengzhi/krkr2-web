@@ -58,6 +58,21 @@ for (const binary of [false, true]) test(`a packaged ${binary ? 'CUE in a split 
   const moved = await prepareProject(media, { mode: 'root', ...mount.project! }, reader, checkpoint, 'startup.tjs', [{ drive: 'H', cue: disc }])
   assert.equal(moved.project?.directory, 'file://./h/discgame/data.xp3>')
   assert.equal(await projectIdentity(base, moved.project), await projectIdentity(base, mount.project))
+  // Package the independently authored release without reordering its input
+  // files. Bytecode uses the three physical volumes in reverse order.
+  const boxed = resource('Box.zip', distributionZip(files.map(file => member('Discs/' + file.name, file.buffer))))
+  const distribution = boxed.name + '>Discs/' + outer, cue = distribution + '>' + disc
+  const nested = await prepareProject([boxed], { mode: 'auto' }, reader, checkpoint, 'startup.tjs', [{ drive: 'G', cue }])
+  assert.deepEqual(nested.project, { ...mount.project, distribution })
+  assert.deepEqual((await prepareProject([boxed], { mode: 'auto', executable: cue.toUpperCase() },
+    reader, checkpoint, 'startup.tjs', [{ drive: 'G', cue }])).project, nested.project)
+  const rebound = await prepareProject([boxed], { mode: 'root', ...nested.project! },
+    reader, checkpoint, 'startup.tjs', [{ drive: 'H', cue: disc }])
+  assert.deepEqual(rebound.project, { ...moved.project, distribution })
+  assert.equal(await projectIdentity(base, rebound.project), await projectIdentity(base, nested.project))
+  assert.notEqual(await projectIdentity(base, rebound.project), await projectIdentity(base, moved.project))
+  await assert.rejects(prepareProject([boxed], { mode: 'auto', executable: cue }, reader, checkpoint,
+    'startup.tjs', [{ drive: 'G', cue: boxed.name + '>Other.zip>' + disc }]), /没有绑定/)
   await assert.rejects(prepareProject([], { mode: 'root', ...mount.project! }, reader, checkpoint), /distribution ZIP is missing/)
   await assert.rejects(prepareProject(media, { mode: 'auto', executable: outer + '>Missing.iso' }, reader, checkpoint), /找不到启动光盘/)
   const unbound = await prepareProject(media, { mode: 'collection' }, reader, checkpoint)

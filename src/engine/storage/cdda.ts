@@ -14,6 +14,7 @@ import { TvpError } from '../system/tvp-error.ts'
 import { discAddress, extractStorageName, storageFilePath, toPublicStoragePath } from './public-path.ts'
 import type { AudioResourceSources, AudioSourceLease } from './audio-sources.ts'
 import { StorageResolver } from './resolver.ts'
+import { editionFile } from './distribution-path.ts'
 import type { BootDiscPatches } from './boot-patches.ts'
 import { isZipName } from '../../formats/archive-names.ts'
 
@@ -22,15 +23,20 @@ import { isZipName } from '../../formats/archive-names.ts'
 export function distributionDiscBindings(discs: readonly CddaDisc[] | undefined, distribution: string | undefined) {
   const copied = copyCddaDiscs(discs)
   if (!copied || distribution === undefined) return copied
-  return copied.map((disc) => {
+  return copied.flatMap((disc) => {
     const member = distributionMember(disc.cue, distribution)
-    return member ? { ...disc, cue: toPublicStoragePath(member) } : disc
+    if (member) return [{ ...disc, cue: toPublicStoragePath(member) }]
+    // A fully qualified disc in another edition cannot bind this candidate.
+    // Keep the resulting empty list distinct from automatic drive discovery.
+    return disc.cue.indexOf('>') === disc.cue.lastIndexOf('>') ? [disc] : []
   })
 }
 
 function distributionMember(cue: string, distribution?: string): string | undefined {
   const split = cue.indexOf('>')
   if (!distribution || split < 0) return
+  const edition = editionFile(cue)
+  if (edition) return edition.distribution.toLowerCase() === distribution.toLowerCase() ? edition.member : undefined
   let outer: string
   try { outer = storageFilePath(cue.slice(0, split)) } catch { return }
   if (outer.toLowerCase() !== storageFilePath(distribution).toLowerCase()) return

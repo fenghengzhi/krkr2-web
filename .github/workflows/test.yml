@@ -1397,12 +1397,14 @@ jobs:
             tests/conformance/video-period.test.ts tests/integration/video-frame-cue.test.ts \
             tests/integration/video-frame-update.test.ts tests/integration/video-period.test.ts \
             tests/integration/video-prepare.test.ts | tee out/ci/game-video-layers.tap
-      - name: Check launcher messages, configured XP3 paths and KAG branch restoration
+      - name: Check launcher messages, ZIP editions, configured XP3 paths and KAG branch restoration
         if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
         run: |
           node --import tsx --test --test-concurrency=2 --test-reporter=tap \
             tests/conformance/launcher-map.test.ts tests/conformance/project-config.test.ts \
             tests/conformance/embedded-config.test.ts tests/integration/game-config.test.ts \
+            tests/conformance/nested-distribution.test.ts tests/integration/nested-distribution.test.ts \
+            tests/conformance/registry-configuration.test.ts tests/integration/registry-imports.test.ts \
             tests/integration/launcher-map.test.ts tests/integration/system-messages.test.ts \
             | tee out/ci/game-launcher-map.tap
       - name: Restore multi-volume game saves and check mixed-rate disc audio and mouse capture

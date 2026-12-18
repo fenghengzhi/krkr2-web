@@ -6,6 +6,8 @@
 
 当前已跑通真实 TJS 脚本、异步资源读取、XP3/ZIP、图层/像素、浏览器文字、KAGParser、输入/焦点/模态、计时调度、菜单、Wave/MIDI 声音和 MP4 视频。图形部分包含 26 种像素运算、子树透明度、三种内置转场、截图/缩放/仿射、BMP/PNG/TLG 存档与图像缓存；原有 KAG 已跑通对话/选择、历史记录、转场、缩略图保存和刷新读档。**完整图形与系统 API、流式媒体、旧视频编码及商业游戏兼容仍未完成。** 详细行为与限制见 [当前兼容范围](docs/compatibility/current.md)。
 
+第 247 批支持从 ZIP 合集里选择一个游戏 ZIP，记住版本并分别保存进度。自动识别最多进入一层内包。新行为待托管验证。[247 合集启动、光盘和读档](docs/decisions/247-zip-game-editions.md)
+
 第 246 批调整 MIDI 静音、恢复和循环的采样时点，增加在不同输出采样率下保存和重开章节的检查。另修订字体、绘图和光盘验收，新增原版菜单释放对照。改动待托管验证。[246 配乐与章节读档](docs/decisions/246-midi-clocks-and-object-release.md)
 
 第 245 批增加独立 2336 字节扇区的 Video CD 影片读取，可从游戏目录或 XP3 打开。播放、跳转和失败后重新打开待托管验证。[245 影片读取和光盘对照](docs/decisions/245-standalone-video-cd.md)
@@ -266,6 +268,8 @@ Layer 与 Font 已分开管理原生生命周期：图层树使用弱关系，ch
 将远程游戏保存到游戏库时，如果中途断线，可重新打开页面并点游戏库里的“继续下载”。播放器会重新打开支持范围读取的来源，确认文件版本，校验磁盘上已保存的块，再下载剩余部分。含本地文件的游戏需重新选择同组文件后再保存。[下载恢复与版本校验](docs/decisions/154-remote-downloads-script-cursor-and-background-audio.md) · [大型游戏包的日期校验](docs/decisions/185-dated-game-downloads-and-playback.md)
 
 打开含 XP3、补丁和散装资源的 ZIP 发行包时，先在“游戏位置”选择“自动识别游戏目录或 ZIP 发行包”，再选择单个 ZIP 或填写远程链接。游戏库会记住包内的游戏目录。[ZIP 发行包的使用范围与验收](docs/decisions/134-zip-distributions-midi-and-game-playback.md)
+
+如果下载的 ZIP 合集中有多个游戏 ZIP，可在“游戏程序名或发行包”填写 `Box.zip>Versions/Full.zip`。内包是分卷时填写拼接后的文件名。要指定其中的主包可填写 `Box.zip>Versions/Full.zip>Game/Novel.xp3`。存入游戏库后，每个版本按自己的路径重开。
 
 如果游戏主包叫 `Novel.xp3`，可在自动识别模式直接打开。合集里有多个主包时，在“游戏程序名或发行包”填写要玩的路径，例如 `Game.zip>Release/Novel.xp3`。补丁和存档会跟随选定的游戏目录。[按 XP3 项目启动](docs/decisions/206-named-xp3-and-fragmented-movies.md)
 

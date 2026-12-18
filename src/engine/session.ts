@@ -34,6 +34,7 @@ import {
 import { StorageResolver } from './storage/resolver.ts'
 import { DropStorage } from './storage/drop.ts'
 import { copyGameProject, registryResourceFile, type GameProject } from './storage/project.ts'
+import { editionFile } from './storage/distribution-path.ts'
 import { legacyNameEncoding, type LegacyNameEncoding } from '../formats/text/legacy-names.ts'
 import { zipNameEncoding, type ZipNameEncoding } from '../formats/zip/names.ts'
 import { CddaDiscs, discNameDecoder } from './storage/cdda.ts'
@@ -4432,16 +4433,18 @@ export class EngineSession {
   private async loadRegistry(name: string): Promise<GameRegistry> {
     // The player chose one imported file. A script's AutoPath or a save
     // sharing its basename cannot silently supply a different registry.
-    const path = parseStoragePath(name), delimiter = path.indexOf('>'),
+    const edition = editionFile(name), distribution = this.project?.distribution
+    if (edition && edition.distribution.toLowerCase() !== distribution?.toLowerCase())
+      throw new TvpError('TVPCannotOpenStorage', [name], 'Registry export belongs to a different game edition: ' + name)
+    const path = edition?.member ?? parseStoragePath(name), delimiter = path.indexOf('>'),
       root = delimiter < 0 ? path : path.slice(0, delimiter),
       installed = await this.storage.findAsync(root)
     this.control.check()
     // Existing exact game addresses win, including an archive whose requested
     // member is missing or invalid. Do not replace that failure from a sibling.
     // The selected distribution itself has already been expanded at mount.
-    const distribution = this.project?.distribution
     const file = installed ? delimiter < 0 ? installed : await this.storage.findAsync(path)
-      : delimiter >= 0 && distribution && root.toLowerCase() === distribution.toLowerCase()
+      : edition ? undefined : delimiter >= 0 && distribution && root.toLowerCase() === distribution.toLowerCase()
         ? await this.storage.findAsync(path.slice(delimiter + 1))
         : await this.registryImports?.findAsync(path)
     if (!file) throw new TvpError('TVPCannotOpenStorage', [name], 'Registry export not found: ' + name)

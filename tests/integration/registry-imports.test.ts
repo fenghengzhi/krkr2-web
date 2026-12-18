@@ -72,6 +72,30 @@ for (const binary of [false, true]) test(`${binary ? 'compiled' : 'source'} game
   }
 })
 
+test('a registry qualified by the selected ZIP edition never falls through to a sibling package or loose export', async t => {
+  const reader = createSessionArchiveReader()
+  t.after(() => reader.dispose())
+  const startup = 'System.exitOnNoWindowStartup=false;var editionValue=' + query + ';'
+  const release = (value: number) => distributionZip([member('Game/startup.tjs', startup), member('Game/settings.reg', reg(value))])
+  const files = [input('Box.zip', distributionZip([member('Full.zip', release(7)), member('Trial.zip', release(3)),
+    member('Game/settings.reg', reg(8))])), input('Game/settings.reg', reg(99)), input('Game/loose.reg', reg(88))]
+  for (const registryFile of ['Box.zip>Full.zip>Game/settings.reg', 'Box.zip>Trial.zip>Game/settings.reg', 'Box.zip>Full.zip>Game/loose.reg']) {
+    const initial = await prepareProject(files, { mode: 'auto', executable: 'Box.zip>Full.zip', registryFile }, reader, check)
+    const prepared = await prepareProject([...files].reverse(), { mode: 'root', ...initial.project!, registryFile }, reader, check)
+    assert.deepEqual(prepared.project, initial.project)
+    assert.deepEqual(prepared.discImports?.map(file => file.name), ['Game/loose.reg', 'Game/settings.reg'])
+    const { session } = await headless({}, { project: prepared.project, registryFile,
+      discImports: { resources: prepared.discImports!, archives: reader } })
+    try {
+      session.mount(prepared.resources)
+      if (registryFile === 'Box.zip>Full.zip>Game/settings.reg') {
+        await session.start()
+        assert.equal(await session.evaluate('editionValue'), '7')
+      } else await assert.rejects(session.start(), (error: unknown) => error instanceof Error && error.message.includes(registryFile))
+    } finally { await session.stop() }
+  }
+})
+
 test('a selected registry XP3 keeps native game priority and does not select a non-game ZIP', async () => {
   for (const nativeGame of [false, true]) {
     const entries: Record<string, string | Uint8Array> = { 'Prefs/settings.reg': reg(7) }
