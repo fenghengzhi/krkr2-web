@@ -53,6 +53,7 @@ function maskOpen(index){
 }
 function maskNext(){
  global.maskSelection++;if(maskSelection>=maskNames.count)global.maskSelection=0;
+ Debug.message("mask-changing:"+maskSelection+":"+maskLabels);
  maskOpen(maskSelection);Debug.message("mask-selected:"+maskSelection+":"+maskNames[maskSelection]);
 }
 function maskMenu(){

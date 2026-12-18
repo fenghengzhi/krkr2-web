@@ -240,17 +240,17 @@ test('an earliest-position seek still requires a newly submitted first sample an
   const timeline: VideoTimeline = { times: [1000 / 6, 250, 1000 / 3], duration: 1000,
     frameDuration: 1000 / 12, videoStreams: 1, audioStreams: 2 },
     position = videoSeekTime(seekable([[1 / 6, 1]]), 0) * 1000,
-    target: ClockPresentationTarget = {
-      contains: (time) => videoReportedFrameAt(timeline, time) === 0,
-      exact: (time) => videoPresentedFrameAt(timeline, time) === 0,
-    }, f = fixture(false, undefined, target, position)
+    target = frameRetryTarget(timeline, position), f = fixture(false, undefined, target, position)
   try {
     f.seeked()
     f.fire({ mediaTime: 0.166667, presentedFrames: 7 })
     f.fire({ mediaTime: 0.25, presentedFrames: 8 })
+    f.fire({ mediaTime: 0.166667, presentedFrames: 8 })
+    f.fire({ mediaTime: 0.166667, presentedFrames: 9, presentationTime: NaN })
+    f.fire({ mediaTime: 0.166667, presentedFrames: 10, presentationTime: -1 })
     await Promise.resolve()
     assert.equal(f.outcome, 'pending', 'Neither an old counter nor the next sample proves the requested first frame')
-    f.fire({ mediaTime: 0.166667, presentedFrames: 8 })
+    f.fire({ mediaTime: 0.166667, presentedFrames: 11, presentationTime: 0 })
     await f.pending
     assert.deepEqual(f.observed, [0.166667])
     assert.equal(f.state.currentTime, 1 / 6)

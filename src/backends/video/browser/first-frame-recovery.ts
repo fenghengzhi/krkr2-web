@@ -1,5 +1,6 @@
 import type { VideoTimeline } from '../../../engine/ports/video.ts'
 import { videoFrameAt, videoPresentedFrameAt, videoSampleStarted } from '../../../engine/media/video-time.ts'
+import { matchesVideoClock } from './clock-seek.ts'
 
 type StartupVideo = Pick<HTMLVideoElement, 'paused' | 'ended' | 'muted' | 'readyState' | 'play' | 'pause' |
   'getVideoPlaybackQuality'> & Pick<EventTarget, 'addEventListener' | 'removeEventListener'>
@@ -180,10 +181,11 @@ export function firstFrameRecoveryExcursion(video: Pick<HTMLMediaElement, 'curre
  * stopped clock. Subscribe before stopping it and wait for the actual pause
  * event, so recovery and track handoff never reuse an earlier cached clock. */
 export function pauseVideoForClock(video: EventTarget & { readonly paused: boolean },
-  signal: AbortSignal, options: { stop(): void; schedule(callback: () => void, delay: number): () => void }): Promise<void> {
+  signal: AbortSignal, options: { stop(): void; schedule(callback: () => void, delay: number): () => void;
+    confirm?(): Promise<void> }): Promise<void> {
   return new Promise((resolve, reject) => {
     const alreadyPaused = video.paused
-    let settled = false, stopped = false, observed = false, cancelTimeout = () => {}
+    let settled = false, stopped = false, observed = false, confirming = false, cancelTimeout = () => {}
     const done = (error?: unknown) => {
       if (settled) return
       settled = true
@@ -192,11 +194,14 @@ export function pauseVideoForClock(video: EventTarget & { readonly paused: boole
       signal.removeEventListener('abort', cancel)
       error === undefined ? resolve() : reject(error)
     }, complete = () => {
-      if (!stopped || settled) return
+      if (!stopped || settled || confirming) return
       if (signal.aborted) cancel()
       else if (alreadyPaused || observed) {
-        if (!video.paused) done(new Error('Video pause did not stop playback'))
-        else done()
+        if (!video.paused) return done(new Error('Video pause did not stop playback'))
+        if (alreadyPaused || !options.confirm) return done()
+        confirming = true
+        try { void options.confirm().then(() => done(), done) }
+        catch (error) { done(error) }
       }
     }, paused = () => { observed = true; complete() },
       cancel = () => done(new Error('Video pause cancelled'))
@@ -216,6 +221,53 @@ export function pauseVideoForClock(video: EventTarget & { readonly paused: boole
   })
 }
 
+type PauseSchedule = (callback: () => void, delay: number) => () => void
+
+/** WebKit can publish a second media clock after dispatching pause.
+ * Restore the event clock only when both readings identify the same
+ * indexed picture in a continuous seekable range. A different picture
+ * must keep its own real stopped position. Never seek across an edit. */
+export async function confirmPlaybackClock(
+  video: Pick<HTMLVideoElement, 'paused' | 'currentTime' | 'readyState' | 'seeking' | 'duration' | 'ended' |
+    'seekable' | 'error'>,
+  timeline: VideoTimeline | undefined, signal: AbortSignal, schedule: PauseSchedule,
+  restore: (seconds: number) => Promise<void>,
+): Promise<void> {
+  const frozen = video.currentTime, position = frozen * 1000
+  if (!timeline || video.ended || video.seeking || video.readyState < 2 || video.error ||
+      !(frozen > 0 && frozen < video.duration && position < timeline.duration)) return
+  const frame = videoFrameAt(timeline, position), start = timeline.times[frame],
+    end = timeline.times[frame + 1] ?? timeline.duration
+  if (!(start >= 0 && start + .001 < position && position < end - .001) ||
+      videoPresentedFrameAt(timeline, start) !== frame) return
+  const check = () => {
+    if (signal.aborted) throw new Error('Video pause cancelled')
+    if (!video.paused || video.error) throw new Error('Video pause did not stop playback')
+  }
+  check()
+  // Keep the shared pause and its deadline active across the platform's
+  // queued clock update. No animation callback is required on a hidden page.
+  await new Promise<void>(resolve => {
+    const finish = () => { signal.removeEventListener('abort', cancel); resolve() }
+    const cancel = () => { clear(); finish() }
+    const clear = schedule(finish, 32)
+    signal.addEventListener('abort', cancel, { once: true })
+  })
+  check()
+  const later = video.currentTime
+  if (video.ended || video.seeking || video.readyState < 2 || matchesVideoClock(later, position) ||
+      !(later > frozen && later < video.duration && later * 1000 < end - .001)) return
+  const ranges = video.seekable
+  for (let i = 0; i < ranges.length; i++) {
+    if (!(ranges.start(i) <= frozen && later <= ranges.end(i))) continue
+    await restore(frozen)
+    check()
+    if (video.seeking || video.readyState < 2 || !matchesVideoClock(video.currentTime, position))
+      throw new Error('Video decoder did not restore the pause event clock')
+    return
+  }
+}
+
 /** The committed decoder owns its pause event, even if the track change
  * that requested it is withdrawn before the browser dispatches it. */
 export class VideoPlaybackPause {
@@ -223,7 +275,7 @@ export class VideoPlaybackPause {
   get pending(): Promise<void> | undefined { return this.wait }
 
   start(video: EventTarget & { readonly paused: boolean; pause(): void }, lifetime: AbortSignal,
-    schedule: (callback: () => void, delay: number) => () => void, handoff?: AbortSignal): Promise<void> {
+    schedule: PauseSchedule, handoff?: AbortSignal, confirm?: (signal: AbortSignal) => Promise<void>): Promise<void> {
     if (this.wait) return this.wait
     const controller = new AbortController()
     const close = () => controller.abort()
@@ -237,8 +289,10 @@ export class VideoPlaybackPause {
     }
     if (lifetime.aborted) close()
     else lifetime.addEventListener('abort', close, { once: true })
-    const wait = pauseVideoForClock(video, controller.signal, { stop: () => video.pause(), schedule })
+    const wait = pauseVideoForClock(video, controller.signal, { stop: () => video.pause(), schedule,
+      confirm: confirm && (() => confirm(controller.signal)) })
       .finally(() => {
+        close()
         lifetime.removeEventListener('abort', close)
         handoff?.removeEventListener('abort', withdraw)
         if (this.wait === wait) this.wait = undefined

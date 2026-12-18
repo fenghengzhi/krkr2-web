@@ -10,6 +10,42 @@ if (variant !== 'asyncify' && variant !== 'jspi') throw new Error('Unexpected te
 const create = await loadHeadlessRuntime(variant)
 for (const binary of [false, true]) {
   const mode = variant + (binary ? '/bytecode' : '/source')
+  test(mode + ': only an empty issued checkpoint can return synchronously, and only after deferred writes', async () => {
+    const trace: string[] = []
+    const handler: HostHandler = (operation, args) => {
+      if (operation === 'Storage.validateTextWrite') return { kind: 'value', value: args[0] }
+      if (operation === 'Storage.writeText') {
+        trace.push('write')
+        return { kind: 'value', value: undefined }
+      }
+      assert.equal(operation, 'Checkpoint.enter')
+      trace.push('ordinary-' + args[0])
+      return { kind: 'value', value: 1n }
+    }
+    handler.immediateInteger = (operation, id, key) => {
+      trace.push([operation, id, key].join('/'))
+      if (id === 3) return
+      if (id === 4) throw new Error('Decline before consuming the token')
+      return id === 5 ? 1 : 0
+    }
+    const vm = await create(handler, new ExecutionControl(), { debugMode: false })
+    const source = `
+var list=["one"];list.save("checkpoint.txt");
+var values=[__host("Checkpoint.enter",1),__host("Checkpoint.enter",2),
+ __host("Checkpoint.enter",3),__host("Checkpoint.enter",4),__host("Checkpoint.enter",5),
+ __host("Checkpoint.enter",0),__host("Checkpoint.enter",-1),__host("Checkpoint.enter","6"),
+ __host("Checkpoint.enter",0x100000001),__host("Checkpoint.enter",7,0)];
+`
+    try {
+      const input = binary ? await vm.compile(source, 'checkpoint.tjs') : source
+      await vm.execute(input, 'checkpoint.tjs')
+      assert.equal(await vm.execute('values.join("|")', 'result.tjs', true), '1|0|1|1|1|1|1|1|1|1')
+      assert.deepEqual(trace, ['write', 'ordinary-1', 'Checkpoint.enter/2/0', 'Checkpoint.enter/3/0', 'ordinary-3',
+        'Checkpoint.enter/4/0', 'ordinary-4', 'Checkpoint.enter/5/0', 'ordinary-5', 'ordinary-0', 'ordinary--1',
+        'ordinary-6', 'ordinary-4294967297', 'ordinary-7'])
+    } finally { vm.dispose() }
+  })
+
   test(mode + ': integer reads never cross an unsettled write or an object conversion', async () => {
     const calls: string[] = [], control = new ExecutionControl()
     let release!: () => void, started!: () => void

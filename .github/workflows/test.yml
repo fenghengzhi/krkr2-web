@@ -1615,6 +1615,13 @@ jobs:
             tests/integration/sound-lifetime.test.ts tests/integration/session-checkpoints.test.ts \
             tests/integration/video-checkpoints.test.ts tests/conformance/legacy-video-port.test.ts \
             | tee out/ci/game-event-cleanup.tap
+      - name: Check JSPI label delivery while a player changes the music
+        if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
+        env:
+          KRKR_WAVE_VARIANT: jspi
+        run: |
+          node --experimental-wasm-jspi --import tsx --test --test-reporter=tap \
+            tests/integration/wave-label-burst.test.ts | tee out/ci/game-wave-labels-jspi.tap
       - name: Verify primary ISO code pages and chapters across a disc change
         if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
         run: |

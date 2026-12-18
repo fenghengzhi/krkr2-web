@@ -852,6 +852,13 @@ export class EngineSession {
         return true
       }
       handler.immediateInteger = (operation, id, key) => {
+        if (operation === 'Checkpoint.enter' && key === 0) {
+          // The native fast path has already checked the release queues.
+          // Do not call inspect() or otherwise reenter Wasm from here.
+          const checkpoint = this.checkpoints.get(id)
+          if (checkpoint?.phase === 'issued' && this.finishEmptyCheckpoint(checkpoint)) return 0
+          return
+        }
         if (operation === 'Events.set' && key === 0) return this.events?.repeatZeroInterval(id)
         if ((operation === 'KAG.step' && typeof key === 'number') ||
             (operation === 'KAG.get' && typeof key === 'string'))
@@ -2614,6 +2621,14 @@ export class EngineSession {
     }
     this.parkCheckpoint(checkpoint)
   }
+  private finishEmptyCheckpoint(checkpoint: SessionCheckpoint): boolean {
+    // A click admitted during a Wave label burst can belong to the next
+    // round. An earlier input can also be waiting for this round's paint.
+    // Neither is work owned by this individual label's continuation.
+    if (checkpoint.tail || checkpoint.receipts.length || this.inputControllers.ownershipPending ||
+        this.sounds?.needsCloseCheckpoint || this.videos?.needsCloseCheckpoint) return false
+    return this.checkpoints.delete(checkpoint.id)
+  }
   private async checkpointHost(
     operation: string,
     args: ScriptValue[],
@@ -2658,15 +2673,7 @@ export class EngineSession {
         this.parkCheckpoint(checkpoint)
         return { kind: 'value', value: 0n }
       }
-      // A short SLI loop can post hundreds of labels per second. Keep the
-      // native continuation above for every event (it can run finalizers).
-      // Once inside, skip the empty input pumps and publish/commit round trips
-      // only if there is no receipt, transfer or media cleanup left to settle.
-      if (!checkpoint.tail && !this.eventReceipts.size && !this.inputControllers.ownershipPending &&
-          !this.sounds?.needsCloseCheckpoint && !this.videos?.needsCloseCheckpoint) {
-        this.checkpoints.delete(id)
-        return { kind: 'value', value: 0n }
-      }
+      if (this.finishEmptyCheckpoint(checkpoint)) return { kind: 'value', value: 0n }
       return { kind: 'value', value: 1n }
     }
     if (operation === 'Checkpoint.ownership')

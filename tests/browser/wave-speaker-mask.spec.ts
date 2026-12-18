@@ -10,6 +10,7 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
   test(`${backend}/${binary ? 'bytecode' : 'source'}: surround music buttons keep center dialogue balanced, distinguish back speakers and omit the LFE plane`, async ({ page }, info) => {
     test.setTimeout(90000)
     const failures: unknown[] = [], errors: string[] = [], observations: unknown[] = []
+    const selections: { index: number; before: number; selected?: number; labelsAtClick?: number }[] = []
     let deliveredEvents = 0, deliveredLabels = 0
     const recordEvents = (output: CapturedPhaseAudio) => {
       const range = output.eventRange
@@ -59,18 +60,25 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
       ])
       await expect(page.getByText('mask-menu-ready', { exact: true })).toBeVisible(); await expect(canvas).toBeVisible()
       await canvas.evaluate(node => {
-        const presses: { type: string; x: number; y: number; trusted: boolean }[] = []
+        const presses: { type: string; x: number; y: number; trusted: boolean; at: number }[] = []
         Reflect.set(window, 'speakerPresses', presses)
         for (const type of ['pointerdown', 'pointerup'])
           node.addEventListener(type, event => {
             if (event instanceof PointerEvent && presses.length < 64)
-              presses.push({ type, x: event.offsetX, y: event.offsetY, trusted: event.isTrusted })
+              presses.push({ type, x: event.offsetX, y: event.offsetY, trusted: event.isTrusted, at: performance.now() })
           }, { capture: true, passive: true })
       })
       await enableGameSound(page)
       for (const [index, entry] of waveMaskCases.entries()) {
+        const step: (typeof selections)[number] = { index, before: await page.evaluate(() => performance.now()) }
+        selections.push(step)
         await click(38)
         await expect(page.getByText(`mask-selected:${index}:${entry.name}`, { exact: true })).toBeVisible()
+        step.selected = await page.evaluate(() => performance.now())
+        const changing = page.getByText(new RegExp(`^mask-changing:${index}:\\d+$`))
+        await expect(changing).toHaveCount(1)
+        step.labelsAtClick = Number((await changing.innerText()).split(':')[2])
+        if (index === 1) expect(step.labelsAtClick).toBeGreaterThan(0)
         await evaluate(page, 'maskMusic.channels+"|"+maskMusic.status', `${entry.row.length}|play`)
         if (!capturing) { await openPhaseCapture(page); capturing = true }
         const capture = async (label: string) => {
@@ -121,7 +129,7 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
       expect(gaps.transfers.every(row => row.end <= deliveredEvents)).toBe(true)
       await expect(page.locator('#logs .error')).toHaveCount(0); expect(errors).toEqual([])
     } catch (error) { failures.push(error) }
-    try { await info.attach('wave-mask-observations', { body: JSON.stringify({ observations, errors, deliveredEvents, deliveredLabels, gapTransfers: gaps.transfers,
+    try { await info.attach('wave-mask-observations', { body: JSON.stringify({ observations, errors, selections, deliveredEvents, deliveredLabels, gapTransfers: gaps.transfers,
       presses: await page.evaluate(() => Reflect.get(window, 'speakerPresses')),
       logs: await page.locator('#logs').innerText() }, null, 2), contentType: 'application/json' }) }
     catch (error) { failures.push(error) }

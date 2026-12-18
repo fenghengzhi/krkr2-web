@@ -405,6 +405,19 @@ bool repeatedTimerZero(Vm* vm, const ttstr& name, tTJSVariant** args) {
     krkr_vm_check_cancellation();
     return true;
 }
+// Enter the native continuation for every event. Its empty case can
+// finish here only after the preceding host call's release drain. The
+// session consumes the issued token on success and never on a miss.
+bool emptyCheckpoint(Vm* vm, const ttstr& name, tTJSVariant& token, tTJSVariant* result) {
+    if(token.Type() != tvtInteger) return false;
+    const auto id = token.AsInteger();
+    if(id <= 0 || id > 0x7fffffff || !canReadImmediately(vm)) return false;
+    if(dispatch_integer(vm, name.c_str(), name.GetLen(), static_cast<int>(id), nullptr, 0) != 0)
+        return false;
+    krkr_vm_check_cancellation();
+    if(result) *result = static_cast<tjs_int>(0);
+    return true;
+}
 EM_ASYNC_JS(Reply*, dispatch_host_raw, (Vm* vm, const tjs_char* name, unsigned length, int count, tTJSVariant** args), {
     try { return await Module['hostCall'](vm, name, length, count, args); }
     catch(error) {
@@ -850,6 +863,8 @@ public:
             if(immediateLayerId(vm, *args[1], result)) return TJS_S_OK;
         }
         if(count == 2 && immediateState(vm, name, *args[1], result)) return TJS_S_OK;
+        if(count == 2 && name == u"Checkpoint.enter" && emptyCheckpoint(vm, name, *args[1], result))
+            return TJS_S_OK;
         if(count == 3 && immediateInteger(vm, name, *args[1], *args[2], result)) return TJS_S_OK;
         if(count == 4 && name == u"Events.set" && repeatedTimerZero(vm, name, args)) {
             if(result) result->Clear();

@@ -27,12 +27,13 @@ import { VideoSampleHistory, videoSeekTime, frozenSeekTime, matchesVideoClock, v
   type ClockPresentationTarget, type ClockPresentationRecovery } from './clock-seek.ts'
 import { VideoPeriod } from '../../../engine/media/video-period.ts'
 import { canRetainOpeningPicture, canRetainSelectedOpening, firstFrameRecoveryExcursion, firstFrameRecoveryPosition,
-  holdInitialVideoClock, pauseVideoForClock, recoverVideoFirstFrame, VideoPlaybackPause,
+  holdInitialVideoClock, pauseVideoForClock, confirmPlaybackClock, recoverVideoFirstFrame, VideoPlaybackPause,
   watchSilentProgress, type SilentProgress } from './first-frame-recovery.ts'
 import { LayerReadback, layerReadbackIsEarly } from './layer-readback.ts'
 import { PresentationRefresh } from './presentation-refresh.ts'
 import { confirmedHeldOpening, watchHeldOpening, type HeldOpening } from './held-opening.ts'
-import { coverPausedVideo, pausedOpeningPosition, pausedSeekLeadIn, replayPausedSample, seekPausedOpening } from './paused-seek.ts'
+import { canReplayLayerZero, coverPausedVideo, pausedOpeningPosition, pausedSeekLeadIn, replayPausedSample, seekAddressedOpening,
+  seekPausedOpening } from './paused-seek.ts'
 import {
   createVideoMixingSurface,
   releaseVideoMixingSurface,
@@ -152,8 +153,12 @@ export class WebVideoHost {
     this.applyPause()
   }
   private pausePlayback(movie: Movie, stage?: VideoStage): Promise<void> {
-    return movie.playbackPause.start(movie.element, movie.abort.signal,
-      (callback, delay) => this.timeouts.start(delay, callback), stage?.abort.signal)
+    const schedule = (callback: () => void, delay: number) => this.timeouts.start(delay, callback)
+    return movie.playbackPause.start(movie.element, movie.abort.signal, schedule, stage?.abort.signal,
+      signal => confirmPlaybackClock(movie.element, movie.timeline, signal, schedule, seconds => {
+        this.current(movie)
+        return this.seekSeconds(movie, seconds, { exact: true, signal })
+      }))
   }
   private applyPause(): void {
     const movies = new Set(this.movies.values())
@@ -883,11 +888,12 @@ export class WebVideoHost {
         ? { timeline: movie.timeline, previousTime: movie.presentedTime, seenSamples: movie.seenSamples }
         : undefined, target, recovery, () => movie.refresh.watch(movie.element))
   }
-  private seekOpeningEdit(movie: Movie, position: number) {
+  private seekOpeningEdit(movie: Movie, position: number, firstAddress = false) {
     const { element: video, timeline, epoch } = movie
     if (!timeline || movie.privateDecoder || movie.switching || movie.status === 'play' || video.error) return
     const middle = pausedOpeningPosition(video, timeline, position)
-    if (middle === undefined) return
+    if (middle === undefined && !(firstAddress && video.paused && !video.seeking && video.readyState >= 2 &&
+        movie.presentedTime !== undefined && videoPresentedFrameAt(timeline, movie.presentedTime) === 0)) return
     const width = video.videoWidth, height = video.videoHeight, layer = movie.settings.mode === 1,
       reserved = width * height * 4 * (layer ? 2 : 3)
     if (!width || !height || width > 4096 || height > 4096 ||
@@ -904,13 +910,18 @@ export class WebVideoHost {
       if (controller.signal.aborted || movie.privateSeek !== marker || video.videoWidth !== width || video.videoHeight !== height)
         throw new Error('Video opening seek was cancelled or superseded')
     }
-    const result = seekPausedOpening(video, {
-      position, middle, timeline, previousFrames: movie.presentedFrames ?? 0, signal: controller.signal, current,
-      seek: time => this.seekSeconds(movie, time / 1000, { resolvedTarget: true, signal: controller.signal }),
+    const options = {
+      position, timeline, previousFrames: movie.presentedFrames ?? 0, signal: controller.signal, current,
+      seek: (time: number) => this.seekSeconds(movie, time / 1000, { resolvedTarget: true, signal: controller.signal }),
       capture: () => this.decodedPixels(movie, true).data,
-      scheduleRetry: retry => this.timeouts.start(1000, retry),
       watchRefresh: () => movie.refresh.watch(video),
-    }).then(({ metadata, pixels }) => {
+    }
+    const request = middle === undefined
+      ? seekAddressedOpening(video, { ...options, history: movie.seenSamples,
+          canVisit: () => !this.isPaused && video.isConnected && video.ownerDocument.visibilityState === 'visible',
+          schedule: (retry, delay = 1000) => this.timeouts.start(delay, retry) })
+      : seekPausedOpening(video, { ...options, middle, scheduleRetry: retry => this.timeouts.start(1000, retry) })
+    const result = request.then(({ metadata, pixels }) => {
       current()
       this.observePresentation(movie, metadata)
       // Deliver the exact second readback, without drawing an unverified
@@ -951,7 +962,8 @@ export class WebVideoHost {
     // behind the Layer. The two readbacks must still match after restoring
     // the script clock. A language switch always uses its outgoing picture.
     const useInterval = !target.truncatedFrame && (hidden || target.interiorClock === position)
-    const start = pausedSeekLeadIn(video, timeline, position, useInterval, selection?.retainedTime)
+    const start = !selection && movie.settings.mode === 1 && position === 0 && canReplayLayerZero(video, timeline)
+      ? 0 : pausedSeekLeadIn(video, timeline, position, useInterval, selection?.retainedTime)
     if (start === undefined) return
     const width = video.videoWidth, height = video.videoHeight, reserved = width * height * 4 * (hidden ? 2 : 3)
     if (!width || !height || width > 4096 || height > 4096 ||
@@ -1009,13 +1021,19 @@ export class WebVideoHost {
     } catch (error) { restore(); throw error }
   }
   private async seekPresented(movie: Movie, position: number, frameSeek = false, opening?: ClockPresentationTarget): Promise<Pixels | undefined> {
-    const epoch = movie.epoch
+    const epoch = movie.epoch, requested = position
     position = await this.seekTarget(movie, position / 1000, true) * 1000
     this.current(movie, epoch)
-    const edit = this.seekOpeningEdit(movie, position)
+    // SetFrame(0) can move a preloaded decoder from zero to a positive
+    // seekable start. Require a new submission of picture zero there.
+    // An exact indexed first PTS can be backdated by the compositor.
+    const timeline = movie.timeline!, firstAddress = frameSeek && requested === 0 && position > 0 &&
+      movie.element.currentTime === 0 && videoPresentedFrameAt(timeline, position) === 0
+    const edit = this.seekOpeningEdit(movie, position, firstAddress)
     if (edit) return edit
-    const timeline = movie.timeline!, target = opening ?? (frameSeek
-      ? frameRetryTarget(timeline, position, movie.settings.mode === 1) : positionPresentationTarget(timeline, position)),
+    const target = opening ?? (frameSeek
+        ? frameRetryTarget(timeline, position, movie.settings.mode === 1 && !firstAddress)
+        : positionPresentationTarget(timeline, position)),
       privateSeek = { epoch, position }
     // A Layer can seek away immediately behind its two existing images.
     // Visible modes first retry in place, then cover the decoder before
@@ -1046,7 +1064,7 @@ export class WebVideoHost {
     // Recovery also checks the sample when the clock is strictly inside it.
     try {
       await this.seekClockPresented(movie, position, () => this.current(movie, epoch), undefined,
-        frameSeek ? undefined : target, true, recovery)
+        frameSeek && !firstAddress ? undefined : target, true, recovery)
     } finally {
       if (movie.privateSeek === privateSeek) movie.privateSeek = undefined
     }
@@ -1431,7 +1449,9 @@ export class WebVideoHost {
           // decoder to a different, really presented sample before returning;
           // neither this image nor its zero-gain audio is exposed to the game.
           await this.seekClockPresented(movie, excursion.position, () => this.stageCurrent(stage), undefined,
-            privateSampleTarget(element, timeline, excursion.frame, scheduleRetry))
+            privateSampleTarget(element, timeline, excursion.frame, scheduleRetry, {
+              history: movie.seenSamples, schedule: (retry, delay = 100) => this.timeouts.start(delay, retry),
+            }))
         }
         const openingPosition = firstFrameRecoveryPosition(element, timeline, restoreTime)
         const address = restoreTime === undefined ? undefined : videoSeekTime(element, restoreTime)

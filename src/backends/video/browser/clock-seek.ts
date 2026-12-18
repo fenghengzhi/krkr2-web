@@ -159,11 +159,19 @@ export interface ClockPresentationTarget {
   truncatedFrame?: boolean
   /** A completed Prepare may still show a later picture at clock zero. */
   refreshPaused?: boolean
+  /** An exact frame request cannot reuse the counter of a rejected neighbour. */
+  requireNewCounter?: boolean
   /** Only for an unpublished intermediate seek. The caller restores the
    * game's clock separately, after this particular picture is proven. */
   privateRetry?: {
     schedule(retry: () => void): () => void
     address(position: number): number | undefined
+    previous?: {
+      timeline: VideoTimeline
+      history: VideoSampleHistory
+      schedule: ClockPresentationRecovery['schedule']
+      address(position: number, interior: number): number | undefined
+    }
   }
 }
 
@@ -177,7 +185,7 @@ export function privateSampleAddress(
   const first = timeline.times[frame], next = timeline.times[frame + 1] ?? timeline.duration
   if (!video.paused || video.seeking || video.error || video.readyState < 2 ||
       !Number.isFinite(video.duration) || !Number.isFinite(video.currentTime) || !Number.isFinite(position) ||
-      Math.abs(video.currentTime * 1000 - position) > .001 ||
+      !matchesVideoClock(video.currentTime, position) ||
       first === undefined || first < 0 || !Number.isFinite(timeline.duration) ||
       !(first <= position && position < next && next <= timeline.duration) ||
       videoPresentedFrameAt(timeline, first) !== frame || videoReportedFrameAt(timeline, position) !== frame) return
@@ -195,7 +203,8 @@ export function privateSampleAddress(
 }
 
 export function privateSampleTarget(video: HTMLVideoElement, timeline: VideoTimeline, frame: number,
-  schedule?: (retry: () => void) => () => void): ClockPresentationTarget {
+  schedule?: (retry: () => void) => () => void,
+  visit?: { history: VideoSampleHistory; schedule: ClockPresentationRecovery['schedule'] }): ClockPresentationTarget {
   return {
     contains: time => videoReportedFrameAt(timeline, time) === frame,
     exact: time => videoPresentedFrameAt(timeline, time) === frame,
@@ -203,6 +212,21 @@ export function privateSampleTarget(video: HTMLVideoElement, timeline: VideoTime
       schedule,
       address: position => video.isConnected && video.ownerDocument.visibilityState === 'visible'
         ? privateSampleAddress(video, timeline, frame, position) : undefined,
+      // Some paused decoders do not resubmit when moving within one
+      // picture. A private intermediate sample may leave it once before
+      // retrying. Never bridge two independently addressable ranges.
+      previous: visit && frame > 0 ? { ...visit, timeline,
+        address: (position, interior) => {
+          const previous = timeline.times[frame - 1], ranges = video.seekable
+          if (!(previous >= 0 && previous + .001 < timeline.times[frame]!) ||
+              videoPresentedFrameAt(timeline, previous) !== frame - 1) return
+          for (let i = 0; i < ranges.length; i++) {
+            const from = ranges.start(i) * 1000, to = ranges.end(i) * 1000
+            if (from >= 0 && from <= previous && Number.isFinite(to) && Math.max(position, interior) <= to)
+              return previous
+          }
+        },
+      } : undefined,
     },
   }
 }
@@ -345,7 +369,7 @@ export function frameRetryTarget(timeline: VideoTimeline, position: number, laye
   const sample = videoPresentedFrameAt(timeline, position)
   if (sample === undefined) return positionPresentationTarget(timeline, position)
   const exact = (time: number) => videoPresentedFrameAt(timeline, time) === sample
-  return { exact, contains: exact }
+  return { exact, contains: exact, requireNewCounter: true }
 }
 
 /** SetFrame addresses the average frame clock, so the browser can submit a
@@ -428,11 +452,13 @@ export function waitForClockPresentation(
             const expected = target ?? (constrained ? recovery : undefined)
             // An adjacent picture or a private excursion can arrive late.
             // Its counter cannot also prove the requested sample.
-            const counterBefore = constrained || target?.privateRetry ? highestCounter : previousFrames
+            const counterBefore = constrained || target?.privateRetry || target?.requireNewCounter
+              ? highestCounter : previousFrames
             if (Number.isSafeInteger(metadata.presentedFrames))
               highestCounter = Math.max(highestCounter, metadata.presentedFrames)
             if ((expected && !expected.contains(mediaTime)) || (!attempt && recovery?.departed?.(mediaTime)) ||
                 !Number.isSafeInteger(metadata.presentedFrames) || metadata.presentedFrames <= counterBefore ||
+                (target?.requireNewCounter && (!Number.isFinite(metadata.presentationTime) || metadata.presentationTime < 0)) ||
                 ((!Number.isFinite(metadata.presentationTime) || metadata.presentationTime < startedAt) &&
                  !target?.exact(mediaTime) &&
                  !(source && hasClockAlignedPresentation(source, position, video.currentTime,
@@ -534,6 +560,10 @@ export function waitForClockPresentation(
         // The intermediate clock may move, but the sample identity, highest
         // observed counter and original deadline remain unchanged.
         if (!target?.contains(interior)) throw new Error('Private seek left its sample')
+        const previous = target.privateRetry?.previous
+        const neighbour = previous?.address(position, interior)
+        if (previous && neighbour !== undefined)
+          await visit(neighbour, previous, previous.schedule)
         position = interior
       } else if (!repeat) {
         if (recovery?.excursion) await visit(alternate, recovery.excursion, recovery.schedule)

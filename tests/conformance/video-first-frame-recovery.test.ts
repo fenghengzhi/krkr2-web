@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { canRetainOpeningPicture, canRetainSelectedOpening, firstFrameRecoveryExcursion, firstFrameRecoveryPosition,
-  holdInitialVideoClock, pauseVideoForClock, recoverVideoFirstFrame, VideoPlaybackPause, watchSilentProgress,
+  holdInitialVideoClock, pauseVideoForClock, confirmPlaybackClock, recoverVideoFirstFrame, VideoPlaybackPause, watchSilentProgress,
   type SilentProgress } from '../../src/backends/video/browser/first-frame-recovery.ts'
 import type { VideoTimeline } from '../../src/engine/ports/video.ts'
 
@@ -458,6 +458,77 @@ test('warmup pause cancellation, missing events and synchronous cleanup errors r
     video.dispatchEvent(new Event('pause'))
   }
 })
+
+test('pause, Stop and language handoff share one settled WebKit clock without seeking across a picture or a gap',
+  { timeout: 10000 }, async () => {
+    const timeline: VideoTimeline = { times: Array.from({ length: 72 }, (_, i) => i * 1000 / 12),
+      frameDuration: 1000 / 12, duration: 6000, videoStreams: 1, audioStreams: 2 }
+    const frozen = 2.1477752503333414, later = 2.1539101666666642
+    for (const mode of ['stable', 'rounding', 'forward', 'backward', 'next', 'gap', 'ended', 'drift',
+      'close', 'deadline', 'withdraw', 'close-during-seek', 'resume'] as const) {
+      const lifetime = new AbortController(), handoff = new AbortController(), owner = new VideoPlaybackPause()
+      const tasks = new Map<number, () => void>(), writes: number[] = []
+      let calls = 0, confirmed = 0, finished = false, complete!: () => void
+      const schedule = (fn: () => void, delay: number) => {
+        assert(!tasks.has(delay))
+        tasks.set(delay, fn)
+        return () => { tasks.delete(delay) }
+      }
+      const video = Object.assign(new EventTarget(), {
+        paused: false, seeking: false, currentTime: 2.0265743753333636, duration: 6, readyState: 4,
+        ended: false, error: null, pause() { calls++; this.paused = true },
+        seekable: { length: mode === 'gap' ? 2 : 1, start: (i: number) => i === 0 ? 0 : 2.153,
+          end: (i: number) => mode === 'gap' && i === 0 ? 2.15 : 6 },
+      })
+      const pause = () => owner.start(video, lifetime.signal, schedule, handoff.signal, signal => {
+        confirmed++
+        return confirmPlaybackClock(video, timeline, signal, schedule, async seconds => {
+          writes.push(seconds)
+          await new Promise<void>(resolve => { complete = resolve })
+          if (!signal.aborted && mode !== 'drift') video.currentTime = seconds
+        })
+      })
+      const work = pause()
+      const observed = work.finally(() => { finished = true })
+      const failure = mode === 'close' || mode === 'close-during-seek' ? /cancelled/ :
+        mode === 'deadline' ? /timed out/ : mode === 'resume' ? /did not stop/ :
+        mode === 'drift' ? /did not restore/ : undefined
+      const outcome = failure ? assert.rejects(observed, failure) : observed
+      assert.equal(confirmed, 0)
+      video.currentTime = frozen
+      video.dispatchEvent(new Event('pause'))
+      assert.deepEqual([...tasks.keys()], [15000, 32])
+      if (mode === 'withdraw') handoff.abort()
+      assert.equal(pause(), work)
+      video.dispatchEvent(new Event('pause'))
+      assert.equal(confirmed, 1)
+      const late = tasks.get(32)!
+      video.currentTime = mode === 'stable' ? frozen : mode === 'rounding' ? frozen + .0000005 :
+        mode === 'backward' ? 2.138 : mode === 'next' ? 2.17 : later
+      if (mode === 'ended') video.ended = true
+      if (mode === 'resume') video.paused = false
+      if (mode === 'deadline') tasks.get(15000)!()
+      else if (mode === 'close') lifetime.abort()
+      else { tasks.delete(32); late() }
+      await Promise.resolve()
+      const corrected = ['forward', 'withdraw', 'close-during-seek', 'drift'].includes(mode)
+      if (corrected) {
+        assert.equal(finished, false)
+        assert.equal(owner.pending, work)
+        assert.equal(writes.length, 1)
+        if (mode === 'close-during-seek') lifetime.abort()
+        complete()
+      }
+      await outcome
+      late()
+      await Promise.resolve()
+      assert.deepEqual(writes, corrected ? [frozen] : [], mode)
+      if (corrected) assert.equal(video.currentTime, failure ? later : frozen)
+      assert.equal(calls, 1)
+      assert.equal(tasks.size, 0)
+      assert.equal(owner.pending, undefined)
+    }
+  })
 
 function playbackPauseFixture() {
   class Video extends EventTarget {

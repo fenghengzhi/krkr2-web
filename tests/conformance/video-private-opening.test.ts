@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { privateSampleAddress, privateSampleTarget, waitForClockPresentation } from '../../src/backends/video/browser/clock-seek.ts'
-import { pausedSeekLeadIn, replayPausedSample, seekPausedOpening } from '../../src/backends/video/browser/paused-seek.ts'
+import { privateSampleAddress, privateSampleTarget, VideoSampleHistory, waitForClockPresentation } from '../../src/backends/video/browser/clock-seek.ts'
+import { pausedSeekLeadIn, replayPausedSample, seekAddressedOpening, seekPausedOpening } from '../../src/backends/video/browser/paused-seek.ts'
 import type { VideoTimeline } from '../../src/engine/ports/video.ts'
 
 // WebKit VC-1 in Tests 331. The audio begins at zero, picture 0 at 40 ms.
@@ -32,11 +32,12 @@ test('only a paused private address with a unique frame and continuous seekable 
   assert.equal(privateSampleAddress(stopped, timeline, 0, 80), undefined)
 })
 
-function decoder() {
+function decoder(visit = false) {
   const abort = new AbortController(), pending = new Map<number, VideoFrameRequestCallback>()
   const writes: number[] = [], observed: number[] = []
   let handle = 0, watching = 0, schedules = 0
-  const alarms: { retry?: () => void; expire?: () => void } = {}
+  const alarms: { retry?: () => void; expire?: () => void; neighbour?: () => void } = {}
+  const history = new VideoSampleHistory(timeline.times.length)
   const state = { ...stopped, isConnected: true, ownerDocument: { visibilityState: 'visible' },
     requestVideoFrameCallback(callback: VideoFrameRequestCallback) { pending.set(++handle, callback); return handle },
     cancelVideoFrameCallback(id: number) { pending.delete(id) },
@@ -64,16 +65,73 @@ function decoder() {
   const wait = () => waitForClockPresentation(video, 80, 1, abort.signal, () => {}, seek, (expired) => {
     alarms.expire = expired
     return () => { delete alarms.expire }
-  }, sample => observed.push(sample.mediaTime), undefined, privateSampleTarget(video, timeline, 1, schedule), undefined, watch)
+  }, sample => observed.push(sample.mediaTime), undefined, privateSampleTarget(video, timeline, 1, schedule, visit ? {
+    history,
+    schedule(callback, delay) {
+      assert.equal(delay, 100)
+      alarms.neighbour = callback
+      return () => { delete alarms.neighbour }
+    },
+  } : undefined), undefined, watch)
   const released = () => {
     assert.equal(pending.size, 0)
     assert.equal(watching, 0)
     assert.equal(schedules, 1)
     assert.equal(alarms.retry, undefined)
     assert.equal(alarms.expire, undefined)
+    assert.equal(alarms.neighbour, undefined)
   }
-  return { abort, alarms, observed, pending, schedule, seek, state, take, video, wait, watch, writes, released }
+  return { abort, alarms, history, observed, pending, schedule, seek, state, take, video, wait, watch, writes, released }
 }
+
+test('private preroll can visit the previous picture once and still needs a new submission of its target', async () => {
+  for (const mode of ['submitted', 'missing', 'gap'] as const) {
+    const f = decoder(true)
+    if (mode === 'gap') f.state.seekable = { length: 2, start: (i = 0) => i ? .075 : 0, end: (i = 0) => i ? 4.02 : .06 }
+    const done = f.wait()
+    await tick()
+    const expire = f.alarms.expire
+    f.alarms.retry!()
+    await tick()
+    if (mode !== 'gap') {
+      assert.deepEqual(f.writes, [80, 40])
+      if (mode === 'submitted') f.take()(.04, 5)
+      else f.alarms.neighbour!()
+      await tick()
+    }
+    assert.equal(f.history.has(0), mode === 'submitted')
+    assert.deepEqual(f.writes, mode === 'gap' ? [80, 100] : [80, 40, 100])
+    assert.equal(f.alarms.expire, expire)
+    if (mode === 'submitted') f.take()(.08, 5)
+    f.take()(.04, 6)
+    f.take()(.08, 6)
+    assert.deepEqual(f.observed, [])
+    f.take()(.08, 7)
+    await done
+    assert.deepEqual(f.observed, [.08])
+    f.released()
+  }
+})
+
+test('cancelling or timing out on the previous picture retires its timer and prevents a return seek', async () => {
+  for (const cancel of [false, true]) {
+    const f = decoder(true), done = f.wait()
+    await tick()
+    f.alarms.retry!()
+    await tick()
+    const late = f.alarms.neighbour!, callback = f.pending.values().next().value!
+    const result = assert.rejects(done, cancel ? /cancelled/ : /timed out/)
+    if (cancel) f.abort.abort()
+    else f.alarms.expire!()
+    await result
+    late()
+    callback(performance.now(), { mediaTime: .04, presentedFrames: 9 } as VideoFrameCallbackMetadata)
+    await tick()
+    assert.deepEqual(f.observed, [])
+    assert.deepEqual(f.writes, [80, 40])
+    f.released()
+  }
+})
 
 test('stalled VC-1 preroll re-arms before the intermediate seek, ignores old pictures and keeps one deadline', async () => {
   const f = decoder(), done = f.wait()
@@ -122,6 +180,56 @@ test('private opening retry never outlives the owner, moves a hidden decoder or 
       assert.deepEqual(f.observed, [])
       assert.deepEqual(f.writes, mode === 'hide' || mode === 'detach' ? [80] : [80, 100])
     }
+    f.released()
+  }
+})
+
+test('explicit frame zero after a language switch must restore the retained picture at its first address', async () => {
+  for (const mode of ['first', 'visit', 'gap', 'hidden', 'cancel', 'changed'] as const) {
+    const f = decoder()
+    f.state.currentTime = 0
+    f.state.seekable = { length: mode === 'gap' ? 2 : 1, start: (i = 0) => i ? .08 : .04,
+      end: (i = 0) => !i && mode === 'gap' ? .06 : 4.02 }
+    let reads = 0
+    const done = seekAddressedOpening(f.video, {
+      timeline, history: f.history, previousFrames: 7, position: 40, signal: f.abort.signal,
+      current() {}, seek: f.seek, watchRefresh: f.watch, canVisit: () => mode !== 'hidden',
+      capture() { return Uint8Array.of(9, 4, 3, ++reads === 2 && mode === 'changed' ? 254 : 255) },
+      schedule(callback, delay) {
+        if (delay === undefined) return f.schedule(callback)
+        assert.equal(delay, 100)
+        f.alarms.neighbour = callback
+        return () => { delete f.alarms.neighbour }
+      },
+    })
+    await tick()
+    assert.deepEqual(f.writes, [40])
+    if (mode !== 'first') {
+      f.alarms.retry!()
+      await tick()
+      if (mode === 'gap' || mode === 'hidden' || mode === 'cancel') {
+        const result = assert.rejects(done, /cancelled/)
+        f.abort.abort()
+        await result
+        assert.deepEqual(f.writes, mode === 'cancel' ? [40, 80] : [40])
+        assert.equal(reads, 1)
+        f.released()
+        continue
+      }
+      assert.deepEqual(f.writes, [40, 80])
+      f.take()(.08, 9)
+      await tick()
+      assert.deepEqual(f.writes, [40, 80, 40])
+      f.take()(.04, 9)
+    }
+    f.take()(.08, 10)
+    f.take()(.04, 10)
+    assert.equal(reads, 1)
+    f.take()(.04, 11)
+    if (mode === 'changed') await assert.rejects(done, /changed the retained opening/)
+    else assert.equal((await done).metadata.presentedFrames, 11)
+    assert.equal(f.state.currentTime, .04)
+    assert.equal(reads, 2)
     f.released()
   }
 })

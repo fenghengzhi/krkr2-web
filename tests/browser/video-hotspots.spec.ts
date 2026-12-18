@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs'
 import { gzipSync } from 'node:zlib'
 import { test, expect, observeVideoFrames } from '../helpers/video-presentation-browser.ts'
 import { installHandoffReadbacks, type ProbeWindow } from '../helpers/video-handoff-capture.ts'
+import { installVideoAudioProbe, observeVideoMedia } from '../helpers/video-audio-probe.ts'
 import { evaluate } from '../helpers/browser-expression.ts'
 import { pointerPixel } from '../helpers/pointer-pixel.ts'
 import { videoHotspotPlanes, videoHotspotSource } from '../helpers/video-hotspots.ts'
@@ -11,6 +12,7 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
     test.setTimeout(120000)
     const failures: unknown[] = [], errors: string[] = [], readings: unknown[] = []
     page.on('pageerror', (error) => errors.push(error.message))
+    await installVideoAudioProbe(page)
     await observeVideoFrames(page, { passive: true }); await installHandoffReadbacks(page)
     await page.goto(`/?backend=${backend}`)
     test.skip(backend === 'jspi' && !await page.evaluate(() => 'Suspending' in WebAssembly), 'JSPI unavailable')
@@ -86,7 +88,7 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
     try {
       await info.attach('movie-choice-readbacks.json.gz', { body: gzipSync(JSON.stringify(readings)), contentType: 'application/gzip' })
       await info.attach('movie-choice-observations', { body: JSON.stringify({ errors,
-        logs: await page.locator('#logs').innerText(), source: videoHotspotSource,
+        logs: await page.locator('#logs').innerText(), source: videoHotspotSource, media: await observeVideoMedia(page),
         scope: 'Real source/bytecode video playback, pause, frame seek and full-loop replay; physical clicks test two independent province regions and their transparent exterior. Both whole Layer images are compared with independent settled decoder pixels, including pixels outside each retained drawing clip.' }), contentType: 'application/json' })
     } catch (error) { failures.push(error) }
     try {

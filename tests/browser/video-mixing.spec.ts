@@ -112,6 +112,18 @@ async function pixels(
 ) {
   // Locator screenshots wait for the visible container's layout to be stable.
   const png = await container.screenshot()
+  // Record the actual decoder separately from the screenshot taken above.
+  // An opaque mixing rectangle can hide a stale background submission.
+  const decoder = await container.locator('video').evaluateAll(nodes => nodes.map(node => {
+    const video = node as HTMLVideoElement
+    const { videoWidth: width, videoHeight: height } = video
+    const sample = { time: video.currentTime, paused: video.paused, seeking: video.seeking, ready: video.readyState,
+      submitted: video.dataset.presentedTime, count: video.dataset.presentedFrames, opacity: video.style.opacity }
+    if (!width || !height || video.readyState < 2) return sample
+    const ctx = new OffscreenCanvas(width, height).getContext('2d', { willReadFrequently: true })!
+    ctx.drawImage(video, 0, 0)
+    return { ...sample, center: [...ctx.getImageData(width >> 1, height >> 1, 1, 1).data] }
+  }))
   const actual = await page.evaluate(
     async ({ url, points }) => {
       const bitmap = await createImageBitmap(await (await fetch(url)).blob()),
@@ -137,7 +149,7 @@ async function pixels(
   )
   await test.info().attach(label, { body: png, contentType: 'image/png' })
   await test.info().attach(label + '-pixels', {
-    body: JSON.stringify({ width, height, samples, actual }),
+    body: JSON.stringify({ width, height, samples, actual, decoder }),
     contentType: 'application/json',
   })
   for (let i = 0; i < samples.length; i++) {

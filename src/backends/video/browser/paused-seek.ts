@@ -1,7 +1,8 @@
 import type { VideoTimeline } from '../../../engine/ports/video.ts'
 import { videoFrameAt, videoPresentedFrameAt } from '../../../engine/media/video-time.ts'
 import { pauseVideoForClock } from './first-frame-recovery.ts'
-import { privateSampleTarget, truncatedFramePair, waitForClockPresentation } from './clock-seek.ts'
+import { frameRetryTarget, matchesVideoClock, privateSampleTarget, truncatedFramePair, waitForClockPresentation,
+  type ClockPresentationRecovery, type VideoSampleHistory } from './clock-seek.ts'
 import { layerReadbackIsEarly } from './layer-readback.ts'
 
 /** An audio lead-in has an addressable clock but no picture of its own.
@@ -39,6 +40,41 @@ interface OpeningSeek {
   capture(): Uint8Array
   scheduleRetry?(retry: () => void): () => void
   watchRefresh?(): () => void
+}
+
+/** A language switch can retain picture zero at a clock earlier than the
+ * first seekable address. An explicit SetFrame(0) must then move the clock
+ * and submit that same picture. There is no playable lead-in before it. */
+export async function seekAddressedOpening(video: HTMLVideoElement, options: Omit<OpeningSeek, 'middle' | 'scheduleRetry'> & {
+  history: VideoSampleHistory
+  schedule: ClockPresentationRecovery['schedule']
+  canVisit(): boolean
+}) {
+  const { position, timeline, history, previousFrames, signal, current, seek, schedule, capture } = options
+  const before = capture(), target = frameRetryTarget(timeline, position)
+  if (!before.some(value => value !== 0)) throw new Error('Video has no readable retained opening picture')
+  let submitted: VideoFrameCallbackMetadata | undefined
+  await waitForClockPresentation(video, position, previousFrames, signal, current, seek, undefined,
+    metadata => { submitted = metadata }, undefined, target, {
+      schedule, contains: target.contains, excursion: { timeline, history },
+      alternate() {
+        const next = timeline.times[1], ranges = video.seekable
+        if (!options.canVisit() || !video.paused || video.seeking || video.error || video.readyState < 2 ||
+            !matchesVideoClock(video.currentTime, position) || !(next > position + .001 && next < timeline.duration &&
+              next < video.duration * 1000) || videoPresentedFrameAt(timeline, next) !== 1) return
+        for (let i = 0; i < ranges.length; i++) {
+          const start = ranges.start(i), end = ranges.end(i)
+          if (start >= 0 && start <= position / 1000 && Number.isFinite(end) && next / 1000 <= end) return next
+        }
+      },
+    }, options.watchRefresh)
+  current()
+  if (!submitted || !video.paused || video.seeking || video.readyState < 2 || video.error ||
+      !matchesVideoClock(video.currentTime, position)) throw new Error('Video did not present the addressed opening')
+  const pixels = capture()
+  if (pixels.length !== before.length || before.some((value, at) => value !== pixels[at]))
+    throw new Error('Video changed the retained opening picture at the first address')
+  return { metadata: submitted, pixels }
 }
 
 /** The owner holds one deadline and a private clock across all seeks.
@@ -117,6 +153,21 @@ export function pausedSeekLeadIn(
   }
 }
 
+/** Picture zero has no earlier sample. Only a stopped Layer whose first
+ * complete interval is addressable may start a muted replay at zero. */
+export function canReplayLayerZero(
+  video: Pick<HTMLVideoElement, 'currentTime' | 'duration' | 'paused' | 'seeking' | 'readyState' | 'seekable'>,
+  timeline: VideoTimeline,
+): boolean {
+  const next = timeline.times[1]
+  if (timeline.times[0] !== 0 || videoPresentedFrameAt(timeline, 0) !== 0 ||
+      !(next > .001 && next < timeline.duration && next < video.duration * 1000) ||
+      videoPresentedFrameAt(timeline, next) !== 1 || !video.paused || video.seeking ||
+      video.readyState < 2 || video.currentTime !== 0 || !Number.isFinite(video.duration)) return false
+  const ranges = video.seekable
+  return ranges.length > 0 && ranges.start(0) === 0 && Number.isFinite(ranges.end(0)) && next / 1000 <= ranges.end(0)
+}
+
 /** Retain the current visible image in the same plane, below any mixing
  * bitmap. The real video stays connected and continues to receive callbacks.
  * The owner's layout keeps the decoder transparent during resizes. */
@@ -168,7 +219,7 @@ interface SampleReplay {
 export function replayPausedSample(video: HTMLVideoElement, options: SampleReplay) {
   const { signal, position, current, schedule, timeline } = options
   const target = replayFrame(timeline, position, !!options.useInterval, options.retainedTime)
-  let settled = false, suspended = false, stopping = false, generation = 0
+  let settled = false, suspended = false, stopping = false, generation = 0, rewound = false
   let highest = options.previousFrames, handle: number | undefined, cancelLimit = () => {}, cancelRead = () => {}
   let cancelRefresh = () => {}
   const pause = new AbortController()
@@ -221,7 +272,7 @@ export function replayPausedSample(video: HTMLVideoElement, options: SampleRepla
     await options.seek(options.start, pause.signal)
     if (attempt !== generation) return
     current()
-    const startedAt = performance.now()
+    let startedAt = performance.now()
     const copy = (metadata: VideoFrameCallbackMetadata) => {
       if (attempt !== generation) return
       try {
@@ -247,10 +298,20 @@ export function replayPausedSample(video: HTMLVideoElement, options: SampleRepla
           current()
           const fresh = Number.isSafeInteger(metadata.presentedFrames) && metadata.presentedFrames > highest
           if (fresh) highest = metadata.presentedFrames
-          if (fresh && Number.isFinite(metadata.presentationTime) && metadata.presentationTime >= startedAt &&
-              !video.paused && !video.seeking && video.readyState >= 2 && target !== undefined &&
-              videoPresentedFrameAt(timeline, metadata.mediaTime * 1000) === target) {
+          const live = fresh && Number.isFinite(metadata.presentationTime) && metadata.presentationTime >= startedAt &&
+            !video.paused && !video.seeking && video.readyState >= 2
+          const frame = videoPresentedFrameAt(timeline, metadata.mediaTime * 1000)
+          if (live && target !== undefined && frame === target) {
             copy(metadata)
+          } else if (live && !rewound && target === 0 && position === 0 && options.start === 0 &&
+              frame === 1 && video.currentTime * 1000 >= timeline.times[1]!) {
+            // Starting playback may skip the buffer already at clock zero.
+            // Re-arm before rewinding the moving decoder once. This neither
+            // renews the playback limit nor accepts the neighbouring frame.
+            rewound = true
+            startedAt = performance.now()
+            request()
+            void options.seek(0, pause.signal).catch(error => { if (attempt === generation) done(error) })
           } else request()
         } catch (error) { done(error) }
       })
