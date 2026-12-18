@@ -94,6 +94,7 @@ class PhaseCapture extends AudioWorkletProcessor {
   process(inputs, outputs) {
     for (const channel of outputs[0] || []) channel.fill(0);
     if (!this.channels) return true;
+    if (!this.written) this.start = currentFrame;
     const count = Math.min(outputs[0][0].length, this.length - this.written);
     for (let channel = 0; channel < 2; channel++) {
       const input = inputs[0] && inputs[0][channel];

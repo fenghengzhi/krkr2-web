@@ -2,6 +2,8 @@
 
 本项目的测试和可执行验证探测统一在 GitHub 托管 runner 上运行。本地只进行开发与代码检查，不运行 Node 测试、Playwright、专项探测或 `npm run check`，也不使用本机 self-hosted runner。
 
+第 275 批在 `game-lettering-and-openings.tap` 与 `video-host-ownership` 检查页面刷新停顿、继续播放、定位和取消。用 `refreshAttempts` 对照实际影片回调和页面刷新。另查 `game-textures-and-cd-loops.tap` 的设备帧和两份 `fade-time-*.json` 的淡出时长。待托管验证。[275 过场刷新与第 246 批新增报告](decisions/275-cutscene-page-refresh.md)
+
 第 274 批在 Windows 原版和 Web 对照 9 组图层操作，见 `comparison.json` 中的 `layerTransfers`。两种虚拟机另查日志回调和对象释放。浏览器点击切换三张图鉴卡片，逐像素检查整幅画布。待托管验证。[274 验收及第 246 批浏览器结果](decisions/274-layer-transfers.md)
 
 第 273 批在 `game-split-saves-and-disc-audio.tap` 检查按文件导出、改写和容量边界。浏览器记录 `updated-selection.json`、`pending-save.json` 与 `competing-tab.json`。游戏库重开后用 `chapter-99.zip` 和 `chapter-7.json` 分别恢复原版 KAG 章节。待托管验证。[273 验收及第 246 批部分结果](decisions/273-selected-save-export.md)

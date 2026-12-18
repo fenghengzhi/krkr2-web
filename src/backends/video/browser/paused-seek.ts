@@ -37,6 +37,7 @@ interface OpeningSeek {
   current(): void
   seek(milliseconds: number): Promise<void>
   capture(): Uint8Array
+  watchRefresh?(): () => void
 }
 
 /** The owner holds one deadline and a private clock across both seeks.
@@ -56,7 +57,7 @@ export async function seekPausedOpening(video: HTMLVideoElement, options: Openin
     undefined, metadata => { frame.submitted = metadata }, undefined, {
       contains: time => videoReportedFrameAt(timeline, time) === 0,
       exact: time => videoPresentedFrameAt(timeline, time) === 0,
-    })
+    }, undefined, options.watchRefresh)
   stopped(middle)
   if (!frame.submitted) throw new Error('Paused video did not submit the opening picture')
   const before = capture()

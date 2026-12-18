@@ -10,7 +10,7 @@ export interface MixerRequest {
 export type AudioMessage =
   | { type: 'streamRead'; request: PcmReadRequest }
   | { type: 'reply'; serial: number; result?: AudioResult; error?: string
-      /** Inspect replies pair the next device frame and the unrounded
+      /** Inspect, play and fade replies pair the next device frame and the unrounded
        * source position at the same worklet boundary. */
       renderCursor?: { outputFrame: number; sourcePosition: number } }
   | { type: 'event'; event: AudioEvent }

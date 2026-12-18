@@ -254,16 +254,18 @@ export function waitForClockPresentation(
   source?: ClockPresentationSource,
   target?: ClockPresentationTarget,
   recovery?: ClockPresentationRecovery,
+  watchRefresh?: () => () => void,
 ): Promise<void> {
   return new Promise((resolve, reject) => {
     let startedAt = performance.now(), retrying = false, highestCounter = previousFrames
     let settled = false, sought = false, presented = false, callback: number | undefined
-    let cancelTimeout = () => {}, cancelRecovery = () => {}, cancelVisit = () => {}
+    let cancelTimeout = () => {}, cancelRecovery = () => {}, cancelVisit = () => {}, cancelRefresh = () => {}
     let replay: AbortController | undefined
     const done = (error?: unknown) => {
       if (settled) return
       settled = true
       cancelTimeout()
+      cancelRefresh()
       cancelRecovery()
       cancelVisit()
       replay?.abort()
@@ -417,6 +419,12 @@ export function waitForClockPresentation(
       void seek(position).then(() => {
         if (settled) return
         sought = true
+        // Exclude indexing and decoding latency. Only a finished seek
+        // without its accepted picture needs a page refresh check.
+        if (watchRefresh && !presented) {
+          current()
+          cancelRefresh = watchRefresh()
+        }
         if (recovery && !presented)
           cancelRecovery = recovery.schedule(() => { void retry().catch(done) })
         complete()

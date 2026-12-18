@@ -11,6 +11,7 @@ import type { VideoMessage, VideoRequest } from '../../src/protocol/video.ts'
 import { readVideoTimeline } from '../../src/formats/video/mp4.ts'
 import { selectMp4Tracks } from '../../src/formats/video/mp4-audio.ts'
 import { WindowState } from '../../src/engine/scene/window.ts'
+import { holdVideoRefresh } from './held-video-refresh.ts'
 
 export type WebVideoLifetimeCase =
   | 'creation-after-audio'
@@ -47,6 +48,11 @@ export type WebVideoLifetimeCase =
   | 'paused-overlay-recovery'
   | 'paused-layer-playback'
   | 'replace-silent-layer'
+  | 'refresh-open'
+  | 'refresh-seek'
+  | 'refresh-play'
+  | 'refresh-close'
+  | 'refresh-rebuilt-stall'
   | 'refresh-rebuilt-layer'
   | 'close-rebuilt-layer'
   | 'reject-rebuilt-audio'
@@ -102,7 +108,8 @@ export async function exerciseWebVideoLifetime(name: WebVideoLifetimeCase, bytes
     heldReceipts: Array<{ serial: number; event: VideoEvent & { type: 'frame' } }> = []
   const switchEvidence: unknown[] = [],
     playClocks: Array<{ element: HTMLMediaElement; position: number }> = []
-  const refreshRebuilt = name === 'refresh-rebuilt-layer'
+  let refreshBlock: ReturnType<typeof holdVideoRefresh> | undefined
+  const refreshRebuilt = name === 'refresh-rebuilt-layer' || name === 'refresh-rebuilt-stall'
   const rebuilding = name === 'replace-silent-layer' || refreshRebuilt || name === 'close-rebuilt-layer' ||
     name === 'reject-rebuilt-audio' || name === 'rebuilt-deadline'
   const stalled: { element?: HTMLVideoElement; rebuiltAt?: number; mutedClocks: number[] } = { mutedClocks: [] }
@@ -381,6 +388,96 @@ export async function exerciseWebVideoLifetime(name: WebVideoLifetimeCase, bytes
         (await rejected(open())).includes('video-insert-primary'),
         'Cleanup replaced insertion error',
       )
+    } else if (name === 'refresh-play') {
+      const timeline = await readVideoTimeline(bytes)
+      await send({ op: 'open', id: 7, epoch: 1, name: 'numbered.mp4', bytes, timeline,
+        settings: { ...defaultVideoSettings(), mode: 1, visible: true } })
+      const video = node.querySelector('video')!, delivered = deliveredFrames
+      const blocked = refreshBlock = holdVideoRefresh()
+      holdFrames = true
+      await send({ op: 'play', id: 7, epoch: 2 })
+      await until(() => blocked.records.length === 2 && held.size === 1 && video.currentTime > .25)
+      const late = held.values().next().value!
+      check(deliveredFrames === delivered && !blocked.pending && !video.paused && frames.size === 1,
+        'The clock or the independent repaint delivered a game frame')
+      blocked.restore()
+      const paused = await send({ op: 'pause', id: 7, epoch: 3 })
+      blocked.releaseLate()
+      late.callback(late.now, late.metadata)
+      check(paused.snapshot?.status === 'pause' && video.paused && !held.size && !frames.size &&
+        deliveredFrames === delivered, 'Stale refresh resumed paused playback')
+      holdFrames = false
+      await send({ op: 'play', id: 7, epoch: 4 })
+      await until(() => deliveredFrames >= delivered + 2)
+      const stopped = await send({ op: 'stop', id: 7, epoch: 5 })
+      check(stopped.snapshot?.status === 'stop' && video.paused && !frames.size,
+        'Playback after a stalled document did not stop')
+      switchEvidence.push({ phase: name, records: blocked.records, paused: paused.snapshot,
+        stopped: stopped.snapshot, resumedFrames: deliveredFrames - delivered })
+    } else if (name === 'refresh-open' || name === 'refresh-seek' || name === 'refresh-close') {
+      const timeline = await readVideoTimeline(bytes)
+      if (!timeline) throw new Error('Refresh case needs the real numbered movie index')
+      const settings = { ...defaultVideoSettings(), mode: 1 as const, visible: true }
+      const start = () => send({ op: 'open', id: 7, epoch: 1, name: 'numbered.mp4', bytes, timeline, settings })
+      if (name === 'refresh-seek') {
+        await start()
+        await send({ op: 'pause', id: 7, epoch: 1 })
+      }
+      const blocked = refreshBlock = holdVideoRefresh()
+      holdFrames = true
+      const work = name === 'refresh-seek' ? send({ op: 'seek', id: 7, epoch: 2, position: 3000 }) : start()
+      let settled = false
+      void work.then(() => { settled = true }, () => { settled = true })
+      await until(() => blocked.records.length > 0 || settled)
+      const video = [...audio][0] as HTMLVideoElement
+      check(!settled && blocked.records[0]?.event === 'attached' && video.isConnected &&
+        frames.size === 1 && !video.error && video.readyState >= 2 && blocked.pending === 1 &&
+        !document.querySelector('iframe.video-refresh')?.matches(':focus'),
+      'The outstanding picture did not keep ownership of the stalled refresh')
+      if (name === 'refresh-close') {
+        const late = held.values().next().value
+        const failure = rejected(work)
+        await send({ op: 'close', id: 7, epoch: 2 })
+        check((await failure).includes('cancelled'), 'A close with a pending page refresh did not cancel open')
+        late?.callback(late.now, late.metadata)
+        check(!frames.size && !held.size && !video.isConnected && !audio.size && !urls.size,
+          'Closing the stalled page left a live decoder')
+        switchEvidence.push({ phase: name, records: blocked.records })
+      } else {
+        // The child can finish, and the second timer can expire. Neither
+        // may substitute for the video callback held by this fixture.
+        await until(() => (held.size === 1 && blocked.records.length === 2) || settled)
+        check(!settled && blocked.pending === 0 && blocked.late === 1,
+          'A page tick or timer completed a media operation')
+        blocked.restore()
+        blocked.releaseLate()
+        const [id, frame] = [...held.entries()][0]!
+        check(frame.metadata.presentedFrames > 0 && !settled, 'Missing real pending presentation')
+        holdFrames = false
+        frames.delete(id); held.delete(id)
+        frame.callback(frame.now, frame.metadata)
+        const result = await work, position = name === 'refresh-seek' ? 3000 : 0
+        check(result.snapshot?.position === position && video.paused && !video.seeking &&
+          Math.abs(video.currentTime * 1000 - position) <= .001 && !frames.size && !held.size,
+        'A recovered callback changed the frozen clock')
+        let comparedBytes = 0
+        if (name === 'refresh-seek') {
+          const event = result.events.find(value => value.type === 'frame')
+          if (event?.type !== 'frame' || !event.pixels) throw new Error('Missing layer frame')
+          const image = event.pixels
+          const ctx = new OffscreenCanvas(64, 48).getContext('2d', { willReadFrequently: true })!
+          ctx.drawImage(video, 0, 0)
+          const actual = ctx.getImageData(0, 0, 64, 48).data
+          check(Math.abs(frame.metadata.mediaTime - 3) <= .000001 && actual[3] === 255 &&
+            image.data.length === actual.length && actual.every((channel, i) => image.data[i] === channel),
+          'The timed-out page refresh changed the three-second picture')
+          comparedBytes = actual.length
+        }
+        switchEvidence.push({ phase: name, records: blocked.records, submitted: frame.metadata, position, comparedBytes })
+      }
+      blocked.releaseLate()
+      check(blocked.pending === 0 && !document.querySelector('.video-refresh'), 'The page refresh outlived its operation')
+      blocked.restore()
     } else if (rebuilding) {
       const timeline = await readVideoTimeline(bytes)
       if (!timeline || timeline.audioStreams !== 2 || timeline.videoStreams !== 1)
@@ -431,7 +528,14 @@ export async function exerciseWebVideoLifetime(name: WebVideoLifetimeCase, bytes
         const [id, actual] = [...held.entries()][0]!
         switchEvidence.push({ original, clocks: stalled.mutedClocks, stale: stale.metadata, fresh: actual.metadata })
         if (refreshRebuilt) {
+          if (name === 'refresh-rebuilt-stall') refreshBlock = holdVideoRefresh()
           await until(() => refreshed.length > 0 && held.size === 1)
+          if (refreshBlock) {
+            check(refreshBlock.records.length === 2 && !refreshBlock.pending && !settled,
+              'The stalled refresh did not release its child before rearming the decoder')
+            refreshBlock.restore()
+            refreshBlock.releaseLate()
+          }
           const [movingId, moving] = [...held.entries()][0]!
           check(movingId !== id && moving.metadata.mediaTime > 0 &&
             moving.metadata.presentedFrames > actual.metadata.presentedFrames &&
@@ -451,7 +555,7 @@ export async function exerciseWebVideoLifetime(name: WebVideoLifetimeCase, bytes
             before.every((value, i) => value === picture[i]) && picture[3] === 255 &&
             !document.querySelector('.video-presentation-surface'),
           'Moving refresh did not restore the original opening')
-          switchEvidence.push({ refreshed, moving: moving.metadata, comparedBytes: picture.length })
+          switchEvidence.push({ refreshed, moving: moving.metadata, comparedBytes: picture.length, records: refreshBlock?.records })
         } else if (name === 'replace-silent-layer') {
           holdFrames = false
           frames.delete(id); held.delete(id)
@@ -1669,7 +1773,7 @@ export async function exerciseWebVideoLifetime(name: WebVideoLifetimeCase, bytes
     )
     check(
       !node.querySelector('video') && !node.querySelector('.video-plane') &&
-        !document.querySelector('.video-presentation-surface,.video-seek-picture'),
+        !document.querySelector('.video-presentation-surface,.video-seek-picture,.video-refresh'),
       'Video DOM survived cleanup',
     )
     check(observerCloses === 1, 'Video observer did not disconnect once')
@@ -1699,6 +1803,7 @@ export async function exerciseWebVideoLifetime(name: WebVideoLifetimeCase, bytes
     failAudioClose = false
     failAudioConnect = false
     await host?.close().catch(() => {})
+    refreshBlock?.restore()
     document.createElement = originalCreate
     URL.createObjectURL = originalUrl
     URL.revokeObjectURL = originalRevoke

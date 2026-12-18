@@ -52,6 +52,9 @@ test('the real Worklet reports silent output during pause while preserving the m
       settings: defaultSoundSettings(),
     })
     command({ op: 'play', id: 1 })
+    const initial = messages.at(-1)!
+    assert(initial.type === 'reply')
+    assert.equal(initial.renderCursor, undefined, 'No completed output block yet')
     render()
     render()
     assert.equal(stats().at(-1)?.peak, 0.5)
@@ -82,6 +85,21 @@ test('the real Worklet reports silent output during pause while preserving the m
     assert(fractional.type === 'reply')
     assert.equal(fractional.result?.snapshot?.position, 73)
     assert.deepEqual(fractional.renderCursor, { outputFrame: 48000 + 8 * 128, sourcePosition: 73.375 })
+    command({ op: 'stop', id: 1 })
+    command({ op: 'play', id: 1 })
+    const play = messages.at(-1)!
+    assert(play.type === 'reply')
+    assert.deepEqual(play.renderCursor, { outputFrame: 48000 + 8 * 128, sourcePosition: 0 })
+    // Separate play and fade by an entire render block. Only the subsequent
+    // 120 output samples belong to the requested fade.
+    render()
+    command({ op: 'fade', id: 1, target: 0, time: 120, delay: 0 })
+    const fade = messages.at(-1)!
+    assert(fade.type === 'reply')
+    assert.deepEqual(fade.renderCursor, { outputFrame: 48000 + 9 * 128, sourcePosition: 128 })
+    render()
+    assert(left[118]! > 0 && left.slice(119).every(value => value === 0))
+    assert.equal(messages.filter(message => message.type === 'event' && message.event.type === 'fade').length, 1)
   } finally {
     for (const [i, name] of names.entries()) {
       if (previous[i]) Object.defineProperty(globalThis, name, previous[i]!)

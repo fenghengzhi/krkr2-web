@@ -22,7 +22,8 @@ class KrkrMixerProcessor extends AudioWorkletProcessor {
         // Source-seek callers must own the real pending target request before
         // observing a not-ready reply. Other commands keep their ACK order.
         if ((command.op === 'seekSource' || command.op === 'playSource') && result.sourceReady === false) this.readStreams()
-        if (command.op === 'inspect' && this.nextOutputFrame !== undefined) {
+        if ((command.op === 'inspect' || command.op === 'play' || command.op === 'fade') &&
+            this.nextOutputFrame !== undefined) {
           this.send({ type: 'reply', serial, result, renderCursor: {
             outputFrame: this.nextOutputFrame, sourcePosition: this.mixer.sourcePosition(command.id),
           } })

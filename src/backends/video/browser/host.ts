@@ -30,6 +30,7 @@ import { canRetainOpeningPicture, canRetainSelectedOpening, firstFrameRecoveryEx
   holdInitialVideoClock, pauseVideoForClock, recoverVideoFirstFrame, VideoPlaybackPause,
   watchSilentProgress, type SilentProgress } from './first-frame-recovery.ts'
 import { LayerReadback, layerReadbackIsEarly } from './layer-readback.ts'
+import { PresentationRefresh } from './presentation-refresh.ts'
 import { coverPausedVideo, pausedOpeningPosition, pausedSeekLeadIn, replayPausedSample, seekPausedOpening } from './paused-seek.ts'
 import {
   createVideoMixingSurface,
@@ -63,6 +64,8 @@ interface Movie {
   mixerMetadata?: { width: number; height: number; timeline?: VideoTimeline }
   callback?: number
   readback: LayerReadback
+  refresh: PresentationRefresh
+  cancelPlayRefresh?: () => void
   inFlight?: number
   inFlightMode?: VideoSettings['mode']
   frameCallbackDone?: boolean
@@ -149,7 +152,8 @@ export class WebVideoHost {
   private applyPause(): void {
     const movies = new Set(this.movies.values())
     for (const stage of this.stages.values()) if (stage.movie) movies.add(stage.movie)
-    for (const movie of movies)
+    for (const movie of movies) {
+      movie.refresh.setPaused(this.isPaused)
       if (this.isPaused) {
         movie.firstFrameRecovery?.suspend()
         movie.privateDecoder?.suspend?.()
@@ -169,6 +173,7 @@ export class WebVideoHost {
         movie.privateDecoder?.resume?.()
         if (movie.status === 'play') this.play(movie)
       }
+    }
   }
   private nextEvent = 1
   private readonly windows = new Map<number, VideoWindow>()
@@ -589,6 +594,8 @@ export class WebVideoHost {
     }
   }
   private cancelFrame(movie: Movie): void {
+    movie.cancelPlayRefresh?.()
+    movie.cancelPlayRefresh = undefined
     movie.readback.cancel()
     if (movie.callback !== undefined) {
       const callback = movie.callback
@@ -612,6 +619,8 @@ export class WebVideoHost {
       // Neither an earlier epoch nor an earlier Prepare may consume this arm.
       if (movie.callback !== callback) return
       movie.callback = undefined
+      movie.cancelPlayRefresh?.()
+      movie.cancelPlayRefresh = undefined
       if (movie.epoch !== epoch || movie.prepareToken !== prepareToken) { this.arm(movie); return }
       if (movie.disposed || movie.switching || this.isPaused || movie.seeking || movie.status !== 'play') return
       this.observePresentation(movie, metadata)
@@ -704,10 +713,16 @@ export class WebVideoHost {
     if (movie.disposed || movie.switching || movie.playbackPause.pending || movie.loopReload || this.isPaused) return
     const epoch = movie.epoch
     this.arm(movie)
+    const first = movie.callback
     void movie.element.play().then(
       () => {
         if (movie.disposed || epoch !== movie.epoch) return
         movie.blocked = false
+        // A playing handoff can stall the page after the candidate's final
+        // paused frame. Only guard the first outstanding playback request.
+        if (first !== undefined && movie.callback === first && movie.status === 'play' &&
+            !this.isPaused && !movie.switching && !movie.element.paused && !movie.seeking)
+          movie.cancelPlayRefresh ??= movie.refresh.watch(movie.element)
         this.layout()
       },
       (error) => {
@@ -859,7 +874,7 @@ export class WebVideoHost {
       (expired) => this.timeouts.start(15000, expired), (metadata) => this.observePresentation(movie, metadata),
       movie.timeline && movie.presentedTime !== undefined && movie.seenSamples.available
         ? { timeline: movie.timeline, previousTime: movie.presentedTime, seenSamples: movie.seenSamples }
-        : undefined, target, recovery)
+        : undefined, target, recovery, () => movie.refresh.watch(movie.element))
   }
   private seekOpeningEdit(movie: Movie, position: number) {
     const { element: video, timeline, epoch } = movie
@@ -886,6 +901,7 @@ export class WebVideoHost {
       position, middle, timeline, previousFrames: movie.presentedFrames ?? 0, signal: controller.signal, current,
       seek: time => this.seekSeconds(movie, time / 1000, { resolvedTarget: true, signal: controller.signal }),
       capture: () => this.decodedPixels(movie, true).data,
+      watchRefresh: () => movie.refresh.watch(video),
     }).then(({ metadata, pixels }) => {
       current()
       this.observePresentation(movie, metadata)
@@ -1146,6 +1162,7 @@ export class WebVideoHost {
           settled = false
         let callback: number | undefined, registration = 0
         let stopWatching = () => {}, cancelIndexWait = () => {}, holdingInitialClock = false, waitedForOpening = false
+        let cancelRefresh: (() => void) | undefined
         const resumeRecovery = () => movie.firstFrameRecovery?.resume()
         const done = (error?: unknown) => {
           if (settled) return
@@ -1153,7 +1170,7 @@ export class WebVideoHost {
           const failures: unknown[] = error === undefined ? [] : [error]
           let pause: Promise<void> | undefined
           opening.expire = undefined
-          for (const release of [stopWatching, () => cancelIndexWait(),
+          for (const release of [stopWatching, () => cancelIndexWait(), () => cancelRefresh?.(),
             () => { if (callback !== undefined) element.cancelVideoFrameCallback(callback) },
             () => movie.abort.signal.removeEventListener('abort', cancel),
             () => {
@@ -1191,6 +1208,7 @@ export class WebVideoHost {
             try {
               this.observePresentation(movie, metadata)
               presented = true
+              cancelRefresh?.()
               complete()
             } catch (error) { done(error) }
           })
@@ -1242,6 +1260,7 @@ export class WebVideoHost {
           requestPresentation()
           const afterLoad = async (): Promise<void> => {
             if (settled) return
+            if (!presented) cancelRefresh ??= movie.refresh.watch(element)
             // A finite empty-moov file can count the whole initial movie
             // or its leading offset twice. Retry before any startup seek.
             if (!this.fragmentIndexReady(movie)) {
@@ -1305,7 +1324,7 @@ export class WebVideoHost {
                     // once on the moving decoder. Neither the refresh nor the
                     // playback counter can complete the open.
                     const attempt = registration
-                    const paint = window.requestAnimationFrame(() => {
+                    stopWatching = movie.refresh.watch(element, () => {
                       if (!allowed() || attempt !== registration || element.paused || element.ended ||
                           element.error || element.seeking || !element.muted || element.readyState < 2 ||
                           !element.isConnected || element.currentTime < progress.to) return
@@ -1314,7 +1333,6 @@ export class WebVideoHost {
                         requestPresentation()
                       } catch (error) { done(error) }
                     })
-                    stopWatching = () => window.cancelAnimationFrame(paint)
                   })
                 },
                 failed: done,
@@ -1531,6 +1549,7 @@ export class WebVideoHost {
         blocked: false, disposed: false, period: new VideoPeriod(settings.periodEventFrame, stage.previous?.period.past), seeking: false,
         prepareToken: stage.previous?.prepareToken ?? 0,
         hasPlaybackFrame: false, readback: new LayerReadback(window), playbackPause: new VideoPlaybackPause(),
+        refresh: new PresentationRefresh(this.isPaused),
         seenSamples: new VideoSampleHistory(timeline?.times.length ?? 0),
         abort: stage.abort, audio }
       stage.movie = movie
@@ -2050,7 +2069,10 @@ export class WebVideoHost {
       this.current(movie)
       if (command.epoch < movie.epoch) throw new Error('Video operation was superseded')
     }
-    if (movie.epoch !== command.epoch) this.cancelFrame(movie)
+    if (movie.epoch !== command.epoch) {
+      movie.refresh.cancel()
+      this.cancelFrame(movie)
+    }
     movie.epoch = command.epoch
     if (command.op === 'set') {
       const previous = movie
@@ -2178,6 +2200,7 @@ export class WebVideoHost {
       }
     }
     attempt(() => movie.abort.abort())
+    attempt(() => movie.refresh.cancel())
     attempt(() => this.releaseMixing(movie))
     attempt(() => this.cancelFrame(movie))
     attempt(() => {

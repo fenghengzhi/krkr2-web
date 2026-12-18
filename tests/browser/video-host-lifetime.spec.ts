@@ -66,6 +66,11 @@ for (const name of [
   'paused-overlay-recovery',
   'paused-layer-playback',
   'replace-silent-layer',
+  'refresh-open',
+  'refresh-seek',
+  'refresh-play',
+  'refresh-close',
+  'refresh-rebuilt-stall',
   'refresh-rebuilt-layer',
   'close-rebuilt-layer',
   'reject-rebuilt-audio',
@@ -76,7 +81,8 @@ for (const name of [
 ] as const satisfies readonly WebVideoLifetimeCase[])
   test(`browser video resources: ${name}`, async ({ page }) => {
     const durationCase = name.startsWith('fragment-duration-')
-    const rebuild = ['replace-silent-layer', 'refresh-rebuilt-layer', 'close-rebuilt-layer', 'reject-rebuilt-audio', 'rebuilt-deadline'].includes(name)
+    const refreshRebuilt = name === 'refresh-rebuilt-layer' || name === 'refresh-rebuilt-stall'
+    const rebuild = refreshRebuilt || ['replace-silent-layer', 'close-rebuilt-layer', 'reject-rebuilt-audio', 'rebuilt-deadline'].includes(name)
     const returning = name.startsWith('edit-return-'), replay = name === 'switch-replay-audio' || name === 'switch-cancel-replay'
     const errors: string[] = []
     page.on('pageerror', (error) => errors.push(error.message))
@@ -111,7 +117,7 @@ for (const name of [
           : name === 'switch-opening-clock'
           ? resolve('out/verification/video-tracks/numbered-interleaved.mp4')
           : name === 'switch-pause-clock' || name === 'switch-audio-duration' || name === 'switch-opening-audio' || replay ||
-            rebuild || name.startsWith('switch-batch') || name.startsWith('playback-pause-') ||
+            rebuild || name.startsWith('refresh-') || name.startsWith('switch-batch') || name.startsWith('playback-pause-') ||
             name === 'paused-mixer-recovery' || name === 'paused-overlay-recovery' || name === 'paused-layer-playback'
           ? resolve('out/verification/video-tracks/numbered-multitrack.mp4')
           : new URL(name === 'converted-loop-controls' ? '../fixtures/video/colors-sound.mp4' :
@@ -207,11 +213,22 @@ for (const name of [
       expect(result.switchEvidence[0]).toMatchObject({ frame: 36, comparedBytes: 12288,
         position: name === 'paused-layer-playback' ? 3025 : 3000 })
     }
+    const records = ['attached', 'removed'].map(event => ({ event, blank: true, inert: true }))
+    if (name === 'refresh-open' || name === 'refresh-seek' || name === 'refresh-close' || name === 'refresh-play') {
+      expect(result.createdUrls).toBe(1)
+      expect(result.switchEvidence).toMatchObject([{ phase: name, records }])
+      if (name === 'refresh-seek') expect(result.switchEvidence[0]).toMatchObject({ position: 3000, comparedBytes: 12288 })
+      if (name === 'refresh-open') expect(result.switchEvidence[0]).toMatchObject({ position: 0 })
+      if (name === 'refresh-play') expect(result.switchEvidence[0]).toMatchObject({
+        paused: { status: 'pause' }, stopped: { status: 'stop' },
+      })
+    }
     if (rebuild) {
       expect(result.createdUrls).toBe(name === 'reject-rebuilt-audio' ? 2 : 1)
       expect(result.switchEvidence).toHaveLength(name === 'close-rebuilt-layer' || name === 'rebuilt-deadline' ||
-        name === 'refresh-rebuilt-layer' ? 2 : 1)
-      if (name === 'refresh-rebuilt-layer') expect(result.switchEvidence[1]).toMatchObject({
+        refreshRebuilt ? 2 : 1)
+      if (name === 'refresh-rebuilt-stall') expect(result.switchEvidence[1]).toMatchObject({ records })
+      if (refreshRebuilt) expect(result.switchEvidence[1]).toMatchObject({
         comparedBytes: 12288, refreshed: [{ muted: true, paused: false, held: 0 }],
       })
     }

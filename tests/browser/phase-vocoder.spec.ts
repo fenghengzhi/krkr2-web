@@ -15,6 +15,7 @@ import {
   sourceRate,
   loadPhasePcm,
   phaseCommand,
+  beginPhaseFade,
   beginPhaseCapture,
   endPhaseCapture,
   attachPhaseCapture,
@@ -322,15 +323,28 @@ test('release AudioWorklet publishes consumed labels and flushes seek while pres
     const labels = soundEvents(seek).filter(isLabelEvent)
     expect(labels.map((event) => event.label)).toEqual(['after-seek'])
     expect(labels[0]!.snapshot.position).toBeGreaterThanOrEqual(sourceRate * 0.65)
-    const fadeDurations: number[] = []
+    const fadeDurations: number[] = [], outputDurations: number[] = []
     for (const time of [0.5, 1.5]) {
       await loadPhasePcm(page, phaseTone(1), [phaseFilter({ time })])
       await beginPhaseCapture(page, 0.3)
-      await phaseCommand(page, { op: 'play', id: 1 })
-      await phaseCommand(page, { op: 'fade', id: 1, target: 0, time: 120, delay: 0 })
+      const serials = await beginPhaseFade(page)
       const faded = await endPhaseCapture(page)
       await phaseCommand(page, { op: 'stop', id: 1 })
-      const fadedMetrics = await attachPhaseCapture(info, `fade-time-${time}`, faded)
+      const cursor = (serial: number) => faded.events.flatMap(({ message }) =>
+        message.type === 'reply' && message.serial === serial && message.renderCursor ? [message.renderCursor] : [])
+      const play = cursor(serials.playSerial), fade = cursor(serials.fadeSerial)
+      const fadedMetrics = await attachPhaseCapture(info, `fade-time-${time}`, faded, { serials, play, fade })
+      expect(play).toHaveLength(1)
+      expect(fade).toHaveLength(1)
+      expect(play[0]!.outputFrame).toBeGreaterThanOrEqual(faded.startFrame)
+      expect(fade[0]!.outputFrame).toBeGreaterThanOrEqual(play[0]!.outputFrame)
+      expect(faded.endFrame - faded.startFrame).toBe(faded.channels[0]!.length)
+      const last = faded.startFrame + fadedMetrics[0]!.last
+      const audible = (last + 1 - fade[0]!.outputFrame) / faded.sampleRate
+      // The cut happens on a sample boundary. Allow one millisecond for
+      // zero crossings of the recorded 750 Hz tone near that boundary.
+      expect(Math.abs(audible - .12)).toBeLessThan(.001)
+      outputDurations.push(audible)
       expect(fadedMetrics[0]!.peak).toBeGreaterThan(0.02)
       expect(fadedMetrics[0]!.audibleSeconds).toBeGreaterThan(0.05)
       expect(fadedMetrics[0]!.audibleSeconds).toBeLessThan(0.2)
@@ -340,6 +354,7 @@ test('release AudioWorklet publishes consumed labels and flushes seek while pres
       expect(Math.max(...faded.channels[0]!.slice(-1024).map(Math.abs))).toBe(0)
     }
     expect(Math.abs(fadeDurations[0]! - fadeDurations[1]!)).toBeLessThan(0.03)
+    expect(Math.abs(outputDurations[0]! - outputDurations[1]!)).toBeLessThan(.001)
     expect((await phaseCommand(page, { op: 'inspect', id: 1 })).snapshot!.position).toBe(0)
     await phaseCommand(page, { op: 'set', id: 1, property: 'volume', value: 100000 })
     await beginPhaseCapture(page, 0.35)

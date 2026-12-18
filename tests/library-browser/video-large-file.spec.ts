@@ -6,7 +6,7 @@ import { test, expect } from '../helpers/library-browser.ts'
 import { largeVideoGame } from '../helpers/large-video-game.ts'
 import { observeVideoFrames } from '../helpers/video-presentation-browser.ts'
 import { installVideoSourceObservation, observeVideoSources } from '../helpers/video-source-observation.ts'
-import { installVideoSeekRegistrations, observeVideoSeekRegistrations } from '../helpers/video-seek-registration.ts'
+import { checkVideoRefreshCleanup, installVideoSeekRegistrations, observeVideoSeekRegistrations } from '../helpers/video-seek-registration.ts'
 import { installVideoAudioProbe, observeVideoMedia } from '../helpers/video-audio-probe.ts'
 
 test('a saved XP3 plays its 144 MiB cutscene from verified OPFS blocks after refresh', async ({ page }, info) => {
@@ -115,7 +115,8 @@ Debug.message("library-cutscene-menu");
   try {
     if (await page.locator('#stop').isEnabled()) await page.locator('#stop').press('Enter', { timeout: 5000 })
     await expect(page.locator('#status')).toHaveText('待机')
-    await expect(page.locator('video,.video-seek-picture,.video-presentation-surface')).toHaveCount(0)
+    await expect(page.locator('video,.video-seek-picture,.video-presentation-surface,.video-refresh')).toHaveCount(0)
+    checkVideoRefreshCleanup(await observeVideoSeekRegistrations(page))
   } catch (error) { failures.push(error) }
   try { await rm(directory, { recursive: true, force: true }) } catch (error) { failures.push(error) }
   if (failures.length === 1) throw failures[0]

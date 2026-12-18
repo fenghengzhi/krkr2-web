@@ -105,6 +105,17 @@ export async function phaseCommand(page: Page, command: MixerCommand): Promise<A
     command,
   )
 }
+/** Send in port order without inserting a round trip through Playwright.
+ * The worklet can still process audio between these messages. */
+export function beginPhaseFade(page: Page) {
+  return page.evaluate(async () => {
+    const state = (globalThis as PhaseWindow).__phaseCapture!
+    const play = state.send({ op: 'play', id: 1 }), playSerial = state.serial
+    const fade = state.send({ op: 'fade', id: 1, target: 0, time: 120, delay: 0 }), fadeSerial = state.serial
+    await Promise.all([play, fade])
+    return { playSerial, fadeSerial }
+  })
+}
 /** Close replies carry no snapshot. Retire the observer's last play snapshot
  * only after the release mixer itself confirms that this exact id is gone. */
 export async function expectPhaseVoiceClosed(page: Page | Frame, id: number) {

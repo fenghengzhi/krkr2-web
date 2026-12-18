@@ -1396,7 +1396,7 @@ jobs:
             tests/conformance/glyph-resampling.test.ts tests/integration/glyph-resampling.test.ts \
             tests/integration/freetype.test.ts \
             tests/conformance/video-first-frame-recovery.test.ts tests/conformance/video-clock-presentation.test.ts \
-            tests/conformance/video-paused-seek.test.ts \
+            tests/conformance/video-paused-seek.test.ts tests/conformance/video-presentation-refresh.test.ts \
             tests/conformance/video.test.ts | tee out/ci/game-lettering-and-openings.tap
       - name: Check Wave queue settings, branching music and playback seeks
         if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}

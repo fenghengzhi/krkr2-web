@@ -16,6 +16,8 @@ export interface VideoSeekRegistrations {
     callbackNow?: number; currentTime?: number; seeking?: boolean; readyState?: number }[]
   dropped: number
   refreshes?: PageRefreshes
+  refreshAttempts?: { at: number; event: 'attached' | 'removed'; refreshes: PageRefreshes;
+    visibility: string; focused: boolean; blank: boolean }[]
   warmups?: { identity: number; at: number; position: number; ready: number; pending: number; visibility: string;
     total?: number; dropped?: number; refreshes: PageRefreshes }[]
   omittedWarmups?: number
@@ -31,14 +33,31 @@ export async function installVideoSeekRegistrations(page: Page, recordRefreshes 
       cancel = HTMLVideoElement.prototype.cancelVideoFrameCallback,
       clock = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, 'currentTime')!
     const refreshes: PageRefreshes = { requested: 0, delivered: 0, cancelled: 0 },
+      refreshAttempts: NonNullable<VideoSeekRegistrations['refreshAttempts']> = [],
       warmups: NonNullable<VideoSeekRegistrations['warmups']> = []
     let serial = 0, dropped = 0, omittedWarmups = 0
     ;(window as unknown as ObservedWindow).videoSeekRegistrations = () => ({
       events: events.map((event) => ({ ...event })), dropped,
-      ...(recordRefreshes ? { refreshes: { ...refreshes }, warmups: warmups.slice(), omittedWarmups } : {}),
+      ...(recordRefreshes ? { refreshes: { ...refreshes }, refreshAttempts: refreshAttempts.slice(),
+        warmups: warmups.slice(), omittedWarmups } : {}),
     })
     if (typeof request !== 'function' || typeof cancel !== 'function' || !clock?.set || !clock.get) return
     if (recordRefreshes) {
+      document.addEventListener('DOMContentLoaded', () => {
+        const record = (node: Node, event: 'attached' | 'removed') => {
+          if (!(node instanceof HTMLIFrameElement) || !node.classList.contains('video-refresh')) return
+          if (refreshAttempts.length >= 128) { dropped++; return }
+          refreshAttempts.push({ event, at: performance.now(), refreshes: { ...refreshes },
+            visibility: document.visibilityState, focused: document.activeElement === node,
+            blank: !node.hasAttribute('src') && !node.hasAttribute('srcdoc') })
+        }
+        new MutationObserver(changes => {
+          for (const change of changes) {
+            change.addedNodes.forEach(node => record(node, 'attached'))
+            change.removedNodes.forEach(node => record(node, 'removed'))
+          }
+        }).observe(document.body, { childList: true })
+      }, { once: true })
       // Count the page's existing requests. Adding our own animation loop
       // could mask a stalled refresh or change when a real rVFC is delivered.
       const requestRefresh = window.requestAnimationFrame, cancelRefresh = window.cancelAnimationFrame
@@ -115,6 +134,16 @@ export async function installVideoSeekRegistrations(page: Page, recordRefreshes 
 }
 export const observeVideoSeekRegistrations = (page: Page): Promise<VideoSeekRegistrations> =>
   page.evaluate(() => (window as unknown as ObservedWindow).videoSeekRegistrations())
+
+/** Called after the player has stopped. An empty trace is normal on a
+ * healthy document. The caller still checks real frame submissions. */
+export function checkVideoRefreshCleanup(registrations: VideoSeekRegistrations) {
+  if (registrations.dropped || !registrations.refreshAttempts) throw new Error('Incomplete page refresh history')
+  const records = registrations.refreshAttempts
+  if (records.length % 2 || records.some((record, i) => record.focused || !record.blank ||
+      record.event !== (i % 2 ? 'removed' : 'attached')))
+    throw new Error('Unexpected video refresh lifetime: ' + JSON.stringify(records))
+}
 
 /** Handles can have the same numeric value on different decoders. The final
  * pending count for each identity must reach zero before the page is closed. */

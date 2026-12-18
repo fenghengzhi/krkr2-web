@@ -7,7 +7,7 @@ import { test, expect, observeVideoFrames } from '../helpers/video-presentation-
 import { evaluate } from '../helpers/browser-expression.ts'
 import { launchWindowAttention } from '../helpers/web-window-attention.ts'
 import { installVideoAudioProbe, observeVideoAudio, observeVideoMedia } from '../helpers/video-audio-probe.ts'
-import { installVideoSeekRegistrations, observeVideoSeekRegistrations, pendingVideoRequests } from '../helpers/video-seek-registration.ts'
+import { checkVideoRefreshCleanup, installVideoSeekRegistrations, observeVideoSeekRegistrations, pendingVideoRequests } from '../helpers/video-seek-registration.ts'
 import { installHandoffReadbacks } from '../helpers/video-handoff-capture.ts'
 import { selectionReadbacks, referencePanel, selectionRegion, selectionScreen } from '../helpers/video-selection-capture.ts'
 
@@ -227,6 +227,8 @@ movie.originalWidth,movie.originalHeight,movie.numberOfVideoStream,movie.layer1=
       const retired = await observeVideoSeekRegistrations(page)
       await info.attach('selection-retired-requests', { contentType: 'application/json', body: JSON.stringify(retired) })
       expect(pendingVideoRequests(retired)).toEqual([])
+      checkVideoRefreshCleanup(retired)
+      await expect(page.locator('.video-refresh')).toHaveCount(0)
     } catch (error) { failures.push(error) }
     if (failures.length === 1) throw failures[0]
     if (failures.length) throw new AggregateError(failures, 'Video stream selection or cleanup failed', { cause: failures[0] })

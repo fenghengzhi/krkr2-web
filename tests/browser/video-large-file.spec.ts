@@ -6,7 +6,7 @@ import { join } from 'node:path'
 import { mergeTests, type Page, type TestInfo } from '@playwright/test'
 import { test, expect, observeVideoFrames } from '../helpers/video-presentation-browser.ts'
 import { test as profileTest } from '../helpers/library-browser.ts'
-import { installVideoSeekRegistrations, observeVideoSeekRegistrations } from '../helpers/video-seek-registration.ts'
+import { checkVideoRefreshCleanup, installVideoSeekRegistrations, observeVideoSeekRegistrations } from '../helpers/video-seek-registration.ts'
 import { installVideoAudioProbe, observeVideoAudio, observeVideoMedia } from '../helpers/video-audio-probe.ts'
 import { largeVideoGame } from '../helpers/large-video-game.ts'
 import { largeVideoDisc } from '../helpers/large-video-disc.ts'
@@ -225,7 +225,8 @@ for (const [mode, storage] of cases) for (const backend of ['asyncify', 'jspi'])
       }
       await page.locator('#stop').press('Enter')
       await expect(page.locator('#status')).toHaveText('待机')
-      await expect(page.locator('video')).toHaveCount(0)
+      await expect(page.locator('video,.video-refresh')).toHaveCount(0)
+      checkVideoRefreshCleanup(await observeVideoSeekRegistrations(page))
       const stopped = await observeVideoAudio(page)
       expect(stopped.graphs).toHaveLength(0); expect(stopped.liveUrls).toBe(0)
       expect(stopped.revokedUrls).toBe(stopped.createdUrls)
