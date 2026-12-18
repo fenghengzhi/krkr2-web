@@ -112,17 +112,68 @@ values.add(__host("Layer.get",1,"extra",0));
     } finally { release(); control.resume(); vm.dispose() }
   })
 
-  test(mode + ': the VM can pause and cancel a tight loop of successful immediate reads', { timeout: 30000 }, async () => {
+  test(mode + ': pixel reads require a clean write boundary, signed coordinates and an exact plane', async () => {
+    const calls: string[] = [], reads: string[] = []
+    const handler: HostHandler = (op, args) => {
+      if (op === 'Storage.validateTextWrite') return { kind: 'value', value: args[0] }
+      if (op === 'Storage.writeText') {
+        calls.push('write')
+        return { kind: 'value', value: undefined }
+      }
+      assert.equal(op, 'Layer.pixelGet')
+      calls.push('ordinary-' + args[0])
+      return { kind: 'value', value: -7n }
+    }
+    handler.immediatePixel = (id, x, y, plane) => {
+      reads.push([id, x, y, plane].join('/'))
+      if (id === 2) return 0xffffff
+      if (id === 3) return 255
+      if (id === 4) return 0
+      if (id === 5) return
+      if (id === 6) throw new Error('Use the suspendable read')
+      if (id === 7) return 256
+      if (id === 8) return 0x1000000
+      if (id === 9) return .5
+      return -1
+    }
+    const vm = await create(handler, new ExecutionControl(), { debugMode: false })
+    const source = `
+var file=["before"];file.save("pixels.txt");
+var first=__host("Layer.pixelGet",1,0,0,"main");
+var values=[first,__host("Layer.pixelGet",2,0x20000000000001,-0xffffffff,"main"),
+ __host("Layer.pixelGet",3,0xffffffff,0x80000000,"mask"),__host("Layer.pixelGet",4,0,0,"province"),
+ __host("Layer.pixelGet",5,0,0,"main"),__host("Layer.pixelGet",6,1,2,"mask"),
+ __host("Layer.pixelGet",7,1,2,"province"),__host("Layer.pixelGet",8,0,0,"main"),
+ __host("Layer.pixelGet",9,0,0,"main"),__host("Layer.pixelGet",10,0,0,"main"),
+ __host("Layer.pixelGet",11,0,0,"Main"),__host("Layer.pixelGet",12,0,0,"mask",0),
+ __host("Layer.pixelGet",13,0.5,0,"mask"),__host("Layer.pixelGet",14,0,"1","mask"),
+ __host("Layer.pixelGet",0x100000001,0,0,"main")];
+`
+    try {
+      const input = binary ? await vm.compile(source, 'pixels.tjs') : source
+      await vm.execute(input, 'pixels.tjs')
+      assert.equal(await vm.execute('values.join("|")', 'result.tjs', true),
+        [-7, 0xffffff, 255, 0, ...Array(11).fill(-7)].join('|'))
+      assert.deepEqual(calls, ['write', 'ordinary-1', ...[5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 4294967297].map(id => 'ordinary-' + id)])
+      assert.deepEqual(reads, ['2/1/1/main', '3/-1/-2147483648/mask', '4/0/0/province',
+        '5/0/0/main', '6/1/2/mask', '7/1/2/province', '8/0/0/main', '9/0/0/main', '10/0/0/main'])
+    } finally { vm.dispose() }
+  })
+
+  for (const pixels of [false, true]) test(mode + ': the VM can pause and cancel a tight loop of successful immediate ' +
+    (pixels ? 'pixel reads' : 'reads'), { timeout: 30000 }, async () => {
     const control = new ExecutionControl()
     let reads = 0, ordinary = 0
     const handler: HostHandler = () => { ordinary++; return { kind: 'value', value: 1n } }
-    handler.immediateInteger = () => {
+    const hit = () => {
       reads++
       if (reads === 32) setTimeout(() => control.pause(), 0)
       return 1
     }
+    if (pixels) handler.immediatePixel = hit
+    else handler.immediateInteger = hit
     const vm = await create(handler, control, { debugMode: false }),
-      source = 'while(__host("KAG.get",1,"curPos")){}'
+      source = pixels ? 'while(__host("Layer.pixelGet",1,0,0,"mask")){}' : 'while(__host("KAG.get",1,"curPos")){}'
     try {
       const input = binary ? await vm.compile(source, 'text-loop.tjs') : source
       const watchdog = setTimeout(() => control.cancel(), 10000)

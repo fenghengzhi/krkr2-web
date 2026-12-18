@@ -1,7 +1,7 @@
 import { expect, test, type Locator } from '@playwright/test'
 import { evaluate } from '../helpers/browser-expression.ts'
 import { launchWindowAttention } from '../helpers/web-window-attention.ts'
-import { jpegContractFiles, jpegContractSource, jpegError, jpegErrorCodes, jpegFixture, jpegFrame, jpegRgba } from '../helpers/jpeg-contract.ts'
+import { jpegContractFiles, jpegContractSource, jpegError, jpegErrorCodes, jpegFixture, jpegFrame, jpegRgba, precisionSource } from '../helpers/jpeg-contract.ts'
 import { decodeSelectedJpeg } from '../../src/formats/image/jpeg.ts'
 import type { ImageJpegDecoder, ImageJpegPrecision } from '../../src/engine/ports/image-jpeg.ts'
 
@@ -13,23 +13,6 @@ async function frame(canvas: Locator) {
     return { width: source.width, height: source.height, rgba: [...context.getImageData(0, 0, source.width, source.height).data] }
   })
 }
-
-const precisionSource = String.raw`
-System.exitOnWindowClose=false;
-var jpegStartupArgument=System.getArgument("-jpegdec");
-var jpegPrecisionWindow=new Window();jpegPrecisionWindow.caption="JPEG startup precision";
-jpegPrecisionWindow.setInnerSize(17,19);jpegPrecisionWindow.visible=true;
-var jpegPrecisionImage=new Layer(jpegPrecisionWindow,null);jpegPrecisionWindow.add(jpegPrecisionImage);
-jpegPrecisionImage.type=ltOpaque;jpegPrecisionImage.setSize(17,19);
-function jpegPrecisionLoad(){
-  System.clearGraphicCache();jpegPrecisionImage.loadImages("precision.jpg");
-  jpegPrecisionImage.update();jpegPrecisionWindow.update();
-  var bytes=[];for(var y=0;y<19;y++)for(var x=0;x<17;x++){
-    var c=jpegPrecisionImage.getMainPixel(x,y);bytes.add((c>>16)&255);bytes.add((c>>8)&255);
-    bytes.add(c&255);bytes.add(jpegPrecisionImage.getMaskPixel(x,y));
-  }return bytes.join(",");
-}
-`
 
 /** A direct real-kernel control checks startup routing, not independent JPEG
  * pixel fidelity. The separate fixed IJG C comparison is the pixel oracle. */
@@ -67,39 +50,57 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
     await page.goto(`/?backend=${backend}`)
     test.skip(backend === 'jspi' && !(await page.evaluate(() => 'Suspending' in WebAssembly)), 'JSPI unavailable')
     const bytes = jpegFixture('y420-normal'), controls = await precisionControls(bytes),
-      observations: unknown[] = [], failures: unknown[] = []
+      observations: unknown[] = [], failures: unknown[] = [], timeline: unknown[] = []
+    // Retain progress in the driver even if the WebContent process dies
+    // before its first pixel result or the next call into the page.
+    let option: string | undefined
+    const mark = (phase: string) => { timeline.push({ query: option ?? null, phase, at: new Date().toISOString() }) }
+    page.on('crash', () => mark('page-crashed'))
+    page.on('worker', worker => {
+      if (!worker.url().includes('session.worker')) return
+      mark('session-worker-started')
+      worker.once('close', () => mark('session-worker-closed'))
+    })
     let game: Awaited<ReturnType<typeof launchWindowAttention>> | undefined
     try {
       for (const [query, argument, precision] of [
         [undefined, 'void', 'normal'], ['low', 'low', 'low'], ['normal', 'normal', 'normal'],
         ['high', 'high', 'high'], ['unsupported', 'normal', 'normal'],
       ] as const) {
+        option = query
+        mark('launch')
         if (query !== undefined) await page.goto(`/?backend=${backend}&jpegdec=${query}`)
         game = await launchWindowAttention(page, backend, binary, precisionSource,
           [{ name: 'precision.jpg', mimeType: 'image/jpeg', buffer: bytes }], true)
         const canvas = game.surface('JPEG startup precision').locator('canvas[data-window-id]'),
           expected = controls.get(precision)!, firstMutation = precision === 'low' ? 'high' : 'low',
           secondMutation = precision === 'high' ? 'normal' : 'high'
+        mark('startup-arguments')
         await evaluate(page, 'jpegStartupArgument===void ? "void" : jpegStartupArgument', argument)
         await evaluate(page, 'System.getArgument("-jpegdec")===void ? "void" : System.getArgument("-jpegdec")', argument)
         // Change the public argument before even the first decoder is opened.
         await evaluate(page, `(System.setArgument("-jpegdec","${firstMutation}"),System.getArgument("-jpegdec"))`, firstMutation)
+        mark('first-load-and-pixels')
         await evaluate(page, 'jpegPrecisionLoad()', expected.rgba.join(','))
+        mark('first-canvas')
         await expect.poll(() => frame(canvas)).toEqual(expected)
         const first = await frame(canvas)
         await evaluate(page, `(System.setArgument("-jpegdec","${secondMutation}"),System.getArgument("-jpegdec"))`, secondMutation)
         // jpegPrecisionLoad clears the actual processed cache before reading.
+        mark('reload-and-pixels')
         await evaluate(page, 'jpegPrecisionLoad()', expected.rgba.join(','))
+        mark('second-canvas')
         await expect.poll(() => frame(canvas)).toEqual(expected)
         observations.push({ query: query ?? null, argument, precision, firstMutation, secondMutation,
           first, afterClearAndReload: await frame(canvas) })
         await expect(page.locator('#logs .error')).toHaveCount(0)
+        mark('stop')
         await game.stop(); game = undefined
         await expect.poll(() => page.workers().filter((worker) => worker.url().includes('session.worker')).length).toBe(0)
       }
     } catch (error) { failures.push(error) }
     try { await info.attach('jpeg-startup-precision', { contentType: 'application/json', body: JSON.stringify({
-      backend, binary, controls: Object.fromEntries(controls), observations,
+      backend, binary, controls: Object.fromEntries(controls), observations, timeline,
       scope: 'Real App URL -> PlayerOptions -> SessionClient initialize -> Worker startup argument; same-kernel whole-plane controls prove precision routing only. Fixed IJG C comparisons independently validate codec pixels. Every script mutation precedes a cache-cleared real decode.',
     }) }) } catch (error) { failures.push(error) }
     try {

@@ -391,6 +391,37 @@ bool immediateInteger(Vm* vm, const ttstr& name, tTJSVariant& owner, tTJSVariant
     if(result) *result = static_cast<tjs_int64>(value);
     return true;
 }
+// Pixel values are unsigned RGB or one byte. A missing optional reader,
+// a native lifetime boundary or a bad coordinate uses normal dispatch.
+EM_JS(int, dispatch_pixel, (Vm* vm, int id, int x, int y, int plane), {
+    const read = Module['immediatePixel'];
+    if (!read) return -1;
+    try {
+        const value = read(vm, id, x, y, plane);
+        return Number.isInteger(value) && value >= 0 && value <= (plane === 0 ? 0xffffff : 255) ? value : -1;
+    } catch (_) { return -1; }
+});
+bool immediatePixel(Vm* vm, tTJSVariant** args, tTJSVariant* result) {
+    if(!result || args[1]->Type() != tvtInteger || args[2]->Type() != tvtInteger ||
+       args[3]->Type() != tvtInteger || args[4]->Type() != tvtString || !canReadImmediately(vm)) return false;
+    const auto id = args[1]->AsInteger();
+    const auto* field = args[4]->AsStringNoAddRef();
+    if(id <= 0 || id > 0x7fffffff || !field) return false;
+    const auto* name = field->operator const tjs_char*();
+    int plane;
+    if(field->GetLength() == 4 && !TJS_strcmp(name, u"main")) plane = 0;
+    else if(field->GetLength() == 4 && !TJS_strcmp(name, u"mask")) plane = 1;
+    else if(field->GetLength() == 8 && !TJS_strcmp(name, u"province")) plane = 2;
+    else return false;
+    // Match Layer.pixelGet's signed low 32 bits without a round trip
+    // through a JS double, including coordinates outside the safe range.
+    const int value = dispatch_pixel(vm, static_cast<int>(id), static_cast<int>(args[2]->AsInteger()),
+                                     static_cast<int>(args[3]->AsInteger()), plane);
+    if(value < 0) return false;
+    krkr_vm_check_cancellation();
+    *result = static_cast<tjs_int>(value);
+    return true;
+}
 bool repeatedTimerZero(Vm* vm, const ttstr& name, tTJSVariant** args) {
     // The Timer setter has already done TJS Real conversion. Never coerce
     // another argument here or treat a rounded positive interval as zero.
@@ -870,6 +901,7 @@ public:
             if(result) result->Clear();
             return TJS_S_OK;
         }
+        if(count == 5 && name == u"Layer.pixelGet" && immediatePixel(vm, args, result)) return TJS_S_OK;
         if(count == 5 && name == u"Font.width" && immediateWidth(vm, args, result)) return TJS_S_OK;
         if(count == 14 && name == u"Layer.text" && immediateText(vm, args)) {
             // The borrowed font Dictionary and argument block are gone.

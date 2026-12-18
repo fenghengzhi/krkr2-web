@@ -156,6 +156,8 @@ export interface HostHandler {
   /** Optional scalar path. No VM reentry, retained arguments or asynchronous
    * work. A miss must leave the operation untouched for normal dispatch. */
   immediateInteger?(operation: string, id: number, argument: string | number): number | undefined
+  /** Read the current plane without exposing a storage buffer or entering the VM. */
+  immediatePixel?(id: number, x: number, y: number, plane: 'main' | 'mask' | 'province'): number | undefined
   /** One already measured UTF-16 unit on a live Font. A miss preserves the
    * bitmap's last measurement for the full, suspendable operation. */
   immediateWidth?(id: number, character: string, data: ScriptRecord): number | undefined

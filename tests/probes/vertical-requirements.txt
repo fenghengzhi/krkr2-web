@@ -1,0 +1,2 @@
+# Native reference for the GitHub-hosted Ubuntu x64 job, CPython 3.10+ ABI.
+uharfbuzz==0.56.1 --hash=sha256:9ee214044c2023fb1f8f2ab56fd0d4a3db3b5dbd335ce3e4bdbabc3cb19f205d

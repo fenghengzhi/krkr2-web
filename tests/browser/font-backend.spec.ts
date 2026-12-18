@@ -405,7 +405,9 @@ try {
    // Keep the browser's independent rotate path for every glyph. For right
    // angles, also build decorations directly from their transformed edges,
    // without any matrix or allocation calculation shared with production.
+   if(part==='colors')ctx.fillStyle='#ff0000';
    if(part!=='line')ctx.fillText('AV',0,baseline);
+   if(part==='colors')ctx.fillStyle='#0000ff';
    const line=(y)=>{
     if(!axisRectangles || angle%900){ctx.fillRect(0,y,metrics.width,thickness);return;}
     ctx.setTransform(1,0,0,1,ox,oy);
@@ -429,9 +431,10 @@ try {
   for(let i=0;i<centered.length;i++)if(centered[i]!==originalRotate[i]){
    rotationDifferences.push({size,angle,style,shadow,index:i,axisRectangle:centered[i],originalRotate:originalRotate[i]});break;
   }
-  // Measure the translation on independent canvases BEFORE comparing
-  // production pixels. A sloping rule may differ only if its standalone
-  // coverage reproduces both alpha values, with no ink from the text.
+  // The WebKit 284 trace shows that omitting fillText can itself change
+  // the alpha of a later diagonal fillRect, even at a blank glyph pixel.
+  // Preserve both isolated passes and independently identify the rule by
+  // painting red text and blue rules in the original order at both origins.
   const slopingRule=!shadow && angle%900!==0 && style!==0;
   const expected=shadow||slopingRule?reference(angle%900===0,-actual.left,-actual.top):centered;
   if(shadow||slopingRule){
@@ -447,12 +450,15 @@ try {
    if(differences.length&&slopingRule){
     const line=reference(false,256,256,'line'),shiftedLine=reference(false,-actual.left,-actual.top,'line'),
      glyph=reference(false,256,256,'glyph'),shiftedGlyph=reference(false,-actual.left,-actual.top,'glyph');
-    const row={...observations.case,differences,isolated:[]};
+    const colors=reference(false,256,256,'colors'),shiftedColors=reference(false,-actual.left,-actual.top,'colors');
+    const row={...observations.case,differences,isolated:[],colored:[]};
     lineOriginDifferences.push(row);
     for(const [x,y,c,original,shifted] of differences){
      const i=(y*512+x)*4+3;
      row.isolated.push([x,y,line[i],shiftedLine[i],glyph[i],shiftedGlyph[i]]);
-     check(c===3&&original===line[i]&&shifted===shiftedLine[i]&&!glyph[i]&&!shiftedGlyph[i],
+     row.colored.push([x,y,...colors.subarray(i-3,i+1),...shiftedColors.subarray(i-3,i+1)]);
+     const ruleOnly=(rgba,alpha)=>rgba[i-3]===0&&rgba[i-2]===0&&rgba[i-1]===255&&rgba[i]===alpha;
+     check(c===3&&!glyph[i]&&!shiftedGlyph[i]&&ruleOnly(colors,original)&&ruleOnly(shiftedColors,shifted),
       'Unexpected translated glyph or decoration difference '+JSON.stringify({...observations.case,x,y,c}));
     }
    }
@@ -506,6 +512,58 @@ postMessage({cases,formerlyClipped,rotationDifferences,shadowOriginDifferences,l
 `, [...highAscentFont(await readFile('tests/fixtures/font/narrow.ttf'))])
   expect(result.cases).toBe(80)
   expect(result.formerlyClipped).toBeGreaterThan(0)
+})
+
+test('vertical browser rules follow the writing axis through glyph rotation, substitutions and shadows', async ({ page }, info) => {
+  const result = await runWorker<{ cases: number }>(page, info, `
+const backend=new BrowserGraphics(), loaded=await backend.loadFont(new Uint8Array(data));
+let cases=0;
+try{
+ const size=40, t=2.5, dim=160, origin=80, css='40px "'+loaded.face+'",sans-serif';
+ const measure=new OffscreenCanvas(1,1).getContext('2d');measure.font=css;
+ // The fixture's advance is 600 units for A, 1000 for the other cells.
+ check(Math.round(measure.measureText('A').width)===24,'Missing fixture face');
+ const column=measure.measureText('').fontBoundingBoxAscent||measure.measureText('A').fontBoundingBoxAscent||32;
+ for(const [ch,glyph,upright,advance] of [['漢','漢',true,40],['A','A',false,24],['、','\ufe11',true,40],['（','\ufe35',true,40]])
+ for(const angle of [0,900,1800,2700])for(const style of [1,2,3])for(const shadow of [false,true]){
+   const spec={...font,face:'@'+loaded.face,height:size,angle,underline:!!(style&1),strikeout:!!(style&2)};
+   const options={antialiased:true,shadowLevel:shadow?255:0,shadowWidth:shadow?2:0,shadowX:shadow?-3:0,shadowY:shadow?4:0,shadowColor:0x1670a0};
+   const actual=backend.text(ch,size,0xffffff,spec,options), raster=new Uint8Array(dim*dim*4);
+   observations.current={ch,glyph,angle,style,shadow,column,bounds:[actual.left,actual.top,actual.width,actual.height]};
+   const x=origin+actual.left,y=origin+actual.top;
+   check(x>=0 && y>=0 && x+actual.width<=dim && y+actual.height<=dim,'Escaped reference canvas');
+   for(let row=0;row<actual.height;row++)
+     raster.set(actual.data.subarray(row*actual.width*4,(row+1)*actual.width*4),((row+y)*dim+x)*4);
+   const ref=new OffscreenCanvas(dim,dim).getContext('2d'),ox=shadow?-actual.left:origin,oy=shadow?-actual.top:origin;
+   ref.font=css;ref.translate(ox,oy);ref.fillStyle='#ffffff';
+   if(shadow){ref.shadowColor='#1670a0';ref.shadowBlur=2;ref.shadowOffsetX=-3;ref.shadowOffsetY=4;}
+   ref.rotate(-((angle+(upright?900:0))%3600)*Math.PI/1800);
+   ref.fillText(glyph,upright?-size:0,measure.measureText(glyph).fontBoundingBoxAscent??32);
+   // Direct rectangles in the writing frame, independent of the glyph's
+   // orientation or the production allocation and rotation formulas.
+   ref.setTransform(1,0,0,1,ox,oy);
+   const line=offset=>{
+     if(angle===0)ref.fillRect(0,offset,advance,t);
+     if(angle===900)ref.fillRect(offset,-advance,t,advance);
+     if(angle===1800)ref.fillRect(-advance,-offset-t,advance,t);
+     if(angle===2700)ref.fillRect(-offset-t,0,t,advance);
+   };
+   if(style&1)line(column+t);
+   if(style&2)line(column-12);
+   const expected=ref.getImageData(ox-origin,oy-origin,dim,dim).data;
+   const different=expected.findIndex((v,i)=>raster[i]!==v);
+   if(different>=0)throw new Error('Vertical raster '+JSON.stringify({...observations.current,different,
+     actual:raster[different],expected:expected[different]}));
+   const bounds=backend.measureGlyph(ch,spec);
+   check(bounds.advance===advance && bounds.left<=0 && bounds.right>=advance,'Rule does not cover the cell');
+   if(style&1)check(bounds.bottom>=Math.ceil(column+2*t),'Underline omitted from bounds');
+   if(style&2)check(bounds.top<=Math.floor(column-12),'Strikeout omitted from bounds');
+   cases++;
+ }
+}finally{loaded.dispose();backend.dispose();}
+postMessage({cases});
+`, [...await readFile('tests/fixtures/text-layout/vert.ttf')])
+  expect(result.cases).toBe(96)
 })
 
 test('system bold measures dialogue and places glyphs using distinct regular-face advances', async ({ page }, info) => {

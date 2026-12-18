@@ -1377,6 +1377,19 @@ jobs:
         run: |
           node --experimental-wasm-jspi --import tsx --test --test-reporter=tap \
             tests/integration/kag-disc-chapter.test.ts | tee out/ci/game-swap-discs-jspi.tap
+      - name: Check vertical font tables, glyph positions and decoration pixels
+        if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
+        run: |
+          node --import tsx --test --test-reporter=tap tests/conformance/vertical-font.test.ts \
+            tests/integration/vertical-font.test.ts | tee out/ci/game-vertical-font.tap
+      - name: Compare the game font substitutions with native HarfBuzz
+        if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
+        timeout-minutes: 2
+        run: |
+          node --import tsx tests/probes/vertical-lookups.ts
+          python3 -m pip install --disable-pip-version-check --only-binary=:all: --require-hashes \
+            --target "$RUNNER_TEMP/vertical-reference" -r tests/probes/vertical-requirements.txt
+          PYTHONPATH="$RUNNER_TEMP/vertical-reference" python3 tests/probes/vertical-lookups.py
       - name: Check CD speaker layouts, mixed-rate dialogue, and chapter audio loops
         if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
         run: |
@@ -1404,7 +1417,7 @@ jobs:
             tests/conformance/immediate-integer.test.ts tests/conformance/immediate-state.test.ts \
             tests/conformance/text-metric-cache.test.ts tests/conformance/glyph-cache.test.ts \
             tests/conformance/font-candidates.test.ts tests/integration/layer-default-font.test.ts \
-            tests/integration/kag-notifications.test.ts \
+            tests/integration/kag-notifications.test.ts tests/integration/layer-pixel-read.test.ts \
             tests/integration/kag-text-units.test.ts tests/integration/kag.test.ts \
             tests/integration/kag-entity-cursor.test.ts tests/integration/layer-transfers.test.ts | tee out/ci/game-text-units.tap
       - name: Repeat dialogue, logging callbacks, Layer transfers, pause and write barriers with JSPI
@@ -1414,7 +1427,7 @@ jobs:
         run: |
           node --experimental-wasm-jspi --import tsx --test --test-concurrency=2 --test-reporter=tap \
             tests/conformance/immediate-integer.test.ts tests/conformance/immediate-state.test.ts \
-            tests/integration/kag-notifications.test.ts \
+            tests/integration/kag-notifications.test.ts tests/integration/layer-pixel-read.test.ts \
             tests/integration/kag-text-units.test.ts tests/integration/kag-return-lifetime.test.ts \
             tests/integration/layer-transfers.test.ts | tee out/ci/game-text-units-jspi.tap
       - name: Check resampled chapter glyphs, frozen language changes and opening clocks after silent video warmup
@@ -1703,6 +1716,7 @@ jobs:
             out/ci/game-decimal-native.log
             out/ci/game-disc-sessions.json
             out/ci/game-swap-discs.json
+            out/ci/vertical-lookups/
             out/ci/nero-reference/readback.json
             out/ci/nero-reference/readback.log
             out/ci/vorbis-speakers/

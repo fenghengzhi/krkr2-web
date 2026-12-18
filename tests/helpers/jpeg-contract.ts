@@ -53,6 +53,23 @@ export const jpegFrame = (value: number, alpha = 255) => ({ width: 8, height: 16
   rgba: [...jpegRgba(value), ...jpegRgba(alpha)] })
 export const jpegError = (code: number) => `jpeg-holder:<error code : ${code}>`
 
+export const precisionSource = String.raw`
+System.exitOnWindowClose=false;
+var jpegStartupArgument=System.getArgument("-jpegdec");
+var jpegPrecisionWindow=new Window();jpegPrecisionWindow.caption="JPEG startup precision";
+jpegPrecisionWindow.setInnerSize(17,19);jpegPrecisionWindow.visible=true;
+var jpegPrecisionImage=new Layer(jpegPrecisionWindow,null);jpegPrecisionWindow.add(jpegPrecisionImage);
+jpegPrecisionImage.type=ltOpaque;jpegPrecisionImage.setSize(17,19);
+function jpegPrecisionLoad(){
+  System.clearGraphicCache();jpegPrecisionImage.loadImages("precision.jpg");
+  jpegPrecisionImage.update();jpegPrecisionWindow.update();
+  var bytes=[];for(var y=0;y<19;y++)for(var x=0;x<17;x++){
+    var c=jpegPrecisionImage.getMainPixel(x,y);bytes.add((c>>16)&255);bytes.add((c>>8)&255);
+    bytes.add(c&255);bytes.add(jpegPrecisionImage.getMaskPixel(x,y));
+  }return bytes.join(",");
+}
+`
+
 export const jpegContractSource = String.raw`
 System.exitOnWindowClose=false;
 System.graphicCacheLimit=gcsAuto;

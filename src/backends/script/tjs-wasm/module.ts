@@ -16,6 +16,8 @@ export interface ModuleOptions {
   /** Return a live observation token for a Layer (1) or Font (2), or zero
    * to dispatch the original call with its unmodified arguments. */
   immediateState?: (vm: number, kind: number, id: number) => number
+  /** A read-only Layer sample. Plane 0 is RGB, 1 is mask and 2 is province. */
+  immediatePixel?: (vm: number, id: number, x: number, y: number, plane: number) => number
   /** The scalar Dictionary is borrowed only for this import. NaN declines. */
   immediateWidth?: (vm: number, font: number, character: number, words: number, count: number) => number
   /** A borrowed scalar Dictionary followed by ten packed drawing arguments. */

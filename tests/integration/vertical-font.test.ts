@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import { FontKernel, type NativeFileFont } from '../../src/backends/text/freetype/face.ts'
 import { headless } from '../helpers/headless.ts'
+import { lookupCases, lookupFont } from '../helpers/vertical-lookups.ts'
 import type { FontFactory, FontManifest } from '../../src/backends/text/freetype/module.ts'
 import type { FontSpec, RasterGlyph } from '../../src/engine/ports/graphics.ts'
 const directory = new URL('../../.generated/fonts/', import.meta.url),
@@ -81,6 +82,28 @@ test('file vertical faces retain upright ideographs, rotate Latin once and use a
     kernel.dispose()
   }
 })
+test('flagged and reverse vertical lookups preserve the selected outlines, metrics and decorated bitmaps', async () => {
+  const kernel = await open()
+  try {
+    const alternate = kernel.open(await bytes('vrt2')), plain = kernel.open(await bytes('none'))
+    for (const kind of lookupCases) {
+      const source = lookupFont(kind), face = kernel.open(source)
+      source.fill(0)
+      const reference = kind === 'neighbours' ? plain : alternate
+      for (const ch of ['A', '漢', '、', '（', 'ぁ']) {
+        assert.equal(face.advance(ch, font), reference.advance(ch, font))
+        assert.deepEqual(face.metrics(ch, font), reference.metrics(ch, font))
+        for (const angle of [0, 450, 2700]) for (const aa of [false, true]) {
+          const spec = { ...font, angle, underline: !aa, strikeout: aa }
+          assert.deepEqual(face.glyph(ch, spec, aa), reference.glyph(ch, spec, aa), [kind, ch, angle, aa].join('/'))
+        }
+      }
+      assert.deepEqual(face.glyph('A', horizontal, true), plain.glyph('A', horizontal, true))
+      face.dispose()
+    }
+  } finally { kernel.dispose() }
+})
+
 test('vertical underline and strikeout follow the writing axis and survive all four cardinal angles', async () => {
   const kernel = await open(),
     face = kernel.open(await bytes('vert'))

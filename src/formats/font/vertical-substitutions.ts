@@ -112,9 +112,11 @@ export function readVerticalSubstitutions(
       range(at, 2)
       return at
     }
-  if (![0x10000, 0x10001].includes(u32(0))) throw new Error('Unsupported GSUB version')
-  const featureList = relative(0, 6, 10),
-    lookupList = relative(0, 8, 10),
+  const version = u32(0)
+  if (version !== 0x10000 && version !== 0x10001) throw new Error('Unsupported GSUB version')
+  const header = version === 0x10001 ? 14 : 10,
+    featureList = relative(0, 6, header),
+    lookupList = relative(0, 8, header),
     featureCount = u16(featureList),
     lookupCount = u16(lookupList)
   if (featureCount > 4096 || lookupCount > 4096) throw new Error('GSUB record budget exceeded')
@@ -164,26 +166,43 @@ export function readVerticalSubstitutions(
         for (let glyph = start; glyph <= end; glyph++) glyphs.push(glyph)
       }
     } else throw new Error('Unsupported GSUB coverage format')
-    coverageBudget += glyphs.length
+    // A repeated empty coverage still costs one parse and allocation.
+    coverageBudget += Math.max(1, glyphs.length)
     if (coverageBudget > 262144) throw new Error('Vertical GSUB coverage budget exceeded')
     return Uint16Array.from(glyphs)
   }
-  const single = (at: number): Subtable => {
-    if (++subtableBudget > 256) throw new Error('Too many vertical GSUB subtables')
-    const format = u16(at),
-      sources = coverage(relative(at, at + 2, 6)),
-      targets = new Uint16Array(sources.length)
-    if (format === 1) {
-      const delta = u16(at + 4)
-      for (let i = 0; i < sources.length; i++) targets[i] = (sources[i]! + delta) & 65535
-    } else if (format === 2) {
-      const count = u16(at + 4)
-      if (count !== sources.length)
-        throw new Error('GSUB substitution count does not match coverage')
-      range(at + 6, count * 2)
-      for (let i = 0; i < count; i++) targets[i] = u16(at + 6 + i * 2)
-    } else throw new Error('Unsupported single GSUB substitution')
+  const explicit = (at: number, countAt: number, contextual: boolean): Subtable | undefined => {
+    const count = u16(countAt), start = countAt + 2, minimum = start + 2 * count - at
+    range(start, count * 2)
+    const sources = coverage(relative(at, at + 2, minimum))
+    if (sources.length !== count) throw new Error('GSUB substitution count does not match coverage')
+    if (contextual) {
+      // TVP requests one UTF-16 cell at a time. Validate both sequences,
+      // but a rule requiring a neighbour cannot match this isolated glyph.
+      for (let field = at + 4; field < countAt;) {
+        const length = u16(field)
+        field += 2
+        for (let i = 0; i < length; i++, field += 2) coverage(relative(at, field, minimum))
+      }
+      return
+    }
+    const targets = new Uint16Array(count)
+    for (let i = 0; i < count; i++) targets[i] = u16(start + i * 2)
     return { sources, targets }
+  }
+  const single = (at: number, type: number): Subtable | undefined => {
+    if (++subtableBudget > 256) throw new Error('Too many vertical GSUB subtables')
+    const format = u16(at)
+    if (type === 8) {
+      if (format !== 1) throw new Error('Unsupported reverse GSUB substitution')
+      const before = u16(at + 4), aheadAt = at + 6 + 2 * before, after = u16(aheadAt)
+      return explicit(at, aheadAt + 2 + 2 * after, before + after !== 0)
+    }
+    if (type !== 1) throw new Error('Vertical GSUB requires a single-glyph substitution')
+    if (format === 2) return explicit(at, at + 4, false)
+    if (format !== 1) throw new Error('Unsupported single GSUB substitution')
+    const sources = coverage(relative(at, at + 2, 6)), delta = u16(at + 4)
+    return { sources, targets: sources.map(glyph => (glyph + delta) & 65535) }
   }
   const lookups: Subtable[][] = []
   for (let i = 0; i < count; i++) {
@@ -193,25 +212,33 @@ export function readVerticalSubstitutions(
       type = u16(at),
       flags = u16(at + 2),
       subtables = u16(at + 4)
-    if (flags & ~1) throw new Error('Vertical GSUB lookup flags are not supported')
+    // OpenType Layout §LookupFlag applies the filters to other glyphs in
+    // the pattern, not its initial glyph. No other glyph can participate
+    // here. Still account for the optional markFilteringSet index.
+    if (flags & 0xe0) throw new Error('Reserved vertical GSUB lookup flags')
     if (subtables > 64) throw new Error('Too many GSUB lookup subtables')
-    if (type !== 1 && type !== 7)
-      throw new Error('Vertical GSUB requires single or extension substitutions')
-    range(at + 6, subtables * 2)
+    if (type !== 1 && type !== 7 && type !== 8)
+      throw new Error('Vertical GSUB requires single, reverse or extension substitutions')
+    const lookupHeader = 6 + subtables * 2 + (flags & 0x10 ? 2 : 0)
+    range(at, lookupHeader)
     const tables: Subtable[] = []
+    let effectiveType = type
     for (let j = 0; j < subtables; j++) {
-      let sub = relative(at, at + 6 + j * 2, 6 + subtables * 2)
+      let sub = relative(at, at + 6 + j * 2, lookupHeader)
       if (type === 7) {
-        if (u16(sub) !== 1 || u16(sub + 2) !== 1)
+        const nested = u16(sub + 2)
+        if (u16(sub) !== 1 || (nested !== 1 && nested !== 8) || (j > 0 && nested !== effectiveType))
           throw new Error('Unsupported vertical GSUB extension')
+        effectiveType = nested
         const delta = u32(sub + 4)
         if (delta < 8) throw new Error('GSUB extension overlaps header')
         sub += delta
         range(sub, 6)
       }
-      tables.push(single(sub))
+      const table = single(sub, effectiveType)
+      if (table) tables.push(table)
     }
-    lookups.push(tables)
+    if (tables.length) lookups.push(tables)
   }
   // The compiled object owns only copied arrays; no closure retains the source
   // font's ArrayBuffer or the parser's DataView after the native font opens.

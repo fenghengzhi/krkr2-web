@@ -88,6 +88,11 @@ export class TjsWasmRuntime implements ScriptRuntime {
           key ? runtime.readText(key, sizeOrToken) : sizeOrToken)
         return value !== undefined && Number.isSafeInteger(value) ? value : NaN
       },
+      immediatePixel: (vm, id, x, y, plane) => {
+        if (!handler.immediatePixel || !canReadImmediately(vm)) return -1
+        if (plane !== 0 && plane !== 1 && plane !== 2) return -1
+        return handler.immediatePixel(id, x, y, plane === 0 ? 'main' : plane === 1 ? 'mask' : 'province') ?? -1
+      },
       immediateWidth: (vm, font, character, words, count) => {
         if (!handler.immediateWidth || !canReadImmediately(vm)) return NaN
         const data = runtime.scalarDictionary(words, count)

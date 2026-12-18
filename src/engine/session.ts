@@ -826,6 +826,11 @@ export class EngineSession {
       }
       const handler: HostHandler = (operation, args, context) => this.host(operation, args, context)
       handler.immediateState = (operation, id) => this.layerObjects?.immediateState(operation, id)
+      handler.immediatePixel = (id, x, y, plane) => {
+        if (!this.executing || !this.layerObjects?.immediateState('Layer.state', id)) return
+        try { return this.layers.getPixel(id, x, y, plane) }
+        catch { return undefined } // The regular handler reports the original Layer error.
+      }
       handler.immediateWidth = (id, character, data) => {
         const bitmap = this.layerObjects?.immediateFontBitmap(id)
         if (!bitmap) return

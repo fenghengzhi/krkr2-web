@@ -17,6 +17,7 @@ import { browserVerticalGlyph, isVerticalFace } from '../../../engine/graphics/v
 // Canvas rotates in the opposite direction to Font.angle.
 const quarterTurns = [[1, 0], [0, -1], [-1, 0], [0, 1]] as const
 type CanvasMetrics = { width: number; height: number; ascent: number; drawAdvance: number }
+type VerticalCell = { upright: boolean; advance: number; ruleBaseline: number }
 type CanvasFace = Pick<FontFace, 'status' | 'family' | 'weight' | 'style' | 'stretch' | 'unicodeRange'> & { face: FontFace }
 const browserFonts = () => (globalThis as unknown as { fonts?: FontFaceSet }).fonts
 
@@ -211,6 +212,11 @@ export class BrowserGraphics implements GraphicsDecoder {
   cachedAscent(font: FontSpec): number | undefined {
     return this.cachedMetrics('', font)?.ascent
   }
+  private verticalRuleBaseline(font: FontSpec): number {
+    // Use one face metric for the column. In particular a fallback glyph
+    // with a taller ink box must not move a rule halfway through the line.
+    return this.measure('', font).ascent || this.measure('A', font).ascent || Math.abs(font.height) * .8
+  }
   measure(text: string, font: FontSpec): CanvasMetrics {
     if (text.length > 8192) throw new Error('Text exceeds measurement budget')
     const height = Math.abs(font.height), native = this.nativeFaces.get(font.face)
@@ -295,14 +301,18 @@ export class BrowserGraphics implements GraphicsDecoder {
       top = empty ? Math.trunc(baseline) : y0 + (raster.top ?? 0),
       right = empty ? 0 : x1 + (raster.left ?? 0),
       bottom = empty ? Math.trunc(baseline) : y1 + (raster.top ?? 0)
+    const verticalRules = isVerticalFace(font) && (font.underline || font.strikeout),
+      ruleBaseline = verticalRules ? this.verticalRuleBaseline(font) : baseline,
+      ruleWidth = verticalRules ? this.measure(character, font).drawAdvance : advance
     const line = (y: number) => {
+      if (verticalRules && !ruleWidth) return
       left = Math.min(left, 0)
-      right = Math.max(right, advance)
+      right = Math.max(right, ruleWidth)
       top = Math.min(top, Math.floor(y))
       bottom = Math.max(bottom, Math.ceil(y + Math.max(1, size / 16)))
     }
-    if (font.underline) line(baseline + Math.max(1, size / 16))
-    if (font.strikeout) line(baseline - size * 0.3)
+    if (font.underline) line(ruleBaseline + Math.max(1, size / 16))
+    if (font.strikeout) line(ruleBaseline - size * 0.3)
     return {
       left,
       top,
@@ -400,7 +410,8 @@ export class BrowserGraphics implements GraphicsDecoder {
       throw new Error('Text exceeds drawing budget')
     const pieces: { image: TextPixels; x: number; y: number }[] = [],
       geometry = fontGeometry(spec.angle, 0),
-      horizontal = { ...spec, face: spec.face.replace(/^@/, ''), verticalFace: false }
+      horizontal = { ...spec, face: spec.face.replace(/^@/, ''), verticalFace: false },
+      ruleBaseline = spec.underline || spec.strikeout ? this.verticalRuleBaseline(spec) : 0
     let x = 0,
       y = 0,
       left = Infinity,
@@ -410,13 +421,14 @@ export class BrowserGraphics implements GraphicsDecoder {
       bytes = 0
     for (let i = 0; i < text.length && text.charCodeAt(i); i++) {
       const shape = browserVerticalGlyph(text[i]!),
+        advance = this.measure(text[i]!, spec).drawAdvance,
         image = this.canvasText(
           shape.character,
           size,
           color,
           { ...horizontal, angle: shape.upright ? (spec.angle + 900) % 3600 : spec.angle },
           options,
-          shape.upright ? -size : 0,
+          { upright: shape.upright, advance, ruleBaseline },
         ),
         px = x + (image.left ?? 0),
         py = y + (image.top ?? 0)
@@ -428,11 +440,9 @@ export class BrowserGraphics implements GraphicsDecoder {
       bytes += image.data.length
       if (right - left > 4096 || bottom - top > 4096 || bytes > 64 * 1024 * 1024)
         throw new Error('Vertical text exceeds raster budget')
-      const advance = geometry.advance(
-        this.measure(text[i]!, spec).drawAdvance,
-      )
-      x += advance.x
-      y += advance.y
+      const pen = geometry.advance(advance)
+      x += pen.x
+      y += pen.y
     }
     if (!pieces.length) return { width: 1, height: 1, data: new Uint8Array(4), left: 0, top: 0, padded: true }
     if (pieces.length === 1) return pieces[0]!.image
@@ -467,7 +477,7 @@ export class BrowserGraphics implements GraphicsDecoder {
     color: number,
     spec?: FontSpec,
     options?: TextOptions,
-    originX = 0,
+    cell?: VerticalCell,
   ): TextPixels {
     if (text.length > 8192 || !Number.isFinite(size) || size < 1 || size > rasterHeightLimit(text, spec, options?.antialiased))
       throw new Error('Text exceeds drawing budget')
@@ -491,24 +501,29 @@ export class BrowserGraphics implements GraphicsDecoder {
       axes = Number.isInteger(turns) ? quarterTurns[((turns % 4) + 4) % 4] : undefined,
       c = axes?.[0] ?? Math.cos(angle),
       s = axes?.[1] ?? Math.sin(angle)
-    const minX = originX + Math.min(0, -metrics.actualBoundingBoxLeft),
-      maxX = originX + Math.max(metrics.width, metrics.actualBoundingBoxRight)
-    const lineThickness = Math.max(1, size / 16),
-      underlineY = baseline + lineThickness,
-      strikeoutY = baseline - size * 0.3
-    // Decorations are separate Canvas rectangles, not part of TextMetrics.
-    // Include them before rotation/shadow expansion: a face's ascent can put
-    // the underline below both its em box and the current glyph's descender.
-    let minY = Math.min(0, baseline - metrics.actualBoundingBoxAscent),
+    const originX = cell?.upright ? -size : 0
+    let minX = originX + Math.min(0, -metrics.actualBoundingBoxLeft),
+      maxX = originX + Math.max(metrics.width, metrics.actualBoundingBoxRight),
+      minY = Math.min(0, baseline - metrics.actualBoundingBoxAscent),
       maxY = Math.max(size, baseline + metrics.actualBoundingBoxDescent)
-    if (metrics.width > 0 && fontSpec.underline) {
-      minY = Math.min(minY, underlineY)
-      maxY = Math.max(maxY, underlineY + lineThickness)
+    // Rules follow the pen, including across rotated Latin cells, upright
+    // ideographs and vertical punctuation. Express them in glyph coordinates
+    // before sizing the canvas, undoing the upright glyph's extra quarter turn.
+    const lineLength = cell?.advance ?? metrics.width,
+      lineThickness = Math.max(1, size / 16),
+      ruleBaseline = cell?.ruleBaseline ?? baseline
+    const rule = (offset: number) => {
+      const [x, y, w, h] = cell?.upright
+        ? [-offset - lineThickness, 0, lineThickness, lineLength]
+        : [0, offset, lineLength, lineThickness]
+      minX = Math.min(minX, x)
+      minY = Math.min(minY, y)
+      maxX = Math.max(maxX, x + w)
+      maxY = Math.max(maxY, y + h)
+      return { x, y, w, h }
     }
-    if (metrics.width > 0 && fontSpec.strikeout) {
-      minY = Math.min(minY, strikeoutY)
-      maxY = Math.max(maxY, strikeoutY + lineThickness)
-    }
+    const underline = lineLength > 0 && fontSpec.underline ? rule(ruleBaseline + lineThickness) : undefined,
+      strikeout = lineLength > 0 && fontSpec.strikeout ? rule(ruleBaseline - size * 0.3) : undefined
     const corners = [
       [minX, minY],
       [maxX, minY],
@@ -549,18 +564,18 @@ export class BrowserGraphics implements GraphicsDecoder {
     if (angle) ctx.rotate(angle)
     ctx.fillStyle = `#${(color & 0xffffff).toString(16).padStart(6, '0')}`
     ctx.fillText(text, originX, baseline)
-    if (fontSpec.underline || fontSpec.strikeout) {
+    if (underline || strikeout) {
       // Give orthogonal decorations and their Canvas shadows axis-aligned
       // device rectangles, even when the text runs up or down the page.
       if (axes) ctx.setTransform(1, 0, 0, 1, -left, -top)
-      const line = (y: number) => {
-        if (!axes) return ctx.fillRect(originX, y, metrics.width, lineThickness)
-        const x0 = originX * c - y * s, y0 = originX * s + y * c,
-          dx = metrics.width * c - lineThickness * s, dy = metrics.width * s + lineThickness * c
+      const line = ({ x, y, w, h }: ReturnType<typeof rule>) => {
+        if (!axes) return ctx.fillRect(x, y, w, h)
+        const x0 = x * c - y * s, y0 = x * s + y * c,
+          dx = w * c - h * s, dy = w * s + h * c
         ctx.fillRect(x0 + Math.min(dx, 0), y0 + Math.min(dy, 0), Math.abs(dx), Math.abs(dy))
       }
-      if (fontSpec.underline) line(underlineY)
-      if (fontSpec.strikeout) line(strikeoutY)
+      if (underline) line(underline)
+      if (strikeout) line(strikeout)
     }
     const data = new Uint8Array(ctx.getImageData(0, 0, width, height).data.buffer)
     if (options && !options.antialiased)
