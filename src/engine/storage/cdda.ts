@@ -4,6 +4,7 @@ import { parseCloneCd } from '../../formats/disc/ccd.ts'
 import { neroTrackSource, readNeroLayout } from '../../formats/disc/nrg.ts'
 import { dosNameDecoder, type LegacyNameEncoding } from '../../formats/text/legacy-names.ts'
 import { discVolumeTrack, readDiscVolumeLabel, type DiscVolumeTrack } from '../../formats/disc/volume-label.ts'
+import { sessionVolume } from '../../formats/disc/session-volume.ts'
 import { cueForm2Sectors } from '../../formats/disc/cue-sectors.ts'
 import type { RawForm2Sectors } from '../../formats/disc/track.ts'
 import { openDiscFilesystem, type DiscFilesystem } from '../../formats/disc/filesystem.ts'
@@ -49,7 +50,11 @@ function dataTrackKey(track: DiscVolumeTrack): string {
   return [track.first, track.firstByte, track.end, track.layout.bytes, track.layout.payload, !!track.scrambled].join('/')
 }
 interface DiscFile { name: string; resource?: Resource; exact(name: string): Promise<Resource | undefined> }
-interface DiscTracks { sheet: CueSheet; file(name: string): Promise<Resource> }
+interface DiscTracks {
+  sheet: CueSheet
+  file(name: string): Promise<Resource>
+  recordedSource?(name: string): ByteSource
+}
 type DiscImports = Pick<StorageResolver, 'find' | 'findAsync' | 'knownResources' | 'archiveEntries'>
 
 async function opticalFiles(files: Iterable<Resource>, checkpoint: () => Promise<void>): Promise<string[]> {
@@ -95,6 +100,7 @@ export class CddaDiscs {
     private readonly patches?: BootDiscPatches) { this.supplied = copyCddaDiscs(discs) }
   private readonly sheets = new WeakMap<object, { sheet: CueSheet; image?: object; imageName?: string }>()
   private readonly nero = new WeakMap<object, DiscTracks>()
+  private readonly recorded = new WeakMap<CueSheet, { file: Resource; track: DiscVolumeTrack }>()
   private readonly labels = new WeakMap<object, { geometry: string; value: string }>()
   private readonly filesystems = new WeakMap<object, { geometry: string; raw?: RawForm2Sectors; fs: DiscFilesystem }>()
   private readonly sectorMaps = new WeakMap<CueSheet, { keys: readonly (object | undefined)[];
@@ -226,11 +232,18 @@ export class CddaDiscs {
         return reader.read(0, size)
       } })
     }
-    const result = { sheet: image.sheet, file: async (name: string) => {
+    // Use the same bounded opening for all the sessions in a byte-only
+    // NRG. Public audio leases still account for their own track buffers.
+    const result: DiscTracks = { sheet: image.sheet, file: async (name: string) => {
       const file = tracks.get(name)
       if (!file) throw new Error('Unknown Nero track: ' + name)
       return file
     } }
+    if (image.sheet.tracks[0]?.recording && opened.mode === 'buffered') result.recordedSource = name => {
+      const extent = image.files.get(name)
+      if (!extent) throw new Error('Unknown Nero session track: ' + name)
+      return neroTrackSource(opened.source, extent)
+    }
     this.nero.set(key, result)
     return result
   }
@@ -303,6 +316,23 @@ export class CddaDiscs {
     const track = discVolumeTrack(sheet)
     if (track === 'audio' || (disc.volumeLabel !== undefined && labelOnly))
       return { medium: cue.name, file: await tracks.file(sheet.files[sheet.tracks[0]!.file]!.name) }
+    if (track && sheet.tracks[0]?.recording) {
+      // Sheet identity includes the companion IMG and changes when either
+      // file is replaced. Do not let different TOCs share a directory cache.
+      const old = this.recorded.get(sheet)
+      if (old) return { medium: cue.name, ...old }
+      const view = await sessionVolume(sheet, async name => {
+        if (tracks.recordedSource) return tracks.recordedSource(name)
+        const file = await tracks.file(name)
+        return (await openResourceSource(file, { checkpoint: () => this.storage.checkpoint() })).source
+      })
+      const original = await tracks.file(track.file)
+      const file: Resource = { name: original.name, size: view.source.size, source: view.source,
+        async read() { throw new Error('Multi-session images require recorded sector ranges') } }
+      const mounted = { file, track: view.track }
+      this.recorded.set(sheet, mounted)
+      return { medium: cue.name, ...mounted }
+    }
     if (track) {
       // Nero's per-track sources preserve its established Form 1/CDDA reads,
       // but its synthetic CUE does not describe a complete disc LBA mapping.

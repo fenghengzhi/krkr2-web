@@ -17,7 +17,7 @@ interface NeroExtent { start: number; end: number; main: number; stride: number 
 export function neroTrackSource(source: ByteSource, { start, end, main, stride }: NeroExtent): ByteSource {
   const size = (end - start) / stride * main
   if (main === stride) {
-    const track: ByteSource = { size, read(at, length) {
+    const track: ByteSource = { size, archiveDepth: source.archiveDepth, read(at, length) {
       resourceReadBounds(size, at, length)
       return source.read(start + at, length)
     } }
@@ -27,7 +27,7 @@ export function neroTrackSource(source: ByteSource, { start, end, main, stride }
     }
     return track
   }
-  return { size, async read(at, length) {
+  return { size, archiveDepth: source.archiveDepth, async read(at, length) {
     resourceReadBounds(size, at, length)
     const result = new Uint8Array(length)
     let written = 0
@@ -69,6 +69,7 @@ async function readTable(source: ByteSource, start: number, length: number, meta
   if (firstNumber < 1 || firstNumber + count > 100 || (dao && bytes[21] !== firstNumber + count - 1))
     return invalid('inconsistent track numbers')
   const sheet: CueSheet = { files: [], tracks: [] }, files = new Map<string, NeroExtent>()
+  const sectors: number[] = []
   let previousEnd = 0
   for (let i = 0; i < count; i++) {
     const base = first + i * row,
@@ -86,9 +87,60 @@ async function readTable(source: ByteSource, start: number, length: number, meta
     const number = firstNumber + i, name = String(number), indices = new Map<number, number>()
     if (from !== index1) indices.set(0, 0)
     indices.set(1, (index1 - from) / stride)
+    if (!dao && row !== 12) sectors.push(data.getUint32(base + 2 * width + 4))
     files.set(name, { start: from, end, main, stride })
     sheet.files.push({ name, type: 'BINARY' })
     sheet.tracks.push({ number, file: i, mode, indices, flags: [], pregap: dao ? 0 : 150, postgap: 0 })
+  }
+  return { sheet, files, sectors, dao }
+}
+
+type Table = Awaited<ReturnType<typeof readTable>>
+interface CueIndex { control: number; lba: number }
+
+// Keep original file extents (including a stored DAO pregap) separate
+// from the positions visible to an ISO directory on the disc. Audio keeps
+// its original global track number across the session boundary.
+function combineSessions(tables: Table[], counts: number[], cues: Map<number, CueIndex>, duplicate: boolean) {
+  if (!tables.length || (counts.length && (counts.length !== tables.length ||
+      counts.some((count, i) => tables[i]!.sheet.tracks.length !== count))))
+    return invalid('incomplete session track table')
+  const sheet: CueSheet = { files: [], tracks: [] }, files = new Map<string, NeroExtent>()
+  let lastByte = 0, lastLba = 0, lastNumber = 0
+  for (const [session, table] of tables.entries()) {
+    for (const [i, track] of table.sheet.tracks.entries()) {
+      const extent = table.files.get(String(track.number))!
+      const number = table.dao ? track.number : lastNumber + 1
+      if (number > 99 || number <= lastNumber || extent.start < lastByte)
+        return invalid('overlapping session track tables')
+      const cue = cues.get(number), control = cue?.control ?? 0
+      if (control & 1) track.flags.push('PRE')
+      if (control & 2) track.flags.push('DCP')
+      if (control & 8) track.flags.push('4CH')
+      if (tables.length > 1) {
+        // DAO offsets are bytes, so INDEX 01 must supply the disc LBA.
+        // The ETN sector field excludes the earlier virtual TAO pregaps in
+        // this session. Old TINF has no sector field of its own.
+        const sector = table.sectors[i], first = track.indices.get(1)!,
+          lba = cue?.lba ?? (sector === undefined ? undefined : sector + 150 * i),
+          endFrame = (extent.end - extent.start) / extent.stride
+        if (duplicate || lba === undefined || lba < 0 || lba > 0xffffffff ||
+            (lastNumber && lba - first - track.pregap < lastLba) ||
+            (cue && !!(control & 4) !== (track.mode !== 'AUDIO')))
+          return invalid('missing or inconsistent session address')
+        lastLba = lba + endFrame - first
+        if (lastLba > 0x100000000) return invalid('session exceeds the address space')
+        track.recording = { session: session + 1, lba, endFrame }
+      }
+      const name = String(number)
+      files.set(name, extent)
+      track.file = sheet.files.length
+      track.number = number
+      sheet.files.push({ name, type: 'BINARY' })
+      sheet.tracks.push(track)
+      lastNumber = number
+      lastByte = extent.end
+    }
   }
   return { sheet, files }
 }
@@ -99,8 +151,8 @@ export async function readNeroLayout(source: ByteSource) {
   const wideFooter = fourCC(tail) === 'NER5'
   if (!wideFooter && fourCC(tail, 4) !== 'NERO') return invalid('unrecognized footer')
   const footer = source.size - (wideFooter ? 12 : 8), metadata = offset(view(tail), wideFooter ? 4 : 8, wideFooter)
-  const controls = new Map<number, number>()
-  let sessionTracks: number | undefined, layout: Awaited<ReturnType<typeof readTable>> | undefined
+  const cues = new Map<number, CueIndex>(), counts: number[] = [], sessions: Table[] = []
+  let duplicate = false, total = 0, cueBytes = 0
   for (let at = metadata, chunks = 0; at <= footer - 8; chunks++) {
     if (chunks >= 4096) return invalid('too many metadata chunks')
     const header = await source.read(at, 8), id = fourCC(header), length = view(header).getUint32(4)
@@ -109,31 +161,29 @@ export async function readNeroLayout(source: ByteSource) {
     const start = at
     at += length
     if (id === 'END!') {
-      if (length || !layout || (sessionTracks !== undefined && sessionTracks !== layout.sheet.tracks.length))
-        return invalid('incomplete track table')
-      for (const track of layout.sheet.tracks) {
-        const control = controls.get(track.number) ?? 0
-        if (control & 1) track.flags.push('PRE')
-        if (control & 2) track.flags.push('DCP')
-        if (control & 8) track.flags.push('4CH')
-      }
-      return layout
+      if (length) return invalid('invalid end marker')
+      return combineSessions(sessions, counts, cues, duplicate)
     }
     if (id === 'SINF') {
-      if (sessionTracks !== undefined || length !== 4) return invalid('expected a single session')
-      sessionTracks = view(await source.read(start, length)).getUint32(0)
+      if (counts.length >= 99 || length !== 4) return invalid('invalid session count')
+      counts.push(view(await source.read(start, length)).getUint32(0))
       continue
     }
     if (id === 'CUEX' || id === 'CUES') {
-      if (length % 8 || length > 8 * 10001) return invalid('invalid cue index table')
+      cueBytes += length
+      if (length % 8 || cueBytes > 8 * 10200) return invalid('invalid cue index table')
       // ADR=1 carries track control bits. Track numbers in the TOC use BCD.
       for (let pos = 0; pos < length;) {
         const count = Math.min(65536, length - pos), bytes = await source.read(start + pos, count)
         if (bytes.length !== count) return invalid('incomplete cue index table')
         for (let i = 0; i < bytes.length; i += 8) {
           const number = bytes[i + 1]!
-          if ((bytes[i]! & 15) === 1 && bytes[i + 2] === 1 && number > 0 && number <= 0x99)
-            controls.set((number >> 4) * 10 + (number & 15), bytes[i]! >> 4)
+          if ((bytes[i]! & 15) !== 1 || bytes[i + 2] !== 1 || !number || number > 0x99 || (number & 15) > 9) continue
+          const track = (number >> 4) * 10 + (number & 15)
+          const lba = id === 'CUEX' ? view(bytes).getInt32(i + 4) :
+            (bytes[i + 5]! * 60 + bytes[i + 6]!) * 75 + bytes[i + 7]! - 150
+          if (cues.has(track)) duplicate = true
+          cues.set(track, { control: bytes[i]! >> 4, lba })
         }
         pos += count
       }
@@ -141,8 +191,10 @@ export async function readNeroLayout(source: ByteSource) {
     }
     const format = tables.get(id)
     if (format) {
-      if (layout) return invalid('expected one session track table')
-      layout = await readTable(source, start, length, metadata, format)
+      const table = await readTable(source, start, length, metadata, format)
+      total += table.sheet.tracks.length
+      if (total > 99) return invalid('too many recorded tracks')
+      sessions.push(table)
     }
   }
   return invalid('missing end of track metadata')

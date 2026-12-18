@@ -3,7 +3,7 @@ import { evaluate } from '../helpers/browser-expression.ts'
 import { pointerPixel } from '../helpers/pointer-pixel.ts'
 import { waveMaskCases, waveMaskFiles, waveMaskSource } from '../helpers/wave-speaker-mask.ts'
 import { observeNativePhaseMixer, openPhaseCapture, closePhaseCapture, beginPhaseCapture,
-  endPhaseCapture, attachPhaseCapture, nativePhasePosition, type CapturedPhaseAudio } from '../helpers/web-phase-vocoder.ts'
+  collectPhaseGaps, attachPhaseCapture, nativePhasePosition, type CapturedPhaseAudio } from '../helpers/web-phase-vocoder.ts'
 
 for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
   test(`${backend}/${binary ? 'bytecode' : 'source'}: surround music buttons keep center dialogue balanced, distinguish back speakers and omit the LFE plane`, async ({ page }, info) => {
@@ -29,6 +29,7 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
     page.on('pageerror', (error) => errors.push(error.message))
     await observeNativePhaseMixer(page); await page.goto(`/?backend=${backend}`)
     test.skip(backend === 'jspi' && !await page.evaluate(() => 'Suspending' in WebAssembly), 'JSPI unavailable')
+    const gaps = await collectPhaseGaps(page)
     const canvas = page.locator('.game-window').filter({ has: page.locator('.game-window-title', { hasText: /^Surround music$/ }) }).locator('canvas[data-window-id]'),
       click = async (x: number) => {
         const point = await pointerPixel(canvas, x, 30), box = await canvas.boundingBox()
@@ -37,7 +38,7 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
       },
       silence = async (label: string) => {
         await expect.poll(() => page.locator('#sound-level').evaluate((node) => (node as HTMLMeterElement).value)).toBe(0)
-        await beginPhaseCapture(page, .1); const output = await endPhaseCapture(page)
+        await beginPhaseCapture(page, .1); const output = await gaps.end()
         await attachPhaseCapture(info, label, output)
         recordEvents(output)
         expect(output.channels).toHaveLength(2)
@@ -76,7 +77,7 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
           const before = (await nativePhasePosition(page)).snapshot
           expect(before.status).toBe('play'); expect(before.channels).toBe(entry.row.length)
           await beginPhaseCapture(page, .25, { positionVoiceOnComplete: before.id })
-          const output = await endPhaseCapture(page), metrics = await attachPhaseCapture(info, label, output,
+          const output = await gaps.end(), metrics = await attachPhaseCapture(info, label, output,
             { mask: entry.mask, namedInput: entry.name, stereoAmplitude: entry.stereo }), after = output.completionPosition?.observation?.snapshot
           recordEvents(output)
           expect(output.completionPosition?.error).toBeUndefined(); expect(after).toBeDefined()
@@ -105,6 +106,10 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
           await silence('paused-center')
           await click(118); await expect(page.getByText('mask-paused:0', { exact: true })).toBeVisible()
           await click(198); await expect(page.getByText('mask-seek:0', { exact: true })).toBeVisible()
+          // Exercise the streamed gap even on a fast runner. Every event is
+          // checked by recordEvents and retained with the next recording.
+          const sent = gaps.transfers.length
+          await expect.poll(() => gaps.transfers.length).toBeGreaterThan(sent)
           await capture('center-through-distant-SLI-phrase')
           await evaluate(page, 'maskLabels>0 && maskMusic.samplePosition>=8184 && maskMusic.samplePosition<8200', '1')
         }
@@ -112,9 +117,11 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
       await info.attach('surround-music-menu', { body: await canvas.screenshot(), contentType: 'image/png' })
       await evaluate(page, '(maskMusic.stop(),maskMusic.status)', 'stop'); await silence('stopped-music')
       expect(deliveredLabels).toBeGreaterThan(0)
+      expect(gaps.transfers.length).toBeGreaterThan(0)
+      expect(gaps.transfers.every(row => row.end <= deliveredEvents)).toBe(true)
       await expect(page.locator('#logs .error')).toHaveCount(0); expect(errors).toEqual([])
     } catch (error) { failures.push(error) }
-    try { await info.attach('wave-mask-observations', { body: JSON.stringify({ observations, errors, deliveredEvents, deliveredLabels,
+    try { await info.attach('wave-mask-observations', { body: JSON.stringify({ observations, errors, deliveredEvents, deliveredLabels, gapTransfers: gaps.transfers,
       presses: await page.evaluate(() => Reflect.get(window, 'speakerPresses')),
       logs: await page.locator('#logs').innerText() }, null, 2), contentType: 'application/json' }) }
     catch (error) { failures.push(error) }

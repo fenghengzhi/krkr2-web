@@ -90,6 +90,7 @@ interface PhaseCaptureState {
   events: CapturedPhaseAudio['events']
   eventBase: number
   eventCursor: number
+  gapTransfer?: { queued: number; delivery: Promise<void>; error?: string }
   pending?: Promise<CapturedPhaseAudio>
   observer?: (event: MessageEvent<AudioMessage>) => void
   send(command: MixerCommand): Promise<AudioResult>
@@ -98,6 +99,7 @@ type PhaseWindow = typeof globalThis & {
   __phaseNativeMixer?: AudioWorkletNode
   __phaseObservedVoices?: Map<number, SoundSnapshot>
   __phaseCapture?: PhaseCaptureState
+  __phaseWriteGap?: (offset: number, events: CapturedPhaseAudio['events']) => Promise<void>
 }
 
 // This processor only copies its real input. It cannot synthesize a tone, run
@@ -181,6 +183,39 @@ export async function observeNativePhaseMixer(page: Page) {
   })
 }
 
+/** The two-millisecond music loop can emit thousands of labels while the
+ * test driver is processing a prior recording. Transfer complete blocks
+ * between captures, then reunite them with the next gap by absolute offset.
+ * This opt-in collector is for one capture tap in one page. */
+export async function collectPhaseGaps(page: Page) {
+  type Events = CapturedPhaseAudio['events']
+  const chunks = new Map<number, Events>(), transfers: { start: number; end: number }[] = []
+  await page.exposeFunction('__phaseWriteGap', (start: number, events: Events) => {
+    if (!Number.isSafeInteger(start) || start < (transfers.at(-1)?.end ?? 0) || events.length !== 256 ||
+        chunks.size >= 256) throw new Error('Invalid or unconsumed phase event transfer')
+    chunks.set(start, events)
+    transfers.push({ start, end: start + events.length })
+  })
+  return {
+    transfers,
+    async end() {
+      const result = await endPhaseCapture(page), range = result.eventRange!
+      const prefix: Events = [], remaining = result.gapEvents!
+      let offset = range.gapStart
+      while (offset < range.start - remaining.length) {
+        const chunk = chunks.get(offset)
+        if (!chunk) throw new Error('Missing phase event transfer at ' + offset)
+        chunks.delete(offset)
+        prefix.push(...chunk)
+        offset += chunk.length
+      }
+      if (offset + remaining.length !== range.start) throw new Error('Overlapping phase event ranges')
+      result.gapEvents = prefix.concat(remaining)
+      return result
+    },
+  }
+}
+
 /** A real AudioContext and release node, or a capture tap on the real app node. */
 export async function openPhaseCapture(page: Page | Frame, releaseUrl?: string) {
   await page.evaluate(
@@ -246,9 +281,22 @@ export async function openPhaseCapture(page: Page | Frame, releaseUrl?: string) 
           })
         },
       }
+      const writeGap = root.__phaseWriteGap
+      if (writeGap) state.gapTransfer = { queued: 0, delivery: Promise.resolve() }
       state.observer = (event: MessageEvent<AudioMessage>) => {
-        if (state.events.length >= 4096) throw new Error('Actual worklet event budget exceeded')
+        const gap = state.gapTransfer
+        if (state.events.length + (gap?.queued ?? 0) >= 4096) throw new Error('Actual worklet event budget exceeded')
         state.events.push({ contextTime: context.currentTime, message: event.data })
+        if (!state.pending && gap && writeGap && !gap.error && state.events.length >= 256) {
+          const offset = state.eventBase, chunk = state.events.splice(0, 256)
+          state.eventBase += chunk.length
+          gap.queued += chunk.length
+          gap.delivery = gap.delivery.then(async () => {
+            try { await writeGap(offset, chunk) }
+            catch (error) { gap.error = String(error) }
+            finally { gap.queued -= chunk.length }
+          })
+        }
       }
       mixer.port.addEventListener('message', state.observer)
       mixer.port.start()
@@ -371,7 +419,9 @@ export async function beginPhaseCapture(
       // reply barrier belong to its following gap, never silently to this stage.
       const gapStart = state.eventCursor,
         eventStart = state.eventBase + state.events.length,
-        gapEvents = state.events.slice(gapStart - state.eventBase, eventStart - state.eventBase)
+        // Any earlier gap blocks have already been sent to the test driver.
+        // No block can leave this journal while a capture is pending.
+        gapEvents = state.events.slice()
       let armed!: () => void, failArm!: (error: Error) => void
       const ready = new Promise<void>((resolve, reject) => {
         armed = resolve
@@ -512,6 +562,10 @@ export async function endPhaseCapture(page: Page | Frame): Promise<CapturedPhase
     const state = (globalThis as PhaseWindow).__phaseCapture!
     try {
       const capture = await state.pending!
+      if (state.gapTransfer) {
+        await state.gapTransfer.delivery
+        if (state.gapTransfer.error) throw new Error('Phase event transfer failed: ' + state.gapTransfer.error)
+      }
       if (capture.bulkTransfer) capture.bulkTransfer.returnReadyAt = state.context.currentTime
       return capture
     } finally {

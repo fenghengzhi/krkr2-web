@@ -10,6 +10,7 @@ import { flacReference } from '../helpers/cdda-flac.ts'
 import { udfGameDisc, udfMetadataGameDisc, udfSparableGameDisc } from '../helpers/udf-game-discs.ts'
 import { cloneCdDiscInput, scrambledCloneCdDiscInput } from '../helpers/clone-cd-game.ts'
 import { oemGameDiscInput } from '../helpers/oem-game-disc.ts'
+import { discSessions } from '../helpers/disc-sessions.ts'
 import { neroGameInput } from '../helpers/nero-game.ts'
 import { kagGameControls } from '../helpers/kag-game-controls.ts'
 import { attachPhaseCapture, beginPhaseCapture, closePhaseCapture, endPhaseCapture,
@@ -39,6 +40,10 @@ function patchedDisc(binary: boolean) {
 }
 
 const editions = [
+  { kind: 'session-ccd', binary: false, label: 'appended CloneCD chapter reusing the first XP3', suffix: ' appended CCD',
+    names: ['Append.ccd', 'Append.img'], open: () => discSessions(false, 'CCD') },
+  { kind: 'session-zip', binary: true, label: 'CD Extra Nero game after the music session in ZIP', suffix: ' CD Extra',
+    names: ['Sessions.zip'], open: () => discSessions(true, 'ETN2', true) },
   { kind: 'patched-disc', binary: false, label: 'ISO with a replacement XP3', suffix: ' patched ISO',
     names: ['boot-source.iso', 'PATCH.xp3'], open: () => patchedDisc(false) },
   { kind: 'patched-zip', binary: true, label: 'CUE in a split release with a split patch2', suffix: ' patched CUE',
@@ -80,8 +85,9 @@ const editions = [
 
 for (const backend of ['asyncify', 'jspi']) for (const edition of editions) {
   const { binary, kind } = edition, localized = kind === 'localized-zip', nero = kind === 'nero' || kind === 'nero-zip',
+    multi = kind === 'session-ccd' || kind === 'session-zip',
     patch = kind === 'patched-zip' ? 'Update.zip>中文/patch2.xp3' : kind === 'patched-disc' ? 'PATCH.xp3' : '',
-    packaged = kind === 'zip' || kind === 'patched-zip' || localized || kind === 'nero-zip', udf = kind.startsWith('udf'), oem = kind === 'oem'
+    packaged = kind === 'zip' || kind === 'patched-zip' || localized || kind === 'nero-zip' || kind === 'session-zip', udf = kind.startsWith('udf'), oem = kind === 'oem'
   test(`${backend}/${edition.label}: importing the complete disc boots original KAG and restores its chapter after library refresh`, async ({ page }, info) => {
     test.setTimeout(180000)
     const input = edition.open(),
@@ -92,16 +98,16 @@ for (const backend of ['asyncify', 'jspi']) for (const edition of editions) {
       workingDirectory = medium + gameDirectory + (kind === 'nested' ? 'data/' : 'data.xp3>'),
       startup = workingDirectory + (kind === 'nested' ? 'scenario/engine.xp3>startup.tjs' : 'startup.tjs'),
       localizedCue = 'Release.zip>Media/' + (binary ? 'Диск.cue' : '한글.cue'),
-      mapping = nero && packaged ? 'G=release.zip>Story.nrg' : localized ? 'G=' + localizedCue
+      mapping = kind === 'session-zip' ? 'G=Sessions.zip>Append.nrg' : nero && packaged ? 'G=release.zip>Story.nrg' : localized ? 'G=' + localizedCue
         : packaged ? (binary ? 'G=Media/boot.cue' : 'G=StorySource.zip>Media/boot-source.iso') : '',
-      launcher = nero && packaged ? 'release.zip>Story.nrg' : localized ? localizedCue
+      launcher = kind === 'session-zip' ? 'Sessions.zip>Append.nrg' : nero && packaged ? 'release.zip>Story.nrg' : localized ? localizedCue
         : packaged && binary ? 'Media/boot.cue' : '',
       errors: string[] = [], observations: unknown[] = [], failures: unknown[] = [],
       title = `Boot disc ${backend} ${binary}${edition.suffix}`, canvas = page.locator('#stage canvas[data-window-id]'),
       item = page.locator('.library-game').filter({ has: page.getByRole('heading', { name: title, exact: true }) }),
       { read, clickLink } = kagGameControls(page, observations)
     page.on('pageerror', (error) => errors.push(error.message))
-    if (localized) await observeNativePhaseMixer(page)
+    if (localized || multi) await observeNativePhaseMixer(page)
     await page.goto(`/?backend=${backend}`)
     test.skip(backend === 'jspi' && !await page.evaluate(() => 'Suspending' in WebAssembly), 'JSPI unavailable')
     const ready = async (stage: 'initial' | 'reopened') => {
@@ -131,13 +137,19 @@ for (const backend of ['asyncify', 'jspi']) for (const edition of editions) {
           'var result=[music.status,music.totalTime,music.channels,music.bits].join("|");music.stop();invalidate music;return result;})()'))
           .toBe(nero ? 'play|4000|2|16' : kind === 'aifc' ? 'play|3000|2|16' : 'play|6001|2|32')
       }
-      if (localized) {
+      if (multi) {
+        const selected = await read(`[Scripts.evalStorage(System.exePath+"Press.tjs"),
+          int(Storages.isExistentStorage(System.exePath+"Inherited.tjs")),Storages.searchCD("KRKR_ORIGINAL")].join("|")`)
+        observations.push({ stage, selected, drive })
+        expect(selected).toBe(binary ? 'enhanced edition|0|' : 'appended chapter|1|')
+      }
+      if (localized || multi) {
         if (await page.locator('#sound-toggle').textContent() === '开启声音') await page.locator('#sound-toggle').click()
         await expect(page.locator('#sound-status')).toHaveText('声音已开启。')
         // Public script playback on the same drive that already supplied the
         // untouched KAG XP3. Keep the object owned by its real game Window.
         expect(await read(`(function(){global.discBootMusic=new CDDASoundBuffer(null);kag.add(global.discBootMusic);` +
-          `global.discBootMusic.open("${drive}:2");global.discBootMusic.volume=100000;` +
+          `global.discBootMusic.open("${drive}:${multi && binary ? 1 : 2}");global.discBootMusic.volume=100000;` +
           'global.discBootMusic.looping=true;global.discBootMusic.play();' +
           'return [global.discBootMusic.status,global.discBootMusic.totalTime,global.discBootMusic.channels,global.discBootMusic.bits].join("|");})()'))
           .toBe('play|4000|2|16')
@@ -149,12 +161,17 @@ for (const backend of ['asyncify', 'jspi']) for (const edition of editions) {
         await attachPhaseCapture(info, 'mixed-sector-music-' + stage, recording)
         observations.push({ mixedSectorPlayback: stage, drive, metrics })
         expect(metrics).toHaveLength(2)
-        for (const [channel, frequency, amplitude] of [[0, 440, .25], [1, 660, .125]] as const) {
+        const tones = multi ? [[0, 441, .25], [1, 882, .5]] as const : [[0, 440, .25], [1, 660, .125]] as const
+        for (const [channel, frequency, amplitude] of tones) {
           const measured = metrics[channel]!
           expect(measured.nonfinite).toBe(0)
           expect(measured.audibleSeconds).toBeGreaterThan(.38)
           expect(Math.abs(measured.spectrum.peakHz - frequency)).toBeLessThanOrEqual(3)
-          expect(Math.abs(measured.rms - amplitude / Math.SQRT2)).toBeLessThan(.002)
+          if (multi) {
+            // The recorded square wave loses some energy at resampled edges.
+            expect(measured.rms).toBeGreaterThan(amplitude * .94)
+            expect(measured.rms).toBeLessThanOrEqual(amplitude + .001)
+          } else expect(Math.abs(measured.rms - amplitude / Math.SQRT2)).toBeLessThan(.002)
         }
         expect(await read('(function(){global.discBootMusic.stop();var status=global.discBootMusic.status;' +
           'kag.remove(global.discBootMusic);invalidate global.discBootMusic;global.discBootMusic=void;return status;})()')).toBe('stop')
@@ -192,7 +209,7 @@ for (const backend of ['asyncify', 'jspi']) for (const edition of editions) {
       return { bytes, gameId: saved.gameId, slot: Buffer.from(slot.base64, 'base64') }
     }
     try {
-      const auto = binary || packaged || udf || kind === 'ccd' || oem || nero || !!patch
+      const auto = binary || packaged || udf || kind === 'ccd' || oem || nero || multi || !!patch
       if (auto) await page.locator('#project-mode').selectOption('auto')
       await expect(page.locator('#project-mode')).toHaveValue(auto ? 'auto' : 'collection')
       if (patch) await page.locator('#project-patches').fill(patch)
@@ -236,7 +253,7 @@ for (const backend of ['asyncify', 'jspi']) for (const edition of editions) {
         expect(selected).toEqual(files.map((file) => ({ name: file.name, size: file.buffer.length })))
       } finally { await selection.dispose() }
       await ready('initial')
-      if (nero || patch) {
+      if (nero || multi || patch) {
         // A running disc game uses the same public swap controls as a game
         // installed on a hard disk. Its startup binding remains persistent.
         await page.locator('#live-disc summary').click()
@@ -244,7 +261,8 @@ for (const backend of ['asyncify', 'jspi']) for (const edition of editions) {
         await page.locator('#eject-disc').click()
         await expect(page.locator('#live-disc-status')).toHaveText(`${drive} 盘已弹出。`)
         expect(await read('Storages.searchCD("KRKR_STORY")')).toBe('')
-        const path = patch ? (packaged ? 'Media/boot.cue' : 'boot-source.iso')
+        const path = multi ? (packaged ? launcher : 'Append.ccd')
+          : patch ? (packaged ? 'Media/boot.cue' : 'boot-source.iso')
           : packaged ? 'release.zip>Story.nrg' : 'Story.nrg'
         await page.locator('#live-disc-path').fill(path)
         await page.locator('#insert-disc').click()
@@ -318,7 +336,7 @@ for (const backend of ['asyncify', 'jspi']) for (const edition of editions) {
         ...('mixedSectors' in input ? { mixedSectors: input.mixedSectors } : {}) }, null, 2), contentType: 'application/json' }),
       () => info.attach('disc-boot-observations', { body: JSON.stringify({ observations, errors }), contentType: 'application/json' }),
       async () => info.attach('disc-boot-log', { body: await page.locator('#logs').innerText(), contentType: 'text/plain' }),
-      ...(localized ? [() => closePhaseCapture(page)] : []),
+      ...(localized || multi ? [() => closePhaseCapture(page)] : []),
       stop,
     ]) try { await finish() } catch (error) { failures.push(error) }
     if (failures.length === 1) throw failures[0]

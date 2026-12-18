@@ -763,6 +763,10 @@ jobs:
         if: steps.disc-volumes.outcome == 'success'
         continue-on-error: true
         run: node --import tsx scripts/generate-boot-disc.mjs
+      - name: Append KAG chapters and independently read back CD Extra and earlier XP3 extents
+        if: ${{ steps.boot-discs.outcome == 'success' }}
+        continue-on-error: true
+        run: python3 scripts/generate-disc-sessions.py 2>&1 | tee out/ci/disc-sessions.log
       - name: Author the KAG disc with a nested startup directory
         if: steps.disc-volumes.outcome == 'success'
         continue-on-error: true
@@ -1500,6 +1504,15 @@ jobs:
           node --import tsx --test --test-concurrency=2 --test-reporter=tap \
             tests/conformance/clone-cd.test.ts tests/integration/clone-cd.test.ts \
             tests/conformance/nero-disc.test.ts tests/integration/nero-game.test.ts | tee out/ci/game-clone-cd.tap
+      - name: Check multiple recording sessions, direct CD audio and chapter disc replacement
+        if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
+        run: |
+          if test -f out/verification/disc-volumes/sessions/manifest.json; then
+            cp out/verification/disc-volumes/sessions/manifest.json out/ci/game-disc-sessions.json
+          fi
+          node --import tsx --test --test-concurrency=2 --test-reporter=tap \
+            tests/conformance/disc-sessions.test.ts tests/integration/disc-sessions.test.ts \
+            | tee out/ci/game-disc-sessions.tap
       - name: Read mixed legacy ZIP releases, split desktop saves and damaged archive members
         if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
         env:
@@ -1620,6 +1633,7 @@ jobs:
             out/ci/build-info.json
             out/ci/game-*.tap
             out/ci/game-decimal-native.log
+            out/ci/game-disc-sessions.json
             out/ci/nero-reference/readback.json
             out/ci/nero-reference/readback.log
             out/ci/vorbis-speakers/

@@ -13,10 +13,19 @@ const layouts = new Map<string, SectorLayout>([
   ['MODE2/2352', { bytes: 2352, payload: 24 }],
 ])
 
+/** Read the first data track in the latest session that contains data. */
+export function volumeTrackIndex(sheet: CueSheet): number {
+  let found = -1, latest = 0
+  for (const [index, track] of sheet.tracks.entries()) {
+    const session = track.recording?.session ?? 1
+    if (track.mode !== 'AUDIO' && session > latest) { found = index; latest = session }
+  }
+  return found
+}
+
 /** INDEX times are file-local sector counts. Only an actual data track has
  * volume descriptors; a CUE album TITLE is independent of the volume. */
-export function discVolumeTrack(sheet: CueSheet): DiscVolumeTrack | 'audio' | undefined {
-  const index = sheet.tracks.findIndex((track) => track.mode !== 'AUDIO')
+export function discVolumeTrack(sheet: CueSheet, index = volumeTrackIndex(sheet)): DiscVolumeTrack | 'audio' | undefined {
   if (index === -1) return 'audio'
   const track = sheet.tracks[index]!, layout = layouts.get(track.mode), file = sheet.files[track.file]!
   if (!layout || file.type !== 'BINARY') return
@@ -27,7 +36,7 @@ export function discVolumeTrack(sheet: CueSheet): DiscVolumeTrack | 'audio' | un
   const boundary = track.indices.get(0) ?? first
   return { file: file.name, layout, first, ...(mixed && { firstByte: boundary * 2352 + (first - boundary) * layout.bytes }),
     ...(sheet.scrambledData ? { scrambled: true } : {}),
-    end: next?.file === track.file ? next.indices.get(0) ?? next.indices.get(1) : !next ? sheet.leadOut : undefined }
+    end: track.recording?.endFrame ?? (next?.file === track.file ? next.indices.get(0) ?? next.indices.get(1) : !next ? sheet.leadOut : undefined) }
 }
 
 /** ECMA-119 volume descriptors start at logical sector 16. Windows CDFS
@@ -36,17 +45,18 @@ export function discVolumeTrack(sheet: CueSheet): DiscVolumeTrack | 'audio' | un
  * A mounted UDF namespace supplies its logical volume label, including on bridges. */
 export async function readDiscVolumeLabel(source: ByteSource, track: DiscVolumeTrack,
   decodeName: (bytes: Uint8Array) => string = cp437): Promise<string | undefined> {
-  const reader = new TrackReader(source, track)
+  const reader = new TrackReader(source, track), base = track.session?.lba ?? 0
   let primary: Uint8Array | undefined
   const primaryLabel = () => primary && decodeName(primary).replace(/[\0 ]+$/, '')
-  for (let i = 16; i < 80 && (i + 1) * 2048 <= reader.size; i++) {
+  for (let i = base + 16; i < base + 80 && (i + 1) * 2048 <= reader.size; i++) {
     const header = await reader.recognitionHeader(i, 91)
     if (!header) break
     const id = String.fromCharCode(...header.subarray(1, 6))
-    if (!primary && id === 'BEA01' && header[0] === 0 && header[6] === 1)
+    if (!track.session && !primary && id === 'BEA01' && header[0] === 0 && header[6] === 1)
       return (await openUdfVolume(reader, i))?.label
     if (id !== 'CD001' || header[6] !== 1) break
-    if (header[0] === 255) return primary ? (await openBridgedUdf(reader, i, true))?.label ?? primaryLabel() : undefined
+    if (header[0] === 255) return !primary || track.session ? primaryLabel()
+      : (await openBridgedUdf(reader, i, true))?.label ?? primaryLabel()
     const field = header.subarray(40, 72)
     if (header[0] === 1 && !primary) {
       // A bridge may contain a primary label in a different code page. Only
@@ -56,7 +66,8 @@ export async function readDiscVolumeLabel(source: ByteSource, track: DiscVolumeT
         (header[90] === 64 || header[90] === 67 || header[90] === 69)) {
       let label = ''
       for (let p = 0; p < field.length; p += 2) label += String.fromCharCode((field[p]! << 8) | field[p + 1]!)
-      return (await openBridgedUdf(reader, i, false))?.label ?? label.replace(/[\0 ]+$/, '')
+      const joliet = label.replace(/[\0 ]+$/, '')
+      return track.session ? joliet : (await openBridgedUdf(reader, i, false))?.label ?? joliet
     }
   }
   return primaryLabel()

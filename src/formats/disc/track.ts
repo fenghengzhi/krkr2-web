@@ -19,6 +19,9 @@ export interface DiscVolumeTrack {
   layout: SectorLayout
   scrambled?: true
   rawForm2?: RawForm2Sectors
+  /** A cooked, sparse disc view. ISO directory entries use absolute LBAs
+   * even when the current volume descriptor reports only the new session. */
+  session?: { lba: number; checkExtent(start: number, length: number): void }
 }
 
 export function isRawForm2Sector(bytes: Uint8Array): boolean {
@@ -49,12 +52,14 @@ function range(offset: number, length: number, size: number) {
 export class TrackReader {
   readonly size: number
   readonly canBorrow: boolean
+  readonly session?: DiscVolumeTrack['session']
   readonly rawSectorCount: number
   private readonly track: DiscVolumeTrack
   private readonly firstByte: number
   private readonly borrow: ByteSource['borrowBlob']
   private readonly raw?: RawForm2Sectors['read']
   constructor(private readonly source: ByteSource, track: DiscVolumeTrack, private readonly join?: ArchiveReader['joinBlobs']) {
+    this.session = track.session
     this.track = { ...track, layout: { ...track.layout } }
     this.borrow = source.borrowBlob?.bind(source)
     const { bytes, payload } = track.layout

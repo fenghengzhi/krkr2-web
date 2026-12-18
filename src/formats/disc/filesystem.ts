@@ -32,7 +32,7 @@ function both32(bytes: Uint8Array, at: number) {
 
 interface Entry extends DiscEntry { size: number; key: number; identifier: string; version: string; flags: number; sections: IsoSection[]; xa?: XaFileAttributes }
 interface Directory { entries: Entry[]; charge: number }
-interface Volume { bytes: number; xaBytes?: number; block: number; sequence: number; joliet: boolean; decodeName: (bytes: Uint8Array) => string; root: Entry }
+interface Volume { session?: DiscVolumeTrack['session']; bytes: number; xaBytes?: number; block: number; sequence: number; joliet: boolean; decodeName: (bytes: Uint8Array) => string; root: Entry }
 
 // CDFS NameSup/DirSup separate ';version' and remove one empty-extension dot.
 function splitName(text: string) {
@@ -71,19 +71,25 @@ function record(bytes: Uint8Array, key: number, volume: Omit<Volume, 'root'>): E
   const logical = xa ? Math.floor(size / sectorSize) * sectorSize : size
   const span = logical && unit ? Math.floor((logical - 1) / unit) * (unit + gap) + (logical - 1) % unit + 1 : logical
   range(start, span, xa ? volume.xaBytes! : volume.bytes)
+  if (span) volume.session?.checkExtent(start, span)
   return { key, identifier: rawName, name, version, size, directory, flags, xa, sections: [{ start, size, unit, gap }] }
 }
 function readVolume(bytes: Uint8Array, joliet: boolean, reader: TrackReader, decodeName: Volume['decodeName']): Volume {
   const block = both16(bytes, 128), blocks = both32(bytes, 80), sequence = both16(bytes, 124),
-    volumeBytes = blocks * block, setSize = both16(bytes, 120)
+    reported = blocks * block, setSize = both16(bytes, 120),
+    base = (reader.session?.lba ?? 0) * sectorSize
+  // genisoimage counts only the added session in volume_space_size.
+  // A disc-wide count is also valid if it ends within the data image.
+  const volumeBytes = base && reported <= reader.size - base ? base + reported : reported
+  if (base && volumeBytes < base + 17 * sectorSize) invalid('session ends before its descriptor')
   if (![512, 1024, 2048].includes(block) || !blocks || !sequence || sequence > setSize || bytes[881] !== 1)
     invalid('unsupported volume description')
   // A VCD's ISO directory can reference movie tracks beyond its own track.
   // CDFS checks the XA signature on the selected descriptor, including Joliet.
-  const cdxa = String.fromCharCode(...bytes.subarray(1024, 1032)) === 'CD-XA001'
+  const cdxa = !reader.session && String.fromCharCode(...bytes.subarray(1024, 1032)) === 'CD-XA001'
   const available = cdxa ? Math.max(reader.size, reader.rawSectorCount * sectorSize) : reader.size
   range(0, volumeBytes, available)
-  const volume = { bytes: Math.min(reader.size, volumeBytes), xaBytes: cdxa ? available : undefined,
+  const volume = { session: reader.session, bytes: Math.min(reader.size, volumeBytes), xaBytes: cdxa ? available : undefined,
     block, sequence, joliet, decodeName },
     root = record(bytes.subarray(156, 156 + bytes[156]!), 156, volume)
   if (!root.directory || root.name !== '.') invalid('missing root directory')
@@ -226,14 +232,15 @@ class Filesystem implements DiscFilesystem {
  * volume cannot be mounted, use the first Joliet or primary ISO directory. */
 export async function openDiscFilesystem(source: ByteSource, track: DiscVolumeTrack, joinBlobs?: ArchiveReader['joinBlobs'],
   decodeName: Volume['decodeName'] = cp437): Promise<DiscFilesystem | undefined> {
-  const reader = new TrackReader(source, track, joinBlobs)
+  const reader = new TrackReader(source, track, joinBlobs), base = track.session?.lba ?? 0
   const openBridge = async (at: number, terminated: boolean, fallback: Uint8Array, joliet: boolean) =>
-    await openBridgedUdf(reader, at, terminated) ?? new Filesystem(reader, readVolume(fallback, joliet, reader, decodeName))
+    (track.session ? undefined : await openBridgedUdf(reader, at, terminated)) ??
+      new Filesystem(reader, readVolume(fallback, joliet, reader, decodeName))
   let primary: Uint8Array | undefined
-  for (let sector = 16; sector < 80 && (sector + 1) * sectorSize <= reader.size; sector++) {
+  for (let sector = base + 16; sector < base + 80 && (sector + 1) * sectorSize <= reader.size; sector++) {
     const bytes = await reader.read(sector * sectorSize, sectorSize)
     const id = String.fromCharCode(...bytes.subarray(1, 6))
-    if (!primary && id === 'BEA01' && bytes[0] === 0 && bytes[6] === 1) return openUdfVolume(reader, sector)
+    if (!track.session && !primary && id === 'BEA01' && bytes[0] === 0 && bytes[6] === 1) return openUdfVolume(reader, sector)
     if (id !== 'CD001' || bytes[6] !== 1) {
       if (primary) invalid('incomplete volume descriptor sequence')
       return

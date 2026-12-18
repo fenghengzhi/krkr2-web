@@ -2,6 +2,8 @@
 
 本项目的测试和可执行验证探测统一在 GitHub 托管 runner 上运行。本地只进行开发与代码检查，不运行 Node 测试、Playwright、专项探测或 `npm run check`，也不使用本机 self-hosted runner。
 
+第 254 批用 `genisoimage` 制作追加目录与 CD Extra，用 `isoinfo` 独立读回 XP3 和剧情文件。`game-disc-sessions.tap` 检查跨区段读取、音轨边界与换盘，游戏库另查录音、重开和 KAG 读档。[254 验收与第 242 批浏览器摘要](decisions/254-multisession-game-discs.md)
+
 第 253 批在 `game-cd-speaker-layout.tap` 检查延迟回复时的跨循环音频，在游戏库保留 `library-disc-d-loop` 录音。用 `game-decimal-native.log` 核对算术，用 `rounding-native.json` 和 `rounding-web.json` 比较 288 个新输入。后续批次可先下载 `inventory-compatibility-<浏览器>` 核对提交与逐项结果。[253 验收及第 241、242 批证据](decisions/253-loop-prefetch-and-decimal-boundaries.md)
 
 第 252 批用 `pkzip-game-authoring` 保存独立压缩和解压的五份样本，`game-zip-pkzip.tap` 检查九种设置、损坏输入、大文件、Deflate64 及游戏分支。游戏库的 `pkzip` 用例从三卷中选取一份书签，刷新后核对原版宏返回和 KAG 存档。`switch-selected-opening` 检查片头换轨及失败回退。待托管验证。[252 验收步骤与第 241 批报告](decisions/252-legacy-zip-games.md)

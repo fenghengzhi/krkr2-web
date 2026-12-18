@@ -10,6 +10,58 @@ const integerField = (fields: Map<string, string>, key: string): number => {
   return Number(value)
 }
 
+interface TocEntry { session: number; control: number; start: number }
+interface Recording { first: number; end: number; session: number; lba: number }
+
+// PLBA is disc-relative, while INDEX may be session-relative. Many IMG
+// files concatenate just the recorded sectors, omitting the space between
+// sessions. Require a consistent index origin within each session and an
+// exact fit to the entire IMG before using any computed byte offset.
+function recordings(ids: number[], count: number, sectors: number, toc: Map<number, TocEntry>,
+  ends: Map<number, number>, tracks: Map<number, Map<string, string>>) {
+  const groups = Array.from({ length: count }, () => [] as number[])
+  let last = 0, previous = -1
+  for (const id of ids) {
+    const row = toc.get(id)
+    if (!row || row.session < last || row.start < 0 || row.start <= previous ||
+        (ends.get(row.session) ?? 0) > 0x100000000 || row.start >= (ends.get(row.session) ?? 0)) return invalid('missing or inconsistent session TOC')
+    if (row.session !== last && last && row.start < ends.get(last)!) return invalid('overlapping sessions')
+    groups[row.session - 1]!.push(id)
+    last = row.session; previous = row.start
+  }
+  if (groups.some(group => !group.length)) return invalid('session has no tracks')
+  const complete = ends.get(count) === sectors
+  const map = (imageIndices: boolean) => {
+    const result = new Map<number, Recording>()
+    let written = 0
+    for (const group of groups) {
+      const first = group[0]!, { start, session } = toc.get(first)!, header = tracks.get(first)
+      const index = header?.has('index 1') ? integerField(header, 'index 1') : undefined
+      const zero = header?.has('index 0') ? integerField(header, 'index 0') : undefined
+      // Physical pregap at the start of a stored session. INDEX 0 is
+      // sometimes absent even when the file contains a recorded pregap.
+      const gap = index === undefined ? 0 : zero !== undefined ? index - Math.max(0, zero)
+        : index === start ? (session === 1 ? start : 0) : imageIndices ? index - written : index
+      if (gap < 0 || gap > start - (ends.get(session - 1) ?? 0)) return
+      const offset = complete ? 0 : written + gap - start
+      if (index !== undefined && index !== start && index !== start + offset && index !== gap) return
+      const end = ends.get(session)! + offset
+      if (!Number.isSafeInteger(end) || end > sectors || end <= written) return
+      for (const id of group) {
+        const lba = toc.get(id)!.start, fields = tracks.get(id)
+        if (fields?.has('index 1') && integerField(fields, 'index 1') !== (index ?? start) + lba - start) return
+        result.set(id, { session, lba, first: lba + offset, end })
+      }
+      written = end
+    }
+    if (written === sectors) return result
+  }
+  const relative = map(false), physical = map(true)
+  if (relative && physical && ids.some(id => relative.get(id)!.first !== physical.get(id)!.first))
+    return invalid('ambiguous recorded session offsets')
+  return relative ?? physical ?? invalid('session indices do not match the length of the IMG')
+}
+
 /** For a single session, track INDEX positions and TOC PLBAs address the
  * companion IMG in 2352-byte sectors. CONTROL identifies data tracks and
  * the recorded sector header distinguishes Mode 1 from Mode 2. */
@@ -32,16 +84,17 @@ export async function parseCloneCd(text: string, imageName: string, image: ByteS
     }
     const at = line.indexOf('=')
     if (!fields || at < 1) return invalid('expected section or property')
-    const key = line.slice(0, at).trim().toLowerCase().replace(/\s+/g, ' ')
+    const key = line.slice(0, at).trim().toLowerCase().replace(/\s+/g, ' ').replace(/^index 0(\d)$/, 'index $1')
     if (fields.has(key)) return invalid('duplicate property ' + key)
     fields.set(key, line.slice(at + 1).trim())
   }
   const header = sections.get('clonecd'), disc = sections.get('disc')
   if (!header || !disc || ![2, 3].includes(integerField(header, 'version'))) return invalid('unsupported CCD version')
-  if (integerField(disc, 'sessions') !== 1) return invalid('only single-session images are supported')
+  const sessions = integerField(disc, 'sessions')
+  if (sessions < 1 || sessions > cueLimits.tracks) return invalid('invalid session count')
   const scrambled = disc.has('datatracksscrambled') ? integerField(disc, 'datatracksscrambled') : 0
   if (scrambled !== 0 && scrambled !== 1) return invalid('invalid DataTracksScrambled flag')
-  const toc = new Map<number, { control: number; start: number }>(), trackFields = new Map<number, Map<string, string>>()
+  const toc = new Map<number, TocEntry>(), ends = new Map<number, number>(), trackFields = new Map<number, Map<string, string>>()
   let leadOut = image.size / 2352
   for (const [section, values] of sections) {
     const track = /^track (\d+)$/.exec(section)
@@ -50,16 +103,21 @@ export async function parseCloneCd(text: string, imageName: string, image: ByteS
       if (id < 1 || id > 99 || trackFields.has(id)) return invalid('invalid TRACK number')
       trackFields.set(id, values)
     } else if (/^entry \d+$/.test(section)) {
-      if (integerField(values, 'session') !== 1) return invalid('entry outside the first session')
-      const point = integerField(values, 'point')
-      if (point === 0xa2) leadOut = integerField(values, 'plba')
+      const session = integerField(values, 'session'), point = integerField(values, 'point')
+      if (session < 1 || session > sessions) return invalid('entry outside the declared sessions')
+      if (point === 0xa2) {
+        if (ends.has(session)) return invalid('duplicate session lead-out')
+        ends.set(session, integerField(values, 'plba'))
+        if (sessions === 1) leadOut = ends.get(1)!
+      }
       if (point < 1 || point > 99 || (values.has('adr') && integerField(values, 'adr') !== 1)) continue
       if (toc.has(point)) return invalid('duplicate TOC track')
-      toc.set(point, { control: integerField(values, 'control'), start: integerField(values, 'plba') })
+      toc.set(point, { session, control: integerField(values, 'control'), start: integerField(values, 'plba') })
     }
   }
   const tracks: CueTrack[] = [], ids = [...new Set([...toc.keys(), ...trackFields.keys()])].sort((a, b) => a - b)
   if (!ids.length || leadOut <= 0 || leadOut > image.size / 2352) return invalid('empty disc or invalid lead-out')
+  const mapping = sessions === 1 ? undefined : recordings(ids, sessions, leadOut, toc, ends, trackFields)
   let previous = -1
   for (const id of ids) {
     const entry = toc.get(id), values = trackFields.get(id), indices = new Map<number, number>()
@@ -67,13 +125,19 @@ export async function parseCloneCd(text: string, imageName: string, image: ByteS
       const index = /^index (\d{1,2})$/.exec(key)
       if (index) indices.set(Number(index[1]), integerField(values, key))
     }
-    const first = indices.get(1) ?? entry?.start
-    if (first === undefined || first < 0 || (entry && entry.start !== first)) return invalid('inconsistent track start')
+    const recorded = mapping?.get(id), first = recorded?.first ?? indices.get(1) ?? entry?.start
+    if (first === undefined || first < 0 || (!recorded && entry && entry.start !== first)) return invalid('inconsistent track start')
+    if (recorded) {
+      const delta = first - (indices.get(1) ?? recorded.lba)
+      for (const [number, value] of indices) indices.set(number, value + delta)
+      const last = tracks.at(-1)?.recording
+      if (last && last.session !== recorded.session) previous = last.endFrame - 1
+    }
     indices.set(1, first)
     if (!tracks.length && (indices.get(0) ?? 0) < 0) indices.delete(0) // pregap before physical sector zero
     let last = previous
     for (const [, frame] of [...indices].sort(([a], [b]) => a - b)) {
-      if (frame <= previous || frame < last || frame >= leadOut) return invalid('overlapping or out-of-range track index')
+      if (frame <= previous || frame < last || frame >= (recorded?.end ?? leadOut)) return invalid('overlapping or out-of-range track index')
       last = frame
     }
     previous = last
@@ -97,8 +161,11 @@ export async function parseCloneCd(text: string, imageName: string, image: ByteS
       if (entry.control & 2) flags.add('DCP')
       if (entry.control & 8) flags.add('4CH')
     }
+    const lastTrack = tracks.at(-1)?.recording
+    if (recorded && lastTrack?.session === recorded.session) lastTrack.endFrame = indices.get(0) ?? first
     tracks.push({ number: id, file: 0, mode: mode === 0 ? 'AUDIO' : `MODE${mode}/2352`,
-      indices, flags: [...flags], pregap: 0, postgap: 0 })
+      indices, flags: [...flags], pregap: 0, postgap: 0,
+      ...(recorded && { recording: { session: recorded.session, lba: recorded.lba, endFrame: recorded.end } }) })
   }
   return { files: [{ name: imageName, type: 'BINARY' }], tracks, leadOut, ...(scrambled ? { scrambledData: true } : {}) }
 }

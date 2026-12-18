@@ -4,6 +4,9 @@ export interface CueFile { name: string; type: 'WAVE' | 'MP3' | 'AIFF' | 'BINARY
 export interface CueTrack {
   number: number; file: number; mode: string; indices: Map<number, number>
   pregap: number; postgap: number; flags: string[]
+  /** Multi-session images keep TOC addresses separate from the source
+   * file's frame clock. endFrame excludes the next pregap and lead-out. */
+  recording?: { session: number; lba: number; endFrame: number }
 }
 export interface CueSheet { files: CueFile[]; tracks: CueTrack[]; leadOut?: number; scrambledData?: true }
 export type CuePart = ({ kind: 'file'; file: number; startFrame: number; endFrame?: number; byteOffset?: number } |
@@ -110,9 +113,13 @@ export function cueTrackParts(sheet: CueSheet, number: number): CuePart[] | unde
       throw new Error('CUE track requires unsupported channel processing or control flags')
     return owner.flags.includes('PRE') ? { preEmphasis: true } : {}
   }
-  const next = sheet.tracks[at + 1], parts: CuePart[] = [], currentFlags = flags(track),
+  // A session change is a lead-out, not an audio transition. In particular
+  // an enhanced CD must not append the next data session's recorded pregap.
+  const following = sheet.tracks[at + 1],
+    next = following?.recording?.session === track.recording?.session ? following : undefined,
+    parts: CuePart[] = [], currentFlags = flags(track),
     nextStart = next?.indices.get(1), nextPregap = next?.indices.get(0) ?? nextStart
-  const endFrame = next?.file === track.file ? nextPregap : !next ? sheet.leadOut : undefined
+  const endFrame = track.recording?.endFrame ?? (next?.file === track.file ? nextPregap : !next ? sheet.leadOut : undefined)
   function appendFile(owner: CueTrack, startFrame: number, endFrame: number | undefined, emphasis: { preEmphasis?: true }) {
     const type = sheet.files[owner.file]!.type
     let byteOffset: number | undefined
