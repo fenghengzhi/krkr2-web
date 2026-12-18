@@ -1,4 +1,5 @@
 import { layerLimit } from '../scene/layers.ts'
+import { layerTransfers } from './layer-transfers.ts'
 import { DEFAULT_LAYER_FONT_FACE, DEFAULT_LAYER_FONT_HEIGHT } from '../graphics/font.ts'
 
 function layerSetter(name: string): string {
@@ -138,17 +139,17 @@ class Layer {
   ${['focused', 'nodeFocusable', 'nodeEnabled'].map((name) => `property ${name}{getter(){return __host("Input.get",__id,"${name}");}}`).join('\n')}
   function onTransitionCompleted(dest,src) {__inputAction("onTransitionCompleted",%[dest:dest,src:src]);}
   function setSize(args*) {
-    if(args.count<2)global.__host("Layer.missingGeometryArguments",this);
+    if(args.count<2)global.__host("Layer.missingArguments",this);
     global.__host("Layer.resize",__id,int(args[0]),int(args[1]));
   }
   function setImageSize(args*) {
-    if(args.count<2)global.__host("Layer.missingGeometryArguments",this);
+    if(args.count<2)global.__host("Layer.missingArguments",this);
     global.__host("Layer.resizeImage",__id,int(args[0]),int(args[1]));
   }
   function setSizeToImageSize() { global.__host("Layer.resizeToImage",this); }
   function setPos(args*) {
     var id=global.__host("Layer.identity",this);
-    if(args.count<2)global.__host("Layer.missingGeometryArguments",this);
+    if(args.count<2)global.__host("Layer.missingArguments",this);
     var left=int(args[0]),top=int(args[1]);
     // The fixed native overload requires exactly four arguments. Additional
     // arguments are evaluated by TJS but their sizes are not converted.
@@ -158,7 +159,7 @@ class Layer {
     } else global.__host("Layer.position",id,left,top);
   }
   function setImagePos(args*) {
-    if(args.count<2)global.__host("Layer.missingGeometryArguments",this);
+    if(args.count<2)global.__host("Layer.missingArguments",this);
     global.__host("Layer.imagePos",__id,int(args[0]),int(args[1]));
   }
   function setClip(args*) {
@@ -176,40 +177,8 @@ class Layer {
     if(args.count<5)throw new global.Exception("Layer.colorRect requires at least five arguments");
     __host("Layer.color",__id,int(args[0]),int(args[1]),int(args[2]),int(args[3]),int(args[4]),int(args[5]===void?255:args[5]));
   }
-  function copyRect(args*) {
-    if(args.count<7)throw new global.Exception("Layer.copyRect requires at least seven arguments");
-    __host("Layer.copy",__id,int(args[0]),int(args[1]),args[2].__id,int(args[3]),int(args[4]),int(args[5]),int(args[6]));
-  }
-  function operateRect(x,y,source,left,top,width,height,mode=omAuto,opacity=255) {__host("Layer.operate",__id,int(x),int(y),source.__id,int(left),int(top),int(width),int(height),int(mode),int(opacity),0);}
-  function pileRect(x,y,source,left,top,width,height,opacity=255) {__host("Layer.operate",__id,int(x),int(y),source.__id,int(left),int(top),int(width),int(height),omAlpha,int(opacity),1);}
-  function blendRect(x,y,source,left,top,width,height,opacity=255) {__host("Layer.operate",__id,int(x),int(y),source.__id,int(left),int(top),int(width),int(height),omOpaque,int(opacity),1);}
-  function piledCopy(x,y,source,left,top,width,height) {__host("Layer.piledCopy",__id,int(x),int(y),source.__id,int(left),int(top),int(width),int(height));}
-  function stretchCopy(x,y,width,height,source,left,top,sourceWidth,sourceHeight,type=stNearest,typeopt=void){
-    __host("Layer.stretch",__id,int(x),int(y),int(width),int(height),source.__id,int(left),int(top),int(sourceWidth),int(sourceHeight),int(type),typeopt===void?-1:real(typeopt));
-  }
-  function operateStretch(x,y,width,height,source,left,top,sourceWidth,sourceHeight,mode=omAuto,opacity=255,type=stNearest,typeopt=void){
-    __host("Layer.stretchOperate",__id,int(x),int(y),int(width),int(height),source.__id,int(left),int(top),int(sourceWidth),int(sourceHeight),int(type),typeopt===void?-1:real(typeopt),int(mode),int(opacity),0);
-  }
-  function stretchPile(x,y,width,height,source,left,top,sourceWidth,sourceHeight,opacity=255,type=stNearest){
-    __host("Layer.stretchOperate",__id,int(x),int(y),int(width),int(height),source.__id,int(left),int(top),int(sourceWidth),int(sourceHeight),int(type),-1,omAlpha,int(opacity),1);
-  }
-  function stretchBlend(x,y,width,height,source,left,top,sourceWidth,sourceHeight,opacity=255,type=stNearest){
-    __host("Layer.stretchOperate",__id,int(x),int(y),int(width),int(height),source.__id,int(left),int(top),int(sourceWidth),int(sourceHeight),int(type),-1,omOpaque,int(opacity),1);
-  }
-  function affineCopy(source,left,top,width,height,matrix,a,b,c,d,tx,ty,type=stNearest,clear=false){
-    __host("Layer.affineCopy",__id,source.__id,int(left),int(top),int(width),int(height),int(!!matrix),real(a),real(b),real(c),real(d),real(tx),real(ty),int(type),0,255,int(clear),0);
-  }
-  function operateAffine(source,left,top,width,height,matrix,a,b,c,d,tx,ty,mode=omAuto,opacity=255,type=stNearest){
-    __host("Layer.affine",__id,source.__id,int(left),int(top),int(width),int(height),int(!!matrix),real(a),real(b),real(c),real(d),real(tx),real(ty),int(type),int(mode),int(opacity),0,0);
-  }
-  function affinePile(source,left,top,width,height,matrix,a,b,c,d,tx,ty,opacity=255,type=stNearest){
-    __host("Layer.affine",__id,source.__id,int(left),int(top),int(width),int(height),int(!!matrix),real(a),real(b),real(c),real(d),real(tx),real(ty),int(type),omAlpha,int(opacity),0,1);
-  }
-  function affineBlend(source,left,top,width,height,matrix,a,b,c,d,tx,ty,opacity=255,type=stNearest){
-    __host("Layer.affine",__id,source.__id,int(left),int(top),int(width),int(height),int(!!matrix),real(a),real(b),real(c),real(d),real(tx),real(ty),int(type),omOpaque,int(opacity),0,1);
-  }
+  ${layerTransfers}
   function saveLayerImage(name,type="bmp"){__host("Layer.saveImage",__id,string(name),string(type));}
-  function assignImages(source) { __host("Layer.assignImages",__id,source.__id); }
   function independMainImage(copy=void) { __host("Layer.independImage",__id,"main",int(copy===void?true:!!copy)); }
   function independProvinceImage(copy=void) { __host("Layer.independImage",__id,"province",int(copy===void?true:!!copy)); }
   function loadImages(args*) {
@@ -232,8 +201,6 @@ class Layer {
   }
   function bringToFront(){order=2147483647;}
   function bringToBack(){order=0;}
-  function moveBefore(layer){__host("Layer.move",__id,layer.__id,1);}
-  function moveBehind(layer){__host("Layer.move",__id,layer.__id,0);}
   function flipLR(){__host("Layer.flip",__id,1);}
   function flipUD(){__host("Layer.flip",__id,0);}
   function convertType(from){__host("Layer.convertType",__id,int(from));}

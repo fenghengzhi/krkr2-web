@@ -57,8 +57,8 @@ async function using(binary: boolean, body: (f: Awaited<ReturnType<typeof fixtur
 }
 
 test(`${variant}: native message capability and both TVP/TJS private formatters are required before VM creation`, { timeout: 60000 }, async () => {
-  assert.equal(manifest.capabilities?.nativeMessages, 3)
-  for (const version of [undefined, 0, 1, 2, 4, 'formatter', 'tjs-formatter'] as const) {
+  assert.equal(manifest.capabilities?.nativeMessages, 4)
+  for (const version of [undefined, 0, 1, 2, 3, 5, 'formatter', 'tjs-formatter'] as const) {
     let created = false
     const altered: ModuleFactory = async (options) => {
       const module = await factory(options)
@@ -110,6 +110,11 @@ for (const binary of [false, true]) {
       f.setHandler(() => { throw new TjsError('TJSBadParamCount') })
       assert.equal(await f.run('(function(){try{__host("Messages.count");}catch(e){return e.message;}})()', true), countMessage)
       assert.equal(f.vm.formatTjsMessage({ id: 'TJSBadParamCount' }), countMessage)
+      const contextMessage = '描画先:%1:%%'
+      await f.run(`System.assignMessage("TJSNativeClassCrash",${JSON.stringify(contextMessage)});`)
+      f.setHandler(() => { throw new TjsError('TJSNativeClassCrash') })
+      assert.equal(await f.run('(function(){try{__host("Messages.context");}catch(e){return e.message;}})()', true), contextMessage)
+      assert.equal(f.vm.formatTjsMessage({ id: 'TJSNativeClassCrash' }), contextMessage)
       assert.equal(f.vm.formatTjsMessage({ id: 'TJSReadError' }), literal)
       for (const message of [{ id: 'TVPReadError' }, { id: 'TJSWriteError' },
         { id: 'TJSReadError\0tail' }, { id: 'TJSReadError', args: ['ignored'] }, { id: 'TJSBadParamCount', args: ['ignored'] }])
@@ -118,7 +123,7 @@ for (const binary of [false, true]) {
       // Bypass the JS validator to establish the native whitelist and zero-arg
       // contract independently. No object conversion or script can run here.
       for (const [kind, name, argument] of [[10, 'TJSReadError', false], [11, 'TVPReadError', false],
-        [11, 'TJSReadError', true], [11, 'TJSBadParamCount', true]] as const) {
+        [11, 'TJSReadError', true], [11, 'TJSBadParamCount', true], [11, 'TJSNativeClassCrash', true]] as const) {
         const request = Number(f.module._krkr_reply_new!(kind)), pointer = Number(f.module._malloc!((name.length + 1) * 2))
         let reply = 0
         try {

@@ -129,7 +129,7 @@ export function createSession(request: InitializeRequest, project?: GameProject,
           throw new Error('WASM manifest is missing native System support')
         if (manifest.capabilities?.nativeRandom !== 1)
           throw new Error('WASM manifest is missing native random entropy support')
-        if (manifest.capabilities?.nativeMessages !== 3)
+        if (manifest.capabilities?.nativeMessages !== 4)
           throw new Error('WASM manifest is missing native TVP message support')
         if (manifest.capabilities?.nativeMidi !== 1)
           throw new Error('WASM manifest is missing native MIDI output support')

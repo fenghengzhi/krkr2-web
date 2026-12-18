@@ -160,7 +160,7 @@ import { decodeGif } from '../formats/image/gif.ts'
 import { decodeTlg } from '../formats/image/tlg/index.ts'
 import { stretchPixels } from './graphics/resample.ts'
 import { filteredCopy } from './graphics/copy-resampler.ts'
-import { validateBlend } from './graphics/blend.ts'
+import { layerBlendMode, validateBlend } from './graphics/blend.ts'
 import { affinePixels } from './graphics/affine.ts'
 import { boxBlur } from './graphics/processing.ts'
 import { stockAffinePixels, stockSampling } from './graphics/stock-affine.ts'
@@ -1817,6 +1817,13 @@ export class EngineSession {
     this.dirty = true
     const windowId = this.layerWindow(id)
     if (windowId !== undefined) this.invalidateWindow(windowId)
+  }
+  // Deprecated-argument logging may run game code between the native
+  // instance lookup and the draw. Resolve both layers again after it returns.
+  private drawingLayer(id: number | undefined, role: 'destination' | 'source'): LayerState {
+    if (id !== undefined && this.layers.has(id)) return this.layers.get(id)
+    if (role === 'source') throw new TvpError('TVPSpecifyLayer')
+    throw new TjsError('TJSNativeClassCrash')
   }
   private layerWindow(id: number): number | undefined {
     if (!this.layers.has(id)) return undefined
@@ -5729,13 +5736,21 @@ export class EngineSession {
         value = this.layerObjects!.get(number(0)).state
         break
       case 'Layer.identity':
-        value = BigInt(this.layerObjects!.cast(args[0]).id)
-        break
+      case 'Layer.missingArguments':
+      case 'Layer.source':
       case 'Layer.transitionSource': {
-        const source = args[0], id = isScriptObject(source) ? this.runtime!.nativeLifetimeIdentifier(source, 'Layer.invalidate') : undefined
-        if (id === undefined) throw new TvpError('TVPSpecifyLayer')
-        value = BigInt(this.layerObjects!.get(id).id)
+        const target = args[0], id = isScriptObject(target) ? this.runtime!.nativeLifetimeIdentifier(target, 'Layer.invalidate') : undefined
+        const layer = this.drawingLayer(id, operation === 'Layer.source' || operation === 'Layer.transitionSource' ? 'source' : 'destination')
+        if (operation === 'Layer.missingArguments') throw new TjsError('TJSBadParamCount')
+        value = BigInt(this.layerObjects!.get(layer.id).id)
         break
+      }
+      case 'Layer.deprecatedAlpha': {
+        const method = text(0), position = text(1)
+        const warning = context.formatTvpMessage?.({
+          id: 'TVPHoldDestinationAlphaParameterIsNowDeprecated', args: [method, position],
+        }) ?? `${method} ignores argument ${position}. Use Layer.holdAlpha.`
+        return this.debug!.dispatch(this.diagnostics.begin(warning))
       }
       case 'Layer.relation':
         value = this.layerObjects!.relation(number(0), text(1))
@@ -5889,9 +5904,6 @@ export class EngineSession {
         this.dirty = true
         break
       }
-      case 'Layer.missingGeometryArguments':
-        this.layerObjects!.cast(args[0])
-        throw new TjsError('TJSBadParamCount')
       case 'Layer.position':
       case 'Layer.bounds': {
         const id = number(0), previousWindow = this.layerWindow(id),
@@ -6235,9 +6247,9 @@ export class EngineSession {
       case 'Layer.piledCopy': {
         const id = number(0),
           source = number(3),
-          left = number(1),
-          top = number(2),
-          rect = { x: number(4), y: number(5), width: number(6), height: number(7) }
+          left = clipInteger(1),
+          top = clipInteger(2),
+          rect = { x: clipInteger(4), y: clipInteger(5), width: clipInteger(6), height: clipInteger(7) }
         // Native PiledCopy rejects either missing main image before Complete
         // can run onPaint. A callback cannot repair an invalid copy request.
         const destination = this.layers.bitmap(id)
@@ -6291,40 +6303,35 @@ export class EngineSession {
         )
       }
       case 'Layer.operate': {
-        const id = number(0),
-          source = number(3),
-          face = this.layers.face(id)
-        if (number(10) && face !== 0 && face !== 1)
-          throw new Error('pileRect and blendRect require dfAlpha or dfOpaque')
-        const mode = number(8) === 128 ? this.layers.get(source).type : number(8)
-        if (
-          this.layers
-            .bitmap(id)
-            .operate(
-              this.layers.sourceBitmap(source).readPixels,
-              number(1),
-              number(2),
-              { x: number(4), y: number(5), width: number(6), height: number(7) },
-              mode,
-              face,
-              number(9),
-              this.layers.get(id).holdAlpha,
-            )
-        ) {
-          this.layers.get(id).imageModified = true
-          this.invalidateLayer(number(0))
-        }
+        const id = number(0), layer = this.drawingLayer(id, 'destination'), source = this.drawingLayer(number(3), 'source'),
+          face = this.layers.face(id), legacy = !!number(10), requested = clipInteger(8),
+          left = clipInteger(1), top = clipInteger(2),
+          rect = { x: clipInteger(4), y: clipInteger(5), width: clipInteger(6), height: clipInteger(7) }
+        if (legacy && face !== 0 && face !== 1)
+          throw new TvpError('TVPNotDrawableFaceType', [requested === 2 ? 'pileRect' : 'blendRect'])
+        // The legacy methods check their face first. OperateRect clips
+        // before selecting the blend method or requiring either bitmap.
+        const covered = intersect(layer.bitmap?.clip ?? layer.clipBeforeRelease,
+          { x: left, y: top, width: rect.width, height: rect.height })
+        if (!covered.width || !covered.height) break
+        const mode = layerBlendMode(requested, source.type)
+        try { validateBlend(mode, face) }
+        catch { throw new TvpError('TVPNotDrawableFaceType', ['operateRect']) }
+        if (this.layers.bitmap(id).operate(this.layers.sourceBitmap(source.id).readPixels,
+          left, top, rect, mode, face, clipInteger(9), layer.holdAlpha)) layer.imageModified = true
+        this.invalidateLayer(id)
         break
       }
       case 'Layer.stretch':
       case 'Layer.stretchOperate': {
         const id = number(0),
+          layer = this.drawingLayer(id, 'destination'),
+          sourceLayer = this.drawingLayer(number(5), 'source'),
           face = this.layers.face(id),
-          layer = this.layers.get(id),
-          sourceLayer = this.layers.get(number(5)),
           operate = operation === 'Layer.stretchOperate',
           legacy = operate && !!number(14),
-          mode = operate ? (number(12) === 128 ? sourceLayer.type : number(12)) : 1,
+          requested = operate ? clipInteger(12) : 1,
+          mode = layerBlendMode(requested, sourceLayer.type),
           opacity = operate ? clipInteger(13) : 255,
           destination = { x: clipInteger(1), y: clipInteger(2), width: clipInteger(3), height: clipInteger(4) },
           sourceRect = { x: clipInteger(6), y: clipInteger(7), width: clipInteger(8), height: clipInteger(9) },
@@ -6350,7 +6357,7 @@ export class EngineSession {
           simpleBlt = destination.width > 0 && destination.height > 0 &&
             destination.width === sourceRect.width && destination.height === sourceRect.height &&
             covered.width === destination.width && covered.height === destination.height,
-          filter = scriptStretchMode(number(10)), coefficient = number(11),
+          filter = scriptStretchMode(clipInteger(10)), coefficient = number(11),
           work = fullCopy && filteredCopy(source, sourceRect, destination, bitmapClip, filter, coefficient, id === sourceLayer.id),
           blend = operate ? mode : 'copy',
           sampling = stockSampling(filter, blend, face, layer.holdAlpha)
@@ -6390,20 +6397,22 @@ export class EngineSession {
       case 'Layer.affineCopy':
       case 'Layer.affine': {
         const id = number(0),
-          source = number(1),
+          layer = this.drawingLayer(id, 'destination'),
+          source = this.drawingLayer(number(1), 'source'),
           copy = operation === 'Layer.affineCopy',
-          layer = this.layers.get(id),
-          bitmap = this.layers.bitmap(id),
           face = this.layers.face(id),
-          mode = copy ? 'copy' : number(14) === 128 ? this.layers.get(source).type : number(14),
-          filter = scriptStretchMode(number(13))
-        validateBlend(mode === 'copy' ? 1 : mode, face)
+          requested = clipInteger(14),
+          mode = copy ? 'copy' : layerBlendMode(requested, source.type)
         if (number(17) && face !== 0 && face !== 1)
-          throw new Error('affinePile and affineBlend require dfAlpha or dfOpaque')
+          throw new TvpError('TVPNotDrawableFaceType', [mode === 2 ? 'affinePile' : 'affineBlend'])
+        try { validateBlend(mode === 'copy' ? 1 : mode, face) }
+        catch { throw new TvpError('TVPNotDrawableFaceType', [copy ? 'affineCopy' : 'operateAffine']) }
+        const bitmap = this.layers.bitmap(id), pixels = this.layers.sourceBitmap(source.id).readPixels,
+          filter = scriptStretchMode(clipInteger(13))
         const raster = await this.finishGraphics(
           affinePixels(
-            this.layers.sourceBitmap(source).readPixels,
-            { x: number(2), y: number(3), width: number(4), height: number(5) },
+            pixels,
+            { x: clipInteger(2), y: clipInteger(3), width: clipInteger(4), height: clipInteger(5) },
             !!number(6),
             [number(7), number(8), number(9), number(10), number(11), number(12)],
             bitmap.clip,
@@ -6417,9 +6426,9 @@ export class EngineSession {
             raster,
             mode,
             face,
-            number(15),
+            clipInteger(15),
             layer.holdAlpha,
-            copy && number(16) ? layer.neutralColor : undefined,
+            copy && clipInteger(16) ? layer.neutralColor : undefined,
           )
         ) {
           layer.imageModified = true

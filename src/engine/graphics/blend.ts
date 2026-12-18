@@ -25,6 +25,11 @@ export const neutralColor = (type: number): number =>
       ? 0
       : 0x00ffffff
 export const blendOpacity = (value: number): number => Math.max(0, Math.min(255, Math.trunc(value)))
+// GetOperationModeFromType falls back to omOpaque for binder display
+// types. AssignImages can supply pixels even to these grouping layers.
+export function layerBlendMode(requested: number, sourceType: number): number {
+  return requested === 128 ? (imageTypes.has(sourceType) ? sourceType : 1) : requested
+}
 export function validateBlend(mode: number, face: number): void {
   if (!imageTypes.has(mode)) throw new Error(`Invalid image operation mode: ${mode}`)
   if (![0, 1, 2, 3, 4].includes(face)) throw new Error('Invalid drawing face')

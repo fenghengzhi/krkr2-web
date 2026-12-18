@@ -1,0 +1,154 @@
+// Same TJS control source in the 2.32r2 player and both Web script modes.
+// The cases only use documented drawing methods and script-visible results.
+const transferMethods = [
+  'moveBefore', 'moveBehind', 'assignImages',
+  'copyRect', 'piledCopy', 'operateRect', 'pileRect', 'blendRect',
+  'stretchCopy', 'operateStretch', 'stretchPile', 'stretchBlend',
+  'affineCopy', 'operateAffine', 'affinePile', 'affineBlend',
+] as const
+export const oldAlphaPositions = [
+  'pileRect:9', 'blendRect:9', 'operateRect:10', 'stretchPile:12', 'stretchBlend:12',
+  'affinePile:15', 'affineBlend:15', 'operateAffine:16',
+]
+// In 2.32stable assignImages leaves its source pointer uninitialized for
+// null. Exercise that input separately on Web, outside the original player.
+const nullMethods = transferMethods.filter(method => method !== 'assignImages')
+const rejection = (message: string, methods: readonly string[] = transferMethods) => methods.map(() => message).join(',') + '|0'
+export const layerTransferCases = [
+  { id: 'transfer-context', expected: rejection('context') },
+  { id: 'transfer-count', expected: rejection('count') },
+  { id: 'transfer-null', expected: rejection('layer', nullMethods) },
+  { id: 'transfer-number', expected: rejection('object') },
+  { id: 'transfer-decoy', expected: rejection('layer') },
+  { id: 'transfer-clip', expected: 'ok,ok,source,face:pileRect,face:blendRect,face:operateRect,face:affineCopy,face:affinePile,face:affineBlend,face:operateAffine,source,source' },
+  { id: 'transfer-deprecated', expected: oldAlphaPositions.join(',') },
+  { id: 'transfer-auto', expected: Array(3).fill('52/255,52/255,52/255').join('|') },
+  { id: 'transfer-wide', expected: '52/255,52/255,52/255,52/255' },
+] as const
+
+export const layerTransferSource = String.raw`
+System.exitOnNoWindowStartup=false;System.exitOnWindowClose=false;
+var transferWindow=new Window(),transferRoot=new Layer(transferWindow,null);
+transferWindow.setInnerSize(96,64);transferRoot.setSize(96,64);
+transferWindow.add(transferRoot);
+class TransferImage extends Layer {
+ function TransferImage(w,parentLayer){
+  super.Layer(w,parentLayer);
+  setImageSize(8,4);setSize(8,4);
+ }
+}
+var transferInput=new TransferImage(transferWindow,transferRoot);
+var transferOutput=new TransferImage(transferWindow,transferRoot);
+transferWindow.add(transferInput);transferWindow.add(transferOutput);
+var transferReads=0,transferWarnings=[];
+class TransferDecoy {
+ property __id {getter(){global.transferReads++;throw new Exception("read user field");}}
+}
+function transferBadCalls(which){
+ var names=${JSON.stringify(transferMethods)};
+ var obj=which=="transfer-null"?null:which=="transfer-number"?7:new TransferDecoy();
+ var rows=[],dst=global.transferOutput;
+ global.transferReads=0;
+ for(var i=0;i<names.count;i++){
+  if(which=="transfer-null" && names[i]=="assignImages")continue;
+  var values=i<3?[obj]:i<8?[0,0,obj,0,0,1,1]:
+   i<12?[0,0,1,1,obj,0,0,1,1]:[obj,0,0,1,1,true,1,0,0,1,0,0];
+  if(which=="transfer-count")values.erase(values.count-1);
+  try{
+   if(which=="transfer-context")(dst[names[i]] incontextof obj)();
+   else dst[names[i]](values*);
+   rows.add("accepted");
+  }catch(e){rows.add(e.message);}
+ }
+ return rows.join(",")+"|"+global.transferReads;
+}
+function transferPixel(x){
+ var dst=global.transferOutput;
+ return (dst.getMainPixel(x,0)&255)+"/"+dst.getMaskPixel(x,0);
+}
+function transferCatch(run){try{run();return "ok";}catch(e){return e.message;}}
+function transferClip(){
+ var rows=[];
+ transferInput.hasImage=false;
+ transferOutput.face=dfMask;transferOutput.setClip(0,0,0,0);
+ rows.add(transferCatch(function(){global.transferOutput.operateRect(0,0,global.transferInput,0,0,1,1,999);}));
+ rows.add(transferCatch(function(){global.transferOutput.copyRect(0,0,global.transferInput,0,0,1,1);}));
+ rows.add(transferCatch(function(){global.transferOutput.piledCopy(0,0,global.transferInput,0,0,1,1);}));
+ rows.add(transferCatch(function(){global.transferOutput.pileRect(0,0,global.transferInput,0,0,1,1);}));
+ rows.add(transferCatch(function(){global.transferOutput.blendRect(0,0,global.transferInput,0,0,1,1);}));
+ transferOutput.setClip();
+ rows.add(transferCatch(function(){global.transferOutput.operateRect(0,0,global.transferInput,0,0,1,1,omOpaque);}));
+ rows.add(transferCatch(function(){global.transferOutput.affineCopy(global.transferInput,0,0,1,1,true,1,0,0,1,0,0);}));
+ rows.add(transferCatch(function(){global.transferOutput.affinePile(global.transferInput,0,0,1,1,true,1,0,0,1,0,0);}));
+ rows.add(transferCatch(function(){global.transferOutput.affineBlend(global.transferInput,0,0,1,1,true,1,0,0,1,0,0);}));
+ rows.add(transferCatch(function(){global.transferOutput.operateAffine(global.transferInput,0,0,1,1,true,1,0,0,1,0,0,omOpaque);}));
+ transferOutput.face=dfAlpha;
+ rows.add(transferCatch(function(){global.transferOutput.operateRect(0,0,global.transferInput,0,0,1,1);}));
+ rows.add(transferCatch(function(){global.transferOutput.affineCopy(global.transferInput,0,0,1,1,true,1,0,0,1,0,0);}));
+ return rows.join(",");
+}
+function transferNotice(line){
+ var at=line.indexOf("old:Layer.");
+ if(at>=0)global.transferWarnings.add(line.substr(at+10));
+}
+function transferDeprecated(){
+ var dst=global.transferOutput,src=global.transferInput;
+ global.transferWarnings=[];
+ Debug.addLoggingHandler(transferNotice);
+ try{
+  dst.pileRect(0,0,src,0,0,1,1,255,void);
+  dst.blendRect(0,0,src,0,0,1,1,255);
+  dst.pileRect(0,0,src,0,0,1,1,255,false);
+  dst.blendRect(0,0,src,0,0,1,1,255,true);
+  dst.operateRect(0,0,src,0,0,1,1,omOpaque,255,0);
+  dst.stretchPile(0,0,1,1,src,0,0,1,1,255,0,0);
+  dst.stretchBlend(0,0,1,1,src,0,0,1,1,255,0,0);
+  dst.affinePile(src,0,0,1,1,true,1,0,0,1,0,0,255,0,0);
+  dst.affineBlend(src,0,0,1,1,true,1,0,0,1,0,0,255,0,0);
+  dst.operateAffine(src,0,0,1,1,true,1,0,0,1,0,0,omOpaque,255,0,0);
+ }catch(e){Debug.removeLoggingHandler(transferNotice);throw e;}
+ Debug.removeLoggingHandler(transferNotice);
+ return global.transferWarnings.join(",");
+}
+function transferAuto(){
+ var src=global.transferInput,dst=global.transferOutput,rows=[];
+ var folder=new Layer(global.transferWindow,global.transferRoot),types=[ltBinder,ltEffect,ltFilter];
+ for(var i=0;i<3;i++){
+  folder.type=types[i];folder.assignImages(src);
+  dst.fillRect(0,0,8,4,0x49000000);
+  dst.operateRect(0,0,folder,0,0,1,1);
+  dst.operateStretch(1,0,1,1,folder,0,0,1,1);
+  dst.operateAffine(folder,0,0,1,1,true,1,0,0,1,2,0);
+  rows.add([transferPixel(0),transferPixel(1),transferPixel(2)].join(","));
+ }
+ invalidate folder;
+ return rows.join("|");
+}
+function transferWide(){
+ var src=global.transferInput,dst=global.transferOutput,n=0x20000000000000;
+ dst.operateRect(n,0,src,0,0,n+1,1,n+1,n+255);
+ dst.operateStretch(n+1,0,1,1,src,0,0,1,1,n+1,n+255,n);
+ dst.operateAffine(src,n,0,1,1,true,1,0,0,1,2,0,n+1,n+255,n);
+ dst.piledCopy(n+3,0,src,0,0,1,1);
+ return [transferPixel(0),transferPixel(1),transferPixel(2),transferPixel(3)].join(",");
+}
+function layerTransferRun(which){
+ System.assignMessage("TJSNativeClassCrash","context");
+ System.assignMessage("TJSBadParamCount","count");
+ System.assignMessage("TJSVariantConvertErrorToObject","object");
+ System.assignMessage("TVPSpecifyLayer","layer");
+ System.assignMessage("TVPNotDrawableFaceType","face:%1");
+ System.assignMessage("TVPSourceLayerHasNoImage","source");
+ System.assignMessage("TVPHoldDestinationAlphaParameterIsNowDeprecated","old:%1:%2");
+ transferInput.hasImage=true;transferInput.face=dfAlpha;transferInput.setClip();
+ transferInput.fillRect(0,0,8,4,0xff123434);
+ transferOutput.face=dfAlpha;transferOutput.holdAlpha=false;transferOutput.setClip();
+ transferOutput.fillRect(0,0,8,4,0x49000000);
+ if(which=="transfer-clip")return transferClip();
+ if(which=="transfer-deprecated")return transferDeprecated();
+ if(which=="transfer-auto")return transferAuto();
+ if(which=="transfer-wide")return transferWide();
+ return transferBadCalls(which);
+}
+function layerTransferClose(){invalidate transferWindow;}
+`

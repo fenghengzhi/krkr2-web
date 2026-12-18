@@ -66,6 +66,7 @@ TJS::ttstr formatTjsMessage(const tjs_char* id) {
     const tjs_char* text = nullptr;
     if(id && TJS::TJS_strcmp(id, u"TJSReadError") == 0) text = ::TJSReadError;
     else if(id && TJS::TJS_strcmp(id, u"TJSBadParamCount") == 0) text = ::TJSBadParamCount;
+    else if(id && TJS::TJS_strcmp(id, u"TJSNativeClassCrash") == 0) text = ::TJSNativeClassCrash;
     else TJS::TJS_eTJSError(u"Unknown private TJS message ID");
     TemporaryMemory temporary;
     temporary.reserve(TJS::TJS_strlen(text) + 1, sizeof(tjs_char));

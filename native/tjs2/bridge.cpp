@@ -616,6 +616,26 @@ bool immediateState(Vm* vm, const ttstr& name, tTJSVariant& receiver, tTJSVarian
     return readObservedOwner(vm, token, result);
 }
 
+// Two-layer drawing operations receive script objects, never a script's
+// mutable __id member. Resolve the native slot on Object, even for a source
+// closure with a different ObjThis. The state check excludes closing layers.
+bool immediateLayerId(Vm* vm, tTJSVariant& value, tTJSVariant* result) {
+    if(value.Type() != tvtObject || !canReadImmediately(vm)) return false;
+    auto* owner = dynamic_cast<tTJSCustomObject*>(value.AsObjectNoAddRef());
+    if(!owner || !owner->IsLifetimeValid()) return false;
+    const auto classId = TJSFindNativeClassID(u"krkr2-web.HostLifetime.Layer.invalidate");
+    iTJSNativeInstance* instance = nullptr;
+    if(classId < 0 || TJS_FAILED(owner->tTJSCustomObject::NativeInstanceSupport(
+        TJS_NIS_GETINSTANCE, classId, &instance))) return false;
+    const auto* layer = dynamic_cast<HostLifetime*>(instance);
+    if(!layer) return false;
+    const auto id = layer->Identifier(vm);
+    if(id <= 0 || id > 0x7fffffff || !dispatch_state(vm, 1, static_cast<int>(id))) return false;
+    krkr_vm_check_cancellation();
+    if(result) *result = static_cast<tjs_int64>(id);
+    return true;
+}
+
 class HostConsole final : public iTJSConsoleOutput {
     Vm* vm;
 public:
@@ -802,6 +822,10 @@ public:
         if(shuttingDown) return TJS_E_INVALIDOBJECT;
         if(count < 1) return TJS_E_BADPARAMCOUNT;
         ttstr name(*args[0]);
+        if(count == 2 && (name == u"Layer.identity" || name == u"Layer.source")) {
+            if(name == u"Layer.source") args[1]->AsObjectClosureNoAddRef();
+            if(immediateLayerId(vm, *args[1], result)) return TJS_S_OK;
+        }
         if(count == 2 && immediateState(vm, name, *args[1], result)) return TJS_S_OK;
         if(count == 3 && immediateInteger(vm, name, *args[1], *args[2], result)) return TJS_S_OK;
         if(name == u"KAG.readCallFrame") {
@@ -2079,7 +2103,7 @@ API void krkr_destroy(Vm* vm) { delete vm; }
 API void krkr_set_console(Vm* vm, int enabled) { vm->engine->SetConsoleOutput(enabled ? vm->console.get() : nullptr); }
 API int krkr_abi_version() { return 5; }
 API int krkr_random_source_version() { return 1; }
-API int krkr_native_messages_version() { return 3; }
+API int krkr_native_messages_version() { return 4; }
 API int krkr_native_midi_version() { return 1; }
 API int krkr_window_input_version() { return 1; }
 API int krkr_font_metrics_version() { return 1; }

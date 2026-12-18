@@ -1,6 +1,6 @@
-export type TjsMessageId = 'TJSReadError' | 'TJSBadParamCount'
+export type TjsMessageId = 'TJSReadError' | 'TJSBadParamCount' | 'TJSNativeClassCrash'
 export function isTjsMessageId(id: unknown): id is TjsMessageId {
-  return id === 'TJSReadError' || id === 'TJSBadParamCount'
+  return id === 'TJSReadError' || id === 'TJSBadParamCount' || id === 'TJSNativeClassCrash'
 }
 export interface TjsMessage { readonly id: TjsMessageId }
 

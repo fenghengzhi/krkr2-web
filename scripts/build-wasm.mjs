@@ -110,7 +110,7 @@ manifest.capabilities = {
   nativeClipboard: 1,
   nativeSystem: 6,
   nativeRandom: 1,
-  nativeMessages: 3,
+  nativeMessages: 4,
   nativeMidi: 1,
   nativeWindowInput: 1,
   nativeFontMetrics: 1,

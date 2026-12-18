@@ -123,7 +123,7 @@ export class TjsWasmRuntime implements ScriptRuntime {
         runtime.call('krkr_random_source_version') !== 1)
       throw new Error('TJS WASM is missing native random entropy support')
     if (typeof runtime.module._krkr_native_messages_version !== 'function' ||
-        runtime.call('krkr_native_messages_version') !== 3 ||
+        runtime.call('krkr_native_messages_version') !== 4 ||
         typeof runtime.module._krkr_format_tvp_message !== 'function' ||
         typeof runtime.module._krkr_format_tjs_message !== 'function')
       throw new Error('TJS WASM is missing native TVP message support')
