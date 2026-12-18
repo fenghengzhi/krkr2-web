@@ -65,6 +65,8 @@ for (const name of [
   'paused-mixer-recovery',
   'paused-overlay-recovery',
   'paused-layer-playback',
+  'paused-interior-mixer',
+  'paused-interior-overlay',
   'replace-silent-layer',
   'refresh-open',
   'refresh-seek',
@@ -118,7 +120,8 @@ for (const name of [
           ? resolve('out/verification/video-tracks/numbered-interleaved.mp4')
           : name === 'switch-pause-clock' || name === 'switch-audio-duration' || name === 'switch-opening-audio' || replay ||
             rebuild || name.startsWith('refresh-') || name.startsWith('switch-batch') || name.startsWith('playback-pause-') ||
-            name === 'paused-mixer-recovery' || name === 'paused-overlay-recovery' || name === 'paused-layer-playback'
+            name === 'paused-mixer-recovery' || name === 'paused-overlay-recovery' || name === 'paused-layer-playback' ||
+            name.startsWith('paused-interior-')
           ? resolve('out/verification/video-tracks/numbered-multitrack.mp4')
           : new URL(name === 'converted-loop-controls' ? '../fixtures/video/colors-sound.mp4' :
             '../fixtures/video/colors.mp4', import.meta.url)),
@@ -208,10 +211,15 @@ for (const name of [
       phase: name, live: 1, comparedBytes: name === 'switch-replay-audio' ? 12288 : 0,
     }])
     if (name === 'retain-warm-opening' || name === 'retain-zero-opening') expect(result.switchEvidence).toHaveLength(1)
-    if (name === 'paused-mixer-recovery' || name === 'paused-overlay-recovery' || name === 'paused-layer-playback') {
+    if (name === 'paused-mixer-recovery' || name === 'paused-overlay-recovery' || name === 'paused-layer-playback' ||
+        name.startsWith('paused-interior-')) {
       expect(result.switchEvidence).toHaveLength(2)
       expect(result.switchEvidence[0]).toMatchObject({ frame: 36, comparedBytes: 12288,
-        position: name === 'paused-layer-playback' ? 3025 : 3000 })
+        position: name === 'paused-layer-playback' || name.startsWith('paused-interior-') ? 3025 : 3000 })
+      if (name.startsWith('paused-interior-')) expect(result.switchEvidence).toMatchObject([
+        { writes: [3.025, 3.025, 2.8, 3.025] },
+        { position: 1525, cancelled: true, closed: name === 'paused-interior-mixer' },
+      ])
     }
     const records = ['attached', 'removed'].map(event => ({ event, blank: true, inert: true }))
     if (name === 'refresh-open' || name === 'refresh-seek' || name === 'refresh-close' || name === 'refresh-play') {

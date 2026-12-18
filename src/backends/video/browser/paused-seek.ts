@@ -70,12 +70,11 @@ export async function seekPausedOpening(video: HTMLVideoElement, options: Openin
   return { metadata: frame.submitted, pixels: after }
 }
 
-/** Visible modes can replay only an exact boundary under their cover.
- * A Layer already has its own image. Its public clock can also lie inside
- * a sample (for instance 240 ms on a movie with a leading video edit). */
-function replayFrame(timeline: VideoTimeline, position: number, layer: boolean): number | undefined {
+/** A hidden decoder or a covered interior seek can approach the containing
+ * sample. A truncated SetFrame boundary retains the unique rounded PTS. */
+function replayFrame(timeline: VideoTimeline, position: number, useInterval: boolean): number | undefined {
   const exact = videoPresentedFrameAt(timeline, position)
-  if (!layer) return exact
+  if (!useInterval) return exact
   const frame = videoFrameAt(timeline, position), first = timeline.times[frame],
     next = timeline.times[frame + 1] ?? timeline.duration
   if (first === undefined || !Number.isFinite(first) || !Number.isFinite(next) ||
@@ -90,9 +89,9 @@ function replayFrame(timeline: VideoTimeline, position: number, layer: boolean):
  * addressable range as the lead-in. Never cross an edit gap or play into EOF. */
 export function pausedSeekLeadIn(
   video: Pick<HTMLVideoElement, 'currentTime' | 'duration' | 'paused' | 'seeking' | 'readyState' | 'seekable'>,
-  timeline: VideoTimeline, position: number, layer = false,
+  timeline: VideoTimeline, position: number, useInterval = false,
 ): number | undefined {
-  const frame = replayFrame(timeline, position, layer)
+  const frame = replayFrame(timeline, position, useInterval)
   if (frame === undefined || frame === 0 || !video.paused || video.seeking || video.readyState < 2 ||
       !Number.isFinite(video.currentTime) || Math.abs(video.currentTime * 1000 - position) > .001 ||
       !(position >= 0 && position < timeline.duration && position < video.duration * 1000)) return
@@ -100,7 +99,7 @@ export function pausedSeekLeadIn(
   for (let i = 0; i < video.seekable.length; i++) {
     const from = video.seekable.start(i) * 1000, to = video.seekable.end(i) * 1000
     if (!Number.isFinite(from) || !Number.isFinite(to) || from < 0 || from > to) continue
-    const start = Math.ceil(Math.max(from, first, (layer ? target : position) - 200) * 1000) / 1000
+    const start = Math.ceil(Math.max(from, first, (useInterval ? target : position) - 200) * 1000) / 1000
     if (start + 1 < target && Math.max(target, position) <= to && start <= position && videoFrameAt(timeline, start) < frame)
       return start
   }
@@ -138,7 +137,8 @@ interface SampleReplay {
   start: number
   position: number
   timeline: VideoTimeline
-  layer?: boolean
+  useInterval?: boolean
+  watchRefresh?(): () => void
   previousFrames: number
   signal: AbortSignal
   schedule(callback: () => void, delay: number): () => void
@@ -153,9 +153,10 @@ interface SampleReplay {
  * Neither a matching static picture nor the media clock alone can succeed. */
 export function replayPausedSample(video: HTMLVideoElement, options: SampleReplay) {
   const { signal, position, current, schedule, timeline } = options
-  const target = replayFrame(timeline, position, !!options.layer)
+  const target = replayFrame(timeline, position, !!options.useInterval)
   let settled = false, suspended = false, stopping = false, generation = 0
   let highest = options.previousFrames, handle: number | undefined, cancelLimit = () => {}, cancelRead = () => {}
+  let cancelRefresh = () => {}
   const pause = new AbortController()
   let resolve!: (value: VideoFrameCallbackMetadata) => void, reject!: (error: unknown) => void
   const result = new Promise<VideoFrameCallbackMetadata>((yes, no) => { resolve = yes; reject = no })
@@ -163,6 +164,8 @@ export function replayPausedSample(video: HTMLVideoElement, options: SampleRepla
     generation++
     cancelLimit()
     cancelRead()
+    cancelRefresh()
+    cancelRefresh = () => {}
     if (handle !== undefined) video.cancelVideoFrameCallback(handle)
     handle = undefined
   }
@@ -245,6 +248,10 @@ export function replayPausedSample(video: HTMLVideoElement, options: SampleRepla
       if (attempt === generation) done(new Error('Muted video did not present the requested frame'))
     }, 2000)
     await video.play()
+    // A real frame, a cancellation or a suspension can precede play()
+    // resolving. Never install a watch for that retired attempt.
+    if (attempt === generation && !video.paused && video.readyState >= 2 && options.watchRefresh)
+      cancelRefresh = options.watchRefresh()
   }
   const start = () => {
     const attempt = ++generation

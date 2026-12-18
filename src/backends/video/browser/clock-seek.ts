@@ -120,6 +120,9 @@ export function hasClockAlignedPresentation(source: ClockPresentationSource, pos
 export interface ClockPresentationTarget {
   contains(mediaTime: number): boolean
   exact(mediaTime: number): boolean
+  /** An interior clock that can be retried in place, in milliseconds.
+   * Never use this value as the sample's presentation timestamp. */
+  interiorClock?: number
   /** A completed Prepare may still show a later picture at clock zero. */
   refreshPaused?: boolean
 }
@@ -152,7 +155,7 @@ export function preparedOpeningTarget(
 export function positionPresentationTarget(timeline: VideoTimeline, position: number): ClockPresentationTarget {
   const target = videoFrameAt(timeline, position),
     starts = timeline.videoTracks?.[timeline.selectedVideoStream ?? 0]?.fragmentStarts
-  let sync: number | undefined
+  let sync: number | undefined, fragmentBoundary = false
   if (starts?.length) {
     let low = 0, high = starts.length
     while (low < high) {
@@ -161,9 +164,21 @@ export function positionPresentationTarget(timeline: VideoTimeline, position: nu
       else high = middle
     }
     const start = starts[low]
-    if (start?.decodeTime === position) sync = videoPresentedFrameAt(timeline, start.presentationTime)
+    if (start?.decodeTime === position) {
+      fragmentBoundary = true
+      sync = videoPresentedFrameAt(timeline, start.presentationTime)
+    }
   }
+  // A public VFR frame number can land well inside a different numbered
+  // sample. Both directions of DOM clock rounding must stay inside that
+  // unique sample. A fragment with a distinct sync picture is ambiguous.
+  const first = timeline.times[target], next = timeline.times[target + 1] ?? timeline.duration
+  const interior = target > 0 && (!fragmentBoundary || sync === target) &&
+    Number.isFinite(timeline.duration) && Number.isFinite(first) && first >= 0 &&
+    next <= timeline.duration && first + .001 < position && position < next - .001 &&
+    videoPresentedFrameAt(timeline, first) === target
   return {
+    ...(interior ? { interiorClock: position } : {}),
     contains: (time) => videoReportedFrameAt(timeline, time) === target ||
       (sync !== undefined && videoPresentedFrameAt(timeline, time) === sync),
     exact: (time) => videoPresentedFrameAt(timeline, time) === target,
@@ -196,7 +211,7 @@ export function pausedSeekExcursion(
   }
 }
 
-export interface ClockPresentationRecovery {
+export interface ClockPresentationRecovery extends Pick<ClockPresentationTarget, 'contains' | 'interiorClock'> {
   schedule(retry: () => void, delay?: number): () => void
   /** Only a hidden decoder may submit a neighbouring picture privately. */
   excursion?: { timeline: VideoTimeline; history: VideoSampleHistory }
@@ -204,18 +219,18 @@ export interface ClockPresentationRecovery {
   departed?(mediaTime: number): boolean
   /** Returning the target itself requests a fresh submission in place. */
   alternate(): number | undefined
-  contains(mediaTime: number): boolean
   /** Only after the second seek also settled without a picture. The
    * decoder must actually submit the requested sample and return paused. */
   replay?(previousFrames: number, signal: AbortSignal): Promise<VideoFrameCallbackMetadata> | undefined
 }
 
-/** Overlay and mixer pictures are visible while paused. Only reissue a
- * settled seek at the exact same indexed sample, never a neighbouring one. */
+/** Overlay and mixer pictures are visible while paused. Repeat the original
+ * clock even inside a VFR sample. Only a covered player may leave that clock. */
 export function pausedVisibleRetry(video: Pick<HTMLVideoElement, 'paused' | 'seeking' | 'readyState' | 'currentTime'>,
   position: number, target: ClockPresentationTarget): number | undefined {
   if (video.paused && !video.seeking && video.readyState >= 2 &&
-      Math.abs(video.currentTime * 1000 - position) <= 0.001 && target.exact(position)) return position
+      Math.abs(video.currentTime * 1000 - position) <= 0.001 &&
+      (target.exact(position) || target.interiorClock === position)) return position
 }
 
 /** SetFrame truncates to 100 ns. At 12 fps, frame 10 requests 833.3333 ms,
@@ -261,11 +276,16 @@ export function waitForClockPresentation(
     let settled = false, sought = false, presented = false, callback: number | undefined
     let cancelTimeout = () => {}, cancelRecovery = () => {}, cancelVisit = () => {}, cancelRefresh = () => {}
     let replay: AbortController | undefined
+    const stopRefresh = () => {
+      const stop = cancelRefresh
+      cancelRefresh = () => {}
+      stop()
+    }
     const done = (error?: unknown) => {
       if (settled) return
       settled = true
       cancelTimeout()
-      cancelRefresh()
+      stopRefresh()
       cancelRecovery()
       cancelVisit()
       replay?.abort()
@@ -296,10 +316,14 @@ export function waitForClockPresentation(
             // exact PTS before this shared gate. Preserve that domain when a
             // browser backdates compositor timestamps, including revisiting a
             // seen sample. Interval-only reports still require timestamp proof.
-            const expected = target ?? (retrying ? recovery : undefined)
-            // A late private frame can still arrive on the return registration.
-            // Its counter cannot be reused to acknowledge a different picture.
-            const counterBefore = attempt && recovery?.excursion ? highestCounter : previousFrames
+            // A nominal SetFrame inside an unambiguous sample must display
+            // that sample even on the first registration. It still needs a
+            // fresh timestamp, including when warmup already saw the PTS.
+            const constrained = attempt || recovery?.interiorClock === position
+            const expected = target ?? (constrained ? recovery : undefined)
+            // An adjacent picture or a private excursion can arrive late.
+            // Its counter cannot also prove the requested sample.
+            const counterBefore = constrained ? highestCounter : previousFrames
             if (Number.isSafeInteger(metadata.presentedFrames))
               highestCounter = Math.max(highestCounter, metadata.presentedFrames)
             if ((expected && !expected.contains(mediaTime)) || (!attempt && recovery?.departed?.(mediaTime)) ||
@@ -317,12 +341,21 @@ export function waitForClockPresentation(
           } catch (error) { done(error) }
         })
       }
+    // The page can stall after the first check, including during the
+    // return from an excursion. Each settled seek owns its own watch.
+    const watchSettled = () => {
+      if (watchRefresh && !presented) {
+        current()
+        cancelRefresh = watchRefresh()
+      }
+    }
     const replaySample = async () => {
       if (settled || presented || replay || !recovery?.replay) return
       current()
       const controller = new AbortController(), pending = recovery.replay(highestCounter, controller.signal)
       if (!pending) return
       replay = controller
+      stopRefresh()
       if (callback !== undefined) video.cancelVideoFrameCallback(callback)
       callback = undefined
       const metadata = await pending
@@ -385,6 +418,7 @@ export function waitForClockPresentation(
       if (alternate === undefined) return
       retrying = true
       sought = false
+      stopRefresh()
       if (callback !== undefined) video.cancelVideoFrameCallback(callback)
       callback = undefined
       // A Layer decoder or parked track may leave the target temporarily.
@@ -396,12 +430,12 @@ export function waitForClockPresentation(
       }
       if (settled) return
       current()
-      previousFrames = highestCounter
       startedAt = performance.now()
       request()
       await seek(position, repeat)
       if (settled) return
       sought = true
+      watchSettled()
       if (!presented && recovery.replay)
         cancelRecovery = recovery.schedule(() => { void replaySample().catch(done) })
       complete()
@@ -421,10 +455,7 @@ export function waitForClockPresentation(
         sought = true
         // Exclude indexing and decoding latency. Only a finished seek
         // without its accepted picture needs a page refresh check.
-        if (watchRefresh && !presented) {
-          current()
-          cancelRefresh = watchRefresh()
-        }
+        watchSettled()
         if (recovery && !presented)
           cancelRecovery = recovery.schedule(() => { void retry().catch(done) })
         complete()

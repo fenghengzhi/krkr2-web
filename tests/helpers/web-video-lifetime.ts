@@ -47,6 +47,8 @@ export type WebVideoLifetimeCase =
   | 'paused-mixer-recovery'
   | 'paused-overlay-recovery'
   | 'paused-layer-playback'
+  | 'paused-interior-mixer'
+  | 'paused-interior-overlay'
   | 'replace-silent-layer'
   | 'refresh-open'
   | 'refresh-seek'
@@ -631,9 +633,10 @@ export async function exerciseWebVideoLifetime(name: WebVideoLifetimeCase, bytes
         check(plays === index + 1 && !cueEvents.length, 'A stale loop restarted playback or notified the game')
         cueEvidence.push({ op, plays, restarts, status: result.snapshot?.status, position: result.snapshot?.position })
       }
-    } else if (name === 'paused-mixer-recovery' || name === 'paused-overlay-recovery' || name === 'paused-layer-playback') {
-      const timeline = await readVideoTimeline(bytes), mixer = name === 'paused-mixer-recovery',
-        layer = name === 'paused-layer-playback'
+    } else if (name === 'paused-mixer-recovery' || name === 'paused-overlay-recovery' || name === 'paused-layer-playback' ||
+        name === 'paused-interior-mixer' || name === 'paused-interior-overlay') {
+      const timeline = await readVideoTimeline(bytes), mixer = name === 'paused-mixer-recovery' || name === 'paused-interior-mixer',
+        layer = name === 'paused-layer-playback', within = layer || name.startsWith('paused-interior-')
       if (!timeline || timeline.times.length !== 72 || Math.abs(timeline.times[36]! - 3000) > .001)
         throw new Error('Expected the numbered 12 fps movie')
       const settings = { ...defaultVideoSettings(), mode: layer ? 1 as const : mixer ? 2 as const : 0 as const, visible: true,
@@ -685,7 +688,7 @@ export async function exerciseWebVideoLifetime(name: WebVideoLifetimeCase, bytes
         }
       })
       const releasePlay = () => unblock?.()
-      for (const [epoch, position] of [[2, layer ? 3025 : 3000], [3, 1500]] as const) {
+      for (const [epoch, position] of [[2, within ? 3025 : 3000], [3, within && !layer ? 1525 : 1500]] as const) {
         writes.length = 0
         holdFrames = true
         const operation = send({ op: 'seek', id: 7, epoch, position })
@@ -722,7 +725,7 @@ export async function exerciseWebVideoLifetime(name: WebVideoLifetimeCase, bytes
               (layer ? replayed.pixels?.data.length === image.length && image.every((value, i) => value === replayed.pixels!.data[i])
                 : !!frozen && image.every((value, i) => value === frozen[i])),
             'The public seek lost the real numbered image, playback state or resource ownership')
-            switchEvidence.push({ position, writes: writes.slice(), samples, frame: identify(image), comparedBytes: image.length })
+            switchEvidence.push({ position, writes: writes.slice(), samples: samples.slice(), frame: identify(image), comparedBytes: image.length })
           } else {
             await send({ op: mixer ? 'close' : 'stop', id: 7, epoch: 4 })
             releasePlay()

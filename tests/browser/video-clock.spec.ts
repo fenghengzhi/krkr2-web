@@ -89,18 +89,30 @@ Debug.message("clock-ready");
   })
 }
 
-for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true]) {
-  test(`${backend}/${binary ? 'bytecode' : 'source'}: a VFR public frame seek accepts a real presentation within its sample interval`, async ({ page }, info) => {
+interface VariableRecovery {
+  requests: number
+  writes: number[]
+  plays: { position: number; rate: number; muted: boolean; opacity: string; cover?: string }[]
+  pictures: { time: number; count: number }[]
+}
+
+for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true]) for (const stalled of [false, true]) {
+  const mode = binary ? 'vomMixer' : 'vomOverlay'
+  const description = stalled ? `a covered ${mode} reacquires VFR picture 1 at the public frame 2 clock`
+    : 'a VFR public frame seek accepts a real presentation within its sample interval'
+  test(`${backend}/${binary ? 'bytecode' : 'source'}: ${description}`, async ({ page }, info) => {
     test.setTimeout(90000)
     const errors: string[] = [], failures: unknown[] = []
     page.on('pageerror', (error) => errors.push(error.message))
-    await observeVideoFrames(page)
-    await installVideoSeekRegistrations(page)
+    await observeVideoFrames(page, { passive: stalled })
+    await installVideoSeekRegistrations(page, true)
     await page.goto(`/?backend=${backend}`)
     test.skip(backend === 'jspi' && !(await page.evaluate(() => 'Suspending' in WebAssembly)), 'JSPI unavailable')
     const source = String.raw`
 var variableWindow=new Window();variableWindow.visible=true;variableWindow.setInnerSize(96,64);
-var variableMovie=new VideoOverlay(variableWindow);variableMovie.visible=true;variableMovie.setBounds(0,0,64,48);
+var variableMovie=new VideoOverlay(variableWindow);
+${stalled ? 'variableMovie.mode=' + mode + ';' : ''}
+variableMovie.visible=true;variableMovie.setBounds(0,0,64,48);
 variableMovie.open("variable.mp4");variableMovie.pause();Debug.message("variable-ready");
 `
     try {
@@ -113,6 +125,34 @@ variableMovie.open("variable.mp4");variableMovie.pause();Debug.message("variable
       ])
       await expect(page.getByText('variable-ready', { exact: true })).toBeVisible()
       await evaluate(page, 'variableMovie.fps', '12')
+      if (stalled) await page.locator('video[data-video-id]').evaluate(node => {
+        const video = node as HTMLVideoElement, request = video.requestVideoFrameCallback.bind(video),
+          play = video.play.bind(video), clock = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, 'currentTime')!
+        const state: VariableRecovery = { requests: 0, writes: [], plays: [], pictures: [] }
+        Reflect.set(window, 'variableRecovery', state)
+        // Withhold only the host's first two paused registrations. A real
+        // compositor callback must identify the picture in moving playback.
+        video.requestVideoFrameCallback = callback => {
+          const hold = video.paused && !video.muted && state.requests < 2
+          if (hold) state.requests++
+          return request((now, metadata) => {
+            if (hold) return
+            if (video.muted && !video.paused)
+              state.pictures.push({ time: metadata.mediaTime, count: metadata.presentedFrames })
+            callback(now, metadata)
+          })
+        }
+        Object.defineProperty(video, 'currentTime', {
+          ...clock,
+          set(value: number) { state.writes.push(value); clock.set!.call(video, value) },
+        })
+        video.play = () => {
+          const cover = document.querySelector<HTMLCanvasElement>('.video-seek-picture')
+          state.plays.push({ position: video.currentTime, rate: video.playbackRate, muted: video.muted,
+            opacity: video.style.opacity, cover: cover?.style.opacity })
+          return play()
+        }
+      })
       // Nominal VUI frame 2 lies inside the existing uneven interval for
       // decoded picture 1. Keep the original independent barcode observation.
       await evaluate(page, '(function(){variableMovie.frame=2;return variableMovie.frame+","+variableMovie.position;})()', '2,167')
@@ -144,10 +184,25 @@ variableMovie.open("variable.mp4");variableMovie.pause();Debug.message("variable
         }
         expect(state.pixels[at + 3]).toBe(255)
       }
+      if (stalled) {
+        const recovery: VariableRecovery = await page.evaluate(() => Reflect.get(window, 'variableRecovery'))
+        expect(recovery.requests).toBe(2)
+        expect(recovery.writes.slice(0, 2)).toHaveLength(2)
+        expect(recovery.writes[0]).toBeCloseTo(.1666666, 7)
+        expect(recovery.writes[1]).toBe(recovery.writes[0])
+        expect(recovery.writes[2]).toBe(0)
+        expect(recovery.plays).toEqual([{ position: 0, rate: .5, muted: true, opacity: '0', cover: '1' }])
+        expect(recovery.pictures.some(p => Math.abs(p.time - 1 / 12) <= .000001 && p.count > 1)).toBe(true)
+        await expect(page.locator('.video-seek-picture')).toHaveCount(0)
+        await expect(page.locator('video[data-video-id]')).toHaveJSProperty('muted', false)
+        await evaluate(page, '[variableMovie.status,variableMovie.frame,variableMovie.position].join("|")', 'pause|2|167')
+      }
       await info.attach('vfr-frame-seek', { body: JSON.stringify({ backend, binary, state }), contentType: 'application/json' })
       await expect(page.locator('#logs .error')).toHaveCount(0)
     } catch (error) { failures.push(error) }
     try {
+      if (stalled) await info.attach('vfr-private-playback', { contentType: 'application/json',
+        body: JSON.stringify(await page.evaluate(() => Reflect.get(window, 'variableRecovery') ?? null)) })
       await info.attach('vfr-seek-registrations', { body: JSON.stringify(await observeVideoSeekRegistrations(page)),
         contentType: 'application/json' })
     } catch (error) { failures.push(error) }

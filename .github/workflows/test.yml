@@ -877,9 +877,15 @@ jobs:
             },
           }, null, 2) + '\n')
           JS
+          # Retain the intended files in build-logs even if a Node runner is lost.
+          for suite in conformance integration; do
+            files=(tests/"$suite"/*.test.ts)
+            test -f "${files[0]}"
+            printf '%s\n' "${files[@]}" > "out/ci/node-$suite-files.txt"
+          done
           mkdir -p out/verification/clone-cd-game out/verification/oem-game-disc out/verification/zstd-games out/verification/pkzip-games
           tar -czf "$RUNNER_TEMP/test-build.tar.gz" \
-            .generated dist out/ci/build-info.json \
+            .generated dist out/ci/build-info.json out/ci/node-*-files.txt \
             public/licenses/image-zlib public/licenses/image-jpeg public/licenses/legacy-media \
             out/verification/pwa/site-a out/verification/pwa/site-b \
             out/verification/pwa/fixture-artifacts.json out/verification/video-tracks \
@@ -1673,11 +1679,17 @@ jobs:
           retention-days: 90
 
   node:
-    name: Node conformance and integration
+    name: Node / ${{ matrix.suite }}
     if: ${{ !inputs.runtime-only }}
     needs: build
     runs-on: ubuntu-24.04
     timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [conformance, integration, diagnostics]
+    env:
+      KRKR_NODE_SUITE: ${{ matrix.suite }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -1699,22 +1711,28 @@ jobs:
         run: sudo apt-get install -y ffmpeg
       - name: Install the independent ZIP reference encoders
         run: sudo apt-get install -y liblzma-dev zstd
-      - name: Run Node tests
+      - name: Run every test in the selected Node suite
+        if: matrix.suite != 'diagnostics'
         run: |
           ulimit -c unlimited
+          files=(tests/"$KRKR_NODE_SUITE"/*.test.ts)
+          printf '%s\n' "${files[@]}" | cmp - "out/ci/node-$KRKR_NODE_SUITE-files.txt"
           node --import tsx --import ./scripts/record-node-test-process.mjs --test \
             --test-reporter=spec --test-reporter-destination=stdout \
             --test-reporter=tap --test-reporter-destination=out/ci/node.tap \
             --test-reporter=./scripts/record-node-test-events.mjs --test-reporter-destination=stdout \
-            tests/conformance/*.test.ts tests/integration/*.test.ts 2>&1 | tee out/ci/node.log
+            "${files[@]}" 2>&1 | tee out/ci/node.log
+      - name: Check the planned files against the Node execution log
+        if: ${{ always() && matrix.suite != 'diagnostics' && steps.prepare.outcome == 'success' }}
+        run: node scripts/report-node-files.mjs
       - name: Restore game routes and compiled shift instructions across Asyncify and JSPI sessions
-        if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
+        if: ${{ !cancelled() && matrix.suite == 'diagnostics' && steps.prepare.outcome == 'success' }}
         run: |
           ulimit -c unlimited
           node --experimental-wasm-jspi --import tsx --test --test-reporter=tap \
             tests/probes/route-transfer.ts | tee out/ci/route-transfer.tap
       - name: Check variant pool reclamation through the JSPI kernel
-        if: ${{ always() && steps.prepare.outcome == 'success' }}
+        if: ${{ always() && matrix.suite == 'diagnostics' && steps.prepare.outcome == 'success' }}
         env:
           KRKR_VARIANT_STACK_VARIANT: jspi
         run: |
@@ -1724,7 +1742,7 @@ jobs:
             --test-reporter=tap --test-reporter-destination=out/ci/variant-stack-jspi.tap \
             tests/conformance/variant-stack.test.ts 2>&1 | tee out/ci/variant-stack-jspi.log
       - name: Check native random entropy and state through the JSPI kernel
-        if: ${{ always() && steps.prepare.outcome == 'success' }}
+        if: ${{ always() && matrix.suite == 'diagnostics' && steps.prepare.outcome == 'success' }}
         env:
           KRKR_RANDOM_VARIANT: jspi
         run: |
@@ -1734,7 +1752,7 @@ jobs:
             --test-reporter=tap --test-reporter-destination=out/ci/random-generator-jspi.tap \
             tests/conformance/random-generator.test.ts 2>&1 | tee out/ci/random-generator-jspi.log
       - name: Check native TVP messages through the JSPI kernel
-        if: ${{ always() && steps.prepare.outcome == 'success' }}
+        if: ${{ always() && matrix.suite == 'diagnostics' && steps.prepare.outcome == 'success' }}
         env:
           KRKR_MESSAGES_VARIANT: jspi
         run: |
@@ -1744,7 +1762,7 @@ jobs:
             --test-reporter=tap --test-reporter-destination=out/ci/tvp-messages-jspi.tap \
             tests/conformance/tvp-messages.test.ts 2>&1 | tee out/ci/tvp-messages-jspi.log
       - name: Check native container factory retirement through the JSPI kernel
-        if: ${{ always() && steps.prepare.outcome == 'success' }}
+        if: ${{ always() && matrix.suite == 'diagnostics' && steps.prepare.outcome == 'success' }}
         env:
           KRKR_CONTAINER_VARIANT: jspi
         run: |
@@ -1754,14 +1772,14 @@ jobs:
             --test-reporter=tap --test-reporter-destination=out/ci/native-container-factories-jspi.tap \
             tests/conformance/native-container-factories.test.ts 2>&1 | tee out/ci/native-container-factories-jspi.log
       - name: Check the JSPI MIDI octet capability before VM creation
-        if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
+        if: ${{ !cancelled() && matrix.suite == 'diagnostics' && steps.prepare.outcome == 'success' }}
         env:
           KRKR_MIDI_VARIANT: jspi
         run: |
           node --experimental-wasm-jspi --import tsx --test --test-name-pattern='native MIDI octet support' \
             --test-reporter=tap tests/conformance/midi-output.test.ts | tee out/ci/midi-output-jspi.tap
       - name: Replay event lifetime independently with and without Wasm code GC
-        if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
+        if: ${{ !cancelled() && matrix.suite == 'diagnostics' && steps.prepare.outcome == 'success' }}
         run: |
           ulimit -c unlimited
           status=0
@@ -1791,16 +1809,18 @@ jobs:
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         if: always()
         with:
-          name: node-results
+          name: node-results-${{ matrix.suite }}
           path: out/ci/
           retention-days: 90
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         if: always()
         with:
-          name: node-reports
+          name: node-reports-${{ matrix.suite }}
           path: |
             out/ci/build-info.json
             out/ci/*.tap
+            out/ci/node-*-files.txt
+            out/ci/node-files.json
             out/ci/node-execution-events.jsonl
             out/ci/node-execution-events-error.json
             out/ci/event-lifetime-*/
@@ -1810,7 +1830,7 @@ jobs:
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         if: always()
         with:
-          name: node-native-cores
+          name: node-native-cores-${{ matrix.suite }}
           path: out/native-cores/
           if-no-files-found: ignore
           retention-days: 90

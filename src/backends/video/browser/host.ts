@@ -931,13 +931,16 @@ export class WebVideoHost {
     return result
   }
   private replayPausedSeek(movie: Movie, position: number, previousFrames: number, signal: AbortSignal,
-    selection?: { stage: VideoStage; seconds: number }) {
+    target: ClockPresentationTarget, selection?: { stage: VideoStage; seconds: number }) {
     const video = movie.element, timeline = movie.timeline, epoch = movie.epoch,
       hidden = !!selection || movie.settings.mode === 1
     if (this.isPaused || !timeline || movie.privateDecoder || movie.switching || movie.status === 'play' ||
         video.error || !video.isConnected || video.ownerDocument.visibilityState !== 'visible' ||
         movie.settings.mode === 3) return
-    const start = pausedSeekLeadIn(video, timeline, position, hidden)
+    // Sample selection is independent of visibility. An interior clock
+    // needs a lead-in before its actual PTS and a cover on visible planes.
+    const useInterval = hidden || target.interiorClock === position
+    const start = pausedSeekLeadIn(video, timeline, position, useInterval)
     if (start === undefined) return
     const width = video.videoWidth, height = video.videoHeight, reserved = width * height * 4 * (hidden ? 2 : 3)
     if (!width || !height || width > 4096 || height > 4096 ||
@@ -972,7 +975,8 @@ export class WebVideoHost {
       video.muted = true
       video.playbackRate = .5
       const replay = replayPausedSample(video, {
-        position, start, signal, previousFrames, current, timeline, layer: hidden,
+        position, start, signal, previousFrames, current, timeline, useInterval,
+        watchRefresh: () => movie.refresh.watch(video),
         schedule: (callback, delay) => this.timeouts.start(delay, callback),
         seek: (milliseconds, operation) => selection && milliseconds === position
           ? this.seekSeconds(movie, selection.seconds, { exact: true, signal: operation })
@@ -1020,13 +1024,15 @@ export class WebVideoHost {
         return time
       },
       contains: target.contains,
-      replay: (previous, signal) => this.replayPausedSeek(movie, position, previous, signal),
+      interiorClock: movie.settings.mode === 1 ? undefined : target.interiorClock,
+      replay: (previous, signal) => this.replayPausedSeek(movie, position, previous, signal, target),
     } : undefined
     // A normal time seek still selects the containing source sample. Firefox
     // can report the requested clock inside that sample (the frozen interleaved
     // stream reports 1 s between PTS 0.938070 and 1.021403), not its exact PTS.
     // Require a fresh submission and the requested clock as well as that sample
-    // interval. Average-frame seeks retain their distinct clock-only contract.
+    // interval. Nominal frame seeks retain the fresh timestamp requirement.
+    // Recovery also checks the sample when the clock is strictly inside it.
     try {
       await this.seekClockPresented(movie, position, () => this.current(movie, epoch), undefined,
         frameSeek ? undefined : target, true, recovery)
@@ -1069,7 +1075,7 @@ export class WebVideoHost {
         return pausedSeekExcursion(video, timeline, position) ?? pausedVisibleRetry(video, position, expected)
       },
       contains: expected.contains,
-      replay: (previous, signal) => this.replayPausedSeek(movie, position, previous, signal, { stage, seconds }),
+      replay: (previous, signal) => this.replayPausedSeek(movie, position, previous, signal, expected, { stage, seconds }),
     } : undefined
     const start = video.currentTime
     try {

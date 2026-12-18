@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { pausedOpeningPosition, pausedSeekLeadIn, replayPausedSample, seekPausedOpening } from '../../src/backends/video/browser/paused-seek.ts'
-import { pausedSeekExcursion, positionPresentationTarget, VideoSampleHistory, waitForClockPresentation } from '../../src/backends/video/browser/clock-seek.ts'
+import { frameRetryTarget, pausedSeekExcursion, pausedVisibleRetry, positionPresentationTarget,
+  VideoSampleHistory, waitForClockPresentation } from '../../src/backends/video/browser/clock-seek.ts'
 import type { VideoTimeline } from '../../src/engine/ports/video.ts'
 
 const timeline: VideoTimeline = { times: Array.from({ length: 60 }, (_, i) => i * 100),
@@ -128,7 +129,7 @@ function fixture(fault?: 'deny' | 'changed' | 'empty' | 'clock', layer = false) 
   const position = layer ? 3025 : 3000
   const callbacks = new Map<number, VideoFrameRequestCallback>(), submissions: number[] = [], writes: number[] = []
   const deadlines = new Map<number, () => void>(), controller = new AbortController()
-  let serial = 0, plays = 0, reads = 0
+  let serial = 0, plays = 0, reads = 0, watching = 0, refreshes = 0
   const video = Object.assign(new EventTarget(), stopped, {
     async play() {
       if (fault === 'deny') throw new DOMException('Policy', 'NotAllowedError')
@@ -174,7 +175,12 @@ function fixture(fault?: 'deny' | 'changed' | 'empty' | 'clock', layer = false) 
       replay(previousFrames, signal) {
         const start = pausedSeekLeadIn(video, timeline, position, layer)
         assert.equal(start, 2800)
-        replay = replayPausedSample(element, { start, position, layer, previousFrames, signal, schedule, timeline,
+        replay = replayPausedSample(element, { start, position, useInterval: layer, previousFrames, signal, schedule, timeline,
+          watchRefresh() {
+            assert.equal(watching++, 0)
+            refreshes++
+            return () => { assert.equal(--watching, 0) }
+          },
           current() {}, seek, capture() {
             reads++
             return fault === 'empty' ? new Uint8Array(8) :
@@ -196,7 +202,8 @@ function fixture(fault?: 'deny' | 'changed' | 'empty' | 'clock', layer = false) 
     assert.deepEqual(submissions, [])
   }
   return { wait, callbacks, deadlines, video, submissions, writes, frame, recover, controller, fire,
-    replay: () => replay!, plays: () => plays, reads: () => reads }
+    replay: () => replay!, plays: () => plays, reads: () => reads,
+    refresh: () => ({ watching, refreshes }) }
 }
 
 test('a Layer with two missing submissions plays through its target then restores the original interior clock', async () => {
@@ -294,17 +301,21 @@ test('page suspension cancels the private callback and a resume cannot accept it
   const f = fixture()
   await f.recover()
   const old = [...f.callbacks.values()][0]!
+  assert.deepEqual(f.refresh(), { watching: 1, refreshes: 1 })
   f.replay().suspend()
   assert(f.video.paused)
   assert.equal(f.callbacks.size, 0)
+  assert.deepEqual(f.refresh(), { watching: 0, refreshes: 1 })
   f.replay().resume()
   await tick()
   old(performance.now(), metadata(3, 99))
+  assert.deepEqual(f.refresh(), { watching: 1, refreshes: 2 })
   assert.equal(f.plays(), 2)
   assert.deepEqual(f.submissions, [])
   f.frame(3, 3)
   await f.wait
   assert.deepEqual(f.writes, [3000, 3000, 2800, 2800, 3000])
+  assert.deepEqual(f.refresh(), { watching: 0, refreshes: 2 })
   assert.equal(f.deadlines.size + f.callbacks.size, 0)
 })
 
@@ -323,6 +334,7 @@ test('cancellation, original deadline, muted playback limit, policy denial and i
     else if (mode !== 'deny') f.frame(3, 7)
     await failed
     stale?.(performance.now(), metadata(3, 99))
+    assert.equal(f.refresh().watching, 0)
     assert.equal(f.deadlines.size + f.callbacks.size, 0)
     assert.deepEqual(f.submissions, [])
     assert(f.video.paused)
@@ -425,3 +437,152 @@ for (const [codec, firstTime, neighbour, target] of [['WMV1', 43, 923, 963], ['V
         }
       }
     })
+
+const variable: VideoTimeline = { ...timeline, times: [0, 1000 / 12, 250, 1000 / 3, 500],
+  frameDuration: 1000 / 12, duration: 600 }
+const requestedFrameTwo = 166.6666
+
+test('an interior visible retry must keep a unique sample, original clock and continuous lead-in', () => {
+  for (const position of [requestedFrameTwo, 167, 226.5, 420.25, 599.99]) {
+    const video = { ...stopped, currentTime: position / 1000 }
+    for (const target of [frameRetryTarget(variable, position), positionPresentationTarget(variable, position)]) {
+      assert.equal(target.interiorClock, position)
+      assert.equal(target.exact(position), false)
+      assert.equal(pausedVisibleRetry(video, position, target), position)
+      assert.equal(pausedVisibleRetry({ ...video, currentTime: 0 }, position, target), undefined)
+      assert.equal(pausedVisibleRetry({ ...video, seeking: true }, position, target), undefined)
+      assert.equal(pausedVisibleRetry({ ...video, paused: false }, position, target), undefined)
+      assert.equal(pausedVisibleRetry({ ...video, readyState: 1 }, position, target), undefined)
+      assert.equal(pausedVisibleRetry({ ...video, currentTime: (position + 1) / 1000 }, position + 1, target), undefined)
+    }
+  }
+  const position = requestedFrameTwo, video = { ...stopped, currentTime: position / 1000 }
+  assert.equal(pausedSeekLeadIn(video, variable, position, true), 0)
+  assert.equal(pausedSeekLeadIn({ ...video, seekable: { length: 2, start: i => i === 0 ? 0 : .12,
+    end: i => i === 0 ? .1 : .6 } }, variable, position, true), undefined)
+  for (const clock of [-2, 0, 50, 1000 / 12 + .0005, 249.9995, 250, 599.9999, 600, Infinity, NaN])
+    assert.equal(positionPresentationTarget(variable, clock).interiorClock, undefined)
+  for (const presentationTime of [250, 711]) {
+    const edited = { ...variable, videoTracks: [{ ...variable, width: 64, height: 48, id: 1,
+      fragmentStarts: [{ decodeTime: position, presentationTime }] }] }
+    assert.equal(pausedVisibleRetry(video, position, frameRetryTarget(edited, position)), undefined)
+  }
+  for (const times of [[0, 83, 83, 250], [0, 83, 750], [0, 83, NaN], []])
+    assert.equal(pausedVisibleRetry(video, position, frameRetryTarget({ ...variable, times }, position)), undefined)
+})
+
+test('a visible VFR seek with no submission or a backdated repeat must reacquire picture 1 before returning frame 2', async t => {
+  let now = 9978
+  t.mock.method(performance, 'now', () => now)
+  for (const mode of ['missing', 'seen', 'adjacent', 'time', 'resubmitted', 'cancel', 'changed', 'clock'] as const) {
+    now = 9978
+    const position = requestedFrameTwo, target = frameRetryTarget(variable, position), controller = new AbortController()
+    const callbacks = new Map<number, VideoFrameRequestCallback>(), timers = new Map<number, () => void>()
+    const writes: [number, boolean][] = [], published: number[] = [], watches: string[] = []
+    const watching = new Set<string>()
+    const watch = (phase: string) => {
+      assert.equal(watching.size, 0)
+      watches.push(phase)
+      watching.add(phase)
+      return () => { assert(watching.delete(phase)) }
+    }
+    let serial = 0, reads = 0, plays = 0
+    const video = Object.assign(new EventTarget(), stopped, {
+      currentTime: 0,
+      requestVideoFrameCallback(call: VideoFrameRequestCallback) { callbacks.set(++serial, call); return serial },
+      cancelVideoFrameCallback(handle: number) { callbacks.delete(handle) },
+      async play() { plays++; video.paused = false },
+      pause() {
+        if (video.paused) return
+        video.paused = true
+        video.dispatchEvent(new Event('pause'))
+      },
+    })
+    const element = video as unknown as HTMLVideoElement
+    const schedule = (fn: () => void, delay = 1000) => {
+      timers.set(delay, fn)
+      return () => { if (timers.get(delay) === fn) timers.delete(delay) }
+    }
+    const advance = async () => {
+      const next = timers.get(1000)
+      assert(next)
+      timers.delete(1000)
+      next()
+      await tick()
+    }
+    const seek = async (at: number, repeat = false) => {
+      writes.push([at, repeat])
+      video.currentTime = at / 1000 + (mode === 'clock' && reads ? .1 : 0)
+    }
+    const frame = (time: number, count: number, submitted = performance.now()) => {
+      const callback = callbacks.get(serial)
+      assert(callback)
+      callbacks.delete(serial)
+      callback(performance.now(), { ...metadata(time, count), presentationTime: submitted })
+    }
+    const outcome = waitForClockPresentation(element, position, 4, controller.signal, () => {}, seek,
+      expired => schedule(expired, 15000), event => published.push(event.mediaTime),
+      { timeline: variable, previousTime: 0, seenSamples: new Set([0, 1]) },
+      mode === 'time' ? target : undefined, {
+        schedule, contains: target.contains, interiorClock: target.interiorClock,
+        alternate: () => pausedVisibleRetry(video, position, target),
+        replay(previousFrames, signal) {
+          const useInterval = target.interiorClock === position
+          const start = pausedSeekLeadIn(video, variable, position, useInterval)
+          assert.equal(start, 0)
+          return replayPausedSample(element, { start, position, timeline: variable, previousFrames,
+            useInterval, schedule, signal, watchRefresh: () => watch('moving'),
+            current() {}, seek: at => seek(at), capture() {
+              reads++
+              return Uint8Array.of(255, 12, 0, 255, 0, 6, mode === 'changed' && reads === 2 ? 9 : 8, 255)
+            } }).result
+        },
+      }, () => watch('settled-' + writes.length))
+    const failure = mode === 'cancel' ? /cancelled/ : mode === 'changed' ? /changed the submitted picture/
+      : mode === 'clock' ? /restore the requested clock/ : undefined
+    const result = failure ? assert.rejects(outcome, failure) : outcome
+    try {
+      await tick()
+      // Reproduce the previously seen WebKit sample. Its apparent acquisition
+      // fits this request, but it was already in the decoder's warmup history.
+      now = 9997
+      if (mode === 'seen') frame(1 / 12, 5, 9902)
+      if (mode === 'adjacent') {
+        frame(.25, 5)
+        frame(1 / 12, 5)
+      }
+      assert.deepEqual(published, [])
+      await advance()
+      assert.deepEqual(writes, [[position, false], [position, true]])
+      if (mode === 'resubmitted') {
+        frame(1 / 12, 6)
+        await result
+        assert.equal(plays, 0)
+      } else {
+        frame(.25, 6) // next picture, even though its timestamp is fresh
+        frame(1 / 12, 6) // the neighbour's counter cannot confirm the target
+        assert.deepEqual(published, [])
+        await advance()
+        assert.equal(plays, 1)
+        assert.deepEqual(writes[2], [0, false])
+        video.currentTime = .095
+        frame(1 / 12, 6) // reused counter
+        frame(position / 1000, 7) // requested clock is not an actual PTS
+        assert.equal(reads, 0)
+        if (mode === 'cancel') controller.abort()
+        else frame(1 / 12, 8)
+        await result
+        if (mode !== 'cancel') {
+          assert.equal(reads, 2)
+          assert.deepEqual(writes[3], [position, false])
+        }
+      }
+      if (!failure) assert.equal(video.currentTime, position / 1000)
+      assert.deepEqual(published, failure ? [] : [1 / 12])
+      assert.deepEqual(watches, mode === 'resubmitted' ? ['settled-1', 'settled-2'] : ['settled-1', 'settled-2', 'moving'])
+      assert.equal(watching.size, 0)
+      assert.equal(video.paused, true)
+      assert.equal(timers.size + callbacks.size, 0)
+    } finally { controller.abort(); await result.catch(() => {}) }
+  }
+})
