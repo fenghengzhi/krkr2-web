@@ -148,6 +148,55 @@ test('another tab cannot remove a running library game, and removal releases bot
   expect(await libraryDirectories(page)).toEqual([])
 })
 
+test('the library recovers its root and reconnects before catalog reads and publication', async ({ page }, info) => {
+  test.setTimeout(90000)
+  await injectLibraryWorker(page, `
+    (() => {
+      const state = self.libraryReconnect = { roots: 0, opens: 0, closed: [] };
+      const root = navigator.storage.getDirectory.bind(navigator.storage);
+      Object.defineProperty(navigator.storage, 'getDirectory', { value: async () => {
+        if (++state.roots === 1) throw new DOMException('Unavailable root', 'UnknownError');
+        return root();
+      }});
+      const open = IDBFactory.prototype.open, transaction = IDBDatabase.prototype.transaction;
+      IDBFactory.prototype.open = function (...args) {
+        if (args[0] === 'krkr2-library') state.opens++;
+        return open.apply(this, args);
+      };
+      IDBDatabase.prototype.transaction = function (...args) {
+        if (this.name === 'krkr2-library' && !state.closed.includes(args[1])) {
+          state.closed.push(args[1]);
+          this.close();
+        }
+        return transaction.apply(this, args);
+      };
+    })();
+  `)
+  await page.goto('/?backend=asyncify')
+  await load(page)
+  await save(page, 'Recovered library')
+  const worker = page.workers().find((item) => item.url().includes('/assets/library.worker-'))!
+  const observation = await worker.evaluate(() =>
+    (self as unknown as { libraryReconnect: { roots: number; opens: number; closed: string[] } }).libraryReconnect)
+  await info.attach('library-reconnection', { body: JSON.stringify(observation), contentType: 'application/json' })
+  expect(observation.roots).toBeGreaterThanOrEqual(2)
+  expect(observation.opens).toBe(3)
+  expect(observation.closed).toEqual(['readonly', 'readwrite'])
+  const before = await libraryDirectories(page)
+  expect(before).toHaveLength(1)
+  await page.unroute('**/assets/library.worker-*.js*')
+  await page.reload()
+  await expect(page.locator('#library-games h3')).toHaveText('Recovered library')
+  await page.locator('.library-game').getByRole('button', { name: '启动', exact: true }).click()
+  await expect(page.locator('#logs')).toContainText('zip-ready:42:1')
+  await page.locator('#stop').press('Enter')
+  await expect(page.locator('#status')).toHaveText('待机')
+  expect(await libraryDirectories(page)).toEqual(before)
+  await page.locator('.library-game').getByRole('button', { name: '移除资源' }).click()
+  await expect(page.locator('.library-game')).toHaveCount(0)
+  expect(await libraryDirectories(page)).toEqual([])
+})
+
 test('unavailable optional quota reports still allow a real import, refresh and restored game', async ({ page }) => {
   await injectLibraryWorker(page, `
     Object.defineProperty(navigator.storage,'estimate',{value:()=>{throw new DOMException('Estimate denied','NotAllowedError')}});

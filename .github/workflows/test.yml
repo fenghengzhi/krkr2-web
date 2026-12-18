@@ -1486,7 +1486,7 @@ jobs:
           node --import tsx --test --test-concurrency=2 --test-reporter=tap \
             tests/conformance/native-saves.test.ts tests/conformance/native-save-drop.test.ts \
             tests/conformance/save-file-selection.test.ts tests/conformance/save-backup-directory.test.ts \
-            tests/conformance/save-backup-exact.test.ts \
+            tests/conformance/save-backup-exact.test.ts tests/conformance/indexeddb-connection.test.ts \
             tests/conformance/cdda-mixed.test.ts tests/integration/cdda-disc.test.ts \
             tests/conformance/mouse-event-order.test.ts tests/integration/decimal-reals.test.ts \
             | tee out/ci/game-split-saves-and-disc-audio.tap
@@ -2133,6 +2133,7 @@ jobs:
           npx playwright test -c playwright.config.ts --project=webkit --workers=1 \
             --reporter=list,json,github,./tests/helpers/hosted-browser-reporter.ts \
             tests/browser/software-renderer.spec.ts tests/browser/player.spec.ts \
+            tests/browser/save-storage-recovery.spec.ts tests/browser/kag-reference-values.spec.ts \
             tests/browser/graphics.spec.ts tests/browser/blending.spec.ts \
             tests/browser/kag-notifications.spec.ts 2>&1 | tee out/verification/software-windows/linux-webkit.log
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1

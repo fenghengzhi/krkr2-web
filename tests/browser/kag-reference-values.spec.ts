@@ -1,10 +1,15 @@
+import { losePaletteCanvas, restorePaletteCanvas } from '../helpers/palette-loss.ts'
 import { createHash } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
 import { expect, test } from '@playwright/test'
 import { kagReferenceGameSource, kagReferenceStory } from '../helpers/kag-reference-values.ts'
 
-for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
-  test(`${backend}/${binary ? 'bytecode' : 'source'}: original KAG forwards the same game actor and callback through player line waits`, async ({ page }, info) => {
+const launches = ['asyncify', 'jspi'].flatMap((backend) =>
+  [false, true].map((binary) => ({ backend, binary, losePalette: false })))
+launches.push({ backend: 'asyncify', binary: true, losePalette: true })
+
+for (const { backend, binary, losePalette } of launches)
+  test(`${backend}/${binary ? 'bytecode' : 'source'}${losePalette ? ' after palette read failure' : ''}: original KAG forwards the same game actor and callback through player line waits`, async ({ page }, info) => {
     test.setTimeout(90000)
     const errors: string[] = [], failures: unknown[] = [], observations: string[] = []
     let sequence = 0
@@ -32,6 +37,7 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
       expect(createHash('sha256').update(original).digest('hex'))
         .toBe('5a1bdb7d33b7077a47ebfb889524c381216c44b65e8dc69d6c9cbb3453458644')
       const utf16 = (text: string) => Buffer.from('\ufeff' + text, 'utf16le')
+      if (losePalette) await losePaletteCanvas(page, 'InvalidStateError')
       await page.locator('#files').setInputFiles([
         { name: 'kag3_template.xp3', mimeType: 'application/octet-stream', buffer: original },
         { name: 'first.ks', mimeType: 'text/plain', buffer: utf16(kagReferenceStory) },
@@ -58,6 +64,17 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
       await expect.poll(readState, { timeout: 15000 }).toBe('3|2|ACTOR 2|0|s|1')
       await expect(page.locator('#logs .error')).toHaveCount(0); expect(errors).toEqual([])
     } catch (error) { failures.push(error) }
+    if (losePalette) {
+      try {
+        const recovery = await restorePaletteCanvas(page)
+        await info.attach('reference-story-color-sampler', {
+          body: JSON.stringify(recovery), contentType: 'application/json',
+        })
+        expect(recovery).toEqual({
+          attempts: 1, injected: true, requestedSize: [1, 1], releasedSize: [0, 0], probesConnected: [false],
+        })
+      } catch (error) { failures.push(error) }
+    }
     try {
       await info.attach('reference-story-source', { body: kagReferenceStory, contentType: 'text/plain' })
       await info.attach('reference-story-observations', { body: JSON.stringify({ backend, binary, observations, errors,

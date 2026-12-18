@@ -138,6 +138,7 @@ export function mountApp(root: HTMLDivElement): void {
   let player: Player | undefined
   let currentLaunch: { entry: string; backend: BackendPreference; directories?: readonly string[] } | undefined
   let saveJob: Player | undefined
+  const saveStatus = el('save-status'), idleSaveStatus = saveStatus.textContent ?? ''
   let saveImportOwner: Player | undefined, saveImportRevision = 0
   const savePicker = createSavePicker()
   let pauseRequest: symbol | undefined
@@ -312,9 +313,9 @@ export function mountApp(root: HTMLDivElement): void {
     saveExport?.update(player?.session, savesBusy, nativeSaves)
     el<HTMLButtonElement>('import-saves').disabled = savesBusy || !savesPaused
     el<HTMLButtonElement>('choose-native-save-folder').disabled = savesBusy || !savesPaused
-    if (snapshot)
-      el('save-status').textContent =
-        `${snapshot.saveFiles} 个存档文件${snapshot.pendingSaves ? `，${snapshot.pendingSaves} 个等待保存。可先导出备份。` : '，已保存到此浏览器。导入前请暂停游戏。'}`
+    setText(saveStatus, player && snapshot
+      ? `${snapshot.saveFiles} 个存档文件${snapshot.pendingSaves ? `，${snapshot.pendingSaves} 个等待保存。可先导出备份。` : '，已保存到此浏览器。导入前请暂停游戏。'}`
+      : idleSaveStatus)
     for (const id of ['choose-files', 'choose-folder', 'load-url', 'remote-kind', 'remote-url', 'remote-name'])
       el<HTMLInputElement>(id).disabled = busy
     if (snapshot) {

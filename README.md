@@ -6,6 +6,8 @@
 
 当前已跑通真实 TJS 脚本、异步资源读取、XP3/ZIP、图层/像素、浏览器文字、KAGParser、输入/焦点/模态、计时调度、菜单、Wave/MIDI 声音和 MP4 视频。图形部分包含 26 种像素运算、子树透明度、三种内置转场、截图/缩放/仿射、BMP/PNG/TLG 存档与图像缓存；原有 KAG 已跑通对话/选择、历史记录、转场、缩略图保存和刷新读档。**完整图形与系统 API、流式媒体、旧视频编码及商业游戏兼容仍未完成。** 详细行为与限制见 [当前兼容范围](docs/compatibility/current.md)。
 
+第 280 批处理游戏启动时读取系统色失败的问题，也让存档和游戏库在连接失效后重新打开。若存档仍然无法读取，播放器会提示原因并停止启动，保护已有进度。待托管验证。[280 启动取色与存档恢复](docs/decisions/280-startup-colors-and-save-recovery.md)
+
 第 279 批改进变帧率过场定位。脚本指定的时间落在一帧中间、播放器迟迟没有交付画面时，会尝试重新取得那一帧，并保持原来的暂停位置。待托管验证。[279 过场定位](docs/decisions/279-paused-cutscene-intervals.md)
 
 第 278 批让无法在 Worker 中创建 WebGL2 的浏览器尝试用 Canvas 2D 显示游戏。窗口、缩放、点击和原版 KAG 教程待托管验证。[278 软件绘制](docs/decisions/278-software-window-presentation.md)

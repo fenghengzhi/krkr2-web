@@ -1,3 +1,4 @@
+import { IndexedDbConnection } from './indexeddb-connection.ts'
 import { committedSaveSizes, MAX_SAVE_BYTES, MAX_SAVE_FILES, type SaveFile, type SaveProfile, type SaveStore, type SaveTransferSource } from '../../engine/ports/saves.ts'
 import { selectedVersionSaves, versionSaveDirectory } from '../../engine/storage/native-save-paths.ts'
 // Separate from every game-* index key. Older players still read exactly
@@ -29,44 +30,35 @@ function saveSizes(files: SaveFile[]) {
 
 export class IndexedDbSaveStore implements SaveStore {
   private usage?: SaveUsage
-  private database?: Promise<IDBDatabase>
+  private readonly connection = new IndexedDbConnection({
+    name: 'krkr2-web',
+    version: 1,
+    blocked: 'Close other krkr2-web tabs to upgrade save storage',
+    upgrade(request) {
+      const store = request.result.createObjectStore('saves', { keyPath: ['gameId', 'path'] })
+      store.createIndex('game', 'gameId')
+    },
+    disconnected: () => { this.usage = undefined },
+  })
   constructor(private readonly gameId: string, private readonly profile?: () => SaveProfile) {
     if (!gameId || gameId.length > 200) throw new Error('Invalid game identity')
   }
-  private open(): Promise<IDBDatabase> {
-    this.database ??= new Promise((resolve, reject) => {
-      const request = indexedDB.open('krkr2-web', 1)
-      request.onupgradeneeded = () => {
-        const store = request.result.createObjectStore('saves', { keyPath: ['gameId', 'path'] })
-        store.createIndex('game', 'gameId')
-      }
-      request.onerror = () => reject(request.error)
-      request.onblocked = () =>
-        reject(new Error('Close other krkr2-web tabs to upgrade save storage'))
-      request.onsuccess = () => {
-        request.result.onversionchange = () => request.result.close()
-        resolve(request.result)
-      }
-    })
-    return this.database
-  }
   async load(): Promise<SaveFile[]> {
-    const database = await this.open()
-    return new Promise((resolve, reject) => {
-      const transaction = database.transaction('saves', 'readonly')
+    return this.connection.transaction('saves', 'readonly', (transaction) => {
       const store = transaction.objectStore('saves')
       const request = store.index('game').getAll(this.gameId)
       const profile = store.get([profileNamespace, this.gameId])
-      transaction.onabort = () =>
-        reject(transaction.error ?? new Error('Save read transaction aborted'))
-      transaction.onerror = () => reject(transaction.error)
-      transaction.oncomplete = () => {
-        try {
-          const files = request.result as SaveRecord[], revision = (profile.result as ProfileRecord | undefined)?.saveRevision
-          this.usage = revision ? { revision, sizes: saveSizes(files) } : undefined
-          resolve(files.map(({ path, bytes }) => ({ path, bytes: new Uint8Array(bytes) })))
-        } catch (error) { reject(error) }
+      return () => {
+        const files = request.result as SaveRecord[], revision = (profile.result as ProfileRecord | undefined)?.saveRevision
+        this.usage = revision ? { revision, sizes: saveSizes(files) } : undefined
+        return files.map(({ path, bytes }) => ({ path, bytes: new Uint8Array(bytes) }))
       }
+    }).catch((error: unknown) => {
+      // Never start the game with an empty overlay when its progress is unreadable.
+      if (!(error instanceof DOMException) || error.name === 'AbortError') throw error
+      const action = error.name === 'SecurityError' || error.name === 'NotAllowedError'
+        ? '请检查站点存储权限后重新启动游戏。' : '请稍后重新启动游戏。'
+      throw new Error(`无法读取此游戏的浏览器存档。${action}（${error.name}）${error.message}`, { cause: error })
     })
   }
   async commit(files: SaveFile[]): Promise<void> {
@@ -76,16 +68,8 @@ export class IndexedDbSaveStore implements SaveStore {
     await this.write(plan, true)
   }
   private async write(plan: (stored: SaveFile[]) => SaveFile[], readCurrent: boolean): Promise<void> {
-    const database = await this.open()
-    return new Promise((resolve, reject) => {
-      const transaction = database.transaction('saves', 'readwrite')
+    return this.connection.transaction('saves', 'readwrite', (transaction, abort) => {
       let next: SaveUsage | undefined
-      transaction.oncomplete = () => {
-        if (next) this.usage = next
-        resolve()
-      }
-      transaction.onabort = () => reject(transaction.error ?? new Error('Save transaction aborted'))
-      transaction.onerror = () => reject(transaction.error)
       const store = transaction.objectStore('saves'), index = store.index('game')
       const profile = store.get([profileNamespace, this.gameId])
       const apply = (stored: SaveFile[], cached?: SaveUsage) => {
@@ -106,8 +90,7 @@ export class IndexedDbSaveStore implements SaveStore {
             store.put({ gameId: profileNamespace, path: this.gameId, profile: details, updatedAt, saveRevision })
           }
         } catch (error) {
-          transaction.abort()
-          reject(error)
+          abort(error)
         }
       }
       const readFiles = () => {
@@ -128,12 +111,13 @@ export class IndexedDbSaveStore implements SaveStore {
           else readFiles()
         }
       }
+      return () => {
+        if (next) this.usage = next
+      }
     })
   }
   async sources(): Promise<SaveTransferSource[]> {
-    const database = await this.open()
-    return new Promise((resolve, reject) => {
-      const tx = database.transaction('saves', 'readonly')
+    return this.connection.transaction('saves', 'readonly', (tx) => {
       const index = tx.objectStore('saves').index('game')
       const ids: string[] = []
       const cursor = index.openKeyCursor(null, 'nextunique')
@@ -144,14 +128,13 @@ export class IndexedDbSaveStore implements SaveStore {
         if (typeof item.key === 'string' && gameIdentity.test(item.key) && item.key !== this.gameId) ids.push(item.key)
         item.continue()
       }
-      tx.onabort = () => reject(tx.error ?? new Error('无法读取其他版本的存档'))
-      tx.oncomplete = () => {
+      return () => {
         const byId = new Map((profiles.result as ProfileRecord[]).map((row) => [row.path, row]))
         const versions = ids.map((gameId) => {
           const row = byId.get(gameId)
           return { gameId, profile: row?.profile, updatedAt: row?.updatedAt }
         })
-        resolve(versions.sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0)))
+        return versions.sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0))
       }
     })
   }
@@ -160,14 +143,11 @@ export class IndexedDbSaveStore implements SaveStore {
   }
   async sourcePaths(id: string): Promise<string[]> {
     this.checkSource(id)
-    const db = await this.open()
-    return new Promise((resolve, reject) => {
-      const tx = db.transaction('saves', 'readonly')
+    return this.connection.transaction('saves', 'readonly', (tx) => {
       const keys = tx.objectStore('saves').index('game').getAllKeys(id, MAX_SAVE_FILES + 1)
-      tx.onabort = () => reject(tx.error ?? new Error('无法读取存档目录'))
-      tx.oncomplete = () => {
-        if (keys.result.length > MAX_SAVE_FILES) reject(new Error('存档文件数量超过限制'))
-        else resolve(keys.result.map((key) => (key as [string, string])[1]))
+      return () => {
+        if (keys.result.length > MAX_SAVE_FILES) throw new Error('存档文件数量超过限制')
+        return keys.result.map((key) => (key as [string, string])[1])
       }
     })
   }
@@ -175,15 +155,11 @@ export class IndexedDbSaveStore implements SaveStore {
     this.checkSource(id)
     const relative = versionSaveDirectory(directory)
     const wanted = selected === undefined ? undefined : selectedVersionSaves(relative, selected)
-    const db = await this.open()
-    return new Promise((resolve, reject) => {
-      const tx = db.transaction('saves', 'readonly'), store = tx.objectStore('saves')
+    return this.connection.transaction('saves', 'readonly', (tx, abort) => {
+      const store = tx.objectStore('saves')
       const files: SaveFile[] = []
       let total = 0
-      const fail = (message: string) => {
-        reject(new Error(message))
-        tx.abort()
-      }
+      const fail = (message: string) => abort(new Error(message))
       // Keep all gets in the same read-only transaction. Queue one at a
       // time to enforce the byte ceiling before cloning another record.
       const read = (path: string, name: string, next: () => void) => {
@@ -220,14 +196,13 @@ export class IndexedDbSaveStore implements SaveStore {
           else read(path, name, () => item.continue())
         }
       }
-      tx.onabort = () => reject(tx.error ?? new Error('读取旧版本存档失败'))
-      tx.oncomplete = () => files.length ? resolve(files) : reject(new Error('所选目录中没有已保存的文件'))
+      return () => {
+        if (!files.length) throw new Error('所选目录中没有已保存的文件')
+        return files
+      }
     })
   }
   close(): void {
-    void this.database?.then(
-      (database) => database.close(),
-      () => undefined,
-    )
+    this.connection.close()
   }
 }

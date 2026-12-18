@@ -1,3 +1,4 @@
+import { losePaletteCanvas, restorePaletteCanvas } from '../helpers/palette-loss.ts'
 import { test, expect } from '@playwright/test'
 import { readFile } from 'node:fs/promises'
 import { prepareSystemPage, stopSystemPage } from '../helpers/web-system-core.ts'
@@ -154,70 +155,13 @@ test('stop cancels a running TJS loop without freezing the page', async ({ page 
   await expect(page.locator('#logs')).not.toContainText('Worker did not stop in time')
 })
 
-type PaletteFailureWindow = typeof window & {
-  __paletteStartupFailure?: {
-    attempts: number
-    injected: boolean
-    canvas?: HTMLCanvasElement
-    probes: HTMLElement[]
-    requestedSize?: number[]
-    restore(): void
-  }
-}
-
 for (const backend of ['asyncify', 'jspi'])
-  test(`${backend}: synchronous palette failure releases startup hosts and permits a real Worker restart`, async ({
+  test(`${backend}: denied palette readback releases startup hosts and permits a real Worker restart`, async ({
     page,
   }, info) => {
     const setup = await prepareSystemPage(page, backend)
-    await page.evaluate(() => {
-      const prototype = CanvasRenderingContext2D.prototype,
-        original = Object.getOwnPropertyDescriptor(prototype, 'getImageData')!,
-        state: NonNullable<PaletteFailureWindow['__paletteStartupFailure']> = {
-          attempts: 0,
-          injected: false,
-          probes: [],
-          restore() {
-            Object.defineProperty(prototype, 'getImageData', original)
-          },
-        }
-      ;(window as PaletteFailureWindow).__paletteStartupFailure = state
-      Object.defineProperty(prototype, 'getImageData', {
-        ...original,
-        value: new Proxy(original.value, {
-          apply(target, receiver: CanvasRenderingContext2D, args: unknown[]) {
-            const probes = Array.from(document.querySelectorAll<HTMLElement>('span')).filter(
-              (element) =>
-                element.style.visibility === 'hidden' &&
-                element.style.pointerEvents === 'none' &&
-                element.style.transitionProperty === 'none' &&
-                element.style.animationName === 'none',
-            )
-            if (
-              receiver.canvas.width === 1 &&
-              receiver.canvas.height === 1 &&
-              args[0] === 0 &&
-              args[1] === 0 &&
-              args[2] === 1 &&
-              args[3] === 1 &&
-              probes.length === 1
-            ) {
-              state.attempts++
-              if (!state.injected) {
-                state.injected = true
-                state.canvas = receiver.canvas
-                state.probes = probes
-                state.requestedSize = [receiver.canvas.width, receiver.canvas.height]
-                // Deliberate API fault injection, not a replay or simulation of
-                // the WebKit resource failure. Every other read remains native.
-                throw new DOMException('palette-startup-readback-failure', 'InvalidStateError')
-              }
-            }
-            return Reflect.apply(target, receiver, args)
-          },
-        }),
-      })
-    })
+    await losePaletteCanvas(page, 'SecurityError')
+    let failed: Awaited<ReturnType<typeof restorePaletteCanvas>> | undefined
     try {
       await page.locator('#files').setInputFiles({
         name: 'startup.tjs',
@@ -241,16 +185,7 @@ for (const backend of ['asyncify', 'jspi'])
         page.getByText('palette-startup-real-worker-ready', { exact: true }),
       ).toHaveCount(0)
       expect(setup.workers).toHaveLength(0)
-      const failed = await page.evaluate(() => {
-        const state = (window as PaletteFailureWindow).__paletteStartupFailure!
-        return {
-          attempts: state.attempts,
-          injected: state.injected,
-          requestedSize: state.requestedSize,
-          releasedSize: [state.canvas?.width, state.canvas?.height],
-          probesConnected: state.probes.map((probe) => probe.isConnected),
-        }
-      })
+      failed = await restorePaletteCanvas(page)
       await info.attach('injected-palette-startup-failure-cleanup', {
         contentType: 'application/json',
         body: JSON.stringify({ backend, failed, sessionWorkers: setup.workers.length }, null, 2),
@@ -261,9 +196,6 @@ for (const backend of ['asyncify', 'jspi'])
         requestedSize: [1, 1],
         releasedSize: [0, 0],
         probesConnected: [false],
-      })
-      await page.evaluate(() => {
-        ;(window as PaletteFailureWindow).__paletteStartupFailure!.restore()
       })
       // User-selected restart runs the same retained file through unmodified
       // browser APIs, the shipped Worker, and the real requested native VM.
@@ -283,19 +215,7 @@ for (const backend of ['asyncify', 'jspi'])
         page.getByText('palette-startup-readback-failure', { exact: true }),
       ).toBeVisible()
     } finally {
-      const finalFailure = await page.evaluate(() => {
-        const state = (window as PaletteFailureWindow).__paletteStartupFailure
-        state?.restore()
-        return state
-          ? {
-              attempts: state.attempts,
-              injected: state.injected,
-              requestedSize: state.requestedSize,
-              releasedSize: [state.canvas?.width, state.canvas?.height],
-              probesConnected: state.probes.map((probe) => probe.isConnected),
-            }
-          : null
-      })
+      const finalFailure = failed ?? await restorePaletteCanvas(page)
       await info.attach('palette-startup-recovery-final-observation', {
         contentType: 'application/json',
         body: JSON.stringify(

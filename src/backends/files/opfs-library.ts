@@ -1,3 +1,4 @@
+import { retryStorageAccess } from './storage-access.ts'
 import { MAX_RESOURCE_BYTES, type ByteSource } from '../../engine/ports/storage.ts'
 import type { SourceFile } from './source-files.ts'
 import {
@@ -268,8 +269,10 @@ export class OpfsReadPool {
 export class OpfsLibraryFiles {
   constructor(private readonly root: FileSystemDirectoryHandle) {}
   static async open(): Promise<OpfsLibraryFiles> {
-    const root = await navigator.storage.getDirectory()
-    return new OpfsLibraryFiles(await root.getDirectoryHandle(LIBRARY_DIRECTORY, { create: true }))
+    return retryStorageAccess(async () => {
+      const root = await navigator.storage.getDirectory()
+      return new OpfsLibraryFiles(await root.getDirectoryHandle(LIBRARY_DIRECTORY, { create: true }))
+    })
   }
   async write(
     id: string,

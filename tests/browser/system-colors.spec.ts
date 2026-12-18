@@ -1,4 +1,5 @@
 import { expect, test } from '@playwright/test'
+import { losePaletteCanvas, restorePaletteCanvas } from '../helpers/palette-loss.ts'
 import { evaluate } from '../helpers/browser-expression.ts'
 import {
   systemColorExpectedRows,
@@ -200,6 +201,47 @@ test.describe('public createPlayer system color palettes', () => {
       })
     }
   }
+
+  test('lost, unavailable and transparent samplers composite the same CSS snapshot over its own Canvas', async ({
+    page,
+  }, info) => {
+    const setup = await openSystemColorsEmbedding(page, 'asyncify', bundle)
+    for (const [fault, at] of [['missing', 1], ['UnknownError', 3], ['transparent', 2]] as const) {
+      await losePaletteCanvas(page, fault, at)
+      try {
+        const result = await page.evaluate(async (entry) => {
+          const { sampleCssColorPalette } = await import(entry) as typeof import('../../src/player/system-colors.ts')
+          const canvas = document.createElement('canvas')
+          const background = 'rgba(63, 127, 191, 0.25)'
+          const colors: (string | null)[] = new Array<string>(31).fill('transparent')
+          colors[5] = background
+          colors[8] = 'rgb(11, 22, 33)'
+          colors[13] = colors[29] = 'rgba(1, 33, 65, 0.5)'
+          colors[25] = null
+          colors[26] = 'color(srgb 0 1 0)'
+          const palette = sampleCssColorPalette(canvas, colors, background)
+          return { palette, frozen: Object.isFrozen(palette) }
+        }, bundle.entry)
+        const expected = new Array<number>(31).fill(0xcfdfef)
+        expected[8] = 0x0b1621
+        expected[13] = expected[29] = 0x688098
+        expected[25] = 0
+        expected[26] = 0x00ff00
+        expect(result.frozen).toBe(true)
+        expect(result.palette).toEqual(expected)
+      } finally {
+        const observed = await restorePaletteCanvas(page)
+        await info.attach('color-sampler-' + fault, {
+          body: JSON.stringify(observed), contentType: 'application/json',
+        })
+        expect(observed).toEqual({
+          attempts: at, injected: true, requestedSize: [1, 1], releasedSize: [0, 0], probesConnected: [false],
+        })
+      }
+    }
+    expect(setup.workers).toHaveLength(0)
+    expect(setup.errors).toEqual([])
+  })
 
   test('invalid palettes reject before host acquisition and a fresh valid public Player still runs', async ({
     page,

@@ -1,3 +1,4 @@
+import { IndexedDbConnection } from './indexeddb-connection.ts'
 import {
   LIBRARY_DATABASE,
   validateRecord,
@@ -20,14 +21,14 @@ function dropDownload(transaction: IDBTransaction, id: string): void {
 
 /** Each operation resolves only when its IDB transaction has committed. */
 export class LibraryIndex {
-  private database?: Promise<IDBDatabase>
-  constructor(private readonly factory: IDBFactory = indexedDB) {}
-  private open(): Promise<IDBDatabase> {
-    if (this.database) return this.database
-    const opening = new Promise<IDBDatabase>((resolve, reject) => {
-      const request = this.factory.open(LIBRARY_DATABASE, 3)
-      let failed = false
-      request.onupgradeneeded = () => {
+  private readonly connection: IndexedDbConnection
+  constructor(factory?: IDBFactory) {
+    this.connection = new IndexedDbConnection({
+      name: LIBRARY_DATABASE,
+      version: 3,
+      factory,
+      blocked: 'Close other library tabs before upgrading storage',
+      upgrade(request) {
         const db = request.result
         if (!db.objectStoreNames.contains('games')) db.createObjectStore('games', { keyPath: 'id' })
         db.createObjectStore('downloads', { keyPath: 'id' })
@@ -45,81 +46,19 @@ export class LibraryIndex {
             request.transaction!.abort()
           }
         }
-      }
-      request.onblocked = () => {
-        failed = true
-        reject(new Error('Close other library tabs before upgrading storage'))
-      }
-      request.onerror = () => {
-        failed = true
-        reject(request.error)
-      }
-      request.onsuccess = () => {
-        const db = request.result
-        if (failed) {
-          db.close()
-          return
-        }
-        db.onversionchange = () => {
-          db.close()
-          this.database = undefined
-        }
-        resolve(db)
-      }
+      },
     })
-    this.database = opening.catch((error) => {
-      this.database = undefined
-      throw error
-    })
-    return this.database
   }
   private async transaction<T>(
-    mode: IDBTransactionMode,
+    mode: 'readonly' | 'readwrite',
     operation: (store: IDBObjectStore) => IDBRequest<T>,
     signal?: AbortSignal,
     stores: string[] = ['games'],
   ): Promise<T> {
-    signal?.throwIfAborted()
-    const db = await this.open()
-    signal?.throwIfAborted()
-    return new Promise((resolve, reject) => {
-      const transaction = db.transaction(
-        stores,
-        mode,
-        mode === 'readwrite' ? { durability: 'strict' } : undefined,
-      )
-      let failure: unknown
-      const cancel = () => {
-        try {
-          transaction.abort()
-        } catch {
-          /* Already committed or aborted. */
-        }
-      }
-      signal?.addEventListener('abort', cancel, { once: true })
-      const clear = () => signal?.removeEventListener('abort', cancel)
-      transaction.onabort = () => {
-        clear()
-        reject(
-          failure ??
-            (signal?.aborted
-              ? signal.reason
-              : (transaction.error ?? new Error('Library transaction aborted'))),
-        )
-      }
-      let request: IDBRequest<T>
-      transaction.oncomplete = () => {
-        clear()
-        resolve(request.result)
-      }
-      try {
-        request = operation(transaction.objectStore(stores[0]!))
-        if (signal?.aborted) cancel()
-      } catch (error) {
-        failure = error
-        cancel()
-      }
-    })
+    return this.connection.transaction(stores, mode, (transaction) => {
+      const request = operation(transaction.objectStore(stores[0]!))
+      return () => request.result
+    }, signal, mode === 'readwrite' ? { durability: 'strict' } : undefined)
   }
   async catalog(): Promise<{ games: LibraryGame[]; downloads: LibraryDownloadRecord[] }> {
     let pending!: IDBRequest<unknown[]>
@@ -190,10 +129,6 @@ export class LibraryIndex {
     )
   }
   close(): void {
-    void this.database?.then(
-      (db) => db.close(),
-      () => {},
-    )
-    this.database = undefined
+    this.connection.close()
   }
 }
