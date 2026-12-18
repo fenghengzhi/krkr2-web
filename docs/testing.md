@@ -2,6 +2,8 @@
 
 本项目的测试和可执行验证探测统一在 GitHub 托管 runner 上运行。本地只进行开发与代码检查，不运行 Node 测试、Playwright、专项探测或 `npm run check`，也不使用本机 self-hosted runner。
 
+第 252 批用 `pkzip-game-authoring` 保存独立压缩和解压的五份样本，`game-zip-pkzip.tap` 检查九种设置、损坏输入、大文件、Deflate64 及游戏分支。游戏库的 `pkzip` 用例从三卷中选取一份书签，刷新后核对原版宏返回和 KAG 存档。`switch-selected-opening` 检查片头换轨及失败回退。待托管验证。[252 验收步骤与第 241 批报告](decisions/252-legacy-zip-games.md)
+
 第 251 批用 `timed-text.json` 记录包含内嵌字幕和章节的 MP4。`cutscene-timed-text.tap` 和 `timed-text/comparison.json` 检查六种选轨组合及损坏文件。浏览器另查压缩 XP3 和分片影片。[251 验收及第 241 批 Chromium 游戏库报告](decisions/251-mp4-timed-text.md)
 
 第 250 批用 `integer/native.json` 对照原版的整数计算与重存，`integer/web.json` 记录源码、字节码和导入结果。`node-reports/route-transfer.tap` 检查 Asyncify 与 JSPI 双向读档。[250 验收及第 241 批已发布的报告](decisions/250-route-shifts-and-saves.md)

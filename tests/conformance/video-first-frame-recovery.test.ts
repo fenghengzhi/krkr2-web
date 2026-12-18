@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { canRetainOpeningPicture, firstFrameRecoveryExcursion, firstFrameRecoveryPosition,
+import { canRetainOpeningPicture, canRetainSelectedOpening, firstFrameRecoveryExcursion, firstFrameRecoveryPosition,
   holdInitialVideoClock, pauseVideoForClock, recoverVideoFirstFrame, watchSilentProgress,
   type SilentProgress } from '../../src/backends/video/browser/first-frame-recovery.ts'
 import type { VideoTimeline } from '../../src/engine/ports/video.ts'
@@ -61,6 +61,29 @@ test('the saved XP3 opening can return from WebKit’s 26.659 ms pause without s
   for (const currentTime of [0, .0000005, 1 / 12, .125, NaN])
     assert(!canRetainOpeningPicture({ ...video, currentTime }, timeline, 0, 0))
   assert(!canRetainOpeningPicture({ ...video, seekable: { ...video.seekable, start: () => .01 } }, timeline, 0, 0))
+})
+
+test('a paused track switch can keep the selected first picture at the saved WebKit 14.537 ms clock', () => {
+  const seconds = .014537291666783858, selected = { id: 2, width: 80, height: 60,
+    times: [0, 100, 200], duration: 300, frameDuration: 100 }
+  const timeline: VideoTimeline = { ...selected, videoStreams: 2, audioStreams: 2, selectedVideoStream: 1,
+    videoTracks: [{ ...selected, id: 1, width: 64, height: 48, times: [0, 1000 / 12], frameDuration: 1000 / 12 }, selected] }
+  const video = { videoWidth: 80, videoHeight: 60, paused: true, ended: false, seeking: false,
+    error: null, readyState: 4, currentTime: 0, duration: 6, seekable: { length: 1, start: () => 0, end: () => 6 } }
+  assert(canRetainSelectedOpening(video, timeline, 0, seconds))
+  assert(canRetainSelectedOpening(video, timeline, 0, .099998))
+  for (const position of [0, -.01, 5e-7, .0999995, .1, .3, 3, NaN, Infinity])
+    assert(!canRetainSelectedOpening(video, timeline, 0, position))
+  for (const pts of [undefined, NaN, 1, 100, 200])
+    assert(!canRetainSelectedOpening(video, timeline, pts, seconds))
+  for (const change of [{ currentTime: .001 }, { videoWidth: 64 }, { videoHeight: 48 }, { paused: false },
+    { seeking: true }, { readyState: 1 }, { ended: true }, { duration: .01 },
+    { seekable: { ...video.seekable, length: 0 } }, { seekable: { ...video.seekable, start: () => .001 } },
+    { seekable: { length: 2, start: (i: number) => i ? .01 : 0, end: (i: number) => i ? 6 : .005 } }])
+    assert(!canRetainSelectedOpening({ ...video, ...change }, timeline, 0, seconds))
+  for (const change of [{ times: [0, 0, 100] }, { times: [1, 100] }, { times: [0, Infinity] },
+    { selectedVideoStream: 0 }, { videoTracks: undefined }, { duration: 90 }])
+    assert(!canRetainSelectedOpening(video, { ...timeline, ...change }, 0, seconds))
 })
 
 test('first-frame restoration leaves the already-presented sample only when its stopped clock needs to return', () => {

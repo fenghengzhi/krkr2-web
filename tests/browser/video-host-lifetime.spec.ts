@@ -43,6 +43,7 @@ for (const name of [
   'cue-callback-barrier',
   'switch-pause-clock',
   'switch-opening-clock',
+  'switch-selected-opening',
   'retain-warm-opening',
   'retain-zero-opening',
   'paused-mixer-recovery',
@@ -83,7 +84,9 @@ for (const name of [
     await page.route('**/video-host-lifetime.mp4', (route) =>
       route.fulfill({
         contentType: 'video/mp4',
-        body: warmOpening ?? readFileSync(name === 'switch-opening-clock'
+        body: warmOpening ?? readFileSync(name === 'switch-selected-opening'
+          ? resolve('out/verification/video-tracks/video-multitrack.mp4')
+          : name === 'switch-opening-clock'
           ? resolve('out/verification/video-tracks/numbered-interleaved.mp4')
           : name === 'switch-pause-clock' || name === 'switch-audio-duration' || rebuild ||
             name === 'paused-mixer-recovery' || name === 'paused-overlay-recovery'
@@ -107,7 +110,7 @@ for (const name of [
     expect(result.audioCloses).toBe(result.connected)
     expect(result.revokedUrls).toBe(result.createdUrls)
     expect(result.connected).toBe(
-      name === 'cue-callback-barrier' ? 5 : ['switch-pause-clock', 'switch-audio-duration'].includes(name) ? 3 :
+      name === 'cue-callback-barrier' ? 5 : ['switch-pause-clock', 'switch-audio-duration', 'switch-selected-opening'].includes(name) ? 3 :
         rebuild || ['shutdown-failure', 'supersede-first-frame', 'cancel-failure', 'hidden-first-frames', 'public-seek-index', 'switch-opening-clock'].includes(name) ? 2 : 1,
     )
     expect(result.observerCloses).toBe(1)
@@ -126,6 +129,11 @@ for (const name of [
     }
     if (name === 'switch-pause-clock') expect(result.switchEvidence).toHaveLength(5)
     if (name === 'switch-opening-clock') expect(result.switchEvidence).toHaveLength(1)
+    if (name === 'switch-selected-opening') {
+      expect(result.switchEvidence).toHaveLength(2)
+      expect(result.switchEvidence[0]).toMatchObject({ pending: 0, comparedBytes: 19200 })
+      expect(result.switchEvidence[1]).toMatchObject({ pending: 0, changedBytes: 1, preserved: 1 })
+    }
     if (name === 'retain-warm-opening' || name === 'retain-zero-opening') expect(result.switchEvidence).toHaveLength(1)
     if (name === 'paused-mixer-recovery' || name === 'paused-overlay-recovery') {
       expect(result.switchEvidence).toHaveLength(2)

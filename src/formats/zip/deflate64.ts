@@ -1,5 +1,6 @@
 // ZIP method 9 shares the block and Huffman formats of DEFLATE, but uses a
 // 64 KiB dictionary, two additional distances and a 16-bit length at code 285.
+import { Alphabet, ZipBits as Bits } from './bitstream.ts'
 import type { ByteSource } from '../../engine/ports/storage.ts'
 import { CompressionError } from '../binary/compression-error.ts'
 
@@ -12,122 +13,16 @@ function invalid(reason: string): never {
   throw new CompressionError('inflate', 'Invalid Deflate64 stream: ' + reason)
 }
 
-class Bits {
-  private loaded = 0
-  private buffer: Uint8Array = new Uint8Array()
-  private bit = 0
-  constructor(private readonly source: ByteSource, private readonly start: number,
-    private readonly length: number, private readonly check: () => void | Promise<void>) {}
-  ready(bytes: number): boolean {
-    return this.loaded === this.length || this.buffer.length * 8 - this.bit >= bytes * 8
-  }
-  async refill(): Promise<void> {
-    const from = Math.floor(this.bit / 8), rest = this.buffer.subarray(from)
-    await this.check()
-    const count = Math.min(windowSize, this.length - this.loaded)
-    const bytes = await this.source.read(this.start + this.loaded, count)
-    await this.check()
-    if (bytes.length !== count) throw new Error('Short compressed ZIP source read')
-    if (rest.length) {
-      const joined = new Uint8Array(rest.length + count)
-      joined.set(rest); joined.set(bytes, rest.length)
-      this.buffer = joined
-    } else this.buffer = bytes
-    this.bit %= 8
-    this.loaded += count
-  }
-  peek(n: number): number {
-    const i = Math.floor(this.bit / 8)
-    // Zero-extension is only for table lookup. take() checks the actual bits
-    // consumed, including the final short end-of-block symbol.
-    const word = (this.buffer[i] ?? 0) | ((this.buffer[i + 1] ?? 0) << 8) | ((this.buffer[i + 2] ?? 0) << 16)
-    return (word >>> (this.bit % 8)) & ((1 << n) - 1)
-  }
-  drop(n: number): void {
-    if (this.bit + n > this.buffer.length * 8) invalid('truncated code')
-    this.bit += n
-  }
-  take(n: number): number {
-    const value = this.peek(n)
-    this.drop(n)
-    return value
-  }
-  align() { this.bit = Math.ceil(this.bit / 8) * 8 }
-  bytes(n: number): Uint8Array {
-    const at = this.bit / 8
-    if (at + n > this.buffer.length) invalid('truncated stored block')
-    this.bit += n * 8
-    return this.buffer.subarray(at, at + n)
-  }
-  finish() {
-    if (this.loaded !== this.length || Math.ceil(this.bit / 8) !== this.buffer.length) invalid('unused compressed bytes')
-  }
-}
-
-/** A short prefix table handles the usual codes. Longer ones use canonical
- * intervals, keeping even a 15-bit dynamic alphabet proportional to its size. */
-class Alphabet {
-  private readonly count = new Uint16Array(16)
-  private readonly first = new Uint16Array(16)
-  private readonly offset = new Uint16Array(16)
-  private readonly symbols: Uint16Array
-  private readonly fast: Uint16Array
-  private readonly fastBits: number
-  private readonly max: number
-  constructor(widths: Uint8Array, kind: 'codes' | 'literal' | 'distance') {
-    let max = 0
-    for (const n of widths) if (n) { this.count[n]++; max = Math.max(max, n) }
-    this.max = max
-    this.fastBits = Math.min(9, max)
-    this.fast = new Uint16Array(1 << this.fastBits)
-    this.symbols = new Uint16Array(widths.length)
-    if (!max && kind === 'distance') return // Literal-only blocks can omit all distances.
-    let free = 1
-    for (let n = 1; n <= max; n++) {
-      free = 2 * free - this.count[n]
-      if (free < 0) invalid('oversubscribed Huffman alphabet')
-      this.first[n] = (this.first[n - 1] + this.count[n - 1]) * 2
-      this.offset[n] = this.offset[n - 1] + this.count[n - 1]
-    }
-    if (free && (kind === 'codes' || max !== 1)) invalid('incomplete Huffman alphabet')
-    const next = this.offset.slice()
-    for (let sym = 0; sym < widths.length; sym++) {
-      const n = widths[sym]
-      if (!n) continue
-      const at = next[n]++, code = this.first[n] + at - this.offset[n]
-      this.symbols[at] = sym
-      if (n > this.fastBits) continue
-      let reversed = 0
-      for (let bit = 0; bit < n; bit++) reversed = (reversed << 1) | ((code >>> bit) & 1)
-      for (let i = reversed; i < this.fast.length; i += 1 << n) this.fast[i] = (sym << 4) | n
-    }
-  }
-  decode(input: Bits): number {
-    const bits = input.peek(this.max), fast = this.fast[bits & (this.fast.length - 1)]
-    if (fast) { input.drop(fast & 15); return fast >>> 4 }
-    let code = 0
-    for (let n = 1; n <= this.max; n++) {
-      code = (code << 1) | ((bits >>> (n - 1)) & 1)
-      const ordinal = code - this.first[n]
-      if (n > this.fastBits && ordinal >= 0 && ordinal < this.count[n]) {
-        input.drop(n)
-        return this.symbols[this.offset[n] + ordinal]
-      }
-    }
-    return invalid('unknown Huffman code')
-  }
-}
-
 const fixed = {
-  literal: new Alphabet(new Uint8Array(288).fill(8).fill(9, 144, 256).fill(7, 256, 280), 'literal'),
-  distance: new Alphabet(new Uint8Array(32).fill(5), 'distance'),
+  literal: new Alphabet(new Uint8Array(288).fill(8).fill(9, 144, 256).fill(7, 256, 280), 'literal', invalid),
+  distance: new Alphabet(new Uint8Array(32).fill(5), 'distance', invalid),
 }
 function dynamic(input: Bits): typeof fixed {
   const literals = input.take(5) + 257, distances = input.take(5) + 1, count = input.take(4) + 4
   if (literals > 286) invalid('literal alphabet size')
   const widths = new Uint8Array(19)
   for (let i = 0; i < count; i++) widths[codeLengthOrder[i]] = input.take(3)
-  const codes = new Alphabet(widths, 'codes'), all = new Uint8Array(literals + distances)
+  const codes = new Alphabet(widths, 'codes', invalid), all = new Uint8Array(literals + distances)
   for (let at = 0; at < all.length;) {
     const code = codes.decode(input)
     if (code < 16) { all[at++] = code; continue }
@@ -138,11 +33,11 @@ function dynamic(input: Bits): typeof fixed {
     at += n
   }
   if (!all[256]) invalid('missing end of block')
-  return { literal: new Alphabet(all.subarray(0, literals), 'literal'), distance: new Alphabet(all.subarray(literals), 'distance') }
+  return { literal: new Alphabet(all.subarray(0, literals), 'literal', invalid), distance: new Alphabet(all.subarray(literals), 'distance', invalid) }
 }
 
 export async function* inflateDeflate64(source: ByteSource, start: number, size: number, check: () => void | Promise<void>) {
-  const input = new Bits(source, start, size, check), history = new Uint8Array(windowSize)
+  const input = new Bits(source, start, size, check, invalid), history = new Uint8Array(windowSize)
   let written = 0, final = false
   while (!final) {
     await check()

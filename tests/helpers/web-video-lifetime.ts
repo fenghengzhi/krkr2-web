@@ -21,6 +21,7 @@ export type WebVideoLifetimeCase =
   | 'cue-callback-barrier'
   | 'switch-pause-clock'
   | 'switch-opening-clock'
+  | 'switch-selected-opening'
   | 'retain-warm-opening'
   | 'retain-zero-opening'
   | 'paused-mixer-recovery'
@@ -84,6 +85,7 @@ export async function exerciseWebVideoLifetime(name: WebVideoLifetimeCase, bytes
   const stalled: { element?: HTMLVideoElement; rebuiltAt?: number; mutedClocks: number[] } = { mutedClocks: [] }
   const partialIndex: { element?: HTMLMediaElement; reads: number; presented: boolean } = { reads: 0, presented: false }
   const opening = { reads: 0, writes: [] as number[], first: .166667 }
+  const interior: { seconds: number; pending: number; width: number }[] = []
   const gain = { volume: 0, balance: 0 }
   let holdReceipt = false
   const originalCreate = document.createElement,
@@ -187,6 +189,16 @@ export async function exerciseWebVideoLifetime(name: WebVideoLifetimeCase, bytes
         Object.defineProperty(element, 'currentTime', { configurable: true,
           get: () => clock.get!.call(element),
           set(value: number) { opening.writes.push(value); clock.set!.call(element, value) } })
+      }
+      if (name === 'switch-selected-opening' && connected > 1 && element instanceof HTMLVideoElement) {
+        const clock = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, 'currentTime')!
+        Object.defineProperty(element, 'currentTime', { configurable: true,
+          get: () => clock.get!.call(element),
+          set(value: number) {
+            if (value > .001 && value < .08)
+              interior.push({ seconds: value, pending: frames.size, width: element.videoWidth })
+            clock.set!.call(element, value)
+          } })
       }
       if (name === 'switch-pause-clock' && connected >= 2) {
         partialIndex.element = element
@@ -660,6 +672,71 @@ export async function exerciseWebVideoLifetime(name: WebVideoLifetimeCase, bytes
         !document.querySelector('.video-presentation-surface'), 'The confirmed opening was replaced or took an extra seek')
       switchEvidence.push({ phase: 'warm-opening', before, metadata: heldFrame.metadata, writes: opening.writes.slice(),
         snapshot: opened.snapshot, comparedBytes: original.length })
+    } else if (name === 'switch-selected-opening') {
+      const timeline = await readVideoTimeline(bytes)
+      if (timeline?.videoStreams !== 2 || timeline.videoTracks?.[1]?.times[0] !== 0)
+        throw new Error('Expected the two-track library cutscene')
+      const settings = { ...defaultVideoSettings(), mode: 2 as const, visible: true }
+      await send({ op: 'open', id: 7, epoch: 1, name: 'cutscene.mp4', bytes, timeline, settings })
+      await send({ op: 'pause', id: 7, epoch: 1 })
+      const first = node.querySelector('video')!, requested = .014537291666783858
+      // Set the outgoing decoder to the archived WebKit time. Read its
+      // actual stopped clock back, including the browser's own rounding.
+      first.currentTime = requested
+      await until(() => first.paused && !first.seeking && first.readyState >= 2 && Math.abs(first.currentTime - requested) < 1e-6)
+      const frozen = first.currentTime, context = new OffscreenCanvas(80, 60).getContext('2d', { willReadFrequently: true })!,
+        pixels = (video: HTMLVideoElement) => {
+          context.clearRect(0, 0, 80, 60)
+          context.drawImage(video, 0, 0)
+          return context.getImageData(0, 0, 80, 60).data
+        }
+      // Mixer frame events carry timing only. Observe the real private
+      // readbacks and compare both to an independent draw after commit.
+      const prototype = Object.getPrototypeOf(context) as OffscreenCanvasRenderingContext2D,
+        readback = prototype.getImageData, captured: Uint8ClampedArray[] = []
+      let selected: VideoResult
+      prototype.getImageData = function (this: OffscreenCanvasRenderingContext2D, ...args: Parameters<typeof readback>) {
+        const data = readback.apply(this, args)
+        if (data.width === 80 && data.height === 60) captured.push(data.data.slice())
+        return data
+      }
+      try { selected = await send({ op: 'set', id: 7, epoch: 2, settings: { ...settings, enabledVideoStream: 1 } }) }
+      finally { prototype.getImageData = readback }
+      const second = node.querySelector('video')!, image = pixels(second),
+        event = selected.events.find(row => row.type === 'frame')
+      check(second !== first && second.paused && !second.seeking && second.videoWidth === 80 && second.videoHeight === 60 &&
+        Math.abs(second.currentTime - frozen) < 1e-6 && interior.length === 1 && interior[0].seconds === frozen &&
+        interior[0].width === 80 && !interior[0].pending && selected.snapshot?.enabledVideoStream === 1 &&
+        selected.snapshot.status === 'pause' && image[(25 * 80 + 30) * 4 + 2] > 175 && image[(47 * 80 + 64) * 4] > 190 &&
+        event?.type === 'frame' && event.snapshot.frame === 0 && event.snapshot.position === Math.round(frozen * 1000) &&
+        captured.length >= 2 && captured.slice(-2).every(data => image.every((value, at) => value === data[at])) && !frames.size,
+      'The selected picture was not retained at the original first-sample clock')
+      switchEvidence.push({ phase: 'selected-opening', ...interior[0], requested, frozen,
+        selected: selected.snapshot, comparedBytes: image.length })
+
+      // Switch back. Change a single channel of the private decoder's
+      // second readback only. The already published decoder must survive.
+      const stopped = second.currentTime
+      let changedBytes = 0, failure: string
+      prototype.getImageData = function (this: OffscreenCanvasRenderingContext2D, ...args: Parameters<typeof readback>) {
+        const data = readback.apply(this, args)
+        if (data.width === 64 && data.height === 48 && interior.length === 2 && !changedBytes) {
+          data.data[data.data.length - 2] ^= 1
+          changedBytes++
+        }
+        return data
+      }
+      try { failure = await rejected(send({ op: 'set', id: 7, epoch: 3, settings })) }
+      finally { prototype.getImageData = readback }
+      const preserved = await send({ op: 'inspect', id: 7, epoch: 3 }), still = pixels(second)
+      check(failure.includes('changed the confirmed opening picture') && changedBytes === 1 &&
+        interior.length === 2 && interior[1].seconds === stopped && !interior[1].pending &&
+        preserved.snapshot?.enabledVideoStream === 1 && node.querySelector('video') === second &&
+        second.paused && second.currentTime === stopped && image.every((value, at) => value === still[at]) &&
+        audio.size === 1 && urls.size === 1 && !frames.size,
+      'A mismatched private opening was published or damaged the previous decoder')
+      switchEvidence.push({ phase: 'rejected-opening', ...interior[1], changedBytes, failure,
+        preserved: preserved.snapshot?.enabledVideoStream, stopped })
     } else if (name === 'switch-opening-clock') {
       const timeline = await readVideoTimeline(bytes)
       if (!timeline || timeline.audioStreams !== 2 || Math.abs(timeline.times[0]! - 1000 / 6) > .001)

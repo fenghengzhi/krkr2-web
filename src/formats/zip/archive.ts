@@ -1,6 +1,7 @@
 import { BinaryReader } from '../binary/reader.ts'
 import { checkedCrc32 } from '../binary/crc32.ts'
 import { inflateDeflate64 } from './deflate64.ts'
+import { inflateLegacyZip } from './legacy.ts'
 import { inflateBzip2 } from './bzip2.ts'
 import { inflateZipLzma } from './lzma.ts'
 import { inflateZipZstd } from './zstd.ts'
@@ -46,6 +47,8 @@ interface Entry {
 
 function memberDecoder(entry: Entry): DeflateRange['decode'] {
   switch (entry.method) {
+    case 1: case 2: case 3: case 4: case 5: case 6:
+      return (source, offset, length, check) => inflateLegacyZip(source, offset, length, check, entry.size, entry.method, entry.flags)
     case 9: return inflateDeflate64
     case 12: return inflateBzip2
     case 14: return (source, offset, length, check) => inflateZipLzma(source, offset, length, check, entry.size, !!(entry.flags & 2))

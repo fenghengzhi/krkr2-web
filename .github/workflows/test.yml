@@ -423,6 +423,7 @@ jobs:
       vcd-disc-fixture: ${{ steps.vcd-disc-fixture.outcome }}
       large-dib-fixtures: ${{ steps.large-dib-fixtures.outcome }}
       deflate64-fixtures: ${{ steps.deflate64-fixtures.outcome }}
+      pkzip-fixtures: ${{ steps.pkzip-fixtures.outcome }}
       lzma-fixtures: ${{ steps.lzma-fixtures.outcome }}
       zstd-fixtures: ${{ steps.zstd-fixtures.outcome }}
       udf-discs: ${{ steps.udf-discs.outcome }}
@@ -597,6 +598,22 @@ jobs:
             out/verification/lzma-games/
             .generated/zip-lzma/source.json
           include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 90
+      - name: Author and read back mixed Shrink, Reduce and Implode game files with HWZip
+        id: pkzip-fixtures
+        continue-on-error: true
+        timeout-minutes: 4
+        run: |
+          mkdir -p out/verification/pkzip-games
+          node --import tsx scripts/generate-pkzip-game-fixtures.mjs 2>&1 | tee out/ci/pkzip-fixtures.log
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        if: ${{ !cancelled() && (steps.pkzip-fixtures.outcome == 'success' || steps.pkzip-fixtures.outcome == 'failure') }}
+        with:
+          name: pkzip-game-authoring
+          path: |
+            out/ci/pkzip-fixtures.log
+            out/verification/pkzip-games/
           if-no-files-found: error
           retention-days: 90
       - name: Independently encode and read back Deflate64 games
@@ -856,13 +873,14 @@ jobs:
             },
           }, null, 2) + '\n')
           JS
-          mkdir -p out/verification/clone-cd-game out/verification/oem-game-disc out/verification/zstd-games
+          mkdir -p out/verification/clone-cd-game out/verification/oem-game-disc out/verification/zstd-games out/verification/pkzip-games
           tar -czf "$RUNNER_TEMP/test-build.tar.gz" \
             .generated dist out/ci/build-info.json \
             public/licenses/image-zlib public/licenses/image-jpeg public/licenses/legacy-media \
             out/verification/pwa/site-a out/verification/pwa/site-b \
             out/verification/pwa/fixture-artifacts.json out/verification/video-tracks \
             out/verification/deflate64-games out/verification/bzip2-games out/verification/lzma-games out/verification/zstd-games \
+            out/verification/pkzip-games \
             out/verification/long-vorbis out/verification/vorbis-speakers \
             out/verification/cdda-aiff out/verification/cdda-ima out/verification/cdda-ms-adpcm \
             out/verification/cdda-mp3 out/verification/cdda-flac out/verification/disc-volumes \
@@ -1476,6 +1494,15 @@ jobs:
           node --import tsx --test --test-concurrency=2 --test-reporter=tap \
             tests/conformance/clone-cd.test.ts tests/integration/clone-cd.test.ts \
             tests/conformance/nero-disc.test.ts tests/integration/nero-game.test.ts | tee out/ci/game-clone-cd.tap
+      - name: Read mixed legacy ZIP releases, split desktop saves and damaged archive members
+        if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
+        env:
+          FIXTURE_OUTCOME: ${{ needs.build.outputs.pkzip-fixtures }}
+        run: |
+          node --import tsx --test --test-concurrency=2 --test-reporter=tap \
+            tests/conformance/zip-pkzip.test.ts tests/conformance/deflate64.test.ts \
+            tests/integration/zip-pkzip.test.ts | tee out/ci/game-zip-pkzip.tap
+          test "$FIXTURE_OUTCOME" = success
       - name: Open BZIP2 game resources and read desktop saves
         if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
         run: node --import tsx --test --test-reporter=tap tests/conformance/zip-bzip2.test.ts | tee out/ci/game-zip-bzip2.tap

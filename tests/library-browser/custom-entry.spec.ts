@@ -6,8 +6,12 @@ import { distributionZip, member } from '../helpers/deflated-distribution.ts'
 import { bzip2GameInput } from '../helpers/bzip2-game.ts'
 import { lzmaGameInput } from '../helpers/lzma-game.ts'
 import { zstdGameInput } from '../helpers/zstd-game.ts'
+import { pkzipGameInput, pkzipResume } from '../helpers/pkzip-game.ts'
+import { nativeSdkSaveFiles } from '../helpers/native-saves.ts'
+import { centralRecords } from '../helpers/zip-fixtures.ts'
+import { splitZipFixture } from '../helpers/split-zip.ts'
 
-for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true]) for (const container of ['zip', 'sfx', 'deflate64', 'bzip2', 'lzma', 'zstd', 'siblings'] as const)
+for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true]) for (const container of ['zip', 'sfx', 'deflate64', 'bzip2', 'lzma', 'zstd', 'pkzip', 'siblings'] as const)
   test(`${backend}/${binary ? 'bytecode' : 'source'}/${container}: a chosen ZIP entry launches the original game and retains its route when reopened from the library`, async ({ page }, info) => {
     test.setTimeout(150000)
     const failures: unknown[] = [], errors: string[] = [], observations: unknown[] = []
@@ -18,6 +22,7 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true]) 
     const fixture = container === 'bzip2' ? await bzip2GameInput(binary)
       : container === 'lzma' ? await lzmaGameInput(binary)
       : container === 'zstd' ? await zstdGameInput(binary, binary ? 20 : 93)
+      : container === 'pkzip' ? await pkzipGameInput(binary)
       : await customEntryDistribution(binary, container === 'siblings' ? 'zip' : container),
       title = `Custom entry ${backend} ${binary ? 'compiled' : 'source'} ${container}`,
       item = page.locator('.library-game').filter({ has: page.getByRole('heading', { name: title, exact: true }) }),
@@ -46,7 +51,7 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true]) 
       await expect(canvas).toHaveCount(1)
       await expect(canvas).toHaveAttribute('width', '640'); await expect(canvas).toHaveAttribute('height', '480')
       expect(await read('customPaths()')).toBe(customEntryPaths)
-      if (container === 'bzip2' || container === 'lzma' || container === 'zstd') expect(await read('(function(){var bookmark=Scripts.evalStorage(System.exePath+"Reference/native-bookmark.tjs");' +
+      if (container === 'bzip2' || container === 'lzma' || container === 'zstd' || container === 'pkzip') expect(await read('(function(){var bookmark=Scripts.evalStorage(System.exePath+"Reference/native-bookmark.tjs");' +
         'return [bookmark.curLabel,bookmark.macroArgs[0].actor,bookmark.callStack.count].join("|");})()')).toBe('*chapter|Alice|1')
     }
     const state = async (progress: number, visits: number, choice = false) => {
@@ -88,7 +93,10 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true]) 
         expect(compiled).toBeDefined(); expect(Buffer.from(compiled!.base64, 'base64').toString('ascii', 0, 4)).toBe('TJS2')
       }
       observations.push({ backup: name, gameId: data.gameId, slotSha256: createHash('sha256').update(slot).digest('hex') })
-      return { gameId: data.gameId, slot }
+      return { gameId: data.gameId, slot, files: data.files }
+    }
+    const checkSdk = async () => {
+      expect(await read(pkzipResume)).toBe('Alice|1|Alice|live|finished|0|1')
     }
     const stop = async () => {
       if (await page.locator('#stop').isEnabled()) await page.locator('#stop').press('Enter', { timeout: 5000 })
@@ -129,6 +137,36 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true]) 
       expect(await read('customStored()')).toBe('7|*checkpoint')
       const before = await backup('custom-entry-before-library.json')
       await info.attach('custom-entry-saved-route', { body: await canvas.screenshot({ timeout: 5000 }), contentType: 'image/png' })
+      if (container === 'pkzip') {
+        const { records } = centralRecords(fixture.bytes)
+        const slot = records.find(row => row.name === 'Release/Reference/native-bookmark.tjs')!
+        const parts = splitZipFixture(fixture.bytes, [slot.data + 1, records[1].at])
+        await page.locator('#save-format').selectOption('native')
+        await page.locator('#pause').click()
+        await expect(page.locator('#status')).toHaveText('已暂停')
+        const choosing = page.waitForEvent('filechooser')
+        await page.locator('#import-saves').click()
+        await (await choosing).setFiles([2, 0, 1].map(i => ({
+          name: ['release.z01', 'release.z02', 'release.zip'][i], mimeType: 'application/zip', buffer: parts[i],
+        })))
+        await expect(page.locator('#save-zip-summary')).toContainText('3 卷')
+        await page.locator('#save-zip-directory').selectOption('Release/')
+        await page.locator('#save-zip-directory').selectOption('Release/Reference/')
+        await page.locator('#choose-archive-files').click()
+        await page.getByRole('checkbox', { name: 'native-bookmark.tjs', exact: true }).check()
+        await expect(page.locator('#save-zip-summary')).toContainText('已选 1 / 3')
+        await page.locator('#import-save-zip-directory').click()
+        await expect(page.locator('#logs p span').filter({ hasText: /^存档已导入/ })).toHaveCount(1)
+        const imported = await backup('custom-entry-after-sdk-import.json')
+        const added = imported.files.filter(row => !before.files.some(file => file.path === row.path))
+        expect(added.map(row => row.path)).toEqual(['Release/savedata/native-bookmark.tjs'])
+        expect(Buffer.from(added[0].base64, 'base64')).toEqual(nativeSdkSaveFiles().get('native-bookmark.tjs'))
+        expect(imported.slot).toEqual(before.slot)
+        await page.locator('#pause').click()
+        await expect(page.locator('#status')).toHaveText('运行中')
+        await checkSdk()
+        await state(7, 3)
+      }
       await click(1, '*change'); await state(99, 4)
       // Editing the next import must not change the already running game's
       // saved startup route. A wrong entry here makes the existing bookmark
@@ -158,6 +196,12 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true]) 
       await expect(page.locator('#backend')).toHaveValue(launchBackend)
       const after = await backup('custom-entry-after-library.json')
       expect(after.gameId).toBe(before.gameId); expect(after.slot.equals(before.slot)).toBe(true)
+      if (container === 'pkzip') {
+        const path = 'Release/savedata/native-bookmark.tjs'
+        expect(after.files.some(row => /^Release\/savedata\/(?:chapter|entry)\.ks$/i.test(row.path))).toBe(false)
+        expect(Buffer.from(after.files.find(row => row.path === path)!.base64, 'base64')).toEqual(nativeSdkSaveFiles().get('native-bookmark.tjs'))
+        await checkSdk()
+      }
       expect(await read('customStored()')).toBe('7|*checkpoint')
       await click(1, '*load'); await state(7, 2)
       await info.attach('custom-entry-restored-route', { body: await canvas.screenshot({ timeout: 5000 }), contentType: 'image/png' })
@@ -165,7 +209,7 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true]) 
     } catch (error) { failures.push(error) }
     for (const report of [
       () => info.attach('custom-entry-observations', { body: JSON.stringify({ input: fixture.evidence, observations, errors,
-        scope: 'Player-selected ZIP startup, including sibling packages and notes, inert MZ-prefixed EXE, shared 7-Zip Deflate64 and independently authored Python BZIP2/LZMA/Zstandard input, unmodified original KAG system, real route/save/load links, frozen library project/entry/backend despite editing the next import before saving, and unchanged native bookmark bytes after a full refresh. Compressed releases also read an unchanged fixed SDK parser bookmark. Zstandard uses method93 in source and the independently read-back method20 copy in bytecode. The host never executes the input stub.' }, null, 2), contentType: 'application/json' }),
+        scope: 'Player-selected ZIP startup, including sibling packages and notes, inert MZ-prefixed EXE, shared 7-Zip Deflate64, HWZip Shrink/Reduce/Implode and independently authored Python BZIP2/LZMA/Zstandard input, unmodified original KAG system, real route/save/load links, frozen library project/entry/backend despite editing the next import before saving, and unchanged native bookmark bytes after a full refresh. Compressed releases also read an unchanged fixed SDK parser bookmark. Zstandard uses method93 in source and the independently read-back method20 copy in bytecode. The host never executes the input stub.' }, null, 2), contentType: 'application/json' }),
       () => info.attach('custom-entry-input', { body: fixture.bytes, contentType: fixture.mimeType }),
       () => info.attach('custom-entry-source', { body: customEntryBootstrap + '\n' + customEntryStory + '\n' + customEntryObserver, contentType: 'text/plain' }),
       async () => info.attach('custom-entry-logs', { body: await page.locator('#logs').innerText(), contentType: 'text/plain' }),

@@ -3,7 +3,10 @@ import { crc32, createDeflateRaw, deflateRawSync } from 'node:zlib'
 import { longCompressedWave, xp3BackSample, xp3FarSample } from './xp3-segment-fixtures.ts'
 import { xp3Fixture } from './xp3-fixtures.ts'
 
-interface ZipMember { name: string; size: number; crc: number; packed: Buffer; method?: 0 | 8 | 20 | 93; madeBy?: number; attributes?: number }
+interface ZipMember {
+  name: string; size: number; crc: number; packed: Buffer; method?: 0 | 1 | 2 | 3 | 4 | 5 | 6 | 8 | 20 | 93
+  implodeFlags?: 0 | 2 | 4 | 6; madeBy?: number; attributes?: number
+}
 export function member(name: string, bytes: Uint8Array | string): ZipMember {
   const plain = typeof bytes === 'string' ? Buffer.from(bytes) : bytes
   return { name, size: plain.length, crc: crc32(plain), packed: deflateRawSync(plain) }
@@ -15,14 +18,14 @@ export function directoryMember(name: string, unix = true): ZipMember {
     madeBy: unix ? 0x0314 : 20, attributes: unix ? ((0x41ed << 16) | 0x10) >>> 0 : 0x10 }
 }
 
-// Standard single-disk ZIP with independent Node/zlib method-8 payloads.
+// Standard single-disk ZIP. Payloads default to Node/zlib method 8.
 export function distributionZip(files: readonly ZipMember[]): Buffer {
   const bodies: Buffer[] = [], records: Buffer[] = []
   let offset = 0
   for (const file of files) {
     const name = Buffer.from(file.name), local = Buffer.alloc(30), record = Buffer.alloc(46)
     local.writeUInt32LE(0x04034b50); local.writeUInt16LE(20, 4)
-    local.writeUInt16LE(0x800, 6); local.writeUInt16LE(file.method ?? 8, 8)
+    local.writeUInt16LE(0x800 | (file.implodeFlags ?? 0), 6); local.writeUInt16LE(file.method ?? 8, 8)
     local.writeUInt32LE(file.crc, 14); local.writeUInt32LE(file.packed.length, 18)
     local.writeUInt32LE(file.size, 22); local.writeUInt16LE(name.length, 26)
     record.writeUInt32LE(0x02014b50); record.writeUInt16LE(file.madeBy ?? 20, 4)
