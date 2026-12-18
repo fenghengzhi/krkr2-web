@@ -6,6 +6,8 @@
 
 当前已跑通真实 TJS 脚本、异步资源读取、XP3/ZIP、图层/像素、浏览器文字、KAGParser、输入/焦点/模态、计时调度、菜单、Wave/MIDI 声音和 MP4 视频。图形部分包含 26 种像素运算、子树透明度、三种内置转场、截图/缩放/仿射、BMP/PNG/TLG 存档与图像缓存；原有 KAG 已跑通对话/选择、历史记录、转场、缩略图保存和刷新读档。**完整图形与系统 API、流式媒体、旧视频编码及商业游戏兼容仍未完成。** 详细行为与限制见 [当前兼容范围](docs/compatibility/current.md)。
 
+第 271 批处理分片过场选轨后总时长翻倍或片头偏移重复计入的问题。恢复时保留所选画面、配音和原始媒体包。待托管验证。[271 过场时长与片尾](docs/decisions/271-fragmented-cutscene-duration.md)
+
 第 270 批减少原版 KAG 逐字绘制时的脚本挂起。重复设置相同的图层可见性或启用状态时，跳过多余的鼠标命中检查。待托管验证。[270 消息层与输入](docs/decisions/270-kag-message-layer.md)
 
 第 269 批支持在“从其他版本复制存档”里挑选个别文件，迁移章节时可以保留新版笔记和设置。补上脚本的 `Layer.dump()` 图层树日志。待托管验证。[269 存档迁移与图层日志](docs/decisions/269-cross-version-bookmarks-and-layer-dumps.md)

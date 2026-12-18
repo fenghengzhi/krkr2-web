@@ -9,6 +9,7 @@ import {
 } from '../../src/engine/ports/video.ts'
 import type { VideoMessage, VideoRequest } from '../../src/protocol/video.ts'
 import { readVideoTimeline } from '../../src/formats/video/mp4.ts'
+import { selectMp4Tracks } from '../../src/formats/video/mp4-audio.ts'
 import { WindowState } from '../../src/engine/scene/window.ts'
 
 export type WebVideoLifetimeCase =
@@ -27,6 +28,9 @@ export type WebVideoLifetimeCase =
   | 'playback-pause-handoff'
   | 'switch-pause-clock'
   | 'switch-opening-clock'
+  | 'fragment-duration-open'
+  | 'fragment-duration-close'
+  | 'fragment-duration-rejected'
   | 'switch-selected-opening'
   | 'switch-opening-audio'
   | 'switch-replay-audio'
@@ -105,6 +109,9 @@ export async function exerciseWebVideoLifetime(name: WebVideoLifetimeCase, bytes
   const refreshed: { clock: number; paused: boolean; muted: boolean; held: number }[] = []
   const partialIndex: { element?: HTMLMediaElement; reads: number; presented: boolean } = { reads: 0, presented: false }
   const opening = { reads: 0, writes: [] as number[], first: .166667 }
+  let waitingForIndex = false
+  const durationCase = name.startsWith('fragment-duration-'),
+    durations: { decoder: number; actual: number; reported: number; source: string }[] = []
   const interior: { seconds: number; pending: number; width: number }[] = []
   const gain = { volume: 0, balance: 0 }
   let prepareCandidate: ((video: HTMLVideoElement) => void) | undefined
@@ -185,6 +192,31 @@ export async function exerciseWebVideoLifetime(name: WebVideoLifetimeCase, bytes
       if (watchPause || name === 'switch-audio-duration' || name === 'switch-opening-clock') element.muted = true
       audio.add(element)
       connected++
+      if (durationCase || name === 'switch-opening-clock') {
+        const decoder = connected, actual = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, 'duration')!.get!
+        // Inject only the archived double duration. Media bytes, timestamps,
+        // subsequent real duration and frame callbacks come from the browser.
+        if (durationCase && (decoder === 1 || name === 'fragment-duration-rejected'))
+          Object.defineProperty(element, 'duration', { configurable: true, get() {
+            const native = actual.call(element)
+            return Number.isFinite(native) ? 12.333 : native
+          } })
+        if (decoder === 2 && name === 'fragment-duration-close') holdFrames = true
+        if (decoder === 2 && name === 'fragment-duration-open') {
+          // Hold just the size of the indexed interval. The successful value
+          // must come from this real unmodified decoder after release.
+          Object.defineProperty(element, 'duration', { configurable: true, get() {
+            const native = actual.call(element)
+            if (element.readyState >= 2 && Number.isFinite(native)) {
+              waitingForIndex = true
+              return 1.510666
+            }
+            return native
+          } })
+        }
+        element.addEventListener('loadeddata', () => durations.push({ decoder, actual: actual.call(element),
+          reported: element.duration, source: element.currentSrc || element.src }), { once: true })
+      }
       if (rebuilding && stalled.element) {
         stalled.rebuiltAt = performance.now()
         if (refreshRebuilt && element instanceof HTMLVideoElement) {
@@ -219,7 +251,7 @@ export async function exerciseWebVideoLifetime(name: WebVideoLifetimeCase, bytes
           get: () => clock.get!.call(element),
           set(value: number) { opening.writes.push(value); clock.set!.call(element, value) } })
       }
-      if (name === 'switch-opening-clock' && connected === 2) {
+      if (name === 'switch-opening-clock' && !element.hasAttribute('data-video-id')) {
         // Reproduce the archived Firefox range on a real replacement.
         // Only the declared range and forwarding of an actual callback
         // are controlled. The old graph's clock must really be zero.
@@ -960,6 +992,81 @@ export async function exerciseWebVideoLifetime(name: WebVideoLifetimeCase, bytes
       check(!frames.size && !held.size && audio.size === 1 && urls.size === 1 && !document.querySelector('.video-seek-picture'),
         'A replacement replay leaked callback, audio, cover or URL')
       switchEvidence.push({ phase: name, stopped, writes, samples, targets, live: audio.size, comparedBytes: cancel ? 0 : before.length })
+    } else if (durationCase) {
+      const timeline = await readVideoTimeline(bytes)
+      if (!timeline || timeline.audioStreams !== 2) throw new Error('Expected a fragmented language selection')
+      const settings = { ...defaultVideoSettings(), mode: 1 as const, visible: true }
+      const loading = send({ op: 'open', id: 7, epoch: 1, name: 'scene.mp4', bytes, timeline, settings })
+      if (name === 'fragment-duration-rejected') {
+        const reason = await rejected(loading)
+        check(reason.includes('repeated fragment timing') && connected === 2 &&
+          !audio.size && !frames.size && !urls.size && !document.querySelector('video'),
+        'A second doubled duration was accepted or started a third decoder')
+        switchEvidence.push({ phase: 'rejected', reason })
+      } else if (name === 'fragment-duration-close') {
+        const failure = rejected(loading)
+        await Promise.race([until(() => held.size === 1), loading])
+        const late = held.values().next().value!
+        check(!!late && connected === 2 && audio.size === 1 && urls.size === 1, 'No pending corrected decoder')
+        await send({ op: 'close', id: 7, epoch: 2 })
+        check((await failure).includes('cancelled'), 'Close did not cancel fragment recovery')
+        late.callback(late.now, late.metadata)
+        check(!audio.size && !frames.size && !urls.size && !document.querySelector('video'),
+          'A late frame restored the cancelled candidate')
+        switchEvidence.push({ phase: 'cancelled', late: late.metadata.mediaTime })
+      } else {
+        let finished = false
+        const complete = loading.then(result => { finished = true; return result })
+        await Promise.race([until(() => waitingForIndex), complete])
+        const second = [...audio][0]!
+        check(!finished && second.duration === 1.510666 && connected === 2 && audio.size === 1,
+          'The incomplete fragment index was published to script')
+        Reflect.deleteProperty(second, 'duration')
+        const opened = await complete
+        check(opened.snapshot?.status === 'stop' && connected === 2 && deliveredFrames > 0,
+          'The selected fragments did not return through a live second decoder')
+        const inspect = async (index: number, result: VideoResult) => {
+          const video = node.querySelector('video')!, source = video.currentSrc || video.src,
+            selected = await selectMp4Tracks(bytes, { video: 0, audio: index }),
+            actual = new Uint8Array(await (await fetch(source)).arrayBuffer())
+          check(!!selected && selected.bytes.length === actual.length &&
+            selected.bytes.every((byte, at) => actual[at] === byte), 'The restored URL changed selected media')
+          check(video.paused && !video.seeking && video.readyState >= 2 && video.duration > 6 && video.duration < 7 &&
+            result.snapshot?.totalTime === Math.trunc(video.duration * 1000) && result.snapshot.enabledAudioStream === index &&
+            audio.size === 1 && urls.size === 1 && urls.has(source), 'Wrong duration or ownership after recovery')
+          switchEvidence.push({ phase: 'fragment', index, source, duration: video.duration,
+            total: result.snapshot?.totalTime, comparedBytes: actual.length })
+        }
+        await inspect(0, opened)
+        await send({ op: 'pause', id: 7, epoch: 1 })
+        const selected = await send({ op: 'set', id: 7, epoch: 2, settings: { ...settings, enabledAudioStream: 1 } })
+        await inspect(1, selected)
+        check(connected === 3 && createdUrls === 3 && selected.snapshot?.status === 'pause',
+          'The language switch repeated duration recovery or resumed playback')
+        const committed = node.querySelector('video')!, stopped = committed.currentTime
+        // Let the next decoder load with its real duration. Only after its
+        // first submitted image does the reported end jump to two copies.
+        let changed = false
+        prepareCandidate = video => {
+          const request = video.requestVideoFrameCallback.bind(video)
+          video.requestVideoFrameCallback = callback => request((now, metadata) => {
+            changed = true
+            Object.defineProperty(video, 'duration', { configurable: true, value: 12.333 })
+            callback(now, metadata)
+          })
+        }
+        const reason = await rejected(send({ op: 'set', id: 7, epoch: 3, settings }))
+        const retained = await send({ op: 'inspect', id: 7, epoch: 3 })
+        check(changed && reason.includes('repeated fragment timing') && connected === 4 &&
+          node.querySelector('video') === committed && committed.paused && committed.currentTime === stopped &&
+          audio.size === 1 && audio.has(committed) && urls.size === 1 && urls.has(committed.currentSrc || committed.src) &&
+          retained.snapshot?.status === 'pause' && retained.snapshot.enabledAudioStream === 1 &&
+          retained.snapshot.totalTime === selected.snapshot?.totalTime && !frames.size,
+        'A late repeated duration displaced the paused language')
+        switchEvidence.push({ phase: 'rollback', reason, stopped, snapshot: retained.snapshot })
+      }
+      check(durations[0]?.reported === 12.333 && !!durations[1]?.source && durations[0]?.source !== durations[1]?.source &&
+        !urls.has(durations[0]!.source), 'The initial doubled URL was not retired')
     } else if (name === 'switch-opening-clock') {
       const timeline = await readVideoTimeline(bytes)
       if (!timeline || timeline.audioStreams !== 2 || Math.abs(timeline.times[0]! - 1000 / 6) > .001)
@@ -1582,6 +1689,7 @@ export async function exerciseWebVideoLifetime(name: WebVideoLifetimeCase, bytes
       videos: node.querySelectorAll('video').length,
       messages,
       cancelledResources,
+      durations,
       firstFrames,
       cueEvidence,
       switchEvidence,

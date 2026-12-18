@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { createHash } from 'node:crypto'
 import { selectMp4Tracks, selectMp4TracksBlob } from '../../src/formats/video/mp4-audio.ts'
+import { overstatedFragmentDuration, VideoEncodedResources } from '../../src/backends/video/browser/encoded-source.ts'
 import { readVideoTimeline } from '../../src/formats/video/mp4.ts'
 
 interface Box { kind: string; start: number; body: number; end: number }
@@ -94,6 +95,19 @@ for (const name of ['fragmented', 'separate-fragments', 'interleaved', 'inherite
       }
       assert.equal(actual.duration.value, movieEnd)
       assert(actual.duration.value > BigInt(actual.scale) * 6n)
+      const clock = result.completedDuration
+      assert(clock)
+      assert.equal(clock.headerSeconds, Number(movieEnd) / actual.scale)
+      assert.equal(clock.seconds, Math.max(...actual.tracks.map(t => Number(t.media.value) / t.scale)))
+      const restored = result.bytes.slice()
+      for (const { offset, width } of clock.fields) restored.fill(0, offset, offset + width)
+      assert.deepEqual(restored, unchangedHeaders.bytes, 'Only synthesized duration words may be reverted')
+      assert(overstatedFragmentDuration(clock, 12.333))
+      assert.equal(clock.repeatedOffsetEnd, 19 / 3)
+      assert(overstatedFragmentDuration(clock, 6.333334))
+      assert(!overstatedFragmentDuration(clock, 6.182667), 'A decoded AAC packet can cross the track end')
+      assert(!overstatedFragmentDuration(clock, 6.166666))
+      assert(!overstatedFragmentDuration(clock, 1.510666))
       for (const box of boxes(source).filter((box) => ['moof', 'mdat'].includes(box.kind))) {
         assert.deepEqual(result.bytes.subarray(box.start, box.end),
           (box.kind === 'mdat' ? source : unchangedHeaders.bytes).subarray(box.start, box.end),
@@ -109,6 +123,7 @@ for (const name of ['fragmented', 'separate-fragments', 'interleaved', 'inherite
           return { async arrayBuffer() { reads.push([start, end]); return blob.slice(start, end).arrayBuffer() } }
         } }, { video: 0, audio }, { completeFragmentDurations: true })
       assert(selectedBlob); assert(reads.length > 1)
+      assert.deepEqual(selectedBlob.completedDuration, clock)
       const parts: BlobPart[] = []
       let offset = 0
       for (const patch of selectedBlob.patches) { parts.push(blob.slice(offset, patch.offset), patch.bytes); offset = patch.offset + patch.bytes.length }
@@ -154,6 +169,7 @@ test('duration completion preserves declared lengths, edit-list empty time, long
   const source = edited(selected.bytes, false), before = headers(source),
     result = await selectMp4Tracks(source, { video: 0, audio: 0 }, { completeFragmentDurations: true })
   assert(result)
+  assert.equal(result.completedDuration, undefined)
   const after = headers(result.bytes)
   assert.equal(after.tracks[0]!.track.value, BigInt(after.scale * 3.5), 'Initial half-second empty edit plus three-second clip')
   assert.equal(after.tracks[1]!.track.value, BigInt(after.scale * 7), 'An existing audio duration is never rewritten')
@@ -166,4 +182,117 @@ test('duration completion preserves declared lengths, edit-list empty time, long
       repaired = await selectMp4Tracks(uncertain, { video: 0, audio: 0 }, { completeFragmentDurations: true })
     assert.deepEqual(repaired?.bytes, legacy?.bytes, 'Uncertain/open-ended/overflowing metadata keeps the original duration fields')
   }
+})
+
+test('duration recovery requires the sum of the retained end and its movie-clock rounding', () => {
+  const timing = { seconds: 6 + 1024 / 48000, headerSeconds: 6.022, fields: [] }
+  for (const duration of [12.042, 12.043, 12.044]) assert(overstatedFragmentDuration(timing, duration))
+  for (const duration of [0, NaN, Infinity, 1.51, 6.022, 6.038, 6.333334, 12, 12.04, 12.046, 13])
+    assert(!overstatedFragmentDuration(timing, duration))
+})
+
+test('a single declared duration or an edit prevents duration rollback for the entire selected graph', async () => {
+  const original = fixture('fragmented'), h = headers(original), track = h.tracks[0]!
+  for (const field of [h.duration, track.track, track.media]) {
+    const declared = original.slice()
+    assert.equal(field.width, 4)
+    new DataView(declared.buffer).setUint32(field.at, 7000)
+    const result = await selectMp4Tracks(declared, { video: 0, audio: 0 }, { completeFragmentDurations: true })
+    assert(result)
+    assert.equal(new DataView(result.bytes.buffer).getUint32(field.at), 7000)
+    assert.equal(result.completedDuration, undefined)
+  }
+  const selected = await selectMp4Tracks(original, { video: 0, audio: 0 })
+  assert(selected)
+  const edit = edited(selected.bytes, false)
+  new DataView(edit.buffer).setUint32(headers(edit).tracks[1]!.track.at, 0)
+  const result = await selectMp4Tracks(edit, { video: 0, audio: 0 }, { completeFragmentDurations: true })
+  assert(result)
+  assert.equal(result.completedDuration, undefined)
+})
+
+for (const blob of [false, true])
+  test((blob ? 'Blob' : 'buffer') + ': restore the authored fragment clock once and keep selected media and URL ownership', async () => {
+    const input = fixture('fragmented'), timeline = await readVideoTimeline(input), resources = new VideoEncodedResources()
+    assert(timeline)
+    let released = 0
+    const source = resources.source(blob ? { blob: new Blob([Uint8Array.from(input)]), buffered: false } : input,
+      () => () => { released++ })
+    const load = async (url: string) => new Uint8Array(await (await fetch(url)).arrayBuffer())
+    const before = resources.inspect()
+    try {
+      for (const audio of [0, 1]) {
+        const variant = await resources.select(source, audio, timeline, 'video/mp4', () => {}, audio === 1)
+        const selected = await selectMp4Tracks(input, { video: 0, audio })
+        assert(selected)
+        const first = variant.url, fragments = variant.fragments
+        assert(fragments)
+        try {
+          assert.equal(fragments.original, audio === 1)
+          if (!audio) {
+            const completed = await selectMp4Tracks(input, { video: 0, audio }, { completeFragmentDurations: true })
+            assert(completed?.completedDuration)
+            assert.deepEqual(await load(first), completed.bytes)
+            const charge = resources.inspect().ownedBytes
+            assert(fragments.overstated(12.333))
+            fragments.restore()
+            assert.equal(resources.inspect().ownedBytes - charge,
+              completed.completedDuration.fields.reduce((n, field) => n + field.width, 0))
+            assert.notEqual(variant.url, first)
+            await assert.rejects(load(first))
+          }
+          assert(fragments.original)
+          assert.throws(() => fragments.restore(), /not available/)
+          assert.deepEqual(await load(variant.url), selected.bytes)
+          assert.equal(variant.size, input.length)
+        } finally { variant.release(); variant.release() }
+        await assert.rejects(load(variant.url))
+        assert.throws(() => fragments.restore(), /not available/)
+        assert.deepEqual(resources.inspect(), before)
+        assert.equal(released, 0)
+      }
+    } finally { source.release() }
+    assert.equal(released, 1)
+    assert.deepEqual(resources.inspect(), { sources: 0, sourceBytes: 0, ownedBytes: 0 })
+  })
+
+test('a discontinuous fragment decode clock keeps the existing selection path', async () => {
+  const source = fixture('fragmented'), view = new DataView(source.buffer)
+  const children = (box: Box) => boxes(source, box.body, box.end)
+  const fragment = boxes(source).filter(box => box.kind === 'moof').at(-1)!
+  const track = children(fragment).find(box => box.kind === 'traf')!
+  const base = children(track).find(box => box.kind === 'tfdt')!
+  const at = base.body + 4
+  if (source[base.body] === 1) view.setBigUint64(at, view.getBigUint64(at) + 1n)
+  else view.setUint32(at, view.getUint32(at) + 1)
+  const selected = await selectMp4Tracks(source, { video: 0, audio: 0 }, { completeFragmentDurations: true })
+  assert(selected)
+  assert.equal(selected.completedDuration, undefined)
+})
+
+test('a duration repair that exceeds its byte budget leaves the previous URL and bytes intact', async () => {
+  const input = fixture('fragmented'), timeline = await readVideoTimeline(input)
+  assert(timeline)
+  const resources = new VideoEncodedResources({ ownedBytes: input.length * 3 }), source = resources.source(input)
+  try {
+    const variant = await resources.select(source, 0, timeline, 'video/mp4', () => {})
+    try {
+      const current = variant.url, fragments = variant.fragments
+      assert(fragments)
+      const other = resources.source(input.slice())
+      try {
+        const before = resources.inspect()
+        assert.throws(() => fragments.restore(), /owned encoded resource budget/)
+        assert.equal(variant.url, current)
+        assert(!fragments.original)
+        assert.deepEqual(resources.inspect(), before)
+        const expected = await selectMp4Tracks(input, { video: 0, audio: 0 }, { completeFragmentDurations: true })
+        assert.deepEqual(new Uint8Array(await (await fetch(current)).arrayBuffer()), expected!.bytes)
+      } finally { other.release() }
+      fragments.restore()
+      assert(fragments.original)
+      assert.notEqual(variant.url, current)
+    } finally { variant.release() }
+  } finally { source.release() }
+  assert.deepEqual(resources.inspect(), { sources: 0, sourceBytes: 0, ownedBytes: 0 })
 })

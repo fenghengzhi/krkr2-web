@@ -104,7 +104,7 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
           expect(video.error).toBeUndefined(); expect(video.after).toEqual(video.before)
           expect(video.before.paused).toBe(true); expect(video.before.seeking).toBe(false)
           expect(Math.abs(video.before.position - expectedSeconds)).toBeLessThanOrEqual(.000001)
-          expect(video.before.duration).toBeGreaterThan(6)
+          expect(Math.abs(video.before.duration - 37 / 6)).toBeLessThanOrEqual(.001001)
           expect(Number(video.before.presentedFrames)).toBeGreaterThan(0)
           const image = video.capture!
           if (expectedSeconds === 2 || expectedSeconds === 2.5) {
@@ -139,12 +139,14 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
         }
         const origin = await page.locator('video[data-video-id]').evaluate((node) => {
           const video = node as HTMLVideoElement
-          return { clock: video.currentTime, first: Number(video.dataset.presentedTime),
+          return { clock: video.currentTime, duration: video.duration, first: Number(video.dataset.presentedTime),
             frames: Number(video.dataset.presentedFrames),
             seekable: Array.from({ length: video.seekable.length }, (_, at) =>
               [video.seekable.start(at), video.seekable.end(at)]) }
         }), firstClock = origin.seekable[0]?.[0]
         readings.push({ container, phase: 'initial-addressable-clock', ...origin })
+        expect(Math.abs(origin.duration - 37 / 6)).toBeLessThanOrEqual(.001001)
+        await evaluate(page, 'fragmentMovie.totalTime', String(Math.trunc(origin.duration * 1000)))
         expect(firstClock).toBeDefined()
         expect(firstClock!).toBeGreaterThanOrEqual(0)
         // Authored streams have a two-frame initial offset at 12 fps. Engines
@@ -212,6 +214,13 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
         expect(await capture('paused-language-one-again')).toEqual(before)
         await evaluate(page, 'fragmentMovie.position+"|"+fragmentMovie.status+"|"+fragmentMovie.frame', '2000|pause|24')
         await info.attach(`${container}-game`, { body: await canvas.screenshot(), contentType: 'image/png' })
+        // The final half-second is blue, beyond the last red and green
+        // spans. Its two-frame lead puts this picture after six seconds.
+        await evaluate(page, `(function(){fragmentMovie.position=6025;
+          return [fragmentMovie.position,fragmentMovie.status,fragmentMovie.enabledAudioStream,
+            fragmentMovie.numberOfFrame,fragmentMovie.totalTime].join("|");})()`,
+          '6025|pause|1|74|' + Math.trunc(origin.duration * 1000))
+        expectColorSpan(await capture('closing-blue', 6.025), 'blue')
         await expect(page.locator('#logs .error')).toHaveCount(0)
         await stop()
       }

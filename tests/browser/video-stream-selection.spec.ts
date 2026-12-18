@@ -77,6 +77,15 @@ var ref1=new VideoOverlay(win);ref1.mode=vomLayer;ref1.layer1=r1;ref1.open("ref1
           expect(sample.reads.cpuRedrawn).toEqual(sample.reads.cpu)
         }
         const actual = readbacks.videos[0]!.capture!.media, reference = readbacks.videos[stream + 1]!.capture!.media
+        if (container === 'interleaved') {
+          const duration = readbacks.videos[0]!.before.duration
+          // The reference mux can retain all 1024 samples of its last AAC
+          // packet. Compare to within that one packet and movie-clock rounding.
+          expect(duration).toBeGreaterThan(6)
+          expect(Math.abs(duration - readbacks.videos[stream + 1]!.before.duration))
+            .toBeLessThanOrEqual(1024 / 48000 + .001001)
+          await evaluate(page, 'movie.totalTime', String(Math.trunc(duration * 1000)))
+        }
         expect([actual.width, actual.height]).toEqual(stream ? [80, 60] : [64, 48])
         expect(actual.pixels).toEqual(reference.pixels)
         expect(actual.paused).toBe(true); expect(actual.seeking).toBe(false)

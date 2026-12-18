@@ -43,7 +43,6 @@ interface Movie {
   windowId: number
   element: HTMLVideoElement
   container: HTMLDivElement
-  url: string
   source: VideoEncodedSource
   variant: VideoEncodedVariant
   mime: string
@@ -103,6 +102,11 @@ interface FirstFrameWait {
 }
 class UnpresentedWarmup extends Error {
   constructor(readonly progress: SilentProgress) { super('Muted video advanced without a first presentation') }
+}
+class OverstatedFragmentDuration extends Error {
+  constructor(actual: number, end: number) {
+    super(`Video decoder repeated fragment timing (duration ${actual}s, last sample ends at ${end}s)`)
+  }
 }
 interface VideoWindow {
   epoch: number
@@ -1100,6 +1104,13 @@ export class WebVideoHost {
       return true
     } finally { this.retainedFrameBytes -= bytes * 2 }
   }
+  private fragmentIndexReady(movie: Movie): boolean {
+    const clock = movie.variant.fragments
+    if (!clock) return true
+    const duration = movie.element.duration
+    if (clock.overstated(duration)) throw new OverstatedFragmentDuration(duration, clock.sampleEnd)
+    return !clock.original || (Number.isFinite(duration) && duration >= clock.sampleEnd - .001001)
+  }
   private async loadFirstFrame(movie: Movie, opening: FirstFrameWait, replacementSeconds?: number): Promise<boolean> {
     // loadeddata may precede the first decoded/presented image. In particular,
     // an immediate paused seek can otherwise be overwritten by that initial
@@ -1209,6 +1220,8 @@ export class WebVideoHost {
               presentedTime: movie.presentedTime, presentedFrames: movie.presentedFrames,
               independentTime: element.dataset.presentedTime, independentFrames: element.dataset.presentedFrames,
               initialSampleSeek, holdingInitialClock, waitedForOpening, replacementSeconds,
+              duration: element.duration, fragmentEnd: movie.variant.fragments?.sampleEnd,
+              originalFragmentHeaders: movie.variant.fragments?.original,
               recoveryStarted: recovered, recoveryReplayed: movie.firstFrameRecovery?.replayed,
               discardedWarmup: opening.discarded, rearmedWarmup: opening.rearmed,
               autoplayDenied: movie.firstFrameRecovery?.denied,
@@ -1229,6 +1242,15 @@ export class WebVideoHost {
           requestPresentation()
           const afterLoad = async (): Promise<void> => {
             if (settled) return
+            // A finite empty-moov file can count the whole initial movie
+            // or its leading offset twice. Retry before any startup seek.
+            if (!this.fragmentIndexReady(movie)) {
+              // An unfilled header can expose only the first buffered segment.
+              // Keep the presentation request armed and the original deadline.
+              loaded = false
+              cancelIndexWait = this.timeouts.start(100, () => { void afterLoad().catch(done) })
+              return
+            }
             const first = movie.timeline?.times[0], start = element.currentTime
             // During the original open the native callback can follow
             // loadeddata by one display tick. Give it one index check before
@@ -1302,7 +1324,7 @@ export class WebVideoHost {
             complete()
           }
           void this.wait(movie, 'loadeddata', () => element.readyState >= 2, () => {
-            element.src = movie.url
+            element.src = movie.variant.url
             element.load()
           }).then(afterLoad).catch(done)
         } catch (error) {
@@ -1502,7 +1524,7 @@ export class WebVideoHost {
       container = document.createElement('div')
       container.append(element)
       const movie: Movie = { id: stage.id, epoch, windowId: stage.windowId, element, container,
-        source: stage.source, variant: stage.variant!, url: stage.variant!.url, mime,
+        source: stage.source, variant: stage.variant!, mime,
         converted: stage.previous?.converted ?? false,
         bytes: stage.source.size, lastSelectedIndex: selected, settings: { ...settings }, status: 'stop',
         timeline, mixerMetadata: stage.previous?.mixerMetadata,
@@ -1522,14 +1544,24 @@ export class WebVideoHost {
       throw error
     }
   }
-  private replaceUnpresentedDecoder(movie: Movie, stage: VideoStage): void {
+  private replaceOpeningDecoder(movie: Movie, stage: VideoStage, restoreDuration = false): void {
     this.stageCurrent(stage)
-    if (stage.movie !== movie || movie.disposed || movie.presentedTime !== undefined || movie.firstFrameRecovery ||
+    if (stage.movie !== movie || movie.disposed || (!restoreDuration && movie.presentedTime !== undefined) || movie.firstFrameRecovery ||
         movie.element.parentElement !== movie.container || movie.status !== 'stop')
       throw new Error('Video decoder is no longer awaiting its first presentation')
     // The failed wait has already retired its callbacks and returned the
-    // element from any private surface. Keep the exact source, URL, lifetime,
-    // selected tracks and parked owner. Never disturb the committed movie.
+    // element from any private surface. Keep the source, selected tracks and
+    // parked owner. Never disturb the committed movie.
+    if (restoreDuration) {
+      const fragments = movie.variant.fragments
+      if (!fragments || fragments.original) throw new Error('Cannot restore MP4 duration twice')
+      fragments.restore()
+      // The callback may have arrived before loadeddata. No such submission
+      // or count is evidence of an image on the new decoder.
+      movie.presentedTime = movie.presentedFrames = undefined
+      movie.seenSamples.dispose()
+      movie.seenSamples = new VideoSampleHistory(movie.timeline?.times.length ?? 0)
+    }
     const previous = movie.element, previousAudio = movie.audio, element = this.createElement(stage)
     element.style.cssText = previous.style.cssText
     const audio = this.audio.connectMedia(element)
@@ -1616,16 +1648,30 @@ export class WebVideoHost {
     const stage = this.stages.get(movie.id)!, opening: FirstFrameWait = {}
     // A replacement shares the first decoder's deadline. A timeout, decode
     // failure or denied autoplay never gives it another 15 seconds.
-    const cancelTimeout = this.timeouts.start(15000, () => opening.expire?.())
-    let skippedRestore: boolean
+    let skippedRestore: boolean, expired = false
+    const cancelTimeout = this.timeouts.start(15000, () => {
+      expired = true
+      opening.expire?.()
+    })
     try {
-      try { skippedRestore = await this.loadFirstFrame(movie, opening, replacementSeconds) }
-      catch (error) {
-        if (!(error instanceof UnpresentedWarmup)) throw error
-        opening.discarded = error.progress
-        this.replaceUnpresentedDecoder(movie, stage)
-        this.stageCurrent(stage)
-        skippedRestore = await this.loadFirstFrame(movie, opening, replacementSeconds)
+      for (;;) {
+        try {
+          skippedRestore = await this.loadFirstFrame(movie, opening, replacementSeconds)
+          if (!this.fragmentIndexReady(movie)) throw new Error('Video lost its complete fragment index')
+          break
+        } catch (error) {
+          // A late durationchange during a private clock restoration can
+          // outlive the first-frame wait. Do not start an unbounded new wait.
+          if (expired) throw error
+          // At most one duration correction and one stalled warmup per open.
+          if (error instanceof OverstatedFragmentDuration && movie.variant.fragments && !movie.variant.fragments.original)
+            this.replaceOpeningDecoder(movie, stage, true)
+          else if (error instanceof UnpresentedWarmup && !opening.discarded) {
+            opening.discarded = error.progress
+            this.replaceOpeningDecoder(movie, stage)
+          } else throw error
+          this.stageCurrent(stage)
+        }
       }
     } finally { cancelTimeout() }
     if (!movie.element.videoWidth || movie.element.videoWidth > 4096 || movie.element.videoHeight > 4096 ||
@@ -1760,7 +1806,7 @@ export class WebVideoHost {
         if (!retained.data.some(value => value !== 0)) throw new Error('No readable paused picture for language change')
       }
       const variant = await this.encoded.select(stage.source, index, timeline, movie.mime,
-        () => this.stageCurrent(stage))
+        () => this.stageCurrent(stage), movie.variant.fragments?.original)
       if (stage.disposed) { variant.release(); throw new Error('Video operation cancelled') }
       stage.variant = variant
       this.stageCurrent(stage)
@@ -1853,6 +1899,7 @@ export class WebVideoHost {
       if (element.error || !element.paused || element.seeking || element.readyState < 2 ||
           !(Math.abs(element.currentTime * 1000 - position) <= .001))
         throw new Error('Selected track lost the frozen video clock before commit')
+      if (!this.fragmentIndexReady(candidate)) throw new Error('Selected track lost its complete fragment index')
       if (retained) this.verifyRetainedFrame(candidate, retained)
       this.applyAudio(candidate)
       candidate.period = new VideoPeriod(movie.period.frame, movie.period.past)

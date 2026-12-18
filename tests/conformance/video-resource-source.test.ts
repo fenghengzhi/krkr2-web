@@ -378,6 +378,19 @@ test('the video port hands off only original MP4 boxes and switches tracks witho
           const reference = await selectMp4Tracks(input, { video, audio }, { completeFragmentDurations: true })
           assert(reference)
           assert.deepEqual(new Uint8Array(await (await fetch(selected.url)).arrayBuffer()), reference.bytes)
+          if (file === 'video-multitrack') assert.equal(selected.fragments, undefined)
+          else {
+            assert(selected.fragments)
+            const end = selected.fragments.sampleEnd
+            assert(end > 6 && end < 6.1)
+            assert(selected.fragments.overstated(end * 2) && !selected.fragments.overstated(end))
+            if (file === 'video-interleaved' && video === 0 && audio === 1)
+              assert(selected.fragments.overstated(12.042), 'Double duration on the archived language change')
+            const baseline = await selectMp4Tracks(input, { video, audio })
+            assert(baseline)
+            selected.fragments.restore()
+            assert.deepEqual(new Uint8Array(await (await fetch(selected.url)).arrayBuffer()), baseline.bytes)
+          }
           assert.deepEqual(boxes, before)
         } finally { selected.release() }
         assert.equal(resources.inspect().ownedBytes, charge)

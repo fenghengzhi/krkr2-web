@@ -47,6 +47,9 @@ for (const name of [
   'playback-pause-handoff',
   'switch-pause-clock',
   'switch-opening-clock',
+  'fragment-duration-open',
+  'fragment-duration-rejected',
+  'fragment-duration-close',
   'switch-selected-opening',
   'switch-opening-audio',
   'switch-replay-audio',
@@ -72,6 +75,7 @@ for (const name of [
   'paused-layer-recovery',
 ] as const satisfies readonly WebVideoLifetimeCase[])
   test(`browser video resources: ${name}`, async ({ page }) => {
+    const durationCase = name.startsWith('fragment-duration-')
     const rebuild = ['replace-silent-layer', 'refresh-rebuilt-layer', 'close-rebuilt-layer', 'reject-rebuilt-audio', 'rebuilt-deadline'].includes(name)
     const returning = name.startsWith('edit-return-'), replay = name === 'switch-replay-audio' || name === 'switch-cancel-replay'
     const errors: string[] = []
@@ -100,7 +104,9 @@ for (const name of [
     await page.route('**/video-host-lifetime.mp4', (route) =>
       route.fulfill({
         contentType: 'video/mp4',
-        body: warmOpening ?? readFileSync(name === 'switch-selected-opening'
+        body: warmOpening ?? readFileSync(durationCase
+          ? resolve('out/verification/video-tracks/fragmented.mp4')
+          : name === 'switch-selected-opening'
           ? resolve('out/verification/video-tracks/video-multitrack.mp4')
           : name === 'switch-opening-clock'
           ? resolve('out/verification/video-tracks/numbered-interleaved.mp4')
@@ -126,7 +132,22 @@ for (const name of [
     expect(errors).toEqual([])
     expect(result.audioCloses).toBe(result.connected)
     expect(result.revokedUrls).toBe(result.createdUrls)
+    const correctedOpening = name === 'switch-opening-clock' &&
+      [12.333, 19 / 3].some(value => Math.abs((result.durations[0]?.reported ?? 0) - value) < .002)
+    if (durationCase) {
+      expect(result.durations[0]?.reported).toBe(12.333)
+      expect(result.durations[1]?.source).not.toBe(result.durations[0]?.source)
+      expect(result.createdUrls).toBe(result.connected)
+      if (name === 'fragment-duration-open') expect(result.switchEvidence).toMatchObject([
+        { phase: 'fragment', index: 0 }, { phase: 'fragment', index: 1 },
+        { phase: 'rollback', snapshot: { status: 'pause', enabledAudioStream: 1 } },
+      ])
+      else expect(result.switchEvidence).toMatchObject([
+        { phase: name === 'fragment-duration-rejected' ? 'rejected' : 'cancelled' },
+      ])
+    }
     expect(result.connected).toBe(
+      durationCase ? (name === 'fragment-duration-open' ? 4 : 2) : correctedOpening ? 3 :
       name === 'cue-callback-barrier' ? 5 : ['switch-pause-clock', 'switch-audio-duration', 'switch-selected-opening', 'switch-opening-audio'].includes(name) ? 3 :
         rebuild || replay || name.startsWith('switch-batch') || name === 'playback-pause-handoff' || ['shutdown-failure', 'supersede-first-frame', 'cancel-failure', 'hidden-first-frames', 'public-seek-index', 'switch-opening-clock'].includes(name) ? 2 : 1,
     )

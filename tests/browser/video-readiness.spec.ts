@@ -1,6 +1,24 @@
 import { test, expect } from '@playwright/test'
 import { readFileSync } from 'node:fs'
 
+test.afterEach(async ({ page }, info) => {
+  if (page.isClosed()) return
+  const state = await page.evaluate(() => {
+    const opening = Reflect.get(window, 'frameGate')
+    return {
+      status: document.querySelector('#status')?.textContent, logs: document.querySelector('#logs')?.textContent,
+      playback: Reflect.get(window, 'playbackFrameGate'),
+      opening: opening && { ...opening, pending: [...opening.pending] },
+      videos: [...document.querySelectorAll('video')].map(video => ({
+        position: video.currentTime, duration: video.duration, ready: video.readyState, paused: video.paused,
+        muted: video.muted, seeking: video.seeking, error: video.error?.message,
+        privateSurface: !!video.closest('.video-presentation-surface'),
+      })),
+    }
+  })
+  await info.attach('readiness-and-callbacks', { body: JSON.stringify(state), contentType: 'application/json' })
+})
+
 for (const backend of ['asyncify', 'jspi'])
   test(`${backend}: media clock delivers period and EOF segment loops when presentation callbacks are withheld`, async ({
     page,
@@ -8,7 +26,7 @@ for (const backend of ['asyncify', 'jspi'])
     const errors: string[] = []
     page.on('pageerror', (error) => errors.push(error.message))
     await page.addInitScript(() => {
-      const gate = { playing: false, registered: 0, withheld: 0, primed: 0 }
+      const gate = { playing: false, registered: 0, withheld: 0, primed: 0, warmups: 0 }
       Reflect.set(window, 'playbackFrameGate', gate)
       const play = HTMLMediaElement.prototype.play
       const request = HTMLVideoElement.prototype.requestVideoFrameCallback
@@ -16,6 +34,13 @@ for (const backend of ['asyncify', 'jspi'])
       const pending = new WeakMap<HTMLVideoElement, Set<number>>()
       HTMLMediaElement.prototype.play = function () {
         if (this instanceof HTMLVideoElement) {
+          // The host may first play a muted, private decoder to obtain the
+          // opening or paused seek image. Withhold the game's playback only.
+          if (!gate.playing && this.muted && (this.closest('.video-presentation-surface') ||
+              this.nextElementSibling?.classList.contains('video-seek-picture'))) {
+            gate.warmups++
+            return play.call(this)
+          }
           gate.playing = true
           // Revoke real registrations at the start of playback. Waiting for a
           // native callback to arrive before dropping it makes the fault setup
@@ -87,6 +112,7 @@ movie.setPeriodEvent(8);movie.play();Debug.message("clock-play-ready");
       body: JSON.stringify(gate),
       contentType: 'application/json',
     })
+    expect(gate.playing).toBe(true)
     expect(gate.primed).toBeGreaterThan(0)
     expect(gate.withheld).toBeGreaterThan(0)
     expect(gate.registered).toBeGreaterThan(gate.withheld)

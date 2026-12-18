@@ -2,6 +2,8 @@
 
 本项目的测试和可执行验证探测统一在 GitHub 托管 runner 上运行。本地只进行开发与代码检查，不运行 Node 测试、Playwright、专项探测或 `npm run check`，也不使用本机 self-hosted runner。
 
+第 271 批在 `game-chapter-and-media.tap` 比较分片选轨文件，在 `video-host-ownership` 检查恢复、再次报错和关闭。`fragment-cutscene-observations` 记录换配音及 6.025 秒处的片尾。[271 验收及第 245 批普通套件结果](decisions/271-fragmented-cutscene-duration.md)
+
 第 270 批在 `game-text-units.tap` 与 `game-text-units-jspi.tap` 检查状态读取、存档写入和清理顺序。`platform-pages` 比较两页画面，`original-reading-modes` 记录按 F 前后的调用计数。待托管验证。[270 验收与第 245 批浏览器归档](decisions/270-kag-message-layer.md)
 
 第 269 批在 `cross-edition-files` 和 `save-transfer-observations.json` 检查版本间复制、保留未选文件和 KAG 读档。在 `game-register-lifetime.tap`、Windows 原版图层顺序对照及 `chapter-layer-log` 比较图层树和日志。待托管验证。[269 验收与第 245 批部分结果](decisions/269-cross-version-bookmarks-and-layer-dumps.md)

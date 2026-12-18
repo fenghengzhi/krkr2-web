@@ -1,6 +1,6 @@
 import { videoSourceLimits, type VideoCommand, type VideoTimeline } from '../../../engine/ports/video.ts'
 import { mp4MetadataSource, type Mp4BlobSource, type Mp4Metadata } from '../../../formats/video/mp4-source.ts'
-import { selectMp4Tracks, selectMp4TracksBlob } from '../../../formats/video/mp4-audio.ts'
+import { selectMp4Tracks, selectMp4TracksBlob, type CompletedFragmentDuration } from '../../../formats/video/mp4-audio.ts'
 
 export const videoEncodedLimits = Object.freeze({
   sourceBytes: videoSourceLimits.bufferedBytes,
@@ -18,7 +18,38 @@ export interface VideoEncodedSource {
 export interface VideoEncodedVariant {
   readonly url: string
   readonly size: number
+  /** Only available when all durations were synthesized for this selection. */
+  readonly fragments?: {
+    readonly original: boolean
+    overstated(seconds: number): boolean
+    readonly sampleEnd: number
+    restore(): void
+  }
   release(): void
+}
+
+/** A decoder may add the empty movie's completed duration or the initial
+ * composition offset a second time. Allow one millisecond of rounding at
+ * either observed boundary. A longer retained soundtrack is already included. */
+export function overstatedFragmentDuration(clock: CompletedFragmentDuration, seconds: number): boolean {
+  const end = clock.seconds, header = clock.headerSeconds, offset = clock.repeatedOffsetEnd
+  if (!Number.isFinite(seconds) || !(end > 0) || seconds <= header + .001001) return false
+  if (offset !== undefined && offset > header + .002002 && Math.abs(seconds - offset) <= .001001) return true
+  return Math.min(Math.abs(seconds - end * 2), Math.abs(seconds - end - header),
+    Math.abs(seconds - header * 2)) <= .001001
+}
+
+function originalDurationBlob(blob: Blob, timing: CompletedFragmentDuration): Blob {
+  const parts: BlobPart[] = []
+  let at = 0
+  for (const { offset, width } of timing.fields) {
+    if (!Number.isSafeInteger(offset) || offset < at || (width !== 4 && width !== 8) || offset > blob.size - width)
+      throw new Error('Invalid MP4 duration field')
+    parts.push(blob.slice(at, offset), new Uint8Array(width))
+    at = offset + width
+  }
+  parts.push(blob.slice(at))
+  return new Blob(parts, { type: blob.type })
 }
 interface SourceRecord {
   data?: Blob | Uint8Array
@@ -95,25 +126,56 @@ export class VideoEncodedResources {
     }
     return lease()
   }
-  private publish(create: () => Blob, release: () => void): VideoEncodedVariant {
-    let url: string, size: number
+  private publish(create: () => Blob, release: () => void, timing?: CompletedFragmentDuration,
+    preferOriginal = false): VideoEncodedVariant {
+    let url: string, size: number, completed: Blob | undefined, extra = 0, live = true
+    const restore = (blob: Blob, clock: CompletedFragmentDuration) => {
+      const cost = clock.fields.reduce((sum, field) => sum + field.width, 0)
+      this.charge(cost)
+      try {
+        const restored = URL.createObjectURL(originalDurationBlob(blob, clock))
+        extra = cost
+        return restored
+      } catch (error) { this.ownedBytes -= cost; throw error }
+    }
     try {
       const blob = create()
       size = blob.size
-      url = URL.createObjectURL(blob)
+      if (timing && preferOriginal) url = restore(blob, timing)
+      else {
+        url = URL.createObjectURL(blob)
+        if (timing) completed = blob
+      }
     } catch (error) { release(); throw error }
-    let live = true
-    return { url, size, release() {
-      if (!live) return
-      live = false
-      try { URL.revokeObjectURL(url) } finally { release() }
-    } }
+    return {
+      get url() { return url }, size,
+      fragments: timing && {
+        get original() { return !completed },
+        sampleEnd: timing.seconds,
+        overstated: seconds => overstatedFragmentDuration(timing, seconds),
+        restore: () => {
+          if (!live || !completed) throw new Error('MP4 duration fallback is not available')
+          const old = url
+          url = restore(completed, timing)
+          completed = undefined
+          URL.revokeObjectURL(old)
+        },
+      },
+      release: () => {
+        if (!live) return
+        live = false
+        completed = undefined
+        this.ownedBytes -= extra
+        try { URL.revokeObjectURL(url) } finally { release() }
+      },
+    }
   }
-  private copy(bytes: Uint8Array, mime: string): VideoEncodedVariant {
+  private copy(bytes: Uint8Array, mime: string, timing?: CompletedFragmentDuration,
+    preferOriginal = false): VideoEncodedVariant {
     const size = bytes.byteLength
     this.charge(size)
     return this.publish(() => new Blob([bytes as Uint8Array<ArrayBuffer>], { type: mime }),
-      () => { this.ownedBytes -= size })
+      () => { this.ownedBytes -= size }, timing, preferOriginal)
   }
   original(source: VideoEncodedSource, mime: string): VideoEncodedVariant {
     const blob = source.blob
@@ -122,7 +184,7 @@ export class VideoEncodedResources {
     return this.publish(() => blob.slice(0, blob.size, mime), () => backing.release())
   }
   private patched(source: VideoEncodedSource, blob: Blob, patches: readonly { offset: number; bytes: Uint8Array }[],
-    mime: string): VideoEncodedVariant {
+    mime: string, timing?: CompletedFragmentDuration, preferOriginal = false): VideoEncodedVariant {
     const parts: BlobPart[] = []
     let end = 0, patchBytes = 0
     for (const patch of patches) {
@@ -140,10 +202,10 @@ export class VideoEncodedResources {
     return this.publish(() => new Blob(parts, { type: mime }), () => {
       this.ownedBytes -= patchBytes
       backing.release()
-    })
+    }, timing, preferOriginal)
   }
   async select(source: VideoEncodedSource, index: number, timeline: VideoTimeline,
-    mime: string, valid: () => void): Promise<VideoEncodedVariant> {
+    mime: string, valid: () => void, preferOriginal = false): Promise<VideoEncodedVariant> {
     valid()
     const retained = source.retain(), video = timeline.selectedVideoStream ?? 0,
       selection = { video, ...(timeline.audioStreams ? { audio: index } : {}) }
@@ -163,7 +225,9 @@ export class VideoEncodedResources {
           selected.videoStreams !== timeline.videoStreams ||
           (timeline.videoTracks && selected.selectedVideoTrackId !== timeline.videoTracks[video]?.id))
         throw new Error('MP4 stream selection disagrees with the original video timeline')
-      return 'patches' in selected ? this.patched(retained, blob!, selected.patches, mime) : this.copy(selected.bytes, mime)
+      return 'patches' in selected
+        ? this.patched(retained, blob!, selected.patches, mime, selected.completedDuration, preferOriginal)
+        : this.copy(selected.bytes, mime, selected.completedDuration, preferOriginal)
     } finally {
       this.ownedBytes -= temporary
       retained.release()

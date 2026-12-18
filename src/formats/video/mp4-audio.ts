@@ -20,12 +20,22 @@ export interface Mp4TrackSelection {
   audio?: number
   video?: number
 }
+/** A finite, fragment-only selection for which every duration field was
+ * originally zero. Offsets refer to the selected file, including Blob views. */
+export interface CompletedFragmentDuration {
+  readonly seconds: number
+  readonly headerSeconds: number
+  /** Video end plus a second copy of a confirmed opening composition delay. */
+  readonly repeatedOffsetEnd?: number
+  readonly fields: readonly { offset: number; width: number }[]
+}
 export interface SelectedMp4Tracks {
   bytes: Uint8Array
   audioStreams: number
   videoStreams: number
   selectedAudioTrackId?: number
   selectedVideoTrackId?: number
+  completedDuration?: CompletedFragmentDuration
 }
 export interface SelectedMp4BlobTracks extends Omit<SelectedMp4Tracks, 'bytes'> {
   size: number
@@ -37,7 +47,7 @@ interface Box { kind: string; start: number; body: number; end: number }
 interface Track {
   id: number; handler: string; box: Box; header: Box; alternate: number; descriptions: number; samples: number; regularSamples: number
   mediaHeader: Box; timescale: number; editDuration?: number; durationComputable: boolean
-  end: number; decodeEnd: number
+  end: number; decodeEnd: number; firstPresentation: number
 }
 interface FragmentTrack { box: Box; id: number; runs: number[]; ordinal: number; firstTime?: number }
 const MAX_BOXES = 100000, MAX_SAMPLES = 1000000, MAX_BYTES = 64 * 1024 * 1024
@@ -372,7 +382,7 @@ async function selectTracks(bytes: Mp4Data, selection: Mp4TrackSelection,
     if (chunkSamples !== sizeSamples) throw new Error('MP4 chunk and size sample counts disagree')
     tracks.push({ id, handler, box, header, alternate: header.body + (version ? 46 : 34), descriptions: entries.length,
       samples: sizeSamples, regularSamples: sizeSamples, mediaHeader: mdhd, timescale, editDuration, durationComputable,
-      end: 0, decodeEnd: 0 })
+      end: 0, decodeEnd: 0, firstPresentation: Infinity })
   }
   for (const target of chapterReferences)
     if (!chapterTracks.has(target)) throw new Error('MP4 chapter reference does not point to a chapter track')
@@ -403,7 +413,7 @@ async function selectTracks(bytes: Mp4Data, selection: Mp4TrackSelection,
     if (removed.has(id)) free.push(box)
   }
   const fragments = new Map<number, { tracks: FragmentTrack[]; unique: Map<number, FragmentTrack | null> }>()
-  let fragmentCount = 0, inspectedFragments = 0
+  let fragmentCount = 0, inspectedFragments = 0, contiguous = true
   for (const moof of top.filter((box) => box.kind === 'moof')) {
     if (!(fragmentCount++ % 128)) await cooperate()
     if (!mvex) throw new Error('MP4 fragments require movie defaults')
@@ -481,6 +491,8 @@ async function selectTracks(bytes: Mp4Data, selection: Mp4TrackSelection,
           // with neither tfhd nor trun size metadata, cannot establish an end.
           if (!(flags & 0x200) && !defaultSizeKnown) knownEnd = false
           const track = byId.get(id)!
+          if (keep && (!duration || decodeTime !== track.decodeEnd)) contiguous = false
+          track.firstPresentation = Math.min(track.firstPresentation, decodeTime + composition)
           track.end = Math.max(track.end, decodeTime + composition + duration)
           track.decodeEnd = Math.max(track.decodeEnd, decodeTime + duration)
           if (decodeTime + composition < 0) track.durationComputable = false
@@ -611,6 +623,7 @@ async function selectTracks(bytes: Mp4Data, selection: Mp4TrackSelection,
       if (sample.cts < 0) track.durationComputable = false
     }
   }
+  let completedDuration: CompletedFragmentDuration | undefined
   if (options.completeFragmentDurations && fragments.size) {
     // A finite empty-moov file can advertise zero for every duration. Gecko
     // then estimates duration from decoded packets and limits seekable to that
@@ -630,7 +643,7 @@ async function selectTracks(bytes: Mp4Data, selection: Mp4TrackSelection,
       durationWrites.push({ at: target.at, width: target.width, value: Number(value) })
       return true
     }
-    let complete = true, movieEnd = 0n
+    let complete = true, movieEnd = 0n, seconds = 0, repeatedOffsetEnd = 0, emptyMovie = contiguous
     for (const track of tracks) if (!removed.has(track.id)) {
       if (!track.durationComputable || !track.samples || track.end <= 0 || track.end < track.decodeEnd) { complete = false; break }
       const mediaEnd = BigInt(track.end), scale = BigInt(track.timescale),
@@ -642,6 +655,13 @@ async function selectTracks(bytes: Mp4Data, selection: Mp4TrackSelection,
       if (!fill(field(track.mediaHeader), mediaEnd) || !fill(header, presentationEnd)) { complete = false; break }
       const end = header.value || presentationEnd
       if (end > movieEnd) movieEnd = end
+      if (track.regularSamples || track.editDuration !== undefined) emptyMovie = false
+      seconds = Math.max(seconds, track.end / track.timescale)
+      // A video with reordered samples can begin after DTS zero. Only
+      // identify a leading shift if its start and end agree exactly in ticks.
+      const lead = track.end - track.decodeEnd
+      if (track.handler === 'vide' && lead > 0 && track.firstPresentation === lead)
+        repeatedOffsetEnd = Math.max(repeatedOffsetEnd, (track.end + lead) / track.timescale)
     }
     if (complete && fill(field(mvhd), movieEnd)) {
       // mehd is also in movie timescale, when the original file supplies it.
@@ -652,7 +672,17 @@ async function selectTracks(bytes: Mp4Data, selection: Mp4TrackSelection,
           value = width === 8 ? view.getBigUint64(at) : BigInt(view.getUint32(at))
         complete = fill({ at, width, value }, movieEnd)
       }
-      if (complete) writes.push(...durationWrites)
+      if (complete) {
+        writes.push(...durationWrites)
+        // Only an entirely empty initial movie can be retried with zero
+        // durations. Never erase an authored media, track or movie length.
+        const fields = 1 + (tracks.length - removed.size) * 2 + Number(!!mehd)
+        if (emptyMovie && durationWrites.length === fields) {
+          completedDuration = { seconds, headerSeconds: Number(movieEnd) / movieTimescale,
+            ...(repeatedOffsetEnd > seconds && { repeatedOffsetEnd }),
+            fields: durationWrites.map(({ at, width }) => ({ offset: at, width })).sort((a, b) => a.offset - b.offset) }
+        }
+      }
     }
   }
   await cooperate()
@@ -673,6 +703,7 @@ async function selectTracks(bytes: Mp4Data, selection: Mp4TrackSelection,
     bytes.set(encoded, write.at)
   }
   return { audioStreams: audio.length, videoStreams: video.length,
+    ...(completedDuration && { completedDuration }),
     ...(selectedAudio ? { selectedAudioTrackId: selectedAudio.id } : {}),
     ...(selectedVideo ? { selectedVideoTrackId: selectedVideo.id } : {}) }
 }
