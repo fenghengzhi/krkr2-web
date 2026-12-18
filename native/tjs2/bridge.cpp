@@ -693,6 +693,43 @@ static tjs_error readTransitionOption(tTJSVariant& owner, const ttstr& key, tTJS
     return TJS_S_OK;
 }
 
+// KAGParser::Restore reads a return frame through its original closure. It
+// reuses a single variant across the thirteen PropGet calls in a frame.
+// A missing Dictionary key writes void, whereas an absent class member or
+// write-only property can leave the previous value in place. The conversions
+// must also precede the next getter, which can reenter the running game.
+static tjs_error readKagCallFrame(const tTJSVariant& source, tTJSVariant* result) {
+    const auto frame = source.AsObjectClosureNoAddRef();
+    if(!frame.Object) return TJS_E_INVALIDOBJECT;
+    enum class Kind { Text, Integer, Boolean };
+    static constexpr struct { const tjs_char* name; Kind kind; } fields[] = {
+        {u"storage", Kind::Text}, {u"label", Kind::Text}, {u"offset", Kind::Integer},
+        {u"orgLineStr", Kind::Text}, {u"lineBuffer", Kind::Text}, {u"pos", Kind::Integer},
+        {u"lineBufferUsing", Kind::Boolean}, {u"macroArgStackBase", Kind::Integer},
+        {u"macroArgStackDepth", Kind::Integer}, {u"ExcludeLevel", Kind::Integer},
+        {u"IfLevel", Kind::Integer}, {u"ExcludeLevelStack", Kind::Text},
+        {u"IfLevelExecutedStack", Kind::Text},
+    };
+    krkr::NativeOwner<iTJSDispatch2> output(TJSCreateDictionaryObject());
+    tTJSVariant value;
+    for(const auto& field : fields) {
+        const auto status = frame.PropGet(0, field.name, nullptr, &value, nullptr);
+        if(TJS_FAILED(status) && status != TJS_E_MEMBERNOTFOUND && status != TJS_E_ACCESSDENYED)
+            return status;
+        tTJSVariant converted;
+        switch(field.kind) {
+            case Kind::Text: converted = ttstr(value); break;
+            case Kind::Integer: converted = static_cast<tjs_int>(value); break;
+            case Kind::Boolean: converted = static_cast<tjs_int>(static_cast<bool>(value)); break;
+        }
+        const auto written = output->PropSet(TJS_MEMBERENSURE | TJS_IGNOREPROP, field.name, nullptr,
+                                             &converted, output.get());
+        if(TJS_FAILED(written)) return written;
+    }
+    if(result) *result = tTJSVariant(output.get(), output.get());
+    return TJS_S_OK;
+}
+
 class HostFunction final : public tTJSDispatch {
     Vm* vm;
 public:
@@ -704,6 +741,10 @@ public:
         if(count < 1) return TJS_E_BADPARAMCOUNT;
         ttstr name(*args[0]);
         if(count == 3 && immediateInteger(vm, name, *args[1], *args[2], result)) return TJS_S_OK;
+        if(name == u"KAG.readCallFrame") {
+            if(count != 2) return TJS_E_BADPARAMCOUNT;
+            return readKagCallFrame(*args[1], result);
+        }
         if(name == u"KAG.readBookmarkField") {
             if(count != 3) return TJS_E_BADPARAMCOUNT;
             auto* bookmark = args[1]->AsObjectNoAddRef();
@@ -719,6 +760,11 @@ public:
             // A getter can reenter the parser or throw on this same TJS stack.
             tTJSVariant value;
             bookmark->PropGet(0, key.c_str(), nullptr, &value, bookmark);
+            // Only parser control fields use native tjs_int. Story flags
+            // inside the actual parameter dictionaries stay 64-bit.
+            if(value.Type() != tvtVoid && (key == u"macroArgStackDepth" || key == u"macroArgStackBase" ||
+               key == u"ExcludeLevel" || key == u"IfLevel"))
+                value = static_cast<tjs_int>(value);
             if(result) *result = value;
             return TJS_S_OK;
         }

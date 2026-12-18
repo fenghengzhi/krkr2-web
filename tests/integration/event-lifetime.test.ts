@@ -529,6 +529,8 @@ function createOwner(){global.owner=new EventOwner();}
           assert.equal(session.snapshot().state, 'stopped')
           assert.equal(session.snapshot().handles, 0)
           assert.deepEqual(session.inspectOwnership(), {
+            kagParsers: 0,
+            kagOperations: 0,
             eventReceipts: 0,
             eventCheckpoints: 0,
             modalScopes: 0,

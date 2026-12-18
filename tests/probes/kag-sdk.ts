@@ -13,7 +13,7 @@ const sha = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('he
 const read = (name: string) => readFileSync(resolve(game, name))
 const save = (name: string, value: unknown) => writeFileSync(resolve(output, name), JSON.stringify(value, null, 2) + '\n')
 const nativeFile = 'native-bookmark.tjs'
-const routes = ['flags-east', 'flags-west']
+const routes = ['flags-east', 'flags-west', 'return-frame-ticket']
 const controlsFile = 'kag-controls.tjs'
 const controlsSource = kagControlSource + '\n' + releaseSource
 const releaseFile = 'dictionary-release.txt'
@@ -116,7 +116,7 @@ if (process.argv[2] === 'prepare') {
   const cleanup: string[] = [], failures: { mode: string; error: string }[] = []
   for (const mode of ['source', 'bytecode']) {
     const entries = Object.fromEntries(Object.keys(kagFiles).map((name) => [name, read(name)]))
-    // Mount original files separately from the ones flagObserve writes.
+    // Keep original files separate from bookmarks created by the Web VM.
     for (const id of routes) {
       if (!native.routeHashes[id]) continue
       const bytes = read(id + '.tjs')
@@ -140,7 +140,8 @@ if (process.argv[2] === 'prepare') {
         const file = 'stock-' + route + '.tjs', original = native.results.find(row => row.id === route)?.found
         try {
           assert(entries[file], 'Missing original bookmark ' + file)
-          const value = await session.evaluate(`flagLoad("${file}")`)
+          const restore = route === 'return-frame-ticket' ? 'tripImport' : 'flagLoad'
+          const value = await session.evaluate(`${restore}("${file}")`)
           results.push({ mode, id: 'import-' + route, original, observed: value, expected: kagExpected[route],
             matched: original?.length === 1 && original[0] === value && value === kagExpected[route] })
         } catch (error) {

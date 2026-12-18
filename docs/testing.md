@@ -2,6 +2,8 @@
 
 本项目的测试和可执行验证探测统一在 GitHub 托管 runner 上运行。本地只进行开发与代码检查，不运行 Node 测试、Playwright、专项探测或 `npm run check`，也不使用本机 self-hosted runner。
 
+第 262 批对照 Windows 原版、Web 源码和字节码的两层剧本返回，检查菜单关闭、退出重试、读取中停机和解析器名额。浏览器另核对 XP3 重开后的三幕画面、原版书签与 64 位票号。[262 验收和第 243 批浏览器汇总](decisions/262-kag-return-frames-and-reader-lifetime.md)
+
 第 261 批在 `game-lettering-and-openings.tap` 检查回零和迟到的画面回调。在 `video-host-ownership` 复查三种显示模式、暂停换配音与取消，在 `video-cd-observations` 检查首幅通知、返回时钟、三段音调和后续章节。双语 MPEG 和交错 MP4 另记录实际读图。[261 验收和第 243 批现场](decisions/261-cutscene-rewind-and-language.md)
 
 第 260 批验证跨线程传递的 MP4 索引、完整选轨结果与资源归还，复查原始光盘、ZIP、HTTP 和游戏库中的大影片。临时存储覆盖文件合并时取消、二进制分块损坏与额度恢复。另检查重建后的解码器在静音播放中再次注册画面回调。[260 验收和第 243 批分组记录](decisions/260-large-cutscene-storage-and-selection.md)

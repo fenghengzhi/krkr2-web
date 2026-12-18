@@ -5,10 +5,11 @@ export const kagClass = String.raw`
 class KAGParser {
   var __kagId, __kagMacros, __kagParams, __kagParamNames, __kagParamDepth=0, __kagTag, __kagTagList;
   function KAGParser() {
-    __kagId = __host("KAG.create");
+    if(__kagId!==void)return;
+    __kagId = __host("KAG.create",this);
     __kagMacros = %[]; __kagParams = []; __kagParamNames = []; __kagTag = %[]; __kagTagList = [];
   }
-  function finalize() { __host("KAG.destroy", __kagId); }
+  function finalize() {}
   function __kagResolveTag(value, references, bindings=void) {
     if(references===void || !references.count || bindings===void)return value;
     for(var i=0;i<bindings.count;i++){
@@ -58,9 +59,10 @@ class KAGParser {
   function __kagRun(method, argument=void, restoring=void) {
     // These are ordinary VM-owned variants scoped to this invocation. Nested
     // parser calls have separate tables; no reference becomes a host handle.
-    var references=void,savedParams=void,savedFrames=void;
-    var operation = method=="getNextTag" ? __host("KAG.step",__kagId,0) :
-      __host("KAG.begin", __kagId, method, argument);
+    // The callback may invalidate its receiver before cancellation runs.
+    var parserId=__kagId,references=void,savedParams=void,savedFrames=void;
+    var operation = method=="getNextTag" ? __host("KAG.step",parserId,0) :
+      __host("KAG.begin", parserId, method, argument);
     if(typeof operation=="Integer") {
       // A literal is only a candidate until the preceding tag is released.
       // Destructors run here, on the original TJS stack. A changed cursor
@@ -68,11 +70,11 @@ class KAGParser {
       var clearing = operation;
       try {
         (Dictionary.clear incontextof __kagTag)();__kagTagList.clear();
-        operation = __host("KAG.step",__kagId,clearing);
+        operation = global.__host("KAG.step",parserId,clearing);
         if(typeof operation=="Integer")
           return %[tagname:"ch",text:$operation,taglist:["tagname","text"]];
       } catch(error) {
-        __host("KAG.cancel",__kagId,clearing);
+        global.__host("KAG.cancel",parserId,clearing);
         throw error;
       }
     }
@@ -158,16 +160,11 @@ class KAGParser {
               if(savedFrames===null || typeof savedFrames!="Object")throw new Exception("Malformed KAG call stack");
               var frameCount=savedFrames.count;
               if(frameCount===void)throw new Exception("Malformed KAG call stack");
-              result=int(frameCount);
+              result=int(frameCount) & 0xffffffff;
             }
             break;
           case "restoreCallFrame":
-            var f=savedFrames[a[0]];
-            result=%[storage:string(f.storage),label:string(f.label),offset:int(f.offset),orgLineStr:string(f.orgLineStr),
-              lineBuffer:string(f.lineBuffer),pos:int(f.pos),lineBufferUsing:!!f.lineBufferUsing,
-              macroArgStackBase:int(f.macroArgStackBase),macroArgStackDepth:int(f.macroArgStackDepth),
-              ExcludeLevel:int(f.ExcludeLevel),IfLevel:int(f.IfLevel),ExcludeLevelStack:string(f.ExcludeLevelStack),
-              IfLevelExecutedStack:string(f.IfLevelExecutedStack)];
+            result=__host("KAG.readCallFrame",savedFrames[a[0]]);
             break;
           case "restoreField":
             var field=a[0],value=__host("KAG.readBookmarkField",restoring,field);
@@ -177,9 +174,9 @@ class KAGParser {
           case "yield": break;
           default: throw new Exception("Unknown KAG effect: " + operation.kind);
         }
-        operation = __host("KAG.resume", __kagId, token, result);
+        operation = global.__host("KAG.resume", parserId, token, result);
       } catch(error) {
-        __host("KAG.cancel", __kagId, token);
+        global.__host("KAG.cancel", parserId, token);
         throw error;
       }
     }
@@ -239,7 +236,7 @@ class KAGParser {
       if(__kagParams.count)__host("KAG.malformedSave",__kagId);
       shape.macroArgStackDepth=0;
     }else{
-      var count=args.count;
+      var count=int(args.count) & 0xffffffff;
       if(count>4096)throw new Exception("Malformed KAG macro depth");
       __kagClearParams();
       shape.macroArgStackDepth=__host("KAG.readBookmarkField",data,"macroArgStackDepth");

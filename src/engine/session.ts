@@ -4164,6 +4164,8 @@ export class EngineSession {
     }
   }
   inspectOwnership(): {
+    kagParsers: number
+    kagOperations: number
     eventReceipts: number
     eventCheckpoints: number
     modalScopes: number
@@ -4190,6 +4192,8 @@ export class EngineSession {
   } {
     const runtime = this.runtime?.inspect()
     return {
+      kagParsers: this.kag.count,
+      kagOperations: this.kag.pending,
       eventReceipts: this.eventReceipts.size,
       eventCheckpoints: this.checkpoints.size,
       modalScopes: this.modalLoop?.depth ?? 0,
@@ -4842,6 +4846,10 @@ export class EngineSession {
       }
       this.presentInputViews()
       return { kind: 'value', value: undefined }
+    }
+    if (operation === 'KAG.create') {
+      if (!isScriptObject(args[0])) throw new Error('Expected KAGParser instance')
+      return { kind: 'value', value: this.kag.create(args[0], this.runtime!) }
     }
     if (operation.startsWith('KAG.'))
       return { kind: 'value', value: await this.kag.host(operation, args, context) }

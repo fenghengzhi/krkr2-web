@@ -4,13 +4,24 @@ import { TjsError } from '../system/tjs-error.ts'
 import { TvpError } from '../system/tvp-error.ts'
 import { ExecutionCancelled } from '../scheduler/control.ts'
 import { fromScript, integer, record, string, tagReferences, toScript, type Data } from './data.ts'
-import { isScriptObject, type HostContext, type ScriptValue } from '../script/runtime.ts'
+import {
+  isScriptObject,
+  type HostContext,
+  type HostObjectLifetime,
+  type ScriptObject,
+  type ScriptValue,
+  type ScriptWeakObject,
+} from '../script/runtime.ts'
 
 export class KagService {
   private nextId = 1
   private nextToken = 1
-  private parsers = new Map<number, KagParser>()
-  private tasks = new Map<number, { parser: number; task: Task; returnsTag: boolean; clearingText?: boolean }>()
+  private readonly parsers = new Map<number, {
+    parser: KagParser
+    lifetime: HostObjectLifetime
+    owner: ScriptWeakObject
+  }>()
+  private readonly tasks = new Map<number, { parser: number; task: Task; returnsTag: boolean; clearingText?: boolean }>()
   private readonly scenarios = new Map<string, Scenario>()
   private readonly scenarioReads = new Map<string, Promise<Scenario>>()
   constructor(
@@ -18,8 +29,28 @@ export class KagService {
     private readonly log: (text: string) => void,
     private readonly archiveDelimiter: () => string = () => '>',
   ) {}
+  get count(): number { return this.parsers.size }
+  get pending(): number { return this.tasks.size }
+  create(owner: ScriptObject, lifetime: HostObjectLifetime): bigint {
+    if (this.parsers.size >= 256) throw new Error('KAG parser instance budget exceeded')
+    const id = this.nextId++, parser = new KagParser(this.archiveDelimiter())
+    // The script's finalize method can be replaced, omitted or retried.
+    // Drop host state only after actual invalidation or destruction, without
+    // holding a strong reference or dispatching script from this callback.
+    const weak = lifetime.observe(owner, () => {
+      this.parsers.delete(id)
+      for (const [token, task] of this.tasks) if (task.parser === id) this.tasks.delete(token)
+    })
+    try {
+      this.parsers.set(id, { parser, lifetime, owner: weak })
+    } catch (error) {
+      lifetime.unobserve(weak)
+      throw error
+    }
+    return BigInt(id)
+  }
   private parser(id: number): KagParser {
-    const parser = this.parsers.get(id)
+    const parser = this.parsers.get(id)?.parser
     if (!parser) throw new Error('KAGParser has been invalidated')
     return parser
   }
@@ -59,7 +90,7 @@ export class KagService {
     }
   }
   immediateInteger(id: number, key: string | number): number | undefined {
-    const parser = this.parsers.get(id)
+    const parser = this.parsers.get(id)?.parser
     if (!parser) return
     if (typeof key === 'string') {
       const value = this.property(parser, key)
@@ -110,7 +141,7 @@ export class KagService {
     } catch (error) {
       this.tasks.delete(token)
       if (error instanceof TvpError || error instanceof TjsError || error instanceof ExecutionCancelled) throw error
-      const parser = this.parsers.get(id)
+      const parser = this.parsers.get(id)?.parser
       if (!parser) throw error
       throw new Error(
         `${parser.curStorage || 'KAGParser'}:${parser.curLine + 1}:${parser.curPos + 1}: ${error instanceof Error ? error.message : String(error)}`,
@@ -122,26 +153,20 @@ export class KagService {
       const value = args[index]
       return fromScript(isScriptObject(value) ? context.snapshot(value) : value)
     }
-    if (operation === 'KAG.create') {
-      if (this.parsers.size >= 256) throw new Error('KAG parser instance budget exceeded')
-      const id = this.nextId++
-      this.parsers.set(id, new KagParser(this.archiveDelimiter()))
-      return BigInt(id)
+    const id = integer(data(0))
+    if (operation === 'KAG.cancel') {
+      // An effect may itself invalidate the parser and then throw. Cancelling
+      // an already retired task must not mask that original script error.
+      const token = integer(data(1))
+      if (this.tasks.get(token)?.parser === id) this.tasks.delete(token)
+      return
     }
-    const id = integer(data(0)),
-      parser = this.parser(id)
+    const parser = this.parser(id)
     // Older kernels route property helpers through the host. Fall back to
     // ordinary TJS dispatch without snapshotting the live dictionaries.
     if (operation === 'KAG.writeTagProperty' || operation === 'KAG.readMacroProperty') return 0n
-    if (operation === 'KAG.destroy') {
-      this.parsers.delete(id)
-      for (const [token, entry] of this.tasks) if (entry.parser === id) this.tasks.delete(token)
-    } else if (operation === 'KAG.invalidAssign') throw new TvpError('TVPKAGSpecifyKAGParser')
+    if (operation === 'KAG.invalidAssign') throw new TvpError('TVPKAGSpecifyKAGParser')
     else if (operation === 'KAG.malformedSave') parser.restoreMissingArgs()
-    else if (operation === 'KAG.cancel') {
-      const token = integer(data(1))
-      if (this.tasks.get(token)?.parser === id) this.tasks.delete(token)
-    }
     else if (operation === 'KAG.resume') return this.advance(id, integer(data(1)), data(2))
     else if (operation === 'KAG.get') {
       return toScript(this.property(parser, string(data(1))))
@@ -202,6 +227,7 @@ export class KagService {
   clear(): void {
     this.compact()
     this.tasks.clear()
+    for (const { owner, lifetime } of this.parsers.values()) lifetime.unobserve(owner)
     this.parsers.clear()
   }
 }

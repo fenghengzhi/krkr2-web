@@ -1384,7 +1384,8 @@ jobs:
           KRKR_TEXT_VARIANT: jspi
         run: |
           node --experimental-wasm-jspi --import tsx --test --test-concurrency=2 --test-reporter=tap \
-            tests/conformance/immediate-integer.test.ts tests/integration/kag-text-units.test.ts | tee out/ci/game-text-units-jspi.tap
+            tests/conformance/immediate-integer.test.ts tests/integration/kag-text-units.test.ts \
+            tests/integration/kag-return-lifetime.test.ts | tee out/ci/game-text-units-jspi.tap
       - name: Check resampled chapter glyphs and opening clocks after silent video warmup
         if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
         run: |
@@ -1484,7 +1485,8 @@ jobs:
             tests/conformance/menu-actions.test.ts tests/integration/menu-lifetime.test.ts \
             tests/integration/dictionary-release.test.ts \
             tests/integration/kag-eof.test.ts tests/integration/kag-live-tags.test.ts \
-            tests/integration/kag-condition-stack.test.ts | tee out/ci/game-register-lifetime.tap
+            tests/integration/kag-condition-stack.test.ts \
+            tests/integration/kag-return-lifetime.test.ts | tee out/ci/game-register-lifetime.tap
       - name: Reopen compressed releases and exercise chapter, input and media changes
         if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
         run: |
@@ -2545,7 +2547,7 @@ jobs:
         env:
           KRKR_KAG_SDK_IMPORT: '1'
           PLAYWRIGHT_JSON_OUTPUT_NAME: out/verification/kag-bookmark-browser/results.json
-        run: npx playwright test tests/browser/kag-macro-bookmark.spec.ts --project=chromium --output=out/verification/kag-bookmark-browser --reporter=list,json
+        run: npx playwright test tests/browser/kag-macro-bookmark.spec.ts tests/browser/kag-return-frames.spec.ts --project=chromium --output=out/verification/kag-bookmark-browser --reporter=list,json
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         if: always()
         with:
