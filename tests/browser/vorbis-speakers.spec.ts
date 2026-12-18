@@ -1,22 +1,11 @@
 import { expect, test } from '@playwright/test'
 import { evaluate } from '../helpers/browser-expression.ts'
 import { pointerPixel } from '../helpers/pointer-pixel.ts'
-import { loadVorbisSpeakers, vorbisSpeakerCases, vorbisSpeakerFiles, vorbisSpeakerSource,
+import { vorbisAmplitude as amplitude, loadVorbisSpeakers, vorbisSpeakerCases, vorbisSpeakerFiles, vorbisSpeakerSource,
   type VorbisSpeakerCase } from '../helpers/vorbis-speakers.ts'
 import { observeNativePhaseMixer, openPhaseCapture, closePhaseCapture, beginPhaseCapture,
   endPhaseCapture, attachPhaseCapture, nativePhasePosition,
   type CapturedPhaseAudio } from '../helpers/web-phase-vocoder.ts'
-
-// Compare tone amplitudes without requiring decoder phase alignment. The input is the
-// separately decoded FFmpeg stereo file, never the production mixer output.
-function amplitude(samples: ArrayLike<number>, rate: number, frequency: number): number {
-  let real = 0, imaginary = 0
-  for (let at = 0; at < samples.length; at++) {
-    const angle = 2 * Math.PI * frequency * at / rate, value = samples[at]!
-    real += value * Math.cos(angle); imaginary += value * Math.sin(angle)
-  }
-  return 2 * Math.hypot(real, imaginary) / samples.length
-}
 
 for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
   test(`${backend}/${binary ? 'bytecode' : 'source'}: real surround Ogg music keeps rear, side and center speakers through game pause and SLI seek`, async ({ page }, info) => {

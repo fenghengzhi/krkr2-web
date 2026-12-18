@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { mkdirSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { decodePortableAudio } from '../../src/backends/audio/decode.ts'
 import { openPortablePcmSource } from '../../src/backends/audio/pcm-source.ts'
 import { longVorbisBytes, longVorbisRate as rate, longVorbisSamples as samples } from '../helpers/long-vorbis.ts'
@@ -61,6 +61,32 @@ test('sparse Vorbis seeks preserve chained-link origins and the exact EOS-to-nex
     const crossing = await source.read(samples - 31, 103)
     crossing.forEach((plane, channel) => assert.deepEqual([...plane], [...expected[channel]!.slice(-31), ...expected[channel]!.slice(0, 72)]))
     same(await source.read(48 * rate + 13, 4097), expected, 48 * rate + 13, 4097)
+  } finally { await source.close() }
+})
+
+test('a 44.1 kHz intro changes the global seek offset without defeating sparse 48 kHz page seeks', { timeout: 120000 }, async () => {
+  const intro = readFileSync(new URL('../fixtures/audio/tone.ogg', import.meta.url))
+  const song = longVorbisBytes(), expected = await baseline(song)
+  const bytes = Buffer.concat([intro, song, intro]), reads: Array<[number, number]> = []
+  const source = await openPortablePcmSource({ size: bytes.length, async read(at, count) {
+    reads.push([at, count]); return bytes.subarray(at, at + count)
+  } })
+  assert(source)
+  try {
+    assert.equal(source.info.sampleCount, samples + 24000)
+    const end = await source.read(samples + 12000, 12000)
+    for (const at of [85 * rate + 51, 4 * rate + 7, 80 * rate + 11]) {
+      reads.length = 0
+      same(await source.read(12000 + at, 4097), expected, at, 4097)
+      assert(reads.every(([at, count]) => at >= intro.length && at + count <= intro.length + song.length))
+      assert(reads.reduce((sum, [, count]) => sum + count, 0) < song.length / 4)
+    }
+    assert.deepEqual(await source.read(0, 12000), end)
+    const crossing = await source.read(samples + 11993, 41)
+    for (const [channel, plane] of crossing.entries()) {
+      assert.deepEqual(plane.slice(0, 7), expected[channel]!.slice(-7))
+      assert.deepEqual(plane.slice(7), end[channel]!.slice(0, 34))
+    }
   } finally { await source.close() }
 })
 

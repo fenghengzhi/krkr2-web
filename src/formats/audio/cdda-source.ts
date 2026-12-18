@@ -4,6 +4,7 @@ import { emptyLoops } from '../../engine/ports/audio.ts'
 import { pcmSpeakerMix, type StereoSpeakerMix } from '../../engine/media/wave-speaker-mask.ts'
 import { OwnedPcmSource, PcmSourceContext, pcmSourceLimits, type PcmSource, type PcmSourceOptions } from './pcm-source.ts'
 import { cdRate, CddaRateConverter } from './cdda-rate.ts'
+import { mixBlockFrames, stereoPlanes } from './pcm-mix.ts'
 
 type OpenEncoded = (source: ByteSource, options?: PcmSourceOptions) => Promise<PcmSource | undefined>
 interface Segment {
@@ -26,21 +27,6 @@ function trackLayout(segments: Segment[], fallback: PcmSource) {
     part.stereoMix = pcmSpeakerMix(info.channels, info.speakerMask)
   }
   return { channels: 2 }
-}
-
-// Two scratch planes, at most 128 KiB. Keep the accumulator unrounded
-// until the de-emphasis filter (if any) has processed the stereo timeline.
-const mixBlockFrames = 8192
-function stereoPlanes(planes: Float32Array[], mix: StereoSpeakerMix, frames: number) {
-  const left = new Float64Array(frames), right = new Float64Array(frames)
-  for (let channel = 0; channel < mix.length; channel++) {
-    const [l, r] = mix[channel]!, source = planes[channel]!
-    for (let i = 0; i < frames; i++) {
-      left[i] += source[i]! * l
-      right[i] += source[i]! * r
-    }
-  }
-  return [left, right]
 }
 
 /** Fit the 50/15 µs CD playback curve |(1+s·15µs)/(1+s·50µs)| at

@@ -1,7 +1,11 @@
 import CodecParser, { type OggPage } from 'codec-parser'
 import type { OggVorbisDecoder } from '@wasm-audio-decoders/ogg-vorbis'
 import { emptyLoops } from '../../engine/ports/audio.ts'
+import { pcmSpeakerMix } from '../../engine/media/wave-speaker-mask.ts'
 import { audioTag, audioView, OwnedPcmSource, PcmSourceContext, pcmSourceLimits, type PcmSource } from './pcm-source.ts'
+import { PcmRateConverter } from './pcm-rate.ts'
+import { mixBlockFrames, stereoPlanes } from './pcm-mix.ts'
+import { vorbisClock, type VorbisSpan } from './vorbis-clock.ts'
 import { vorbisLayout } from './vorbis-layout.ts'
 
 interface PageHeader {
@@ -9,7 +13,7 @@ interface PageHeader {
   granule: bigint; laces: Uint8Array
 }
 interface VorbisLink {
-  start: number; end: number; serial: number; position: number; samples: number
+  start: number; end: number; serial: number; samples: number
   channels: number; rate: number; origin: number; skip: number
   headerEnd: number; seekPoints: VorbisSeekPoint[]
 }
@@ -86,8 +90,6 @@ async function scanLinks(context: PcmSourceContext): Promise<VorbisLink[] | unde
             if (header.getUint32(7, true) !== 0 || !(prefix[29]! & 1) || channels < 1 || channels > 8 ||
                 rate < 1000 || rate > 384000 || small < 6 || large > 13 || small > large)
               throw new Error('Unsupported Vorbis stream format')
-            if (links.length && (rate !== links[0]!.rate || channels !== links[0]!.channels))
-              throw new Error('Chained Vorbis streams must preserve sample rate and channels')
           } else if (packetLength < (packet === 1 ? 16 : 8)) throw new Error('Truncated Vorbis setup header')
         }
         packet++
@@ -125,7 +127,7 @@ async function scanLinks(context: PcmSourceContext): Promise<VorbisLink[] | unde
             page.granule > BigInt(Number.MAX_SAFE_INTEGER))
           throw new Error('Invalid Vorbis end-of-stream position')
         const samples = Number(page.granule)
-        links.push({ start, end: at, serial, position: 0, samples, rate, channels, origin: 0, skip: 0, headerEnd, seekPoints })
+        links.push({ start, end: at, serial, samples, rate, channels, origin: 0, skip: 0, headerEnd, seekPoints })
         ended = true
         break
       }
@@ -192,15 +194,11 @@ async function* parsedPages(context: PcmSourceContext, link: VorbisLink, seek?: 
 export async function openVorbisPcmSource(context: PcmSourceContext): Promise<PcmSource | undefined> {
   const links = await scanLinks(context)
   if (!links) return
-  let position = 0
   for (const link of links) {
     const offset = await initialOffset(context, link)
     link.origin = Math.max(0, offset)
     link.skip = Math.max(0, -offset)
     link.samples -= link.origin
-    if (link.samples > Number.MAX_SAFE_INTEGER - position) throw new Error('Vorbis duration exceeds the sample range')
-    link.position = position
-    position += link.samples
   }
   return new VorbisPcmSource(context, links)
 }
@@ -258,11 +256,16 @@ class VorbisPcmSource extends OwnedPcmSource {
   private blocks?: AsyncGenerator<DecodedBlock>
   private block?: DecodedBlock
   private linkIndex = -1
+  private readonly spans: VorbisSpan[]
+  private converter?: { index: number; reader: PcmRateConverter }
   constructor(context: PcmSourceContext, private readonly links: VorbisLink[]) {
-    const first = links[0]!, last = links[links.length - 1]!, { speakerMask } = vorbisLayout(first.channels)
-    super({ sampleRate: first.rate, sampleCount: last.position + last.samples,
-      channels: first.channels, bits: 16, loops: emptyLoops(),
+    const clock = vorbisClock(links), first = links.find(link => link.samples)!
+    const channels = links.some(link => link.samples && link.channels !== first.channels) ? 2 : first.channels
+    const { speakerMask } = vorbisLayout(channels)
+    super({ sampleRate: clock.rate, sampleCount: clock.samples,
+      channels, bits: 16, loops: emptyLoops(),
       ...(speakerMask === undefined ? {} : { speakerMask }) }, context)
+    this.spans = clock.spans
   }
 
   /** Vorbis I 4.3.8/A.2 permits restart at a complete packet after setup.
@@ -351,37 +354,83 @@ class VorbisPcmSource extends OwnedPcmSource {
     this.blocks = undefined; this.block = undefined; this.linkIndex = index
     if (index >= 0) this.blocks = this.decodeLink(this.links[index]!, seek)
   }
-  protected async readFrames(position: number, frames: number): Promise<Float32Array[]> {
-    const result = Array.from({ length: this.info.channels }, () => new Float32Array(frames))
-    try {
-      for (let written = 0; written < frames;) {
-        const absolute = position + written,
-          index = this.links.findIndex((link) => absolute >= link.position && absolute < link.position + link.samples),
-          link = this.links[index]!
-        if (index < 0) throw new Error('Vorbis sample is outside all logical streams')
-        const wanted = absolute - link.position, seek = this.seekPoint(link, wanted)
-        if (index !== this.linkIndex || (this.block && (wanted < this.block.position ||
-            (seek && seek.granule - link.origin > this.block.position + this.block.data[0]!.length))))
-          await this.resetLink(index, seek)
-        while (!this.block || wanted >= this.block.position + this.block.data[0]!.length) {
-          const next = await this.blocks!.next()
-          if (next.done) throw new Error('Vorbis decoded length disagrees with its end position')
-          this.block = next.value
-        }
-        const offset = wanted - this.block.position,
-          count = Math.min(frames - written, this.block.data[0]!.length - offset)
-        for (let channel = 0; channel < result.length; channel++)
-          result[channel]!.set(this.block.data[channel]!.subarray(offset, offset + count), written)
-        written += count
-        if (wanted + count === link.samples) {
-          // Consume and validate the final packets/checksum even when all their
-          // output is EOS padding. No full trailing-page PCM is retained.
-          while (!(await this.blocks!.next()).done) { /* bounded discard */ }
-          await this.resetLink(-1)
-        }
+  // Page positions are native to one logical stream. The rate converter
+  // borrows this method directly so it never waits on its own read queue.
+  private async readLink(index: number, position: number, frames: number): Promise<Float32Array[]> {
+    const link = this.links[index]!
+    if (position < 0 || frames < 1 || frames > pcmSourceLimits.readFrames || position > link.samples - frames)
+      throw new Error('Vorbis sample is outside its logical stream')
+    const result = Array.from({ length: link.channels }, () => new Float32Array(frames))
+    const seek = this.seekPoint(link, position)
+    if (index !== this.linkIndex || (this.block && (position < this.block.position ||
+        (seek && seek.granule - link.origin > this.block.position + this.block.data[0]!.length))))
+      await this.resetLink(index, seek)
+    for (let written = 0; written < frames;) {
+      const wanted = position + written
+      while (!this.block || wanted >= this.block.position + this.block.data[0]!.length) {
+        const next = await this.blocks!.next()
+        if (next.done) throw new Error('Vorbis decoded length disagrees with its end position')
+        this.block = next.value
       }
-      return result
-    } catch (error) { await this.resetLink(-1); throw error }
+      const offset = wanted - this.block.position
+      if (offset < 0) throw new Error('Vorbis seek skipped the requested sample')
+      const count = Math.min(frames - written, this.block.data[0]!.length - offset)
+      for (let channel = 0; channel < result.length; channel++)
+        result[channel]!.set(this.block.data[channel]!.subarray(offset, offset + count), written)
+      written += count
+    }
+    if (position + frames === link.samples) {
+      // Check trailing pages even if every sample in them is EOS padding.
+      while (!(await this.blocks!.next()).done) { /* bounded discard */ }
+      await this.resetLink(-1)
+    }
+    return result
   }
-  protected async dispose(): Promise<void> { await this.resetLink(-1) }
+
+  protected async readFrames(position: number, frames: number): Promise<Float32Array[]> {
+    try {
+      if (this.links.length === 1) return await this.readLink(0, position, frames)
+      const result = Array.from({ length: this.info.channels }, () => new Float32Array(frames))
+      let written = 0
+      for (const [index, span] of this.spans.entries()) {
+        const start = position + written - span.position
+        if (start >= span.count) continue
+        if (start < 0) throw new Error('Gap in Vorbis sample timeline')
+        const link = this.links[index]!
+        if (this.converter?.index !== index) {
+          // Only retain one filter cache. Neither overlap nor edge padding
+          // may pick up input from another independently encoded stream.
+          this.converter = undefined
+          if (link.rate !== this.info.sampleRate || span.phase) {
+            const input = { info: { channels: link.channels, sampleRate: link.rate },
+              read: (at: number, count: number) => this.readLink(index, at, count) }
+            this.converter = { index, reader: new PcmRateConverter(input, 0, link.samples, this.info.sampleRate, span.phase) }
+          }
+        }
+        const mix = link.channels === this.info.channels ? undefined :
+          pcmSpeakerMix(link.channels, vorbisLayout(link.channels).speakerMask)
+        const length = Math.min(frames - written, span.count - start)
+        for (let at = 0; at < length;) {
+          const count = Math.min(length - at, mixBlockFrames)
+          const input = this.converter ? await this.converter.reader.read(start + at, count, this.context)
+            : await this.readLink(index, start + at, count)
+          const planes = mix ? stereoPlanes(input, mix, count) : input
+          for (let channel = 0; channel < result.length; channel++)
+            result[channel]!.set(planes[planes.length === 1 ? 0 : channel]!, written + at)
+          at += count
+        }
+        written += length
+        if (written === frames) return result
+      }
+      throw new Error('Vorbis sample is outside all logical streams')
+    } catch (error) {
+      this.converter = undefined
+      await this.resetLink(-1)
+      throw error
+    }
+  }
+  protected override async dispose(): Promise<void> {
+    this.converter = undefined
+    await this.resetLink(-1)
+  }
 }

@@ -19,12 +19,13 @@ const rate = 48000, samples = rate * 2, frequencies = { FL: 375, FR: 750, FC: 11
   report = { schema: 1, complete: false, rate, samples, frequencies, inputAmplitude: .12, fixtures, commands,
     scope: 'Vorbis I mapping 0 speaker identity. FFmpeg independently decodes canonical planes and explicitly applies the existing Web stereo coefficients; not a physical Windows driver comparison.' },
   save = () => writeFileSync(resolve(directory, 'reference.json'), JSON.stringify(report, null, 2) + '\n'),
-  run = (program, args) => {
-    commands.push({ program, args }); save()
+  recorder = (log, flush) => (program, args) => {
+    log.push({ program, args }); flush()
     return execFileSync(program, args, { timeout: 120000, maxBuffer: 8 * 1024 * 1024 })
   }, asset = (file) => { const bytes = readFileSync(resolve(directory, file)); return { file, bytes: bytes.length, sha256: hash(bytes) } }
 save()
 try {
+  const run = recorder(commands, save)
   report.ffmpeg = run('ffmpeg', ['-version']).toString()
   for (const definition of definitions) {
     const file = `${definition.name}.ogg`, input = definition.speakers.map((speaker) => `.12*sin(2*PI*${frequencies[speaker]}*t)`).join('|')
@@ -82,4 +83,46 @@ try {
 } catch (error) {
   report.failure = String(error?.stack ?? error); save()
   writeFileSync(resolve(directory, 'failure.txt'), report.failure + '\n'); throw error
+}
+
+// Keep finished speaker observations usable on a later chain failure.
+const links = [], chain = { schema: 1, complete: false, rate, samples: 4 * rate, links, surround: 'five',
+  ffmpeg: report.ffmpeg, commands: [] }
+const saveChain = () => writeFileSync(resolve(directory, 'chain.json'), JSON.stringify(chain, null, 2) + '\n')
+saveChain()
+try {
+  const run = recorder(chain.commands, saveChain)
+  // Decode links separately. A demuxer which fixes its format at the
+  // first identification page cannot act as an oracle for a chain.
+  for (const [name, frequency, tones] of [['mono', 32000, [500]], ['stereo', 44100, [750, 1250]]]) {
+    const file = `chain-${name}.ogg`, pcm = `chain-${name}.f32`, input = resolve(directory, file),
+      signal = tones.map(hz => `0.18*sin(2*PI*${hz}*t)`).join('|')
+    run('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-y', '-f', 'lavfi', '-i',
+      `aevalsrc=${signal}:s=${frequency}:d=1:c=${name}`, '-c:a', 'libvorbis', '-q:a', '7', '-page_duration', '200000', input])
+    const { streams, frames } = JSON.parse(run('ffprobe', ['-v', 'error', '-show_streams', '-show_frames',
+      '-show_entries', 'stream=codec_name,sample_rate,time_base,duration_ts,channels:frame=pts,nb_samples', '-of', 'json', input]).toString())
+    const stream = streams[0], first = Number(frames[0]?.pts)
+    if (streams.length !== 1 || stream.codec_name !== 'vorbis' || Number(stream.sample_rate) !== frequency ||
+        stream.time_base !== `1/${frequency}` || Number(stream.duration_ts) !== frequency || stream.channels !== tones.length ||
+        !Number.isInteger(first) || first < 0 || first > frequency / 40)
+      throw new Error(`Unexpected ${name} Vorbis link timing`)
+    let end = first
+    for (const frame of frames) {
+      if (Number(frame.pts) !== end || !(frame.nb_samples > 0)) throw new Error('Unexpected Vorbis link discontinuity')
+      end += Number(frame.nb_samples)
+    }
+    if (end !== frequency) throw new Error('Vorbis link did not decode to the declared endpoint')
+    run('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-y', '-i', input, '-af', `aresample=${rate}:first_pts=0`,
+      '-c:a', 'pcm_f32le', '-f', 'f32le', resolve(directory, pcm)])
+    const reference = asset(pcm)
+    if (Math.abs(reference.bytes / (tones.length * 4) - rate) > 1) throw new Error('Unexpected resampled link duration')
+    links.push({ input: asset(file), reference, stream, tones, first, end }); saveChain()
+  }
+  const joined = [...links.map(link => link.input.file), 'five.ogg'].map(file => readFileSync(resolve(directory, file)))
+  writeFileSync(resolve(directory, 'chain.ogg'), Buffer.concat(joined))
+  chain.input = asset('chain.ogg')
+  chain.complete = true; saveChain()
+} catch (error) {
+  chain.failure = String(error?.stack ?? error); saveChain()
+  writeFileSync(resolve(directory, 'chain-failure.txt'), chain.failure + '\n'); throw error
 }

@@ -5,6 +5,8 @@ import CodecParser, { type OggPage } from 'codec-parser'
 import { openPortablePcmSource, pcmSourceLimits, type PcmSource } from '../../src/backends/audio/pcm-source.ts'
 import { decodePortableAudio } from '../../src/backends/audio/decode.ts'
 import { PcmSourceContext } from '../../src/formats/audio/pcm-source.ts'
+import { vorbisClock } from '../../src/formats/audio/vorbis-clock.ts'
+import { encodedSampleRate } from '../../src/formats/audio/encoded-rate.ts'
 import type { ByteSource } from '../../src/engine/ports/storage.ts'
 import { wave } from '../helpers/audio.ts'
 import { extensibleWave } from '../helpers/extensible-wave.ts'
@@ -442,9 +444,79 @@ test('same-format chained Vorbis resets overlap, concatenates exact samples and 
   } finally { await source.close() }
 })
 
-test('format-changing Vorbis chains are rejected instead of silently ignoring the second stream', async () => {
-  const bytes = tone()
-  await assert.rejects(openPortablePcmSource(memory(concat(bytes, nextLink(bytes, 22050)))), /preserve sample rate and channels/)
+test('a slower second Vorbis stream preserves its entire duration and aligned native samples', async () => {
+  const bytes = tone(), slow = nextLink(bytes, 22050), chain = concat(bytes, slow)
+  assert.throws(() => encodedSampleRate(chain), /Chained/, 'a single-rate browser decoder cannot take this stream')
+  const original = await decodePortableAudio(bytes, 'wave'), second = await decodePortableAudio(slow, 'wave'),
+    whole = await decodePortableAudio(chain, 'wave')
+  assert.ok(original?.kind === 'pcm' && second?.kind === 'pcm' && whole?.kind === 'pcm')
+  assert.deepEqual([whole.sampleRate, whole.sampleCount, whole.channels], [44100, 33075, 2])
+  for (const [i, plane] of whole.data.entries()) {
+    assert.deepEqual(plane.slice(0, 11025), original.data[i])
+    assert.deepEqual(plane.slice(11025).filter((_, at) => at % 2 === 0), second.data[i])
+  }
+  const source = await opened(chain)
+  try {
+    assert.equal(source.info.sampleCount, 33075)
+    for (const [at, count] of [[33070, 23], [11012, 90], [11027, 901], [0, 11025]])
+      compareBlock(await source.read(at!, count!), whole.data, at!, count!)
+  } finally { await source.close() }
+})
+
+test('Vorbis clocks round cumulative endpoints once, ignore empty sections and reject unsafe expansion', async () => {
+  const links = Array.from({ length: 255 }, () => ({ rate: 44100, samples: 1 }))
+  const clock = vorbisClock([...links, { rate: 48000, samples: 1 }])
+  assert.equal(clock.samples, Math.ceil(255 * 160 / 147) + 1)
+  for (const [i, span] of clock.spans.entries()) {
+    assert.equal(span.position, Math.ceil(i * 160 / 147))
+    assert.equal(span.position + span.count, i === 255 ? clock.samples : Math.ceil((i + 1) * 160 / 147))
+    assert(span.phase >= 0 && span.phase < 48000)
+  }
+  const empty = { rate: 384000, samples: 0 }
+  assert.equal(vorbisClock([empty, ...links]).rate, 44100)
+  assert.throws(() => vorbisClock([empty]), /no playable/)
+  assert.throws(() => vorbisClock([{ rate: 1000, samples: Number.MAX_SAFE_INTEGER }, { rate: 384000, samples: 1 }]), /sample range/)
+  const odd = vorbisClock([{ rate: 44100, samples: 1 }, { rate: 48000, samples: 1 }])
+  assert(Math.abs(odd.spans[1]!.phase - 48000 * (2 - 160 / 147)) < 1e-9)
+})
+
+test('an edited first Vorbis stream carries its half-frame across the next link and resets phase at the third', async () => {
+  const slow = nextLink(tone(), 32000), fast = nextLink(slow, 48000),
+    first = repagedOrigin(slow, -18), chain = concat(first, slow, fast)
+  const second = await decodePortableAudio(slow, 'wave'), last = await decodePortableAudio(fast, 'wave')
+  assert.ok(second?.kind === 'pcm' && last?.kind === 'pcm')
+  const source = await opened(chain)
+  try {
+    // 11007 * 3/2 = 16510.5. One output sample after the rounded
+    // boundary the filter is exactly on native sample 1, then 3, 5, ...
+    assert.deepEqual([source.info.sampleRate, source.info.sampleCount], [48000, 44073])
+    const result = await source.read(0, 44073)
+    for (const [channel, plane] of result.entries()) {
+      assert.deepEqual(plane.slice(16512, 33048).filter((_, at) => at % 3 === 0),
+        second.data[channel]!.filter((_, at) => at % 2 === 1))
+      assert.deepEqual(plane.slice(33048), last.data[channel])
+    }
+    for (const [at, count] of [[33040, 127], [16510, 1], [16511, 215], [17389, 4097], [16504, 40]])
+      compareBlock(await source.read(at!, count!), result, at!, count!)
+  } finally { await source.close() }
+})
+
+test('a Vorbis format switch still rejects unsupported rates, interleaving, mixed codecs, corruption and excess decoded size', async () => {
+  const bytes = tone(), next = nextLink(bytes, 22050), last = oggPages(bytes).at(-1)!
+  for (const rate of [999, 384001])
+    await assert.rejects(openPortablePcmSource(memory(concat(bytes, nextLink(bytes, rate)))), /Unsupported Vorbis/)
+  const multiplex = bytes.slice(); multiplex[last.start + 5]! &= ~4
+  await assert.rejects(openPortablePcmSource(memory(concat(multiplex, next))), /Multiplexed/)
+  const opus = concat(text('OpusHead'), new Uint8Array(11))
+  await assert.rejects(decodePortableAudio(concat(bytes, oggPage(0, 6, 0n, [opus.length], opus)), 'wave'), /mixed-codec/)
+  const bad = next.slice(); bad[last.end - 1]! ^= 1
+  await assert.rejects(decodePortableAudio(concat(bytes, bad), 'wave'), /checksum mismatch/)
+  // The repaged fixture has an intentionally exaggerated final position.
+  // Its checksum remains valid, and the chain must not allocate the advertised PCM.
+  const huge = repagedOrigin(next, 0), eos = oggPages(huge).at(-1)!
+  view(huge).setBigUint64(eos.start + 6, 12000000n, true)
+  checksum(huge, eos.start, eos.end)
+  await assert.rejects(decodePortableAudio(concat(bytes, huge), 'wave'), /budget/)
 })
 
 test('Vorbis pre-scan rejects missing EOS, truncation, sequence gaps and unknown final positions', async () => {

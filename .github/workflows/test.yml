@@ -705,7 +705,7 @@ jobs:
         run: |
           mkdir -p out/verification/long-vorbis
           node scripts/generate-long-vorbis-fixture.mjs 2>&1 | tee out/ci/long-vorbis-fixture.log
-      - name: Encode and independently mix multichannel Vorbis game music
+      - name: Encode multichannel and chained game music and independently decode each Vorbis link
         id: vorbis-speakers
         continue-on-error: true
         run: |
@@ -1446,11 +1446,13 @@ jobs:
         run: |
           node --import tsx --test --test-reporter=tap --test-name-pattern='startup, chapter and compiled scripts before a game sets its decoder' \
             tests/integration/scripts.test.ts | tee out/ci/game-script-encoding.tap
-      - name: Check Vorbis speaker routing against the independent mix
+      - name: Check Vorbis speaker routing, format changes and game cue points against independent audio
         if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
         run: |
           node --import tsx --test --test-concurrency=2 --test-reporter=tap \
-            tests/conformance/vorbis-speakers.test.ts tests/integration/vorbis-speakers.test.ts | tee out/ci/game-vorbis-speakers.tap
+            tests/conformance/vorbis-speakers.test.ts tests/integration/vorbis-speakers.test.ts \
+            tests/conformance/vorbis-chain.test.ts tests/integration/vorbis-chain.test.ts \
+            tests/conformance/vorbis-seek.test.ts | tee out/ci/game-vorbis-speakers.tap
       - name: Open a device file and continue saving in the game directory
         if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
         run: |
@@ -1575,6 +1577,7 @@ jobs:
             out/ci/nero-reference/readback.json
             out/ci/nero-reference/readback.log
             out/ci/vorbis-speakers/
+            out/ci/vorbis-seek/
             out/ci/cdda-mp3/
             out/ci/cdda-flac/
           if-no-files-found: warn

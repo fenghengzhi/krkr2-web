@@ -1,9 +1,28 @@
-import type { AudioAsset, SoundKind } from '../../engine/ports/audio.ts'
+import type { AudioAsset, PcmAsset, SoundKind } from '../../engine/ports/audio.ts'
 import { emptyLoops } from '../../engine/ports/audio.ts'
 import { decodeWav } from '../../formats/audio/wav.ts'
 import { decodeMidi } from '../../formats/audio/midi.ts'
-import { encodedSampleRate } from '../../formats/audio/encoded-rate.ts'
+import { firstOggStream } from '../../formats/audio/encoded-rate.ts'
 import { vorbisLayout } from '../../formats/audio/vorbis-layout.ts'
+import { openPortablePcmSource, pcmSourceLimits } from './pcm-source.ts'
+
+const maxVorbisBytes = 128 * 1024 * 1024
+
+async function decodeVorbisChain(bytes: Uint8Array): Promise<PcmAsset> {
+  const source = await openPortablePcmSource({ size: bytes.length,
+    async read(at, count) { return bytes.subarray(at, at + count) } })
+  if (!source) throw new Error('Invalid chained Vorbis file')
+  try {
+    const { channels, sampleCount } = source.info
+    if (sampleCount > maxVorbisBytes / 4 / channels) throw new Error('Vorbis exceeds the decoded PCM budget')
+    const data = Array.from({ length: channels }, () => new Float32Array(sampleCount))
+    for (let at = 0; at < sampleCount; at += pcmSourceLimits.readFrames) {
+      const block = await source.read(at, Math.min(pcmSourceLimits.readFrames, sampleCount - at))
+      data.forEach((plane, channel) => plane.set(block[channel]!, at))
+    }
+    return { kind: 'pcm', ...source.info, data }
+  } finally { await source.close() }
+}
 
 /** Runs in the session Worker (or headless host), never the realtime worklet. */
 export async function decodePortableAudio(
@@ -23,27 +42,16 @@ export async function decodePortableAudio(
     String.fromCharCode(...bytes.subarray(header + 1, header + 7)) !== 'vorbis'
   )
     return
-  const sampleRate = encodedSampleRate(bytes)!,
-    channels = bytes[header + 11]!
-  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
-  let expected: bigint | undefined
-  for (let at = 0; at < bytes.length;) {
-    const count = bytes[at + 26]!,
-      body = at + 27 + count
-    let length = 0
-    for (let i = 0; i < count; i++) length += bytes[at + 27 + i]!
-    if (bytes[at + 5]! & 4) {
-      expected = view.getBigUint64(at + 6, true)
-      if (body + length !== bytes.length) throw new Error('Data after the Ogg end-of-stream page')
-    }
-    at = body + length
-  }
+  const first = firstOggStream(bytes)
+  if (!first) throw new Error('Invalid Vorbis identification header')
+  if (first.end < bytes.length) return decodeVorbisChain(bytes)
+  const { rate: sampleRate, granule: expected } = first, channels = bytes[header + 11]!
   if (expected === undefined) throw new Error('Vorbis file has no end-of-stream position')
   if (
     channels < 1 ||
     channels > 8 ||
     expected < 1n ||
-    expected * BigInt(channels) * 4n > 128n * 1024n * 1024n
+    expected * BigInt(channels) * 4n > BigInt(maxVorbisBytes)
   )
     throw new Error('Vorbis exceeds the channel or decoded PCM budget')
   const { OggVorbisDecoder } = await import('@wasm-audio-decoders/ogg-vorbis')

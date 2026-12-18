@@ -1,47 +1,60 @@
+function checked(rate: number): number {
+  if (rate < 1000 || rate > 384000) throw new Error('Encoded audio sample rate is outside range')
+  return rate
+}
+
+/** Inspect one Ogg stream. Only the portable Vorbis decoder can follow
+ * another stream after EOS and expose a common clock to the game. */
+export function firstOggStream(bytes: Uint8Array) {
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
+  const text = (at: number, count: number) => String.fromCharCode(...bytes.subarray(at, at + count))
+  let serial: number | undefined, rate: number | undefined
+  for (let at = 0; at < bytes.length;) {
+    if (at + 27 > bytes.length || text(at, 4) !== 'OggS' || bytes[at + 4] !== 0)
+      throw new Error('Malformed Ogg page')
+    const count = bytes[at + 26]!,
+      body = at + 27 + count
+    if (body > bytes.length) throw new Error('Truncated Ogg segment table')
+    let length = 0
+    for (let i = 0; i < count; i++) length += bytes[at + 27 + i]!
+    if (body + length > bytes.length) throw new Error('Truncated Ogg page')
+    const stream = view.getUint32(at + 14, true)
+    if (at > 0 && bytes[at + 5]! & 2)
+      throw new Error('Chained or multiplexed Ogg audio is not supported')
+    if (serial !== undefined && serial !== stream)
+      throw new Error('Chained or multiplexed Ogg audio is not supported')
+    if (serial === undefined) {
+      if (!(bytes[at + 5]! & 2) || bytes[at + 5]! & 1 || !count)
+        throw new Error('Ogg audio must begin with its identification packet')
+      serial = stream
+      const first = bytes[at + 27]!
+      if (first >= 30 && bytes[body] === 1 && text(body + 1, 6) === 'vorbis') {
+        if (view.getUint32(body + 7, true) !== 0 || !bytes[body + 11] || !(bytes[body + 29]! & 1))
+          throw new Error('Invalid Vorbis identification header')
+        rate = checked(view.getUint32(body + 12, true))
+      } else if (first >= 19 && text(body, 8) === 'OpusHead') {
+        if (bytes[body + 8]! > 15 || !bytes[body + 9])
+          throw new Error('Invalid Opus identification header')
+        rate = 48000 // Opus granule clock; its input-rate field is informational.
+      } else return
+    }
+    const end = body + length
+    if (bytes[at + 5]! & 4) return { rate: rate!, end, granule: view.getBigUint64(at + 6, true) }
+    at = end
+  }
+  if (rate !== undefined) return { rate, end: bytes.length, granule: undefined }
+}
+
 /** Original sample clock for formats delegated to the browser decoder.
  * decodeAudioData resamples to its context rate, so SLI positions require a
  * decoding context at the source rate, independently of the output device. */
 export function encodedSampleRate(bytes: Uint8Array): number | undefined {
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
   const text = (at: number, count: number) => String.fromCharCode(...bytes.subarray(at, at + count))
-  const checked = (rate: number) => {
-    if (rate < 1000 || rate > 384000) throw new Error('Encoded audio sample rate is outside range')
-    return rate
-  }
   if (text(0, 4) === 'OggS') {
-    let serial: number | undefined, rate: number | undefined
-    for (let at = 0; at < bytes.length;) {
-      if (at + 27 > bytes.length || text(at, 4) !== 'OggS' || bytes[at + 4] !== 0)
-        throw new Error('Malformed Ogg page')
-      const count = bytes[at + 26]!,
-        body = at + 27 + count
-      if (body > bytes.length) throw new Error('Truncated Ogg segment table')
-      let length = 0
-      for (let i = 0; i < count; i++) length += bytes[at + 27 + i]!
-      if (body + length > bytes.length) throw new Error('Truncated Ogg page')
-      const stream = view.getUint32(at + 14, true)
-      if (at > 0 && bytes[at + 5]! & 2)
-        throw new Error('Chained or multiplexed Ogg audio is not supported')
-      if (serial !== undefined && serial !== stream)
-        throw new Error('Chained or multiplexed Ogg audio is not supported')
-      if (serial === undefined) {
-        if (!(bytes[at + 5]! & 2) || bytes[at + 5]! & 1 || !count)
-          throw new Error('Ogg audio must begin with its identification packet')
-        serial = stream
-        const first = bytes[at + 27]!
-        if (first >= 30 && bytes[body] === 1 && text(body + 1, 6) === 'vorbis') {
-          if (view.getUint32(body + 7, true) !== 0 || !bytes[body + 11] || !(bytes[body + 29]! & 1))
-            throw new Error('Invalid Vorbis identification header')
-          rate = checked(view.getUint32(body + 12, true))
-        } else if (first >= 19 && text(body, 8) === 'OpusHead') {
-          if (bytes[body + 8]! > 15 || !bytes[body + 9])
-            throw new Error('Invalid Opus identification header')
-          rate = 48000 // Opus granule clock; its input-rate field is informational.
-        } else return
-      }
-      at = body + length
-    }
-    return rate
+    const stream = firstOggStream(bytes)
+    if (stream && stream.end !== bytes.length) throw new Error('Chained or multiplexed Ogg audio is not supported')
+    return stream?.rate
   }
   if (bytes.length >= 12 && text(0, 4) === 'RIFF' && text(8, 4) === 'WAVE') {
     const end = view.getUint32(4, true) + 8

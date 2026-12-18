@@ -13,7 +13,13 @@ export const vorbisSpeakerCases = [
     weights: [[1, 0, .70710678, 0, .70710678, 0, .5, 0], [0, 1, .70710678, 0, 0, .70710678, 0, .5]] },
 ] as const
 export type VorbisSpeakerCase = typeof vorbisSpeakerCases[number]
-interface Stored { file: string; bytes: number; sha256: string }
+export interface Stored { file: string; bytes: number; sha256: string }
+export function readVorbisFile(stored: Stored) {
+  const bytes = new Uint8Array(readFileSync(resolve('out/verification/vorbis-speakers', stored.file)))
+  if (bytes.length !== stored.bytes || createHash('sha256').update(bytes).digest('hex') !== stored.sha256)
+    throw new Error(`Vorbis speaker material changed: ${stored.file}`)
+  return bytes
+}
 interface Reference { complete: boolean; rate: number; samples: number; fixtures: {
   name: string; mask: number; speakers: string[]; decodedStart: number; decodedFrames: number; shortBlock: number
   input: Stored; canonical: Stored; stereo: Stored
@@ -27,18 +33,13 @@ export function loadVorbisSpeakers(entry: VorbisSpeakerCase) {
       (fixture.decodedStart !== 0 && fixture.decodedStart !== fixture.shortBlock / 2) ||
       fixture.decodedStart + fixture.decodedFrames !== reference.samples)
     throw new Error(`Missing complete independent Vorbis speaker material: ${entry.name}`)
-  const read = (stored: Stored) => {
-    const bytes = new Uint8Array(readFileSync(resolve(directory, stored.file)))
-    if (bytes.length !== stored.bytes || createHash('sha256').update(bytes).digest('hex') !== stored.sha256)
-      throw new Error(`Vorbis speaker material changed: ${stored.file}`)
-    return bytes
-  }, planes = (stored: Stored, channels: number) => {
-    const bytes = read(stored), view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
+  const planes = (stored: Stored, channels: number) => {
+    const bytes = readVorbisFile(stored), view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
     if (bytes.length !== fixture.decodedFrames * channels * 4) throw new Error('Vorbis reference length differs')
     return Array.from({ length: channels }, (_, channel) => Float32Array.from({ length: fixture.decodedFrames },
       (_, at) => view.getFloat32((at * channels + channel) * 4, true)))
   }
-  return { bytes: read(fixture.input), canonical: planes(fixture.canonical, entry.channels), stereo: planes(fixture.stereo, 2),
+  return { bytes: readVorbisFile(fixture.input), canonical: planes(fixture.canonical, entry.channels), stereo: planes(fixture.stereo, 2),
     decodedStart: fixture.decodedStart, decodedFrames: fixture.decodedFrames }
 }
 export function mixVorbisReference(entry: VorbisSpeakerCase, data: readonly Float32Array[]): Float32Array[] {
@@ -77,3 +78,14 @@ function vorbisMenu(){
 }
 Debug.message("vorbis-source-ready");
 `
+
+// Measure both the independent FFmpeg reference and the captured game
+// audio without requiring the two decoders to start at the same phase.
+export function vorbisAmplitude(samples: ArrayLike<number>, rate: number, frequency: number): number {
+  let real = 0, imaginary = 0
+  for (let at = 0; at < samples.length; at++) {
+    const angle = 2 * Math.PI * frequency * at / rate, value = samples[at]!
+    real += value * Math.cos(angle); imaginary += value * Math.sin(angle)
+  }
+  return 2 * Math.hypot(real, imaginary) / samples.length
+}
