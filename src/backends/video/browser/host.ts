@@ -29,6 +29,7 @@ import { canRetainOpeningPicture, firstFrameRecoveryExcursion, firstFrameRecover
   holdInitialVideoClock, pauseVideoForClock, recoverVideoFirstFrame,
   watchSilentProgress, type SilentProgress } from './first-frame-recovery.ts'
 import { LayerReadback, layerReadbackIsEarly } from './layer-readback.ts'
+import { coverPausedVideo, pausedSeekLeadIn, replayPausedSample } from './paused-seek.ts'
 import {
   createVideoMixingSurface,
   releaseVideoMixingSurface,
@@ -75,6 +76,7 @@ interface Movie {
   seeking: boolean
   seekOperation?: object
   privateSeek?: { epoch: number; position: number }
+  seekReplay?: ReturnType<typeof replayPausedSample>
   firstFrameRecovery?: ReturnType<typeof recoverVideoFirstFrame>
   abort: AbortController
   audio: ReturnType<WebAudioHost['connectMedia']>
@@ -139,10 +141,12 @@ export class WebVideoHost {
     for (const movie of movies)
       if (this.isPaused) {
         movie.firstFrameRecovery?.suspend()
+        movie.seekReplay?.suspend()
         movie.element.pause()
         this.cancelFrame(movie)
       } else {
         movie.firstFrameRecovery?.resume()
+        movie.seekReplay?.resume()
         if (movie.status === 'play') this.play(movie)
       }
   }
@@ -462,7 +466,7 @@ export class WebVideoHost {
           width: '100%',
           height: '100%',
           objectFit: 'fill',
-          opacity: String(s.mode === 2 ? s.mixingMovieAlpha : 1),
+          opacity: movie.seekReplay ? '0' : String(s.mode === 2 ? s.mixingMovieAlpha : 1),
         })
         blocked ||= movie.blocked && movie.status === 'play'
       }
@@ -704,6 +708,7 @@ export class WebVideoHost {
     start?: () => void,
     recheckInterval?: number,
     timeoutMessage = `Video ${name} timed out`,
+    operation?: AbortSignal,
   ): Promise<void> {
     if (ready() && !start) return
     return new Promise((resolve, reject) => {
@@ -716,6 +721,7 @@ export class WebVideoHost {
         movie.element.removeEventListener(name, success)
         movie.element.removeEventListener('error', failure)
         movie.abort.signal.removeEventListener('abort', cancel)
+        operation?.removeEventListener('abort', cancel)
         error ? reject(error) : resolve()
       }
       const success = () => {
@@ -734,7 +740,8 @@ export class WebVideoHost {
       movie.element.addEventListener(name, success)
       movie.element.addEventListener('error', failure, { once: true })
       movie.abort.signal.addEventListener('abort', cancel, { once: true })
-      if (movie.abort.signal.aborted) {
+      operation?.addEventListener('abort', cancel, { once: true })
+      if (movie.abort.signal.aborted || operation?.aborted) {
         cancel()
         return
       }
@@ -776,7 +783,7 @@ export class WebVideoHost {
     return videoSeekTime(movie.element, time)
   }
   private async seekSeconds(movie: Movie, time: number, options: {
-    exact?: boolean; resolvedTarget?: boolean; refreshPaused?: boolean
+    exact?: boolean; resolvedTarget?: boolean; refreshPaused?: boolean; signal?: AbortSignal
   } = {}): Promise<void> {
     const epoch = movie.epoch, { exact, resolvedTarget, refreshPaused } = options
     if (!Number.isFinite(time) || time < 0 || time > movie.element.duration)
@@ -794,7 +801,7 @@ export class WebVideoHost {
       await seekVideoClock(movie.element, time, (ready, start) => this.wait(movie, 'seeked', () => {
         if (movie.disposed || movie.epoch !== epoch) throw new Error('Video seek was closed or superseded')
         return ready()
-      }, start, 100), refreshPaused)
+      }, start, 100, undefined, options.signal), refreshPaused)
     } finally {
       // An older waiter may settle after another public seek has started.
       // Only its owner can clear the new seek's playback/cue barrier.
@@ -831,6 +838,62 @@ export class WebVideoHost {
         ? { timeline: movie.timeline, previousTime: movie.presentedTime, seenSamples: movie.seenSamples }
         : undefined, target, recovery)
   }
+  private replayVisibleSeek(movie: Movie, position: number, previousFrames: number, signal: AbortSignal) {
+    const video = movie.element, timeline = movie.timeline, epoch = movie.epoch
+    if (this.isPaused || !timeline || movie.seekReplay || movie.switching || movie.status === 'play' ||
+        video.error || !video.isConnected || video.ownerDocument.visibilityState !== 'visible' ||
+        (movie.settings.mode !== 0 && movie.settings.mode !== 2)) return
+    const start = pausedSeekLeadIn(video, timeline, position)
+    if (start === undefined) return
+    const width = video.videoWidth, height = video.videoHeight, reserved = width * height * 4 * 3
+    if (!width || !height || width > 4096 || height > 4096 ||
+        reserved > 128 * 1024 * 1024 - this.retainedFrameBytes) return
+    const release = coverPausedVideo(video), muted = video.muted, rate = video.playbackRate
+    const marker = { epoch, position }
+    movie.privateSeek = marker
+    this.retainedFrameBytes += reserved
+    const current = () => {
+      this.current(movie, epoch)
+      if (signal.aborted || movie.privateSeek !== marker || movie.switching ||
+          video.videoWidth !== width || video.videoHeight !== height)
+        throw new Error('Paused video replay was closed or superseded')
+    }
+    const restore = () => {
+      this.retainedFrameBytes -= reserved
+      release()
+      if (movie.privateSeek !== marker) return
+      movie.privateSeek = undefined
+      movie.seekReplay = undefined
+      if (movie.disposed) return
+      video.playbackRate = rate
+      video.muted = muted
+      const s = movie.settings
+      movie.audio.set(s.enabledAudioStream === -1 ? 0 : s.audioVolume, s.audioBalance)
+    }
+    try {
+      movie.audio.set(0, 0)
+      video.muted = true
+      video.playbackRate = .5
+      const replay = replayPausedSample(video, {
+        position, start, signal, previousFrames, current, timeline,
+        schedule: (callback, delay) => this.timeouts.start(delay, callback),
+        seek: (milliseconds, operation) => this.seekSeconds(movie, milliseconds / 1000, { resolvedTarget: true, signal: operation }),
+        capture: () => this.decodedPixels(movie, true).data,
+      })
+      const result = replay.result.catch(async error => {
+        // Never leave a failed or superseded preview playing or expose its
+        // earlier clock to a subsequent command on the same decoder.
+        if (!movie.disposed && movie.privateSeek === marker && movie.epoch === epoch &&
+            (video.seeking || video.currentTime !== position / 1000)) {
+          if (signal.aborted) video.currentTime = position / 1000
+          else await this.seekSeconds(movie, position / 1000, { resolvedTarget: true, signal })
+        }
+        throw error
+      }).finally(restore)
+      movie.seekReplay = { ...replay, result }
+      return result
+    } catch (error) { restore(); throw error }
+  }
   private async seekPresented(movie: Movie, position: number, frameSeek = false): Promise<void> {
     const epoch = movie.epoch
     position = await this.seekTarget(movie, position / 1000) * 1000
@@ -838,9 +901,9 @@ export class WebVideoHost {
     const timeline = movie.timeline!, target = frameSeek && movie.settings.mode !== 1
       ? frameRetryTarget(timeline, position) : positionPresentationTarget(timeline, position),
       privateSeek = { epoch, position }
-    // Only a Layer movie can move the internal decoder without flashing a
-    // different image in the game's overlay. Its two bound layers keep their
-    // last complete pixels until the actual requested image is available.
+    // A Layer can seek away immediately behind its two existing images.
+    // Visible modes first retry in place, then cover the decoder before
+    // attempting to play through a frame the paused graph never submitted.
     const recovery: ClockPresentationRecovery | undefined = movie.settings.mode !== 3 ? {
       schedule: (retry) => this.timeouts.start(1000, retry),
       alternate: () => {
@@ -854,6 +917,7 @@ export class WebVideoHost {
         return time
       },
       contains: target.contains,
+      replay: (previous, signal) => this.replayVisibleSeek(movie, position, previous, signal),
     } : undefined
     // A normal time seek still selects the containing source sample. Firefox
     // can report the requested clock inside that sample (the frozen interleaved
@@ -975,7 +1039,7 @@ export class WebVideoHost {
   private async restoreOpeningPicture(movie: Movie, stage: VideoStage, seconds: number): Promise<boolean> {
     const video = movie.element
     const frames = movie.presentedFrames ?? 0
-    if (stage.previous || !movie.timeline || !Number.isSafeInteger(frames) || frames <= 0 ||
+    if (!movie.timeline || !Number.isSafeInteger(frames) || frames <= 0 ||
         !canRetainOpeningPicture(video, movie.timeline, movie.presentedTime, seconds)) return false
     const width = video.videoWidth, height = video.videoHeight, bytes = width * height * 4
     if (!Number.isSafeInteger(bytes) || bytes <= 0 || width > 4096 || height > 4096 ||
@@ -988,12 +1052,19 @@ export class WebVideoHost {
       await this.seekSeconds(movie, seconds, { exact: true })
       this.stageCurrent(stage)
       if (!video.paused || video.seeking || video.readyState < 2 ||
-          !(Math.abs(video.currentTime - seconds) <= 1e-6) || video.videoWidth !== width || video.videoHeight !== height)
+          !(Math.abs(video.currentTime - seconds) <= 1e-6) || video.videoWidth !== width || video.videoHeight !== height) {
+        movie.presentedTime = undefined
         return false
+      }
       // Clear the scratch canvas so a decoder that drew nothing at zero
       // cannot accidentally pass the comparison using the first readback.
       const after = this.decodedPixels(movie, true)
-      for (let i = 0; i < before.data.length; i++) if (before.data[i] !== after.data[i]) return false
+      for (let i = 0; i < before.data.length; i++) if (before.data[i] !== after.data[i]) {
+        // At zero the old callback would otherwise make the next seek a
+        // no-op even though the just-read picture demonstrably changed.
+        movie.presentedTime = undefined
+        return false
+      }
       return true
     } finally { this.retainedFrameBytes -= bytes * 2 }
   }
@@ -1209,9 +1280,16 @@ export class WebVideoHost {
         // never resubmit 43 ms after an unnecessary detour to 83 ms. Only
         // retain the actual warmup submission if its entire image survives
         // returning to the earlier audio clock. Otherwise re-establish it.
-        if (restoreTime !== undefined && await this.restoreOpeningPicture(movie, stage, restoreTime)) return false
-        const excursion = !stage.previous || replayed
-          ? firstFrameRecoveryExcursion(element, timeline, movie.presentedTime) : undefined
+        // The library's 12 fps movie also submitted PTS 0 before settling at
+        // 26.659 ms. Preserve that proven picture on an ordinary zero-clock
+        // replacement too. An exhausted decoder still needs its replay proof.
+        // Plan the fallback before changing the stopped clock. Otherwise
+        // even a failed comparison at zero would erase the reason to seek.
+        const retain = !stage.previous || !replayed && first === 0 && replacementSeconds === 0
+        const excursion = retain || replayed ? firstFrameRecoveryExcursion(element, timeline, movie.presentedTime) : undefined
+        if (retain && restoreTime !== undefined && await this.restoreOpeningPicture(movie, stage, restoreTime)) return false
+        if (!excursion && movie.presentedTime === undefined && first === 0)
+          throw new Error('Video lost its presented opening image at zero')
         if (excursion !== undefined) {
           // The first real warmup submission may still be the first sample
           // even though pause publishes a later clock. Seeking straight back
@@ -1798,6 +1876,13 @@ export class WebVideoHost {
     const opening = this.stages.get(movie.id)
     if (opening && !opening.previous)
       throw new Error('Video is still opening; only close or replacement open is available')
+    if (movie.seekReplay && command.op !== 'inspect' && command.op !== 'mixing') {
+      const replay = movie.seekReplay
+      replay.cancel()
+      await replay.result.catch(() => {})
+      this.current(movie)
+      if (command.epoch < movie.epoch) throw new Error('Video operation was superseded')
+    }
     if (command.op !== 'inspect' && command.op !== 'mixing') {
       const stage = this.stages.get(movie.id)
       if (stage?.previous === movie) this.retireStage(stage)

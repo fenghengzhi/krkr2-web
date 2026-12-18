@@ -103,10 +103,16 @@ run(['-itsoffset', '0.043', '-i', slowPictures, '-i', regular, '-map', '0:v:0', 
 const openingPackets = JSON.parse(execFileSync('ffprobe', ['-v', 'error', '-show_packets',
   '-show_entries', 'packet=pts_time', '-select_streams', 'v:0', '-of', 'json', openingClock],
   { encoding: 'utf8', timeout: 30000 })).packets.map(packet => Number(packet.pts_time))
+const zeroPackets = JSON.parse(execFileSync('ffprobe', ['-v', 'error', '-show_packets',
+  '-show_entries', 'packet=pts_time', '-select_streams', 'v:0', '-of', 'json', slowPictures],
+  { encoding: 'utf8', timeout: 30000 })).packets.map(packet => Number(packet.pts_time))
+if (zeroPackets.length !== 3 || zeroPackets.some((time, i) => time !== i))
+  throw new Error('Expected one numbered picture per second starting at zero')
 if (openingPackets.length !== 3 || openingPackets.some((time, i) => time !== [0.043, 1.043, 2.043][i]))
   throw new Error('Opening pictures did not retain the 43 ms offset')
 writeFileSync(resolve(directory, 'opening-clock.json'), JSON.stringify({
   commit: process.env.GITHUB_SHA, runId: process.env.GITHUB_RUN_ID, openingPackets,
+  zeroPackets, zeroSha256: createHash('sha256').update(readFileSync(slowPictures)).digest('hex'),
   sha256: createHash('sha256').update(readFileSync(openingClock)).digest('hex'),
 }, null, 2) + '\n')
 run(['-f', 'rawvideo', '-pixel_format', 'rgb24', '-video_size', '64x48', '-framerate', '12', '-i', numberedSource,

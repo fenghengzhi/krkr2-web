@@ -55,11 +55,26 @@ Debug.message("library-cutscene-menu");
     const frame = await video.evaluate((node) => {
       const movie = node as HTMLVideoElement, ctx = new OffscreenCanvas(80, 60).getContext('2d', { willReadFrequently: true })!
       ctx.drawImage(movie, 0, 0)
-      return { width: movie.videoWidth, height: movie.videoHeight, clock: movie.currentTime,
+      return { width: movie.videoWidth, height: movie.videoHeight, clock: movie.currentTime, source: movie.currentSrc,
+        muted: movie.muted, rate: movie.playbackRate, opacity: movie.style.opacity,
         paused: movie.paused, frames: Number(movie.dataset.presentedFrames),
         blue: [...ctx.getImageData(30, 25, 1, 1).data], yellow: [...ctx.getImageData(64, 47, 1, 1).data] }
     })
     expect([frame.width, frame.height, frame.clock, frame.paused]).toEqual([80, 60, 3, true])
+    expect([frame.muted, frame.rate, frame.opacity]).toEqual([false, 1, '1'])
+    await expect(page.locator('.video-seek-picture,.video-presentation-surface')).toHaveCount(0)
+    // This track is blue for the entire movie. Its colour alone would
+    // also accept a stalled opening picture from zero seconds.
+    const registrations = await observeVideoSeekRegistrations(page)
+    const submitted = registrations.events.filter(event => event.event === 'frame' && event.source === frame.source)
+    const target = submitted.find(event => Math.abs((event.mediaTime ?? -1) - 3) <= .000001)
+    expect(target?.presentedFrames).toBeGreaterThan(submitted[0]?.presentedFrames ?? 0)
+    expect(target?.identity).toBe(submitted[0]?.identity)
+    const lead = registrations.events.filter(event => event.source === frame.source && event.event === 'seek' &&
+      Math.abs((event.target ?? -1) - 2.8) <= .000001)
+    for (const event of lead) expect(event).toMatchObject({ covered: true, muted: true, rate: .5 })
+    if (lead.length) expect(submitted.some(event => event.covered && event.muted && event.rate === .5 &&
+      Math.abs((event.mediaTime ?? -1) - 3) <= .000001)).toBe(true)
     expect(frame.frames).toBeGreaterThan(0)
     expect(frame.blue[2]).toBeGreaterThan(175); expect(frame.blue[0]).toBeLessThan(105)
     expect(frame.yellow[0]).toBeGreaterThan(190); expect(frame.yellow[1]).toBeGreaterThan(190); expect(frame.yellow[2]).toBeLessThan(80)
@@ -98,7 +113,7 @@ Debug.message("library-cutscene-menu");
   try {
     if (await page.locator('#stop').isEnabled()) await page.locator('#stop').press('Enter', { timeout: 5000 })
     await expect(page.locator('#status')).toHaveText('待机')
-    await expect(page.locator('video')).toHaveCount(0)
+    await expect(page.locator('video,.video-seek-picture,.video-presentation-surface')).toHaveCount(0)
   } catch (error) { failures.push(error) }
   try { await rm(directory, { recursive: true, force: true }) } catch (error) { failures.push(error) }
   if (failures.length === 1) throw failures[0]

@@ -44,6 +44,9 @@ for (const name of [
   'switch-pause-clock',
   'switch-opening-clock',
   'retain-warm-opening',
+  'retain-zero-opening',
+  'paused-mixer-recovery',
+  'paused-overlay-recovery',
   'replace-silent-layer',
   'close-rebuilt-layer',
   'reject-rebuilt-audio',
@@ -57,11 +60,13 @@ for (const name of [
     const errors: string[] = []
     page.on('pageerror', (error) => errors.push(error.message))
     let warmOpening: Buffer | undefined
-    if (name === 'retain-warm-opening') {
-      warmOpening = readFileSync(resolve('out/verification/video-tracks/opening-clock.mp4'))
+    if (name === 'retain-warm-opening' || name === 'retain-zero-opening') {
+      const zero = name === 'retain-zero-opening'
+      warmOpening = readFileSync(resolve('out/verification/video-tracks/', zero ? 'opening-pictures.mp4' : 'opening-clock.mp4'))
       const reference = JSON.parse(readFileSync(resolve('out/verification/video-tracks/opening-clock.json'), 'utf8'))
+      const hash = createHash('sha256').update(warmOpening).digest('hex')
       expect(reference).toMatchObject({ commit: process.env.GITHUB_SHA, runId: process.env.GITHUB_RUN_ID,
-        openingPackets: [.043, 1.043, 2.043], sha256: createHash('sha256').update(warmOpening).digest('hex') })
+        ...(zero ? { zeroPackets: [0, 1, 2], zeroSha256: hash } : { openingPackets: [.043, 1.043, 2.043], sha256: hash }) })
     }
     await page.route('**/video-host-lifetime.html', (route) =>
       route.fulfill({
@@ -80,7 +85,8 @@ for (const name of [
         contentType: 'video/mp4',
         body: warmOpening ?? readFileSync(name === 'switch-opening-clock'
           ? resolve('out/verification/video-tracks/numbered-interleaved.mp4')
-          : name === 'switch-pause-clock' || name === 'switch-audio-duration' || rebuild
+          : name === 'switch-pause-clock' || name === 'switch-audio-duration' || rebuild ||
+            name === 'paused-mixer-recovery' || name === 'paused-overlay-recovery'
           ? resolve('out/verification/video-tracks/numbered-multitrack.mp4')
           : new URL(name === 'converted-loop-controls' ? '../fixtures/video/colors-sound.mp4' :
             '../fixtures/video/colors.mp4', import.meta.url)),
@@ -120,7 +126,11 @@ for (const name of [
     }
     if (name === 'switch-pause-clock') expect(result.switchEvidence).toHaveLength(5)
     if (name === 'switch-opening-clock') expect(result.switchEvidence).toHaveLength(1)
-    if (name === 'retain-warm-opening') expect(result.switchEvidence).toHaveLength(1)
+    if (name === 'retain-warm-opening' || name === 'retain-zero-opening') expect(result.switchEvidence).toHaveLength(1)
+    if (name === 'paused-mixer-recovery' || name === 'paused-overlay-recovery') {
+      expect(result.switchEvidence).toHaveLength(2)
+      expect(result.switchEvidence[0]).toMatchObject({ frame: 36, comparedBytes: 12288 })
+    }
     if (rebuild) {
       expect(result.createdUrls).toBe(name === 'reject-rebuilt-audio' ? 2 : 1)
       expect(result.switchEvidence).toHaveLength(name === 'close-rebuilt-layer' || name === 'rebuilt-deadline' ? 2 : 1)

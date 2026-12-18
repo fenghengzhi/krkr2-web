@@ -2,6 +2,8 @@
 
 本项目的测试和可执行验证探测统一在 GitHub 托管 runner 上运行。本地只进行开发与代码检查，不运行 Node 测试、Playwright、专项探测或 `npm run check`，也不使用本机 self-hosted runner。
 
+第 248 批在 `game-lettering-and-openings.tap` 记录片头和暂停定位检查。浏览器用 `video-host-ownership` 核对第 36 帧、真实暂停和中途关闭。游戏库用 `library-cutscene-stages` 区分片头、选轨和第 3 秒定位。[248 验收及第 240 批 Firefox 和 WebKit 游戏库第 2 组报告](decisions/248-library-cutscene-presentation.md)
+
 第 247 批在 `game-launcher-map.tap` 检查 ZIP 版本、注册表与分支读档，在 `game-patches-and-conditional-music.tap` 检查内层光盘、补丁和换盘。游戏库的 `launcher-map.spec.ts` 增加单版本自动选择和双版本分别保存、刷新、读档。[247 验收及第 240 批 Chromium 游戏库报告](decisions/247-zip-game-editions.md)
 
 第 246 批增加原版独立进程 `returned-objects`，在 `original-kag-bookmark-comparison` 中分别保存原始日志和两种 Web 脚本的读回。用 `game-register-lifetime.tap` 查菜单和终结器，用 `game-chapter-and-media.tap` 查 MIDI 逐样本、循环和跨采样率读档。[246 验收及第 240 批失败分布](decisions/246-midi-clocks-and-object-release.md)

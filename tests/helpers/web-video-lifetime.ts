@@ -22,6 +22,9 @@ export type WebVideoLifetimeCase =
   | 'switch-pause-clock'
   | 'switch-opening-clock'
   | 'retain-warm-opening'
+  | 'retain-zero-opening'
+  | 'paused-mixer-recovery'
+  | 'paused-overlay-recovery'
   | 'replace-silent-layer'
   | 'close-rebuilt-layer'
   | 'reject-rebuilt-audio'
@@ -81,6 +84,7 @@ export async function exerciseWebVideoLifetime(name: WebVideoLifetimeCase, bytes
   const stalled: { element?: HTMLVideoElement; rebuiltAt?: number; mutedClocks: number[] } = { mutedClocks: [] }
   const partialIndex: { element?: HTMLMediaElement; reads: number; presented: boolean } = { reads: 0, presented: false }
   const opening = { reads: 0, writes: [] as number[], first: .166667 }
+  const gain = { volume: 0, balance: 0 }
   let holdReceipt = false
   const originalCreate = document.createElement,
     originalUrl = URL.createObjectURL,
@@ -157,8 +161,15 @@ export async function exerciseWebVideoLifetime(name: WebVideoLifetimeCase, bytes
           if (!element.paused && element.muted) stalled.mutedClocks.push(element.currentTime)
         })
       }
-      if (name === 'retain-warm-opening') {
+      if (name === 'retain-warm-opening' || name === 'retain-zero-opening') {
         if (!(element instanceof HTMLVideoElement)) throw new Error('Expected a real video element')
+        if (name === 'retain-zero-opening') {
+          // Trigger the same stalled-preload branch without changing the
+          // real clock, delivered callback, image or moving frame count.
+          const quality = element.getVideoPlaybackQuality.bind(element)
+          element.getVideoPlaybackQuality = () => element.paused
+            ? { ...quality(), totalVideoFrames: 0 } : quality()
+        }
         const clock = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, 'currentTime')!
         Object.defineProperty(element, 'currentTime', { configurable: true,
           get: () => clock.get!.call(element),
@@ -203,7 +214,7 @@ export async function exerciseWebVideoLifetime(name: WebVideoLifetimeCase, bytes
           get() { return width.call(element) + 1 } })
       }
       return {
-        set() {},
+        set(volume: number, balance: number) { gain.volume = volume; gain.balance = balance },
         close() {
           check(audio.delete(element), 'Audio connection closed twice')
           audioCloses++
@@ -407,6 +418,98 @@ export async function exerciseWebVideoLifetime(name: WebVideoLifetimeCase, bytes
         check(plays === index + 1 && !cueEvents.length, 'A stale loop restarted playback or notified the game')
         cueEvidence.push({ op, plays, restarts, status: result.snapshot?.status, position: result.snapshot?.position })
       }
+    } else if (name === 'paused-mixer-recovery' || name === 'paused-overlay-recovery') {
+      const timeline = await readVideoTimeline(bytes), mixer = name === 'paused-mixer-recovery'
+      if (!timeline || timeline.times.length !== 72 || Math.abs(timeline.times[36]! - 3000) > .001)
+        throw new Error('Expected the numbered 12 fps movie')
+      const settings = { ...defaultVideoSettings(), mode: mixer ? 2 as const : 0 as const, visible: true,
+        playRate: 1.25, audioVolume: 74000, audioBalance: -12000, mixingMovieAlpha: .625 }
+      await send({ op: 'open', id: 7, epoch: 1, name: 'numbered.mp4', bytes, timeline, settings })
+      await send({ op: 'pause', id: 7, epoch: 1 })
+      const video = node.querySelector('video')!, writes: number[] = [], samples: number[] = []
+      const clock = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, 'currentTime')!
+      const ctx = new OffscreenCanvas(64, 48).getContext('2d', { willReadFrequently: true })!
+      const pixels = (source: HTMLVideoElement | HTMLCanvasElement) => {
+        ctx.clearRect(0, 0, 64, 48)
+        ctx.drawImage(source, 0, 0)
+        return ctx.getImageData(0, 0, 64, 48).data
+      }
+      const identify = (image: Uint8ClampedArray) => {
+        let value = 0
+        for (let bit = 0; bit < 7; bit++) {
+          const x = 8 + bit * 8
+          if (image[(12 * 64 + x) * 4]! > 128) value |= 1 << bit
+        }
+        return value
+      }
+      let submitted: Uint8ClampedArray | undefined, unblock: (() => void) | undefined
+      // Hold only the two paused requests. All subsequent callbacks, images,
+      // seeks and playback on the very same decoder are browser operations.
+      const request = video.requestVideoFrameCallback.bind(video)
+      video.requestVideoFrameCallback = callback => request((now, data) => {
+        if (!video.paused && video.muted) samples.push(data.mediaTime)
+        callback(now, data)
+      })
+      // The callback may precede the decoder's current image. Record the
+      // stopped picture before the host restores its exact numeric clock.
+      video.addEventListener('pause', () => {
+        if (video.muted && samples.some(time => Math.abs(time - 3) <= .000001)) submitted = pixels(video)
+      })
+      Object.defineProperty(video, 'currentTime', { configurable: true,
+        get() { return clock.get!.call(video) },
+        set(value: number) {
+          writes.push(value)
+          if (writes.length === 3) holdFrames = false
+          clock.set!.call(video, value)
+        },
+      })
+      video.play = () => new Promise<void>((resolve, reject) => {
+        unblock = () => {
+          unblock = undefined
+          if (!video.isConnected || !video.muted) return reject(new DOMException('Retired', 'AbortError'))
+          void originalPlay.call(video).then(resolve, reject)
+        }
+      })
+      const releasePlay = () => unblock?.()
+      for (const [epoch, position] of [[2, 3000], [3, 1500]] as const) {
+        writes.length = 0
+        holdFrames = true
+        const operation = send({ op: 'seek', id: 7, epoch, position })
+        const failed = epoch === 3 ? rejected(operation) : undefined
+        try {
+          await Promise.race([until(() => !!unblock), operation.then(() => { throw new Error('Skipped the missing presentations') })])
+          const retained = node.querySelector<HTMLCanvasElement>('.video-seek-picture')
+          if (!retained) throw new Error('No picture covered the private decoder')
+          const frozen = pixels(retained), inspection = await send({ op: 'inspect', id: 7, epoch })
+          check(writes.length === 3 && writes[0] === position / 1000 && writes[1] === writes[0] &&
+            writes[2] === (position - 200) / 1000 && Math.abs(video.currentTime - writes[2]) <= .000001 && !video.seeking,
+          'Unexpected private lead-in or visible retry target')
+          check(inspection.snapshot?.position === position && inspection.snapshot.status === 'pause' &&
+            !inspection.events.length && gain.volume === 0 && video.muted && video.playbackRate === .5 &&
+            video.style.opacity === '0' && retained.style.opacity === (mixer ? '0.625' : '1') &&
+            identify(frozen) === (epoch === 2 ? 36 : 18), 'Wrong visible picture, gain or public clock during replay')
+          if (epoch === 2) {
+            releasePlay()
+            const restored = await operation, image = pixels(video)
+            if (!submitted) throw new Error('Did not observe the actual moving picture at 3 seconds')
+            check(restored.snapshot?.position === 3000 && restored.snapshot.status === 'pause' && video.paused &&
+              !video.seeking && video.currentTime === 3 && !video.muted && video.playbackRate === settings.playRate &&
+              gain.volume === settings.audioVolume && gain.balance === settings.audioBalance &&
+              video.style.opacity === (mixer ? '0.625' : '1') && !retained.isConnected && !held.size && !frames.size &&
+              restored.events.length === 1 && restored.events[0]!.type === 'frame' && identify(image) === 36 &&
+              image.every((value, i) => value === submitted![i]) && image.every((value, i) => value === frozen[i]),
+            'The public seek lost the real numbered image, playback state or resource ownership')
+            switchEvidence.push({ position, writes: writes.slice(), samples, frame: identify(image), comparedBytes: image.length })
+          } else {
+            await send({ op: mixer ? 'close' : 'stop', id: 7, epoch: 4 })
+            releasePlay()
+            check((await failed!).includes('cancelled') && video.paused && !retained.isConnected && !frames.size &&
+              (mixer ? !video.isConnected : !video.muted && gain.volume === settings.audioVolume),
+            'A closed or superseded replay retained a surface, frame callback or muted player')
+            switchEvidence.push({ position, writes: writes.slice(), cancelled: true, closed: mixer })
+          }
+        } finally { releasePlay() }
+      }
     } else if (name === 'paused-layer-recovery') {
       const timeline = await readVideoTimeline(bytes)
       if (!timeline || timeline.times.length !== 18) throw new Error('Expected the real 18-frame colour movie')
@@ -520,16 +623,17 @@ export async function exerciseWebVideoLifetime(name: WebVideoLifetimeCase, bytes
           switchEvidence.push({ phase: 'superseded-and-closed', position: newer.snapshot!.position, writes: writes.slice() })
         }
       }
-    } else if (name === 'retain-warm-opening') {
+    } else if (name === 'retain-warm-opening' || name === 'retain-zero-opening') {
+      const zero = name === 'retain-zero-opening', start = zero ? 0 : 43
       const timeline = await readVideoTimeline(bytes)
-      if (!timeline || timeline.audioStreams !== 1 || timeline.videoStreams !== 1 ||
-          timeline.times.length !== 3 || timeline.times.some((time, i) => Math.abs(time - (43 + 1000 * i)) > .001))
-        throw new Error('Expected three real pictures after a 43 ms audio lead-in')
+      if (!timeline || timeline.audioStreams !== (zero ? 0 : 1) || timeline.videoStreams !== 1 ||
+          timeline.times.length !== 3 || timeline.times.some((time, i) => Math.abs(time - (start + 1000 * i)) > .001))
+        throw new Error('Expected three indexed opening pictures')
       // Delay forwarding a native callback, never replace its metadata, the
       // media clock, readback, seekable range or the native playback request.
       holdFrames = true
       const loading = send({ op: 'open', id: 7, epoch: 1, name: 'opening-clock.mp4', bytes, timeline,
-        settings: { ...defaultVideoSettings(), mode: 1 } })
+        settings: { ...defaultVideoSettings(), mode: zero ? 2 : 1, visible: zero } })
       await Promise.race([loading, until(() => {
         const [element] = audio
         return !!element && held.size === 1 && !element.paused && !element.seeking && element.currentTime >= .1
@@ -543,14 +647,15 @@ export async function exerciseWebVideoLifetime(name: WebVideoLifetimeCase, bytes
           ctx.drawImage(video, 0, 0)
           return ctx.getImageData(0, 0, 64, 48).data
         }, original = picture()
-      check(video.muted && before >= .1 && before < 1.043 && !!video.closest('.video-presentation-surface') &&
-        Math.abs(heldFrame.metadata.mediaTime - .043) < .000001 && heldFrame.metadata.presentedFrames > 0 &&
+      check(video.muted && before >= .1 && before < 1 + start / 1000 && !!video.closest('.video-presentation-surface') &&
+        Math.abs(heldFrame.metadata.mediaTime - start / 1000) < .000001 && heldFrame.metadata.presentedFrames > 0 &&
         original.some(value => value !== 0), 'Warmup did not present the first picture privately')
       held.delete(id); frames.delete(id); holdFrames = false
       heldFrame.callback(heldFrame.now, heldFrame.metadata)
       const opened = await loading, result = picture()
       check(video.paused && !video.seeking && video.currentTime === 0 && opened.snapshot?.position === 0 &&
-        opening.writes.length === 2 && Math.abs(opening.writes[0]! - .043) < .000001 && opening.writes[1] === 0 &&
+        (zero ? opening.writes.length === 1 && opening.writes[0] === 0 :
+          opening.writes.length === 2 && Math.abs(opening.writes[0]! - .043) < .000001 && opening.writes[1] === 0) &&
         original.every((value, at) => value === result[at]) && !frames.size &&
         !document.querySelector('.video-presentation-surface'), 'The confirmed opening was replaced or took an extra seek')
       switchEvidence.push({ phase: 'warm-opening', before, metadata: heldFrame.metadata, writes: opening.writes.slice(),
@@ -949,7 +1054,7 @@ export async function exerciseWebVideoLifetime(name: WebVideoLifetimeCase, bytes
     )
     check(
       !node.querySelector('video') && !node.querySelector('.video-plane') &&
-        !document.querySelector('.video-presentation-surface'),
+        !document.querySelector('.video-presentation-surface,.video-seek-picture'),
       'Video DOM survived cleanup',
     )
     check(observerCloses === 1, 'Video observer did not disconnect once')

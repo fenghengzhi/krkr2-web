@@ -11,6 +11,7 @@ export interface VideoSeekRegistrations {
   events: { identity: number; event: 'request' | 'cancel' | 'frame' | 'seek'; at: number;
     source: string; videoId: string | null;
     pending: number; handle?: number; from?: number; target?: number; staged?: boolean;
+    muted?: boolean; rate?: number; covered?: boolean;
     presentationTime?: number; mediaTime?: number; presentedFrames?: number;
     callbackNow?: number; currentTime?: number; seeking?: boolean; readyState?: number }[]
   dropped: number
@@ -73,7 +74,9 @@ export async function installVideoSeekRegistrations(page: Page, recordRefreshes 
       return value
     }, record = (video: HTMLVideoElement, entry: Omit<VideoSeekRegistrations['events'][number], 'source' | 'videoId'>) => {
       if (events.length < 2048) events.push({ ...entry, source: video.currentSrc || video.src,
-        videoId: video.getAttribute('data-video-id') }); else dropped++
+        videoId: video.getAttribute('data-video-id'), muted: video.muted, rate: video.playbackRate,
+        covered: video.style.opacity === '0' && !!video.nextElementSibling?.classList.contains('video-seek-picture') })
+      else dropped++
     }
     HTMLVideoElement.prototype.requestVideoFrameCallback = function (callback) {
       const value = state(this)

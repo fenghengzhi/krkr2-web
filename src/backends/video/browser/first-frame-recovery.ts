@@ -74,8 +74,8 @@ export function holdInitialVideoClock(video: Pick<HTMLMediaElement, 'currentTime
   return !ranges.length || ranges.start(0) > replacementSeconds
 }
 
-/** Returning to an opening audio lead-in doesn't require decoding picture 1
- * if the warmup submitted picture 0 and stopped within that same picture.
+/** Returning to an opening audio lead-in or the first sample at zero
+ * need not decode picture 1 when warmup stopped within picture 0.
  * The caller must still check every pixel across the return to the old clock.
  * Do not infer picture 0 from a clock within the empty edit itself. */
 export function canRetainOpeningPicture(
@@ -87,7 +87,7 @@ export function canRetainOpeningPicture(
   if (!video.paused || video.seeking || video.readyState < 2 ||
       first === undefined || !Number.isFinite(first) || !Number.isFinite(next) ||
       !Number.isFinite(timeline.duration) || next > timeline.duration ||
-      !(restoreSeconds >= 0 && restoreSeconds * 1000 < first) ||
+      !(restoreSeconds >= 0 && restoreSeconds * 1000 < first || first === 0 && restoreSeconds === 0) ||
       presentedTime === undefined || videoPresentedFrameAt(timeline, presentedTime) !== 0 ||
       // Allow for DOM timestamp rounding at either edge. An unchanged first
       // clock already takes the normal no-op path.

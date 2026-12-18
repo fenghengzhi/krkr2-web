@@ -1,0 +1,203 @@
+import assert from 'node:assert/strict'
+import test from 'node:test'
+import { pausedSeekLeadIn, replayPausedSample } from '../../src/backends/video/browser/paused-seek.ts'
+import { positionPresentationTarget, waitForClockPresentation } from '../../src/backends/video/browser/clock-seek.ts'
+import type { VideoTimeline } from '../../src/engine/ports/video.ts'
+
+const timeline: VideoTimeline = { times: Array.from({ length: 60 }, (_, i) => i * 100),
+  frameDuration: 100, videoStreams: 2, audioStreams: 2, duration: 6000 }
+const ranges = { length: 1, start: () => 0, end: () => 6 }
+const stopped = { currentTime: 3, paused: true, seeking: false, readyState: 4, duration: 6, seekable: ranges }
+const tick = () => new Promise<void>(resolve => setImmediate(resolve))
+const metadata = (mediaTime: number, presentedFrames: number) =>
+  ({ mediaTime, presentedFrames, presentationTime: performance.now() } as VideoFrameCallbackMetadata)
+
+test('a paused 3 s seek can only replay from an earlier sample in the same seekable range', () => {
+  assert.equal(pausedSeekLeadIn(stopped, timeline, 3000), 2800)
+  assert.equal(pausedSeekLeadIn({ ...stopped, seekable: { ...ranges, start: () => 2.95 } }, timeline, 3000), 2950)
+  for (const change of [{ paused: false }, { currentTime: NaN }, { currentTime: 2.9 }, { seeking: true },
+    { readyState: 1 }, { duration: 3 }, { seekable: { ...ranges, length: 0 } }, { seekable: { ...ranges, start: () => 3 } },
+    { seekable: { length: 2, start: (i: number) => i ? 3.01 : 0, end: (i: number) => i ? 6 : 2.99 } }])
+    assert.equal(pausedSeekLeadIn({ ...stopped, ...change }, timeline, 3000), undefined)
+  for (const position of [0, 2995, 3010, 6000, NaN, Infinity])
+    assert.equal(pausedSeekLeadIn({ ...stopped, currentTime: position / 1000 }, timeline, position), undefined)
+  for (const times of [[0, 3000, 3000, 3100], [3000, 3100], []])
+    assert.equal(pausedSeekLeadIn(stopped, { ...timeline, times }, 3000), undefined)
+})
+
+function fixture(fault?: 'deny' | 'changed' | 'empty' | 'clock') {
+  const callbacks = new Map<number, VideoFrameRequestCallback>(), submissions: number[] = [], writes: number[] = []
+  const deadlines = new Map<number, () => void>(), controller = new AbortController()
+  let serial = 0, plays = 0, reads = 0
+  const video = Object.assign(new EventTarget(), stopped, {
+    async play() {
+      if (fault === 'deny') throw new DOMException('Policy', 'NotAllowedError')
+      plays++
+      video.paused = false
+    },
+    pause() {
+      if (!video.paused) {
+        video.paused = true
+        video.dispatchEvent(new Event('pause'))
+      }
+    },
+    requestVideoFrameCallback(callback: VideoFrameRequestCallback) { callbacks.set(++serial, callback); return serial },
+    cancelVideoFrameCallback(handle: number) { callbacks.delete(handle) },
+  })
+  const frame = (seconds: number, count: number, clock = seconds + .003, at = performance.now()) => {
+    const send = callbacks.get(serial)
+    assert(send)
+    callbacks.delete(serial)
+    video.currentTime = clock
+    send(performance.now(), { ...metadata(seconds, count), presentationTime: at })
+  }
+  const schedule = (callback: () => void, delay: number) => {
+    deadlines.set(delay, callback)
+    return () => { if (deadlines.get(delay) === callback) deadlines.delete(delay) }
+  }
+  const fire = (delay: number) => {
+    const task = deadlines.get(delay)
+    assert(task, 'missing scheduled action at ' + delay)
+    deadlines.delete(delay)
+    task()
+  }
+  const seek = async (milliseconds: number) => {
+    writes.push(milliseconds)
+    video.currentTime = milliseconds / 1000 + (fault === 'clock' && writes.length === 4 ? .1 : 0)
+  }
+  let replay: ReturnType<typeof replayPausedSample> | undefined
+  const element = video as unknown as HTMLVideoElement
+  const target = positionPresentationTarget(timeline, 3000)
+  const wait = waitForClockPresentation(element, 3000, 1, controller.signal, () => {}, seek,
+    expired => schedule(expired, 15000), record => submissions.push(record.mediaTime), undefined, target,
+    { schedule: callback => schedule(callback, 1000), alternate: () => 3000, contains: target.contains,
+      replay(previousFrames, signal) {
+        const start = pausedSeekLeadIn(video, timeline, 3000)
+        assert.equal(start, 2800)
+        replay = replayPausedSample(element, { start, position: 3000, previousFrames, signal, schedule, timeline,
+          current() {}, seek, capture() {
+            reads++
+            return fault === 'empty' ? new Uint8Array(8) :
+              Uint8Array.of(0, 1, 2, 255, 3, 4, 5, fault === 'changed' && reads > 1 ? 254 : 255)
+          } })
+        return replay.result
+      } })
+  const recover = async () => {
+    await tick()
+    const retired = callbacks.get(1)!
+    fire(1000)
+    await tick()
+    const repeated = callbacks.get(2)!
+    assert.deepEqual(writes, [3000, 3000])
+    fire(1000)
+    await tick()
+    retired(performance.now(), metadata(3, 96))
+    repeated(performance.now(), metadata(3, 97))
+    assert.deepEqual(submissions, [])
+  }
+  return { wait, callbacks, deadlines, video, submissions, writes, frame, recover, controller, fire,
+    replay: () => replay!, plays: () => plays, reads: () => reads }
+}
+
+test('two missing 3 s submissions require a fresh indexed target and exact picture after stopping', async () => {
+  const f = fixture()
+  await f.recover()
+  assert.equal(f.plays(), 1)
+  assert.deepEqual(f.writes, [3000, 3000, 2800])
+  f.frame(2.9, 4)
+  f.frame(3, 4) // Replayed counter
+  f.frame(3.01, 5) // Inside the interval but not its PTS
+  f.frame(3.1, 6)
+  assert.equal(f.reads(), 0)
+  assert.deepEqual(f.submissions, [])
+  f.frame(3, 7)
+  await f.wait
+  assert.equal(f.reads(), 2)
+  assert.deepEqual(f.writes, [3000, 3000, 2800, 3000])
+  assert.deepEqual(f.submissions, [3])
+  assert.equal(f.video.currentTime, 3)
+  assert(f.video.paused)
+  assert.equal(f.callbacks.size + f.deadlines.size, 0)
+})
+
+test('an ordinary paused seek or its in-place repeat never starts muted playback', async () => {
+  for (const retry of [false, true]) {
+    const f = fixture()
+    await tick()
+    if (retry) { f.fire(1000); await tick() }
+    const callback = [...f.callbacks.values()][0]!
+    f.callbacks.clear()
+    callback(performance.now(), metadata(3, 2))
+    await f.wait
+    assert.equal(f.plays(), 0)
+    assert.equal(f.deadlines.size, 0)
+    assert.deepEqual(f.submissions, [3])
+  }
+})
+
+test('an early real callback waits for the image, and its deferred read is cancelled on close', async () => {
+  for (const close of [false, true]) {
+    const f = fixture()
+    await f.recover()
+    f.frame(3, 3, 2.972, 0) // Stale observation of a previous seek
+    assert.equal(f.deadlines.has(8), false)
+    f.frame(3, 4, 2.979)
+    f.fire(8)
+    const delayed = f.deadlines.get(8)
+    assert(delayed)
+    assert.equal(f.reads(), 0)
+    if (close) {
+      f.controller.abort()
+      await assert.rejects(f.wait, /cancelled/)
+      delayed()
+      assert.equal(f.reads(), 0)
+      assert.deepEqual(f.submissions, [])
+    } else {
+      f.video.currentTime = 3.002
+      f.fire(8)
+      await f.wait
+      assert.equal(f.reads(), 2)
+      assert.deepEqual(f.submissions, [3])
+    }
+    assert.equal(f.deadlines.size + f.callbacks.size, 0)
+  }
+})
+
+test('page suspension cancels the private callback and a resume cannot accept its late delivery', async () => {
+  const f = fixture()
+  await f.recover()
+  const old = [...f.callbacks.values()][0]!
+  f.replay().suspend()
+  assert(f.video.paused)
+  assert.equal(f.callbacks.size, 0)
+  f.replay().resume()
+  await tick()
+  old(performance.now(), metadata(3, 99))
+  assert.equal(f.plays(), 2)
+  assert.deepEqual(f.submissions, [])
+  f.frame(3, 3)
+  await f.wait
+  assert.deepEqual(f.writes, [3000, 3000, 2800, 2800, 3000])
+  assert.equal(f.deadlines.size + f.callbacks.size, 0)
+})
+
+test('cancellation, original deadline, muted playback limit, policy denial and image or clock mismatch cannot publish a frame', async () => {
+  for (const [mode, reason] of [['cancel', /cancelled/], ['close', /cancelled/], ['deadline', /presentation timed out/],
+    ['stalled', /did not present/], ['deny', /Policy/], ['changed', /changed the submitted picture/],
+    ['empty', /no readable image/], ['clock', /restore the requested clock/]] as const) {
+    const f = fixture(mode === 'deny' || mode === 'changed' || mode === 'empty' || mode === 'clock' ? mode : undefined)
+    const failed = assert.rejects(f.wait, reason)
+    await f.recover()
+    const stale = [...f.callbacks.values()][0]
+    if (mode === 'cancel') f.replay().cancel()
+    else if (mode === 'close') f.controller.abort()
+    else if (mode === 'deadline') f.fire(15000)
+    else if (mode === 'stalled') f.fire(2000)
+    else if (mode !== 'deny') f.frame(3, 7)
+    await failed
+    stale?.(performance.now(), metadata(3, 99))
+    assert.equal(f.deadlines.size + f.callbacks.size, 0)
+    assert.deepEqual(f.submissions, [])
+    assert(f.video.paused)
+  }
+})

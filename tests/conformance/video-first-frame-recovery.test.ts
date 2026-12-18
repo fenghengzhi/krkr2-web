@@ -49,6 +49,20 @@ test('WebKit WMV and VC-1 warmups may return directly only while stopped within 
   }
 })
 
+test('the saved XP3 opening can return from WebKit’s 26.659 ms pause without seeking to picture 1', () => {
+  const timeline: VideoTimeline = { times: [0, 1000 / 12, 2000 / 12], duration: 250,
+    frameDuration: 1000 / 12, videoStreams: 2, audioStreams: 2 }
+  const video = { currentTime: .026659374999780994, paused: true, seeking: false, readyState: 4,
+    seekable: { length: 1, start: () => 0, end: () => 6 } }
+  assert(canRetainOpeningPicture(video, timeline, 0, 0))
+  assert(!canRetainOpeningPicture(video, timeline, 0, .01))
+  assert(!canRetainOpeningPicture(video, timeline, 1000 / 12, 0))
+  assert(!canRetainOpeningPicture(video, { ...timeline, times: [0, 0, 1000 / 12] }, 0, 0))
+  for (const currentTime of [0, .0000005, 1 / 12, .125, NaN])
+    assert(!canRetainOpeningPicture({ ...video, currentTime }, timeline, 0, 0))
+  assert(!canRetainOpeningPicture({ ...video, seekable: { ...video.seekable, start: () => .01 } }, timeline, 0, 0))
+})
+
 test('first-frame restoration leaves the already-presented sample only when its stopped clock needs to return', () => {
   const timeline: VideoTimeline = { times: [43, 83, 123, 163], duration: 203, frameDuration: 40,
     audioStreams: 1, videoStreams: 1 },

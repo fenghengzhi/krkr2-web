@@ -177,6 +177,9 @@ export interface ClockPresentationRecovery {
   /** Returning the target itself requests a fresh submission in place. */
   alternate(): number | undefined
   contains(mediaTime: number): boolean
+  /** Only after an in-place repeat also settled without a picture. The
+   * decoder must actually submit the requested sample and return paused. */
+  replay?(previousFrames: number, signal: AbortSignal): Promise<VideoFrameCallbackMetadata> | undefined
 }
 
 /** Overlay and mixer pictures are visible while paused. Only reissue a
@@ -213,12 +216,13 @@ export function waitForClockPresentation(
   return new Promise((resolve, reject) => {
     let startedAt = performance.now(), retrying = false, highestCounter = previousFrames
     let settled = false, sought = false, presented = false, callback: number | undefined
-    let cancelTimeout = () => {}, cancelRecovery = () => {}
+    let cancelTimeout = () => {}, cancelRecovery = () => {}, replay: AbortController | undefined
     const done = (error?: unknown) => {
       if (settled) return
       settled = true
       cancelTimeout()
       cancelRecovery()
+      replay?.abort()
       if (callback !== undefined) video.cancelVideoFrameCallback(callback)
       signal.removeEventListener('abort', cancel)
       error ? reject(error) : resolve()
@@ -235,7 +239,7 @@ export function waitForClockPresentation(
       request = () => {
         const attempt = retrying
         callback = video.requestVideoFrameCallback((_now, metadata) => {
-          if (settled || attempt !== retrying) return
+          if (settled || replay || attempt !== retrying) return
           callback = undefined
           try {
             current()
@@ -264,6 +268,24 @@ export function waitForClockPresentation(
           } catch (error) { done(error) }
         })
       }
+    const replaySample = async () => {
+      if (settled || presented || replay || !recovery?.replay) return
+      current()
+      const controller = new AbortController(), pending = recovery.replay(highestCounter, controller.signal)
+      if (!pending) return
+      replay = controller
+      if (callback !== undefined) video.cancelVideoFrameCallback(callback)
+      callback = undefined
+      const metadata = await pending
+      if (settled) return
+      current()
+      if (!video.paused || !Number.isSafeInteger(metadata.presentedFrames) || metadata.presentedFrames <= highestCounter ||
+          !(target ?? recovery).contains(metadata.mediaTime * 1000))
+        throw new Error('Paused video did not resubmit the requested sample')
+      observe(metadata)
+      presented = true
+      complete()
+    }
     const retry = async () => {
       if (!recovery || settled || retrying || presented) return
       current()
@@ -283,7 +305,10 @@ export function waitForClockPresentation(
       startedAt = performance.now()
       request()
       await seek(position, repeat)
+      if (settled) return
       sought = true
+      if (repeat && !presented && recovery.replay)
+        cancelRecovery = recovery.schedule(() => { void replaySample().catch(done) })
       complete()
     }
     signal.addEventListener('abort', cancel, { once: true })

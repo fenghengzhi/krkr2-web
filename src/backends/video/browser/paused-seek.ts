@@ -1,0 +1,188 @@
+import type { VideoTimeline } from '../../../engine/ports/video.ts'
+import { videoFrameAt, videoPresentedFrameAt } from '../../../engine/media/video-time.ts'
+import { pauseVideoForClock } from './first-frame-recovery.ts'
+import { layerReadbackIsEarly } from './layer-readback.ts'
+
+/** A paused graph may deliver seeked twice without submitting a picture.
+ * Only approach an unambiguous frame boundary from an earlier sample in
+ * the same addressable range. Never cross an edit gap or play into EOF. */
+export function pausedSeekLeadIn(
+  video: Pick<HTMLVideoElement, 'currentTime' | 'duration' | 'paused' | 'seeking' | 'readyState' | 'seekable'>,
+  timeline: VideoTimeline, position: number,
+): number | undefined {
+  const frame = videoPresentedFrameAt(timeline, position)
+  if (frame === undefined || frame === 0 || !video.paused || video.seeking || video.readyState < 2 ||
+      !Number.isFinite(video.currentTime) || Math.abs(video.currentTime * 1000 - position) > .001 ||
+      !(position >= 0 && position < timeline.duration && position < video.duration * 1000)) return
+  const target = timeline.times[frame]!, first = Math.max(0, timeline.times[0]!)
+  for (let i = 0; i < video.seekable.length; i++) {
+    const from = video.seekable.start(i) * 1000, to = video.seekable.end(i) * 1000
+    if (!Number.isFinite(from) || !Number.isFinite(to) || from < 0 || from > to) continue
+    const start = Math.ceil(Math.max(from, first, position - 200) * 1000) / 1000
+    if (start + 1 < target && Math.max(target, position) <= to && start <= position && videoFrameAt(timeline, start) < frame)
+      return start
+  }
+}
+
+/** Retain the current visible image in the same plane, below any mixing
+ * bitmap. The real video stays connected and continues to receive callbacks.
+ * The owner's layout keeps the decoder transparent during resizes. */
+export function coverPausedVideo(video: HTMLVideoElement): () => void {
+  const canvas = video.ownerDocument.createElement('canvas')
+  const previous = video.style.opacity
+  const release = () => {
+    video.style.opacity = previous
+    canvas.remove()
+    canvas.width = canvas.height = 0
+  }
+  try {
+    canvas.width = video.videoWidth
+    canvas.height = video.videoHeight
+    canvas.className = 'video-seek-picture'
+    canvas.setAttribute('aria-hidden', 'true')
+    Object.assign(canvas.style, { display: 'block', position: 'absolute', left: '0', top: '0',
+      width: '100%', height: '100%', maxWidth: 'none', maxHeight: 'none', pointerEvents: 'none',
+      filter: video.style.filter, opacity: previous, objectFit: 'fill' })
+    const context = canvas.getContext('2d', { willReadFrequently: true })
+    if (!context) throw new Error('Could not retain paused video')
+    context.drawImage(video, 0, 0)
+    video.after(canvas)
+    video.style.opacity = '0'
+    return release
+  } catch (error) { release(); throw error }
+}
+
+interface SampleReplay {
+  start: number
+  position: number
+  timeline: VideoTimeline
+  previousFrames: number
+  signal: AbortSignal
+  schedule(callback: () => void, delay: number): () => void
+  current(): void
+  seek(milliseconds: number, signal: AbortSignal): Promise<void>
+  capture(): Uint8Array
+}
+
+/** The owner hides and silences the decoder before handing it to us. A
+ * moving callback must identify the requested PTS. After the pause event,
+ * restore the exact clock and verify every channel of the submitted image.
+ * Neither a matching static picture nor the media clock alone can succeed. */
+export function replayPausedSample(video: HTMLVideoElement, options: SampleReplay) {
+  const { signal, position, current, schedule, timeline } = options
+  const target = videoPresentedFrameAt(timeline, position)
+  let settled = false, suspended = false, stopping = false, generation = 0
+  let highest = options.previousFrames, handle: number | undefined, cancelLimit = () => {}, cancelRead = () => {}
+  const pause = new AbortController()
+  let resolve!: (value: VideoFrameCallbackMetadata) => void, reject!: (error: unknown) => void
+  const result = new Promise<VideoFrameCallbackMetadata>((yes, no) => { resolve = yes; reject = no })
+  const disarm = () => {
+    generation++
+    cancelLimit()
+    cancelRead()
+    if (handle !== undefined) video.cancelVideoFrameCallback(handle)
+    handle = undefined
+  }
+  const done = (error?: unknown, metadata?: VideoFrameCallbackMetadata) => {
+    if (settled) return
+    settled = true
+    signal.removeEventListener('abort', cancel)
+    pause.abort()
+    try {
+      disarm()
+      video.pause()
+      if (metadata) resolve(metadata)
+      else reject(error)
+    } catch (failure) { reject(failure) }
+  }
+  const cancel = () => done(new Error('Paused video replay cancelled'))
+  const freeze = async (metadata: VideoFrameCallbackMetadata) => {
+    stopping = true
+    disarm()
+    const before = options.capture()
+    if (!before.some(value => value !== 0)) throw new Error('Paused video submitted no readable image')
+    await pauseVideoForClock(video, pause.signal, { schedule, stop: () => video.pause() })
+    if (settled) return
+    current()
+    await options.seek(position, pause.signal)
+    if (settled) return
+    current()
+    if (!video.paused || video.seeking || video.readyState < 2 ||
+        !(Math.abs(video.currentTime * 1000 - position) <= .001))
+      throw new Error('Paused video did not restore the requested clock')
+    const after = options.capture()
+    if (before.length !== after.length || before.some((value, i) => value !== after[i]))
+      throw new Error('Paused video changed the submitted picture while restoring its clock')
+    done(undefined, metadata)
+  }
+  const run = async (attempt: number) => {
+    if (attempt !== generation) return
+    current()
+    await options.seek(options.start, pause.signal)
+    if (attempt !== generation) return
+    current()
+    const startedAt = performance.now()
+    const copy = (metadata: VideoFrameCallbackMetadata) => {
+      if (attempt !== generation) return
+      try {
+        current()
+        // A real compositor callback can precede drawImage's switch to
+        // the submitted picture. Delay only the read of that submission.
+        const clock = video.currentTime * 1000
+        if (layerReadbackIsEarly(timeline, clock, metadata.mediaTime * 1000)) {
+          cancelRead = schedule(() => copy(metadata), 8)
+          return
+        }
+        if (!Number.isFinite(clock) || video.paused || video.seeking || video.readyState < 2 ||
+            videoFrameAt(timeline, clock) !== target)
+          throw new Error('Muted playback left the submitted sample before readback')
+        void freeze(metadata).catch(done)
+      } catch (error) { done(error) }
+    }
+    const request = () => {
+      handle = video.requestVideoFrameCallback((_now, metadata) => {
+        if (attempt !== generation) return
+        handle = undefined
+        try {
+          current()
+          const fresh = Number.isSafeInteger(metadata.presentedFrames) && metadata.presentedFrames > highest
+          if (fresh) highest = metadata.presentedFrames
+          if (fresh && Number.isFinite(metadata.presentationTime) && metadata.presentationTime >= startedAt &&
+              !video.paused && !video.seeking && video.readyState >= 2 && target !== undefined &&
+              videoPresentedFrameAt(timeline, metadata.mediaTime * 1000) === target) {
+            copy(metadata)
+          } else request()
+        } catch (error) { done(error) }
+      })
+    }
+    request()
+    // Bound actual playback even if a browser stops sending notifications.
+    // The caller also retains the original public presentation deadline.
+    cancelLimit = schedule(() => {
+      if (attempt === generation) done(new Error('Muted video did not present the requested frame'))
+    }, 2000)
+    await video.play()
+  }
+  const start = () => {
+    const attempt = ++generation
+    // Let the owner retire the previous paused registration first.
+    void Promise.resolve().then(() => run(attempt)).catch(error => { if (attempt === generation) done(error) })
+  }
+  if (signal.aborted) cancel()
+  else {
+    signal.addEventListener('abort', cancel, { once: true })
+    start()
+  }
+  return { result, cancel,
+    suspend() {
+      if (settled || suspended || stopping) return
+      suspended = true
+      disarm()
+      video.pause()
+    },
+    resume() {
+      if (settled || !suspended || stopping) return
+      suspended = false
+      start()
+    } }
+}
