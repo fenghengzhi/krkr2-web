@@ -212,7 +212,7 @@ function skipPage(){
 for (const binary of [false, true]) for (const direct of [false, true])
   test(`${variant}/${binary ? 'bytecode' : 'source'}/${direct ? 'direct' : 'ordinary'}: repeated zero waits and resolved widths preserve the fast-forward page`,
     { timeout: 60000 }, async t => {
-      const counts = { cached: 0, widths: 0, repeated: 0, intervals: 0 }, faces = new Set<string>()
+      const counts = { cached: 0, widths: 0, repeated: 0, intervals: 0, cells: 0, draws: 0 }, faces = new Set<string>()
       const widths = new Map<string, number>(), story = 'AB'.repeat(32)
       const { session } = await headless({
         'skip.tjs': skipPage, 'speed.ks': story + '[done]',
@@ -224,6 +224,8 @@ for (const binary of [false, true]) for (const direct of [false, true])
           async decode() { throw new Error('Unexpected image') },
           text() { throw new Error('Expected a single glyph') },
           hasFont(name) { return name === 'serif' },
+          glyphCacheRevision: 1,
+          cachedAscent() { return 0 },
           measure(text, font) {
             faces.add(font.face)
             const width = text ? font.height + (text === 'B' ? 3 : 1) : 0
@@ -239,6 +241,7 @@ for (const binary of [false, true]) for (const direct of [false, true])
           const observe: HostHandler = (operation, args, context) => {
             if (operation === 'Events.set' && args[1] === 'interval') counts.intervals++
             if (operation === 'Font.width') counts.widths++
+            if (operation === 'Layer.text') counts.draws++
             return handler(operation, args, context)
           }
           observe.immediateState = handler.immediateState
@@ -253,6 +256,11 @@ for (const binary of [false, true]) for (const direct of [false, true])
             if (width !== undefined) counts.cached++
             return width
           }
+          if (direct) observe.immediateText = (...args) => {
+            const hit = handler.immediateText!(...args)
+            if (hit) counts.cells++
+            return hit
+          }
           return create(observe, control, options)
         },
       })
@@ -264,15 +272,110 @@ for (const binary of [false, true]) for (const direct of [false, true])
         assert.equal(value, [1024, story, 16, 'done', 0, 1].join('|'))
         assert.deepEqual([...faces], ['serif'])
         assert.equal(counts.cached + counts.widths, 64)
+        assert.equal(counts.cells + counts.draws, 64)
         assert.equal(counts.repeated + counts.intervals, 66)
         if (direct) {
+          assert(counts.cells >= 56 && counts.draws >= 4)
           assert(counts.cached >= 56 && counts.widths >= 4)
           assert(counts.repeated >= 60 && counts.intervals >= 2)
-        } else assert.deepEqual(counts, { cached: 0, widths: 64, repeated: 0, intervals: 66 })
+        } else assert.deepEqual(counts, { cached: 0, widths: 64, repeated: 0, intervals: 66, cells: 0, draws: 64 })
         assert.equal(session.inspectOwnership().kagOperations, 0)
       } finally {
         await session.stop()
         assert.equal(session.snapshot().handles, 0)
         assert(Object.values(session.inspectOwnership()).every(value => value === 0))
       }
+    })
+
+const paintRoute = String.raw`
+var textWindow=new Window(), textBox=new Layer(textWindow,null), retained=new Layer(textWindow,textBox);
+textBox.setSize(64,24);textBox.setImageSize(64,24);textBox.setClip();
+retained.setSize(64,24);retained.setImageSize(64,24);
+textBox.type=ltAlpha;textBox.face=dfAlpha;textBox.holdAlpha=false;
+textBox.fillRect(0,0,64,24,0x5a193153);
+textBox.font.face="serif";textBox.font.height=16;
+function letter(x,y,ch,color,opacity,dx){
+ global.textBox.drawText(x,y,ch,color,opacity,true,512,0x644102,2,dx,-1);
+}
+letter(6,4,"R",0x00e84212,211,1);
+letter(9,5,"R",0x008e1737,191,-1);
+retained.assignImages(textBox);
+retained.saveLayerImage("savedata/before.bmp","bmp32");
+textBox.setClip(3,2,57,20);
+for(var n=0;n<36;n++){
+ if(n==12)textBox.font.italic=true;
+ if(n==24)textBox.font.italic=false;
+ letter(n%12*5,3+int(n/12)*6,n%2?"R":"雪",n%3?clWindowText:0x20000000f1c53a,n%4?197:-87,n%5?1:-1);
+}
+var modified=int(textBox.imageModified);
+textBox.imageModified=false;
+letter(120,90,"R",0xff0000,255,0);
+var outside=int(textBox.imageModified);
+textBox.setClip();textBox.saveLayerImage("savedata/after.bmp","bmp32");
+retained.saveLayerImage("savedata/retained.bmp","bmp32");
+textBox.face=dfAddAlpha;
+var rejected=false;try{letter(5,5,"R",0xffffff,-1,1);}catch(e){rejected=true;}
+var messageBitmap=[modified,outside,int(rejected),textBox.font.height].join("|");
+`
+for (const binary of [false, true])
+  test(variant + (binary ? '/bytecode' : '/source') + ': outlined dialogue preserves copied images, clipping and negative opacity errors',
+    { timeout: 60000 }, async t => {
+      const render = async (direct: boolean) => {
+        const paints: string[] = [], ordinary: string[] = []
+        const { session } = await headless({
+          'startup.tjs': binary
+            ? 'Scripts.compileStorage("art.tjs","savedata/art.cjs",false,true,false);Scripts.execStorage("savedata/art.cjs");'
+            : 'Scripts.execStorage("art.tjs");',
+          'art.tjs': paintRoute,
+        }, {
+          graphics: {
+            glyphCacheRevision: 1,
+            async decode() { throw new Error('Unexpected image') },
+            text() { throw new Error('Expected a glyph') },
+            measure(text, spec) { return { width: text.length * 4, height: spec.height, ascent: 3 } },
+            cachedAscent() { return 3 },
+            glyph(character, spec) {
+              const coverage = Uint8Array.of(0, 20, 242, 128, 40, 210, 10, 255, 120, 84, 130, 0)
+              if (character === '雪') coverage.reverse()
+              return { width: 4, height: 3, left: spec.italic ? -1 : 0, top: 0, advance: 5, coverage }
+            },
+          },
+          createRuntime(handler, control, options) {
+            const observe: HostHandler = (operation, args, context) => {
+              if (operation === 'Layer.text') ordinary.push(String(args[3]))
+              return handler(operation, args, context)
+            }
+            observe.immediateState = handler.immediateState
+            if (direct) observe.immediateText = (...args) => {
+              const hit = handler.immediateText!(...args)
+              if (hit) paints.push(args[3])
+              return hit
+            }
+            return create(observe, control, options)
+          },
+        })
+        try {
+          await session.start()
+          const state = await session.evaluate('messageBitmap')
+          const files = session.exportSaves()
+          const image = (name: string) => files.find(row => row.path === 'savedata/' + name + '.bmp')!.bytes
+          const before = image('before'), after = image('after')
+          assert.equal(state, '1|0|1|16')
+          assert.deepEqual(image('retained'), before)
+          assert.notDeepEqual(after, before)
+          assert.equal(paints.length + ordinary.length, 40)
+          if (direct) {
+            assert(paints.includes('R') && paints.includes('雪') && paints.length >= 26)
+            assert(ordinary.length >= 5)
+          } else assert.equal(paints.length, 0)
+          t.diagnostic(JSON.stringify({ direct, paints, ordinary, state, bytes: after.length }))
+          return { state, before, after }
+        } finally {
+          await session.stop()
+          assert.equal(session.snapshot().handles, 0)
+          assert(Object.values(session.inspectOwnership()).every(value => value === 0))
+        }
+      }
+      const expected = await render(false)
+      assert.deepEqual(await render(true), expected)
     })

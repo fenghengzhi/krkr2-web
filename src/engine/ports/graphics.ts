@@ -90,6 +90,8 @@ export interface GraphicsDecoder {
   /** Read only an existing single-unit width for the resolved system face.
    * No font loading, rasterization, VM entry or state change on this path. */
   cachedAdvance?(character: string, font: FontSpec): number | undefined
+  /** Ascent of a previously measured empty run in this system face. */
+  cachedAscent?(font: FontSpec): number | undefined
   loadFont?(bytes: Uint8Array): Promise<LoadedFont>
   /** Backends with indexed collection support can use the original bytes. */
   loadFontFace?(bytes: Uint8Array, faceIndex: number): Promise<LoadedFont>

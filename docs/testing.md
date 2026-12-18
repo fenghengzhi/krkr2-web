@@ -2,6 +2,8 @@
 
 本项目的测试和可执行验证探测统一在 GitHub 托管 runner 上运行。本地只进行开发与代码检查，不运行 Node 测试、Playwright、专项探测或 `npm run check`，也不使用本机 self-hosted runner。
 
+第 282 批在 `game-text-units.tap` 和 `game-text-units-jspi.tap` 核对绘字与存档顺序、暂停和取消、共享图像及 BMP 字节。浏览器附件 `platform-pages` 逐页对照缓存命中与回退、裁剪区外像素、剧本位置和整页摘要。待托管验证。[282 验收与第 247 批最终结果](decisions/282-cached-dialogue-drawing.md)
+
 第 281 批在 `game-lettering-and-openings.tap` 检查过场片头恢复与换配音的帧边界。浏览器报告 `video-host-ownership` 新增三项片头恢复和一项暂停换配音，核对编号画面、全部像素、时钟与资源释放。待托管验证。[281 验收与第 247 批普通浏览器结果](decisions/281-cutscene-opening-and-audio-boundary.md)
 
 第 280 批在 `game-split-saves-and-disc-audio.tap` 检查连接关闭、重试与事务取消。浏览器检查原版 KAG 启动取色失败后继续阅读、三次启动的存档计数、导入中断回滚及游戏库重开。待托管验证。[280 验收与第 247 批报告](decisions/280-startup-colors-and-save-recovery.md)

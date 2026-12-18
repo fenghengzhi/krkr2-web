@@ -18,6 +18,8 @@ export interface ModuleOptions {
   immediateState?: (vm: number, kind: number, id: number) => number
   /** The scalar Dictionary is borrowed only for this import. NaN declines. */
   immediateWidth?: (vm: number, font: number, character: number, words: number, count: number) => number
+  /** A borrowed scalar Dictionary followed by ten packed drawing arguments. */
+  immediateText?: (vm: number, layer: number, character: number, words: number, count: number, values: number) => boolean
   /** Private scalar import. A null key denotes a numeric argument.
    * NaN requests the full suspendable host call with the original variants. */
   immediateInteger?: (

@@ -53,6 +53,27 @@ export const fontKey = (font: FontSpec): string =>
     !!font.faceIsFileName,
   ])
 
+const rasterKey = (mapping: string, prepared: FontSpec, ascent: number, options: TextOptions, scale: number) =>
+  JSON.stringify([mapping, fontKey(prepared), prepared.height, isVerticalFace(prepared), ascent,
+    options.antialiased, options.shadowLevel, options.shadowWidth, scale])
+
+function checkShadow(options: TextOptions): void {
+  // KAG uses 512 for outlined dialogue. Strength is not an alpha byte:
+  // the stock 65-level blur saturates each accumulated coverage sample.
+  // 32767 keeps even the zero-radius (level<<10)*64 signed product safe.
+  if (!Number.isInteger(options.shadowLevel) || options.shadowLevel < 0 || options.shadowLevel > 32767 ||
+      Math.abs(options.shadowWidth) > 64 || Math.abs(options.shadowX) > 4096 || Math.abs(options.shadowY) > 4096)
+    throw new Error('Text shadow exceeds drawing budget')
+}
+
+// Only for a complete cache hit bounded to one block of colorGlyph work.
+function colorCell(mask: GlyphMask, color: number): TextPixels {
+  const run = colorGlyph(mask, color)
+  let step = run.next()
+  while (!step.done) step = run.next()
+  return step.value
+}
+
 /** Session-wide font mappings; rasterizer faces remain behind GraphicsDecoder. */
 export class FontService {
   private mappings = new Map<string, MappedFont>()
@@ -218,13 +239,51 @@ export class FontService {
     this.bindingsChanged()
     if (--entry.refs === 0) this.sources.delete(entry.token)
   }
-  cachedAdvance(character: string, spec: FontSpec): number | undefined {
+  private cachedFace(character: string, spec: FontSpec) {
     const saved = this.systemFace
     if (this.disposed || this.raster.busy || !saved || spec.faceIsFileName || spec.face.length > 128 ||
         character.length !== 1 || !character.charCodeAt(0) || saved.vertical !== spec.verticalFace ||
         saved.generation !== this.graphics.glyphCacheRevision || saved.resolved.height !== spec.height ||
         saved.key !== fontKey(spec) || this.mappings.has(saved.key)) return
-    return this.graphics.cachedAdvance?.(character, saved.resolved)
+    return saved
+  }
+  cachedAdvance(character: string, spec: FontSpec): number | undefined {
+    const face = this.cachedFace(character, spec)
+    if (face) return this.graphics.cachedAdvance?.(character, face.resolved)
+  }
+  /** A single system glyph with its already rendered outline. No font
+   * discovery, rasterization or asynchronous work can occur in this call.
+   * Colors, offsets and compositing still belong to this particular draw. */
+  cachedCell(character: string, spec: FontSpec, color: number, options: TextOptions): TextDraw[] | undefined {
+    const face = this.cachedFace(character, spec)
+    if (!face || face.generation === undefined || !this.layerScale) return
+    const ascent = this.graphics.cachedAscent?.(face.resolved)
+    if (ascent === undefined || !Number.isFinite(ascent)) return
+    checkShadow(options)
+    const scale = options.antialiased ? this.layerScale : 1
+    const key = rasterKey(face.key, face.resolved, Math.trunc(ascent), options, scale) + ':' + character.charCodeAt(0)
+    const raster = this.characters.peek(key, face.generation)
+    if (!raster || Math.abs(raster.dx) > 16777216 || Math.abs(raster.dy) > 16777216) return
+    const { mask } = raster
+    let shadow: GlyphMask | undefined, blurKey: string | undefined
+    if (options.shadowLevel && mask.width && mask.height) {
+      if (options.shadowLevel === 255 && options.shadowWidth === 0) shadow = mask
+      else {
+        blurKey = key + ':blur'
+        shadow = this.characters.peek(blurKey, face.generation)?.mask
+        if (!shadow) return
+      }
+    }
+    if (mask.coverage.length + (shadow?.coverage.length ?? 0) > 4096) return
+    const draws: TextDraw[] = []
+    if (mask.width && mask.height) {
+      if (shadow) draws.push({ pixels: colorCell(shadow, options.shadowColor),
+        x: options.shadowX, y: options.shadowY, native65: mask.native65 })
+      draws.push({ pixels: colorCell(mask, color), x: 0, y: 0, native65: mask.native65 })
+    }
+    this.characters.get(key)
+    if (blurKey) this.characters.get(blurKey)
+    return draws
   }
   private async prepare(spec: FontSpec): Promise<FontSpec> {
     this.check()
@@ -272,7 +331,7 @@ export class FontService {
       // A browser width is keyed by the selected face, which can be a later
       // family in a game's fallback list. File-backed faces still resolve on
       // every call. Never publish a selection retired during discovery.
-      if (this.graphics.cachedAdvance && requested.face.length <= 128 && spec.face.length <= 128 &&
+      if ((this.graphics.cachedAdvance || this.graphics.cachedAscent) && requested.face.length <= 128 && spec.face.length <= 128 &&
           epoch === this.cacheEpoch && revision === this.measureRevision)
         this.systemFace = { key: fontKey(requested), resolved: spec, vertical: requested.verticalFace, generation }
       return spec
@@ -390,18 +449,7 @@ export class FontService {
     layerMethod?: string,
   ): Promise<TextDraw[]> {
     if (text.length > 8192) throw new Error('Text exceeds drawing budget')
-    if (
-      !Number.isInteger(options.shadowLevel) ||
-      options.shadowLevel < 0 ||
-      // KAG uses 512 for outlined dialogue. Strength is not an alpha byte:
-      // the stock 65-level blur saturates each accumulated coverage sample.
-      // 32767 keeps even the zero-radius (level<<10)*64 signed product safe.
-      options.shadowLevel > 32767 ||
-      Math.abs(options.shadowWidth) > 64 ||
-      Math.abs(options.shadowX) > 4096 ||
-      Math.abs(options.shadowY) > 4096
-    )
-      throw new Error('Text shadow exceeds drawing budget')
+    checkShadow(options)
     const epoch = this.cacheEpoch,
       prepared = await this.prepare(spec),
       mapping = fontKey(spec),
@@ -427,8 +475,7 @@ export class FontService {
     let prefix: string | undefined
     if (revision !== undefined && reusable() && spec.face.length <= 1024 && prepared.face.length <= 1024) {
       characters.useRevision(revision)
-      prefix = JSON.stringify([mapping, fontKey(prepared), prepared.height, isVerticalFace(prepared), ascent,
-        options.antialiased, options.shadowLevel, options.shadowWidth, scale])
+      prefix = rasterKey(mapping, prepared, ascent, options, scale)
     }
     const nominalAdvance = (character: string) => {
       const metrics = graphics.measure?.(character, prepared)

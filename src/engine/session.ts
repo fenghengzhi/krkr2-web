@@ -131,7 +131,7 @@ import { rectClass } from './tvp/rect.ts'
 import { fontSpec, fontSignature, DEFAULT_LAYER_FONT_FACE } from './graphics/font.ts'
 import { BitmapFontMetrics } from './graphics/font-metrics.ts'
 import { standaloneFontBytes } from '../formats/font/collection.ts'
-import { FontService, type NamedFontFace } from './graphics/fonts.ts'
+import { FontService, type NamedFontFace, type TextDraw } from './graphics/fonts.ts'
 import { FontCatalog } from './graphics/font-catalog.ts'
 import { FontSelection } from './graphics/font-selection.ts'
 import { cancelable } from './scheduler/cancelable.ts'
@@ -830,6 +830,24 @@ export class EngineSession {
         const spec = fontSpec(data)
         return this.fontMetrics.cellWidth(bitmap, fontSignature(data), this.fonts.metricsRevision,
           character, spec.height, () => this.fonts.cachedAdvance(character, spec))
+      }
+      handler.immediateText = (id, x, y, character, color, data, rawOpacity, options) => {
+        if (!this.executing || !this.layerObjects?.immediateState('Layer.state', id)) return false
+        let opacity: number, draws: TextDraw[] | undefined
+        try {
+          opacity = this.layers.textOpacity(id, rawOpacity)
+          if (!opacity) return true
+          if (!this.fontMetrics.canDraw(this.layers.bitmap(id), fontSignature(data), this.fonts.metricsRevision))
+            return false
+          draws = this.fonts.cachedCell(character, fontSpec(data), this.systemColors.toActualColor(color), options)
+        } catch {
+          // The full handler owns argument conversion and translated errors.
+          return false
+        }
+        if (!draws) return false
+        // Once the shadow is drawn we must never repeat the operation.
+        for (const draw of draws) this.drawGlyph(id, x, y, opacity, draw)
+        return true
       }
       handler.immediateInteger = (operation, id, key) => {
         if (operation === 'Events.set' && key === 0) return this.events?.repeatZeroInterval(id)
@@ -1829,6 +1847,11 @@ export class EngineSession {
     this.dirty = true
     const windowId = this.layerWindow(id)
     if (windowId !== undefined) this.invalidateWindow(windowId)
+  }
+  private drawGlyph(id: number, left: number, top: number, opacity: number,
+    { pixels, x, y, native65 }: TextDraw): void {
+    if (this.layers.composite(id, pixels, left + x + (pixels.left ?? 0),
+      top + y + (pixels.top ?? 0), opacity, native65)) this.invalidateLayer(id)
   }
   // Deprecated-argument logging may run game code between the native
   // instance lookup and the draw. Resolve both layers again after it returns.
@@ -6061,18 +6084,8 @@ export class EngineSession {
           top = clipInteger(2)
         await this.finishGraphics(
           (function* () {
-            for (const { pixels, x, y, native65 } of draws) {
-              if (
-                session.layers.composite(
-                  id,
-                  pixels,
-                  left + x + (pixels.left ?? 0),
-                  top + y + (pixels.top ?? 0),
-                  opacity,
-                  native65,
-                )
-              )
-                session.invalidateLayer(id)
+            for (const draw of draws) {
+              session.drawGlyph(id, left, top, opacity, draw)
               yield
             }
           })(),

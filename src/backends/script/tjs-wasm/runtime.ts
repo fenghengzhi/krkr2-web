@@ -94,6 +94,17 @@ export class TjsWasmRuntime implements ScriptRuntime {
         const width = handler.immediateWidth(font, String.fromCharCode(character), data)
         return width !== undefined && Number.isSafeInteger(width) ? width : NaN
       },
+      immediateText: (vm, layer, character, words, count, values) => {
+        if (!handler.immediateText || !canReadImmediately(vm)) return false
+        const data = runtime.scalarDictionary(words, count)
+        const fields = runtime.module.HEAPU32, start = values >>> 2
+        return handler.immediateText(layer, fields[start]! | 0, fields[start + 1]! | 0,
+          String.fromCharCode(character), fields[start + 2]! | 0, data, fields[start + 3]! | 0, {
+            antialiased: !!fields[start + 4], shadowLevel: fields[start + 5]! | 0,
+            shadowColor: fields[start + 6]!, shadowWidth: fields[start + 7]! | 0,
+            shadowX: fields[start + 8]! | 0, shadowY: fields[start + 9]! | 0,
+          })
+      },
       immediateState: (vm, kind, id) => {
         if (!handler.immediateState || (kind !== 1 && kind !== 2) || !canReadImmediately(vm)) return 0
         const state = handler.immediateState(kind === 1 ? 'Layer.state' : 'Font.state', id)

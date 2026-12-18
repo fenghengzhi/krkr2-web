@@ -291,3 +291,96 @@ invalidate face;widths.add(cell("A",data,face));
       } finally { release(); control.resume(); vm.dispose() }
     })
 }
+
+for (const binary of [false, true]) {
+  const mode = variant + (binary ? '/bytecode' : '/source')
+  test(mode + ': single-cell draws preserve integer colors, order writes and never replay a throwing painter',
+    { timeout: 30000 }, async () => {
+      const control = new ExecutionControl(), ordinary: string[] = [], direct: unknown[] = []
+      let started!: () => void, release!: () => void
+      const startedWriting = new Promise<void>(resolve => { started = resolve })
+      const written = new Promise<void>(resolve => { release = resolve })
+      const handler: HostHandler = async (operation, args) => {
+        if (operation === 'Storage.validateTextWrite') return { kind: 'value', value: args[0] }
+        if (operation === 'Storage.writeText') {
+          started()
+          await written
+          ordinary.push('saved')
+          return { kind: 'value', value: undefined }
+        }
+        assert.equal(operation, 'Layer.text')
+        ordinary.push(String(args[3]))
+        return { kind: 'value', value: -9n }
+      }
+      handler.immediateText = (id, x, y, ch, color, data, opacity, options) => {
+        direct.push([id, x, y, ch, color, data.entries.height, opacity, options])
+        if (ch === 'E') throw new Error('already drew')
+        return ch !== 'B'
+      }
+      const vm = await create(handler, control, { debugMode: false })
+      const script = String.raw`
+var dict=%[face:"明朝",height:18], values=[];
+function paint(ch,fields,aa=1) {
+ return __host("Layer.text",7,0x20000000000001,-21,ch,0x200000ff123456,fields,-47,aa,512,0xff445566,2,-4,3);
+}
+var barrier=["write"];barrier.save("ordered.txt");
+values.add(paint("W",dict));
+values.add(int(paint("月",dict)===void));
+values.add(paint("B",dict));
+values.add(paint("AB",dict));
+values.add(paint("",dict));
+values.add(paint("C",%[extra:%[]]));
+values.add(paint("D",%[height:17.5]));
+values.add(paint("F",dict,2));
+try{paint("E",dict);values.add(0);}catch(e){values.add(int(e.message.indexOf("Cached Layer.drawText failed")>=0));}
+dict.height=23;values.add(int(paint("Z",dict)===void));
+`
+      try {
+        const input = binary ? await vm.compile(script, 'draw.tjs') : script
+        const running = vm.execute(input, 'draw.tjs')
+        try {
+          await Promise.race([startedWriting, running.then(() => { throw new Error('Missing write') })])
+          control.pause()
+          release()
+          await delay(5)
+          assert.deepEqual(ordinary, ['saved'])
+          assert.deepEqual(direct, [])
+        } finally { release(); control.resume(); await running }
+        assert.equal(await vm.execute('values.join(",")', 'values.tjs', true), '-9,1,-9,-9,-9,-9,-9,-9,1,1')
+        assert.deepEqual(ordinary, ['saved', 'W', 'B', 'AB', '', 'C', 'D', 'F'])
+        assert.deepEqual(direct, ['月', 'B', 'E', 'Z'].map(ch => [
+          7, 1, -21, ch, 0xff123456 | 0, ch === 'Z' ? 23n : 18n, -47,
+          { antialiased: true, shadowLevel: 512, shadowColor: 0xff445566, shadowWidth: 2, shadowX: -4, shadowY: 3 },
+        ]))
+        await vm.collect()
+        assert.equal(vm.inspect().handles, 0)
+        assert.equal(vm.inspect().pendingHandles, 0)
+      } finally { release(); control.resume(); vm.dispose() }
+    })
+
+  test(mode + ': a continuous run of cached paints yields for pause and cancellation', { timeout: 30000 }, async () => {
+    const control = new ExecutionControl()
+    let paints = 0, ordinary = 0
+    const handler: HostHandler = () => { ordinary++; return { kind: 'value', value: undefined } }
+    handler.immediateText = () => {
+      if (++paints === 32) setTimeout(() => control.pause(), 0)
+      return true
+    }
+    const vm = await create(handler, control, { debugMode: false })
+    const script = 'var f=%[height:17];while(true)__host("Layer.text",1,0,0,"X",0,f,255,1,0,0,0,0,0);'
+    try {
+      const input = binary ? await vm.compile(script, 'draw-loop.tjs') : script
+      const watchdog = setTimeout(() => control.cancel(), 10000)
+      const pending = assert.rejects(vm.execute(input, 'draw-loop.tjs'), /cancelled/)
+      try {
+        while (!control.paused && !control.cancelled) await delay(2)
+        assert(control.paused)
+        const paused = paints
+        assert(paused >= 32)
+        await delay(10)
+        assert.equal(paints, paused)
+        assert.equal(ordinary, 0)
+      } finally { clearTimeout(watchdog); control.cancel(); await pending }
+    } finally { vm.dispose() }
+  })
+}

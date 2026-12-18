@@ -24,8 +24,9 @@ export async function observeCells(page: Page, backend: WasmVariant, enabled: ()
     await route.fulfill({ contentType: 'text/javascript', body: `
 import factory from ${JSON.stringify(url.href)};
 export default async function(options){
- const read=options.immediateInteger, state=options.immediateState, width=options.immediateWidth,
-       proof=self.__dialogue={enabled:${enabled()},units:0,layers:0,fonts:0,widthRequests:0,widths:0,timerRequests:0,timerZeros:0,snapshots:0,hostCalls:0,yields:0};
+ const read=options.immediateInteger, state=options.immediateState, width=options.immediateWidth, draw=options.immediateText,
+       proof=self.__dialogue={enabled:${enabled()},units:0,layers:0,fonts:0,widthRequests:0,widths:0,drawRequests:0,draws:0,
+         timerRequests:0,timerZeros:0,snapshots:0,hostCalls:0,yields:0};
  const kernel=await factory({...options,
  hostCall:(...args)=>{proof.hostCalls++;return options.hostCall(...args)},
  onYield:(...args)=>{proof.yields++;return options.onYield(...args)},
@@ -43,6 +44,11 @@ export default async function(options){
    const value=width(...args);
    if(Number.isSafeInteger(value))proof.widths++;
    return value;
+ }:undefined,immediateText:proof.enabled?(...args)=>{
+   proof.drawRequests++;
+   const hit=draw(...args);
+   if(hit)proof.draws++;
+   return hit;
  }:undefined,immediateState:proof.enabled?(vm,kind,id)=>{
    const token=state(vm,kind,id);
    if(token)proof[kind===1?'layers':'fonts']++;

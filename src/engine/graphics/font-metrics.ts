@@ -20,6 +20,13 @@ export class BitmapFontMetrics {
     const old = this.entries.get(bitmap)
     if (old && (signature === undefined || signature !== old.signature)) this.entries.delete(bitmap)
   }
+  /** A synchronous draw must not apply a font, detach a shared image or
+   * disturb the last measured string. */
+  canDraw(bitmap: Bitmap, signature: string, revision: number): boolean {
+    const entry = this.entries.get(bitmap)
+    return !!entry && !bitmap.needsShareCheck && entry.signature === signature &&
+      entry.revision === revision && entry.allocation.deref() === bitmap.readPixels
+  }
   apply(bitmap: Bitmap, signature: string, revision: number): CachedMetrics {
     let current = this.entries.get(bitmap)
     if (!current || current.signature !== signature || current.revision !== revision ||

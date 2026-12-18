@@ -22,6 +22,7 @@ function fixture() {
       get glyphCacheRevision() { return generation },
       async decode() { throw new Error('unexpected image') },
       measure: text => ({ width: text.length * 4, height: 8, ascent: 6 }),
+      cachedAscent: () => 6,
       text() { throw new Error('unexpected fallback') },
       glyph() { calls++; return { width: 4, height: 1, left: -2, top: 3, advance: 7, padded: true, coverage } },
     },
@@ -127,4 +128,86 @@ test('glyph LRU counts both native entry tiers and bounds owned coverage bytes i
   assert(cache.get('b'))
   cache.useRevision(14)
   assert(!cache.get('b'))
+})
+
+test('cached cells recolor the original outline, keep offsets, and honor changes in roster, raster and mapping', async t => {
+  const f = fixture(), service = f.service
+  t.after(() => service.dispose())
+  const warm = () => service.draw('A', font, 0xff00ff, outline, 'auto')
+  const next = { ...outline, shadowX: -2, shadowY: 3, shadowColor: 0x123456 }
+  const read = () => service.cachedCell('A', font, 0xf0c960, next)
+  assert.equal(read(), undefined)
+  await warm()
+  await Promise.resolve()
+  const calls = f.calls(), yields = f.yields()
+  const first = read()
+  assert(first)
+  assert.equal(f.calls(), calls)
+  assert.equal(f.yields(), yields)
+  assert.deepEqual(first.map(({ x, y }) => [x, y]), [[-2, 3], [0, 0]])
+  assert.deepEqual([...first[0]!.pixels.data.slice(0, 3)], [18, 52, 86])
+  assert.deepEqual([...first[1]!.pixels.data.slice(0, 3)], [240, 201, 96])
+  const expected = structuredClone(first)
+  for (const draw of first) draw.pixels.data.fill(0)
+  assert.deepEqual(read(), expected)
+  for (const ch of ['B', '', 'AA', '\0']) assert.equal(service.cachedCell(ch, font, 0, next), undefined)
+  for (const fields of [{ height: 12 }, { angle: 900 }, { italic: true }, { faceIsFileName: true }])
+    assert.equal(service.cachedCell('A', { ...font, ...fields }, 0, next), undefined)
+  for (const fields of [{ shadowLevel: 255 }, { shadowWidth: 3 }, { antialiased: false }])
+    assert.equal(service.cachedCell('A', font, 0, { ...next, ...fields }), undefined)
+  const queued = service.draw('A', font, 0xf0c960, next, 'auto')
+  assert.equal(read(), undefined)
+  assert.deepEqual(await queued, expected)
+  await Promise.resolve()
+  assert.deepEqual(read(), expected)
+  f.replace()
+  assert.equal(read(), undefined)
+  await warm()
+  await Promise.resolve()
+  assert.deepEqual(read(), expected)
+  service.registerSystem(['another'])
+  assert.equal(read(), undefined)
+  await warm()
+  await Promise.resolve()
+  assert.deepEqual(read(), expected)
+  service.compact()
+  assert.equal(read(), undefined)
+  await warm()
+  await service.map(font, 'mapped.tft')
+  await warm()
+  await Promise.resolve()
+  assert.equal(read(), undefined)
+})
+
+test('only bounded single-cell rasters with the current ascent can draw without suspending', async t => {
+  let ascent: number | undefined = 4
+  const service = new FontService(() => { throw new Error('Unexpected lookup') }, {
+    glyphCacheRevision: 0,
+    async decode() { throw new Error('Unexpected image') },
+    text() { throw new Error('Unexpected text fallback') },
+    measure() { return { width: 1, height: 8, ascent: 4 } },
+    cachedAscent() { return ascent },
+    glyph(character) {
+      const height = character === 'A' ? 64 : 65
+      return { width: 64, height, advance: 1, top: 0, left: 0, coverage: new Uint8Array(64 * height).fill(127) }
+    },
+  }, finish)
+  t.after(() => service.dispose())
+  const plain = { ...outline, shadowLevel: 0 }
+  const read = () => service.cachedCell('A', font, 0xfefefe, plain)
+  const draws = await service.draw('AB', font, 0xfefefe, plain, 'auto')
+  await Promise.resolve()
+  assert.deepEqual(read(), [draws[0]])
+  assert.equal(service.cachedCell('B', font, 0, plain), undefined)
+  ascent = undefined
+  assert.equal(read(), undefined)
+  ascent = 5
+  assert.equal(read(), undefined)
+  ascent = 4
+  const shadow = { ...plain, shadowLevel: 255, shadowWidth: 0 }
+  await service.draw('A', font, 0, shadow, 'auto')
+  await Promise.resolve()
+  assert.equal(service.cachedCell('A', font, 0, shadow), undefined)
+  service.useLowMemory()
+  assert.equal(read(), undefined)
 })

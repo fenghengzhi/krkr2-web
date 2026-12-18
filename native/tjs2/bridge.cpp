@@ -615,6 +615,7 @@ int immediateFontId(Vm* vm, tTJSVariant& receiver) {
     return id > 0 && id <= 0x7fffffff ? static_cast<int>(id) : 0;
 }
 bool immediateWidth(Vm* vm, tTJSVariant** args, tTJSVariant* result);
+bool immediateText(Vm* vm, tTJSVariant** args);
 bool immediateState(Vm* vm, const ttstr& name, tTJSVariant& receiver, tTJSVariant* result) {
     int kind, id;
     if(name == u"Layer.state") {
@@ -852,6 +853,17 @@ public:
             return TJS_S_OK;
         }
         if(count == 5 && name == u"Font.width" && immediateWidth(vm, args, result)) return TJS_S_OK;
+        if(count == 14 && name == u"Layer.text" && immediateText(vm, args)) {
+            // The borrowed font Dictionary and argument block are gone.
+            // Bound a long run of cached draws by the normal VM time slice.
+            krkr_vm_check_cancellation();
+            if(emscripten_get_now() >= deadline) {
+                if(yield_host(0)) throw krkr::ExecutionCancelled{};
+                deadline = emscripten_get_now() + 8;
+            }
+            if(result) result->Clear();
+            return TJS_S_OK;
+        }
         if(name == u"KAG.readCallFrame") {
             if(count != 2) return TJS_E_BADPARAMCOUNT;
             return readKagCallFrame(*args[1], result);
@@ -2527,6 +2539,25 @@ EM_JS(double, dispatch_width, (Vm* vm, int font, unsigned character, const unsig
         return Number.isSafeInteger(width) ? width : NaN;
     } catch (_) { return NaN; }
 });
+const unsigned* borrowFontFields(Vm* vm, tTJSVariant& value, Reply& fields) {
+    if(value.Type() != tvtObject) return nullptr;
+    auto* data = dynamic_cast<tTJSDictionaryObject*>(value.AsObjectNoAddRef());
+    tjs_int count = 0;
+    // GetCount includes hidden class members. Bound enumeration before
+    // allocating, then apply the ordinary snapshot limit of 16 public pairs.
+    if(!data || TJS_FAILED(data->tTJSCustomObject::GetCount(&count, nullptr, nullptr, data)) ||
+       count < 1 || count > 64) return nullptr;
+    fields.kind = 5;
+    fields.args.reserve(32);
+    DataEnumerator callback(&fields);
+    tTJSVariantClosure closure(&callback, nullptr);
+    if(TJS_FAILED(data->tTJSCustomObject::EnumMembers(TJS_IGNOREPROP, &closure, data))) return nullptr;
+    const auto* words = krkr_data_scalar_words(vm, &fields);
+    if(!words) return nullptr;
+    for(std::size_t i = 1; i < 2 * fields.args.size(); i += 2)
+        if(words[i] != 0xffffffffu && words[i] > 128) return nullptr;
+    return words;
+}
 bool immediateWidth(Vm* vm, tTJSVariant** args, tTJSVariant* result) {
     if(!result || !canReadImmediately(vm) || args[1]->Type() != tvtString ||
        args[2]->Type() != tvtObject || args[4]->Type() != tvtString) return false;
@@ -2537,27 +2568,48 @@ bool immediateWidth(Vm* vm, tTJSVariant** args, tTJSVariant* result) {
     const auto character = text->operator const tjs_char*()[0];
     if(!character) return false;
     const int id = immediateFontId(vm, *args[3]);
-    auto* data = dynamic_cast<tTJSDictionaryObject*>(args[2]->AsObjectNoAddRef());
-    tjs_int count = 0;
-    // GetCount includes hidden class members. Bound enumeration before
-    // allocating, then apply the ordinary snapshot limit of 16 public pairs.
-    if(!id || !data || TJS_FAILED(data->tTJSCustomObject::GetCount(&count, nullptr, nullptr, data)) ||
-       count < 1 || count > 64) return false;
+    if(!id) return false;
     Reply fields;
-    fields.kind = 5;
-    fields.args.reserve(32);
-    DataEnumerator callback(&fields);
-    tTJSVariantClosure closure(&callback, nullptr);
-    if(TJS_FAILED(data->tTJSCustomObject::EnumMembers(TJS_IGNOREPROP, &closure, data))) return false;
-    const auto* words = krkr_data_scalar_words(vm, &fields);
+    const auto* words = borrowFontFields(vm, *args[2], fields);
     if(!words) return false;
-    for(std::size_t i = 1; i < 2 * fields.args.size(); i += 2)
-        if(words[i] != 0xffffffffu && words[i] > 128) return false;
     const auto width = dispatch_width(vm, id, character, words, fields.args.size());
     if(width != width) return false;
     krkr_vm_check_cancellation();
     *result = static_cast<tjs_int64>(width);
     return true;
+}
+EM_JS(int, dispatch_cell, (Vm* vm, int layer, unsigned character, const unsigned* words, unsigned count, const unsigned* values), {
+    const draw = Module['immediateText'];
+    if (!draw) return 0;
+    try { return draw(vm, layer, character, words, count, values) === true ? 1 : 0; }
+    catch (_) { return -1; }
+});
+bool immediateText(Vm* vm, tTJSVariant** args) {
+    if(!canReadImmediately(vm) || args[1]->Type() != tvtInteger || args[4]->Type() != tvtString) return false;
+    const auto id = args[1]->AsInteger();
+    const auto* text = args[4]->AsStringNoAddRef();
+    if(id <= 0 || id > 0x7fffffff || !text || text->GetLength() != 1) return false;
+    const auto character = text->operator const tjs_char*()[0];
+    if(!character) return false;
+    // x, y, RGB, opacity, AA, shadow level, RGB, radius and offsets.
+    // All except the flag use Layer.text's int32 narrowing, even for
+    // int64 aliases. Do not coerce objects in this optional path.
+    constexpr unsigned indices[] = {2, 3, 5, 7, 8, 9, 10, 11, 12, 13};
+    unsigned values[10];
+    for(unsigned at = 0; at < 10; ++at) {
+        const auto* value = args[indices[at]];
+        if(value->Type() != tvtInteger) return false;
+        const auto n = value->AsInteger();
+        if(at == 4 && n != 0 && n != 1) return false;
+        values[at] = static_cast<unsigned>(n);
+    }
+    Reply fields;
+    const auto* words = borrowFontFields(vm, *args[6], fields);
+    if(!words) return false;
+    const int status = dispatch_cell(vm, static_cast<int>(id), character, words, fields.args.size(), values);
+    // A throwing host may already have drawn the shadow. Never replay.
+    if(status < 0) TJS_eTJSError(u"Cached Layer.drawText failed");
+    return status == 1;
 }
 }
 API unsigned krkr_value_pin(Vm* vm, tTJSVariant* value) {

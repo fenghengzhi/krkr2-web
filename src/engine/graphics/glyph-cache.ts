@@ -29,6 +29,11 @@ export class GlyphCache {
     this.clear()
     this.revision = revision
   }
+  /** Check an entire call, including its optional blur, before promoting
+   * any of its entries. Misses must leave the eviction order unchanged. */
+  peek(key: string, revision: number): CharacterRaster | undefined {
+    if (revision === this.revision) return this.entries.get(key)?.raster
+  }
   get(key: string): CharacterRaster | undefined {
     const item = this.entries.get(key)
     if (!item) return

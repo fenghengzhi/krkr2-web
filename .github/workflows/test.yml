@@ -1379,12 +1379,13 @@ jobs:
           node --import tsx --test --test-concurrency=2 --test-reporter=tap \
             tests/integration/integer-saves.test.ts tests/integration/kag-route-flags.test.ts \
             tests/integration/kag-real-params.test.ts | tee out/ci/game-route-flags.tap
-      - name: Compare KAG fast-forward, glyph metrics, logging callbacks and Layer transfers across host paths
+      - name: Compare KAG fast-forward, glyph metrics, cached outlines, logging callbacks and Layer transfers across host paths
         if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
         run: |
           node --import tsx --test --test-concurrency=2 --test-reporter=tap \
             tests/conformance/immediate-integer.test.ts tests/conformance/immediate-state.test.ts \
-            tests/conformance/text-metric-cache.test.ts tests/conformance/font-candidates.test.ts \
+            tests/conformance/text-metric-cache.test.ts tests/conformance/glyph-cache.test.ts \
+            tests/conformance/font-candidates.test.ts \
             tests/integration/kag-notifications.test.ts \
             tests/integration/kag-text-units.test.ts tests/integration/kag.test.ts \
             tests/integration/kag-entity-cursor.test.ts tests/integration/layer-transfers.test.ts | tee out/ci/game-text-units.tap

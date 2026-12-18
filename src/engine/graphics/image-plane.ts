@@ -14,6 +14,8 @@ export class ImagePlane {
   get height(): number { return this.storage.height }
   get bytes(): number { return this.storage.data.length }
   get hasMutableView(): boolean { return mutableViews.has(this.storage.data) }
+  /** Resolving an assignment may have to check the budget and copy the plane. */
+  get needsShareCheck(): boolean { return !!this.checkShare }
   protected expose() {
     this.independ()
     mutableViews.add(this.storage.data)

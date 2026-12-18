@@ -159,10 +159,16 @@ export class BrowserGraphics implements GraphicsDecoder {
         height >= 1 && height <= 2048 && (!fonts || fonts.size === this.browserFaces.size))
       return JSON.stringify([font.face, height, font.italic, font.bold, isVerticalFace(font), text])
   }
-  cachedAdvance(character: string, font: FontSpec): number | undefined {
+  private cachedMetrics(character: string, font: FontSpec): CanvasMetrics | undefined {
     if (this.nativeFaces.has(font.face)) return
     const key = this.cellKey(character, font)
-    if (key !== undefined) return this.cellMetrics.get(key)?.width
+    if (key !== undefined) return this.cellMetrics.get(key)
+  }
+  cachedAdvance(character: string, font: FontSpec): number | undefined {
+    return this.cachedMetrics(character, font)?.width
+  }
+  cachedAscent(font: FontSpec): number | undefined {
+    return this.cachedMetrics('', font)?.ascent
   }
   measure(text: string, font: FontSpec): CanvasMetrics {
     if (text.length > 8192) throw new Error('Text exceeds measurement budget')

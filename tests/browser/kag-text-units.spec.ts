@@ -8,7 +8,7 @@ const pages = [
   ['Train 12 has arrived.', '東口で会いましょう。', 'End of the line'],
 ]
 const story = pages.map(rows => rows.join('\n') + '[turn]\n').join('')
-const game = String.raw`
+const game = (outline: boolean) => String.raw`
 var trainWindow=new Window();trainWindow.caption="Platform";trainWindow.setInnerSize(396,108);
 var platform=new Layer(trainWindow,null);trainWindow.add(platform);platform.setSize(396,108);
 platform.type=ltOpaque;platform.holdAlpha=false;platform.visible=true;
@@ -18,6 +18,7 @@ trainReader.debugLevel=tkdlNone;trainReader.ignoreCR=true;trainReader.loadScenar
 function trainPage(){
  var p=global.trainReader,b=global.platform,face=b.font,base=global.pageIndex*3,ox=8,text="",last=-1;
  b.fillRect(0,0,396,108,0xff102138);
+ ${outline ? 'b.setClip(12,9,362,83);' : ''}
  face.face="sans-serif";face.height=18;
  for(var i=0;i<128;i++){
   var item=p.getNextTag();
@@ -25,7 +26,7 @@ function trainPage(){
   var line=p.curLine-base;
   if(item.tagname=="turn"){
    global.trainStatus=[text,p.curLine,p.curPos,b.width].join("|");
-   b.fillRect(0,100,396,8,base?0xff994928:0xff246252);
+   ${outline ? 'b.setClip();' : ''}b.fillRect(0,100,396,8,base?0xff994928:0xff246252);
    global.trainWindow.update();global.pageIndex++;
    Debug.message("platform-ready-"+global.pageIndex);
    return;
@@ -34,13 +35,15 @@ function trainPage(){
   if(line!=last){ox=8;last=line;face.bold=line==1;face.italic=line==2;}
   var width=b.font.getTextWidth(item.text);
   if(ox+width>b.width)throw new Exception("Text overflow");
-  b.drawText(ox,6+line*31,item.text,0xfff7c0,255,true);
+  ${outline
+    ? 'b.drawText(ox,6+line*31,item.text,i%2?0xffdca8:0xb3e9fc,i%3?255:197,true,512,i%2?0x401630:0x102445,2,i%2?-1:1,1);'
+    : 'b.drawText(ox,6+line*31,item.text,0xfff7c0,255,true);'}
   b.visible=true;
   ox+=width;text+=item.text;global.trainTimer.interval=0;
  }
  throw new Exception("Excess platform text");
 }
-platform.onClick=function(x,y){if(global.pageIndex==1){System.doCompact(clIdle);global.trainPage();}};
+platform.onClick=function(x,y){if(global.pageIndex==1){System.doCompact(${outline ? 'clMinimize' : 'clIdle'});global.trainPage();}};
 trainWindow.visible=true;trainPage();
 `
 
@@ -56,22 +59,28 @@ async function frame(canvas: Locator, pageIndex: number) {
     const ctx = new OffscreenCanvas(width, height).getContext('2d')!
     ctx.drawImage(node as HTMLCanvasElement, 0, 0)
     const pixels = ctx.getImageData(0, 0, width, height).data, ink = [0, 0, 0]
-    for (let y = 4; y < 97; y++) for (let x = 0; x < width; x++)
-      if (pixels[(y * width + x) * 4]! > 100) ink[Math.floor((y - 4) / 31)]!++
+    let outside = 0
+    const rgba = new Uint32Array(pixels.buffer, pixels.byteOffset, width * height)
+    for (let y = 0; y < 100; y++) for (let x = 0; x < width; x++) {
+      const index = y * width + x
+      if (y >= 4 && y < 97 && pixels[index * 4]! > 100) ink[Math.floor((y - 4) / 31)]!++
+      if ((x < 12 || x >= 374 || y < 9 || y >= 92) && rgba[index] !== rgba[0]) outside++
+    }
     const digest = await crypto.subtle.digest('SHA-256', Uint8Array.from(pixels))
-    return { ink, sha256: [...new Uint8Array(digest)].map(n => n.toString(16).padStart(2, '0')).join('') }
+    return { ink, outside, sha256: [...new Uint8Array(digest)].map(n => n.toString(16).padStart(2, '0')).join('') }
   })
 }
 
 for (const backend of ['asyncify', 'jspi'] as const) for (const bytecode of [false, true])
-  test(`${backend}/${bytecode ? 'bytecode' : 'source'}: XP3 text and the clicked next page match the suspendable path`, async ({ page }, info) => {
+for (const outline of [false, true])
+  test(`${backend}/${bytecode ? 'bytecode' : 'source'}${outline ? ' with clipped outlines' : ''}: XP3 text and the clicked next page match the suspendable path`, async ({ page }, info) => {
     test.setTimeout(90000)
     const errors: string[] = [], runs: unknown[] = [], reference: string[] = [],
       file = { name: 'platform.xp3', mimeType: 'application/octet-stream', buffer: xp3Fixture({
         'startup.tjs': bytecode
           ? 'Scripts.compileStorage("train.tjs","savedata/train.cjs",false,true,false);Scripts.execStorage("savedata/train.cjs");'
           : 'Scripts.execStorage("train.tjs");',
-        'train.tjs': game, 'platform.ks': story,
+        'train.tjs': game(outline), 'platform.ks': story,
       }, { compressed: true }).bytes },
       canvas = page.locator('#stage canvas[data-window-id]'),
       session = () => page.workers().find(worker => worker.url().includes('session.worker'))
@@ -83,7 +92,7 @@ for (const backend of ['asyncify', 'jspi'] as const) for (const bytecode of [fal
         enabled = direct
         await page.goto('/?backend=' + backend)
         test.skip(backend === 'jspi' && !await page.evaluate(() => 'Suspending' in WebAssembly), 'JSPI unavailable')
-        let count = 0, characters = 0
+        let count = 0, characters = 0, lastDraws = 0, lastRequests = 0
         try {
           for (const [index, rows] of pages.entries()) {
             const start = Date.now()
@@ -106,13 +115,21 @@ for (const backend of ['asyncify', 'jspi'] as const) for (const bytecode of [fal
             if (direct) {
               expect(proof.layers).toBeGreaterThanOrEqual(characters * 2)
               expect(proof.fonts).toBeGreaterThanOrEqual(characters)
-              // Direct widths consume the same packed snapshot inside WASM.
-              expect(proof.snapshots + proof.widths).toBeGreaterThanOrEqual(characters * 2)
+              // Both synchronous calls use packed snapshots inside WASM.
+              expect(proof.snapshots + proof.widths + proof.draws).toBeGreaterThanOrEqual(characters * 2)
               expect(proof.widthRequests).toBeGreaterThanOrEqual(characters - 3)
               expect(proof.widths).toBeGreaterThan(0)
+              expect(proof.drawRequests).toBeGreaterThanOrEqual(characters - 3)
+              // The second page starts after compaction. Require both paths again.
+              expect(proof.draws - lastDraws).toBeGreaterThan(0)
+              expect(proof.draws - lastDraws).toBeLessThan(proof.drawRequests - lastRequests)
+              lastDraws = proof.draws
+              lastRequests = proof.drawRequests
               expect(proof.timerZeros).toBeGreaterThanOrEqual(characters - 3)
-            } else expect(proof).toMatchObject({ layers: 0, fonts: 0, widthRequests: 0, widths: 0, timerRequests: 0, timerZeros: 0, snapshots: 0 })
+            } else expect(proof).toMatchObject({ layers: 0, fonts: 0, widthRequests: 0, widths: 0, drawRequests: 0,
+              draws: 0, timerRequests: 0, timerZeros: 0, snapshots: 0 })
             expect(rendered.ink.every(n => n > 30)).toBe(true)
+            if (outline) expect(rendered.outside).toBe(0)
             if (direct) expect(rendered.sha256).toBe(reference[index])
             else reference.push(rendered.sha256)
           }
@@ -128,7 +145,7 @@ for (const backend of ['asyncify', 'jspi'] as const) for (const bytecode of [fal
         }
       }
     } finally {
-      await info.attach('platform-pages', { body: JSON.stringify({ backend, bytecode, errors, runs }, null, 2),
+      await info.attach('platform-pages', { body: JSON.stringify({ backend, bytecode, outline, errors, runs }, null, 2),
         contentType: 'application/json' })
     }
   })

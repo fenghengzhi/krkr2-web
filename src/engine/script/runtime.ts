@@ -1,5 +1,6 @@
 import type { TvpMessage } from '../system/tvp-error.ts'
 import type { TjsMessage } from '../system/tjs-error.ts'
+import type { TextOptions } from '../ports/graphics.ts'
 
 export interface ScriptObject {
   readonly type: 'object'
@@ -158,6 +159,10 @@ export interface HostHandler {
   /** One already measured UTF-16 unit on a live Font. A miss preserves the
    * bitmap's last measurement for the full, suspendable operation. */
   immediateWidth?(id: number, character: string, data: ScriptRecord): number | undefined
+  /** A cached Layer.drawText for one UTF-16 unit. False leaves the complete
+   * operation to the suspendable handler. Never retry a committed draw. */
+  immediateText?(id: number, x: number, y: number, character: string, color: number,
+    data: ScriptRecord, opacity: number, options: TextOptions): boolean
   /** Return an existing observation only. The id belongs to the Layer for
    * Layer.state or to the native Font instance for Font.state. No VM entry. */
   immediateState?(operation: 'Layer.state' | 'Font.state', id: number): ScriptWeakObject | undefined
