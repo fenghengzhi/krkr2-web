@@ -132,3 +132,32 @@ test('host shutdown rejects a late native decode without posting to its closed w
   expect(result.decoderCalls).toBe(1)
   expect(result.commands.filter((command) => command.op === 'load')).toEqual([])
 })
+
+test('trusted focus inside a returning frame restores Wave and application activation exactly once', async ({ page }) => {
+  const result = await exercise(page, 'recover-frame-focus')
+  expect(result.replies.deactivate?.status).toBe('fulfilled')
+  expect(result.activation).toEqual([true, false, true])
+  expect(result.focusLevels).toEqual([
+    { muted: false, volume: 25000 }, { muted: true, volume: 25000 }, { muted: false, volume: 25000 },
+  ])
+  expect(result.lastState?.error).toBeUndefined()
+})
+
+test('a restored page reinstates its Wave level before unpausing, including when thawed without focus', async ({ page }) => {
+  const result = await exercise(page, 'restore-focus-and-pause')
+  expect(Object.values(result.replies).map(reply => reply.status)).toEqual(Array(4).fill('fulfilled'))
+  expect(result.commands.map(command => command.op)).toEqual([
+    'waveMuted', 'waveMuted', 'pauseAll', 'waveMuted', 'pauseAll',
+    'waveMuted', 'pauseAll', 'pauseAll', 'waveMuted',
+    'waveMuted', 'waveMuted', 'waveMuted', 'waveMuted', 'waveMuted', 'waveMuted',
+  ])
+  expect(result.pauses).toEqual([false, true, false, true, false])
+  expect(result.focusLevels).toEqual([
+    { muted: false, volume: 25000 }, { muted: true, volume: 25000 }, { muted: false, volume: 25000 },
+    { muted: true, volume: 25000 }, { muted: false, volume: 25000 }, { muted: true, volume: 25000 },
+    { muted: false, volume: 40000 }, { muted: true, volume: 40000 }, { muted: false, volume: 40000 },
+    { muted: true, volume: 40000 }, { muted: false, volume: 40000 },
+  ])
+  expect(result.activation).toEqual([true, false, true, false, true, false, true])
+  expect(result.lastState?.error).toBeUndefined()
+})

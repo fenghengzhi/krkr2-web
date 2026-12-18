@@ -16,6 +16,13 @@ export const waveFocusGameFiles = () => ({
 export const waveFocusSource = String.raw`
 System.exitOnNoWindowStartup=false;
 var focusSound,focusLabels=0;
+var focusTransitions="";
+function focusMonitor(){
+ global.focusTransitions="";
+ System.onDeactivate=function(){global.focusTransitions+="D";Debug.message("focus-app:"+global.focusTransitions);};
+ System.onActivate=function(){global.focusTransitions+="A";Debug.message("focus-app:"+global.focusTransitions);};
+ return System.exeName;
+}
 class FocusWave extends WaveSoundBuffer {
  function FocusWave(){super.WaveSoundBuffer(null);}
  function onLabel(name){global.focusLabels++;}

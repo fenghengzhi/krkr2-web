@@ -1,3 +1,6 @@
+import { PageActivityMonitor } from '../../src/player/page-activity.ts'
+import { PageApplicationMonitor } from '../../src/player/page-application.ts'
+import { activityPaused } from '../../src/engine/ports/activity.ts'
 import { WebAudioHost } from '../../src/backends/audio/web/host.ts'
 import {
   defaultSoundSettings,
@@ -19,6 +22,8 @@ export type WebAudioLifetimeCase =
   | 'shutdown-during-decode'
   | 'resume-after-interruption'
   | 'window-focus-order'
+  | 'restore-focus-and-pause'
+  | 'recover-frame-focus'
 
 function deferred<T>() {
   let resolve!: (value: T) => void
@@ -54,6 +59,7 @@ export async function exerciseWebAudioLifetime(name: WebAudioLifetimeCase) {
   const started = (index: number) => (decodeStarted[index] ??= deferred<void>())
   const interruptions = name === 'resume-after-interruption', pauses: boolean[] = [],
     focusLevels: { muted: boolean; volume?: number }[] = [],
+    activation: boolean[] = [],
     resumes: { accept(): void; reject(error: Error): void }[] = []
   let device!: FakeContext
   class FakeContext {
@@ -235,6 +241,85 @@ export async function exerciseWebAudioLifetime(name: WebAudioLifetimeCase) {
       resumes[5]!.reject(new Error('late rejection'))
       await Promise.resolve()
       check(states.length === count && !device.onstatechange, 'Closed device published a late callback')
+    } else if (name === 'recover-frame-focus') {
+      const focused = Object.getOwnPropertyDescriptor(document, 'hasFocus'),
+        first = document.createElement('input'), second = document.createElement('input')
+      let hasFocus = true, application: PageApplicationMonitor | undefined
+      try {
+        Object.defineProperty(document, 'hasFocus', { configurable: true, value: () => hasFocus })
+        document.body.append(first, second)
+        first.focus()
+        window.dispatchEvent(new Event('focus'))
+        application = new PageApplicationMonitor(value => activation.push(value.active))
+        focusLevels.length = 0
+        replies.deactivate = await request({ op: 'focusMode', mode: 2, muteVolume: 25000 })
+        hasFocus = false
+        window.dispatchEvent(new Event('blur'))
+        second.focus()
+        hasFocus = true
+        second.dispatchEvent(new FocusEvent('focusin', { bubbles: true }))
+        if (activation.at(-1) !== false || focusLevels.at(-1)?.muted !== true)
+          throw new Error('Inactive or synthetic control focus reactivated the application')
+        // Native control focus after the getter settled, without another
+        // window event. Later internal control switches must be silent.
+        first.focus()
+        if (activation.at(-1) !== true || focusLevels.at(-1)?.muted !== false)
+          throw new Error('Returning document focus did not restore the application and Wave')
+        second.focus()
+        second.blur()
+        window.dispatchEvent(new Event('focus'))
+        await host.close()
+      } finally {
+        application?.close()
+        first.remove(); second.remove()
+        if (focused) Object.defineProperty(document, 'hasFocus', focused)
+        else Reflect.deleteProperty(document, 'hasFocus')
+      }
+    } else if (name === 'restore-focus-and-pause') {
+      const focused = Object.getOwnPropertyDescriptor(document, 'hasFocus'),
+        visibility = Object.getOwnPropertyDescriptor(document, 'visibilityState'),
+        transitions: Promise<void>[] = []
+      let hasFocus = true, hidden = false
+      let application: PageApplicationMonitor | undefined, activity: PageActivityMonitor | undefined
+      try {
+        Object.defineProperty(document, 'hasFocus', { configurable: true, value: () => hasFocus })
+        Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => hidden ? 'hidden' : 'visible' })
+        const win = (type: string) => window.dispatchEvent(new Event(type)),
+          doc = (type: string) => document.dispatchEvent(new Event(type))
+        win('focus')
+        application = new PageApplicationMonitor(value => activation.push(value.active))
+        activity = new PageActivityMonitor(state => {
+          host.setRequestTimeoutsPaused(state.state === 'away' || state.state === 'frozen')
+          transitions.push(host.setPagePaused(activityPaused(state)))
+        }, false)
+        commands.length = focusLevels.length = 0
+        replies.deactivate = await request({ op: 'focusMode', mode: 2, muteVolume: 25000 })
+        // Resume arrives before pageshow. The cached page is still paused,
+        // even if the document's focus getter never changed.
+        win('pagehide'); doc('freeze'); win('focus'); doc('resume')
+        win('pageshow'); win('pageshow')
+        // A visible page can also thaw without regaining focus.
+        doc('freeze'); hasFocus = false; doc('resume')
+        hasFocus = true; win('focus'); win('focus')
+        // Keep playing across visibility changes. Minimize is independent
+        // of focus and a hidden focus event cannot raise the volume.
+        hasFocus = false; win('blur')
+        replies.minimize = await request({ op: 'focusMode', mode: 1, muteVolume: 40000 })
+        hidden = true; doc('visibilitychange'); win('focus')
+        hidden = false; doc('visibilitychange')
+        replies.inactive = await request({ op: 'focusMode', mode: 2, muteVolume: 40000 })
+        hasFocus = true; win('focus')
+        await Promise.all(transitions)
+        await host.close()
+        application.close(); activity.close()
+        win('pagehide'); doc('freeze'); win('pageshow')
+      } finally {
+        application?.close(); activity?.close()
+        if (focused) Object.defineProperty(document, 'hasFocus', focused)
+        else Reflect.deleteProperty(document, 'hasFocus')
+        if (visibility) Object.defineProperty(document, 'visibilityState', visibility)
+        else Reflect.deleteProperty(document, 'visibilityState')
+      }
     } else if (name === 'window-focus-order') {
       // Controlled ordering only. Real, trusted focus and PCM are covered by
       // wave-focus.spec.ts in the game frame and the separate tab scenario.
@@ -311,6 +396,7 @@ export async function exerciseWebAudioLifetime(name: WebAudioLifetimeCase) {
     decoderCalls: decoding.length,
     pauses,
     focusLevels,
+    activation,
     resumeRequests: resumes.length,
     pendingReplies: pending.size,
     lastState: states.at(-1),

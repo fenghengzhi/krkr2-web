@@ -1,5 +1,7 @@
 # 当前实现范围
 
+第 255 批让 Wave 背景音量和 System 激活回调采用一致的页面焦点判断，补充从冻结、浏览器缓存及嵌入页面返回时的恢复。浏览器仍可能限制后台播放。改动待托管验证。[255 范围与限制](../decisions/255-background-music-and-activation.md)
+
 第 254 批的 CloneCD 和 Nero 读取器支持多区段 ISO 9660 与 Joliet。使用最近的数据目录，按盘面地址读取旧文件。音乐到当前区段结束为止。多区段 UDF、跨区段 XA Form 2 影片和无法确定录制位置的镜像仍不支持。改动待托管验证。[254 范围与限制](../decisions/254-multisession-game-discs.md)
 
 第 253 批调整 CD、Wave 整曲循环及单个无条件硬回跳的滚动预读。每个声部仍最多 16 页、四个在途请求。TJS 对十进制指数 307、308 的输入按原版样本修订舍入。复杂 SLI 控制逻辑和已有十六进制存档格式不变。改动待托管验证。[253 范围与证据](../decisions/253-loop-prefetch-and-decimal-boundaries.md)

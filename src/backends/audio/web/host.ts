@@ -1,3 +1,4 @@
+import { observePageFocus, type PageFocus } from '../../shared/page-focus.ts'
 import { PausableTimeouts } from '../../shared/pausable-timeouts.ts'
 import workletUrl from './mixer.worklet.ts?worker&url'
 import type {
@@ -43,21 +44,8 @@ export class WebAudioHost {
   private globalVolume = 100000
   private focusMode = 0
   private focusMuteVolume = 0
-  private windowFocused = document.hasFocus()
-  private focusChanged = (event: Event) => {
-    // Match the application's activation path. During window blur the
-    // document can still report its old focus, including in an iframe.
-    // Moving between game controls does not deactivate the window.
-    if (event.type === 'visibilitychange') this.windowFocused = document.hasFocus()
-    else {
-      if (event.target !== window) return
-      this.windowFocused = event.type === 'focus'
-    }
-    if (event.type !== 'blur' && !document.hidden) this.recoverDevice()
-    void this.updateFocus().catch((error) =>
-      this.fail(error instanceof Error ? error : new Error(String(error))),
-    )
-  }
+  private readonly focusEvents = new AbortController()
+  private focus: PageFocus = { active: false, hidden: true }
   private pending = new Map<
     number,
     { resolve(result: AudioResult): void; reject(error: Error): void }
@@ -82,9 +70,20 @@ export class WebAudioHost {
     // Called as part of the user's import/play action. resume is deliberately
     // not awaited: autoplay suspension must never block TJS file operations.
     this.activate()
-    window.addEventListener('focus', this.focusChanged)
-    window.addEventListener('blur', this.focusChanged)
-    document.addEventListener('visibilitychange', this.focusChanged)
+    // Register in the capture phase before PageActivityMonitor. On return,
+    // set the Wave level before that listener releases the page pause.
+    observePageFocus({ signal: this.focusEvents.signal, capture: true }, (focus, event) => {
+      const wasMuted = this.usesBackgroundLevel()
+      this.focus = focus
+      if (wasMuted !== this.usesBackgroundLevel()) {
+        void this.updateFocus().catch((error) =>
+          this.fail(error instanceof Error ? error : new Error(String(error))),
+        )
+      }
+      // A suspended AudioContext may be unable to acknowledge a mixer
+      // request until resume(). Post the level first, never wait on it here.
+      if (event && event.type !== 'blur' && !focus.hidden) this.recoverDevice()
+    })
   }
   private notify(): void {
     this.state.peak = this.pagePaused || this.state.state !== 'running'
@@ -204,9 +203,11 @@ export class WebAudioHost {
       throw error
     }
   }
+  private usesBackgroundLevel(): boolean {
+    return this.focusMode >= 2 ? !this.focus.active : this.focusMode >= 1 && this.focus.hidden
+  }
   private async updateFocus(): Promise<AudioResult> {
-    const muted =
-      (this.focusMode >= 1 && document.hidden) || (this.focusMode >= 2 && !this.windowFocused)
+    const muted = this.usesBackgroundLevel()
     return this.node && !this.closed
       ? this.send(this.node, { op: 'waveMuted', muted, volume: this.focusMuteVolume })
       : { events: [] }
@@ -475,6 +476,7 @@ export class WebAudioHost {
   close(): Promise<void> {
     if (this.closing) return this.closing
     this.closed = true
+    this.focusEvents.abort()
     this.resumeRequest = undefined
     if (this.context) this.context.onstatechange = null
     this.operations.clear()
@@ -497,9 +499,6 @@ export class WebAudioHost {
       await attempt(() => this.node?.disconnect())
       await attempt(() => this.node?.port.close())
       await attempt(() => this.gain?.disconnect())
-      window.removeEventListener('focus', this.focusChanged)
-      window.removeEventListener('blur', this.focusChanged)
-      document.removeEventListener('visibilitychange', this.focusChanged)
       for (const job of this.pending.values()) job.reject(new Error('Audio host is closed'))
       this.pending.clear()
       await attempt(() =>

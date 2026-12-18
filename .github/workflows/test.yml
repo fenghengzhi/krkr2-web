@@ -1405,7 +1405,7 @@ jobs:
             tests/conformance/browser-input-coordinator.test.ts tests/integration/window-input-options.test.ts \
             tests/integration/gamepad-settings.test.ts tests/integration/cdda.test.ts \
             tests/conformance/midi-volume.test.ts tests/conformance/wave-gain.test.ts \
-            tests/conformance/wave-focus.test.ts | tee out/ci/game-window-timer-volume.tap
+            tests/conformance/page-application.test.ts tests/conformance/wave-focus.test.ts | tee out/ci/game-window-timer-volume.tap
       - name: Check dialogue texture updates, disc loop boundaries and worklet clocks
         if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
         run: |
@@ -1862,7 +1862,7 @@ jobs:
       - name: Install virtual display, graphics and audio output
         if: runner.os == 'Linux'
         run: |
-          sudo apt-get install -y xvfb x11-utils libgl1-mesa-dri mesa-utils pulseaudio pulseaudio-utils
+          sudo apt-get install -y xvfb x11-utils xdotool libgl1-mesa-dri mesa-utils pulseaudio pulseaudio-utils
           xvfb-run -a glxinfo -B
           pulseaudio --start --exit-idle-time=-1
           pactl load-module module-null-sink sink_name=krkr_test_output rate=48000 channels=2

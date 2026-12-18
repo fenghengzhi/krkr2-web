@@ -48,3 +48,26 @@ test('application observation starts from actual focus and revokes late lifecycl
     assert.equal(f.values.length, 3)
   } finally { f.close() }
 })
+
+test('a cached page stays inactive through resume and recomputes activation when restored without a window event', () => {
+  const f = fixture()
+  try {
+    f.window.dispatchEvent(new Event('pagehide'))
+    f.document.dispatchEvent(new Event('freeze'))
+    f.window.dispatchEvent(new Event('focus'))
+    f.document.dispatchEvent(new Event('resume'))
+    f.document.dispatchEvent(new Event('visibilitychange'))
+    assert.deepEqual(f.values.map(value => value.active), [true, false])
+    f.window.dispatchEvent(new Event('pageshow'))
+    f.window.dispatchEvent(new Event('pageshow'))
+    f.document.dispatchEvent(new Event('freeze'))
+    f.focused(false)
+    f.document.dispatchEvent(new Event('resume'))
+    assert.deepEqual(f.values.map(value => value.active), [true, false, true, false])
+    f.window.dispatchEvent(new Event('focus'))
+    f.focused(true)
+    f.window.dispatchEvent(new Event('blur'))
+    assert.deepEqual(f.values.map(value => value.active), [true, false, true, false, true, false])
+    assert.deepEqual(f.values.map(value => value.sequence), [1, 2, 3, 4, 5, 6])
+  } finally { f.close() }
+})

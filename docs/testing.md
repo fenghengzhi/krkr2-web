@@ -2,6 +2,8 @@
 
 本项目的测试和可执行验证探测统一在 GitHub 托管 runner 上运行。本地只进行开发与代码检查，不运行 Node 测试、Playwright、专项探测或 `npm run check`，也不使用本机 self-hosted runner。
 
+第 255 批分别验证真实标签页切换、嵌入页面焦点和受控的页面恢复时序。检查两次往返的游戏回调、混音器确认、七段录音及停止清理。Firefox 使用独立显示中的临时配置，macOS 使用系统 WebKit 的双标签窗口。[255 验收方法与第 242 批结果](decisions/255-background-music-and-activation.md)
+
 第 254 批用 `genisoimage` 制作追加目录与 CD Extra，用 `isoinfo` 独立读回 XP3 和剧情文件。`game-disc-sessions.tap` 检查跨区段读取、音轨边界与换盘，游戏库另查录音、重开和 KAG 读档。[254 验收与第 242 批浏览器摘要](decisions/254-multisession-game-discs.md)
 
 第 253 批在 `game-cd-speaker-layout.tap` 检查延迟回复时的跨循环音频，在游戏库保留 `library-disc-d-loop` 录音。用 `game-decimal-native.log` 核对算术，用 `rounding-native.json` 和 `rounding-web.json` 比较 288 个新输入。后续批次可先下载 `inventory-compatibility-<浏览器>` 核对提交与逐项结果。[253 验收及第 241、242 批证据](decisions/253-loop-prefetch-and-decimal-boundaries.md)

@@ -1,52 +1,47 @@
 import { expect, test, type Frame, type Page, type TestInfo } from '@playwright/test'
+import type { CapturedPhaseAudio } from './web-phase-vocoder.ts'
+import type { SoundSnapshot } from '../../src/engine/ports/audio.ts'
+import { watchWaveFocus, type FocusWindow } from './wave-focus-observer.ts'
 import { evaluate } from './browser-expression.ts'
 import { pointerPixel } from './pointer-pixel.ts'
 import { xp3Fixture } from './xp3-fixtures.ts'
 import { waveFocusGameFiles, waveFocusSource } from './wave-focus.ts'
 import { observeNativePhaseMixer, openPhaseCapture, closePhaseCapture, beginPhaseCapture,
-  endPhaseCapture, attachPhaseCapture, nativePhasePosition } from './web-phase-vocoder.ts'
+  endPhaseCapture, attachPhaseCapture, nativePhasePosition, expectPhaseVoiceClosed } from './web-phase-vocoder.ts'
 
-type FocusObservation = { serial: number; muted: boolean; volume: number | undefined; acknowledged: boolean }
-type FocusEventObservation = { type: string; trusted: boolean; focused: boolean; hidden: boolean; at: number }
-type FocusWindow = typeof globalThis & { __phaseNativeMixer?: AudioWorkletNode;
-  __focusCommands?: FocusObservation[]; __focusEvents?: FocusEventObservation[]; __focusDropped?: number;
-  __closeFocusObserver?: () => void }
+export function focusRelease(binary: boolean) {
+  const config = 'wsmute=deactive\r\nwsmutevol=25\r\n', files = { ...waveFocusGameFiles(), 'focus.tjs': waveFocusSource,
+    'startup.tjs': binary
+      ? 'Scripts.compileStorage("focus.tjs",System.dataPath+"focus.cjs",false,true,false);Scripts.execStorage(System.dataPath+"focus.cjs");focusMenu();'
+      : 'Scripts.execStorage("focus.tjs");focusMenu();' }
+  return [
+    { name: 'Focus.exe', mimeType: 'application/octet-stream', buffer: Buffer.from([77, 90]) },
+    { name: 'Focus.cf', mimeType: 'text/plain', buffer: Buffer.from(config, 'ascii') },
+    { name: 'data.xp3', mimeType: 'application/octet-stream', buffer: xp3Fixture(files).bytes },
+  ]
+}
 
-/** Passive command/reply barrier. Preserve every real postMessage argument;
- * this cannot create a focus event, change PCM, or send a mixer setting. */
-async function observeFocusCommands(page: Page | Frame) {
-  await page.evaluate(() => {
-    const root = globalThis as FocusWindow, port = root.__phaseNativeMixer!.port,
-      send = port.postMessage, rows = root.__focusCommands = [] as FocusObservation[],
-      events = root.__focusEvents = [] as FocusEventObservation[],
-      focus = (event: Event) => {
-        if (event.target !== window) return
-        if (events.length >= 256) { root.__focusDropped!++; return }
-        events.push({ type: event.type, trusted: event.isTrusted, focused: document.hasFocus(),
-          hidden: document.hidden, at: performance.now() })
-      },
-      reply = (event: MessageEvent) => {
-        if (event.data?.type !== 'reply') return
-        const row = rows.find((item) => item.serial === event.data.serial)
-        if (row && !event.data.error) row.acknowledged = true
-      }
-    port.postMessage = function (...args: [message: unknown, transfer?: Transferable[] | StructuredSerializeOptions]) {
-      const packet = args[0] as { serial?: number; command?: { op?: string; muted?: boolean; volume?: number } }
-      if (packet.command?.op === 'waveMuted' && typeof packet.serial === 'number') {
-        if (rows.length >= 256) root.__focusDropped!++
-        else rows.push({ serial: packet.serial, muted: !!packet.command.muted, volume: packet.command.volume, acknowledged: false })
-      }
-      Reflect.apply(send, port, args)
-    } as MessagePort['postMessage']
-    root.__focusDropped = 0
-    window.addEventListener('focus', focus, { capture: true, passive: true })
-    window.addEventListener('blur', focus, { capture: true, passive: true })
-    port.addEventListener('message', reply)
-    root.__closeFocusObserver = () => {
-      port.postMessage = send; port.removeEventListener('message', reply)
-      window.removeEventListener('focus', focus, true); window.removeEventListener('blur', focus, true)
-    }
-  })
+export function checkWaveRecording(output: CapturedPhaseAudio, before: SoundSnapshot, after: SoundSnapshot, muted: boolean) {
+  const seconds = muted ? 1.25 : .5, expected = .5 * (muted ? 10 ** (-3010 / 2000) : 1)
+  expect(before.status).toBe('play'); expect(before.paused).toBe(false)
+  expect(after.id).toBe(before.id); expect(after.paused).toBe(false)
+  const advanced = (after.position - before.position + before.sampleCount) % before.sampleCount
+  expect(advanced).toBeGreaterThan(0)
+  expect(after.status).toBe('play'); expect(after.volume).toBe(100000)
+  expect(output.channels).toHaveLength(2); expect(output.channels[1]).toEqual(output.channels[0])
+  const left = output.channels[0]!
+  expect(left).toHaveLength(Math.ceil(output.sampleRate * seconds))
+  let real = 0, imaginary = 0
+  for (let frame = 0; frame < left.length; frame++) {
+    const sample = left[frame]!
+    if (!Number.isFinite(sample)) throw new Error(`Nonfinite background audio at ${frame}`)
+    const angle = 2 * Math.PI * 750 * frame / output.sampleRate
+    real += sample * Math.cos(angle); imaginary += sample * Math.sin(angle)
+  }
+  const amplitude = Math.hypot(real, imaginary) * 2 / left.length
+  expect(Math.abs(amplitude - expected)).toBeLessThan(expected * .01 + .0001)
+  if (muted) expect(output.events.filter(({ message }) => message.type === 'event' && message.event.type === 'label').length).toBeGreaterThan(0)
+  return { amplitude, expected }
 }
 
 async function openEmbeddedGame(driver: Page, url: string): Promise<Frame> {
@@ -64,10 +59,10 @@ async function openEmbeddedGame(driver: Page, url: string): Promise<Frame> {
 }
 
 export async function runWaveFocus(driver: Page, info: TestInfo, backend: string, binary: boolean,
-  baseURL: string, connection: 'playwright-defaults' | 'chromium-no-defaults' | 'embedded-game'): Promise<void> {
+  baseURL: string, connection: 'chromium-no-defaults' | 'embedded-game'): Promise<void> {
     info.setTimeout(120000)
     const context = driver.context(), failures: unknown[] = [], errors: string[] = [], observations: unknown[] = []
-    let other: Page | undefined
+    let other: Page | undefined, transitions = ''
     driver.on('pageerror', (error) => errors.push(error.message))
     await observeNativePhaseMixer(driver)
     const url = new URL(`/?backend=${backend}`, baseURL).href, embedded = connection === 'embedded-game',
@@ -86,6 +81,15 @@ export async function runWaveFocus(driver: Page, info: TestInfo, backend: string
       }, switchFocus = async (background: boolean) => {
         const before = await environment()
         if (embedded) {
+          // Return via the browser's own reverse tab order. This enters
+          // the child document before targeting the console, including on
+          // Firefox where a click while scrolling from the parent can stay
+          // in Notes. Check the actual frame owner and the final input.
+          if (!background && info.project.name === 'firefox') {
+            await driver.keyboard.press('Shift+Tab')
+            await expect.poll(() => driver.evaluate(() =>
+              document.activeElement === document.querySelector('iframe[name=story]'))).toBe(true)
+          }
           const target = background ? driver.locator('#notes') : page.locator('#expression')
           await target.click()
           await expect(target).toBeFocused()
@@ -105,6 +109,8 @@ export async function runWaveFocus(driver: Page, info: TestInfo, backend: string
         expect(events.some((event) => event.type === (background ? 'blur' : 'focus') &&
           event.trusted && (embedded ? !event.hidden : event.focused === !background))).toBe(true)
         if (embedded) expect(after.hidden).toBe(false)
+        transitions += background ? 'D' : 'A'
+        await expect(page.getByText('focus-app:' + transitions, { exact: true })).toHaveCount(1)
         observations.push({ stage: (embedded ? 'embedded-window' : 'actual-tab') + (background ? '-deactivated' : '-activated'), before, after })
       }, hear = async (stage: string, muted: boolean) => {
         const before = await nativePhasePosition(page), state = await environment(), seconds = muted ? 1.25 : .5
@@ -117,22 +123,7 @@ export async function runWaveFocus(driver: Page, info: TestInfo, backend: string
           nativeAttenuation: muted ? -3010 : 0 })
         expect(output.completionPosition?.error).toBeUndefined(); expect(after).toBeDefined()
         expect(after!.id).toBe(before.snapshot.id)
-        const advanced = (after!.position - before.snapshot.position + before.snapshot.sampleCount) % before.snapshot.sampleCount
-        expect(advanced).toBeGreaterThan(0)
-        expect(after!.status).toBe('play'); expect(after!.volume).toBe(100000)
-        expect(output.channels).toHaveLength(2); expect(output.channels[1]).toEqual(output.channels[0])
-        const left = output.channels[0]!
-        expect(left).toHaveLength(Math.ceil(output.sampleRate * seconds))
-        let real = 0, imaginary = 0
-        for (let frame = 0; frame < left.length; frame++) {
-          const sample = left[frame]!
-          if (!Number.isFinite(sample)) throw new Error(`Nonfinite background audio at ${frame}`)
-          const angle = 2 * Math.PI * 750 * frame / output.sampleRate
-          real += sample * Math.cos(angle); imaginary += sample * Math.sin(angle)
-        }
-        const amplitude = Math.hypot(real, imaginary) * 2 / left.length
-        expect(Math.abs(amplitude - expected)).toBeLessThan(expected * .01 + .0001)
-        if (muted) expect(output.events.filter(({ message }) => message.type === 'event' && message.event.type === 'label').length).toBeGreaterThan(0)
+        const { amplitude } = checkWaveRecording(output, before.snapshot, after!, muted)
         observations.push({ stage, state, before, after, amplitude, expected })
       }, click = async (x: number, marker: string) => {
         // The borderless story frame starts at the top-left of the viewport.
@@ -144,26 +135,20 @@ export async function runWaveFocus(driver: Page, info: TestInfo, backend: string
       // background is independent of the game's own background music level.
       await page.locator('#pause-background').uncheck()
       await page.locator('#project-mode').selectOption('auto')
-      const config = 'wsmute=deactive\r\nwsmutevol=25\r\n', files = { ...waveFocusGameFiles(), 'focus.tjs': waveFocusSource,
-        'startup.tjs': binary
-          ? 'Scripts.compileStorage("focus.tjs",System.dataPath+"focus.cjs",false,true,false);Scripts.execStorage(System.dataPath+"focus.cjs");focusMenu();'
-          : 'Scripts.execStorage("focus.tjs");focusMenu();' }
-      await page.locator('#files').setInputFiles([
-        { name: 'Focus.exe', mimeType: 'application/octet-stream', buffer: Buffer.from([77, 90]) },
-        { name: 'Focus.cf', mimeType: 'text/plain', buffer: Buffer.from(config, 'ascii') },
-        { name: 'data.xp3', mimeType: 'application/octet-stream', buffer: xp3Fixture(files).bytes },
-      ])
+      await page.locator('#files').setInputFiles(focusRelease(binary))
       await expect(page.getByText('focus-ready:0:deactive:25', { exact: true })).toBeVisible()
-      await expect(canvas).toBeVisible(); await evaluate(page, 'System.exeName', 'game://./Focus.exe')
+      await expect(canvas).toBeVisible(); await evaluate(page, 'focusMonitor()', 'game://./Focus.exe')
       if (await page.locator('#sound-toggle').textContent() === '开启声音') await page.locator('#sound-toggle').click()
       await expect(page.locator('#sound-status')).toHaveText('声音已开启。')
-      await openPhaseCapture(page); await observeFocusCommands(page); await hear('foreground-music', false)
+      await openPhaseCapture(page); await page.evaluate(watchWaveFocus); await hear('foreground-music', false)
 
       await switchFocus(true); await hear('background-music-at-shipped-level', true)
       await expect(page.locator('#status')).toHaveText('运行中')
       await switchFocus(false); await hear('foreground-music-restored', false)
 
+      const previous = await nativePhasePosition(page)
       await click(40, 'focus-reopened:0')
+      await expectPhaseVoiceClosed(page, previous.snapshot.id)
       await evaluate(page, 'System.getArgument("-wsmute")+":"+System.getArgument("-wsmutevol")', 'never:100')
       await switchFocus(true); await hear('new-wave-keeps-shipped-minimum-and-volume', true)
       await switchFocus(false); await hear('new-wave-restored', false)
@@ -175,6 +160,7 @@ export async function runWaveFocus(driver: Page, info: TestInfo, backend: string
       for (const plane of silence.channels) expect(plane).toEqual(Array(plane.length).fill(0))
       expect((await nativePhasePosition(page)).snapshot.position).toBe(paused.snapshot.position)
       await click(120, 'focus-paused:0'); await hear('explicit-game-resume', false)
+      await evaluate(page, 'focusTransitions', 'DADA')
       await expect(page.locator('#logs .error')).toHaveCount(0); expect(errors).toEqual([])
     } catch (error) { failures.push(error) }
     try { await info.attach('wave-focus-observations', { body: JSON.stringify({ connection, project: info.project.name,
