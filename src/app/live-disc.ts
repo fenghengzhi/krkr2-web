@@ -2,7 +2,7 @@ import { isDiscMedium, isDiscSheet, type DiscChange } from '../engine/ports/cdda
 import type { SessionClient } from '../player/session-client.ts'
 import type { LocalGameFile } from '../protocol/session.ts'
 
-export function createLiveDiscControls(parent: HTMLElement) {
+export function createLiveDiscControls(parent: HTMLElement, activity: (busy: boolean, changedDrive?: string) => void) {
   const panel = document.createElement('details')
   panel.id = 'live-disc'
   panel.hidden = true
@@ -21,9 +21,11 @@ export function createLiveDiscControls(parent: HTMLElement) {
     path = panel.querySelector<HTMLInputElement>('#live-disc-path')!,
     status = panel.querySelector<HTMLElement>('#live-disc-status')!
   let session: SessionClient | undefined, request = 0
+  const changes = new Set<number>()
   async function apply(kind: DiscChange['kind'], files?: LocalGameFile[]) {
     const owner = session, current = ++request
     if (!owner) return
+    let changed: string | undefined
     try {
       const letter = drive.value.trim().toUpperCase()
       if (!/^[A-Z]$/.test(letter)) throw new Error('请输入一个盘符，例如 D。')
@@ -39,12 +41,19 @@ export function createLiveDiscControls(parent: HTMLElement) {
       }
       if (kind === 'insert' && !cue) throw new Error('请填写光盘路径或从设备选择文件。')
       status.textContent = '正在更换 ' + letter + ' 盘…'
+      changes.add(current)
+      activity(true)
       await owner.changeDisc(kind === 'insert' ? { kind, drive: letter, cue } : { kind, drive: letter }, files)
+      changed = letter
       if (current !== request || owner !== session) return
       if (kind === 'insert') path.value = cue
       status.textContent = letter + (kind === 'insert' ? ' 盘已换入 ' + cue : kind === 'eject' ? ' 盘已弹出。' : ' 盘已恢复启动时的设置。')
     } catch (error) {
       if (current === request && owner === session) status.textContent = error instanceof Error ? error.message : String(error)
+    } finally {
+      // Two drives may complete out of order. Only the latest status text
+      // wins, but the selector must learn about every committed change.
+      if (changes.delete(current) && owner === session) activity(changes.size > 0, changed)
     }
   }
   for (const action of ['insert', 'eject', 'reset'] as const)
@@ -66,6 +75,7 @@ export function createLiveDiscControls(parent: HTMLElement) {
   return {
     state(next: SessionClient | undefined, enabled: boolean) {
       if (next !== session) {
+        changes.clear()
         session = next; request++; panel.open = false; drive.value = 'D'; path.value = ''; status.textContent = ''
       }
       panel.hidden = !next || !enabled

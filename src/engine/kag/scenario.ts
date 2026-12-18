@@ -1,4 +1,5 @@
 import { TvpError } from '../system/tvp-error.ts'
+import type { DiscRevision } from '../ports/storage.ts'
 
 export class Scenario {
   readonly lines: string[]
@@ -8,6 +9,7 @@ export class Scenario {
     readonly name: string,
     source: string,
     fromCallback = false,
+    private readonly media?: ReadonlySet<DiscRevision>,
   ) {
     // KAG consumes UTF-16 code units, strips leading tabs, and does not add a
     // phantom blank line for the final CR/LF. NUL terminates the native stream.
@@ -16,6 +18,12 @@ export class Scenario {
     if (!source.length) throw new TvpError('TVPKAGNoLine', [errorName])
     this.lines = source.split(/\r\n|\r|\n/).map((line) => line.replace(/^\t+/, ''))
     if (this.lines.at(-1) === '') this.lines.pop()
+  }
+  /** Existing cursors can finish reading these immutable lines. A new
+   * storage request must use the current disc's copy. */
+  get current(): boolean {
+    if (this.media) for (const revision of this.media) if (!revision.current) return false
+    return true
   }
   ensureLabelCache(): void {
     if (this.labels) return

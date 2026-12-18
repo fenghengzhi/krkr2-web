@@ -1,4 +1,4 @@
-import type { ArchiveReader, Resource } from '../ports/storage.ts'
+import type { ArchiveReader, DiscRevision, Resource } from '../ports/storage.ts'
 import type { CddaDiscs } from './cdda.ts'
 import { resourceReadBounds } from './resource-source.ts'
 import { StorageArchives, type OpenArchive } from './archives.ts'
@@ -127,13 +127,12 @@ class AutoPathTable {
     if (this.count > 250000 || this.units > 16 * 1024 * 1024) throw new Error('AutoPath table exceeds metadata budget')
   }
 
-  find(name: string): string | undefined {
+  find(name: string): { name: string; directory: string } | undefined {
     const group = findSpelling(this.groups, autoPathKey(name))
     if (!group) return undefined
-    if (typeof group.files === 'string') return group.files
-    const exact = group.files.get(name)
+    const exact = typeof group.files === 'string' ? group.files : group.files.get(name)
     if (exact === undefined) throw new Error(`Ambiguous resource name: ${name}`)
-    return exact
+    return { name: exact, directory: group.directory }
   }
 }
 
@@ -290,8 +289,11 @@ export class StorageResolver {
   }
   invalidateSearch(): void { this.revision++; this.autoTables.clear(); this.collectionTables.clear() }
   discChanged(drive: string): void {
-    this.archives.forgetDrive(drive)
+    this.archives.forgetDrive(drive.toUpperCase())
     this.invalidateSearch()
+  }
+  discRevision(logical: string): DiscRevision | undefined {
+    return this.archives.discRevision(logical)
   }
   /** Reserve against real/alias files, directories, and case-folded spelling;
    * callers include save-overlay names in the same final synchronous check. */
@@ -436,19 +438,36 @@ export class StorageResolver {
     }
   }
   async lookupAsync(path: string, overlay?: (name: string) => Resource | undefined,
-    overlayResources: readonly Resource[] = [], aliasSearch: AliasSearch = 'all'): Promise<Resource | undefined> {
+    overlayResources: readonly Resource[] = [], aliasSearch: AliasSearch = 'all',
+    media?: Set<DiscRevision>): Promise<Resource | undefined> {
     this.check()
     const direct = parseStoragePath(await this.qualifyDrive(path), this.currentDirectory)
     // File existence/placement cannot open an archive directory. Its trailing
     // delimiter already proves it is not a file, including missing or corrupt
     // packages; directory enumeration still validates the actual archive.
     if (!direct || /[/>]$/.test(direct)) return undefined
+    if (media) {
+      const revision = this.archives.discRevision(direct)
+      if (revision) media.add(revision)
+    }
     const current = await this.findAsync(direct, overlay)
     this.check()
     if (current) return current
-    const basename = direct.split(/[/>]/).at(-1)!, table = await this.buildAutoTable(overlay, overlayResources, aliasSearch),
-      placed = table.find(basename)
-    if (placed) return this.findAsync(placed, overlay)
+    const basename = direct.split(/[/>]/).at(-1)!, table = await this.buildAutoTable(overlay, overlayResources, aliasSearch)
+    this.check()
+    if (table !== (this.autoTables.get('all') ?? this.autoTables.get(aliasSearch)))
+      return this.lookupAsync(path, overlay, overlayResources, aliasSearch, media)
+    const placed = table.find(basename)
+    if (media) {
+      // Paths registered later win. An empty higher-priority drive could
+      // supply the next disc's copy, but a lower-priority one cannot.
+      for (const directory of [...this.autoPaths.values()].reverse()) {
+        const revision = this.archives.discRevision(directory)
+        if (revision) media.add(revision)
+        if (directory === placed?.directory) break
+      }
+    }
+    if (placed) return this.findAsync(placed.name, overlay)
     if (this.archiveAliases) {
       const canonical = findSpelling(await this.aliasesAsync(overlay, aliasSearch), direct)
       if (canonical) return this.findAsync(canonical, overlay)
@@ -490,9 +509,11 @@ export class StorageResolver {
     this.check()
     const name = parseStoragePath(await this.qualifyDrive(path))
     if (name && !/[/>]$/.test(name)) throw new Error('Expected storage directory')
-    const disc = discAddress(name)
+    const disc = discAddress(name), revision = this.discRevision(name)
     if (disc && !name.includes('>')) {
       const fs = await this.discs?.filesystem(disc.drive), children = await fs?.list(disc.path)
+      this.check()
+      if (revision && !revision.current) return this.listDirectory(path, overlayResources)
       if (!children) throw new Error(`Storage directory not found: ${name}`)
       const entries: { name: string; size: number }[] = [], directories: string[] = []
       for (const child of children) {
@@ -508,6 +529,8 @@ export class StorageResolver {
     }
     const overlays = new Map(overlayResources.map((resource) => [resource.name, resource])),
       listing = await this.directoryEntries(name, key => findSpelling(overlays, key), overlayResources)
+    this.check()
+    if (revision && !revision.current) return this.listDirectory(path, overlayResources)
     if (listing.name === undefined) throw new Error(`Storage directory not found: ${name}`)
     const entries: { name: string; size: number }[] = []
     for (const resource of listing.entries) {

@@ -97,6 +97,7 @@ export function createStorageSelectorView(
     replace = element('button', '覆盖'),
     back = element('button', '返回')
   let enabled = true, browsing = false, disposed = false, navigation = 0,
+    refresh: string | undefined, destination: string | undefined,
     listing: StorageSelectorDirectory = { name: presentation.initialDirectory,
       entries: presentation.entries, directories: presentation.directories },
     pendingOverwrite: StorageSelectorChoice | undefined,
@@ -154,7 +155,7 @@ export function createStorageSelectorView(
   let openedFilter: number | undefined, picked: { file: File; filterIndex: number } | undefined
   const releaseDeviceSelection = () => { openedFilter = undefined; picked = undefined }
   const submitDeviceSelection = () => {
-    if (!picked || disposed || browsing || !enabled || !actions.available()) return
+    if (!picked || disposed || browsing || refresh || !enabled || !actions.available()) return
     const { file, filterIndex } = picked
     picked = undefined
     actions.openFile?.(file, filterIndex)
@@ -195,8 +196,8 @@ export function createStorageSelectorView(
     actions.status('')
   }
   const applyEnabled = () => {
-    const disabled = !enabled || browsing || disposed
-    root.setAttribute('aria-busy', String(browsing))
+    const disabled = !enabled || browsing || !!refresh || disposed
+    root.setAttribute('aria-busy', String(browsing || !!refresh))
     directory.disabled = filter.disabled = replace.disabled = back.disabled = disabled
     if (deviceButton) deviceButton.disabled = disabled
     input.readOnly = disabled
@@ -215,28 +216,60 @@ export function createStorageSelectorView(
     actions.status('请确认是否覆盖现有文件。')
     if (actions.available()) replace.focus({ preventScroll: true })
   }
-  const navigate = async (name: string) => {
-    if (disposed || browsing || !actions.available()) { directory.value = listing.name; return }
+  const refreshDisc = () => {
+    if (!refresh || disposed || browsing || !enabled || !actions.available()) return
+    const target = refresh
+    refresh = undefined
+    void navigate(target, true)
+  }
+  const navigate = async (name: string, replaced = false) => {
+    if (disposed || browsing || !enabled || refresh || !actions.available()) { directory.value = listing.name; return }
     clearOverwrite()
     const version = ++navigation
     browsing = true
+    destination = name
     applyEnabled()
     actions.status('正在读取目录…')
     try {
-      const next = actions.browse ? await actions.browse(name)
-        : { name, entries: presentation.entries, directories: presentation.directories }
-      if (disposed || version !== navigation || !actions.available()) return
-      if (next) { listing = next; directoryOptions(); render() }
-      actions.status('')
+      const disc = replaced && discAddress(name)
+      // A replacement can omit a subfolder or archive, and an ejected
+      // drive has no readable root. Do not show files from its old disc.
+      const targets = disc ? new Set([name, 'file://./' + disc.drive.toLowerCase() + '/', 'game://./']) : [name]
+      for (const target of targets) {
+        let next: StorageSelectorDirectory | null
+        try {
+          next = actions.browse ? await actions.browse(target)
+            : { name: target, entries: presentation.entries, directories: presentation.directories }
+        } catch (error) {
+          if (disposed || version !== navigation || refresh) return
+          if (disc && target !== 'game://./') continue
+          throw error
+        }
+        if (disposed || version !== navigation || refresh) return
+        if (!actions.available() || !enabled) {
+          if (replaced || !presentation.save) refresh = name
+          else actions.status('')
+          return
+        }
+        if (next) {
+          listing = next
+          directoryOptions()
+          actions.status(target === name ? '' : '原光盘目录不可用，已返回 ' + next.name)
+          render()
+        } else actions.status('目录读取已取消。')
+        return
+      }
     } catch (reason) {
       if (!disposed && version === navigation)
         actions.status(reason instanceof Error ? reason.message : String(reason))
     } finally {
       if (!disposed && version === navigation) {
         browsing = false
+        destination = undefined
         directory.value = listing.name
         applyEnabled()
-        if (actions.available()) input.focus({ preventScroll: true })
+        if (refresh) refreshDisc()
+        else if (!replaced && enabled && actions.available()) input.focus({ preventScroll: true })
       }
     }
   }
@@ -256,7 +289,7 @@ export function createStorageSelectorView(
       button.type = 'button'
       button.className = 'storage-selector-directory'
       button.dataset.directory = name
-      button.addEventListener('click', () => void navigate(name))
+      button.addEventListener('click', () => { if (list.contains(button)) void navigate(name) })
       list.append(button)
     }
     try {
@@ -276,14 +309,14 @@ export function createStorageSelectorView(
         detail.className = 'storage-selector-detail'
         button.append(label, detail)
         button.addEventListener('click', () => {
-          if (!actions.available()) return
+          if (!list.contains(button) || disposed || browsing || refresh || !enabled || !actions.available()) return
           clearOverwrite()
           input.value = basename
           input.focus({ preventScroll: true })
           input.select()
         })
         button.addEventListener('dblclick', (event) => {
-          if (event.button !== 0 || disposed || browsing || !enabled || !actions.available()) return
+          if (event.button !== 0 || !list.contains(button) || disposed || browsing || refresh || !enabled || !actions.available()) return
           event.preventDefault()
           // The common file dialog activates a file on double-click. Use
           // exactly the normal confirmation path: Save still asks before
@@ -328,7 +361,7 @@ export function createStorageSelectorView(
     input.focus({ preventScroll: true })
   })
   const selection = (): string | undefined => {
-    if (disposed || browsing || !enabled || !actions.available()) return undefined
+    if (disposed || browsing || refresh || !enabled || !actions.available()) return undefined
     try {
       const raw = input.value.replaceAll('\\', '/')
       if (!raw) throw new Error('请输入文件名。')
@@ -370,11 +403,30 @@ export function createStorageSelectorView(
     element: root,
     input,
     releaseDeviceSelection,
+    discChanged(drive: string) {
+      if (disposed || presentation.save) return
+      const target = destination ?? listing.name
+      const affected = discAddress(listing.name)?.drive === drive
+      if (!affected && target !== 'game://./' && discAddress(target)?.drive !== drive) return
+      releaseDeviceSelection()
+      clearOverwrite()
+      if (affected) {
+        input.value = ''
+        listing = { name: listing.name, entries: [], directories: ['game://./', listing.name] }
+        directoryOptions()
+        list.replaceChildren()
+      }
+      // The Worker serializes directory reads. A change during navigation
+      // supersedes the result, then uses the same live dialog for a new read.
+      refresh = target
+      applyEnabled()
+    },
     dispose() { disposed = true; navigation++; browsing = false; releaseDeviceSelection() },
     enabled(value: boolean) {
       enabled = value
       applyEnabled()
-      if (enabled) submitDeviceSelection()
+      if (enabled && refresh) queueMicrotask(refreshDisc)
+      else if (enabled) submitDeviceSelection()
     },
     rejected(reason: unknown): boolean {
       const message = reason instanceof Error ? reason.message : String(reason)

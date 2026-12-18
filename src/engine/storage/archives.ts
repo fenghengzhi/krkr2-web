@@ -1,4 +1,4 @@
-import type { ArchiveReader, Resource } from '../ports/storage.ts'
+import type { ArchiveReader, DiscRevision, Resource } from '../ports/storage.ts'
 import { discAddress, normalizeResourcePath } from './public-path.ts'
 import { isArchiveName } from '../../formats/archive-names.ts'
 
@@ -33,9 +33,13 @@ export class StorageArchives {
   private active?: Job
   private disposed = false
   private epoch = 0
-  private readonly discRevisions = new Map<string, number>()
-  discRevision(path: string): number {
-    return this.discRevisions.size ? this.discRevisions.get(discAddress(path)?.drive ?? '') ?? 0 : 0
+  private readonly discRevisions = new Map<string, { current: boolean }>()
+  discRevision(path: string): DiscRevision | undefined {
+    const drive = /^file:/i.test(path) && discAddress(path)?.drive
+    if (!drive) return
+    let revision = this.discRevisions.get(drive)
+    if (!revision) this.discRevisions.set(drive, revision = { current: true })
+    return revision
   }
   private unrecognized = new WeakSet<object>()
   private recognizedPackages = new WeakSet<object>()
@@ -184,7 +188,9 @@ export class StorageArchives {
   }
   known(): readonly OpenArchive[] { return [...this.cache.values()].map((entry) => entry.value) }
   forgetDrive(drive: string): void {
-    this.discRevisions.set(drive, (this.discRevisions.get(drive) ?? 0) + 1)
+    const previous = this.discRevisions.get(drive)
+    if (previous) previous.current = false
+    this.discRevisions.delete(drive)
     const prefix = 'file://./' + drive.toLowerCase() + '/'
     for (const name of this.cache.keys()) if (name.startsWith(prefix)) this.cache.delete(name)
     // Existing reads keep their immutable source. A replaced flight cannot
@@ -217,7 +223,12 @@ export class StorageArchives {
     return waiting.then((value) => value === true)
   }
   inspect() { return { archives: this.cache.size, pending: this.flights.size, active: !!this.active } }
+  private retireMedia(): void {
+    for (const revision of this.discRevisions.values()) revision.current = false
+    this.discRevisions.clear()
+  }
   clear(): void {
+    this.retireMedia()
     this.epoch++
     const error = new Error('Archive request was retired')
     for (const cancel of this.waiters) cancel(error)
@@ -230,6 +241,7 @@ export class StorageArchives {
   dispose(): void {
     if (this.disposed) return
     this.disposed = true
+    this.retireMedia()
     const error = new Error('Archive storage is disposed')
     for (const cancel of this.waiters) cancel(error)
     for (const job of this.queue.splice(0)) job.reject(error)

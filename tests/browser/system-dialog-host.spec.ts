@@ -589,3 +589,86 @@ for (const unavailable of ['inert', 'hidden', 'disabled', 'disconnected'] as con
     await expect(page.locator(dialog)).toHaveCount(0)
     expect(errors).toEqual([])
   })
+
+test('an open chapter selector retires pending listings, keeps its filter and refreshes only after a nested dialog releases it',
+  async ({ page }, info) => {
+    const errors = await launch(page)
+    const trace = await page.evaluate(async () => {
+      window.systemDialogHost.dispose()
+      const url = '/system-dialog-host/dialogs.mjs'
+      const { createGameDialogs } = (await import(url)) as typeof import('../../src/app/game-dialogs.ts')
+      type Listing = import('../../src/engine/ports/storage-selector.ts').StorageSelectorDirectory
+      const root = 'file://./d/', folder = root + 'routes/'
+      const request: SystemDialogRequest = {
+        id: 40, kind: 'storage-selector', caption: 'Select a chapter', text: '', value: '',
+        selector: { save: false, name: 'old.ks', initialDirectory: root, defaultExtension: '',
+          filterIndex: 2, filters: [{ label: 'All', pattern: '*.*' }, { label: 'Chapter', pattern: '*.ks' }],
+          entries: [{ name: root + 'old.ks', size: 4, archive: false }], directories: ['game://./', root, folder] },
+      }
+      const events: string[] = [], choices: string[] = []
+      let pending: ((listing: Listing) => void) | undefined
+      const host = createGameDialogs({
+        browse(id, name) {
+          if (pending) throw new Error('Overlapping selector reads')
+          events.push(id + ':' + name)
+          return new Promise<Listing>(resolve => { pending = resolve })
+        },
+        async stop() {},
+        async choose(id, value) { choices.push(id + ':' + value); return false },
+      })
+      const tick = () => new Promise<void>(resolve => setTimeout(resolve, 0))
+      const send = async (name: string, entry: string) => {
+        if (!pending) throw new Error('No pending read for ' + entry)
+        const complete = pending
+        pending = undefined
+        complete({ name, directories: ['game://./', root, folder],
+          entries: [entry, 'ignored.tjs'].map(file => ({ name: name + file, size: 2, archive: false })) })
+        await tick()
+      }
+      const buttons = () => [...document.querySelectorAll('.storage-selector-file')].map(node => node.getAttribute('aria-label'))
+      try {
+        host.update(request, [40])
+        const retired = document.querySelector<HTMLButtonElement>('.storage-selector-file')!,
+          input = document.querySelector<HTMLInputElement>('#storage-selector-name-40')!
+        host.discActivity(true)
+        const disabled = retired.disabled && input.readOnly
+        host.discActivity(false)
+        const kept = input.value
+        document.querySelector<HTMLButtonElement>('.storage-selector-directory')!.click()
+        host.discActivity(true)
+        host.discActivity(false, 'D')
+        const reset = input.value
+        await send(folder, 'stale.ks')
+        const before = buttons()
+        await send(folder, 'new.ks')
+        const fresh = buttons()
+        retired.click()
+        retired.dispatchEvent(new MouseEvent('dblclick', { button: 0 }))
+        const late = input.value
+        host.discActivity(true)
+        host.discActivity(false, 'E')
+        const child: SystemDialogRequest = { id: 41, kind: 'inform', caption: 'Another disc', text: '', value: '' }
+        host.update(child, [40, 41])
+        host.discActivity(true)
+        host.discActivity(false, 'D')
+        await tick()
+        const hidden = events.length
+        host.update(request, [40])
+        await tick()
+        await send(folder, 'restored.ks')
+        const restored = buttons()
+        host.discActivity(true)
+        host.discActivity(false, 'D')
+        await tick()
+        host.update(null, [])
+        await send(folder, 'closed.ks')
+        return { events, choices, disabled, kept, reset, before, fresh, late, hidden, restored, closed: buttons() }
+      } finally { host.dispose() }
+    })
+    await info.attach('retained-disc-selector', { body: JSON.stringify(trace), contentType: 'application/json' })
+    expect(trace).toEqual({
+      events: Array(4).fill('40:file://./d/routes/'), choices: [], disabled: true, kept: 'old.ks',
+      reset: '', before: [], fresh: ['new.ks'], late: '', hidden: 2, restored: ['restored.ks'], closed: [],
+    })
+    expect(errors).toEqual([])
+  })

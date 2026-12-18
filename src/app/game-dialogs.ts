@@ -48,6 +48,7 @@ export function createGameDialogs(actions: DialogActions) {
     disposed = false,
     enabled = true,
     stopping = false,
+    changingDisc = false,
     focusVersion = 0,
     hiddenFocusVersion: number | undefined
   const focusChanged = () => {
@@ -64,13 +65,14 @@ export function createGameDialogs(actions: DialogActions) {
     live(view) && current === view && view.dialog.isConnected && view.dialog.open
   const controls = (view: DialogView) => {
     const focused = document.activeElement,
-      ownedFocus = focused instanceof HTMLElement && view.dialog.contains(focused)
-    view.confirm.disabled = !enabled || stopping || view.pending
+      ownedFocus = focused instanceof HTMLElement && view.dialog.contains(focused),
+      waiting = changingDisc && view.request.kind === 'storage-selector' && !view.request.selector.save
+    view.confirm.disabled = !enabled || stopping || view.pending || waiting
     if (view.cancel) view.cancel.disabled = !enabled || stopping || view.pending
     if (view.input) view.input.readOnly = !enabled || stopping || view.pending
-    view.selector?.enabled(enabled && !stopping && !view.pending)
+    view.selector?.enabled(enabled && !stopping && !view.pending && !waiting)
     view.stop.disabled = stopping
-    view.dialog.setAttribute('aria-busy', String(stopping || view.pending))
+    view.dialog.setAttribute('aria-busy', String(stopping || view.pending || waiting))
     if (ownedFocus && !canFocus(focused)) {
       const target = view.input ?? (view.stop.disabled ? view.status : view.stop)
       if (canFocus(target)) target.focus({ preventScroll: true })
@@ -338,12 +340,21 @@ export function createGameDialogs(actions: DialogActions) {
       current = view
       hiddenFocusVersion = undefined
       document.body.append(view.dialog)
-      if (view.request.kind === 'inform' || view.request.kind === 'input-string') actions.discPanel?.(view.dialog)
+      if (view.request.kind !== 'storage-selector' || !view.request.selector.save) actions.discPanel?.(view.dialog)
       controls(view)
       view.dialog.showModal()
       const focus = view.focus && canFocus(view.focus) ? view.focus : (view.input ?? view.confirm)
       if (canFocus(focus)) focus.focus({ preventScroll: true })
       if (view.input && view.selection) view.input.setSelectionRange(...view.selection)
+    },
+    discActivity(busy: boolean, drive?: string) {
+      if (disposed) return
+      changingDisc = busy
+      for (const view of views.values()) {
+        if (view.request.kind !== 'storage-selector' || view.request.selector.save) continue
+        if (drive) view.selector?.discChanged(drive)
+        controls(view)
+      }
     },
     state(active: boolean) {
       if (disposed) return

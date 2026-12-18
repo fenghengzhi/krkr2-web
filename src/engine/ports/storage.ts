@@ -2,6 +2,10 @@ import type { LegacyNameEncoding } from '../../formats/text/legacy-names.ts'
 
 export const MAX_RESOURCE_BYTES = 64 * 1024 * 1024
 
+/** Identity of one drive's current contents, including an empty tray.
+ * A retired marker retains neither the media nor a resource provider. */
+export interface DiscRevision { readonly current: boolean }
+
 /** DOM-independent immutable Blob view. This does not grant whole-buffer reads
  * to ordinary storage consumers; those retain their existing read budgets. */
 export interface ImmutableBlob {

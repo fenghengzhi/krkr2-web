@@ -1349,7 +1349,9 @@ jobs:
     if: ${{ !inputs.runtime-only }}
     needs: build
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    # Keep the original upper bound on the previously stalled video step.
+    # Reserve time for the other game checks and the evidence upload.
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -1361,6 +1363,20 @@ jobs:
           node --import tsx --test --test-concurrency=2 --test-reporter=tap \
             tests/conformance/udf-revisions.test.ts tests/conformance/udf-sessions.test.ts tests/conformance/udf.test.ts \
             tests/integration/udf-revisions.test.ts | tee out/ci/game-recorded-chapters.tap
+      - name: Follow KAG callers and bookmarks through replacement, eject and boot-disc recovery
+        if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
+        run: |
+          cp out/verification/disc-volumes/swap-discs.json out/ci/game-swap-discs.json
+          node --import tsx --test --test-concurrency=2 --test-reporter=tap \
+            tests/conformance/live-disc.test.ts tests/integration/disc-change.test.ts \
+            tests/integration/kag-disc-chapter.test.ts | tee out/ci/game-swap-discs.tap
+      - name: Repeat KAG media changes and interrupted chapter reads with JSPI
+        if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
+        env:
+          KRKR_DISC_VARIANT: jspi
+        run: |
+          node --experimental-wasm-jspi --import tsx --test --test-reporter=tap \
+            tests/integration/kag-disc-chapter.test.ts | tee out/ci/game-swap-discs-jspi.tap
       - name: Check CD speaker layouts, mixed-rate dialogue, and chapter audio loops
         if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
         run: |
@@ -1403,6 +1419,7 @@ jobs:
             tests/integration/layer-transfers.test.ts | tee out/ci/game-text-units-jspi.tap
       - name: Check resampled chapter glyphs, frozen language changes and opening clocks after silent video warmup
         if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
+        timeout-minutes: 10
         run: |
           node --import tsx --test --test-concurrency=2 --test-reporter=tap \
             tests/conformance/glyph-resampling.test.ts tests/integration/glyph-resampling.test.ts \
@@ -1683,6 +1700,7 @@ jobs:
             out/ci/game-*.tap
             out/ci/game-decimal-native.log
             out/ci/game-disc-sessions.json
+            out/ci/game-swap-discs.json
             out/ci/nero-reference/readback.json
             out/ci/nero-reference/readback.log
             out/ci/vorbis-speakers/

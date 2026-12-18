@@ -68,7 +68,7 @@ import { deviceInt, deviceMulDiv, drawDeviceGeometry, fromPrimary, paintBoxPoint
 import { LayerService } from './scene/layer-objects.ts'
 import { captureVideoMixingBitmap } from './media/video-mixing.ts'
 import type { DecodedImage, GraphicsDecoder, Pixels, Renderer, RendererStatus } from './ports/graphics.ts'
-import type { ArchiveReader, ByteSource, Inflater, Resource } from './ports/storage.ts'
+import type { ArchiveReader, ByteSource, DiscRevision, Inflater, Resource } from './ports/storage.ts'
 import { MemorySaveStore, type SaveStore, type SaveExportEntry, type SaveFile, type SaveScope } from './ports/saves.ts'
 import { SaveOverlay } from './storage/save-overlay.ts'
 import { StorageSelector, normalizeSelectorPath } from './storage/selector.ts'
@@ -695,8 +695,8 @@ export class EngineSession {
     )
     this.appLocks = deps.appLocks ?? new MemoryAppLocks()
     this.kag = new KagService(
-      async (name) =>
-        this.withTextError(name, async () => this.deps.readText(await this.readResource(name), '', this.textEncoding.codec)),
+      async (name, media) =>
+        this.withTextError(name, async () => this.deps.readText(await this.readResource(name, media), '', this.textEncoding.codec)),
       (text) => {
         // A KAG observer runs on the parser's original script stack. Keep the
         // common case and nested logs local when no handler can be called.
@@ -1345,7 +1345,7 @@ export class EngineSession {
     this.control.check()
     await this.cddaDiscs.change(change, load, (drive) => {
       this.storage.discChanged(drive)
-      this.kag.compact()
+      this.kag.discChanged()
       this.images.clear()
       return this.sounds?.discChanged(drive)
     })
@@ -4513,8 +4513,8 @@ export class EngineSession {
     this.control.check()
     return names
   }
-  private async readResource(name: string): Promise<Uint8Array> {
-    return (await this.resolveResource(name, 'TVPCannotOpenStorage')).read()
+  private async readResource(name: string, media?: Set<DiscRevision>): Promise<Uint8Array> {
+    return (await this.resolveResource(name, 'TVPCannotOpenStorage', media)).read()
   }
   private async loadRegistry(name: string): Promise<GameRegistry> {
     // The player chose one imported file. A script's AutoPath or a save
@@ -4586,19 +4586,20 @@ export class EngineSession {
     // considered when there is no sheet to describe the imported media.
     return [...(sheets.size ? sheets : images)]
   }
-  private async resolveResource(name: string, missing: TvpMessageId = 'TVPCannotFindStorage'): Promise<Resource> {
-    const resource = await this.findResource(name)
+  private async resolveResource(name: string, missing: TvpMessageId = 'TVPCannotFindStorage',
+    media?: Set<DiscRevision>): Promise<Resource> {
+    const resource = await this.findResource(name, false, media)
     if (!resource) throw new TvpError(missing, [name], `Resource not found: ${name}`)
     return resource
   }
-  private async findResource(name: string, optionalCompanion = false): Promise<Resource | undefined> {
+  private async findResource(name: string, optionalCompanion = false, media?: Set<DiscRevision>): Promise<Resource | undefined> {
     if (this.paths.delimiter !== '>' && name.includes('>')) return
-    return this.findCanonicalResource(this.paths.fromScript(name), optionalCompanion)
+    return this.findCanonicalResource(this.paths.fromScript(name), optionalCompanion, media)
   }
-  private async findCanonicalResource(name: string, optionalCompanion = false): Promise<Resource | undefined> {
+  private async findCanonicalResource(name: string, optionalCompanion = false, media?: Set<DiscRevision>): Promise<Resource | undefined> {
     this.materializeLogs()
     return this.storage.lookupAsync(name, (candidate) => this.saves.resource(candidate),
-      this.saves.list().map((file) => this.saves.resource(file.name)!), optionalCompanion ? 'identified' : 'all')
+      this.saves.list().map((file) => this.saves.resource(file.name)!), optionalCompanion ? 'identified' : 'all', media)
   }
   private async resourceExists(name: string): Promise<boolean> {
     return !!await this.findResource(name)

@@ -15,6 +15,7 @@ import {
   extractStorageExt,
   extractStorageName,
   extractStoragePath,
+  nativeDiscPath,
   parseStoragePath,
   ScriptStoragePaths,
   storageFilePath,
@@ -217,6 +218,8 @@ export class StorageSelector {
     )
       throw new Error('Invalid file selector choice')
     if (name.length > 4096) throw new Error('File selector path exceeds 4096 characters')
+    // Even checking the drive binding can yield to a live disc change.
+    const revision = this.resources.discRevision(nativeDiscPath(name) ?? name)
     const requested = await this.resources.qualifyDrive(name)
     let path = request.save ? storageWritePath(requested) : storageFilePath(requested)
     // Appending follows the filename, never the directory. A final dot opts out.
@@ -231,6 +234,9 @@ export class StorageSelector {
       publicName = normalizeSelectorPath((this.saves.resource(path) ?? saved ?? original)?.name ?? path),
       snapshot = await this.browse(request.save, extractStoragePath(publicName)),
       parent = snapshot.name
+    // Directory and archive reads can suspend while the player inserts
+    // another disc. Even a same-name file now needs a new confirmation.
+    if (revision && !revision.current) throw new Error('光盘已更换，请重新选择文件。')
     if (!parent) throw new Error('选择的目录不存在。')
     path = parseStoragePath(parent + extractStorageName(publicName))
     if (this.directory(toPublicStoragePath(path + '/'), new Set(snapshot.directories)))

@@ -71,10 +71,17 @@ test('a retiring optical index may finish its own read without replacing the nex
     },
   }, checkpoint, () => ({ units: 10000, entries: 100 }))
   try {
+    const original = cache.discRevision(path)!, unchanged = cache.discRevision(other.name)!
+    assert.equal(original, cache.discRevision(path + '>chapter.ks'))
+    assert.equal(cache.discRevision('game://./d/chapters.zip'), undefined)
     const first = cache.open(old)
     await entered
     const unaffected = cache.open(other)
     cache.forgetDrive('D')
+    assert(!original.current && unchanged.current)
+    const inserted = cache.discRevision(path)!
+    assert(inserted.current)
+    assert.notEqual(inserted, original)
     const replaced = cache.open(next)
     finish()
     const [a, b, c] = await Promise.all([first, unaffected, replaced])
@@ -83,5 +90,8 @@ test('a retiring optical index may finish its own read without replacing the nex
     assert.deepEqual(await c!.entries.get('track.dat')!.read(), Uint8Array.of(2))
     assert.equal(await cache.open(other), b); assert.equal(await cache.open(next), c)
     assert(!cache.known().includes(a!))
+    assert(!original.current && unchanged.current && inserted.current)
+    cache.clear()
+    assert(!unchanged.current && !inserted.current)
   } finally { finish(); cache.dispose() }
 })

@@ -11,6 +11,7 @@ import type { ModuleFactory, WasmManifest } from '../../src/backends/script/tjs-
 import type { EngineEvent, EngineSession, SessionDependencies } from '../../src/engine/session.ts'
 import { archiveReader } from '../../src/backends/files/archive-reader.ts'
 import { zipFixture } from '../helpers/zip-fixtures.ts'
+import { chapterDisc } from '../helpers/kag-disc-chapter.ts'
 
 const test = (name: string, run: () => Promise<void>) => nodeTest(name, { timeout: 60000 }, run)
 type DialogEvent = Extract<EngineEvent, { type: 'system-dialog' }>
@@ -601,6 +602,43 @@ function run(){var result=Storages.selectFile(params);Scripts.execStorage(params
     } finally {
       await f.stop()
     }
+  })
+
+  test(`${mode}: replacing a disc during file confirmation requires a new choice even for an identical path`, async () => {
+    const path = 'file://./d/archive.zip>bonus.tjs'
+    let enter!: () => void, release!: () => void, opened = 0
+    const waiting = new Promise<void>(resolve => { enter = resolve })
+    const hold = new Promise<void>(resolve => { release = resolve })
+    const f = await fixture(binary, String.raw`
+function run(){
+ var book=%[title:"Chapter disc",initialDir:"D:/Routes/",filter:"Scripts|*.tjs"];
+ var ok=Storages.selectFile(book);
+ return [ok,book.name,book.filterIndex,Scripts.evalStorage(book.name)].join("|");
+}
+`, { files: { 'first.iso': chapterDisc('A').buffer, 'second.iso': chapterDisc('B').buffer } }, {
+      cddaDiscs: [{ drive: 'D', cue: 'first.iso' }],
+      archives: { ...archiveReader, async open(file, checkpoint) {
+        if (file.name === 'file://./d/archive.zip' && ++opened === 1) { enter(); await hold }
+        return archiveReader.open(file, checkpoint)
+      } },
+    })
+    try {
+      const opening = f.open(), dialog = await f.waitSelector('Chapter disc', 1, opening)
+      assert.equal(dialog.selector.initialDirectory, 'file://./d/routes/')
+      assert(dialog.selector.entries.some(entry => entry.name.endsWith('/onlya.tjs')))
+      const rejected = assert.rejects(async () => f.choose(dialog, path), /光盘已更换/)
+      await bounded(Promise.race([waiting, rejected.then(() => assert.fail('Confirmation never opened the disc'))]), 'first archive')
+      await f.session.changeDisc({ kind: 'insert', drive: 'D', cue: 'second.iso' })
+      release()
+      await bounded(rejected, 'retired confirmation')
+      assert.equal(f.dialog()?.id, dialog.id)
+      assert(!opening.settled())
+      const directory = await f.session.browseStorageSelector(dialog.id, 'file://./d/archive.zip>')
+      assert(directory?.entries.some(entry => entry.name.endsWith('>priority.ks') && entry.readOnly))
+      assert.equal(await f.choose(dialog, path), true)
+      assert.equal(await f.settled(opening), '1|' + path + '|1|82')
+      assert.equal(opened, 2)
+    } finally { release(); await f.stop() }
   })
 
   test(`${mode}: an archive choice keeps host paths stable and returns the configured delimiter to the game`, async () => {

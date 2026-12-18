@@ -99,7 +99,8 @@ export function mountApp(root: HTMLDivElement): void {
   projectControls.insertAdjacentHTML('beforeend', `<label for="registry-file">游戏注册表文件（可选）</label><input id="registry-file" placeholder="例如 Game/settings.reg 或 data.xp3&gt;settings.reg" spellcheck="false"><p class="muted">填写已导入游戏中的文件路径。留空不读取注册表文件。</p>`)
   const discSettings = createCddaSettings('游戏光盘映射（可选）', 'cdda-discs')
   projectControls.append(discSettings.element)
-  const liveDisc = createLiveDiscControls(projectControls)
+  let gameDialogs: ReturnType<typeof createGameDialogs> | undefined
+  const liveDisc = createLiveDiscControls(projectControls, (busy, drive) => gameDialogs?.discActivity(busy, drive))
   el('native-save-hint').insertAdjacentHTML('afterend', `<div id="native-zip-options" hidden><label for="native-zip-encoding">存档 ZIP 文件名编码</label><select id="native-zip-encoding"><option value="">沿用当前游戏</option>${zipOptions}</select></div>`)
   const projectSelection = (): ProjectSelection => {
     const mode = el<HTMLSelectElement>('project-mode').value,
@@ -192,7 +193,6 @@ export function mountApp(root: HTMLDivElement): void {
   const gameMenus = new Map<number, ReturnType<typeof createGameMenus>>()
   let fontSelecting = false
   let systemDialogSelecting = false
-  let gameDialogs: ReturnType<typeof createGameDialogs> | undefined
   let gameClipboard: ReturnType<typeof createGameClipboard> | undefined
   let gameHelp: ReturnType<typeof createGameHelp> | undefined
   let clipboardSelecting = false

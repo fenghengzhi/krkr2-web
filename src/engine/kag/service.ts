@@ -1,5 +1,6 @@
 import { KagParser, type Task } from './parser.ts'
 import { Scenario } from './scenario.ts'
+import type { DiscRevision } from '../ports/storage.ts'
 import { TjsError } from '../system/tjs-error.ts'
 import { TvpError } from '../system/tvp-error.ts'
 import { ExecutionCancelled } from '../scheduler/control.ts'
@@ -25,7 +26,7 @@ export class KagService {
   private readonly scenarios = new Map<string, Scenario>()
   private readonly scenarioReads = new Map<string, Promise<Scenario>>()
   constructor(
-    private readonly read: (name: string) => Promise<string>,
+    private readonly read: (name: string, media: Set<DiscRevision>) => Promise<string>,
     private readonly captureWithoutHandlers: (text: string) => boolean,
     private readonly archiveDelimiter: () => string = () => '>',
   ) {}
@@ -56,18 +57,19 @@ export class KagService {
   }
   private loadStorage(name: string): Promise<Scenario> {
     const cached = this.scenarios.get(name)
-    if (cached) {
+    if (cached?.current) {
       this.scenarios.delete(name)
       this.scenarios.set(name, cached)
       return Promise.resolve(cached)
     }
     const pending = this.scenarioReads.get(name)
     if (pending) return pending
-    const reading: Promise<Scenario> = this.read(name).then((source) => {
-      const scenario = new Scenario(name, source)
+    const media = new Set<DiscRevision>()
+    const reading: Promise<Scenario> = this.read(name, media).then((source) => {
+      const scenario = new Scenario(name, source, false, media.size ? media : undefined)
       // Clear can run while storage I/O is suspended. An active reader keeps
       // its scenario, but a retired request cannot repopulate the cache.
-      if (this.scenarioReads.get(name) === reading) {
+      if (scenario.current && this.scenarioReads.get(name) === reading) {
         this.scenarios.set(name, scenario)
         if (this.scenarios.size > 8) this.scenarios.delete(this.scenarios.keys().next().value!)
       }
@@ -79,6 +81,12 @@ export class KagService {
   compact(): void {
     this.scenarioReads.clear()
     this.scenarios.clear()
+  }
+  discChanged(): void {
+    // A pending lookup may still be choosing a drive. Retire its cache
+    // slot, leaving the original caller and unrelated completed hits alone.
+    this.scenarioReads.clear()
+    for (const [name, scenario] of this.scenarios) if (!scenario.current) this.scenarios.delete(name)
   }
   private property(parser: KagParser, name: string): number | string | boolean {
     switch (name) {

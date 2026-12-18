@@ -188,9 +188,13 @@ export class KagParser {
     yield* this.popTo(this.macroBase)
     return
   }
-  *loadScenario(name: string, force = false): Task {
+  *loadScenario(name: string, reason: 'load' | 'return' | 'restore' = 'load'): Task {
     yield* this.breakCondition()
-    const loaded = !this.scenario || this.curStorage !== name || force
+    // Only an explicit storage request crosses to the inserted disc.
+    // A local return must resume the line that made the call, even when
+    // the drive changed while the player was reading the subroutine.
+    const loaded = !this.scenario || this.curStorage !== name || reason === 'restore' ||
+      (reason === 'load' && !this.scenario.current)
     if (loaded) {
       this.scenario = undefined
       this.lineText = ''
@@ -284,7 +288,7 @@ export class KagParser {
     yield* this.popTo(this.macroBase)
     if (string(storage) || string(target)) yield* this.goTo(storage, target)
     else {
-      yield* this.loadScenario(string(frame.storage))
+      yield* this.loadScenario(string(frame.storage), 'return')
       this.requireCaller(frame)
       yield* this.goToLabel(string(frame.label))
       const { lines } = this.requireCaller(frame)
@@ -804,7 +808,7 @@ export class KagParser {
     const storage = this.curStorage, label = this.curLabel
     // Native restore resumes from the saved label, not the middle of a text run.
     if (storage) {
-      yield* this.loadScenario(storage, true)
+      yield* this.loadScenario(storage, 'restore')
       yield* this.goToLabel(label)
     } else {
       this.scenario = undefined
