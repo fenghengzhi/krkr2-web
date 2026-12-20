@@ -460,7 +460,8 @@ function makeFailingFont(){
   font.finalize=function(){
     global.fontDeaths++;
     global.font.height=0;global.font.face="Finalizer font";global.font.italic=true;
-    global.fontTrace+=global.font.height+":"+global.font.face+":"+int(global.font.italic)+";";
+    var h=global.font.height;
+    global.fontTrace+=(typeof h)+":"+h+":"+global.font.face+":"+int(global.font.italic)+";";
     if(global.failFont)throw new global.Exception("attention-font-finalizer");
   };
 }
@@ -475,7 +476,7 @@ function finishRelease(){failFont=false;invalidate child;}
       assert.equal(f.session.inspectOwnership().fontSources, baseline.fontSources + 1)
       assert.equal(await f.run('attemptRelease'), 'attention-font-finalizer')
       assert.equal(await f.session.evaluate('(isvalid child)+","+(isvalid font)'), '1,1')
-      assert.equal(await f.session.evaluate('fontTrace'), '+0.0:Finalizer font:1;')
+      assert.equal(await f.session.evaluate('fontTrace'), 'Integer:0:Finalizer font:1;')
       assert.equal(f.session.inspectOwnership().closingLayers, 0)
       assert.equal(f.session.inspectOwnership().fontSources, baseline.fontSources + 1)
       assert.equal(await f.run('writeAfterFailure'), '1048576')
@@ -484,7 +485,7 @@ function finishRelease(){failFont=false;invalidate child;}
       assert.equal(await f.session.evaluate('fontDeaths'), '2')
       assert.equal(
         await f.session.evaluate('fontTrace'),
-        '+0.0:Finalizer font:1;+0.0:Finalizer font:1;',
+        'Integer:0:Finalizer font:1;Integer:0:Finalizer font:1;',
       )
       assert.equal(f.session.inspectOwnership().closingLayers, 0)
       assert.equal(f.session.inspectOwnership().fontSources, baseline.fontSources)

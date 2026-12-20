@@ -9,6 +9,7 @@ import {
 } from '../../src/engine/ports/video.ts'
 import type { VideoMessage, VideoRequest } from '../../src/protocol/video.ts'
 import { readVideoTimeline } from '../../src/formats/video/mp4.ts'
+import { videoFrameAt, videoPresentedFrameAt } from '../../src/engine/media/video-time.ts'
 import { selectMp4Tracks } from '../../src/formats/video/mp4-audio.ts'
 import { WindowState } from '../../src/engine/scene/window.ts'
 import { holdVideoRefresh } from './held-video-refresh.ts'
@@ -27,6 +28,8 @@ export type WebVideoLifetimeCase =
   | 'playback-pause-page'
   | 'playback-pause-close'
   | 'playback-pause-handoff'
+  | 'playback-pause-audio-regression'
+  | 'playback-pause-video-regression'
   | 'switch-pause-clock'
   | 'switch-microsecond-clock'
   | 'switch-opening-clock'
@@ -129,6 +132,7 @@ export async function exerciseWebVideoLifetime(name: WebVideoLifetimeCase, bytes
   const refreshed: { clock: number; paused: boolean; muted: boolean; held: number }[] = []
   const partialIndex: { element?: HTMLMediaElement; reads: number; presented: boolean } = { reads: 0, presented: false }
   const opening = { reads: 0, writes: [] as number[], first: .166667 }
+  const openingReturns: { time: number; frames: number; requested: number }[] = []
   const heldEdit = name.startsWith('held-edit-'), addressedOpening = name === 'switch-opening-clock' || name === 'switch-opening-retry'
   const edited = addressedOpening || heldEdit
   let waitingForIndex = false
@@ -180,6 +184,8 @@ export async function exerciseWebVideoLifetime(name: WebVideoLifetimeCase, bytes
       // Keep the initial submission and the return to the target under test.
       const privateVisit = name.startsWith('opening-retry') && (opening.writes.length === 4 ||
         opening.writes.length === 5 && metadata.mediaTime < 1.043 - .000001)
+      if (name.startsWith('opening-retry') && opening.writes.length >= 6)
+        openingReturns.push({ time: metadata.mediaTime, frames: metadata.presentedFrames, requested: opening.writes.at(-1)! })
       if (holdFrames && !privateVisit)
         held.set(id, { callback, now, metadata })
       else {
@@ -1050,18 +1056,24 @@ export async function exerciseWebVideoLifetime(name: WebVideoLifetimeCase, bytes
           'The private sample was exposed to the game')
         }
         if (!deadline) {
-          check(copies.length === 4 && opening.writes.length === 7 &&
-            Math.abs(opening.writes[5]! - .043) < 1e-6 && opening.writes[6] === 0 &&
+          // WebKit can also miss the first submission on the way back.
+          // In that case require the single, indexed midpoint retry plus
+          // the same fresh picture and full readbacks before the zero clock.
+          const returned = openingReturns.at(-1), last = opening.writes.length - 1
+          check(copies.length === 4 && (last === 6 || last === 7 && Math.abs(opening.writes[6]! - .543) < 1e-6) &&
+            Math.abs(opening.writes[5]! - .043) < 1e-6 && opening.writes[last] === 0 &&
+            returned && returned.requested === opening.writes[last - 1] && returned.frames > retried!.presentedFrames &&
+            returned.time >= .043 - .000001 && returned.time < 1.043 &&
             original.every((value, i) => copies[2]![i] === value &&
               copies[3]![i] === (drift && i === original.length - 2 ? value ^ 1 : value)),
           'The complete recovered frame did not survive the return to zero')
         }
         check(!frames.size && !held.size && !document.querySelector('.video-presentation-surface'),
           'A private picture or callback outlived its owner')
-        switchEvidence.push({ phase: name, writes: opening.writes.slice(), first, retried, delayed: delayed?.metadata,
+        switchEvidence.push({ phase: name, writes: opening.writes.slice(), first, retried, openingReturns, delayed: delayed?.metadata,
           comparedBytes: deadline ? 0 : original.length, changed, reason, elapsed: performance.now() - started })
       } catch (error) {
-        const observation = { name, writes: opening.writes, changed, copies: copies.length,
+        const observation = { name, writes: opening.writes, openingReturns, changed, copies: copies.length,
           clock: video.currentTime, paused: video.paused, seeking: video.seeking, ready: video.readyState,
           pending: frames.size, held: [...held.values()].map(item => item.metadata), elapsed: performance.now() - started }
         throw new Error(String(error) + ' ' + JSON.stringify(observation), { cause: error })
@@ -1715,6 +1727,45 @@ export async function exerciseWebVideoLifetime(name: WebVideoLifetimeCase, bytes
           if (!explicit) await until(() => !video.paused && video.currentTime > frozen + .02)
           switchEvidence.push(evidence)
         }
+      } else if (name === 'playback-pause-audio-regression' || name === 'playback-pause-video-regression') {
+        const picture = name === 'playback-pause-video-regression'
+        const frozen = picture ? 1.2656952083334545 : 1.163063666666858, fallback = picture ? 1.007514124 : 1
+        const clock = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, 'currentTime')!
+        const outgoing: number[] = [], incoming: number[] = [], plays = playClocks.length
+        let nativePause: number | undefined, staleReads = 0, stale = false
+        await until(() => !video.paused && video.currentTime > 1.05)
+        // Inject only the two observed readings after a real pause. Forward
+        // every write to the native decoder and stop overriding immediately.
+        video.addEventListener('pause', () => {
+          nativePause = video.currentTime
+          Object.defineProperty(video, 'currentTime', { configurable: true,
+            get() { if (stale) staleReads++; return stale ? fallback : frozen },
+            set(value: number) {
+              outgoing.push(value)
+              Reflect.deleteProperty(video, 'currentTime')
+              clock.set!.call(video, value)
+            } })
+          setTimeout(() => { stale = true }, 0)
+        }, { once: true })
+        prepareCandidate = element => {
+          Object.defineProperty(element, 'currentTime', { ...clock, set(value: number) {
+            incoming.push(value)
+            clock.set!.call(element, value)
+          } })
+        }
+        const selected = await send({ op: 'set', id: 7, epoch: 2, settings: { ...defaultVideoSettings(), visible: true,
+          enabledVideoStream: picture ? 1 : 0, enabledAudioStream: picture ? 0 : 1 } })
+        const next = node.querySelector('video')!, resumed = playClocks[plays]
+        const evidence = { phase: name, frozen, fallback, staleReads, nativePause, outgoing, incoming,
+          resumed: resumed?.position, width: next.videoWidth, status: selected.snapshot?.status }
+        check(nativePause !== undefined && staleReads > 0 && outgoing.length === 1 && outgoing[0] === frozen &&
+          incoming.at(-1) === frozen && resumed?.element === next && Math.abs(resumed.position - frozen) <= 1e-6 &&
+          playClocks.length === plays + 1 && !video.isConnected && next !== video && next.videoWidth === (picture ? 80 : 64) &&
+          selected.snapshot?.status === 'play' && selected.snapshot.enabledVideoStream === (picture ? 1 : 0) &&
+          selected.snapshot.enabledAudioStream === (picture ? 0 : 1) && audio.size === 1 && urls.size === 1,
+        'The playing switch reused a regressed clock ' + JSON.stringify(evidence))
+        await until(() => !next.paused && next.currentTime > frozen + .02)
+        switchEvidence.push(evidence)
       } else if (name === 'playback-pause-handoff') {
         const settings = { ...defaultVideoSettings(), visible: true }, before = playClocks.length
         prepareCandidate = () => { holdFrames = true }
@@ -1752,8 +1803,13 @@ export async function exerciseWebVideoLifetime(name: WebVideoLifetimeCase, bytes
       }
     } else if (name === 'switch-microsecond-clock') {
       const timeline = await readVideoTimeline(bytes), frozen = 4.027626
-      if (!timeline || timeline.audioStreams !== 2 || timeline.times[48] !== 4000)
-        throw new Error('Expected the numbered bilingual movie at four seconds')
+      // An edit list subtracts the DTS lead-in after converting to double
+      // milliseconds. Require the unique four-second picture and verify
+      // both actual clocks are in it before substituting the archived clock.
+      if (!timeline || timeline.audioStreams !== 2 || videoPresentedFrameAt(timeline, 4000) !== 48 ||
+          videoFrameAt(timeline, 4027) !== 48 || videoFrameAt(timeline, frozen * 1000) !== 48)
+        throw new Error('Expected the numbered bilingual movie at four seconds ' + JSON.stringify({
+          audio: timeline?.audioStreams, times: timeline?.times.slice(47, 50) }))
       const settings = { ...defaultVideoSettings(), mode: 1 as const, visible: true }
       await send({ op: 'open', id: 7, epoch: 1, name: 'numbered.mp4', bytes, timeline, settings })
       await send({ op: 'pause', id: 7, epoch: 1 })
@@ -1778,7 +1834,8 @@ export async function exerciseWebVideoLifetime(name: WebVideoLifetimeCase, bytes
       const selected = await send({ op: 'set', id: 7, epoch: 2, settings: { ...settings, enabledAudioStream: 1 } }),
         next = node.querySelector('video')!, stopped = next.currentTime, request = writes.at(-1)!,
         frame = selected.events[0], image = frame?.type === 'frame' && frame.pixels?.data
-      const result = { phase: name, actual, frozen, writes, arrivals, stopped, comparedBytes: pixels.length }
+      const result = { phase: name, actual, frozen, writes, arrivals, stopped, comparedBytes: pixels.length,
+        samples: timeline.times.slice(47, 50) }
       check(request > frozen && request - frozen <= frozen * Number.EPSILON && Math.trunc(request * 1e6) === 4027626 &&
         writes.filter(value => value > 4).length === 1 && [request, frozen, 4.027625].includes(stopped) &&
         next !== old && !old.isConnected && next.paused && !next.seeking && !frames.size &&

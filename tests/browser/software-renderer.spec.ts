@@ -230,6 +230,9 @@ for (const backend of ['asyncify', 'jspi']) for (const drawer of ['auto', 'gdi']
       await page.goto('/?backend=' + backend)
       test.skip(backend === 'jspi' && !await page.evaluate(() => 'Suspending' in WebAssembly), 'JSPI unavailable')
       try {
+        // The launcher and its XP3 live inside Release/, outside the flat
+        // file collection. Exercise the same discovery as a library import.
+        await page.locator('#project-mode').selectOption('auto')
         const started = performance.now()
         await page.locator('#files').setInputFiles({ name: 'combined-edition.zip', mimeType: 'application/zip', buffer: game.bytes })
         await expect(page.getByText('combined-launcher-ready', { exact: true })).toBeVisible({ timeout: 45000 })

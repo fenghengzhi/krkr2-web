@@ -85,6 +85,11 @@ export function mountApp(root: HTMLDivElement): void {
   const projectControls = document.createElement('div')
   projectControls.innerHTML = `<label for="project-mode">游戏位置</label><select id="project-mode"><option value="collection">文件集合（兼容已有导入）</option><option value="auto">自动识别游戏目录、ZIP 或光盘</option><option value="root">指定游戏目录或包</option></select><div id="project-directory-fields" hidden><label for="project-exe-directory">程序所在目录</label><input id="project-exe-directory" value="" placeholder="留空表示导入根目录" spellcheck="false"><label for="project-executable">游戏程序名或发行包（可选）</label><input id="project-executable" placeholder="例如 Novel.xp3 或 Release.zip&gt;Story/Main.xp3" spellcheck="false"><div id="project-root-field" hidden><label for="project-root">游戏目录或包内根目录</label><input id="project-root" value="" placeholder="例如 data.xp3&gt; 或 Game.zip&gt;Release/Novel.xp3&gt;" spellcheck="false"></div></div><p class="muted" id="project-status" role="status">可从游戏目录、XP3、ZIP、自解压 ZIP 或光盘镜像启动。支持 ISO 9660、Joliet 和 UDF 游戏光盘，可直接选择 ISO 或 Nero NRG 镜像。ZIP 内含光盘或另一层游戏 ZIP 时请选择自动识别。如果有多个版本，可在“游戏程序名或发行包”中填写“合集.zip&gt;正式版.zip”。CUE 需要配套轨道文件，CloneCD 光盘请选择 CCD 和同名 IMG。</p>`
   root.querySelector('label[for="entry"]')!.before(projectControls)
+  const zipRetry = document.createElement('div')
+  zipRetry.hidden = true
+  zipRetry.innerHTML = `<p class="muted" role="status">文件集合中未找到 startup.tjs。可在这个 ZIP 的子目录、XP3 或游戏程序中查找入口。</p>
+    <button type="button" id="retry-zip-project" class="file-button">自动识别并重试</button>`
+  el('game-drop-status').after(zipRetry)
   el('project-directory-fields').insertAdjacentHTML('beforeend',
     `<label for="project-patches">外置 XP3 补丁（可选）</label><textarea id="project-patches" rows="2" spellcheck="false" placeholder="例如 patch.xp3 或 Update.zip&gt;中文/patch2.xp3"></textarea><p class="muted">与本体一起导入，每行填写一个路径。填 Update.zip 可选中包内所有按原版命名的补丁。所选补丁优先于游戏程序目录里的同名文件。换盘后，点“恢复启动时的光盘”可重新启用补丁。</p>`)
   const discNameLabels = { ...textEncodingLabels, cp437: '美式 DOS（CP437）',
@@ -119,12 +124,14 @@ export function mountApp(root: HTMLDivElement): void {
       : mode === 'auto' ? { mode, executableDirectory, executable, externalPatches, ...encodings } : { mode: 'collection', ...encodings })
   }
   const updateProjectControls = () => {
+    zipRetry.hidden = true
     const mode = el<HTMLSelectElement>('project-mode').value
     el('project-directory-fields').hidden = mode === 'collection'
     el('project-root-field').hidden = mode !== 'root'
     el<HTMLInputElement>('project-exe-directory').placeholder = mode === 'auto' ? '留空自动查找游戏' : '留空表示导入根目录'
   }
   el('project-mode').addEventListener('change', updateProjectControls)
+  el('entry').addEventListener('input', () => { zipRetry.hidden = true })
   el('remote-kind').addEventListener('change', () => {
     const manifest = el<HTMLSelectElement>('remote-kind').value === 'manifest'
     root.querySelector('label[for="remote-url"]')!.textContent = manifest ? '游戏目录清单链接' : '远程文件链接'
@@ -292,6 +299,7 @@ export function mountApp(root: HTMLDivElement): void {
     )
     el<HTMLButtonElement>('stop').disabled = !player
     el<HTMLButtonElement>('restart').disabled = busy || !lastFiles
+    el<HTMLButtonElement>('retry-zip-project').disabled = busy || !lastFiles
     el<HTMLButtonElement>('evaluate').disabled =
       busy || !snapshot || !['ready', 'running'].includes(snapshot.state)
     const nativeSaves = el<HTMLSelectElement>('save-format').value === 'native'
@@ -421,6 +429,7 @@ export function mountApp(root: HTMLDivElement): void {
     await stop()
     const current = ++generation
     busy = true
+    zipRetry.hidden = true
     lastFiles = files
     let failedLaunch = false
     let launchPlayer: ReturnType<typeof createPlayer> | undefined
@@ -720,6 +729,15 @@ export function mountApp(root: HTMLDivElement): void {
           systemDialogSelecting = false
         }
         if (snapshot) snapshot = { ...snapshot, state: 'failed' }
+        // Collection imports keep their original lookup and save identity.
+        // Only an explicit retry may switch this local package to discovery.
+        if (!player && current === generation && !stopping && selected?.mode === 'collection' &&
+            launchSettings.entry === 'startup.tjs' && Array.isArray(files) && files.length === 1 &&
+            'blob' in files[0]! && isZipName(files[0]!.path) &&
+            (error instanceof Error ? error.message : String(error)) === 'Resource not found: startup.tjs' &&
+            el<HTMLSelectElement>('project-mode').value === 'collection' &&
+            (el<HTMLInputElement>('entry').value.trim() || 'startup.tjs') === launchSettings.entry)
+          zipRetry.hidden = false
       }
     } finally {
       if (current === generation && !stopping) {
@@ -807,6 +825,12 @@ export function mountApp(root: HTMLDivElement): void {
   el('sound-toggle').addEventListener('click', () => player?.toggleMute())
   el('restart').addEventListener('click', () => {
     if (lastFiles) void launch(lastFiles).catch(report)
+  })
+  el('retry-zip-project').addEventListener('click', () => {
+    if (zipRetry.hidden || busy || !lastFiles) return
+    el<HTMLSelectElement>('project-mode').value = 'auto'
+    updateProjectControls()
+    void launch(lastFiles).catch(report)
   })
   el('retry-graphics').addEventListener('click', () => {
     void player?.session.retryGraphics().catch(report)

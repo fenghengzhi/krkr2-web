@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
+import { readFileSync } from 'node:fs'
 import test from 'node:test'
 import { cueTrackParts } from '../../src/formats/audio/cue.ts'
 import { parseCloneCd } from '../../src/formats/disc/ccd.ts'
@@ -13,11 +14,27 @@ import { sessionLayout as layout, sessionSource as input } from '../helpers/sess
 const hash = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex')
 test('isoinfo and Linux read back the same project in each original and appended Joliet directory', () => {
   const { manifest } = discSessions(false, 'ETNF')
-  const expected = [{ lba: 0, readback: manifest.original }, ...manifest.images]
+  const root = new URL('../../out/verification/disc-volumes/sessions/', import.meta.url)
+  const base = readFileSync(new URL('base.iso', root))
+  const expected = [{ lba: 0, readback: manifest.original, mode: 'base' }, ...manifest.images]
   assert.equal(manifest.directories.length, expected.length)
-  for (const [index, { lba, readback }] of expected.entries()) {
+  for (const [index, { lba, readback, mode }] of expected.entries()) {
     const record = manifest.directories[index]!
     assert.equal(record.lba, lba)
+    // Reconstruct the exact bytes seen by each reader from the two original
+    // recordings. Only the descriptor set may differ, never inherited data.
+    const track = readFileSync(new URL(mode + '.iso', root))
+    const disc = Buffer.alloc(lba * 2048 + track.length)
+    if (mode === 'source') base.copy(disc)
+    track.copy(disc, lba * 2048)
+    assert.equal(hash(disc), record.originalSha256)
+    assert(Number.isInteger(record.descriptorSectors) && record.descriptorSectors >= 3 && record.descriptorSectors <= 64)
+    const descriptors = track.subarray(16 * 2048, (16 + record.descriptorSectors) * 2048)
+    assert.equal(descriptors[0], 1)
+    assert.equal(descriptors.at(-2048), 255)
+    assert.equal(hash(descriptors), record.descriptorSha256)
+    descriptors.copy(disc, 16 * 2048)
+    assert.equal(hash(disc), record.isoinfoImageSha256)
     assert.deepEqual(record.kernel, readback)
     assert.equal(record.kernelComplete, true)
     assert.deepEqual(record.isoinfo, readback, JSON.stringify({ lba, listing: record.listing }))

@@ -26,7 +26,7 @@ import { VideoSampleHistory, videoSeekTime, frozenSeekTime, matchesVideoClock, v
   pausedSeekExcursion, pausedVisibleRetry, frameRetryTarget, positionPresentationTarget, preparedOpeningTarget, departedFrame,
   type ClockPresentationTarget, type ClockPresentationRecovery } from './clock-seek.ts'
 import { VideoPeriod } from '../../../engine/media/video-period.ts'
-import { canRetainOpeningPicture, canRetainSelectedOpening, firstFrameRecoveryExcursion, firstFrameRecoveryPosition,
+import { canRetainOpeningPicture, canRetainSelectedOpening, firstFrameRecoveryExcursion, firstFrameRecoveryPosition, needsFreshOpening,
   holdInitialVideoClock, pauseVideoForClock, confirmPlaybackClock, recoverVideoFirstFrame, VideoPlaybackPause,
   watchSilentProgress, type SilentProgress } from './first-frame-recovery.ts'
 import { LayerReadback, layerReadbackIsEarly } from './layer-readback.ts'
@@ -97,6 +97,7 @@ interface VideoStage {
   source: VideoEncodedSource
   abort: AbortController
   previous?: Movie
+  pauseSeconds?: number
   movie?: Movie
   variant?: VideoEncodedVariant
   disposed: boolean
@@ -154,11 +155,13 @@ export class WebVideoHost {
   }
   private pausePlayback(movie: Movie, stage?: VideoStage): Promise<void> {
     const schedule = (callback: () => void, delay: number) => this.timeouts.start(delay, callback)
+    const handoff = stage && movie.status === 'play' && !movie.element.paused && !movie.element.seeking
+      ? { signal: stage.abort.signal, confirmed: (seconds: number) => { stage.pauseSeconds = seconds } } : undefined
     return movie.playbackPause.start(movie.element, movie.abort.signal, schedule, stage?.abort.signal,
       signal => confirmPlaybackClock(movie.element, movie.timeline, signal, schedule, seconds => {
         this.current(movie)
         return this.seekSeconds(movie, seconds, { exact: true, signal })
-      }))
+      }, handoff))
   }
   private applyPause(): void {
     const movies = new Set(this.movies.values())
@@ -1173,7 +1176,8 @@ export class WebVideoHost {
     // loadeddata may precede the first decoded/presented image. In particular,
     // an immediate paused seek can otherwise be overwritten by that initial
     // image, and layer readback can copy transparent pixels instead of a frame.
-    let restoreTime: number | undefined, initialSampleSeek: number | undefined, recovered = false, replayed = false, primary: unknown
+    let restoreTime: number | undefined, initialSampleSeek: number | undefined, recovered = false, replayed = false,
+      playingSince: number | undefined, primary: unknown
     const presentation: { element?: HTMLDivElement } = {},
       stage = this.stages.get(movie.id)!, element = movie.element,
       // Only a private replacement has another authoritative destination.
@@ -1222,6 +1226,7 @@ export class WebVideoHost {
               movie.firstFrameRecovery = undefined
               if (recovery?.started && !failures.length) {
                 replayed = recovery.replayed
+                playingSince = recovery.playingSince
                 pause = pauseVideoForClock(element, movie.abort.signal, {
                   schedule: (callback, delay) => this.timeouts.start(delay, callback),
                   stop: () => recovery.close(),
@@ -1413,6 +1418,9 @@ export class WebVideoHost {
         // a fresh real presentation when seeking back, before restoring an
         // initial empty edit's original zero clock. No warmed frame is published.
         const timeline = movie.timeline!, first = Math.max(0, timeline.times[0]!)
+        // Include the wait for the native pause event. A prompt pause()
+        // call alone says nothing about when the decoder really stopped.
+        const playingMilliseconds = playingSince === undefined ? 0 : performance.now() - playingSince
         // A real replay callback may precede seeked on the automatic rewind.
         // Finish that seek before deciding whether a second frame is needed.
         // Never reuse a different sample, an old registration or a moving clock.
@@ -1437,8 +1445,12 @@ export class WebVideoHost {
         const selectedOpening = stage.previous?.status === 'pause' && restoreTime === 0 &&
           target !== undefined && target > .001 && target < (timeline.times[1] ?? timeline.duration) - .001
         const retain = !stage.previous || !replayed && first === 0 && (replacementSeconds === 0 || selectedOpening)
-        const excursion = retain || replayed ? firstFrameRecoveryExcursion(element, timeline, movie.presentedTime) : undefined
-        if (retain && restoreTime !== undefined && await this.restoreOpeningPicture(movie, stage, restoreTime)) return false
+        // A stale zero can outlive the pause event. Keep this decoder private
+        // and demand a new submission even if its old PTS and clock agree.
+        const refreshZero = needsFreshOpening(element, timeline, playingMilliseconds)
+        const excursion = retain || replayed || refreshZero
+          ? firstFrameRecoveryExcursion(element, timeline, movie.presentedTime, refreshZero) : undefined
+        if (!refreshZero && retain && restoreTime !== undefined && await this.restoreOpeningPicture(movie, stage, restoreTime)) return false
         if (!excursion && movie.presentedTime === undefined && first === 0)
           throw new Error('Video lost its presented opening image at zero')
         const scheduleRetry = (retry: () => void) => this.timeouts.start(1000, retry)
@@ -1456,8 +1468,12 @@ export class WebVideoHost {
         const openingPosition = firstFrameRecoveryPosition(element, timeline, restoreTime)
         const address = restoreTime === undefined ? undefined : videoSeekTime(element, restoreTime)
         const returnToStart = address !== undefined && address >= 0 && address * 1000 <= first
-        await this.seekClockPresented(movie, openingPosition, () => this.stageCurrent(stage), undefined,
-          privateSampleTarget(element, timeline, 0, returnToStart ? scheduleRetry : undefined))
+        const openingTarget = privateSampleTarget(element, timeline, 0, returnToStart ? scheduleRetry : undefined)
+        if (refreshZero) {
+          openingTarget.refreshPaused = true
+          openingTarget.requireNewCounter = true
+        }
+        await this.seekClockPresented(movie, openingPosition, () => this.stageCurrent(stage), undefined, openingTarget)
         if (returnToStart && element.currentTime !== address) {
           // Once a private sample has been recovered, seeked alone cannot
           // prove it survived returning to the beginning of the audio.
@@ -1892,7 +1908,7 @@ export class WebVideoHost {
       // Keep the original DOM seconds as the new element's target. A
       // seconds -> milliseconds -> seconds roundtrip can lose one ULP and
       // move a quantized paused clock to the preceding microsecond.
-      const clockSeconds = movie.element.currentTime, position = clockSeconds * 1000,
+      const clockSeconds = stage.pauseSeconds ?? movie.element.currentTime, position = clockSeconds * 1000,
         bytes = movie.element.videoWidth * movie.element.videoHeight * 4
       // Paused playback reserves both complete readbacks before allocation.
       // Decoder/GPU memory and delayed GC are separate from these buffers.

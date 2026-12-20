@@ -47,14 +47,51 @@ def master(directory, output, label, *options):
     return data
 
 
+def descriptor_set(image, lba):
+    # Only read the authored ISO descriptors. Directory records, path tables
+    # and file extents are left entirely to the two independent readers.
+    blocks = []
+    with image.open("rb") as stream:
+        stream.seek((lba + 16) * 2048)
+        for _ in range(64):
+            block = stream.read(2048)
+            if len(block) != 2048 or block[1:7] != b"CD001\x01":
+                raise ValueError(f"Invalid ISO descriptor at session {lba}")
+            blocks.append(block)
+            if block[0] == 255:
+                if blocks[0][0] != 1 or not any(b[0] == 2 and b[88:91] in
+                                               (b"%/@", b"%/C", b"%/E") for b in blocks):
+                    raise ValueError(f"Missing primary or Joliet descriptor at session {lba}")
+                return b"".join(blocks)
+    raise ValueError(f"Unterminated ISO descriptor set at session {lba}")
+
+
 def inspect(image, lba, expected):
-    # Use the same ordinary Joliet invocation as the boot ISO at LBA 0.
-    # Only an appended descriptor set needs the multisession offset.
-    reader = ["isoinfo", *(["-T", lba] if lba else []), "-i", image, "-J"]
+    descriptors = descriptor_set(image, lba)
+    view = image
+    if lba:
+        # Hosted isoinfo 1.1.11 rejects the image argument with -T. Give it
+        # the selected descriptor set at sector 16 in a separate copy of the
+        # complete image. Slicing off the first session would lose inherited
+        # files and shift every absolute LBA. Linux mounts the original below.
+        with image.open("rb") as stream:
+            stream.seek(16 * 2048)
+            previous = stream.read(len(descriptors))
+        if any(previous) and len(descriptor_set(image, 0)) < len(descriptors):
+            raise ValueError("Selected descriptors would overwrite earlier file data")
+        view = image.with_name("isoinfo-view.iso")
+        shutil.copyfile(image, view)
+        with view.open("r+b") as stream:
+            stream.seek(16 * 2048)
+            stream.write(descriptors)
+    record = {"lba": lba, "listing": [], "isoinfo": {}, "kernel": {},
+              "descriptorSectors": len(descriptors) // 2048, "descriptorSha256": digest(descriptors),
+              "originalSha256": digest(image.read_bytes()), "isoinfoImageSha256": digest(view.read_bytes())}
+    report["directories"].append(record)
+    reader = ["isoinfo", "-i", view, "-J"]
     listing = run(*reader, "-f")
     entries = listing.decode(errors="replace").splitlines()
-    record = {"lba": lba, "listing": entries, "isoinfo": {}, "kernel": {}}
-    report["directories"].append(record)
+    record["listing"] = entries
     paths = {}
     for entry in entries:
         name = entry.removesuffix(";1").lower()

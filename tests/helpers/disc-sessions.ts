@@ -12,6 +12,7 @@ interface Manifest {
   commit: string; run: string; complete: boolean; kernelComplete: boolean; isoinfoComplete: boolean
   original: Record<string, string>; images: Image[]
   directories: { lba: number; listing: string[]; isoinfo: Record<string, string>; kernel: Record<string, string>
+    descriptorSectors: number; descriptorSha256: string; originalSha256: string; isoinfoImageSha256: string
     isoinfoComplete: boolean; kernelComplete: boolean }[]
 }
 

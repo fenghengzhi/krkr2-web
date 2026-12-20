@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { canRetainOpeningPicture, canRetainSelectedOpening, firstFrameRecoveryExcursion, firstFrameRecoveryPosition,
+import { canRetainOpeningPicture, canRetainSelectedOpening, firstFrameRecoveryExcursion, firstFrameRecoveryPosition, needsFreshOpening,
   holdInitialVideoClock, pauseVideoForClock, confirmPlaybackClock, recoverVideoFirstFrame, VideoPlaybackPause, watchSilentProgress,
   type SilentProgress } from '../../src/backends/video/browser/first-frame-recovery.ts'
 import type { VideoTimeline } from '../../src/engine/ports/video.ts'
@@ -121,6 +121,33 @@ test('first-frame restoration leaves the already-presented sample only when its 
   assert.equal(firstFrameRecoveryExcursion({ ...video, currentTime: .103 }, { ...timeline, times: [43, 83] }, 43), undefined)
   assert.deepEqual(firstFrameRecoveryExcursion({ ...video, seekable: { length: 1, start: () => .1, end: () => 4.043 } },
     timeline, 43), { position: 123, frame: 2 })
+})
+
+test('a WebKit warmup paused at a stale zero must leave the first picture before accepting it again', () => {
+  const times = Array.from({ length: 18 }, (_, frame) => frame * 1000 / 12)
+  const timeline: VideoTimeline = { times, duration: 1500, frameDuration: 1000 / 12, videoStreams: 1, audioStreams: 0 }
+  const video = { paused: true, playbackRate: 1, currentTime: 0, seekable: { length: 1, start: () => 0, end: () => 1.5 } }
+  // Tests 333, WebKit 7. Playing at 2497 ms, pause at 8546 ms with
+  // currentTime 0 and PTS 0. The native clock later read 1 without a seek.
+  assert(needsFreshOpening(video, timeline, 8546 - 2497))
+  assert.equal(firstFrameRecoveryExcursion(video, timeline, 0), undefined)
+  assert.deepEqual(firstFrameRecoveryExcursion(video, timeline, 0, true), { frame: 1, position: 125 })
+  for (const delivered of [undefined, NaN, times[1], 1000])
+    assert.equal(firstFrameRecoveryExcursion(video, timeline, delivered, true), undefined)
+  for (const seekable of [{ length: 0, start: () => { throw Error('empty range') }, end: () => 1 },
+    { ...video.seekable, start: () => .01 }, { ...video.seekable, end: () => .05 },
+    { length: 2, start: (i: number) => i ? .08 : 0, end: (i: number) => i ? 1.5 : .05 }])
+    assert.equal(firstFrameRecoveryExcursion({ ...video, seekable }, timeline, 0, true), undefined)
+  for (const milliseconds of [0, 83.32, NaN, Infinity, -1])
+    assert(!needsFreshOpening(video, timeline, milliseconds))
+  for (const changed of [{ paused: false }, { currentTime: .026659 }, { currentTime: 1 }, { playbackRate: NaN }])
+    assert(!needsFreshOpening({ ...video, ...changed }, timeline, 6049))
+  for (const times of [[], [0], [0, 0, 80], [43, 83], [0, 1500], [0, Infinity]])
+    assert(!needsFreshOpening(video, { ...timeline, times }, 6049))
+  const slow = { ...timeline, times: [0, 400, 440] }
+  assert(!needsFreshOpening({ ...video, playbackRate: .5 }, slow, 799))
+  assert(needsFreshOpening({ ...video, playbackRate: .5 }, slow, 800))
+  assert(needsFreshOpening({ ...video, playbackRate: 2 }, slow, 200))
 })
 
 test('a bilingual opening can privately enter a 25 fps picture with a fractional microsecond timestamp', () => {
@@ -271,6 +298,38 @@ function fixture(initialSeek = false, replayOnEnded = false, armError?: Error) {
     resolve: () => resolve(), reject: (error: unknown) => reject(error),
     get starts() { return starts }, get plays() { return plays }, get rearms() { return rearms }, get cancelled() { return cancelled } }
 }
+
+test('only uninterrupted muted playback can invalidate the initial clock and late events cannot rearm it', async () => {
+  const f = fixture()
+  const play = () => f.state.dispatchEvent(new Event('playing'))
+  play()
+  assert.equal(f.recovery.playingSince, undefined)
+  f.expire()
+  assert.equal(f.recovery.playingSince, undefined)
+  for (const event of ['pause', 'waiting', 'seeking', 'ratechange', 'ended']) {
+    play()
+    const since = f.recovery.playingSince
+    assert(Number.isFinite(since))
+    play()
+    assert.equal(f.recovery.playingSince, since)
+    f.state.dispatchEvent(new Event(event))
+    assert.equal(f.recovery.playingSince, undefined)
+  }
+  f.resolve(); await Promise.resolve()
+  play()
+  f.recovery.suspend()
+  play()
+  assert.equal(f.recovery.playingSince, undefined)
+  f.recovery.resume()
+  play()
+  assert(Number.isFinite(f.recovery.playingSince))
+  f.recovery.close()
+  f.state.paused = false; f.state.muted = true
+  play()
+  assert.equal(f.recovery.playingSince, undefined)
+  f.resolve(); await Promise.resolve()
+  assert.deepEqual(f.errors, [])
+})
 
 test('an exhausted replacement may replay once under the original pending presentation deadline', async () => {
   for (const initialSeek of [false, true]) for (const pending of [false, true]) {
@@ -529,6 +588,40 @@ test('pause, Stop and language handoff share one settled WebKit clock without se
       assert.equal(owner.pending, undefined)
     }
   })
+
+test('a playing handoff restores WebKit’s pause time when the clock falls back to the previous seek', async () => {
+  for (const [frozen, regressed] of [[1.2656952083334545, 1.007514124], [1.163063666666858, 1]] as const)
+    for (const mode of ['restore', 'rounded', 'withdrawn', 'withdraw-on-seek', 'gap', 'ordinary', 'lost', 'ended'] as const) {
+      const times = Array.from({ length: 72 }, (_, i) => (i + (frozen < 1.2 ? 2 : 0)) * 1000 / 12)
+      const timeline: VideoTimeline = { times, frameDuration: 1000 / 12, duration: 6000, videoStreams: 2, audioStreams: 2 }
+      const lifetime = new AbortController(), stage = new AbortController()
+      const video = { paused: true, seeking: false, currentTime: frozen, duration: 6, readyState: 4, ended: false, error: null,
+        seekable: { length: mode === 'gap' ? 2 : 1, start: (i: number) => i ? 1.10 : 0,
+          end: (i: number) => mode === 'gap' && !i ? 1.05 : 6 } }
+      const writes: number[] = [], published: number[] = []
+      let settle!: () => void
+      const work = confirmPlaybackClock(video, timeline, lifetime.signal, (callback, delay) => {
+        assert.equal(delay, 32)
+        settle = callback
+        return () => {}
+      }, async seconds => {
+        writes.push(seconds)
+        if (mode === 'withdraw-on-seek') stage.abort()
+        if (mode !== 'lost') video.currentTime = Math.trunc(seconds * 1e6) / 1e6
+      }, mode === 'ordinary' ? undefined : {
+        signal: stage.signal, confirmed(seconds) { published.push(seconds) },
+      })
+      video.currentTime = mode === 'rounded' ? Math.round(frozen * 1e6) / 1e6 : regressed
+      if (mode === 'withdrawn') stage.abort()
+      if (mode === 'ended') video.ended = true
+      settle()
+      if (mode === 'lost') await assert.rejects(work, /did not restore/)
+      else await work
+      const success = mode === 'restore'
+      assert.deepEqual(writes, success || mode === 'withdraw-on-seek' || mode === 'lost' ? [frozen] : [], mode)
+      assert.deepEqual(published, success || mode === 'rounded' ? [frozen] : [], mode)
+    }
+})
 
 function playbackPauseFixture() {
   class Video extends EventTarget {

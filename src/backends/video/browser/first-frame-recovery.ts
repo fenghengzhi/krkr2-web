@@ -151,19 +151,31 @@ export function firstFrameRecoveryPosition(video: Pick<HTMLMediaElement, 'curren
   return privateSamplePosition(video, timeline, 0) ?? first
 }
 
+/** WebKit can still report zero at pause long after playing, with an old
+ * first-frame callback and a later image in the decoder. Elapsed time can
+ * invalidate that shortcut, but can never establish a picture or a clock. */
+export function needsFreshOpening(video: Pick<HTMLMediaElement, 'currentTime' | 'paused' | 'playbackRate'>,
+  timeline: VideoTimeline, playingMilliseconds: number): boolean {
+  const next = timeline.times[1], elapsed = playingMilliseconds * video.playbackRate
+  return video.paused && video.currentTime === 0 && timeline.times[0] === 0 &&
+    next !== undefined && next > 0 && next < timeline.duration && Number.isFinite(elapsed) &&
+    playingMilliseconds > 0 && elapsed >= next && videoPresentedFrameAt(timeline, 0) === 0
+}
+
 /** Some paused decoders do not submit a frame again when a startup warmup
  * returns to the very sample it just presented. Only that observed sample
  * qualifies for a private excursion: a different addressable sample must be
  * really presented before returning through the ordinary first-frame gate.
  * Values from the indexed timeline and presentedTime are milliseconds. */
 export function firstFrameRecoveryExcursion(video: Pick<HTMLMediaElement, 'currentTime' | 'seekable'>,
-  timeline: VideoTimeline, presentedTime: number | undefined): { position: number; frame: number } | undefined {
+  timeline: VideoTimeline, presentedTime: number | undefined, refreshZero = false): { position: number; frame: number } | undefined {
   const first = timeline.times[0]
   if (first === undefined || first < 0 || presentedTime === undefined ||
       videoPresentedFrameAt(timeline, presentedTime) !== 0 ||
-      !Number.isFinite(video.currentTime) || Math.abs(video.currentTime - first / 1000) <= 1e-8)
+      !Number.isFinite(video.currentTime) || (!refreshZero && Math.abs(video.currentTime - first / 1000) <= 1e-8))
     return undefined
-  const current = videoFrameAt(timeline, video.currentTime * 1000)
+  const current = videoFrameAt(timeline, video.currentTime * 1000), seekable = video.seekable
+  if (refreshZero && (!seekable.length || seekable.start(0) !== 0)) return
   // A delayed callback can still report the first sample while the stopped
   // decoder already holds the second. Avoid both identities without scanning
   // a long movie. For a boundary between DOM microseconds, enter the sample
@@ -171,8 +183,11 @@ export function firstFrameRecoveryExcursion(video: Pick<HTMLMediaElement, 'curre
   for (const frame of [1, 2]) {
     const start = timeline.times[frame]
     if (frame === current || start === undefined || start <= first) continue
-    const position = privateSamplePosition(video, timeline, frame)
-    if (position !== undefined) return { position, frame }
+    const position = privateSamplePosition({ seekable }, timeline, frame)
+    if (position === undefined) continue
+    // Never leave the initial seekable range to check a suspect zero.
+    if (refreshZero && !(seekable.end(0) * 1000 >= position)) continue
+    return { position, frame }
   }
   return undefined
 }
@@ -224,14 +239,15 @@ export function pauseVideoForClock(video: EventTarget & { readonly paused: boole
 type PauseSchedule = (callback: () => void, delay: number) => () => void
 
 /** WebKit can publish a second media clock after dispatching pause.
- * Restore the event clock only when both readings identify the same
- * indexed picture in a continuous seekable range. A different picture
- * must keep its own real stopped position. Never seek across an edit. */
+ * Ordinary pauses only correct small advances within one picture. An
+ * active track change must also prevent a jump back to the last seek
+ * when the replacement starts. Both clocks must be in one seekable range. */
 export async function confirmPlaybackClock(
   video: Pick<HTMLVideoElement, 'paused' | 'currentTime' | 'readyState' | 'seeking' | 'duration' | 'ended' |
     'seekable' | 'error'>,
   timeline: VideoTimeline | undefined, signal: AbortSignal, schedule: PauseSchedule,
   restore: (seconds: number) => Promise<void>,
+  handoff?: { signal: AbortSignal; confirmed(seconds: number): void },
 ): Promise<void> {
   const frozen = video.currentTime, position = frozen * 1000
   if (!timeline || video.ended || video.seeking || video.readyState < 2 || video.error ||
@@ -255,16 +271,24 @@ export async function confirmPlaybackClock(
   })
   check()
   const later = video.currentTime
-  if (video.ended || video.seeking || video.readyState < 2 || matchesVideoClock(later, position) ||
-      !(later > frozen && later < video.duration && later * 1000 < end - .001)) return
+  if (video.ended || video.seeking || video.readyState < 2 || !(later >= 0 && later < video.duration)) return
+  const publish = () => {
+    // Keep the event's double, even if seeking the old element rounded it
+    // to a whole microsecond. A withdrawn stage cannot supply a new clock.
+    if (handoff && !handoff.signal.aborted) handoff.confirmed(frozen)
+  }
+  if (matchesVideoClock(later, position)) return publish()
+  if (later < frozen) {
+    if (!handoff || handoff.signal.aborted || later * 1000 < timeline.times[0]!) return
+  } else if (later * 1000 >= end - .001) return
   const ranges = video.seekable
   for (let i = 0; i < ranges.length; i++) {
-    if (!(ranges.start(i) <= frozen && later <= ranges.end(i))) continue
+    if (!(ranges.start(i) <= Math.min(frozen, later) && Math.max(frozen, later) <= ranges.end(i))) continue
     await restore(frozen)
     check()
-    if (video.seeking || video.readyState < 2 || !matchesVideoClock(video.currentTime, position))
+    if (video.ended || video.seeking || video.readyState < 2 || !matchesVideoClock(video.currentTime, position))
       throw new Error('Video decoder did not restore the pause event clock')
-    return
+    return publish()
   }
 }
 
@@ -323,6 +347,12 @@ export function recoverVideoFirstFrame(video: StartupVideo, options: {
   const muted = video.muted
   let elapsed = false, started = false, closed = false, suspended = false,
     pending = false, retry = false, denied: string | undefined
+  let playingSince: number | undefined
+  const playing = () => {
+    if (!suspended && !video.paused && video.muted) playingSince ??= performance.now()
+  }
+  const interrupted = () => { playingSince = undefined }
+  const interruptions = ['pause', 'waiting', 'seeking', 'ended', 'ratechange']
   let replay: 'disabled' | 'waiting' | 'requested' | 'spent' = options.replayOnEnded ? 'waiting' : 'disabled'
   const ended = () => {
     if (!started || closed || replay !== 'waiting' || !video.ended || !video.paused) return
@@ -344,6 +374,8 @@ export function recoverVideoFirstFrame(video: StartupVideo, options: {
       try { options.started() } catch (error) { options.failed(error); return }
       started = true
       video.muted = true
+      video.addEventListener('playing', playing)
+      for (const event of interruptions) video.addEventListener(event, interrupted)
       if (options.replayOnEnded) video.addEventListener('ended', ended)
     }
     if (!video.paused) return
@@ -382,14 +414,18 @@ export function recoverVideoFirstFrame(video: StartupVideo, options: {
   const cancel = options.schedule(() => { elapsed = true; resume() }, 1000)
   return {
     get started() { return started },
+    get playingSince() { return playingSince },
     get replayed() { return replay === 'spent' },
     get denied() { return denied },
     resume() { suspended = false; resume() },
-    suspend() { suspended = true; if (started && !closed) video.pause() },
+    suspend() { suspended = true; interrupted(); if (started && !closed) video.pause() },
     close() {
       if (closed) return
       closed = true
       cancel()
+      interrupted()
+      video.removeEventListener('playing', playing)
+      for (const event of interruptions) video.removeEventListener(event, interrupted)
       if (options.replayOnEnded) video.removeEventListener('ended', ended)
       if (started) { try { video.pause() } finally { video.muted = muted } }
     },

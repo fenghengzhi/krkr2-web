@@ -2,6 +2,7 @@ import type { Locator, Page } from '@playwright/test'
 import { readFileSync } from 'node:fs'
 import { evaluate } from '../helpers/browser-expression.ts'
 import { test, expect } from '../helpers/video-presentation-browser.ts'
+import { installDelayedOpening, type DelayedOpeningWindow } from '../helpers/video-delayed-opening.ts'
 
 type Color = readonly [number, number, number]
 type Sample = { x: number; y: number; color: Color }
@@ -28,7 +29,7 @@ async function observeMixingFrames(page: Page): Promise<void> {
   })
 }
 
-async function launch(page: Page, backend: string, source: string) {
+async function launch(page: Page, backend: string, source: string, timeout?: number) {
   const errors: string[] = []
   page.on('pageerror', (error) => errors.push(error.message))
   await observeMixingFrames(page)
@@ -49,7 +50,7 @@ async function launch(page: Page, backend: string, source: string) {
       buffer: readFileSync(new URL('../fixtures/video/colors.mp4', import.meta.url)),
     },
   ])
-  await expect(page.getByText('mixing-ready', { exact: true })).toBeVisible()
+  await expect(page.getByText('mixing-ready', { exact: true })).toBeVisible({ timeout })
   await expect(page.locator('#evaluate')).toBeEnabled()
   return async () => {
     if (await page.locator('#stop').isEnabled()) await page.locator('#stop').click()
@@ -177,6 +178,56 @@ movie.setMixingLayer(source);
 `
 
 for (const backend of ['asyncify', 'jspi']) {
+  test(`${backend}/source: a delayed first submission restores the red mixer background behind the bitmap`, async ({ page }, info) => {
+    test.setTimeout(60000)
+    await installDelayedOpening(page, 'return', 1.1)
+    let stop: (() => Promise<void>) | undefined
+    const failures: unknown[] = []
+    try {
+      stop = await launch(page, backend, singleWindow, 20000)
+      const f = surface(page, 'Mixing pixels')
+      await ready(f.video)
+      await geometry(f.canvas, f.container, 400, 220, { left: 20, top: 10, width: 160, height: 100 })
+      await pixels(page, f.container, 'restored-mixer', 160, 100, [
+        { x: 16, y: 14, color: magenta }, { x: 40, y: 14, color: magenta }, { x: 100, y: 60, color: red },
+      ])
+      const observed = await page.evaluate(() => (window as unknown as DelayedOpeningWindow).openingTrace())
+      const decoder = await f.video.evaluate(node => {
+        const video = node as HTMLVideoElement
+        const context = new OffscreenCanvas(64, 48).getContext('2d', { willReadFrequently: true })!
+        context.drawImage(video, 0, 0, 64, 48)
+        return { data: [...context.getImageData(0, 0, 64, 48).data], time: video.currentTime,
+          paused: video.paused, seeking: video.seeking }
+      })
+      await info.attach('restored-mixer-decoder', { contentType: 'application/json', body: JSON.stringify(decoder) })
+      expect(observed.released).toMatchObject({ reported: 0, private: true, muted: true })
+      expect(observed.released!.position).toBeGreaterThanOrEqual(1.1)
+      expect(observed.original).toHaveLength(12288)
+      expect(observed.original[0]).toBeGreaterThan(240)
+      expect(observed.later[2]).toBeGreaterThan(240)
+      expect(observed.frames[0]).toMatchObject({ time: 0, delayed: true })
+      expect(observed.frames.at(-1)).toMatchObject({ time: 0, delayed: false })
+      expect(observed.frames.at(-1)!.count).toBeGreaterThan(observed.frames[0]!.count)
+      expect(observed.seeks[0]!.to).toBeCloseTo(.125, 6)
+      expect(observed.seeks.at(-1)!.to).toBe(0)
+      for (const seek of observed.seeks) expect(seek).toMatchObject({ paused: true, private: true, pending: 1 })
+      expect(decoder).toMatchObject({ time: 0, paused: true, seeking: false })
+      expect(decoder.data).toEqual(observed.original)
+      expect(observed.pending).toBe(0)
+    } catch (error) { failures.push(error) }
+    try {
+      await info.attach('mixer-opening', { contentType: 'application/json',
+        body: JSON.stringify(await page.evaluate(() => (window as unknown as DelayedOpeningWindow).openingTrace())) })
+    } catch (error) { failures.push(error) }
+    try {
+      if (stop) await stop()
+      else if (await page.locator('#stop').isEnabled()) await page.locator('#stop').click()
+      await expect(page.locator('video,.video-presentation-surface,.video-refresh')).toHaveCount(0)
+    } catch (error) { failures.push(error) }
+    if (failures.length === 1) throw failures[0]
+    if (failures.length) throw new AggregateError(failures, 'Mixer opening or cleanup failed', { cause: failures[0] })
+  })
+
   test(`${backend}/source: mixer snapshots RGB independently of mask, children and movie alpha`, async ({
     page,
   }) => {

@@ -45,6 +45,8 @@ for (const name of [
   'playback-pause-page',
   'playback-pause-close',
   'playback-pause-handoff',
+  'playback-pause-audio-regression',
+  'playback-pause-video-regression',
   'switch-pause-clock',
   'switch-microsecond-clock',
   'switch-opening-clock',
@@ -128,7 +130,7 @@ for (const name of [
         contentType: 'video/mp4',
         body: warmOpening ?? readFileSync(durationCase
           ? resolve('out/verification/video-tracks/fragmented.mp4')
-          : name === 'switch-selected-opening'
+          : name === 'switch-selected-opening' || name === 'playback-pause-video-regression'
           ? resolve('out/verification/video-tracks/video-multitrack.mp4')
           : addressed || heldEdit
           ? resolve('out/verification/video-tracks/numbered-interleaved.mp4')
@@ -174,7 +176,7 @@ for (const name of [
       durationCase ? (name === 'fragment-duration-open' ? 4 : 2) :
       heldEdit ? (correctedOpening ? 4 : 3) : correctedOpening ? 3 :
       name === 'cue-callback-barrier' ? 5 : ['switch-pause-clock', 'switch-audio-duration', 'switch-selected-opening', 'switch-opening-audio'].includes(name) ? 3 :
-        rebuild || replay || name.startsWith('switch-batch') || name === 'playback-pause-handoff' || name === 'switch-microsecond-clock' ||
+        rebuild || replay || name.startsWith('switch-batch') || name === 'playback-pause-handoff' || name.endsWith('-regression') || name === 'switch-microsecond-clock' ||
         addressed || ['shutdown-failure', 'supersede-first-frame', 'cancel-failure', 'hidden-first-frames', 'public-seek-index'].includes(name) ? 2 : 1,
     )
     expect(result.observerCloses).toBe(1)
@@ -201,6 +203,9 @@ for (const name of [
     ])
     if (name === 'playback-pause-handoff') expect(result.switchEvidence).toMatchObject([
       { phase: 'moved', plays: 1, snapshot: { status: 'play', enabledAudioStream: 0, left: 3 } },
+    ])
+    if (name.endsWith('-regression')) expect(result.switchEvidence).toMatchObject([
+      { phase: name, status: 'play', width: name === 'playback-pause-video-regression' ? 80 : 64 },
     ])
     if (name === 'playback-pause-close') expect(result.switchEvidence).toMatchObject([
       { phase: 'closed', cancelled: 2, plays: 0 },

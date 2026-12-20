@@ -5,6 +5,7 @@ import { resolve } from 'node:path'
 import { test, expect, observeVideoFrames } from '../helpers/video-presentation-browser.ts'
 import { installVideoSeekRegistrations, observeVideoSeekRegistrations } from '../helpers/video-seek-registration.ts'
 import { installHandoffReadbacks, type ProbeWindow } from '../helpers/video-handoff-capture.ts'
+import type { VideoMessage } from '../../src/protocol/video.ts'
 import { installVideoAudioProbe, observeVideoAudio, observeVideoMedia, type VideoAudioObservation } from '../helpers/video-audio-probe.ts'
 import { legacyFrameCode, legacyVideoCases, windowsMediaCases, windows9Cases, vc1Cases, quickTimeCases, quickTimeAppleCases, mpeg2XvidCases, aviAdpcmCases, legacyVideoColors, legacyVideoGame } from '../helpers/legacy-video-game.ts'
 
@@ -12,8 +13,13 @@ interface ConvertedOpen {
   name: string; bytes: number; mime: string; signature?: string; sha256?: string; error?: string
   timeline: { frames: number; frameDuration: number; duration: number; audioStreams: number; videoStreams: number }
 }
+interface PreparedLayer {
+  count: number; token: number; delivery: number; position: number; pixels: number[]
+  readback: ReturnType<ProbeWindow['handoffReadbacks']['readProduction']>
+}
 type ObservedWindow = Window & {
   legacyConvertedOpens(): Promise<ConvertedOpen[]>
+  legacyPreparedLayer(video: HTMLVideoElement): PreparedLayer | undefined
   videoAudioObservation(): VideoAudioObservation
 }
 
@@ -37,10 +43,28 @@ for (const group of [
     await observeVideoFrames(page)
     await installHandoffReadbacks(page)
     await installVideoAudioProbe(page)
-    // Observe only the real Video.open on its existing port. The game still
-    // supplies the original container bytes, and the backend owns conversion.
+    // Observe the real Video.open and the image sent to both game Layers.
+    // A private readback during the final rewind can replace the last CPU
+    // sample without publishing another frame to the Worker.
     await page.addInitScript(() => {
       const NativeChannel = MessageChannel, opens: ConvertedOpen[] = [], pending: Promise<void>[] = []
+      const prepared = new WeakMap<HTMLVideoElement, PreparedLayer>(), post = MessagePort.prototype.postMessage
+      ;(window as unknown as ObservedWindow).legacyPreparedLayer = video => prepared.get(video)
+      MessagePort.prototype.postMessage = function (this: MessagePort, ...args: unknown[]) {
+        const message = args[0] as VideoMessage | undefined
+        if (message?.type === 'event' && message.event?.type === 'frame') {
+          const event = message.event
+          if (event.prepareToken && event.pixels && event.pixels.data.length === 96 * 64 * 4) {
+            const video = document.querySelector<HTMLVideoElement>(`video[data-video-id="${event.id}"]`)
+            if (video) prepared.set(video, {
+              count: (prepared.get(video)?.count ?? 0) + 1, token: event.prepareToken, delivery: message.serial,
+              position: event.snapshot.position, pixels: [...event.pixels.data],
+              readback: (window as unknown as ProbeWindow).handoffReadbacks.readProduction(video.currentSrc || video.src),
+            })
+          }
+        }
+        Reflect.apply(post, this, args)
+      }
       window.MessageChannel = new Proxy(NativeChannel, { construct(target, args, newTarget) {
         const channel = Reflect.construct(target, args, newTarget) as MessageChannel
         for (const port of [channel.port1, channel.port2]) port.addEventListener('message', ({ data }) => {
@@ -97,14 +121,15 @@ for (const group of [
     const capture = async (phase: string, frame: number, sourceTimes: number[], prepared = false, position = frame * 40) => {
       let expectedSourceFrame = 0
       for (const [index, time] of sourceTimes.entries()) if (time <= position / 1000 + 1e-6) expectedSourceFrame = index
-      const sample = await canvas.evaluate((node) => {
+      const sample = await canvas.evaluate((node, prepared) => {
         const canvas = node as HTMLCanvasElement,
           video = document.querySelector<HTMLVideoElement>(`video[data-video-id][data-window-id="${canvas.dataset.windowId}"]`)
         if (!video || video.readyState < 2 || !video.paused || video.seeking) throw new Error('Legacy movie capture requires a settled paused decoder')
         return { ...(window as unknown as ProbeWindow).handoffReadbacks.capture(video, canvas),
+          delivered: prepared ? (window as unknown as ObservedWindow).legacyPreparedLayer(video) : undefined,
           duration: video.duration, seekable: Array.from({ length: video.seekable.length }, (_, i) =>
             [video.seekable.start(i), video.seekable.end(i)]) }
-      })
+      }, prepared)
       const digest = (pixels: readonly number[]) => createHash('sha256').update(Uint8Array.from(pixels)).digest('hex'),
         compact = { phase, clockFrame: frame, requestedPosition: position, expectedSourceFrame, prepared, dropped: sample.dropped,
           sourceStartSeconds: sourceTimes[0], expectedFrameStartSeconds: sourceTimes[expectedSourceFrame],
@@ -113,19 +138,30 @@ for (const group of [
             width: sample.media.width, height: sample.media.height, sha256: digest(sample.media.pixels), frame: -1 },
           production: sample.production && { position: sample.production.position, width: sample.production.width,
             height: sample.production.height, sha256: digest(sample.production.pixels), frame: -1, center: [] as number[] },
+          delivered: sample.delivered && { count: sample.delivered.count, token: sample.delivered.token,
+            delivery: sample.delivered.delivery, position: sample.delivered.position, sha256: digest(sample.delivered.pixels) },
           layers: [] as { left: number; sha256: string }[] }
       readings.push(compact)
       try {
       expect(sample.dropped).toBe(0); expect(sample.production).toBeDefined()
+      if (prepared) expect(sample.delivered).toBeDefined()
       expect([sample.media.width, sample.media.height]).toEqual([96, 64])
       expect(sample.media.position).toBe(position / 1000)
       compact.media.frame = legacyFrameCode(sample.media.pixels)
-      const actual = sample.production!.pixels, displayedFrame = legacyFrameCode(actual), colorPhase = displayedFrame < 40 ? 0 : displayedFrame < 70 ? 1 : 2,
+      const actual = prepared ? sample.delivered!.pixels : sample.production!.pixels,
+        displayedFrame = legacyFrameCode(actual), colorPhase = displayedFrame < 40 ? 0 : displayedFrame < 70 ? 1 : 2,
         at = (32 * 96 + 48) * 4
-      compact.production!.frame = displayedFrame; compact.production!.center = actual.slice(at, at + 4)
+      compact.production!.frame = legacyFrameCode(sample.production!.pixels)
+      compact.production!.center = sample.production!.pixels.slice(at, at + 4)
       expect(compact.media.frame).toBe(expectedSourceFrame)
-      if (prepared) expect(displayedFrame).toBeLessThan(40)
-      else { expect(displayedFrame).toBe(expectedSourceFrame); expect(actual).toEqual(sample.media.pixels) }
+      if (prepared) {
+        expect(sample.delivered!.count).toBe(1)
+        expect(sample.delivered!.token).toBeGreaterThan(0)
+        expect(sample.delivered!.readback?.source).toBe(sample.production!.source)
+        expect(sample.delivered!.readback?.pixels).toEqual(actual)
+        expect(displayedFrame).toBeLessThan(40)
+        expect(sample.production!.pixels).toEqual(compact.production!.frame === displayedFrame ? actual : sample.media.pixels)
+      } else { expect(displayedFrame).toBe(expectedSourceFrame); expect(actual).toEqual(sample.media.pixels) }
       for (let channel = 0; channel < 3; channel++)
         expect(Math.abs(actual[at + channel]! - legacyVideoColors[colorPhase]![channel]!)).toBeLessThanOrEqual(32)
       const white = (16 * 96 + 16 + colorPhase * 32) * 4

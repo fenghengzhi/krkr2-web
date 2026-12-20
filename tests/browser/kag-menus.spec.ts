@@ -23,7 +23,7 @@ for (const backend of ['asyncify', 'jspi']) {
         const send = () => Reflect.apply(post, this, [message, transferOrOptions])
         if (
           request.type === 'APPLY' &&
-          request.argumentList?.[0]?.value === 'evaluate' &&
+          request.argumentList?.[0]?.value === 'evaluateForConsole' &&
           gate.requests === 0
         ) {
           gate.requests++
