@@ -1,6 +1,7 @@
 import { test, expect, type Locator } from '@playwright/test'
 import { observeCells } from '../helpers/dialogue-counters.ts'
 import { evaluate } from '../helpers/browser-expression.ts'
+import { readGameConsole } from '../helpers/kag-game-controls.ts'
 import { xp3Fixture } from '../helpers/xp3-fixtures.ts'
 
 const pages = [
@@ -8,7 +9,7 @@ const pages = [
   ['Train 12 has arrived.', '東口で会いましょう。', 'End of the line'],
 ]
 const story = pages.map(rows => rows.join('\n') + '[turn]\n').join('')
-const game = (outline: boolean) => String.raw`
+const game = (outline: boolean, pending = false) => String.raw`
 var trainWindow=new Window();trainWindow.caption="Platform";trainWindow.setInnerSize(396,108);
 var platform=new Layer(trainWindow,null);trainWindow.add(platform);platform.setSize(396,108);
 platform.type=ltOpaque;platform.holdAlpha=false;platform.visible=true;
@@ -19,7 +20,8 @@ function trainPage(){
  var p=global.trainReader,b=global.platform,face=b.font,base=global.pageIndex*3,ox=8,text="",last=-1;
  b.fillRect(0,0,396,108,0xff102138);
  ${outline ? 'b.setClip(12,9,362,83);' : ''}
- face.face="sans-serif";face.height=18;
+ face.face=${pending ? 'base?"Pending Body,Pending Ruby,sans-serif":"sans-serif"' : '"sans-serif"'};face.height=18;
+ ${pending ? 'if(base)Debug.message("next-platform-wait");' : ''}
  for(var i=0;i<128;i++){
   var item=p.getNextTag();
   if(item===void)throw new Exception("Missing page turn");
@@ -66,8 +68,9 @@ async function frame(canvas: Locator, pageIndex: number) {
       if (y >= 4 && y < 97 && pixels[index * 4]! > 100) ink[Math.floor((y - 4) / 31)]!++
       if ((x < 12 || x >= 374 || y < 9 || y >= 92) && rgba[index] !== rgba[0]) outside++
     }
-    const digest = await crypto.subtle.digest('SHA-256', Uint8Array.from(pixels))
-    return { ink, outside, sha256: [...new Uint8Array(digest)].map(n => n.toString(16).padStart(2, '0')).join('') }
+    const digest = async (bytes: Uint8ClampedArray) =>
+      [...new Uint8Array(await crypto.subtle.digest('SHA-256', Uint8Array.from(bytes)))].map(n => n.toString(16).padStart(2, '0')).join('')
+    return { ink, outside, sha256: await digest(pixels), textSha256: await digest(pixels.subarray(0, 100 * width * 4)) }
   })
 }
 
@@ -149,3 +152,63 @@ for (const outline of [false, true])
         contentType: 'application/json' })
     }
   })
+
+for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
+  test(`${backend}/${binary ? 'bytecode' : 'source'}: low-memory page turn keeps real KAG text and console replies with a stalled local family`,
+    async ({ page }, info) => {
+      test.setTimeout(60000)
+      const errors: string[] = [], observations: unknown[] = [], canvas = page.locator('#stage canvas[data-window-id]'),
+        samePage = pages[0]!.join('\n') + '[turn]\n'
+      page.on('pageerror', e => errors.push(e.message))
+      await page.goto('/?backend=' + backend)
+      test.skip(backend === 'jspi' && !await page.evaluate(() => 'Suspending' in WebAssembly), 'JSPI unavailable')
+      await page.locator('#project-mode').selectOption('auto')
+      try {
+        await page.locator('#files').setInputFiles([
+          { name: 'Platform.exe', mimeType: 'application/octet-stream', buffer: Buffer.from([77, 90]) },
+          { name: 'Platform.cf', mimeType: 'text/plain', buffer: Buffer.from('memusage=low\r\ngclim=auto\r\n') },
+          { name: 'startup.tjs', mimeType: 'text/plain', buffer: Buffer.from(binary
+            ? 'Scripts.compileStorage("train.tjs","savedata/train.cjs",false,true,false);Scripts.execStorage("savedata/train.cjs");'
+            : 'Scripts.execStorage("train.tjs");') },
+          { name: 'train.tjs', mimeType: 'text/plain', buffer: Buffer.from(game(true, true)) },
+          { name: 'platform.ks', mimeType: 'text/plain', buffer: Buffer.from('\ufeff' + samePage.repeat(2), 'utf16le') },
+        ])
+        await expect(page.getByText('platform-ready-1', { exact: true })).toBeVisible({ timeout: 20000 })
+        const first = await frame(canvas, 0), worker = page.workers().find(w => w.url().includes('session.worker'))!
+        observations.push(first)
+        expect(first.ink.every(n => n > 30)).toBe(true)
+        await worker.evaluate(() => {
+          const attempts: string[] = []
+          Reflect.set(globalThis, '__fontRequests', attempts)
+          const Original = globalThis.FontFace
+          Object.defineProperty(globalThis, 'FontFace', { configurable: true, value: function (name: string, source: string) {
+            if (name === 'krkr-system-presence' && source.includes('Pending')) {
+              attempts.push(source)
+              return { load: () => new Promise(() => {}) }
+            }
+            return new Original(name, source)
+          } })
+        })
+        await canvas.click()
+        await expect(page.getByText('next-platform-wait', { exact: true })).toBeVisible()
+        const reply = await readGameConsole(page, 'pageIndex', 'turn-count:', 5000)
+        observations.push(reply)
+        expect(reply.value).toBe('2')
+        await expect(page.getByText('platform-ready-2', { exact: true })).toBeVisible()
+        const second = await frame(canvas, 1), requests = await worker.evaluate(() => Reflect.get(globalThis, '__fontRequests'))
+        observations.push(second, requests)
+        expect(requests).toEqual(['local("Pending Body")'])
+        expect(second.textSha256).toBe(first.textSha256)
+        expect(second.outside).toBe(0)
+        await expect(page.getByText('系统字体查询超时，继续选择后备字体。', { exact: true })).toHaveCount(1)
+        await expect(page.locator('#console-wait')).toBeHidden()
+        await page.locator('#stop').press('Enter')
+        await expect(page.locator('#status')).toHaveText('待机')
+        await expect.poll(() => page.workers().some(w => w.url().includes('session.worker'))).toBe(false)
+        expect(errors).toEqual([])
+      } finally {
+        await info.attach('pending-family-turn', { contentType: 'application/json', body: JSON.stringify({
+          backend, binary, observations, errors, log: await page.locator('#logs').innerText(),
+        }) })
+      }
+    })

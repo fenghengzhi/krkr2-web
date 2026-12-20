@@ -15,6 +15,8 @@ const original = resolve('tests/fixtures/video/colors.mp4'),
   regular = resolve(directory, 'multitrack.mp4'), fragmented = resolve(directory, 'fragmented.mp4'),
   separate = resolve(directory, 'separate-fragments.mp4'),
   inherited = resolve(directory, 'inherited.mp4'),
+  singleInherited = resolve(directory, 'single-inherited.mp4'),
+  singleExplicit = resolve(directory, 'single-explicit.mp4'),
   interleaved = resolve(directory, 'interleaved.mp4'),
   common = ['-hide_banner', '-loglevel', 'error', '-y'], commands = []
 const run = (args) => {
@@ -35,13 +37,17 @@ run(['-i', regular, '-map', '0', '-c', 'copy', '-movflags', '+empty_moov+default
 // Normal FFmpeg muxing without tfhd base offsets: later tracks inherit the
 // preceding traf's media end. Do not patch a default-base fixture to author it.
 run(['-i', regular, '-map', '0', '-c', 'copy', '-movflags', '+empty_moov+omit_tfhd_offset+frag_keyframe', inherited])
-const files = [regular, fragmented, separate, interleaved, inherited].map((file) => {
+// Matching H.264 and 440 Hz AAC packets with no alternate stream to select.
+for (const [file, base] of [[singleInherited, 'omit_tfhd_offset'], [singleExplicit, 'default_base_moof']])
+  run(['-i', regular, '-map', '0:v:0', '-map', '0:a:0', '-c', 'copy',
+    '-movflags', '+empty_moov+' + base + '+frag_keyframe', file])
+const files = [regular, fragmented, separate, interleaved, inherited, singleInherited, singleExplicit].map((file) => {
   const bytes = readFileSync(file), metadata = JSON.parse(execFileSync('ffprobe', [
     '-v', 'error', '-show_streams', '-show_format', '-of', 'json', file,
   ], { encoding: 'utf8', timeout: 30000 }))
   const video = metadata.streams.filter((stream) => stream.codec_type === 'video'),
     audio = metadata.streams.filter((stream) => stream.codec_type === 'audio')
-  if (video.length !== 1 || audio.length !== 2 ||
+  if (video.length !== 1 || audio.length !== (file === singleInherited || file === singleExplicit ? 1 : 2) ||
       video[0].width !== 64 || video[0].height !== 48 ||
       audio.some((stream) => stream.codec_name !== 'aac' || stream.sample_rate !== '48000' || stream.channels !== 2))
     throw new Error(`Unexpected generated video tracks: ${file}`)

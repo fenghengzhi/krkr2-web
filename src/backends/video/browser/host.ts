@@ -19,7 +19,7 @@ import type { WindowView } from '../../../engine/scene/window.ts'
 import type { VideoMessage, VideoRequest } from '../../../protocol/video.ts'
 import type { WebAudioHost } from '../../audio/web/host.ts'
 import type { CursorRasterLayer, CursorScene } from '../../input/cursor.ts'
-import { selectVideoTimeline } from '../../../formats/video/mp4.ts'
+import { needsMp4Preparation, selectVideoTimeline } from '../../../formats/video/mp4.ts'
 import { legacyVideoFormat, movieStorageExtension } from '../legacy/format.ts'
 import { VideoEncodedResources, type VideoEncodedSource, type VideoEncodedVariant } from './encoded-source.ts'
 import { VideoSampleHistory, videoSeekTime, frozenSeekTime, matchesVideoClock, videoSeekIndexPending, seekVideoClock, waitForClockPresentation, privateSampleTarget,
@@ -1903,7 +1903,7 @@ export class WebVideoHost {
       selected = Math.max(0, command.settings.enabledAudioStream)
     this.stages.set(stage.id, stage)
     try {
-      const variant = timeline && (timeline.audioStreams > 1 || timeline.videoStreams > 1)
+      const variant = timeline && needsMp4Preparation(timeline)
         ? await this.encoded.select(source, selected, timeline, mime, () => this.stageCurrent(stage))
         : this.encoded.original(source, mime)
       if (stage.disposed) { variant.release(); throw new Error('Video operation cancelled') }

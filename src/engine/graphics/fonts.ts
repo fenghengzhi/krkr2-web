@@ -29,6 +29,13 @@ interface FileFont {
   loaded: LoadedFont
   bytes: number
 }
+interface SystemFace {
+  key: string
+  resolved: FontSpec
+  vertical?: boolean
+  generation?: number
+  systemRevision?: number
+}
 export interface NamedFontFace {
   resource: Resource
   faceIndex?: number
@@ -87,12 +94,19 @@ export class FontService {
   private cacheEpoch = 0
   private measureRevision = 0
   private measuredGeneration?: number
-  private systemFace?: { key: string; resolved: FontSpec; vertical?: boolean; generation?: number }
+  // Dialogue commonly alternates the body, ruby and speaker name. Cache
+  // just the selected names and styles, never file handles or image data.
+  private readonly systemFaces = new Map<string, SystemFace>()
+  private faceLimit = 16
   private namedFiles = new Map<string, NamedFontFace[]>()
   private systemNames = new Set<string>()
   // A dialog preview may still be finishing when its suspended script resumes.
   // Keep raster operations together so another operation cannot evict its face.
   private readonly raster = new SerialQueue()
+  private lookup?: 'catalog' | 'system' | 'file'
+  executionProgress(): 'idle' | 'catalog' | 'system' | 'file' | 'raster' {
+    return this.lookup ?? (this.raster.busy ? 'raster' : 'idle')
+  }
   private disposed = false
   private waiters = new Set<() => void>()
   constructor(
@@ -106,7 +120,7 @@ export class FontService {
     if (this.disposed) throw new ExecutionCancelled()
   }
   private bindingsChanged(): void {
-    this.systemFace = undefined
+    this.systemFaces.clear()
     this.measureRevision++
     this.characters.clear()
   }
@@ -141,7 +155,8 @@ export class FontService {
     return this.measureRevision
   }
   useLowMemory(): void {
-    this.systemFace = undefined
+    this.systemFaces.clear()
+    this.faceLimit = 4
     this.cacheEpoch++
     this.characters.useLowMemory()
   }
@@ -190,7 +205,7 @@ export class FontService {
     if (errors.length) throw new AggregateError(errors, 'Font cache release failed')
   }
   compact(): void {
-    this.systemFace = undefined
+    this.systemFaces.clear()
     this.cacheEpoch++
     this.characters.clear()
     for (const entry of this.files.values()) {
@@ -207,6 +222,7 @@ export class FontService {
       let result!: T
       const errors: unknown[] = []
       try { result = await operation() } catch (error) { errors.push(error) }
+      this.lookup = undefined
       this.activeFiles.clear()
       try { this.releaseRetired() } catch (error) { errors.push(error) }
       if (errors.length === 1) throw errors[0]
@@ -249,13 +265,20 @@ export class FontService {
     this.bindingsChanged()
     if (--entry.refs === 0) this.sources.delete(entry.token)
   }
-  private cachedFace(character: string, spec: FontSpec) {
-    const saved = this.systemFace
-    if (this.disposed || this.raster.busy || !saved || spec.faceIsFileName || spec.face.length > 128 ||
-        character.length !== 1 || !character.charCodeAt(0) || saved.vertical !== spec.verticalFace ||
-        saved.generation !== this.graphics.glyphCacheRevision || saved.resolved.height !== spec.height ||
-        saved.key !== fontKey(spec) || this.mappings.has(saved.key)) return
+  private selectedFace(spec: FontSpec, generation?: number, systemRevision?: number): SystemFace | undefined {
+    if (!this.systemFaces.size || spec.faceIsFileName || spec.face.length > 128) return
+    const key = fontKey(spec), saved = this.systemFaces.get(key)
+    if (!saved || saved.vertical !== spec.verticalFace || saved.resolved.height !== spec.height ||
+        saved.resolved.rasterScale !== spec.rasterScale || this.mappings.has(key) ||
+        saved.generation !== (generation ?? this.graphics.glyphCacheRevision) ||
+        saved.systemRevision !== (systemRevision ?? this.graphics.systemFontRevision)) return
+    this.systemFaces.delete(key)
+    this.systemFaces.set(key, saved)
     return saved
+  }
+  private cachedFace(character: string, spec: FontSpec) {
+    if (this.disposed || this.raster.busy || character.length !== 1 || !character.charCodeAt(0)) return
+    return this.selectedFace(spec)
   }
   cachedAdvance(character: string, spec: FontSpec): number | undefined {
     const face = this.cachedFace(character, spec)
@@ -297,17 +320,26 @@ export class FontService {
   }
   private async prepare(spec: FontSpec): Promise<FontSpec> {
     this.check()
-    const epoch = this.cacheEpoch, revision = this.measureRevision, requested = spec,
-      generation = this.graphics.glyphCacheRevision
+    const epoch = this.cacheEpoch, revision = this.measureRevision, requested = spec
     // Direct file and mapped PRF paths keep their existing preparation. The
     // unqualified CSS generics need no game-family discovery. A real family
     // list can discover packaged faces without a script-side getList call.
     if (this.prepareCatalog && !spec.faceIsFileName && !this.mappings.has(fontKey(spec)) &&
       !/^(?:sans-serif|serif|monospace)$/i.test(spec.face)) {
+      this.lookup = 'catalog'
       await this.wait(this.prepareCatalog())
+      this.lookup = undefined
       this.check()
     }
+    // Dynamic embedders can omit either revision. They still participate
+    // in single-cell lookups, but must reselect a face on full preparation.
+    const generation = this.graphics.glyphCacheRevision, systemRevision = this.graphics.systemFontRevision
+    if (generation !== undefined && systemRevision !== undefined) {
+      const selected = this.selectedFace(spec, generation, systemRevision)
+      if (selected) return { ...selected.resolved }
+    }
     let variants: NamedFontFace[] | undefined
+    const search = {}
     if (!spec.faceIsFileName) for (const candidate of fontCandidates(spec.face)) {
       const families = fontFamilyNames(candidate.name).map((name) => name.toLowerCase())
       variants = undefined
@@ -321,7 +353,9 @@ export class FontService {
         // an available one. Preserve its original list instead of silently
         // promoting a later game font over a real system face.
         if (!this.graphics.hasFont) break
-        const present = await this.wait(Promise.resolve(this.graphics.hasFont(candidate.name)))
+        this.lookup = 'system'
+        const present = await this.wait(Promise.resolve(this.graphics.hasFont(candidate.name, search)))
+        this.lookup = undefined
         this.check()
         if (!present) continue
       }
@@ -336,14 +370,22 @@ export class FontService {
       named = !spec.faceIsFileName
         ? variants?.reduce((best, face) => (cost(face) < cost(best) ? face : best))
         : undefined
+    if (spec.faceIsFileName || named) this.lookup = 'file'
     const resource = spec.faceIsFileName ? await this.wait(Promise.resolve(this.resolve(spec.face))) : named?.resource
     if (!resource) {
       // A browser width is keyed by the selected face, which can be a later
       // family in a game's fallback list. File-backed faces still resolve on
       // every call. Never publish a selection retired during discovery.
       if ((this.graphics.cachedAdvance || this.graphics.cachedAscent) && requested.face.length <= 128 && spec.face.length <= 128 &&
-          epoch === this.cacheEpoch && revision === this.measureRevision)
-        this.systemFace = { key: fontKey(requested), resolved: spec, vertical: requested.verticalFace, generation }
+          epoch === this.cacheEpoch && revision === this.measureRevision &&
+          generation === this.graphics.glyphCacheRevision && systemRevision === this.graphics.systemFontRevision) {
+        const key = fontKey(requested)
+        // Without both generations retain only the latest immediate lookup.
+        if (generation === undefined || systemRevision === undefined) this.systemFaces.clear()
+        this.systemFaces.delete(key)
+        this.systemFaces.set(key, { key, resolved: { ...spec }, vertical: requested.verticalFace, generation, systemRevision })
+        if (this.systemFaces.size > this.faceLimit) this.systemFaces.delete(this.systemFaces.keys().next().value!)
+      }
       return spec
     }
     if (!this.graphics.loadFont) throw new Error('Font file loading requires a font backend')
@@ -394,6 +436,7 @@ export class FontService {
       }
       entry = { token, faceIndex, loaded, bytes: bytes.length }
     }
+    this.lookup = undefined
     this.activeFiles.add(entry)
     if (epoch === this.cacheEpoch) {
       this.files.delete(entry)
@@ -674,7 +717,7 @@ export class FontService {
   dispose(): void {
     if (this.disposed) return
     this.disposed = true
-    this.systemFace = undefined
+    this.systemFaces.clear()
     for (const cancel of this.waiters) cancel()
     this.waiters.clear()
     this.mappings.clear()

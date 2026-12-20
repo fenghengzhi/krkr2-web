@@ -162,3 +162,43 @@ for (const backend of ['asyncify', 'jspi']) {
     await expect(page.getByText('compiler-fresh', { exact: true })).toBeVisible()
   })
 }
+
+for (const backend of ['asyncify', 'jspi']) test(`${backend}: a suspended console expression reports progress separately and releases it on reply and stop`,
+  async ({ page }) => {
+    const errors: string[] = []
+    page.on('pageerror', error => errors.push(error.message))
+    await page.goto('/?backend=' + backend)
+    test.skip(backend === 'jspi' && !await page.evaluate(() => 'Suspending' in WebAssembly), 'JSPI unavailable')
+    const game = { name: 'startup.tjs', mimeType: 'text/plain',
+      buffer: Buffer.from('var win=new Window();win.visible=true;Debug.message("progress-ready");') }
+    await page.locator('#files').setInputFiles(game)
+    await expect(page.getByText('progress-ready', { exact: true })).toBeVisible()
+    const status = page.locator('#console-wait'), dialog = page.getByRole('dialog', { name: 'Console wait' })
+    for (const result of ['first-reply', 'cancelled-reply']) {
+      await expect(page.locator('#evaluate')).toBeEnabled()
+      await page.locator('#expression').fill(`(System.inform("Wait here","Console wait"),"${result}")`)
+      await page.locator('#evaluate').click()
+      await expect(dialog).toBeVisible()
+      await expect(status).toHaveText('执行表达式')
+      const samples = JSON.parse((await status.getAttribute('data-progress'))!)
+      expect(samples.length).toBeGreaterThan(0)
+      expect(samples.length).toBeLessThanOrEqual(4)
+      expect(samples.at(-1)).toMatchObject({ phase: 'console', font: 'idle', paused: false })
+      expect(samples.at(-1).script.hostCalls).toBeGreaterThan(0)
+      expect(JSON.stringify(samples)).not.toContain('Wait here')
+      await expect(page.locator('#logs').getByText('执行表达式', { exact: true })).toHaveCount(0)
+      await expect(page.getByText(result, { exact: true })).toHaveCount(0)
+      const stop = result === 'cancelled-reply'
+      await dialog.getByRole('button', { name: stop ? '停止游戏' : '确定', exact: true }).click()
+      await expect(dialog).toHaveCount(0)
+      await expect(status).toBeHidden()
+      expect(await status.getAttribute('data-progress')).toBeNull()
+      if (!stop) {
+        await expect(page.getByText(result, { exact: true })).toBeVisible()
+        await evaluate(page, '6 * 7', '42')
+      }
+    }
+    await expect(page.locator('#evaluate')).toBeDisabled()
+    await expect(page.getByText('cancelled-reply', { exact: true })).toHaveCount(0)
+    expect(errors).toEqual([])
+  })

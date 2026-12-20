@@ -183,6 +183,9 @@ export class SessionClient {
   evaluateForConsole(source: string) {
     return this.call('evaluateForConsole', source)
   }
+  executionProgress() {
+    return this.call('executionProgress')
+  }
   pause() {
     return this.call('pause')
   }

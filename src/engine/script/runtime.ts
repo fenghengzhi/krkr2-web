@@ -171,7 +171,17 @@ export interface HostHandler {
 }
 export type ConsoleHandler = (text: string) => HostReply | Promise<HostReply>
 
+export interface ScriptProgress {
+  running: boolean
+  yields: number
+  hostCalls: number
+  hostPending: boolean
+  lastHost?: string
+}
+
 export interface ScriptRuntime extends HostContext, HostObjectLifetime {
+  /** JS bookkeeping only. Safe even when a suspendable VM entry is open. */
+  executionProgress?(): ScriptProgress
   observeIdentity: HostObjectIdentity['observeIdentity']
   identityAlive: HostObjectIdentity['identityAlive']
   unobserveIdentity: HostObjectIdentity['unobserveIdentity']

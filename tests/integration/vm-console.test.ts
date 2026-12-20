@@ -200,3 +200,52 @@ test(
     assert(!session.exportSaves().some((f) => f.path === dumpPath))
   },
 )
+
+for (const binary of [false, true]) test(`${binary ? 'bytecode' : 'source'}: inspect a queued console command during a suspended game font query without reentering TJS`,
+  { timeout: 30000 }, async () => {
+    let release!: (available: boolean) => void, entered!: () => void
+    const waiting = new Promise<boolean>(resolve => { release = resolve }),
+      ready = new Promise<void>(resolve => { entered = resolve }),
+      { session, logs } = await headless({
+        'startup.tjs': binary
+          ? 'Scripts.compileStorage("dialogue.tjs","savedata/dialogue.cjs",false,true,false);Scripts.execStorage("savedata/dialogue.cjs");'
+          : 'Scripts.execStorage("dialogue.tjs");',
+        'dialogue.tjs': `var win=new Window(),root=new Layer(win,null);
+          root.setSize(48,32);win.visible=true;
+          root.font.face="Pending Body,serif";
+          var dialogueWidth=root.font.getTextWidth("XX");`,
+      }, { graphics: {
+        decode: async () => { throw new Error('Unexpected decode') }, text: () => { throw new Error('Unexpected raster') },
+        hasFont(name) {
+          if (name !== 'Pending Body') return name === 'serif'
+          entered()
+          return waiting
+        },
+        measure: (_, font) => ({ width: font.face === 'serif' ? 7 : 2, height: font.height }),
+      } })
+    const opening = session.start()
+    try {
+      await Promise.race([ready, opening.then(() => assert.fail('expected a pending system family check'))])
+      const before = session.executionProgress()
+      assert.equal(before.phase, 'script')
+      assert.equal(before.font, 'system')
+      assert.equal(before.script?.hostPending, true)
+      assert.match(before.script?.lastHost ?? '', /^Font\.(width|measure)$/)
+      const first = session.evaluateForConsole('"answer-"+dialogueWidth')
+      const second = session.evaluateForConsole('"next-"+(dialogueWidth+1)')
+      const during = session.executionProgress()
+      assert.equal(during.queued, before.queued + 2)
+      assert.deepEqual(during.script, before.script)
+      assert.deepEqual(session.executionProgress(), during)
+      assert(!JSON.stringify(during).includes('Pending Body'))
+      assert.deepEqual(logs, [])
+      release(false)
+      await Promise.all([opening, first, second])
+      assert.deepEqual(logs, ['answer-14', 'next-15'])
+      assert.equal(session.executionProgress().font, 'idle')
+      assert.equal(session.executionProgress().script?.hostPending, false)
+    } finally {
+      release(false)
+      await session.stop()
+    }
+  })

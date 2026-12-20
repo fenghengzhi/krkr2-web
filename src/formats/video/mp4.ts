@@ -8,10 +8,13 @@ export interface VideoTimelineOptions extends Mp4MetadataOptions {
   /** A caller that supplies its own decoder can decline the original timeline
    * before MP4Box expands sample tables. Entries come from each track's stsd. */
   acceptTracks?(tracks: readonly Mp4TrackDescriptions[]): boolean
-  /** Takes ownership of the sparse metadata only for a selectable Blob. */
+  /** Retain only sparse metadata needed to prepare the decoder's Blob. */
   retainSelectionMetadata?(boxes: Mp4Metadata): void
 }
 const MAX_SAMPLES = 1000000
+export function needsMp4Preparation(timeline: VideoTimeline): boolean {
+  return timeline.videoStreams > 1 || timeline.audioStreams > 1 || timeline.inheritedFragmentOffsets === true
+}
 /** Retain the original catalog while projecting one selected video timeline. */
 export function selectVideoTimeline(original: VideoTimeline, index: number): VideoTimeline {
   if (!Number.isSafeInteger(index) || index < 0 || index >= original.videoStreams)
@@ -72,7 +75,7 @@ export async function readVideoTimelineBlob(source: Mp4BlobSource,
   const data = await readMp4Blob(source, mp4TimelineStarts, options)
   if (!data) return
   const timeline = await parseVideoTimeline(data, options)
-  if (timeline && (timeline.videoStreams > 1 || timeline.audioStreams > 1))
+  if (timeline && needsMp4Preparation(timeline))
     options.retainSelectionMetadata?.(data.metadata())
   return timeline
 }
@@ -104,9 +107,10 @@ async function parseVideoTimeline(bytes: Mp4Data, options: VideoTimelineOptions)
   let boxes = 0,
     totalSamples = 0
   const tracks: Mp4TrackDescriptions[] = []
-  let collectTracks = !!options.acceptTracks
-  const inspect = (start: number, end: number, depth = 0, parent = '', track?: Mp4TrackDescriptions) => {
+  let collectTracks = !!options.acceptTracks, inherited = false, missingOffset = false
+  const inspect = (start: number, end: number, depth = 0, parent = '', track?: Mp4TrackDescriptions, laterTraf = false) => {
     if (depth > 16) throw new Error('MP4 nesting limit exceeded')
+    let trafCount = 0, implicitBase = false, firstRunOffset: boolean | undefined
     for (let at = start; at < end;) {
       if (++boxes > 100000 || at + 8 > end) throw new Error('Invalid MP4 box structure')
       let size = view.getUint32(at),
@@ -132,8 +136,15 @@ async function parseVideoTimeline(bytes: Mp4Data, options: VideoTimelineOptions)
         track.handler = text(body + 8)
       if (collectTracks && track && parent === 'stbl' && kind === 'stsd')
         collectTracks = collectSampleEntries(view, body, limit, track.entries)
+      // The first traf already addresses its moof. Only subsequent trafs
+      // without base-data-offset or default-base-is-moof inherit a media end.
+      // A first trun with no offset cannot be rebased without growing the box.
+      if (parent === 'traf' && body + 8 <= limit) {
+        if (laterTraf && kind === 'tfhd') implicitBase = !(view.getUint32(body) & 0x020001)
+        if (kind === 'trun') firstRunOffset ??= !!(view.getUint32(body) & 1)
+      }
       if (['moov', 'trak', 'mdia', 'minf', 'stbl', 'edts', 'moof', 'traf', 'mvex'].includes(kind))
-        inspect(body, limit, depth + 1, kind, childTrack)
+        inspect(body, limit, depth + 1, kind, childTrack, parent === 'moof' && kind === 'traf' && ++trafCount > 1)
       if (['stts', 'ctts', 'stsc', 'stco', 'co64', 'stss', 'trun'].includes(kind)) {
         if (body + 8 > limit || view.getUint32(body + 4) > MAX_SAMPLES)
           throw new Error('MP4 sample table budget exceeded')
@@ -154,6 +165,8 @@ async function parseVideoTimeline(bytes: Mp4Data, options: VideoTimelineOptions)
         throw new Error('MP4 sample count budget exceeded')
       at = limit
     }
+    if (firstRunOffset === false) missingOffset = true
+    if (implicitBase && firstRunOffset) inherited = true
   }
   inspect(0, bytes.length)
   await cooperateMp4(options)
@@ -269,6 +282,8 @@ async function parseVideoTimeline(bytes: Mp4Data, options: VideoTimelineOptions)
     frameDuration: first.frameDuration,
     audioStreams: info.audioTracks.length,
     videoStreams: catalog.length,
+    ...(inherited && !missingOffset && catalog.length === 1 && info.audioTracks.length === 1 &&
+      { inheritedFragmentOffsets: true as const }),
     selectedVideoStream: 0,
     videoTracks: catalog,
   }

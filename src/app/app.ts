@@ -1,4 +1,5 @@
 import { createGamePads } from './game-pads.ts'
+import { createConsoleProgress } from './console-progress.ts'
 import { attachGameFileDrop, gameDirectoryPicker } from './game-file-drop.ts'
 import { createPlayer } from '../player/create-player.ts'
 import { demoFiles } from './demo.ts'
@@ -71,7 +72,7 @@ export function mountApp(root: HTMLDivElement): void {
           <section class="card"><p class="eyebrow">SAVE FILES</p><h2>存档与备份</h2><p id="save-status">游戏存档保存在此浏览器，可导出备份。</p><label for="save-format">存档格式</label><select id="save-format"><option value="backup">浏览器备份（JSON）</option><option value="native">原版游戏存档</option></select><p class="muted" id="native-save-hint" hidden>暂停游戏后可选择文件、存档目录或 ZIP。ZIP 内的文件会放入当前游戏的存档目录，同名文件将被覆盖。导出的 ZIP 包含游戏在此浏览器写入或导入的存档。</p><div id="save-export"></div><button class="file-button secondary" id="import-saves" disabled>导入存档 <span>↑</span></button><input id="save-file" type="file" accept="application/json,.json" hidden><input id="native-save-files" type="file" multiple hidden><div id="native-folder-control" hidden><button type="button" class="file-button secondary" id="choose-native-save-folder" disabled>导入存档目录</button></div><div id="native-save-zip-picker"></div><input id="native-save-folder" type="file" webkitdirectory multiple hidden><div id="version-save-transfer"></div></section>
         </aside>
       </div>
-      <section class="card library-panel" id="library-panel"></section><section class="console-panel" id="debug-console"><div class="console-heading"><h2>运行记录</h2><div><button id="clear-log">清空</button><button id="hide-console" aria-label="隐藏运行记录">隐藏</button></div></div><div class="logs" id="logs" role="log" aria-live="polite"><p class="muted">等待会话启动…</p></div><form id="console"><span>›</span><input id="expression" aria-label="TJS 表达式" placeholder="输入 TJS 表达式，例如 6 * 7" autocomplete="off" spellcheck="false"><button id="evaluate" disabled>执行</button></form></section>
+      <section class="card library-panel" id="library-panel"></section><section class="console-panel" id="debug-console"><div class="console-heading"><h2>运行记录</h2><span id="console-wait" role="status" hidden></span><div><button id="clear-log">清空</button><button id="hide-console" aria-label="隐藏运行记录">隐藏</button></div></div><div class="logs" id="logs" role="log" aria-live="polite"><p class="muted">等待会话启动…</p></div><form id="console"><span>›</span><input id="expression" aria-label="TJS 表达式" placeholder="输入 TJS 表达式，例如 6 * 7" autocomplete="off" spellcheck="false"><button id="evaluate" disabled>执行</button></form></section>
       <section class="card offline-panel" id="offline-panel"></section><footer><span>krkr2-web / a web-native runtime</span><span>TypeScript · WebAssembly · WebGL2 / Canvas 2D</span></footer>
     </main>`
   const el = <T extends HTMLElement>(id: string) => root.querySelector<T>(`#${id}`)!
@@ -156,6 +157,7 @@ export function mountApp(root: HTMLDivElement): void {
     }
   })
   type Player = ReturnType<typeof createPlayer>
+  const consoleProgress = createConsoleProgress(el('console-wait'))
   let player: Player | undefined
   let currentLaunch: { entry: string; backend: BackendPreference; directories?: readonly string[] } | undefined
   let saveJob: Player | undefined
@@ -364,6 +366,7 @@ export function mountApp(root: HTMLDivElement): void {
     void setDebugVisibility('console', false).catch(report)
   })
   const stop = (): Promise<void> => {
+    consoleProgress.reset()
     gameFileDrop?.cancel()
     nativeSaveDrop?.cancel()
     if (stopping) return stopping
@@ -1027,8 +1030,9 @@ export function mountApp(root: HTMLDivElement): void {
     el('expression').focus()
     log(`› ${source}`)
     const owner = player
+    const finished = consoleProgress.begin(() => owner.session.executionProgress())
     void owner.session.evaluateForConsole(source).catch(error => {
       if (owner === player && !owner.session.isDisposed) report(error)
-    })
+    }).finally(finished)
   })
 }

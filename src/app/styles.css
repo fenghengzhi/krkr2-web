@@ -428,6 +428,18 @@ select {
   font-weight: 500;
   color: #aab8ca;
 }
+#console-wait {
+  margin: 0 auto 0 10px;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-size: 11px;
+  color: #6ed4b4;
+}
+.console-heading > div {
+  flex-shrink: 0;
+}
 .console-heading button {
   font-size: 10px;
   padding: 4px 8px;

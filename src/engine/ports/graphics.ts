@@ -74,6 +74,10 @@ export interface RendererStatus {
    */
   pending?: boolean
 }
+/** Shared by the optional OS lookups for one ordered fallback list. */
+export interface SystemFontSearch {
+  deadline?: number
+}
 export interface GraphicsDecoder {
   /** A selected script handler must never fall through to another image format. */
   decode(bytes: Uint8Array, selection?: ImageDecodeSelection): Promise<DecodedImage>
@@ -97,7 +101,7 @@ export interface GraphicsDecoder {
   loadFontFace?(bytes: Uint8Array, faceIndex: number): Promise<LoadedFont>
   /** Confirm an actual system family, not a fallback used to render a missing
    * name. Omitted by embeddings that cannot determine system availability. */
-  hasFont?(face: string): boolean | Promise<boolean>
+  hasFont?(face: string, search?: SystemFontSearch): boolean | Promise<boolean>
   measureGlyph?(character: string, font: FontSpec): GlyphMetrics
   glyph?(character: string, font: FontSpec, antialiased: boolean): RasterGlyph | undefined
   /** Stable per-character rasterization. Change this value when font handles

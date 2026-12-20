@@ -1,5 +1,6 @@
 import type {
   GraphicsDecoder,
+  SystemFontSearch,
   Pixels,
   FontSpec,
   TextOptions,
@@ -27,6 +28,27 @@ const browserFonts = () => (globalThis as unknown as { fonts?: FontFaceSet }).fo
 // second renderer, including one created after disposal, shares that scope.
 let fileSequence = 0, setSequence = 0
 
+interface LocalQuery {
+  result: Promise<boolean>
+  expired: boolean
+}
+
+// Keep a stalled platform promise independent of the session and its
+// caches. local() checks an actual family without installing it in fonts.
+function localFamily(plain: string): Promise<boolean> {
+  const aliases = fontFamilyNames(plain)
+  return new Promise(resolve => {
+    let remaining = aliases.length
+    const missing = () => { if (!--remaining) resolve(false) }
+    for (const family of aliases) {
+      try {
+        const face = new FontFace('krkr-system-presence', `local(${JSON.stringify(family)})`)
+        void face.load().then(() => resolve(true), missing)
+      } catch { missing() }
+    }
+  })
+}
+
 export class BrowserGraphics implements GraphicsDecoder {
   private rasterRevision = 0
   private faceRevision = 0
@@ -49,10 +71,13 @@ export class BrowserGraphics implements GraphicsDecoder {
   private readonly nativeFaces = new Map<string, NativeFileFont>()
   private readonly browserFaces = new Map<FontFace, () => void>()
   private hasExternalFaces = false
-  private readonly systemFaces = new Map<string, Promise<boolean>>()
+  private readonly systemFaces = new Map<string, LocalQuery>()
+  private readonly systemLookups = new Set<() => void>()
+  private retrySystem = false
   private nativePromise?: Promise<FontKernel>
   private disposed = false
-  constructor(private readonly nativeLoader?: () => Promise<FontKernel>) {}
+  constructor(private readonly nativeLoader?: () => Promise<FontKernel>,
+    private readonly onSystemFontTimeout?: () => void) {}
   private invalidateRaster(): void {
     this.rasterRevision++
     this.cellMetrics.clear()
@@ -98,38 +123,61 @@ export class BrowserGraphics implements GraphicsDecoder {
     this.raster.width = this.raster.height = 1
     this.raster = new OffscreenCanvas(1, 1)
   }
-  hasFont(name: string): Promise<boolean> {
+  hasFont(name: string, search: SystemFontSearch = {}): Promise<boolean> {
     if (this.disposed) return Promise.reject(new Error('Font backend is disposed'))
     const plain = name.replace(/^@/, '')
     if (isGenericFontFamily(plain) || this.nativeFaces.has(name)) return Promise.resolve(true)
     this.syncCanvasFonts()
     if (fontFamilyNames(plain).some(family => this.loadedFamilies.has(family.toLowerCase()))) return Promise.resolve(true)
-    let pending = this.systemFaces.get(plain)
-    if (!pending) {
-      pending = (async () => {
-        if (typeof FontFace === 'undefined') return false
-        for (const family of fontFamilyNames(plain)) try {
-          // FontFaceSet.check can succeed via a fallback. local() must resolve
-          // this particular family. The probe is never installed in fonts and
-          // cannot replace a game's face or alter Canvas font selection.
-          await new FontFace('krkr-system-presence', `local(${JSON.stringify(family)})`).load()
-          if (this.disposed) throw new Error('Font backend is disposed')
-          return true
-        } catch (error) {
-          if (this.disposed) throw error
-        }
-        return false
-      })()
-      this.systemFaces.set(plain, pending)
-      if (this.systemFaces.size > 128) this.systemFaces.delete(this.systemFaces.keys().next().value!)
-    } else {
+    const known = this.systemFaces.get(plain)
+    if (known) {
       this.systemFaces.delete(plain)
-      this.systemFaces.set(plain, pending)
+      this.systemFaces.set(plain, known)
+      if (known.expired) search.deadline = 0
+      return known.result
     }
-    return pending
+    if (typeof FontFace === 'undefined') return Promise.resolve(false)
+    // Share one second across aliases and candidates. Known faces, generic
+    // fallbacks and packaged fonts remain available past this deadline.
+    const now = performance.now(), remaining = (search.deadline ??= now + 1000) - now
+    if (remaining <= 0) {
+      this.retrySystem = true
+      return Promise.resolve(false)
+    }
+    const query = this.probeSystemFamily(plain, remaining, search)
+    this.systemFaces.set(plain, query)
+    if (this.systemFaces.size > 128) this.systemFaces.delete(this.systemFaces.keys().next().value!)
+    return query.result
+  }
+  private probeSystemFamily(plain: string, remaining: number, search: SystemFontSearch): LocalQuery {
+    let timer: ReturnType<typeof setTimeout>, cancel: () => void
+    const result = new Promise<boolean>((resolve, reject) => {
+      cancel = () => reject(new Error('Font backend is disposed'))
+      this.systemLookups.add(cancel)
+      timer = setTimeout(() => {
+        search.deadline = 0
+        query.expired = true
+        this.retrySystem = true
+        resolve(false)
+        this.onSystemFontTimeout?.()
+      }, remaining)
+      void localFamily(plain).then(resolve, reject)
+    }).finally(() => {
+      clearTimeout(timer)
+      this.systemLookups.delete(cancel)
+    })
+    const query: LocalQuery = { result, expired: false }
+    return query
   }
   compact(): void {
     if (this.disposed) return
+    // An explicit compact can retry a timed-out OS query and must also
+    // retire widths acquired using the temporary fallback.
+    if (this.retrySystem) {
+      for (const [name, query] of this.systemFaces) if (query.expired) this.systemFaces.delete(name)
+      this.retrySystem = false
+      this.faceRevision++
+    }
     this.invalidateRaster()
     // Glyph results own their bytes. The reusable canvas can shrink while an
     // asynchronous text operation retains a completed glyph image.
@@ -424,6 +472,7 @@ export class BrowserGraphics implements GraphicsDecoder {
     this.canvasFaces = []
     this.loadedFamilies.clear()
     this.canvasSuffix = ''
+    for (const cancel of this.systemLookups) cancel()
     this.systemFaces.clear()
     for (const face of this.nativeFaces.values()) face.dispose()
     this.nativeFaces.clear()

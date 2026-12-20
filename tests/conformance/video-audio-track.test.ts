@@ -6,7 +6,9 @@ import { resolve } from 'node:path'
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import { selectMp4AudioTrack, selectMp4Tracks } from '../../src/formats/video/mp4-audio.ts'
-import { readVideoTimeline } from '../../src/formats/video/mp4.ts'
+import { needsMp4Preparation, readVideoTimeline, readVideoTimelineBlob } from '../../src/formats/video/mp4.ts'
+import type { Mp4Metadata } from '../../src/formats/video/mp4-source.ts'
+import { VideoEncodedResources } from '../../src/backends/video/browser/encoded-source.ts'
 import { boxes, changeType, inside, required, text, tracks, type RawBox } from '../helpers/mp4-test-boxes.ts'
 
 interface Sample { offset: number; size: number; dts: number; cts: number; duration: number; data: string }
@@ -671,4 +673,67 @@ test('injected task yields admit cancellation before publishing any selected byt
     assert.equal(hash(source), before)
     assert.equal(tracks(source).filter((track) => track.kind === 'soun').length, 2)
   } finally { release(); await selecting.catch(() => {}) }
+})
+
+test('a lone soundtrack with inherited offsets is rebased without changing either track or clock', async () => {
+  for (const implicit of [false, true]) {
+    const name = implicit ? 'single-inherited.mp4' : 'single-explicit.mp4',
+      bytes = fixture(name), original = hash(bytes), packets = packetReference(name, bytes),
+      timeline = await readVideoTimeline(bytes), blob = new Blob([Uint8Array.from(bytes)])
+    assert(timeline)
+    assert.deepEqual([timeline.videoStreams, timeline.audioStreams], [1, 1])
+    assert.equal(needsMp4Preparation(timeline), implicit)
+    let metadata: Mp4Metadata | undefined
+    assert.deepEqual(await readVideoTimelineBlob(blob, { retainSelectionMetadata: boxes => { metadata = boxes } }), timeline)
+    assert.equal(!!metadata, implicit)
+    if (!implicit) {
+      checkFragmentAddresses(bytes, packets)
+      continue
+    }
+    assert(metadata && metadata.reduce((sum, slice) => sum + slice.length, 0) < bytes.length)
+    const before = await samples(bytes), expected = await selectMp4Tracks(bytes, {})
+    assert(expected)
+    assert.notEqual(hash(expected.bytes), original)
+    assert.deepEqual(await samples(expected.bytes), before)
+    checkFragmentAddresses(expected.bytes, packets)
+    const allowed = new Set<number>()
+    for (const moof of boxes(bytes).filter(box => box.kind === 'moof')) {
+      for (const traf of inside(bytes, moof).filter(box => box.kind === 'traf')) {
+        for (const box of inside(bytes, traf)) {
+          if (box.kind === 'tfhd') allowed.add(box.body + 1)
+          if (box.kind === 'trun' && (bytes[box.body + 3]! & 1))
+            for (let i = 8; i < 12; i++) allowed.add(box.body + i)
+        }
+      }
+    }
+    // FFmpeg can write ordinal 1 for both tracks. A repaired index may
+    // change this field only, and must resolve to the track it names.
+    const indices = randomAccess(expected.bytes)
+    assert.equal(indices.length, randomAccess(bytes).length)
+    assert(indices.length > 0)
+    for (const entry of indices) {
+      const fragment = boxes(bytes).find(box => box.start === entry.offset && box.kind === 'moof')!
+      const traf = inside(bytes, fragment).filter(box => box.kind === 'traf')[entry.ordinal - 1]!
+      assert.equal(fragmentTrackId(bytes, traf), entry.id)
+      for (let i = 0; i < entry.ordinalWidth; i++) allowed.add(entry.ordinalAt + i)
+    }
+    for (let i = 0; i < bytes.length; i++) if (expected.bytes[i] !== bytes[i]) assert(allowed.has(i), 'unexpected rewrite at ' + i)
+    const normalized = await readVideoTimeline(expected.bytes)
+    assert(normalized && !needsMp4Preparation(normalized))
+    assert.deepEqual({ ...normalized, inheritedFragmentOffsets: true }, timeline)
+    for (const file of [false, true]) {
+      const resources = new VideoEncodedResources(),
+        source = file ? resources.source({ blob, buffered: false }, undefined, metadata) : resources.source(bytes)
+      try {
+        const variant = await resources.select(source, 0, timeline, 'video/mp4', () => {})
+        try {
+          assert.equal(variant.fragments, undefined)
+          assert.deepEqual(new Uint8Array(await (await fetch(variant.url)).arrayBuffer()), expected.bytes)
+        } finally { variant.release() }
+      } finally { source.release() }
+      assert.deepEqual(resources.inspect(), { sources: 0, sourceBytes: 0, ownedBytes: 0 })
+    }
+    assert.equal(hash(bytes), original)
+    await compareDecoded(name, expected.bytes, 0, 0)
+  }
 })

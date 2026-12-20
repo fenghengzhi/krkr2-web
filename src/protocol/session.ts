@@ -1,4 +1,4 @@
-import type { EngineEvent, SessionSnapshot } from '../engine/session.ts'
+import type { EngineEvent, ExecutionProgress, SessionSnapshot } from '../engine/session.ts'
 import type { SaveCopyResult, SaveExportEntry, SaveFile, SaveScope, SaveTransferSource } from '../engine/ports/saves.ts'
 import type { InputPacket } from '../engine/ports/input.ts'
 import type { ActivityState } from '../engine/ports/activity.ts'
@@ -14,7 +14,7 @@ import type { DroppedTree } from '../engine/ports/storage-drop.ts'
 import type { WindowFileDropIdentity } from '../engine/ports/window-file-drop.ts'
 import type { ImageJpegPrecision } from '../engine/ports/image-jpeg.ts'
 import type { CddaDisc, DiscChange } from '../engine/ports/cdda.ts'
-export const PROTOCOL_VERSION = 85
+export const PROTOCOL_VERSION = 86
 export interface WindowFileDropRequest extends WindowFileDropIdentity {
   readonly generation: number
   readonly tree: DroppedTree<Blob>
@@ -81,6 +81,7 @@ export interface SessionApi {
   start(entry: string): Promise<SessionSnapshot>
   evaluate(source: string): Promise<string>
   evaluateForConsole(source: string): Promise<void>
+  executionProgress(): Promise<ExecutionProgress>
   pause(): Promise<SessionSnapshot>
   resume(): Promise<SessionSnapshot>
   retryGraphics(): Promise<SessionSnapshot>

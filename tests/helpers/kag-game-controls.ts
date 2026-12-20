@@ -81,7 +81,11 @@ export async function readGameConsole(page: Page, expression: string, prefix: st
           }
         })
         pending.observer.observe(logs, { childList: true })
-        pending.timer = window.setTimeout(() => reject(new Error('Missing game console reply ' + prefix)), budget)
+        pending.timer = window.setTimeout(() => {
+          const status = document.querySelector<HTMLElement>('#console-wait')
+          const progress = status?.dataset.progress ?? (status?.textContent || 'no outstanding command')
+          reject(new Error('Missing game console reply ' + prefix + ' ' + progress))
+        }, budget)
         button.click()
       })
     } finally { pending.observer?.disconnect(); window.clearTimeout(pending.timer) }

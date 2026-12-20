@@ -11,6 +11,9 @@ export interface SelectedMp4Audio {
   selectedTrackId: number
 }
 export interface Mp4AudioSelectionOptions extends Mp4MetadataOptions {
+  /** Validate the selected pair but preserve authored track flags and
+   * alternate groups when only fragment addresses need correction. */
+  preserveTrackHeaders?: boolean
   /** Complete finite-file fragment headers which declare duration zero.
    * Never changes packet timestamps, payloads or an existing nonzero duration. */
   completeFragmentDurations?: boolean
@@ -691,7 +694,7 @@ async function selectTracks(bytes: Mp4Data, selection: Mp4TrackSelection,
     if (!(committed++ % 4096)) await cooperate()
     bytes.set([102, 114, 101, 101], box.start + 4)
   }
-  for (const selected of [selectedAudio, selectedVideo]) if (selected) {
+  for (const selected of [selectedAudio, selectedVideo]) if (selected && !options.preserveTrackHeaders) {
     bytes.set([bytes.getUint8(selected.header.body + 3) | 3], selected.header.body + 3) // enabled and in-movie
     view.setUint16(selected.alternate, 0)
   }

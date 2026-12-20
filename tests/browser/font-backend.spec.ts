@@ -712,3 +712,53 @@ check(fonts.size===count,'browser release');postMessage({released:closes,done,la
   )
   expect(result).toEqual({ released: 2, done: 1, lateDone: 1, browserReleased: true })
 })
+
+test('Worker local font lookup bounds fallback lists, accepts aliases and retires tardy results', async ({ page }, info) => {
+  const result = await runWorker(page, info, `
+const sources=[], stalled=[];
+let retry=false, warnings=0;
+Object.defineProperty(self, 'FontFace', { configurable:true, value:class {
+  constructor(label, source) {
+    check(label==='krkr-system-presence','unexpected registered font');
+    this.source=source;
+  }
+  load(){
+    sources.push(this.source);
+    if(this.source.includes('ＭＳ 明朝') || retry && this.source.includes('Pending')) return Promise.resolve(this);
+    if(this.source.includes('Absent')) return Promise.reject(new Error('unavailable'));
+    return new Promise(resolve=>stalled.push(()=>resolve(this)));
+  }
+}});
+const backend=new BrowserGraphics(undefined,()=>warnings++);
+try {
+  const start=backend.systemFontRevision, glyph=backend.glyphCacheRevision;
+  check(await backend.hasFont('@MS Mincho'),'the Japanese alias should not wait for a hung English query');
+  check(!await backend.hasFont('Absent'),'ordinary failure');
+  check(warnings===0,'a failed or resolved query is not a timeout');
+  const search={}, first=backend.hasFont('Pending',search), second=backend.hasFont('@Pending');
+  check(first===second,'same family should share its pending result');
+  check(!await first,'an unresolved family cannot become a positive match');
+  observations.sources=sources;
+  check(!await backend.hasFont('Next',search),'a slow list must not spend another second per name');
+  check(await backend.hasFont('serif',search),'built-in fallbacks must survive an expired lookup');
+  check(await backend.hasFont('MS Mincho',search),'previously confirmed names must remain available');
+  check(sources.length===4 && !sources.some(s=>s.includes('Next')),'unexpected second lookup');
+  stalled.forEach(finish=>finish());
+  await Promise.resolve();
+  check(!await backend.hasFont('Pending'),'late resolution changed the selected fallback');
+  check(warnings===1 && start===backend.systemFontRevision,'a timeout should warn once and stay stable');
+  backend.compact();
+  check(start!==backend.systemFontRevision && glyph!==backend.glyphCacheRevision,'retry needs fresh widths and glyphs');
+  retry=true;
+  check(await backend.hasFont('Pending'),'retry should succeed after compact');
+  check(!await backend.hasFont('Absent'),'retain a definitive negative result');
+  check(sources.length===5,'only the unresolved family should be retried');
+  const stopping=backend.hasFont('Stop');
+  backend.dispose();
+  const reason=await stopping.then(()=>'',String);
+  check(reason.includes('disposed'),'stop must reject outstanding lookups');
+  postMessage({warnings,attempts:sources.length});
+} finally {backend.dispose()}
+`, null)
+  expect(result).toEqual({ warnings: 1, attempts: 6 })
+})

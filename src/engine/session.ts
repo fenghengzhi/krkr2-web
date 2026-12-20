@@ -29,6 +29,7 @@ import {
   type HostReply,
   type ScriptObject,
   type ScriptRuntime,
+  type ScriptProgress,
   type ScriptValue,
 } from './script/runtime.ts'
 import { StorageResolver } from './storage/resolver.ts'
@@ -184,6 +185,14 @@ const ignoredAdmission = (): SessionAdmission => ({
   status: 'ignored',
   completion: Promise.resolve(),
 })
+export interface ExecutionProgress {
+  phase: 'idle' | 'script' | 'console' | 'checkpoint' | 'paint' | 'cleanup' | 'save' | 'present'
+  paused: boolean
+  queued: number
+  pendingEvents: number
+  font: ReturnType<FontService['executionProgress']>
+  script?: ScriptProgress
+}
 export interface SessionSnapshot {
   project?: GameProject
   zipEncoding?: ZipNameEncoding
@@ -497,7 +506,8 @@ export class EngineSession {
   private readonly windowPresentedVersions = new Map<number, number>()
   private readonly videoFrameChanges = new Map<number, number>()
   private videoFrameChange = 0
-  private executing = false
+  private phase: ExecutionProgress['phase'] = 'idle'
+  private get executing(): boolean { return this.phase !== 'idle' }
   private checkpointQueued = false
   private frameRequested = false
   private readonly frameWaiters = new Set<{ resolve(): void; reject(error: unknown): void }>()
@@ -1392,10 +1402,22 @@ export class EngineSession {
     this.control.check()
     return this.runtime!.execute(source, this.paths.toScript(resource.name))
   }
+  /** Keep this off the VM queue. A console command can be waiting behind
+   * an open native call, when even reading native inspection data is unsafe. */
+  executionProgress(): ExecutionProgress {
+    return {
+      phase: this.phase, paused: this.control.paused, queued: this.queue.queued,
+      pendingEvents: this.eventReceipts.size, font: this.fonts.executionProgress(),
+      script: this.runtime?.executionProgress?.(),
+    }
+  }
   evaluate(source: string): Promise<string> {
     if (!['ready', 'running'].includes(this.state))
       return Promise.reject(new Error('Session cannot evaluate scripts in its current state'))
-    return this.execute(() => this.runtime!.execute(source, 'console.tjs', true))
+    return this.execute(() => {
+      this.phase = 'console'
+      return this.runtime!.execute(source, 'console.tjs', true)
+    })
   }
   async evaluateForConsole(source: string): Promise<void> {
     const text = await this.evaluate(source)
@@ -1408,7 +1430,7 @@ export class EngineSession {
     return this.queue.enqueue(async () => {
       await this.control.wait()
       this.control.check()
-      this.executing = true
+      this.phase = 'script'
       this.paintedLayers.clear()
       let failed = false,
         recorded = false
@@ -1425,6 +1447,7 @@ export class EngineSession {
           // is not part of TVPInitializeStartupScript's Window-count check.
           exitAfterStartup = startup && this.exitOnNoWindowStartup &&
             !this.windows!.registered().length && !this.debugPanels.get('controller')
+          this.phase = 'checkpoint'
           await this.outerNativeCheckpoint()
           await this.inputs?.synchronize()
           if (
@@ -1433,6 +1456,7 @@ export class EngineSession {
           )
             this.dirty = true
           if ((this.dirty || this.windowUpdates.pending) && !this.systemEvents?.disabled) {
+            this.phase = 'paint'
             const reply = this.inputs!.start(this.prepareFrame())
             if (reply.kind === 'invoke')
               this.discard(await this.runtime!.invoke(reply.callback, reply.args))
@@ -1450,6 +1474,7 @@ export class EngineSession {
           }
           throw error
         } finally {
+          this.phase = 'cleanup'
           let closingError: unknown,
             closingFailed = false
           try {
@@ -1478,6 +1503,7 @@ export class EngineSession {
             // Immediate exit has already scheduled Stop after this VM entry.
             // Its durable gate owns the flush: attempting it here as well
             // would silently retry a failed persistent write during Stop.
+            this.phase = 'save'
             if (!this.exitRequested) await this.flushFiles()
           } catch (error) {
             if (!failed && !closingFailed) throw error
@@ -1490,6 +1516,7 @@ export class EngineSession {
         }
         if (exitAfterStartup) this.terminateRequested = true
         this.attemptedFrameVersion = this.frameWorkVersion
+        this.phase = 'present'
         this.present()
         this.notify()
         // A request made before an asynchronous callback yields starts its
@@ -1523,7 +1550,7 @@ export class EngineSession {
         }
         throw error
       } finally {
-        this.executing = false
+        this.phase = 'idle'
         if (this.terminateRequested) {
           this.terminateRequested = false
           // Application.Terminate returns to its script. Its posted quit is

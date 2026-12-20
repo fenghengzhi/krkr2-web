@@ -2,6 +2,8 @@
 
 本项目的测试和可执行验证探测统一在 GitHub 托管 runner 上运行。本地只进行开发与代码检查，不运行 Node 测试、Playwright、专项探测或 `npm run check`，也不使用本机 self-hosted runner。
 
+第 298 批检查低内存模式下的对白翻页、慢速系统字体查询、控制台命令排队和停止。对照 `cutscene-inherited-tracks.tap`、`single-inherited` 及独立影片校准，分别记录解码结果、游戏图层和浏览器直接播放表现。[298 待验场景与新增分组](decisions/298-dialogue-fonts-and-fragment-addresses.md)
+
 第 297 批复核 `game-lettering-and-openings.tap`、`video-delayed-opening`、`video-mixing`、`video-frame-cue` 和 `video-host-ownership` 中的七个片尾场景。查看 `node-integration-coverage` 及四份集成测试执行清单，分开记录未结束文件与失败文件。[297 过场验证和历史结果](decisions/297-cutscene-opening-and-final-cue.md)
 
 第 296 批在 `game-launcher-map.tap` 和 `game-patches-and-conditional-music.tap` 复核四层发行包、分卷、清缓存后分段读取、注册表、换盘与补丁。浏览器检查 `zip-entry-retry` 和游戏库 `launcher-map`。分别取回 Node 套件的执行覆盖及失败位置、六份独立 UDF 对照。新用例待托管验证。[296 验收与之前的结果](decisions/296-multilevel-zip-releases.md)

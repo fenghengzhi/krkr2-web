@@ -41,6 +41,8 @@ export interface VideoTimeline {
   frameDuration: number
   audioStreams: number
   videoStreams: number
+  /** A single A/V pair can still use implicit cross-track data addresses. */
+  inheritedFragmentOffsets?: true
   /** Optional only for legacy embedding-provided single-track timelines. */
   videoTracks?: VideoTrackTimeline[]
   /** Top-level timing fields always describe this active track. */

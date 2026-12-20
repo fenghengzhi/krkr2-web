@@ -28,6 +28,16 @@ export class TjsWasmRuntime implements ScriptRuntime {
   private vm = 0
   private readonly identity = nextRuntime++
   private busy = false
+  private yields = 0
+  private hostCalls = 0
+  private hostPending = false
+  private lastHost = ''
+  executionProgress() {
+    return {
+      running: this.busy, yields: this.yields, hostCalls: this.hostCalls, hostPending: this.hostPending,
+      lastHost: /^[A-Za-z]+\.[A-Za-z0-9]+$/.test(this.lastHost) ? this.lastHost : undefined,
+    }
+  }
   private disposed = false
   private disposing = false
   private pendingWrites: { name: string; mode: string; value: string | Uint8Array }[] = []
@@ -118,7 +128,10 @@ export class TjsWasmRuntime implements ScriptRuntime {
       },
       hostCall: (...args) => runtime.hostCall(...args),
       shouldCancel: () => runtime.control.cancelled,
-      onYield: () => runtime.control.wait(),
+      onYield: () => {
+        runtime.yields++
+        return runtime.control.wait()
+      },
       objectInvalidated: (vm, token) => runtime.objectInvalidated(vm, token),
       objectDestroyed: (vm, token) => runtime.objectDestroyed(vm, token),
       queueWrite: (name, nameLength, mode, modeLength, data, length, text) => {
@@ -890,6 +903,9 @@ export class TjsWasmRuntime implements ScriptRuntime {
     try {
       if (vm !== this.vm) throw new Error('VM identity mismatch')
       const operation = this.readText(name, length)
+      this.hostCalls++
+      this.hostPending = true
+      this.lastHost = operation.length <= 64 ? operation : ''
       const context: HostContext = {
         formatTvpMessage: (message) => this.formatTvpMessage(message),
         formatTjsMessage: (message) => this.formatTjsMessage(message),
@@ -938,6 +954,7 @@ export class TjsWasmRuntime implements ScriptRuntime {
       await this.control.wait()
       return this.buildErrorReply(error)
     } finally {
+      this.hostPending = false
       for (const object of temporary) this.release(object)
     }
   }

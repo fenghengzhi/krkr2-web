@@ -277,6 +277,9 @@ const api: SessionApi = {
   async evaluateForConsole(source) {
     return active().evaluateForConsole(source)
   },
+  async executionProgress() {
+    return active().executionProgress()
+  },
   async pause() {
     active().pause()
     return active().snapshot()

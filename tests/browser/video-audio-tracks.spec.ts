@@ -17,6 +17,18 @@ import { xp3Fixture } from '../helpers/xp3-fixtures.ts'
 // real language click. Use the console's own submit key for script reads.
 const evaluate = (page: Page, expression: string, expected: string) => submitExpression(page, expression, expected, 'enter')
 
+const pausedPicture = (page: Page) => page.evaluate(() => {
+  const media = document.querySelector<HTMLVideoElement>('video[data-video-id]')!,
+    canvas = document.querySelector<HTMLCanvasElement>('canvas[data-window-id]')!,
+    read = (source: HTMLVideoElement | HTMLCanvasElement) => {
+      const context = new OffscreenCanvas(64, 48).getContext('2d', { willReadFrequently: true })!
+      context.drawImage(source, 0, 0)
+      return [...context.getImageData(0, 0, 64, 48).data]
+    }
+  return { clock: media.currentTime, paused: media.paused, seeking: media.seeking,
+    width: media.videoWidth, height: media.videoHeight, media: read(media), layer: read(canvas) }
+})
+
 async function audible(page: Page, frequency: number, viewports: unknown[]) {
   const canvas = page.locator('canvas[data-window-id]'), rectangle = () => canvas.evaluate((node) => {
     const box = node.getBoundingClientRect()
@@ -127,21 +139,11 @@ Debug.message("tracks-ready="+movie.numberOfAudioStream+","+movie.enabledAudioSt
       // 12 fps file is 833.333333... ms but Chromium presents 0.833333 seconds.
       // Keep the integer-boundary frame-6 check above and all original limits.
       await evaluate(page, '(function(){movie.frame=10;global.beforeFrame=movie.frame;global.beforePosition=movie.position;global.beforePixel=image.getMainPixel(1,1);movie.enabledAudioStream=1;return beforeFrame==10 && movie.frame==beforeFrame && Math.abs(movie.position-beforePosition)<=1 && image.getMainPixel(1,1)==beforePixel && movie.status=="pause";})()', '1')
-      const picture = async () => page.evaluate(() => {
-        const media = document.querySelector<HTMLVideoElement>('video[data-video-id]')!,
-          canvas = document.querySelector<HTMLCanvasElement>('canvas[data-window-id]')!,
-          read = (source: HTMLVideoElement | HTMLCanvasElement) => {
-            const context = new OffscreenCanvas(64, 48).getContext('2d', { willReadFrequently: true })!
-            context.drawImage(source, 0, 0)
-            return [...context.getImageData(0, 0, 64, 48).data]
-          }
-        return { clock: media.currentTime, paused: media.paused, seeking: media.seeking,
-          width: media.videoWidth, height: media.videoHeight, media: read(media), layer: read(canvas) }
-      }), beforePicture = inherited || chapters ? await picture() : undefined
+      const beforePicture = inherited || chapters ? await pausedPicture(page) : undefined
       if (beforePicture) inheritedPictures.push({ stage: 'paused-language-2', ...beforePicture })
       await evaluate(page, '(function(){movie.enabledAudioStream=0;return movie.frame==beforeFrame && image.getMainPixel(1,1)==beforePixel;})()', '1')
       if (beforePicture) {
-        const afterPicture = await picture()
+        const afterPicture = await pausedPicture(page)
         inheritedPictures.push({ stage: 'paused-language-1', ...afterPicture })
         for (const value of [beforePicture, afterPicture]) {
           expect([value.width, value.height]).toEqual([64, 48])
@@ -222,3 +224,61 @@ Debug.message("tracks-ready="+movie.numberOfAudioStream+","+movie.enabledAudioSt
     if (failures.length) throw new AggregateError(failures, 'Video audio tracks or observation failed', { cause: failures[0] })
   })
 }
+
+for (const backend of ['asyncify', 'jspi']) for (const packed of [false, true])
+  test(`${backend}/${packed ? 'compiled XP3' : 'source file'}: single inherited soundtrack stays audible and aligned with the movie layer`,
+    async ({ page }, info) => {
+      test.setTimeout(90000)
+      const bytes = readFileSync(resolve('out/verification/video-tracks/single-inherited.mp4')),
+        path = packed ? 'scene.xp3>movie/dialogue.mp4' : 'dialogue.mp4',
+        source = `var win=new Window();win.setInnerSize(96,64);win.visible=true;
+          var root=new Layer(win,null);root.setSize(96,64);root.fillRect(0,0,96,64,0xff000000);
+          var image=new Layer(win,root);image.visible=true;
+          var movie=new VideoOverlay(win);movie.mode=vomLayer;movie.layer1=image;
+          movie.open(${JSON.stringify(path)});movie.loop=true;movie.play();
+          Debug.message("single-tracks="+movie.numberOfVideoStream+","+movie.numberOfAudioStream+","+movie.enabledAudioStream);`,
+        viewports: unknown[] = [], errors: string[] = [], observations: unknown[] = []
+      await installVideoAudioProbe(page)
+      await observeVideoFrames(page)
+      page.on('pageerror', error => errors.push(error.message))
+      await page.goto('/?backend=' + backend)
+      test.skip(backend === 'jspi' && !await page.evaluate(() => 'Suspending' in WebAssembly), 'JSPI unavailable')
+      try {
+        await page.locator('#files').setInputFiles([
+          { name: 'startup.tjs', mimeType: 'text/plain', buffer: Buffer.from(packed
+            ? 'Scripts.compileStorage("scene.tjs","savedata/scene.cjs",false,true,false);Scripts.execStorage("savedata/scene.cjs");'
+            : 'Scripts.execStorage("scene.tjs");') },
+          { name: 'scene.tjs', mimeType: 'text/plain', buffer: Buffer.from(source) },
+          packed ? { name: 'scene.xp3', mimeType: 'application/octet-stream',
+            buffer: xp3Fixture({ 'movie/dialogue.mp4': bytes }, { compressed: true }).bytes }
+            : { name: path, mimeType: 'video/mp4', buffer: bytes },
+        ])
+        await expect(page.getByText('single-tracks=1,1,0', { exact: true })).toBeVisible({ timeout: 30000 })
+        await enableGameSound(page)
+        await audible(page, 440, viewports)
+        observations.push(await observeVideoAudio(page))
+        await evaluate(page, '(function(){movie.pause();movie.frame=10;return movie.status+","+movie.frame;})()', 'pause,10')
+        const picture = await pausedPicture(page)
+        observations.push(picture)
+        expect([picture.width, picture.height, picture.paused, picture.seeking]).toEqual([64, 48, true, false])
+        expect(picture.media.some((value, i) => i % 4 !== 3 && value > 100)).toBe(true)
+        expect(picture.layer).toEqual(picture.media)
+        await evaluate(page, '(function(){movie.play();return movie.enabledAudioStream;})()', '0')
+        await audible(page, 440, viewports)
+        observations.push(await observeVideoAudio(page))
+        await page.locator('#stop').click()
+        await expect(page.locator('#sound-status')).toHaveText('声音已关闭。')
+        await expect(page.locator('video')).toHaveCount(0)
+        await expect.poll(async () => (await observeVideoAudio(page)).graphs.length).toBe(0)
+        const stopped = await observeVideoAudio(page)
+        observations.push(stopped)
+        expect(stopped.liveUrls).toBe(0)
+        expect(stopped.revokedUrls).toBe(stopped.createdUrls)
+        expect(errors).toEqual([])
+      } finally {
+        const media = await observeVideoMedia(page).catch(error => ({ error: String(error) }))
+        await info.attach('single-inherited', { contentType: 'application/json', body: JSON.stringify({
+          backend, packed, input: createHash('sha256').update(bytes).digest('hex'), observations, errors, viewports, media,
+        }) })
+      }
+    })

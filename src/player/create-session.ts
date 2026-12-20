@@ -78,7 +78,7 @@ export function createSession(request: InitializeRequest, project?: GameProject,
     }),
     graphics: new BrowserGraphics(() =>
       loadFontKernel(new URL('../' + fontManifestFile, request.manifestUrl).href, session.control),
-    ),
+      () => event({ type: 'log', level: 'info', text: '系统字体查询超时，继续选择后备字体。' })),
     inflateImage,
     imageInflater: new LazyImageInflaterProvider(() => loadImageZlibKernel(
       new URL('../' + imageZlibManifestFile, request.manifestUrl).href, session.control), () => session.control),

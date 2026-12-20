@@ -211,3 +211,72 @@ test('cached widths follow the resolved family, catalog, generation, compaction 
     assert.deepEqual(selected, ['serif', 'serif', 'serif', 'Unknown'])
   } finally { release(false); service.dispose() }
 })
+
+for (const limit of [4, 16]) test(`dialogue face selection keeps the last ${limit} styles and respects both revisions`, async () => {
+  const queries: string[] = [], searches: unknown[] = []
+  let generation = 0, system = 0, found = false
+  const graphics: GraphicsDecoder = {
+    decode: async () => { throw new Error('Unexpected decode') }, text: () => { throw new Error('Unexpected raster') },
+    get glyphCacheRevision() { return generation },
+    get systemFontRevision() { return system },
+    hasFont(name, search) {
+      queries.push(name)
+      searches.push(search)
+      return name === 'serif' || found
+    },
+    measure: (_, font) => ({ width: font.face === 'Body' ? 15 : font.face === 'custom' ? 19 : 7, height: font.height }),
+    cachedAdvance: (_, font) => font.face === 'Body' ? 15 : 7,
+    loadFont: async () => ({ face: 'custom', dispose() {} }),
+  }
+  const fonts = new FontService(() => { throw new Error('Unexpected read') }, graphics, finish),
+    style = (i: number): FontSpec => ({ ...spec, face: 'Body,serif', height: 18 + i }),
+    measure = async (i: number) => (await fonts.measure('A', style(i))).width
+  try {
+    if (limit === 4) fonts.useLowMemory()
+    for (let i = 0; i < limit; i++) assert.equal(await measure(i), 7)
+    assert.deepEqual(queries.slice(0, 2), ['Body', 'serif'])
+    assert(searches[0] && searches[0] === searches[1] && searches[2] !== searches[1])
+    assert.equal(await measure(0), 7)
+    assert.equal(queries.length, 2 * limit)
+    assert.equal(await measure(limit), 7)
+    assert.equal(fonts.cachedAdvance('A', style(0)), 7)
+    assert.equal(fonts.cachedAdvance('A', style(1)), undefined)
+    assert.equal(fonts.cachedAdvance('A', { ...style(0), verticalFace: true }), undefined)
+    assert.equal(fonts.cachedAdvance('A', { ...style(0), height: 72, mappingHeight: 18 }), undefined)
+    assert.equal(fonts.cachedAdvance('A', { ...style(0), rasterScale: 4 }), undefined)
+    generation++
+    assert.equal(fonts.cachedAdvance('A', style(0)), undefined)
+    assert.equal(await measure(0), 7)
+    assert.equal(queries.length, 2 * (limit + 2))
+    found = true
+    system++
+    assert.equal(fonts.cachedAdvance('A', style(0)), undefined)
+    assert.equal(await measure(0), 15)
+    assert.equal(fonts.cachedAdvance('A', style(0)), 15)
+    fonts.compact()
+    assert.equal(fonts.cachedAdvance('A', style(0)), undefined)
+    assert.equal(await measure(0), 15)
+    assert.equal(queries.length, 2 * (limit + 3))
+    fonts.registerNamed(new Map([['body', [{ resource: { name: 'body.ttf', size: 1, read: async () => new Uint8Array(1) },
+      bold: false, italic: false }]]]))
+    assert.equal(fonts.cachedAdvance('A', style(0)), undefined)
+    assert.equal(await measure(0), 19)
+    assert.equal(fonts.cachedAdvance('A', style(0)), undefined)
+  } finally { fonts.dispose() }
+})
+
+test('a dynamic embedding without both revisions keeps selecting its system face', async () => {
+  let available = false
+  const graphics: GraphicsDecoder = {
+    decode: async () => { throw new Error('Unexpected decode') }, text: () => { throw new Error('Unexpected raster') },
+    glyphCacheRevision: 0, cachedAdvance: () => 5,
+    hasFont: name => name === 'serif' || available,
+    measure: (_, font) => ({ width: font.face === 'Name' ? 9 : 5, height: font.height }),
+  }, fonts = new FontService(() => { throw new Error('Unexpected file') }, graphics, finish),
+    style = { ...spec, face: 'Name,serif' }
+  try {
+    assert.equal((await fonts.measure('A', style)).width, 5)
+    available = true
+    assert.equal((await fonts.measure('A', style)).width, 9)
+  } finally { fonts.dispose() }
+})
