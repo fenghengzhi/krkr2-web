@@ -4,7 +4,8 @@ import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { readVideoTimeline, readVideoTimelineBlob } from '../../src/formats/video/mp4.ts'
 import { selectMp4Tracks, selectMp4TracksBlob, type Mp4BlobSource, type Mp4Patch } from '../../src/formats/video/mp4-audio.ts'
-import { mp4MetadataByteLimit } from '../../src/formats/video/mp4-source.ts'
+import { mp4MetadataByteLimit, mp4MetadataSource } from '../../src/formats/video/mp4-source.ts'
+import { tracks, words } from '../helpers/mp4-test-boxes.ts'
 
 interface Box { kind: string; start: number; body: number; end: number }
 const tag = (bytes: Uint8Array, at: number) => String.fromCharCode(...bytes.subarray(at, at + 4))
@@ -48,6 +49,50 @@ function compose(blob: Blob, patches: Mp4Patch[]) {
   parts.push(blob.slice(at))
   return new Blob(parts, { type: 'video/mp4' })
 }
+
+test('a removed language can supply an absolute base for an implicit packet beyond 4 GiB', async () => {
+  const original = new Uint8Array(readFileSync(resolve('out/verification/video-tracks/inherited.mp4'))),
+    audio = tracks(original).filter(track => track.kind === 'soun'),
+    prefix = boxes(original).filter(box => box.kind === 'ftyp' || box.kind === 'moov')
+      .map(box => original.slice(box.start, box.end)), first = prefix[0]!.length + prefix[1]!.length
+  const box = (kind: string, ...parts: Uint8Array[]) => {
+    const size = 8 + parts.reduce((sum, part) => sum + part.length, 0), out = new Uint8Array(size)
+    out.set(header(kind, size))
+    let at = 8
+    for (const part of parts) { out.set(part, at); at += part.length }
+    return out
+  }
+  const gap = 0x100000060, base = words(1, audio[0]!.id, 0, 0)
+  const fragment = () => box('moof', box('mfhd', words(0, 1)),
+    box('traf', box('tfhd', base), box('tfdt', words(0, 0)), box('trun', words(0x300, 1, 1024, 5))),
+    box('traf', box('tfhd', words(0, audio[1]!.id)), box('tfdt', words(0x01000000, 1, 42)), box('trun', words(0x300, 1, 1024, 7))))
+  const start = first + fragment().length + gap + 8
+  new DataView(base.buffer).setBigUint64(8, BigInt(start))
+  const moof = fragment(), length = start + 12,
+    inventory = mp4MetadataSource(length, [...prefix, moof, header('free', gap, true), header('mdat', 20)])
+  let charged = 0
+  const result = await selectMp4TracksBlob(inventory, { audio: 1 }, { reserveMetadata(n) { charged += n } })
+  assert(result)
+  assert.equal(result.size, length)
+  assert.equal(result.selectedAudioTrackId, audio[1]!.id)
+  assert(charged < 65536)
+  const rebuilt = moof.slice()
+  for (const patch of result.patches) {
+    assert(patch.offset + patch.bytes.length <= first + moof.length)
+    if (patch.offset >= first) rebuilt.set(patch.bytes, patch.offset - first)
+  }
+  const children = boxes(rebuilt, 8), view = new DataView(rebuilt.buffer)
+  assert.deepEqual(children.map(part => part.kind), ['mfhd', 'free', 'traf'])
+  const [tfhd, tfdt, trun] = boxes(rebuilt, children[2]!.body)
+  assert(tfhd && tfdt && trun)
+  assert.deepEqual([tfhd.kind, tfdt.kind, trun.kind], ['tfhd', 'tfdt', 'trun'])
+  assert.equal(view.getUint32(tfhd.body), 1)
+  assert.equal(view.getBigUint64(tfhd.body + 8), BigInt(start + 5))
+  assert.equal(view.getBigUint64(tfdt.body + 4), 0x10000002an)
+  assert.equal(view.getUint32(trun.body), 0x300)
+  const truncated = mp4MetadataSource(length - 1, [...prefix, moof, header('free', gap, true), header('mdat', 19)])
+  await assert.rejects(selectMp4TracksBlob(truncated, { audio: 1 }), /outside media data/)
+})
 
 test('a movie with leading skip padding retains its picture clock in memory and from a file', async () => {
   const original = new Uint8Array(readFileSync(new URL('../fixtures/video/colors-sound.mp4', import.meta.url)))

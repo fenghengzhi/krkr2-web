@@ -12,6 +12,7 @@ import { pointerPixel } from '../helpers/pointer-pixel.ts'
 import { installHandoffReadbacks, type ProbeWindow } from '../helpers/video-handoff-capture.ts'
 import { installVideoSeekRegistrations, observeVideoSeekRegistrations } from '../helpers/video-seek-registration.ts'
 import { xp3Fixture } from '../helpers/xp3-fixtures.ts'
+import { omitFirstOffsets } from '../helpers/mp4-implicit.ts'
 
 // Firefox can stall the actionability wait for the console button after a
 // real language click. Use the console's own submit key for script reads.
@@ -59,11 +60,12 @@ async function audible(page: Page, frequency: number, viewports: unknown[]) {
 }
 
 for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
-for (const container of ['multitrack', 'fragmented', 'interleaved', 'inherited', 'bilingual-mpeg', 'timed-text-chapters']) {
+for (const container of ['multitrack', 'fragmented', 'interleaved', 'inherited', 'implicit', 'bilingual-mpeg', 'timed-text-chapters']) {
   test(`${backend}/${binary ? 'bytecode' : 'source'}/${container}: VideoOverlay switches ${container === 'bilingual-mpeg' ? 'AC-3 and DVD LPCM dialogue' : 'real AAC tracks'} while preserving its media clock and layer`, async ({ page }, info) => {
     test.setTimeout(container === 'bilingual-mpeg' ? 180000 : 90000)
     const bilingual = container === 'bilingual-mpeg', readTracks = bilingual || container === 'fragmented' || container === 'interleaved',
-      chapters = container === 'timed-text-chapters', inherited = container === 'inherited', interactive = bilingual || inherited || chapters,
+      chapters = container === 'timed-text-chapters', inherited = container === 'inherited' || container === 'implicit',
+      interactive = bilingual || inherited || chapters,
       directory = resolve('out/verification/video-tracks'),
       name = chapters ? 'scene.xp3>movie/river.mp4' : bilingual ? 'legacy-bilingual.mpg' : 'tracks.mp4',
       reference = bilingual ? JSON.parse(readFileSync(resolve(directory, 'dvd-audio-reference.json'), 'utf8')) as {
@@ -107,7 +109,9 @@ Debug.message("tracks-ready="+movie.numberOfAudioStream+","+movie.enabledAudioSt
         chapters ? { name: 'scene.xp3', mimeType: 'application/octet-stream', buffer: xp3Fixture({
           'movie/river.mp4': readFileSync(resolve(directory, container + '.mp4')),
         }, { compressed: true }).bytes }
-          : { name, mimeType: bilingual ? 'video/mpeg' : 'video/mp4', buffer: readFileSync(resolve(directory, bilingual ? name : container + '.mp4')) },
+          : { name, mimeType: bilingual ? 'video/mpeg' : 'video/mp4', buffer: container === 'implicit'
+            ? omitFirstOffsets(readFileSync(resolve(directory, 'inherited.mp4')))
+            : readFileSync(resolve(directory, bilingual ? name : container + '.mp4')) },
       ])
       await expect(page.locator('#logs')).toContainText('tracks-ready=2,0', bilingual ? { timeout: 90000 } : {})
       await expect(page.locator('#evaluate')).toBeEnabled()
@@ -226,10 +230,12 @@ Debug.message("tracks-ready="+movie.numberOfAudioStream+","+movie.enabledAudioSt
 }
 
 for (const backend of ['asyncify', 'jspi']) for (const packed of [false, true])
-  test(`${backend}/${packed ? 'compiled XP3' : 'source file'}: single inherited soundtrack stays audible and aligned with the movie layer`,
+for (const implicit of [false, true])
+  test(`${backend}/${packed ? 'compiled XP3' : 'source file'}: single ${implicit ? 'implicit' : 'inherited'} soundtrack stays audible and aligned with the movie layer`,
     async ({ page }, info) => {
       test.setTimeout(90000)
-      const bytes = readFileSync(resolve('out/verification/video-tracks/single-inherited.mp4')),
+      const original = readFileSync(resolve('out/verification/video-tracks/single-inherited.mp4')),
+        bytes = implicit ? omitFirstOffsets(original) : original,
         path = packed ? 'scene.xp3>movie/dialogue.mp4' : 'dialogue.mp4',
         source = `var win=new Window();win.setInnerSize(96,64);win.visible=true;
           var root=new Layer(win,null);root.setSize(96,64);root.fillRect(0,0,96,64,0xff000000);
@@ -277,8 +283,8 @@ for (const backend of ['asyncify', 'jspi']) for (const packed of [false, true])
         expect(errors).toEqual([])
       } finally {
         const media = await observeVideoMedia(page).catch(error => ({ error: String(error) }))
-        await info.attach('single-inherited', { contentType: 'application/json', body: JSON.stringify({
-          backend, packed, input: createHash('sha256').update(bytes).digest('hex'), observations, errors, viewports, media,
+        await info.attach(implicit ? 'single-implicit' : 'single-inherited', { contentType: 'application/json', body: JSON.stringify({
+          backend, packed, implicit, input: createHash('sha256').update(bytes).digest('hex'), observations, errors, viewports, media,
         }) })
       }
     })

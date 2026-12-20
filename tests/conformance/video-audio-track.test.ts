@@ -5,11 +5,12 @@ import { readFileSync, mkdirSync, writeFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
-import { selectMp4AudioTrack, selectMp4Tracks } from '../../src/formats/video/mp4-audio.ts'
+import { selectMp4AudioTrack, selectMp4Tracks, selectMp4TracksBlob } from '../../src/formats/video/mp4-audio.ts'
 import { needsMp4Preparation, readVideoTimeline, readVideoTimelineBlob } from '../../src/formats/video/mp4.ts'
-import type { Mp4Metadata } from '../../src/formats/video/mp4-source.ts'
+import { mp4MetadataSource, type Mp4Metadata } from '../../src/formats/video/mp4-source.ts'
 import { VideoEncodedResources } from '../../src/backends/video/browser/encoded-source.ts'
-import { boxes, changeType, inside, required, text, tracks, type RawBox } from '../helpers/mp4-test-boxes.ts'
+import { boxes, changeType, inside, required, text, tracks, words, type RawBox } from '../helpers/mp4-test-boxes.ts'
+import { omitFirstOffsets } from '../helpers/mp4-implicit.ts'
 
 interface Sample { offset: number; size: number; dts: number; cts: number; duration: number; data: string }
 const hash = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex')
@@ -170,8 +171,8 @@ function fragmentTrackId(bytes: Uint8Array, traf: RawBox): number {
 /** Independently decode every retained picture and audio sample. The packet
  * oracle above checks addresses; this checks that an actual player can read
  * those addresses after the preceding traf has been removed. */
-async function compareDecoded(name: string, selected: Uint8Array, video: number, audio: number) {
-  const directory = resolve('out/ci/mp4-inherited'), stem = `${name}-v${video}-a${audio}`,
+async function compareDecoded(name: string, selected: Uint8Array, video: number, audio: number, suffix = '') {
+  const directory = resolve('out/ci/mp4-inherited'), stem = `${name}${suffix}-v${video}-a${audio}`,
     original = resolve('out/verification/video-tracks', name), output = resolve(directory, stem + '.mp4'),
     run = promisify(execFile), observations: unknown[] = []
   mkdirSync(directory, { recursive: true }); writeFileSync(output, selected)
@@ -287,6 +288,58 @@ for (const name of ['multitrack.mp4', 'fragmented.mp4', 'separate-fragments.mp4'
       checkFragmentAddresses(chosen.bytes, independent)
       await compareDecoded(name, chosen.bytes, 0, index)
     }
+  })
+
+for (const [name, audio] of [['inherited.mp4', 0], ['inherited.mp4', 1], ['single-inherited.mp4', 0]] as const)
+  test(`${name}: omitted first trun offset preserves all packets and decoded samples of language ${audio}`, async () => {
+    const original = fixture(name), bytes = Uint8Array.from(omitFirstOffsets(original)), before = hash(bytes),
+      packets = packetReference(name, original), source = fragmentSamples(bytes), single = name.startsWith('single-'),
+      choice = { video: 0, audio }, options = { preserveTrackHeaders: single }
+    assert.notEqual(before, hash(original))
+    assert(source.runs.some(run => !run.index && !run.explicit))
+    assert.deepEqual(source.tracks, fragmentSamples(original).tracks)
+    for (const [id, samples] of source.tracks)
+      assert.deepEqual(samples.map(({ offset, size, data }) => ({ offset, size, data })), packets.get(id))
+    let metadata: Mp4Metadata | undefined
+    const timeline = await readVideoTimelineBlob(new Blob([bytes]), { retainSelectionMetadata: boxes => { metadata = boxes } })
+    assert(timeline && needsMp4Preparation(timeline) && metadata)
+    assert.deepEqual(timeline, await readVideoTimeline(original))
+    const selected = await selectMp4Tracks(bytes, choice, options),
+      inventory = mp4MetadataSource(bytes.length, metadata),
+      sparse = await selectMp4TracksBlob(inventory, choice, options)
+    assert(selected && sparse)
+    assert.equal(selected.bytes.length, bytes.length)
+    assert.equal(sparse.size, bytes.length)
+    assert(inventory.retainedBytes < bytes.length)
+    const rebuilt = bytes.slice(), top = boxes(bytes)
+    let previous = 0
+    for (const patch of sparse.patches) {
+      assert(patch.offset >= previous)
+      previous = patch.offset + patch.bytes.length
+      assert(top.some(box => ['moof', 'moov', 'mfra'].includes(box.kind) && patch.offset >= box.start && previous <= box.end))
+      rebuilt.set(patch.bytes, patch.offset)
+    }
+    assert.deepEqual(rebuilt, selected.bytes)
+    assert.deepEqual(boxes(rebuilt), top)
+    for (const data of top.filter(box => box.kind === 'mdat' || (single && box.kind === 'moov')))
+      assert.deepEqual(rebuilt.subarray(data.start, data.end), bytes.subarray(data.start, data.end))
+    const result = fragmentSamples(rebuilt), indexes = randomAccess(rebuilt)
+    assert.equal(result.tracks.size, 2)
+    for (const id of [selected.selectedVideoTrackId!, selected.selectedAudioTrackId!])
+      assert.deepEqual(result.tracks.get(id), source.tracks.get(id))
+    checkFragmentAddresses(rebuilt, packets)
+    assert(indexes.length > 0)
+    for (const entry of indexes) {
+      const moof = top.find(box => box.kind === 'moof' && box.start === entry.offset)!
+      const trafs = inside(rebuilt, moof).filter(box => box.kind === 'traf')
+      assert.equal(fragmentTrackId(rebuilt, trafs[entry.ordinal - 1]!), entry.id)
+    }
+    const normalized = await readVideoTimeline(rebuilt)
+    assert(normalized && !needsMp4Preparation(normalized))
+    assert.deepEqual(normalized.times, timeline.times)
+    assert.equal(normalized.duration, timeline.duration)
+    assert.equal(hash(bytes), before)
+    await compareDecoded(name, rebuilt, 0, audio, '-implicit')
   })
 
 test('inherited fragment bases survive removing the first video and an intervening audio track', async () => {
@@ -412,7 +465,7 @@ test('tfra compatibility recovery rejects wrong times, runs, samples, offsets an
   }
 })
 
-test('missing explicit run offsets and invalid random-access ordinals reject', async () => {
+test('an omitted offset pointing at moof and invalid random-access ordinals reject', async () => {
   const original = fixture('fragmented.mp4'),
     moof = boxes(original).find((box) => box.kind === 'moof')!, trafs = inside(original, moof).filter((box) => box.kind === 'traf')
   assert.equal(trafs.length, 3)
@@ -520,7 +573,7 @@ test('later explicit trun offsets cannot bypass validation through MP4Box inferr
  * sentinel bytes, then packet B. No production parser computes expectations.
  * The explicit-base variant places mdat before moof so both run offsets are
  * negative; the other variant uses the moof start as its base. */
-function addressedFragment(override: boolean, negative: boolean) {
+function addressedFragment(override: boolean, negative: boolean, implicitFirst = false) {
   const original = fixture('fragmented.mp4'), audio = tracks(original).find((track) => track.kind === 'soun')!,
     packets = packetReference('fragmented.mp4', original).get(audio.id)!,
     first = packets[0]!, second = packets[1]!,
@@ -538,7 +591,7 @@ function addressedFragment(override: boolean, negative: boolean) {
   const duration = override ? 2048 : 1024, media = box('mdat', append(a, a, new Uint8Array(7).fill(0x5a), b)),
     header = new Uint8Array(8 + (negative ? 8 : 0) + (override ? 8 : 0)), headerView = new DataView(header.buffer),
     clock = new Uint8Array(12), clockView = new DataView(clock.buffer), sequence = new Uint8Array(8),
-    firstRun = new Uint8Array(12), firstView = new DataView(firstRun.buffer),
+    firstRun = new Uint8Array(implicitFirst ? 8 : 12), firstView = new DataView(firstRun.buffer),
     nextRun = new Uint8Array(12), nextView = new DataView(nextRun.buffer),
     lastRun = new Uint8Array(24), lastView = new DataView(lastRun.buffer)
   headerView.setUint32(0, (negative ? 1 : 0x020000) | (override ? 0x18 : 0))
@@ -549,7 +602,7 @@ function addressedFragment(override: boolean, negative: boolean) {
   }
   clockView.setUint32(0, 0x01000000); clockView.setBigUint64(4, 4096n)
   new DataView(sequence.buffer).setUint32(4, 1)
-  firstView.setUint32(0, 1); firstView.setUint32(4, 1)
+  firstView.setUint32(0, implicitFirst ? 0 : 1); firstView.setUint32(4, 1)
   nextView.setUint32(0, 0x800); nextView.setUint32(4, 1); nextView.setUint32(8, 0x80000000)
   lastView.setUint32(0, 0x01000b01); lastView.setUint32(4, 1)
   lastView.setUint32(12, 512); lastView.setUint32(16, b.length); lastView.setInt32(20, -32)
@@ -557,9 +610,10 @@ function addressedFragment(override: boolean, negative: boolean) {
     box('trun', firstRun), box('trun', nextRun), box('trun', lastRun)))))
   const fragmentLength = fragment().length, mediaStart = prefix.length + (negative ? 0 : fragmentLength),
     firstAddress = mediaStart + 8, lastAddress = firstAddress + a.length * 2 + 7,
-    base = negative ? mediaStart + media.length : prefix.length
+    base = implicitFirst ? firstAddress : negative ? mediaStart + media.length : prefix.length
   if (negative) headerView.setBigUint64(8, BigInt(base))
-  firstView.setInt32(8, firstAddress - base); lastView.setInt32(8, lastAddress - base)
+  if (!implicitFirst) firstView.setInt32(8, firstAddress - base)
+  lastView.setInt32(8, lastAddress - base)
   const bytes = negative ? append(prefix, media, fragment()) : append(prefix, fragment(), media)
   const expected: Sample[] = [
     { offset: firstAddress, size: a.length, dts: 4096, cts: 4096, duration, data: first.data },
@@ -588,6 +642,50 @@ for (const override of [false, true]) for (const negative of [false, true])
     assert.equal(runs[1]!.offset, expected[1]!.offset)
     assert.notEqual(runs[2]!.offset, runs[2]!.previous)
   })
+
+test('first omitted offset uses the absolute tfhd, second continues it and third jumps from that same base', async () => {
+  const { bytes, id, expected } = addressedFragment(true, true, true)
+  const selected = await selectMp4AudioTrack(bytes, 0)
+  assert(selected)
+  const result = fragmentSamples(selected.bytes)
+  assert.deepEqual(result.runs.map(run => run.explicit), [false, false, true])
+  assert.deepEqual(result.tracks.get(id), expected)
+  const bad = bytes.slice(), moof = required(boxes(bad), 'moof'), traf = required(inside(bad, moof), 'traf'),
+    tfhd = required(inside(bad, traf), 'tfhd')
+  new DataView(bad.buffer).setBigUint64(tfhd.body + 8, BigInt(expected[0]!.offset - 1))
+  await assert.rejects(selectMp4AudioTrack(bad, 0), /outside media data/)
+})
+
+test('an implicit first run, a continuation and a disjoint last run share one fixed base during rewriting', async () => {
+  const { bytes, id, expected } = addressedFragment(true, true, true),
+    other = tracks(bytes).find(track => track.kind === 'soun' && track.id !== id)!.id,
+    moof = required(boxes(bytes), 'moof'), first = expected[0]!, last = expected[2]!
+  // The preceding track has a real zero-sized sample at an absolute address.
+  // The next track starts there, behind the moof, so the rewritten offsets
+  // must be negative. The sentinel gap before the third packet stays intact.
+  const previous = box('traf', append(box('tfhd', words(1, other, 0, first.offset)),
+    box('tfdt', words(0, 0)), box('trun', words(0x301, 1, 0, 1024, 0))))
+  for (const kind of ['trailing-padding', 'unused-size', 'unused-duration', 'required-defaults']) {
+    const duration = kind === 'unused-duration', size = kind === 'unused-size'
+    const following = box('traf', append(box('tfhd', words(0x1a, id, 1, first.duration, first.size)),
+      box('tfdt', words(0, first.dts)),
+      box('trun', words(0x300, 1, first.duration, first.size)),
+      box('trun', words(0x800 | (duration ? 0x100 : 0) | (size ? 0x200 : 0), 1,
+        ...(duration ? [first.duration] : []), ...(size ? [first.size] : []), 0x80000000)),
+      box('trun', words(0x01000b01, 1, last.offset - first.offset, last.duration, last.size, -32)),
+      kind === 'trailing-padding' ? box('free', words(0)) : new Uint8Array()))
+    const source = append(bytes.subarray(0, moof.start), box('moof', append(box('mfhd', words(0, 1)), previous, following)))
+    const selected = await selectMp4Tracks(source, {})
+    assert(selected)
+    assert.equal(source.length, selected.bytes.length)
+    const { runs, tracks: output } = fragmentSamples(selected.bytes)
+    assert.deepEqual(output.get(id), expected)
+    const retained = runs.filter(run => run.id === id)
+    assert.deepEqual(retained.map(run => run.explicit), [kind !== 'required-defaults', false, true])
+    if (kind === 'required-defaults') assert.deepEqual(selected.bytes, source)
+    else for (const run of retained) assert.equal(run.base, moof.start)
+  }
+})
 
 test('fragment ranges and default sample extents reject without trusting inferred parser offsets', async () => {
   const { bytes } = addressedFragment(true, true),
@@ -638,8 +736,10 @@ function indexedFragment(source: Uint8Array, referenceId: number): Uint8Array {
   return bytes
 }
 
-test('retained sidx byte ranges stay exact while an unselected track index becomes free', async () => {
-  const original = fixture('fragmented.mp4'), audio = tracks(original).filter((track) => track.kind === 'soun')
+for (const implicit of [false, true])
+test(`${implicit ? 'implicit offsets: ' : ''}retained sidx byte ranges stay exact while an unselected track index becomes free`, async () => {
+  const original = implicit ? Uint8Array.from(omitFirstOffsets(fixture('inherited.mp4'))) : fixture('fragmented.mp4'),
+    audio = tracks(original).filter((track) => track.kind === 'soun')
   for (const reference of [0, 1]) {
     const indexed = indexedFragment(original, audio[reference]!.id), sidx = required(boxes(indexed), 'sidx'), chosen = await selectMp4AudioTrack(indexed, 1)
     assert(chosen)

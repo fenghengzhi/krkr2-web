@@ -104,6 +104,15 @@ export class Mp4Data {
     if (!this.contiguous) this.writes.push({ start: at, end: at + bytes.length, part })
   }
   setUint16(at: number, value: number): void { this.set([value >>> 8 & 255, value & 255], at) }
+  /** Shift fields inside one loaded metadata box without allocating another
+   * copy. Both the source and the destination must be in the same part. */
+  move(start: number, end: number, to: number): void {
+    if (end <= start) return
+    const length = end - start, left = Math.min(start, to),
+      part = this.part(left, Math.max(start, to) + length - left)
+    part.bytes.copyWithin(to - part.start, start - part.start, end - part.start)
+    if (!this.contiguous) this.writes.push({ start: to, end: to + length, part })
+  }
   /** Called after timeline parsing has finished. The caller can transfer
    * these original buffers. Synthetic padding used for MP4Box is separate. */
   metadata(): Mp4Metadata {

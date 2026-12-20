@@ -2,6 +2,8 @@
 
 本项目的测试和可执行验证探测统一在 GitHub 托管 runner 上运行。本地只进行开发与代码检查，不运行 Node 测试、Playwright、专项探测或 `npm run check`，也不使用本机 self-hosted runner。
 
+第 305 批为省略首组偏移的单语及双语影片增加逐包核对、完整画面和声音解码比较、超过 4 GiB 的稀疏地址、浏览器切换配音及压缩 XP3 播放回归。待托管验证。[305 样片和上批报告](decisions/305-implicit-mp4-sample-addresses.md)
+
 第 304 批增加控制台错误重入、局部变量复用、全局类严格相等和 KAG 连续点击后导出日志的检查。第 294 批两段 Windows 原始日志作为补充基准保留。[304 验证记录和待核对项](decisions/304-console-errors-and-registers.md)
 
 第 303 批增加 Windows 原版和 Web 的标题阴影取样、换色与清理后的整图对照、混排字距和 WebKit 阴影读回检查。[303 验收条件和历史结果](decisions/303-title-shadows-and-fallback-spacing.md)

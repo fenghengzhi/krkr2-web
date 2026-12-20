@@ -6,6 +6,8 @@
 
 当前已跑通真实 TJS 脚本、异步资源读取、XP3/ZIP、图层/像素、浏览器文字、KAGParser、输入/焦点/模态、计时调度、菜单、Wave/MIDI 声音和 MP4 视频。图形部分包含 26 种像素运算、子树透明度、三种内置转场、截图/缩放/仿射、BMP/PNG/TLG 存档与图像缓存；原有 KAG 已跑通对话/选择、历史记录、转场、缩略图保存和刷新读档。**完整图形与系统 API、流式媒体、旧视频编码及商业游戏兼容仍未完成。** 详细行为与限制见 [当前兼容范围](docs/compatibility/current.md)。
 
+第 305 批支持分片 MP4 在省略首组样本偏移时选择配音，保留影片的原始数据和时间轴。待托管验证。[305 影片选轨与验证记录](docs/decisions/305-implicit-mp4-sample-addresses.md)
+
 第 304 批处理控制台重复报错、全局类的接收者和 KAG 异常日志，新增行为待托管验证。[304 脚本异常与调用现场](docs/decisions/304-console-errors-and-registers.md)
 
 第 303 批改善大幅预渲染标题的阴影，并修正游戏字体缺字时四倍和八倍抗锯齿的字距。新增行为待托管验证。[303 标题与对白](docs/decisions/303-title-shadows-and-fallback-spacing.md)

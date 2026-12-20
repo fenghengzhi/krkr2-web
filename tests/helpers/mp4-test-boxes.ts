@@ -1,6 +1,11 @@
 import assert from 'node:assert/strict'
 
 export interface RawBox { kind: string; start: number; body: number; end: number }
+export function words(...values: number[]) {
+  const bytes = new Uint8Array(values.length * 4), view = new DataView(bytes.buffer)
+  values.forEach((value, index) => view.setUint32(4 * index, value))
+  return bytes
+}
 export const text = (bytes: Uint8Array, at: number) => String.fromCharCode(...bytes.subarray(at, at + 4))
 export function boxes(bytes: Uint8Array, start = 0, end = bytes.length): RawBox[] {
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength), result: RawBox[] = []

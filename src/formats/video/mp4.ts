@@ -107,10 +107,10 @@ async function parseVideoTimeline(bytes: Mp4Data, options: VideoTimelineOptions)
   let boxes = 0,
     totalSamples = 0
   const tracks: Mp4TrackDescriptions[] = []
-  let collectTracks = !!options.acceptTracks, inherited = false, missingOffset = false
+  let collectTracks = !!options.acceptTracks, inherited = false
   const inspect = (start: number, end: number, depth = 0, parent = '', track?: Mp4TrackDescriptions, laterTraf = false) => {
     if (depth > 16) throw new Error('MP4 nesting limit exceeded')
-    let trafCount = 0, implicitBase = false, firstRunOffset: boolean | undefined
+    let trafCount = 0, implicitBase = false, hasRun = false
     for (let at = start; at < end;) {
       if (++boxes > 100000 || at + 8 > end) throw new Error('Invalid MP4 box structure')
       let size = view.getUint32(at),
@@ -138,10 +138,10 @@ async function parseVideoTimeline(bytes: Mp4Data, options: VideoTimelineOptions)
         collectTracks = collectSampleEntries(view, body, limit, track.entries)
       // The first traf already addresses its moof. Only subsequent trafs
       // without base-data-offset or default-base-is-moof inherit a media end.
-      // A first trun with no offset cannot be rebased without growing the box.
+      // An omitted first data_offset is a displacement of zero from that end.
       if (parent === 'traf' && body + 8 <= limit) {
         if (laterTraf && kind === 'tfhd') implicitBase = !(view.getUint32(body) & 0x020001)
-        if (kind === 'trun') firstRunOffset ??= !!(view.getUint32(body) & 1)
+        if (kind === 'trun') hasRun = true
       }
       if (['moov', 'trak', 'mdia', 'minf', 'stbl', 'edts', 'moof', 'traf', 'mvex'].includes(kind))
         inspect(body, limit, depth + 1, kind, childTrack, parent === 'moof' && kind === 'traf' && ++trafCount > 1)
@@ -165,8 +165,7 @@ async function parseVideoTimeline(bytes: Mp4Data, options: VideoTimelineOptions)
         throw new Error('MP4 sample count budget exceeded')
       at = limit
     }
-    if (firstRunOffset === false) missingOffset = true
-    if (implicitBase && firstRunOffset) inherited = true
+    if (implicitBase && hasRun) inherited = true
   }
   inspect(0, bytes.length)
   await cooperateMp4(options)
@@ -282,7 +281,7 @@ async function parseVideoTimeline(bytes: Mp4Data, options: VideoTimelineOptions)
     frameDuration: first.frameDuration,
     audioStreams: info.audioTracks.length,
     videoStreams: catalog.length,
-    ...(inherited && !missingOffset && catalog.length === 1 && info.audioTracks.length === 1 &&
+    ...(inherited && catalog.length === 1 && info.audioTracks.length === 1 &&
       { inheritedFragmentOffsets: true as const }),
     selectedVideoStream: 0,
     videoTracks: catalog,
