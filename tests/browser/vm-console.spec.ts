@@ -2,6 +2,10 @@ import { test, expect, type Page } from '@playwright/test'
 import { readFile } from 'node:fs/promises'
 import { evaluate } from '../helpers/browser-expression.ts'
 import { consoleAnswer, consoleFiles } from '../helpers/kag-console.ts'
+import { chapterResults, compareChapterLog, kagErrorScene } from '../helpers/kag-error-scene.ts'
+import { launchWindowAttention } from '../helpers/web-window-attention.ts'
+import { pointerPixel } from '../helpers/pointer-pixel.ts'
+import { canvasPixels } from '../helpers/canvas-pixels.ts'
 
 async function backup(page: Page) {
   const [download] = await Promise.all([
@@ -13,6 +17,41 @@ async function backup(page: Page) {
   }
 }
 for (const backend of ['asyncify', 'jspi']) {
+  for (const binary of [false, true])
+    test(`${backend}/${binary ? 'bytecode' : 'source'}: KAG error chapters keep the original register dumps in an exported save`,
+      async ({ page }, info) => {
+        test.setTimeout(90000)
+        const { source, files } = kagErrorScene(binary)
+        const game = await launchWindowAttention(page, backend, false, source,
+          Object.entries(files).map(([name, buffer]) => ({ name, mimeType: 'application/octet-stream', buffer })))
+        const canvas = game.surface('Journal').locator('canvas[data-window-id]'), failures: unknown[] = []
+        try {
+          for (const [i, result] of chapterResults.entries()) {
+            const point = await pointerPixel(canvas, 120, 64)
+            await page.mouse.click(point.x, point.y)
+            await expect(page.getByText(`chapter-result:${i + 1}:${result}`, { exact: true })).toBeVisible({ timeout: 30000 })
+            await expect.poll(async () => {
+              const frame = await canvasPixels(canvas)
+              return [frame.width, frame.height, ...frame.rgba.slice((64 * 240 + 120) * 4, (64 * 240 + 120) * 4 + 4)]
+            }).toEqual(i ? [240, 128, 48, 96, 80, 255] : [240, 128, 64, 80, 128, 255])
+          }
+          const { files: entries } = await backup(page)
+          if (binary) expect(entries.some(row => row.path === 'savedata/kag-controls.cjs')).toBe(true)
+          const log = entries.find(row => row.path === 'savedata/krkr.console.log')
+          expect(log).toBeDefined()
+          const bytes = Buffer.from(log!.base64, 'base64')
+          await info.attach('kag-register-journal', { body: bytes, contentType: 'application/octet-stream' })
+          compareChapterLog(bytes, binary)
+          await evaluate(page, 'chapter', '2')
+        } catch (error) { failures.push(error) }
+        if (failures.length) try {
+          await info.attach('kag-register-console', { body: await page.locator('#logs').innerText(), contentType: 'text/plain' })
+        } catch (error) { failures.push(error) }
+        try { await game.stop() } catch (error) { failures.push(error) }
+        if (failures.length === 1) throw failures[0]
+        if (failures.length) throw new AggregateError(failures, 'KAG journal or cleanup failed', { cause: failures[0] })
+      })
+
   test(`${backend}: KAG callbacks preserve the game caller through nested script loads and log export`, async ({ page }) => {
     const errors: string[] = []
     page.on('pageerror', error => errors.push(error.message))

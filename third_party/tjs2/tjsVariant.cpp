@@ -321,6 +321,7 @@ namespace TJS {
     {
 
         tTJSVariant_BITCOPY(*this, ref);
+        if(vt == tvtVoid) Integer = 0;
         if(vt == tvtObject) {
             if(Object.Object)
                 Object.Object->AddRef();
@@ -340,6 +341,7 @@ namespace TJS {
     //---------------------------------------------------------------------------
     tTJSVariant::tTJSVariant(const tjs_uint8 **src) {
         // from persistent storage
+        Integer = 0;
         vt = (tTJSVariantType) * *src;
         src++;
 
@@ -381,13 +383,24 @@ namespace TJS {
     }
 
     //---------------------------------------------------------------------------
+    bool tTJSVariant::CanPreviewLocal() const {
+        // Do not keep closures, octets or arbitrary text buffers alive.
+        return vt == tvtInteger || vt == tvtReal ||
+            (vt == tvtString && (!String || String->GetLength() <= 256));
+    }
+
     void tTJSVariant::Clear() {
         tTJSVariantType o_vt = vt;
         vt = tvtVoid;
         switch(o_vt) {
-            case tvtObject:
-                ReleaseObject();
-                break;
+            case tvtObject: {
+                // Publish the complete void state before re-entering a
+                // finalizer. It may throw or even release the owner.
+                const auto previous = Object;
+                Integer = 0;
+                krkr::releaseClosure(previous.Object, previous.ObjThis);
+                return;
+            }
             case tvtString:
                 if(String)
                     String->Release();
@@ -399,6 +412,7 @@ namespace TJS {
             default:
                 break;
         }
+        Integer = 0;
     }
 
     //---------------------------------------------------------------------------
@@ -479,6 +493,7 @@ namespace TJS {
         switch(ref.vt) {
             case tvtVoid:
                 ReleaseContent();
+                Integer = 0;
                 vt = tvtVoid;
                 return;
             case tvtObject:

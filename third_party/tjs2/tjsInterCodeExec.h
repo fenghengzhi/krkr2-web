@@ -10,6 +10,7 @@
 //---------------------------------------------------------------------------
 #pragma once
 #include <cstdint>
+#include <memory>
 #include <mutex>
 
 namespace TJS {
@@ -36,6 +37,15 @@ namespace TJS {
             const tTJSVariant *registers = nullptr;
             const std::int32_t *instruction = nullptr;
         } ActiveSite;
+
+        // Short scalar locals from returned frames are visible to a
+        // register dump but never to a script reading a reused slot.
+        static constexpr std::int64_t PreviewCapacity = 64;
+        std::unique_ptr<tTJSVariant[]> Previews;
+        std::int64_t LatestPreview = 0;
+        std::int64_t ClearedThrough = 0;
+        bool RememberLocal(tTJSVariant &slot);
+        const tTJSVariant &DiagnosticValue(const tTJSVariant &slot) const;
 
         struct tVariantArray {
             tTJSVariant *Array;

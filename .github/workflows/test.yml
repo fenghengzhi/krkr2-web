@@ -1541,6 +1541,7 @@ jobs:
         run: |
           node --import tsx --test --test-concurrency=2 --test-reporter=tap \
             tests/conformance/variant-stack.test.ts tests/conformance/object-lifetime.test.ts \
+            tests/conformance/tvp-messages.test.ts tests/conformance/system-core.test.ts \
             tests/conformance/menu-actions.test.ts tests/conformance/menu-registration.test.ts \
             tests/integration/menu-lifetime.test.ts tests/integration/layer-order.test.ts tests/integration/layer-dump.test.ts \
             tests/integration/dictionary-release.test.ts \

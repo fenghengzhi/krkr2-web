@@ -710,15 +710,19 @@ namespace TJS {
             ExecuteCode(ra, start_ip, args, numargs, result);
         } catch(...) { failure = std::current_exception(); }
         // The object proxy is on this C++ call stack. Clear even copies of
-        // it before returning. Non-object registers have no finalizers and
-        // need not keep string or octet payloads alive until slot reuse.
+        // it before returning. Only the game stack can keep a bounded
+        // preview of returned local variables, including function arguments.
         if(!failure && TJSVariantArrayStack->MayRetain(num_alloc)) {
+            const auto locals = Block->GetTJS()->GetConsoleOutput() ? MaxVariableCount : 0;
             for(tjs_int i = 0; i < num_alloc; ++i) {
                 if(regs[i].Type() == tvtObject) {
                     const auto& value = regs[i].AsObjectClosureNoAddRef();
                     if(value.Object != &proxy && value.ObjThis != &proxy && regs + i != ra - 2) continue;
                 }
-                try { regs[i].Clear(); }
+                try {
+                    if(i < locals && TJSVariantArrayStack->RememberLocal(regs[i])) continue;
+                    regs[i].Clear();
+                }
                 catch(...) { failure = std::current_exception(); break; }
             }
         }
@@ -769,7 +773,8 @@ namespace TJS {
         for(tjs_int i = 0; i < ra_count; i++) {
             ttstr reg_info = TJS_W("%") +
                 ttstr(i - (MaxVariableCount + VariableReserveCount)) +
-                TJS_W("=") + TJSVariantToReadableString(ra_start[i]);
+                TJS_W("=") + TJSVariantToReadableString(i < MaxVariableCount
+                    ? TJSVariantArrayStack->DiagnosticValue(ra_start[i]) : ra_start[i]);
             if(line.GetLen() + reg_info.GetLen() + 2 > info_len) {
                 tjs->OutputToConsole(line.c_str());
                 line = reg_info;
@@ -1286,6 +1291,10 @@ namespace TJS {
             }
         } catch(eTJSSilent &) {
             throw;
+        } catch(eTJSConsoleError &e) {
+            // Both DisplayExceptionGeneratedCode and the debug-mode
+            // TJSReportExceptionSource would call the failed sink again.
+            throw eTJSScriptError(e.GetMessage(), Block, CodePosToSrcPos(codesave - CodeArea));
         } catch(krkr::ExecutionLimitError &e) {
             // Do not disassemble every live register at an exhausted resource
             // boundary. Preserve the source location and ordinary TJS catch.

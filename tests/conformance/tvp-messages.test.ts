@@ -23,14 +23,14 @@ function gate() {
   const promise = new Promise<void>((yes) => { release = yes })
   return { promise, release }
 }
-async function fixture(binary: boolean) {
+async function fixture(binary: boolean, debugMode = false) {
   let module!: NativeModule, handler: HostHandler = (operation) => { throw new Error('Unexpected host: ' + operation) }
   const control = new ExecutionControl(),
     vm = await TjsWasmRuntime.create(async (options) => {
       module = await factory(options); return module
     }, (operation, args, context) => operation === 'Messages.Factory'
       ? { kind: 'value', value: { type: 'class', namespace: 'System', className: 'System', id: 0, properties: [] } }
-      : handler(operation, args, context), { wasmBinary, variant, control })
+      : handler(operation, args, context), { wasmBinary, variant, control, debugMode })
   const run = async (source: string, expression = false) =>
     vm.execute(binary ? await vm.compile(source, 'tvp-messages.tjs', expression) : source, 'tvp-messages.tjs', expression)
   try { await run('var System=__host("Messages.Factory");') }
@@ -48,8 +48,8 @@ async function fixture(binary: boolean) {
     },
   }
 }
-async function using(binary: boolean, body: (f: Awaited<ReturnType<typeof fixture>>) => Promise<void>) {
-  const f = await fixture(binary), errors: unknown[] = []
+async function using(binary: boolean, body: (f: Awaited<ReturnType<typeof fixture>>) => Promise<void>, debugMode = false) {
+  const f = await fixture(binary, debugMode), errors: unknown[] = []
   try { await body(f) } catch (error) { errors.push(error) }
   try { f.close() } catch (error) { errors.push(error) }
   if (errors.length === 1) throw errors[0]
@@ -77,6 +77,50 @@ test(`${variant}: native message capability and both TVP/TJS private formatters 
 
 for (const binary of [false, true]) {
   const mode = `${variant}/${binary ? 'bytecode' : 'source'}`
+  for (const debug of [false, true])
+    test(`${mode}/debug=${debug}: a suspended console failure returns once and a separate host error still emits a full dump`,
+      { timeout: 60000 }, async () => {
+        await using(binary, async f => {
+          const messages: string[] = [], label = 'sink failure 日本語 %1'
+          await f.assign('TVPInvalidParam', label)
+          await f.run(`System.assignMessage("TJSReadError",${JSON.stringify(label)});`)
+          f.setHandler(() => { throw new TvpError('TVPInvalidParam', [], 'ordinary host') })
+          f.vm.setConsoleOutput(async line => {
+            messages.push(line)
+            await Promise.resolve()
+            if (line === 'plain') throw new Error(label)
+            if (line === 'tvp') throw new TvpError('TVPInvalidParam', [], 'typed TVP')
+            if (line === 'tjs') throw new TjsError('TJSReadError')
+            return { kind: 'value', value: undefined }
+          })
+          try {
+            await f.run('function outputOne(line){__host("Runtime.console",line);}')
+            for (const word of ['plain', 'tvp', 'tjs']) {
+              messages.length = 0
+              assert.equal(await f.run(`(function(){try{outputOne("${word}");}catch(e){return e.message;}})()`, true), label)
+              assert.deepEqual(messages, [word])
+            }
+            messages.length = 0
+            await assert.rejects(f.run('outputOne("tvp");'), error => {
+              assert(error instanceof ScriptError)
+              assert.equal(error.message, label)
+              assert.match(error.source, /tvp-messages/)
+              assert(error.line > 0)
+              return true
+            })
+            assert.deepEqual(messages, ['tvp'])
+            messages.length = 0
+            assert.equal(await f.run('(function(){try{__host("Messages.other");}catch(e){return e.message;}})()', true), label)
+            assert.equal(messages.filter(line => line.startsWith('==== An exception')).length, 1)
+            assert.equal(messages.filter(line => line === '-- Register dump --').length, 1)
+            assert.equal(messages.filter(line => line === '-- Disassembled VM code --').length, 1)
+            assert.equal(messages.filter(line => line.startsWith(label + ' at ')).length, debug ? 1 : 0)
+            messages.length = 0
+            await f.run('outputOne("ready");')
+            assert.deepEqual(messages, ['ready'])
+          } finally { f.vm.setConsoleOutput(null) }
+        }, debug)
+      })
   test(`${mode}: TJSReadError is a distinct literal holder resolved when the typed reply is consumed`, { timeout: 60000 }, async () => {
     await using(binary, async (f) => {
       const cause = Object.freeze({ offset: 17, requested: 8, actual: 3 }),

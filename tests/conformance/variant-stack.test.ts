@@ -58,6 +58,24 @@ class PoolFinal {
 function releaseFrame(){var owner=new PoolFinal("outer");return 42;}
 function failedFrame(){var a=new PoolFinal("throw"),b=new PoolFinal("last");return 77;}
 var released=[];
+var previewMode="",previewRead=-1;
+function seedLocal(value){return 0;}
+function readLocal(){
+ // A declaration without a block still allocates its local, even when
+ // this branch skips the assignment. Do not read an old frame in TJS.
+ if(global.previewMode=="replace")var cell=39;
+ global.previewRead=int(cell===void);
+ if(global.previewMode=="reset")cell=void;
+ if(global.previewMode=="evict")global.grow(0,0);
+ return missingAfterReuse;
+}
+function inspectLocal(value,mode){
+ global.previewMode=mode;global.previewRead=-1;
+ if(mode!="unseeded")seedLocal(value);
+ if(mode=="compact")System.doCompact(5);
+ try{readLocal();}catch(e){return global.previewRead;}
+ return -2;
+}
 class Payload {
  var label;
  function Payload(value){label=value;}
@@ -147,6 +165,41 @@ async function using(binary: boolean, run: (f: Awaited<ReturnType<typeof fixture
 
 for (const binary of [false, true]) {
   const mode = `${variant}/${binary ? 'bytecode' : 'source'}`
+  test(`${mode}: an untouched scalar can be shown in an exception dump but cannot be read by the next script`,
+    { timeout: 60000 }, async () => {
+      await using(binary, async f => {
+        const lines: string[] = []
+        f.vm.setConsoleOutput(line => {
+          lines.push(line)
+          return { kind: 'value', value: undefined }
+        })
+        const check = async (arg: string, how: string, slot: string) => {
+          lines.length = 0
+          assert.equal(await f.expression(`inspectLocal(${arg},"${how}")`), how === 'replace' ? 0n : 1n)
+          assert.equal(lines.filter(line => line.startsWith('==== An exception')).length, 1)
+          assert.match(lines[0], /\[\(function\) readLocal\]/)
+          const start = lines.indexOf('-- Register dump --')
+          assert(start > 0)
+          const cells = lines.slice(start + 1, -1).join('  ').split('  ')
+          assert.equal(cells[0], '%-3=' + slot, how + ' ' + lines.join('\n'))
+          assert(cells.includes('%0=(void)'))
+          assert.equal(f.stats().usingSlots, 0)
+        }
+        await check('"chapter-one"', 'keep', '(string)"chapter-one"')
+        await check('0', 'unseeded', '(void)')
+        await check('7729', 'keep', '(int)7729')
+        await check('"chapter-two"', 'replace', '(int)39')
+        await check('"chapter-three"', 'reset', '(void)')
+        await check('"chapter-four"', 'compact', '(void)')
+        await check('"chapter-five"', 'evict', '(void)')
+        await check('"' + 'a'.repeat(257) + '"', 'keep', '(void)')
+        await check('<% 41 42 %>', 'keep', '(void)')
+        await check('%[name:"object"]', 'keep', '(void)')
+        await check('"new-chapter"', 'keep', '(string)"new-chapter"')
+        f.vm.setConsoleOutput(null)
+        assert.equal(await f.expression('grow(3,0)'), 222n)
+      })
+    })
   test(`${mode}: game registers survive binding calls, then release on reuse, compact or host return`, { timeout: 60000 }, async () => {
     await using(binary, async f => {
       for (const [how, counts] of [['before', '1|1|1|1'], ['after', '0|0|1|1'], ['reuse', '0|0|0|1']]) {

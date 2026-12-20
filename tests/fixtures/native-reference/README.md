@@ -1,5 +1,17 @@
 # Original SDK observations
 
+## KAG exceptions
+
+[`kag-errors-232r2.json`](kag-errors-232r2.json) retains the two complete exception
+journals from `native-eri/kag/comparison.json` in
+[Windows run 50664699806, attempt 1](https://github.com/fenghengzhi/krkr2-web/actions/runs/50664699806/artifacts/17389770674).
+The original console file and control script digests are recorded in the
+fixture and the [two-chapter test](../../helpers/kag-error-scene.ts).
+The test uses the archived control script's UTF-16LE byte representation,
+including the byte order mark. Address spelling and register line wrapping
+are normalized by the same comparison used for the live SDK.
+The live job still requires a complete new recording for each commit.
+
 ## Decimal values
 
 [`decimal-232r2.tsv`](decimal-232r2.tsv) pairs the 396 tokens in

@@ -95,6 +95,32 @@ static void TJSClearRegisterRange(tTJSVariant* ptr, tjs_int num, std::exception_
     }
 }
 
+// Only the owner VM visits these values. A compact request on another
+// thread may free empty register blocks, never the owner's previews.
+bool tTJSVariantArrayStack::RememberLocal(tTJSVariant &slot) {
+    if(!slot.CanPreviewLocal()) return false;
+    if(!Previews) {
+        try { Previews = std::make_unique<tTJSVariant[]>(PreviewCapacity); }
+        catch(const std::bad_alloc &) { return false; }
+    }
+    // Never reuse a ticket, including across a compact inside a live frame.
+    if(LatestPreview == INT64_MAX) return false;
+    const auto ticket = ++LatestPreview;
+    Previews[ticket % PreviewCapacity] = slot;
+    slot.MarkReclaimed(ticket);
+    return true;
+}
+
+const tTJSVariant &tTJSVariantArrayStack::DiagnosticValue(const tTJSVariant &slot) const {
+    if(Previews) {
+        const auto ticket = slot.ReclaimedTicket();
+        if(ticket > ClearedThrough && ticket <= LatestPreview &&
+           LatestPreview - ticket < PreviewCapacity)
+            return Previews[ticket % PreviewCapacity];
+    }
+    return slot;
+}
+
 void tTJSVariantArrayStack::ClearReturned() {
     if(!RetainFrames) return;
     tjs_int blocks;
@@ -106,6 +132,8 @@ void tTJSVariantArrayStack::ClearReturned() {
     }
     // Reentrant calls use direct arrays until this pass has finished. A
     // nested doCompact cannot collect the same values a second time.
+    Previews.reset();
+    ClearedThrough = LatestPreview;
     std::exception_ptr failure;
     for(tjs_int i = blocks; i > 0; --i) {
         auto& block = Arrays[i - 1];
@@ -140,7 +168,13 @@ tTJSVariant* tTJSVariantArrayStack::Allocate(tjs_int num) {
         // Reclaim the overlapping slots before even untrusted bytecode can
         // read them. The new extent is live while any finalizer reenters.
         std::exception_ptr failure;
-        TJSClearRegisterRange(result, reused, failure);
+        for(tjs_int i = 0; i < reused; ++i) {
+            // A remembered slot has already been cleared to void. Its
+            // ticket survives allocation, but not a write (even of void).
+            if(Previews && result[i].ReclaimedTicket()) continue;
+            try { result[i].Clear(); }
+            catch(...) { if(!failure) failure = std::current_exception(); }
+        }
         if(failure) {
             try { Deallocate(num, result, false); } catch(...) {}
             std::rethrow_exception(failure);

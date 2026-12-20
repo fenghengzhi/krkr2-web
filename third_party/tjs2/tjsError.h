@@ -103,6 +103,13 @@ namespace TJS {
 
     void TJS_eTJSError(const tjs_char *msg);
 
+    // A failure returned by the output sink itself must not be reported
+    // back to that same sink when the VM attaches a source position.
+    class eTJSConsoleError final : public eTJSError {
+    public:
+        explicit eTJSConsoleError(const ttstr &msg) : eTJSError(msg) {}
+    };
+
     //---------------------------------------------------------------------------
     class eTJSVariantError : public eTJSError {
     public:

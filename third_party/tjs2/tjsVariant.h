@@ -473,6 +473,19 @@ namespace TJS {
 
     class tTJSVariant : protected tTJSVariant_S {
 
+        // Only the register pool uses this marker. A reclaimed local is
+        // ordinary void to the entire VM. Clearing or assigning void to
+        // that local must also retire its diagnostic association.
+        friend class tTJSVariantArrayStack;
+        bool CanPreviewLocal() const;
+        void MarkReclaimed(tjs_int64 ticket) {
+            Clear();
+            Integer = ticket;
+        }
+        tjs_int64 ReclaimedTicket() const {
+            return vt == tvtVoid ? Integer : 0;
+        }
+
         //---- object management
         //------------------------------------------------
     private:
@@ -540,7 +553,7 @@ namespace TJS {
         //---- constructor
         //------------------------------------------------------
     public:
-        TJS_METHOD_DEF(TJS_METHOD_RET_EMPTY, tTJSVariant, ()) { vt = tvtVoid; }
+        TJS_METHOD_DEF(TJS_METHOD_RET_EMPTY, tTJSVariant, ()) { Integer = 0; vt = tvtVoid; }
 
         TJS_METHOD_DEF(TJS_METHOD_RET_EMPTY, tTJSVariant,
                        (const tTJSVariant &ref)); // from tTJSVariant

@@ -32,6 +32,10 @@ struct tTJSVariant {
     int value = 0;
     std::function<void()> finalize;
     tTJSVariant() { ++liveValues; }
+    std::int64_t ticket = 0;
+    bool CanPreviewLocal() const { return !finalize && value != 0; }
+    void MarkReclaimed(std::int64_t next) { Clear(); ticket = next; }
+    std::int64_t ReclaimedTicket() const { return ticket; }
     ~tTJSVariant() {
         if(finalize) ++destructorCallbacks;
         try { Clear(); } catch(...) { std::terminate(); }
@@ -41,6 +45,7 @@ struct tTJSVariant {
     // so even an exception leaves the cell safe for eventual array deletion.
     void Clear() {
         value = 0;
+        ticket = 0;
         auto callback = std::move(finalize);
         finalize = {};
         if(callback) callback();
@@ -79,6 +84,16 @@ void* TJS_realloc(void* pointer, std::size_t size) {
 #include "tjsInterCodeExec.h"
 namespace TJS {
 #include "tjsVariantArrayStack.inc"
+
+class tTJSInterCodeContext {
+public:
+    static bool remember(tTJSVariantArrayStack& stack, tTJSVariant& slot) {
+        return stack.RememberLocal(slot);
+    }
+    static int diagnostic(tTJSVariantArrayStack& stack, const tTJSVariant& slot) {
+        return stack.DiagnosticValue(slot).value;
+    }
+};
 }
 
 namespace {
@@ -230,6 +245,47 @@ void returnedGameRegisters() {
     assert(calls == 4);
     TJS::TJSVariantArrayStackCompactNow(); empty(stack);
 }
+void reclaimedLocalPreviews() {
+    using Context = TJS::tTJSInterCodeContext;
+    Stack stack(true);
+    auto* root = stack.Allocate(10);
+    auto* old = stack.Allocate(3);
+    old[0].value = 41;
+    failArray = true;
+    assert(!Context::remember(stack, old[0]) && old[0].value == 41);
+    assert(Context::remember(stack, old[0]));
+    old[1].value = 11;
+    assert(Context::remember(stack, old[1]));
+    int calls = 0;
+    old[2].finalize = [&] { ++calls; };
+    assert(!Context::remember(stack, old[2]));
+    stack.Deallocate(3, old);
+    auto* active = stack.Allocate(3);
+    assert(active == old && calls == 1);
+    assert(active[0].value == 0 && Context::diagnostic(stack, active[0]) == 41);
+    active[1].Clear();
+    assert(Context::diagnostic(stack, active[1]) == 0);
+    auto* younger = stack.Allocate(66);
+    for(int i = 0; i < 66; ++i) {
+        younger[i].value = i + 1;
+        assert(Context::remember(stack, younger[i]));
+    }
+    assert(Context::diagnostic(stack, active[0]) == 0);
+    assert(Context::diagnostic(stack, younger[1]) == 0);
+    assert(Context::diagnostic(stack, younger[2]) == 3);
+    assert(Context::diagnostic(stack, younger[65]) == 66);
+    stack.ClearReturned();
+    younger[0].value = 87;
+    assert(Context::remember(stack, younger[0]));
+    assert(Context::diagnostic(stack, younger[65]) == 0);
+    assert(Context::diagnostic(stack, younger[0]) == 87);
+    stack.Deallocate(66, younger, false);
+    stack.Deallocate(3, active);
+    stack.Deallocate(10, root);
+    TJS::TJSVariantArrayStackCompactNow();
+    empty(stack);
+    assert(liveArrays == 0 && liveValues == 0);
+}
 void returnedRegisterFailure() {
     for(bool compact : {false, true}) {
         Stack stack(true);
@@ -324,9 +380,10 @@ int main() {
     allocationFailuresAndNoAllocateCompact();
     directLargeFrame();
     returnedGameRegisters();
+    reclaimedLocalPreviews();
     returnedRegisterFailure();
     suspendedOwnerOnAnotherThread();
     concurrentRegistryAndMetadata();
     assert(liveArrays == 0 && liveValues == 0 && liveTables == 0 && destructorCallbacks == 0);
-    std::cout << "PASS: 8 production variant-pool scenarios, including returned registers, throwing cleanup and concurrent registry\n";
+    std::cout << "PASS: 9 production variant-pool scenarios, including diagnostic locals, throwing cleanup and concurrent registry\n";
 }

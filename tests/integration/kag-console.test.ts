@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { headless, loadHeadlessRuntime } from '../helpers/headless.ts'
 import { consoleAnswer, consoleFiles, consoleGame } from '../helpers/kag-console.ts'
+import { chapterResults, compareChapterLog, kagErrorScene } from '../helpers/kag-error-scene.ts'
 
 const variant = process.env.KRKR_TEXT_VARIANT ?? 'asyncify'
 if (variant !== 'asyncify' && variant !== 'jspi') throw new Error('Unexpected VM')
@@ -9,6 +10,32 @@ const createRuntime = await loadHeadlessRuntime(variant)
 
 for (const binary of [false, true]) {
   const mode = variant + '/' + (binary ? 'bytecode' : 'source')
+  test(mode + ': both KAG error chapters resume and match the recorded Windows frames after compact',
+    { timeout: 90000 }, async t => {
+      const { files, source } = kagErrorScene(binary)
+      const { session } = await headless({ ...files, 'startup.tjs': source }, { createRuntime })
+      t.after(async () => {
+        await session.stop()
+        assert(Object.values(session.inspectOwnership()).every(count => count === 0))
+      })
+      await session.start()
+      const windowId = Number(await session.evaluate('episodeWindow.__windowId'))
+      for (const [index, expected] of chapterResults.entries()) {
+        await session.input({ type: 'down', windowId, x: 120, y: 64, button: 0, shift: 8, clicks: 0 })
+        await session.input({ type: 'up', windowId, x: 120, y: 64, button: 0, shift: 0, clicks: 1 })
+        await session.idle()
+        assert.equal(await session.evaluate('chapter'), String(index + 1))
+        assert.equal(await session.evaluate('report'), expected)
+        assert.equal(session.inspectOwnership().kagOperations, 0)
+        assert.equal(session.inspectOwnership().kagParsers, 0)
+      }
+      const saves = session.exportSaves()
+      if (binary) assert(saves.some(item => item.path === 'savedata/kag-controls.cjs'))
+      const log = saves.find(item => item.path === 'savedata/krkr.console.log')
+      assert(log)
+      compareChapterLog(log.bytes, binary)
+    })
+
   test(mode + ': nested KAG native errors report the suspended game call once and resume its catch', async () => {
     const { session } = await headless(consoleFiles(binary), { createRuntime })
     try {

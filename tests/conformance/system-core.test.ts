@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { headless } from '../helpers/headless.ts'
+import { classContextCases, classContextSource } from '../helpers/native-class-context.ts'
 import type { SessionDependencies } from '../../src/engine/session.ts'
 import type { WasmManifest } from '../../src/backends/script/tjs-wasm/module.ts'
 import { MemorySaveStore } from '../../src/engine/ports/saves.ts'
@@ -45,6 +46,20 @@ async function fixture(
 
 for (const binary of [false, true]) {
   const mode = binary ? 'bytecode' : 'source'
+
+  test(`global native classes keep their unbound receiver through aliases and explicit rebinding (${mode})`, async () => {
+    const { session } = await fixture(binary, classContextSource +
+      classContextCases.map(({ name }) => `var result${name}=classContextObserve(global.${name});`).join('\n'))
+    try {
+      for (const { name, expected } of classContextCases) assert.equal(await session.evaluate('result' + name), expected, name)
+      assert.equal(await session.evaluate('System.platformName'), 'Web')
+      assert.equal(await session.evaluate('Storages.extractStorageName("folder/chapter.ks")'), 'chapter.ks')
+      assert.equal(await session.evaluate('Debug.console===(Debug.console incontextof Debug.console)'), '1')
+    } finally {
+      await session.stop()
+      assert(Object.values(session.inspectOwnership()).every(count => count === 0))
+    }
+  })
 
   test(`System is a native nonconstructible class and rejected construction leaves it usable (${mode})`, async () => {
     const { session } = await fixture(

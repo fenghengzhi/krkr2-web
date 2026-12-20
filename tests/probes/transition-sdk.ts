@@ -19,6 +19,7 @@ import { layerDefaultFontCases, layerDefaultFontSource } from '../helpers/layer-
 import { textMetricCases, textMetricFiles, textMetricSource } from '../helpers/text-metric-cache.ts'
 import { mappedTextCases, mappedTextExpected, mappedTextFiles, mappedTextSource } from '../helpers/mapped-text.ts'
 import { titleCases, titleFont, titleSource } from '../helpers/title-shadow.ts'
+import { classContextCases, classContextSource } from '../helpers/native-class-context.ts'
 import { fontMappingHeightCases, fontMappingHeightFiles, fontMappingHeightSource } from '../helpers/font-mapping-height.ts'
 import { layerFocusCases, layerFocusSource } from '../helpers/layer-focus-result.ts'
 import { layerColorOpacityCases, layerColorOpacitySource } from '../helpers/layer-color-opacity.ts'
@@ -36,7 +37,7 @@ const files = { ...transitionOptionFiles(), ...textMetricFiles(), ...mappedTextF
 const cases = [...transitionOptionCases, ...layerGammaCases.map((row) => ({ id: row.id, expected: layerGammaExpected(row) })), ...layerOrderCases, ...thumbnailStretchCases, ...layerAlphaRows, ...sharedImageCases, ...spriteSamplingCases, ...layerInputBooleanCases, ...layerPaintCases, ...closedVideoColorCases, ...layerDefaultFontCases, ...textMetricCases,
   ...mappedTextCases.map((row) => ({ id: row.id, expected: mappedTextExpected(row) })), ...fontMappingHeightCases, ...layerFocusCases, ...layerColorOpacityCases, ...windowOptionCases,
   ...imageAdaptiveCases.map((row) => ({ id: row.id, expected: imageAdaptiveExpected(row) })), ...transitionEventCases, ...layerTransferCases,
-  ...videoArgumentCases, ...titleCases]
+  ...videoArgumentCases, ...titleCases, ...classContextCases]
 const save = (name: string, data: unknown) => writeFileSync(resolve(output, name), JSON.stringify(data, null, 2) + '\n')
 const observeLayer = ({ id }: { id: string }) =>
   `try{record("${id}|"+${layerObservation(id)});}catch(e){record("${id}|error:"+e.message);}`
@@ -110,6 +111,9 @@ if (process.argv[2] === 'prepare') {
     titleSource,
     ...titleCases.map(({ id, phase }) =>
       `try{record("${id}|"+titleObserve(${phase}));}catch(e){record("${id}|error:"+e.message);}`),
+    classContextSource,
+    ...classContextCases.map(({ id, name }) =>
+      `try{record("${id}|"+classContextObserve(global.${name}));}catch(e){record("${id}|error:"+e.message);}`),
     'record("done");System.exit();',
   ].join('\n'), 'utf16le')
   writeFileSync(resolve(game, 'startup.tjs'), startup)
@@ -132,6 +136,7 @@ if (process.argv[2] === 'prepare') {
     textMetricHelperSha256: sha(readFileSync('tests/helpers/text-metric-cache.ts')),
     mappedTextHelperSha256: sha(readFileSync('tests/helpers/mapped-text.ts')),
     titleHelperSha256: sha(readFileSync('tests/helpers/title-shadow.ts')),
+    classContextHelperSha256: sha(readFileSync('tests/helpers/native-class-context.ts')),
     fontMappingHeightHelperSha256: sha(readFileSync('tests/helpers/font-mapping-height.ts')),
     layerFocusHelperSha256: sha(readFileSync('tests/helpers/layer-focus-result.ts')),
     colorOpacityHelperSha256: sha(readFileSync('tests/helpers/layer-color-opacity.ts')),
@@ -176,6 +181,7 @@ if (process.argv[2] === 'prepare') {
     [resolve('tests/helpers/text-metric-cache.ts'), manifest?.textMetricHelperSha256],
     [resolve('tests/helpers/mapped-text.ts'), manifest?.mappedTextHelperSha256],
     [resolve('tests/helpers/title-shadow.ts'), manifest?.titleHelperSha256],
+    [resolve('tests/helpers/native-class-context.ts'), manifest?.classContextHelperSha256],
     [resolve('tests/helpers/font-mapping-height.ts'), manifest?.fontMappingHeightHelperSha256],
     [resolve('tests/helpers/layer-focus-result.ts'), manifest?.layerFocusHelperSha256],
     [resolve('tests/helpers/layer-color-opacity.ts'), manifest?.colorOpacityHelperSha256],
@@ -254,6 +260,8 @@ if (process.argv[2] === 'prepare') {
       scope: 'Authored 65-level TFT ink, stock Win32 full-opacity MMX colormap and scalar opacity/shadow controls; logical RGBA is compared independently of installed font outlines.' },
     titleShadow: { planned: titleCases.length,
       matched: results.filter(row => row.id.startsWith('title-shadow-') && row.matched).length },
+    classContext: { planned: classContextCases.length,
+      matched: results.filter(row => row.id.startsWith('class-context-') && row.matched).length },
     fontMappingHeight: { planned: fontMappingHeightCases.length,
       matched: results.filter((row) => fontMappingHeightCases.some(({ id }) => id === row.id) && row.matched).length },
     focusResults: { planned: layerFocusCases.length,

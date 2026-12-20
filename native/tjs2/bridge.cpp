@@ -465,7 +465,18 @@ Reply* dispatch_host(Vm* vm, const tjs_char* name, unsigned length, int count, t
             reply.reset(dispatch_host_raw(vm, name, length, count, args));
         }
         krkr_vm_check_cancellation();
-        if(reply) throwReplyError(*reply);
+        if(reply) {
+            try { throwReplyError(*reply); }
+            catch(const eTJSError& error) {
+                // Classify the failing operation, never its translated text.
+                // Keep ordinary host errors and cleanup failures distinct.
+                constexpr tjs_char console[] = u"Runtime.console";
+                if(length == sizeof(console) / sizeof(*console) - 1 &&
+                   std::equal(name, name + length, console))
+                    throw eTJSConsoleError(error.GetMessage());
+                throw;
+            }
+        }
     } catch(...) {
         auto primary = std::current_exception();
         cleanup.suppress();
@@ -2369,7 +2380,8 @@ API void krkr_value_set_class(Vm* vm, tTJSVariant* value, const tjs_char* prefix
     const bool system = id == 0 && ttstr(prefix) == u"System" && ttstr(className) == u"System";
     const bool storages = id == 0 && ttstr(prefix) == u"Storages" && ttstr(className) == u"Storages";
     krkr::NativeOwner<HostClass> object(new HostClass(className, system ? vm : nullptr, storages));
-    if(id == 0 && ttstr(prefix) == u"Clipboard" && ttstr(className) == u"Clipboard") {
+    const bool clipboard = id == 0 && ttstr(prefix) == u"Clipboard" && ttstr(className) == u"Clipboard";
+    if(clipboard) {
         object->RegisterNCM(u"hasFormat", new ClipboardHasFormat(vm), u"Clipboard", nitMethod, TJS_STATICMEMBER);
         object->RegisterNCM(u"asText", new ClipboardText(vm), u"Clipboard", nitProperty, TJS_STATICMEMBER);
     }
@@ -2389,7 +2401,11 @@ API void krkr_value_set_class(Vm* vm, tTJSVariant* value, const tjs_char* prefix
         object->RegisterNCM(u"searchCD", new StringLookupMethod(vm, u"Storages.searchCD"), u"Storages", nitMethod, TJS_STATICMEMBER);
         object->RegisterNCM(u"selectFile", new StorageSelectFile(vm), u"Storages", nitMethod, TJS_STATICMEMBER);
     }
-    *value = tTJSVariant(object.get(), object.get());
+    // ScriptMgnIntf registers global classes with a null ObjThis. In
+    // particular a member access must be able to supply its own receiver.
+    // The console/controller objects belong to Debug and stay bound.
+    if(system || storages || clipboard) *value = tTJSVariant(object.get());
+    else *value = tTJSVariant(object.get(), object.get());
 }
 // Private assembly exports: only the fixed System delegates may be installed,
 // once each, and only from live script function/property handles. Validation
