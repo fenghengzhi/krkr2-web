@@ -216,6 +216,57 @@ postMessage(observations);
   expect(result.remaining).toBe(0)
 })
 
+test('retiring the first dialogue font restores the next face in old and new Worker canvases', async ({ page }, info) => {
+  const result = await runWorker<{ rows: { phase: string; widths: number[] }[]; left: number }>(page, info, `
+const owner=new BrowserGraphics(), peer=new BrowserGraphics(), initial=fonts.size;
+const primary='krkr-temporary-dialogue', next='krkr-steady-dialogue';
+const a=new FontFace(primary,new Uint8Array(data.narrow)), b=new FontFace(next,new Uint8Array(data.wide));
+const rows=observations.rows=[];
+const sample=(backend,face)=>{
+ const spec={...font,face}, metrics=backend.measure('A',spec), raster=backend.text('A',20,0xffffff,spec);
+ return {metrics,box:[raster.left,raster.top,raster.width,raster.height],pixels:[...raster.data]};
+};
+const read=(phase,winner,retired)=>{
+ observations.phase=phase;
+ const fresh=new BrowserGraphics(), row={phase,widths:[],requested:[]};
+ rows.push(row);
+ try {
+  const reference=sample(peer,winner);
+  for(const backend of [peer,owner,fresh]){
+   const face=primary.toUpperCase()+','+next, actual=sample(backend,face), css=backend.font({...font,face});
+   row.widths.push(actual.metrics.width);row.requested.push(css);
+   check(css.toLowerCase().includes('"'+primary+'"')!==retired,'Stale CSS family in '+phase);
+   check(JSON.stringify(actual)===JSON.stringify(reference),'Stale dialogue glyph in '+phase);
+  }
+ } finally {fresh.dispose();}
+};
+try{
+ await Promise.all([a.load(),b.load()]);
+ fonts.add(b);fonts.add(a);
+ read('first',primary,false);
+ const revision=owner.glyphCacheRevision;
+ fonts.delete(a);
+ // The peer observes deletion first. A renderer with a warm cache and a new
+ // renderer with no previous selection must see the very same fallback.
+ read('unloaded',next,true);
+ check(owner.glyphCacheRevision>revision,'Owner did not invalidate its glyphs');
+ fonts.add(a);
+ read('restored',primary,false);
+ a.family=primary+'-renamed';
+ read('renamed',next,true);
+ fonts.delete(a);fonts.delete(b);
+ const generic=sample(peer,'sans-serif'), final=sample(owner,primary+','+next);
+ check(JSON.stringify(final)===JSON.stringify(generic),'Removed last font did not recover generic text');
+} finally {fonts.delete(a);fonts.delete(b);peer.dispose();owner.dispose();}
+observations.left=fonts.size-initial;
+postMessage(observations);
+`, { narrow: [...await readFile('tests/fixtures/font/narrow.ttf')], wide: [...await readFile('tests/fixtures/font/wide.ttf')] })
+  expect(result.rows.map(row => [row.phase, ...row.widths])).toEqual([
+    ['first', 10, 10, 10], ['unloaded', 18, 18, 18], ['restored', 10, 10, 10], ['renamed', 18, 18, 18],
+  ])
+  expect(result.left).toBe(0)
+})
+
 test('the Canvas font loader selects each collection member and releases its FontFace', async ({ page }, info) => {
   const bytes = await readFile('tests/fixtures/font-selection/collection.ttc')
   const widths = await runWorker<number[]>(page, info, `

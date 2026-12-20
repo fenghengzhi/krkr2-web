@@ -6,6 +6,7 @@ import type {
   WasmVariant,
 } from '../backends/script/tjs-wasm/module.ts'
 import { WorkerWindowSurfaces } from '../workers/window-surfaces.ts'
+import { afterCanvasUpdate } from '../workers/canvas-update.ts'
 import { BrowserGraphics } from '../backends/text/browser/graphics.ts'
 import { readScript, readText, writeText } from '../backends/files/text-codecs.ts'
 import { inflateImage, deflateImage } from '../backends/files/blob-source.ts'
@@ -73,6 +74,7 @@ export function createSession(request: InitializeRequest, project?: GameProject,
     windowGeometry: request.geometry ? new PortWindowGeometry(request.geometry, request.generation) : undefined,
     arguments: arguments_,
     yieldToHost: () => new Promise((resolve) => setTimeout(resolve, 0)),
+    afterVideoPresentation: afterCanvasUpdate,
     renderer: new WorkerWindowSurfaces(request.surfaces, request.generation, {
       onSoftwareRendering: () => event({ type: 'log', level: 'info', text: 'WebGL2 输出不可用，使用 Canvas 2D 软件绘制。' }),
     }),

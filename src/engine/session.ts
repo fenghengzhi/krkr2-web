@@ -330,6 +330,8 @@ export interface SessionDependencies {
   now: () => number
   wallNow?: () => number
   yieldToHost: () => Promise<void>
+  /** Let a submitted, stationary movie picture reach its window canvas. */
+  afterVideoPresentation?: (control: ExecutionControl) => Promise<void>
   schedule: (callback: () => void, delay: number) => () => void
   event: (event: EngineEvent) => void
 }
@@ -4971,6 +4973,29 @@ export class EngineSession {
     if (operation.startsWith('Transition.')) return this.transitions!.host(operation, args)
     if (operation.startsWith('Sound.') || operation.startsWith('PhaseVocoder.'))
       return { kind: 'value', value: await this.sounds!.host(operation, args, context) }
+    if (operation === 'Video.present') {
+      const empty: HostReply = { kind: 'value', value: undefined },
+        layers = this.videos!.takePicture(Number(args[0]), args[1])
+      if (this.preparingFrame || this.activity.state !== 'visible' || this.control.cancelled) return empty
+      const windows = new Set<number>()
+      for (const layer of layers) {
+        const id = this.layerWindow(layer)
+        if (id !== undefined && this.registeredWindow(id)?.state.visible) windows.add(id)
+      }
+      // This is still the original VM entry. Submit its composed pixels
+      // without reentering onPaint, consuming updates, or awaiting a round
+      // receipt that cannot finish until the current script has returned.
+      let submitted = false
+      for (const id of windows) {
+        this.present(id)
+        if (this.windowPresentedVersions.get(id) === this.frameWorkVersion) submitted = true
+      }
+      if (submitted && this.deps.afterVideoPresentation) {
+        await this.deps.afterVideoPresentation(this.control)
+        this.control.check()
+      }
+      return empty
+    }
     if (operation === 'Video.layer') {
       const layer = this.videoLayer(args[2])
       return { kind: 'value', value: await this.videos!.host(operation,

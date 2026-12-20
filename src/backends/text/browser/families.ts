@@ -30,10 +30,14 @@ export function isGenericFontFamily(name: string): boolean {
  * neither is a reproduction of MS PMincho's Japanese glyphs or exact metrics.
  * https://learn.microsoft.com/en-us/typography/font-list/ms-pmincho
  * https://github.com/liberationfonts/liberation-fonts */
-export function cssFontStack(name: string): string {
+export function cssFontStack(name: string, available?: (plain: string) => boolean): string {
   const faces = name.split(',').map(trimFamily), primary = minchoFamily(faces[0]!),
     fallback = primary === 'proportional'
-      ? '"Times New Roman","Liberation Serif","Times",serif'
-      : primary === 'fixed' ? 'serif' : 'sans-serif'
-  return faces.flatMap(fontFamilyNames).map(cssFontFamily).join(',') + ',' + fallback
+      ? ['Times New Roman', 'Liberation Serif', 'Times', 'serif']
+      : [primary === 'fixed' ? 'serif' : 'sans-serif']
+  const candidates = faces.flatMap(fontFamilyNames).concat(fallback)
+  return candidates.filter(family => {
+    const plain = family.replace(/^@/, '')
+    return !available || isGenericFontFamily(plain) || available(plain)
+  }).map(cssFontFamily).join(',')
 }

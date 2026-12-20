@@ -70,11 +70,16 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
       converted = { bytes: mp4.length, sha256: createHash('sha256').update(mp4).digest('hex'), color }
       expect(color).toEqual({ type: 'nclx', primaries: 1, transfer: 1, matrix: 6, fullRange: false })
       if (tag === 'avc1') expect(movieAvcConfiguration(mp4)).toEqual(movieAvcConfiguration(bytes))
-      for (const [action, frame, phase] of [[0, 0, 0], [1, 25, 0], [2, 50, 1], [3, 80, 2]] as const) {
+      const route = [[0, 0, 0], [1, 25, 0], [2, 50, 1], [3, 80, 2]] as const
+      const steps = tag === 'XVID' ? [...route, route[1], route[2]] : route
+      const clicks = new Map<number, number>()
+      for (const [action, frame, phase] of steps) {
         if (action) {
           const point = await pointerPixel(canvas, action * 50 + 24, 84)
           await page.mouse.click(point.x, point.y)
-          await expect(page.getByText(`legacy-action:0:${action}:pause`, { exact: true })).toBeVisible()
+          const index = clicks.get(action) ?? 0, log = page.getByText(`legacy-action:0:${action}:pause`, { exact: true })
+          await expect(index ? log.nth(index) : log).toBeVisible()
+          clicks.set(action, index + 1)
         }
         const value = await canvas.evaluate(node => {
           const video = document.querySelector<HTMLVideoElement>('video[data-video-id]')!
@@ -86,7 +91,7 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
         let picture = 0
         for (const [i, time] of source.normalizedVideoTimes.entries()) if (time <= frame / 25 + 1e-6) picture = i
         if (group === 'avi-adpcm' || group === 'mpeg2-xvid' || group === 'quicktime') expect(picture).toBe(frame)
-        images.push({ frame, picture, media: value.media, layers: value.paint })
+        images.push({ frame, picture, media: value.media, layers: value.paint, production: value.production })
         const offset = (32 * 96 + 48) * 4, center = value.media.pixels.slice(offset, offset + 4),
           decoded = source.checks.find(check => check.frame === picture)!.color
         samples.push({ frame, picture, pts: source.normalizedVideoTimes[picture], time: value.media.position,

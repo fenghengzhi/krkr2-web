@@ -44,6 +44,7 @@ interface Video {
   version: number
   prepareToken: number
   layers: ({ id: number; owner: ScriptWeakObject } | null)[]
+  pendingPicture?: { token: bigint; bindings: Video['layers'] }
 }
 interface Callback {
   name: string
@@ -82,6 +83,7 @@ export class VideoService {
   private closes = new Set<Promise<void>>()
   private closeErrors: unknown[] = []
   private nextPrepare = 1
+  private nextPicture = 1n
   private callbackDispatcher?: ScriptObject
   private frameDispatcher?: ScriptObject
   constructor(
@@ -146,6 +148,7 @@ export class VideoService {
   }
   private cancelEvents(video: Video): void {
     video.version++
+    video.pendingPicture = undefined
     for (const cancel of video.sourceCancels) cancel()
     video.sourceCancels.clear()
     this.cancelQueued(video)
@@ -314,10 +317,20 @@ export class VideoService {
       ? [{ name: 'onFrameUpdate', args: [BigInt(event.callbackFrame ?? event.snapshot.frame)] }]
       : []
   }
-  private pixels(video: Video, event: VideoEvent): void {
-    if (event.type !== 'frame' || !event.pixels || video.snapshot.mode !== 1) return
+  private pixels(video: Video, event: VideoEvent): boolean {
+    if (event.type !== 'frame' || !event.pixels || video.snapshot.mode !== 1) return false
     const ids = new Set(video.layers.flatMap((layer) => (layer ? [layer.id] : [])))
     for (const id of ids) this.frame(id, event.pixels)
+    return ids.size !== 0
+  }
+  /** A synchronous command can run arbitrary TJS callbacks before returning.
+   * Only the latest picture and its unchanged weak bindings may publish. */
+  takePicture(id: number, token: ScriptValue): number[] {
+    const video = this.videos.get(id), pending = video?.pendingPicture
+    if (!video || !pending || pending.token !== token) return []
+    video.pendingPicture = undefined
+    if (this.cancelled || video.detached || !video.ready || video.snapshot.status === 'play') return []
+    return pending.bindings.flatMap((binding, i) => binding && video.layers[i] === binding ? [binding.id] : [])
   }
   private async receive(event: VideoEvent): Promise<void> {
     let lease: ScriptObject | undefined
@@ -502,12 +515,16 @@ export class VideoService {
       const value = input[i]
       return Number(BigInt.asIntN(32, typeof value === 'bigint' ? value : BigInt(number(i))))
     }
+    let picture = 0n
     const apply = async (command: VideoCommand, check?: () => void) => {
       const result = await this.videoCommand(video, command)
       check?.()
       if (result.snapshot) video.snapshot = result.snapshot
       for (const event of result.events) {
-        this.pixels(video, event)
+        if (this.pixels(video, event) && video.snapshot.status !== 'play') {
+          picture = this.nextPicture++
+          video.pendingPicture = { token: picture, bindings: [...video.layers] }
+        }
         callbacks.push(...this.callbacks(event))
       }
     }
@@ -527,7 +544,7 @@ export class VideoService {
       // Most game frames have no pending cue. Callback commands update this
       // snapshot before returning, so only a due cue needs a host roundtrip.
       if (video.snapshot.periodEventFrame < 0 || video.snapshot.periodEventPast || frame < video.snapshot.periodEventFrame)
-        return scriptRecord({ value, callbacks: scriptList([]) })
+        return scriptRecord({ value, picture, callbacks: scriptList([]) })
       if (video.ready) await apply({ op: 'periodTake', ...identity(), frame })
       else {
         // Close in onFrameUpdate retains the object's cue, just as the stock
@@ -632,7 +649,7 @@ export class VideoService {
       // The TJS binding has already performed its numeric conversion. Native
       // setters return before talking to or validating an absent media graph.
       if (!video.ready && graphSettings.has(property))
-        return scriptRecord({ value, callbacks: scriptList([]) })
+        return scriptRecord({ value, picture, callbacks: scriptList([]) })
       // VideoOvlIntf takes 32-bit frame numbers, modes and RGB fields even
       // when the script supplies an int64. Position keeps its 64-bit clock.
       const setting = property === 'audioVolume' || property === 'audioBalance' || property === 'periodEventFrame' ||
@@ -659,13 +676,13 @@ export class VideoService {
       } else {
         const state = { ...video.snapshot }
         if (property === 'mode') {
-          if (video.ready) return scriptRecord({ value, callbacks: scriptList([]) })
+          if (video.ready) return scriptRecord({ value, picture, callbacks: scriptList([]) })
           if (![0, 1, 2, 3].includes(setting)) throw new Error('Invalid video mode')
           state.mode = setting as VideoSettings['mode']
         } else if (property === 'loop') state.loop = !!setting
         else if (property === 'playRate') {
           // Fixed dsmovie SetPlayRate only calls SetRate for a positive value.
-          if (setting <= 0) return scriptRecord({ value, callbacks: scriptList([]) })
+          if (setting <= 0) return scriptRecord({ value, picture, callbacks: scriptList([]) })
           if (setting > 16) throw new Error('Video playback rate exceeds the supported maximum of 16')
           state.playRate = setting
         } else if (property === 'audioVolume')
@@ -708,7 +725,7 @@ export class VideoService {
       }
     } else throw new Error(`Unsupported VideoOverlay method: ${method}`)
     return scriptRecord({
-      value,
+      value, picture,
       callbacks: scriptList(
         callbacks.map((item) => scriptList([item.name, scriptList(item.args)])),
       ),

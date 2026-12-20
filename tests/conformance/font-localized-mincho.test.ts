@@ -48,3 +48,15 @@ test('trusted system and packaged Mincho names satisfy the same candidate withou
   } finally { fonts.dispose() }
   assert.deepEqual(released.sort(), ['file-1', 'file-1', 'file-2', 'file-3'])
 })
+
+test('retired Canvas names skip just that spelling and preserve the requested fallback order', () => {
+  const missing = new Set(['ms pmincho', 'times', 'drop', 'serif'])
+  const active = (name: string) => !missing.has(name.toLowerCase())
+  assert.equal(cssFontStack('@MS PMincho,Drop,Other', active),
+    '"ＭＳ Ｐ明朝","Other","Times New Roman","Liberation Serif",serif')
+  assert.equal(cssFontStack(' @dRoP ,Replacement, @drop', active), '"Replacement",sans-serif')
+  assert.equal(cssFontStack('Drop', active), 'sans-serif')
+  assert.equal(cssFontStack('Drop,serif', active), 'serif,sans-serif')
+  assert.equal(cssFontStack('Drop Caps,Drop', active), '"Drop Caps",sans-serif')
+  assert.equal(cssFontStack('MS PMincho', () => false), 'serif')
+})

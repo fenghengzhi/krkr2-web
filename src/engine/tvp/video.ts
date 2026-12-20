@@ -11,7 +11,12 @@ class VideoOverlay {
   }
   function finalize(){}
   function __videoDispatch(events,immediate=false){if(events.count)__host("Video.dispatchCallbacks",this,events,immediate);}
-  function __videoRun(method,args){var result=__host("Video.call",__videoId,method,args);__videoDispatch(result.callbacks,true);return result.value;}
+  function __videoRun(method,args){
+    var id=__videoId,result=__host("Video.call",id,method,args);
+    __videoDispatch(result.callbacks,true);
+    if(result.picture)global.__host("Video.present",id,result.picture);
+    return result.value;
+  }
   function open(args*){
     if(args.count<1){__videoRun("prepareOpen",[]);return;}
     // Native checks arity and converts ttstr before Open enters its Close.

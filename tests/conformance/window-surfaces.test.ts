@@ -3,6 +3,8 @@ import assert from 'node:assert/strict'
 import { SoftwareWindowPool } from '../../src/backends/render/software-window-pool.ts'
 import { BrowserWindowSurfaces } from '../../src/player/window-surfaces.ts'
 import { WorkerWindowSurfaces } from '../../src/workers/window-surfaces.ts'
+import { afterCanvasUpdate } from '../../src/workers/canvas-update.ts'
+import { ExecutionControl } from '../../src/engine/scheduler/control.ts'
 import type { FrameLayer, FrameProjection, Renderer, RendererStatus } from '../../src/engine/ports/graphics.ts'
 import type {
   WindowSurfaceIdentity,
@@ -11,6 +13,47 @@ import type {
 } from '../../src/protocol/surfaces.ts'
 
 type SurfaceMessage = WindowSurfaceRequest | WindowSurfaceReply
+
+test('a stationary video picture yields beyond the Worker animation callback', async () => {
+  const control = new ExecutionControl(), cancelled: number[] = []
+  let fire!: () => void, resumed = false
+  const work = afterCanvasUpdate(control, {
+    requestAnimationFrame(callback) { fire = callback; return 12 },
+    cancelAnimationFrame(id) { cancelled.push(id) },
+  }).then(() => { resumed = true })
+  fire()
+  await Promise.resolve()
+  await Promise.resolve()
+  assert.equal(resumed, false, 'the script must not resume inside the same rendering opportunity')
+  await work
+  assert(resumed)
+  control.cancel()
+  assert.deepEqual(cancelled, [])
+})
+
+test('cancellation and a missing or stalled Worker refresh release all picture waiters', async () => {
+  for (const mode of ['cancel', 'stalled', 'unsupported', 'absent']) {
+    const control = new ExecutionControl(), cancelled: number[] = []
+    let fire: (() => void) | undefined
+    const work = afterCanvasUpdate(control, mode === 'absent' ? {} : {
+      requestAnimationFrame(callback) {
+        if (mode === 'unsupported') throw new Error('No window owner')
+        fire = callback
+        return 0
+      },
+      cancelAnimationFrame(id) { cancelled.push(id) },
+    })
+    if (mode === 'cancel') {
+      control.cancel()
+      assert.deepEqual(cancelled, [0], 'cancel must synchronously withdraw a pending refresh')
+    }
+    await work
+    fire?.()
+    control.cancel()
+    assert.deepEqual(cancelled, mode === 'stalled' || mode === 'cancel' ? [0] : [])
+    assert.throws(() => afterCanvasUpdate(control, {}), /Execution cancelled/)
+  }
+})
 
 class FakePort {
   readonly listeners = new Set<(event: MessageEvent<unknown>) => void>()

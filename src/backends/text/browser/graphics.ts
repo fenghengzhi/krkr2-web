@@ -22,11 +22,52 @@ type VerticalCell = { upright: boolean; advance: number; ruleBaseline: number }
 const descriptors = ['status', 'family', 'weight', 'style', 'stretch', 'unicodeRange', 'featureSettings',
   'variationSettings', 'ascentOverride', 'descentOverride', 'lineGapOverride', 'sizeAdjust'] as const
 type CanvasFace = FontFace & Partial<Record<typeof descriptors[number], string>>
-type FaceSnapshot = { face: CanvasFace; values: (string | undefined)[] }
+type FaceSnapshot = { face: WeakRef<CanvasFace>; values: (string | undefined)[] }
 const browserFonts = () => (globalThis as unknown as { fonts?: FontFaceSet }).fonts
 // The font set and Canvas font selection caches belong to the Worker. A
 // second renderer, including one created after disposal, shares that scope.
 let fileSequence = 0, setSequence = 0
+
+interface CanvasFonts {
+  faces: FaceSnapshot[]
+  loaded: Set<string>
+  retired: Set<string>
+  suffix: string
+}
+const fontSets = new WeakMap<FontFaceSet, CanvasFonts>()
+
+/** Worker Canvas can still resolve a removed FontFace by name in a fresh
+ * context. Keep the observation shared across renderers, without holding a
+ * removed font or its bytes alive. A live same-name face always wins. */
+function observeFonts(fonts: FontFaceSet): CanvasFonts | undefined {
+  const previous = fontSets.get(fonts)
+  if (!fonts.size && !previous?.faces.length) return previous
+  let changed = fonts.size !== previous?.faces.length, index = 0
+  if (!changed) fonts.forEach((face: CanvasFace) => {
+    const saved = previous!.faces[index++]
+    if (saved?.face.deref() !== face || descriptors.some((key, i) => saved.values[i] !== face[key])) changed = true
+  })
+  if (!changed) return previous
+  const faces: FaceSnapshot[] = [], loaded = new Set<string>(), retired = new Set(previous?.retired)
+  fonts.forEach((face: CanvasFace) => {
+    faces.push({ face: new WeakRef(face), values: descriptors.map(key => face[key]) })
+    if (face.status === 'loaded') {
+      const family = face.family.replace(/^(['"])(.*)\1$/, '$2').toLowerCase()
+      loaded.add(family)
+      retired.delete(family)
+    }
+  })
+  for (const family of previous?.loaded ?? []) {
+    if (loaded.has(family) || family.length > 512) continue
+    retired.add(family)
+    if (retired.size > 256) retired.delete(retired.values().next().value!)
+  }
+  let name: string
+  do { name = 'krkr-canvas-set-' + ++setSequence } while (loaded.has(name) || retired.has(name))
+  const current = { faces, loaded, retired, suffix: ',' + JSON.stringify(name) }
+  fontSets.set(fonts, current)
+  return current
+}
 
 interface LocalQuery {
   result: Promise<boolean>
@@ -35,15 +76,15 @@ interface LocalQuery {
 
 // Keep a stalled platform promise independent of the session and its
 // caches. local() checks an actual family without installing it in fonts.
-function localFamily(plain: string): Promise<boolean> {
+function localFamily(plain: string): Promise<string | undefined> {
   const aliases = fontFamilyNames(plain)
   return new Promise(resolve => {
     let remaining = aliases.length
-    const missing = () => { if (!--remaining) resolve(false) }
+    const missing = () => { if (!--remaining) resolve(undefined) }
     for (const family of aliases) {
       try {
         const face = new FontFace('krkr-system-presence', `local(${JSON.stringify(family)})`)
-        void face.load().then(() => resolve(true), missing)
+        void face.load().then(() => resolve(family), missing)
       } catch { missing() }
     }
   })
@@ -60,10 +101,8 @@ export class BrowserGraphics implements GraphicsDecoder {
     this.syncCanvasFonts()
     return this.rasterRevision
   }
-  private canvasFaces: FaceSnapshot[] = []
-  // Plain names for discovery, quoted names for the generated CSS list.
-  private readonly loadedFamilies = new Map<string, string>()
-  private canvasSuffix = ''
+  private canvasFonts?: CanvasFonts
+  private readonly confirmedLocals = new Set<string>()
   private staleContexts = false
   private measurement = new OffscreenCanvas(1, 1).getContext('2d')!
   private readonly cellMetrics = new Map<string, CanvasMetrics>()
@@ -83,35 +122,14 @@ export class BrowserGraphics implements GraphicsDecoder {
     this.cellMetrics.clear()
   }
   private syncCanvasFonts(fonts = browserFonts()): void {
-    if (!fonts || this.disposed || (!fonts.size && !this.canvasFaces.length)) return
-    // A repeated CSS font string can keep an already resolved fallback on
-    // the 2D context, even after a fresh measureText. Match the ordered
-    // faces as well as the count, including a same-family replacement.
-    let changed = fonts.size !== this.canvasFaces.length, index = 0
-    if (!changed) fonts.forEach((face: CanvasFace) => {
-      const saved = this.canvasFaces[index++]
-      if (!saved || saved.face !== face || descriptors.some((key, i) => saved.values[i] !== face[key])) changed = true
-    })
-    if (!changed) return
-    this.canvasFaces = []
-    this.loadedFamilies.clear()
-    fonts.forEach((face: CanvasFace) => {
-      this.canvasFaces.push({ face, values: descriptors.map(key => face[key]) })
-      if (face.status === 'loaded') {
-        const family = face.family.replace(/^(['"])(.*)\1$/, '$2').toLowerCase()
-        this.loadedFamilies.set(family, JSON.stringify(family))
-      }
-    })
-    // Some Workers reuse a resolved family list across fresh 2D contexts.
-    // Give lists using a registered face a distinct last, unregistered name
-    // after the generic fallback. A removed family resumes its normal list.
-    this.canvasSuffix = ''
-    if (this.loadedFamilies.size) {
-      let name: string
-      do { name = 'krkr-canvas-set-' + ++setSequence } while (this.loadedFamilies.has(name))
-      this.canvasSuffix = ',' + JSON.stringify(name)
-    }
-    this.hasExternalFaces = this.canvasFaces.some(({ face }) => !this.browserFaces.has(face))
+    if (!fonts || this.disposed) return
+    const current = observeFonts(fonts)
+    if (current === this.canvasFonts) return
+    this.canvasFonts = current
+    this.hasExternalFaces = current?.faces.some(({ face }) => {
+      const live = face.deref()
+      return live && !this.browserFaces.has(live)
+    }) ?? false
     this.faceRevision++
     this.invalidateRaster()
     this.staleContexts = true
@@ -128,7 +146,7 @@ export class BrowserGraphics implements GraphicsDecoder {
     const plain = name.replace(/^@/, '')
     if (isGenericFontFamily(plain) || this.nativeFaces.has(name)) return Promise.resolve(true)
     this.syncCanvasFonts()
-    if (fontFamilyNames(plain).some(family => this.loadedFamilies.has(family.toLowerCase()))) return Promise.resolve(true)
+    if (fontFamilyNames(plain).some(family => this.canvasFonts?.loaded.has(family.toLowerCase()))) return Promise.resolve(true)
     const known = this.systemFaces.get(plain)
     if (known) {
       this.systemFaces.delete(plain)
@@ -151,17 +169,32 @@ export class BrowserGraphics implements GraphicsDecoder {
   }
   private probeSystemFamily(plain: string, remaining: number, search: SystemFontSearch): LocalQuery {
     let timer: ReturnType<typeof setTimeout>, cancel: () => void
-    const result = new Promise<boolean>((resolve, reject) => {
+    const result = new Promise<string | undefined>((resolve, reject) => {
       cancel = () => reject(new Error('Font backend is disposed'))
       this.systemLookups.add(cancel)
       timer = setTimeout(() => {
         search.deadline = 0
         query.expired = true
         this.retrySystem = true
-        resolve(false)
+        resolve(undefined)
         this.onSystemFontTimeout?.()
       }, remaining)
       void localFamily(plain).then(resolve, reject)
+    }).then(family => {
+      if (family === undefined || this.disposed) return false
+      const key = family.toLowerCase()
+      if (!this.confirmedLocals.has(key) && key.length <= 512) {
+        this.confirmedLocals.add(key)
+        const evicted = this.confirmedLocals.size > 256 ? this.confirmedLocals.values().next().value : undefined
+        if (evicted !== undefined) this.confirmedLocals.delete(evicted)
+        const retired = this.canvasFonts?.retired
+        if (retired && (retired.has(key) || (evicted !== undefined && retired.has(evicted)))) {
+          this.faceRevision++
+          this.invalidateRaster()
+          this.staleContexts = true
+        }
+      }
+      return true
     }).finally(() => {
       clearTimeout(timer)
       this.systemLookups.delete(cancel)
@@ -262,17 +295,21 @@ export class BrowserGraphics implements GraphicsDecoder {
     }
   }
   private font(spec: FontSpec): string {
-    let stack = cssFontStack(spec.face)
-    if (this.canvasSuffix) {
-      const lower = stack.toLowerCase()
-      for (const family of this.loadedFamilies.values()) {
-        if (lower.includes(family)) {
-          stack += this.canvasSuffix
-          break
-        }
+    const fonts = this.canvasFonts
+    let registered = false
+    const stack = cssFontStack(spec.face, fonts && (family => {
+      const key = family.toLowerCase()
+      if (fonts.loaded.has(key)) registered = true
+      if (fonts.retired.has(key)) {
+        // A FontFace can temporarily shadow an installed platform family.
+        // Only an independent local() match can restore that spelling.
+        if (!this.confirmedLocals.has(key)) return false
+        registered = true
       }
-    }
-    return `${spec.italic ? 'italic ' : ''}${spec.bold ? 'bold ' : ''}${Math.abs(spec.height)}px ${stack}`
+      return true
+    }))
+    const suffix = registered ? fonts!.suffix : ''
+    return `${spec.italic ? 'italic ' : ''}${spec.bold ? 'bold ' : ''}${Math.abs(spec.height)}px ${stack}${suffix}`
   }
   private cellKey(text: string, font: FontSpec): string | undefined {
     const height = Math.abs(font.height), fonts = browserFonts()
@@ -456,9 +493,8 @@ export class BrowserGraphics implements GraphicsDecoder {
     if (this.disposed) return
     this.disposed = true
     this.invalidateRaster()
-    this.canvasFaces = []
-    this.loadedFamilies.clear()
-    this.canvasSuffix = ''
+    this.canvasFonts = undefined
+    this.confirmedLocals.clear()
     for (const cancel of this.systemLookups) cancel()
     this.systemFaces.clear()
     for (const face of this.nativeFaces.values()) face.dispose()

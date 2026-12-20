@@ -119,6 +119,69 @@ function assertRetired(f: Awaited<ReturnType<typeof fixture>>, id: number): void
 for (const binary of [false, true]) {
   const mode = binary ? 'bytecode' : 'source'
 
+  test(`${mode}: a paused seek publishes its final bound layers after callbacks and before the next statement`, async () => {
+    const renderer = new CheckpointRenderer(), gate = videoGate()
+    let refreshes = 0, pending: Promise<string> | undefined
+    const f = await videoFixture(binary, definitions + String.raw`
+var other=new Window();other.visible=true;other.setInnerSize(1,1);
+var otherLayer=new Layer(other,null);otherLayer.setSize(1,1);
+var unrelated=new Window();unrelated.visible=true;unrelated.setInnerSize(1,1);
+var idleLayer=new Layer(unrelated,null);idleLayer.setSize(1,1);
+var action="";
+function commandFrame(frame){
+  Debug.message("callback:"+frame);
+  if(global.action=="nest" && frame==1)global.movie.frame=2;
+  if(global.action=="close")global.movie.close();
+  if(global.action=="unbind"){global.movie.layer1=null;global.movie.layer2=null;}
+}
+function seekPicture(behavior){
+  global.action=behavior;movie.frame=1;Debug.message("return:"+behavior);
+}
+`, { renderer, afterVideoPresentation: async () => { refreshes++; await gate.wait() } })
+    const command = f.video.command.bind(f.video)
+    f.video.command = async request => {
+      const result = await command(request), snapshot = result.snapshot
+      if (request.op !== 'seek' || !snapshot) return result
+      const data = snapshot.frame === 1 ? [255, 0, 0, 255] : [0, 255, 0, 255]
+      return { ...result, events: [{ type: 'frame' as const, id: request.id, epoch: request.epoch, snapshot,
+        pixels: { width: 1, height: 1, data: new Uint8Array(data) } }] }
+    }
+    try {
+      await f.execute('makeCheckpointMovie();movie.pause();movie.layer2=otherLayer;movie.onFrameUpdate=commandFrame incontextof movie;')
+      const windows = renderer.opened.slice(0, 2)
+      assert.equal(renderer.opened.length, 3)
+      const start = renderer.attempts.length
+      pending = f.execute('seekPicture("plain");')
+      await Promise.race([gate.entered, pending.then(() => { throw new Error('Seek returned without submitting its picture') })])
+      await hostTurn()
+      assert.deepEqual(f.logs, ['callback:1'])
+      const attempts = renderer.attempts.slice(start)
+      assert.deepEqual(attempts.map(attempt => attempt.windowId), windows)
+      assert(attempts.every(attempt => attempt.accepted && hasVideoPixels(attempt)))
+      gate.release()
+      await pending
+      assert.deepEqual(f.logs, ['callback:1', 'return:plain'])
+      assert.equal(refreshes, 1)
+      await f.execute('seekPicture("nest");')
+      assert.equal(refreshes, 2, 'A nested seek retires the outer picture')
+      assert.deepEqual(f.logs.slice(-3), ['callback:1', 'callback:2', 'return:nest'])
+      assert.equal(await f.session.evaluate('videoLayer.getMainPixel(0,0)+","+otherLayer.getMainPixel(0,0)'), '65280,65280')
+      await f.execute('seekPicture("unbind");')
+      assert.equal(refreshes, 2, 'A detached pair has no window to refresh')
+      renderer.blocked.add(windows[0]!)
+      await f.execute('movie.layer1=videoLayer;seekPicture("blocked");')
+      assert.equal(refreshes, 2, 'A failed surface is not an accepted presentation')
+      renderer.blocked.clear()
+      await f.execute('seekPicture("close");')
+      assert.equal(refreshes, 2, 'Closing inside the callback retires the pending picture')
+      assert.equal(f.video.movies.size, 0)
+    } finally {
+      gate.release()
+      await pending?.catch(() => {})
+      await f.session.stop()
+    }
+  })
+
   test(`${mode}: a completed video callback waits for its actual Window frame presentation`, async () => {
     const f = await fixture(binary)
     let delivery: ReturnType<typeof track> | undefined
