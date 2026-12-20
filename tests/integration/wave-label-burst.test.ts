@@ -78,6 +78,7 @@ for (const binary of [false, true]) for (const direct of [false, true])
   { timeout: 60000 }, async t => {
     const count = 256, first = soundGate(), replacing = soundGate()
     let recording = false, fast = 0, entered = 0, cleanups = 0, labels = 0
+    const beforeCalls: unknown[] = [], afterCalls: unknown[][] = []
     const f = await soundFixture(binary, `
 class Music extends WaveSoundBuffer {
  function Music(){super.WaveSoundBuffer(null);}
@@ -107,7 +108,10 @@ function musicMenu(){
           if (operation === 'Session.windowUpdateCheckpoint') recording = false
           if (recording && operation === 'Checkpoint.enter') entered++
           if (recording && operation === 'Checkpoint.cleanup') cleanups++
+          if (recording && operation === 'Session.eventCheckpoint') afterCalls.push([...args])
           const reply = await handler(operation, args, context)
+          if (recording && operation === 'System.eventNext')
+            beforeCalls.push(reply.kind === 'invoke' ? reply.args[1] : 'missing native checkpoint')
           if (operation === 'System.eventCall' && reply.kind === 'invoke' && reply.member === 'onLabel') {
             labels++
             if (labels === 1) await first.wait()
@@ -147,9 +151,16 @@ function musicMenu(){
       first.release()
       await untilEntered(clicks, replacing)
       t.diagnostic(JSON.stringify({ variant, binary, direct, count, fast, entered, cleanups, labels,
-        msUntilOpen: performance.now() - start }))
+        beforeCalls: beforeCalls.length, afterCalls: afterCalls.length, msUntilOpen: performance.now() - start }))
       assert(!settled)
       assert.equal(labels, count)
+      // Recording starts at the first callback and stops before the tail.
+      // The last checkpoint must still return zero to end the native loop.
+      assert(beforeCalls.length >= count)
+      assert.equal(beforeCalls.at(-1), 0n)
+      assert(beforeCalls.slice(0, -1).every(value => value === 1n))
+      assert.equal(afterCalls.length, beforeCalls.length)
+      assert(afterCalls.every(args => args.length === 1 && typeof args[0] === 'bigint'))
       assert.equal(cleanups, 0, 'Later input cannot require a cleanup for each earlier label')
       assert(fast + entered >= count)
       if (direct) assert(fast >= count)

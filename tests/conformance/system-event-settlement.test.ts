@@ -314,6 +314,82 @@ test('source cancellation detaches its batch before hooks post or cancel more wo
   assert.deepEqual(h.settlements.at(-1), { id: 13, outcome: { kind: 'delivered' }, round })
 })
 
+test('large mixed queues retain native continuations and per-source order across disabled delivery', async t => {
+  const h = setup()
+  t.after(h.cleanup)
+  h.events.setDisabled(true)
+  const songs = Array.from({ length: 9 }, () => ({}))
+  const rows = Array.from({ length: 16384 }, (_, i) => ({
+    id: i + 100,
+    source: songs[i % songs.length],
+    priority: ([2, 1, 3, 0] as const)[i % 4],
+    internal: i % 13 === 0,
+  }))
+  for (const row of rows) h.enqueue(row.id, row)
+  const retired = songs[0]
+  h.events.cancelSource(retired)
+  assert.deepEqual(h.settlements.map(item => item.id), rows.filter(row => row.source === retired).map(row => row.id))
+  assert(h.settlements.every(item => item.outcome.kind === 'dropped' && item.round === undefined))
+  const remaining = rows.filter(row => row.source !== retired)
+  function drain(round: number, internal: boolean) {
+    const ids: number[] = []
+    while (h.take(round)) {
+      const call = h.host('Call', round)
+      if (call.kind !== 'invoke') throw new Error('Missing callback')
+      ids.push(call.callback.id)
+      h.host('Done', round)
+    }
+    assert.deepEqual(ids, remaining.filter(row => row.internal === internal)
+      .sort((a, b) => a.priority - b.priority).map(row => row.id))
+    h.host('End', round)
+  }
+  drain(h.begin(), true)
+  assert.equal(h.events.hasDispatchableWork(), false)
+  drain(roundToken(h.events.setDisabled(false)), false)
+  assert.equal(h.events.hasDispatchableWork(), false)
+  assert.equal(h.settlements.length, rows.length)
+  assert.equal(new Set(h.settlements.map(row => row.id)).size, rows.length)
+})
+
+test('cancelling a queued or active song cannot unlink another voice or a new song from the same source', async t => {
+  const h = setup(), song = {}, voice = {}
+  t.after(h.cleanup)
+  h.enqueue(10, { source: song })
+  h.enqueue(11, { source: voice })
+  h.enqueue(12, { source: song, internal: true, onSettled() {
+    h.enqueue(16, { source: song, internal: true })
+  } })
+  h.enqueue(13, { source: voice, internal: true })
+  h.enqueue(14, { source: song })
+  const outer = h.begin()
+  assert(h.take(outer))
+  h.events.cancelSource(song)
+  h.enqueue(15, { source: voice, priority: 1 })
+  const finish = (token: number, id: number) => {
+    const reply = h.host('Call', token)
+    assert.equal(reply.kind === 'invoke' && reply.callback.id, id)
+    h.host('Done', token)
+  }
+  finish(outer, 10)
+  assert(h.take(outer))
+  finish(outer, 11)
+  assert(h.take(outer))
+  finish(outer, 13)
+  // Priorities already passed and the new song's later sequence wait for a
+  // new round, including when the new song is an internal continuation.
+  assert(!h.take(outer))
+  h.host('End', outer)
+  const next = h.begin()
+  assert(h.take(next))
+  finish(next, 15)
+  assert(h.take(next))
+  finish(next, 16)
+  assert(!h.take(next))
+  h.host('End', next)
+  assert.deepEqual(h.settlements.map(row => row.id), [12, 14, 10, 11, 13, 15, 16])
+  assert.equal(h.events.hasDispatchableWork(), false)
+})
+
 test('all invalid jobs skipped by one eventNext publish settlement against the same round', async (t) => {
   const h = setup()
   t.after(h.cleanup)

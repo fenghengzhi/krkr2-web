@@ -242,5 +242,12 @@ if (process.argv[2] === 'prepare') {
     results.every((r) => r.matched) && dictionary.length === releaseCases.length * 2 &&
     dictionary.every(row => row.matched) && !cleanup.length
   publish(complete)
+  console.log('::' + (complete ? 'notice' : 'error') + ' title=KAG SDK comparison::' + JSON.stringify({
+    nativeComplete: native.complete, webCases: results.length, casesMatched: results.filter(row => row.matched).length,
+    journals: traces.length, rawMatched: traces.filter(row => row.rawMatched).length,
+    unmatched: traces.filter(row => !row.matched).map(row => [row.mode, row.id]),
+    handlers: webHandlers.filter(row => row.matched).length, dictionary: dictionary.filter(row => row.matched).length,
+    cleanupErrors: cleanup.length, failures: failures.length,
+  }).replaceAll('%', '%25'))
   assert(complete, 'KAG SDK and Web behavior differed')
 } else throw new Error('Expected prepare, native or web')

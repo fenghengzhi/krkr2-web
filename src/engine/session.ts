@@ -4881,17 +4881,15 @@ export class EngineSession {
         }
         return { kind: 'value', value: undefined }
       }
-      if (operation === 'Session.eventCheckpoint' && Number(args[1]))
-        for (const id of this.settledRounds.get(round) ?? []) {
-          const receipt = this.eventReceipts.get(id)
-          if (receipt) receipt.epilogueDone = true
-        }
-      return this.beginCheckpoint(
-        round,
-        operation === 'Session.windowUpdateCheckpoint',
-        operation === 'Session.windowUpdateCheckpoint' && !!Number(args[1]),
-        true,
-      )
+      if (operation === 'Session.windowUpdateCheckpoint') {
+        const paint = this.systemEvents!.host('System.eventWindowUpdate', args)
+        return this.beginCheckpoint(round, true, paint.kind === 'value' && paint.value === 1n, true)
+      }
+      for (const id of this.settledRounds.get(round) ?? []) {
+        const receipt = this.eventReceipts.get(id)
+        if (receipt) receipt.epilogueDone = true
+      }
+      return this.beginCheckpoint(round, false, false, true)
     }
     if (
       operation.startsWith('Debug.') &&
@@ -4995,7 +4993,6 @@ export class EngineSession {
         'System.eventFailed',
         'System.eventInvalid',
         'System.eventEnd',
-        'System.eventWindowUpdate',
       ].includes(operation)
     ) {
       if (operation === 'System.eventNext' && this.deps.now() >= this.eventYieldAt) {
@@ -5004,7 +5001,18 @@ export class EngineSession {
         this.control.check()
         this.eventYieldAt = this.deps.now() + 8
       }
-      return this.systemEvents!.host(operation, args)
+      const reply = this.systemEvents!.host(operation, args)
+      if (operation === 'System.eventNext' && reply.kind === 'value') {
+        // Reading the queue can itself retire invalid jobs. Keep the native
+        // release barrier before eventCall without suspending a second time
+        // just to ask for it. Do not mark the previous epilogue complete here.
+        const checkpoint = this.beginCheckpoint(Number(args[0]), false, false, true)
+        if (checkpoint.kind === 'invoke') {
+          checkpoint.args.push(reply.value)
+          return checkpoint
+        }
+      }
+      return reply
     }
     const number = (i: number) => {
       const value = args[i]

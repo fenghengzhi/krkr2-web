@@ -29,10 +29,9 @@ function __krkrMakeSystemEventPump(application,report){
   }
   try{
     while(true){
+      // The native checkpoint returns Next's result after retiring any
+      // invalid jobs, even if the queue has just been exhausted.
       var available=global.__host("System.eventNext",token);
-      // Next can settle several invalid jobs before returning a live current,
-      // or zero. Retire those receipts before entering another callback.
-      global.__host("Session.eventCheckpoint",token,0);
       if(!available)break;
       var failed=false;
       try{
@@ -46,12 +45,12 @@ function __krkrMakeSystemEventPump(application,report){
       }
       // A failed callback is not finished until its exception handler returns.
       // This checkpoint releases resources; it never performs window updates.
-      global.__host("Session.eventCheckpoint",token,1);
+      global.__host("Session.eventCheckpoint",token);
       if(failed)break;
     }
     // Even an explicitly skipped update phase completes an ordinary receipt's
     // tail obligation. A video frame still requires its own successful present.
-    global.__host("Session.windowUpdateCheckpoint",token,global.__host("System.eventWindowUpdate",token));
+    global.__host("Session.windowUpdateCheckpoint",token);
   }catch(error){
     var abortedMessage="System event round aborted";
     try{abortedMessage=typeof error=="Object" && error!==null && error.message!==void ? string(error.message) : string(error);}catch(ignored){}

@@ -1644,6 +1644,8 @@ jobs:
         if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
         run: |
           node --import tsx --test --test-concurrency=2 --test-reporter=tap \
+            tests/conformance/system-event-settlement.test.ts tests/conformance/system-events-modal.test.ts \
+            tests/conformance/phase-event-blocks.test.ts \
             tests/integration/wave-label-burst.test.ts tests/integration/wave-speaker-mask.test.ts \
             tests/integration/sound-lifetime.test.ts tests/integration/session-checkpoints.test.ts \
             tests/integration/video-checkpoints.test.ts tests/conformance/legacy-video-port.test.ts \
@@ -2118,6 +2120,56 @@ jobs:
             out/ci/results.log
           retention-days: 90
 
+  native-webkit-tabs:
+    name: System WKWebView / Wave tabs and JSPI
+    if: ${{ !inputs.node-only && !inputs.runtime-only }}
+    needs: build
+    runs-on: xcode-27
+    timeout-minutes: 20
+    env:
+      KRKR_REQUIRE_NATIVE_JSPI: '1'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/prepare-tests
+      # This fixture runs the system WKWebView through Swift, without a
+      # Playwright browser connection that would keep a hidden tab active.
+      - name: Verify source and bytecode playback on the system WebKit
+        run: |
+          { sw_vers; xcodebuild -version; } | tee out/ci/native-webkit-version.log
+          npx playwright test tests/browser/wave-focus.spec.ts --project=webkit --workers=1 \
+            --grep "shipped background volume" --reporter=list 2>&1 | tee out/ci/native-webkit-tabs.log
+      - name: Require all six tab reports and actual JSPI in the Worker
+        if: ${{ !cancelled() }}
+        run: |
+          node --input-type=module <<'JS'
+          import { readFileSync } from 'node:fs'
+          import assert from 'node:assert/strict'
+          for (const backend of ['auto', 'asyncify', 'jspi']) for (const mode of ['source', 'bytecode']) {
+            const row = JSON.parse(readFileSync('out/ci/wave-tabs-' + backend + '-' + mode + '.json', 'utf8'))
+            assert.equal(row.commit, process.env.GITHUB_SHA)
+            assert.equal(row.run, process.env.GITHUB_RUN_ID)
+            assert.equal(row.attempt, process.env.GITHUB_RUN_ATTEMPT)
+            assert.equal(row.backend, backend)
+            assert.equal(row.binary, mode === 'bytecode')
+            assert.equal(row.report.workerJspi, true)
+            assert.equal(row.report.actualBackend, backend === 'auto' ? 'jspi' : backend)
+            assert.equal(row.report.switches.length, 4)
+            assert.equal(row.observations.length, 7)
+            assert.equal(row.report.liveSessions, 0)
+            assert.deepEqual(row.report.errors, [])
+          }
+          JS
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        if: always()
+        with:
+          name: native-webkit-wave-tabs
+          path: |
+            out/ci/
+            test-results/
+          retention-days: 90
+
   native-activity:
     name: Chromium trusted lifecycle
     if: ${{ !inputs.node-only && !inputs.runtime-only }}
@@ -2213,7 +2265,7 @@ jobs:
   tests:
     name: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[application tests]') && 'Application and compatibility tests' || 'All tests' }}
     if: ${{ always() && !inputs.node-only && !inputs.runtime-only }}
-    needs: [build, tools-types, udf-metadata-disc, windows-media9-originals, cutscene-conversion, wave-speaker-reference, legacy-fixture-result, deflate64-fixture-result, long-vorbis-fixture-result, cdda-aiff-fixture-result, game-loading-and-playback, node, browser, native-activity, runtime, compatibility, identity-allocations, cursor-reference, window-move-reference, window-geometry-reference, termination-reference, variant-stack-reference, lifetime-runtime-reference, menu-lifetime-runtime-reference, activity-wrapper-runtime-reference, png-kernel, png-lowbit, png-reference, png-stream-comparison, png-palette-comparison, jpeg-fixtures, jpeg-kernel, jpeg-reference, jpeg-comparison, legacy-media-kernel, eri-reference, original-sound-wine, kag-bookmarks, native-save-transfer, native-player-config, original-disc-search]
+    needs: [build, tools-types, udf-metadata-disc, windows-media9-originals, cutscene-conversion, wave-speaker-reference, legacy-fixture-result, deflate64-fixture-result, long-vorbis-fixture-result, cdda-aiff-fixture-result, game-loading-and-playback, node, browser, native-activity, native-webkit-tabs, runtime, compatibility, identity-allocations, cursor-reference, window-move-reference, window-geometry-reference, termination-reference, variant-stack-reference, lifetime-runtime-reference, menu-lifetime-runtime-reference, activity-wrapper-runtime-reference, png-kernel, png-lowbit, png-reference, png-stream-comparison, png-palette-comparison, jpeg-fixtures, jpeg-kernel, jpeg-reference, jpeg-comparison, legacy-media-kernel, eri-reference, original-sound-wine, kag-bookmarks, native-save-transfer, native-player-config, original-disc-search]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:

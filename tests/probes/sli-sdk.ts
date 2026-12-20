@@ -234,5 +234,16 @@ if (process.argv[2] === 'prepare') {
     host: wine ? 'Ubuntu / Wine 32-bit / PulseAudio' : 'Windows / DirectSound',
     processState: sdk.state ?? 'unreported', exitCode: sdk.exitCode ?? null, processReportError,
     wavePositionScope: 'Default ordinary sound mode: float coordinates, pan capability lifecycle and script errors. Device-dependent open/play failures remain failed observations, not spatial-rendering evidence or passing skips.' })
+  // Keep the exact observations in the artifact. The public job annotation
+  // only needs fixture identifiers, counts and the observation status.
+  const report = JSON.stringify({
+    host: wine ? 'wine-pulse' : 'windows', commitMatches: sdk.commit === manifest.commit,
+    processObserved: sdk.state === 'observed', exitCode: sdk.exitCode ?? null,
+    started: lines[0] === 'start', finished: lines.at(-1) === 'done', lines: lines.length,
+    matched: results.filter(row => row.matched).length, planned: results.length,
+    pausedSeek: pausedSeek.state,
+    differences: results.filter(row => !row.matched).map(({ id, state }) => [id, state]),
+  })
+  console.log('::' + (complete ? 'notice' : 'error') + ' title=Original SLI and WAVE::' + report.replaceAll('%', '%25'))
   assert(complete, 'SLI file or label dictionary observations differed')
 } else throw new Error('Expected prepare or compare')

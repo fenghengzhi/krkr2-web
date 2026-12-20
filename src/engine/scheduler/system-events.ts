@@ -33,6 +33,8 @@ export interface EventOptions {
   onSettled?: (outcome: EventOutcome, roundToken?: number) => void
 }
 interface EventJob {
+  previous?: EventJob
+  next?: EventJob
   source?: object
   internal?: boolean
   sequence: number
@@ -49,6 +51,87 @@ interface EventJob {
   taken: boolean
   settled: boolean
 }
+interface PriorityQueue {
+  first?: EventJob
+  last?: EventJob
+  firstInternal?: EventJob
+}
+
+// A short Wave loop can post hundreds of labels per second. Do not move the
+// rest of that backlog on each take, or scan it for every new input packet.
+// The sets keep admission order for teardown, including across priorities.
+class PendingEvents {
+  private readonly all = new Set<EventJob>()
+  private readonly sources = new Map<object, Set<EventJob>>()
+  private readonly groups: PriorityQueue[] = [{}, {}, {}, {}]
+
+  get size() { return this.all.size }
+  get hasInternal() { return this.groups.some(group => group.firstInternal !== undefined) }
+  get onlyInput() { return !this.groups[0].first && !this.groups[2].first && !this.groups[3].first }
+
+  add(job: EventJob): void {
+    const group = this.groups[job.priority]
+    job.previous = group.last
+    if (group.last) group.last.next = job
+    else group.first = job
+    group.last = job
+    if (job.internal) group.firstInternal ??= job
+    this.all.add(job)
+    if (job.source) {
+      let entries = this.sources.get(job.source)
+      if (!entries) {
+        entries = new Set()
+        this.sources.set(job.source, entries)
+      }
+      entries.add(job)
+    }
+  }
+
+  private detach(job: EventJob): void {
+    const group = this.groups[job.priority]
+    if (job.previous) job.previous.next = job.next
+    else group.first = job.next
+    if (job.next) job.next.previous = job.previous
+    else group.last = job.previous
+    if (group.firstInternal === job) {
+      // While script events are disabled native continuations still run, in
+      // their original order. Never consume a script job to reach one.
+      let next = job.next
+      while (next && !next.internal) next = next.next
+      group.firstInternal = next
+    }
+    job.previous = job.next = undefined
+    this.all.delete(job)
+    if (job.source) {
+      const entries = this.sources.get(job.source)!
+      entries.delete(job)
+      if (!entries.size) this.sources.delete(job.source)
+    }
+  }
+
+  take(priority: number, internalOnly: boolean, cutoff: number): EventJob | undefined {
+    const group = this.groups[priority]
+    const job = internalOnly ? group.firstInternal : group.first
+    // Sequences are monotonic within a priority. They reset only with
+    // input jobs left, and input is always eligible regardless of cutoff.
+    if (!job || (priority !== 1 && job.sequence > cutoff)) return
+    this.detach(job)
+    return job
+  }
+
+  private remove(entries: Set<EventJob> | undefined): EventJob[] {
+    // Detach the entire selection before any settlement hook can post a
+    // replacement or cancel a different source.
+    if (!entries) return []
+    const jobs = [...entries]
+    for (const job of jobs) this.detach(job)
+    return jobs
+  }
+
+  cancel(source: object) { return this.remove(this.sources.get(source)) }
+  drain() { return this.remove(this.all) }
+}
+
 interface ContinuousEntry {
   key: string
   callback?: ScriptObject
@@ -80,8 +163,7 @@ export class SystemEvents {
   private exclusivePosted = false
   private token = 0
   private queued = false
-  private jobs: EventJob[] = []
-  private pendingInternal = 0
+  private readonly jobs = new PendingEvents()
   private rounds = new Map<number, Round>()
   private pump?: ScriptObject
   private entries: ContinuousEntry[] = []
@@ -125,10 +207,10 @@ export class SystemEvents {
   /** Readiness for a fresh nested round, without taking jobs or invoking user predicates. */
   hasDispatchableWork(): boolean {
     if (this.disposed || this.paused || !this.pump) return false
-    if (this.disabled) return this.pendingInternal > 0
+    if (this.disabled) return this.jobs.hasInternal
     // Invalid jobs still need a round to settle them. A pending continuous tick
     // cannot reenter the continuous delivery that owns an outer callback.
-    return this.jobs.length > 0 || (this.continuousPending && !this.continuousProcessing)
+    return this.jobs.size > 0 || (this.continuousPending && !this.continuousProcessing)
   }
 
   /** Return a continuation for the existing TJS pump; never enter the VM from JavaScript. */
@@ -209,7 +291,7 @@ export class SystemEvents {
    * before a synchronous enqueue, or release on cancellation. */
   reserveAdmission(): () => void {
     if (this.disposed) throw new ExecutionCancelled()
-    if (this.jobs.length + this.admissionReservations.size >= 65536)
+    if (this.jobs.size + this.admissionReservations.size >= 65536)
       throw new Error('Event queue budget exceeded')
     const token = {}
     this.admissionReservations.add(token)
@@ -235,7 +317,7 @@ export class SystemEvents {
       if (source && replace) this.cancelSource(source)
       // A replacement's settlement hook may have stopped the scheduler.
       if (this.disposed) throw new ExecutionCancelled()
-      if (this.jobs.length + this.admissionReservations.size >= 65536) throw new Error('Event queue budget exceeded')
+      if (this.jobs.size + this.admissionReservations.size >= 65536) throw new Error('Event queue budget exceeded')
     }
     let resolve!: () => void, reject!: (error: unknown) => void
     const completion = new Promise<void>((yes, no) => {
@@ -260,17 +342,14 @@ export class SystemEvents {
       this.settle(job, { kind: 'dropped', reason: 'disabled' })
       return { status: 'discarded', completion }
     }
-    this.jobs.push(job)
-    if (internal) this.pendingInternal++
+    this.jobs.add(job)
     if (priority === 0 && (!internal || !this.disabled)) this.exclusivePosted = true
     this.notifyPending()
     this.kick()
     return { status: 'accepted', completion }
   }
   cancelSource(source: object): void {
-    const removed = this.jobs.filter((job) => job.source === source)
-    this.jobs = this.jobs.filter((job) => job.source !== source)
-    for (const job of removed) if (job.internal) this.pendingInternal--
+    const removed = this.jobs.cancel(source)
     for (const job of removed) this.settle(job, { kind: 'dropped', reason: 'source' })
     this.notifyPending()
   }
@@ -278,9 +357,7 @@ export class SystemEvents {
   private abortDispatch(error: unknown): void {
     if (this.disposed) return
     this.disabled = true
-    const jobs = this.jobs
-    this.jobs = []
-    this.pendingInternal = 0
+    const jobs = this.jobs.drain()
     for (const round of this.rounds.values()) {
       if (round.current) jobs.push(round.current)
       round.current = undefined
@@ -317,7 +394,7 @@ export class SystemEvents {
       })
   }
   private begin(): HostReply {
-    if (this.disposed || this.paused || !this.pump || (this.disabled && !this.pendingInternal)) return empty()
+    if (this.disposed || this.paused || !this.pump || (this.disabled && !this.jobs.hasInternal)) return empty()
     if (this.rounds.size >= 64) throw new Error('System event nesting limit exceeded')
     const token = ++this.token
     // Native TVP keeps a global cutoff: a nested delivery advances the cutoff
@@ -360,12 +437,8 @@ export class SystemEvents {
       if (!internalOnly && this.exclusivePosted) return
     }
     while (round.group <= 3) {
-      const index = this.jobs.findIndex(
-        (job) =>
-          (!internalOnly || job.internal) && job.priority === round.group &&
-          (job.priority === 1 || job.sequence <= (round.internalCutoff ?? this.cutoff)),
-      )
-      if (index < 0) {
+      const job = this.jobs.take(round.group, internalOnly, round.internalCutoff ?? this.cutoff)
+      if (!job) {
         // Exclusive and normal queues finish their eligible group before the
         // native dispatcher checks a newly posted exclusive event.
         if (!internalOnly && (round.group === 0 || round.group === 2) && this.exclusivePosted) return
@@ -377,8 +450,6 @@ export class SystemEvents {
         }
         continue
       }
-      const job = this.jobs.splice(index, 1)[0]!
-      if (job.internal) this.pendingInternal--
       job.roundToken = token
       round.current = job
       let valid: boolean
@@ -548,7 +619,7 @@ export class SystemEvents {
       this.rounds.delete(token)
       if (round.ownsContinuous) this.continuousProcessing = false
       if (job) this.settle(job, { kind: 'aborted', error: new Error('System event round aborted') })
-      if (round.internalCutoff === undefined && !this.jobs.some((job) => job.priority !== 1)) this.sequence = 0
+      if (round.internalCutoff === undefined && this.jobs.onlyInput) this.sequence = 0
       this.notifyPending()
       if (!this.rounds.size) {
         this.armContinuous()
@@ -663,14 +734,12 @@ export class SystemEvents {
   dispose(): void {
     if (this.disposed) return
     this.disposed = true
-    this.pendingInternal = 0
     this.externalContinuous = false
     this.externalRemovalPending = false
     this.admissionReservations.clear()
     this.cancelWake?.()
     this.cancelWake = undefined
-    const jobs = this.jobs
-    this.jobs = []
+    const jobs = this.jobs.drain()
     for (const round of this.rounds.values()) {
       if (round.current) jobs.push(round.current)
       round.current = undefined

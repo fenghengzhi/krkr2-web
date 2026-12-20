@@ -7,15 +7,16 @@ function __krkrCheckpointCommit(id) {
 function __krkrCheckpointPublish(id) {
   if(__host("Checkpoint.publish",id))__host("Checkpoint.fence",id,2);
 }
-function __krkrCheckpointPump(id) {
+function __krkrCheckpointPump(id,available=void) {
   try {
-    if(!__host("Checkpoint.enter",id))return;
+    if(!__host("Checkpoint.enter",id))return available;
     __host("Checkpoint.ownership",id);
     __host("Checkpoint.paint",id);
     __host("Checkpoint.afterPaint",id);
     __host("Checkpoint.ownership",id);
     __host("Checkpoint.cleanup",id);
     __host("Checkpoint.fence",id,1);
+    return available;
   } catch(error) {
     var message="Native checkpoint failed";
     try{message=typeof error=="Object" && error!==null && error.message!==void ? string(error.message) : string(error);}catch(ignored){}

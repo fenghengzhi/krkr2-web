@@ -14,9 +14,22 @@ const root = globalThis as FocusWindow & {
   mozInnerScreenY?: number
 }
 const token = location.hash.slice(1), prefix = '/wave-tab/' + token + '/',
-  errors: string[] = [], stages: string[] = [], sessions = new Set<Worker>()
+  errors: string[] = [], stages: string[] = [], sessions = new Set<Worker>(), switches: unknown[] = []
 let sessionCount = 0, transitions = ''
+let workerJspi: boolean | undefined, actualBackend: string | undefined
 const NativeWorker = Worker
+async function checkWorkerJspi() {
+  const probe = new NativeWorker(prefix + 'capabilities.js', { type: 'module' })
+  try {
+    return await new Promise<boolean>((resolve, reject) => {
+      probe.onmessage = event => {
+        if (typeof event.data !== 'boolean') reject(new Error('Invalid native Worker feature report'))
+        else resolve(event.data)
+      }
+      probe.onerror = () => reject(new Error('Native Worker feature check failed'))
+    })
+  } finally { probe.terminate() }
+}
 window.Worker = class extends NativeWorker {
   constructor(url: URL | string, options?: WorkerOptions) {
     super(url, options)
@@ -29,6 +42,7 @@ window.Worker = class extends NativeWorker {
 }
 
 const state = () => ({
+  workerJspi, actualBackend, switches,
   focused: document.hasFocus(), hidden: document.hidden, errors, stages, sessionCount,
   liveSessions: sessions.size, status: document.getElementById('status')?.textContent,
   commands: root.__focusCommands, events: root.__focusEvents, dropped: root.__focusDropped,
@@ -99,20 +113,36 @@ async function openNotes() {
   let opened = false
   button.addEventListener('click', event => {
     if (!event.isTrusted) return
-    notes = window.open('about:blank', '_blank')
+    notes = window.open(prefix + 'notes.html', '_blank')
     if (!notes) return
-    notes.document.title = 'Reading notes'
-    notes.document.body?.append('Reading notes')
+    notes.focus()
     opened = true
   }, { once: true })
   try {
     await click(button)
     await waitFor('trusted notes tab open', () => opened)
+    await waitFor('visible notes document', () =>
+      !!notes && !notes.closed && notes.location.pathname === prefix + 'notes.html' &&
+      notes.document.readyState === 'complete' && !notes.document.hidden && notes.document.hasFocus())
   } finally { button.remove() }
 }
 
 async function switchTab(background: boolean) {
   const eventIndex = root.__focusEvents!.length, commandIndex = root.__focusCommands!.length
+  const inspect = () => ({ at: performance.now(), focused: document.hasFocus(), hidden: document.hidden,
+    target: document.activeElement?.id, notes: notes && !notes.closed
+      ? { path: notes.location.pathname, focused: notes.document.hasFocus(), hidden: notes.document.hidden }
+      : undefined })
+  const before = inspect()
+  try {
+    await changeTab(background, eventIndex, commandIndex)
+  } finally {
+    switches.push({ background, before, after: inspect(), events: root.__focusEvents!.slice(eventIndex),
+      commands: root.__focusCommands!.slice(commandIndex).map(row => ({ ...row })) })
+  }
+}
+
+async function changeTab(background: boolean, eventIndex: number, commandIndex: number) {
   if (root.webkit?.messageHandlers?.tabs) await native(background ? 'notes' : 'story')
   else if (background) await openNotes()
   else {
@@ -145,8 +175,9 @@ async function run() {
   document.title = 'KrkrWave' + token
   await native('ready')
   await waitFor('foreground', () => document.hasFocus() && !document.hidden)
-  if (new URL(location.href).searchParams.get('backend') === 'jspi' && !('Suspending' in WebAssembly))
-    throw new Error('JSPI unavailable in the native tab host')
+  workerJspi = await checkWorkerJspi()
+  const requested = new URL(location.href).searchParams.get('backend')
+  if (requested === 'jspi' && !workerJspi) return
   const files = new DataTransfer()
   for (const name of ['Focus.exe', 'Focus.cf', 'data.xp3']) {
     const response = await fetch(prefix + name)
@@ -160,6 +191,11 @@ async function run() {
   input.files = files.files
   input.dispatchEvent(new Event('change', { bubbles: true }))
   await marker('focus-ready:0:deactive:25')
+  const expected = requested === 'auto' ? (workerJspi ? 'jspi' : 'asyncify') : requested
+  await waitFor('release backend ' + expected, () => {
+    actualBackend = el('runtime-info').textContent?.split(' · ')[0].toLowerCase()
+    return actualBackend === expected
+  })
   await evaluate('focusMonitor()', 'game://./Focus.exe')
   const enable = el<HTMLButtonElement>('sound-enable')
   if (!enable.disabled) await click(enable)

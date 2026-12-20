@@ -1,6 +1,7 @@
 import { expect, type Frame, type Page, type TestInfo } from '@playwright/test'
 import { readFile } from 'node:fs/promises'
 import { createHash } from 'node:crypto'
+import { PhaseEventBlocks } from './phase-event-blocks.ts'
 import type { AudioResult, MixerCommand } from '../../src/engine/ports/audio.ts'
 import { observeMixerInPage, openCaptureInPage, captureModule, confirmVoiceClosedInPage, readPositionInPage,
   beginCaptureInPage, endCaptureInPage, closeCaptureInPage, type PhaseWindow, type CapturedPhaseAudio } from './phase-capture-page.ts'
@@ -57,35 +58,21 @@ export async function observeNativePhaseMixer(page: Page) {
   await page.addInitScript(observeMixerInPage)
 }
 
-/** The two-millisecond music loop can emit thousands of labels while the
- * test driver is processing a prior recording. Transfer complete blocks
- * between captures, then reunite them with the next gap by absolute offset.
- * This opt-in collector is for one capture tap in one page. */
-export async function collectPhaseGaps(page: Page) {
-  type Events = CapturedPhaseAudio['events']
-  const chunks = new Map<number, Events>(), transfers: { start: number; end: number }[] = []
-  await page.exposeFunction('__phaseWriteGap', (start: number, events: Events) => {
-    if (!Number.isSafeInteger(start) || start < (transfers.at(-1)?.end ?? 0) || events.length !== 256 ||
-        chunks.size >= 256) throw new Error('Invalid or unconsumed phase event transfer')
-    chunks.set(start, events)
-    transfers.push({ start, end: start + events.length })
-  })
+/** Opt-in for one capture tap in one page. Keep all messages, including
+ * those arriving while the browser is transferring an earlier recording. */
+export async function collectPhaseEvents(page: Page) {
+  const blocks = new PhaseEventBlocks()
+  await page.exposeFunction('__phaseWriteEvents', (offset: number, events: CapturedPhaseAudio['events']) =>
+    blocks.accept(offset, events))
   return {
-    transfers,
-    async end() {
-      const result = await endPhaseCapture(page), range = result.eventRange!
-      const prefix: Events = [], remaining = result.gapEvents!
-      let offset = range.gapStart
-      while (offset < range.start - remaining.length) {
-        const chunk = chunks.get(offset)
-        if (!chunk) throw new Error('Missing phase event transfer at ' + offset)
-        chunks.delete(offset)
-        prefix.push(...chunk)
-        offset += chunk.length
-      }
-      if (offset + remaining.length !== range.start) throw new Error('Overlapping phase event ranges')
-      result.gapEvents = prefix.concat(remaining)
-      return result
+    transfers: blocks.transfers,
+    async end() { return blocks.complete(await endPhaseCapture(page)) },
+    async inspect() {
+      return page.evaluate(() => {
+        const state = (globalThis as PhaseWindow).__phaseCapture
+        const stream = state?.eventTransfer
+        return { peak: stream?.peak, queued: stream?.queued, error: stream?.error, suffix: state?.events.length }
+      })
     },
   }
 }

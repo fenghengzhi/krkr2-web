@@ -306,5 +306,9 @@ const summary = {
 await writeFile(resolve(directory, 'current-inventory.json'), JSON.stringify(summary, null, 2) + '\n')
 const markdown = `Compatibility ${browser}: ${counts.passed}/32 passed, ${counts.failed} failed, ${counts.unreported} unreported. Full matrix inventory: 96 cases (including 6 original KAG help and 6 cursor cases; 12 existing save cases also require ERI image bookmark restoration).\n`
 console.log(markdown.trim())
+console.log('::' + (summary.passing ? 'notice' : 'error') + ' title=Compatibility inventory::' +
+  JSON.stringify({ browser, counts, evidenceErrors: evidenceErrors.length,
+    incomplete: results.filter(row => row.status !== 'passed').map(({ series, key, status }) => [series, key, status]),
+  }).replaceAll('%', '%25'))
 if (process.env.GITHUB_STEP_SUMMARY) await appendFile(process.env.GITHUB_STEP_SUMMARY, markdown)
 if (!summary.passing) process.exitCode = 1

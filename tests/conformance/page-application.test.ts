@@ -1,5 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { getEventListeners } from 'node:events'
 import { PageApplicationMonitor } from '../../src/player/page-application.ts'
 import type { ApplicationActivation } from '../../src/engine/ports/application.ts'
 
@@ -7,7 +8,7 @@ function fixture(focused = true) {
   const oldWindow = Object.getOwnPropertyDescriptor(globalThis, 'window'),
     oldDocument = Object.getOwnPropertyDescriptor(globalThis, 'document'),
     window = new EventTarget(), document = Object.assign(new EventTarget(), {
-      visibilityState: 'visible', hasFocus: () => focused,
+      visibilityState: 'visible', hasFocus: () => focused, activeElement: {},
     }), values: ApplicationActivation[] = []
   Object.defineProperty(globalThis, 'window', { configurable: true, value: window })
   Object.defineProperty(globalThis, 'document', { configurable: true, value: document })
@@ -18,6 +19,71 @@ function fixture(focused = true) {
     if (oldDocument) Object.defineProperty(globalThis, 'document', oldDocument); else Reflect.deleteProperty(globalThis, 'document')
   } }
 }
+
+// Model the instant the host calls a listener separately from the later
+// focus read. Real browser trust and audio are checked by wave-focus.spec.
+function notifyDocument(f: ReturnType<typeof fixture>, type: string, target = f.document.activeElement) {
+  const listeners = getEventListeners(f.document, type)
+  assert.equal(listeners.length, 1)
+  listeners[0]({ type, target, isTrusted: true })
+}
+const turn = () => new Promise<void>(resolve => setTimeout(resolve, 0))
+
+for (const type of ['focusin', 'visibilitychange', 'pageshow', 'resume']) {
+  test(type + ' recovers a focus read that settles after returning to the game', async () => {
+    const f = fixture(false)
+    try {
+      if (type === 'pageshow') {
+        f.window.dispatchEvent(new Event('pagehide'))
+        getEventListeners(f.window, type)[0]({ type, isTrusted: true, target: f.window })
+      } else {
+        if (type === 'resume') f.document.dispatchEvent(new Event('freeze'))
+        notifyDocument(f, type)
+      }
+      assert.deepEqual(f.values, [{ sequence: 1, active: false }])
+      f.focused(true)
+      await turn()
+      assert.equal(f.values.at(-1)?.active, true)
+      f.window.dispatchEvent(new Event('focus'))
+      assert.deepEqual(f.values, [{ sequence: 1, active: false }, { sequence: 2, active: true }])
+    } finally { f.close() }
+  })
+}
+
+test('pending focus recovery cannot outlive the focus owner, a later blur, page freeze or close', async () => {
+  for (const action of ['blur', 'pagehide', 'freeze', 'hidden', 'owner', 'close', 'unfocused']) {
+    const f = fixture(false)
+    try {
+      notifyDocument(f, 'focusin')
+      f.focused(action !== 'unfocused')
+      if (action === 'blur' || action === 'pagehide') f.window.dispatchEvent(new Event(action))
+      if (action === 'freeze') f.document.dispatchEvent(new Event('freeze'))
+      if (action === 'hidden') f.document.visibilityState = 'hidden'
+      if (action === 'owner') f.document.activeElement = {}
+      if (action === 'close') f.monitor.close()
+      await turn()
+      assert.deepEqual(f.values, [{ sequence: 1, active: false }], action)
+    } finally { f.close() }
+  }
+})
+
+test('a game canvas can confirm a missed return only with real input in a visible, focused document', () => {
+  for (const type of ['pointerdown', 'keydown']) {
+    const f = fixture(false)
+    try {
+      notifyDocument(f, type)
+      f.focused(true)
+      f.document.dispatchEvent(new Event(type))
+      f.document.visibilityState = 'hidden'
+      notifyDocument(f, type)
+      assert.deepEqual(f.values, [{ sequence: 1, active: false }])
+      f.document.visibilityState = 'visible'
+      notifyDocument(f, type, {})
+      notifyDocument(f, type, {})
+      assert.deepEqual(f.values, [{ sequence: 1, active: false }, { sequence: 2, active: true }])
+    } finally { f.close() }
+  }
+})
 test('application observation filters descendant blur and deduplicates visibility/focus transitions independently of controls', () => {
   const f = fixture()
   try {

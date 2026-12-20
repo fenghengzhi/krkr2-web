@@ -144,6 +144,16 @@ export async function runNativeWaveTabs(info: TestInfo, project: string, backend
       response.writeHead(200, { 'Content-Type': 'text/javascript' }).end(script)
       return
     }
+    if (path === prefix + 'capabilities.js') {
+      response.writeHead(200, { 'Content-Type': 'text/javascript' })
+        .end('postMessage("Suspending" in WebAssembly && "promising" in WebAssembly)')
+      return
+    }
+    if (path === prefix + 'notes.html') {
+      response.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' })
+        .end('<!doctype html><title>Reading notes</title><main>Reading notes</main>')
+      return
+    }
     const file = files.find(file => path === prefix + file.name)
     if (file) {
       response.writeHead(200, { 'Content-Type': file.mimeType }).end(file.buffer)
@@ -173,6 +183,7 @@ export async function runNativeWaveTabs(info: TestInfo, project: string, backend
         'user_pref("browser.newtabpage.enabled", false);',
         'user_pref("browser.tabs.warnOnClose", false);',
         'user_pref("browser.link.open_newwindow", 3);',
+        'user_pref("browser.tabs.loadInBackground", false);',
         'user_pref("browser.tabs.loadDivertedInBackground", false);',
         'user_pref("media.autoplay.default", 0);',
       ].join('\n'))
@@ -193,11 +204,21 @@ export async function runNativeWaveTabs(info: TestInfo, project: string, backend
     timer = setTimeout(() => fail(new Error('No complete native tab report')), 75000)
     report = await done
     expect(report.errors).toEqual([])
+    expect(report.liveSessions).toBe(0)
+    expect(report.status).toBe('待机')
+    expect(typeof report.workerJspi).toBe('boolean')
+    if (backend === 'jspi' && report.workerJspi === false) {
+      expect(report.sessionCount).toBe(0)
+      expect(report.stages).toEqual([])
+      if (!linux && process.env.KRKR_REQUIRE_NATIVE_JSPI !== '1')
+        info.skip(true, 'This system WKWebView Worker lacks JSPI. The separate macOS 27 job requires JSPI.')
+      throw new Error('Required JSPI unavailable in native Worker')
+    }
+    expect(report.actualBackend).toBe(backend === 'auto' ? (report.workerJspi ? 'jspi' : 'asyncify') : backend)
     expect(report.stages).toEqual(stages)
     expect(observations.map(row => row.stage)).toEqual(stages)
-    expect(report.status).toBe('待机')
+    expect(report.switches).toHaveLength(4)
     expect(report.sessionCount).toBeGreaterThan(0)
-    expect(report.liveSessions).toBe(0)
     expect(report.dropped).toBe(0)
   } finally {
     clearTimeout(timer)
@@ -210,9 +231,15 @@ export async function runNativeWaveTabs(info: TestInfo, project: string, backend
       clearTimeout(force)
     }
     await rm(profile, { recursive: true, force: true, maxRetries: 3 })
-    await info.attach('wave-focus-observations', { contentType: 'application/json', body: JSON.stringify({
+    const evidence = JSON.stringify({
+      commit: process.env.GITHUB_SHA, run: process.env.GITHUB_RUN_ID, attempt: process.env.GITHUB_RUN_ATTEMPT,
       connection: linux ? 'firefox-xvfb-no-juggler' : 'macos-webkit-tab-view', backend, binary,
       observations, report, last, actions, stderr,
-    }) })
+    })
+    await info.attach('wave-focus-observations', { contentType: 'application/json', body: evidence })
+    if (process.env.KRKR_REQUIRE_NATIVE_JSPI === '1')
+      await writeFile('out/ci/wave-tabs-' + backend + '-' + (binary ? 'bytecode' : 'source') + '.json', evidence)
+    console.log('Wave tab transitions', JSON.stringify({ backend, binary, workerJspi: report?.workerJspi,
+      actualBackend: report?.actualBackend, stages: report?.stages, errors: report?.errors, switches: report?.switches }))
   }
 }
