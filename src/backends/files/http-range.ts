@@ -4,7 +4,13 @@ import { BinaryWriter } from '../../formats/binary/writer.ts'
 export const HTTP_BLOCK_BYTES = 256 * 1024
 export const HTTP_CACHE_BYTES = 32 * 1024 * 1024
 const GROUP_BLOCKS = 4
+const MAX_OPERATIONS = 128
 const MAX_PENDING_READ_BYTES = 128 * 1024 * 1024
+export interface HttpBlockStore {
+  read(id: string, first: number, lengths: readonly number[], signal: AbortSignal): Promise<(Uint8Array | undefined)[]>
+  write(id: string, first: number, blocks: readonly Uint8Array[], signal: AbortSignal): Promise<void>
+  close(): void
+}
 export interface HttpSource extends ByteSource {
   readonly identity: string
   readonly mode: 'range' | 'snapshot'
@@ -31,6 +37,11 @@ function strongTag(value: string | null): string | undefined {
   return value && /^"[\x21\x23-\x7e\x80-\xff]*"$/.test(value) ? value : undefined
 }
 type RangeValidator = { header: 'ETag' | 'Last-Modified'; value: string }
+
+function allowsPersistence(headers: Headers): boolean {
+  return !/(?:^|,)\s*(?:no-store|no-cache|private)\s*(?:[,=]|$)/i.test(headers.get('cache-control') ?? '') &&
+    !headers.get('vary')?.split(',').some((field) => field.trim() === '*')
+}
 
 function httpDate(value: string | null): number {
   if (value?.length !== 29) return NaN
@@ -103,6 +114,8 @@ export class HttpRangePool {
   private requests = 0
   private received = 0
   private hits = 0
+  private blockStore?: HttpBlockStore
+  private readonly persisted = { reusedBytes: 0, storedBytes: 0, disabled: false }
   private readonly limit: number
   private readonly timeout: number
   constructor(options: Options = {}) {
@@ -121,6 +134,68 @@ export class HttpRangePool {
   }
   get signal(): AbortSignal {
     return this.abort.signal
+  }
+  enableBlockCache(store: HttpBlockStore): void {
+    check(this.signal)
+    if (this.blockStore || this.opened.size) throw new Error('Configure cache before opening remote files')
+    this.blockStore = store
+  }
+  get persistent(): boolean {
+    return !!this.blockStore
+  }
+  cacheStats() {
+    return { ...this.persisted }
+  }
+  // Share the concurrency budget, releasing the slot before any network
+  // fallback. A broken optional cache must never stall game startup.
+  private async access<T>(signal: AbortSignal, use: (store: HttpBlockStore, signal: AbortSignal) => Promise<T>) {
+    const store = this.blockStore
+    // Never fail a completed download just to queue its optional cache write.
+    if (!store || this.active + this.waiting.length >= MAX_OPERATIONS) return
+    check(signal)
+    const operation = new AbortController()
+    const cancel = () => operation.abort(signal.reason)
+    signal.addEventListener('abort', cancel, { once: true })
+    const timer = setTimeout(() => operation.abort(), 2000)
+    let acquired = false
+    try {
+      await this.acquire(operation.signal)
+      acquired = true
+      check(operation.signal)
+      if (store !== this.blockStore) return
+      const result = await abortable(use(store, operation.signal), operation.signal)
+      check(signal)
+      if (store === this.blockStore) return result
+    } catch {
+      check(signal)
+      if (acquired && store === this.blockStore) {
+        this.persisted.disabled = true
+        this.blockStore = undefined
+        store.close()
+      }
+    } finally {
+      clearTimeout(timer)
+      signal.removeEventListener('abort', cancel)
+      if (acquired) this.release()
+    }
+  }
+  async readBlocks(id: string, first: number, lengths: number[], signal: AbortSignal) {
+    const hits = await this.access(signal, (store, operation) => store.read(id, first, lengths, operation))
+    return lengths.map((length, i) => {
+      const block = hits?.[i]
+      if (block instanceof Uint8Array && block.length === length) {
+        this.persisted.reusedBytes += length
+        return block
+      }
+      return undefined
+    })
+  }
+  async writeBlocks(id: string, first: number, blocks: Uint8Array[], signal: AbortSignal) {
+    const stored = await this.access(signal, async (store, operation) => {
+      await store.write(id, first, blocks, operation)
+      return true
+    })
+    if (stored) for (const block of blocks) this.persisted.storedBytes += block.length
   }
   inspect() {
     return {
@@ -141,6 +216,8 @@ export class HttpRangePool {
     this.abort.abort(new DOMException('Remote sources closed', 'AbortError'))
     for (const cleanup of this.cleanups) cleanup()
     this.cleanups.clear()
+    this.blockStore?.close()
+    this.blockStore = undefined
     this.opened.clear()
     this.cache.clear()
     this.retained = 0
@@ -191,7 +268,7 @@ export class HttpRangePool {
       this.active++
       return Promise.resolve()
     }
-    if (this.active + this.waiting.length >= 128)
+    if (this.active + this.waiting.length >= MAX_OPERATIONS)
       return Promise.reject(new Error('HTTP request queue exceeds 128 operations'))
     return new Promise((resolve, reject) => {
       const ticket: Ticket = {
@@ -356,7 +433,8 @@ export class HttpRangePool {
           throw new ProtocolError('HTTP probe Content-Length mismatch')
         await this.body(response, signal, 1, 1)
         check(signal)
-        const source = new RangeSource(this, `${++this.next}:`, url, finalUrl, range.total, validator)
+        const source = new RangeSource(this, `${++this.next}:`, url, finalUrl, range.total, validator,
+          this.persistent && validator.header === 'ETag' && allowsPersistence(response.headers))
         this.cleanups.add(() => source.close())
         return source
       },
@@ -441,6 +519,7 @@ function readBounds(offset: number, length: number, total: number): void {
 class RangeSource implements HttpSource {
   readonly mode = 'range'
   readonly identity: string
+  private readonly cacheId?: string
   private readonly abort = new AbortController()
   private readonly flights = new Map<number, Promise<Uint8Array>>()
   constructor(
@@ -450,10 +529,12 @@ class RangeSource implements HttpSource {
     private readonly url: string,
     readonly size: number,
     private readonly validator: RangeValidator,
+    cacheable: boolean,
   ) {
     const version =
       validator.header === 'ETag' ? validator.value : ['last-modified', validator.value, size]
     this.identity = JSON.stringify([originalUrl, this.url, version])
+    if (cacheable) this.cacheId = JSON.stringify([this.identity, size, HTTP_BLOCK_BYTES])
   }
   private check(): void {
     check(this.pool.signal)
@@ -464,52 +545,80 @@ class RangeSource implements HttpSource {
     this.pool.forget(this.prefix)
     this.flights.clear()
   }
-  private load(first: number, count: number): void {
+  private async fetchBlocks(first: number, count: number): Promise<Uint8Array[]> {
     const start = first * HTTP_BLOCK_BYTES,
       end = Math.min(this.size, (first + count) * HTTP_BLOCK_BYTES) - 1
     const condition = this.validator.header === 'ETag' ? 'If-Match' : 'If-Unmodified-Since'
-    const group = this.pool
-      .request(
-        this.url,
-        { Range: `bytes=${start}-${end}`, [condition]: this.validator.value },
-        this.abort.signal,
-        async (response, signal) => {
-          if (response.status === 412 || response.status === 200)
-            throw new ProtocolError(
-              'Remote file changed or stopped supporting ranges; reload the game',
-            )
-          if (response.status !== 206)
-            throw new Error(`HTTP range request failed (${response.status})`)
-          const range = contentRange(response.headers.get('content-range'))
-          if (
-            remoteUrl(response.url || this.url) !== this.url ||
-            response.headers.get(this.validator.header) !== this.validator.value ||
-            range.total !== this.size
+    let cacheable = false
+    const bytes = await this.pool.request(
+      this.url,
+      { Range: `bytes=${start}-${end}`, [condition]: this.validator.value },
+      this.abort.signal,
+      async (response, signal) => {
+        if (response.status === 412 || response.status === 200)
+          throw new ProtocolError(
+            'Remote file changed or stopped supporting ranges; reload the game',
           )
-            throw new ProtocolError('Remote file version changed; reload the game')
-          if (range.start !== start || range.end !== end)
-            throw new ProtocolError('HTTP server returned the wrong byte range')
-          const encoding = response.headers.get('content-encoding')
-          if (encoding && encoding.toLowerCase() !== 'identity')
-            throw new ProtocolError('HTTP ranges must use identity content encoding')
-          if (
-            response.headers.has('content-length') &&
-            size(response.headers.get('content-length')!) !== end - start + 1
-          )
-            throw new ProtocolError('HTTP range Content-Length mismatch')
-          return this.pool.body(response, signal, end - start + 1, end - start + 1)
-        },
-      )
-      .catch((error) => {
-        if (error instanceof ProtocolError) this.close(error)
-        throw error
-      })
+        if (response.status !== 206)
+          throw new Error(`HTTP range request failed (${response.status})`)
+        const range = contentRange(response.headers.get('content-range'))
+        if (
+          remoteUrl(response.url || this.url) !== this.url ||
+          response.headers.get(this.validator.header) !== this.validator.value ||
+          range.total !== this.size
+        )
+          throw new ProtocolError('Remote file version changed; reload the game')
+        if (range.start !== start || range.end !== end)
+          throw new ProtocolError('HTTP server returned the wrong byte range')
+        const encoding = response.headers.get('content-encoding')
+        if (encoding && encoding.toLowerCase() !== 'identity')
+          throw new ProtocolError('HTTP ranges must use identity content encoding')
+        if (
+          response.headers.has('content-length') &&
+          size(response.headers.get('content-length')!) !== end - start + 1
+        )
+          throw new ProtocolError('HTTP range Content-Length mismatch')
+        cacheable = allowsPersistence(response.headers)
+        return this.pool.body(response, signal, end - start + 1, end - start + 1)
+      },
+    )
+    this.check()
+    const blocks = Array.from({ length: count }, (_, i) =>
+      bytes.slice(i * HTTP_BLOCK_BYTES, (i + 1) * HTTP_BLOCK_BYTES))
+    if (this.cacheId && cacheable && this.pool.persistent)
+      await this.pool.writeBlocks(this.cacheId, first, blocks, this.abort.signal)
+    return blocks
+  }
+  private async blocks(first: number, count: number): Promise<Uint8Array[]> {
+    if (!this.cacheId || !this.pool.persistent) return this.fetchBlocks(first, count)
+    const lengths = Array.from({ length: count }, (_, i) =>
+      Math.min(HTTP_BLOCK_BYTES, this.size - (first + i) * HTTP_BLOCK_BYTES))
+    const hits = await this.pool.readBlocks(this.cacheId, first, lengths, this.abort.signal)
+    this.check()
+    const blocks: Uint8Array[] = []
+    for (let i = 0; i < count;) {
+      const hit = hits[i]
+      if (hit) {
+        blocks.push(hit)
+        i++
+      } else {
+        const start = i++
+        while (i < count && !hits[i]) i++
+        blocks.push(...await this.fetchBlocks(first + start, i - start))
+      }
+    }
+    return blocks
+  }
+  private load(first: number, count: number): void {
+    const group = this.blocks(first, count).catch((error) => {
+      if (error instanceof ProtocolError) this.close(error)
+      throw error
+    })
     for (let index = first; index < first + count; index++) {
       const pending = group
-        .then((bytes) => {
+        .then((blocks) => {
           this.check()
-          const from = (index - first) * HTTP_BLOCK_BYTES
-          const chunk = Uint8Array.from(bytes.subarray(from, from + HTTP_BLOCK_BYTES))
+          const chunk = blocks[index - first]!
           this.pool.store(this.prefix + index, chunk)
           return chunk
         })

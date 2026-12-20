@@ -14,7 +14,7 @@ import type { DroppedTree } from '../engine/ports/storage-drop.ts'
 import type { WindowFileDropIdentity } from '../engine/ports/window-file-drop.ts'
 import type { ImageJpegPrecision } from '../engine/ports/image-jpeg.ts'
 import type { CddaDisc, DiscChange } from '../engine/ports/cdda.ts'
-export const PROTOCOL_VERSION = 86
+export const PROTOCOL_VERSION = 87
 export interface WindowFileDropRequest extends WindowFileDropIdentity {
   readonly generation: number
   readonly tree: DroppedTree<Blob>
@@ -72,9 +72,15 @@ export type SessionEvent = EngineEvent & { generation: number; sequence: number 
 export interface InputAdmissionAck {
   status: 'accepted' | 'ignored'
 }
+export interface RemoteCacheStats {
+  reusedBytes: number
+  storedBytes: number
+  disabled: boolean
+}
 export interface SessionApi {
-  prepare(files: GameInput, project?: import('../engine/storage/project.ts').ProjectSelection, entry?: string, discs?: readonly CddaDisc[]):
+  prepare(files: GameInput, project?: import('../engine/storage/project.ts').ProjectSelection, entry?: string, discs?: readonly CddaDisc[], cacheRemote?: boolean):
     Promise<string | { gameId: string; files: RemoteGameFile[] } | { distributionChoices: readonly [string, string] }>
+  remoteCacheStats(): Promise<RemoteCacheStats>
   initialize(request: InitializeRequest): Promise<SessionSnapshot>
   mount(): Promise<SessionSnapshot>
   changeDisc(change: DiscChange, files?: LocalGameFile[]): Promise<void>

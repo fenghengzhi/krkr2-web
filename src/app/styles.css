@@ -880,6 +880,25 @@ footer {
   }
 }
 
+.remote-cache-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 16px;
+}
+.remote-cache-controls label {
+  margin: 0;
+  color: #c1cedf;
+}
+.remote-cache-controls button {
+  padding: 5px 8px;
+  font-size: 11px;
+}
+#remote-cache-status:empty {
+  display: none;
+}
 .background-setting {
   display: flex;
   align-items: center;

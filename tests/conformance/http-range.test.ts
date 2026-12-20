@@ -2,6 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import {
   HttpRangePool,
+  type HttpBlockStore,
   HTTP_BLOCK_BYTES as B,
   remoteUrl,
 } from '../../src/backends/files/http-range.ts'
@@ -472,4 +473,214 @@ test('HTTP URL validation strips fragments while retaining version queries and r
     assert.throws(() => remoteUrl(url))
   for (const options of [{ cacheBytes: -1 }, { cacheBytes: MAX + 1 }, { timeoutMs: 0 }])
     assert.throws(() => new HttpRangePool(options))
+})
+
+function memoryStore(): HttpBlockStore {
+  const records = new Map<string, Uint8Array>()
+  return {
+    async read(id, first, lengths) {
+      return lengths.map((_, i) => records.get(id + ':' + (first + i))?.slice())
+    },
+    async write(id, first, blocks) {
+      blocks.forEach((block, i) => records.set(id + ':' + (first + i), block.slice()))
+    },
+    close() {},
+  }
+}
+
+test('persistent HTTP ranges probe each launch, coalesce overlapping reads and only fetch gaps', async (t) => {
+  const total = B * 3 + 13, m = mock(total), store = memoryStore()
+  const open = async (cache = true) => {
+    const pool = new HttpRangePool({ fetch: m.fetcher })
+    t.after(() => pool.close())
+    if (cache) pool.enableBlockCache(store)
+    m.calls.length = 0
+    const source = await pool.open(URL)
+    assert.equal(m.calls.length, 1)
+    assert.equal(new Headers(m.calls[0]!.headers).get('range'), 'bytes=0-0')
+    return { source, pool }
+  }
+  const first = await open()
+  await first.source.read(B + 1, 1)
+  await first.source.read(B * 3, 2)
+  assert.deepEqual(first.pool.cacheStats(), { reusedBytes: 0, storedBytes: B + 13, disabled: false })
+  first.pool.close()
+
+  const second = await open()
+  assert.equal(second.source.identity, first.source.identity)
+  const [all, part] = await Promise.all([second.source.read(0, total), second.source.read(7, B + 1)])
+  assert.deepEqual(part, all.slice(7, 8 + B))
+  assert.ok(all.every((byte, i) => byte === i % 251))
+  assert.deepEqual(m.calls.slice(1).map((request) => new Headers(request.headers).get('range')),
+    [`bytes=0-${B - 1}`, `bytes=${2 * B}-${3 * B - 1}`])
+  assert.deepEqual(second.pool.cacheStats(), { reusedBytes: B + 13, storedBytes: B * 2, disabled: false })
+  second.pool.close()
+  all.fill(0)
+
+  const third = await open()
+  assert.ok((await third.source.read(0, total)).every((byte, i) => byte === i % 251))
+  assert.equal(m.calls.length, 1)
+  assert.equal(third.pool.cacheStats().reusedBytes, total)
+  third.pool.close()
+  const off = await open(false)
+  assert.equal(off.source.identity, first.source.identity)
+  await off.source.read(0, total)
+  assert.equal(m.calls.length, 2)
+  assert.equal(off.pool.cacheStats().reusedBytes, 0)
+})
+
+test('persistent ranges bind original and final URL, exact size and strong ETag', async (t) => {
+  const store = memoryStore()
+  const load = async (input = URL, redirect = URL, total = B + 9, etag = '"v1"') => {
+    const m = mock(total), pool = new HttpRangePool({ fetch: m.fetcher })
+    t.after(() => pool.close())
+    pool.enableBlockCache(store)
+    m.transform((response) => {
+      const result = mutate(response, { ETag: etag })
+      Object.defineProperty(result, 'url', { value: redirect })
+      return result
+    })
+    await (await pool.open(input)).read(0, B)
+    return m.calls.length
+  }
+  assert.equal(await load(), 2)
+  assert.equal(await load(URL + '?access=2'), 2)
+  assert.equal(await load(URL, URL + '?new'), 2)
+  assert.equal(await load(URL, URL, B + 10), 2)
+  assert.equal(await load(URL, URL, B + 9, '"v2"'), 2)
+  assert.equal(await load(URL + '#ignored'), 1)
+})
+
+test('persistent ranges respect probe and partial response policy and skip date validators', async (t) => {
+  const policies: Record<string, string>[] = [
+    { 'Cache-Control': 'max-age=300, No-Store' },
+    { 'Cache-Control': 'PRIVATE="Some-Header"' },
+    { 'Cache-Control': 'no-cache' },
+    { Vary: '*' },
+  ]
+  for (const headers of policies) {
+    for (const probe of [true, false]) {
+      const m = mock(), pool = new HttpRangePool({ fetch: m.fetcher })
+      t.after(() => pool.close())
+      let lookups = 0
+      pool.enableBlockCache({
+        ...memoryStore(),
+        async read() { lookups++; return [] },
+      })
+      m.transform((r, init) => new Headers(init.headers).has('if-match') === probe ? r : mutate(r, headers))
+      await (await pool.open(URL)).read(0, 3)
+      assert.equal(lookups, probe ? 0 : 1)
+      assert.deepEqual(pool.cacheStats(), { reusedBytes: 0, storedBytes: 0, disabled: false })
+    }
+  }
+  const m = mock(MAX + B), pool = new HttpRangePool({ fetch: m.fetcher })
+  t.after(() => pool.close())
+  pool.enableBlockCache({ ...memoryStore(), async read() { throw new Error('Unexpected lookup') } })
+  m.transform((r) => mutate(r, { ETag: 'W/"v1"', Date: responseDate, 'Last-Modified': modified }))
+  await (await pool.open(URL)).read(0, 3)
+  assert.deepEqual(pool.cacheStats(), { reusedBytes: 0, storedBytes: 0, disabled: false })
+})
+
+test('failed cache reads and quota failures fall back without hiding a changed HTTP source', async (t) => {
+  for (const step of ['read', 'write'] as const) {
+    const m = mock(), pool = new HttpRangePool({ fetch: m.fetcher })
+    t.after(() => pool.close())
+    let closed = 0
+    pool.enableBlockCache({
+      ...memoryStore(),
+      [step]: async () => { throw new DOMException('Storage failed', 'QuotaExceededError') },
+      close() { closed++ },
+    })
+    const source = await pool.open(URL)
+    assert.deepEqual(await source.read(1, 2), Uint8Array.of(1, 2))
+    assert.equal(closed, 1)
+    assert.equal(pool.cacheStats().disabled, true)
+    m.transform((r) => mutate(r, { ETag: '"changed"' }))
+    await assert.rejects(source.read(B, 1), /version changed/)
+    await assert.rejects(source.read(0, 2), /version changed/)
+    assert.equal(pool.inspect().cacheBytes, 0)
+    pool.close()
+    assert.equal(closed, 1)
+  }
+})
+
+test('closing during cache lookup aborts queued and overlapping reads without network fallback', async () => {
+  const m = mock(B * 40), pool = new HttpRangePool({ fetch: m.fetcher })
+  const signals: AbortSignal[] = []
+  pool.enableBlockCache({
+    ...memoryStore(),
+    read(_id, _first, _lengths, signal) {
+      signals.push(signal)
+      return new Promise<never>(() => {})
+    },
+  })
+  const source = await pool.open(URL)
+  const finished = Promise.allSettled([source.read(0, B * 40), source.read(0, B)])
+  await until(() => signals.length === 4 && pool.inspect().queuedRequests === 6)
+  pool.close()
+  assert.ok((await finished).every((result) => result.status === 'rejected'))
+  assert.ok(signals.every((signal) => signal.aborted))
+  assert.equal(pool.inspect().activeRequests, 0)
+  assert.equal(pool.inspect().pendingReadBytes, 0)
+  assert.equal(m.calls.length, 1)
+})
+
+test('a version change while filling a gap invalidates earlier disk and memory hits for this session', async (t) => {
+  const m = mock(), store = memoryStore()
+  const oldPool = new HttpRangePool({ fetch: m.fetcher })
+  oldPool.enableBlockCache(store)
+  const previous = await oldPool.open(URL)
+  await previous.read(0, B * 2)
+  oldPool.close()
+
+  const pool = new HttpRangePool({ fetch: m.fetcher })
+  t.after(() => pool.close())
+  pool.enableBlockCache(store)
+  const source = await pool.open(URL)
+  await source.read(0, 1)
+  assert.equal(pool.cacheStats().reusedBytes, B)
+  m.transform((response) => mutate(response, { ETag: '"replaced"' }))
+  await assert.rejects(source.read(B, B + 1), /version changed/)
+  assert.equal(pool.cacheStats().reusedBytes, B * 2)
+  assert.equal(pool.cacheStats().storedBytes, 0)
+  assert.equal(pool.inspect().cacheBytes, 0)
+  await assert.rejects(source.read(0, 1), /version changed/)
+})
+
+test('a stalled persistent lookup times out once and only disables the optional cache', async (t) => {
+  const m = mock(), pool = new HttpRangePool({ fetch: m.fetcher })
+  t.after(() => pool.close())
+  let signal: AbortSignal | undefined
+  pool.enableBlockCache({
+    ...memoryStore(),
+    read(_id, _first, _lengths, operation) {
+      signal = operation
+      return new Promise<never>(() => {})
+    },
+  })
+  const source = await pool.open(URL)
+  assert.deepEqual(await source.read(1, 2), Uint8Array.of(1, 2))
+  assert.equal(signal?.aborted, true)
+  assert.equal(pool.cacheStats().disabled, true)
+  assert.equal((await source.read(B, 1))[0], B % 251)
+  assert.equal(m.calls.length, 3)
+  assert.equal(pool.inspect().activeRequests, 0)
+})
+
+test('a saturated request queue skips optional cache writes without consuming a slot', async () => {
+  const m = mock(), pool = new HttpRangePool({ fetch: m.fetcher })
+  pool.enableBlockCache(memoryStore())
+  m.transform(() => new Promise<never>(() => {}))
+  const jobs = Promise.allSettled(Array.from({ length: 128 }, () =>
+    pool.request(URL, { Range: 'bytes=0-0' }, undefined, async () => undefined)))
+  try {
+    assert.equal(pool.inspect().activeRequests, 4)
+    assert.equal(pool.inspect().queuedRequests, 124)
+    await pool.writeBlocks('file', 0, [Uint8Array.of(1)], pool.signal)
+    assert.deepEqual(pool.cacheStats(), { reusedBytes: 0, storedBytes: 0, disabled: false })
+    assert.equal(pool.inspect().queuedRequests, 124)
+  } finally {
+    pool.close()
+    await jobs
+  }
 })

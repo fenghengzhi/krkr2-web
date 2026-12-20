@@ -5,6 +5,7 @@ import type { AddressInfo } from 'node:net'
 export interface HttpFixture {
   bytes: Buffer
   etag?: string
+  cacheControl?: string
   full?: boolean
   cors?: boolean
   expose?: string
@@ -46,7 +47,7 @@ export async function httpServer(files: Record<string, HttpFixture>) {
     if (file.intercept?.(request, response)) return
     if (file.etag) response.setHeader('ETag', file.etag)
     response.setHeader('Content-Type', 'application/octet-stream')
-    response.setHeader('Cache-Control', 'no-store')
+    response.setHeader('Cache-Control', file.cacheControl ?? 'no-store')
     if (request.headers['if-match'] && request.headers['if-match'] !== file.etag) {
       response.writeHead(412).end()
       return

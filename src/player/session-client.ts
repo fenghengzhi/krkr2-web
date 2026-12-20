@@ -160,8 +160,8 @@ export class SessionClient {
       return Promise.resolve({ status: 'ignored' as const })
     return this.call('pad', message)
   }
-  async prepare(files: GameInput, project?: ProjectSelection, entry?: string, discs?: readonly CddaDisc[]): Promise<string> {
-    const result = await this.call('prepare', files, project, entry, discs)
+  async prepare(files: GameInput, project?: ProjectSelection, entry?: string, discs?: readonly CddaDisc[], cacheRemote = false): Promise<string> {
+    const result = await this.call('prepare', files, project, entry, discs, cacheRemote)
     if (this.disposed) throw new Error('Session client is disposed')
     if (typeof result !== 'string' && 'distributionChoices' in result)
       throw new DistributionChoiceError(result.distributionChoices)
@@ -170,6 +170,9 @@ export class SessionClient {
     this.preparedFiles = typeof result !== 'string' ? result.files
       : Array.isArray(files) ? files : 'files' in files ? files.files : undefined
     return typeof result === 'string' ? result : result.gameId
+  }
+  remoteCacheStats() {
+    return this.call('remoteCacheStats')
   }
   mount() {
     return this.call('mount')

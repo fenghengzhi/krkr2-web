@@ -31,6 +31,7 @@ import { createSavePicker } from './save-picker.ts'
 import { createNativeSaveZipPicker } from './native-save-zip.ts'
 import { createNativeSaveDrop } from './native-save-drop.ts'
 import { createOfflinePanel } from './offline.ts'
+import { createRemoteCacheControls } from './remote-cache.ts'
 import { remoteUrl } from '../backends/files/http-range.ts'
 import { normalizePath } from '../engine/storage/resolver.ts'
 import { copyProjectSelection, type ProjectSelection } from '../engine/storage/project.ts'
@@ -59,6 +60,12 @@ export function mountApp(root: HTMLDivElement): void {
             <label for="remote-kind">远程来源</label><select id="remote-kind"><option value="file">单个游戏文件</option><option value="manifest">游戏目录清单（JSON）</option></select>
             <label for="remote-url">远程文件链接</label><input id="remote-url" type="url" placeholder="https://…/game.xp3" required autocomplete="off" spellcheck="false">
             <div id="remote-name-fields"><label for="remote-name">文件名（可选）</label><input id="remote-name" placeholder="使用链接中的文件名" spellcheck="false"></div>
+            <div class="remote-cache-controls">
+              <label class="background-setting"><input id="remote-cache" type="checkbox" autocomplete="off" aria-describedby="remote-cache-note">缓存远程游戏分块</label>
+              <button type="button" id="clear-remote-cache">清空远程缓存</button>
+            </div>
+            <p id="remote-cache-note" class="muted background-note">在此浏览器明文保留最多 128 MiB。下次勾选后可复用，仍须联网确认版本。</p>
+            <p id="remote-cache-status" class="muted" role="status"></p>
             <button class="file-button secondary" id="load-url" type="submit">载入链接 <span>↗</span></button></form><label for="entry">启动脚本</label><input id="entry" value="startup.tjs" spellcheck="false"><label for="backend">执行后端</label><select id="backend"><option value="auto">自动选择</option><option value="jspi">JSPI</option><option value="asyncify">Asyncify</option></select><label class="background-setting"><input id="script-debug" type="checkbox">脚本调试</label><p class="muted background-note">下次启动时记录调用栈，用于定位脚本错误。</p><label class="background-setting"><input id="pause-background" type="checkbox" checked>切到后台时暂停</label><p class="muted background-note">关闭后可在后台继续运行；浏览器冻结页面时仍会暂停。</p></section>
           <section class="card support"><p class="eyebrow">CURRENT BUILD</p><h2>基础运行时已接通</h2><p>TJS、KAG 解析、菜单、基础图层、计时器与存档文件。</p><p class="muted">完整 KAG 画面与音视频仍在实现中，暂不支持完整商业游戏。</p></section>
           <section class="card"><p class="eyebrow">AUDIO</p><h2>声音</h2>
@@ -76,6 +83,7 @@ export function mountApp(root: HTMLDivElement): void {
       <section class="card offline-panel" id="offline-panel"></section><footer><span>krkr2-web / a web-native runtime</span><span>TypeScript · WebAssembly · WebGL2 / Canvas 2D</span></footer>
     </main>`
   const el = <T extends HTMLElement>(id: string) => root.querySelector<T>(`#${id}`)!
+  const remoteCache = createRemoteCacheControls(el('remote-form'))
   const nativeSaveCard = el('native-save-hint').closest('section')!
   nativeSaveCard.id = 'save-file-import'
   el('native-save-hint').append(' 可拖入存档文件、单个 savedata 目录或 ZIP。分卷 ZIP 请用“导入存档”一次选中全部分卷，或一起拖到这里。只恢复部分文件时，请用“从 ZIP 中选择存档目录”或拖入 ZIP，选好目录后点击“挑选存档文件”。')
@@ -339,6 +347,7 @@ export function mountApp(root: HTMLDivElement): void {
     setText(saveStatus, player && snapshot ? saveStatusText(snapshot) : idleSaveStatus)
     for (const id of ['choose-files', 'choose-folder', 'load-url', 'remote-kind', 'remote-url', 'remote-name'])
       el<HTMLInputElement>(id).disabled = busy
+    remoteCache.setBusy(busy)
     if (snapshot) {
       el('game-title').textContent = snapshot.title
       el('runtime-info').textContent =
@@ -439,6 +448,7 @@ export function mountApp(root: HTMLDivElement): void {
     // The import form remains editable for the next launch. Keep the current
     // game's startup script and backend preference with this launch, just as
     // its resolved project and encodings are kept in the Session snapshot.
+    const cacheRemote = remoteCache.begin(files)
     const launchSettings = {
       ...('directories' in files && { directories: files.directories }),
       entry: el<HTMLInputElement>('entry').value.trim() || 'startup.tjs',
@@ -565,6 +575,7 @@ export function mountApp(root: HTMLDivElement): void {
           windows,
           pads,
           cddaDiscs,
+          cacheRemote,
           jpegPrecision: requestedJpeg === null ? undefined
             : requestedJpeg === 'low' || requestedJpeg === 'high' ? requestedJpeg : 'normal',
           desktopElement: el('stage'),
@@ -692,6 +703,8 @@ export function mountApp(root: HTMLDivElement): void {
       )
       if (current === generation && !stopping) {
         acceptSnapshot(loaded)
+        if (cacheRemote)
+          void remoteCache.report(instance.session.remoteCacheStats(), () => current === generation && player === instance && !stopping)
         const projectLocation = loaded.project
           ? `当前游戏：${loaded.project.directory || './'} · 程序目录：${loaded.project.executableDirectory || './'}`
           : '当前游戏：文件集合（兼容已有导入）'

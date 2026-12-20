@@ -65,6 +65,8 @@ export interface PlayerWindowHost {
 
 export interface PlayerOptions {
   windows: PlayerWindowHost
+  /** Keep validated, public HTTP ranges in a bounded IndexedDB cache. Opt-in per player. */
+  cacheRemote?: boolean
   pads?: PadHost
   /** Route a host editor's Stop button through the embedding application's
    * lifecycle. Without an application owner, stop this player directly. */
@@ -104,6 +106,7 @@ export function createPlayer(
   options: PlayerOptions,
 ) {
   const dataPath = options.dataPath
+  const cacheRemote = options.cacheRemote === true
   const jpegPrecision = copyJpegPrecision(options.jpegPrecision)
   const cddaDiscs = copyCddaDiscs(options.cddaDiscs)
   // Bounds depend on the selected executable directory, determined during
@@ -551,7 +554,7 @@ export function createPlayer(
       debugMode = false,
       project?: ProjectSelection,
     ) {
-      identity = await session.prepare(files, 'libraryId' in files || project === undefined ? undefined : copyProjectSelection(project), entry, cddaDiscs)
+      identity = await session.prepare(files, 'libraryId' in files || project === undefined ? undefined : copyProjectSelection(project), entry, cddaDiscs, cacheRemote)
       await session.initialize(
         surfaceChannel.port2,
         backend,

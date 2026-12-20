@@ -5,6 +5,7 @@ import { IndexedDbSaveStore } from '../backends/files/indexeddb-saves.ts'
 import { resolveFiles, type SourceFile } from '../backends/files/source-files.ts'
 import { readRemoteManifest } from '../backends/files/remote-manifest.ts'
 import { HttpRangePool } from '../backends/files/http-range.ts'
+import { IndexedDbHttpCache } from '../backends/files/indexeddb-http-cache.ts'
 import { gameIdentity, projectIdentity } from '../player/game-identity.ts'
 import { copyGameEncodings, copyProjectSelection, type GameEncodings, type GameProject, type ProjectSelection } from '../engine/storage/project.ts'
 import { discOnlyInput, prepareProject } from '../engine/storage/distribution.ts'
@@ -120,7 +121,10 @@ async function completeInput(operation: (target: EngineSession) => Promise<void>
   }
 }
 const api: SessionApi = {
-  async prepare(files, selection, entry, discs) {
+  async remoteCacheStats() {
+    return sources.cacheStats()
+  },
+  async prepare(files, selection, entry, discs, cacheRemote) {
     sources.signal.throwIfAborted()
     if (session || preparing || prepared) throw new Error('Worker already owns a game source')
     preparing = true
@@ -152,6 +156,8 @@ const api: SessionApi = {
         requested = libraryLease.record.project ? { mode: 'root', ...libraryLease.record.project } : { mode: 'collection' }
       } else {
         requested = copyProjectSelection(selection ?? ('manifestUrl' in files ? { mode: 'auto' } : undefined))
+        if (cacheRemote === true && ('manifestUrl' in files || Array.isArray(files) && files.some((file) => 'url' in file)))
+          sources.enableBlockCache(new IndexedDbHttpCache())
         if ('manifestUrl' in files) {
           manifestFiles = await readRemoteManifest(files.manifestUrl, sources)
           files = manifestFiles

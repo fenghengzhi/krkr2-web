@@ -95,6 +95,51 @@ for (const backend of ['asyncify', 'jspi'])
     })
   }
 
+test('a remote cache survives browser exit and can be cleared without touching the full library copy', async ({
+  page, context, playwright, browserName, baseURL, libraryProfile,
+}) => {
+  test.setTimeout(100_000)
+  const file = { bytes: remoteArchive('xp3'), etag: '"edition-1"', cacheControl: 'public' }
+  const server = await httpServer({ '/story.xp3': file })
+  const playRemote = async (target: Page, saved: boolean) => {
+    await target.goto('/?backend=asyncify')
+    await expect(target.locator('#remote-cache')).not.toBeChecked()
+    await target.locator('#remote-cache').check()
+    await target.locator('#remote-url').fill(server.url + '/story.xp3')
+    await target.locator('#load-url').click()
+    await expect(target.locator('#logs')).toContainText(`zip-ready:42:${saved ? 1 : 0}`)
+    await expect(target.locator('#remote-cache-status')).toContainText('启动时复用')
+    await expect(target.locator('#save-library')).toBeEnabled()
+  }
+  try {
+    await playRemote(page, false)
+    await page.locator('#stop').click()
+    await expect(page.locator('#stop')).toBeDisabled()
+    await context.close()
+    const reopened = await playwright[browserName].launchPersistentContext(libraryProfile, {
+      ...browserLaunchOptions, baseURL,
+    })
+    try {
+      const next = reopened.pages()[0] ?? await reopened.newPage()
+      const before = server.stats().sent
+      await playRemote(next, true)
+      expect(server.stats().sent - before).toBe(1)
+      const start = server.stats().sent
+      await save(next, 'Complete story')
+      expect(server.stats().sent - start).toBeGreaterThanOrEqual(file.bytes.length)
+      await next.locator('#clear-remote-cache').click()
+      await expect(next.locator('#remote-cache-status')).toContainText('已清空')
+      await server.close()
+      await next.reload()
+      await expect(next.locator('#library-games h3')).toHaveText('Complete story')
+      await next.locator('.library-game').getByRole('button', { name: '启动', exact: true }).click()
+      await expect(next.locator('#logs')).toContainText('zip-ready:42:1')
+      await evaluate(next, 'Scripts.evalStorage("late.tjs")', '73')
+      await evaluate(next, 'asset.getMainPixel(0,0)', String(0x336699))
+    } finally { await reopened.close() }
+  } finally { await server.close().catch(() => {}) }
+})
+
 test('library resources survive closing and reopening the complete browser profile', async ({
   page,
   context,
