@@ -121,6 +121,9 @@ export interface RasterGlyph {
   top: number
   coverage: Uint8Array
   advance: number
+  /** Pen advance at the original height when a supersampled glyph came
+   * from a substitute whose metrics differ from the requested face. */
+  nominalAdvance?: number
   /** Includes host raster padding outside the actual glyph box. */
   padded?: boolean
 }

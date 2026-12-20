@@ -4,6 +4,65 @@ import { canvasPixels } from '../helpers/canvas-pixels.ts'
 import { pointerPixel } from '../helpers/pointer-pixel.ts'
 import { resampledTitle } from '../helpers/glyph-resampling.ts'
 import { xp3Fixture } from '../helpers/xp3-fixtures.ts'
+import { launchWindowAttention } from '../helpers/web-window-attention.ts'
+
+for (const backend of ['asyncify', 'jspi']) for (const scale of [4, 8])
+  test(`${backend}/res${scale}: missing file letters and spaces keep the same pen as individually placed text`,
+    async ({ page }, info) => {
+      test.setTimeout(90000)
+      // The supplied outline font has Q and R (22px) and a space (7px).
+      // Z draws with sans-serif. The absent ideographic space uses the
+      // file's blank. Each missing unit still measures as 20 to scripts.
+      const source = String.raw`
+System.setArgument("-aamethod","res${scale}");
+var book=new Window();book.caption="Fallback spacing";book.setInnerSize(192,96);
+var labels=new Layer(book,null);book.add(labels);labels.setSize(192,96);labels.type=ltOpaque;
+var face=labels.font;face.height=20;face.face="sans-serif";
+var z=face.getTextWidth("Z");
+face.face="outlines.ttf";face.faceIsFileName=true;
+var captionText="ZQ　RZ",before=face.getTextWidth(captionText);
+labels.face=dfAlpha;labels.holdAlpha=false;labels.fillRect(0,0,192,96,0xff000000);
+labels.face=dfOpaque;labels.holdAlpha=true;
+labels.drawText(12,8,captionText,0xffffff,255,true);
+System.doCompact(clMinimize);
+labels.drawText(12,56,"Z",0xffffff,255,true);
+labels.drawText(12+z,56,"Q",0xffffff,255,true);
+labels.drawText(12+z+22+7,56,"R",0xffffff,255,true);
+labels.drawText(12+z+22+7+22,56,"Z",0xffffff,255,true);
+book.visible=true;
+Debug.message("mixed-label:"+[z,before,face.getTextWidth(captionText),face.getTextWidth(" ")].join("|"));
+`
+      const game = await launchWindowAttention(page, backend, scale === 8, source, [
+        { name: 'outlines.ttf', mimeType: 'font/ttf', buffer: await readFile('tests/fixtures/font-geometry/outlines.ttf') },
+      ])
+      const failures: unknown[] = [], canvas = game.surface('Fallback spacing').locator('canvas[data-window-id]')
+      let last: Awaited<ReturnType<typeof canvasPixels>> | undefined
+      try {
+        const line = await page.getByText(/^mixed-label:\d+\|/).innerText()
+        const [z, ...metrics] = line.slice('mixed-label:'.length).split('|').map(Number)
+        expect(z).toBeGreaterThan(0)
+        expect(z).toBeLessThan(20)
+        expect(metrics).toEqual([104, 104, 7])
+        await expect.poll(async () => {
+          const frame = last = await canvasPixels(canvas), half = 192 * 48 * 4
+          if (frame.width !== 192 || frame.height !== 96 || frame.rgba.length !== half * 2) return 'dimensions'
+          let ink = 0
+          for (let i = 0; i < half; i++) {
+            if (frame.rgba[i] !== frame.rgba[i + half]) return [i, frame.rgba[i], frame.rgba[i + half]]
+            if (i % 4 === 0 && frame.rgba[i]) ink++
+          }
+          return ink > 100 ? null : 'no visible label'
+        }).toBeNull()
+        await expect(page.locator('#logs .error')).toHaveCount(0)
+      } catch (error) { failures.push(error) }
+      try {
+        await info.attach('mixed-label', { contentType: 'application/json',
+          body: JSON.stringify({ scale, source, logs: await page.locator('#logs').innerText(), last }) })
+      } catch (error) { failures.push(error) }
+      try { await game.stop() } catch (error) { failures.push(error) }
+      if (failures.length === 1) throw failures[0]
+      if (failures.length) throw new AggregateError(failures, 'Mixed lettering or cleanup failed', { cause: failures[0] })
+    })
 
 // The right side is an independently drawn, large, monochrome letter from
 // the same face. Do not use the renderer's glyph bounds or reductions.

@@ -427,12 +427,13 @@ try {
 })
 
 test('system glyph decorations retain every pixel beyond the em box, including rotation and shadows', async ({ page }, info) => {
-  const result = await runWorker<{ cases: number; formerlyClipped: number }>(page, info, `
+  const result = await runWorker<{ cases: number; formerlyClipped: number; shadowReads: unknown[] }>(page, info, `
 const backend=new BrowserGraphics(), face=new FontFace('krkr-decoration',new Uint8Array(data));
 await face.load();self.fonts.add(face);
 let cases=0,formerlyClipped=0;const rotationDifferences=[],shadowOriginDifferences=[],lineOriginDifferences=[];
 observations.rotationDifferences=rotationDifferences;observations.shadowOriginDifferences=shadowOriginDifferences;
 observations.lineOriginDifferences=lineOriginDifferences;
+const shadowReads=observations.shadowReads=[];
 try {
  for(const size of [24,96])for(const angle of [0,450,900,1800,2700])for(const style of [0,1,2,3])for(const shadow of [false,true]){
   const spec={...font,face:'krkr-decoration',height:size,angle,underline:!!(style&1),strikeout:!!(style&2)},
@@ -443,8 +444,8 @@ try {
   measuring.font=size+'px "krkr-decoration",sans-serif';
   const metrics=measuring.measureText('AV'),baseline=metrics.fontBoundingBoxAscent,thickness=Math.max(1,size/16);
   check(baseline>=size,'Authored high ascent must expose decoration outside the em box');
-  const reference=(axisRectangles,ox=256,oy=256,part='all')=>{
-   const canvas=new OffscreenCanvas(512,512),ctx=canvas.getContext('2d');
+  const reference=(axisRectangles,ox=256,oy=256,part='all',extent,retain)=>{
+   const canvas=new OffscreenCanvas(extent?.width??512,extent?.height??512),ctx=canvas.getContext('2d');
    ctx.font=measuring.font;ctx.translate(ox,oy);ctx.rotate(-angle*Math.PI/1800);ctx.fillStyle='#ffffff';
    if(shadow){ctx.shadowColor='#224466';ctx.shadowBlur=2;ctx.shadowOffsetX=3;ctx.shadowOffsetY=4;}
    // Keep the browser's independent rotate path for every glyph. For right
@@ -465,7 +466,8 @@ try {
     if(style&1)line(baseline+thickness);
     if(style&2)line(baseline-size*.3);
    }
-   return ctx.getImageData(ox-256,oy-256,512,512).data;
+   if(retain)retain.context=ctx;
+   return extent?ctx.getImageData(0,0,extent.width,extent.height).data:ctx.getImageData(ox-256,oy-256,512,512).data;
   };
   const originalRotate=reference(false),centered=angle%900===0?reference(true):originalRotate,
    actual=backend.text('AV',size,0xffffff,spec,options),
@@ -481,15 +483,43 @@ try {
   // Preserve both isolated passes and independently identify the rule by
   // painting red text and blue rules in the original order at both origins.
   const slopingRule=!shadow && angle%900!==0 && style!==0;
-  const expected=shadow||slopingRule?reference(angle%900===0,-actual.left,-actual.top):centered;
+  const retained={};
+  const shifted=shadow||slopingRule?reference(angle%900===0,-actual.left,-actual.top,'all',undefined,retained):centered;
+  let expected=shifted;
+  if(shadow){
+   // Compare the same drawing at two read sizes. The original shifted
+   // 512-square read begins outside the canvas. The renderer reads from
+   // (0,0). Neither the tight read nor the padded one redraws the image.
+   const {width:w,height:h}=actual,rect=retained.context.getImageData(0,0,w,h).data;
+   const independent=reference(angle%900===0,-actual.left,-actual.top,'all',actual);
+   const row={...observations.case,readDifferences:0,alphaDifferences:0,allocationDifferences:0,examples:[]};
+   shadowReads.push(row);
+   expected=shifted.slice();
+   for(let y=0;y<h;y++)for(let x=0;x<w;x++){
+    const at=((y0+y)*512+x0+x)*4,src=(y*w+x)*4;
+    for(let c=0;c<4;c++){
+     const padded=shifted[at+c],tight=rect[src+c],local=independent[src+c];
+     if(padded!==tight)row.readDifferences++;
+     if(c===3&&padded!==tight)row.alphaDifferences++;
+     if(local!==tight)row.allocationDifferences++;
+     if((padded!==tight||local!==tight||local!==placed[at+c])&&row.examples.length<16)
+      row.examples.push([x0+x,y0+y,c,padded,tight,local,placed[at+c]]);
+     // Keep all exterior bytes and every alpha from the padded oracle.
+     // A color can change only on a second read of this very same canvas.
+     if(c!==3)expected[at+c]=tight;
+    }
+   }
+   check(row.allocationDifferences===0,'Canvas dimensions changed the same-size shadow read '+JSON.stringify(row));
+   check(row.alphaDifferences===0,'Canvas read changed the shadow alpha '+JSON.stringify(row));
+  }
   if(shadow||slopingRule){
    const differences=[];
    for(let at=0;at<centered.length;at+=4){
     const x=(at/4)%512,y=Math.floor(at/2048);
     if(centered[at+3]&&(x<x0||y<y0||x>=x0+actual.width||y>=y0+actual.height))
      throw new Error('Centered decoration or shadow outside raster '+JSON.stringify({...observations.case,x,y}));
-    for(let c=0;c<4;c++)if(centered[at+c]!==expected[at+c])
-     differences.push([x,y,c,centered[at+c],expected[at+c],placed[at+c]]);
+    for(let c=0;c<4;c++)if(centered[at+c]!==shifted[at+c])
+     differences.push([x,y,c,centered[at+c],shifted[at+c],placed[at+c]]);
    }
    if(differences.length&&shadow)shadowOriginDifferences.push({...observations.case,differences});
    if(differences.length&&slopingRule){
@@ -553,9 +583,10 @@ try {
   cases++;
  }
 }finally{self.fonts.delete(face);backend.dispose();}
-postMessage({cases,formerlyClipped,rotationDifferences,shadowOriginDifferences,lineOriginDifferences});
+postMessage({cases,formerlyClipped,rotationDifferences,shadowOriginDifferences,lineOriginDifferences,shadowReads});
 `, [...highAscentFont(await readFile('tests/fixtures/font/narrow.ttf'))])
   expect(result.cases).toBe(80)
+  expect(result.shadowReads).toHaveLength(40)
   expect(result.formerlyClipped).toBeGreaterThan(0)
 })
 
@@ -667,6 +698,28 @@ loaded.dispose();backend.dispose();postMessage({cases:data.cases.length,fallback
     },
   )
   expect(result).toEqual({ cases: 512, fallback: true })
+})
+
+test('resampled file substitutes use the original pen in a horizontal line and a vertical column', async ({ page }, info) => {
+  const rows = await runWorker<unknown[]>(page, info, `
+const backend=new BrowserGraphics(load),loaded=await backend.loadFont(new Uint8Array(data)),rows=observations.rows=[];
+try{
+ for(const verticalFace of [false,true])for(const bold of [false,true])for(const rasterScale of [4,8]){
+  const spec={...font,face:loaded.face,angle:verticalFace?2700:0,verticalFace,bold};
+  for(const ch of ['Z','漢','　',String.fromCharCode(0xd800)]){
+   const regular=backend.glyph(ch,spec,true);
+   const enlarged=backend.glyph(ch,{...spec,rasterScale,height:20*rasterScale},false);
+   const width=backend.measure(ch,spec).width;
+   rows.push({verticalFace,bold,rasterScale,code:ch.charCodeAt(0),regular:regular.advance,
+    physical:enlarged.advance,nominal:enlarged.nominalAdvance,width});
+   check(width===20&&regular.advance===enlarged.nominalAdvance,'Fallback advance '+JSON.stringify(rows.at(-1)));
+   if(ch==='Z')check(regular.advance!==width,'Expected a narrower substitute');
+  }
+ }
+}finally{loaded.dispose();backend.dispose();}
+postMessage(rows);
+`, [...await readFile('tests/fixtures/font-geometry/outlines.ttf')])
+  expect(rows).toHaveLength(32)
 })
 
 test('font backend retries failed loads, isolates families and releases pending or live kernels once', async ({

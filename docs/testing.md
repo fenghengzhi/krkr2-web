@@ -2,6 +2,8 @@
 
 本项目的测试和可执行验证探测统一在 GitHub 托管 runner 上运行。本地只进行开发与代码检查，不运行 Node 测试、Playwright、专项探测或 `npm run check`，也不使用本机 self-hosted runner。
 
+第 303 批增加 Windows 原版和 Web 的标题阴影取样、换色与清理后的整图对照、混排字距和 WebKit 阴影读回检查。[303 验收条件和历史结果](decisions/303-title-shadows-and-fallback-spacing.md)
+
 第 302 批增加暂停返回片头时的重复计数、迟到回调、画面漂移、替换和关闭场景。新取回第 293 批 WebKit 三份分组报告和第 274 批 Firefox 三份分组报告。[302 验证范围和历史结果](decisions/302-private-opening-recovery.md)
 
 第 301 批增加多种配乐格式的光盘时长、数据轨前静音、拆分后的两种影片扇区、原版脚本接口和实际过场回归。已取回第 293 批最后一组游戏库及其他六份浏览器事件记录。[301 检查与分组结果](decisions/301-cue-music-and-xa-movies.md)

@@ -3,7 +3,53 @@ import test from 'node:test'
 import type { FrameLayer } from '../../src/engine/ports/graphics.ts'
 import { headless } from '../helpers/headless.ts'
 import { selectSoftwareFrame } from '../helpers/software-frame.ts'
+import { titleCases, titleFont, titleFrame, titleMenu } from '../helpers/title-shadow.ts'
 import { mappedTextCases, mappedTextExpected, mappedTextFiles, mappedTextSource, mappedTextFrameMismatch } from '../helpers/mapped-text.ts'
+
+for (const binary of [false, true])
+  test(`${binary ? 'bytecode' : 'source'}: the mapped return sign keeps its shadow across clicks and compaction`,
+    { timeout: 60000 }, async t => {
+      let last: Uint8Array | undefined
+      const { session } = await headless({
+        'title.tft': titleFont(), 'title.tjs': titleMenu,
+        'startup.tjs': binary
+          ? 'Scripts.compileStorage("title.tjs","savedata/title.cjs",false,true,false);Scripts.execStorage("savedata/title.cjs");'
+          : 'Scripts.execStorage("title.tjs");',
+      }, {
+        graphics: {
+          decode: async () => { throw new Error('Unexpected image decode') },
+          text: () => { throw new Error('Unexpected title fallback') },
+          measure: (_text, font) => ({ width: 0, height: font.height, ascent: 13 }),
+        },
+        renderer: { present(layers, width, height) {
+          if (width === 192 && height === 160 && layers.length === 1) last = layers[0]!.pixels.data.slice()
+        }, dispose() {} },
+      })
+      t.after(async () => {
+        await session.stop()
+        assert(Object.values(session.inspectOwnership()).every(count => count === 0))
+      })
+      await session.start()
+      await selectSoftwareFrame(session, 'titleWin')
+      const windowId = Number(await session.evaluate('titleWin.__windowId'))
+      for (const { phase } of titleCases) {
+        if (phase) {
+          await session.input({ type: 'down', windowId, x: 96, y: 80, button: 0, shift: 8, clicks: 0 })
+          await session.input({ type: 'up', windowId, x: 96, y: 80, button: 0, shift: 0, clicks: 1 })
+        }
+        await session.idle()
+        assert.equal(await session.evaluate('titlePhase'), String(phase))
+        const expected = titleFrame(phase)
+        assert.equal(last?.length, expected.length)
+        assert.equal(expected.findIndex((v, i) => v !== last![i]), -1, `title phase ${phase} RGBA`)
+      }
+      // The same probes run in the original Windows SDK. Keep both the
+      // per-channel frame comparison above and the script-facing reads.
+      for (const { id, phase, expected } of titleCases)
+        assert.equal(await session.evaluate(`titleObserve(${phase})`), expected, id)
+      if (binary) assert.equal(Buffer.from(session.exportSaves().find(save => save.path === 'savedata/title.cjs')!.bytes)
+        .toString('ascii', 0, 4), 'TJS2')
+    })
 
 for (const binary of [false, true])
   test(`${binary ? 'bytecode' : 'source'}: mapped subtitles use stock 65-level colors, alpha and shadow before actual player fade clicks`, { timeout: 60000 }, async () => {

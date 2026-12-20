@@ -99,6 +99,8 @@ test('invalid native glyphs fail before pixel conversion and a valid next draw s
       { height: -1 },
       { width: 4097 },
       { advance: 16777217 },
+      { nominalAdvance: Number.NaN },
+      { nominalAdvance: -16777217 },
       { coverage: new Uint8Array(2) },
       { coverage: undefined },
     ]) {

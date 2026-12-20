@@ -566,7 +566,7 @@ export class FontService {
             native.height < 0 ||
             native.width > 4096 ||
             native.height > 4096 ||
-            [native.left, native.top, native.advance].some(
+            [native.left, native.top, native.advance, native.nominalAdvance ?? 0].some(
               (value) => !Number.isSafeInteger(value) || Math.abs(value) > 16777216,
             ) ||
             !(native.coverage instanceof Uint8Array) ||
@@ -574,7 +574,7 @@ export class FontService {
           )
             throw new Error('Invalid font glyph')
           raster = native
-          advance = originalAdvance ?? native.advance
+          advance = originalAdvance === undefined ? native.advance : native.nominalAdvance ?? originalAdvance
         } else {
           advance = originalAdvance ?? nominalAdvance(character)
           raster = graphics.text(character, Math.abs(rasterFont.height), 0xffffff, rasterFont, {

@@ -1715,7 +1715,7 @@ jobs:
             tests/conformance/graphic-cache-option.test.ts \
             tests/conformance/compact-caches.test.ts tests/conformance/glyph.test.ts \
             tests/integration/low-memory.test.ts tests/integration/graphic-cache-limit.test.ts \
-            tests/integration/fonts.test.ts tests/integration/system-compact.test.ts \
+            tests/integration/fonts.test.ts tests/integration/mapped-text.test.ts tests/integration/system-compact.test.ts \
             | tee out/ci/game-low-memory-and-dialogue.tap
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         if: ${{ always() }}

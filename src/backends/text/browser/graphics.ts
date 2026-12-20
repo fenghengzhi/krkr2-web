@@ -406,41 +406,24 @@ export class BrowserGraphics implements GraphicsDecoder {
   glyph(character: string, font: FontSpec, antialiased: boolean) {
     const native = this.nativeFaces.get(font.face)
     if (!native) return undefined
+    if (native.has(character, font)) return native.glyph(character, font, antialiased)
+    // A missing file glyph measures as one em. For res4/res8 the pen
+    // must still follow the actual substitute at the original size.
+    const nominal = font.rasterScale ? { height: font.height / font.rasterScale, rasterScale: undefined } : undefined
     const code = character.charCodeAt(0),
       space =
         (code >= 9 && code <= 13) ||
         [32, 0x85, 0xa0, 0x1680, 0x2028, 0x2029, 0x202f, 0x205f, 0x3000].includes(code) ||
         (code >= 0x2000 && code <= 0x200a)
     if (
-      !native.has(character, font) &&
       !space &&
       !(code >= 0xd800 && code <= 0xdfff) &&
       !(code >= 0xfdd0 && code <= 0xfdef) &&
       code < 0xfffe
     ) {
-      if (isVerticalFace(font)) {
-        const fallback = { ...font, face: 'sans-serif', faceIsFileName: false, verticalFace: true },
-          raster = this.text(character, Math.abs(font.height), 0xffffff, fallback, {
-            antialiased,
-            shadowLevel: 0,
-            shadowWidth: 0,
-            shadowX: 0,
-            shadowY: 0,
-            shadowColor: 0,
-          }),
-          coverage = new Uint8Array(raster.width * raster.height)
-        for (let i = 0; i < coverage.length; i++) coverage[i] = raster.data[i * 4 + 3]!
-        return {
-          width: raster.width,
-          height: raster.height,
-          left: raster.left ?? 0,
-          top: raster.top ?? 0,
-          coverage,
-          padded: raster.padded,
-          advance: this.measure(character, fallback).drawAdvance,
-        }
-      }
-      const fallback = { ...font, face: 'sans-serif', faceIsFileName: false, angle: 0 },
+      const vertical = isVerticalFace(font),
+        fallback = { ...font, face: 'sans-serif', faceIsFileName: false,
+          verticalFace: vertical, angle: vertical ? font.angle : 0 },
         raster = this.text(character, Math.abs(font.height), 0xffffff, fallback, {
           antialiased,
           shadowLevel: 0,
@@ -454,16 +437,20 @@ export class BrowserGraphics implements GraphicsDecoder {
       return {
         width: raster.width,
         height: raster.height,
-        left:
-          (raster.left ?? 0) +
-          fontGeometry(font.angle, native.ascent(Math.abs(font.height))).ascentX,
+        left: (raster.left ?? 0) +
+          (vertical ? 0 : fontGeometry(font.angle, native.ascent(Math.abs(font.height))).ascentX),
         top: raster.top ?? 0,
         coverage,
         padded: raster.padded,
         advance: this.measure(character, fallback).drawAdvance,
+        nominalAdvance: nominal ? this.measure(character, { ...fallback, ...nominal }).drawAdvance : undefined,
       }
     }
-    return native.glyph(character, font, antialiased)
+    // Whitespace, surrogate units and noncharacters stay on the file
+    // font's own default glyph. Its advance can also be smaller than an em.
+    const glyph = native.glyph(character, font, antialiased)
+    if (nominal) glyph.nominalAdvance = native.metrics(character, { ...font, ...nominal }).advance
+    return glyph
   }
   dispose() {
     if (this.disposed) return

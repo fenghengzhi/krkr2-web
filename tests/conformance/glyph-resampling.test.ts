@@ -82,6 +82,41 @@ test('dialog previews and blank strings leave the first Layer choice open, inclu
   assert.deepEqual([...custom[0]!.pixels.data], [18, 52, 86, 128, 18, 52, 86, 16])
 })
 
+for (const scale of [4, 8]) test(`res${scale} measures the file but positions the next character after its actual substitute`, async t => {
+  let renders = 0
+  const graphics: GraphicsDecoder = {
+    glyphCacheRevision: 0,
+    async decode() { throw new Error('Unexpected image') },
+    measure: text => ({ width: text.length * 40, height: 40, ascent: 34 }),
+    text() { throw new Error('Unexpected system run') },
+    glyph(ch, spec) {
+      renders++
+      const side = spec.rasterScale ?? 1
+      return { width: side, height: side, coverage: new Uint8Array(side * side).fill(255),
+        top: 0, left: 0, advance: side === 1 ? 21 : 21 * side - 3,
+        nominalAdvance: ch === 'Z' ? 21 : ch === ' ' ? 7 : undefined }
+    },
+  }
+  const service = new FontService(() => { throw new Error('Unexpected storage') }, graphics, finish)
+  t.after(() => service.dispose())
+  const label = 'Z QZ', style = { ...options, shadowLevel: 255, shadowWidth: 0, shadowX: -3, shadowY: 2 }
+  for (const angle of [0, 2700]) {
+    const spec = { ...font, angle }
+    assert.equal((await service.measure(label, spec)).width, 160)
+    const start = renders
+    for (const color of [0x123456, 0x654321]) {
+      const runs = await service.draw(label, spec, color, style, `res${scale}`)
+      const positions = [0, 21, 28, 68].map(p => angle ? [0, p] : [p, 0])
+      assert.deepEqual(runs.map(run => [run.x, run.y]), [
+        ...positions.map(([x, y]) => [x - 3, y + 2]), ...positions,
+      ])
+      assert.equal(renders - start, 3)
+    }
+    const plain = await service.draw(label, spec, 0xffffff, { ...options, antialiased: false }, `res${scale}`)
+    assert.deepEqual(plain.map(run => angle ? run.y : run.x), [0, 21, 42, 63])
+  }
+})
+
 test('the first character freezes the method even when mapped or explicitly monochrome', async t => {
   for (const mapped of [false, true]) {
     const { service, calls } = fixture()

@@ -18,6 +18,7 @@ import { videoArgumentCases, videoArgumentSource } from '../helpers/video-argume
 import { layerDefaultFontCases, layerDefaultFontSource } from '../helpers/layer-default-font.ts'
 import { textMetricCases, textMetricFiles, textMetricSource } from '../helpers/text-metric-cache.ts'
 import { mappedTextCases, mappedTextExpected, mappedTextFiles, mappedTextSource } from '../helpers/mapped-text.ts'
+import { titleCases, titleFont, titleSource } from '../helpers/title-shadow.ts'
 import { fontMappingHeightCases, fontMappingHeightFiles, fontMappingHeightSource } from '../helpers/font-mapping-height.ts'
 import { layerFocusCases, layerFocusSource } from '../helpers/layer-focus-result.ts'
 import { layerColorOpacityCases, layerColorOpacitySource } from '../helpers/layer-color-opacity.ts'
@@ -30,11 +31,12 @@ assert.equal(process.env.RUNNER_ENVIRONMENT, 'github-hosted')
 assert.equal(process.env.RUNNER_OS, 'Windows')
 const output = resolve('out/verification/native-eri/transition'), game = resolve(output, 'game')
 const sha = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex')
-const files = { ...transitionOptionFiles(), ...textMetricFiles(), ...mappedTextFiles(), ...fontMappingHeightFiles() }
+const files = { ...transitionOptionFiles(), ...textMetricFiles(), ...mappedTextFiles(), ...fontMappingHeightFiles(),
+  'title.tft': titleFont() }
 const cases = [...transitionOptionCases, ...layerGammaCases.map((row) => ({ id: row.id, expected: layerGammaExpected(row) })), ...layerOrderCases, ...thumbnailStretchCases, ...layerAlphaRows, ...sharedImageCases, ...spriteSamplingCases, ...layerInputBooleanCases, ...layerPaintCases, ...closedVideoColorCases, ...layerDefaultFontCases, ...textMetricCases,
   ...mappedTextCases.map((row) => ({ id: row.id, expected: mappedTextExpected(row) })), ...fontMappingHeightCases, ...layerFocusCases, ...layerColorOpacityCases, ...windowOptionCases,
   ...imageAdaptiveCases.map((row) => ({ id: row.id, expected: imageAdaptiveExpected(row) })), ...transitionEventCases, ...layerTransferCases,
-  ...videoArgumentCases]
+  ...videoArgumentCases, ...titleCases]
 const save = (name: string, data: unknown) => writeFileSync(resolve(output, name), JSON.stringify(data, null, 2) + '\n')
 const observeLayer = ({ id }: { id: string }) =>
   `try{record("${id}|"+${layerObservation(id)});}catch(e){record("${id}|error:"+e.message);}`
@@ -105,6 +107,9 @@ if (process.argv[2] === 'prepare') {
     ...videoArgumentCases.map(({ id, prefix }) =>
       `try{record("${id}|"+closedMovieArguments(bindingMovie,bindingWin,bindingRoot,"${prefix}"));}catch(e){record("${id}|error:"+e.message);}`),
     'invalidate bindingMovie;invalidate bindingRoot;invalidate bindingWin;',
+    titleSource,
+    ...titleCases.map(({ id, phase }) =>
+      `try{record("${id}|"+titleObserve(${phase}));}catch(e){record("${id}|error:"+e.message);}`),
     'record("done");System.exit();',
   ].join('\n'), 'utf16le')
   writeFileSync(resolve(game, 'startup.tjs'), startup)
@@ -126,6 +131,7 @@ if (process.argv[2] === 'prepare') {
     defaultFontHelperSha256: sha(readFileSync('tests/helpers/layer-default-font.ts')),
     textMetricHelperSha256: sha(readFileSync('tests/helpers/text-metric-cache.ts')),
     mappedTextHelperSha256: sha(readFileSync('tests/helpers/mapped-text.ts')),
+    titleHelperSha256: sha(readFileSync('tests/helpers/title-shadow.ts')),
     fontMappingHeightHelperSha256: sha(readFileSync('tests/helpers/font-mapping-height.ts')),
     layerFocusHelperSha256: sha(readFileSync('tests/helpers/layer-focus-result.ts')),
     colorOpacityHelperSha256: sha(readFileSync('tests/helpers/layer-color-opacity.ts')),
@@ -169,6 +175,7 @@ if (process.argv[2] === 'prepare') {
     [resolve('tests/helpers/layer-default-font.ts'), manifest?.defaultFontHelperSha256],
     [resolve('tests/helpers/text-metric-cache.ts'), manifest?.textMetricHelperSha256],
     [resolve('tests/helpers/mapped-text.ts'), manifest?.mappedTextHelperSha256],
+    [resolve('tests/helpers/title-shadow.ts'), manifest?.titleHelperSha256],
     [resolve('tests/helpers/font-mapping-height.ts'), manifest?.fontMappingHeightHelperSha256],
     [resolve('tests/helpers/layer-focus-result.ts'), manifest?.layerFocusHelperSha256],
     [resolve('tests/helpers/layer-color-opacity.ts'), manifest?.colorOpacityHelperSha256],
@@ -245,6 +252,8 @@ if (process.argv[2] === 'prepare') {
     mappedText: { planned: mappedTextCases.length,
       matched: results.filter((row) => row.id.startsWith('mapped-') && row.matched).length,
       scope: 'Authored 65-level TFT ink, stock Win32 full-opacity MMX colormap and scalar opacity/shadow controls; logical RGBA is compared independently of installed font outlines.' },
+    titleShadow: { planned: titleCases.length,
+      matched: results.filter(row => row.id.startsWith('title-shadow-') && row.matched).length },
     fontMappingHeight: { planned: fontMappingHeightCases.length,
       matched: results.filter((row) => fontMappingHeightCases.some(({ id }) => id === row.id) && row.matched).length },
     focusResults: { planned: layerFocusCases.length,

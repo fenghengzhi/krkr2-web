@@ -82,6 +82,88 @@ export function* colorGlyph(mask: GlyphMask, color: number): Generator<void, Tex
   }
   return { width: mask.width, height: mask.height, left: mask.left, top: mask.top, data }
 }
+
+const shadowWorkLimit = 64 * 1024 * 1024
+type ShadowTap = { x: number; y: number; amount: number }
+
+function* shadowFilter(radius: number, level: number, maximum: number): Generator<void, ShadowTap[]> {
+  const taps: ShadowTap[] = []
+  let sum = 0
+  for (let y = -radius; y <= radius; y++) {
+    for (let x = -radius; x <= radius; x++) {
+      const a = Math.max(Math.abs(x), Math.abs(y)),
+        b = Math.min(Math.abs(x), Math.abs(y)),
+        t = b + (b >> 1),
+        distance = a - (a >> 5) - (a >> 7) + (t >> 2) + (t >> 6)
+      if (distance > radius) continue
+      const weight = radius - distance + 1
+      taps.push({ x: x + radius, y: y + radius, amount: weight })
+      sum += weight
+    }
+    if ((y + radius) % 32 === 31) yield
+  }
+  // Normalize against the complete footprint, including offsets whose
+  // contribution rounds to zero even at full coverage.
+  const scale = Math.floor(262144 / (sum || 1))
+  let count = 0
+  for (const tap of taps) {
+    tap.amount = (tap.amount * scale * level) >> 8
+    if ((tap.amount * maximum) >> 18) taps[count++] = tap
+  }
+  taps.length = count
+  return taps
+}
+
+/** A constant run of ink adds the same integer to an entire interval for
+ * each offset. Schedule its two ends and sum each output row only once.
+ * All terms are nonnegative, so saturating the final sum is exact. */
+function* shadowRuns(
+  mask: GlyphMask,
+  taps: ShadowTap[],
+  radius: number,
+  width: number,
+  coverage: Uint8Array,
+): Generator<void, void> {
+  const stride = width + 1, rows = radius * 2 + 1,
+    changes = new Int32Array(rows * stride),
+    height = mask.height + 2 * radius
+  // Count the input scan, the output scan and each pair of range updates.
+  // A fragmented glyph can still exceed the work budget.
+  let remaining = Math.floor((shadowWorkLimit - mask.coverage.length - coverage.length) / 2)
+  // For faint ink, stop on the first zero instead of visiting the rest.
+  taps.sort((a, b) => b.amount - a.amount)
+  for (let y = 0; y < height; y++) {
+    if (y < mask.height) {
+      const source = y * mask.width
+      for (let x = 0; x < mask.width;) {
+        const start = x, value = mask.coverage[source + x++]!
+        while (x < mask.width && mask.coverage[source + x] === value) x++
+        const ink = mask.native65 ? decode65(value) : value
+        if (!ink) continue
+        for (const tap of taps) {
+          const add = (ink * tap.amount) >> 18
+          if (!add) break
+          if (--remaining < 0) throw new Error('Glyph shadow work exceeds 64 million samples')
+          const at = ((y + tap.y) % rows) * stride + tap.x
+          changes[at + start] += add
+          changes[at + x] -= add
+          if ((remaining & 2047) === 0) yield
+        }
+      }
+    }
+    // Offsets are nonnegative, so later source rows cannot affect this
+    // row. Recycle its storage, including the end marker at width.
+    const from = (y % rows) * stride, dest = y * width
+    let sum = 0
+    for (let x = 0; x < width; x++) {
+      sum += changes[from + x]!
+      coverage[dest + x] = mask.native65 ? encode65(sum) : Math.min(255, sum)
+    }
+    changes.fill(0, from, from + stride)
+    yield
+  }
+}
+
 /** Native character blur: integer radial weights and saturating additions. */
 export function* shadowGlyph(
   mask: GlyphMask,
@@ -91,42 +173,33 @@ export function* shadowGlyph(
   if (level === 255 && signedWidth === 0) return mask
   const radius = Math.abs(signedWidth)
   if (!radius) {
-    const coverage = Uint8Array.from(mask.coverage, (value) => mask.native65
-      ? encode65((decode65(value) * level) >> 8)
-      : Math.min(255, (value * level) >> 8))
+    const coverage = new Uint8Array(mask.coverage.length)
+    for (let i = 0; i < coverage.length; i++) {
+      const value = mask.coverage[i]!
+      coverage[i] = mask.native65 ? encode65((decode65(value) * level) >> 8) : Math.min(255, (value * level) >> 8)
+      if ((i & 4095) === 4095) yield
+    }
     return { ...mask, coverage }
   }
   const width = mask.width + radius * 2,
     height = mask.height + radius * 2,
     coverage = new Uint8Array(width * height),
-    weights: { x: number; y: number; weight: number }[] = []
-  let sum = 0
-  for (let y = -radius; y <= radius; y++)
-    for (let x = -radius; x <= radius; x++) {
-      const a = Math.max(Math.abs(x), Math.abs(y)),
-        b = Math.min(Math.abs(x), Math.abs(y)),
-        t = b + (b >> 1),
-        distance = a - (a >> 5) - (a >> 7) + (t >> 2) + (t >> 6)
-      if (distance <= radius) {
-        const weight = radius - distance + 1
-        weights.push({ x, y, weight })
-        sum += weight
-      }
-    }
-  if (weights.length * mask.coverage.length > 64 * 1024 * 1024)
-    throw new Error('Glyph shadow work exceeds 64 million samples')
-  const scale = Math.floor(262144 / (sum || 1))
-  for (const { x, y, weight } of weights) {
-    const amount = (weight * scale * level) >> 8
-    for (let sy = 0; sy < mask.height; sy++) {
-      const src = sy * mask.width,
-        dest = (y + sy + radius) * width + x + radius
-      for (let sx = 0; sx < mask.width; sx++)
-        if (mask.native65) {
+    taps = yield* shadowFilter(radius, level, mask.native65 ? 64 : 255)
+  if (taps.length * mask.coverage.length > shadowWorkLimit) {
+    yield* shadowRuns(mask, taps, radius, width, coverage)
+  } else {
+    for (const { x, y, amount } of taps) {
+      for (let sy = 0; sy < mask.height; sy++) {
+        const src = sy * mask.width,
+          dest = (y + sy) * width + x
+        for (let sx = 0; sx < mask.width; sx++) {
           const value = mask.coverage[src + sx]!, existing = coverage[dest + sx]!
-          coverage[dest + sx] = encode65(decode65(existing) + ((decode65(value) * amount) >> 18))
-        } else coverage[dest + sx] = Math.min(255, coverage[dest + sx]! + ((mask.coverage[src + sx]! * amount) >> 18))
-      yield
+          coverage[dest + sx] = mask.native65
+            ? encode65(decode65(existing) + ((decode65(value) * amount) >> 18))
+            : Math.min(255, existing + ((value * amount) >> 18))
+        }
+        yield
+      }
     }
   }
   return { width, height, left: mask.left - signedWidth, top: mask.top - signedWidth, coverage,

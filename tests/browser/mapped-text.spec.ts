@@ -3,6 +3,46 @@ import { mappedTextFiles, mappedTextSource, mappedTextFrameMismatch } from '../h
 import { launchWindowAttention } from '../helpers/web-window-attention.ts'
 import { pointerPixel } from '../helpers/pointer-pixel.ts'
 import { canvasPixels } from '../helpers/canvas-pixels.ts'
+import { titleCases, titleFont, titleFrame, titleMenu } from '../helpers/title-shadow.ts'
+
+for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
+  test(`${backend}/${binary ? 'bytecode' : 'source'}: a large mapped return sign redraws after a color change and compact`,
+    async ({ page }, info) => {
+      test.setTimeout(90000)
+      const buffer = Buffer.from(titleFont())
+      await info.attach('title-font', { body: buffer, contentType: 'application/octet-stream' })
+      const game = await launchWindowAttention(page, backend, binary, titleMenu,
+        [{ name: 'title.tft', mimeType: 'application/octet-stream', buffer }])
+      const canvas = game.surface('Return sign').locator('canvas[data-window-id]')
+      const failures: unknown[] = []
+      let last: Awaited<ReturnType<typeof canvasPixels>> | undefined
+      try {
+        for (const { phase } of titleCases) {
+          if (phase) {
+            const point = await pointerPixel(canvas, 96, 80)
+            await page.mouse.click(point.x, point.y)
+          }
+          await expect(page.getByText(`return-sign:${phase}:1024`, { exact: true })).toBeVisible()
+          const expected = titleFrame(phase)
+          await expect.poll(async () => {
+            const frame = last = await canvasPixels(canvas)
+            if (frame.width !== 192 || frame.height !== 160 || frame.rgba.length !== expected.length)
+              return [frame.width, frame.height, frame.rgba.length]
+            const at = expected.findIndex((v, i) => v !== frame.rgba[i])
+            return at < 0 ? null : { phase, at, expected: expected[at], actual: frame.rgba[at] }
+          }).toBeNull()
+          await info.attach(`title-${phase}-rgba`, { body: Buffer.from(last!.rgba), contentType: 'application/octet-stream' })
+        }
+        await expect(page.locator('#logs .error')).toHaveCount(0)
+      } catch (error) { failures.push(error) }
+      if (failures.length) try {
+        await info.attach('title-failure', { body: JSON.stringify({ last, logs: await page.locator('#logs').innerText() }),
+          contentType: 'application/json' })
+      } catch (error) { failures.push(error) }
+      try { await game.stop() } catch (error) { failures.push(error) }
+      if (failures.length === 1) throw failures[0]
+      if (failures.length) throw new AggregateError(failures, 'Title or cleanup failed', { cause: failures[0] })
+    })
 
 for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
   test(`${backend}/${binary ? 'bytecode' : 'source'}: player clicks fade the mapped subtitle with exact native coverage colors`, async ({ page }, info) => {
