@@ -151,15 +151,17 @@ export function firstFrameRecoveryPosition(video: Pick<HTMLMediaElement, 'curren
   return privateSamplePosition(video, timeline, 0) ?? first
 }
 
-/** WebKit can still report zero at pause long after playing, with an old
- * first-frame callback and a later image in the decoder. Elapsed time can
- * invalidate that shortcut, but can never establish a picture or a clock. */
+/** A decoder can regress to a cached clock at pause. Evidence of playback
+ * past the first picture invalidates the shortcut, never proves an image.
+ * Use elapsed time only for the known zero-at-both-ends case. */
 export function needsFreshOpening(video: Pick<HTMLMediaElement, 'currentTime' | 'paused' | 'playbackRate'>,
-  timeline: VideoTimeline, playingMilliseconds: number): boolean {
-  const next = timeline.times[1], elapsed = playingMilliseconds * video.playbackRate
-  return video.paused && video.currentTime === 0 && timeline.times[0] === 0 &&
-    next !== undefined && next > 0 && next < timeline.duration && Number.isFinite(elapsed) &&
-    playingMilliseconds > 0 && elapsed >= next && videoPresentedFrameAt(timeline, 0) === 0
+  timeline: VideoTimeline, playingMilliseconds: number, beforePause?: number): boolean {
+  const first = timeline.times[0], next = timeline.times[1], stopped = video.currentTime * 1000
+  if (!video.paused || !(first >= 0 && next > first && next < timeline.duration) ||
+      !(stopped >= 0 && stopped < next) || videoPresentedFrameAt(timeline, first) !== 0) return false
+  if (beforePause !== undefined && beforePause >= next && beforePause < timeline.duration) return true
+  const elapsed = playingMilliseconds * video.playbackRate
+  return first === 0 && stopped === 0 && Number.isFinite(elapsed) && playingMilliseconds > 0 && elapsed >= next
 }
 
 /** Some paused decoders do not submit a frame again when a startup warmup
@@ -168,25 +170,28 @@ export function needsFreshOpening(video: Pick<HTMLMediaElement, 'currentTime' | 
  * really presented before returning through the ordinary first-frame gate.
  * Values from the indexed timeline and presentedTime are milliseconds. */
 export function firstFrameRecoveryExcursion(video: Pick<HTMLMediaElement, 'currentTime' | 'seekable'>,
-  timeline: VideoTimeline, presentedTime: number | undefined, refreshZero = false): { position: number; frame: number } | undefined {
+  timeline: VideoTimeline, presentedTime: number | undefined, refresh = false,
+  beforePause?: number): { position: number; frame: number } | undefined {
   const first = timeline.times[0]
   if (first === undefined || first < 0 || presentedTime === undefined ||
       videoPresentedFrameAt(timeline, presentedTime) !== 0 ||
-      !Number.isFinite(video.currentTime) || (!refreshZero && Math.abs(video.currentTime - first / 1000) <= 1e-8))
+      !Number.isFinite(video.currentTime) || (!refresh && Math.abs(video.currentTime - first / 1000) <= 1e-8))
     return undefined
   const current = videoFrameAt(timeline, video.currentTime * 1000), seekable = video.seekable
-  if (refreshZero && (!seekable.length || seekable.start(0) !== 0)) return
+  const previous = refresh && beforePause !== undefined && beforePause >= 0 && beforePause < timeline.duration
+    ? videoFrameAt(timeline, beforePause) : undefined
+  if (refresh && (!seekable.length || !(seekable.start(0) * 1000 <= first))) return
   // A delayed callback can still report the first sample while the stopped
   // decoder already holds the second. Avoid both identities without scanning
   // a long movie. For a boundary between DOM microseconds, enter the sample
   // from its interior: rounding the public clock down can resubmit frame 0.
   for (const frame of [1, 2]) {
     const start = timeline.times[frame]
-    if (frame === current || start === undefined || start <= first) continue
+    if (frame === current || frame === previous || start === undefined || start <= first) continue
     const position = privateSamplePosition({ seekable }, timeline, frame)
     if (position === undefined) continue
-    // Never leave the initial seekable range to check a suspect zero.
-    if (refreshZero && !(seekable.end(0) * 1000 >= position)) continue
+    // Never leave the initial seekable range to check a suspect clock.
+    if (refresh && !(seekable.end(0) * 1000 >= position)) continue
     return { position, frame }
   }
   return undefined

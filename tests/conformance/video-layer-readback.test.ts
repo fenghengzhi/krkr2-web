@@ -2,7 +2,30 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { readFileSync } from 'node:fs'
 import { readVideoTimeline } from '../../src/formats/video/mp4.ts'
-import { LayerReadback, layerReadbackIsEarly } from '../../src/backends/video/browser/layer-readback.ts'
+import { finalLayerSample, LayerReadback, layerReadbackIsEarly, retryLayerSubmission } from '../../src/backends/video/browser/layer-readback.ts'
+
+test('only the uniquely indexed last Layer picture can delay EOF for a real period callback', async () => {
+  const timeline = await readVideoTimeline(new Uint8Array(readFileSync(new URL('../fixtures/video/colors.mp4', import.meta.url))))
+  assert(timeline)
+  assert.equal(finalLayerSample(timeline, 1500, 17), 17)
+  for (const cue of [-1, 0, 12, 16, 18, NaN]) assert.equal(finalLayerSample(timeline, 1500, cue), undefined)
+  for (const duration of [0, 1400, 1900, Infinity, NaN]) assert.equal(finalLayerSample(timeline, duration, 17), undefined)
+  assert.equal(finalLayerSample(undefined, 1500, 17), undefined)
+  assert.equal(finalLayerSample({ ...timeline, times: [0, 1416, 1416] }, 1500, 17), undefined)
+  assert.equal(finalLayerSample({ ...timeline, times: [0, 420, 1416] }, 1500, 17), 2)
+  // Re-arm while there is time to submit another real frame. A rounded
+  // frame clock, duplicate PTS or a stalled final picture cannot authorize it.
+  assert(retryLayerSubmission(timeline, 17, 0, 250))
+  assert(retryLayerSubmission(timeline, 17, 83.333, 800))
+  assert(!retryLayerSubmission(timeline, 17, 0, 249))
+  assert(!retryLayerSubmission(timeline, 17, 1000, 1100))
+  assert(!retryLayerSubmission(timeline, 17, 0, 1450))
+  for (const prior of [undefined, NaN, -1, 270]) assert(!retryLayerSubmission(timeline, 17, prior, 850))
+  const variable = { ...timeline, times: [0, 500, 500, 740, 1050, 1310, 1416] }
+  assert(!retryLayerSubmission(variable, 6, 500, 1350))
+  assert(!retryLayerSubmission(variable, 6, 0, 620))
+  assert(retryLayerSubmission(variable, 6, 0, 740))
+})
 
 function scheduler() {
   let serial = 0

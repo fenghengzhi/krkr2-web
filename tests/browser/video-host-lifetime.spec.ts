@@ -41,6 +41,13 @@ for (const name of [
   'hidden-first-frames',
   'converted-loop-controls',
   'cue-callback-barrier',
+  'cue-tail-late',
+  'cue-tail-receipt',
+  'cue-tail-rearm',
+  'cue-tail-absent',
+  'cue-tail-stop',
+  'cue-tail-page',
+  'cue-tail-seek',
   'playback-pause-clock',
   'playback-pause-page',
   'playback-pause-close',
@@ -189,6 +196,10 @@ for (const name of [
     ]).toEqual([0, 0, 0, 0, 0])
     expect(result.messages).toEqual([])
     if (name === 'cue-callback-barrier') expect(result.cueEvidence).toHaveLength(6)
+    if (name.startsWith('cue-tail-')) expect(result.cueEvidence).toMatchObject([
+      { phase: name, terminal: ['cue-tail-late', 'cue-tail-receipt', 'cue-tail-rearm'].includes(name) ? 1 : 0,
+        stopped: { status: name === 'cue-tail-seek' ? 'pause' : 'stop' } },
+    ])
     if (name === 'converted-loop-controls') {
       expect(result.createdUrls).toBe(1)
       expect(result.cueEvidence).toHaveLength(3)

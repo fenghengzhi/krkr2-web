@@ -150,6 +150,29 @@ test('a WebKit warmup paused at a stale zero must leave the first picture before
   assert(needsFreshOpening({ ...video, playbackRate: 2 }, slow, 200))
 })
 
+test('a pause which regresses into the opening interval must reacquire the picture from a different sample', () => {
+  const timeline: VideoTimeline = { times: [0, 1000, 2000], duration: 3000, frameDuration: 1000,
+    videoStreams: 1, audioStreams: 0 }
+  const video = { currentTime: .25, playbackRate: 1, paused: true,
+    seekable: { length: 1, start: () => 0, end: () => 3 } }
+  for (const before of [1000, 1100, 1999, 2000, 2100.647]) {
+    assert(needsFreshOpening(video, timeline, 0, before))
+    const frame = before < 2000 ? 2 : 1
+    assert.deepEqual(firstFrameRecoveryExcursion(video, timeline, 0, true, before), { frame, position: frame * 1000 })
+  }
+  for (const before of [undefined, NaN, -1, 0, 250, 999.999, 3000, Infinity])
+    assert(!needsFreshOpening(video, timeline, 6049, before))
+  for (const change of [{ paused: false }, { currentTime: 1 }, { currentTime: NaN }, { currentTime: -1 }])
+    assert(!needsFreshOpening({ ...video, ...change }, timeline, 0, 2100))
+  const leading = { ...timeline, times: [43, 1043, 2043], duration: 3043 }
+  assert(needsFreshOpening(video, leading, 0, 1100))
+  assert.deepEqual(firstFrameRecoveryExcursion(video, leading, 43, true, 1100), { frame: 2, position: 2043 })
+  assert.equal(firstFrameRecoveryExcursion({ ...video,
+    seekable: { length: 2, start: (i: number) => i ? 1.9 : 0, end: (i: number) => i ? 3 : 1.3 } },
+    timeline, 0, true, 1100), undefined)
+  assert.equal(firstFrameRecoveryExcursion(video, { ...timeline, times: [0, 1000] }, 0, true, 1100), undefined)
+})
+
 test('a bilingual opening can privately enter a 25 fps picture with a fractional microsecond timestamp', () => {
   const first = 16 / 3, times = [first, first + 40, first + 80, first + 120],
     timeline: VideoTimeline = { times, duration: first + 160, frameDuration: 40, audioStreams: 2, videoStreams: 1 },

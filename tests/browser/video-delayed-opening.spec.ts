@@ -54,8 +54,8 @@ function numberOn(pixels: readonly number[]) {
 }
 
 for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
-for (const mode of ['return', 'short-range', 'stop'] as const)
-  test(`${backend}/${binary ? 'bytecode' : 'source'}/${mode}: a late opening cannot give two Layers an old frame at a cached zero`, async ({ page }, info) => {
+for (const mode of ['return', 'short-range', 'stop', 'regressed'] as const)
+  test(`${backend}/${binary ? 'bytecode' : 'source'}/${mode}: a late opening cannot give two Layers an old frame at a cached ${mode === 'regressed' ? 'interior clock' : 'zero'}`, async ({ page }, info) => {
     test.setTimeout(60000)
     const directory = resolve('out/verification/video-tracks'), buffer = readFileSync(resolve(directory, 'opening-pictures.mp4'))
     const reference = JSON.parse(readFileSync(resolve(directory, 'opening-clock.json'), 'utf8'))
@@ -66,7 +66,8 @@ for (const mode of ['return', 'short-range', 'stop'] as const)
     let game: Awaited<ReturnType<typeof launchWindowAttention>> | undefined
     await installHandoffReadbacks(page)
     await installVideoAudioProbe(page)
-    await installDelayedOpening(page, mode)
+    const target = mode === 'regressed' && binary ? 1 : 2
+    await installDelayedOpening(page, mode, target)
     await page.goto(`/?backend=${backend}`)
     test.skip(backend === 'jspi' && !await page.evaluate(() => 'Suspending' in WebAssembly), 'JSPI unavailable')
     try {
@@ -115,19 +116,24 @@ for (const mode of ['return', 'short-range', 'stop'] as const)
         await expect(page.locator('.video-presentation-surface')).toHaveCount(0)
       }
       const observed = await trace()
-      expect(observed.released).toMatchObject({ reported: 0, muted: true, private: true })
+      expect(observed.released).toMatchObject({ muted: true, private: true })
+      if (mode === 'regressed') expect(observed.released!.reported).toBeGreaterThanOrEqual(target)
+      else expect(observed.released!.reported).toBe(0)
       expect(observed.released!.at - observed.playing!).toBeGreaterThan(1000)
-      expect(observed.released!.position).toBeGreaterThanOrEqual(2)
+      expect(observed.released!.position).toBeGreaterThanOrEqual(target)
+      expect(observed.samples.at(-1)?.picture).toBe(target)
       expect(numberOn(observed.original)).toBe(0)
-      expect(numberOn(observed.later)).toBe(2)
+      expect(numberOn(observed.later)).toBe(target)
       expect(observed.frames[0]).toMatchObject({ time: 0, delayed: true })
       expect(observed.frames.at(-1)!.count).toBeGreaterThan(observed.frames[0]!.count)
-      expect(observed.seeks[0]!.from).toBeGreaterThanOrEqual(2)
-      expect(observed.seeks[0]!.to).toBe(mode === 'short-range' ? 0 : 1)
+      expect(observed.seeks[0]!.from).toBeGreaterThanOrEqual(target)
+      expect(observed.seeks[0]!.reported).toBe(mode === 'regressed' ? .25 : 0)
+      const other = target === 1 ? 2 : 1
+      expect(observed.seeks[0]!.to).toBe(mode === 'short-range' ? 0 : other)
       expect(observed.seeks.at(-1)!.to).toBe(0)
       for (const seek of observed.seeks) expect(seek).toMatchObject({ paused: true, pending: 1, private: true })
       if (mode === 'short-range') expect(observed.seeks.every(s => s.to < .75)).toBe(true)
-      else expect(observed.frames.some(f => f.time === 1 && !f.delayed)).toBe(true)
+      else expect(observed.frames.some(f => f.time === other && !f.delayed)).toBe(true)
     } catch (error) { failures.push(error) }
     try {
       await info.attach('delayed-opening', { contentType: 'application/json', body: JSON.stringify({

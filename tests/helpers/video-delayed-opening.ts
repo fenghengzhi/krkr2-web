@@ -1,11 +1,12 @@
 import type { Page } from '@playwright/test'
 
-export type OpeningMode = 'return' | 'short-range' | 'stop'
+export type OpeningMode = 'return' | 'short-range' | 'stop' | 'regressed'
 export interface DelayedOpening {
   playing?: number
   released?: { at: number; position: number; reported: number; muted: boolean; private: boolean }
   frames: { time: number; count: number; at: number; clock: number; delayed: boolean }[]
-  seeks: { from: number; to: number; paused: boolean; pending: number; private: boolean }[]
+  seeks: { from: number; reported: number; to: number; paused: boolean; pending: number; private: boolean }[]
+  samples: { at: number; position: number; picture: number }[]
   original: number[]
   later: number[]
   held: number
@@ -14,16 +15,17 @@ export interface DelayedOpening {
 }
 export type DelayedOpeningWindow = Window & { openingTrace(): DelayedOpening; releaseLate(): number }
 
-/** Hold the actual first callback until a later picture. Reproduce WebKit's cached
- * zero until the host writes a clock. The native clock, seek setters, media
+/** Hold the actual first callback until a later picture. Reproduce a cached
+ * clock until the host writes a time. The native clock, seek setters, media
  * events, submitted counters and image data are never advanced by this probe. */
-export async function installDelayedOpening(page: Page, mode: OpeningMode, releaseAt = 2.1) {
-  await page.addInitScript(({ mode, releaseAt }: { mode: OpeningMode; releaseAt: number }) => {
+export async function installDelayedOpening(page: Page, mode: OpeningMode, target: 1 | 2 | 'blue' = 2) {
+  await page.addInitScript(({ mode, target }: { mode: OpeningMode; target: 1 | 2 | 'blue' }) => {
+    const releaseAt = target === 2 ? 2.1 : 1.1
     const request = HTMLVideoElement.prototype.requestVideoFrameCallback,
       cancel = HTMLVideoElement.prototype.cancelVideoFrameCallback,
       clock = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, 'currentTime')!,
       pending = new Set<number>(), held = new Map<number, () => void>(), retired: (() => void)[] = []
-    const trace: DelayedOpening = { frames: [], seeks: [], original: [], later: [], held: 0, cancelled: 0, pending: 0 }
+    const trace: DelayedOpening = { frames: [], seeks: [], samples: [], original: [], later: [], held: 0, cancelled: 0, pending: 0 }
     const owner = window as unknown as DelayedOpeningWindow
     owner.openingTrace = () => ({ ...trace, held: held.size, pending: pending.size })
     owner.releaseLate = () => {
@@ -45,9 +47,13 @@ export async function installDelayedOpening(page: Page, mode: OpeningMode, relea
         return video.paused && trace.playing === undefined ? { ...real, totalVideoFrames: 0 } : real
       }
       Object.defineProperty(video, 'currentTime', { configurable: true,
-        get: () => !trace.seeks.length && trace.playing !== undefined ? 0 : clock.get!.call(video),
+        get() {
+          if (trace.seeks.length || trace.playing === undefined) return clock.get!.call(video)
+          if (mode === 'regressed') return video.paused ? .25 : clock.get!.call(video)
+          return 0
+        },
         set(value: number) {
-          trace.seeks.push({ from: clock.get!.call(video), to: value, paused: video.paused,
+          trace.seeks.push({ from: clock.get!.call(video), reported: video.currentTime, to: value, paused: video.paused,
             pending: pending.size, private: !!video.closest('.video-presentation-surface') })
           Reflect.deleteProperty(video, 'seekable')
           clock.set!.call(video, value)
@@ -60,7 +66,20 @@ export async function installDelayedOpening(page: Page, mode: OpeningMode, relea
           const position: number = clock.get!.call(video)
           if (position >= .1 && position < 1 && !trace.original.length) trace.original = read()
           if (position < releaseAt || !first) { setTimeout(sample, 20); return }
-          trace.later = read()
+          // The decoded image can lag the media clock (Chromium showed
+          // picture 1 at 2.100647 s). Establish the intended *input* to
+          // the fault before releasing the stale callback. Keep all observed
+          // numbers, and never substitute a reference image for a live one.
+          const pixels = read()
+          let picture = 0
+          for (let bit = 0; bit < 7; bit++) if (pixels[(12 * 64 + 8 + bit * 8) * 4]! > 128) picture |= 1 << bit
+          if (target === 'blue') picture = pixels[2]!
+          trace.samples.push({ at: performance.now(), position, picture })
+          if (target === 'blue' ? picture <= 240 : picture !== target) {
+            setTimeout(sample, 20)
+            return
+          }
+          trace.later = pixels
           trace.released = { position, at: performance.now(), reported: video.currentTime, muted: video.muted,
             private: !!video.closest('.video-presentation-surface') }
           if (mode === 'short-range') Object.defineProperty(video, 'seekable', { configurable: true,
@@ -97,5 +116,5 @@ export async function installDelayedOpening(page: Page, mode: OpeningMode, relea
       }
       cancel.call(this, id)
     }
-  }, { mode, releaseAt })
+  }, { mode, target })
 }

@@ -6,13 +6,33 @@ import { installVideoAudioProbe, observeVideoAudio, observeVideoMedia } from '..
 import { pointerPixel } from '../helpers/pointer-pixel.ts'
 import { videoFrameCueSource } from '../helpers/video-frame-cue.ts'
 
-for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
-  test(`${backend}/${binary ? 'bytecode' : 'source'}: movie frame callbacks change the current scene cue before it fires, including the last decoded frame`, async ({ page }, info) => {
+for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true]) for (const late of [false, true])
+  test(`${backend}/${binary ? 'bytecode' : 'source'}: ` + (late
+    ? 'a real final frame arriving after ended still updates both game Layers before the period'
+    : 'movie frame callbacks change the current scene cue before it fires, including the last decoded frame'), async ({ page }, info) => {
     test.setTimeout(120000)
     const failures: unknown[] = [], errors: string[] = [], readings: unknown[] = [], traces: unknown[] = []
     let sequence = 0
     page.on('pageerror', (error) => errors.push(error.message))
     await observeVideoFrames(page, { passive: true }); await installHandoffReadbacks(page); await installVideoAudioProbe(page)
+    if (late) await page.addInitScript(() => {
+      // Only defer delivery. Keep the browser's rendering, playback clock,
+      // natural ended event, frame count and decoded pixels unchanged.
+      const request = HTMLVideoElement.prototype.requestVideoFrameCallback
+      HTMLVideoElement.prototype.requestVideoFrameCallback = function (callback) {
+        const video = this
+        return request.call(video, (now, metadata) => {
+          if (Math.abs(metadata.mediaTime - 17 / 12) > .000001) return callback(now, metadata)
+          const release = () => setTimeout(() => {
+            video.dataset.tailDelivery = JSON.stringify({ time: metadata.mediaTime, count: metadata.presentedFrames,
+              clock: video.currentTime, ended: video.ended, paused: video.paused })
+            callback(now, metadata)
+          }, 0)
+          if (video.ended) release()
+          else video.addEventListener('ended', release, { once: true })
+        })
+      }
+    })
     await page.goto(`/?backend=${backend}`)
     test.skip(backend === 'jspi' && !await page.evaluate(() => 'Suspending' in WebAssembly), 'JSPI unavailable')
     const canvas = page.locator('.game-window').filter({ has: page.locator('.game-window-title', { hasText: /^Movie frame cue order$/ }) }).locator('canvas[data-window-id]'),
@@ -48,13 +68,13 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
         { name: 'startup.tjs', mimeType: 'text/plain', buffer: Buffer.from(binary
           ? 'Scripts.compileStorage("cue-game.tjs",System.dataPath+"cue-game.cjs",false,true,false);Scripts.execStorage(System.dataPath+"cue-game.cjs");'
           : 'Scripts.execStorage("cue-game.tjs");') },
-        { name: 'cue-game.tjs', mimeType: 'text/plain', buffer: Buffer.from(videoFrameCueSource) },
+        { name: 'cue-game.tjs', mimeType: 'text/plain', buffer: Buffer.from(videoFrameCueSource + (late ? '\nfcRound=1;' : '')) },
         { name: 'colors.mp4', mimeType: 'video/mp4', buffer: readFileSync(new URL('../fixtures/video/colors.mp4', import.meta.url)) },
       ])
       await expect(page.getByText('frame-cue-ready', { exact: true })).toBeVisible({ timeout: 30000 })
       await expect(canvas).toBeVisible()
       const red = await capture('initial-red')
-      for (const name of ['cancel', 'future', 'tail', 'close']) {
+      for (const name of late ? ['tail'] : ['cancel', 'future', 'tail', 'close']) {
         const point = await pointerPixel(canvas, 80, 68); await page.mouse.click(point.x, point.y)
         await expect(page.getByText('frame-cue-start:' + name, { exact: true })).toBeVisible()
         const expected = `frame-cue-done:${name}:${name === 'cancel' ? 0 : 1}:${name === 'close' ? 'unload' : 'pause'}:-1`
@@ -81,6 +101,16 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
           expect(period).toBeGreaterThan(lastFrame)
           if (name === 'future') { expect(trace.indexOf('future:8')).toBeLessThan(period); expect(frames.at(-1)).toBeGreaterThanOrEqual(8) }
           if (name === 'tail') expect(frames.at(-1)).toBe(17)
+          if (late) {
+            const video = page.locator('video[data-video-id]')
+            const delivery = JSON.parse((await video.getAttribute('data-tail-delivery')) ?? 'null')
+            traces.push({ delivery })
+            expect(delivery).toMatchObject({ ended: true, paused: true })
+            expect(delivery.time).toBeCloseTo(17 / 12, 5)
+            expect(delivery.count).toBeGreaterThan(1)
+            expect(delivery.clock).toBeCloseTo(1.5, 3)
+            expect(frames.filter(frame => frame === 17)).toHaveLength(1)
+          }
           if (name === 'close') expect(trace.indexOf('closed')).toBeLessThan(period)
         }
         if (name === 'close') {

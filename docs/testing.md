@@ -2,6 +2,8 @@
 
 本项目的测试和可执行验证探测统一在 GitHub 托管 runner 上运行。本地只进行开发与代码检查，不运行 Node 测试、Playwright、专项探测或 `npm run check`，也不使用本机 self-hosted runner。
 
+第 297 批复核 `game-lettering-and-openings.tap`、`video-delayed-opening`、`video-mixing`、`video-frame-cue` 和 `video-host-ownership` 中的七个片尾场景。查看 `node-integration-coverage` 及四份集成测试执行清单，分开记录未结束文件与失败文件。[297 过场验证和历史结果](decisions/297-cutscene-opening-and-final-cue.md)
+
 第 296 批在 `game-launcher-map.tap` 和 `game-patches-and-conditional-music.tap` 复核四层发行包、分卷、清缓存后分段读取、注册表、换盘与补丁。浏览器检查 `zip-entry-retry` 和游戏库 `launcher-map`。分别取回 Node 套件的执行覆盖及失败位置、六份独立 UDF 对照。新用例待托管验证。[296 验收与之前的结果](decisions/296-multilevel-zip-releases.md)
 
 第 295 批在 `game-event-cleanup.tap` 和 `game-wave-labels-jspi.tap` 核对混合队列、换曲与回调清理。查看 `game-window-timer-volume.tap`、`wave-mask-observations`、Firefox 真实标签页切换及 `native-webkit-wave-tabs` 六份报告。完整 Tests 同时复查历史宿主诊断。[295 托管记录](decisions/295-wave-events-and-tab-activation.md)
@@ -388,7 +390,7 @@ Windows ERI 对照分两组。手工输入的结果存入 `original-eri-referenc
 
 | 作业                       | 范围                                                                 |
 | -------------------------- | -------------------------------------------------------------------- |
-| Node                       | `tests/conformance`、`tests/integration`，含真实 WASM                |
+| Node                       | 一组 conformance、四组 integration、一组 diagnostics，另核对集成测试文件覆盖 |
 | Browser × 28               | Chromium 6 组，Firefox 和 WebKit 各 11 组，共九个浏览器与套件组合    |
 | Chromium trusted lifecycle | 独立浏览器进程的真实隐藏、恢复、冻结与取消                           |
 | Direct runtime             | 三浏览器 × Asyncify/JSPI，直接验证 compile、转储、调用栈、异常和取消 |

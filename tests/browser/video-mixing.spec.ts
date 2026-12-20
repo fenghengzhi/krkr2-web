@@ -180,7 +180,7 @@ movie.setMixingLayer(source);
 for (const backend of ['asyncify', 'jspi']) {
   test(`${backend}/source: a delayed first submission restores the red mixer background behind the bitmap`, async ({ page }, info) => {
     test.setTimeout(60000)
-    await installDelayedOpening(page, 'return', 1.1)
+    await installDelayedOpening(page, 'return', 'blue')
     let stop: (() => Promise<void>) | undefined
     const failures: unknown[] = []
     try {

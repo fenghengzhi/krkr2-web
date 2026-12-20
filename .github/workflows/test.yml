@@ -885,6 +885,10 @@ jobs:
             test -f "${files[0]}"
             printf '%s\n' "${files[@]}" > "out/ci/node-$suite-files.txt"
           done
+          # Keep all four plans in the build, even if a runner is lost.
+          for shard in 1 2 3 4; do
+            awk -v n="$shard" '(NR-1)%4 == n-1' out/ci/node-integration-files.txt > "out/ci/node-integration-$shard-of-4-files.txt"
+          done
           mkdir -p out/verification/clone-cd-game out/verification/oem-game-disc out/verification/zstd-games out/verification/pkzip-games
           tar -czf "$RUNNER_TEMP/test-build.tar.gz" \
             .generated dist out/ci/build-info.json out/ci/node-*-files.txt \
@@ -1734,7 +1738,7 @@ jobs:
           retention-days: 90
 
   node:
-    name: Node / ${{ matrix.suite }}
+    name: Node / ${{ matrix.suite }}${{ matrix.shard && format(' / shard {0}/4', matrix.shard) || '' }}
     if: ${{ !inputs.runtime-only }}
     needs: build
     runs-on: ubuntu-24.04
@@ -1744,9 +1748,17 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        suite: [conformance, integration, diagnostics]
+        include:
+          - suite: conformance
+          - suite: diagnostics
+          - { suite: integration, shard: 1 }
+          - { suite: integration, shard: 2 }
+          - { suite: integration, shard: 3 }
+          - { suite: integration, shard: 4 }
     env:
       KRKR_NODE_SUITE: ${{ matrix.suite }}
+      KRKR_NODE_SHARD: ${{ matrix.shard }}
+      NODE_REPORT_NAME: ${{ matrix.shard && format('integration-{0}-of-4', matrix.shard) || matrix.suite }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -1775,6 +1787,10 @@ jobs:
           ulimit -c unlimited
           files=(tests/"$KRKR_NODE_SUITE"/*.test.ts)
           printf '%s\n' "${files[@]}" | cmp - "out/ci/node-$KRKR_NODE_SUITE-files.txt"
+          if [[ "$KRKR_NODE_SUITE" == integration ]]; then
+            mapfile -t files < "out/ci/node-$NODE_REPORT_NAME-files.txt"
+            test "${#files[@]}" -gt 0
+          fi
           node --import tsx --import ./scripts/record-node-test-process.mjs --test \
             --test-reporter=spec --test-reporter-destination=stdout \
             --test-reporter=tap --test-reporter-destination=out/ci/node.tap \
@@ -1867,7 +1883,7 @@ jobs:
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         if: always()
         with:
-          name: node-reports-${{ matrix.suite }}
+          name: node-reports-${{ env.NODE_REPORT_NAME }}
           path: |
             out/ci/build-info.json
             out/ci/*.tap
@@ -1882,16 +1898,41 @@ jobs:
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         if: always()
         with:
-          name: node-results-${{ matrix.suite }}
+          name: node-results-${{ env.NODE_REPORT_NAME }}
           path: out/ci/
           retention-days: 90
       - name: Preserve original Node core bytes
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         if: always()
         with:
-          name: node-native-cores-${{ matrix.suite }}
+          name: node-native-cores-${{ env.NODE_REPORT_NAME }}
           path: out/native-cores/
           if-no-files-found: ignore
+          retention-days: 90
+
+  integration-coverage:
+    name: Node / integration file coverage
+    if: ${{ !cancelled() && !inputs.runtime-only && needs.build.result == 'success' }}
+    needs: [build, node]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
+        with:
+          pattern: node-reports-integration-*-of-4
+          path: out/node-reports
+      - name: Require all four reports and each integration file exactly once
+        if: ${{ !cancelled() }}
+        run: node scripts/report-integration-coverage.mjs
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        if: always()
+        with:
+          name: node-integration-coverage
+          path: out/integration-coverage.json
+          if-no-files-found: error
           retention-days: 90
 
   browser:
@@ -2268,7 +2309,7 @@ jobs:
   tests:
     name: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[application tests]') && 'Application and compatibility tests' || 'All tests' }}
     if: ${{ always() && !inputs.node-only && !inputs.runtime-only }}
-    needs: [build, tools-types, udf-metadata-disc, windows-media9-originals, cutscene-conversion, wave-speaker-reference, legacy-fixture-result, deflate64-fixture-result, long-vorbis-fixture-result, cdda-aiff-fixture-result, game-loading-and-playback, node, browser, native-activity, native-webkit-tabs, runtime, compatibility, identity-allocations, cursor-reference, window-move-reference, window-geometry-reference, termination-reference, variant-stack-reference, lifetime-runtime-reference, menu-lifetime-runtime-reference, activity-wrapper-runtime-reference, png-kernel, png-lowbit, png-reference, png-stream-comparison, png-palette-comparison, jpeg-fixtures, jpeg-kernel, jpeg-reference, jpeg-comparison, legacy-media-kernel, eri-reference, original-sound-wine, kag-bookmarks, native-save-transfer, native-player-config, original-disc-search]
+    needs: [build, tools-types, udf-metadata-disc, windows-media9-originals, cutscene-conversion, wave-speaker-reference, legacy-fixture-result, deflate64-fixture-result, long-vorbis-fixture-result, cdda-aiff-fixture-result, game-loading-and-playback, node, integration-coverage, browser, native-activity, native-webkit-tabs, runtime, compatibility, identity-allocations, cursor-reference, window-move-reference, window-geometry-reference, termination-reference, variant-stack-reference, lifetime-runtime-reference, menu-lifetime-runtime-reference, activity-wrapper-runtime-reference, png-kernel, png-lowbit, png-reference, png-stream-comparison, png-palette-comparison, jpeg-fixtures, jpeg-kernel, jpeg-reference, jpeg-comparison, legacy-media-kernel, eri-reference, original-sound-wine, kag-bookmarks, native-save-transfer, native-player-config, original-disc-search]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:

@@ -29,7 +29,7 @@ import { VideoPeriod } from '../../../engine/media/video-period.ts'
 import { canRetainOpeningPicture, canRetainSelectedOpening, firstFrameRecoveryExcursion, firstFrameRecoveryPosition, needsFreshOpening,
   holdInitialVideoClock, pauseVideoForClock, confirmPlaybackClock, recoverVideoFirstFrame, VideoPlaybackPause,
   watchSilentProgress, type SilentProgress } from './first-frame-recovery.ts'
-import { LayerReadback, layerReadbackIsEarly } from './layer-readback.ts'
+import { finalLayerSample, LayerReadback, layerReadbackIsEarly, retryLayerSubmission } from './layer-readback.ts'
 import { PresentationRefresh } from './presentation-refresh.ts'
 import { confirmedHeldOpening, watchHeldOpening, type HeldOpening } from './held-opening.ts'
 import { canReplayLayerZero, coverPausedVideo, pausedOpeningPosition, pausedSeekLeadIn, replayPausedSample, seekAddressedOpening,
@@ -75,6 +75,9 @@ interface Movie {
    * owns the cue. A newer media clock must not overtake the delivered image. */
   hasPlaybackFrame: boolean
   endedPending?: boolean
+  queuedTail?: number
+  cancelTailWait?: () => void
+  retriedTail?: boolean
   blocked: boolean
   disposed: boolean
   period: VideoPeriod
@@ -172,6 +175,9 @@ export class WebVideoHost {
         movie.heldOpening?.reset()
         movie.firstFrameRecovery?.suspend()
         movie.privateDecoder?.suspend?.()
+        // A suspended page may never get another paint. Retire an already
+        // ended tail now so resuming the page cannot restart that decoder.
+        if (movie.cancelTailWait && movie.element.ended) this.finishPlayback(movie, true)
         this.cancelFrame(movie)
         if (movie.status !== 'play' || movie.loopReload || movie.privateDecoder || movie.firstFrameRecovery) {
           // Private opening/seek playback has its own suspend and restore rules.
@@ -216,6 +222,13 @@ export class WebVideoHost {
             if (movie.inFlight === message.serial) {
               movie.inFlight = undefined
               movie.inFlightMode = undefined
+              if (movie.queuedTail !== undefined) {
+                const submitted = movie.queuedTail
+                movie.queuedTail = undefined
+                if (this.tailSample(movie) !== undefined && submitted === movie.presentedTime) {
+                  try { this.emitPlaybackFrame(movie, submitted) } catch (error) { this.fail(error) }
+                }
+              }
               if (movie.endedPending) {
                 movie.endedPending = false
                 // Its last frame/cue may have paused, sought or replaced the
@@ -609,6 +622,7 @@ export class WebVideoHost {
     }
   }
   private cancelFrame(movie: Movie): void {
+    this.cancelTail(movie)
     movie.cancelPlayRefresh?.()
     movie.cancelPlayRefresh = undefined
     movie.readback.cancel()
@@ -616,6 +630,29 @@ export class WebVideoHost {
       const callback = movie.callback
       movie.callback = undefined
       movie.element.cancelVideoFrameCallback(callback)
+    }
+  }
+  private cancelTail(movie: Movie): void {
+    if (movie.cancelTailWait) movie.endedPending = false
+    movie.cancelTailWait?.()
+    movie.cancelTailWait = undefined
+    movie.queuedTail = undefined
+    movie.retriedTail = false
+  }
+  private tailSample(movie: Movie): number | undefined {
+    if (movie.status !== 'play' || movie.disposed || movie.switching || movie.seeking || this.isPaused ||
+        movie.settings.mode !== 1 || movie.settings.loop || movie.settings.segmentLoopEndFrame > 0 ||
+        movie.prepareToken || movie.period.past || movie.period.frame < 0) return
+    return finalLayerSample(movie.timeline, movie.element.duration * 1000, movie.period.frame)
+  }
+  private emitPlaybackFrame(movie: Movie, submitted: number): void {
+    const event = this.frame(movie, submitted)
+    event.prepareToken = movie.prepareToken
+    event.deferredPeriod = true
+    this.emit(event, true, movie)
+    if (movie.cancelTailWait) {
+      this.cancelTail(movie)
+      movie.endedPending = true
     }
   }
   private observePresentation(movie: Movie, metadata: VideoFrameCallbackMetadata): void {
@@ -626,6 +663,7 @@ export class WebVideoHost {
   }
   private arm(movie: Movie): void {
     if (movie.disposed || movie.switching || movie.playbackPause.pending || this.isPaused ||
+        (movie.endedPending && movie.element.ended && !movie.cancelTailWait) ||
         movie.status !== 'play' || movie.callback !== undefined)
       return
     const epoch = movie.epoch, prepareToken = movie.prepareToken
@@ -641,21 +679,27 @@ export class WebVideoHost {
       this.observePresentation(movie, metadata)
       try {
         if (this.advanceClock(movie, false)) return
-        const s = movie.settings
+        const s = movie.settings, submitted = metadata.mediaTime * 1000, tail = this.tailSample(movie)
+        const final = tail !== undefined && videoPresentedFrameAt(movie.timeline!, submitted) === tail
+        movie.queuedTail = undefined
+        // A late callback from an earlier picture must not be labelled with
+        // the EOF clock. Keep waiting for the actual final submission.
+        if (movie.element.ended && tail !== undefined && !final && movie.hasPlaybackFrame) {
+          this.arm(movie)
+          return
+        }
         if (movie.inFlight === undefined && (s.mode === 1 || s.mode === 2)) {
-          const submitted = metadata.mediaTime * 1000,
-            early = () => s.mode === 1 && !movie.element.ended &&
-              layerReadbackIsEarly(movie.timeline, movie.element.currentTime * 1000, submitted)
+          const early = () => s.mode === 1 && !movie.element.ended &&
+            layerReadbackIsEarly(movie.timeline, movie.element.currentTime * 1000, submitted)
           movie.readback.submit(now, early, () => {
             if (movie.disposed || movie.switching || movie.seeking || this.isPaused || movie.status !== 'play' ||
                 movie.inFlight !== undefined || movie.epoch !== epoch || movie.prepareToken !== prepareToken) return
-            try {
-              const event = this.frame(movie, submitted)
-              event.prepareToken = prepareToken
-              event.deferredPeriod = true
-              this.emit(event, true, movie)
-            } catch (error) { this.fail(error) }
+            try { this.emitPlaybackFrame(movie, submitted) } catch (error) { this.fail(error) }
           })
+        } else if (final) {
+          // A screen receipt may outlive the preceding TJS callback. Keep
+          // just this real PTS, and copy its pixels only after the receipt.
+          movie.queuedTail = submitted
         }
         // EC_UPDATE tests its cue after the immediate game frame callback.
         // The Worker will send periodTake after that callback's mutations.
@@ -711,6 +755,16 @@ export class WebVideoHost {
         return true
       }
     }
+    if (fallbackPeriod && movie.hasPlaybackFrame && !movie.retriedTail && movie.callback !== undefined &&
+        !movie.element.paused && !movie.element.ended && !movie.readback.pending && !movie.element.seeking &&
+        movie.element.ownerDocument.visibilityState === 'visible') {
+      const last = this.tailSample(movie)
+      if (last !== undefined && retryLayerSubmission(movie.timeline!, last, movie.presentedTime, time)) {
+        this.cancelFrame(movie)
+        movie.retriedTail = true
+        this.arm(movie)
+      }
+    }
     // Overlay and a renderer which has delivered no playback frame retain the
     // clock fallback. Once layer/mixer delivery starts, EC_UPDATE's curFrame
     // owns the cue, even between callbacks: timeupdate can round to frame 17
@@ -726,6 +780,7 @@ export class WebVideoHost {
   }
   private play(movie: Movie): void {
     if (movie.disposed || movie.switching || movie.playbackPause.pending || movie.loopReload || this.isPaused) return
+    if (movie.endedPending && movie.element.ended) return
     const epoch = movie.epoch
     this.arm(movie)
     const first = movie.callback
@@ -1177,7 +1232,7 @@ export class WebVideoHost {
     // an immediate paused seek can otherwise be overwritten by that initial
     // image, and layer readback can copy transparent pixels instead of a frame.
     let restoreTime: number | undefined, initialSampleSeek: number | undefined, recovered = false, replayed = false,
-      playingSince: number | undefined, primary: unknown
+      playingSince: number | undefined, beforePause: number | undefined, primary: unknown
     const presentation: { element?: HTMLDivElement } = {},
       stage = this.stages.get(movie.id)!, element = movie.element,
       // Only a private replacement has another authoritative destination.
@@ -1227,6 +1282,11 @@ export class WebVideoHost {
               if (recovery?.started && !failures.length) {
                 replayed = recovery.replayed
                 playingSince = recovery.playingSince
+                // Capture the last moving clock before close() calls pause.
+                // A queued pause event may publish an older time, even a
+                // nonzero time strictly inside the opening picture.
+                if (!element.paused && !element.seeking && !element.ended && element.readyState >= 2)
+                  beforePause = element.currentTime * 1000
                 pause = pauseVideoForClock(element, movie.abort.signal, {
                   schedule: (callback, delay) => this.timeouts.start(delay, callback),
                   stop: () => recovery.close(),
@@ -1445,12 +1505,12 @@ export class WebVideoHost {
         const selectedOpening = stage.previous?.status === 'pause' && restoreTime === 0 &&
           target !== undefined && target > .001 && target < (timeline.times[1] ?? timeline.duration) - .001
         const retain = !stage.previous || !replayed && first === 0 && (replacementSeconds === 0 || selectedOpening)
-        // A stale zero can outlive the pause event. Keep this decoder private
+        // A stale clock can outlive the pause event. Keep this decoder private
         // and demand a new submission even if its old PTS and clock agree.
-        const refreshZero = needsFreshOpening(element, timeline, playingMilliseconds)
-        const excursion = retain || replayed || refreshZero
-          ? firstFrameRecoveryExcursion(element, timeline, movie.presentedTime, refreshZero) : undefined
-        if (!refreshZero && retain && restoreTime !== undefined && await this.restoreOpeningPicture(movie, stage, restoreTime)) return false
+        const refreshOpening = needsFreshOpening(element, timeline, playingMilliseconds, beforePause)
+        const excursion = retain || replayed || refreshOpening
+          ? firstFrameRecoveryExcursion(element, timeline, movie.presentedTime, refreshOpening, beforePause) : undefined
+        if (!refreshOpening && retain && restoreTime !== undefined && await this.restoreOpeningPicture(movie, stage, restoreTime)) return false
         if (!excursion && movie.presentedTime === undefined && first === 0)
           throw new Error('Video lost its presented opening image at zero')
         const scheduleRetry = (retry: () => void) => this.timeouts.start(1000, retry)
@@ -1469,7 +1529,7 @@ export class WebVideoHost {
         const address = restoreTime === undefined ? undefined : videoSeekTime(element, restoreTime)
         const returnToStart = address !== undefined && address >= 0 && address * 1000 <= first
         const openingTarget = privateSampleTarget(element, timeline, 0, returnToStart ? scheduleRetry : undefined)
-        if (refreshZero) {
+        if (refreshOpening) {
           openingTarget.refreshPaused = true
           openingTarget.requireNewCounter = true
         }
@@ -1532,6 +1592,7 @@ export class WebVideoHost {
     movie.colorFilter = setMovieColorFilter(movie.element, movie.container, color ?? defaultVideoColors, movie.colorFilter)
     if (settings.mode !== movie.settings.mode) {
       movie.readback.cancel()
+      this.cancelTail(movie)
       movie.hasPlaybackFrame = false
       movie.inFlightMode = undefined
     }
@@ -1722,7 +1783,7 @@ export class WebVideoHost {
     })
     return movie.loopReload
   }
-  private finishPlayback(movie: Movie): void {
+  private finishPlayback(movie: Movie, expired = false): void {
     if (movie.disposed || movie.seeking || movie.status !== 'play') return
     // A real final submission may still be waiting for its compositor
     // refresh. Deliver that picture before checking the callback barrier.
@@ -1730,6 +1791,22 @@ export class WebVideoHost {
     // Wait for the game callback/cue, not its separate screen receipt: disabled
     // user events still finish this internal continuation and allow natural EOF.
     if (movie.inFlight !== undefined && !movie.frameCallbackDone) { movie.endedPending = true; return }
+    const tail = this.tailSample(movie)
+    if (!expired && tail !== undefined && movie.hasPlaybackFrame && movie.element.ended &&
+        (movie.queuedTail !== undefined || movie.callback !== undefined &&
+          (movie.presentedTime === undefined || videoPresentedFrameAt(movie.timeline!, movie.presentedTime) !== tail))) {
+      // Give a queued compositor submission or screen receipt one bounded
+      // opportunity. Expiry only permits natural EOF, never an invented cue.
+      movie.endedPending = true
+      movie.cancelTailWait ??= this.timeouts.start(350, () => {
+        movie.cancelTailWait = undefined
+        movie.endedPending = false
+        if (movie.element.ended) this.finishPlayback(movie, true)
+      })
+      return
+    }
+    this.cancelTail(movie)
+    movie.endedPending = false
     if (movie.settings.loop) {
       const epoch = movie.epoch,
         active = () => !movie.disposed && this.movies.get(movie.id) === movie &&
@@ -2166,6 +2243,7 @@ export class WebVideoHost {
       this.current(movie)
       if (command.epoch < movie.epoch) throw new Error('Video operation was superseded')
     }
+    const waitingForTail = !!movie.cancelTailWait
     if (movie.epoch !== command.epoch) {
       movie.refresh.cancel()
       this.cancelFrame(movie)
@@ -2249,7 +2327,9 @@ export class WebVideoHost {
     // Geometry and other mutations can supersede a track change without
     // changing the playback epoch. Only the winning command may restart
     // the retained decoder, and only if it still owns playing status.
-    if (interrupted === movie && command.op !== 'play' && movie.status === 'play' && movie.element.paused)
+    if (waitingForTail && !movie.cancelTailWait && movie.element.ended && movie.status === 'play')
+      this.finishPlayback(movie, true)
+    else if (interrupted === movie && command.op !== 'play' && movie.status === 'play' && movie.element.paused)
       this.play(movie)
     else this.arm(movie)
     return { snapshot: this.snapshot(movie), events }

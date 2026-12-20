@@ -1,0 +1,47 @@
+// Use the checked-out test directory as the independent inventory. In
+// particular, a missing artifact cannot shrink this run's expected coverage.
+import { readFileSync, readdirSync, writeFileSync, mkdirSync } from 'node:fs'
+
+const { GITHUB_SHA: commit, GITHUB_RUN_ID: runId, GITHUB_RUN_ATTEMPT: attempt } = process.env
+const files = readdirSync('tests/integration').filter(name => name.endsWith('.test.ts'))
+  .map(name => 'tests/integration/' + name).sort()
+const seen = new Set(), duplicates = [], failed = [], errors = [], shards = []
+const counts = { tests: 0, passed: 0, failed: 0, cancelled: 0, skipped: 0, todo: 0 }
+for (const shard of [1, 2, 3, 4]) {
+  try {
+    const directory = 'out/node-reports/node-reports-integration-' + shard + '-of-4/'
+    const report = JSON.parse(readFileSync(directory + 'node-files.json', 'utf8'))
+    if (report.suite !== 'integration' || report.shard !== shard || report.commit !== commit ||
+        report.runId !== runId || !/^[1-9]\d*$/.test(report.attempt) || Number(report.attempt) > Number(attempt))
+      throw new Error('Wrong run, commit or shard')
+    const plan = readFileSync(directory + 'node-integration-' + shard + '-of-4-files.txt', 'utf8').trimEnd().split('\n')
+    if (report.plannedFiles !== plan.length || report.files.length !== plan.length ||
+        report.files.some((row, i) => row.name !== plan[i])) throw new Error('File list mismatch')
+    for (const file of report.files) {
+      if (file.phases.join() !== 'test:enqueue,test:dequeue,test:complete' || typeof file.passed !== 'boolean') continue
+      if (seen.has(file.name)) duplicates.push(file.name)
+      seen.add(file.name)
+      if (!file.passed) failed.push(file.name)
+    }
+    shards.push({ shard, attempt: report.attempt, planned: plan.length, unfinished: report.unfinished,
+      complete: report.coverageComplete, success: report.summary?.success, counts: report.summary?.counts })
+    if (!report.coverageComplete || report.errors.length || report.unfinished.length)
+      throw new Error('Incomplete execution record')
+    if (Object.keys(counts).some(key => !Number.isSafeInteger(report.summary?.counts?.[key]) ||
+        report.summary.counts[key] < 0)) throw new Error('Missing suite counts')
+    for (const key of Object.keys(counts)) counts[key] += report.summary.counts[key]
+  } catch (error) { errors.push({ shard, message: String(error) }) }
+}
+const missing = files.filter(file => !seen.has(file))
+const inventory = new Set(files), extra = [...seen].filter(file => !inventory.has(file))
+const complete = files.length > 0 && !missing.length && !extra.length && !duplicates.length &&
+  !errors.length && shards.length === 4
+const success = complete && !failed.length && !counts.failed && !counts.cancelled && shards.every(s => s.success === true)
+const result = { commit, runId, attempt, planned: files.length, observed: seen.size, complete, success,
+  counts: complete ? counts : undefined, shards, missing, failed, extra, duplicates, errors }
+mkdirSync('out', { recursive: true })
+writeFileSync('out/integration-coverage.json', JSON.stringify(result, null, 2) + '\n')
+const overview = JSON.stringify({ ...result, missing: missing.length, extra: extra.length, duplicates: duplicates.length,
+  failed: failed.slice(0, 8), shards: shards.map(s => [s.shard, s.attempt, s.complete, s.success]) })
+console.log('::' + (success ? 'notice' : 'error') + ' title=Node integration coverage::' + overview.replaceAll('%', '%25'))
+if (!success) process.exitCode = 1

@@ -24,6 +24,13 @@ export type WebVideoLifetimeCase =
   | 'hidden-first-frames'
   | 'converted-loop-controls'
   | 'cue-callback-barrier'
+  | 'cue-tail-receipt'
+  | 'cue-tail-late'
+  | 'cue-tail-absent'
+  | 'cue-tail-stop'
+  | 'cue-tail-page'
+  | 'cue-tail-seek'
+  | 'cue-tail-rearm'
   | 'playback-pause-clock'
   | 'playback-pause-page'
   | 'playback-pause-close'
@@ -142,6 +149,8 @@ export async function exerciseWebVideoLifetime(name: WebVideoLifetimeCase, bytes
   const gain = { volume: 0, balance: 0 }
   let prepareCandidate: ((video: HTMLVideoElement) => void) | undefined
   let holdReceipt = false
+  const tailCase = name.startsWith('cue-tail-')
+  const holdTail = tailCase && name !== 'cue-tail-receipt' && name !== 'cue-tail-rearm'
   const originalCreate = document.createElement,
     originalUrl = URL.createObjectURL,
     originalRevoke = URL.revokeObjectURL,
@@ -186,7 +195,7 @@ export async function exerciseWebVideoLifetime(name: WebVideoLifetimeCase, bytes
         opening.writes.length === 5 && metadata.mediaTime < 1.043 - .000001)
       if (name.startsWith('opening-retry') && opening.writes.length >= 6)
         openingReturns.push({ time: metadata.mediaTime, frames: metadata.presentedFrames, requested: opening.writes.at(-1)! })
-      if (holdFrames && !privateVisit)
+      if ((holdFrames && !privateVisit) || (holdTail && Math.abs(metadata.mediaTime - 17 / 12) < .000001))
         held.set(id, { callback, now, metadata })
       else {
         frames.delete(id)
@@ -370,9 +379,9 @@ export async function exerciseWebVideoLifetime(name: WebVideoLifetimeCase, bytes
       data.error ? job.reject(new Error(data.error)) : job.resolve(data.result ?? { events: [] })
     } else if (data.type === 'event') {
       if (data.event.type === 'error') messages.push(data.event.message)
-      if (name === 'cue-callback-barrier' || (name === 'converted-loop-controls' && data.event.type !== 'frame'))
+      if (tailCase || name === 'cue-callback-barrier' || (name === 'converted-loop-controls' && data.event.type !== 'frame'))
         cueEvents.push(data.event)
-      if (holdReceipt && data.event.type === 'frame') {
+      if (data.event.type === 'frame' && (holdReceipt || (tailCase && data.event.callbackFrame === 17))) {
         heldReceipts.push({ serial: data.serial, event: { ...data.event, type: 'frame' } })
         return
       }
@@ -1947,6 +1956,84 @@ export async function exerciseWebVideoLifetime(name: WebVideoLifetimeCase, bytes
         kept.snapshot?.enabledAudioStream === 1 && kept.snapshot.status === 'pause' &&
         audio.size === 1 && urls.size === 1, 'Cancelled range wait lost the original paused decoder')
       switchEvidence.push({ phase: 'cancel-partial-index', snapshot: kept.snapshot })
+    } else if (tailCase) {
+      const timeline = await readVideoTimeline(bytes), id = 7, epoch = 1
+      check(timeline?.times.length === 18, 'Tail probe requires the real 18-picture timeline')
+      await send({ op: 'open', id, epoch, name: 'colors.mp4', bytes, timeline,
+        settings: { ...defaultVideoSettings(), mode: 1 } })
+      const video = node.querySelector('video')!
+      let ended = false
+      video.addEventListener('ended', () => { ended = true }, { once: true })
+      const ack = (serial: number) => channel.port2.postMessage({ type: 'ack', serial } satisfies VideoMessage)
+      await send({ op: 'period', id, epoch, frame: 17 })
+      holdReceipt = true
+      await send({ op: 'play', id, epoch })
+      await until(() => heldReceipts.length === 1)
+      const first = heldReceipts.shift()!
+      check(first.event.callbackFrame! < 17, 'No earlier Layer frame before the last cue')
+      holdReceipt = false
+      if (name === 'cue-tail-rearm') holdFrames = true
+      await send({ op: 'frameDone', id, epoch, token: first.serial })
+      if (name !== 'cue-tail-receipt') ack(first.serial)
+      if (name === 'cue-tail-rearm') {
+        await until(() => held.size === 1)
+        const [key, old] = held.entries().next().value!
+        holdFrames = false
+        await until(() => !held.has(key))
+        check(!video.ended && !video.paused, 'A stalled playback request was not renewed while moving')
+        old.callback(old.now, old.metadata)
+      }
+      await until(() => ended)
+      check(video.ended && !cueEvents.some(event => event.type === 'ended' || event.type === 'period'),
+        'Natural EOF overtook the terminal callback')
+      if (name === 'cue-tail-receipt') ack(first.serial)
+      const suppressed = holdTail && name !== 'cue-tail-late'
+      let current = epoch
+      if (holdTail) {
+        await until(() => held.size === 1)
+        const [key, real] = held.entries().next().value!
+        check(videoPresentedFrameAt(timeline!, real.metadata.mediaTime * 1000) === 17, 'Wrong held presentation')
+        if (name === 'cue-tail-absent') await until(() => cueEvents.some(event => event.type === 'ended'))
+        else if (name === 'cue-tail-stop') await send({ op: 'stop', id, epoch: ++current })
+        else if (name === 'cue-tail-page') {
+          host.setPagePaused(true)
+          await until(() => cueEvents.some(event => event.type === 'ended'))
+          host.setPagePaused(false)
+          check(video.paused && video.ended, 'Page resume restarted a finished movie')
+        } else if (name === 'cue-tail-seek') {
+          await send({ op: 'seek', id, epoch: ++current, frame: 0 })
+          await send({ op: 'pause', id, epoch: ++current })
+          check(video.paused && !video.ended && video.currentTime < .5, 'A newer seek did not own the decoder')
+        }
+        if (suppressed) check(!held.has(key), 'Stop or EOF retained a stale callback')
+        else { held.delete(key); frames.delete(key) }
+        // Forward the genuine callback, including after cancellation.
+        real.callback(real.now, real.metadata)
+      }
+      if (!suppressed) {
+        await until(() => heldReceipts.length > 0)
+        const last = heldReceipts.shift()!, image = last.event.pixels
+        check(last.event.callbackFrame === 17 && last.event.deliveryToken === last.serial &&
+          last.event.snapshot.status === 'play' && !cueEvents.some(event => event.type === 'ended'),
+        'The real Layer callback did not precede EOF')
+        check(image?.width === 64 && image.height === 48 && image.data[(24 * 64 + 32) * 4 + 2]! > 200,
+          'The callback did not receive the final blue image')
+        const take = () => send({ op: 'periodTake', id, epoch, frame: last.event.callbackFrame! })
+        check((await take()).events.filter(event => event.type === 'period' && event.reason === 1).length === 1 &&
+          !(await take()).events.length, 'Missing or repeated final scene cue')
+        await send({ op: 'frameDone', id, epoch, token: last.serial })
+        await until(() => cueEvents.some(event => event.type === 'ended'))
+        ack(last.serial)
+      }
+      const stopped = await send({ op: 'inspect', id, epoch: current })
+      const terminal = cueEvents.filter(event => event.type === 'frame' && event.callbackFrame === 17).length
+      const expected = name === 'cue-tail-seek' ? 'pause' : 'stop'
+      check(terminal === (suppressed ? 0 : 1) && !heldReceipts.length && stopped.snapshot?.status === expected &&
+        stopped.snapshot.periodEventFrame === (suppressed ? 17 : -1), 'Stale, missing or repeated terminal frame')
+      check(cueEvents.filter(event => event.type === 'ended').length === (current === epoch ? 1 : 0),
+        'A retired playback epoch still posted EOF')
+      cueEvidence.push({ phase: name, terminal, cancelledFrames, stopped: stopped.snapshot,
+        events: cueEvents.map(event => event.type === 'frame' ? event.callbackFrame : event.type) })
     } else if (name === 'cue-callback-barrier') {
       const timeline = await readVideoTimeline(bytes)
       check(timeline?.times.length === 18, 'Cue probe requires the actual 18-frame MP4 timeline')

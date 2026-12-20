@@ -1,5 +1,25 @@
 import type { VideoTimeline } from '../../../engine/ports/video.ts'
-import { videoFrameAt, videoPresentedFrameAt } from '../../../engine/media/video-time.ts'
+import { videoClockFrameAt, videoFrameAt, videoPresentedFrameAt } from '../../../engine/media/video-time.ts'
+
+/** Only the actual last Layer picture can keep an end cue open. An audio
+ * tail, cadence mismatch or duplicate PTS must not turn EOF into a frame. */
+export function finalLayerSample(timeline: VideoTimeline | undefined, duration: number, cue: number): number | undefined {
+  if (!timeline || !(cue > 0) || !Number.isFinite(duration) || timeline.times.length < 2) return
+  const last = timeline.times.length - 1, time = timeline.times[last]!
+  if (!(time >= 0 && time < duration && time < timeline.duration) ||
+      videoClockFrameAt(timeline, time) !== cue || videoClockFrameAt(timeline, duration) !== cue + 1 ||
+      videoPresentedFrameAt(timeline, time) !== last) return
+  return last
+}
+
+/** A moving decoder can lose the callback armed at play(). Permit one
+ * new registration while there is still another picture to be submitted.
+ * The media clock can authorize a request, never complete it. */
+export function retryLayerSubmission(timeline: VideoTimeline, last: number, prior: number | undefined, clock: number): boolean {
+  if (prior === undefined || !Number.isFinite(clock) || clock < 0) return false
+  const seen = videoPresentedFrameAt(timeline, prior), current = videoFrameAt(timeline, clock)
+  return seen !== undefined && current >= seen + 3 && current < last && clock - prior >= 250
+}
 
 /** The compositor can submit sample N while drawImage still reads sample
  * N-1. Only delay an actual, uniquely indexed submission immediately ahead
