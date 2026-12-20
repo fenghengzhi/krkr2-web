@@ -18,11 +18,16 @@ import { browserVerticalGlyph, isVerticalFace } from '../../../engine/graphics/v
 const quarterTurns = [[1, 0], [0, -1], [-1, 0], [0, 1]] as const
 type CanvasMetrics = { width: number; height: number; ascent: number; drawAdvance: number }
 type VerticalCell = { upright: boolean; advance: number; ruleBaseline: number }
-type CanvasFace = Pick<FontFace, 'status' | 'family' | 'weight' | 'style' | 'stretch' | 'unicodeRange'> & { face: FontFace }
+const descriptors = ['status', 'family', 'weight', 'style', 'stretch', 'unicodeRange', 'featureSettings',
+  'variationSettings', 'ascentOverride', 'descentOverride', 'lineGapOverride', 'sizeAdjust'] as const
+type CanvasFace = FontFace & Partial<Record<typeof descriptors[number], string>>
+type FaceSnapshot = { face: CanvasFace; values: (string | undefined)[] }
 const browserFonts = () => (globalThis as unknown as { fonts?: FontFaceSet }).fonts
+// The font set and Canvas font selection caches belong to the Worker. A
+// second renderer, including one created after disposal, shares that scope.
+let fileSequence = 0, setSequence = 0
 
 export class BrowserGraphics implements GraphicsDecoder {
-  private fontSequence = 0
   private rasterRevision = 0
   private faceRevision = 0
   get systemFontRevision(): number {
@@ -33,7 +38,10 @@ export class BrowserGraphics implements GraphicsDecoder {
     this.syncCanvasFonts()
     return this.rasterRevision
   }
-  private canvasFaces: CanvasFace[] = []
+  private canvasFaces: FaceSnapshot[] = []
+  // Plain names for discovery, quoted names for the generated CSS list.
+  private readonly loadedFamilies = new Map<string, string>()
+  private canvasSuffix = ''
   private staleContexts = false
   private measurement = new OffscreenCanvas(1, 1).getContext('2d')!
   private readonly cellMetrics = new Map<string, CanvasMetrics>()
@@ -55,16 +63,29 @@ export class BrowserGraphics implements GraphicsDecoder {
     // the 2D context, even after a fresh measureText. Match the ordered
     // faces as well as the count, including a same-family replacement.
     let changed = fonts.size !== this.canvasFaces.length, index = 0
-    if (!changed) fonts.forEach(face => {
+    if (!changed) fonts.forEach((face: CanvasFace) => {
       const saved = this.canvasFaces[index++]
-      if (!saved || saved.face !== face || saved.status !== face.status || saved.family !== face.family ||
-          saved.weight !== face.weight || saved.style !== face.style || saved.stretch !== face.stretch ||
-          saved.unicodeRange !== face.unicodeRange) changed = true
+      if (!saved || saved.face !== face || descriptors.some((key, i) => saved.values[i] !== face[key])) changed = true
     })
     if (!changed) return
     this.canvasFaces = []
-    fonts.forEach(face => this.canvasFaces.push({ face, status: face.status, family: face.family,
-      weight: face.weight, style: face.style, stretch: face.stretch, unicodeRange: face.unicodeRange }))
+    this.loadedFamilies.clear()
+    fonts.forEach((face: CanvasFace) => {
+      this.canvasFaces.push({ face, values: descriptors.map(key => face[key]) })
+      if (face.status === 'loaded') {
+        const family = face.family.replace(/^(['"])(.*)\1$/, '$2').toLowerCase()
+        this.loadedFamilies.set(family, JSON.stringify(family))
+      }
+    })
+    // Some Workers reuse a resolved family list across fresh 2D contexts.
+    // Give lists using a registered face a distinct last, unregistered name
+    // after the generic fallback. A removed family resumes its normal list.
+    this.canvasSuffix = ''
+    if (this.loadedFamilies.size) {
+      let name: string
+      do { name = 'krkr-canvas-set-' + ++setSequence } while (this.loadedFamilies.has(name))
+      this.canvasSuffix = ',' + JSON.stringify(name)
+    }
     this.hasExternalFaces = this.canvasFaces.some(({ face }) => !this.browserFaces.has(face))
     this.faceRevision++
     this.invalidateRaster()
@@ -81,6 +102,8 @@ export class BrowserGraphics implements GraphicsDecoder {
     if (this.disposed) return Promise.reject(new Error('Font backend is disposed'))
     const plain = name.replace(/^@/, '')
     if (isGenericFontFamily(plain) || this.nativeFaces.has(name)) return Promise.resolve(true)
+    this.syncCanvasFonts()
+    if (fontFamilyNames(plain).some(family => this.loadedFamilies.has(family.toLowerCase()))) return Promise.resolve(true)
     let pending = this.systemFaces.get(plain)
     if (!pending) {
       pending = (async () => {
@@ -129,7 +152,7 @@ export class BrowserGraphics implements GraphicsDecoder {
       }
       if (this.disposed) throw new Error('Font backend is disposed')
       const face = kernel.open(bytes, faceIndex),
-        family = `krkr-file-font-${++this.fontSequence}`
+        family = `krkr-file-font-${++fileSequence}`
       this.nativeFaces.set(family, face)
       this.invalidateRaster()
       return {
@@ -143,7 +166,7 @@ export class BrowserGraphics implements GraphicsDecoder {
     const fonts = browserFonts()
     if (!fonts || typeof FontFace === 'undefined')
       throw new Error('This browser cannot load fonts in the game Worker')
-    const family = `krkr-file-font-${++this.fontSequence}`,
+    const family = `krkr-file-font-${++fileSequence}`,
       face = new FontFace(family, standaloneFontBytes(bytes, faceIndex))
     await face.load()
     if (this.disposed) throw new Error('Font backend is disposed')
@@ -191,7 +214,17 @@ export class BrowserGraphics implements GraphicsDecoder {
     }
   }
   private font(spec: FontSpec): string {
-    return `${spec.italic ? 'italic ' : ''}${spec.bold ? 'bold ' : ''}${Math.abs(spec.height)}px ${cssFontStack(spec.face)}`
+    let stack = cssFontStack(spec.face)
+    if (this.canvasSuffix) {
+      const lower = stack.toLowerCase()
+      for (const family of this.loadedFamilies.values()) {
+        if (lower.includes(family)) {
+          stack += this.canvasSuffix
+          break
+        }
+      }
+    }
+    return `${spec.italic ? 'italic ' : ''}${spec.bold ? 'bold ' : ''}${Math.abs(spec.height)}px ${stack}`
   }
   private cellKey(text: string, font: FontSpec): string | undefined {
     const height = Math.abs(font.height), fonts = browserFonts()
@@ -389,6 +422,8 @@ export class BrowserGraphics implements GraphicsDecoder {
     this.disposed = true
     this.invalidateRaster()
     this.canvasFaces = []
+    this.loadedFamilies.clear()
+    this.canvasSuffix = ''
     this.systemFaces.clear()
     for (const face of this.nativeFaces.values()) face.dispose()
     this.nativeFaces.clear()

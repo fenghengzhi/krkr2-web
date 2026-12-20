@@ -111,7 +111,7 @@ export async function exerciseMenuActions(
     // The three rejected host casts emit native VM exception dumps even though
     // the script catches them. Preserve and check these expected diagnostics.
     const diagnostics = logs.join('\n'),
-      headers = [...diagnostics.matchAll(/==== An exception occurred at ([^\n]+)/g)]
+      headers = [...diagnostics.matchAll(/==== An exception occured at ([^\n]+)/g)]
     if (
       headers.length !== 3 ||
       headers.some(

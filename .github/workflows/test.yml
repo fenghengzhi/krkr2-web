@@ -1417,6 +1417,7 @@ jobs:
             tests/conformance/immediate-integer.test.ts tests/conformance/immediate-state.test.ts \
             tests/conformance/text-metric-cache.test.ts tests/conformance/glyph-cache.test.ts \
             tests/conformance/font-candidates.test.ts tests/integration/layer-default-font.test.ts \
+            tests/conformance/kag-journal.test.ts tests/integration/kag-console.test.ts \
             tests/integration/kag-notifications.test.ts tests/integration/layer-pixel-read.test.ts \
             tests/integration/kag-text-units.test.ts tests/integration/kag.test.ts \
             tests/integration/kag-entity-cursor.test.ts tests/integration/layer-transfers.test.ts | tee out/ci/game-text-units.tap
@@ -1427,6 +1428,7 @@ jobs:
         run: |
           node --experimental-wasm-jspi --import tsx --test --test-concurrency=2 --test-reporter=tap \
             tests/conformance/immediate-integer.test.ts tests/conformance/immediate-state.test.ts \
+            tests/integration/kag-console.test.ts \
             tests/integration/kag-notifications.test.ts tests/integration/layer-pixel-read.test.ts \
             tests/integration/kag-text-units.test.ts tests/integration/kag-return-lifetime.test.ts \
             tests/integration/layer-transfers.test.ts | tee out/ci/game-text-units-jspi.tap

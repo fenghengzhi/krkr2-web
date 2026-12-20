@@ -93,6 +93,8 @@ prototype.measureText=function(s){if(this===backend.measurement)reads++;return m
 const cold=(s,f)=>{
  const start=reads, value=backend.measure(s,f);
  check(reads>start,'Missing fresh measurement of '+s+' '+JSON.stringify(f));
+ if(s==='A') (observations.selections??=[]).push({family:f.face,revision:backend.systemFontRevision,
+   width:value.width,ascent:value.ascent,requested:backend.font(f),resolved:backend.measurement.font});
  return value;
 };
 try {
@@ -124,7 +126,8 @@ try {
    const replacement=new FontFace(file.face,new Uint8Array(data.wide));await replacement.load();
    fonts.delete(installed);fonts.add(replacement);
    try{
-     check(cold('A',file).width===18,'Equal count concealed a different font');
+     observations.replacement=cold('A',file).width;
+     check(observations.replacement===18,'Equal count concealed a different font: '+observations.replacement);
      check(backend.cachedAdvance('A',file)===undefined,'Unowned handle populated width cache');
    }finally{fonts.delete(replacement);fonts.add(installed);}
    check(cold('A',file).width===10,'Original file face was not restored');
@@ -143,9 +146,9 @@ try {
    const next=backend.glyphCacheRevision;
    check(next>revision,'Font set change missed');revision=next;
    check(backend.cachedAdvance('A',other)===undefined,'Stale cached advance');
+   const width=cold('A',other).width;
    const fresh=new BrowserGraphics();
    try{match(draw(backend),draw(fresh));}finally{fresh.dispose();}
-   const width=cold('A',other).width;
    check(backend.glyphCacheRevision===next,'Unchanged font set invalidated again');
    return width;
  };
@@ -169,6 +172,48 @@ postMessage(observations);
   expect(result.externalWidth).toBe(18)
   expect(result.replacedWidth).toBe(10)
   expect(result.restoredWidth).toBe(result.fallback)
+})
+
+test('simultaneous Canvas renderers keep separate file faces and observe added and removed family names', async ({ page }, info) => {
+  const result = await runWorker<{ widths: number[][]; visible: boolean[]; remaining: number }>(page, info, `
+const first=new BrowserGraphics(), second=new BrowserGraphics(), initial=fonts.size;
+const visible=observations.visible=[], widths=observations.widths=[];
+const name='krkr-live-dialogue-availability', external=new FontFace(name,new Uint8Array(data.wide));
+const width=(backend,face)=>backend.measure('A',{...font,face}).width;
+try {
+ observations.phase='parallel-load';
+ const [a,b]=await Promise.all([first.loadFont(new Uint8Array(data.narrow)),second.loadFont(new Uint8Array(data.wide))]);
+ observations.families=[a.face,b.face];
+ check(a.face!==b.face,'Conflicting Worker font handles');
+ widths.push([width(first,a.face),width(second,b.face)]);
+ first.dispose();a.dispose();
+ check(fonts.size===initial+1,'Disposal removed a peer font');
+ observations.phase='temporary-family';
+ visible.push(await second.hasFont(name));
+ await external.load();fonts.add(external);
+ visible.push(await second.hasFont('@'+name.toUpperCase()));
+ widths.push([width(second,b.face),width(second,name)]);
+ const before=second.glyphCacheRevision;
+ external.family=name+'-renamed';
+ check(second.glyphCacheRevision>before,'In-place rename retained old glyphs');
+ visible.push(await second.hasFont(name),await second.hasFont(name+'-renamed'));
+ fonts.delete(external);
+ visible.push(await second.hasFont(name+'-renamed'));
+ observations.phase='reopen';
+ const next=new BrowserGraphics();
+ try {
+  const c=await next.loadFont(new Uint8Array(data.narrow));
+  widths.push([width(second,b.face),width(next,c.face)]);
+  c.dispose();
+ }finally{next.dispose();}
+ b.dispose();
+}finally{fonts.delete(external);first.dispose();second.dispose();}
+observations.remaining=fonts.size-initial;
+postMessage(observations);
+`, { narrow: [...await readFile('tests/fixtures/font/narrow.ttf')], wide: [...await readFile('tests/fixtures/font/wide.ttf')] })
+  expect(result.widths).toEqual([[10, 18], [18, 18], [18, 10]])
+  expect(result.visible).toEqual([false, true, false, true, false])
+  expect(result.remaining).toBe(0)
 })
 
 test('the Canvas font loader selects each collection member and releases its FontFace', async ({ page }, info) => {

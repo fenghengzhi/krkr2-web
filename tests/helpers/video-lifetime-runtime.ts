@@ -297,7 +297,7 @@ export async function exerciseVideoLifetime(
     // Preserve that output separately; all other lifecycle operations stay quiet.
     const disconnectedDiagnostics = logs.splice(0)
     check(
-      disconnectedDiagnostics.filter((line) => line.startsWith('==== An exception occurred'))
+      disconnectedDiagnostics.filter((line) => line.startsWith('==== An exception occured'))
         .length === 1 &&
         disconnectedDiagnostics[0]?.includes('krkr2-web/video.tjs') &&
         disconnectedDiagnostics[0]?.includes('__videoRun'),

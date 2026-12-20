@@ -734,10 +734,25 @@ namespace TJS {
     tTJSInterCodeContext::DisplayExceptionGeneratedCode(tjs_int codepos,
                                                         const tTJSVariant *ra) {
         tTJS *tjs = Block->GetTJS();
-        ttstr info{ fmt::format(
-            "==== An exception occurred at {}, VM ip = {} ==== ",
-            GetPositionDescriptionString(codepos).AsNarrowStdString(),
-            codepos) };
+        if(!tjs->GetConsoleOutput()) return;
+        // KAGParser is native in 2.32. Its Web implementation can yield in
+        // several TJS methods before the host reports an error. Attribute
+        // the diagnostic to the suspended game, keeping its registers and
+        // instruction together. A game file with the same name cannot opt in.
+        auto *game = tjs->GetVariantArrayStack();
+        if(game != TJSVariantArrayStack && Block->GetName() &&
+           !TJS_strcmp(Block->GetName(), TJS_W("krkr2-web/kag.tjs"))) {
+            const auto caller = game->ActiveSite;
+            if(caller.context && caller.instruction && caller.registers) {
+                caller.context->DisplayExceptionGeneratedCode(
+                    caller.instruction - caller.context->CodeArea, caller.registers);
+                return;
+            }
+        }
+        // The original console uses this spelling, including the single r.
+        ttstr info = TJS_W("==== An exception occured at ") +
+            GetPositionDescriptionString(codepos) + TJS_W(", VM ip = ") +
+            ttstr(codepos) + TJS_W(" ====");
         tjs_int info_len = info.GetLen();
 
         tjs->OutputToConsole(info.c_str());
@@ -805,13 +820,21 @@ namespace TJS {
     tjs_int
     tTJSInterCodeContext::ExecuteCode(tTJSVariant *ra_org, tjs_int startip,
                                       tTJSVariant **args, tjs_int numargs,
-                                      tTJSVariant *result, bool tryCatch) {
+                                      tTJSVariant *result) {
         // execute VM codes
         if(startip < 0 || startip >= CodeAreaSize)
             TJS_eTJSScriptError(TJSByteCodeBroken, Block, 0);
-        tjs_int32 *codesave;
+        auto &site = TJSVariantArrayStack->ActiveSite;
+        using Site = decltype(TJSVariantArrayStack->ActiveSite);
+        struct RestoreSite {
+            Site &active;
+            Site previous;
+            ~RestoreSite() { active = previous; }
+        } restore{site, site};
+        site = {this, ra_org, CodeArea + startip};
+        const tjs_int32 *&codesave = site.instruction;
         try {
-            tjs_int32 *code = codesave = CodeArea + startip;
+            tjs_int32 *code = CodeArea + startip;
 
             tTJSVariant *ra = ra_org;
             tTJSVariant *da = DataArea;
@@ -1271,26 +1294,15 @@ namespace TJS {
             e.AddTrace(this, codesave - CodeArea);
             throw;
         } catch(eTJS &e) {
-            if(tryCatch) {
-                spdlog::get("tjs2")->debug(e.GetMessage().AsStdString());
-            } else {
-                // Diagnostic observers may throw; keep the primary VM error.
-                try { DisplayExceptionGeneratedCode(codesave - CodeArea, ra_org); } catch(...) {}
-            }
+            // 2.32 reports native errors before the script's catch runs.
+            // Keep the primary error if a diagnostic observer itself throws.
+            try { DisplayExceptionGeneratedCode(codesave - CodeArea, ra_org); } catch(...) {}
             TJS_eTJSScriptError(e.GetMessage(), this, codesave - CodeArea);
         } catch(exception &e) {
-            if(tryCatch) {
-                spdlog::get("tjs2")->debug(e.what());
-            } else {
-                try { DisplayExceptionGeneratedCode(codesave - CodeArea, ra_org); } catch(...) {}
-            }
+            try { DisplayExceptionGeneratedCode(codesave - CodeArea, ra_org); } catch(...) {}
             TJS_eTJSScriptError(e.what(), this, codesave - CodeArea);
         } catch(const char *text) {
-            if(tryCatch) {
-                spdlog::get("tjs2")->debug(text);
-            } else {
-                try { DisplayExceptionGeneratedCode(codesave - CodeArea, ra_org); } catch(...) {}
-            }
+            try { DisplayExceptionGeneratedCode(codesave - CodeArea, ra_org); } catch(...) {}
             TJS_eTJSScriptError(text, this, codesave - CodeArea);
         }
 
@@ -1310,7 +1322,7 @@ namespace TJS {
                 TJSStackTracerPush(this, true);
             tjs_int ret;
             try {
-                ret = ExecuteCode(ra, startip, args, numargs, result, true);
+                ret = ExecuteCode(ra, startip, args, numargs, result);
             } catch(...) {
                 if(ShouldUseStackTracer())
                     TJSStackTracerPop();

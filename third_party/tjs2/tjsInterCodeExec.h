@@ -25,7 +25,17 @@ namespace TJS {
         tjs_uint UsingSlots = 0;
     };
 
+    class tTJSInterCodeContext;
     class tTJSVariantArrayStack {
+        friend class tTJSInterCodeContext;
+        // The game and TVP bindings have distinct register stacks. Borrow
+        // only active VM storage, never an address inside a suspended C++
+        // activation. A nested script restores the outer site on unwinding.
+        struct DiagnosticSite {
+            tTJSInterCodeContext *context = nullptr;
+            const tTJSVariant *registers = nullptr;
+            const std::int32_t *instruction = nullptr;
+        } ActiveSite;
 
         struct tVariantArray {
             tTJSVariant *Array;

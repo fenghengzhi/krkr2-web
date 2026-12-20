@@ -1,6 +1,7 @@
 import { test, expect, type Page } from '@playwright/test'
 import { readFile } from 'node:fs/promises'
 import { evaluate } from '../helpers/browser-expression.ts'
+import { consoleAnswer, consoleFiles } from '../helpers/kag-console.ts'
 
 async function backup(page: Page) {
   const [download] = await Promise.all([
@@ -12,6 +13,30 @@ async function backup(page: Page) {
   }
 }
 for (const backend of ['asyncify', 'jspi']) {
+  test(`${backend}: KAG callbacks preserve the game caller through nested script loads and log export`, async ({ page }) => {
+    const errors: string[] = []
+    page.on('pageerror', error => errors.push(error.message))
+    await page.goto('/?backend=' + backend)
+    const files = consoleFiles(false)
+    files['startup.tjs'] += 'Debug.message("reader-ready");'
+    await page.locator('#files').setInputFiles(Object.entries(files).map(([name, text]) =>
+      ({ name, mimeType: 'text/plain', buffer: Buffer.from(text) })))
+    await expect(page.getByText('reader-ready', { exact: true })).toBeVisible()
+    await evaluate(page, 'playDiagnostic()', consoleAnswer)
+    await evaluate(page, '6*7', '42')
+    const saved = await backup(page)
+    const log = saved.files.find(file => file.path === 'savedata/krkr.console.log')!
+    const text = Buffer.from(log.base64, 'base64').toString('utf16le')
+    expect(text).not.toContain('krkr2-web/kag.tjs')
+    expect([...text.matchAll(/==== An exception occured at story\.tjs\(\d+\)\[\(function\) (\w+)\]/g)]
+      .map(match => match[1])).toEqual(['onScenarioLoaded', 'readScene', 'readScene'])
+    expect([...text.matchAll(/\d{8} calld %0, %-2\.\*(\d+)\(%?\d*\)\t\/\/ \*\1 = \(string\)"(\w+)"/g)]
+      .map(match => match[2])).toEqual(['callLabel', 'getNextTag', 'assign'])
+    await page.locator('#stop').click()
+    await expect(page.locator('#status')).toHaveText('待机')
+    expect(errors).toEqual([])
+  })
+
   test(`${backend}: native classes, VM warnings and script dumps reach the browser and backup`, async ({
     page,
   }) => {
@@ -80,7 +105,7 @@ for (const backend of ['asyncify', 'jspi']) {
       mimeType: 'text/plain',
       buffer: Buffer.from(`
       Debug.startLogToFile();
-      Debug.addLoggingHandler(function(line){if(line.indexOf("An exception occurred")>=0)throw new Exception("secondary-log-error");});
+      Debug.addLoggingHandler(function(line){if(line.indexOf("An exception occured")>=0)throw new Exception("secondary-log-error");});
       function crash(){return missingPrimarySymbol;}
       Debug.message("native-error-ready");
     `),

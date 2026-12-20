@@ -1081,8 +1081,10 @@ namespace TJS // following is in the namespace
     tTJSInterCodeContext::FindSrcLineStartCodePos(tjs_int codepos) const {
         // find code address which is the first instruction of the
         // source line
-        if(!SourcePosArray)
-            return 0;
+        // Even a bytecode block with a position table may lack source text.
+        // There is no line index in that case. Show only the failing opcode.
+        if(!Block->GetScript() || !SourcePosArray || !SourcePosArraySize)
+            return codepos;
 
         tjs_int srcpos = CodePosToSrcPos(codepos);
         tjs_int line = Block->SrcPosToLine(srcpos);

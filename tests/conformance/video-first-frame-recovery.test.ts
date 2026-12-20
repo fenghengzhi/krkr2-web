@@ -308,7 +308,7 @@ test('only uninterrupted muted playback can invalidate the initial clock and lat
   assert.equal(f.recovery.playingSince, undefined)
   for (const event of ['pause', 'waiting', 'seeking', 'ratechange', 'ended']) {
     play()
-    const since = f.recovery.playingSince
+    const since: number | undefined = f.recovery.playingSince
     assert(Number.isFinite(since))
     play()
     assert.equal(f.recovery.playingSince, since)
@@ -595,7 +595,7 @@ test('a playing handoff restores WebKit’s pause time when the clock falls back
       const times = Array.from({ length: 72 }, (_, i) => (i + (frozen < 1.2 ? 2 : 0)) * 1000 / 12)
       const timeline: VideoTimeline = { times, frameDuration: 1000 / 12, duration: 6000, videoStreams: 2, audioStreams: 2 }
       const lifetime = new AbortController(), stage = new AbortController()
-      const video = { paused: true, seeking: false, currentTime: frozen, duration: 6, readyState: 4, ended: false, error: null,
+      const video = { paused: true, seeking: false, currentTime: Number(frozen), duration: 6, readyState: 4, ended: false, error: null,
         seekable: { length: mode === 'gap' ? 2 : 1, start: (i: number) => i ? 1.10 : 0,
           end: (i: number) => mode === 'gap' && !i ? 1.05 : 6 } }
       const writes: number[] = [], published: number[] = []

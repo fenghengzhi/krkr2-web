@@ -345,6 +345,37 @@ test('a failing diagnostic callback cannot replace the primary native VM excepti
   }
 })
 
+test('caught native errors keep the game function even for a name shared with a binding', async () => {
+  const vm = await runtime(), messages: string[] = []
+  const source = [
+    'function inGame(){',
+    ' try{return missingInGame;}catch(e){return e.message;}',
+    '}',
+  ].join('\n')
+  try {
+    vm.setConsoleOutput(text => {
+      messages.push(text)
+      return { kind: 'value', value: undefined }
+    })
+    for (const binary of [false, true]) {
+      const name = 'krkr2-web/kag.tjs'
+      await vm.execute(binary ? await vm.compile(source, name) : source, name)
+      messages.length = 0
+      assert.match(String(await vm.execute('inGame()', 'caller.tjs', true)), /missingInGame/)
+      assert.equal(messages.filter(line => line.startsWith('==== An exception')).length, 1)
+      assert(messages[0].startsWith('==== An exception occured at ' + name + '(' +
+        (binary ? 1 : 2) + ')[(function) inGame], VM ip = '))
+      assert.equal(messages[1], '-- Disassembled VM code --')
+      if (binary) {
+        assert.equal(messages[2], '#(1) Bytecode.')
+        assert.equal(messages[4], '-- Register dump --')
+      }
+      assert.match(messages[messages.indexOf('-- Register dump --') - 1], /\t\/\/ \*\d+ = \(string\)"missingInGame"$/)
+      assert.equal(messages.at(-1), '-'.repeat(messages[0].length))
+    }
+  } finally { vm.dispose() }
+})
+
 test('VM dumps use a bounded UTF-16 file sink and restore the normal console afterwards', async () => {
   const vm = await runtime((operation) => {
       assert.equal(operation, 'dump')
@@ -363,7 +394,8 @@ test('VM dumps use a bounded UTF-16 file sink and restore the normal console aft
     const text = Buffer.from(bytes).toString('utf16le')
     assert.match(text, /TJS Context Dump/)
     assert.match(text, /dump-source.tjs/)
-    assert.match(text, /漢字/)
+    assert.match(text, /^\d{8} const %\d+, \*(\d+)\t\/\/ \*\1 = \(string\)"漢字"$/m)
+    assert.doesNotMatch(text, /^\*\d+ = /m)
     assert.equal(messages.length, 0)
     await vm.execute('var warning=0;if(warning=1){}', 'after-dump.tjs')
     assert.equal(messages.length, 1)

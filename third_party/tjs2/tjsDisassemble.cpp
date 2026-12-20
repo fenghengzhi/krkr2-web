@@ -41,6 +41,10 @@ namespace TJS // following is in the namespace
 
         tTJSString msg;
         tTJSString com;
+        auto comment = [&](tjs_int32 offset) {
+            com.printf("*%d = ", TJS_FROM_VM_REG_ADDR(offset));
+            com += GetValueComment(TJS_GET_VM_REG(DataArea, offset));
+        };
 
         tjs_int prevline = -1;
         tjs_int curline = -1;
@@ -101,12 +105,7 @@ namespace TJS // following is in the namespace
                                TJS_FROM_VM_REG_ADDR(CodeArea[i + 1]),
                                TJS_FROM_VM_REG_ADDR(CodeArea[i + 2]));
                     if(DataArea) {
-                        com.printf(
-                            "*%d = %ls", TJS_FROM_VM_REG_ADDR(CodeArea[i + 2]),
-                            GetValueComment(
-                                TJS_GET_VM_REG(DataArea, CodeArea[i + 2]))
-                                .AsNarrowStdString()
-                                .c_str());
+                        comment(CodeArea[i + 2]);
                     }
                     size = 3;
                     break;
@@ -141,11 +140,7 @@ namespace TJS // following is in the namespace
                    TJS_FROM_VM_REG_ADDR(CodeArea[i + 3]),                      \
                    TJS_FROM_VM_REG_ADDR(CodeArea[i + 4]));                     \
         if(DataArea) {                                                         \
-            com.printf(                                                        \
-                "*%d = %ls", TJS_FROM_VM_REG_ADDR(CodeArea[i + 3]),            \
-                GetValueComment(TJS_GET_VM_REG(DataArea, CodeArea[i + 3]))     \
-                    .AsNarrowStdString()                                       \
-                    .c_str());                                                 \
+            comment(CodeArea[i + 3]);                                          \
         }                                                                      \
         size = 5;                                                              \
         break;                                                                 \
@@ -269,11 +264,7 @@ namespace TJS // following is in the namespace
                    TJS_FROM_VM_REG_ADDR(CodeArea[i + 2]),                      \
                    TJS_FROM_VM_REG_ADDR(CodeArea[i + 3]));                     \
         if(DataArea) {                                                         \
-            com.printf(                                                        \
-                "*%d = %ls", TJS_FROM_VM_REG_ADDR(CodeArea[i + 3]),            \
-                GetValueComment(TJS_GET_VM_REG(DataArea, CodeArea[i + 3]))     \
-                    .AsNarrowStdString()                                       \
-                    .c_str());                                                 \
+            comment(CodeArea[i + 3]);                                          \
         }                                                                      \
         size = 4;                                                              \
         break;                                                                 \
@@ -385,12 +376,7 @@ namespace TJS // following is in the namespace
 
                     msg += TJS_W(")");
                     if(DataArea && CodeArea[i] == VM_CALLD) {
-                        com.printf(
-                            "*%d = %ls", TJS_FROM_VM_REG_ADDR(CodeArea[i + 3]),
-                            GetValueComment(
-                                TJS_GET_VM_REG(DataArea, CodeArea[i + 3]))
-                                .AsNarrowStdString()
-                                .c_str());
+                        comment(CodeArea[i + 3]);
                     }
 
                     break;
@@ -405,12 +391,7 @@ namespace TJS // following is in the namespace
                                TJS_FROM_VM_REG_ADDR(CodeArea[i + 2]),
                                TJS_FROM_VM_REG_ADDR(CodeArea[i + 3]));
                     if(DataArea) {
-                        com.printf(
-                            "*%d = %ls", TJS_FROM_VM_REG_ADDR(CodeArea[i + 3]),
-                            GetValueComment(
-                                TJS_GET_VM_REG(DataArea, CodeArea[i + 3]))
-                                .AsNarrowStdString()
-                                .c_str());
+                        comment(CodeArea[i + 3]);
                     }
                     size = 4;
                     break;
@@ -429,12 +410,7 @@ namespace TJS // following is in the namespace
                         TJS_FROM_VM_REG_ADDR(CodeArea[i + 2]),
                         TJS_FROM_VM_REG_ADDR(CodeArea[i + 3]));
                     if(DataArea) {
-                        com.printf(
-                            "*%d = %ls", TJS_FROM_VM_REG_ADDR(CodeArea[i + 2]),
-                            GetValueComment(
-                                TJS_GET_VM_REG(DataArea, CodeArea[i + 2]))
-                                .AsNarrowStdString()
-                                .c_str());
+                        comment(CodeArea[i + 2]);
                     }
 
                     size = 4;
@@ -491,12 +467,7 @@ namespace TJS // following is in the namespace
                                TJS_FROM_VM_REG_ADDR(CodeArea[i + 2]),
                                TJS_FROM_VM_REG_ADDR(CodeArea[i + 3]));
                     if(DataArea) {
-                        com.printf(
-                            "*%d = %ls", TJS_FROM_VM_REG_ADDR(CodeArea[i + 3]),
-                            GetValueComment(
-                                TJS_GET_VM_REG(DataArea, CodeArea[i + 3]))
-                                .AsNarrowStdString()
-                                .c_str());
+                        comment(CodeArea[i + 3]);
                     }
                     size = 4;
                     break;
@@ -601,38 +572,28 @@ namespace TJS // following is in the namespace
                                             tjs_int addr,
                                             const tjs_int32 *codestart,
                                             tjs_int size, void *data) {
-        ttstr buf{ fmt::format("{} {}", addr,
-                               ttstr{ msg }.AsNarrowStdString()) };
-
+        ttstr buf;
+        buf.printf("%08d ", addr);
+        buf += msg;
         if(comment[0]) {
-            buf = TJS_W("\t// ");
-            buf = comment;
+            buf += TJS_W("\t// ");
+            buf += comment;
         }
-
-        try {
-            auto *dat = (of_data *)(data);
-            dat->func(buf.c_str(), dat->funcdata);
-        } catch(...) {
-            throw;
-        }
+        auto *dat = static_cast<of_data *>(data);
+        dat->func(buf.c_str(), dat->funcdata);
     }
 
     void tTJSInterCodeContext::_output_func_src(const tjs_char *msg,
                                                 const tjs_char *name,
                                                 tjs_int line, void *data) {
-        ttstr buf{};
-        auto c_name = ttstr{ name }.AsNarrowStdString();
-        auto c_msg = ttstr{ msg }.AsNarrowStdString();
-        if(line >= 0)
-            buf = { fmt::format("#{}({}) {}", c_name, line + 1, c_msg) };
-        else
-            buf = { fmt::format("#{} {}", c_name, c_msg) };
-        try {
-            auto *dat = (of_data *)(data);
-            dat->func(buf.c_str(), dat->funcdata);
-        } catch(...) {
-            throw;
-        }
+        // Source text is already UTF-16, including non-ASCII game names.
+        ttstr buf(TJS_W("#"));
+        buf += name;
+        if(line >= 0) buf += TJS_W("(") + ttstr(line + 1) + TJS_W(")");
+        buf += TJS_W(" ");
+        buf += msg;
+        auto *dat = static_cast<of_data *>(data);
+        dat->func(buf.c_str(), dat->funcdata);
     }
 
     //---------------------------------------------------------------------------

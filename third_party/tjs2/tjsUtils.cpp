@@ -117,7 +117,7 @@ namespace TJS {
 
         switch(type) {
             case tvtVoid: {
-                tTJSString str(TJS_W("()"));
+                tTJSString str(TJS_W("(void)"));
                 TJSTrimStringLength(str, maxlen);
                 return str;
             }

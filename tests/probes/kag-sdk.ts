@@ -4,6 +4,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { kagControlSource, kagExpected, kagFiles } from '../helpers/kag-scenarios.ts'
 import { kagJournalExpected, kagNoticeExpected } from '../helpers/kag-notifications.ts'
+import { compareKagJournal } from '../helpers/kag-journal.ts'
 import { releaseCases, releaseExpected, releaseSource } from './tag-release.ts'
 
 assert.equal(process.env.GITHUB_ACTIONS, 'true')
@@ -147,7 +148,7 @@ if (process.argv[2] === 'prepare') {
   const { headless } = await import('../helpers/headless.ts')
   const results: { mode: string; id: string; observed: string; expected: string; original?: string[]; matched: boolean }[] = []
   const dictionary: { mode: string; id: string; observed?: string; original?: string; error?: string; matched: boolean }[] = []
-  const traces: { mode: string; id: string; messages: string[]; matched: boolean }[] = []
+  const traces: (ReturnType<typeof compareKagJournal> & { mode: string; id: string; messages: string[] })[] = []
   const consoleSha256: Record<string, string> = {}
   const webHandlers: { mode: string; id: string; observed: string; expected: string; matched: boolean }[] = []
   const log = existsSync(resolve(game, 'krkr.console.log')) ? read('krkr.console.log') : Buffer.alloc(0)
@@ -156,6 +157,8 @@ if (process.argv[2] === 'prepare') {
   const cleanup: string[] = [], failures: { mode: string; error: string }[] = []
   const publish = (complete = false) => save('web-comparison.json', {
     commit: native.commit, run: native.run, complete, bookmarkSha256: bookmark && sha(bookmark),
+    rawJournalMatch: traces.length === Object.keys(kagJournalExpected).length * 2 &&
+      traces.every(row => row.matched && row.rawMatched),
     results, traces, consoleSha256, webHandlers, dictionary, cleanup, failures,
   })
   publish()
@@ -169,9 +172,9 @@ if (process.argv[2] === 'prepare') {
       assert.equal(sha(bytes), native.routeHashes[id])
       entries['stock-' + id + '.tjs'] = bytes
     }
-    const { session } = await headless({ ...entries, 'controls.tjs': controlsSource,
-      'startup.tjs': mode === 'source' ? 'Scripts.execStorage("controls.tjs");'
-        : 'Scripts.compileStorage("controls.tjs","savedata/controls.cjs",false,true,false);Scripts.execStorage("savedata/controls.cjs");' })
+    const { session } = await headless({ ...entries, [controlsFile]: controlsSource,
+      'startup.tjs': mode === 'source' ? 'Scripts.execStorage("kag-controls.tjs");'
+        : 'Scripts.compileStorage("kag-controls.tjs","savedata/kag-controls.cjs",false,true,false);Scripts.execStorage("savedata/kag-controls.cjs");' })
     try {
       await session.start()
       await session.evaluate('Debug.startLogToFile(true)')
@@ -187,8 +190,8 @@ if (process.argv[2] === 'prepare') {
       }
       for (const trace of readJournal(outputLog?.bytes ?? new Uint8Array())) {
         const reference = native.traces.find(row => row.id === trace.id)
-        traces.push({ mode, ...trace, matched: trace.complete && reference?.complete === true &&
-          JSON.stringify(trace.messages) === JSON.stringify(reference.messages) })
+        const comparison = compareKagJournal(trace.id, reference?.messages ?? [], trace.messages, controlsSource, mode === 'bytecode')
+        traces.push({ mode, ...trace, ...comparison, matched: trace.complete && reference?.complete === true && comparison.matched })
       }
       // Keep every interactive handler case, including reentrant changes
       // during logging, separate from the 2.32r2 common API comparison.

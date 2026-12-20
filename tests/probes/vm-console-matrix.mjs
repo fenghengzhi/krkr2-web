@@ -911,7 +911,7 @@ function videoOwnership(rows, backend) {
     assert.equal(row.rendererCloses, 1)
     assert(row.disconnectedError.includes('disconnected'))
     assert.equal(
-      row.disconnectedDiagnostics.filter((line) => line.startsWith('==== An exception occurred'))
+      row.disconnectedDiagnostics.filter((line) => line.startsWith('==== An exception occured'))
         .length,
       1,
     )

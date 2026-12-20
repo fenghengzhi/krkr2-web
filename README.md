@@ -6,6 +6,8 @@
 
 当前已跑通真实 TJS 脚本、异步资源读取、XP3/ZIP、图层/像素、浏览器文字、KAGParser、输入/焦点/模态、计时调度、菜单、Wave/MIDI 声音和 MP4 视频。图形部分包含 26 种像素运算、子树透明度、三种内置转场、截图/缩放/仿射、BMP/PNG/TLG 存档与图像缓存；原有 KAG 已跑通对话/选择、历史记录、转场、缩略图保存和刷新读档。**完整图形与系统 API、流式媒体、旧视频编码及商业游戏兼容仍未完成。** 详细行为与限制见 [当前兼容范围](docs/compatibility/current.md)。
 
+第 294 批修订 KAG 异常的脚本位置与指令输出，处理同名对白字体的替换和卸载。待托管验证。[294 异常日志和字体替换](docs/decisions/294-kag-console-and-font-replacement.md)
+
 第 293 批为找不到默认入口的本地 ZIP 提供自动识别重试，修订片头图像和播放中换轨时的时钟回退。待托管验证。[293 片头、换轨与 ZIP 入口](docs/decisions/293-opening-clocks-and-zip-launch.md)
 
 第 292 批调整纵排对白的下划线、删除线和字体替换，减少游戏逐像素读取图层时的脚本挂起。新增混排换页、PNG 重读和 JPEG 整图检查。待托管验证。[292 纵排对白与图层像素读取](docs/decisions/292-vertical-dialogue-and-pixel-reads.md)

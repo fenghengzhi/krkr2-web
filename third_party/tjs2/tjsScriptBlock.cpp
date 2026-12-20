@@ -143,7 +143,7 @@ namespace TJS {
     const tjs_char *tTJSScriptBlock::GetLine(tjs_int line,
                                              tjs_int *linelength) const {
         if(Script == nullptr) {
-            *linelength = 10;
+            if(linelength) *linelength = 9;
             return TJS_W("Bytecode.");
         }
         // note that this function DOES matter LineOffset

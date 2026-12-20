@@ -2,6 +2,8 @@
 
 本项目的测试和可执行验证探测统一在 GitHub 托管 runner 上运行。本地只进行开发与代码检查，不运行 Node 测试、Playwright、专项探测或 `npm run check`，也不使用本机 self-hosted runner。
 
+第 294 批在 `original-kag-bookmark-comparison` 对照 `trace-label-cache` 的两次调用和 `trace-arguments` 的九次调用。查看 `rawMatched`、`matched`、两端原文和寄存器。另查 `game-text-units*.tap`、控制台备份、`font-backend-result` 和影片时钟类型检查。[294 托管记录](decisions/294-kag-console-and-font-replacement.md)
+
 第 293 批复核 `delayed-opening`、`restored-mixer-decoder`、`video-host-ownership`、旧影片发往两张图层的准备帧和 `zip-entry-retry`。对照 `game-lettering-and-openings.tap`、`game-disc-sessions.tap` 和三份卷描述符及文件摘要。第 292 批最终失败，普通浏览器已收 20/20 组。[293 托管记录](decisions/293-opening-clocks-and-zip-launch.md)
 
 第 292 批核对 `game-vertical-font.tap`、`vertical-lookups/` 的五份字体及 HarfBuzz 结果、`font-backend-result` 和 `vertical-dialogue` 的完整画面。检查 `game-text-units.tap` 与 `game-text-units-jspi.tap` 的像素读取计数、取消和存档顺序。对照 `jpeg-startup-precision` 的驱动时间记录及浏览器进程报告。[292 新场景和历史证据](decisions/292-vertical-dialogue-and-pixel-reads.md)
