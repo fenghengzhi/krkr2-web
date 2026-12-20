@@ -11,6 +11,7 @@ const files = readFileSync('out/ci/node-' + suite + '-files.txt', 'utf8').trimEn
 const phases = ['test:enqueue', 'test:dequeue', 'test:complete']
 const rows = new Map(files.map(name => [name, { name, phases: [] }]))
 const errors = []
+const failures = []
 if (rows.size !== files.length || files.some(name => !name.startsWith('tests/' + suite + '/') || !name.endsWith('.test.ts')))
   errors.push('Invalid file list')
 const log = 'out/ci/node-execution-events.jsonl'
@@ -32,6 +33,14 @@ if (existsSync(log)) {
       if (summary) errors.push('Multiple overall Node summaries')
       summary = data
     }
+    // A file aggregate and its failing child can both be present. These
+    // locations help triage a red job without estimating a test count.
+    if (event === 'test:complete' && data.details?.passed === false && failures.length < 8) {
+      const error = data.details.error
+      failures.push({ name: String(data.name).slice(0, 160), file: typeof data.file === 'string' ? data.file.split('/').at(-1) : undefined,
+        line: data.line, kind: error?.failureType, code: error?.cause?.code ?? error?.code,
+        exit: error?.exitCode, signal: error?.signal })
+    }
     if (!phases.includes(event) || !/^tests\/(conformance|integration)\/[^/]+\.test\.ts$/.test(data.name)) continue
     const row = rows.get(data.name)
     if (!row) { errors.push('Unexpected test file ' + data.name); continue }
@@ -52,4 +61,11 @@ const report = { suite, commit, runId, attempt, plannedFiles: files.length, reco
   unfinished, failedFiles, errors, summary, files: [...rows.values()] }
 writeFileSync('out/ci/node-files.json', JSON.stringify(report, null, 2) + '\n')
 console.log({ suite, plannedFiles: files.length, coverageComplete, unfinished, failedFiles, errors, counts: summary?.counts })
-if (!coverageComplete || !summary?.success || failedFiles.length) process.exitCode = 1
+const success = coverageComplete && summary?.success && !failedFiles.length
+if (process.env.GITHUB_ACTIONS === 'true') {
+  const annotation = JSON.stringify({ suite, plannedFiles: files.length, coverageComplete,
+    unfinished: unfinished.slice(0, 8), failedFiles: failedFiles.slice(0, 8),
+    counts: summary?.counts, errors: errors.slice(0, 3), failures })
+  console.log('::' + (success ? 'notice' : 'error') + ' title=Node ' + suite + '::' + annotation.replaceAll('%', '%25'))
+}
+if (!success) process.exitCode = 1

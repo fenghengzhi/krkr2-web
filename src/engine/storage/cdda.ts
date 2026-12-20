@@ -38,6 +38,9 @@ function distributionMember(cue: string, distribution?: string): string | undefi
   if (!distribution || split < 0) return
   const edition = editionFile(cue)
   if (edition) return edition.distribution.toLowerCase() === distribution.toLowerCase() ? edition.member : undefined
+  // A single separator here can still name a companion archive. Never
+  // interpret a multi-package selection as one game storage address.
+  if (distribution.includes('>')) return
   let outer: string
   try { outer = storageFilePath(cue.slice(0, split)) } catch { return }
   if (outer.toLowerCase() !== storageFilePath(distribution).toLowerCase()) return

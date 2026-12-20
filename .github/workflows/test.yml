@@ -1215,6 +1215,9 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y udftools
           node --import tsx --test --test-concurrency=1 tests/conformance/udf-vat-reference.test.ts tests/conformance/udf-session-reference.test.ts
+      - name: Report independent UDF comparisons by image and reader
+        if: ${{ !cancelled() }}
+        run: node scripts/report-udf-comparisons.mjs
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         if: always()
         with:

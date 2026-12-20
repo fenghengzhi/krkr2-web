@@ -2,6 +2,8 @@
 
 本项目的测试和可执行验证探测统一在 GitHub 托管 runner 上运行。本地只进行开发与代码检查，不运行 Node 测试、Playwright、专项探测或 `npm run check`，也不使用本机 self-hosted runner。
 
+第 296 批在 `game-launcher-map.tap` 和 `game-patches-and-conditional-music.tap` 复核四层发行包、分卷、清缓存后分段读取、注册表、换盘与补丁。浏览器检查 `zip-entry-retry` 和游戏库 `launcher-map`。分别取回 Node 套件的执行覆盖及失败位置、六份独立 UDF 对照。新用例待托管验证。[296 验收与之前的结果](decisions/296-multilevel-zip-releases.md)
+
 第 295 批在 `game-event-cleanup.tap` 和 `game-wave-labels-jspi.tap` 核对混合队列、换曲与回调清理。查看 `game-window-timer-volume.tap`、`wave-mask-observations`、Firefox 真实标签页切换及 `native-webkit-wave-tabs` 六份报告。完整 Tests 同时复查历史宿主诊断。[295 托管记录](decisions/295-wave-events-and-tab-activation.md)
 
 第 294 批在 `original-kag-bookmark-comparison` 对照 `trace-label-cache` 的两次调用和 `trace-arguments` 的九次调用。查看 `rawMatched`、`matched`、两端原文和寄存器。另查 `game-text-units*.tap`、控制台备份、`font-backend-result` 和影片时钟类型检查。[294 托管记录](decisions/294-kag-console-and-font-replacement.md)

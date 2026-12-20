@@ -6,6 +6,8 @@
 
 当前已跑通真实 TJS 脚本、异步资源读取、XP3/ZIP、图层/像素、浏览器文字、KAGParser、输入/焦点/模态、计时调度、菜单、Wave/MIDI 声音和 MP4 视频。图形部分包含 26 种像素运算、子树透明度、三种内置转场、截图/缩放/仿射、BMP/PNG/TLG 存档与图像缓存；原有 KAG 已跑通对话/选择、历史记录、转场、缩略图保存和刷新读档。**完整图形与系统 API、流式媒体、旧视频编码及商业游戏兼容仍未完成。** 详细行为与限制见 [当前兼容范围](docs/compatibility/current.md)。
 
+第 296 批支持从最多四层 ZIP 中选择游戏、补丁和光盘。本地导入发现多个版本时，可点击候选路径重试。游戏库显示完整的发行包路径，方便区分存档。新行为待托管验证。[296 多层发行包与版本选择](docs/decisions/296-multilevel-zip-releases.md)
+
 第 295 批优化短循环音乐下的脚本事件调度，补充切回游戏后的焦点和音量恢复。新增系统 WKWebView 后端验证。待托管验证。[295 配乐与激活](docs/decisions/295-wave-events-and-tab-activation.md)
 
 第 294 批修订 KAG 异常的脚本位置与指令输出，处理同名对白字体的替换和卸载。待托管验证。[294 异常日志和字体替换](docs/decisions/294-kag-console-and-font-replacement.md)
@@ -363,9 +365,11 @@ Layer 与 Font 已分开管理原生生命周期：图层树使用弱关系，ch
 
 将远程游戏保存到游戏库时，如果中途断线，可重新打开页面并点游戏库里的“继续下载”。播放器会重新打开支持范围读取的来源，确认文件版本，校验磁盘上已保存的块，再下载剩余部分。含本地文件的游戏需重新选择同组文件后再保存。[下载恢复与版本校验](docs/decisions/154-remote-downloads-script-cursor-and-background-audio.md) · [大型游戏包的日期校验](docs/decisions/185-dated-game-downloads-and-playback.md)
 
-打开含 XP3、补丁和散装资源的 ZIP 发行包时，先在“游戏位置”选择“自动识别游戏目录或 ZIP 发行包”，再选择单个 ZIP 或填写远程链接。游戏库会记住包内的游戏目录。[ZIP 发行包的使用范围与验收](docs/decisions/134-zip-distributions-midi-and-game-playback.md)
+打开含 XP3、补丁和散装资源的 ZIP 发行包时，先在“游戏位置”选择“自动识别游戏目录、ZIP 或光盘”，再选择单个 ZIP 或填写远程链接。游戏库会记住包内的游戏目录。[ZIP 发行包的使用范围与验收](docs/decisions/134-zip-distributions-midi-and-game-playback.md)
 
-如果下载的 ZIP 合集中有多个游戏 ZIP，可在“游戏程序名或发行包”填写 `Box.zip>Versions/Full.zip`。内包是分卷时填写拼接后的文件名。要指定其中的主包可填写 `Box.zip>Versions/Full.zip>Game/Novel.xp3`。存入游戏库后，每个版本按自己的路径重开。
+本地导入 ZIP 合集时，如果找到多个游戏，点击播放器列出的路径即可启动。要选其他版本，在“游戏程序名或发行包”中填写完整路径，例如 `Box.zip>Games.zip>Versions/Full.zip`，再点“重新开始”。最多支持四层 ZIP，分卷填写拼接后的文件名。也可在版本路径后加 `>Game/Novel.xp3` 或 `>Game/Play.exe`，分别指定主包或启动程序。播放器只读取归档与配置，不执行 EXE。游戏库按各版本路径重开并区分存档。
+
+外置补丁与游戏一起导入，每行填写一个路径，例如 `Box.zip>Updates.zip>ZH.zip>patch2.xp3`。若填写 `Box.zip>Updates.zip>ZH.zip`，则选择该包中的原版命名补丁。其他 ZIP 中的补丁需单独指定。本体和补丁在同一个外包内时，请同时填写本体路径。[多层发行包示例](docs/decisions/296-multilevel-zip-releases.md)
 
 如果游戏主包叫 `Novel.xp3`，可在自动识别模式直接打开。合集里有多个主包时，在“游戏程序名或发行包”填写要玩的路径，例如 `Game.zip>Release/Novel.xp3`。补丁和存档会跟随选定的游戏目录。[按 XP3 项目启动](docs/decisions/206-named-xp3-and-fragmented-movies.md)
 

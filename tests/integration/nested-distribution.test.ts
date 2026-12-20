@@ -6,21 +6,22 @@ import { MemorySaveStore } from '../../src/engine/ports/saves.ts'
 import { prepareProject } from '../../src/engine/storage/distribution.ts'
 import type { GameProject } from '../../src/engine/storage/project.ts'
 import { gameIdentity, projectIdentity } from '../../src/player/game-identity.ts'
-import { editionStory, storyEdition, storyPackage, trialEdition } from '../helpers/edition-story.ts'
+import { storyDistribution, storyEdition, trialEdition } from '../helpers/edition-story.ts'
 import { headless } from '../helpers/headless.ts'
 import { launchExpected, sceneExpected } from '../helpers/launcher-story.ts'
 
 const step = async () => {}
 
-for (const binary of [false, true]) test((binary ? 'bytecode' : 'source') +
+for (const anthology of [false, true]) for (const binary of [false, true]) test((binary ? 'bytecode' : 'source') +
+  (anthology ? ' in four ZIPs' : ' in two ZIPs') +
   ' keeps both editions of the same ZIP game separate across cold starts and restores the correct KAG branch',
 { timeout: 60000 }, async () => {
-  const data = editionStory(binary, true), sources = [{ path: storyPackage,
+  const { bytes: data, prefix, name: archiveName } = storyDistribution(binary, true, anthology), sources = [{ path: archiveName,
     source: { size: data.length, read: async (start: number, length: number) => data.subarray(start, start + length) } }]
   const base = await gameIdentity(sources), stores = new Map<string, MemorySaveStore>()
   const games = new Map<string, { project: GameProject; id: string; bookmark: Uint8Array }>()
   for (const name of ['full', 'trial', 'full', 'trial']) {
-    const saved = games.get(name), full = name === 'full', distribution = storyPackage + '>' + (full ? storyEdition : trialEdition)
+    const saved = games.get(name), full = name === 'full', distribution = prefix + '>' + (full ? storyEdition : trialEdition)
     const reader = createSessionArchiveReader(), archives = createSessionArchiveReader(reader)
     try {
       const files = await importSources(sources, step, { lazyArchives: true })
@@ -43,6 +44,7 @@ for (const binary of [false, true]) test((binary ? 'bytecode' : 'source') +
         const edition = () => session.evaluate('Scripts.evalStorage(System.exePath+"edition.tjs")')
         assert.equal(await edition(), name)
         assert.equal(await session.evaluate('Storages.isExistentStorage("game://./wrapper-only.tjs")'), '0')
+        assert.equal(await session.evaluate('Storages.isExistentStorage("game://./collection-only.tjs")'), '0')
         const bookmark = () => session.exportSaves().find(file => file.path === 'Release/savedata/route.kdt')?.bytes
         const branch = sceneExpected(full ? 'east' : 'west')
         if (!saved) {

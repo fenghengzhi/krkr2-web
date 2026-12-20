@@ -8,6 +8,7 @@ test('explicit registry resources remain anchored to the imported namespace acro
     ['Game/settings.reg', 'game://./Game/settings.reg'],
     ['Game/data.xp3>設定.reg', 'game://./Game/data.xp3>設定.reg'],
     ['Box.zip>Versions\\Full.zipx>Game\\設定.reg', 'game://./Box.zip>Versions/Full.zipx>Game/設定.reg'],
+    ['Box.zip>Full.zip>Extra.zip>Game.reg', 'game://./Box.zip>Full.zip>Extra.zip>Game.reg'],
     ['D:\\Config\\Game.reg', 'file://./d/config/game.reg'],
   ]) {
     assert.equal(registryResourceFile(input), expected)
@@ -19,7 +20,8 @@ test('explicit registry resources remain anchored to the imported namespace acro
   assert.deepEqual(copyProjectSelection(), { mode: 'collection' })
   for (const invalid of ['', '../outside.reg', 'Game/', 'data.xp3>', 'https://example.test/game.reg', 'bad\0name', 12, null,
     'Box.zip>Full.zip>../other.reg', 'Box.zip>Full.zip>/other.reg', 'Box.zip>Full.zip>file://./g/other.reg',
-    'Box.zip>Full.zip>Game/', 'Box.zip>Full.zip>Game/.', 'Box.zip>Full.zip>Extra.zip>Game.reg', 'Box.zip>Full.xp3>Game.reg'])
+    'Box.zip>Full.zip>Game/', 'Box.zip>Full.zip>Game/.', 'Box.zip>Full.zip>Extra.zip>../Game.reg',
+    'Box.zip>Full.zip>One.zip>Two.zip>Extra.zip>Game.reg', 'Box.zip>Full.xp3>Game.reg'])
     assert.throws(() => registryResourceFile(invalid))
 })
 

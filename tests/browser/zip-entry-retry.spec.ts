@@ -62,3 +62,36 @@ test('a ZIP entry retry cannot outlive a custom script or a new file selection',
   await expect(page.locator('#project-mode')).toHaveValue('collection')
   if (await page.locator('#stop').isEnabled()) await page.locator('#stop').press('Enter')
 })
+
+test('local ZIP choices preserve quoted edition names and expire on an entry edit or file change', async ({ page }) => {
+  test.setTimeout(90000)
+  await page.goto('/?backend=asyncify')
+  const input = page.locator('#files'), mode = page.locator('#project-mode'), entry = page.locator('#entry')
+  const choices = page.locator('#distribution-choices'), buttons = choices.getByRole('button')
+  const edition = (name: string) => distributionZip([member('Story/startup.tjs',
+    'System.exitOnNoWindowStartup=false;Debug.message("edition-' + name + '");')])
+  const full = '作品/“春”或“雪”.zip', trial = '作品/体験版.zipx'
+  const box = { name: 'Box.zip', mimeType: 'application/zip', buffer: distributionZip([
+    member('Games.zip', distributionZip([member(trial, edition('trial')), member(full, edition('full'))])),
+  ]) }
+  await mode.selectOption('auto')
+  await input.setInputFiles(box)
+  await expect(buttons).toHaveText(['Box.zip>Games.zip>' + trial, 'Box.zip>Games.zip>' + full])
+  await entry.fill('boot.tjs')
+  await expect(buttons).toHaveCount(0)
+  await entry.fill('startup.tjs')
+  await page.locator('#restart').click()
+  await choices.getByRole('button', { name: 'Box.zip>Games.zip>' + full, exact: true }).click()
+  await expect(buttons).toHaveCount(0)
+  await expect(page.getByText('edition-full', { exact: true })).toBeVisible({ timeout: 30000 })
+  await expect(page.locator('#logs')).not.toContainText('edition-trial')
+  await expect(page.locator('#project-executable')).toHaveValue('Box.zip>Games.zip>' + full)
+  await page.locator('#project-executable').fill('')
+  await input.setInputFiles(box)
+  await expect(buttons).toHaveCount(2)
+  await input.setInputFiles({ name: 'Unrelated.zip', mimeType: 'application/zip', buffer: edition('new') })
+  await expect(page.getByText('edition-new', { exact: true })).toBeVisible({ timeout: 30000 })
+  await expect(buttons).toHaveCount(0)
+  if (await page.locator('#stop').isEnabled()) await page.locator('#stop').press('Enter')
+  await expect.poll(() => page.workers().filter(worker => worker.url().includes('session.worker')).length).toBe(0)
+})

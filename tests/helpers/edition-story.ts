@@ -5,6 +5,22 @@ export const storyPackage = 'Bundle.zip'
 export const storyEdition = 'Editions/Story.zipx'
 export const trialEdition = 'Editions/Trial.zip'
 
+export function storyDistribution(binary: boolean, includeTrial: boolean, anthology: boolean) {
+  const bundle = editionStory(binary, includeTrial)
+  if (!anthology) return { name: storyPackage, prefix: storyPackage, bytes: bundle }
+  const name = 'Collection.zip', middle = 'Games/冬.zipx', inner = 'Release/' + storyPackage
+  const season = distributionZip([
+    member('Guide.zip', 'not an archive'),
+    member('Release/edition.tjs', '"season"'),
+    member(inner + '.002', bundle.subarray(11)),
+    member(inner + '.001', bundle.subarray(0, 11)),
+  ])
+  return { name, prefix: [name, middle, inner].join('>'), bytes: distributionZip([
+    member(middle, season), member('Release/Novel.cf', 'arcdelim=!\r\n'),
+    member('collection-only.tjs', '99'), member('Guide/Manual.zip', distributionZip([member('readme.txt', 'guide')])),
+  ]) }
+}
+
 // Both releases install to the same directories. A wrong selection can
 // successfully start the game and even restore the other edition's bookmark.
 export function editionStory(binary: boolean, includeTrial: boolean): Buffer {

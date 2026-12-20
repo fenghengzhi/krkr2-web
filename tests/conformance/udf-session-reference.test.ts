@@ -27,6 +27,7 @@ test('independent UDF 2.01 at a nonzero session start agrees with Linux, udfinfo
       sha = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex'),
       expected = Object.fromEntries(paths.map(path => [path, sha(files[path]!)])),
       observation: Record<string, unknown> = { commit: process.env.GITHUB_SHA, run: process.env.GITHUB_RUN_ID,
+        attempt: process.env.GITHUB_RUN_ATTEMPT, CCDComplete: false, ETN2Complete: false,
         block, start, blocks, label, expected, commands, linuxComplete: false, udfinfoComplete: false,
         scope: 'mkudffs and Linux author a single shifted UDF volume. Test-authored audio, CCD and NRG packaging. Cross-session file references tested separately.' }
     let mounted = false
@@ -101,6 +102,7 @@ test('independent UDF 2.01 at a nonzero session start agrees with Linux, udfinfo
         }
         observation[format] = web
         assert.deepEqual(web, expected)
+        observation[format + 'Complete'] = true
       } catch (error) { failures.push(error) }
     } catch (error) { failures.push(error) }
     finally {

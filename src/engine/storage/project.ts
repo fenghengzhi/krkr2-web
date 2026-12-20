@@ -2,7 +2,7 @@ import type { ArchiveReader, Resource } from '../ports/storage.ts'
 import { isDiscMedium } from '../ports/cdda.ts'
 import { StorageResolver } from './resolver.ts'
 import { isPatchName } from './external-patches.ts'
-import { distributionPath, editionFile } from './distribution-path.ts'
+import { distributionPath, editionFile, publicDistributionPath } from './distribution-path.ts'
 import { zipNameEncoding, type ZipNameEncoding } from '../../formats/zip/names.ts'
 import { legacyNameEncoding, type LegacyNameEncoding } from '../../formats/text/legacy-names.ts'
 import { scriptEncoding, type ScriptEncoding } from '../script/text-encoding.ts'
@@ -25,7 +25,7 @@ export function registryResourceFile(value: unknown): string | undefined {
   if (typeof value !== 'string' || !value.length || value.length > 4096 || value.includes('\0'))
     throw new Error('Invalid game registry resource')
   const selected = editionFile(value)
-  const path = selected ? toPublicStoragePath(selected.distribution) + '>' + selected.member
+  const path = selected ? publicDistributionPath(selected.distribution) + '>' + selected.member
     : toPublicStoragePath(storageFilePath(nativeDiscPath(value) ?? value))
   if (path.length > 4096) throw new Error('Game registry resource exceeds the path limit')
   return path
@@ -55,18 +55,23 @@ function copyPatches(value: unknown, allowPackage = false): GamePatches {
   if (!value.length) return {}
   const names = new Set<string>(), paths: string[] = []
   for (const input of value) {
-    if (typeof input !== 'string' || input.length > 4096 || /[\\/]$/.test(input)) throw new Error('无效的外置补丁路径。')
-    const [outer, inner, extra] = input.split('>'), source = normalizeResourcePath(outer!)
-    if (extra !== undefined || inner !== undefined && !isZipOrExecutableName(source))
-      throw new Error('请使用 ZIP 发行包中的 XP3 补丁路径。')
+    if (typeof input !== 'string' || input.length > 4096) throw new Error('无效的外置补丁路径。')
+    const parts = input.split('>').map(part => {
+      if (/(?:^|[\\/])\.*$/.test(part)) throw new Error('无效的外置补丁路径。')
+      return normalizeResourcePath(part)
+    })
+    const path = parts.join('>')
     // A package by itself is an import hint. The library stores only the
     // actual resolved files, never a scan instruction for a future launch.
-    if (allowPackage && inner === undefined && isZipOrExecutableName(source)) {
-      paths.push(source)
+    if (allowPackage && (isZipName(path) || (parts.length === 1 && isZipOrExecutableName(path)))) {
+      paths.push(distributionPath(path))
       continue
     }
-    const path = inner === undefined ? source : source + '>' + normalizeResourcePath(inner),
-      name = extractStorageName(path).toLowerCase()
+    if (parts.length > 1) {
+      if (!isZipOrExecutableName(parts[0]!)) throw new Error('请使用 ZIP 发行包中的 XP3 补丁路径。')
+      distributionPath(parts.slice(0, -1).join('>'))
+    }
+    const name = extractStorageName(path).toLowerCase()
     if (!isPatchName(name)) throw new Error('外置补丁应使用 patch.xp3、patch2.xp3 等原版文件名。')
     if (names.has(name)) throw new Error('选中了同名外置补丁：' + name)
     names.add(name)
@@ -84,10 +89,12 @@ function directory(value: unknown): string {
  * TJS sees just the installed XP3 and its root. */
 function packagedXp3Root(input: unknown) {
   if (typeof input !== 'string' || input.length > 4096) return
-  const match = /^([^>]+(?:>[^>]+\.zipx?)?)>([^>]+\.xp3)>([^>]*)$/i.exec(input)
-  if (!match || !isZipOrExecutableName(match[1]!)) return
-  const archive = storageFilePath(match[2]!)
-  return { distribution: distributionPath(match[1]), directory: directory(archive + '>' + match[3]!),
+  const parts = input.split('>')
+  if (parts.length < 3) return
+  const folder = parts.pop()!, xp3 = parts.pop()!
+  if (!/\.xp3$/i.test(xp3) || !isZipOrExecutableName(parts[0]!)) return
+  const archive = storageFilePath(normalizeResourcePath(xp3))
+  return { distribution: distributionPath(parts.join('>')), directory: directory(archive + '>' + folder),
     programDirectory: extractStoragePath(archive) }
 }
 function executablePath(value: unknown, base: string): string {
@@ -100,11 +107,11 @@ function executablePath(value: unknown, base: string): string {
  * without allowing scripts to traverse multiple archive boundaries. */
 export function packagedProjectPath(path: string): { distribution: string; member?: string } | undefined {
   if (!path.includes('>') || discAddress(path)) return
+  if (isZipName(path)) return { distribution: distributionPath(path) }
   const selected = editionFile(path)
   if (selected) return isDiscMedium(selected.member) || /\.(?:exe|xp3)$/i.test(selected.member) ? selected : undefined
-  if (isZipName(path)) return { distribution: distributionPath(path) }
   const [distribution, member] = storageFilePath(path).split('>')
-  if (isZipOrExecutableName(distribution!) && (isDiscMedium(member!) || /\.xp3$/i.test(member!)))
+  if (isZipOrExecutableName(distribution!) && (isDiscMedium(member!) || /\.(?:exe|xp3)$/i.test(member!)))
     return { distribution: distribution!, member }
 }
 function bootDiscPath(value: unknown): string {
@@ -148,12 +155,12 @@ export function copyProjectSelection(value?: ProjectSelection): ProjectSelection
     if (typeof value.executable !== 'string' || value.executable.length > 4096) throw new Error('Invalid executable selection')
     if (value.executable.includes('>')) {
       const selected = packagedProjectPath(value.executable)
-      if (!selected) throw new Error('Expected an ISO, NRG, CUE, CCD, XP3 or ZIP inside a distribution ZIP')
+      if (!selected) throw new Error('Expected an ISO, NRG, CUE, CCD, EXE, XP3 or ZIP inside a distribution ZIP')
       if (distribution !== undefined) {
         if (distribution !== selected.distribution) throw new Error('所选项目目录与发行包不一致。')
         if (selected.member) launcher = { executable: toPublicStoragePath(selected.member) }
       } else {
-        const path = toPublicStoragePath(selected.distribution) + (selected.member ? '>' + selected.member : '')
+        const path = publicDistributionPath(selected.distribution) + (selected.member ? '>' + selected.member : '')
         if (path.length > 4096) throw new Error('Invalid executable selection')
         launcher = { executable: path }
       }

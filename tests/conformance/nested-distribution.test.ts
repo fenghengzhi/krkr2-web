@@ -3,6 +3,7 @@ import test from 'node:test'
 import { createSessionArchiveReader } from '../../src/backends/files/archive-reader.ts'
 import type { Resource } from '../../src/engine/ports/storage.ts'
 import { prepareProject } from '../../src/engine/storage/distribution.ts'
+import { DistributionChoiceError } from '../../src/engine/storage/distribution-path.ts'
 import { copyGameProject, copyProjectSelection } from '../../src/engine/storage/project.ts'
 import { parseStoragePath } from '../../src/engine/storage/public-path.ts'
 import { projectIdentity } from '../../src/player/game-identity.ts'
@@ -51,7 +52,11 @@ test('multiple editions require an exact choice and keep separate identities acr
   const reader = createSessionArchiveReader(); t.after(() => reader.dispose())
   const a = member('One.zip', game('1')), b = member('ONE.ZIP', game('2')), box = input(distributionZip([a, b]))
   const pick = (name: string) => copyProjectSelection({ mode: 'auto', executable: 'BOX.ZIP>' + name })
-  await assert.rejects(prepareProject([box], { mode: 'auto' }, reader, checkpoint), /Box\.zip>One\.zip.*Box\.zip>ONE\.ZIP/)
+  await assert.rejects(prepareProject([box], { mode: 'auto' }, reader, checkpoint), (error: unknown) => {
+    assert(error instanceof DistributionChoiceError)
+    assert.deepEqual(error.choices, ['Box.zip>One.zip', 'Box.zip>ONE.ZIP'])
+    return /Box\.zip>One\.zip.*Box\.zip>ONE\.ZIP/.test(error.message)
+  })
   await assert.rejects(prepareProject([box], pick('one.zip'), reader, checkpoint), /同名/)
   await assert.rejects(prepareProject([box], pick('Other.zip'), reader, checkpoint), /未找到.*Other\.zip/)
   const ids = new Set<string>()
@@ -138,9 +143,15 @@ test('a native game wins without opening a nested package, and frozen roots neve
   assert.deepEqual(opened, ['Box.zip', 'Box.zip'])
   opened.length = 0
   const deeper = input(distributionZip([member('Second.zip', distributionZip([member('Third.zip', game('2'))]))]))
-  const plain = await prepareProject([deeper], { mode: 'auto' }, tracked, checkpoint)
-  assert.equal(plain.project?.distribution, undefined)
-  assert.deepEqual(opened, ['Box.zip', 'Second.zip'])
+  const third = await prepareProject([deeper], { mode: 'auto' }, tracked, checkpoint)
+  assert.equal(third.project?.distribution, 'Box.zip>Second.zip>Third.zip')
+  assert.equal(await read(third.resources[0]!), '2')
+  assert.deepEqual(opened, ['Box.zip', 'Second.zip', 'Third.zip'])
+  opened.length = 0
+  const frozen = await prepareProject([deeper], old, tracked, checkpoint)
+  assert.equal(frozen.project?.distribution, 'Box.zip')
+  assert.deepEqual(frozen.resources.map(file => file.name), ['Second.zip'])
+  assert.deepEqual(opened, ['Box.zip'])
   const collection = await prepareProject([box], { mode: 'collection' }, tracked, checkpoint)
   assert.deepEqual(collection, { resources: [box] })
   const cancelled = new DOMException('Edition cancelled', 'AbortError')
@@ -152,16 +163,208 @@ test('a native game wins without opening a nested package, and frozen roots neve
 })
 
 test('invalid paths and corrupt selected bytes cannot fall through to the wrapper or another game', async t => {
-  for (const distribution of ['Box.zip>../game.zip', 'Box.zip>/game.zip', 'Box.xp3>game.zip', 'Box.zip>game.exe',
-    'Box.zip>https://host/game.zip', 'Box.zip>One.zip>Two.zip', 'Box.zip>game.zip/', 'Box.zip>game.zip\0']) {
+  assert.throws(() => copyGameProject({ directory: '', executableDirectory: '', distribution: 'Box.zip>game.exe' }))
+  for (const distribution of ['Box.zip>../game.zip', 'Box.zip>/game.zip', 'Box.xp3>game.zip', 'Box.zip>game.exe>sub.zip',
+    'Box.zip>https://host/game.zip', 'Box.zip>One.zip>Two.zip>Three.zip>Four.zip', 'Box.zip>game.zip/', 'Box.zip>game.zip\0',
+    'Box.zip>One.zip>/Two.zip', 'Box.zip>One.zip>../Two.zip', 'Box.zip>>Two.zip', 'Box.zip>One.zip>file://./g/Game.zip']) {
     assert.throws(() => copyGameProject({ directory: '', executableDirectory: '', distribution }), distribution)
     assert.throws(() => copyProjectSelection({ mode: 'auto', executable: distribution }), distribution)
   }
   assert.throws(() => parseStoragePath('Box.zip>Game.zip>Story/data.xp3'), /Nested/)
-  assert.throws(() => copyProjectSelection({ mode: 'auto', externalPatches: ['Box.zip>Game.zip>patch.xp3'] }))
+  for (const path of ['Box.zip>Game.zip>../patch.xp3', 'Box.zip/>patch.xp3', 'Box.zip>Game.zip/dir/..',
+    'Box.zip>Play.zip>One.zip>Two.zip>Three.zip>patch.xp3', 'Box.zip>Game.zip/>patch.xp3'])
+    assert.throws(() => copyProjectSelection({ mode: 'auto', externalPatches: [path] }), path)
   const reader = createSessionArchiveReader(); t.after(() => reader.dispose())
   const bad = member('Bad.zip', game('2'))
   bad.crc ^= 1
   const box = input(distributionZip([member('startup.tjs', 'outside'), { ...bad, crc: bad.crc >>> 0 }, member('Good.zip', game('1'))]))
   await assert.rejects(prepareProject([box], { mode: 'auto', executable: 'Box.zip>Bad.zip' }, reader, checkpoint), /CRC32/)
+})
+
+test('explicit release chains isolate case collisions and broken sibling volumes at every level', async t => {
+  const reader = createSessionArchiveReader(); t.after(() => reader.dispose())
+  const first = game('first'), other = game('second')
+  const box = input(distributionZip([
+    member('Docs.zip.001', 'ignored'), member('Docs.zip.003', 'broken'),
+    member('Games.zip', distributionZip([
+      member('Story.zip', first),
+      member('Story.exe.001', 'unrelated'), member('Story.exe.003', 'broken'),
+      member('STORY.ZIP.001', other.subarray(0, 25)), member('STORY.ZIP.002', other.subarray(25)),
+      member('Bad.zip.001', 'ignored'), member('Bad.zip.003', 'broken'),
+    ])),
+    member('GAMES.ZIP.001', 'ignored'), member('GAMES.ZIP.003', 'broken'),
+    member('startup.tjs', 'wrapper'),
+  ]))
+  const ids = new Set<string>()
+  for (const [leaf, expected] of [['Story.zip', 'first'], ['STORY.ZIP', 'second']]) {
+    const distribution = 'Box.zip>Games.zip>' + leaf
+    const mounted = await prepareProject([box], { mode: 'auto', executable: distribution }, reader, checkpoint)
+    assert.equal(mounted.project?.distribution, distribution)
+    ids.add(await projectIdentity(base, mounted.project))
+    assert.equal(await read(mounted.resources[0]!), expected)
+    reader.compact()
+    const replay = await prepareProject([box], { mode: 'root', ...mounted.project! }, reader, checkpoint)
+    assert.deepEqual(replay.project, mounted.project)
+    assert.equal(await read(replay.resources[0]!), expected)
+  }
+  assert.equal(ids.size, 2)
+  const select = (name: string) => prepareProject([box], { mode: 'auto', executable: 'Box.zip>' + name }, reader, checkpoint)
+  await assert.rejects(select('Games.zip>story.zip'), /同名/)
+  await assert.rejects(select('games.zip>Story.zip'), /同名/)
+  await assert.rejects(select('Games.zip>Bad.zip'), /缺少分卷 2/)
+  await assert.rejects(select('GAMES.ZIP>Story.zip'), /缺少分卷 2/)
+  const stray = input(distributionZip([member('Story.zip', first), member('STORY.ZIP.003', 'stray last disk')]))
+  const exact = await prepareProject([stray], { mode: 'auto', executable: 'Box.zip>Story.zip' }, reader, checkpoint)
+  assert.equal(await read(exact.resources[0]!), 'first')
+})
+
+test('a four-level release can select an XP3 subdirectory, launcher and optional patch packages independently', async t => {
+  const reader = createSessionArchiveReader(); t.after(() => reader.dispose())
+  const program = xp3Fixture({ 'scenario/boot.tjs': '42' }, { compressed: true }).bytes
+  const version = distributionZip([member('Game/Play.exe', 'launcher'), member('Game/Config.exe', 'settings'),
+    member('Game/Story.xp3', program), member('Game/Other.xp3', program)])
+  const update = xp3Fixture({ 'chapter.tjs': '"chosen"' }).bytes
+  const fixes = distributionZip([
+    member('ZH/patch.xp3.002', update.subarray(13)), member('ZH/patch.xp3.001', update.subarray(0, 13)),
+    member('Manual.zip', distributionZip([member('patch2.xp3', update)])),
+    member('private.tjs', 'private'),
+  ])
+  const inner = distributionZip([member('Editions/One.zipx', version), member('Editions/Two.zipx', version)])
+  const box = input(distributionZip([
+    member('Games/Spring.zip', distributionZip([member('Full.zip', inner)])),
+    member('Translations.zip', distributionZip([member('2010/Pack.zip', fixes),
+      member('Extras.zip', distributionZip([member('patch2.xp3', program)])),
+      member('broken.zip.003', 'not requested')])),
+    member('setup.exe', 'outside'),
+  ]))
+  const distribution = 'Box.zip>Games/Spring.zip>Full.zip>Editions/One.zipx'
+  const selected = distribution + '>Game/Story.xp3>scenario/'
+  const patches = ['Box.zip>Translations.zip>2010/Pack.zip>ZH/patch.xp3', 'Box.zip>Translations.zip>Extras.zip>patch2.xp3']
+  for (const whole of [false, true]) {
+    const externalPatches = [whole ? 'box.zip>translations.zip>2010/pack.zip' : patches[0]!.toUpperCase(),
+      patches[1]!.toLowerCase()]
+    const choice = copyProjectSelection({ mode: 'root', directory: selected, executable: 'Play.exe', externalPatches })
+    assert.deepEqual(copyProjectSelection(choice), choice)
+    const mounted = await prepareProject([box], choice, reader, checkpoint, 'boot.tjs')
+    const project = { directory: 'Game/Story.xp3>scenario/', executableDirectory: 'Game/',
+      executable: 'game://./Game/Play.exe', distribution, externalPatches: patches }
+    assert.deepEqual(mounted.project, project)
+    assert.equal(mounted.discImports, undefined)
+    assert.deepEqual(mounted.resources.map(file => file.name).sort(), [
+      'Game/Config.exe', 'Game/Other.xp3', 'Game/Play.exe', 'Game/Story.xp3', 'Game/patch.xp3', 'Game/patch2.xp3',
+    ])
+    reader.compact()
+    const reopened = await prepareProject([box], { mode: 'root', ...project }, reader, checkpoint, 'boot.tjs')
+    assert.deepEqual(reopened.project, project)
+    assert.deepEqual(Buffer.from(await reopened.resources.find(file => file.name === 'Game/patch.xp3')!.read()), update)
+    assert.deepEqual(Buffer.from(await reopened.resources.find(file => file.name === 'Game/patch2.xp3')!.read()), program)
+  }
+  const named = await prepareProject([box], { mode: 'auto', executable: distribution.toUpperCase() + '>Game/Other.xp3' },
+    reader, checkpoint, 'scenario/boot.tjs')
+  assert.equal(named.project?.directory, 'Game/Other.xp3>')
+  assert.equal(named.project?.distribution, distribution)
+  const different = { ...named.project!, distribution: distribution.replace('Spring', 'Summer') }
+  await assert.rejects(prepareProject([box], { mode: 'root', ...different }, reader, checkpoint), /未找到/)
+  assert.notEqual(await projectIdentity(base, named.project), await projectIdentity(base, different))
+  await assert.rejects(prepareProject([box], { mode: 'auto', executable: distribution,
+    externalPatches: ['Box.zip>Translations.zip>2010/Pack.zip', patches[0]!] }, reader, checkpoint), /重复选择/)
+})
+
+test('a single ZIP with multiple launchers accepts an explicit packaged program without choosing a sibling', async t => {
+  const reader = createSessionArchiveReader(); t.after(() => reader.dispose())
+  const files = [input(distributionZip([member('Game/data/startup.tjs', 'story'),
+    member('Game/Play.exe', 'launcher'), member('Game/Setup.exe', 'installer')])),
+    input(game('wrong'), 'Other.zip')]
+  const found = await prepareProject(files, { mode: 'auto', executable: 'box.zip>Game/Play.exe' }, reader, checkpoint)
+  assert.deepEqual(found.project, { directory: 'Game/data/', executableDirectory: 'Game/',
+    executable: 'game://./Game/Play.exe', distribution: 'Box.zip' })
+  await assert.rejects(prepareProject(files, { mode: 'auto', executable: 'Box.zip>Game/Absent.exe' }, reader, checkpoint), /not imported/)
+})
+
+test('four independently compressed levels retain ranged XP3 reads after compaction without flattening the import',
+  { timeout: 60000 }, async t => {
+    const reader = createSessionArchiveReader(), gameReader = createSessionArchiveReader(reader)
+    t.after(() => { gameReader.dispose(); reader.dispose() })
+    // Make every intermediate container larger than the small-segment cache.
+    const bytes = Buffer.alloc(1152 * 1024)
+    let value = 0x12345678
+    for (let i = 0; i < bytes.length; i++) {
+      value ^= value << 13
+      value ^= value >>> 17
+      value ^= value << 5
+      bytes[i] = value & 255
+    }
+    const xp3 = xp3Fixture({ 'startup.tjs': '42', 'voice.bin': bytes }, { compressed: true }).bytes
+    let data = distributionZip([member('Game/data.xp3', xp3)])
+    for (const name of ['Game.zip', 'Inside.zipx', 'Archive.zip']) {
+      assert(data.length > 1024 * 1024)
+      data = distributionZip([member(name, data)])
+    }
+    let accesses = 0, largest = 0
+    const file = input(data), source = file.source!
+    const mounted = await prepareProject([{ ...file, source: { size: source.size, async read(at, length) {
+      accesses++
+      largest = Math.max(largest, length)
+      return source.read(at, length)
+    } } }], { mode: 'auto' }, reader, checkpoint)
+    assert.equal(mounted.project?.distribution, 'Box.zip>Archive.zip>Inside.zipx>Game.zip')
+    const installed = mounted.resources[0]!
+    assert.equal(installed.source?.archiveDepth, 4)
+    const opened = await gameReader.open(installed, checkpoint)
+    const voice = opened?.entries.find(file => file.name === 'voice.bin')?.source
+    assert(voice)
+    assert.equal(voice.archiveDepth, 5)
+    const offsets = [bytes.length - 64, 0, 1048576 - 8, 913, bytes.length - 121]
+    for (const low of [false, true]) {
+      if (low) gameReader.useLowMemory()
+      gameReader.compact()
+      const before = accesses
+      const pieces = await Promise.all(offsets.map(at => voice.read(at, 64)))
+      for (const [i, piece] of pieces.entries())
+        assert.deepEqual(Buffer.from(piece), bytes.subarray(offsets[i]!, offsets[i]! + 64))
+      assert(accesses > before)
+    }
+    assert(largest < data.length)
+    t.diagnostic(JSON.stringify({ bytes: data.length, largest, accesses, offsets }))
+  })
+
+test('automatic discovery is bounded and an exact deep selection bypasses unopened siblings', async t => {
+  const reader = createSessionArchiveReader(); t.after(() => reader.dispose())
+  const guide = distributionZip([member('notes.txt', 'guide')])
+  const second = distributionZip([...Array.from({ length: 128 }, (_, i) => member('Manual' + i + '.zip', guide)),
+    member('Play.zip', game('selected'))])
+  const box = input(distributionZip([member('Second.zip', second)]))
+  await assert.rejects(prepareProject([box], { mode: 'auto' }, reader, checkpoint), /ZIP 太多/)
+  const seen: string[] = []
+  const picked = await prepareProject([box], { mode: 'auto', executable: 'Box.zip>Second.zip>Play.zip' },
+    { ...reader, async open(file, check) { seen.push(file.name); return reader.open(file, check) } }, checkpoint)
+  assert.deepEqual(seen, ['Box.zip', 'Second.zip', 'Play.zip'])
+  assert.equal(await read(picked.resources[0]!), 'selected')
+
+  let deep = game('fifth')
+  for (const path of ['Fifth.zip', 'Fourth.zip', 'Third.zip', 'Second.zip']) deep = distributionZip([member(path, deep)])
+  seen.length = 0
+  const result = await prepareProject([input(deep)], { mode: 'auto' },
+    { ...reader, async open(file, check) { seen.push(file.name); return reader.open(file, check) } }, checkpoint)
+  assert.equal(result.project?.distribution, undefined)
+  assert.deepEqual(seen, ['Box.zip', 'Second.zip', 'Third.zip', 'Fourth.zip'])
+})
+
+test('deep edition discovery preserves cancellation, CRC failures and the full names of ambiguous releases', async t => {
+  const reader = createSessionArchiveReader(); t.after(() => reader.dispose())
+  const full = member('Full.zip', game('full')), trial = member('Trial.zip', game('trial'))
+  const box = (crc: number) => input(distributionZip([member('Choices.zipx',
+    distributionZip([{ ...full, crc }, trial]))]))
+  await assert.rejects(prepareProject([box(full.crc)], { mode: 'auto' }, reader, checkpoint),
+    /Box\.zip>Choices\.zipx>Full\.zip.*Box\.zip>Choices\.zipx>Trial\.zip/)
+  const stop = new DOMException('Cancelled while reading the third ZIP', 'AbortError')
+  await assert.rejects(prepareProject([box(full.crc)], { mode: 'auto' }, { ...reader,
+    async open(file, check) {
+      if (file.name === full.name) throw stop
+      return reader.open(file, check)
+    },
+  }, checkpoint), (error: unknown) => error === stop)
+  await assert.rejects(prepareProject([box((full.crc ^ 1) >>> 0)], {
+    mode: 'auto', executable: 'Box.zip>Choices.zipx>Full.zip',
+  }, reader, checkpoint), /CRC32/)
 })

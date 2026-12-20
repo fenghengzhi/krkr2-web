@@ -240,7 +240,8 @@ test('an explicit patch language isolates the chosen input, even beside incomple
   await assert.rejects(choose(update, 'Update.zip>patch.xp3'), /未找到/)
   await assert.rejects(choose(packed(distributionZip([member('data.xp3', chapter('base'))]), update.name), update.name), /没有 patch/)
   await assert.rejects(choose(packed(distributionZip([member('patch.xp3', 'wrong contents')]), update.name), update.name), /不是 XP3/)
-  for (const path of ['patch.xp3>patch2.xp3', 'Update.zip>Inner.zip>patch.xp3', 'Update.zip>../patch.xp3',
+  await assert.rejects(choose(update, 'Update.zip>Inner.zip>patch.xp3'), /未找到/)
+  for (const path of ['patch.xp3>patch2.xp3', 'Update.zip>Inner.xp3>patch.xp3', 'Update.zip>../patch.xp3',
     'Update.zip>/patch.xp3', 'Update.zip>patch.xp3/', 'Update.zip>data.xp3', 'https://host/patch.xp3'])
     assert.throws(() => copyProjectSelection({ mode: 'auto', externalPatches: [path] }), path)
   assert.throws(() => copyGameProject({ directory: '', executableDirectory: '', externalPatches: [update.name] }))

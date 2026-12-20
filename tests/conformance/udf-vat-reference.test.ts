@@ -72,6 +72,7 @@ for (const [revision, media, vat, external] of [
         baseImage = external ? join(directory, name + '-base.udf') : image,
         commands: unknown[] = [], failures: unknown[] = [], observation: Record<string, unknown> = {
           revision, media, label, commit: process.env.GITHUB_SHA, run: process.env.GITHUB_RUN_ID,
+          attempt: process.env.GITHUB_RUN_ATTEMPT,
           udfinfoComplete: false, linuxComplete: false, webComplete: false,
           scope: external
             ? 'Derived diagnostic. Two sectors appended to preserved mkudffs CD-R. udfinfo, Linux and Web all read the derived image. Original inline VAT mount tested separately.'

@@ -1,5 +1,6 @@
 import type { ArchiveReader, Resource } from '../ports/storage.ts'
-import { isZipOrExecutableName } from '../../formats/archive-names.ts'
+import { isZipName, isZipOrExecutableName } from '../../formats/archive-names.ts'
+import { selectedEditions } from './edition-archive.ts'
 import { extractStorageName } from './public-path.ts'
 
 export const isPatchName = (name: string) => /^patch(?:[2-9]|[1-9]\d+)?\.xp3$/i.test(name)
@@ -19,17 +20,43 @@ function add(matches: Map<string, Resource[]>, file: Resource) {
 }
 
 async function packageMembers(source: Resource, wanted: (string | undefined)[], reader: ArchiveReader,
-  checkpoint: () => Promise<void>): Promise<Resource[]> {
-  const all = wanted.includes(undefined)
-  if (all && wanted.length !== 1) throw new Error('请勿重复选择整个补丁包和包内的文件：' + source.name)
+  checkpoint: () => Promise<void>, address = source.name): Promise<Resource[]> {
+  if (wanted.includes(undefined) && wanted.length !== 1)
+    throw new Error('请勿重复选择整个补丁包和包内的文件：' + address)
   const index = /\.exe$/i.test(source.name) && reader.openDistribution
     ? await reader.openDistribution(source, checkpoint) : await reader.open(source, checkpoint)
   await checkpoint()
-  if (index?.kind !== 'zip') throw new Error('所选补丁包不是 ZIP：' + source.name)
+  if (index?.kind !== 'zip') throw new Error('所选补丁包不是 ZIP：' + address)
+  // Only descend into explicitly named update packages. Selecting a whole
+  // package must never install translations bundled in sibling ZIPs.
+  const direct: (string | undefined)[] = [], children = new Map<string, (string | undefined)[]>()
+  for (const request of wanted) {
+    if (request === undefined || (!request.includes('>') && !isZipName(request))) {
+      direct.push(request)
+      continue
+    }
+    const [name, ...rest] = request.split('>'), group = children.get(name!) ?? []
+    group.push(rest.length ? rest.join('>') : undefined)
+    children.set(name!, group)
+  }
+  const result = direct.length ? await patchFiles(index.entries, address, direct, reader, checkpoint) : []
+  if (!children.size) return result
+  const selected = await selectedEditions(index.entries, [...children.keys()], false, reader, checkpoint)
+  for (const [name, child] of selected) {
+    const patches = await packageMembers(child, children.get(name)!, reader, checkpoint, address + '>' + child.name)
+    if (result.length + patches.length > 10000) throw new Error('外置补丁数量超出限制。')
+    result.push(...patches)
+  }
+  return result
+}
+
+async function patchFiles(entries: readonly Resource[], address: string, wanted: (string | undefined)[],
+  reader: ArchiveReader, checkpoint: () => Promise<void>): Promise<Resource[]> {
+  const all = wanted.includes(undefined)
   const paths = new Map(wanted.map(name => [name?.toLowerCase(), name]))
   const exactFiles = new Set<string>(), exactStarts = new Set<string>(), otherEditions = new Set<string>()
   const parts: Resource[] = []
-  for (const [i, file] of index.entries.entries()) {
+  for (const [i, file] of entries.entries()) {
     if (i % 256 === 0) await checkpoint()
     // Join only the selected patch's byte volumes. A broken split archive in
     // another edition must not prevent opening the selected translation.
@@ -58,8 +85,8 @@ async function packageMembers(source: Resource, wanted: (string | undefined)[], 
     add(matches, member)
   }
   const chosen = wanted.flatMap(path => path === undefined ? members : [select(matches, path)])
-  if (!chosen.length) throw new Error('补丁包中没有 patch.xp3、patch2.xp3 等文件：' + source.name)
-  return chosen.map(member => ({ ...member, name: source.name + '>' + member.name }))
+  if (!chosen.length) throw new Error('补丁包中没有 patch.xp3、patch2.xp3 等文件：' + address)
+  return chosen.map(member => ({ ...member, name: address + '>' + member.name }))
 }
 
 // Explicitly selected inputs are made available beside the program. KAG's
@@ -74,8 +101,8 @@ export async function selectExternalPatches(resources: Resource[], paths: readon
   }
   const sources = new Map<Resource, (string | undefined)[]>()
   for (const path of paths) {
-    const [outer, member] = path.split('>'), source = select(matches, outer!), requested = sources.get(source) ?? []
-    requested.push(member)
+    const [outer, ...members] = path.split('>'), source = select(matches, outer!), requested = sources.get(source) ?? []
+    requested.push(members.length ? members.join('>') : undefined)
     sources.set(source, requested)
   }
   const patches: Resource[] = [], installed = new Map<string, string>()

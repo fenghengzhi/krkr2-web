@@ -33,6 +33,7 @@ import { createOfflinePanel } from './offline.ts'
 import { remoteUrl } from '../backends/files/http-range.ts'
 import { normalizePath } from '../engine/storage/resolver.ts'
 import { copyProjectSelection, type ProjectSelection } from '../engine/storage/project.ts'
+import { DistributionChoiceError } from '../engine/storage/distribution-path.ts'
 import { setText } from './dom.ts'
 import {
   backgroundPreferenceKey,
@@ -90,8 +91,19 @@ export function mountApp(root: HTMLDivElement): void {
   zipRetry.innerHTML = `<p class="muted" role="status">文件集合中未找到 startup.tjs。可在这个 ZIP 的子目录、XP3 或游戏程序中查找入口。</p>
     <button type="button" id="retry-zip-project" class="file-button">自动识别并重试</button>`
   el('game-drop-status').after(zipRetry)
+  const choices = document.createElement('div')
+  choices.id = 'distribution-choices'
+  zipRetry.after(choices)
+  let choiceVersion = 0
+  const clearChoices = () => {
+    choiceVersion++
+    choices.replaceChildren()
+  }
+  projectControls.addEventListener('input', clearChoices)
+  el('entry').addEventListener('input', clearChoices)
   el('project-directory-fields').insertAdjacentHTML('beforeend',
-    `<label for="project-patches">外置 XP3 补丁（可选）</label><textarea id="project-patches" rows="2" spellcheck="false" placeholder="例如 patch.xp3 或 Update.zip&gt;中文/patch2.xp3"></textarea><p class="muted">与本体一起导入，每行填写一个路径。填 Update.zip 可选中包内所有按原版命名的补丁。所选补丁优先于游戏程序目录里的同名文件。换盘后，点“恢复启动时的光盘”可重新启用补丁。</p>`)
+    `<p class="muted">合集最多支持四层 ZIP。选择版本时，用 &gt; 逐层分隔，例如 Box.zip&gt;Games.zip&gt;Story.zip。</p>
+    <label for="project-patches">外置 XP3 补丁（可选）</label><textarea id="project-patches" rows="2" spellcheck="false" placeholder="例如 patch.xp3 或 Update.zip&gt;中文/patch2.xp3"></textarea><p class="muted">与本体一起导入，每行填写一个路径。填 Update.zip 可选中该包里按原版命名的补丁，内层补丁包需单独指定。所选补丁优先于游戏程序目录里的同名文件。换盘后，点“恢复启动时的光盘”可重新启用补丁。</p>`)
   const discNameLabels = { ...textEncodingLabels, cp437: '美式 DOS（CP437）',
     cp850: '西欧 DOS（CP850）', cp866: '西里尔 DOS（CP866）' }
   const zipLabels: Record<ZipNameEncoding, string> = { ...discNameLabels, cp437: 'ZIP 默认（CP437）' }
@@ -125,6 +137,7 @@ export function mountApp(root: HTMLDivElement): void {
   }
   const updateProjectControls = () => {
     zipRetry.hidden = true
+    clearChoices()
     const mode = el<HTMLSelectElement>('project-mode').value
     el('project-directory-fields').hidden = mode === 'collection'
     el('project-root-field').hidden = mode !== 'root'
@@ -418,6 +431,8 @@ export function mountApp(root: HTMLDivElement): void {
   const launch = async (files: GameInput, selection?: ProjectSelection) => {
     const selected = 'libraryId' in files ? undefined : selection ?? projectSelection()
     const cddaDiscs = 'libraryId' in files ? undefined : parseCddaSettings(discSettings.input.value)
+    clearChoices()
+    const version = choiceVersion
     // The import form remains editable for the next launch. Keep the current
     // game's startup script and backend preference with this launch, just as
     // its resolved project and encodings are kept in the Session snapshot.
@@ -729,6 +744,30 @@ export function mountApp(root: HTMLDivElement): void {
           systemDialogSelecting = false
         }
         if (snapshot) snapshot = { ...snapshot, state: 'failed' }
+        // Reuse this exact local selection. Never turn a log message or a
+        // refreshed remote listing into a launcher for a different game.
+        if (!player && current === generation && !stopping && version === choiceVersion &&
+            error instanceof DistributionChoiceError && selected?.mode === 'auto' &&
+            el<HTMLSelectElement>('project-mode').value === 'auto' &&
+            (Array.isArray(files) ? files.every(file => 'blob' in file) : 'files' in files)) {
+          const prompt = document.createElement('p')
+          prompt.setAttribute('role', 'status')
+          prompt.textContent = '找到多个游戏。点击下方路径启动，其他版本可在“游戏程序名或发行包”中填写完整路径。'
+          for (const path of error.choices) {
+            if (path.trim() !== path || /[\r\n]/.test(path)) continue
+            const button = document.createElement('button')
+            button.className = 'file-button'
+            button.type = 'button'
+            button.textContent = path
+            button.addEventListener('click', () => {
+              if (busy || version !== choiceVersion || files !== lastFiles) return
+              el<HTMLInputElement>('project-executable').value = path
+              void launch(files).catch(report)
+            })
+            choices.append(button)
+          }
+          if (choices.childElementCount) choices.prepend(prompt)
+        }
         // Collection imports keep their original lookup and save identity.
         // Only an explicit retry may switch this local package to discovery.
         if (!player && current === generation && !stopping && selected?.mode === 'collection' &&

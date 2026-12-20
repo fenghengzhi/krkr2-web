@@ -72,15 +72,20 @@ for (const binary of [false, true]) test(`${binary ? 'compiled' : 'source'} game
   }
 })
 
-test('a registry qualified by the selected ZIP edition never falls through to a sibling package or loose export', async t => {
+for (const deep of [false, true]) test((deep ? 'four' : 'two') +
+  ' ZIP levels keep the selected registry separate from sibling packages and loose exports', async t => {
   const reader = createSessionArchiveReader()
   t.after(() => reader.dispose())
   const startup = 'System.exitOnNoWindowStartup=false;var editionValue=' + query + ';'
   const release = (value: number) => distributionZip([member('Game/startup.tjs', startup), member('Game/settings.reg', reg(value))])
-  const files = [input('Box.zip', distributionZip([member('Full.zip', release(7)), member('Trial.zip', release(3)),
-    member('Game/settings.reg', reg(8))])), input('Game/settings.reg', reg(99)), input('Game/loose.reg', reg(88))]
-  for (const registryFile of ['Box.zip>Full.zip>Game/settings.reg', 'Box.zip>Trial.zip>Game/settings.reg', 'Box.zip>Full.zip>Game/loose.reg']) {
-    const initial = await prepareProject(files, { mode: 'auto', executable: 'Box.zip>Full.zip', registryFile }, reader, check)
+  const editions = distributionZip([member('Full.zip', release(7)), member('Trial.zip', release(3)),
+    member('Game/settings.reg', reg(8))])
+  const box = deep ? distributionZip([member('Games.zip', distributionZip([member('冬/Box.zipx', editions)]))]) : editions
+  const prefix = deep ? 'Box.zip>Games.zip>冬/Box.zipx>' : 'Box.zip>'
+  const files = [input('Box.zip', box), input('Game/settings.reg', reg(99)), input('Game/loose.reg', reg(88))]
+  for (const path of ['Full.zip>Game/settings.reg', 'Trial.zip>Game/settings.reg', 'Full.zip>Game/loose.reg']) {
+    const registryFile = prefix + path
+    const initial = await prepareProject(files, { mode: 'auto', executable: prefix + 'Full.zip', registryFile }, reader, check)
     const prepared = await prepareProject([...files].reverse(), { mode: 'root', ...initial.project!, registryFile }, reader, check)
     assert.deepEqual(prepared.project, initial.project)
     assert.deepEqual(prepared.discImports?.map(file => file.name), ['Game/loose.reg', 'Game/settings.reg'])
@@ -88,7 +93,7 @@ test('a registry qualified by the selected ZIP edition never falls through to a 
       discImports: { resources: prepared.discImports!, archives: reader } })
     try {
       session.mount(prepared.resources)
-      if (registryFile === 'Box.zip>Full.zip>Game/settings.reg') {
+      if (path === 'Full.zip>Game/settings.reg') {
         await session.start()
         assert.equal(await session.evaluate('editionValue'), '7')
       } else await assert.rejects(session.start(), (error: unknown) => error instanceof Error && error.message.includes(registryFile))

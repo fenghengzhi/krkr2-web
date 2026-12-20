@@ -10,6 +10,7 @@ import type { FontDescriptor } from '../engine/ports/fonts.ts'
 import type { ImageJpegPrecision } from '../engine/ports/image-jpeg.ts'
 import type { CddaDisc, DiscChange } from '../engine/ports/cdda.ts'
 import type { ProjectSelection } from '../engine/storage/project.ts'
+import { DistributionChoiceError } from '../engine/storage/distribution-path.ts'
 import type { DebugPanel } from '../engine/diagnostics/panels.ts'
 import type { MenuPopupIdentity } from '../engine/scene/menus.ts'
 import { wasmManifestFile } from './build-info.ts'
@@ -162,6 +163,8 @@ export class SessionClient {
   async prepare(files: GameInput, project?: ProjectSelection, entry?: string, discs?: readonly CddaDisc[]): Promise<string> {
     const result = await this.call('prepare', files, project, entry, discs)
     if (this.disposed) throw new Error('Session client is disposed')
+    if (typeof result !== 'string' && 'distributionChoices' in result)
+      throw new DistributionChoiceError(result.distributionChoices)
     // The library copies exactly the sources that established this game's
     // identity, even if the remote directory listing is edited after launch.
     this.preparedFiles = typeof result !== 'string' ? result.files

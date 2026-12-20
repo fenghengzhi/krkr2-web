@@ -37,22 +37,27 @@ for (const [name, pressing] of [
   } finally { await session.stop() }
 })
 
-for (const format of ['ISO', 'ZIP CUE', 'nested ZIP CUE']) test(format +
+for (const format of ['ISO', 'ZIP CUE', 'nested ZIP CUE', 'anthology CUE']) test(format +
   ' applies chosen XP3 files to the boot drive only and restores them with its save after rebinding', async () => {
-  const wrapped = format !== 'ISO', nested = format === 'nested ZIP CUE',
+  const wrapped = format !== 'ISO', anthology = format === 'anthology CUE', nested = anthology || format === 'nested ZIP CUE',
     { files } = discBootInput(wrapped), image = files.find(file => file.name.endsWith('.iso'))!,
     medium = wrapped ? 'Media/boot.cue' : image.name,
-    distribution = nested ? 'Box.zip>Discs/Pressing.zip' : wrapped ? 'Pressing.zip' : undefined,
+    distribution = anthology ? 'Archive.zip>Media.zipx>Box.zip>Discs/Pressing.zip'
+      : nested ? 'Box.zip>Discs/Pressing.zip' : wrapped ? 'Pressing.zip' : undefined,
     cue = distribution ? distribution + '>' + medium : medium,
     pressing = () => distributionZip(files.map(file => member('Media/' + file.name, file.buffer))),
-    game = nested ? input('Box.zip', distributionZip([member('Discs/Pressing.zip', pressing()), member('private.tjs', '42')]))
+    box = () => distributionZip([member('Discs/Pressing.zip', pressing()), member('private.tjs', '42')]),
+    game = anthology ? input('Archive.zip', distributionZip([member('Media.zipx', distributionZip([member('Box.zip', box())]))]))
+      : nested ? input('Box.zip', box())
       : wrapped ? input('Pressing.zip', pressing()) : input(image.name, image.buffer),
     first = xp3Fixture({ 'lower.tjs': '"first"', 'route.tjs': '"lower"' }).bytes,
     next = xp3Fixture({ 'route.tjs': '"chosen"' }, { compressed: true }).bytes,
     update = distributionZip([member('中文/PATCH2.XP3.002', next.subarray(11)), member('中文/PATCH2.XP3.001', next.subarray(0, 11)),
       member('other/patch2.xp3', first), member('private.tjs', '41'), member('startup.tjs', 'throw "wrong game";')]),
-    inputs = [game, input('Translation/patch.xp3', first), input('Update.zip', update)],
-    selected = ['Translation/patch.xp3', 'Update.zip>中文/PATCH2.XP3'], saveStore = new MemorySaveStore()
+    updatePath = anthology ? 'Update.zip>Languages.zip>ZH.zipx' : 'Update.zip',
+    updateBytes = anthology ? distributionZip([member('Languages.zip', distributionZip([member('ZH.zipx', update)]))]) : update,
+    inputs = [game, input('Translation/patch.xp3', first), input('Update.zip', updateBytes)],
+    selected = ['Translation/patch.xp3', updatePath + '>中文/PATCH2.XP3'], saveStore = new MemorySaveStore()
   let frozen: GameProject | undefined, id: string | undefined
   for (const replay of [false, true]) {
     const drive = replay ? 'J' : 'G', cddaDiscs = [{ drive, cue }, { drive: 'H', cue }],
@@ -60,7 +65,7 @@ for (const format of ['ISO', 'ZIP CUE', 'nested ZIP CUE']) test(format +
     try {
       const resources = await importSources(sources, step, { lazyArchives: true })
       const mount = await prepareProject(resources, frozen ? { mode: 'root', ...frozen } :
-        { mode: 'auto', executable: cue, externalPatches: ['update.zip>中文/patch2.xp3', 'translation/Patch.xp3'] },
+        { mode: 'auto', executable: cue, externalPatches: [updatePath.toLowerCase() + '>中文/patch2.xp3', 'translation/Patch.xp3'] },
         outer, step, 'startup.tjs', cddaDiscs)
       const project = mount.project
       assert(project)

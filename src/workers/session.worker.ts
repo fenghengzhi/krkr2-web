@@ -8,6 +8,7 @@ import { HttpRangePool } from '../backends/files/http-range.ts'
 import { gameIdentity, projectIdentity } from '../player/game-identity.ts'
 import { copyGameEncodings, copyProjectSelection, type GameEncodings, type GameProject, type ProjectSelection } from '../engine/storage/project.ts'
 import { discOnlyInput, prepareProject } from '../engine/storage/distribution.ts'
+import { DistributionChoiceError } from '../engine/storage/distribution-path.ts'
 import { copyImportDirectories } from '../engine/storage/import-directories.ts'
 import { discAddress, discStoragePath, nativeDiscPath } from '../engine/storage/public-path.ts'
 import { createSessionArchiveReader } from '../backends/files/archive-reader.ts'
@@ -188,6 +189,7 @@ const api: SessionApi = {
     } catch (error) {
       sources.close()
       await libraryLease?.close()
+      if (error instanceof DistributionChoiceError) return { distributionChoices: error.choices }
       throw error
     } finally {
       preparing = false
