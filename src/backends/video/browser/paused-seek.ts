@@ -2,7 +2,7 @@ import type { VideoTimeline } from '../../../engine/ports/video.ts'
 import { videoFrameAt, videoPresentedFrameAt } from '../../../engine/media/video-time.ts'
 import { pauseVideoForClock } from './first-frame-recovery.ts'
 import { frameRetryTarget, matchesVideoClock, pausedVisibleRetry, privateSampleTarget, truncatedFramePair, waitForClockPresentation,
-  type ClockPresentationRecovery, type ClockPresentationTarget, type VideoSampleHistory } from './clock-seek.ts'
+  type ClockPresentationRecovery, type ClockPresentationTarget, type PrivateOpeningVisit, type VideoSampleHistory } from './clock-seek.ts'
 import { layerReadbackIsEarly } from './layer-readback.ts'
 
 /** A ready, visible decoder can send seeked twice without a video frame.
@@ -82,6 +82,7 @@ interface OpeningSeek {
   seek(milliseconds: number): Promise<void>
   capture(): Uint8Array
   scheduleRetry?(retry: () => void): () => void
+  openingVisit?: PrivateOpeningVisit
   watchRefresh?(): () => void
 }
 
@@ -130,7 +131,7 @@ export async function seekPausedOpening(video: HTMLVideoElement, options: Openin
   const stopped = (time: number) => {
     current()
     if (signal.aborted || !video.paused || video.error || video.seeking || video.readyState < 2 ||
-        !(Math.abs(video.currentTime * 1000 - time) <= .001))
+        !matchesVideoClock(video.currentTime, time))
       throw new Error('Paused video lost the requested opening clock')
   }
   let sampleClock = middle
@@ -138,7 +139,7 @@ export async function seekPausedOpening(video: HTMLVideoElement, options: Openin
     sampleClock = time
     return seek(time)
   }, undefined, metadata => { frame.submitted = metadata }, undefined,
-    privateSampleTarget(video, timeline, 0, options.scheduleRetry), undefined, options.watchRefresh)
+    privateSampleTarget(video, timeline, 0, options.scheduleRetry, options.openingVisit), undefined, options.watchRefresh)
   stopped(sampleClock)
   if (!frame.submitted) throw new Error('Paused video did not submit the opening picture')
   const before = capture()

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { privateSampleAddress, privateSampleTarget, VideoSampleHistory, waitForClockPresentation } from '../../src/backends/video/browser/clock-seek.ts'
+import { privateOpeningExcursion, privateSampleAddress, privateSampleTarget, VideoSampleHistory, waitForClockPresentation,
+  type PrivateOpeningVisit } from '../../src/backends/video/browser/clock-seek.ts'
 import { pausedSeekLeadIn, replayPausedSample, seekAddressedOpening, seekPausedOpening } from '../../src/backends/video/browser/paused-seek.ts'
 import type { VideoTimeline } from '../../src/engine/ports/video.ts'
 
@@ -73,10 +74,10 @@ function decoder(visit = false) {
       return () => { delete alarms.neighbour }
     },
   } : undefined), undefined, watch)
-  const released = () => {
+  const released = (expectedSchedules = 1) => {
     assert.equal(pending.size, 0)
     assert.equal(watching, 0)
-    assert.equal(schedules, 1)
+    assert.equal(schedules, expectedSchedules)
     assert.equal(alarms.retry, undefined)
     assert.equal(alarms.expire, undefined)
     assert.equal(alarms.neighbour, undefined)
@@ -327,5 +328,150 @@ test('muted language recovery follows either proven outgoing picture, restores t
     assert.equal(video.currentTime, position / 1000)
     assert.equal(video.paused, true)
     assert.equal(f.pending.size, 0)
+  }
+})
+
+// Tests 377, WebKit: the WMV edit begins with 43 ms of sound. The initial
+// 63 ms seek still showed PTS 83 ms, then 53 ms produced no callback.
+const wmv: VideoTimeline = { ...timeline, times: timeline.times.map(time => time + 3), duration: 4043 }
+
+function openingVisit(f: ReturnType<typeof decoder>, canVisit = () => true): PrivateOpeningVisit {
+  return {
+    history: f.history, canVisit,
+    schedule(callback, delay) {
+      assert.equal(delay, 100)
+      f.alarms.neighbour = callback
+      return () => { delete f.alarms.neighbour }
+    },
+  }
+}
+
+test('private opening recovery stays within one seekable interval and skips the rejected picture', () => {
+  const state = { ...stopped, currentTime: .053, duration: 4.043 }
+  assert.deepEqual(privateOpeningExcursion(state, wmv, 53, 1), { frame: 2, via: 123, back: 43 })
+  assert.deepEqual(privateOpeningExcursion(state, wmv, 53, 2), { frame: 1, via: 83, back: 43 })
+  for (const overrides of [
+    { paused: false }, { seeking: true }, { readyState: 1 }, { currentTime: .063 }, { duration: .1 },
+    { seekable: { length: 2, start: (i: number) => i ? .1 : 0, end: (i: number) => i ? 4 : .08 } },
+    { seekable: { length: 1, start: () => .051, end: () => 4 } },
+  ]) assert.equal(privateOpeningExcursion({ ...state, ...overrides }, wmv, 53, 1), undefined)
+  for (const times of [[43], [43, 83], [43, 43, 123], [43, 83, 123, 123]])
+    assert.equal(privateOpeningExcursion(state, { ...wmv, times }, 53, 1), undefined)
+  const f = decoder()
+  f.state.currentTime = .053
+  f.state.seekable = { length: 1, start: () => 0, end: () => .07 }
+  const target = privateSampleTarget(f.video, wmv, 0, f.schedule, openingVisit(f))
+  f.state.seekable = stopped.seekable
+  assert(target.privateRetry?.opening)
+  assert.equal(target.privateRetry.opening.plan(53, 1), undefined, 'never widen the initial seekable range')
+})
+
+test('a silent WMV Prepare recovers from picture one, then compares the entire opening at the zero audio clock', async () => {
+  for (const drift of [false, true]) {
+    const f = decoder()
+    f.state.currentTime = .353
+    f.state.duration = 4.043
+    let copies = 0
+    const done = seekPausedOpening(f.video, {
+      timeline: wmv, middle: 63, position: 0, previousFrames: 6, signal: f.abort.signal,
+      current() {}, seek: f.seek, scheduleRetry: f.schedule, watchRefresh: f.watch, openingVisit: openingVisit(f),
+      capture() { return Uint8Array.of(224, 34, 34, 255, 1, 2, 3, ++copies === 2 && drift ? 254 : 255) },
+    })
+    await tick()
+    f.take()(.083, 7)
+    f.alarms.retry!()
+    await tick()
+    assert.deepEqual(f.writes, [63, 53])
+    const stale = f.pending.values().next().value!
+    const revisit = f.alarms.retry!
+    revisit(); revisit()
+    await tick()
+    assert.deepEqual(f.writes, [63, 53, 123])
+    f.take()(.123, 8)
+    await tick()
+    assert(f.history.has(2))
+    assert.deepEqual(f.writes, [63, 53, 123, 43])
+    stale(performance.now(), { mediaTime: .043, presentedFrames: 100, presentationTime: performance.now() } as VideoFrameCallbackMetadata)
+    f.take()(.043, 8)
+    f.take()(.083, 9)
+    assert.equal(copies, 0)
+    f.take()(.043, 10)
+    if (drift) await assert.rejects(done, /changed the opening picture/)
+    else assert.equal((await done).metadata.presentedFrames, 10)
+    assert.equal(copies, 2)
+    assert.deepEqual(f.writes, [63, 53, 123, 43, 0])
+    f.released(2)
+  }
+})
+
+test('a parked 12 fps AAC graph retries a stalled zero without extending the deadline or publishing a neighbour', async () => {
+  for (const mode of ['submitted', 'absent', 'timeout', 'abort', 'hidden', 'retired', 'detached', 'final-timeout'] as const) {
+    const f = decoder()
+    f.state.currentTime = .125
+    f.state.duration = 6
+    const target = privateSampleTarget(f.video, bilingual, 0, f.schedule, openingVisit(f, () => mode !== 'retired'))
+    const done = waitForClockPresentation(f.video, 0, 2, f.abort.signal, () => {}, async time => {
+      assert.equal(f.pending.size, 1)
+      f.writes.push(time)
+      f.state.currentTime = time / 1000
+    }, expired => {
+      assert.equal(f.alarms.expire, undefined)
+      f.alarms.expire = expired
+      return () => { delete f.alarms.expire }
+    }, frame => f.observed.push(frame.mediaTime), undefined, target, undefined, f.watch)
+    await tick()
+    const expire = f.alarms.expire!
+    f.take()(1 / 12, 3)
+    f.alarms.retry!()
+    await tick()
+    assert.deepEqual(f.writes, [0, 1000 / 24])
+    if (mode === 'hidden') f.state.ownerDocument.visibilityState = 'hidden'
+    if (mode === 'detached') f.state.isConnected = false
+    const late = f.alarms.retry!
+    late()
+    await tick()
+    assert.equal(f.alarms.expire, expire)
+    if (mode === 'hidden' || mode === 'retired' || mode === 'detached') {
+      assert.equal(f.writes.length, 2)
+      f.take()(0, 4)
+      await done
+    } else {
+      assert.equal(f.writes.length, 3)
+      assert(Math.abs(f.writes[2]! - 2500 / 12) < 1e-8)
+      const finish = f.alarms.neighbour!
+      if (mode === 'timeout' || mode === 'abort') {
+        const stale = f.pending.values().next().value!
+        const rejected = assert.rejects(done, mode === 'abort' ? /cancelled/ : /timed out/)
+        if (mode === 'abort') f.abort.abort()
+        else expire()
+        await rejected
+        finish()
+        stale(performance.now(), { mediaTime: 2 / 12, presentedFrames: 4 } as VideoFrameCallbackMetadata)
+        await tick()
+        assert.equal(f.writes.length, 3)
+        assert.deepEqual(f.observed, [])
+      } else {
+        if (mode === 'absent') finish()
+        else f.take()(2 / 12, 4)
+        await tick()
+        assert.equal(f.writes[3], 0)
+        assert.equal(f.alarms.retry, undefined)
+        f.take()(2 / 12, 5)
+        f.take()(0, 5)
+        assert.deepEqual(f.observed, [])
+        if (mode === 'final-timeout') {
+          const rejected = assert.rejects(done, /timed out/)
+          expire()
+          await rejected
+          assert.equal(f.writes.length, 4)
+        } else {
+          f.take()(0, 6)
+          await done
+        }
+      }
+    }
+    late()
+    assert.deepEqual(f.observed, mode === 'timeout' || mode === 'abort' || mode === 'final-timeout' ? [] : [0])
+    f.released(2)
   }
 })

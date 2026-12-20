@@ -252,6 +252,9 @@ for (const group of [
         expect(returned).toBeGreaterThanOrEqual(0); expect(frameEvent).toBeGreaterThan(returned); expect(period).toBeGreaterThan(frameEvent)
         expect(events.filter((event) => event.startsWith('period:2:'))).toEqual([`period:2:play:${first}:${first}`])
         traces.push({ file: item.file, prepare: events })
+        // The callback can report pause at zero even when the silent rewind
+        // failed and only the DOM clock was reset during cleanup.
+        expect(await page.locator('#logs').innerText()).not.toContain('Video opening seek presentation timed out')
         await info.attach(item.file + '-prepared', { body: await canvas.screenshot({ timeout: 5000 }), contentType: 'image/png' })
         await click(5); await activate()
         const played = await canvas.evaluate(async (node, checkLoop) => {

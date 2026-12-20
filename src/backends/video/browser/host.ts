@@ -983,7 +983,13 @@ export class WebVideoHost {
       ? seekAddressedOpening(video, { ...options, history: movie.seenSamples,
           canVisit: () => !this.isPaused && video.isConnected && video.ownerDocument.visibilityState === 'visible',
           schedule: (retry, delay = 1000) => this.timeouts.start(delay, retry) })
-      : seekPausedOpening(video, { ...options, middle, scheduleRetry: retry => this.timeouts.start(1000, retry) })
+      : seekPausedOpening(video, { ...options, middle, scheduleRetry: retry => this.timeouts.start(1000, retry),
+          openingVisit: {
+            history: movie.seenSamples,
+            schedule: (retry, delay = 100) => this.timeouts.start(delay, retry),
+            canVisit: () => !this.isPaused && !movie.switching && movie.status !== 'play' &&
+              (layer || video.style.opacity === '0'),
+          } })
     const result = request.then(({ metadata, pixels }) => {
       current()
       this.observePresentation(movie, metadata)
@@ -1537,7 +1543,11 @@ export class WebVideoHost {
         const openingPosition = firstFrameRecoveryPosition(element, timeline, restoreTime)
         const address = restoreTime === undefined ? undefined : videoSeekTime(element, restoreTime)
         const returnToStart = address !== undefined && address >= 0 && address * 1000 <= first
-        const openingTarget = privateSampleTarget(element, timeline, 0, returnToStart ? scheduleRetry : undefined)
+        const openingTarget = privateSampleTarget(element, timeline, 0, returnToStart ? scheduleRetry : undefined, {
+          history: movie.seenSamples,
+          schedule: (retry, delay = 100) => this.timeouts.start(delay, retry),
+          canVisit: () => !this.isPaused && stage.movie === movie && element.paused,
+        })
         if (refreshOpening) {
           openingTarget.refreshPaused = true
           openingTarget.requireNewCounter = true

@@ -1,6 +1,6 @@
 import type { VideoTimeline } from '../../../engine/ports/video.ts'
 import { videoFrameAt, videoPresentedFrameAt, videoSampleStarted } from '../../../engine/media/video-time.ts'
-import { matchesVideoClock } from './clock-seek.ts'
+import { matchesVideoClock, privateSamplePosition } from './clock-seek.ts'
 
 type StartupVideo = Pick<HTMLVideoElement, 'paused' | 'ended' | 'muted' | 'readyState' | 'play' | 'pause' |
   'getVideoPlaybackQuality'> & Pick<EventTarget, 'addEventListener' | 'removeEventListener'>
@@ -120,23 +120,6 @@ export function canRetainSelectedOpening(
     return false
   const ranges = video.seekable
   return ranges.length > 0 && ranges.start(0) === 0 && ranges.end(0) >= seconds
-}
-
-/** Enter a sample away from a fractional-microsecond edge. Both rounding
- * directions must remain in the selected sample for an interior address. */
-function privateSamplePosition(video: Pick<HTMLMediaElement, 'seekable'>,
-  timeline: VideoTimeline, frame: number): number | undefined {
-  const start = timeline.times[frame], end = timeline.times[frame + 1] ?? timeline.duration
-  if (start === undefined || !Number.isFinite(start) || !Number.isFinite(end) || start < 0 ||
-      start >= end || end > timeline.duration || videoPresentedFrameAt(timeline, start) !== frame) return
-  const position = Number.isInteger(start * 1000) ? start : start + (end - start) / 2
-  for (let index = 0; index < video.seekable.length; index++) {
-    const from = video.seekable.start(index) * 1000, to = video.seekable.end(index) * 1000
-    if (!Number.isFinite(from) || !Number.isFinite(to) || from > start || to < start) continue
-    const address = Math.min(position, to)
-    if (Math.floor(address * 1000) / 1000 >= start && Math.ceil(address * 1000) / 1000 < end &&
-        videoFrameAt(timeline, address) === frame) return address
-  }
 }
 
 /** VCD and MPEG openings can start after their audio. A private return

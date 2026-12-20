@@ -54,7 +54,7 @@ function numberOn(pixels: readonly number[]) {
 }
 
 for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
-for (const mode of ['return', 'short-range', 'stop', 'regressed'] as const)
+for (const mode of ['return', 'short-range', 'stop', 'regressed', 'stalled'] as const)
   test(`${backend}/${binary ? 'bytecode' : 'source'}/${mode}: a late opening cannot give two Layers an old frame at a cached ${mode === 'regressed' ? 'interior clock' : 'zero'}`, async ({ page }, info) => {
     test.setTimeout(60000)
     const directory = resolve('out/verification/video-tracks'), buffer = readFileSync(resolve(directory, 'opening-pictures.mp4'))
@@ -89,6 +89,16 @@ for (const mode of ['return', 'short-range', 'stop', 'regressed'] as const)
         expect((await trace()).seeks).toEqual(before.seeks)
       } else {
         await expect(ready).toBeVisible({ timeout: 20000 })
+        if (mode === 'stalled') {
+          const recovered = await trace()
+          expect(recovered.seeks.slice(-4).map(seek => seek.to)).toEqual([0, .5, 2, 0])
+          expect(recovered.cancelled).toBeGreaterThan(0)
+          expect(recovered.held).toBe(0)
+          // Deliver callbacks that the real compositor produced before the
+          // retry. None may change the clock, image or script delivery count.
+          expect(await page.evaluate(() => (window as unknown as DelayedOpeningWindow).releaseLate())).toBe(recovered.cancelled)
+          expect((await trace()).seeks).toEqual(recovered.seeks)
+        }
         await evaluate(page, 'introState()', 'pause|0|0|0|0')
         await evaluate(page, 'introFrames.join(",")', '0/0/0')
         const sample = await canvas.evaluate(node => {

@@ -59,6 +59,8 @@ export type WebVideoLifetimeCase =
   | 'edit-return-layer'
   | 'edit-return-overlay'
   | 'edit-return-mixer'
+  | 'edit-return-stalled-layer'
+  | 'edit-return-stalled-mixer'
   | 'switch-batch'
   | 'switch-batch-close'
   | 'switch-batch-drift'
@@ -142,6 +144,8 @@ export async function exerciseWebVideoLifetime(name: WebVideoLifetimeCase, bytes
   const partialIndex: { element?: HTMLMediaElement; reads: number; presented: boolean } = { reads: 0, presented: false }
   const opening = { reads: 0, writes: [] as number[], first: .166667 }
   const openingReturns: { time: number; frames: number; requested: number }[] = []
+  const stalledReturn = name.startsWith('edit-return-stalled-')
+  const retiredOpenings: { callback: VideoFrameRequestCallback; now: number; metadata: VideoFrameCallbackMetadata }[] = []
   const heldEdit = name.startsWith('held-edit-'), addressedOpening = name === 'switch-opening-clock' || name === 'switch-opening-retry'
   const edited = addressedOpening || heldEdit
   let waitingForIndex = false
@@ -210,6 +214,8 @@ export async function exerciseWebVideoLifetime(name: WebVideoLifetimeCase, bytes
   }
   HTMLVideoElement.prototype.cancelVideoFrameCallback = function (id) {
     if (frames.delete(id)) cancelledFrames++
+    const previous = held.get(id)
+    if (stalledReturn && previous) retiredOpenings.push(previous)
     held.delete(id)
     originalCancel.call(this, id)
   }
@@ -925,9 +931,9 @@ export async function exerciseWebVideoLifetime(name: WebVideoLifetimeCase, bytes
           switchEvidence.push({ phase: 'superseded-and-closed', position: newer.snapshot!.position, writes: writes.slice() })
         }
       }
-    } else if (name === 'edit-return-layer' || name === 'edit-return-overlay' || name === 'edit-return-mixer') {
-      const timeline = await readVideoTimeline(bytes), mode = name === 'edit-return-layer' ? 1 :
-        name === 'edit-return-mixer' ? 2 : 0, position = mode === 2 ? 20 : 0
+    } else if (name.startsWith('edit-return-')) {
+      const timeline = await readVideoTimeline(bytes), mode = name.endsWith('layer') ? 1 :
+        name.endsWith('mixer') ? 2 : 0, position = mode === 2 ? 20 : 0
       if (!timeline || timeline.times.length !== 3 ||
           timeline.times.some((time, i) => Math.abs(time - (43 + 1000 * i)) > .001))
         throw new Error('Expected three numbered pictures after 43 ms of audio')
@@ -954,22 +960,31 @@ export async function exerciseWebVideoLifetime(name: WebVideoLifetimeCase, bytes
         await send({ op: 'seek', id: 7, epoch, position: 2043 })
         check(identify(picture(video)) === 2, 'Missing the authored later picture')
         writes.length = 0
+        retiredOpenings.length = 0
         holdFrames = true
         const result = send(mode === 1 ? { op: 'rewind', id: 7, epoch: epoch + 1 }
           : { op: 'seek', id: 7, epoch: epoch + 1, ...(mode === 2 ? { position } : { frame: 0 }) })
         const failed = epoch === 4 ? rejected(result) : undefined
-        await until(() => held.size === 1 && !video.seeking && video.readyState >= 2)
+        const expected = stalledReturn ? [.543, .293, 2.043, .043] : [.543]
+        await until(() => writes.length >= expected.length && held.size === 1 && !video.seeking && video.readyState >= 2)
         const [handle, frame] = held.entries().next().value!, pictureAtOpening = picture(video),
           cover = node.querySelector<HTMLCanvasElement>('.video-seek-picture'),
           state = await send({ op: 'inspect', id: 7, epoch: epoch + 1 })
-        check(writes.length === 1 && Math.abs(writes[0]! - .543) < 1e-6 &&
-          video.paused && Math.abs(video.currentTime - .543) < 1e-6 && frame.metadata.presentedFrames > 0 &&
+        check(writes.length === expected.length && expected.every((time, i) => Math.abs(writes[i]! - time) < 1e-6) &&
+          video.paused && Math.abs(video.currentTime - expected.at(-1)!) < 1e-6 && frame.metadata.presentedFrames > 0 &&
           frame.metadata.mediaTime >= .043 - 1e-6 && frame.metadata.mediaTime < 1.043 &&
           state.snapshot?.position === position && state.snapshot.status === 'pause' && state.snapshot.frame === 0 &&
           (mode === 1 ? !cover && getComputedStyle(video).visibility === 'hidden' :
             cover && identify(picture(cover)) === 2 && video.style.opacity === '0') &&
           original.every((value, at) => value === pictureAtOpening[at]),
         'The private decoder changed the public clock, layer or visible picture')
+        if (stalledReturn) {
+          check(retiredOpenings.length > 0, 'The decoder did not supply the stale callbacks')
+          for (const old of retiredOpenings) old.callback(old.now, old.metadata)
+          await new Promise<void>(resolve => setTimeout(resolve, 0))
+          check(frames.size === 1 && held.has(handle) && writes.length === expected.length,
+            'Retired opening callbacks advanced the current clock')
+        }
         holdFrames = false
         if (failed) {
           let retained: Uint8ClampedArray | undefined, stopped: number | undefined
@@ -1008,7 +1023,7 @@ export async function exerciseWebVideoLifetime(name: WebVideoLifetimeCase, bytes
           held.delete(handle); frames.delete(handle)
           frame.callback(frame.now, frame.metadata)
           const restored = await result, pixels = picture(video), event = restored.events[0]
-          check(writes.length === 2 && writes[1] === position / 1000 && video.paused && !video.seeking &&
+          check(writes.length === expected.length + 1 && writes.at(-1) === position / 1000 && video.paused && !video.seeking &&
             video.currentTime === position / 1000 && !cover?.isConnected && !frames.size &&
             video.style.opacity === (mode === 2 ? '0.625' : '1') &&
             restored.snapshot?.position === position && restored.snapshot.status === 'pause' &&
@@ -1101,11 +1116,14 @@ export async function exerciseWebVideoLifetime(name: WebVideoLifetimeCase, bytes
           'The private sample was exposed to the game')
         }
         if (!deadline) {
-          // WebKit can also miss the first submission on the way back.
-          // In that case require the single, indexed midpoint retry plus
-          // the same fresh picture and full readbacks before the zero clock.
+          // The return can require a midpoint and, only if it also stalled,
+          // one later sample followed by an acknowledged return to PTS 43.
           const returned = openingReturns.at(-1), last = opening.writes.length - 1
-          check(copies.length === 4 && (last === 6 || last === 7 && Math.abs(opening.writes[6]! - .543) < 1e-6) &&
+          const midway = Math.abs(opening.writes[6]! - .543) < 1e-6
+          const excursion = last === 9 && midway && [1.043, 2.043].some(time => Math.abs(opening.writes[7]! - time) < 1e-6) &&
+            Math.abs(opening.writes[8]! - .043) < 1e-6 && returned &&
+            openingReturns.slice(0, -1).every(entry => entry.frames < returned.frames)
+          check(copies.length === 4 && (last === 6 || last === 7 && midway || excursion) &&
             Math.abs(opening.writes[5]! - .043) < 1e-6 && opening.writes[last] === 0 &&
             returned && returned.requested === opening.writes[last - 1] && returned.frames > retried!.presentedFrames &&
             returned.time >= .043 - .000001 && returned.time < 1.043 &&

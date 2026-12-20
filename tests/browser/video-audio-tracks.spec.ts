@@ -92,7 +92,7 @@ dub.onClick=function(){global.movie.position=2000;var before=global.movie.positi
 Debug.message("tracks-ready="+movie.numberOfAudioStream+","+movie.enabledAudioStream);
 `
     await installVideoAudioProbe(page)
-    if (readTracks || interactive) await installVideoSeekRegistrations(page, interactive)
+    await installVideoSeekRegistrations(page, interactive)
     await observeVideoFrames(page)
     if (readTracks) await installHandoffReadbacks(page)
     page.on('pageerror', (error) => errors.push(error.message))
@@ -198,8 +198,8 @@ Debug.message("tracks-ready="+movie.numberOfAudioStream+","+movie.enabledAudioSt
     } catch (error) { failures.push(error) }
     try {
       const media = await observeVideoMedia(page).catch((error: unknown) => ({ observationError: String(error) })),
-        registrations = readTracks || interactive ? await observeVideoSeekRegistrations(page)
-          .catch((error: unknown) => ({ observationError: String(error) })) : undefined,
+        registrations = await observeVideoSeekRegistrations(page)
+          .catch((error: unknown) => ({ observationError: String(error) })),
         readbacks = readTracks ? await page.evaluate(() => (window as unknown as ProbeWindow).handoffReadbacks.readProductions())
           .catch((error: unknown) => ({ observationError: String(error) })) : undefined, production: unknown[] = []
       // These are copies of getImageData results the host already consumed,

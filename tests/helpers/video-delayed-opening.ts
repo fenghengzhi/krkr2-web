@@ -1,6 +1,6 @@
 import type { Page } from '@playwright/test'
 
-export type OpeningMode = 'return' | 'short-range' | 'stop' | 'regressed'
+export type OpeningMode = 'return' | 'short-range' | 'stop' | 'regressed' | 'stalled'
 export interface DelayedOpening {
   playing?: number
   released?: { at: number; position: number; reported: number; muted: boolean; private: boolean }
@@ -105,7 +105,12 @@ export async function installDelayedOpening(page: Page, mode: OpeningMode, targe
       if (decoder !== video) return request.call(video, callback)
       const initial = trace.frames.length === 0
       const id: number = request.call(video, (now, metadata) => {
-        const delayReturn = mode === 'stop' && trace.seeks.some(seek => seek.to === 0) && metadata.mediaTime < 1
+        // Withhold real opening callbacks at both zero and the midpoint.
+        // Release the decoder only when the host leaves that sample again.
+        const waitingForVisit = mode === 'stalled' && !trace.seeks.some(seek => seek.to === 2) &&
+          (trace.seeks.at(-1)?.to ?? Infinity) < 1
+        const delayReturn = (mode === 'stop' && metadata.mediaTime < 1 || waitingForVisit) &&
+          trace.seeks.some(seek => seek.to === 0)
         trace.frames.push({ time: metadata.mediaTime, count: metadata.presentedFrames, at: performance.now(),
           clock: clock.get!.call(video), delayed: initial || delayReturn })
         // WebKit can jump from zero past the complete timer sampling window.

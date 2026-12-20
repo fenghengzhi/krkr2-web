@@ -2,6 +2,8 @@
 
 本项目的测试和可执行验证探测统一在 GitHub 托管 runner 上运行。本地只进行开发与代码检查，不运行 Node 测试、Playwright、专项探测或 `npm run check`，也不使用本机 self-hosted runner。
 
+第 302 批增加暂停返回片头时的重复计数、迟到回调、画面漂移、替换和关闭场景。新取回第 293 批 WebKit 三份分组报告和第 274 批 Firefox 三份分组报告。[302 验证范围和历史结果](decisions/302-private-opening-recovery.md)
+
 第 301 批增加多种配乐格式的光盘时长、数据轨前静音、拆分后的两种影片扇区、原版脚本接口和实际过场回归。已取回第 293 批最后一组游戏库及其他六份浏览器事件记录。[301 检查与分组结果](decisions/301-cue-music-and-xa-movies.md)
 
 第 300 批为远程 XP3 和目录清单中的 ZIP 新增跨会话场景，检查请求范围、画面像素、清空后的存档、损坏恢复和跨标签页写入。取回第 274、293 批共九份新增报告，保留未完成分组。[300 测试范围和托管报告](decisions/300-remote-game-cache.md)
