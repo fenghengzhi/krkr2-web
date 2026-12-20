@@ -293,3 +293,36 @@ test('disc ambiguity, path escape, missing media and mutable startup bindings ca
   assert.throws(() => copyCddaDiscs([{ drive: 'D', cue: 'a' }, { drive: 'd', cue: 'b' }]), /Duplicate/)
   assert.throws(() => copyCddaDiscs([{ drive: 'DD', cue: 'a' }]), /Invalid/)
 })
+
+test('a following data track contributes its recorded gap as silence, never as PCM', async () => {
+  for (const width of [2048, 2336, 2352]) for (const shared of [true, false]) {
+    const cue = 'FILE music.bin BINARY\nTRACK 01 AUDIO\nINDEX 01 00:00:00\nPOSTGAP 00:00:01\n' +
+      (shared ? '' : 'FILE game.bin BINARY\n') +
+      `TRACK 02 MODE2/${width}\nPREGAP 00:00:02\nINDEX 00 00:00:0${shared ? 2 : 0}\nINDEX 01 00:00:0${shared ? 6 : 4}`
+    const following = Buffer.alloc(8 * width, 0x63)
+    const discs = resolver({ 'album.cue': encode(cue), 'music.bin': shared ? Buffer.concat([raw(2), following]) : raw(2),
+      ...(!shared && { 'game.bin': following }) }, ['album.cue'])
+    const pool = new AudioResourceSources(async () => {})
+    try {
+      const selected = await discs.prepare('D:1')
+      assert(selected)
+      const lease = await openCddaSelection(selected, pool, () => true)
+      try {
+        const decoder = await openCddaPcmSource(lease.source, lease.cdda, {}, openPortablePcmSource)
+        try {
+          assert.equal(decoder.info.sampleCount, 9 * 588)
+          const [left, right] = await decoder.read(2 * 588 - 1, 7 * 588 + 5)
+          assert.equal(left!.length, 7 * 588 + 1)
+          assert.equal(left![0], -.5)
+          assert.equal(right![0], -.25)
+          assert(left!.subarray(1).every(value => value === 0))
+          assert(right!.subarray(1).every(value => value === 0))
+          const seek = await decoder.read(8 * 588, 588)
+          assert(seek.every(channel => channel.length === 588 && channel.every(value => value === 0)))
+        } finally { await decoder.close() }
+      } finally { lease.release() }
+      assert.equal((await discs.prepare('D:2'))?.parts, undefined)
+      assert.deepEqual(pool.inspect(), { bufferedBytes: 0, leases: 0 })
+    } finally { discs.dispose(); pool.dispose() }
+  }
+})

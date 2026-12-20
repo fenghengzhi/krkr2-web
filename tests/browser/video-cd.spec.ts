@@ -9,20 +9,24 @@ import { installHandoffReadbacks, type ProbeWindow } from '../helpers/video-hand
 import { installVideoAudioProbe, observeVideoAudio, observeVideoMedia, type VideoAudioObservation } from '../helpers/video-audio-probe.ts'
 import { videoCdGameSource } from '../helpers/video-cd-game.ts'
 import { vcdDiscInput } from '../helpers/vcd-disc.ts'
+import { vcdMusic } from '../helpers/vcd-music.ts'
 import { vcdNero, vcdSessions } from '../helpers/vcd-sessions.ts'
 import { xp3Fixture } from '../helpers/xp3-fixtures.ts'
 import { legacyFrameCode } from '../helpers/legacy-video-game.ts'
 import { installVideoSeekRegistrations, observeVideoSeekRegistrations, pendingVideoRequests } from '../helpers/video-seek-registration.ts'
 
-const cases: { backend: string; binary: boolean; disc: false | 2352 | 2336; compact?: boolean; recording?: 'CCD' | 'ETN2' | 'single ETNF' }[] =
+const cases: { backend: string; binary: boolean; disc: false | 2352 | 2336; compact?: boolean; music?: boolean; recording?: 'CCD' | 'ETN2' | 'single ETNF' }[] =
   ['asyncify', 'jspi'].flatMap(backend => [false, true].flatMap(binary =>
     [false, true].map(compact => ({ backend, binary, disc: false as const, compact }))))
 cases.push({ backend: 'asyncify', binary: false, disc: 2352 }, { backend: 'asyncify', binary: false, disc: 2336 })
 cases.push({ backend: 'asyncify', binary: false, disc: 2352, recording: 'CCD' },
   { backend: 'asyncify', binary: true, disc: 2336, recording: 'single ETNF' },
   { backend: 'jspi', binary: true, disc: 2336, recording: 'ETN2' })
-for (const { backend, binary, disc, compact, recording } of cases) {
-  const scenario = recording ? `a ${recording} disc opens, seeks and plays its ${recording === 'single ETNF' ? 'second-track' : 'multi-session'} XA movie`
+cases.push({ backend: 'asyncify', binary: false, disc: 2352, music: true },
+  { backend: 'jspi', binary: true, disc: 2336, music: true })
+for (const { backend, binary, disc, compact, recording, music } of cases) {
+  const scenario = music ? `a split MODE2/${disc} game disc opens both ADPCM tracks then seeks and plays the following XA movie`
+    : recording ? `a ${recording} disc opens, seeks and plays its ${recording === 'single ETNF' ? 'second-track' : 'multi-session'} XA movie`
     : disc ? `a real VCD ${disc === 2336 ? 'MODE2/2336 ' : ''}CUE and BIN mounted as D: exposes its movie, opens, seeks and plays`
     : compact && binary ? 'a padded 2336-byte Video CD DAT in compressed XP3 opens, seeks and plays after an invalid DAT'
     : compact ? 'a standalone 2336-byte Video CD DAT opens, seeks and plays after an invalid DAT'
@@ -36,7 +40,7 @@ for (const { backend, binary, disc, compact, recording } of cases) {
       entry = reference.fixtures.find(item => item.file === file)!, bytes = readFileSync(resolve(directory, file)),
       mounted = disc ? vcdDiscInput(disc) : undefined, packed = compact && binary ? vcdDiscInput(2336) : undefined,
       appended = recording && recording !== 'single ETNF' ? vcdSessions(mounted!, recording) : undefined,
-      imported = recording === 'single ETNF' ? [vcdNero(mounted!)] : appended?.files ?? mounted?.files,
+      imported = music ? vcdMusic(mounted!) : recording === 'single ETNF' ? [vcdNero(mounted!)] : appended?.files ?? mounted?.files,
       authored = mounted ?? packed, inputImage = (imported ?? authored?.files)?.find(file => /\.(bin|img|nrg)$/.test(file.name)),
       moviePath = mounted ? 'D:/MPEGAV/AVSEQ01.DAT' : packed ? 'movies.xp3>opening.dat' : file,
       times = authored ? authored.manifest.readback.normalizedVideoTimes : entry.normalizedVideoTimes
@@ -93,7 +97,11 @@ for (const { backend, binary, disc, compact, recording } of cases) {
     try {
       if (mounted || packed) await page.locator('#project-mode').selectOption('root')
       if (imported) await page.locator('#cdda-discs').fill('D=' + imported.find(file => /\.(cue|ccd|nrg)$/.test(file.name))!.name)
-      const lookup = appended ? 'Debug.message("vcd-session:"+Storages.searchCD("APPEND_XA")+":"+int(Storages.isExistentStorage("D:/DISC.DAT")));' : ''
+      const lookup = music ? `var cdMusic=new CDDASoundBuffer(null);
+        cdMusic.open("D:2");var firstLength=cdMusic.totalTime;
+        cdMusic.open("D:3");Debug.message("vcd-music:"+Storages.searchCD("KRKR_VCD")+":"+firstLength+":"+cdMusic.totalTime);
+        invalidate cdMusic;`
+        : appended ? 'Debug.message("vcd-session:"+Storages.searchCD("APPEND_XA")+":"+int(Storages.isExistentStorage("D:/DISC.DAT")));' : ''
       await page.locator('#files').setInputFiles([
         { name: 'startup.tjs', mimeType: 'text/plain', buffer: Buffer.from(binary
           ? 'Scripts.compileStorage("vcd.tjs","savedata/vcd.cjs",false,true,false);Scripts.execStorage("savedata/vcd.cjs");'
@@ -104,6 +112,7 @@ for (const { backend, binary, disc, compact, recording } of cases) {
       ])
       await expect(page.getByText('vcd-open:352:288:25:1:1', { exact: true })).toBeVisible({ timeout: 90000 })
       if (appended) await expect(page.getByText('vcd-session:D:1', { exact: true })).toBeVisible()
+      if (music) await expect(page.getByText('vcd-music:D:813:1146', { exact: true })).toBeVisible()
       if (compact) await expect(page.locator('#logs')).toContainText(/vcd-rejected:unload:.*Legacy movie conversion failed \(-?[1-9]\d*\)/)
       await expect(page.getByText('vcd-ready:0:pause', { exact: true })).toBeVisible()
       const opening = await observeVideoSeekRegistrations(page)
@@ -195,7 +204,7 @@ for (const { backend, binary, disc, compact, recording } of cases) {
       await info.attach('video-cd-observations', { contentType: 'application/json', body: JSON.stringify({
         file: moviePath, inputObject: mounted ? inputImage!.name : movieInput.name,
         inputSha256: createHash('sha256').update(mounted ? inputImage!.buffer : movieInput.buffer).digest('hex'),
-        recording, geometry: appended && { ...appended.row, kept: appended.kept, start: appended.start, stride: appended.stride },
+        recording, music, geometry: appended && { ...appended.row, kept: appended.kept, start: appended.start, stride: appended.stride },
         imported: imported?.map(({ name, buffer }) => ({ name, bytes: buffer.length, sha256: createHash('sha256').update(buffer).digest('hex') })),
         disc: mounted?.manifest, extractedFrom: packed?.manifest,
         played, samplesInFirst4500ms: played.filter(row => row.elapsed < 4500).length,

@@ -6,6 +6,8 @@
 
 当前已跑通真实 TJS 脚本、异步资源读取、XP3/ZIP、图层/像素、浏览器文字、KAGParser、输入/焦点/模态、计时调度、菜单、Wave/MIDI 声音和 MP4 视频。图形部分包含 26 种像素运算、子树透明度、三种内置转场、截图/缩放/仿射、BMP/PNG/TLG 存档与图像缓存；原有 KAG 已跑通对话/选择、历史记录、转场、缩略图保存和刷新读档。**完整图形与系统 API、流式媒体、旧视频编码及商业游戏兼容仍未完成。** 详细行为与限制见 [当前兼容范围](docs/compatibility/current.md)。
 
+第 301 批支持从拆分的 CUE 光盘读取排在配乐之后的过场。打开最后一首配乐时，下一条数据轨的录制间隙按静音处理。新增行为待托管验证。[301 混合光盘和游戏过场](docs/decisions/301-cue-music-and-xa-movies.md)
+
 第 300 批加入可选的远程游戏分块缓存。再次载入时会联网核对版本，只下载缺少或损坏的分块。默认关闭，待托管验证。[300 使用方式和验证记录](docs/decisions/300-remote-game-cache.md)
 
 第 299 批修订视频循环时的跳转和停止、暂停定位后的重试，以及脚本传入错误窗口、图层或参数时的处理。已加入 Windows 原版接口对照和浏览器回归，待托管验证。[299 影片控制与历史结果](docs/decisions/299-video-arguments-and-loop-control.md)
@@ -396,6 +398,8 @@ Layer 与 Font 已分开管理原生生命周期：图层树使用弱关系，ch
 剧情补丁可以与本体一起导入。在自动识别或指定目录模式下，先在“外置 XP3 补丁”填入路径，每行一个，再选择游戏和补丁文件。单独的补丁可填 `patch2.xp3`。若补丁在更新包内，填 `Update.zip` 可选中包内所有按原版命名的补丁。若有多种翻译，用 `Update.zip>中文/patch2.xp3` 指定要用的文件。[更新包与分卷](docs/decisions/224-packaged-updates-and-choice-controls.md)
 
 直接从光盘启动时，补丁只对启动盘的程序目录生效，原镜像保持只读。换盘后不会带上这套补丁。要回到补丁版，请选择“恢复启动时的光盘”。[启动盘与补丁](docs/decisions/228-boot-disc-patches-and-paused-video.md)
+
+CUE 光盘如果把配乐和影片分开保存，请连同 CUE 一起导入所有引用的文件，保留目录结构。即使只想看后面的影片，播放器也可能需要前面的音乐文件来确定影片位置。[拆分光盘的读取条件](docs/decisions/301-cue-music-and-xa-movies.md)
 
 游戏库会记住这套补丁，不同补丁选择使用各自的存档。要沿用旧版进度，可在暂停时选择“从其他版本复制存档”。[外置补丁与游戏库](docs/decisions/205-external-kag-patches-and-playback.md)
 

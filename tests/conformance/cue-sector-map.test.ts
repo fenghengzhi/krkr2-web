@@ -5,6 +5,8 @@ import { cueForm2Sectors } from '../../src/formats/disc/cue-sectors.ts'
 import { discVolumeTrack } from '../../src/formats/disc/volume-label.ts'
 import { TrackReader } from '../../src/formats/disc/track.ts'
 import { CddaDiscs } from '../../src/engine/storage/cdda.ts'
+import { ExecutionCancelled } from '../../src/engine/scheduler/control.ts'
+import { wave } from '../helpers/audio.ts'
 import type { ByteSource, Resource } from '../../src/engine/ports/storage.ts'
 
 function sectors(count: number, form2: (sector: number) => boolean = () => true, seed = 0) {
@@ -203,4 +205,113 @@ test('changing CUE discs with a shared directory BIN refreshes the movie source 
     assert.deepEqual(await restored.read(44, movieA.length), movieA)
     assert.deepEqual(changes, ['D', 'D'])
   } finally { discs.dispose() }
+})
+
+test('encoded music locates only later XA files and never supplies movie bytes', async () => {
+  const cue = parseCue('FILE data.bin BINARY\nTRACK 01 MODE2/2352\nINDEX 01 00:00:00\n' +
+    'FILE music.wav WAVE\nTRACK 02 AUDIO\nPREGAP 00:00:02\nINDEX 01 00:00:00\n' +
+    'TRACK 03 AUDIO\nINDEX 00 00:00:08\nINDEX 01 00:00:10\nPOSTGAP 00:00:03\n' +
+    'FILE scene.bin BINARY\nTRACK 04 MODE2/2336\nPREGAP 00:00:01\nINDEX 01 00:00:00')
+  const opening = source(sectors(2)), music = source(new Uint8Array(500_000))
+  const tails = sectors(2)
+  const ending = source(Buffer.concat([tails.subarray(16, 2352), tails.subarray(2352 + 16)]))
+  const files = [opening.value, music.value, ending.value]
+  const map = cueForm2Sectors(cue, files, [undefined, 15])
+  assert(map)
+  // 2 sectors of data, 15 of music, 6 of generated gaps, then 2 of XA.
+  assert.equal(map.sectors, 25)
+  for (const first of [2, 3, 4, 11, 14, 21, 22]) await assert.rejects(map.read(first, 1), /gap, audio track/)
+  await assert.rejects(map.read(1, 2), /gap, audio track/)
+  const movie = await map.read(23, 2)
+  assert.deepEqual([...movie.subarray(12, 16)], [0, 2, 0x23, 2])
+  assert.deepEqual(movie.subarray(16, 2352), tails.subarray(16, 2352))
+  assert.deepEqual(movie.subarray(2352 + 16), tails.subarray(2352 + 16))
+  for (const frames of [undefined, 0, 5, 10, 10.5, Infinity, NaN]) {
+    const partial = cueForm2Sectors(cue, files, [undefined, frames])
+    assert(partial)
+    assert.equal(partial.sectors, 2)
+    assert.deepEqual(await partial.read(0, 2), sectors(2))
+    await assert.rejects(partial.read(2, 1), /range/)
+  }
+  assert.equal(music.reads.length, 0)
+})
+
+test('the leading audio clock in a split CUE follows replacement, cancellation and recovery', async (t) => {
+  const cue = Buffer.from('FILE lead.wav WAVE\nTRACK 01 AUDIO\nINDEX 01 00:00:00\nPOSTGAP 00:00:02\n' +
+    'FILE data.bin BINARY\nTRACK 02 MODE2/2352\nINDEX 01 00:00:00\n' +
+    'FILE movie.bin BINARY\nTRACK 03 MODE2/2336\nINDEX 01 00:00:00\n' +
+    'FILE tail.wav WAVE\nTRACK 04 AUDIO\nINDEX 01 00:00:00')
+  const movie = sectors(4), compact = Buffer.concat(Array.from({ length: 4 }, (_, i) =>
+    movie.subarray(i * 2352 + 16, (i + 1) * 2352)))
+  const files = new Map<string, Resource>()
+  let audioReads = 0, tailLookups = 0, fail: Error | undefined
+  const install = (name: string, bytes: Uint8Array, buffered = false) => {
+    files.set(name, { name, size: bytes.length, read: async () => bytes.slice(),
+      ...(!buffered && { source: { size: bytes.length, async read(at: number, length: number) {
+        if (name === 'lead.wav') {
+          audioReads++
+          if (fail) throw fail
+          assert(at + length <= 44)
+        }
+        return bytes.slice(at, at + length)
+      } } }) })
+  }
+  install('album.cue', cue)
+  install('data.bin', xaDirectory())
+  install('movie.bin', compact)
+  const discs = new CddaDiscs({ currentDirectory: '', cues: async () => ['album.cue'],
+    exists: async name => files.has(name), exact: async name => {
+      if (name === 'tail.wav') tailLookups++
+      return files.get(name)
+    }, read: file => file.read(), decodeText: bytes => new TextDecoder().decode(bytes), checkpoint: async () => {} })
+  t.after(() => discs.dispose())
+  const film = async () => {
+    const file = await (await discs.filesystem('D'))?.file('SCENE.DAT')
+    assert(file)
+    return file
+  }
+  const absent = await film()
+  await assert.rejects(absent.read(44, 16), /absolute address/)
+  const samples = new Array<number>(48000).fill(0)
+  install('lead.wav', wave(samples, 48000))
+  fail = new ExecutionCancelled()
+  await assert.rejects(film(), ExecutionCancelled)
+  fail = new Error('temporary network error')
+  const temporary = await film()
+  await assert.rejects(temporary.read(44, 16), /absolute address/)
+  fail = undefined
+  const first = await film(), reads = audioReads
+  // 150 + 75 + 2 + 32 = 259 = 00:03:34 in packed BCD.
+  assert.deepEqual([...(await first.read(44 + 12, 4))], [0, 3, 0x34, 2])
+  await film()
+  assert.equal(audioReads, reads)
+  install('lead.wav', wave(samples, 24000), true)
+  const changed = await film()
+  assert.deepEqual([...(await changed.read(44 + 12, 4))], [0, 4, 0x34, 2])
+  assert.deepEqual([...(await first.read(44 + 12, 4))], [0, 3, 0x34, 2])
+  assert.equal(tailLookups, 0)
+})
+
+test('a regular MODE2 ISO with a later music file never scans it while mounting its directory', async (t) => {
+  const cue = Buffer.from('FILE data.bin BINARY\nTRACK 01 MODE2/2352\nINDEX 01 00:00:00\n' +
+    'FILE extra.mp3 MP3\nTRACK 02 AUDIO\nINDEX 01 00:00:00\n' +
+    'FILE more.bin BINARY\nTRACK 03 MODE2/2352\nINDEX 01 00:00:00')
+  const data = Buffer.concat([xaDirectory(), sectors(4, () => false, 80)])
+  const signature = 16 * 2352 + 24 + 1024
+  data.fill(0, signature, signature + 8)
+  const files = new Map<string, Resource>()
+  for (const [name, bytes] of [['album.cue', cue], ['data.bin', data], ['more.bin', sectors(2)]] as const)
+    files.set(name, { name, size: bytes.length, source: source(bytes).value, read: async () => bytes.slice() })
+  let readMusic = 0
+  const unavailable = async (): Promise<Uint8Array> => { readMusic++; throw new Error('Offline track') }
+  files.set('extra.mp3', { name: 'extra.mp3', size: 500_000, read: unavailable, source: { size: 500_000, read: unavailable } })
+  const discs = new CddaDiscs({ currentDirectory: '', cues: async () => ['album.cue'],
+    exists: async name => files.has(name), exact: async name => files.get(name),
+    read: file => file.read(), decodeText: bytes => new TextDecoder().decode(bytes), checkpoint: async () => {} })
+  t.after(() => discs.dispose())
+  const file = await (await discs.filesystem('D'))?.file('SCENE.DAT')
+  assert(file)
+  assert.equal(file.size, 4 * 2048)
+  assert.deepEqual([...(await file.read(2047, 3))], [80, 81, 81])
+  assert.equal(readMusic, 0)
 })

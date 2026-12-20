@@ -1,4 +1,5 @@
 import { cueLimits, cueTrackParts, parseCue, type CueSheet } from '../../formats/audio/cue.ts'
+import { encodedCdFrames } from '../../formats/audio/encoded-source.ts'
 import { copyCddaDiscs, isDiscImage, isDiscMedium, isDiscSheet, type CddaDisc, type CddaPcmPart, type CddaPcmTrack, type DiscChange } from '../ports/cdda.ts'
 import { parseCloneCd } from '../../formats/disc/ccd.ts'
 import { neroTrackSource, readNeroLayout } from '../../formats/disc/nrg.ts'
@@ -60,6 +61,7 @@ interface DiscTracks {
   recordedSource?(name: string): ByteSource
   neroForm2?: RawForm2Sectors
 }
+type OpenXa = NonNullable<DiscVolumeTrack['openRawForm2']>
 type DiscImports = Pick<StorageResolver, 'find' | 'findAsync' | 'knownResources' | 'archiveEntries'>
 
 async function opticalFiles(files: Iterable<Resource>, checkpoint: () => Promise<void>): Promise<string[]> {
@@ -107,9 +109,9 @@ export class CddaDiscs {
   private readonly nero = new WeakMap<object, DiscTracks>()
   private readonly recorded = new WeakMap<CueSheet, { file: Resource; track: DiscVolumeTrack }>()
   private readonly labels = new WeakMap<object, { geometry: string; value: string }>()
-  private readonly filesystems = new WeakMap<object, { geometry: string; raw?: RawForm2Sectors; fs: DiscFilesystem }>()
+  private readonly filesystems = new WeakMap<object, { geometry: string; raw?: RawForm2Sectors | OpenXa; fs: DiscFilesystem }>()
   private readonly sectorMaps = new WeakMap<CueSheet, { keys: readonly (object | undefined)[];
-    sizes: readonly (number | undefined)[]; raw?: RawForm2Sectors }>()
+    sizes: readonly (number | undefined)[]; open: OpenXa }>()
   private importedCues?: string[]
   private readonly overrides = new Map<string, BoundDisc | null>()
   private readonly revisions = new Map<string, number>()
@@ -261,18 +263,21 @@ export class CddaDiscs {
     if (!file) throw new TvpError('TVPCannotOpenStorage', [toPublicStoragePath(logical)])
     return file
   }
-  private async rawSectors(tracks: DiscTracks): Promise<RawForm2Sectors | undefined> {
+  private async cueSectorReader(tracks: DiscTracks): Promise<OpenXa | undefined> {
     const { sheet } = tracks
-    const needAddress = sheet.tracks.some(track => track.mode === 'MODE2/2336')
-    if (!needAddress && !sheet.tracks.some(track => track.mode === 'MODE2/2352')) return
+    const xa = sheet.tracks.filter(track => track.mode === 'MODE2/2336' || track.mode === 'MODE2/2352')
+    if (!xa.length) return
+    const needAddress = xa.some(track => track.mode === 'MODE2/2336')
     const volumeFile = sheet.tracks.find(track => track.mode !== 'AUDIO')!.file,
-      resources: (Resource | undefined)[] = []
+      resources: (Resource | undefined)[] = [], encoded: number[] = []
     for (const [index, file] of sheet.files.entries()) {
       const beforeVolume = index < volumeFile
       if ((beforeVolume && !needAddress) || !sheet.tracks.some(track => track.file === index)) continue
       if (file.type !== 'BINARY' && file.type !== 'MOTOROLA') {
-        if (beforeVolume) continue
-        break
+        // Only open an encoded FILE when its duration locates a later XA
+        // track. Ordinary music after the last movie stays completely lazy.
+        if (index >= xa.at(-1)!.file || sheet.tracks.some(track => track.file === index && track.mode !== 'AUDIO')) break
+        encoded.push(index)
       }
       try { resources[index] = await tracks.file(file.name) }
       catch (error) {
@@ -289,9 +294,40 @@ export class CddaDiscs {
     const keys = Array.from(resources, file => file && (file.cacheToken ?? file)), sizes = resources.map(file => file?.size),
       old = this.sectorMaps.get(sheet)
     if (old && keys.length === old.keys.length && keys.every((key, index) => key === old.keys[index] && sizes[index] === old.sizes[index]))
-      return old.raw
-    const sources = resources.map((file): ByteSource | undefined => {
-      if (!file) return
+      return old.open
+    // The opener also identifies the geometry in the filesystem cache. A
+    // replacement of any contributing FILE gets a new opener, even if the
+    // directory BIN and the sizes of all tracks stayed exactly the same.
+    let pending: ReturnType<OpenXa> | undefined
+    const open: OpenXa = () => pending ??= this.rawSectors(sheet, resources, encoded, volumeFile, () => {
+      if (this.sectorMaps.get(sheet)?.keys === keys) this.sectorMaps.delete(sheet)
+    }).catch(error => {
+      pending = undefined
+      throw error
+    })
+    this.sectorMaps.set(sheet, { keys, sizes, open })
+    return open
+  }
+  private async rawSectors(sheet: CueSheet, resources: (Resource | undefined)[], encoded: number[],
+    volumeFile: number, forget: () => void) {
+    const audio: (number | undefined)[] = []
+    for (const index of encoded) {
+      const file = resources[index]
+      if (!file) continue
+      try {
+        const opened = await openResourceSource(file, { checkpoint: () => this.storage.checkpoint() })
+        audio[index] = await encodedCdFrames(opened.source, () => this.storage.checkpoint())
+      } catch (error) {
+        if (error instanceof ExecutionCancelled || error instanceof Error && error.name === 'AbortError') throw error
+        // Preserve access to earlier tracks, but retry a failed read on the
+        // next mount instead of retaining a partial map after transient I/O.
+        await this.storage.checkpoint()
+        forget()
+      }
+      if (index >= volumeFile && audio[index] === undefined) break
+    }
+    const sources = resources.map((file, index): ByteSource | undefined => {
+      if (!file || encoded.includes(index)) return
       let opened: Promise<Awaited<ReturnType<typeof openResourceSource>>> | undefined
       return { size: file.size, read: async (offset, length) => {
         await this.storage.checkpoint()
@@ -300,9 +336,8 @@ export class CddaDiscs {
         await this.storage.checkpoint()
         return bytes
       } }
-    }), raw = cueForm2Sectors(sheet, sources)
-    this.sectorMaps.set(sheet, { keys, sizes, raw })
-    return raw
+    })
+    return cueForm2Sectors(sheet, sources, audio)
   }
   /** A standalone ISO supplies a single cooked data track. A CUE supplies
    * actual sector geometry and resolves FILE relative to the sheet. */
@@ -341,8 +376,9 @@ export class CddaDiscs {
     }
     if (track) {
       // Unaddressed Nero files still support track-local Form 1 or CDDA.
-      const rawForm2 = labelOnly ? undefined : /\.nrg$/i.test(cue.name) ? tracks.neroForm2 : await this.rawSectors(tracks)
-      return { medium: cue.name, file: await tracks.file(track.file), track: { ...track, rawForm2 } }
+      const xa = labelOnly ? {} : /\.nrg$/i.test(cue.name) ? { rawForm2: tracks.neroForm2 }
+        : { openRawForm2: await this.cueSectorReader(tracks) }
+      return { medium: cue.name, file: await tracks.file(track.file), track: { ...track, ...xa } }
     }
   }
   async drives(): Promise<string[]> {
@@ -370,11 +406,12 @@ export class CddaDiscs {
     const image = file.cacheToken ?? file
     const geometry = dataTrackKey(track)
     const cached = this.filesystems.get(image)
-    if (cached?.geometry === geometry && cached.raw === track.rawForm2) return { filesystem: cached.fs, image: file.name }
+    const raw = track.rawForm2 ?? track.openRawForm2
+    if (cached?.geometry === geometry && cached.raw === raw) return { filesystem: cached.fs, image: file.name }
     const { source } = await openResourceSource(file, { checkpoint: () => this.storage.checkpoint() })
     const fs = await openDiscFilesystem(source, track, this.storage.joinBlobs, this.storage.decodeName)
     if (fs) {
-      this.filesystems.set(image, { geometry, raw: track.rawForm2, fs })
+      this.filesystems.set(image, { geometry, raw, fs })
       return { filesystem: fs, image: file.name }
     }
   }

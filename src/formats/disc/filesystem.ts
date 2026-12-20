@@ -86,7 +86,7 @@ function readVolume(bytes: Uint8Array, joliet: boolean, reader: TrackReader, dec
     invalid('unsupported volume description')
   // A VCD's ISO directory can reference movie tracks beyond its own track.
   // CDFS checks the XA signature on the selected descriptor, including Joliet.
-  const cdxa = String.fromCharCode(...bytes.subarray(1024, 1032)) === 'CD-XA001'
+  const cdxa = hasXaSignature(bytes)
   const available = cdxa ? Math.max(reader.size, reader.rawSectorCount * sectorSize) : reader.size
   range(0, volumeBytes, available)
   const volume = { session: reader.session, bytes: Math.min(reader.size, volumeBytes), xaBytes: cdxa ? available : undefined,
@@ -228,14 +228,24 @@ class Filesystem implements DiscFilesystem {
   }
 }
 
+function hasXaSignature(descriptor: Uint8Array) {
+  return String.fromCharCode(...descriptor.subarray(1024, 1032)) === 'CD-XA001'
+}
+
 /** Prefer a recognized UDF namespace on a bridge. When the independent UDF
  * volume cannot be mounted, use the first Joliet or primary ISO directory. */
 export async function openDiscFilesystem(source: ByteSource, track: DiscVolumeTrack, joinBlobs?: ArchiveReader['joinBlobs'],
   decodeName: Volume['decodeName'] = cp437): Promise<DiscFilesystem | undefined> {
   const reader = new TrackReader(source, track, joinBlobs), base = track.session?.lba ?? 0
-  const openBridge = async (at: number, terminated: boolean, fallback: Uint8Array, joliet: boolean) =>
-    (await openBridgedUdf(reader, at, terminated)) ??
-      new Filesystem(reader, readVolume(fallback, joliet, reader, decodeName))
+  const openBridge = async (at: number, terminated: boolean, fallback: Uint8Array, joliet: boolean) => {
+    const udf = await openBridgedUdf(reader, at, terminated)
+    if (udf) return udf
+    // MODE2 alone does not mean XA. A normal game directory should not have
+    // to scan a potentially remote MP3 to mount its data track.
+    const selected = track.openRawForm2 && hasXaSignature(fallback)
+      ? new TrackReader(source, { ...track, rawForm2: await track.openRawForm2() }, joinBlobs) : reader
+    return new Filesystem(selected, readVolume(fallback, joliet, selected, decodeName))
+  }
   let primary: Uint8Array | undefined
   for (let sector = base + 16; sector < base + 80 && sector < reader.recognitionEnd; sector++) {
     const bytes = await reader.read(sector * sectorSize, sectorSize)

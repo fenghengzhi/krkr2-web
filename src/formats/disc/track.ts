@@ -19,6 +19,9 @@ export interface DiscVolumeTrack {
   layout: SectorLayout
   scrambled?: true
   rawForm2?: RawForm2Sectors
+  /** Optional CUE timeline. The selected ISO descriptor must identify XA
+   * before the filesystem asks for lengths of interleaved music files. */
+  openRawForm2?(): Promise<RawForm2Sectors | undefined>
   /** A sparse disc view. Recognition is confined to its first data track.
    * Physical references elsewhere on the disc still use absolute LBAs. */
   session?: {

@@ -7,6 +7,7 @@ import { CddaDiscs } from '../../src/engine/storage/cdda.ts'
 import { StorageResolver } from '../../src/engine/storage/resolver.ts'
 import { videoCdPayload } from '../../src/formats/video/video-cd.ts'
 import { vcdDiscInput } from '../helpers/vcd-disc.ts'
+import { vcdMusic } from '../helpers/vcd-music.ts'
 
 function source(bytes: Buffer, stride = 2352) {
   return videoCdPayload(bytes.length, (buffer, offset, length, position) => {
@@ -83,6 +84,43 @@ test('mounted PAL Video CDs with 2352 and 2336 sectors expose identical complete
       assert(offset + length < size)
       assert.deepEqual(Buffer.from(await resource.source.read(offset, length)), bytes.subarray(offset, offset + length))
     }
+  }
+})
+
+test('a two-track ADPCM interlude preserves the complete authored XA movie and its sector clock', async (t) => {
+  const reference = vcdDiscInput(), { movie } = reference.manifest.layout
+  const bin = reference.files.find(file => file.name.endsWith('.bin'))!.buffer
+  const expected = bin.subarray(movie.extent * 2352, (movie.extent + movie.sectors) * 2352)
+  for (const stride of [2352, 2336] as const) {
+    const files = vcdMusic(stride === 2352 ? reference : vcdDiscInput(stride))
+    const audioReads: [number, number][] = [], cue = files[0]!.name
+    const resources = new Map(files.map(({ name, buffer }): [string, Resource] => [name, {
+      name, size: buffer.length,
+      source: { size: buffer.length, async read(offset, length) {
+        assert(length <= 65536 && offset >= 0 && offset + length <= buffer.length)
+        if (name === 'interlude.wav') audioReads.push([offset, length])
+        return buffer.subarray(offset, offset + length)
+      } },
+      async read() { assert.equal(name, cue); return buffer },
+    }]))
+    const discs = new CddaDiscs({ currentDirectory: '', cues: async () => [cue],
+      exact: async name => resources.get(name), exists: async name => resources.has(name),
+      read: file => file.read(), decodeText: data => new TextDecoder().decode(data), checkpoint: async () => {} })
+    t.after(() => discs.dispose())
+    assert.equal(await discs.searchVolume('KRKR_VCD'), 'D')
+    assert.equal(audioReads.length, 0)
+    const fs = await discs.filesystem('D')
+    assert(fs)
+    const count = audioReads.length
+    assert(count > 0 && audioReads.every(([at, size]) => at + size <= 60), 'no ADPCM payload needed')
+    assert.equal(await discs.filesystem('D'), fs)
+    assert.equal(audioReads.length, count)
+    const film = await fs.file(movie.path)
+    assert(film)
+    assert.equal(film.size, 44 + expected.length)
+    assert.deepEqual(Buffer.from(await film.read(44, expected.length)), expected)
+    const boundary = 27 * 2352 - 5
+    assert.deepEqual(Buffer.from(await film.read(44 + boundary, 35)), expected.subarray(boundary, boundary + 35))
   }
 })
 

@@ -141,8 +141,11 @@ export function cueTrackParts(sheet: CueSheet, number: number): CuePart[] | unde
       ...(next.mode === 'AUDIO' && next.flags.includes('PRE') ? { preEmphasis: true } : {}) })
     const start = next.file === track.file ? nextPregap! : 0
     if (nextStart! > start) {
-      if (next.mode !== 'AUDIO') throw new Error('CUE data-track pregap cannot be decoded as audio')
-      appendFile(next, start, nextStart, flags(next))
+      // MCI playback stops at the next INDEX 01. Preserve its recorded gap
+      // on that clock, but never feed Mode 1/2 sectors to a PCM decoder.
+      if (next.mode === 'AUDIO') appendFile(next, start, nextStart, flags(next))
+      else if (sectorBytes.has(next.mode)) parts.push({ kind: 'silence', frames: nextStart! - start })
+      else throw new Error('CUE data-track pregap has an unsupported sector size')
     }
   }
   return parts
