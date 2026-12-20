@@ -40,6 +40,8 @@ for (const name of [
   'cancel-failure',
   'hidden-first-frames',
   'converted-loop-controls',
+  'ordinary-loop-controls',
+  'ordinary-loop-seek',
   'cue-callback-barrier',
   'cue-tail-late',
   'cue-tail-receipt',
@@ -147,7 +149,7 @@ for (const name of [
             name === 'paused-mixer-recovery' || name === 'paused-overlay-recovery' || name === 'paused-layer-playback' ||
             name.startsWith('paused-interior-')
           ? resolve('out/verification/video-tracks/numbered-multitrack.mp4')
-          : new URL(name === 'converted-loop-controls' ? '../fixtures/video/colors-sound.mp4' :
+          : new URL(name === 'converted-loop-controls' || name.startsWith('ordinary-loop-') ? '../fixtures/video/colors-sound.mp4' :
             '../fixtures/video/colors.mp4', import.meta.url)),
       }),
     )
@@ -200,10 +202,13 @@ for (const name of [
       { phase: name, terminal: ['cue-tail-late', 'cue-tail-receipt', 'cue-tail-rearm'].includes(name) ? 1 : 0,
         stopped: { status: name === 'cue-tail-seek' ? 'pause' : 'stop' } },
     ])
-    if (name === 'converted-loop-controls') {
+    if (name === 'converted-loop-controls' || name === 'ordinary-loop-controls') {
       expect(result.createdUrls).toBe(1)
       expect(result.cueEvidence).toHaveLength(3)
     }
+    if (name === 'ordinary-loop-seek') expect(result.cueEvidence).toMatchObject([
+      { op: 'seek', plays: 2, writes: [0, .2], status: 'play' },
+    ])
     if (name === 'playback-pause-clock') expect(result.switchEvidence).toMatchObject([
       { phase: 'pause', beforeEvent: false, pendingFrames: 0 },
       { phase: 'stop', beforeEvent: false, pendingFrames: 0 },

@@ -17,7 +17,8 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true]) 
       const media = await page.locator('video[data-video-id]').evaluate((node) => {
         const video = node as HTMLVideoElement
         return { rate: video.playbackRate, opacity: getComputedStyle(video).opacity,
-          background: getComputedStyle(video.parentElement!).backgroundColor, paused: video.paused }
+          background: getComputedStyle(video.parentElement!).backgroundColor, paused: video.paused,
+          seeking: video.seeking, ended: video.ended, position: video.currentTime }
       }), audio = await observeVideoAudio(page)
       readings.push({ phase, media, audio })
       return { media, audio }
@@ -48,14 +49,22 @@ movie.open("sound.mp4");movie.play();
       expect(observed.media.background).toBe('rgb(0, 0, 0)')
       await evaluate(page, '[movie.playRate,movie.audioVolume,movie.audioBalance,movie.mixingMovieAlpha,movie.loop].join(",")', '1,100000,0,1,1')
       await evaluate(page, '(function(){movie.playRate=2;movie.audioVolume=0;movie.audioBalance=100000;movie.mixingMovieAlpha=.25;movie.mixingMovieBGColor=0x102030;return movie.playRate;})()', '2')
+      // Silence at natural EOF does not establish a muted, playing graph.
+      // Require two advancing snapshots, including across a loop restart.
+      let lastClock: number | undefined
       await expect(async () => {
-        const audio = await observeVideoAudio(page)
+        observed = await inspect('active-graph-controls')
+        const { media, audio } = observed
         expect(audio.graphs).toHaveLength(1)
         expect(audio.graphs[0]!.state).toBe('running')
         expect(audio.liveUrls).toBe(1)
         expect(audio.graphs[0]!.peak).toBeLessThan(0.001)
-      }).toPass()
-      observed = await inspect('active-graph-controls')
+        expect(media).toMatchObject({ paused: false, seeking: false, ended: false, rate: 2 })
+        const previous: number | undefined = lastClock
+        lastClock = media.position
+        expect(previous).toBeDefined()
+        expect(media.position).toBeGreaterThan(previous!)
+      }).toPass({ timeout: 12000, intervals: [75, 100, 125] })
       expect(observed.media.paused).toBe(false)
       expect(observed.audio.graphs).toHaveLength(1)
       expect(observed.audio.graphs[0]!.state).toBe('running')

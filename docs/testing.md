@@ -2,6 +2,8 @@
 
 本项目的测试和可执行验证探测统一在 GitHub 托管 runner 上运行。本地只进行开发与代码检查，不运行 Node 测试、Playwright、专项探测或 `npm run check`，也不使用本机 self-hosted runner。
 
+第 299 批核对 Windows 原版视频参数的两组错误文本、Web 端播放与暂停状态、完整循环期间的停止和跳转，以及 WebKit 混合模式的首帧和定位时间。第 273 批已结束，普通浏览器和游戏库分别有 148、25 项失败。[299 回归明细与尚缺的分组](decisions/299-video-arguments-and-loop-control.md)
+
 第 298 批检查低内存模式下的对白翻页、慢速系统字体查询、控制台命令排队和停止。对照 `cutscene-inherited-tracks.tap`、`single-inherited` 及独立影片校准，分别记录解码结果、游戏图层和浏览器直接播放表现。[298 待验场景与新增分组](decisions/298-dialogue-fonts-and-fragment-addresses.md)
 
 第 297 批复核 `game-lettering-and-openings.tap`、`video-delayed-opening`、`video-mixing`、`video-frame-cue` 和 `video-host-ownership` 中的七个片尾场景。查看 `node-integration-coverage` 及四份集成测试执行清单，分开记录未结束文件与失败文件。[297 过场验证和历史结果](decisions/297-cutscene-opening-and-final-cue.md)

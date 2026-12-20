@@ -14,6 +14,7 @@ import { spriteSamplingCases, spriteSamplingSource } from '../helpers/sprite-sam
 import { layerInputBooleanCases, layerInputBooleanSource } from '../helpers/layer-input-booleans.ts'
 import { layerPaintCases, layerPaintSource } from '../helpers/layer-paint-switches.ts'
 import { closedVideoColorCases, closedVideoColorSource } from '../helpers/video-colors.ts'
+import { videoArgumentCases, videoArgumentSource } from '../helpers/video-arguments.ts'
 import { layerDefaultFontCases, layerDefaultFontSource } from '../helpers/layer-default-font.ts'
 import { textMetricCases, textMetricFiles, textMetricSource } from '../helpers/text-metric-cache.ts'
 import { mappedTextCases, mappedTextExpected, mappedTextFiles, mappedTextSource } from '../helpers/mapped-text.ts'
@@ -32,7 +33,8 @@ const sha = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('he
 const files = { ...transitionOptionFiles(), ...textMetricFiles(), ...mappedTextFiles(), ...fontMappingHeightFiles() }
 const cases = [...transitionOptionCases, ...layerGammaCases.map((row) => ({ id: row.id, expected: layerGammaExpected(row) })), ...layerOrderCases, ...thumbnailStretchCases, ...layerAlphaRows, ...sharedImageCases, ...spriteSamplingCases, ...layerInputBooleanCases, ...layerPaintCases, ...closedVideoColorCases, ...layerDefaultFontCases, ...textMetricCases,
   ...mappedTextCases.map((row) => ({ id: row.id, expected: mappedTextExpected(row) })), ...fontMappingHeightCases, ...layerFocusCases, ...layerColorOpacityCases, ...windowOptionCases,
-  ...imageAdaptiveCases.map((row) => ({ id: row.id, expected: imageAdaptiveExpected(row) })), ...transitionEventCases, ...layerTransferCases]
+  ...imageAdaptiveCases.map((row) => ({ id: row.id, expected: imageAdaptiveExpected(row) })), ...transitionEventCases, ...layerTransferCases,
+  ...videoArgumentCases]
 const save = (name: string, data: unknown) => writeFileSync(resolve(output, name), JSON.stringify(data, null, 2) + '\n')
 const observeLayer = ({ id }: { id: string }) =>
   `try{record("${id}|"+${layerObservation(id)});}catch(e){record("${id}|error:"+e.message);}`
@@ -97,6 +99,12 @@ if (process.argv[2] === 'prepare') {
     layerTransferSource,
     ...layerTransferCases.map(observeLayer),
     'layerTransferClose();',
+    // The conversion-message changes belong after the prior layer journals.
+    videoArgumentSource,
+    'var bindingWin=new Window(),bindingRoot=new Layer(bindingWin,null),bindingMovie=new VideoOverlay(bindingWin);',
+    ...videoArgumentCases.map(({ id, prefix }) =>
+      `try{record("${id}|"+closedMovieArguments(bindingMovie,bindingWin,bindingRoot,"${prefix}"));}catch(e){record("${id}|error:"+e.message);}`),
+    'invalidate bindingMovie;invalidate bindingRoot;invalidate bindingWin;',
     'record("done");System.exit();',
   ].join('\n'), 'utf16le')
   writeFileSync(resolve(game, 'startup.tjs'), startup)
@@ -114,6 +122,7 @@ if (process.argv[2] === 'prepare') {
     layerInputBooleanHelperSha256: sha(readFileSync('tests/helpers/layer-input-booleans.ts')),
     layerPaintHelperSha256: sha(readFileSync('tests/helpers/layer-paint-switches.ts')),
     videoColorHelperSha256: sha(readFileSync('tests/helpers/video-colors.ts')),
+    videoArgumentHelperSha256: sha(readFileSync('tests/helpers/video-arguments.ts')),
     defaultFontHelperSha256: sha(readFileSync('tests/helpers/layer-default-font.ts')),
     textMetricHelperSha256: sha(readFileSync('tests/helpers/text-metric-cache.ts')),
     mappedTextHelperSha256: sha(readFileSync('tests/helpers/mapped-text.ts')),
@@ -125,7 +134,7 @@ if (process.argv[2] === 'prepare') {
     transitionEventsHelperSha256: sha(readFileSync('tests/helpers/transition-events.ts')),
     cases,
     files: Object.entries(files).map(([name, bytes]) => ({ name, bytes: bytes.length, sha256: sha(bytes) })),
-    scope: 'Original transitions including layer exchange and notification suppression under public System.eventDisabled, gamma, layer order, hit targets, thumbnail resampling, alpha rows, shared images, transformed sprites, Layer booleans, closed video color controls, default Layer font, bitmap-owned text metrics, signed font mapping identity, ordinary focus results, colorRect opacity by drawing face, Window option conversions and Layer transfer arguments and warnings.',
+    scope: 'Original transitions including layer exchange and notification suppression under public System.eventDisabled, gamma, layer order, hit targets, thumbnail resampling, alpha rows, shared images, transformed sprites, Layer booleans, closed video color controls and binding errors, default Layer font, bitmap-owned text metrics, signed font mapping identity, ordinary focus results, colorRect opacity by drawing face, Window option conversions and Layer transfer arguments and warnings.',
   })
 } else if (process.argv[2] === 'compare') {
   mkdirSync(output, { recursive: true })
@@ -156,6 +165,7 @@ if (process.argv[2] === 'prepare') {
     [resolve('tests/helpers/layer-input-booleans.ts'), manifest?.layerInputBooleanHelperSha256],
     [resolve('tests/helpers/layer-paint-switches.ts'), manifest?.layerPaintHelperSha256],
     [resolve('tests/helpers/video-colors.ts'), manifest?.videoColorHelperSha256],
+    [resolve('tests/helpers/video-arguments.ts'), manifest?.videoArgumentHelperSha256],
     [resolve('tests/helpers/layer-default-font.ts'), manifest?.defaultFontHelperSha256],
     [resolve('tests/helpers/text-metric-cache.ts'), manifest?.textMetricHelperSha256],
     [resolve('tests/helpers/mapped-text.ts'), manifest?.mappedTextHelperSha256],
@@ -225,6 +235,8 @@ if (process.argv[2] === 'prepare') {
       matched: results.filter((row) => row.id.startsWith('paint-bool-') && row.matched).length },
     closedVideoColors: { planned: closedVideoColorCases.length,
       matched: results.filter((row) => row.id.startsWith('closed-video-') && row.matched).length },
+    videoArguments: { planned: videoArgumentCases.length,
+      matched: results.filter((row) => row.id.startsWith('video-arguments-') && row.matched).length },
     defaultFont: { planned: layerDefaultFontCases.length,
       matched: results.filter((row) => row.id.startsWith('default-font-') && row.matched).length,
       platform: fontPlatform, observedFaceCodes: observedFontCodes },
@@ -246,7 +258,7 @@ if (process.argv[2] === 'prepare') {
     complete, sequenceMatches, evidenceErrors, sdkState: sdk?.state ?? 'unreported',
     sdkExitCode: sdk?.exitCode ?? null, sdkTimedOut: sdk?.timedOut ?? null, results, lines,
     observationSha256: sha(raw), consoleSha256: sha(log), run: sdk?.run,
-    scope: 'Stock SDK option reads, gamma, hit targets, resampling, alpha rows, shared images, transformed sprite pixels, Layer booleans, unopened VideoOverlay color controls, default font properties, bitmap-owned text metrics, ordinary focus results, face-specific colorRect opacity, Window option conversions and Layer transfer arguments and warnings. Default face is checked against the actual Windows ACP. Web rendering and input hints are recorded separately.',
+    scope: 'Stock SDK option reads, gamma, hit targets, resampling, alpha rows, shared images, transformed sprite pixels, Layer booleans, unopened VideoOverlay color controls, arguments and native object checks, default font properties, bitmap-owned text metrics, ordinary focus results, face-specific colorRect opacity, Window option conversions and Layer transfer arguments and warnings. Default face is checked against the actual Windows ACP. Web rendering and input hints are recorded separately.',
   })
   assert(complete, 'Original transition option observations differ or are incomplete')
 } else throw new Error('Expected prepare or compare')

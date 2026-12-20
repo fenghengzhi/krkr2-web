@@ -1100,10 +1100,10 @@ export class EngineSession {
         undefined,
         (source, settings, windowId, opened) => {
           // Native argument validation precedes the unopened-video no-op.
-          const layer = source === null ? null : this.layerObjects!.cast(source)
-          if (!opened || !layer) return null
+          const layer = this.videoLayer(source)
+          if (!opened || layer === null) return null
           return captureVideoMixingBitmap(
-            this.layers.get(layer.id),
+            this.layers.get(layer),
             settings,
             this.windows!.get(windowId).state,
           )
@@ -1900,6 +1900,12 @@ export class EngineSession {
     { pixels, x, y, native65 }: TextDraw): void {
     if (this.layers.composite(id, pixels, left + x + (pixels.left ?? 0),
       top + y + (pixels.top ?? 0), opacity, native65)) this.invalidateLayer(id)
+  }
+  private videoLayer(value: ScriptValue): number | null {
+    if (value === null) return null
+    const id = isScriptObject(value) ? this.runtime!.nativeLifetimeIdentifier(value, 'Layer.invalidate') : undefined
+    if (id === undefined || this.layerObjects!.isClosing(id)) throw new TvpError('TVPSpecifyLayer')
+    return id
   }
   // Deprecated-argument logging may run game code between the native
   // instance lookup and the draw. Resolve both layers again after it returns.
@@ -4966,9 +4972,9 @@ export class EngineSession {
     if (operation.startsWith('Sound.') || operation.startsWith('PhaseVocoder.'))
       return { kind: 'value', value: await this.sounds!.host(operation, args, context) }
     if (operation === 'Video.layer') {
-      const layer = args[2] === null ? null : this.layerObjects!.cast(args[2])
+      const layer = this.videoLayer(args[2])
       return { kind: 'value', value: await this.videos!.host(operation,
-        [args[0], args[1], layer ? BigInt(layer.id) : null, args[2]], context) }
+        [args[0], args[1], layer === null ? null : BigInt(layer), args[2]], context) }
     }
     if (operation === 'Video.geometry') {
       const mutation = await this.videos!.geometry(Number(args[0]), String(args[1]), args.slice(2))

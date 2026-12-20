@@ -202,6 +202,8 @@ for (const backend of ['asyncify', 'jspi']) {
       await info.attach('restored-mixer-decoder', { contentType: 'application/json', body: JSON.stringify(decoder) })
       expect(observed.released).toMatchObject({ reported: 0, private: true, muted: true })
       expect(observed.released!.position).toBeGreaterThanOrEqual(1.1)
+      expect(observed.captured!.at).toBeLessThan(observed.released!.at)
+      expect(observed.captured!.position).toBeLessThan(1)
       expect(observed.original).toHaveLength(12288)
       expect(observed.original[0]).toBeGreaterThan(240)
       expect(observed.later[2]).toBeGreaterThan(240)

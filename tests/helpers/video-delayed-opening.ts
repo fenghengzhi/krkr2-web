@@ -7,6 +7,7 @@ export interface DelayedOpening {
   frames: { time: number; count: number; at: number; clock: number; delayed: boolean }[]
   seeks: { from: number; reported: number; to: number; paused: boolean; pending: number; private: boolean }[]
   samples: { at: number; position: number; picture: number }[]
+  captured?: { at: number; position: number; source: 'callback' | 'playing' }
   original: number[]
   later: number[]
   held: number
@@ -34,14 +35,21 @@ export async function installDelayedOpening(page: Page, mode: OpeningMode, targe
       return calls.length
     }
     let decoder: HTMLVideoElement | undefined, first: (() => void) | undefined
+    const read = (video: HTMLVideoElement) => {
+      const context = new OffscreenCanvas(64, 48).getContext('2d', { willReadFrequently: true })!
+      // Exclude this independent copy from the host readback observer.
+      context.drawImage(video, 0, 0, 64, 48)
+      return [...context.getImageData(0, 0, 64, 48).data]
+    }
+    const captureOpening = (video: HTMLVideoElement, position: number, source: 'callback' | 'playing') => {
+      if (trace.original.length || video.readyState < 2 || video.seeking || !(position >= 0 && position < 1)) return
+      const pixels = read(video)
+      if (!pixels.some((value, i) => i % 4 === 3 && value)) return
+      trace.original = pixels
+      trace.captured = { at: performance.now(), position, source }
+    }
     const observe = (video: HTMLVideoElement) => {
       const quality = video.getVideoPlaybackQuality.bind(video)
-      const read = () => {
-        const context = new OffscreenCanvas(64, 48).getContext('2d', { willReadFrequently: true })!
-        // Exclude this independent copy from the host readback observer.
-        context.drawImage(video, 0, 0, 64, 48)
-        return [...context.getImageData(0, 0, 64, 48).data]
-      }
       video.getVideoPlaybackQuality = () => {
         const real = quality()
         return video.paused && trace.playing === undefined ? { ...real, totalVideoFrames: 0 } : real
@@ -64,13 +72,13 @@ export async function installDelayedOpening(page: Page, mode: OpeningMode, targe
         const sample = () => {
           if (!video.isConnected || video.paused || video.ended) return
           const position: number = clock.get!.call(video)
-          if (position >= .1 && position < 1 && !trace.original.length) trace.original = read()
+          if (position >= .1) captureOpening(video, position, 'playing')
           if (position < releaseAt || !first) { setTimeout(sample, 20); return }
           // The decoded image can lag the media clock (Chromium showed
           // picture 1 at 2.100647 s). Establish the intended *input* to
           // the fault before releasing the stale callback. Keep all observed
           // numbers, and never substitute a reference image for a live one.
-          const pixels = read()
+          const pixels = read(video)
           let picture = 0
           for (let bit = 0; bit < 7; bit++) if (pixels[(12 * 64 + 8 + bit * 8) * 4]! > 128) picture |= 1 << bit
           if (target === 'blue') picture = pixels[2]!
@@ -100,6 +108,9 @@ export async function installDelayedOpening(page: Page, mode: OpeningMode, targe
         const delayReturn = mode === 'stop' && trace.seeks.some(seek => seek.to === 0) && metadata.mediaTime < 1
         trace.frames.push({ time: metadata.mediaTime, count: metadata.presentedFrames, at: performance.now(),
           clock: clock.get!.call(video), delayed: initial || delayReturn })
+        // WebKit can jump from zero past the complete timer sampling window.
+        // Preserve the real opening pixels while holding that first callback.
+        if (initial && metadata.mediaTime === 0) captureOpening(video, clock.get!.call(video), 'callback')
         const forward = () => { pending.delete(id); callback(now, metadata) }
         if (initial) first = forward
         else if (delayReturn) held.set(id, forward)

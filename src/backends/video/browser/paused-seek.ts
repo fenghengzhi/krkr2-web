@@ -1,9 +1,52 @@
 import type { VideoTimeline } from '../../../engine/ports/video.ts'
 import { videoFrameAt, videoPresentedFrameAt } from '../../../engine/media/video-time.ts'
 import { pauseVideoForClock } from './first-frame-recovery.ts'
-import { frameRetryTarget, matchesVideoClock, privateSampleTarget, truncatedFramePair, waitForClockPresentation,
-  type ClockPresentationRecovery, type VideoSampleHistory } from './clock-seek.ts'
+import { frameRetryTarget, matchesVideoClock, pausedVisibleRetry, privateSampleTarget, truncatedFramePair, waitForClockPresentation,
+  type ClockPresentationRecovery, type ClockPresentationTarget, type VideoSampleHistory } from './clock-seek.ts'
 import { layerReadbackIsEarly } from './layer-readback.ts'
+
+/** A ready, visible decoder can send seeked twice without a video frame.
+ * After three sample intervals and a page paint, let the existing retry
+ * proceed early. Neither that paint nor the timer proves a video picture. */
+export function scheduleVisibleSeekRetry(video: HTMLVideoElement, timeline: VideoTimeline, position: number,
+  target: ClockPresentationTarget, schedule: (callback: () => void, delay: number) => () => void,
+  retry: () => void, allowed: () => boolean): () => void {
+  const ready = () => allowed() && video.isConnected && !video.error && !video.ended &&
+    video.readyState === 4 && video.ownerDocument.visibilityState === 'visible' &&
+    pausedVisibleRetry(video, position, target) === position
+  if (target.interiorClock !== position || !ready()) return schedule(retry, 1000)
+  const view = video.ownerDocument.defaultView, frame = videoFrameAt(timeline, position),
+    start = timeline.times[frame], end = timeline.times[frame + 1] ?? timeline.duration,
+    delay = Math.max(180, Math.ceil((end - start) * 3))
+  if (!view || !(start < position && position < end && delay < 1000)) return schedule(retry, 1000)
+  let live = true, paint: number | undefined
+  const cancel = () => {
+    if (!live) return
+    live = false
+    cancelEarly()
+    cancelFallback()
+    if (paint !== undefined) {
+      try { view.cancelAnimationFrame(paint) } catch { /* The retired callback also checks live. */ }
+      paint = undefined
+    }
+  }
+  const run = () => {
+    if (!live) return
+    cancel()
+    retry()
+  }
+  const cancelFallback = schedule(run, 1000)
+  const cancelEarly = schedule(() => {
+    if (!live || !ready()) return
+    try {
+      paint = view.requestAnimationFrame(() => {
+        paint = undefined
+        if (live && ready()) run()
+      })
+    } catch { /* Keep the one-second retry when page animation is unavailable. */ }
+  }, delay)
+  return cancel
+}
 
 /** An audio lead-in has an addressable clock but no picture of its own.
  * When returning from a later sample, first obtain the opening picture

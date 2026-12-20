@@ -32,7 +32,7 @@ import { canRetainOpeningPicture, canRetainSelectedOpening, firstFrameRecoveryEx
 import { finalLayerSample, LayerReadback, layerReadbackIsEarly, retryLayerSubmission } from './layer-readback.ts'
 import { PresentationRefresh } from './presentation-refresh.ts'
 import { confirmedHeldOpening, watchHeldOpening, type HeldOpening } from './held-opening.ts'
-import { canReplayLayerZero, coverPausedVideo, pausedOpeningPosition, pausedSeekLeadIn, replayPausedSample, seekAddressedOpening,
+import { canReplayLayerZero, coverPausedVideo, pausedOpeningPosition, pausedSeekLeadIn, replayPausedSample, scheduleVisibleSeekRetry, seekAddressedOpening,
   seekPausedOpening } from './paused-seek.ts'
 import {
   createVideoMixingSurface,
@@ -50,7 +50,7 @@ interface Movie {
   variant: VideoEncodedVariant
   mime: string
   converted: boolean
-  loopReload?: Promise<void>
+  loopRestart?: Promise<void>
   playbackPause: VideoPlaybackPause
   lastSelectedIndex: number
   presentedTime?: number
@@ -179,7 +179,7 @@ export class WebVideoHost {
         // ended tail now so resuming the page cannot restart that decoder.
         if (movie.cancelTailWait && movie.element.ended) this.finishPlayback(movie, true)
         this.cancelFrame(movie)
-        if (movie.status !== 'play' || movie.loopReload || movie.privateDecoder || movie.firstFrameRecovery) {
+        if (movie.status !== 'play' || movie.loopRestart || movie.privateDecoder || movie.firstFrameRecovery) {
           // Private opening/seek playback has its own suspend and restore rules.
           if (!movie.playbackPause.pending) movie.element.pause()
         } else if (!movie.switching && !movie.playbackPause.pending) {
@@ -662,7 +662,7 @@ export class WebVideoHost {
       movie.seenSamples.record(videoPresentedFrameAt(movie.timeline, movie.presentedTime))
   }
   private arm(movie: Movie): void {
-    if (movie.disposed || movie.switching || movie.playbackPause.pending || this.isPaused ||
+    if (movie.disposed || movie.switching || movie.loopRestart || movie.playbackPause.pending || this.isPaused ||
         (movie.endedPending && movie.element.ended && !movie.cancelTailWait) ||
         movie.status !== 'play' || movie.callback !== undefined)
       return
@@ -717,7 +717,7 @@ export class WebVideoHost {
     this.emit({ type: 'period', id: movie.id, epoch: movie.epoch, snapshot: this.snapshot(movie), reason: 1 })
   }
   private advanceClock(movie: Movie, fallbackPeriod = true): boolean {
-    if (movie.disposed || movie.switching || movie.playbackPause.pending || this.isPaused ||
+    if (movie.disposed || movie.switching || movie.loopRestart || movie.playbackPause.pending || this.isPaused ||
         movie.seeking || movie.status !== 'play') return true
     const s = movie.settings,
       time = movie.element.currentTime * 1000
@@ -779,7 +779,7 @@ export class WebVideoHost {
     this.emit({ type: 'error', message: error instanceof Error ? error.message : String(error) })
   }
   private play(movie: Movie): void {
-    if (movie.disposed || movie.switching || movie.playbackPause.pending || movie.loopReload || this.isPaused) return
+    if (movie.disposed || movie.switching || movie.playbackPause.pending || movie.loopRestart || this.isPaused) return
     if (movie.endedPending && movie.element.ended) return
     const epoch = movie.epoch
     this.arm(movie)
@@ -868,10 +868,15 @@ export class WebVideoHost {
       throw new Error('Video position is outside the stream')
     return this.seekSeconds(movie, position / 1000)
   }
-  private async seekTarget(movie: Movie, time: number, publicSeek = false): Promise<number> {
-    const epoch = movie.epoch, current = () => {
-      if (movie.disposed || movie.epoch !== epoch) throw new Error('Video seek was closed or superseded')
-    }
+  private checkSeek(movie: Movie, epoch: number, loop = false): void {
+    // Only Pause or Stop can take the epoch while a natural-loop rewind
+    // is pending. Finish that seek for the new owner, without resuming it.
+    const stopping = loop && movie.loopRestart && (movie.status === 'pause' || movie.status === 'stop')
+    if (movie.disposed || (movie.epoch !== epoch && !stopping))
+      throw new Error('Video seek was closed or superseded')
+  }
+  private async seekTarget(movie: Movie, time: number, publicSeek = false, loop = false): Promise<number> {
+    const epoch = movie.epoch, current = () => this.checkSeek(movie, epoch, loop)
     current()
     // Firefox can show the first PTS at a preloaded clock of zero even
     // though the settable range starts later. Preserve that stopped clock
@@ -888,14 +893,14 @@ export class WebVideoHost {
     return videoSeekTime(movie.element, time)
   }
   private async seekSeconds(movie: Movie, time: number, options: {
-    exact?: boolean; resolvedTarget?: boolean; refreshPaused?: boolean; signal?: AbortSignal
+    exact?: boolean; resolvedTarget?: boolean; refreshPaused?: boolean; signal?: AbortSignal; loop?: boolean
   } = {}): Promise<void> {
     const epoch = movie.epoch, { exact, resolvedTarget, refreshPaused } = options
     if (!Number.isFinite(time) || time < 0 || time > movie.element.duration)
       throw new Error('Video position is outside the stream')
     if (exact && !refreshPaused && !movie.element.seeking && movie.element.readyState >= 2 && movie.element.currentTime === time) return
-    const target = exact || resolvedTarget ? videoSeekTime(movie.element, time) : await this.seekTarget(movie, time)
-    if (movie.disposed || movie.epoch !== epoch) throw new Error('Video seek was closed or superseded')
+    const target = exact || resolvedTarget ? videoSeekTime(movie.element, time) : await this.seekTarget(movie, time, false, options.loop)
+    this.checkSeek(movie, epoch, options.loop)
     if (exact && target !== time) throw new Error('Selected track cannot seek to the current video position')
     if (resolvedTarget && target !== time) throw new Error('Video seek target is no longer addressable')
     time = target
@@ -904,7 +909,7 @@ export class WebVideoHost {
     this.cancelFrame(movie)
     try {
       await seekVideoClock(movie.element, time, (ready, start) => this.wait(movie, 'seeked', () => {
-        if (movie.disposed || movie.epoch !== epoch) throw new Error('Video seek was closed or superseded')
+        this.checkSeek(movie, epoch, options.loop)
         return ready()
       }, start, 100, undefined, options.signal), refreshPaused, exact ? frozenSeekTime(movie.element, time) : time)
     } finally {
@@ -1096,8 +1101,12 @@ export class WebVideoHost {
     // A Layer can seek away immediately behind its two existing images.
     // Visible modes first retry in place, then cover the decoder before
     // attempting to play through a frame the paused graph never submitted.
+    const schedule = (callback: () => void, delay: number) => this.timeouts.start(delay, callback)
     const recovery: ClockPresentationRecovery | undefined = movie.settings.mode !== 3 ? {
-      schedule: (retry, delay = 1000) => this.timeouts.start(delay, retry),
+      schedule: (retry, delay) => delay === undefined && !frameSeek && (movie.settings.mode === 0 || movie.settings.mode === 2)
+        ? scheduleVisibleSeekRetry(movie.element, timeline, position, target, schedule, retry,
+          () => !this.isPaused && !movie.disposed && !movie.switching && movie.epoch === epoch && movie.status !== 'play')
+        : schedule(retry, delay ?? 1000),
       excursion: movie.settings.mode === 1 ? { timeline, history: movie.seenSamples } : undefined,
       departed: frameSeek ? departedFrame(timeline, movie.element.currentTime * 1000, position) : undefined,
       alternate: () => {
@@ -1757,8 +1766,14 @@ export class WebVideoHost {
   }
   private restartLoop(movie: Movie): Promise<void> {
     const { element, timeline } = movie
-    if (!element.ended || movie.settings.mode !== 1 || !movie.converted || !timeline?.audioStreams)
-      return this.seek(movie, 0)
+    if (!element.ended || movie.settings.mode !== 1 || !movie.converted || !timeline?.audioStreams) {
+      // At natural EOF the decoder is already paused. A public seek or a
+      // track change must not supersede the zero seek and strand a 'play'
+      // graph at a paused clock. Join it just like a converted AAC reload.
+      movie.loopRestart = this.seekSeconds(movie, 0, { loop: true })
+        .finally(() => { movie.loopRestart = undefined })
+      return movie.loopRestart
+    }
     // A zero seek after natural EOF can feed the *previous* AAC tail to
     // Web Audio on the next pass. Restart the decoder from the same verified
     // Blob. The two game Layers retain their last pixels and there is still
@@ -1766,7 +1781,7 @@ export class WebVideoHost {
     this.cancelFrame(movie)
     movie.seeking = true
     const width = element.videoWidth, height = element.videoHeight
-    movie.loopReload = this.wait(movie, 'loadeddata', () => element.readyState >= 2 && !element.seeking,
+    movie.loopRestart = this.wait(movie, 'loadeddata', () => element.readyState >= 2 && !element.seeking,
       () => element.load(), 100, 'Looping video did not reload its first sample').then(() => {
       if (movie.disposed) throw new Error('Video operation cancelled')
       if (element.videoWidth !== width || element.videoHeight !== height || !Number.isFinite(element.duration) ||
@@ -1779,12 +1794,12 @@ export class WebVideoHost {
       movie.presentedFrames = movie.presentedTime = undefined
     }).finally(() => {
       movie.seeking = false
-      movie.loopReload = undefined
+      movie.loopRestart = undefined
     })
-    return movie.loopReload
+    return movie.loopRestart
   }
   private finishPlayback(movie: Movie, expired = false): void {
-    if (movie.disposed || movie.seeking || movie.status !== 'play') return
+    if (movie.disposed || movie.loopRestart || movie.seeking || movie.status !== 'play') return
     // A real final submission may still be waiting for its compositor
     // refresh. Deliver that picture before checking the callback barrier.
     movie.readback.finish()
@@ -2202,15 +2217,15 @@ export class WebVideoHost {
     let movie = this.get(command.id)
     const events: VideoEvent[] = []
     if (command.epoch < movie.epoch) throw new Error('Video operation was superseded')
-    if (movie.loopReload) {
+    if (movie.loopRestart) {
       // Stop and Pause revoke the old playback epoch before the pending
-      // reload can restart sound. Close, cancellation and replacement Open
+      // rewind can restart sound. Close, cancellation and replacement Open
       // already bypass this wait and abort it through disposeMovie.
       if (command.op === 'stop' || command.op === 'pause') {
         movie.epoch = command.epoch
         movie.status = command.op
       }
-      await movie.loopReload
+      await movie.loopRestart
       this.current(movie)
       if (command.epoch < movie.epoch) throw new Error('Video operation was superseded')
     }

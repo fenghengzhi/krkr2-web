@@ -3,6 +3,7 @@ import { enableGameSound } from '../helpers/enable-game-sound.ts'
 import { resolve } from 'node:path'
 import { test, expect, observeVideoFrames } from '../helpers/video-presentation-browser.ts'
 import { videoOpenSource } from '../helpers/video-open.ts'
+import { videoArgumentExpected, videoArgumentSource } from '../helpers/video-arguments.ts'
 import { installVideoAudioProbe, observeVideoAudio, observeVideoMedia } from '../helpers/video-audio-probe.ts'
 import { installVideoAudioChannelProbe, observeVideoAudioChannels } from '../helpers/video-audio-channel-probe.ts'
 
@@ -28,6 +29,10 @@ function openNext(){
    Debug.message("movie-open-missing:"+result);result="missing";break;
   case 5:openMovie.open("clip.mp4",<%00%>,%[]);openMovie.play();result="reopened";break;
   default:return;
+ }
+ if(openStage==0 || openStage==2){
+   var errors=movieBindingErrors(openMovie,openWindow,openImage,openStage==0?"live":"held");
+   Debug.message("movie-arguments:"+errors+"|"+int(openMovie.layer1===openImage && openMovie.layer2===null));
  }
  Debug.message("movie-open:"+openStage+":"+result+":"+openMovie.status+":"+openMovie.states.join(","));
  openStage++;
@@ -67,7 +72,7 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
         { name: 'startup.tjs', mimeType: 'text/plain', buffer: Buffer.from(binary
           ? 'Scripts.compileStorage("open.tjs","savedata/open.cjs",false,true,false);Scripts.execStorage("savedata/open.cjs");'
           : 'Scripts.execStorage("open.tjs");') },
-        { name: 'open.tjs', mimeType: 'text/plain', buffer: Buffer.from(videoOpenSource + controls) },
+        { name: 'open.tjs', mimeType: 'text/plain', buffer: Buffer.from(videoOpenSource + videoArgumentSource + controls) },
         { name: 'clip.mp4', mimeType: 'video/mp4', buffer: readFileSync(resolve('out/verification/video-tracks/multitrack.mp4')) },
       ])
       await expect(page.getByText('movie-open-ready', { exact: true })).toBeVisible()
@@ -78,6 +83,7 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
       expect(beforeMedia.presentedFrames).not.toBeNull()
       await click()
       await expect(page.getByText('movie-open:0:playing-count|playing-string:play:', { exact: true })).toHaveCount(1)
+      await expect(page.getByText('movie-arguments:' + videoArgumentExpected('live') + '|1', { exact: true })).toHaveCount(1)
       const afterAudio = await audio(-1505)
       expect(afterAudio.graphs[0]!.id).toBe(beforeGraph)
       await expect.poll(async () => Number((await observeVideoMedia(page)).videos[0]?.presentedFrames)).toBeGreaterThan(Number(beforeMedia.presentedFrames))
@@ -102,6 +108,7 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
       expect(paused.data.some((value, index) => index % 4 !== 3 && value !== 0)).toBe(true)
       await click()
       await expect(page.getByText('movie-open:2:paused-count|paused-string|cue=6:pause:', { exact: true })).toHaveCount(1)
+      await expect(page.getByText('movie-arguments:' + videoArgumentExpected('held') + '|1', { exact: true })).toHaveCount(1)
       expect(await pixels(), 'Both rejected opens retain every channel of the pre-existing paused image').toEqual(paused)
       await expect(async () => {
         const observation = await observeVideoAudioChannels(page)

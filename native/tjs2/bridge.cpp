@@ -972,6 +972,12 @@ public:
             if(result) *result = static_cast<tjs_int>(1);
             return TJS_S_OK;
         }
+        // VideoOvlIntf converts Window and Layer arguments to closures before
+        // checking their native instances. Keep the exact TJS type and the
+        // current conversion-error holder, including for an explicit void.
+        if(count == 3 && (name == u"Video.create" || name == u"Video.mixingLayer"))
+            args[2]->AsObjectClosureNoAddRef();
+        if(count == 4 && name == u"Video.layer") args[3]->AsObjectClosureNoAddRef();
         if(name == u"Transition.closure") {
             if(count != 2) return TJS_E_BADPARAMCOUNT;
             args[1]->AsObjectClosureNoAddRef();

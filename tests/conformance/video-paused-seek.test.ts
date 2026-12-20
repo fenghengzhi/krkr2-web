@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { canReplayLayerZero, pausedOpeningPosition, pausedSeekLeadIn, replayPausedSample, seekPausedOpening } from '../../src/backends/video/browser/paused-seek.ts'
+import { canReplayLayerZero, pausedOpeningPosition, pausedSeekLeadIn, replayPausedSample, scheduleVisibleSeekRetry, seekPausedOpening } from '../../src/backends/video/browser/paused-seek.ts'
 import { frameRetryTarget, pausedSeekExcursion, pausedVisibleRetry, positionPresentationTarget,
   VideoSampleHistory, waitForClockPresentation } from '../../src/backends/video/browser/clock-seek.ts'
 import type { VideoTimeline } from '../../src/engine/ports/video.ts'
@@ -707,5 +707,86 @@ test('a visible VFR seek with no submission or a backdated repeat must reacquire
       assert.equal(video.paused, true)
       assert.equal(timers.size + callbacks.size, 0)
     } finally { controller.abort(); await result.catch(() => {}) }
+  }
+})
+
+function visibleRetry(position = 3025, source = timeline, readyState = 4) {
+  const timers = new Map<number, () => void>(), paints = new Map<number, () => void>()
+  let count = 0, enabled = true
+  const view = {
+    requestAnimationFrame(callback: () => void) { paints.set(7, callback); return 7 },
+    cancelAnimationFrame(id: number) { paints.delete(id) },
+  }
+  const video = { ...stopped, currentTime: position / 1000, readyState, ended: false, isConnected: true,
+    ownerDocument: { visibilityState: 'visible', defaultView: view } }
+  const retry = () => { count++ }
+  const cancel = scheduleVisibleSeekRetry(video as unknown as HTMLVideoElement, source, position,
+    positionPresentationTarget(source, position), (callback, delay) => {
+      assert(!timers.has(delay))
+      timers.set(delay, callback)
+      return () => { timers.delete(delay) }
+    }, retry, () => enabled)
+  const fire = (delay: number) => {
+    const action = timers.get(delay)
+    assert(action)
+    timers.delete(delay)
+    action()
+  }
+  const takePaint = () => {
+    const paint = paints.get(7)
+    assert(paint)
+    paints.delete(7)
+    return paint
+  }
+  return { video, timers, paints, calls: () => count, cancel, pause() { enabled = false }, fire, takePaint }
+}
+
+test('an interior seek can retry after three source intervals and a refresh, only once', () => {
+  const cases: [number, VideoTimeline, number][] = [
+    [3025, timeline, 300],
+    [1000, { ...timeline, times: [0, 938.0696614583334, 1021.4029947916666, 1200] }, 250],
+    [209, { ...timeline, times: [0, 200, 220, 600] }, 180],
+  ]
+  for (const [position, source, delay] of cases) {
+    const f = visibleRetry(position, source), late = f.timers.get(1000)!
+    assert.deepEqual([...f.timers.keys()].sort((a, b) => a - b), [delay, 1000])
+    f.fire(delay)
+    assert.equal(f.calls(), 0)
+    const paint = f.takePaint()
+    paint()
+    late()
+    paint()
+    f.cancel()
+    assert.equal(f.calls(), 1)
+    assert.equal(f.timers.size + f.paints.size, 0)
+  }
+})
+
+test('pause, disposal, clock changes and a missing page paint cannot authorize early replay', () => {
+  for (const change of ['pause', 'cancel', 'remove', 'hidden', 'ended', 'decode', 'move', 'fallback']) {
+    const f = visibleRetry(), late = f.timers.get(1000)!
+    f.fire(300)
+    const paint = f.paints.get(7)!
+    if (change === 'cancel') f.cancel()
+    if (change === 'pause') f.pause()
+    if (change === 'remove') f.video.isConnected = false
+    if (change === 'hidden') f.video.ownerDocument.visibilityState = 'hidden'
+    if (change === 'ended') f.video.ended = true
+    if (change === 'decode') f.video.readyState = 2
+    if (change === 'move') f.video.currentTime += .01
+    if (change !== 'fallback' && change !== 'cancel') f.takePaint()()
+    assert.equal(f.calls(), 0)
+    if (change === 'fallback') f.fire(1000)
+    else f.cancel()
+    paint()
+    late()
+    assert.equal(f.calls(), change === 'fallback' ? 1 : 0)
+    assert.equal(f.timers.size + f.paints.size, 0)
+  }
+  for (const f of [visibleRetry(3000), visibleRetry(0), visibleRetry(3025, timeline, 2),
+    visibleRetry(3025, { ...timeline, times: [0, 3000, 4500] })]) {
+    assert.deepEqual([...f.timers.keys()], [1000])
+    f.fire(1000)
+    assert.equal(f.calls(), 1)
   }
 })

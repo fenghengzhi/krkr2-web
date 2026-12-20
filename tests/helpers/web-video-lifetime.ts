@@ -23,6 +23,8 @@ export type WebVideoLifetimeCase =
   | 'cancel-failure'
   | 'hidden-first-frames'
   | 'converted-loop-controls'
+  | 'ordinary-loop-controls'
+  | 'ordinary-loop-seek'
   | 'cue-callback-barrier'
   | 'cue-tail-receipt'
   | 'cue-tail-late'
@@ -379,7 +381,8 @@ export async function exerciseWebVideoLifetime(name: WebVideoLifetimeCase, bytes
       data.error ? job.reject(new Error(data.error)) : job.resolve(data.result ?? { events: [] })
     } else if (data.type === 'event') {
       if (data.event.type === 'error') messages.push(data.event.message)
-      if (tailCase || name === 'cue-callback-barrier' || (name === 'converted-loop-controls' && data.event.type !== 'frame'))
+      if (tailCase || name === 'cue-callback-barrier' ||
+          ((name === 'converted-loop-controls' || name.startsWith('ordinary-loop-')) && data.event.type !== 'frame'))
         cueEvents.push(data.event)
       if (data.event.type === 'frame' && (holdReceipt || (tailCase && data.event.callbackFrame === 17))) {
         heldReceipts.push({ serial: data.serial, event: { ...data.event, type: 'frame' } })
@@ -623,29 +626,46 @@ export async function exerciseWebVideoLifetime(name: WebVideoLifetimeCase, bytes
           switchEvidence.push({ reason, elapsed, secondWait })
         }
       }
-    } else if (name === 'converted-loop-controls') {
+    } else if (name === 'converted-loop-controls' || name.startsWith('ordinary-loop-')) {
       // The video port's converted payload is ordinary MP4. Hold only the
       // readiness observation during each reload, after a real natural EOF.
       const timeline = await readVideoTimeline(bytes)
       if (!timeline?.audioStreams) throw new Error('Expected an indexed movie with audio')
-      await send({ op: 'open', id: 7, epoch: 1, name: 'converted.mp4', bytes, timeline, converted: true,
-        settings: { ...defaultVideoSettings(), mode: 1, loop: true, playRate: 2 } })
+      const converted = name === 'converted-loop-controls'
+      await send({ op: 'open', id: 7, epoch: 1, name: 'movie.mp4', bytes, timeline, converted,
+        settings: { ...defaultVideoSettings(), mode: converted ? 1 : 2, loop: true, playRate: 2 } })
       const video = node.querySelector('video')!, original = video.src, load = video.load.bind(video),
         play = video.play.bind(video), ready = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, 'readyState')!.get!
       let holdReady = false, restarts = 0, plays = 0
       video.muted = true
       video.play = () => { plays++; return play() }
+      const writes: number[] = []
+      if (!converted) {
+        const clock = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, 'currentTime')!
+        Object.defineProperty(video, 'currentTime', { configurable: true, get: () => clock.get!.call(video),
+          set(value: number) {
+            writes.push(value)
+            if (value === 0) {
+              check(video.ended && video.src === original, 'Rewind outside the original natural EOF')
+              holdReady = true
+              restarts++
+            }
+            clock.set!.call(video, value)
+          },
+        })
+      }
       video.load = () => {
         if (video.hasAttribute('src')) {
-          check(video.ended && video.src === original, 'Decoder reloaded outside the original natural EOF')
+          check(converted && video.ended && video.src === original, 'Decoder reloaded outside the original natural EOF')
           holdReady = true
           restarts++
         }
         load()
       }
       Object.defineProperty(video, 'readyState', { configurable: true, get: () => holdReady ? 0 : ready.call(video) })
-      for (const [index, op] of (['pause', 'stop', 'close'] as const).entries()) {
-        const epoch = index + 2
+      const actions = name === 'ordinary-loop-seek' ? ['seek'] as const : ['pause', 'stop', 'close'] as const
+      for (const [index, op] of actions.entries()) {
+        const epoch = 2 + index * 2
         await send({ op: 'play', id: 7, epoch })
         await until(() => holdReady && restarts === index + 1)
         const received = new Promise<void>((resolve) => {
@@ -657,11 +677,27 @@ export async function exerciseWebVideoLifetime(name: WebVideoLifetimeCase, bytes
           channel.port1.addEventListener('message', observe)
         })
         const waiting = op === 'close' ? rejected(send({ op: 'inspect', id: 7, epoch })) : undefined
-        // A direct host may reuse its epoch. Stop must still win the race.
-        const outcome = send({ op, id: 7, epoch })
+        // Exercise a reused epoch for the converted decoder and a new
+        // script epoch for a public command during an ordinary zero seek.
+        const outcome = op === 'seek' ? send({ op, id: 7, epoch: epoch + 1, position: 200 })
+          : send({ op, id: 7, epoch: converted ? epoch : epoch + 1 })
         await received
+        if (op === 'seek') {
+          await new Promise(resolve => setTimeout(resolve, 30))
+          check(video.paused && plays === 1 && writes.length === 1 && writes[0] === 0,
+            'Public seek overtook the unfinished loop')
+        }
         holdReady = false
         const result = await outcome
+        if (op === 'seek') {
+          await until(() => !video.paused && !video.seeking && video.currentTime > .2)
+          check(result.snapshot?.status === 'play' && plays === 2 && writes.length === 2 && writes[1] === .2 &&
+            cueEvents.length === 1 && cueEvents[0]!.type === 'period' && cueEvents[0]!.reason === 0,
+          'The new clock must keep playing after one real loop notification')
+          cueEvidence.push({ op, plays, writes: [...writes], status: result.snapshot?.status, position: video.currentTime })
+          await send({ op: 'close', id: 7, epoch: epoch + 2 })
+          break
+        }
         if (op === 'close') {
           check((await waiting!).includes('cancelled') && !video.isConnected && !urls.size && !audio.size,
             'Closing a reloading movie did not cancel its waiter and release the graph')

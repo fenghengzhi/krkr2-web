@@ -16,6 +16,7 @@ import { videoBalanceReadback } from './video-audio.ts'
 import { VideoPeriod } from './video-period.ts'
 import { videoColorRanges, videoColorSetting, type VideoColorControl, type VideoColorRangeField } from './video-color.ts'
 import { TjsError } from '../system/tjs-error.ts'
+import { TvpError } from '../system/tvp-error.ts'
 import { ExecutionCancelled } from '../scheduler/control.ts'
 import {
   isScriptObject,
@@ -390,6 +391,7 @@ export class VideoService {
     }
   }
   async host(operation: string, args: ScriptValue[], context: HostContext): Promise<ScriptValue> {
+    if (operation === 'Video.missingArguments') throw new TjsError('TJSBadParamCount')
     if (operation === 'Video.frameDone') {
       // The callback may have invalidated or reopened its own object. This
       // completion only releases the original producer token, never its new
@@ -400,13 +402,12 @@ export class VideoService {
     }
     if (operation === 'Video.create') {
       if (this.disposed) throw new Error('Video service is disposed')
-      if (!isScriptObject(args[0]) || !isScriptObject(args[1]))
-        throw new Error('VideoOverlay requires its instance and Window')
+      if (!isScriptObject(args[0])) throw new TjsError('TJSNativeClassCrash')
+      if (!isScriptObject(args[1])) throw new TvpError('TVPSpecifyWindow')
+      const windowId = this.objects.nativeLifetimeIdentifier(args[1], 'Window.invalidate')
+      if (windowId === undefined) throw new TvpError('TVPSpecifyWindow')
       if (this.videos.size >= 16) throw new Error('Video overlay limit exceeded')
       const id = this.next++
-      const windowId = Number(args[2])
-      if (!Number.isSafeInteger(windowId) || windowId <= 0)
-        throw new Error('Invalid video Window identity')
       const owner = this.objects.observe(args[0], () => this.retire(id))
       let window: ScriptWeakObject | undefined
       try {
@@ -632,7 +633,10 @@ export class VideoService {
       // setters return before talking to or validating an absent media graph.
       if (!video.ready && graphSettings.has(property))
         return scriptRecord({ value, callbacks: scriptList([]) })
-      const setting = property === 'audioVolume' || property === 'audioBalance' || property === 'periodEventFrame'
+      // VideoOvlIntf takes 32-bit frame numbers, modes and RGB fields even
+      // when the script supplies an int64. Position keeps its 64-bit clock.
+      const setting = property === 'audioVolume' || property === 'audioBalance' || property === 'periodEventFrame' ||
+        property === 'frame' || property === 'mode' || property === 'mixingMovieBGColor'
         ? int32(1)
         : number(1)
       if (property === 'periodEventFrame') {
@@ -657,7 +661,7 @@ export class VideoService {
         if (property === 'mode') {
           if (video.ready) return scriptRecord({ value, callbacks: scriptList([]) })
           if (![0, 1, 2, 3].includes(setting)) throw new Error('Invalid video mode')
-          state.mode = setting as 0
+          state.mode = setting as VideoSettings['mode']
         } else if (property === 'loop') state.loop = !!setting
         else if (property === 'playRate') {
           // Fixed dsmovie SetPlayRate only calls SetRate for a positive value.
