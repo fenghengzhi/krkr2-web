@@ -56,11 +56,17 @@ class KAGParser {
     for(var i=0;i<fields.count;i+=2)result[fields[i]]=void;
     return result;
   }
+  function __kagRestoreCount(value) {
+    // Both native loops compare a signed tjs_int against zero. Keep the
+    // original count variant as the input to the first indexed read.
+    var n=int(value) & 0xffffffff;
+    return n>0x7fffffff ? 0 : n;
+  }
   function __kagRun(method, argument=void, restoring=void) {
     // These are ordinary VM-owned variants scoped to this invocation. Nested
     // parser calls have separate tables; no reference becomes a host handle.
     // The callback may invalidate its receiver before cancellation runs.
-    var parserId=__kagId,references=void,savedParams=void,savedFrames=void;
+    var parserId=__kagId,references=void,savedParams=void,savedFrames=void,frameItem=void;
     var operation = method=="getNextTag" ? __host("KAG.step",parserId,0) :
       __host("KAG.begin", parserId, method, argument);
     if(typeof operation=="Integer") {
@@ -159,16 +165,16 @@ class KAGParser {
           case "restoreCallCount":
             savedFrames=__host("KAG.readBookmarkField",restoring,"callStack");
             if(savedFrames!==void){
-              if(savedFrames===null || typeof savedFrames!="Object")throw new Exception("Malformed KAG call stack");
-              var frameCount=savedFrames.count;
-              if(frameCount===void)throw new Exception("Malformed KAG call stack");
-              result=int(frameCount) & 0xffffffff;
+              frameItem=__host("KAG.readBookmarkCount",savedFrames);
+              result=__kagRestoreCount(frameItem);
             }
             break;
           case "restoreCallFrame":
-            result=__host("KAG.readCallFrame",savedFrames[a[0]]);
+            frameItem=__host("KAG.readBookmarkItem",savedFrames,a[0],frameItem);
+            result=__host("KAG.readCallFrame",frameItem);
             break;
           case "restoreField":
+            frameItem=void;savedFrames=void;
             var field=a[0],value=__host("KAG.readBookmarkField",restoring,field);
             if(value!==void)result=field=="ExcludeLevel" || field=="IfLevel" || field=="macroArgStackBase"
               ? int(value) : string(value);
@@ -249,13 +255,14 @@ class KAGParser {
       if(__kagParams.count)__host("KAG.malformedSave",__kagId);
       shape.macroArgStackDepth=0;
     }else{
-      var count=int(args.count) & 0xffffffff;
+      var item=__host("KAG.readBookmarkCount",args),count=__kagRestoreCount(item);
       if(count>4096)throw new Exception("Malformed KAG macro depth");
       __kagClearParams();
       shape.macroArgStackDepth=__host("KAG.readBookmarkField",data,"macroArgStackDepth");
       if(data instanceof "Dictionary")shape.macroArgNames=data.macroArgNames;
       for(var i=0;i<count;i++){
-        var values=%[];(Dictionary.assign incontextof values)(args[i]);
+        item=__host("KAG.readBookmarkItem",args,i,item);
+        var values=%[];(Dictionary.assign incontextof values)(item);
         savedParams.add(values);params.add(__kagShape(values));
       }
     }
@@ -267,8 +274,7 @@ class KAGParser {
     // Stock takes the closure's object, ignoring the bound receiver. This
     // also performs TJS's own object conversion before the class check.
     var parser=(&args[0]) incontextof null;
-    if(!(parser instanceof "KAGParser")) __host("KAG.invalidAssign", __kagId);
-    __host("KAG.assign", __kagId, parser.__kagId);
+    __host("KAG.assign", this, parser);
     (Dictionary.assign incontextof __kagMacros)(parser.__kagMacros);
     __kagClearParams();
     for(var i=0;i<parser.__kagParamDepth;i++) {

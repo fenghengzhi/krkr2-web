@@ -120,6 +120,8 @@ export function createSession(request: InitializeRequest, project?: GameProject,
           throw new Error('WASM manifest is missing native object identity support')
         if (manifest.capabilities?.nativeReleaseState !== 1)
           throw new Error('WASM manifest is missing native release-state support')
+        if (manifest.capabilities?.nativeOwnerComparison !== 1)
+          throw new Error('WASM manifest is missing native owner comparison support')
         if (manifest.capabilities?.nativeClipboard !== 1)
           throw new Error('WASM manifest is missing native Clipboard support')
         if (manifest.capabilities?.nativePad !== 1)

@@ -8,18 +8,20 @@ import { fromScript, integer, record, string, tagReferences, toScript, type Data
 import {
   isScriptObject,
   type HostContext,
-  type HostObjectLifetime,
   type ScriptObject,
+  type ScriptRuntime,
   type ScriptValue,
   type ScriptWeakObject,
 } from '../script/runtime.ts'
+
+type ParserLifetime = Pick<ScriptRuntime, 'observe' | 'unobserve' | 'matchesOwner'>
 
 export class KagService {
   private nextId = 1
   private nextToken = 1
   private readonly parsers = new Map<number, {
     parser: KagParser
-    lifetime: HostObjectLifetime
+    lifetime: ParserLifetime
     owner: ScriptWeakObject
   }>()
   private readonly tasks = new Map<number, { parser: number; task: Task; returnsTag: boolean; clearingText?: boolean }>()
@@ -32,7 +34,7 @@ export class KagService {
   ) {}
   get count(): number { return this.parsers.size }
   get pending(): number { return this.tasks.size }
-  create(owner: ScriptObject, lifetime: HostObjectLifetime): bigint {
+  create(owner: ScriptObject, lifetime: ParserLifetime): bigint {
     if (this.parsers.size >= 256) throw new Error('KAG parser instance budget exceeded')
     const id = this.nextId++, parser = new KagParser(this.archiveDelimiter())
     // The script's finalize method can be replaced, omitted or retried.
@@ -54,6 +56,13 @@ export class KagService {
     const parser = this.parsers.get(id)?.parser
     if (!parser) throw new Error('KAGParser has been invalidated')
     return parser
+  }
+  private parserForInstance(value: ScriptValue): KagParser | undefined {
+    if (!isScriptObject(value)) return
+    // Only assign needs this lookup. The parser pool has at most 256 live
+    // entries, each already observed for invalidation.
+    for (const { parser, owner, lifetime } of this.parsers.values())
+      if (lifetime.matchesOwner(owner, value)) return parser
   }
   private loadStorage(name: string): Promise<Scenario> {
     const cached = this.scenarios.get(name)
@@ -156,6 +165,14 @@ export class KagService {
     }
   }
   async host(operation: string, args: ScriptValue[], context: HostContext): Promise<ScriptValue> {
+    if (operation === 'KAG.assign') {
+      const target = this.parserForInstance(args[0])
+      if (!target) throw new TjsError('TJSNativeClassCrash')
+      const source = this.parserForInstance(args[1])
+      if (!source) throw new TvpError('TVPKAGSpecifyKAGParser')
+      target.assign(source)
+      return
+    }
     const data = (index: number): Data => {
       const value = args[index]
       return fromScript(isScriptObject(value) ? context.snapshot(value) : value)
@@ -173,7 +190,6 @@ export class KagService {
     // ordinary TJS dispatch without snapshotting the live dictionaries.
     if (operation === 'KAG.writeTagProperty' || operation === 'KAG.readMacroProperty') return 0n
     if (operation === 'KAG.missingArguments') throw new TjsError('TJSBadParamCount')
-    if (operation === 'KAG.invalidAssign') throw new TvpError('TVPKAGSpecifyKAGParser')
     else if (operation === 'KAG.malformedSave') parser.restoreMissingArgs()
     else if (operation === 'KAG.resume') return this.advance(id, integer(data(1)), data(2))
     else if (operation === 'KAG.get') {
@@ -186,7 +202,6 @@ export class KagService {
         parser[property] = !!data(2)
       else throw new Error('KAG property is read-only')
     } else if (operation === 'KAG.store') return toScript(parser.store(data(1), data(2), data(3)))
-    else if (operation === 'KAG.assign') parser.assign(this.parser(integer(data(1))))
     else if (operation === 'KAG.interrupt') parser.interrupt()
     else if (operation === 'KAG.resetInterrupt') parser.resetInterrupt()
     else if (operation === 'KAG.begin' || operation === 'KAG.step') {

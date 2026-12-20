@@ -1,12 +1,54 @@
 import { createHash } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
 import { expect, test } from '@playwright/test'
+import type { WasmManifest } from '../../src/backends/script/tjs-wasm/module.ts'
 import { evaluate } from '../helpers/browser-expression.ts'
 import { integerStartup } from '../helpers/integer-saves.ts'
-import { returnFiles, tripGame, tripResult } from '../helpers/kag-return-frames.ts'
+import { replayPrefix, returnExpected, returnFiles, returnSource, tripGame, tripResult } from '../helpers/kag-return-frames.ts'
+import { prepareSystemPage, stopSystemPage } from '../helpers/web-system-core.ts'
 import { xp3Fixture } from '../helpers/xp3-fixtures.ts'
 
 const nativeImport = process.env.KRKR_KAG_SDK_IMPORT === '1'
+if (!nativeImport) test('a stale owner manifest is rejected before starting the game and a fresh load can copy both routes',
+  async ({ page }, info) => {
+    const { errors, workers } = await prepareSystemPage(page, 'asyncify')
+    const bytes = await readFile('.generated/wasm/manifest.json')
+    const hash = createHash('sha256').update(bytes).digest('hex')
+    const matches = (url: URL) => url.pathname === '/wasm/manifest-' + hash.slice(0, 16) + '.json'
+    const game = { name: 'route-copy.xp3', mimeType: 'application/octet-stream', buffer: xp3Fixture({
+      ...returnFiles, 'startup.tjs': integerStartup(false),
+      'route.tjs': returnSource + '\nDebug.message("route-copy-"+returnFrameObserve("return-frame-copy"));',
+    }, { compressed: true }).bytes }
+    let intercepted = 0
+    await page.context().route(matches, async route => {
+      try {
+        const response = await route.fetch(), actual = await response.body()
+        expect(actual).toEqual(bytes)
+        const manifest = JSON.parse(actual.toString()) as WasmManifest
+        expect(manifest.capabilities?.nativeOwnerComparison).toBe(1)
+        delete manifest.capabilities!.nativeOwnerComparison
+        intercepted++
+        await route.fulfill({ response, json: manifest })
+      } catch (error) { errors.push(String(error)); await route.abort('failed') }
+    })
+    try {
+      await page.locator('#files').setInputFiles(game)
+      await expect(page.locator('#logs')).toContainText('WASM manifest is missing native owner comparison support')
+      await expect(page.locator('#logs')).not.toContainText('route-copy-WEST')
+      await expect(page.locator('#choose-files')).toBeEnabled()
+      await expect.poll(() => workers.map(worker => worker.closed)).toEqual([true])
+      expect(intercepted).toBe(1)
+      await page.context().unroute(matches)
+      await page.locator('#files').setInputFiles(game)
+      await expect(page.getByText('route-copy-' + returnExpected['return-frame-copy'], { exact: true }))
+        .toBeVisible({ timeout: 25000 })
+    } finally {
+      await page.context().unroute(matches)
+      await info.attach('route-copy-log', { body: await page.locator('#logs').innerText(), contentType: 'text/plain' })
+      await stopSystemPage(page, errors)
+    }
+  })
+
 for (const backend of ['asyncify', 'jspi']) for (const bytecode of [false, true])
   test(backend + '/' + (bytecode ? 'bytecode' : 'source') +
     (nativeImport ? ': Windows ticket' : ': Web ticket') +
@@ -47,7 +89,8 @@ for (const backend of ['asyncify', 'jspi']) for (const bytecode of [false, true]
         for (let i = 0; i < 3; i++) ctx.drawImage(source, 44 + 124 * i, 85, 1, 1, i, 0, 1, 1)
         return Array.from(ctx.getImageData(0, 0, 3, 1).data)
       })).toEqual([0, 1, 2].flatMap(i => i === stop ? [255, 190, 89, 255] : [73, 115, 110, 255]))
-      await info.attach(caption, { body: await canvas.screenshot(), contentType: 'image/png' })
+      await info.attach((state.startsWith(replayPrefix) ? 'replay-' : '') + caption,
+        { body: await canvas.screenshot(), contentType: 'image/png' })
     }
     const ticket = async (name: string) => {
       await page.locator('#save-format').selectOption('backup')
@@ -76,6 +119,10 @@ for (const backend of ['asyncify', 'jspi']) for (const bytecode of [false, true]
           await click('Return to hill', 'WEST|9007199254741029|2|HILL|1', 1)
           await click('Return to station', tripResult, 2)
           if (!nativeImport) expect(await ticket('after-return')).toEqual(saved)
+          await click('Replay ticket', replayPrefix + 'WEST|9007199254741029|2', 0)
+          await click('Return to hill', replayPrefix + 'WEST|9007199254741029|2|HILL|1', 1)
+          await click('Return to station', replayPrefix + tripResult, 2)
+          if (!nativeImport) expect(await ticket('after-replay')).toEqual(saved)
         } else {
           await click('Save ticket', 'saved|s0,p0,s1,p1|2', 0)
           saved = await ticket('before-reopen')

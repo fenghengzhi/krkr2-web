@@ -1,5 +1,7 @@
 # 当前实现范围
 
+第 308 批按原版读取自定义 KAG 宏参数与返回栈，区分类缺少下标和字典缺键。复制进度时核对实际解析器。新脚本需配套支持对象比较的内核，待托管验证。[308 兼容范围](../decisions/308-kag-bookmark-lists-and-parser-copies.md)
+
 第 307 批按旧版 Windows GS 行为处理音阶调律。新调律从下一次起音生效，打击乐接受精调和音阶调整。曲中恢复会处理弯音与调制历史。音色仍由播放器合成。待托管验证。[307 支持范围及限制](../decisions/307-midi-scale-tuning-and-seek.md)
 
 第 306 批为同一 Worker 里的画布共享字体注销记录。静止影片画面经过脚本回调后再核对绑定和提交窗口，浏览器刷新等待可取消。改动待托管验证。[306 兼容范围及限制](../decisions/306-dialogue-font-removal-and-paused-pictures.md)

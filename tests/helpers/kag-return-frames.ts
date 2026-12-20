@@ -8,6 +8,7 @@ export const returnFiles = {
 }
 
 export const tripResult = 'WEST|9007199254741029|2|HILL|1|STATION|0|1,0|1'
+export const replayPrefix = 'args,calls,s0,p0,s1,p1|WEST,TEMP|'
 const bufferFlags = [0, 1, 0, 0, 0, 1, 1, 1, 1, 1, 1]
 export const returnExpected: Readonly<Record<string, string>> = {
   'return-frame-class': 's0,p0,s1,p1|1,1|2,0|' + tripResult,
@@ -15,6 +16,11 @@ export const returnExpected: Readonly<Record<string, string>> = {
   'return-frame-word': 's0,p0,s1,p1|1,1|2,0|' + tripResult,
   'return-frame-retry': 'stopped at pier|1|s0,p0,s1,p1|' + tripResult,
   'return-frame-ticket': tripResult,
+  'return-frame-missing-row': replayPrefix + tripResult,
+  'return-frame-setter-row': replayPrefix + tripResult,
+  'return-frame-empty-lists': Array(6).fill('0,0,PIER').join('|'),
+  'return-frame-list-retry': 'ticket interrupted|1|calls,s0,p0|' + tripResult,
+  'return-frame-copy': tripResult + '|2|PIER|' + tripResult.replace('WEST', 'EAST'),
   'return-frame-buffer': bufferFlags.map((flag, i) => flag + ':' + bufferFlags[bufferFlags.length - 1 - i]).join(','),
 }
 
@@ -28,16 +34,22 @@ class TripReader extends KAGParser {
  function finalize(){global.tripClosed++;}
 }
 class TripFrame {
- var parser,src,seen,bias,fail,offset,label,orgLineStr,lineBufferUsing,
+ var parser,src,seen,bias,fail,route,offset,label,orgLineStr,lineBufferUsing,
      macroArgStackBase,macroArgStackDepth,ExcludeLevel,IfLevel,ExcludeLevelStack,IfLevelExecutedStack;
  function TripFrame(p,f,log,extra,stop){
-  parser=p;src=f;seen=log;bias=extra;fail=stop;
-  label=f.label;offset=f.offset+extra;orgLineStr=f.orgLineStr;lineBufferUsing=f.lineBufferUsing;
-  macroArgStackBase=f.macroArgStackBase+extra;macroArgStackDepth=f.macroArgStackDepth+extra;
-  ExcludeLevel=f.ExcludeLevel+extra;IfLevel=f.IfLevel+extra;
+  parser=p;seen=log;bias=extra;fail=stop;selectTrip(f);
+ }
+ function selectTrip(f){
+  src=f;label=f.label;offset=f.offset+bias;orgLineStr=f.orgLineStr;lineBufferUsing=f.lineBufferUsing;
+  macroArgStackBase=f.macroArgStackBase+bias;macroArgStackDepth=f.macroArgStackDepth+bias;
+  ExcludeLevel=f.ExcludeLevel+bias;IfLevel=f.IfLevel+bias;
   ExcludeLevelStack=f.ExcludeLevelStack;IfLevelExecutedStack=f.IfLevelExecutedStack;
  }
- property storage {getter(){seen.add("s"+parser.callStackDepth);return src.storage;}}
+ property storage {getter(){
+  var i=parser.callStackDepth;seen.add("s"+i);
+  if(route!==void)selectTrip(route[i]);
+  return src.storage;
+ }}
  // There is deliberately no lineBuffer member on this class.
  property pos {getter(){
   seen.add("p"+parser.store().callStack.count);
@@ -49,6 +61,20 @@ class TripFrame {
 class TripWriteOnlyFrame extends TripFrame {
  function TripWriteOnlyFrame(p,f,log,extra,stop){super.TripFrame(p,f,log,extra,stop);}
  property lineBuffer {setter(value){throw new Exception("Unexpected write to saved caller");}}
+}
+// The game supplies one live view of the current caller. Reading its
+// fields again after the first push yields a different return address.
+class TripRows {
+ var seen,kind;
+ function TripRows(log,k,first){seen=log;kind=k;this[0]=first;}
+ property count {getter(){seen.add(kind);return 2;}}
+ property locked {setter(value){throw new Exception("Unexpected ticket write");}}
+ property broken {getter(){throw new Exception("ticket interrupted");}}
+ property unused {getter(){throw new Exception("Read unrelated ticket field");}}
+}
+class TripUncounted {}
+class TripNoLength {
+ property count {setter(value){throw new Exception("Unexpected count write");}}
 }
 function tripTag(p){
  var t=p.getNextTag();
@@ -70,6 +96,19 @@ function tripRead(p){
  result+="|"+tripTag(p).place+"|"+p.callStackDepth;
  result+="|"+tripTag(p).place+"|"+p.callStackDepth;
  return result+"|"+p.returned.join(",")+"|"+int(p.macroParams===null);
+}
+function tripReplay(p,d,locked){
+ var seen=[],view=new TripFrame(p,d.callStack[0],seen,0,false);
+ view.route=d.callStack;
+ var calls=new TripRows(seen,"calls",view),params=new TripRows(seen,"args",d.macroArgs[0]);
+ if(locked){&calls[1]=&calls.locked;&params[1]=&params.locked;}
+ d.callStack=calls;d.macroArgs=params;d.macroArgStackBase=2;d.macroArgStackDepth=2;
+ p.restore(d);
+ // Reusing the same script object must still create two independent slots.
+ params[0].destination="EAST";p.macroParams.destination="TEMP";
+ var rows=p.store().macroArgs;
+ p.macroParams.destination="WEST";
+ return seen.join(",")+"|"+rows[0].destination+","+rows[1].destination+"|";
 }
 function tripRestore(p,d,seen,wide=false,stop=false){
  var n=wide?4294967296:0,f=d.callStack;
@@ -104,6 +143,34 @@ function returnFrameRun(id,p){
   return tripLoad(p,"return-frame-ticket.tjs");
  }
  d=tripStart(p);
+ if(id=="return-frame-copy"){
+  var other=new TripReader(),copy=new TripReader();
+  other.loadScenario("trip-pier.ks");p.restore(d);
+  copy.assign(p incontextof other);
+  p.macroParams.destination="EAST";
+  result=tripRead(copy)+"|"+p.callStackDepth+"|"+tripTag(other).place+"|"+tripRead(p);
+  invalidate copy;invalidate other;return result;
+ }
+ if(id=="return-frame-missing-row" || id=="return-frame-setter-row")
+  return tripReplay(p,d,id=="return-frame-setter-row")+tripRead(p);
+ if(id=="return-frame-empty-lists"){
+  var lists=[new TripUncounted(),new TripNoLength(),%[count:void],%[count:-1],%[count:2147483648],%[count:4294967295]];
+  for(var j=0;j<lists.count;j++){
+   p.restore(d);s=p.store();
+   if(p.callStackDepth!=2 || s.macroArgs.count!=1)throw new Exception("Missing original ticket");
+   s.callStack=lists[j];s.macroArgs=lists[j];s.macroArgStackDepth=0;s.macroArgStackBase=0;s.curLabel="*pier";
+   p.restore(s);seen.add(p.callStackDepth+","+p.store().macroArgs.count+","+tripTag(p).place);
+  }
+  return seen.join("|");
+ }
+ if(id=="return-frame-list-retry"){
+  var callers=d.callStack,broken=new TripRows(seen,"calls",new TripFrame(p,callers[0],seen,0,false));
+  &broken[1]=&broken.broken;d.callStack=broken;
+  try{p.restore(d);return "unexpected ticket";}catch(e){result=e.message;}
+  result+="|"+p.callStackDepth+"|"+seen.join(",");
+  d.callStack=callers;p.restore(d);
+  return result+"|"+tripRead(p);
+ }
  if(id=="return-frame-buffer"){
   var values=[0,1,void,null,"0","1",-1,0.25,[],%[],4294967296];
   for(var i=0;i<values.count;i++){
@@ -161,7 +228,7 @@ function tripPaint(stage,title,subtitle){
  tripWindow.update();Debug.message("journey-"+tripState);
 }
 class TicketAction extends TripReader {
- var step=0;
+ var step=0,prefix="";
  function TicketAction(){super.TripReader();}
  function action(ev){
   var item=ev.target;
@@ -172,11 +239,14 @@ class TicketAction extends TripReader {
    global.tripPaint(0,"Ticket saved","Reopen the game to leave the pier");
    return;
   }
-  if(!step)restore(Scripts.evalStorage(global.tripPath));
+  if(step==3){
+   step=0;returned.clear();
+   prefix=tripReplay(this,Scripts.evalStorage(global.tripPath),false);
+  }else if(!step)restore(Scripts.evalStorage(global.tripPath));
   var tag=tripTag(this),place=tag.place;
   if(!step){
    if(typeof tag.ticket!="Integer")throw new Exception("Missing ticket");
-   global.tripState=place+"|"+tag.ticket+"|"+callStackDepth;
+   global.tripState=prefix+place+"|"+tag.ticket+"|"+callStackDepth;
    item.caption="Return to hill";
    global.tripPaint(0,"Westbound from the pier","Ticket  "+tag.ticket);
   }else if(step==1){
@@ -185,7 +255,7 @@ class TicketAction extends TripReader {
    global.tripPaint(1,"On the hill","One chapter left");
   }else{
    global.tripState+="|"+place+"|"+callStackDepth+"|"+returned.join(",")+"|"+int(macroParams===null);
-   item.enabled=false;
+   if(prefix=="")item.caption="Replay ticket";else item.enabled=false;
    global.tripPaint(2,"Home station","Journey complete");
   }
   step++;

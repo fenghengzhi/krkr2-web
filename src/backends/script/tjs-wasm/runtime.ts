@@ -147,6 +147,8 @@ export class TjsWasmRuntime implements ScriptRuntime {
     if (runtime.call('krkr_abi_version') !== 5) throw new Error('TJS WASM ABI mismatch')
     if (typeof runtime.module._krkr_release_draining !== 'function')
       throw new Error('TJS WASM is missing native release-state support')
+    if (typeof runtime.module._krkr_owner_matches !== 'function')
+      throw new Error('TJS WASM is missing native owner comparison support')
     for (const name of [
       'krkr_identity_observe', 'krkr_identity_observe_owner', 'krkr_identity_observe_failed',
       'krkr_identity_alive', 'krkr_identity_upgrade', 'krkr_identity_upgrade_failed',
@@ -487,6 +489,11 @@ export class TjsWasmRuntime implements ScriptRuntime {
       throw error
     }
     return { type: 'weak-object', id, runtime: this.identity }
+  }
+  matchesOwner(owner: ScriptWeakObject, candidate: ScriptObject): boolean {
+    this.assertWeakOwner(owner)
+    this.assertObject(candidate)
+    return this.owners.has(owner.id) && !!this.call('krkr_owner_matches', this.vm, owner.id, candidate.id)
   }
   upgrade(owner: ScriptWeakObject): ScriptObject | undefined {
     this.assertWeakOwner(owner)

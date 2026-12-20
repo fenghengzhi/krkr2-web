@@ -186,6 +186,8 @@ export async function exerciseOwnerObservation(
           otherToken = other.observe(otherOwner, () => {
             otherCalls++
           })
+        reject(() => vm.matchesOwner(otherToken, owner), 'Foreign observation comparison')
+        reject(() => vm.matchesOwner(token, otherOwner), 'Foreign argument comparison')
         observed.rejections = {
           observe: reject(() => other.observe(owner, () => {}), 'Foreign strong owner'),
           reverseObserve: reject(() => vm.observe(otherOwner, () => {}), 'Reverse foreign owner'),

@@ -78,7 +78,20 @@ export async function exerciseNativeBrand(
       'Native brand lookup retained an object',
     )
     check(native.call('krkr_native_hook_count') === 3, 'Native brand lookup changed its slots')
+    const observed = vm.observe(owner, () => {})
+    const alias = vm.retain(owner)
+    const comparing = vm.inspect()
+    check(vm.matchesOwner(observed, alias), 'Another handle to the observed object did not match')
+    check(vm.matchesOwner(observed, bound), 'Rebinding changed the observed Object')
+    check(!vm.matchesOwner(observed, plain), 'Unrelated function matched the observed object')
+    check(JSON.stringify(vm.inspect()) === JSON.stringify(comparing), 'Comparison retained an object')
+    vm.release(alias)
+    check(!vm.matchesOwner(observed, alias), 'Released handle matched a live observation')
+    const revoked = vm.observe(owner, () => {})
+    vm.unobserve(revoked)
+    check(!vm.matchesOwner(revoked, owner), 'Revoked observation still matched')
     await execute('invalidate __host("Owner");')
+    check(!vm.matchesOwner(observed, bound), 'Invalidated observation still matched')
     check(
       (await execute('stateDeaths', true)) === 1n,
       'Native invalidation did not release its private state',

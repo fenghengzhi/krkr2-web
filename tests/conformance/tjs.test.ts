@@ -51,6 +51,22 @@ test('an ABI 5 module without release-drain state is rejected before creating a 
   assert.equal(created, false)
 })
 
+test('a kernel without borrowed owner comparison is rejected before creating a VM', async () => {
+  assert.equal(manifest.capabilities?.nativeOwnerComparison, 1)
+  let created = false
+  const older: ModuleFactory = async options => {
+    const module = await factory(options)
+    delete module._krkr_owner_matches
+    module._krkr_create = () => { created = true; return 0 }
+    return module
+  }
+  await assert.rejects(
+    TjsWasmRuntime.create(older, () => { throw new Error('Unexpected host') }, { wasmBinary }),
+    /missing native owner comparison support/,
+  )
+  assert.equal(created, false)
+})
+
 test('the nativeClipboard manifest capability is backed by the real native class factory and members', async () => {
   const calls: string[] = [],
     writes: string[] = []

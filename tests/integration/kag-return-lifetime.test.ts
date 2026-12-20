@@ -82,6 +82,49 @@ function tripLimit(field){
  try{p.restore(d);}catch(e){message=e.message;}
  invalidate p;return message;
 }
+class TripAlias {
+ property number {getter(){throw new Exception("Read script identifier");}}
+}
+class TripUninitialized extends KAGParser {
+ function TripUninitialized(p){__kagId=p.__kagId;}
+}
+function tripCopyOwners(){
+ System.assignMessage("TVPKAGSpecifyKAGParser","bad source");
+ System.assignMessage("TJSNativeClassCrash","bad target");
+ var p=new TripReader(),copy=new TripReader(),other=new TripReader(),alias=new TripAlias();
+ var invalid=new TripUninitialized(other),errors=[];
+ p.restore(tripStart(p));other.loadScenario("trip-pier.ks");
+ try{copy.assign(invalid);}catch(e){errors.add(e.message);}
+ try{invalid.assign(p);}catch(e){errors.add(e.message);}
+ try{copy.assign(%[] incontextof p);}catch(e){errors.add(e.message);}
+ var a=p.__kagId,b=copy.__kagId;
+ &p.__kagId=&alias.number;copy.__kagId=other.__kagId;
+ copy.assign(p incontextof other);
+ &p.__kagId=a;copy.__kagId=b;
+ invalidate p;
+ try{copy.assign(p);}catch(e){errors.add(e.message);}
+ var answer=errors.join(",")+"|"+tripTag(other).place+"|"+tripRead(copy);
+ invalidate copy;invalidate other;invalidate invalid;return answer;
+}
+class TripInterruptedCount {
+ property count {getter(){throw new Exception("count interrupted");}}
+}
+function tripBadList(field,kind){
+ var p=new TripReader(),d=tripStart(p),original=d[field],rows,message="accepted";
+ System.assignMessage("TJSVariantConvertErrorToObject","row %1");
+ if(kind=="count")rows=new TripInterruptedCount();
+ else if(kind=="first"){rows=new TripUncounted();rows.count="2";}
+ else if(kind=="dictionary"){rows=%[count:2];rows[0]=original[0];}
+ else if(kind=="array")rows=[original[0],void];
+ else{rows=new TripRows([],"rows",original[0]);rows[1]=void;}
+ d[field]=rows;
+ if(field=="macroArgs")d.macroArgStackDepth=2;
+ try{p.restore(d);}catch(e){message=e.message;}
+ message+="|"+p.callStackDepth;
+ d[field]=original;d.macroArgStackDepth=1;p.restore(d);
+ var answer=message+"|"+tripRead(p);
+ invalidate p;return answer;
+}
 function writeTrip(path,binary){
  var p=new TripReader(),sequence=tripSave(p,path,binary);
  invalidate p;return sequence;
@@ -150,6 +193,34 @@ for (const bytecode of [false, true]) {
       assert.match(await session.evaluate('tripLimit("callStack")'), /Malformed KAG call stack/)
       assert.match(await session.evaluate('tripLimit("macroArgs")'), /Malformed KAG macro depth/)
       assert.deepEqual(resources(session), baseline)
+    } finally { await finish(session) }
+  })
+
+  test(name + ': assign matches live parser instances through aliases and rejects stale or uninitialized readers', async () => {
+    const { session } = await headless(files, { createRuntime })
+    try {
+      await session.start()
+      const baseline = resources(session)
+      assert.equal(await session.evaluate('tripCopyOwners()'),
+        'bad source,bad target,bad source,bad source|PIER|' + tripResult)
+      assert.deepEqual(resources(session), baseline)
+    } finally { await finish(session) }
+  })
+
+  test(name + ': a missing first row keeps count, but an explicit void replaces the last row', async () => {
+    const { session } = await headless(files, { createRuntime })
+    try {
+      await session.start()
+      const baseline = resources(session)
+      for (const field of ['callStack', 'macroArgs']) {
+        for (const kind of ['count', 'first', 'dictionary', 'array', 'void']) {
+          const error = kind === 'count' ? 'count interrupted' : kind === 'first' ? 'row (string)"2"' : 'row (void)'
+          const depth = field === 'macroArgs' || kind === 'count' ? 2 : kind === 'first' ? 0 : 1
+          const key = `tripBadList("${field}","${kind}")`
+          assert.equal(await session.evaluate(key), `${error}|${depth}|${tripResult}`, key)
+          assert.deepEqual(resources(session), baseline, key)
+        }
+      }
     } finally { await finish(session) }
   })
 

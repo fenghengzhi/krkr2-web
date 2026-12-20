@@ -929,6 +929,29 @@ public:
             if(count != 2) return TJS_E_BADPARAMCOUNT;
             return readKagCallFrame(*args[1], result);
         }
+        if(name == u"KAG.readBookmarkCount" || name == u"KAG.readBookmarkItem") {
+            const bool item = name == u"KAG.readBookmarkItem";
+            if(count != (item ? 4 : 2)) return TJS_E_BADPARAMCOUNT;
+            const auto rows = args[1]->AsObjectClosureNoAddRef();
+            if(!rows.Object) return TJS_E_INVALIDOBJECT;
+            // Restore uses one variant from the count through the last
+            // subscript, separate from the fields of each caller. A failed
+            // lookup can leave it untouched. A Dictionary hole writes void.
+            tTJSVariant value;
+            tjs_error status;
+            if(item) {
+                const auto index = args[2]->AsInteger();
+                if(index < 0 || index >= 4096) return TJS_E_INVALIDPARAM;
+                value = *args[3];
+                status = rows.PropGetByNum(0, static_cast<tjs_int>(index), &value, nullptr);
+            } else {
+                status = rows.PropGet(0, u"count", nullptr, &value, nullptr);
+            }
+            if(TJS_FAILED(status) && status != TJS_E_MEMBERNOTFOUND && status != TJS_E_ACCESSDENYED)
+                return status;
+            if(result) *result = value;
+            return TJS_S_OK;
+        }
         if(name == u"KAG.readBookmarkField") {
             if(count != 3) return TJS_E_BADPARAMCOUNT;
             auto* bookmark = args[1]->AsObjectNoAddRef();
@@ -2728,6 +2751,17 @@ API unsigned krkr_owner_observe(Vm* vm, unsigned handle) {
         vm->owners.emplace(id, std::move(record));
         return id;
     } catch(...) { return 0; }
+}
+// Compare a borrowed argument's Object with a live observation. The bound
+// ObjThis may be unrelated. Do not upgrade, run script or expose addresses.
+API int krkr_owner_matches(Vm* vm, unsigned token, unsigned handle) {
+    if(shuttingDown || !vm || vm->released.count(handle)) return 0;
+    const auto observation = vm->owners.find(token);
+    if(observation == vm->owners.end()) return 0;
+    const auto value = vm->handles.find(handle);
+    if(value == vm->handles.end() || value->second.Type() != tvtObject) return 0;
+    auto* owner = observation->second->owner;
+    return owner && owner->IsLifetimeValid() && value->second.AsObjectNoAddRef() == owner;
 }
 API unsigned krkr_owner_upgrade(Vm* vm, unsigned token) {
     vm->ownerUpgradeFailed = false;

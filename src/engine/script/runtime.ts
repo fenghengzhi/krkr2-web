@@ -180,6 +180,9 @@ export interface ScriptProgress {
 }
 
 export interface ScriptRuntime extends HostContext, HostObjectLifetime {
+  /** Compare the Object of a borrowed closure to a live observation without
+   * dispatching properties, resolving ObjThis or retaining either object. */
+  matchesOwner(owner: ScriptWeakObject, candidate: ScriptObject): boolean
   /** JS bookkeeping only. Safe even when a suspendable VM entry is open. */
   executionProgress?(): ScriptProgress
   observeIdentity: HostObjectIdentity['observeIdentity']

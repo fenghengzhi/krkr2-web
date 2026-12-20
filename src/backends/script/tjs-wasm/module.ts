@@ -67,6 +67,8 @@ export interface WasmManifest {
     executionBudgets?: number
     objectFinalization?: number
     hostObjectLifetime?: number
+    /** Match a borrowed closure's Object against a live weak observation. */
+    nativeOwnerComparison?: number
     /** Non-owning identity observation survives invalidate until actual deletion. */
     objectIdentity?: number
     soundObjectLifetime?: number
