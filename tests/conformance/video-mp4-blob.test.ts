@@ -50,7 +50,7 @@ function compose(blob: Blob, patches: Mp4Patch[]) {
   return new Blob(parts, { type: 'video/mp4' })
 }
 
-test('a removed language can supply an absolute base for an implicit packet beyond 4 GiB', async () => {
+function distantAudio() {
   const original = new Uint8Array(readFileSync(resolve('out/verification/video-tracks/inherited.mp4'))),
     audio = tracks(original).filter(track => track.kind === 'soun'),
     prefix = boxes(original).filter(box => box.kind === 'ftyp' || box.kind === 'moov')
@@ -63,6 +63,11 @@ test('a removed language can supply an absolute base for an implicit packet beyo
     return out
   }
   const gap = 0x100000060, base = words(1, audio[0]!.id, 0, 0)
+  return { box, audio, prefix, first, gap, base }
+}
+
+test('a removed language can supply an absolute base for an implicit packet beyond 4 GiB', async () => {
+  const { box, audio, prefix, first, gap, base } = distantAudio()
   const fragment = () => box('moof', box('mfhd', words(0, 1)),
     box('traf', box('tfhd', base), box('tfdt', words(0, 0)), box('trun', words(0x300, 1, 1024, 5))),
     box('traf', box('tfhd', words(0, audio[1]!.id)), box('tfdt', words(0x01000000, 1, 42)), box('trun', words(0x300, 1, 1024, 7))))
@@ -92,6 +97,57 @@ test('a removed language can supply an absolute base for an implicit packet beyo
   assert.equal(view.getUint32(trun.body), 0x300)
   const truncated = mp4MetadataSource(length - 1, [...prefix, moof, header('free', gap, true), header('mdat', 19)])
   await assert.rejects(selectMp4TracksBlob(truncated, { audio: 1 }), /outside media data/)
+})
+
+test('keeping both distant soundtracks can reuse nonadjacent defaults or adjacent padding for the absolute base', async () => {
+  for (const mode of ['defaults', 'padding', 'no-space']) {
+    const { box, audio, prefix, first, gap, base } = distantAudio()
+    const id = audio[1]!.id, sync = 0x02000000, movie = prefix[1]!, defaults = new DataView(movie.buffer)
+    const mvex = boxes(movie, 8).find(item => item.kind === 'mvex')!
+    const trex = boxes(movie, mvex.body, mvex.end).find(item => item.kind === 'trex' && defaults.getUint32(item.body + 4) === id)!
+    defaults.setUint32(trex.body + 12, 19)
+    defaults.setUint32(trex.body + 16, 11)
+    defaults.setUint32(trex.body + 20, 0x01010000)
+    // Description 1 repeats trex. Only the first case can also omit size:
+    // the trun supplies 7 directly. Duration and flags must always survive.
+    const override = mode === 'defaults'
+    const fragment = () => box('moof', box('mfhd', words(0, 1)),
+      box('traf', box('tfhd', base), box('tfdt', words(0, 0)), box('trun', words(0x300, 1, 1024, 5))),
+      box('traf', box('tfhd', words(0x3a, id, 1, 1024, override ? 93 : 7, sync)),
+        box('tfdt', words(0x01000000, 1, 42)), box('trun', override ? words(0x200, 1, 7) : words(0, 1))),
+      mode === 'padding' ? box('free', words(0, 0)) : new Uint8Array())
+    const start = first + fragment().length + gap + 8
+    new DataView(base.buffer).setBigUint64(8, BigInt(start))
+    const moof = fragment(), rebuilt = moof.slice()
+    const inventory = (missing: number) => mp4MetadataSource(start + 12 - missing,
+      [...prefix, moof, header('free', gap, true), header('mdat', 20 - missing)])
+    const chosen = await selectMp4TracksBlob(inventory(0), {})
+    assert(chosen)
+    assert.equal(chosen.size, start + 12)
+    for (const patch of chosen.patches) {
+      assert(patch.offset >= first && patch.offset + patch.bytes.length <= first + moof.length)
+      rebuilt.set(patch.bytes, patch.offset - first)
+    }
+    await assert.rejects(selectMp4TracksBlob(inventory(1), {}), /outside media data/)
+    if (mode === 'no-space') {
+      assert.deepEqual(rebuilt, moof)
+      continue
+    }
+    const children = boxes(rebuilt, 8), second = children[2]!, view = new DataView(rebuilt.buffer)
+    assert.equal(second.kind, 'traf')
+    const [tfhd, tfdt, trun] = boxes(rebuilt, second.body, second.end)
+    assert(tfhd && tfdt && trun)
+    assert.equal(view.getUint32(tfhd.body), override ? 0x29 : 0x3b)
+    assert.equal(view.getBigUint64(tfhd.body + 8), BigInt(start + 5))
+    const values: number[] = []
+    for (let at = tfhd.body + 16; at < tfhd.end; at += 4) values.push(view.getUint32(at))
+    assert.deepEqual(values, override ? [1024, sync] : [1, 1024, 7, sync])
+    assert.equal(view.getBigUint64(tfdt.body + 4), 0x10000002an)
+    assert.equal(view.getUint32(trun.body), override ? 0x200 : 0)
+    if (override) assert.equal(view.getUint32(trun.body + 8), 7)
+    else assert.equal(children[3]!.end - children[3]!.start, 8)
+    assert.deepEqual(rebuilt.subarray(0, second.start), moof.subarray(0, second.start))
+  }
 })
 
 test('a movie with leading skip padding retains its picture clock in memory and from a file', async () => {

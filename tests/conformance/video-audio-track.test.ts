@@ -10,7 +10,7 @@ import { needsMp4Preparation, readVideoTimeline, readVideoTimelineBlob } from '.
 import { mp4MetadataSource, type Mp4Metadata } from '../../src/formats/video/mp4-source.ts'
 import { VideoEncodedResources } from '../../src/backends/video/browser/encoded-source.ts'
 import { boxes, changeType, inside, required, text, tracks, words, type RawBox } from '../helpers/mp4-test-boxes.ts'
-import { omitFirstOffsets } from '../helpers/mp4-implicit.ts'
+import { compactSoundtracks, omitFirstOffsets } from '../helpers/mp4-implicit.ts'
 
 interface Sample { offset: number; size: number; dts: number; cts: number; duration: number; data: string }
 const hash = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex')
@@ -34,9 +34,11 @@ function fragmentSamples(bytes: Uint8Array) {
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength), movie = required(boxes(bytes), 'moov'),
     extension = inside(bytes, movie).find((box) => box.kind === 'mvex'), result = new Map<number, Sample[]>(),
     runs: Array<{ id: number; run: RawBox; base: number; offset: number; end: number; previous?: number; explicit: boolean; index: number }> = [],
-    defaults = new Map<number, { duration: number; size: number }>()
+    attributes = new Map<number, { description: number; flags: number }[]>(),
+    defaults = new Map<number, { description: number; duration: number; size: number; flags: number }>()
   if (extension) for (const entry of inside(bytes, extension).filter((box) => box.kind === 'trex'))
-    defaults.set(view.getUint32(entry.body + 4), { duration: view.getUint32(entry.body + 12), size: view.getUint32(entry.body + 16) })
+    defaults.set(view.getUint32(entry.body + 4), { description: view.getUint32(entry.body + 8),
+      duration: view.getUint32(entry.body + 12), size: view.getUint32(entry.body + 16), flags: view.getUint32(entry.body + 20) })
   for (const moof of boxes(bytes).filter((box) => box.kind === 'moof')) {
     let precedingEnd = moof.start
     for (const traf of inside(bytes, moof).filter((box) => box.kind === 'traf')) {
@@ -46,16 +48,20 @@ function fragmentSamples(bytes: Uint8Array) {
       let at = tfhd.body + 8, base = flags & 0x020000 ? moof.start : precedingEnd, duration = standard.duration, size = standard.size,
         time = bytes[tfdt.body] ? Number(view.getBigUint64(tfdt.body + 4)) : view.getUint32(tfdt.body + 4), previous: number | undefined
       if (flags & 1) { base = Number(view.getBigUint64(at)); at += 8 }
+      const description = flags & 2 ? view.getUint32(at) : standard.description
       if (flags & 2) at += 4
       if (flags & 8) { duration = view.getUint32(at); at += 4 }
       if (flags & 16) { size = view.getUint32(at); at += 4 }
-      const track = result.get(id) ?? []
+      const sampleFlags = flags & 32 ? view.getUint32(at) : standard.flags
+      const track = result.get(id) ?? [], controls = attributes.get(id) ?? []
       result.set(id, track)
+      attributes.set(id, controls)
       let runIndex = 0
       for (const run of items.filter((box) => box.kind === 'trun')) {
         const flags = view.getUint32(run.body) & 0xffffff, count = view.getUint32(run.body + 4), explicit = !!(flags & 1)
         let field = run.body + 8, position = previous ?? base
         if (explicit) { position = base + view.getInt32(field); field += 4 }
+        const firstFlags = flags & 4 ? view.getUint32(field) : sampleFlags
         if (flags & 4) field += 4
         const offset = position
         for (let i = 0; i < count; i++) {
@@ -63,6 +69,7 @@ function fragmentSamples(bytes: Uint8Array) {
           if (flags & 0x100) field += 4
           const sampleSize = flags & 0x200 ? view.getUint32(field) : size
           if (flags & 0x200) field += 4
+          controls.push({ description, flags: flags & 0x400 ? view.getUint32(field) : i ? sampleFlags : firstFlags })
           if (flags & 0x400) field += 4
           const composition = flags & 0x800 ? (bytes[run.body] ? view.getInt32(field) : view.getUint32(field)) : 0
           if (flags & 0x800) field += 4
@@ -78,7 +85,7 @@ function fragmentSamples(bytes: Uint8Array) {
       precedingEnd = previous ?? base
     }
   }
-  return { tracks: result, runs }
+  return { tracks: result, attributes, runs }
 }
 async function samples(bytes: Uint8Array) {
   const { createFile, MP4BoxBuffer } = await import('mp4box'), file = createFile(false)
@@ -290,14 +297,16 @@ for (const name of ['multitrack.mp4', 'fragmented.mp4', 'separate-fragments.mp4'
     }
   })
 
+for (const compact of [false, true])
 for (const [name, audio] of [['inherited.mp4', 0], ['inherited.mp4', 1], ['single-inherited.mp4', 0]] as const)
-  test(`${name}: omitted first trun offset preserves all packets and decoded samples of language ${audio}`, async () => {
-    const original = fixture(name), bytes = Uint8Array.from(omitFirstOffsets(original)), before = hash(bytes),
+  test(`${compact ? 'compact headers: ' : ''}${name}: omitted first trun offset preserves all packets and decoded samples of language ${audio}`, async () => {
+    const original = fixture(name), bytes = Uint8Array.from(compact ? compactSoundtracks(original) : omitFirstOffsets(original)), before = hash(bytes),
       packets = packetReference(name, original), source = fragmentSamples(bytes), single = name.startsWith('single-'),
       choice = { video: 0, audio }, options = { preserveTrackHeaders: single }
     assert.notEqual(before, hash(original))
     assert(source.runs.some(run => !run.index && !run.explicit))
     assert.deepEqual(source.tracks, fragmentSamples(original).tracks)
+    assert.deepEqual(source.attributes, fragmentSamples(original).attributes)
     for (const [id, samples] of source.tracks)
       assert.deepEqual(samples.map(({ offset, size, data }) => ({ offset, size, data })), packets.get(id))
     let metadata: Mp4Metadata | undefined
@@ -325,8 +334,10 @@ for (const [name, audio] of [['inherited.mp4', 0], ['inherited.mp4', 1], ['singl
       assert.deepEqual(rebuilt.subarray(data.start, data.end), bytes.subarray(data.start, data.end))
     const result = fragmentSamples(rebuilt), indexes = randomAccess(rebuilt)
     assert.equal(result.tracks.size, 2)
-    for (const id of [selected.selectedVideoTrackId!, selected.selectedAudioTrackId!])
+    for (const id of [selected.selectedVideoTrackId!, selected.selectedAudioTrackId!]) {
       assert.deepEqual(result.tracks.get(id), source.tracks.get(id))
+      assert.deepEqual(result.attributes.get(id), source.attributes.get(id))
+    }
     checkFragmentAddresses(rebuilt, packets)
     assert(indexes.length > 0)
     for (const entry of indexes) {
@@ -339,7 +350,7 @@ for (const [name, audio] of [['inherited.mp4', 0], ['inherited.mp4', 1], ['singl
     assert.deepEqual(normalized.times, timeline.times)
     assert.equal(normalized.duration, timeline.duration)
     assert.equal(hash(bytes), before)
-    await compareDecoded(name, rebuilt, 0, audio, '-implicit')
+    await compareDecoded(name, rebuilt, 0, audio, compact ? '-compact' : '-implicit')
   })
 
 test('inherited fragment bases survive removing the first video and an intervening audio track', async () => {
@@ -665,9 +676,13 @@ test('an implicit first run, a continuation and a disjoint last run share one fi
   // must be negative. The sentinel gap before the third packet stays intact.
   const previous = box('traf', append(box('tfhd', words(1, other, 0, first.offset)),
     box('tfdt', words(0, 0)), box('trun', words(0x301, 1, 0, 1024, 0))))
-  for (const kind of ['trailing-padding', 'unused-size', 'unused-duration', 'required-defaults']) {
+  for (const kind of ['trailing-padding', 'unused-size', 'unused-duration', 'duplicate-description', 'required-defaults']) {
     const duration = kind === 'unused-duration', size = kind === 'unused-size'
-    const following = box('traf', append(box('tfhd', words(0x1a, id, 1, first.duration, first.size)),
+    // Keep the original 0x1a source: its description is identical to trex.
+    // The 0x18 variant needs both defaults and has no such spare word.
+    const header = kind === 'duplicate-description' ? words(0x1a, id, 1, first.duration, first.size)
+      : words(0x18, id, first.duration, first.size)
+    const following = box('traf', append(box('tfhd', header),
       box('tfdt', words(0, first.dts)),
       box('trun', words(0x300, 1, first.duration, first.size)),
       box('trun', words(0x800 | (duration ? 0x100 : 0) | (size ? 0x200 : 0), 1,
@@ -678,13 +693,131 @@ test('an implicit first run, a continuation and a disjoint last run share one fi
     const selected = await selectMp4Tracks(source, {})
     assert(selected)
     assert.equal(source.length, selected.bytes.length)
-    const { runs, tracks: output } = fragmentSamples(selected.bytes)
+    const { runs, attributes, tracks: output } = fragmentSamples(selected.bytes)
     assert.deepEqual(output.get(id), expected)
+    assert.deepEqual(attributes, fragmentSamples(source).attributes)
     const retained = runs.filter(run => run.id === id)
     assert.deepEqual(retained.map(run => run.explicit), [kind !== 'required-defaults', false, true])
     if (kind === 'required-defaults') assert.deepEqual(selected.bytes, source)
     else for (const run of retained) assert.equal(run.base, moof.start)
   }
+})
+
+test('compact audio fragments preserve dependent sample flags, defaults, clock widths and disjoint packet offsets', async () => {
+  const { bytes, id, expected } = addressedFragment(true, true, true),
+    other = tracks(bytes).find(track => track.kind === 'soun' && track.id !== id)!.id,
+    moof = required(boxes(bytes), 'moof'), first = expected[0]!, last = expected[2]!,
+    mvex = required(inside(bytes, required(boxes(bytes), 'moov')), 'mvex'),
+    trex = inside(bytes, mvex).find(item => item.kind === 'trex' && new DataView(bytes.buffer).getUint32(item.body + 4) === id)!,
+    sync = 0x02000000, dependent = 0x01010000
+  for (const kind of ['duration', 'size', 'flags', 'first-flags', 'later-flags', 'all-overridden',
+    'previous-clock', 'long-clock', 'following-free', 'short-free', 'different-flags']) {
+    const all = kind === 'all-overridden', one = kind === 'first-flags' || kind === 'different-flags' || all,
+      third = kind === 'later-flags' || all, wide = kind === 'previous-clock' || kind === 'long-clock'
+    const previous = box('traf', append(box('tfhd', words(1, other, 0, first.offset)),
+      box('tfdt', wide ? words(0x01000000, kind === 'long-clock' ? 1 : 0, 0xffffffff) : words(0, 0)),
+      box('trun', words(0x301, 1, 0, 1024, 0))))
+    const audio = box('traf', append(box('tfhd', words(0x38, id, first.duration, first.size, sync)),
+      box('tfdt', words(0, first.dts)),
+      box('trun', words(one ? 4 : 0, 1, ...(one ? [kind === 'first-flags' ? sync : dependent] : []))),
+      box('trun', words(all ? 0xc00 : 0x800, 1, ...(all ? [dependent] : []), 0x80000000)),
+      box('trun', words(third ? 0x01000b05 : 0x01000b01, 1, last.offset - first.offset,
+        ...(third ? [all ? dependent : sync] : []), last.duration, last.size, -32))))
+    const sibling = kind === 'following-free' ? box('free', words(0)) : kind === 'short-free' ? box('free') : new Uint8Array()
+    const source = append(bytes.subarray(0, moof.start), box('moof', append(box('mfhd', words(0, 1)), previous, audio, sibling)))
+    const view = new DataView(source.buffer)
+    if (kind === 'duration') view.setUint32(trex.body + 12, first.duration)
+    if (kind === 'size') view.setUint32(trex.body + 16, first.size)
+    view.setUint32(trex.body + 20, kind === 'flags' ? sync : dependent)
+    const before = fragmentSamples(source), originalHash = hash(source)
+    assert.deepEqual(before.tracks.get(id), expected, kind)
+    const selected = await selectMp4Tracks(source, {})
+    const sparse = await selectMp4TracksBlob(new Blob([Uint8Array.from(source)]), {})
+    assert(selected && sparse)
+    const restored = source.slice()
+    for (const { offset, bytes: patch } of sparse.patches) {
+      assert(offset >= moof.start && offset + patch.length <= source.length)
+      restored.set(patch, offset)
+    }
+    assert.equal(hash(source), originalHash)
+    assert.deepEqual(restored, selected.bytes, kind)
+    const after = fragmentSamples(restored)
+    assert.deepEqual(after.tracks, before.tracks, kind)
+    assert.deepEqual(after.attributes, before.attributes, kind)
+    const unchanged = ['long-clock', 'short-free', 'different-flags'].includes(kind)
+    assert.deepEqual(after.runs.filter(run => run.id === id).map(run => run.explicit), [!unchanged, false, true], kind)
+    if (unchanged) assert.deepEqual(restored, source, kind)
+    else {
+      for (const run of after.runs.filter(run => run.id === id)) assert.equal(run.base, moof.start)
+      const children = inside(restored, required(boxes(restored), 'moof'))
+      if (kind === 'following-free') {
+        const padding = required(children, 'free')
+        assert.equal(padding.body, padding.end)
+      }
+      if (kind === 'previous-clock') {
+        const clock = required(inside(restored, children[1]!), 'tfdt')
+        assert.equal(restored[clock.body], 0)
+        assert.equal(new DataView(restored.buffer).getUint32(clock.body + 4), 0xffffffff)
+      }
+    }
+  }
+})
+
+test('a second sample can require the default flags and an explicit zero byte size can establish the next base', async () => {
+  const { bytes, id, expected } = addressedFragment(true, true, true)
+  const other = tracks(bytes).find(track => track.kind === 'soun' && track.id !== id)!.id
+  const prefix = bytes.slice(0, required(boxes(bytes), 'moof').start), first = expected[0]!
+  const mvex = required(inside(prefix, required(boxes(prefix), 'moov')), 'mvex'), view = new DataView(prefix.buffer)
+  const trex = inside(prefix, mvex).find(item => item.kind === 'trex' && view.getUint32(item.body + 4) === id)!
+  view.setUint32(trex.body + 16, 0)
+  view.setUint32(trex.body + 20, 0x01010000)
+  const previous = box('traf', append(box('tfhd', words(1, other, 0, first.offset)),
+    box('tfdt', words(0, 0)), box('trun', words(0x300, 1, 1024, 0))))
+  const clock = box('tfdt', words(0, first.dts))
+  const audio = box('traf', append(box('tfhd', words(0x38, id, first.duration, first.size, 0x02000000)), clock,
+    box('trun', words(0x804, 2, 0x01010000, 0, 0x80000000))))
+  const empty = box('traf', append(box('tfhd', words(16, id, 0)), clock, box('trun', words(0x100, 1, 0))))
+  for (const pieces of [[audio], [empty, audio]]) {
+    const source = append(prefix, box('moof', append(box('mfhd', words(0, 1)), previous, ...pieces)))
+    const selected = await selectMp4Tracks(source, {})
+    assert(selected)
+    assert.deepEqual(selected.bytes, source)
+    const result = fragmentSamples(selected.bytes)
+    assert.deepEqual(result.tracks.get(id)!.slice(-2), expected.slice(0, 2))
+    assert.deepEqual(result.attributes.get(id)!.slice(-2).map(sample => sample.flags), [0x01010000, 0x02000000])
+  }
+})
+
+test('adjacent languages borrow from opposite sides of one moof without overlapping their edits', async () => {
+  const { bytes, id, expected } = addressedFragment(true, true, true)
+  const streams = tracks(bytes), video = streams.find(track => track.kind === 'vide')!.id,
+    other = streams.find(track => track.kind === 'soun' && track.id !== id)!.id,
+    moof = required(boxes(bytes), 'moof'), [first, second, last] = expected
+  assert(first && second && last)
+  const lead = box('traf', append(box('tfhd', words(1, video, 0, first.offset)),
+    box('tfdt', words(0x01000000, 0, 965)), box('trun', words(0x300, 1, 1024, 0))))
+  const a = box('traf', append(box('tfhd', words(0, id)), box('tfdt', words(0, first.dts)),
+    box('trun', words(0x300, 1, first.duration, first.size))))
+  const b = box('traf', append(box('tfhd', words(0, other)), box('tfdt', words(0, second.dts)),
+    box('trun', words(0xb00, 1, second.duration, second.size, 0x80000000)),
+    box('trun', words(0x01000b01, 1, last.offset - second.offset, last.duration, last.size, -32))))
+  const source = append(bytes.subarray(0, moof.start), box('moof', append(
+    box('mfhd', words(0, 1)), lead, a, b, box('free', words(0xaaaaaaaa)))))
+  const before = fragmentSamples(source), selected = await selectMp4Tracks(source, {})
+  assert(selected)
+  const after = fragmentSamples(selected.bytes), top = required(boxes(selected.bytes), 'moof')
+  assert.deepEqual(top, required(boxes(source), 'moof'))
+  assert.deepEqual(after.tracks, before.tracks)
+  assert.deepEqual(after.attributes, before.attributes)
+  assert.deepEqual(after.tracks.get(id), [first])
+  assert.deepEqual(after.tracks.get(other), [second, last])
+  assert.deepEqual(after.runs.slice(1).map(run => [run.explicit, run.base]),
+    [[true, moof.start], [true, moof.start], [true, moof.start]])
+  assert.deepEqual(inside(selected.bytes, top).slice(1).map(item => item.end - item.start),
+    [lead.length - 4, a.length + 4, b.length + 4, 8])
+  const again = await selectMp4Tracks(selected.bytes, {})
+  assert(again)
+  assert.deepEqual(again.bytes, selected.bytes)
 })
 
 test('fragment ranges and default sample extents reject without trusting inferred parser offsets', async () => {

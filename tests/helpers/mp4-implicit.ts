@@ -45,3 +45,52 @@ export function omitFirstOffsets(input: Uint8Array): Buffer {
   assert(count > 0, 'Expected a shared moof with a following soundtrack')
   return bytes
 }
+
+/** Host-authored FFmpeg AAC fragments with no spare fields in the audio
+ * traf. Leave the bytes gained by compacting its header outside the track.
+ * The video keeps its long tfdt. Neither mdat nor moof changes position. */
+export function compactSoundtracks(input: Uint8Array): Buffer {
+  const bytes = Buffer.from(input)
+  const rewrite = (kind: string, ...parts: Buffer[]) => {
+    const result = Buffer.concat([Buffer.alloc(8), ...parts])
+    result.writeUInt32BE(result.length)
+    result.write(kind, 4, 'ascii')
+    return result
+  }
+  let changed = 0
+  for (const moof of boxes(bytes).filter(box => box.kind === 'moof')) {
+    const tracks = inside(bytes, moof).filter(box => box.kind === 'traf')
+    for (const track of tracks.slice(1)) {
+      const items = inside(bytes, track), tfhd = required(items, 'tfhd'),
+        tfdt = required(items, 'tfdt'), trun = required(items, 'trun')
+      assert.deepEqual(items.map(box => box.kind), ['tfhd', 'tfdt', 'trun'])
+      const header = Buffer.from(bytes.subarray(tfhd.body, tfhd.body + 8))
+      const defaults = [header], runFlags = bytes.readUInt32BE(trun.body)
+      let flags = header.readUInt32BE(0), at = tfhd.body + 8
+      assert.equal(flags & 0x020003, 0)
+      assert(runFlags & 1)
+      assert.equal(bytes.readInt32BE(trun.body + 8), 0)
+      for (const [bit, present] of [[8, 0x100], [16, 0x200], [32, 0x400]] as const) {
+        if (!(flags & bit)) continue
+        if (runFlags & present) flags ^= bit
+        else defaults.push(bytes.subarray(at, at + 4))
+        at += 4
+      }
+      assert.equal(at, tfhd.end)
+      header.writeUInt32BE(flags)
+      assert.equal(bytes.readUInt32BE(tfdt.body), 0x01000000)
+      assert.equal(bytes.readUInt32BE(tfdt.body + 4), 0)
+      const run = rewrite('trun', bytes.subarray(trun.body, trun.body + 8), bytes.subarray(trun.body + 12, trun.end))
+      run[11] ^= 1
+      const packed = rewrite('traf', rewrite('tfhd', ...defaults),
+        rewrite('tfdt', Buffer.alloc(4), bytes.subarray(tfdt.body + 8, tfdt.end)), run)
+      const space = track.end - track.start - packed.length
+      assert(space >= 8)
+      bytes.set(packed, track.start)
+      bytes.set(rewrite('free', Buffer.alloc(space - 8)), track.start + packed.length)
+      changed++
+    }
+  }
+  assert(changed > 0)
+  return bytes
+}

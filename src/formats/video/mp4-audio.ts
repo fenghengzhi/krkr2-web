@@ -53,16 +53,44 @@ interface Track {
   end: number; decodeEnd: number; firstPresentation: number
 }
 interface FragmentTrack { box: Box; id: number; runs: number[]; ordinal: number; firstTime?: number }
+interface TrackDefaults { description: number; duration: number; size: number; flags: number }
 interface Field { at: number; value: number; width: number }
 interface Insertion extends Field { remove: number }
 const MAX_BOXES = 100000, MAX_SAMPLES = 1000000, MAX_BYTES = 64 * 1024 * 1024
 const padding = ['free', 'skip', 'wide']
 
-/** Resolve inherited addresses in the source before dropping any traf. Each
- * insertion borrows space only from this traf or the removed one immediately
- * preceding it. The resulting shifts are disjoint and never move a moof. */
+/** An inherited tfhd has no absolute base. Its four optional words follow
+ * the track ID in flag order. Omit a word only if every sample keeps the
+ * same effective value (including the first sample of each run). */
+function fragmentDefaults(view: Mp4Data, tfhd: Box, defaults: TrackDefaults, needed: number) {
+  const header = view.getUint32(tfhd.body)
+  const fields: { bit: number; at: number; value: number; redundant: boolean }[] = []
+  let at = tfhd.body + 8
+  for (const [bit, fallback] of [
+    [2, defaults.description], [8, defaults.duration], [16, defaults.size], [32, defaults.flags],
+  ] as const) {
+    if (!(header & bit)) continue
+    const value = view.getUint32(at)
+    // An explicit size of zero establishes a known end. A zero trex size
+    // alone cannot do that, even when the numeric values match.
+    const identical = value === fallback && (bit !== 16 || value !== 0)
+    fields.push({ bit, at, value, redundant: identical || !(needed & bit) })
+    at += 4
+  }
+  return fields
+}
+
+function shortClock(view: Mp4Data, clock: Box) {
+  return view.getUint8(clock.body) === 1 && view.getUint32(clock.body + 4) === 0
+}
+
+/** Resolve inherited addresses before dropping any traf. A shift can borrow
+ * from the immediately preceding track only if it has no shifts of its own.
+ * All moves are disjoint and keep moof, mdat and random access targets fixed. */
 function rebaseFragment(view: Mp4Data, writes: Field[], insertions: Insertion[], layout: {
   moof: Box; traf: Box; tfhd: Box; tfdt: Box; first: Box; items: Box[]; discarded?: Box
+  defaults: TrackDefaults; needed: number; repeatedFlags?: { box: Box; bit: number; at: number }
+  previousClock?: { traf: Box; tfdt: Box }; following?: Box
   base: number; retainedBase?: number; offsets: { field: number; position: number }[]
 }): void {
   const { moof, traf, tfhd, tfdt, first, items, discarded, base, retainedBase, offsets } = layout
@@ -70,9 +98,6 @@ function rebaseFragment(view: Mp4Data, writes: Field[], insertions: Insertion[],
   const implicit = !(view.getUint32(first.body) & 1)
   const relative = (!implicit || fits(base - moof.start)) && offsets.every(run => fits(run.position - moof.start))
   let header = view.getUint32(tfhd.body)
-  // Preserve a distant, unchanged base. If removing a track made a signed
-  // displacement impossible, use the original absolute 64-bit tfhd base.
-  if (!relative && base === retainedBase) return
   const resize = (box: Box, delta: number) => {
     const extended = box.body - box.start === 16
     writes.push({ at: box.start + (extended ? 8 : 0), width: extended ? 8 : 4, value: box.end - box.start + delta })
@@ -80,15 +105,18 @@ function rebaseFragment(view: Mp4Data, writes: Field[], insertions: Insertion[],
   if (!relative || implicit) {
     const width = relative ? 4 : 8, target = relative ? first : tfhd
     const spare = items.find(box => padding.includes(box.kind) && box.end - box.body >= width)
-    let remove: number
+    let remove: number, firstFlags = view.getUint8(first.body + 3)
+    const shorten = (clock: Box) => {
+      // A 64-bit tfdt with a zero high word has an exact version-0 encoding.
+      resize(clock, -4)
+      writes.push({ at: clock.body, width: 1, value: 0 })
+      return clock.body + 4
+    }
     if (spare) {
       resize(spare, -width)
       remove = spare.end - width
-    } else if (width === 4 && view.getUint8(tfdt.body) === 1 && view.getUint32(tfdt.body + 4) === 0) {
-      // A 64-bit tfdt with a zero high word has an exact version-0 encoding.
-      resize(tfdt, -4)
-      writes.push({ at: tfdt.body, width: 1, value: 0 })
-      remove = tfdt.body + 4
+    } else if (width === 4 && shortClock(view, tfdt)) {
+      remove = shorten(tfdt)
     } else if (discarded) {
       // This box will become free. Its payload can shrink even for a long
       // presentation whose decode time still needs all 64 bits.
@@ -96,23 +124,64 @@ function rebaseFragment(view: Mp4Data, writes: Field[], insertions: Insertion[],
       resize(traf, width)
       remove = discarded.end - width
     } else {
-      if (!relative || base !== retainedBase) throw new Error('Cannot preserve MP4 inherited fragment base')
-      // Only an unused default may be removed. A single run relying on it
-      // rules this out, even if the first run specifies every sample size.
-      const unused = [16, 8].find(bit => (header & bit) && items.every(item =>
-        item.kind !== 'trun' || (view.getUint32(item.body) & (bit === 16 ? 0x200 : 0x100))))
-      if (!unused) return // No room. The retained chain is still valid.
-      remove = tfhd.body + 8 + (header & 2 ? 4 : 0) + (unused === 16 && (header & 8) ? 4 : 0)
-      header ^= unused
-      resize(tfhd, -4)
+      const fields = fragmentDefaults(view, tfhd, layout.defaults, layout.needed)
+      const spareWords = fields.filter(field => field.redundant)
+      // A distant packet cannot be reached by a signed 32-bit displacement.
+      // Two optional words (even nonadjacent) can be repacked into one
+      // absolute base. Read all original values before planning the writes.
+      if (!relative && spareWords.length >= 2) {
+        const mask = spareWords[0]!.bit | spareWords[1]!.bit
+        writes.push({ at: tfhd.body, width: 4, value: (header ^ mask) | 1 },
+          { at: tfhd.body + 8, width: 8, value: base })
+        let at = tfhd.body + 16
+        for (const field of fields) if (!(mask & field.bit)) {
+          writes.push({ at, width: 4, value: field.value })
+          at += 4
+        }
+        return
+      }
+      const redundant = !relative ? undefined : spareWords.length
+        ? { box: tfhd, ...spareWords[0]! } : layout.repeatedFlags
+      if (redundant) {
+        remove = redundant.at
+        if (redundant.box === first) {
+          // Replace first_sample_flags directly with the offset.
+          firstFlags ^= redundant.bit
+        } else {
+          resize(redundant.box, -4)
+          if (redundant.box === tfhd) header ^= redundant.bit
+          else {
+            const at = redundant.box.body + 3
+            writes.push({ at, width: 1, value: view.getUint8(at) ^ redundant.bit })
+          }
+        }
+      } else if (relative && layout.previousClock) {
+        remove = shorten(layout.previousClock.tfdt)
+        resize(layout.previousClock.traf, -4)
+        resize(traf, 4)
+      } else if (layout.following && padding.includes(layout.following.kind) &&
+          layout.following.end - layout.following.body >= width) {
+        // Grow into the next moof child, leaving its header and any other
+        // tracks intact. A padding box is used only by its left neighbour.
+        resize(layout.following, -width)
+        resize(traf, width)
+        remove = layout.following.end - width
+      } else {
+        if (base !== retainedBase) throw new Error('Cannot preserve MP4 inherited fragment base')
+        return // No room. The retained chain is still valid.
+      }
     }
-    resize(target, width)
-    insertions.push({ remove, at: target.body + 8, width, value: relative ? base - moof.start : base })
+    const field = { at: target.body + 8, width, value: relative ? base - moof.start : base }
+    if (field.at === remove) writes.push(field)
+    else {
+      resize(target, width)
+      insertions.push({ remove, ...field })
+    }
     if (!relative) {
       writes.push({ at: tfhd.body, width: 4, value: header | 1 })
       return
     }
-    writes.push({ at: first.body + 3, width: 1, value: view.getUint8(first.body + 3) | 1 })
+    writes.push({ at: first.body + 3, width: 1, value: firstFlags | 1 })
   }
   writes.push({ at: tfhd.body, width: 4, value: header | 0x020000 })
   if (moof.start !== base) for (const { field, position } of offsets)
@@ -468,14 +537,15 @@ async function selectTracks(bytes: Mp4Data, selection: Mp4TrackSelection,
       free.push(track.box)
     }
   const byId = new Map(tracks.map((track) => [track.id, track]))
-  const mvex = one(movie, 'mvex', false), defaults = new Map<number, { size: number; duration: number }>()
+  const mvex = one(movie, 'mvex', false), defaults = new Map<number, TrackDefaults>()
   if (mvex) for (const box of children(mvex, ['trex', 'mehd'])) {
     if (padding.includes(box.kind)) continue
     if (box.kind === 'mehd') { exact(box, box.body + (full(box, [0, 1]).version ? 12 : 8)); continue }
     full(box); need(box, box.body, 24); exact(box, box.body + 24)
     const id = view.getUint32(box.body + 4), description = view.getUint32(box.body + 8)
     if (!byId.has(id) || defaults.has(id) || !description || description > byId.get(id)!.descriptions) throw new Error('Invalid MP4 trex track or description')
-    defaults.set(id, { duration: view.getUint32(box.body + 12), size: view.getUint32(box.body + 16) })
+    defaults.set(id, { description, duration: view.getUint32(box.body + 12), size: view.getUint32(box.body + 16),
+      flags: view.getUint32(box.body + 20) })
     if (removed.has(id)) free.push(box)
   }
   const fragments = new Map<number, { tracks: FragmentTrack[]; unique: Map<number, FragmentTrack | null> }>()
@@ -483,25 +553,27 @@ async function selectTracks(bytes: Mp4Data, selection: Mp4TrackSelection,
   for (const moof of top.filter((box) => box.kind === 'moof')) {
     if (!(fragmentCount++ % 128)) await cooperate()
     if (!mvex) throw new Error('MP4 fragments require movie defaults')
-    const items = children(moof, ['mfhd', 'traf']), mfhd = one(items, 'mfhd')!
+    const parts = children(moof, ['mfhd', 'traf']), mfhd = one(parts, 'mfhd')!
     full(mfhd); exact(mfhd, mfhd.body + 8)
-    const boxes = items.filter((box) => box.kind === 'traf'), trafs: FragmentTrack[] = [],
+    const trafs: FragmentTrack[] = [],
       unique = new Map<number, FragmentTrack | null>()
-    if (!boxes.length) throw new Error('MP4 fragment contains no tracks')
+    if (!parts.some(box => box.kind === 'traf')) throw new Error('MP4 fragment contains no tracks')
     let ordinal = 0, inheritedBase: number | undefined = moof.start, retainedBase: number | undefined = moof.start,
-      discarded: Box | undefined
-    for (const box of boxes) {
+      discarded: Box | undefined, previousClock: { traf: Box; tfdt: Box } | undefined
+    for (const [part, box] of parts.entries()) {
+      if (box.kind !== 'traf') continue
       const items = children(box, ['tfhd', 'tfdt', 'trun']), tfhd = one(items, 'tfhd')!, flags = full(tfhd, [0], 0x03003b).flags
       need(tfhd, tfhd.body, 8)
       const id = view.getUint32(tfhd.body + 4)
       const empty = !!(flags & 0x010000)
-      if (!byId.has(id) || !defaults.has(id)) throw new Error('Unknown MP4 fragment track')
+      const standard = defaults.get(id)
+      if (!byId.has(id) || !standard) throw new Error('Unknown MP4 fragment track')
       if ((flags & 1) && (flags & 0x020000)) throw new Error('Conflicting MP4 fragment bases')
       const inherited = !(flags & 0x020001), keep = !removed.has(id)
       if (inherited && inheritedBase === undefined)
         throw new Error('MP4 inherited fragment base requires known preceding sample sizes')
       let at = tfhd.body + 8, base: number = inherited ? inheritedBase! : moof.start,
-        defaultSize = defaults.get(id)!.size, defaultDuration = defaults.get(id)!.duration,
+        defaultSize = standard.size, defaultDuration = standard.duration, defaultFlags = standard.flags,
         defaultSizeKnown = defaultSize > 0
       if (flags & 1) {
         base = u64(tfhd, at)
@@ -514,6 +586,7 @@ async function selectTracks(bytes: Mp4Data, selection: Mp4TrackSelection,
         if (bit === 2 && (!view.getUint32(at) || view.getUint32(at) > byId.get(id)!.descriptions)) throw new Error('Invalid MP4 fragment sample description')
         if (bit === 8) defaultDuration = view.getUint32(at)
         if (bit === 16) { defaultSize = view.getUint32(at); defaultSizeKnown = true }
+        if (bit === 32) defaultFlags = view.getUint32(at)
         at += 4
       }
       exact(tfhd, at)
@@ -523,6 +596,9 @@ async function selectTracks(bytes: Mp4Data, selection: Mp4TrackSelection,
         firstTime: number | undefined, knownEnd = true
       const runs = items.filter((item) => item.kind === 'trun'), counts: number[] = []
       if (!runs.length) throw new Error('MP4 fragment has no sample runs')
+      // Record dependencies during the validated pass. A description is
+      // always needed. A first-sample override does not cover a second sample.
+      let needed = 2, repeatedFlags: { box: Box; bit: number; at: number } | undefined
       for (let i = 0; i < runs.length; i++) {
         const run = runs[i]!, { flags, version } = full(run, [0, 1], 0xf05)
         need(run, run.body, 8)
@@ -543,7 +619,15 @@ async function selectTracks(bytes: Mp4Data, selection: Mp4TrackSelection,
           if (keep && inherited) inheritedOffsets.push({ field, position })
           field += 4
         }
-        if (flags & 4) field += 4
+        if (samples) {
+          if (!(flags & 0x100)) needed |= 8
+          if (!(flags & 0x200)) needed |= 16
+          if (!(flags & 0x400) && (!(flags & 4) || samples > 1)) needed |= 32
+        }
+        if (flags & 4) {
+          if (!repeatedFlags && view.getUint32(field) === defaultFlags) repeatedFlags = { box: run, bit: 4, at: field }
+          field += 4
+        }
         if (!Number.isSafeInteger(position) || position < 0 || position > bytes.length)
           throw new Error('MP4 fragment run offset is outside the file')
         // Each explicit offset uses this traf's fixed base, even after the
@@ -574,9 +658,12 @@ async function selectTracks(bytes: Mp4Data, selection: Mp4TrackSelection,
         previousEnd = position
         counts.push(samples)
       }
+      const priorShifts = insertions.length
       if (keep && inherited) rebaseFragment(view, writes, insertions, {
-        moof, traf: box, tfhd, tfdt, first: runs[0]!, items, discarded, base, retainedBase, offsets: inheritedOffsets,
+        moof, traf: box, tfhd, tfdt, first: runs[0]!, items, discarded, previousClock, defaults: standard, needed, repeatedFlags,
+        following: parts[part + 1], base, retainedBase, offsets: inheritedOffsets,
       })
+      previousClock = keep && priorShifts === insertions.length && shortClock(view, tfdt) ? { traf: box, tfdt } : undefined
       // FFmpeg mov_read_moof initializes the implicit offset to moof start;
       // mov_read_trun advances it to the final run's actual data end. Keep a
       // separate chain for the selected file, including explicit-base tracks.

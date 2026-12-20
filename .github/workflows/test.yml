@@ -943,7 +943,17 @@ jobs:
         with:
           name: independent-cutscene-readback
           path: |
+            out/verification/video-tracks/multitrack.mp4*
+            out/verification/video-tracks/fragmented.mp4*
+            out/verification/video-tracks/separate-fragments.mp4*
+            out/verification/video-tracks/interleaved.mp4*
             out/verification/video-tracks/inherited.mp4*
+            out/verification/video-tracks/single-inherited.mp4*
+            out/verification/video-tracks/single-explicit.mp4*
+            out/verification/video-tracks/video-multitrack.mp4*
+            out/verification/video-tracks/video-fragmented.mp4*
+            out/verification/video-tracks/video-interleaved.mp4*
+            out/verification/video-tracks/video-separate.mp4*
             out/verification/video-tracks/video-inherited.mp4*
             out/verification/video-tracks/timed-text*
             out/verification/video-tracks/legacy-video-reference.json
@@ -1326,12 +1336,12 @@ jobs:
           mkdir -p out/ci
           node --import tsx --test --test-reporter=tap tests/conformance/video-timed-text.test.ts \
             2>&1 | tee out/ci/cutscene-timed-text.tap
-      - name: Compare selected video frames and audio samples in fragments with inherited offsets
+      - name: Compare selected video frames, audio samples and sparse MP4 file addresses
         if: ${{ !cancelled() }}
         run: |
           mkdir -p out/ci
-          node --import tsx --test --test-reporter=tap --test-name-pattern='inherited' \
-            tests/conformance/video-audio-track.test.ts 2>&1 | tee out/ci/cutscene-inherited-tracks.tap
+          node --import tsx --test --test-reporter=tap tests/conformance/video-audio-track.test.ts \
+            tests/conformance/video-mp4-blob.test.ts 2>&1 | tee out/ci/cutscene-inherited-tracks.tap
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         if: ${{ !cancelled() }}
         with:
@@ -1346,6 +1356,7 @@ jobs:
           name: cutscene-reports
           path: |
             out/ci/cutscene-*
+            out/ci/mp4-inherited/*.json
             out/ci/*/comparison.json
             out/ci/vc1/*.timestamps.log
             .generated/legacy-media/manifest.json
