@@ -5,8 +5,12 @@ import { AudioMixer } from '../../src/engine/media/mixer.ts'
 import { defaultSoundSettings } from '../../src/engine/ports/audio.ts'
 import { decodeMidi } from '../../src/formats/audio/midi.ts'
 import { AudioClock } from '../helpers/audio.ts'
-import { headless } from '../helpers/headless.ts'
+import { createHeadlessRuntime, headless, loadHeadlessRuntime } from '../helpers/headless.ts'
 import { midiPitchCases, midiPitchFiles, midiPitchLong, midiPitchReference, midiPitchSource } from '../helpers/midi-pitch.ts'
+
+const variant = process.env.KRKR_WAVE_VARIANT ?? 'asyncify'
+if (variant !== 'jspi' && variant !== 'asyncify') throw new Error('Invalid MIDI test kernel')
+const createRuntime = variant === 'jspi' ? await loadHeadlessRuntime(variant) : createHeadlessRuntime
 
 for (const binary of [false, true])
   test(`${binary ? 'bytecode' : 'source'}: game MIDI files and raw controls apply GS melodic tuning at the correct note boundary`, { timeout: 60000 }, async () => {
@@ -14,7 +18,7 @@ for (const binary of [false, true])
       audio = new HeadlessAudioBackend({ now: () => clock.now, schedule: clock.schedule }, (l, r) => { left.push(...l); right.push(...r) }, 44100),
       { session } = await headless({ ...midiPitchFiles(), 'pitch.tjs': midiPitchSource,
         'startup.tjs': binary ? 'Scripts.compileStorage("pitch.tjs","savedata/pitch.cjs",false,true,false);Scripts.execStorage("savedata/pitch.cjs");'
-          : 'Scripts.execStorage("pitch.tjs");' }, { audio, now: () => clock.now, schedule: clock.schedule })
+          : 'Scripts.execStorage("pitch.tjs");' }, { createRuntime, audio, now: () => clock.now, schedule: clock.schedule })
     const expected = (bytes: Uint8Array, count = 4410) => {
       const mixer = new AudioMixer(44100), l = new Float32Array(count), r = new Float32Array(count)
       try {
@@ -51,6 +55,17 @@ for (const binary of [false, true])
       await session.evaluate('(pitchMusic.paused=false,pitchDown(),pitchReplay(),0)'); await take(lower)
       await session.evaluate('(pitchFine(),pitchReplay(),0)'); await take(fine)
       await session.evaluate('pitchModule()'); await take(ordinary.slice(0, 4410))
+      // A +/-50 cent scale offset equals +/-2048 steps of the default
+      // two-semitone wheel. The comparison files contain no SysEx.
+      const raised = expected(midiPitchReference(69, 10240), 8820), lowered = expected(midiPitchReference(69, 6144))
+      await session.evaluate('pitchScaleUp()'); await take(raised.slice(0, 4410))
+      await session.evaluate('pitchScaleDown()'); await take(raised.slice(4410))
+      await session.evaluate('(pitchControllers(),pitchReplay(),0)'); await take(lowered)
+      await session.evaluate('pitchModule()'); await take(ordinary.slice(0, 4410))
+      assert.equal(await session.evaluate('pitchStart("pitch-scale.mid")'), 'play')
+      await take(raised.slice(0, 4410))
+      await session.evaluate('(pitchMusic.position=0,0)'); await take(raised.slice(0, 4410))
+      assert.equal(await session.evaluate('pitchStart("pitch-base.mid")'), 'play')
       // A new file and an explicit seek are score reconstruction, rather
       // than the parameter-preserving Stop/Play transport rewind above.
       await session.evaluate('(pitchUp(),pitchMusic.position=0,0)'); await take(ordinary.slice(0, 4410))

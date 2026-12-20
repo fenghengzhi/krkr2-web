@@ -2,6 +2,8 @@
 
 本项目的测试和可执行验证探测统一在 GitHub 托管 runner 上运行。本地只进行开发与代码检查，不运行 Node 测试、Playwright、专项探测或 `npm run check`，也不使用本机 self-hosted runner。
 
+第 307 批增加两个八度的 MIDI 调律对照、分段设备指令、两个采样率下的定位和密集鼓点测试，游戏按钮新增六次录音。待托管验证。[307 验证依据与旧报告](decisions/307-midi-scale-tuning-and-seek.md)
+
 第 306 批增加跨画布的字体卸载与改名、暂停影片在多个窗口的提交顺序和 Worker 刷新取消回归。XVID 往返定位时保留三份画面。[306 验证依据与待核对项](decisions/306-dialogue-font-removal-and-paused-pictures.md)
 
 第 305 批为省略首组偏移的单语及双语影片增加逐包核对、完整画面和声音解码比较、超过 4 GiB 的稀疏地址、浏览器切换配音及压缩 XP3 播放回归。待托管验证。[305 样片和上批报告](decisions/305-implicit-mp4-sample-addresses.md)

@@ -6,6 +6,8 @@
 
 当前已跑通真实 TJS 脚本、异步资源读取、XP3/ZIP、图层/像素、浏览器文字、KAGParser、输入/焦点/模态、计时调度、菜单、Wave/MIDI 声音和 MP4 视频。图形部分包含 26 种像素运算、子树透明度、三种内置转场、截图/缩放/仿射、BMP/PNG/TLG 存档与图像缓存；原有 KAG 已跑通对话/选择、历史记录、转场、缩略图保存和刷新读档。**完整图形与系统 API、流式媒体、旧视频编码及商业游戏兼容仍未完成。** 详细行为与限制见 [当前兼容范围](docs/compatibility/current.md)。
 
+第 307 批支持按 MIDI 声部调整十二个音级，定位时还原调制轮颤音和鼓声进度。仍使用现有合成音色，改动待托管验证。[307 配乐调律和曲中恢复](docs/decisions/307-midi-scale-tuning-and-seek.md)
+
 第 306 批处理卸载字体后对白仍用旧字形、暂停过场后窗口仍显示上一幅画面的问题。改动待托管验证。[306 字体与暂停画面](docs/decisions/306-dialogue-font-removal-and-paused-pictures.md)
 
 第 305 批支持分片 MP4 在省略首组样本偏移时选择配音，保留影片的原始数据和时间轴。待托管验证。[305 影片选轨与验证记录](docs/decisions/305-implicit-mp4-sample-addresses.md)

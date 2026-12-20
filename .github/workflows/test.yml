@@ -1658,13 +1658,13 @@ jobs:
             tests/integration/sound-lifetime.test.ts tests/integration/session-checkpoints.test.ts \
             tests/integration/video-checkpoints.test.ts tests/conformance/legacy-video-port.test.ts \
             | tee out/ci/game-event-cleanup.tap
-      - name: Check JSPI music changes, label delivery and saved Ogg playback
+      - name: Check JSPI music changes, MIDI tuning, label delivery and saved Ogg playback
         if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
         env:
           KRKR_WAVE_VARIANT: jspi
         run: |
           node --experimental-wasm-jspi --import tsx --test --test-reporter=tap \
-            tests/integration/wave-label-burst.test.ts tests/integration/vorbis-chain.test.ts \
+            tests/integration/wave-label-burst.test.ts tests/integration/vorbis-chain.test.ts tests/integration/midi-pitch.test.ts \
             | tee out/ci/game-wave-labels-jspi.tap
       - name: Verify primary ISO code pages and chapters across a disc change
         if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
@@ -1680,6 +1680,7 @@ jobs:
             tests/integration/layer-color-opacity.test.ts tests/conformance/text-composition.test.ts \
             tests/integration/transition-alpha.test.ts tests/conformance/midi-channel-mode.test.ts \
             tests/integration/midi-channel-mode.test.ts tests/conformance/midi-rhythm.test.ts \
+            tests/conformance/midi-pitch.test.ts tests/conformance/midi-scale.test.ts tests/integration/midi-pitch.test.ts \
             tests/integration/midi-rhythm.test.ts tests/integration/transition-events.test.ts \
             tests/integration/midi-program-replay.test.ts tests/integration/cdda.test.ts | tee out/ci/game-fade-and-music.tap
       - name: Check remote game versions and positional Wave playback

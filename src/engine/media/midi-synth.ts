@@ -1,5 +1,5 @@
 import type { MidiAsset, MidiEvent } from '../ports/audio.ts'
-import { MidiPitch } from './midi-pitch.ts'
+import { MidiPitch, modulatedSeconds } from './midi-pitch.ts'
 import { resetsNativeSmfModule } from './midi-reset.ts'
 interface Channel {
   level: number
@@ -20,6 +20,7 @@ interface Note {
   born: number
   released?: number
   held: boolean
+  /** Melodic cycles, or the drum sample clock's displacement in seconds. */
   phase: number
   family: number
   tuning: number
@@ -38,6 +39,24 @@ const channel = (bufferVolume = 127, previous?: Channel, percussion = false): Ch
   percussion: previous?.percussion ?? percussion,
 })
 const tau = 2 * Math.PI
+const releaseSeconds = (family: number) => family === 5 || family === 11 ? .25 : .09
+const drumDecay = (key: number) => key < 40 ? 14 : 35
+const cutoff = Math.log(1000)
+// One short noise sample shared by the instrument bank. Indexing it by the
+// note's clock keeps a cymbal's waveform independent of concurrent drums,
+// the output sample rate and the number of samples skipped on a seek.
+const drumNoise = new Float32Array(32768)
+for (let i = 0, state = 0x12345678; i < drumNoise.length; i++) {
+  state ^= state << 13
+  state ^= state >>> 17
+  state ^= state << 5
+  drumNoise[i] = state / 2147483648
+}
+function noiseAt(seconds: number, key: number): number {
+  const sample = seconds * 44100 + key * 257, index = Math.floor(sample), fraction = sample - index,
+    mask = drumNoise.length - 1
+  return drumNoise[index & mask]! * (1 - fraction) + drumNoise[(index + 1) & mask]! * fraction
+}
 function panGains(value: number): readonly [number, number] {
   // Selected Microsoft GM device curve, not a transformation of the MIDI
   // bytes sent by KRKR. SynthEngine.cpp 4db4520, ControlChange / UpdateVoice:
@@ -49,7 +68,9 @@ function panGains(value: number): readonly [number, number] {
 }
 const defaultReceivers = () => Array.from({ length: 16 }, (_, part) => [part])
 // Module-level reset recognition is separate from KRKR's F0-prefix volume
-// resend. The receive-channel command also accepts a longer part-data block.
+// resend. A scale block has 7 header bytes, 12 offsets and a checksum.
+// Retain one extra byte to distinguish overlength messages at EOX.
+const exclusiveLimit = 7 + 12 + 1 + 1
 const gsModeSet = [0x41, 0x10, 0x42, 0x12, 0, 0, 0x7f]
 const xgOn = [0x43, 0x10, 0x4c, 0, 0, 0x7e, 0]
 const gsAddress = (payload: number[]) => payload.length >= 9 && payload[0] === 0x41 &&
@@ -73,7 +94,7 @@ export class MidiSynth {
   private notes: Note[] = []
   private cursor = 0
   private time = 0
-  private noise = 0x12345678
+  private readonly modulationSteps = new Float64Array(16)
   private exclusive?: number[]
   private bufferVolume = 127
   private masterGain = 1
@@ -142,13 +163,13 @@ export class MidiSynth {
   private position(time: number, keepParameters: boolean): void {
     this.resetSequence(keepParameters)
     if (time === 0) return
-    // Integrate bends on each receiving part. Fine/coarse tuning belongs to
-    // the individual note's note-on snapshot.
-    // As before, historical modulation-wheel vibrato is not reconstructed.
+    // Integrate bends and CC1 on each receiving part. Fine/coarse and GS
+    // scale tuning belong to the individual note's note-on snapshot.
     const phases = new Float64Array(16), times = new Float64Array(16),
       settle = (id: number, at: number) => {
         const state = this.channels[id]!
-        phases[id] = phases[id]! + (at - times[id]!) * 440 * 2 ** (state.pitch.bendOffset(state.bend) / 12)
+        const elapsed = modulatedSeconds(times[id]!, at - times[id]!, state.modulation)
+        phases[id] = phases[id]! + elapsed * 440 * 2 ** (state.pitch.bendOffset(state.bend) / 12)
         times[id] = at
       }
     if (this.asset)
@@ -166,10 +187,27 @@ export class MidiSynth {
       }
     this.time = time
     for (let id = 0; id < 16; id++) settle(id, time)
+    this.retireSilentNotes()
     for (const note of this.notes) {
+      if (note.percussion) {
+        note.phase += phases[note.channel]! / 440 - (time - note.born)
+        continue
+      }
       const phase = note.phase + phases[note.channel]! * 2 ** ((note.key - 69 + note.tuning) / 12)
       note.phase = ((phase % 1) + 1) % 1
     }
+  }
+  /** Replaying messages on seek skips the normal sample-by-sample envelope
+   * cleanup. Expired percussion must not evict an unchanged sustained part
+   * when the replay reaches the voice limit. Keep original voice order. */
+  private retireSilentNotes(): void {
+    let keep = 0
+    for (const note of this.notes) {
+      if (note.released !== undefined && this.time - note.released > cutoff * releaseSeconds(note.family)) continue
+      if (note.percussion && (this.time - note.born) * drumDecay(note.key) > cutoff) continue
+      this.notes[keep++] = note
+    }
+    this.notes.length = keep
   }
   message(event: Pick<MidiEvent, 'status' | 'data'>): void {
     this.applyMessage(event, true)
@@ -206,6 +244,9 @@ export class MidiSynth {
             const part = this.exclusive[5]! & 15, id = part === 0 ? 9 : part < 10 ? part - 1 : part
             const address = this.exclusive[6], value = this.exclusive[7]!
             if (address === 0x15 && this.exclusive.length === 9) this.channels[id]!.percussion = value !== 0
+            // Microsoft MIDI 4db4520 DispatchSysEx / SetScaleTuning skips
+            // the checksum and takes at most one octave, starting at C.
+            if (address === 0x40) this.channels[id]!.pitch.setScale(this.exclusive, 7, this.exclusive.length - 8)
             // The legacy Windows GS device uses one-based receive channels
             // at address 40 1p 02 and leaves the part assigned on zero.
             if (address === 0x02 && value !== 0) this.setReceiveChannel(id, (value - 1) & 15)
@@ -223,7 +264,7 @@ export class MidiSynth {
             this.masterGain = (value / 16383) ** 2
           }
           this.exclusive = undefined
-        } else if (value < 0x80 && this.exclusive && this.exclusive.length < 10) {
+        } else if (value < 0x80 && this.exclusive && this.exclusive.length < exclusiveLimit) {
           // Keep one byte beyond the longest exact match. Arbitrary bulk
           // dumps can span F7 events without growing retained synth state.
           this.exclusive.push(value)
@@ -266,15 +307,17 @@ export class MidiSynth {
             note.held = false
             note.released = this.time
           }
+      if (phaseOrigins && this.notes.length >= 128) this.retireSilentNotes()
       if (this.notes.length >= 128) this.notes.shift()
-      const tuning = c.pitch.tuning()
+      const tuning = c.pitch.tuning(a, c.percussion)
       this.notes.push({
         channel: id,
         key: a,
         velocity: b / 127,
         born: this.time,
         held: true,
-        phase: phaseOrigins ? -phaseOrigins[id]! * 2 ** ((a - 69 + tuning) / 12) : 0,
+        phase: !phaseOrigins ? 0 : c.percussion ? -phaseOrigins[id]! / 440
+          : -phaseOrigins[id]! * 2 ** ((a - 69 + tuning) / 12),
         family: c.program >> 3,
         tuning,
         percussion: c.percussion,
@@ -342,6 +385,7 @@ export class MidiSynth {
     if (time + 1e-8 < this.time) this.seek(time)
     this.advanceEvents(time)
     this.left = this.right = 0
+    let modulated = 0
     for (let i = this.notes.length - 1; i >= 0; i--) {
       const note = this.notes[i]!,
         c = this.channels[note.channel]!,
@@ -350,7 +394,7 @@ export class MidiSynth {
       const release =
         note.released === undefined
           ? 1
-          : Math.exp(-(time - note.released) / (family === 5 || family === 11 ? 0.25 : 0.09))
+          : Math.exp(-(time - note.released) / releaseSeconds(family))
       // A key-up note can still be held by CC64. MIDIImpl forwards the
       // pedal unchanged; the melodic device releases it on pedal-up, not
       // after an arbitrary age. The existing 128-voice limit still applies.
@@ -362,33 +406,34 @@ export class MidiSynth {
       let envelope = Math.min(1, age / attack) * release
       if ([0, 1, 3, 4, 12, 13, 14].includes(family))
         envelope *= Math.exp(-age / (family === 1 ? 0.65 : family === 4 ? 1.8 : 2.5))
+      let elapsed = step
+      if (c.modulation) {
+        const bit = 1 << note.channel
+        if (!(modulated & bit)) {
+          this.modulationSteps[note.channel] = modulatedSeconds(time, step, c.modulation)
+          modulated |= bit
+        }
+        elapsed = this.modulationSteps[note.channel]!
+      }
+      const bend = c.pitch.bendOffset(c.bend)
       let wave: number
       if (note.percussion) {
-        this.noise ^= this.noise << 13
-        this.noise ^= this.noise >>> 17
-        this.noise ^= this.noise << 5
-        const noise = this.noise / 2147483648
+        const clock = (age + note.phase) * 2 ** (note.tuning / 12)
+        note.phase += elapsed * 2 ** (bend / 12) - step
         wave =
           note.key === 35 || note.key === 36
-            ? Math.sin(tau * (45 * age + 8 * (1 - Math.exp(-age * 30))))
+            ? Math.sin(tau * (45 * clock + 8 * (1 - Math.exp(-clock * 30))))
             : note.key === 38 || note.key === 40
-              ? noise * 0.7 + Math.sin(tau * 180 * age) * 0.3
-              : noise
-        envelope = Math.exp(-age * (note.key < 40 ? 14 : 35))
+              ? noiseAt(clock, note.key) * 0.7 + Math.sin(tau * 180 * clock) * 0.3
+              : noiseAt(clock, note.key)
+        envelope = Math.exp(-age * drumDecay(note.key))
         if (envelope < 0.001) {
           this.notes.splice(i, 1)
           continue
         }
       } else {
-        const frequency =
-          440 *
-          2 **
-            ((note.key -
-              69 +
-              note.tuning + c.pitch.bendOffset(c.bend) +
-              Math.sin(time * tau * 5) * c.modulation * 0.3) /
-              12)
-        note.phase = (note.phase + frequency * step) % 1
+        const frequency = 440 * 2 ** ((note.key - 69 + note.tuning + bend) / 12)
+        note.phase = (note.phase + frequency * elapsed) % 1
         const phase = note.phase * tau,
           base = Math.sin(phase)
         if (family === 0 || family === 3 || family === 4)

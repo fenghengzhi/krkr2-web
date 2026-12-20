@@ -19,6 +19,12 @@ const stages = [
   { name: 'lower-new-note', hz: 220 },
   { name: 'fine-new-note', hz: 415.3046975799451 },
   { name: 'module-reset-new-note', hz: 440 },
+  { name: 'gs-A-up-new-note', hz: 440 * 2 ** (50 / 1200) },
+  { name: 'gs-A-down-held-note', hz: 440 * 2 ** (50 / 1200) },
+  { name: 'gs-A-down-replay', hz: 440 * 2 ** (-50 / 1200) },
+  { name: 'gs-cleared-by-GM', hz: 440 },
+  { name: 'gs-split-file', hz: 440 * 2 ** (50 / 1200) },
+  { name: 'gs-split-seek', hz: 440 * 2 ** (50 / 1200) },
 ] as const
 
 for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
@@ -58,6 +64,7 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
         const before = await nativePhasePosition(page)
         expect(before.snapshot.status).toBe('play')
         expect(before.snapshot.paused).toBe(false)
+        if (expected.name === 'gs-split-seek') expect(before.snapshot.position).toBeGreaterThanOrEqual(66150)
         await beginPhaseCapture(page, .5, { positionVoiceOnComplete: before.snapshot.id })
         const output = await endPhaseCapture(page),
           metrics = await attachPhaseCapture(info, `midi-pitch-${stage}-${expected.name}`, output,

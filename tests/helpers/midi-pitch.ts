@@ -1,4 +1,5 @@
 import { midi } from './audio.ts'
+import { gsResetPacket } from './midi-rhythm.ts'
 
 /** Authored MIDI bytes and independently transposed/reference-pitch scores.
  * Older GS melodic controls: coarse 64 / fine 8192 are neutral, the wheel
@@ -49,8 +50,25 @@ export const midiPitchLate = () => midi([[
   21, 0xb0, 101, 0, 0, 0xb0, 100, 2, 0, 0xb0, 6, 76,
   19, 0x80, 69, 0, 0, 0xff, 0x2f, 0,
 ]], 100)
+/** Authored GS DT1 from pitch class C. Excludes F0 to suit SMF event data. */
+export function gsScalePacket(part: number, cents: readonly number[], device = 0x10): number[] {
+  const block = [0x40, 0x10 + part, 0x40, ...cents.map(value => value + 64)]
+  return [0x41, device, 0x42, 0x12, ...block, (-block.reduce((sum, byte) => sum + byte, 0)) & 127, 0xf7]
+}
+const tuneA = (cents: number) => gsScalePacket(1, [0, 0, 0, 0, 0, 0, 0, 0, 0, cents, 0, 0])
+const octets = (bytes: number[]) => bytes.map(byte => byte.toString(16).padStart(2, '0')).join(' ')
+export function scaleScore(): Uint8Array {
+  // Use a broadcast reset without KRKR's additional device-10h delay, then
+  // split the twelve offsets before the A. The two packets share one tick.
+  const reset = gsResetPacket(0x7f), tune = tuneA(50)
+  return midi([[
+    0, 0xf0, reset.length, ...reset,
+    0, 0xf0, 16, ...tune.slice(0, 16), 0, 0xf7, tune.length - 16, ...tune.slice(16),
+    0, 0xc0, 48, 0, 0x90, 69, 100, 0xa3, 0x94, 0, 0x80, 69, 0, 0, 0xff, 0x2f, 0,
+  ]], 480)
+}
 export function midiPitchFiles(): Record<string, Uint8Array> {
-  return { 'pitch-base.mid': midiPitchLong(), 'pitch-late.mid': midiPitchLate(),
+  return { 'pitch-base.mid': midiPitchLong(), 'pitch-late.mid': midiPitchLate(), 'pitch-scale.mid': scaleScore(),
     ...Object.fromEntries(midiPitchCases.map((entry) => [`pitch-${entry.name}.mid`, midiPitchFile(entry.messages)])) }
 }
 export const midiPitchSource = String.raw`
@@ -64,6 +82,11 @@ function pitchControllers(){MIDISoundBuffer.midiOut(<% b0 79 00 %>);}
 function pitchBend(){MIDISoundBuffer.midiOut(<% b0 65 00 b0 64 00 b0 06 0c e0 00 00 %>);}
 function pitchReplay(){pitchMusic.stop();pitchMusic.play();}
 function pitchModule(){MIDISoundBuffer.midiOut(<% f0 7e 7f 09 01 f7 %>);pitchMusic.stop();pitchMusic.play();}
+function pitchScaleUp(){
+ MIDISoundBuffer.midiOut(<% f0 ${octets(gsResetPacket())} f0 ${octets(tuneA(50))} %>);
+ pitchReplay();
+}
+function pitchScaleDown(){MIDISoundBuffer.midiOut(<% f0 ${octets(tuneA(-50))} %>);}
 var pitchStep=0;
 function pitchNext(){
  if(pitchStep==0)pitchUp();
@@ -73,6 +96,12 @@ function pitchNext(){
  else if(pitchStep==4){pitchDown();pitchReplay();}
  else if(pitchStep==5){pitchFine();pitchReplay();}
  else if(pitchStep==6)pitchModule();
+ else if(pitchStep==7)pitchScaleUp();
+ else if(pitchStep==8)pitchScaleDown();
+ else if(pitchStep==9){pitchControllers();pitchReplay();}
+ else if(pitchStep==10)pitchModule();
+ else if(pitchStep==11)pitchStart("pitch-scale.mid");
+ else if(pitchStep==12)pitchMusic.position=1500;
  else throw new Exception("Pitch route exceeded its bound");
  pitchStep++;Debug.message("pitch-step:"+pitchStep+":"+pitchMusic.status);
 }
