@@ -23,6 +23,7 @@ import { mappedTextCases, mappedTextExpected, mappedTextFiles, mappedTextSource 
 import { titleCases, titleFont, titleSource } from '../helpers/title-shadow.ts'
 import { classContextCases, classContextSource } from '../helpers/native-class-context.ts'
 import { nativeDebugCases, nativeDebugSource } from '../helpers/native-debug.ts'
+import { fontMethodCases, fontMethodSource } from '../helpers/font-methods.ts'
 import { fontMappingHeightCases, fontMappingHeightFiles, fontMappingHeightSource } from '../helpers/font-mapping-height.ts'
 import { layerFocusCases, layerFocusSource } from '../helpers/layer-focus-result.ts'
 import { layerColorOpacityCases, layerColorOpacitySource } from '../helpers/layer-color-opacity.ts'
@@ -40,7 +41,8 @@ const files = { ...transitionOptionFiles(), ...textMetricFiles(), ...mappedTextF
 const cases = [...transitionOptionCases, ...layerGammaCases.map((row) => ({ id: row.id, expected: layerGammaExpected(row) })), ...layerOrderCases, ...thumbnailStretchCases, ...layerAlphaRows, ...sharedImageCases, ...spriteSamplingCases, ...layerInputBooleanCases, ...layerPaintCases, ...closedVideoColorCases, ...layerDefaultFontCases, ...textMetricCases,
   ...mappedTextCases.map((row) => ({ id: row.id, expected: mappedTextExpected(row) })), ...fontMappingHeightCases, ...layerFocusCases, ...layerColorOpacityCases, ...windowOptionCases,
   ...imageAdaptiveCases.map((row) => ({ id: row.id, expected: imageAdaptiveExpected(row) })), ...transitionEventCases, ...layerTransferCases,
-  ...videoArgumentCases, ...titleCases, ...classContextCases, ...nativeDebugCases, ...layerPixelCases, ...layerHitCases]
+  ...videoArgumentCases, ...titleCases, ...classContextCases, ...nativeDebugCases, ...layerPixelCases, ...layerHitCases,
+  ...fontMethodCases]
 const save = (name: string, data: unknown) => writeFileSync(resolve(output, name), JSON.stringify(data, null, 2) + '\n')
 const observeLayer = ({ id }: { id: string }) =>
   `try{record("${id}|"+${layerObservation(id)});}catch(e){record("${id}|error:"+e.message);}`
@@ -126,6 +128,9 @@ if (process.argv[2] === 'prepare') {
     layerHitSource,
     ...layerHitCases.map(({ id }) =>
       `try{record("${id}|"+choiceHitObserve("${id}"));}catch(e){record("${id}|error:"+e.message);}`),
+    fontMethodSource,
+    ...fontMethodCases.map(({ id }) =>
+      `try{record("${id}|"+chapterFontObserve("${id}"));}catch(e){record("${id}|error:"+e.message);}`),
     'record("done");System.exit();',
   ].join('\n'), 'utf16le')
   writeFileSync(resolve(game, 'startup.tjs'), startup)
@@ -284,6 +289,8 @@ if (process.argv[2] === 'prepare') {
       matched: results.filter(row => row.id.startsWith('class-context-') && row.matched).length },
     debugClass: { planned: nativeDebugCases.length,
       matched: results.filter(row => row.id.startsWith('debug-native-') && row.matched).length },
+    fontMethods: { planned: fontMethodCases.length,
+      matched: results.filter(row => row.id.startsWith('font-method-') && row.matched).length },
     fontMappingHeight: { planned: fontMappingHeightCases.length,
       matched: results.filter((row) => fontMappingHeightCases.some(({ id }) => id === row.id) && row.matched).length },
     focusResults: { planned: layerFocusCases.length,

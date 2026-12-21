@@ -2,6 +2,8 @@
 
 本项目的测试和可执行验证探测统一在 GitHub 托管 runner 上运行。本地只进行开发与代码检查，不运行 Node 测试、Playwright、专项探测或 `npm run check`，也不使用本机 self-hosted runner。
 
+第 322 批对照原版的字体方法，在重建字幕图层时检查两套字形，并逐块核对两轮副歌的源位置。待托管验证。[322 验证记录](decisions/322-dialogue-fonts-and-chorus-cursor.md)
+
 第 321 批在一次点击内逐像素检查连续两帧，分开记录原版 KAG 图层、画布和截图。系统 WKWebView 的 Swift 程序在工作进程内共享。待托管验证。[321 验证记录](decisions/321-explicit-window-pictures.md)
 
 第 320 批用相同脚本对照原版与 Web 的 `Debug` 类。Node 文件覆盖要求子进程摘要和套件计数相符，另在两种 Wasm 代码回收设置下检查输入。待托管验证。[320 验证记录](decisions/320-native-debug-and-input-coverage.md)

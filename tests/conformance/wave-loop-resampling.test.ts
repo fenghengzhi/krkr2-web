@@ -4,6 +4,9 @@ import { AudioMixer } from '../../src/engine/media/mixer.ts'
 import { defaultSoundSettings, type PcmAsset, type StreamingPcmAsset } from '../../src/engine/ports/audio.ts'
 import { streamPageFrames } from '../../src/engine/media/stream-pcm.ts'
 import { loopHalfRate, loopPhrase } from '../helpers/wave-loop-resampling.ts'
+import { labelOrderFiles } from '../helpers/wave-label-order.ts'
+import { decodeWav } from '../../src/formats/audio/wav.ts'
+import { parseSli } from '../../src/formats/audio/sli.ts'
 
 function asset(sli: boolean): PcmAsset {
   const left = sli ? [...loopPhrase, .875, .875] : [...loopPhrase]
@@ -35,6 +38,57 @@ test('whole-song and hard-SLI WAVE resampling joins logical source samples in bu
       assert.equal(mixer.snapshot(1).status, 'play')
       mixer.command({ op: 'set', id: 1, property: 'position', value: 4 - Number.EPSILON * 4 })
       assert.equal(render(mixer, 1).left[0], -.5, 'A device-rate rounding tail still interpolates toward the exact next source sample')
+    } finally { mixer.command({ op: 'shutdown' }) }
+  }
+})
+
+test('KAG chorus positions wrap on the 750th render quantum before pause, without consuming the next label', () => {
+  const files = labelOrderFiles(true), source = decodeWav(files['label-order.wav']!)!
+  source.loops = parseSli(new TextDecoder().decode(files['label-order.wav.sli']!))
+  const mixer = new AudioMixer(48000)
+  try {
+    mixer.command({ op: 'load', id: 1, asset: source, settings: { ...defaultSoundSettings(), looping: true } })
+    mixer.command({ op: 'set', id: 1, property: 'position', value: 48000 })
+    mixer.command({ op: 'play', id: 1 })
+    for (let pass = 0; pass < 2; pass++) {
+      for (let block = 0; block < 750; block++) {
+        const { events, left, right } = render(mixer, 128)
+        if (block === 0) {
+          assert.deepEqual(events.map(event => event.type === 'label' && event.label), ['chorus'])
+          assert.deepEqual(left, source.data[0]!.subarray(48000, 48128))
+          assert.deepEqual(right, source.data[1]!.subarray(48000, 48128))
+        } else assert.equal(events.length, 0)
+        assert.equal(mixer.sourcePosition(1), 48000 + ((block + 1) * 128) % 96000)
+      }
+      assert.equal(mixer.command({ op: 'inspect', id: 1 }).snapshot?.position, 48000)
+      const paused = mixer.command({ op: 'set', id: 1, property: 'paused', value: true })
+      assert.equal(paused.snapshot?.position, 48000)
+      const silent = render(mixer, 128)
+      assert(silent.left.every(value => value === 0) && silent.right.every(value => value === 0))
+      assert.deepEqual(silent.events, [])
+      assert.equal(mixer.command({ op: 'set', id: 1, property: 'paused', value: false }).snapshot?.position, 48000)
+    }
+  } finally { mixer.command({ op: 'shutdown' }) }
+})
+
+test('an exact hard cut resolves chained destinations and defers flags until the destination plays', () => {
+  for (const streamed of [false, true]) {
+    const source = asset(true), mixer = new AudioMixer(1000)
+    source.loops.links = [{ ...source.loops.links[0]!, from: 2, to: 0 }, { ...source.loops.links[0]!, to: 2 }]
+    source.loops.labels = [{ position: 0, name: ':[0]++' }, { position: 2, name: 'skipped' }, { position: 4, name: 'tail' }]
+    try {
+      mixer.command({ op: 'load', id: 1, asset: streamed ? stream(source) : source, settings: defaultSoundSettings() })
+      mixer.command({ op: 'set', id: 1, property: 'position', value: 3 })
+      mixer.command({ op: 'play', id: 1 })
+      const before = render(mixer, 1)
+      assert.equal(before.left[0], loopPhrase[3])
+      assert.deepEqual(before.events, [])
+      assert.equal(mixer.snapshot(1).position, 0)
+      assert.equal(mixer.snapshot(1).flags[0], 0)
+      const first = render(mixer, 1)
+      assert.equal(first.left[0], loopPhrase[0])
+      assert.deepEqual(first.events.map(event => event.type === 'label' && event.label), [':[0]++'])
+      assert.equal(mixer.snapshot(1).flags[0], 1)
     } finally { mixer.command({ op: 'shutdown' }) }
   }
 })
@@ -111,6 +165,8 @@ test('a fractional hard join reserves its distant interpolation sample before co
     const first = render(mixer, 1); assert.equal(first.left[0], .25); assert.deepEqual(first.events, [])
     assert.equal(mixer.snapshot(1).flags[0], 0)
     assert.equal(render(mixer, 1).left[0], 0)
+    assert.equal(mixer.sourcePosition(1), 12288)
+    assert.equal(mixer.snapshot(1).flags[0], 0)
     const crossed = render(mixer, 1); assert.equal(crossed.left[0], -.25)
     assert.equal(mixer.snapshot(1).flags[0], 1)
     assert.deepEqual(crossed.events.map((event) => 'label' in event ? event.label : ''), [':[0]++', 'target'])

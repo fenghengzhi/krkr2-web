@@ -1,5 +1,7 @@
 # 当前实现范围
 
+第 322 批补齐字体列表、选择和预渲染映射四个方法的接收对象与参数检查。Wave 播至明确跳转点时先更新位置，实际取样时再触发标签。待托管验证。[322 行为和限制](../decisions/322-dialogue-fonts-and-chorus-cursor.md)
+
 第 321 批按显式刷新的最终提交结果确认各可见窗口，递归调用沿用原队列，大窗口只比较采样点。待托管验证。[321 窗口行为和限制](../decisions/321-explicit-window-pictures.md)
 
 第 320 批按原生类处理 `Debug` 构造器、静态日志方法和只读面板，保留既有日志历史与观察者接口。应用与 WASM 内核需要一起更新。待托管验证。[320 行为和限制](../decisions/320-native-debug-and-input-coverage.md)

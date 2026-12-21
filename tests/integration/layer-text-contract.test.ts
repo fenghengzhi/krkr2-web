@@ -248,9 +248,7 @@ var explicitVoid=[font.getTextWidth(void),font.getTextHeight(void),
       try {
         const errors = (await run.session.evaluate('errors.join("|")')).split('|')
         assert.equal(errors.length, 7)
-        for (let i = 0; i < queries.length; i++)
-          assert.equal(errors[i], 'text-contract:count')
-        assert.match(errors[6]!, /Missing storage for mapPrerenderedFont/)
+        assert.deepEqual(errors, Array(7).fill('text-contract:count'))
         probe.assertUntouched()
         probe.open()
         await run.continue()

@@ -91,7 +91,7 @@ export interface ScriptClass {
 }
 export type ScriptValue =
   | { readonly type: 'native-method'; readonly name: 'getTraceString' | 'midiOut' }
-  | { readonly type: 'font-metric-method'; readonly name: string; readonly callback: ScriptObject }
+  | { readonly type: 'font-method'; readonly name: string; readonly callback: ScriptObject }
   | { readonly type: 'native-class'; readonly name: 'Scripts' }
   | undefined
   | null
@@ -197,8 +197,8 @@ export interface ScriptRuntime extends HostContext, HostObjectLifetime {
   /** Version read from the loaded native TJS kernel, not an emulated SDK version. */
   readonly languageVersion?: string
   readonly nativeWindowInput?: boolean
-  /** Optional native Font measurement entry policy, including discarded results. */
-  readonly nativeFontMetrics?: boolean
+  /** Version 1 covers measurements, version 2 also covers selection and mapping. */
+  readonly fontMethodVersion?: 0 | 1 | 2
   /** Native Layer pixel operations, including discarded reads. */
   readonly nativeLayerPixels?: boolean
   /** Select the game's TJS operator conventions after installing the platform classes. */

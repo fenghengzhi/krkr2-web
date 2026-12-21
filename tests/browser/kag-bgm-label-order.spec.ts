@@ -57,6 +57,7 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
       }
     }, chorus = async (name: string) => {
       const before = (await nativePhasePosition(page, voiceId)).snapshot
+      observations.push({ name, stage: 'before-capture', before })
       expect(before.id).toBe(voiceId); expect(before.status).toBe('play'); expect(before.paused).toBe(false)
       expect(before.looping).toBe(true)
       expect([before.sampleRate, before.channels, before.sampleCount]).toEqual([48000, 2, 288000])

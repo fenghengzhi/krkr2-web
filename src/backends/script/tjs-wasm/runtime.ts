@@ -217,11 +217,12 @@ export class TjsWasmRuntime implements ScriptRuntime {
     return typeof this.module._krkr_window_input_version === 'function' &&
       this.call('krkr_window_input_version') === 1
   }
-  get nativeFontMetrics(): boolean {
+  get fontMethodVersion(): 0 | 1 | 2 {
     this.assertAlive()
-    return typeof this.module._krkr_font_metrics_version === 'function' &&
-      this.call('krkr_font_metrics_version') === 1 &&
-      typeof this.module._krkr_value_set_font_metric_method === 'function'
+    if (typeof this.module._krkr_font_metrics_version !== 'function' ||
+        typeof this.module._krkr_value_set_font_metric_method !== 'function') return 0
+    const version = this.call('krkr_font_metrics_version')
+    return version === 1 || version === 2 ? version : 0
   }
   get nativeLayerPixels(): boolean {
     this.assertAlive()
@@ -316,9 +317,9 @@ export class TjsWasmRuntime implements ScriptRuntime {
       if (value.name === 'getTraceString') this.call('krkr_value_set_trace_function', pointer)
       else if (value.name === 'midiOut') this.call('krkr_value_set_midi_out_function', this.vm, pointer)
       else throw new Error('Unknown native method')
-    } else if (value.type === 'font-metric-method') {
-      if (!this.nativeFontMetrics) throw new Error('TJS WASM is missing native Font metric support')
-      if (!value.name || value.name.includes('\0')) throw new Error('Invalid Font metric method name')
+    } else if (value.type === 'font-method') {
+      if (!this.fontMethodVersion) throw new Error('TJS WASM is missing native Font method support')
+      if (!value.name || value.name.includes('\0')) throw new Error('Invalid Font method name')
       this.assertObject(value.callback)
       const name = this.textPointer(value.name)
       try {

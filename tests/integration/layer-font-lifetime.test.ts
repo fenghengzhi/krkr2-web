@@ -106,16 +106,19 @@ try{invalidate owner;}catch(error){caught=error.message;}
       const { session } = await fixture(
         binary,
         String.raw`
-var owner=new FontOwnerLayer(win),rejected=0;
-try{new Font();}catch(error){rejected++;}
+System.assignMessage("TJSBadParamCount","font:missing");
+System.assignMessage("TVPSpecifyLayer","font:layer");
+var owner=new FontOwnerLayer(win),rejected=0,failures=[];
+try{new Font();}catch(error){rejected++;failures.add(error.message);}
 try{new Font(null);}catch(error){rejected++;}
 try{new Font(3);}catch(error){rejected++;}
-try{new Font(win);}catch(error){rejected++;}
-try{new Font(%[__id:owner.__id]);}catch(error){rejected++;}
+try{new Font(win);}catch(error){rejected++;failures.add(error.message);}
+try{new Font(%[__id:owner.__id]);}catch(error){rejected++;failures.add(error.message);}
 `,
       )
       try {
         assert.equal(await session.evaluate('rejected'), '5')
+        assert.equal(await session.evaluate('failures.join(",")'), 'font:missing,font:layer,font:layer')
         assert.equal(session.inspectOwnership().layerSources, 1)
         assert.equal(session.inspectOwnership().fontSources, 0)
       } finally {

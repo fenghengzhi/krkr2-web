@@ -14,9 +14,9 @@ const directory = resolve('.generated/wasm'),
   { default: factory } = await import(pathToFileURL(resolve(directory, assets.mjs.file)).href) as { default: ModuleFactory }
 
 test('older kernels without either optional Font metric export retain the existing script wrapper and shut down normally', { timeout: 60000 }, async () => {
-  assert.equal(manifest.capabilities?.nativeFontMetrics, 1)
-  for (const omitted of ['_krkr_font_metrics_version', '_krkr_value_set_font_metric_method'] as const) {
-    let calls = 0
+  assert.equal(manifest.capabilities?.nativeFontMetrics, 2)
+  for (const omitted of ['_krkr_font_metrics_version', '_krkr_value_set_font_metric_method', 'v1'] as const) {
+    let calls = 0, bindings = 0
     const { session } = await headless({ 'startup.tjs': String.raw`
 var w=new Window(),a=new Layer(w,null),font=a.font;font.height=24;
 font.getTextWidth("A");var oldHeight=font.getTextHeight("");
@@ -24,9 +24,13 @@ var usedWidth=font.getTextWidth("A");
 ` }, {
       createRuntime: (handler, control, options) => TjsWasmRuntime.create(async (config) => {
         const module = await factory(config)
-        assert(Reflect.deleteProperty(module, omitted))
+        if (omitted === 'v1') assert(Reflect.set(module, '_krkr_font_metrics_version', () => 1))
+        else assert(Reflect.deleteProperty(module, omitted))
         return module
-      }, handler, { ...options, control, wasmBinary }),
+      }, (operation, args, context) => {
+        if (operation === 'Font.method') bindings++
+        return handler(operation, args, context)
+      }, { ...options, control, wasmBinary }),
       graphics: {
         decode: async () => { throw new Error('Unexpected image decode') },
         text: () => { throw new Error('Unexpected text draw') },
@@ -37,6 +41,7 @@ var usedWidth=font.getTextWidth("A");
     const failures: unknown[] = []
     try {
       await session.start()
+      assert.equal(bindings, omitted === 'v1' ? 6 : 0)
       assert.equal(await session.evaluate('oldHeight+"|"+usedWidth'), '24|7', omitted)
       assert(calls > 0, 'The explicitly selected legacy wrapper still performs measurements')
     } catch (error) { failures.push(error) }

@@ -6,6 +6,8 @@
 
 当前已跑通真实 TJS 脚本、异步资源读取、XP3/ZIP、图层/像素、浏览器文字、KAGParser、输入/焦点/模态、计时调度、菜单、Wave/MIDI 声音和 MP4 视频。图形部分包含 26 种像素运算、子树透明度、三种内置转场、截图/缩放/仿射、BMP/PNG/TLG 存档与图像缓存；原有 KAG 已跑通对话/选择、历史记录、转场、缩略图保存和刷新读档。**完整图形与系统 API、流式媒体、旧视频编码及商业游戏兼容仍未完成。** 详细行为与限制见 [当前兼容范围](docs/compatibility/current.md)。
 
+第 322 批让对话图层保持各自的字体设置，并修正副歌恰好在音频块末尾循环时的播放位置。待托管验证。[322 字体与音乐](docs/decisions/322-dialogue-fonts-and-chorus-cursor.md)
+
 第 321 批让游戏在连续调用 `Window.update()` 时逐次等待网页画布接收画面，等待有时限。待托管验证。[321 窗口刷新](docs/decisions/321-explicit-window-pictures.md)
 
 第 320 批将 `Debug` 接入 TJS 原生类，支持构造、静态成员和游戏调用处的错误记录。待托管验证。[320 日志与脚本](docs/decisions/320-native-debug-and-input-coverage.md)

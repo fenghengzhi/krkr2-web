@@ -9,6 +9,7 @@ import {
 } from '../script/runtime.ts'
 import { layerLimit, LayerTree } from './layers.ts'
 import type { WindowRecord, WindowService } from './windows.ts'
+import { TvpError } from '../system/tvp-error.ts'
 
 // Names printed by the stock diagnostics differ from TJS constants for
 // Photoshop modes and for the ltCoverRect / ltTransparent aliases.
@@ -43,6 +44,7 @@ export class LayerService {
   private managers = new Map<number, WindowRecord>()
   private nextFont = 1
   private cleanup?: ScriptObject
+  private builtinFont?: ScriptObject
   constructor(
     private readonly objects: ScriptRuntime,
     private readonly tree: LayerTree,
@@ -59,9 +61,16 @@ export class LayerService {
   get fontCount(): number {
     return this.fonts.size
   }
-  bind(cleanup: ScriptObject): void {
+  bind(cleanup: ScriptObject, fontClass: ScriptObject): void {
     if (this.cleanup) throw new Error('Layer cleanup is already bound')
     this.cleanup = this.objects.retain(cleanup)
+    // TVPCreateFontObject uses a private class holder. A game may use the
+    // global name Font for a different class before the first Layer.font read.
+    this.builtinFont = this.objects.retain(fontClass)
+  }
+  fontClass(): ScriptObject {
+    if (!this.builtinFont) throw new Error('Layer Font class is not bound')
+    return this.builtinFont
   }
   get(id: number): LayerRecord {
     const layer = this.records.get(id)
@@ -203,7 +212,10 @@ export class LayerService {
   }
   bindFont(owner: ScriptObject, layerValue: ScriptValue): void {
     if (this.objects.nativeLifetimeIdentifier(owner, 'Font.invalidate') !== undefined) return
-    const layer = this.cast(layerValue),
+    const layerId = isScriptObject(layerValue)
+      ? this.objects.nativeLifetimeIdentifier(layerValue, 'Layer.invalidate') : undefined
+    if (layerId === undefined) throw new TvpError('TVPSpecifyLayer')
+    const layer = this.get(layerId),
       id = this.nextFont++
     const weak = this.objects.observe(owner, () => this.finishFont(id))
     try {
@@ -237,6 +249,8 @@ export class LayerService {
     for (const id of this.fonts.keys()) this.finishFont(id)
     if (this.cleanup) this.objects.release(this.cleanup)
     this.cleanup = undefined
+    if (this.builtinFont) this.objects.release(this.builtinFont)
+    this.builtinFont = undefined
     this.managers.clear()
   }
 }

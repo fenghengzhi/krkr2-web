@@ -126,7 +126,7 @@ import { windowClass } from './tvp/window.ts'
 import { drawDeviceClass } from './tvp/draw-device.ts'
 import { DrawDevices } from './scene/draw-devices.ts'
 import { layerClass } from './tvp/layer.ts'
-import { fontClass, fontMetricMethods } from './tvp/font.ts'
+import { fontClass, fontMethods, fontMetricMethods } from './tvp/font.ts'
 import { transitionBridge } from './tvp/transitions.ts'
 import { rectClass } from './tvp/rect.ts'
 import { fontSpec, fontSignature, DEFAULT_LAYER_FONT_FACE } from './graphics/font.ts'
@@ -1339,7 +1339,7 @@ export class EngineSession {
       await installBinding(modalBridge, 'krkr2-web/modal.tjs')
       await installBinding(padClass, 'krkr2-web/pad.tjs')
       await installBinding(transitionBridge, 'krkr2-web/transitions.tjs')
-      await installBinding(fontClass(this.runtime.nativeFontMetrics === true), 'krkr2-web/font.tjs')
+      await installBinding(fontClass(this.runtime.fontMethodVersion), 'krkr2-web/font.tjs')
       await installBinding(layerClass(this.runtime.nativeLayerPixels === true), 'krkr2-web/layer.tjs')
       await installBinding(rectClass, 'krkr2-web/rect.tjs')
       await installBinding(soundClasses, 'krkr2-web/sound.tjs')
@@ -5868,8 +5868,11 @@ export class EngineSession {
         break
       }
       case 'Layer.bindLifetime':
-        if (!isScriptObject(args[0])) throw new Error('Expected Layer cleanup')
-        this.layerObjects!.bind(args[0])
+        if (!isScriptObject(args[0]) || !isScriptObject(args[1])) throw new Error('Expected Layer cleanup and Font class')
+        this.layerObjects!.bind(args[0], args[1])
+        break
+      case 'Layer.fontClass':
+        value = this.layerObjects!.fontClass()
         break
       case 'Layer.invalidate':
         if (!isScriptObject(args[1])) throw new Error('Expected native Layer owner')
@@ -5892,9 +5895,12 @@ export class EngineSession {
       case 'Layer.abort':
         this.layerObjects!.abort(number(0))
         break
-      case 'Layer.state':
-        value = this.layerObjects!.get(number(0)).state
+      case 'Layer.state': {
+        const id = isScriptObject(args[0]) ? this.runtime!.nativeLifetimeIdentifier(args[0], 'Layer.invalidate') : number(0)
+        if (id === undefined) throw new TjsError('TJSNativeClassCrash')
+        value = this.layerObjects!.get(id).state
         break
+      }
       case 'Layer.identity':
       case 'Layer.missingArguments':
       case 'Layer.source':
@@ -5930,6 +5936,7 @@ export class EngineSession {
         }
       case 'Font.bind':
         if (!isScriptObject(args[0])) throw new Error('Expected Font instance')
+        if (args.length < 2) throw new TjsError('TJSBadParamCount')
         this.layerObjects!.bindFont(args[0], args[1])
         break
       case 'Font.state':
@@ -6257,11 +6264,11 @@ export class EngineSession {
         }
         break
       }
-      case 'Font.metricMethod': {
+      case 'Font.method': {
         const name = text(0)
-        if (!(fontMetricMethods as readonly string[]).includes(name) || !isScriptObject(args[1]))
-          throw new Error('Invalid Font metric delegate')
-        value = { type: 'font-metric-method', name, callback: args[1] }
+        if (!(fontMethods as readonly string[]).includes(name) || !isScriptObject(args[1]))
+          throw new Error('Invalid Font method delegate')
+        value = { type: 'font-method', name, callback: args[1] }
         break
       }
       case 'Font.width':

@@ -718,7 +718,7 @@ bool immediateState(Vm* vm, const ttstr& name, tTJSVariant& receiver, tTJSVarian
 // Two-layer drawing operations receive script objects, never a script's
 // mutable __id member. Resolve the native slot on Object, even for a source
 // closure with a different ObjThis. The state check excludes closing layers.
-bool immediateLayerId(Vm* vm, tTJSVariant& value, tTJSVariant* result) {
+bool immediateLayerId(Vm* vm, tTJSVariant& value, tTJSVariant* result, bool returnState = false) {
     if(value.Type() != tvtObject || !canReadImmediately(vm)) return false;
     auto* owner = dynamic_cast<tTJSCustomObject*>(value.AsObjectNoAddRef());
     if(!owner || !owner->IsLifetimeValid()) return false;
@@ -729,8 +729,11 @@ bool immediateLayerId(Vm* vm, tTJSVariant& value, tTJSVariant* result) {
     const auto* layer = dynamic_cast<HostLifetime*>(instance);
     if(!layer) return false;
     const auto id = layer->Identifier(vm);
-    if(id <= 0 || id > 0x7fffffff || !dispatch_state(vm, 1, static_cast<int>(id))) return false;
+    if(id <= 0 || id > 0x7fffffff) return false;
+    const auto token = dispatch_state(vm, 1, static_cast<int>(id));
+    if(!token) return false;
     krkr_vm_check_cancellation();
+    if(returnState) return readObservedOwner(vm, token, result);
     if(result) *result = static_cast<tjs_int64>(id);
     return true;
 }
@@ -996,6 +999,10 @@ public:
             if(name == u"Layer.source") args[1]->AsObjectClosureNoAddRef();
             if(immediateLayerId(vm, *args[1], result)) return TJS_S_OK;
         }
+        // A Layer.font lookup already has its receiver. Resolve the same
+        // observed state in one pass without reading a script-owned id.
+        if(count == 2 && name == u"Layer.state" && args[1]->Type() == tvtObject &&
+            immediateLayerId(vm, *args[1], result, true)) return TJS_S_OK;
         if(count == 2 && immediateState(vm, name, *args[1], result)) return TJS_S_OK;
         if(count == 2 && name == u"Checkpoint.enter" && emptyCheckpoint(vm, name, *args[1], result))
             return TJS_S_OK;
@@ -1548,12 +1555,27 @@ public:
         return body.AsObjectClosureNoAddRef().FuncCall(0, nullptr, nullptr, result, count, args, context);
     }
 };
-class FontMetricMethod final : public tTJSNativeClassMethod, private SystemDelegate {
+// LayerIntf.cpp validates the Font receiver before arity. Only the six
+// measurements can skip their work when TJS discards the return value.
+struct FontMethodPolicy {
+    const tjs_char* name;
+    tjs_int minimum;
+    bool measurement;
+};
+constexpr FontMethodPolicy fontMethods[] = {
+    {u"getTextWidth", 1, true}, {u"getTextHeight", 1, true},
+    {u"getEscWidthX", 1, true}, {u"getEscWidthY", 1, true},
+    {u"getEscHeightX", 1, true}, {u"getEscHeightY", 1, true},
+    {u"getList", 1, false}, {u"doUserSelect", 4, false},
+    {u"mapPrerenderedFont", 1, false}, {u"unmapPrerenderedFont", 0, false},
+};
+class FontMethod final : public tTJSNativeClassMethod, private SystemDelegate {
     Vm* vm;
+    const FontMethodPolicy& policy;
     static tjs_error noOp(tTJSVariant*, tjs_int, tTJSVariant**, iTJSDispatch2*) { return TJS_S_OK; }
 public:
-    FontMetricMethod(Vm* vm, const tTJSVariant& body)
-        : tTJSNativeClassMethod(noOp), SystemDelegate(vm, body), vm(vm) {}
+    FontMethod(Vm* vm, const tTJSVariant& body, const FontMethodPolicy& policy)
+        : tTJSNativeClassMethod(noOp), SystemDelegate(vm, body), vm(vm), policy(policy) {}
     tjs_error FuncCall(tjs_uint32 flag, const tjs_char* member, tjs_uint32* hint,
         tTJSVariant* result, tjs_int count, tTJSVariant** args, iTJSDispatch2* context) override {
         if(member) return tTJSNativeClassMethod::FuncCall(flag, member, hint, result, count, args, context);
@@ -1568,8 +1590,8 @@ public:
         const auto* font = dynamic_cast<HostLifetime*>(instance);
         if(!font || font->Identifier(vm) <= 0) return TJS_E_NATIVECLASSCRASH;
         if(result) result->Clear();
-        if(count < 1) return TJS_E_BADPARAMCOUNT;
-        if(!result) return TJS_S_OK;
+        if(count < policy.minimum) return TJS_E_BADPARAMCOUNT;
+        if(!result && policy.measurement) return TJS_S_OK;
         krkr::ExecutionFrame delegation(2);
         return body.AsObjectClosureNoAddRef().FuncCall(0, nullptr, nullptr, result, count, args, context);
     }
@@ -2441,7 +2463,7 @@ API int krkr_random_source_version() { return 1; }
 API int krkr_native_messages_version() { return 4; }
 API int krkr_native_midi_version() { return 1; }
 API int krkr_window_input_version() { return 1; }
-API int krkr_font_metrics_version() { return 1; }
+API int krkr_font_metrics_version() { return 2; }
 API int krkr_layer_pixels_version() { return 1; }
 API int krkr_native_debug_version() { return 1; }
 // No VM entry, release drain or CleanupErrors scope: this may be called by a
@@ -2662,21 +2684,18 @@ static const tTJSVariant* systemBindingBody(Vm* vm, unsigned handle, bool proper
     if(property ? type != ctProperty : type != ctFunction && type != ctExprFunction) return nullptr;
     return &found->second;
 }
-// Original Font methods validate arity, then only convert the text and enter
-// GetTextSize if the caller supplied a result. Reuse the established delegate
-// owner and entry policy; the TJS body still handles normal Layer/font work.
+// Version 2 keeps the original export for the six metrics and also binds
+// selection, enumeration and prerendered font mapping.
 API int krkr_value_set_font_metric_method(Vm* vm, tTJSVariant* value,
     const tjs_char* member, unsigned handle) {
     if(shuttingDown || !vm || !value || !member) return 0;
-    constexpr const tjs_char* names[] = {u"getTextWidth", u"getTextHeight",
-        u"getEscWidthX", u"getEscWidthY", u"getEscHeightX", u"getEscHeightY"};
-    bool supported = false;
-    for(const auto* name : names) if(!TJS_strcmp(member, name)) supported = true;
-    if(!supported) return 0;
+    const FontMethodPolicy* policy = nullptr;
+    for(const auto& entry : fontMethods) if(!TJS_strcmp(member, entry.name)) { policy = &entry; break; }
+    if(!policy) return 0;
     const auto* body = systemBindingBody(vm, handle, false);
     if(!body) return 0;
     try {
-        krkr::NativeOwner<FontMetricMethod> method(new FontMetricMethod(vm, *body));
+        krkr::NativeOwner<FontMethod> method(new FontMethod(vm, *body, *policy));
         *value = tTJSVariant(method.get());
         return 1;
     } catch(...) { return 0; }

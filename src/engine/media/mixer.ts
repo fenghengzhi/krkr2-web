@@ -776,7 +776,7 @@ export class AudioMixer {
     voice.linkDirty = true
     return true
   }
-  private prepareSample(voice: Voice): boolean {
+  private prepareSample(voice: Voice, linksOnly = false): boolean {
     const asset = voice.asset!,
       settings = voice.settings
     let visited: Set<number> | undefined
@@ -789,6 +789,9 @@ export class AudioMixer {
         this.moveCursor(voice, link.to + overshoot)
         continue
       }
+      // At the end of an output frame the playhead can already belong to
+      // the next segment, but its first sample has not sounded yet.
+      if (linksOnly) return true
       if (settings.position >= asset.sampleCount) {
         // A MIDI ProgramChange on the same tick as EOT still reaches the
         // device. Settle only this score's due messages, without rendering an
@@ -920,15 +923,25 @@ export class AudioMixer {
     // Visit source boundaries before skipping over them during resampling.
     // Otherwise short loops and flag-changing labels vanish at high rates.
     for (let guard = 0; remaining > 1e-9 && guard < 4096; guard++) {
+      const link = this.link(voice)
       const boundary = Math.min(
-        this.link(voice)?.from ?? asset.sampleCount,
+        link?.from ?? asset.sampleCount,
         asset.loops.labels[voice.labelIndex]?.position ?? asset.sampleCount,
         asset.sampleCount,
       )
       const step = Math.min(remaining, Math.max(0, boundary - settings.position))
       settings.position += step
       remaining -= step
-      if (remaining <= 1e-9) return !preflight || (this.streamReady(voice) && ready)
+      if (remaining <= 1e-9) {
+        if (preflight) return this.streamReady(voice) && ready
+        // WaveSegmentQueue maps [start,end) to its source. A render quantum
+        // ending exactly on a hard SLI cut must not expose the abandoned tail
+        // to inspect/pause. Leave labels and ordinary EOF to prepareSample
+        // when the next sample is actually requested.
+        if (voice.kind === 'wave' && link && settings.position === link.from)
+          return this.prepareSample(voice, true)
+        return true
+      }
       if (!this.prepareSample(voice)) return ready
       // A miss cannot stop control preflight: later jumps may exceed the
       // entire cache even when the four pending request slots are already full.

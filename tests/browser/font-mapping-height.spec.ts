@@ -3,16 +3,20 @@ import { fontMappingHeightFiles, fontMappingHeightSource, fontMappingHeightMisma
 import { launchWindowAttention } from '../helpers/web-window-attention.ts'
 import { pointerPixel } from '../helpers/pointer-pixel.ts'
 import { canvasPixels } from '../helpers/canvas-pixels.ts'
+import { evaluate } from '../helpers/browser-expression.ts'
 
 for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
   test(`${backend}/${binary ? 'bytecode' : 'source'}: player switches independent default and normalized subtitle mappings`, async ({ page }, info) => {
     test.setTimeout(90000)
     const files = fontMappingHeightFiles(), game = await launchWindowAttention(page, backend, binary,
-      fontMappingHeightSource + '\nsignedFontMenu();',
+      // The compiled chapter reserves the global Font name before it
+      // creates either panel. Phase two destroys and rebuilds a text Layer.
+      fontMappingHeightSource + (binary ? '\nglobal.Font=null;' : '') + '\nsignedFontMenu();',
       Object.entries(files).map(([name, bytes]) => ({ name, mimeType: 'application/octet-stream', buffer: Buffer.from(bytes) }))),
       canvas = game.surface('Signed subtitle mappings').locator('canvas[data-window-id]'),
       failures: unknown[] = [], observations: unknown[] = []
     try {
+      if (binary) await evaluate(page, 'int(global.Font===null)', '1')
       for (let phase = 0; phase < 3; phase++) {
         if (phase) { const point = await pointerPixel(canvas, 160, 120); await page.mouse.click(point.x, point.y) }
         await expect(page.getByText(`signed-font-phase:${phase}:${phase === 1 ? 12 : -12}:${phase === 1 ? 106 : 74}:106`, { exact: true })).toBeVisible()

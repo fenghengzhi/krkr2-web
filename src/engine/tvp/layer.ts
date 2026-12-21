@@ -40,7 +40,7 @@ function __krkrLayerInvalidate(owner,id,state) {
   }
   __host("Layer.finish",id);
 }
-__host("Layer.bindLifetime",__krkrLayerInvalidate);
+__host("Layer.bindLifetime",__krkrLayerInvalidate,Font incontextof null);
 class Layer {
   var __id;
   function Layer(window,parent) {
@@ -50,7 +50,7 @@ class Layer {
   }
   function finalize() {}
   function __syncTree() {}
-  property __fontData {getter(){return __host("Layer.state",__id).fontData;}}
+  property __fontData {getter(){return global.__host("Layer.state",this).fontData;}}
   function __transitionTick(token){
     var clock=__host("Transition.callback",token);
     if(clock!==void)__host("Transition.tick",token,__host("Transition.clockValue",clock));
@@ -260,8 +260,11 @@ class Layer {
     .join('\n')}
   property window { getter(){return __host("Layer.relation",__id,"window");} }
   property font { getter(){
-    var state=__host("Layer.state",__id);
-    if(state.font===null)state.font=new Font(this);
+    var state=global.__host("Layer.state",this);
+    if(state.font===null){
+      var builtin=global.__host("Layer.fontClass");
+      state.font=new builtin(this);
+    }
     return state.font;
   } }
   property parent {
