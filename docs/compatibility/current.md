@@ -1,5 +1,7 @@
 # 当前实现范围
 
+第 323 批让图层操作按实际接收对象执行，补充焦点清除、参数错误与局部刷新边界的原版对照。待托管验证。[323 行为和限制](../decisions/323-layer-controls-and-audio-capture.md)
+
 第 322 批补齐字体列表、选择和预渲染映射四个方法的接收对象与参数检查。Wave 播至明确跳转点时先更新位置，实际取样时再触发标签。待托管验证。[322 行为和限制](../decisions/322-dialogue-fonts-and-chorus-cursor.md)
 
 第 321 批按显式刷新的最终提交结果确认各可见窗口，递归调用沿用原队列，大窗口只比较采样点。待托管验证。[321 窗口行为和限制](../decisions/321-explicit-window-pictures.md)

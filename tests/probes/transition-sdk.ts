@@ -7,6 +7,7 @@ import { layerGammaCases, layerGammaExpected, layerGammaSource } from '../helper
 import { layerTransferCases, layerTransferSource } from '../helpers/layer-transfers.ts'
 import { layerPixelCases, layerPixelSource } from '../helpers/layer-pixels.ts'
 import { layerHitCases, layerHitSource } from '../helpers/layer-hit.ts'
+import { layerControlCases, layerControlSource } from '../helpers/layer-controls.ts'
 import { layerOrderCases, layerOrderSource } from '../helpers/layer-order.ts'
 import { layerJournal, layerJournalIds, layerObservation } from '../helpers/layer-journal.ts'
 import { thumbnailStretchCases, thumbnailStretchSource } from '../helpers/thumbnail-stretch.ts'
@@ -42,7 +43,7 @@ const cases = [...transitionOptionCases, ...layerGammaCases.map((row) => ({ id: 
   ...mappedTextCases.map((row) => ({ id: row.id, expected: mappedTextExpected(row) })), ...fontMappingHeightCases, ...layerFocusCases, ...layerColorOpacityCases, ...windowOptionCases,
   ...imageAdaptiveCases.map((row) => ({ id: row.id, expected: imageAdaptiveExpected(row) })), ...transitionEventCases, ...layerTransferCases,
   ...videoArgumentCases, ...titleCases, ...classContextCases, ...nativeDebugCases, ...layerPixelCases, ...layerHitCases,
-  ...fontMethodCases]
+  ...fontMethodCases, ...layerControlCases]
 const save = (name: string, data: unknown) => writeFileSync(resolve(output, name), JSON.stringify(data, null, 2) + '\n')
 const observeLayer = ({ id }: { id: string }) =>
   `try{record("${id}|"+${layerObservation(id)});}catch(e){record("${id}|error:"+e.message);}`
@@ -131,6 +132,9 @@ if (process.argv[2] === 'prepare') {
     fontMethodSource,
     ...fontMethodCases.map(({ id }) =>
       `try{record("${id}|"+chapterFontObserve("${id}"));}catch(e){record("${id}|error:"+e.message);}`),
+    layerControlSource,
+    ...layerControlCases.map(({ id }) =>
+      `try{record("${id}|"+chapterControlObserve("${id}"));}catch(e){record("${id}|error:"+e.message);}`),
     'record("done");System.exit();',
   ].join('\n'), 'utf16le')
   writeFileSync(resolve(game, 'startup.tjs'), startup)
@@ -157,6 +161,8 @@ if (process.argv[2] === 'prepare') {
     titleHelperSha256: sha(readFileSync('tests/helpers/title-shadow.ts')),
     classContextHelperSha256: sha(readFileSync('tests/helpers/native-class-context.ts')),
     fontMappingHeightHelperSha256: sha(readFileSync('tests/helpers/font-mapping-height.ts')),
+    fontMethodHelperSha256: sha(readFileSync('tests/helpers/font-methods.ts')),
+    layerControlHelperSha256: sha(readFileSync('tests/helpers/layer-controls.ts')),
     layerFocusHelperSha256: sha(readFileSync('tests/helpers/layer-focus-result.ts')),
     colorOpacityHelperSha256: sha(readFileSync('tests/helpers/layer-color-opacity.ts')),
     windowOptionHelperSha256: sha(readFileSync('tests/helpers/window-option-booleans.ts')),
@@ -204,6 +210,8 @@ if (process.argv[2] === 'prepare') {
     [resolve('tests/helpers/title-shadow.ts'), manifest?.titleHelperSha256],
     [resolve('tests/helpers/native-class-context.ts'), manifest?.classContextHelperSha256],
     [resolve('tests/helpers/font-mapping-height.ts'), manifest?.fontMappingHeightHelperSha256],
+    [resolve('tests/helpers/font-methods.ts'), manifest?.fontMethodHelperSha256],
+    [resolve('tests/helpers/layer-controls.ts'), manifest?.layerControlHelperSha256],
     [resolve('tests/helpers/layer-focus-result.ts'), manifest?.layerFocusHelperSha256],
     [resolve('tests/helpers/layer-color-opacity.ts'), manifest?.colorOpacityHelperSha256],
     [resolve('tests/helpers/window-option-booleans.ts'), manifest?.windowOptionHelperSha256],
@@ -291,6 +299,8 @@ if (process.argv[2] === 'prepare') {
       matched: results.filter(row => row.id.startsWith('debug-native-') && row.matched).length },
     fontMethods: { planned: fontMethodCases.length,
       matched: results.filter(row => row.id.startsWith('font-method-') && row.matched).length },
+    layerControls: { planned: layerControlCases.length,
+      matched: results.filter(row => layerControlCases.some(({ id }) => id === row.id) && row.matched).length },
     fontMappingHeight: { planned: fontMappingHeightCases.length,
       matched: results.filter((row) => fontMappingHeightCases.some(({ id }) => id === row.id) && row.matched).length },
     focusResults: { planned: layerFocusCases.length,

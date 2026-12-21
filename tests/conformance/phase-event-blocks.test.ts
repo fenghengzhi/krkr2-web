@@ -111,3 +111,39 @@ test('reject missing message definitions, invented repetitions and invalid times
   journal.receive(0, JSON.stringify(pairs), messages)
   assert.deepEqual(journal.complete(capture(0, 0, 256, 256)).events, rows(0, 256))
 })
+
+test('packed recording preserves both Float32 planes and the original mixer barrier', async () => {
+  const { endCaptureInPage } = await import('../helpers/phase-capture-page.ts')
+  const { unpackPhaseAudio } = await import('../helpers/phase-pcm.ts')
+  const frames = 12000
+  const left = Array.from(Float32Array.from({ length: frames }, (_, i) => Math.sin(i * .17)))
+  left.splice(0, 7, -0, 0, Number.NaN, -Infinity, Infinity, 2 ** -149, Math.fround(.00003))
+  const right = [...left].reverse()
+  const record: CapturedPhaseAudio = { ...capture(0, 1, 3, 0), channels: [left, right],
+    startFrame: 101248, endFrame: 113248, sampleRate: 48000, completedAt: 2.36, barrierAt: 2.362,
+    bulkTransfer: { materializeStartedAt: 2.362, materializeFinishedAt: 2.366 } }
+  const pending: { pending?: Promise<CapturedPhaseAudio>; context: { currentTime: number } } =
+    { pending: Promise.resolve(record), context: { currentTime: 2.37 } }
+  const key = '__phaseCapture', previous = Object.getOwnPropertyDescriptor(globalThis, key)
+  try {
+    Reflect.set(globalThis, key, pending)
+    const packet = await endCaptureInPage(true)
+    assert.equal(pending.pending, undefined)
+    assert(!('channels' in packet))
+    assert.equal(packet.frames, frames)
+    assert.equal(packet.float32le.length, 2)
+    assert.equal(packet.float32le[0]!.length, 64000)
+    const restored = unpackPhaseAudio(packet, 9200)
+    assert.deepEqual(restored, { ...record, bulkTransfer: { ...record.bulkTransfer,
+      returnReadyAt: 2.37, pcmBytes: 96000, evaluateMs: 9200 } })
+    assert.throws(() => unpackPhaseAudio({ ...packet, frames: frames + 1 }, 0), /plane/)
+    assert.throws(() => unpackPhaseAudio({ ...packet, float32le: packet.float32le.slice(1) }, 0), /dimensions/)
+    assert.throws(() => unpackPhaseAudio({ ...packet,
+      float32le: ['!' + packet.float32le[0]!.slice(1), packet.float32le[1]!] }, 0), /plane/)
+    pending.pending = Promise.resolve(record)
+    assert.deepEqual((await endCaptureInPage()).channels, [left, right])
+  } finally {
+    if (previous) Object.defineProperty(globalThis, key, previous)
+    else Reflect.deleteProperty(globalThis, key)
+  }
+})

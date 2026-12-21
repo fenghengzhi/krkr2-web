@@ -2,6 +2,8 @@
 
 本项目的测试和可执行验证探测统一在 GitHub 托管 runner 上运行。本地只进行开发与代码检查，不运行 Node 测试、Playwright、专项探测或 `npm run check`，也不使用本机 self-hosted runner。
 
+第 323 批增加双窗口菜单与重绘检查，改用分声道打包方式传递 Playwright 录音，继续逐样本和逐标签核对。待托管验证。[323 验证记录](decisions/323-layer-controls-and-audio-capture.md)
+
 第 322 批对照原版的字体方法，在重建字幕图层时检查两套字形，并逐块核对两轮副歌的源位置。待托管验证。[322 验证记录](decisions/322-dialogue-fonts-and-chorus-cursor.md)
 
 第 321 批在一次点击内逐像素检查连续两帧，分开记录原版 KAG 图层、画布和截图。系统 WKWebView 的 Swift 程序在工作进程内共享。待托管验证。[321 验证记录](decisions/321-explicit-window-pictures.md)

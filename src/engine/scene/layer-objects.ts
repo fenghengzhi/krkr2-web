@@ -88,9 +88,9 @@ export class LayerService {
     if (layer && !layer.closing && !layer.finished) return layer.state
   }
   cast(value: ScriptValue): LayerRecord {
-    if (!isScriptObject(value)) throw new Error('Expected a Layer instance')
+    if (!isScriptObject(value)) throw new TvpError('TVPSpecifyLayer')
     const id = this.objects.nativeLifetimeIdentifier(value, 'Layer.invalidate')
-    if (id === undefined) throw new Error('Expected a Layer instance')
+    if (id === undefined) throw new TvpError('TVPSpecifyLayer')
     return this.get(id)
   }
   owner(id: number): ScriptWeakObject | undefined {
@@ -111,9 +111,9 @@ export class LayerService {
   ): number {
     const existing = this.objects.nativeLifetimeIdentifier(owner, 'Layer.invalidate')
     if (existing !== undefined) return existing
-    if (!isScriptObject(windowValue)) throw new Error('Expected a Window instance')
+    if (!isScriptObject(windowValue)) throw new TvpError('TVPSpecifyWindow')
     const windowId = this.objects.nativeLifetimeIdentifier(windowValue, 'Window.invalidate')
-    if (windowId === undefined) throw new Error('Expected a Window instance')
+    if (windowId === undefined) throw new TvpError('TVPSpecifyWindow')
     const actionWindow = this.windows.get(windowId)
     if (actionWindow.finished || actionWindow.closing)
       throw new Error('Window has been invalidated')
@@ -212,10 +212,7 @@ export class LayerService {
   }
   bindFont(owner: ScriptObject, layerValue: ScriptValue): void {
     if (this.objects.nativeLifetimeIdentifier(owner, 'Font.invalidate') !== undefined) return
-    const layerId = isScriptObject(layerValue)
-      ? this.objects.nativeLifetimeIdentifier(layerValue, 'Layer.invalidate') : undefined
-    if (layerId === undefined) throw new TvpError('TVPSpecifyLayer')
-    const layer = this.get(layerId),
+    const layer = this.cast(layerValue),
       id = this.nextFont++
     const weak = this.objects.observe(owner, () => this.finishFont(id))
     try {

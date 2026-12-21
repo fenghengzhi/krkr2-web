@@ -76,12 +76,16 @@ class BooleanChoice extends Layer {
  function onClick(x,y){global.layerInputChoose(name);}
  function onKeyDown(key,shift){if(key==13 && !shift)global.layerInputChoose(name);else super.onKeyDown(key,shift);}
 }
-function layerInputMenu(){
+function layerInputMenu(swapIds=false){
  global.layerInputWindow=new Window();layerInputWindow.caption="Selectable choices";layerInputWindow.setInnerSize(240,120);
  global.layerInputRoot=new Layer(layerInputWindow,null);layerInputWindow.add(layerInputRoot);
  layerInputRoot.type=ltOpaque;layerInputRoot.holdAlpha=false;layerInputRoot.setSize(240,120);layerInputRoot.fillRect(0,0,240,120,0xff101820);
  global.layerInputLeft=new BooleanChoice(layerInputWindow,layerInputRoot,"left",0,0xff204060);layerInputWindow.add(layerInputLeft);
  global.layerInputRight=new BooleanChoice(layerInputWindow,layerInputRoot,"right",120,0xff604020);layerInputWindow.add(layerInputRight);
+ if(swapIds){
+  var saved=layerInputLeft.__id;
+  layerInputLeft.__id=layerInputRight.__id;layerInputRight.__id=saved;
+ }
  layerInputLeft.visible=0.5;layerInputLeft.enabled=-0.5;layerInputLeft.focusable=0.5;layerInputLeft.joinFocusChain=-0.5;
  layerInputRight.visible=%[];layerInputRight.enabled=[];layerInputRight.focusable=<%00%>;layerInputRight.joinFocusChain="0.5";
  layerInputWindow.visible=true;layerInputLeft.focus();layerInputWindow.update();

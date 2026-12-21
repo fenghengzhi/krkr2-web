@@ -10,7 +10,7 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
   test(`${backend}/${binary ? 'bytecode' : 'source'}: real clicks and Tab follow native boolean choice visibility and enabled state`, async ({ page }, info) => {
     test.setTimeout(90000)
     const failures: unknown[] = [], observations: unknown[] = [], flagReads: unknown[] = [],
-      game = await launchWindowAttention(page, backend, binary, layerInputBooleanSource + '\nlayerInputMenu();'),
+      game = await launchWindowAttention(page, backend, binary, layerInputBooleanSource + `\nlayerInputMenu(${binary});`),
       surface = game.surface('Selectable choices'), canvas = surface.locator('canvas[data-window-id]')
     let captured: Awaited<ReturnType<typeof canvasPixels>> | undefined
     try {

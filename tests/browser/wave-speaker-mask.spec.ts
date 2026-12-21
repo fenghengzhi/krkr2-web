@@ -105,7 +105,7 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
             if (amplitude) expect(Math.abs(metrics[channel]!.spectrum.peakHz - 1000)).toBeLessThanOrEqual(2)
           }
           if (entry.stereo[0] === entry.stereo[1]) expect(output.channels[0]).toEqual(output.channels[1])
-          observations.push({ label, before, after, metrics })
+          observations.push({ label, before, after, metrics, transfer: output.bulkTransfer })
           return output
         }
         if (entry.stereo[0] === 0 && entry.stereo[1] === 0) await silence(entry.name)

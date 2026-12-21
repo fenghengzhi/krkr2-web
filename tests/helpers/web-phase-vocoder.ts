@@ -2,9 +2,10 @@ import { expect, type Frame, type Page, type TestInfo } from '@playwright/test'
 import { readFile } from 'node:fs/promises'
 import { createHash } from 'node:crypto'
 import { installEventWriter, PhaseEventBlocks } from './phase-event-blocks.ts'
+import { unpackPhaseAudio } from './phase-pcm.ts'
 import type { AudioResult, MixerCommand } from '../../src/engine/ports/audio.ts'
 import { observeMixerInPage, openCaptureInPage, captureModule, confirmVoiceClosedInPage, readPositionInPage,
-  beginCaptureInPage, endCaptureInPage, closeCaptureInPage, type PhaseWindow, type CapturedPhaseAudio } from './phase-capture-page.ts'
+  beginCaptureInPage, endCaptureInPage, closeCaptureInPage, type PhaseWindow, type CapturedPhaseAudio, type PackedPhaseAudio } from './phase-capture-page.ts'
 export type { CapturedPhaseAudio } from './phase-capture-page.ts'
 
 export interface PhaseFilter {
@@ -162,7 +163,9 @@ export async function beginPhaseCapture(
   await page.evaluate(beginCaptureInPage, { seconds, options })
 }
 export async function endPhaseCapture(page: Page | Frame): Promise<CapturedPhaseAudio> {
-  return page.evaluate(endCaptureInPage)
+  const started = performance.now()
+  const packed = await page.evaluate<PackedPhaseAudio, true>(endCaptureInPage, true)
+  return unpackPhaseAudio(packed, performance.now() - started)
 }
 export async function closePhaseCapture(page: Page | Frame) {
   await page.evaluate(closeCaptureInPage)

@@ -21,7 +21,7 @@ for (const binary of [false, true])
       await session.start()
       for (const { id, expected } of layerInputBooleanCases)
         assert.equal(await session.evaluate(`layerInputBooleanObserve(${JSON.stringify(id)})`), expected, id)
-      await session.evaluate('layerInputMenu()')
+      await session.evaluate(`layerInputMenu(${binary})`)
       await selectSoftwareFrame(session, 'layerInputWindow')
       const windowId = Number(await session.evaluate('layerInputWindow.__windowId'))
       const check = async (state: string, phase: number) => {

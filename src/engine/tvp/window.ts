@@ -200,7 +200,10 @@ class Window {
         }]);}`,
     )
     .join('\n')}
-  property focusedLayer {getter(){return __host("Input.get",0,"focusedLayer",__windowId);}setter(layer){__host("Input.focus",layer===null?0:layer.__id,1,__windowId);}}
+  property focusedLayer {
+    getter(){return global.__host("Input.get",0,"focusedLayer",__windowId);}
+    setter(layer){global.__host("Input.focus",layer===null || layer===void ? 0 : global.__host("Layer.source",layer),1,__windowId);}
+  }
   property currentModalLayer {getter(){return __host("Input.get",0,"currentModalLayer",__windowId);}}
   // TJS class properties are callable on the class and inherited by instances.
   // This query deliberately does not depend on an instance or __windowId.

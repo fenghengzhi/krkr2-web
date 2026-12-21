@@ -5860,6 +5860,8 @@ export class EngineSession {
           },
         })
       }
+      case 'Layer.missingConstructorArguments':
+        throw new TjsError('TJSBadParamCount')
       case 'Layer.create': {
         if (!isScriptObject(args[0]) || !isScriptObject(args[3]))
           throw new Error('Expected Layer instance and native state')
@@ -6016,7 +6018,7 @@ export class EngineSession {
           // These setters normally return through the Input pump, bypassing
           // the host switch tail. Commit primary sizing/scroll before that
           // pump rechecks hover or the calling TJS reads its cursor position.
-          try { this.layers.set(id, text(1), number(2)) }
+          try { this.layers.set(id, text(1), clipInteger(2)) }
           finally {
             // An empty image request may already have shrunk the display
             // rectangle before throwing, while the image property is unchanged.
@@ -6039,13 +6041,7 @@ export class EngineSession {
             this.layers.set(
               number(0),
               text(1),
-              typeof args[2] === 'string'
-                ? text(2)
-                : text(1).startsWith('clip') ||
-                    text(1) === 'attentionLeft' ||
-                    text(1) === 'attentionTop'
-                  ? clipInteger(2)
-                  : number(2),
+              typeof args[2] === 'string' ? text(2) : clipInteger(2),
             )
             if (['attentionLeft', 'attentionTop', 'useAttention'].includes(text(1)))
               this.inputControllers.forLayer(number(0)).attentionChanged(number(0))
@@ -6097,7 +6093,7 @@ export class EngineSession {
       case 'Layer.resize':
       case 'Layer.resizeToImage': {
         const fitImage = operation === 'Layer.resizeToImage',
-          id = fitImage ? this.layerObjects!.cast(args[0]).id : number(0), layer = this.layers.get(id),
+          id = number(0), layer = this.layers.get(id),
           bitmap = fitImage ? this.layers.bitmap(id) : undefined,
           width = bitmap?.width ?? clipInteger(1), height = bitmap?.height ?? clipInteger(2),
           changed = layer.width !== width || layer.height !== height, previousWindow = this.layerWindow(id)
@@ -6237,8 +6233,8 @@ export class EngineSession {
         this.layers.bitmap(id).adjustGamma(
           [0, 1, 2].map((channel) => ({
             gamma: number(1 + channel * 3),
-            floor: number(2 + channel * 3),
-            ceil: number(3 + channel * 3),
+            floor: clipInteger(2 + channel * 3),
+            ceil: clipInteger(3 + channel * 3),
           })),
           this.layers.face(id) === 4,
         )
@@ -6624,11 +6620,11 @@ export class EngineSession {
         break
       case 'Layer.convertType': {
         const id = number(0),
-          from = number(1),
+          from = clipInteger(1),
           face = this.layers.face(id),
           layer = this.layers.get(id)
         if (!((from === 0 && face === 4) || (from === 4 && face === 0)))
-          throw new Error('convertType requires dfAlpha to dfAddAlpha, or dfAddAlpha to dfAlpha')
+          throw new TvpError('TVPCannotConvertLayerTypeUsingGivenDirection')
         layer.bitmap?.convert(face === 4)
         layer.imageModified = true
         this.invalidateLayer(number(0))
@@ -6644,7 +6640,7 @@ export class EngineSession {
           bitmap = this.layers.bitmap(id),
           clip = { ...bitmap.clip }
         const result = await this.finishGraphics(
-          boxBlur(bitmap.readPixels, clip, number(1), number(2), this.layers.face(id) === 0),
+          boxBlur(bitmap.readPixels, clip, clipInteger(1), clipInteger(2), this.layers.face(id) === 0),
         )
         this.control.check()
         if (result) {
@@ -6706,7 +6702,7 @@ export class EngineSession {
         const id = number(0),
           region =
             args.length > 1
-              ? { x: number(1), y: number(2), width: number(3), height: number(4) }
+              ? { x: clipInteger(1), y: clipInteger(2), width: clipInteger(3), height: clipInteger(4) }
               : undefined
         // A later explicit update + piledCopy is another synchronous completion.
         // Only requests made by an in-progress completion defer its own repaint.

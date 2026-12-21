@@ -397,8 +397,9 @@ export class LayerTree {
     layer.callOnPaint = true
     let left = region?.x ?? 0,
       top = region?.y ?? 0,
-      right = left + (region?.width ?? layer.width),
-      bottom = top + (region?.height ?? layer.height)
+      // UpdateByScript receives a tTVPRect with signed 32-bit endpoints.
+      right = region ? (left + region.width) | 0 : layer.width,
+      bottom = region ? (top + region.height) | 0 : layer.height
     while (true) {
       left = Math.max(0, left)
       top = Math.max(0, top)

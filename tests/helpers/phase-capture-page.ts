@@ -43,10 +43,17 @@ export interface CapturedPhaseAudio {
     materializeStartedAt: number
     materializeFinishedAt: number
     returnReadyAt?: number
+    /** Driver clock, including any outstanding recording and event barrier. */
+    evaluateMs?: number
+    pcmBytes?: number
   }
   eventRange?: { gapStart: number; start: number; end: number }
   gapEvents?: { contextTime: number; message: AudioMessage }[]
   events: { contextTime: number; message: AudioMessage }[]
+}
+export type PackedPhaseAudio = Omit<CapturedPhaseAudio, 'channels'> & {
+  frames: number
+  float32le: string[]
 }
 interface CapturePacket {
   type: 'armed' | 'complete'
@@ -440,7 +447,9 @@ export async function beginCaptureInPage({ seconds, options }: {
   void state.pending.catch(() => {})
   await ready
 }
-export async function endCaptureInPage(): Promise<CapturedPhaseAudio> {
+export function endCaptureInPage(): Promise<CapturedPhaseAudio>
+export function endCaptureInPage(pack: true): Promise<PackedPhaseAudio>
+export async function endCaptureInPage(pack = false): Promise<CapturedPhaseAudio | PackedPhaseAudio> {
   const state = (globalThis as PhaseWindow).__phaseCapture!
   try {
     const capture = await state.pending!
@@ -448,8 +457,27 @@ export async function endCaptureInPage(): Promise<CapturedPhaseAudio> {
       await state.eventTransfer.delivery
       if (state.eventTransfer.error) throw new Error('Phase event transfer failed: ' + state.eventTransfer.error)
     }
-    if (capture.bulkTransfer) capture.bulkTransfer.returnReadyAt = state.context.currentTime
-    return capture
+    if (!pack) {
+      if (capture.bulkTransfer) capture.bulkTransfer.returnReadyAt = state.context.currentTime
+      return capture
+    }
+    // Playwright otherwise serializes tens of thousands of individual
+    // numbers while the real mixer keeps emitting labels. The worklet
+    // supplied Float32 samples. Keep that precision, including signed zero.
+    const { channels, ...metadata } = capture
+    const frames = channels[0]?.length ?? 0
+    if (channels.length !== 2 || frames < 1 || frames > capture.sampleRate * 3 ||
+        channels[1]!.length !== frames) throw new Error('Unexpected capture plane size')
+    const float32le = channels.map(samples => {
+      const bytes = new Uint8Array(frames * 4), view = new DataView(bytes.buffer)
+      for (let i = 0; i < frames; i++) view.setFloat32(i * 4, samples[i]!, true)
+      let binary = ''
+      for (let start = 0; start < bytes.length; start += 8192)
+        binary += String.fromCharCode(...bytes.subarray(start, start + 8192))
+      return btoa(binary)
+    })
+    if (metadata.bulkTransfer) metadata.bulkTransfer.returnReadyAt = state.context.currentTime
+    return { ...metadata, frames, float32le }
   } finally {
     state.pending = undefined
   }

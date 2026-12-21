@@ -247,6 +247,10 @@ export class InputService {
       if (!Number.isSafeInteger(n)) throw new Error('Invalid input argument')
       return n
     }
+    const int32 = (i: number) => {
+      const value = args[i]
+      return typeof value === 'bigint' ? Number(BigInt.asIntN(32, value)) : number(i) | 0
+    }
     if (name === 'Input.bind') {
       if (!isScriptObject(args[0]) || !isScriptObject(args[1]))
         throw new Error('Input pump and ownership state must be objects')
@@ -289,12 +293,8 @@ export class InputService {
     }
     if (name === 'Input.hit') {
       if (args.length < 3) throw new TjsError('TJSBadParamCount')
-      const coordinate = (i: number) => {
-        const value = args[i]
-        return typeof value === 'bigint' ? Number(BigInt.asIntN(32, value)) : number(i) | 0
-      }
       return this.startInput(
-        controller.getLayerAt(id, coordinate(1), coordinate(2), !!number(3), !!number(4)),
+        controller.getLayerAt(id, int32(1), int32(2), !!number(3), !!number(4)),
         controller,
       )
     }
@@ -324,8 +324,8 @@ export class InputService {
         controller.defaultKey(
           id,
           String(args[1]),
-          typeof args[2] === 'string' ? args[2] : number(2),
-          args[3] === undefined ? 0 : number(3),
+          typeof args[2] === 'string' ? args[2].slice(0, 1) : int32(2),
+          args[3] === undefined ? 0 : int32(3),
         ),
         controller,
       )

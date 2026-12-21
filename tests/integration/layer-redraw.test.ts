@@ -139,7 +139,8 @@ child.onPaint=function(){paints++;child.fillRect(0,0,4,4,0xff123456);Debug.messa
 `,
     )
     try {
-      for (const args of ['0,0,0,4', '0,0,-1,4', '4,0,1,1', '3,0,1,1']) {
+      for (const args of ['0,0,0,4', '0,0,-1,4', '4,0,1,1', '3,0,1,1',
+        '1,0,0x7fffffff,1', '0,1,1,0x7fffffff', '0x20000000000004,0,1,1']) {
         await execute(`child.update(${args});`)
         assert.deepEqual(painted(), [])
         assert.equal(await session.evaluate('int(child.callOnPaint)'), '1')
