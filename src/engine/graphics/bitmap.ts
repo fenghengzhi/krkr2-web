@@ -126,7 +126,7 @@ export class Bitmap extends ImagePlane {
       x >= this.width ||
       y >= this.height
     )
-      throw new Error('Pixel is outside the image')
+      throw new TvpError('TVPOutOfRectangle', [], 'Pixel is outside the image')
     return y * this.width + x
   }
   private writable(x: number, y: number): boolean {

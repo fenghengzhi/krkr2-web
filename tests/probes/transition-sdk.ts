@@ -5,6 +5,7 @@ import { resolve } from 'node:path'
 import { transitionOptionCases, transitionOptionFiles, transitionOptionsSource } from '../helpers/transition-options.ts'
 import { layerGammaCases, layerGammaExpected, layerGammaSource } from '../helpers/layer-gamma.ts'
 import { layerTransferCases, layerTransferSource } from '../helpers/layer-transfers.ts'
+import { layerPixelCases, layerPixelSource } from '../helpers/layer-pixels.ts'
 import { layerOrderCases, layerOrderSource } from '../helpers/layer-order.ts'
 import { layerJournal, layerJournalIds, layerObservation } from '../helpers/layer-journal.ts'
 import { thumbnailStretchCases, thumbnailStretchSource } from '../helpers/thumbnail-stretch.ts'
@@ -37,7 +38,7 @@ const files = { ...transitionOptionFiles(), ...textMetricFiles(), ...mappedTextF
 const cases = [...transitionOptionCases, ...layerGammaCases.map((row) => ({ id: row.id, expected: layerGammaExpected(row) })), ...layerOrderCases, ...thumbnailStretchCases, ...layerAlphaRows, ...sharedImageCases, ...spriteSamplingCases, ...layerInputBooleanCases, ...layerPaintCases, ...closedVideoColorCases, ...layerDefaultFontCases, ...textMetricCases,
   ...mappedTextCases.map((row) => ({ id: row.id, expected: mappedTextExpected(row) })), ...fontMappingHeightCases, ...layerFocusCases, ...layerColorOpacityCases, ...windowOptionCases,
   ...imageAdaptiveCases.map((row) => ({ id: row.id, expected: imageAdaptiveExpected(row) })), ...transitionEventCases, ...layerTransferCases,
-  ...videoArgumentCases, ...titleCases, ...classContextCases]
+  ...videoArgumentCases, ...titleCases, ...classContextCases, ...layerPixelCases]
 const save = (name: string, data: unknown) => writeFileSync(resolve(output, name), JSON.stringify(data, null, 2) + '\n')
 const observeLayer = ({ id }: { id: string }) =>
   `try{record("${id}|"+${layerObservation(id)});}catch(e){record("${id}|error:"+e.message);}`
@@ -114,6 +115,9 @@ if (process.argv[2] === 'prepare') {
     classContextSource,
     ...classContextCases.map(({ id, name }) =>
       `try{record("${id}|"+classContextObserve(global.${name}));}catch(e){record("${id}|error:"+e.message);}`),
+    layerPixelSource,
+    ...layerPixelCases.map(({ id }) =>
+      `try{record("${id}|"+pixelObserve("${id}"));}catch(e){record("${id}|error:"+e.message);}`),
     'record("done");System.exit();',
   ].join('\n'), 'utf16le')
   writeFileSync(resolve(game, 'startup.tjs'), startup)
@@ -122,6 +126,7 @@ if (process.argv[2] === 'prepare') {
     helperSha256: sha(readFileSync('tests/helpers/transition-options.ts')),
     gammaHelperSha256: sha(readFileSync('tests/helpers/layer-gamma.ts')),
     transferHelperSha256: sha(readFileSync('tests/helpers/layer-transfers.ts')),
+    pixelHelperSha256: sha(readFileSync('tests/helpers/layer-pixels.ts')),
     orderHelperSha256: sha(readFileSync('tests/helpers/layer-order.ts')),
     journalHelperSha256: sha(readFileSync('tests/helpers/layer-journal.ts')),
     thumbnailHelperSha256: sha(readFileSync('tests/helpers/thumbnail-stretch.ts')),
@@ -145,7 +150,7 @@ if (process.argv[2] === 'prepare') {
     transitionEventsHelperSha256: sha(readFileSync('tests/helpers/transition-events.ts')),
     cases,
     files: Object.entries(files).map(([name, bytes]) => ({ name, bytes: bytes.length, sha256: sha(bytes) })),
-    scope: 'Original transitions including layer exchange and notification suppression under public System.eventDisabled, gamma, layer order, hit targets, thumbnail resampling, alpha rows, shared images, transformed sprites, Layer booleans, closed video color controls and binding errors, default Layer font, bitmap-owned text metrics, signed font mapping identity, ordinary focus results, colorRect opacity by drawing face, Window option conversions and Layer transfer arguments and warnings.',
+    scope: 'Original transitions including layer exchange and notification suppression under public System.eventDisabled, gamma, layer order, hit targets, thumbnail resampling, alpha rows, shared images, transformed sprites, Layer booleans, closed video color controls and binding errors, default Layer font, bitmap-owned text metrics, signed font mapping identity, ordinary focus results, colorRect opacity by drawing face, Window option conversions, Layer transfer arguments and warnings, pixel receivers, discarded results and clip boundaries.',
   })
 } else if (process.argv[2] === 'compare') {
   mkdirSync(output, { recursive: true })
@@ -167,6 +172,7 @@ if (process.argv[2] === 'prepare') {
     [resolve('tests/helpers/transition-options.ts'), manifest?.helperSha256],
     [resolve('tests/helpers/layer-gamma.ts'), manifest?.gammaHelperSha256],
     [resolve('tests/helpers/layer-transfers.ts'), manifest?.transferHelperSha256],
+    [resolve('tests/helpers/layer-pixels.ts'), manifest?.pixelHelperSha256],
     [resolve('tests/helpers/layer-order.ts'), manifest?.orderHelperSha256],
     [resolve('tests/helpers/layer-journal.ts'), manifest?.journalHelperSha256],
     [resolve('tests/helpers/thumbnail-stretch.ts'), manifest?.thumbnailHelperSha256],
@@ -233,6 +239,8 @@ if (process.argv[2] === 'prepare') {
       matched: results.slice(transitionOptionCases.length, transitionOptionCases.length + layerGammaCases.length).filter((row) => row.matched).length },
     layerTransfers: { planned: layerTransferCases.length,
       matched: results.filter((row) => layerTransferCases.some(({ id }) => id === row.id) && row.matched).length },
+    layerPixels: { planned: layerPixelCases.length,
+      matched: results.filter(row => layerPixelCases.some(({ id }) => id === row.id) && row.matched).length },
     layerOrder: { planned: layerOrderCases.length,
       matched: results.filter((row) => row.id.startsWith('order-') && row.matched).length },
     thumbnail: { planned: thumbnailStretchCases.length,
@@ -275,7 +283,7 @@ if (process.argv[2] === 'prepare') {
     complete, sequenceMatches, evidenceErrors, sdkState: sdk?.state ?? 'unreported',
     sdkExitCode: sdk?.exitCode ?? null, sdkTimedOut: sdk?.timedOut ?? null, results, lines,
     observationSha256: sha(raw), consoleSha256: sha(log), run: sdk?.run,
-    scope: 'Stock SDK option reads, gamma, hit targets, resampling, alpha rows, shared images, transformed sprite pixels, Layer booleans, unopened VideoOverlay color controls, arguments and native object checks, default font properties, bitmap-owned text metrics, ordinary focus results, face-specific colorRect opacity, Window option conversions and Layer transfer arguments and warnings. Default face is checked against the actual Windows ACP. Web rendering and input hints are recorded separately.',
+    scope: 'Stock SDK option reads, gamma, hit targets, resampling, alpha rows, shared images, transformed sprite pixels, Layer booleans, unopened VideoOverlay color controls, arguments and native object checks, default font properties, bitmap-owned text metrics, ordinary focus results, face-specific colorRect opacity, Window option conversions, Layer transfer arguments and warnings, pixel receivers, discarded results and clip boundaries. Default face is checked against the actual Windows ACP. Web rendering and input hints are recorded separately.',
   })
   assert(complete, 'Original transition option observations differ or are incomplete')
 } else throw new Error('Expected prepare or compare')

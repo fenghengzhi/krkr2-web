@@ -1330,7 +1330,7 @@ export class EngineSession {
       await installBinding(padClass, 'krkr2-web/pad.tjs')
       await installBinding(transitionBridge, 'krkr2-web/transitions.tjs')
       await installBinding(fontClass(this.runtime.nativeFontMetrics === true), 'krkr2-web/font.tjs')
-      await installBinding(layerClass, 'krkr2-web/layer.tjs')
+      await installBinding(layerClass(this.runtime.nativeLayerPixels === true), 'krkr2-web/layer.tjs')
       await installBinding(rectClass, 'krkr2-web/rect.tjs')
       await installBinding(soundClasses, 'krkr2-web/sound.tjs')
       await installBinding(videoClass, 'krkr2-web/video.tjs')

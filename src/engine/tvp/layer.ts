@@ -16,7 +16,7 @@ function layerSetter(name: string): string {
   return `__host("Layer.set",__id,"${name}",${converted});`
 }
 
-export const layerClass = String.raw`
+export const layerClass = (nativeLayerPixels = false): string => String.raw`
 function __krkrLayerInvalidate(owner,id,state) {
   try {
     __host("Layer.stopTransitions",id);
@@ -163,35 +163,33 @@ class Layer {
     global.__host("Layer.imagePos",__id,int(args[0]),int(args[1]));
   }
   function setClip(args*) {
-    if(args.count==0)__host("Layer.clip",__id);
-    else {
-      if(args.count<4)throw new global.Exception("Layer.setClip requires zero or at least four arguments");
-      __host("Layer.clip",__id,int(args[0]),int(args[1]),int(args[2]),int(args[3]));
-    }
+    var id=global.__host(args.count && args.count<4?"Layer.missingArguments":"Layer.identity",this);
+    if(args.count==0)global.__host("Layer.clip",id);
+    else global.__host("Layer.clip",id,int(args[0]),int(args[1]),int(args[2]),int(args[3]));
   }
   function fillRect(args*) {
-    if(args.count<5)throw new global.Exception("Layer.fillRect requires at least five arguments");
-    __host("Layer.fill",__id,int(args[0]),int(args[1]),int(args[2]),int(args[3]),int(args[4]));
+    var id=global.__host(args.count<5?"Layer.missingArguments":"Layer.identity",this);
+    global.__host("Layer.fill",id,int(args[0]),int(args[1]),int(args[2]),int(args[3]),int(args[4]));
   }
   function colorRect(args*) {
-    if(args.count<5)throw new global.Exception("Layer.colorRect requires at least five arguments");
-    __host("Layer.color",__id,int(args[0]),int(args[1]),int(args[2]),int(args[3]),int(args[4]),int(args[5]===void?255:args[5]));
+    var id=global.__host(args.count<5?"Layer.missingArguments":"Layer.identity",this);
+    global.__host("Layer.color",id,int(args[0]),int(args[1]),int(args[2]),int(args[3]),int(args[4]),int(args[5]===void?255:args[5]));
   }
   ${layerTransfers}
   function saveLayerImage(name,type="bmp"){__host("Layer.saveImage",__id,string(name),string(type));}
   function independMainImage(copy=void) { __host("Layer.independImage",__id,"main",int(copy===void?true:!!copy)); }
   function independProvinceImage(copy=void) { __host("Layer.independImage",__id,"province",int(copy===void?true:!!copy)); }
   function loadImages(args*) {
-    if(args.count<1)throw new global.Exception("Layer.loadImages requires at least one argument");
-    return __host("Layer.image",__id,string(args[0]),int(args[1]===void?clNone:args[1]));
+    var id=global.__host(args.count<1?"Layer.missingArguments":"Layer.identity",this);
+    return global.__host("Layer.image",id,string(args[0]),int(args[1]===void?clNone:args[1]));
   }
   function loadProvinceImage(args*) {
-    if(args.count<1)throw new global.Exception("Layer.loadProvinceImage requires at least one argument");
-    __host("Layer.provinceImage",__id,string(args[0]));
+    var id=global.__host(args.count<1?"Layer.missingArguments":"Layer.identity",this);
+    global.__host("Layer.provinceImage",id,string(args[0]));
   }
   function drawText(args*) {
-    if(args.count<4)throw new global.Exception("Layer.drawText requires at least four arguments");
-    __host("Layer.text",__id,int(args[0]),int(args[1]),string(args[2]),int(args[3]),__fontData,
+    var id=global.__host(args.count<4?"Layer.missingArguments":"Layer.identity",this);
+    global.__host("Layer.text",id,int(args[0]),int(args[1]),string(args[2]),int(args[3]),global.__host("Layer.state",id).fontData,
       int(args[4]===void?255:args[4]),int(!!(args[5]===void?true:args[5])),
       ${[6, 7, 8, 9, 10].map((index) => `int(args[${index}]===void?0:args[${index}])`).join(',')});
   }
@@ -240,15 +238,15 @@ class Layer {
     var excludeSelf=!!args[2],getDisabled=!!args[3];
     return global.__host("Input.hit",id,int(args[0]),int(args[1]),excludeSelf,getDisabled);
   }
-  ${['Main', 'Mask', 'Province']
+  ${nativeLayerPixels ? '' : ['Main', 'Mask', 'Province']
     .map(
       (plane) => `function get${plane}Pixel(args*){
-    if(args.count<2)throw new global.Exception("Layer.get${plane}Pixel requires at least two arguments");
-    return __host("Layer.pixelGet",__id,int(args[0]),int(args[1]),"${plane.toLowerCase()}");
+    var id=global.__host(args.count<2?"Layer.missingArguments":"Layer.identity",this);
+    return global.__host("Layer.pixelGet",id,int(args[0]),int(args[1]),"${plane.toLowerCase()}");
   }
   function set${plane}Pixel(args*){
-    if(args.count<3)throw new global.Exception("Layer.set${plane}Pixel requires at least three arguments");
-    __host("Layer.pixelSet",__id,int(args[0]),int(args[1]),"${plane.toLowerCase()}",int(args[2]));
+    var id=global.__host(args.count<3?"Layer.missingArguments":"Layer.identity",this);
+    global.__host("Layer.pixelSet",id,int(args[0]),int(args[1]),"${plane.toLowerCase()}",int(args[2]));
   }`,
     )
     .join('\n')}
@@ -327,4 +325,9 @@ class Layer {
   }`).join('\n')}
   ${['isPrimary', 'nodeVisible'].map((name) => `property ${name} {getter(){return __host("Layer.get",__id,"${name}");}}`).join('\n')}
 }
+${nativeLayerPixels ? ['Main', 'Mask', 'Province'].flatMap(plane =>
+  ['get', 'set'].map(action => {
+    const name = action + plane + 'Pixel'
+    return `Layer.${name}=__host("Layer.pixelMethod","${name}");`
+  })).join('\n') : ''}
 `

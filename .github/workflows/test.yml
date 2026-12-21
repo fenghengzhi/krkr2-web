@@ -1437,6 +1437,7 @@ jobs:
             tests/conformance/font-candidates.test.ts tests/integration/layer-default-font.test.ts \
             tests/conformance/kag-journal.test.ts tests/integration/kag-console.test.ts tests/integration/native-trap.test.ts \
             tests/integration/kag-notifications.test.ts tests/integration/layer-pixel-read.test.ts \
+            tests/integration/layer-province.test.ts tests/integration/layer-text-contract.test.ts \
             tests/integration/kag-text-units.test.ts tests/integration/kag.test.ts \
             tests/integration/kag-entity-cursor.test.ts tests/integration/layer-transfers.test.ts | tee out/ci/game-text-units.tap
       - name: Repeat dialogue, logging callbacks, Layer transfers, video arguments, pause and write barriers with JSPI
@@ -1448,6 +1449,7 @@ jobs:
             tests/conformance/immediate-integer.test.ts tests/conformance/immediate-state.test.ts \
             tests/integration/kag-console.test.ts tests/integration/native-trap.test.ts \
             tests/integration/kag-notifications.test.ts tests/integration/layer-pixel-read.test.ts \
+            tests/integration/layer-province.test.ts tests/integration/layer-text-contract.test.ts \
             tests/integration/kag-text-units.test.ts tests/integration/kag-return-lifetime.test.ts \
             tests/integration/layer-transfers.test.ts tests/integration/video-arguments.test.ts | tee out/ci/game-text-units-jspi.tap
       - name: Check resampled chapter glyphs, frozen language changes and opening clocks after silent video warmup

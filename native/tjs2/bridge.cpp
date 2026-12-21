@@ -401,9 +401,17 @@ EM_JS(int, dispatch_pixel, (Vm* vm, int id, int x, int y, int plane), {
         return Number.isInteger(value) && value >= 0 && value <= (plane === 0 ? 0xffffff : 255) ? value : -1;
     } catch (_) { return -1; }
 });
+bool tryPixelRead(Vm* vm, int id, int x, int y, int plane, tTJSVariant* result) {
+    if(!canReadImmediately(vm)) return false;
+    const int value = dispatch_pixel(vm, id, x, y, plane);
+    if(value < 0) return false;
+    krkr_vm_check_cancellation();
+    *result = static_cast<tjs_int>(value);
+    return true;
+}
 bool immediatePixel(Vm* vm, tTJSVariant** args, tTJSVariant* result) {
     if(!result || args[1]->Type() != tvtInteger || args[2]->Type() != tvtInteger ||
-       args[3]->Type() != tvtInteger || args[4]->Type() != tvtString || !canReadImmediately(vm)) return false;
+       args[3]->Type() != tvtInteger || args[4]->Type() != tvtString) return false;
     const auto id = args[1]->AsInteger();
     const auto* field = args[4]->AsStringNoAddRef();
     if(id <= 0 || id > 0x7fffffff || !field) return false;
@@ -415,12 +423,8 @@ bool immediatePixel(Vm* vm, tTJSVariant** args, tTJSVariant* result) {
     else return false;
     // Match Layer.pixelGet's signed low 32 bits without a round trip
     // through a JS double, including coordinates outside the safe range.
-    const int value = dispatch_pixel(vm, static_cast<int>(id), static_cast<int>(args[2]->AsInteger()),
-                                     static_cast<int>(args[3]->AsInteger()), plane);
-    if(value < 0) return false;
-    krkr_vm_check_cancellation();
-    *result = static_cast<tjs_int>(value);
-    return true;
+    return tryPixelRead(vm, static_cast<int>(id), static_cast<int>(args[2]->AsInteger()),
+                        static_cast<int>(args[3]->AsInteger()), plane, result);
 }
 bool repeatedTimerZero(Vm* vm, const ttstr& name, tTJSVariant** args) {
     // The Timer setter has already done TJS Real conversion. Never coerce
@@ -890,6 +894,61 @@ static tjs_error readKagCallFrame(const tTJSVariant& source, tTJSVariant* result
     return TJS_S_OK;
 }
 
+// LayerIntf.cpp checks the actual native instance and argument count even
+// for a discarded read. Only a result-bearing read converts the coordinates.
+struct PixelMethodPolicy {
+    const tjs_char* name;
+    const tjs_char* field;
+    int plane;
+    bool write;
+};
+constexpr PixelMethodPolicy pixelMethods[] = {
+    {u"getMainPixel", u"main", 0, false}, {u"setMainPixel", u"main", 0, true},
+    {u"getMaskPixel", u"mask", 1, false}, {u"setMaskPixel", u"mask", 1, true},
+    {u"getProvincePixel", u"province", 2, false}, {u"setProvincePixel", u"province", 2, true},
+};
+class LayerPixelMethod final : public tTJSNativeClassMethod {
+    Vm* vm;
+    const PixelMethodPolicy& policy;
+    static tjs_error noOp(tTJSVariant*, tjs_int, tTJSVariant**, iTJSDispatch2*) { return TJS_S_OK; }
+public:
+    LayerPixelMethod(Vm* vm, const PixelMethodPolicy& policy)
+        : tTJSNativeClassMethod(noOp), vm(vm), policy(policy) {}
+    tjs_error FuncCall(tjs_uint32 flag, const tjs_char* member, tjs_uint32* hint,
+        tTJSVariant* result, tjs_int count, tTJSVariant** args, iTJSDispatch2* context) override {
+        if(member) return tTJSNativeClassMethod::FuncCall(flag, member, hint, result, count, args, context);
+        if(!context) return TJS_E_NATIVECLASSCRASH;
+        if(shuttingDown) return TJS_E_INVALIDOBJECT;
+        if(result) result->Clear();
+        const auto* object = dynamic_cast<tTJSCustomObject*>(context);
+        if(object && !object->IsLifetimeValid()) return TJS_E_INVALIDOBJECT;
+        const auto classId = TJSFindNativeClassID(u"krkr2-web.HostLifetime.Layer.invalidate");
+        iTJSNativeInstance* instance = nullptr;
+        if(classId < 0 || TJS_FAILED(context->NativeInstanceSupport(TJS_NIS_GETINSTANCE, classId, &instance)))
+            return TJS_E_NATIVECLASSCRASH;
+        const auto* layer = dynamic_cast<HostLifetime*>(instance);
+        const auto id = layer ? layer->Identifier(vm) : -1;
+        if(id <= 0 || id > 0x7fffffff) return TJS_E_NATIVECLASSCRASH;
+        if(count < (policy.write ? 3 : 2)) return TJS_E_BADPARAMCOUNT;
+        if(!policy.write && !result) return TJS_S_OK;
+
+        const auto x = static_cast<tjs_int>(args[0]->AsInteger());
+        const auto y = static_cast<tjs_int>(args[1]->AsInteger());
+        if(!policy.write && tryPixelRead(vm, static_cast<int>(id), x, y, policy.plane, result))
+            return TJS_S_OK;
+        // Keep the normal suspendable host boundary for mutations, missing
+        // images, pending releases and any read declined by the direct path.
+        tTJSVariant identifier(static_cast<tjs_int>(id)), left(x), top(y), field(policy.field), value;
+        if(policy.write) value = static_cast<tjs_int>(args[2]->AsInteger());
+        tTJSVariant* inputs[] = {&identifier, &left, &top, &field, &value};
+        const auto* operation = policy.write ? u"Layer.pixelSet" : u"Layer.pixelGet";
+        std::unique_ptr<Reply> reply(dispatch_host(vm, operation, TJS_strlen(operation), policy.write ? 5 : 4, inputs));
+        if(!reply) TJS_eTJSError(u"Layer pixel host returned no response");
+        resolveReply(vm, *reply, policy.write ? nullptr : result);
+        return TJS_S_OK;
+    }
+};
+
 class HostFunction final : public tTJSDispatch {
     Vm* vm;
 public:
@@ -900,6 +959,19 @@ public:
         if(shuttingDown) return TJS_E_INVALIDOBJECT;
         if(count < 1) return TJS_E_BADPARAMCOUNT;
         ttstr name(*args[0]);
+        if(name == u"Layer.pixelMethod") {
+            if(count != 2) return TJS_E_BADPARAMCOUNT;
+            const ttstr key(*args[1]);
+            for(const auto& policy : pixelMethods) {
+                if(key != policy.name) continue;
+                if(result) {
+                    krkr::NativeOwner<LayerPixelMethod> method(new LayerPixelMethod(vm, policy));
+                    *result = tTJSVariant(method.get());
+                }
+                return TJS_S_OK;
+            }
+            return TJS_E_MEMBERNOTFOUND;
+        }
         if(count == 2 && (name == u"Layer.identity" || name == u"Layer.source")) {
             if(name == u"Layer.source") args[1]->AsObjectClosureNoAddRef();
             if(immediateLayerId(vm, *args[1], result)) return TJS_S_OK;
@@ -2233,6 +2305,7 @@ API int krkr_native_messages_version() { return 4; }
 API int krkr_native_midi_version() { return 1; }
 API int krkr_window_input_version() { return 1; }
 API int krkr_font_metrics_version() { return 1; }
+API int krkr_layer_pixels_version() { return 1; }
 // No VM entry, release drain or CleanupErrors scope: this may be called by a
 // host logger while a script import is suspended, without consuming its errors.
 API Reply* krkr_format_tvp_message(const Reply* request) {

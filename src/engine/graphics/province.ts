@@ -1,6 +1,7 @@
 import type { Rect } from '../ports/graphics.ts'
 import { ImagePlane, type CheckImageShare } from './image-plane.ts'
 import { dimension, intersect } from './bitmap.ts'
+import { TvpError } from '../system/tvp-error.ts'
 
 /** An independently sized 8-bit hit region without a drawing clip. */
 export class ProvincePlane extends ImagePlane {
@@ -35,7 +36,7 @@ export class ProvincePlane extends ImagePlane {
   }
 
   setPixel(x: number, y: number, value: number): void {
-    if (!this.contains(x, y)) throw new Error('Pixel is outside the province image')
+    if (!this.contains(x, y)) throw new TvpError('TVPOutOfRectangle', [], 'Pixel is outside the province image')
     this.independ()
     this.storage.data[y * this.width + x] = value & 255
   }

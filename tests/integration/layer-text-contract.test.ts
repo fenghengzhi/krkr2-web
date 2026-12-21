@@ -1,7 +1,11 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { headless } from '../helpers/headless.ts'
+import { headless, loadHeadlessRuntime } from '../helpers/headless.ts'
 import type { GraphicsDecoder } from '../../src/engine/ports/graphics.ts'
+
+const variant = process.env.KRKR_TEXT_VARIANT ?? 'asyncify'
+if (variant !== 'asyncify' && variant !== 'jspi') throw new Error('Unknown layer runtime')
+const createRuntime = await loadHeadlessRuntime(variant)
 
 const setup = String.raw`
 System.assignMessage("TVPNotDrawableLayerType","text-contract:no-image");
@@ -117,7 +121,7 @@ async function fixture(
       'text-continuation.tjs': continuation,
       'contract.ttf': new Uint8Array([1, 2, 3]),
     },
-    { graphics },
+    { graphics, createRuntime },
   )
   const { session } = harness
   async function run(name: string) {
@@ -174,8 +178,7 @@ var explicitVoid=[layer.getMainPixel(0,0),layer.getMaskPixel(0,0),
       )
       try {
         const errors = (await run.session.evaluate('errors.join("|")')).split('|')
-        assert.equal(errors.length, 4)
-        for (const error of errors) assert.match(error, /requires at least four arguments/)
+        assert.deepEqual(errors, Array(4).fill('text-contract:count'))
         probe.assertUntouched()
         probe.open()
         await run.continue()

@@ -2,6 +2,8 @@
 
 本项目的测试和可执行验证探测统一在 GitHub 托管 runner 上运行。本地只进行开发与代码检查，不运行 Node 测试、Playwright、专项探测或 `npm run check`，也不使用本机 self-hosted runner。
 
+第 311 批用同一组脚本对照 Windows 原版、Asyncify、JSPI 和浏览器，另用真实点击核对区域图。待托管验证。[311 像素读写和历史作业](decisions/311-layer-pixel-access.md)
+
 第 310 批增加首帧回退、真实解码器画面对比和两种 TJS 内核的故障注入，检查存档导出、停止重试与重开读档。待托管验证。[310 验证范围与历史结果](decisions/310-opening-rewind-and-native-traps.md)
 
 第 309 批过场专项完整运行 MP4 选轨与 Blob 测试，增加逐样本标志、跨 4 GiB 地址、单配音和 XP3 双语回放。待托管验证。[309 验证范围与历史证据](decisions/309-compact-mp4-soundtracks.md)

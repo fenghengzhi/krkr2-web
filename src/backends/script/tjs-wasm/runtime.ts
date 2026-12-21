@@ -219,6 +219,11 @@ export class TjsWasmRuntime implements ScriptRuntime {
       this.call('krkr_font_metrics_version') === 1 &&
       typeof this.module._krkr_value_set_font_metric_method === 'function'
   }
+  get nativeLayerPixels(): boolean {
+    this.assertAlive()
+    return typeof this.module._krkr_layer_pixels_version === 'function' &&
+      this.call('krkr_layer_pixels_version') === 1
+  }
   private assertAlive(allowDisposing = false): void {
     if (this.disposed || (this.disposing && !allowDisposing))
       throw new Error('TJS runtime is disposed')

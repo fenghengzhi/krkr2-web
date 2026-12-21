@@ -1,6 +1,7 @@
 import { test, expect, type Page } from '@playwright/test'
 import { evaluate } from '../helpers/browser-expression.ts'
 import { pointerPixel } from '../helpers/pointer-pixel.ts'
+import { layerPixelCases, layerPixelSource } from '../helpers/layer-pixels.ts'
 
 const scene = String.raw`
 var win=new Window();win.visible=true;win.setInnerSize(160,80);
@@ -53,6 +54,13 @@ for (const backend of ['asyncify', 'jspi']) {
   for (const binary of [false, true]) {
     const mode = `${backend}/${binary ? 'bytecode' : 'source'}`
 
+    test(`${mode}: pixel reads follow result usage and writes stay on the bound Layer`, async ({ page }) => {
+      const stop = await launch(page, backend, binary, 'System.exitOnWindowClose=false;\n' + layerPixelSource)
+      try {
+        for (const { id, expected } of layerPixelCases) await evaluate(page, `pixelObserve("${id}")`, expected)
+      } finally { await stop() }
+    })
+
     test(`${mode}: a province-only Layer receives real pointer hits and keeps its plane dimensions across Layer resize`, async ({
       page,
     }) => {
@@ -67,7 +75,11 @@ root.onClick=function(x,y){recordPointer("root");};
 var provinceLayer=new Layer(win,root);
 provinceLayer.setImageSize(80,40);provinceLayer.setSize(40,20);provinceLayer.setPos(20,10);
 provinceLayer.setImagePos(-4,-2);provinceLayer.hasImage=false;
+// A script field must not redirect the hotspot writes to the background.
+var provinceOwner=provinceLayer.__id;
+provinceLayer.__id=root.__id;
 provinceLayer.setProvincePixel(24,12,5);provinceLayer.setProvincePixel(36,16,7);
+provinceLayer.__id=provinceOwner;
 provinceLayer.visible=true;provinceLayer.focusable=false;provinceLayer.hitType=htProvince;provinceLayer.hitThreshold=0;
 provinceLayer.onClick=function(x,y){recordPointer("province");};
 function shrinkProvinceLayer(){
@@ -88,6 +100,7 @@ function growProvinceLayer(){
           '[int(provinceLayer.hasImage),provinceLayer.getProvincePixel(24,12),provinceLayer.getProvincePixel(34,12),provinceLayer.clipWidth,provinceLayer.clipHeight].join(",")',
           '0,5,0,80,40',
         )
+        await evaluate(page, '[root.getProvincePixel(24,12),root.getProvincePixel(36,16)].join(",")', '0,0')
         // Negative image offsets map the Province point (24, 12) to local
         // (20, 10), hence Window point (40, 20).
         await clickCanvas(page, 40, 20, 'province-pointer-1:province')
@@ -128,7 +141,8 @@ function paintState(){
     paint.clipLeft,paint.clipTop,paint.clipWidth,paint.clipHeight,paint.imageLeft,paint.imageTop,paint.width,paint.height].join(",");
 }
 function bareState(){
-  var mainRejected=false;try{bare.getMainPixel(2,1);}catch(error){mainRejected=true;}
+  bare.getMainPixel(2,1);
+  var mainRejected=false;try{var sample=bare.getMainPixel(2,1);}catch(error){mainRejected=true;}
   return [int(bare.hasImage),int(bare.imageModified),bare.getProvincePixel(2,1),bare.clipLeft,bare.clipTop,bare.clipWidth,bare.clipHeight,
     bare.width,bare.height,int(mainRejected),int(empty.hasImage),int(empty.imageModified),empty.getProvincePixel(2,1)].join(",");
 }

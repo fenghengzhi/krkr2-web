@@ -1,7 +1,11 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { headless } from '../helpers/headless.ts'
+import { headless, loadHeadlessRuntime } from '../helpers/headless.ts'
 import type { LayerTree } from '../../src/engine/scene/layers.ts'
+
+const variant = process.env.KRKR_TEXT_VARIANT ?? 'asyncify'
+if (variant !== 'asyncify' && variant !== 'jspi') throw new Error('Unknown layer runtime')
+const createRuntime = await loadHeadlessRuntime(variant)
 
 async function fixture(binary: boolean, body: string) {
   const { session } = await headless({
@@ -21,7 +25,7 @@ function pattern(item){
 }
 ${body}
 `,
-  })
+  }, { createRuntime })
   try {
     await session.start()
     if (binary) {
@@ -65,6 +69,7 @@ for (const binary of [false, true]) {
       binary,
       String.raw`
 layer.hasImage=false;layer.face=dfProvince;layer.imageModified=false;
+System.assignMessage("TJSBadParamCount","province-count");
 var errors=[],calls=[
   function(){layer.getProvincePixel();},function(){layer.getProvincePixel(0);},
   function(){layer.setProvincePixel();},function(){layer.setProvincePixel(0);},function(){layer.setProvincePixel(0,0);},
@@ -82,8 +87,7 @@ function explicitVoids(){layer.setProvincePixel(void,void,void);return layer.get
     )
     try {
       const messages = (await f.session.evaluate('errors.join("|")')).split('|')
-      assert.equal(messages.length, 16)
-      for (const message of messages) assert.match(message, /Layer\.\w+ requires at least/)
+      assert.deepEqual(messages, Array(16).fill('province-count'))
       assert.equal(await f.session.evaluate('missingState'), '0,0,0')
       assert.equal(await f.plane(), undefined)
       assert.equal(f.session.snapshot().bitmapBytes, 0)
@@ -111,8 +115,9 @@ layer.setProvincePixel(1,1,0x123);layer.setProvincePixel(2,1,-1);
 var marked=values(layer),written=int(layer.imageModified);
 layer.imageModified=false;
 var errors=[];
-try{layer.getMainPixel(0,0);}catch(error){errors.add("main-read");}
-try{layer.getMaskPixel(0,0);}catch(error){errors.add("mask-read");}
+layer.getMainPixel(0,0);layer.getMaskPixel(0,0);
+try{var mainSample=layer.getMainPixel(0,0);}catch(error){errors.add("main-read");}
+try{var maskSample=layer.getMaskPixel(0,0);}catch(error){errors.add("mask-read");}
 try{layer.setMainPixel(99,99,0);}catch(error){errors.add("main-write");}
 try{layer.setMaskPixel(99,99,0);}catch(error){errors.add("mask-write");}
 try{layer.setClip();}catch(error){errors.add("clip-reset");}
@@ -178,8 +183,9 @@ layer.setImageSize(6,4);layer.setImagePos(-1,-1);layer.hasImage=false;
 layer.setProvincePixel(3,2,99);layer.setSize(2,1);
 var afterShrink=[layer.width,layer.height,layer.getProvincePixel(3,2),clip(layer)].join(",");
 layer.setSize(6,4);layer.imageModified=false;
-var insideErrors=0,outsideErrors=0;
-try{layer.setProvincePixel(5,3,77);}catch(error){insideErrors++;}
+System.assignMessage("TVPOutOfRectangle","outside-province");
+var insideErrors=0,outsideErrors=0,insideMessage="";
+try{layer.setProvincePixel(5,3,77);}catch(error){insideErrors++;insideMessage=error.message;}
 try{layer.setProvincePixel(6,3,77);}catch(error){outsideErrors++;}
 var afterGrow=[layer.width,layer.height,layer.getProvincePixel(3,2),
   layer.getProvincePixel(5,3),insideErrors,outsideErrors,int(layer.imageModified)].join(",");
@@ -192,6 +198,7 @@ function shrinkRect(){layer.setSize(2,1);}
       const original = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 99]
       assert.equal(await f.session.evaluate('afterShrink'), '2,1,99,0,0,6,4')
       assert.equal(await f.session.evaluate('afterGrow'), '6,4,99,0,1,0,0')
+      assert.equal(await f.session.evaluate('insideMessage'), 'outside-province')
       assert.deepEqual(await f.plane(), { width: 4, height: 3, data: original })
       assert.equal(f.session.snapshot().bitmapBytes, 12)
       await f.session.evaluate('restoreMain()')

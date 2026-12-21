@@ -91,6 +91,8 @@ export interface WasmManifest {
     nativeWindowInput?: number
     /** Font measurement methods do no conversion or measurement without a result destination. */
     nativeFontMetrics?: number
+    /** Native receiver, argument count and result checks for Layer pixels. */
+    nativeLayerPixels?: number
     /** SysInitImpl -memusage=low selects single-bucket objects before VM creation. */
     nativeLowMemory?: number
     nativeStorages?: number
