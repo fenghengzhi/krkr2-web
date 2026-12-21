@@ -1466,6 +1466,7 @@ jobs:
             tests/conformance/mouse-event-order.test.ts \
             tests/integration/layer-province.test.ts tests/integration/layer-text-contract.test.ts \
             tests/integration/kag-text-units.test.ts tests/integration/kag-return-lifetime.test.ts \
+            tests/integration/event-actions.test.ts \
             tests/integration/layer-transfers.test.ts tests/integration/video-receiver.test.ts \
             tests/integration/video-arguments.test.ts | tee out/ci/game-text-units-jspi.tap
       - name: Check resampled chapter glyphs, frozen language changes and opening clocks after silent video warmup
@@ -2754,6 +2755,16 @@ jobs:
       - name: Compare original wheel coordinates to the observed screen point
         if: ${{ !cancelled() && steps.prepare_mouse_wheel.outcome == 'success' }}
         run: node --import tsx tests/probes/mouse-wheel-sdk.ts compare
+      - name: Prepare timed chapter choices and the unbound Timer control
+        if: ${{ !cancelled() && matrix.corpus == 'authored' && steps.install_eri_reference.outcome == 'success' }}
+        id: prepare_event_actions
+        run: node --import tsx tests/probes/event-actions-sdk.ts prepare
+      - name: Deliver original Timer and AsyncTrigger events through the game loop
+        if: ${{ !cancelled() && steps.prepare_event_actions.outcome == 'success' }}
+        run: ./tests/probes/original-eri.ps1 -Project event-actions
+      - name: Compare live event targets, cancelled choices and ownerless timers
+        if: ${{ !cancelled() && steps.prepare_event_actions.outcome == 'success' }}
+        run: node --import tsx tests/probes/event-actions-sdk.ts compare
       - name: Prepare a menu that changes under a parked cursor
         if: ${{ !cancelled() && matrix.corpus == 'authored' && steps.install_eri_reference.outcome == 'success' }}
         id: prepare_stationary_pointer

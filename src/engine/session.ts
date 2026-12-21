@@ -5509,14 +5509,22 @@ export class EngineSession {
         this.storage.removeAutoPath(await this.qualifyScriptPath(text(0)))
         this.images.namespaceChanged()
         break
+      case 'Events.timerClass':
+      case 'Events.triggerClass':
+        value = { type: 'class', namespace: 'Events', id: 0,
+          className: operation === 'Events.timerClass' ? 'Timer' : 'AsyncTrigger', properties: [] }
+        break
       case 'Events.create': {
         const type = text(0),
           callback = args[1]
         if ((type !== 'timer' && type !== 'trigger') || !isScriptObject(callback))
           throw new Error('Invalid event source')
-        value = BigInt(this.events!.create(type, callback))
+        value = BigInt(this.events!.create(type, callback, args[2] !== 0n))
         break
       }
+      case 'Events.attach':
+        this.events!.attach(number(0))
+        break
       case 'Menu.bind':
         if (!isScriptObject(args[0])) throw new Error('Expected menu cleanup function')
         this.menuItems!.bind(args[0])

@@ -74,7 +74,7 @@ export const alphaTransitionSource = String.raw`
 System.exitOnNoWindowStartup=false;System.exitOnWindowClose=false;
 var alphaWindow=new Window();alphaWindow.caption="Alpha transition reference";
 alphaWindow.setInnerSize(4,2);alphaWindow.visible=true;
-var alphaRoot=new Layer(alphaWindow,null);alphaRoot.type=ltOpaque;
+var alphaRoot=new Layer(alphaWindow,null);alphaWindow.add(alphaRoot);alphaRoot.type=ltOpaque;
 alphaRoot.setImageSize(4,2);alphaRoot.setSize(4,2);alphaRoot.fillRect(0,0,4,2,0xff000000);
 var alphaFore,alphaBack,alphaSaved,alphaView,alphaGuard;
 var alphaTick=0,alphaTime=0,alphaClockCalls=0,alphaPaintCalls=0,alphaDone=0;
@@ -155,6 +155,9 @@ function alphaTransitionLeaf(type){
  // any asynchronous initial paint of the visible inspection Window.
  var w=new Window();w.setInnerSize(4,1);w.visible=false;
  var root=new Layer(w,null),f=new Layer(w,root),b=new Layer(w,root),saved=new Layer(w,root);
+ // The manager detaches from a live window during Layer invalidation.
+ // Register children before the root so all four retire inside Window.
+ w.add(saved);w.add(f);w.add(b);w.add(root);
  root.setImageSize(4,1);root.setSize(4,1);
  f.setImageSize(4,1);f.setSize(4,1);f.type=type;f.visible=true;
  b.setImageSize(4,1);b.setSize(4,1);b.type=type;b.visible=false;
@@ -171,7 +174,9 @@ function alphaTransitionLeaf(type){
  saved.piledCopy(0,0,f,0,0,4,1);
  var clockChanged=int(global.alphaLeafClockCalls>calls),paintChanged=int(global.alphaLeafPaintCalls>paints);
  var result=alphaReadPixels(saved)+"|clock:"+clockChanged+"|paint:"+paintChanged;
- f.stopTransition();b.stopTransition();invalidate w;
+ f.stopTransition();b.stopTransition();alphaTransitionMark("leaf:before-close");invalidate w;
+ if(isvalid root || isvalid f || isvalid b || isvalid saved)throw new Exception("Leaf layer survived its window");
+ alphaTransitionMark("leaf:closed");
  return result;
 }
 function alphaTransitionSample(tick){
@@ -200,7 +205,11 @@ function alphaTransitionSample(tick){
  }
  return result;
 }
-function alphaTransitionClose(){alphaTransitionRetire();invalidate global.alphaWindow;return "closed";}
+function alphaTransitionClose(){
+ alphaTransitionRetire();invalidate global.alphaWindow;
+ if(isvalid global.alphaRoot)throw new Exception("Primary layer survived its window");
+ return "closed";
+}
 Debug.message("alpha-transition-ready");
 `
 

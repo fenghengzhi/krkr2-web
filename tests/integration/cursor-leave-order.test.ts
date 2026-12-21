@@ -29,7 +29,7 @@ var group=new MenuItem(win,"Popup"),item=new MenuItem(win,"Item");
 win.menu.add(group);group.add(item);
 function moveScript(){global.root.cursor="pointer.cur";global.root.setCursorPos(12,14);}
 function moveAndResume(){moveScript();System.eventDisabled=false;return 1;}
-var timer=new Timer();timer.enabled=false;timer.interval=10;
+var timer=new Timer(null);timer.enabled=false;timer.interval=10;
 timer.onTimer=function(){global.timer.enabled=false;global.moveScript();Debug.message("cursor:changed");};
 win.onKeyDown=function(key,shift){if(key==120){
   global.timer.enabled=true;global.group.popup(0,20,20);Debug.message("popup:returned");

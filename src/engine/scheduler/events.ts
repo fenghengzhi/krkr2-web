@@ -9,10 +9,16 @@ export interface EventClock {
   now(): number
   schedule(callback: () => void, delay: number): () => void
 }
+// TimerIntf converts milliseconds to signed 64-bit fixed point before
+// handing the nonnegative interval to TimerImpl. Only the individual
+// thread sleep is limited to 0x7fffffff sub-millisecond units.
+const ticksPerMillisecond = 65536
+const longestTimerWait = Math.ceil(0x7fffffff / ticksPerMillisecond)
 interface EventSource {
   id: number
   type: 'timer' | 'trigger'
   owner: ScriptWeakObject
+  attached: boolean
   version: number
   pending: number
   enabled: boolean
@@ -52,7 +58,7 @@ export class ScriptEvents {
     return this.sources.size
   }
 
-  create(type: 'timer' | 'trigger', object: ScriptObject): number {
+  create(type: 'timer' | 'trigger', object: ScriptObject, attached = true): number {
     if (this.disposed) throw new Error('Event scheduler is disposed')
     const id = this.nextId++
     let invalidated = false
@@ -66,10 +72,11 @@ export class ScriptEvents {
         id,
         type,
         owner,
+        attached,
         version: 0,
         pending: 0,
         enabled: false,
-        interval: 1000 / 65536,
+        interval: 1000 / ticksPerMillisecond,
         capacity: 6,
         mode: 0,
         cached: true,
@@ -86,6 +93,17 @@ export class ScriptEvents {
     if (!source) throw new Error('Event source has been invalidated')
     return source
   }
+  /** Native class fields can be configured before the base constructor
+   * supplies its Owner. Preserve them but never fire a detached timer. */
+  attach(id: number): void {
+    const source = this.get(id)
+    if (source.attached) return
+    source.attached = true
+    if (source.enabled) {
+      source.next = (this.pausedAt ?? this.clock.now()) + source.interval
+      this.arm()
+    }
+  }
   /** KAG assigns zero after every tag while skipping. At interval zero the
    * timer has no armed wake, and changing back to a positive interval always
    * computes a new deadline. Keep invalidating any already-taken delivery. */
@@ -100,9 +118,9 @@ export class ScriptEvents {
     if (!Number.isFinite(value)) throw new Error(`Invalid event ${property}`)
     switch (property) {
       case 'interval':
-        if (value < 0 || value > 2147483647)
+        if (value < 0 || value >= 2 ** 47)
           throw new Error('Timer interval is outside the supported range')
-        value = Math.round(value * 65536) / 65536
+        value = Math.round(value * ticksPerMillisecond) / ticksPerMillisecond
         source.interval = value
         // SetInterval restarts even an unchanged running interval and
         // cancels its pending notifications. A stopped timer only stores it.
@@ -177,7 +195,7 @@ export class ScriptEvents {
     return this.laxTimers ? 1 : Math.min(source.capacity || 65535, 65535)
   }
   private post(source: EventSource): void {
-    if (this.disposed || this.sources.get(source.id) !== source) return
+    if (this.disposed || !source.attached || this.sources.get(source.id) !== source) return
     if (source.pending >= this.queueLimit(source)) return
     let callback: ScriptObject | undefined
     try {
@@ -237,7 +255,7 @@ export class ScriptEvents {
     if (this.disposed || this.pausedAt !== undefined) return
     let next = Infinity
     for (const source of this.sources.values())
-      if (source.type === 'timer' && source.enabled && source.interval > 0)
+      if (source.type === 'timer' && source.attached && source.enabled && source.interval > 0)
         next = Math.min(next, source.next)
     if (!Number.isFinite(next)) return
     this.cancelWake = this.clock.schedule(
@@ -248,6 +266,7 @@ export class ScriptEvents {
         for (const source of this.sources.values()) {
           if (
             source.type !== 'timer' ||
+            !source.attached ||
             !source.enabled ||
             source.interval <= 0 ||
             source.next > now
@@ -264,7 +283,9 @@ export class ScriptEvents {
         }
         this.arm()
       },
-      Math.max(0, next - this.clock.now()),
+      // Keep distant deadlines intact. Passing the whole interval to a
+      // browser timer would wrap a delay over 2^31 ms into an immediate wake.
+      Math.min(longestTimerWait, Math.max(0, next - this.clock.now())),
     )
   }
   pause(discardTimers = false): void {

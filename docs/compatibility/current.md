@@ -1,5 +1,7 @@
 # 当前实现范围
 
+第 328 批按实际事件源解析 Timer 和 AsyncTrigger，保留动作闭包与脚本对事件方法的覆写。无参 Timer 与显式空动作的计时器有不同的事件行为。非负间隔支持超过 32 位的毫秒数。待托管验证。[328 构造与调度](../decisions/328-native-timers-and-trigger-actions.md)
+
 第 327 批让 KAG 的标签、宏参数和返回栈跟随实际解析器。普通 Wave 条件跳转在暂停期间按设备时钟有限预读，播放位置和听觉标签等到恢复后才推进。原版线程调度仍可能产生差异。待托管验证。[327 行为与容量限制](../decisions/327-kag-state-and-paused-music.md)
 
 第 326 批按原版移除 `VideoOverlay.status` 只读扩展，游戏可通过 `onStatusChanged` 更新同名成员。影片控制与图层绑定使用实际实例。低内存大字典查找保留原单桶枚举顺序。待托管验证。[326 行为和限制](../decisions/326-video-receivers-and-low-memory-lookup.md)

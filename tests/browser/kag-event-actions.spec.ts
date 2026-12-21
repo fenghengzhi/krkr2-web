@@ -11,6 +11,7 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
       { read, clickLink } = kagGameControls(page, observations, { firstReadTimeout: 30000 }),
       canvas = page.locator('#stage canvas[data-window-id]'),
       original = await readFile(new URL('../fixtures/compatibility/kag3_template.xp3', import.meta.url)),
+      game = `var customRouteEvents=${binary};\n` + eventActionGameSource,
       completedEvents = '1|1|onTimer,onFire|1,1|1|1'
     page.on('pageerror', error => errors.push(error.message))
     await page.goto(`/?backend=${backend}`)
@@ -30,6 +31,9 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
       await state(`chapter|${choice}|COURIER ROUTE ${choice}|${visits}|*chapter|3|0`)
       expect(await read('eventRouteEvents()')).toBe(events)
       expect(await read('eventRouteOptions()')).toBe(events === 'none' ? 'none' : 'String|String|String|400|0|1')
+      if (binary && events !== 'none')
+        expect(await read('[eventRoute.timer.__eventId,eventRoute.trigger.__eventId,eventRoute.timer.__actionName,eventRoute.trigger.__actionName].join("|")'))
+          .toBe('313|313|game|game')
     }, backup = async (label: string) => {
       await page.locator('#save-format').selectOption('backup')
       const [download] = await Promise.all([
@@ -61,7 +65,7 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
       await page.locator('#files').setInputFiles([
         { name: 'kag3_template.xp3', mimeType: 'application/octet-stream', buffer: original },
         { name: 'first.ks', mimeType: 'text/plain', buffer: wide(eventActionStory) },
-        { name: 'event-route.tjs', mimeType: 'text/plain', buffer: wide(eventActionGameSource) },
+        { name: 'event-route.tjs', mimeType: 'text/plain', buffer: wide(game) },
         { name: 'AfterInit2.tjs', mimeType: 'text/plain', buffer: wide(binary
           ? 'Scripts.compileStorage("event-route.tjs",System.dataPath+"event-route.cjs",false,true,false);Scripts.execStorage(System.dataPath+"event-route.cjs");'
           : 'Scripts.execStorage("event-route.tjs");') },
@@ -93,7 +97,7 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
       await expect(page.locator('#logs .error')).toHaveCount(0); expect(errors).toEqual([])
     } catch (error) { failures.push(error) }
     for (const report of [
-      () => info.attach('event-route-author-source', { body: eventActionGameSource + '\n' + eventActionStory, contentType: 'text/plain' }),
+      () => info.attach('event-route-author-source', { body: game + '\n' + eventActionStory, contentType: 'text/plain' }),
       async () => info.attach('event-route-observations', { body: JSON.stringify({ backend, binary, observations, errors,
         logs: await page.locator('#logs').innerText(),
         scope: 'Unmodified original KAG. A real link starts an author Timer; action(event) disables its delivered target and queues AsyncTrigger, whose distinct event selects the chapter. Exact callback counts/order/targets, story state, real Save/Change/Load, and fresh same-game restart preserve the same native bookmark bytes without replaying either event. Console expressions only observe.' }, null, 2), contentType: 'application/json' }),

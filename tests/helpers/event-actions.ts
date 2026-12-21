@@ -6,7 +6,12 @@ export const eventActionExpected: Readonly<Record<string, string>> = {
   'event-action-trigger': '10|20|30|40|1:onFire:1:1,1:onFire:1:1,1:onFire:1:1,1:onFire:1:1|1|1|4|1|1|1',
   'event-property-timer': '25|2|2|0|1|0|0|0|0',
   'event-property-timer-wide': '6|-1|65536|7|1|17',
+  'event-property-interval': '0|1|2|4294967321|1',
   'event-property-trigger': '0|1|2|0|0',
+  'event-action-arguments': '1|0|6|1000|count|object|object|object|object',
+  'event-action-receivers': 'receiver|receiver|receiver|receiver|receiver|receiver',
+  'event-action-routes': 'east/onTimer/dawn|west/onFire/dusk|west/onTimer/dusk|east/onFire/dawn',
+  'event-action-missing': '1|1|raised-onTimer|raised-onFire',
 }
 export const eventActionSource = String.raw`
 var eventActionOwner;
@@ -20,9 +25,61 @@ class EventActionOwner {
  }
  function named(args*){return action(args*);}
 }
+class EventStation {
+ var side;
+ function EventStation(s){side=s;}
+ function action(event){return side+"/"+event.type+"/"+event.target.destination;}
+ function fail(event){throw new Exception("raised-"+event.type);}
+}
+function eventActionBindings(id,sources){
+ var rows=[],w=new EventStation("west"),e=new EventStation("east");
+ System.assignMessage("TJSBadParamCount","count");
+ System.assignMessage("TJSVariantConvertErrorToObject","object");
+ System.assignMessage("TJSNativeClassCrash","receiver");
+ if(id=="event-action-arguments"){
+  var dormant=new Timer();sources.add(dormant);
+  rows=[int(dormant.onTimer()===void),dormant.enabled,dormant.capacity,int(dormant.interval*65536)];
+  try{sources.add(new AsyncTrigger());rows.add("miss");}catch(ex){rows.add(ex.message);}
+  try{sources.add(new Timer(void));rows.add("miss");}catch(ex){rows.add(ex.message);}
+  try{sources.add(new AsyncTrigger(42));rows.add("miss");}catch(ex){rows.add(ex.message);}
+  try{sources.add(new Timer("owner"));rows.add("miss");}catch(ex){rows.add(ex.message);}
+  try{sources.add(new AsyncTrigger(void));rows.add("miss");}catch(ex){rows.add(ex.message);}
+ }else if(id=="event-action-receivers"){
+  var t=new Timer(null),a=new AsyncTrigger(null),fake=%[__eventId:1,__action:null];
+  sources.add(t);sources.add(a);
+  try{(t.onTimer incontextof fake)();rows.add("miss");}catch(ex){rows.add(ex.message);}
+  try{(a.onFire incontextof fake)();rows.add("miss");}catch(ex){rows.add(ex.message);}
+  try{(t.onTimer incontextof a)();rows.add("miss");}catch(ex){rows.add(ex.message);}
+  try{(a.onFire incontextof t)();rows.add("miss");}catch(ex){rows.add(ex.message);}
+  try{(a.trigger incontextof t)();rows.add("miss");}catch(ex){rows.add(ex.message);}
+  try{(a.cancel incontextof t)();rows.add("miss");}catch(ex){rows.add(ex.message);}
+ }else if(id=="event-action-routes"){
+  var t1=new Timer(w,void),t2=new Timer(w.action incontextof e,"");
+  var a1=new AsyncTrigger(e,"action",7),a2=new AsyncTrigger(e.action incontextof w,"");
+  sources.add(t1);sources.add(t2);sources.add(a1);sources.add(a2);
+  t1.destination="dusk";t2.destination="dawn";a1.destination="dawn";a2.destination="dusk";
+  for(var i=0;i<sources.count;i++){
+   sources[i].__eventId=1;sources[i].__action=null;sources[i].__actionName="fail";
+  }
+  rows.add((t1.onTimer incontextof t2)("ignored"));rows.add((a1.onFire incontextof a2)());
+  rows.add(t1.onTimer());rows.add(a1.onFire());
+ }else if(id=="event-action-missing"){
+  var noTimer=new Timer(w,"absent"),noTrigger=new AsyncTrigger(e,"absent");
+  var badTimer=new Timer(e,"fail"),badTrigger=new AsyncTrigger(w,"fail");
+  sources.add(noTimer);sources.add(noTrigger);sources.add(badTimer);sources.add(badTrigger);
+  rows.add(int(noTimer.onTimer()===void));rows.add(int(noTrigger.onFire()===void));
+  try{badTimer.onTimer();rows.add("miss");}catch(ex){rows.add(ex.message);}
+  try{badTrigger.onFire();rows.add("miss");}catch(ex){rows.add(ex.message);}
+ }else throw new Exception("Unknown event binding");
+ return rows.join("|");
+}
 function eventActionObserve(id){
  var timer=id=="event-action-timer",sources=[],result,failed=false,primary,cleanup=[];
- if(!timer && id!="event-action-trigger")throw new Exception("Unknown event action control");
+ if(!timer && id!="event-action-trigger"){
+  try{result=eventActionBindings(id,sources);}catch(error){failed=true;primary=error;}
+  for(var i=0;i<sources.count;i++)invalidate sources[i];
+  if(failed)throw primary;return result;
+ }
  global.eventActionOwner=new EventActionOwner();
  try{
   var owner=global.eventActionOwner,first=timer?new Timer(owner):new AsyncTrigger(owner);sources.add(first);owner.expected=first;
@@ -63,6 +120,15 @@ function eventPropertyObserve(id){
    source.capacity=4294967303;source.mode=4294967297;
    result+="|"+source.capacity+"|"+source.mode;
    source.mode=17;result+="|"+source.mode;
+  }else if(id=="event-property-interval"){
+   source=new Timer(null);
+   var values=[],times=[0.25,0.5,1.5];
+   for(var i=0;i<times.count;i++){
+    source.interval=times[i]/65536;values.add(int(source.interval*65536));
+   }
+   source.interval=4294967321.5;
+   values.add(int(source.interval));values.add(int(source.interval==4294967321.5));
+   result=values.join("|");
   }else if(id=="event-property-trigger"){
    source=new AsyncTrigger(null);source.cached="0.5";result=string(source.cached);
    source.cached=0.5;result+="|"+source.cached;
@@ -73,11 +139,22 @@ function eventPropertyObserve(id){
  if(source!==void){try{invalidate source;}catch(error){if(failed)Debug.message("event-property-cleanup:"+error.message);else throw error;}}
  if(failed)throw primary;return result;
 }
+class EventRouteTimer extends Timer {
+ var __eventId=313,__action=null,__actionName="game";
+ function EventRouteTimer(target){super.Timer(target);}
+ function __host(){throw new Exception("Countdown read script-owned state");}
+}
+class EventRouteTrigger extends AsyncTrigger {
+ var __eventId=313,__action=null,__actionName="game";
+ function EventRouteTrigger(target){super.AsyncTrigger(target,"action");}
+ function __host(){throw new Exception("Trigger read script-owned state");}
+}
 class EventRouteAction {
  var timer,trigger,ticks=0,fires=0,types,targets,records,completed;
- function EventRouteAction(callback,delay=400,cached=true,mode=atmNormal){
+ function EventRouteAction(callback,delay=400,cached=true,mode=atmNormal,custom=false){
   types=[];targets=[];records=[];completed=callback;
-  timer=new Timer(this);trigger=new AsyncTrigger(this,"action");
+  timer=custom?new EventRouteTimer(this):new Timer(this);
+  trigger=custom?new EventRouteTrigger(this):new AsyncTrigger(this,"action");
   timer.interval=delay;trigger.cached=cached;trigger.mode=mode;
  }
  function start(){timer.enabled=true;}
@@ -105,7 +182,7 @@ function eventRouteComplete(){
 function eventRouteStart(delay,cached,mode){
  if(global.eventRoute!==void)throw new Exception("The route countdown was already started");
  global.eventRouteKinds=[typeof delay,typeof cached,typeof mode].join("|");
- global.eventRoute=new EventRouteAction(global.eventRouteComplete,delay,cached,mode);
+ global.eventRoute=new EventRouteAction(global.eventRouteComplete,delay,cached,mode,global.customRouteEvents);
  kag.add(eventRoute.timer);kag.add(eventRoute.trigger);
  global.eventRouteStage="waiting";eventRoute.start();
 }
@@ -146,3 +223,36 @@ global.eventRouteRendered=kag.historyLayer.currentLine;global.eventRouteVisits++
 *load
 [load place=0 ask=false]
 `
+
+// These controls run in the ordinary game loop on both the original SDK
+// and Web. A later inspection timer needs no knowledge of the OS tick phase.
+export const timedEventSource = eventActionSource + String.raw`
+System.exitOnNoWindowStartup=false;
+var quietCount=0,activeCount=0,routeCount=0,cancelCount=0,confirmed=0;
+var unboundClock,overrideClock,choiceClock,discardChoice,keepChoice;
+function timedEventStart(){
+ global.unboundClock=new Timer();
+ global.overrideClock=new Timer(null);
+ unboundClock.onTimer=function(){global.quietCount++;global.unboundClock.enabled=false;};
+ overrideClock.onTimer=function(){global.activeCount++;global.overrideClock.enabled=false;};
+ unboundClock.interval=20;overrideClock.interval=20;
+ global.choiceClock=new EventRouteAction(function(){global.routeCount++;},80,false,atmExclusive,true);
+ global.discardChoice=new AsyncTrigger(function(){global.cancelCount++;},"");
+ global.keepChoice=new AsyncTrigger(function(){global.confirmed++;},"");
+ discardChoice.__eventId=313;keepChoice.__eventId=313;
+ discardChoice.trigger();
+ (discardChoice.trigger incontextof keepChoice)();
+ (keepChoice.cancel incontextof discardChoice)();
+ unboundClock.enabled=true;overrideClock.enabled=true;choiceClock.start();
+}
+function timedEventResult(){
+ return [quietCount,activeCount,unboundClock.enabled,overrideClock.enabled,routeCount,
+  cancelCount,confirmed,choiceClock.state()].join("|");
+}
+function timedEventClose(){
+ invalidate choiceClock.timer;invalidate choiceClock.trigger;
+ invalidate overrideClock;invalidate unboundClock;
+ invalidate discardChoice;invalidate keepChoice;
+}
+`
+export const timedEventExpected = '0|1|1|0|1|0|1|1|1|onTimer,onFire|1,1|1|1'

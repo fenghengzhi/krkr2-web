@@ -93,7 +93,7 @@ const cases: ConfigCase[] = [
 ]
 const script = (id: string) => String.raw`
 System.exitOnNoWindowStartup=false;System.exitOnWindowClose=false;
-var records=[];
+var records=[],modesProgress=[];
 function record(value){records.add(value);records.save("native-events.txt");}
 function argument(name){var value=System.getArgument(name);return value===void?"<void>":string(value).escape();}
 ${id.startsWith('low-memory-') ? lowMemorySource : ''}
@@ -117,7 +117,12 @@ try{
  System.graphicCacheLimit=0;record("cache|zero|"+System.graphicCacheLimit);
  System.graphicCacheLimit=gcsAuto;record("cache|restored|"+System.graphicCacheLimit);
  ${id.startsWith('low-memory-') ? 'record("memory|"+memoryReport());record("choices|"+memoryChoices());' : ''}
- ${observeScriptModes ? 'Scripts.execStorage("modes.tjs");record("modes|"+startupScriptModes());' : ''}
+ ${observeScriptModes ? `modesProgress.add("loading");modesProgress.save("native-modes.txt");
+ Scripts.execStorage("modes.tjs");
+ global.startupModeTrace=function(phase){
+  global.modesProgress.add(phase);global.modesProgress.save("native-modes.txt");
+ };
+ record("modes|"+startupScriptModes());global.startupModeTrace("returned");` : ''}
  ${id === 'embedded-empty' ? 'var segmentWindow=new Window();var segmentMovie=new VideoOverlay(segmentWindow);record("segments|"+segmentChecks(segmentMovie));invalidate segmentMovie;invalidate segmentWindow;' : ''}
  ${id === 'embedded-empty' ? 'record("patch-search|"+patchCaseTrace());' : ''}
  ${id === 'launcher-map' ? 'record("launcher|"+launcherTrace());' : ''}
@@ -222,7 +227,14 @@ if (process.argv[2] === 'inspect-stock') {
       `config-proof:${item.id}|${item.expected.route ?? '<void>'}|${item.expected.datapath ?? '<void>'}`
     let processState: Record<string, unknown> | undefined, actual: string[] = [], normalized: string[] = [],
       observedAutoLimit: number | undefined,
-      journalSha256: string | undefined, proofSha256: string | undefined
+      journalSha256: string | undefined, proofSha256: string | undefined, modeProgress: string[] = []
+    if (observeScriptModes) {
+      try {
+        modeProgress = readFileSync(resolve(directory, 'native-modes.txt'), 'utf16le')
+          .replace(/^\ufeff/, '').trimEnd().split(/\r?\n/)
+        assert.deepEqual(modeProgress, ['loading', 'operators', 'window', 'layer', 'paint', 'close', 'closed', 'returned'])
+      } catch (error) { errors.push(String(error)) }
+    }
     const prefix = ['start', 'exe|<exe>/', `data|<exe>/${item.directory.toLowerCase()}/`,
       ...Object.entries(item.expected).map(([key, value]) => `argument|${key}|${value === null ? '<void>' : escape(value)}`),
     ], suffix = [...(item.id.startsWith('low-memory-') && item.cacheLimit !== 'auto'
@@ -275,7 +287,7 @@ if (process.argv[2] === 'inspect-stock') {
     results.push({ id: item.id, matched: errors.length === 0, expected, actual, normalized, errors,
       configuredCacheLimit: item.cacheLimit, observedAutoLimit,
       cacheScope: item.cacheLimit === 'auto' ? 'Automatic host tier observed; legal native tiers and subsequent setter relations checked, not a fixed host-memory prediction.' : 'Exact authored MiB ceiling and script uint32/clamp observations.',
-      journalSha256, proofSha256, processState })
+      journalSha256, proofSha256, processState, modeProgress })
   }
   const complete = embeddedErrors.length === 0 && results.length === cases.length && results.every((row) => row.matched)
   writeFileSync(resolve(root, 'comparison.json'), JSON.stringify({ commit: process.env.GITHUB_SHA,

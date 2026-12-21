@@ -449,19 +449,21 @@ bool immediateLayerSet(Vm* vm, tTJSVariant** args) {
     if(status < 0) TJS_eTJSError(u"Immediate Layer setting failed");
     return status == 1;
 }
-bool repeatedTimerZero(Vm* vm, const ttstr& name, tTJSVariant** args) {
+bool repeatedTimerZero(Vm* vm, tjs_int64 id, tjs_real interval) {
     // The Timer setter has already done TJS Real conversion. Never coerce
     // another argument here or treat a rounded positive interval as zero.
-    if(args[1]->Type() != tvtInteger || args[2]->Type() != tvtString ||
-       args[3]->Type() != tvtReal || !canReadImmediately(vm)) return false;
-    const auto id = args[1]->AsInteger();
-    const auto interval = args[3]->AsReal();
-    if(id <= 0 || id > 0x7fffffff || interval != 0 || std::signbit(interval)) return false;
-    const auto* key = args[2]->AsStringNoAddRef();
-    if(!key || key->GetLength() != 8 || TJS_strcmp(key->operator const tjs_char*(), u"interval")) return false;
-    if(dispatch_integer(vm, name.c_str(), name.GetLen(), static_cast<int>(id), nullptr, 0) != 1) return false;
+    if(id <= 0 || id > 0x7fffffff || interval != 0 || std::signbit(interval) || !canReadImmediately(vm)) return false;
+    constexpr tjs_char name[] = u"Events.set";
+    if(dispatch_integer(vm, name, sizeof(name) / sizeof(*name) - 1, static_cast<int>(id), nullptr, 0) != 1)
+        return false;
     krkr_vm_check_cancellation();
     return true;
+}
+bool repeatedTimerZero(Vm* vm, tTJSVariant** args) {
+    if(args[1]->Type() != tvtInteger || args[2]->Type() != tvtString || args[3]->Type() != tvtReal) return false;
+    const auto* key = args[2]->AsStringNoAddRef();
+    return key && key->GetLength() == 8 && !TJS_strcmp(key->operator const tjs_char*(), u"interval") &&
+        repeatedTimerZero(vm, args[1]->AsInteger(), args[3]->AsReal());
 }
 // Enter the native continuation for every event. Its empty case can
 // finish here only after the preceding host call's release drain. The
@@ -1026,7 +1028,7 @@ public:
         if(count == 2 && name == u"Checkpoint.enter" && emptyCheckpoint(vm, name, *args[1], result))
             return TJS_S_OK;
         if(count == 3 && immediateInteger(vm, name, *args[1], *args[2], result)) return TJS_S_OK;
-        if(count == 4 && name == u"Events.set" && repeatedTimerZero(vm, name, args)) {
+        if(count == 4 && name == u"Events.set" && repeatedTimerZero(vm, args)) {
             if(result) result->Clear();
             return TJS_S_OK;
         }
@@ -2027,6 +2029,8 @@ static void registerDebug(Vm* vm, HostClass* object) {
     }
 }
 
+#include "event-sources.inc"
+
 // Pad instances carry only their host identity. HostLifetime owns retirement;
 // neither this native slot nor the copied properties retain the TJS receiver.
 class PadInstance final : public tTJSNativeInstance {
@@ -2644,6 +2648,12 @@ API int krkr_proxy_bind_owner(Vm* vm, tTJSVariant* value, unsigned handle) {
     return proxy->BindOwner(owner);
 }
 API void krkr_value_set_class(Vm* vm, tTJSVariant* value, const tjs_char* prefix, int id, const tjs_char* className) {
+    if(id == 0 && ttstr(prefix) == u"Events" &&
+       (ttstr(className) == u"Timer" || ttstr(className) == u"AsyncTrigger")) {
+        krkr::NativeOwner<EventSourceClass> object(new EventSourceClass(vm, ttstr(className) == u"Timer"));
+        *value = tTJSVariant(object.get());
+        return;
+    }
     if(id == 0 && ttstr(prefix) == u"Pad" && ttstr(className) == u"Pad") {
         krkr::NativeOwner<PadClass> object(new PadClass(vm));
         // Like the original global native-class registration, keep the class
@@ -2760,6 +2770,7 @@ API int krkr_class_system_property(Vm* vm, tTJSVariant* value, const tjs_char* m
 }
 API unsigned krkr_tjs_version() { return TJSVersionHex; }
 API unsigned krkr_native_pad_version() { return 1; }
+API unsigned krkr_native_events_version() { return 1; }
 API unsigned krkr_native_phase_vocoder_version() { return 1; }
 API int krkr_phase_vocoder_identifier(Vm* vm, unsigned handle) {
     if(shuttingDown || !vm || vm->released.count(handle)) return -1;

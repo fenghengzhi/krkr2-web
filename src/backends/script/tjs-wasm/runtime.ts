@@ -354,6 +354,14 @@ export class TjsWasmRuntime implements ScriptRuntime {
             this.call('krkr_native_debug_version') !== 1)
           throw new Error('TJS WASM is missing native Debug support')
       }
+      if (value.type === 'class' && value.namespace === 'Events') {
+        if (value.id !== 0 || (value.className !== 'Timer' && value.className !== 'AsyncTrigger') ||
+            value.properties.length || value.systemMethods || value.systemProperties)
+          throw new Error('Invalid event source class factory')
+        if (typeof this.module._krkr_native_events_version !== 'function' ||
+            this.call('krkr_native_events_version') !== 1)
+          throw new Error('TJS WASM is missing native Timer / AsyncTrigger support')
+      }
       if (value.type === 'class' && value.namespace === 'Pad') {
         if (
           value.id !== 0 ||

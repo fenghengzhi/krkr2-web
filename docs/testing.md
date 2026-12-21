@@ -2,6 +2,8 @@
 
 本项目的测试和可执行验证探测统一在 GitHub 托管 runner 上运行。本地只进行开发与代码检查，不运行 Node 测试、Playwright、专项探测或 `npm run check`，也不使用本机 self-hosted runner。
 
+第 328 批增加 Windows 原版消息循环对照，检查两条选择的确认与取消、计时器构造、超长间隔和回调内关闭。两套 Web 内核均检查源码与字节码，浏览器经实际点击、保存和重开复核路线。待托管验证。[328 控制与历史结果](decisions/328-native-timers-and-trigger-actions.md)
+
 第 327 批新增 KAG 方法重绑、复制时重入、正文与预览共存的读档检查。Wave 对照分别记录立即选择和等待后选择的计数、双声道输出、标签与画面。待托管验证。[327 用例与历史结果](decisions/327-kag-state-and-paused-music.md)
 
 第 326 批对照原版的影片状态、方法接收对象和 96 项字典顺序，检查两个播放器的独立回调、低内存查找和后续 MP4 分片的样本上限。待托管验证。[326 验证记录](decisions/326-video-receivers-and-low-memory-lookup.md)

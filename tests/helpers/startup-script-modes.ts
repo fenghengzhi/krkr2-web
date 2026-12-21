@@ -2,6 +2,10 @@
  * No expected value depends on reading the application's argument map. */
 export const startupScriptModesSource = String.raw`
 var startupRouteName="global",startupRouteHit=0;
+var startupModeTrace=void;
+function traceStartupMode(phase){
+ if(global.startupModeTrace!==void)global.startupModeTrace(phase);
+}
 class StartupOperatorChoice {
  var startupRouteName="instance",startupRouteHit=0;
  property option { getter(){return 7;} }
@@ -17,13 +21,22 @@ class StartupOperatorChoice {
  }
 }
 function startupScriptModes(){
- var choice=new StartupOperatorChoice(),result=choice.observe(),w=new Window(),failed=false,primary;
+ traceStartupMode("operators");
+ var choice=new StartupOperatorChoice(),result=choice.observe(),failed=false,primary;
+ traceStartupMode("window");
+ var w=new Window(),l;
  try{
-  var l=new Layer(w,null);l.face=dfOpaque;l.setMaskPixel(0,0,73);l.fillRect(0,0,1,1,0xff445566);
+  traceStartupMode("layer");
+  l=new Layer(w,null);w.add(l);
+  traceStartupMode("paint");
+  l.face=dfOpaque;l.setMaskPixel(0,0,73);l.fillRect(0,0,1,1,0xff445566);
   result+="|"+int(l.holdAlpha)+"|"+l.getMaskPixel(0,0);
  }catch(e){failed=true;primary=e;}
+ traceStartupMode("close");
  try{invalidate w;}catch(cleanup){if(!failed)throw cleanup;}
  if(failed)throw primary;
+ if(isvalid l)throw new Exception("Mode layer survived its window");
+ traceStartupMode("closed");
  return result;
 }
 `

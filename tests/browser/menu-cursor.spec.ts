@@ -22,7 +22,7 @@ var controlRoot=new Layer(controlWindow,null);controlWindow.add(controlRoot);con
 controlRoot.setSize(160,100);controlRoot.fillRect(0,0,160,100,0xff654321);
 controlWindow.setInnerSize(160,100);controlWindow.visible=true;controlWindow.mouseCursorState=mcsHidden;
 var menuMutation=0,menuPopupRound=0;
-var menuTimer=new Timer();menuTimer.enabled=false;menuTimer.interval=25;
+var menuTimer=new Timer(null);menuTimer.enabled=false;menuTimer.interval=25;
 menuTimer.onTimer=function(){
   global.menuTimer.enabled=false;
   if(global.menuMutation==1){global.menuWindow.mouseCursorState=mcsHidden;global.menuRoot.cursor=crIBeam;}

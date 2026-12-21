@@ -102,6 +102,8 @@ foreach ($case in $inputs.cases) {
       if ($null -ne $process) { $process.Dispose() }
       $journal = Join-Path $game 'native-events.txt'
       if (Test-Path $journal) { Copy-Item -LiteralPath $journal -Destination (Join-Path $directory 'native-events.txt') }
+      $progress = Join-Path $game 'native-modes.txt'
+      if (Test-Path $progress) { Copy-Item -LiteralPath $progress -Destination (Join-Path $directory 'native-modes.txt') }
       $proof = [IO.Path]::GetFullPath((Join-Path $app ($case.expectedDataDirectory + '/config-proof.txt')))
       if (Test-Path $proof) {
         Copy-Item -LiteralPath $proof -Destination (Join-Path $directory 'config-proof.txt')
