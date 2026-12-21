@@ -1,11 +1,15 @@
 import type { FLACDecoder } from '@wasm-audio-decoders/flac'
 import { emptyLoops } from '../../engine/ports/audio.ts'
-import { audioTag, audioView, OwnedPcmSource, PcmSourceContext, pcmSourceLimits, type PcmSource } from './pcm-source.ts'
+import type { ByteSource } from '../../engine/ports/storage.ts'
+import type { CueSheet } from './cue.ts'
+import { flacCueTag, maxFlacCdSheet, parseFlacCdSheet, taggedFlacDisc } from './flac-cuesheet.ts'
+import { audioTag, audioView, OwnedPcmSource, PcmSourceContext, pcmSourceLimits, type PcmSource, type PcmSourceOptions } from './pcm-source.ts'
 
 interface Point { offset: number; position: number }
 interface Layout {
   samples: number; rate: number; channels: number; bits: number
   maxBlock: number; frameBytes: number; prefix: Uint8Array; points: Point[]
+  disc?: CueSheet
 }
 interface Header { position: number; samples: number; length: number }
 interface Frame extends Header { offset: number; end: number; bytes: Uint8Array }
@@ -122,9 +126,10 @@ class FlacInput {
 
 /** RFC 9639 8: open reads STREAMINFO and optional sparse SEEKTABLE entries;
  * it never reads cover art, padding, or decodes a complete song to find length. */
-async function metadata(context: PcmSourceContext): Promise<Layout | undefined> {
+async function metadata(context: PcmSourceContext, discName?: string): Promise<Layout | undefined> {
   if (context.source.size < 4 || audioTag(await context.read(0, 4), 0) !== 'fLaC') return
   let at = 4, last = false, format: Layout | undefined, blocks = 0, sawPoints = false
+  let cuesheet: Uint8Array | undefined, comments: { start: number; size: number } | undefined
   while (!last) {
     if (++blocks > 4096 || context.source.size - at < 4) throw new Error('FLAC metadata is incomplete or exceeds its block budget')
     const block = await context.read(at, 4), type = block[0]! & 127,
@@ -144,6 +149,16 @@ async function metadata(context: PcmSourceContext): Promise<Layout | undefined> 
       const prefix = new Uint8Array(42)
       prefix.set([102, 76, 97, 67, 128, 0, 0, 34]); prefix.set(bytes, 8)
       format = { samples, rate, channels, bits, maxBlock, frameBytes: maxFrame || maxFrameBytes, prefix, points: [] }
+    } else if (type === 4 && discName !== undefined) {
+      if (comments) throw new Error('Duplicate FLAC comment block')
+      comments = { start: at, size }
+    } else if (type === 5 && discName !== undefined) {
+      if (cuesheet || size > maxFlacCdSheet) throw new Error('Duplicate or oversized FLAC CD cuesheet')
+      cuesheet = new Uint8Array(size)
+      for (let part = 0; part < size; part += pcmSourceLimits.readBytes) {
+        const length = Math.min(pcmSourceLimits.readBytes, size - part)
+        cuesheet.set(await context.read(at + part, length), part)
+      }
     } else if (type === 3) {
       if (sawPoints || size % 18) throw new Error('Invalid FLAC SEEKTABLE')
       sawPoints = true
@@ -164,6 +179,13 @@ async function metadata(context: PcmSourceContext): Promise<Layout | undefined> 
     }
     at += size
   }
+  // Prefer the actual binary table. Never reinterpret a broken table as
+  // another pressing merely because a textual tag also happens to exist.
+  const tag = !cuesheet && comments ? await flacCueTag(context, comments.start, comments.size) : undefined
+  if (discName !== undefined && !cuesheet && tag === undefined)
+    throw new Error('Expected a FLAC disc with an embedded CD cuesheet')
+  if (cuesheet && (format!.rate !== 44100 || format!.channels !== 2 || format!.bits !== 16))
+    throw new Error('Expected 44.1 kHz 16-bit stereo audio for a FLAC CD-DA cuesheet')
   for (const point of format!.points) {
     if (point.offset >= context.source.size - at) throw new Error('FLAC seek point is outside its audio frames')
     point.offset += at
@@ -186,7 +208,21 @@ async function metadata(context: PcmSourceContext): Promise<Layout | undefined> 
     input.clear()
   }
   if (format!.samples && at === context.source.size) throw new Error('FLAC has no audio frames')
+  if (discName !== undefined && cuesheet) format!.disc = parseFlacCdSheet(cuesheet, format!.samples, discName)
+  else if (discName !== undefined && tag !== undefined) format!.disc = taggedFlacDisc(tag, discName, format!.samples, format!.rate)
   return format
+}
+
+/** Read only the table of contents for an explicitly selected FLAC disc.
+ * An external CUE continues to supply its own indices for the same audio. */
+export async function readFlacDisc(source: ByteSource, name: string, options: PcmSourceOptions = {}): Promise<CueSheet> {
+  const context = new PcmSourceContext(source, options)
+  try {
+    const layout = await metadata(context, name)
+    context.assertOpen()
+    if (!layout?.disc) throw new Error('Expected a FLAC disc with an embedded CD cuesheet')
+    return layout.disc
+  } finally { context.close() }
 }
 
 export async function openFlacPcmSource(context: PcmSourceContext): Promise<PcmSource | undefined> {

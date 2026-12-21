@@ -1710,7 +1710,7 @@ jobs:
             tests/conformance/mp3-source.test.ts tests/conformance/mp3-tags.test.ts tests/integration/cdda-mp3.test.ts \
             tests/conformance/cdda-aiff.test.ts tests/integration/cdda-aiff.test.ts tests/conformance/cue-audio-lengths.test.ts \
             tests/conformance/cdda-ima.test.ts tests/conformance/cdda-ms-adpcm.test.ts tests/integration/cdda-ima.test.ts \
-            tests/conformance/flac-source.test.ts tests/integration/cdda-flac.test.ts \
+            tests/conformance/flac-source.test.ts tests/conformance/flac-disc.test.ts tests/integration/cdda-flac.test.ts \
             tests/integration/window-system-shortcuts.test.ts tests/integration/key-state.test.ts | tee out/ci/game-disc-and-keyboard.tap
       - name: Check startup options, game menus and bitmap drawing through the Web player
         if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}

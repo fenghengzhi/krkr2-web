@@ -1,6 +1,7 @@
 import { cueLimits, cueTrackParts, parseCue, type CueSheet } from '../../formats/audio/cue.ts'
 import { encodedCdFrames } from '../../formats/audio/encoded-source.ts'
-import { copyCddaDiscs, isDiscImage, isDiscMedium, isDiscSheet, type CddaDisc, type CddaPcmPart, type CddaPcmTrack, type DiscChange } from '../ports/cdda.ts'
+import { readFlacDisc } from '../../formats/audio/flac-source.ts'
+import { copyCddaDiscs, isDiscImage, isDiscSheet, isDriveMedium, isFlacDiscCandidate, type CddaDisc, type CddaPcmPart, type CddaPcmTrack, type DiscChange } from '../ports/cdda.ts'
 import { parseCloneCd } from '../../formats/disc/ccd.ts'
 import { neroTrackSource, readNeroLayout } from '../../formats/disc/nrg.ts'
 import { dosNameDecoder, type LegacyNameEncoding } from '../../formats/text/legacy-names.ts'
@@ -107,6 +108,7 @@ export class CddaDiscs {
     private readonly patches?: BootDiscPatches) { this.supplied = copyCddaDiscs(discs) }
   private readonly sheets = new WeakMap<object, { sheet: CueSheet; image?: object; imageName?: string }>()
   private readonly nero = new WeakMap<object, DiscTracks>()
+  private readonly flac = new WeakMap<object, CueSheet>()
   private readonly recorded = new WeakMap<CueSheet, { file: Resource; track: DiscVolumeTrack }>()
   private readonly labels = new WeakMap<object, { geometry: string; value: string }>()
   private readonly filesystems = new WeakMap<object, { geometry: string; raw?: RawForm2Sectors | OpenXa; fs: DiscFilesystem }>()
@@ -221,6 +223,19 @@ export class CddaDiscs {
     return local
   }
   private async tracks(resource: Resource, binding: DiscFile, cached: boolean): Promise<DiscTracks> {
+    if (isFlacDiscCandidate(resource.name)) {
+      const key = resource.cacheToken ?? resource
+      let sheet = this.flac.get(key)
+      if (!sheet || sheet.files[0]!.name !== resource.name) {
+        const checkpoint = () => this.storage.checkpoint()
+        const { source } = await openResourceSource(resource, { checkpoint })
+        sheet = await readFlacDisc(source, resource.name, { checkpoint })
+        this.flac.set(key, sheet)
+      }
+      // Only the index is cached. Playing a track acquires the real file
+      // through the ordinary audio source lease and its byte budget.
+      return { sheet, file: async () => resource }
+    }
     if (!/\.nrg$/i.test(resource.name)) return {
       sheet: await this.readSheet(resource, binding, cached), file: (name) => this.cueFile(binding, name),
     }
@@ -426,7 +441,7 @@ export class CddaDiscs {
       throw new Error('请选择有效的光驱和换盘操作。')
     const drive = change.drive.toUpperCase(), token = {}
     const candidate: BoundDisc | undefined = change.kind === 'insert' ? copyCddaDiscs([change])![0] : undefined
-    if (candidate && !isDiscMedium(candidate.cue)) throw new Error('请选择 ISO、NRG、CUE 或 CCD 文件。')
+    if (candidate && !isDriveMedium(candidate.cue)) throw new Error('请选择 ISO、NRG、CUE、CCD 或带 CD 曲目表的 FLAC 文件。')
     this.pending.set(drive, token)
     const check = () => {
       if (this.pending.get(drive) !== token) throw new Error('这次换盘已由更新的操作取代。')

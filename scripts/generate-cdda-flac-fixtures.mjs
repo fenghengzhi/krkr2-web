@@ -23,7 +23,7 @@ const directory = resolve('out/verification/cdda-flac'), rate = 44100,
   manifest = { schema: 1, complete: false, commit: process.env.GITHUB_SHA, rate, channels: 2,
     cue: { file: 'disc.cue', track2Sample: 48 * rate, track2Sector: 3600 },
     sources: [], variants: [], commands: [], error: null,
-    scope: 'Independent integer PCM and FFmpeg FLAC/F32. Long 16-bit source without seektable, identical PCM with metaflac seekpoints, and a separate 24-bit track. No full decoded PCM is distributed.' }
+    scope: 'Independent integer PCM and FFmpeg FLAC/F32. Long 16-bit source without seektable, identical PCM with metaflac seekpoints, and a separate 24-bit track. A separate 96-second album has binary and tagged cue layouts over identical encoded audio. No full decoded PCM is distributed.' }
 mkdirSync(join(directory, 'logs'), { recursive: true })
 const hash = (bytes) => createHash('sha256').update(bytes).digest('hex'),
   save = () => writeFileSync(join(directory, 'manifest.json'), JSON.stringify(manifest, null, 2) + '\n'),
@@ -62,6 +62,53 @@ function metadata(bytes) {
   const packed = bytes.readBigUInt64BE(blocks[0].offset + 10)
   return { blocks, audioOffset: at, rate: Number(packed >> 44n), channels: Number((packed >> 41n) & 7n) + 1,
     bits: Number((packed >> 36n) & 31n) + 1, frames: Number(packed & ((1n << 36n) - 1n)) }
+}
+
+// Put a real binary CD table in a single FLAC. Keep the existing external
+// CUE fixtures (including their partial last sectors) byte-for-byte separate.
+function albumFixture(temporary) {
+  const frames = 96 * rate, file = 'album.flac', album = join(directory, file)
+  const sheet = 'FILE "album.wav" WAVE\n' +
+    '  TRACK 01 AUDIO\n    INDEX 00 00:00:00\n    INDEX 01 00:00:06\n' +
+    '  TRACK 02 AUDIO\n    FLAGS PRE\n    INDEX 00 00:31:00\n    INDEX 01 00:32:00\n    INDEX 02 00:45:10\n' +
+    '  TRACK 03 AUDIO\n    INDEX 01 01:04:00\n'
+  const input = join(directory, 'album-input.cue')
+  writeFileSync(input, sheet)
+  run('ffmpeg', ['-hide_banner', '-v', 'error', '-nostdin', '-y', '-i', join(directory, 'first.flac'),
+    '-af', `atrim=end_sample=${frames}`, '-c:a', 'flac', '-sample_fmt', 's16', album])
+  const tagged = join(directory, 'tagged.flac'), tagInput = join(directory, 'tagged-input.cue')
+  // Same encoded music, but this pressing starts track two 15 sectors later.
+  const tagSheet = sheet.replace('INDEX 01 00:32:00', 'INDEX 01 00:32:15')
+  writeFileSync(tagInput, tagSheet)
+  copyFileSync(album, tagged)
+  run('metaflac', ['--set-tag-from-file=CUESHEET=' + tagInput, tagged])
+  const tagText = run('metaflac', ['--show-tag=CUESHEET', tagged], 'album-tag.txt').toString()
+  assert.equal(tagText.trim(), 'CUESHEET=' + tagSheet.trim())
+  run('metaflac', ['--import-cuesheet-from=' + input, album])
+  const exported = run('metaflac', ['--export-cuesheet-to=-', album], 'album-export.cue').toString()
+  const entries = text => text.split(/\r?\n/).map(line => line.trim()).filter(line => /^(TRACK|INDEX|FLAGS) /.test(line))
+  assert.deepEqual(entries(exported), entries(sheet))
+  const bytes = readFileSync(album), info = metadata(bytes), tables = info.blocks.filter(block => block.type === 5)
+  const tagBytes = readFileSync(tagged), tagInfo = metadata(tagBytes)
+  assert.equal(tagInfo.blocks.filter(block => block.type === 5).length, 0)
+  assert(bytes.subarray(info.audioOffset).equals(tagBytes.subarray(tagInfo.audioOffset)))
+  assert.equal(tables.length, 1)
+  assert.equal(info.frames, frames); assert.equal(info.rate, rate); assert.equal(info.channels, 2); assert.equal(info.bits, 16)
+  const decoded = join(temporary, 'album.f32')
+  run('ffmpeg', ['-hide_banner', '-v', 'error', '-nostdin', '-y', '-i', album, '-map', '0:a:0', '-c:a', 'pcm_f32le', '-f', 'f32le', decoded])
+  const pcm = readFileSync(decoded)
+  assert.equal(pcm.length, frames * 8)
+  assert.equal(hash(pcm), hash(readFileSync(join(temporary, 'first.f32')).subarray(0, pcm.length)))
+  const windows = []
+  for (const [name, start, count] of [['first', 6 * 588, 8192], ['gap', 31 * rate - 512, rate + 512],
+    ['second', 32 * rate, 8192], ['third', 64 * rate, 8192], ['tail', frames - 8192, 8192]]) {
+    const data = pcm.subarray(start * 8, (start + count) * 8), path = 'album-' + name + '.f32'
+    writeFileSync(join(directory, path), data)
+    windows.push({ name, start, frames: count, file: path, bytes: data.length, sha256: hash(data) })
+  }
+  return { file, sha256: hash(bytes), bytes: bytes.length, frames, fullPcmSha256: hash(pcm), windows,
+    metadata: info, inputSha256: hash(sheet), exportedSha256: hash(exported),
+    tagInputSha256: hash(tagSheet), taggedSha256: hash(tagBytes) }
 }
 
 let temporary
@@ -139,6 +186,7 @@ try {
       row.complete = true; save()
     }
   }
+  manifest.album = albumFixture(temporary)
   manifest.complete = true
 } catch (error) {
   manifest.error = { name: error.name, message: error.message, stack: error.stack }

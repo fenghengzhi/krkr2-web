@@ -2,6 +2,8 @@
 
 本项目的测试和可执行验证探测统一在 GitHub 托管 runner 上运行。本地只进行开发与代码检查，不运行 Node 测试、Playwright、专项探测或 `npm run check`，也不使用本机 self-hosted runner。
 
+第 312 批用 FFmpeg 和 metaflac 制作音频相同、第二轨起点相差 15 个 CD 帧的两张盘，检查曲目、去加重、同名换盘、游戏库重开与浏览器实录。待托管验证。[312 音乐盘与历史作业](decisions/312-flac-album-cuesheets.md)
+
 第 311 批用同一组脚本对照 Windows 原版、Asyncify、JSPI 和浏览器，另用真实点击核对区域图。待托管验证。[311 像素读写和历史作业](decisions/311-layer-pixel-access.md)
 
 第 310 批增加首帧回退、真实解码器画面对比和两种 TJS 内核的故障注入，检查存档导出、停止重试与重开读档。待托管验证。[310 验证范围与历史结果](decisions/310-opening-rewind-and-native-traps.md)

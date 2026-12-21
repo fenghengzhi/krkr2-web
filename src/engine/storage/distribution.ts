@@ -1,5 +1,5 @@
 import type { ArchiveReader, Resource } from '../ports/storage.ts'
-import { isDiscMedium, type CddaDisc } from '../ports/cdda.ts'
+import { isDiscMedium, isDriveMedium, type CddaDisc } from '../ports/cdda.ts'
 import { selectBootDisc } from './boot-disc.ts'
 import type { DiscFilesystem } from '../../formats/disc/filesystem.ts'
 import { bootDiscPatches } from './boot-patches.ts'
@@ -441,7 +441,7 @@ async function prepareBaseProject(resources: Resource[], setting: ProjectSelecti
     // Disc and explicitly selected registry sources beside the release stay
     // isolated. They must not become installed scripts or AutoPath assets.
     const discImports = resources.filter((file) => file !== outer && !file.aliasOf && !file.name.includes('>'))
-    const hasDiscImports = discImports.length > 0 && (setting.registryFile !== undefined || discImports.some((file) => isDiscMedium(file.name) || isZipName(file.name)) ||
+    const hasDiscImports = discImports.length > 0 && (setting.registryFile !== undefined || discImports.some((file) => isDriveMedium(file.name) || isZipName(file.name)) ||
       discs?.some((disc) => disc.cue.includes('>')))
     return { resources: members, project: copyGameProject({ ...project, distribution })!,
       ...(index.directories?.length && { directories: index.directories }),

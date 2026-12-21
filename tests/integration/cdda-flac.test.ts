@@ -3,7 +3,7 @@ import test from 'node:test'
 import { HeadlessAudioBackend } from '../../src/backends/audio/headless.ts'
 import { AudioClock, settleAudioPages } from '../helpers/audio.ts'
 import { headless } from '../helpers/headless.ts'
-import { flacGame, flacReference } from '../helpers/cdda-flac.ts'
+import { flacAlbum, flacAlbumGame, flacGame, flacReference } from '../helpers/cdda-flac.ts'
 
 for (const binary of [false, true]) test(`${binary ? 'bytecode' : 'source'}: CUE FLAC buttons play exact indexed stereo, seek, pause and loop`, { timeout: 180000 }, async () => {
   const reference = flacReference(), clock = new AudioClock(), output: number[][] = [[], []], failures: unknown[] = [],
@@ -72,3 +72,73 @@ for (const binary of [false, true]) test(`${binary ? 'bytecode' : 'source'}: CUE
   if (failures.length === 1) throw failures[0]
   if (failures.length) throw new AggregateError(failures, 'CUE FLAC game playback or cleanup failed', { cause: failures[0] })
 })
+
+for (const binary of [false, true]) test((binary ? 'bytecode' : 'source') + ' a FLAC CD can be changed, ejected and restored while a song is live',
+  { timeout: 120000 }, async () => {
+    const { bytes, sheet, windows } = flacAlbum(), clock = new AudioClock(), output: number[][] = [[], []]
+    const audio = new HeadlessAudioBackend({ now: () => clock.now, schedule: clock.schedule }, (left, right) => {
+      output[0]!.push(...left); output[1]!.push(...right)
+    }, 44100)
+    const name = 'album.flac', { session } = await headless({ ...flacAlbumGame(binary), [name]: bytes }, {
+      cddaDiscs: [{ drive: 'D', cue: name, volumeLabel: 'CONCERT' }],
+      audio, now: () => clock.now, schedule: clock.schedule,
+    })
+    const insert = (data: Uint8Array) => session.changeDisc({ kind: 'insert', drive: 'D', cue: name }, async () => [
+      { name, size: data.length, read: async () => data.slice() },
+    ])
+    const take = async (key: string, offset: number) => {
+      await settleAudioPages(audio)
+      for (const plane of output) plane.length = 0
+      clock.advance(20)
+      await session.idle()
+      for (let channel = 0; channel < 2; channel++) {
+        const reference = windows.get(key)![channel]!
+        assert.equal(output[channel]!.length, 882)
+        assert.deepEqual(output[channel], [...reference.slice(offset, offset + 882)])
+      }
+    }
+    try {
+      await session.start()
+      assert.equal(await session.evaluate('Storages.searchCD("CONCERT")'), 'D')
+      assert.equal(await session.evaluate('flacChoose(1)'), '1:1:play:31920')
+      await take('first', 0)
+      // A failed swap cannot revoke the currently borrowed stream.
+      const malformed = Buffer.from(bytes)
+      malformed[sheet.offset + 136] = 0
+      await assert.rejects(insert(malformed), /CD-DA/)
+      assert.equal(await session.evaluate('flacMusic.status'), 'play')
+      await take('first', 882)
+      // Same filename, different valid table. Number the replacement
+      // pressing from track 7 without shifting the stored samples.
+      const replacement = Buffer.from(bytes)
+      replacement[sheet.offset + 396 + 8] = 7
+      replacement[sheet.offset + 456 + 8] = 8
+      replacement[sheet.offset + 528 + 8] = 9
+      await insert(replacement)
+      await session.idle()
+      assert.equal(await session.evaluate('flacMusic.status'), 'unload')
+      assert.equal(await session.evaluate('Storages.searchCD("CONCERT")'), '')
+      assert.equal(await session.evaluate('Storages.searchCD("Audio CD")'), 'D')
+      assert.equal(await session.evaluate('flacChoose(7)'), '2:7:play:31920')
+      await take('first', 0)
+      await session.changeDisc({ kind: 'eject', drive: 'D' })
+      await session.idle()
+      assert.equal(await session.evaluate('flacMusic.status'), 'unload')
+      assert.equal(await session.evaluate('Storages.searchCD("Audio CD")'), '')
+      await session.changeDisc({ kind: 'reset', drive: 'D' })
+      assert.equal(await session.evaluate('Storages.searchCD("CONCERT")'), 'D')
+      assert.equal(await session.evaluate('flacChoose(3)'), '3:3:play:32000')
+      await take('third', 0)
+      await session.evaluate('(flacMusic.samplePosition=32*44100-441,0)')
+      await settleAudioPages(audio)
+      for (const plane of output) plane.length = 0
+      clock.advance(20); await session.idle()
+      for (let side = 0; side < 2; side++)
+        assert.deepEqual(output[side], [...windows.get('tail')![side]!.slice(-441), ...windows.get('third')![side]!.slice(0, 441)])
+      assert.equal(await session.evaluate('flacMusic.samplePosition'), '441')
+    } finally {
+      await session.stop()
+      assert.equal(clock.tasks.size, 0)
+      assert.deepEqual(audio.mixer.inspectStreams(), { voices: 0, bytes: 0, pending: 0, reservedBytes: 0 })
+    }
+  })

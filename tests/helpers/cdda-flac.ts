@@ -83,9 +83,47 @@ function flacMenu(){
 }
 flacMenu();
 `
-export function flacGame(binary: boolean, files: ReadonlyMap<string, Uint8Array>): Record<string, string | Uint8Array> {
+export function flacAlbumGame(binary: boolean) {
   return { 'startup.tjs': binary
     ? 'Scripts.compileStorage("flac.tjs",System.dataPath+"flac.cjs",false,true,false);Scripts.execStorage(System.dataPath+"flac.cjs");'
-    : 'Scripts.execStorage("flac.tjs");', 'flac.tjs': flacProgram, 'disc.cue': flacCue,
+    : 'Scripts.execStorage("flac.tjs");', 'flac.tjs': flacProgram }
+}
+export function flacGame(binary: boolean, files: ReadonlyMap<string, Uint8Array>): Record<string, string | Uint8Array> {
+  return { ...flacAlbumGame(binary), 'disc.cue': flacCue,
     'first.flac': files.get('first.flac')!, 'second.flac': files.get('second.flac')! }
+}
+
+export function flacAlbum() {
+  const directory = resolve('out/verification/cdda-flac'), hash = (bytes: Uint8Array) =>
+    createHash('sha256').update(bytes).digest('hex')
+  const manifest = JSON.parse(readFileSync(resolve(directory, 'manifest.json'), 'utf8')) as {
+    complete: boolean; commit: string
+    album: Pick<FlacVariant, 'file' | 'bytes' | 'frames' | 'sha256' | 'fullPcmSha256' | 'metadata' | 'windows'> &
+      { inputSha256: string; exportedSha256: string; tagInputSha256: string; taggedSha256: string }
+  }
+  const { album } = manifest
+  if (!manifest.complete || (process.env.GITHUB_SHA && manifest.commit !== process.env.GITHUB_SHA) ||
+      album.file !== 'album.flac' || album.frames !== 96 * 44100 ||
+      hash(readFileSync(resolve(directory, 'album-input.cue'))) !== album.inputSha256 ||
+      hash(readFileSync(resolve(directory, 'tagged-input.cue'))) !== album.tagInputSha256 ||
+      hash(readFileSync(resolve(directory, 'album-export.cue'))) !== album.exportedSha256)
+    throw new Error('Incomplete FLAC album evidence')
+  const bytes = readFileSync(resolve(directory, album.file))
+  const sheets = album.metadata.blocks.filter(block => block.type === 5)
+  if (bytes.length !== album.bytes || hash(bytes) !== album.sha256 || sheets.length !== 1)
+    throw new Error('FLAC album differs from the hosted encode')
+  const windows = new Map<string, Float32Array[]>()
+  const regions = [['first', 6 * 588, 8192], ['gap', 31 * 44100 - 512, 44100 + 512],
+    ['second', 32 * 44100, 8192], ['third', 64 * 44100, 8192], ['tail', album.frames - 8192, 8192]] as const
+  for (const [name, start, count] of regions) {
+    const row = album.windows.find(item => item.name === name)
+    if (row?.file !== `album-${name}.f32` || row.start !== start || row.frames !== count)
+      throw new Error('Missing reference window for ' + name)
+    const raw = readFileSync(resolve(directory, row.file))
+    if (raw.length !== count * 8 || hash(raw) !== row.sha256) throw new Error('Changed reference PCM for ' + name)
+    windows.set(name, [0, 1].map(side => Float32Array.from({ length: count }, (_, i) => raw.readFloatLE(i * 8 + side * 4))))
+  }
+  const tagged = readFileSync(resolve(directory, 'tagged.flac'))
+  if (hash(tagged) !== album.taggedSha256) throw new Error('FLAC CUESHEET tag image changed')
+  return { bytes, tagged, album, sheet: sheets[0]!, windows }
 }

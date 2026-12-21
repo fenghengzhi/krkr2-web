@@ -1,6 +1,6 @@
 /** CUE is imported media metadata, not a new CDDASoundBuffer.open grammar.
  * Times address the current FILE in 75 CD frames/second. */
-export interface CueFile { name: string; type: 'WAVE' | 'MP3' | 'AIFF' | 'BINARY' | 'MOTOROLA' }
+export interface CueFile { name: string; type: 'WAVE' | 'MP3' | 'AIFF' | 'FLAC' | 'BINARY' | 'MOTOROLA' }
 export interface CueTrack {
   number: number; file: number; mode: string; indices: Map<number, number>
   pregap: number; postgap: number; flags: string[]
@@ -62,7 +62,7 @@ export function parseCue(text: string): CueSheet {
     if (command === 'FILE') {
       if (fields.length !== 2 || !fields[0] || fields[0].length > 4096) return invalid('invalid FILE')
       const type = fields[1]!.toUpperCase()
-      if (!['WAVE', 'MP3', 'AIFF', 'BINARY', 'MOTOROLA'].includes(type)) throw new Error(`Unsupported CUE FILE type: ${type}`)
+      if (!['WAVE', 'MP3', 'AIFF', 'FLAC', 'BINARY', 'MOTOROLA'].includes(type)) throw new Error(`Unsupported CUE FILE type: ${type}`)
       if (files.length >= cueLimits.files) throw new Error('CUE file budget exceeded')
       files.push({ name: fields[0]!, type: type as CueFile['type'] }); track = undefined; continue
     }
