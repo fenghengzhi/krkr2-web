@@ -1,6 +1,7 @@
 import { decodeUtf8 } from '../text/utf8.ts'
 import { cueLimits, parseCue, type CueSheet, type CueTrack } from './cue.ts'
-import { audioView, pcmSourceLimits, type PcmSourceContext } from './pcm-source.ts'
+import { pcmSourceLimits, type PcmSourceContext } from './pcm-source.ts'
+import { FlacCommentError, flacCommentValues } from './flac-comments.ts'
 
 // RFC 9639 §8.7, including the mandatory lead-out. The size bound is
 // independent of album length, pictures and any adjacent metadata blocks.
@@ -62,39 +63,15 @@ export function parseFlacCdSheet(data: Uint8Array, samples: number, name: string
   return invalid('missing lead-out')
 }
 
-// RFC 9639 §8.6 uses little-endian lengths, unlike the binary CD table.
-// Retain only a small window over unrelated tags (which can include art).
 export async function flacCueTag(context: PcmSourceContext, start: number, length: number): Promise<string | undefined> {
-  const end = start + length
-  let windowAt = start, bytes: Uint8Array = new Uint8Array(), at = start
-  const peek = async (count: number) => {
-    if (count > end - at) return invalid('truncated comment')
-    if (at + count > windowAt + bytes.length) {
-      windowAt = at
-      bytes = await context.read(at, Math.min(end - at, 4096))
-    }
-    return bytes.subarray(at - windowAt, at - windowAt + count)
-  }
-  const integer = async () => {
-    const size = audioView(await peek(4)).getUint32(0, true)
-    at += 4
-    return size
-  }
-  const vendor = await integer()
-  at += vendor
-  const fields = await integer()
-  if (fields > 32768 || fields > (end - at) / 4) return invalid('comment count')
   let text: string | undefined
-  for (let i = 0; i < fields; i++) {
-    if (i && i % 256 === 0) await context.checkpoint()
-    const size = await integer()
-    if (size > end - at) return invalid('comment size')
-    if (size >= 9 && String.fromCharCode(...await peek(9)).toUpperCase() === 'CUESHEET=') {
-      if (text !== undefined || size - 9 > cueLimits.bytes) return invalid('duplicate or oversized CUESHEET tag')
-      const data = new Uint8Array(size - 9)
+  try {
+    for await (const field of flacCommentValues(context, start, length, 'CUESHEET=')) {
+      if (text !== undefined || field.length > cueLimits.bytes) return invalid('duplicate or oversized CUESHEET tag')
+      const data = new Uint8Array(field.length)
       for (let pos = 0; pos < data.length; pos += pcmSourceLimits.readBytes) {
         const count = Math.min(data.length - pos, pcmSourceLimits.readBytes)
-        data.set(await context.read(at + 9 + pos, count), pos)
+        data.set(await context.read(field.offset + pos, count), pos)
       }
       const decoder = decodeUtf8(data, () => invalid('CUESHEET tag must be UTF-8'))
       let part = decoder.next()
@@ -104,10 +81,11 @@ export async function flacCueTag(context: PcmSourceContext, start: number, lengt
       }
       text = part.value.replace(/^\ufeff/, '')
     }
-    at += size
+    return text
+  } catch (error) {
+    if (error instanceof FlacCommentError) return invalid(error.message)
+    throw error
   }
-  if (at !== end) return invalid('unexpected comment trailer')
-  return text
 }
 
 export function taggedFlacDisc(text: string, name: string, samples: number, rate: number): CueSheet {

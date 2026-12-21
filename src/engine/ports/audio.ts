@@ -12,7 +12,8 @@ export interface AudioInfo {
   bits: number
   /** Original PCM container, when known. Absent for legacy normalized assets. */
   pcmEncoding?: PcmEncoding
-  /** Nonzero WAVEFORMATEXTENSIBLE channel identity; absent keeps legacy order. */
+  /** WAVE speaker identities in bit order. Absent keeps legacy order.
+   * FLAC can explicitly declare no speaker channels with a zero mask. */
   speakerMask?: number
 }
 export interface LoopLink {

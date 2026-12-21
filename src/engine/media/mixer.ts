@@ -448,7 +448,7 @@ export class AudioMixer {
       voice.expandedQuad = kind === 'wave' && !!voice.settings.waveExpandQuad &&
         !voice.settings.waveUse3d &&
         voice.settings.waveConversion !== 'i16m' && asset.kind !== 'midi' &&
-        !asset.speakerMask && asset.channels <= 2
+        asset.speakerMask === undefined && asset.channels <= 2
       voice.stream = stream
       voice.filters = filters
       voice.decodeUnitFrames = decodeUnitFrames
@@ -1282,7 +1282,9 @@ export class AudioMixer {
           } else if (voice.speakerMix && voice.outputConversion !== 'i16m') {
             l = r = 0
             for (let channel = 0; channel < voice.speakerMix.length; channel++) {
-              const gains = voice.speakerMix[channel]!, value = sample(channel)
+              const gains = voice.speakerMix[channel]!
+              if (!gains[0] && !gains[1]) continue
+              const value = sample(channel)
               l += value * gains[0]
               r += value * gains[1]
             }

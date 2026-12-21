@@ -111,6 +111,40 @@ function albumFixture(temporary) {
     tagInputSha256: hash(tagSheet), taggedSha256: hash(tagBytes) }
 }
 
+// The same four compressed planes describe three different playback
+// layouts. Verify the physical samples before using any stereo policy.
+function speakerFixtures(temporary) {
+  const frames = 12 * rate, frequencies = [300, 500, 800, 1100], peaks = [2048, 2048, 8192, 4096]
+  const cycle = Buffer.alloc(441 * 8)
+  for (let frame = 0; frame < 441; frame++) for (let channel = 0; channel < 4; channel++)
+    cycle.writeInt16LE(Math.round(peaks[channel] * Math.sin(2 * Math.PI * frequencies[channel] * frame / rate)),
+      frame * 8 + channel * 2)
+  const raw = join(temporary, 'planes.raw'), base = join(temporary, 'quad.flac')
+  writeFileSync(join(directory, 'planes-cycle.s16'), cycle)
+  writeFileSync(raw, Buffer.alloc(frames * 8, cycle))
+  run('ffmpeg', ['-nostdin', '-v', 'error', '-f', 's16le', '-ar', String(rate), '-ac', '4',
+    '-channel_layout', 'quad', '-i', raw, '-c:a', 'flac', base])
+  const pcmSha256 = hashFile(raw), layouts = []
+  for (const [name, value] of [['dialogue', '0x0000000F'], ['balcony', '0x5003'], ['front', '0x3']]) {
+    const file = name + '.flac', target = join(directory, file), output = join(temporary, name + '.raw')
+    const tag = 'WAVEFORMATEXTENSIBLE_CHANNEL_MASK'
+    copyFileSync(base, target)
+    run('metaflac', ['--remove-tag=' + tag, '--set-tag=' + tag + '=' + value, target])
+    assert.equal(run('metaflac', ['--show-tag=' + tag, target]).toString().trim(), tag + '=' + value)
+    const bytes = readFileSync(target), info = metadata(bytes)
+    assert.equal(info.rate, rate); assert.equal(info.frames, frames)
+    assert.equal(info.channels, 4); assert.equal(info.bits, 16)
+    // Decode without requesting a new layout. A partial mask must not
+    // remove or remap the two auxiliary planes in the encoded FLAC.
+    run('flac', ['--silent', '--decode', '--force-raw-format', '--endian=little', '--sign=signed', '-o', output, target])
+    assert.equal(hashFile(output), pcmSha256)
+    layouts.push({ file, mask: Number(value), sha256: hash(bytes), audioOffset: info.audioOffset,
+      framesSha256: hash(bytes.subarray(info.audioOffset)) })
+  }
+  assert.equal(new Set(layouts.map(row => row.framesSha256)).size, 1)
+  return { frames, frequencies, peaks, pcmSha256, cycleSha256: hash(cycle), layouts }
+}
+
 let temporary
 save()
 try {
@@ -187,6 +221,7 @@ try {
     }
   }
   manifest.album = albumFixture(temporary)
+  manifest.speakers = speakerFixtures(temporary)
   manifest.complete = true
 } catch (error) {
   manifest.error = { name: error.name, message: error.message, stack: error.stack }

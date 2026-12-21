@@ -1,5 +1,7 @@
 # 当前实现范围
 
+第 364 批识别 FLAC 光盘音轨的扬声器掩码，区分缺省和显式零值。WAV 与 FLAC 可识别顶部声道，立体声输出仍限最多八路输入。待托管验证。[364 兼容范围](../decisions/364-flac-speakers-and-concert-bookmarks.md)
+
 第 363 批允许首次打开的覆盖和混合视频在同一隐藏解码器上重试一次。`piledCopy` 按来源区域合成，保留裁剪和子层叠加。待托管验证。[363 兼容范围](../decisions/363-private-video-replay-and-bookmark-regions.md)
 
 第 362 批将图层间绘制等 16 个方法接入原生调用，处理参数转换与警告的先后顺序。补齐整图复制和局部滚动的差异。待托管验证。[362 兼容范围](../decisions/362-native-transfers-and-scrolling-chapters.md)

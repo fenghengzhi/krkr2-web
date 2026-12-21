@@ -1,6 +1,7 @@
 import { expect, test } from '@playwright/test'
 import { enableGameSound } from '../helpers/enable-game-sound.ts'
 import { flacGame, flacReference, type FlacVariant } from '../helpers/cdda-flac.ts'
+import { concertGame, flacSpeakers, speakerFrames, speakerFrequencies, speakerGap, speakerRate } from '../helpers/flac-speakers.ts'
 import { xp3Fixture } from '../helpers/xp3-fixtures.ts'
 import { pointerPixel } from '../helpers/pointer-pixel.ts'
 import { evaluate } from '../helpers/browser-expression.ts'
@@ -134,4 +135,88 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
     } catch (error) { failures.push(error) }
     if (failures.length === 1) throw failures[0]
     if (failures.length) throw new AggregateError(failures, 'FLAC disc game or cleanup failed', { cause: failures[0] })
+  })
+
+for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
+  test(`${backend}/${binary ? 'bytecode' : 'source'}: concert speakers change at the disc bookmark after a cold restart`, async ({ page }, info) => {
+    test.setTimeout(120000)
+    const reference = flacSpeakers(), game = xp3Fixture(concertGame(binary, reference.files)).bytes
+    const errors: string[] = []
+    page.on('pageerror', error => errors.push(error.message))
+    await observeNativePhaseMixer(page)
+    const canvas = page.locator('.game-window').filter({ has: page.locator('.game-window-title', {
+      hasText: /^Concert$/,
+    }) }).locator('canvas[data-window-id]')
+    const click = async (x: number, message: string) => {
+      const at = await pointerPixel(canvas, x, 32)
+      await page.mouse.click(at.x, at.y)
+      await expect(page.getByText(message, { exact: true })).toBeVisible({ timeout: 15000 })
+    }
+    const hear = async (role: 'dialogue' | 'balcony' | 'front') => {
+      const before = (await nativePhasePosition(page)).snapshot
+      expect(before).toMatchObject({ status: 'play', paused: false, sampleRate: speakerRate,
+        sampleCount: role === 'front' ? speakerFrames : speakerFrames + speakerGap,
+        channels: role === 'front' ? 4 : 2 })
+      await beginPhaseCapture(page, .25, { positionVoiceOnComplete: before.id })
+      const output = await endPhaseCapture(page)
+      const expected = role === 'dialogue' ? [[.0625, 0, .25 * .70710678, 0], [0, .0625, .25 * .70710678, 0]]
+        : role === 'balcony' ? [[.0625, 0, .125, 0], [0, .0625, 0, .0625]]
+        : [[.0625, 0, 0, 0], [0, .0625, 0, 0]]
+      const observed = output.channels.map(channel =>
+        speakerFrequencies.map(hz => amplitude(channel, output.sampleRate, hz)))
+      await attachPhaseCapture(info, 'concert-' + role, output,
+        { before, frequencies: speakerFrequencies, expected, observed, files: reference.info.layouts })
+      const after = output.completionPosition?.observation?.snapshot
+      expect(after).toMatchObject({ id: before.id, status: 'play', paused: false })
+      if (role === 'balcony') {
+        expect(before.position).toBeGreaterThanOrEqual(speakerFrames + 12345)
+        expect(after!.position).toBeGreaterThan(before.position)
+      }
+      if (role === 'dialogue') expect(after!.position).toBeLessThan(speakerFrames)
+      for (const { message } of [...output.gapEvents!, ...output.events])
+        if (message.type === 'event' && message.event.type === 'error') throw new Error(message.event.message)
+      expect(output.channels).toHaveLength(2)
+      for (const [side, channel] of output.channels.entries()) {
+        expect(channel).toHaveLength(Math.ceil(output.sampleRate * .25))
+        expect(channel.every(Number.isFinite)).toBe(true)
+        for (const [index, hz] of speakerFrequencies.entries())
+          expect(Math.abs(observed[side]![index]! - expected[side]![index]!),
+            `${role} speaker ${side} at ${hz} Hz`).toBeLessThan(.005)
+      }
+    }
+    for (const restore of [false, true]) {
+      await page.goto('/?backend=' + backend)
+      test.skip(backend === 'jspi' && !await page.evaluate(() => 'Suspending' in WebAssembly), 'JSPI unavailable')
+      let capturing = false
+      try {
+        await page.locator('#project-mode').selectOption('auto')
+        await page.locator('#files').setInputFiles({ name: 'data.xp3', mimeType: 'application/octet-stream', buffer: game })
+        await expect(page.getByText('concert-ready', { exact: true })).toBeVisible()
+        await enableGameSound(page)
+        if (!restore) await click(40, 'concert:1:0:play')
+        else await expect(page.getByText('concert:1:541545:play', { exact: true })).toBeVisible()
+        await openPhaseCapture(page)
+        capturing = true
+        if (!restore) {
+          await hear('dialogue')
+          await click(120, 'concert-saved:541545')
+          await expect(page.locator('#save-status')).toContainText(`${binary ? 2 : 1} 个存档文件，已保存`)
+          const paused = (await nativePhasePosition(page)).snapshot
+          expect(paused).toMatchObject({ paused: true, position: 541545 })
+        } else {
+          await hear('balcony')
+          await click(200, 'concert:3:0:play')
+          await hear('front')
+        }
+        await expect(page.locator('#logs .error')).toHaveCount(0)
+      } finally {
+        try { if (capturing) await closePhaseCapture(page) }
+        finally {
+          if (await page.locator('#stop').isEnabled()) await page.locator('#stop').click()
+          await expect(page.locator('#status')).toHaveText('待机')
+          await expect(canvas).toHaveCount(0)
+        }
+      }
+      expect(errors).toEqual([])
+    }
   })

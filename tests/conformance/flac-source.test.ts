@@ -4,6 +4,10 @@ import { createHash } from 'node:crypto'
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { openPortablePcmSource } from '../../src/backends/audio/pcm-source.ts'
+import { openCddaPcmSource } from '../../src/formats/audio/cdda-source.ts'
+import { AudioMixer } from '../../src/engine/media/mixer.ts'
+import { defaultSoundSettings } from '../../src/engine/ports/audio.ts'
+import { flacSpeakers, speakerFrames, speakerGap, speakerRate } from '../helpers/flac-speakers.ts'
 import type { ByteSource } from '../../src/engine/ports/storage.ts'
 import { flacReference } from '../helpers/cdda-flac.ts'
 
@@ -165,4 +169,126 @@ test('closing an ordinary pending FLAC seek cancels its range and leaves the bor
       assert.deepEqual(await reopened.read(0, 128), windows.get(opening.file)!.map((plane) => plane.slice(0, 128)))
     } finally { await reopened.close() }
   } finally { hold = false; held.resolve(new Uint8Array()); await source.close(); await observed }
+})
+
+test('FLAC CD routing honors each file at INDEX 00 while leaving all four original planes intact', async () => {
+  const { info, files, plane, sample } = flacSpeakers()
+  for (const [index, layout] of info.layouts.entries()) {
+    const decoder = await openPortablePcmSource(memory(files[layout.file]!), { cddaFile: true })
+    assert(decoder)
+    const mixer = new AudioMixer(speakerRate)
+    try {
+      assert.equal(decoder.info.speakerMask, layout.mask)
+      assert.equal(decoder.info.channels, 4)
+      for (const position of [speakerFrames - 505, 4093, 228719, 0]) {
+        const data = await decoder.read(position, 1024), count = Math.min(1024, speakerFrames - position)
+        for (let channel = 0; channel < 4; channel++)
+          assert.deepEqual(data[channel], Float32Array.from({ length: count }, (_, i) => plane(channel, position + i)))
+        mixer.command({ op: 'load', id: 2, kind: 'cdda', settings: defaultSoundSettings(),
+          asset: { ...decoder.info, kind: 'pcm', sampleCount: count, data } })
+        mixer.command({ op: 'play', id: 2 })
+        const output = [new Float32Array(count), new Float32Array(count)]
+        mixer.render(output[0]!, output[1]!)
+        for (const [side, samples] of output.entries())
+          assert.deepEqual(samples, Float32Array.from({ length: count }, (_, i) => sample(index + 1, side, position + i)),
+            layout.file + ' at ' + position)
+      }
+    } finally { mixer.command({ op: 'shutdown' }); await decoder.close() }
+  }
+  const a = files['dialogue.flac']!, b = files['balcony.flac']!
+  const track = await openCddaPcmSource(memory(Buffer.concat([a, b])), { parts: [
+    { kind: 'file', encoding: 'encoded', offset: 0, size: a.length, startFrame: 0 },
+    { kind: 'file', encoding: 'encoded', offset: a.length, size: b.length, startFrame: 0, endFrame: 450 },
+  ] }, {}, openPortablePcmSource)
+  try {
+    assert.equal(track.info.channels, 2)
+    assert.equal(track.info.sampleCount, speakerFrames + speakerGap)
+    for (const position of [speakerFrames + 12345, speakerFrames - 439, speakerFrames - 4096, 0]) {
+      const output = await track.read(position, 8192)
+      for (const [side, samples] of output.entries())
+        assert.deepEqual(samples, Float32Array.from({ length: 8192 }, (_, i) => sample(1, side, position + i)))
+    }
+  } finally { await track.close() }
+})
+
+function speakerTags(bytes: Buffer, offset: number, fields: string[], damage = false, duplicate = false) {
+  const part = (text: string) => {
+    const value = Buffer.from(text), length = Buffer.alloc(4)
+    length.writeUInt32LE(value.length)
+    return Buffer.concat([length, value])
+  }
+  const count = Buffer.alloc(4)
+  count.writeUInt32LE(fields.length + Number(damage))
+  const data = Buffer.concat([part('composer'), count, ...fields.map(part)]), header = Buffer.alloc(4)
+  header.writeUIntBE(data.length, 1, 3)
+  const info = Buffer.from(bytes.subarray(0, 42))
+  info[4] = 0
+  return Buffer.concat([info, ...(duplicate ? [Buffer.from([4, ...header.subarray(1)]), data] : []),
+    Buffer.from([132, ...header.subarray(1)]), data, bytes.subarray(offset)])
+}
+
+test('optional FLAC comments distinguish absent, zero, padded, partial and conflicting layouts', async () => {
+  const { info, files } = flacSpeakers(), bytes = files['dialogue.flac']!, offset = info.layouts[0]!.audioOffset
+  const name = 'waVeFormatExtensible_CHANnel_Mask='
+  for (const [values, mask, damage, duplicate] of [
+    [[], 0x33], [['0x0'], 0], [['0x3'], 3], [['0X000000000000f'], 15], [['0x5003', '0X05003'], 0x5003],
+    [['0x12104'], 0x12104], [['0xF', '0x3'], 0x33], [['0x'], 0x33], [['31'], 0x33],
+    [['0xF;'], 0x33], [['0x40000'], 0x33], [['0x3'], 0x33, true], [['0x3'], 0x33, false, true],
+  ] as const) {
+    const input = speakerTags(bytes, offset, ['CUESHEET=invalid external index', 'X' + name + '0x55',
+      ...values.map(value => name + value)], damage, duplicate)
+    const source = await openPortablePcmSource(memory(input), { cddaFile: true })
+    assert(source)
+    try {
+      assert.equal(source.info.speakerMask, mask, JSON.stringify(values))
+      if (mask === 0) {
+        const data = await source.read(0, 441), mixer = new AudioMixer(speakerRate)
+        try {
+          assert(data.every(plane => plane.some(value => value !== 0)))
+          mixer.command({ op: 'load', id: 3, kind: 'cdda', settings: defaultSoundSettings(),
+            asset: { ...source.info, kind: 'pcm', sampleCount: 441, data } })
+          mixer.command({ op: 'play', id: 3 })
+          const left = new Float32Array(128), right = new Float32Array(128)
+          mixer.render(left, right)
+          assert.equal(mixer.snapshot(3).position, 128)
+          assert([...left, ...right].every(value => value === 0))
+        } finally { mixer.command({ op: 'shutdown' }) }
+      }
+    } finally { await source.close() }
+  }
+})
+
+test('FLAC speaker lookup skips large unrelated tags and preserves read failures and cancellation', async () => {
+  const { info, files } = flacSpeakers()
+  const input = speakerTags(files['dialogue.flac']!, info.layouts[0]!.audioOffset, [
+    'METADATA_BLOCK_PICTURE=' + 'x'.repeat(1024 * 1024), 'TITLE=concert',
+    'WAVEFORMATEXTENSIBLE_CHANNEL_MASK=0x' + '0'.repeat(65536) + '5003',
+  ])
+  const end = 46 + input.readUIntBE(43, 3), reads: [number, number][] = []
+  const source = await openPortablePcmSource({ size: input.length, async read(at, count) {
+    reads.push([at, count])
+    return input.subarray(at, at + count)
+  } }, { cddaFile: true })
+  assert(source)
+  try {
+    assert.equal(source.info.speakerMask, 0x5003)
+    assert(reads.every(([at, size]) => size <= 65536 && at + size <= end &&
+      (at + size <= 8192 || at >= 1024 * 1024)))
+    assert(reads.reduce((sum, [, size]) => sum + size, 0) < 80000)
+  } finally { await source.close() }
+
+  const failure = new Error('CD read failed'), controller = new AbortController()
+  for (const cancel of [false, true]) {
+    let reached = false
+    await assert.rejects(openPortablePcmSource({ size: input.length, async read(at, size) {
+      if (at >= 1024 * 1024) {
+        reached = true
+        if (!cancel) throw failure
+        controller.abort()
+      }
+      return input.subarray(at, at + size)
+    } }, { cddaFile: true, signal: controller.signal }), error =>
+      cancel ? error instanceof Error && error.message.includes('closed') : error === failure)
+    assert(reached)
+  }
 })

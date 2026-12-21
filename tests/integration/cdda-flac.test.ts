@@ -1,9 +1,11 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { HeadlessAudioBackend } from '../../src/backends/audio/headless.ts'
+import { MemorySaveStore } from '../../src/engine/ports/saves.ts'
 import { AudioClock, settleAudioPages } from '../helpers/audio.ts'
 import { headless } from '../helpers/headless.ts'
 import { flacAlbum, flacAlbumGame, flacGame, flacReference } from '../helpers/cdda-flac.ts'
+import { concertGame, flacSpeakers, speakerFrames, speakerGap, speakerRate } from '../helpers/flac-speakers.ts'
 
 for (const binary of [false, true]) test(`${binary ? 'bytecode' : 'source'}: CUE FLAC buttons play exact indexed stereo, seek, pause and loop`, { timeout: 180000 }, async () => {
   const reference = flacReference(), clock = new AudioClock(), output: number[][] = [[], []], failures: unknown[] = [],
@@ -140,5 +142,64 @@ for (const binary of [false, true]) test((binary ? 'bytecode' : 'source') + ' a 
       await session.stop()
       assert.equal(clock.tasks.size, 0)
       assert.deepEqual(audio.mixer.inspectStreams(), { voices: 0, bytes: 0, pending: 0, reservedBytes: 0 })
+    }
+  })
+
+for (const binary of [false, true])
+  test(`${binary ? 'bytecode' : 'source'}: a concert bookmark inside the next file restores the same speakers and cue`,
+  { timeout: 90000 }, async () => {
+    const reference = flacSpeakers(), saveStore = new MemorySaveStore(), saved = speakerFrames + 12345
+    for (const restore of [false, true]) {
+      const clock = new AudioClock(), output: number[][] = [[], []]
+      const audio = new HeadlessAudioBackend({ now: () => clock.now, schedule: clock.schedule }, (l, r) => {
+        output[0]!.push(...l); output[1]!.push(...r)
+      }, speakerRate)
+      const { session, logs } = await headless(concertGame(binary, reference.files), {
+        audio, saveStore, now: () => clock.now, schedule: clock.schedule,
+      })
+      try {
+        await session.start()
+        const windowId = Number(await session.evaluate('win.__windowId'))
+        const click = async (x: number) => {
+          await session.input({ type: 'down', windowId, x, y: 32, button: 0, shift: 8, clicks: 0 })
+          await session.input({ type: 'up', windowId, x, y: 32, button: 0, shift: 0, clicks: 1 })
+          await session.idle()
+        }
+        const hear = async (track: number, position: number) => {
+          await settleAudioPages(audio)
+          const duration = track === 1 ? speakerFrames + speakerGap : speakerFrames
+          output.forEach(plane => { plane.length = 0 })
+          clock.advance(20)
+          await session.idle()
+          for (const [side, samples] of output.entries())
+            assert.deepEqual(samples, Array.from({ length: 882 }, (_, i) =>
+              reference.sample(track, side, (position + i) % duration)), track + ' from ' + position)
+          assert.equal(await session.evaluate('sound.samplePosition'), String((position + 882) % duration))
+        }
+        if (!restore) {
+          await click(40)
+          assert(logs.includes('concert:1:0:play'))
+          await hear(1, 0)
+          // Cross from the first FILE to the recorded pregap in a single
+          // device callback, including the last sample before the cut.
+          await session.evaluate('(sound.samplePosition=529200-437,0)')
+          await hear(1, speakerFrames - 437)
+          await click(120)
+          assert(logs.includes('concert-saved:' + saved))
+          assert(session.exportSaves().some(file => file.path === 'savedata/concert.ksd' && file.bytes.length > 0))
+        } else {
+          assert(logs.includes('concert:1:' + saved + ':play'))
+          await hear(1, saved)
+          await session.evaluate('(sound.samplePosition=793800-413,0)')
+          await hear(1, speakerFrames + speakerGap - 413)
+          await click(200)
+          assert(logs.includes('concert:3:0:play'))
+          await hear(3, 0)
+        }
+      } finally {
+        await session.stop()
+        assert.equal(clock.tasks.size, 0)
+        assert.deepEqual(audio.mixer.inspectStreams(), { voices: 0, bytes: 0, pending: 0, reservedBytes: 0 })
+      }
     }
   })

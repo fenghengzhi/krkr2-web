@@ -4,7 +4,7 @@ import type { AudioAsset, SoundKind, SoundSettings } from '../ports/audio.ts'
  * option; declared speaker layouts and >=3 channels cannot be 3D sources. */
 export const waveUse3dOption = (value: string | undefined): boolean => value !== undefined && value !== 'no'
 export const waveSpatialSource = (kind: SoundKind, settings: SoundSettings, asset: AudioAsset): boolean =>
-  kind === 'wave' && !!settings.waveUse3d && asset.kind !== 'midi' && !asset.speakerMask && asset.channels <= 2
+  kind === 'wave' && !!settings.waveUse3d && asset.kind !== 'midi' && asset.speakerMask === undefined && asset.channels <= 2
 
 export function wavePosition(value: readonly number[] = [0, 0, 0]): [number, number, number] | undefined {
   if (value.length !== 3 || value.some((coordinate) => !Number.isFinite(coordinate) || !Number.isFinite(Math.fround(coordinate))))

@@ -7,6 +7,7 @@ export function stereoPlanes(planes: Float32Array[], mix: StereoSpeakerMix, fram
   const left = new Float64Array(frames), right = new Float64Array(frames)
   for (let channel = 0; channel < mix.length; channel++) {
     const [l, r] = mix[channel]!, source = planes[channel]!
+    if (!l && !r) continue
     for (let i = 0; i < frames; i++) {
       left[i] += source[i]! * l
       right[i] += source[i]! * r

@@ -3,12 +3,14 @@ import { emptyLoops } from '../../engine/ports/audio.ts'
 import type { ByteSource } from '../../engine/ports/storage.ts'
 import type { CueSheet } from './cue.ts'
 import { flacCueTag, maxFlacCdSheet, parseFlacCdSheet, taggedFlacDisc } from './flac-cuesheet.ts'
+import { flacSpeakerMask } from './flac-comments.ts'
 import { audioTag, audioView, OwnedPcmSource, PcmSourceContext, pcmSourceLimits, type PcmSource, type PcmSourceOptions } from './pcm-source.ts'
 
 interface Point { offset: number; position: number }
 interface Layout {
   samples: number; rate: number; channels: number; bits: number
   maxBlock: number; frameBytes: number; prefix: Uint8Array; points: Point[]
+  speakerMask?: number
   disc?: CueSheet
 }
 interface Header { position: number; samples: number; length: number }
@@ -129,7 +131,7 @@ class FlacInput {
 async function metadata(context: PcmSourceContext, discName?: string): Promise<Layout | undefined> {
   if (context.source.size < 4 || audioTag(await context.read(0, 4), 0) !== 'fLaC') return
   let at = 4, last = false, format: Layout | undefined, blocks = 0, sawPoints = false
-  let cuesheet: Uint8Array | undefined, comments: { start: number; size: number } | undefined
+  let cuesheet: Uint8Array | undefined, comments: { start: number; size: number } | undefined, duplicateComments = false
   while (!last) {
     if (++blocks > 4096 || context.source.size - at < 4) throw new Error('FLAC metadata is incomplete or exceeds its block budget')
     const block = await context.read(at, 4), type = block[0]! & 127,
@@ -149,8 +151,9 @@ async function metadata(context: PcmSourceContext, discName?: string): Promise<L
       const prefix = new Uint8Array(42)
       prefix.set([102, 76, 97, 67, 128, 0, 0, 34]); prefix.set(bytes, 8)
       format = { samples, rate, channels, bits, maxBlock, frameBytes: maxFrame || maxFrameBytes, prefix, points: [] }
-    } else if (type === 4 && discName !== undefined) {
-      if (comments) throw new Error('Duplicate FLAC comment block')
+    } else if (type === 4) {
+      if (comments && discName !== undefined) throw new Error('Duplicate FLAC comment block')
+      if (comments) duplicateComments = true
       comments = { start: at, size }
     } else if (type === 5 && discName !== undefined) {
       if (cuesheet || size > maxFlacCdSheet) throw new Error('Duplicate or oversized FLAC CD cuesheet')
@@ -181,7 +184,12 @@ async function metadata(context: PcmSourceContext, discName?: string): Promise<L
   }
   // Prefer the actual binary table. Never reinterpret a broken table as
   // another pressing merely because a textual tag also happens to exist.
-  const tag = !cuesheet && comments ? await flacCueTag(context, comments.start, comments.size) : undefined
+  const tag = discName !== undefined && !cuesheet && comments
+    ? await flacCueTag(context, comments.start, comments.size) : undefined
+  // Reading the disc table and opening a playable extent are independent.
+  // An external CUE still honors the FLAC's speakers, never its track list.
+  if (discName === undefined && comments && !duplicateComments)
+    format!.speakerMask = await flacSpeakerMask(context, comments.start, comments.size)
   if (discName !== undefined && !cuesheet && tag === undefined)
     throw new Error('Expected a FLAC disc with an embedded CD cuesheet')
   if (cuesheet && (format!.rate !== 44100 || format!.channels !== 2 || format!.bits !== 16))
@@ -236,9 +244,11 @@ class FlacPcmSource extends OwnedPcmSource {
   private decoderEnd = -1
   private block?: { frame: Frame; data: Float32Array[] }
   constructor(context: PcmSourceContext, private readonly layout: Layout) {
+    const speakerMask = layout.speakerMask ??
+      (layout.channels > 2 ? [0, 0, 0, 7, 0x33, 0x37, 0x3f, 0x70f, 0x63f][layout.channels] : undefined)
     super({ sampleRate: layout.rate, sampleCount: layout.samples, channels: layout.channels,
       bits: 32, pcmEncoding: 'f32', loops: emptyLoops(),
-      ...(layout.channels > 2 ? { speakerMask: [0, 0, 0, 7, 0x33, 0x37, 0x3f, 0x70f, 0x63f][layout.channels]! } : {}),
+      ...(speakerMask === undefined ? {} : { speakerMask }),
     }, context)
     this.input = new FlacInput(context, layout)
   }

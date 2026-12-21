@@ -15,6 +15,10 @@ export const waveMaskCases = [
   { name: 'six-side-left', mask: 0x60f, row: [0, 0, 0, 0, .5, 0], stereo: [.35355339, 0], pan: ['0.70710678*SL', '0*FL'] },
   { name: 'seven-one-side-left', mask: 0x63f, row: [0, 0, 0, 0, 0, 0, .5, 0], stereo: [.25, 0], pan: ['0.5*SL', '0*FL'] },
   { name: 'seven-one-wide-left', mask: 0xff, row: [0, 0, 0, 0, 0, 0, .5, 0], stereo: [.5, 0], pan: ['FLC', '0*FL'] },
+  { name: 'top-front-right', mask: 0x5003, row: [0, 0, 0, .5], stereo: [0, .25], pan: ['0*FL', '0.5*TFR'] },
+  { name: 'top-center', mask: 0x803, row: [0, 0, .5], stereo: [.25, .25], pan: ['0.5*TC', '0.5*TC'] },
+  { name: 'top-back-left', mask: 0x28003, row: [0, 0, .5, 0], stereo: [.25, 0], pan: ['0.5*TBL', '0*FR'] },
+  { name: 'top-back-center', mask: 0x10003, row: [0, 0, .5], stereo: [.25, .25], pan: ['0.5*TBC', '0.5*TBC'] },
 ] as const
 
 export function waveMaskFiles(): Record<string, Uint8Array> {
@@ -25,7 +29,8 @@ export function waveMaskFiles(): Record<string, Uint8Array> {
     'mask-surround-center.wav.sli': new TextEncoder().encode("#2.00\nLink { From=8200; To=8184; Smooth=false; }\nLabel { Position=8192; Name='phrase'; }\n") }
 }
 
-export const waveMaskSdkNames = ['surround-center', 'two-one-lfe', 'five-back-right', 'seven-one-wide-left'] as const
+export const waveMaskSdkNames = ['surround-center', 'two-one-lfe', 'five-back-right', 'seven-one-wide-left',
+  'top-front-right', 'top-center', 'top-back-left', 'top-back-center'] as const
 // Cold native open establishes InputFormat, but the output Format is only
 // established by play. In particular totalTime must not be read before play.
 export const waveMaskSdkExpected = Object.fromEntries(waveMaskSdkNames.map((name) =>

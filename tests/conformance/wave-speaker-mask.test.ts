@@ -53,9 +53,7 @@ test('range WAVE keeps the mask and original interleaved samples across distant 
   }
 })
 
-test('a valid height-speaker WAVE retains its former eight-channel playback while preserving its declared layout', () => {
-  // FL FR FC LFE SL SR TFL TFR: a real 5.1.2 header, outside the new
-  // horizontal map. Its previous count-based output must remain playable.
+test('a 5.1.2 WAVE retains the established height gain when routed by speaker identity', () => {
   const asset = decodeWav(speakerWave([[0, 0, 0, 0, 0, 0, .5, 0]], { mask: 0x560f, frames: 20 }))!,
     mixer = new AudioMixer(1000)
   assert.equal(asset.speakerMask, 0x560f); assert.equal(asset.channels, 8)
@@ -63,6 +61,47 @@ test('a valid height-speaker WAVE retains its former eight-channel playback whil
   const left = new Float32Array(20), right = new Float32Array(20); mixer.render(left, right)
   assert.deepEqual([...left], Array(20).fill(.25)); assert.deepEqual([...right], Array(20).fill(0))
   mixer.command({ op: 'shutdown' })
+})
+
+test('WAVE maps channels to the low speaker bits and omits unassigned planes without changing raw PCM', () => {
+  for (const [mask, row, stereo] of [
+    [0x3, [.25, -.125, .75, -.5], [.25, -.125]],
+    [0x10003, [.125, -.125, .25, .75], [.25, 0]],
+    [0x3f, [.5, -.25], [.5, -.25]],
+    [0x20001, [.25, -.5], [.25, -.25]],
+    [0x12104, [0, 0, .5, -.25], [.125, .125]],
+    [0x80000000, [.5, -.25], [.5, -.25]], // reserved bit, keep the legacy stereo fallback
+  ] as const) {
+    const asset = decodeWav(speakerWave([row], { mask, frames: 8 }))!, mixer = new AudioMixer(1000)
+    try {
+      mixer.command({ op: 'load', id: 1, asset, kind: 'wave', settings: defaultSoundSettings() })
+      mixer.command({ op: 'play', id: 1 })
+      const left = new Float32Array(8), right = new Float32Array(8)
+      mixer.render(left, right)
+      assert.deepEqual([...left], Array(8).fill(stereo[0]), mask.toString(16))
+      assert.deepEqual([...right], Array(8).fill(stereo[1]), mask.toString(16))
+      assert.deepEqual(asset.data.map(plane => plane[0]), row)
+    } finally { mixer.command({ op: 'shutdown' }) }
+  }
+})
+
+test('an explicit unassigned layout survives quad and positional settings while visualization still sees the PCM', () => {
+  const raw = decodeWav(speakerWave([[.25, -.125]], { frames: 80 }))!
+  for (const options of [{ waveUse3d: true }, { waveExpandQuad: true }]) {
+    const mixer = new AudioMixer(1000)
+    try {
+      mixer.command({ op: 'load', id: 1, kind: 'wave', asset: { ...raw, speakerMask: 0 },
+        settings: { ...defaultSoundSettings(), ...options } })
+      mixer.command({ op: 'play', id: 1 })
+      const left = new Float32Array(20), right = new Float32Array(20)
+      mixer.render(left, right)
+      assert([...left, ...right].every(value => value === 0))
+      assert.equal(mixer.snapshot(1).channels, 2)
+      assert.equal(mixer.snapshot(1).position, 20)
+      assert.deepEqual(mixer.command({ op: 'waveSamples', id: 1, frames: 1, channels: 2, ahead: 0 }).waveSamples,
+        Int16Array.of(8192, -4096))
+    } finally { mixer.command({ op: 'shutdown' }) }
+  }
 })
 
 test('forced mono conversion averages physical WAVE planes before speaker routing, and replacement cannot retain the previous mask', () => {
