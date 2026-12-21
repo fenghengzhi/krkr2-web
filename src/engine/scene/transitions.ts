@@ -8,31 +8,33 @@ import {
   type ScriptValue,
 } from '../script/runtime.ts'
 import type { InputController, InputOperation } from '../input/controller.ts'
-import type { TransitionFrame } from '../graphics/transition.ts'
-import type { Pixels } from '../ports/graphics.ts'
+import type { TransitionFrame, TransitionRule } from '../graphics/transition.ts'
+import { transitionDuration, transitionPhase } from '../graphics/transition-clock.ts'
 import type { LayerTree } from './layers.ts'
 import { TvpError } from '../system/tvp-error.ts'
 import { TjsError } from '../system/tjs-error.ts'
 interface Transition extends TransitionFrame {
-  duration: number
+  duration: bigint
   phaseMax: number
-  started?: number
+  started?: bigint
   callback?: ScriptObject
   /** The actual engine stores all three owning references in one VM Dictionary.
    * Individual host handles would defer releases and change finalizer order. */
   owned?: ScriptObject
   hasCallback: boolean
-  tick: number
+  tick: bigint
   selfupdate: boolean
+  scheduled: boolean
+  sampling: boolean
 }
 export class SceneTransitions {
   private states = new Map<number, Transition>()
+  private tokens = new Map<number, Transition>()
   private next = 1
   private cancelWake?: () => void
   private waiting = false
   private disposed = false
-  private pausedAt?: number
-  private advancing = false
+  private pausedAt?: bigint
   private bridge?: ScriptObject
   private held = new Set<Transition>()
   private closing = new Set<number>()
@@ -45,7 +47,7 @@ export class SceneTransitions {
     private readonly schedule: (callback: () => void, delay: number) => () => void,
     private readonly requestFrame: () => Promise<void>,
     private readonly changed: (layerId: number, invalidation?: boolean) => void,
-    private readonly readRule: (name: string, width: number, height: number) => Promise<Pixels>,
+    private readonly readRule: (name: string, width: number, height: number) => Promise<TransitionRule>,
     private readonly fail: (error: unknown) => void,
     private readonly owner?: (id: number) => ScriptWeakObject | undefined,
     private readonly isClosing: (id: number) => boolean = () => false,
@@ -54,17 +56,23 @@ export class SceneTransitions {
     return this.states.size > 0
   }
   get continuousActive(): boolean {
-    return [...this.states.values()].some((state) => !state.selfupdate)
+    for (const state of this.states.values()) if (!state.selfupdate) return true
+    return false
   }
-  windowIds(): number[] {
-    return [...new Set([...this.states.values()].flatMap((state) =>
-      this.layers.has(state.destination) ? [this.layers.get(state.destination).windowId] : []))]
+  scheduledWindows(): number[] {
+    const windows = new Set<number>()
+    for (const state of this.states.values()) {
+      if (state.selfupdate || !this.layers.has(state.destination)) continue
+      state.scheduled = true
+      windows.add(this.layers.get(state.destination).windowId)
+    }
+    return [...windows]
   }
   frame(id: number): TransitionFrame | undefined {
     return this.states.get(id)
   }
-  private token(token: number): Transition | undefined {
-    return [...this.states.values()].find((state) => state.token === token)
+  private currentTick(): bigint {
+    return BigInt(Math.trunc(this.now()))
   }
   private checkStart(destination: number, source: number, kind: string): void {
     if (this.disposed) throw new Error('Transition service is disposed')
@@ -97,6 +105,11 @@ export class SceneTransitions {
         throw new Error('Invalid transition option')
       return n
     }
+    const integer = (index: number, fallback?: number) => {
+      const arg = args[index]
+      return typeof arg === 'bigint' ? arg : BigInt(Math.trunc(numeric(index, fallback)))
+    }
+    const option32 = (index: number, fallback: number) => Number(BigInt.asIntN(32, integer(index, fallback)))
     if (name === 'Transition.bind') {
       if (!isScriptObject(args[0])) throw new Error('Transition bridge must be callable')
       if (this.bridge) throw new Error('Transition bridge is already bound')
@@ -104,16 +117,14 @@ export class SceneTransitions {
       return value(undefined)
     }
     if (name === 'Transition.callback') {
-      const state = this.token(numeric(0))
+      const state = this.tokens.get(numeric(0))
       if (state?.owned && this.bridge)
         return { kind: 'invoke', callback: this.bridge, args: [state.owned, 1n] }
       return value(state?.callback)
     }
     if (name === 'Transition.tick') {
-      const state = this.token(numeric(0)),
-        tick = numeric(1)
-      if (tick < 0) throw new Error('Transition callback must return a nonnegative tick')
-      if (state) state.tick = Math.trunc(tick)
+      const state = this.tokens.get(numeric(0))
+      if (state) state.tick = BigInt.asUintN(64, integer(1))
       return value(undefined)
     }
     if (name === 'Transition.missingArguments') throw new TjsError('TJSBadParamCount')
@@ -131,16 +142,16 @@ export class SceneTransitions {
     // The original passes these values to the provider before reading time,
     // rule or direction. Those script getters may change layer properties.
     const width = numeric(12), height = numeric(13), destinationType = numeric(14),
-      duration = Math.max(2, Math.trunc(numeric(4))),
-      vague = Math.trunc(numeric(5, 64)),
-      from = Math.trunc(numeric(7, 0)),
-      stay = Math.trunc(numeric(8, 0)),
+      duration = transitionDuration(integer(4)),
+      vague = option32(5, 64),
+      from = option32(7, 0),
+      stay = option32(8, 0),
       selfupdate = !!numeric(9, 0)
     if (vague < 0 || vague > 65535 || ![0, 1, 2, 3].includes(from) || ![0, 1, 2].includes(stay))
       throw new Error('Transition options are outside their supported range')
     if (args[10] !== undefined && args[10] !== null && !isScriptObject(args[10]))
       throw new Error('Transition clock must be callable')
-    let rule: Pixels | undefined
+    let rule: TransitionRule | undefined
     if (kind === 'universal') {
       if (typeof args[6] !== 'string') throw new TvpError('TVPSpecifyOption', ['rule'])
       rule = await this.readRule(args[6], width, height)
@@ -180,11 +191,14 @@ export class SceneTransitions {
         callback,
         owned,
         hasCallback,
-        tick: 0,
-        started: hasCallback ? 0 : undefined,
+        tick: 0n,
+        started: hasCallback ? 0n : undefined,
         selfupdate,
+        scheduled: false,
+        sampling: false,
       }
     this.states.set(destination, state)
+    this.tokens.set(state.token, state)
     this.held.add(state)
     this.changed(destination)
     this.arm()
@@ -200,6 +214,7 @@ export class SceneTransitions {
     return this.closing.has(id) || this.isClosing(id)
   }
   private remove(state: Transition): void {
+    this.tokens.delete(state.token)
     if (this.states.get(state.destination) === state) this.states.delete(state.destination)
     this.changed(state.destination)
     this.arm()
@@ -279,69 +294,76 @@ export class SceneTransitions {
     // normal event bridge applies that suppression without a later replay.
     yield* this.finish(state.destination)
   }
-  *advance(windowId?: number, subtree?: number, draw?: () => void): InputOperation {
-    if (this.advancing || this.pausedAt !== undefined || this.disposed) { draw?.(); return }
-    this.advancing = true
-    const ending = draw ? [] as Transition[] : undefined
+  private *sample(state: Transition): InputOperation {
+    state.sampling = true
     try {
-      for (const state of [...this.states.values()]) {
-        if (this.states.get(state.destination) !== state) continue
-        if (!this.layers.has(state.destination) || !this.layers.has(state.source)) {
-          this.remove(state)
-          this.release(state)
-          continue
-        }
-        if (windowId !== undefined && this.layers.get(state.destination).windowId !== windowId) continue
-        // A synchronous Layer.Complete visits its own tree, not unrelated
-        // sibling/window transitions. Window completion retains its full pass.
-        if (subtree !== undefined && !this.layers.contains(subtree, state.destination)) continue
-        if (!state.selfupdate && !this.layers.property(state.destination, 'nodeVisible')) {
-          yield* this.finishByHandler(state)
-          continue
-        }
-        if (state.hasCallback) {
-          // GetTransTick is a direct option callback, not a Layer event.
-          // Explicit completion still reads it while events are disabled.
-          if (state.owned && this.bridge)
-            yield { kind: 'invoke', callback: this.bridge, args: [state.owned, 4n, BigInt(state.token)] }
-          else yield { target: state.destination, method: '__transitionTick', args: [state.token] }
-        }
-        if (this.states.get(state.destination) !== state) continue
-        const tick = state.hasCallback ? state.tick : this.now()
-        state.started ??= tick
-        const elapsed = Math.max(0, Math.min(state.duration, tick - state.started))
-        state.phase = elapsed / state.duration
-        // Calculate in native order. Scaling an already-normalized float can
-        // move the boundary one column/row early or late at an exact tick.
-        const scaled = elapsed * state.phaseMax
-        state.pixelPhase = Number.isSafeInteger(elapsed) && !Number.isSafeInteger(scaled)
-          ? Number(BigInt(elapsed) * BigInt(state.phaseMax) / BigInt(state.duration))
-          : Math.floor(scaled / state.duration)
-        // This phase is already part of the active completion. Rendering its
-        // new pixels does not itself post another native Window update event.
-        this.changed(state.destination, false)
-        if (state.phase === 1) {
-          if (ending) ending.push(state)
-          else yield* this.finishByHandler(state)
-        }
-      }
-      draw?.()
-      if (ending) for (const state of ending)
-        yield* this.finishByHandler(state)
+      // GetTransTick is a direct option callback, independent of the public
+      // event switch. The token belongs to this invocation, even if the
+      // callback stops it and starts another one on the same destination.
+      if (state.owned && this.bridge)
+        yield { kind: 'invoke', callback: this.bridge, args: [state.owned, 4n, BigInt(state.token)] }
+      else yield { target: state.destination, method: '__transitionTick', args: [state.token] }
     } finally {
-      this.advancing = false
+      state.sampling = false
+    }
+  }
+  /** Automatic hooks are delivered once per running clock wake. A copy
+   * requested by a script uses the last tick, without consuming a hook. */
+  *beforeWindow(windowId: number): InputOperation {
+    if (this.pausedAt !== undefined || this.disposed) return
+    for (const state of [...this.states.values()]) {
+      if (!state.scheduled || state.sampling || !this.tokens.has(state.token)) continue
+      if (!this.layers.has(state.destination) || !this.layers.has(state.source)) {
+        this.remove(state)
+        this.release(state)
+        continue
+      }
+      if (this.layers.get(state.destination).windowId !== windowId) continue
+      state.scheduled = false
+      if (state.hasCallback) yield* this.sample(state)
+      // InvokeTransition samples the clock before looking at visibility.
+      // The clock itself may show, remove, or replace the destination.
+      if (this.tokens.has(state.token) && this.layers.has(state.destination) &&
+          !this.layers.property(state.destination, 'nodeVisible'))
+        yield* this.finishByHandler(state)
+    }
+  }
+  /** Called after this layer's paint and before visiting its children. */
+  *beforeChildren(id: number, ending: number[]): InputOperation {
+    const state = this.states.get(id)
+    if (!state || state.sampling || this.pausedAt !== undefined || this.disposed) return
+    if (!this.layers.has(id) || !this.layers.has(state.source)) {
+      this.remove(state)
+      this.release(state)
+      return
+    }
+    if (state.selfupdate && state.hasCallback) yield* this.sample(state)
+    if (!this.tokens.has(state.token)) return
+    const tick = state.hasCallback ? state.tick : this.currentTick()
+    state.started ??= tick
+    const phase = transitionPhase(tick, state.started, state.duration, state.phaseMax)
+    state.pixelPhase = phase
+    state.phase = phase / state.phaseMax
+    this.changed(id, false)
+    if (phase === state.phaseMax) ending.push(state.token)
+  }
+  /** EndProcess follows drawing, in traversal order. An earlier completion
+   * may invalidate a later one, or reuse its layer for the next effect. */
+  *afterCompletion(ending: readonly number[]): InputOperation {
+    for (const token of ending) {
+      const state = this.tokens.get(token)
+      if (state && state.pixelPhase === state.phaseMax) yield* this.finishByHandler(state)
     }
   }
   private arm(): void {
-    this.cancelWake?.()
-    this.cancelWake = undefined
-    if (
-      this.disposed ||
-      this.waiting ||
-      this.pausedAt !== undefined ||
-      ![...this.states.values()].some((state) => !state.selfupdate)
-    )
+    if (this.disposed || this.pausedAt !== undefined || !this.continuousActive) {
+      this.cancelWake?.()
+      this.cancelWake = undefined
       return
+    }
+    // Starting or retiring another effect must not move the pending
+    // deadline. A script can replace a manual effect on every paint.
+    if (this.waiting || this.cancelWake) return
     this.cancelWake = this.schedule(() => {
       this.cancelWake = undefined
       this.waiting = true
@@ -365,12 +387,12 @@ export class SceneTransitions {
       }
   }
   pause(): void {
-    if (this.pausedAt === undefined) this.pausedAt = this.now()
+    if (this.pausedAt === undefined) this.pausedAt = this.currentTick()
     this.arm()
   }
   resume(): void {
     if (this.pausedAt === undefined) return
-    const elapsed = this.now() - this.pausedAt
+    const elapsed = this.currentTick() - this.pausedAt
     for (const state of this.states.values())
       if (!state.hasCallback && state.started !== undefined) state.started += elapsed
     this.pausedAt = undefined
@@ -379,8 +401,10 @@ export class SceneTransitions {
   dispose(): void {
     this.disposed = true
     this.cancelWake?.()
+    this.cancelWake = undefined
     for (const state of this.held) this.release(state)
     this.states.clear()
+    this.tokens.clear()
     this.closing.clear()
     if (this.bridge) this.objects.release(this.bridge)
     this.bridge = undefined

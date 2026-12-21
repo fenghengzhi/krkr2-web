@@ -1,11 +1,14 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { headless } from '../helpers/headless.ts'
+import { headless, loadHeadlessRuntime } from '../helpers/headless.ts'
 import { alphaTransitionChecks, alphaTransitionSessionFiles } from '../helpers/transition-alpha.ts'
 
+const variant = process.env.KRKR_TEXT_VARIANT ?? 'asyncify'
+if (variant !== 'asyncify' && variant !== 'jspi') throw new Error('Unexpected transition VM')
+const createRuntime = await loadHeadlessRuntime(variant)
 for (const binary of [false, true]) {
   test(`${binary ? 'bytecode' : 'source'}: live alpha and PS transitions preserve exact raw RGB, masks and native completion boundaries`, { timeout: 60000 }, async () => {
-    const { session, events } = await headless(alphaTransitionSessionFiles(binary)), failures: unknown[] = []
+    const { session, events } = await headless(alphaTransitionSessionFiles(binary), { createRuntime }), failures: unknown[] = []
     try {
       await session.start()
       if (binary) {

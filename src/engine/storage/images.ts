@@ -346,8 +346,16 @@ export class ImageLoader {
       ...(image.metadata ? { metadata: image.metadata } : {}),
       ...(province ? { provinceName: province.requestedName } : {}) }
   }
+  /** The processed cache hands out an owned copy. Keep that single-channel
+   * plane alive across cache clears and asset replacements during a wipe. */
+  async rulePlane(name: string, width = 0, height = 0) {
+    const image = await this.read(this.request(name, 0x02ffffff, 'grayscale', width, height))
+    if (image.mode !== 'grayscale' || image.data.length !== image.width * image.height)
+      throw new Error('Invalid processed grayscale image')
+    return { ...image, mode: 'grayscale' as const }
+  }
   async rule(name: string, width = 0, height = 0): Promise<DecodedImage> {
-    return this.finish(expandRule(await this.read(this.request(name, 0x02ffffff, 'grayscale', width, height))))
+    return this.finish(expandRule(await this.rulePlane(name, width, height)))
   }
   private async provincePlane(request: ProcessedImageRequest, diagnosticName: string): Promise<Uint8Array> {
     const plane = await this.read(request)

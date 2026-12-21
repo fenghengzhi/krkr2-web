@@ -2,7 +2,7 @@ import { expect, test, type Locator } from '@playwright/test'
 import { evaluate } from '../helpers/browser-expression.ts'
 import { launchWindowAttention } from '../helpers/web-window-attention.ts'
 import { alphaTransitionCases, alphaTransitionCanvas, alphaTransitionExpected, alphaTransitionFiles,
-  alphaTransitionLeafExpected, alphaTransitionSource } from '../helpers/transition-alpha.ts'
+  alphaTransitionLeafExpected, alphaTransitionOrderExpected, alphaTransitionSource, tickExpression } from '../helpers/transition-alpha.ts'
 
 async function frame(canvas: Locator) {
   return canvas.evaluate((element) => {
@@ -25,13 +25,15 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true]) 
           await evaluate(page, `alphaTransitionLeaf(${c.type})`, alphaTransitionLeafExpected)
           observations.push({ id: c.id + ':leaf', expected: alphaTransitionLeafExpected })
         }
-        await evaluate(page, `alphaTransitionStart(${c.type},"${c.kind}",${c.time},${c.vague})`, 'started')
+        await evaluate(page, `alphaTransitionStart(${c.type},"${c.kind}",${tickExpression(c.time)},${c.vague})`, 'started')
         for (const { tick, rgba } of c.frames) {
-          await evaluate(page, `alphaTransitionSample(${tick})`, alphaTransitionExpected(rgba, tick === c.time))
+          await evaluate(page, `alphaTransitionSample(${tickExpression(tick)})`, alphaTransitionExpected(rgba, tick === c.time))
           await expect.poll(() => frame(canvas)).toEqual(alphaTransitionCanvas(rgba))
           observations.push({ id: c.id, tick, expectedRaw: [...rgba], canvas: await frame(canvas) })
         }
       }
+      await evaluate(page, 'alphaTransitionOrder()', alphaTransitionOrderExpected)
+      observations.push({ id: 'clock-paint-order', expected: alphaTransitionOrderExpected })
       await evaluate(page, 'alphaTransitionClose()', 'closed')
       await expect(page.locator('#logs .error')).toHaveCount(0)
     } catch (error) { failures.push(error) }

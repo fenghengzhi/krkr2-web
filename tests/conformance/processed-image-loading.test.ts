@@ -94,6 +94,12 @@ test('grayscale rules retain packed bytes and requested dimensions even when req
     width: 2, height: 1, data: Uint8Array.of(5, 5, 5, 255, 9, 9, 9, 255), grayscale: true,
   } })
   const expanded = await f.loader.rule('rule.png', 3, 2)
+  const plane = await f.loader.rulePlane('rule.png', 3, 2)
+  assert.equal(plane.mode, 'grayscale')
+  assert.equal(plane.data.byteLength, 6)
+  assert.deepEqual([...plane.data], [5, 9, 5, 5, 9, 5])
+  const other = await f.loader.rulePlane('rule.png', 3, 2)
+  other.data.fill(0)
   assert.equal(expanded.width, 3); assert.equal(expanded.height, 2)
   assert.deepEqual([...expanded.data], [5, 5, 5, 255, 9, 9, 9, 255, 5, 5, 5, 255,
     5, 5, 5, 255, 9, 9, 9, 255, 5, 5, 5, 255])
@@ -103,6 +109,9 @@ test('grayscale rules retain packed bytes and requested dimensions even when req
   await f.loader.rule('rule.png', 1, 1)
   assert.equal(f.decodes.length, 3)
   assert.equal(f.loader.snapshot().imageCacheBytes, 10) // 6 + 2 + 2 native bytes, not 40 RGBA bytes.
+  f.loader.clear()
+  assert.equal(f.loader.snapshot().imageCacheBytes, 0)
+  assert.deepEqual([...plane.data], [5, 9, 5, 5, 9, 5])
 })
 
 test('province tiling uses palette indices and caches each requested shape as an independent eight-bit plane', async () => {

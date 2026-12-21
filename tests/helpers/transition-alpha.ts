@@ -19,15 +19,19 @@ const add128 = [124,120,48,0, 127,127,127,127, 127,127,127,127, 127,127,127,255]
 const add254 = [9,222,63,0, 253,253,253,253, 1,1,1,1, 253,253,253,255] as const
 const add255 = [8,223,63,0, 254,254,254,254, 0,0,0,0, 254,254,254,255] as const
 
+// Store wide ticks in decimal text so the fixture, JSON evidence and TJS
+// call site all distinguish adjacent integers beyond JavaScript's 2^53.
+type Tick = number | string
+export const tickExpression = (value: Tick) => typeof value === 'number' ? String(value) : `int("${value}")`
 export interface AlphaTransitionCase {
   id: string
   type: 'ltAlpha' | 'ltAddAlpha' | 'ltPsNormal' | 'ltPsScreen'
-  kind: 'crossfade' | 'universal'
-  time: number
+  kind: 'crossfade' | 'universal' | 'scroll'
+  time: Tick
   vague: number
-  frames: readonly { tick: number; rgba: readonly number[] }[]
+  frames: readonly { tick: Tick; rgba: readonly number[] }[]
 }
-export const alphaTransitionCases: readonly AlphaTransitionCase[] =
+const normalCases: readonly AlphaTransitionCase[] =
   (['ltAlpha', 'ltAddAlpha', 'ltPsNormal', 'ltPsScreen'] as const).flatMap((type) => {
     const add = type === 'ltAddAlpha'
     return [
@@ -49,6 +53,35 @@ export const alphaTransitionCases: readonly AlphaTransitionCase[] =
     ]
   })
 
+const step = 1n << 47n
+const columns = 1n << 53n
+export const alphaTransitionCases: readonly AlphaTransitionCase[] = [
+  ...normalCases,
+  { id: 'large-crossfade', type: 'ltAddAlpha', kind: 'crossfade', time: String(255n * step), vague: 0, frames: [
+    { tick: String(128n * step - 1n), rgba: add127 },
+    { tick: String(128n * step), rgba: add128 },
+    { tick: String(255n * step - 1n), rgba: add254 },
+    { tick: String(255n * step), rgba: alphaTransitionAfter },
+  ] },
+  { id: 'large-universal', type: 'ltAlpha', kind: 'universal', time: String(319n * step), vague: 4294967360, frames: [
+    { tick: String(32n * step), rgba: alphaUniversal128 },
+    { tick: String(64n * step), rgba: alphaUniversal255 },
+    { tick: String(65n * step), rgba: alphaTransitionAfter },
+    { tick: String(319n * step), rgba: alphaTransitionAfter },
+  ] },
+  { id: 'large-scroll', type: 'ltAddAlpha', kind: 'scroll', time: String(4n * columns), vague: 0, frames: [
+    { tick: String(columns - 1n), rgba: alphaTransitionBefore },
+    { tick: String(columns), rgba: [255,255,255,255, 240,16,32,0, 0,0,0,0, 255,255,255,255] },
+    { tick: String(3n * columns - 1n), rgba: [0,0,0,0, 255,255,255,255, 240,16,32,0, 0,0,0,0] },
+    { tick: String(4n * columns), rgba: alphaTransitionAfter },
+  ] },
+  // (-1 * 255) modulo 2^64 divided by 2^57 gives phase 127.
+  // The next start explicitly retires this still-running transition.
+  { id: 'unsigned-clock', type: 'ltAddAlpha', kind: 'crossfade', time: String(1n << 57n), vague: 0, frames: [
+    { tick: -1, rgba: add127 }, { tick: 0, rgba: alphaTransitionBefore },
+  ] },
+]
+
 export function alphaTransitionFiles(): Record<string, Uint8Array> {
   // 4x1 opaque-black uncompressed24-bit BMP; rule sample is literally0.
   const bytes = new Uint8Array(66), view = new DataView(bytes.buffer)
@@ -69,6 +102,7 @@ export function alphaTransitionCanvas(rgba: readonly number[]) {
   ] }
 }
 export const alphaTransitionLeafExpected = alphaTransitionBefore.join(',') + '|clock:0|paint:0'
+export const alphaTransitionOrderExpected = 'left-paint|left-clock|label-paint|right-paint|right-clock'
 
 export const alphaTransitionSource = String.raw`
 System.exitOnNoWindowStartup=false;System.exitOnWindowClose=false;
@@ -145,7 +179,8 @@ function alphaTransitionStart(type,kind,time,vague,guard=true){
   global.alphaDone++;
  };
  alphaTransitionMark("start:before-transition");
- global.alphaFore.beginTransition(kind,false,global.alphaBack,%[time:time,vague:vague,rule:"alpha-rule.bmp",selfupdate:true,
+ global.alphaFore.beginTransition(kind,false,global.alphaBack,%[time:time,vague:vague,rule:"alpha-rule.bmp",
+  from:4294967296,stay:4294967296,selfupdate:true,
   callback:function(){global.alphaClockCalls++;return global.alphaTick;}]);
  alphaTransitionMark("start:after-transition");
  return "started";
@@ -205,6 +240,37 @@ function alphaTransitionSample(tick){
  }
  return result;
 }
+var alphaOrderRows=[],alphaOrderLabel=null;
+function alphaOrderLayer(parent,left,shown){
+ var layer=new Layer(global.alphaWindow,parent);
+ layer.setImageSize(2,2);layer.setSize(2,2);layer.setPos(left,0);layer.visible=shown;
+ return layer;
+}
+function alphaTransitionOrder(){
+ alphaTransitionRetire();
+ var root=global.alphaRoot,left=alphaOrderLayer(root,0,true),right=alphaOrderLayer(root,2,true);
+ var first=alphaOrderLayer(root,0,false),second=alphaOrderLayer(root,2,false);
+ var label=alphaOrderLayer(left,0,true),target=alphaOrderLayer(root,0,false);
+ target.setImageSize(4,2);target.setSize(4,2);
+ global.alphaOrderLabel=label;
+ left.onPaint=function(){global.alphaOrderRows.add("left-paint");};
+ right.onPaint=function(){global.alphaOrderRows.add("right-paint");};
+ label.onPaint=function(){global.alphaOrderRows.add("label-paint");};
+ // Start in reverse order. The left clock requests a label paint during
+ // the same snapshot, before traversal reaches that label.
+ right.beginTransition("crossfade",false,second,%[time:255,selfupdate:true,callback:function(){
+  global.alphaOrderRows.add("right-clock");return 1;
+ }]);
+ left.beginTransition("crossfade",false,first,%[time:255,selfupdate:true,callback:function(){
+  global.alphaOrderRows.add("left-clock");global.alphaOrderLabel.callOnPaint=true;return 1;
+ }]);
+ label.callOnPaint=false;left.callOnPaint=true;right.callOnPaint=true;
+ global.alphaOrderRows.clear();target.piledCopy(0,0,root,0,0,4,2);
+ var result=global.alphaOrderRows.join("|");
+ left.stopTransition();right.stopTransition();global.alphaOrderLabel=null;
+ invalidate label;invalidate left;invalidate right;invalidate first;invalidate second;invalidate target;
+ return result;
+}
 function alphaTransitionClose(){
  alphaTransitionRetire();invalidate global.alphaWindow;
  if(isvalid global.alphaRoot)throw new Exception("Primary layer survived its window");
@@ -223,9 +289,10 @@ export function alphaTransitionSessionFiles(binary: boolean): Record<string, str
 export const alphaTransitionChecks = [
   ...alphaTransitionCases.flatMap((c) => [
     ...(c.kind === 'crossfade' ? [{ id: c.id + ':leaf', call: `alphaTransitionLeaf(${c.type})`, expected: alphaTransitionLeafExpected }] : []),
-    { id: c.id + ':start', call: `alphaTransitionStart(${c.type},"${c.kind}",${c.time},${c.vague})`, expected: 'started' },
-    ...c.frames.map(({ tick, rgba }) => ({ id: c.id + ':' + tick, call: `alphaTransitionSample(${tick})`,
+    { id: c.id + ':start', call: `alphaTransitionStart(${c.type},"${c.kind}",${tickExpression(c.time)},${c.vague})`, expected: 'started' },
+    ...c.frames.map(({ tick, rgba }) => ({ id: c.id + ':' + tick, call: `alphaTransitionSample(${tickExpression(tick)})`,
       expected: alphaTransitionExpected(rgba, tick === c.time) })),
   ]),
+  { id: 'clock-paint-order', call: 'alphaTransitionOrder()', expected: alphaTransitionOrderExpected },
   { id: 'close', call: 'alphaTransitionClose()', expected: 'closed' },
 ] as const

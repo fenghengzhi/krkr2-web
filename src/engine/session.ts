@@ -1003,18 +1003,19 @@ export class EngineSession {
         this.deps.now,
         this.deps.schedule,
         () => {
-          for (const id of this.transitions?.windowIds() ?? []) this.invalidateWindow(id)
+          for (const id of this.transitions?.scheduledWindows() ?? []) this.invalidateWindow(id)
           return this.requestFrameCheckpoint()
         },
         (id, invalidation = true) => {
-          this.systemEvents?.setExternalContinuous(this.transitions?.continuousActive ?? false)
-          if (invalidation) this.invalidateLayer(id)
-          else this.dirty = true
+          if (invalidation) {
+            this.systemEvents?.setExternalContinuous(this.transitions?.continuousActive ?? false)
+            this.invalidateLayer(id)
+          } else this.dirty = true
         },
         async (name, width, height) => {
           try {
             this.materializeLogs()
-            return await this.images.rule(name, width, height)
+            return await this.images.rulePlane(name, width, height)
           }
           catch (error) {
             this.control.check()
@@ -1912,6 +1913,8 @@ export class EngineSession {
     const wasPreparing = this.preparingFrame
     this.preparingFrame = true
     const layers = this.layers,
+      transitions = this.transitions,
+      ending: number[] = [],
       painted = this.paintedLayers,
       deferred = this.deferredPaint,
       pending = this.redrawRequests,
@@ -1934,6 +1937,10 @@ export class EngineSession {
         }
       }
       if (!layers.has(id)) return
+      if (paint && transitions?.frame(id)) {
+        yield* transitions.beforeChildren(id, ending)
+        if (!layers.has(id)) return
+      }
       for (const child of [...layers.get(id).children]) yield* visit(child, paint, seen)
       // Native completion traversals invalidate even an empty children snapshot
       // after visiting it. User edits remain visible until such a traversal.
@@ -1944,10 +1951,12 @@ export class EngineSession {
         windowPass = typeof source !== 'number',
         updateWindow = windowPass && roots.length && this.layers.has(roots[0]!)
           ? this.layers.get(roots[0]!).windowId : undefined
-      for (const root of roots) yield* visit(root, true)
-      if (this.transitions?.active && (!windowPass || updateWindow !== undefined))
-        yield* this.transitions.advance(updateWindow, typeof source === 'number' ? source : undefined, draw)
-      else draw?.()
+      if (transitions?.active && updateWindow !== undefined)
+        yield* transitions.beforeWindow(updateWindow)
+      const visited = new Set<number>()
+      for (const root of roots) yield* visit(root, true, visited)
+      draw?.()
+      if (transitions && ending.length) yield* transitions.afterCompletion(ending)
       for (const root of roots) yield* visit(root, false)
     } finally {
       this.preparingFrame = wasPreparing

@@ -25,7 +25,12 @@ export function blendTransitionPixel(
 ): void {
   if (opacity === -1 || opacity === 256) {
     const source = opacity === -1 ? before : after
-    target.set(source.subarray(at, at + 4), at)
+    // The hard parts of a wipe can cover millions of pixels. A typed view
+    // per pixel would allocate even though there is no blending to do.
+    target[at] = source[at]!
+    target[at + 1] = source[at + 1]!
+    target[at + 2] = source[at + 2]!
+    target[at + 3] = source[at + 3]!
     return
   }
   const oldAlpha = before[at + 3]!, newAlpha = after[at + 3]!

@@ -35,7 +35,7 @@ if (process.argv[2] === 'prepare') {
   save('inputs.json', { commit: process.env.GITHUB_SHA, startupSha256: sha(startup), sceneSha256: sha(scene),
     helperSha256: sha(readFileSync('tests/helpers/transition-alpha.ts')), checks: alphaTransitionChecks,
     cases: alphaTransitionCases, files: fileManifest,
-    scope: 'Live original Layer.piledCopy/getMainPixel/getMaskPixel with independent literal rows; leaf direct-copy negative controls and real completion-clock observations. No product pixel implementation imported.' })
+    scope: 'Live original Layer.piledCopy/getMainPixel/getMaskPixel, 64-bit callbacks, scroll columns, direct leaf copies and paint order with literal expectations.' })
 } else if (process.argv[2] === 'compare') {
   mkdirSync(output, { recursive: true })
   const evidenceErrors: string[] = []

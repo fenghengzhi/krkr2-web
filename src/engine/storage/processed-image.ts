@@ -55,7 +55,8 @@ export function* planeImage(
   return { mode, width, height, data, ...(image.metadata ? { metadata: image.metadata } : {}) }
 }
 
-/** The public rule renderer uses RGBA; keep its expansion out of cache storage. */
+/** RGBA readback for consumers of ImageLoader.rule. The transition
+ * renderer consumes the single-channel plane directly. */
 export function* expandRule(image: ProcessedImage): Generator<void, DecodedImage> {
   if (image.mode !== 'grayscale' || image.data.length !== image.width * image.height)
     throw new Error('Invalid processed grayscale image')

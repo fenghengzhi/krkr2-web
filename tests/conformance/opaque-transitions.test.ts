@@ -98,6 +98,30 @@ test('zero-vague universal performs a strict threshold copy without division', (
   assert.equal(universalOpacity(127, 0, 128), -1)
 })
 
+test('packed grayscale rules address the same rows, tiles and ramp endpoints as color rules', () => {
+  const width = 35, height = 18
+  const picture = (seed: number) => ({ width, height,
+    data: Uint8Array.from({ length: width * height * 4 }, (_, i) => (i * seed + 27) & 255) })
+  const before = picture(157), after = picture(39)
+  for (const [w, h] of [[16, 16], [48, 25]] as const) {
+    const plane = Uint8Array.from({ length: w * h }, (_, i) => i & 255)
+    const expanded = Uint8Array.from([...plane].flatMap(key => [key, key, key, 255]))
+    for (const destinationType of [1, 2, 12]) for (const vague of [0, 1, 64, 511, 512, 65535]) {
+      const maximum = 255 + vague
+      for (const pixelPhase of [0, 1, 127, Math.trunc(maximum / 2), maximum - 1, maximum]) {
+        const shared: TransitionFrame = { ...frame, kind: 'universal', destinationType, vague,
+          phase: pixelPhase / maximum, pixelPhase }
+        const actual = transitionPixels(before, after, { ...shared,
+          rule: { width: w, height: h, mode: 'grayscale', data: plane } })
+        const expected = transitionPixels(before, after, { ...shared, rule: { width: w, height: h, data: expanded } })
+        assert.deepEqual(actual.data, expected.data, [w, h, destinationType, vague, pixelPhase].join('/'))
+      }
+    }
+  }
+  assert.throws(() => transitionPixels(before, after, { ...frame, kind: 'universal',
+    rule: { width: 2, height: 2, mode: 'grayscale', data: Uint8Array.of(1, 2, 3) } }), /rule size/)
+})
+
 test('universal switches from source copies to unconditional table blending at vague 512', () => {
   assert.equal(universalOpacity(543, 511, 31), 256)
   assert.equal(universalOpacity(543, 511, 32), 255)

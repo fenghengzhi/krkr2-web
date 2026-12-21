@@ -2,6 +2,8 @@
 
 本项目的测试和可执行验证探测统一在 GitHub 托管 runner 上运行。本地只进行开发与代码检查，不运行 Node 测试、Playwright、专项探测或 `npm run check`，也不使用本机 self-hosted runner。
 
+第 335 批将原版透明转场对照扩至 102 项，新增多窗口时钟和 KAG 逐列滚动、回退、等待与继续。待托管验证。[335 验证与历史结果](decisions/335-transition-clocks-and-rule-planes.md)
+
 第 334 批检查重复配置、同名应用锁和双标签页支线存档，将 Debug 写入前后的实例分开与原版比较。待托管验证。[334 验证与历史结果](decisions/334-launch-options-and-application-locks.md)
 
 第 333 批增加两层 KAG 存档确认与新会话读回，分别验证构造的焦点事件和 Chromium 真实切页，并与原版比较浮窗显示和应用置顶。待托管验证。[333 验证与历史结果](decisions/333-application-stacking-and-fullscreen-bookmarks.md)

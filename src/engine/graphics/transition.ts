@@ -1,6 +1,11 @@
 import type { Pixels } from '../ports/graphics.ts'
 import { autoFace } from './blend.ts'
 import { blendTransitionPixel, universalOpacity } from './transition-blend.ts'
+/** Stock transition providers receive an 8-bit rule. An embedding may
+ * also supply a color image to the standalone compositor. */
+export interface TransitionRule extends Pixels {
+  mode?: 'grayscale'
+}
 export interface TransitionFrame {
   token: number
   destination: number
@@ -13,7 +18,7 @@ export interface TransitionFrame {
   /** Integer phase computed before elapsed time is normalized for layout. */
   pixelPhase?: number
   vague: number
-  rule?: Pixels
+  rule?: TransitionRule
   from: number
   stay: number
 }
@@ -51,7 +56,7 @@ export function transitionPixels(
     result.data.set(before.data)
     return result
   }
-  if (progress === 1) {
+  if (progress === 1 || phase === phaseMax) {
     result.data.set(after.data)
     return result
   }
@@ -69,22 +74,32 @@ export function transitionPixels(
     }
     return result
   }
-  const switchRule = transition.kind === 'universal' && transition.vague < 512
-  for (let y = 0; y < height; y++)
-    for (let x = 0; x < width; x++) {
-      const offset = (y * width + x) * 4
-      let opacity = phase
-      if (transition.kind === 'universal') {
-        const rule = transition.rule
-        if (!rule?.width || !rule.height)
-          throw new Error('Universal transition requires a rule image')
-        const at = ((y % rule.height) * rule.width + (x % rule.width)) * 4
-        const threshold =
-          (rule.data[at]! * 54 + rule.data[at + 1]! * 183 + rule.data[at + 2]! * 19) >> 8
-        opacity = universalOpacity(phase, transition.vague, threshold)
-      }
-      blendTransitionPixel(result.data, offset, before.data, after.data, opacity, face,
-        transition.kind, switchRule)
+  if (transition.kind === 'crossfade') {
+    for (let offset = 0; offset < result.data.length; offset += 4)
+      blendTransitionPixel(result.data, offset, before.data, after.data, phase, face, 'crossfade', false)
+    return result
+  }
+  const rule = transition.rule
+  if (!rule?.width || !rule.height) throw new Error('Universal transition requires a rule image')
+  const gray = rule.mode === 'grayscale', stride = gray ? 1 : 4
+  if (rule.data.length !== rule.width * rule.height * stride)
+    throw new Error('Invalid universal transition rule size')
+  // StartProcess builds one table per phase. Preserve both whole-pixel
+  // sentinels (-1 and 256) as well as the 256 actual blend coefficients.
+  const table = new Int16Array(256), switchRule = transition.vague < 512
+  for (let key = 0; key < 256; key++) table[key] = universalOpacity(phase, transition.vague, key)
+  let offset = 0
+  for (let y = 0; y < height; y++) {
+    const row = (y % rule.height) * rule.width * stride, end = row + rule.width * stride
+    let at = row
+    for (let x = 0; x < width; x++, offset += 4) {
+      const key = gray ? rule.data[at]! :
+        (rule.data[at]! * 54 + rule.data[at + 1]! * 183 + rule.data[at + 2]! * 19) >> 8
+      blendTransitionPixel(result.data, offset, before.data, after.data, table[key]!, face,
+        'universal', switchRule)
+      at += stride
+      if (at === end) at = row
     }
+  }
   return result
 }

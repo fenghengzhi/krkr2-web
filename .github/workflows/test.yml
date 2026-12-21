@@ -1473,6 +1473,7 @@ jobs:
             tests/integration/window-draw-device.test.ts \
             tests/integration/system-graphics.test.ts \
             tests/integration/system-native-calls.test.ts tests/integration/system-launch.test.ts \
+            tests/integration/transition-alpha.test.ts tests/integration/transition-clock.test.ts \
             tests/integration/window-application-stack.test.ts \
             tests/integration/layer-transfers.test.ts tests/integration/video-receiver.test.ts \
             tests/integration/video-arguments.test.ts | tee out/ci/game-text-units-jspi.tap
@@ -1723,11 +1724,15 @@ jobs:
             tests/conformance/disc-volume.test.ts tests/conformance/cdda.test.ts \
             tests/conformance/disc-filesystem.test.ts tests/conformance/cue-sector-map.test.ts \
             tests/integration/oem-game-disc.test.ts | tee out/ci/game-oem-disc.tap
-      - name: Verify layer fades, alpha transitions and overlapping MIDI notes in games
+      - name: Verify layer fades, transition clocks and pixels, and overlapping MIDI notes in games
         if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
         run: |
           node --import tsx --test --test-concurrency=2 --test-reporter=tap \
             tests/integration/layer-color-opacity.test.ts tests/conformance/text-composition.test.ts \
+            tests/conformance/transition-clock.test.ts tests/integration/transition-clock.test.ts \
+            tests/conformance/opaque-transitions.test.ts tests/conformance/processed-image-loading.test.ts \
+            tests/integration/opaque-transitions.test.ts tests/integration/transitions.test.ts \
+            tests/integration/transition-options.test.ts tests/integration/layer-transition-lifetime.test.ts \
             tests/integration/transition-alpha.test.ts tests/conformance/midi-channel-mode.test.ts \
             tests/integration/midi-channel-mode.test.ts tests/conformance/midi-rhythm.test.ts \
             tests/conformance/midi-pitch.test.ts tests/conformance/midi-scale.test.ts tests/integration/midi-pitch.test.ts \

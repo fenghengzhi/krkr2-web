@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { resolve } from 'node:path'
+import { argumentObservations } from './argument-observations.ts'
 import { rebuiltMenuCases, rebuiltMenuSource, returnedCases, returnedObjectSource } from '../helpers/returned-objects.ts'
 import { menuReceiverCases, menuReceiverSource } from '../helpers/menu-receivers.ts'
 
@@ -44,7 +45,7 @@ if (process.argv[2] === 'prepare') {
     native = cases.map(({ id, expected }, i) => {
       const line = lines[2 + 2 * i]
       const observed = lines[1 + 2 * i] === 'begin|' + id && line?.startsWith(id + '|') ? line.slice(id.length + 1) : undefined
-      return { id, expected, observed, matched: observed === expected }
+      return { id, expected, observed, arguments: argumentObservations(id, expected, observed), matched: observed === expected }
     })
   const recorded = sdk.state === 'observed' && sdk.exitCode === 0 && sdk.commit === commit && sdk.run === run &&
     lines.length === 2 + 2 * native.length && lines[0] === 'start' && lines.at(-1) === 'done' &&
@@ -70,7 +71,8 @@ if (process.argv[2] === 'prepare') {
           try {
             const observed = await session.evaluate(expression)
             const matched = observed === expected && original === observed
-            results.push({ binary, id, expected, original, observed, matched })
+            results.push({ binary, id, expected, original, observed, matched,
+              arguments: argumentObservations(id, expected, observed) })
             if (!matched) failures.push(`${binary}/${id}: expected ${expected}, original ${original}, observed ${observed}`)
           } catch (error) {
             results.push({ binary, id, expected, original, matched: false, error: String(error) })

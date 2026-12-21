@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { resolve } from 'node:path'
+import { argumentObservations } from './argument-observations.ts'
 import { transitionOptionCases, transitionOptionFiles, transitionOptionsSource } from '../helpers/transition-options.ts'
 import { layerGammaCases, layerGammaExpected, layerGammaSource } from '../helpers/layer-gamma.ts'
 import { layerTransferCases, layerTransferSource } from '../helpers/layer-transfers.ts'
@@ -262,6 +263,7 @@ if (process.argv[2] === 'prepare') {
     const journal = layerJournalIds.includes(id) ? layerJournal(log, id, recorded[0] ?? '') : undefined
     const observed = !journal ? recorded : journal.observed === undefined ? [] : [journal.observed]
     return { id, expected, recorded, journal, observed,
+      arguments: observed.length === 1 ? argumentObservations(id, expected, observed[0]) : undefined,
       matched: recorded.length === 1 && observed.length === 1 && observed[0] === expected }
   })
   const sequenceMatches = lines.length === results.length + 2 && lines[0] === 'start' && lines.at(-1) === 'done' &&
