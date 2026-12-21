@@ -2,6 +2,8 @@
 
 本项目的测试和可执行验证探测统一在 GitHub 托管 runner 上运行。本地只进行开发与代码检查，不运行 Node 测试、Playwright、专项探测或 `npm run check`，也不使用本机 self-hosted runner。
 
+第 337 批加入全局类被替换后的读档、原版事件释放日志与两种 Asyncify 随机数诊断。浏览器运行时按构建清单加载模块，Node 记录独立的准备和执行结果。待托管验证。[337 验证与历史结果](decisions/337-kag-containers-and-game-diagnostics.md)
+
 第 336 批检查 337 组矩形、25,200 组字体坐标、共享位图和画布点击。新增原版旋转文字与属性接收者对照。待托管验证。[336 验证与历史结果](decisions/336-font-measurement-and-native-rectangles.md)
 
 第 335 批将原版透明转场对照扩至 102 项，新增多窗口时钟和 KAG 逐列滚动、回退、等待与继续。待托管验证。[335 验证与历史结果](decisions/335-transition-clocks-and-rule-planes.md)

@@ -2,6 +2,7 @@
  * minimal script view for each caller and supplies the route as a live
  * macro argument. Both the stock engine and the Web VM run these controls. */
 export const returnFiles = {
+  'trip-letters.ks': '*dock\nAB\n',
   'trip-station.ks': '*station\n@call storage=trip-hill.ks target=*hill\n@scene place=STATION\n',
   'trip-hill.ks': '*hill\n@call storage=trip-pier.ks target=*pier\n@scene place=HILL\n@return\n',
   'trip-pier.ks': '*pier\n@scene place=PIER\n@return\n*crossing\n@scene place=%destination ticket=%ticket\n@return\n',
@@ -11,6 +12,7 @@ export const tripResult = 'WEST|9007199254741029|2|HILL|1|STATION|0|1,0|1'
 export const replayPrefix = 'args,calls,s0,p0,s1,p1|WEST,TEMP|'
 const bufferFlags = [0, 1, 0, 0, 0, 1, 1, 1, 1, 1, 1]
 export const returnExpected: Readonly<Record<string, string>> = {
+  'return-frame-containers': 'A|tagname,text|1|B|A|1|1|1|1',
   'return-frame-class': 's0,p0,s1,p1|1,1|2,0|' + tripResult,
   'return-frame-void': '1,1|' + tripResult,
   'return-frame-word': 's0,p0,s1,p1|1,1|2,0|' + tripResult,
@@ -81,11 +83,11 @@ function tripTag(p){
  if(t===void || t.tagname!="scene")throw new Exception("Expected trip scene");
  return t;
 }
-function tripStart(p){
+function tripStart(p,preparedArgs=void){
  p.loadScenario("trip-station.ks");
  if(tripTag(p).place!="PIER" || p.callStackDepth!=2)throw new Exception("Missing callers");
  var d=p.store();d.curLabel="*crossing";
- d.macroArgs=[%[destination:"WEST",ticket:int("9007199254741029")]];
+ d.macroArgs=preparedArgs===void?[%[destination:"WEST",ticket:int("9007199254741029")]]:preparedArgs;
  d.macroArgStackBase=1;d.macroArgStackDepth=1;
  return d;
 }
@@ -136,8 +138,29 @@ function tripImport(path){
  try{result=tripLoad(p,path);}catch(e){invalidate p;throw e;}
  invalidate p;return result;
 }
+function tripNewReader(){
+ var realDictionary=global.Dictionary,realArray=global.Array,rows=[],p,failed=false,problem;
+ var gameDictionary=%[],gameArray=%[];
+ try{
+  global.Dictionary=gameDictionary;global.Array=gameArray;
+  p=new KAGParser();p.ignoreCR=true;p.debugLevel=tkdlNone;
+  p.loadScenario("trip-letters.ks");
+  var first=p.getNextTag();
+  rows.add(first.text);rows.add(first.taglist.join(","));
+  var saved=p.store(),second=p.getNextTag();
+  rows.add(int(first===second));rows.add(second.text);
+  p.restore(saved);rows.add(p.getNextTag().text);
+  rows.add(int(saved.macros instanceof "Dictionary"));rows.add(int(saved.macroArgs instanceof "Array"));
+  rows.add(int(global.Array===gameArray));rows.add(int(global.Dictionary===gameDictionary));
+ }catch(e){failed=true;problem=e;}
+ global.Dictionary=realDictionary;global.Array=realArray;
+ if(p!==void && isvalid p)invalidate p;
+ if(failed)throw problem;
+ return rows.join("|");
+}
 function returnFrameRun(id,p){
  var d,s,a,b,seen=[],result;
+ if(id=="return-frame-containers")return tripNewReader();
  if(id=="return-frame-ticket"){
   tripSave(p,"return-frame-ticket.tjs");p.clear();
   return tripLoad(p,"return-frame-ticket.tjs");

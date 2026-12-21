@@ -7,6 +7,9 @@ journals from `native-eri/kag/comparison.json` in
 [Windows run 50664699806, attempt 1](https://github.com/fenghengzhi/krkr2-web/actions/runs/50664699806/artifacts/17389770674).
 The original console file and control script digests are recorded in the
 fixture and the [two-chapter test](../../helpers/kag-error-scene.ts).
+The [original control script](kag-controls-232r2.tjs) is the unmodified
+`kag/game/kag-controls.tjs` entry from the
+[same commit's original-eri-reference archive](https://github.com/fenghengzhi/krkr2-web/actions/runs/50664699806/artifacts/17389530475).
 The test uses the archived control script's UTF-16LE byte representation,
 including the byte order mark. Address spelling and register line wrapping
 are normalized by the same comparison used for the live SDK.

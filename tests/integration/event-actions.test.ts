@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { headless, loadHeadlessRuntime } from '../helpers/headless.ts'
+import { assertCaughtNativeCalls } from '../helpers/caught-native-calls.ts'
+import { eventReleaseNext, eventReleaseSource, eventReleaseOrder } from '../helpers/event-release.ts'
 import { eventActionExpected, eventActionSource, timedEventExpected, timedEventSource } from '../helpers/event-actions.ts'
 
 const variant = process.env.KRKR_TEXT_VARIANT ?? 'asyncify'
@@ -55,7 +57,14 @@ System.eventDisabled=true;repeatedTrigger.trigger();repeatedTrigger.trigger();Sy
     await session.evaluate('Scripts.exec("repeatedTrigger.cached=0.5;System.eventDisabled=true;repeatedTrigger.trigger();repeatedTrigger.trigger();System.eventDisabled=false;")')
     await session.idle(); assert.equal(await session.evaluate('repeated'), '3')
     if (binary) assert.equal(Buffer.from(session.exportSaves().find(file => file.path === 'savedata/event-actions.cjs')!.bytes).toString('ascii', 0, 4), 'TJS2')
-    assert.deepEqual(logs, [])
+    assertCaughtNativeCalls(logs, 'event-actions', binary, 'eventActionBindings', eventActionSource, [
+      ['sources.add(new AsyncTrigger())', 'new'], ['sources.add(new Timer(void))', 'new'],
+      ['sources.add(new AsyncTrigger(42))', 'new'], ['sources.add(new Timer("owner"))', 'new'],
+      ['sources.add(new AsyncTrigger(void))', 'new'], ['(t.onTimer incontextof fake)', 'call'],
+      ['(a.onFire incontextof fake)', 'call'], ['(t.onTimer incontextof a)', 'call'],
+      ['(a.onFire incontextof t)', 'call'], ['(a.trigger incontextof t)', 'call'],
+      ['(a.cancel incontextof t)', 'call'],
+    ])
   } finally { await session.stop() }
 })
 
@@ -85,9 +94,9 @@ for (const binary of [false, true]) test(`${variant}/${binary ? 'bytecode' : 'so
     }
   })
 
-const countdownSource = eventActionSource + String.raw`
+const countdownSource = eventActionSource + eventReleaseSource + String.raw`
 var dormantTicks=0,nullTicks=0,selected=0,reserved=0,delayed,preview,dormant,empty,early;
-var dispatchRows=[],releaseRows=[];
+var dispatchRows=[];
 class ScheduledBeforeBase extends Timer {
  function ScheduledBeforeBase(){
   interval=50;capacity=1;enabled=true;super.Timer(null);
@@ -126,23 +135,6 @@ function closeEvents(){
  global.delayed=void;global.preview=void;
  global.early=void;global.empty=void;global.dormant=void;
 }
-class ReleasingAction {
- function action(event){
-  global.releaseRows.add(event.type);
-  invalidate event.target;
-  global.releaseRows.add(Scripts.evalStorage("next-line.tjs"));
-  return "read";
- }
- function finalize(){global.releaseRows.add("released");}
-}
-function releasingTimer(){return new Timer(new ReleasingAction());}
-function releasingTrigger(){return new AsyncTrigger(new ReleasingAction());}
-function releaseInAction(){
- var t=releasingTimer(),a=releasingTrigger();
- var result=t.onTimer();global.releaseRows.add(result);
- a.cached=false;a.trigger();a.trigger();
- return int(isvalid t);
-}
 `
 
 for (const binary of [false, true]) test(`${variant}/${binary ? 'bytecode' : 'source'}: a second route cannot redirect the running countdown or cancel a different queued choice`,
@@ -150,7 +142,7 @@ for (const binary of [false, true]) test(`${variant}/${binary ? 'bytecode' : 'so
     const clock = new Clock()
     const { session, logs } = await headless({
       'countdown.tjs': countdownSource,
-      'next-line.tjs': '"continued"',
+      'next-line.tjs': eventReleaseNext,
       'startup.tjs': binary
         ? 'Scripts.compileStorage("countdown.tjs","savedata/countdown.cjs",false,true,false);Scripts.execStorage("savedata/countdown.cjs");'
         : 'Scripts.execStorage("countdown.tjs");',
@@ -178,7 +170,9 @@ for (const binary of [false, true]) test(`${variant}/${binary ? 'bytecode' : 'so
       assert.equal(session.inspectOwnership().weakOwners, baseline.weakOwners)
       assert.equal(await session.evaluate('releaseInAction()'), '0')
       await session.idle()
-      assert.equal(await session.evaluate('releaseRows.join(",")'), 'onTimer,continued,released,read,onFire,continued,released')
+      assert.equal(await session.evaluate('releaseRows.join(",")'), eventReleaseOrder)
+      clock.advance(400); await session.idle()
+      assert.equal(await session.evaluate('releaseRows.join(",")'), eventReleaseOrder)
       assert.equal(session.inspectOwnership().eventSources, baseline.eventSources)
       assert.equal(session.inspectOwnership().weakOwners, baseline.weakOwners)
       assert.deepEqual(logs, [])

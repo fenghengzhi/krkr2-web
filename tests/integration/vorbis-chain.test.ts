@@ -62,7 +62,13 @@ for (const binary of [false, true]) for (const pausedSeek of [false, true])
             : '(chainMusic.samplePosition=95520,chainMusic.paused=true,0)')
           output.forEach(plane => { plane.length = 0 })
           clock.advance(100); await session.idle()
-          assert.deepEqual(output, [[], []])
+          // Conditional SLI now services its secondary decoder while the
+          // device is paused. Its clock consumes 100 ms of *silence*.
+          for (const channel of output) {
+            assert.equal(channel.length, 4800)
+            assert.equal(channel.findIndex(sample => sample !== 0), -1)
+          }
+          assert.equal(await session.evaluate('chainMusic.samplePosition'), String(saved))
           assert.equal(await session.evaluate('chainMusic.history.join(",")'), 'duet')
           assert.equal(await session.evaluate('chainSave()'), String(saved))
           const file = session.exportSaves().find(file => file.path === 'savedata/music.ksd')

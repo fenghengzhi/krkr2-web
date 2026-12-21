@@ -4,8 +4,9 @@
 export const kagClass = String.raw`
 var __krkrKagDictionary=%[assign:Dictionary.assign,clear:Dictionary.clear];
 class __krkrKagState {
-  var __kagId,__kagMacros=%[],__kagParams=[],__kagParamNames=[],__kagParamDepth=0,
-      __kagTag=%[],__kagTagList=[],__dicAssign,__dicClear;
+  var __kagId,__kagMacros=global.__host("KAG.packet"),__kagParams=global.__host("KAG.items"),
+      __kagParamNames=global.__host("KAG.items"),__kagParamDepth=0,
+      __kagTag=global.__host("KAG.packet"),__kagTagList=global.__host("KAG.items"),__dicAssign,__dicClear;
   function __krkrKagState(){
     __dicAssign=global.__krkrKagDictionary.assign;
     __dicClear=global.__krkrKagDictionary.clear;
@@ -20,7 +21,8 @@ class __krkrKagState {
     return value;
   }
   function __kagEncodeFields(references,dictionary,names,tag=false) {
-    var fields=[],values=%[],bindings=[];fields.assign(dictionary);
+    var fields=global.__host("KAG.items"),values=global.__host("KAG.packet"),bindings=global.__host("KAG.items");
+    fields.assign(dictionary);
     for(var i=0;i<fields.count;i+=2){
       if(tag && fields[i]=="taglist")continue;
       // Array.assign copies properties raw, but an ordinary array index
@@ -30,10 +32,10 @@ class __krkrKagState {
       // represent integers, which must not erase a real's type or signed zero.
       if(kind=="Object" || kind=="Octet" || kind=="Real"){
         if(references.count>=100000)throw new Exception("KAG parameter reference budget exceeded");
-        values[fields[i]]=void;bindings.add([fields[i],references.count]);references.add(value);
+        values[fields[i]]=void;bindings.add(global.__host("KAG.items",fields[i],references.count));references.add(value);
       }else values[fields[i]]=value;
     }
-    return %[values:values,names:names,references:bindings];
+    return global.__host("KAG.packet","values",values,"names",names,"references",bindings);
   }
   function __kagEncodeParams(references) {
     if(!__kagParamDepth)return null;
@@ -43,16 +45,16 @@ class __krkrKagState {
     var kind=typeof value;
     if(kind=="Object" || kind=="Octet" || kind=="Real"){
       if(references.count>=100000)throw new Exception("KAG parameter reference budget exceeded");
-      var index=references.count;references.add(value);return %[reference:index];
+      var index=references.count;references.add(value);return global.__host("KAG.packet","reference",index);
     }
-    return %[value:value];
+    return global.__host("KAG.packet","value",value);
   }
   function __kagReadParam(references,name) {
     if(!__kagParamDepth)return null;
     return __kagEncodeValue(references,__kagParams[__kagParamDepth-1][name]);
   }
   function __kagShape(values) {
-    var result=%[],fields=[];fields.assign(values);
+    var result=global.__host("KAG.packet"),fields=global.__host("KAG.items");fields.assign(values);
     for(var i=0;i<fields.count;i+=2)result[fields[i]]=void;
     return result;
   }
@@ -78,7 +80,8 @@ class __krkrKagState {
         (__dicClear incontextof __kagTag)();__kagTagList.clear();
         operation = global.__host("KAG.step",parserId,clearing);
         if(typeof operation=="Integer")
-          return %[tagname:"ch",text:$operation,taglist:["tagname","text"]];
+          return global.__host("KAG.packet","tagname","ch","text",$operation,
+            "taglist",global.__host("KAG.items","tagname","text"));
       } catch(error) {
         global.__host("KAG.cancel",parserId,clearing);
         throw error;
@@ -99,7 +102,7 @@ class __krkrKagState {
           case "tag":
             var tagOperation=a[0],tagArgs=a[1],tagPacket=a[2];
             __kagAcceptTag(__kagResolveTag(tagPacket.value,references,tagPacket.references));
-            if(references===void)references=[];
+            if(references===void)references=global.__host("KAG.items");
             if(tagOperation=="eval"){
               result=global.Scripts.eval(tagArgs[0],tagArgs[2],tagArgs[3],global);
               if(tagArgs[1])result=!!result;else if(result!==void)result=string(result);
@@ -127,7 +130,7 @@ class __krkrKagState {
               body=void;
               if(result!==void)result=string(result);
             }else throw new Exception("Unknown KAG tag operation");
-            result=%[value:result,tag:__kagEncodeFields(references,__kagTag,__kagTagList,true)];
+            result=global.__host("KAG.packet","value",result,"tag",__kagEncodeFields(references,__kagTag,__kagTagList,true));
             tagPacket=void;tagArgs=void;
             break;
           case "callback":
@@ -155,7 +158,7 @@ class __krkrKagState {
             __kagParamDepth = a[0]; break;
           case "clearParams": __kagClearParams(); break;
           case "readRestoreParams":
-            savedParams=[];result=__kagReadRestoreParams(restoring,savedParams);break;
+            savedParams=global.__host("KAG.items");result=__kagReadRestoreParams(restoring,savedParams);break;
           case "restoreParams":
             for(var i=0;i<a[0].count;i++) {
               __kagParams.add(savedParams[i]); __kagParamNames.add(a[0][i].names);
@@ -197,7 +200,7 @@ class __krkrKagState {
   function __kagPushParams(values) {
     var depth=__kagParamDepth++;
     __kagParamNames[depth]=values.taglist; delete values.taglist;
-    if(depth==__kagParams.count) __kagParams.add(%[]);
+    if(depth==__kagParams.count) __kagParams.add(global.__host("KAG.packet"));
     (__dicAssign incontextof __kagParams[depth])(values);
   }
   function __kagAcceptTag(next) {
@@ -207,13 +210,14 @@ class __krkrKagState {
     return __kagTag;
   }
   function store() {
-    var params=[],shapes=[],names=[],macros=%[];
+    var params=global.__host("KAG.items"),shapes=global.__host("KAG.items"),
+        names=global.__host("KAG.items"),macros=global.__host("KAG.packet");
     (__dicAssign incontextof macros)(__kagMacros);
     for(var i=0;i<__kagParamDepth;i++){
-      var values=%[];(__dicAssign incontextof values)(__kagParams[i]);
+      var values=global.__host("KAG.packet");(__dicAssign incontextof values)(__kagParams[i]);
       params.add(values);shapes.add(__kagShape(values));names.add(__kagParamNames[i]);
     }
-    var result=global.__host("KAG.store",__kagId,%[],shapes,names);
+    var result=global.__host("KAG.store",__kagId,global.__host("KAG.packet"),shapes,names);
     result.macros=macros;result.macroArgs=params;
     return result;
   }
@@ -228,7 +232,7 @@ class __krkrKagState {
     __kagParamDepth=0;
     // Only the fields consumed by KAG cross the host boundary. Games can
     // keep live callbacks and other private data beside their parser state.
-    var shape=%[],params=[];
+    var shape=global.__host("KAG.packet"),params=global.__host("KAG.items");
     var args=global.__host("KAG.readBookmarkField",data,"macroArgs");
     if(args===void){
       if(__kagParams.count)global.__host("KAG.malformedSave",__kagId);
@@ -241,7 +245,7 @@ class __krkrKagState {
       if(data instanceof "Dictionary")shape.macroArgNames=data.macroArgNames;
       for(var i=0;i<count;i++){
         item=global.__host("KAG.readBookmarkItem",args,i,item);
-        var values=%[];(__dicAssign incontextof values)(item);
+        var values=global.__host("KAG.packet");(__dicAssign incontextof values)(item);
         savedParams.add(values);params.add(__kagShape(values));
       }
     }
@@ -252,7 +256,7 @@ class __krkrKagState {
     (__dicAssign incontextof __kagMacros)(parser.__kagMacros);
     __kagClearParams();
     for(var i=0;i<parser.__kagParamDepth;i++) {
-      var values=%[],names=[];
+      var values=global.__host("KAG.packet"),names=global.__host("KAG.items");
       (__dicAssign incontextof values)(parser.__kagParams[i]);
       names.assign(parser.__kagParamNames[i]);
       __kagParams.add(values); __kagParamNames.add(names);

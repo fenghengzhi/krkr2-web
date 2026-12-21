@@ -1130,6 +1130,23 @@ assert.equal(
   await hash(base.root + '/artifacts/runtime-results/verification/vm-console/runtime/runtime.mjs'),
   runtime.bundleSha256,
 )
+// Earlier single-module runs only retained the entry digest. New runs
+// also archive every emitted chunk, whether eagerly or lazily requested.
+if (runtime.bundleFiles) {
+  const root = resolve(base.root, 'artifacts/runtime-results/verification/vm-console/runtime')
+  const names = (await readdir(root, { recursive: true })).filter(name => /\.(?:mjs|js)$/.test(name)).sort()
+  assert.deepEqual(runtime.bundleFiles.map(file => file.name), names)
+  for (const file of runtime.bundleFiles) {
+    const bytes = await readFile(resolve(root, file.name))
+    assert.equal(bytes.length, file.bytes, file.name)
+    assert.equal(digest(bytes), file.sha256, file.name)
+  }
+  for (const row of runtime.results) {
+    assert(row.requests.some(item => item.path === '/runtime.mjs'))
+    assert(row.requests.every(item => item.status === 200 &&
+      (item.path.startsWith('/wasm/') || names.includes(item.path.slice(1)))))
+  }
+}
 
 const external = []
 for (const browser of browsers) {

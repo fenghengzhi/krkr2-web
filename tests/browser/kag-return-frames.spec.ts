@@ -114,6 +114,9 @@ for (const backend of ['asyncify', 'jspi']) for (const bytecode of [false, true]
         await expect(page.getByText('journey-ready', { exact: true })).toBeVisible({ timeout: 25000 })
         await expect(canvas).toHaveCount(1)
         await expect(journey).toBeVisible()
+        // Create and retire an independent preview while the two callers
+        // of the playable chapter remain live, including after a cold load.
+        await evaluate(page, 'tripNewReader()', returnExpected['return-frame-containers']!)
         if (reopen) {
           await click('Continue', 'WEST|9007199254741029|2', 0)
           await click('Return to hill', 'WEST|9007199254741029|2|HILL|1', 1)

@@ -1828,21 +1828,35 @@ jobs:
         id: prepare
       - name: Preserve native process crash diagnostics
         run: |
-          # Installing gdb after a crash can upgrade libc and make the core's
-          # build IDs disagree with the libraries used to read its backtrace.
-          sudo apt-get update
-          sudo apt-get install -y gdb
-          gdb --version > out/ci/gdb-version.txt
-          dpkg-query -W libc6 gdb > out/ci/node-debug-packages.txt
-          ldd "$(command -v node)" > out/ci/node-linked-libraries.txt
           mkdir -p out/native-cores
           sudo sysctl -w "kernel.core_pattern=$GITHUB_WORKSPACE/out/native-cores/core.%e.%p" > out/ci/core-pattern.log
+          # Installing gdb after a crash can upgrade libc and make the core's
+          # build IDs disagree with the libraries used to read its backtrace.
+          if ! command -v gdb || ! command -v ffmpeg || ! command -v zstd || ! dpkg-query -W liblzma-dev; then
+            sudo apt-get -o Acquire::Retries=3 update
+          fi
+          if ! command -v gdb; then sudo apt-get -o Acquire::Retries=3 install -y gdb; fi
+          gdb --version > out/ci/gdb-version.txt
+          dpkg-query -W libc6 gdb > out/ci/node-debug-packages.txt
+      # A missing debugger remains a failed setup step. Run independent
+      # preparations and collect the actual test outcomes even in that case.
       - name: Install the independent media decoder
-        run: sudo apt-get install -y ffmpeg
+        if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
+        run: |
+          if ! command -v ffmpeg; then sudo apt-get -o Acquire::Retries=3 install -y ffmpeg; fi
+          ffmpeg -version > out/ci/node-ffmpeg-version.txt
       - name: Install the independent ZIP reference encoders
-        run: sudo apt-get install -y liblzma-dev zstd
+        if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
+        run: |
+          if ! command -v zstd || ! dpkg-query -W liblzma-dev; then
+            sudo apt-get -o Acquire::Retries=3 install -y liblzma-dev zstd
+          fi
+          dpkg-query -W liblzma-dev zstd > out/ci/node-zip-packages.txt
+      - name: Record runtime libraries after all package changes
+        if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
+        run: ldd "$(command -v node)" > out/ci/node-linked-libraries.txt
       - name: Run every test in the selected Node suite
-        if: matrix.suite != 'diagnostics'
+        if: ${{ !cancelled() && matrix.suite != 'diagnostics' && steps.prepare.outcome == 'success' }}
         timeout-minutes: 20
         run: |
           ulimit -c unlimited
@@ -1949,6 +1963,26 @@ jobs:
                  END { exit !(tests >= 9 && tests == passed) }' "$report" || status=1
           done
           exit "$status"
+      - name: Replay the complete Asyncify random generator file across both Wasm code collection modes
+        if: ${{ !cancelled() && matrix.suite == 'diagnostics' && steps.prepare.outcome == 'success' }}
+        env:
+          KRKR_RANDOM_VARIANT: asyncify
+        run: |
+          ulimit -c unlimited
+          status=0
+          for mode in default no-wasm-code-gc; do
+            flags=()
+            if [ "$mode" = no-wasm-code-gc ]; then flags+=(--no-wasm-code-gc); fi
+            report="out/ci/random-generator-$mode.tap"
+            KRKR_EVENT_REPLAY="random-generator-$mode" node "${flags[@]}" --import tsx --import ./scripts/record-node-test-process.mjs --test \
+              --test-reporter=tap --test-reporter-destination=stdout \
+              --test-reporter=./scripts/record-node-test-events.mjs --test-reporter-destination=stdout \
+              tests/conformance/random-generator.test.ts 2>&1 | tee "$report" || status=1
+            awk '$1 == "#" && $2 == "tests" { tests = $3 }
+                 $1 == "#" && $2 == "pass" { passed = $3 }
+                 END { exit !(tests >= 16 && tests == passed) }' "$report" || status=1
+          done
+          exit "$status"
       - name: Record backtraces for any terminated Node process
         if: always()
         run: |
@@ -1973,6 +2007,7 @@ jobs:
             out/ci/node-processes/*.jsonl
             out/ci/event-lifetime-*/
             out/ci/input-*/
+            out/ci/random-generator-*/
             out/ci/node-crashes/*.backtrace
           retention-days: 90
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a

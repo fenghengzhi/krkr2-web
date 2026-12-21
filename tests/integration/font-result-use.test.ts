@@ -44,8 +44,12 @@ var usedWidth=font.getTextWidth("A");
       await session.start()
       assert.equal(bindings, omitted === 'v2' ? 10 : omitted === 'v1' ? 6 : 0)
       assert.equal(await session.evaluate('new Rect(1,2,8,9).width'), '7')
-      assert.equal(await session.evaluate('oldHeight+"|"+usedWidth'), '24|7', omitted)
-      assert(calls > 0, 'The explicitly selected legacy wrapper still performs measurements')
+      // V1 and V2 already skip unused measurements. The first empty
+      // query then hits the native bitmap's initial zero-size text.
+      const native = omitted === 'v1' || omitted === 'v2'
+      assert.equal(await session.evaluate('oldHeight+"|"+usedWidth'), native ? '0|7' : '24|7', omitted)
+      assert.equal(await session.evaluate('font.getTextHeight("")'), '24', omitted)
+      assert(calls > 0, 'A used measurement must reach the backend')
     } catch (error) { failures.push(error) }
     try { await session.stop(); assert(Object.values(session.inspectOwnership()).every((count) => count === 0)) }
     catch (error) { failures.push(error) }

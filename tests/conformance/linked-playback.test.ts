@@ -98,7 +98,17 @@ for (const start of [phrase, cut - 37]) for (const units of [2, 3, 4]) {
           assert.equal(samples[0]![i], .125 + (frame % 239) / 1024)
           assert.equal(samples[1]![i], -.25 - (frame % 251) / 4096)
         }
-        assert.equal(mixer.snapshot(1).position, expected(at + 127) + 1)
+        // The device cursor is the *next* sample. When a block ends on
+        // the SLI cut it already reports the new segment, whose labels
+        // must still wait for the first rendered destination sample.
+        const nextFrame = expected(at + 128)
+        const cursor = mixer.snapshot(1)
+        assert.equal(cursor.position, nextFrame)
+        if (nextFrame === phrase) {
+          const completed = Math.floor((start + at + 128 - phrase) / (cut - phrase))
+          assert.equal(cursor.flags[1], completed)
+          assert.deepEqual(labels, Array.from({ length: completed }, () => ['late', ':[1]++']).flat())
+        }
       }
       assert(released)
       assert.deepEqual(labels, ['late', ':[1]++', 'late', ':[1]++'])

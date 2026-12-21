@@ -4,10 +4,16 @@ import { headless } from '../helpers/headless.ts'
 import type { SessionDependencies } from '../../src/engine/session.ts'
 import type { DropResourceTree } from '../../src/engine/ports/storage-drop.ts'
 import { zipFixture } from '../helpers/zip-fixtures.ts'
+import { assertCaughtNativeCalls } from '../helpers/caught-native-calls.ts'
 
 const source = String.raw`
 System.exitOnWindowClose=false;
 var events=[],keep=null,finalized=0,dropHook=null;
+function missingDropArgument(target){
+  System.assignMessage("TJSBadParamCount","drop-count");
+  try{target.onFileDrop();}catch(e){if(e.message!="drop-count")throw e;return 1;}
+  return 0;
+}
 class DropWindow extends Window {
   var label;
   function DropWindow(label){super.Window();this.label=label;caption=label;setInnerSize(32,24);visible=true;}
@@ -61,7 +67,7 @@ for (const binary of [false, true]) {
 var defaultWindow=new Window();defaultWindow.caption="Default";defaultWindow.visible=true;
 var actionFiles=null,actionTarget=null,manual=[],extra=0,minArgs=0,layerDrops=0;
 defaultWindow.action=function(event){if(event.type=="onFileDrop"){global.actionFiles=event.files;global.actionTarget=event.target;}};
-try{defaultWindow.onFileDrop();}catch(error){minArgs++;}
+minArgs=missingDropArgument(defaultWindow);
 defaultWindow.onFileDrop(manual,++extra);
 var layer=new Layer(a,null);a.add(layer);layer.onFileDrop=function(){global.layerDrops++;};
 `)
@@ -72,7 +78,7 @@ var layer=new Layer(a,null);a.add(layer);layer.onFileDrop=function(){global.laye
       const defaultDrop = await f.drop(files(['actual.txt', 'actual']), 'Default')
       await defaultDrop.completion
       assert.equal(await f.session.evaluate('int(actionFiles instanceof "Array")+","+int(actionTarget===defaultWindow)+","+[].load(actionFiles[0],"utf-8")[0]'), '1,1,actual')
-      assert.deepEqual(f.logs, [])
+      assertCaughtNativeCalls(f.logs, 'drop', binary, 'missingDropArgument', source, [['target.onFileDrop()', 'calld']])
     } finally { await f.stop() }
   })
 

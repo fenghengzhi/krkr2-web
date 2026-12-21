@@ -6,6 +6,8 @@
 
 当前已跑通真实 TJS 脚本、异步资源读取、XP3/ZIP、图层/像素、浏览器文字、KAGParser、输入/焦点/模态、计时调度、菜单、Wave/MIDI 声音和 MP4 视频。图形部分包含 26 种像素运算、子树透明度、三种内置转场、截图/缩放/仿射、BMP/PNG/TLG 存档与图像缓存；原有 KAG 已跑通对话/选择、历史记录、转场、缩略图保存和刷新读档。**完整图形与系统 API、流式媒体、旧视频编码及商业游戏兼容仍未完成。** 详细行为与限制见 [当前兼容范围](docs/compatibility/current.md)。
 
+第 337 批修正游戏改写全局类后 KAG 创建书签和恢复分支的问题，补充窗口、事件和音频边界验证。待托管验证。[337 读档与运行时错误](docs/decisions/337-kag-containers-and-game-diagnostics.md)
+
 第 336 批调整旋转文字测量和字形矩形，补充裁剪后文字选项的实际点击场景。待托管验证。[336 字体与矩形](docs/decisions/336-font-measurement-and-native-rectangles.md)
 
 第 335 批调整转场时钟和字幕绘制顺序，保留规则图的单通道数据，增加渡船过场和剧情等待用例。待托管验证。[335 转场与剧情](docs/decisions/335-transition-clocks-and-rule-planes.md)

@@ -1,19 +1,21 @@
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { readFileSync } from 'node:fs'
-import { releaseSource } from '../probes/tag-release.ts'
-import { kagControlSource } from './kag-scenarios.ts'
 import { kagJournalExpected, kagNoticeFiles } from './kag-notifications.ts'
 import { compareKagJournal } from './kag-journal.ts'
 import { classContextCases, classContextSource } from './native-class-context.ts'
 
-const controls = kagControlSource + '\n' + releaseSource
+// The journal has source line numbers and bytecode positions from a55206de.
+// Later additions to the live SDK matrix must not move those call sites.
+const recordedControls = readFileSync('tests/fixtures/native-reference/kag-controls-232r2.tjs')
+const controls = recordedControls.toString('utf16le').replace(/^\ufeff/, '')
 const ids = ['trace-label-cache', 'trace-arguments']
 const digest = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex')
 const encode = (text: string) => Buffer.from('\ufeff' + text, 'utf16le')
 
 export function kagErrorScene(binary: boolean) {
-  const code = encode(controls)
+  const code = Buffer.from(recordedControls)
+  assert.equal(code.length, 256722)
   assert.equal(digest(code), '14554736d164e016744493fc51b1a0b6904f7b781a9a3713ab08e8be377a716e',
     'Use the control script recorded with the original Windows journal')
   const files = { 'kag-controls.tjs': code, 'trace-start.ks': encode(kagNoticeFiles['trace-start.ks']),

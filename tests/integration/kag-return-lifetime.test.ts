@@ -118,28 +118,33 @@ class TripShadow extends TripReader {
 }
 function tripShadowRead(){
  var p=new TripShadow(),copy=new TripShadow(),preview=new TripReader(),alias=new TripAlias();
- var realDictionary=global.Dictionary,result,failed=false,problem;
+ var realDictionary=global.Dictionary,realArray=global.Array,result,failed=false,problem;
+ // Game literals deliberately resolve the current global constructors.
+ // Prepare the author's values before replacing both names. All parser
+ // allocations, including load, store, restore and assign, happen afterwards.
+ var args=[%[destination:"WEST",ticket:int("9007199254741029")]],shared=%[shared:true],rows=[];
+ var gameDictionary=%[role:"dictionary"],gameArray=%[role:"array"];
  try{
   preview.loadScenario("trip-pier.ks");preview.macros.place="pier";preview.interrupt();
   &p.__kagId=&alias.number;copy.__kagId=preview.__kagId;
-  // The game's script now exposes a different Dictionary name. The
-  // parser has retained the actual dictionary operations since creation.
-  global.Dictionary=%[];
-  var book=tripStart(p);
+  global.Dictionary=gameDictionary;global.Array=gameArray;
+  var book=tripStart(p,args);
   p.restore(book);
-  p.macros.place="west";p.macroParams.value=%[shared:true];
+  p.macros.place="west";p.macroParams.value=shared;
   var held=p.macroParams;
   (preview.assign incontextof copy)(p incontextof preview);
   copy.macroParams.destination="EAST";copy.macros.place="east";
-  result=[int(copy.macroParams!==held),int(copy.macroParams.value===held.value),
-   p.macros.place,copy.macros.place,preview.macros.place,p.__kagTag.tagname,
-   p.__kagParamDepth,p.__kagMacros.privateName,copy.store().macroArgs[0].destination].join(",");
+  rows.add(int(copy.macroParams!==held));rows.add(int(copy.macroParams.value===held.value));
+  rows.add(p.macros.place);rows.add(copy.macros.place);rows.add(preview.macros.place);
+  rows.add(p.__kagTag.tagname);rows.add(p.__kagParamDepth);rows.add(p.__kagMacros.privateName);
+  rows.add(copy.store().macroArgs[0].destination);result=rows.join(",");
   result+="|"+tripRead(copy);
   copy.clear();invalidate copy;
   result+="|"+tripRead(p);
   result+="|"+preview.getNextTag().tagname;result+="|"+tripTag(preview).place;
+  if(global.Dictionary!==gameDictionary || global.Array!==gameArray)throw new Exception("Lost game constructors");
  }catch(e){failed=true;problem=e;}
- global.Dictionary=realDictionary;
+ global.Dictionary=realDictionary;global.Array=realArray;
  if(isvalid copy)invalidate copy;
  invalidate p;invalidate preview;
  if(failed)throw problem;
@@ -255,6 +260,17 @@ for (const bytecode of [false, true]) {
       const baseline = resources(session)
       assert.equal(await session.evaluate('tripShadowRead()'),
         '1,1,west,east,pier,game,11,game,EAST|' + tripResult.replace('WEST', 'EAST') + '|' + tripResult + '|interrupt|PIER')
+      assert.deepEqual(resources(session), baseline)
+    } finally { await finish(session) }
+  })
+
+  test(name + ': new KAG readers retain real containers when both global constructors have been replaced', async () => {
+    const { session } = await headless(files, { createRuntime })
+    try {
+      await session.start()
+      const baseline = resources(session)
+      // Restore resumes from *dock, so the first letter is read again.
+      assert.equal(await session.evaluate('tripNewReader()'), 'A|tagname,text|1|B|A|1|1|1|1')
       assert.deepEqual(resources(session), baseline)
     } finally { await finish(session) }
   })

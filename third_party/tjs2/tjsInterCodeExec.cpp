@@ -739,13 +739,13 @@ namespace TJS {
                                                         const tTJSVariant *ra) {
         tTJS *tjs = Block->GetTJS();
         if(!tjs->GetConsoleOutput()) return;
-        // KAGParser is native in 2.32. Its Web implementation can yield in
-        // several TJS methods before the host reports an error. Attribute
-        // the diagnostic to the suspended game, keeping its registers and
-        // instruction together. A game file with the same name cannot opt in.
+        // The original TVP bindings are native. A Web binding can yield
+        // through several helpers before reporting an error. Use the active
+        // game instruction and *its own* registers, including for a game
+        // callback nested in a binding. Only the installer selects the
+        // separate binding stack, never a script's file name.
         auto *game = tjs->GetVariantArrayStack();
-        if(game != TJSVariantArrayStack && Block->GetName() &&
-           !TJS_strcmp(Block->GetName(), TJS_W("krkr2-web/kag.tjs"))) {
+        if(game != TJSVariantArrayStack) {
             const auto caller = game->ActiveSite;
             if(caller.context && caller.instruction && caller.registers) {
                 caller.context->DisplayExceptionGeneratedCode(

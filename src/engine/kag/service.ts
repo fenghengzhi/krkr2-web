@@ -7,6 +7,8 @@ import { ExecutionCancelled } from '../scheduler/control.ts'
 import { fromScript, integer, record, string, tagReferences, toScript, type Data } from './data.ts'
 import {
   isScriptObject,
+  scriptList,
+  scriptRecord,
   type HostContext,
   type ScriptObject,
   type ScriptRuntime,
@@ -182,6 +184,20 @@ export class KagService {
     }
   }
   async host(operation: string, args: ScriptValue[], context: HostContext, lifetime: ParserLifetime): Promise<ScriptValue> {
+    // Older kernels forward these operations instead of constructing the
+    // objects directly on the VM stack. Keep references as variants, including
+    // aliases to the same macro value. A snapshot would break their identity.
+    if (operation === 'KAG.packet' || operation === 'KAG.items') {
+      if (args.length > 6 || (operation === 'KAG.packet' && args.length % 2)) throw new TjsError('TJSBadParamCount')
+      if (operation === 'KAG.items') return scriptList(args)
+      const entries: Record<string, ScriptValue> = Object.create(null)
+      for (let i = 0; i < args.length; i += 2) {
+        const key = args[i]
+        if (typeof key !== 'string') throw new Error('Expected KAG field name')
+        entries[key] = args[i + 1]
+      }
+      return scriptRecord(entries)
+    }
     if (operation === 'KAG.invalidate') {
       this.retire(Number(args[0]))
       return

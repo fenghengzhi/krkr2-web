@@ -992,6 +992,27 @@ public:
 
 #include "rect.inc"
 
+// Inline [] and %[] in game code intentionally use the current global
+// Array and Dictionary. Native KAG packets instead use the VM factories,
+// including when the game has replaced either name during a callback.
+static tjs_error kagContainer(bool list, tjs_int count, tTJSVariant** args, tTJSVariant* result) {
+    if(count > 6 || (!list && (count & 1))) return TJS_E_BADPARAMCOUNT;
+    krkr::NativeOwner<iTJSDispatch2> value(list ? TJSCreateArrayObject() : TJSCreateDictionaryObject());
+    constexpr auto flags = TJS_MEMBERENSURE | TJS_IGNOREPROP;
+    for(tjs_int i = 0; i < count; i += list ? 1 : 2) {
+        tjs_error status;
+        if(list) status = value->PropSetByNum(flags, i, args[i], value.get());
+        else {
+            if(args[i]->Type() != tvtString) return TJS_E_INVALIDPARAM;
+            const ttstr key(*args[i]);
+            status = value->PropSet(flags, key.c_str(), nullptr, args[i + 1], value.get());
+        }
+        if(TJS_FAILED(status)) return status;
+    }
+    if(result) *result = tTJSVariant(value.get(), value.get());
+    return TJS_S_OK;
+}
+
 class HostFunction final : public tTJSDispatch {
     Vm* vm;
     // TVPCreateRectObject has a separate factory. Game code can replace
@@ -1005,6 +1026,8 @@ public:
         if(shuttingDown) return TJS_E_INVALIDOBJECT;
         if(count < 1) return TJS_E_BADPARAMCOUNT;
         ttstr name(*args[0]);
+        if(name == u"KAG.packet" || name == u"KAG.items")
+            return kagContainer(name == u"KAG.items", count - 1, args + 1, result);
         if(name == u"Rect.class") {
             if(count != 1) return TJS_E_BADPARAMCOUNT;
             krkr::NativeOwner<RectClass> cls(new RectClass());

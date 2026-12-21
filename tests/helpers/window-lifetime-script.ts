@@ -2,9 +2,11 @@
 export const windowLifetimeScript = (extra = '') => `
 var finalized=0,managedFinalized=0,calls=0,trace="",caught="",failWindow=false,failConstruct=false;
 try{throw new Exception("warm window exception");}catch(e){}
-// Variadic calls lazily create the shared native Array class. Account for it
-// before measuring per-Window ownership, without writing a diagnostic message.
-Debug.getLastLog();
+// Window.add/remove allocate their varargs through the shared native Array
+// factory. Debug.getLastLog is now a native zero-argument method and no
+// longer initializes that factory before the per-window ownership snapshot.
+function warmWindowArgs(args*){return args.count;}
+if(warmWindowArgs(0)!=1)throw new Exception("Missing Window argument list");
 class LifetimeWindow extends Window {
   var marker=42;
   function LifetimeWindow(){super.Window();caption="original";if(failConstruct)throw new Exception("window-constructor");}
