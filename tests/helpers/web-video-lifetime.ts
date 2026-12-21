@@ -66,6 +66,7 @@ export type WebVideoLifetimeCase =
   | 'edit-return-stalled-mixer'
   | 'edit-return-stalled-resume-layer'
   | 'edit-return-stalled-resume-mixer'
+  | 'edit-return-stalled-replay-layer'
   | 'switch-batch'
   | 'switch-batch-close'
   | 'switch-batch-drift'
@@ -1092,6 +1093,7 @@ export async function exerciseWebVideoLifetime(name: WebVideoLifetimeCase, bytes
         if (openingTrace.length >= 128) openingTrace.shift()
         openingTrace.push({ event, epoch, ms: Math.round(performance.now() - start), id, write: writes.length,
           requested: writes.at(-1), clock: video.currentTime, ready: video.readyState, seeking: video.seeking,
+          muted: video.muted, rate: video.playbackRate, volume: gain.volume, balance: gain.balance,
           paused: video.paused, ended: video.ended, visibility: document.visibilityState, error: video.error?.code,
           seekable: Array.from({ length: ranges.length }, (_, i) => [ranges.start(i), ranges.end(i)]),
           frames: [...frames], held: [...held.keys()], mediaTime: metadata?.mediaTime,
@@ -1109,6 +1111,7 @@ export async function exerciseWebVideoLifetime(name: WebVideoLifetimeCase, bytes
         writes.length = 0
         await send({ op: 'seek', id: 7, epoch, position: 2043 })
         check(identify(picture(video)) === 2, 'Missing the authored later picture')
+        const saved = { muted: video.muted, rate: video.playbackRate, ...gain }
         writes.length = 0
         atBoundary = false
         traceOpening('begin-return')
@@ -1147,6 +1150,50 @@ export async function exerciseWebVideoLifetime(name: WebVideoLifetimeCase, bytes
           if (epoch === 2) await send({ op: 'pauseAll', paused: false })
           else host.setPagePaused(false)
           traceOpening('resumed')
+        }
+        if (name === 'edit-return-stalled-replay-layer') {
+          // Withhold every paused submission, including the last midpoint.
+          // Only native playback can now supply a successful receipt.
+          await reach('moving', () => writes.length >= 6 && !video.paused && !video.seeking && video.readyState >= 2)
+          const state = await send({ op: 'inspect', id: 7, epoch: epoch + 1 })
+          const during = { muted: video.muted, rate: video.playbackRate, ...gain }
+          check([...expected, .543, 0].every((time, i) => Math.abs(writes[i]! - time) < 1e-6) &&
+            !state.events.length && state.snapshot?.position === 0 && state.snapshot.frame === 0 &&
+            state.snapshot.status === 'pause' && getComputedStyle(video).visibility === 'hidden' &&
+            during.muted && during.volume === 0 && during.rate === .5 && !video.paused,
+          'The private edit replay exposed playback or an intermediate clock')
+          for (const old of retiredOpenings) old.callback(old.now, old.metadata)
+          const waiting = held.entries().next().value
+          if (failed) {
+            await send({ op: 'close', id: 7, epoch: 6 })
+            holdFrames = false
+            check((await failed).includes('cancelled'), 'Close did not cancel the moving opening')
+            const count = writes.length
+            if (waiting) waiting[1].callback(waiting[1].now, waiting[1].metadata)
+            check(!video.isConnected && !audio.size && !urls.size && !frames.size && !held.size && writes.length === count,
+              'Close left a private decoder running')
+            switchEvidence.push({ phase: 'closed', ...during, live: audio.size, writes: writes.slice() })
+          } else {
+            holdFrames = false
+            if (waiting) {
+              const [id, frame] = waiting
+              held.delete(id); frames.delete(id)
+              traceOpening('release-moving', id, frame.metadata)
+              frame.callback(frame.now, frame.metadata)
+            }
+            const restored = await result, event = restored.events[0], actual = picture(video)
+            check(video.paused && !video.seeking && video.currentTime === 0 && !frames.size && !held.size &&
+              video.muted === saved.muted && video.playbackRate === saved.rate &&
+              gain.volume === saved.volume && gain.balance === saved.balance &&
+              Math.abs(writes.at(-2)! - .543) < 1e-6 && writes.at(-1) === 0 &&
+              restored.snapshot?.position === 0 && restored.snapshot.status === 'pause' &&
+              restored.events.length === 1 && event?.type === 'frame' && event.snapshot.frame === 0 &&
+              original.every((value, i) => value === actual[i] && value === event.pixels?.data[i]),
+            'Private playback failed to restore the picture, clock, audio or single Layer update')
+            switchEvidence.push({ phase: 'replayed', ...during, saved, comparedBytes: actual.length, writes: writes.slice() })
+          }
+          traceOpening(failed ? 'closed' : 'restored')
+          continue
         }
         await reach('opening-frame', () => writes.length >= expected.length && held.size === 1 &&
           !video.seeking && video.readyState >= 2)

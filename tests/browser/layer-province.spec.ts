@@ -2,6 +2,7 @@ import { test, expect, type Page } from '@playwright/test'
 import { evaluate } from '../helpers/browser-expression.ts'
 import { pointerPixel } from '../helpers/pointer-pixel.ts'
 import { layerPixelCases, layerPixelSource } from '../helpers/layer-pixels.ts'
+import { layerControlCases, layerControlSource } from '../helpers/layer-controls.ts'
 import { choiceMenuSource, layerHitCases, layerHitSource } from '../helpers/layer-hit.ts'
 import { readScreenshotPng } from '../helpers/screenshot-png.ts'
 
@@ -55,6 +56,46 @@ async function clickCanvas(page: Page, x: number, y: number, result: string) {
 for (const backend of ['asyncify', 'jspi']) {
   for (const binary of [false, true]) {
     const mode = `${backend}/${binary ? 'bytecode' : 'source'}`
+
+    test(`${mode}: a choice can consume Return and then allow its parent to commit once`, async ({ page }) => {
+      const stop = await launch(page, backend, binary, layerControlSource + String.raw`
+System.exitOnWindowClose=false;
+var choiceTrace="",allowReturn=false;
+class ChapterButton extends Layer {
+ function ChapterButton(){
+  super.Layer(global.win,global.root);setSize(80,40);visible=focusable=true;
+  fillRect(0,0,80,40,0xff305070);
+ }
+ function onKeyDown(k,s,p){super.onKeyDown(k,s,global.allowReturn?p:void);}
+ function onKeyUp(k,s,p){
+  super.onKeyUp(k,s,global.allowReturn?p:void);
+  if(k==13){global.allowReturn=true;global.Debug.message("chapter-key:"+global.choiceTrace);}
+ }
+}
+var choiceButton=new ChapterButton();
+win.action=function(e){
+ if(e.type!="onKeyDown" && e.type!="onKeyUp")return;
+ if(e.key!=13)return;
+ if(e.target===global.win)global.choiceTrace+="W";
+ if(e.target===global.choiceButton)global.choiceTrace+=e.process===void?"V":e.process?"Y":"N";
+};
+root.onKeyDown=function(k,s,p){if(k==13 && p)global.choiceTrace+="D";};
+root.onKeyUp=function(k,s,p){if(k==13 && p)global.choiceTrace+="U";};
+win.focusedLayer=choiceButton;
+`)
+      try {
+        await page.locator('canvas').focus()
+        for (const trace of ['WVWV', 'WVWVWYDWYU']) {
+          await page.keyboard.press('Enter')
+          await expect(page.getByText('chapter-key:' + trace, { exact: true })).toBeVisible()
+        }
+        await evaluate(page, 'choiceTrace', 'WVWVWYDWYU')
+        for (const row of layerControlCases)
+          await evaluate(page, `chapterControlObserve("${row.id}")`, row.expected)
+      } finally {
+        await stop()
+      }
+    })
 
     test(`${mode}: overlapping choices use the new stack for painting and the edited region for clicks`, async ({ page }, info) => {
       const stop = await launch(page, backend, binary, 'System.exitOnWindowClose=false;\n' + layerHitSource + choiceMenuSource)

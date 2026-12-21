@@ -83,6 +83,7 @@ for (const name of [
   'edit-return-stalled-mixer',
   'edit-return-stalled-resume-layer',
   'edit-return-stalled-resume-mixer',
+  'edit-return-stalled-replay-layer',
   'switch-batch',
   'switch-batch-close',
   'switch-batch-drift',
@@ -295,7 +296,11 @@ for (const name of [
     if (name === 'prepare-late-layer') expect(result.switchEvidence).toMatchObject([{
       phase: name, retry: [0], comparedBytes: 12288, restored: { status: 'pause', position: 0, frame: 0 },
     }])
-    if (returning) expect(result.switchEvidence).toMatchObject([
+    if (name === 'edit-return-stalled-replay-layer') expect(result.switchEvidence).toMatchObject([
+      { phase: 'replayed', comparedBytes: 12288, muted: true, volume: 0, rate: .5 },
+      { phase: 'closed', live: 0, muted: true, volume: 0, rate: .5 },
+    ])
+    else if (returning) expect(result.switchEvidence).toMatchObject([
       { phase: 'returned', position: name.endsWith('mixer') ? 20 : 0, comparedBytes: 12288 },
       { phase: 'cancelled', live: name.endsWith('mixer') ? 1 : 0,
         comparedBytes: name.endsWith('mixer') ? 12288 : 0 },

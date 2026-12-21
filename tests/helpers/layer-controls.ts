@@ -5,9 +5,27 @@ export const layerControlCases = [
   { id: 'control-instance', expected: 'receiver,receiver,receiver,receiver,receiver,receiver,receiver,receiver,layer,layer,window' },
   { id: 'control-bounds', expected: '5,7,13,6,18,10,-2,-3,127,1,8,5' },
   { id: 'control-focus', expected: '1,1,1,1,1,1,1,1' },
+  { id: 'control-window-events', expected: [...Array(10).fill('count'), 'receiver', '0', '0'].join(',') },
+  { id: 'control-layer-events', expected: [...Array(15).fill('count'), 'receiver', '0', '0'].join(',') },
+  { id: 'control-event-fields', expected: 'onClick,1,1,1,onMouseWheel,1,1,-120,3,4,onTransitionCompleted,1,1,1' },
+  { id: 'control-key-process', expected: 'onKeyDown,1,1,1,1,1,1,1,1,0,3' },
 ] as const
 
+const shortPointerCalls = ['onClick(1)', 'onDoubleClick(1)', 'onMouseDown(1,2,3)', 'onMouseUp(1,2,3)',
+  'onMouseMove(1,2)', 'onMouseWheel(0,-120,3)']
+function shortCalls(receiver: string, calls: string[]) {
+  return [...shortPointerCalls, ...calls].map(call =>
+    `try{${receiver}.${call};out.add("miss");}catch(e){out.add(e.message);}`).join('\n')
+}
+
 export const layerControlSource = String.raw`
+var chapterParentKeys=0;
+class ChapterNoticeWindow extends Window {
+ var reads=0,calls=0;
+ function ChapterNoticeWindow(){super.Window();}
+ function deliver(e){calls++;return e;}
+ property action { getter(){reads++;return deliver incontextof this;} }
+}
 function chapterControlRun(id,w,r,a,b){
  r.setSize(64,32);a.setSize(8,5);b.setSize(9,6);
  a.visible=b.visible=true;
@@ -51,11 +69,43 @@ function chapterControlRun(id,w,r,a,b){
   out.add(int(b.prevFocusable===a));out.add(int(a.nextFocusable===b));
   w.focusedLayer=void;out.add(int(w.focusedLayer===null));
   out.add(int((a.focus incontextof b)()));out.add(int(w.focusedLayer===b));
+ }else if(id=="control-window-events" || id=="control-layer-events"){
+  w.reads=w.calls=0;
+  if(id=="control-window-events"){
+   ${shortCalls('w', ['onKeyDown(13)', 'onKeyUp(13)', 'onKeyPress()', 'onFileDrop()'])}
+   try{(w.onClick incontextof wrong)();out.add("miss");}catch(e){out.add(e.message);}
+  }else{
+   ${shortCalls('a', ['onKeyDown(13,0)', 'onKeyUp(13,0)', 'onKeyPress("x")', 'onBlur()', 'onFocus()',
+     'onBeforeFocus(b,null)', 'onSearchNextFocusable()', 'onSearchPrevFocusable()', 'onTransitionCompleted(b)'])}
+   try{(a.onKeyDown incontextof wrong)();out.add("miss");}catch(e){out.add(e.message);}
+  }
+  out.add(w.reads);out.add(w.calls);
+ }else if(id=="control-event-fields"){
+  w.action=function(e){return e;};
+  var click=w.onClick(0x20000000000001,void,99),wheel=(a.onMouseWheel incontextof b)(1,-120,3,4);
+  var transition=a.onTransitionCompleted(b,r);
+  out=[click.type,int(click.target===w),int(click.x===0x20000000000001),int(click.y===void),
+       wheel.type,int(wheel.target===b),wheel.shift,wheel.delta,wheel.x,wheel.y,
+       transition.type,int(transition.target===a),int(transition.dest===b),int(transition.src===r)];
+ }else if(id=="control-key-process"){
+  w.action=function(e){return e;};
+  r.onKeyDown=function(k,s,p){global.chapterParentKeys++;};
+  r.onKeyPress=function(k,p){global.chapterParentKeys++;};
+  r.onKeyUp=function(k,s,p){global.chapterParentKeys++;};
+  global.chapterParentKeys=0;
+  var down=a.onKeyDown(0x2000000000000d,0x20000000000000,void);
+  var press=a.onKeyPress("\r",void),up=a.onKeyUp(13,0,void),blocked=a.onKeyDown(<%00%>,0,false);
+  out=[down.type,int(down.target===a),int(down.key===0x2000000000000d),int(down.shift===0x20000000000000),
+       int(down.process===void),int(press.process===void),int(up.process===void),
+       int(blocked.process===false),int(blocked.key===<%00%>),global.chapterParentKeys];
+  a.onKeyDown(13,0,true);a.onKeyPress("\r",true);a.onKeyUp(13,0,true);
+  out.add(global.chapterParentKeys);
  }else throw new Exception("Unknown layer control case");
  return out.join(",");
 }
 function chapterControlObserve(id){
- var w=new Window(),r=new Layer(w,null),a=new Layer(w,r),b=new Layer(w,r),failed=false,primary,result;
+ var counted=id=="control-window-events" || id=="control-layer-events";
+ var w=counted?new ChapterNoticeWindow():new Window(),r=new Layer(w,null),a=new Layer(w,r),b=new Layer(w,r),failed=false,primary,result;
  try{result=global.chapterControlRun(id,w,r,a,b);}catch(e){failed=true;primary=e;}
  invalidate b;invalidate a;invalidate r;invalidate w;
  if(failed)throw primary;
@@ -91,7 +141,7 @@ function setupChapters(){
  storyWindow.visible=true;notesWindow.visible=true;
  storyCard.onPaint=function(){global.storyPaints++;};
  notesCard.onPaint=function(){global.notesPaints++;};
- storyWindow.action=function(e){if(e.type=="onClick" && e.target instanceof "Layer")global.actions.add("story:"+e.target.name);};
+ storyWindow.action=function(e){if(e.type=="onClick" && e.target instanceof "Layer")global.actions.add("story:"+e.target.name);return e;};
  notesWindow.action=function(e){if(e.type=="onClick" && e.target instanceof "Layer")global.actions.add("notes:"+e.target.name);};
 }
 function chapterKeys(){
@@ -99,10 +149,11 @@ function chapterKeys(){
  storyRoot.onKeyDown=function(k,s){global.actions.add("down:"+k+":"+s);};
  storyRoot.onKeyUp=function(k,s){global.actions.add("up:"+k+":"+s);};
  storyRoot.onKeyPress=function(k){global.actions.add(k=="\r"?"return":"other");};
- storyCard.onKeyDown(0x2000000000000d,0x20000000000000);
- storyCard.onKeyPress("\rmore");
- storyCard.onKeyUp(0x2000000000000d,0x20000000000000);
+ storyCard.onKeyDown(0x2000000000000d,0x20000000000000,true);
+ storyCard.onKeyPress("\rmore",true);
+ storyCard.onKeyUp(0x2000000000000d,0x20000000000000,true);
  storyCard.onKeyDown(13,0,false);
+ storyCard.onKeyDown(13,0,void);storyCard.onKeyPress("\r",void);storyCard.onKeyUp(13,0,void);
  return actions.join(",");
 }
 function chapterChanges(){

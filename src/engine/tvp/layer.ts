@@ -1,3 +1,4 @@
+import { actionMethod, pointerActions } from './action.ts'
 import { layerLimit } from '../scene/layers.ts'
 import { layerTransfers } from './layer-transfers.ts'
 import { DEFAULT_LAYER_FONT_FACE, DEFAULT_LAYER_FONT_HEIGHT } from '../graphics/font.ts'
@@ -18,33 +19,17 @@ function layerSetter(name: string): string {
   return `global.__host("Layer.set",global.__host("Layer.identity",this),"${name}",${converted});`
 }
 
-function layerAction(type: string, fields = '') {
-  const members = fields ? fields.split(',').map(key => ',' + JSON.stringify(key) + ',' + key).join('') : ''
-  return `global.__host("Layer.action",global.__host("Layer.state",this).actionOwner,global.__host("TVP.record","type","${type}","target",this${members}))`
-}
-
-// Resolve the receiver before user code. A game action may invalidate the
-// Layer or move focus to another Window before default processing resumes.
 function focusChoice(name: string) {
   const fields = name === 'onBeforeFocus' ? 'layer,blurred,direction' : 'layer'
-  return `function ${name}(${fields}){
-    var id=global.__host("Layer.identity",this);
-    var answer=${layerAction(name, fields)};
-    if(isvalid this)global.__host("Input.choice",id,layer===null || layer===void ? null : global.__host("Layer.source",layer));
-    return answer;
-  }`
+  return actionMethod('Layer', name, fields,
+    'global.__host("Input.choice",id,layer===null || layer===void ? null : global.__host("Layer.source",layer));')
 }
 
 function keyHandler(name: string) {
   const fields = name === 'onKeyPress' ? 'key,process' : 'key,shift,process'
   const args = name === 'onKeyPress' ? '"text",string(key)'
     : `"${name === 'onKeyDown' ? 'down' : 'up'}",int(key),int(shift)`
-  return `function ${name}(${fields}=true){
-    var id=global.__host("Layer.identity",this);
-    var answer=${layerAction(name, fields)};
-    if(process && isvalid this)global.__host("Input.defaultKey",id,${args});
-    return answer;
-  }`
+  return actionMethod('Layer', name, fields, `if(process)global.__host("Input.defaultKey",id,${args});`)
 }
 
 export const layerClass = (nativeLayerPixels = false): string => String.raw`
@@ -103,10 +88,6 @@ class Layer {
       global.__host("TVP.record","destination",this,"source",source,"callback",clock),geometry[0],geometry[1],geometry[2]);
   }
   function stopTransition(){global.__host("Transition.stop",global.__host("Layer.identity",this));}
-  function onClick(x,y) {
-    return ${layerAction('onClick', 'x,y')};
-  }
-  function onPaint() { return ${layerAction('onPaint')}; }
   // Native onHitTest intentionally does not notify the action owner. An
   // override can still call this base method to accept/reject the hit.
   function onHitTest(args*){
@@ -132,29 +113,19 @@ class Layer {
   function releaseCapture(){global.__host("Input.release",global.__host("Layer.identity",this));}
   function releaseTouchCapture(id){global.__host("Input.release",global.__host("Layer.identity",this),int(id));}
   ${([
-    ['onMouseDown', 'x,y,button,shift'],
-    ['onMouseUp', 'x,y,button,shift'],
-    ['onMouseMove', 'x,y,shift'],
-    ['onMouseEnter', ''],
-    ['onMouseLeave', ''],
-    ['onDoubleClick', 'x,y'],
-    ['onMouseWheel', 'shift,delta,x,y'],
+    ...pointerActions,
     ['onFocus', 'blurred,direction'],
     ['onBlur', 'focused'],
     ['onNodeEnabled', ''],
     ['onNodeDisabled', ''],
-    ['onTouchDown', 'x,y,cx,cy,id'],
-    ['onTouchMove', 'x,y,cx,cy,id'],
-    ['onTouchUp', 'x,y,cx,cy,id'],
-  ] as const)
-    .map(([name, args]) => `function ${name}(${args}){ return ${layerAction(name, args)}; }`)
-    .join('\n')}
+    ['onPaint', ''],
+    ['onTransitionCompleted', 'dest,src'],
+  ] as const).map(([name, fields]) => actionMethod('Layer', name, fields)).join('\n')}
   ${['onBeforeFocus', 'onSearchNextFocusable', 'onSearchPrevFocusable'].map(focusChoice).join('\n')}
   ${['onKeyDown', 'onKeyUp', 'onKeyPress'].map(keyHandler).join('\n')}
   property nextFocusable {getter(){return global.__host("Input.search",global.__host("Layer.identity",this),1);}}
   property prevFocusable {getter(){return global.__host("Input.search",global.__host("Layer.identity",this),0);}}
   ${['focused', 'nodeFocusable', 'nodeEnabled'].map((name) => `property ${name}{getter(){return global.__host("Input.get",global.__host("Layer.identity",this),"${name}");}}`).join('\n')}
-  function onTransitionCompleted(dest,src) { return ${layerAction('onTransitionCompleted', 'dest,src')}; }
   function setSize(args*) {
     var id=global.__host(args.count<2?"Layer.missingArguments":"Layer.identity",this);
     global.__host("Layer.resize",id,int(args[0]),int(args[1]));

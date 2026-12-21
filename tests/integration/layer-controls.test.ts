@@ -52,6 +52,9 @@ for (const binary of [false, true]) for (const direct of [false, true])
       await click('notesWindow')
       assert.equal(await session.evaluate('actions.join(",")'), 'story:story,notes:notes')
       assert.equal(await session.evaluate('int(storyCard.__id==notesCard.__id)'), '1')
+      // Do not issue this one-argument call on Windows: the original
+      // checks for one argument but unconditionally reads a second.
+      assert.equal(await session.evaluate('int(storyCard.onFocus(storyRoot).direction===void)'), '1')
       assert.equal(await session.evaluate('chapterKeys()'), 'down:13:0,return,up:13:0')
       const changes = (await session.evaluate('chapterChanges()')).split(',').map(Number)
       assert.deepEqual(changes.slice(0, 8), [64, 32, -3, -2, 13, 16, 70, 36])

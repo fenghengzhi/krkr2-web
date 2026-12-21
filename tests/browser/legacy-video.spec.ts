@@ -139,7 +139,8 @@ for (const group of [
           production: sample.production && { position: sample.production.position, width: sample.production.width,
             height: sample.production.height, sha256: digest(sample.production.pixels), frame: -1, center: [] as number[] },
           delivered: sample.delivered && { count: sample.delivered.count, token: sample.delivered.token,
-            delivery: sample.delivered.delivery, position: sample.delivered.position, sha256: digest(sample.delivered.pixels) },
+            delivery: sample.delivered.delivery, position: sample.delivered.position, frame: legacyFrameCode(sample.delivered.pixels),
+            sha256: digest(sample.delivered.pixels) },
           layers: [] as { left: number; sha256: string }[] }
       readings.push(compact)
       try {
@@ -153,7 +154,6 @@ for (const group of [
         at = (32 * 96 + 48) * 4
       compact.production!.frame = legacyFrameCode(sample.production!.pixels)
       compact.production!.center = sample.production!.pixels.slice(at, at + 4)
-      expect(compact.media.frame).toBe(expectedSourceFrame)
       if (prepared) {
         expect(sample.delivered!.count).toBe(1)
         expect(sample.delivered!.token).toBeGreaterThan(0)
@@ -175,6 +175,9 @@ for (const group of [
         // Same actual decoded frame, not equality to the lossy source codec.
         expect(layer, phase + ' bound Layer at ' + left).toEqual(actual)
       }
+      // Save both Layer hashes even if the subsequent silent rewind left
+      // the paused decoder on a different picture.
+      expect(compact.media.frame).toBe(expectedSourceFrame)
       return displayedFrame
       } catch (error) {
         // Keep one complete failed readback, not every successful redundant

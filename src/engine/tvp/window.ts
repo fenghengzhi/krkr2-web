@@ -1,3 +1,5 @@
+import { actionMethod, pointerActions } from './action.ts'
+
 // WindowIntf takes variant bool for these properties. Other numeric setters,
 // including focusable and fullScreen, convert through tjs_int.
 const booleanWindowProperties = new Set(['visible', 'innerSunken', 'showScrollBars', 'stayOnTop', 'trapKey', 'useMouseKey'])
@@ -145,10 +147,6 @@ class Window {
     global.__host("Window.update",id);
   }
   function hideMouseCursor() { global.__host("Window.set",global.__host("Window.state",this).id,"mouseCursorState",global.mcsTempHidden); }
-  function onFileDrop(args*) {
-    global.__host(args.count?"Window.state":"Window.missingArguments",this);
-    return global.__host("Window.action",this,global.__host("TVP.record","type","onFileDrop","target",this,"files",args[0]));
-  }
   function setMaskRegion(threshold=void) { global.__host("Window.setMaskRegion",global.__host("Window.state",this).id,threshold===void?1:int(threshold)); }
   function removeMaskRegion() { global.__host("Window.removeMaskRegion",global.__host("Window.state",this).id); }
   function postInputEvent(args*) {
@@ -162,34 +160,17 @@ class Window {
     global.__host("Window.postInput",id,string(name),name=="onKeyPress"?string(params.key):int(params.key),int(params.shift));
     `}
   }
-  ${[
+  ${([
+    ...pointerActions,
     ['onResize', ''],
     ['onActivate', ''],
     ['onDeactivate', ''],
     ['onPopupHide', ''],
-    ['onClick', 'x,y'],
-    ['onDoubleClick', 'x,y'],
-    ['onMouseDown', 'x,y,button,shift'],
-    ['onMouseUp', 'x,y,button,shift'],
-    ['onMouseMove', 'x,y,shift'],
-    ['onMouseEnter', ''],
-    ['onMouseLeave', ''],
-    ['onMouseWheel', 'shift,delta,x,y'],
     ['onKeyDown', 'key,shift'],
     ['onKeyUp', 'key,shift'],
     ['onKeyPress', 'key'],
-    ['onTouchDown', 'x,y,cx,cy,id'],
-    ['onTouchMove', 'x,y,cx,cy,id'],
-    ['onTouchUp', 'x,y,cx,cy,id'],
-  ]
-    .map(
-      ([name, args]) =>
-        `function ${name}(${args}){global.__host("Window.state",this);return global.__host("Window.action",this,
-          global.__host("TVP.record","type","${name}","target",this${
-            args ? args.split(',').map(arg => ',' + JSON.stringify(arg) + ',' + arg).join('') : ''
-          }));}`,
-    )
-    .join('\n')}
+    ['onFileDrop', 'files'],
+  ] as const).map(([name, fields]) => actionMethod('Window', name, fields)).join('\n')}
   property focusedLayer {
     getter(){return global.__host("Input.get",0,"focusedLayer",global.__host("Window.state",this).id);}
     setter(layer){

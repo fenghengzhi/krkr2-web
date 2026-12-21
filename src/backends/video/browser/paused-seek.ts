@@ -127,13 +127,14 @@ interface OpeningSeek {
   capture(): Uint8Array
   scheduleRetry?(retry: () => void): () => void
   openingVisit?: PrivateOpeningVisit
+  replay?: ClockPresentationRecovery['replay']
   watchRefresh?(): () => void
 }
 
 /** A language switch can retain picture zero at a clock earlier than the
  * first seekable address. An explicit SetFrame(0) must then move the clock
  * and submit that same picture. There is no playable lead-in before it. */
-export async function seekAddressedOpening(video: HTMLVideoElement, options: Omit<OpeningSeek, 'middle' | 'scheduleRetry'> & {
+export async function seekAddressedOpening(video: HTMLVideoElement, options: Omit<OpeningSeek, 'middle' | 'scheduleRetry' | 'replay'> & {
   history: VideoSampleHistory
   schedule: ClockPresentationRecovery['schedule']
   canVisit(): boolean
@@ -184,7 +185,13 @@ export async function seekPausedOpening(video: HTMLVideoElement, options: Openin
     return seek(time)
   }, undefined, metadata => { frame.submitted = metadata }, undefined,
     privateSampleTarget(video, timeline, 0, options.scheduleRetry, options.openingVisit && {
-      ...options.openingVisit, leadIn: { clock: position, middle },
+      ...options.openingVisit, leadIn: {
+        clock: position, middle, replay: options.replay,
+        canRestore() {
+          const end = seekableEndAt(video.seekable, position)
+          return !video.ended && end !== undefined && end >= middle
+        },
+      },
     }), undefined, options.watchRefresh)
   stopped(sampleClock)
   if (!frame.submitted) throw new Error('Paused video did not submit the opening picture')
@@ -244,6 +251,23 @@ export function pausedSeekLeadIn(
     if (start + 1 < target && Math.max(target, position) <= to && start <= position && videoFrameAt(timeline, start) < frame)
       return start
   }
+}
+
+/** After the final paused seek, approach the opening PTS from the earlier
+ * audio clock. Require the whole first sample and the clock to remain in
+ * one seekable range. Cap the muted lead-in as for other private replays. */
+export function editedOpeningReplayStart(
+  video: Pick<HTMLVideoElement, 'currentTime' | 'duration' | 'paused' | 'seeking' | 'readyState' | 'seekable' | 'ended' | 'error'>,
+  timeline: VideoTimeline, position: number, middle: number,
+): number | undefined {
+  const [first, next] = timeline.times
+  if (!video.paused || video.seeking || video.ended || video.error || video.readyState < 2 ||
+      !Number.isFinite(video.duration) || !matchesVideoClock(video.currentTime, middle) ||
+      !(position >= 0 && position + 1 < first && first + .002 < next && next < timeline.duration &&
+        next < video.duration * 1000 && middle === (first + next) / 2) ||
+      replayFrame(timeline, middle, true) !== 0 || videoPresentedFrameAt(timeline, next) !== 1) return
+  const end = seekableEndAt(video.seekable, position)
+  if (end !== undefined && end >= next) return Math.ceil(Math.max(position, first - 200) * 1000) / 1000
 }
 
 /** Picture zero has no earlier sample. Only a stopped Layer whose first
@@ -357,6 +381,7 @@ async function restoreFrameBoundary(video: HTMLVideoElement, options: SampleRepl
 export function replayPausedSample(video: HTMLVideoElement, options: SampleReplay) {
   const { signal, position, current, schedule, timeline } = options
   const target = replayFrame(timeline, position, !!options.useInterval, options.retainedTime)
+  const fromAudio = target === 0 && options.start < timeline.times[0]!
   const boundary = options.verifyPrevious && !options.useInterval && options.retainedTime === undefined
     ? truncatedFramePair(timeline, position) : undefined
   let settled = false, suspended = false, stopping = false, generation = 0, rewound = false
@@ -420,7 +445,7 @@ export function replayPausedSample(video: HTMLVideoElement, options: SampleRepla
   const run = async (attempt: number) => {
     if (attempt !== generation) return
     current()
-    await options.seek(options.start, pause.signal)
+    if (!fromAudio) await options.seek(options.start, pause.signal)
     if (attempt !== generation) return
     current()
     let startedAt = performance.now(), previous: Uint8Array | undefined
@@ -431,11 +456,15 @@ export function replayPausedSample(video: HTMLVideoElement, options: SampleRepla
         // A real compositor callback can precede drawImage's switch to
         // the submitted picture. Delay only the read of that submission.
         const clock = video.currentTime * 1000
-        if (layerReadbackIsEarly(timeline, clock, metadata.mediaTime * 1000)) {
+        // videoFrameAt maps the audio lead-in to zero as well. Do not
+        // read a stale picture there, even with a genuine early callback.
+        if (layerReadbackIsEarly(timeline, clock, metadata.mediaTime * 1000) ||
+            (fromAudio && clock >= options.start && clock < timeline.times[0]! && !video.paused && !video.seeking)) {
           cancelRead = schedule(() => copy(metadata), 8)
           return
         }
         if (!Number.isFinite(clock) || video.paused || video.seeking || video.readyState < 2 ||
+            (fromAudio && clock < timeline.times[0]!) ||
             videoFrameAt(timeline, clock) !== target)
           throw new Error('Muted playback left the submitted sample before readback')
         void freeze(metadata, previous).catch(done)
@@ -480,7 +509,7 @@ export function replayPausedSample(video: HTMLVideoElement, options: SampleRepla
               } catch (error) { done(error) }
             }
             capturePrevious()
-          } else if (live && !rewound && target === 0 && position === 0 && options.start === 0 &&
+          } else if (live && !rewound && target === 0 && (fromAudio || (position === 0 && options.start === 0)) &&
               frame === 1 && video.currentTime * 1000 >= timeline.times[1]!) {
             // Starting playback may skip the buffer already at clock zero.
             // Re-arm before rewinding the moving decoder once. This neither
@@ -488,7 +517,7 @@ export function replayPausedSample(video: HTMLVideoElement, options: SampleRepla
             rewound = true
             startedAt = performance.now()
             request()
-            void options.seek(0, pause.signal).catch(error => { if (attempt === generation) done(error) })
+            void options.seek(options.start, pause.signal).catch(error => { if (attempt === generation) done(error) })
           } else request()
         } catch (error) { done(error) }
       })
@@ -499,7 +528,12 @@ export function replayPausedSample(video: HTMLVideoElement, options: SampleRepla
     cancelLimit = schedule(() => {
       if (attempt === generation) done(new Error('Muted video did not present the requested frame'))
     }, 2000)
-    await video.play()
+    // An edit has no earlier picture. Seeking paused can submit picture
+    // zero before play() and leave only picture one for our registration.
+    // Arm first and move the already muted decoder into the audio lead-in
+    // in the same turn, before a playback callback can run.
+    if (fromAudio) await Promise.all([video.play(), options.seek(options.start, pause.signal)])
+    else await video.play()
     // A real frame, a cancellation or a suspension can precede play()
     // resolving. Never install a watch for that retired attempt.
     if (attempt === generation && !video.paused && video.readyState >= 2 && options.watchRefresh)

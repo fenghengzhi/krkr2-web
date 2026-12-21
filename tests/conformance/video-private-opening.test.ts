@@ -2,7 +2,8 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { privateOpeningExcursion, privateSampleAddress, privateSampleTarget, VideoSampleHistory, waitForClockPresentation,
   type PrivateOpeningVisit } from '../../src/backends/video/browser/clock-seek.ts'
-import { pausedSeekLeadIn, replayPausedSample, seekAddressedOpening, seekPausedOpening, VideoSeekRetries } from '../../src/backends/video/browser/paused-seek.ts'
+import { editedOpeningReplayStart, pausedSeekLeadIn, replayPausedSample, seekAddressedOpening, seekPausedOpening,
+  VideoSeekRetries } from '../../src/backends/video/browser/paused-seek.ts'
 import type { VideoTimeline } from '../../src/engine/ports/video.ts'
 
 // WebKit VC-1 in Tests 331. The audio begins at zero, picture 0 at 40 ms.
@@ -401,6 +402,136 @@ test('a silent WMV Prepare recovers from picture one, then compares the entire o
     assert.equal(copies, 2)
     assert.deepEqual(f.writes, [63, 53, 123, 43, 0])
     f.released(3)
+  }
+})
+
+test('a muted opening requires an intact audio lead-in and the entire first picture at the final midpoint', () => {
+  const state = { ...stopped, ended: false, currentTime: .063 }
+  assert.equal(editedOpeningReplayStart(state, wmv, 0, 63), 0)
+  assert.equal(editedOpeningReplayStart(state, wmv, 20, 63), 20)
+  for (const changes of [
+    { currentTime: .043 }, { paused: false }, { seeking: true }, { ended: true }, { readyState: 1 },
+    { duration: .083 }, { seekable: { ...stopped.seekable, start: () => .02 } },
+    { seekable: { length: 2, start: (i: number) => i ? .08 : 0, end: (i: number) => i ? 4 : .07 } },
+  ]) assert.equal(editedOpeningReplayStart({ ...state, ...changes }, wmv, 0, 63), undefined)
+  for (const times of [[43], [43, 83, 83], [0, 126], [43, 83.01]])
+    assert.equal(editedOpeningReplayStart(state, { ...wmv, times }, 0, 63), undefined)
+  const late = { ...wmv, times: [543, 583, 623] }
+  assert.equal(editedOpeningReplayStart({ ...state, currentTime: .563 }, late, 0, 563), 343)
+})
+
+// WebKit JSPI, Tests 415, WMV1. The decoder stopped at 89.039874 ms.
+// A rejected 83 ms submission and the visit at 123 ms raised the counter
+// to nine. Exercise a silent final midpoint as well as a late success.
+test('a stalled edited opening can replay privately once and must survive two complete pixel comparisons', async () => {
+  for (const mode of ['early', 'skip', 'late', 'changed', 'cancel', 'gap', 'stale', 'interval', 'silent']) {
+    const f = decoder(), events = new EventTarget(), timers = new Map<number, () => void>()
+    const state = Object.assign(f.state, {
+      currentTime: .089039874, duration: 4.043, ended: false,
+      addEventListener: events.addEventListener.bind(events), removeEventListener: events.removeEventListener.bind(events),
+      async play() { f.state.paused = false },
+      pause() {
+        if (f.state.paused) return
+        f.state.paused = true
+        events.dispatchEvent(new Event('pause'))
+      },
+    })
+    const reads: number[] = [], privateWrites: number[] = []
+    const capture = () => {
+      reads.push(state.currentTime)
+      return Uint8Array.of(1, 2, 3, mode === 'changed' && reads.length === 2 ? 254 : 255)
+    }
+    let replays = 0
+    const done = seekPausedOpening(f.video, {
+      timeline: wmv, middle: 63, position: 0, previousFrames: 6, signal: f.abort.signal,
+      current() {}, seek: f.seek, scheduleRetry: f.schedule, watchRefresh: f.watch, openingVisit: openingVisit(f), capture,
+      replay(previousFrames, signal) {
+        replays++
+        assert.equal(previousFrames, 9)
+        if (mode === 'stale' || mode === 'interval') return Promise.resolve({
+          presentedFrames: mode === 'stale' ? 9 : 10, presentationTime: performance.now(),
+          mediaTime: mode === 'stale' ? .043 : .063,
+        } as VideoFrameCallbackMetadata)
+        const start = editedOpeningReplayStart(state, wmv, 0, 63)
+        assert.equal(start, 0)
+        return replayPausedSample(f.video, {
+          timeline: wmv, start, position: 63, previousFrames, signal, useInterval: true, capture,
+          current() {}, watchRefresh: f.watch,
+          schedule(run, delay) { timers.set(delay, run); return () => { timers.delete(delay) } },
+          async seek(time) { privateWrites.push(time); state.currentTime = time / 1000 },
+        }).result
+      },
+    })
+    await tick()
+    f.take()(.083, 7)
+    f.alarms.retry!()
+    await tick()
+    f.alarms.retry!()
+    await tick()
+    f.take()(.123, 9)
+    await tick()
+    f.alarms.retry!()
+    await tick()
+    const steps = [63, 53, 123, 43, 63], last = f.alarms.retry!, retired = f.pending.values().next().value!
+    assert.deepEqual(f.writes, steps)
+    assert.equal(replays, 0)
+    if (mode === 'late') f.take()(.043, 10)
+    if (mode === 'gap') state.seekable = { ...stopped.seekable, start: () => .03 }
+    last()
+    if (mode === 'late') {
+      assert.equal((await done).metadata.presentedFrames, 10)
+      assert.deepEqual(reads, [.063, 0])
+      assert.equal(replays, 0)
+    } else if (mode === 'gap') {
+      f.abort.abort()
+      await assert.rejects(done, /cancelled/)
+      assert.equal(replays, 0)
+    } else if (mode === 'stale' || mode === 'interval') {
+      await assert.rejects(done, /did not resubmit/)
+    } else {
+      await tick()
+      last()
+      retired(performance.now(), { mediaTime: .043, presentedFrames: 99, presentationTime: performance.now() } as VideoFrameCallbackMetadata)
+      assert.equal(replays, 1)
+      assert.equal(state.paused, false)
+      assert.deepEqual(privateWrites, [0])
+      if (mode === 'skip') {
+        state.currentTime = .085
+        f.take()(.083, 10)
+        assert.deepEqual(privateWrites, [0, 0])
+      }
+      f.take()(.043, mode === 'skip' ? 10 : 9)
+      assert.equal(timers.has(8), false)
+      if (mode === 'silent') {
+        timers.get(2000)!()
+        await assert.rejects(done, /did not present/)
+      } else {
+        state.currentTime = .032
+        f.take()(.043, 11)
+        const read = timers.get(8)!
+        assert.deepEqual(reads, [])
+        if (mode === 'cancel') {
+          f.abort.abort()
+          await assert.rejects(done, /cancelled/)
+          read()
+          assert.deepEqual(reads, [])
+        } else {
+          state.currentTime = .045
+          read()
+          if (mode === 'changed') {
+            await assert.rejects(done, /changed the submitted picture/)
+            assert.deepEqual(reads, [.045, .063])
+          } else {
+            assert.equal((await done).metadata.presentedFrames, 11)
+            assert.deepEqual(reads, [.045, .063, .063, 0])
+          }
+        }
+      }
+    }
+    assert.deepEqual(f.writes, ['early', 'skip', 'late'].includes(mode) ? [...steps, 0] : steps)
+    assert.equal(state.paused, true)
+    assert.equal(timers.size, 0)
+    f.released(4)
   }
 })
 

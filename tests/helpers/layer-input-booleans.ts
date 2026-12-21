@@ -74,7 +74,7 @@ class BooleanChoice extends Layer {
  }
  function onHitTest(x,y,hit){global.layerInputHits++;global.layerInputLastHit=name;super.onHitTest(x,y,hit);}
  function onClick(x,y){global.layerInputChoose(name);}
- function onKeyDown(key,shift){if(key==13 && !shift)global.layerInputChoose(name);else super.onKeyDown(key,shift);}
+ function onKeyDown(key,shift,process){if(key==13 && !shift)global.layerInputChoose(name);else super.onKeyDown(key,shift,process);}
 }
 function layerInputMenu(swapIds=false){
  global.layerInputWindow=new Window();layerInputWindow.caption="Selectable choices";layerInputWindow.setInnerSize(240,120);

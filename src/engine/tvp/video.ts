@@ -1,3 +1,4 @@
+import { actionMethod } from './action.ts'
 import { videoColorRanges } from '../media/video-color.ts'
 
 // Read the native slot before converting any arguments. A bound method can
@@ -5,7 +6,7 @@ import { videoColorRanges } from '../media/video-color.ts'
 const receiver = 'global.__host("Video.identity",this)'
 const command = `global.__videoRun(this,${receiver}`
 const eventArguments = {
-  onStatusChanged: ['status'], onPeriod: ['reason'], onFrameUpdate: ['frame'], onCallbackCommand: ['command', 'arg'],
+  onStatusChanged: 'status', onPeriod: 'reason', onFrameUpdate: 'frame', onCallbackCommand: 'command,arg',
 }
 
 export const videoClass = String.raw`
@@ -70,13 +71,7 @@ class VideoOverlay {
     property ${name}{getter(){return ${command},"colorGet","${name}","");}setter(value){${command},"colorSet","${name}",real(value));}}
     ${Object.keys(range).map((field) => `property ${name}${field}{getter(){return ${command},"colorGet","${name}","${field}");}}`).join('\n')}
   `).join('\n')}
-  ${Object.entries(eventArguments).map(([name, fields]) => `function ${name}(args*){
-    var owner=global.__host("Video.window",this);
-    if(owner===null)return;
-    if(args.count<${fields.length})global.__host("Video.missingArguments");
-    return global.__host("Window.action",owner,global.__host("TVP.record","type","${name}","target",this,${
-      fields.map((field, index) => JSON.stringify(field) + ',args[' + index + ']').join(',')}));
-  }`).join('\n')}
+  ${Object.entries(eventArguments).map(([name, fields]) => actionMethod('Video', name, fields)).join('\n')}
   ${[1, 2].map((channel) => `property layer${channel}{getter(){return global.__host("Video.layerGet",${receiver},${channel - 1});}setter(layer){global.__host("Video.layer",${receiver},${channel - 1},layer);}}`).join('\n')}
   ${['left', 'top', 'width', 'height', 'visible'].map((name) => `property ${name}{getter(){return ${command},"get","${name}");}setter(value){global.__host("Video.geometry",${receiver},"${name}",int(${name === 'visible' ? '!!value' : 'value'}));}}`).join('\n')}
   ${['loop', 'mode', 'position', 'frame', 'playRate', 'audioVolume', 'audioBalance', 'periodEventFrame', 'mixingMovieAlpha', 'mixingMovieBGColor'].map((name) => `property ${name}{getter(){return ${command},"get","${name}");}setter(value){${command},"set","${name}",${name === 'playRate' || name === 'mixingMovieAlpha' ? 'real' : 'int'}(${name === 'loop' ? '!!value' : 'value'}));}}`).join('\n')}

@@ -33,8 +33,8 @@ import { canRetainOpeningPicture, canRetainSelectedOpening, firstFrameRecoveryEx
 import { finalLayerSample, lateLayerOpening, LayerReadback, layerReadbackIsEarly, retryLayerSubmission } from './layer-readback.ts'
 import { PresentationRefresh } from './presentation-refresh.ts'
 import { confirmedHeldOpening, watchHeldOpening, type HeldOpening } from './held-opening.ts'
-import { canReplayLayerZero, coverPausedVideo, pausedOpeningPosition, pausedSeekLeadIn, replayPausedSample, scheduleVisibleSeekRetry, seekAddressedOpening,
-  seekPausedOpening, VideoSeekRetries } from './paused-seek.ts'
+import { canReplayLayerZero, coverPausedVideo, editedOpeningReplayStart, pausedOpeningPosition, pausedSeekLeadIn, replayPausedSample,
+  scheduleVisibleSeekRetry, seekAddressedOpening, seekPausedOpening, VideoSeekRetries } from './paused-seek.ts'
 import {
   createVideoMixingSurface,
   releaseVideoMixingSurface,
@@ -994,6 +994,22 @@ export class WebVideoHost {
     return delay !== undefined ? this.timeouts.start(delay, retry)
       : this.seekRetries.schedule(video.ownerDocument, run => this.timeouts.start(1000, run), retry)
   }
+  private replaySettings(movie: Movie, parked = false) {
+    const video = movie.element, muted = video.muted, rate = video.playbackRate
+    return {
+      apply() {
+        movie.audio.set(0, 0)
+        video.muted = true
+        video.playbackRate = .5
+      },
+      restore: () => {
+        if (movie.disposed) return
+        video.playbackRate = rate
+        video.muted = muted
+        if (!parked) this.applyAudio(movie)
+      },
+    }
+  }
   private seekOpeningEdit(movie: Movie, position: number, firstAddress = false) {
     const { element: video, timeline, epoch } = movie
     if (!timeline || movie.privateDecoder || movie.switching || movie.status === 'play' || video.error) return
@@ -1022,11 +1038,38 @@ export class WebVideoHost {
       capture: () => this.decodedPixels(movie, true).data,
       watchRefresh: () => movie.refresh.watch(video),
     }
+    // Keep the existing owner, public clock, deadline and two readback
+    // slots. The moving replay finishes its own comparison before the
+    // opening seek reads the midpoint and the restored audio clock.
+    let preview: ReturnType<typeof replayPausedSample> | undefined
+    const replay: ClockPresentationRecovery['replay'] = (previousFrames, signal) => {
+      current()
+      if (middle === undefined || !layer || movie.settings.mode !== 1 || this.isPaused || movie.switching ||
+          movie.status === 'play' || !video.isConnected || video.ownerDocument.visibilityState !== 'visible') return
+      const start = editedOpeningReplayStart(video, timeline, position, middle)
+      if (start === undefined) return
+      const settings = this.replaySettings(movie)
+      const restore = () => {
+        preview = undefined
+        if (movie.privateSeek === marker) settings.restore()
+      }
+      try {
+        settings.apply()
+        preview = replayPausedSample(video, {
+          position: middle, start, signal, previousFrames, current, timeline, useInterval: true,
+          capture: options.capture, watchRefresh: options.watchRefresh,
+          schedule: (run, delay) => this.timeouts.start(delay, run),
+          seek: (time, operation) => this.seekSeconds(movie, time / 1000, { resolvedTarget: true, signal: operation }),
+        })
+        return preview.result.finally(restore)
+      } catch (error) { restore(); throw error }
+    }
     const request = middle === undefined
       ? seekAddressedOpening(video, { ...options, history: movie.seenSamples,
           canVisit: () => !this.isPaused && video.isConnected && video.ownerDocument.visibilityState === 'visible',
           schedule: (retry, delay) => this.schedulePrivateRetry(video, retry, delay) })
       : seekPausedOpening(video, { ...options, middle, scheduleRetry: retry => this.schedulePrivateRetry(video, retry),
+          replay: layer ? replay : undefined,
           openingVisit: {
             history: movie.seenSamples,
             schedule: (retry, delay = 100) => this.timeouts.start(delay, retry),
@@ -1058,7 +1101,7 @@ export class WebVideoHost {
       }
       release?.()
     })
-    movie.privateDecoder = { result, cancel }
+    movie.privateDecoder = { result, cancel, suspend: () => preview?.suspend(), resume: () => preview?.resume() }
     return result
   }
   private replayPausedSeek(movie: Movie, position: number, previousFrames: number, signal: AbortSignal,
@@ -1087,7 +1130,7 @@ export class WebVideoHost {
         reserved > 128 * 1024 * 1024 - this.retainedFrameBytes) return
     // A parked track replacement has the entire previous graph in front
     // of it. Layer mode similarly keeps the game's existing images.
-    const release = hidden ? undefined : coverPausedVideo(video), muted = video.muted, rate = video.playbackRate
+    const release = hidden ? undefined : coverPausedVideo(video), settings = this.replaySettings(movie, !!selection)
     const marker = { epoch, position }
     movie.privateSeek = marker
     this.retainedFrameBytes += reserved
@@ -1105,15 +1148,10 @@ export class WebVideoHost {
       if (movie.privateSeek !== marker) return
       movie.privateSeek = undefined
       movie.privateDecoder = undefined
-      if (movie.disposed) return
-      video.playbackRate = rate
-      video.muted = muted
-      if (!selection) this.applyAudio(movie)
+      settings.restore()
     }
     try {
-      movie.audio.set(0, 0)
-      video.muted = true
-      video.playbackRate = .5
+      settings.apply()
       const replay = replayPausedSample(video, {
         position, start, signal, previousFrames, current, timeline, useInterval, verifyPrevious,
         retainedTime: selection?.retainedTime,

@@ -2,6 +2,8 @@
 
 本项目的测试和可执行验证探测统一在 GitHub 托管 runner 上运行。本地只进行开发与代码检查，不运行 Node 测试、Playwright、专项探测或 `npm run check`，也不使用本机 self-hosted runner。
 
+第 342 批新增 Windows 与 Web 共用的四组事件对照，检查两次真实回车、WMV1 首帧回调顺序、静音恢复与中途关闭。待托管验证。[342 验证与历史结果](decisions/342-opening-replay-and-input-actions.md)
+
 第 341 批检查跨 256 项边界的常量名和数值、恢复编译后的 2048 段文本、三项原版影片事件、斜向装饰的整图和两次按住静音按钮期间的实际音频帧数。待托管验证。[341 验证与历史结果](decisions/341-compiler-pools-and-movie-events.md)
 
 第 340 批新增五项原版与 Web 共用的图层脚本，另测定时淡出、书签恢复、损坏 PNG 的两种偏移恢复顺序和嵌套动作抛错后的对象释放。待托管验证。[340 验证与历史结果](decisions/340-layer-fades-and-window-actions.md)

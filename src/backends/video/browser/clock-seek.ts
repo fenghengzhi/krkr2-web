@@ -187,7 +187,12 @@ export interface PrivateOpeningVisit {
   canVisit(): boolean
   /** Only a covered return to an earlier audio clock can restore the
    * public time after a final submission inside the opening sample. */
-  leadIn?: { clock: number; middle: number }
+  leadIn?: {
+    clock: number
+    middle: number
+    canRestore(): boolean
+    replay?: ClockPresentationRecovery['replay']
+  }
 }
 interface OpeningExcursion {
   frame: number
@@ -563,10 +568,12 @@ export function waitForClockPresentation(
         cancelRefresh = watchRefresh()
       }
     }
-    const replaySample = async () => {
-      if (settled || presented || replay || !recovery?.replay) return
+    const replaySample = async (opening?: PrivateOpeningVisit['leadIn']) => {
+      const run = opening ? opening.replay : recovery?.replay
+      if (settled || presented || replay || !run) return
       current()
-      const controller = new AbortController(), pending = recovery.replay(highestCounter, controller.signal)
+      if (opening && (!target?.privateRetry?.opening?.canVisit() || !opening.canRestore())) return
+      const controller = new AbortController(), pending = run(highestCounter, controller.signal)
       if (!pending) return
       replay = controller
       stopRefresh()
@@ -575,9 +582,10 @@ export function waitForClockPresentation(
       const metadata = await pending
       if (settled) return
       current()
-      const contains = target?.contains ?? recovery.replayContains ?? recovery.contains
+      const contains = opening ? target?.exact : target?.contains ?? recovery?.replayContains ?? recovery?.contains
       if (!video.paused || !Number.isSafeInteger(metadata.presentedFrames) || metadata.presentedFrames <= highestCounter ||
-          !contains(metadata.mediaTime * 1000))
+          (opening && (!Number.isFinite(metadata.presentationTime) || metadata.presentationTime < 0)) ||
+          !contains?.(metadata.mediaTime * 1000))
         throw new Error('Paused video did not resubmit the requested sample')
       observe(metadata)
       presented = true
@@ -669,13 +677,15 @@ export function waitForClockPresentation(
       const inside = async () => {
         if (settled || presented || attemptNumber !== 2) return
         current()
-        if (video.ended || !opening.canVisit() || retry.address(position) !== origin.middle ||
+        if (!origin.canRestore() || !opening.canVisit() || retry.address(position) !== origin.middle ||
             !target?.contains(origin.middle)) return
-        const end = seekableEndAt(video.seekable, origin.clock)
-        if (end === undefined || end < origin.middle) return
         startRetry()
         position = origin.middle
         await seekAgain(false)
+        // Only a hidden Layer can play from the audio lead-in. Give the
+        // last paused seek its full chance before retiring its callback.
+        if (!settled && !presented && origin.replay)
+          cancelRecovery = retry.schedule(() => { void replaySample(origin).catch(done) })
       }
       cancelRecovery = retry.schedule(() => { void inside().catch(done) })
     }
