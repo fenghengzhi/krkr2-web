@@ -82,6 +82,8 @@ export type WebVideoLifetimeCase =
   | 'paused-interior-overlay'
   | 'replace-silent-layer'
   | 'refresh-open'
+  | 'refresh-empty-mixer'
+  | 'refresh-empty-overlay'
   | 'refresh-seek'
   | 'refresh-play'
   | 'refresh-close'
@@ -170,6 +172,7 @@ export async function exerciseWebVideoLifetime(name: WebVideoLifetimeCase, bytes
     playClocks: Array<{ element: HTMLMediaElement; position: number }> = []
   let refreshBlock: ReturnType<typeof holdVideoRefresh> | undefined
   const refreshRebuilt = name === 'refresh-rebuilt-layer' || name === 'refresh-rebuilt-stall'
+  const emptyCounters = name === 'refresh-empty-mixer' || name === 'refresh-empty-overlay'
   const rebuilding = name === 'replace-silent-layer' || refreshRebuilt || name === 'close-rebuilt-layer' ||
     name === 'reject-rebuilt-audio' || name === 'rebuilt-deadline'
   const stalled: { element?: HTMLVideoElement; rebuiltAt?: number; mutedClocks: number[] } = { mutedClocks: [] }
@@ -219,7 +222,7 @@ export async function exerciseWebVideoLifetime(name: WebVideoLifetimeCase, bytes
     originalDisconnect.call(this)
   }
   HTMLVideoElement.prototype.requestVideoFrameCallback = function (callback) {
-    if (refreshRebuilt && connected === 2 && !this.paused)
+    if ((emptyCounters || refreshRebuilt && connected === 2) && !this.paused)
       refreshed.push({ clock: this.currentTime, paused: this.paused, muted: this.muted, held: held.size })
     const id = originalRequest.call(this, (now, metadata) => {
       if (partialIndex.element === this) partialIndex.presented = true
@@ -308,6 +311,16 @@ export async function exerciseWebVideoLifetime(name: WebVideoLifetimeCase, bytes
         }
         element.addEventListener('loadeddata', () => durations.push({ decoder, actual: actual.call(element),
           reported: element.duration, source: element.currentSrc || element.src }), { once: true })
+      }
+      if (emptyCounters && element instanceof HTMLVideoElement) {
+        // Only the quality counters are unavailable. Keep the real moving
+        // clock, muted playback, registrations, seeks and presentation data.
+        element.getVideoPlaybackQuality = () => ({
+          creationTime: performance.now(), totalVideoFrames: 0, droppedVideoFrames: 0, corruptedVideoFrames: 0,
+        })
+        element.addEventListener('timeupdate', () => {
+          if (!element.paused && element.muted) stalled.mutedClocks.push(element.currentTime)
+        })
       }
       if (rebuilding && stalled.element) {
         stalled.rebuiltAt = performance.now()
@@ -580,6 +593,44 @@ export async function exerciseWebVideoLifetime(name: WebVideoLifetimeCase, bytes
       blocked.releaseLate()
       check(blocked.pending === 0 && !document.querySelector('.video-refresh'), 'The page refresh outlived its operation')
       blocked.restore()
+    } else if (emptyCounters) {
+      const timeline = await readVideoTimeline(bytes)
+      if (!timeline) throw new Error('Missing the numbered opening timeline')
+      const mode = name === 'refresh-empty-mixer' ? 2 as const : 0 as const
+      const settings = { ...defaultVideoSettings(), mode, visible: true }
+      holdFrames = true
+      const loading = send({ op: 'open', id: 7, epoch: 1, name: 'numbered.mp4', bytes, timeline, settings })
+      let settled = false
+      void loading.then(() => { settled = true }, () => { settled = true })
+      await until(() => held.size === 1)
+      const video = [...audio][0] as HTMLVideoElement, original = video.currentSrc
+      const picture = () => {
+        const ctx = new OffscreenCanvas(64, 48).getContext('2d', { willReadFrequently: true })!
+        ctx.drawImage(video, 0, 0)
+        return ctx.getImageData(0, 0, 64, 48).data
+      }
+      const [first, stale] = [...held.entries()][0]!, before = picture()
+      await until(() => !held.has(first) && held.size === 1)
+      const [id, moving] = [...held.entries()][0]!
+      check(!settled && refreshed.length === 1 && refreshed[0]!.clock >= .75 && refreshed[0]!.muted &&
+        !refreshed[0]!.held && stalled.mutedClocks.length >= 4 && video.muted && !video.paused &&
+        video.closest('.video-presentation-surface') && gain.volume === 0 && cancelledFrames === 1 &&
+        moving.metadata.mediaTime > 0 && moving.metadata.presentedFrames > stale.metadata.presentedFrames,
+      'The muted opening did not request a fresh presentation on the same decoder')
+      stale.callback(stale.now, stale.metadata)
+      await new Promise<void>(resolve => setTimeout(resolve, 30))
+      check(!settled && held.has(id), 'The cancelled preload callback committed the movie')
+      holdFrames = false
+      frames.delete(id); held.delete(id)
+      moving.callback(moving.now, moving.metadata)
+      const opened = await loading, restored = picture()
+      check(opened.snapshot?.position === 0 && video.paused && !video.muted && video.currentTime === 0 &&
+        !video.seeking && video.currentSrc === original && audio.has(video) && urls.has(original) &&
+        gain.volume === settings.audioVolume && !held.size && !frames.size && before[3] === 255 &&
+        before.every((value, i) => value === restored[i]) && !document.querySelector('.video-presentation-surface'),
+      'The rearmed decoder failed to restore the whole opening and its audio graph')
+      switchEvidence.push({ phase: name, refreshed, clocks: stalled.mutedClocks, stale: stale.metadata,
+        moving: moving.metadata, comparedBytes: restored.length, position: opened.snapshot?.position })
     } else if (rebuilding) {
       const timeline = await readVideoTimeline(bytes)
       if (!timeline || timeline.audioStreams !== 2 || timeline.videoStreams !== 1)

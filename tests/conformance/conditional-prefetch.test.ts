@@ -33,6 +33,91 @@ function hear(mixer: AudioMixer, frames: number) {
   return { left, right, events }
 }
 
+const bookmark = 47520
+function reopenedMusic(device: number, waveL2Units?: number) {
+  const { pcm, stream, deliver } = music({
+    links: [
+      { from: 91200, to: 52800, condition: 'eq', variable: 0, reference: 2, smooth: false },
+      { from: 139200, to: 100800, condition: 'eq', variable: 0, reference: 3, smooth: false },
+    ],
+    labels: [{ position: 48000, name: 'duet' }, { position: 80000, name: 'bridge' },
+      { position: 96000, name: 'hall' }, { position: 109000, name: ':[1]++' }],
+  }, 0)
+  const live = new AudioMixer(device), resident = new AudioMixer(device)
+  for (const mixer of [live, resident]) {
+    mixer.command({ op: 'load', kind: 'wave', id: 1, asset: mixer === live ? stream : pcm,
+      settings: waveL2Units === undefined ? settings : { ...settings, waveL2Units } })
+    mixer.command({ op: 'flag', id: 1, index: 0, value: 3 })
+    mixer.command({ op: 'set', id: 1, property: 'position', value: bookmark })
+    mixer.command({ op: 'set', id: 1, property: 'paused', value: true })
+    if (mixer === resident) mixer.command({ op: 'play', id: 1 })
+    else {
+      const start = { op: 'playSource', id: 1, streamId: 8 } as const
+      let result = live.command({ ...start, restart: true })
+      for (let attempt = 0; !result.sourceReady && attempt < 8; attempt++) {
+        deliver(live, live.takeStreamRequests())
+        result = live.command(start)
+      }
+      assert.equal(result.sourceReady, true)
+      deliver(live, live.takeStreamRequests())
+    }
+    assert.equal(mixer.snapshot(1).position, bookmark)
+    assert.equal(mixer.snapshot(1).flags[1], 0)
+    mixer.command({ op: 'set', id: 1, property: 'paused', value: false })
+  }
+  return { live, resident, deliver }
+}
+
+for (const device of [44100, 48000, 96000])
+  test(`${device} Hz: restored music plays across late bridge pages and the next conditional loop`, () => {
+    const { live, resident, deliver } = reopenedMusic(device)
+    const labels: string[] = [], held: PcmReadRequest[] = []
+    try {
+      const end = Math.round(92288 * device / 48000)
+      for (let at = 0; at < end; at += 128) {
+        const count = Math.min(128, end - at), elapsed = at * 48000 / device
+        const actual = hear(live, count)
+        assert.deepEqual(actual, hear(resident, count), `device frame ${at}`)
+        assert.deepEqual(live.snapshot(1), resident.snapshot(1))
+        for (const event of actual.events) if (event.type === 'label') labels.push(event.label!)
+        // Delay replies around the seventh 6000-frame boundary. A two-unit
+        // preview first needs page 22 here, after the bridge has sounded.
+        held.push(...live.takeStreamRequests())
+        assert(held.length <= 3)
+        if (elapsed < 26000 || elapsed >= 60000) deliver(live, held.splice(0))
+        else if (elapsed >= 42000) assert.deepEqual(held.map(request => request.position / page), [31, 32, 33])
+      }
+      assert.deepEqual(labels, ['duet', 'bridge', 'hall', ':[1]++'])
+      assert.equal(live.snapshot(1).flags[1], 1)
+      if (device === 48000) assert.equal(live.snapshot(1).position, 101408)
+      assert.equal(live.inspectStreams().pending, 0)
+    } finally {
+      for (const mixer of [live, resident]) mixer.command({ op: 'shutdown' })
+      assert.equal(live.inspectStreams().reservedBytes, 0)
+    }
+  })
+
+test('rolling conditional reads honor L2 without decoding the future expression or displacing the next unit', () => {
+  for (const units of [2, 4, undefined, 4799]) {
+    const { live, resident, deliver } = reopenedMusic(48000, units)
+    try {
+      const pages: number[] = []
+      for (let i = 0; i < 6; i++) {
+        assert.deepEqual(hear(live, 128), hear(resident, 128))
+        const requests = live.takeStreamRequests()
+        assert(requests.length <= 3)
+        pages.push(...requests.map(request => request.position / page))
+        deliver(live, requests)
+      }
+      const cursor = bookmark + 4 * unit, coldEnd = Math.ceil((cursor + 2 * unit) / page)
+      const end = Math.min(Math.floor(cursor / page) + 13, Math.ceil((cursor + (units ?? 8) * unit) / page))
+      assert.deepEqual(pages, Array.from({ length: end - coldEnd }, (_, i) => coldEnd + i))
+      assert.equal(live.snapshot(1).flags[1], 0)
+      assert.equal(live.snapshot(1).position, bookmark + 6 * 128)
+    } finally { for (const mixer of [live, resident]) mixer.command({ op: 'shutdown' }) }
+  }
+})
+
 for (const device of [44100, 48000, 96000]) for (const change of [false, true])
   test(`${device} Hz: conditional music survives late pages across a ${change ? 'revised' : 'selected'} branch`, () => {
     for (const units of [2, 3, 4]) {
@@ -111,10 +196,14 @@ test('a paused seek warms both sides of a distant conditional cut while keeping 
     assert.equal(mixer.command({ op: 'playSource', id: 1, streamId: 8, restart: true }).sourceReady, true)
     deliver(mixer, mixer.takeStreamRequests())
     hear(mixer, 960)
+    const previews = mixer.takeStreamRequests()
+    assert.equal(previews.length, 3)
     mixer.command({ op: 'set', id: 1, property: 'paused', value: true })
     const before = mixer.snapshot(1), seek = { op: 'seekSource', id: 1, streamId: 8, position: next, preparation: 1 } as const
     assert.equal(mixer.command({ ...seek, restart: true }).sourceReady, false)
-    deliver(mixer, mixer.takeStreamRequests())
+    const required = mixer.takeStreamRequests()
+    assert.deepEqual(required.map(request => request.position / page), [36])
+    deliver(mixer, [...previews, ...required])
     assert.equal(mixer.command(seek).sourceReady, true)
     const nextReads = mixer.takeStreamRequests()
     assert.deepEqual(nextReads.map(request => request.position / page), [37, 51, 52, 53])

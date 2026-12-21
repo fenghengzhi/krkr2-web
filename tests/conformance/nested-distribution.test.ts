@@ -319,7 +319,7 @@ test('four independently compressed levels retain ranged XP3 reads after compact
       if (low) gameReader.useLowMemory()
       gameReader.compact()
       const before = accesses
-      const pieces = await Promise.all(offsets.map(at => voice.read(at, 64)))
+      const pieces: Uint8Array[] = await Promise.all(offsets.map(at => voice.read(at, 64)))
       for (const [i, piece] of pieces.entries())
         assert.deepEqual(Buffer.from(piece), bytes.subarray(offsets[i]!, offsets[i]! + 64))
       assert(accesses > before)

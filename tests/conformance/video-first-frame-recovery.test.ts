@@ -296,7 +296,7 @@ test('the VCD opening returns through the first actual picture before restoring 
   assert.equal(video.currentTime, .05091111111111111)
 })
 
-function silentDecoder() {
+function silentDecoder(action: 'replace' | 'rearm' = 'replace') {
   let allowed = true, throwing = false, reads = 0
   const progress: SilentProgress[] = []
   const video = Object.assign(new EventTarget(), {
@@ -309,7 +309,7 @@ function silentDecoder() {
       return { totalVideoFrames: this.total, droppedVideoFrames: this.dropped } as VideoPlaybackQuality
     },
   })
-  const close = watchSilentProgress(video, () => allowed, (event) => progress.push(event))
+  const close = watchSilentProgress(video, () => allowed, (event) => progress.push(event), action)
   return {
     video, close, progress, reads: () => reads, allow(value: boolean) { allowed = value },
     denyQuality(value: boolean) { throwing = value },
@@ -319,6 +319,34 @@ function silentDecoder() {
     },
   }
 }
+
+test('an advancing clock with empty WebKit frame counters can only rearm the original warmup', () => {
+  const clocks = [.11764270833332663, .36965083333330145, .6202553333333101, .8724265833332567]
+  for (const action of ['replace', 'rearm'] as const) {
+    const f = silentDecoder(action)
+    for (const clock of clocks.slice(0, 3)) f.advance(clock, 0)
+    assert.deepEqual(f.progress, [])
+    f.advance(clocks[3]!, 0)
+    f.advance(4.896619083333283, 0)
+    assert.deepEqual(f.progress, action === 'replace' ? [] : [{ from: clocks[0], to: clocks[3], frames: 0 }])
+    f.close()
+  }
+  for (const interrupted of ['waiting', 'pause', 'seeking', 'hidden', 'regressed', 'dropped', 'duplicate']) {
+    const f = silentDecoder('rearm')
+    f.advance(0, 0)
+    f.advance(.25, 0)
+    if (interrupted === 'hidden') f.video.ownerDocument.dispatchEvent(new Event('visibilitychange'))
+    else if (interrupted === 'regressed') f.advance(.1, 0)
+    else if (interrupted === 'dropped') f.advance(.4, 1, 1)
+    else if (interrupted === 'duplicate') f.advance(.25, 0)
+    else f.video.dispatchEvent(new Event(interrupted))
+    f.advance(1, 0)
+    if (interrupted !== 'duplicate') f.advance(1.25, 0)
+    f.close()
+    f.advance(2, 0)
+    assert.deepEqual(f.progress, [], interrupted)
+  }
+})
 
 test('only sustained muted playback without presentation can retire a warmup decoder once', () => {
   const f = silentDecoder()

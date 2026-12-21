@@ -17,12 +17,12 @@ export interface SilentProgress {
   frames: number
 }
 
-/** A private decoder may run an entire movie without ever delivering the
- * armed first-frame callback. Allow its owner to discard that decoder once.
- * These counters are only evidence of a moving warmup, never of presentation. */
+/** A muted decoder may run the entire movie without delivering its armed
+ * first-frame callback. Only a measured increase in non-dropped frames can
+ * justify replacing it. A clock alone can at most rearm the same decoder. */
 export function watchSilentProgress(video: WarmupVideo, allowed: () => boolean,
-  stalled: (progress: SilentProgress) => void): () => void {
-  let start: { clock: number; count: number } | undefined, closed = false
+  stalled: (progress: SilentProgress) => void, action: 'replace' | 'rearm' = 'replace'): () => void {
+  let start: { clock: number; count: number; last: number; uncounted: number } | undefined, closed = false
   const reset = () => { start = undefined }
   const sample = () => {
     if (closed) return
@@ -36,13 +36,18 @@ export function watchSilentProgress(video: WarmupVideo, allowed: () => boolean,
     if (!Number.isFinite(clock) || clock < 0 || !Number.isSafeInteger(total) ||
         !Number.isSafeInteger(dropped) || dropped < 0 || total < dropped) return reset()
     const count = total - dropped
-    if (!start || start.clock > clock || start.count > count) {
-      start = { clock, count }
+    if (!start || start.last > clock || start.count > count) {
+      start = { clock, count, last: clock, uncounted: total === 0 ? 1 : 0 }
       return
     }
-    // A single late paint, queued packets, or a running audio stream alone
-    // cannot displace the first decoder. Never span a seek or a suspension.
-    if (clock - start.clock < .75 || count - start.count < 3) return
+    // WebKit can report zero total frames across many timeupdates while
+    // both the document paint and the initial registration are outstanding.
+    // Ignore duplicate clocks and never treat dropped frames as zero totals.
+    if (total !== 0) start.uncounted = 0
+    else if (start.uncounted && clock > start.last) start.uncounted++
+    start.last = clock
+    const uncounted = action === 'rearm' && start.uncounted >= 4
+    if (clock - start.clock < .75 || (!uncounted && count - start.count < 3)) return
     const progress = { from: start.clock, to: clock, frames: count - start.count }
     close()
     stalled(progress)

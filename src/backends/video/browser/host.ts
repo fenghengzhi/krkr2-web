@@ -1487,12 +1487,13 @@ export class WebVideoHost {
                   ensurePrivatePresentation()
                   restoreTime ??= element.currentTime
                   recovered = true
-                  if (privateOpening) stopWatching = watchSilentProgress(element, allowed, progress => {
-                    if (!opening.discarded && !opening.frozen) return done(new UnpresentedWarmup(progress))
-                    // The replacement is also running without a presentation.
-                    // Give the pending registration the next paint, then arm
-                    // once on the moving decoder. Neither the refresh nor the
-                    // playback counter can complete the open.
+                  const replace = privateOpening && !opening.discarded && !opening.frozen
+                  stopWatching = watchSilentProgress(element, allowed, progress => {
+                    if (replace) return done(new UnpresentedWarmup(progress))
+                    // An overlay or mixer opening must keep its decoder.
+                    // As for a replacement, give the original request one
+                    // more paint before rearming while playback is private.
+                    // Neither the clock nor a refresh can complete the open.
                     const attempt = registration
                     stopWatching = movie.refresh.watch(element, () => {
                       if (!allowed() || attempt !== registration || element.paused || element.ended ||
@@ -1503,7 +1504,7 @@ export class WebVideoHost {
                         requestPresentation()
                       } catch (error) { done(error) }
                     })
-                  })
+                  }, replace ? 'replace' : 'rearm')
                 },
                 failed: done,
               })

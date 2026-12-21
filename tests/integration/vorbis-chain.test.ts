@@ -94,6 +94,20 @@ for (const binary of [false, true]) for (const pausedSeek of [false, true])
           await session.evaluate('(chainMusic.stop(),chainMusic.play(),0)'); await take(0)
           for (let at = 960; at < 168000; at += 4800) await take(at, 100)
           assert.equal(await session.evaluate('chainMusic.history.join(",")'), 'hall,return,duet,return,duet,hall,return')
+          if (pausedSeek) {
+            // Reopen the same bookmark. Let real Ogg pages arrive during
+            // the first 100 ms, then consume the bridge and format change
+            // in a single device tick with no possibility of a decoder reply.
+            phase = 'reload before delayed Ogg delivery'
+            assert.equal(await session.evaluate('chainLoad()'), '48480')
+            await session.evaluate('(chainMusic.flags[0]=3,0)')
+            for (let at = 48480; at < 53280; at += 960) await take(at)
+            await take(53280, 960)
+            const repeat = (at: number) => at < 139200 ? at : at - 38400
+            for (let at = 99360; at < 104160; at += 960) await take(at)
+            await take(104160, 800, repeat)
+            assert.equal(await session.evaluate('chainMusic.history.join(",")'), 'hall,return,duet,return,duet,hall,return,hall')
+          }
         }
         phase = 'invalidate'
         await session.evaluate('invalidate chainMusic')

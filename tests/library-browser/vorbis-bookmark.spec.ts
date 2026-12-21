@@ -86,8 +86,16 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
             ? [[message.event.label, message.event.snapshot.position, message.event.id, message.event.epoch]] : [])
           const spectra: unknown[] = []
           const first = audio.channels[0]!.findIndex(sample => Math.abs(sample) > .002)
-          runs.push({ name, gameId, before, first, labels, spectra, logs: await page.locator('#logs').innerText() })
-          const metrics = await attachPhaseCapture(info, name + '-music', audio, { first, before, labels })
+          // The authored links have continuous tones. Exclude the click
+          // latency, then look between spectral windows as well as in them.
+          const gap = { start: -1, frames: 0 }
+          let zeros = 0
+          for (let frame = Math.max(0, first); frame < audio.channels[0]!.length; frame++) {
+            zeros = audio.channels[0]![frame] === 0 && audio.channels[1]?.[frame] === 0 ? zeros + 1 : 0
+            if (zeros > gap.frames) { gap.start = frame + 1 - zeros; gap.frames = zeros }
+          }
+          runs.push({ name, gameId, before, first, gap, labels, spectra, logs: await page.locator('#logs').innerText() })
+          const metrics = await attachPhaseCapture(info, name + '-music', audio, { first, gap, before, labels })
           expect(audio.channels).toHaveLength(2)
           expect(first).toBeGreaterThanOrEqual(0)
           expect(audio.completionPosition?.observation?.snapshot).toMatchObject({
@@ -100,6 +108,7 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
           await expect(page.locator('#logs .error')).toHaveCount(0)
           for (const { message } of [...audio.gapEvents!, ...audio.events])
             if (message.type === 'event' && message.event.type === 'error') throw new Error(message.event.message)
+          expect.soft(gap.frames, `${name} stereo silence starting at frame ${gap.start}`).toBeLessThan(128)
           // 0.65 s is after the jump in the live session, but still before
           // the second format change on the original, restored timeline.
           for (const [channel, plane] of audio.channels.entries()) {

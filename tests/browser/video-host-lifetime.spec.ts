@@ -99,6 +99,8 @@ for (const name of [
   'paused-interior-overlay',
   'replace-silent-layer',
   'refresh-open',
+  'refresh-empty-mixer',
+  'refresh-empty-overlay',
   'refresh-seek',
   'refresh-play',
   'refresh-close',
@@ -304,6 +306,11 @@ for (const name of [
       ])
     }
     const records = ['attached', 'removed'].map(event => ({ event, blank: true, inert: true }))
+    if (name === 'refresh-empty-mixer' || name === 'refresh-empty-overlay') {
+      expect(result.createdUrls).toBe(1)
+      expect(result.switchEvidence).toMatchObject([{ phase: name, position: 0, comparedBytes: 12288,
+        refreshed: [{ muted: true, paused: false, held: 0 }] }])
+    }
     if (name === 'refresh-open' || name === 'refresh-seek' || name === 'refresh-close' || name === 'refresh-play') {
       expect(result.createdUrls).toBe(1)
       expect(result.switchEvidence).toMatchObject([{ phase: name, records }])

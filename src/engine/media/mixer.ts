@@ -980,11 +980,12 @@ export class AudioMixer {
     }
     if (voice.sourcePipeline && !sequential) {
       if (voice.decodeUnitFrames && voice.filterSource) {
-        // The audible cursor can trail the decoder by four complete units,
-        // or belong to another phrase after a paused seek. Warm the next
-        // Decode and one more unit while the current PCM is still playing.
-        stream.prefetchConditional(voice.filterSource.position, 2 * voice.decodeUnitFrames,
-          voice.settings.looping, voice.flags)
+        // The audible cursor can trail Decode or belong to another phrase
+        // after a paused seek. Start with two units at the decoder cursor,
+        // then use the L2 window for physical reads only. Decoding extra
+        // units here would commit flag expressions and branch choices early.
+        const frames = rolling ? wavePrefetchFrames(voice.settings, stream.asset.sampleRate) : 2 * voice.decodeUnitFrames
+        stream.prefetchConditional(voice.filterSource.position, frames, voice.settings.looping, voice.flags, rolling)
         return
       }
       // A plain Smooth source can jump in its very first Decode block.

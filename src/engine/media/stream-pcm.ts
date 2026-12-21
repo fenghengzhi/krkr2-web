@@ -163,12 +163,12 @@ export class StreamPcm implements PcmAccess {
     }
     return pages
   }
-  private pagesReady(pages: readonly number[], preview = false): boolean {
+  private pagesReady(pages: readonly number[], preview = false, requestLimit = streamRequestsPerVoice): boolean {
     if (this.failure) throw this.failure
     let ready = true
     // Touch resident pages even after a miss. Issue up to four reads now
     // and let actual deliveries wake the host for the remaining pages.
-    for (const page of pages) if (!this.requestPages(page, 1, preview)) ready = false
+    for (const page of pages) if (!this.requestPages(page, 1, preview, requestLimit)) ready = false
     return ready
   }
   readyForPlayback(position: number, frames: number, looping: boolean): boolean {
@@ -176,9 +176,14 @@ export class StreamPcm implements PcmAccess {
   }
   /** Never use a preview for play/seek readiness. The actual Decode may
    * choose different pages after script edits or intervening flag labels. */
-  prefetchConditional(position: number, frames: number, looping: boolean, flags: readonly number[]): void {
+  prefetchConditional(position: number, frames: number, looping: boolean, flags: readonly number[], rolling = false): void {
     if (!this.hardLinks) return this.prefetch(position)
-    this.pagesReady(this.playbackPages(position, frames, looping, streamPagesPerVoice, flags), true)
+    // During playback leave one read for a real Decode or seek after a
+    // script changes the route. Allow the old previews to land without
+    // evicting the nearest pages of the new route from the same cache.
+    const requestLimit = rolling ? streamRequestsPerVoice - 1 : streamRequestsPerVoice
+    const pageLimit = rolling ? streamPagesPerVoice - requestLimit : streamPagesPerVoice
+    this.pagesReady(this.playbackPages(position, frames, looping, pageLimit, flags), true, requestLimit)
   }
   /** Keep both playheads within the same 16-page cache during a live seek. */
   readyForPlaybackSeek(position: number, frames: number, clock: number,
@@ -208,7 +213,7 @@ export class StreamPcm implements PcmAccess {
   ready(position: number, frames: number): boolean {
     return this.requestPages(position, frames, false)
   }
-  private requestPages(position: number, frames: number, preview: boolean): boolean {
+  private requestPages(position: number, frames: number, preview: boolean, requestLimit = streamRequestsPerVoice): boolean {
     if (this.failure) throw this.failure
     if (!Number.isSafeInteger(position) || !Number.isSafeInteger(frames) || frames < 0)
       throw new Error('Invalid PCM stream read extent')
@@ -235,7 +240,7 @@ export class StreamPcm implements PcmAccess {
           this.previewOnly.delete(page)
           this.failedPreviews.delete(page)
         }
-        if (!this.pending.has(page) && this.pending.size < streamRequestsPerVoice) {
+        if (!this.pending.has(page) && this.pending.size < requestLimit) {
           const request = { id: this.id, streamId: this.asset.streamId, serial: this.serial++,
             position: page, frames: Math.min(streamPageFrames, this.asset.sampleCount - page) }
           this.pending.set(page, request)
