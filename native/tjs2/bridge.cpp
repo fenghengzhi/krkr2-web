@@ -2814,7 +2814,7 @@ API unsigned krkr_native_system_version() { return 9; }
 API unsigned krkr_native_pad_version() { return 1; }
 API unsigned krkr_native_events_version() { return 1; }
 API unsigned krkr_native_sound_buffers_version() { return 1; }
-API unsigned krkr_native_menu_item_version() { return 1; }
+API unsigned krkr_native_menu_item_version() { return 2; }
 API unsigned krkr_native_draw_device_version() { return 1; }
 API unsigned krkr_native_phase_vocoder_version() { return 1; }
 API int krkr_phase_vocoder_identifier(Vm* vm, unsigned handle) {

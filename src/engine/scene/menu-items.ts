@@ -17,6 +17,9 @@ export interface MenuRecord {
   readonly owner: ScriptWeakObject
   readonly hasScriptOwner: boolean
   readonly window?: WindowRecord
+  /** Wrappers of one window share the platform menu, but GetCaption
+   * returns the string assigned to this particular script object. */
+  windowCaption?: string
   parent?: MenuRecord
   parentSlot?: number
   /** Keys address private native references. Map iteration preserves registration
@@ -64,6 +67,7 @@ export class MenuService {
         owner: observation,
         hasScriptOwner,
         window,
+        windowCaption: window ? '' : undefined,
         children: new Map(),
         freeSlots: [],
         closing: false,
@@ -73,7 +77,7 @@ export class MenuService {
       if (window) {
         this.tree.setRoot(view, window.id)
         window.menu = view
-      } else if (hasScriptOwner) this.views.set(view, item)
+      } else this.views.set(view, item)
       return id
     } catch (error) {
       if (observation) this.objects.unobserve(observation)
@@ -103,12 +107,24 @@ export class MenuService {
   order(id: number): ScriptList {
     return this.slots(this.get(id))
   }
+  read(id: number, property: string): string | number | boolean {
+    const item = this.get(id)
+    switch (property) {
+      case 'caption':
+        return item.windowCaption ?? this.tree.get(item.view).caption
+      case 'checked': case 'enabled': case 'group': case 'radio': case 'shortcut': case 'visible':
+        return this.tree.get(item.view)[property]
+      default:
+        throw new Error('Unsupported menu property')
+    }
+  }
   set(id: number, property: string, next: string | number): void {
     const item = this.get(id)
     // Only a native root MenuItem forwards visibility to the Window menu bar.
     // Children and unattached menus retain their ordinary visibility setter.
     if (property === 'visible' && item.window) item.window.state.assertWindowed()
     this.tree.set(item.view, property, next)
+    if (property === 'caption' && item.window) item.windowCaption = String(next)
   }
   relation(id: number, relation: string): ScriptValue {
     let item = this.get(id)
@@ -186,12 +202,21 @@ export class MenuService {
     const item = this.records.get(id)
     if (item?.closing) this.unregister(item, slot)
   }
-  finish(id: number): void {
+  finish(id: number): ScriptList | undefined {
     const item = this.records.get(id)
     if (!item) return
     item.finished = true
     this.records.delete(id)
     this.cancel(item)
+    // A registered script owner remains accessible through children
+    // after explicit invalidation. An ownerless entry holds no such
+    // reference, and must free its registration when the command dies.
+    const parent = item.parent, slot = item.parentSlot
+    let removed: ScriptList | undefined
+    if (!item.hasScriptOwner && parent && slot !== undefined) {
+      this.unregister(parent, slot)
+      removed = scriptList([parent.owner, BigInt(slot)])
+    }
     item.parent = undefined
     item.parentSlot = undefined
     for (const child of item.children.values()) if (child.parent === item) {
@@ -205,6 +230,7 @@ export class MenuService {
       if (this.tree.has(item.view)) this.tree.detach(item.view)
     }
     this.objects.unobserve(item.owner)
+    return removed
   }
   disconnectWindow(window: WindowRecord): void {
     for (const item of this.records.values()) {

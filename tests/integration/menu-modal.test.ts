@@ -323,6 +323,45 @@ a.onKeyDown=function(key,shift){if(key==65){mark("input:before");run();mark("inp
     }
   })
 
+  test(`${mode}: a hidden bar can track ownerless commands and release their slots without notifying the game`, async () => {
+    const f = await fixture(binary, String.raw`
+var spare=new MenuItem(),consumed=0;
+spare.caption="Temporary";spare.onClick=function(){global.consumed++;};
+a.menu.caption="Hidden bar";a.menu.visible=false;group.visible=false;
+a.menu.add(spare);
+var cache=a.menu.children;
+run=function(){
+ var replies=[a.menu.popup(0,8,9),a.menu.popup(tpmReturnCmd,10,11)];
+ replies.add(int(cache.count==2 && cache[1]===null));
+ invalidate spare;
+ replies.add(int(a.menu.children===cache && cache.count==1 && cache[0]===group));
+ var regular=new MenuItem(null,"Reused");a.menu.add(regular);
+ replies.add(int(a.menu.children===cache && cache[1]===regular));
+ replies.add(group.popup(0,12,13));
+ return replies.join(",");
+};
+`)
+    try {
+      const spare = f.menuId('Temporary'), first = f.menuId('First item')
+      assert.equal(f.session.acceptMenuClick(spare).status, 'ignored')
+      assert.equal(f.session.acceptMenuClick(first).status, 'ignored')
+      const opening = f.open(), bar = await f.waitPopup('Hidden bar', 1, opening)
+      await succeeded(f.choose(first, bar))
+      assert.equal(f.popup()?.requestId, bar.requestId, 'hidden group cannot be selected through the bar')
+      await succeeded(f.choose(spare, bar))
+      const again = await f.waitPopup('Hidden bar', 1, opening, bar.requestId)
+      await succeeded(f.choose(spare, again))
+      const own = await f.waitPopup('First popup', 1, opening, again.requestId)
+      await succeeded(f.choose(first, own))
+      const results = (await f.settled(opening)).split(',').map(Number)
+      assert.deepEqual([results[0], ...results.slice(2)], [1, 1, 1, 1])
+      assert.ok(Number.isInteger(results[1]) && results[1]! > 0 && results[1]! <= 0xffff)
+      assert.equal(await f.session.evaluate('[consumed,clicks,int(a.menu.visible),int(group.visible)].join(",")'), '0,1,0,0')
+      assert.equal(f.session.acceptMenuClick(first).status, 'ignored')
+      assert.equal(f.session.acceptMenuClick(spare, again).status, 'ignored')
+    } finally { await f.stop() }
+  })
+
   test(`${mode}: popup returns BOOL or an independent stable Word command and preserves flags below an imprecise Number boundary`, async () => {
     const f = await fixture(
       binary,

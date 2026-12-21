@@ -50,6 +50,57 @@ function menuShortcutObserve(){
  for(var i=0;i<keys.count;i++){item.shortcut=keys[i];rows.add("["+item.shortcut+"]");}
  rows.add(item.caption);invalidate item;return rows.join("|");
 }
+function menuWindowClasses(){
+ var savedWindow=global.Window,savedMenu=global.MenuItem,oldExit=System.exitOnWindowClose;
+ var w=null,root=null,first=null,second=null,rows=[],failed=false,problem;
+ var windowTable=%[chapter:"West"],menuTable=%[page:1];
+ System.exitOnWindowClose=false;
+ try{
+  global.Window=windowTable;global.MenuItem=menuTable;
+  w=new savedWindow();first=w.drawDevice;root=w.menu;
+  rows.add(int(first!==null && isvalid first));rows.add(int(w.drawDevice===first));
+  rows.add(int(root instanceof "MenuItem"));rows.add(int(w.menu===root));rows.add(int(root.window===w));
+  var row=new savedMenu(null,"Load");root.add(row);
+  rows.add(int(row.parent===root && row.root===root));rows.add(int(root.children[0]===row));
+  rows.add(int(global.Window===windowTable && global.MenuItem===menuTable));
+  global.Window=savedWindow;global.MenuItem=savedMenu;
+  second=new Window.PassThroughDrawDevice();w.drawDevice=second;
+  rows.add(int(!(isvalid first)));rows.add(int(w.drawDevice===second));
+  invalidate w;
+  rows.add(int(!(isvalid row)));rows.add(int(!(isvalid root)));rows.add(int(!(isvalid second)));
+ }catch(e){failed=true;problem=e;}
+ global.Window=savedWindow;global.MenuItem=savedMenu;
+ if(w!==null && isvalid w)invalidate w;
+ System.exitOnWindowClose=oldExit;
+ if(failed)throw problem;
+ return rows.join("|");
+}
+function menuSharedBar(){
+ var oldExit=System.exitOnWindowClose;System.exitOnWindowClose=false;
+ var w=new Window(),a=w.menu,b=new MenuItem(null,w),rows=[],left=new MenuItem(null,"Load"),right=new MenuItem(null,"Save");
+ a.caption="Chapters";b.caption="Bookmarks";
+ a.add(left);b.add(right);
+ rows.add(a.caption);rows.add(b.caption);rows.add(int(a!==b && a.window===w && b.window===w));
+ rows.add(int(left.parent===a && right.parent===b));rows.add(int(left.root===a && right.root===b));
+ rows.add(int(a.children[0]===left && a.children.count==1));rows.add(int(b.children[0]===right && b.children.count==1));
+ rows.add(left.index);rows.add(right.index);
+ b.enabled=false;rows.add(int(a.enabled));a.enabled=true;rows.add(int(b.enabled));
+ invalidate b;
+ rows.add(int(!(isvalid right) && isvalid left));rows.add(int(w.menu===a && a.caption=="Chapters"));
+ invalidate w;System.exitOnWindowClose=oldExit;
+ return rows.join("|");
+}
+function menuOwnerless(){
+ var group=new MenuItem(null,"Routes"),spacer=new MenuItem(),regular=new MenuItem(null,"Resume"),rows=[];
+ spacer.caption="Extra";group.add(spacer);group.add(regular);
+ var list=group.children;
+ rows.add(list.count);rows.add(int(list[0]===null));rows.add(int(list[1]===regular));
+ rows.add(int(spacer.parent===group));rows.add(int(spacer.root===group));rows.add(spacer.index);
+ group.remove(spacer);rows.add(int(group.children===list));rows.add(list.count);rows.add(regular.index);
+ rows.add(int(spacer.root===null && spacer.parent===null));
+ invalidate group;invalidate spacer;
+ return rows.join("|");
+}
 function menuRouteObserve(){
  var a=%[desk:"west",action:function(event){return [this.desk,event.type,event.target.caption].join("/");}];
  var b=%[desk:"east"];
@@ -83,6 +134,9 @@ export const menuReceiverCases = [
   { id: 'menu-construction', expression: 'menuConstructorObserve()', expected: 'Empty|1|1|1|0|1|1|0|owner|owner|window|window' },
   ...errorCases,
   { id: 'menu-shortcut', expression: 'menuShortcutObserve()', expected: '[Shift+F8]|[Ctrl+S]|[F10]|[Alt+F2]|[]|[]|Route' },
+  { id: 'menu-window-classes', expression: 'menuWindowClasses()', expected: Array(13).fill(1).join('|') },
+  { id: 'menu-shared-bar', expression: 'menuSharedBar()', expected: 'Chapters|Bookmarks|1|1|1|1|1|0|1|0|1|1|1' },
+  { id: 'menu-ownerless', expression: 'menuOwnerless()', expected: '2|1|1|1|1|0|1|1|0|1' },
   { id: 'menu-route', expression: 'menuRouteObserve()',
     expected: '0|1|1|1|1|0|1|1|0|east/onClick/Lake|west/onClick/Hill|1|1|Hill|1|1|1|0|0|1' },
 ]

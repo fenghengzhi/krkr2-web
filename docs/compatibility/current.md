@@ -1,5 +1,7 @@
 # 当前实现范围
 
+第 343 批支持从隐藏的标题或根菜单显式弹出命令，区分共用菜单栏的脚本对象和无参菜单项。窗口创建默认绘图设备和菜单时使用内置类。待托管验证。[343 兼容范围](../decisions/343-hidden-menu-commands-and-window-classes.md)
+
 第 342 批区分省略事件参数与显式传入 `void`，隐藏的图层解码器在暂停倒回持续无响应时可静音重播一次。待托管验证。[342 兼容范围](../decisions/342-opening-replay-and-input-actions.md)
 
 第 341 批调整 TJS2 源码编译时的常量表，影片控制不再依赖脚本全局数组类，保留窗口动作返回值。斜向文字按两种装饰的合并范围绘制后裁出结果。WebKit 启动故障的根因仍待确认。[341 兼容范围](../decisions/341-compiler-pools-and-movie-events.md)
@@ -754,7 +756,9 @@ KAG 表达式在原 TJS2 中以 parser 实例为上下文执行；标签字典�
 
 数据复制只接受原生 Array/Dictionary，不执行脚本属性，拒绝循环/任意脚本对象，限制深度 64、成员 100,000；常规 TJS 对象继续使用句柄，不自动序列化。KAG 宏定义/展开限制 8 MiB，宏/调用栈深度限制 4096。
 
-`MenuItem.popup` 挂起调用者直到选择/取消，关闭后恢复 TJS 并按 flags 决定派发 onClick。当前 VM 队列在弹出期间不会执行其他计时回调，尚未覆盖原文档允许的弹出期间异步事件重入；原生窗口句柄、菜单动画和全部 Win32 布局标志未实现。新嵌套业务仍在 052 工作目录实现，未验证、未合入 main，不能引用 Window.showModal 的绿色结果替代其验收。参见 [popup](https://krkrz.github.io/krkr2doc/kr2doc/contents/f_MenuItem_popup.html)。Web Locks 的范围是同一站点存储分区，并按 game ID 加前缀，不能检测另一站点或原生程序的同名锁。参见 [Web Locks](https://w3c.github.io/web-locks/)。
+`MenuItem.popup` 挂起调用脚本，期间由模态循环处理计时器、异步事件和子窗口。普通选择先返回再通知，`tpmReturnCmd` 返回命令号并抑制通知。[第 331 批已有的菜单测试及第 343 批新增范围](../decisions/343-hidden-menu-commands-and-window-classes.md)分别记录。原生句柄、菜单动画和部分 Win32 布局标志仍未实现。参见 [popup](https://krkrz.github.io/krkr2doc/kr2doc/contents/f_MenuItem_popup.html)。
+
+Web Locks 的范围是同一站点存储分区，并按 game ID 加前缀，不能检测另一站点或原生程序的同名锁。参见 [Web Locks](https://w3c.github.io/web-locks/)。
 
 **远程来源的已验证边界**
 

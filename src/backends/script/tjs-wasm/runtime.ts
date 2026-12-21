@@ -367,8 +367,8 @@ export class TjsWasmRuntime implements ScriptRuntime {
             value.systemMethods || value.systemProperties)
           throw new Error('Invalid MenuItem class factory')
         if (typeof this.module._krkr_native_menu_item_version !== 'function' ||
-            this.call('krkr_native_menu_item_version') !== 1)
-          throw new Error('TJS WASM is missing native MenuItem support')
+            this.call('krkr_native_menu_item_version') !== 2)
+          throw new Error('TJS WASM is missing native MenuItem registration support (v2)')
       }
       if (value.type === 'class' && value.namespace === 'Sound') {
         if (value.id !== 0 || !['WaveSoundBuffer', 'MIDISoundBuffer', 'CDDASoundBuffer'].includes(value.className) ||

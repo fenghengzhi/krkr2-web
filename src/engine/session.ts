@@ -4164,7 +4164,7 @@ export class EngineSession {
   private queueMenuNotification(view: number): void {
     if (this.control.cancelled || this.systemEvents!.disabled) return
     const item = this.menuItems!.byView(view)
-    if (!item) return
+    if (!item?.hasScriptOwner) return
     let lease: ScriptObject | undefined
     this.observeAdmission(
       this.acceptEvent(
@@ -4227,7 +4227,9 @@ export class EngineSession {
       return ignoredAdmission()
     if (popup && popup.windowId !== window.id) return ignoredAdmission()
     if (this.systemEvents!.disabled && !this.menus.hasPopup) return ignoredAdmission()
-    if (!this.menus.choose(id, window.id, popup?.requestId)) {
+    // An ownerless item still has a native command. It can complete
+    // TrackPopup with that number, but cannot receive an onClick.
+    if (!this.menus.choose(id, window.id, popup?.requestId) || !item.hasScriptOwner) {
       this.presentMenus()
       return ignoredAdmission()
     }
@@ -5634,7 +5636,7 @@ export class EngineSession {
         this.menuItems!.abort(number(0))
         break
       case 'Menu.finish':
-        this.menuItems!.finish(number(0))
+        value = this.menuItems!.finish(number(0))
         break
       case 'Menu.order':
         value = this.menuItems!.order(number(0))
@@ -5651,14 +5653,7 @@ export class EngineSession {
         )
         break
       case 'Menu.get': {
-        const property = text(1)
-        if (
-          !['caption', 'checked', 'enabled', 'group', 'radio', 'shortcut', 'visible'].includes(
-            property,
-          )
-        )
-          throw new Error('Unsupported menu property')
-        const field = this.menus.get(this.menuItems!.get(number(0)).view)[property as 'caption']
+        const field = this.menuItems!.read(number(0), text(1))
         value = typeof field === 'string' ? field : BigInt(Number(field))
         break
       }

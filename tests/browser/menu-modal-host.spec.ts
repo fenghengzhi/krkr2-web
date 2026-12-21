@@ -18,6 +18,7 @@ interface MenuModalHost {
   fontSelection(value: boolean): void
   active(windowId: number): void
   shortcut(windowId: number, value: string): void
+  hiddenPopup(windowId: number, request: number, enabled: boolean): void
   cascades(windowId: number, chapters?: number): void
   chapters(windowId: number, popup: number | null, order: number[], disabled?: number[]): void
   actions(): MenuHostAction[]
@@ -188,6 +189,13 @@ async function launch(page: Page) {
         root.children[0]!.children[0]!.shortcut = value
         views.get(windowId)!.update({ root })
       },
+      hiddenPopup(windowId, requestId, enabled) {
+        const root = roots.get(windowId)!, submenu = root.children[0]!
+        root.visible = submenu.visible = false
+        root.enabled = enabled
+        submenu.children[0]!.shortcut = 'Shift+F7'
+        views.get(windowId)!.update({ root, popup: { windowId, requestId, id: submenu.id, x: 20, y: 10, flags: 0 } })
+      },
       chapters(windowId, request, order, disabled = []) {
         const root = roots.get(windowId)!, menu = root.children[0]!
         menu.children = order.map(id => ({
@@ -227,6 +235,31 @@ const parent = '.game-window[data-window-id="11"]',
   child = '.game-window[data-window-id="22"]',
   overlay = '.game-menu-overlay',
   popup = '.game-menu-popup'
+
+test('hidden headings expose only their requested popup and still enforce ancestor enablement', async ({ page }) => {
+  const errors = await launch(page), panel = page.locator(popup)
+  const choice = panel.getByRole('button', { name: /Choose 11/ })
+  await page.locator(parent + ' canvas').focus()
+  await page.evaluate(() => {
+    window.menuModalHost.active(11)
+    window.menuModalHost.hiddenPopup(11, 64, false)
+  })
+  await expect(page.locator(parent + ' .game-window-menu')).toBeHidden()
+  await expect(panel).toBeFocused()
+  await expect(choice).toBeDisabled()
+  await page.keyboard.press('Shift+F7')
+  expect(await page.evaluate(() => window.menuModalHost.actions())).toEqual([])
+  await page.evaluate(() => window.menuModalHost.hiddenPopup(11, 64, true))
+  await expect(choice).toBeEnabled()
+  await page.keyboard.press('Shift+F7')
+  await expect(panel).toHaveCount(0)
+  await page.keyboard.press('Shift+F7')
+  expect(await page.evaluate(() => window.menuModalHost.actions())).toEqual([
+    { type: 'choose', windowId: 11, id: 112, popup: { windowId: 11, requestId: 64 } },
+  ])
+  await expect(page.locator(parent + ' .game-window-menu')).toBeHidden()
+  expect(errors).toEqual([])
+})
 
 test('a chapter popup stays usable on resize, including a second-level submenu and right-button dismissal', async ({ page }, info) => {
   const errors = await launch(page), menu = page.locator(popup)

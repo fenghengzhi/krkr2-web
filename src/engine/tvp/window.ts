@@ -55,7 +55,10 @@ class Window {
       "menu",null,"device",void,"closing",false,"canClose",false,"userClosing",false);
     state.id=global.__host("Window.create",this,global.__krkrWindowInvalidate,state);
     __windowId=state.id;
-    global.__krkrWindowDevice(state,new global.Window.PassThroughDrawDevice());
+    // Native window construction creates its own class. The game may
+    // have replaced Window or the public PassThroughDrawDevice member.
+    var deviceClass=global.__host("DrawDevice.class");
+    global.__krkrWindowDevice(state,new deviceClass());
   }
   function finalize() {}
   property __windowMenu {getter(){return global.__host("Window.state",this).menu;}}
@@ -76,7 +79,10 @@ class Window {
   }
   property menu { getter() {
     var state=global.__host("Window.state",this);
-    if(state.menu===null)state.menu=new global.MenuItem(this,this);
+    if(state.menu===null){
+      var menuClass=global.__host("Menu.class");
+      state.menu=new menuClass(this,this);
+    }
     return state.menu;
   } }
   property primaryLayer { getter() { return global.__host("Window.primary",global.__host("Window.state",this).id); } }

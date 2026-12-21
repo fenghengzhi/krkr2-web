@@ -88,7 +88,7 @@ public:
                     // Like BaseMenuItem::Invalidate, release even a child
                     // invalidated earlier by the game. A thrown finalizer
                     // still interrupts this visit and leaves its slot live.
-                    owner->Invalidate(0, nullptr, nullptr, owner);
+                    if(owner) owner->Invalidate(0, nullptr, nullptr, owner);
                     drop(slot);
                 }
                 call(u"Menu.releaseSlot", {key});
@@ -96,8 +96,18 @@ public:
             cache.value.Clear();
             clearMethod.Clear();
             action.value.Clear();
-            call(u"Menu.finish");
+            const auto removed = call(u"Menu.finish");
             retired = true;
+            // An ownerless command can disappear while its parent lives.
+            // Drop only the null slot, so the next children read refreshes
+            // the same Array even if the host reuses the slot immediately.
+            if(!hasOwner && removed.Type() == tvtObject && removed.AsObjectNoAddRef()) {
+                const auto& fields = bindingArray(removed);
+                if(fields.size() == 2 && fields[0].Type() == tvtObject) {
+                    auto* parent = menuSlot(binding, fields[0].AsObjectNoAddRef());
+                    if(parent) parent->drop(indexOfSlot(fields[1]));
+                }
+            }
         } catch(...) {
             try { call(u"Menu.abort"); } catch(...) {}
             throw;
@@ -127,7 +137,10 @@ public:
         const auto slot = indexOfSlot(fields[0]);
         const auto inserted = children.try_emplace(slot, binding.vm);
         if(!inserted.second) TJS_eTJSError(u"Menu registration slot is already occupied");
-        inserted.first->second.value = owner;
+        // BaseMenuItem::AddChild retains Owner only when Construct set it.
+        // new MenuItem() has a display entry but no script ownership edge.
+        inserted.first->second.value = child->hasOwner ? owner
+            : tTJSVariant(static_cast<iTJSDispatch2*>(nullptr));
         cacheValid = false;
         if(fields[1].Type() == tvtObject) {
             auto* previous = menuSlot(binding, fields[1].AsObjectNoAddRef());

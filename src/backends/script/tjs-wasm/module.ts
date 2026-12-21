@@ -107,7 +107,7 @@ export interface WasmManifest {
     nativeEvents?: number
     /** Native Wave, MIDI and CDDA receivers and action events. */
     nativeSoundBuffers?: number
-    /** Native menu actions, registered children and modal popup calls. */
+    /** v2 releases ownerless slots using the parent and slot returned by Menu.finish. */
     nativeMenuItem?: number
     /** Per-instance PassThroughDrawDevice identities and receiver checks. */
     nativeDrawDevice?: number

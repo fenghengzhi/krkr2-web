@@ -75,14 +75,63 @@ for (const binary of [false, true]) {
     }
   })
 
-  test(mode + ' a reordered popup saves the chosen KAG branch once, then restores it through two returns after reopening', { timeout: 60000 }, async () => {
+  test(mode + ' an ownerless menu command can outlive a group or expire before it without holding the script', { timeout: 60000 }, async () => {
+    const { session } = await headless({
+      'startup.tjs': boot(binary),
+      'menu.tjs': String.raw`
+System.exitOnNoWindowStartup=false;
+var group=new MenuItem(null,"Routes"),registered=new MenuItem(null,"Registered"),cache=group.children;
+group.add(registered);
+function temporaryChoice(){
+ var temporary=new MenuItem();
+ temporary.caption="Temporary";group.add(temporary);
+ return int(group.children===cache && cache.count==2 && cache[0]===registered && cache[1]===null);
+}
+function afterChoice(){
+ return int(group.children===cache && cache.count==1 && cache[0]===registered);
+}
+function retainedChoice(){
+ var kept=new MenuItem();
+ kept.caption="Destination";group.add(kept);
+ var result=[int(group.children[1]===null),int(kept.parent===group)];
+ invalidate group;
+ result.add(int(!(isvalid registered)));result.add(int(isvalid kept));
+ result.add(int(kept.parent===null && kept.root===null));result.add(kept.caption);
+ invalidate kept;
+ return result.join(",");
+}
+`,
+    }, { createRuntime })
+    try {
+      await session.start()
+      const baseline = session.inspectOwnership()
+      for (let i = 0; i < 8; i++) {
+        assert.equal(await session.evaluate('temporaryChoice()'), '1')
+        assert.equal(await session.evaluate('afterChoice()'), '1')
+        await session.idle()
+        const after = session.inspectOwnership()
+        assert.equal(after.menuSources, baseline.menuSources)
+        assert.equal(after.weakOwners, baseline.weakOwners)
+      }
+      assert.equal(await session.evaluate('retainedChoice()'), '1,1,1,1,1,Destination')
+      await session.idle()
+      assert.equal(session.inspectOwnership().menuSources, 0)
+    } finally {
+      await session.stop()
+      assert(Object.values(session.inspectOwnership()).every(n => n === 0))
+    }
+  })
+
+  for (const hidden of [false, true]) test(mode + (hidden ? '/hidden' : '') +
+    ' a reordered popup saves the chosen KAG branch once, then restores it through two returns after reopening', { timeout: 60000 }, async () => {
     const saveStore = new MemorySaveStore()
     let original: Uint8Array | undefined
     for (const reopen of [false, true]) {
       const clock = new AudioClock()
       const { session, events, logs } = await headless({ ...returnFiles,
         'startup.tjs': `var reopen=${reopen};` + boot(binary),
-        'menu.tjs': story, 'chapter.tjs': 'global.actions.add("chapter");',
+        'menu.tjs': story + (hidden ? 'win.menu.visible=false;routes.visible=false;' : ''),
+        'chapter.tjs': 'global.actions.add("chapter");',
       }, { createRuntime, saveStore, now: () => clock.now, schedule: clock.schedule })
       let opened: Promise<string> | undefined
       try {
@@ -110,6 +159,11 @@ for (const binary of [false, true]) {
         await wait(() => !!popup() && session.inspectOwnership().modalWaits === 1)
         const request = popup()!
         assert.deepEqual([request.id, request.x, request.y, request.flags], [parent, 10, -20, 0])
+        if (hidden) {
+          const snapshot = [...events].reverse().find(event => event.type === 'window-menus')
+          const bar = snapshot?.type === 'window-menus' && snapshot.windows[0]?.menus.root
+          assert(bar && !bar.visible && bar.children.find(row => row.id === parent)?.visible === false)
+        }
         clock.advance(10)
         await wait(() => logs.includes('ordered:1|0|1') && session.inspectOwnership().modalWaits === 1)
         assert.deepEqual(popup(), request)

@@ -2,6 +2,8 @@
 
 本项目的测试和可执行验证探测统一在 GitHub 托管 runner 上运行。本地只进行开发与代码检查，不运行 Node 测试、Playwright、专项探测或 `npm run check`，也不使用本机 self-hosted runner。
 
+第 343 批增加三组 Windows 与 Web 菜单对照，检查隐藏菜单栏后重排选项、保存并重开章节，以及临时命令的释放和复用。待托管验证。[343 测试与历史结果](decisions/343-hidden-menu-commands-and-window-classes.md)
+
 第 342 批新增 Windows 与 Web 共用的四组事件对照，检查两次真实回车、WMV1 首帧回调顺序、静音恢复与中途关闭。待托管验证。[342 验证与历史结果](decisions/342-opening-replay-and-input-actions.md)
 
 第 341 批检查跨 256 项边界的常量名和数值、恢复编译后的 2048 段文本、三项原版影片事件、斜向装饰的整图和两次按住静音按钮期间的实际音频帧数。待托管验证。[341 验证与历史结果](decisions/341-compiler-pools-and-movie-events.md)

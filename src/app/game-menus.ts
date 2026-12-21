@@ -192,8 +192,17 @@ export function createGameMenus(
       nodes.delete(id)
     }
   }
-  const find = (item: MenuView | undefined, id: number): MenuView | undefined =>
-    item?.id === id ? item : item?.children.map((child) => find(child, id)).find(Boolean)
+  // A popup is a separate presentation of the submenu. Keep the hidden
+  // bar unchanged and still respect disabled ancestors for all input.
+  const popupView = (item: MenuView | undefined, id: number, enabled = true): MenuView | undefined => {
+    if (!item) return
+    enabled = enabled && item.enabled
+    if (item.id === id) return { ...item, visible: true, enabled }
+    for (const child of item.children) {
+      const found = popupView(child, id, enabled)
+      if (found) return found
+    }
+  }
   const bar = groupElement()
   const windowId = canvas()?.dataset.windowId
   if (windowId !== undefined) container.dataset.windowId = windowId
@@ -306,7 +315,7 @@ export function createGameMenus(
     container.hidden = !visible
     build(bar, visible ? current.root!.children : [], current.root?.enabled)
     const popup = current.popup,
-      menu = popup && find(current.root, popup.id)
+      menu = popup && popupView(current.root, popup.id)
     if (running && !modal && popup && menu) {
       const fresh = !overlay || popupRequest !== popup.requestId
       if (fresh) {
@@ -398,7 +407,7 @@ export function createGameMenus(
       if (!item.children.length && matches(item)) return item
       return item.children.map(visit).find(Boolean)
     }
-    const shortcutRoot = current.popup ? find(current.root, current.popup.id) : current.root,
+    const shortcutRoot = current.popup ? popupView(current.root, current.popup.id) : current.root,
       item = shortcutRoot && visit(shortcutRoot)
     if (item) {
       event.preventDefault()

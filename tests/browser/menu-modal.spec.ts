@@ -1,5 +1,6 @@
 import { test, expect, type Page } from '@playwright/test'
 import { evaluate } from '../helpers/browser-expression.ts'
+import { menuReceiverCases, menuReceiverSource } from '../helpers/menu-receivers.ts'
 
 const source = String.raw`
 System.exitOnWindowClose=false;
@@ -11,6 +12,10 @@ class PopupParent extends Window {
     global.mark("before");global.clock.enabled=true;
     global.result=global.tools.popup(global.firstFlags,20,20);
     global.mark("return:"+global.result);
+    if(global.flow=="hidden"){
+      global.secondResult=global.parent.menu.popup(tpmReturnCmd,35,25);
+      global.mark("bar-command:"+int(global.secondResult>0 && global.secondResult<=65535));
+    }
     if(global.flow=="select"){
       global.secondResult=global.more.popup(tpmReturnCmd|tpmRightButton,20,20);
       global.mark("second-return:"+int(global.secondResult>0)+":"+int(global.secondResult!=global.other.__menuId));
@@ -49,6 +54,16 @@ var clock=new Timer(global,"tick");clock.interval=100;
 mark("ready");
 `
 
+const hiddenMenu = String.raw`
+var temporary=new MenuItem();temporary.caption="Extra bookmark";
+temporary.onClick=function(){global.mark("unexpected-ownerless-click");};
+parent.menu.add(temporary);
+parent.menu.caption="Bookmark bar";parent.menu.visible=false;
+tools.visible=false;item.shortcut="Shift+F7";
+other.visible=false;more.visible=false;
+parent.setInnerSize(180,100);
+`
+
 async function launch(page: Page, backend: string, binary: boolean, flow = 'select', flags = 0) {
   const errors: string[] = []
   page.on('pageerror', (error) => errors.push(error.message))
@@ -70,7 +85,8 @@ async function launch(page: Page, backend: string, binary: boolean, flow = 'sele
     {
       name: 'popup-proof.tjs',
       mimeType: 'text/plain',
-      buffer: Buffer.from(source + `\nflow="${flow}";firstFlags=${flags};`),
+      buffer: Buffer.from(source + `\nflow="${flow}";firstFlags=${flags};` +
+        (flow === 'hidden' ? menuReceiverSource + hiddenMenu : '')),
     },
   ])
   try {
@@ -122,6 +138,29 @@ async function launch(page: Page, backend: string, binary: boolean, flow = 'sele
 
 for (const backend of ['asyncify', 'jspi']) {
   for (const binary of [false, true]) {
+    test(`${backend}/${binary ? 'bytecode' : 'source'}: shortcuts and pointer commands work in explicit popups with a hidden menu bar`, async ({ page }) => {
+      const game = await launch(page, backend, binary, 'hidden')
+      try {
+        await expect(page.locator('#game-menus')).toBeHidden()
+        await game.open()
+        await expect(game.popup).toHaveAttribute('aria-label', 'First popup')
+        await expect(game.popup.getByRole('button', { name: /Select first/ })).toBeFocused()
+        await page.keyboard.press('Shift+F7')
+        await expect(game.popup).toHaveAttribute('aria-label', 'Bookmark bar')
+        await expect(page.getByText('popup-proof:click:1:-1', { exact: true })).toBeVisible()
+        await expect(game.popup.getByRole('button')).toHaveCount(1)
+        await game.popup.getByRole('button', { name: 'Extra bookmark' }).click()
+        await expect(page.getByText('popup-proof:bar-command:1', { exact: true })).toBeVisible()
+        await expect(game.popup).toHaveCount(0)
+        await expect(page.locator('#game-menus')).toBeHidden()
+        await evaluate(page, 'trace.join("|")', 'ready|before|timer:-1|return:1|click:1:-1|bar-command:1')
+        await evaluate(page, '[int(parent.menu.visible),int(tools.visible),selectedCount].join(",")', '0,0,1')
+        for (const row of menuReceiverCases)
+          if (['menu-window-classes', 'menu-shared-bar', 'menu-ownerless'].includes(row.id))
+            await evaluate(page, row.expression, row.expected)
+      } finally { await game.stop() }
+    })
+
     test(`${backend}/${binary ? 'bytecode' : 'source'}: popup pumps Timer and dispatches its selection after return inside the next popup`, async ({
       page,
     }) => {

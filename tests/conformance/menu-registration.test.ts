@@ -17,10 +17,32 @@ function fixture() {
     unobserve(owner) { assert(live.delete(owner.id)) },
   }
   const tree = new MenuTree(), menus = new MenuService(runtime as ScriptRuntime, tree, {} as WindowService, () => {})
-  const create = (caption: string) => menus.create(object(), caption, true)
+  const create = (caption: string, hasOwner = true) => menus.create(object(), caption, hasOwner)
   const order = (parent: number) => menus.order(parent).items
   return { create, menus, tree, order, live }
 }
+
+test('an ownerless command can return a selection and recycle its registration when the script releases it', async () => {
+  const { tree, menus, create, order, live } = fixture()
+  const parent = create('Bookmarks'), child = create('Next', false), leaf = menus.get(child)
+  tree.setRoot(menus.get(parent).view, 1)
+  menus.insert(parent, child)
+  assert.equal(menus.byView(leaf.view), leaf)
+  assert.equal(leaf.hasScriptOwner, false)
+  const popup = tree.beginPopup(menus.get(parent).view, 256, 8, 9)!
+  tree.choose(leaf.view, 1, popup.popup.requestId)
+  assert.equal(await popup.result, leaf.view)
+  assert.equal(popup.selectedCommand, tree.command(leaf.view))
+  tree.releasePopup(popup.popup)
+  assert.deepEqual(menus.finish(child), { type: 'array', items: [menus.get(parent).owner, 0n] })
+  assert.equal(menus.byView(leaf.view), undefined)
+  assert.deepEqual(order(parent), [])
+  assert.equal(tree.snapshot(1).root?.children.length, 0)
+  menus.insert(parent, create('Continue'))
+  assert.deepEqual(order(parent), [0n])
+  menus.dispose()
+  assert.equal(live.size, 0)
+})
 
 test('rebuilding the same chapter menu beyond 65536 registrations keeps only active entries', () => {
   const { create, menus, order, live } = fixture()

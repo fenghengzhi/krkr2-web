@@ -233,12 +233,16 @@ export class MenuTree {
     this.forgetRoot(id)
     this.revision++
   }
-  selectable(id: number): boolean {
+  selectable(id: number, popupRoot?: number): boolean {
     const item = this.nodes.get(id)
-    if (!item || item.caption === '-' || item.children.length) return false
+    if (!item || id === popupRoot || item.caption === '-' || item.children.length) return false
+    // TrackPopupMenuEx presents the handle's contents directly. The
+    // heading itself and the menu bar above it need not be visible.
+    let reachedPopup = false
     for (let current = item; ; current = this.get(current.parent)) {
-      if (!current.visible || !current.enabled) return false
-      if (!current.parent) return this.windowId(current.id) !== undefined
+      if (current.id === popupRoot) reachedPopup = true
+      if (!current.enabled || (!reachedPopup && !current.visible)) return false
+      if (!current.parent) return (popupRoot === undefined || reachedPopup) && this.windowId(current.id) !== undefined
     }
   }
   /** Native command delivery checks current enabled ancestry, independently of
@@ -252,10 +256,8 @@ export class MenuTree {
     }
   }
   beginPopup(id: number, flags: number, x: number, y: number): MenuPopupHandle | undefined {
-    const item = this.get(id),
-      windowId = this.windowId(id)
-    if ([...this.roots.values()].includes(id) || !item.visible)
-      throw new Error('This menu cannot be shown as a popup')
+    this.get(id)
+    const windowId = this.windowId(id)
     if (windowId === undefined) throw new Error('Popup menus must be attached to Window.menu')
     if (this.popups.length && !(flags & 1)) return
     const requestId = this.nextPopup++
@@ -309,13 +311,10 @@ export class MenuTree {
     const current = this.popups.at(-1)
     if (windowId !== undefined && this.windowId(id) !== windowId) return false
     if (requestId !== undefined && current?.popup.requestId !== requestId) return false
-    if (!this.selectable(id)) return false
+    if (!this.selectable(id, current?.popup.id)) return false
     if (!current) return true
     if (current.outcome !== 'pending') return false
     if (windowId !== undefined && current.popup.windowId !== windowId) return false
-    let item = this.get(id)
-    while (item.id !== current.popup.id && item.parent) item = this.get(item.parent)
-    if (item.id !== current.popup.id) return false
     current.selectedCommand = this.command(id)
     this.settle(current, id, 'selected')
     return false // The owning popup scope completes the selection.
