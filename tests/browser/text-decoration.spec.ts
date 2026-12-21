@@ -25,30 +25,30 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
       await canvas.scrollIntoViewIfNeeded()
       // Repeat the same 270-degree glyphs with both lines, no decorations
       // and underline only. The tip of the V is outside both rules.
-      for (const style of [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]) {
+      for (let style = 0; style < 14; style++) {
         await expect(page.getByText(`subtitle-decoration:${style}`, { exact: true })).toBeVisible({ timeout: 20000 })
         const pageReference = await page.evaluate((style) => {
           // Keep the original page context as an independent comparison. In
           // archived Firefox its generic serif differs from the Worker's.
           // The actual game uses FontService -> per-glyph BrowserGraphics ->
           // Layer bitmap -> Worker renderer. No returned raster bounds are used.
-          const width = 384, height = 224, size = 128, glyph = new OffscreenCanvas(width, height),
+          const spaced = style >= 10, width = 384, height = 224, size = spaced ? 48 : 128, glyph = new OffscreenCanvas(width, height),
             ctx = glyph.getContext('2d')!, pixels = new Uint8Array(width * height * 4), metrics: unknown[] = []
           for (let at = 0; at < pixels.length; at += 4) pixels.set([16, 24, 32, 255], at)
-          const angle = style === 5 ? 900 : style >= 6 ? 2700 : 0
-          let x = style >= 6 ? 256 : 64, y = style === 5 ? 200 : 24
-          for (const character of 'AV') {
+          const angle = spaced ? (style - 10) * 900 : style === 5 ? 900 : style >= 6 ? 2700 : 0
+          let x = angle >= 1800 ? 256 : 64, y = angle === 900 || angle === 1800 ? 200 : 24
+          for (const character of spaced ? 'A   V' : 'AV') {
             ctx.setTransform(1, 0, 0, 1, 0, 0)
             ctx.clearRect(0, 0, width, height)
-            ctx.font = '128px serif'; ctx.textBaseline = 'alphabetic'; ctx.fillStyle = '#ffffff'
+            ctx.font = spaced ? 'bold 48px serif' : '128px serif'; ctx.textBaseline = 'alphabetic'; ctx.fillStyle = '#ffffff'
             const m = ctx.measureText(character), baseline = m.fontBoundingBoxAscent ?? size * .8,
               thickness = size / 16
             // Preserve the page's original rotate-based Canvas comparison,
             // including decorations, separately from the strict Worker one.
             if (angle) { ctx.translate(x, y); ctx.rotate(-angle * Math.PI / 1800) }
             ctx.fillText(character, angle ? 0 : x, (angle ? 0 : y) + baseline)
-            if (style & 1) ctx.fillRect(angle ? 0 : x, (angle ? 0 : y) + baseline + thickness, m.width, thickness)
-            if (style & 2) ctx.fillRect(angle ? 0 : x, (angle ? 0 : y) + baseline - size * .3, m.width, thickness)
+            if (spaced || (style & 1)) ctx.fillRect(angle ? 0 : x, (angle ? 0 : y) + baseline + thickness, m.width, thickness)
+            if (spaced || (style & 2)) ctx.fillRect(angle ? 0 : x, (angle ? 0 : y) + baseline - size * .3, m.width, thickness)
             const ink = ctx.getImageData(0, 0, width, height).data
             // The public drawText call requests monochrome coverage. Threshold
             // each character independently before compositing, as its API does.
@@ -59,6 +59,7 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
               actualBoundingBoxLeft: m.actualBoundingBoxLeft, actualBoundingBoxRight: m.actualBoundingBoxRight,
               actualBoundingBoxAscent: m.actualBoundingBoxAscent, actualBoundingBoxDescent: m.actualBoundingBoxDescent })
             if (angle === 900) y -= Math.round(m.width)
+            else if (angle === 1800) x -= Math.round(m.width)
             else if (angle === 2700) y += Math.round(m.width)
             else x += Math.round(m.width)
           }
@@ -67,6 +68,10 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
         }, style)
         const worker = await textDecorationReferences(page, info, style, 'subtitle-reference-' + style),
           reference = worker.variants[0]!
+        if (style >= 10) {
+          expect(reference.spaceStep).toBeGreaterThan(1)
+          await expect(page.getByText(`subtitle-space:${style}:${reference.spaceStep}`, { exact: true })).toBeVisible()
+        }
         let captured: Awaited<ReturnType<typeof canvasPixels>> | undefined
         await expect.poll(async () => {
           const actual = captured = await canvasPixels(canvas)
@@ -97,7 +102,7 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
         await info.attach(`subtitle-style-${style}-worker-reference-rgba`, { body: Buffer.from(reference.pixels), contentType: 'application/octet-stream' })
         await info.attach(`subtitle-style-${style}-page-reference-rgba`, { body: Buffer.from(pagePixels), contentType: 'application/octet-stream' })
         await expect(page.locator('#logs .error')).toHaveCount(0)
-        if (style < 9) {
+        if (style < 13) {
           const box = await canvas.boundingBox()
           expect(box).not.toBeNull()
           await page.mouse.click(box!.x + box!.width / 2, box!.y + box!.height * .85)
@@ -112,7 +117,7 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
     try {
       await info.attach('subtitle-decoration-observations', { body: JSON.stringify({ observations, pageErrors,
         logs: await page.locator('#logs').innerText(), source: textDecorationGameSource,
-        scope: 'Ten complete Layer.drawText RGBA comparisons against an independent Worker Canvas using real player clicks, including every 270-degree decoration combination. Worker glyphs use browser rotation and independently positioned rectangles. The page reports its own metrics and full images because font selection can differ across contexts. Screen PNGs preserve fractional CSS placement. This exercises the browser font path.' }, null, 2), contentType: 'application/json' })
+        scope: 'Fourteen complete Layer.drawText RGBA comparisons against an independent Worker Canvas using real player clicks. Includes bold cells separated by three spaces at all four right angles. The page keeps its own Canvas-width rectangles for comparison. Screen PNGs preserve fractional CSS placement.' }, null, 2), contentType: 'application/json' })
     } catch (error) { failures.push(error) }
     try {
       if (await page.locator('#stop').isEnabled()) await page.locator('#stop').press('Enter', { timeout: 5000 })

@@ -7,6 +7,7 @@ interface Raster {
   height: number
   pixels: number[]
   metrics: unknown[]
+  spaceStep?: number
   font: string
   normalizedFont: string
   contextLanguage: string | null
@@ -18,34 +19,43 @@ const workerSource = String.raw`
 self.onmessage=({data})=>{
  try {
   const variants=[];
-  for(const font of ['128px serif','128px serif,sans-serif']) {
-   const width=384,height=224,size=128,canvas=new OffscreenCanvas(width,height),
+  const spaced=data.style>=10,size=spaced?48:128;
+  for(const family of ['serif','serif,sans-serif']) {
+   const regular=size+'px '+family,font=spaced?'bold '+regular:regular;
+   const width=384,height=224,canvas=new OffscreenCanvas(width,height),
     ctx=canvas.getContext('2d'),pixels=new Uint8Array(width*height*4),metrics=[];
    for(let at=0;at<pixels.length;at+=4)pixels.set([16,24,32,255],at);
-   const angle=data.style===5?900:data.style>=6?2700:0;
-   let x=data.style>=6?256:64,y=data.style===5?200:24;
-   for(const character of 'AV') {
+   const angle=spaced?[0,900,1800,2700][data.style-10]:data.style===5?900:data.style>=6?2700:0;
+   let x=angle===1800||angle===2700?256:64,y=angle===900||angle===1800?200:24,spaceStep;
+   ctx.font=font;
+   const ruleBase=(ctx.measureText('').fontBoundingBoxAscent??size*.8)||ctx.measureText('A').fontBoundingBoxAscent||size*.8;
+   for(const character of spaced?'A   V':'AV') {
     ctx.setTransform(1,0,0,1,0,0);ctx.clearRect(0,0,width,height);ctx.font=font;ctx.textBaseline='alphabetic';ctx.fillStyle='#ffffff';
     const m=ctx.measureText(character),baseline=m.fontBoundingBoxAscent??size*.8,thickness=size/16;
+    ctx.font=regular;
+    const cell=Math.round(ctx.measureText(character).width),step=cell+(spaced?Math.floor(cell/50)+1:0);
+    if(character===' ')spaceStep=step;
+    ctx.font=font;
     if(angle){ctx.translate(x,y);ctx.rotate(-angle*Math.PI/1800);ctx.fillText(character,0,baseline);ctx.setTransform(1,0,0,1,0,0);}
     else ctx.fillText(character,x,y+baseline);
     const line=(top)=>{
      // Independent axis-aligned rectangle edges, not the product's matrix.
-     if(angle===900)ctx.fillRect(x+top,y-m.width,thickness,m.width);
-     else if(angle===2700)ctx.fillRect(x-top-thickness,y,thickness,m.width);
-     else ctx.fillRect(x,y+top,m.width,thickness);
+     if(angle===900)ctx.fillRect(x+top,y-step,thickness,step);
+     else if(angle===1800)ctx.fillRect(x-step,y-top-thickness,step,thickness);
+     else if(angle===2700)ctx.fillRect(x-top-thickness,y,thickness,step);
+     else ctx.fillRect(x,y+top,step,thickness);
     };
-    if(data.style&1)line(baseline+thickness);
-    if(data.style&2)line(baseline-size*.3);
+    if(spaced||data.style&1)line(ruleBase+thickness);
+    if(spaced||data.style&2)line(ruleBase-size*.3);
     const ink=ctx.getImageData(0,0,width,height).data;
     for(let at=0;at<pixels.length;at+=4)if(ink[at+3]>=128)pixels.set([255,255,255,255],at);
-    metrics.push({character,x,y,angle,width:m.width,baseline,underlineBottom:baseline+thickness*2,
+    metrics.push({character,x,y,angle,width:m.width,baseline,cell,step,ruleBase,underlineBottom:ruleBase+thickness*2,
      fontBoundingBoxAscent:m.fontBoundingBoxAscent??null,fontBoundingBoxDescent:m.fontBoundingBoxDescent??null,
      actualBoundingBoxLeft:m.actualBoundingBoxLeft,actualBoundingBoxRight:m.actualBoundingBoxRight,
      actualBoundingBoxAscent:m.actualBoundingBoxAscent,actualBoundingBoxDescent:m.actualBoundingBoxDescent});
-    if(angle===900)y-=Math.round(m.width);else if(angle===2700)y+=Math.round(m.width);else x+=Math.round(m.width);
+    if(angle===900)y-=step;else if(angle===1800)x-=step;else if(angle===2700)y+=step;else x+=step;
    }
-   variants.push({width,height,pixels:Array.from(pixels),metrics,font,normalizedFont:ctx.font,contextLanguage:ctx.lang??null});
+   variants.push({width,height,pixels:Array.from(pixels),metrics,spaceStep,font,normalizedFont:ctx.font,contextLanguage:ctx.lang??null});
   }
   self.postMessage({variants,language:navigator.language,languages:Array.from(navigator.languages)});
  }catch(error){self.postMessage({error:String(error),stack:error&&error.stack});}

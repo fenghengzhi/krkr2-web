@@ -44,12 +44,15 @@ decorationLayer.setSize(384,224);decorationLayer.type=ltOpaque;decorationLayer.v
 var decorationStep=0;
 function decorationDraw(){
  decorationLayer.fillRect(0,0,384,224,0xff101820);
- decorationLayer.font.face="serif";decorationLayer.font.height=128;
- decorationLayer.font.bold=false;decorationLayer.font.italic=false;
- decorationLayer.font.underline=!!(decorationStep&1);
- decorationLayer.font.strikeout=!!(decorationStep&2);
- decorationLayer.font.angle=decorationStep==5?900:decorationStep>=6?2700:0;
- decorationLayer.drawText(decorationStep>=6?256:64,decorationStep==5?200:24,"AV",0xffffff,255,false);
+ var spaced=decorationStep>=10;
+ decorationLayer.font.face="serif";decorationLayer.font.height=spaced?48:128;
+ decorationLayer.font.bold=spaced;decorationLayer.font.italic=false;
+ decorationLayer.font.underline=spaced||!!(decorationStep&1);
+ decorationLayer.font.strikeout=spaced||!!(decorationStep&2);
+ var angle=spaced?(decorationStep-10)*900:(decorationStep==5?900:decorationStep>=6?2700:0);
+ decorationLayer.font.angle=angle;
+ if(spaced)Debug.message("subtitle-space:"+decorationStep+":"+decorationLayer.font.getGlyphDrawRect(" ").width);
+ decorationLayer.drawText(angle>=1800?256:64,angle==900||angle==1800?200:24,spaced?"A   V":"AV",0xffffff,255,false);
  decorationWindow.update();Debug.message("subtitle-decoration:"+decorationStep);
 }
 decorationLayer.onClick=function(){global.decorationStep++;global.decorationDraw();};

@@ -18,7 +18,7 @@ import { browserVerticalGlyph, isVerticalFace } from '../../../engine/graphics/v
 // Canvas rotates in the opposite direction to Font.angle.
 const quarterTurns = [[1, 0], [0, -1], [-1, 0], [0, 1]] as const
 type CanvasMetrics = { width: number; height: number; ascent: number; drawAdvance: number }
-type VerticalCell = { upright: boolean; advance: number; ruleBaseline: number }
+type CanvasCell = { upright: boolean; advance: number; ruleBaseline: number; writingAngle: number }
 const descriptors = ['status', 'family', 'weight', 'style', 'stretch', 'unicodeRange', 'featureSettings',
   'variationSettings', 'ascentOverride', 'descentOverride', 'lineGapOverride', 'sizeAdjust'] as const
 type CanvasFace = FontFace & Partial<Record<typeof descriptors[number], string>>
@@ -330,10 +330,18 @@ export class BrowserGraphics implements GraphicsDecoder {
   cachedAscent(font: FontSpec): number | undefined {
     return this.cachedMetrics('', font)?.ascent
   }
-  private verticalRuleBaseline(font: FontSpec): number {
-    // Use one face metric for the column. In particular a fallback glyph
+  private ruleBaseline(font: FontSpec): number {
+    // Use one face metric for the line. In particular a fallback glyph
     // with a taller ink box must not move a rule halfway through the line.
     return this.measure('', font).ascent || this.measure('A', font).ascent || Math.abs(font.height) * .8
+  }
+  private cellAdvance(character: string, font: FontSpec): number {
+    // Layer draws use an integral pen measured at the requested size.
+    // A supersampled rule must still end at the next nominal cell. Hinting
+    // and the extra bold pixel both change if measured at raster size.
+    const scale = font.rasterScale
+    if (!scale) return this.measure(character, font).drawAdvance
+    return scale * this.measure(character, { ...font, height: font.height / scale, rasterScale: undefined }).drawAdvance
   }
   measure(text: string, font: FontSpec): CanvasMetrics {
     if (text.length > 8192) throw new Error('Text exceeds measurement budget')
@@ -419,11 +427,11 @@ export class BrowserGraphics implements GraphicsDecoder {
       top = empty ? Math.trunc(baseline) : y0 + (raster.top ?? 0),
       right = empty ? 0 : x1 + (raster.left ?? 0),
       bottom = empty ? Math.trunc(baseline) : y1 + (raster.top ?? 0)
-    const verticalRules = isVerticalFace(font) && (font.underline || font.strikeout),
-      ruleBaseline = verticalRules ? this.verticalRuleBaseline(font) : baseline,
-      ruleWidth = verticalRules ? this.measure(character, font).drawAdvance : advance
+    const decorated = font.underline || font.strikeout,
+      ruleBaseline = decorated ? this.ruleBaseline(font) : baseline,
+      ruleWidth = decorated ? this.cellAdvance(character, font) : 0
     const line = (y: number) => {
-      if (verticalRules && !ruleWidth) return
+      if (!ruleWidth) return
       left = Math.min(left, 0)
       right = Math.max(right, ruleWidth)
       top = Math.min(top, Math.floor(y))
@@ -511,14 +519,23 @@ export class BrowserGraphics implements GraphicsDecoder {
   ): TextPixels {
     this.syncCanvasFonts()
     this.refreshContexts()
-    if (!spec || !isVerticalFace(spec) || !text.length)
+    if (!spec || !text.length)
       return this.canvasText(text, size, color, spec, options)
     if (text.length > 8192 || !Number.isFinite(size) || size < 1 || size > rasterHeightLimit(text, spec, options?.antialiased))
       throw new Error('Text exceeds drawing budget')
+    const decorated = spec.underline || spec.strikeout
+    if (!isVerticalFace(spec)) {
+      // FontService requests one UTF-16 cell at a time. A direct multi-unit
+      // Canvas run still uses the browser's shaped width and baseline.
+      const cell = decorated && text.length === 1
+        ? { upright: false, advance: this.cellAdvance(text, spec), ruleBaseline: this.ruleBaseline(spec), writingAngle: spec.angle }
+        : undefined
+      return this.canvasText(text, size, color, spec, options, cell)
+    }
     const pieces: { image: TextPixels; x: number; y: number }[] = [],
       geometry = fontGeometry(spec.angle, 0),
       horizontal = { ...spec, face: spec.face.replace(/^@/, ''), verticalFace: false },
-      ruleBaseline = spec.underline || spec.strikeout ? this.verticalRuleBaseline(spec) : 0
+      ruleBaseline = decorated ? this.ruleBaseline(spec) : 0
     let x = 0,
       y = 0,
       left = Infinity,
@@ -528,14 +545,14 @@ export class BrowserGraphics implements GraphicsDecoder {
       bytes = 0
     for (let i = 0; i < text.length && text.charCodeAt(i); i++) {
       const shape = browserVerticalGlyph(text[i]!),
-        advance = this.measure(text[i]!, spec).drawAdvance,
+        advance = this.cellAdvance(text[i]!, spec),
         image = this.canvasText(
           shape.character,
           size,
           color,
           { ...horizontal, angle: shape.upright ? (spec.angle + 900) % 3600 : spec.angle },
           options,
-          { upright: shape.upright, advance, ruleBaseline },
+          { upright: shape.upright, advance, ruleBaseline, writingAngle: spec.angle },
         ),
         px = x + (image.left ?? 0),
         py = y + (image.top ?? 0)
@@ -584,7 +601,7 @@ export class BrowserGraphics implements GraphicsDecoder {
     color: number,
     spec?: FontSpec,
     options?: TextOptions,
-    cell?: VerticalCell,
+    cell?: CanvasCell,
   ): TextPixels {
     if (text.length > 8192 || !Number.isFinite(size) || size < 1 || size > rasterHeightLimit(text, spec, options?.antialiased))
       throw new Error('Text exceeds drawing budget')
@@ -679,6 +696,17 @@ export class BrowserGraphics implements GraphicsDecoder {
       // Give orthogonal decorations and their Canvas shadows axis-aligned
       // device rectangles, even when the text runs up or down the page.
       if (axes) ctx.setTransform(1, 0, 0, 1, -left, -top)
+      else if (cell) {
+        // Align each rule's far edge with the next integral pen position.
+        // The normal (offset and thickness) keeps the original rotation.
+        // Truncating each step component toward zero only shortens that
+        // axis of the projected interval, so the original bounds still fit.
+        const scale = fontSpec.rasterScale ?? 1, width = cell.advance / scale
+        const pen = fontGeometry(cell.writingAngle, 0).advance(width)
+        const x = pen.x / width, y = pen.y / width
+        if (cell.upright) ctx.setTransform(c, s, x, y, -surface.left, -surface.top)
+        else ctx.setTransform(x, y, -s, c, -surface.left, -surface.top)
+      }
       const line = ({ x, y, w, h }: ReturnType<typeof rule>) => {
         if (!axes) return ctx.fillRect(x, y, w, h)
         const x0 = x * c - y * s, y0 = x * s + y * c,

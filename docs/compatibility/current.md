@@ -1,5 +1,7 @@
 # 当前实现范围
 
+第 354 批按字体绘制步长定位系统字形的装饰线，保留测宽、字形查询和文件字体各自的步进规则。待托管验证。[354 绘制范围](../decisions/354-dialogue-pen-and-decoration-width.md)
+
 第 353 批让常见整数采样率下的 Wave 与虚拟 CD 按设备帧精确推进，保留偏离设备计数的小数定位。待托管验证。[353 时钟和适用范围](../decisions/353-wave-device-frames-and-menu-input.md)
 
 第 352 批让 MIDI 播放和定位按同一乐谱时钟处理非整数采样时刻。两组带非整数分音的 Web 音色改为每 25 个基音周期回绕。待托管验证。[352 合成范围](../decisions/352-midi-between-output-samples.md)

@@ -752,6 +752,117 @@ postMessage({cases});
   expect(result.cases).toBe(96)
 })
 
+test('one Canvas cell draws a whole rule at the nominal pen width even through a file-font fallback', async ({ page }, info) => {
+  const result = await runWorker<{ cells: unknown[]; substitutes: unknown[] }>(page, info, `
+const canvas=new BrowserGraphics(),files=new BrowserGraphics(load),ref=new OffscreenCanvas(1,1).getContext('2d');
+const cells=observations.cells=[],substitutes=observations.substitutes=[],size=32;
+const options={antialiased:true,shadowLevel:0,shadowWidth:0,shadowX:0,shadowY:0,shadowColor:0};
+const width=(ch,family,bold)=>{
+ ref.font=size+'px '+family;
+ const regular=Math.round(ref.measureText(ch).width);
+ return regular+(bold?Math.floor(regular/50)+1:0);
+};
+try {
+ const loaded=await canvas.loadFont(new Uint8Array(data.space)),native=await files.loadFont(new Uint8Array(data.outlines));
+ const family='"'+loaded.face+'",sans-serif';
+ for(const bold of [false,true])for(const scale of [1,4,8]) {
+  const height=size*scale,scaled=scale===1?{}:{rasterScale:scale},aa={...options,antialiased:scale===1};
+  const regular=width(' ',family,false),step=width(' ',family,bold);
+  check(step>1,'The fixture needs a measurable space');
+  for(const angle of [0,900,1800,2700])for(const style of [1,2,3]){
+   const nominal={...font,face:loaded.face,height:size,bold,angle,underline:!!(style&1),strikeout:!!(style&2)};
+   const bitmap=canvas.text(' ',height,0xffffff,{...nominal,...scaled,height},aa);
+   const bounds=canvas.measureGlyph(' ',nominal),rows=new Map();
+   const item={bold,scale,angle,style,step,regular,bounds,ink:[]};cells.push(item);
+   check(bounds.left===0&&bounds.right===step&&bounds.advance===regular,'Decoration width and query stride '+JSON.stringify(item));
+   // A space has no ink of its own. Undo just the integer quarter-turn
+   // of each lit pixel and demand full, contiguous cells in every row.
+   for(let y=0;y<bitmap.height;y++)for(let x=0;x<bitmap.width;x++){
+    if(!bitmap.data[4*(y*bitmap.width+x)+3])continue;
+    const a=x+bitmap.left,b=y+bitmap.top;
+    const [along,across]=angle===0?[a,b]:angle===900?[-1-b,a]:angle===1800?[-1-a,-1-b]:[b,-1-a];
+    if(!rows.has(across))rows.set(across,[]);
+    rows.get(across).push(along);
+   }
+   const keys=[...rows.keys()].sort((a,b)=>a-b);
+   let bands=0;
+   for(let i=0;i<keys.length;i++){
+    if(!i||keys[i]>keys[i-1]+1)bands++;
+    const line=rows.get(keys[i]);
+    item.ink.push([keys[i],Math.min(...line),Math.max(...line),line.length]);
+    check(Math.min(...line)===0&&Math.max(...line)===step*scale-1&&line.length===step*scale,
+      'Rule ends between cells '+JSON.stringify(item));
+   }
+   check(bands===(style===3?2:1),'Missing or joined rules '+JSON.stringify(item));
+  }
+  // Z is absent from the outline file. The fallback uses the browser
+  // pen even though the file's public getTextWidth returns one em.
+  const pen=width('Z','sans-serif',bold),spec={...font,face:native.face,bold,underline:true,...scaled,height};
+  const z=files.glyph('Z',spec,aa.antialiased);
+  ref.font=(bold?'bold ':'')+height+'px sans-serif';
+  const base=(ref.measureText('').fontBoundingBoxAscent??height*.8)||ref.measureText('A').fontBoundingBoxAscent||height*.8;
+  const row=Math.floor(base+height*1.5/16)-z.top,lit=[];
+  for(let x=0;x<z.width;x++)if(z.coverage[row*z.width+x])lit.push(z.left+x);
+  const item={bold,scale,row,pen,advance:z.advance,nominal:z.nominalAdvance,first:lit[0],last:lit.at(-1),length:lit.length};
+  substitutes.push(item);
+  check((z.nominalAdvance??z.advance)===pen&&lit[0]===0&&lit.at(-1)===pen*scale-1&&lit.length===pen*scale,
+   'Fallback decoration '+JSON.stringify(item));
+ }
+} finally {canvas.dispose();files.dispose();}
+postMessage(observations);
+`, { space: [...await readFile('tests/fixtures/font/narrow.ttf')],
+    outlines: [...await readFile('tests/fixtures/font-geometry/outlines.ttf')] })
+  expect(result.cells).toHaveLength(72)
+  expect(result.substitutes).toHaveLength(6)
+})
+
+test('diagonal Canvas rules end on the next pen for upright and sideways letters at every raster scale', async ({ page }, info) => {
+  const result = await runWorker<{ cases: unknown[] }>(page, info, `
+const graphics=new BrowserGraphics(),cases=observations.cases=[];
+try{
+ const face=(await graphics.loadFont(new Uint8Array(data))).face;
+ // At 40px the authored Latin advance is 24. The upright ideograph
+ // advances one em. Each bold pen adds one pixel at this nominal size.
+ for(const [character,vertical,upright,regular] of [['A',false,false,24],['A',true,false,24],['漢',true,true,40]])
+ for(const bold of [false,true])for(const scale of [1,4,8])for(const angle of [370,450,1350,2250,3150]){
+  const size=40*scale,step=regular+Number(bold),radians=angle*Math.PI/1800;
+  const dx=Math.trunc(Math.cos(radians)*step),dy=Math.trunc(-Math.sin(radians)*step);
+  const spec={...font,face:(vertical?'@':'')+face,bold,angle,height:size,underline:true,strikeout:true,
+   ...(scale===1?{}:{rasterScale:scale})};
+  const result=graphics.text(character,size,0xffffff,spec,
+   {antialiased:scale===1,shadowLevel:0,shadowWidth:0,shadowX:0,shadowY:0,shadowColor:0});
+  const m=graphics.raster.getContext('2d').getTransform();
+  const x=step*(upright?m.c:m.a),y=step*(upright?m.d:m.b);
+  const item={character,vertical,bold,scale,angle,dx,dy,x,y,width:result.width,height:result.height};cases.push(item);
+  check(Math.abs(x-dx)<.0001&&Math.abs(y-dy)<.0001,'Unexpected rule end '+JSON.stringify(item));
+  // Compare the entire output to a fresh Canvas at the same origin.
+  // Rotate only the letters, then use the authored step and projected
+  // normal for both rules. No engine geometry or raster data is reused.
+  const ctx=new OffscreenCanvas(result.width,result.height).getContext('2d'),ox=-result.left,oy=-result.top;
+  ctx.font=(bold?'bold ':'')+size+'px "'+face+'",sans-serif';
+  const base=(ctx.measureText('').fontBoundingBoxAscent??size*.8)||ctx.measureText('A').fontBoundingBoxAscent||size*.8;
+  const glyphAngle=-(upright?(angle+900)%3600:angle)*Math.PI/1800;
+  ctx.translate(ox,oy);ctx.rotate(glyphAngle);ctx.fillStyle='#ffffff';
+  ctx.fillText(character,upright?-size:0,ctx.measureText(character).fontBoundingBoxAscent??size*.8);
+  const c=Math.cos(glyphAngle),s=Math.sin(glyphAngle),thickness=size/16;
+  if(upright)ctx.setTransform(c,s,dx/step,dy/step,ox,oy);
+  else ctx.setTransform(dx/step,dy/step,-s,c,ox,oy);
+  for(const offset of [base+thickness,base-size*.3]){
+   if(upright)ctx.fillRect(-offset-thickness,0,thickness,step*scale);
+   else ctx.fillRect(0,offset,step*scale,thickness);
+  }
+  const expected=ctx.getImageData(0,0,result.width,result.height).data;
+  for(let i=3;i<expected.length;i+=4){
+   const value=scale===1?expected[i]:expected[i]>=128?255:0;
+   if(result.data[i]!==value)throw new Error('Diagonal coverage '+JSON.stringify({...item,i,value,got:result.data[i]}));
+  }
+ }
+}finally{graphics.dispose();}
+postMessage({cases});
+`, [...await readFile('tests/fixtures/text-layout/vert.ttf')])
+  expect(result.cases).toHaveLength(90)
+})
+
 test('system bold measures dialogue and places glyphs using distinct regular-face advances', async ({ page }, info) => {
   const result = await runWorker(page, info, `
 const backend=new BrowserGraphics(), ref=new OffscreenCanvas(1,1).getContext('2d');
