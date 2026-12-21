@@ -1,4 +1,5 @@
 import { PausableTimeouts } from '../shared/pausable-timeouts.ts'
+import { waitForVideo } from './wait.ts'
 import type {
   VideoBackend,
   VideoCommand,
@@ -23,17 +24,6 @@ import { checkLegacyInputSize } from './legacy/module.ts'
 type LegacyConverter = typeof transcodeLegacyMovie
 type MoviePayload = { blob: Blob; buffered: boolean }
 class VideoRequestTimeout extends Error {}
-
-function waitForVideo<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
-  let off = () => {}
-  const cancelled = new Promise<never>((_resolve, reject) => {
-    const abort = () => reject(signal.reason)
-    if (signal.aborted) abort()
-    else signal.addEventListener('abort', abort, { once: true })
-    off = () => signal.removeEventListener('abort', abort)
-  })
-  return Promise.race([work, cancelled]).finally(() => off())
-}
 
 export class PortVideoBackend implements VideoBackend {
   setRequestTimeoutsPaused(paused: boolean): void {

@@ -1573,6 +1573,7 @@ jobs:
             tests/conformance/multiwindow-input.test.ts tests/integration/mouse-button-choice.test.ts \
             tests/integration/registry.test.ts tests/integration/udf-disc.test.ts \
             tests/conformance/video-resource-source.test.ts tests/conformance/video-fragment-duration.test.ts \
+            tests/conformance/pausable-timeouts.test.ts \
             tests/conformance/audio-stream-mixer.test.ts tests/conformance/wave-loop-resampling.test.ts \
             tests/conformance/wave-smooth.test.ts tests/conformance/wave-tail.test.ts tests/integration/wave-riff-layout.test.ts \
             tests/conformance/midi-master-volume.test.ts tests/integration/midi-master-volume.test.ts | tee out/ci/game-chapter-and-media.tap

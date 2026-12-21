@@ -6,6 +6,8 @@
 
 当前已跑通真实 TJS 脚本、异步资源读取、XP3/ZIP、图层/像素、浏览器文字、KAGParser、输入/焦点/模态、计时调度、菜单、Wave/MIDI 声音和 MP4 视频。图形部分包含 26 种像素运算、子树透明度、三种内置转场、截图/缩放/仿射、BMP/PNG/TLG 存档与图像缓存；原有 KAG 已跑通对话/选择、历史记录、转场、缩略图保存和刷新读档。**完整图形与系统 API、流式媒体、旧视频编码及商业游戏兼容仍未完成。** 详细行为与限制见 [当前兼容范围](docs/compatibility/current.md)。
 
+第 314 批将影片打开和切轨的准备时间各限制为 15 秒，切轨超时后保留原音轨和画面。待托管验证。[314 影片准备与切页](docs/decisions/314-video-selection-deadline-and-native-firefox.md)
+
 第 313 批优化短循环配乐的标签传递，切回游戏时可在后续两帧确认文档焦点，恢复前台音量。待托管验证。[313 配乐与切页](docs/decisions/313-wave-label-delivery-and-tab-focus.md)
 
 第 312 批支持把带内嵌曲目表的整盘 FLAC 当作音乐 CD。与游戏一起导入后，在光盘映射填写 `D=album.flac`，也可运行中换入。待托管验证。[312 整盘 FLAC 用法](docs/decisions/312-flac-album-cuesheets.md)

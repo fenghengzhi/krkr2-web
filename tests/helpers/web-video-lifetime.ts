@@ -36,6 +36,7 @@ export type WebVideoLifetimeCase =
   | 'playback-pause-clock'
   | 'playback-pause-page'
   | 'playback-pause-close'
+  | 'playback-pause-selection-deadline'
   | 'playback-pause-handoff'
   | 'playback-pause-audio-regression'
   | 'playback-pause-video-regression'
@@ -64,6 +65,10 @@ export type WebVideoLifetimeCase =
   | 'switch-batch'
   | 'switch-batch-close'
   | 'switch-batch-drift'
+  | 'switch-batch-deadline'
+  | 'selection-open-timeout'
+  | 'selection-switch-timeout'
+  | 'selection-switch-close'
   | 'retain-warm-opening'
   | 'displaced-warm-opening'
   | 'retain-zero-opening'
@@ -97,6 +102,32 @@ async function until(ready: () => boolean) {
     if (performance.now() >= end)
       throw new Error('Video lifetime fixture did not reach its boundary')
     await new Promise((resolve) => setTimeout(resolve, 10))
+  }
+}
+
+// Control only the transaction deadline. Native video callbacks, the
+// decoder clocks and the ordinary operation timers remain real.
+function controlDeadline() {
+  const original = PausableTimeouts.prototype.deadline
+  let now = 0, arms = 0, due: (() => void) | undefined
+  const timers = new PausableTimeouts({
+    now: () => now,
+    schedule(callback, delay) {
+      check(++arms === 1 && delay === 15000, 'Video preparation renewed its deadline')
+      due = callback
+      return () => { due = undefined }
+    },
+  })
+  PausableTimeouts.prototype.deadline = function (delay, expire) {
+    return original.call(timers, delay, expire)
+  }
+  return {
+    cross() {
+      if (!due) throw new Error('Video preparation has no live deadline')
+      now = 15000
+      return due
+    },
+    restore() { PausableTimeouts.prototype.deadline = original },
   }
 }
 
@@ -390,14 +421,16 @@ export async function exerciseWebVideoLifetime(name: WebVideoLifetimeCase, bytes
   let host: WebVideoHost | undefined
   let cancelledResources:
     { audio: number; urls: number; frames: number; videos: number; error: string } | undefined
-  const send = (command: VideoCommand) =>
+  const releasedSources: number[] = []
+  const send = (command: VideoCommand, holdSource = false) =>
     new Promise<VideoResult>((resolve, reject) => {
       const id = ++serial
       pending.set(id, { resolve, reject })
-      channel.port2.postMessage({ serial: id, command } satisfies VideoRequest)
+      channel.port2.postMessage({ serial: id, command, ...(holdSource && { holdSource: true as const }) } satisfies VideoRequest)
     })
   channel.port2.onmessage = ({ data }: MessageEvent<VideoMessage>) => {
-    if (data.type === 'reply') {
+    if (data.type === 'sourceReleased') releasedSources.push(data.serial)
+    else if (data.type === 'reply') {
       const job = pending.get(data.serial)
       if (!job) return
       pending.delete(data.serial)
@@ -1482,7 +1515,8 @@ export async function exerciseWebVideoLifetime(name: WebVideoLifetimeCase, bytes
       await new Promise<void>(resolve => setTimeout(resolve, 30))
       check(!settled && first.isConnected && first.paused && first.currentTime === 0 && held.size === 1 &&
         picture(first).every((value, index) => value === source[index]), 'A late callback changed the committed picture')
-      let changed = 0, failure: string | undefined, selected: VideoResult | undefined
+      let changed = 0, failure: string | undefined, selected: VideoResult | undefined,
+        timing: { elapsed: number; secondWait: number } | undefined
       if (name === 'held-edit-close' || name === 'held-edit-deadline') {
         const stopped = rejected(switching)
         if (name === 'held-edit-close') await send({ op: 'close', id: 7, epoch: 3 })
@@ -1491,9 +1525,11 @@ export async function exerciseWebVideoLifetime(name: WebVideoLifetimeCase, bytes
           check(failure.includes('cancelled') && !urls.size && !audio.size && !first.isConnected,
             'Closing a frozen language change did not stop both graphs')
         } else {
+          const stoppedAt = performance.now()
+          timing = { elapsed: stoppedAt - start, secondWait: stoppedAt - rebuilt }
           check(failure.includes('first frame timed out') && failure.includes('replacedAtFrozenClock') &&
-            performance.now() - start >= 14500 && performance.now() - rebuilt < 14500,
-          'The new decoder acquired its own timeout')
+            timing.elapsed >= 14500 && timing.secondWait < 14500,
+          'Unexpected frozen decoder deadline: ' + JSON.stringify({ ...timing, failure }))
         }
         fresh.callback(fresh.now, fresh.metadata)
       } else {
@@ -1539,7 +1575,7 @@ export async function exerciseWebVideoLifetime(name: WebVideoLifetimeCase, bytes
       }
       check(!frames.size && !held.size && !opening.writes.length && candidates.length === 2 &&
         !document.querySelector('.video-parking'), 'A frozen decoder, clock assignment or callback survived')
-      switchEvidence.push({ phase: name, failure, selected: selected?.snapshot, changed, comparedBytes,
+      switchEvidence.push({ phase: name, failure, timing, selected: selected?.snapshot, changed, comparedBytes,
         writes: opening.writes, elapsed: performance.now() - start, stalled: stale.metadata, fresh: fresh.metadata,
         live: audio.size, retries: candidates.length - 1 })
     } else if (addressedOpening) {
@@ -1613,7 +1649,72 @@ export async function exerciseWebVideoLifetime(name: WebVideoLifetimeCase, bytes
       'Time zero changed the addressed picture or leaked a callback')
       switchEvidence.push({ phase: 'explicit-zero', ...opening, frameWrites, covered, frame: addressed.snapshot,
         time: repeated.snapshot, comparedBytes: original.length })
-    } else if (name === 'switch-batch' || name === 'switch-batch-close' || name === 'switch-batch-drift') {
+    } else if (name.startsWith('selection-')) {
+      const timeline = await readVideoTimeline(bytes)
+      if (!timeline || timeline.audioStreams !== 2) throw new Error('Expected two selectable audio tracks')
+      const opening = name === 'selection-open-timeout', closing = name === 'selection-switch-close'
+      const settings = { ...defaultVideoSettings(), mode: 1 as const, visible: true }
+      const borrowed = { blob: new Blob([Uint8Array.from(bytes)], { type: 'video/mp4' }), buffered: false }
+      const firstSerial = serial + 1
+      const start = () => send({ op: 'open', id: 7, epoch: 1, name: 'held.mp4', bytes: borrowed, timeline, settings }, true)
+      if (!opening) {
+        await start()
+        await send({ op: 'pause', id: 7, epoch: 1 })
+      }
+      const original = node.querySelector('video'), saved = original?.currentSrc
+      const picture = (video: HTMLVideoElement) => {
+        const context = new OffscreenCanvas(64, 48).getContext('2d', { willReadFrequently: true })!
+        context.drawImage(video, 0, 0)
+        return context.getImageData(0, 0, 64, 48).data
+      }
+      const before = original && picture(original), read = Blob.prototype.arrayBuffer
+      const deadline = controlDeadline()
+      let release!: () => void, entered = false, returned = false
+      const gate = new Promise<void>(resolve => { release = resolve })
+      Blob.prototype.arrayBuffer = async function (this: Blob) {
+        const result = await read.call(this)
+        if (!entered && this.size === 8) {
+          entered = true
+          await gate
+          returned = true
+        }
+        return result
+      }
+      try {
+        const pending = rejected(opening ? start() :
+          send({ op: 'set', id: 7, epoch: 2, settings: { ...settings, enabledAudioStream: 1 } }))
+        await Promise.race([until(() => entered), pending])
+        check(entered, 'Candidate did not read the real MP4 box header')
+        const late = deadline.cross()
+        if (closing) await send({ op: 'close', id: 7, epoch: 3 })
+        else late()
+        const error = await pending
+        check(error.includes(closing ? 'cancelled' : '(selection)') && !returned && !releasedSources.length,
+          'Wrong cancellation or an in-use movie file was released early: ' + error)
+        if (!opening && !closing) {
+          const state = await send({ op: 'inspect', id: 7, epoch: 2 })
+          const after = picture(original!)
+          check(node.querySelector('video') === original && original!.paused && original!.currentTime === 0 &&
+            original!.currentSrc === saved && before!.every((value, at) => value === after[at]) &&
+            state.snapshot?.status === 'pause' && state.snapshot.enabledAudioStream === 0 &&
+            audio.size === 1 && urls.size === 1, 'Stalled selection displaced the original paused movie')
+          await send({ op: 'close', id: 7, epoch: 3 })
+        }
+        check(!releasedSources.length && !audio.size && !urls.size && !frames.size,
+          'An unfinished read must own just its borrowed file')
+        release()
+        await until(() => releasedSources.length > 0)
+        late()
+        check(returned && releasedSources.length === 1 && releasedSources[0] === firstSerial &&
+          !audio.size && !urls.size && !node.querySelector('video'), 'Late metadata published a closed movie')
+        switchEvidence.push({ phase: name, error, returned, released: releasedSources.length,
+          comparedBytes: opening || closing ? 0 : before!.length })
+      } finally {
+        deadline.restore()
+        Blob.prototype.arrayBuffer = read
+        release()
+      }
+    } else if (name.startsWith('switch-batch')) {
       const timeline = await readVideoTimeline(bytes)
       if (!timeline || timeline.audioStreams !== 2 || timeline.videoStreams !== 1)
         throw new Error('Presentation order requires a numbered movie with two languages')
@@ -1626,6 +1727,7 @@ export async function exerciseWebVideoLifetime(name: WebVideoLifetimeCase, bytes
         return context.getImageData(0, 0, 64, 48).data
       }, before = picture(first), request = HTMLVideoElement.prototype.requestVideoFrameCallback,
         schedule = PausableTimeouts.prototype.start
+      const deadline = name === 'switch-batch-deadline' ? controlDeadline() : undefined
       let second: HTMLVideoElement | undefined, sibling: number | undefined, scheduled = false
       const seen: { old: boolean; parked: boolean; graphs: number; urls: number; time: number; frames: number }[] = []
       // Request another real callback for the very same presentation, after
@@ -1648,7 +1750,8 @@ export async function exerciseWebVideoLifetime(name: WebVideoLifetimeCase, bytes
       PausableTimeouts.prototype.start = function (delay, expire) {
         if (delay === 0 && second && !scheduled) {
           scheduled = true
-          if (name !== 'switch-batch') host!.setRequestTimeoutsPaused(true)
+          if (deadline) deadline.cross() // deliver the commit task before the overdue timer
+          else if (name !== 'switch-batch') host!.setRequestTimeoutsPaused(true)
         }
         return schedule.call(this, delay, expire)
       }
@@ -1673,9 +1776,9 @@ export async function exerciseWebVideoLifetime(name: WebVideoLifetimeCase, bytes
           check(error.includes('cancelled') && !first.isConnected && !candidate.isConnected &&
             !audio.size && !urls.size && !frames.size, 'Closing waited for or published a queued handoff')
         } else {
-          const moved = name === 'switch-batch-drift', current = moved ? first : candidate,
+          const moved = !!deadline || name === 'switch-batch-drift', current = moved ? first : candidate,
             retired = moved ? candidate : first, after = picture(current)
-          check(moved ? error.includes('lost the frozen video clock') :
+          check(deadline ? error.includes('(presentation)') : moved ? error.includes('lost the frozen video clock') :
             !error && result?.snapshot?.enabledAudioStream === 1 && result.snapshot.status === 'pause',
           'The stopped selection did not honor a change between presentation and commit')
           const state = await send({ op: 'inspect', id: 7, epoch: 2 })
@@ -1686,6 +1789,7 @@ export async function exerciseWebVideoLifetime(name: WebVideoLifetimeCase, bytes
         }
         switchEvidence.push({ phase: name, sample, error, selected: result?.snapshot, audio: audio.size, urls: urls.size })
       } finally {
+        deadline?.restore()
         PausableTimeouts.prototype.start = schedule
         HTMLVideoElement.prototype.requestVideoFrameCallback = request
         if (sibling !== undefined && second) originalCancel.call(second, sibling)
@@ -1859,6 +1963,32 @@ export async function exerciseWebVideoLifetime(name: WebVideoLifetimeCase, bytes
         'The playing switch reused a regressed clock ' + JSON.stringify(evidence))
         await until(() => !next.paused && next.currentTime > frozen + .02)
         switchEvidence.push(evidence)
+      } else if (name === 'playback-pause-selection-deadline') {
+        const gate = holdPause(video), plays = playClocks.length
+        const pause = send({ op: 'pause', id: 7, epoch: 2 })
+        await Promise.race([until(() => !!gate.release), pause])
+        const deadline = controlDeadline()
+        try {
+          const selection = rejected(send({ op: 'set', id: 7, epoch: 3,
+            settings: { ...defaultVideoSettings(), visible: true, enabledAudioStream: 1 } }))
+          // Order the set ahead of this reply without joining the pause.
+          await send({ op: 'pauseAll', paused: false })
+          const expire = deadline.cross()
+          expire()
+          const error = await selection
+          check(error.includes('(pending)') && !video.paused && gate.frozen === undefined &&
+            connected === 1 && urls.size === 1 && !frames.size, 'Timed-out selection disturbed an earlier pause: ' + error)
+          gate.release!()
+          const stopped = await pause, inspected = await send({ op: 'inspect', id: 7, epoch: 2 })
+          expire()
+          const position = Math.round((gate.frozen ?? -1) * 1000)
+          check(stopped.snapshot?.status === 'pause' && stopped.snapshot.position === position &&
+            inspected.snapshot?.status === 'pause' && inspected.snapshot.position === position &&
+            inspected.snapshot.enabledAudioStream === 0 && node.querySelector('video') === video &&
+            video.paused && connected === 1 && audio.has(video) && urls.size === 1 && playClocks.length === plays,
+          'A late pause installed or restarted the expired language change')
+          switchEvidence.push({ phase: name, error, position, snapshot: inspected.snapshot })
+        } finally { deadline.restore() }
       } else if (name === 'playback-pause-handoff') {
         const settings = { ...defaultVideoSettings(), visible: true }, before = playClocks.length
         prepareCandidate = () => { holdFrames = true }

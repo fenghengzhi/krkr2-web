@@ -1,5 +1,7 @@
 # 当前实现范围
 
+第 314 批把等待旧暂停、MP4 选轨、首帧、定位和最后的画面提交纳入同一切轨时限。底层文件读取结束后再通知释放。待托管验证。[314 适用范围](../decisions/314-video-selection-deadline-and-native-firefox.md)
+
 第 313 批把同一次音频输出中的相邻标签一起传给 Worker，脚本回调仍逐个触发。焦点延迟恢复时最多再观察两帧，不主动移动键盘焦点。待托管验证。[313 适用范围](../decisions/313-wave-label-delivery-and-tab-focus.md)
 
 第 312 批支持单个 FLAC 文件中的 CD-DA 二进制曲目表和 `CUESHEET` 文本标签，须手动指定盘符或换入。仅支持音频盘，自动识别和启动盘范围不变。待托管验证。[312 格式与边界](../decisions/312-flac-album-cuesheets.md)

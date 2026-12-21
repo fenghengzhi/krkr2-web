@@ -53,6 +53,7 @@ for (const name of [
   'playback-pause-clock',
   'playback-pause-page',
   'playback-pause-close',
+  'playback-pause-selection-deadline',
   'playback-pause-handoff',
   'playback-pause-audio-regression',
   'playback-pause-video-regression',
@@ -81,6 +82,10 @@ for (const name of [
   'switch-batch',
   'switch-batch-close',
   'switch-batch-drift',
+  'switch-batch-deadline',
+  'selection-open-timeout',
+  'selection-switch-timeout',
+  'selection-switch-close',
   'retain-warm-opening',
   'displaced-warm-opening',
   'retain-zero-opening',
@@ -149,7 +154,8 @@ for (const name of [
           ? resolve('out/verification/video-tracks/numbered-interleaved.mp4')
           : name === 'switch-pause-clock' || name === 'switch-microsecond-clock' ||
             name === 'switch-audio-duration' || name === 'switch-opening-audio' || replay ||
-            rebuild || name.startsWith('refresh-') || name.startsWith('switch-batch') || name.startsWith('playback-pause-') ||
+            rebuild || name.startsWith('refresh-') || name.startsWith('switch-batch') || name.startsWith('selection-') ||
+            name.startsWith('playback-pause-') ||
             name === 'paused-mixer-recovery' || name === 'paused-overlay-recovery' || name === 'paused-layer-playback' ||
             name.startsWith('paused-interior-')
           ? resolve('out/verification/video-tracks/numbered-multitrack.mp4')
@@ -186,6 +192,7 @@ for (const name of [
       ])
     }
     expect(result.connected).toBe(
+      name === 'selection-open-timeout' ? 0 :
       durationCase ? (name === 'fragment-duration-open' ? 4 : 2) :
       heldEdit ? (correctedOpening ? 4 : 3) : correctedOpening ? 3 :
       name === 'cue-callback-barrier' ? 5 : ['switch-pause-clock', 'switch-audio-duration', 'switch-selected-opening', 'switch-opening-audio'].includes(name) ? 3 :
@@ -221,6 +228,9 @@ for (const name of [
     if (name === 'playback-pause-page') expect(result.switchEvidence).toMatchObject([
       { phase: 'resume', plays: 1 }, { phase: 'explicit-pause', plays: 0 },
     ])
+    if (name === 'playback-pause-selection-deadline') expect(result.switchEvidence).toMatchObject([
+      { phase: name, snapshot: { status: 'pause', enabledAudioStream: 0 } },
+    ])
     if (name === 'playback-pause-handoff') expect(result.switchEvidence).toMatchObject([
       { phase: 'moved', plays: 1, snapshot: { status: 'play', enabledAudioStream: 0, left: 3 } },
     ])
@@ -231,6 +241,11 @@ for (const name of [
       { phase: 'closed', cancelled: 2, plays: 0 },
     ])
     if (name === 'switch-pause-clock') expect(result.switchEvidence).toHaveLength(5)
+    if (name.startsWith('selection-')) {
+      expect(result.createdUrls).toBe(name === 'selection-open-timeout' ? 0 : 1)
+      expect(result.switchEvidence).toMatchObject([{ phase: name, returned: true, released: 1,
+        comparedBytes: name === 'selection-switch-timeout' ? 12288 : 0 }])
+    }
     if (name.startsWith('switch-batch')) {
       const live = name === 'switch-batch-close' ? 0 : 1
       expect(result.switchEvidence).toMatchObject([{ phase: name, audio: live, urls: live,

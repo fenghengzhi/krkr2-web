@@ -2,6 +2,8 @@
 
 本项目的测试和可执行验证探测统一在 GitHub 托管 runner 上运行。本地只进行开发与代码检查，不运行 Node 测试、Playwright、专项探测或 `npm run check`，也不使用本机 self-hosted runner。
 
+第 314 批新增五个影片准备时限与取消场景。Firefox 独立切页改用托管系统浏览器，保留音量、焦点与真实输入检查。待托管验证。[314 场景与历史结果](decisions/314-video-selection-deadline-and-native-firefox.md)
+
 第 313 批用 257 个同一采样位置的标签核对混音器、音频端口和 TJS 的回调次序，另检查第 129 次回调销毁播放器、切回游戏后的音量和录音期间的事件积压。待托管验证。[313 传输与焦点](decisions/313-wave-label-delivery-and-tab-focus.md)
 
 第 312 批用 FFmpeg 和 metaflac 制作音频相同、第二轨起点相差 15 个 CD 帧的两张盘，检查曲目、去加重、同名换盘、游戏库重开与浏览器实录。待托管验证。[312 音乐盘与历史作业](decisions/312-flac-album-cuesheets.md)

@@ -25,15 +25,36 @@ export class PausableTimeouts {
   ) {}
 
   start(delay: number, expire: () => void): () => void {
+    const job = this.create(delay, expire)
+    return () => this.cancel(job)
+  }
+
+  /** A media event or promise can run before an already due timer. Check
+   * the very same active-time budget at publication, even in that order. */
+  deadline(delay: number, expire: () => void) {
+    const job = this.create(delay, expire)
+    return {
+      check: () => {
+        if (this.paused || !this.pending.has(job) || this.clock.now() - job.started < job.remaining) return
+        this.cancel(job)
+        job.expire()
+      },
+      cancel: () => this.cancel(job),
+    }
+  }
+
+  private create(delay: number, expire: () => void): Timeout {
     const job: Timeout = { remaining: delay, started: 0, generation: 0, expire }
     this.pending.add(job)
     if (!this.paused) this.arm(job)
-    return () => {
-      this.pending.delete(job)
-      job.generation++
-      job.cancel?.()
-      job.cancel = undefined
-    }
+    return job
+  }
+
+  private cancel(job: Timeout): void {
+    this.pending.delete(job)
+    job.generation++
+    job.cancel?.()
+    job.cancel = undefined
   }
 
   setPaused(paused: boolean): void {

@@ -1,4 +1,5 @@
 import { PausableTimeouts } from '../../shared/pausable-timeouts.ts'
+import { waitForVideo } from '../wait.ts'
 import {
   emptyVideoSnapshot,
   type VideoCommand,
@@ -93,12 +94,18 @@ interface Movie {
   surface?: OffscreenCanvas
   mixing?: VideoMixingSurface
 }
-interface VideoStage {
+interface VideoPreparation {
+  abort: AbortController
+  deadline: ReturnType<PausableTimeouts['deadline']>
+  phase: 'pending' | 'pause' | 'selection' | 'load' | 'range' | 'seek' | 'presentation'
+  expireOpening?: () => void
+  timedOut?: Error
+}
+interface VideoStage extends VideoPreparation {
   id: number
   epoch: number
   windowId: number
   source: VideoEncodedSource
-  abort: AbortController
   previous?: Movie
   pauseSeconds?: number
   movie?: Movie
@@ -1672,7 +1679,43 @@ export class WebVideoHost {
     this.mixingBytes -= surface.bytes
     releaseVideoMixingSurface(surface)
   }
+  /** A set request has a single 20s port timeout. All private work must
+   * fit inside the host's shorter deadline, including old-clock settlement,
+   * an encoded Blob read and a last compositor turn after the seek. */
+  private preparation(change: boolean): VideoPreparation {
+    const work: VideoPreparation = {
+      abort: new AbortController(),
+      phase: change ? 'pending' : 'selection',
+      deadline: this.timeouts.deadline(15000, () => {
+        if (work.abort.signal.aborted) return
+        // Preserve the first-frame diagnostics and opening-clock error.
+        if (work.expireOpening) return work.expireOpening()
+        const message = !change ? 'Video open timed out' : work.phase === 'pending'
+          ? 'Video settings timed out waiting for the previous operation'
+          : 'Selected track could not present the current video position in time'
+        work.timedOut = new Error(message + ' (' + work.phase + ')')
+        work.abort.abort(work.timedOut)
+      }),
+    }
+    return work
+  }
+  private async selectVariant(stage: VideoStage, index: number, timeline: VideoTimeline, mime: string): Promise<void> {
+    stage.phase = 'selection'
+    const signal = stage.abort.signal
+    // The selector retains its source until the last underlying read settles.
+    // Attach the release path before racing cancellation, including the gap
+    // between URL creation and this promise's continuation.
+    const selection = this.encoded.select(stage.source, index, timeline, mime, () => this.stageCurrent(stage),
+      stage.previous?.variant.fragments?.original).then(variant => {
+        if (stage.disposed || signal.aborted) variant.release()
+        else stage.variant = variant
+      })
+    await waitForVideo(selection, signal)
+    this.stageCurrent(stage)
+  }
   private stageCurrent(stage: VideoStage): void {
+    stage.deadline.check()
+    if (stage.timedOut) throw stage.timedOut
     if (this.closed || stage.disposed || stage.abort.signal.aborted || this.stages.get(stage.id) !== stage ||
         this.retiredWindows.has(stage.windowId) || (stage.previous &&
           (this.movies.get(stage.id) !== stage.previous || stage.previous.epoch !== stage.epoch)))
@@ -1681,10 +1724,11 @@ export class WebVideoHost {
   private retireStage(stage: VideoStage): void {
     if (stage.disposed) return
     stage.disposed = true
+    stage.deadline.cancel()
     if (this.stages.get(stage.id) === stage) this.stages.delete(stage.id)
     if (stage.previous?.switching === stage) stage.previous.switching = undefined
     const errors: unknown[] = []
-    for (const release of [() => stage.abort.abort(), () => {
+    for (const release of [() => stage.abort.abort(new Error('Video operation cancelled')), () => {
       if (stage.movie) this.disposeMovie(stage.movie)
       else {
         try { stage.variant?.release() } finally { stage.source.release() }
@@ -1871,7 +1915,8 @@ export class WebVideoHost {
     // A replacement shares the first decoder's deadline. A timeout, decode
     // failure or denied autoplay never gives it another 15 seconds.
     let skippedRestore: boolean, expired = false, restoring = false
-    const cancelTimeout = this.timeouts.start(15000, () => {
+    stage.phase = 'load'
+    stage.expireOpening = () => {
       expired = true
       if (opening.expire) opening.expire()
       else {
@@ -1880,7 +1925,7 @@ export class WebVideoHost {
         restoring = true
         stage.abort.abort()
       }
-    })
+    }
     try {
       for (;;) {
         try {
@@ -1909,7 +1954,7 @@ export class WebVideoHost {
           this.stageCurrent(stage)
         }
       }
-    } finally { cancelTimeout() }
+    } finally { stage.expireOpening = undefined }
     if (!movie.element.videoWidth || movie.element.videoWidth > 4096 || movie.element.videoHeight > 4096 ||
         !Number.isFinite(movie.element.duration)) throw new Error('Invalid video dimensions or duration')
     if (movie.settings.mode === 2 && !movie.mixerMetadata)
@@ -1942,15 +1987,13 @@ export class WebVideoHost {
             : ''
     const timeline = command.timeline && selectVideoTimeline(command.timeline, command.settings.enabledVideoStream),
       source = this.encoded.source(command.bytes, takeRelease, selectionMetadata),
-      stage: VideoStage = { id: command.id, epoch: command.epoch, windowId, source, abort: new AbortController(), disposed: false },
+      stage: VideoStage = Object.assign(this.preparation(false),
+        { id: command.id, epoch: command.epoch, windowId, source, disposed: false }),
       selected = Math.max(0, command.settings.enabledAudioStream)
-    this.stages.set(stage.id, stage)
     try {
-      const variant = timeline && needsMp4Preparation(timeline)
-        ? await this.encoded.select(source, selected, timeline, mime, () => this.stageCurrent(stage))
-        : this.encoded.original(source, mime)
-      if (stage.disposed) { variant.release(); throw new Error('Video operation cancelled') }
-      stage.variant = variant
+      this.stages.set(stage.id, stage)
+      if (timeline && needsMp4Preparation(timeline)) await this.selectVariant(stage, selected, timeline, mime)
+      else stage.variant = this.encoded.original(source, mime)
       this.stageCurrent(stage)
       const movie = this.createMovie(stage, command.epoch, command.settings, timeline, mime, selected)
       movie.converted = command.converted === true
@@ -1968,14 +2011,15 @@ export class WebVideoHost {
       this.current(movie)
       this.applySettings(movie, command.settings)
       this.bindMovie(movie)
+      this.stageCurrent(stage)
       this.stages.delete(stage.id)
       return { snapshot: this.snapshot(movie), events: [] }
     } catch (error) {
       if (this.movies.get(stage.id) === stage.movie) this.movies.delete(stage.id)
       try { this.retireStage(stage) } catch {}
       try { this.layout() } catch {}
-      throw error
-    }
+      throw stage.timedOut ?? error
+    } finally { stage.deadline.cancel() }
   }
   private finishPresentationBatch(stage: VideoStage): Promise<void> {
     // A video callback can resume the entire promise chain between two
@@ -1996,7 +2040,7 @@ export class WebVideoHost {
       else signal.addEventListener('abort', cancel, { once: true })
     })
   }
-  private async settings(movie: Movie, settings: VideoSettings): Promise<Movie> {
+  private async settings(movie: Movie, settings: VideoSettings, pending?: VideoPreparation): Promise<Movie> {
     const index = settings.enabledAudioStream < 0 ? movie.lastSelectedIndex : settings.enabledAudioStream,
       videoChanged = settings.enabledVideoStream !== movie.settings.enabledVideoStream
     if (!videoChanged && index === movie.lastSelectedIndex) {
@@ -2007,13 +2051,17 @@ export class WebVideoHost {
         (movie.timeline.audioStreams > 0 && index >= movie.timeline.audioStreams))
       throw new Error('Invalid video audio stream')
     const timeline = selectVideoTimeline(movie.timeline, settings.enabledVideoStream)
-    const stage: VideoStage = { id: movie.id, epoch: movie.epoch, windowId: movie.windowId, previous: movie,
-      source: movie.source.retain(), abort: new AbortController(), disposed: false }
-    this.stages.set(movie.id, stage)
+    // The timer closes over this same object, including time already spent
+    // waiting for a previous pause, rewind or private decoder to settle.
+    const stage: VideoStage = Object.assign(pending ?? this.preparation(true), {
+      id: movie.id, epoch: movie.epoch, windowId: movie.windowId, previous: movie,
+      source: movie.source.retain(), disposed: false,
+    })
+    stage.phase = 'pause'
     movie.switching = stage
     let committed = false, candidate: Movie | undefined, retained: Pixels | undefined, reserved = 0
-    let cancelRangeDeadline: (() => void) | undefined, rangeDeadlineExpired = false
     try {
+      this.stages.set(stage.id, stage)
       // Switching is deliberately not gapless. Freeze the authoritative media
       // clock before preparing the candidate, so no period/loop/ended boundary
       // or old-epoch layer frame is consumed during the asynchronous handoff.
@@ -2041,11 +2089,7 @@ export class WebVideoHost {
         retained = this.decodedPixels(movie, true)
         if (!retained.data.some(value => value !== 0)) throw new Error('No readable paused picture for language change')
       }
-      const variant = await this.encoded.select(stage.source, index, timeline, movie.mime,
-        () => this.stageCurrent(stage), movie.variant.fragments?.original)
-      if (stage.disposed) { variant.release(); throw new Error('Video operation cancelled') }
-      stage.variant = variant
-      this.stageCurrent(stage)
+      await this.selectVariant(stage, index, timeline, movie.mime)
       candidate = this.createMovie(stage, stage.epoch, settings, timeline, movie.mime, index)
       this.park(candidate, true)
       const skippedRestore = await this.loadMovie(candidate, clockSeconds)
@@ -2069,15 +2113,13 @@ export class WebVideoHost {
         // Firefox can expose only the first fragment at loadeddata. Wait for
         // the candidate's index before arming the frame callback for the seek.
         // Index updates may also occur after the last network progress event.
-        cancelRangeDeadline = this.timeouts.start(15000, () => {
-          rangeDeadlineExpired = true
-          stage.abort.abort()
-        })
+        stage.phase = 'range'
         await this.wait(candidate, 'progress', canSeek, undefined, 100)
         this.stageCurrent(stage)
       }
       // The new language keeps zero gain until its clock and image have
       // survived the entire handoff, including any private playback.
+      stage.phase = 'seek'
       this.applySettings(candidate, settings, true)
       const targetFrame = videoFrameAt(timeline, position),
         presentedFrame = candidate.presentedTime === undefined ? undefined : videoReportedFrameAt(timeline, candidate.presentedTime)
@@ -2126,8 +2168,7 @@ export class WebVideoHost {
         if (opening !== 'retained') await this.seekSelectedFrame(candidate, stage, clockSeconds, false)
       }
       this.stageCurrent(stage)
-      cancelRangeDeadline?.()
-      cancelRangeDeadline = undefined
+      stage.phase = 'presentation'
       await this.finishPresentationBatch(stage)
       this.stageCurrent(stage)
       // Neither callback delivery nor an old seek completion authorizes a
@@ -2137,6 +2178,7 @@ export class WebVideoHost {
         throw new Error('Selected track lost the frozen video clock before commit')
       if (!this.fragmentIndexReady(candidate)) throw new Error('Selected track lost its complete fragment index')
       if (retained) this.verifyRetainedFrame(candidate, retained)
+      this.stageCurrent(stage)
       this.applyAudio(candidate)
       candidate.period = new VideoPeriod(movie.period.frame, movie.period.past)
       candidate.blocked = movie.blocked
@@ -2180,11 +2222,9 @@ export class WebVideoHost {
           if (movie.status === 'play') this.play(movie)
         }
       }
-      if (rangeDeadlineExpired)
-        throw new Error('Selected track could not present the current video position in time', { cause: error })
-      throw error
+      throw stage.timedOut ?? error
     } finally {
-      cancelRangeDeadline?.()
+      stage.deadline.cancel()
       retained = undefined
       this.retainedFrameBytes -= reserved
     }
@@ -2242,7 +2282,18 @@ export class WebVideoHost {
       }
       return { events: [] }
     }
-    let movie = this.get(command.id)
+    const movie = this.get(command.id)
+    if (command.op !== 'set' || !(movie.loopRestart || movie.privateDecoder || movie.playbackPause.pending))
+      return this.movieCommand(movie, command)
+    const work = this.preparation(true)
+    try { return await this.movieCommand(movie, command, work) }
+    finally { work.deadline.cancel() }
+  }
+  private async movieCommand(movie: Movie, command: Exclude<Extract<VideoCommand, { id: number }>,
+    { op: 'open' | 'frameDone' }>, work?: VideoPreparation): Promise<VideoResult> {
+    // Only the waiter is withdrawn. The committed decoder still owns its
+    // pending pause event, including any correction of its reported clock.
+    const join = (pending: Promise<unknown>) => work ? waitForVideo(pending, work.abort.signal) : pending
     const events: VideoEvent[] = []
     if (command.epoch < movie.epoch) throw new Error('Video operation was superseded')
     if (movie.loopRestart) {
@@ -2253,7 +2304,7 @@ export class WebVideoHost {
         movie.epoch = command.epoch
         movie.status = command.op
       }
-      await movie.loopRestart
+      await join(movie.loopRestart)
       this.current(movie)
       if (command.epoch < movie.epoch) throw new Error('Video operation was superseded')
     }
@@ -2263,7 +2314,7 @@ export class WebVideoHost {
     if (movie.privateDecoder && command.op !== 'inspect' && command.op !== 'mixing') {
       const replay = movie.privateDecoder
       replay.cancel()
-      await replay.result.catch(() => {})
+      await join(replay.result.catch(() => {}))
       this.current(movie)
       if (command.epoch < movie.epoch) throw new Error('Video operation was superseded')
     }
@@ -2282,10 +2333,12 @@ export class WebVideoHost {
       // visibility change could restart playback. The command joins the
       // existing wait below. Two script commands still reply in order.
       if (movie.status === 'play' && (command.op === 'pause' || command.op === 'stop')) break
-      await pending
+      await join(pending)
       this.current(movie)
       if (command.epoch < movie.epoch) throw new Error('Video operation was superseded')
     }
+    work?.deadline.check()
+    if (work?.timedOut) throw work.timedOut
     const waitingForTail = !!movie.cancelTailWait
     if (movie.epoch !== command.epoch) {
       movie.refresh.cancel()
@@ -2294,7 +2347,7 @@ export class WebVideoHost {
     movie.epoch = command.epoch
     if (command.op === 'set') {
       const previous = movie
-      movie = await this.settings(movie, command.settings)
+      movie = await this.settings(movie, command.settings, work)
       if (movie !== previous && (movie.settings.mode === 1 || movie.settings.mode === 2)) events.push(this.frame(movie))
     }
     else if (command.op === 'periodTake') {

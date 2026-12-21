@@ -2,7 +2,7 @@ import { expect, firefox, type TestInfo } from '@playwright/test'
 import { execFile, spawn, type ChildProcess } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
 import { once } from 'node:events'
-import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdtemp, realpath, rm, writeFile } from 'node:fs/promises'
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
@@ -96,8 +96,9 @@ async function packet(request: IncomingMessage) {
   return JSON.parse(Buffer.concat(blocks).toString('utf8'))
 }
 
-/** Firefox's Juggler and Playwright's WebKit connection keep top-level
- * pages active. Run the same release, game and capture tap without either. */
+/** Even when launched without a debugging connection the Playwright
+ * Firefox build can keep both top-level documents focused and visible.
+ * Use the runner's regular Firefox for this native tab scenario only. */
 export async function runNativeWaveTabs(info: TestInfo, project: string, backend: string, binary: boolean, baseURL: string) {
   info.setTimeout(120000)
   const linux = project === 'firefox' && process.platform === 'linux'
@@ -113,6 +114,7 @@ export async function runNativeWaveTabs(info: TestInfo, project: string, backend
     observations: Awaited<ReturnType<typeof checkCapture>>[] = [], actions: unknown[] = []
   let origin: string, child: ChildProcess | undefined, exit: Promise<unknown> | undefined,
     stderr = '', report: WaveTabReport | undefined, last: WaveTabReport | undefined
+  let systemFirefox: { executable: string; version: string } | undefined
   let finish!: (value: WaveTabReport) => void, fail!: (error: unknown) => void
   const done = new Promise<WaveTabReport>((resolve, reject) => { finish = resolve; fail = reject })
   const serve = async (request: IncomingMessage, response: ServerResponse) => {
@@ -176,6 +178,12 @@ export async function runNativeWaveTabs(info: TestInfo, project: string, backend
   let timer: ReturnType<typeof setTimeout> | undefined
   try {
     if (linux) {
+      const executable = await realpath('/usr/bin/firefox')
+      if (executable === await realpath(firefox.executablePath()))
+        throw new Error('Native tab test requires the hosted system Firefox')
+      const version = (await execute(executable, ['--version'], { timeout: 10000 })).stdout.trim()
+      systemFirefox = { executable, version }
+      if (!/Firefox\s+\d+/.test(version)) throw new Error('Unrecognized system Firefox: ' + version)
       await writeFile(join(profile, 'user.js'), [
         'user_pref("browser.shell.checkDefaultBrowser", false);',
         'user_pref("browser.startup.homepage_override.mstone", "ignore");',
@@ -194,8 +202,8 @@ export async function runNativeWaveTabs(info: TestInfo, project: string, backend
     if (!address || typeof address === 'string') throw new Error('Missing tab server address')
     origin = 'http://127.0.0.1:' + address.port
     const url = origin + '/?backend=' + backend + '#' + token
-    child = linux
-      ? spawn(firefox.executablePath(), ['-no-remote', '-profile', profile, '-width', '1280', '-height', '960', url],
+    child = systemFirefox
+      ? spawn(systemFirefox.executable, ['-no-remote', '-profile', profile, '-width', '1280', '-height', '960', url],
         { stdio: ['ignore', 'ignore', 'pipe'], env: { ...process.env, MOZ_ENABLE_WAYLAND: '0' } })
       : spawn(nativeApp, [url], { stdio: ['ignore', 'ignore', 'pipe'] })
     child.stderr?.on('data', chunk => { stderr = (stderr + chunk).slice(-12000) })
@@ -233,13 +241,13 @@ export async function runNativeWaveTabs(info: TestInfo, project: string, backend
     await rm(profile, { recursive: true, force: true, maxRetries: 3 })
     const evidence = JSON.stringify({
       commit: process.env.GITHUB_SHA, run: process.env.GITHUB_RUN_ID, attempt: process.env.GITHUB_RUN_ATTEMPT,
-      connection: linux ? 'firefox-xvfb-no-juggler' : 'macos-webkit-tab-view', backend, binary,
+      connection: linux ? 'system-firefox-xvfb' : 'macos-webkit-tab-view', systemFirefox, backend, binary,
       observations, report, last, actions, stderr,
     })
     await info.attach('wave-focus-observations', { contentType: 'application/json', body: evidence })
     if (process.env.KRKR_REQUIRE_NATIVE_JSPI === '1')
       await writeFile('out/ci/wave-tabs-' + backend + '-' + (binary ? 'bytecode' : 'source') + '.json', evidence)
-    console.log('Wave tab transitions', JSON.stringify({ backend, binary, workerJspi: report?.workerJspi,
+    console.log('Wave tab transitions', JSON.stringify({ backend, binary, systemFirefox, workerJspi: report?.workerJspi,
       actualBackend: report?.actualBackend, stages: report?.stages, errors: report?.errors, switches: report?.switches }))
   }
 }
