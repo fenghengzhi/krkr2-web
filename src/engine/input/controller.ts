@@ -853,12 +853,18 @@ export class InputController {
     }
     if (packet.type === 'cancel' || packet.type === 'deactivate') {
       this.release()
-      this.lastMousePrimary = { x: -1, y: -1 }
-      this.lastWindowMouseMove = undefined
       for (const id of this.touchCapture.keys()) this.releaseOwners(`touch:${id}`)
       this.touchCapture.clear()
-      yield* this.leaveHover()
-      if (packet.type === 'deactivate') yield { target: 0, method: 'onDeactivate', args: [] }
+      if (packet.type === 'deactivate') {
+        // FormDeactivate releases capture. Only CMMouseLeave sends
+        // MouseOutOfWindow. A stationary script cursor can still change
+        // shape and hint while another control has keyboard focus.
+        yield { target: 0, method: 'onDeactivate', args: [] }
+      } else {
+        this.lastMousePrimary = { x: -1, y: -1 }
+        this.lastWindowMouseMove = undefined
+        yield* this.leaveHover()
+      }
       return
     }
     if (!this.window().visible) return

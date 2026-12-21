@@ -27,24 +27,52 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
       await attachPhaseCapture(info, `branch-paused-${serial}`, silence, { before })
       for (const plane of silence.channels) expect(plane).toEqual(Array(plane.length).fill(0))
       expect((await nativePhasePosition(page, voiceId)).snapshot.position).toBe(before.snapshot.position)
-    }, hear = async (serial: number, x: number, middle: boolean, scripted = false, y = 30, flag = 1, futureNext = true) => {
-      await beginPhaseCapture(page, 2); await click(x, y)
+    }, fullQueue = async (serial: number) => {
+      // 4 startup + 8 background units of 1000 frames at 8 kHz contain
+      // exactly 15 phrases. A real click can take more than one unit.
+      if (voiceId === undefined) throw new Error('Missing the preceding branch voice')
+      await expectPhaseVoiceClosed(page, voiceId)
+      const queued = (await nativePhasePosition(page)).snapshot
+      expect(queued.id).not.toBe(voiceId)
+      voiceId = queued.id
+      await expect.poll(async () => {
+        const { snapshot } = await nativePhasePosition(page, queued.id)
+        return [snapshot.status, snapshot.paused, snapshot.position, ...snapshot.flags.slice(0, 2)]
+      }, { timeout: 10000 }).toEqual(['play', true, 0, 1, 15])
+      await beginPhaseCapture(page, .125)
+      const held = await endPhaseCapture(page)
+      await attachPhaseCapture(info, `branch-${serial}-queued`, held, { queued })
+      expect(held.channels).toHaveLength(2)
+      for (const plane of held.channels) {
+        expect(plane).toHaveLength(Math.ceil(held.sampleRate * .125))
+        expect(plane.findIndex(sample => sample !== 0)).toBe(-1)
+      }
+      expect(held.events.filter(({ message }) => message.type === 'event' &&
+        (message.event.type === 'label' || message.event.type === 'ended') && message.event.id === queued.id)).toEqual([])
+      await evaluate(page, '[branchMusic.samplePosition,branchMusic.journal.count,branchMusic.flags[1]].join("|")', '0|0|15')
+    }, hear = async (serial: number, x: number, middle: boolean, scripted = false, y = 30, flag = 1) => {
+      const late = serial === 6 || serial === 8
+      await beginPhaseCapture(page, late ? 3 : 2); await click(x, y)
       await expect(page.getByText(`branch-choice:${serial}:${middle ? 'middle' : 'next'}`, { exact: true })).toBeVisible()
       const output = await endPhaseCapture(page)
       const windows: [number, number, number][] = [[.012, .042, 400], [.062, .092, middle ? 800 : 1200],
         [.162, .192, scripted ? 800 : 1200]]
-      if (scripted) windows.push([.562, .592, futureNext ? 1200 : 800])
-      await attachPhaseCapture(info, `branch-${serial}-actual-music`, output, { middle, scripted, flag, futureNext, sourceRate: 8000, windows })
+      const phrases = scripted ? Array.from({ length: late ? 16 : 6 }, (_, index) =>
+        index < 5 || (index >= 15 && flag === 0) ? 'middle' : 'next') : []
+      for (let index = 2; index < phrases.length; index++)
+        windows.push([index / 10 + .062, index / 10 + .092, phrases[index] === 'middle' ? 800 : 1200])
+      await attachPhaseCapture(info, `branch-${serial}-actual-music`, output, { middle, scripted, flag, phrases, sourceRate: 8000, windows })
       const labels = output.events.flatMap(({ message }) =>
         message.type === 'event' && message.event.type === 'label' &&
           (message.event.label === 'middle' || message.event.label === 'next') ? [message.event] : [])
       expect(labels[0]?.label).toBe(middle ? 'middle' : 'next')
+      if (scripted) expect(labels.slice(0, phrases.length).map(event => event.label)).toEqual(phrases)
       const playing = labels[0]!.id
       expect([...new Set(labels.map(event => event.id))]).toEqual([playing])
       if (voiceId !== undefined) {
-        // These game buttons invalidate the old object and construct a new
-        // one. Stop/Play and ordinary paused seeks keep the original id.
-        if ([3, 6, 8, 9].includes(serial)) {
+        // The long pauses above already checked replacement before
+        // listening. A seek or Stop/Play on that voice keeps its id.
+        if ([3, 9].includes(serial)) {
           expect(playing).not.toBe(voiceId)
           await expectPhaseVoiceClosed(page, voiceId)
         } else expect(playing).toBe(voiceId)
@@ -54,7 +82,7 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
       expect(output.channels).toHaveLength(2)
       const left = output.channels[0]!, right = output.channels[1]!, first = left.findIndex((sample) => Math.abs(sample) > .002)
       expect(first).toBeGreaterThanOrEqual(0)
-      expect(left.length - first).toBeGreaterThan(output.sampleRate * (scripted ? .6 : .3))
+      expect(left.length - first).toBeGreaterThan(output.sampleRate * (scripted ? phrases.length / 10 : .3))
       let zeros = 0, longest = 0
       for (let frame = first; frame < left.length; frame++) {
         if (!Number.isFinite(left[frame]!) || !Number.isFinite(right[frame]!) || right[frame] !== -left[frame]! / 2)
@@ -78,8 +106,7 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
       }
       await evaluate(page, '[branchMusic.first,branchMusic.flags[0],branchMusic.status].join("|")', `${middle ? 'middle' : 'next'}|${flag}|play`)
       if (scripted) await evaluate(page,
-        '[branchMusic.journal[0],branchMusic.journal[1],branchMusic.journal[2],branchMusic.journal[3],branchMusic.journal[4],branchMusic.journal[5]].join(",")',
-        `middle,middle,middle,middle,middle,${futureNext ? 'next' : 'middle'}`)
+        '[' + phrases.map((_, i) => `branchMusic.journal[${i}]`).join(',') + '].join(",")', phrases.join(','))
     }
     try {
       await page.locator('#files').setInputFiles([
@@ -105,14 +132,15 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
       await evaluate(page, '[branchMusic.flags[0],branchMusic.samplePosition,branchMusic.journal.count].join("|")', '1|0|0')
       await hear(3, 30, true, true); await pause(3)
       await hear(4, 180, false, false, 165); await pause(4)
-      // Keep both original paused-seek buttons. Start a known paused queue
-      // through the game's existing scripted control, then choose each flag:
-      // neither button may discard its five already-decoded middle phrases.
+      // Both paused-seek buttons must retain the five startup phrases and
+      // all ten queued with flag 1. Only phrase sixteen uses the new flag.
       await click(120, 105)
       await expect(page.getByText('branch-scripted-ready:5', { exact: true })).toBeVisible()
-      await hear(6, 150, true, true, 30, 0, false); await pause(6)
+      await fullQueue(5)
+      await hear(6, 150, true, true, 30, 0); await pause(6)
       await click(120, 105)
       await expect(page.getByText('branch-scripted-ready:7', { exact: true })).toBeVisible()
+      await fullQueue(7)
       await hear(8, 210, true, true); await pause(8)
       await click(30, 135)
       await expect(page.getByText('branch-quiet-ready:8', { exact: true })).toBeVisible()

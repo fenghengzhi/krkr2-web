@@ -1,5 +1,7 @@
 # 当前实现范围
 
+第 338 批在失焦时保留悬停位置并释放捕获。无滤镜的条件 Wave 在平滑跳转时保留已排队的声音，补读渐变两侧。原版计数与实际回调顺序待核对。[338 兼容范围](../decisions/338-stationary-cursors-and-smooth-choices.md)
+
 第 337 批由 TJS 虚拟机创建 KAG 内部字典和数组，保留游戏自定义的全局类。内置接口出错时定位到游戏调用处。计时器动作释放顺序待 Windows 原版确认。[337 兼容范围](../decisions/337-kag-containers-and-game-diagnostics.md)
 
 第 336 批由引擎计算字体旋转分量。支持原生矩形的内核保留独立的字形边界对象，旧内核仍走脚本实现。插件指针接口未开放。待托管验证。[336 兼容范围](../decisions/336-font-measurement-and-native-rectangles.md)

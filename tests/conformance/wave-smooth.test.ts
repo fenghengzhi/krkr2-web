@@ -7,6 +7,9 @@ import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { resolve } from 'node:path'
 import { integerCrossfade, fillWaveCrossfade } from '../../src/engine/media/wave-crossfade.ts'
 import { AudioMixer } from '../../src/engine/media/mixer.ts'
+import { FilteredWaveSource } from '../../src/engine/media/filtered-wave-source.ts'
+import { WaveSegmentQueue } from '../../src/engine/media/audio-segments.ts'
+import { newAudioFilterBudget } from '../../src/engine/media/audio-filter-chain.ts'
 import { defaultSoundSettings, type PcmAsset, type StreamingPcmAsset } from '../../src/engine/ports/audio.ts'
 import { streamPageFrames } from '../../src/engine/media/stream-pcm.ts'
 import { decodeWav } from '../../src/formats/audio/wav.ts'
@@ -73,6 +76,61 @@ test('ordinary unfiltered Wave playback uses two ramps, target-link clipping and
     assert.equal(events.filter((event) => event.type === 'error').length, 0)
     mixer.command({ op: 'shutdown' }); assert.equal(mixer.inspect().voices, 0)
   }
+})
+
+test('a stalled conditional ramp keeps its two reads through a flag write, while an explicit seek abandons the ramp', () => {
+  const files = waveSmoothFiles(), asset = decodeWav(files['crossing.wav']!)!
+  asset.loops = parseSliBytes(files['crossing.wav.sli']!)
+  for (const seek of [false, true]) {
+    let ready = false
+    const flags = Array<number>(16).fill(0), segments = new WaveSegmentQueue(), out = new Float32Array(12),
+      budget = newAudioFilterBudget(128), ranges: number[][] = [],
+      source = new FilteredWaveSource(asset, 125, flags, () => false, () => budget, {
+        ready(position, frames) { ranges.push([position, frames]); return position !== 0 || ready },
+        sample(channel, position) { assert(ready); return asset.data[channel]![position]! },
+      }, true)
+    assert.equal(source.read([out], 12, segments), 0)
+    assert.deepEqual(ranges, [[125, 32], [0, 32]])
+    flags[0] = 1
+    assert.equal(source.read([out], 12, segments), 0)
+    assert.equal(source.position, 125)
+    assert.equal(segments.length, 0)
+    assert.equal(flags[1], 0)
+    if (seek) source.setPosition(125)
+    ready = true
+    assert.equal(source.read([out], 12, segments), 12)
+    assert.deepEqual([...out], seek ? Array(12).fill(.5) : smoothSamples([...smoothBefore, ...smoothAfter.slice(0, 4)]))
+    assert.equal(source.position, 137, 'The flag is rechecked at the actual jump')
+    assert.equal(source.nextReadPosition, seek ? 137 : 32, 'The decoder already read the target side of a prepared ramp')
+    assert.equal(flags[1], 1)
+    const labels: [string, number][] = []
+    segments.emitThrough(12, false, row => labels.push([row.name, row.offset]))
+    assert.deepEqual(labels, [[':[1]++', 0], ['hill', 8]])
+  }
+})
+
+test('a conditional smooth seek accounts for a second ramp workspace until commit or cancellation', () => {
+  const mixer = new AudioMixer(48000), asset: StreamingPcmAsset = { kind: 'stream', streamId: 1,
+    sampleRate: 384000, sampleCount: 1_000_000, channels: 8, bits: 16, initial: [],
+    loops: { links: [{ from: 125000, to: 65536, smooth: true, condition: 'eq', variable: 0, reference: 0 }], labels: [] } }
+  const load = (id: number) => mixer.command({ op: 'load', id, asset, kind: 'wave', settings: defaultSoundSettings() }),
+    seek = { op: 'seekSource', id: 1, streamId: 1, position: 123, preparation: 1 } as const
+  try {
+    // Nine voices plus one extra queue fit. The candidate's 614400-byte
+    // ramp would exceed 64 MiB even before the stream delivers any PCM.
+    for (let id = 1; id <= 9; id++) load(id)
+    mixer.command({ op: 'play', id: 1 })
+    const before = mixer.snapshot(1)
+    assert.throws(() => mixer.command({ ...seek, restart: true }), /Audio filter session budget exceeded/)
+    assert.deepEqual(mixer.snapshot(1), before)
+    mixer.command({ op: 'close', id: 9 })
+    assert.equal(mixer.command({ ...seek, restart: true }).sourceReady, false)
+    assert.throws(() => load(9), /Audio filter session budget exceeded/)
+    mixer.command({ ...seek, cancel: true })
+    load(9)
+    assert.equal(mixer.inspect().voices, 9)
+  } finally { mixer.command({ op: 'shutdown' }) }
+  assert.deepEqual(mixer.inspectStreams(), { voices: 0, bytes: 0, pending: 0, reservedBytes: 0 })
 })
 
 test('declared float PCM and old untagged assets preserve their distinct ramp arithmetic', () => {

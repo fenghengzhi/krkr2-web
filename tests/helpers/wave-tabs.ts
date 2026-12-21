@@ -98,7 +98,10 @@ async function checkCapture(info: TestInfo, index: number, capture: WaveTabCaptu
     expect(after!.position).toBe(before.position)
     expect(after!.paused).toBe(true)
     expect(output.channels).toHaveLength(2)
-    for (const plane of output.channels) expect(plane).toEqual(Array(Math.ceil(output.sampleRate * .1)).fill(0))
+    for (const plane of output.channels) {
+      expect(plane).toHaveLength(Math.ceil(output.sampleRate * 1.25))
+      expect(plane.findIndex(sample => sample !== 0)).toBe(-1)
+    }
     return { stage, before, after }
   }
   return { stage, before, after, ...checkWaveRecording(output, before, after!, background) }
@@ -246,6 +249,8 @@ export async function runNativeWaveTabs(info: TestInfo, project: string, backend
     expect(report.stages).toEqual(stages)
     expect(observations.map(row => row.stage)).toEqual(stages)
     expect(report.switches).toHaveLength(4)
+    expect(report.gameClicks.map(({ type, trusted, detail, button }) => [type, trusted, detail, button]))
+      .toEqual(Array.from({ length: 3 }, () => [['mousedown', true, 1, 0], ['mouseup', true, 1, 0]]).flat())
     expect(report.sessionCount).toBeGreaterThan(0)
     expect(report.dropped).toBe(0)
   } finally {

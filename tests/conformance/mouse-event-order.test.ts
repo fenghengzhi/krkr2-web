@@ -213,6 +213,38 @@ function resumeEvents(){System.eventDisabled=false;}
     } finally { await f.stop() }
   })
 
+  test(`${mode}: keyboard deactivation drops capture but keeps the last Layer position for a stationary menu`, async () => {
+    const f = await fixture(binary, String.raw`
+win.onDeactivate=function(){global.trace.add("inactive");};
+function swap(){a.left=100;b.left=0;}
+`)
+    try {
+      const windowId = f.windowId
+      await f.session.input({ type: 'activate', windowId })
+      await f.mouse('move', 6, 7)
+      await f.mouse('down', 105, 5)
+      await f.run('reset')
+      await f.session.input({ type: 'deactivate', windowId })
+      await f.beat(1050)
+      // The down captured B without a new move. A is still under the
+      // last delivered point and there was no synthetic leave or entry.
+      assert.deepEqual(await f.trace(true), ['inactive', 'a:hit:6,7'])
+      await f.run('reset')
+      await f.run('swap')
+      await f.beat(2100)
+      assert.deepEqual(await f.trace(true), [
+        'b:hit:6,7', 'a:leave', 'b:hit:6,7', 'b:enter', 'b:hit:6,7',
+      ])
+      assert.deepEqual(f.view(), { cursor: -4, hint: 'B' })
+      await f.run('reset')
+      await f.session.input({ type: 'leave', windowId })
+      await f.session.input({ type: 'activate', windowId })
+      await f.beat(3150)
+      assert.deepEqual(await f.trace(true), ['window:leave', 'b:leave'])
+      assert.deepEqual(f.view(), { cursor: 0, hint: '' })
+    } finally { await f.stop() }
+  })
+
   for (const reason of ['leave', 'cancel', 'pause'] as const)
     test(`${mode}: a retired mouse sample cannot re-enter the menu on a later watch beat after ${reason}`, async () => {
       const f = await fixture(binary)

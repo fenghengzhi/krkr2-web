@@ -2,17 +2,21 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { HeadlessAudioBackend } from '../../src/backends/audio/headless.ts'
 import { AudioClock, settleAudioPages } from '../helpers/audio.ts'
-import { headless } from '../helpers/headless.ts'
+import { createHeadlessRuntime, headless, loadHeadlessRuntime } from '../helpers/headless.ts'
 import { conditionalFiles, conditionalSource } from '../helpers/wave-conditional-unit.ts'
 
+const variant = process.env.KRKR_WAVE_VARIANT ?? 'asyncify'
+if (variant !== 'asyncify' && variant !== 'jspi') throw new Error('Unexpected Wave test runtime')
+const createRuntime = variant === 'jspi' ? await loadHeadlessRuntime(variant) : createHeadlessRuntime
+
 for (const binary of [false, true])
-  test(`${binary ? 'bytecode' : 'source'}: a real streamed conditional BGM plays the native first phrase and restarts its branch after flag/seek controls`, { timeout: 60000 }, async () => {
+  test(`${variant}/${binary ? 'bytecode' : 'source'}: a real streamed conditional BGM plays the native first phrase and restarts its branch after flag/seek controls`, { timeout: 60000 }, async () => {
     const clock = new AudioClock(), output: number[][] = [[], []], failures: unknown[] = [],
       audio = new HeadlessAudioBackend({ now: () => clock.now, schedule: clock.schedule }, (left, right) => {
         output[0]!.push(...left); output[1]!.push(...right)
       }, 8000), { session } = await headless({ ...conditionalFiles(), 'branch.tjs': conditionalSource,
         'startup.tjs': binary ? 'Scripts.compileStorage("branch.tjs","savedata/branch.cjs",false,true,false);Scripts.execStorage("savedata/branch.cjs");'
-          : 'Scripts.execStorage("branch.tjs");' }, { audio, now: () => clock.now, schedule: clock.schedule }),
+          : 'Scripts.execStorage("branch.tjs");' }, { audio, createRuntime, now: () => clock.now, schedule: clock.schedule }),
       prefix = [...Array(400).fill(.125), ...Array(400).fill(.25), ...Array(400).fill(.125), ...Array(400).fill(.5)],
       next = [...Array(400).fill(.125), ...Array(400).fill(.5), ...Array(400).fill(.125), ...Array(400).fill(.5)],
       take = async (milliseconds: number, expected: number[]) => {
@@ -54,6 +58,20 @@ for (const binary of [false, true])
       assert.equal(await session.evaluate('branchMusic.journal.join(",")'), 'middle,middle,middle,middle,middle')
       await take(100, next.slice(0, 800))
       assert.equal(await session.evaluate('branchMusic.journal.join(",")'), 'middle,middle,middle,middle,middle,next')
+      // Repeat the actual paused-seek button at controlled device times.
+      // The 125 and 250 ms holds end inside a phrase, as in the hosted
+      // Firefox recordings. A seek cannot finish or drop that fragment.
+      for (const wait of [0, 125, 250, 1000]) {
+        await session.evaluate('branchScripted()')
+        if (wait) await take(wait, Array(wait * 8).fill(0))
+        assert.equal(await session.evaluate('[branchMusic.samplePosition,branchMusic.journal.count].join("|")'), '0|0')
+        await session.evaluate('branchRestart(0)')
+        const held = Array.from({ length: wait * 8 }, (_, frame) => frame % 800 < 400 ? .125 : .5)
+        await take(600 + wait, [...Array.from({ length: 5 }, () => oldPhrase).flat(), ...held, ...oldPhrase])
+        const pending = held.filter((_, frame) => frame % 800 === 400).map(() => 'next')
+        assert.equal(await session.evaluate('branchMusic.journal.join(",")'),
+          [...Array(5).fill('middle'), ...pending, 'middle'].join(','), String(wait))
+      }
       await session.evaluate('(branchStopRestart(1),0)'); await take(100, next.slice(0, 800))
       assert.equal(await session.evaluate('branchMusic.journal.join(",")'), 'next')
       await session.evaluate('(branchMusic.stop(),branchMusic.flags[0]=0,branchMusic.play(),0)')

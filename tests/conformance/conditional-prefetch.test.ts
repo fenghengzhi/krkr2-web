@@ -231,6 +231,85 @@ test('a paused seek warms both sides of a distant conditional cut while keeping 
   } finally { mixer.command({ op: 'shutdown' }) }
 })
 
+test('a live conditional Smooth seek waits for four split ramp pages and commits every sample and label once', () => {
+  const cut = 24 * page, to = 40 * page, half = 1200, start = cut - half
+  const { stream, deliver } = music({
+    links: [{ from: cut, to, smooth: true, condition: 'eq', variable: 0, reference: 0 }],
+    labels: [{ position: start + 4, name: 'lead' }, { position: start + 6, name: ':[1]++' },
+      { position: to, name: 'river' }, { position: to + half, name: 'across' }],
+  }, 4)
+  const mixer = new AudioMixer(48000),
+    seek = { op: 'seekSource', id: 1, streamId: 8, position: start, preparation: 9 } as const
+  try {
+    mixer.command({ op: 'load', id: 1, kind: 'wave', settings, asset: stream })
+    assert.equal(mixer.command({ op: 'playSource', id: 1, streamId: 8, restart: true }).sourceReady, true)
+    deliver(mixer, mixer.takeStreamRequests())
+    const before = mixer.snapshot(1)
+    assert.equal(mixer.command({ ...seek, restart: true }).sourceReady, false)
+    const ramp = mixer.takeStreamRequests()
+    assert.deepEqual(ramp.map(row => row.position / page), [23, 24, 39, 40])
+    deliver(mixer, [ramp[0]!, ramp[3]!])
+    assert.equal(mixer.command(seek).sourceReady, false)
+    assert.deepEqual(mixer.takeStreamRequests(), [])
+    deliver(mixer, [ramp[2]!, ramp[1]!])
+    let reply = mixer.command(seek)
+    for (let retry = 0; !reply.sourceReady && retry < 8; retry++) {
+      // Even when the candidate has read its flag, none of its state
+      // belongs to the playing voice until all four units are available.
+      const pending = mixer.takeStreamRequests()
+      assert(pending.length)
+      const wait = hear(mixer, 128)
+      assert(wait.left.every(value => value === 0) && wait.right.every(value => value === 0))
+      assert.deepEqual(wait.events, [])
+      assert.deepEqual(mixer.snapshot(1), before)
+      deliver(mixer, pending)
+      reply = mixer.command(seek)
+    }
+    assert.equal(reply.sourceReady, true)
+    assert.equal(reply.snapshot?.position, start)
+    assert.equal(reply.snapshot?.flags[1], 1)
+    assert.deepEqual(reply.events, [])
+    mixer.command({ op: 'flag', id: 1, index: 0, value: 1 })
+    const heard = hear(mixer, 4 * unit)
+    for (let at = 0; at < heard.left.length; at++) {
+      const blend = Math.min(1, at / (2 * half)), expected =
+        sample(start + at) * (1 - blend) + sample(to - half + at) * blend
+      assert.equal(heard.left[at], Math.fround(expected))
+      assert.equal(heard.right[at], Math.fround(-expected / 2))
+    }
+    assert.deepEqual(heard.events.flatMap(event => event.type === 'label' ? [event.label] : []),
+      ['lead', ':[1]++', 'river', 'across'])
+    assert.equal(mixer.snapshot(1).position, to - half + 4 * unit)
+    assert.equal(mixer.snapshot(1).flags[1], 1)
+  } finally { mixer.command({ op: 'shutdown' }) }
+  assert.deepEqual(mixer.inspectStreams(), { voices: 0, bytes: 0, pending: 0, reservedBytes: 0 })
+})
+
+test('a conditional smooth preview includes both tails without making a speculative target compulsory', () => {
+  const from = 2 * page, to = 9 * page
+  const { stream } = music({ labels: [],
+    links: [{ from, to, smooth: true, condition: 'eq', variable: 0, reference: 0 }] }, 0)
+  for (const rolling of [false, true]) {
+    const cache = new StreamPcm(1, stream), flags = Array<number>(16).fill(0)
+    assert(!cache.fixedRoute)
+    // Even a request ending before the cut can enter its 25 ms ramp.
+    cache.prefetchConditional(from - 8, 1, false, flags, rolling)
+    const requests = cache.takeRequests()
+    assert.deepEqual(requests.map(row => row.position), [page, from, to - page, to].slice(0, rolling ? 3 : 4))
+    for (const request of requests.reverse()) {
+      if (request.position >= to - page) cache.accept(request, undefined, 'unselected ramp unavailable')
+      else cache.accept(request, [new Float32Array(page), new Float32Array(page)])
+    }
+    flags[0] = 1
+    cache.prefetchConditional(from - 8, 16, false, flags, rolling)
+    assert(cache.ready(from - 8, 16))
+    assert.deepEqual(cache.takeRequests(), [])
+    // Selecting the original route for real retries its failed preview.
+    assert(!cache.ready(to - 8, 1208))
+    assert.deepEqual(cache.takeRequests().map(row => row.position), [to - page, to])
+  }
+})
+
 test('dense choices and long previews are bounded and cannot supply fixed-route readiness', () => {
   const { stream } = music({ labels: [], links: Array.from({ length: 1000 }, () =>
     ({ from: page - 1, to: 16 * page, condition: 'eq' as const, variable: 0, reference: 1, smooth: false })) }, 0)

@@ -33,6 +33,7 @@ import { applySliExpression, matchesSliLink } from '../../formats/audio/sli.ts'
 import { waveAudioGains } from './wave-audio.ts'
 import { validateWaveBuffers, wavePausedUnits, wavePrefetchFrames, waveStartupUnits, waveUnitFrames } from './wave-buffers.ts'
 import { convertWaveOutput } from './wave-output.ts'
+import { waveRampFrames } from './wave-crossfade.ts'
 import { waveVisualization } from './wave-visualization.ts'
 import { pcmSpeakerMix, type StereoSpeakerMix } from './wave-speaker-mask.ts'
 import { wavePosition, waveSpatialSource, waveSpatialGains } from './wave-spatial.ts'
@@ -101,12 +102,23 @@ const sequentialSource = (voice: Voice) => !voice.filters?.length && !voice.asse
 const fixedPlayback = (voice: Voice) => !!voice.stream?.fixedRoute && !voice.filters?.length &&
   (voice.kind === 'wave' || (voice.kind === 'cdda' && !voice.asset!.loops.links.length))
 function conditionalDecodeFrames(kind: SoundKind, asset: AudioAsset, filters: readonly PhaseVocoderFilter[]): number | undefined {
-  if (kind !== 'wave' || asset.kind === 'midi' || filters.length || asset.loops.links.some((link) => link.smooth)) return
+  if (kind !== 'wave' || asset.kind === 'midi' || filters.length) return
   // Native Decode selects its next link before rendering each unit, whether
   // flags come from SLI expressions or from the game script. Ordinary flag
   // writes must not replace PCM that StartPlay already queued.
   for (const link of asset.loops.links)
     if (link.condition !== 'no' && link.variable >= 0 && link.variable < 16) return waveUnitFrames(asset.sampleRate)
+}
+// A ramp reads two source ranges before consuming its first sample.
+// Completed ramps cannot overlap in the decoder's output. At most one
+// additional ramp (25 ms per side) can extend past the requested units.
+function rampReads(voice: Voice, frames: number): number {
+  return voice.smoothLinks ? 2 * (frames + 2 * waveRampFrames(voice.asset!.sampleRate)) : 0
+}
+function waveStartupBudget(voice: Voice): AudioFilterBudget {
+  const budget = newAudioFilterBudget(128)
+  budget.sourceFrames += rampReads(voice, waveStartupUnits(voice.settings) * voice.decodeUnitFrames!)
+  return budget
 }
 const lowerBound = <T>(items: T[], position: number, key: (item: T) => number): number => {
   let left = 0,
@@ -292,8 +304,11 @@ export class AudioMixer {
     }
     const smooth = asset.kind !== 'midi' && asset.loops.links.some((link) => link.smooth)
     reserve(asset.channels, next, activeWindows, smooth || conversion || !!decodeUnitFrames, decodeUnitFrames, pausedUnits)
-    if (preparingSeek) bytes += audioFilterChainMemoryBytes(asset.channels, decodeUnitFrames, pausedUnits)
-    if ((next.length || smooth) && asset.kind !== 'midi') bytes += filteredWaveSourceMemoryBytes(asset)
+    const sourceBytes = asset.kind !== 'midi' && (next.length || smooth) ? filteredWaveSourceMemoryBytes(asset) : 0
+    bytes += sourceBytes
+    // A live seek owns independent ramp samples as well as independent
+    // playback blocks until the target can replace the audible queue.
+    if (preparingSeek) bytes += audioFilterChainMemoryBytes(asset.channels, decodeUnitFrames, pausedUnits) + sourceBytes
     for (const voice of this.voices.values()) {
       if (voice.id === id || !voice.asset) continue
       const connected = voice.filters ?? []
@@ -304,10 +319,11 @@ export class AudioMixer {
       const otherSmooth = voice.asset.kind !== 'midi' && voice.asset.loops.links.some((link) => link.smooth)
       reserve(voice.asset.channels, connected, voice.filterChain?.windows() ?? [],
         otherSmooth || !!voice.outputConversion || !!voice.decodeUnitFrames, voice.decodeUnitFrames, voice.pausedUnits)
+      const otherSource = voice.asset.kind !== 'midi' && (connected.length || otherSmooth)
+        ? filteredWaveSourceMemoryBytes(voice.asset) : 0
+      bytes += otherSource
       if (voice.preparedSeek)
-        bytes += audioFilterChainMemoryBytes(voice.asset.channels, voice.decodeUnitFrames, voice.pausedUnits)
-      if ((connected.length || otherSmooth) && voice.asset.kind !== 'midi')
-        bytes += filteredWaveSourceMemoryBytes(voice.asset)
+        bytes += audioFilterChainMemoryBytes(voice.asset.channels, voice.decodeUnitFrames, voice.pausedUnits) + otherSource
     }
     if (count > 16 || bytes > 64 * 1024 * 1024)
       throw new Error('Audio filter session budget exceeded')
@@ -484,7 +500,7 @@ export class AudioMixer {
         if (prime) {
           if (voice.ended || settings.position >= voice.asset.sampleCount) this.seek(voice, 0, true)
           else if (command.op === 'play' || (command.op === 'playSource' && command.restart)) this.resetFilters(voice)
-          if (!this.filtered(voice, newAudioFilterBudget(128)).prime(waveStartupUnits(settings)))
+          if (!this.filtered(voice, waveStartupBudget(voice)).prime(waveStartupUnits(settings)))
             return { snapshot: this.snapshot(id), events: this.pending.splice(start), sourceReady: false }
         }
         const staged = command.op === 'playSource' && voice.kind === 'wave' && fixedPlayback(voice)
@@ -716,7 +732,9 @@ export class AudioMixer {
     // mixer client can also seek between samples. Preserve that fractional
     // phase with the hard-link interpolator instead of truncating it in
     // FilteredWaveSource. Internal jumps keep that path until the next seek.
-    return !!voice.decodeUnitFrames && (!!voice.outputConversion || Number.isInteger(position))
+    // Smooth sources already use the integer WaveLoopManager decoder,
+    // including on a fractional direct seek. Never bypass their ramps.
+    return !!voice.decodeUnitFrames && (!!voice.smoothLinks || !!voice.outputConversion || Number.isInteger(position))
   }
   private restartsConditionalWave(voice: Voice, position: number): boolean {
     return this.usesConditionalQueue(voice, position) && voice.status === 'play' && !voice.settings.paused && !voice.bufferReleased
@@ -747,7 +765,7 @@ export class AudioMixer {
         voice.preparedSeek = { position, preparation, flags, ...queue }
       }
       const prepared = voice.preparedSeek
-      voice.filterBudget = newAudioFilterBudget(128)
+      voice.filterBudget = waveStartupBudget(voice)
       prepared.chain.setBudget(voice.filterBudget)
       if (!prepared.chain.prime(waveStartupUnits(voice.settings))) return false
       this.seek(voice, position)
@@ -1021,13 +1039,13 @@ export class AudioMixer {
         // then use the L2 window for physical reads only. Decoding extra
         // units here would commit flag expressions and branch choices early.
         const frames = rolling ? wavePrefetchFrames(voice.settings, stream.asset.sampleRate) : 2 * voice.decodeUnitFrames
-        stream.prefetchConditional(voice.filterSource.position, frames, voice.settings.looping, voice.flags, rolling)
+        stream.prefetchConditional(voice.filterSource.nextReadPosition, frames, voice.settings.looping, voice.flags, rolling)
         return
       }
       // A plain Smooth source can jump in its very first Decode block.
       // Leave capacity for both crossfade ranges instead of filling the
       // remaining slots with speculative pages from the abandoned phrase.
-      if (!rolling && !voice.outputConversion && !voice.filters?.length && !voice.decodeUnitFrames) {
+      if (!rolling && !voice.outputConversion && !voice.filters?.length && (!voice.decodeUnitFrames || voice.smoothLinks)) {
         stream.ready(Math.floor(voice.settings.position), playbackBlockFrames)
         return
       }
@@ -1155,7 +1173,8 @@ export class AudioMixer {
         chain.setBudget(budget)
         try {
           while (elapsed >= interval && chain.canDecodePaused) {
-            if (budget.sourceFrames < voice.decodeUnitFrames || budget.sourceSteps < voice.decodeUnitFrames * 2) break
+            if (budget.sourceFrames < voice.decodeUnitFrames + rampReads(voice, voice.decodeUnitFrames) ||
+                budget.sourceSteps < voice.decodeUnitFrames * 2) break
             elapsed -= interval
             if (!chain.decodePaused()) break
           }

@@ -1,9 +1,10 @@
 import { expect, test } from '@playwright/test'
 import { enableGameSound } from '../helpers/enable-game-sound.ts'
 import { evaluate } from '../helpers/browser-expression.ts'
-import { smoothCycle, smoothShortCycle, smoothSamples, waveSmoothFiles, waveSmoothSource } from '../helpers/wave-smooth.ts'
+import { smoothCycle, smoothShortCycle, smoothSamples, waveSmoothFiles, waveSmoothSource,
+  crossingRoute, crossingSamples } from '../helpers/wave-smooth.ts'
 import { observeNativePhaseMixer, openPhaseCapture, closePhaseCapture, beginPhaseCapture,
-  endPhaseCapture, attachPhaseCapture, nativePhasePosition } from '../helpers/web-phase-vocoder.ts'
+  endPhaseCapture, attachPhaseCapture, nativePhasePosition, expectPhaseVoiceClosed } from '../helpers/web-phase-vocoder.ts'
 
 const buttons = String.raw`
 var smoothWindow=new Window();smoothWindow.caption="Smooth music";smoothWindow.setInnerSize(160,80);smoothWindow.visible=true;
@@ -15,6 +16,8 @@ function smoothClick(){
  if(smoothClicks==0 || smoothClicks==2)smoothMusic.paused=false;
  else if(smoothClicks==1)smoothMusic.paused=true;
  else if(smoothClicks==3){smoothMusic.open("smooth-listen-short.wav");smoothMusic.samplePosition=72;smoothMusic.frequency=smoothDeviceRate;smoothMusic.play();}
+ else if(smoothClicks==4){invalidate smoothMusic;smoothMusic=crossingPrime();}
+ else if(smoothClicks==5)crossingResume(smoothMusic);
  else return;
  smoothClicks++;Debug.message("smooth-click:"+smoothClicks+":"+int(smoothMusic.paused));
 }
@@ -73,7 +76,43 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
       expect((await nativePhasePosition(page)).snapshot.position).toBe(paused.snapshot.position)
       await click(3, false); await capture('smooth-resumed-private-tail', smoothCycle)
       await click(4, false); await capture('smooth-clipped-at-disabled-link', smoothShortCycle)
+      await click(5, true)
+      await expectPhaseVoiceClosed(page, paused.snapshot.id)
+      const crossing = (await nativePhasePosition(page)).snapshot
+      expect(crossing.id).not.toBe(paused.snapshot.id)
+      await expect.poll(async () => {
+        const { snapshot } = await nativePhasePosition(page, crossing.id)
+        return [snapshot.paused, snapshot.position, ...snapshot.flags.slice(0, 2)]
+      }, { timeout: 10000 }).toEqual([true, 125, 1, 12])
+      await evaluate(page, 'smoothMusic.route.length', '0')
+      await beginPhaseCapture(page, 2.75)
+      await click(6, false)
+      const music = await endPhaseCapture(page), expected = smoothSamples(crossingSamples)
+      await attachPhaseCapture(info, 'crossing-choices', music, { crossing, crossingRoute, rate: 1000 })
+      const labels = music.events.flatMap(({ message }) => message.type === 'event' && message.event.type === 'label' &&
+        message.event.id === crossing.id && (message.event.label === 'river' || message.event.label === 'hill')
+        ? [message.event.label] : [])
+      expect(labels.slice(0, 13)).toEqual([...crossingRoute].map(route => route === 'R' ? 'river' : 'hill'))
+      await evaluate(page, 'smoothMusic.route', crossingRoute)
+      // The new voice plays at its own 1 kHz. Compare both resampled
+      // channels starting at the first audible frame, including all jumps.
+      expect(music.channels).toHaveLength(2)
+      const first = music.channels[0]!.findIndex(value => value !== 0)
+      expect(first).toBeGreaterThanOrEqual(0)
+      const frames = Math.floor((expected.length - 1) * music.sampleRate / 1000)
+      for (const channel of music.channels) {
+        expect(channel.findIndex(value => value !== 0)).toBe(first)
+        expect(channel.length - first).toBeGreaterThan(frames)
+        for (let frame = 0; frame <= frames; frame++) {
+          const position = frame * 1000 / music.sampleRate, index = Math.floor(position), part = position - index,
+            wanted = expected[index]! * (1 - part) + (expected[index + 1] ?? expected[index]!) * part,
+            actual = channel[first + frame]!
+          if (!Number.isFinite(actual) || Math.abs(actual - wanted) > 1e-6)
+            throw new Error(`Crossing sample ${frame} at ${position} differs: ${actual} vs ${wanted}`)
+        }
+      }
       await evaluate(page, '(invalidate smoothMusic,0)', '0')
+      await expectPhaseVoiceClosed(page, crossing.id)
       await expect.poll(() => page.locator('#sound-level').evaluate((node) => (node as HTMLMeterElement).value)).toBe(0)
       await expect(page.locator('#logs .error')).toHaveCount(0); expect(errors).toEqual([])
     } catch (error) { failures.push(error) }

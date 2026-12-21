@@ -7,6 +7,9 @@
  * extension, rather than pretending to know their original storage format. */
 import type { PcmEncoding } from '../ports/audio.ts'
 
+/** WaveLoopManager::ShortCrossFadeHalfSamples, in source samples. */
+export const waveRampFrames = (rate: number) => Math.floor(rate * .025)
+
 const unit = 0x100000000
 
 /** floor(signed32 * unsigned-Q32 / 2^32), without a rounded 64-bit JS product. */

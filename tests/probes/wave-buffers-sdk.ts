@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { overtureFiles, overtureSource } from '../helpers/wave-buffers.ts'
+import { crossingRoute, waveSmoothFiles, waveSmoothSource } from '../helpers/wave-smooth.ts'
 
 assert.equal(process.env.GITHUB_ACTIONS, 'true')
 assert.equal(process.env.RUNNER_ENVIRONMENT, 'github-hosted')
@@ -17,7 +18,38 @@ const score = overtureFiles(), scenarios = [
 const projects = [false, true].flatMap(late => scenarios.map(row => ({
   ...row, late, folder: (late ? 'hold-' : '') + row.l1,
 })))
-function files(l1: number, l2: number, late: boolean) {
+const crossing = 'crossing-1000'
+projects.push({ folder: crossing, l1: 1000, l2: 1000, units: 4, late: true, labels: crossingRoute })
+type Project = (typeof projects)[number]
+function files({ l1, l2, late, folder }: Project): Record<string, Uint8Array> {
+  if (folder === crossing) {
+    const assets = waveSmoothFiles(), script = waveSmoothSource + String.raw`
+var reports=[],song,watchSong,began,holding=true;
+function reportSong(line){reports.add(line);reports.save("overture.txt");}
+function describeSong(){
+ return [song.status,int(song.paused),song.samplePosition,song.route.length,song.flags[1],song.flags[0]].join("|");
+}
+function observeSong(){
+ if(holding){
+  if(System.getTickCount()-began<1500)return;
+  reportSong("held|"+describeSong());holding=false;
+  crossingResume(song);
+  return;
+ }
+ if(song.route.length<13 && System.getTickCount()-began<8000)return;
+ watchSong.enabled=false;invalidate watchSong;
+ reportSong("heard|"+song.route);
+ invalidate song;reportSong("done");System.exit();
+}
+System.exceptionHandler=function(e){reportSong("error|"+e.message);System.exit();return true;};
+System.setArgument("-wsl1len","${l1}");System.setArgument("-wsl2len","${l2}");
+reportSong("config|"+System.getArgument("-wsl1len")+"|"+System.getArgument("-wsl2len"));
+song=crossingPrime();reportSong("queued|"+describeSong());began=System.getTickCount();
+watchSong=new Timer(global,"observeSong");watchSong.interval=20;watchSong.enabled=true;
+`
+    return { 'crossing.wav': assets['crossing.wav']!, 'crossing.wav.sli': assets['crossing.wav.sli']!,
+      'startup.tjs': Buffer.from('\ufeff' + script, 'utf16le') }
+  }
   const script = overtureSource + String.raw`
 var observations=[],watchOverture,ticks=0,holding=${late},pauseBegan;
 function writeObservation(row){observations.add(row);observations.save("overture.txt");}
@@ -45,40 +77,50 @@ watchOverture=new Timer(global,"listenOverture");watchOverture.interval=20;watch
   return { ...score, 'startup.tjs': Buffer.from('\ufeff' + script, 'utf16le') }
 }
 const save = (name: string, data: unknown) => writeFileSync(resolve(out, name), JSON.stringify(data, null, 2) + '\n')
-const inputs = projects.map(({ l1, l2, late, folder }) => ({ l1, l2, late, folder, files: Object.entries(files(l1, l2, late)).map(([name, bytes]) =>
+const inputs = projects.map(project => ({ ...project, files: Object.entries(files(project)).map(([name, bytes]) =>
   ({ name, sha256: createHash('sha256').update(bytes).digest('hex') })) }))
 
 if (process.argv[2] === 'prepare') {
-  for (const { l1, l2, late, folder } of projects) {
-    const directory = resolve(out, folder)
+  for (const project of projects) {
+    const directory = resolve(out, project.folder)
     mkdirSync(directory, { recursive: true })
     assert(!existsSync(resolve(directory, 'overture.txt')))
-    for (const [name, bytes] of Object.entries(files(l1, l2, late))) writeFileSync(resolve(directory, name), bytes)
+    for (const [name, bytes] of Object.entries(files(project))) writeFileSync(resolve(directory, name), bytes)
   }
   save('inputs.json', { commit, inputs })
 } else {
   assert.equal(process.argv[2], 'compare')
   assert.deepEqual(JSON.parse(readFileSync(resolve(out, 'inputs.json'), 'utf8')), { commit, inputs })
-  const results = projects.map(({ l1, l2, units, labels, late, folder }) => {
+  const results = projects.map(project => {
+    const { l1, l2, units, labels, late, folder } = project
     const directory = resolve(out, folder), path = resolve(directory, 'overture.txt'),
       processPath = resolve(directory, 'process.json'),
       run = existsSync(processPath) ? JSON.parse(readFileSync(processPath, 'utf8')) : undefined
-    for (const [name, bytes] of Object.entries(files(l1, l2, late)))
+    for (const [name, bytes] of Object.entries(files(project)))
       assert.deepEqual(readFileSync(resolve(directory, name)), Buffer.from(bytes))
     const raw = existsSync(path) ? readFileSync(path) : Buffer.alloc(0),
       lines = raw.length ? raw.toString(raw[0] === 255 && raw[1] === 254 ? 'utf16le' : 'utf8')
         .replace(/^\ufeff/, '').trimEnd().split(/\r?\n/) : [],
-      observed = run?.commit === commit && run?.exitCode === 0 && run?.l1 === l1 && run?.folder === folder && lines.length === (late ? 5 : 4) &&
-        lines[0] === `config|${l1}|${l2}` && /^queued\|play\|1\|0\|0\|\d+$/.test(lines[1]!) &&
+      finished = run?.commit === commit && run?.exitCode === 0 && run?.l1 === l1 && run?.folder === folder &&
+        lines.length === (late ? 5 : 4) && lines[0] === `config|${l1}|${l2}` && lines.at(-1) === 'done'
+    if (folder === crossing) {
+      const observed = finished && /^queued\|play\|1\|\d+\|0\|\d+\|1$/.test(lines[1]!) &&
+        /^held\|play\|1\|\d+\|0\|\d+\|1$/.test(lines[2]!) && /^heard\|[RH]{13}$/.test(lines[3]!)
+      return { l1, l2, late, run, lines, observed, webExpectation: { units, heldUnits: 12, labels, position: 125 },
+        queueMatched: observed && lines[1] === 'queued|play|1|125|0|4|1',
+        heldMatched: observed && lines[2] === 'held|play|1|125|0|12|1',
+        routeMatched: observed && lines[3] === 'heard|' + labels }
+    }
+    const observed = finished && /^queued\|play\|1\|0\|0\|\d+$/.test(lines[1]!) &&
         (!late || /^held\|play\|1\|0\|0\|\d+$/.test(lines[2]!)) &&
-        /^heard\|(dawn|dusk),(sun|moon)$/.test(lines.at(-2)!) && lines.at(-1) === 'done',
+        /^heard\|(dawn|dusk),(sun|moon)$/.test(lines.at(-2)!),
       heldUnits = units + l2 / 125, route = late ? 'dawn,sun' : labels
     return { l1, l2, late, run, lines, observed, webExpectation: { units, labels: route, ...(late && { heldUnits }) },
       queueMatched: observed && lines[1] === `queued|play|1|0|0|${units}`,
       heldMatched: !late || (observed && lines[2] === `held|play|1|0|0|${heldUnits}`),
       routeMatched: observed && lines.at(-2) === 'heard|' + route }
   })
-  save('comparison.json', { commit, results, scope: 'Separate stock processes under Wine. Flags can also reflect asynchronous L2 decoding. Compare the paused counter and the first two audible labels independently.' })
+  save('comparison.json', { commit, results, scope: 'Separate stock processes under Wine. Compare paused counters, cursor and audible label order. Crossing uses thirteen phrases after a paused seek. No physical audio capture is implied.' })
   assert(results.every(row => row.observed), 'Missing or incomplete original Wave buffer observations')
   assert(results.every(row => row.queueMatched && row.heldMatched && row.routeMatched),
     'Original Wave initial decode, held queue or route differs from the Web expectation')

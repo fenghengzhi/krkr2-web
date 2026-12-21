@@ -31,7 +31,10 @@ export function conditionalGameFiles() {
   }
   return { 'conditional.wav': wave(samples, rate, 2),
     'scripted.wav': wave(samples.map((value, at) => at >= 32000 ? 0 : value), rate, 2),
-    'conditional.wav.sli': new TextEncoder().encode(conditionalSli), 'scripted.wav.sli': new TextEncoder().encode(scriptConditionalSli) }
+    'conditional.wav.sli': new TextEncoder().encode(conditionalSli),
+    // One count per 800-frame phrase, independent of the game's flag 0.
+    // This makes the paused decoder observable without advancing playback.
+    'scripted.wav.sli': new TextEncoder().encode(scriptConditionalSli + "Label {Position=100;Name=':[1]++';}\n") }
 }
 export const conditionalSdkExpected = 'middle|1|play'
 export const conditionalPrimedSdkExpected = '1|play|0|0|1|0'

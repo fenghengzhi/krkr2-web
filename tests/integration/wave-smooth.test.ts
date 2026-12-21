@@ -2,17 +2,22 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { HeadlessAudioBackend } from '../../src/backends/audio/headless.ts'
 import { AudioClock, settleAudioPages } from '../helpers/audio.ts'
-import { headless } from '../helpers/headless.ts'
-import { smoothCycle, smoothShortCycle, smoothSamples, waveSmoothFiles, waveSmoothSource } from '../helpers/wave-smooth.ts'
+import { createHeadlessRuntime, headless, loadHeadlessRuntime } from '../helpers/headless.ts'
+import { smoothCycle, smoothShortCycle, smoothSamples, waveSmoothFiles, waveSmoothSource,
+  crossingRoute, crossingSamples } from '../helpers/wave-smooth.ts'
 
-for (const binary of [false, true]) test(`${binary ? 'bytecode' : 'source'}: ordinary streamed Smooth music preserves both ramps, audible labels, pause, replay and reopen`, { timeout: 60000 }, async () => {
+const variant = process.env.KRKR_WAVE_VARIANT ?? 'asyncify'
+if (variant !== 'asyncify' && variant !== 'jspi') throw new Error('Unexpected Wave test runtime')
+const createRuntime = variant === 'jspi' ? await loadHeadlessRuntime(variant) : createHeadlessRuntime
+
+for (const binary of [false, true]) test(`${variant}/${binary ? 'bytecode' : 'source'}: ordinary streamed Smooth music preserves both ramps, audible labels, pause, replay and reopen`, { timeout: 60000 }, async () => {
   const clock = new AudioClock(), left: number[] = [], right: number[] = [], failures: unknown[] = [],
     audio = new HeadlessAudioBackend({ now: () => clock.now, schedule: clock.schedule }, (l, r) => {
       left.push(...l); right.push(...r)
     }, 1000), { session } = await headless({ ...waveSmoothFiles(), 'smooth.tjs': waveSmoothSource,
       'startup.tjs': binary
         ? 'Scripts.compileStorage("smooth.tjs","savedata/smooth.cjs",false,true,false);Scripts.execStorage("savedata/smooth.cjs");'
-        : 'Scripts.execStorage("smooth.tjs");' }, { audio, now: () => clock.now, schedule: clock.schedule })
+        : 'Scripts.execStorage("smooth.tjs");' }, { audio, createRuntime, now: () => clock.now, schedule: clock.schedule })
   const pcm = (values: readonly number[]) => {
     assert.deepEqual(left.splice(0), smoothSamples(values)); assert.deepEqual(right.splice(0), smoothSamples(values))
   }
@@ -33,6 +38,24 @@ for (const binary of [false, true]) test(`${binary ? 'bytecode' : 'source'}: ord
     await session.evaluate('(music.open("smooth-short.wav"),music.labelsSeen.clear(),music.samplePosition=72,music.play(),0)')
     await settleAudioPages(audio); clock.advance(20); await session.idle(); pcm(smoothShortCycle.slice(0, 20))
     assert.equal(await session.evaluate('[music.samplePosition,music.flags[1],music.labelsSeen.join(",")].join("|" )'), '20|0|before,jump,after')
+    await session.evaluate('(invalidate music,0)')
+    await session.evaluate('(global.music=crossingPrime(),0)')
+    const choice = '[music.flags[0],music.flags[1],music.paused,music.samplePosition,music.route].join("|")'
+    assert.equal(await session.evaluate(choice), '1|4|1|125|')
+    await settleAudioPages(audio)
+    for (let unit = 5; unit <= 12; unit++) {
+      clock.advance(125); await session.idle()
+      pcm(Array(125).fill(0))
+      assert.equal(await session.evaluate(choice), `1|${unit}|1|125|`)
+    }
+    await session.evaluate('crossingResume(music)')
+    assert.equal(await session.evaluate(choice), '0|12|0|125|')
+    for (let at = 0; at < crossingRoute.length; at++) {
+      clock.advance(125); await session.idle()
+      pcm(crossingSamples.slice(125 * at, 125 * (at + 1)))
+      assert.equal(await session.evaluate('music.route'), crossingRoute.slice(0, at + 1))
+    }
+    assert.equal(await session.evaluate(choice), `0|13|0|125|${crossingRoute}`)
     await session.evaluate('(invalidate music,0)')
     assert.equal(audio.inspect().voices, 0)
     assert.deepEqual(audio.mixer.inspectStreams(), { voices: 0, bytes: 0, pending: 0, reservedBytes: 0 })

@@ -11,6 +11,13 @@ export const smoothShortCycle = [...smoothBefore, ...smoothShortAfter, ...Array<
 export const smoothInside = [16384, 13312, 10240, 7168, ...smoothAfter]
 export const smoothSamples = (values: readonly number[]) => values.map((sample) => sample / 32768)
 
+// A 125-sample phrase at 1 kHz fills exactly one Decode unit. Both
+// routes end back at 125. Only the river route mixes the two ramps.
+export const riverPhrase = [...smoothBefore, ...smoothAfter, ...Array<number>(93).fill(16384)]
+export const hillPhrase = Array<number>(125).fill(16384)
+export const crossingRoute = 'RRRRHHHHHHHHR'
+export const crossingSamples = [...crossingRoute].flatMap(route => route === 'R' ? riverPhrase : hillPhrase)
+
 export function waveSmoothFiles(): Record<string, Uint8Array> {
   const bytes = wave(Array.from({ length: 104 }, (_, at) => at < 32 ? -0.25 : 0.5), 1000),
     sidecar = (short: boolean, labels: boolean) => new TextEncoder().encode('#2.00\n' +
@@ -18,6 +25,14 @@ export function waveSmoothFiles(): Record<string, Uint8Array> {
       (short ? 'Link {From=12;To=0;Condition=eq;CondVar=1;RefValue=1;}\n' : '') +
       (labels ? "Label {Position=76;Name='before';}\nLabel {Position=8;Name='jump';}\nLabel {Position=12;Name='after';}" : ''))
   return { 'smooth.wav': bytes, 'smooth.wav.sli': sidecar(false, true),
+    'crossing.wav': wave(Array.from({ length: 157 }, (_, at) => at < 32 ? -.25 : .5), 1000),
+    'crossing.wav.sli': new TextEncoder().encode(`#2.00
+Link {From=133;To=8;Smooth=True;Condition=eq;CondVar=0;RefValue=0;}
+Link {From=157;To=32;}
+Label {Position=8;Name='river';}
+Label {Position=125;Name=':[1]++';}
+Label {Position=133;Name='hill';}
+`),
     'smooth-short.wav': bytes, 'smooth-short.wav.sli': sidecar(true, true),
     'smooth-listen.wav': bytes, 'smooth-listen.wav.sli': sidecar(false, false),
     'smooth-listen-short.wav': bytes, 'smooth-listen-short.wav.sli': sidecar(true, false) }
@@ -28,6 +43,24 @@ class SmoothSound extends WaveSoundBuffer {
  var labelsSeen=[];
  function SmoothSound(){super.WaveSoundBuffer(null);}
  function onLabel(name){labelsSeen.add(name);}
+}
+class CrossingMusic extends WaveSoundBuffer {
+ var route="";
+ function CrossingMusic(){super.WaveSoundBuffer(null);}
+ function onLabel(name){
+  if(route.length>=13)return;
+  if(name=="river")route+="R";
+  else if(name=="hill")route+="H";
+ }
+}
+function crossingPrime(){
+ var m=new CrossingMusic();m.open("crossing.wav");
+ m.paused=true;m.samplePosition=125;m.play();
+ m.flags[0]=1;
+ return m;
+}
+function crossingResume(m){
+ m.flags[0]=0;m.samplePosition=125;m.paused=false;
 }
 Debug.message("wave-smooth-ready");
 `

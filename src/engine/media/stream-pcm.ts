@@ -1,5 +1,6 @@
 import type { LoopLink, PcmAccess, PcmReadRequest, StreamingPcmAsset } from '../ports/audio.ts'
 import { matchesSliLink } from '../../formats/audio/sli.ts'
+import { waveRampFrames } from './wave-crossfade.ts'
 
 export const streamPageFrames = 4096
 export const streamPagesPerVoice = 16
@@ -13,7 +14,8 @@ export class StreamPcm implements PcmAccess {
   /** Physical reads can follow these links without executing script flags,
    * moving the decoder's logical cursor, or guessing either side of a fade. */
   readonly fixedRoute: boolean
-  private readonly hardLinks: boolean
+  private readonly orderedLinks: boolean
+  private readonly rampFrames: number
   private readonly nonLoopingLinks: readonly LoopLink[]
   // Reuse scratch storage on the worklet's rolling path. Only a pending
   // live seek keeps a separate page list between mixer commands.
@@ -42,11 +44,12 @@ export class StreamPcm implements PcmAccess {
         asset.initial.length > streamPagesPerVoice) throw new Error('Invalid PCM stream metadata')
     this.asset = { ...asset, initial: [] }
     const links = asset.loops.links
-    this.hardLinks = links.every((link, i) => !link.smooth &&
+    this.orderedLinks = links.every((link, i) =>
       Number.isSafeInteger(link.from) && Number.isSafeInteger(link.to) &&
       link.from >= 0 && link.from <= asset.sampleCount && link.to >= 0 && link.to < asset.sampleCount &&
       (i === 0 || links[i - 1]!.from <= link.from))
-    this.fixedRoute = this.hardLinks && links.every(link => link.condition === 'no' || link.variable === -1)
+    this.rampFrames = links.some(link => link.smooth) ? waveRampFrames(asset.sampleRate) : 0
+    this.fixedRoute = this.orderedLinks && links.every(link => !link.smooth && (link.condition === 'no' || link.variable === -1))
     this.nonLoopingLinks = this.fixedRoute && links.some(link => link.whenLooping)
       ? links.filter(link => !link.whenLooping) : links
     for (const block of asset.initial) this.store(block.position, block.data)
@@ -118,6 +121,13 @@ export class StreamPcm implements PcmAccess {
     if (looping !== undefined) seek.looping = looping
     return true
   }
+  private planRange(start: number, end: number, limit: number): boolean {
+    for (let page = Math.floor(start / streamPageFrames) * streamPageFrames; page < end; page += streamPageFrames) {
+      if (!this.planned.includes(page)) this.planned.push(page)
+      if (this.planned.length >= limit) return false
+    }
+    return true
+  }
   /** Collect distinct pages in playback order. A second visit to the same
    * jump target cannot expose another page on a fixed route. Only preview
    * bounded work even for malformed chains of zero-length jumps. */
@@ -143,7 +153,7 @@ export class StreamPcm implements PcmAccess {
       // thousands of disabled choices share the same sample. At the limit,
       // warm the unambiguous prefix and leave the decision to Decode.
       if (flags) {
-        while (low < links.length && links[low]!.from < position + frames && checks > 0) {
+        while (low < links.length && links[low]!.from < position + frames + this.rampFrames && checks > 0) {
           checks--
           if (matchesSliLink(links[low]!, flags, looping)) break
           low++
@@ -151,9 +161,18 @@ export class StreamPcm implements PcmAccess {
       }
       const link = links[low], boundary = link?.from ?? this.asset.sampleCount,
         start = Math.floor(position), end = Math.min(start + frames, boundary)
-      for (let page = Math.floor(start / streamPageFrames) * streamPageFrames; page < end; page += streamPageFrames) {
-        if (!pages.includes(page)) pages.push(page)
-        if (pages.length >= limit) return pages
+      if (!this.planRange(start, end, limit)) return pages
+      if (flags && checks && link?.smooth && boundary > start) {
+        // As soon as Decode enters the pre-ramp it needs BOTH sides,
+        // including the source beyond the cut and the target before it.
+        // These pages are speculative. Only the decoder knows whether a
+        // nearer event or a game flag will shorten or replace this ramp.
+        const before = Math.min(this.rampFrames, boundary - start, link.to)
+        if (end > boundary - before) {
+          const after = Math.min(this.rampFrames, this.asset.sampleCount - boundary, this.asset.sampleCount - link.to)
+          if (!this.planRange(boundary, boundary + after, limit) ||
+              !this.planRange(link.to - before, link.to + after, limit)) return pages
+        }
       }
       frames -= end - start
       if (!frames || !checks || (!link && !looping)) break
@@ -177,7 +196,7 @@ export class StreamPcm implements PcmAccess {
   /** Never use a preview for play/seek readiness. The actual Decode may
    * choose different pages after script edits or intervening flag labels. */
   prefetchConditional(position: number, frames: number, looping: boolean, flags: readonly number[], rolling = false): void {
-    if (!this.hardLinks) return this.prefetch(position)
+    if (!this.orderedLinks) return this.prefetch(position)
     // During playback leave one read for a real Decode or seek after a
     // script changes the route. Allow the old previews to land without
     // evicting the nearest pages of the new route from the same cache.

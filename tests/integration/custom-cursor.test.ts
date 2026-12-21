@@ -168,6 +168,38 @@ async function enteredGate<T>(entered: Promise<void>, operation: ReturnType<type
 for (const binary of [false, true]) {
   const mode = binary ? 'bytecode' : 'source'
 
+  test(`${mode}: an inactive Window can hide and replace its stationary game cursor until the pointer leaves`, async () => {
+    await withFixture(binary, String.raw`
+var trace=[];
+child.onMouseEnter=function(){global.trace.add("enter");};
+child.onMouseLeave=function(){global.trace.add("leave");};
+win.onDeactivate=function(){global.trace.add("deactivate");global.child.cursor=crNone;global.child.hint="reading";};
+function locate(){child.cursor="start.cur";child.setCursorPos(5,5);}
+function resumeReading(){child.cursor="resume.cur";child.hint="continue";}
+function rows(){return trace.join(",");}
+`, { 'start.cur': cur(255, 0, 0), 'resume.cur': cur(0, 255, 0) }, async f => {
+      const windowId = f.windowId
+      await f.session.input({ type: 'activate', windowId })
+      await f.run('locate')
+      const point = f.view().virtualCursor
+      assert(point)
+      assert.deepEqual([point.x, point.y, f.view().cursor], [20, 20, 2])
+      assert.equal(await f.run('rows'), 'enter')
+      await f.session.input({ type: 'deactivate', windowId })
+      assert.equal(await f.run('rows'), 'enter,deactivate')
+      assert.deepEqual([f.view().cursor, f.view().hint, f.view().virtualCursor], [-1, 'reading', point])
+      await f.run('resumeReading')
+      assert.deepEqual([f.view().cursor, f.view().hint, f.view().virtualCursor], [3, 'continue', point])
+      await f.session.input({ type: 'activate', windowId })
+      f.session.pointerState(-1, -1, windowId, 1)
+      await f.session.input({ type: 'leave', windowId, pointerSequence: 1 })
+      await f.run('resumeReading')
+      assert.equal(await f.run('rows'), 'enter,deactivate,leave')
+      assert.deepEqual([f.view().cursor, f.view().hint, f.view().virtualCursor], [0, '', null])
+      assert.deepEqual(f.definitions().map(row => row.id), [2, 3])
+    })
+  })
+
   test(`${mode}: numeric-looking cursor strings load resources while nonstrings use native int32`, async () => {
     const numericName = cursorFile([{ width: 1, height: 1, payload: cursorPng(1, 1, [255, 0, 0, 255]) }])
     await withFixture(binary, String.raw`

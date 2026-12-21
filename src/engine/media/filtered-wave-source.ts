@@ -8,7 +8,7 @@ import type { LoopLink, PcmAccess, WaveAsset } from '../ports/audio.ts'
 import type { AudioFilterBudget, FilterPcmSource } from './audio-filter-chain.ts'
 import { WaveSegmentQueue } from './audio-segments.ts'
 import { applySliExpression, matchesSliLink } from '../../formats/audio/sli.ts'
-import { fillWaveCrossfade } from './wave-crossfade.ts'
+import { fillWaveCrossfade, waveRampFrames } from './wave-crossfade.ts'
 
 const lowerBound = <T>(items: T[], position: number, key: (item: T) => number): number => {
   let left = 0,
@@ -22,7 +22,7 @@ const lowerBound = <T>(items: T[], position: number, key: (item: T) => number): 
 }
 const crossfadeCapacity = (asset: WaveAsset) =>
   asset.loops.links.some((link) => link.smooth)
-    ? Math.min(asset.sampleCount, Math.floor(asset.sampleRate * 0.025) * 2)
+    ? Math.min(asset.sampleCount, waveRampFrames(asset.sampleRate) * 2)
     : 0
 export const filteredWaveSourceMemoryBytes = (asset: WaveAsset): number =>
   crossfadeCapacity(asset) * asset.channels * 4
@@ -37,7 +37,7 @@ export class FilteredWaveSource implements FilterPcmSource {
    * That retry must not enqueue the same endpoint again. A real rewind/jump
    * starts a new traversal; ordinary labels keep their existing unit timing. */
   private eofLabelsQueued = false
-  private pendingUnit?: { position: number; decoderPosition: number; eofLabelsQueued: boolean; frames: number }
+  private pendingUnit?: { position: number; decoderPosition: number; eofLabelsQueued: boolean; frames: number; fade?: LoopLink }
   starved = false
   position: number
   constructor(
@@ -70,6 +70,9 @@ export class FilteredWaveSource implements FilterPcmSource {
     this.pendingUnit = undefined
     this.starved = false
   }
+  /** A prepared ramp has already read past its target. Even if a later
+   * flag cancels the logical jump, the next physical read starts here. */
+  get nextReadPosition(): number { return this.decoderPosition }
   private reserveRead(frames: number): void {
     const budget = this.budget()
     if (frames > budget.sourceFrames) throw new Error('Audio filter source-read budget exceeded')
@@ -105,7 +108,7 @@ export class FilteredWaveSource implements FilterPcmSource {
     const before = link.from - this.position,
       nearestTarget = this.nearest(link.to, true),
       after = Math.min(
-        Math.floor(this.asset.sampleRate * 0.025),
+        waveRampFrames(this.asset.sampleRate),
         this.asset.sampleCount - link.from,
         this.asset.sampleCount - link.to,
         nearestTarget ? nearestTarget.from - link.to : Infinity,
@@ -156,6 +159,7 @@ export class FilteredWaveSource implements FilterPcmSource {
         this.position = pending.position
         this.decoderPosition = pending.decoderPosition
         this.eofLabelsQueued = pending.eofLabelsQueued
+        if (pending.fade && !this.prepareCrossfade(pending.fade)) return starve()
       }
       if (link) {
         if (link.from === this.position) {
@@ -168,9 +172,17 @@ export class FilteredWaveSource implements FilterPcmSource {
         }
         boundary = link.from
         if (link.smooth) {
-          const before = Math.min(Math.floor(this.asset.sampleRate * 0.025), link.from, link.to)
+          const before = Math.min(waveRampFrames(this.asset.sampleRate), link.from, link.to)
           if (link.from - before > this.position) boundary = link.from - before
-          else if (!this.crossfadeLength && !this.prepareCrossfade(link)) return starve()
+          else if (!this.crossfadeLength && !this.prepareCrossfade(link)) {
+            // GetNearestEvent has already selected the two sides of this
+            // ramp. Preserve that read across page waits. The logical jump
+            // at link.from still consults the then-current script flags.
+            if (this.freezeUnitOnStarvation) this.pendingUnit = { position: this.position,
+              decoderPosition: this.decoderPosition, eofLabelsQueued: this.eofLabelsQueued,
+              frames: Math.min(frames - written, link.from - this.position), fade: link }
+            return starve()
+          }
         }
       }
       // Freeze this request unit before evaluating any flag expressions in it.

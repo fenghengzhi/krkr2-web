@@ -17,6 +17,7 @@ const token = location.hash.slice(1), prefix = '/wave-tab/' + token + '/',
   errors: string[] = [], stages: string[] = [], sessions = new Set<Worker>(), switches: unknown[] = []
 let sessionCount = 0, transitions = ''
 let workerJspi: boolean | undefined, actualBackend: string | undefined
+const gameClicks: { type: string; trusted: boolean; detail: number; button: number; x: number; y: number; at: number }[] = []
 const NativeWorker = Worker
 async function checkWorkerJspi() {
   const probe = new NativeWorker(prefix + 'capabilities.js', { type: 'module' })
@@ -42,7 +43,7 @@ window.Worker = class extends NativeWorker {
 }
 
 const state = () => ({
-  workerJspi, actualBackend, switches,
+  workerJspi, actualBackend, switches, gameClicks,
   focused: document.hasFocus(), hidden: document.hidden, errors, stages, sessionCount,
   liveSessions: sessions.size, status: document.getElementById('status')?.textContent,
   commands: root.__focusCommands, events: root.__focusEvents, dropped: root.__focusDropped,
@@ -217,6 +218,13 @@ async function run() {
   if (!enable.disabled) await click(enable)
   await waitFor('audio', () => el('sound-status').textContent === '声音已开启。')
   const canvas = document.querySelector<HTMLCanvasElement>('canvas[data-window-id]')!
+  // Observe the real multi-click count on the game surface. A second
+  // MouseDown with detail 2 would invoke onDoubleClick instead of onClick.
+  for (const type of ['mousedown', 'mouseup', 'dblclick'] as const)
+    canvas.addEventListener(type, event => {
+      gameClicks.push({ type, trusted: event.isTrusted, detail: event.detail, button: event.button,
+        x: event.clientX, y: event.clientY, at: event.timeStamp })
+    }, { passive: true, capture: true })
   await openCaptureInPage({ captureModule })
   watchWaveFocus()
   const previousId = await record('foreground-music', .5)
@@ -228,7 +236,9 @@ async function run() {
   await switchTab(true); await record('new-wave-keeps-shipped-minimum-and-volume', 1.25)
   await switchTab(false); await record('new-wave-restored', .5)
   await click(canvas, .75); await marker('focus-paused:1')
-  await record('explicit-game-pause', .1)
+  // At the same point, the system Firefox can group two quick taps as
+  // one double click. Listen through a full pause before the resume tap.
+  await record('explicit-game-pause', 1.25)
   await click(canvas, .75); await marker('focus-paused:0')
   await record('explicit-game-resume', .5)
   await evaluate('focusTransitions', 'DADA')
