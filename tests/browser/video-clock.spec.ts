@@ -93,12 +93,16 @@ interface VariableRecovery {
   requests: number
   writes: number[]
   plays: { position: number; rate: number; muted: boolean; opacity: string; cover?: string }[]
-  pictures: { time: number; count: number }[]
+  pictures: { time: number; count: number; paused: boolean }[]
+  reads: { paused: boolean; pixels: number[] }[]
 }
 
-for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true]) for (const stalled of [false, true]) {
+for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
+for (const scenario of ['ordinary', 'stalled', 'boundary']) {
+  const stalled = scenario !== 'ordinary', boundary = scenario === 'boundary'
   const mode = binary ? 'vomMixer' : 'vomOverlay'
-  const description = stalled ? `a covered ${mode} reacquires VFR picture 1 at the public frame 2 clock`
+  const description = boundary ? `a covered ${mode} restores an indexed 12 fps picture at the truncated frame 10 clock`
+    : stalled ? `a covered ${mode} reacquires VFR picture 1 at the public frame 2 clock`
     : 'a VFR public frame seek accepts a real presentation within its sample interval'
   test(`${backend}/${binary ? 'bytecode' : 'source'}: ${description}`, async ({ page }, info) => {
     test.setTimeout(90000)
@@ -121,15 +125,25 @@ variableMovie.open("variable.mp4");variableMovie.pause();Debug.message("variable
           ? 'Scripts.compileStorage("variable.tjs","savedata/variable.cjs",false,true,false);Scripts.execStorage("savedata/variable.cjs");'
           : 'Scripts.execStorage("variable.tjs");') },
         { name: 'variable.tjs', mimeType: 'text/plain', buffer: Buffer.from(source) },
-        { name: 'variable.mp4', mimeType: 'video/mp4', buffer: readFileSync(resolve('out/verification/video-tracks/numbered-variable.mp4')) },
+        { name: 'variable.mp4', mimeType: 'video/mp4', buffer: readFileSync(resolve('out/verification/video-tracks',
+          boundary ? 'numbered-multitrack.mp4' : 'numbered-variable.mp4')) },
       ])
       await expect(page.getByText('variable-ready', { exact: true })).toBeVisible()
       await evaluate(page, 'variableMovie.fps', '12')
-      if (stalled) await page.locator('video[data-video-id]').evaluate(node => {
+      if (stalled) await page.locator('video[data-video-id]').evaluate((node, boundary) => {
         const video = node as HTMLVideoElement, request = video.requestVideoFrameCallback.bind(video),
           play = video.play.bind(video), clock = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, 'currentTime')!
-        const state: VariableRecovery = { requests: 0, writes: [], plays: [], pictures: [] }
+        const state: VariableRecovery = { requests: 0, writes: [], plays: [], pictures: [], reads: [] }
         Reflect.set(window, 'variableRecovery', state)
+        if (boundary) {
+          const prototype = OffscreenCanvasRenderingContext2D.prototype, read = prototype.getImageData
+          prototype.getImageData = function (this: OffscreenCanvasRenderingContext2D, ...args: Parameters<typeof read>) {
+            const image = read.apply(this, args)
+            if (video.muted && video.style.opacity === '0' && image.width === 64 && image.height === 48 &&
+                state.reads.length < 6) state.reads.push({ paused: video.paused, pixels: [...image.data] })
+            return image
+          }
+        }
         // Withhold only the host's first two paused registrations. A real
         // compositor callback must identify the picture in moving playback.
         video.requestVideoFrameCallback = callback => {
@@ -137,8 +151,8 @@ variableMovie.open("variable.mp4");variableMovie.pause();Debug.message("variable
           if (hold) state.requests++
           return request((now, metadata) => {
             if (hold) return
-            if (video.muted && !video.paused)
-              state.pictures.push({ time: metadata.mediaTime, count: metadata.presentedFrames })
+            if (video.muted && (!video.paused || boundary))
+              state.pictures.push({ time: metadata.mediaTime, count: metadata.presentedFrames, paused: video.paused })
             callback(now, metadata)
           })
         }
@@ -152,34 +166,41 @@ variableMovie.open("variable.mp4");variableMovie.pause();Debug.message("variable
             opacity: video.style.opacity, cover: cover?.style.opacity })
           return play()
         }
-      })
+      }, boundary)
       // Nominal VUI frame 2 lies inside the existing uneven interval for
       // decoded picture 1. Keep the original independent barcode observation.
-      await evaluate(page, '(function(){variableMovie.frame=2;return variableMovie.frame+","+variableMovie.position;})()', '2,167')
-      const state = await page.locator('video[data-video-id]').evaluate((node) => {
+      await evaluate(page, `(function(){variableMovie.frame=${boundary ? 10 : 2};return variableMovie.frame+","+variableMovie.position;})()`,
+        boundary ? '10,833' : '2,167')
+      const state = await page.locator('video[data-video-id]').evaluate((node, boundary) => {
         const video = node as HTMLVideoElement, canvas = new OffscreenCanvas(video.videoWidth, video.videoHeight),
-          context = canvas.getContext('2d')!
+          context = canvas.getContext('2d', boundary ? { willReadFrequently: true } : undefined)!
         context.drawImage(video, 0, 0)
         return { position: video.currentTime, presentedTime: Number(video.dataset.presentedTime),
           paused: video.paused, seeking: video.seeking, ready: video.readyState,
           width: canvas.width, height: canvas.height, pixels: [...context.getImageData(0, 0, canvas.width, canvas.height).data] }
-      })
+      }, boundary)
       expect(state.paused).toBe(true)
       expect(state.seeking).toBe(false)
       expect(state.ready).toBeGreaterThanOrEqual(2)
-      expect(Math.abs(state.position - 1 / 6)).toBeLessThanOrEqual(0.000001)
+      expect(Math.abs(state.position - (boundary ? 5 : 1) / 6)).toBeLessThanOrEqual(0.000001)
       // The generated first interval is [1/12, 1/4). Both an exact PTS and a
       // requested-position callback must remain inside that same real interval.
-      expect(state.presentedTime).toBeGreaterThanOrEqual(1 / 12 - 0.000001)
-      expect(state.presentedTime).toBeLessThan(0.25)
+      const picture = boundary ? Math.round(state.presentedTime * 12) : 1
+      if (boundary) {
+        expect([9, 10]).toContain(picture)
+        expect(Math.abs(state.presentedTime - picture / 12)).toBeLessThanOrEqual(.000001)
+      } else {
+        expect(state.presentedTime).toBeGreaterThanOrEqual(1 / 12 - 0.000001)
+        expect(state.presentedTime).toBeLessThan(0.25)
+      }
       expect([state.width, state.height, state.pixels.length]).toEqual([64, 48, 12288])
-      // Independent source barcode: frame 1 has only its least-significant
-      // stripe bright. Interior grayscale bounds allow H.264 quantization;
-      // they identify this source image, not a byte-perfect codec comparison.
+      // Decode the seven authored stripes independently. Their interior
+      // grayscale values tolerate H.264 quantization. Comparing two copies
+      // from the same browser below still requires byte-for-byte equality.
       for (let bit = 0; bit < 7; bit++) {
         const at = (8 * 64 + 8 + bit * 8) * 4
         for (let channel = 0; channel < 3; channel++) {
-          if (bit === 0) expect(state.pixels[at + channel]).toBeGreaterThan(220)
+          if (picture & (1 << bit)) expect(state.pixels[at + channel]).toBeGreaterThan(220)
           else expect(state.pixels[at + channel]).toBeLessThan(40)
         }
         expect(state.pixels[at + 3]).toBe(255)
@@ -188,26 +209,43 @@ variableMovie.open("variable.mp4");variableMovie.pause();Debug.message("variable
         const recovery: VariableRecovery = await page.evaluate(() => Reflect.get(window, 'variableRecovery'))
         expect(recovery.requests).toBe(2)
         expect(recovery.writes.slice(0, 2)).toHaveLength(2)
-        expect(recovery.writes[0]).toBeCloseTo(.1666666, 7)
+        expect(recovery.writes[0]).toBeCloseTo(boundary ? .8333333 : .1666666, 7)
         expect(recovery.writes[1]).toBe(recovery.writes[0])
-        expect(recovery.writes[2]).toBe(0)
-        expect(recovery.plays).toEqual([{ position: 0, rate: .5, muted: true, opacity: '0', cover: '1' }])
-        expect(recovery.pictures.some(p => Math.abs(p.time - 1 / 12) <= .000001 && p.count > 1)).toBe(true)
+        const start = boundary ? .633334 : 0
+        expect(recovery.writes[2]).toBe(start)
+        expect(recovery.plays).toEqual([{ position: expect.any(Number), rate: .5, muted: true, opacity: '0', cover: '1' }])
+        if (boundary) {
+          expect(Math.abs(recovery.plays[0]!.position - start)).toBeLessThanOrEqual(.000001)
+          expect(recovery.writes.slice(3)).toEqual([recovery.writes[0]])
+          const rounded = recovery.pictures.find(p => !p.paused && Math.abs(p.time - 10 / 12) <= .000001)
+          expect(rounded).toBeDefined()
+          if (picture === 9) {
+            expect(recovery.pictures.some(p => !p.paused && p.time === .75 && p.count < rounded!.count)).toBe(true)
+            expect(recovery.pictures.some(p => p.paused && p.time === .75 && p.count > rounded!.count)).toBe(true)
+          }
+          expect(recovery.reads.filter(r => !r.paused).map(r => r.pixels)).toContainEqual(state.pixels)
+          expect(recovery.reads.filter(r => r.paused).map(r => r.pixels)).toEqual([state.pixels])
+        } else expect(recovery.plays[0]!.position).toBe(0)
+        expect(recovery.pictures.some(p => !p.paused && Math.abs(p.time - picture / 12) <= .000001 && p.count > 1)).toBe(true)
         await expect(page.locator('.video-seek-picture')).toHaveCount(0)
         await expect(page.locator('video[data-video-id]')).toHaveJSProperty('muted', false)
-        await evaluate(page, '[variableMovie.status,variableMovie.frame,variableMovie.position].join("|")', 'pause|2|167')
+        await expect(page.locator('video[data-video-id]')).toHaveJSProperty('playbackRate', 1)
+        await evaluate(page, '[variableMovie.status,variableMovie.frame,variableMovie.position].join("|")',
+          boundary ? 'pause|10|833' : 'pause|2|167')
       }
-      await info.attach('vfr-frame-seek', { body: JSON.stringify({ backend, binary, state }), contentType: 'application/json' })
+      await info.attach(boundary ? 'boundary-frame-seek' : 'vfr-frame-seek',
+        { body: JSON.stringify({ backend, binary, state }), contentType: 'application/json' })
       await expect(page.locator('#logs .error')).toHaveCount(0)
     } catch (error) { failures.push(error) }
     try {
-      if (stalled) await info.attach('vfr-private-playback', { contentType: 'application/json',
+      if (stalled) await info.attach(boundary ? 'boundary-private-playback' : 'vfr-private-playback', { contentType: 'application/json',
         body: JSON.stringify(await page.evaluate(() => Reflect.get(window, 'variableRecovery') ?? null)) })
-      await info.attach('vfr-seek-registrations', { body: JSON.stringify(await observeVideoSeekRegistrations(page)),
+      await info.attach(boundary ? 'boundary-seek-registrations' : 'vfr-seek-registrations', { body: JSON.stringify(await observeVideoSeekRegistrations(page)),
         contentType: 'application/json' })
     } catch (error) { failures.push(error) }
     try {
-      await info.attach('vfr-clock-log', { body: await page.locator('#logs').innerText(), contentType: 'text/plain' })
+      await info.attach(boundary ? 'boundary-clock-log' : 'vfr-clock-log',
+        { body: await page.locator('#logs').innerText(), contentType: 'text/plain' })
       if (await page.locator('#stop').isEnabled()) await page.locator('#stop').click()
       await expect(page.locator('#status')).toHaveText('待机')
       await expect(page.locator('video,.video-plane')).toHaveCount(0)

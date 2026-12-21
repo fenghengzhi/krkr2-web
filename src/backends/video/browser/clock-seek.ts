@@ -155,7 +155,7 @@ export interface ClockPresentationTarget {
   /** An interior clock that can be retried in place, in milliseconds.
    * Never use this value as the sample's presentation timestamp. */
   interiorClock?: number
-  /** A Layer SetFrame truncated just before a uniquely indexed PTS. */
+  /** A public SetFrame truncated just before a uniquely indexed PTS. */
   truncatedFrame?: boolean
   /** A completed Prepare may still show a later picture at clock zero. */
   refreshPaused?: boolean
@@ -389,6 +389,9 @@ export interface ClockPresentationRecovery extends Pick<ClockPresentationTarget,
   departed?(mediaTime: number): boolean
   /** Returning the target itself requests a fresh submission in place. */
   alternate(): number | undefined
+  /** Only for a private playback result with its own full-picture proof.
+   * Never admit this alternative on an ordinary paused registration. */
+  replayContains?(mediaTime: number): boolean
   /** Only after the second seek also settled without a picture. The
    * decoder must actually submit the requested sample and return paused. */
   replay?(previousFrames: number, signal: AbortSignal): Promise<VideoFrameCallbackMetadata> | undefined
@@ -435,7 +438,8 @@ export function frameRetryTarget(timeline: VideoTimeline, position: number, laye
   const sample = videoPresentedFrameAt(timeline, position)
   if (sample === undefined) return positionPresentationTarget(timeline, position)
   const exact = (time: number) => videoPresentedFrameAt(timeline, time) === sample
-  return { exact, contains: exact, requireNewCounter: true }
+  return { exact, contains: exact, requireNewCounter: true,
+    ...(truncatedFramePair(timeline, position) ? { truncatedFrame: true } : {}) }
 }
 
 /** SetFrame addresses the average frame clock, so the browser can submit a
@@ -563,8 +567,9 @@ export function waitForClockPresentation(
       const metadata = await pending
       if (settled) return
       current()
+      const contains = target?.contains ?? recovery.replayContains ?? recovery.contains
       if (!video.paused || !Number.isSafeInteger(metadata.presentedFrames) || metadata.presentedFrames <= highestCounter ||
-          !(target ?? recovery).contains(metadata.mediaTime * 1000))
+          !contains(metadata.mediaTime * 1000))
         throw new Error('Paused video did not resubmit the requested sample')
       observe(metadata)
       presented = true

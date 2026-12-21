@@ -2,6 +2,8 @@
 
 本项目的测试和可执行验证探测统一在 GitHub 托管 runner 上运行。本地只进行开发与代码检查，不运行 Node 测试、Playwright、专项探测或 `npm run check`，也不使用本机 self-hosted runner。
 
+第 316 批按 WebKit 记录重现第 10 帧恢复失败，另测真实 MP4 的预播、回调、完整图片和双重暂停。待托管验证。[316 场景与历史结果](decisions/316-paused-frame-boundary-and-resume.md)
+
 第 315 批核对两个窗口分别接收和撤销影片画面，XVID 和 VC-1 回到较早位置后继续比较全部图层像素与窗口回执。待托管验证。[315 影片画面与历史结果](decisions/315-stationary-video-window-pictures.md)
 
 第 314 批新增五个影片准备时限与取消场景。Firefox 独立切页改用托管系统浏览器，保留音量、焦点与真实输入检查。待托管验证。[314 场景与历史结果](decisions/314-video-selection-deadline-and-native-firefox.md)

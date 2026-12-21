@@ -5,6 +5,43 @@ import { frameRetryTarget, matchesVideoClock, pausedVisibleRetry, privateSampleT
   type ClockPresentationRecovery, type ClockPresentationTarget, type PrivateOpeningVisit, type VideoSampleHistory } from './clock-seek.ts'
 import { layerReadbackIsEarly } from './layer-readback.ts'
 
+/** A one-shot retry can become due during a page or game pause. Keep the
+ * same retry, without starting playback in the background or extending the
+ * public seek deadline. The host and document can resume in either order. */
+export class VideoSeekRetries {
+  private readonly waiting = new Set<() => void>()
+  constructor(private readonly paused: () => boolean) {}
+
+  resume(): void {
+    for (const retry of [...this.waiting]) retry()
+  }
+
+  schedule(document: Pick<Document, 'visibilityState' | 'addEventListener' | 'removeEventListener'>,
+    arm: (run: () => void) => () => void, retry: () => void): () => void {
+    let live = true, stop = () => {}
+    const cancel = () => {
+      if (!live) return
+      live = false
+      stop()
+      if (this.waiting.delete(run)) document.removeEventListener('visibilitychange', run)
+    }
+    const run = () => {
+      if (!live) return
+      if (this.paused() || document.visibilityState !== 'visible') {
+        if (!this.waiting.has(run)) {
+          this.waiting.add(run)
+          document.addEventListener('visibilitychange', run)
+        }
+        return
+      }
+      cancel()
+      retry()
+    }
+    stop = arm(run)
+    return cancel
+  }
+}
+
 /** A ready, visible decoder can send seeked twice without a video frame.
  * After three sample intervals and a page paint, let the existing retry
  * proceed early. Neither that paint nor the timer proves a video picture. */
@@ -245,6 +282,8 @@ interface SampleReplay {
   position: number
   timeline: VideoTimeline
   useInterval?: boolean
+  /** Reserved space for the moving picture just before a SetFrame boundary. */
+  verifyPrevious?: boolean
   /** Outgoing PTS in milliseconds, only with a retained full-frame comparison. */
   retainedTime?: number
   watchRefresh?(): () => void
@@ -256,6 +295,49 @@ interface SampleReplay {
   capture(): Uint8Array
 }
 
+/** The final paused assignment can select the preceding picture by a few
+ * nanoseconds. Listen before the write, including synchronous delivery.
+ * An absent callback can only fall back to the original moving image. */
+async function restoreFrameBoundary(video: HTMLVideoElement, options: SampleReplay, signal: AbortSignal,
+  highest: number): Promise<VideoFrameCallbackMetadata | undefined> {
+  let frame: VideoFrameCallbackMetadata | undefined, handle: number | undefined, finish!: () => void
+  let clear = () => {}
+  const submitted = new Promise<void>(resolve => { finish = resolve })
+  const stop = () => {
+    clear()
+    if (handle !== undefined) video.cancelVideoFrameCallback(handle)
+    handle = undefined
+    finish()
+  }
+  signal.addEventListener('abort', stop, { once: true })
+  try {
+    const started = performance.now()
+    handle = video.requestVideoFrameCallback((_now, metadata) => {
+      handle = undefined
+      if (signal.aborted) return
+      // The compositor can backdate a paused picture by the distance from
+      // its PTS to the settled clock. Keep the receipt inside this seek.
+      const time = video.currentTime, stamp = metadata.presentationTime, now = performance.now()
+      const acquired = stamp + (time - metadata.mediaTime) * 1000
+      if (video.paused && matchesVideoClock(time, options.position) &&
+          Number.isSafeInteger(metadata.presentedFrames) && metadata.presentedFrames > highest &&
+          Number.isFinite(stamp) && stamp >= 0 && stamp <= now &&
+          (stamp >= started || (acquired >= started && acquired <= now)))
+        frame = metadata
+      finish()
+    })
+    await options.seek(options.position, signal)
+    if (!signal.aborted && !frame) {
+      clear = options.schedule(finish, 120)
+      await submitted
+    }
+    return frame
+  } finally {
+    signal.removeEventListener('abort', stop)
+    stop()
+  }
+}
+
 /** The owner hides and silences the decoder before handing it to us. A
  * moving callback must identify the requested PTS. After the pause event,
  * restore the exact clock and verify every channel of the submitted image.
@@ -263,6 +345,8 @@ interface SampleReplay {
 export function replayPausedSample(video: HTMLVideoElement, options: SampleReplay) {
   const { signal, position, current, schedule, timeline } = options
   const target = replayFrame(timeline, position, !!options.useInterval, options.retainedTime)
+  const boundary = options.verifyPrevious && !options.useInterval && options.retainedTime === undefined
+    ? truncatedFramePair(timeline, position) : undefined
   let settled = false, suspended = false, stopping = false, generation = 0, rewound = false
   let highest = options.previousFrames, handle: number | undefined, cancelLimit = () => {}, cancelRead = () => {}
   let cancelRefresh = () => {}
@@ -291,7 +375,7 @@ export function replayPausedSample(video: HTMLVideoElement, options: SampleRepla
     } catch (failure) { reject(failure) }
   }
   const cancel = () => done(new Error('Paused video replay cancelled'))
-  const freeze = async (metadata: VideoFrameCallbackMetadata) => {
+  const freeze = async (metadata: VideoFrameCallbackMetadata, previous?: Uint8Array) => {
     stopping = true
     disarm()
     const before = options.capture()
@@ -299,16 +383,27 @@ export function replayPausedSample(video: HTMLVideoElement, options: SampleRepla
     await pauseVideoForClock(video, pause.signal, { schedule, stop: () => video.pause() })
     if (settled) return
     current()
-    await options.seek(position, pause.signal)
+    let restored: VideoFrameCallbackMetadata | undefined
+    if (previous && boundary) restored = await restoreFrameBoundary(video, options, pause.signal, highest)
+    else await options.seek(position, pause.signal)
     if (settled) return
     current()
     if (!video.paused || video.seeking || video.readyState < 2 ||
         !(Math.abs(video.currentTime * 1000 - position) <= .001))
       throw new Error('Paused video did not restore the requested clock')
     const after = options.capture()
-    if (before.length !== after.length || before.some((value, i) => value !== after[i]))
+    const reported = restored && videoPresentedFrameAt(timeline, restored.mediaTime * 1000)
+    if (restored && (!boundary || (reported !== boundary.before && reported !== boundary.after)))
+      throw new Error('Paused video returned an unrelated picture at the frame boundary')
+    let expected = before
+    if (restored && previous && boundary && reported === boundary.before) {
+      if (videoFrameAt(timeline, video.currentTime * 1000) !== boundary.before)
+        throw new Error('Paused video crossed the preceding sample boundary')
+      expected = previous
+    }
+    if (expected.length !== after.length || expected.some((value, i) => value !== after[i]))
       throw new Error('Paused video changed the submitted picture while restoring its clock')
-    done(undefined, metadata)
+    done(undefined, restored ?? metadata)
   }
   const run = async (attempt: number) => {
     if (attempt !== generation) return
@@ -316,7 +411,7 @@ export function replayPausedSample(video: HTMLVideoElement, options: SampleRepla
     await options.seek(options.start, pause.signal)
     if (attempt !== generation) return
     current()
-    let startedAt = performance.now()
+    let startedAt = performance.now(), previous: Uint8Array | undefined
     const copy = (metadata: VideoFrameCallbackMetadata) => {
       if (attempt !== generation) return
       try {
@@ -331,7 +426,7 @@ export function replayPausedSample(video: HTMLVideoElement, options: SampleRepla
         if (!Number.isFinite(clock) || video.paused || video.seeking || video.readyState < 2 ||
             videoFrameAt(timeline, clock) !== target)
           throw new Error('Muted playback left the submitted sample before readback')
-        void freeze(metadata).catch(done)
+        void freeze(metadata, previous).catch(done)
       } catch (error) { done(error) }
     }
     const request = () => {
@@ -345,8 +440,34 @@ export function replayPausedSample(video: HTMLVideoElement, options: SampleRepla
           const live = fresh && Number.isFinite(metadata.presentationTime) && metadata.presentationTime >= startedAt &&
             !video.paused && !video.seeking && video.readyState >= 2
           const frame = videoPresentedFrameAt(timeline, metadata.mediaTime * 1000)
+          if (fresh && boundary) {
+            cancelRead()
+            cancelRead = () => {}
+            if (frame !== target) previous = undefined
+          }
           if (live && target !== undefined && frame === target) {
             copy(metadata)
+          } else if (live && boundary && frame === boundary.before && target === boundary.after) {
+            // Keep listening for the actual nominal frame. A callback can
+            // lead drawImage; only keep this candidate while the playhead
+            // is in its interval and the replay attempt is still current.
+            request()
+            const capturePrevious = () => {
+              if (attempt !== generation || highest !== metadata.presentedFrames) return
+              try {
+                current()
+                const clock = video.currentTime * 1000
+                if (video.paused || video.seeking || video.readyState < 2 || !Number.isFinite(clock)) return
+                if (layerReadbackIsEarly(timeline, clock, metadata.mediaTime * 1000)) {
+                  cancelRead = schedule(capturePrevious, 8)
+                  return
+                }
+                if (videoFrameAt(timeline, clock) !== boundary.before) return
+                const image = options.capture()
+                if (image.some(value => value !== 0)) previous = image
+              } catch (error) { done(error) }
+            }
+            capturePrevious()
           } else if (live && !rewound && target === 0 && position === 0 && options.start === 0 &&
               frame === 1 && video.currentTime * 1000 >= timeline.times[1]!) {
             // Starting playback may skip the buffer already at clock zero.

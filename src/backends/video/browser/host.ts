@@ -34,7 +34,7 @@ import { finalLayerSample, LayerReadback, layerReadbackIsEarly, retryLayerSubmis
 import { PresentationRefresh } from './presentation-refresh.ts'
 import { confirmedHeldOpening, watchHeldOpening, type HeldOpening } from './held-opening.ts'
 import { canReplayLayerZero, coverPausedVideo, pausedOpeningPosition, pausedSeekLeadIn, replayPausedSample, scheduleVisibleSeekRetry, seekAddressedOpening,
-  seekPausedOpening } from './paused-seek.ts'
+  seekPausedOpening, VideoSeekRetries } from './paused-seek.ts'
 import {
   createVideoMixingSurface,
   releaseVideoMixingSurface,
@@ -143,6 +143,7 @@ interface VideoSurface {
 }
 export class WebVideoHost {
   private readonly timeouts = new PausableTimeouts()
+  private readonly seekRetries = new VideoSeekRetries(() => this.isPaused)
   setRequestTimeoutsPaused(paused: boolean): void {
     this.timeouts.setPaused(paused)
   }
@@ -202,6 +203,7 @@ export class WebVideoHost {
         if (movie.status === 'play') this.play(movie)
       }
     }
+    if (!this.isPaused) this.seekRetries.resume()
   }
   private nextEvent = 1
   private readonly windows = new Map<number, VideoWindow>()
@@ -1041,7 +1043,12 @@ export class WebVideoHost {
     const start = !selection && movie.settings.mode === 1 && position === 0 && canReplayLayerZero(video, timeline)
       ? 0 : pausedSeekLeadIn(video, timeline, position, useInterval, selection?.retainedTime)
     if (start === undefined) return
-    const width = video.videoWidth, height = video.videoHeight, reserved = width * height * 4 * (hidden ? 2 : 3)
+    const width = video.videoWidth, height = video.videoHeight, pictureBytes = width * height * 4
+    // A nominal frame setter can stop immediately before the indexed PTS.
+    // Retain one more full image only if it fits the shared readback pool.
+    const verifyPrevious = !selection && target.truncatedFrame === true &&
+      pictureBytes * (hidden ? 3 : 4) <= 128 * 1024 * 1024 - this.retainedFrameBytes
+    const reserved = pictureBytes * ((hidden ? 2 : 3) + Number(verifyPrevious))
     if (!width || !height || width > 4096 || height > 4096 ||
         reserved > 128 * 1024 * 1024 - this.retainedFrameBytes) return
     // A parked track replacement has the entire previous graph in front
@@ -1074,7 +1081,8 @@ export class WebVideoHost {
       video.muted = true
       video.playbackRate = .5
       const replay = replayPausedSample(video, {
-        position, start, signal, previousFrames, current, timeline, useInterval, retainedTime: selection?.retainedTime,
+        position, start, signal, previousFrames, current, timeline, useInterval, verifyPrevious,
+        retainedTime: selection?.retainedTime,
         watchRefresh: () => movie.refresh.watch(video),
         schedule: (callback, delay) => this.timeouts.start(delay, callback),
         seek: (milliseconds, operation) => selection && milliseconds === position
@@ -1116,10 +1124,14 @@ export class WebVideoHost {
     // attempting to play through a frame the paused graph never submitted.
     const schedule = (callback: () => void, delay: number) => this.timeouts.start(delay, callback)
     const recovery: ClockPresentationRecovery | undefined = movie.settings.mode !== 3 ? {
-      schedule: (retry, delay) => delay === undefined && !frameSeek && (movie.settings.mode === 0 || movie.settings.mode === 2)
-        ? scheduleVisibleSeekRetry(movie.element, timeline, position, target, schedule, retry,
-          () => !this.isPaused && !movie.disposed && !movie.switching && movie.epoch === epoch && movie.status !== 'play')
-        : schedule(retry, delay ?? 1000),
+      // An explicit delay only drains an intermediate callback. It must
+      // finish even while hidden, unlike the two actual recovery attempts.
+      schedule: (retry, delay) => delay !== undefined ? schedule(retry, delay)
+        : this.seekRetries.schedule(movie.element.ownerDocument, run =>
+          !frameSeek && (movie.settings.mode === 0 || movie.settings.mode === 2)
+            ? scheduleVisibleSeekRetry(movie.element, timeline, position, target, schedule, run,
+              () => !this.isPaused && !movie.disposed && !movie.switching && movie.epoch === epoch && movie.status !== 'play')
+            : schedule(run, 1000), retry),
       excursion: movie.settings.mode === 1 ? { timeline, history: movie.seenSamples } : undefined,
       departed: frameSeek ? departedFrame(timeline, movie.element.currentTime * 1000, position) : undefined,
       alternate: () => {
@@ -1133,6 +1145,7 @@ export class WebVideoHost {
         return time
       },
       contains: target.contains,
+      replayContains: target.truncatedFrame ? frameRetryTarget(timeline, position, true).exact : undefined,
       interiorClock: movie.settings.mode === 1 ? undefined : target.interiorClock,
       replay: (previous, signal) => this.replayPausedSeek(movie, position, previous, signal, target),
     } : undefined
@@ -1172,7 +1185,8 @@ export class WebVideoHost {
     }
     const later = position < timeline.duration && videoFrameAt(timeline, position) > 0
     const recovery: ClockPresentationRecovery | undefined = later ? {
-      schedule: (retry, delay = 1000) => this.timeouts.start(delay, retry),
+      schedule: (retry, delay) => delay !== undefined ? this.timeouts.start(delay, retry)
+        : this.seekRetries.schedule(video.ownerDocument, run => this.timeouts.start(1000, run), retry),
       excursion: { timeline, history: movie.seenSamples },
       departed: departedFrame(timeline, video.currentTime * 1000, position),
       alternate: () => {

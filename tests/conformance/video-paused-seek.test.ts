@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { canReplayLayerZero, pausedOpeningPosition, pausedSeekLeadIn, replayPausedSample, scheduleVisibleSeekRetry, seekPausedOpening } from '../../src/backends/video/browser/paused-seek.ts'
+import { canReplayLayerZero, pausedOpeningPosition, pausedSeekLeadIn, replayPausedSample, scheduleVisibleSeekRetry,
+  seekPausedOpening, VideoSeekRetries } from '../../src/backends/video/browser/paused-seek.ts'
 import { frameRetryTarget, pausedSeekExcursion, pausedVisibleRetry, positionPresentationTarget,
   VideoSampleHistory, waitForClockPresentation } from '../../src/backends/video/browser/clock-seek.ts'
 import type { VideoTimeline } from '../../src/engine/ports/video.ts'
@@ -13,6 +14,36 @@ const tick = () => new Promise<void>(resolve => setImmediate(resolve))
 const metadata = (mediaTime: number, presentedFrames: number) =>
   ({ mediaTime, presentedFrames, presentationTime: performance.now() } as VideoFrameCallbackMetadata)
 
+test('a paused seek retry survives either resume order but cannot outlive its caller', () => {
+  for (const mode of ['page-first', 'game-first', 'cancel-hidden', 'cancel-scheduled', 'active']) {
+    const page = Object.assign(new EventTarget(), { visibilityState: mode === 'active' ? 'visible' : 'hidden' })
+    let paused = mode !== 'active', runs = 0, stopped = 0, fired!: () => void
+    const retries = new VideoSeekRetries(() => paused)
+    const revoke = retries.schedule(page as unknown as Document, run => {
+      fired = run
+      return () => { stopped++ }
+    }, () => { runs++ })
+    if (mode === 'cancel-scheduled') revoke()
+    fired()
+    assert.equal(runs, mode === 'active' ? 1 : 0)
+    if (mode === 'cancel-hidden') revoke()
+    if (mode === 'page-first') {
+      page.visibilityState = 'visible'
+      page.dispatchEvent(new Event('visibilitychange'))
+      assert.equal(runs, 0)
+    }
+    paused = false
+    retries.resume()
+    if (mode === 'game-first') assert.equal(runs, 0)
+    page.visibilityState = 'visible'
+    page.dispatchEvent(new Event('visibilitychange'))
+    retries.resume()
+    fired()
+    revoke()
+    assert.equal(runs, mode.startsWith('cancel') ? 0 : 1, mode)
+    assert.equal(stopped, 1)
+  }
+})
 const first = 982 / 90 // 982 ticks on the 90 kHz clock of the Video CD conversion
 const opening: VideoTimeline = { times: Array.from({ length: 100 }, (_, i) => first + i * 40),
   duration: first + 4000, frameDuration: 40, videoStreams: 1, audioStreams: 1 }
@@ -788,5 +819,121 @@ test('pause, disposal, clock changes and a missing page paint cannot authorize e
     assert.deepEqual([...f.timers.keys()], [1000])
     f.fire(1000)
     assert.equal(f.calls(), 1)
+  }
+})
+
+test('a truncated SetFrame restores either real boundary picture only with matching complete readback', async t => {
+  // WebKit 295: the two paused assignments at 833.3333 ms had no
+  // submission. Muted playback crossed PTS 750 and 833 1/3 ms, then
+  // restoring the original clock submitted PTS 750 with a higher counter.
+  let now = 0
+  t.mock.method(performance, 'now', () => now)
+  const source = { ...timeline, times: Array.from({ length: 72 }, (_, i) => i * 1000 / 12), frameDuration: 1000 / 12 }
+  const position = 833.3333, target = frameRetryTarget(source, position)
+  assert(target.truncatedFrame)
+  assert(!target.contains(750), 'The normal paused retry must keep its exact gate')
+  for (const mode of ['earlier', 'rounded', 'unchanged', 'wrong-byte', 'unseen', 'repeated', 'stale', 'late-stamp',
+    'unrelated', 'crossed', 'no-receipt', 'no-space', 'deadline', 'cancel'] as const) {
+    const controller = new AbortController(), timers = new Map<number, () => void>()
+    const callbacks = new Map<number, VideoFrameRequestCallback>()
+    const submitted: number[][] = [], writes: number[] = [], reads: number[] = []
+    let expire!: () => void, deadlineCleared = false
+    let id = 0, picture = 0
+    now = 7991
+    const video = Object.assign(new EventTarget(), stopped, {
+      currentTime: 0,
+      async play() { video.paused = false },
+      pause() {
+        if (video.paused) return
+        video.paused = true
+        video.dispatchEvent(new Event('pause'))
+      },
+      requestVideoFrameCallback(fn: VideoFrameRequestCallback) { callbacks.set(++id, fn); return id },
+      cancelVideoFrameCallback(handle: number) { callbacks.delete(handle) },
+    })
+    const schedule = (callback: () => void, delay: number) => {
+      timers.set(delay, callback)
+      return () => { if (timers.get(delay) === callback) timers.delete(delay) }
+    }
+    const fire = (delay: number) => {
+      const run = timers.get(delay)
+      assert(run)
+      timers.delete(delay)
+      run()
+    }
+    const frame = (number: number, count: number, clock: number, timestamp: number) => {
+      const callback = callbacks.get(id)
+      assert(callback)
+      callbacks.delete(id)
+      video.currentTime = clock
+      picture = number
+      callback(now, { ...metadata(number / 12, count), presentationTime: timestamp })
+    }
+    const seek = async (time: number) => {
+      writes.push(time)
+      video.currentTime = time / 1000
+      if (writes.length === 4 && (mode === 'unseen' || mode === 'no-space')) picture = 9
+    }
+    const pending = waitForClockPresentation(video, position, 2, controller.signal, () => {}, seek,
+      timeout => { expire = timeout; return () => { deadlineCleared = true } },
+      receipt => submitted.push([receipt.mediaTime, receipt.presentedFrames]),
+      undefined, undefined, {
+        schedule: (fn, delay = 1000) => schedule(fn, delay), alternate: () => position,
+        contains: target.contains, replayContains: frameRetryTarget(source, position, true).exact,
+        replay(previousFrames, signal) {
+          const start = pausedSeekLeadIn(video, source, position)
+          assert.equal(start, 633.334)
+          return replayPausedSample(video as unknown as HTMLVideoElement, {
+            start: start!, position, signal, previousFrames, schedule, seek, timeline: source, current() {},
+            verifyPrevious: mode !== 'no-space',
+            capture() {
+              reads.push(picture)
+              const pixels = new Uint8Array(12288).fill(255)
+              pixels[pixels.length - 1] = mode === 'wrong-byte' && video.paused ? 8 : picture
+              return pixels
+            },
+          }).result
+        },
+      })
+    const success = mode === 'earlier' || mode === 'rounded' || mode === 'unchanged'
+    const failure = mode === 'deadline' ? /presentation timed out/ : mode === 'cancel' ? /cancelled/ :
+      mode === 'crossed' ? /crossed the preceding/ : mode === 'unrelated' ? /unrelated picture/ : /changed the submitted picture/
+    const checked = success ? pending : assert.rejects(pending, failure)
+    try {
+      await tick()
+      now = 9008; fire(1000); await tick()
+      now = 10014; fire(1000); await tick()
+      assert.deepEqual(writes, [position, position, 633.334])
+      assert(!video.paused)
+      now = 10361
+      if (mode !== 'unseen') frame(9, 6, .773842, 10330)
+      now = 10526
+      frame(10, 7, .856226, 10497)
+      now = 10531
+      await tick()
+      assert.deepEqual(writes, [position, position, 633.334, position])
+      assert(video.paused)
+      assert.deepEqual(submitted, [])
+      now = 10549
+      if (mode === 'unchanged' || mode === 'no-receipt') {
+        picture = mode === 'unchanged' ? 10 : 9
+        fire(120)
+      } else if (mode === 'cancel' || mode === 'deadline') {
+        const late = callbacks.get(id)!
+        if (mode === 'cancel') controller.abort()
+        else expire()
+        late(now, metadata(.75, 8))
+      } else if (mode !== 'unseen' && mode !== 'no-space') {
+        frame(mode === 'rounded' ? 10 : mode === 'unrelated' ? 8 : 9, mode === 'repeated' ? 7 : 8,
+          mode === 'crossed' ? .833334 : .8333333,
+          mode === 'rounded' || mode === 'unrelated' ? 10541 : mode === 'stale' ? 10000 : mode === 'late-stamp' ? 10550 : 10459)
+      }
+      await checked
+      assert.deepEqual(submitted, success ? [[mode === 'earlier' ? .75 : 10 / 12, mode === 'unchanged' ? 7 : 8]] : [])
+      if (mode === 'earlier') assert.deepEqual(reads, [9, 10, 9])
+      assert(Math.abs(video.currentTime - (mode === 'crossed' ? .833334 : position / 1000)) < 1e-12)
+      assert(deadlineCleared)
+      assert.equal(timers.size + callbacks.size, 0)
+    } finally { controller.abort(); await checked.catch(() => {}) }
   }
 })

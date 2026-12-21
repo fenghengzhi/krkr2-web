@@ -110,6 +110,7 @@ for (const name of [
   'switch-audio-duration',
   'public-seek-index',
   'paused-layer-recovery',
+  'paused-layer-suspend',
 ] as const satisfies readonly WebVideoLifetimeCase[])
   test(`browser video resources: ${name}`, async ({ page }) => {
     const durationCase = name.startsWith('fragment-duration-')
@@ -323,7 +324,7 @@ for (const name of [
     }
     if (name === 'switch-audio-duration') expect(result.switchEvidence).toHaveLength(2)
     if (name === 'public-seek-index') expect(result.switchEvidence).toHaveLength(3)
-    if (name === 'paused-layer-recovery') expect(result.switchEvidence).toHaveLength(2)
+    if (name === 'paused-layer-recovery' || name === 'paused-layer-suspend') expect(result.switchEvidence).toHaveLength(2)
     if (name === 'cancel-failure') {
       expect(result.cancelledResources).toMatchObject({ audio: 0, urls: 0, frames: 0, videos: 0 })
       expect(result.cancelledResources?.error).toContain('video-audio-close')

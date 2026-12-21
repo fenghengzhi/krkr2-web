@@ -93,6 +93,7 @@ export type WebVideoLifetimeCase =
   | 'switch-audio-duration'
   | 'public-seek-index'
   | 'paused-layer-recovery'
+  | 'paused-layer-suspend'
 const check = (value: unknown, message: string) => {
   if (!value) throw new Error(message)
 }
@@ -868,7 +869,7 @@ export async function exerciseWebVideoLifetime(name: WebVideoLifetimeCase, bytes
           }
         } finally { releasePlay() }
       }
-    } else if (name === 'paused-layer-recovery') {
+    } else if (name === 'paused-layer-recovery' || name === 'paused-layer-suspend') {
       const timeline = await readVideoTimeline(bytes)
       if (!timeline || timeline.times.length !== 18) throw new Error('Expected the real 18-frame colour movie')
       await send({ op: 'open', id: 7, epoch: 1, name: 'colors.mp4', bytes, timeline,
@@ -892,9 +893,26 @@ export async function exerciseWebVideoLifetime(name: WebVideoLifetimeCase, bytes
       for (const [epoch, position] of [[2, 1000], [3, 500]] as const) {
         writes.length = 0
         holdFrames = true
+        const suspend = name === 'paused-layer-suspend'
+        if (suspend) {
+          host.setPagePaused(true)
+          await send({ op: 'pauseAll', paused: true })
+        }
         const pendingSeek = send({ op: 'seek', id: 7, epoch, ...(epoch === 2 ? { frame: 12 } : { position }) })
         let during: VideoResult
         try {
+          if (suspend) {
+            await Promise.race([until(() => writes.length === 1 && !video.seeking && video.readyState >= 2), pendingSeek])
+            // Both pause owners remain active across the one-second retry.
+            await new Promise(resolve => setTimeout(resolve, 1150))
+            if (epoch === 2) host.setPagePaused(false)
+            else await send({ op: 'pauseAll', paused: false })
+            const waiting = await send({ op: 'inspect', id: 7, epoch })
+            check(writes.length === 1 && video.paused && video.currentTime === position / 1000 &&
+              !waiting.events.length && !inspecting, 'One resume released a private Layer seek too soon')
+            if (epoch === 2) await send({ op: 'pauseAll', paused: false })
+            else host.setPagePaused(false)
+          }
           await Promise.race([until(() => inspecting), pendingSeek.then(() => { throw new Error('Skipped private recovery') })])
           during = await send({ op: 'inspect', id: 7, epoch })
           check(during.snapshot?.position === position && during.events.length === 0 && writes.length === 2,
