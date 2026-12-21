@@ -119,7 +119,7 @@ function readAudioControls(){return movie.audioVolume+","+movie.audioBalance;}
       await evaluate(page, '(function(){movie.selectAudioStream(1);return movie.enabledAudioStream+"|"+readAudioControls();})()', '1|100000,25000')
       await observe('880Hz-selected-track-retains-controls', [-3634, -3010], 880)
       expect((await observeVideoAudioChannels(page)).graphs[0]!.id).not.toBe(initialGraph)
-      await evaluate(page, '(function(){movie.close();return movie.status+"|"+readAudioControls();})()', 'unload|100000,0')
+      await evaluate(page, '(function(){movie.close();return movie.__videoStatus+"|"+readAudioControls();})()', 'unload|100000,0')
       await expect(page.locator('video')).toHaveCount(0)
       let channels = await observeVideoAudioChannels(page), legacy = await observeVideoAudio(page)
       expect(channels.graphs).toHaveLength(0); expect(channels.liveProbeNodes).toBe(0)

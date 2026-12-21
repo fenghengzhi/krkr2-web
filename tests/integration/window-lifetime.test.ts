@@ -379,7 +379,7 @@ class ReadClosingGeometry {
   test(`${mode}: Window invalidation waits for video closure before managed finalizers`, async () => {
     const f = await windowFixture(
       binary,
-      'class MediaCheck {function finalize(){trace=movie.status+":"+win.caption+":"+(isvalid win);Debug.message("managed-after-video");}}',
+      'class MediaCheck {function finalize(){trace=movie.__videoStatus+":"+win.caption+":"+(isvalid win);Debug.message("managed-after-video");}}',
     )
     const gate = videoGate()
     let ending: Promise<string> | undefined,

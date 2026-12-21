@@ -68,7 +68,7 @@ var a=new Layer(win,root),b=new Layer(win,root);a.visible=b.visible=true;a.setPo
 var updates=[],statuses=[];
 movie.onFrameUpdate=function(frame){updates.add(frame);};movie.onStatusChanged=function(status){statuses.add(status);};
 function choose(value){movie.enabledVideoStream=value;return movie.enabledVideoStream;}
-function publicState(){return [movie.enabledAudioStream,movie.enabledVideoStream,movie.status,movie.position,movie.playRate,movie.loop,movie.left,movie.top,movie.width,movie.height].join("|");}
+function publicState(){return [movie.enabledAudioStream,movie.enabledVideoStream,movie.__videoStatus,movie.position,movie.playRate,movie.loop,movie.left,movie.top,movie.width,movie.height].join("|");}
 `
 async function fixture(binary: boolean) {
   const video = new Tracks(), f = await headless({ 'video-selection.tjs': definitions,

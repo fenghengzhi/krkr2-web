@@ -10,8 +10,8 @@ var fcLog=[],fcRound=-1,fcActive=false,fcChanged=false,fcPeriods=0,fcNames=["can
 var fcLeftColor=-1,fcRightColor=-1;
 function fcFinish(){
  if(!fcActive)return;fcActive=false;
- if(fcMovie.status!="unload")fcMovie.pause();
- fcWindow.update();Debug.message("frame-cue-done:"+fcNames[fcRound]+":"+fcPeriods+":"+fcMovie.status+":"+fcMovie.periodEventFrame);
+ if(fcMovie.__videoStatus!="unload")fcMovie.pause();
+ fcWindow.update();Debug.message("frame-cue-done:"+fcNames[fcRound]+":"+fcPeriods+":"+fcMovie.__videoStatus+":"+fcMovie.periodEventFrame);
 }
 class FrameCuePlayer extends VideoOverlay {
  function FrameCuePlayer(w){super.VideoOverlay(w);}
@@ -21,7 +21,7 @@ class FrameCuePlayer extends VideoOverlay {
   // pause or screen repaint could hide a one-picture mismatch.
   global.fcLeftColor=global.fcLeft.getMainPixel(32,24)&0xffffff;
   global.fcRightColor=global.fcRight.getMainPixel(32,24)&0xffffff;
-  global.fcLog.add("frame:"+f+":"+status);
+  global.fcLog.add("frame:"+f+":"+__videoStatus);
   if(!global.fcChanged && f>=2){
    global.fcChanged=true;
    if(global.fcRound==0){cancelPeriodEvent();global.fcLog.add("cancel");}
@@ -32,7 +32,7 @@ class FrameCuePlayer extends VideoOverlay {
  }
  function onPeriod(reason){
   if(!global.fcActive)return;
-  global.fcLog.add("period:"+reason+":"+status);
+  global.fcLog.add("period:"+reason+":"+__videoStatus);
   if(reason==1){global.fcPeriods++;global.fcFinish();}
  }
  function onStatusChanged(s){if(global.fcActive)global.fcLog.add("status:"+s);}

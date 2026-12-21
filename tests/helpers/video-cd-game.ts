@@ -11,20 +11,20 @@ for(var i=0;i<3;i++){
  button.holdAlpha=false;button.fillRect(0,0,108,40,[0xff804020,0xff208040,0xff404080][i]);
  button.holdAlpha=true;
  button.font.height=14;button.drawText(8,10,["Chapter scene","Play film","Continue"][i],0xffffff);button.visible=true;
- if(i==0)button.onClick=function(){global.vcdMovie.pause();global.vcdMovie.position=2000;global.Debug.message("vcd-seek:"+global.vcdMovie.position+":"+global.vcdMovie.frame+":"+global.vcdMovie.status);};
+ if(i==0)button.onClick=function(){global.vcdMovie.pause();global.vcdMovie.position=2000;global.Debug.message("vcd-seek:"+global.vcdMovie.position+":"+global.vcdMovie.frame+":"+global.vcdMovie.__videoStatus);};
  else if(i==1)button.onClick=function(){
   global.vcdMovie.position=0;
-  global.Debug.message("vcd-return:"+global.vcdMovie.position+":"+global.vcdMovie.frame+":"+global.vcdMovie.status);
-  global.vcdMovie.play();global.Debug.message("vcd-play:"+global.vcdMovie.status);
+  global.Debug.message("vcd-return:"+global.vcdMovie.position+":"+global.vcdMovie.frame+":"+global.vcdMovie.__videoStatus);
+  global.vcdMovie.play();global.Debug.message("vcd-play:"+global.vcdMovie.__videoStatus);
  };
- else button.onClick=function(){global.vcdMovie.stop();global.vcdPicture.visible=false;global.vcdRoot.fillRect(0,0,352,288,0xff208040);global.vcdChapter=1;global.Debug.message("vcd-chapter:"+global.vcdChapter+":"+global.vcdMovie.status);};
+ else button.onClick=function(){global.vcdMovie.stop();global.vcdPicture.visible=false;global.vcdRoot.fillRect(0,0,352,288,0xff208040);global.vcdChapter=1;global.Debug.message("vcd-chapter:"+global.vcdChapter+":"+global.vcdMovie.__videoStatus);};
 }
 vcdWindow.visible=true;
 ${checkRejected ? `
-try{vcdMovie.open("non-video.dat");}catch(e){Debug.message("vcd-rejected:"+vcdMovie.status+":"+e.message);}
+try{vcdMovie.open("non-video.dat");}catch(e){Debug.message("vcd-rejected:"+vcdMovie.__videoStatus+":"+e.message);}
 ` : ''}
 vcdMovie.open(${JSON.stringify(file)});
 Debug.message("vcd-open:"+[vcdMovie.originalWidth,vcdMovie.originalHeight,int(vcdMovie.fps),vcdMovie.numberOfAudioStream,vcdMovie.numberOfVideoStream].join(":"));
 vcdMovie.pause();vcdMovie.frame=0;
-Debug.message("vcd-ready:"+vcdMovie.position+":"+vcdMovie.status);
+Debug.message("vcd-ready:"+vcdMovie.position+":"+vcdMovie.__videoStatus);
 ` }

@@ -2,7 +2,7 @@ import { expect, test, type Locator, type Page, type TestInfo } from '@playwrigh
 import { evaluate } from '../helpers/browser-expression.ts'
 import { graphicCacheButtons, graphicCacheGameFiles, graphicCacheGameSource } from '../helpers/graphic-cache-game.ts'
 import { readScreenshotPng } from '../helpers/screenshot-png.ts'
-import { lowMemoryReport, lowMemorySource } from '../helpers/low-memory.ts'
+import { lowMemoryChoices, lowMemoryReport, lowMemorySource } from '../helpers/low-memory.ts'
 
 interface CacheState {
   label: string; generation: number; state: string; revision: number
@@ -124,6 +124,7 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
           // Auto with a zero ceiling skips preloading but retains the last
           // freshly decoded image until another image is inserted.
           await evaluate(page, 'memoryReport()', lowMemoryReport(0))
+          await evaluate(page, 'memoryChoices()', lowMemoryChoices)
           await click('red', 0xff0000); await check('red', 0, 1, 0, 1)
           await click('red', 0xff0000); await check('red', 0, 1, 1, 1)
           await click('blue', 0x0000ff); await check('blue', 0, 1, 1, 2)

@@ -230,7 +230,7 @@ variableMovie.open("variable.mp4");variableMovie.pause();Debug.message("variable
         await expect(page.locator('.video-seek-picture')).toHaveCount(0)
         await expect(page.locator('video[data-video-id]')).toHaveJSProperty('muted', false)
         await expect(page.locator('video[data-video-id]')).toHaveJSProperty('playbackRate', 1)
-        await evaluate(page, '[variableMovie.status,variableMovie.frame,variableMovie.position].join("|")',
+        await evaluate(page, '[variableMovie.__videoStatus,variableMovie.frame,variableMovie.position].join("|")',
           boundary ? 'pause|10|833' : 'pause|2|167')
       }
       await info.attach(boundary ? 'boundary-frame-seek' : 'vfr-frame-seek',
@@ -264,7 +264,7 @@ var pauseWindow=new Window();pauseWindow.setInnerSize(96,64);pauseWindow.visible
 var watchClock=false,clockChanges=[],returnedClock="";
 class PauseMovie extends VideoOverlay {
  function PauseMovie(w){super.VideoOverlay(w);}
- function readClock(){return status+","+position+","+frame;}
+ function readClock(){return __videoStatus+","+position+","+frame;}
  function onStatusChanged(value){
   if(global.watchClock)global.clockChanges.add(value+"|"+readClock());
  }
@@ -277,7 +277,7 @@ function readStoppedClock(action){
  global.returnedClock=pauseMovie.readClock();
  if(action=="pause")pauseMovie.pause();else pauseMovie.stop();
  global.watchClock=false;
- return pauseMovie.status;
+ return pauseMovie.__videoStatus;
 }
 `, [{ name: 'numbered.mp4', mimeType: 'video/mp4',
       buffer: readFileSync(resolve('out/verification/video-tracks/numbered-multitrack.mp4')) }])
@@ -286,7 +286,7 @@ function readStoppedClock(action){
       await movie.evaluate(element => { (element as HTMLVideoElement).muted = true })
       for (const action of ['pause', 'stop']) {
         const start = await movie.evaluate(element => (element as HTMLVideoElement).currentTime)
-        await evaluate(page, '(function(){pauseMovie.play();return pauseMovie.status;})()', 'play', 'enter')
+        await evaluate(page, '(function(){pauseMovie.play();return pauseMovie.__videoStatus;})()', 'play', 'enter')
         await expect.poll(() => movie.evaluate(element => (element as HTMLVideoElement).currentTime))
           .toBeGreaterThan(start + .05)
         await movie.evaluate(element => {

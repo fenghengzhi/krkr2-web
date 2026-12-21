@@ -66,7 +66,7 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
           }).toPass({ timeout: 15000 })
         }
         await evaluate(page, 'hpPlanes()', videoHotspotPlanes)
-        await evaluate(page, '[hpLeft.width,hpLeft.height,hpRight.width,hpRight.height,hpMovie.status].join("|")', '64|48|64|48|pause')
+        await evaluate(page, '[hpLeft.width,hpLeft.height,hpRight.width,hpRight.height,hpMovie.__videoStatus].join("|")', '64|48|64|48|pause')
         if (phase === 1) await evaluate(page, 'int(hpFrames>=3)', '1')
         if (phase === 3) await evaluate(page, 'int(hpLoops>=1 && hpFrames>=3)', '1')
         const pixels = await capture(phase)

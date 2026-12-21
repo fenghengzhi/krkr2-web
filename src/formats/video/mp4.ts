@@ -107,10 +107,10 @@ async function parseVideoTimeline(bytes: Mp4Data, options: VideoTimelineOptions)
   let boxes = 0,
     totalSamples = 0
   const tracks: Mp4TrackDescriptions[] = []
-  let collectTracks = !!options.acceptTracks, inherited = false
-  const inspect = (start: number, end: number, depth = 0, parent = '', track?: Mp4TrackDescriptions, laterTraf = false) => {
+  let collectTracks = !!options.acceptTracks
+  const inspect = (start: number, end: number, depth = 0, parent = '', track?: Mp4TrackDescriptions, laterTraf = false): boolean => {
     if (depth > 16) throw new Error('MP4 nesting limit exceeded')
-    let trafCount = 0, implicitBase = false, hasRun = false
+    let trafCount = 0, implicitBase = false, hasRun = false, inherited = false
     for (let at = start; at < end;) {
       if (++boxes > 100000 || at + 8 > end) throw new Error('Invalid MP4 box structure')
       let size = view.getUint32(at),
@@ -143,8 +143,12 @@ async function parseVideoTimeline(bytes: Mp4Data, options: VideoTimelineOptions)
         if (laterTraf && kind === 'tfhd') implicitBase = !(view.getUint32(body) & 0x020001)
         if (kind === 'trun') hasRun = true
       }
-      if (['moov', 'trak', 'mdia', 'minf', 'stbl', 'edts', 'moof', 'traf', 'mvex'].includes(kind))
-        inspect(body, limit, depth + 1, kind, childTrack, parent === 'moof' && kind === 'traf' && ++trafCount > 1)
+      if (['moov', 'trak', 'mdia', 'minf', 'stbl', 'edts', 'moof', 'traf', 'mvex'].includes(kind)) {
+        // Keep inspecting later fragments for bounds and aggregate sample limits
+        // even after one track has established that rebasing is necessary.
+        const later = parent === 'moof' && kind === 'traf' && ++trafCount > 1
+        if (inspect(body, limit, depth + 1, kind, childTrack, later)) inherited = true
+      }
       if (['stts', 'ctts', 'stsc', 'stco', 'co64', 'stss', 'trun'].includes(kind)) {
         if (body + 8 > limit || view.getUint32(body + 4) > MAX_SAMPLES)
           throw new Error('MP4 sample table budget exceeded')
@@ -165,9 +169,9 @@ async function parseVideoTimeline(bytes: Mp4Data, options: VideoTimelineOptions)
         throw new Error('MP4 sample count budget exceeded')
       at = limit
     }
-    if (implicitBase && hasRun) inherited = true
+    return inherited || (implicitBase && hasRun)
   }
-  inspect(0, bytes.length)
+  const inherited = inspect(0, bytes.length)
   await cooperateMp4(options)
   if (collectTracks && options.acceptTracks && !options.acceptTracks(tracks)) return
   const { createFile } = await import('mp4box')

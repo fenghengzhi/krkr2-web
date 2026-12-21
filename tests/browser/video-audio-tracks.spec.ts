@@ -91,7 +91,7 @@ ${interactive ? `var dub=new Layer(win,root);dub.setPos(0,64,96,24);dub.holdAlph
 dub.fillRect(0,0,96,24,0xff205080);dub.drawText(2,2,"Language 2",0xffffff);dub.visible=true;
 dub.onClick=function(){global.movie.position=2000;var before=global.movie.position;
  global.movie.selectAudioStream(1);var after=global.movie.position;
- Debug.message("dub-choice:"+global.movie.enabledAudioStream+","+global.movie.status+","+int(before>=2000 && after>=before-1 && after<=before+1000));};` : ''}
+ Debug.message("dub-choice:"+global.movie.enabledAudioStream+","+global.movie.__videoStatus+","+int(before>=2000 && after>=before-1 && after<=before+1000));};` : ''}
 Debug.message("tracks-ready="+movie.numberOfAudioStream+","+movie.enabledAudioStream);
 `
     await installVideoAudioProbe(page)
@@ -127,7 +127,7 @@ Debug.message("tracks-ready="+movie.numberOfAudioStream+","+movie.enabledAudioSt
         const point = await pointerPixel(page.locator('canvas[data-window-id]'), 40, 75)
         await page.mouse.click(point.x, point.y)
         await expect(page.getByText('dub-choice:1,play,1', { exact: true })).toBeVisible({ timeout: 30000 })
-      } else await evaluate(page, '(function(){movie.position=2000;var before=movie.position;movie.selectAudioStream(1);var after=movie.position;Debug.message("playing-switch-position="+before+","+after);return movie.enabledAudioStream+","+movie.status+","+(before>=2000 && after>=before-1 && after<=before+1000);})()', '1,play,1')
+      } else await evaluate(page, '(function(){movie.position=2000;var before=movie.position;movie.selectAudioStream(1);var after=movie.position;Debug.message("playing-switch-position="+before+","+after);return movie.enabledAudioStream+","+movie.__videoStatus+","+(before>=2000 && after>=before-1 && after<=before+1000);})()', '1,play,1')
       await audible(page, tones[1]!, viewports)
       await capture('selected-' + tones[1])
       await evaluate(page, '(function(){movie.audioVolume=0;return movie.enabledAudioStream;})()', '1')
@@ -140,11 +140,11 @@ Debug.message("tracks-ready="+movie.numberOfAudioStream+","+movie.enabledAudioSt
 
       // A paused switch must retain the same presented video frame. The layer
       // readback comes through the real Worker/TJS API, independently of audio.
-      await evaluate(page, '(function(){movie.pause();movie.frame=6;global.beforeFrame=movie.frame;global.beforePosition=movie.position;global.beforePixel=image.getMainPixel(1,1);movie.enabledAudioStream=0;return movie.frame==beforeFrame && Math.abs(movie.position-beforePosition)<=1 && image.getMainPixel(1,1)==beforePixel && movie.status=="pause";})()', '1')
+      await evaluate(page, '(function(){movie.pause();movie.frame=6;global.beforeFrame=movie.frame;global.beforePosition=movie.position;global.beforePixel=image.getMainPixel(1,1);movie.enabledAudioStream=0;return movie.frame==beforeFrame && Math.abs(movie.position-beforePosition)<=1 && image.getMainPixel(1,1)==beforePixel && movie.__videoStatus=="pause";})()', '1')
       // Also seek/switch a fractional-millisecond PTS. Frame 10 in the regular
       // 12 fps file is 833.333333... ms but Chromium presents 0.833333 seconds.
       // Keep the integer-boundary frame-6 check above and all original limits.
-      await evaluate(page, '(function(){movie.frame=10;global.beforeFrame=movie.frame;global.beforePosition=movie.position;global.beforePixel=image.getMainPixel(1,1);movie.enabledAudioStream=1;return beforeFrame==10 && movie.frame==beforeFrame && Math.abs(movie.position-beforePosition)<=1 && image.getMainPixel(1,1)==beforePixel && movie.status=="pause";})()', '1')
+      await evaluate(page, '(function(){movie.frame=10;global.beforeFrame=movie.frame;global.beforePosition=movie.position;global.beforePixel=image.getMainPixel(1,1);movie.enabledAudioStream=1;return beforeFrame==10 && movie.frame==beforeFrame && Math.abs(movie.position-beforePosition)<=1 && image.getMainPixel(1,1)==beforePixel && movie.__videoStatus=="pause";})()', '1')
       const beforePicture = inherited || chapters ? await pausedPicture(page) : undefined
       if (beforePicture) inheritedPictures.push({ stage: 'paused-language-2', ...beforePicture })
       await evaluate(page, '(function(){movie.enabledAudioStream=0;return movie.frame==beforeFrame && image.getMainPixel(1,1)==beforePixel;})()', '1')
@@ -266,7 +266,7 @@ for (const layout of ['inherited', 'implicit', 'compact'])
         await enableGameSound(page)
         await audible(page, 440, viewports)
         observations.push(await observeVideoAudio(page))
-        await evaluate(page, '(function(){movie.pause();movie.frame=10;return movie.status+","+movie.frame;})()', 'pause,10')
+        await evaluate(page, '(function(){movie.pause();movie.frame=10;return movie.__videoStatus+","+movie.frame;})()', 'pause,10')
         const picture = await pausedPicture(page)
         observations.push(picture)
         expect([picture.width, picture.height, picture.paused, picture.seeking]).toEqual([64, 48, true, false])

@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto'
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
 import { startupScriptModesSource } from '../helpers/startup-script-modes.ts'
-import { lowMemoryReport, lowMemorySource } from '../helpers/low-memory.ts'
+import { lowMemoryChoices, lowMemoryReport, lowMemorySource } from '../helpers/low-memory.ts'
 import { expectedVideoSegments, videoSegmentSource } from '../helpers/video-segment.ts'
 import { patchCaseExpected, patchCaseFiles, patchCaseSource } from '../helpers/patch-case.ts'
 import { launcherExpected, launcherFiles, launcherTraceSource } from '../helpers/launcher-map.ts'
@@ -116,7 +116,7 @@ try{
  System.graphicCacheLimit=-2;record("cache|negative|"+System.graphicCacheLimit);
  System.graphicCacheLimit=0;record("cache|zero|"+System.graphicCacheLimit);
  System.graphicCacheLimit=gcsAuto;record("cache|restored|"+System.graphicCacheLimit);
- ${id.startsWith('low-memory-') ? 'record("memory|"+memoryReport());' : ''}
+ ${id.startsWith('low-memory-') ? 'record("memory|"+memoryReport());record("choices|"+memoryChoices());' : ''}
  ${observeScriptModes ? 'Scripts.execStorage("modes.tjs");record("modes|"+startupScriptModes());' : ''}
  ${id === 'embedded-empty' ? 'var segmentWindow=new Window();var segmentMovie=new VideoOverlay(segmentWindow);record("segments|"+segmentChecks(segmentMovie));invalidate segmentMovie;invalidate segmentWindow;' : ''}
  ${id === 'embedded-empty' ? 'record("patch-search|"+patchCaseTrace());' : ''}
@@ -226,7 +226,7 @@ if (process.argv[2] === 'inspect-stock') {
     const prefix = ['start', 'exe|<exe>/', `data|<exe>/${item.directory.toLowerCase()}/`,
       ...Object.entries(item.expected).map(([key, value]) => `argument|${key}|${value === null ? '<void>' : escape(value)}`),
     ], suffix = [...(item.id.startsWith('low-memory-') && item.cacheLimit !== 'auto'
-      ? ['memory|' + lowMemoryReport(item.cacheLimit)] : []),
+      ? ['memory|' + lowMemoryReport(item.cacheLimit), 'choices|' + lowMemoryChoices] : []),
       ...(observeScriptModes ? [`modes|${item.modes}`] : []), ...(item.id === 'embedded-empty'
       ? ['segments|' + expectedVideoSegments, 'patch-search|' + patchCaseExpected] : []),
       ...(item.id === 'launcher-map' ? ['launcher|' + launcherExpected] : []),

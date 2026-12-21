@@ -11,6 +11,7 @@
 #include "tjsCommHead.h"
 #include "WebHost.h"
 #include "NativeOwnership.h"
+#include <new>
 
 #include "tjsObject.h"
 #include "tjsUtils.h"
@@ -26,6 +27,7 @@ namespace TJS {
     static unsigned DestructionDepth = 0, PendingDestructions = 0;
     static unsigned PeakDestructionDepth = 0, QueuedDestructions = 0;
     static unsigned LiveDispatchObjects = 0;
+    static unsigned LiveChainHints = 0, ChainHits = 0, ChainMissesSkipped = 0;
     static bool DrainingDestructions = false;
     static tTJSDispatch* DestructionHead = nullptr;
     static tTJSDispatch* DestructionTail = nullptr;
@@ -34,6 +36,9 @@ namespace TJS {
     unsigned TJSGetPeakDestructionDepth() { return PeakDestructionDepth; }
     unsigned TJSGetQueuedDestructions() { return QueuedDestructions; }
     unsigned TJSGetLiveDispatchObjects() { return LiveDispatchObjects; }
+    unsigned TJSGetLiveChainHints() { return LiveChainHints; }
+    unsigned TJSGetChainHits() { return ChainHits; }
+    unsigned TJSGetChainMissesSkipped() { return ChainMissesSkipped; }
 
     //---------------------------------------------------------------------------
     // utility functions
@@ -470,6 +475,51 @@ namespace TJS {
     //---------------------------------------------------------------------------
 
     //---------------------------------------------------------------------------
+    // memusage=low puts even the global namespace and large KAG classes
+    // in a single bucket. Enumeration exposes the order of that chain, so
+    // neither rehashing nor returning a hit without promotion is equivalent.
+    // These optional hints never own a symbol or its value. A clear bit
+    // excludes a chain hit; a set bit and a predecessor are only hints.
+    struct tTJSCustomObject::tChainHints {
+        tjs_uint32 Present[32] = {};
+        tTJSSymbolData *Previous[64] = {};
+
+        tChainHints() noexcept { ++LiveChainHints; }
+        ~tChainHints() { --LiveChainHints; }
+        bool MayContain(tjs_uint32 hash) const {
+            return (Present[(hash >> 5) & 31] & (1u << (hash & 31))) != 0;
+        }
+        void Remember(tTJSSymbolData *prev) {
+            const auto *data = prev->Next;
+            if(!data) return;
+            const auto hash = data->Hash;
+            Present[(hash >> 5) & 31] |= 1u << (hash & 31);
+            Previous[hash & 63] = prev;
+        }
+        void Forget(tTJSSymbolData *removed) {
+            // Another member may share its bit. Leave the bit set until
+            // clear, but drop all links to the node before releasing a value.
+            for(auto &prev : Previous)
+                if(prev == removed) prev = nullptr;
+        }
+    };
+
+    void tTJSCustomObject::AddedSymbol(tTJSSymbolData *data) noexcept {
+        ++Count;
+        if(HashSize != 1) return;
+        if(ChainHints) {
+            if(data != Symbols) {
+                ChainHints->Remember(data);
+                ChainHints->Remember(Symbols);
+            }
+        } else if(Count == 64 && TJSObjectHashBitsLimit == 0) {
+            ChainHints.reset(new(std::nothrow) tChainHints);
+            if(ChainHints)
+                for(auto *prev = Symbols; prev->Next; prev = prev->Next)
+                    ChainHints->Remember(prev);
+        }
+    }
+
     tTJSCustomObject::tTJSCustomObject(tjs_int hashbits) {
         Count = 0;
         RebuildHashMagic = TJSGlobalRebuildHashMagic;
@@ -512,6 +562,7 @@ namespace TJS {
         // the object cannot accept new members, and every stored reference must
         // be released even if another object's finalizer also fails.
         IsInvalidated = true;
+        ChainHints.reset();
         for(tjs_int i = 0; i < HashSize; ++i) {
             auto clear = [this](tTJSSymbolData* data) {
                 if(!(data->SymFlags & TJS_SYMBOL_USING)) return;
@@ -731,7 +782,7 @@ namespace TJS {
             data = lv1;
         }
 
-        Count++;
+        AddedSymbol(data);
 
         return data;
     }
@@ -785,7 +836,7 @@ namespace TJS {
             data = lv1;
         }
 
-        Count++;
+        AddedSymbol(data);
 
         return data;
     }
@@ -974,6 +1025,10 @@ namespace TJS {
                 if(d->NameMatch(name)) {
                     // sever from the chain
                     prevd->Next = d->Next;
+                    if(ChainHints) {
+                        ChainHints->Forget(d);
+                        if(Count <= 32) ChainHints.reset();
+                    }
                     CheckObjectClosureRemove(*(tTJSVariant *)(&(d->Value)));
                     d->Destory();
 
@@ -993,6 +1048,7 @@ namespace TJS {
     //---------------------------------------------------------------------------
     void tTJSCustomObject::DeleteAllMembers() {
         KrkrCompilerScope cleanupPhase(11);
+        ChainHints.reset();
         // delete all members
         if(Count <= 10)
             return _DeleteAllMembers();
@@ -1172,82 +1228,56 @@ namespace TJS {
     //---------------------------------------------------------------------------
     tTJSCustomObject::tTJSSymbolData *
     tTJSCustomObject::Find(const tjs_char *name, tjs_uint32 *hint) {
-        // searche an element named "name" and return its
-        // "SymbolData". return nullptr if the element is not found.
-
-        if(!name)
-            return nullptr;
-
+        if(!name) return nullptr;
         if(hint && *hint) {
-            // try finding via hint
-            // search over the chain
-            tjs_uint32 hash = *hint;
-            tjs_int cnt = 0;
-            tTJSSymbolData *lv1 = Symbols + (hash & HashMask);
-            tTJSSymbolData *prevd = lv1;
-            tTJSSymbolData *d = lv1->Next;
-            for(; d; prevd = d, d = d->Next, cnt++) {
-                if(d->Hash == hash && (d->SymFlags & TJS_SYMBOL_USING)) {
-                    if(d->NameMatch(name)) {
-                        if(cnt > 2) {
-                            // move to first
-                            prevd->Next = d->Next;
-                            d->Next = lv1->Next;
-                            lv1->Next = d;
-                        }
-                        return d;
-                    }
-                }
-            }
-
-            if(lv1->Hash == hash && (lv1->SymFlags & TJS_SYMBOL_USING)) {
-                if(lv1->NameMatch(name)) {
-                    return lv1;
-                }
-            }
+            if(auto *data = FindByHash(name, *hint)) return data;
         }
-
-        tjs_uint32 hash = tTJSHashFunc<tjs_char *>::Make(name);
-        if(hint && *hint) {
-            if(*hint == hash)
-                return nullptr;
-            // given hint was not differ from the hash;
-            // we already know that the member was not found.
-        }
-
-        if(hint)
+        const auto hash = tTJSHashFunc<tjs_char *>::Make(name);
+        if(hint) {
+            if(*hint == hash) return nullptr; // already searched this chain
             *hint = hash;
+        }
+        return FindByHash(name, hash);
+    }
 
-        tTJSSymbolData *lv1 = Symbols + (hash & HashMask);
-
-        if(!(lv1->SymFlags & TJS_SYMBOL_USING) && lv1->Next == nullptr)
-            return nullptr; // lv1 is unused and does not have any
-                            // chains
-
-        // search over the chain
-        tjs_int cnt = 0;
-        tTJSSymbolData *prevd = lv1;
-        tTJSSymbolData *d = lv1->Next;
-        for(; d; prevd = d, d = d->Next, cnt++) {
-            if(d->Hash == hash && (d->SymFlags & TJS_SYMBOL_USING)) {
-                if(d->NameMatch(name)) {
-                    if(cnt > 2) {
-                        // move to first
-                        prevd->Next = d->Next;
-                        d->Next = lv1->Next;
-                        lv1->Next = d;
+    tTJSCustomObject::tTJSSymbolData *
+    tTJSCustomObject::FindByHash(const tjs_char *name, tjs_uint32 hash) {
+        auto *base = Symbols + (hash & HashMask);
+        auto *hints = ChainHints.get();
+        if(base->Next && (!hints || hints->MayContain(hash))) {
+            const auto matches = [name, hash](tTJSSymbolData *data) {
+                return data->Hash == hash && (data->SymFlags & TJS_SYMBOL_USING) &&
+                       data->NameMatch(name);
+            };
+            auto *prev = hints ? hints->Previous[hash & 63] : nullptr;
+            // A promotion or an insertion may have changed prev->Next.
+            // NameMatch also checks equal hashes with different spellings.
+            if(prev && prev->Next && matches(prev->Next)) {
+                ++ChainHits;
+            } else {
+                prev = base;
+                while(prev->Next && !matches(prev->Next)) prev = prev->Next;
+            }
+            if(auto *data = prev->Next) {
+                // Original cnt > 2 rule: only the fourth and later links
+                // move to the front. Apply it on a cached lookup as well.
+                if(prev != base && prev != base->Next && prev != base->Next->Next) {
+                    prev->Next = data->Next;
+                    data->Next = base->Next;
+                    base->Next = data;
+                    if(hints) {
+                        hints->Remember(prev);
+                        hints->Remember(data);
                     }
-                    return d;
+                    prev = base;
                 }
+                if(hints) hints->Remember(prev);
+                return data;
             }
-        }
-
-        if(lv1->Hash == hash && (lv1->SymFlags & TJS_SYMBOL_USING)) {
-            if(lv1->NameMatch(name)) {
-                return lv1;
-            }
-        }
-
+        } else if(hints && base->Next) ++ChainMissesSkipped;
+        // The fixed slot is searched last and is never promoted.
+        if(base->Hash == hash && (base->SymFlags & TJS_SYMBOL_USING) &&
+           base->NameMatch(name)) return base;
         return nullptr;
     }
 

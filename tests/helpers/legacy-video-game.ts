@@ -70,9 +70,9 @@ function legacyWord(layer){
 class LegacyMovie extends VideoOverlay {
  function LegacyMovie(w){super.VideoOverlay(w);}
  function onStatusChanged(value){global.legacyRecord("status:"+value);}
- function onFrameUpdate(frame){global.legacyRecord("frame:"+frame+":"+status+":"+global.legacyWord(global.legacyLeft)+":"+global.legacyWord(global.legacyRight));}
+ function onFrameUpdate(frame){global.legacyRecord("frame:"+frame+":"+__videoStatus+":"+global.legacyWord(global.legacyLeft)+":"+global.legacyWord(global.legacyRight));}
  function onPeriod(reason){
-  global.legacyRecord("period:"+reason+":"+status+":"+global.legacyWord(global.legacyLeft)+":"+global.legacyWord(global.legacyRight));
+  global.legacyRecord("period:"+reason+":"+__videoStatus+":"+global.legacyWord(global.legacyLeft)+":"+global.legacyWord(global.legacyRight));
   if(reason==2)global.legacyPrepareCount++;
  }
 }
@@ -93,13 +93,13 @@ function legacyAction(action){
   else legacyMovie.position=3200;
  }else if(action==4){
   legacyEvents.clear();global.legacyPrepareCount=0;legacyMovie.prepare();
-  legacyEvents.add("return:"+legacyMovie.status);
+  legacyEvents.add("return:"+legacyMovie.__videoStatus);
  }else if(action==5)legacyMovie.play();
  else if(action==6)legacyMovie.pause();
  else legacyMovie.stop();
- Debug.message("legacy-action:"+legacyIndex+":"+action+":"+legacyMovie.status);
+ Debug.message("legacy-action:"+legacyIndex+":"+action+":"+legacyMovie.__videoStatus);
 }
-function legacyState(){return [legacyIndex,legacyMovie.status,legacyMovie.frame,legacyMovie.position,legacyPrepareCount,legacyDropped].join("|");}
+function legacyState(){return [legacyIndex,legacyMovie.__videoStatus,legacyMovie.frame,legacyMovie.position,legacyPrepareCount,legacyDropped].join("|");}
 function legacyLoops(){
  var result=[];
  for(var i=0;i<legacyEvents.count;i++)if(legacyEvents[i].indexOf("period:0:")==0)result.add(legacyEvents[i]);

@@ -34,7 +34,9 @@ function openNext(){
    var errors=movieBindingErrors(openMovie,openWindow,openImage,openStage==0?"live":"held");
    Debug.message("movie-arguments:"+errors+"|"+int(openMovie.layer1===openImage && openMovie.layer2===null));
  }
- Debug.message("movie-open:"+openStage+":"+result+":"+openMovie.status+":"+openMovie.states.join(","));
+ var actual=openMovie.__videoStatus;
+ if(openMovie.status!==actual)throw new Exception("Movie callback state differs from decoder: "+openMovie.status+"/"+actual);
+ Debug.message("movie-open:"+openStage+":"+result+":"+actual+":"+openMovie.states.join(","));
  openStage++;
 }
 openButton.onClick=function(){global.openNext();};Debug.message("movie-open-ready");

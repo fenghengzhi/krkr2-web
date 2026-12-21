@@ -16,7 +16,7 @@ function deferred<T>() {
 }
 const source = `
 var sourceWindow=new Window(), sourceMovie=new VideoOverlay(sourceWindow);
-function openSourceMovie(name){sourceMovie.open(name);sourceMovie.pause();return sourceMovie.status;}
+function openSourceMovie(name){sourceMovie.open(name);sourceMovie.pause();return sourceMovie.__videoStatus;}
 `
 
 for (const binary of [false, true]) test(`${binary ? 'bytecode' : 'source'}: VideoOverlay resolves real stored movie Blobs and Stop cancels pending materialization before any host open`, { timeout: 60000 }, async () => {

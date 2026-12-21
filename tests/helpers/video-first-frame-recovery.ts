@@ -19,7 +19,7 @@ recoveryButton.fillRect(0,0,160,24,0xff408060);recoveryButton.visible=true;
 recoveryButton.onClick=function(){
  ${rebuild ? 'if(global.recoveryRound==1){global.recoveryMovie.play();global.Debug.message("cutscene-resumed:"+global.recoveryMovie.enabledAudioStream);return;}' : ''}
  global.recoveryMovie.enabledAudioStream=${replay ? '0' : 'global.recoveryRound==1?0:1'};
- global.Debug.message("cutscene-recovered:"+global.recoveryRound+":"+global.recoveryMovie.status+":"+global.recoveryMovie.frame);
+ global.Debug.message("cutscene-recovered:"+global.recoveryRound+":"+global.recoveryMovie.__videoStatus+":"+global.recoveryMovie.frame);
  global.recoveryRound++;
 };
 recoveryWindow.visible=true;recoveryWindow.update();Debug.message("cutscene-recovery-ready");

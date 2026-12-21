@@ -183,7 +183,7 @@ for (const binary of [false, true]) {
       assert.equal(f.video.movies.size, 0)
       assert.equal(f.session.inspectOwnership().videoSources, 1)
       assert.equal(
-        await f.session.evaluate('(isvalid movie)+","+movie.status+","+calls+","+finalized'),
+        await f.session.evaluate('(isvalid movie)+","+movie.__videoStatus+","+calls+","+finalized'),
         '1,unload,0,0',
       )
       await f.execute('try{movie.open("movie.mp4");}catch(e){caught=e.message;}')

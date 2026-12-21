@@ -13,8 +13,8 @@ export interface NativeModule {
 }
 
 export interface ModuleOptions {
-  /** Return a live observation token for a Layer (1) or Font (2), or zero
-   * to dispatch the original call with its unmodified arguments. */
+  /** Resolve live Layer (1), Font (2), Window (3) state or a VideoOverlay
+   * owner (4). Zero dispatches the original call with unmodified arguments. */
   immediateState?: (vm: number, kind: number, id: number) => number
   immediateLayerSet?: (vm: number, id: number, key: number, length: number, value: number) => boolean
   /** A read-only Layer sample. Plane 0 is RGB, 1 is mask and 2 is province. */

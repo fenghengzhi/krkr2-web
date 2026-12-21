@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { headless } from '../helpers/headless.ts'
-import { lowMemoryReport, lowMemorySource } from '../helpers/low-memory.ts'
+import { lowMemoryChoices, lowMemoryReport, lowMemorySource } from '../helpers/low-memory.ts'
 import { createSessionArchiveReader } from '../../src/backends/files/archive-reader.ts'
 import { xp3Fixture } from '../helpers/xp3-fixtures.ts'
 
@@ -54,6 +54,7 @@ for (const binary of [false, true]) for (const explicit of [false, true]) {
       await session.start()
       assert.equal(reduced, 1)
       assert.equal(await session.evaluate('memoryReport()'), lowMemoryReport(explicit ? 1048576 : 0))
+      assert.equal(await session.evaluate('memoryChoices()'), lowMemoryChoices)
       assert.equal(await session.evaluate('chapter()+","+chapter()'), 'second-page,second-page')
       await session.evaluate('warmCaption()')
       assert.equal(rasterizations, 1)

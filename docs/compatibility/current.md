@@ -1,5 +1,7 @@
 # 当前实现范围
 
+第 326 批按原版移除 `VideoOverlay.status` 只读扩展，游戏可通过 `onStatusChanged` 更新同名成员。影片控制与图层绑定使用实际实例。低内存大字典查找保留原单桶枚举顺序。待托管验证。[326 行为和限制](../decisions/326-video-receivers-and-low-memory-lookup.md)
+
 第 325 批让窗口操作使用实际接收对象，保留关闭回调所需的状态。静音预播需要跨过三个新画面起点才会按播放进展更换解码器。待托管验证。[325 行为和限制](../decisions/325-window-state-and-sparse-openings.md)
 
 第 324 批对照原版窗口定时器处理鼠标静止时的命中、悬停和捕获。图层位置与尺寸变化不会在布局途中调用命中回调。待托管验证。[324 行为和限制](../decisions/324-stationary-menu-input.md)

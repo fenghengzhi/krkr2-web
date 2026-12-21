@@ -32,13 +32,13 @@ var original=win.__windowId;
 win.__windowId=second.__windowId;
 var movie=new VideoOverlay(win);
 win.__windowId=original;
-var bindingRows=[];
-${videoArgumentCases.map(({ prefix }) => `bindingRows.add(closedMovieArguments(movie,win,root,"${prefix}"));`).join('\n')}
+var bindingRows=[],closedStates=[];
+${videoArgumentCases.map(({ prefix }) => `bindingRows.add(closedMovieArguments(movie,win,root,"${prefix}"));closedStates.add(movie.__videoStatus);`).join('\n')}
 movie.layer2=textLayer;
 movie.open("movie.mp4");
 movie.play();
 function movieState(){
- return [movie.status,movie.mode,movie.left,movie.top,movie.width,movie.height,
+ return [movie.__videoStatus,movie.mode,movie.left,movie.top,movie.width,movie.height,
   int(movie.layer1===root),int(movie.layer2===textLayer)].join("|");
 }
 `,
@@ -47,6 +47,7 @@ function movieState(){
         await session.start()
         for (const [index, row] of videoArgumentCases.entries())
           assert.equal(await session.evaluate(`bindingRows[${index}]`), row.expected, row.id)
+        assert.equal(await session.evaluate('closedStates.join("|")'), 'unload|unload')
         assert.deepEqual(video.windows, [Number(await session.evaluate('original'))])
         assert.notEqual(await session.evaluate('original'), await session.evaluate('second.__windowId'))
         for (const state of ['play', 'pause']) {

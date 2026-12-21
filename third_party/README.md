@@ -11,6 +11,8 @@ The project builds these sources directly. It does not link libraries from the n
 
 Local changes to the TJS snapshot:
 
+- In low memory mode, `tjsObject.cpp/h` keep the native single symbol chain and its enumeration order. Large objects can use a bounded membership filter and non-owning predecessor pointers. Lookups verify names and apply the original move-to-front rule on hits.
+
 - The grammar emits the 2.32r2 compound right shifts observed on Windows. `>>=` zero-fills and `>>>=` sign-extends. The ordinary shift operators and VM opcode identities remain distinct. `tjsInteger.h` models signed Win32 shift counts with bounded operations. The evidence and limits are in [decision 250](../docs/decisions/250-route-shifts-and-saves.md).
 - `tjsInteger.h` shares fixed-width arithmetic across folding and runtime operations, including signed division at the lower integer limit. Integer token accumulation uses unsigned arithmetic. Compound numeric assignments convert operands before releasing their source. Bytecode and KBAD select the four-byte integer range by its format width. KBAD writes small negative integers using the existing single-byte tags.
 - Conditional compilation keeps its own signed 32-bit expressions. The preprocessor detects missing delimiters and zero divisors, skips inactive assignments, and lets host cancellation unwind through the parser.

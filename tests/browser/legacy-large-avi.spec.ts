@@ -22,7 +22,7 @@ var seek=new Layer(win,root);seek.setPos(0,144,108,32);seek.holdAlpha=false;seek
 var play=new Layer(win,root);play.setPos(108,144,108,32);play.holdAlpha=false;play.fillRect(0,0,108,32,0xff205040);play.visible=true;
 seek.drawText(4,4,"Final scene",0xffffff);play.drawText(4,4,"Play",0xffffff);
 seek.onClick=function(){global.film.pause();global.film.frame=96;Debug.message("dib-final:"+global.film.frame+"|"+global.film.position);};
-play.onClick=function(){global.film.frame=50;global.film.loop=true;global.film.play();Debug.message("dib-play:"+global.film.status);};
+play.onClick=function(){global.film.frame=50;global.film.loop=true;global.film.play();Debug.message("dib-play:"+global.film.__videoStatus);};
 win.visible=true;film.open("legacy-large-dib.avi");film.visible=true;film.pause();
 Debug.message("dib-open:"+[film.originalWidth,film.originalHeight,film.fps,film.numberOfAudioStream].join("|"));
 `

@@ -1,0 +1,113 @@
+import assert from 'node:assert/strict'
+import test from 'node:test'
+import type { HostHandler } from '../../src/engine/script/runtime.ts'
+import { headless, loadHeadlessRuntime } from '../helpers/headless.ts'
+import { LifetimeVideoBackend } from '../helpers/video-lifetime-backend.ts'
+
+const variant = process.env.KRKR_TEXT_VARIANT ?? 'asyncify'
+if (variant !== 'asyncify' && variant !== 'jspi') throw new Error('Unknown movie runtime')
+const create = await loadHeadlessRuntime(variant)
+const script = String.raw`
+System.exitOnWindowClose=false;System.exitOnNoWindowStartup=false;
+var rows=[];
+class Screen extends Window {
+ function Screen(name){super.Window();caption=name;}
+ function action(e){
+  var value;
+  switch(e.type){
+   case "onStatusChanged":value=e.status;break;
+   case "onPeriod":value=e.reason;break;
+   case "onCallbackCommand":value=e.command+"="+e.arg;break;
+   case "onFrameUpdate":value=e.frame;break;
+   default:return;
+  }
+  global.rows.add([caption,e.target.title,e.type,value].join(":"));
+ }
+}
+var a=new Screen("Story"),b=new Screen("Extra"),book=new Layer(a,null),gallery=new Layer(b,null);
+var left=new Layer(a,book),right=new Layer(b,gallery);
+left.setSize(1,1);right.setSize(1,1);
+left.fillRect(0,0,1,1,0xff0000ff);right.fillRect(0,0,1,1,0xff00ff00);
+var story=new VideoOverlay(a),extra=new VideoOverlay(b);
+var storyId=story.__videoId,extraId=extra.__videoId;
+story.title="First";extra.title="Second";
+function startFilms(){
+ story.__videoId=extra.__videoId;
+ story.__videoWindow=b;
+ story.__host=story.__videoRun=function(){throw new Exception("game field used to route a movie");};
+ story.status="page-7";extra.status="gallery";
+ story.mode=vomLayer;story.layer1=left;
+ extra.mode=vomLayer;extra.layer1=right;
+ story.open("story.mp4");story.play();
+ (story.open incontextof extra)("extra.mp4");(story.play incontextof extra)();
+ story.setPos(9,12);(story.setPos incontextof extra)(13,18);
+ return [int(story.layer1===left),int(extra.layer1===right),left.left,left.top,right.left,right.top].join(",");
+}
+function transport(){
+ story.pause();
+ (story.onCallbackCommand incontextof extra)("subtitle","next");
+ story.onPeriod(1);
+ return [story.status,extra.status,story.__videoStatus,extra.__videoStatus].join(",");
+}
+function closeStory(){invalidate story;return [int(isvalid extra),extra.status,extra.__videoStatus].join(",");}
+`
+
+for (const binary of [false, true]) for (const direct of [false, true])
+  test(`${variant}/${binary ? 'bytecode' : 'source'}/${direct ? 'direct' : 'ordinary'}: two simultaneous movies retain their own layers, action targets, decoder and game status`, { timeout: 60000 }, async () => {
+    let immediate = 0, ordinary = 0
+    const video = new LifetimeVideoBackend(), { session } = await headless({
+      'story.mp4': new Uint8Array([1]), 'extra.mp4': new Uint8Array([2]), 'scene.tjs': script,
+      'startup.tjs': binary
+        ? 'Scripts.compileStorage("scene.tjs","savedata/scene.cjs",false,true,false);Scripts.execStorage("savedata/scene.cjs");'
+        : 'Scripts.execStorage("scene.tjs");',
+    }, {
+      video,
+      createRuntime(handler, control, options) {
+        const observed: HostHandler = (operation, args, context) => {
+          if (operation === 'Video.identity') ordinary++
+          return handler(operation, args, context)
+        }
+        if (direct) observed.immediateState = (operation, id) => {
+          const value = handler.immediateState!(operation, id)
+          if (value && operation === 'Video.identity') immediate++
+          return value
+        }
+        return create(observed, control, options)
+      },
+    })
+    try {
+      await session.start()
+      const story = Number(await session.evaluate('storyId')), extra = Number(await session.evaluate('extraId'))
+      assert.notEqual(story, extra)
+      assert.equal(await session.evaluate('startFilms()'), '1,1,9,12,13,18')
+      assert.deepEqual([...video.movies.keys()], [story, extra])
+      if (direct) assert(immediate > 0)
+      else assert(ordinary > 0)
+      await video.emit(story, 'frame')
+      assert.equal(await session.evaluate('[left.getMainPixel(0,0),right.getMainPixel(0,0)].join(",")'), '16711680,65280')
+      assert.equal(await session.evaluate('transport()'), 'page-7,gallery,pause,play')
+      assert.deepEqual(video.commands.filter(c => c.op === 'pause').map(c => c.id), [story])
+      assert.equal(await session.evaluate('rows.join("|")'), [
+        'Story:First:onStatusChanged:stop', 'Story:First:onStatusChanged:play',
+        'Extra:Second:onStatusChanged:stop', 'Extra:Second:onStatusChanged:play',
+        'Story:First:onFrameUpdate:2', 'Story:First:onStatusChanged:pause',
+        'Extra:Second:onCallbackCommand:subtitle=next', 'Story:First:onPeriod:1',
+      ].join('|'))
+      assert.equal(await session.evaluate('closeStory()'), '1,gallery,play')
+      await session.idle()
+      assert.deepEqual(video.closedIds, [story])
+      assert.equal(session.inspectOwnership().videoSources, 1)
+      await video.emit(extra, 'ended')
+      await session.idle()
+      assert.equal(await session.evaluate('rows[rows.count-1]'), 'Extra:Second:onStatusChanged:stop')
+      await session.evaluate('invalidate extra')
+      await session.idle()
+      assert.deepEqual(video.closedIds, [story, extra])
+      assert.equal(session.inspectOwnership().videoSources, 0)
+    } finally {
+      await session.stop()
+      assert.equal(video.movies.size, 0)
+      assert.equal(video.listeners.size, 0)
+      assert(Object.values(session.inspectOwnership()).every(value => value === 0))
+    }
+  })

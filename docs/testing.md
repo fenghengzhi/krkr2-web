@@ -2,6 +2,8 @@
 
 本项目的测试和可执行验证探测统一在 GitHub 托管 runner 上运行。本地只进行开发与代码检查，不运行 Node 测试、Playwright、专项探测或 `npm run check`，也不使用本机 self-hosted runner。
 
+第 326 批对照原版的影片状态、方法接收对象和 96 项字典顺序，检查两个播放器的独立回调、低内存查找和后续 MP4 分片的样本上限。待托管验证。[326 验证记录](decisions/326-video-receivers-and-low-memory-lookup.md)
+
 第 325 批检查双窗口资源释放、原版参数错误及低帧率片头，在真实停止点击时记录画面和音频。待托管验证。[325 验证记录](decisions/325-window-state-and-sparse-openings.md)
 
 第 324 批增加 Windows 原版与 Web 的静止指针对照，记录旋转装饰线 80 种组合各自的检查结果。待托管验证。[324 验证记录](decisions/324-stationary-menu-input.md)

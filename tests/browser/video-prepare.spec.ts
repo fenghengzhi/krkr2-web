@@ -18,19 +18,19 @@ class PrepareMovie extends VideoOverlay {
  function PrepareMovie(w){super.VideoOverlay(w);}
  function onStatusChanged(value){if(global.prepareArmed)global.prepareLog.add("status:"+value);}
  function onFrameUpdate(frame){
-  if(global.prepareArmed)global.prepareLog.add("frame:"+frame+":"+status+":"+global.preparePixel());
+  if(global.prepareArmed)global.prepareLog.add("frame:"+frame+":"+__videoStatus+":"+global.preparePixel());
  }
  function onPeriod(reason){
   if(!global.prepareArmed)return;
-  global.prepareLog.add("period:"+reason+":"+status+":"+global.preparePixel());
+  global.prepareLog.add("period:"+reason+":"+__videoStatus+":"+global.preparePixel());
   if(reason==2){
    global.prepareCount++;
    if(global.prepareAction=="play"){
-    play();global.prepareLog.add("inner-play:"+status);
+    play();global.prepareLog.add("inner-play:"+__videoStatus);
    }else if(global.prepareAction=="reopen"){
-    open("colors.mp4");play();global.prepareLog.add("inner-reopen:"+status);
+    open("colors.mp4");play();global.prepareLog.add("inner-reopen:"+__videoStatus);
    }else if(global.prepareAction=="close"){
-    close();global.prepareLog.add("inner-close:"+status);
+    close();global.prepareLog.add("inner-close:"+__videoStatus);
    }
   }
  }
@@ -45,11 +45,11 @@ function prepareBlue(){
 function prepareNext(){
  if(prepareIndex>=prepareActions.count)return;
  global.prepareAction=prepareActions[prepareIndex++];prepareLog.clear();global.prepareCount=0;global.prepareArmed=true;
- prepareMovie.prepare();prepareLog.add("return:"+prepareMovie.status);
- Debug.message("prepare-return:"+prepareAction+":"+prepareMovie.status);
+ prepareMovie.prepare();prepareLog.add("return:"+prepareMovie.__videoStatus);
+ Debug.message("prepare-return:"+prepareAction+":"+prepareMovie.__videoStatus);
 }
 function prepareState(){
- var st=prepareMovie.status;
+ var st=prepareMovie.__videoStatus;
  return [prepareAction,prepareCount,st,st=="unload"?"closed":string(prepareMovie.frame),
   st=="unload"?"closed":string(prepareMovie.position)].join("|");
 }
@@ -167,7 +167,7 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
       for (const [index, action] of actions.entries()) {
         await click(118)
         await expect(page.getByText('prepare-blue:' + (index + 1), { exact: true })).toBeVisible()
-        expect(await read('prepareMovie.frame+"|"+prepareMovie.position+"|"+prepareMovie.status')).toBe('12|1000|pause')
+        expect(await read('prepareMovie.frame+"|"+prepareMovie.position+"|"+prepareMovie.__videoStatus')).toBe('12|1000|pause')
         const blue = await capture(action + '-blue-before-prepare', 1)
         expect(blue.media.pixels).not.toEqual(initial.media.pixels)
         const createdUrls = (await observeVideoAudio(page)).createdUrls

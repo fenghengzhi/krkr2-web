@@ -842,8 +842,11 @@ export class EngineSession {
         this.deps.archives?.useLowMemory?.()
       }
       const handler: HostHandler = (operation, args, context) => this.host(operation, args, context)
-      handler.immediateState = (operation, id) => operation === 'Window.state'
-        ? this.windows?.immediateState(id) : this.layerObjects?.immediateState(operation, id)
+      handler.immediateState = (operation, id) => {
+        if (operation === 'Window.state') return this.windows?.immediateState(id)
+        if (operation === 'Video.identity') return this.videos?.immediateOwner(id)
+        return this.layerObjects?.immediateState(operation, id)
+      }
       handler.immediateLayerSet = (id, key, value) => {
         if (!this.executing || !localLayerSettings.has(key) ||
             !this.layerObjects?.immediateState('Layer.state', id)) return false

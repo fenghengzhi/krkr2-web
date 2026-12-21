@@ -300,7 +300,7 @@ function rejectMainAccessorWrites(){
       `
 class MainMediaObserver {
   function finalize(){
-    trace=int(global.Window.mainWindow===null)+":"+movie.status+":"+win.caption+":"+int(isvalid win);
+    trace=int(global.Window.mainWindow===null)+":"+movie.__videoStatus+":"+win.caption+":"+int(isvalid win);
     Debug.message("main-managed-after-video");
   }
 }
@@ -363,7 +363,7 @@ class MainCloseObserver {
       assert.match(await f.session.evaluate('caught'), /main-close-failure/)
       assert.equal(
         await f.session.evaluate(
-          '(global.Window.mainWindow===null)+","+(isvalid win)+","+(isvalid item)+","+managedFinalized+","+movie.status',
+          '(global.Window.mainWindow===null)+","+(isvalid win)+","+(isvalid item)+","+managedFinalized+","+movie.__videoStatus',
         ),
         '1,1,1,0,unload',
       )

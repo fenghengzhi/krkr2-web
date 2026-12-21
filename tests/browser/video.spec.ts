@@ -130,7 +130,7 @@ Debug.message("video-ready="+movie.originalWidth+","+movie.originalHeight+","+mo
     }
     await evaluate(
       page,
-      '(function(){movie.rewind();movie.setPeriodEvent(6);movie.play();return movie.status;})()',
+      '(function(){movie.rewind();movie.setPeriodEvent(6);movie.play();return movie.__videoStatus;})()',
       'play',
     )
     await waitForPlayback(page, 'video-period=1')
@@ -221,7 +221,7 @@ movie.audioVolume=50000;movie.audioBalance=-100000;Debug.message("overlay-ready=
     await expect(video).toBeHidden()
     await evaluate(
       page,
-      '(function(){movie.visible=true;movie.setSegmentLoop(6,12);movie.setPeriodEvent(8);movie.play();return movie.status;})()',
+      '(function(){movie.visible=true;movie.setSegmentLoop(6,12);movie.setPeriodEvent(8);movie.play();return movie.__videoStatus;})()',
       'play',
     )
     await enableGameSound(page)

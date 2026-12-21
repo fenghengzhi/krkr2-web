@@ -87,7 +87,7 @@ movie.open("numbered.mp4");movie.pause();movie.frame=12;
     try {
       await enableGameSound(page)
       for (const stream of [1, 0, 1]) {
-        await evaluate(page, '(movie.position=1000,movie.play(),movie.status)', 'play')
+        await evaluate(page, '(movie.position=1000,movie.play(),movie.__videoStatus)', 'play')
         const previous = await page.locator('video[data-video-id]').evaluate((node) => (node as HTMLVideoElement).currentTime)
         // Wait for actual media time, rather than sleeping and assuming that
         // autoplay or decoding has started. Selection begins during playback.
@@ -98,7 +98,7 @@ movie.open("numbered.mp4");movie.pause();movie.frame=12;
             .toBeGreaterThan(previous + 0.02)
         }).toPass({ timeout: 12000 })
         await page.evaluate(() => { window.playingAudioSwitch.pauseReturns = []; window.playingAudioSwitch.freezes = []; window.playingAudioSwitch.resumes = []; window.playingAudioSwitch.seeks = [] })
-        await evaluate(page, `(movie.enabledAudioStream=${stream},movie.enabledAudioStream+"|"+movie.status)`, `${stream}|play`)
+        await evaluate(page, `(movie.enabledAudioStream=${stream},movie.enabledAudioStream+"|"+movie.__videoStatus)`, `${stream}|play`)
         const proof = await page.evaluate(() => window.playingAudioSwitch)
         expect(proof.pauseReturns).toHaveLength(1)
         expect(proof.freezes).toHaveLength(1)

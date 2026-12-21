@@ -1,65 +1,84 @@
 import { videoColorRanges } from '../media/video-color.ts'
 
+// Read the native slot before converting any arguments. A bound method can
+// be called on a different movie, or on a receiver with no native instance.
+const receiver = 'global.__host("Video.identity",this)'
+const command = `global.__videoRun(this,${receiver}`
+const eventArguments = {
+  onStatusChanged: ['status'], onPeriod: ['reason'], onFrameUpdate: ['frame'], onCallbackCommand: ['command', 'arg'],
+}
+
 export const videoClass = String.raw`
+function __videoRun(movie,id,method,args){
+  var result=global.__host("Video.call",id,method,args);
+  if(result.callbacks.count)global.__host("Video.dispatchCallbacks",movie,result.callbacks,true);
+  if(result.picture)global.__host("Video.present",id,result.picture);
+  return result.value;
+}
 class VideoOverlay {
-  var __videoId,__videoWindow;
+  var __videoId;
   function VideoOverlay(args*){
     if(args.count<1)global.__host("Video.missingArguments");
-    var window=args[0];
-    __videoId=global.__host("Video.create",this,window);
-    __videoWindow=window;
+    __videoId=global.__host("Video.create",this,args[0]);
   }
   function finalize(){}
-  function __videoDispatch(events,immediate=false){if(events.count)__host("Video.dispatchCallbacks",this,events,immediate);}
-  function __videoRun(method,args){
-    var id=__videoId,result=__host("Video.call",id,method,args);
-    __videoDispatch(result.callbacks,true);
-    if(result.picture)global.__host("Video.present",id,result.picture);
-    return result.value;
-  }
   function open(args*){
-    if(args.count<1){__videoRun("prepareOpen",[]);return;}
-    // Native checks arity and converts ttstr before Open enters its Close.
-    // A conversion failure must leave the playing graph and its events live.
+    var id=global.__host(args.count?"Video.identity":"Video.missingArguments",this);
+    // Native converts ttstr before Open enters its Close. A conversion
+    // failure must leave the playing graph and its events live.
     var name=string(args[0]);
-    __videoRun("close",[]);__videoRun("open",[name]);
+    global.__videoRun(this,id,"close",[]);global.__videoRun(this,id,"open",[name]);
   }
-  ${['play', 'stop', 'pause', 'rewind', 'close'].map((name) => `function ${name}(){__videoRun("${name}",[]);}`).join('\n')}
+  ${['play', 'stop', 'pause', 'rewind', 'close'].map((name) => `function ${name}(){${command},"${name}",[]);}`).join('\n')}
   function prepare(){
-    if(!__videoRun("canPrepare",[]))return;
-    __videoRun("pause",[]);__videoRun("prepareRewind",[]);
-    __videoRun("prepareArm",[]);__videoRun("play",[]);
+    var id=${receiver};
+    if(!global.__videoRun(this,id,"canPrepare",[]))return;
+    global.__videoRun(this,id,"pause",[]);global.__videoRun(this,id,"prepareRewind",[]);
+    global.__videoRun(this,id,"prepareArm",[]);global.__videoRun(this,id,"play",[]);
   }
-  function setPos(args*){if(args.count<2)global.__host("Video.missingArguments");__host("Video.geometry",__videoId,"setPos",int(args[0]),int(args[1]));}
-  function setSize(args*){if(args.count<2)global.__host("Video.missingArguments");__host("Video.geometry",__videoId,"setSize",int(args[0]),int(args[1]));}
-  function setBounds(args*){if(args.count<4)global.__host("Video.missingArguments");__host("Video.geometry",__videoId,"setBounds",int(args[0]),int(args[1]),int(args[2]),int(args[3]));}
+  ${['setPos', 'setSize', 'setBounds'].map(name => {
+    const count = name === 'setBounds' ? 4 : 2
+    return `function ${name}(args*){
+      var id=global.__host(args.count<${count}?"Video.missingArguments":"Video.identity",this);
+      global.__host("Video.geometry",id,"${name}",${Array.from({ length: count }, (_, i) => `int(args[${i}])`).join(',')});
+    }`
+  }).join('\n')}
   function setSegmentLoop(args*){
-    if(args.count<2){__videoRun("segment",[]);return;}
-    __videoRun("segment",[int(args[0]),int(args[1])]);
+    var id=global.__host(args.count<2?"Video.missingArguments":"Video.identity",this);
+    global.__videoRun(this,id,"segment",[int(args[0]),int(args[1])]);
   }
-  function cancelSegmentLoop(){__videoRun("segment",[-1,-1]);}
-  function setPeriodEvent(args*){if(args.count==0)periodEventFrame=-1;else if(args.count==1)periodEventFrame=args[0];}
-  function cancelPeriodEvent(){periodEventFrame=-1;}
-  function selectAudioStream(args*){if(args.count<1)global.__host("Video.missingArguments");__videoRun("audioStream",[int(args[0])]);}
-  property enabledAudioStream{getter(){return __videoRun("get",["enabledAudioStream"]);}setter(value){__videoRun("audioStream",[int(value)]);}}
-  property enabledVideoStream{getter(){return __videoRun("get",["enabledVideoStream"]);}setter(value){__videoRun("videoStream",[int(value)]);}}
+  function cancelSegmentLoop(){${command},"segment",[-1,-1]);}
+  function setPeriodEvent(args*){
+    var id=${receiver};
+    if(args.count<2)global.__videoRun(this,id,"set",["periodEventFrame",args.count?int(args[0]):-1]);
+  }
+  function cancelPeriodEvent(){${command},"set",["periodEventFrame",-1]);}
+  function selectAudioStream(args*){
+    var id=global.__host(args.count?"Video.identity":"Video.missingArguments",this);
+    global.__videoRun(this,id,"audioStream",[int(args[0])]);
+  }
+  property enabledAudioStream{getter(){return ${command},"get",["enabledAudioStream"]);}setter(value){${command},"audioStream",[int(value)]);}}
+  property enabledVideoStream{getter(){return ${command},"get",["enabledVideoStream"]);}setter(value){${command},"videoStream",[int(value)]);}}
   function setMixingLayer(args*){
-    if(args.count<1)global.__host("Video.missingArguments");
-    __host("Video.mixingLayer",__videoId,args[0]);
+    var id=global.__host(args.count?"Video.identity":"Video.missingArguments",this);
+    global.__host("Video.mixingLayer",id,args[0]);
   }
-  function resetMixingLayer(){__host("Video.mixingLayer",__videoId,null);}
+  function resetMixingLayer(){global.__host("Video.mixingLayer",${receiver},null);}
   ${Object.entries(videoColorRanges).map(([name, range]) => `
-    property ${name}{getter(){return __videoRun("colorGet",["${name}",""]);}setter(value){__videoRun("colorSet",["${name}",real(value)]);}}
-    ${Object.keys(range).map((field) => `property ${name}${field}{getter(){return __videoRun("colorGet",["${name}","${field}"]);}}`).join('\n')}
+    property ${name}{getter(){return ${command},"colorGet",["${name}",""]);}setter(value){${command},"colorSet",["${name}",real(value)]);}}
+    ${Object.keys(range).map((field) => `property ${name}${field}{getter(){return ${command},"colorGet",["${name}","${field}"]);}}`).join('\n')}
   `).join('\n')}
-  function onStatusChanged(status){if(typeof __videoWindow.action!="undefined")__videoWindow.action(%[type:"onStatusChanged",target:this,status:status]);}
-  function onPeriod(reason){if(typeof __videoWindow.action!="undefined")__videoWindow.action(%[type:"onPeriod",target:this,reason:reason]);}
-  function onFrameUpdate(frame){if(typeof __videoWindow.action!="undefined")__videoWindow.action(%[type:"onFrameUpdate",target:this,frame:frame]);}
-  function onCallbackCommand(command,arg){if(typeof __videoWindow.action!="undefined")__videoWindow.action(%[type:"onCallbackCommand",target:this,command:command,arg:arg]);}
-  ${[1, 2].map((channel) => `property layer${channel}{getter(){return __host("Video.layerGet",__videoId,${channel - 1});}setter(layer){__host("Video.layer",__videoId,${channel - 1},layer);}}`).join('\n')}
-  ${['left', 'top', 'width', 'height', 'visible'].map((name) => `property ${name}{getter(){return __videoRun("get",["${name}"]);}setter(value){__host("Video.geometry",__videoId,"${name}",int(${name === 'visible' ? '!!value' : 'value'}));}}`).join('\n')}
-  ${['loop', 'mode', 'position', 'frame', 'playRate', 'audioVolume', 'audioBalance', 'periodEventFrame', 'mixingMovieAlpha', 'mixingMovieBGColor'].map((name) => `property ${name}{getter(){return __videoRun("get",["${name}"]);}setter(value){__videoRun("set",["${name}",${name === 'playRate' || name === 'mixingMovieAlpha' ? 'real' : 'int'}(${name === 'loop' ? '!!value' : 'value'})]);}}`).join('\n')}
-  ${['status', 'originalWidth', 'originalHeight', 'fps', 'numberOfFrame', 'totalTime', 'numberOfAudioStream', 'numberOfVideoStream', 'segmentLoopStartFrame', 'segmentLoopEndFrame'].map((name) => `property ${name}{getter(){return __videoRun("get",["${name}"]);}}`).join('\n')}
+  ${Object.entries(eventArguments).map(([name, args]) => `function ${name}(${args.join(',')}){
+    var window=global.__host("Video.window",this);
+    if(window!==null && typeof window.action!="undefined")window.action(%[type:"${name}",target:this,${args.map(arg => `${arg}:${arg}`).join(',')}]);
+  }`).join('\n')}
+  ${[1, 2].map((channel) => `property layer${channel}{getter(){return global.__host("Video.layerGet",${receiver},${channel - 1});}setter(layer){global.__host("Video.layer",${receiver},${channel - 1},layer);}}`).join('\n')}
+  ${['left', 'top', 'width', 'height', 'visible'].map((name) => `property ${name}{getter(){return ${command},"get",["${name}"]);}setter(value){global.__host("Video.geometry",${receiver},"${name}",int(${name === 'visible' ? '!!value' : 'value'}));}}`).join('\n')}
+  ${['loop', 'mode', 'position', 'frame', 'playRate', 'audioVolume', 'audioBalance', 'periodEventFrame', 'mixingMovieAlpha', 'mixingMovieBGColor'].map((name) => `property ${name}{getter(){return ${command},"get",["${name}"]);}setter(value){${command},"set",["${name}",${name === 'playRate' || name === 'mixingMovieAlpha' ? 'real' : 'int'}(${name === 'loop' ? '!!value' : 'value'})]);}}`).join('\n')}
+  // 2.32 delivers status via onStatusChanged. Keep the decoder observation
+  // separate so games can define and update their own status member.
+  property __videoStatus{getter(){return ${command},"get",["status"]);}}
+  ${['originalWidth', 'originalHeight', 'fps', 'numberOfFrame', 'totalTime', 'numberOfAudioStream', 'numberOfVideoStream', 'segmentLoopStartFrame', 'segmentLoopEndFrame'].map((name) => `property ${name}{getter(){return ${command},"get",["${name}"]);}}`).join('\n')}
 }
 function __krkrVideoCallbacks(report){
  return function(movie,events,immediate){
@@ -72,7 +91,7 @@ function __krkrVideoCallbacks(report){
  } incontextof %[report:report];
 }
 function __krkrVideoFrame(report){
- var body=function(movie,frame,layer,deferredPeriod){
+ var body=function(movie,id,frame,layer,deferredPeriod){
   // A renderer may report -1 at clock frame zero. Only void denotes a
   // picture without a usable timeline. Such pictures still complete prepare.
   if(frame!==void && !global.System.eventDisabled){
@@ -81,22 +100,22 @@ function __krkrVideoFrame(report){
   if(!(isvalid movie))return;
   // The native WndProc rechecks the object latch AFTER onFrameUpdate. Its
   // callbacks can reopen, close or prepare the same object recursively.
-  if(layer && global.__host("Video.preparePending",movie.__videoId)){
+  if(layer && global.__host("Video.preparePending",id)){
    if(!global.System.eventDisabled){
     try{movie.onPeriod(2);}catch(error){this.report(error);}
    }
    if(!(isvalid movie))return;
-   movie.__videoRun("pause",[]);movie.__videoRun("prepareRewind",[]);
-   movie.__videoRun("prepareClear",[]);
+   global.__videoRun(movie,id,"pause",[]);global.__videoRun(movie,id,"prepareRewind",[]);
+   global.__videoRun(movie,id,"prepareClear",[]);
   }else if(deferredPeriod && frame!==void && frame>=0){
    // The original WndProc reads the cue AFTER the callback. Cancellation,
    // rearming, seeking and reopening in onFrameUpdate affect this same check.
-   movie.__videoRun("periodTake",[frame]);
+   global.__videoRun(movie,id,"periodTake",[frame]);
   }
  } incontextof %[report:report];
  return function(movie,frame,layer=true,deferredPeriod=false,epoch=0,token=0){
-  var id=movie.__videoId;
-  try{this.body(movie,frame,layer,deferredPeriod);}
+  var id=global.__host("Video.identity",movie);
+  try{this.body(movie,id,frame,layer,deferredPeriod);}
   catch(error){
    if(deferredPeriod){try{global.__host("Video.frameDone",id,epoch,token);}catch(cleanup){global.Debug.message("Video callback cleanup: "+cleanup.message);}}
    throw error;

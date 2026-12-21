@@ -65,7 +65,7 @@ for (const binary of [false, true]) {
       await f.session.evaluate('Scripts.exec("System.exitOnWindowClose=false;invalidate a;")')
       assert.deepEqual([...f.video.movies.keys()], [mb])
       assert.deepEqual(f.video.closedIds, [ma])
-      assert.equal(await f.session.evaluate('ma.status+","+mb.status'), 'unload,play')
+      assert.equal(await f.session.evaluate('ma.__videoStatus+","+mb.__videoStatus'), 'unload,play')
       assert.match(
         await f.session.evaluate(
           '(function(){try{ma.open("movie.mp4");return "unexpected";}catch(e){return e.message;}})()',
@@ -74,7 +74,7 @@ for (const binary of [false, true]) {
       )
       await f.session.evaluate('Scripts.exec("mb.open(\\"movie.mp4\\");mb.play();")')
       assert.deepEqual(f.video.opens.at(-1), { id: mb, windowId: b })
-      assert.equal(await f.session.evaluate('mb.status'), 'play')
+      assert.equal(await f.session.evaluate('mb.__videoStatus'), 'play')
     } finally {
       await f.session.stop()
       assert.equal(f.video.movies.size, 0)

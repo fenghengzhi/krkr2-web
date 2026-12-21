@@ -13,7 +13,7 @@ function check(value: unknown, message: string): asserts value {
 const definitions = windowLifetimeScript(`
 class ReadWindow {var owner;function ReadWindow(w){owner=w;}function finalize(){trace=owner.caption+":"+owner.marker+":"+(isvalid owner);managedFinalized++;}}
 class Replacer {function finalize(){global.replacement=new LifetimeWindow();replacement.caption="replacement";replacement.visible=true;trace=win.caption;}}
-class MediaCheck {function finalize(){trace=movie.status+":"+win.caption+":"+(isvalid win);managedFinalized++;}}
+class MediaCheck {function finalize(){trace=movie.__videoStatus+":"+win.caption+":"+(isvalid win);managedFinalized++;}}
 var failManaged=true;
 class ThrowingManaged {function finalize(){managedFinalized++;if(failManaged)throw new Exception("managed-finalizer");}}
 class MutatingManaged {var owner,second,third;function MutatingManaged(w,s,t){owner=w;second=s;third=t;}function finalize(){owner.remove(second);owner.add(third);managedFinalized++;}}

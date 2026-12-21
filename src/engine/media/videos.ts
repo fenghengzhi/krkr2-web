@@ -119,6 +119,9 @@ export class VideoService {
   get count(): number {
     return this.videos.size
   }
+  immediateOwner(id: number): ScriptWeakObject | undefined {
+    return this.videos.get(id)?.owner
+  }
   get pendingCloses(): number {
     return this.closes.size
   }
@@ -404,7 +407,18 @@ export class VideoService {
     }
   }
   async host(operation: string, args: ScriptValue[], context: HostContext): Promise<ScriptValue> {
-    if (operation === 'Video.missingArguments') throw new TjsError('TJSBadParamCount')
+    if (operation === 'Video.invalidate') {
+      this.retire(Number(args[0]))
+      return
+    }
+    if (operation === 'Video.missingArguments' && !args.length) throw new TjsError('TJSBadParamCount')
+    if (operation === 'Video.identity' || operation === 'Video.window' || operation === 'Video.missingArguments') {
+      const id = isScriptObject(args[0]) ? this.objects.nativeLifetimeIdentifier(args[0], 'Video.invalidate') : undefined
+      const video = id === undefined ? undefined : this.videos.get(id)
+      if (!video) throw new TjsError('TJSNativeClassCrash')
+      if (operation === 'Video.missingArguments') throw new TjsError('TJSBadParamCount')
+      return operation === 'Video.window' ? video.window ?? null : BigInt(video.id)
+    }
     if (operation === 'Video.frameDone') {
       // The callback may have invalidated or reopened its own object. This
       // completion only releases the original producer token, never its new
@@ -416,6 +430,8 @@ export class VideoService {
     if (operation === 'Video.create') {
       if (this.disposed) throw new Error('Video service is disposed')
       if (!isScriptObject(args[0])) throw new TjsError('TJSNativeClassCrash')
+      const existing = this.objects.nativeLifetimeIdentifier(args[0], 'Video.invalidate')
+      if (existing !== undefined) return BigInt(this.get(existing).id)
       if (!isScriptObject(args[1])) throw new TvpError('TVPSpecifyWindow')
       const windowId = this.objects.nativeLifetimeIdentifier(args[1], 'Window.invalidate')
       if (windowId === undefined) throw new TvpError('TVPSpecifyWindow')
@@ -439,6 +455,9 @@ export class VideoService {
           layers: [null, null],
         }
         video.window = window = this.objects.observe(args[1], () => this.disconnect(video))
+        // ActionOwner belongs to the native overlay. Keep the Window alive
+        // until invalidation without retaining the movie from a host handle.
+        this.objects.registerNativeLifetime(args[0], 'Video.invalidate', id, args[1])
         this.videos.set(id, video)
       } catch (error) {
         this.objects.unobserve(owner)
@@ -449,10 +468,6 @@ export class VideoService {
     }
     const video = this.get(Number(args[0]))
     if (operation === 'Video.preparePending') return BigInt(video.prepareToken !== 0)
-    if (operation === 'Video.destroy') {
-      this.retire(video.id)
-      return
-    }
     if (operation === 'Video.mixingLayer') {
       if (!this.mixingLayer) throw new Error('This environment has no video mixing source')
       const bitmap = this.mixingLayer(
@@ -553,8 +568,6 @@ export class VideoService {
         if (period.take(frame)) callbacks.push({ name: 'onPeriod', args: [1n] })
         video.snapshot = { ...video.snapshot, periodEventFrame: period.frame, periodEventPast: period.past }
       }
-    } else if (method === 'prepareOpen') {
-      if (input.length < 1) throw new TjsError('TJSBadParamCount')
     } else if (method === 'close') {
       const previous = video.snapshot.status
       this.cancelEvents(video)

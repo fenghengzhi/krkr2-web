@@ -11,6 +11,7 @@
 #ifndef tjsObjectH
 #define tjsObjectH
 
+#include <memory>
 #include <vector>
 #include "tjsInterface.h"
 #include "tjsVariant.h"
@@ -454,6 +455,11 @@ namespace TJS {
 
     private:
         void BeforeDestruction() override;
+
+        struct tChainHints;
+        std::unique_ptr<tChainHints> ChainHints;
+        void AddedSymbol(tTJSSymbolData *data) noexcept;
+        tTJSSymbolData *FindByHash(const tjs_char *name, tjs_uint32 hash);
 
         void CheckObjectClosureAdd(const tTJSVariant &val) {
             // adjust the reference counter when the object closure's

@@ -908,6 +908,19 @@ test('injected task yields admit cancellation before publishing any selected byt
   } finally { release(); await selecting.catch(() => {}) }
 })
 
+test('an inherited soundtrack does not stop inspection of the remaining movie fragments', async () => {
+  const bytes = fixture('single-inherited.mp4')
+  assert.equal((await readVideoTimeline(bytes))?.inheritedFragmentOffsets, true)
+  const oversized = box('moof', box('traf', box('trun', words(0, 1000001))))
+  const malformed = append(bytes, oversized)
+  await assert.rejects(readVideoTimeline(malformed), /MP4 sample table budget exceeded/)
+  let retained = false
+  await assert.rejects(readVideoTimelineBlob(new Blob([Uint8Array.from(malformed)]), {
+    retainSelectionMetadata() { retained = true },
+  }), /MP4 sample table budget exceeded/)
+  assert.equal(retained, false)
+})
+
 test('a lone soundtrack with inherited offsets is rebased without changing either track or clock', async () => {
   for (const implicit of [false, true]) {
     const name = implicit ? 'single-inherited.mp4' : 'single-explicit.mp4',

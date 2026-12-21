@@ -29,7 +29,7 @@ button.onClick=function(){
  Debug.message("library-cutscene-stage:paused");global.film.enabledVideoStream=1;
  Debug.message("library-cutscene-stage:selected");global.film.position=3000;
  Debug.message("library-cutscene-stage:positioned");
- Debug.message("library-cutscene:"+[global.film.enabledVideoStream,global.film.numberOfVideoStream,global.film.position,global.film.status].join("|"));
+ Debug.message("library-cutscene:"+[global.film.enabledVideoStream,global.film.numberOfVideoStream,global.film.position,global.film.__videoStatus].join("|"));
 };
 Debug.message("library-cutscene-menu");
 `)

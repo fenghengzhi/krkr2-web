@@ -32,13 +32,13 @@ if(fragmentDuration<6000 || fragmentDuration>7000)throw new Exception("Incomplet
 function fragmentAction(action){
  if(action==0){fragmentMovie.position=2000;fragmentMovie.play();}
  else if(action==1){
-  var before=fragmentMovie.position,state=fragmentMovie.status;
+  var before=fragmentMovie.position,state=fragmentMovie.__videoStatus;
   fragmentMovie.selectAudioStream(1-fragmentMovie.enabledAudioStream);
   var after=fragmentMovie.position;
-  if(fragmentMovie.status!=state || after<before-1 || after>before+(state=="play"?1000:1))throw new Exception("Language changed the cutscene clock");
+  if(fragmentMovie.__videoStatus!=state || after<before-1 || after>before+(state=="play"?1000:1))throw new Exception("Language changed the cutscene clock");
  }else{fragmentMovie.pause();fragmentMovie.position=2000;}
  if(fragmentMovie.totalTime!=fragmentDuration)throw new Exception("Language changed the cutscene duration");
- Debug.message("fragment-button:__CONTAINER__:"+(fragmentSerial++)+":"+action+":"+fragmentMovie.status+":"+fragmentMovie.enabledAudioStream);
+ Debug.message("fragment-button:__CONTAINER__:"+(fragmentSerial++)+":"+action+":"+fragmentMovie.__videoStatus+":"+fragmentMovie.enabledAudioStream);
 }
 var fragmentPlay=new Layer(fragmentWindow,fragmentRoot),fragmentLanguage=new Layer(fragmentWindow,fragmentRoot),fragmentPause=new Layer(fragmentWindow,fragmentRoot);
 fragmentWindow.add(fragmentPlay);fragmentWindow.add(fragmentLanguage);fragmentWindow.add(fragmentPause);
@@ -212,12 +212,12 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
         expect(await capture('returned-two-second-frame')).toEqual(before)
         await click(1, 'pause', 1)
         expect(await capture('paused-language-one-again')).toEqual(before)
-        await evaluate(page, 'fragmentMovie.position+"|"+fragmentMovie.status+"|"+fragmentMovie.frame', '2000|pause|24')
+        await evaluate(page, 'fragmentMovie.position+"|"+fragmentMovie.__videoStatus+"|"+fragmentMovie.frame', '2000|pause|24')
         await info.attach(`${container}-game`, { body: await canvas.screenshot(), contentType: 'image/png' })
         // The final half-second is blue, beyond the last red and green
         // spans. Its two-frame lead puts this picture after six seconds.
         await evaluate(page, `(function(){fragmentMovie.position=6025;
-          return [fragmentMovie.position,fragmentMovie.status,fragmentMovie.enabledAudioStream,
+          return [fragmentMovie.position,fragmentMovie.__videoStatus,fragmentMovie.enabledAudioStream,
             fragmentMovie.numberOfFrame,fragmentMovie.totalTime].join("|");})()`,
           '6025|pause|1|74|' + Math.trunc(origin.duration * 1000))
         expectColorSpan(await capture('closing-blue', 6.025), 'blue')

@@ -58,7 +58,7 @@ ${definitions}
       await session.evaluate('Scripts.execStorage("savedata/video-lifetime.cjs")')
     } else await session.evaluate('Scripts.execStorage("video-lifetime.tjs")')
     await execute(
-      'var warmVideo=new VideoOverlay(win);warmVideo.status;invalidate warmVideo;delete global.warmVideo;',
+      'var warmVideo=new VideoOverlay(win);warmVideo.__videoStatus;invalidate warmVideo;delete global.warmVideo;',
     )
     assert.equal(await session.evaluate('6*7'), '42')
     const baseline = session.inspectOwnership(),

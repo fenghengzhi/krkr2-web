@@ -2,9 +2,9 @@
  * VideoOvlImpl.cpp 224–232 enters Open and closes the old graph. */
 export const videoOpenSource = String.raw`
 class OpenMovie extends VideoOverlay {
- var states=[],frames=0,periods=[];
+ var status="unload",states=[],frames=0,periods=[];
  function OpenMovie(w){super.VideoOverlay(w);}
- function onStatusChanged(value){states.add(value);}
+ function onStatusChanged(value){status=value;states.add(value);}
  function onFrameUpdate(frame){frames++;}
  function onPeriod(reason){periods.add(reason);}
 }

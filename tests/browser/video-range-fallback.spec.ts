@@ -17,7 +17,7 @@ var rangeMovie=new VideoOverlay(rangeWindow);rangeMovie.mode=vomMixer;rangeMovie
 Debug.message("range-before-open");
 rangeMovie.open("cutscene.mp4");rangeMovie.pause();
 rangePlay.onClick=function(){global.rangeMovie.loop=true;global.rangeMovie.play();global.Debug.message("range-playing");};
-Debug.message("range-open:"+[rangeMovie.originalWidth,rangeMovie.originalHeight,rangeMovie.numberOfVideoStream,rangeMovie.numberOfAudioStream,rangeMovie.status].join(","));
+Debug.message("range-open:"+[rangeMovie.originalWidth,rangeMovie.originalHeight,rangeMovie.numberOfVideoStream,rangeMovie.numberOfAudioStream,rangeMovie.__videoStatus].join(","));
 `
 
 for (const backend of ['asyncify', 'jspi'])

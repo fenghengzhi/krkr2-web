@@ -10,7 +10,7 @@ test('VideoOverlay validates its Window, preserves layer identity and revokes we
     await session.start()
     assert.equal(
       await session.evaluate(
-        '[video.width,video.height,video.visible,video.mode,video.status].join(",")',
+        '[video.width,video.height,video.visible,video.mode,video.__videoStatus].join(",")',
       ),
       '320,240,0,0,unload',
     )

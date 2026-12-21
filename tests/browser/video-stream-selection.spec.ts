@@ -140,7 +140,7 @@ var ref1=new VideoOverlay(win);ref1.mode=vomLayer;ref1.layer1=r1;ref1.open("ref1
         const fps = mode === 2 || stream === 0 ? 12 : 10,
           dimensions = mode === 2 || stream === 0 ? '64,48' : '80,60'
         await evaluate(page, `(function(){movie.enabledVideoStream=${stream};r0.visible=${stream === 0};r1.visible=${stream === 1};
-return [movie.enabledVideoStream,movie.enabledAudioStream,movie.status,movie.position,movie.fps,movie.frame,
+return [movie.enabledVideoStream,movie.enabledAudioStream,movie.__videoStatus,movie.position,movie.fps,movie.frame,
 movie.originalWidth,movie.originalHeight,movie.numberOfVideoStream,movie.layer1===a,movie.layer2===b,a.left,b.left].join(",");})()`,
         `${stream},1,pause,1000,${fps},${fps},${dimensions},2,1,1,0,84`)
         await capture(stream)
@@ -153,7 +153,7 @@ movie.originalWidth,movie.originalHeight,movie.numberOfVideoStream,movie.layer1=
       await evaluate(page, '(movie.enabledAudioStream=0,movie.enabledVideoStream+","+movie.enabledAudioStream)', '1,0')
       await capture(1)
       await enableGameSound(page)
-      await evaluate(page, '(movie.loop=true,movie.play(),movie.status)', 'play')
+      await evaluate(page, '(movie.loop=true,movie.play(),movie.__videoStatus)', 'play')
       const audible = async () => {
         await expect(async () => {
           const activation = page.getByRole('button', { name: '播放视频', exact: true })
@@ -164,7 +164,7 @@ movie.originalWidth,movie.originalHeight,movie.numberOfVideoStream,movie.layer1=
         }).toPass({ timeout: 12000 })
       }
       await audible()
-      await evaluate(page, '(function(){var before=movie.position;movie.enabledVideoStream=0;var after=movie.position;return movie.status=="play" && movie.enabledAudioStream==0 && after>=before-1 && after<=before+1000;})()', '1')
+      await evaluate(page, '(function(){var before=movie.position;movie.enabledVideoStream=0;var after=movie.position;return movie.__videoStatus=="play" && movie.enabledAudioStream==0 && after>=before-1 && after<=before+1000;})()', '1')
       await audible()
       await evaluate(page, '(movie.pause(),movie.position=1000,r0.visible=true,r1.visible=false,movie.enabledVideoStream)', '0')
       await capture(0)

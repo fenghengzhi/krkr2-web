@@ -40,7 +40,7 @@ class StoryMovie extends VideoOverlay {
 var sceneMovie=new StoryMovie(screenWindow);sceneMovie.mode=vomLayer;
 sceneMovie.layer1=stillA;sceneMovie.layer2=stillB;sceneMovie.open("scene.mp4");sceneMovie.pause();sceneMovie.position=1000;
 function storyStatus(){
- return [sceneMovie.status,sceneMovie.position,sceneMovie.frame,periods,numberOn(stillA),numberOn(stillB)].join("|");
+ return [sceneMovie.__videoStatus,sceneMovie.position,sceneMovie.frame,periods,numberOn(stillA),numberOn(stillB)].join("|");
 }
 var nextScene=new Layer(screenWindow,background);screenWindow.add(nextScene);nextScene.setPos(0,56,160,24);
 nextScene.holdAlpha=false;nextScene.fillRect(0,0,160,24,0xff308060);nextScene.visible=true;

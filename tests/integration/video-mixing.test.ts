@@ -349,7 +349,7 @@ function capture(){
   decoy.setMainPixel(0,0,0xff0000);source.__id=decoy.__id;
   movie.setMixingLayer(source);return 0;
 }
-function retireSource(){System.exitOnWindowClose=false;invalidate other;return (isvalid movie)+","+movie.status;}
+function retireSource(){System.exitOnWindowClose=false;invalidate other;return (isvalid movie)+","+movie.__videoStatus;}
 `,
     )
     try {
@@ -379,7 +379,7 @@ function prepare(){
   movie.play();movie.setMixingLayer(source);second=new LifetimeMovie();second.mode=2;second.open("movie.mp4");
   source.setMainPixel(0,0,0xff0000);second.setMixingLayer(source);return 0;
 }
-function reset(){movie.resetMixingLayer();return [movie.status,movie.mixingMovieAlpha,movie.mixingMovieBGColor].join(",");}
+function reset(){movie.resetMixingLayer();return [movie.__videoStatus,movie.mixingMovieAlpha,movie.mixingMovieBGColor].join(",");}
 function reopen(){second.close();second.open("movie.mp4");return 0;}
 `,
     )

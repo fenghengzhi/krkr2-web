@@ -126,7 +126,7 @@ for (const { backend, binary, disc, compact, recording, music } of cases) {
         // Exercise Rewind and SetFrame separately with the same real disc
         // data. Keep the original single-click SetPosition + Play below.
         const reset = binary ? 'vcdMovie.frame=0' : 'vcdMovie.rewind()'
-        await evaluate(page, `(function(){${reset};return vcdMovie.position+","+vcdMovie.frame+","+vcdMovie.status;})()`, '0,0,pause', 'enter')
+        await evaluate(page, `(function(){${reset};return vcdMovie.position+","+vcdMovie.frame+","+vcdMovie.__videoStatus;})()`, '0,0,pause', 'enter')
         expect((await capture(0)).equals(firstPicture), 'All returned opening pixels').toBe(true)
         await evaluate(page, '(function(){vcdMovie.position=2000;return vcdMovie.frame;})()', '50', 'enter')
         await capture(2)

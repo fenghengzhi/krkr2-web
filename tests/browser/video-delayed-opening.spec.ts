@@ -29,7 +29,7 @@ class OpeningMovie extends VideoOverlay{
 }
 var introMovie=new OpeningMovie(introWindow);introMovie.mode=vomLayer;
 introMovie.layer1=introLeft;introMovie.layer2=introRight;
-function introState(){return [introMovie.status,introMovie.position,introMovie.frame,
+function introState(){return [introMovie.__videoStatus,introMovie.position,introMovie.frame,
  introNumber(introLeft),introNumber(introRight)].join("|");}
 var introButton=new Layer(introWindow,introRoot);introWindow.add(introButton);
 introButton.setPos(0,56,160,24);introButton.holdAlpha=false;

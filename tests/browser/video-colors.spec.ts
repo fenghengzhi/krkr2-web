@@ -111,7 +111,7 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
           : stage === 'background' ? [40000, 90000, 500, 0] : [0, 0, 1000, 1000]
         expect(values, stage + ' public values').toEqual(expected)
         if (index === 0) { await expect(video).toHaveCount(0); readings.push({ stage, values }); continue }
-        expect(await read('colorMovie.status+"|"+colorMovie.frame+"|"+colorMovie.position')).toBe('pause|0|0')
+        expect(await read('colorMovie.__videoStatus+"|"+colorMovie.frame+"|"+colorMovie.position')).toBe('pause|0|0')
         const raw = await rawPixel()
         expect([raw.width, raw.height, raw.position, raw.paused, raw.seeking]).toEqual([64, 48, 0, true, false])
         if (!rawBaseline) rawBaseline = raw.pixel

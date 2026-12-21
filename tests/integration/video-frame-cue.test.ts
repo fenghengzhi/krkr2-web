@@ -63,7 +63,7 @@ var trace=[],action="",errors=[];
 class FrameCueMovie extends VideoOverlay {
  function FrameCueMovie(w){super.VideoOverlay(w);}
  function onFrameUpdate(f){
-  global.trace.add("frame:"+f+":"+status+":"+global.a.getMainPixel(0,0)+":"+global.b.getMainPixel(0,0));
+  global.trace.add("frame:"+f+":"+__videoStatus+":"+global.a.getMainPixel(0,0)+":"+global.b.getMainPixel(0,0));
   var op=global.action;global.action="";
   if(op=="cancel")cancelPeriodEvent();
   else if(op=="future")periodEventFrame=12;
@@ -74,9 +74,9 @@ class FrameCueMovie extends VideoOverlay {
   else if(op=="pause")pause();
   else if(op=="prepare")prepare();
   else if(op=="throw")throw new Exception("frame-cue-error");
-  global.trace.add("return:"+status);
+  global.trace.add("return:"+__videoStatus);
  }
- function onPeriod(reason){global.trace.add("period:"+reason+":"+status+":"+periodEventFrame);}
+ function onPeriod(reason){global.trace.add("period:"+reason+":"+__videoStatus+":"+periodEventFrame);}
 }
 var movie=new FrameCueMovie(w);movie.mode=vomLayer;movie.layer1=a;movie.layer2=b;
 function beginCue(op="",mode=1){
@@ -119,7 +119,7 @@ for (const binary of [false, true]) {
           suffix = action === 'cancel' || action === 'past' ? '' : action === 'prepare'
             ? '|period:2:play:6' : `|period:1:${status}:-1`
         assert.equal(await session.evaluate('trace.join("|")'), prefix + status + suffix, action)
-        if (action === 'prepare') assert.equal(await session.evaluate('movie.status+":"+movie.frame'), 'pause:0')
+        if (action === 'prepare') assert.equal(await session.evaluate('movie.__videoStatus+":"+movie.frame'), 'pause:0')
       }
       await session.evaluate('beginCue("future")'); await backend.deliver(backend.frame())
       assert.equal(await session.evaluate('trace.join("|")+":"+movie.periodEventFrame'), prefix + 'play:12')
@@ -150,7 +150,7 @@ for (const binary of [false, true]) {
       const last = backend.frame(); backend.finishAfter(last)
       await settle(backend.deliver(last), async () => {
         await session.idle()
-        assert.equal(await session.evaluate('trace.count+":"+movie.periodEventFrame+":"+a.getMainPixel(0,0)+":"+movie.status'), '0:-1:12658967:stop')
+        assert.equal(await session.evaluate('trace.count+":"+movie.periodEventFrame+":"+a.getMainPixel(0,0)+":"+movie.__videoStatus'), '0:-1:12658967:stop')
         assert.equal(backend.completions.at(-1), last.deliveryToken,
           'Native completion permits EOF while the distinct screen receipt remains deferred')
         await session.evaluate('System.eventDisabled=false')

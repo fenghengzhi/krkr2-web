@@ -325,7 +325,7 @@ for (const binary of [false, true]) {
       f.renderer.ready(id)
       await running.result
       assert.equal(
-        await f.session.evaluate('completed+","+voice.status+","+movie.status'),
+        await f.session.evaluate('completed+","+voice.status+","+movie.__videoStatus'),
         '1,play,play',
       )
       assert.deepEqual(f.renderer.requests, [prior, id])

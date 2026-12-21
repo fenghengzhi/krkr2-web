@@ -116,7 +116,7 @@ export async function exerciseVideoLifetime(
       await session.evaluate('Scripts.execStorage("savedata/video-lifetime.cjs")')
     } else await session.evaluate('Scripts.execStorage("video-lifetime.tjs")')
     await execute(
-      'var warmVideo=new VideoOverlay(win);warmVideo.status;invalidate warmVideo;delete global.warmVideo;',
+      'var warmVideo=new VideoOverlay(win);warmVideo.__videoStatus;invalidate warmVideo;delete global.warmVideo;',
     )
     check((await session.evaluate('6*7')) === '42', 'Video warmup failed')
     baseline = state()
@@ -279,7 +279,7 @@ export async function exerciseVideoLifetime(
       'Window disconnect did not close media independently',
     )
     const windowResult = await session.evaluate(
-      '(isvalid movie)+","+movie.status+","+calls+","+finalized',
+      '(isvalid movie)+","+movie.__videoStatus+","+calls+","+finalized',
     )
     check(
       windowResult === '1,unload,0,0',

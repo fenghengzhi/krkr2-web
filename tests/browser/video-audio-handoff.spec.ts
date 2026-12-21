@@ -90,7 +90,7 @@ movie.enabledAudioStream=1;
       }
       // First cover the no-seek, completed-initial-presentation path at zero.
       const zero = await capture()
-      await run('(function(){movie.selectAudioStream(0);return movie.enabledAudioStream+","+movie.status;})()', '0,pause')
+      await run('(function(){movie.selectAudioStream(0);return movie.enabledAudioStream+","+movie.__videoStatus;})()', '0,pause')
       const zeroSelected = await capture()
       expect(zeroSelected.resources.liveUrls).toBe(1)
       expect(zeroSelected.resources.graphs).toHaveLength(1)
@@ -110,7 +110,7 @@ movie.enabledAudioStream=1;
       expect(before.media.pixels, 'the numbered source must distinguish these images').not.toEqual(zero.media.pixels)
       expect(before.screen.pixels, 'numbered frames must reach the actual game canvas').not.toEqual(zero.screen.pixels)
       for (const stream of [1, 0]) {
-        await run(`(function(){movie.enabledAudioStream=${stream};return movie.enabledAudioStream+","+movie.frame+","+movie.status;})()`, `${stream},10,pause`)
+        await run(`(function(){movie.enabledAudioStream=${stream};return movie.enabledAudioStream+","+movie.frame+","+movie.__videoStatus;})()`, `${stream},10,pause`)
         const after = await capture()
         gpuComparisons.push({ phase: `frame-10-audio-${stream}`, before: before.reads.default, after: after.reads.default,
           difference: after.reads.default.map((value, at) => value - before.reads.default[at]!) })

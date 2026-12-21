@@ -23,7 +23,7 @@ var button=new Layer(w,root);button.setPos(0,64,96,20);button.fillRect(0,0,96,20
 var film=new VideoOverlay(w);film.mode=vomLayer;film.layer1=screen;
 film.open("cutscene.mp4");film.visible=true;film.pause();film.position=1000;
 var phase=0;
-function report(){Debug.message("cutscene:"+[phase,film.numberOfVideoStream,film.numberOfAudioStream,film.enabledVideoStream,film.enabledAudioStream,film.originalWidth,film.originalHeight,film.position,film.status].join("|"));}
+function report(){Debug.message("cutscene:"+[phase,film.numberOfVideoStream,film.numberOfAudioStream,film.enabledVideoStream,film.enabledAudioStream,film.originalWidth,film.originalHeight,film.position,film.__videoStatus].join("|"));}
 button.onClick=function(){
  if(global.phase==0){global.film.enabledVideoStream=1;global.film.enabledAudioStream=1;global.film.position=3000;global.phase=1;global.report();}
  else if(global.phase==1){global.film.play();global.phase=2;Debug.message("cutscene-playing");}

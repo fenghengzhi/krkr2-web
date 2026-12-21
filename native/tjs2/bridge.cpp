@@ -40,6 +40,9 @@ unsigned TJSGetDestructionDepth();
 unsigned TJSGetPeakDestructionDepth();
 unsigned TJSGetQueuedDestructions();
 unsigned TJSGetLiveDispatchObjects();
+unsigned TJSGetLiveChainHints();
+unsigned TJSGetChainHits();
+unsigned TJSGetChainMissesSkipped();
 }
 #define API extern "C" EMSCRIPTEN_KEEPALIVE
 
@@ -717,14 +720,15 @@ bool immediateState(Vm* vm, const ttstr& name, tTJSVariant& receiver, tTJSVarian
 
 // Resolve the native slot on Object, even for a source closure with a
 // different ObjThis. Closing owners fall through to ordinary dispatch.
-enum class VisualLookup { LayerId, LayerState, WindowState };
+enum class VisualLookup { LayerId, LayerState, WindowState, VideoId };
 bool immediateVisual(Vm* vm, tTJSVariant& value, tTJSVariant* result, VisualLookup lookup) {
     if(value.Type() != tvtObject || !canReadImmediately(vm)) return false;
     auto* owner = dynamic_cast<tTJSCustomObject*>(value.AsObjectNoAddRef());
     if(!owner || !owner->IsLifetimeValid()) return false;
     const bool window = lookup == VisualLookup::WindowState;
-    const auto classId = TJSFindNativeClassID(window ? u"krkr2-web.HostLifetime.Window.invalidate"
-                                                     : u"krkr2-web.HostLifetime.Layer.invalidate");
+    const bool video = lookup == VisualLookup::VideoId;
+    const auto classId = TJSFindNativeClassID(video ? u"krkr2-web.HostLifetime.Video.invalidate"
+        : window ? u"krkr2-web.HostLifetime.Window.invalidate" : u"krkr2-web.HostLifetime.Layer.invalidate");
     iTJSNativeInstance* instance = nullptr;
     if(classId < 0 || TJS_FAILED(owner->tTJSCustomObject::NativeInstanceSupport(
         TJS_NIS_GETINSTANCE, classId, &instance))) return false;
@@ -732,10 +736,10 @@ bool immediateVisual(Vm* vm, tTJSVariant& value, tTJSVariant* result, VisualLook
     if(!lifetime) return false;
     const auto id = lifetime->Identifier(vm);
     if(id <= 0 || id > 0x7fffffff) return false;
-    const auto token = dispatch_state(vm, window ? 3 : 1, static_cast<int>(id));
+    const auto token = dispatch_state(vm, video ? 4 : window ? 3 : 1, static_cast<int>(id));
     if(!token) return false;
     krkr_vm_check_cancellation();
-    if(lookup != VisualLookup::LayerId) return readObservedOwner(vm, token, result);
+    if(!video && lookup != VisualLookup::LayerId) return readObservedOwner(vm, token, result);
     if(result) *result = static_cast<tjs_int64>(id);
     return true;
 }
@@ -1006,6 +1010,8 @@ public:
             immediateVisual(vm, *args[1], result, VisualLookup::LayerState)) return TJS_S_OK;
         if(count == 2 && name == u"Window.state" &&
             immediateVisual(vm, *args[1], result, VisualLookup::WindowState)) return TJS_S_OK;
+        if(count == 2 && name == u"Video.identity" &&
+            immediateVisual(vm, *args[1], result, VisualLookup::VideoId)) return TJS_S_OK;
         if(count == 2 && immediateState(vm, name, *args[1], result)) return TJS_S_OK;
         if(count == 2 && name == u"Checkpoint.enter" && emptyCheckpoint(vm, name, *args[1], result))
             return TJS_S_OK;
@@ -2400,6 +2406,9 @@ API unsigned krkr_native_lifetime_stat(unsigned field) {
         case 2: return TJSGetPeakDestructionDepth();
         case 3: return TJSGetQueuedDestructions();
         case 4: return TJSGetLiveDispatchObjects();
+        case 5: return TJSGetLiveChainHints();
+        case 6: return TJSGetChainHits();
+        case 7: return TJSGetChainMissesSkipped();
         default: return 0;
     }
 }

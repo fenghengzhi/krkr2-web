@@ -41,7 +41,7 @@ left.fillRect(0,0,2,1,0xff0000ff);right.fillRect(0,0,2,1,0xff0000ff);
 var trace=[],action="",errors=[];
 function prepareAction(movie,where){
  var selected=global.action;
- if(selected==where+"-play"){movie.play();global.trace.add("inner:"+movie.status);}
+ if(selected==where+"-play"){movie.play();global.trace.add("inner:"+movie.__videoStatus);}
  else if(selected==where+"-close")movie.close();
  else if(selected==where+"-reopen"){movie.open("second.mp4");movie.play();}
  else if(selected==where+"-switch")movie.enabledVideoStream=1;
@@ -52,14 +52,14 @@ class PreparedMovie extends VideoOverlay {
  function PreparedMovie(w){super.VideoOverlay(w);}
  function onStatusChanged(value){global.trace.add("status:"+value);}
  function onFrameUpdate(frame){
-  global.trace.add("frame:"+frame+":"+status+":"+global.left.getMainPixel(0,0)+":"+global.right.getMainPixel(0,0));
+  global.trace.add("frame:"+frame+":"+__videoStatus+":"+global.left.getMainPixel(0,0)+":"+global.right.getMainPixel(0,0));
   global.prepareAction(this,"frame");
  }
- function onPeriod(reason){global.trace.add("period:"+reason+":"+status);global.prepareAction(this,"period");}
+ function onPeriod(reason){global.trace.add("period:"+reason+":"+__videoStatus);global.prepareAction(this,"period");}
 }
 var movie=new PreparedMovie(win);movie.mode=vomLayer;movie.layer1=left;movie.layer2=right;
 function ready(){movie.open("movie.mp4");global.trace=[];global.action="";}
-function prepareNow(value=""){global.action=value;global.trace=[];movie.prepare();global.trace.add("return:"+movie.status);}
+function prepareNow(value=""){global.action=value;global.trace=[];movie.prepare();global.trace.add("return:"+movie.__videoStatus);}
 function handledPrepare(error){global.errors.add(error.message);return true;}
 function unhandledPrepare(error){global.errors.add(error.message);return false;}
 `
@@ -108,7 +108,7 @@ for (const binary of [false, true]) {
   const mode = binary ? 'bytecode' : 'source'
   test(`${mode}: Prepare plays until a real bound-layer frame, then reports and pauses in native order`, { timeout: 60000 },
     () => fixture(binary, async ({ session }, backend) => {
-      assert.equal(await session.evaluate('(movie.prepare(),movie.status)'), 'unload')
+      assert.equal(await session.evaluate('(movie.prepare(),movie.__videoStatus)'), 'unload')
       for (const mode of [0, 2, 3]) {
         await session.evaluate(`(movie.mode=${mode},ready(),prepareNow(),0)`)
         assert.equal(await session.evaluate('trace.join("|")'), 'return:stop')
@@ -117,10 +117,13 @@ for (const binary of [false, true]) {
       await session.evaluate('(movie.mode=1,ready(),prepareNow(),0)')
       assert.equal(await session.evaluate('trace.join("|")'), 'status:pause|status:play|return:play')
       assert.deepEqual(backend.wire.slice(-5).map((command) => command.op), ['pause', 'rewind', 'prepare', 'play', 'inspect'])
+      // Prepared frame completion must use its own video, including the
+      // post-callback rewind and token release, after script fields change.
+      await session.evaluate('(movie.__videoId=999,0)')
       const frame = backend.frame(), expected = 'status:pause|status:play|return:play|frame:1:play:12658967:12658967|period:2:play|status:pause'
       await backend.deliver(frame)
       assert.equal(await session.evaluate('trace.join("|")'), expected)
-      assert.equal(await session.evaluate('movie.status+":"+movie.frame'), 'pause:0')
+      assert.equal(await session.evaluate('movie.__videoStatus+":"+movie.frame'), 'pause:0')
       assert.equal(backend.tokens.get(backend.onlyId()), 0)
       assert.equal(await session.evaluate('left.getMainPixel(1,0)+":"+right.getMainPixel(1,0)'), '1135509:1135509')
       await session.evaluate('(ready(),prepareNow(),0)')
@@ -138,9 +141,9 @@ for (const binary of [false, true]) {
       await session.evaluate('(ready(),movie.layer1=null,movie.layer2=null,prepareNow(),0)')
       await backend.deliver(backend.frame())
       assert.equal(await session.evaluate('trace.join("|")'), 'status:pause|status:play|return:play')
-      assert.equal(await session.evaluate('(movie.layer2=right,movie.status)'), 'play')
+      assert.equal(await session.evaluate('(movie.layer2=right,movie.__videoStatus)'), 'play')
       await backend.deliver(backend.frame())
-      assert.equal(await session.evaluate('movie.status'), 'pause')
+      assert.equal(await session.evaluate('movie.__videoStatus'), 'pause')
     }))
 
   test(`${mode}: Prepare completion follows callback play, reopen, switch and nested prepare on the current object`, { timeout: 60000 },
@@ -151,7 +154,7 @@ for (const binary of [false, true]) {
         const trace = await session.evaluate('trace.join("|")')
         assert.match(trace, /frame:1:play:12658967:12658967/)
         assert.match(trace, /period:2:play/)
-        assert.equal(await session.evaluate('movie.status+":"+movie.frame'), 'pause:0', action)
+        assert.equal(await session.evaluate('movie.__videoStatus+":"+movie.frame'), 'pause:0', action)
         assert.equal(backend.tokens.get(backend.onlyId()), 0, action)
         if (action.endsWith('switch')) assert.equal(await session.evaluate('movie.enabledVideoStream'), '1')
         if (action.endsWith('reopen')) assert.equal(backend.wire.filter((command) => command.op === 'open').at(-1)?.name, 'second.mp4')
@@ -159,7 +162,7 @@ for (const binary of [false, true]) {
       for (const action of ['frame-close', 'period-close']) {
         await session.evaluate(`(ready(),prepareNow(${JSON.stringify(action)}),0)`)
         await backend.deliver(backend.frame())
-        assert.equal(await session.evaluate('movie.status'), 'unload')
+        assert.equal(await session.evaluate('movie.__videoStatus'), 'unload')
         assert.equal(backend.movies.size, 0)
         assert.match(await session.evaluate('trace.join("|")'), action === 'frame-close' ? /period:2:unload/ : /period:2:play/)
         await session.evaluate('ready()')
@@ -173,7 +176,7 @@ for (const binary of [false, true]) {
       const delivery = backend.deliver(backend.frame())
       await settleDelivery(session, delivery, async () => {
         await session.idle()
-        assert.equal(await session.evaluate('movie.status+":"+movie.frame'), 'pause:0')
+        assert.equal(await session.evaluate('movie.__videoStatus+":"+movie.frame'), 'pause:0')
         assert.equal(await session.evaluate('trace.join("|")'), 'status:pause|status:play|return:play')
         assert.equal(await session.evaluate('left.getMainPixel(0,0)'), '12658967')
         await session.evaluate('System.eventDisabled=false')
@@ -184,16 +187,16 @@ for (const binary of [false, true]) {
     () => fixture(binary, async ({ session }, backend) => {
       await session.evaluate('(System.exceptionHandler=handledPrepare,ready(),prepareNow("frame-throw"),0)')
       await backend.deliver(backend.frame())
-      assert.equal(await session.evaluate('errors.join("|")+":"+movie.status+":"+movie.frame'), 'prepare-frame:pause:0')
+      assert.equal(await session.evaluate('errors.join("|")+":"+movie.__videoStatus+":"+movie.frame'), 'prepare-frame:pause:0')
       assert.match(await session.evaluate('trace.join("|")'), /period:2:play\|status:pause$/)
       await session.evaluate('(ready(),prepareNow("period-throw"),0)')
       await backend.deliver(backend.frame())
-      assert.equal(await session.evaluate('errors.join("|")+":"+movie.status'), 'prepare-frame|prepare-period:pause')
+      assert.equal(await session.evaluate('errors.join("|")+":"+movie.__videoStatus'), 'prepare-frame|prepare-period:pause')
       await session.evaluate('(System.exceptionHandler=unhandledPrepare,ready(),prepareNow("frame-throw"),0)')
       const failed = backend.deliver(backend.frame())
       await settleDelivery(session, failed, async () => {
         await session.idle()
-        assert.equal(await session.evaluate('System.eventDisabled+":"+movie.status+":"+movie.frame'), '1:pause:0')
+        assert.equal(await session.evaluate('System.eventDisabled+":"+movie.__videoStatus+":"+movie.frame'), '1:pause:0')
         assert.doesNotMatch(await session.evaluate('trace.join("|")'), /period:/,
           'Unhandled immediate error disables user events before perPrepare, but native completion continues')
         await session.evaluate('(System.eventDisabled=false,System.exceptionHandler=handledPrepare,0)')
@@ -202,7 +205,7 @@ for (const binary of [false, true]) {
       const live = backend.frame(), stale = backend.frame(0), trace = await session.evaluate('trace.join("|")')
       await backend.deliver(stale)
       assert.equal(await session.evaluate('trace.join("|")'), trace)
-      assert.equal(await session.evaluate('movie.status'), 'play')
+      assert.equal(await session.evaluate('movie.__videoStatus'), 'play')
       await backend.deliver(live)
       const completed = await session.evaluate('trace.join("|")')
       // Same current epoch, but an old prepare token: cannot resurrect play or
@@ -211,7 +214,7 @@ for (const binary of [false, true]) {
       const late = { ...live, epoch, snapshot: { ...live.snapshot, epoch } }
       await backend.deliver(late)
       assert.equal(await session.evaluate('trace.join("|")'), completed)
-      assert.equal(await session.evaluate('movie.status'), 'pause')
+      assert.equal(await session.evaluate('movie.__videoStatus'), 'pause')
       await session.evaluate('(ready(),prepareNow(),0)')
       const oldGraph = backend.frame(), oldToken = backend.tokens.get(backend.onlyId())
       await session.evaluate('(movie.close(),movie.prepare(),movie.open("second.mp4"),movie.play(),trace=[],0)')
@@ -219,7 +222,7 @@ for (const binary of [false, true]) {
       await backend.deliver(oldGraph)
       assert.equal(await session.evaluate('trace.count'), '0', 'A retired graph cannot complete the retained latch')
       await backend.deliver(backend.frame())
-      assert.equal(await session.evaluate('movie.status'), 'pause')
+      assert.equal(await session.evaluate('movie.__videoStatus'), 'pause')
       assert.match(await session.evaluate('trace.join("|")'), /period:2:play\|status:pause$/)
       await session.evaluate('(ready(),prepareNow(),0)')
       const cancelled = backend.frame(), listeners = [...backend.listeners]

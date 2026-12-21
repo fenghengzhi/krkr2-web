@@ -316,10 +316,10 @@ for (const group of [
         }
         await click(7)
         await expect(page.getByText(`legacy-action:${index}:7:stop`, { exact: true })).toBeVisible()
-        const stopped = await read('legacyMovie.status+"|"+legacyMovie.frame+"|"+legacyMovie.position')
+        const stopped = await read('legacyMovie.__videoStatus+"|"+legacyMovie.frame+"|"+legacyMovie.position')
         expect(stopped.startsWith('stop|')).toBe(true)
         await page.waitForTimeout(200)
-        expect(await read('legacyMovie.status+"|"+legacyMovie.frame+"|"+legacyMovie.position')).toBe(stopped)
+        expect(await read('legacyMovie.__videoStatus+"|"+legacyMovie.frame+"|"+legacyMovie.position')).toBe(stopped)
         expect(await page.locator('video[data-video-id]').evaluate((video) => (video as HTMLVideoElement).paused)).toBe(true)
         expect((await observeVideoAudio(page)).graphs[0]!.peak).toBeLessThan(.00001)
         await expect(page.locator('#logs .error')).toHaveCount(0)
