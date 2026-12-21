@@ -1732,7 +1732,7 @@ jobs:
         run: |
           node --experimental-wasm-jspi --import tsx --test --test-reporter=tap \
             tests/integration/wave-label-burst.test.ts tests/integration/vorbis-chain.test.ts tests/integration/midi-pitch.test.ts \
-            tests/integration/wave-flags-reset.test.ts \
+            tests/integration/wave-flags-reset.test.ts tests/integration/midi-intervals.test.ts \
             tests/integration/wave-conditional-unit.test.ts tests/integration/wave-smooth.test.ts \
             | tee out/ci/game-wave-labels-jspi.tap
       - name: Verify primary ISO code pages and chapters across a disc change
@@ -1754,6 +1754,7 @@ jobs:
             tests/integration/transition-alpha.test.ts tests/conformance/midi-channel-mode.test.ts \
             tests/integration/midi-channel-mode.test.ts tests/conformance/midi-rhythm.test.ts \
             tests/conformance/midi-pitch.test.ts tests/conformance/midi-scale.test.ts tests/integration/midi-pitch.test.ts \
+            tests/conformance/midi-intervals.test.ts tests/integration/midi-intervals.test.ts \
             tests/integration/midi-rhythm.test.ts tests/integration/transition-events.test.ts \
             tests/integration/midi-program-replay.test.ts tests/integration/cdda.test.ts | tee out/ci/game-fade-and-music.tap
       - name: Check remote game versions and positional Wave playback

@@ -2,6 +2,8 @@
 
 本项目的测试和可执行验证探测统一在 GitHub 托管 runner 上运行。本地只进行开发与代码检查，不运行 Node 测试、Playwright、专项探测或 `npm run check`，也不使用本机 self-hosted runner。
 
+第 352 批增加 MIDI 波形对照、变速和循环、跨设备读档、压缩 XP3 重开与四段真实混音输出录音。待托管验证。[352 验证与历史结果](decisions/352-midi-between-output-samples.md)
+
 第 351 批加入 14 个 Windows 与 Web 剧情对照场景，包括日班和夜班两份原版书签。检查只写属性、跨章返回和 XP3 重开，待托管验证。[351 验证与历史结果](decisions/351-kag-field-reads-and-train-bookmarks.md)
 
 第 350 批新增三种影片模式的迟到首帧检查，复查暂停、关闭、播放和定位次数、完整图像及双声道控制，保留原有启动时限。待托管验证。[350 验证与历史结果](decisions/350-paused-video-before-warmup.md)

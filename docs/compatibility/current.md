@@ -1,5 +1,7 @@
 # 当前实现范围
 
+第 352 批让 MIDI 播放和定位按同一乐谱时钟处理非整数采样时刻。两组带非整数分音的 Web 音色改为每 25 个基音周期回绕。待托管验证。[352 合成范围](../decisions/352-midi-between-output-samples.md)
+
 第 351 批区分 KAG 参数缺失、属性只写和读取函数抛出异常。宏参数按解析器保留上一次的值，跳转目标只复用同一标签的读取结果。需要新版 WASM。待托管验证。[351 字段读取范围](../decisions/351-kag-field-reads-and-train-bookmarks.md)
 
 第 350 批在影片静音试播前等一次页面刷新，超时仍复查播放条件。已开始试播后保留零时钟和实际画面检查。待托管验证。[350 首帧处理范围](../decisions/350-paused-video-before-warmup.md)

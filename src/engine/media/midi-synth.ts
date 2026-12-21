@@ -26,6 +26,15 @@ interface Note {
   tuning: number
   percussion: boolean
 }
+interface PhaseClock {
+  cycles: Float64Array
+  times: Float64Array
+  target: number
+}
+// The bell partial is 2.76 = 69/25 times the fundamental. Restarting it
+// after each fundamental cycle introduces a discontinuity at every wrap.
+const phasePeriod = (family: number) => family === 1 || family === 14 ? 25 : 1
+const eventTime = (event: MidiEvent) => event.outputTime ?? event.time
 const channel = (bufferVolume = 127, previous?: Channel, percussion = false): Channel => ({
   level: Math.trunc(100 * bufferVolume / 127) / 127,
   expression: 1,
@@ -95,6 +104,7 @@ export class MidiSynth {
   private cursor = 0
   private time = 0
   private readonly modulationSteps = new Float64Array(16)
+  private readonly phaseClock: PhaseClock = { cycles: new Float64Array(16), times: new Float64Array(16), target: 0 }
   private exclusive?: number[]
   private bufferVolume = 127
   private masterGain = 1
@@ -162,52 +172,69 @@ export class MidiSynth {
   }
   private position(time: number, keepParameters: boolean): void {
     this.resetSequence(keepParameters)
-    if (time === 0) return
-    // Integrate bends and CC1 on each receiving part. Fine/coarse and GS
-    // scale tuning belong to the individual note's note-on snapshot.
-    const phases = new Float64Array(16), times = new Float64Array(16),
-      settle = (id: number, at: number) => {
-        const state = this.channels[id]!
-        const elapsed = modulatedSeconds(times[id]!, at - times[id]!, state.modulation)
-        phases[id] = phases[id]! + elapsed * 440 * 2 ** (state.pitch.bendOffset(state.bend) / 12)
-        times[id] = at
-      }
-    if (this.asset)
-      while (
-        this.cursor < this.asset.events.length &&
-        (this.asset.events[this.cursor]!.outputTime ?? this.asset.events[this.cursor]!.time) < time
-      ) {
-        const event = this.asset.events[this.cursor++]!
-        this.time = event.outputTime ?? event.time
-        if (event.status === 0xf0 || event.status === 0xf7)
-          for (let id = 0; id < 16; id++) settle(id, this.time)
-        else if (event.status < 0xf0)
-          for (const part of this.receivers[event.status & 15]!) settle(part, this.time)
-        this.applyMessage(event, true, phases)
-      }
+    if (time > 0) this.beforeSample(time)
+  }
+  private settlePart(id: number, at: number): void {
+    const { times, cycles } = this.phaseClock, from = times[id]!
+    if (from < 0 || from === at) return
+    const state = this.channels[id]!
+    const elapsed = at < from
+      ? -modulatedSeconds(at, from - at, state.modulation)
+      : modulatedSeconds(from, at - from, state.modulation)
+    cycles[id] = cycles[id]! + elapsed * 440 * 2 ** (state.pitch.bendOffset(state.bend) / 12)
+    times[id] = at
+  }
+  /** Process events strictly before this sample in score order. On a seek
+   * each part starts at its first note. In playback the previous sample already
+   * advanced each oscillator to this boundary at its old pitch. Subtract
+   * only the interval from the first intervening event to the boundary,
+   * then integrate it at the actual bends and modulation. No lookahead. */
+  private beforeSample(time: number): void {
     this.time = time
-    for (let id = 0; id < 16; id++) settle(id, time)
+    const events = this.asset?.events
+    if (!events || this.cursor >= events.length || eventTime(events[this.cursor]!) >= time) return
+    const clock = this.phaseClock
+    clock.target = time
+    clock.cycles.fill(0)
+    clock.times.fill(-1)
+    for (const note of this.notes) clock.times[note.channel] = time
+    while (this.cursor < events.length && eventTime(events[this.cursor]!) < time) {
+      const event = events[this.cursor++]!
+      this.time = eventTime(event)
+      if (event.status === 0xf0 || event.status === 0xf7)
+        for (let id = 0; id < 16; id++) this.settlePart(id, this.time)
+      else if (event.status < 0xf0)
+        for (const part of this.receivers[event.status & 15]!) this.settlePart(part, this.time)
+      this.applyMessage(event, true, clock)
+    }
+    this.time = time
+    for (let id = 0; id < 16; id++) this.settlePart(id, time)
     this.retireSilentNotes()
     for (const note of this.notes) {
+      const cycles = clock.cycles[note.channel]!
       if (note.percussion) {
-        note.phase += phases[note.channel]! / 440 - (time - note.born)
+        note.phase += cycles / 440
         continue
       }
-      const phase = note.phase + phases[note.channel]! * 2 ** ((note.key - 69 + note.tuning) / 12)
-      note.phase = ((phase % 1) + 1) % 1
+      const period = phasePeriod(note.family)
+      if (cycles === 0 && note.phase >= 0 && note.phase < period) continue
+      const phase = (note.phase + cycles * 2 ** ((note.key - 69 + note.tuning) / 12)) % period
+      note.phase = phase < 0 ? phase + period : phase
     }
   }
   /** Replaying messages on seek skips the normal sample-by-sample envelope
    * cleanup. Expired percussion must not evict an unchanged sustained part
    * when the replay reaches the voice limit. Keep original voice order. */
-  private retireSilentNotes(): void {
-    let keep = 0
+  private retireSilentNotes(): number {
+    let keep = 0, sounding = 0
     for (const note of this.notes) {
       if (note.released !== undefined && this.time - note.released > cutoff * releaseSeconds(note.family)) continue
       if (note.percussion && (this.time - note.born) * drumDecay(note.key) > cutoff) continue
       this.notes[keep++] = note
+      sounding |= 1 << note.channel
     }
     this.notes.length = keep
+    return sounding
   }
   message(event: Pick<MidiEvent, 'status' | 'data'>): void {
     this.applyMessage(event, true)
@@ -215,10 +242,12 @@ export class MidiSynth {
   /** Raw output goes straight to the module; it must neither scale its CC7
    * again nor overwrite the owning SMF track's remembered channel volume. */
   rawMessage(event: Pick<MidiEvent, 'status' | 'data'>, time = this.time): void {
-    this.time = time
+    // Earlier file messages precede a live control on this sample. Events
+    // exactly on the boundary still follow it when render() runs.
+    this.beforeSample(time)
     this.applyMessage(event, false)
   }
-  private applyMessage(event: Pick<MidiEvent, 'status' | 'data'>, fromFile: boolean, phaseOrigins?: Float64Array): void {
+  private applyMessage(event: Pick<MidiEvent, 'status' | 'data'>, fromFile: boolean, phaseOrigins?: PhaseClock): void {
     const { status, data } = event,
       id = status & 15,
       kind = status & 0xf0,
@@ -293,7 +322,7 @@ export class MidiSynth {
       this.sendVolume(id)
     }
   }
-  private channelMessage(id: number, kind: number, a: number, b: number, phaseOrigins?: Float64Array): void {
+  private channelMessage(id: number, kind: number, a: number, b: number, phaseOrigins?: PhaseClock): void {
     const c = this.channels[id]!
     if (kind === 0x90 && b) {
       // Older Windows GS melodic behavior; KRKR2 forwards these channel
@@ -307,7 +336,14 @@ export class MidiSynth {
             note.held = false
             note.released = this.time
           }
-      if (phaseOrigins && this.notes.length >= 128) this.retireSilentNotes()
+      if (phaseOrigins) {
+        // After a reset, a cut or a long release, start a fresh origin.
+        // Subtracting hours of silent, bent cycles at the next note-on
+        // can erase the fractional cycles needed for its opening samples.
+        const sounding = this.retireSilentNotes()
+        if (!(sounding & (1 << id))) phaseOrigins.cycles[id] = 0
+        phaseOrigins.times[id] = this.time
+      } else if (this.notes.length >= 128) this.retireSilentNotes()
       if (this.notes.length >= 128) this.notes.shift()
       const tuning = c.pitch.tuning(a, c.percussion)
       this.notes.push({
@@ -316,8 +352,10 @@ export class MidiSynth {
         velocity: b / 127,
         born: this.time,
         held: true,
-        phase: !phaseOrigins ? 0 : c.percussion ? -phaseOrigins[id]! / 440
-          : -phaseOrigins[id]! * 2 ** ((a - 69 + tuning) / 12),
+        // The drum renderer already adds the note's age at the target.
+        // Only newly born voices need to subtract it from the origin.
+        phase: !phaseOrigins ? 0 : c.percussion ? this.time - phaseOrigins.target - phaseOrigins.cycles[id]! / 440
+          : -phaseOrigins.cycles[id]! * 2 ** ((a - 69 + tuning) / 12),
         family: c.program >> 3,
         tuning,
         percussion: c.percussion,
@@ -375,10 +413,10 @@ export class MidiSynth {
   /** Consume due messages without generating a sample. MIDIImpl processes
    * every event at the final tick before noticing EOT and rewinding/stopping. */
   advanceEvents(time: number): void {
-    this.time = time
+    this.beforeSample(time)
     if (this.asset)
       while (this.cursor < this.asset.events.length &&
-          (this.asset.events[this.cursor]!.outputTime ?? this.asset.events[this.cursor]!.time) <= time)
+          eventTime(this.asset.events[this.cursor]!) === time)
         this.message(this.asset.events[this.cursor++]!)
   }
   render(time: number, step: number): void {
@@ -433,7 +471,7 @@ export class MidiSynth {
         }
       } else {
         const frequency = 440 * 2 ** ((note.key - 69 + note.tuning + bend) / 12)
-        note.phase = (note.phase + frequency * elapsed) % 1
+        note.phase = (note.phase + frequency * elapsed) % phasePeriod(family)
         const phase = note.phase * tau,
           base = Math.sin(phase)
         if (family === 0 || family === 3 || family === 4)
