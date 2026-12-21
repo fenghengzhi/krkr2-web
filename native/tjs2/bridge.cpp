@@ -1414,6 +1414,18 @@ public:
             return TJS_S_OK;
         }
         if(name == u"KAG.callback") return kagCallback(count, args, result);
+        if(name == u"KAG.hasLineFields") {
+            if(count != 3) return TJS_E_BADPARAMCOUNT;
+            auto* tag = dynamic_cast<tTJSDictionaryObject*>(args[2]->AsObjectNoAddRef());
+            if(!tag) return TJS_E_INVALIDTYPE;
+            // DicClear precedes the line scan. A script can install a
+            // property named count, or leave private/cyclic data in the
+            // Dictionary. Only test whether an eventual snapshot is needed.
+            tjs_int fields = 0;
+            const auto status = tag->tTJSCustomObject::GetCount(&fields, nullptr, nullptr, tag);
+            if(TJS_SUCCEEDED(status) && result) *result = static_cast<tjs_int>(fields != 0);
+            return status;
+        }
         if(name == u"KAG.readField") {
             if(count != 4) return TJS_E_BADPARAMCOUNT;
             auto* dictionary = dynamic_cast<tTJSDictionaryObject*>(args[1]->AsObjectNoAddRef());

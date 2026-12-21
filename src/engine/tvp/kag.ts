@@ -102,7 +102,10 @@ class __krkrKagState {
       var token = operation.token, a = operation.args, result = void;
       try {
         switch(operation.kind) {
-          case "log": global.__host("Debug.message",a[0]);break;
+          case "log":
+            global.__host("Debug.message",a[0]);
+            if(a.count>1 && a[1])result=global.__host("KAG.hasLineFields",parserId,__kagTag);
+            break;
           case "clearTag":
             // The preceding tag's temporary bridge copies are no longer
             // needed. Drop them before its real Dictionary releases fields.
@@ -110,6 +113,13 @@ class __krkrKagState {
             (__dicClear incontextof __kagTag)();__kagTagList.clear();break;
           case "publishTag":
             __kagAcceptTag(__kagResolveTag(a[0].value,references,a[0].references));break;
+          case "lineTag":
+            // Label, inline script and verbose log callbacks run between
+            // DicClear and the first field write to this same Dictionary.
+            // Only the following source tag contributes ordered names.
+            references=global.__host("KAG.items");
+            result=__kagEncodeFields(references,__kagTag,global.__host("KAG.items"),true);
+            break;
           case "tag":
             var tagOperation=a[0],tagArgs=a[1],tagPacket=a[2];
             __kagAcceptTag(__kagResolveTag(tagPacket.value,references,tagPacket.references));
@@ -149,8 +159,9 @@ class __krkrKagState {
               var packet=a[1][0];a[1][0]=__kagAcceptTag(__kagResolveTag(packet.value,references,packet.references));
               packet=void;
             }
-            else if(a[0] == "onLabel" || a[0] == "onScript") { (__dicClear incontextof __kagTag)(); __kagTagList.clear(); }
             result = global.__host("KAG.callback",parser,a[0],a[1]*);
+            if(a[0]=="onLabel" || a[0]=="onScript")
+              result=global.__host("KAG.hasLineFields",parserId,__kagTag);
             break;
           case "string": result=string(&references[a[0]]);break;
           case "boolean": result = !!a[0]; break;

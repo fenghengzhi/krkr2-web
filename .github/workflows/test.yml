@@ -1499,6 +1499,7 @@ jobs:
             tests/conformance/mouse-event-order.test.ts \
             tests/integration/layer-province.test.ts tests/integration/layer-text-contract.test.ts \
             tests/integration/kag-text-units.test.ts tests/integration/kag-return-lifetime.test.ts \
+            tests/integration/kag-live-tags.test.ts \
             tests/integration/event-actions.test.ts \
             tests/integration/sound-receivers.test.ts \
             tests/integration/menu-receivers.test.ts \

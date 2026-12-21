@@ -216,6 +216,9 @@ export class KagService {
       return
     }
     const parser = this.parser(id)
+    // Older kernels lack the raw Dictionary count. Request the same
+    // end-of-scan field copy without inspecting the live tag here.
+    if (operation === 'KAG.hasLineFields') return 1n
     // Older kernels route property helpers through the host. Fall back to
     // ordinary TJS dispatch without snapshotting the live dictionaries.
     if (operation === 'KAG.writeTagProperty' || operation === 'KAG.readMacroProperty') return 0n

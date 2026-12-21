@@ -43,7 +43,10 @@ export function lexTag(line: string, start: number, lineCommand: boolean) {
     pos = cursor.position
     if (!Number.isSafeInteger(pos) || pos < 0 || pos > line.length) fail()
   }
-  function* fields(): Generator<Attribute, LexedTag, TagCursor | undefined> {
+  function* fields(initial?: TagCursor): Generator<Attribute, LexedTag, TagCursor | undefined> {
+    // A tagname setter installed by onLabel/onScript can itself parse a
+    // new line. The first next() of a generator ignores its argument.
+    resume(initial)
     while (true) {
       skip()
       if (ended()) {
@@ -111,5 +114,5 @@ export function lexTag(line: string, start: number, lineCommand: boolean) {
       resume(yield { name: attribute, value, entity, parameter, end: pos })
     }
   }
-  return { name, fields: fields() }
+  return { name, afterName: pos, fields }
 }

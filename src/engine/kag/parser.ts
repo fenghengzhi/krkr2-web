@@ -378,9 +378,9 @@ export class KagParser {
     return code
   }
 
-  private *skipLines(): Task {
+  private *skipLines(): Task<'plain' | 'observed' | false> {
     this.scenario?.ensureLabelCache()
-    let work = 0
+    let work = 0, observed = false
     while (this.scenario && this.curLine < this.scenario.lines.length) {
       if (++work % 1024 === 0) yield* this.effect('yield')
       const source = this.scenario.lines[this.curLine]!
@@ -392,11 +392,11 @@ export class KagParser {
         if (this.recording) throw new TvpError('TVPLabelOrScriptInMacro')
         this.curLabel = this.scenario.label(this.curLine)
         const separator = source.indexOf('|')
-        yield* this.callback(
+        observed = !!(yield* this.callback(
           'onLabel',
           this.curLabel,
           separator < 0 ? undefined : source.slice(separator + 1),
-        )
+        ))
         // onLabel may have opened another chapter and read its first tag.
         // The stock line scanner increments the live line, retaining CurPos.
         this.curLine++
@@ -418,15 +418,20 @@ export class KagParser {
         if (this.curLine === this.scenario.lines.length)
           throw new TvpError('TVPKAGInlineScriptNotEnd')
         if (this.excludeLevel === -1)
-          yield* this.callback('onScript', script, this.storageShortName, start)
+          observed = !!(yield* this.callback('onScript', script, this.storageShortName, start))
         this.curLine++
         continue
       }
       this.lineText = source
       this.usingLineBuffer = false
-      if (this.debugLevel >= 2)
-        yield* this.log(`${this.storageShortName} : ${source}`)
-      return !!this.scenario
+      if (this.debugLevel >= 2) {
+        // A local capture without any logging handlers returns void. Keep
+        // the last callback's answer unless the VM actually ran an observer.
+        const fields = yield* this.effect('log', boundedEngineLog(`${this.storageShortName} : ${source}`), true)
+        if (fields !== undefined) observed = !!fields
+      }
+      if (!this.scenario) return false
+      return observed ? 'observed' : 'plain'
     }
     return false
   }
@@ -457,10 +462,35 @@ export class KagParser {
     this.lineText = buffer
     this.curPos = start
   }
-  private *readTag(source: string, start: number, lineCommand: boolean): Task<ParsedTag> {
-    const { name, fields } = lexTag(source, start, lineCommand)
+  // SkipCommentOrLabel shares this iteration's live dictionary with the
+  // following tag. Keep arbitrary script objects in the current VM frame.
+  private *lineTag(): Task<TagState | undefined> {
+    const fields = this.decodeFields(yield* this.effect('lineTag'))
+    if (!Object.keys(fields.values).length) return
+    return { values: Object.assign(Object.create(null), fields.values), names: [], published: true }
+  }
+  private *literal(state: TagState, name: 'ch' | 'r', field?: 'text' | 'eol'): Task<RecordData> {
+    yield* this.writeTag(state, 'tagname', name)
+    state.names.push('tagname')
+    if (field) {
+      // Native constructs ch_val from the live cursor after PropSet. A
+      // tagname setter can have loaded another scenario in the meantime.
+      const value = field === 'text' ? this.curLineStr.charAt(this.curPos) : 'true'
+      yield* this.writeTag(state, field, value)
+      state.names.push(field)
+    }
+    state.values.taglist = state.names
+    return state.values
+  }
+  private *readTag(source: string, start: number, lineCommand: boolean, inherited?: TagState): Task<ParsedTag> {
+    const header = lexTag(source, start, lineCommand), name = header.name
+    this.curPos = header.afterName
+    const state: TagState = inherited ?? { values: Object.create(null), names: [], published: false }
+    if (inherited) yield* this.writeTag(state, 'tagname', name)
+    else state.values.tagname = name
+    state.names.push('tagname')
+    const fields = header.fields(inherited ? { source: this.curLineStr, position: this.curPos } : undefined)
     const kind = this.processSpecialTags && special.has(name) ? name : ''
-    const state: TagState = { values: Object.assign(Object.create(null), { tagname: name }), names: ['tagname'], published: false }
     const { values, names } = state
     let condition = true
     // Native evaluates each attribute before examining the next delimiter.
@@ -561,7 +591,17 @@ export class KagParser {
       // Expansion replaces the prefix at the cursor from before onLabel or
       // onScript. Lexing starts at the position the callback left behind.
       const expansionStart = this.curPos
-      if (!this.usingLineBuffer && this.curPos === 0 && !(yield* this.skipLines())) return
+      let inherited: TagState | undefined
+      if (!this.usingLineBuffer && this.curPos === 0) {
+        const line = yield* this.skipLines()
+        if (!line) return
+        if (line === 'observed') {
+          inherited = yield* this.lineTag()
+          // Even an ignored empty line or skipped character ends the
+          // iteration. Only then does the native loop clear these fields.
+          clearPublishedTag = !!inherited
+        }
+      }
       const source = this.curLineStr
       const start = this.curPos
       if (
@@ -573,25 +613,35 @@ export class KagParser {
         continue
       }
       if (start >= source.length) {
+        const emit = !this.ignoreCR
+        const row = inherited && emit ? yield* this.literal(inherited, 'r', 'eol') : undefined
         this.nextLine()
-        if (this.ignoreCR) continue
+        if (!emit) continue
         if (this.recording) this.recordText('[r eol=true]')
-        else if (this.excludeLevel === -1) return tag('r', { eol: 'true' })
+        else if (this.excludeLevel === -1) return row ?? tag('r', { eol: 'true' })
         continue
       }
       const lineCommand = !this.usingLineBuffer && start === 0 && source[0] === '@'
       if (!lineCommand && (source[start] !== '[' || source[start + 1] === '[')) {
         const character = source[start]!
-        this.curPos += character === '[' ? 2 : 1
-        if (character === '\t') continue
+        if (character === '\t') { this.curPos++; continue }
+        let row: RecordData | undefined
+        if (inherited) {
+          row = character === '\n'
+            ? yield* this.literal(inherited, 'r')
+            : yield* this.literal(inherited, 'ch', 'text')
+        }
+        // A text setter can move the cursor before native code consumes
+        // the second bracket of an escaped literal.
+        this.curPos += (inherited ? this.curLineStr[this.curPos] : character) === '[' ? 2 : 1
         if (this.recording)
           this.recordText(character === '[' ? '[[' : character === '\n' ? '[r]' : character)
         else if (this.excludeLevel === -1)
-          return character === '\n' ? tag('r') : tag('ch', { text: character })
+          return row ?? (character === '\n' ? tag('r') : tag('ch', { text: character }))
         continue
       }
       let parsed: ParsedTag
-      try { parsed = yield* this.readTag(source, start, lineCommand) }
+      try { parsed = yield* this.readTag(source, start, lineCommand, inherited) }
       catch (error) {
         if (error instanceof KagTagSyntaxError) this.curPos = error.position
         throw error

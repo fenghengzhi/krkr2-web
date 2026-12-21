@@ -1,7 +1,10 @@
+import { scanExpected, scanFiles, scanSource } from './kag-line-callbacks.ts'
+
 /** Fixed KAGParser.cpp writes tagname at 1556 and each attribute at 2241.
  * Later expressions use that same returned Dictionary; these controls run
  * unchanged in the stock SDK and the actual Web TJS VM. */
 export const kagLiveFiles = {
+  ...scanFiles,
   'live-read.ks': '@seed\n@choice label=NEXT score=7 echo=&liveRead() later=TAIL cond="liveHeld.score==7 && liveHeld.echo==\'NEXT:7\'"\n',
   'live-write.ks': '@seed\n@choice old=remove label=BEFORE edit=&liveEdit() caption=&liveHeld.label later=tail\n',
   'live-condition.ks': '@seed\n[if exp="liveCondition()"]\n@choice label=YES\n[else]\n@choice label=NO\n[endif][done]\n',
@@ -23,8 +26,9 @@ export const kagLiveExpected: Readonly<Record<string, string>> = {
   'live-errors': 'live-tag-syntax|choice|KEEP|12|1|live-tag-exception|choice|KEEP|yes|1|1|NEXT:7',
   'live-forward': 'ACTOR|END|1|1|done|1',
   'live-bookmark': 'RESUME 7|1|RESUME 7|1|AFTER|0',
+  ...scanExpected,
 }
-export const kagLiveSource = String.raw`
+export const kagLiveSource = scanSource + String.raw`
 class LiveTagParser extends KAGParser {
  function LiveTagParser(){super.KAGParser();debugLevel=tkdlNone;ignoreCR=true;}
 }
@@ -139,6 +143,7 @@ function kagLiveRun(id,p,q){
  throw new Exception("Unknown live tag control");
 }
 function kagLiveObserve(id){
+ if(id.indexOf("live-scan-")==0)return scanObserve(id);
  var p=void,q=void,result,failed=false,primary,cleanup=[];
  try{p=new LiveTagParser();q=new LiveTagParser();result=kagLiveRun(id,p,q);}catch(e){failed=true;primary=e;}
  try{if(global.liveOwned!==void && isvalid global.liveOwned)invalidate global.liveOwned;}catch(e){cleanup.add(e.message);}
@@ -162,11 +167,21 @@ export const kagLiveGameSource = kagLiveSource + String.raw`
 kag.saveThumbnail=false;kag.saveDataMode="";kag.dataName="live";kag.saveDataLocation=System.dataPath;
 var liveGameParser=new LiveTagParser(),liveGameChoice=void,liveGameVisits=0,liveGameRendered="";
 function liveGameCaption(){liveHeld.target="*selected";return liveCaption();}
+var liveGameReceipt="";
+function liveGameDeparture(){return scanObserve("live-scan-depart");}
+function liveGameArrive(bookmark){
+ global.liveGameReceipt=scanObserve("live-scan-arrive",bookmark);
+ return global.liveGameReceipt.split("|")[1].split(":")[1];
+}
 liveSeed(liveGameParser,"live-game-menu.ks");liveGameChoice=liveGameParser.getNextTag();
 if(liveGameChoice===void || liveGameChoice.caption!="ROUTE 7" || liveGameChoice.target!="*selected")
  throw new Exception("The generated choice lost its live attributes");
 function liveGameState(){return [f.liveProgress,global.liveGameRendered,global.liveGameVisits,kag.currentLabel,kag.current.numLinks,kag.conductor.status,global.liveGameChoice.caption,global.liveGameChoice.target].join("|");}
-function liveGameStored(){var saved=Scripts.evalStorage(kag.getBookMarkFileNameAtNum(0));return [saved.user.liveProgress,saved.core.mainConductor.curLabel].join("|");}
+function liveGameStored(){
+ var saved=Scripts.evalStorage(kag.getBookMarkFileNameAtNum(0)),ticket=saved.user.liveTicket;
+ return [saved.user.liveProgress,saved.core.mainConductor.curLabel,ticket.storageName,ticket.curLabel,
+   ticket.callStack.count,ticket.callStack[0].storage,ticket.callStack[0].label].join("|");
+}
 Debug.message("live-tag-game-ready");
 `
 export const kagLiveStory = String.raw`[eval exp="f.liveProgress=0"]
@@ -178,10 +193,11 @@ global.liveGameRendered=global.kag.historyLayer.currentLine;global.liveGameVisit
 [r][link target=&global.liveGameChoice.target][emb exp=global.liveGameChoice.caption][endlink] / [link target=*load]Load slot[endlink]
 [s]
 *selected
+[eval exp="f.liveTicket=global.liveGameDeparture()"]
 [eval exp="f.liveProgress=int(global.liveGameChoice.score)"]
 [jump target=*checkpoint]
 *checkpoint|Live choice chapter
-[cm][hr][nowait]CHAPTER [emb exp=f.liveProgress][endnowait]
+[cm][hr][nowait]CHAPTER [emb exp="global.liveGameArrive(f.liveTicket)"][endnowait]
 [iscript]
 global.liveGameRendered=global.kag.historyLayer.currentLine;global.liveGameVisits++;
 [endscript]
@@ -192,6 +208,7 @@ global.liveGameRendered=global.kag.historyLayer.currentLine;global.liveGameVisit
 [jump target=*checkpoint]
 *change
 [eval exp="f.liveProgress=99"]
+[eval exp="f.liveTicket.curLabel='*night'"]
 [jump target=*checkpoint]
 *load
 [load place=0 ask=false]
