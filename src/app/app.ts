@@ -350,7 +350,7 @@ export function mountApp(root: HTMLDivElement): void {
     remoteCache.setBusy(busy)
     if (snapshot) {
       el('game-title').textContent = snapshot.title
-      el('runtime-info').textContent =
+      el('runtime-info').textContent = snapshot.backend === 'failed' ? '脚本虚拟机故障，无法读取内存用量' :
         `${snapshot.backend.toUpperCase()} · ${snapshot.resources} 个资源 · ${snapshot.layers} 个图层 · ${(snapshot.memoryBytes / 1048576).toFixed(1)} MB VM`
     }
   }

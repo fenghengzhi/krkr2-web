@@ -65,6 +65,7 @@ export type WebVideoLifetimeCase =
   | 'switch-batch-close'
   | 'switch-batch-drift'
   | 'retain-warm-opening'
+  | 'displaced-warm-opening'
   | 'retain-zero-opening'
   | 'opening-retry'
   | 'opening-retry-drift'
@@ -143,6 +144,8 @@ export async function exerciseWebVideoLifetime(name: WebVideoLifetimeCase, bytes
   const refreshed: { clock: number; paused: boolean; muted: boolean; held: number }[] = []
   const partialIndex: { element?: HTMLMediaElement; reads: number; presented: boolean } = { reads: 0, presented: false }
   const opening = { reads: 0, writes: [] as number[], first: .166667 }
+  const displacedWarmup = name === 'displaced-warm-opening'
+  const displaced: { pixels?: Uint8ClampedArray } = {}
   const openingReturns: { time: number; frames: number; requested: number }[] = []
   const stalledReturn = name.startsWith('edit-return-stalled-')
   const retiredOpenings: { callback: VideoFrameRequestCallback; now: number; metadata: VideoFrameCallbackMetadata }[] = []
@@ -199,7 +202,7 @@ export async function exerciseWebVideoLifetime(name: WebVideoLifetimeCase, bytes
       // Keep the initial submission and the return to the target under test.
       const privateVisit = name.startsWith('opening-retry') && (opening.writes.length === 4 ||
         opening.writes.length === 5 && metadata.mediaTime < 1.043 - .000001)
-      if (name.startsWith('opening-retry') && opening.writes.length >= 6)
+      if ((name.startsWith('opening-retry') && opening.writes.length >= 6) || (displacedWarmup && opening.writes.length >= 2))
         openingReturns.push({ time: metadata.mediaTime, frames: metadata.presentedFrames, requested: opening.writes.at(-1)! })
       if ((holdFrames && !privateVisit) || (holdTail && Math.abs(metadata.mediaTime - 17 / 12) < .000001))
         held.set(id, { callback, now, metadata })
@@ -294,7 +297,7 @@ export async function exerciseWebVideoLifetime(name: WebVideoLifetimeCase, bytes
           if (!element.paused && element.muted) stalled.mutedClocks.push(element.currentTime)
         })
       }
-      if (name === 'retain-warm-opening' || name === 'retain-zero-opening' || name.startsWith('opening-retry')) {
+      if (name === 'retain-warm-opening' || displacedWarmup || name === 'retain-zero-opening' || name.startsWith('opening-retry')) {
         if (!(element instanceof HTMLVideoElement)) throw new Error('Expected a real video element')
         if (name === 'retain-zero-opening') {
           // Trigger the same stalled-preload branch without changing the
@@ -305,8 +308,22 @@ export async function exerciseWebVideoLifetime(name: WebVideoLifetimeCase, bytes
         }
         const clock = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, 'currentTime')!
         Object.defineProperty(element, 'currentTime', { configurable: true,
-          get: () => clock.get!.call(element),
-          set(value: number) { opening.writes.push(value); clock.set!.call(element, value) } })
+          // Reproduce the WebKit lead-in mismatch. Decode the real second
+          // picture and report zero only after its actual frame notification.
+          get: () => displacedWarmup && opening.writes.length === 2 &&
+            openingReturns.some(frame => Math.abs(frame.time - 1.043) < 1e-6) ? 0 : clock.get!.call(element),
+          set(value: number) {
+            if (displacedWarmup && opening.writes.length === 2) {
+              const ctx = new OffscreenCanvas(64, 48).getContext('2d', { willReadFrequently: true })!
+              ctx.drawImage(element, 0, 0)
+              displaced.pixels = ctx.getImageData(0, 0, 64, 48).data
+              check(!!element.closest('.video-presentation-surface') && element.paused && !element.seeking &&
+                gain.volume === 0, 'The displaced frame became public')
+            }
+            opening.writes.push(value)
+            const move = displacedWarmup && opening.writes.length === 2 && value === 0
+            clock.set!.call(element, move ? 1.043 : value)
+          } })
       }
       if (edited && !element.hasAttribute('data-video-id')) {
         // Reproduce the archived Firefox range on a real replacement.
@@ -1141,14 +1158,14 @@ export async function exerciseWebVideoLifetime(name: WebVideoLifetimeCase, bytes
           pending: frames.size, held: [...held.values()].map(item => item.metadata), elapsed: performance.now() - started }
         throw new Error(String(error) + ' ' + JSON.stringify(observation), { cause: error })
       } finally { prototype.getImageData = readback; holdFrames = false }
-    } else if (name === 'retain-warm-opening' || name === 'retain-zero-opening') {
+    } else if (name === 'retain-warm-opening' || displacedWarmup || name === 'retain-zero-opening') {
       const zero = name === 'retain-zero-opening', start = zero ? 0 : 43
       const timeline = await readVideoTimeline(bytes)
       if (!timeline || timeline.audioStreams !== (zero ? 0 : 1) || timeline.videoStreams !== 1 ||
           timeline.times.length !== 3 || timeline.times.some((time, i) => Math.abs(time - (start + 1000 * i)) > .001))
         throw new Error('Expected three indexed opening pictures')
-      // Delay forwarding a native callback, never replace its metadata, the
-      // media clock, readback, seekable range or the native playback request.
+      // Delay forwarding a native callback. Only the displaced case redirects
+      // one clock write; all metadata and pixels come from this decoder.
       holdFrames = true
       const loading = send({ op: 'open', id: 7, epoch: 1, name: 'opening-clock.mp4', bytes, timeline,
         settings: { ...defaultVideoSettings(), mode: zero ? 2 : 1, visible: zero } })
@@ -1171,12 +1188,25 @@ export async function exerciseWebVideoLifetime(name: WebVideoLifetimeCase, bytes
       held.delete(id); frames.delete(id); holdFrames = false
       heldFrame.callback(heldFrame.now, heldFrame.metadata)
       const opened = await loading, result = picture()
+      if (displacedWarmup) {
+        const moved = openingReturns.find(frame => frame.requested === 0 && Math.abs(frame.time - 1.043) < 1e-6)
+        const restored = openingReturns.find(frame => frame.requested > 0 && frame.frames > (moved?.frames ?? Infinity) &&
+          frame.time >= .043 - 1e-6 && frame.time < 1.043 - 1e-6)
+        const marker = (12 * 64 + 8) * 4
+        check(moved && moved.frames > heldFrame.metadata.presentedFrames && restored && displaced.pixels &&
+          displaced.pixels[marker]! > 190 && original[marker]! < 60 && opening.writes[1] === 0 &&
+          Math.abs(opening.writes[2]! - .043) <= 1e-6 && opening.writes.at(-1) === 0 &&
+          !opening.writes.some(time => Math.abs(time - 1.043) < 1e-6),
+        'An already presented neighbour was requested again: ' + JSON.stringify({ opening, openingReturns }))
+      }
       check(video.paused && !video.seeking && video.currentTime === 0 && opened.snapshot?.position === 0 &&
-        (zero ? opening.writes.length === 1 && opening.writes[0] === 0 :
+        (displacedWarmup ? opening.writes.length >= 4 && Math.abs(opening.writes[0]! - .043) < 1e-6 :
+          zero ? opening.writes.length === 1 && opening.writes[0] === 0 :
           opening.writes.length === 2 && Math.abs(opening.writes[0]! - .043) < .000001 && opening.writes[1] === 0) &&
         original.every((value, at) => value === result[at]) && !frames.size &&
         !document.querySelector('.video-presentation-surface'), 'The confirmed opening was replaced or took an extra seek')
-      switchEvidence.push({ phase: 'warm-opening', before, metadata: heldFrame.metadata, writes: opening.writes.slice(),
+      switchEvidence.push({ phase: displacedWarmup ? name : 'warm-opening', before, metadata: heldFrame.metadata,
+        openingReturns, displacedBytes: displaced.pixels?.length, writes: opening.writes.slice(),
         snapshot: opened.snapshot, comparedBytes: original.length })
     } else if (name === 'switch-selected-opening' || name === 'switch-opening-audio') {
       const timeline = await readVideoTimeline(bytes), language = name === 'switch-opening-audio',

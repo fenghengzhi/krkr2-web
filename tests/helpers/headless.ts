@@ -38,11 +38,7 @@ export async function loadHeadlessRuntime(
 }
 export const createHeadlessRuntime = await loadHeadlessRuntime('asyncify')
 
-export async function headless(
-  files: Record<string, string | Uint8Array> = {},
-  overrides: Partial<SessionDependencies> = {},
-  configFiles?: readonly Resource[],
-) {
+export function createHeadlessSession(overrides: Partial<SessionDependencies> = {}) {
   const logs: string[] = []
   const events: EngineEvent[] = []
   const archives = createSessionArchiveReader()
@@ -78,6 +74,15 @@ export async function headless(
     ...overrides,
   })
   session.control.onCancel(() => archives.dispose())
+  return { session, logs, events }
+}
+
+export async function headless(
+  files: Record<string, string | Uint8Array> = {},
+  overrides: Partial<SessionDependencies> = {},
+  configFiles?: readonly Resource[],
+) {
+  const { session, logs, events } = createHeadlessSession(overrides)
   const resources = Object.entries(files).map(([name, text]) => {
     const bytes = typeof text === 'string' ? new TextEncoder().encode(text) : text
     return { name, size: bytes.length, read: async () => bytes }

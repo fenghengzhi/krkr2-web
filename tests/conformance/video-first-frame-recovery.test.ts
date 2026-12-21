@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { canRetainOpeningPicture, canRetainSelectedOpening, firstFrameRecoveryExcursion, firstFrameRecoveryPosition, needsFreshOpening,
-  holdInitialVideoClock, pauseVideoForClock, confirmPlaybackClock, recoverVideoFirstFrame, VideoPlaybackPause, watchSilentProgress,
+  holdInitialVideoClock, observeOpeningRewind, pauseVideoForClock, confirmPlaybackClock, recoverVideoFirstFrame, VideoPlaybackPause, watchSilentProgress,
   type SilentProgress } from '../../src/backends/video/browser/first-frame-recovery.ts'
 import type { VideoTimeline } from '../../src/engine/ports/video.ts'
 
@@ -46,6 +46,93 @@ test('WebKit WMV and VC-1 warmups may return directly only while stopped within 
       assert(!canRetainOpeningPicture({ ...video, ...changed }, timeline, first, 0))
     for (const times of [[], [0, 40], [first, first], [first, Infinity], [first, first + 125]])
       assert(!canRetainOpeningPicture(video, { ...timeline, times }, first, 0))
+  }
+})
+
+function openingRewind(times = [43, 83, 123]) {
+  const timeline: VideoTimeline = { times, duration: 4043, frameDuration: 40, videoStreams: 1, audioStreams: 1 }
+  const control = new AbortController(), pending = new Map<number, VideoFrameRequestCallback>()
+  let next = 0, scheduled = 0, timeout: (() => void) | undefined
+  const video = {
+    requestVideoFrameCallback(callback: VideoFrameRequestCallback) { pending.set(++next, callback); return next },
+    cancelVideoFrameCallback(handle: number) { pending.delete(handle) },
+  }
+  const start = (rewind: () => Promise<boolean>) => observeOpeningRewind(video, timeline, 1, control.signal,
+    rewind, (finish, delay) => {
+      assert.equal(delay, 100)
+      scheduled++
+      timeout = finish
+      return () => { timeout = undefined }
+    })
+  const deliver = (time: number, count: number, presentationTime = 9770) => {
+    const callback = pending.get(next)
+    assert(callback)
+    pending.delete(next)
+    const repeat = () => callback(9770, { mediaTime: time, presentedFrames: count, presentationTime } as VideoFrameCallbackMetadata)
+    repeat()
+    return repeat
+  }
+  return { start, control, deliver, pending, video, expire() { assert(timeout); timeout() },
+    released(expected: number) {
+      assert.equal(scheduled, expected)
+      assert.equal(timeout, undefined)
+      assert.equal(pending.size, 0)
+    } }
+}
+
+test('a WMV rewind from 44.495 ms to audio zero can already present the 83 ms picture', async () => {
+  for (const timing of ['before-seeked', 'after-seeked', 'identical-pixels']) {
+    const state = openingRewind()
+    const waiting = state.start(async () => {
+      assert.equal(state.pending.size, 1, 'the observer must precede the seek')
+      if (timing !== 'after-seeked') state.deliver(.083, 2)
+      return timing === 'identical-pixels'
+    })
+    await Promise.resolve()
+    if (timing === 'after-seeked') state.deliver(.083, 2)
+    assert.deepEqual(await waiting, { retained: false, count: 2, displaced: 83 })
+    state.released(timing === 'after-seeked' ? 1 : 0)
+  }
+  const unchanged = openingRewind()
+  assert.deepEqual(await unchanged.start(async () => true), { retained: true, count: 1, displaced: undefined })
+  unchanged.released(0)
+})
+
+test('only a newer, indexed and timestamped presentation can replace a private excursion', async () => {
+  const state = openingRewind([43, 83, 123, 123])
+  const waiting = state.start(async () => false)
+  await Promise.resolve()
+  const late = state.deliver(.083, 1)
+  state.deliver(.043, 2)
+  state.deliver(.123, 3)
+  state.deliver(.093, 4)
+  state.deliver(.083, 5, NaN)
+  state.deliver(.083, 5)
+  state.deliver(.083, Infinity)
+  late()
+  state.expire()
+  assert.deepEqual(await waiting, { retained: false, count: 5, displaced: undefined })
+  late()
+  state.released(1)
+})
+
+test('closing, a failed seek or a failed registration retire the private rewind observer', async () => {
+  for (const reason of ['close', 'seek', 'registration']) {
+    const state = openingRewind()
+    const waiting = state.start(async () => {
+      if (reason === 'seek') throw new Error('decoder seek rejected')
+      if (reason === 'registration') {
+        state.video.requestVideoFrameCallback = () => { throw new Error('registration rejected') }
+        state.deliver(.043, 2)
+      }
+      return false
+    })
+    await Promise.resolve()
+    const late = [...state.pending.values()][0]
+    if (reason === 'close') state.control.abort()
+    await assert.rejects(waiting, reason === 'close' ? /cancelled/ : reason === 'seek' ? /decoder seek rejected/ : /registration rejected/)
+    late?.(0, { mediaTime: .083, presentedFrames: 2, presentationTime: 0 } as VideoFrameCallbackMetadata)
+    state.released(reason === 'close' ? 1 : 0)
   }
 })
 

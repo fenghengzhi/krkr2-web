@@ -46,6 +46,8 @@ export class TjsWasmRuntime implements ScriptRuntime {
   private readonly owners = new Map<number, () => void>()
   private readonly objectIdentities = new Set<number>()
   private ownerFailure?: Error
+  private trap?: Error
+  get nativeFailure(): Error | undefined { return this.trap }
 
   private constructor(
     private readonly handler: HostHandler,
@@ -74,7 +76,7 @@ export class TjsWasmRuntime implements ScriptRuntime {
     // boundary before either a scalar or an observed object can be returned.
     const canReadImmediately = (vm: number) => vm !== 0 && vm === runtime.vm && runtime.busy &&
       !runtime.disposed && !runtime.disposing && !runtime.control.paused && !runtime.control.cancelled &&
-      !runtime.flushing && !runtime.pendingWrites.length && !runtime.ownerFailure
+      !runtime.flushing && !runtime.pendingWrites.length && !runtime.ownerFailure && !runtime.trap
     runtime.module = await factory({
       locateFile: options.locateFile,
       wasmBinary: options.wasmBinary,
@@ -127,7 +129,7 @@ export class TjsWasmRuntime implements ScriptRuntime {
           runtime.owners.has(state.id) ? state.id : 0
       },
       hostCall: (...args) => runtime.hostCall(...args),
-      shouldCancel: () => runtime.control.cancelled,
+      shouldCancel: () => runtime.control.cancelled || !!runtime.trap,
       onYield: () => {
         runtime.yields++
         return runtime.control.wait()
@@ -175,8 +177,30 @@ export class TjsWasmRuntime implements ScriptRuntime {
     return runtime
   }
 
+  // A trap can leave the allocator, VM stack and handle table inconsistent.
+  // Capture the first failing export before any finally block can re-enter it.
+  private nativeError(error: unknown, entry: string): never {
+    if (this.trap) throw this.trap
+    if (!(error instanceof WebAssembly.RuntimeError)) throw error
+    this.trap = new Error(
+      `TJS ${this.variant} ${entry} (host calls ${this.hostCalls}, yields ${this.yields}): ${error.message}`,
+      { cause: error },
+    )
+    this.owners.clear()
+    this.objectIdentities.clear()
+    throw this.trap
+  }
+  private rawCall(name: string, args: (number | bigint)[]): number | bigint {
+    if (this.trap) throw this.trap
+    try { return this.module[`_${name}`]!(...args) }
+    catch (error) { return this.nativeError(error, name) }
+  }
   private call(name: string, ...args: (number | bigint)[]): number {
-    return Number(this.module[`_${name}`]!(...args))
+    return Number(this.rawCall(name, args))
+  }
+  private cleanup(name: 'free' | 'krkr_reply_delete' | 'krkr_handle_release' | 'krkr_owner_unobserve' |
+    'krkr_identity_unobserve' | 'krkr_owner_unbind_dependent' | 'krkr_destroy', ...args: number[]): void {
+    if (!this.trap) this.rawCall(name, args)
   }
   get languageVersion(): string | undefined {
     this.assertAlive()
@@ -198,6 +222,7 @@ export class TjsWasmRuntime implements ScriptRuntime {
   private assertAlive(allowDisposing = false): void {
     if (this.disposed || (this.disposing && !allowDisposing))
       throw new Error('TJS runtime is disposed')
+    if (this.trap && !allowDisposing) throw this.trap
   }
   private allocate(bytes: Uint8Array): number {
     const pointer = this.call('malloc', Math.max(1, bytes.length))
@@ -247,7 +272,7 @@ export class TjsWasmRuntime implements ScriptRuntime {
         return this.module.HEAPU8.slice(start, start + this.call('krkr_value_length', pointer))
       }
       case 4:
-        return BigInt(this.module._krkr_value_integer!(pointer))
+        return BigInt(this.rawCall('krkr_value_integer', [pointer]))
       case 5:
         return this.call('krkr_value_real', pointer)
       default:
@@ -269,14 +294,14 @@ export class TjsWasmRuntime implements ScriptRuntime {
       try {
         this.call('krkr_value_set_text', pointer, text, value.length)
       } finally {
-        this.call('free', text)
+        this.cleanup('free', text)
       }
     } else if (value instanceof Uint8Array) {
       const bytes = this.allocate(value)
       try {
         this.call('krkr_value_set_bytes', pointer, bytes, value.length)
       } finally {
-        this.call('free', bytes)
+        this.cleanup('free', bytes)
       }
     } else if (value.type === 'native-method') {
       if (value.name === 'getTraceString') this.call('krkr_value_set_trace_function', pointer)
@@ -290,7 +315,7 @@ export class TjsWasmRuntime implements ScriptRuntime {
       try {
         if (!this.call('krkr_value_set_font_metric_method', this.vm, pointer, name, value.callback.id))
           throw new Error(`Cannot bind Font.${value.name}`)
-      } finally { this.call('free', name) }
+      } finally { this.cleanup('free', name) }
     } else if (value.type === 'native-class') {
       if (value.name !== 'Scripts') throw new Error('Unknown native class')
       this.call('krkr_value_set_scripts_class', this.vm, pointer)
@@ -382,7 +407,7 @@ export class TjsWasmRuntime implements ScriptRuntime {
                   (Number(property.boolean) << 2),
               )
             } finally {
-              this.call('free', key)
+              this.cleanup('free', key)
             }
           }
         if (value.type === 'class') {
@@ -404,7 +429,7 @@ export class TjsWasmRuntime implements ScriptRuntime {
               )
                 throw new Error(`Cannot bind System.${method.name}`)
             } finally {
-              this.call('free', key)
+              this.cleanup('free', key)
             }
           }
           for (const property of value.systemProperties ?? []) {
@@ -424,13 +449,13 @@ export class TjsWasmRuntime implements ScriptRuntime {
               )
                 throw new Error(`Cannot bind System.${property.name}`)
             } finally {
-              this.call('free', key)
+              this.cleanup('free', key)
             }
           }
         }
       } finally {
-        this.call('free', namespace)
-        this.call('free', name)
+        this.cleanup('free', namespace)
+        this.cleanup('free', name)
       }
     } else if (value.type === 'weak-object') {
       this.assertAlive()
@@ -451,8 +476,8 @@ export class TjsWasmRuntime implements ScriptRuntime {
           this.writeValue(item, child)
           this.call('krkr_data_put', pointer, name, typeof key === 'number' ? key : 0, item)
         } finally {
-          if (name) this.call('free', name)
-          this.call('krkr_reply_delete', temporary)
+          if (name) this.cleanup('free', name)
+          this.cleanup('krkr_reply_delete', temporary)
         }
       }
     } else {
@@ -476,7 +501,7 @@ export class TjsWasmRuntime implements ScriptRuntime {
     this.assertAlive(true)
     if (object.runtime !== this.identity)
       throw new Error('Object belongs to a different TJS runtime')
-    this.call('krkr_handle_release', this.vm, object.id)
+    this.cleanup('krkr_handle_release', this.vm, object.id)
   }
   observe(owner: ScriptObject, invalidated: () => void): ScriptWeakObject {
     this.assertObject(owner)
@@ -485,7 +510,7 @@ export class TjsWasmRuntime implements ScriptRuntime {
     try {
       this.owners.set(id, invalidated)
     } catch (error) {
-      this.call('krkr_owner_unobserve', this.vm, id)
+      this.cleanup('krkr_owner_unobserve', this.vm, id)
       throw error
     }
     return { type: 'weak-object', id, runtime: this.identity }
@@ -507,7 +532,7 @@ export class TjsWasmRuntime implements ScriptRuntime {
     this.assertWeakOwner(owner)
     if (this.disposed) return
     this.owners.delete(owner.id)
-    this.call('krkr_owner_unobserve', this.vm, owner.id)
+    this.cleanup('krkr_owner_unobserve', this.vm, owner.id)
   }
   observeIdentity(owner: ScriptObject | ScriptWeakObject): ScriptObjectIdentity | undefined {
     this.assertAlive()
@@ -527,7 +552,7 @@ export class TjsWasmRuntime implements ScriptRuntime {
     try {
       this.objectIdentities.add(id)
     } catch (error) {
-      this.call('krkr_identity_unobserve', this.vm, id)
+      this.cleanup('krkr_identity_unobserve', this.vm, id)
       throw error
     }
     return { type: 'object-identity', id, runtime: this.identity }
@@ -549,7 +574,7 @@ export class TjsWasmRuntime implements ScriptRuntime {
     this.assertIdentity(identity)
     if (this.disposed) return
     this.objectIdentities.delete(identity.id)
-    this.call('krkr_identity_unobserve', this.vm, identity.id)
+    this.cleanup('krkr_identity_unobserve', this.vm, identity.id)
   }
   private assertIdentity(identity: ScriptObjectIdentity): void {
     if (identity.runtime !== this.identity)
@@ -561,7 +586,7 @@ export class TjsWasmRuntime implements ScriptRuntime {
     try {
       if (vm !== this.vm) throw new Error('Object destruction VM identity mismatch')
       this.objectIdentities.delete(token)
-      this.call('krkr_identity_unobserve', vm, token)
+      this.cleanup('krkr_identity_unobserve', vm, token)
     } catch (error) {
       this.ownerFailure ??= error instanceof Error ? error : new Error(String(error))
     }
@@ -596,7 +621,7 @@ export class TjsWasmRuntime implements ScriptRuntime {
       )
         throw new Error('Cannot register a native lifetime on this TJS instance')
     } finally {
-      this.call('free', name)
+      this.cleanup('free', name)
     }
   }
   nativeLifetimeIdentifier(owner: ScriptObject, operation: string): number | undefined {
@@ -614,7 +639,7 @@ export class TjsWasmRuntime implements ScriptRuntime {
       )
       return id < 0 ? undefined : id
     } finally {
-      this.call('free', name)
+      this.cleanup('free', name)
     }
   }
   private requirePhaseVocoder(): void {
@@ -651,7 +676,7 @@ export class TjsWasmRuntime implements ScriptRuntime {
       for (const lease of leases) this.release(lease)
       throw error
     } finally {
-      this.call('krkr_reply_delete', reply)
+      this.cleanup('krkr_reply_delete', reply)
     }
   }
   bindPhaseVocoderClass(owner: ScriptObject): void {
@@ -671,7 +696,7 @@ export class TjsWasmRuntime implements ScriptRuntime {
     if (binding.runtime !== this.identity)
       throw new Error('Dependent belongs to a different TJS runtime')
     if (this.disposed) return
-    this.call('krkr_owner_unbind_dependent', this.vm, binding.id)
+    this.cleanup('krkr_owner_unbind_dependent', this.vm, binding.id)
   }
   private assertWeakOwner(owner: ScriptWeakObject): void {
     if (owner.runtime !== this.identity) throw new Error('Owner belongs to a different TJS runtime')
@@ -684,7 +709,7 @@ export class TjsWasmRuntime implements ScriptRuntime {
       if (vm !== this.vm) throw new Error('Owner invalidation VM identity mismatch')
       const invalidated = this.owners.get(token)
       this.owners.delete(token)
-      this.call('krkr_owner_unobserve', vm, token)
+      this.cleanup('krkr_owner_unobserve', vm, token)
       invalidated?.()
     } catch (error) {
       this.ownerFailure ??= error instanceof Error ? error : new Error(String(error))
@@ -697,7 +722,7 @@ export class TjsWasmRuntime implements ScriptRuntime {
   }
   objectIdentity(object: ScriptObject): string {
     this.assertObject(object)
-    const identity = this.module._krkr_closure_identity!(this.vm, object.id)
+    const identity = this.rawCall('krkr_closure_identity', [this.vm, object.id])
     if (identity === 0n) throw new Error('Released TJS object handle')
     return `${this.identity}:${identity}`
   }
@@ -731,7 +756,7 @@ export class TjsWasmRuntime implements ScriptRuntime {
         // Borrow only from this live reply. Read the view synchronously, with
         // no VM calls or callbacks until all keys and values have been copied.
         const packed = kind === 5 && count > 0 && count <= 32 &&
-          this.module._krkr_data_scalar_words?.(this.vm, reply)
+          typeof this.module._krkr_data_scalar_words === 'function' && this.call('krkr_data_scalar_words', this.vm, reply)
         if (packed) return this.scalarDictionary(Number(packed), count)
         const read = (index: number): ScriptValue => {
           const value = this.readValue(this.call('krkr_reply_arg_at', reply, index), temporary)
@@ -743,7 +768,7 @@ export class TjsWasmRuntime implements ScriptRuntime {
         return scriptRecord(entries)
       } finally {
         for (const value of temporary) this.release(value)
-        this.call('krkr_reply_delete', reply)
+        this.cleanup('krkr_reply_delete', reply)
         ancestors.delete(identity)
       }
     }
@@ -790,7 +815,7 @@ export class TjsWasmRuntime implements ScriptRuntime {
           try {
             this.call('krkr_reply_name', pointer, member)
           } finally {
-            this.call('free', member)
+            this.cleanup('free', member)
           }
         }
       }
@@ -806,12 +831,12 @@ export class TjsWasmRuntime implements ScriptRuntime {
         try {
           this.call('krkr_reply_name', pointer, name)
         } finally {
-          this.call('free', name)
+          this.cleanup('free', name)
         }
       }
       return pointer
     } catch (error) {
-      this.call('krkr_reply_delete', pointer)
+      this.cleanup('krkr_reply_delete', pointer)
       throw error
     }
   }
@@ -824,11 +849,11 @@ export class TjsWasmRuntime implements ScriptRuntime {
     try {
       const name = this.textPointer(id)
       try { this.call('krkr_reply_name', pointer, name) }
-      finally { this.call('free', name) }
+      finally { this.cleanup('free', name) }
       for (const value of args) this.writeValue(this.call('krkr_reply_arg', pointer), value)
       return pointer
     } catch (error) {
-      this.call('krkr_reply_delete', pointer)
+      this.cleanup('krkr_reply_delete', pointer)
       throw error
     }
   }
@@ -838,7 +863,7 @@ export class TjsWasmRuntime implements ScriptRuntime {
       const value = this.consumeReply(this.call('krkr_format_tvp_message', request))
       if (typeof value !== 'string') throw new Error('Invalid native TVP message result')
       return value
-    } finally { this.call('krkr_reply_delete', request) }
+    } finally { this.cleanup('krkr_reply_delete', request) }
   }
   formatTvpMessage(message: TvpMessage): string {
     this.assertAlive(true)
@@ -851,10 +876,10 @@ export class TjsWasmRuntime implements ScriptRuntime {
     try {
       const name = this.textPointer(message.id)
       try { this.call('krkr_reply_name', pointer, name) }
-      finally { this.call('free', name) }
+      finally { this.cleanup('free', name) }
       return pointer
     } catch (error) {
-      this.call('krkr_reply_delete', pointer)
+      this.cleanup('krkr_reply_delete', pointer)
       throw error
     }
   }
@@ -864,13 +889,14 @@ export class TjsWasmRuntime implements ScriptRuntime {
       const value = this.consumeReply(this.call('krkr_format_tjs_message', request))
       if (typeof value !== 'string') throw new Error('Invalid native TJS message result')
       return value
-    } finally { this.call('krkr_reply_delete', request) }
+    } finally { this.cleanup('krkr_reply_delete', request) }
   }
   formatTjsMessage(message: TjsMessage): string {
     this.assertAlive(true)
     return this.formatTjsMessageText(message)
   }
   private materializeError(error: unknown): unknown {
+    if (this.trap) return error
     // This pure formatter is also safe after krkr_destroy: the module's holder
     // catalog survives its VM, and no VM pointer/handle is consulted here.
     if (error instanceof TvpError || error instanceof TjsError) {
@@ -895,7 +921,7 @@ export class TjsWasmRuntime implements ScriptRuntime {
       this.writeValue(this.call('krkr_reply_value', pointer), error instanceof Error ? error.message : String(error))
       return pointer
     } catch (failure) {
-      this.call('krkr_reply_delete', pointer)
+      this.cleanup('krkr_reply_delete', pointer)
       throw failure
     }
   }
@@ -930,7 +956,7 @@ export class TjsWasmRuntime implements ScriptRuntime {
         const argument = count === 1 ? this.module.HEAPU32[args >>> 2]! : 0
         if (!argument || this.call('krkr_value_type', argument) !== 4)
           throw new Error('Invalid Storages.selectFileAbort identity')
-        const identity = BigInt(this.module._krkr_value_integer!(argument))
+        const identity = BigInt(this.rawCall('krkr_value_integer', [argument]))
         if (identity <= 0n || identity > BigInt(Number.MAX_SAFE_INTEGER))
           throw new Error('Invalid Storages.selectFileAbort identity')
         const reply = await this.handler(operation, [identity], context)
@@ -958,6 +984,7 @@ export class TjsWasmRuntime implements ScriptRuntime {
       return this.buildReply(reply)
     } catch (error) {
       // Errors resume TJS catch/finally blocks too; cancellation releases this wait.
+      if (this.trap) throw this.trap
       await this.control.wait()
       return this.buildErrorReply(error)
     } finally {
@@ -977,10 +1004,10 @@ export class TjsWasmRuntime implements ScriptRuntime {
       }
       return this.readValue(this.call('krkr_reply_value', pointer))
     } finally {
-      this.call('krkr_reply_delete', pointer)
+      this.cleanup('krkr_reply_delete', pointer)
     }
   }
-  private async run(name: string, args: number[]): Promise<ScriptValue> {
+  private async run(name: string, args: number[], stage?: string): Promise<ScriptValue> {
     this.assertAlive()
     if (this.busy)
       throw new Error(
@@ -992,13 +1019,13 @@ export class TjsWasmRuntime implements ScriptRuntime {
     try {
       await this.control.wait()
       this.control.check()
-      const pointer = await this.module.ccall(
-        name,
-        'number',
-        args.map(() => 'number'),
-        args,
-        { async: true },
-      )
+      if (this.trap) throw this.trap
+      let pointer: number
+      try {
+        pointer = await this.module.ccall(name, 'number', args.map(() => 'number'), args, { async: true })
+      } catch (error) {
+        return this.nativeError(error, stage ? name + ' ' + stage : name)
+      }
       try {
         result = this.consumeReply(pointer)
       } catch (primary) {
@@ -1044,16 +1071,20 @@ export class TjsWasmRuntime implements ScriptRuntime {
     const input = typeof source === 'string' ? this.textPointer(source) : this.allocate(source)
     const label = this.textPointer(name)
     try {
+      // Only the engine supplies binding labels. Keep game paths and input
+      // text out of trap diagnostics, including for compiled games.
+      const stage = typeof source !== 'string' ? 'bytecode' : expression ? 'expression' :
+        role !== 'binding' ? 'source' : /^krkr2-web\/[a-z-]{1,40}\.tjs$/.test(name) ? name : 'binding'
       return await this.run('krkr_execute', [
         this.vm,
         input,
         source.length,
         label,
         typeof source !== 'string' ? 2 : expression ? 1 : role === 'binding' ? 3 : 0,
-      ])
+      ], stage)
     } finally {
-      this.call('free', input)
-      this.call('free', label)
+      this.cleanup('free', input)
+      this.cleanup('free', label)
     }
   }
   async compile(source: string, name = 'script.tjs', expression = false): Promise<Uint8Array> {
@@ -1067,8 +1098,8 @@ export class TjsWasmRuntime implements ScriptRuntime {
       if (!(result instanceof Uint8Array)) throw new Error('Compiler returned invalid bytecode')
       return result
     } finally {
-      this.call('free', input)
-      this.call('free', label)
+      this.cleanup('free', input)
+      this.cleanup('free', label)
     }
   }
   setConsoleOutput(handler: ConsoleHandler | null): void {
@@ -1098,7 +1129,7 @@ export class TjsWasmRuntime implements ScriptRuntime {
       if (typeof value !== 'bigint' || value < -0x80000000n || value > 0x7fffffffn)
         throw new Error('Invalid native startup integer result')
       return Number(value)
-    } finally { this.call('krkr_reply_delete', request) }
+    } finally { this.cleanup('krkr_reply_delete', request) }
   }
   async invoke(
     callback: ScriptObject,
@@ -1110,7 +1141,7 @@ export class TjsWasmRuntime implements ScriptRuntime {
     try {
       return await this.run('krkr_invoke', [this.vm, callback.id, reply])
     } finally {
-      this.call('krkr_reply_delete', reply)
+      this.cleanup('krkr_reply_delete', reply)
     }
   }
   async collect(): Promise<void> {
@@ -1157,7 +1188,7 @@ export class TjsWasmRuntime implements ScriptRuntime {
     if (this.busy) throw new Error('Cancel and await execution before disposing the VM')
     this.disposing = true
     try {
-      this.call('krkr_destroy', this.vm)
+      this.cleanup('krkr_destroy', this.vm)
     } finally {
       this.owners.clear()
       this.objectIdentities.clear()

@@ -99,6 +99,63 @@ export function canRetainOpeningPicture(
   return false
 }
 
+/** A private rewind into an audio lead-in can itself submit the next picture.
+ * Watch before assigning the clock. Only a new, unambiguous presentation can
+ * replace the planned excursion. It never proves that the opening is ready. */
+export async function observeOpeningRewind(
+  video: Pick<HTMLVideoElement, 'requestVideoFrameCallback' | 'cancelVideoFrameCallback'>,
+  timeline: VideoTimeline, previous: number, signal: AbortSignal,
+  rewind: () => Promise<boolean>, schedule: (finish: () => void, delay: number) => () => void,
+): Promise<{ retained: boolean; count: number; displaced?: number }> {
+  let live = true, handle: number | undefined, count = previous, displaced: number | undefined
+  let failed: { error: unknown } | undefined
+  let finish!: () => void, cancelWait = () => {}
+  const submitted = new Promise<void>(resolve => { finish = resolve })
+  const check = () => {
+    if (signal.aborted) throw new Error('Video operation cancelled')
+    if (failed) throw failed.error
+  }
+  const arm = () => {
+    const pending = video.requestVideoFrameCallback((_now, metadata) => {
+      if (!live || signal.aborted || handle !== pending) return
+      handle = undefined
+      if (Number.isSafeInteger(metadata.presentedFrames) && metadata.presentedFrames > count) {
+        count = metadata.presentedFrames
+        const time = metadata.mediaTime * 1000, frame = videoPresentedFrameAt(timeline, time)
+        if (frame !== undefined && frame > 0 && Number.isFinite(metadata.presentationTime) &&
+            metadata.presentationTime >= 0) {
+          displaced = time
+          finish()
+          return
+        }
+      }
+      try { arm() }
+      catch (error) { failed = { error }; finish() }
+    })
+    handle = pending
+  }
+  check()
+  signal.addEventListener('abort', finish, { once: true })
+  try {
+    arm()
+    const retained = await rewind()
+    check()
+    // A seeked event and the pixel change can precede the compositor
+    // notification. Never add a wait to a successful byte-for-byte return.
+    if (!retained && displaced === undefined) {
+      cancelWait = schedule(finish, 100)
+      await submitted
+      check()
+    }
+    return { retained: retained && displaced === undefined, count, displaced }
+  } finally {
+    live = false
+    signal.removeEventListener('abort', finish)
+    cancelWait()
+    if (handle !== undefined) video.cancelVideoFrameCallback(handle)
+  }
+}
+
 /** A newly selected decoder may already have submitted its first sample
  * at zero. Restoring the outgoing track's interior clock does not always
  * submit it a second time. Require a real opening PTS and an uninterrupted

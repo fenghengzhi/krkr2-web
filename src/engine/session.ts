@@ -213,6 +213,7 @@ export interface SessionSnapshot {
   resources: number
   layers: number
   bitmapBytes: number
+  /** Both VM counters are -1 when a native trap made inspection unsafe. */
   memoryBytes: number
   handles: number
   backend: string
@@ -481,6 +482,7 @@ export class EngineSession {
   private redrawGeneration = 0
   private layerObjects?: LayerService
   private runtime?: ScriptRuntime
+  private retiredAfterTrap = false
   private systemEvents?: SystemEvents
   private modalLoop?: ModalLoop
   private windowModals?: WindowModals
@@ -1481,10 +1483,12 @@ export class EngineSession {
             closingFailed = false
           try {
             this.discard(value)
-            if (!this.control.cancelled && this.runtime?.inspect().pendingHandles)
-              await this.runtime.collect()
-            if (!this.control.cancelled) await this.inputs?.synchronize()
-            if (!this.control.cancelled) await this.outerNativeCheckpoint()
+            if (!this.runtime?.nativeFailure) {
+              if (!this.control.cancelled && this.runtime?.inspect().pendingHandles)
+                await this.runtime.collect()
+              if (!this.control.cancelled) await this.inputs?.synchronize()
+              if (!this.control.cancelled) await this.outerNativeCheckpoint()
+            }
           } catch (error) {
             closingError = error
             closingFailed = true
@@ -1661,6 +1665,10 @@ export class EngineSession {
     }
   }
   private async recordScriptFailure(error: unknown): Promise<void> {
+    if (this.runtime?.nativeFailure) {
+      this.recordFailure(this.runtime.nativeFailure)
+      return
+    }
     const text = this.errorText(error),
       bounded = text.length <= 256 * 1024 ? text : text.slice(0, 256 * 1024 - 10) + '…[日志截断]'
     let entry
@@ -4321,7 +4329,8 @@ export class EngineSession {
     }
   }
   snapshot(): SessionSnapshot {
-    const runtime = this.runtime?.inspect()
+    const runtime = this.runtime?.nativeFailure
+      ? { handles: -1, memoryBytes: -1, backend: 'failed' } : this.runtime?.inspect()
     return {
       windows: this.windowPresentations(),
       activeWindow: this.windowId,
@@ -4343,7 +4352,7 @@ export class EngineSession {
       ...this.layers.inspect(),
       handles: runtime?.handles ?? 0,
       memoryBytes: runtime?.memoryBytes ?? 0,
-      backend: runtime?.backend ?? 'loading',
+      backend: runtime?.backend ?? (this.retiredAfterTrap ? 'failed' : 'loading'),
       width: this.width,
       height: this.height,
       title: this.title,
@@ -4488,6 +4497,9 @@ export class EngineSession {
       await attempt(() => this.menus.clear())
       await attempt(() => this.presentMenus())
       const runtime = this.runtime
+      // A failed launch keeps the final Stop snapshot on screen. Keep the
+      // diagnostic label without retaining the failed module or its error.
+      this.retiredAfterTrap = !!runtime?.nativeFailure
       this.runtime = undefined
       await attempt(() => runtime?.dispose())
       await attempt(() => this.layers.clear())

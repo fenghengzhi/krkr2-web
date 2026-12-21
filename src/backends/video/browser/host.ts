@@ -27,7 +27,7 @@ import { VideoSampleHistory, videoSeekTime, frozenSeekTime, matchesVideoClock, v
   type ClockPresentationTarget, type ClockPresentationRecovery } from './clock-seek.ts'
 import { VideoPeriod } from '../../../engine/media/video-period.ts'
 import { canRetainOpeningPicture, canRetainSelectedOpening, firstFrameRecoveryExcursion, firstFrameRecoveryPosition, needsFreshOpening,
-  holdInitialVideoClock, pauseVideoForClock, confirmPlaybackClock, recoverVideoFirstFrame, VideoPlaybackPause,
+  holdInitialVideoClock, observeOpeningRewind, pauseVideoForClock, confirmPlaybackClock, recoverVideoFirstFrame, VideoPlaybackPause,
   watchSilentProgress, type SilentProgress } from './first-frame-recovery.ts'
 import { finalLayerSample, LayerReadback, layerReadbackIsEarly, retryLayerSubmission } from './layer-readback.ts'
 import { PresentationRefresh } from './presentation-refresh.ts'
@@ -1195,13 +1195,24 @@ export class WebVideoHost {
     }
   }
   private async restoreOpeningPicture(movie: Movie, stage: VideoStage, seconds: number,
-    purpose: 'warmup' | 'selection' = 'warmup'): Promise<boolean> {
+    purpose: 'warmup' | 'selection' = 'warmup'): Promise<'retained' | 'displaced' | 'unconfirmed'> {
     const video = movie.element
     const frames = movie.presentedFrames ?? 0,
       eligible = purpose === 'selection' ? canRetainSelectedOpening : canRetainOpeningPicture
     if (!movie.timeline || !Number.isSafeInteger(frames) || frames <= 0 ||
-        !eligible(video, movie.timeline, movie.presentedTime, seconds)) return false
-    return this.returnWithOpeningPixels(movie, stage, seconds, purpose === 'selection')
+        !eligible(video, movie.timeline, movie.presentedTime, seconds)) return 'unconfirmed'
+    if (purpose === 'selection' || !(seconds * 1000 < movie.timeline.times[0]!))
+      return await this.returnWithOpeningPixels(movie, stage, seconds, purpose === 'selection') ? 'retained' : 'unconfirmed'
+    const result = await observeOpeningRewind(video, movie.timeline, frames, movie.abort.signal,
+      () => this.returnWithOpeningPixels(movie, stage, seconds), (finish, delay) => this.timeouts.start(delay, finish))
+    this.stageCurrent(stage)
+    movie.presentedFrames = result.count
+    if (result.displaced !== undefined) {
+      movie.presentedTime = result.displaced
+      movie.seenSamples.record(videoPresentedFrameAt(movie.timeline, result.displaced))
+      return 'displaced'
+    }
+    return result.retained ? 'retained' : 'unconfirmed'
   }
   private async returnWithOpeningPixels(movie: Movie, stage: VideoStage, seconds: number, selection = false): Promise<boolean> {
     const video = movie.element
@@ -1525,11 +1536,18 @@ export class WebVideoHost {
         const refreshOpening = needsFreshOpening(element, timeline, playingMilliseconds, beforePause)
         const excursion = retain || replayed || refreshOpening
           ? firstFrameRecoveryExcursion(element, timeline, movie.presentedTime, refreshOpening, beforePause) : undefined
-        if (!refreshOpening && retain && restoreTime !== undefined && await this.restoreOpeningPicture(movie, stage, restoreTime)) return false
+        let displaced = false
+        if (!refreshOpening && retain && restoreTime !== undefined) {
+          const rewind = await this.restoreOpeningPicture(movie, stage, restoreTime)
+          if (rewind === 'retained') return false
+          // The return to audio zero may have already shown picture 1.
+          // Seeking to that same picture can stall indefinitely on WebKit.
+          displaced = rewind === 'displaced'
+        }
         if (!excursion && movie.presentedTime === undefined && first === 0)
           throw new Error('Video lost its presented opening image at zero')
         const scheduleRetry = (retry: () => void) => this.timeouts.start(1000, retry)
-        if (excursion !== undefined) {
+        if (excursion !== undefined && !displaced) {
           // The first real warmup submission may still be the first sample
           // even though pause publishes a later clock. Seeking straight back
           // can reuse that buffer without another rVFC. Change the private
@@ -1548,7 +1566,7 @@ export class WebVideoHost {
           schedule: (retry, delay = 100) => this.timeouts.start(delay, retry),
           canVisit: () => !this.isPaused && stage.movie === movie && element.paused,
         })
-        if (refreshOpening) {
+        if (refreshOpening || displaced) {
           openingTarget.refreshPaused = true
           openingTarget.requireNewCounter = true
         }
@@ -2105,7 +2123,7 @@ export class WebVideoHost {
         // the frozen clock is strictly inside that same sample.
         const opening = videoChanged && movie.status === 'pause' && !skippedRestore &&
           await this.restoreOpeningPicture(candidate, stage, clockSeconds, 'selection')
-        if (!opening) await this.seekSelectedFrame(candidate, stage, clockSeconds, false)
+        if (opening !== 'retained') await this.seekSelectedFrame(candidate, stage, clockSeconds, false)
       }
       this.stageCurrent(stage)
       cancelRangeDeadline?.()

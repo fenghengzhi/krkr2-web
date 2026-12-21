@@ -180,6 +180,8 @@ export interface ScriptProgress {
 }
 
 export interface ScriptRuntime extends HostContext, HostObjectLifetime {
+  /** Terminal native trap. Only host-owned writes and teardown remain usable. */
+  readonly nativeFailure?: Error
   /** Compare the Object of a borrowed closure to a live observation without
    * dispatching properties, resolving ObjThis or retaining either object. */
   matchesOwner(owner: ScriptWeakObject, candidate: ScriptObject): boolean

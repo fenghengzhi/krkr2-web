@@ -69,8 +69,23 @@ async function launch(page: Page, backend: string, binary: boolean, flow = 'sele
       buffer: Buffer.from(source + `\nflow="${flow}";firstFlags=${flags};`),
     },
   ])
-  await expect(page.getByText('popup-proof:ready', { exact: true })).toBeVisible()
-  await expect(page.locator('#evaluate')).toBeEnabled()
+  try {
+    await expect(page.getByText('popup-proof:ready', { exact: true })).toBeVisible()
+    await expect(page.locator('#evaluate')).toBeEnabled()
+  } catch (error) {
+    // Startup can fail before a popup exists. Keep the first worker error
+    // separate from any subsequent teardown messages in the trace.
+    try {
+      const state = await page.evaluate(() => ({
+        status: document.querySelector('#status')?.textContent,
+        runtime: document.querySelector('#runtime-info')?.textContent,
+        log: document.querySelector('#logs')?.textContent?.slice(-16384),
+      }))
+      await test.info().attach('popup-startup', { contentType: 'application/json',
+        body: JSON.stringify({ backend, binary, flow, flags, errors, ...state }) })
+    } catch { /* A closed page must not mask the launch failure. */ }
+    throw error
+  }
   const parent = page.locator('.game-window[aria-label="Popup parent"]'),
     child = page.locator('.game-window[aria-label="Popup child"]'),
     popup = page.locator('.game-menu-popup')
