@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { privateOpeningExcursion, privateSampleAddress, privateSampleTarget, VideoSampleHistory, waitForClockPresentation,
   type PrivateOpeningVisit } from '../../src/backends/video/browser/clock-seek.ts'
-import { pausedSeekLeadIn, replayPausedSample, seekAddressedOpening, seekPausedOpening } from '../../src/backends/video/browser/paused-seek.ts'
+import { pausedSeekLeadIn, replayPausedSample, seekAddressedOpening, seekPausedOpening, VideoSeekRetries } from '../../src/backends/video/browser/paused-seek.ts'
 import type { VideoTimeline } from '../../src/engine/ports/video.ts'
 
 // WebKit VC-1 in Tests 331. The audio begins at zero, picture 0 at 40 ms.
@@ -400,6 +400,76 @@ test('a silent WMV Prepare recovers from picture one, then compares the entire o
     else assert.equal((await done).metadata.presentedFrames, 10)
     assert.equal(copies, 2)
     assert.deepEqual(f.writes, [63, 53, 123, 43, 0])
+    f.released(2)
+  }
+})
+
+// Tests 380 WebKit, VC-1 Prepare: after the presentation at 40 ms the
+// stopped clock was already beyond frame 1. Seeking to 60 ms submitted
+// 80 ms, and seeking to 50 ms did not produce a callback.
+test('VC-1 lead-in retries wait for visibility and game resume and retire on a late picture or close', async () => {
+  for (const phase of ['interior', 'visit', 'close', 'late'] as const) {
+    const f = decoder()
+    const page = Object.assign(new EventTarget(), { visibilityState: 'visible' as DocumentVisibilityState })
+    f.state.ownerDocument = page
+    f.state.currentTime = phase === 'interior' ? .088829833 : .090828167
+    let paused = false, copies = 0
+    const retries = new VideoSeekRetries(() => paused)
+    const done = seekPausedOpening(f.video, {
+      timeline, middle: 60, position: 0, previousFrames: 9, signal: f.abort.signal,
+      current() {}, seek: f.seek, scheduleRetry: retry => retries.schedule(f.video.ownerDocument, f.schedule, retry),
+      watchRefresh: f.watch, openingVisit: openingVisit(f, () => !paused),
+      capture() { copies++; return Uint8Array.of(10, 20, 30, 255) },
+    })
+    await tick()
+    f.take()(.08, 10)
+    if (phase !== 'interior') { f.alarms.retry!(); await tick() }
+    const pending = phase === 'interior' ? [60] : [60, 50]
+    assert.deepEqual(f.writes, pending)
+    paused = true
+    page.visibilityState = 'hidden'
+    const expired = f.alarms.retry!
+    expired()
+    await tick()
+    assert.deepEqual(f.writes, pending)
+    if (phase === 'close') {
+      f.abort.abort()
+      await assert.rejects(done, /cancelled/)
+    } else if (phase === 'late') {
+      f.take()(.04, 11)
+      assert.equal((await done).metadata.presentedFrames, 11)
+    }
+    const show = () => { page.visibilityState = 'visible'; page.dispatchEvent(new Event('visibilitychange')) }
+    const resume = () => { paused = false; retries.resume() }
+    if (phase === 'interior') show()
+    else resume()
+    await tick()
+    const expected = phase === 'late' ? [60, 50, 0] : pending
+    assert.deepEqual(f.writes, expected)
+    if (phase === 'interior') resume()
+    else show()
+    expired()
+    await tick()
+    if (phase === 'close' || phase === 'late') {
+      assert.deepEqual(f.writes, expected)
+      assert.equal(copies, phase === 'late' ? 2 : 0)
+    } else {
+      if (phase === 'interior') {
+        assert.deepEqual(f.writes, [60, 50])
+        f.alarms.retry!()
+        await tick()
+      }
+      assert.deepEqual(f.writes, [60, 50, 120])
+      f.take()(.12, 11)
+      await tick()
+      assert.deepEqual(f.writes, [60, 50, 120, 40])
+      f.take()(.04, 11)
+      assert.equal(copies, 0)
+      f.take()(.04, 12)
+      assert.equal((await done).metadata.presentedFrames, 12)
+      assert.deepEqual(f.writes, [60, 50, 120, 40, 0])
+      assert.equal(copies, 2)
+    }
     f.released(2)
   }
 })

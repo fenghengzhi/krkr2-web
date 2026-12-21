@@ -2,6 +2,8 @@ import { test, expect, type Page } from '@playwright/test'
 import { evaluate } from '../helpers/browser-expression.ts'
 import { pointerPixel } from '../helpers/pointer-pixel.ts'
 import { layerPixelCases, layerPixelSource } from '../helpers/layer-pixels.ts'
+import { choiceMenuSource, layerHitCases, layerHitSource } from '../helpers/layer-hit.ts'
+import { readScreenshotPng } from '../helpers/screenshot-png.ts'
 
 const scene = String.raw`
 var win=new Window();win.visible=true;win.setInnerSize(160,80);
@@ -53,6 +55,34 @@ async function clickCanvas(page: Page, x: number, y: number, result: string) {
 for (const backend of ['asyncify', 'jspi']) {
   for (const binary of [false, true]) {
     const mode = `${backend}/${binary ? 'bytecode' : 'source'}`
+
+    test(`${mode}: overlapping choices use the new stack for painting and the edited region for clicks`, async ({ page }, info) => {
+      const stop = await launch(page, backend, binary, 'System.exitOnWindowClose=false;\n' + layerHitSource + choiceMenuSource)
+      const canvas = page.locator('canvas')
+      const sample = async () => {
+        const image = readScreenshotPng(await canvas.screenshot())
+        const at = (Math.floor(image.height * 30 / 80) * image.width + Math.floor(image.width * 40 / 160)) * 4
+        return [...image.rgba.subarray(at, at + 4)]
+      }
+      try {
+        await expect.poll(sample).toEqual([208, 96, 32, 255])
+        await clickCanvas(page, 40, 30, 'choice-click-1:card')
+        await evaluate(page, 'menuEdit()', 'card|1|256|0|0|0|1|0|0|16|0|0|0')
+        await clickCanvas(page, 40, 30, 'choice-click-2:base')
+        await evaluate(page, 'menuReveal()', 'card|base')
+        await clickCanvas(page, 40, 30, 'choice-click-3:card')
+        await clickCanvas(page, 85, 30, 'choice-click-4:base')
+        await evaluate(page, '(menuCard.bringToBack(),menuCard.orderWrites)', '0')
+        await expect.poll(sample).toEqual([32, 80, 144, 255])
+        await clickCanvas(page, 40, 30, 'choice-click-5:base')
+        await evaluate(page, '(menuCard.bringToFront(),menuCard.orderWrites)', '0')
+        await expect.poll(sample).toEqual([208, 96, 32, 255])
+        await clickCanvas(page, 40, 30, 'choice-click-6:card')
+        await info.attach('choice-menu', { body: await canvas.screenshot(), contentType: 'image/png' })
+        for (const { id, expected } of layerHitCases) await evaluate(page, `choiceHitObserve("${id}")`, expected)
+        await expect(page.locator('#logs .error')).toHaveCount(0)
+      } finally { await stop() }
+    })
 
     test(`${mode}: pixel reads follow result usage and writes stay on the bound Layer`, async ({ page }) => {
       const stop = await launch(page, backend, binary, 'System.exitOnWindowClose=false;\n' + layerPixelSource)

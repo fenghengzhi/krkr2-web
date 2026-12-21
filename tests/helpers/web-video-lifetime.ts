@@ -62,6 +62,8 @@ export type WebVideoLifetimeCase =
   | 'edit-return-mixer'
   | 'edit-return-stalled-layer'
   | 'edit-return-stalled-mixer'
+  | 'edit-return-stalled-resume-layer'
+  | 'edit-return-stalled-resume-mixer'
   | 'switch-batch'
   | 'switch-batch-close'
   | 'switch-batch-drift'
@@ -1085,6 +1087,24 @@ export async function exerciseWebVideoLifetime(name: WebVideoLifetimeCase, bytes
           : { op: 'seek', id: 7, epoch: epoch + 1, ...(mode === 2 ? { position } : { frame: 0 }) })
         const failed = epoch === 4 ? rejected(result) : undefined
         const expected = stalledReturn ? [.543, .293, 2.043, .043] : [.543]
+        if (name.startsWith('edit-return-stalled-resume-')) {
+          // Suspend once before the interior retry and once before the
+          // private neighbour. No intermediate clock may leak to TJS.
+          const count = epoch === 2 ? 1 : 2
+          await until(() => writes.length === count && !video.seeking && video.readyState >= 2)
+          host.setPagePaused(true)
+          await send({ op: 'pauseAll', paused: true })
+          await new Promise(resolve => setTimeout(resolve, 1150))
+          if (epoch === 2) host.setPagePaused(false)
+          else await send({ op: 'pauseAll', paused: false })
+          const waiting = await send({ op: 'inspect', id: 7, epoch: epoch + 1 })
+          check(writes.length === count && video.paused && !video.seeking &&
+            Math.abs(video.currentTime - expected[count - 1]!) < 1e-6 &&
+            !waiting.events.length && waiting.snapshot?.position === position && waiting.snapshot.status === 'pause',
+          'A private opening retry ran before both pause owners resumed')
+          if (epoch === 2) await send({ op: 'pauseAll', paused: false })
+          else host.setPagePaused(false)
+        }
         await until(() => writes.length >= expected.length && held.size === 1 && !video.seeking && video.readyState >= 2)
         const [handle, frame] = held.entries().next().value!, pictureAtOpening = picture(video),
           cover = node.querySelector<HTMLCanvasElement>('.video-seek-picture'),

@@ -1,6 +1,13 @@
-import { layerLimit } from '../scene/layers.ts'
+import { layerLimit, localLayerSettings } from '../scene/layers.ts'
 import { layerTransfers } from './layer-transfers.ts'
 import { DEFAULT_LAYER_FONT_FACE, DEFAULT_LAYER_FONT_HEIGHT } from '../graphics/font.ts'
+
+// A script can shadow order or change its own __id. Hit testing and stacking
+// must refer to the same bound Layer as getLayerAt and the pixel methods.
+function layerReceiver(name: string): string {
+  return localLayerSettings.has(name) || ['order', 'absolute', 'absoluteOrderMode', 'name'].includes(name)
+    ? 'global.__host("Layer.identity",this)' : '__id'
+}
 
 function layerSetter(name: string): string {
   // KAG sets lineLayer.visible after each character. SetVisible and SetEnabled
@@ -12,8 +19,8 @@ function layerSetter(name: string): string {
   if (name === 'cursor') converted = '(typeof value=="String"?value:int(value))'
   else if (name === 'name' || name === 'hint') converted = 'string(value)'
   else if (['useAttention', 'showParentHint', 'focusable', 'joinFocusChain', 'cached', 'callOnPaint',
-    'hasImage', 'imageModified'].includes(name)) converted = 'int(!!value)'
-  return `__host("Layer.set",__id,"${name}",${converted});`
+    'hasImage', 'imageModified', 'absoluteOrderMode'].includes(name)) converted = 'int(!!value)'
+  return `global.__host("Layer.set",${layerReceiver(name)},"${name}",${converted});`
 }
 
 export const layerClass = (nativeLayerPixels = false): string => String.raw`
@@ -77,8 +84,9 @@ class Layer {
   // Native onHitTest intentionally does not notify the action owner. An
   // override can still call this base method to accept/reject the hit.
   function onHitTest(args*){
-    if(args.count<3)return __host("Input.hitChoice",__id);
-    __host("Input.hitChoice",__id,int(!!args[2]));
+    var id=global.__host("Layer.identity",this);
+    if(args.count<3)return global.__host("Input.hitChoice",id);
+    global.__host("Input.hitChoice",id,int(!!args[2]));
   }
   function focus(args*){return __host("Input.focus",__id,args.count?int(!!args[0]):1);}
   function focusNext(){return __host("Input.moveFocus",1,__id);}
@@ -197,8 +205,8 @@ class Layer {
     if(args.count==0)return;
     __host("Layer.gamma",__id,${[1, 0, 255, 1, 0, 255, 1, 0, 255].map((fallback, index) => `${index % 3 === 0 ? 'real' : 'int'}(args[${index}]===void?${fallback}:args[${index}])`).join(',')});
   }
-  function bringToFront(){order=2147483647;}
-  function bringToBack(){order=0;}
+  function bringToFront(){global.__host("Layer.set",global.__host("Layer.identity",this),"order",2147483647);}
+  function bringToBack(){global.__host("Layer.set",global.__host("Layer.identity",this),"order",0);}
   function flipLR(){__host("Layer.flip",__id,1);}
   function flipUD(){__host("Layer.flip",__id,0);}
   function convertType(from){__host("Layer.convertType",__id,int(from));}
@@ -315,7 +323,7 @@ class Layer {
     'imeMode',
   ]
     .map((name) => `property ${name} {
-    getter(){return __host("Layer.get",__id,"${name}");}
+    getter(){return global.__host("Layer.get",${layerReceiver(name)},"${name}");}
     setter(value){${layerSetter(name)}}
   }`)
     .join('\n')}

@@ -100,6 +100,10 @@ export class TjsWasmRuntime implements ScriptRuntime {
           key ? runtime.readText(key, sizeOrToken) : sizeOrToken)
         return value !== undefined && Number.isSafeInteger(value) ? value : NaN
       },
+      immediateLayerSet: (vm, id, key, length, value) => {
+        if (!handler.immediateLayerSet || !canReadImmediately(vm)) return false
+        return handler.immediateLayerSet(id, runtime.readText(key, length), value)
+      },
       immediatePixel: (vm, id, x, y, plane) => {
         if (!handler.immediatePixel || !canReadImmediately(vm)) return -1
         if (plane !== 0 && plane !== 1 && plane !== 2) return -1

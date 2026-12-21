@@ -6,6 +6,7 @@ import { transitionOptionCases, transitionOptionFiles, transitionOptionsSource }
 import { layerGammaCases, layerGammaExpected, layerGammaSource } from '../helpers/layer-gamma.ts'
 import { layerTransferCases, layerTransferSource } from '../helpers/layer-transfers.ts'
 import { layerPixelCases, layerPixelSource } from '../helpers/layer-pixels.ts'
+import { layerHitCases, layerHitSource } from '../helpers/layer-hit.ts'
 import { layerOrderCases, layerOrderSource } from '../helpers/layer-order.ts'
 import { layerJournal, layerJournalIds, layerObservation } from '../helpers/layer-journal.ts'
 import { thumbnailStretchCases, thumbnailStretchSource } from '../helpers/thumbnail-stretch.ts'
@@ -38,7 +39,7 @@ const files = { ...transitionOptionFiles(), ...textMetricFiles(), ...mappedTextF
 const cases = [...transitionOptionCases, ...layerGammaCases.map((row) => ({ id: row.id, expected: layerGammaExpected(row) })), ...layerOrderCases, ...thumbnailStretchCases, ...layerAlphaRows, ...sharedImageCases, ...spriteSamplingCases, ...layerInputBooleanCases, ...layerPaintCases, ...closedVideoColorCases, ...layerDefaultFontCases, ...textMetricCases,
   ...mappedTextCases.map((row) => ({ id: row.id, expected: mappedTextExpected(row) })), ...fontMappingHeightCases, ...layerFocusCases, ...layerColorOpacityCases, ...windowOptionCases,
   ...imageAdaptiveCases.map((row) => ({ id: row.id, expected: imageAdaptiveExpected(row) })), ...transitionEventCases, ...layerTransferCases,
-  ...videoArgumentCases, ...titleCases, ...classContextCases, ...layerPixelCases]
+  ...videoArgumentCases, ...titleCases, ...classContextCases, ...layerPixelCases, ...layerHitCases]
 const save = (name: string, data: unknown) => writeFileSync(resolve(output, name), JSON.stringify(data, null, 2) + '\n')
 const observeLayer = ({ id }: { id: string }) =>
   `try{record("${id}|"+${layerObservation(id)});}catch(e){record("${id}|error:"+e.message);}`
@@ -118,6 +119,9 @@ if (process.argv[2] === 'prepare') {
     layerPixelSource,
     ...layerPixelCases.map(({ id }) =>
       `try{record("${id}|"+pixelObserve("${id}"));}catch(e){record("${id}|error:"+e.message);}`),
+    layerHitSource,
+    ...layerHitCases.map(({ id }) =>
+      `try{record("${id}|"+choiceHitObserve("${id}"));}catch(e){record("${id}|error:"+e.message);}`),
     'record("done");System.exit();',
   ].join('\n'), 'utf16le')
   writeFileSync(resolve(game, 'startup.tjs'), startup)
@@ -127,6 +131,7 @@ if (process.argv[2] === 'prepare') {
     gammaHelperSha256: sha(readFileSync('tests/helpers/layer-gamma.ts')),
     transferHelperSha256: sha(readFileSync('tests/helpers/layer-transfers.ts')),
     pixelHelperSha256: sha(readFileSync('tests/helpers/layer-pixels.ts')),
+    hitHelperSha256: sha(readFileSync('tests/helpers/layer-hit.ts')),
     orderHelperSha256: sha(readFileSync('tests/helpers/layer-order.ts')),
     journalHelperSha256: sha(readFileSync('tests/helpers/layer-journal.ts')),
     thumbnailHelperSha256: sha(readFileSync('tests/helpers/thumbnail-stretch.ts')),
@@ -173,6 +178,7 @@ if (process.argv[2] === 'prepare') {
     [resolve('tests/helpers/layer-gamma.ts'), manifest?.gammaHelperSha256],
     [resolve('tests/helpers/layer-transfers.ts'), manifest?.transferHelperSha256],
     [resolve('tests/helpers/layer-pixels.ts'), manifest?.pixelHelperSha256],
+    [resolve('tests/helpers/layer-hit.ts'), manifest?.hitHelperSha256],
     [resolve('tests/helpers/layer-order.ts'), manifest?.orderHelperSha256],
     [resolve('tests/helpers/layer-journal.ts'), manifest?.journalHelperSha256],
     [resolve('tests/helpers/thumbnail-stretch.ts'), manifest?.thumbnailHelperSha256],
@@ -241,6 +247,8 @@ if (process.argv[2] === 'prepare') {
       matched: results.filter((row) => layerTransferCases.some(({ id }) => id === row.id) && row.matched).length },
     layerPixels: { planned: layerPixelCases.length,
       matched: results.filter(row => layerPixelCases.some(({ id }) => id === row.id) && row.matched).length },
+    layerHits: { planned: layerHitCases.length,
+      matched: results.filter(row => layerHitCases.some(({ id }) => id === row.id) && row.matched).length },
     layerOrder: { planned: layerOrderCases.length,
       matched: results.filter((row) => row.id.startsWith('order-') && row.matched).length },
     thumbnail: { planned: thumbnailStretchCases.length,

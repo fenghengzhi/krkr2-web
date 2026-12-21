@@ -79,6 +79,8 @@ for (const name of [
   'edit-return-mixer',
   'edit-return-stalled-layer',
   'edit-return-stalled-mixer',
+  'edit-return-stalled-resume-layer',
+  'edit-return-stalled-resume-mixer',
   'switch-batch',
   'switch-batch-close',
   'switch-batch-drift',

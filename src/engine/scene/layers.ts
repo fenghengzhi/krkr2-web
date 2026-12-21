@@ -8,6 +8,12 @@ import { SystemColors } from '../graphics/system-colors.ts'
 import { TvpError } from '../system/tvp-error.ts'
 import { DEFAULT_LAYER_FONT_FACE, DEFAULT_LAYER_FONT_HEIGHT } from '../graphics/font.ts'
 
+// Only these integer settings can be committed without scheduling work,
+// reading another Layer, invalidating a surface or entering the input pump.
+export const localLayerSettings: ReadonlySet<string> = new Set([
+  'hitType', 'hitThreshold', 'joinFocusChain', 'showParentHint', 'face', 'holdAlpha', 'imageModified',
+])
+
 export interface LayerState {
   windowId: number
   managerId: number
@@ -619,7 +625,6 @@ export class LayerTree {
     ) {
       if (name === 'face' && ![0, 1, 2, 3, 4, 128].includes(value))
         throw new Error('Invalid drawing face')
-      if (name === 'hitType' && ![0, 1].includes(value)) throw new Error('Invalid hit type')
       layer[name as 'face'] = value
     } else throw new Error(`Unsupported Layer property: ${name}`)
   }
@@ -1084,13 +1089,13 @@ export class LayerTree {
         iy = Math.floor(y - layer.imageTop),
         bitmap = layer.bitmap
       const inImage = bitmap && ix >= 0 && iy >= 0 && ix < bitmap.width && iy < bitmap.height
-      const hit =
-        layer.hitType === 1
-          ? (layer.province?.getPixel(ix, iy) ?? 0) !== 0
-          : bitmap
-            ? inImage && bitmap.getPixel(ix, iy, 'mask') >= layer.hitThreshold
-            : layer.hitThreshold <= 0
-      if (hit) yield { id, x, y }
+      // _HitTestNoVisibleCheck filters only htProvince and htMask. Other
+      // stored values reach the same rectangular onHitTest callback.
+      if (layer.hitType === 1 && !(layer.province?.getPixel(ix, iy) ?? 0)) return
+      if (layer.hitType === 0 && (bitmap
+        ? !inImage || bitmap.getPixel(ix, iy, 'mask') < layer.hitThreshold
+        : layer.hitThreshold > 0)) return
+      yield { id, x, y }
     }
     if (origin !== undefined) {
       let layer = this.get(origin)

@@ -1,5 +1,7 @@
 # 当前实现范围
 
+第 318 批按实际图层处理点击回调和排序，更新命中规则时保留当前悬停对象。部分图层属性可以同步写入。待托管验证。[318 范围和限制](../decisions/318-layer-choice-and-opening-retry.md)
+
 第 317 批让带条件跳转的配乐在播放中按 L2 设置预读。影片静音预播持续前进但画面计数为零时，可在原解码器重新请求首帧。待托管验证。[317 适用范围](../decisions/317-conditional-music-and-silent-video.md)
 
 第 316 批在按帧定位的取整边界核对相邻两幅真实画面，保留原来的脚本帧号和毫秒数。切换配音仍要求与旧画面完全一致。待托管验证。[316 适用范围](../decisions/316-paused-frame-boundary-and-resume.md)

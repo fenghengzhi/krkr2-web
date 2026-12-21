@@ -426,6 +426,26 @@ bool immediatePixel(Vm* vm, tTJSVariant** args, tTJSVariant* result) {
     return tryPixelRead(vm, static_cast<int>(id), static_cast<int>(args[2]->AsInteger()),
                         static_cast<int>(args[3]->AsInteger()), plane, result);
 }
+EM_JS(int, dispatch_layer_setting, (Vm* vm, int id, const tjs_char* key, unsigned length, int value), {
+    const set = Module['immediateLayerSet'];
+    if (!set) return 0;
+    try { return set(vm, id, key, length, value) === true ? 1 : 0; }
+    catch (_) { return -1; }
+});
+bool immediateLayerSet(Vm* vm, tTJSVariant** args) {
+    // TJS already converted the value. Narrow only the copy offered to
+    // the host; a declined operation still needs the original variants.
+    if(args[1]->Type() != tvtInteger || args[2]->Type() != tvtString ||
+       args[3]->Type() != tvtInteger || !canReadImmediately(vm)) return false;
+    const auto id = args[1]->AsInteger();
+    const auto* field = args[2]->AsStringNoAddRef();
+    if(id <= 0 || id > 0x7fffffff || !field || !field->GetLength() || field->GetLength() > 64) return false;
+    const int status = dispatch_layer_setting(vm, static_cast<int>(id), field->operator const tjs_char*(),
+        field->GetLength(), static_cast<int>(args[3]->AsInteger()));
+    // An exception is not a miss. Never repeat a possibly completed write.
+    if(status < 0) TJS_eTJSError(u"Immediate Layer setting failed");
+    return status == 1;
+}
 bool repeatedTimerZero(Vm* vm, const ttstr& name, tTJSVariant** args) {
     // The Timer setter has already done TJS Real conversion. Never coerce
     // another argument here or treat a rounded positive interval as zero.
@@ -986,9 +1006,10 @@ public:
         }
         if(count == 5 && name == u"Layer.pixelGet" && immediatePixel(vm, args, result)) return TJS_S_OK;
         if(count == 5 && name == u"Font.width" && immediateWidth(vm, args, result)) return TJS_S_OK;
-        if(count == 14 && name == u"Layer.text" && immediateText(vm, args)) {
-            // The borrowed font Dictionary and argument block are gone.
-            // Bound a long run of cached draws by the normal VM time slice.
+        if((count == 4 && name == u"Layer.set" && immediateLayerSet(vm, args)) ||
+           (count == 14 && name == u"Layer.text" && immediateText(vm, args))) {
+            // All borrowed arguments are gone. Bound long runs of local
+            // settings and cached draws by the normal VM time slice.
             krkr_vm_check_cancellation();
             if(emscripten_get_now() >= deadline) {
                 if(yield_host(0)) throw krkr::ExecutionCancelled{};

@@ -62,7 +62,7 @@ import { CursorStorage } from './storage/cursors.ts'
 import type { CursorAsset } from '../formats/cursor/index.ts'
 import { loadCursorBytes, windowsDesktopCursorProfile } from '../formats/cursor/load.ts'
 import { ImageWriter, layerImageMetadata } from './storage/image-writer.ts'
-import { LayerTree, type LayerState } from './scene/layers.ts'
+import { LayerTree, localLayerSettings, type LayerState } from './scene/layers.ts'
 import { WindowUpdates } from './scene/window-updates.ts'
 import { createWindowRegion, copyWindowRegion, WindowRegions, type WindowRegion } from './scene/window-region.ts'
 import { deviceInt, deviceMulDiv, drawDeviceGeometry, fromPrimary, paintBoxPoint, toPrimary } from './scene/draw-device.ts'
@@ -840,6 +840,14 @@ export class EngineSession {
       }
       const handler: HostHandler = (operation, args, context) => this.host(operation, args, context)
       handler.immediateState = (operation, id) => this.layerObjects?.immediateState(operation, id)
+      handler.immediateLayerSet = (id, key, value) => {
+        if (!this.executing || !localLayerSettings.has(key) ||
+            !this.layerObjects?.immediateState('Layer.state', id)) return false
+        // Local fields validate before their one assignment. Keep errors
+        // (such as an invalid drawing face) on the normal TJS error stack.
+        try { this.layers.set(id, key, value) } catch { return false }
+        return true
+      }
       handler.immediatePixel = (id, x, y, plane) => {
         if (!this.executing || !this.layerObjects?.immediateState('Layer.state', id)) return
         try { return this.layers.getPixel(id, x, y, plane) }
@@ -5944,11 +5952,21 @@ export class EngineSession {
           const id = number(0), controller = this.inputControllers.forLayer(id)
           return this.inputs!.start(controller.setHint(id, text(2)), controller)
         }
-        if (text(1) === 'showParentHint') {
-          // Native SetShowParentHint only stores the flag. It does not notify
-          // the Window or cause an input recheck, even for the hovered Layer.
-          this.layers.set(number(0), 'showParentHint', number(2))
-          break
+        if (localLayerSettings.has(text(1)) || text(1) === 'name' || text(1) === 'absoluteOrderMode') {
+          // These native setters only change what a future query, drawing
+          // operation or Tab traversal sees. Rechecking the pointer here
+          // could run game code halfway through rebuilding a choice menu.
+          const key = text(1)
+          this.layers.set(number(0), key, key === 'name' ? text(2) : clipInteger(2))
+          return { kind: 'value', value: undefined }
+        }
+        if (text(1) === 'order' || text(1) === 'absolute') {
+          // ChildChangeOrder invalidates the visual stack, as do moveBefore
+          // and moveBehind. Setting an equal depth can still break a tie.
+          const id = number(0), before = this.layers.property(id, 'order')
+          this.layers.order(id, clipInteger(2), text(1) === 'absolute')
+          if (this.layers.property(id, 'order') !== before) this.invalidateLayer(id)
+          return { kind: 'value', value: undefined }
         }
         if (text(1) === 'cursorX' || text(1) === 'cursorY') {
           const id = number(0), coordinate = clipInteger(2), layer = this.layers.get(id)
@@ -5991,18 +6009,16 @@ export class EngineSession {
         return this.inputs!.change(
           () => {
             const visual = ['left', 'top', 'imageLeft', 'imageTop', 'visible', 'opacity', 'type',
-              'hasImage', 'order', 'absolute', 'absoluteOrderMode', 'cached'].includes(text(1)),
+              'hasImage', 'cached'].includes(text(1)),
               previousWindow = visual ? this.layerWindow(number(0)) : undefined,
-              // Assigning the same absolute value can move a layer behind
-              // a sibling tied at that value. Invalidate the displayed order.
-              visualProperty = text(1) === 'absolute' ? 'order' : text(1),
+              visualProperty = text(1),
               before = visual ? this.layers.property(number(0), visualProperty) : undefined
             this.layers.set(
               number(0),
               text(1),
               typeof args[2] === 'string'
                 ? text(2)
-                : text(1).startsWith('clip') || text(1) === 'order' || text(1) === 'absolute' ||
+                : text(1).startsWith('clip') ||
                     text(1) === 'attentionLeft' ||
                     text(1) === 'attentionTop'
                   ? clipInteger(2)

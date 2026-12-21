@@ -10,6 +10,47 @@ if (variant !== 'asyncify' && variant !== 'jspi') throw new Error('Unexpected te
 const create = await loadHeadlessRuntime(variant)
 for (const binary of [false, true]) {
   const mode = variant + (binary ? '/bytecode' : '/source')
+  test(mode + ': local Layer writes preserve the storage barrier, original variants and single delivery', async () => {
+    const calls: string[] = []
+    const handler: HostHandler = (operation, args) => {
+      if (operation === 'Storage.validateTextWrite') return { kind: 'value', value: args[0] }
+      if (operation === 'Storage.writeText') {
+        calls.push('saved')
+        return { kind: 'value', value: undefined }
+      }
+      assert.equal(operation, 'Layer.set')
+      calls.push(['ordinary', ...args].join('/'))
+      return { kind: 'value', value: 9n }
+    }
+    handler.immediateLayerSet = (id, key, value) => {
+      calls.push(['local', id, key, value].join('/'))
+      if (id === 7) throw new Error('Do not repeat this setting')
+      return key === 'hitThreshold'
+    }
+    const vm = await create(handler, new ExecutionControl(), { debugMode: false })
+    const source = String.raw`
+var rows=["card"];rows.save("choice.txt");
+var first=__host("Layer.set",1,"hitThreshold",5);
+var direct=__host("Layer.set",2,"hitThreshold",0x20000000000051);
+__host("Layer.set",3,"hitThreshold",0xffffffff);
+var normal=__host("Layer.set",4,"order",0x100000002);
+__host("Layer.set",0x100000001,"hitThreshold",7);
+__host("Layer.set",5,"hitThreshold","8");
+__host("Layer.set",6,"hitThreshold",0.5);
+var failed=false;
+try{__host("Layer.set",7,"hitThreshold",33);}catch(e){failed=true;}
+`
+    try {
+      const input = binary ? await vm.compile(source, 'write.tjs') : source
+      await vm.execute(input, 'write.tjs')
+      assert.equal(await vm.execute('[first,int(direct===void),normal,int(failed)].join("|")', 'result.tjs', true), '9|1|9|1')
+      assert.deepEqual(calls, ['saved', 'ordinary/1/hitThreshold/5', 'local/2/hitThreshold/81',
+        'local/3/hitThreshold/-1', 'local/4/order/2', 'ordinary/4/order/4294967298',
+        'ordinary/4294967297/hitThreshold/7', 'ordinary/5/hitThreshold/8', 'ordinary/6/hitThreshold/0.5',
+        'local/7/hitThreshold/33'])
+    } finally { vm.dispose() }
+  })
+
   test(mode + ': only an empty issued checkpoint can return synchronously, and only after deferred writes', async () => {
     const trace: string[] = []
     const handler: HostHandler = (operation, args) => {

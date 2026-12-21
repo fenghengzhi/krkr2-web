@@ -156,6 +156,9 @@ export interface HostHandler {
   /** Optional scalar path. No VM reentry, retained arguments or asynchronous
    * work. A miss must leave the operation untouched for normal dispatch. */
   immediateInteger?(operation: string, id: number, argument: string | number): number | undefined
+  /** A converted int32 for a local Layer property. No VM reentry or input
+   * callbacks. Return false before changing state to use normal dispatch. */
+  immediateLayerSet?(id: number, field: string, value: number): boolean
   /** Read the current plane without exposing a storage buffer or entering the VM. */
   immediatePixel?(id: number, x: number, y: number, plane: 'main' | 'mask' | 'province'): number | undefined
   /** One already measured UTF-16 unit on a live Font. A miss preserves the

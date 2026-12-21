@@ -960,6 +960,13 @@ export class WebVideoHost {
         ? { timeline: movie.timeline, previousTime: movie.presentedTime, seenSamples: movie.seenSamples }
         : undefined, target, recovery, () => movie.refresh.watch(movie.element))
   }
+  private schedulePrivateRetry(video: HTMLVideoElement, retry: () => void, delay?: number): () => void {
+    // An explicit delay drains a neighbour's callback, even if we just
+    // became hidden. Only the one-shot requests for another seek need to
+    // wait for both pause owners. Keep the enclosing deadline unchanged.
+    return delay !== undefined ? this.timeouts.start(delay, retry)
+      : this.seekRetries.schedule(video.ownerDocument, run => this.timeouts.start(1000, run), retry)
+  }
   private seekOpeningEdit(movie: Movie, position: number, firstAddress = false) {
     const { element: video, timeline, epoch } = movie
     if (!timeline || movie.privateDecoder || movie.switching || movie.status === 'play' || video.error) return
@@ -991,8 +998,8 @@ export class WebVideoHost {
     const request = middle === undefined
       ? seekAddressedOpening(video, { ...options, history: movie.seenSamples,
           canVisit: () => !this.isPaused && video.isConnected && video.ownerDocument.visibilityState === 'visible',
-          schedule: (retry, delay = 1000) => this.timeouts.start(delay, retry) })
-      : seekPausedOpening(video, { ...options, middle, scheduleRetry: retry => this.timeouts.start(1000, retry),
+          schedule: (retry, delay) => this.schedulePrivateRetry(video, retry, delay) })
+      : seekPausedOpening(video, { ...options, middle, scheduleRetry: retry => this.schedulePrivateRetry(video, retry),
           openingVisit: {
             history: movie.seenSamples,
             schedule: (retry, delay = 100) => this.timeouts.start(delay, retry),
@@ -1185,8 +1192,7 @@ export class WebVideoHost {
     }
     const later = position < timeline.duration && videoFrameAt(timeline, position) > 0
     const recovery: ClockPresentationRecovery | undefined = later ? {
-      schedule: (retry, delay) => delay !== undefined ? this.timeouts.start(delay, retry)
-        : this.seekRetries.schedule(video.ownerDocument, run => this.timeouts.start(1000, run), retry),
+      schedule: (retry, delay) => this.schedulePrivateRetry(video, retry, delay),
       excursion: { timeline, history: movie.seenSamples },
       departed: departedFrame(timeline, video.currentTime * 1000, position),
       alternate: () => {
@@ -1568,7 +1574,7 @@ export class WebVideoHost {
         }
         if (!excursion && movie.presentedTime === undefined && first === 0)
           throw new Error('Video lost its presented opening image at zero')
-        const scheduleRetry = (retry: () => void) => this.timeouts.start(1000, retry)
+        const scheduleRetry = (retry: () => void) => this.schedulePrivateRetry(element, retry)
         if (excursion !== undefined && !displaced) {
           // The first real warmup submission may still be the first sample
           // even though pause publishes a later clock. Seeking straight back
