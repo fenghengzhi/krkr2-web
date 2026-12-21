@@ -8,6 +8,7 @@ import { kagRoutingExpected } from '../helpers/kag-routing.ts'
 import { kagMacroSlotExpected } from '../helpers/kag-macro-slots.ts'
 import { kagEmbeddingExpected } from '../helpers/kag-embedding.ts'
 import { kagOptionalMacroExpected } from '../helpers/kag-optional-macros.ts'
+import { orderExpected, orderOuter, orderRoute, orderSequence } from '../helpers/kag-bookmark-order.ts'
 
 const result = 'Alice|1|Alice|live|1|Alice|live|finished|0|1'
 const script = kagControlSource + String.raw`
@@ -47,6 +48,11 @@ for (const backend of ['asyncify', 'jspi']) for (const mode of ['source', 'bytec
         await evaluate(page, `kagObserve(${JSON.stringify(id)})`, expected)
       if (process.env.KRKR_KAG_SDK_IMPORT === '1')
         await evaluate(page, 'readBookmark("sdk-bookmark.tjs")', result)
+      for (const [id, expected] of Object.entries(orderExpected))
+        await evaluate(page, `orderObserve("${id}")`, expected)
+      await evaluate(page, 'orderObserve("order-mixed")', orderOuter + '|4|1|0')
+      await evaluate(page, 'orderObserve("order-write","savedata/seat.tjs")', 'night|Kyoto')
+      await evaluate(page, 'orderObserve("order-binary","savedata/seat.bin")', 'night|Kyoto')
       await evaluate(page, 'writeBookmark()', 'Alice')
       const finished = page.waitForEvent('download')
       await page.locator('#export-saves').click()
@@ -54,6 +60,8 @@ for (const backend of ['asyncify', 'jspi']) for (const mode of ['source', 'bytec
       expect(await download.failure()).toBeNull()
       await page.reload()
       await start()
+      for (const extension of ['tjs', 'bin'])
+        await evaluate(page, `orderObserve("order-read","savedata/seat.${extension}")`, orderRoute + '|' + orderSequence)
       await evaluate(page, 'readBookmark("savedata/macro-bookmark.tjs")', result)
       await expect(page.locator('.game-window-title')).toHaveText(result)
     } catch (error) { failures.push(error) }

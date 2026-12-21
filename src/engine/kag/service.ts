@@ -219,6 +219,9 @@ export class KagService {
     // Older kernels route property helpers through the host. Fall back to
     // ordinary TJS dispatch without snapshotting the live dictionaries.
     if (operation === 'KAG.writeTagProperty' || operation === 'KAG.readMacroProperty') return 0n
+    // Older kernels cannot inspect the optional Web ordering lists raw.
+    // Use the restored Dictionary's field order as for a native bookmark.
+    if (operation === 'KAG.argumentOrder') return
     if (operation === 'KAG.malformedSave') parser.restoreMissingArgs()
     else if (operation === 'KAG.resume') return this.advance(id, integer(data(1)), data(2))
     else if (operation === 'KAG.get') {
@@ -230,7 +233,7 @@ export class KagService {
       else if (property === 'ignoreCR' || property === 'processSpecialTags')
         parser[property] = !!data(2)
       else throw new Error('KAG property is read-only')
-    } else if (operation === 'KAG.store') return toScript(parser.store(data(1), data(2), data(3)))
+    } else if (operation === 'KAG.store') return toScript(parser.store())
     else if (operation === 'KAG.interrupt') parser.interrupt()
     else if (operation === 'KAG.resetInterrupt') parser.resetInterrupt()
     else if (operation === 'KAG.begin' || operation === 'KAG.step') {

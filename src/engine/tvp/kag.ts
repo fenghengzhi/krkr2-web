@@ -63,10 +63,11 @@ class __krkrKagState {
     var prior=__kagResolveTag(fields[1].value,references,fields[1].references);
     return __kagEncodeValue(references,global.__host("KAG.readField",__kagTag,fields[0],&prior.value));
   }
-  function __kagShape(values) {
-    var result=global.__host("KAG.packet"),fields=global.__host("KAG.items");fields.assign(values);
-    for(var i=0;i<fields.count;i+=2)result[fields[i]]=void;
-    return result;
+  function __kagFieldNames(values) {
+    // Array.assign enumerates a Dictionary without invoking its properties.
+    var names=global.__host("KAG.items"),fields=global.__host("KAG.items");fields.assign(values);
+    for(var i=0;i<fields.count;i+=2)names.add(fields[i]);
+    return names;
   }
   function __kagRestoreCount(value) {
     // Both native loops compare a signed tjs_int against zero. Keep the
@@ -78,7 +79,7 @@ class __krkrKagState {
     // These are ordinary VM-owned variants scoped to this invocation. Nested
     // parser calls have separate tables; no reference becomes a host handle.
     // The callback may invalidate its receiver before cancellation runs.
-    var parserId=__kagId,references=void,savedParams=void,savedFrames=void,frameItem=void;
+    var parserId=__kagId,references=void,savedParams=void,savedNames=void,savedFrames=void,frameItem=void;
     var operation = method=="getNextTag" ? global.__host("KAG.step",parserId,0) :
       global.__host("KAG.begin", parserId, method, argument);
     if(typeof operation=="Integer") {
@@ -161,12 +162,14 @@ class __krkrKagState {
             __kagParamDepth = a[0]; break;
           case "clearParams": __kagClearParams(); break;
           case "readRestoreParams":
-            savedParams=global.__host("KAG.items");result=__kagReadRestoreParams(restoring,savedParams);break;
+            savedParams=global.__host("KAG.items");savedNames=global.__host("KAG.items");
+            result=__kagReadRestoreParams(restoring,savedParams,savedNames);break;
           case "restoreParams":
-            for(var i=0;i<a[0].count;i++) {
-              __kagParams.add(savedParams[i]); __kagParamNames.add(a[0][i].names);
+            for(var i=0;i<a[0];i++) {
+              __kagParams.add(savedParams[i]); __kagParamNames.add(savedNames[i]);
             }
-            __kagParamDepth=a[0].count;result=__kagParams.count;
+            __kagParamDepth=a[0];result=__kagParams.count;
+            savedParams=void;savedNames=void;
             break;
           case "restoreCallCount":
             savedFrames=global.__host("KAG.readBookmarkField",restoring,"callStack");
@@ -213,15 +216,16 @@ class __krkrKagState {
     return __kagTag;
   }
   function store() {
-    var params=global.__host("KAG.items"),shapes=global.__host("KAG.items"),
-        names=global.__host("KAG.items"),macros=global.__host("KAG.packet");
+    var params=global.__host("KAG.items"),names=global.__host("KAG.items"),macros=global.__host("KAG.packet");
     (__dicAssign incontextof macros)(__kagMacros);
     for(var i=0;i<__kagParamDepth;i++){
       var values=global.__host("KAG.packet");(__dicAssign incontextof values)(__kagParams[i]);
-      params.add(values);shapes.add(__kagShape(values));names.add(__kagParamNames[i]);
+      var order=global.__host("KAG.items");order.assign(__kagParamNames[i]);
+      params.add(values);names.add(order);
     }
-    var result=global.__host("KAG.store",__kagId,global.__host("KAG.packet"),shapes,names);
+    var result=global.__host("KAG.store",__kagId);
     result.macros=macros;result.macroArgs=params;
+    if(names.count)result.macroArgNames=names;
     return result;
   }
   function restore(parser,data) {
@@ -231,29 +235,29 @@ class __krkrKagState {
     if(macros!==void)(__dicAssign incontextof __kagMacros)(macros);
     run(parser,"restore",void,data);
   }
-  function __kagReadRestoreParams(data,savedParams) {
+  function __kagReadRestoreParams(data,savedParams,savedNames) {
     __kagParamDepth=0;
     // Only the fields consumed by KAG cross the host boundary. Games can
     // keep live callbacks and other private data beside their parser state.
-    var shape=global.__host("KAG.packet"),params=global.__host("KAG.items");
+    var depth=0;
     var args=global.__host("KAG.readBookmarkField",data,"macroArgs");
     if(args===void){
       if(__kagParams.count)global.__host("KAG.malformedSave",__kagId);
-      shape.macroArgStackDepth=0;
     }else{
       var item=global.__host("KAG.readBookmarkCount",args),count=__kagRestoreCount(item);
       if(count>4096)throw new Exception("Malformed KAG macro depth");
       __kagClearParams();
-      shape.macroArgStackDepth=global.__host("KAG.readBookmarkField",data,"macroArgStackDepth");
-      if(data instanceof "Dictionary")shape.macroArgNames=data.macroArgNames;
+      depth=global.__host("KAG.readBookmarkField",data,"macroArgStackDepth");
+      var orders=count ? global.__host("KAG.argumentOrder",__kagId,data,count) : void;
       for(var i=0;i<count;i++){
         item=global.__host("KAG.readBookmarkItem",args,i,item);
+        // Dictionary.assign also accepts legacy alternating key/value arrays.
         var values=global.__host("KAG.packet");(__dicAssign incontextof values)(item);
-        savedParams.add(values);params.add(__kagShape(values));
+        var order=orders===void ? void : orders[i];
+        savedParams.add(values);savedNames.add(order===void ? __kagFieldNames(values) : order);
       }
     }
-    shape.macroArgs=params;
-    return shape;
+    return global.__host("KAG.packet","count",savedParams.count,"macroArgStackDepth",depth);
   }
   function copySlots(parser) {
     (__dicAssign incontextof __kagMacros)(parser.__kagMacros);

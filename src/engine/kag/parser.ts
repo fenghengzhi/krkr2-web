@@ -740,13 +740,10 @@ export class KagParser {
     this.ifLevel = integer(data.IfLevel)
     this.checkConditionNesting()
   }
-  store(macros: Data, params: Data, names: Data): RecordData {
+  store(): RecordData {
     return {
-      macros: record(macros),
-      macroArgs: list(params).map(record),
-      // Native macroArgs are dictionaries. Keep the Web taglist ordering
-      // separately so duplicate attribute positions survive a Web round trip.
-      ...(list(params).length ? { macroArgNames: list(names) } : {}),
+      // The VM adds its own shallow copies of macros, macroArgs and the
+      // optional Web ordering lists. None of their contents cross this bridge.
       callStack: this.calls.map((frame) => ({ ...frame })),
       storageName: this.curStorage,
       storageShortName: this.storageShortName,
@@ -765,27 +762,11 @@ export class KagParser {
     // the parameter stack, so callbacks can retain their original identity.
     this.macroDepth = 0
     const data = record(yield* this.effect('readRestoreParams'))
-    const nameLists = data.macroArgNames === undefined ? undefined : list(data.macroArgNames)
-    const params = list(data.macroArgs).map((entry, index) => {
-      if (!Array.isArray(entry)) {
-        const values = record(entry), saved = nameLists?.[index]
-        return { values, names: saved === undefined ? Object.keys(values) : list(saved).map(string) }
-      }
-      // Earlier Web bookmarks used alternating attribute names and values.
-      if (entry.length % 2) throw new Error('Malformed KAG macro arguments')
-      const values: RecordData = Object.create(null), names: string[] = []
-      for (let i = 0; i < entry.length; i += 2) {
-        const name = string(entry[i])
-        values[name] = entry[i + 1]
-        names.push(name)
-      }
-      return { values, names }
-    })
     const depth = integer(data.macroArgStackDepth)
-    if (depth !== params.length) throw new TvpError('TVPKAGMalformedSaveData')
-    if (depth > 4096) throw new Error('Malformed KAG macro depth')
+    if (depth !== integer(data.count, -1)) throw new TvpError('TVPKAGMalformedSaveData')
+    if (depth < 0 || depth > 4096) throw new Error('Malformed KAG macro depth')
     this.macroDepth = depth
-    const installedCount = yield* this.effect('restoreParams', params)
+    const installedCount = yield* this.effect('restoreParams', depth)
     if (integer(installedCount) !== this.macroDepth) throw new TvpError('TVPKAGMalformedSaveData')
     this.macroBase = this.macroDepth
     const suppliedCount = yield* this.effect('restoreCallCount')

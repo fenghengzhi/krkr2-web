@@ -1075,6 +1075,64 @@ static tjs_error kagCallback(tjs_int count, tTJSVariant** args, tTJSVariant* res
     return TJS_S_OK;
 }
 
+// macroArgNames is optional Web metadata. Stock KAG does not read it, so a
+// game property or missing-member handler of that name must never run.
+struct KagOrderMember final : tTJSDispatch {
+    tTJSVariant value;
+    tjs_error FuncCall(tjs_uint32, const tjs_char*, tjs_uint32*, tTJSVariant* result,
+                      tjs_int count, tTJSVariant** args, iTJSDispatch2*) override {
+        const bool found = count == 3 && !(args[1]->AsInteger() & TJS_HIDDENMEMBER) &&
+                           ttstr(*args[0]) == u"macroArgNames";
+        if(found) value = *args[2];
+        if(result) *result = static_cast<tjs_int>(!found);
+        return TJS_S_OK;
+    }
+};
+
+static tjs_error readKagArgumentOrder(const tTJSVariant& bookmark, tjs_int64 depth, tTJSVariant* result) {
+    if(!result) return TJS_S_OK;
+    result->Clear();
+    if(depth <= 0 || depth > 4096 || bookmark.Type() != tvtObject) return TJS_S_OK;
+    auto* dictionary = dynamic_cast<tTJSDictionaryObject*>(bookmark.AsObjectNoAddRef());
+    if(!dictionary) return TJS_S_OK;
+    KagOrderMember member;
+    tTJSVariantClosure visit(&member, nullptr);
+    if(TJS_FAILED(dictionary->tTJSCustomObject::EnumMembers(TJS_IGNOREPROP, &visit, dictionary)))
+        return TJS_S_OK;
+    const auto* rows = nativeArrayInstance(member.value);
+    if(!rows || rows->Items.size() != static_cast<size_t>(depth)) return TJS_S_OK;
+
+    // Copy before reading any saved argument. A later getter can edit the
+    // bookmark. Never follow private references, even cycles in a nested row.
+    krkr::NativeOwner<iTJSDispatch2> orders(TJSCreateArrayObject());
+    constexpr auto flags = TJS_MEMBERENSURE | TJS_IGNOREPROP;
+    size_t remaining = 100000;
+    tjs_int index = 0;
+    for(const auto& entry : rows->Items) {
+        krkr_vm_check_cancellation();
+        const auto* row = nativeArrayInstance(entry);
+        tTJSVariant order;
+        if(row && row->Items.size() <= remaining) {
+            remaining -= row->Items.size();
+            if(std::all_of(row->Items.begin(), row->Items.end(),
+                           [](const tTJSVariant& item) { return item.Type() == tvtString; })) {
+                krkr::NativeOwner<iTJSDispatch2> names(TJSCreateArrayObject());
+                tjs_int position = 0;
+                for(const auto& name : row->Items) {
+                    if(!(position % 256)) krkr_vm_check_cancellation();
+                    const auto status = names->PropSetByNum(flags, position++, &name, names.get());
+                    if(TJS_FAILED(status)) return status;
+                }
+                order = tTJSVariant(names.get(), names.get());
+            }
+        }
+        const auto status = orders->PropSetByNum(flags, index++, &order, orders.get());
+        if(TJS_FAILED(status)) return status;
+    }
+    *result = tTJSVariant(orders.get(), orders.get());
+    return TJS_S_OK;
+}
+
 // KAGParser::Restore reads a return frame through its original closure. It
 // reuses a single variant across the thirteen PropGet calls in a frame.
 // A missing Dictionary key writes void, whereas an absent class member or
@@ -1346,6 +1404,10 @@ public:
             else if(value.Type() != tvtVoid) value.ToString();
             if(result) *result = value;
             return TJS_S_OK;
+        }
+        if(name == u"KAG.argumentOrder") {
+            if(count != 4) return TJS_E_BADPARAMCOUNT;
+            return readKagArgumentOrder(*args[2], args[3]->AsInteger(), result);
         }
         if(name == u"KAG.readCallFrame") {
             if(count != 2) return TJS_E_BADPARAMCOUNT;

@@ -4,6 +4,7 @@ import { createHash } from 'node:crypto'
 import { resolve } from 'node:path'
 import { writeNativeSaves } from '../../src/player/native-saves.ts'
 import { kagControlSource, kagFiles } from '../helpers/kag-scenarios.ts'
+import { orderRoute } from '../helpers/kag-bookmark-order.ts'
 import assert from 'node:assert/strict'
 import { MemorySaveStore, type SaveFile } from '../../src/engine/ports/saves.ts'
 import { headless } from '../helpers/headless.ts'
@@ -86,7 +87,9 @@ var previous=%[chapter:"previous"];(Dictionary.saveStruct incontextof previous)(
 // the game spells the slot differently while overwriting it.
 image.setMainPixel(0,0,0x123456);image.setMainPixel(1,0,0xabcdef);
 image.saveLayerImage(System.dataPath+"sLOT.BMP","bmp24");
-var checkpoint=kagSavePoint();(Dictionary.saveStruct incontextof checkpoint)(System.dataPath+"SLOT.bmp","o62");
+var checkpoint=kagSavePoint(),orderOwner=new OrderParser();
+checkpoint.seat=orderSeed(orderOwner);invalidate orderOwner;
+(Dictionary.saveStruct incontextof checkpoint)(System.dataPath+"SLOT.bmp","o62");
 `
   const { session } = await headless({ ...kagFiles, 'controls.tjs': kagControlSource, 'export.tjs': program,
     'startup.tjs': 'System.exitOnNoWindowStartup=false;Scripts.execStorage("controls.tjs");' + (mode === 'source'
@@ -100,6 +103,7 @@ var checkpoint=kagSavePoint();(Dictionary.saveStruct incontextof checkpoint)(Sys
     assert.deepEqual([...slot.subarray(54, 62)], [0x56, 0x34, 0x12, 0xef, 0xcd, 0xab, 0, 0])
     assert(slot.length > 62)
     assert.equal(await session.evaluate('kagResumePoint(Scripts.evalStorage(slot,"o62"))'), 'Alice|1|Alice|live|1|Alice|live|finished|0|1')
+    assert.equal(await session.evaluate('orderReadSlot(Scripts.evalStorage(slot,"o62"))'), orderRoute)
     const zip = Buffer.from(await (await writeNativeSaves(files)).arrayBuffer())
     const dir = resolve('out/ci/web-native-saves')
     await mkdir(dir, { recursive: true })

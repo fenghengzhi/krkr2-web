@@ -6,6 +6,8 @@
 
 当前已跑通真实 TJS 脚本、异步资源读取、XP3/ZIP、图层/像素、浏览器文字、KAGParser、输入/焦点/模态、计时调度、菜单、Wave/MIDI 声音和 MP4 视频。图形部分包含 26 种像素运算、子树透明度、三种内置转场、截图/缩放/仿射、BMP/PNG/TLG 存档与图像缓存；原有 KAG 已跑通对话/选择、历史记录、转场、缩略图保存和刷新读档。**完整图形与系统 API、流式媒体、旧视频编码及商业游戏兼容仍未完成。** 详细行为与限制见 [当前兼容范围](docs/compatibility/current.md)。
 
+第 359 批处理游戏自定义字段与 KAG 宏参数顺序重名时的读档，增加 Windows 与 Web 双向书签检查。待托管验证。[359 跨章节读档](docs/decisions/359-kag-bookmark-argument-order.md)
+
 第 358 批处理按住选项拖出绘图区后松开的误选问题，覆盖鼠标、触摸和 KAG 存档链接。待托管验证。[358 点击与松开](docs/decisions/358-paintbox-release-and-choice-bookmarks.md)
 
 第 357 批让窗口按登记顺序逐个释放对象，增加关闭阅读窗口后保存章节并重开读回的检查。待托管验证。[357 窗口与章节书签](docs/decisions/357-window-registrations-and-chapter-handoff.md)

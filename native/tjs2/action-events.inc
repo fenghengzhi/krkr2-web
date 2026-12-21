@@ -37,15 +37,20 @@ static tjs_error invokeActionEvent(const tTJSVariant& action, iTJSDispatch2* rec
     return TJS_S_OK;
 }
 
-// Only access arrays made by the bridge for the current host reply. Do not
-// invoke a script-defined count/index property while walking a private packet.
-static std::deque<tTJSVariant>& bindingArray(const tTJSVariant& value) {
+// Inspect actual array storage without dispatching script count/index properties.
+static tTJSArrayNI* nativeArrayInstance(const tTJSVariant& value) {
     auto* object = value.Type() == tvtObject ? dynamic_cast<tTJSArrayObject*>(value.AsObjectNoAddRef()) : nullptr;
     iTJSNativeInstance* instance = nullptr;
-    if(!object || TJS_FAILED(object->NativeInstanceSupport(TJS_NIS_GETINSTANCE, TJSGetArrayClassID(), &instance)))
-        TJS_eTJSError(u"Expected an internal host array");
-    auto* array = dynamic_cast<tTJSArrayNI*>(instance);
-    if(!array) TJS_eTJSError(u"Missing host array instance");
+    if(!object || !object->IsLifetimeValid() ||
+       TJS_FAILED(object->NativeInstanceSupport(TJS_NIS_GETINSTANCE, TJSGetArrayClassID(), &instance)))
+        return nullptr;
+    return dynamic_cast<tTJSArrayNI*>(instance);
+}
+
+// Only use this checked accessor for arrays created by the bridge.
+static std::deque<tTJSVariant>& bindingArray(const tTJSVariant& value) {
+    auto* array = nativeArrayInstance(value);
+    if(!array) TJS_eTJSError(u"Expected an internal host array");
     return array->Items;
 }
 

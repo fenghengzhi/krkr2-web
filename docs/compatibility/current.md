@@ -1,5 +1,7 @@
 # 当前实现范围
 
+第 359 批读回 KAG 宏书签时只复制有效的参数名称数组，游戏私有字段不参与排序。保留深度检查，待托管验证。[359 读档与限制](../decisions/359-kag-bookmark-argument-order.md)
+
 第 358 批在浏览器按下和松开时分别判断绘图区边界，保留捕获图层的松开回调。待托管验证。[358 边界与限制](../decisions/358-paintbox-release-and-choice-bookmarks.md)
 
 第 357 批由原生窗口管理 `Window.add` 和 `Window.remove` 登记的对象与绑定接收者，旧内核仍走脚本路径。待托管验证。[357 适用范围](../decisions/357-window-registrations-and-chapter-handoff.md)
