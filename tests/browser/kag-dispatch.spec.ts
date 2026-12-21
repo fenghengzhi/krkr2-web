@@ -14,7 +14,8 @@ function game(binary: boolean) {
     buffer: xp3Fixture(quoteFiles(binary, true), { compressed: true }).bytes }
 }
 
-test('a stale KAG manifest blocks the first chapter until the matching kernel is available', async ({ page }) => {
+for (const prior of [undefined, 1]) test('a stale KAG manifest blocks the first chapter until the matching kernel is available' +
+  (prior === undefined ? '' : ' (v1)'), async ({ page }) => {
   const { errors, workers } = await prepareSystemPage(page, 'asyncify')
   const hash = createHash('sha256').update(await readFile('.generated/wasm/manifest.json')).digest('hex')
   const matches = (url: URL) => url.pathname === '/wasm/manifest-' + hash.slice(0, 16) + '.json'
@@ -22,8 +23,9 @@ test('a stale KAG manifest blocks the first chapter until the matching kernel is
   await page.context().route(matches, async route => {
     try {
       const response = await route.fetch(), manifest = await response.json() as WasmManifest
-      expect(manifest.capabilities?.nativeKagDispatch).toBe(1)
-      delete manifest.capabilities!.nativeKagDispatch
+      expect(manifest.capabilities?.nativeKagDispatch).toBe(2)
+      if (prior === undefined) delete manifest.capabilities!.nativeKagDispatch
+      else manifest.capabilities!.nativeKagDispatch = prior
       intercepted++
       await route.fulfill({ response, json: manifest })
     } catch (error) { errors.push(String(error)); await route.abort('failed') }

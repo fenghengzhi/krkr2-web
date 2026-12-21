@@ -1149,6 +1149,19 @@ public:
             return TJS_S_OK;
         }
         if(name == u"KAG.callback") return kagCallback(count, args, result);
+        if(name == u"KAG.readField") {
+            if(count != 4) return TJS_E_BADPARAMCOUNT;
+            auto* dictionary = dynamic_cast<tTJSDictionaryObject*>(args[1]->AsObjectNoAddRef());
+            if(!dictionary) return TJS_E_INVALIDTYPE;
+            const ttstr key(*args[2]);
+            // KAGParser.cpp uses PropGet(0) with an existing variant. Missing
+            // keys clear it, a setter-only property leaves it untouched, and
+            // an exception inside an actual getter must reach the caller.
+            tTJSVariant value(*args[3]);
+            dictionary->PropGet(0, key.c_str(), nullptr, &value, dictionary);
+            if(result) *result = value;
+            return TJS_S_OK;
+        }
         if(name == u"KAG.evaluate") {
             if(count != 3) return TJS_E_BADPARAMCOUNT;
             krkr::ExecutionFrame delegation(2);

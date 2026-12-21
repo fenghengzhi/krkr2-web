@@ -12,6 +12,7 @@ export interface Effect {
 export type Task<Result = Data> = Generator<Effect, Result, Data | Scenario>
 interface TagState { values: RecordData; names: Data[]; published: boolean }
 interface ParsedTag { token: LexedTag; state: TagState; condition: boolean; kind: string }
+const vmAttribute = Symbol('VM-owned KAG attribute')
 const special = new Set([
   'if',
   'ignore',
@@ -74,6 +75,10 @@ export class KagParser {
   private executed: boolean[] = []
   private macroBase = 0
   private macroDepth = 0
+  // KAGParser.h ValueVariant survives tag boundaries, loads and restores.
+  // Keep scalar values here. A real, octet or object stays in the VM, never
+  // in a bookmark or as an index into another getNextTag's reference table.
+  private attributeValue: Data | typeof vmAttribute
   private calls: RecordData[] = []
   processSpecialTags = true
   ignoreCR = false
@@ -150,11 +155,11 @@ export class KagParser {
     if (input === null) return null
     return this.decodeFields(input)
   }
-  private *readTagValue(state: TagState, name: string): Task {
+  private *readTagValue(state: TagState, name: string, prior?: Data): Task {
     // Control tags perform PropGet on their current Dictionary. A property
     // forwarded by * (or installed by script) is evaluated at this point.
     return state.values[name] instanceof KagReference
-      ? this.decodeValue(yield* this.tagEffect(state, 'get', name)) : state.values[name]
+      ? this.decodeValue(yield* this.tagEffect(state, 'get', name, tagReferences({ value: prior }))) : state.values[name]
   }
   private *writeTag(state: TagState, name: string, value: Data): Task {
     // PropSet invokes an existing property's setter. Raw Dictionary.assign
@@ -507,7 +512,9 @@ export class KagParser {
         else if (attribute.parameter) {
           const separator = attribute.value.indexOf('|'),
             name = separator < 0 ? attribute.value : attribute.value.slice(0, separator),
-            current = yield* this.tagEffect(state, 'param', name)
+            current = this.attributeValue === vmAttribute
+              ? yield* this.tagEffect(state, 'param', name)
+              : yield* this.tagEffect(state, 'param', name, this.attributeValue)
           if (current !== null) {
             // A native macro parameter is a real Dictionary property read,
             // not the raw value copied by Dictionary.assign for the * form.
@@ -516,11 +523,19 @@ export class KagParser {
             if (value === undefined && separator >= 0) value = attribute.value.slice(separator + 1)
           }
         }
+        const release = this.attributeValue === vmAttribute && !(value instanceof KagReference)
+        this.attributeValue = value instanceof KagReference ? vmAttribute : value
+        if (release) yield* this.tagEffect(state, 'releaseValue')
         if (attribute.name === 'cond') {
           const expression = yield* this.text(value)
           condition = !!(yield* this.tagEffect(state, 'eval', expression, true))
           continue
         }
+      } else {
+        // Macro recording and excluded branches skip evaluation. A partially
+        // published tag (e.g. a syntax error) still receives ValueVariant.
+        value = this.attributeValue === vmAttribute
+          ? this.decodeValue(yield* this.tagEffect(state, 'previous')) : this.attributeValue
       }
       yield* this.writeTag(state, attribute.name, value)
       names.push(attribute.name)
@@ -665,8 +680,9 @@ export class KagParser {
         clearPublishedTag = true
         // Native copies/converts these before the callback. Parameter values
         // can be live objects even though ordinary expression entities are strings.
-        const storage = yield* this.text(yield* this.readTagValue(state, 'storage')),
-          target = yield* this.text(yield* this.readTagValue(state, 'target'))
+        const destination = yield* this.readTagValue(state, 'storage'),
+          storage = yield* this.text(destination),
+          target = yield* this.text(yield* this.readTagValue(state, 'target', destination))
         if (
           yield* this.callback(
             kind === 'jump' ? 'onJump' : kind === 'call' ? 'onCall' : 'onReturn',

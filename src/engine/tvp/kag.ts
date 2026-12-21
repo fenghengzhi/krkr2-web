@@ -4,7 +4,7 @@
 export const kagClass = String.raw`
 var __krkrKagDictionary=%[assign:Dictionary.assign,clear:Dictionary.clear];
 class __krkrKagState {
-  var __kagId,__kagMacros=global.__host("KAG.packet"),__kagParams=global.__host("KAG.items"),
+  var __kagId,__kagValue,__kagMacros=global.__host("KAG.packet"),__kagParams=global.__host("KAG.items"),
       __kagParamNames=global.__host("KAG.items"),__kagParamDepth=0,
       __kagTag=global.__host("KAG.packet"),__kagTagList=global.__host("KAG.items"),__dicAssign,__dicClear;
   function __krkrKagState(){
@@ -49,9 +49,19 @@ class __krkrKagState {
     }
     return global.__host("KAG.packet","value",value);
   }
-  function __kagReadParam(references,name) {
+  function __kagReadParam(references,fields) {
     if(!__kagParamDepth)return null;
-    return __kagEncodeValue(references,__kagParams[__kagParamDepth-1][name]);
+    // The last non-scalar value belongs to this parser, not the tag's
+    // temporary reference table. Never invoke a stored property a second time.
+    var prior=fields.count==1 ? &this.__kagValue : fields[1];
+    var value=global.__host("KAG.readField",__kagParams[__kagParamDepth-1],fields[0],prior);
+    var encoded=__kagEncodeValue(references,value);
+    if(encoded.reference!==void){&this.__kagValue=value;}
+    return encoded;
+  }
+  function __kagReadControl(references,fields) {
+    var prior=__kagResolveTag(fields[1].value,references,fields[1].references);
+    return __kagEncodeValue(references,global.__host("KAG.readField",__kagTag,fields[0],&prior.value));
   }
   function __kagShape(values) {
     var result=global.__host("KAG.packet"),fields=global.__host("KAG.items");fields.assign(values);
@@ -106,8 +116,10 @@ class __krkrKagState {
             if(tagOperation=="eval")result=global.__host("KAG.evaluate",tagArgs[0],tagArgs[1]);
             else if(tagOperation=="log")global.__host("Debug.message",tagArgs[0]);
             else if(tagOperation=="params")result=__kagEncodeParams(references);
-            else if(tagOperation=="param")result=__kagReadParam(references,tagArgs[0]);
-            else if(tagOperation=="get")result=__kagEncodeValue(references,__kagTag[tagArgs[0]]);
+            else if(tagOperation=="param")result=__kagReadParam(references,tagArgs);
+            else if(tagOperation=="previous")result=__kagEncodeValue(references,&this.__kagValue);
+            else if(tagOperation=="releaseValue"){&this.__kagValue=void;}
+            else if(tagOperation=="get")result=__kagReadControl(references,tagArgs);
             else if(tagOperation=="set"){
               var field=__kagResolveTag(tagArgs[1].value,references,tagArgs[1].references);
               if(!global.__host("KAG.writeTagProperty",__kagId,&__kagTag[tagArgs[0]],&field.value,__kagTag))

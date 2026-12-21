@@ -15,7 +15,7 @@ const sha = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('he
 const read = (name: string) => readFileSync(resolve(game, name))
 const save = (name: string, value: unknown) => writeFileSync(resolve(output, name), JSON.stringify(value, null, 2) + '\n')
 const nativeFile = 'native-bookmark.tjs'
-const routes = ['flags-east', 'flags-west', 'return-frame-ticket']
+const routes = ['flags-east', 'flags-west', 'return-frame-ticket', 'fields-night', 'fields-day']
 const controlsFile = 'kag-controls.tjs'
 const controlsSource = kagControlSource + '\n' + releaseSource
 assert.deepEqual(Object.keys(kagJournalExpected).sort(), Object.keys(kagNoticeExpected).sort())
@@ -211,7 +211,7 @@ if (process.argv[2] === 'prepare') {
         const file = 'stock-' + route + '.tjs', original = native.results.find(row => row.id === route)?.found
         try {
           assert(entries[file], 'Missing original bookmark ' + file)
-          const restore = route === 'return-frame-ticket' ? 'tripImport' : 'flagLoad'
+          const restore = route === 'return-frame-ticket' ? 'tripImport' : route.startsWith('fields-') ? 'slotLoad' : 'flagLoad'
           const value = await session.evaluate(importing(`${restore}("${file}")`))
           results.push({ mode, id: 'import-' + route, original, observed: value, expected: kagExpected[route],
             matched: original?.length === 1 && original[0] === value && value === kagExpected[route] })

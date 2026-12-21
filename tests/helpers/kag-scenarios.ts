@@ -1,6 +1,7 @@
 import { textUnitFiles, textUnitExpected, textUnitSource } from './kag-text-units.ts'
 import { kagEvaluationFiles, kagEvaluationExpected, kagEvaluationSource } from './kag-evaluation.ts'
 import { kagDispatchFiles, kagDispatchExpected, kagDispatchSource } from './kag-dispatch.ts'
+import { kagFieldFiles, kagFieldExpected, kagFieldSource } from './kag-field-reads.ts'
 import { kagRoutingFiles, kagRoutingExpected, kagRoutingSource } from './kag-routing.ts'
 import { kagMacroSlotFiles, kagMacroSlotExpected, kagMacroSlotSource } from './kag-macro-slots.ts'
 import { kagEmbeddingFiles, kagEmbeddingExpected, kagEmbeddingSource } from './kag-embedding.ts'
@@ -32,6 +33,7 @@ export const kagFiles = {
   'empty.ks': '',
   ...kagEvaluationFiles,
   ...kagDispatchFiles,
+  ...kagFieldFiles,
   ...kagRoutingFiles,
   ...kagMacroSlotFiles,
   ...kagEmbeddingFiles,
@@ -72,6 +74,7 @@ export const kagExpected: Readonly<Record<string, string>> = {
   'bad-save-depth': 'bad-save', 'assign-object': 'bad-parser', 'changed-holder': 'changed:<*absent>:<chapter.ks>',
   ...kagEvaluationExpected,
   ...kagDispatchExpected,
+  ...kagFieldExpected,
   ...kagRoutingExpected,
   ...kagMacroSlotExpected,
   ...kagEmbeddingExpected,
@@ -135,6 +138,7 @@ function kagResumePoint(d){
   return restored+"|"+q.getNextTag().tagname+"|"+q.callStackDepth+"|"+int(q.macroParams===null);
 }
 function kagObserve(id){
+  if(id.indexOf("fields-")==0){try{return kagFieldObserve(id);}catch(e){return e.message;}}
   if(id.indexOf("trace-")==0){try{return kagNoticeObserve(id);}catch(e){return e.message;}}
   if(id.indexOf("return-frame-")==0){try{return returnFrameObserve(id);}catch(e){return e.message;}}
   if(id.indexOf("units-")==0){try{return textUnitObserve(id);}catch(e){return e.message;}}
@@ -232,4 +236,4 @@ function kagObserve(id){
     return "unexpected success";
   }catch(e){return e.message;}
 }
-` + kagEvaluationSource + kagRoutingSource + kagMacroSlotSource + kagEmbeddingSource + kagOptionalMacroSource + kagReferenceSource + kagRewindSource + kagModeSource + kagNameSource + kagRealSource + kagEofSource + textUnitSource + kagPartialSource + kagLiveSource + kagEntitySource + kagConditionSource + kagParameterSource + kagSetterSource + kagControlPropertySource + kagMacroDirectorySource + eventActionSource + flagSource + returnSource + kagNoticeSource + kagDispatchSource
+` + kagEvaluationSource + kagRoutingSource + kagMacroSlotSource + kagEmbeddingSource + kagOptionalMacroSource + kagReferenceSource + kagRewindSource + kagModeSource + kagNameSource + kagRealSource + kagEofSource + textUnitSource + kagPartialSource + kagLiveSource + kagEntitySource + kagConditionSource + kagParameterSource + kagSetterSource + kagControlPropertySource + kagMacroDirectorySource + eventActionSource + flagSource + returnSource + kagNoticeSource + kagDispatchSource + kagFieldSource
