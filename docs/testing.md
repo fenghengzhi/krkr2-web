@@ -2,6 +2,8 @@
 
 本项目的测试和可执行验证探测统一在 GitHub 托管 runner 上运行。本地只进行开发与代码检查，不运行 Node 测试、Playwright、专项探测或 `npm run check`，也不使用本机 self-hosted runner。
 
+第 367 批增加六组窗口对照、双窗口剧情读档与换轨启动计时，待托管验证。第 333 批普通浏览器已收齐，5854 项通过、49 项失败、10 项跳过。[367 测试与历史结果](decisions/367-window-actions-and-posted-choices.md)
+
 第 366 批增加八项原版转场对照和翻页读档场景，待托管验证。补收第 283 批两份 WebKit 日志，游戏库累计 684 项通过、24 项失败。[366 测试与历史结果](decisions/366-layer-transition-arguments-and-postcards.md)
 
 第 365 批核对图层事件的参数、重入和销毁，检查 KAG 分支读档返回。待托管验证。补收第 283 批三份 WebKit 日志及第 333 批系统 WKWebView 切页结果。[365 测试与历史结果](decisions/365-layer-input-and-route-actions.md)

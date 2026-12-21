@@ -7,10 +7,14 @@ import { headless, loadHeadlessRuntime } from '../helpers/headless.ts'
 import { windowBookmark } from '../helpers/window-bookmark.ts'
 import { windowRegistrationCases, windowRegistrationSource } from '../helpers/window-lifetime-script.ts'
 import { windowOptionCases, windowOptionSource } from '../helpers/window-option-booleans.ts'
+import { ticketFiles, ticketOffice } from '../helpers/window-ticket.ts'
 
 const variant = process.env.KRKR_TEXT_VARIANT ?? 'asyncify'
 if (variant !== 'asyncify' && variant !== 'jspi') throw new Error('Unknown Window runtime')
 const create = await loadHeadlessRuntime(variant)
+const legacyMethods = await loadHeadlessRuntime(variant, module => {
+  assert(Reflect.deleteProperty(module, '_krkr_window_methods_version'))
+})
 
 for (const binary of [false, true])
   test(`${variant}/${binary ? 'bytecode' : 'source'}: a chapter handoff saves the released context and loads it in a fresh VM`, { timeout: 60000 }, async () => {
@@ -240,3 +244,111 @@ for (const binary of [false, true]) for (const direct of [false, true])
       assert(Object.values(session.inspectOwnership()).every(count => count === 0))
     }
   })
+
+const windowActions = String.raw`
+System.exitOnWindowClose=false;System.exitOnNoWindowStartup=false;
+var received=[],left=new Window(),right=new Window(),closing;
+left.action=right.action=function(e){
+ if(e.type=="onKeyDown")global.received.add(e.key);
+ if(e.type=="onTouchDown" || e.type=="onTouchUp")return e;
+};
+left.visible=right.visible=true;
+function windowTouchCheck(){
+ global.windowOptionReads=0;
+ var a=(left.onTouchDown incontextof right)(&global.windowOptionToken,14);
+ var b=right.onTouchUp(1,2,3,4,&global.windowOptionToken);
+ return [int(a.target===right),int((&a.x)===(&global.windowOptionToken)),a.y,
+  int(a.cx===void),int(a.cy===void),int(a.id===void),b.cx,b.cy,
+  int((&b.id)===(&global.windowOptionToken)),global.windowOptionReads].join(",");
+}
+class RetireOnRead {
+ property key {getter(){
+  invalidate global.closing;
+  global.received.add("closed");
+  return 70;
+ }}
+ property shift {getter(){global.received.add("shift");return 0;}}
+}
+function postAfterClose(){
+ global.received.clear();global.closing=new Window();
+ global.closing.action=global.left.action;
+ (left.postInputEvent incontextof global.closing)("onKeyDown",new RetireOnRead());
+ global.received.add("returned");
+ global.right.postInputEvent("onKeyDown",%[key:71,shift:0]);
+}
+`
+
+for (const binary of [false, true]) for (const native of [true, false]) {
+  const mode = `${variant}/${binary ? 'bytecode' : 'source'}/${native ? 'native' : 'legacy'}`
+  const factory = native ? create : legacyMethods
+  test(mode + ': Window actions keep property arguments and reject input to a retired receiver', { timeout: 60000 }, async () => {
+    const { session, events } = await headless({
+      'methods.tjs': windowOptionSource + windowActions,
+      'startup.tjs': binary
+        ? 'Scripts.compileStorage("methods.tjs","savedata/methods.cjs",false,true,false);Scripts.execStorage("savedata/methods.cjs");'
+        : 'Scripts.execStorage("methods.tjs");',
+    }, {
+      async createRuntime(...args) {
+        const runtime = await factory(...args)
+        assert.equal(runtime.nativeWindowMethods, native)
+        assert.equal(runtime.nativeWindowInput, true)
+        return runtime
+      },
+    })
+    try {
+      await session.start()
+      for (const { id, expected } of windowOptionCases.filter(({ id }) => /^window-options-(raw|action)-/.test(id)))
+        assert.equal(await session.evaluate(`windowOptionObserve("${id}")`), expected, id)
+      assert.equal(await session.evaluate('windowTouchCheck()'), '1,1,14,1,1,1,3,4,1,0')
+      await session.evaluate('postAfterClose()')
+      await session.idle()
+      assert.equal(await session.evaluate('received.join(",")'), 'closed,shift,returned,71')
+      assert.deepEqual(events.filter(e => e.type === 'log' && e.level === 'error'), [])
+    } finally {
+      await session.stop()
+      assert(Object.values(session.inspectOwnership()).every(count => count === 0))
+    }
+  })
+  test(mode + ': a ticket bought in one Window queues a route in another and restores the correct KAG caller',
+    { timeout: 60000 }, async () => {
+      const saveStore = new MemorySaveStore(), coast = binary === native
+      const files = {
+        ...ticketFiles, 'office.tjs': ticketOffice,
+        'startup.tjs': binary
+          ? 'Scripts.compileStorage("office.tjs","savedata/office.cjs",false,true,false);Scripts.execStorage("savedata/office.cjs");'
+          : 'Scripts.execStorage("office.tjs");',
+      }
+      for (const restore of [false, true]) {
+        const { session, events, logs } = await headless(files, { saveStore, createRuntime: factory })
+        try {
+          await session.start()
+          const click = async (field: string, x: number) => {
+            const windowId = Number(await session.evaluate(field)), y = 40
+            await session.input({ type: 'move', windowId, x, y, button: 0, shift: 0, clicks: 0 })
+            await session.input({ type: 'down', windowId, x, y, button: 0, shift: 8, clicks: 0 })
+            await session.input({ type: 'up', windowId, x, y, button: 0, shift: 0, clicks: 1 })
+            await session.idle()
+          }
+          if (restore) {
+            assert(logs.includes('ticket-resume:1'), logs.join('|'))
+            assert.equal(await session.evaluate('ticketLog'), '')
+          } else {
+            assert.equal(await session.evaluate('officeId!=scheduleId && office.__windowId==scheduleId'), '1')
+            await click('officeId', coast ? 40 : 120)
+            assert(logs.includes(`ticket-saved:${coast ? 65 : 66}:PRSCK:0`), logs.join('|'))
+            assert(session.exportSaves().some(file => file.path === 'savedata/rail.ksd' && file.bytes.length > 0))
+          }
+          assert.equal(await session.evaluate('panel.getMainPixel(24,16)'), String(0xd39230))
+          await click('scheduleId', 64)
+          assert(logs.includes(`ticket-return:${coast ? 'COAST' : 'HILL'}:0`), logs.join('|'))
+          assert.equal(await session.evaluate('panel.getMainPixel(24,16)'), String(coast ? 0x266fa5 : 0x26764e))
+          assert.equal(await session.evaluate('ticketReads'), '0')
+          assert.deepEqual(events.filter(e => e.type === 'log' && e.level === 'error'), [])
+        } finally {
+          await session.stop()
+          assert.equal(session.snapshot().handles, 0)
+          assert(Object.values(session.inspectOwnership()).every(count => count === 0))
+        }
+      }
+    })
+}

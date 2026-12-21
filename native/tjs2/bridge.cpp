@@ -1173,22 +1173,26 @@ static tjs_error readKagCallFrame(const tTJSVariant& source, tTJSVariant* result
     return TJS_S_OK;
 }
 
-// Use the receiver of the call, even for an extracted method rebound to a
-// different Layer. A public __id or a script override cannot supply the slot.
-static tjs_error drawingLayerId(Vm* vm, iTJSDispatch2* context, tjs_int& id) {
+// Extracted Window and Layer methods resolve the actual receiver. Public
+// __windowId and __id members cannot supply a native slot.
+static tjs_error receiverId(Vm* vm, iTJSDispatch2* context, const tjs_char* slot, tjs_int& id) {
     if(!context) return TJS_E_NATIVECLASSCRASH;
     if(shuttingDown) return TJS_E_INVALIDOBJECT;
     const auto* object = dynamic_cast<tTJSCustomObject*>(context);
     if(object && !object->IsLifetimeValid()) return TJS_E_INVALIDOBJECT;
-    const auto classId = TJSFindNativeClassID(u"krkr2-web.HostLifetime.Layer.invalidate");
+    const auto classId = TJSFindNativeClassID(slot);
     iTJSNativeInstance* instance = nullptr;
     if(classId < 0 || TJS_FAILED(context->NativeInstanceSupport(TJS_NIS_GETINSTANCE, classId, &instance)))
         return TJS_E_NATIVECLASSCRASH;
-    const auto* layer = dynamic_cast<HostLifetime*>(instance);
-    const auto identifier = layer ? layer->Identifier(vm) : -1;
+    const auto* lifetime = dynamic_cast<HostLifetime*>(instance);
+    const auto identifier = lifetime ? lifetime->Identifier(vm) : -1;
     if(identifier <= 0 || identifier > 0x7fffffff) return TJS_E_NATIVECLASSCRASH;
     id = static_cast<tjs_int>(identifier);
     return TJS_S_OK;
+}
+
+static tjs_error drawingLayerId(Vm* vm, iTJSDispatch2* context, tjs_int& id) {
+    return receiverId(vm, context, u"krkr2-web.HostLifetime.Layer.invalidate", id);
 }
 
 // A cached draw bypasses dispatch_host. Yield only after immediateText has
@@ -1204,6 +1208,7 @@ static void finishCachedDrawing() {
 #include "layer-drawing.inc"
 #include "layer-transfers.inc"
 #include "layer-input.inc"
+#include "window-methods.inc"
 
 // LayerIntf.cpp checks the actual native instance and argument count even
 // for a discarded read. Only a result-bearing read converts the coordinates.
@@ -1352,17 +1357,19 @@ public:
             if(result) result->Clear();
             return TJS_S_OK;
         }
-        if(name == u"Layer.drawingMethod" || name == u"Layer.transferMethod" ||
+        if(name == u"Window.method" || name == u"Layer.drawingMethod" || name == u"Layer.transferMethod" ||
            name == u"Layer.inputMethod" || name == u"Layer.transitionMethod") {
             if(count != 2) return TJS_E_BADPARAMCOUNT;
             const ttstr key(*args[1]);
+            if(name == u"Window.method")
+                return makeInputMethod<WindowMethod>(vm, key, result, windowMethods);
             if(name == u"Layer.transitionMethod")
-                return makeLayerMethod<LayerTransitionMethod>(vm, key, result, layerTransitionMethods);
+                return makeReceiverMethod<LayerTransitionMethod>(vm, key, result, layerTransitionMethods);
             if(name == u"Layer.inputMethod")
-                return makeLayerMethod<LayerInputMethod>(vm, key, result, layerInputMethods);
+                return makeInputMethod<LayerInputMethod>(vm, key, result, layerInputMethods);
             return name == u"Layer.drawingMethod"
-                ? makeLayerMethod<LayerDrawingMethod>(vm, key, result, layerDrawingMethods)
-                : makeLayerMethod<LayerTransferMethod>(vm, key, result, layerTransferMethods);
+                ? makeReceiverMethod<LayerDrawingMethod>(vm, key, result, layerDrawingMethods)
+                : makeReceiverMethod<LayerTransferMethod>(vm, key, result, layerTransferMethods);
         }
         if(name == u"Layer.pixelMethod") {
             if(count != 2) return TJS_E_BADPARAMCOUNT;
@@ -1551,34 +1558,8 @@ public:
             return TJS_S_OK;
         }
         if(name == u"Window.postInputNative") {
-            // WindowIntf converts the name and optional object before the
-            // Form validates the event and reads its fields. Do this on the
-            // current TJS stack, retaining original dispatch statuses and
-            // exceptions from getters (including suspendable/reentrant ones).
             if(count < 3) return TJS_E_BADPARAMCOUNT;
-            const ttstr event(*args[2]);
-            iTJSDispatch2* parameters = count >= 4 ? args[3]->AsObjectNoAddRef() : nullptr;
-            if(event != u"onKeyDown" && event != u"onKeyUp" && event != u"onKeyPress")
-                TJS_eTJSError(krkr::formatTvpMessage(u"TVPSpecifiedEventNameIsUnknown", &event, 1));
-            if(!parameters)
-                TJS_eTJSError(krkr::formatTvpMessage(u"TVPSpecifiedEventNeedsParameter", &event, 1));
-            auto field = [&](const tjs_char* key) -> tjs_uint32 {
-                tTJSVariant value;
-                if(TJS_FAILED(parameters->PropGet(0, key, nullptr, &value, parameters))) {
-                    const ttstr parts[] = { event, ttstr(key) };
-                    TJS_eTJSError(krkr::formatTvpMessage(u"TVPSpecifiedEventNeedsParameter2", parts, 2));
-                }
-                return static_cast<tjs_uint32>(static_cast<tjs_int>(value));
-            };
-            const auto key = field(u"key");
-            const auto shift = event == u"onKeyPress" ? 0u : field(u"shift");
-            tTJSVariant values[] = { *args[1], tTJSVariant(event),
-                tTJSVariant(static_cast<tjs_int64>(key)), tTJSVariant(static_cast<tjs_int64>(shift)) };
-            tTJSVariant* parametersOut[] = { &values[0], &values[1], &values[2], &values[3] };
-            std::unique_ptr<Reply> reply(dispatch_host(vm, name.c_str(), name.GetLen(), 4, parametersOut));
-            if(!reply) TJS_eTJSError(u"Host returned no response");
-            resolveReply(vm, *reply, result);
-            return TJS_S_OK;
+            return postWindowInput(vm, *args[1], count - 2, args + 2, result);
         }
         std::unique_ptr<Reply> reply(dispatch_host(vm, name.c_str(), name.GetLen(), count - 1, args + 1));
         if(!reply) TJS_eTJSError(u"Host returned no response");
@@ -2860,6 +2841,7 @@ API int krkr_native_messages_version() { return 4; }
 API int krkr_native_midi_version() { return 1; }
 API int krkr_window_input_version() { return 1; }
 API int krkr_window_registration_version() { return 1; }
+API int krkr_window_methods_version() { return 1; }
 API int krkr_font_metrics_version() { return 3; }
 API int krkr_layer_pixels_version() { return 1; }
 API int krkr_layer_drawing_version() { return 1; }

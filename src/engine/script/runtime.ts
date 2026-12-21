@@ -211,6 +211,8 @@ export interface ScriptRuntime extends HostContext, HostObjectLifetime {
   readonly nativeWindowInput?: boolean
   /** Window.add/remove own the original TJS closures on the native instance. */
   readonly nativeWindowRegistration?: boolean
+  /** Window actions and geometry methods receive the original TJS variants. */
+  readonly nativeWindowMethods?: boolean
   /** Version 2 adds selection and mapping to measurements. Version 3 adds native glyph rectangles. */
   readonly fontMethodVersion?: 0 | 1 | 2 | 3
   /** Native Layer pixel operations, including discarded reads. */

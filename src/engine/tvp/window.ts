@@ -1,4 +1,5 @@
 import { actionMethod, pointerActions } from './action.ts'
+import type { ScriptRuntime } from '../script/runtime.ts'
 
 // WindowIntf takes variant bool for these properties. Other numeric setters,
 // including focusable and fullScreen, convert through tjs_int.
@@ -10,8 +11,22 @@ const windowPairs: readonly (readonly [name: string, operation: string, constrai
   ['setMinSize', 'constraints', 'min'], ['setMaxSize', 'constraints', 'max'],
 ]
 
+const windowActions = [
+  ...pointerActions,
+  ['onResize', ''],
+  ['onActivate', ''],
+  ['onDeactivate', ''],
+  ['onPopupHide', ''],
+  ['onKeyDown', 'key,shift'],
+  ['onKeyUp', 'key,shift'],
+  ['onKeyPress', 'key'],
+  ['onFileDrop', 'files'],
+] as const
+
 /** Optional native argument policy is fixed by the loaded kernel at bootstrap. */
-export const windowClass = (nativeWindowInput = false, nativeRegistration = false): string => String.raw`
+export const windowClass = ({
+  nativeWindowInput, nativeWindowRegistration: nativeRegistration, nativeWindowMethods,
+}: Pick<ScriptRuntime, 'nativeWindowInput' | 'nativeWindowRegistration' | 'nativeWindowMethods'> = {}): string => String.raw`
 function __krkrWindowInvalidate(window,id,state) {
   try {
     ${nativeRegistration ? '' : 'state.closing=true;'}
@@ -120,7 +135,6 @@ class Window {
     state.userClosing=true;
     onCloseQuery(true);
   }
-  function bringToFront() { global.__host("Window.activate",global.__host("Window.state",this).id); }
   function beginMove() {
     var id=global.__host("Window.state",this).id,request=global.__host("TVP.array");
     try {
@@ -145,42 +159,39 @@ class Window {
     if(global.__host("Window.isMain",state.id)) invalidate window;
     else global.__host("Window.userHide",state.id);
   }
+  ${nativeWindowMethods ? '' : String.raw`
+  function bringToFront() { global.__host("Window.activate",global.__host("Window.state",this).id); }
   ${windowPairs.map(([name, operation, constraint]) => `function ${name}(args*) {
     var id=global.__host(args.count<2?"Window.missingArguments":"Window.state",this).id;
-    global.__host("Window.${operation}",id,${constraint ? JSON.stringify(constraint) + ',' : ''}int(args[0]),int(args[1]));
+    global.__host("Window.${operation}",id,${constraint ? JSON.stringify(constraint) + ',' : ''}int(&args[0]),int(&args[1]));
   }`).join('\n')}
   function update(args*) {
     var id=global.__host("Window.state",this).id;
     // Fixed 2.32 Intf tests the second argument's presence before converting
     // the first. Form.UpdateWindow itself ignores the resulting update type.
-    if(args.count>=2 && args[1]!==void)int(args[0]);
+    if(args.count>=2 && (&args[1])!==void)int(&args[0]);
     global.__host("Window.update",id);
   }
-  function hideMouseCursor() { global.__host("Window.set",global.__host("Window.state",this).id,"mouseCursorState",global.mcsTempHidden); }
+  function hideMouseCursor() { global.__host("Window.set",global.__host("Window.state",this).id,"mouseCursorState",1); }
   function setMaskRegion(threshold=void) { global.__host("Window.setMaskRegion",global.__host("Window.state",this).id,threshold===void?1:int(threshold)); }
   function removeMaskRegion() { global.__host("Window.removeMaskRegion",global.__host("Window.state",this).id); }
+  ${windowActions.map(([name, fields]) => actionMethod('Window', name, fields)).join('\n')}
+  `}
+  ${nativeWindowMethods && nativeWindowInput ? '' : String.raw`
   function postInputEvent(args*) {
     var id=global.__host(args.count?"Window.state":"Window.missingArguments",this).id;
-    ${nativeWindowInput ? 'global.__host("Window.postInputNative",id,args*);' : String.raw`
+    ${nativeWindowInput ? String.raw`
+    if(args.count>1)global.__host("Window.postInputNative",id,&args[0],&args[1]);
+    else global.__host("Window.postInputNative",id,&args[0]);` : String.raw`
     // Explicit compatibility for an older kernel without the native argument
     // reader. Bootstrap selects this branch from the actual kernel capability.
-    var name=args[0],params=args.count<2?null:args[1];
+    var name=&args[0],params=args.count<2?null:(&args[1]);
     if(name!="onKeyDown" && name!="onKeyUp" && name!="onKeyPress")throw new Exception("Unknown input event: "+name);
     if(params===null || params.key===void)throw new Exception("Input event requires key");
     global.__host("Window.postInput",id,string(name),name=="onKeyPress"?string(params.key):int(params.key),int(params.shift));
     `}
   }
-  ${([
-    ...pointerActions,
-    ['onResize', ''],
-    ['onActivate', ''],
-    ['onDeactivate', ''],
-    ['onPopupHide', ''],
-    ['onKeyDown', 'key,shift'],
-    ['onKeyUp', 'key,shift'],
-    ['onKeyPress', 'key'],
-    ['onFileDrop', 'files'],
-  ] as const).map(([name, fields]) => actionMethod('Window', name, fields)).join('\n')}
+  `}
   property focusedLayer {
     getter(){return global.__host("Input.get",0,"focusedLayer",global.__host("Window.state",this).id);}
     setter(layer){
@@ -233,4 +244,9 @@ ${nativeRegistration ? String.raw`
 Window.add=global.__host("Window.registrationMethod","add");
 Window.remove=global.__host("Window.registrationMethod","remove");
 ` : ''}
+${nativeWindowMethods ? [
+  ...windowActions.map(([name]) => name), ...windowPairs.map(([name]) => name),
+  'update', 'bringToFront', 'hideMouseCursor', 'setMaskRegion', 'removeMaskRegion',
+  ...(nativeWindowInput ? ['postInputEvent'] : []),
+].map(name => `Window.${name}=global.__host("Window.method","${name}");`).join('\n') : ''}
 `

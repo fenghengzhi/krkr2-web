@@ -31,8 +31,10 @@ export function actionMethod(kind: 'Window' | 'Layer' | 'Video', name: string, f
        if(args.count<${minimum})global.__host("Video.missingArguments");`
   // 2.32 checks for one onFocus argument but reads two fields. Leave the
   // optional direction void on a manual single-argument call.
+  // Old kernels still enter through a script argument array. Suppress
+  // getter dispatch when copying a property object into an event field.
   const declarations = minimum ? 'var ' + keys.map((key, index) =>
-    key + '=' + (index < minimum ? `args[${index}]` : `args.count>${index}?args[${index}]:void`)).join(',') + ';' : ''
+    key + '=' + (index < minimum ? `&args[${index}]` : `args.count>${index}?(&args[${index}]):void`)).join(',') + ';' : ''
   const members = keys.map(key => ',' + JSON.stringify(key) + ',' + key).join('')
   const action = `global.__host("${kind === 'Layer' ? 'Layer' : 'Window'}.action",${kind === 'Window' ? 'this' : 'owner'},
     global.__host("TVP.record","type","${name}","target",this${members}))`

@@ -7,6 +7,53 @@ static void nativeBindingRequest(Vm* vm, const tjs_char* operation, int count,
     resolveReply(vm, *reply, result);
 }
 
+template <class Form>
+struct InputMethodPolicy {
+    const tjs_char* name;
+    Form form;
+    tjs_int required;
+    const tjs_char* fields[6] = {}; // Up to five fields and a null terminator.
+};
+
+// Both Window and Layer copy pointer arguments into the same event fields.
+// Their keyboard signatures and the owners receiving action() differ.
+template <class Form>
+constexpr InputMethodPolicy<Form> pointerMethods[] = {
+    {u"onClick", Form::Action, 2, {u"x", u"y"}},
+    {u"onDoubleClick", Form::Action, 2, {u"x", u"y"}},
+    {u"onMouseDown", Form::Action, 4, {u"x", u"y", u"button", u"shift"}},
+    {u"onMouseUp", Form::Action, 4, {u"x", u"y", u"button", u"shift"}},
+    {u"onMouseMove", Form::Action, 3, {u"x", u"y", u"shift"}},
+    {u"onMouseEnter", Form::Action, 0},
+    {u"onMouseLeave", Form::Action, 0},
+    {u"onMouseWheel", Form::Action, 4, {u"shift", u"delta", u"x", u"y"}},
+    // Web touch events allow omitted fields.
+    {u"onTouchDown", Form::Action, 0, {u"x", u"y", u"cx", u"cy", u"id"}},
+    {u"onTouchMove", Form::Action, 0, {u"x", u"y", u"cx", u"cy", u"id"}},
+    {u"onTouchUp", Form::Action, 0, {u"x", u"y", u"cx", u"cy", u"id"}},
+};
+
+template <class Method, class Policies>
+static tjs_error makeReceiverMethod(Vm* vm, const ttstr& name, tTJSVariant* result, const Policies& policies) {
+    for(const auto& policy : policies) {
+        if(name != policy.name) continue;
+        if(result) {
+            krkr::NativeOwner<Method> method(new Method(vm, policy));
+            *result = tTJSVariant(method.get());
+        }
+        return TJS_S_OK;
+    }
+    return TJS_E_MEMBERNOTFOUND;
+}
+
+template <class Method, class Form, std::size_t N>
+static tjs_error makeInputMethod(Vm* vm, const ttstr& name, tTJSVariant* result,
+                                 const InputMethodPolicy<Form> (&policies)[N]) {
+    const auto status = makeReceiverMethod<Method>(vm, name, result, policies);
+    return status == TJS_E_MEMBERNOTFOUND
+        ? makeReceiverMethod<Method>(vm, name, result, pointerMethods<Form>) : status;
+}
+
 static tjs_error invokeActionFields(const tTJSVariant& action, iTJSDispatch2* receiver,
     const tjs_char* kind, const ttstr& member, tTJSVariant* result,
     const tjs_char* const* fields, tjs_int required, tjs_int count, tTJSVariant** arguments) {

@@ -2,6 +2,17 @@ import { test, expect, type Locator, type Page } from '@playwright/test'
 
 let launchSequence = 0
 
+/** Milliseconds on the Playwright worker clock. The page sample belongs
+ * somewhere inside the recorded round trip, not necessarily its midpoint. */
+export interface WindowStartupTiming {
+  sample?: { before: number; page: number; after: number }
+  filesSent?: number
+  markerWait?: number
+  markerFound?: number
+  controlsReady?: number
+  failed?: number
+}
+
 /** Use the media probe's page clock. A marker in the final log alone
  * cannot show whether it arrived before the startup assertion expired. */
 export async function observeWindowAttentionStartup(page: Page) {
@@ -30,6 +41,7 @@ export async function launchWindowAttention(
   source: string,
   extraFiles: { name: string; mimeType: string; buffer: Buffer }[] = [],
   reusePage = false,
+  timing?: WindowStartupTiming,
 ) {
   const errors: string[] = [],
     marker = `window-attention-ready-${++launchSequence}`
@@ -57,9 +69,22 @@ export async function launchWindowAttention(
     ...extraFiles,
   ]
   const open = async () => {
-    await page.locator('#files').setInputFiles(files)
-    await expect(page.getByText(marker, { exact: true })).toBeVisible()
-    await expect(page.locator('#evaluate')).toBeEnabled()
+    try {
+      if (timing) {
+        const before = performance.now(), sample = await page.evaluate(() => performance.now())
+        timing.sample = { before, page: sample, after: performance.now() }
+        timing.filesSent = performance.now()
+      }
+      await page.locator('#files').setInputFiles(files)
+      if (timing) timing.markerWait = performance.now()
+      await expect(page.getByText(marker, { exact: true })).toBeVisible()
+      if (timing) timing.markerFound = performance.now()
+      await expect(page.locator('#evaluate')).toBeEnabled()
+      if (timing) timing.controlsReady = performance.now()
+    } catch (error) {
+      if (timing) timing.failed = performance.now()
+      throw error
+    }
   }
   await open()
   const surface = (caption: string) =>

@@ -1,3 +1,14 @@
+// Stock WindowIntf.cpp 848-1061. Window callbacks have fewer keyboard
+// arguments than their Layer counterparts. onCloseQuery bypasses action.
+const windowFields = [
+  ['onResize'], ['onActivate'], ['onDeactivate'], ['onPopupHide'], ['onMouseEnter'], ['onMouseLeave'],
+  ['onClick', 'x', 'y'], ['onDoubleClick', 'x', 'y'], ['onMouseMove', 'x', 'y', 'shift'],
+  ['onMouseDown', 'x', 'y', 'button', 'shift'], ['onMouseUp', 'x', 'y', 'button', 'shift'],
+  ['onMouseWheel', 'shift', 'delta', 'x', 'y'], ['onKeyDown', 'key', 'shift'],
+  ['onKeyUp', 'key', 'shift'], ['onKeyPress', 'key'], ['onFileDrop', 'files'],
+] as const
+const pairedMethods = ['setSize', 'setInnerSize', 'setPos', 'setLayerPos', 'setZoom', 'setMinSize', 'setMaxSize']
+
 /** Fixed 2.32stable WindowIntf.cpp 1080/1342/1462/1482 and
  * WindowImpl.cpp 1677: these four setters take variant bool. Focusable and
  * fullscreen explicitly convert through tjs_int at 1282/1597 instead.
@@ -11,6 +22,12 @@ export const windowOptionCases = [
   { id: 'window-options-count', expected: Array(10).fill('count').join(',') },
   { id: 'window-options-receiver', expected: Array(15).fill('receiver').join(',') },
   { id: 'window-options-bound', expected: '320,180,385,193,1,1,0,1' },
+  { id: 'window-options-action-fields', expected: [...windowFields.map(() => 1), windowFields.length, windowFields.length, 0].join(',') },
+  { id: 'window-options-action-receiver', expected: [...windowFields.map(() => 'receiver'), 0, 0, 0].join(',') },
+  { id: 'window-options-action-values', expected: '1,1,1,1,1,1,1,1,1,3,3,0' },
+  { id: 'window-options-raw-geometry', expected: [...Array(15).fill('convert'), 0].join(',') },
+  { id: 'window-options-raw-update', expected: '1,1,1,convert,0' },
+  { id: 'window-options-raw-post', expected: 'unknown,key,object,0' },
   { id: 'menu-options-values', expected: '1,1,1,1|0,0,0,0|1,1,1,1|0,0,0,0|4|1,1,1,1|0' },
   { id: 'menu-options-radio', expected: '3,3|1,0|0,1|0,1|1,0' },
 ] as const
@@ -18,6 +35,70 @@ export const windowOptionCases = [
 export const windowOptionSource = String.raw`
 var windowOptionReads=0;
 class WindowOptionItem {function WindowOptionItem(){}}
+property windowOptionToken {getter(){
+ global.windowOptionReads++;
+ throw new Exception("unexpected event parameter read");
+}}
+class WindowFieldReceiver extends Window {
+ var lookups=0,delivered=0;
+ function WindowFieldReceiver(){super.Window();}
+ property action {getter(){lookups++;return receive incontextof this;}}
+ function receive(e){delivered++;return e;}
+}
+function windowFieldObserve(id,w){
+ var target=new WindowFieldReceiver(),rows=[],wrong=%[],ev,failed=false,primary;
+ System.assignMessage("TJSNativeClassCrash","receiver");
+ global.windowOptionReads=target.lookups=target.delivered=0;
+ try{
+  if(id=="window-options-action-fields"){
+   ${windowFields.map(([name, ...keys]) => {
+     const values = [...keys.map(() => '&global.windowOptionToken'), '&global.windowOptionToken']
+     const same = keys.map(key => ` && (&ev.${key})===(&global.windowOptionToken)`).join('')
+     return `ev=(w.${name} incontextof target)(${values.join(',')});
+      rows.add(int(ev.type=="${name}" && ev.target===target${same}));`
+   }).join('\n')}
+  }else if(id=="window-options-action-receiver"){
+   var names=${JSON.stringify(windowFields.map(([name]) => name))};
+   for(var i=0;i<names.count;i++){
+    try{(target[names[i]] incontextof wrong)();rows.add("miss");}catch(e){rows.add(e.message);}
+   }
+  }else{
+   var wheel=target.onMouseWheel(9,-120,void,&global.windowOptionToken),
+       press=target.onKeyPress(&global.windowOptionToken,42),list=["scene.ks"],
+       drop=target.onFileDrop(list);
+   rows=[int(wheel.shift==9),int(wheel.delta==-120),int(wheel.x===void),
+    int((&wheel.y)===(&global.windowOptionToken)),int((&press.key)===(&global.windowOptionToken)),
+    int(press.type=="onKeyPress"),int(drop.files===list),int(drop.target===target),int(drop.files[0]=="scene.ks")];
+  }
+  rows.add(target.lookups);rows.add(target.delivered);rows.add(global.windowOptionReads);
+ }catch(e){failed=true;primary=e;}
+ invalidate target;
+ if(failed)throw primary;
+ return rows.join(",");
+}
+function windowRawObserve(id,w){
+ var rows=[];
+ global.windowOptionReads=0;
+ System.assignMessage("TJSVariantConvertError","convert");
+ System.assignMessage("TJSVariantConvertErrorToObject","object");
+ System.assignMessage("TVPSpecifiedEventNameIsUnknown","unknown");
+ System.assignMessage("TVPSpecifiedEventNeedsParameter2","key");
+ if(id=="window-options-raw-geometry"){
+  ${pairedMethods.flatMap(name => ['&global.windowOptionToken,2', '2,&global.windowOptionToken'].map(args =>
+    `try{w.${name}(${args});rows.add("miss");}catch(e){rows.add(e.message);}`)).join('\n')}
+  try{w.setMaskRegion(&global.windowOptionToken);rows.add("miss");}catch(e){rows.add(e.message);}
+ }else if(id=="window-options-raw-update"){
+  rows.add(int(w.update(&global.windowOptionToken)===void));
+  rows.add(int(w.update(&global.windowOptionToken,void)===void));
+  rows.add(int(w.update(0,&global.windowOptionToken)===void));
+  try{w.update(&global.windowOptionToken,0);rows.add("miss");}catch(e){rows.add(e.message);}
+ }else{
+  try{w.postInputEvent(&global.windowOptionToken,%[]);rows.add("miss");}catch(e){rows.add(e.message);}
+  try{w.postInputEvent("onKeyDown",&global.windowOptionToken);rows.add("miss");}catch(e){rows.add(e.message);}
+  try{w.postInputEvent("invalid",42);rows.add("miss");}catch(e){rows.add(e.message);}
+ }
+ rows.add(global.windowOptionReads);return rows.join(",");
+}
 function windowOptionOnce(){global.windowOptionReads++;return 0.5;}
 function windowOptionAssign(w,value){
  w.visible=value;w.innerSunken=value;w.showScrollBars=value;w.stayOnTop=value;
@@ -28,7 +109,9 @@ function menuOptionState(m){return [m.checked,m.enabled,m.radio,m.visible].join(
 function windowOptionObserve(id){
  var w=new Window(),rows=[],result,failed=false,primary;
  try{
-  if(id=="window-options-values"){
+  if(id.indexOf("window-options-action-")==0)result=windowFieldObserve(id,w);
+  else if(id.indexOf("window-options-raw-")==0)result=windowRawObserve(id,w);
+  else if(id=="window-options-values"){
    var values=[0.5,"0.5",%[]];
    for(var i=0;i<values.count;i++){windowOptionAssign(w,values[i]);rows.add(windowOptionState(w));}
    result=rows.join("|");

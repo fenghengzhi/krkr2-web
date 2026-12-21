@@ -1351,8 +1351,7 @@ export class EngineSession {
       await installBinding(eventClasses, 'krkr2-web/events.tjs')
       await installBinding(kagClass, 'krkr2-web/kag.tjs')
       await installBinding(menuClass, 'krkr2-web/menus.tjs')
-      await installBinding(windowClass(this.runtime.nativeWindowInput === true,
-        this.runtime.nativeWindowRegistration === true), 'krkr2-web/window.tjs')
+      await installBinding(windowClass(this.runtime), 'krkr2-web/window.tjs')
       await installBinding(drawDeviceClass, 'krkr2-web/draw-device.tjs')
       await installBinding(inputBridge, 'krkr2-web/input.tjs')
       await installBinding(checkpointBridge, 'krkr2-web/checkpoints.tjs')
@@ -3498,8 +3497,11 @@ export class EngineSession {
       })
       .finally(() => this.postedInputPending--)
   }
-  private async postWindowInput(window: WindowRecord, name: string, code: number, shift: number): Promise<void> {
-    if (this.registeredWindow(window.id) !== window) return
+  private async postWindowInput(id: number, name: string, code: number, shift: number): Promise<void> {
+    // Reading key or shift can run game code and retire the target. Never
+    // redirect the queued key to whichever Window became active meanwhile.
+    const window = this.registeredWindow(id)
+    if (!window) return
     const record = this.windowMouseKeys(window)
     if (name === 'onKeyPress') {
       const byte = code & 255
@@ -5927,7 +5929,7 @@ export class EngineSession {
         break
       }
       case 'Window.postInputNative':
-        await this.postWindowInput(this.windows!.get(number(0)), text(1), number(2), number(3))
+        await this.postWindowInput(number(0), text(1), number(2), number(3))
         break
       case 'Window.postInput': {
         const window = this.windows!.get(number(0)),

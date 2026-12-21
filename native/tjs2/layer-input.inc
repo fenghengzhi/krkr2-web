@@ -6,12 +6,7 @@ enum class LayerInputForm {
     Release, ReleaseTouch, Action, Choice, KeyDown, KeyUp, KeyPress
 };
 
-struct LayerInputPolicy {
-    const tjs_char* name;
-    LayerInputForm form;
-    tjs_int required;
-    const tjs_char* fields[6] = {}; // Up to five fields and a null terminator.
-};
+using LayerInputPolicy = InputMethodPolicy<LayerInputForm>;
 
 constexpr LayerInputPolicy layerInputMethods[] = {
     {u"getLayerAt", LayerInputForm::Hit, 2},
@@ -25,18 +20,7 @@ constexpr LayerInputPolicy layerInputMethods[] = {
     {u"removeMode", LayerInputForm::Unmodal, 0},
     {u"releaseCapture", LayerInputForm::Release, 0},
     {u"releaseTouchCapture", LayerInputForm::ReleaseTouch, 0},
-    {u"onClick", LayerInputForm::Action, 2, {u"x", u"y"}},
-    {u"onDoubleClick", LayerInputForm::Action, 2, {u"x", u"y"}},
-    {u"onMouseDown", LayerInputForm::Action, 4, {u"x", u"y", u"button", u"shift"}},
-    {u"onMouseUp", LayerInputForm::Action, 4, {u"x", u"y", u"button", u"shift"}},
-    {u"onMouseMove", LayerInputForm::Action, 3, {u"x", u"y", u"shift"}},
-    {u"onMouseEnter", LayerInputForm::Action, 0},
-    {u"onMouseLeave", LayerInputForm::Action, 0},
-    {u"onMouseWheel", LayerInputForm::Action, 4, {u"shift", u"delta", u"x", u"y"}},
-    // Web touch events and the second onFocus field may be omitted.
-    {u"onTouchDown", LayerInputForm::Action, 0, {u"x", u"y", u"cx", u"cy", u"id"}},
-    {u"onTouchMove", LayerInputForm::Action, 0, {u"x", u"y", u"cx", u"cy", u"id"}},
-    {u"onTouchUp", LayerInputForm::Action, 0, {u"x", u"y", u"cx", u"cy", u"id"}},
+    // Unlike the original unchecked read, leave a missing direction void.
     {u"onFocus", LayerInputForm::Action, 1, {u"blurred", u"direction"}},
     {u"onBlur", LayerInputForm::Action, 1, {u"focused"}},
     {u"onNodeEnabled", LayerInputForm::Action, 0},

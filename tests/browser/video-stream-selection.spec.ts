@@ -5,7 +5,7 @@ import { createHash } from 'node:crypto'
 import { gzipSync } from 'node:zlib'
 import { test, expect, observeVideoFrames } from '../helpers/video-presentation-browser.ts'
 import { evaluate } from '../helpers/browser-expression.ts'
-import { launchWindowAttention, observeWindowAttentionStartup } from '../helpers/web-window-attention.ts'
+import { launchWindowAttention, observeWindowAttentionStartup, type WindowStartupTiming } from '../helpers/web-window-attention.ts'
 import { installVideoAudioProbe, observeVideoAudio, observeVideoMedia } from '../helpers/video-audio-probe.ts'
 import { checkVideoRefreshCleanup, installVideoSeekRegistrations, observeVideoSeekRegistrations, pendingVideoRequests } from '../helpers/video-seek-registration.ts'
 import { installHandoffReadbacks } from '../helpers/video-handoff-capture.ts'
@@ -24,7 +24,7 @@ for (const container of ['multitrack', 'interleaved', 'timed-text-fragments']) f
     await observeVideoFrames(page)
     await page.goto(`/?backend=${backend}`)
     test.skip(backend === 'jspi' && !(await page.evaluate(() => 'Suspending' in WebAssembly)), 'JSPI unavailable')
-    const startup = await observeWindowAttentionStartup(page)
+    const startup = await observeWindowAttentionStartup(page), timing: WindowStartupTiming = {}
     try {
       game = await launchWindowAttention(page, backend, binary, `
 var win=new Window();win.caption="video-streams";win.setInnerSize(256,64);win.visible=true;
@@ -41,7 +41,7 @@ var ref1=new VideoOverlay(win);ref1.mode=vomLayer;ref1.layer1=r1;ref1.open("ref1
         { name: 'tracks.mp4', mimeType: 'video/mp4', buffer: readFileSync(resolve(`out/verification/video-tracks/${stem}.mp4`)) },
         ...[0, 1].map((index) => ({ name: `ref${index}.mp4`, mimeType: 'video/mp4',
           buffer: readFileSync(resolve(`out/verification/video-tracks/${stem}-reference-${index}.mp4`)) })),
-      ], true)
+      ], true, timing)
       await expect(page.locator('video[data-video-id]')).toHaveCount(3)
       const capture = async (stream: number) => {
         const canvas = game!.surface('video-streams').locator('canvas[data-window-id]'),
@@ -164,6 +164,24 @@ movie.originalWidth,movie.originalHeight,movie.numberOfVideoStream,movie.layer1=
       await expect(page.locator('#logs .error')).toHaveCount(0)
     } catch (error) {
       failures.push(error)
+      if (!game) {
+        // A later decoder rollback can outlast the failed marker assertion.
+        // Save both clocks and the first observable state before waiting for it.
+        let observed: unknown
+        try {
+          observed = await startup.evaluate(({ start }) => ({
+            ...start, at: performance.now(), status: document.querySelector('#status')?.textContent,
+            videos: Array.from(document.querySelectorAll('video'), video => ({
+              id: video.dataset.videoId, position: video.currentTime, state: video.readyState,
+              paused: video.paused, seeking: video.seeking, presented: video.dataset.presentedTime,
+              frames: video.dataset.presentedFrames, parked: !!video.closest('.video-parking'),
+            })),
+          }))
+        } catch (diagnostic) { failures.push(diagnostic) }
+        try { await info.attach('video-selection-startup-failure', {
+          body: JSON.stringify({ timing, observed }), contentType: 'application/json',
+        }) } catch (diagnostic) { failures.push(diagnostic) }
+      }
       try {
         const staged = page.locator('.video-parking video:not([data-video-id])')
         // A staged decoder can become the active one between two locator
@@ -211,7 +229,7 @@ movie.originalWidth,movie.originalHeight,movie.numberOfVideoStream,movie.layer1=
     }
     try { await info.attach('video-stream-selection', { contentType: 'application/json', body: JSON.stringify({
       startup: await startup.evaluate(({ start, observer }) => { observer.disconnect(); return start }),
-      backend, binary, container, mode, readings, media: await observeVideoMedia(page),
+      timing, backend, binary, container, mode, readings, media: await observeVideoMedia(page),
       seekRegistrations: await observeVideoSeekRegistrations(page), logs: await page.locator('#logs').innerText(),
     }) }) } catch (error) { failures.push(error) }
     try { await startup.dispose() } catch (error) { failures.push(error) }

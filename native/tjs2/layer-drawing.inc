@@ -154,16 +154,3 @@ public:
         return TJS_S_OK;
     }
 };
-
-template <class Method, class Policies>
-static tjs_error makeLayerMethod(Vm* vm, const ttstr& name, tTJSVariant* result, const Policies& policies) {
-    for(const auto& policy : policies) {
-        if(name != policy.name) continue;
-        if(result) {
-            krkr::NativeOwner<Method> method(new Method(vm, policy));
-            *result = tTJSVariant(method.get());
-        }
-        return TJS_S_OK;
-    }
-    return TJS_E_MEMBERNOTFOUND;
-}

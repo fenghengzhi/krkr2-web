@@ -1,7 +1,9 @@
 import { expect, test } from '@playwright/test'
 import type { WindowSurfaceReply } from '../../src/protocol/surfaces.ts'
 import { pointerPixel } from '../helpers/pointer-pixel.ts'
+import { canvasPixels } from '../helpers/canvas-pixels.ts'
 import { launchWindowAttention } from '../helpers/web-window-attention.ts'
+import { ticketFiles, ticketOffice } from '../helpers/window-ticket.ts'
 
 type Picture = Extract<WindowSurfaceReply, { type: 'pictureResult' }>
 type Observation = Picture & {
@@ -81,5 +83,50 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
     } finally {
       try { await info.attach('window-update-pictures', { body: JSON.stringify(await records()), contentType: 'application/json' }) }
       finally { await game.stop() }
+    }
+  })
+
+for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
+  test(`${backend}/${binary ? 'bytecode' : 'source'}: a ticket passes between Windows and survives a new page`, async ({ page }, info) => {
+    test.setTimeout(90000)
+    const game = await launchWindowAttention(page, backend, binary, ticketOffice,
+      Object.entries(ticketFiles).map(([name, body]) => ({ name, mimeType: 'text/plain', buffer: Buffer.from(body) })))
+    const office = game.surface('Tickets').locator('canvas[data-window-id]')
+    const schedule = game.surface('Departures').locator('canvas[data-window-id]')
+    const coast = !binary, blue = [38, 111, 165, 255], green = [38, 118, 78, 255]
+    const board = async (canvas: typeof office, left: number[], right = left) => {
+      await expect.poll(async () => {
+        const { width, height, rgba } = await canvasPixels(canvas)
+        if (width !== 160 || height !== 80) return { width, height }
+        const mismatch = rgba.findIndex((v, i) => v !== (i % (width * 4) < 80 * 4 ? left : right)[i % 4])
+        return mismatch === -1 ? null : { mismatch, channel: rgba[mismatch] }
+      }, { timeout: 10000 }).toBeNull()
+    }
+    for (const restore of [false, true]) {
+      if (restore) await game.reopen()
+      try {
+        await board(office, blue, green)
+        if (restore) {
+          await expect(page.getByText('ticket-resume:1', { exact: true })).toBeVisible()
+          await expect(page.getByText(/^ticket-saved:/)).toHaveCount(0)
+        } else {
+          await board(schedule, [24, 32, 49, 255])
+          const choose = await pointerPixel(office, coast ? 40 : 120, 40)
+          await page.mouse.click(choose.x, choose.y)
+          await expect(page.getByText(`ticket-saved:${coast ? 65 : 66}:PRSCK:0`, { exact: true })).toBeVisible()
+          await expect(page.locator('#save-status')).toContainText(`${binary ? 2 : 1} 个存档文件，已保存`)
+        }
+        await board(schedule, [211, 146, 48, 255])
+        const confirm = await pointerPixel(schedule, 64, 40)
+        await page.mouse.click(confirm.x, confirm.y)
+        await expect(page.getByText(`ticket-return:${coast ? 'COAST' : 'HILL'}:0`, { exact: true })).toBeVisible()
+        await board(schedule, coast ? blue : green)
+        await board(office, blue, green)
+        await expect(page.locator('#logs .error')).toHaveCount(0)
+      } finally {
+        try { await info.attach(restore ? 'departures-reopen' : 'departures-first', {
+          body: await page.locator('#logs').innerText(), contentType: 'text/plain',
+        }) } finally { await game.stop() }
+      }
     }
   })

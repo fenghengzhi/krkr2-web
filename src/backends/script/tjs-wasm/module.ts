@@ -96,6 +96,7 @@ export interface WasmManifest {
     nativeWindowInput?: number
     /** Instance-owned Window.add/remove closure list. */
     nativeWindowRegistration?: number
+    nativeWindowMethods?: number
     /** Font measurement methods do no conversion or measurement without a result destination. */
     nativeFontMetrics?: number
     /** Native receiver, argument count and result checks for Layer pixels. */

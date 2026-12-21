@@ -1,5 +1,7 @@
 # 当前实现范围
 
+第 367 批通过原生入口处理窗口动作、几何参数、刷新和按键投递。读取按键时关闭目标会丢弃该次投递。待托管验证。[367 兼容范围](../decisions/367-window-actions-and-posted-choices.md)
+
 第 366 批让原生图层转场按原版顺序读取参数并保留时钟绑定。旧内核也改用原始参数。待托管验证。[366 兼容范围](../decisions/366-layer-transition-arguments-and-postcards.md)
 
 第 365 批将 30 个原版图层入口和 4 个触摸入口接入原生 TJS 方法，事件保留原始属性参数。旧内核继续使用脚本包装。待托管验证。[365 兼容范围](../decisions/365-layer-input-and-route-actions.md)
