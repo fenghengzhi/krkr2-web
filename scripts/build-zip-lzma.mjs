@@ -13,16 +13,29 @@ const root = resolve(dirname(fileURLToPath(import.meta.url)), '..'),
   source = JSON.parse(readFileSync(resolve(root, 'native/zip-lzma/source.json'), 'utf8')),
   hash = bytes => createHash('sha256').update(bytes).digest('hex')
 mkdirSync(build, { recursive: true }); mkdirSync(output, { recursive: true })
-for (const [name, expected] of Object.entries(source.files)) {
-  const response = await fetch(source.base + name, { signal: AbortSignal.timeout(90000) })
-  if (!response.ok) throw new Error('Could not download LZMA source ' + name + ': ' + response.status)
-  const bytes = new Uint8Array(await response.arrayBuffer())
-  if (hash(bytes) !== expected) throw new Error('Pinned LZMA source hash mismatch: ' + name)
+const names = Object.keys(source.files)
+async function fetchSource(name) {
+  let bytes
+  for (let attempt = 1; attempt <= 3; attempt++) {
+    try {
+      const response = await fetch(source.base + name, { signal: AbortSignal.timeout(30000) })
+      if (!response.ok) throw new Error('Could not download LZMA source ' + name + ': ' + response.status)
+      bytes = new Uint8Array(await response.arrayBuffer())
+      break
+    } catch (error) {
+      if (attempt === 3) throw error
+      await new Promise(resolve => setTimeout(resolve, 1000 * attempt))
+    }
+  }
+  if (hash(bytes) !== source.files[name]) throw new Error('Pinned LZMA source hash mismatch: ' + name)
   writeFileSync(resolve(build, name), bytes)
 }
+for (let i = 0; i < names.length; i += 4) await Promise.all(names.slice(i, i + 4).map(fetchSource))
+// decoder.c includes XzDec.c with per-member dictionary and integrity limits.
+const sources = names.filter(name => name.endsWith('.c') && name !== 'XzDec.c').map(name => resolve(build, name))
 const modulePath = resolve(output, 'zip-lzma.mjs'),
-  args = [resolve(root, 'native/zip-lzma/decoder.c'), resolve(build, 'LzmaDec.c'),
-    '-I' + build, '-std=c11', '-O2', '-flto', '--no-entry',
+  args = [resolve(root, 'native/zip-lzma/decoder.c'), ...sources,
+    '-I' + build, '-DZ7_ST', '-std=c11', '-O2', '-flto', '--no-entry',
     '-sMODULARIZE=1', '-sEXPORT_ES6=1', '-sEXPORT_NAME=createZipLzma', '-sSINGLE_FILE=1', '-sSINGLE_FILE_BINARY_ENCODE=0',
     '-sENVIRONMENT=web,worker,node', '-sFILESYSTEM=0', '-sMALLOC=emmalloc', '-sABORTING_MALLOC=0',
     '-sSTACK_SIZE=131072', '-sINITIAL_MEMORY=2097152', '-sALLOW_MEMORY_GROWTH=1', '-sMAXIMUM_MEMORY=67108864',
@@ -34,4 +47,5 @@ if (result.status !== 0) throw new Error('ZIP LZMA build failed (' + result.stat
 writeFileSync(resolve(output, 'source.json'), JSON.stringify({ ...source,
   moduleSha256: hash(readFileSync(modulePath)), wrapperSha256: hash(readFileSync(resolve(root, 'native/zip-lzma/decoder.c'))),
   licenseSha256: hash(readFileSync(resolve(root, 'public/licenses/zip-lzma/LICENSE.txt'))),
-  inputPageBytes: 65536, outputPageBytes: 65536, maxDictionaryBytes: 33554432, maxMemoryBytes: 67108864 }, null, 2))
+  zipMethods: [14, 95], inputPageBytes: 65536, outputPageBytes: 65536,
+  maxDictionaryBytes: 33554432, maxMemoryBytes: 67108864 }, null, 2))

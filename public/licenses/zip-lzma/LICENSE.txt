@@ -1,7 +1,7 @@
-7-Zip LZMA decoder, release 24.09
+7-Zip LZMA and XZ decoders, release 24.09
 https://github.com/ip7z/7zip/tree/24.09/C
 
-The five upstream source files used by this build carry these notices:
+The original LZMA decoder and common headers carry these notices:
 
 LzmaDec.c -- LZMA Decoder
 2023-04-07 : Igor Pavlov : Public domain
@@ -18,7 +18,12 @@ Precomp.h -- precompilation file
 Compiler.h : Compiler specific defines and pragmas
 2024-01-22 : Igor Pavlov : Public domain
 
-Only this public-domain C decoder and its listed headers are used. The
-project-authored wrapper reads ordinary ZIP method 14 streams. The fixed
-upstream hashes are in native/zip-lzma/source.json and the generated build
-manifest; no external codec is fetched while playing a game.
+Additional public-domain C files by Igor Pavlov provide XZ stream decoding,
+LZMA2, branch and delta filters, memory allocation and integrity checks.
+These include Xz, XzDec, XzCrc64, XzCrc64Opt, Lzma2Dec, Bra, Bra86, Delta,
+Alloc, CpuArch, RotateDefs, 7zCrc, 7zCrcOpt and Sha256. The upstream SHA-256
+implementation is based on public domain code from Wei Dai's Crypto++ library.
+
+The project wrapper reads ordinary ZIP methods 14 and 95. The complete
+upstream file list and fixed hashes are in native/zip-lzma/source.json and
+the generated build manifest. No codec is fetched while playing a game.

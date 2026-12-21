@@ -6,6 +6,8 @@
 
 当前已跑通真实 TJS 脚本、异步资源读取、XP3/ZIP、图层/像素、浏览器文字、KAGParser、输入/焦点/模态、计时调度、菜单、Wave/MIDI 声音和 MP4 视频。图形部分包含 26 种像素运算、子树透明度、三种内置转场、截图/缩放/仿射、BMP/PNG/TLG 存档与图像缓存；原有 KAG 已跑通对话/选择、历史记录、转场、缩略图保存和刷新读档。**完整图形与系统 API、流式媒体、旧视频编码及商业游戏兼容仍未完成。** 详细行为与限制见 [当前兼容范围](docs/compatibility/current.md)。
 
+第 355 批增加对 ZIP 和 ZIPX 内 XZ 压缩成员的读取，可用于游戏发行包和桌面书签。待托管验证。[355 XZ 游戏与读档](docs/decisions/355-xz-game-releases-and-bookmarks.md)
+
 第 354 批让逐字对白的下划线和删除线跟随实际字距，包括粗体、斜排和放大采样。待托管验证。[354 字距与装饰线](docs/decisions/354-dialogue-pen-and-decoration-width.md)
 
 第 353 批修正短循环配乐的采样位置，减少暂停和变速时剧情标签提前或延后触发的情况。待托管验证。[353 配乐循环与菜单操作](docs/decisions/353-wave-device-frames-and-menu-input.md)
@@ -538,7 +540,7 @@ CUE 光盘如果把配乐和影片分开保存，请连同 CUE 一起导入所�
 
 构建脚本在本机还会尝试探测 `../toolchains/krkr2/` 下的工具链。其他机器应显式配置上述环境变量。TJS2、fmt、Oniguruma 与必要的 Boost 头文件已随项目固定保存；构建不依赖相邻的 kirikiroid2-web 仓库，也不要求安装 vcpkg。
 
-完整构建将 TJS、FreeType、PNG/zlib、JPEG、旧影片转换器及 ZIP 解码器的资源和哈希清单写入 `.generated/`。其中 BZIP2、LZMA 和 Zstandard 解码器分别位于 `zip-bzip2/`、`zip-lzma/` 和 `zip-zstd/`。首次构建从固定来源获取依赖，许可证随应用发布。托管工作流让专项验收和播放器使用同一组编译产物。[构建与验证](docs/testing.md)
+完整构建将 TJS、FreeType、PNG/zlib、JPEG、旧影片转换器及 ZIP 解码器的资源和哈希清单写入 `.generated/`。其中 BZIP2、LZMA 与 XZ、Zstandard 解码器分别位于 `zip-bzip2/`、`zip-lzma/` 和 `zip-zstd/`。首次构建从固定来源获取依赖，许可证随应用发布。托管工作流让专项验收和播放器使用同一组编译产物。[构建与验证](docs/testing.md)
 
 ```sh
 npm run build:wasm -- asyncify  # 仅构建一种变体

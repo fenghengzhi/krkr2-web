@@ -3,7 +3,7 @@ import { checkedCrc32 } from '../binary/crc32.ts'
 import { inflateDeflate64 } from './deflate64.ts'
 import { inflateLegacyZip } from './legacy.ts'
 import { inflateBzip2 } from './bzip2.ts'
-import { inflateZipLzma } from './lzma.ts'
+import { inflateZipLzma, inflateZipXz } from './lzma.ts'
 import { inflateZipZstd } from './zstd.ts'
 import { type DeflateRange, DeflateRangePool, type DeflateRangeReader } from '../binary/deflate-ranges.ts'
 import { MAX_RESOURCE_BYTES } from '../../engine/ports/storage.ts'
@@ -54,6 +54,7 @@ function memberDecoder(entry: Entry): DeflateRange['decode'] {
     case 14: return (source, offset, length, check) => inflateZipLzma(source, offset, length, check, entry.size, !!(entry.flags & 2))
     case 20: // Legacy Zstandard method number.
     case 93: return inflateZipZstd
+    case 95: return (source, offset, length, check) => inflateZipXz(source, offset, length, check, entry.size)
     default: return undefined
   }
 }

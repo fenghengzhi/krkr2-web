@@ -11,7 +11,7 @@ import { nativeSdkSaveFiles } from '../helpers/native-saves.ts'
 import { centralRecords } from '../helpers/zip-fixtures.ts'
 import { splitZipFixture } from '../helpers/split-zip.ts'
 
-for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true]) for (const container of ['zip', 'sfx', 'deflate64', 'bzip2', 'lzma', 'zstd', 'pkzip', 'siblings'] as const)
+for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true]) for (const container of ['zip', 'sfx', 'deflate64', 'bzip2', 'lzma', 'xz', 'zstd', 'pkzip', 'siblings'] as const)
   test(`${backend}/${binary ? 'bytecode' : 'source'}/${container}: a chosen ZIP entry launches the original game and retains its route when reopened from the library`, async ({ page }, info) => {
     test.setTimeout(150000)
     const failures: unknown[] = [], errors: string[] = [], observations: unknown[] = []
@@ -20,7 +20,7 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true]) 
     await page.goto(`/?backend=${backend}`)
     test.skip(backend === 'jspi' && !await page.evaluate(() => 'Suspending' in WebAssembly), 'JSPI unavailable')
     const fixture = container === 'bzip2' ? await bzip2GameInput(binary)
-      : container === 'lzma' ? await lzmaGameInput(binary)
+      : container === 'lzma' || container === 'xz' ? await lzmaGameInput(binary, container)
       : container === 'zstd' ? await zstdGameInput(binary, binary ? 20 : 93)
       : container === 'pkzip' ? await pkzipGameInput(binary)
       : await customEntryDistribution(binary, container === 'siblings' ? 'zip' : container),
@@ -51,7 +51,7 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true]) 
       await expect(canvas).toHaveCount(1)
       await expect(canvas).toHaveAttribute('width', '640'); await expect(canvas).toHaveAttribute('height', '480')
       expect(await read('customPaths()')).toBe(customEntryPaths)
-      if (container === 'bzip2' || container === 'lzma' || container === 'zstd' || container === 'pkzip') expect(await read('(function(){var bookmark=Scripts.evalStorage(System.exePath+"Reference/native-bookmark.tjs");' +
+      if (container === 'bzip2' || container === 'lzma' || container === 'xz' || container === 'zstd' || container === 'pkzip') expect(await read('(function(){var bookmark=Scripts.evalStorage(System.exePath+"Reference/native-bookmark.tjs");' +
         'return [bookmark.curLabel,bookmark.macroArgs[0].actor,bookmark.callStack.count].join("|");})()')).toBe('*chapter|Alice|1')
     }
     const state = async (progress: number, visits: number, choice = false) => {
@@ -137,7 +137,7 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true]) 
       expect(await read('customStored()')).toBe('7|*checkpoint')
       const before = await backup('custom-entry-before-library.json')
       await info.attach('custom-entry-saved-route', { body: await canvas.screenshot({ timeout: 5000 }), contentType: 'image/png' })
-      if (container === 'pkzip') {
+      if (container === 'pkzip' || container === 'xz') {
         const { records } = centralRecords(fixture.bytes)
         const slot = records.find(row => row.name === 'Release/Reference/native-bookmark.tjs')!
         const parts = splitZipFixture(fixture.bytes, [slot.data + 1, records[1].at])
@@ -196,7 +196,7 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true]) 
       await expect(page.locator('#backend')).toHaveValue(launchBackend)
       const after = await backup('custom-entry-after-library.json')
       expect(after.gameId).toBe(before.gameId); expect(after.slot.equals(before.slot)).toBe(true)
-      if (container === 'pkzip') {
+      if (container === 'pkzip' || container === 'xz') {
         const path = 'Release/savedata/native-bookmark.tjs'
         expect(after.files.some(row => /^Release\/savedata\/(?:chapter|entry)\.ks$/i.test(row.path))).toBe(false)
         expect(Buffer.from(after.files.find(row => row.path === path)!.base64, 'base64')).toEqual(nativeSdkSaveFiles().get('native-bookmark.tjs'))

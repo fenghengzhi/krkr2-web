@@ -1,5 +1,7 @@
 # 当前实现范围
 
+第 355 批新增 ZIP 方法 95，支持按范围读取 XZ 成员和导入分卷书签，字典上限为 32 MiB。待托管验证。[355 适用范围](../decisions/355-xz-game-releases-and-bookmarks.md)
+
 第 354 批按字体绘制步长定位系统字形的装饰线，保留测宽、字形查询和文件字体各自的步进规则。待托管验证。[354 绘制范围](../decisions/354-dialogue-pen-and-decoration-width.md)
 
 第 353 批让常见整数采样率下的 Wave 与虚拟 CD 按设备帧精确推进，保留偏离设备计数的小数定位。待托管验证。[353 时钟和适用范围](../decisions/353-wave-device-frames-and-menu-input.md)

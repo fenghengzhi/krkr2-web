@@ -426,6 +426,7 @@ jobs:
       deflate64-fixtures: ${{ steps.deflate64-fixtures.outcome }}
       pkzip-fixtures: ${{ steps.pkzip-fixtures.outcome }}
       lzma-fixtures: ${{ steps.lzma-fixtures.outcome }}
+      xz-fixtures: ${{ steps.xz-fixtures.outcome }}
       zstd-fixtures: ${{ steps.zstd-fixtures.outcome }}
       udf-discs: ${{ steps.udf-discs.outcome }}
       udf-sparable-disc: ${{ steps.udf-sparable-disc.outcome }}
@@ -599,6 +600,24 @@ jobs:
           path: |
             out/ci/lzma-fixtures.log
             out/verification/lzma-games/
+            .generated/zip-lzma/source.json
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 90
+      - name: Author and read back XZ game releases and desktop saves with liblzma
+        id: xz-fixtures
+        continue-on-error: true
+        timeout-minutes: 8
+        run: |
+          mkdir -p out/verification/xz-games
+          node --import tsx scripts/generate-xz-game-fixtures.mjs 2>&1 | tee out/ci/xz-fixtures.log
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        if: ${{ always() && (steps.xz-fixtures.outcome == 'success' || steps.xz-fixtures.outcome == 'failure') }}
+        with:
+          name: xz-game-authoring
+          path: |
+            out/ci/xz-fixtures.log
+            out/verification/xz-games/
             .generated/zip-lzma/source.json
           include-hidden-files: true
           if-no-files-found: error
@@ -897,7 +916,7 @@ jobs:
             out/verification/pwa/site-a out/verification/pwa/site-b \
             out/verification/pwa/fixture-artifacts.json out/verification/video-tracks \
             out/verification/deflate64-games out/verification/bzip2-games out/verification/lzma-games out/verification/zstd-games \
-            out/verification/pkzip-games \
+            out/verification/pkzip-games out/verification/xz-games \
             out/verification/long-vorbis out/verification/vorbis-speakers \
             out/verification/cdda-aiff out/verification/cdda-ima out/verification/cdda-ms-adpcm \
             out/verification/cdda-mp3 out/verification/cdda-flac out/verification/disc-volumes \
@@ -1682,6 +1701,13 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y liblzma-dev
           node --import tsx --test --test-reporter=tap tests/conformance/zip-lzma.test.ts | tee out/ci/game-zip-lzma.tap
+      - name: Read XZ games, validate XZ blocks and open split desktop saves
+        if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
+        env:
+          FIXTURE_OUTCOME: ${{ needs.build.outputs.xz-fixtures }}
+        run: |
+          test "$FIXTURE_OUTCOME" = success
+          node --import tsx --test --test-reporter=tap tests/conformance/zip-xz.test.ts | tee out/ci/game-zip-xz.tap
       - name: Open Zstandard game assets and restore desktop bookmarks
         if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
         env:

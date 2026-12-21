@@ -2,6 +2,8 @@
 
 本项目的测试和可执行验证探测统一在 GitHub 托管 runner 上运行。本地只进行开发与代码检查，不运行 Node 测试、Playwright、专项探测或 `npm run check`，也不使用本机 self-hosted runner。
 
+第 355 批用独立 XZ 发行包检查原版 KAG 启动、分卷书签、游戏库重开、离线读档与大文件回读。待托管验证。[355 检查与历史记录](decisions/355-xz-game-releases-and-bookmarks.md)
+
 第 354 批增加单字装饰、缺字回退、斜排字形和四个方向的粗体字幕检查。待托管验证。[354 像素对照与历史报告](decisions/354-dialogue-pen-and-decoration-width.md)
 
 第 353 批检查跨页短句在变速和暂停前后的逐帧波形、标签与配乐按钮。记录环绕声用例中录音和页面操作的先后顺序。待托管验证。[353 检查与历史结果](decisions/353-wave-device-frames-and-menu-input.md)

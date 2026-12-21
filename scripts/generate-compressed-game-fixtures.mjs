@@ -5,15 +5,16 @@ import { compressedGameFixtureInputs } from './compressed-game-inputs.mjs'
 
 /** Independent standard-library authors share only their game inputs and readback checks. */
 export async function generateCompressedGameFixtures(codec) {
-  if (codec !== 'bzip2' && codec !== 'lzma') throw new Error('Unknown ZIP fixture codec')
+  if (codec !== 'bzip2' && codec !== 'lzma' && codec !== 'xz') throw new Error('Unknown ZIP fixture codec')
   if (process.env.GITHUB_ACTIONS !== 'true' || process.env.RUNNER_ENVIRONMENT !== 'github-hosted')
     throw new Error('Independent ZIP ' + codec.toUpperCase() + ' authoring requires a GitHub-hosted runner')
 
   const inputs = await compressedGameFixtureInputs(), directory = resolve('out/verification/' + codec + '-games'),
-    manifest = { version: 1, codec, method: codec === 'bzip2' ? 12 : 14, status: 'generating', commit: process.env.GITHUB_SHA,
+    manifest = { version: 1, codec, method: codec === 'bzip2' ? 12 : codec === 'xz' ? 95 : 14, status: 'generating', commit: process.env.GITHUB_SHA,
       python: '', records: [], commands: [], nativeReference: inputs.nativeReference,
       large: inputs.large,
-      scope: 'System Python zipfile.ZIP_' + codec.toUpperCase() + ' author and independent readback. Original KAG bytes and fixed SDK parser bookmark are unchanged. The large member is streamed, never retained as a whole plain file.' }
+      scope: (codec === 'xz' ? 'Python lzma.FORMAT_XZ with ZIP method 95 headers' : 'System Python zipfile.ZIP_' + codec.toUpperCase()) +
+        ' author and independent readback. Original KAG bytes and fixed SDK parser bookmark are unchanged. The large member is streamed, never retained as a whole plain file.' }
   mkdirSync(directory, { recursive: true })
   const save = () => writeFileSync(join(directory, 'manifest.json'), JSON.stringify(manifest, null, 2) + '\n')
   let temporary
@@ -22,7 +23,7 @@ export async function generateCompressedGameFixtures(codec) {
     temporary = mkdtempSync(join(process.env.RUNNER_TEMP, 'krkr-' + codec + '-'))
     const input = join(temporary, 'inputs.json')
     writeFileSync(input, JSON.stringify({ codec, ...await inputs.prepare(temporary) }))
-    const python = String.raw`
+    const python = codec === 'xz' ? readFileSync(new URL('./generate-xz-game-fixtures.py', import.meta.url), 'utf8') : String.raw`
 import sys,json,zipfile,hashlib,zlib,struct,bz2,platform
 from pathlib import Path
 job=json.loads(Path(sys.argv[1]).read_text());out=Path(sys.argv[2]);records=[]
