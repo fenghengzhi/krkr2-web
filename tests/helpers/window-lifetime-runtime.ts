@@ -320,6 +320,15 @@ export async function exerciseWindowLifetime(
     )
     await record(closures, 'distinct-contexts')
 
+    active = 'release-bound-context'
+    await execute('makeWindow();registerChapter(win);System.doCompact(clIdle);')
+    const chapter = state()
+    check((await session.evaluate('win.__windowObjects.count')) === '2', 'Duplicate chapter registration')
+    await execute('System.doCompact(clIdle);invalidate win;delete global.win;')
+    const order = await session.evaluate('windowReleaseOrder')
+    check(order === 'item,context,next', 'Bound receiver survived into the following finalizer: ' + order)
+    await record(chapter, order)
+
     active = 'lazy-menu-action-owner'
     await execute('finalized=0;makeWindow();var menu=win.menu;delete global.win;')
     const menu = state()

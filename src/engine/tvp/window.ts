@@ -11,17 +11,18 @@ const windowPairs: readonly (readonly [name: string, operation: string, constrai
 ]
 
 /** Optional native argument policy is fixed by the loaded kernel at bootstrap. */
-export const windowClass = (nativeWindowInput = false): string => String.raw`
+export const windowClass = (nativeWindowInput = false, nativeRegistration = false): string => String.raw`
 function __krkrWindowInvalidate(window,id,state) {
   try {
-    state.closing=true;
+    ${nativeRegistration ? '' : 'state.closing=true;'}
     global.__host("Window.detachInput",id);
+    ${nativeRegistration ? 'global.__host("Window.releaseRegistered",window);' : String.raw`
     var objects=state.objects;
     for(var i=0;i<objects.count;i++) {
       try { invalidate objects[i]; } catch(error) { Debug.message(error.message); }
     }
     objects.clear();
-    state.keys.clear();
+    state.keys.clear();`}
     if(state.menu!==null) invalidate state.menu;
     if(typeof state.device=="Object" && state.device!==null) invalidate state.device;
     state.device=void;
@@ -51,8 +52,9 @@ class Window {
       global.__host("Input.configureWindow",int(padMode===void || padMode==="dinput"),
         int(padDelay===void ? 500 : padDelay),int(padInterval===void ? 30 : padInterval));
     }
-    var state=global.__host("TVP.record","objects",global.__host("TVP.array"),"keys",global.__host("TVP.array"),
-      "menu",null,"device",void,"closing",false,"canClose",false,"userClosing",false);
+    var state=global.__host("TVP.record",
+      ${nativeRegistration ? '' : '"objects",global.__host("TVP.array"),"keys",global.__host("TVP.array"),"closing",false,'}
+      "menu",null,"device",void,"canClose",false,"userClosing",false);
     state.id=global.__host("Window.create",this,global.__krkrWindowInvalidate,state);
     __windowId=state.id;
     // Native window construction creates its own class. The game may
@@ -62,6 +64,7 @@ class Window {
   }
   function finalize() {}
   property __windowMenu {getter(){return global.__host("Window.state",this).menu;}}
+  ${nativeRegistration ? 'property __windowObjects {getter(){return global.__host("Window.registered",this);}}' : String.raw`
   property __windowObjects {getter(){
     var copy=global.__host("TVP.array");copy.assign(global.__host("Window.state",this).objects);return copy;
   }}
@@ -77,6 +80,7 @@ class Window {
     var index=state.keys.find(key);
     if(index>=0){state.keys.erase(index);state.objects.erase(index);}
   }
+  `}
   property menu { getter() {
     var state=global.__host("Window.state",this);
     if(state.menu===null){
@@ -225,4 +229,8 @@ class Window {
     })
     .join('\n')}
 }
+${nativeRegistration ? String.raw`
+Window.add=global.__host("Window.registrationMethod","add");
+Window.remove=global.__host("Window.registrationMethod","remove");
+` : ''}
 `

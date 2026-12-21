@@ -5,6 +5,7 @@ import { resolve } from 'node:path'
 import { argumentObservations } from './argument-observations.ts'
 import { rebuiltMenuCases, rebuiltMenuSource, returnedCases, returnedObjectSource } from '../helpers/returned-objects.ts'
 import { menuReceiverCases, menuReceiverSource } from '../helpers/menu-receivers.ts'
+import { windowRegistrationCases, windowRegistrationSource } from '../helpers/window-lifetime-script.ts'
 
 assert.equal(process.env.GITHUB_ACTIONS, 'true')
 assert.equal(process.env.RUNNER_ENVIRONMENT, 'github-hosted')
@@ -17,8 +18,8 @@ const root = resolve('out/verification/native-eri/returned-objects'), game = res
   read = (file: string) => readFileSync(resolve(game, file)),
   journal = 'native-events.txt'
 assert(commit && run)
-const controls = source(returnedObjectSource + rebuiltMenuSource + menuReceiverSource)
-const cases = [...returnedCases, ...rebuiltMenuCases, ...menuReceiverCases]
+const controls = source(returnedObjectSource + rebuiltMenuSource + windowRegistrationSource + menuReceiverSource)
+const cases = [...returnedCases, ...rebuiltMenuCases, ...windowRegistrationCases, ...menuReceiverCases]
 const startup = source([
   'System.exitOnNoWindowStartup=false;',
   'var rows=[];function record(s){rows.add(s);rows.save("native-events.txt");}',

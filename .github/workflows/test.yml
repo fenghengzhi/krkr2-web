@@ -1469,6 +1469,7 @@ jobs:
             tests/integration/layer-hit.test.ts tests/integration/layer-input-booleans.test.ts \
             tests/integration/layer-controls.test.ts tests/integration/layer-redraw.test.ts \
             tests/integration/window-receiver.test.ts tests/integration/window-lifetime.test.ts \
+            tests/integration/window-main-window.test.ts \
             tests/integration/window-geometry.test.ts tests/integration/window-fullscreen.test.ts \
             tests/integration/window-draw-device.test.ts tests/conformance/multiwindow-windows.test.ts \
             tests/conformance/system-maintenance.test.ts tests/conformance/layer-cursor-hint.test.ts \
@@ -1494,6 +1495,7 @@ jobs:
             tests/integration/layer-hit.test.ts \
             tests/integration/layer-controls.test.ts \
             tests/integration/window-receiver.test.ts tests/conformance/low-memory-lookup.test.ts \
+            tests/integration/window-lifetime.test.ts tests/integration/window-main-window.test.ts \
             tests/conformance/mouse-event-order.test.ts \
             tests/integration/layer-province.test.ts tests/integration/layer-text-contract.test.ts \
             tests/integration/kag-text-units.test.ts tests/integration/kag-return-lifetime.test.ts \
@@ -2833,7 +2835,7 @@ jobs:
         if: ${{ !cancelled() && matrix.corpus == 'authored' && steps.install_eri_reference.outcome == 'success' }}
         id: prepare_returned_objects
         run: node --import tsx tests/probes/returned-objects-sdk.ts prepare
-      - name: Observe register reuse, menu parents and finalizer reentry in the original player
+      - name: Observe register reuse, Window registrations, menu parents and finalizer reentry in the original player
         if: ${{ !cancelled() && steps.prepare_returned_objects.outcome == 'success' }}
         run: ./tests/probes/original-eri.ps1 -Project returned-objects
       - name: Check all original object observations, including the final exit
@@ -2946,7 +2948,7 @@ jobs:
           name: original-eri-reference
           path: out/verification/native-eri
       - run: node --import tsx tests/probes/kag-sdk.ts web
-      - name: Compare the original register and menu lifetimes with both Web script modes
+      - name: Compare the original register, Window and menu lifetimes with both Web script modes
         if: ${{ !cancelled() && steps.prepare_sdk_consumers.outcome == 'success' }}
         run: node --import tsx tests/probes/returned-objects-sdk.ts web
       - name: Read original saved decimal values in source and bytecode Web sessions

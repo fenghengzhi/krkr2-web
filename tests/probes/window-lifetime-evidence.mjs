@@ -118,6 +118,7 @@ export function windowLifetimeEvidence(runtime) {
     'managed-registration-lock': '0,1,2',
     'finalizer-retry': 'retried',
     'closure-registration': 'distinct-contexts',
+    'release-bound-context': 'item,context,next',
     'lazy-menu-action-owner': 'released',
     'weak-queued-input': 'cancelled',
     'resize-last-reference': 'released',

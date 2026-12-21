@@ -1,10 +1,14 @@
 import assert from 'node:assert/strict'
 import type { SessionDependencies } from '../../src/engine/session.ts'
 import type { FrameLayer } from '../../src/engine/ports/graphics.ts'
-import { headless } from './headless.ts'
+import { createHeadlessRuntime, headless, loadHeadlessRuntime } from './headless.ts'
 import { LifetimeVideoBackend, videoGate } from './video-lifetime-backend.ts'
 import { windowLifetimeScript } from './window-lifetime-script.ts'
 export { videoGate }
+
+const variant = process.env.KRKR_TEXT_VARIANT ?? 'asyncify'
+if (variant !== 'asyncify' && variant !== 'jspi') throw new Error('Unknown Window lifetime runtime')
+const createRuntime = variant === 'jspi' ? await loadHeadlessRuntime(variant) : createHeadlessRuntime
 
 export async function windowFixture(
   binary: boolean,
@@ -22,6 +26,7 @@ export async function windowFixture(
     },
     {
       video,
+      createRuntime,
       renderer: {
         present(layers) {
           frames = layers

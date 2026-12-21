@@ -226,6 +226,11 @@ export class TjsWasmRuntime implements ScriptRuntime {
     return typeof this.module._krkr_window_input_version === 'function' &&
       this.call('krkr_window_input_version') === 1
   }
+  get nativeWindowRegistration(): boolean {
+    this.assertAlive()
+    return typeof this.module._krkr_window_registration_version === 'function' &&
+      this.call('krkr_window_registration_version') === 1
+  }
   get fontMethodVersion(): 0 | 1 | 2 | 3 {
     this.assertAlive()
     if (typeof this.module._krkr_font_metrics_version !== 'function' ||

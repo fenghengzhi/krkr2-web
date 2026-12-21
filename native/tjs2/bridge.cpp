@@ -8,6 +8,7 @@
 #include <cstring>
 #include <deque>
 #include <initializer_list>
+#include <list>
 #include <malloc.h>
 #include <map>
 #include <set>
@@ -677,6 +678,70 @@ void resolveReply(Vm* vm, Reply& reply, tTJSVariant* result) {
     } else if(result) *result = reply.value;
 }
 
+#include "action-events.inc"
+
+// WindowIntf.cpp retains entire closures. A method bound to two different
+// receivers occupies two slots. NativeStateValue keeps self-references
+// reachable by the terminal cycle breaker, even after the last handle dies.
+class WindowObjects {
+    Vm* vm;
+    std::list<NativeStateValue> entries;
+    bool locked = false;
+public:
+    explicit WindowObjects(Vm* vm) : vm(vm) {}
+    void change(const tTJSVariant& value, bool add) {
+        // The interface converts the closure even while the vector is locked.
+        const auto target = value.AsObjectClosureNoAddRef();
+        if(locked) return;
+        auto found = std::find_if(entries.begin(), entries.end(), [&](const NativeStateValue& entry) {
+            return entry.value.AsObjectClosureNoAddRef() == target;
+        });
+        if(add && found == entries.end()) {
+            entries.emplace_back(vm);
+            entries.back().value = value;
+        } else if(!add && found != entries.end()) {
+            // A last-reference release can run a finalizer that edits this list.
+            tTJSVariant retained(found->value);
+            entries.erase(found);
+        }
+    }
+    tjs_error snapshot(tTJSVariant* result) const {
+        if(!result) return TJS_S_OK;
+        krkr::NativeOwner<iTJSDispatch2> copy(TJSCreateArrayObject());
+        tjs_int index = 0;
+        for(const auto& entry : entries) {
+            const auto status = copy->PropSetByNum(TJS_MEMBERENSURE | TJS_IGNOREPROP, index++,
+                &entry.value, copy.get());
+            if(TJS_FAILED(status)) return status;
+        }
+        *result = tTJSVariant(copy.get(), copy.get());
+        return TJS_S_OK;
+    }
+    void invalidate() {
+        if(locked) return;
+        locked = true;
+        while(!entries.empty()) {
+            krkr_vm_check_cancellation();
+            // Unlink before dropping the final reference. Both Invalidate and
+            // releasing a bound context can re-enter the Window from script.
+            tTJSVariant retained(entries.front().value);
+            entries.pop_front();
+            try {
+                retained.AsObjectClosureNoAddRef().Invalidate(0, nullptr, nullptr, nullptr);
+                retained.Clear();
+            } catch(const eTJSError& error) {
+                tTJSVariant message(error.GetMessage());
+                // A failed explicit invalidation may leave the last reference
+                // here. A second finalizer failure on release must not escape
+                // a noexcept destructor and surface under the next entry.
+                try { retained.Clear(); } catch(const eTJSError&) {}
+                tTJSVariant* args[] = { &message };
+                nativeBindingRequest(vm, u"Debug.message", 1, args);
+            }
+        }
+    }
+};
+
 unsigned nativeLifetimeCount = 0;
 // Native instances execute before custom-object member deletion, unlike weak
 // observers. This is the boundary needed by Window/Layer resource invalidation.
@@ -686,10 +751,12 @@ class HostLifetime final : public tTJSNativeInstance {
     ttstr operation;
     unsigned identifier;
     tTJSVariant state;
+    std::unique_ptr<WindowObjects> registered;
     bool running = false, completed = false;
 public:
     HostLifetime(Vm* vm, tTJSCustomObject* owner, const ttstr& operation, unsigned identifier, const tTJSVariant& state)
         : vm(vm), owner(owner), operation(operation), identifier(identifier), state(state) {
+        if(operation == u"Window.invalidate") registered = std::make_unique<WindowObjects>(vm);
         if(state.Type() != tvtVoid) vm->nativeStates.insert(&this->state);
         ++nativeLifetimeCount;
     }
@@ -697,6 +764,10 @@ public:
     // from this noexcept destructor would terminate on a failing finalizer.
     ~HostLifetime() override { vm->nativeStates.erase(&state); --nativeLifetimeCount; }
     double Identifier(Vm* context) const { return vm == context ? static_cast<double>(identifier) : -1; }
+    WindowObjects* Registered(Vm* context, bool cleanup) const {
+        if(vm != context || completed || (cleanup && !running)) return nullptr;
+        return registered.get();
+    }
     void Invalidate() override {
         if(completed || running || shuttingDown) return;
         running = true;
@@ -706,9 +777,40 @@ public:
         std::unique_ptr<Reply> reply(dispatch_host(vm, operation.c_str(), operation.GetLen(), 2, args));
         if(!reply) TJS_eTJSError(u"Native lifetime returned no response");
         resolveReply(vm, *reply, nullptr);
+        registered.reset();
         state.Clear();
         vm->nativeStates.erase(&state);
         completed = true;
+    }
+};
+
+static WindowObjects* windowObjects(Vm* vm, iTJSDispatch2* receiver, bool cleanup = false) {
+    auto* owner = dynamic_cast<tTJSCustomObject*>(receiver);
+    if(!owner || !owner->IsLifetimeValid()) return nullptr;
+    const auto id = TJSFindNativeClassID(u"krkr2-web.HostLifetime.Window.invalidate");
+    iTJSNativeInstance* slot = nullptr;
+    if(id < 0 || TJS_FAILED(owner->tTJSCustomObject::NativeInstanceSupport(TJS_NIS_GETINSTANCE, id, &slot)))
+        return nullptr;
+    const auto* lifetime = dynamic_cast<HostLifetime*>(slot);
+    return lifetime ? lifetime->Registered(vm, cleanup) : nullptr;
+}
+
+class WindowRegistrationMethod final : public tTJSNativeClassMethod {
+    Vm* vm;
+    bool add;
+    static tjs_error noOp(tTJSVariant*, tjs_int, tTJSVariant**, iTJSDispatch2*) { return TJS_S_OK; }
+public:
+    WindowRegistrationMethod(Vm* vm, bool add) : tTJSNativeClassMethod(noOp), vm(vm), add(add) {}
+    tjs_error FuncCall(tjs_uint32 flag, const tjs_char* member, tjs_uint32* hint,
+        tTJSVariant* result, tjs_int count, tTJSVariant** args, iTJSDispatch2* context) override {
+        if(member) return tTJSNativeClassMethod::FuncCall(flag, member, hint, result, count, args, context);
+        if(shuttingDown) return TJS_E_INVALIDOBJECT;
+        if(result) result->Clear();
+        auto* objects = windowObjects(vm, context);
+        if(!objects) return TJS_E_NATIVECLASSCRASH;
+        if(count < 1) return TJS_E_BADPARAMCOUNT;
+        objects->change(*args[0], add);
+        return TJS_S_OK;
     }
 };
 
@@ -1144,6 +1246,26 @@ public:
             krkr::NativeOwner<iTJSDispatch2> owner(rect);
             if(TJS_FAILED(status)) return status;
             *result = tTJSVariant(rect, rect);
+            return TJS_S_OK;
+        }
+        if(name == u"Window.registrationMethod") {
+            if(count != 2) return TJS_E_BADPARAMCOUNT;
+            const ttstr key(*args[1]);
+            if(key != u"add" && key != u"remove") return TJS_E_MEMBERNOTFOUND;
+            if(result) {
+                krkr::NativeOwner<WindowRegistrationMethod> method(new WindowRegistrationMethod(vm, key == u"add"));
+                *result = tTJSVariant(method.get());
+            }
+            return TJS_S_OK;
+        }
+        if(name == u"Window.registered" || name == u"Window.releaseRegistered") {
+            if(count != 2) return TJS_E_BADPARAMCOUNT;
+            const bool cleanup = name == u"Window.releaseRegistered";
+            auto* objects = windowObjects(vm, args[1]->AsObjectNoAddRef(), cleanup);
+            if(!objects) return TJS_E_NATIVECLASSCRASH;
+            if(!cleanup) return objects->snapshot(result);
+            objects->invalidate();
+            if(result) result->Clear();
             return TJS_S_OK;
         }
         if(name == u"Layer.pixelMethod") {
@@ -2176,7 +2298,6 @@ static void registerDebug(Vm* vm, HostClass* object) {
     }
 }
 
-#include "action-events.inc"
 #include "event-sources.inc"
 #include "menu-item.inc"
 #include "draw-device.inc"
@@ -2644,6 +2765,7 @@ API int krkr_random_source_version() { return 1; }
 API int krkr_native_messages_version() { return 4; }
 API int krkr_native_midi_version() { return 1; }
 API int krkr_window_input_version() { return 1; }
+API int krkr_window_registration_version() { return 1; }
 API int krkr_font_metrics_version() { return 3; }
 API int krkr_layer_pixels_version() { return 1; }
 API int krkr_native_debug_version() { return 1; }

@@ -1,5 +1,7 @@
 # 当前实现范围
 
+第 357 批由原生窗口管理 `Window.add` 和 `Window.remove` 登记的对象与绑定接收者，旧内核仍走脚本路径。待托管验证。[357 适用范围](../decisions/357-window-registrations-and-chapter-handoff.md)
+
 第 356 批将宿主返回的普通数组和字典推迟到 TJS 恢复执行后创建，保留旧内核路径。待托管验证。[356 适用范围](../decisions/356-resumed-tjs-containers-and-kag-bookmarks.md)
 
 第 355 批新增 ZIP 方法 95，支持按范围读取 XZ 成员和导入分卷书签，字典上限为 32 MiB。待托管验证。[355 适用范围](../decisions/355-xz-game-releases-and-bookmarks.md)

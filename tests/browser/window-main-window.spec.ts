@@ -1,5 +1,7 @@
 import { test, expect, type Page } from '@playwright/test'
 import { evaluate } from '../helpers/browser-expression.ts'
+import { exportSystemSaves } from '../helpers/web-system-core.ts'
+import { windowBookmark } from '../helpers/window-bookmark.ts'
 
 async function launch(page: Page, backend: string, binary: boolean, source: string) {
   const errors: string[] = []
@@ -39,6 +41,41 @@ async function launch(page: Page, backend: string, binary: boolean, source: stri
 for (const backend of ['asyncify', 'jspi']) {
   for (const binary of [false, true]) {
     const mode = `${backend}/${binary ? 'bytecode' : 'source'}`
+
+    test(`${mode}: closing a chapter releases its ticket before the notebook saves the route`, async ({ page }, info) => {
+      test.setTimeout(90000)
+      const saved = '7|seal,ticket,save'
+      const readSlot = async (name: string) => {
+        const backup = await exportSystemSaves(page)
+        const slot = backup.files.find(file => file.path === 'savedata/window-bookmark.txt')
+        expect(slot).toBeDefined()
+        expect(Buffer.from(slot!.base64, 'base64').toString('utf8')).toContain(saved)
+        await info.attach(name, { contentType: 'application/json', body: JSON.stringify({ gameId: backup.gameId, slot }) })
+        return { gameId: backup.gameId, slot }
+      }
+      const reading = page.locator('.game-window[data-window-id][aria-label="Reading"]')
+      let stop = await launch(page, backend, binary, windowBookmark)
+      let before: Awaited<ReturnType<typeof readSlot>>
+      try {
+        await expect(reading).toBeVisible()
+        await evaluate(page, '[opened,route,writes,chapter.__windowObjects.count].join("|")', 'new|99|0|3')
+        await evaluate(page, '(System.doCompact(clIdle),route)', '99')
+        await reading.getByRole('button', { name: '关闭游戏窗口', exact: true }).click()
+        await expect(reading).toHaveCount(0)
+        await expect(page.locator('.game-window[aria-label="Saved 7"]')).toBeVisible()
+        await evaluate(page, 'readBookmark()', '1|0|0|1|1|1|' + saved)
+        before = await readSlot('window-bookmark-on-close')
+        await expect(page.locator('#logs .error')).toHaveCount(0)
+      } finally { await stop() }
+      await page.reload()
+      stop = await launch(page, backend, binary, windowBookmark)
+      try {
+        await expect(page.locator(`.game-window[aria-label="Reopened ${saved}"]`)).toBeVisible()
+        await evaluate(page, 'opened+"|"+writes', saved + '|0')
+        expect(await readSlot('window-bookmark-after-reload')).toEqual(before)
+        await expect(page.locator('#logs .error')).toHaveCount(0)
+      } finally { await stop() }
+    })
 
     test(`${mode}: global.Window.mainWindow is a read-only identity query that does not retain its result`, async ({
       page,

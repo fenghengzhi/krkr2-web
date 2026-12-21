@@ -226,6 +226,38 @@ class ReadClosingGeometry {
       await f.session.stop()
     }
   })
+  test(`${mode}: a bound registration releases its context before the next chapter finalizes`, async () => {
+    const f = await windowFixture(binary)
+    try {
+      for (let i = 0; i < 8; i++) {
+        await f.execute('makeWindow();registerChapter(win);System.doCompact(clIdle);')
+        assert.equal(await f.session.evaluate('windowReleaseOrder+":"+win.__windowObjects.count'), ':2')
+        await f.execute('System.doCompact(clIdle);' + (i % 2 ? 'invalidate win;delete global.win;' : 'delete global.win;'))
+        assert.equal(await f.session.evaluate('windowReleaseOrder'), 'item,context,next')
+        await f.restored()
+      }
+    } finally { await f.session.stop() }
+  })
+  test(`${mode}: an error releasing the bound context is logged before the next registration`, async () => {
+    const f = await windowFixture(binary, String.raw`
+class FailingContext {
+  function finalize(){global.windowReleaseOrder+="failure,";throw new Exception("chapter-release-error");}
+}
+function hookChapter(w){
+  var item=new RegisteredItem(),ctx=new FailingContext();
+  w.add(item incontextof ctx);
+  w.add(new NextChapter());
+}
+`)
+    try {
+      await f.execute('makeWindow();hookChapter(win);System.doCompact(clIdle);')
+      assert.equal(await f.session.evaluate('windowReleaseOrder'), '')
+      await f.execute('invalidate win;delete global.win;')
+      assert.equal(await f.session.evaluate('windowReleaseOrder'), 'item,failure,next')
+      assert.equal(f.logs.filter(line => line.includes('chapter-release-error')).length, 1)
+      await f.restored()
+    } finally { await f.session.stop() }
+  })
   test(`${mode}: lazy Window menu preserves identity and releases its host callback root`, async () => {
     const f = await windowFixture(binary)
     try {

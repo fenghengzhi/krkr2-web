@@ -94,6 +94,8 @@ export interface WasmManifest {
     /** Optional original Window.postInputEvent argument reader; absent kernels
      * retain their explicitly selected legacy script wrapper. */
     nativeWindowInput?: number
+    /** Instance-owned Window.add/remove closure list. */
+    nativeWindowRegistration?: number
     /** Font measurement methods do no conversion or measurement without a result destination. */
     nativeFontMetrics?: number
     /** Native receiver, argument count and result checks for Layer pixels. */

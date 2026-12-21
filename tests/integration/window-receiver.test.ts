@@ -1,12 +1,135 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import type { HostHandler } from '../../src/engine/script/runtime.ts'
+import type { NativeModule } from '../../src/backends/script/tjs-wasm/module.ts'
+import { MemorySaveStore } from '../../src/engine/ports/saves.ts'
 import { headless, loadHeadlessRuntime } from '../helpers/headless.ts'
+import { windowBookmark } from '../helpers/window-bookmark.ts'
+import { windowRegistrationCases, windowRegistrationSource } from '../helpers/window-lifetime-script.ts'
 import { windowOptionCases, windowOptionSource } from '../helpers/window-option-booleans.ts'
 
 const variant = process.env.KRKR_TEXT_VARIANT ?? 'asyncify'
 if (variant !== 'asyncify' && variant !== 'jspi') throw new Error('Unknown Window runtime')
 const create = await loadHeadlessRuntime(variant)
+
+for (const binary of [false, true])
+  test(`${variant}/${binary ? 'bytecode' : 'source'}: a chapter handoff saves the released context and loads it in a fresh VM`, { timeout: 60000 }, async () => {
+    const saveStore = new MemorySaveStore(), slot = 'savedata/window-bookmark.txt'
+    const files = {
+      'startup.tjs': binary
+        ? 'Scripts.compileStorage("chapter.tjs","savedata/chapter.cjs",false,true,false);Scripts.execStorage("savedata/chapter.cjs");'
+        : 'Scripts.execStorage("chapter.tjs");',
+      'chapter.tjs': 'System.exitOnWindowClose=false;System.exitOnNoWindowStartup=false;\n' +
+        windowRegistrationSource + windowBookmark,
+    }
+    let original: Uint8Array | undefined
+    for (const reopen of [false, true]) {
+      const { session } = await headless(files, { createRuntime: create, saveStore })
+      try {
+        await session.start()
+        assert.equal(await session.evaluate('opened'), reopen ? '7|seal,ticket,save' : 'new')
+        assert.equal(await session.evaluate('writes'), '0')
+        if (!reopen) {
+          await session.evaluate('chapter.close()')
+          await session.idle()
+          assert.equal(await session.evaluate('readBookmark()'), '1|0|0|1|1|1|7|seal,ticket,save')
+          assert.equal(session.inspectOwnership().windowSources, 1)
+          await session.evaluate('notebook.close()')
+          for (const { id, expression, expected } of windowRegistrationCases)
+            assert.equal(await session.evaluate(expression), expected, id)
+          await session.idle()
+          assert.equal(session.inspectOwnership().windowSources, 0)
+        }
+        const saved = (await saveStore.load()).find(file => file.path === slot)
+        assert(saved)
+        if (reopen) assert.deepEqual(saved.bytes, original)
+        else original = saved.bytes.slice()
+      } finally {
+        await session.stop()
+        assert(Object.values(session.inspectOwnership()).every(count => count === 0))
+      }
+    }
+  })
+
+const registrationScript = String.raw`
+System.exitOnWindowClose=false;
+var shelf=new Window(),otherShelf=new Window(),intercepts=0,used=0;
+var token=%[chapter:7],removed=%[chapter:99];
+function bindShelves(native){
+ var keep=global.__host,bound=shelf.add incontextof otherShelf;
+ if(native)global.__host=function(){global.intercepts++;throw "intercepted registration";};
+ try {
+   shelf.add(removed);shelf.add(token,++used);shelf.add(token);
+   bound(removed);shelf.remove(removed);shelf.remove(removed);
+   shelf.add(null);shelf.add(null);shelf.remove(null);
+ }catch(e){global.__host=keep;throw e;}
+ global.__host=keep;
+ var copy=shelf.__windowObjects;
+ copy.clear();copy.add(removed);
+ return [intercepts,used,shelf.__windowObjects.count,shelf.__windowObjects[0].chapter,
+   otherShelf.__windowObjects.count,otherShelf.__windowObjects[0].chapter].join("|");
+}
+function testRegistrationErrors(){
+ System.assignMessage("TJSNativeClassCrash","receiver");
+ System.assignMessage("TJSBadParamCount","count");
+ System.assignMessage("TJSVariantConvertErrorToObject","closure");
+ var rows=[],fake=%[__windowId:shelf.__windowId];
+ try{(shelf.add incontextof fake)();}catch(e){rows.add(e.message);}
+ try{(shelf.remove incontextof fake)(void);}catch(e){rows.add(e.message);}
+ try{shelf.add();}catch(e){rows.add(e.message);}
+ try{shelf.remove();}catch(e){rows.add(e.message);}
+ try{shelf.add(void);}catch(e){rows.add(e.message);}
+ try{shelf.remove(7);}catch(e){rows.add(e.message);}
+ return rows.join("|");
+}
+function closeShelves(){
+ invalidate shelf;
+ var first=[int(isvalid token),int(isvalid removed)].join("|");
+ invalidate otherShelf;
+ return first+"|"+int(isvalid removed);
+}
+`
+
+for (const binary of [false, true]) for (const native of [false, true])
+  test(`${variant}/${binary ? 'bytecode' : 'source'}/${native ? 'native' : 'legacy'}: registration uses the real receiver and keeps independent ownership`, { timeout: 60000 }, async () => {
+    let module!: NativeModule, identityCalls = 0
+    const factory = await loadHeadlessRuntime(variant, loaded => {
+      module = loaded
+      if (!native) Reflect.deleteProperty(loaded, '_krkr_window_registration_version')
+    })
+    const { session } = await headless({
+      'registrations.tjs': registrationScript,
+      'startup.tjs': binary
+        ? 'Scripts.compileStorage("registrations.tjs","savedata/registrations.cjs",false,true,false);Scripts.execStorage("savedata/registrations.cjs");'
+        : 'Scripts.execStorage("registrations.tjs");',
+    }, {
+      createRuntime: async (handler, control, options) => {
+        const vm = await factory((operation, args, context) => {
+          if (operation === 'Window.identity') identityCalls++
+          return handler(operation, args, context)
+        }, control, options)
+        assert.equal(vm.nativeWindowRegistration, native)
+        return vm
+      },
+    })
+    try {
+      await session.start()
+      assert.equal(await session.evaluate(`bindShelves(${Number(native)})`), '0|1|1|7|1|99')
+      assert.equal(identityCalls, native ? 0 : 9)
+      assert.equal(await session.evaluate('testRegistrationErrors()'), 'receiver|receiver|count|count|closure|closure')
+      assert.equal(await session.evaluate('closeShelves()'), '0|1|0')
+      await session.idle()
+      assert.equal(session.inspectOwnership().windowSources, 0)
+      // Only a private registration and the reverse edge remain at shutdown.
+      await session.evaluate('Scripts.exec("var cycle=new Window();cycle.add(%[owner:cycle]);delete global.cycle;")')
+      assert.equal(session.inspectOwnership().windowSources, 1)
+    } finally {
+      await session.stop()
+      assert.equal(Number(module._krkr_native_hook_count!()), 0)
+      assert.equal(Number(module._krkr_native_lifetime_stat!(4)), 0)
+    }
+  })
+
 const chapter = windowOptionSource + String.raw`
 System.exitOnWindowClose=false;System.exitOnNoWindowStartup=false;
 var inputRows=[],cleaned=[];

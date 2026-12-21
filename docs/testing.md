@@ -2,6 +2,8 @@
 
 本项目的测试和可执行验证探测统一在 GitHub 托管 runner 上运行。本地只进行开发与代码检查，不运行 Node 测试、Playwright、专项探测或 `npm run check`，也不使用本机 self-hosted runner。
 
+第 357 批增加原版窗口释放顺序、登记锁定、双窗口关闭写档及重新载入检查。第 333 批窗口计数偏差与第 282 批存档失败保留，本批待托管验证。[357 测试与历史记录](decisions/357-window-registrations-and-chapter-handoff.md)
+
 第 356 批增加深层容器、回调、失败清理和游戏重开前后的多次读档检查。第 332 批游戏库通过 758/759，本批待托管验证。[356 测试与历史结果](decisions/356-resumed-tjs-containers-and-kag-bookmarks.md)
 
 第 355 批用独立 XZ 发行包检查原版 KAG 启动、分卷书签、游戏库重开、离线读档与大文件回读。待托管验证。[355 检查与历史记录](decisions/355-xz-game-releases-and-bookmarks.md)

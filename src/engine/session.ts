@@ -1351,7 +1351,8 @@ export class EngineSession {
       await installBinding(eventClasses, 'krkr2-web/events.tjs')
       await installBinding(kagClass, 'krkr2-web/kag.tjs')
       await installBinding(menuClass, 'krkr2-web/menus.tjs')
-      await installBinding(windowClass(this.runtime.nativeWindowInput === true), 'krkr2-web/window.tjs')
+      await installBinding(windowClass(this.runtime.nativeWindowInput === true,
+        this.runtime.nativeWindowRegistration === true), 'krkr2-web/window.tjs')
       await installBinding(drawDeviceClass, 'krkr2-web/draw-device.tjs')
       await installBinding(inputBridge, 'krkr2-web/input.tjs')
       await installBinding(checkpointBridge, 'krkr2-web/checkpoints.tjs')
