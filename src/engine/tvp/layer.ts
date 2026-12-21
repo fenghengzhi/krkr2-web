@@ -34,6 +34,23 @@ function keyHandler(name: string) {
   return actionMethod('Layer', name, fields, `if(process)global.__host("Input.defaultKey",id,${args});`)
 }
 
+const layerEvents = [
+  ...pointerActions,
+  ['onFocus', 'blurred,direction'],
+  ['onBlur', 'focused'],
+  ['onNodeEnabled', ''],
+  ['onNodeDisabled', ''],
+  ['onPaint', ''],
+  ['onTransitionCompleted', 'dest,src'],
+] as const
+const focusEvents = ['onBeforeFocus', 'onSearchNextFocusable', 'onSearchPrevFocusable']
+const keyEvents = ['onKeyDown', 'onKeyUp', 'onKeyPress']
+const inputMethods = [
+  'getLayerAt', 'onHitTest', 'focus', 'focusNext', 'focusPrev', 'setCursorPos', 'setAttentionPos',
+  'setMode', 'removeMode', 'releaseCapture', 'releaseTouchCapture',
+  ...layerEvents.map(([name]) => name), ...focusEvents, ...keyEvents,
+]
+
 const drawingMethods = [
   'setSize', 'setImageSize', 'setSizeToImageSize', 'setPos', 'setImagePos', 'setClip',
   'fillRect', 'colorRect', 'drawText', 'saveLayerImage', 'loadImages', 'loadProvinceImage',
@@ -48,8 +65,8 @@ const transferMethods = [
 ] as const
 
 export const layerClass = ({
-  nativeLayerPixels, nativeLayerDrawing, nativeLayerTransfers,
-}: Pick<ScriptRuntime, 'nativeLayerPixels' | 'nativeLayerDrawing' | 'nativeLayerTransfers'> = {}): string => String.raw`
+  nativeLayerPixels, nativeLayerDrawing, nativeLayerTransfers, nativeLayerInput,
+}: Pick<ScriptRuntime, 'nativeLayerPixels' | 'nativeLayerDrawing' | 'nativeLayerTransfers' | 'nativeLayerInput'> = {}): string => String.raw`
 function __krkrLayerInvalidate(owner,id,state) {
   try {
     __host("Layer.stopTransitions",id);
@@ -105,6 +122,13 @@ class Layer {
       global.__host("TVP.record","destination",this,"source",source,"callback",clock),geometry[0],geometry[1],geometry[2]);
   }
   function stopTransition(){global.__host("Transition.stop",global.__host("Layer.identity",this));}
+  ${nativeLayerInput ? '' : String.raw`
+  function getLayerAt(args*) {
+    var id=global.__host("Layer.identity",this);
+    if(args.count<2)return global.__host("Input.hit",id);
+    var excludeSelf=!!args[2],getDisabled=!!args[3];
+    return global.__host("Input.hit",id,int(args[0]),int(args[1]),excludeSelf,getDisabled);
+  }
   // Native onHitTest intentionally does not notify the action owner. An
   // override can still call this base method to accept/reject the hit.
   function onHitTest(args*){
@@ -129,17 +153,10 @@ class Layer {
   function removeMode(){global.__host("Input.mode",global.__host("Layer.identity",this),0);}
   function releaseCapture(){global.__host("Input.release",global.__host("Layer.identity",this));}
   function releaseTouchCapture(id){global.__host("Input.release",global.__host("Layer.identity",this),int(id));}
-  ${([
-    ...pointerActions,
-    ['onFocus', 'blurred,direction'],
-    ['onBlur', 'focused'],
-    ['onNodeEnabled', ''],
-    ['onNodeDisabled', ''],
-    ['onPaint', ''],
-    ['onTransitionCompleted', 'dest,src'],
-  ] as const).map(([name, fields]) => actionMethod('Layer', name, fields)).join('\n')}
-  ${['onBeforeFocus', 'onSearchNextFocusable', 'onSearchPrevFocusable'].map(focusChoice).join('\n')}
-  ${['onKeyDown', 'onKeyUp', 'onKeyPress'].map(keyHandler).join('\n')}
+  ${layerEvents.map(([name, fields]) => actionMethod('Layer', name, fields)).join('\n')}
+  ${focusEvents.map(focusChoice).join('\n')}
+  ${keyEvents.map(keyHandler).join('\n')}
+  `}
   property nextFocusable {getter(){return global.__host("Input.search",global.__host("Layer.identity",this),1);}}
   property prevFocusable {getter(){return global.__host("Input.search",global.__host("Layer.identity",this),0);}}
   ${['focused', 'nodeFocusable', 'nodeEnabled'].map((name) => `property ${name}{getter(){return global.__host("Input.get",global.__host("Layer.identity",this),"${name}");}}`).join('\n')}
@@ -245,12 +262,6 @@ class Layer {
       }
     }
   }
-  function getLayerAt(args*) {
-    var id=global.__host("Layer.identity",this);
-    if(args.count<2)return global.__host("Input.hit",id);
-    var excludeSelf=!!args[2],getDisabled=!!args[3];
-    return global.__host("Input.hit",id,int(args[0]),int(args[1]),excludeSelf,getDisabled);
-  }
   ${nativeLayerPixels ? '' : ['Main', 'Mask', 'Province']
     .map(
       (plane) => `function get${plane}Pixel(args*){
@@ -347,6 +358,8 @@ class Layer {
     .map((name) => `property ${name} {getter(){return global.__host("Layer.get",global.__host("Layer.identity",this),"${name}");}}`)
     .join('\n')}
 }
+${nativeLayerInput ? inputMethods.map(name =>
+  `Layer.${name}=global.__host("Layer.inputMethod","${name}");`).join('\n') : ''}
 ${nativeLayerDrawing ? drawingMethods.map(name =>
   `Layer.${name}=global.__host("Layer.drawingMethod","${name}");`).join('\n') : ''}
 ${nativeLayerTransfers ? transferMethods.map(name =>

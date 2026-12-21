@@ -5,6 +5,9 @@ import { layerPixelCases, layerPixelSource } from '../helpers/layer-pixels.ts'
 import { layerControlCases, layerControlSource } from '../helpers/layer-controls.ts'
 import { choiceMenuSource, layerHitCases, layerHitSource } from '../helpers/layer-hit.ts'
 import { readScreenshotPng } from '../helpers/screenshot-png.ts'
+import { inputRoute, inputScenarios } from '../helpers/layer-input-route.ts'
+import { launchWindowAttention } from '../helpers/web-window-attention.ts'
+import { canvasPixels } from '../helpers/canvas-pixels.ts'
 
 const scene = String.raw`
 var win=new Window();win.visible=true;win.setInnerSize(160,80);
@@ -56,6 +59,38 @@ async function clickCanvas(page: Page, x: number, y: number, result: string) {
 for (const backend of ['asyncify', 'jspi']) {
   for (const binary of [false, true]) {
     const mode = `${backend}/${binary ? 'bytecode' : 'source'}`
+
+    test(`${mode}: a clicked trail and a keyboard choice return to the saved KAG caller`, async ({ page }, info) => {
+      test.setTimeout(60000)
+      const game = await launchWindowAttention(page, backend, binary, inputRoute,
+        Object.entries(inputScenarios).map(([name, body]) => ({ name, mimeType: 'text/plain', buffer: Buffer.from(body) })))
+      const canvas = game.surface('Crossroads').locator('canvas[data-window-id]')
+      try {
+        await expect(page.getByText('route-ready', { exact: true })).toBeVisible()
+        const point = await pointerPixel(canvas, 36, 38)
+        await page.mouse.click(point.x, point.y)
+        await expect(page.getByText('route-marked:harbor:M', { exact: true })).toBeVisible()
+        await page.keyboard.press('ArrowRight')
+        await page.keyboard.press('Enter')
+        await expect(page.getByText('route-saved:MKR:0', { exact: true })).toBeVisible()
+        await expect(page.locator('#save-status')).toContainText(`${binary ? 2 : 1} 个存档文件，已保存`)
+        await expect(page.locator('#logs .error')).toHaveCount(0)
+        await info.attach('route-choices', { body: await canvas.screenshot(), contentType: 'image/png' })
+      } finally { await game.stop() }
+      await game.reopen()
+      try {
+        await expect(page.getByText('route-returned:GROVE:0', { exact: true })).toBeVisible()
+        await expect.poll(async () => {
+          const { width, height, rgba } = await canvasPixels(canvas)
+          if (width !== 160 || height !== 80) return [width, height]
+          const expected = [33, 118, 80, 255]
+          for (let i = 0; i < rgba.length; i++) if (rgba[i] !== expected[i % 4]) return [i, rgba[i]]
+          return null
+        }).toBeNull()
+        await info.attach('route-after-return', { body: await canvas.screenshot(), contentType: 'image/png' })
+        await expect(page.locator('#logs .error')).toHaveCount(0)
+      } finally { await game.stop() }
+    })
 
     test(`${mode}: a choice can consume Return and then allow its parent to commit once`, async ({ page }) => {
       const stop = await launch(page, backend, binary, layerControlSource + String.raw`

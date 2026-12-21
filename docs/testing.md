@@ -2,6 +2,8 @@
 
 本项目的测试和可执行验证探测统一在 GitHub 托管 runner 上运行。本地只进行开发与代码检查，不运行 Node 测试、Playwright、专项探测或 `npm run check`，也不使用本机 self-hosted runner。
 
+第 365 批核对图层事件的参数、重入和销毁，检查 KAG 分支读档返回。待托管验证。补收第 283 批三份 WebKit 日志及第 333 批系统 WKWebView 切页结果。[365 测试与历史结果](decisions/365-layer-input-and-route-actions.md)
+
 第 364 批用相同压缩音频的三种布局核对声道、跨文件选曲、存档恢复和真实浏览器录音。待托管验证。补收第 283 批 WebKit 普通第 8 组。[364 测试与历史结果](decisions/364-flac-speakers-and-concert-bookmarks.md)
 
 第 363 批核对过场首帧迟到、片尾重试、停止后的旧回调和选章缩略图存读。待托管验证。补收第 283、333 批共 8 份浏览器日志。[363 测试与历史结果](decisions/363-private-video-replay-and-bookmark-regions.md)

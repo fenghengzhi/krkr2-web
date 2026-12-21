@@ -1203,6 +1203,7 @@ static void finishCachedDrawing() {
 
 #include "layer-drawing.inc"
 #include "layer-transfers.inc"
+#include "layer-input.inc"
 
 // LayerIntf.cpp checks the actual native instance and argument count even
 // for a discarded read. Only a result-bearing read converts the coordinates.
@@ -1349,9 +1350,11 @@ public:
             if(result) result->Clear();
             return TJS_S_OK;
         }
-        if(name == u"Layer.drawingMethod" || name == u"Layer.transferMethod") {
+        if(name == u"Layer.drawingMethod" || name == u"Layer.transferMethod" || name == u"Layer.inputMethod") {
             if(count != 2) return TJS_E_BADPARAMCOUNT;
             const ttstr key(*args[1]);
+            if(name == u"Layer.inputMethod")
+                return makeLayerMethod<LayerInputMethod>(vm, key, result, layerInputMethods);
             return name == u"Layer.drawingMethod"
                 ? makeLayerMethod<LayerDrawingMethod>(vm, key, result, layerDrawingMethods)
                 : makeLayerMethod<LayerTransferMethod>(vm, key, result, layerTransferMethods);
@@ -2856,6 +2859,7 @@ API int krkr_font_metrics_version() { return 3; }
 API int krkr_layer_pixels_version() { return 1; }
 API int krkr_layer_drawing_version() { return 1; }
 API int krkr_layer_transfers_version() { return 1; }
+API int krkr_layer_input_version() { return 1; }
 API int krkr_native_debug_version() { return 1; }
 // No VM entry, release drain or CleanupErrors scope: this may be called by a
 // host logger while a script import is suspended, without consuming its errors.

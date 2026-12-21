@@ -121,6 +121,7 @@ manifest.capabilities = {
   nativeLayerPixels: 1,
   nativeLayerDrawing: 1,
   nativeLayerTransfers: 1,
+  nativeLayerInput: 1,
   nativeLowMemory: 1,
   nativeStorages: 3,
   nativeTextStreams: 2,

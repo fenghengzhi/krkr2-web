@@ -6,6 +6,8 @@
 
 当前已跑通真实 TJS 脚本、异步资源读取、XP3/ZIP、图层/像素、浏览器文字、KAGParser、输入/焦点/模态、计时调度、菜单、Wave/MIDI 声音和 MP4 视频。图形部分包含 26 种像素运算、子树透明度、三种内置转场、截图/缩放/仿射、BMP/PNG/TLG 存档与图像缓存；原有 KAG 已跑通对话/选择、历史记录、转场、缩略图保存和刷新读档。**完整图形与系统 API、流式媒体、旧视频编码及商业游戏兼容仍未完成。** 详细行为与限制见 [当前兼容范围](docs/compatibility/current.md)。
 
+第 365 批改用原生 TJS 处理图层点击、焦点和按键事件，增加改选分支后从子剧情读档返回的检查。待托管验证。[365 图层事件和分支选择](docs/decisions/365-layer-input-and-route-actions.md)
+
 第 364 批按 FLAC 光盘音轨声明的扬声器位置混音，补齐 WAV 顶部声道，增加跨文件读档后的演出配乐检查。待托管验证。[364 光盘声道与演出书签](docs/decisions/364-flac-speakers-and-concert-bookmarks.md)
 
 第 363 批让过场在首帧迟迟未到、已播到片尾时静音重试一次，减少截取选章缩略图时的临时内存。待托管验证。[363 首帧恢复与选章缩略图](docs/decisions/363-private-video-replay-and-bookmark-regions.md)

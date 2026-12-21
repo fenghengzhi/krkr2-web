@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import type { HostHandler } from '../../src/engine/script/runtime.ts'
+import { MemorySaveStore } from '../../src/engine/ports/saves.ts'
 import { headless, loadHeadlessRuntime } from '../helpers/headless.ts'
 import { chapterWindows, layerControlCases, layerControlSource } from '../helpers/layer-controls.ts'
+import { inputRoute, inputScenarios } from '../helpers/layer-input-route.ts'
 
 const variant = process.env.KRKR_TEXT_VARIANT ?? 'asyncify'
 if (variant !== 'asyncify' && variant !== 'jspi') throw new Error('Unknown layer runtime')
@@ -34,6 +36,7 @@ for (const binary of [false, true]) for (const direct of [false, true])
         }
         const runtime = await create(observe, control, options)
         assert.equal(runtime.nativeLayerDrawing, true)
+        assert.equal(runtime.nativeLayerInput, true)
         return runtime
       },
     })
@@ -74,3 +77,117 @@ for (const binary of [false, true]) for (const direct of [false, true])
       assert(Object.values(session.inspectOwnership()).every(value => value === 0))
     }
   })
+
+for (const binary of [false, true]) for (const move of [false, true])
+  test(`${variant}/${binary ? 'bytecode' : 'source'}: restore the ${move ? 'keyboard' : 'pointed'} KAG route after a nested Layer action`,
+    { timeout: 60000 }, async () => {
+      const files = { ...inputScenarios, 'crossroads.tjs': inputRoute, 'startup.tjs': binary
+        ? 'Scripts.compileStorage("crossroads.tjs","savedata/crossroads.cjs",false,true,false);Scripts.execStorage("savedata/crossroads.cjs");'
+        : 'Scripts.execStorage("crossroads.tjs");' }
+      const saveStore = new MemorySaveStore()
+      for (const restore of [false, true]) {
+        const { session, logs } = await headless(files, { saveStore, createRuntime: create })
+        try {
+          await session.start()
+          if (restore) {
+            assert(logs.includes('route-returned:' + (move ? 'GROVE' : 'PORT') + ':0'), logs.join('|'))
+            assert.equal(await session.evaluate('stampReads'), '0')
+            continue
+          }
+          const windowId = Number(await session.evaluate('routeWin.__windowId'))
+          const key = async (key: number) => {
+            await session.input({ type: 'keyDown', key, shift: 0, windowId })
+            await session.input({ type: 'keyUp', key, shift: 0, windowId })
+            await session.idle()
+          }
+          await session.input({ type: 'down', x: 36, y: 38, button: 0, shift: 8, clicks: 0, windowId })
+          await session.input({ type: 'up', x: 36, y: 38, button: 0, shift: 0, clicks: 1, windowId })
+          await session.idle()
+          assert(logs.includes('route-marked:harbor:M'), logs.join('|'))
+          assert.equal(await session.evaluate('routeWin.focusedLayer.name'), 'harbor')
+          if (move) await key(39)
+          assert.equal(await session.evaluate('routeWin.focusedLayer.name'), move ? 'forest' : 'harbor')
+          await key(13)
+          assert(logs.includes('route-saved:MKR:0'), logs.join('|'))
+          assert.equal(await session.evaluate('routeReturn'), '1')
+          assert(session.exportSaves().some(file => file.path === 'savedata/path.ksd' && file.bytes.length > 0))
+        } finally {
+          await session.stop()
+          assert.equal(session.snapshot().handles, 0)
+          assert(Object.values(session.inspectOwnership()).every(value => value === 0))
+        }
+      }
+    })
+
+const legacyInput = await loadHeadlessRuntime(variant, module => {
+  assert(Reflect.deleteProperty(module, '_krkr_layer_input_version'))
+})
+const retiringInput = String.raw`
+System.exitOnWindowClose=false;System.exitOnNoWindowStartup=false;
+var actionWin=new Window(),actionRoot=new Layer(actionWin,null),actionButton;
+actionWin.add(actionRoot);
+var keyOutcome=0,defaultKeys=0,nestedCalls=0,hitQueries=0;
+actionRoot.onKeyDown=function(k,s,p){if(k==13 && !s && p)global.defaultKeys++;};
+actionWin.action=function(e){
+ if(e.target!==global.actionButton)return;
+ if(e.type=="onMouseDown"){
+  global.nestedCalls++;
+  global.actionRoot.getLayerAt(4,4);
+  return 80;
+ }
+ if(e.type=="onKeyDown"){
+  var result=(global.actionRoot.onMouseDown incontextof e.target)(1,2,0,8);
+  if(global.keyOutcome==1)throw new Exception("no selection");
+  if(global.keyOutcome==2)invalidate global.actionButton;
+  if(global.keyOutcome==3)invalidate global.actionWin;
+  return result+2;
+ }
+ if(e.type=="onTouchDown")return [e.x,e.y,int(e.cx===void),int(e.cy===void),int(e.id===void)].join("/");
+};
+function inputAgain(mode){
+ global.defaultKeys=global.nestedCalls=global.hitQueries=0;global.keyOutcome=mode;
+ if(actionButton===void || !(isvalid actionButton)){
+  global.actionButton=new Layer(actionWin,actionRoot);actionWin.add(actionButton);
+  actionButton.hitThreshold=0;actionButton.visible=true;
+  actionButton.__id=actionRoot.__id;
+  actionButton.onHitTest=function(x,y,hit){
+   global.hitQueries++;
+   (global.Layer.onHitTest incontextof this)(x,y,true);
+  };
+ }
+ var touch=actionButton.onTouchDown(4,5),answer;
+ try{answer=actionButton.onKeyDown(13,0,true);}catch(e){answer=e.message;}
+ return [answer,touch,defaultKeys,nestedCalls,hitQueries,int(isvalid actionButton),int(isvalid actionWin)].join("|");
+}
+`
+
+for (const binary of [false, true]) for (const native of [true, false])
+  test(`${variant}/${binary ? 'bytecode' : 'source'}/${native ? 'native' : 'legacy'}: nested input actions can reject a choice or retire the target before Return reaches its parent`,
+    { timeout: 60000 }, async () => {
+      const { session } = await headless({
+        'actions.tjs': retiringInput,
+        'startup.tjs': binary
+          ? 'Scripts.compileStorage("actions.tjs","savedata/actions.cjs",false,true,false);Scripts.execStorage("savedata/actions.cjs");'
+          : 'Scripts.execStorage("actions.tjs");',
+      }, {
+        async createRuntime(handler, control, options) {
+          const runtime = await (native ? create : legacyInput)(handler, control, options)
+          assert.equal(runtime.nativeLayerInput, native)
+          return runtime
+        },
+      })
+      try {
+        await session.start()
+        for (const [mode, expected] of [
+          [0, '82|4/5/1/1/1|1|1|1|1|1'],
+          [1, 'no selection|4/5/1/1/1|0|1|1|1|1'],
+          [0, '82|4/5/1/1/1|1|1|1|1|1'],
+          [2, '82|4/5/1/1/1|0|1|1|0|1'],
+          [3, '82|4/5/1/1/1|0|1|1|0|0'],
+        ] as const) assert.equal(await session.evaluate(`inputAgain(${mode})`), expected)
+      } finally {
+        await session.stop()
+        assert.equal(session.snapshot().handles, 0)
+        assert(Object.values(session.inspectOwnership()).every(value => value === 0))
+      }
+    })

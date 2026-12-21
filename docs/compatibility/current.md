@@ -1,5 +1,7 @@
 # 当前实现范围
 
+第 365 批将 30 个原版图层入口和 4 个触摸入口接入原生 TJS 方法，事件保留原始属性参数。旧内核继续使用脚本包装。待托管验证。[365 兼容范围](../decisions/365-layer-input-and-route-actions.md)
+
 第 364 批识别 FLAC 光盘音轨的扬声器掩码，区分缺省和显式零值。WAV 与 FLAC 可识别顶部声道，立体声输出仍限最多八路输入。待托管验证。[364 兼容范围](../decisions/364-flac-speakers-and-concert-bookmarks.md)
 
 第 363 批允许首次打开的覆盖和混合视频在同一隐藏解码器上重试一次。`piledCopy` 按来源区域合成，保留裁剪和子层叠加。待托管验证。[363 兼容范围](../decisions/363-private-video-replay-and-bookmark-regions.md)

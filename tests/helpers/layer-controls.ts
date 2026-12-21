@@ -1,3 +1,11 @@
+const stockInputMethods = [
+  'getLayerAt', 'onHitTest', 'focus', 'focusNext', 'focusPrev', 'setCursorPos', 'setAttentionPos',
+  'setMode', 'removeMode', 'releaseCapture', 'onClick', 'onDoubleClick', 'onMouseDown', 'onMouseUp',
+  'onMouseMove', 'onMouseEnter', 'onMouseLeave', 'onMouseWheel', 'onFocus', 'onBlur', 'onNodeEnabled',
+  'onNodeDisabled', 'onPaint', 'onTransitionCompleted', 'onBeforeFocus', 'onSearchNextFocusable',
+  'onSearchPrevFocusable', 'onKeyDown', 'onKeyUp', 'onKeyPress',
+]
+
 /** The fixed Windows player and the two Web kernels run the same public
  * calls. These cases do not use the Web implementation's private fields. */
 export const layerControlCases = [
@@ -13,6 +21,10 @@ export const layerControlCases = [
   { id: 'control-layer-events', expected: [...Array(15).fill('count'), 'receiver', '0', '0'].join(',') },
   { id: 'control-event-fields', expected: 'onClick,1,1,1,onMouseWheel,1,1,-120,3,4,onTransitionCompleted,1,1,1' },
   { id: 'control-key-process', expected: 'onKeyDown,1,1,1,1,1,1,1,1,0,3' },
+  { id: 'control-input-receiver', expected: [...stockInputMethods.map(() => 'receiver'), 0, 0].join(',') },
+  { id: 'control-input-values', expected: 'convert,convert,convert,1,1,1,0' },
+  { id: 'control-input-fields', expected: 'onClick,1,1,1,1,1,1,1,1,1,1,1,4,4,0' },
+  { id: 'control-input-after-action', expected: 'onKeyDown,1,1,convert,layer,1,3,3,0' },
 ] as const
 
 const shortPointerCalls = ['onClick(1)', 'onDoubleClick(1)', 'onMouseDown(1,2,3)', 'onMouseUp(1,2,3)',
@@ -138,6 +150,46 @@ function chapterControlRun(id,w,r,a,b){
    try{(a.onKeyDown incontextof wrong)();out.add("miss");}catch(e){out.add(e.message);}
   }
   out.add(w.reads);out.add(w.calls);
+ }else if(id=="control-input-receiver"){
+  w.reads=w.calls=0;
+  var calls=${JSON.stringify(stockInputMethods)};
+  for(var i=0;i<calls.count;i++){
+   try{(a[calls[i]] incontextof wrong)();out.add("miss");}catch(e){out.add(e.message);}
+  }
+  out.add(w.reads);out.add(w.calls);
+ }else if(id=="control-input-values"){
+  System.assignMessage("TJSVariantConvertError","convert");
+  global.chapterBrushReads=0;
+  a.hitThreshold=b.hitThreshold=0;
+  try{r.getLayerAt(&global.chapterBrush,0);out.add("miss");}catch(e){out.add(e.message);}
+  try{a.setAttentionPos(2,&global.chapterBrush);out.add("miss");}catch(e){out.add(e.message);}
+  try{a.setCursorPos(&global.chapterBrush,2);out.add("miss");}catch(e){out.add(e.message);}
+  out.add(int(b.getLayerAt(1,1,&global.chapterBrush)===a));
+  b.enabled=false;
+  out.add(int(r.getLayerAt(1,1,false,&global.chapterBrush)===b));
+  out.add(int(a.onHitTest(&global.chapterBrush,&global.chapterBrush,&global.chapterBrush)===void));
+  out.add(global.chapterBrushReads);
+ }else if(id=="control-input-fields"){
+  global.chapterBrushReads=0;w.reads=w.calls=0;
+  var tapped=(a.onClick incontextof b)(&global.chapterBrush,void,&global.chapterBrush);
+  var moved=a.onMouseWheel(<% 01 ff %>,0x20000000000001,&global.chapterBrush,-2);
+  var key=a.onKeyDown(&global.chapterBrush,&global.chapterBrush,false);
+  var changed=a.onTransitionCompleted(&global.chapterBrush,b);
+  out=[tapped.type,int(tapped.target===b),int((&tapped.x)===(&global.chapterBrush)),int(tapped.y===void),
+       int(moved.shift===<% 01 ff %>),int(moved.delta===0x20000000000001),
+       int((&moved.x)===(&global.chapterBrush)),int(moved.y==-2),
+       int((&key.key)===(&global.chapterBrush)),int((&key.shift)===(&global.chapterBrush)),
+       int((&changed.dest)===(&global.chapterBrush)),int(changed.src===b),
+       w.reads,w.calls,global.chapterBrushReads];
+ }else if(id=="control-input-after-action"){
+  System.assignMessage("TJSVariantConvertError","convert");
+  r.onKeyDown=function(k,s,p){if(k==13 && !s)global.chapterParentKeys++;};
+  global.chapterBrushReads=0;global.chapterParentKeys=0;w.reads=w.calls=0;
+  var sent=a.onKeyDown(13,0,&global.chapterBrush);
+  out=[sent.type,int(sent.target===a),int((&sent.process)===(&global.chapterBrush))];
+  try{a.onKeyDown(&global.chapterBrush,0,true);out.add("miss");}catch(e){out.add(e.message);}
+  try{a.onSearchNextFocusable(&global.chapterBrush);out.add("miss");}catch(e){out.add(e.message);}
+  out.add(global.chapterParentKeys);out.add(w.reads);out.add(w.calls);out.add(global.chapterBrushReads);
  }else if(id=="control-event-fields"){
   w.action=function(e){return e;};
   var click=w.onClick(0x20000000000001,void,99),wheel=(a.onMouseWheel incontextof b)(1,-120,3,4);
@@ -162,7 +214,7 @@ function chapterControlRun(id,w,r,a,b){
  return out.join(",");
 }
 function chapterControlObserve(id){
- var counted=id=="control-window-events" || id=="control-layer-events";
+ var counted=id=="control-window-events" || id=="control-layer-events" || id.indexOf("control-input-")==0;
  var w=counted?new ChapterNoticeWindow():new Window(),r=new Layer(w,null),a=new Layer(w,r),b=new Layer(w,r),failed=false,primary,result;
  try{result=global.chapterControlRun(id,w,r,a,b);}catch(e){failed=true;primary=e;}
  invalidate b;invalidate a;invalidate r;invalidate w;

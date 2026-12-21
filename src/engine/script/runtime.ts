@@ -219,6 +219,8 @@ export interface ScriptRuntime extends HostContext, HostObjectLifetime {
   readonly nativeLayerDrawing?: boolean
   /** Layer transfers validate the original source closure and drawing arguments. */
   readonly nativeLayerTransfers?: boolean
+  /** Layer input and base event methods receive the original TJS variants. */
+  readonly nativeLayerInput?: boolean
   /** Select the game's TJS operator conventions after installing the platform classes. */
   setScriptOperators?(globalEval: boolean, compatAsterisk: boolean): void
   /** Original string-variant conversion followed by the native signed32 cast;

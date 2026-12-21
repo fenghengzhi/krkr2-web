@@ -7,12 +7,12 @@ static void nativeBindingRequest(Vm* vm, const tjs_char* operation, int count,
     resolveReply(vm, *reply, result);
 }
 
-static tjs_error invokeActionEvent(const tTJSVariant& action, iTJSDispatch2* receiver,
+static tjs_error invokeActionFields(const tTJSVariant& action, iTJSDispatch2* receiver,
     const tjs_char* kind, const ttstr& member, tTJSVariant* result,
-    const tjs_char* field = nullptr, tTJSVariant* argument = nullptr) {
+    const tjs_char* const* fields, tjs_int required, tjs_int count, tTJSVariant** arguments) {
     // The stock macros check arity only when the owner is non-null.
     if(action.Type() != tvtObject || !action.AsObjectNoAddRef()) return TJS_S_OK;
-    if(field && !argument) return TJS_E_BADPARAMCOUNT;
+    if(count < required) return TJS_E_BADPARAMCOUNT;
     krkr::ExecutionFrame delegation(2);
     // The callback may invalidate its target or install a different action.
     tTJSVariant callback(action);
@@ -24,8 +24,11 @@ static tjs_error invokeActionEvent(const tTJSVariant& action, iTJSDispatch2* rec
     if(TJS_FAILED(status)) return status;
     status = event->PropSet(flags, u"target", nullptr, &target, event.get());
     if(TJS_FAILED(status)) return status;
-    if(field) {
-        status = event->PropSet(flags, field, nullptr, argument, event.get());
+    // EventIntf.h copies each original variant, including a property
+    // object or a bound closure. Missing optional fields stay void.
+    tTJSVariant missing;
+    for(tjs_int i = 0; fields[i]; ++i) {
+        status = event->PropSet(flags, fields[i], nullptr, i < count ? arguments[i] : &missing, event.get());
         if(TJS_FAILED(status)) return status;
     }
     tTJSVariant value(event.get(), event.get());
@@ -35,6 +38,14 @@ static tjs_error invokeActionEvent(const tTJSVariant& action, iTJSDispatch2* rec
     callback.AsObjectClosureNoAddRef().FuncCall(0, name.GetLen() ? name.c_str() : nullptr,
         nullptr, result, 1, args, nullptr);
     return TJS_S_OK;
+}
+
+static tjs_error invokeActionEvent(const tTJSVariant& action, iTJSDispatch2* receiver,
+    const tjs_char* kind, const ttstr& member, tTJSVariant* result,
+    const tjs_char* field = nullptr, tTJSVariant* argument = nullptr) {
+    const tjs_char* fields[] = {field, nullptr};
+    return invokeActionFields(action, receiver, kind, member, result, fields, field ? 1 : 0,
+        argument ? 1 : 0, &argument);
 }
 
 // Inspect actual array storage without dispatching script count/index properties.
