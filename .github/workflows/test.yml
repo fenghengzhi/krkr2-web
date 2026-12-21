@@ -1452,12 +1452,13 @@ jobs:
             tests/integration/layer-province.test.ts tests/integration/layer-text-contract.test.ts \
             tests/integration/kag-text-units.test.ts tests/integration/kag.test.ts \
             tests/integration/kag-entity-cursor.test.ts tests/integration/layer-transfers.test.ts | tee out/ci/game-text-units.tap
-      - name: Repeat dialogue, logging callbacks, Layer transfers, video arguments, pause and write barriers with JSPI
+      - name: Repeat XP3 indexing, dialogue, logging callbacks, Layer transfers, video arguments, pause and write barriers with JSPI
         if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
         env:
           KRKR_TEXT_VARIANT: jspi
         run: |
           node --experimental-wasm-jspi --import tsx --test --test-concurrency=2 --test-reporter=tap \
+            tests/integration/xp3-index.test.ts \
             tests/conformance/immediate-integer.test.ts tests/conformance/immediate-state.test.ts \
             tests/integration/kag-console.test.ts tests/integration/native-trap.test.ts \
             tests/integration/debug-native.test.ts \
@@ -1538,7 +1539,7 @@ jobs:
           node --import tsx --test --test-concurrency=2 --test-reporter=tap \
             tests/conformance/linked-playback.test.ts tests/conformance/wave-buffers.test.ts \
             tests/integration/long-vorbis.test.ts | tee out/ci/game-linked-playback.tap
-      - name: Check localized game inputs, focus results and streamed sound
+      - name: Check XP3 indexing, localized game inputs, focus results and streamed sound
         if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
         run: |
           node --import tsx --test --test-concurrency=2 --test-reporter=tap \
@@ -1546,6 +1547,7 @@ jobs:
             tests/conformance/zip-directories.test.ts tests/conformance/lazy-archives.test.ts \
             tests/conformance/game-identity.test.ts tests/conformance/archive-search.test.ts \
             tests/conformance/xp3-embedded.test.ts tests/conformance/storage-public-paths.test.ts \
+            tests/conformance/xp3-index.test.ts tests/integration/xp3-index.test.ts \
             tests/conformance/game-file-drop.test.ts tests/conformance/loose-directories.test.ts \
             tests/conformance/library-resume.test.ts tests/conformance/opfs.test.ts \
             tests/conformance/audio-source-play.test.ts tests/conformance/audio-source-seek.test.ts \

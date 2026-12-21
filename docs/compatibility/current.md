@@ -1,5 +1,7 @@
 # 当前实现范围
 
+第 344 批按页读取原样 XP3 索引，流式解压压缩索引。单个归档最多 4096 个索引，存储和展开长度累计各限 256 MiB，块头和已知字段累计限 64 MiB。待托管验证。[344 兼容范围](../decisions/344-streaming-xp3-indexes.md)
+
 第 343 批支持从隐藏的标题或根菜单显式弹出命令，区分共用菜单栏的脚本对象和无参菜单项。窗口创建默认绘图设备和菜单时使用内置类。待托管验证。[343 兼容范围](../decisions/343-hidden-menu-commands-and-window-classes.md)
 
 第 342 批区分省略事件参数与显式传入 `void`，隐藏的图层解码器在暂停倒回持续无响应时可静音重播一次。待托管验证。[342 兼容范围](../decisions/342-opening-replay-and-input-actions.md)

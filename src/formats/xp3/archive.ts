@@ -1,9 +1,8 @@
 import { TvpError } from '../../engine/system/tvp-error.ts'
 import { CompressionError } from '../binary/compression-error.ts'
-import type { Xp3Segment } from './segments.ts'
+import { xp3Entries, type Xp3IndexOptions } from './index.ts'
 import type { DeflateRangeReader } from '../binary/deflate-ranges.ts'
 import { BinaryReader } from '../binary/reader.ts'
-import { normalizeArchiveMemberSeparators } from '../archive-names.ts'
 import type { ArchiveReader, ByteSource, Inflater, Resource } from '../../engine/ports/storage.ts'
 import { MAX_RESOURCE_BYTES } from '../../engine/ports/storage.ts'
 import { borrowResourceBlob, extentBorrower, resourceReadBounds, resourceViewBounds } from '../../engine/storage/resource-source.ts'
@@ -65,12 +64,16 @@ function inflateError(error: unknown): never {
 export async function readXp3(
   source: ByteSource,
   inflate: Inflater,
-  options: { verifyAdler32?: boolean; checkpoint?: () => void | Promise<void>; compressedSegments?: DeflateRangeReader; joinBlobs?: ArchiveReader['joinBlobs'] } = {},
+  options: Xp3IndexOptions & { verifyAdler32?: boolean; compressedSegments?: DeflateRangeReader; joinBlobs?: ArchiveReader['joinBlobs'] } = {},
 ): Promise<Xp3Resource[]> {
   const located = await findXp3Archive(source, options)
   if (!located) throw new Error('XP3 signature not found')
   source = located.source
+  resourceReadBounds(source.size, 0, 19)
+  await options.checkpoint?.()
   const header = await source.read(0, 19)
+  await options.checkpoint?.()
+  if (header.length !== 19) throw new Error('Short XP3 archive header')
   if (!hasXp3Signature(header))
     throw new Error('Unsupported XP3 signature')
   const unpack = async (bytes: Uint8Array, size: number) => {
@@ -78,74 +81,10 @@ export async function readXp3(
     if (plain.length !== size) throw new TvpError('TVPUncompressionFailed', [], 'XP3 decompressed size mismatch')
     return plain
   }
-  let pointer = 11
+  const first = new BinaryReader(header.subarray(11)).u64()
   const resources: Xp3Resource[] = []
-  const visited = new Set<number>()
-  let totalIndex = 0
-  for (let chain = 0; chain < 64; chain++) {
-    const offset = new BinaryReader(await source.read(pointer, 8)).u64()
-    if (visited.has(offset)) throw new Error('Cyclic XP3 index')
-    visited.add(offset)
-    const flag = new BinaryReader(await source.read(offset, 1)).u8()
-    const method = flag & 7
-    if (method > 1) throw new Error(`Unsupported XP3 index compression: ${method}`)
-    const sizes = new BinaryReader(await source.read(offset + 1, method === 1 ? 16 : 8))
-    const stored = sizes.u64()
-    const unpacked = method === 1 ? sizes.u64() : stored
-    totalIndex += unpacked
-    if (stored > MAX_RESOURCE_BYTES || totalIndex > MAX_RESOURCE_BYTES)
-      throw new Error('XP3 index exceeds 64 MiB budget')
-    const start = offset + 1 + (method === 1 ? 16 : 8)
-    const encoded = await source.read(start, stored)
-    if (encoded.length !== stored) throw new Error('Short XP3 index read')
-    const index = new BinaryReader(method === 1 ? await unpack(encoded, unpacked) : encoded)
-    while (index.remaining) {
-      const tag = index.tag()
-      const chunk = new BinaryReader(index.slice(index.u64()))
-      if (tag !== 'File') continue
-      let name: string | undefined
-      let fileSize = -1
-      let archivedSize = -1
-      let protectedStorage = false
-      let checksum: number | undefined
-      const segments: Xp3Segment[] = []
-      let logicalSize = 0
-      while (chunk.remaining) {
-        const field = chunk.tag()
-        const data = new BinaryReader(chunk.slice(chunk.u64()))
-        if (field === 'info') {
-          if (name !== undefined) throw new Error('Duplicate XP3 info chunk')
-          protectedStorage = !!(data.u32() & 0x80000000)
-          fileSize = data.u64()
-          archivedSize = data.u64()
-          name = normalizeArchiveMemberSeparators(data.utf16(data.u16()))
-        } else if (field === 'segm') {
-          while (data.remaining) {
-            const method = data.u32() & 7 // TVP_XP3_SEGM_ENCODE_METHOD_MASK
-            if (method > 1) throw new Error(`Unsupported XP3 segment compression: ${method}`)
-            const segment = {
-              compressed: method === 1, logical: logicalSize,
-              offset: data.u64(),
-              size: data.u64(),
-              stored: data.u64(),
-            }
-            if (segment.offset > source.size || segment.stored > source.size - segment.offset)
-              throw new Error('XP3 segment is outside the archive')
-            if (!segment.compressed && segment.size !== segment.stored)
-              throw new Error('XP3 raw segment size mismatch')
-            logicalSize += segment.size
-            if (!Number.isSafeInteger(logicalSize)) throw new Error('XP3 member exceeds the supported address space')
-            segments.push(segment)
-          }
-        } else if (field === 'adlr') checksum = data.u32()
-      }
-      if (
-        !name ||
-        fileSize < 0 ||
-        logicalSize !== fileSize ||
-        segments.reduce((sum, s) => sum + s.stored, 0) !== archivedSize
-      )
-        throw new Error('Invalid XP3 file metadata')
+  try {
+    for await (const { name, fileSize, protectedStorage, checksum, segments } of xp3Entries(source, first, inflate, options)) {
       const resourceName = name
       // A range verifies each touched compressed segment before returning its
       // bytes. Whole-file adlr verification remains a separate opt-in contract.
@@ -224,10 +163,10 @@ export async function readXp3(
         },
       })
     }
-    if (!(flag & 0x80)) return resources
-    pointer = start + stored
+    return resources
+  } catch (error) {
+    return inflateError(error)
   }
-  throw new Error('XP3 index continuation limit exceeded')
 }
 
 export function adler32(bytes: Uint8Array): number {

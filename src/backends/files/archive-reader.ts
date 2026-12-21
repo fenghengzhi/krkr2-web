@@ -1,4 +1,4 @@
-import { createArchiveInflatePool } from './archive-inflater.ts'
+import { createArchiveInflatePool, inflateChunks } from './archive-inflater.ts'
 import type { DeflateRangePool } from '../../formats/binary/deflate-ranges.ts'
 import type { ArchiveIndex, ArchiveReader, Resource } from '../../engine/ports/storage.ts'
 import { discAddress } from '../../engine/storage/public-path.ts'
@@ -64,7 +64,11 @@ export async function openArchive(resource: Resource, checkpoint: () => Promise<
     ? (await findXp3Archive(source, { checkpoint }))?.source : undefined
   if (xp3) {
     if (distributionOnly) return
-    return { kind: 'xp3', entries: await readXp3(xp3, inflate, { checkpoint, joinBlobs: archiveReader.joinBlobs, compressedSegments: ranges ?? createArchiveInflatePool() }) }
+    const entries = await readXp3(xp3, inflate, {
+      checkpoint, joinBlobs: archiveReader.joinBlobs, compressedIndexes: inflateChunks,
+      compressedSegments: ranges ?? createArchiveInflatePool(),
+    })
+    return { kind: 'xp3', entries }
   }
   if (executableZip || resource.zipDiskOffsets || zipSignature(prefix) || isZipName(resource.name)) {
     const index = await readZipIndex(source, {

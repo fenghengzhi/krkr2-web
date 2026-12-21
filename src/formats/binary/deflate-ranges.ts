@@ -18,7 +18,7 @@ type Checkpoint = () => void | Promise<void>
 export interface DeflateRangeReader {
   read(source: ByteSource, segment: DeflateRange, offset: number, target: Uint8Array, checkpoint?: Checkpoint): Promise<void>
 }
-type InflateChunks = (source: ByteSource, start: number, length: number, check: Checkpoint, format: 'deflate' | 'deflate-raw') => AsyncGenerator<Uint8Array>
+export type InflateChunks = (source: ByteSource, start: number, length: number, check: Checkpoint, format: 'deflate' | 'deflate-raw') => AsyncGenerator<Uint8Array>
 const cacheBytes = 1024 * 1024
 const maxLargeSegments = 4
 

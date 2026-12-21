@@ -59,9 +59,14 @@ const expected: Record<string, string> = { open: 'open', names: '0|10|40|41|400|
   ...soundReceiverExpected,
   'xp3-decoder': [xp3SegmentScript, xp3SegmentText, 'stop', '48000', '0', '12000', '36320736', '1452000'].join('~'),
   'xp3-compressed': [xp3SegmentScript, xp3SegmentText, xp3CompressedAudioHeader, 'closed'].join('~'),
-  'xp3-paths-raw': xp3PathExpected, 'xp3-paths-zlib': xp3PathExpected }
-const pathArchives = [false, true].map(compressed => ({ id: 'xp3-paths-' + (compressed ? 'zlib' : 'raw'),
-  name: 'path-' + (compressed ? 'zlib' : 'raw') + '.xp3', ...xp3PathArchive(compressed) })),
+  'xp3-paths-raw': xp3PathExpected, 'xp3-paths-zlib': xp3PathExpected,
+  'xp3-paths-raw-extended': xp3PathExpected, 'xp3-paths-zlib-extended': xp3PathExpected }
+const pathArchives = await Promise.all([false, true].flatMap(extended => [false, true].map(async compressed => {
+  const kind = (compressed ? 'zlib' : 'raw') + (extended ? '-extended' : '')
+  const archive = await xp3PathArchive(compressed, extended)
+  if (extended) assert(archive.evidence.extended && archive.evidence.extended.expanded > 64 * 1024 * 1024)
+  return { id: 'xp3-paths-' + kind, name: 'path-' + kind + '.xp3', ...archive }
+}))),
   precision = wavePrecisionFiles(), files = { ...sliNativeFiles(), ...precision, ...wavePositionFiles(), ...waveFrequencyFiles(), ...soundOpenFiles(), ...waveReopenFiles(), ...waveSeekFiles(), ...waveTailFiles(), ...waveResetFiles(), ...waveRiffFiles(), ...waveMaskFiles(), ...waveFreeFiles(), ...conditionalFiles(), ...labelOrderFiles(),
     ...Object.fromEntries(pathArchives.map(archive => [archive.name, Uint8Array.from(archive.bytes)])) }
 const save = (name: string, data: unknown) => writeFileSync(resolve(output, name), JSON.stringify(data, null, 2) + '\n')
@@ -210,7 +215,7 @@ if (process.argv[2] === 'prepare') {
   save('comparison.json', { commit: manifest.commit, complete, observationSha256: digest(raw), results,
     xp3Paths: { planned: pathArchives.length, matched: results.filter(row => row.id.startsWith('xp3-paths-') && row.matched).length,
       archives: manifest.xp3PathArchives,
-      scope: 'The same raw/zlib one-index XP3 chapter inputs used by the KAG browser: leading member slash, backslashes, repeated internal separators, rooted >// address and segment high bit 0x20 with low method 0/1. Direct Array.load/Scripts.evalStorage before sound creation; no continued-index visibility assumption.' },
+      scope: 'The KAG browser and stock reader use the same four single-index XP3 inputs. Raw/zlib members use noncanonical separators and high flag 0x20. Two zlib indexes contain a File extension larger than 64 MiB. Direct Array.load and Scripts.evalStorage run before sound creation. No continued-index visibility assumption.' },
     pausedSeekObservation: pausedSeek,
     conditionalWave: { planned: 4, matched: results.filter((row) => row.id.startsWith('wave-conditional-') && row.matched).length,
       scope: 'Ordinary Wave StartPlay decodes four queued units even when paused, without advancing the audible cursor or delivering labels. Both SLI expressions and later script flag writes preserve the first selected middle phrase. Fixed Decode chooses its boundary before flag labels; no-device errors remain failures.' },

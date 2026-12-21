@@ -4,7 +4,7 @@ import { DeflateRangePool } from '../../formats/binary/deflate-ranges.ts'
 
 // Feed the browser's archive inflater lazily. Large segment reads never need a
 // contiguous encoded or decoded buffer. Every input belongs to the byte source.
-async function* inflateChunks(source: ByteSource, start: number, length: number, check: () => void | Promise<void>,
+export async function* inflateChunks(source: ByteSource, start: number, length: number, check: () => void | Promise<void>,
   format: 'deflate' | 'deflate-raw') {
   let input = 0, stopped = false, buffer = new Uint8Array(0), index = 0
   let inputFailure: { error: unknown } | undefined
@@ -16,6 +16,7 @@ async function* inflateChunks(source: ByteSource, start: number, length: number,
         if (input === length) { controller.close(); return }
         if (index === buffer.length) {
           await check()
+          if (stopped) return
           const count = Math.min(64 * 1024, length - input)
           const bytes = await source.read(start + input, count)
           await check()

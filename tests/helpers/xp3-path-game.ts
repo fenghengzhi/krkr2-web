@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto'
 import { xp3Fixture } from './xp3-fixtures.ts'
+import { largeXp3Index } from './xp3-index-fixtures.ts'
 import { combinedLauncherObserver, combinedLauncherStory } from './combined-launcher.ts'
 
 export const xp3PathMenu = String.raw`; XP3 PATH MENU
@@ -39,16 +40,18 @@ export const xp3PathGameSource = combinedLauncherObserver + xp3PathReadSource +
 
 /** Names are written verbatim into an independent XP3 index. No continuation
  * chain or production path parser is used to author the package. */
-export function xp3PathArchive(compressed: boolean) {
+export async function xp3PathArchive(compressed: boolean, extended = false) {
   const inputs = {
     '/first.ks': xp3PathMenu,
     '\\chapters\\opening.ks': xp3PathChapter,
     'routes//next.ks': xp3PathReturn,
     '\\scripts\\route.tjs': '7',
   }, files = Object.fromEntries(Object.entries(inputs).map(([name, text]) => [name, Buffer.from('\ufeff' + text, 'utf16le')])),
-    archive = xp3Fixture(files, { compressed, segmentFlags: 32 }),
+    base = xp3Fixture(files, { compressed, segmentFlags: 32 }),
+    large = extended ? await largeXp3Index(base.bytes) : undefined, bytes = large?.bytes ?? base.bytes,
     sha = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex')
-  return { bytes: archive.bytes, evidence: { compressed, segmentFlags: 32 | Number(compressed),
-    bytes: archive.bytes.length, sha256: sha(archive.bytes), indexOffsets: archive.indexOffsets,
+  return { bytes, evidence: { compressed, segmentFlags: 32 | Number(compressed), compressedIndex: compressed || extended,
+    bytes: bytes.length, sha256: sha(bytes), indexOffsets: base.indexOffsets,
+    ...(large && { extended: { ...large.evidence, baseArchiveSha256: sha(base.bytes) } }),
     members: Object.entries(files).map(([name, bytes]) => ({ name, bytes: bytes.length, sha256: sha(bytes) })) } }
 }

@@ -4,20 +4,20 @@ import { test, expect } from '../helpers/library-browser.ts'
 import { kagGameControls } from '../helpers/kag-game-controls.ts'
 import { xp3PathArchive, xp3PathExpected, xp3PathGameSource } from '../helpers/xp3-path-game.ts'
 
-for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
-  test(`${backend}/${binary ? 'bytecode and zlib' : 'source and stored'}: original KAG reads XP3 member separators and segment flags, then restores the same library bookmark`, async ({ page }, info) => {
+for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true]) for (const extended of [false, true])
+  test(`${backend}/${binary ? 'bytecode and zlib' : 'source and stored'}${extended ? '/extended index' : ''}: original KAG reads XP3 member separators and segment flags, then restores the same library bookmark`, async ({ page }, info) => {
     test.setTimeout(180000)
     const failures: unknown[] = [], errors: string[] = [], observations: unknown[] = [],
       { read, clickLink } = kagGameControls(page, observations, { firstReadTimeout: 30000 }),
       original = await readFile(new URL('../fixtures/compatibility/kag3_template.xp3', import.meta.url)),
-      patch = xp3PathArchive(binary), wide = (text: string) => Buffer.from('\ufeff' + text, 'utf16le'),
+      patch = await xp3PathArchive(binary, extended), wide = (text: string) => Buffer.from('\ufeff' + text, 'utf16le'),
       files = [
         { name: 'data.xp3', buffer: original }, { name: 'patch.xp3', buffer: patch.bytes },
         { name: 'path-observer.tjs', buffer: wide(xp3PathGameSource) },
         { name: 'AfterInit2.tjs', buffer: wide(binary
           ? 'Scripts.compileStorage(System.exePath+"path-observer.tjs",System.dataPath+"path-observer.cjs",false,true,false);Scripts.execStorage(System.dataPath+"path-observer.cjs");'
           : 'Scripts.execStorage(System.exePath+"path-observer.tjs");') },
-      ], title = `XP3 paths ${backend} ${binary ? 'zlib' : 'stored'}`,
+      ], title = `XP3 paths ${backend} ${binary ? 'zlib' : 'stored'}${extended ? ' extended' : ''}`,
       canvas = page.locator('#stage canvas[data-window-id]'),
       item = page.locator('.library-game').filter({ has: page.getByRole('heading', { name: title, exact: true }) })
     page.on('pageerror', error => errors.push(error.message))
@@ -60,6 +60,13 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
       expect(createHash('sha256').update(original).digest('hex')).toBe('5a1bdb7d33b7077a47ebfb889524c381216c44b65e8dc69d6c9cbb3453458644')
       expect(patch.evidence.indexOffsets).toHaveLength(1)
       expect(patch.evidence.segmentFlags).toBe(binary ? 33 : 32)
+      if (extended) {
+        const large = patch.evidence.extended!
+        expect(large.expanded).toBeGreaterThan(64 * 1024 * 1024)
+        expect(large.packed).toBeGreaterThan(65536)
+        expect(large.offset).toBe(patch.evidence.indexOffsets[0])
+        expect(createHash('sha256').update(files[1]!.buffer).digest('hex')).toBe(large.sha256)
+      }
       await page.locator('#project-mode').selectOption('auto')
       await page.locator('#files').setInputFiles(files.map(file => ({ ...file, mimeType: 'application/octet-stream' })))
       await ready()
@@ -89,7 +96,7 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
     } catch (error) { failures.push(error) }
     for (const report of [
       () => info.attach('xp3-path-input', { body: JSON.stringify({ backend, binary, patch: patch.evidence,
-        observations, errors, scope: 'Unmodified KAG template with one ordinary XP3 index; literal leading/backslash/double member separators and segment high bit 0x20. Real normal/rooted archive chapter links, first bookmark, library refresh and unchanged-bookmark Load. No continued-index visibility assumption.' }, null, 2), contentType: 'application/json' }),
+        observations, errors, scope: 'Unmodified KAG template with one XP3 index and literal leading/backslash/double member separators and segment high bit 0x20. Real normal/rooted archive chapter links, first bookmark, library refresh and unchanged-bookmark Load. No continued-index visibility assumption.' }, null, 2), contentType: 'application/json' }),
       async () => info.attach('xp3-path-log', { body: await page.locator('#logs').innerText(), contentType: 'text/plain' }),
     ]) try { await report() } catch (error) { failures.push(error) }
     try { await stop() } catch (error) { failures.push(error) }

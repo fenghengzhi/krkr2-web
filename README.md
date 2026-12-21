@@ -6,6 +6,8 @@
 
 当前已跑通真实 TJS 脚本、异步资源读取、XP3/ZIP、图层/像素、浏览器文字、KAGParser、输入/焦点/模态、计时调度、菜单、Wave/MIDI 声音和 MP4 视频。图形部分包含 26 种像素运算、子树透明度、三种内置转场、截图/缩放/仿射、BMP/PNG/TLG 存档与图像缓存；原有 KAG 已跑通对话/选择、历史记录、转场、缩略图保存和刷新读档。**完整图形与系统 API、流式媒体、旧视频编码及商业游戏兼容仍未完成。** 详细行为与限制见 [当前兼容范围](docs/compatibility/current.md)。
 
+第 344 批支持分段读取大型 XP3 索引和较长的续接链，增加分卷游戏的启动和读档用例。待托管验证。[344 大型章节包](docs/decisions/344-streaming-xp3-indexes.md)
+
 第 343 批改进隐藏菜单栏后的选章和读档，处理游戏改写全局类名后新建窗口的问题。待托管验证。[343 窗口与菜单](docs/decisions/343-hidden-menu-commands-and-window-classes.md)
 
 第 342 批处理音频先开始的过场倒回首帧超时，以及图层按键事件误触发默认操作。待托管验证。[342 过场与按键](docs/decisions/342-opening-replay-and-input-actions.md)

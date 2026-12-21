@@ -2,6 +2,8 @@
 
 本项目的测试和可执行验证探测统一在 GitHub 托管 runner 上运行。本地只进行开发与代码检查，不运行 Node 测试、Playwright、专项探测或 `npm run check`，也不使用本机 self-hosted runner。
 
+第 344 批让原版与浏览器共用四份 XP3 章节包，新增大索引、跨分卷指针、取消、损坏后重试和重开读档用例。待托管验证。[344 用例与历史结果](decisions/344-streaming-xp3-indexes.md)
+
 第 343 批增加三组 Windows 与 Web 菜单对照，检查隐藏菜单栏后重排选项、保存并重开章节，以及临时命令的释放和复用。待托管验证。[343 测试与历史结果](decisions/343-hidden-menu-commands-and-window-classes.md)
 
 第 342 批新增 Windows 与 Web 共用的四组事件对照，检查两次真实回车、WMV1 首帧回调顺序、静音恢复与中途关闭。待托管验证。[342 验证与历史结果](decisions/342-opening-replay-and-input-actions.md)
