@@ -197,6 +197,11 @@
 .game-window-dragging * {
   user-select: none;
 }
+/* System.stayOnTop affects sibling desktops, not the ordering of the
+   game's own windows. Fullscreen retains its dedicated viewport layer. */
+.stage.game-desktop.game-desktop-topmost {
+  z-index: 1;
+}
 .stage.game-desktop.game-desktop-fullscreen {
   z-index: 50;
   overflow: visible;

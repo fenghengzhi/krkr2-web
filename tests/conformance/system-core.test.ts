@@ -15,7 +15,7 @@ test('System conformance uses a kernel advertising native System and preserved C
   const manifest: WasmManifest = JSON.parse(
     readFileSync(resolve('.generated/wasm/manifest.json'), 'utf8'),
   )
-  assert.equal(manifest.capabilities?.nativeSystem, 7)
+  assert.equal(manifest.capabilities?.nativeSystem, 8)
   assert.equal(manifest.capabilities?.nativeClipboard, 1)
 })
 

@@ -2723,8 +2723,12 @@ API void krkr_value_set_class(Vm* vm, tTJSVariant* value, const tjs_char* prefix
     }
     if(system) {
         object->RegisterNCM(u"touchImages", new SystemTouchImages(vm), u"System", nitMethod, TJS_STATICMEMBER);
-        object->RegisterNCM(u"processorNum", new SystemDrawingProperty(vm, false), u"System", nitProperty, TJS_STATICMEMBER);
-        object->RegisterNCM(u"drawThreadNum", new SystemDrawingProperty(vm, true), u"System", nitProperty, TJS_STATICMEMBER);
+        const auto setting = [&](const tjs_char* name, const tjs_char* operation, SystemSettingType type) {
+            object->RegisterNCM(name, new SystemHostSetting(vm, operation, type), u"System", nitProperty, TJS_STATICMEMBER);
+        };
+        setting(u"processorNum", u"System.processorNum", SystemSettingType::ReadOnly);
+        setting(u"drawThreadNum", u"System.drawThreadNum", SystemSettingType::Integer);
+        setting(u"stayOnTop", u"System.stayOnTop", SystemSettingType::Boolean);
         object->RegisterNCM(u"readRegValue", new StringLookupMethod(vm, u"System.readRegValue"), u"System", nitMethod, TJS_STATICMEMBER);
         object->RegisterNCM(u"createUUID", new SystemUuid(vm), u"System", nitMethod, TJS_STATICMEMBER);
         object->RegisterNCM(u"shellExecute", new SystemShellExecute(vm), u"System", nitMethod, TJS_STATICMEMBER);
@@ -2817,7 +2821,7 @@ API int krkr_class_system_property(Vm* vm, tTJSVariant* value, const tjs_char* m
     return 0;
 }
 API unsigned krkr_tjs_version() { return TJSVersionHex; }
-API unsigned krkr_native_system_version() { return 7; }
+API unsigned krkr_native_system_version() { return 8; }
 API unsigned krkr_native_pad_version() { return 1; }
 API unsigned krkr_native_events_version() { return 1; }
 API unsigned krkr_native_sound_buffers_version() { return 1; }

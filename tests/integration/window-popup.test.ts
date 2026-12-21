@@ -15,7 +15,8 @@ p2.action=function(event){if(event.type=="onPopupHide")order+="two:"+int(event.t
 p2.onKeyDown=function(key,shift){order+="trap-key:"+key+";";};
 var ordinary=new Window();ordinary.visible=true;ordinary.focusable=false;
 var focusedTop=new Window();focusedTop.visible=true;focusedTop.stayOnTop=true;
-var hidden=new Window();hidden.focusable=false;hidden.stayOnTop=true;hidden.visible=false;
+var hidden=new Window();hidden.focusable=false;hidden.stayOnTop=true;
+if(hidden.visible)hidden.visible=false;
 ordinary.onPopupHide=focusedTop.onPopupHide=hidden.onPopupHide=function(){order+="ineligible;";};
 `
 async function fixture(binary: boolean) {

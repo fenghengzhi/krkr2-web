@@ -145,7 +145,7 @@ export function createSession(request: InitializeRequest, project?: GameProject,
           throw new Error('WASM manifest is missing native Debug support')
         if (manifest.capabilities?.nativePhaseVocoder !== 1)
           throw new Error('WASM manifest is missing native PhaseVocoder support')
-        if (manifest.capabilities?.nativeSystem !== 7)
+        if (manifest.capabilities?.nativeSystem !== 8)
           throw new Error('WASM manifest is missing native System support')
         if (manifest.capabilities?.nativeRandom !== 1)
           throw new Error('WASM manifest is missing native random entropy support')

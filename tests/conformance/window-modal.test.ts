@@ -200,6 +200,54 @@ test('showModal blocks siblings until its accepted frame unwinds, then hides and
   assert.equal(f.leases.size, 0)
 })
 
+test('fullscreen deactivation preserves a pending outer answer and an active child after the owner leaves fullscreen', async () => {
+  const f = await fixture()
+  try {
+    f.main.state.set('fullScreen', 1)
+    const outer = f.show(f.parent, 'slot'), inner = f.show(f.child, 'confirm')
+    f.modals.respond(f.parent.id, true)
+    const completion = f.modals.acceptedCompletion(f.parent.id)!
+    const state = watch(completion)
+    assert.deepEqual(f.modals.applicationVisibility(false).map(row => row.id), [f.parent.id, f.child.id])
+    assert.equal(f.modals.hiddenForApplication(f.parent.id), true)
+    assert.equal(f.modals.hiddenForApplication(f.child.id), true)
+    assert.equal(f.loop.activeToken, inner)
+    assert.equal(f.windows.active, f.child)
+    assert.deepEqual(f.modals.applicationVisibility(false), [])
+    f.main.state.set('fullScreen', 0)
+    assert.deepEqual(f.modals.applicationVisibility(true).map(row => row.id), [f.parent.id, f.child.id])
+    assert.equal(f.modals.depth(f.parent.id), 1)
+    assert.equal(f.modals.depth(f.child.id), 2)
+    await complete(f, f.child, inner)
+    assert.equal(state(), 'pending')
+    assert.equal(f.windows.active, f.parent)
+    await f.host('Modal.wait', outer)
+    await f.host('Modal.end', outer)
+    await completion
+    assert.equal(f.modals.depth(f.parent.id), 0)
+    assert.equal(state(), 'fulfilled')
+    assert.deepEqual(f.queries, [])
+  } finally { await f.stop() }
+})
+
+test('a later windowed invocation cannot inherit the fullscreen hide marker of an aborted dialog', async () => {
+  const f = await fixture()
+  try {
+    f.main.state.set('fullScreen', 1)
+    f.show(f.parent, 'interrupted')
+    f.modals.applicationVisibility(false)
+    assert.equal(f.modals.hiddenForApplication(f.parent.id), true)
+    assert.equal(f.modals.abort(f.parent.id, 'interrupted'), true)
+    f.main.state.set('fullScreen', 0)
+    const retry = f.show(f.parent, 'windowed')
+    f.parent.state.set('visible', 0)
+    assert.deepEqual(f.modals.applicationVisibility(true), [])
+    assert.equal(f.modals.hiddenForApplication(f.parent.id), false)
+    assert.equal(f.parent.state.visible, false)
+    await complete(f, f.parent, retry)
+  } finally { await f.stop() }
+})
+
 test('showModal rejects visible, fullscreen, invalidated and unidentified requests before reserving state', async () => {
   const f = await fixture()
   assert.throws(() => f.modals.show(f.main.id, 'visible'), /hidden/)

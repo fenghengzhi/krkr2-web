@@ -6,6 +6,8 @@
 export const windowOptionCases = [
   { id: 'window-options-values', expected: '1,1,1,1|0,0,0,0|1,1,1,1' },
   { id: 'window-options-integer-controls', expected: '4|1,1,1,1|0,0' },
+  { id: 'window-options-popup-visibility', expected: '0,1,0,1,0,0,0,1,1' },
+  { id: 'window-options-application-top', expected: '0,1,1,1,0,0,0,1,0' },
   { id: 'window-options-count', expected: Array(10).fill('count').join(',') },
   { id: 'window-options-receiver', expected: Array(15).fill('receiver').join(',') },
   { id: 'window-options-bound', expected: '320,180,385,193,1,1,0,1' },
@@ -30,6 +32,22 @@ function windowOptionObserve(id){
    var values=[0.5,"0.5",%[]];
    for(var i=0;i<values.count;i++){windowOptionAssign(w,values[i]);rows.add(windowOptionState(w));}
    result=rows.join("|");
+  }else if(id=="window-options-popup-visibility"){
+   w.focusable=false;rows.add(w.visible);
+   var values=[false,true,true,false,false,false,true,true];
+   for(var i=0;i<values.count;i++){
+    if(i==4)w.focusable=true;
+    w.visible=values[i];rows.add(w.visible);
+   }
+   result=rows.join(",");
+  }else if(id=="window-options-application-top"){
+   var savedTop=System.stayOnTop;
+   w.stayOnTop=true;rows.add(System.stayOnTop);rows.add(w.stayOnTop);
+   System.stayOnTop=0.5;rows.add(System.stayOnTop);
+   w.stayOnTop=false;rows.add(System.stayOnTop);rows.add(w.stayOnTop);
+   System.stayOnTop="0.5";rows.add(System.stayOnTop);rows.add(w.stayOnTop);
+   System.stayOnTop=%[];rows.add(System.stayOnTop);
+   System.stayOnTop=savedTop;rows.add(System.stayOnTop);result=rows.join(",");
   }else if(id=="window-options-integer-controls"){
    global.windowOptionReads=0;
    w.visible=windowOptionOnce();w.innerSunken=windowOptionOnce();

@@ -426,7 +426,7 @@ export class TjsWasmRuntime implements ScriptRuntime {
           typeof this.module._krkr_class_system_method !== 'function' ||
           typeof this.module._krkr_class_system_property !== 'function' ||
           typeof this.module._krkr_native_system_version !== 'function' ||
-          this.call('krkr_native_system_version') !== 7 ||
+          this.call('krkr_native_system_version') !== 8 ||
           typeof this.module._krkr_tjs_version !== 'function'
         )
           throw new Error('TJS WASM is missing native System support')

@@ -97,9 +97,12 @@ var popupHidden=new PopupWindow("hidden",380,145),popupHiddenImage=popupImage(po
 popupHidden.focusable=false;popupHidden.stayOnTop=true;popupHidden.visible=false;
 function popupReset(phase,mode="stay"){
   global.popupMain.useMouseKey=false;global.popupNonTop.trapKey=false;
-  global.popupOld.focusable=false;global.popupOld.stayOnTop=true;global.popupOld.visible=true;
-  global.popupNew.focusable=false;global.popupNew.stayOnTop=true;global.popupNew.visible=true;
-  global.popupHidden.visible=false;global.popupTrace.clear();global.popupPhase=phase;global.popupMode=mode;
+  global.popupOld.focusable=false;global.popupOld.stayOnTop=true;
+  global.popupNew.focusable=false;global.popupNew.stayOnTop=true;
+  if(!global.popupOld.visible)global.popupOld.visible=true;
+  if(!global.popupNew.visible)global.popupNew.visible=true;
+  if(global.popupHidden.visible)global.popupHidden.visible=false;
+  global.popupTrace.clear();global.popupPhase=phase;global.popupMode=mode;
   return 1;
 }
 var popupMenu=new MenuItem(popupMain,"Popup test"),popupMenuItem=new MenuItem(popupMain,"F10 action");

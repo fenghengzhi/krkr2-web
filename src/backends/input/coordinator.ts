@@ -504,11 +504,17 @@ export class BrowserInputCoordinator {
       this.current(surface) &&
       !this.suspended &&
       surface.visible &&
-      surface.focusable &&
       !surface.blocked &&
       surface.id === windowId &&
       (epoch === undefined || surface.epoch === epoch)
     )
+  }
+
+  /** A window blur releases keyboard routing before a hidden dialog's DOM
+   * focus necessarily changes. Exclude menus, title buttons and host UI. */
+  ownsInputFocus(windowId: number, epoch: number): boolean {
+    const surface = this.surfaces.get(windowId)
+    return !!surface && surface.epoch === epoch && surface.input.ownsFocus(document.activeElement)
   }
 
   setWindow(windowId: number, view: WindowView): void {
@@ -542,7 +548,8 @@ export class BrowserInputCoordinator {
         this.keys()
       }
     }
-    if (!view.focusable && this.active === surface) this.setActive(undefined)
+    // A change to focusable prevents the next focus acquisition. The
+    // already focused edit control still owns its keys until actual blur.
     if (surface.visible !== view.visible) {
       surface.visible = view.visible
       if (!view.visible) {
@@ -610,7 +617,7 @@ export class BrowserInputCoordinator {
     const surface = [...this.surfaces.values()].find(
       (surface) =>
         surface.visible &&
-        surface.focusable &&
+        (surface.focusable || this.active === surface) &&
         !surface.blocked &&
         (surface.input.ownsFocus(target) ||
           (!!target && surface.focusRoot?.contains(target as Node))),
@@ -666,7 +673,7 @@ export class BrowserInputCoordinator {
   private syncGamepad(): void {
     const surface = this.active
     this.gamepad.setActive(!!(this.gamepadEnabled && surface && this.current(surface) && !this.suspended &&
-      surface.visible && surface.focusable && !surface.blocked && !surface.menuActive && !document.hidden &&
+      surface.visible && !surface.blocked && !surface.menuActive && !document.hidden &&
       (typeof document.hasFocus !== 'function' || document.hasFocus()) &&
       surface.input.ownsFocus(document.activeElement)))
     this.syncMouseKeyTicker()
@@ -684,7 +691,7 @@ export class BrowserInputCoordinator {
     catch (error) { this.error(error) }
   }
   private mouseKeyEligible(surface: SurfaceInput): boolean {
-    return this.current(surface) && !this.suspended && !this.hostMoving && surface.visible && surface.focusable &&
+    return this.current(surface) && !this.suspended && !this.hostMoving && surface.visible &&
       !surface.blocked && !surface.menuActive && !!this.views.get(surface.id)?.useMouseKey && !document.hidden &&
       (typeof document.hasFocus !== 'function' || document.hasFocus()) &&
       surface.input.ownsFocus(document.activeElement)

@@ -1,5 +1,7 @@
 # 当前实现范围
 
+第 333 批增加 System.stayOnTop，作用范围限于同一页面。补充全屏下模态窗口的隐藏与恢复、不可聚焦窗口的显示切换和键盘归属。待托管验证。[333 窗口行为](../decisions/333-application-stacking-and-fullscreen-bookmarks.md)
+
 第 332 批让 System.touchImages 按下标读取名称，支持预加载完成时的日志回调。增加 System.processorNum 和 System.drawThreadNum，当前并行路径覆盖大面积 Layer.colorRect，缺少嵌套 Worker 时回退到单线程。待托管验证。[332 兼容范围](../decisions/332-indexed-preload-and-parallel-color.md)
 
 第 331 批区分共享点击区域的单点写入和独立副本，按实际绘图设备处理重建与缩放。自动模式需由 Windows 驱动测速的场合，Web 固定报告 4。待托管验证。[331 图层与窗口行为](../decisions/331-shared-province-drawers-and-flac-tags.md)

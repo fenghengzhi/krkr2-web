@@ -1414,6 +1414,36 @@ test('host focus is idempotent during capture and composition and switches windo
   }
 })
 
+test('changing focusable retains existing keys but prevents reacquisition after a real handoff', async () => {
+  const f = fixture()
+  try {
+    assert.equal(f.coordinator.focus(101, 1), true)
+    await settle()
+    f.packets.length = 0
+    const first = new WindowState()
+    first.visible = true; first.focusable = false
+    f.coordinator.setWindow(101, first.view())
+    assert.equal(f.coordinator.isActive(101, 1), true)
+    assert.equal(f.coordinator.ownsInputFocus(101, 1), true)
+    assert.equal(f.coordinator.ownsInputFocus(101, 2), false)
+    const text = f.textareas[0]!
+    f.key(text, 'a'); f.key(text, 'a', false)
+    await settle()
+    assert.deepEqual(f.packets.filter(packet => packet.type === 'deactivate'), [])
+    assert.deepEqual(f.packets.filter(packet => packet.type === 'keyDown' || packet.type === 'keyUp')
+      .map(packet => [packet.windowId, packet.type]), [[101, 'keyDown'], [101, 'keyUp']])
+    assert.equal(f.coordinator.focus(202, 1), true)
+    assert.equal(f.coordinator.focus(101, 1), false)
+    assert.equal(f.coordinator.ownsInputFocus(101, 1), false)
+    first.focusable = true
+    f.coordinator.setWindow(101, first.view())
+    assert.equal(f.coordinator.isActive(202, 1), true)
+    assert.equal(f.coordinator.focus(101, 1), true)
+    await settle()
+    assert.deepEqual(f.errors, [])
+  } finally { f.close() }
+})
+
 test('host focus rejects hidden, nonfocusable, paused, stale and removed surfaces', async () => {
   const f = fixture()
   try {

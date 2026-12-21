@@ -15,6 +15,7 @@ export interface WindowModalActions {
 
 interface WindowModal {
   readonly window: WindowRecord
+  readonly depth: number
   readonly requestIdentity: string
   readonly completion: Promise<void>
   readonly complete: () => void
@@ -25,6 +26,7 @@ interface WindowModal {
   queryPending: boolean
   queryGeneration: number
   accepted: boolean
+  hiddenOnDeactivate?: boolean
 }
 
 /** Window modal state is independent of visibility and of the active Window. */
@@ -42,6 +44,34 @@ export class WindowModals {
   }
   has(windowId: number): boolean {
     return this.tokens.has(windowId)
+  }
+  depth(windowId: number): number {
+    return this.tokens.get(windowId)?.depth ?? 0
+  }
+  hiddenForApplication(windowId: number): boolean {
+    const record = this.tokens.get(windowId)
+    return !!record?.hiddenOnDeactivate && !record.window.state.visible
+  }
+  /** WindowFormUnit hides the modal list only over fullscreen. Restoring
+   * visibility never answers a query, releases a scope or changes focus.
+   * Keep the hide marker on this invocation so a retired owner cannot
+   * strand a live dialog or bring a later invocation back accidentally. */
+  applicationVisibility(active: boolean): WindowRecord[] {
+    const fullscreen = this.windows.registered().some(window => window.state.fullScreen)
+    const changed: WindowRecord[] = []
+    for (const record of this.tokens.values()) {
+      const window = record.window
+      // An accepted outer dialog is still on the form list until its
+      // children have unwound and its own modal loop returns.
+      if (record.aborted || window.closing || window.finished) continue
+      if (!fullscreen && !(active && record.hiddenOnDeactivate)) continue
+      if (!active && window.state.visible) record.hiddenOnDeactivate = true
+      if (active) record.hiddenOnDeactivate = false
+      if (window.state.visible === active) continue
+      window.state.set('visible', Number(active))
+      changed.push(window)
+    }
+    return changed
   }
   /** Only an accepted answer makes host close completion wait for modal unwind. */
   acceptedCompletion(windowId: number): Promise<void> | undefined {
@@ -74,6 +104,8 @@ export class WindowModals {
     void completion.catch(() => {})
     const record: WindowModal = {
       window,
+      // A parent stays registered until all of its children have returned.
+      depth: this.tokens.size + 1,
       requestIdentity,
       completion,
       complete,

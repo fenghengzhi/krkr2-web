@@ -37,31 +37,34 @@ public:
     }
 };
 
-class SystemDrawingProperty final : public tTJSNativeClassProperty {
+enum class SystemSettingType { ReadOnly, Integer, Boolean };
+class SystemHostSetting final : public tTJSNativeClassProperty {
     Vm* vm;
-    bool writable;
+    const tjs_char* operation;
+    SystemSettingType type;
 public:
-    SystemDrawingProperty(Vm* vm, bool writable)
-        : tTJSNativeClassProperty(nullptr, nullptr), vm(vm), writable(writable) {}
+    SystemHostSetting(Vm* vm, const tjs_char* operation, SystemSettingType type)
+        : tTJSNativeClassProperty(nullptr, nullptr), vm(vm), operation(operation), type(type) {}
     tjs_error PropGet(tjs_uint32 flag, const tjs_char* member, tjs_uint32* hint,
         tTJSVariant* result, iTJSDispatch2* context) override {
         if(member) return tTJSNativeClassProperty::PropGet(flag, member, hint, result, context);
         if(!context) return TJS_E_NATIVECLASSCRASH;
         if(shuttingDown) return TJS_E_INVALIDOBJECT;
         if(!result) return TJS_E_FAIL;
-        nativeBindingRequest(vm, writable ? u"System.drawThreadNum" : u"System.processorNum", 0, nullptr, result);
+        nativeBindingRequest(vm, operation, 0, nullptr, result);
         return TJS_S_OK;
     }
     tjs_error PropSet(tjs_uint32 flag, const tjs_char* member, tjs_uint32* hint,
         const tTJSVariant* input, iTJSDispatch2* context) override {
         if(member) return tTJSNativeClassProperty::PropSet(flag, member, hint, input, context);
-        if(!writable) return TJS_E_ACCESSDENYED;
+        if(type == SystemSettingType::ReadOnly) return TJS_E_ACCESSDENYED;
         if(!context) return TJS_E_NATIVECLASSCRASH;
         if(shuttingDown) return TJS_E_INVALIDOBJECT;
         if(!input) return TJS_E_FAIL;
-        tTJSVariant setting(static_cast<tjs_int>(*input));
+        tTJSVariant setting(type == SystemSettingType::Boolean
+            ? static_cast<tjs_int>(input->operator bool()) : static_cast<tjs_int>(*input));
         tTJSVariant* args[] = {&setting};
-        nativeBindingRequest(vm, u"System.drawThreadNum", 1, args);
+        nativeBindingRequest(vm, operation, 1, args);
         return TJS_S_OK;
     }
 };

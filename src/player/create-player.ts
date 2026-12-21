@@ -46,6 +46,8 @@ export interface PlayerWindowSurface {
 }
 
 export interface PlayerWindowHost {
+  /** Stack this application's desktop without activating any of its windows. */
+  setApplicationStayOnTop?(value: boolean): void
   attach(windowId: number, surfaceEpoch: number): HTMLCanvasElement | undefined
   detach(windowId: number, surfaceEpoch: number): void
   update(windowId: number, view: WindowView, active: boolean, surfaceEpoch?: number): void
@@ -161,6 +163,7 @@ export function createPlayer(
   let fontSelecting = false
   let moving: { request: WindowMoveRequest; epoch: number; abort: AbortController } | undefined
   let focusRequest: { windowId: number; epoch?: number; revision: number } | undefined
+  let hiddenDialogFocus: { windowId: number; epoch: number } | undefined
   const syncInput = () => {
     const suspended = workerPaused || fontSelecting || activity.state !== 'visible'
     input?.setSuspended(suspended)
@@ -280,6 +283,7 @@ export function createPlayer(
     regionRevisions.delete(windowId)
     if (moving?.request.windowId === windowId) retireMove()
     if (focusRequest?.windowId === windowId) focusRequest = undefined
+    if (hiddenDialogFocus?.windowId === windowId) hiddenDialogFocus = undefined
     // Retirement is independent of whether a presentation or canvas ever
     // arrived. Tombstone before cleanup so late messages cannot recreate it.
     updateParts([() => surfaces?.retireWindow(windowId), () => video.removeWindow(windowId)])
@@ -290,8 +294,22 @@ export function createPlayer(
     for (const window of presentations) {
       if (retiredWindows.has(window.id)) continue
       removed.delete(window.id)
+      const previous = windows.get(window.id)?.view, epoch = surfaces?.get(window.id)?.identity.surfaceEpoch
+      // Hiding the dialog can blur its textarea as soon as the host applies
+      // the view. Remember only the actual input owner, never a blocked
+      // ancestor, and let a newly focused page control keep its focus.
+      if (window.view.hiddenForApplication && !previous?.hiddenForApplication &&
+          epoch !== undefined && previous?.visible && !previous.blocked &&
+          input?.ownsInputFocus(window.id, epoch))
+        hiddenDialogFocus = { windowId: window.id, epoch }
+      if (hiddenDialogFocus?.windowId === window.id && !window.view.hiddenForApplication) {
+        if (hiddenDialogFocus.epoch === epoch && window.view.modalDepth && window.view.visible &&
+            !window.view.blocked && window.view.focusable && !stopping && !focusRequest &&
+            document.hasFocus() && (!document.activeElement || document.activeElement === document.body))
+          focusRequest = { ...hiddenDialogFocus, revision: input!.focusRevision }
+        hiddenDialogFocus = undefined
+      }
       windows.set(window.id, window)
-      const epoch = surfaces?.get(window.id)?.identity.surfaceEpoch
       updateParts([
         () => {
           if (epoch !== undefined)
@@ -351,6 +369,8 @@ export function createPlayer(
       fontSelecting = !!event.request
     }
     if (event.type === 'window-closed') retireWindow(event.windowId)
+    if (event.type === 'application-stay-on-top' && !stopping)
+      updateParts([() => options.windows.setApplicationStayOnTop?.(event.value)])
     if (event.type === 'window-activate' && !retiredWindows.has(event.windowId))
       focusRequest = { windowId: event.windowId, revision: input!.focusRevision }
     if (event.type === 'windows') updateWindows(event.windows)
@@ -364,9 +384,9 @@ export function createPlayer(
     }
     onEvent(event)
     if (event.type === 'pads') options.pads?.update(event)
-    // Roster snapshots describe completed script work; they never command DOM
-    // focus. Only explicit native activation can request a move, and later user
-    // focus supersedes a request still waiting for its surface or dialog.
+    // Ordinary roster updates never command focus. A native activation or
+    // restoration of the same hidden dialog may request it. Newer user
+    // input takes priority while the request waits for its surface.
     syncInput()
   })
   const clipboard = new ClipboardChannel(clipboardChannel.port1, session.generation, (request) => {
@@ -594,6 +614,7 @@ export function createPlayer(
         const errors: unknown[] = []
         for (const action of [
           () => display?.close(),
+          () => options.windows.setApplicationStayOnTop?.(false),
           // Retire the buttons locally. A clipboard-close message on its own
           // port must not resume TJS catch before the stop RPC cancels control.
           () => options.pads?.dispose(),
@@ -661,6 +682,7 @@ export function createPlayer(
           inputViews.clear()
           retiredWindows.clear()
           focusRequest = undefined
+          hiddenDialogFocus = undefined
         }
         if (errors.length === 1) throw errors[0]
         if (errors.length) throw new AggregateError(errors, 'Player cleanup failed')

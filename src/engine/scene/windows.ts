@@ -20,11 +20,13 @@ export interface WindowRecord {
   resizePending: boolean
   menu: number
   inputActive?: boolean
+  stackOrder?: number
 }
 
 /** Registration, main-window identity and input activation have separate lifetimes. */
 export class WindowService {
   private next = 1
+  private order = 0
   private records = new Map<number, WindowRecord>()
   private current?: WindowRecord
   private primary?: WindowRecord
@@ -50,12 +52,17 @@ export class WindowService {
       .reverse()
       .find((window) => window.state.visible && window.state.trapKey && allowed(window))
   }
+  raise(window: WindowRecord): void {
+    if (this.records.get(window.id) === window && !window.closing && !window.finished)
+      window.stackOrder = ++this.order
+  }
   activate(id: number): WindowRecord | undefined {
     const previous = this.current
     if (id === 0) this.current = undefined
     else {
       const window = this.get(id)
       if (window.closing || window.finished) throw new Error('Window has been invalidated')
+      this.raise(window)
       this.current = window
     }
     return previous
@@ -104,6 +111,7 @@ export class WindowService {
       }
       this.objects.registerNativeLifetime(owner, 'Window.invalidate', id, state)
       this.records.set(id, window)
+      this.raise(window)
       if (first) this.primary = window
       if (!this.current) this.current = window
       this.created(window)

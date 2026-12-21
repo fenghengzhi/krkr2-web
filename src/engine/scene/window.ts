@@ -16,6 +16,12 @@ export interface WindowView {
   focusable: boolean
   /** Host modal routing state; this never changes the script's Window properties. */
   blocked?: boolean
+  /** Modal windows stack in call order even above a fullscreen owner. */
+  modalDepth?: number
+  /** A fullscreen dialog hidden solely for application deactivation. */
+  hiddenForApplication?: boolean
+  /** Independent of registry order and keyboard focus. */
+  stackOrder?: number
   fullScreen: boolean
   layerLeft: number
   layerTop: number
@@ -93,6 +99,10 @@ export class WindowState implements WindowView {
     if (['visible', 'width', 'height', 'left', 'top', 'minWidth', 'minHeight',
       'maxWidth', 'maxHeight', 'innerSunken', 'innerWidth', 'innerHeight', 'borderStyle'].includes(property))
       this.assertWindowed()
+    // WindowFormUnit::SetVisible tests the old Visible flag for a form
+    // which cannot activate. Even assigning the same value toggles it.
+    // Native close, modal suspension and restoration set visibility directly.
+    if (property === 'visible' && !this.focusable) value = Number(!this.visible)
     this.set(property, value)
   }
   resizeScript(width: number, height: number): void {
@@ -126,7 +136,9 @@ export class WindowState implements WindowView {
         ].includes(property)
       ) {
         this[property as 'visible'] = !!number
-        if (property === 'visible' || property === 'focusable') this.keyboardRevision++
+        // SetFocusable only affects the next acquisition. Changing it must
+        // not cancel composition on the current keyboard route.
+        if (property === 'visible') this.keyboardRevision++
       } else if (property === 'borderStyle') {
         if (number < 0 || number > 5) throw new Error('Invalid window border style')
         this.borderStyle = number

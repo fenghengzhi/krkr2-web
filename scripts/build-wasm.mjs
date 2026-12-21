@@ -109,7 +109,7 @@ manifest.capabilities = {
   windowObjectLifetime: 1,
   nativeReleaseState: 1,
   nativeClipboard: 1,
-  nativeSystem: 7,
+  nativeSystem: 8,
   nativeRandom: 1,
   nativeMessages: 4,
   nativeMidi: 1,

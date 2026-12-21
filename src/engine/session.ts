@@ -248,6 +248,7 @@ export type EngineEvent =
   | { type: 'window-regions-clear' }
   | { type: 'window-move'; request: WindowMoveRequest | null }
   | { type: 'window-activate'; windowId: number }
+  | { type: 'application-stay-on-top'; value: boolean }
   | { type: 'window-input'; windowId: number; input: InputView }
   | { type: 'cursor-asset'; id: number; asset: CursorAsset }
   | { type: 'cursor-assets-clear' }
@@ -535,6 +536,7 @@ export class EngineSession {
   private snapshotRevision = 0
   private activity = initialActivity()
   private applicationActive = true
+  private applicationStayOnTop = false
   private applicationActivation = initialApplicationActivation()
   private readonly applicationEventSource = {}
   private graphicsStatus: RendererStatus = { state: 'ready', generation: 0 }
@@ -2089,9 +2091,31 @@ export class EngineSession {
     validateApplicationActivation(value)
     if (this.control.cancelled || value.sequence <= this.applicationActivation.sequence ||
         ['stopping', 'stopped', 'failed'].includes(this.state)) return ignoredAdmission()
-    const active = value.active
+    const active = value.active, changed = active !== this.applicationActivation.active
     this.applicationActivation = { ...value }
-    if (!active) this.requestAutomaticCompact(10)
+    // MainForm changes modal visibility before posting the System callback.
+    // Event suppression may delay script delivery, never the host transition.
+    if (changed) {
+      const modals = this.windowModals?.applicationVisibility(active) ?? []
+      for (const window of modals) {
+        if (active) this.invalidateWindow(window.id)
+        else {
+          this.windowMoves?.cancel(window.id)
+          this.clearVirtualCursors(window.id)
+          this.inputControllers.get(window.id)?.resetTransient()
+          this.menus.dismiss(window.id, undefined, 'unavailable')
+        }
+      }
+      if (modals.length) {
+        this.refreshKeyboardRoutes()
+        this.dirty = true
+        this.presentWindowViews()
+      }
+    }
+    if (!active) {
+      this.requestAutomaticCompact(10)
+      this.deps.event({ type: 'application-stay-on-top', value: this.applicationStayOnTop })
+    }
     if (!['running', 'paused'].includes(this.state)) return ignoredAdmission()
     return this.acceptEvent(() => this.systemEvents!.application(active), {
       source: this.applicationEventSource, replace: true, priority: 1, discardable: false,
@@ -2174,7 +2198,11 @@ export class EngineSession {
   private windowPresentations(): WindowPresentation[] {
     return (this.windows?.registered() ?? []).map((window) => ({
       id: window.id,
-      view: { ...window.state.view(), blocked: this.windowModals?.blocked(window.id) ?? false },
+      view: {
+        ...window.state.view(), blocked: this.windowModals?.blocked(window.id) ?? false,
+        modalDepth: this.windowModals?.depth(window.id) ?? 0, stackOrder: window.stackOrder,
+        hiddenForApplication: this.windowModals?.hiddenForApplication(window.id) ?? false,
+      },
       main: this.windows?.mainId === window.id,
       active: this.windowId === window.id,
     }))
@@ -3208,7 +3236,7 @@ export class EngineSession {
       controller = this.inputControllers.get(windowId)
     if (!window || !controller) return ignoredAdmission()
     if (
-      this.windowModals?.blocked(windowId) &&
+      (this.windowModals?.blocked(windowId) || this.windowModals?.hiddenForApplication(windowId)) &&
       packet.type !== 'cancel' &&
       packet.type !== 'deactivate'
     )
@@ -3398,7 +3426,7 @@ export class EngineSession {
             packet.keyboardRouteRevision === undefined ||
             packet.keyboardRouteRevision === this.keyboardRoute(window).revision) &&
           generation === this.windowInputGeneration &&
-          (!this.windowModals?.blocked(windowId) ||
+          ((!this.windowModals?.blocked(windowId) && !this.windowModals?.hiddenForApplication(windowId)) ||
             packet.type === 'cancel' ||
             packet.type === 'deactivate') &&
           epoch === controller.epoch &&
@@ -3808,6 +3836,7 @@ export class EngineSession {
       }
     }
     const before = [window.state.width, window.state.height], wasVisible = window.state.visible,
+      wasOnTop = window.state.stayOnTop,
       previousCursorState = window.state.mouseCursorState,
       candidate = geometryProperty ? window.state.copy() : window.state
     if (script) candidate.setScript(property, value)
@@ -3847,12 +3876,17 @@ export class EngineSession {
     }
     if (property === 'visible' && !window.state.visible) this.clearVirtualCursors(window.id)
     if (property === 'visible' && window.state.visible && !wasVisible) this.invalidateWindow(window.id)
-    if (property === 'visible' || property === 'focusable' || property === 'trapKey')
+    if (property === 'visible' || property === 'trapKey')
       this.refreshKeyboardRoutes()
     if (before[0] !== window.state.width || before[1] !== window.state.height)
       this.queueResize(window)
-    if (property === 'visible' || property === 'focusable' || (property === 'fullScreen' && window.state.fullScreen)) {
-      if (window.state.visible && window.state.focusable)
+    // SetFocusable changes future activation eligibility only. It cannot
+    // transfer existing keyboard focus or close a menu by itself.
+    if (property === 'stayOnTop' && window.state.visible && wasOnTop !== window.state.stayOnTop)
+      this.windows!.raise(window)
+    if (property === 'visible' || (property === 'fullScreen' && window.state.fullScreen)) {
+      if (window.state.visible && !window.state.focusable) this.windows!.raise(window)
+      else if (window.state.visible)
         void this.activateWindow(window.id).catch((error) => {
           if (!this.control.cancelled) this.fail(error)
         })
@@ -5238,6 +5272,12 @@ export class EngineSession {
       case 'System.processorNum':
         value = BigInt(this.drawingThreads.processorNum)
         break
+      case 'System.stayOnTop':
+        if (args.length) {
+          this.applicationStayOnTop = !!number(0)
+          this.deps.event({ type: 'application-stay-on-top', value: this.applicationStayOnTop })
+        } else value = BigInt(this.applicationStayOnTop)
+        break
       case 'System.drawThreadNum':
         if (args.length) this.drawingThreads.count = clipInteger(0)
         else value = BigInt(this.drawingThreads.count)
@@ -5737,11 +5777,18 @@ export class EngineSession {
       case 'Window.isMain':
         value = this.windows!.mainId === number(0) ? 1n : 0n
         break
-      case 'Window.activate':
-        void this.activateWindow(number(0)).catch((error) => {
+      case 'Window.activate': {
+        const window = this.windows!.get(number(0))
+        if (window.state.visible && !window.state.focusable && !this.windowModals?.blocked(window.id)) {
+          this.windows!.raise(window)
+          this.presentWindowViews()
+          break
+        }
+        void this.activateWindow(window.id).catch((error) => {
           if (!this.control.cancelled) this.fail(error)
         })
         break
+      }
       case 'Window.invalidate':
         if (!isScriptObject(args[1])) throw new Error('Expected native Window owner')
         if (this.exitOnWindowClose && this.windows!.mainId === number(0))

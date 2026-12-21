@@ -34,6 +34,7 @@ export interface GameWindowSurface extends WindowHostIdentity {
 }
 
 export interface GameWindows {
+  setApplicationStayOnTop(value: boolean): void
   /** Repeated attachment is idempotent; a retired or superseded epoch has no canvas. */
   attach(windowId: number, surfaceEpoch: number): HTMLCanvasElement | undefined
   detach(windowId: number, surfaceEpoch: number): void
@@ -300,8 +301,10 @@ export function createGameWindows(
     const stack = [...windows.values()].sort(
       (a, b) =>
         Number(!!b.view.blocked) - Number(!!a.view.blocked) ||
+        (a.view.modalDepth ?? 0) - (b.view.modalDepth ?? 0) ||
         Number(a === fullscreen) - Number(b === fullscreen) ||
         Number(!!a.view.stayOnTop) - Number(!!b.view.stayOnTop) ||
+        (a.view.stackOrder ?? 0) - (b.view.stackOrder ?? 0) ||
         a.order - b.order,
     )
     for (const [index, surface] of stack.entries()) {
@@ -309,7 +312,8 @@ export function createGameWindows(
       // blocked owner shares the viewport origin. Cancel any pointer preview
       // before changing coordinate systems; unblocking restores page layout.
       const position =
-        fullscreen?.view.blocked && !surface.view.blocked && fullscreen !== surface ? 'fixed' : ''
+        fullscreen?.view.blocked && (!surface.view.blocked || surface.view.modalDepth) &&
+          fullscreen !== surface ? 'fixed' : ''
       if (surface.element.style.position !== position) {
         surface.gesture?.()
         surface.element.style.position = position
@@ -622,6 +626,9 @@ export function createGameWindows(
         } catch (error) { finish(false, false, error) }
       })
     },
+    setApplicationStayOnTop(value) {
+      if (!disposed) stage.classList.toggle('game-desktop-topmost', value)
+    },
     attach(windowId, surfaceEpoch) {
       if (disposed) return
       const known = epochs.get(windowId)
@@ -846,6 +853,7 @@ export function createGameWindows(
       synchronize()
       stage.classList.remove(
         'game-desktop',
+        'game-desktop-topmost',
         'game-desktop-multiple',
         'game-desktop-fullscreen',
         'window-fullscreen',
