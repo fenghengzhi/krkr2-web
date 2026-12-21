@@ -6,6 +6,8 @@
 
 当前已跑通真实 TJS 脚本、异步资源读取、XP3/ZIP、图层/像素、浏览器文字、KAGParser、输入/焦点/模态、计时调度、菜单、Wave/MIDI 声音和 MP4 视频。图形部分包含 26 种像素运算、子树透明度、三种内置转场、截图/缩放/仿射、BMP/PNG/TLG 存档与图像缓存；原有 KAG 已跑通对话/选择、历史记录、转场、缩略图保存和刷新读档。**完整图形与系统 API、流式媒体、旧视频编码及商业游戏兼容仍未完成。** 详细行为与限制见 [当前兼容范围](docs/compatibility/current.md)。
 
+第 332 批支持从脚本对象按下标预加载图片，并按游戏的线程设置并行绘制大面积色块。新增选章图片保存与重开用例，待托管验证。[332 预加载与绘图](docs/decisions/332-indexed-preload-and-parallel-color.md)
+
 第 331 批修正选章图层共享点击区域的行为，重建绘图设备时立即更新脚本查询结果，FLAC 曲目表改用内置 UTF-8 解码器。待托管验证。[331 点击区域与绘图设备](docs/decisions/331-shared-province-drawers-and-flac-tags.md)
 
 第 330 批让选章和读档菜单按实际菜单项执行动作，同层重排保留正在等待的选择。待托管验证。[330 菜单与章节读档](docs/decisions/330-native-menu-actions-and-resume.md)

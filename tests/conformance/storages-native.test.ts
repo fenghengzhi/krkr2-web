@@ -78,10 +78,10 @@ async function fixture(binary: boolean, source: string) {
   }
 }
 
-test('native Storages capability coexists with native System version 4 and Clipboard support', async () => {
+test('native Storages capability coexists with native System version 7 and Clipboard support', async () => {
   assert.equal(manifest.abi, 5)
   assert.equal(manifest.capabilities?.nativeStorages, 3)
-  assert.equal(manifest.capabilities?.nativeSystem, 6)
+  assert.equal(manifest.capabilities?.nativeSystem, 7)
   assert.equal(manifest.capabilities?.nativeClipboard, 1)
 })
 

@@ -8,6 +8,7 @@ import type {
 import { WorkerWindowSurfaces } from '../workers/window-surfaces.ts'
 import { afterCanvasUpdate } from '../workers/canvas-update.ts'
 import { BrowserGraphics } from '../backends/text/browser/graphics.ts'
+import { BrowserDrawingWorkers } from '../backends/render/drawing-workers.ts'
 import { readScript, readText, writeText } from '../backends/files/text-codecs.ts'
 import { inflateImage, deflateImage } from '../backends/files/blob-source.ts'
 import { createSessionArchiveReader } from '../backends/files/archive-reader.ts'
@@ -71,6 +72,7 @@ export function createSession(request: InitializeRequest, project?: GameProject,
     discImports: distribution && discImports ? { resources: discImports, archives: distribution } : undefined,
     systemFonts: request.systemFonts,
     systemColors,
+    drawingWorkers: new BrowserDrawingWorkers(),
     systemDisplay,
     activity: request.activity,
     application: request.application,
@@ -143,7 +145,7 @@ export function createSession(request: InitializeRequest, project?: GameProject,
           throw new Error('WASM manifest is missing native Debug support')
         if (manifest.capabilities?.nativePhaseVocoder !== 1)
           throw new Error('WASM manifest is missing native PhaseVocoder support')
-        if (manifest.capabilities?.nativeSystem !== 6)
+        if (manifest.capabilities?.nativeSystem !== 7)
           throw new Error('WASM manifest is missing native System support')
         if (manifest.capabilities?.nativeRandom !== 1)
           throw new Error('WASM manifest is missing native random entropy support')

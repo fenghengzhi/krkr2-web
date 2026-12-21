@@ -2,6 +2,8 @@
 
 本项目的测试和可执行验证探测统一在 GitHub 托管 runner 上运行。本地只进行开发与代码检查，不运行 Node 测试、Playwright、专项探测或 `npm run check`，也不使用本机 self-hosted runner。
 
+第 332 批增加原版预加载与绘图设置对照，检查并行绘制、取消和保存后重开。JPEG、PNG 参考环境在 GitHub 托管机检查 32 位工具链并保留准备日志。待托管验证。[332 验证与历史结果](decisions/332-indexed-preload-and-parallel-color.md)
+
 第 331 批新增原版点击区域与设备归属对照，两套内核检查双窗口绘图，浏览器点击共享相册，格式用例检查 FLAC 曲目表跨块解码与取消。待托管验证。[331 验证与历史结果](decisions/331-shared-province-drawers-and-flac-tags.md)
 
 第 330 批新增五项原版菜单对照，两套内核从弹出菜单保存并重开 KAG 书签。浏览器核对键盘选章与计时器重排。待托管验证。[330 验证与历史结果](decisions/330-native-menu-actions-and-resume.md)

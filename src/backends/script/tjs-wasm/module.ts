@@ -79,7 +79,7 @@ export interface WasmManifest {
     windowObjectLifetime?: number
     nativeReleaseState?: number
     nativeClipboard?: number
-    /** Version 6 preserves native exception-handler closure invocation context. */
+    /** Version 7 adds native indexed image preloading and drawing controls. */
     nativeSystem?: number
     /** Math.RandomGenerator's default seed uses the host entropy source. */
     nativeRandom?: number

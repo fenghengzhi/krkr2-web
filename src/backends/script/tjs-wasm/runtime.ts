@@ -418,13 +418,15 @@ export class TjsWasmRuntime implements ScriptRuntime {
           value.namespace !== 'System' ||
           value.id !== 0 ||
           value.className !== 'System' ||
-          (value.systemMethods?.length ?? 0) > 14 ||
-      (value.systemProperties?.length ?? 0) > 5
+          (value.systemMethods?.length ?? 0) > 13 ||
+          (value.systemProperties?.length ?? 0) > 5
         )
           throw new Error('Invalid System class delegates')
         if (
           typeof this.module._krkr_class_system_method !== 'function' ||
           typeof this.module._krkr_class_system_property !== 'function' ||
+          typeof this.module._krkr_native_system_version !== 'function' ||
+          this.call('krkr_native_system_version') !== 7 ||
           typeof this.module._krkr_tjs_version !== 'function'
         )
           throw new Error('TJS WASM is missing native System support')

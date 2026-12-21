@@ -5,6 +5,7 @@ import { Bitmap, dimension, intersect, textOpacity } from '../graphics/bitmap.ts
 import { ProvincePlane } from '../graphics/province.ts'
 import { imageTypes, autoFace, neutralColor } from '../graphics/blend.ts'
 import { SystemColors } from '../graphics/system-colors.ts'
+import type { DrawingThreads } from '../graphics/drawing-threads.ts'
 import { TvpError } from '../system/tvp-error.ts'
 import { DEFAULT_LAYER_FONT_FACE, DEFAULT_LAYER_FONT_HEIGHT } from '../graphics/font.ts'
 
@@ -980,7 +981,9 @@ export class LayerTree {
     if (drawn) layer.imageModified = true
     return drawn
   }
-  color(id: number, rect: Rect, color: number, opacity: number): boolean {
+  color(id: number, rect: Rect, color: number, opacity: number): boolean
+  color(id: number, rect: Rect, color: number, opacity: number, threads: DrawingThreads): boolean | Promise<boolean>
+  color(id: number, rect: Rect, color: number, opacity: number, threads?: DrawingThreads): boolean | Promise<boolean> {
     const layer = this.get(id),
       face = this.face(id),
       target = intersect(this.clip(layer), rect)
@@ -999,6 +1002,12 @@ export class LayerTree {
     }
     if (face === 1 || (face === 0 && opacity > 0) || (face === 4 && opacity >= 0))
       color = this.systemColors.toActualColor(color)
+    const pending = threads?.color(bitmap, target, color, opacity, face)
+    if (pending) return pending.then(written => {
+      if (layer.bitmap !== bitmap || this.layers.get(id) !== layer) throw new Error('Color layer changed during drawing')
+      if (written) layer.imageModified = true
+      return true
+    })
     if (bitmap.color(target, color, opacity, face)) layer.imageModified = true
     return true
   }

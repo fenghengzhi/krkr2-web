@@ -98,7 +98,9 @@ export class ImageLoader {
   snapshot() {
     return this.cache.snapshot()
   }
-  async touch(names: string[], limitBytes = 0, timeout: number | bigint = 0): Promise<void> {
+  async touch(names: string[], limitBytes = 0, timeout: number | bigint = 0,
+    describe: (error: unknown) => string = error => error instanceof Error ? error.message : String(error),
+  ): Promise<string | undefined> {
     if (names.length > 4096 || names.some((name) => typeof name !== 'string'))
       throw new Error('Invalid image preload list')
     if (!Number.isSafeInteger(limitBytes) || (typeof timeout !== 'bigint' && !Number.isSafeInteger(timeout)) || timeout < 0)
@@ -109,12 +111,27 @@ export class ImageLoader {
     const start = this.scheduler.now()
     // Win32 adds the caller's unsigned 64-bit timeout to its tick count.
     const deadline = timeout ? BigInt.asUintN(64, BigInt(Math.trunc(start)) + BigInt(timeout)) : undefined
-    let yieldAt = start + 8, bytes = 0, attempted = 0
+    let yieldAt = start + 8, bytes = 0, attempted = 0, report = '(info) Touching '
+    // Stop growing the diagnostic at the engine log boundary. Continue
+    // loading, charging and reordering all requested images independently.
+    const append = (value: string) => {
+      const space = 256 * 1024 + 1 - report.length
+      if (space > 0) report += value.slice(0, space)
+    }
     try {
       while (attempted < names.length) {
         this.scheduler.check()
-        if (bytes >= limit || (deadline !== undefined && BigInt(Math.trunc(this.scheduler.now())) >= deadline)) break
+        if (deadline !== undefined && BigInt(Math.trunc(this.scheduler.now())) >= deadline) {
+          append(' ... aborted [timed out]')
+          break
+        }
+        if (bytes >= limit) {
+          append(' ... aborted [limit bytes exceeded]')
+          break
+        }
+        if (attempted) append(', ')
         const name = names[attempted++]!
+        append(name)
         try {
           // TVPLoadGraphic always discovers the province name internally,
           // including when TouchImages supplies a null output pointer. Only
@@ -123,9 +140,10 @@ export class ImageLoader {
           // Count every successful result, including repeated cache hits.
           // Mask/province/metadata buffers are not separate preload charges.
           bytes = (bytes + image.width * image.height * 4) >>> 0
-        } catch {
+        } catch (error) {
           // Loading errors are ignored by touchImages; cancellation must still unwind the VM.
           this.scheduler.check()
+          if (error instanceof Error) append(`(error!:${describe(error)})`)
         }
         if (this.scheduler.now() >= yieldAt) {
           await this.scheduler.yield()
@@ -140,6 +158,8 @@ export class ImageLoader {
         this.cache.touch(this.request(names[--attempted]!, noColorKey, 'normal'))
       }
     }
+    append(` (elapsed ${Math.trunc(this.scheduler.now()) - Math.trunc(start)}ms)`)
+    return report
   }
   private extension(name: string): string {
     const base = name.split(/[/\\>]/).at(-1)!,

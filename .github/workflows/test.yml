@@ -171,8 +171,7 @@ jobs:
           persist-credentials: false
       - name: Generate fixed-source inputs and record compiler output
         run: |
-          sudo apt-get update
-          sudo apt-get install -y gcc-multilib
+          bash scripts/prepare-image-reference.sh jpeg-fixtures
           python3 scripts/run-native-jpeg-reference.py --fixtures-only --output out/verification/jpeg-fixtures
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         if: always()
@@ -520,10 +519,6 @@ jobs:
           path: ${{ runner.temp }}/krkr-legacy-media
       - name: Restore this run's exact legacy movie converter
         run: tar -xzf "$RUNNER_TEMP/krkr-legacy-media/legacy-media-kernel.tar.gz"
-      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
-        with:
-          name: jpeg-fixtures
-          path: out/verification/jpeg-fixtures/
       - name: Check application types and production release
         id: release
         run: (npm run typecheck:app && npm run bundle) 2>&1 | tee out/ci/build.log
@@ -537,6 +532,12 @@ jobs:
             fi
           done
           exit "$failed"
+      - name: Require complete JPEG fixtures before assembling the test build
+        run: test "${{ needs.jpeg-fixtures.result }}" = success
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
+        with:
+          name: jpeg-fixtures
+          path: out/verification/jpeg-fixtures/
       - name: Build offline update fixtures
         run: node scripts/build-pwa-fixtures.mjs 2>&1 | tee out/ci/pwa-build.log
       - name: Author BZIP2 game releases and desktop save archives with Python
@@ -1470,6 +1471,7 @@ jobs:
             tests/integration/sound-receivers.test.ts \
             tests/integration/menu-receivers.test.ts \
             tests/integration/window-draw-device.test.ts \
+            tests/integration/system-graphics.test.ts \
             tests/integration/layer-transfers.test.ts tests/integration/video-receiver.test.ts \
             tests/integration/video-arguments.test.ts | tee out/ci/game-text-units-jspi.tap
       - name: Check resampled chapter glyphs, frozen language changes and opening clocks after silent video warmup
@@ -1500,6 +1502,7 @@ jobs:
             tests/conformance/draw-device-geometry.test.ts tests/conformance/software-frame.test.ts \
             tests/conformance/window-renderers.test.ts tests/conformance/window-gpu-pool.test.ts \
             tests/conformance/window-geometry.test.ts tests/integration/window-draw-device.test.ts \
+            tests/conformance/drawing-threads.test.ts tests/integration/system-graphics.test.ts \
             tests/conformance/mouse-capture-lifetime.test.ts tests/conformance/window-mouse-coordinates.test.ts \
             tests/integration/window-update.test.ts \
             tests/integration/draw-options.test.ts | tee out/ci/game-drawing-options.tap
@@ -2455,9 +2458,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Install the original-width C and zlib build dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y gcc-multilib lib32z1-dev
+        run: bash scripts/prepare-image-reference.sh native-png
       - name: Compile pinned libpng sources and record original loader calls
         run: python3 scripts/run-native-png-reference.py
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
@@ -2564,8 +2565,7 @@ jobs:
           path: out/verification/jpeg-fixtures/
       - name: Execute the pinned original JPEG call order
         run: |
-          sudo apt-get update
-          sudo apt-get install -y gcc-multilib
+          bash scripts/prepare-image-reference.sh native-jpeg
           python3 scripts/run-native-jpeg-reference.py --reference out/verification/jpeg-fixtures --output out/verification/native-jpeg
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         if: always()

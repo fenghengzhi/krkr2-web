@@ -247,7 +247,10 @@ test('processed preloading charges duplicate results and retouches the attempted
   for (const limit of [8, -4, 0]) {
     const f = loaderFixture()
     f.loader.setLimit(12)
-    await f.loader.touch(['a', 'a', 'b', 'c'], limit)
+    const report = await f.loader.touch(['a', 'a', 'b', 'c'], limit)
+    assert.equal(report, limit === 0
+      ? '(info) Touching a, a, b ... aborted [limit bytes exceeded] (elapsed 8ms)'
+      : '(info) Touching a, a ... aborted [limit bytes exceeded] (elapsed 4ms)')
     // Each successful 1x1 result charges four bytes, even when the second a
     // is a hit. The two-image allowance is exhausted before b is attempted.
     assert.deepEqual(f.reads, limit === 0 ? ['a', 'b'] : ['a'])
@@ -262,10 +265,10 @@ test('processed preloading charges duplicate results and retouches the attempted
   }
   const f = loaderFixture()
   f.loader.setLimit(8)
-  await f.loader.touch(['a'], -8)
+  assert.equal(await f.loader.touch(['a'], -8), undefined)
   assert.deepEqual(f.reads, [])
   f.loader.setLimit(0)
-  await f.loader.touch(['a'])
+  assert.equal(await f.loader.touch(['a']), undefined)
   assert.deepEqual(f.reads, [])
   f.loader.setLimit(3)
   await f.loader.touch(['a', 'b'])
@@ -280,7 +283,8 @@ test('processed preloading charges duplicate results and retouches the attempted
 test('preload timeout finishes the current image, ignores missing/broken images and checks cancellation', async () => {
   const f = loaderFixture()
   f.loader.setLimit(32)
-  await f.loader.touch(['missing', 'a', 'b', 'c'], 0, 3)
+  assert.equal(await f.loader.touch(['missing', 'a', 'b', 'c'], 4, 3, () => 'missing image'),
+    '(info) Touching missing(error!:missing image), a ... aborted [timed out] (elapsed 4ms)')
   assert.deepEqual(f.reads, ['a'])
   assert.equal(f.loader.snapshot().imageCacheEntries, 1)
   assert.equal(f.loader.snapshot().imageCacheMisses, 2, 'A missing processed request is still a miss')
@@ -296,7 +300,7 @@ test('preload timeout finishes the current image, ignores missing/broken images 
       },
     },
   ])
-  await f.loader.touch(['broken', 'd'])
+  assert.match((await f.loader.touch(['broken', 'd']))!, /broken\(error!:.*\), d \(elapsed /)
   await assert.rejects(f.loader.rule('broken'), /Broken file/)
   f.cancel()
   await assert.rejects(f.loader.touch(['a']), /Cancelled/)

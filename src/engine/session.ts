@@ -81,6 +81,7 @@ import { ScriptEvents } from './scheduler/events.ts'
 import { SystemEvents, type EventOptions, type EventOutcome } from './scheduler/system-events.ts'
 import { systemEventsBridge } from './tvp/system.ts'
 import { systemClassValue, systemReadonlyProperties } from './tvp/system-class.ts'
+import { DrawingThreads, type DrawingWorkers } from './graphics/drawing-threads.ts'
 import { SystemEnvironment } from './system/environment.ts'
 import { readProjectConfig } from './system/project-config.ts'
 import { graphicCacheSystemLimit } from './system/graphic-cache-option.ts'
@@ -296,6 +297,7 @@ export interface SessionDependencies {
   systemDisplay?: SystemDisplayMetrics
   systemFonts?: FontDescriptor[]
   systemColors?: readonly number[]
+  drawingWorkers?: DrawingWorkers
   activity?: ActivityState
   application?: ApplicationActivation
   createRuntime: (
@@ -361,6 +363,7 @@ export class EngineSession {
   private detachGeometry?: () => void
   private readonly systemEnvironment: SystemEnvironment
   private readonly systemColors: SystemColors
+  private readonly drawingThreads: DrawingThreads
   private readonly clipboard: ClipboardPort
   private clipboardClosed = false
   private readonly help: HelpPort
@@ -592,6 +595,7 @@ export class EngineSession {
   private readonly cancellationErrors: unknown[] = []
   private readonly cancellationWork = new Set<Promise<void>>()
   constructor(private readonly deps: SessionDependencies) {
+    this.drawingThreads = new DrawingThreads(this.control, deps.drawingWorkers)
     if (deps.application) {
       validateApplicationActivation(deps.application)
       this.applicationActivation = { ...deps.application }
@@ -737,6 +741,7 @@ export class EngineSession {
       this.cancelEventReceipts(new ExecutionCancelled())
       for (const cleanup of [
         () => this.windowGeometry.dispose(),
+        () => this.drawingThreads.release(),
         () => { this.detachGeometry?.(); this.detachGeometry = undefined },
         () => this.pads?.dispose(),
         () => this.closeClipboard(),
@@ -5230,6 +5235,13 @@ export class EngineSession {
       case 'System.tick':
         value = BigInt(Math.trunc(this.deps.now()))
         break
+      case 'System.processorNum':
+        value = BigInt(this.drawingThreads.processorNum)
+        break
+      case 'System.drawThreadNum':
+        if (args.length) this.drawingThreads.count = clipInteger(0)
+        else value = BigInt(this.drawingThreads.count)
+        break
       case 'System.cacheLimit':
         if (args.length) {
           const requested = clipInteger(0)
@@ -5276,8 +5288,9 @@ export class EngineSession {
           throw new Error('System.touchImages requires an Array of names')
         this.materializeLogs()
         const timeout = args[2]
-        await this.images.touch(names.items as string[], clipInteger(1),
-          BigInt.asUintN(64, typeof timeout === 'bigint' ? timeout : BigInt(number(2))))
+        const report = await this.images.touch(names.items as string[], clipInteger(1),
+          BigInt.asUintN(64, typeof timeout === 'bigint' ? timeout : BigInt(number(2))), error => this.errorText(error))
+        if (report !== undefined) return this.debug!.dispatch(this.diagnostics.begin(boundedEngineLog(report)))
         break
       }
       case 'System.createAppLock':
@@ -6411,17 +6424,15 @@ export class EngineSession {
         }
         break
       }
-      case 'Layer.color':
-        if (
-          this.layers.color(
-            number(0),
-            { x: clipInteger(1), y: clipInteger(2), width: clipInteger(3), height: clipInteger(4) },
-            clipInteger(5),
-            clipInteger(6),
-          )
+      case 'Layer.color': {
+        const id = number(0), change = this.layers.color(
+          id,
+          { x: clipInteger(1), y: clipInteger(2), width: clipInteger(3), height: clipInteger(4) },
+          clipInteger(5), clipInteger(6), this.drawingThreads,
         )
-          this.invalidateLayer(number(0))
+        if (typeof change === 'boolean' ? change : await change) this.invalidateLayer(id)
         break
+      }
       case 'Layer.imagePos':
         this.layers.imagePosition(number(0), clipInteger(1), clipInteger(2))
         this.invalidateLayer(number(0))

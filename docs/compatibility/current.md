@@ -1,5 +1,7 @@
 # 当前实现范围
 
+第 332 批让 System.touchImages 按下标读取名称，支持预加载完成时的日志回调。增加 System.processorNum 和 System.drawThreadNum，当前并行路径覆盖大面积 Layer.colorRect，缺少嵌套 Worker 时回退到单线程。待托管验证。[332 兼容范围](../decisions/332-indexed-preload-and-parallel-color.md)
+
 第 331 批区分共享点击区域的单点写入和独立副本，按实际绘图设备处理重建与缩放。自动模式需由 Windows 驱动测速的场合，Web 固定报告 4。待托管验证。[331 图层与窗口行为](../decisions/331-shared-province-drawers-and-flac-tags.md)
 
 第 330 批把 MenuItem 的动作和子项放到 TJS 原生实例中。无参构造与显式空动作分开处理，常用快捷键按键码读回。尚未覆盖全部 Windows 本地化键名。待托管验证。[330 菜单接口](../decisions/330-native-menu-actions-and-resume.md)

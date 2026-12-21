@@ -47,6 +47,22 @@ export class Bitmap extends ImagePlane {
     this.storage.data.set(bytes, offset)
     this.touch()
   }
+  /** Publish a completed colorRect as a single damage region and revision. */
+  writeStrips(area: Rect, strips: readonly Uint8Array[]): void {
+    const stride = area.width * 4
+    if (![area.x, area.y, area.width, area.height].every(Number.isInteger) ||
+        area.width <= 0 || area.height <= 0 || area.x < 0 || area.y < 0 ||
+        area.x + area.width > this.width || area.y + area.height > this.height ||
+        strips.some(strip => strip.length % stride) ||
+        strips.reduce((size, strip) => size + strip.length, 0) !== area.height * stride)
+      throw new Error('Invalid bitmap strip dimensions')
+    this.independ()
+    let y = area.y
+    for (const strip of strips)
+      for (let at = 0; at < strip.length; at += stride)
+        this.storage.data.set(strip.subarray(at, at + stride), (y++ * this.width + area.x) * 4)
+    this.touch(area)
+  }
   clip: Rect
   revision = nextRevision++
   private frameRevision?: number

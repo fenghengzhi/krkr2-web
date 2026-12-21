@@ -45,22 +45,6 @@ const methods = [
   ['getTickCount', 0x100, String.raw`function() { return global.__host("System.tick"); }`],
   ['clearGraphicCache', 0, String.raw`function() { global.__host("System.clearGraphicCache"); }`],
   [
-    'touchImages',
-    1,
-    String.raw`function(storages, limitbytes=0, timeout=0) {
-    if (!(storages instanceof "Array")) throw "System.touchImages requires an Array";
-    var count=storages.count;
-    if (count>4096) throw "Image preload list exceeds 4096 entries";
-    var names=[];
-    for (var i=0;i<count;i++) {
-      var name=storages[i];
-      if (name===void) break;
-      names.add(string(name));
-    }
-    global.__host("System.touchImages", names, int(limitbytes), int(timeout));
-  }`,
-  ],
-  [
     'createAppLock',
     0x101,
     String.raw`function(key) { return global.__host("System.createAppLock", string(key)); }`,

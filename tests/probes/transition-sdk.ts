@@ -31,6 +31,7 @@ import { layerColorOpacityCases, layerColorOpacitySource } from '../helpers/laye
 import { windowOptionCases, windowOptionSource } from '../helpers/window-option-booleans.ts'
 import { imageAdaptiveCases, imageAdaptiveExpected, imageAdaptiveSource } from '../helpers/image-adaptive-key.ts'
 import { transitionEventCases, transitionEventsSource } from '../helpers/transition-events.ts'
+import { routeBitmap, systemGraphicsCases, systemGraphicsSource } from '../helpers/system-graphics.ts'
 
 assert.equal(process.env.GITHUB_ACTIONS, 'true')
 assert.equal(process.env.RUNNER_ENVIRONMENT, 'github-hosted')
@@ -38,12 +39,12 @@ assert.equal(process.env.RUNNER_OS, 'Windows')
 const output = resolve('out/verification/native-eri/transition'), game = resolve(output, 'game')
 const sha = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex')
 const files = { ...transitionOptionFiles(), ...textMetricFiles(), ...mappedTextFiles(), ...fontMappingHeightFiles(),
-  'title.tft': titleFont() }
+  'title.tft': titleFont(), 'route-panel.bmp': routeBitmap(1, 1) }
 const cases = [...transitionOptionCases, ...layerGammaCases.map((row) => ({ id: row.id, expected: layerGammaExpected(row) })), ...layerOrderCases, ...thumbnailStretchCases, ...layerAlphaRows, ...sharedImageCases, ...spriteSamplingCases, ...layerInputBooleanCases, ...layerPaintCases, ...closedVideoColorCases, ...layerDefaultFontCases, ...textMetricCases,
   ...mappedTextCases.map((row) => ({ id: row.id, expected: mappedTextExpected(row) })), ...fontMappingHeightCases, ...layerFocusCases, ...layerColorOpacityCases, ...windowOptionCases,
   ...imageAdaptiveCases.map((row) => ({ id: row.id, expected: imageAdaptiveExpected(row) })), ...transitionEventCases, ...layerTransferCases,
   ...videoArgumentCases, ...titleCases, ...classContextCases, ...nativeDebugCases, ...layerPixelCases, ...layerHitCases,
-  ...fontMethodCases, ...layerControlCases]
+  ...fontMethodCases, ...layerControlCases, ...systemGraphicsCases]
 const save = (name: string, data: unknown) => writeFileSync(resolve(output, name), JSON.stringify(data, null, 2) + '\n')
 const observeLayer = ({ id }: { id: string }) =>
   `try{record("${id}|"+${layerObservation(id)});}catch(e){record("${id}|error:"+e.message);}`
@@ -135,6 +136,9 @@ if (process.argv[2] === 'prepare') {
     layerControlSource,
     ...layerControlCases.map(({ id }) =>
       `try{record("${id}|"+chapterControlObserve("${id}"));}catch(e){record("${id}|error:"+e.message);}`),
+    systemGraphicsSource,
+    ...systemGraphicsCases.map(({ id }) =>
+      `try{record("${id}|"+systemGraphicsObserve("${id}"));}catch(e){record("${id}|error:"+e.message);}`),
     'record("done");System.exit();',
   ].join('\n'), 'utf16le')
   writeFileSync(resolve(game, 'startup.tjs'), startup)
@@ -142,6 +146,7 @@ if (process.argv[2] === 'prepare') {
     commit: process.env.GITHUB_SHA, startupSha256: sha(startup),
     helperSha256: sha(readFileSync('tests/helpers/transition-options.ts')),
     gammaHelperSha256: sha(readFileSync('tests/helpers/layer-gamma.ts')),
+    systemGraphicsSha256: sha(readFileSync('tests/helpers/system-graphics.ts')),
     transferHelperSha256: sha(readFileSync('tests/helpers/layer-transfers.ts')),
     pixelHelperSha256: sha(readFileSync('tests/helpers/layer-pixels.ts')),
     hitHelperSha256: sha(readFileSync('tests/helpers/layer-hit.ts')),
@@ -191,6 +196,7 @@ if (process.argv[2] === 'prepare') {
     [resolve(game, 'startup.tjs'), manifest?.startupSha256],
     [resolve('tests/helpers/transition-options.ts'), manifest?.helperSha256],
     [resolve('tests/helpers/layer-gamma.ts'), manifest?.gammaHelperSha256],
+    [resolve('tests/helpers/system-graphics.ts'), manifest?.systemGraphicsSha256],
     [resolve('tests/helpers/layer-transfers.ts'), manifest?.transferHelperSha256],
     [resolve('tests/helpers/layer-pixels.ts'), manifest?.pixelHelperSha256],
     [resolve('tests/helpers/layer-hit.ts'), manifest?.hitHelperSha256],
@@ -262,6 +268,8 @@ if (process.argv[2] === 'prepare') {
       matched: results.slice(transitionOptionCases.length, transitionOptionCases.length + layerGammaCases.length).filter((row) => row.matched).length },
     layerTransfers: { planned: layerTransferCases.length,
       matched: results.filter((row) => layerTransferCases.some(({ id }) => id === row.id) && row.matched).length },
+    systemGraphics: { planned: systemGraphicsCases.length,
+      matched: results.filter(row => systemGraphicsCases.some(({ id }) => id === row.id) && row.matched).length },
     layerPixels: { planned: layerPixelCases.length,
       matched: results.filter(row => layerPixelCases.some(({ id }) => id === row.id) && row.matched).length },
     layerHits: { planned: layerHitCases.length,

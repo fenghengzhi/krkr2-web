@@ -1559,7 +1559,7 @@ constexpr SystemMethodPolicy systemMethodPolicies[] = {
     {u"getArgument", 1 | 0x100}, {u"setArgument", 2},
     {u"addContinuousHandler", 1}, {u"removeContinuousHandler", 1},
     {u"getKeyState", 1}, {u"getTickCount", 0x100},
-    {u"clearGraphicCache", 0}, {u"touchImages", 1},
+    {u"clearGraphicCache", 0},
     {u"createAppLock", 1 | 0x100}, {u"exit", 0}, {u"terminate", 0},
     {u"inform", 1}, {u"inputString", 3}, {u"toActualColor", 1 | 0x100}
 };
@@ -2053,6 +2053,7 @@ static void registerDebug(Vm* vm, HostClass* object) {
 #include "event-sources.inc"
 #include "menu-item.inc"
 #include "draw-device.inc"
+#include "system-graphics.inc"
 
 // Pad instances carry only their host identity. HostLifetime owns retirement;
 // neither this native slot nor the copied properties retain the TJS receiver.
@@ -2721,6 +2722,9 @@ API void krkr_value_set_class(Vm* vm, tTJSVariant* value, const tjs_char* prefix
         object->RegisterNCM(u"asText", new ClipboardText(vm), u"Clipboard", nitProperty, TJS_STATICMEMBER);
     }
     if(system) {
+        object->RegisterNCM(u"touchImages", new SystemTouchImages(vm), u"System", nitMethod, TJS_STATICMEMBER);
+        object->RegisterNCM(u"processorNum", new SystemDrawingProperty(vm, false), u"System", nitProperty, TJS_STATICMEMBER);
+        object->RegisterNCM(u"drawThreadNum", new SystemDrawingProperty(vm, true), u"System", nitProperty, TJS_STATICMEMBER);
         object->RegisterNCM(u"readRegValue", new StringLookupMethod(vm, u"System.readRegValue"), u"System", nitMethod, TJS_STATICMEMBER);
         object->RegisterNCM(u"createUUID", new SystemUuid(vm), u"System", nitMethod, TJS_STATICMEMBER);
         object->RegisterNCM(u"shellExecute", new SystemShellExecute(vm), u"System", nitMethod, TJS_STATICMEMBER);
@@ -2813,6 +2817,7 @@ API int krkr_class_system_property(Vm* vm, tTJSVariant* value, const tjs_char* m
     return 0;
 }
 API unsigned krkr_tjs_version() { return TJSVersionHex; }
+API unsigned krkr_native_system_version() { return 7; }
 API unsigned krkr_native_pad_version() { return 1; }
 API unsigned krkr_native_events_version() { return 1; }
 API unsigned krkr_native_sound_buffers_version() { return 1; }
