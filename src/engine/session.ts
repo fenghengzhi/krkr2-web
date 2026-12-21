@@ -332,7 +332,7 @@ export interface SessionDependencies {
   wallNow?: () => number
   yieldToHost: () => Promise<void>
   /** Let a submitted, stationary movie picture reach its window canvas. */
-  afterVideoPresentation?: (control: ExecutionControl) => Promise<void>
+  afterVideoPresentation?: (control: ExecutionControl, windows: readonly number[]) => Promise<void>
   schedule: (callback: () => void, delay: number) => () => void
   event: (event: EngineEvent) => void
 }
@@ -4997,13 +4997,13 @@ export class EngineSession {
       // This is still the original VM entry. Submit its composed pixels
       // without reentering onPaint, consuming updates, or awaiting a round
       // receipt that cannot finish until the current script has returned.
-      let submitted = false
+      const submitted: number[] = []
       for (const id of windows) {
         this.present(id)
-        if (this.windowPresentedVersions.get(id) === this.frameWorkVersion) submitted = true
+        if (this.windowPresentedVersions.get(id) === this.frameWorkVersion) submitted.push(id)
       }
-      if (submitted && this.deps.afterVideoPresentation) {
-        await this.deps.afterVideoPresentation(this.control)
+      if (submitted.length && this.deps.afterVideoPresentation) {
+        await this.deps.afterVideoPresentation(this.control, submitted)
         this.control.check()
       }
       return empty

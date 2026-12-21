@@ -121,6 +121,7 @@ for (const binary of [false, true]) {
 
   test(`${mode}: a paused seek publishes its final bound layers after callbacks and before the next statement`, async () => {
     const renderer = new CheckpointRenderer(), gate = videoGate()
+    const refreshed: number[][] = []
     let refreshes = 0, pending: Promise<string> | undefined
     const f = await videoFixture(binary, definitions + String.raw`
 var other=new Window();other.visible=true;other.setInnerSize(1,1);
@@ -137,7 +138,7 @@ function commandFrame(frame){
 function seekPicture(behavior){
   global.action=behavior;movie.frame=1;Debug.message("return:"+behavior);
 }
-`, { renderer, afterVideoPresentation: async () => { refreshes++; await gate.wait() } })
+`, { renderer, afterVideoPresentation: async (_control, ids) => { refreshed.push([...ids]); refreshes++; await gate.wait() } })
     const command = f.video.command.bind(f.video)
     f.video.command = async request => {
       const result = await command(request), snapshot = result.snapshot
@@ -164,6 +165,7 @@ function seekPicture(behavior){
       assert.equal(refreshes, 1)
       await f.execute('seekPicture("nest");')
       assert.equal(refreshes, 2, 'A nested seek retires the outer picture')
+      assert.deepEqual(refreshed, [windows, windows])
       assert.deepEqual(f.logs.slice(-3), ['callback:1', 'callback:2', 'return:nest'])
       assert.equal(await f.session.evaluate('videoLayer.getMainPixel(0,0)+","+otherLayer.getMainPixel(0,0)'), '65280,65280')
       await f.execute('seekPicture("unbind");')
@@ -171,9 +173,11 @@ function seekPicture(behavior){
       renderer.blocked.add(windows[0]!)
       await f.execute('movie.layer1=videoLayer;seekPicture("blocked");')
       assert.equal(refreshes, 2, 'A failed surface is not an accepted presentation')
+      await f.execute('movie.layer2=otherLayer;seekPicture("one-ready");')
+      assert.deepEqual(refreshed, [windows, windows, [windows[1]]])
       renderer.blocked.clear()
       await f.execute('seekPicture("close");')
-      assert.equal(refreshes, 2, 'Closing inside the callback retires the pending picture')
+      assert.equal(refreshes, 3, 'Closing inside the callback retires the pending picture')
       assert.equal(f.video.movies.size, 0)
     } finally {
       gate.release()

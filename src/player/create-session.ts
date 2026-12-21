@@ -57,6 +57,9 @@ export function createSession(request: InitializeRequest, project?: GameProject,
     request.events.postMessage(message)
   }
   const archives = createSessionArchiveReader(distribution, encodings.zipEncoding)
+  const renderer = new WorkerWindowSurfaces(request.surfaces, request.generation, {
+    onSoftwareRendering: () => event({ type: 'log', level: 'info', text: 'WebGL2 输出不可用，使用 Canvas 2D 软件绘制。' }),
+  })
   const session: EngineSession = new EngineSession({
     archives,
     project: storageProject, ...encodings,
@@ -74,10 +77,10 @@ export function createSession(request: InitializeRequest, project?: GameProject,
     windowGeometry: request.geometry ? new PortWindowGeometry(request.geometry, request.generation) : undefined,
     arguments: arguments_,
     yieldToHost: () => new Promise((resolve) => setTimeout(resolve, 0)),
-    afterVideoPresentation: afterCanvasUpdate,
-    renderer: new WorkerWindowSurfaces(request.surfaces, request.generation, {
-      onSoftwareRendering: () => event({ type: 'log', level: 'info', text: 'WebGL2 输出不可用，使用 Canvas 2D 软件绘制。' }),
-    }),
+    async afterVideoPresentation(control, windows) {
+      await Promise.all([afterCanvasUpdate(control), ...windows.map(id => renderer.waitForPicture(id, control))])
+    },
+    renderer,
     graphics: new BrowserGraphics(() =>
       loadFontKernel(new URL('../' + fontManifestFile, request.manifestUrl).href, session.control),
       () => event({ type: 'log', level: 'info', text: '系统字体查询超时，继续选择后备字体。' })),

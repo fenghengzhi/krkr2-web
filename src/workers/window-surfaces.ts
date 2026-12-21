@@ -6,6 +6,8 @@ import type {
   RendererStatus,
 } from '../engine/ports/graphics.ts'
 import { WindowRendererRegistry } from '../backends/render/window-renderers.ts'
+import { readWindowPicture } from '../backends/render/window-picture.ts'
+import type { ExecutionControl } from '../engine/scheduler/control.ts'
 import { SoftwareWindowPool } from '../backends/render/software-window-pool.ts'
 import { WindowGpuPool } from '../backends/render/webgl2/window-pool.ts'
 import {
@@ -34,6 +36,8 @@ class DeferredWindowRenderer implements Renderer {
   private canvas?: OffscreenCanvas
   private unsubscribe?: () => void
   private frame?: PendingFrame
+  private pictureSerial = 0
+  private picture?: { serial: number; finish(matched: boolean): void }
   private received = false
   private disposed = false
   private flushing = false
@@ -67,8 +71,15 @@ class DeferredWindowRenderer implements Renderer {
   }
 
   receive(message: WindowSurfaceReply): void {
-    if (this.disposed || this.received || message.surfaceEpoch !== this.identity.surfaceEpoch)
+    if (this.disposed || message.surfaceEpoch !== this.identity.surfaceEpoch) return
+    if (message.type === 'pictureResult') {
+      const pending = this.picture
+      if (pending && pending.serial === message.serial && typeof message.matched === 'boolean' &&
+          Number.isInteger(message.attempts) && message.attempts >= (message.matched ? 1 : 0) && message.attempts <= 4)
+        pending.finish(message.matched)
       return
+    }
+    if (this.received) return
     this.received = true
     if (message.type === 'failed') {
       this.fail(new Error(message.message))
@@ -105,6 +116,7 @@ class DeferredWindowRenderer implements Renderer {
 
   private publish(status: RendererStatus): void {
     if (this.disposed) return
+    if (status.state !== 'ready') this.picture?.finish(false)
     this.backendStatus = { ...status }
     if (status.state === 'lost' || status.state === 'failed') this.initialPending = false
     const pending = this.initialPending && status.state === 'restoring'
@@ -140,8 +152,37 @@ class DeferredWindowRenderer implements Renderer {
 
   present(layers: FrameLayer[], width: number, height: number, _windowId?: number, projection?: FrameProjection): boolean {
     if (this.disposed) return false
+    this.picture?.finish(false)
     this.frame = { layers, width, height, projection: projection && { ...projection } }
     return this.flush()
+  }
+
+  /** The worker can finish rendering before its page canvas is updated.
+   * Never wait on the VM queue, a lost surface or an unreachable page. */
+  waitForPicture(control: ExecutionControl): Promise<boolean> {
+    this.picture?.finish(false)
+    if (this.disposed || control.cancelled || !this.canvas || this.status.state !== 'ready' ||
+        this.pictureSerial >= Number.MAX_SAFE_INTEGER)
+      return Promise.resolve(false)
+    const picture = readWindowPicture(this.canvas)
+    if (!picture) return Promise.resolve(false)
+    const serial = ++this.pictureSerial
+    return new Promise(resolve => {
+      let off = () => {}
+      const finish = (matched: boolean) => {
+        if (this.picture?.serial !== serial) return
+        this.picture = undefined
+        off()
+        clearTimeout(timer)
+        resolve(matched)
+      }
+      const timer = setTimeout(() => finish(false), 160)
+      this.picture = { serial, finish }
+      off = control.onCancel(() => finish(false))
+      if (!this.picture) return
+      try { this.send({ type: 'picture', ...this.identity, serial, picture }) }
+      catch { finish(false) }
+    })
   }
 
   private flush(): boolean {
@@ -242,6 +283,7 @@ class DeferredWindowRenderer implements Renderer {
   }
 
   private releaseRenderer(): void {
+    this.picture?.finish(false)
     const unsubscribe = this.unsubscribe,
       renderer = this.renderer
     this.unsubscribe = undefined
@@ -310,7 +352,10 @@ export class WorkerWindowSurfaces implements Renderer {
     this.renderers = new WindowRendererRegistry((windowId) => {
       const renderer = new DeferredWindowRenderer(
         { generation, windowId, surfaceEpoch: 1 },
-        (message) => this.port.postMessage(message),
+        (message) => {
+          if (message.type === 'picture') this.port.postMessage(message, [message.picture.pixels.buffer as ArrayBuffer])
+          else this.port.postMessage(message)
+        },
         (canvas, identity) => {
           const backend = create(canvas, identity)
           if (backend === this || this.owned.has(backend))
@@ -334,7 +379,7 @@ export class WorkerWindowSurfaces implements Renderer {
     if (this.disposed || !hasWindowSurfaceIdentity(data) || data.generation !== this.generation)
       return
     const message = data as WindowSurfaceReply
-    if (message.type !== 'attach' && message.type !== 'failed') return
+    if (message.type !== 'attach' && message.type !== 'failed' && message.type !== 'pictureResult') return
     if (message.type === 'failed' && typeof message.message !== 'string') return
     this.windows.get(message.windowId)?.receive(message)
   }
@@ -351,6 +396,10 @@ export class WorkerWindowSurfaces implements Renderer {
 
   waitWindowReady(windowId: number): RendererReadiness {
     return this.renderers.waitWindowReady(windowId)
+  }
+
+  waitForPicture(windowId: number, control: ExecutionControl): Promise<boolean> {
+    return this.windows.get(windowId)?.waitForPicture(control) ?? Promise.resolve(false)
   }
 
   present(layers: FrameLayer[], width: number, height: number, windowId = 0, projection?: FrameProjection): void | boolean {

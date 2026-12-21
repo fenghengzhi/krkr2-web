@@ -1,5 +1,7 @@
 # 当前实现范围
 
+第 315 批在暂停影片写入图层后检查页面画布，最大取样 256 × 160。后台或失去响应时结束等待，连续播放沿用原有帧回调。待托管验证。[315 画面确认范围](../decisions/315-stationary-video-window-pictures.md)
+
 第 314 批把等待旧暂停、MP4 选轨、首帧、定位和最后的画面提交纳入同一切轨时限。底层文件读取结束后再通知释放。待托管验证。[314 适用范围](../decisions/314-video-selection-deadline-and-native-firefox.md)
 
 第 313 批把同一次音频输出中的相邻标签一起传给 Worker，脚本回调仍逐个触发。焦点延迟恢复时最多再观察两帧，不主动移动键盘焦点。待托管验证。[313 适用范围](../decisions/313-wave-label-delivery-and-tab-focus.md)

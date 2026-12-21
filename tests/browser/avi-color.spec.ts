@@ -10,6 +10,10 @@ import { installHandoffReadbacks, type ProbeWindow } from '../helpers/video-hand
 import { installVideoAudioProbe, observeVideoAudio, observeVideoMedia } from '../helpers/video-audio-probe.ts'
 import { installVideoSeekRegistrations, observeVideoSeekRegistrations } from '../helpers/video-seek-registration.ts'
 import { pointerPixel } from '../helpers/pointer-pixel.ts'
+import type { WindowSurfaceReply } from '../../src/protocol/surfaces.ts'
+
+type PictureResult = Extract<WindowSurfaceReply, { type: 'pictureResult' }>
+type PictureWindow = ProbeWindow & { pictureResults: PictureResult[] }
 
 interface MovieReference {
   complete: boolean
@@ -41,6 +45,15 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
     await installVideoSeekRegistrations(page)
     await installHandoffReadbacks(page)
     await installVideoAudioProbe(page)
+    await page.addInitScript(() => {
+      const post = MessagePort.prototype.postMessage, results: PictureResult[] = []
+      ;(window as unknown as PictureWindow).pictureResults = results
+      MessagePort.prototype.postMessage = function (this: MessagePort, ...args: unknown[]) {
+        const message = args[0] as WindowSurfaceReply | undefined
+        if (message?.type === 'pictureResult') results.push({ ...message })
+        Reflect.apply(post, this, args)
+      }
+    })
     await page.goto(`/?backend=${backend}`)
     test.skip(backend === 'jspi' && !await page.evaluate(() => 'Suspending' in WebAssembly), 'JSPI unavailable')
     let converted: unknown
@@ -71,8 +84,9 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
       expect(color).toEqual({ type: 'nclx', primaries: 1, transfer: 1, matrix: 6, fullRange: false })
       if (tag === 'avc1') expect(movieAvcConfiguration(mp4)).toEqual(movieAvcConfiguration(bytes))
       const route = [[0, 0, 0], [1, 25, 0], [2, 50, 1], [3, 80, 2]] as const
-      const steps = tag === 'XVID' ? [...route, route[1], route[2]] : route
+      const steps = tag === 'XVID' || tag === 'WVC1' ? [...route, route[1], route[2]] : route
       const clicks = new Map<number, number>()
+      let previousSerial = 0
       for (const [action, frame, phase] of steps) {
         if (action) {
           const point = await pointerPixel(canvas, action * 50 + 24, 84)
@@ -84,18 +98,20 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
         const value = await canvas.evaluate(node => {
           const video = document.querySelector<HTMLVideoElement>('video[data-video-id]')!
           if (!video.paused || video.seeking || video.readyState < 2) throw new Error('Unsettled movie clock')
-          return (window as unknown as ProbeWindow).handoffReadbacks.capture(video, node as HTMLCanvasElement)
+          const observed = window as unknown as PictureWindow
+          return { ...observed.handoffReadbacks.capture(video, node as HTMLCanvasElement),
+            windowId: Number(node.getAttribute('data-window-id')), receipts: observed.pictureResults.splice(0) }
         })
         // Some ASF streams have sound before picture zero. Compare with
         // the independent source picture at the requested game clock.
         let picture = 0
         for (const [i, time] of source.normalizedVideoTimes.entries()) if (time <= frame / 25 + 1e-6) picture = i
         if (group === 'avi-adpcm' || group === 'mpeg2-xvid' || group === 'quicktime') expect(picture).toBe(frame)
-        images.push({ frame, picture, media: value.media, layers: value.paint, production: value.production })
+        images.push({ frame, picture, media: value.media, layers: value.paint, production: value.production, receipts: value.receipts })
         const offset = (32 * 96 + 48) * 4, center = value.media.pixels.slice(offset, offset + 4),
           decoded = source.checks.find(check => check.frame === picture)!.color
         samples.push({ frame, picture, pts: source.normalizedVideoTimes[picture], time: value.media.position,
-          center, decoded, authored: legacyVideoColors[phase] })
+          center, decoded, authored: legacyVideoColors[phase], receipts: value.receipts })
         expect(value.dropped).toBe(0)
         expect(value.media.position).toBeCloseTo(frame / 25, 6)
         expect(legacyFrameCode(value.media.pixels)).toBe(picture)
@@ -114,6 +130,12 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
           }
           expect(layer).toEqual(value.media.pixels)
         }
+        if (action && (tag === 'XVID' || tag === 'WVC1')) {
+          expect(value.receipts).toMatchObject([{ windowId: value.windowId, matched: true }])
+          expect(value.receipts[0]!.serial).toBeGreaterThan(previousSerial)
+          expect([1, 2, 3, 4]).toContain(value.receipts[0]!.attempts)
+        }
+        previousSerial = value.receipts.at(-1)?.serial ?? previousSerial
       }
       expect(errors).toEqual([])
       await expect(page.locator('#logs .error')).toHaveCount(0)

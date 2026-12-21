@@ -5,6 +5,7 @@ import {
   type WindowSurfaceReply,
   type WindowSurfaceRequest,
 } from '../protocol/surfaces.ts'
+import { readWindowPicture, validWindowPicture } from '../backends/render/window-picture.ts'
 
 export interface BrowserWindowSurfaceHost {
   attach(windowId: number, surfaceEpoch: number): HTMLCanvasElement | undefined
@@ -20,6 +21,8 @@ export interface BrowserWindowSurfacesOptions {
 interface BrowserSurface {
   identity: WindowSurfaceIdentity
   canvas?: HTMLCanvasElement
+  pictureSerial?: number
+  cancelPicture?(): void
 }
 
 /** Owns the page half of dynamic surfaces, including their input/DOM lifetime. */
@@ -46,6 +49,13 @@ export class BrowserWindowSurfaces {
     if (this.disposed || !hasWindowSurfaceIdentity(data) || data.generation !== this.generation)
       return
     const message = data as WindowSurfaceRequest
+    if (message.type === 'picture') {
+      const entry = this.surfaces.get(message.windowId)
+      if (entry?.canvas && entry.identity.surfaceEpoch === message.surfaceEpoch &&
+          Number.isSafeInteger(message.serial) && message.serial > (entry.pictureSerial ?? 0) &&
+          validWindowPicture(message.picture)) this.observePicture(entry, entry.canvas, message)
+      return
+    }
     if (message.type !== 'request' && message.type !== 'detach') return
     if (this.retired.has(message.windowId)) return
     const latest = this.epochs.get(message.windowId)?.epoch ?? 0
@@ -102,6 +112,51 @@ export class BrowserWindowSurfaces {
     }
   }
 
+  /** A Worker rendering opportunity does not guarantee that this page has
+   * replaced its previous bitmap. Check the actual placeholder independently
+   * of the script queue. A hidden or unreadable page cannot confirm pixels. */
+  private observePicture(entry: BrowserSurface, canvas: HTMLCanvasElement,
+    { serial, picture }: Extract<WindowSurfaceRequest, { type: 'picture' }>): void {
+    entry.cancelPicture?.()
+    entry.pictureSerial = serial
+    const document = canvas.ownerDocument, view = document.defaultView
+    let frame: number | undefined, attempts = 0
+    const finish = (matched: boolean): void => {
+      if (entry.cancelPicture !== cancel) return
+      entry.cancelPicture = undefined
+      clearTimeout(timer)
+      if (frame !== undefined) view?.cancelAnimationFrame(frame)
+      if (this.current(entry)) this.port.postMessage({
+        type: 'pictureResult', ...entry.identity, serial, matched, attempts,
+      } satisfies WindowSurfaceReply)
+    }
+    const cancel = () => finish(false)
+    const timer = setTimeout(cancel, 120)
+    entry.cancelPicture = cancel
+    const schedule = () => {
+      if (!view || document.hidden || !canvas.isConnected || attempts >= 4) return cancel()
+      try { frame = view.requestAnimationFrame(compare) } catch { cancel() }
+    }
+    const compare = () => {
+      if (entry.cancelPicture !== cancel || !this.current(entry)) return
+      frame = undefined
+      if (document.hidden || !canvas.isConnected) return cancel()
+      attempts++
+      // The size can also lag by a refresh after the first draw or resize.
+      if (canvas.width === picture.width && canvas.height === picture.height) {
+        const current = readWindowPicture(canvas)
+        if (!current) return cancel()
+        if (current.pixels.length === picture.pixels.length) {
+          let index = 0
+          while (index < picture.pixels.length && current.pixels[index] === picture.pixels[index]) index++
+          if (index === picture.pixels.length) return finish(true)
+        }
+      }
+      schedule()
+    }
+    schedule()
+  }
+
   private current(entry: BrowserSurface): boolean {
     return (
       !this.disposed &&
@@ -126,6 +181,7 @@ export class BrowserWindowSurfaces {
   private release(entry: BrowserSurface): void {
     if (this.surfaces.get(entry.identity.windowId) !== entry) return
     this.surfaces.delete(entry.identity.windowId)
+    entry.cancelPicture?.()
     const errors: unknown[] = []
     try {
       if (entry.canvas) this.options.onDetach?.(entry.canvas, { ...entry.identity })

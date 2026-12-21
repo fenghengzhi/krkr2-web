@@ -1143,3 +1143,165 @@ test('missing 2D output remains retryable on a new canvas and only an attached s
     assert.equal(notices, 1)
   } finally { worker.dispose(); pool.dispose() }
 })
+
+// Stand in for just the scratch 2D context. Keep the production port and
+// generation/epoch checks, including replacement on the same owned canvas.
+async function withPictureReadback(run: () => Promise<void> | void) {
+  const previous = Object.getOwnPropertyDescriptor(globalThis, 'OffscreenCanvas')
+  class Scratch {
+    constructor(public width: number, public height: number) {}
+    getContext() {
+      let source: { lastByte: number; lost?: boolean }
+      return {
+        imageSmoothingEnabled: true,
+        drawImage(input: typeof source) { source = input },
+        getImageData: () => {
+          const data = new Uint8ClampedArray(this.width * this.height * 4)
+          data[data.length - 1] = source.lastByte
+          return { data }
+        },
+        isContextLost: () => source.lost,
+      }
+    }
+  }
+  Object.defineProperty(globalThis, 'OffscreenCanvas', { configurable: true, value: Scratch })
+  try { await run() }
+  finally {
+    if (previous) Object.defineProperty(globalThis, 'OffscreenCanvas', previous)
+    else Reflect.deleteProperty(globalThis, 'OffscreenCanvas')
+  }
+}
+
+test('stationary movie receipts identify the exact window, canvas epoch and submission', () => withPictureReadback(async () => {
+  const port = new FakePort(), control = new ExecutionControl()
+  const worker = new WorkerWindowSurfaces(port.port, 7, { createRenderer: () => new FakeRenderer() })
+  const reply = (id: number, serial: number, epoch = 1, generation = 7) =>
+    port.receive({ type: 'pictureResult', ...identity(id, epoch, generation), serial, matched: true, attempts: 1 })
+  try {
+    for (const id of [1, 2]) {
+      worker.openWindow(id)
+      assert.equal(await worker.waitForPicture(id, control), false)
+      port.receive({ ...attach(id), canvas: { width: id === 1 ? 200 : 4096, height: id === 1 ? 128 : 2160, lastByte: id } })
+      assert.equal(worker.present([], 1, 1, id), true)
+    }
+    const left = worker.waitForPicture(1, control), right = worker.waitForPicture(2, control)
+    for (const [index, size] of [200 * 128, 256 * 160].entries()) {
+      const { message, transfer } = port.posted[2 + index]!
+      if (message.type !== 'picture') assert.fail('Missing picture request')
+      assert.equal(message.picture.pixels.length, size * 4)
+      assert.equal(message.picture.pixels.at(-1), index + 1)
+      assert.equal(message.serial, 1)
+      assert.equal(transfer?.[0], message.picture.pixels.buffer)
+    }
+    reply(1, 1, 2)
+    reply(1, 1, 1, 8)
+    port.receive({ type: 'pictureResult', ...identity(), serial: 1, matched: true, attempts: 0 })
+    reply(2, 1)
+    assert.equal(await right, true)
+    const newer = worker.waitForPicture(1, control)
+    assert.equal(await left, false)
+    reply(1, 1)
+    worker.recreateWindow(1)
+    assert.equal(await newer, false)
+    const rebuilt = worker.waitForPicture(1, control)
+    reply(1, 2)
+    reply(1, 3)
+    assert.equal(await rebuilt, true)
+    const replaced = worker.waitForPicture(1, control)
+    worker.present([], 1, 1, 1)
+    assert.equal(await replaced, false)
+    const retired = worker.waitForPicture(2, control)
+    worker.closeWindow(2)
+    assert.equal(await retired, false)
+    const cancelled = worker.waitForPicture(1, control)
+    control.cancel()
+    reply(1, 5)
+    assert.equal(await cancelled, false)
+    assert.equal(await worker.waitForPicture(1, new ExecutionControl()), false, 'No reply must not block the VM')
+    const final = worker.waitForPicture(1, new ExecutionControl())
+    worker.dispose()
+    assert.equal(await final, false)
+  } finally { worker.dispose() }
+}))
+
+test('the page waits through a late resize and an outdated pixel, then retires stale refreshes', () => withPictureReadback(() => {
+  const port = new FakePort(), frames = new Map<number, () => void>()
+  let next = 0
+  const view = {
+    requestAnimationFrame(callback: () => void) { frames.set(++next, callback); return next },
+    cancelAnimationFrame(handle: number) { frames.delete(handle) },
+  }
+  const tick = () => {
+    const [id, callback] = [...frames][0]!
+    frames.delete(id)
+    callback()
+  }
+  const document = { hidden: false, defaultView: view }
+  const surface = () => Object.assign(canvas().element, {
+    width: 1, height: 1, ownerDocument: document, isConnected: true, lastByte: 6, lost: false,
+  })
+  const first = surface(), second = surface()
+  const page = new BrowserWindowSurfaces(port.port, 7, {
+    attach: (_id, epoch) => epoch === 1 ? first : second, detach() {},
+  })
+  const pixels = new Uint8ClampedArray(2 * 2 * 4)
+  pixels[pixels.length - 1] = 7
+  const requestPicture = (serial: number, epoch = 1) => ({
+    ...identity(1, epoch), type: 'picture' as const, serial, picture: { width: 2, height: 2, pixels },
+  })
+  const receipts = () => port.posted.flatMap(({ message }) =>
+    message.type === 'pictureResult' ? [[message.surfaceEpoch, message.serial, message.matched]] : [])
+  try {
+    port.receive(request())
+    port.receive({ ...requestPicture(1), picture: { width: 2, height: 2, pixels: pixels.slice(1) } })
+    port.receive(requestPicture(1, 2))
+    port.receive({ ...requestPicture(1), generation: 2 })
+    assert.equal(frames.size, 0)
+    port.receive(requestPicture(1))
+    tick()
+    first.width = first.height = 2
+    tick()
+    assert.deepEqual(receipts(), [], 'The last byte of the old frame still differs')
+    first.lastByte = 7
+    tick()
+    assert.deepEqual(receipts(), [[1, 1, true]])
+    assert.deepEqual(port.posted.at(-1)?.message,
+      { type: 'pictureResult', ...identity(), serial: 1, matched: true, attempts: 3 })
+    port.receive(requestPicture(1))
+    assert.equal(frames.size, 0, 'Duplicate request')
+    first.lastByte = 6
+    port.receive(requestPicture(2))
+    for (let i = 0; i < 4; i++) tick()
+    assert.deepEqual(receipts().at(-1), [1, 2, false])
+    assert.equal(frames.size, 0)
+    document.hidden = true
+    port.receive(requestPicture(3))
+    assert.deepEqual(receipts().at(-1), [1, 3, false])
+    document.hidden = false
+    first.lost = true
+    port.receive(requestPicture(4))
+    tick()
+    assert.deepEqual(receipts().at(-1), [1, 4, false])
+    first.lost = false
+    port.receive(requestPicture(5))
+    const stale = [...frames.values()][0]!
+    port.receive(requestPicture(6))
+    stale()
+    assert.deepEqual(receipts().at(-1), [1, 5, false])
+    assert.equal(frames.size, 1)
+    port.receive(request(1, 2))
+    assert.equal(frames.size, 0)
+    second.width = second.height = 2
+    second.lastByte = 7
+    port.receive(requestPicture(99))
+    port.receive(requestPicture(1, 2))
+    tick()
+    assert.deepEqual(receipts().slice(4), [[1, 5, false], [2, 1, true]])
+    port.receive(requestPicture(2, 2))
+    const retired = [...frames.values()][0]!
+    page.retireWindow(1)
+    retired()
+    assert.equal(frames.size, 0)
+    assert.equal(receipts().length, 6)
+  } finally { page.dispose() }
+}))

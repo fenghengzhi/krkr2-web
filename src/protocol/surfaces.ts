@@ -5,12 +5,21 @@ export interface WindowSurfaceIdentity {
   surfaceEpoch: number
 }
 
+/** Bounded sample of the final composed window, not the source video. */
+export interface WindowPicture {
+  width: number
+  height: number
+  pixels: Uint8ClampedArray
+}
+
 /** Worker -> page. This port is independent of the serial script RPC queue. */
-export type WindowSurfaceRequest = WindowSurfaceIdentity & { type: 'request' | 'detach' }
+export type WindowSurfaceRequest = WindowSurfaceIdentity &
+  ({ type: 'request' | 'detach' } | { type: 'picture'; serial: number; picture: WindowPicture })
 
 /** Page -> Worker. The canvas is transferred, never shared with the page. */
 export type WindowSurfaceReply = WindowSurfaceIdentity &
-  ({ type: 'attach'; canvas: OffscreenCanvas } | { type: 'failed'; message: string })
+  ({ type: 'attach'; canvas: OffscreenCanvas } | { type: 'failed'; message: string } |
+    { type: 'pictureResult'; serial: number; matched: boolean; attempts: number })
 
 export function hasWindowSurfaceIdentity(value: unknown): value is WindowSurfaceIdentity {
   if (!value || typeof value !== 'object') return false
