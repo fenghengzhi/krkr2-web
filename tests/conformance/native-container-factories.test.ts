@@ -5,7 +5,7 @@ import { resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { TjsWasmRuntime } from '../../src/backends/script/tjs-wasm/runtime.ts'
 import type { ModuleFactory, NativeModule, WasmManifest, WasmVariant } from '../../src/backends/script/tjs-wasm/module.ts'
-import { scriptList, scriptRecord } from '../../src/engine/script/runtime.ts'
+import { isScriptObject, scriptList, scriptRecord, type ScriptValue } from '../../src/engine/script/runtime.ts'
 
 const variant = (process.env.KRKR_CONTAINER_VARIANT ?? 'asyncify') as WasmVariant
 assert(['asyncify', 'jspi'].includes(variant))
@@ -89,19 +89,138 @@ async function fixture(binary: boolean, tag: string, seed: bigint) {
     throw error
   }
 }
-function settled(f: Awaited<ReturnType<typeof fixture>>) {
+function settled(f: { module: NativeModule; vm: TjsWasmRuntime }) {
   const state = f.vm.inspect()
   assert.deepEqual([state.handles, state.pendingHandles, state.weakOwners, state.objectIdentities,
     state.dependents, state.pendingInvalidations], [0, 0, 0, 0, 0, 0])
   assert.equal(state.drainingReleased, false)
+  assert.equal(Number(f.module._krkr_vm_execution_stat!(1)), 0, 'No temporary reply storage remains')
   assert.equal(Number(f.module._krkr_native_lifetime_stat!(0)), 0, 'No native destruction remains pending')
   assert.equal(Number(f.module._krkr_native_lifetime_stat!(1)), 0, 'No native destruction frame remains active')
-  assert(state.scriptObjects > 0, 'The live VM still owns its classes and explicitly retained anchor containers')
+  assert(state.scriptObjects > 0, 'The live VM still owns its classes')
   return state.scriptObjects
 }
 
+test(variant + ': an ABI 5 kernel missing a reply export keeps the original value and invocation paths', async () => {
+  let legacy = 0, staged = 0
+  const vm = await TjsWasmRuntime.create(async options => {
+    const module = await factory(options)
+    const make = module._krkr_value_set_container!, prepare = module._krkr_reply_prepare_args!
+    module._krkr_value_set_container = (...args) => { legacy++; return make(...args) }
+    module._krkr_reply_prepare_args = (...args) => { staged++; return prepare(...args) }
+    Reflect.deleteProperty(module, '_krkr_reply_field')
+    return module
+  }, () => ({ kind: 'value', value: scriptRecord({ items: scriptList([31n]) }) }), { wasmBinary, variant })
+  try {
+    const callback = await vm.execute('(function(data){return data[0]+__host("Containers.value").items[0];})', 'legacy.tjs', true)
+    assert(isScriptObject(callback))
+    try { assert.equal(await vm.invoke(callback, [scriptList([11n])]), 42n) }
+    finally { vm.release(callback) }
+    assert.equal(legacy, 3)
+    assert.equal(staged, 0)
+  } finally { vm.dispose() }
+})
+
 for (const binary of [false, true]) {
   const mode = `${variant}/${binary ? 'bytecode' : 'source'}`
+  test(`${mode}: host containers become TJS objects only after resumption, including callback arguments`, { timeout: 60000 }, async () => {
+    assert.equal(manifest.capabilities?.deferredHostContainers, 1)
+    const samples: { operation: string; objects: number; temporary: number }[] = []
+    let module!: NativeModule, operation = '', legacyWrites = 0
+    const objects = () => Number(module._krkr_native_lifetime_stat!(4))
+    const temporary = () => Number(module._krkr_vm_execution_stat!(1))
+    const shared = scriptRecord({ score: -9n })
+    const parameters = (owner?: ScriptValue) => Array.from({ length: 33 }, (_, i) =>
+      scriptList([BigInt(i), shared, scriptRecord({ owner, weight: 0.5 })]))
+    const vm = await TjsWasmRuntime.create(async options => {
+      module = await factory({ ...options, hostCall: async (...args) => {
+        const live = objects(), bytes = temporary()
+        const result = await options.hostCall(...args)
+        samples.push({ operation, objects: objects() - live, temporary: temporary() - bytes })
+        return result
+      } })
+      for (const key of ['_krkr_value_set_container', '_krkr_data_put'] as const) {
+        const original = module[key]!
+        module[key] = (...args) => { legacyWrites++; return original(...args) }
+      }
+      return module
+    }, (name, args) => {
+      operation = name
+      if (name === 'Containers.tree') {
+        let nested: ScriptValue = '栞'
+        for (let i = 0; i < 2048; ++i) nested = scriptList([nested])
+        return { kind: 'value', value: scriptRecord({
+          '記録': nested, empty: scriptList([]), data: scriptList([null, undefined, new Uint8Array([0, 255])]),
+        }) }
+      }
+      if (name === 'Containers.callback' && isScriptObject(args[0]) && isScriptObject(args[1]))
+        return { kind: 'invoke', callback: args[0], args: parameters(args[1]) }
+      if (name === 'Containers.cycle') {
+        const cycle = scriptList([shared, args[0]])
+        cycle.items.push(scriptRecord({ back: cycle }))
+        return { kind: 'value', value: cycle }
+      }
+      if (name === 'Containers.large')
+        return { kind: 'value', value: scriptRecord({ first: shared, huge: scriptList(new Array<ScriptValue>(2 ** 21)) }) }
+      throw new Error('Unexpected operation ' + name)
+    }, { wasmBinary, variant })
+    const execute = async (text: string, expression = true) => {
+      const name = 'resumed-containers.tjs'
+      return vm.execute(binary ? await vm.compile(text, name, expression) : text, name, expression)
+    }
+    try {
+      await execute(String.raw`
+        var containerOwner=%[score:1];
+        function inspectTree(){
+          var tree=__host("Containers.tree"),node=tree["記録"];
+          for(var i=0;i<2048;i++)node=node[0];
+          if(node!=="栞" || tree.empty.count!=0 || tree.data.count!=3 ||
+             tree.data[0]!==null || tree.data[1]!==void)throw "corrupt host data";
+          return tree.data[2];
+        }
+        function acceptContainers(args*){
+          if(args.count!=33)throw "lost callback argument";
+          for(var i=0;i<args.count;i++){
+            if(args[i][0]!==i || args[i][1].score!==-9 || args[i][2].weight!==0.5)throw "wrong callback slot";
+          }
+          args[0][1].score=88;
+          if(args[32][1].score!==-9)throw "plain records shared by reference";
+          if(args[0][2].owner===void)return args.count;
+          args[0][2].owner.score=42;
+          return args[32][2].owner.score;
+        }
+      `, false)
+      assert.deepEqual(await execute('inspectTree()'), new Uint8Array([0, 255]))
+      assert.equal(await execute('__host("Containers.callback",acceptContainers,containerOwner)'), 42n)
+      assert.equal(await execute('containerOwner.score'), 42n)
+      const callback = await execute('acceptContainers')
+      assert(isScriptObject(callback))
+      try {
+        await assert.rejects(vm.invoke(callback, new Array<ScriptValue>(1_000_001)), /VM call exceeds 1000000 arguments/)
+        assert.equal(temporary(), 0)
+        assert.equal(await vm.invoke(callback, parameters()), 33n)
+      } finally { vm.release(callback) }
+      await vm.collect()
+      settled({ vm, module })
+      await assert.rejects(execute('__host("Containers.cycle",containerOwner)'), /Cyclic host reply container/)
+      await assert.rejects(execute('__host("Containers.large")'), /VM temporary budget/)
+      assert.deepEqual(await execute('inspectTree()'), new Uint8Array([0, 255]))
+      await vm.collect()
+      settled({ vm, module })
+      assert.deepEqual(samples.map(s => s.operation), ['Containers.tree', 'Containers.callback',
+        'Containers.cycle', 'Containers.large', 'Containers.tree'])
+      for (const sample of samples) {
+        assert.equal(sample.objects, 0, 'No native dispatch objects created inside ' + sample.operation)
+        if (sample.operation === 'Containers.tree' || sample.operation === 'Containers.callback')
+          assert(sample.temporary > 0, 'Successful replies own field storage while still suspended')
+        else assert.equal(sample.temporary, 0, 'Partial trees are released before returning an error')
+      }
+      assert.equal(legacyWrites, 0)
+    } finally { vm.dispose() }
+    assert.equal(objects(), 0)
+    assert.equal(temporary(), 0)
+  })
+
   test(`${mode}: real ScriptList/ScriptRecord and Random.serialize factories retain active method identity and retire to zero`, { timeout: 60000 }, async () => {
     const f = await fixture(binary, 'single', 1234n), failures: unknown[] = []
     try {

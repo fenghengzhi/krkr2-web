@@ -109,6 +109,13 @@ Debug.message("alternate-named-archive-ready");
       expect(await read('combinedStoredState()')).toBe('7|*checkpoint')
       const saved = await backup('named-xp3-before-library.json')
       await clickLink(1, '*change'); await state(99, 4)
+      // Exercise a second traversal of the paused KAG stack in this VM.
+      // Reading the checkpoint must leave the exported bookmark unchanged.
+      await clickLink(2, '*load'); await state(7, 5)
+      expect(await read('combinedStoredState()')).toBe('7|*checkpoint')
+      const live = await backup('named-xp3-live-load.json')
+      expect(live.gameId).toBe(saved.gameId); expect(live.slot.equals(saved.slot)).toBe(true)
+      await clickLink(1, '*change'); await state(99, 6)
       await page.locator('#project-executable').fill('Alternate.xp3')
       await page.locator('#library-title').fill(title); await page.locator('#save-library').click()
       await expect(item).toBeVisible(); await expect(page.locator('#cancel-library')).toBeHidden()
@@ -124,14 +131,28 @@ Debug.message("alternate-named-archive-ready");
       expect(reopened.gameId).toBe(saved.gameId); expect(reopened.slot.equals(saved.slot)).toBe(true)
       expect(await read('combinedStoredState()')).toBe('7|*checkpoint')
       await clickLink(1, '*load'); await state(7, 2)
+      await clickLink(1, '*change'); await state(99, 3)
+      await clickLink(2, '*load'); await state(7, 4)
+      expect(await read('combinedStoredState()')).toBe('7|*checkpoint')
       await info.attach('named-xp3-restored-kag', { body: await canvas.screenshot({ timeout: 5000 }), contentType: 'image/png' })
       await expect(page.locator('#logs .error')).toHaveCount(0); expect(errors).toEqual([])
-    } catch (error) { failures.push(error) }
+    } catch (error) {
+      failures.push(error)
+      try {
+        observations.push(await page.evaluate(() => ({
+          stage: 'failure',
+          status: document.querySelector('#status')?.textContent,
+          progress: document.querySelector<HTMLElement>('#console-wait')?.dataset.progress,
+          disabled: document.querySelector<HTMLButtonElement>('#evaluate')?.disabled,
+          errors: Array.from(document.querySelectorAll('#logs .error'), node => node.textContent),
+        })))
+      } catch (observationError) { failures.push(observationError) }
+    }
     for (const report of [
       () => info.attach('named-xp3-observations', { body: JSON.stringify({ backend, binary, observations, errors,
         inputs: versionFiles.map(({ name, buffer }) => ({ name, bytes: buffer.length,
           sha256: createHash('sha256').update(buffer).digest('hex') })), originalSha256: createHash('sha256').update(original).digest('hex'),
-        scope: 'Automatic bare or ZIP-contained Novel.xp3 startup, an independently playable same-directory Alternate.xp3 selected via the program directory, explicit Novel selection, original KAG patch and AfterInit2 discovery, real story save/load clicks and unchanged library bookmark bytes after refresh. Only the authored observer is compiled.' }, null, 2), contentType: 'application/json' }),
+        scope: 'Automatic bare or ZIP-contained Novel.xp3 startup, an independently playable same-directory Alternate.xp3 selected via the program directory, explicit Novel selection, original KAG patch and AfterInit2 discovery, repeated story loads in the live and reopened game, unchanged bookmark bytes after live load and refresh. Only the authored observer is compiled.' }, null, 2), contentType: 'application/json' }),
       () => info.attach('named-xp3-authored-source', { body: combinedLauncherObserver + '\n' + combinedLauncherStory + '\n' + alternateSource,
         contentType: 'text/plain' }),
       async () => info.attach('named-xp3-logs', { body: await page.locator('#logs').innerText(), contentType: 'text/plain' }),

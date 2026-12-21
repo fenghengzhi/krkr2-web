@@ -72,6 +72,8 @@ export interface WasmManifest {
     nativeOwnerComparison?: number
     /** Direct KAG member calls and anonymous TVP expression evaluation. */
     nativeKagDispatch?: number
+    /** Host records and lists become native containers on the resumed VM stack. */
+    deferredHostContainers?: number
     /** Non-owning identity observation survives invalidate until actual deletion. */
     objectIdentity?: number
     soundObjectLifetime?: number

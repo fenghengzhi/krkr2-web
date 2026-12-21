@@ -3,7 +3,7 @@ import test from 'node:test'
 import { readText } from '../../src/backends/files/text-codecs.ts'
 import { ExecutionControl } from '../../src/engine/scheduler/control.ts'
 import { MemorySaveStore, type SaveFile } from '../../src/engine/ports/saves.ts'
-import { isScriptObject, ScriptError } from '../../src/engine/script/runtime.ts'
+import { isScriptObject, scriptList, scriptRecord, ScriptError } from '../../src/engine/script/runtime.ts'
 import { createHeadlessSession, headless, loadHeadlessRuntime } from '../helpers/headless.ts'
 
 const requested = process.env.KRKR_TEXT_VARIANT ?? 'asyncify'
@@ -115,6 +115,35 @@ test(variant + ' a callback trap retires the invocation arguments with the VM', 
     await assert.rejects(vm.invoke(callback, [40n]), error => error instanceof Error &&
       error.cause === fault.trap && error.message.includes('krkr_invoke'))
     vm.release(callback)
+  } finally { vm.dispose() }
+  assert.deepEqual(fault.entries, [])
+})
+
+test(variant + ' a trap preparing a nested callback field never retries the legacy export or enters cleanup', async () => {
+  const fault = await injected()
+  const vm = await fault.createRuntime(() => { throw new Error('Unexpected host call') },
+    new ExecutionControl(), { debugMode: false })
+  try {
+    const callback = await vm.execute('(function(value){return value;})', 'private-name.tjs', true)
+    assert(isScriptObject(callback))
+    fault.arm('_krkr_reply_field')
+    await assert.rejects(vm.invoke(callback, [scriptRecord({ privateField: scriptList([42n]) })]), error =>
+      error instanceof Error && error === vm.nativeFailure && error.cause === fault.trap &&
+      error.message.includes('krkr_reply_field') && !error.message.includes('privateField'))
+    vm.release(callback)
+  } finally { vm.dispose() }
+  assert.deepEqual(fault.entries, [])
+})
+
+test(variant + ' a resumed trap identifies the most recent host operation without recording game paths or field values', async () => {
+  const fault = await injected()
+  const vm = await fault.createRuntime(() => ({ kind: 'value', value: scriptRecord({ label: 'private-text' }) }),
+    new ExecutionControl(), { debugMode: false })
+  try {
+    fault.arm()
+    await assert.rejects(vm.execute('__host("Containers.load").label', 'private-name.tjs', true), error =>
+      error instanceof Error && error === vm.nativeFailure && error.cause === fault.trap &&
+      error.message.includes('[last host Containers.load]') && !error.message.includes('private-'))
   } finally { vm.dispose() }
   assert.deepEqual(fault.entries, [])
 })

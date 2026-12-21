@@ -6,6 +6,8 @@
 
 当前已跑通真实 TJS 脚本、异步资源读取、XP3/ZIP、图层/像素、浏览器文字、KAGParser、输入/焦点/模态、计时调度、菜单、Wave/MIDI 声音和 MP4 视频。图形部分包含 26 种像素运算、子树透明度、三种内置转场、截图/缩放/仿射、BMP/PNG/TLG 存档与图像缓存；原有 KAG 已跑通对话/选择、历史记录、转场、缩略图保存和刷新读档。**完整图形与系统 API、流式媒体、旧视频编码及商业游戏兼容仍未完成。** 详细行为与限制见 [当前兼容范围](docs/compatibility/current.md)。
 
+第 356 批调整 TJS 创建数组和字典的时机，针对 WebKit 在选择剧情分支后中断的问题，待托管验证。[356 剧情分支与读档](docs/decisions/356-resumed-tjs-containers-and-kag-bookmarks.md)
+
 第 355 批增加对 ZIP 和 ZIPX 内 XZ 压缩成员的读取，可用于游戏发行包和桌面书签。待托管验证。[355 XZ 游戏与读档](docs/decisions/355-xz-game-releases-and-bookmarks.md)
 
 第 354 批让逐字对白的下划线和删除线跟随实际字距，包括粗体、斜排和放大采样。待托管验证。[354 字距与装饰线](docs/decisions/354-dialogue-pen-and-decoration-width.md)

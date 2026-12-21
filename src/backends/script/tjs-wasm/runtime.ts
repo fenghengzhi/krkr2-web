@@ -32,6 +32,7 @@ export class TjsWasmRuntime implements ScriptRuntime {
   private hostCalls = 0
   private hostPending = false
   private lastHost = ''
+  private deferredContainers = false
   executionProgress() {
     return {
       running: this.busy, yields: this.yields, hostCalls: this.hostCalls, hostPending: this.hostPending,
@@ -154,6 +155,9 @@ export class TjsWasmRuntime implements ScriptRuntime {
       },
     })
     if (runtime.call('krkr_abi_version') !== 5) throw new Error('TJS WASM ABI mismatch')
+    runtime.deferredContainers = typeof runtime.module._krkr_reply_prepare_args === 'function' &&
+      typeof runtime.module._krkr_reply_container === 'function' &&
+      typeof runtime.module._krkr_reply_field === 'function'
     if (typeof runtime.module._krkr_release_draining !== 'function')
       throw new Error('TJS WASM is missing native release-state support')
     if (typeof runtime.module._krkr_owner_matches !== 'function')
@@ -189,8 +193,10 @@ export class TjsWasmRuntime implements ScriptRuntime {
   private nativeError(error: unknown, entry: string): never {
     if (this.trap) throw this.trap
     if (!(error instanceof WebAssembly.RuntimeError)) throw error
+    const { lastHost } = this.executionProgress()
+    const context = this.busy && lastHost ? ` [${this.hostPending ? 'pending' : 'last'} host ${lastHost}]` : ''
     this.trap = new Error(
-      `TJS ${this.variant} ${entry} (host calls ${this.hostCalls}, yields ${this.yields}): ${error.message}`,
+      `TJS ${this.variant} ${entry} (host calls ${this.hostCalls}, yields ${this.yields}): ${error.message}${context}`,
       { cause: error },
     )
     this.owners.clear()
@@ -292,7 +298,49 @@ export class TjsWasmRuntime implements ScriptRuntime {
         throw new Error('Unknown TJS value type')
     }
   }
-  private writeValue(pointer: number, value: ScriptValue): void {
+  /** Stage a tree of plain host data without dispatching a TJS constructor or
+   * property write on the suspended host stack. The reply owns all slots,
+   * including partially filled trees when a bridge conversion fails. */
+  private stageContainer(reply: number, pointer: number, root: ScriptList | ScriptRecord): void {
+    type Container = ScriptList | ScriptRecord
+    const ancestors = new Set<Container>()
+    const enter = (destination: number, source: Container) => {
+      if (ancestors.has(source)) throw new Error('Cyclic host reply container')
+      ancestors.add(source)
+      const data = source.type === 'array'
+        ? { list: true as const, fields: source.items }
+        : { list: false as const, fields: Object.entries(source.entries) }
+      const count = data.fields.length
+      const plan = this.call('krkr_reply_container', reply, destination, Number(data.list), count)
+      if (!plan) throw new Error('Cannot allocate TJS reply container within the VM temporary budget')
+      return { source, plan, index: 0, count, data }
+    }
+    const stack = [enter(pointer, root)]
+    while (stack.length) {
+      const frame = stack[stack.length - 1]!
+      if (frame.index === frame.count) {
+        ancestors.delete(frame.source)
+        stack.pop()
+        continue
+      }
+      const index = frame.index++
+      let slot: number, child: ScriptValue, key = 0
+      if (frame.data.list) child = frame.data.fields[index]
+      else {
+        const [name, value] = frame.data.fields[index]!
+        key = this.textPointer(name)
+        child = value
+      }
+      try { slot = this.call('krkr_reply_field', frame.plan, index, key) }
+      finally { if (key) this.cleanup('free', key) }
+      if (!slot) throw new Error('Cannot prepare TJS reply field')
+      if (child && typeof child === 'object' && !(child instanceof Uint8Array) &&
+          (child.type === 'array' || child.type === 'dictionary'))
+        stack.push(enter(slot, child))
+      else this.writeValue(slot, child)
+    }
+  }
+  private writeValue(pointer: number, value: ScriptValue, reply = 0): void {
     if (value === undefined) return
     if (value === null) {
       this.call('krkr_value_set_null', pointer)
@@ -472,6 +520,8 @@ export class TjsWasmRuntime implements ScriptRuntime {
       this.assertIdentity(value)
       this.call('krkr_value_set_identity', this.vm, pointer, value.id)
     } else if (value.type === 'array' || value.type === 'dictionary') {
+      if (reply && this.deferredContainers) return this.stageContainer(reply, pointer, value)
+      // Compatibility with ABI 5 kernels predating reply-owned fields.
       this.call('krkr_value_set_container', pointer, Number(value.type === 'array'))
       const entries = value.type === 'array' ? value.items.entries() : Object.entries(value.entries)
       for (const [key, child] of entries) {
@@ -811,9 +861,19 @@ export class TjsWasmRuntime implements ScriptRuntime {
           : reply.kind === 'invoke'
             ? reply.callback
             : reply.source,
+        pointer,
       )
       if (reply.kind === 'invoke') {
-        for (const arg of reply.args) this.writeValue(this.call('krkr_reply_arg', pointer), arg)
+        const count = reply.args.length
+        if (this.deferredContainers && count) {
+          const prepared = this.call('krkr_reply_prepare_args', pointer, count)
+          if (prepared < 0) throw new Error('VM call exceeds 1000000 arguments')
+          if (!prepared) throw new Error('Cannot allocate TJS callback arguments')
+        }
+        for (let i = 0; i < count; i++) {
+          const slot = this.deferredContainers ? this.call('krkr_reply_arg_at', pointer, i) : this.call('krkr_reply_arg', pointer)
+          this.writeValue(slot, reply.args[i], pointer)
+        }
         if (reply.member !== undefined) {
           if (!reply.member || reply.member.includes('\0'))
             throw new Error('Invalid TJS callback member')
@@ -1021,6 +1081,7 @@ export class TjsWasmRuntime implements ScriptRuntime {
       )
     this.control.check()
     this.busy = true
+    this.lastHost = ''
     let result: ScriptValue
     try {
       await this.control.wait()

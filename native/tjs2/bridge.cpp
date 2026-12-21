@@ -50,15 +50,58 @@ unsigned TJSGetChainMissesSkipped();
 
 namespace {
 bool shuttingDown = false;
+// While a host import is suspended only collect its field values. Creating
+// Array/Dictionary instances enters the VM's native class dispatch, which
+// belongs on the original execution stack after dispatch_host_raw returns.
+struct PendingContainer {
+    krkr::TemporaryMemory storage;
+    tTJSVariant* destination;
+    bool array;
+    std::vector<tTJSVariant> fields;
+    std::vector<ttstr> names;
+    PendingContainer(tTJSVariant* target, bool list, unsigned count)
+        : destination(target), array(list) {
+        storage.reserve(1, sizeof(PendingContainer));
+        storage.reserve(count, sizeof(tTJSVariant) + (list ? 0 : sizeof(ttstr)));
+        fields.resize(count);
+        if(!list) names.resize(count);
+    }
+};
+
 struct Reply {
+    static constexpr unsigned maxArguments = 1000000;
     int kind = 0; // value/error/invoke/source/bytecode; 10 = TVP, 11 = literal TJS error
     tTJSVariant value;
+    krkr::TemporaryMemory argumentStorage;
     std::vector<tTJSVariant> args;
     ttstr name;
     int line = 0;
     ttstr trace;
     tTJSVariant context;
     bool expression = false;
+    std::vector<std::unique_ptr<PendingContainer>> containers;
+
+    void finishContainers() {
+        // The writer records each parent before its children. Build the
+        // children first, keeping each parent's field order unchanged.
+        // No native recursion or pending state shared across replies.
+        while(!containers.empty()) {
+            auto& item = *containers.back();
+            krkr_vm_check_cancellation();
+            krkr::NativeOwner<iTJSDispatch2> object(item.array
+                ? TJSCreateArrayObject() : TJSCreateDictionaryObject());
+            constexpr auto flags = TJS_MEMBERENSURE | TJS_IGNOREPROP;
+            for(unsigned i = 0; i < item.fields.size(); ++i) {
+                if(i && !(i % 256)) krkr_vm_check_cancellation();
+                const auto status = item.array
+                    ? object->PropSetByNum(flags, static_cast<tjs_int>(i), &item.fields[i], object.get())
+                    : object->PropSet(flags, item.names[i].c_str(), nullptr, &item.fields[i], object.get());
+                if(TJS_FAILED(status)) TJSThrowFrom_tjs_error(status);
+            }
+            *item.destination = tTJSVariant(object.get(), object.get());
+            containers.pop_back();
+        }
+    }
 };
 
 ttstr formatTvpReply(const Reply& reply) {
@@ -497,7 +540,10 @@ Reply* dispatch_host(Vm* vm, const tjs_char* name, unsigned length, int count, t
         }
         krkr_vm_check_cancellation();
         if(reply) {
-            try { throwReplyError(*reply); }
+            try {
+                throwReplyError(*reply);
+                reply->finishContainers();
+            }
             catch(const eTJSError& error) {
                 // Classify the failing operation, never its translated text.
                 // Keep ordinary host errors and cleanup failures distinct.
@@ -598,7 +644,7 @@ void resolveReply(Vm* vm, Reply& reply, tTJSVariant* result) {
     throwReplyError(reply);
     if(reply.kind == 2 || reply.kind == 7 || reply.kind == 9) {
         krkr::ExecutionFrame delegation(2);
-        if(reply.args.size() > 1000000) throw krkr::ExecutionLimitError(u"VM call exceeds 1000000 arguments");
+        if(reply.args.size() > Reply::maxArguments) throw krkr::ExecutionLimitError(u"VM call exceeds 1000000 arguments");
         krkr::TemporaryMemory memory;
         memory.reserve(reply.args.size(), sizeof(tTJSVariant*));
         auto closure = reply.value.AsObjectClosureNoAddRef();
@@ -2681,7 +2727,11 @@ API Reply* krkr_invoke(Vm* vm, unsigned handle, Reply* arguments) {
         auto it = vm->handles.find(handle);
         if(it == vm->handles.end()) TJS_eTJSError(u"Invalid object handle");
         Reply call; call.kind = 2; call.value = it->second;
-        if(arguments) { call.args = arguments->args; call.name = arguments->name; }
+        if(arguments) {
+            arguments->finishContainers();
+            call.args.swap(arguments->args);
+            call.name = arguments->name;
+        }
         resolveReply(vm, call, &value);
     });
 }
@@ -2693,7 +2743,36 @@ API Reply* krkr_reply_new(int kind) { auto r = new Reply(); r->kind = kind; retu
 API void krkr_reply_delete(Reply* r) { delete r; }
 API int krkr_reply_kind(Reply* r) { return r->kind; }
 API tTJSVariant* krkr_reply_value(Reply* r) { return &r->value; }
-API tTJSVariant* krkr_reply_arg(Reply* r) { r->args.emplace_back(); return &r->args.back(); }
+API tTJSVariant* krkr_reply_arg(Reply* r) {
+    if(!r || !r->containers.empty()) return nullptr;
+    r->args.emplace_back();
+    return &r->args.back();
+}
+// Allocate all callback destinations before capturing the first address.
+// The host then accesses them by index and never grows this vector again.
+API int krkr_reply_prepare_args(Reply* r, unsigned count) {
+    if(!r || !r->args.empty() || !r->containers.empty()) return 0;
+    if(count > Reply::maxArguments) return -1;
+    try {
+        r->argumentStorage.reserve(count, sizeof(tTJSVariant));
+        r->args.resize(count);
+        return 1;
+    } catch(...) { return 0; }
+}
+API PendingContainer* krkr_reply_container(Reply* r, tTJSVariant* destination, int array, unsigned count) {
+    if(!r || !destination || destination->Type() != tvtVoid) return nullptr;
+    try {
+        r->containers.emplace_back(std::make_unique<PendingContainer>(destination, array != 0, count));
+        return r->containers.back().get();
+    } catch(...) { return nullptr; }
+}
+API tTJSVariant* krkr_reply_field(PendingContainer* item, unsigned index, const tjs_char* key) {
+    if(!item || index >= item->fields.size() || (key != nullptr) == item->array) return nullptr;
+    try {
+        if(key) item->names[index] = key;
+        return &item->fields[index];
+    } catch(...) { return nullptr; }
+}
 API void krkr_reply_name(Reply* r, const tjs_char* name) { r->name = name; }
 API tTJSVariant* krkr_reply_context(Reply* r) { return &r->context; }
 API void krkr_reply_script_options(Reply* r, int expression, int line) { r->expression = expression != 0; r->line = line; }

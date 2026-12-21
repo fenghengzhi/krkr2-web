@@ -1,5 +1,7 @@
 # 当前实现范围
 
+第 356 批将宿主返回的普通数组和字典推迟到 TJS 恢复执行后创建，保留旧内核路径。待托管验证。[356 适用范围](../decisions/356-resumed-tjs-containers-and-kag-bookmarks.md)
+
 第 355 批新增 ZIP 方法 95，支持按范围读取 XZ 成员和导入分卷书签，字典上限为 32 MiB。待托管验证。[355 适用范围](../decisions/355-xz-game-releases-and-bookmarks.md)
 
 第 354 批按字体绘制步长定位系统字形的装饰线，保留测宽、字形查询和文件字体各自的步进规则。待托管验证。[354 绘制范围](../decisions/354-dialogue-pen-and-decoration-width.md)
