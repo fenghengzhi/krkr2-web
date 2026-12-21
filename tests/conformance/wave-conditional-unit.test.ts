@@ -297,3 +297,33 @@ test('conditional music reserves a source-rate-bounded playback queue independen
     assert.equal(mixer.inspect().voices, 10)
   } finally { mixer.command({ op: 'shutdown' }) }
 })
+
+test('a paused short final unit queues the end label without reporting a premature stop', () => {
+  const mixer = new AudioMixer(8000), clip: PcmAsset = {
+    kind: 'pcm', channels: 1, bits: 16, sampleRate: 8000, sampleCount: 2400,
+    data: [new Float32Array(2400).fill(.25)],
+    loops: { links: [{ from: 2000, to: 0, variable: 0, condition: 'eq', reference: 1, smooth: false }],
+      labels: [{ position: 2070, name: ':[1]++' }, { position: 2400, name: 'end' }] },
+  }
+  try {
+    mixer.command({ op: 'load', kind: 'wave', id: 1, asset: clip, settings: { ...defaultSoundSettings(), waveL1Units: 2 } })
+    mixer.command({ op: 'set', id: 1, property: 'paused', value: true })
+    mixer.command({ op: 'play', id: 1 })
+    assert.equal(mixer.hasClockWork, true)
+    const held = render(mixer, 8000)
+    assert.deepEqual(held.events, [])
+    assert(held.left.every(value => value === 0))
+    assert.equal(mixer.snapshot(1).status, 'play')
+    assert.equal(mixer.snapshot(1).position, 0)
+    assert.equal(mixer.snapshot(1).flags[1], 1)
+    assert.equal(mixer.hasClockWork, false)
+    mixer.command({ op: 'set', id: 1, property: 'paused', value: false })
+    const heard = render(mixer, 2401)
+    assert(heard.left.slice(0, 2400).every(value => value === .25))
+    assert.equal(heard.left[2400], 0)
+    assert.deepEqual(heard.events.flatMap<string>(event => event.type !== 'label' ? [event.type]
+      : event.label === 'end' ? [event.label] : []), ['end', 'ended'])
+    assert.equal(mixer.snapshot(1).status, 'stop')
+    assert.equal(mixer.hasClockWork, false)
+  } finally { mixer.command({ op: 'shutdown' }) }
+})

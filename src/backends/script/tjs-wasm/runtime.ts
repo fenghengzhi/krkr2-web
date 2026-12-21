@@ -129,7 +129,7 @@ export class TjsWasmRuntime implements ScriptRuntime {
       immediateState: (vm, kind, id) => {
         if (!handler.immediateState || !canReadImmediately(vm)) return 0
         const operation = kind === 1 ? 'Layer.state' : kind === 2 ? 'Font.state' : kind === 3 ? 'Window.state'
-          : kind === 4 ? 'Video.identity' : undefined
+          : kind === 4 ? 'Video.identity' : kind === 5 ? 'KAG.state' : undefined
         if (!operation) return 0
         const state = handler.immediateState(operation, id)
         return state?.type === 'weak-object' && state.runtime === runtime.identity &&

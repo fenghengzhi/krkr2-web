@@ -25,7 +25,7 @@ export async function observeCells(page: Page, backend: WasmVariant, enabled: ()
 import factory from ${JSON.stringify(url.href)};
 export default async function(options){
  const read=options.immediateInteger, state=options.immediateState, width=options.immediateWidth, draw=options.immediateText,
-       proof=self.__dialogue={enabled:${enabled()},units:0,layers:0,fonts:0,widthRequests:0,widths:0,drawRequests:0,draws:0,
+       proof=self.__dialogue={enabled:${enabled()},units:0,layers:0,fonts:0,readers:0,widthRequests:0,widths:0,drawRequests:0,draws:0,
          timerRequests:0,timerZeros:0,snapshots:0,hostCalls:0,yields:0};
  const kernel=await factory({...options,
  hostCall:(...args)=>{proof.hostCalls++;return options.hostCall(...args)},
@@ -52,6 +52,7 @@ export default async function(options){
  }:undefined,immediateState:proof.enabled?(vm,kind,id)=>{
    const token=state(vm,kind,id);
    if(token && (kind===1 || kind===2))proof[kind===1?'layers':'fonts']++;
+   if(token && kind===5)proof.readers++;
    return token;
  }:undefined});
  const pack=kernel._krkr_data_scalar_words;

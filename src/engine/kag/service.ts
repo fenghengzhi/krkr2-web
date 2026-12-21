@@ -14,7 +14,8 @@ import {
   type ScriptWeakObject,
 } from '../script/runtime.ts'
 
-type ParserLifetime = Pick<ScriptRuntime, 'observe' | 'unobserve' | 'matchesOwner'>
+type ParserLifetime = Pick<ScriptRuntime, 'observe' | 'unobserve' | 'matchesOwner' |
+  'registerNativeLifetime' | 'nativeLifetimeIdentifier'>
 
 export class KagService {
   private nextId = 1
@@ -23,6 +24,7 @@ export class KagService {
     parser: KagParser
     lifetime: ParserLifetime
     owner: ScriptWeakObject
+    state: ScriptWeakObject
   }>()
   private readonly tasks = new Map<number, { parser: number; task: Task; returnsTag: boolean; clearingText?: boolean }>()
   private readonly scenarios = new Map<string, Scenario>()
@@ -34,35 +36,50 @@ export class KagService {
   ) {}
   get count(): number { return this.parsers.size }
   get pending(): number { return this.tasks.size }
-  create(owner: ScriptObject, lifetime: ParserLifetime): bigint {
+  create(owner: ScriptObject, state: ScriptObject, lifetime: ParserLifetime): bigint {
+    const existing = lifetime.nativeLifetimeIdentifier(owner, 'KAG.invalidate')
+    if (existing !== undefined) {
+      if (!this.parsers.has(existing)) throw new TjsError('TJSNativeClassCrash')
+      return BigInt(existing)
+    }
     if (this.parsers.size >= 256) throw new Error('KAG parser instance budget exceeded')
     const id = this.nextId++, parser = new KagParser(this.archiveDelimiter())
-    // The script's finalize method can be replaced, omitted or retried.
-    // Drop host state only after actual invalidation or destruction, without
-    // holding a strong reference or dispatching script from this callback.
-    const weak = lifetime.observe(owner, () => {
-      this.parsers.delete(id)
-      for (const [token, task] of this.tasks) if (task.parser === id) this.tasks.delete(token)
-    })
+    // Store the live tag and macro dictionaries in the native instance. The
+    // host must not root a chapter via a macro value pointing back to it.
+    const weak = lifetime.observe(owner, () => this.retire(id))
+    let scriptState: ScriptWeakObject | undefined
     try {
-      this.parsers.set(id, { parser, lifetime, owner: weak })
+      scriptState = lifetime.observe(state, () => {})
+      lifetime.registerNativeLifetime(owner, 'KAG.invalidate', id, state)
+      this.parsers.set(id, { parser, lifetime, owner: weak, state: scriptState })
     } catch (error) {
+      if (scriptState) lifetime.unobserve(scriptState)
       lifetime.unobserve(weak)
       throw error
     }
     return BigInt(id)
+  }
+  private retire(id: number): void {
+    const entry = this.parsers.get(id)
+    if (!entry) return
+    this.parsers.delete(id)
+    for (const [token, task] of this.tasks) if (task.parser === id) this.tasks.delete(token)
+    entry.lifetime.unobserve(entry.state)
+    entry.lifetime.unobserve(entry.owner)
+  }
+  immediateState(id: number): ScriptWeakObject | undefined {
+    return this.parsers.get(id)?.state
   }
   private parser(id: number): KagParser {
     const parser = this.parsers.get(id)?.parser
     if (!parser) throw new Error('KAGParser has been invalidated')
     return parser
   }
-  private parserForInstance(value: ScriptValue): KagParser | undefined {
+  private instance(value: ScriptValue, lifetime: ParserLifetime) {
     if (!isScriptObject(value)) return
-    // Only assign needs this lookup. The parser pool has at most 256 live
-    // entries, each already observed for invalidation.
-    for (const { parser, owner, lifetime } of this.parsers.values())
-      if (lifetime.matchesOwner(owner, value)) return parser
+    const id = lifetime.nativeLifetimeIdentifier(value, 'KAG.invalidate')
+    const entry = id === undefined ? undefined : this.parsers.get(id)
+    if (entry && lifetime.matchesOwner(entry.owner, value)) return entry
   }
   private loadStorage(name: string): Promise<Scenario> {
     const cached = this.scenarios.get(name)
@@ -164,13 +181,23 @@ export class KagService {
       )
     }
   }
-  async host(operation: string, args: ScriptValue[], context: HostContext): Promise<ScriptValue> {
-    if (operation === 'KAG.assign') {
-      const target = this.parserForInstance(args[0])
-      if (!target) throw new TjsError('TJSNativeClassCrash')
-      const source = this.parserForInstance(args[1])
+  async host(operation: string, args: ScriptValue[], context: HostContext, lifetime: ParserLifetime): Promise<ScriptValue> {
+    if (operation === 'KAG.invalidate') {
+      this.retire(Number(args[0]))
+      return
+    }
+    if (operation === 'KAG.state' || operation === 'KAG.source' ||
+        operation === 'KAG.missingArguments' || operation === 'KAG.assign') {
+      const target = this.instance(args[0], lifetime)
+      if (!target) {
+        if (operation === 'KAG.source') throw new TvpError('TVPKAGSpecifyKAGParser')
+        throw new TjsError('TJSNativeClassCrash')
+      }
+      if (operation === 'KAG.missingArguments') throw new TjsError('TJSBadParamCount')
+      if (operation !== 'KAG.assign') return target.state
+      const source = this.instance(args[1], lifetime)
       if (!source) throw new TvpError('TVPKAGSpecifyKAGParser')
-      target.assign(source)
+      target.parser.assign(source.parser)
       return
     }
     const data = (index: number): Data => {
@@ -189,8 +216,7 @@ export class KagService {
     // Older kernels route property helpers through the host. Fall back to
     // ordinary TJS dispatch without snapshotting the live dictionaries.
     if (operation === 'KAG.writeTagProperty' || operation === 'KAG.readMacroProperty') return 0n
-    if (operation === 'KAG.missingArguments') throw new TjsError('TJSBadParamCount')
-    else if (operation === 'KAG.malformedSave') parser.restoreMissingArgs()
+    if (operation === 'KAG.malformedSave') parser.restoreMissingArgs()
     else if (operation === 'KAG.resume') return this.advance(id, integer(data(1)), data(2))
     else if (operation === 'KAG.get') {
       return toScript(this.property(parser, string(data(1))))
@@ -251,7 +277,6 @@ export class KagService {
   clear(): void {
     this.compact()
     this.tasks.clear()
-    for (const { owner, lifetime } of this.parsers.values()) lifetime.unobserve(owner)
-    this.parsers.clear()
+    for (const id of this.parsers.keys()) this.retire(id)
   }
 }

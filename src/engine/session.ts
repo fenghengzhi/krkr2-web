@@ -845,6 +845,7 @@ export class EngineSession {
       handler.immediateState = (operation, id) => {
         if (operation === 'Window.state') return this.windows?.immediateState(id)
         if (operation === 'Video.identity') return this.videos?.immediateOwner(id)
+        if (operation === 'KAG.state') return this.kag.immediateState(id)
         return this.layerObjects?.immediateState(operation, id)
       }
       handler.immediateLayerSet = (id, key, value) => {
@@ -5029,11 +5030,11 @@ export class EngineSession {
       return { kind: 'value', value: undefined }
     }
     if (operation === 'KAG.create') {
-      if (!isScriptObject(args[0])) throw new Error('Expected KAGParser instance')
-      return { kind: 'value', value: this.kag.create(args[0], this.runtime!) }
+      if (!isScriptObject(args[0]) || !isScriptObject(args[1])) throw new TjsError('TJSNativeClassCrash')
+      return { kind: 'value', value: this.kag.create(args[0], args[1], this.runtime!) }
     }
     if (operation.startsWith('KAG.'))
-      return { kind: 'value', value: await this.kag.host(operation, args, context) }
+      return { kind: 'value', value: await this.kag.host(operation, args, context, this.runtime!) }
     if (operation === 'Input.get' && args[1] === 'keyState')
       return { kind: 'value', value: this.keyStates.query(
         typeof args[0] === 'bigint' ? args[0] : Number(args[0]),

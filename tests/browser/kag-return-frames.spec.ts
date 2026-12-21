@@ -59,7 +59,7 @@ for (const backend of ['asyncify', 'jspi']) for (const bytecode of [false, true]
     await page.goto('/?backend=' + backend)
     test.skip(backend === 'jspi' && !await page.evaluate(() => 'Suspending' in WebAssembly), 'JSPI unavailable')
     const files: Record<string, string | Uint8Array> = {
-      ...returnFiles, 'route.tjs': tripGame, 'startup.tjs': integerStartup(bytecode),
+      ...returnFiles, 'route.tjs': `var shareTripId=${bytecode};\n` + tripGame, 'startup.tjs': integerStartup(bytecode),
     }
     if (nativeImport) {
       const dir = 'out/verification/native-eri/kag'
@@ -131,6 +131,9 @@ for (const backend of ['asyncify', 'jspi']) for (const bytecode of [false, true]
         await expect(page.getByText('journey-closed', { exact: true })).toBeVisible()
         await expect(journey).toHaveCount(0)
         await evaluate(page, '(System.doCompact(clIdle),tripClosed)', '1')
+        // Closing the menu retires the active chapter. The preview retains
+        // its original interrupt, position and macro after both returns.
+        await evaluate(page, 'finishPreview()', 'interrupt|PIER|unchanged|0')
         await expect(page.locator('#logs .error')).toHaveCount(0)
         await page.locator('#stop').press('Enter')
         await expect(page.locator('#status')).toHaveText('待机')

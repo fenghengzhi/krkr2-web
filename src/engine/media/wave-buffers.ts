@@ -35,5 +35,13 @@ export function validateWaveBuffers({ waveL1Units, waveL2Units }: WaveBufferSett
 // StartPlay attempts four writes before enabling the device. It cannot
 // overwrite the stopped read cursor after the L1 ring wraps back to zero.
 export const waveStartupUnits = (settings: WaveBufferSettings) => Math.min(4, settings.waveL1Units ?? defaultUnits)
+// A paused device retains the primed L1 units. WaveImpl's decode thread
+// can still fill L2. Bound the additional PCM to one default L2 and to
+// 48000 source frames per channel. Keep the existing per-channel ceiling
+// of four 384 kHz units for the entire queue, including the L1 prefix.
+export function wavePausedUnits(settings: WaveBufferSettings, unitFrames: number): number {
+  const extra = Math.min(defaultUnits, settings.waveL2Units ?? defaultUnits, Math.floor(48000 / unitFrames))
+  return Math.min(waveStartupUnits(settings) + extra, Math.floor(4 * waveUnitFrames(384000) / unitFrames))
+}
 export const wavePrefetchFrames = (settings: WaveBufferSettings, rate: number) =>
   (settings.waveL2Units ?? defaultUnits) * waveUnitFrames(rate)

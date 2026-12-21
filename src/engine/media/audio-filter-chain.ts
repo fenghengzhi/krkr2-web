@@ -224,10 +224,11 @@ interface PlaybackBlock {
 }
 export const playbackBlockFrames = 256
 const playbackBlocks = 4
-const playbackBlockCount = (frames: number) => Math.max(playbackBlocks, Math.ceil(384 / frames) + 1)
+const playbackBlockCount = (frames: number, pausedUnits = 0) =>
+  Math.max(playbackBlocks, Math.ceil(384 / frames) + 1, pausedUnits)
 /** Playback lookahead only; per-stage scratch/DSP and source fades are separate. */
-export const audioFilterChainMemoryBytes = (channels: number, blockFrames = playbackBlockFrames): number =>
-  channels * blockFrames * playbackBlockCount(blockFrames) * Float32Array.BYTES_PER_ELEMENT
+export const audioFilterChainMemoryBytes = (channels: number, blockFrames = playbackBlockFrames, pausedUnits = 0): number =>
+  channels * blockFrames * playbackBlockCount(blockFrames, pausedUnits) * Float32Array.BYTES_PER_ELEMENT
 
 /** Keeps device/audible time separate from source lookahead and every stage's hop queues. */
 export class AudioFilterChain {
@@ -242,9 +243,11 @@ export class AudioFilterChain {
   starved = false
   constructor(channels: number, filters: readonly PhaseVocoderFilter[], source: FilterPcmSource,
     private readonly convertOutput?: (data: readonly Float32Array[], frames: number) => void,
-    private readonly blockFrames: number = playbackBlockFrames) {
+    private readonly blockFrames: number = playbackBlockFrames, private readonly pausedUnits = 0) {
     if (!Number.isInteger(blockFrames) || blockFrames < 125 || blockFrames > 48000)
       throw new Error('Audio playback unit is outside the bounded source-rate range')
+    if (!Number.isInteger(pausedUnits) || pausedUnits < 0 || pausedUnits > 12)
+      throw new Error('Invalid Wave pause queue')
     this.stages = []
     let upstream = source
     for (const filter of filters) {
@@ -259,7 +262,7 @@ export class AudioFilterChain {
       frames: 0,
       complete: false,
     })
-    this.blocks = Array.from({ length: playbackBlockCount(blockFrames) }, block)
+    this.blocks = Array.from({ length: playbackBlockCount(blockFrames, pausedUnits) }, block)
   }
   setBudget(budget: AudioFilterBudget): void {
     this.budget = budget
@@ -307,6 +310,22 @@ export class AudioFilterChain {
       if (block.frames < this.blockFrames) return true
     }
     return true
+  }
+  get canDecodePaused(): boolean {
+    if (!this.pausedUnits) return false
+    const tail = this.block(this.queued - 1)
+    // A short, completed unit is real EOF. Leave its final markers and
+    // any pending stop to the playback cursor, even if it has zero frames.
+    return !tail.complete || (tail.frames === this.blockFrames && this.queued < this.pausedUnits)
+  }
+  /** Decode at most one more unit, reusing an unfinished streamed tail.
+   * Never run prepare/advance or consume the queued labels while paused. */
+  decodePaused(): boolean {
+    if (!this.canDecodePaused) return true
+    const tail = this.block(this.queued - 1)
+    const next = tail.complete ? this.block(this.queued) : tail
+    this.fill(next)
+    return next.complete
   }
   /**
    * Preflight one output sample and its subsequent source-frame advance.

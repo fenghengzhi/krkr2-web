@@ -31,7 +31,7 @@ Label {Position=7450;Name='moon';}
 
 export const overtureSource = String.raw`
 System.exitOnNoWindowStartup=false;
-var overture,overtureWindow,overtureScreen;
+var overture,overtureWindow,overtureScreen,overtureLate=false;
 class OvertureMusic extends WaveSoundBuffer {
  var heard=[];
  function OvertureMusic(){super.WaveSoundBuffer(null);}
@@ -49,12 +49,15 @@ function overtureClose(){
  if(overture!==void && isvalid overture)invalidate overture;
  overture=void;
 }
-function overturePrepare(){
+function overturePrepare(late=false){
  overtureClose();
  overture=new OvertureMusic();
  overture.open("overture.wav");
  overture.flags[0]=0;overture.paused=true;overture.play();
- overture.flags[0]=1;
+ if(!late)overture.flags[0]=1;
+ return [overture.status,int(overture.paused),overture.samplePosition,overture.heard.count,overture.flags[1]].join("|");
+}
+function overtureRead(){
  return [overture.status,int(overture.paused),overture.samplePosition,overture.heard.count,overture.flags[1]].join("|");
 }
 function overtureSeek(){
@@ -62,14 +65,16 @@ function overtureSeek(){
  overture.samplePosition=0;overture.flags[0]=1;
  return [overture.samplePosition,overture.heard.count,overture.flags[1]].join("|");
 }
-function overtureMenu(){
- var state=overturePrepare();
+function overtureMenu(late=false){
+ global.overtureLate=late;
+ var state=overturePrepare(late);
  overtureWindow=new Window();overtureWindow.caption="Overture";
  overtureWindow.setInnerSize(200,60);overtureWindow.visible=true;
  overtureScreen=new Layer(overtureWindow,null);overtureWindow.add(overtureScreen);
  overtureScreen.setSize(200,60);overtureScreen.type=ltOpaque;overtureScreen.holdAlpha=false;
  overtureScreen.fillRect(0,0,200,60,0xff304050);
  overtureScreen.onClick=function(x,y){
+  if(global.overtureLate)global.overture.flags[0]=1;
   global.overture.paused=false;
   global.Debug.message("overture-playing");
  };

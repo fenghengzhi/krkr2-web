@@ -2,7 +2,8 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { AudioMixer } from '../../src/engine/media/mixer.ts'
 import { streamPageFrames, streamPcmReservation } from '../../src/engine/media/stream-pcm.ts'
-import { waveBufferOptions, wavePrefetchFrames, waveStartupUnits, waveUnitFrames } from '../../src/engine/media/wave-buffers.ts'
+import { waveBufferOptions, wavePausedUnits, wavePrefetchFrames, waveStartupUnits, waveUnitFrames } from '../../src/engine/media/wave-buffers.ts'
+import { audioFilterChainMemoryBytes } from '../../src/engine/media/audio-filter-chain.ts'
 import { defaultSoundSettings, type MixerCommand, type SoundSettings, type StreamingPcmAsset } from '../../src/engine/ports/audio.ts'
 
 test('Wave lengths use signed native integers, whole 125 ms units and independent defaults', () => {
@@ -16,6 +17,13 @@ test('Wave lengths use signed native integers, whole 125 ms units and independen
   }
   assert.equal(waveUnitFrames(44100), 5512)
   assert.equal(wavePrefetchFrames({}, 44100), 44096)
+  assert.equal(wavePausedUnits({}, 5512), 12)
+  assert.equal(wavePausedUnits(waveBufferOptions(250n, 250n), 1000), 4)
+  assert.equal(wavePausedUnits(waveBufferOptions(375n, 250n), 1000), 5)
+  assert.equal(wavePausedUnits(waveBufferOptions(599999n, 599999n), 6000), 12)
+  assert.equal(wavePausedUnits({}, 48000), 4)
+  assert.equal(wavePausedUnits({ waveL1Units: 2 }, 48000), 3)
+  assert.equal(audioFilterChainMemoryBytes(2, 6000, 12), 2 * 6000 * 12 * 4)
   assert.equal(wavePrefetchFrames(waveBufferOptions(1n, 375n), 44100), 16536)
 })
 

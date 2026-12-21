@@ -18,16 +18,16 @@ for (const binary of [false, true]) for (const row of [
       { session } = await headless({ ...files, 'overture.tjs': overtureSource, 'startup.tjs': binary
         ? 'Scripts.compileStorage("overture.tjs","savedata/overture.cjs",false,true,false);Scripts.execStorage("savedata/overture.cjs");'
         : 'Scripts.execStorage("overture.tjs");' }, { audio, now: () => clock.now, schedule: clock.schedule }),
-      listen = async () => {
+      listen = async (jump = row.jump, labels = row.labels) => {
         output.forEach(plane => { plane.length = 0 })
         await settleAudioPages(audio)
         clock.advance(480); await session.idle()
         for (const [index, plane] of music.data.entries()) {
-          const expected = Array.from({ length: 3840 }, (_, frame) => plane[frame < row.jump ? frame : frame + 4000])
+          const expected = Array.from({ length: 3840 }, (_, frame) => plane[frame < jump ? frame : frame + 4000])
           assert.deepEqual(output[index], expected)
         }
-        assert.equal(await session.evaluate('overture.heard.join(",")'), row.labels)
-        assert.equal(await session.evaluate('overture.samplePosition'), row.jump < 3840 ? '7840' : '3840')
+        assert.equal(await session.evaluate('overture.heard.join(",")'), labels)
+        assert.equal(await session.evaluate('overture.samplePosition'), jump < 3840 ? '7840' : '3840')
       }
     try {
       await session.start()
@@ -44,6 +44,25 @@ for (const binary of [false, true]) for (const row of [
         assert.equal(await session.evaluate('overtureSeek()'), `0|0|${row.units}`)
         await listen()
       }
+      // A chapter choice made after a sustained pause cannot change either
+      // phrase already decoded by the background queue. No label may fire
+      // or move the audible clock while its samples are only buffered.
+      assert.equal(await session.evaluate('overturePrepare(true)'), `play|1|0|0|${row.units}`)
+      output.forEach(plane => { plane.length = 0 })
+      const extra = row.ahead ?? 8
+      for (let i = 1; i <= extra; i++) {
+        await settleAudioPages(audio)
+        clock.advance(125)
+        await session.idle()
+        assert.equal(await session.evaluate('overtureRead()'), `play|1|0|0|${row.units + i}`)
+      }
+      assert.equal(audio.mixer.hasClockWork, false)
+      for (const plane of output) {
+        assert.equal(plane.length, extra * 1000)
+        assert(plane.every(sample => sample === 0))
+      }
+      await session.evaluate('(overture.flags[0]=1,overture.paused=false,0)')
+      await listen(4000, 'dawn,sun')
       await session.evaluate('overtureClose()')
       assert.equal(audio.inspect().voices, 0)
       assert.equal(audio.mixer.inspectStreams().reservedBytes, 0)

@@ -32,7 +32,7 @@ function unitReadLine(){
 for (const binary of [false, true]) for (const route of ['ordinary', 'direct', 'resume-through-host']) {
   test(`${variant}/${binary ? 'bytecode' : 'source'}/${route}: every KAG text unit keeps the live tag, cursor and layer width`,
     { timeout: 90000 }, async t => {
-      const calls = { prepared: 0, characters: 0, width: 0, cursor: 0, slowSteps: 0, slowReads: 0 }
+      const calls = { prepared: 0, characters: 0, width: 0, cursor: 0, states: 0, slowStates: 0, slowSteps: 0, slowReads: 0 }
       const { session } = await headless({ ...textUnitFiles,
         'units-long.ks': dialogue + '[done]\n', 'units.tjs': source,
         'startup.tjs': binary ?
@@ -42,8 +42,14 @@ for (const binary of [false, true]) for (const route of ['ordinary', 'direct', '
         createRuntime(handler, control, options) {
           const observe: HostHandler = (operation, args, context) => {
             if (operation === 'KAG.step') calls.slowSteps++
+            if (operation === 'KAG.state') calls.slowStates++
             if (operation === 'Layer.get' || operation === 'KAG.get') calls.slowReads++
             return handler(operation, args, context)
+          }
+          if (route !== 'ordinary') observe.immediateState = (operation, id) => {
+            const state = handler.immediateState!(operation, id)
+            if (state && operation === 'KAG.state') calls.states++
+            return state
           }
           if (route !== 'ordinary') observe.immediateInteger = (operation, id, key) => {
             if (route === 'resume-through-host' && operation === 'KAG.step' && key !== 0) return
@@ -68,11 +74,14 @@ for (const binary of [false, true]) for (const route of ['ordinary', 'direct', '
         assert.equal(actual, [dialogue, n * (n + 1) / 2, 313 * 187 + (n - 313) * 193, 'speech', 0xffbc1234].join('|'))
         if (route === 'ordinary') {
           assert.equal(calls.prepared, 0)
+          assert.equal(calls.states, 0)
+          assert(calls.slowStates >= 3 * n)
           assert(calls.slowSteps >= n && calls.slowReads >= 3 * n)
         } else {
           assert(calls.prepared >= n - 3)
           assert(calls.cursor >= 2 * n - 3 && calls.width >= n - 2)
           if (route === 'direct') {
+            assert(calls.states >= 3 * n - 8 && calls.slowStates < 8)
             assert(calls.characters >= n - 3)
             assert(calls.slowSteps < 8 && calls.slowReads < 8)
           } else {
@@ -154,7 +163,8 @@ for (const binary of [false, true]) for (const direct of [false, true]) {
           }
           if (direct) observe.immediateState = (operation, id) => {
             const value = handler.immediateState!(operation, id)
-            if (value && operation !== 'Window.state') reads[operation === 'Layer.state' ? 'layers' : 'fonts']++
+            if (value && (operation === 'Layer.state' || operation === 'Font.state'))
+              reads[operation === 'Layer.state' ? 'layers' : 'fonts']++
             return value
           }
           return create(observe, control, options)

@@ -7,21 +7,23 @@ import { xp3Fixture } from '../helpers/xp3-fixtures.ts'
 import { observeNativePhaseMixer, openPhaseCapture, closePhaseCapture, nativePhasePosition,
   beginPhaseCapture, endPhaseCapture, attachPhaseCapture } from '../helpers/web-phase-vocoder.ts'
 
-for (const backend of ['asyncify', 'jspi']) for (const compiled of [false, true])
-  test(`${backend}/${compiled ? 'compiled' : 'source'}: the shipped Wave buffers select both the audible overture and its chapter colors`,
+for (const backend of ['asyncify', 'jspi']) for (const compiled of [false, true]) for (const late of [false, true])
+  test(`${backend}/${compiled ? 'compiled' : 'source'}${late ? '/late choice' : ''}: the shipped Wave buffers select both the audible overture and its chapter colors`,
     async ({ page }, info) => {
       test.setTimeout(90000)
       const errors: string[] = [], failures: unknown[] = [], l1 = compiled ? 375 : 250,
-        expected = compiled ? ['dawn', 'moon'] : ['dusk', 'moon'], canvas = page.locator('#stage canvas[data-window-id]')
+        expected = late ? ['dawn', 'sun'] : compiled ? ['dawn', 'moon'] : ['dusk', 'moon'],
+        canvas = page.locator('#stage canvas[data-window-id]')
       page.on('pageerror', error => errors.push(error.message))
       await observeNativePhaseMixer(page)
       await page.goto(`/?backend=${backend}`)
       test.skip(backend === 'jspi' && !await page.evaluate(() => 'Suspending' in WebAssembly), 'JSPI unavailable')
       try {
         await page.locator('#project-mode').selectOption('auto')
-        const files = { ...overtureFiles(), 'overture.tjs': overtureSource, 'startup.tjs': compiled
-          ? 'Scripts.compileStorage("overture.tjs",System.dataPath+"overture.cjs",false,true,false);Scripts.execStorage(System.dataPath+"overture.cjs");overtureMenu();'
-          : 'Scripts.execStorage("overture.tjs");overtureMenu();' }
+        const startup = compiled
+          ? 'Scripts.compileStorage("overture.tjs",System.dataPath+"overture.cjs",false,true,false);Scripts.execStorage(System.dataPath+"overture.cjs");'
+          : 'Scripts.execStorage("overture.tjs");'
+        const files = { ...overtureFiles(), 'overture.tjs': overtureSource, 'startup.tjs': startup + `overtureMenu(${late});` }
         await page.locator('#files').setInputFiles([
           { name: 'Story.exe', mimeType: 'application/octet-stream', buffer: Buffer.from([77, 90]) },
           { name: 'Story.cf', mimeType: 'text/plain', buffer: Buffer.from(`wsl1len=${l1}\r\nwsl2len=250\r\n`) },
@@ -32,6 +34,25 @@ for (const backend of ['asyncify', 'jspi']) for (const compiled of [false, true]
         await openPhaseCapture(page)
         const queued = (await nativePhasePosition(page)).snapshot
         expect(queued).toMatchObject({ waveL1Units: l1 / 125, waveL2Units: 2, status: 'play', paused: true, position: 0 })
+        if (late) {
+          await expect.poll(async () => {
+            const { snapshot } = await nativePhasePosition(page, queued.id)
+            return [snapshot.status, snapshot.paused, snapshot.position, snapshot.flags[0], snapshot.flags[1]]
+          }, { timeout: 10000 }).toEqual(['play', true, 0, 0, l1 / 125 + 2])
+          await beginPhaseCapture(page, .125)
+          const silence = await endPhaseCapture(page), held = (await nativePhasePosition(page, queued.id)).snapshot
+          await attachPhaseCapture(info, 'overture-paused', silence, { queued, held, l1 })
+          expect(silence.channels).toHaveLength(2)
+          for (const channel of silence.channels) {
+            expect(channel.length).toBeGreaterThan(0)
+            expect(channel.every(sample => sample === 0)).toBe(true)
+          }
+          expect(silence.events.filter(({ message }) => message.type === 'event' &&
+            (message.event.type === 'label' || message.event.type === 'ended') && message.event.id === queued.id)).toEqual([])
+          expect(held).toMatchObject({ status: 'play', paused: true, position: 0 })
+          expect(held.flags.slice(0, 2)).toEqual([0, l1 / 125 + 2])
+          await expect(page.locator('#logs')).not.toContainText('overture-route:')
+        }
         const point = await pointerPixel(canvas, 50, 30)
         await beginPhaseCapture(page, 2)
         await page.mouse.click(point.x, point.y)
@@ -41,7 +62,7 @@ for (const backend of ['asyncify', 'jspi']) for (const compiled of [false, true]
         const left = output.channels[0]!, right = output.channels[1]!, first = left.findIndex(value => Math.abs(value) > .002)
         expect(first).toBeGreaterThanOrEqual(0)
         expect(left.length - first).toBeGreaterThan(output.sampleRate * .49)
-        for (const [time, tone] of [[.08, 400], [.32, compiled ? 800 : 1200], [.43, 1200]] as const) {
+        for (const [time, tone] of [[.08, 400], [.32, compiled || late ? 800 : 1200], [.43, late ? 800 : 1200]] as const) {
           const begin = first + Math.round(time * output.sampleRate), frames = Math.round(.04 * output.sampleRate)
           const magnitudes = [200, 400, 800, 1200].map(frequency => {
             let re = 0, im = 0
@@ -64,7 +85,7 @@ for (const backend of ['asyncify', 'jspi']) for (const compiled of [false, true]
         await expect.poll(async () => {
           const { rgba, width } = await canvasPixels(canvas)
           return [50, 150].map(x => rgba.slice((30 * width + x) * 4, (30 * width + x) * 4 + 4))
-        }).toEqual([compiled ? [224, 156, 44, 255] : [32, 72, 152, 255], [32, 72, 152, 255]])
+        }).toEqual(expected.map(label => label === 'dawn' || label === 'sun' ? [224, 156, 44, 255] : [32, 72, 152, 255]))
         await info.attach('overture-chapter', { body: await canvas.screenshot(), contentType: 'image/png' })
         await expect(page.locator('#logs .error')).toHaveCount(0)
       } catch (error) { failures.push(error) }

@@ -21,9 +21,10 @@ def checked_bytes(data, size, digest, label):
 def observe_wave_buffers(output, engine, env):
     # The engine freezes its options in the first Wave constructor. Launch
     # fresh processes and keep the main sound comparison's result independent.
-    for l1 in (250, 375, 1000):
-        game = output / "wave-buffers" / str(l1)
-        result = {"commit": os.environ["GITHUB_SHA"], "l1": l1, "exitCode": None}
+    for folder in ("250", "375", "1000", "hold-250", "hold-375", "hold-1000"):
+        game = output / "wave-buffers" / folder
+        result = {"commit": os.environ["GITHUB_SHA"], "folder": folder,
+                  "l1": int(folder.split("-")[-1]), "exitCode": None}
         if not game.is_dir():
             continue
         try:

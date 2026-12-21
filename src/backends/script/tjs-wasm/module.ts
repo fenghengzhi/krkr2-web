@@ -14,7 +14,7 @@ export interface NativeModule {
 
 export interface ModuleOptions {
   /** Resolve live Layer (1), Font (2), Window (3) state or a VideoOverlay
-   * owner (4). Zero dispatches the original call with unmodified arguments. */
+   * owner (4) or KAGParser state (5). Zero keeps the original host call. */
   immediateState?: (vm: number, kind: number, id: number) => number
   immediateLayerSet?: (vm: number, id: number, key: number, length: number, value: number) => boolean
   /** A read-only Layer sample. Plane 0 is RGB, 1 is mask and 2 is province. */

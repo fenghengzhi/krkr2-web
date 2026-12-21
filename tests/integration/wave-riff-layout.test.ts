@@ -25,7 +25,8 @@ for (const binary of [false, true]) test(`${binary ? 'bytecode' : 'source'}: ori
       await take(80, [...waveRiffPcm, ...waveRiffPcm.slice(20, 40)])
       assert.equal(await session.evaluate('riffMusic.seen.join(",")'), 'head,loop,loop')
       assert.equal(await session.evaluate('riffMusic.samplePosition'), '40')
-      await session.evaluate('(riffMusic.paused=true,0)'); await take(20, [])
+      await session.evaluate('(riffMusic.paused=true,0)'); await take(20, Array(20).fill(0))
+      assert.equal(await session.evaluate('riffMusic.seen.join(",")'), 'head,loop,loop')
       // With the device paused, SetSamplePosition moves the decoder only.
       // The queued tail at frame 40 is still audible on resume.
       assert.equal(await session.evaluate('(riffMusic.samplePosition=20,riffMusic.samplePosition)'), '40')

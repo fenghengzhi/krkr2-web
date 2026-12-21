@@ -214,6 +214,16 @@ tripBoard.setSize(372,136);tripBoard.type=ltOpaque;tripBoard.holdAlpha=false;tri
 var tripPath=Storages.isExistentStorage("stock-ticket.tjs")?"stock-ticket.tjs":System.dataPath+"journey.kdt";
 var tripExists=Storages.isExistentStorage(tripPath);
 var tripGroup=new MenuItem(null,"Journey"),tripState="ready";
+var tripPreview=new KAGParser();
+tripPreview.ignoreCR=true;tripPreview.debugLevel=tkdlNone;
+tripPreview.loadScenario("trip-pier.ks");tripPreview.macros.preview="unchanged";
+tripPreview.interrupt();
+function finishPreview(){
+ var first=tripPreview.getNextTag().tagname,second=tripTag(tripPreview).place;
+ var answer=[first,second,tripPreview.macros.preview,tripPreview.callStackDepth].join("|");
+ invalidate tripPreview;
+ return answer;
+}
 function tripPaint(stage,title,subtitle){
  var b=tripBoard,names=["Pier","Hill","Station"];
  b.fillRect(0,0,372,136,0xff102636);
@@ -229,7 +239,14 @@ function tripPaint(stage,title,subtitle){
 }
 class TicketAction extends TripReader {
  var step=0,prefix="";
- function TicketAction(){super.TripReader();}
+ function TicketAction(){
+  super.TripReader();
+  if(global.shareTripId){
+   this.__kagId=global.tripPreview.__kagId;
+   this.__kagMacros=global.tripPreview.macros;
+   this.__kagParams=[];this.__kagTag=%[];this.__kagParamDepth=7;
+  }
+ }
  function action(ev){
   var item=ev.target;
   if(!global.tripExists){

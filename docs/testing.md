@@ -2,6 +2,8 @@
 
 本项目的测试和可执行验证探测统一在 GitHub 托管 runner 上运行。本地只进行开发与代码检查，不运行 Node 测试、Playwright、专项探测或 `npm run check`，也不使用本机 self-hosted runner。
 
+第 327 批新增 KAG 方法重绑、复制时重入、正文与预览共存的读档检查。Wave 对照分别记录立即选择和等待后选择的计数、双声道输出、标签与画面。待托管验证。[327 用例与历史结果](decisions/327-kag-state-and-paused-music.md)
+
 第 326 批对照原版的影片状态、方法接收对象和 96 项字典顺序，检查两个播放器的独立回调、低内存查找和后续 MP4 分片的样本上限。待托管验证。[326 验证记录](decisions/326-video-receivers-and-low-memory-lookup.md)
 
 第 325 批检查双窗口资源释放、原版参数错误及低帧率片头，在真实停止点击时记录画面和音频。待托管验证。[325 验证记录](decisions/325-window-state-and-sparse-openings.md)

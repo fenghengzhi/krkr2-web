@@ -296,3 +296,59 @@ test('only required reads can fail playback, including a preview promoted during
     assert.equal(source.inspect().pending, 0)
   }
 })
+
+test('a paused SLI decoder resumes its partial unit after a cold branch without playing or repeating its flags', () => {
+  const jump = 12200, destination = 20 * page
+  const { stream, deliver } = music({
+    links: [{ from: jump, to: destination, condition: 'eq', variable: 0, reference: 1, smooth: false }],
+    labels: [{ position: 12010, name: ':[1]++' }, { position: destination + 50, name: ':[2]++' },
+      { position: destination + 100, name: 'night' }],
+  }, 2)
+  const mixer = new AudioMixer(48000)
+  const silent = (frames: number) => {
+    const { left, right, events } = hear(mixer, frames)
+    assert(left.every(value => value === 0) && right.every(value => value === 0))
+    assert.deepEqual(events, [])
+    const snapshot = mixer.snapshot(1)
+    assert.equal(snapshot.position, 0)
+    assert.equal(snapshot.status, 'play')
+    return snapshot.flags.slice(1, 3)
+  }
+  try {
+    mixer.command({ op: 'load', id: 1, kind: 'wave', asset: stream,
+      settings: { ...settings, waveL1Units: 2, waveL2Units: 2 } })
+    mixer.command({ op: 'flag', id: 1, index: 0, value: 1 })
+    mixer.command({ op: 'set', id: 1, property: 'paused', value: true })
+    assert.equal(mixer.command({ op: 'playSource', id: 1, streamId: 8, restart: true }).sourceReady, true)
+    assert.deepEqual(silent(unit - 1), [0, 0])
+    mixer.command({ op: 'pauseAll', paused: true })
+    assert.equal(mixer.hasClockWork, false)
+    assert.deepEqual(silent(unit * 2), [0, 0])
+    mixer.command({ op: 'pauseAll', paused: false })
+    assert.deepEqual(silent(1), [1, 0])
+    const requests = mixer.takeStreamRequests()
+    assert(requests.some(request => request.position === destination))
+    // The link and the first 200 frames have already been selected.
+    mixer.command({ op: 'flag', id: 1, index: 0, value: 0 })
+    assert.deepEqual(silent(unit), [1, 0])
+    deliver(mixer, requests)
+    for (let i = 0; i < 6 && mixer.hasClockWork; i++) {
+      silent(unit)
+      deliver(mixer, mixer.takeStreamRequests())
+    }
+    assert.equal(mixer.hasClockWork, false)
+    assert.deepEqual(silent(2 * unit), [1, 1])
+    mixer.command({ op: 'set', id: 1, property: 'paused', value: false })
+    const { left, right, events } = hear(mixer, 20000)
+    const expected = Float32Array.from({ length: left.length }, (_, i) =>
+      sample(i < jump ? i : destination + i - jump))
+    assert.deepEqual(left, expected)
+    assert.deepEqual(right, expected.map(value => -value / 2))
+    assert.deepEqual(events.flatMap(event => event.type === 'label' && event.label === 'night'
+      ? [event.snapshot.position] : []), [destination + 100])
+    assert.deepEqual(mixer.snapshot(1).flags.slice(1, 3), [1, 1])
+  } finally {
+    mixer.command({ op: 'shutdown' })
+    assert.equal(mixer.inspectStreams().pending, 0)
+  }
+})

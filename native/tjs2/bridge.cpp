@@ -720,15 +720,22 @@ bool immediateState(Vm* vm, const ttstr& name, tTJSVariant& receiver, tTJSVarian
 
 // Resolve the native slot on Object, even for a source closure with a
 // different ObjThis. Closing owners fall through to ordinary dispatch.
-enum class VisualLookup { LayerId, LayerState, WindowState, VideoId };
-bool immediateVisual(Vm* vm, tTJSVariant& value, tTJSVariant* result, VisualLookup lookup) {
+enum class NativeLookup { LayerId, LayerState, WindowState, VideoId, KagState };
+bool immediateNative(Vm* vm, tTJSVariant& value, tTJSVariant* result, NativeLookup lookup) {
     if(value.Type() != tvtObject || !canReadImmediately(vm)) return false;
     auto* owner = dynamic_cast<tTJSCustomObject*>(value.AsObjectNoAddRef());
     if(!owner || !owner->IsLifetimeValid()) return false;
-    const bool window = lookup == VisualLookup::WindowState;
-    const bool video = lookup == VisualLookup::VideoId;
-    const auto classId = TJSFindNativeClassID(video ? u"krkr2-web.HostLifetime.Video.invalidate"
-        : window ? u"krkr2-web.HostLifetime.Window.invalidate" : u"krkr2-web.HostLifetime.Layer.invalidate");
+    const tjs_char* name;
+    int kind;
+    switch(lookup) {
+        case NativeLookup::LayerId:
+        case NativeLookup::LayerState: name = u"krkr2-web.HostLifetime.Layer.invalidate"; kind = 1; break;
+        case NativeLookup::WindowState: name = u"krkr2-web.HostLifetime.Window.invalidate"; kind = 3; break;
+        case NativeLookup::VideoId: name = u"krkr2-web.HostLifetime.Video.invalidate"; kind = 4; break;
+        case NativeLookup::KagState: name = u"krkr2-web.HostLifetime.KAG.invalidate"; kind = 5; break;
+        default: return false;
+    }
+    const auto classId = TJSFindNativeClassID(name);
     iTJSNativeInstance* instance = nullptr;
     if(classId < 0 || TJS_FAILED(owner->tTJSCustomObject::NativeInstanceSupport(
         TJS_NIS_GETINSTANCE, classId, &instance))) return false;
@@ -736,10 +743,11 @@ bool immediateVisual(Vm* vm, tTJSVariant& value, tTJSVariant* result, VisualLook
     if(!lifetime) return false;
     const auto id = lifetime->Identifier(vm);
     if(id <= 0 || id > 0x7fffffff) return false;
-    const auto token = dispatch_state(vm, video ? 4 : window ? 3 : 1, static_cast<int>(id));
+    const auto token = dispatch_state(vm, kind, static_cast<int>(id));
     if(!token) return false;
     krkr_vm_check_cancellation();
-    if(!video && lookup != VisualLookup::LayerId) return readObservedOwner(vm, token, result);
+    if(lookup != NativeLookup::VideoId && lookup != NativeLookup::LayerId)
+        return readObservedOwner(vm, token, result);
     if(result) *result = static_cast<tjs_int64>(id);
     return true;
 }
@@ -1003,15 +1011,17 @@ public:
         }
         if(count == 2 && (name == u"Layer.identity" || name == u"Layer.source")) {
             if(name == u"Layer.source") args[1]->AsObjectClosureNoAddRef();
-            if(immediateVisual(vm, *args[1], result, VisualLookup::LayerId)) return TJS_S_OK;
+            if(immediateNative(vm, *args[1], result, NativeLookup::LayerId)) return TJS_S_OK;
         }
         // Read receiver state in one pass without reading a script-owned id.
         if(count == 2 && name == u"Layer.state" && args[1]->Type() == tvtObject &&
-            immediateVisual(vm, *args[1], result, VisualLookup::LayerState)) return TJS_S_OK;
+            immediateNative(vm, *args[1], result, NativeLookup::LayerState)) return TJS_S_OK;
         if(count == 2 && name == u"Window.state" &&
-            immediateVisual(vm, *args[1], result, VisualLookup::WindowState)) return TJS_S_OK;
+            immediateNative(vm, *args[1], result, NativeLookup::WindowState)) return TJS_S_OK;
         if(count == 2 && name == u"Video.identity" &&
-            immediateVisual(vm, *args[1], result, VisualLookup::VideoId)) return TJS_S_OK;
+            immediateNative(vm, *args[1], result, NativeLookup::VideoId)) return TJS_S_OK;
+        if(count == 2 && name == u"KAG.state" &&
+            immediateNative(vm, *args[1], result, NativeLookup::KagState)) return TJS_S_OK;
         if(count == 2 && immediateState(vm, name, *args[1], result)) return TJS_S_OK;
         if(count == 2 && name == u"Checkpoint.enter" && emptyCheckpoint(vm, name, *args[1], result))
             return TJS_S_OK;

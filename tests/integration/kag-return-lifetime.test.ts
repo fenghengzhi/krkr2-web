@@ -106,6 +106,45 @@ function tripCopyOwners(){
  var answer=errors.join(",")+"|"+tripTag(other).place+"|"+tripRead(copy);
  invalidate copy;invalidate other;invalidate invalid;return answer;
 }
+class TripShadow extends TripReader {
+ var __kagTag=%[tagname:"game"],__kagTagList=["game"],__kagParamDepth=11;
+ var __kagParams=[],__kagParamNames=[],__kagMacros=%[privateName:"game"];
+ var Dictionary=%[],Scripts=%[];
+ function TripShadow(){super.TripReader();}
+ function __host(){throw new Exception("shadowed host");}
+ function __kagRun(){throw new Exception("shadowed tag reader");}
+ function __kagAcceptTag(){throw new Exception("shadowed tag dictionary");}
+ function __kagClearParams(){throw new Exception("shadowed parameter slots");}
+}
+function tripShadowRead(){
+ var p=new TripShadow(),copy=new TripShadow(),preview=new TripReader(),alias=new TripAlias();
+ var realDictionary=global.Dictionary,result,failed=false,problem;
+ try{
+  preview.loadScenario("trip-pier.ks");preview.macros.place="pier";preview.interrupt();
+  &p.__kagId=&alias.number;copy.__kagId=preview.__kagId;
+  // The game's script now exposes a different Dictionary name. The
+  // parser has retained the actual dictionary operations since creation.
+  global.Dictionary=%[];
+  var book=tripStart(p);
+  p.restore(book);
+  p.macros.place="west";p.macroParams.value=%[shared:true];
+  var held=p.macroParams;
+  (preview.assign incontextof copy)(p incontextof preview);
+  copy.macroParams.destination="EAST";copy.macros.place="east";
+  result=[int(copy.macroParams!==held),int(copy.macroParams.value===held.value),
+   p.macros.place,copy.macros.place,preview.macros.place,p.__kagTag.tagname,
+   p.__kagParamDepth,p.__kagMacros.privateName,copy.store().macroArgs[0].destination].join(",");
+  result+="|"+tripRead(copy);
+  copy.clear();invalidate copy;
+  result+="|"+tripRead(p);
+  result+="|"+preview.getNextTag().tagname;result+="|"+tripTag(preview).place;
+ }catch(e){failed=true;problem=e;}
+ global.Dictionary=realDictionary;
+ if(isvalid copy)invalidate copy;
+ invalidate p;invalidate preview;
+ if(failed)throw problem;
+ return result;
+}
 class TripInterruptedCount {
  property count {getter(){throw new Exception("count interrupted");}}
 }
@@ -155,7 +194,9 @@ for (const bytecode of [false, true]) {
       assert.equal(await session.evaluate('tripCycle()'), '320|320')
       assert.deepEqual(resources(session), baseline)
       assert.match(await session.evaluate('tripFill()'), /KAG parser instance budget exceeded/)
-      const full = { ...baseline, kagParsers: 256, weakOwners: baseline.weakOwners + 256 }
+      // The parser and its native-owned dictionary state each have one
+      // weak observer. Held, invalidated readers must release both.
+      const full = { ...baseline, kagParsers: 256, weakOwners: baseline.weakOwners + 512 }
       assert.deepEqual(resources(session), full)
       assert.equal(await session.evaluate('tripReplace()'), 'PIER')
       assert.deepEqual(resources(session), full)
@@ -170,7 +211,7 @@ for (const bytecode of [false, true]) {
       await session.start()
       const baseline = resources(session)
       assert.equal(await session.evaluate('tryClosing()'), 'reader veto|1|PIER')
-      assert.deepEqual(resources(session), { ...baseline, kagParsers: 1, weakOwners: baseline.weakOwners + 1 })
+      assert.deepEqual(resources(session), { ...baseline, kagParsers: 1, weakOwners: baseline.weakOwners + 2 })
       assert.equal(await session.evaluate('retryClosing()'), '2|0')
       assert.deepEqual(resources(session), baseline)
       assert.equal(await session.evaluate('tripRetire()'), 'left chapter|0')
@@ -203,6 +244,17 @@ for (const bytecode of [false, true]) {
       const baseline = resources(session)
       assert.equal(await session.evaluate('tripCopyOwners()'),
         'bad source,bad target,bad source,bad source|PIER|' + tripResult)
+      assert.deepEqual(resources(session), baseline)
+    } finally { await finish(session) }
+  })
+
+  test(name + ': game-owned fields and an interrupted preview cannot redirect a live chapter or its saved callers', async () => {
+    const { session } = await headless(files, { createRuntime })
+    try {
+      await session.start()
+      const baseline = resources(session)
+      assert.equal(await session.evaluate('tripShadowRead()'),
+        '1,1,west,east,pier,game,11,game,EAST|' + tripResult.replace('WEST', 'EAST') + '|' + tripResult + '|interrupt|PIER')
       assert.deepEqual(resources(session), baseline)
     } finally { await finish(session) }
   })

@@ -31,7 +31,7 @@ import { phaseVocoderMemoryBytes, validatePhaseVocoderParameters } from './phase
 import { StreamPcm, streamPageFrames, streamPagesPerVoice, streamRequestsPerVoice, streamPcmReservation } from './stream-pcm.ts'
 import { applySliExpression, matchesSliLink } from '../../formats/audio/sli.ts'
 import { waveAudioGains } from './wave-audio.ts'
-import { validateWaveBuffers, wavePrefetchFrames, waveStartupUnits, waveUnitFrames } from './wave-buffers.ts'
+import { validateWaveBuffers, wavePausedUnits, wavePrefetchFrames, waveStartupUnits, waveUnitFrames } from './wave-buffers.ts'
 import { convertWaveOutput } from './wave-output.ts'
 import { pcmSpeakerMix, type StereoSpeakerMix } from './wave-speaker-mask.ts'
 import { wavePosition, waveSpatialSource, waveSpatialGains } from './wave-spatial.ts'
@@ -76,6 +76,8 @@ interface Voice {
   sourcePipeline?: boolean
   /** Ordinary self-modifying conditional SLI uses WaveImpl's 8 Hz Decode units. */
   decodeUnitFrames?: number
+  pausedUnits?: number
+  pausedFrames?: number
   preparedSeek?: PreparedWaveSeek
   speakerMix?: StereoSpeakerMix
   expandedQuad?: boolean
@@ -140,7 +142,8 @@ export class AudioMixer {
     if (this.paused) return false
     if (this.liveMidi.activeNotes || this.midiPending.length) return true
     for (const voice of this.voices.values())
-      if (voice.fade || (voice.asset && voice.status === 'play' && (!voice.settings.paused || voice.bufferReleased)))
+      if (voice.fade || (voice.asset && voice.status === 'play' && (!voice.settings.paused || voice.bufferReleased ||
+          (!voice.preparedSeek && voice.filterChain?.canDecodePaused))))
         return true
     return false
   }
@@ -249,6 +252,7 @@ export class AudioMixer {
     activeWindows: readonly number[] = [],
     conversion = false,
     decodeUnitFrames?: number,
+    pausedUnits?: number,
     preparingSeek = false,
   ): PhaseVocoderFilter[] {
     if (filters.length > 4) throw new Error('Audio filter chain exceeds four stages')
@@ -276,16 +280,17 @@ export class AudioMixer {
       windows: readonly number[],
       smooth: boolean,
       unitFrames?: number,
+      pauseCapacity?: number,
     ) => {
       for (let index = 0; index < items.length; index++) {
         const window = Math.max(items[index]!.window, windows[index] ?? 0)
         bytes += phaseVocoderMemoryBytes(channels, window) + channels * window * 20
       }
-      if (items.length || smooth) bytes += audioFilterChainMemoryBytes(channels, unitFrames)
+      if (items.length || smooth) bytes += audioFilterChainMemoryBytes(channels, unitFrames, pauseCapacity)
     }
     const smooth = asset.kind !== 'midi' && asset.loops.links.some((link) => link.smooth)
-    reserve(asset.channels, next, activeWindows, smooth || conversion || !!decodeUnitFrames, decodeUnitFrames)
-    if (preparingSeek) bytes += audioFilterChainMemoryBytes(asset.channels, decodeUnitFrames)
+    reserve(asset.channels, next, activeWindows, smooth || conversion || !!decodeUnitFrames, decodeUnitFrames, pausedUnits)
+    if (preparingSeek) bytes += audioFilterChainMemoryBytes(asset.channels, decodeUnitFrames, pausedUnits)
     if ((next.length || smooth) && asset.kind !== 'midi') bytes += filteredWaveSourceMemoryBytes(asset)
     for (const voice of this.voices.values()) {
       if (voice.id === id || !voice.asset) continue
@@ -296,8 +301,9 @@ export class AudioMixer {
       count += connected.length
       const otherSmooth = voice.asset.kind !== 'midi' && voice.asset.loops.links.some((link) => link.smooth)
       reserve(voice.asset.channels, connected, voice.filterChain?.windows() ?? [],
-        otherSmooth || !!voice.outputConversion || !!voice.decodeUnitFrames, voice.decodeUnitFrames)
-      if (voice.preparedSeek) bytes += audioFilterChainMemoryBytes(voice.asset.channels, voice.decodeUnitFrames)
+        otherSmooth || !!voice.outputConversion || !!voice.decodeUnitFrames, voice.decodeUnitFrames, voice.pausedUnits)
+      if (voice.preparedSeek)
+        bytes += audioFilterChainMemoryBytes(voice.asset.channels, voice.decodeUnitFrames, voice.pausedUnits)
       if ((connected.length || otherSmooth) && voice.asset.kind !== 'midi')
         bytes += filteredWaveSourceMemoryBytes(voice.asset)
     }
@@ -399,7 +405,8 @@ export class AudioMixer {
         // requests 16-bit mono for an ordinary stereo input (lines 2149ff).
         outputConversion = kind === 'wave' ? spatial && asset.channels === 2 ? 'i16m' : controls.waveConversion : undefined,
         decodeUnitFrames = conditionalDecodeFrames(kind, asset, command.filters ?? []),
-        filters = this.filters(id, asset, command.filters ?? [], [], !!outputConversion, decodeUnitFrames)
+        pausedUnits = decodeUnitFrames ? wavePausedUnits(controls, decodeUnitFrames) : undefined,
+        filters = this.filters(id, asset, command.filters ?? [], [], !!outputConversion, decodeUnitFrames, pausedUnits)
       const stream = asset.kind === 'stream' ? new StreamPcm(id, asset) : undefined
       const voice = this.create(
         id,
@@ -418,6 +425,7 @@ export class AudioMixer {
       voice.stream = stream
       voice.filters = filters
       voice.decodeUnitFrames = decodeUnitFrames
+      voice.pausedUnits = pausedUnits
       voice.sourcePipeline = asset.kind !== 'midi' && (filters.length > 0 || asset.loops.links.some((link) => link.smooth) || !!outputConversion || !!decodeUnitFrames)
       voice.status = 'stop'
       voice.settings.frequency = asset.sampleRate
@@ -511,7 +519,8 @@ export class AudioMixer {
           )
         )
           throw new Error('Connected audio filter order cannot change before reopen')
-        const filters = this.filters(id, voice.asset, command.filters, voice.filterChain?.windows(), !!voice.outputConversion, voice.decodeUnitFrames)
+        const filters = this.filters(id, voice.asset, command.filters, voice.filterChain?.windows(),
+          !!voice.outputConversion, voice.decodeUnitFrames, voice.pausedUnits)
         voice.filterChain?.configure(filters)
         voice.filters = filters
       } else if (command.op === 'seekSource') {
@@ -587,6 +596,7 @@ export class AudioMixer {
       } else if (command.op === 'set') {
         const { property, value } = command
         if (property === 'looping' || property === 'paused') {
+          if (property === 'paused' && settings.paused !== !!value) voice.pausedFrames = 0
           settings[property] = !!value
           voice.linkDirty = true
         } else {
@@ -685,6 +695,7 @@ export class AudioMixer {
     this.resetFilters(voice)
   }
   private resetFilters(voice: Voice): void {
+    voice.pausedFrames = 0
     voice.filterChain = undefined
     voice.filterSource = undefined
     voice.preparedSeek = undefined
@@ -719,7 +730,8 @@ export class AudioMixer {
   private primeWaveSeek(voice: Voice, position: number, preparation?: number): boolean {
     try {
       if (!voice.preparedSeek) {
-        this.filters(voice.id, voice.asset!, voice.filters ?? [], [], !!voice.outputConversion, voice.decodeUnitFrames, true)
+        this.filters(voice.id, voice.asset!, voice.filters ?? [], [], !!voice.outputConversion,
+          voice.decodeUnitFrames, voice.pausedUnits, true)
         const flags = [...voice.flags], queue = this.filterQueue(voice, position, flags)
         voice.preparedSeek = { position, preparation, flags, ...queue }
       }
@@ -740,7 +752,7 @@ export class AudioMixer {
       chain = new AudioFilterChain(voice.asset!.channels, voice.filters ?? [], source,
         voice.outputConversion ? (data, frames) => convertWaveOutput(data, frames,
           voice.outputConversion!, voice.filters?.length ? 'f32' : voice.asset!.pcmEncoding) : undefined,
-        voice.decodeUnitFrames)
+        voice.decodeUnitFrames, voice.pausedUnits)
     return { source, chain }
   }
   private filtered(voice: Voice, budget: AudioFilterBudget): AudioFilterChain {
@@ -1111,8 +1123,43 @@ export class AudioMixer {
       this.renderSpan(left, right, start, end, filterBudget)
       start = end
     } while (start < left.length)
+    // Service paused conditional music only after all audible voices. A
+    // suspended application returned above, so it cannot spend this clock.
+    this.decodePausedWaves(left.length, filterBudget)
     this.frames += left.length
     return this.pending.splice(0)
+  }
+  private decodePausedWaves(frames: number, budget: AudioFilterBudget): void {
+    // WaveImpl keeps its L2 thread running with a stopped device. Schedule
+    // one Decode per 1/8 second of rendered silence instead of racing a
+    // second thread against a script setting flags immediately after Play.
+    const interval = waveUnitFrames(this.sampleRate)
+    for (const voice of this.voices.values()) {
+      const chain = voice.filterChain
+      if (!voice.decodeUnitFrames || !voice.settings.paused || voice.status !== 'play' ||
+          voice.preparedSeek || voice.bufferReleased || !chain?.canDecodePaused) continue
+      let elapsed = (voice.pausedFrames ?? 0) + frames
+      if (elapsed >= interval) {
+        voice.filterBudget = budget
+        chain.setBudget(budget)
+        try {
+          while (elapsed >= interval && chain.canDecodePaused) {
+            if (budget.sourceFrames < voice.decodeUnitFrames || budget.sourceSteps < voice.decodeUnitFrames * 2) break
+            elapsed -= interval
+            if (!chain.decodePaused()) break
+          }
+        } catch (error) {
+          voice.status = 'stop'
+          voice.fade = undefined
+          this.resetFilters(voice)
+          this.pending.push({ type: 'error', message: error instanceof Error ? error.message : String(error) })
+          continue
+        }
+      }
+      // Retain at most one retry when PCM pages or the shared work budget
+      // are unavailable. Never burst-decode the entire time spent waiting.
+      voice.pausedFrames = Math.min(elapsed, interval)
+    }
   }
   private renderSpan(left: Float32Array, right: Float32Array, start: number, end: number, filterBudget: AudioFilterBudget) {
     const dt = 1 / this.sampleRate

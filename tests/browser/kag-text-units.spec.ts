@@ -115,6 +115,8 @@ for (const outline of [false, true])
             count += text.length - rows.length
             characters += text.length
             expect(proof).toMatchObject({ enabled: direct, units: direct ? count : 0 })
+            if (direct) expect(proof.readers).toBeGreaterThanOrEqual(count)
+            else expect(proof.readers).toBe(0)
             if (direct) {
               expect(proof.layers).toBeGreaterThanOrEqual(characters * 2)
               expect(proof.fonts).toBeGreaterThanOrEqual(characters)

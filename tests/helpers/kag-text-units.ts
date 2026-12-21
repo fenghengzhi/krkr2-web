@@ -13,6 +13,9 @@ export const textUnitExpected: Readonly<Record<string, string>> = {
   'units-redirect': '0:1|D|4|E|DE',
   'units-assign': 'PA|1|THHOME|THHOME|PATHHOME|0',
   'units-buffer': 'HEREGONEXT',
+  'units-receiver': Array<string>(12).fill('receiver').concat(Array<string>(5).fill('count')).join(','),
+  'units-bound': 'PA|1|interrupt|ABCDE|THHOME|PATHHOME|0,0,0',
+  'units-copy-release': 'A|BCDE|BCDE',
 }
 export const textUnitSource = String.raw`
 class UnitParser extends KAGParser {
@@ -29,6 +32,13 @@ class UnitDrop {
  }
 }
 function unitAttach(row){row.payload=new UnitDrop();}
+var unitReleased="";
+class UnitShift {
+ var source;
+ function UnitShift(reader){source=reader;}
+ function finalize(){global.unitReleased+=source.getNextTag().text;}
+}
+function unitHoldShift(p,q){q.macros.previous=new UnitShift(p);}
 function unitDrain(p){
  var text="";
  for(var i=0;i<100;i++){
@@ -84,6 +94,33 @@ function textUnitRun(id,p,q,r){
    return result+"|"+unitDrain(r)+"|"+r.callStackDepth;
   case "units-buffer":
    p.ignoreCR=false;p.loadScenario("units-buffer.ks");return unitDrain(p);
+  case "units-receiver":
+   System.assignMessage("TJSNativeClassCrash","receiver");
+   System.assignMessage("TJSBadParamCount","count");
+   var methods=["loadScenario","goToLabel","callLabel","restore","assign","getNextTag","store",
+    "clear","clearCallStack","popMacroArgs","interrupt","resetInterrupt"],errors=[],wrong=%[];
+   for(var i=0;i<methods.count;i++){
+    try{(p[methods[i]] incontextof wrong)();errors.add("miss");}catch(e){errors.add(e.message);}
+   }
+   for(var i=0;i<5;i++){
+    try{p[methods[i]]();errors.add("miss");}catch(e){errors.add(e.message);}
+   }
+   return errors.join(",");
+  case "units-bound":
+   p.loadScenario("units-stop.ks");
+   (p.loadScenario incontextof q)("units-entry.ks");
+   result=(p.getNextTag incontextof q)().text;result+=q.getNextTag().text;
+   var book=(p.store incontextof q)();result+="|"+book.callStack.count;
+   (q.restore incontextof r)(book);
+   (r.interrupt incontextof p)();(p.resetInterrupt incontextof q)();
+   result+="|"+p.getNextTag().tagname+"|"+unitDrain(p)+"|"+unitDrain(q)+"|"+unitDrain(r);
+   return result+"|"+[p.callStackDepth,q.callStackDepth,r.callStackDepth].join(",");
+  case "units-copy-release":
+   p.loadScenario("units-stop.ks");global.unitReleased="";
+   unitHoldShift(p,q);System.doCompact(clIdle);
+   if(global.unitReleased!="")throw new Exception("Dropped macro too early");
+   q.assign(p);
+   return global.unitReleased+"|"+unitDrain(p)+"|"+unitDrain(q);
  }
  throw new Exception("Unknown text control");
 }
