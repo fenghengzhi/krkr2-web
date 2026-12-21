@@ -25,9 +25,8 @@ async function fixture(binary: boolean, extra = '', overrides: Partial<SessionDe
       )
       await session.evaluate('Scripts.execStorage("savedata/menu-lifetime.cjs")')
     } else await session.evaluate('Scripts.execStorage("menu-lifetime.tjs")')
-    // Native input argument lists use TJSCreateArrayObject's static Array class,
-    // separately from global.Array used by the script children literal. The
-    // Debug varargs call initializes that class before taking the exact baseline.
+    // Warm the VM's internal Array factory and exception class before
+    // comparing the exact native ownership and script object baseline.
     await execute(
       'Debug.getLastLog();var warm=new OwnedMenu();warm.children;invalidate warm;delete global.warm;menuItemDeaths=0;try{throw new Exception("warm");}catch(e){}',
     )

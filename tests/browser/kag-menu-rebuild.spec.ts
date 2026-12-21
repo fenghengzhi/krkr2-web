@@ -6,7 +6,12 @@ import { menuAccessConfigSource, menuAccessStory } from '../helpers/kag-menu-acc
 // The stock template owns the scenario, choices and save system. The author
 // replaces a selected chapter entry in its own onClick handler.
 const chapters = String.raw`
-var chapterBar=new MenuItem(kag,"Chapters(&Z)"),chapterActions="",chapterChecks="",missingWindow=-1;
+class ChapterBar extends MenuItem {
+ function ChapterBar(owner,label){super.MenuItem(owner,label);}
+ function __host(args*){throw new Exception("chapter host shadow");}
+ function __krkrMenuInsert(args*){throw new Exception("chapter insert shadow");}
+}
+var chapterBar=new ChapterBar(kag,"Chapters(&Z)"),chapterActions="",chapterChecks="",missingWindow=-1;
 var homeItem=new MenuItem(kag,"Home"),hillItem=new MenuItem(kag,"Hill");
 var musicItem=new MenuItem(kag,"Music"),valleyItem=new MenuItem(kag,"Valley");
 homeItem.group=1;hillItem.group=257;valleyItem.group=0x20000000000001;musicItem.group=2;
@@ -21,14 +26,14 @@ hillItem.onClick=function(){
  global.kag.menu.remove(global.chapterBar);
  global.missingWindow=global.chapterBar.popup(0,20,30);
  global.chapterBar.remove(global.hillItem);
- global.chapterBar.insert(global.valleyItem,0);
+ (global.kag.menu.insert incontextof global.chapterBar)(global.valleyItem,0x20000000000000);
  global.kag.menu.add(global.chapterBar);
  global.chapterActions+="H";
  global.kag.process("","*chapter");
 };
 valleyItem.onClick=function(){
  global.valleyItem.checked=true;
- global.chapterBar.remove(global.homeItem);
+ (global.kag.menu.remove incontextof global.chapterBar)(global.homeItem);
  global.chapterBar.insert(global.homeItem,0);
  global.chapterActions+="V";
  global.kag.process("","*change");

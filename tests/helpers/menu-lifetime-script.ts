@@ -78,15 +78,24 @@ function menuLifetimeChecks(){
   invalidate window;
   checks.add("window roots");
 
-  var invalidArguments=0;
-  try{new MenuItem();}catch(error){invalidArguments++;}
-  try{new MenuItem(1);}catch(error){invalidArguments++;}
-  try{new MenuItem(null,null);}catch(error){invalidArguments++;}
-  try{new MenuItem(null,%[]);}catch(error){invalidArguments++;}
+  var implicit=new MenuItem(),invalidArguments=[];
+  demand(implicit.root===null && implicit.onClick()===void && implicit.children.count==0,"menu without owner");
+  invalidate implicit;
+  System.assignMessage("TJSVariantConvertErrorToObject","action");
+  System.assignMessage("TVPSpecifyWindow","window");
+  System.assignMessage("TVPSpecifyMenuItem","child");
+  try{new MenuItem(1);}catch(error){invalidArguments.add(error.message);}
+  try{new MenuItem(null,null);}catch(error){invalidArguments.add(error.message);}
+  try{new MenuItem(null,%[]);}catch(error){invalidArguments.add(error.message);}
   var branded=new MenuItem(null),fake=%[__menuId:branded.__menuId];
-  try{branded.add(fake);}catch(error){invalidArguments++;}
-  demand(invalidArguments==5,"native constructor and menu casts");
+  try{branded.add(fake);}catch(error){invalidArguments.add(error.message);}
+  demand(invalidArguments.join("|")=="action|window|window|child","native constructor and menu casts");
   invalidate branded;
+  var oldParent=new MenuItem(null),oldItem=new MenuItem(null,"closed");
+  oldParent.add(oldItem);invalidate oldItem;
+  demand(oldParent.children.count==1 && !(isvalid oldParent.children[0]),"closed child reference");
+  invalidate oldParent;
+  demand(!(isvalid oldParent),"closed child must not abort parent teardown");
   checks.add("native casts");
   return checks.join(",");
 }

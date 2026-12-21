@@ -107,6 +107,8 @@ export interface WasmManifest {
     nativeEvents?: number
     /** Native Wave, MIDI and CDDA receivers and action events. */
     nativeSoundBuffers?: number
+    /** Native menu actions, registered children and modal popup calls. */
+    nativeMenuItem?: number
     /** Static Debug API with bound Console and Controller classes. */
     nativeDebug?: number
     nativePhaseVocoder?: number

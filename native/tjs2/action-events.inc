@@ -36,3 +36,27 @@ static tjs_error invokeActionEvent(const tTJSVariant& action, iTJSDispatch2* rec
         nullptr, result, 1, args, nullptr);
     return TJS_S_OK;
 }
+
+// Only access arrays made by the bridge for the current host reply. Do not
+// invoke a script-defined count/index property while walking a private packet.
+static std::deque<tTJSVariant>& bindingArray(const tTJSVariant& value) {
+    auto* object = value.Type() == tvtObject ? dynamic_cast<tTJSArrayObject*>(value.AsObjectNoAddRef()) : nullptr;
+    iTJSNativeInstance* instance = nullptr;
+    if(!object || TJS_FAILED(object->NativeInstanceSupport(TJS_NIS_GETINSTANCE, TJSGetArrayClassID(), &instance)))
+        TJS_eTJSError(u"Expected an internal host array");
+    auto* array = dynamic_cast<tTJSArrayNI*>(instance);
+    if(!array) TJS_eTJSError(u"Missing host array instance");
+    return array->Items;
+}
+
+// A private action or collection may point back to its owner.
+// Give terminal VM disposal a way to break each of these private edges.
+class NativeStateValue {
+    Vm* vm;
+public:
+    tTJSVariant value;
+    explicit NativeStateValue(Vm* vm) : vm(vm) { vm->nativeStates.insert(&value); }
+    ~NativeStateValue() { vm->nativeStates.erase(&value); }
+    NativeStateValue(const NativeStateValue&) = delete;
+    NativeStateValue& operator=(const NativeStateValue&) = delete;
+};

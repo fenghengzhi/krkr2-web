@@ -37,6 +37,10 @@ other.onClick=function(){global.mark("unexpected-second-click");};
 parent.setInnerSize(180,100);
 function tick(){
   clock.enabled=false;timerCount++;mark("timer:"+result);
+  if(flow=="select"){
+    tools.index=0x20000000000001;
+    Debug.message("popup-order:"+[tools.index,more.index,int(parent.menu.children[0]===tools)].join("|"));
+  }
   if(flow=="window"){
     mark("child-before");child.showModal();mark("child-return:"+result);
   }
@@ -124,6 +128,7 @@ for (const backend of ['asyncify', 'jspi']) {
       const game = await launch(page, backend, binary)
       try {
         await game.open()
+        await expect(page.getByText('popup-order:1|0|1', { exact: true })).toBeVisible()
         await expect(game.popup).toHaveAttribute('aria-label', 'First popup')
         await expect(page.getByText(/^popup-proof:return:/)).toHaveCount(0)
         const first = game.popup.getByRole('button', { name: 'Select first', exact: true })

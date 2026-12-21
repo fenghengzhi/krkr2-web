@@ -34,6 +34,26 @@ export function parseKeyShortcut(value: string): KeyShortcut | null | undefined 
   return key === undefined ? undefined : { key, shift }
 }
 
+const keyLabels: Readonly<Record<number, string>> = {
+  8: 'BkSp', 9: 'Tab', 13: 'Enter', 16: 'Shift', 17: 'Ctrl', 18: 'Alt', 19: 'Pause',
+  20: 'CapsLock', 27: 'Esc', 32: 'Space', 33: 'PgUp', 34: 'PgDn', 35: 'End', 36: 'Home',
+  37: 'Left', 38: 'Up', 39: 'Right', 40: 'Down', 45: 'Ins', 46: 'Del',
+  106: 'Num *', 107: 'Num +', 109: 'Num -', 110: 'Num Del', 111: 'Num /',
+  144: 'Num Lock', 145: 'Scroll Lock',
+}
+
+/** MenuItemImpl stores TextToShortCut's code and reads ShortCutToText.
+ * Keep the browser layout's original punctuation for OEM virtual keys. */
+export function menuShortcutText(value: string): string {
+  const parsed = parseKeyShortcut(value)
+  if (!parsed) return ''
+  const { key, shift } = parsed
+  const label = keyLabels[key] ?? (key >= 112 && key <= 135 ? 'F' + (key - 111)
+    : key >= 96 && key <= 105 ? 'Num ' + (key - 96)
+    : key >= 186 ? value.slice(-1) : String.fromCharCode(key))
+  return (shift & 1 ? 'Shift+' : '') + (shift & 4 ? 'Ctrl+' : '') + (shift & 2 ? 'Alt+' : '') + label
+}
+
 /** WindowForm's built-in popup commands are independent of script MenuItems.
  * MainForm freezes their configured keys at startup; empty options disable them. */
 export class WindowSystemShortcuts {

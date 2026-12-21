@@ -1,5 +1,7 @@
 # 当前实现范围
 
+第 330 批把 MenuItem 的动作和子项放到 TJS 原生实例中。无参构造与显式空动作分开处理，常用快捷键按键码读回。尚未覆盖全部 Windows 本地化键名。待托管验证。[330 菜单接口](../decisions/330-native-menu-actions-and-resume.md)
+
 第 329 批补充声音原生类、动作回调和标志整数转换。Wave 的 `getVisBuffer` 可写入 TJS 数组，数字地址返回 0，不支持原生插件的内存写入。待托管验证。[329 语义与范围](../decisions/329-native-sound-buffers-and-visualization.md)
 
 第 328 批按实际事件源解析 Timer 和 AsyncTrigger，保留动作闭包与脚本对事件方法的覆写。无参 Timer 与显式空动作的计时器有不同的事件行为。非负间隔支持超过 32 位的毫秒数。待托管验证。[328 构造与调度](../decisions/328-native-timers-and-trigger-actions.md)

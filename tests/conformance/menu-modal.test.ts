@@ -66,7 +66,7 @@ async function fixture() {
     id: 101,
     view,
     owner: weak(),
-    state: weak(),
+    hasScriptOwner: true,
     children: new Map(),
     freeSlots: [],
     closing: false,

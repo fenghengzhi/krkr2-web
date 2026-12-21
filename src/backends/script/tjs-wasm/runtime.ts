@@ -354,6 +354,14 @@ export class TjsWasmRuntime implements ScriptRuntime {
             this.call('krkr_native_debug_version') !== 1)
           throw new Error('TJS WASM is missing native Debug support')
       }
+      if (value.type === 'class' && value.namespace === 'Menu') {
+        if (value.id !== 0 || value.className !== 'MenuItem' || value.properties.length ||
+            value.systemMethods || value.systemProperties)
+          throw new Error('Invalid MenuItem class factory')
+        if (typeof this.module._krkr_native_menu_item_version !== 'function' ||
+            this.call('krkr_native_menu_item_version') !== 1)
+          throw new Error('TJS WASM is missing native MenuItem support')
+      }
       if (value.type === 'class' && value.namespace === 'Sound') {
         if (value.id !== 0 || !['WaveSoundBuffer', 'MIDISoundBuffer', 'CDDASoundBuffer'].includes(value.className) ||
             value.properties.length || value.systemMethods || value.systemProperties)

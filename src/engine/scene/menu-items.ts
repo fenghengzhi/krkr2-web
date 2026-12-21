@@ -1,14 +1,13 @@
 import {
   isScriptObject,
   scriptList,
-  scriptRecord,
-  type HostReply,
   type ScriptList,
   type ScriptObject,
   type ScriptRuntime,
   type ScriptValue,
   type ScriptWeakObject,
 } from '../script/runtime.ts'
+import { TvpError } from '../system/tvp-error.ts'
 import { MenuTree } from './menus.ts'
 import type { WindowRecord, WindowService } from './windows.ts'
 
@@ -16,11 +15,11 @@ export interface MenuRecord {
   readonly id: number
   readonly view: number
   readonly owner: ScriptWeakObject
-  readonly state: ScriptWeakObject
+  readonly hasScriptOwner: boolean
   readonly window?: WindowRecord
   parent?: MenuRecord
   parentSlot?: number
-  /** Keys address private script references. Map iteration preserves registration
+  /** Keys address private native references. Map iteration preserves registration
    * order even when a newly added item reuses an earlier child's slot. */
   readonly children: Map<number, MenuRecord>
   readonly freeSlots: number[]
@@ -28,13 +27,12 @@ export interface MenuRecord {
   finished: boolean
 }
 
-/** Script references belong to the native instance's private state dictionary.
- * These records contain only observations and display/registration metadata. */
+/** The native MenuItem instance holds action and child references.
+ * Host records keep only weak owners and display/registration metadata. */
 export class MenuService {
   private records = new Map<number, MenuRecord>()
   private views = new Map<number, MenuRecord>()
   private next = 1
-  private cleanup?: ScriptObject
   constructor(
     private readonly objects: ScriptRuntime,
     private readonly tree: MenuTree,
@@ -44,16 +42,12 @@ export class MenuService {
   get count(): number {
     return this.records.size
   }
-  bind(cleanup: ScriptObject): void {
-    if (this.cleanup) throw new Error('Menu cleanup is already bound')
-    this.cleanup = this.objects.retain(cleanup)
-  }
-  create(owner: ScriptObject, state: ScriptObject, captionOrWindow: ScriptValue): number {
+  create(owner: ScriptObject, captionOrWindow: ScriptValue, hasScriptOwner: boolean): number {
     let window: WindowRecord | undefined
     if (typeof captionOrWindow === 'object') {
-      if (!isScriptObject(captionOrWindow)) throw new Error('Expected a Window instance')
+      if (!isScriptObject(captionOrWindow)) throw new TvpError('TVPSpecifyWindow')
       const id = this.objects.nativeLifetimeIdentifier(captionOrWindow, 'Window.invalidate')
-      if (id === undefined) throw new Error('Expected a Window instance')
+      if (id === undefined) throw new TvpError('TVPSpecifyWindow')
       window = this.windows.get(id)
       if (window.finished || window.closing) throw new Error('Window has been invalidated')
     }
@@ -61,44 +55,35 @@ export class MenuService {
     const id = this.next++,
       createdView = !window?.menu,
       view = window?.menu || this.tree.create(window ? '' : String(captionOrWindow ?? ''))
-    let observation: ScriptWeakObject | undefined, privateState: ScriptWeakObject | undefined
+    let observation: ScriptWeakObject | undefined
     try {
       observation = this.objects.observe(owner, () => this.finish(id))
-      privateState = this.objects.observe(state, () => {})
       const item: MenuRecord = {
         id,
         view,
         owner: observation,
-        state: privateState,
+        hasScriptOwner,
         window,
         children: new Map(),
         freeSlots: [],
         closing: false,
         finished: false,
       }
-      this.objects.registerNativeLifetime(owner, 'Menu.invalidate', id, state)
       this.records.set(id, item)
       if (window) {
-        window.menu = view
         this.tree.setRoot(view, window.id)
-      } else this.views.set(view, item)
+        window.menu = view
+      } else if (hasScriptOwner) this.views.set(view, item)
       return id
     } catch (error) {
       if (observation) this.objects.unobserve(observation)
-      if (privateState) this.objects.unobserve(privateState)
+      this.records.delete(id)
       if (createdView && this.tree.has(view)) this.tree.detach(view)
       throw error
     }
   }
-  /** Casting consults the native slot even for an explicitly invalid object. */
-  cast(value: ScriptValue): MenuRecord | undefined {
-    if (!isScriptObject(value)) throw new Error('Expected a MenuItem instance')
-    const id = this.objects.nativeLifetimeIdentifier(value, 'Menu.invalidate')
-    if (id === undefined) throw new Error('Expected a MenuItem instance')
-    return this.records.get(id)
-  }
-  get(value: ScriptValue): MenuRecord {
-    const item = this.cast(value)
+  get(id: number): MenuRecord {
+    const item = this.records.get(id)
     if (!item || item.finished) throw new Error('MenuItem has been invalidated')
     return item
   }
@@ -110,37 +95,34 @@ export class MenuService {
     if (windowId === undefined) return
     return this.windows.registered().find((window) => window.id === windowId)
   }
-  state(value: ScriptValue): ScriptWeakObject {
-    return this.get(value).state
-  }
   private slots(item: MenuRecord) {
     // Snapshot only indices. A finalizer can remove a later child, so the
-    // script must read each owning reference only when it reaches that slot.
+    // native instance reads each child only when it reaches that slot.
     return scriptList(Array.from(item.children.keys(), slot => BigInt(slot)))
   }
-  order(value: ScriptValue): ScriptList {
-    return this.slots(this.get(value))
+  order(id: number): ScriptList {
+    return this.slots(this.get(id))
   }
-  set(value: ScriptValue, property: string, next: string | number): void {
-    const item = this.get(value)
+  set(id: number, property: string, next: string | number): void {
+    const item = this.get(id)
     // Only a native root MenuItem forwards visibility to the Window menu bar.
     // Children and unattached menus retain their ordinary visibility setter.
     if (property === 'visible' && item.window) item.window.state.assertWindowed()
     this.tree.set(item.view, property, next)
   }
-  relation(value: ScriptValue, relation: string): ScriptValue {
-    let item = this.get(value)
+  relation(id: number, relation: string): ScriptValue {
+    let item = this.get(id)
     if (relation === 'window')
       return item.window && !item.window.finished ? item.window.owner : null
     if (relation === 'parent')
-      return item.parent && !item.parent.finished ? item.parent.owner : null
+      return item.parent?.hasScriptOwner && !item.parent.finished ? item.parent.owner : null
     if (relation !== 'root') throw new Error('Unknown menu relation')
     while (item.parent && !item.parent.finished) item = item.parent
-    return item.owner
+    return item.hasScriptOwner ? item.owner : null
   }
-  insert(parentValue: ScriptValue, childValue: ScriptValue, index?: number): ScriptValue {
-    const parent = this.get(parentValue),
-      child = this.cast(childValue)
+  insert(parentId: number, childId: number, index?: number): ScriptValue {
+    const parent = this.get(parentId),
+      child = this.records.get(childId)
     if (!child || !this.tree.has(child.view) || !this.tree.has(parent.view)) return null
     if (parent.closing || child.closing) throw new Error('Cannot insert a menu during invalidation')
     if (child.window) throw new Error('Cannot reparent the window menu')
@@ -155,27 +137,21 @@ export class MenuService {
     parent.children.set(slot, child)
     child.parent = parent
     child.parentSlot = slot
-    return scriptRecord({
-      state: parent.state,
-      slot,
-      child: child.owner,
-      oldState: oldParent?.state ?? null,
-      oldSlot: oldSlot ?? -1,
-    })
+    return scriptList([BigInt(slot), oldParent?.owner ?? null, BigInt(oldSlot ?? -1)])
   }
-  remove(parentValue: ScriptValue, childValue: ScriptValue): ScriptValue {
-    const parent = this.get(parentValue),
-      child = this.cast(childValue)
+  remove(parentId: number, childId: number): ScriptValue {
+    const parent = this.get(parentId),
+      child = this.records.get(childId)
     // Native Remove guards the platform pointer before consulting membership.
     if (!child || !this.tree.has(child.view) || !this.tree.has(parent.view)) return null
     this.tree.remove(parent.view, child.view)
     const slot = child.parentSlot
     if (child.parent !== parent || slot === undefined) return null
     this.unregister(parent, slot)
-    return scriptRecord({ state: parent.state, slot })
+    return BigInt(slot)
   }
-  index(value: ScriptValue, index?: number): number {
-    const item = this.get(value),
+  index(id: number, index?: number): number {
+    const item = this.get(id),
       node = this.tree.get(item.view)
     if (!node.parent) {
       if (index !== undefined) throw new Error('MenuItem has no parent')
@@ -184,13 +160,12 @@ export class MenuService {
     if (index !== undefined) this.tree.insert(node.parent, item.view, index)
     return this.tree.get(node.parent).children.indexOf(item.view)
   }
-  invalidate(id: number, owner: ScriptObject): HostReply {
+  invalidate(id: number): ScriptList {
     const item = this.records.get(id)
-    if (!item || item.finished) return { kind: 'value', value: undefined }
-    if (!this.cleanup) throw new Error('Menu cleanup is not bound')
+    if (!item || item.finished) return scriptList([])
     item.closing = true
     this.cancel(item)
-    return { kind: 'invoke', callback: this.cleanup, args: [owner, id, item.state, this.slots(item)] }
+    return this.slots(item)
   }
   abort(id: number): void {
     const item = this.records.get(id)
@@ -230,7 +205,6 @@ export class MenuService {
       if (this.tree.has(item.view)) this.tree.detach(item.view)
     }
     this.objects.unobserve(item.owner)
-    this.objects.unobserve(item.state)
   }
   disconnectWindow(window: WindowRecord): void {
     for (const item of this.records.values()) {
@@ -240,7 +214,5 @@ export class MenuService {
   }
   dispose(): void {
     for (const id of this.records.keys()) this.finish(id)
-    if (this.cleanup) this.objects.release(this.cleanup)
-    this.cleanup = undefined
   }
 }

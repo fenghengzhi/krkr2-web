@@ -126,6 +126,7 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
       ])
       await ready(); await state(0, '*title', 1, '')
       await bookmarkState(false)
+      expect(await read('keyboardHint.shortcut')).toBe('Shift+F7')
       // Stock WindowForm owns these shortcuts independently of KAG captions.
       // Both support panels already exist; exercise only their normal visibility.
       await page.locator('#toggle-controller').click(); await page.locator('#hide-console').click()

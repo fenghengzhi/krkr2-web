@@ -108,15 +108,15 @@ export async function exerciseMenuActions(
       'registration/cache/finalize,action owner,weak parent,script retry,native retry,window roots,native casts'
     )
       throw new Error('Unexpected menu lifetime result: ' + lifetime)
-    // The three rejected host casts emit native VM exception dumps even though
-    // the script catches them. Preserve and check these expected diagnostics.
+    // The four failed native conversions report the original game caller,
+    // including the action argument formerly rejected by a script wrapper.
     const diagnostics = logs.join('\n'),
       headers = [...diagnostics.matchAll(/==== An exception occured at ([^\n]+)/g)]
     if (
-      headers.length !== 3 ||
+      headers.length !== 4 ||
       headers.some(
         (header) =>
-          !/menus\.tjs\(\d+\)\[\(function\) (MenuItem|__krkrMenuInsert)\]/.test(header[1]!),
+          !/menu-actions\.(tjs|cjs)\(\d+\)\[\(function\) menuLifetimeChecks\]/.test(header[1]!),
       )
     )
       throw new Error('Unexpected menu cast diagnostics: ' + diagnostics)

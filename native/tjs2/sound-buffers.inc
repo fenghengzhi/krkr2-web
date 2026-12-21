@@ -18,18 +18,6 @@ struct SoundBinding {
     BufferKind kind;
 };
 
-// Only access arrays made by the bridge for the current host reply. Do not
-// invoke a script-defined count/index property while walking a private packet.
-static std::deque<tTJSVariant>& soundList(const tTJSVariant& value) {
-    auto* object = value.Type() == tvtObject ? dynamic_cast<tTJSArrayObject*>(value.AsObjectNoAddRef()) : nullptr;
-    iTJSNativeInstance* instance = nullptr;
-    if(!object || TJS_FAILED(object->NativeInstanceSupport(TJS_NIS_GETINSTANCE, TJSGetArrayClassID(), &instance)))
-        TJS_eTJSError(u"Expected an internal sound array");
-    auto* array = dynamic_cast<tTJSArrayNI*>(instance);
-    if(!array) TJS_eTJSError(u"Missing sound array instance");
-    return array->Items;
-}
-
 static void initializeSoundOptions(SoundBinding binding) {
     if(binding.kind == BufferKind::Cdda) {
         nativeBindingRequest(binding.vm, u"Sound.initCdda", 0, nullptr);
@@ -37,7 +25,7 @@ static void initializeSoundOptions(SoundBinding binding) {
         tTJSVariant packet;
         nativeBindingRequest(binding.vm, u"Sound.waveOptions", 0, nullptr, &packet);
         if(packet.Type() == tvtVoid) return;
-        auto& options = soundList(packet);
+        auto& options = bindingArray(packet);
         if(options.size() != 7) TJS_eTJSError(u"Invalid Wave sound options");
         // These three command-line switches use TJS's own integer parser.
         for(int i : {1, 5, 6}) if(options[i].Type() != tvtVoid) options[i] = options[i].AsInteger();
@@ -47,23 +35,11 @@ static void initializeSoundOptions(SoundBinding binding) {
     }
 }
 
-// An action, label dictionary or filter entry may point back to its owner.
-// Give terminal VM disposal a way to break each of these private edges.
-class SoundValue {
-    Vm* vm;
-public:
-    tTJSVariant value;
-    explicit SoundValue(Vm* vm) : vm(vm) { vm->nativeStates.insert(&value); }
-    ~SoundValue() { vm->nativeStates.erase(&value); }
-    SoundValue(const SoundValue&) = delete;
-    SoundValue& operator=(const SoundValue&) = delete;
-};
-
 class SoundBufferInstance final : public tTJSNativeInstance {
     SoundBinding binding;
     const tjs_char* kind;
     tjs_int64 id = 0;
-    SoundValue action, filters, labels;
+    NativeStateValue action, filters, labels;
     tTJSVariant flags;
     bool closing = false, retired = false;
     void clearLabels() {
@@ -74,7 +50,7 @@ class SoundBufferInstance final : public tTJSNativeInstance {
         if(object) object->Invalidate(0, nullptr, nullptr, object);
     }
     void deliver(iTJSDispatch2* receiver, const tTJSVariant& notification) {
-        auto& row = soundList(notification);
+        auto& row = bindingArray(notification);
         if(row.empty() || row.size() > 2 || row[0].Type() != tvtString)
             TJS_eTJSError(u"Invalid sound notification");
         tTJSVariant disabled;
@@ -147,7 +123,7 @@ public:
         tTJSVariant* args[] = {&number, &method, snapshot ? snapshot : &empty, &input[0], &input[1], &input[2]};
         std::copy(values.begin(), values.end(), input);
         nativeBindingRequest(binding.vm, u"Sound.call", 3 + static_cast<int>(values.size()), args, &response);
-        auto& packet = soundList(response);
+        auto& packet = bindingArray(response);
         if(packet.empty()) TJS_eTJSError(u"Missing sound result");
         // Stop, replacement fades and Open may synchronously reenter this
         // buffer. Keep the original response independent of any nested call.
@@ -299,7 +275,7 @@ static void freeWaveDevice(SoundBinding binding) {
         tTJSVariant* request[] = {&find, &after};
         nativeBindingRequest(binding.vm, u"Sound.global", 2, request, &next);
         if(next.Type() == tvtVoid) return;
-        auto& row = soundList(next);
+        auto& row = bindingArray(next);
         if(row.size() != 2 || row[0].AsInteger() <= after.AsInteger())
             TJS_eTJSError(u"Invalid Wave release order");
         after = row[0];

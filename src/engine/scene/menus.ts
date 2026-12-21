@@ -1,4 +1,5 @@
 import { TvpError } from '../system/tvp-error.ts'
+import { menuShortcutText } from '../input/system-shortcuts.ts'
 
 export interface MenuView {
   id: number
@@ -141,7 +142,8 @@ export class MenuTree {
   }
   set(id: number, property: string, value: string | number): void {
     const item = this.get(id)
-    if (property === 'caption' || property === 'shortcut') item[property] = String(value)
+    if (property === 'caption') item.caption = String(value)
+    else if (property === 'shortcut') item.shortcut = menuShortcutText(String(value))
     else if (
       property === 'checked' ||
       property === 'enabled' ||
@@ -180,6 +182,18 @@ export class MenuTree {
       const child = descendants.pop()!
       if (child.depth > 64) throw new Error('Menu hierarchy exceeds depth budget')
       for (const id of this.get(child.id).children) descendants.push({ id, depth: child.depth + 1 })
+    }
+    if (item.parent === parentId) {
+      // Changing MenuIndex leaves the registration and its popup alive.
+      // A real detach or transfer to a different parent still dismisses it.
+      const from = parent.children.indexOf(id)
+      if (from < 0) throw new Error('Broken menu parent relation')
+      const to = Math.min(index, parent.children.length - 1)
+      if (from === to) return
+      parent.children.splice(from, 1)
+      parent.children.splice(to, 0, id)
+      this.revision++
+      return
     }
     if (item.parent) this.remove(item.parent, id)
     if (!this.commands.has(id)) this.allocateCommand(id)

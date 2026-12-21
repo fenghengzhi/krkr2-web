@@ -2,6 +2,19 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { menuAccessKey, menuAccessMatch, menuShortcutMatch } from '../../src/app/menu-access.ts'
 import { virtualKey } from '../../src/backends/input/browser.ts'
+import { menuShortcutText, parseKeyShortcut } from '../../src/engine/input/system-shortcuts.ts'
+
+test('script shortcut readback retains its virtual key and clears unsupported bindings', () => {
+  for (const [source, label] of [
+    ['sHiFt+f6', 'Shift+F6'], ['ctrl+s', 'Ctrl+S'], ['CTRL+ctrl+alt+Home', 'Ctrl+Alt+Home'],
+    ['alt+page up', 'Alt+PgUp'], ['CTRL+Shift++', 'Shift+Ctrl++'], ['ctrl+;', 'Ctrl+;'],
+    ['shift+num +', 'Shift+Num +'], ['Ctrl+delete', 'Ctrl+Del'], ['F24', 'F24'],
+  ] as const) {
+    assert.equal(menuShortcutText(source), label)
+    assert.deepEqual(parseKeyShortcut(label), parseKeyShortcut(source))
+  }
+  for (const source of ['', 'Ctrl+', 'NoSuchKey', 'Shift+F0', 'Alt+F25']) assert.equal(menuShortcutText(source), '')
+})
 
 test('DOM punctuation reaches Win32 menu shortcuts while retaining media and keyboard layout keys', () => {
   for (const [code, keyCode, lower, upper, vk] of [

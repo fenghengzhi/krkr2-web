@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { rebuiltMenuCases, rebuiltMenuSource, returnedCases, returnedObjectSource } from '../helpers/returned-objects.ts'
+import { menuReceiverCases, menuReceiverSource } from '../helpers/menu-receivers.ts'
 
 assert.equal(process.env.GITHUB_ACTIONS, 'true')
 assert.equal(process.env.RUNNER_ENVIRONMENT, 'github-hosted')
@@ -15,8 +16,8 @@ const root = resolve('out/verification/native-eri/returned-objects'), game = res
   read = (file: string) => readFileSync(resolve(game, file)),
   journal = 'native-events.txt'
 assert(commit && run)
-const controls = source(returnedObjectSource + rebuiltMenuSource)
-const cases = [...returnedCases, ...rebuiltMenuCases]
+const controls = source(returnedObjectSource + rebuiltMenuSource + menuReceiverSource)
+const cases = [...returnedCases, ...rebuiltMenuCases, ...menuReceiverCases]
 const startup = source([
   'System.exitOnNoWindowStartup=false;',
   'var rows=[];function record(s){rows.add(s);rows.save("native-events.txt");}',

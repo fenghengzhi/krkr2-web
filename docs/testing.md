@@ -2,6 +2,8 @@
 
 本项目的测试和可执行验证探测统一在 GitHub 托管 runner 上运行。本地只进行开发与代码检查，不运行 Node 测试、Playwright、专项探测或 `npm run check`，也不使用本机 self-hosted runner。
 
+第 330 批新增五项原版菜单对照，两套内核从弹出菜单保存并重开 KAG 书签。浏览器核对键盘选章与计时器重排。待托管验证。[330 验证与历史结果](decisions/330-native-menu-actions-and-resume.md)
+
 第 329 批新增五项原版声音对照，两套内核验证源码与字节码换曲，浏览器检查静音时的波形。Wine 保留环境安装日志。待托管验证。[329 声音用例与历史结果](decisions/329-native-sound-buffers-and-visualization.md)
 
 第 328 批增加 Windows 原版消息循环对照，检查两条选择的确认与取消、计时器构造、超长间隔和回调内关闭。两套 Web 内核均检查源码与字节码，浏览器经实际点击、保存和重开复核路线。待托管验证。[328 控制与历史结果](decisions/328-native-timers-and-trigger-actions.md)

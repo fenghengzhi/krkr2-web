@@ -5525,18 +5525,16 @@ export class EngineSession {
       case 'Events.attach':
         this.events!.attach(number(0))
         break
-      case 'Menu.bind':
-        if (!isScriptObject(args[0])) throw new Error('Expected menu cleanup function')
-        this.menuItems!.bind(args[0])
+      case 'Menu.class':
+        value = { type: 'class', namespace: 'Menu', id: 0, className: 'MenuItem', properties: [] }
         break
       case 'Menu.create':
-        if (!isScriptObject(args[0]) || !isScriptObject(args[1]))
-          throw new Error('Expected MenuItem instance and private state')
-        value = this.menuItems!.create(args[0], args[1], args[2])
+        if (!isScriptObject(args[0])) throw new TjsError('TJSNativeClassCrash')
+        value = BigInt(this.menuItems!.create(args[0], args[1], !!number(2)))
         break
       case 'Menu.invalidate':
-        if (!isScriptObject(args[1])) throw new Error('Expected native menu owner')
-        return this.menuItems!.invalidate(number(0), args[1])
+        value = this.menuItems!.invalidate(number(0))
+        break
       case 'Menu.releaseSlot':
         this.menuItems!.releaseSlot(number(0), number(1))
         break
@@ -5546,34 +5544,20 @@ export class EngineSession {
       case 'Menu.finish':
         this.menuItems!.finish(number(0))
         break
-      case 'Menu.state':
-        value = this.menuItems!.state(args[0])
-        break
       case 'Menu.order':
-        value = this.menuItems!.order(args[0])
+        value = this.menuItems!.order(number(0))
         break
       case 'Menu.view':
-        value = BigInt(this.menuItems!.get(args[0]).view)
+        value = BigInt(this.menuItems!.get(number(0)).view)
         break
       case 'Menu.relation':
-        value = this.menuItems!.relation(args[0], text(1))
+        value = this.menuItems!.relation(number(0), text(1))
         break
       case 'Menu.index':
         value = BigInt(
-          this.menuItems!.index(args[0], args[1] === undefined ? undefined : number(1)),
+          this.menuItems!.index(number(0), args[1] === undefined ? undefined : number(1)),
         )
         break
-      case 'Menu.action':
-        if (args[0] === null) break
-        if (!isScriptObject(args[0]) || !isScriptObject(args[1]))
-          throw new Error('MenuItem action requires an object owner and target')
-        return {
-          kind: 'invoke',
-          callback: args[0],
-          member: 'action',
-          args: [scriptRecord({ type: 'onClick', target: args[1] })],
-          ignoreStatus: true,
-        }
       case 'Menu.get': {
         const property = text(1)
         if (
@@ -5582,29 +5566,29 @@ export class EngineSession {
           )
         )
           throw new Error('Unsupported menu property')
-        const field = this.menus.get(this.menuItems!.get(args[0]).view)[property as 'caption']
+        const field = this.menus.get(this.menuItems!.get(number(0)).view)[property as 'caption']
         value = typeof field === 'string' ? field : BigInt(Number(field))
         break
       }
       case 'Menu.set':
         this.menuItems!.set(
-          args[0],
+          number(0),
           text(1),
           typeof args[2] === 'string' ? text(2) : number(2),
         )
         break
       case 'Menu.insert':
         value = this.menuItems!.insert(
-          args[0],
-          args[1],
+          number(0),
+          number(1),
           args[2] === undefined ? undefined : number(2),
         )
         break
       case 'Menu.remove':
-        value = this.menuItems!.remove(args[0], args[1])
+        value = this.menuItems!.remove(number(0), number(1))
         break
       case 'Menu.popup': {
-        const item = this.menuItems!.get(args[0]),
+        const item = this.menuItems!.get(number(0)),
           window = this.menuItems!.windowByView(item.view)
         if (
           this.activity.state !== 'visible' ||

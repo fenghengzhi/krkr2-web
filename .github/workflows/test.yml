@@ -1468,6 +1468,7 @@ jobs:
             tests/integration/kag-text-units.test.ts tests/integration/kag-return-lifetime.test.ts \
             tests/integration/event-actions.test.ts \
             tests/integration/sound-receivers.test.ts \
+            tests/integration/menu-receivers.test.ts \
             tests/integration/layer-transfers.test.ts tests/integration/video-receiver.test.ts \
             tests/integration/video-arguments.test.ts | tee out/ci/game-text-units-jspi.tap
       - name: Check resampled chapter glyphs, frozen language changes and opening clocks after silent video warmup
@@ -1580,6 +1581,7 @@ jobs:
             tests/conformance/variant-stack.test.ts tests/conformance/object-lifetime.test.ts \
             tests/conformance/tvp-messages.test.ts tests/conformance/system-core.test.ts \
             tests/conformance/menu-actions.test.ts tests/conformance/menu-registration.test.ts \
+            tests/conformance/menu-popup-tree.test.ts tests/integration/menu-receivers.test.ts \
             tests/integration/menu-lifetime.test.ts tests/integration/layer-order.test.ts tests/integration/layer-dump.test.ts \
             tests/integration/dictionary-release.test.ts \
             tests/integration/kag-eof.test.ts tests/integration/kag-live-tags.test.ts \

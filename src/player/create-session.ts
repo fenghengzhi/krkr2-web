@@ -135,6 +135,8 @@ export function createSession(request: InitializeRequest, project?: GameProject,
           throw new Error('WASM manifest is missing native Timer / AsyncTrigger support')
         if (manifest.capabilities?.nativeSoundBuffers !== 1)
           throw new Error('WASM manifest is missing native sound buffer support')
+        if (manifest.capabilities?.nativeMenuItem !== 1)
+          throw new Error('WASM manifest is missing native MenuItem support')
         if (manifest.capabilities?.nativeDebug !== 1)
           throw new Error('WASM manifest is missing native Debug support')
         if (manifest.capabilities?.nativePhaseVocoder !== 1)

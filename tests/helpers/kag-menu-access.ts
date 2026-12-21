@@ -52,7 +52,7 @@ keyboardSecond.onClick=function(){global.keyboardActions+="2";Debug.message("key
 var keyboardPopup=new MenuItem(kag,"Popup(&P)");kag.menu.add(keyboardPopup);
 keyboardPopup.onClick=function(){global.keyboardMenu.popup(0,40,40);Debug.message("keyboard-popup-closed");};
 var keyboardHint=new MenuItem(kag,"Chapter key\tShift+F7"),keyboardHintClicks=0,keyboardRouteKeys=0,keyboardSystemKeys=0;
-keyboardMenu.add(keyboardHint);keyboardHint.shortcut="Shift+F7";
+keyboardMenu.add(keyboardHint);keyboardHint.shortcut="sHiFt+f7";
 keyboardHint.onClick=function(){global.keyboardHintClicks++;global.keyboardHint.shortcut="";
  Debug.message("keyboard-hint:"+global.keyboardHintClicks);};
 var keyboardChapters=new MenuItem(kag,"Story routes"),keyboardChapterList=new MenuItem(kag,"Chapters"),

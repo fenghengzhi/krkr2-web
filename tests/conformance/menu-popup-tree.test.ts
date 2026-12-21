@@ -18,6 +18,30 @@ function fixture() {
   return { tree, a: add(10, 'A'), b: add(20, 'B') }
 }
 
+test('reordering a live popup keeps its request and command, moving it to another Window dismisses the popup', async () => {
+  const { tree, a, b } = fixture()
+  const notes = tree.create('Notes')
+  tree.insert(a.root, notes, 1)
+  const before = tree.command(a.leaf)
+  const first = tree.beginPopup(a.group, 0x100, 11, 12)!
+  tree.insert(a.root, a.group, 1)
+  assert.deepEqual(tree.snapshot(10).root!.children.map(item => item.id), [notes, a.group])
+  assert.equal(tree.snapshot(10).popup?.requestId, first.popup.requestId)
+  assert.equal(first.outcome, 'pending')
+  tree.choose(a.leaf, 10, first.popup.requestId)
+  assert.equal(await first.result, a.leaf)
+  assert.equal(first.selectedCommand, before)
+  tree.releasePopup(first.popup)
+  const next = tree.beginPopup(a.nested, 0, 10, 20)!
+  tree.insert(b.root, a.group, 0)
+  assert.equal(await next.result, 0)
+  assert.equal(next.outcome, 'unavailable')
+  tree.releasePopup(next.popup)
+  assert.equal(tree.choose(a.leaf, 10, next.popup.requestId), false)
+  assert.equal(tree.windowId(a.leaf), 20)
+  assert.equal(tree.hasPopup, false)
+})
+
 test('recursive popup scopes preserve their parent until the child is released', async () => {
   const { tree, a, b } = fixture()
   const parent = tree.beginPopup(a.group, 0, 10, 20)!,
