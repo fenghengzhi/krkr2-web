@@ -59,3 +59,99 @@ test('invalid alias batches are atomic and alias case collisions retain the ordi
   resolver.clear()
   assert.equal(resolver.count, 0); assert.equal(resolver.exists('one.tjs'), false)
 })
+
+const aliased = (pack: string, name: string) => {
+  const canonical = resource(pack + '>' + name, 'chapter')
+  return [canonical, resource(name, 'chapter', canonical.name)]
+}
+
+test('collection spelling preserves exact names, Unicode expansions, collisions and later copies', async () => {
+  const resolver = new StorageResolver()
+  try {
+    resolver.mount(['Story.ks', 'story.ks', 'TITLE.bmp', 'Title.bmp', 'İmage.png', 'Route.TJS'].flatMap(name => aliased('game.xp3', name)))
+    for (const name of ['Story.ks', 'story.ks', 'TITLE.bmp', 'Title.bmp'])
+      assert.equal((await resolver.resolveAsync(name)).name, 'game.xp3>' + name)
+    for (const name of ['STORY.KS', 'title.bmp', 'titLE.bmp'])
+      await assert.rejects(resolver.resolveAsync(name), /Ambiguous resource name/)
+    assert.equal((await resolver.resolveAsync('i\u0307MaGe.PNG')).name, 'game.xp3>İmage.png')
+    assert.equal((await resolver.resolveAsync('route.tjs')).name, 'game.xp3>Route.TJS')
+    assert.equal(await resolver.lookupAsync('extra.tjs'), undefined)
+    resolver.mount([...aliased('patch.xp3', 'Route.TJS'), ...aliased('patch.xp3', 'extra.TJS')])
+    assert.equal((await resolver.resolveAsync('route.tjs')).name, 'patch.xp3>Route.TJS')
+    assert.equal((await resolver.resolveAsync('EXTRA.tjs')).name, 'patch.xp3>extra.TJS')
+    resolver.clear()
+    assert.equal(await resolver.lookupAsync('route.tjs'), undefined)
+    assert.equal(await resolver.lookupAsync('title.bmp'), undefined)
+  } finally { resolver.dispose() }
+})
+
+test('AutoPath reranks exact non-ASCII groups before using a unique folded fallback', async () => {
+  const resolver = new StorageResolver('', false)
+  try {
+    resolver.mount(['base/ÉÉ.tjs', 'patch/éé.TJS', 'update/ÉÉ.TJS'].map(name => resource(name, 'chapter')))
+    resolver.addAutoPath('base/')
+    assert.equal((await resolver.resolveAsync('éÉ.tjs')).name, 'base/ÉÉ.tjs')
+    resolver.addAutoPath('patch/')
+    resolver.addAutoPath('update/')
+    assert.equal((await resolver.resolveAsync('ÉÉ.tjs')).name, 'update/ÉÉ.TJS')
+    assert.equal((await resolver.resolveAsync('éé.tjs')).name, 'patch/éé.TJS')
+    await assert.rejects(resolver.resolveAsync('éÉ.TJS'), /Ambiguous resource name/)
+    resolver.removeAutoPath('patch/')
+    assert.equal((await resolver.resolveAsync('éÉ.TJS')).name, 'update/ÉÉ.TJS')
+    resolver.removeAutoPath('update/')
+    assert.equal((await resolver.resolveAsync('éÉ.TJS')).name, 'base/ÉÉ.tjs')
+  } finally { resolver.dispose() }
+})
+
+test('large tables allow cancellation and never publish a partially built or retired revision', async () => {
+  for (const collection of [true, false]) {
+    let checks = 0, cancel = true, patch = true
+    const resolver = new StorageResolver('', collection, undefined, async () => {
+      checks++
+      if (cancel) throw new Error('cancel search')
+      if (patch) {
+        patch = false
+        if (collection) resolver.mount(aliased('patch.xp3', 'Intro.ks'))
+        else resolver.addAutoPath('patch/')
+      }
+    })
+    try {
+      const names = ['Intro.ks', ...Array.from({ length: 9999 }, (_, i) => 'chapter-' + i + '.ks')]
+      if (collection) resolver.mount(names.flatMap(name => aliased('game.xp3', name)))
+      else {
+        resolver.mount([...names.map(name => resource('base/' + name, 'original')), resource('patch/Intro.ks', 'patch')])
+        resolver.addAutoPath('base/')
+      }
+      await assert.rejects(resolver.lookupAsync('intro.ks'), /cancel search/)
+      cancel = false
+      assert.equal((await resolver.resolveAsync('intro.ks')).name, collection ? 'patch.xp3>Intro.ks' : 'patch/Intro.ks')
+      assert.equal((await resolver.resolveAsync('CHAPTER-9998.KS')).name,
+        collection ? 'game.xp3>chapter-9998.ks' : 'base/chapter-9998.ks')
+      assert(checks > 1)
+      const previous = checks
+      for (let i = 0; i < 64; i++) assert.equal(await resolver.lookupAsync('voice-' + i + '.ogg'), undefined)
+      assert.equal(checks, previous)
+    } finally { resolver.dispose() }
+  }
+})
+
+for (const collection of [false, true])
+test(`a loose file mounted during ${collection ? 'alias' : 'AutoPath'} discovery wins the pending lookup`, async () => {
+  let mounted = false
+  const resolver = new StorageResolver('', collection, undefined, async () => {
+    if (mounted) return
+    mounted = true
+    resolver.mount([resource('Intro.ks', 'loose')])
+  })
+  try {
+    const names = ['Intro.ks', ...Array.from({ length: 256 }, (_, i) => 'talk-' + i + '.ks')]
+    if (collection) resolver.mount(names.flatMap(name => aliased('data.xp3', name)))
+    else {
+      resolver.mount(names.map(name => resource('story/' + name, 'base')))
+      resolver.addAutoPath('story/')
+    }
+    const story = await resolver.resolveAsync('INTRO.KS')
+    assert.equal(story.name, 'Intro.ks')
+    assert.equal(new TextDecoder().decode(await story.read()), 'loose')
+  } finally { resolver.dispose() }
+})

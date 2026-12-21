@@ -12,6 +12,25 @@ export interface SourceFile {
   resumable?: boolean
 }
 
+/** Only an immutable chooser/drop Blob can share its identity sample with
+ * archive detection. Always go back to the file for identity and library
+ * copies. Retain just the longest signature, never the 64 KiB sample. */
+export class LocalGameSource extends BlobSource {
+  private signature?: Uint8Array
+
+  async readSample(length: number): Promise<Uint8Array> {
+    const bytes = await this.read(0, length)
+    this.signature = bytes.slice(0, 11)
+    return bytes
+  }
+
+  async readImportedRange(offset: number, length: number): Promise<Uint8Array> {
+    if (offset === 0 && this.signature && Number.isSafeInteger(length) && length >= 0 && length <= this.signature.length)
+      return this.signature.slice(0, length)
+    return this.read(offset, length)
+  }
+}
+
 /** The caller owns remote source lifetimes, including failed or cancelled batches. */
 export async function resolveFiles(
   files: GameFile[],
@@ -32,7 +51,7 @@ export async function resolveFiles(
   const resolved: SourceFile[] = []
   for (const file of files) {
     await checkpoint()
-    if ('blob' in file) resolved.push({ path: file.path, source: new BlobSource(file.blob) })
+    if ('blob' in file) resolved.push({ path: file.path, source: new LocalGameSource(file.blob) })
     else {
       const source = await pool!.open(file.url)
       await checkpoint()

@@ -55,6 +55,7 @@ for (const name of [
   'playback-pause-close',
   'playback-pause-selection-deadline',
   'playback-pause-handoff',
+  'playback-pause-early-regression',
   'playback-pause-audio-regression',
   'playback-pause-video-regression',
   'switch-pause-clock',
@@ -151,7 +152,7 @@ for (const name of [
     await page.route('**/video-host-lifetime.mp4', (route) =>
       route.fulfill({
         contentType: 'video/mp4',
-        body: warmOpening ?? readFileSync(durationCase
+        body: warmOpening ?? readFileSync(durationCase || name === 'playback-pause-early-regression'
           ? resolve('out/verification/video-tracks/fragmented.mp4')
           : name === 'switch-selected-opening' || name === 'playback-pause-video-regression'
           ? resolve('out/verification/video-tracks/video-multitrack.mp4')
@@ -182,7 +183,7 @@ for (const name of [
     expect(errors).toEqual([])
     expect(result.audioCloses).toBe(result.connected)
     expect(result.revokedUrls).toBe(result.createdUrls)
-    const correctedOpening = (addressed || heldEdit) &&
+    const correctedOpening = (addressed || heldEdit || name === 'playback-pause-early-regression') &&
       [12.333, 19 / 3].some(value => Math.abs((result.durations[0]?.reported ?? 0) - value) < .002)
     if (durationCase) {
       expect(result.durations[0]?.reported).toBe(12.333)

@@ -761,6 +761,41 @@ test('a playing handoff restores WebKit’s pause time when the clock falls back
     }
 })
 
+test('the pause event can itself roll a playing language switch back to the previous seek target', async () => {
+  for (const mode of ['restore', 'withdraw', 'advance', 'recovered', 'gap', 'previous-frame', 'next-frame',
+    'before-start', 'duplicate', 'quantized', 'seeking', 'ordinary', 'lost', 'cancel-during-seek']) {
+    const timeline: VideoTimeline = { times: [1000, 1500, 2000, ...(mode === 'duplicate' ? [2000] : []), 2500],
+      duration: 3000, frameDuration: 500, videoStreams: 1, audioStreams: 2 }
+    const video = { paused: true, seeking: mode === 'seeking', currentTime: mode === 'before-start' ? .5 : 2,
+      duration: 3, readyState: 4, ended: false, error: null,
+      seekable: { length: mode === 'gap' ? 2 : 1, start: (i: number) => i ? 2.006 : 0,
+        end: (i: number) => mode === 'gap' && !i ? 2.001 : 3 } }
+    const before = mode === 'next-frame' ? 2.5 : mode === 'quantized' ? 2.0000009 : 2.0070004583333
+    const stage = new AbortController(), writes: number[] = [], confirmed: number[] = []
+    let settle: (() => void) | undefined
+    const work = confirmPlaybackClock(video, timeline, new AbortController().signal, (callback, delay) => {
+      assert.equal(delay, 32)
+      settle = callback
+      return () => {}
+    }, async seconds => {
+      writes.push(seconds)
+      if (mode === 'cancel-during-seek') stage.abort()
+      if (mode !== 'lost') video.currentTime = 2.007
+    }, mode === 'ordinary' ? undefined : {
+      signal: stage.signal, beforePause: before, confirmed(seconds) { confirmed.push(seconds) },
+    })
+    if (mode === 'withdraw') stage.abort()
+    if (mode === 'advance') video.currentTime = 2.025
+    if (mode === 'recovered') video.currentTime = before
+    if (mode === 'previous-frame') video.currentTime = 1.99
+    settle?.()
+    if (mode === 'lost') await assert.rejects(work, /did not restore/)
+    else await work
+    assert.deepEqual(writes, ['restore', 'lost', 'cancel-during-seek'].includes(mode) ? [before] : [], mode)
+    assert.deepEqual(confirmed, ['restore', 'recovered'].includes(mode) ? [before] : [], mode)
+  }
+})
+
 function playbackPauseFixture() {
   class Video extends EventTarget {
     paused = false

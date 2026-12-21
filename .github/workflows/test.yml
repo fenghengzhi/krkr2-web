@@ -1512,6 +1512,7 @@ jobs:
           node --import tsx --test --test-concurrency=2 --test-reporter=tap \
             tests/conformance/windows-korean-text.test.ts tests/conformance/legacy-zip-names.test.ts \
             tests/conformance/zip-directories.test.ts tests/conformance/lazy-archives.test.ts \
+            tests/conformance/game-identity.test.ts tests/conformance/archive-search.test.ts \
             tests/conformance/xp3-embedded.test.ts tests/conformance/storage-public-paths.test.ts \
             tests/conformance/game-file-drop.test.ts tests/conformance/loose-directories.test.ts \
             tests/conformance/library-resume.test.ts tests/conformance/opfs.test.ts \

@@ -2,6 +2,8 @@
 
 本项目的测试和可执行验证探测统一在 GitHub 托管 runner 上运行。本地只进行开发与代码检查，不运行 Node 测试、Playwright、专项探测或 `npm run check`，也不使用本机 self-hosted runner。
 
+第 319 批核对旧存档标识、301 个文件倒序重开、1 万项名称查找，以及分片影片换配音前后的定位。待托管验证。[319 检查和历史结果](decisions/319-game-startup-and-audio-switch.md)
+
 第 318 批加入原版图层点击与排序对照、六次实际菜单选择、两种脚本执行方式的属性写入顺序，以及返回片头时的双重暂停。待托管验证。[318 验证场景](decisions/318-layer-choice-and-opening-retry.md)
 
 第 317 批加入延迟读取 Ogg 配乐、录音静音区间、混合和覆盖影片首帧的检查。另补多层 ZIP 读取结果类型。待托管验证。[317 场景与历史结果](decisions/317-conditional-music-and-silent-video.md)

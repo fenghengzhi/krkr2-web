@@ -26,24 +26,38 @@ type AliasSearch = 'all' | 'identified'
 // Keep the imported spelling in addresses handed back to the script.
 const autoPathKey = (name: string) => name.replace(/[A-Z]/g, (letter) => letter.toLowerCase())
 
-function findSpelling<T>(entries: ReadonlyMap<string, T>, name: string): T | undefined {
-  const exact = entries.get(name)
-  if (exact !== undefined) return exact
-  const folded = name.toLowerCase()
-  let match: T | undefined
-  for (const [entry, value] of entries) {
-    if (entry.toLowerCase() !== folded) continue
-    if (match !== undefined) throw new Error(`Ambiguous resource name: ${name}`)
-    match = value
+/** Built once per search revision. Lowercase names need no second entry,
+ * including most ASCII-folded AutoPath keys. Keep the original spelling
+ * so replacing a patch updates the winner without adding a collision. */
+class Spellings<T> {
+  private readonly exact = new Map<string, T>()
+  private readonly variants = new Map<string, string | null>()
+  get entries(): ReadonlyMap<string, T> { return this.exact }
+
+  set(name: string, value: T): void {
+    if (!this.exact.has(name)) {
+      const lower = name.toLowerCase()
+      if (lower !== name) this.variants.set(lower, this.variants.has(lower) ? null : name)
+    }
+    this.exact.set(name, value)
   }
-  return match
+
+  find(name: string): T | undefined {
+    const exact = this.exact.get(name)
+    if (exact !== undefined) return exact
+    const lower = name.toLowerCase(), variant = this.variants.get(lower)
+    if (variant === undefined) return this.exact.get(lower)
+    if (variant === null || this.exact.has(lower)) throw new Error(`Ambiguous resource name: ${name}`)
+    return this.exact.get(variant)
+  }
 }
 
-function aliasDirectory(path: string, names: Iterable<string>): string | undefined {
+async function aliasDirectory(path: string, names: Iterable<string>, checkpoint: () => Promise<void>): Promise<string | undefined> {
   if (!path) return ''
   const key = autoPathKey(path)
-  let match: string | undefined, ambiguous = false
+  let match: string | undefined, ambiguous = false, visited = 0
   for (const name of names) {
+    if (!(++visited % 256)) await checkpoint()
     const prefix = name.slice(0, path.length)
     if (prefix === path) return path
     if (autoPathKey(prefix) !== key) continue
@@ -96,12 +110,12 @@ function directoryContents(path: string, resources: Iterable<Resource>, director
 }
 
 class AutoPathTable {
-  private readonly groups = new Map<string, { directory: string; files: string | Map<string, string> }>()
+  private readonly groups = new Spellings<{ directory: string; files: string | Map<string, string> }>()
   private count = 0
   private units = 0
 
   add(directory: string, name: string, file: string): void {
-    const key = autoPathKey(name), group = this.groups.get(key)
+    const key = autoPathKey(name), group = this.groups.entries.get(key)
     let previous: string | undefined
     if (!group || group.directory !== directory) {
       if (group) {
@@ -128,7 +142,7 @@ class AutoPathTable {
   }
 
   find(name: string): { name: string; directory: string } | undefined {
-    const group = findSpelling(this.groups, autoPathKey(name))
+    const group = this.groups.find(autoPathKey(name))
     if (!group) return undefined
     const exact = typeof group.files === 'string' ? group.files : group.files.get(name)
     if (exact === undefined) throw new Error(`Ambiguous resource name: ${name}`)
@@ -141,7 +155,7 @@ export class StorageResolver {
   private revision = 0
   private disposed = false
   private readonly autoTables = new Map<AliasSearch, AutoPathTable>()
-  private readonly collectionTables = new Map<AliasSearch, Map<string, string>>()
+  private readonly collectionTables = new Map<AliasSearch, Spellings<string>>()
   constructor(private directory = '', private readonly archiveAliases = true,
     private readonly reader?: ArchiveReader, private readonly checkpoint: () => Promise<void> = async () => {},
     private readonly discs?: Pick<CddaDiscs, 'drives' | 'filesystem'>) {
@@ -358,15 +372,19 @@ export class StorageResolver {
     return this.member(index, member)
   }
   private async aliasesAsync(overlay: ((name: string) => Resource | undefined) | undefined,
-    aliasSearch: AliasSearch): Promise<Map<string, string>> {
+    aliasSearch: AliasSearch): Promise<Spellings<string>> {
     for (;;) {
       this.check()
       const revision = this.revision
       const cached = this.collectionTables.get('all') ?? this.collectionTables.get(aliasSearch)
       if (cached) return cached
-      const entries = new Map(this.aliases)
+      const table = new Spellings<string>()
       let units = 0, visited = 0
-      for (const [name, canonical] of entries) units += name.length + canonical.length
+      for (const [name, canonical] of this.aliases) {
+        if (!(++visited % 256)) await this.checkpoint()
+        table.set(name, canonical)
+        units += name.length + canonical.length
+      }
       if (this.reader) for (const mounted of this.files.values()) {
         this.check()
         if (!(++visited % 256)) await this.checkpoint()
@@ -380,18 +398,19 @@ export class StorageResolver {
         if (raw.source && this.reader.probeArchive && !await this.archives.candidate(raw)) continue
         const index = await this.archives.open(raw)
         if (index) for (const [name, resource] of index.entries) {
-          const old = entries.get(name)
+          if (!(++visited % 256)) await this.checkpoint()
+          const old = table.entries.get(name)
           units += name.length + resource.name.length - (old ? name.length + old.length : 0)
-          if (entries.size + (old ? 0 : 1) > 250000 || units > 16 * 1024 * 1024)
+          if (table.entries.size + (old ? 0 : 1) > 250000 || units > 16 * 1024 * 1024)
             throw new Error('Archive compatibility aliases exceed metadata budget')
-          entries.set(name, resource.name)
+          table.set(name, resource.name)
         }
       }
       if (revision !== this.revision) continue
       this.check()
       if (aliasSearch === 'all') this.collectionTables.delete('identified')
-      this.collectionTables.set(aliasSearch, entries)
-      return entries
+      this.collectionTables.set(aliasSearch, table)
+      return table
     }
   }
   private async buildAutoTable(overlay: ((name: string) => Resource | undefined) | undefined,
@@ -402,11 +421,13 @@ export class StorageResolver {
       const cached = this.autoTables.get('all') ?? this.autoTables.get(aliasSearch)
       if (cached) return cached
       const entries = new AutoPathTable(), paths = [...this.autoPaths.values()]
+      let visited = 0
       for (const path of paths) {
         const disc = discAddress(path)
         if (disc && !path.includes('>')) {
           const fs = await this.discs?.filesystem(disc.drive)
           for (const child of await fs?.list(disc.path) ?? []) {
+            if (!(++visited % 256)) await this.checkpoint()
             if (child.directory) continue
             const logical = discStoragePath(disc.drive, disc.path + child.name)
             entries.add(path, extractStorageName(logical), logical)
@@ -416,14 +437,17 @@ export class StorageResolver {
         const directory = await this.directoryEntries(path, overlay, overlayResources, true),
           realNames = this.archiveAliases && !path.includes('>') ? new Set<string>() : undefined
         for (const resource of directory.entries) {
+          if (!(++visited % 256)) await this.checkpoint()
           const basename = extractStorageName(resource.name)
           entries.add(path, basename, resource.name)
           realNames?.add(autoPathKey(basename))
         }
         if (realNames) {
-          const aliases = await this.aliasesAsync(overlay, aliasSearch), prefix = aliasDirectory(path, aliases.keys())
+          const aliases = (await this.aliasesAsync(overlay, aliasSearch)).entries
+          const prefix = await aliasDirectory(path, aliases.keys(), this.checkpoint)
           if (prefix === undefined) continue
           for (const [name, canonical] of aliases) {
+            if (!(++visited % 256)) await this.checkpoint()
             if (!name.startsWith(prefix)) continue
             const relative = name.slice(path.length)
             if (relative && !relative.includes('/') && !realNames.has(autoPathKey(relative))) entries.add(path, relative, canonical)
@@ -450,12 +474,12 @@ export class StorageResolver {
       const revision = this.archives.discRevision(direct)
       if (revision) media.add(revision)
     }
-    const current = await this.findAsync(direct, overlay)
+    const revision = this.revision, current = await this.findAsync(direct, overlay)
     this.check()
     if (current) return current
     const basename = direct.split(/[/>]/).at(-1)!, table = await this.buildAutoTable(overlay, overlayResources, aliasSearch)
     this.check()
-    if (table !== (this.autoTables.get('all') ?? this.autoTables.get(aliasSearch)))
+    if (revision !== this.revision || table !== (this.autoTables.get('all') ?? this.autoTables.get(aliasSearch)))
       return this.lookupAsync(path, overlay, overlayResources, aliasSearch, media)
     const placed = table.find(basename)
     if (media) {
@@ -469,7 +493,13 @@ export class StorageResolver {
     }
     if (placed) return this.findAsync(placed.name, overlay)
     if (this.archiveAliases) {
-      const canonical = findSpelling(await this.aliasesAsync(overlay, aliasSearch), direct)
+      const aliases = await this.aliasesAsync(overlay, aliasSearch)
+      this.check()
+      // Building a collection can discover an archive or yield to a mount.
+      // A new loose file or patch must still take priority over its aliases.
+      if (table !== (this.autoTables.get('all') ?? this.autoTables.get(aliasSearch)))
+        return this.lookupAsync(path, overlay, overlayResources, aliasSearch, media)
+      const canonical = aliases.find(direct)
       if (canonical) return this.findAsync(canonical, overlay)
     }
     return undefined
@@ -527,8 +557,9 @@ export class StorageResolver {
       this.check()
       return { name, entries, directories }
     }
-    const overlays = new Map(overlayResources.map((resource) => [resource.name, resource])),
-      listing = await this.directoryEntries(name, key => findSpelling(overlays, key), overlayResources)
+    const overlays = new Spellings<Resource>()
+    for (const resource of overlayResources) overlays.set(resource.name, resource)
+    const listing = await this.directoryEntries(name, key => overlays.find(key), overlayResources)
     this.check()
     if (revision && !revision.current) return this.listDirectory(path, overlayResources)
     if (listing.name === undefined) throw new Error(`Storage directory not found: ${name}`)

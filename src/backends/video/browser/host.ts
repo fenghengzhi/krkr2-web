@@ -166,10 +166,13 @@ export class WebVideoHost {
   }
   private pausePlayback(movie: Movie, stage?: VideoStage): Promise<void> {
     const schedule = (callback: () => void, delay: number) => this.timeouts.start(delay, callback)
-    const handoff = stage && movie.status === 'play' && !movie.element.paused && !movie.element.seeking
-      ? { signal: stage.abort.signal, confirmed: (seconds: number) => { stage.pauseSeconds = seconds } } : undefined
-    return movie.playbackPause.start(movie.element, movie.abort.signal, schedule, stage?.abort.signal,
-      signal => confirmPlaybackClock(movie.element, movie.timeline, signal, schedule, seconds => {
+    const video = movie.element
+    const handoff = stage && movie.status === 'play' && !video.paused && !video.seeking
+      ? { signal: stage.abort.signal,
+          beforePause: !video.ended && video.readyState >= 2 && !video.error ? video.currentTime : undefined,
+          confirmed: (seconds: number) => { stage.pauseSeconds = seconds } } : undefined
+    return movie.playbackPause.start(video, movie.abort.signal, schedule, stage?.abort.signal,
+      signal => confirmPlaybackClock(video, movie.timeline, signal, schedule, seconds => {
         this.current(movie)
         return this.seekSeconds(movie, seconds, { exact: true, signal })
       }, handoff))

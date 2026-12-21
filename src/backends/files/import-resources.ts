@@ -3,7 +3,7 @@ import { createArchiveInflatePool } from './archive-inflater.ts'
 import { MAX_RESOURCE_BYTES, type Resource } from '../../engine/ports/storage.ts'
 import { normalizePath } from '../../engine/storage/resolver.ts'
 import type { GameFile } from '../../protocol/session.ts'
-import { resolveFiles, type SourceFile } from './source-files.ts'
+import { LocalGameSource, resolveFiles, type SourceFile } from './source-files.ts'
 import type { HttpRangePool } from './http-range.ts'
 import { borrowResourceBlob } from '../../engine/storage/resource-source.ts'
 import type { ZipNameEncoding } from '../../formats/zip/names.ts'
@@ -42,7 +42,8 @@ export async function importSources(
         } } : {}),
         async read(offset, length) {
           await checkpoint()
-          const bytes = await source.read(offset, length)
+          const bytes = await (source instanceof LocalGameSource
+            ? source.readImportedRange(offset, length) : source.read(offset, length))
           await checkpoint()
           return bytes
         },

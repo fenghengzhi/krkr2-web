@@ -6,6 +6,8 @@
 
 当前已跑通真实 TJS 脚本、异步资源读取、XP3/ZIP、图层/像素、浏览器文字、KAGParser、输入/焦点/模态、计时调度、菜单、Wave/MIDI 声音和 MP4 视频。图形部分包含 26 种像素运算、子树透明度、三种内置转场、截图/缩放/仿射、BMP/PNG/TLG 存档与图像缓存；原有 KAG 已跑通对话/选择、历史记录、转场、缩略图保存和刷新读档。**完整图形与系统 API、流式媒体、旧视频编码及商业游戏兼容仍未完成。** 详细行为与限制见 [当前兼容范围](docs/compatibility/current.md)。
 
+第 319 批减少导入大量散装文件时的重复读取，处理播放中切换配音时的时钟回退。待托管验证。[319 游戏启动和换配音](docs/decisions/319-game-startup-and-audio-switch.md)
+
 第 318 批调整重叠菜单的点击判定和前后顺序，恢复切回游戏后仍在等待的片头定位。待托管验证。[318 菜单和片头](docs/decisions/318-layer-choice-and-opening-retry.md)
 
 第 317 批调整读档后的配乐预读，尝试恢复长时间没有画面回调的过场。待托管验证。[317 配乐与过场](docs/decisions/317-conditional-music-and-silent-video.md)

@@ -25,6 +25,20 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
     const path = '合集/Novel/', fixture = await remoteManifestGame(binary, path), game = remoteManifestUi(page, info, path),
       failures: unknown[] = [], observations: unknown[] = [], directoryNames: string[] = []
     let folder: string | undefined
+    const start = Date.now(), launch: { elapsed: number; phase: string }[] = []
+    const mark = (phase: string) => { if (launch.length < 80) launch.push({ elapsed: Date.now() - start, phase }) }
+    // Record these outside WebContent so a crashed Worker cannot take the
+    // only copy of the launch history with it. Do not store full URLs.
+    page.on('worker', worker => {
+      if (!worker.url().includes('session.worker')) return
+      mark('session-created')
+      worker.on('close', () => mark('session-closed'))
+    })
+    page.on('crash', () => mark('page-crashed'))
+    page.on('response', response => {
+      if (/\.wasm(?:[?#]|$)/.test(response.url())) mark('wasm-' + response.status())
+    })
+    observations.push({ start, launch })
     try {
       // Import-time files do not use the running Window's smaller event limit.
       // The XP3 is opened through the same launch path as a file chooser.
@@ -32,14 +46,32 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
         rootFiles = [{ path: 'data.xp3', bytes: standalone }, ...Array.from({ length: 300 }, (_, i) => ({
           path: `notes-${i}.txt`, bytes: Buffer.from('ordinary loose game file ' + i),
         }))]
+      mark('drop-requested')
       observations.push({ files: await dropImportFiles(page, rootFiles) })
+      mark('drop-dispatched')
       await expect(page.getByText('import-xp3-ready', { exact: true })).toBeVisible({ timeout: 45000 })
+      mark('drop-ready')
       await expect(page.locator('#status')).toHaveText('运行中')
       await expect(page.locator('#project-mode')).toHaveValue('collection')
       const delivered = await dropImportFiles(page, [{ path: 'selection.txt', bytes: Buffer.from('window route') }], '#stage canvas[data-window-id]')
       expect(delivered.prevented).toBe(true)
       await expect(page.getByText('import-window-drop:1:window route', { exact: true })).toBeVisible({ timeout: 15000 })
       await expect(page.locator('#stage canvas[data-window-id]')).toHaveCount(1)
+      const note = 'ordinary loose game file 299'
+      expect(await game.read('(function(){var lines=[].load("NOTES-299.TXT","utf-8");lines.save("savedata/loose.txt","utf-8");return lines[0];})()')).toBe(note)
+      mark('loose-file-saved')
+      await game.stop(); await page.locator('#clear-log').click()
+
+      // A different physical order must reopen the same save namespace.
+      // Keep the original 301-file package and launch script byte for byte.
+      mark('reversed-drop-requested')
+      const reversed = await dropImportFiles(page, [...rootFiles].reverse())
+      expect(reversed.prevented).toBe(true)
+      await expect(page.getByText('import-xp3-ready', { exact: true })).toBeVisible({ timeout: 45000 })
+      await expect(page.locator('#status')).toHaveText('运行中')
+      mark('reversed-drop-ready')
+      expect(await game.read('[].load("savedata/loose.txt","utf-8")[0]')).toBe(note)
+      mark('loose-save-restored')
       await game.stop(); await page.locator('#clear-log').click()
 
       // An ordinary mistaken package remains an error and can be followed by

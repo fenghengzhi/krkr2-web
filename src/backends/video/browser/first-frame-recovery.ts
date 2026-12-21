@@ -297,15 +297,22 @@ export async function confirmPlaybackClock(
     'seekable' | 'error'>,
   timeline: VideoTimeline | undefined, signal: AbortSignal, schedule: PauseSchedule,
   restore: (seconds: number) => Promise<void>,
-  handoff?: { signal: AbortSignal; confirmed(seconds: number): void },
+  handoff?: { signal: AbortSignal; beforePause?: number; confirmed(seconds: number): void },
 ): Promise<void> {
-  const frozen = video.currentTime, position = frozen * 1000
-  if (!timeline || video.ended || video.seeking || video.readyState < 2 || video.error ||
-      !(frozen > 0 && frozen < video.duration && position < timeline.duration)) return
-  const frame = videoFrameAt(timeline, position), start = timeline.times[frame],
+  const stopped = video.currentTime, before = handoff?.beforePause
+  if (!timeline?.times.length || video.ended || video.seeking || video.readyState < 2 || video.error ||
+      !(stopped > 0 && stopped < video.duration && stopped * 1000 < timeline.duration)) return
+  const frame = videoFrameAt(timeline, stopped * 1000), start = timeline.times[frame],
     end = timeline.times[frame + 1] ?? timeline.duration
-  if (!(start >= 0 && start + .001 < position && position < end - .001) ||
-      videoPresentedFrameAt(timeline, start) !== frame) return
+  if (!(start >= 0 && videoSampleStarted(start, stopped * 1000)) || videoPresentedFrameAt(timeline, start) !== frame) return
+  // A just-completed playing seek can fall back to its exact target by
+  // the pause event itself (2.007 -> 2.000). Only use a live handoff's
+  // last playing clock strictly inside this same unambiguous picture.
+  const frozen = handoff && !handoff.signal.aborted && before !== undefined && before > stopped &&
+    !matchesVideoClock(stopped, before * 1000) && before < video.duration && before * 1000 < end - .001
+    ? before : stopped
+  const position = frozen * 1000
+  if (!(start + .001 < position && position < end - .001)) return
   const check = () => {
     if (signal.aborted) throw new Error('Video pause cancelled')
     if (!video.paused || video.error) throw new Error('Video pause did not stop playback')
@@ -322,8 +329,9 @@ export async function confirmPlaybackClock(
   check()
   const later = video.currentTime
   if (video.ended || video.seeking || video.readyState < 2 || !(later >= 0 && later < video.duration)) return
+  if (frozen !== stopped && (handoff?.signal.aborted || later > frozen || !videoSampleStarted(start, later * 1000))) return
   const publish = () => {
-    // Keep the event's double, even if seeking the old element rounded it
+    // Keep the original double, even if seeking the old element rounded it
     // to a whole microsecond. A withdrawn stage cannot supply a new clock.
     if (handoff && !handoff.signal.aborted) handoff.confirmed(frozen)
   }
@@ -333,7 +341,7 @@ export async function confirmPlaybackClock(
   } else if (later * 1000 >= end - .001) return
   const ranges = video.seekable
   for (let i = 0; i < ranges.length; i++) {
-    if (!(ranges.start(i) <= Math.min(frozen, later) && Math.max(frozen, later) <= ranges.end(i))) continue
+    if (!(ranges.start(i) <= Math.min(stopped, frozen, later) && Math.max(frozen, later) <= ranges.end(i))) continue
     await restore(frozen)
     check()
     if (video.ended || video.seeking || video.readyState < 2 || !matchesVideoClock(video.currentTime, position))

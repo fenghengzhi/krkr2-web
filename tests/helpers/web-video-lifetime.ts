@@ -38,6 +38,7 @@ export type WebVideoLifetimeCase =
   | 'playback-pause-close'
   | 'playback-pause-selection-deadline'
   | 'playback-pause-handoff'
+  | 'playback-pause-early-regression'
   | 'playback-pause-audio-regression'
   | 'playback-pause-video-regression'
   | 'switch-pause-clock'
@@ -289,7 +290,7 @@ export async function exerciseWebVideoLifetime(name: WebVideoLifetimeCase, bytes
           element.addEventListener(event, () => pauseClocks.push({ decoder, event, time: element.currentTime,
             paused: element.paused, at: performance.now() }))
       }
-      if (durationCase || edited) {
+      if (durationCase || edited || name === 'playback-pause-early-regression') {
         const decoder = connected, actual = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, 'duration')!.get!
         // Inject only the archived double duration. Media bytes, timestamps,
         // subsequent real duration and frame callbacks come from the browser.
@@ -2013,17 +2014,21 @@ export async function exerciseWebVideoLifetime(name: WebVideoLifetimeCase, bytes
           if (!explicit) await until(() => !video.paused && video.currentTime > frozen + .02)
           switchEvidence.push(evidence)
         }
-      } else if (name === 'playback-pause-audio-regression' || name === 'playback-pause-video-regression') {
-        const picture = name === 'playback-pause-video-regression'
-        const frozen = picture ? 1.2656952083334545 : 1.163063666666858, fallback = picture ? 1.007514124 : 1
+      } else if (name.endsWith('-regression')) {
+        const picture = name === 'playback-pause-video-regression', early = name === 'playback-pause-early-regression'
+        const frozen = early ? 2.007 : picture ? 1.2656952083334545 : 1.163063666666858
+        const fallback = early ? 2 : picture ? 1.007514124 : 1
         const clock = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, 'currentTime')!
         const outgoing: number[] = [], incoming: number[] = [], plays = playClocks.length
-        let nativePause: number | undefined, staleReads = 0, stale = false
-        await until(() => !video.paused && video.currentTime > 1.05)
-        // Inject only the two observed readings after a real pause. Forward
-        // every write to the native decoder and stop overriding immediately.
+        let nativePause: number | undefined, staleReads = 0, stale = early
+        if (early) await send({ op: 'seek', id: 7, epoch: 1, position: 2000 })
+        await until(() => !video.paused && !video.seeking && video.currentTime > (early ? 2 : 1.05))
+        // Control the playing and pause readings on either side of a real
+        // native pause. The early regression has already happened when
+        // the pause listener runs. Let the decoder perform every seek.
+        Object.defineProperty(video, 'currentTime', { ...clock, get: () => early ? frozen : fallback })
         video.addEventListener('pause', () => {
-          nativePause = video.currentTime
+          nativePause = clock.get!.call(video)
           Object.defineProperty(video, 'currentTime', { configurable: true,
             get() { if (stale) staleReads++; return stale ? fallback : frozen },
             set(value: number) {
@@ -2031,7 +2036,7 @@ export async function exerciseWebVideoLifetime(name: WebVideoLifetimeCase, bytes
               Reflect.deleteProperty(video, 'currentTime')
               clock.set!.call(video, value)
             } })
-          setTimeout(() => { stale = true }, 0)
+          if (!early) setTimeout(() => { stale = true }, 0)
         }, { once: true })
         prepareCandidate = element => {
           Object.defineProperty(element, 'currentTime', { ...clock, set(value: number) {
