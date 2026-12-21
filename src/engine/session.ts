@@ -451,6 +451,7 @@ export class EngineSession {
   private menuWindowsView = ''
   private readonly layers: LayerTree
   private readonly inputControllers: InputControllers
+  private readonly pendingPointerChecks = new Set<number>()
   private get inputController() {
     return this.inputControllers.active
   }
@@ -1356,6 +1357,7 @@ export class EngineSession {
           { now: this.deps.now, schedule: this.deps.schedule },
           () => this.systemEvents?.continuousActive ?? false,
           (level) => this.requestAutomaticCompact(level),
+          (tick) => this.checkWindowPointers(tick),
         )
         this.maintenance = maintenance
         if (this.control.cancelled) maintenance.close()
@@ -1594,6 +1596,36 @@ export class EngineSession {
     void this.stop().catch((error) => {
       this.deps.event({ type: 'log', level: 'error', text: String(error) })
     })
+  }
+  private checkWindowPointers(tick: number): void {
+    if (this.control.cancelled || this.state !== 'running' || this.activity.state !== 'visible') return
+    for (const controller of this.inputControllers.values()) {
+      const id = controller.sourceWindowId
+      if (!controller.pointerCheckDue(tick) || this.pendingPointerChecks.has(id) || this.systemEvents?.disabled)
+        continue
+      const window = this.registeredWindow(id)
+      if (!window || !window.state.visible || this.windowModals?.blocked(id)) continue
+      const epoch = controller.epoch, generation = this.windowInputGeneration
+      const valid = () => this.state === 'running' && this.activity.state === 'visible' &&
+        generation === this.windowInputGeneration && this.inputControllers.get(id) === controller &&
+        controller.epoch === epoch && this.registeredWindow(id) === window &&
+        window.state.visible && !this.windowModals?.blocked(id)
+      // No script calls from the watch timer. Queue at most one check per
+      // Window behind earlier input, including while a modal loop is active.
+      this.pendingPointerChecks.add(id)
+      try {
+        this.observeAdmission(this.acceptEvent(
+          () => this.inputs!.start(controller.recheckPointer(), controller,
+            { guard: 'packet', sourceValid: valid }),
+          { priority: 1, discardable: true, source: window, valid,
+            onSettled: () => { this.pendingPointerChecks.delete(id) } },
+        ))
+      } catch (error) {
+        this.pendingPointerChecks.delete(id)
+        if (!this.control.cancelled) this.fail(error)
+        return
+      }
+    }
   }
   /** Compact listeners do not expose a user event. While the VM is suspended,
    * retain only the strongest requested level; it includes weaker cache work.
@@ -5046,13 +5078,13 @@ export class EngineSession {
         for (let channel = 0; channel < 2; channel++) {
           const id = mutation.layer(channel)
           if (id === undefined || !session.layers.has(id)) continue
+          const values = mutation.values(), previousWindow = session.layerWindow(id)
           yield* session.inputControllers.forLayer(id).change(() => {
-            const values = mutation.values(), previousWindow = session.layerWindow(id)
             for (const field of ['left', 'top', 'visible'] as const)
               if (values[field] !== undefined) session.layers.set(id, field, values[field]!)
             if (previousWindow !== undefined) session.invalidateWindow(previousWindow)
             session.invalidateLayer(id)
-          })
+          }, undefined, values.visible === 0 && session.layers.get(id).visible ? id : undefined)
         }
         return undefined
       })(), controller)
@@ -6011,58 +6043,54 @@ export class EngineSession {
           break
         }
         if (['width', 'height', 'imageWidth', 'imageHeight'].includes(text(1))) {
-          const id = number(0), controller = this.inputControllers.forLayer(id),
-            before = this.layers.property(id, text(1)), previousWindow = this.layerWindow(id),
-            layer = this.layers.get(id), oldWidth = layer.width, oldHeight = layer.height,
+          const id = number(0), key = text(1), layer = this.layers.get(id),
+            before = this.layers.property(id, key), previousWindow = this.layerWindow(id),
+            oldWidth = layer.width, oldHeight = layer.height,
             oldImageLeft = layer.imageLeft, oldImageTop = layer.imageTop
-          // These setters normally return through the Input pump, bypassing
-          // the host switch tail. Commit primary sizing/scroll before that
-          // pump rechecks hover or the calling TJS reads its cursor position.
-          try { this.layers.set(id, text(1), clipInteger(2)) }
+          try { this.layers.set(id, key, clipInteger(2)) }
           finally {
-            // An empty image request may already have shrunk the display
-            // rectangle before throwing, while the image property is unchanged.
-            if (before !== this.layers.property(id, text(1)) || layer.width !== oldWidth ||
+            // An empty image request can shrink the display rectangle before
+            // throwing, even though the image property itself is unchanged.
+            if (before !== this.layers.property(id, key) || layer.width !== oldWidth ||
                 layer.height !== oldHeight || layer.imageLeft !== oldImageLeft || layer.imageTop !== oldImageTop) {
               if (previousWindow !== undefined) this.invalidateWindow(previousWindow)
               this.invalidateLayer(id)
             }
           }
-          await this.synchronizeWindowGeometry()
-          return this.inputs!.change(() => {}, controller)
+          // The host tail commits the new primary sizing and scroll position.
+          break
         }
-        return this.inputs!.change(
-          () => {
-            const visual = ['left', 'top', 'imageLeft', 'imageTop', 'visible', 'opacity', 'type',
-              'hasImage', 'cached'].includes(text(1)),
-              previousWindow = visual ? this.layerWindow(number(0)) : undefined,
-              visualProperty = text(1),
-              before = visual ? this.layers.property(number(0), visualProperty) : undefined
-            this.layers.set(
-              number(0),
-              text(1),
-              typeof args[2] === 'string' ? text(2) : clipInteger(2),
-            )
-            if (['attentionLeft', 'attentionTop', 'useAttention'].includes(text(1)))
-              this.inputControllers.forLayer(number(0)).attentionChanged(number(0))
-            if (text(1) === 'imeMode') this.refreshKeyboardRoutes()
-            if (text(1) === 'callOnPaint' && !this.preparingFrame) {
-              this.paintedLayers.delete(number(0))
-              this.deferredPaint.delete(number(0))
+        {
+          const id = number(0), key = text(1), next = clipInteger(2),
+            visual = ['left', 'top', 'imageLeft', 'imageTop', 'visible', 'opacity', 'type',
+              'hasImage', 'cached'].includes(key),
+            before = visual ? this.layers.property(id, key) : undefined,
+            previousWindow = visual ? this.layerWindow(id) : undefined
+          const apply = () => {
+            this.layers.set(id, key, next)
+            if (['attentionLeft', 'attentionTop', 'useAttention'].includes(key))
+              this.inputControllers.forLayer(id).attentionChanged(id)
+            if (key === 'imeMode') this.refreshKeyboardRoutes()
+            if (key === 'callOnPaint' && !this.preparingFrame) {
+              this.paintedLayers.delete(id)
+              this.deferredPaint.delete(id)
             }
             this.dirty = true
-            if (visual && before !== this.layers.property(number(0), visualProperty)) {
-              if (visualProperty === 'cached' && before) this.composer.releaseUnused(number(0))
+            if (visual && before !== this.layers.property(id, key)) {
+              if (key === 'cached' && before) this.composer.releaseUnused(id)
               if (previousWindow !== undefined) this.invalidateWindow(previousWindow)
-              this.invalidateLayer(number(0))
+              this.invalidateLayer(id)
             }
-          },
-          this.inputControllers.forLayer(number(0)),
-          // Only a true -> false visible/enabled setter calls native BlurTree.
-          // Its search callback belongs to this panel even when a child has focus.
-          (text(1) === 'visible' || text(1) === 'enabled') &&
-            this.layers.property(number(0), text(1)) && !number(2) ? number(0) : undefined,
-        )
+          }
+          // Geometry and image edits cannot synchronously run hit tests or
+          // re-evaluate focus while game code is still positioning a control.
+          if (key !== 'visible' && key !== 'enabled' && key !== 'focusable') {
+            apply()
+            return { kind: 'value', value: undefined }
+          }
+          const blurRoot = key !== 'focusable' && !next && this.layers.property(id, key) ? id : undefined
+          return this.inputs!.change(apply, this.inputControllers.forLayer(id), blurRoot)
+        }
       case 'Layer.setCursorPos':
         this.setCursorPosition(number(0), clipInteger(1), clipInteger(2))
         break

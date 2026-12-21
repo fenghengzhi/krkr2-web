@@ -220,14 +220,18 @@ export class SceneTransitions {
       const layers = this.layers
       const input = typeof this.input === 'function' ? this.input(id) : this.input
       const sourceInput = typeof this.input === 'function' ? this.input(state.source) : this.input
+      if (id !== state.source) {
+        // Exchange calls Part on both trees before Join changes their
+        // rectangles. Leave handlers must see the old coordinates. Their
+        // callbacks may retire either endpoint before the actual exchange.
+        layers.validateExchange(id, state.source, state.children)
+        yield* input.detach(id)
+        if (!layers.has(id) || !layers.has(state.source)) return
+        yield* sourceInput.detach(state.source)
+        if (!layers.has(id) || !layers.has(state.source)) return
+      }
       yield* input.change(() => {
-        // Exchange parts both trees. Unlike a visibility change, NotifyPart
-        // releases their capture even if the old button stays visible.
-        const captured = layers.contains(id, input.capture),
-          sourceCaptured = layers.contains(state.source, sourceInput.capture)
         layers.exchange(id, state.source, state.children)
-        if (captured) input.release()
-        if (sourceCaptured && (!captured || sourceInput !== input)) sourceInput.release()
         this.changed(id)
         this.changed(state.source)
       })

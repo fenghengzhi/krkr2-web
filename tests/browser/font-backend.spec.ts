@@ -478,15 +478,22 @@ try {
 })
 
 test('system glyph decorations retain every pixel beyond the em box, including rotation and shadows', async ({ page }, info) => {
-  const result = await runWorker<{ cases: number; formerlyClipped: number; shadowReads: unknown[] }>(page, info, `
+  const result = await runWorker<{
+    cases: number
+    formerlyClipped: number
+    shadowReads: unknown[]
+    checks: { size: number; angle: number; style: number; shadow: boolean; passed: boolean }[]
+  }>(page, info, `
 const backend=new BrowserGraphics(), face=new FontFace('krkr-decoration',new Uint8Array(data));
 await face.load();self.fonts.add(face);
 let cases=0,formerlyClipped=0;const rotationDifferences=[],shadowOriginDifferences=[],lineOriginDifferences=[];
 observations.rotationDifferences=rotationDifferences;observations.shadowOriginDifferences=shadowOriginDifferences;
 observations.lineOriginDifferences=lineOriginDifferences;
-const shadowReads=observations.shadowReads=[];
-try {
- for(const size of [24,96])for(const angle of [0,450,900,1800,2700])for(const style of [0,1,2,3])for(const shadow of [false,true]){
+const shadowReads=observations.shadowReads=[],checks=observations.checks=[];
+const inspect=(size,angle,style,shadow)=>{
+  const current={size,angle,style,shadow};
+  checks.push(current);
+  try {
   const spec={...font,face:'krkr-decoration',height:size,angle,underline:!!(style&1),strikeout:!!(style&2)},
    options={antialiased:true,shadowLevel:shadow?255:0,shadowWidth:shadow?2:0,shadowX:shadow?3:0,shadowY:shadow?4:0,shadowColor:0x224466};
   // Independent, generously sized canvas: no allocation/bounds formula from
@@ -525,7 +532,7 @@ try {
    placed=new Uint8Array(centered.length),x0=256+actual.left,y0=256+actual.top;
   check(x0>=0&&y0>=0&&x0+actual.width<=512&&y0+actual.height<=512,'Reference canvas contains complete raster');
   for(let y=0;y<actual.height;y++)placed.set(actual.data.subarray(y*actual.width*4,(y+1)*actual.width*4),((y0+y)*512+x0)*4);
-  observations.case={size,angle,style,shadow,bounds:[actual.left,actual.top,actual.width,actual.height],baseline};
+  current.bounds=[actual.left,actual.top,actual.width,actual.height];current.baseline=baseline;
   for(let i=0;i<centered.length;i++)if(centered[i]!==originalRotate[i]){
    rotationDifferences.push({size,angle,style,shadow,index:i,axisRectangle:centered[i],originalRotate:originalRotate[i]});break;
   }
@@ -543,7 +550,7 @@ try {
    // (0,0). Neither the tight read nor the padded one redraws the image.
    const {width:w,height:h}=actual,rect=retained.context.getImageData(0,0,w,h).data;
    const independent=reference(angle%900===0,-actual.left,-actual.top,'all',actual);
-   const row={...observations.case,readDifferences:0,alphaDifferences:0,allocationDifferences:0,examples:[]};
+   const row={...current,readDifferences:0,alphaDifferences:0,allocationDifferences:0,examples:[]};
    shadowReads.push(row);
    expected=shifted.slice();
    for(let y=0;y<h;y++)for(let x=0;x<w;x++){
@@ -568,16 +575,16 @@ try {
    for(let at=0;at<centered.length;at+=4){
     const x=(at/4)%512,y=Math.floor(at/2048);
     if(centered[at+3]&&(x<x0||y<y0||x>=x0+actual.width||y>=y0+actual.height))
-     throw new Error('Centered decoration or shadow outside raster '+JSON.stringify({...observations.case,x,y}));
+     throw new Error('Centered decoration or shadow outside raster '+JSON.stringify({...current,x,y}));
     for(let c=0;c<4;c++)if(centered[at+c]!==shifted[at+c])
      differences.push([x,y,c,centered[at+c],shifted[at+c],placed[at+c]]);
    }
-   if(differences.length&&shadow)shadowOriginDifferences.push({...observations.case,differences});
+   if(differences.length&&shadow)shadowOriginDifferences.push({...current,differences});
    if(differences.length&&slopingRule){
     const line=reference(false,256,256,'line'),shiftedLine=reference(false,-actual.left,-actual.top,'line'),
      glyph=reference(false,256,256,'glyph'),shiftedGlyph=reference(false,-actual.left,-actual.top,'glyph');
     const colors=reference(false,256,256,'colors'),shiftedColors=reference(false,-actual.left,-actual.top,'colors');
-    const row={...observations.case,differences,isolated:[],colored:[]};
+    const row={...current,differences,isolated:[],colored:[]};
     lineOriginDifferences.push(row);
     for(const [x,y,c,original,shifted] of differences){
      const i=(y*512+x)*4+3;
@@ -585,13 +592,13 @@ try {
      row.colored.push([x,y,...colors.subarray(i-3,i+1),...shiftedColors.subarray(i-3,i+1)]);
      const ruleOnly=(rgba,alpha)=>rgba[i-3]===0&&rgba[i-2]===0&&rgba[i-1]===255&&rgba[i]===alpha;
      check(c===3&&!glyph[i]&&!shiftedGlyph[i]&&ruleOnly(colors,original)&&ruleOnly(shiftedColors,shifted),
-      'Unexpected translated glyph or decoration difference '+JSON.stringify({...observations.case,x,y,c}));
+      'Unexpected translated glyph or decoration difference '+JSON.stringify({...current,x,y,c}));
     }
    }
   }
   let mismatch=-1;for(let i=0;i<expected.length;i++)if(expected[i]!==placed[i]){mismatch=i;break;}
   if(mismatch!==-1){
-   observations.mismatch={index:mismatch,expected:expected[mismatch],actual:placed[mismatch]};
+   current.mismatch={index:mismatch,expected:expected[mismatch],actual:placed[mismatch]};
    // Failure-only evidence distinguishes an insufficient bitmap boundary
    // from internal glyph/decoration/shadow blending. Keep the full comparison.
    const channels=[0,0,0,0],maxDelta=[0,0,0,0];
@@ -619,24 +626,41 @@ try {
      for(let y=0;y<cropHeight;y++)values.push(...rgba.subarray(((cropY+y)*512+cropX)*4,((cropY+y)*512+cropX+cropWidth)*4));
      return values;
     };
-   observations.rasterDifference={pixels,channelCount:channels.reduce((sum,count)=>sum+count,0),channelOrder:'RGBA',channels,maxDelta,
+   current.rasterDifference={pixels,channelCount:channels.reduce((sum,count)=>sum+count,0),channelOrder:'RGBA',channels,maxDelta,
     bounds:{x:left,y:top,width:right-left+1,height:bottom-top+1},
     rasterBounds:{x:x0,y:y0,width:actual.width,height:actual.height},
     edgePixels,outsidePixels,expectedAlphaOutside,expectedAlphaAtEdge,actualAlphaAtEdge,
     first:{x:firstX,y:firstY,channel:mismatch%4},
     crop:{x:cropX,y:cropY,width:cropWidth,height:cropHeight,reference:crop(expected),actual:crop(placed)}};
   }
-  check(mismatch===-1,'Complete decorated raster '+JSON.stringify(observations.case));
+  check(mismatch===-1,'Complete decorated raster '+JSON.stringify({size,angle,style,shadow,bounds:current.bounds,baseline}));
   if(angle===0&&!shadow&&(style&1)){
    const oldBottom=Math.ceil(Math.max(size,baseline+metrics.actualBoundingBoxDescent)+1);
    for(let y=256+oldBottom;y<512;y++)for(let x=0;x<512;x++)if(expected[(y*512+x)*4+3])formerlyClipped++;
   }
-  cases++;
- }
+  current.passed=true;cases++;
+  }catch(error){
+   current.passed=false;current.error=String(error);current.stack=error?.stack;
+   // Preserve the original first-failure fields for comparison with older
+   // hosted runs. Each subsequent combination still gets an independent read.
+   if(!observations.case){
+    observations.case={size,angle,style,shadow,bounds:current.bounds,baseline:current.baseline};
+    observations.mismatch=current.mismatch;observations.rasterDifference=current.rasterDifference;
+   }
+  }
+};
+try {
+ for(const size of [24,96])for(const angle of [0,450,900,1800,2700])for(const style of [0,1,2,3])for(const shadow of [false,true])
+  inspect(size,angle,style,shadow);
 }finally{self.fonts.delete(face);backend.dispose();}
-postMessage({cases,formerlyClipped,rotationDifferences,shadowOriginDifferences,lineOriginDifferences,shadowReads});
+observations.cases=cases;observations.formerlyClipped=formerlyClipped;
+const failures=checks.filter(row=>!row.passed);
+if(failures.length)throw new Error(failures.length+' of '+checks.length+' decorated rasters failed. First '+failures[0].error);
+postMessage(observations);
 `, [...highAscentFont(await readFile('tests/fixtures/font/narrow.ttf'))])
   expect(result.cases).toBe(80)
+  expect(new Set(result.checks.map(row => [row.size, row.angle, row.style, row.shadow].join('/'))).size).toBe(80)
+  expect(result.checks.every(row => row.passed)).toBe(true)
   expect(result.shadowReads).toHaveLength(40)
   expect(result.formerlyClipped).toBeGreaterThan(0)
 })

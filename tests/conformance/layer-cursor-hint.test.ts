@@ -1,6 +1,7 @@
 import nodeTest from 'node:test'
 import assert from 'node:assert/strict'
 import { headless } from '../helpers/headless.ts'
+import { WatchClock } from '../helpers/watch-clock.ts'
 import type { InputView } from '../../src/engine/ports/input.ts'
 
 const test = (name: string, run: () => Promise<void>) => nodeTest(name, { timeout: 60000 }, run)
@@ -22,7 +23,9 @@ other.fillRect(0,0,30,30,0xffffffff);other.cursor=crIBeam;other.hint="other";
 // Expected notification points come from fixed KRKR2 LayerIntf/LayerManager,
 // not from a live traversal of the Web tree at assertion time.
 async function fixture(binary: boolean, body = '') {
-  const f = await headless({ 'startup.tjs': '', 'cursor-hint.tjs': scene + body })
+  const clock = new WatchClock()
+  const f = await headless({ 'startup.tjs': '', 'cursor-hint.tjs': scene + body },
+    { now: clock.now, schedule: clock.schedule })
   try {
     await f.session.start()
     if (binary) {
@@ -32,7 +35,7 @@ async function fixture(binary: boolean, body = '') {
     await f.session.idle()
     const windowId = Number(await f.session.evaluate('win.__windowId'))
     return {
-      ...f, windowId,
+      ...f, windowId, clock,
       async run(name: string) {
         const result = await f.session.evaluate(`${name}()`)
         await f.session.idle()
@@ -261,13 +264,15 @@ function childChange(){child.cursor=crHandPoint;child.hint="captured";}
 
   test(`${mode}: zoom and forced rechecks preserve the last primary sample until another mouse move`, async () => {
     const f = await fixture(binary, String.raw`
-function zoom(){win.setZoom(4,1);parent.cursor=crHandPoint;parent.hint="zoom-parent";root.name="force-recheck";}
+function zoom(){win.setZoom(4,1);parent.cursor=crHandPoint;parent.hint="zoom-parent";}
 function notify(){child.cursor=0;child.hint="still-child";}
 `)
     try {
       await f.move()
       assert.deepEqual(f.view(), { cursor: -3, hint: 'parent' })
       await f.run('zoom')
+      f.clock.at(1050)
+      await f.session.idle()
       assert.deepEqual(f.view(), { cursor: -3, hint: 'parent' })
       await f.run('notify')
       assert.deepEqual(f.view(), { cursor: -21, hint: 'still-child' })

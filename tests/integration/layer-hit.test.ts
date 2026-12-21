@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import type { HostHandler } from '../../src/engine/script/runtime.ts'
 import { headless, loadHeadlessRuntime } from '../helpers/headless.ts'
+import { WatchClock } from '../helpers/watch-clock.ts'
 import { choiceMenuSource, layerHitCases, layerHitSource } from '../helpers/layer-hit.ts'
 
 const variant = process.env.KRKR_TEXT_VARIANT ?? 'asyncify'
@@ -15,7 +16,8 @@ var root=new Layer(win,null);win.add(root);root.setSize(160,80);
 ` + layerHitSource + choiceMenuSource
 
 for (const binary of [false, true]) for (const direct of [false, true])
-  test(`${variant}/${binary ? 'bytecode' : 'source'}/${direct ? 'direct' : 'ordinary'}: menu edits keep hover until the next pointer event`, { timeout: 60000 }, async t => {
+  test(`${variant}/${binary ? 'bytecode' : 'source'}/${direct ? 'direct' : 'ordinary'}: menu edits defer hover until the next pointer event or slow check`, { timeout: 60000 }, async t => {
+    const clock = new WatchClock()
     let lookups = 0, slow = 0
     const stored = new Set<string>(), ordinary = new Set<string>()
     const { session } = await headless({
@@ -24,6 +26,7 @@ for (const binary of [false, true]) for (const direct of [false, true])
         ? 'Scripts.compileStorage("choice.tjs","savedata/choice.cjs",false,true,false);Scripts.execStorage("savedata/choice.cjs");'
         : 'Scripts.execStorage("choice.tjs");',
     }, {
+      now: clock.now, schedule: clock.schedule,
       createRuntime(handler, control, options) {
         const observe: HostHandler = (operation, args, context) => {
           if (operation === 'Layer.identity') slow++
@@ -63,6 +66,11 @@ for (const binary of [false, true]) for (const direct of [false, true])
       await move(41)
       assert.equal(await read('menuMoves.join(",")'), '-card,+base')
       assert.equal(await read('menuReveal()'), 'card|base')
+      assert.equal(await read('menuMoves.count'), '0')
+      clock.at(1050)
+      await session.idle()
+      // The last position was (41,30), one pixel beside the revealed
+      // province point. A real move to (40,30) will enter the card below.
       assert.equal(await read('menuMoves.count'), '0')
       await click(40)
       await click(85)

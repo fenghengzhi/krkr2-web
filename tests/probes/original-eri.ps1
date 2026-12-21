@@ -1,4 +1,4 @@
-param([ValidateSet('eri', 'midi', 'kag', 'returned-objects', 'sli', 'kag-intro', 'transition', 'transition-alpha', 'decimal', 'integer', 'window-input', 'mouse-click', 'mouse-wheel', 'player-saves', 'disc-volume', 'disc-boot', 'game-registry')][string]$Project = 'eri')
+param([ValidateSet('eri', 'midi', 'kag', 'returned-objects', 'sli', 'kag-intro', 'transition', 'transition-alpha', 'decimal', 'integer', 'window-input', 'mouse-click', 'mouse-wheel', 'stationary-pointer', 'player-saves', 'disc-volume', 'disc-boot', 'game-registry')][string]$Project = 'eri')
 $ErrorActionPreference = 'Stop'
 if ($env:GITHUB_ACTIONS -cne 'true' -or $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:RUNNER_OS -cne 'Windows') {
   throw 'The original SDK reference requires a GitHub-hosted Windows runner.'

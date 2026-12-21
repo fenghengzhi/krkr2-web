@@ -11,8 +11,14 @@ function rectangle(layer){return [layer.left,layer.top,layer.width,layer.height]
 function rejectedBounds(){var failed=0;try{child.setPos(70,30,-1,16);}catch(error){failed++;}return failed+"|"+rectangle(child);}
 function fourBounds(){child.setPos(70,30,30,16);return rectangle(child);}
 function fivePosition(){child.setPos(20,60,2,3,"extra");return rectangle(child);}
-var armed=false,reentered=false,callbacks=[];
-child.onMouseLeave=function(){if(armed){callbacks.add("leave:"+rectangle(this));Debug.message("set-pos-leave:"+rectangle(this));}};
+var armed=false,reentered=false,callbacks=[],windowMoves=0;
+win.onMouseMove=function(){if(armed)global.windowMoves++;};
+child.onMouseLeave=function(){
+ if(!armed)return;
+ callbacks.add("leave:"+rectangle(this));
+ if(callbacks.count==1)Debug.message("set-pos-stationary:"+windowMoves+"|"+callbacks[0]);
+ Debug.message("set-pos-leave:"+rectangle(this));
+};
 child.onMouseMove=function(x,y,shift){
  if(!armed)return;
  callbacks.add(rectangle(this));Debug.message("set-pos-move:"+rectangle(this));
@@ -68,7 +74,7 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true]) 
     await finish(info, page, game.stop, failures)
   })
 
-  test(`${variant}: keyboard setPos has no intermediate hover and real mouse callback can reenter complete bounds`, async ({ page }, info) => {
+  test(`${variant}: keyboard setPos defers leave until the stationary check and a real move can reenter complete bounds`, async ({ page }, info) => {
     test.setTimeout(90000)
     const game = await launchWindowAttention(page, backend, binary, source), surface = game.surface('Layer setPos'),
       canvas = surface.locator('canvas[data-window-id]'), failures: unknown[] = []
@@ -78,15 +84,18 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true]) 
       await expect(surface.locator('.game-text-input')).toBeFocused()
       await page.keyboard.press('KeyM')
       await expect(page.getByText('set-pos-return:0|80,40,30,20', { exact: true })).toBeVisible()
-      await expect(page.locator('#logs')).not.toContainText('set-pos-leave:')
+      // Keep the pointer still. The watch must discover the exposed root
+      // without sending a synthetic Window move or entering during setPos.
+      await expect(page.getByText('set-pos-leave:80,40,30,20', { exact: true })).toBeVisible()
       await expect(page.locator('#logs')).not.toContainText('set-pos-move:')
+      await expect(page.getByText('set-pos-stationary:0|leave:80,40,30,20', { exact: true })).toBeVisible()
       const moved = (await canvas.boundingBox())!
       await page.mouse.move(moved.x + moved.width * 85 / 160, moved.y + moved.height * 45 / 100)
       await expect(page.getByText('set-pos-move:80,40,30,20', { exact: true })).toBeVisible()
       await expect(page.getByText('set-pos-reentered:100,65,12,10', { exact: true })).toBeVisible()
       await page.mouse.move(moved.x + moved.width * 130 / 160, moved.y + moved.height * 90 / 100)
       await expect(page.getByText('set-pos-leave:100,65,12,10', { exact: true })).toBeVisible()
-      await evaluate(page, 'callbacks.join("|")', '80,40,30,20|100,65,12,10|leave:100,65,12,10')
+      await evaluate(page, 'callbacks.join("|")', 'leave:80,40,30,20|80,40,30,20|100,65,12,10|leave:100,65,12,10')
     } catch (error) { failures.push(error) }
     await finish(info, page, game.stop, failures)
   })

@@ -1,21 +1,29 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { SystemMaintenance } from '../../src/engine/system/maintenance.ts'
+import { WatchClock as Clock } from '../helpers/watch-clock.ts'
 
-class Clock {
-  value = 0
-  tasks = new Set<{ at: number; run(): void }>()
-  now = () => this.value
-  schedule = (run: () => void, delay: number) => {
-    const task = { at: this.value + delay, run }
-    this.tasks.add(task)
-    return () => { this.tasks.delete(task) }
-  }
-  at(value: number) {
-    this.value = value
-    for (const task of [...this.tasks]) if (task.at <= value && this.tasks.delete(task)) task.run()
-  }
-}
+test('window beats continue during continuous rendering and can stop the watch before compaction', () => {
+  const clock = new Clock(), ticks: number[] = []
+  let continuous = true
+  const maintenance = new SystemMaintenance(clock, () => continuous, () => assert.fail('Closed watch compacted'), tick => {
+    ticks.push(tick)
+    if (!continuous) maintenance.close()
+  })
+  clock.at(49)
+  assert.deepEqual(ticks, [])
+  clock.at(50)
+  clock.at(1050.9)
+  clock.at(0x100000010)
+  maintenance.setPaused(true)
+  clock.at(0x100002000)
+  maintenance.setPaused(false)
+  continuous = false
+  clock.at(0x100002032)
+  assert.deepEqual(ticks, [50, 1050, 16, 0x2032])
+  assert.equal(clock.tasks.size, 0)
+})
+
 test('native idle maintenance uses a strict four-second WatchTimer interval, not input inactivity', () => {
   const clock = new Clock(), levels: number[] = []
   let continuous = false

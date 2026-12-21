@@ -11,6 +11,7 @@ export class SystemMaintenance {
     private readonly clock: EventClock,
     private readonly continuous: () => boolean,
     private readonly compact: (level: 5) => void,
+    private readonly tickWindows?: (tick: number) => void,
   ) { this.arm() }
   private arm(): void {
     if (this.closed || this.paused) return
@@ -19,6 +20,9 @@ export class SystemMaintenance {
       if (epoch !== this.epoch || this.closed || this.paused) return
       this.cancel = undefined
       const tick = Math.trunc(this.clock.now()) >>> 0
+      // WindowForm.TickBeat runs even while continuous handlers are active.
+      this.tickWindows?.(tick)
+      if (epoch !== this.epoch || this.closed || this.paused) return
       if (!this.continuous() && ((tick - this.lastCompacted) >>> 0) > 4000) {
         this.lastCompacted = tick
         this.compact(5)

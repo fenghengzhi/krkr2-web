@@ -62,6 +62,7 @@ export class InputController {
   // Native manager notifications hit-test the last delivered primary integer
   // sample, independently of later Window transforms or physical observations.
   private lastMousePrimary = { x: -1, y: -1 }
+  private lastInputCheck = 0
   /** Layer-only release/rechecks do not establish a Window move callback. */
   private lastWindowMouseMove?: DevicePoint
   private currentCursor = 0
@@ -369,8 +370,8 @@ export class InputController {
       this.enabledBefore = new Map()
       this.rawEnabledBefore = new Map()
       this.enabledTraversal = false
-      // Input.change also wraps position/image mutations. Only native enabled
-      // or modal work should dirty all caches through this recursive traversal.
+      // Only native enabled or modal work should dirty all caches through
+      // this recursive traversal.
       if (
         traverse ||
         this.order().some(
@@ -402,7 +403,6 @@ export class InputController {
         yield* this.own(`modal:${id}`, id, this.manager(id))
         this.modal.push(id)
       }
-      yield* this.recheckPointer()
     } finally {
       yield* this.notifyEnabled()
     }
@@ -424,7 +424,6 @@ export class InputController {
           const index = this.modal.indexOf(item)
           if (index >= 0) this.modal.splice(index, 1)
         }
-      yield* this.recheckPointer()
     } finally {
       yield* this.notifyEnabled()
     }
@@ -492,7 +491,6 @@ export class InputController {
       // Touch contacts retain their separate per-contact cancellation policy.
       for (const [id, layer] of this.touchCapture)
         if (!this.visible(layer) || !this.enabled(layer)) this.release(id)
-      yield* this.recheckPointer()
     } finally {
       yield* this.notifyEnabled()
     }
@@ -512,9 +510,9 @@ export class InputController {
   /** Run manager cleanup while the old ancestry is still available. Explicit
    * native invalidation differs from ordinary Part: non-primary SeverChild
    * blurs the tree but does not release mouse capture in the KRKR2 source. */
-  *detach(id: number, action: () => void, nativeInvalidation = false): InputOperation {
+  *detach(id: number, action?: () => void, nativeInvalidation = false): InputOperation {
     if (!this.layers.has(id)) {
-      action()
+      action?.()
       return undefined
     }
     const primary = this.layers.get(id).primary,
@@ -538,7 +536,7 @@ export class InputController {
       }
       for (const [touch, layer] of this.touchCapture)
         if (this.layers.contains(id, layer)) this.release(touch)
-      action()
+      action?.()
     } finally {
       this.detaching.delete(id)
     }
@@ -747,14 +745,23 @@ export class InputController {
     }
     return undefined
   }
-  private *recheckPointer(): InputOperation {
-    // A property change must not re-enter a just-blurred captured layer.
-    // The next actual move or last-button Up performs the manager recheck.
-    if (!this.capture && !this.mouseDepth && !this.hitDepth)
-      // A native ForceMouseRecheck reuses LastMouseMove primary coordinates.
-      // Both hit testing and notifications retain that sample after a later
-      // Window transform. Native rechecks also use zero modifier flags.
-      yield* this.mouseMove(this.lastMousePrimary, 0)
+  /** WindowForm.TickBeat uses a separate DWORD timestamp per form. A slow
+   * game gets one check, never a burst to catch up on missed intervals. */
+  pointerCheckDue(tick: number): boolean {
+    if (((tick - this.lastInputCheck) >>> 0) <= 1000) return false
+    this.lastInputCheck = tick
+    return this.canCheckPointer()
+  }
+  private canCheckPointer(): boolean {
+    return !this.mouseDepth && !this.hitDepth && !this.notifyingHintOrCursor &&
+      (!!this.capture || (this.lastMousePrimary.x >= 0 && this.lastMousePrimary.y >= 0))
+  }
+  *recheckPointer(): InputOperation {
+    // Re-read the last delivered primary point when the check reaches the
+    // input queue. A later move, leave or capture can precede it. This is
+    // LayerManager.PrimaryMouseMove only, with no new physical key sample.
+    if (this.canCheckPointer() && this.window().visible && this.drawDeviceEnabled())
+      yield* this.mouseMove(this.lastMousePrimary, 0, false)
     return undefined
   }
   *defaultKey(id: number, kind: string, key: string | number, shift = 0): InputOperation {
@@ -804,6 +811,7 @@ export class InputController {
     this.hover = 0
     this.releaseOwners('hover')
     this.point = { x: -1, y: -1 }
+    this.lastMousePrimary = { x: -1, y: -1 }
     this.lastWindowMouseMove = undefined
     this.hitChoice.clear()
   }
@@ -845,6 +853,8 @@ export class InputController {
     }
     if (packet.type === 'cancel' || packet.type === 'deactivate') {
       this.release()
+      this.lastMousePrimary = { x: -1, y: -1 }
+      this.lastWindowMouseMove = undefined
       for (const id of this.touchCapture.keys()) this.releaseOwners(`touch:${id}`)
       this.touchCapture.clear()
       yield* this.leaveHover()

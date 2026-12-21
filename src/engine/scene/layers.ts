@@ -99,7 +99,7 @@ export class LayerTree {
       if (item.id === root) return true
     return false
   }
-  exchange(first: number, second: number, withChildren: boolean): void {
+  validateExchange(first: number, second: number, withChildren: boolean): void {
     if (first === second) return
     const a = this.get(first),
       b = this.get(second)
@@ -115,6 +115,11 @@ export class LayerTree {
         (!withChildren && (a.children.length !== 0 || b.children.length !== 0)))
     )
       throw new Error('Cannot exchange Layers across primary managers')
+  }
+  exchange(first: number, second: number, withChildren: boolean): void {
+    if (first === second) return
+    this.validateExchange(first, second, withChildren)
+    const a = this.get(first), b = this.get(second)
     const mode = (parent: number) => !parent || this.get(parent).absoluteOrderMode,
       original = (layer: LayerState) => ({ parent: layer.parent, primary: layer.primary,
         absoluteMode: mode(layer.parent), index: Number(this.property(layer.id, 'absolute')) }),

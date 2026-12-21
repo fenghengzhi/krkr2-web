@@ -1442,6 +1442,7 @@ jobs:
             tests/integration/kag-notifications.test.ts tests/integration/layer-pixel-read.test.ts \
             tests/integration/layer-hit.test.ts tests/integration/layer-input-booleans.test.ts \
             tests/integration/layer-controls.test.ts tests/integration/layer-redraw.test.ts \
+            tests/conformance/system-maintenance.test.ts tests/conformance/layer-cursor-hint.test.ts \
             tests/integration/layer-province.test.ts tests/integration/layer-text-contract.test.ts \
             tests/integration/kag-text-units.test.ts tests/integration/kag.test.ts \
             tests/integration/kag-entity-cursor.test.ts tests/integration/layer-transfers.test.ts | tee out/ci/game-text-units.tap
@@ -1458,6 +1459,7 @@ jobs:
             tests/integration/kag-notifications.test.ts tests/integration/layer-pixel-read.test.ts \
             tests/integration/layer-hit.test.ts \
             tests/integration/layer-controls.test.ts \
+            tests/conformance/mouse-event-order.test.ts \
             tests/integration/layer-province.test.ts tests/integration/layer-text-contract.test.ts \
             tests/integration/kag-text-units.test.ts tests/integration/kag-return-lifetime.test.ts \
             tests/integration/layer-transfers.test.ts tests/integration/video-arguments.test.ts | tee out/ci/game-text-units-jspi.tap
@@ -2744,6 +2746,16 @@ jobs:
       - name: Compare original wheel coordinates to the observed screen point
         if: ${{ !cancelled() && steps.prepare_mouse_wheel.outcome == 'success' }}
         run: node --import tsx tests/probes/mouse-wheel-sdk.ts compare
+      - name: Prepare a menu that changes under a parked cursor
+        if: ${{ !cancelled() && matrix.corpus == 'authored' && steps.install_eri_reference.outcome == 'success' }}
+        id: prepare_stationary_pointer
+        run: node --import tsx tests/probes/stationary-pointer-sdk.ts prepare
+      - name: Observe the original slow check after layout and a hit-test change
+        if: ${{ !cancelled() && steps.prepare_stationary_pointer.outcome == 'success' }}
+        run: ./tests/probes/original-eri.ps1 -Project stationary-pointer
+      - name: Compare original pointer samples and choice callbacks
+        if: ${{ !cancelled() && steps.prepare_stationary_pointer.outcome == 'success' }}
+        run: node --import tsx tests/probes/stationary-pointer-sdk.ts compare
       - name: Prepare safe original transition option controls
         if: ${{ !cancelled() && matrix.corpus == 'authored' && steps.install_eri_reference.outcome == 'success' }}
         id: prepare_transition

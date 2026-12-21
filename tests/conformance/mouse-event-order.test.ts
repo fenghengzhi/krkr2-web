@@ -1,9 +1,14 @@
 import nodeTest from 'node:test'
 import assert from 'node:assert/strict'
-import { headless } from '../helpers/headless.ts'
+import { headless, loadHeadlessRuntime } from '../helpers/headless.ts'
+import { WatchClock } from '../helpers/watch-clock.ts'
+import { stationaryEvents, stationarySource } from '../helpers/stationary-pointer.ts'
 import type { InputView } from '../../src/engine/ports/input.ts'
 
 const test = (name: string, run: () => Promise<void>) => nodeTest(name, { timeout: 60000 }, run)
+const variant = process.env.KRKR_TEXT_VARIANT ?? 'asyncify'
+if (variant !== 'asyncify' && variant !== 'jspi') throw new Error('Unknown mouse runtime')
+const createRuntime = await loadHeadlessRuntime(variant)
 const scene = String.raw`
 System.exitOnWindowClose=false;
 var trace=[],caught=[];
@@ -33,7 +38,9 @@ function errors(){return caught.join("|");}
 `
 
 async function fixture(binary: boolean, body = '') {
-  const f = await headless({ 'startup.tjs': '', 'mouse-order.tjs': scene + body })
+  const clock = new WatchClock()
+  const f = await headless({ 'startup.tjs': '', 'mouse-order.tjs': scene + body },
+    { now: clock.now, schedule: clock.schedule, createRuntime })
   try {
     await f.session.start()
     if (binary) {
@@ -44,7 +51,11 @@ async function fixture(binary: boolean, body = '') {
     await f.session.idle()
     await f.session.evaluate('reset()')
     return {
-      ...f, windowId,
+      ...f, windowId, clock,
+      async beat(time: number) {
+        clock.at(time)
+        await f.session.idle()
+      },
       run: (name: string) => f.session.evaluate(`${name}()`),
       async mouse(type: 'move' | 'down' | 'up', x: number, y: number, shift = type === 'down' ? 8 : 0) {
         await f.session.input({ type, x, y, shift, windowId, button: 0, clicks: 0 })
@@ -64,6 +75,7 @@ async function fixture(binary: boolean, body = '') {
       },
       async stop() {
         await f.session.stop()
+        assert.equal(clock.tasks.size, 0)
         assert.equal(f.session.snapshot().handles, 0)
         assert.equal(f.session.snapshot().bitmapBytes, 0)
         assert(Object.values(f.session.inspectOwnership()).every((value) => value === 0))
@@ -78,6 +90,148 @@ async function fixture(binary: boolean, body = '') {
 
 for (const binary of [false, true]) {
   const mode = binary ? 'bytecode' : 'source'
+
+  test(`${mode}: the original two-choice project switches by layout and then by script while the pointer stays still`, async () => {
+    const clock = new WatchClock()
+    const { session } = await headless({
+      'stationary.tjs': stationarySource,
+      'startup.tjs': binary
+        ? 'Scripts.compileStorage("stationary.tjs","savedata/parked.cjs",false,true,false);Scripts.execStorage("savedata/parked.cjs");'
+        : 'Scripts.execStorage("stationary.tjs");',
+    }, { now: clock.now, schedule: clock.schedule, createRuntime })
+    try {
+      await session.start()
+      const windowId = Number(await session.evaluate('parkedWindow.__windowId'))
+      await session.input({ type: 'move', windowId, x: 40, y: 30, shift: 0, button: 0, clicks: 0 })
+      assert.equal(await session.evaluate('parkedCurrent+"|"+int(parkedApproach)'), 'base|1')
+      const check = async (count: number) => {
+        assert.equal(await session.evaluate('parkedRows.join("|")'), stationaryEvents.slice(0, count).join('|'))
+      }
+      await session.evaluate('parkedCover()')
+      await check(2)
+      clock.at(1050)
+      await session.idle()
+      await check(4)
+      assert.equal(await session.evaluate('parkedCurrent'), 'card')
+      await session.evaluate('parkedUncover()')
+      await check(6)
+      clock.at(2100)
+      await session.idle()
+      await check(8)
+      assert.equal(await session.evaluate('parkedCurrent'), 'base')
+      assert.equal(await session.evaluate('parkedTicks.join(",")'), '0,0,1050,1050,1050,1050,2100,2100')
+    } finally {
+      await session.stop()
+      assert.equal(clock.tasks.size, 0)
+      assert.equal(session.snapshot().handles, 0)
+      assert(Object.values(session.inspectOwnership()).every(value => value === 0))
+    }
+  })
+
+  test(`${mode}: a stationary mouse sees the completed menu on the next slow Window beat`, async () => {
+    const f = await fixture(binary, String.raw`
+function layout(){
+ a.top=40;a.left=100;b.left=0;b.top=1;b.top=0;
+ b.width=32;b.height=30;b.imageWidth=48;b.imageHeight=48;b.imageLeft=-1;b.imageTop=-2;
+ b.opacity=200;b.cached=true;b.callOnPaint=false;b.focusable=true;
+ win.setZoom(2,1);
+ return events();
+}
+`)
+    try {
+      await f.mouse('move', 15, 5, 2)
+      await f.run('reset')
+      assert.equal(await f.run('layout'), '')
+      // A physical observation is newer, but was never a delivered movement.
+      f.session.pointerState(150, 60, f.windowId, 1)
+      await f.beat(1000)
+      assert.deepEqual(await f.trace(true), [])
+      assert.deepEqual(f.view(), { cursor: -3, hint: 'A' })
+      await f.beat(1050)
+      assert.deepEqual(await f.trace(true), [
+        'b:hit:15,5', 'a:leave', 'b:hit:15,5', 'b:enter', 'b:hit:15,5',
+      ])
+      assert.deepEqual(f.view(), { cursor: -4, hint: 'B' })
+      await f.run('reset')
+      await f.beat(2050)
+      assert.deepEqual(await f.trace(true), [])
+      // Multiple due beats cannot stack callbacks while the VM is busy.
+      f.clock.at(2100)
+      f.clock.at(3150)
+      await f.session.idle()
+      assert.deepEqual(await f.trace(true), ['b:hit:15,5'])
+      await f.run('reset')
+      await f.mouse('move', 15, 5)
+      assert.deepEqual(await f.trace(), ['window:move:15,5:0', 'b:move:7,2:0'])
+    } finally { await f.stop() }
+  })
+
+  test(`${mode}: hover follows a scripted hit decision without a new move or a geometry edit`, async () => {
+    const f = await fixture(binary, String.raw`
+b.left=0;
+var pass=false;
+b.onHitTest=function(x,y,hit){
+ trace.add("b:test");(global.Layer.onHitTest incontextof this)(x,y,!global.pass);
+};
+function toggle(){pass=!pass;}
+function hold(){System.eventDisabled=true;}
+function resumeEvents(){System.eventDisabled=false;}
+`)
+    try {
+      await f.mouse('move', 8, 5)
+      await f.run('reset')
+      await f.run('toggle')
+      await f.run('hold')
+      await f.beat(1050)
+      await f.run('resumeEvents')
+      assert.deepEqual(await f.trace(true), [])
+      await f.beat(2100)
+      assert.deepEqual(await f.trace(true), [
+        'b:test', 'a:hit:8,5', 'b:leave', 'b:test', 'a:hit:8,5', 'a:enter', 'b:test', 'a:hit:8,5',
+      ])
+      await f.run('reset')
+      await f.run('toggle')
+      await f.beat(3150)
+      assert.deepEqual(await f.trace(true), ['b:test', 'a:leave', 'b:test', 'b:enter', 'b:test'])
+    } finally { await f.stop() }
+  })
+
+  test(`${mode}: a capture controls the slow check until release and the check never calls Window.onMouseMove`, async () => {
+    const f = await fixture(binary, 'function release(){b.releaseCapture();}')
+    try {
+      await f.mouse('move', 6, 7)
+      await f.mouse('down', 105, 5)
+      await f.run('reset')
+      await f.beat(1050)
+      assert.deepEqual(await f.trace(true), ['a:leave', 'b:enter'])
+      await f.run('release')
+      await f.run('reset')
+      await f.beat(2100)
+      assert.deepEqual(await f.trace(true), [
+        'a:hit:6,7', 'b:leave', 'a:hit:6,7', 'a:enter', 'a:hit:6,7',
+      ])
+    } finally { await f.stop() }
+  })
+
+  for (const reason of ['leave', 'cancel', 'pause'] as const)
+    test(`${mode}: a retired mouse sample cannot re-enter the menu on a later watch beat after ${reason}`, async () => {
+      const f = await fixture(binary)
+      try {
+        await f.mouse('move', 5, 5)
+        if (reason === 'pause') {
+          f.clock.at(1050)
+          f.session.pause()
+          f.session.resume()
+        } else await f.session.input({ type: reason, windowId: f.windowId })
+        await f.session.idle()
+        await f.run('reset')
+        await f.beat(2100)
+        await f.beat(3150)
+        assert.deepEqual(await f.trace(true), [])
+        await f.mouse('move', 5, 5)
+        assert.deepEqual(await f.trace(), ['window:move:5,5:0', 'a:enter', 'a:move:5,5:0'])
+      } finally { await f.stop() }
+    })
 
   test(`${mode}: entering the Window precedes its next move without inventing Layer hover`, async () => {
     const f = await fixture(binary)
@@ -201,18 +355,60 @@ a.onMouseUp=function(x,y,button,shift){trace.add("a:up:"+x+","+y);win.setZoom(4,
       } finally { await f.stop() }
     })
 
+  test(`${mode}: hiding the hovered choice leaves immediately and reveals the underlying choice at the next slow check`, async () => {
+    const f = await fixture(binary, String.raw`
+b.left=0;
+function hideChoice(){b.visible=false;}
+function showChoice(){b.visible=true;}
+`)
+    try {
+      await f.mouse('move', 5, 5)
+      await f.run('reset')
+      await f.run('hideChoice')
+      assert.deepEqual(await f.trace(true), ['b:leave'])
+      await f.beat(1050)
+      assert.deepEqual(await f.trace(), ['b:leave', 'a:enter'])
+      await f.run('reset')
+      await f.run('showChoice')
+      assert.deepEqual(await f.trace(true), [])
+      await f.beat(2100)
+      assert.deepEqual(await f.trace(), ['a:leave', 'b:enter'])
+    } finally { await f.stop() }
+  })
+
+  test(`${mode}: a departing choice can invalidate the incoming transition Layer without a stale completion`, async () => {
+    const f = await fixture(binary, String.raw`
+a.onMouseLeave=function(){global.trace.add("leave:"+this.left);invalidate global.b;};
+a.onTransitionCompleted=function(dest,src){global.trace.add("stale completion");};
+function swapChoices(){a.beginTransition("crossfade",true,b,%[selfupdate:true,time:1000]);a.stopTransition();}
+`)
+    try {
+      await f.mouse('move', 5, 5)
+      await f.run('reset')
+      await f.run('swapChoices')
+      assert.deepEqual(await f.trace(true), ['leave:0'])
+      assert.equal(await f.session.evaluate('int(!isvalid b && a.left==0 && a.parent===root)'), '1')
+      await f.beat(1050)
+      assert.deepEqual(await f.trace(), ['leave:0', 'a:enter'])
+      assert.equal(await f.run('errors'), '')
+    } finally { await f.stop() }
+  })
+
   test(`${mode}: exchanging two visible panels parts both trees and releases their old captured control`, async () => {
     const f = await fixture(binary, String.raw`
+a.onMouseLeave=function(){trace.add("a:leave:"+this.left);};
 function swapChoices(){a.beginTransition("crossfade",true,b,%[selfupdate:true,time:1000]);a.stopTransition();}
 `)
     try {
       await f.mouse('move', 5, 5)
       await f.mouse('down', 5, 5)
+      await f.run('reset')
       await f.run('swapChoices')
+      assert.deepEqual(await f.trace(true), ['a:leave:0'])
       assert.equal(await f.session.evaluate('int(a.visible && b.visible && root.getLayerAt(5,5)===b)'), '1')
       await f.run('reset')
       await f.mouse('up', 5, 5)
-      assert.deepEqual(await f.trace(), ['window:up:5,5:0', 'b:up:5,5:0'])
+      assert.deepEqual(await f.trace(), ['window:up:5,5:0', 'b:up:5,5:0', 'b:enter'])
       assert.equal(await f.run('errors'), '')
     } finally { await f.stop() }
   })

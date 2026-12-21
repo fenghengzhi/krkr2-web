@@ -6,6 +6,8 @@
 
 当前已跑通真实 TJS 脚本、异步资源读取、XP3/ZIP、图层/像素、浏览器文字、KAGParser、输入/焦点/模态、计时调度、菜单、Wave/MIDI 声音和 MP4 视频。图形部分包含 26 种像素运算、子树透明度、三种内置转场、截图/缩放/仿射、BMP/PNG/TLG 存档与图像缓存；原有 KAG 已跑通对话/选择、历史记录、转场、缩略图保存和刷新读档。**完整图形与系统 API、流式媒体、旧视频编码及商业游戏兼容仍未完成。** 详细行为与限制见 [当前兼容范围](docs/compatibility/current.md)。
 
+第 324 批让移动到静止鼠标下的菜单响应悬停，转场时先让指针离开原按钮。待托管验证。[324 菜单输入](docs/decisions/324-stationary-menu-input.md)
+
 第 323 批修正两个窗口的菜单图层共用脚本编号时的点击、焦点和重绘归属。待托管验证。[323 图层与录音](docs/decisions/323-layer-controls-and-audio-capture.md)
 
 第 322 批让对话图层保持各自的字体设置，并修正副歌恰好在音频块末尾循环时的播放位置。待托管验证。[322 字体与音乐](docs/decisions/322-dialogue-fonts-and-chorus-cursor.md)

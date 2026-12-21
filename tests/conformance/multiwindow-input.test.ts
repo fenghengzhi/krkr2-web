@@ -345,17 +345,42 @@ for (const interruptAt of ['ownership', 'search']) for (const child of [false, t
     else assert.equal(f.owners.has(`${f.a}:focus`), false)
   })
 
-test('a structural change finishes its action but cannot reacquire hover after Window removal', () => {
+test('stationary pointer checks are per Window and use unsigned tick subtraction', () => {
+  const f = fixture()
+  for (const windowId of [101, 202]) {
+    f.drain(f.service.packet({ type: 'move', windowId, x: 1, y: 1, shift: 2, button: 0, clicks: 0 }))
+  }
+  assert(!f.ca.pointerCheckDue(1000))
+  assert(f.ca.pointerCheckDue(1001))
+  assert(!f.ca.pointerCheckDue(2001))
+  assert(f.cb.pointerCheckDue(2001))
+  assert(!f.cb.pointerCheckDue(2002))
+  assert(f.ca.pointerCheckDue(0xfffffff0))
+  assert(!f.ca.pointerCheckDue(984))
+  assert(f.ca.pointerCheckDue(985))
+  const events = f.drain(f.service.start(f.ca.recheckPointer(), f.ca, { guard: 'packet' }))
+  assert.deepEqual(events.map(event => event.method), ['onHitTest'])
+  assert.equal(f.ca.shift, 2)
+  f.ca.resetTransient()
+  assert(!f.ca.pointerCheckDue(2100))
+  assert(f.cb.pointerCheckDue(3100))
+})
+
+test('a structural change defers entry and a suspended pointer check cannot reacquire hover after Window removal', () => {
   const f = fixture()
   // ForceMouseRecheck uses the last delivered primary sample, not an assigned
   // physical point. Establish it while the tree cannot yet receive hover.
   f.layers.get(f.a).visible = false
   f.drain(f.service.packet({ type: 'move', windowId: 101, x: 1, y: 1, shift: 0, button: 0, clicks: 0 }))
   let changed = 0
-  const operation = f.service.change(() => {
+  const change = f.service.change(() => {
     changed++
     f.layers.get(f.a).visible = true
   }, f.ca)
+  assert.deepEqual(f.drain(change), [])
+  assert.equal(f.ca.hover, 0)
+  assert(f.ca.pointerCheckDue(1050))
+  const operation = f.service.start(f.ca.recheckPointer(), f.ca, { guard: 'packet' })
   let reachedEnter = false
   for (let n = 0; n < 20; n++) {
     const step = f.next(operation)
