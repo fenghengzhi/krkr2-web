@@ -4,6 +4,8 @@ import { BrowserInputCoordinator, type BrowserInputCoordinatorOptions } from '..
 import type { BrowserDropTree } from '../../src/protocol/storage-drop.ts'
 import type { InputPacket, InputView, PhysicalPointerScreen } from '../../src/engine/ports/input.ts'
 import { WindowState } from '../../src/engine/scene/window.ts'
+import { initialWindowGeometry } from '../../src/engine/scene/window-geometry.ts'
+import { releaseEdges } from '../helpers/mouse-release-edges.ts'
 import type { BrowserGamepadSource } from '../../src/backends/input/gamepad-browser.ts'
 import { gamepadSource } from '../helpers/gamepad-source.ts'
 import type { MouseKeyClock } from '../../src/engine/input/mouse-key.ts'
@@ -250,6 +252,84 @@ for (const device of ['mouse', 'touch'] as const) test(`a ${device} release carr
     assert.deepEqual(errors, [])
   } finally { coordinator.close(); env.restore() }
 })
+
+for (const device of ['mouse', 'touch'] as const)
+  test(`${device} releases keep capture but only clicks inside the measured PaintBox survive`, async () => {
+    const env = dom(), canvas = env.canvas(), packets: InputPacket[] = [], errors: unknown[] = [],
+      coordinator = new BrowserInputCoordinator(async packet => { packets.push(packet) }, async () => {},
+        () => {}, error => { errors.push(error) }, { gamepad: false })
+    // Twice the client size on the page, with a caption and a left inset in
+    // the outer window. Input measurements must remain viewport-local.
+    canvas.clientWidth = 704; canvas.clientHeight = 424
+    const view = (left = 16, width = 320) => ({
+      ...new WindowState().view(), visible: true, layerLeft: left, layerTop: 16,
+      geometry: { ...initialWindowGeometry(362, 240),
+        viewport: { x: 5, y: 21, width: 352, height: 212 },
+        paintBox: { x: 5 + left, y: 37, width, height: 180 } },
+    })
+    const point = (phase: 'down' | 'move' | 'up', x: number, y: number, detail = 1) => {
+      const coords = { clientX: (x + 16) * 2, clientY: (y + 16) * 2 }
+      if (device === 'touch') {
+        env.dispatch(canvas, 'pointer' + phase, { ...coords, pointerType: 'touch', pointerId: 8,
+          width: 4, height: 2, isPrimary: true })
+      } else {
+        const event = Object.assign(new Event('mouse' + phase, { cancelable: true }),
+          { ...coords, detail, button: 0, buttons: phase === 'up' ? 0 : 1 })
+        Object.defineProperty(event, 'target', { value: canvas })
+        canvas.dispatchEvent(event)
+        env.page.dispatchEvent(event)
+      }
+    }
+    try {
+      coordinator.attach(101, 1, canvas as unknown as HTMLCanvasElement)
+      coordinator.setWindow(101, view()); coordinator.setInput(101, inputView())
+      canvas.focus(); await settle()
+      for (const { from, x, y, click } of releaseEdges) {
+        packets.length = 0
+        point('down', from, 30); point('move', x, y); point('up', x, y)
+        await settle()
+        const ups = packets.filter(p => p.type === 'up')
+        assert.equal(ups.length, 1)
+        const up = ups[0]!
+        assert(up.type === 'up')
+        assert.deepEqual(up.paintBoxPoint, { x, y })
+        assert.equal(up.clicks, Number(click))
+        assert.deepEqual(up.clickPaintBoxPoint, click ? { x: from, y: 30 } : undefined)
+        assert.equal(packets.filter(p => p.type === 'touchUp').length, device === 'touch' ? 1 : 0)
+      }
+      // Returning inside is valid. Releasing after the picture has moved
+      // uses its new bounds, even if another change follows immediately.
+      packets.length = 0
+      point('down', 40, 30, 3); point('move', 325, 8); point('up', 100, 60, 3)
+      point('down', 150, 30); coordinator.setWindow(101, view(170, 130))
+      point('up', 150, 30); coordinator.setWindow(101, view())
+      point('down', -1, 10); point('up', 20, 30)
+      point('down', 40, 30); point('up', -0.25, 50)
+      point('down', 40, 30); point('up', 319.75, 40)
+      await settle()
+      assert.deepEqual(packets.flatMap(p => p.type === 'up' ? [[p.clicks, p.clickPaintBoxPoint]] : []),
+        [[1, { x: 40, y: 30 }], [0, undefined], [0, undefined], [0, undefined], [1, { x: 40, y: 30 }]])
+      // A zoomed, horizontally scrolled control starts 120 pixels to
+      // the left of the viewport. Its last eight pixels are still beyond
+      // the visible canvas. Capture is tested against the full control.
+      const scrolled = view()
+      scrolled.geometry.actualZoom = { numer: 3, denom: 2 }
+      scrolled.geometry.paintBox = { x: 5 - 120, y: 21 + 24, width: 480, height: 180 }
+      scrolled.geometry.scroll = { x: 144, y: 0, maxX: 152, maxY: 0 }
+      coordinator.setWindow(101, scrolled)
+      packets.length = 0
+      point('down', 24, 30); point('up', 343, 30)
+      point('down', 24, 30); point('up', 344, 30)
+      point('down', 24, 30); point('up', 50, 7)
+      await settle()
+      assert.deepEqual(packets.flatMap(p => p.type === 'up' ? [[p.clicks, p.paintBoxPoint, p.clickPaintBoxPoint]] : []), [
+        [1, { x: 479, y: 22 }, { x: 160, y: 22 }],
+        [0, { x: 480, y: 22 }, undefined],
+        [0, { x: 186, y: -1 }, undefined],
+      ])
+      assert.deepEqual(errors, [])
+    } finally { coordinator.close(); env.restore() }
+  })
 
 test('one captured screen fact is copied to global observation, pointer RPC and packet with a move-only restore target', { timeout: 30000 }, async () => {
   const env = dom(), canvas = env.canvas(), packets: InputPacket[] = [],

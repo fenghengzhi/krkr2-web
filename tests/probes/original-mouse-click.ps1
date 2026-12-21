@@ -42,6 +42,17 @@ function Set-OwnedPoint([int]$x, [int]$y) {
   if (![OriginalMouseInput]::SetCursorPos($script:origin.X+$x,$script:origin.Y+$y)) { throw 'Could not position the owned game cursor.' }
   $journal.Add([ordered]@{ kind='point'; x=$x; y=$y })
 }
+function Set-ReleaseSamplePoint([int]$x, [int]$y) {
+  if ($x -lt -1 -or $x -gt 320 -or $y -lt -1 -or $y -gt 180) { throw 'Invalid release sample.' }
+  Set-OwnedPoint $x $y
+  $point = [OriginalMouseInput+Point]::new()
+  if (![OriginalMouseInput]::GetCursorPos([ref]$point)) { throw 'Could not observe the sample position.' }
+  [uint32]$sampleOwner = 0
+  [void][OriginalMouseInput]::GetWindowThreadProcessId([OriginalMouseInput]::WindowFromPoint($point),[ref]$sampleOwner)
+  if ($sampleOwner -ne $Process.Id -or $point.X -ne ($script:origin.X+$x) -or $point.Y -ne ($script:origin.Y+$y)) {
+    throw 'Release samples must remain inside the original player window.'
+  }
+}
 function Send-OwnedButton([bool]$down) {
   Assert-OwnedForeground
   $flags = if ($down) { [uint32]2 } else { [uint32]4 }
@@ -103,6 +114,17 @@ try {
   foreach ($pointX in 56,160,264,56) {
     Set-OwnedPoint $pointX 136
     Send-OwnedButton $true; Start-Sleep -Milliseconds 20; Send-OwnedButton $false
+    Start-Sleep -Milliseconds 30
+  }
+  # The measured origin belongs to the 320 by 180 PaintBox. A one-pixel
+  # excursion stays in the 16-pixel margin of the same player window.
+  $inputs = Get-Content -LiteralPath (Join-Path $Output 'inputs.json') -Raw | ConvertFrom-Json
+  foreach ($sample in $inputs.releaseEdges) {
+    Set-ReleaseSamplePoint $sample.from 30
+    Send-OwnedButton $true
+    Start-Sleep -Milliseconds 30
+    Set-ReleaseSamplePoint $sample.x $sample.y
+    Send-OwnedButton $false
     Start-Sleep -Milliseconds 30
   }
   $state.complete = $true

@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { captureChoices, captureChoiceEvents, captureChoiceSource } from '../helpers/mouse-choice-capture.ts'
+import { releaseEdgeControls, releaseEdges, releaseEdgeEvents } from '../helpers/mouse-release-edges.ts'
 
 assert.equal(process.env.GITHUB_ACTIONS, 'true')
 assert.equal(process.env.RUNNER_ENVIRONMENT, 'github-hosted')
@@ -17,26 +18,11 @@ function mouseRecord(role,kind,x,y,button=-1,shift=0){
  global.mouseRows.add([role,kind,x,y,button,shift].join("|"));global.mouseRows.save("native-events.txt");
 }
 System.exceptionHandler=function(e){global.mouseRows.add("fatal|"+e.message);global.mouseRows.save("native-events.txt");System.exit();return true;};
-var probeWindow=new Window();probeWindow.caption="KRKR original mouse input";probeWindow.setInnerSize(320,180);
-var probeRoot=new Layer(probeWindow,null);probeWindow.add(probeRoot);probeRoot.setSize(320,180);probeRoot.holdAlpha=false;
-probeRoot.fillRect(0,0,320,180,0xff102030);
-class MouseReferenceLayer extends Layer {
- function MouseReferenceLayer(label,x){super.Layer(global.probeWindow,global.probeRoot);name=label;
-  setSize(160,180);setPos(x,0);holdAlpha=false;fillRect(0,0,160,180,0xff306090);visible=true;}
- function onMouseDown(x,y,button,shift){global.mouseRecord(name,"down",x,y,button,shift);}
- function onMouseUp(x,y,button,shift){global.mouseRecord(name,"up",x,y,button,shift);}
- function onClick(x,y){global.mouseRecord(name,"click",x,y);}
- function onDoubleClick(x,y){global.mouseRecord(name,"double",x,y);}
-}
-var probeLeft=new MouseReferenceLayer("left",0),probeRight=new MouseReferenceLayer("right",160);
-probeWindow.add(probeLeft);probeWindow.add(probeRight);
+${releaseEdgeControls}
 ${captureChoiceSource}
 installStoryChoices(probeWindow,probeRoot);
-probeWindow.onMouseDown=function(x,y,button,shift){global.mouseRecord("window","down",x,y,button,shift);};
 probeWindow.onMouseUp=function(x,y,button,shift){global.mouseRecord("window","up",x,y,button,shift);
- if(++global.mouseUps==${4 + captureChoices.length})global.mouseFinish.enabled=true;};
-probeWindow.onClick=function(x,y){global.mouseRecord("window","click",x,y);};
-probeWindow.onDoubleClick=function(x,y){global.mouseRecord("window","double",x,y);};
+ if(++global.mouseUps==${4 + captureChoices.length + releaseEdges.length})global.mouseFinish.enabled=true;};
 var mouseFinish=new Timer(function(){global.mouseFinish.enabled=false;global.mouseRows.add("done");
  global.mouseRows.save("native-events.txt");System.exit();},"");mouseFinish.enabled=false;mouseFinish.interval=100;
 var mouseReady=new Timer(function(){global.mouseReady.enabled=false;global.probeWindow.bringToFront();
@@ -52,6 +38,7 @@ if (process.argv[2] === 'prepare') {
     cases: [{ first: [40, 30], second: [40, 30], release: [240, 90] },
       { first: [40, 30], second: [41, 31], release: [240, 90] }],
     choices: captureChoices.map(({ x, choice }) => ({ choice, point: [x, 136] })),
+    releaseEdges,
     scope: 'Owned original SDK Window, controlled normal User32 input. Record VCL event order and both down positions; no plugin or script-posted mouse event.' })
 } else {
   assert.equal(process.argv[2], 'compare')
@@ -65,11 +52,13 @@ if (process.argv[2] === 'prepare') {
       const [role, kind, x, y, button, shift] = line.split('|')
       return { role, kind, x: Number(x), y: Number(y), button: Number(button), shift: Number(shift), raw: line }
     }),
-    // Preserve all 24 rows from the two double-click sequences and compare
-    // the four new single-click sequences independently and in full.
+    // Preserve the previous double-click and capture comparisons intact.
     events = allEvents.slice(0, 24), windows = events.filter(event => event.role === 'window'),
-    choiceEvents = allEvents.slice(24).map(event => event.raw),
     expectedChoices = captureChoices.flatMap(captureChoiceEvents),
+    choiceEvents = allEvents.slice(24, 24 + expectedChoices.length).map(event => event.raw),
+    edgeEvents = allEvents.slice(24 + expectedChoices.length).map(event => event.raw),
+    expectedEdges = releaseEdges.flatMap(releaseEdgeEvents),
+    edgeStart = 14 + 3 * captureChoices.length,
     downs = windows.filter(event => event.kind === 'down'), ups = windows.filter(event => event.kind === 'up'),
     doubles = windows.filter(event => event.kind === 'double'), layerDoubles = events.filter(event => event.role !== 'window' && event.kind === 'double'),
     points = (items: typeof events) => items.map(event => [event.x, event.y]),
@@ -79,10 +68,15 @@ if (process.argv[2] === 'prepare') {
     readFileSync(resolve(game, 'startup.tjs')).equals(startup) && sdk.commit === process.env.GITHUB_SHA && sdk.state === 'observed' && sdk.exitCode === 0 &&
     sdk.timedOut === false && driver.complete === true && driver.commit === process.env.GITHUB_SHA &&
     driver.controlledSendInput === true && driver.physicalHardwareClaim === false && driver.pid === sdk.pid &&
-    Array.isArray(driver.events) && driver.events.length === 14 + 3 * captureChoices.length &&
-    exact(driver.events.slice(14), captureChoices.flatMap(({ x }) => [
+    Array.isArray(driver.events) && driver.events.length === edgeStart + 4 * releaseEdges.length &&
+    exact(driver.events.slice(14, edgeStart), captureChoices.flatMap(({ x }) => [
       { kind: 'point', x, y: 136 }, { kind: 'down', sent: 1 }, { kind: 'up', sent: 1 },
     ])) && exact(choiceEvents, expectedChoices) &&
+    exact(inputs.releaseEdges, releaseEdges) && exact(edgeEvents, expectedEdges) &&
+    exact(driver.events.slice(edgeStart), releaseEdges.flatMap(({ from, x, y }) => [
+      { kind: 'point', x: from, y: 30 }, { kind: 'down', sent: 1 },
+      { kind: 'point', x, y }, { kind: 'up', sent: 1 },
+    ])) &&
     driver.events.filter((event: { kind: string; sent?: number }) => event.kind === 'down' || event.kind === 'up')
       .every((event: { sent: number }) => event.sent === 1) &&
     lines.at(-1) === 'done' && lines.filter(line => line === 'done').length === 1 &&
@@ -102,6 +96,7 @@ if (process.argv[2] === 'prepare') {
     exact(points(layerDoubles), points(doubles))
   save('comparison.json', { commit: process.env.GITHUB_SHA, complete, sdk, driver,
     events, rawSha256: sha(bytes), samePressDouble: points(doubles)[0], differentPressDouble: points(doubles)[1],
+    releaseEdges: { observed: edgeEvents, expected: expectedEdges, matched: exact(edgeEvents, expectedEdges) },
     capture: { observed: choiceEvents, expected: expectedChoices, matched: exact(choiceEvents, expectedChoices),
       scope: 'Click hides or disables the parent of the captured button. Explicit release redirects MouseUp. A new press after the panel closes hits the story.' },
     scope: 'Complete normal SDK observation with exact equal and adjacent press DoubleClick coordinates and order, fixed by the archived 206 stock result and WindowForm LastMouseDown. DoubleClick precedes the second MouseDown, whose shift includes ssDouble. No claim of physical hardware input or of browser/OS double-click recognition thresholds.' })

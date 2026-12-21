@@ -175,7 +175,7 @@ export class BrowserInput {
   private mouseButtons = 0
   private mouseInside = false
   private pressed = new Set<number>()
-  private touches = new Map<number, { x: number; y: number; startX: number; startY: number }>()
+  private touches = new Map<number, { x: number; y: number; pressedInside: boolean }>()
   private mouseTouch: number | undefined
   private primaryClickCount = 0
   private readonly wheel = new VerticalWheel()
@@ -657,12 +657,30 @@ export class BrowserInput {
     marker.style.transform = `translate(${-artwork.x / (scaleX || 1)}px, ${-artwork.y / (scaleY || 1)}px)`
     this.canvas.style.cursor = 'none'
   }
-  private point(x: number, y: number) {
-    const bounds = this.canvas.getBoundingClientRect()
+  private point(x: number, y: number, bounds = this.canvas.getBoundingClientRect()) {
     return {
       x: bounds.width ? ((x - bounds.left) * (this.view?.geometry?.viewport.width ?? this.view?.width ?? 800)) / bounds.width : 0,
       y: bounds.height ? ((y - bounds.top) * (this.view?.geometry?.viewport.height ?? this.view?.height ?? 600)) / bounds.height : 0,
     }
+  }
+  /** Capture still delivers MouseUp outside the PaintBox. Only a release
+   * inside the control produces Click, which keeps the original down point.
+   * Test the current, unrounded sample before the event waits on script. */
+  private insidePaintBox(point: { x: number; y: number }, bounds: DOMRect): boolean {
+    if (!(bounds.width > 0 && bounds.height > 0)) return false
+    const geometry = this.view?.geometry
+    if (geometry && geometry.paintBox.width > 0 && geometry.paintBox.height > 0) {
+      // The host measures both rectangles in window coordinates. The
+      // canvas reports viewport-local samples, including while captured.
+      const { viewport, paintBox } = geometry
+      const x = point.x - (paintBox.x - viewport.x), y = point.y - (paintBox.y - viewport.y)
+      return x >= 0 && y >= 0 && x < paintBox.width && y < paintBox.height
+    }
+    // A window without a primary layer and a host without measured
+    // geometry both use the canvas as the interactive client area.
+    return point.x >= 0 && point.y >= 0 &&
+      point.x < (geometry?.viewport.width ?? this.view?.width ?? 800) &&
+      point.y < (geometry?.viewport.height ?? this.view?.height ?? 600)
   }
   focus(): boolean {
     if (
@@ -723,7 +741,9 @@ export class BrowserInput {
     if (this.shared && !this.shared.mouse(type, event.buttons)) return
     this.physicalCursor = { x: event.clientX, y: event.clientY }
     const button = [0, 2, 1, 3, 4][event.button] ?? 0,
-      p = this.point(event.clientX, event.clientY)
+      bounds = this.canvas.getBoundingClientRect(),
+      p = this.point(event.clientX, event.clientY, bounds),
+      inside = type !== 'move' && event.button === 0 && this.insidePaintBox(p, bounds)
     if (type === 'down') {
       event.preventDefault()
       this.focus()
@@ -731,9 +751,9 @@ export class BrowserInput {
       // The stock PaintBox's VCL Click/DblClick notifications belong to the
       // primary (left) button. Other buttons still take the normal capture,
       // down and up path; they must not also activate a game choice.
-      if (event.button === 0) this.primaryClickCount = event.detail || 1
+      if (event.button === 0) this.primaryClickCount = inside ? (event.detail === 2 ? 2 : 1) : 0
     }
-    const shift = shiftState(event), clicks = event.button !== 0 ? 0
+    const shift = shiftState(event), clicks = !inside ? 0
       : type === 'up' ? this.primaryClickCount
       : type === 'down' && this.primaryClickCount === 2 && this.lastMouseDownPoint && this.view ? 2 : 0
     this.modifiers(shift)
@@ -804,6 +824,8 @@ export class BrowserInput {
       if (event.type === 'pointerdown') this.canvas.setPointerCapture(event.pointerId)
       if (event.type === 'pointercancel') {
         this.mouseButtons = 0
+        this.primaryClickCount = 0
+        this.lastMouseDownPoint = undefined
         this.shared?.mouse('up', 0)
         this.modifiers(shiftState(event))
         this.push({ type: 'cancel' })
@@ -813,8 +835,9 @@ export class BrowserInput {
     this.physicalCursor = undefined
     this.retireVirtualCursor()
     event.preventDefault()
-    const p = this.point(event.clientX, event.clientY), modifiers = shiftState(event) & 7,
-      bounds = this.canvas.getBoundingClientRect()
+    const bounds = this.canvas.getBoundingClientRect(),
+      p = this.point(event.clientX, event.clientY, bounds), modifiers = shiftState(event) & 7,
+      inside = event.type !== 'pointermove' && this.insidePaintBox(p, bounds)
     const packet = {
       ...p,
       width: bounds.width ? (event.width * (this.view?.geometry?.viewport.width ?? this.view?.width ?? 800)) / bounds.width : 0,
@@ -824,7 +847,7 @@ export class BrowserInput {
     if (event.type === 'pointerdown') {
       if (event.isPrimary) this.focus()
       this.canvas.setPointerCapture(event.pointerId)
-      this.touches.set(event.pointerId, { ...p, startX: p.x, startY: p.y })
+      this.touches.set(event.pointerId, { ...p, pressedInside: inside })
       this.push({ type: 'touchDown', ...packet })
       if (this.touches.size === 1 && event.isPrimary) {
         this.mouseTouch = event.pointerId
@@ -849,7 +872,7 @@ export class BrowserInput {
             ...p,
             button: 0,
             shift: modifiers,
-            clicks: event.type === 'pointercancel' ? 0 : 1,
+            clicks: event.type === 'pointerup' && previous.pressedInside && inside ? 1 : 0,
           })
           this.mouseTouch = undefined
         }

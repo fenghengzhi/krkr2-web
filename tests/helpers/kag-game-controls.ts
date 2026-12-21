@@ -33,7 +33,7 @@ export async function kagGameLinkPoint(read: (expression: string) => Promise<str
  * preserving that protection when successive pages reuse a link's position. */
 export function kagGameLinkClick(page: Page, read: (expression: string) => Promise<string>, observations: unknown[]) {
   const canvas = page.locator('#stage canvas[data-window-id]')
-  return async (index: number, target: string) => {
+  return async (index: number, target: string, action: 'click' | 'release-outside' = 'click') => {
     const { x, y, width, height, primaryWidth, primaryHeight, locked } = await kagGameLinkPoint(read, index, target)
     const approach = x >= 8 ? { x: x - 8, y: y }
       : x + 8 < primaryWidth ? { x: x + 8, y: y }
@@ -42,7 +42,7 @@ export function kagGameLinkClick(page: Page, read: (expression: string) => Promi
     await canvas.scrollIntoViewIfNeeded({ timeout: 5000 })
     const box = await canvas.boundingBox()
     if (!box) throw new Error('Game canvas has no visible bounds')
-    observations.push({ click: target, x, y, width, height, primary: [primaryWidth, primaryHeight],
+    observations.push({ click: target, action, x, y, width, height, primary: [primaryWidth, primaryHeight],
       lockedBeforeApproach: locked, approach, box })
     await canvas.hover({ position: { x: approach.x * box.width / primaryWidth, y: approach.y * box.height / primaryHeight }, timeout: 5000 })
     await canvas.hover({ position: { x: x * box.width / primaryWidth, y: y * box.height / primaryHeight }, timeout: 5000 })
@@ -54,7 +54,37 @@ export function kagGameLinkClick(page: Page, read: (expression: string) => Promi
       return [int(m.selClickLock),m.findLink(x,y),l.target].join("|");})()`), { timeout: 5000 }).toBe(`0|${index}|${target}`)
     const currentBox = await canvas.boundingBox()
     if (!currentBox) throw new Error('Game canvas has no visible bounds after hover')
-    await canvas.click({ position: { x: x * currentBox.width / primaryWidth, y: y * currentBox.height / primaryHeight }, timeout: 5000 })
+    const position = { x: x * currentBox.width / primaryWidth, y: y * currentBox.height / primaryHeight }
+    if (action === 'click') return canvas.click({ position, timeout: 5000 })
+    await canvas.hover({ position, timeout: 5000 })
+    const releaseX = await canvas.evaluate(element => {
+      const box = element.getBoundingClientRect()
+      if (box.right + 8 < document.documentElement.clientWidth) return Math.ceil(box.right) + 6
+      if (box.left >= 8) return Math.floor(box.left) - 6
+      throw new Error('No space to release the link outside the canvas')
+    })
+    const samples = await canvas.evaluateHandle(element => {
+      if (!(element instanceof HTMLCanvasElement)) throw new Error('Missing KAG canvas')
+      const events: { type: string; trusted: boolean; inside: boolean; x: number; y: number }[] = []
+      const observe = (event: MouseEvent) => {
+        const box = element.getBoundingClientRect()
+        const x = event.clientX - box.left, y = event.clientY - box.top
+        events.push({ type: event.type, trusted: event.isTrusted, x, y,
+          inside: x >= 0 && y >= 0 && x < box.width && y < box.height })
+      }
+      element.addEventListener('mousedown', observe, { once: true, passive: true })
+      window.addEventListener('mouseup', observe, { once: true, passive: true, capture: true })
+      return events
+    })
+    try {
+      await page.mouse.down()
+      try { await page.mouse.move(releaseX, currentBox.y + position.y) }
+      finally { await page.mouse.up() }
+      const events = await samples.jsonValue()
+      observations.push({ releaseOutside: target, events })
+      expect(events.map(event => [event.type, event.trusted, event.inside]))
+        .toEqual([['mousedown', true, true], ['mouseup', true, false]])
+    } finally { await samples.dispose() }
   }
 }
 

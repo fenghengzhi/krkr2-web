@@ -4,9 +4,67 @@ import { launchWindowAttention } from '../helpers/web-window-attention.ts'
 import { pointerPixel } from '../helpers/pointer-pixel.ts'
 import { canvasPixels } from '../helpers/canvas-pixels.ts'
 import { captureChoices, captureChoiceEvents, captureChoiceGame } from '../helpers/mouse-choice-capture.ts'
+import { releaseEdges, releaseEdgeEvents, releaseEdgeGame } from '../helpers/mouse-release-edges.ts'
+import { evaluate } from '../helpers/browser-expression.ts'
 
 interface ClickOriginEvent { type: string; x: number; y: number; button: number; detail: number; trusted: boolean }
 declare global { interface Window { clickOriginEvents: ClickOriginEvent[] } }
+
+for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
+  test(`${backend}/${binary ? 'bytecode' : 'source'}: a drag outside the PaintBox releases the choice without saving a route`, async ({ page }, info) => {
+    test.setTimeout(90000)
+    const game = await launchWindowAttention(page, backend, binary, releaseEdgeGame)
+    const canvas = game.surface('Choose a route').locator('canvas[data-window-id]')
+    const checkColors = async (selected: string) => {
+      await expect.poll(() => canvas.evaluate(element => {
+        if (!(element instanceof HTMLCanvasElement)) throw new Error('Missing route canvas')
+        const copy = new OffscreenCanvas(element.width, element.height).getContext('2d')!
+        copy.drawImage(element, 0, 0)
+        return [56, 256].map(x => Array.from(copy.getImageData(x, 46, 1, 1).data))
+      })).toEqual([
+        selected === 'left' ? [40, 116, 72, 255] : [48, 96, 144, 255],
+        selected === 'right' ? [152, 80, 40, 255] : [48, 96, 144, 255],
+      ])
+    }
+    const observations: unknown[] = [], failures: unknown[] = []
+    let pressed = false, actions = 0, route = 'none'
+    try {
+      await expect(page.getByText('route-opened:none', { exact: true })).toBeVisible()
+      await expect(canvas).toHaveJSProperty('width', 352)
+      await expect(canvas).toHaveJSProperty('height', 212)
+      for (const [i, edge] of releaseEdges.entries()) {
+        const down = await pointerPixel(canvas, edge.from + 16, 46)
+        const up = await pointerPixel(canvas, edge.x + 16, edge.y + 16)
+        const expected = releaseEdgeEvents(edge)
+        observations.push({ edge, down, up, expected })
+        await page.mouse.move(down.x, down.y)
+        await page.mouse.down(); pressed = true
+        await page.mouse.move(up.x, up.y)
+        await page.mouse.up(); pressed = false
+        await expect(page.getByText(`release-${i + 1}:${expected.join(',')}`, { exact: true })).toBeVisible()
+        if (edge.click) { actions++; route = edge.from < 160 ? 'left' : 'right' }
+        await checkColors(route)
+        await evaluate(page, 'edgeActions+"|"+edgeRoute()', `${actions}|${route}`)
+      }
+      await expect(page.locator('#save-status')).toContainText('已保存')
+      await expect(page.locator('#logs .error')).toHaveCount(0)
+      await info.attach('paint-box-before-restart', { contentType: 'text/plain', body: await page.locator('#logs').innerText() })
+      await page.locator('#restart').click()
+      await expect(page.getByText('route-opened:right', { exact: true })).toBeVisible()
+      await checkColors('right')
+      await evaluate(page, 'edgeActions+"|"+edgeRoute()', '0|right')
+      await expect(page.locator('#logs .error')).toHaveCount(0)
+    } catch (error) { failures.push(error) }
+    try { if (pressed) await page.mouse.up() } catch (error) { failures.push(error) }
+    try {
+      await info.attach('paint-box-releases', { contentType: 'application/json', body: JSON.stringify({
+        backend, binary, observations, logs: await page.locator('#logs').innerText(),
+      }) })
+    } catch (error) { failures.push(error) }
+    try { await game.stop() } catch (error) { failures.push(error) }
+    if (failures.length === 1) throw failures[0]
+    if (failures.length) throw new AggregateError(failures, 'Choice release, reporting or cleanup failed', { cause: failures[0] })
+  })
 
 for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
   test(`${backend}/${binary ? 'bytecode' : 'source'}: a closing choice receives its own release before the story accepts another click`, async ({ page }, info) => {

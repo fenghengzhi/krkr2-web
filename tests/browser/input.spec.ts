@@ -20,7 +20,7 @@ class Control extends Layer {
   function Control(name,x){super.Layer(global.window,root);this.name=name;left=x;visible=true;focusable=true;imeMode=imOpen;fillRect(0,0,32,32,0xffffffff);cursor=crHandPoint;hint="button "+name;}
   function onMouseMove(x,y,shift){if(!(shift & ssLeft))hovered=name;}
   function onMouseDown(x,y,button,shift){downTargets+=hovered+"/"+name+",";focus();}
-  function onMouseUp(x,y,button,shift){position=name+":"+x+","+y;}
+  function onMouseUp(x,y,button,shift){position=name+":"+x+","+y;Debug.message("input-up:"+position);}
   function onClick(x,y){clicked+=name;Debug.message("clicked="+clicked);}
   function onKeyDown(key,shift,process){keys+=key+":"+System.getKeyState(key)+",";if(key==88)Debug.message("key-state="+key+":"+System.getKeyState(key));super.onKeyDown(...);}
   function onKeyPress(key,process){
@@ -168,6 +168,21 @@ test.describe('touch input', () => {
           await driver.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] })
           await expect(page.getByText('clicked=aba', { exact: true })).toBeVisible()
           await evaluate(page, '[touches,clicked,position,int(window.focusedLayer===a)].join("|")', '3|aba|a:70,10|1')
+          // Leave a real margin around the root and drag into it. The
+          // capture still receives the up at x=166, six pixels outside.
+          await evaluate(page, '(window.setInnerSize(192,112),window.setLayerPos(16,16),0)', '0')
+          await expect(canvas).toHaveJSProperty('width', 192)
+          await expect(canvas).toHaveJSProperty('height', 112)
+          const press = await pointerPixel(canvas, 26, 26), release = await pointerPixel(canvas, 182, 26)
+          await driver.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [press] })
+          await driver.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [release] })
+          await driver.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] })
+          await expect(page.getByText('input-up:a:166,10', { exact: true })).toBeVisible()
+          await evaluate(page, '[touches,clicked,position].join("|")', '4|aba|a:166,10')
+          const next = await pointerPixel(canvas, 86, 26)
+          await page.touchscreen.tap(next.x, next.y)
+          await expect(page.getByText('clicked=abab', { exact: true })).toBeVisible()
+          await evaluate(page, '[touches,clicked,int(window.focusedLayer===b)].join("|")', '5|abab|1')
         } finally { await driver.detach() }
       }
       await page.locator('#stop').click()
