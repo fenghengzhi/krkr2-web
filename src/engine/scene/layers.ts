@@ -1022,7 +1022,8 @@ export class LayerTree {
     if (bitmap.color(target, color, opacity, face)) layer.imageModified = true
     return true
   }
-  copy(id: number, left: number, top: number, source: number, rect: Rect): boolean {
+  copy(id: number, left: number, top: number, source: number, rect: Rect,
+    kind: 'normal' | 'piled' = 'normal'): boolean {
     const layer = this.get(id)
     // The source must still be a live Layer even when no pixels are requested.
     const sourceLayer = this.get(source)
@@ -1035,7 +1036,9 @@ export class LayerTree {
     if (!target.width || !target.height) return false
     // Only the destination clip participates in this preflight. Missing main
     // images still throw before the bitmap clips against source dimensions.
-    const face = this.face(id)
+    // A leaf PiledCopy always transfers RGB and mask, regardless of either
+    // Layer's face, holdAlpha, visibility or opacity.
+    const face = kind === 'piled' ? 0 : this.face(id)
     const clippedSource = {
       x: rect.x + target.x - left,
       y: rect.y + target.y - top,

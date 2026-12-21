@@ -1415,6 +1415,7 @@ export class WebVideoHost {
             () => movie.abort.signal.removeEventListener('abort', cancel),
             () => {
               element.removeEventListener('canplaythrough', resumeRecovery)
+              element.ownerDocument.removeEventListener('visibilitychange', resumeRecovery)
               const recovery = movie.firstFrameRecovery
               movie.firstFrameRecovery = undefined
               if (recovery?.started && !failures.length) {
@@ -1569,11 +1570,22 @@ export class WebVideoHost {
                 element.ownerDocument.visibilityState === 'visible' && !movie.disposed && movie.element === element &&
                 !stage.disposed && !stage.abort.signal.aborted && this.stages.get(movie.id) === stage &&
                 stage.movie === movie && !movie.seeking
-              const privateOpening = !!stage.previous || movie.settings.mode === 1
+              const replaceable = !!stage.previous || movie.settings.mode === 1
               movie.firstFrameRecovery = recoverVideoFirstFrame(element, {
                 schedule: (callback, delay) => this.timeouts.start(delay, callback),
-                replayOnEnded: privateOpening,
-                rearm: requestPresentation,
+                // A first overlay or mixer must keep its original decoder.
+                // It may also exhaust every picture before its callback is
+                // delivered. Only replay while that decoder is still private.
+                replayOnEnded: {
+                  allowed: () => replaceable || (!!presentation.element?.isConnected &&
+                    element.parentElement === presentation.element && presentation.element.style.opacity === '0'),
+                  rearm: () => {
+                    // A pending silent-progress refresh must not replace
+                    // the new registration after the automatic rewind.
+                    stopWatching()
+                    requestPresentation()
+                  },
+                },
                 allowed,
                 initialSampleSeek: () => initialSampleSeek !== undefined && !element.seeking &&
                   Math.abs(element.currentTime * 1000 - initialSampleSeek) < 0.001,
@@ -1581,7 +1593,7 @@ export class WebVideoHost {
                   ensurePrivatePresentation()
                   restoreTime ??= element.currentTime
                   recovered = true
-                  const replace = privateOpening && !opening.discarded && !opening.frozen
+                  const replace = replaceable && !opening.discarded && !opening.frozen
                   stopWatching = watchSilentProgress(element, allowed, progress => {
                     if (replace) return done(new UnpresentedWarmup(progress))
                     // An overlay or mixer opening must keep its decoder.
@@ -1603,6 +1615,7 @@ export class WebVideoHost {
                 failed: done,
               })
               element.addEventListener('canplaythrough', resumeRecovery)
+              element.ownerDocument.addEventListener('visibilitychange', resumeRecovery)
             }
             complete()
           }

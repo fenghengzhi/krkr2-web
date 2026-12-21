@@ -43,6 +43,7 @@ export const layerTransferCases = [
   { id: 'transfer-deprecated', expected: oldAlphaPositions.join(',') },
   { id: 'transfer-auto', expected: Array(3).fill('52/255,52/255,52/255').join('|') },
   { id: 'transfer-wide', expected: '52/255,52/255,52/255,52/255' },
+  { id: 'transfer-piled-crop', expected: '17/17,17/17,34/51,17/17,90/255,90/255,17/17,39,1' },
   ...transferArgumentCases,
 ] as const
 
@@ -154,6 +155,32 @@ function transferWide(){
  dst.piledCopy(n+3,0,src,0,0,1,1);
  return [transferPixel(0),transferPixel(1),transferPixel(2),transferPixel(3)].join(",");
 }
+function transferPiledCrop(){
+ var src=new TransferImage(global.transferWindow,global.transferRoot),dst=global.transferOutput;
+ var stamp=new Layer(global.transferWindow,src),rows=[];
+ src.visible=false;src.face=dfAlpha;src.holdAlpha=false;src.setClip();
+ src.fillRect(0,0,8,4,0x11000011);
+ stamp.visible=false;
+ dst.face=dfProvince;dst.holdAlpha=true;dst.setProvincePixel(4,2,39);
+ // No visible children. A whole copy keeps even low-alpha RGB and must
+ // survive a later edit of the original.
+ dst.piledCopy(0,0,src,0,0,8,4);
+ src.setMainPixel(0,0,34);src.setMaskPixel(0,0,51);
+ rows.add(transferPixel(0));
+ stamp.type=ltOpaque;stamp.holdAlpha=false;stamp.setPos(2,1,3,2);stamp.setImageSize(3,2);
+ stamp.setClip();stamp.fillRect(0,0,3,2,0xff00005a);stamp.visible=true;
+ dst.setClip(1,0,6,3);dst.imageModified=false;
+ (src.piledCopy incontextof dst)(0,0,src,-2,-1,8,3);
+ var xs=[1,2,3,4,6,7];
+ for(var i=0;i<xs.count;i++){
+  var x=xs[i],y=i<2?1:2;
+  rows.add((dst.getMainPixel(x,y)&255)+"/"+dst.getMaskPixel(x,y));
+ }
+ rows.add(dst.getProvincePixel(4,2));rows.add(int(dst.imageModified));
+ dst.setClip();dst.face=dfAlpha;dst.holdAlpha=false;
+ invalidate stamp;invalidate src;
+ return rows.join(",");
+}
 function transferRaw(which){
  var dst=global.transferOutput,src=global.transferInput,rows=[];
  global.transferReads=0;dst.imageModified=false;
@@ -192,6 +219,7 @@ function layerTransferRun(which,fileLog=false){
  if(which=="transfer-deprecated")return transferDeprecated(fileLog);
  if(which=="transfer-auto")return transferAuto();
  if(which=="transfer-wide")return transferWide();
+ if(which=="transfer-piled-crop")return transferPiledCrop();
  if(which.indexOf("transfer-raw-")==0)return transferRaw(which);
  return transferBadCalls(which);
 }

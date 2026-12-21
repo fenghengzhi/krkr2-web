@@ -69,7 +69,7 @@ import { createWindowRegion, copyWindowRegion, WindowRegions, type WindowRegion 
 import { deviceInt, deviceMulDiv, drawDeviceGeometry, fromPrimary, paintBoxPoint, toPrimary } from './scene/draw-device.ts'
 import { LayerService } from './scene/layer-objects.ts'
 import { captureVideoMixingBitmap } from './media/video-mixing.ts'
-import type { DecodedImage, GraphicsDecoder, Pixels, Renderer, RendererStatus } from './ports/graphics.ts'
+import type { DecodedImage, GraphicsDecoder, Renderer, RendererStatus } from './ports/graphics.ts'
 import type { ArchiveReader, ByteSource, DiscRevision, Inflater, Resource } from './ports/storage.ts'
 import { MemorySaveStore, type SaveStore, type SaveExportEntry, type SaveFile, type SaveScope } from './ports/saves.ts'
 import { SaveOverlay } from './storage/save-overlay.ts'
@@ -6549,6 +6549,13 @@ export class EngineSession {
         // can run onPaint. A callback cannot repair an invalid copy request.
         const destination = this.layers.bitmap(id)
         this.layers.sourceBitmap(source)
+        // Complete's leaf shortcut returns MainImage directly, even with
+        // onPaint pending or a transition running. The ordinary byte-copy
+        // path handles whole-image sharing and in-place scrolling.
+        if (!this.composer.snapshotNeedsCompletion(source)) {
+          if (this.layers.copy(id, left, top, source, rect, 'piled')) this.invalidateLayer(id)
+          break
+        }
         // ClipDestPointAndSrcRect precedes native Complete. An empty target
         // leaves its source's pending paint untouched; the source drawing clip
         // does not participate in this preflight.
@@ -6568,29 +6575,18 @@ export class EngineSession {
         const session = this
         return this.inputs!.start(
           (function* () {
-            // Complete's full-image leaf shortcut precedes BeforeCompletion:
-            // it copies MainImage without consuming onPaint or transition time.
-            let pixels: Pixels
-            if (session.composer.snapshotNeedsCompletion(source)) {
-              // InternalComplete draws the final transition phase before
-              // AfterCompletion exchanges owners and invokes the game callback.
-              yield* session.prepareFrame(source, false, () => { pixels = session.composer.snapshot(source, true, clippedSource) })
-            } else pixels = session.composer.snapshot(source)
+            // Keep the completion branch even if onPaint hides the last
+            // child. AfterCompletion may exchange owners and re-enter TJS.
+            let capture: ReturnType<SceneComposer['piledRegion']>
+            yield* session.prepareFrame(source, false, () => {
+              capture = session.composer.piledRegion(source, clippedSource)
+            })
+            const { pixels, left, top } = capture!
             // onPaint can change the destination's clip or replace its image.
             // Keep the original clipped request, but use the current image and
             // its bounds, as native MainImage->CopyRect does after Complete.
-            if (
-              session.layers
-                .bitmap(id)
-                .copyPixels(
-                  pixels!,
-                  target.x,
-                  target.y,
-                  clippedSource,
-                  false,
-                  target,
-                )
-            )
+            if (session.layers.bitmap(id).copyPixels(pixels, target.x + left, target.y + top,
+              { x: 0, y: 0, width: pixels.width, height: pixels.height }, false, target))
               session.layers.get(id).imageModified = true
             session.invalidateLayer(id)
             return undefined

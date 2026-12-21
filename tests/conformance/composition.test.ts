@@ -228,3 +228,74 @@ test('scroll stay modes keep the selected image stationary rather than swapping 
   assert.deepEqual(red(transitionPixels(before, after, frame)), [130, 140, 30, 40])
   assert.deepEqual(red(transitionPixels(before, after, { ...frame, stay: 2 })), [110, 120, 10, 20])
 })
+
+test('cropped piled images keep the full cache origin for borrowed surfaces and paired scanlines', () => {
+  const layers = new LayerTree(), root = layers.create(0)
+  const panel = layers.create(root), caption = layers.create(panel), glint = layers.create(root)
+  const composer = new SceneComposer(layers)
+  try {
+    layers.resize(root, 19, 10)
+    layers.bounds(panel, 1, 1, 16, 8)
+    layers.bounds(caption, 1, 1, 13, 6)
+    layers.bounds(glint, 3, 2, 13, 7)
+    for (const id of [panel, caption, glint]) layers.set(id, 'visible', 1)
+    layers.set(panel, 'type', 1)
+    layers.set(glint, 'type', 12)
+    layers.imagePosition(caption, -2, -3)
+    for (const id of [root, panel, caption, glint]) {
+      const bitmap = layers.bitmap(id)
+      const input = Uint8Array.from({ length: bitmap.bytes }, (_, i) =>
+        i % 4 === 3 ? (i % 16 < 12 ? 255 : 47) : (i * 17 + id * 39) & 255)
+      bitmap.writeBytes(input)
+    }
+    for (const cached of [0, 1]) for (const opacity of [255, 159]) {
+      layers.set(panel, 'cached', cached)
+      layers.set(glint, 'opacity', opacity)
+      for (const [x, y, width, height] of [
+        [3, 2, 7, 5], [4, 4, 8, 3], [-3, -2, 12, 8], [14, 8, 11, 10], [17, 0, 1, 8], [22, 1, 2, 5],
+      ] as const) {
+        const area = { x, y, width, height }
+        // Compare against the same requested span rendered into a full-size
+        // destination. Cropping an unrestricted render changes the paired tail.
+        const full = composer.snapshot(root, true, area)
+        const { left, top, pixels } = composer.piledRegion(root, area)
+        const expected: number[] = []
+        for (let row = Math.max(0, y); row < Math.min(y + height, full.height); row++)
+          for (let col = Math.max(0, x); col < Math.min(x + width, full.width); col++) {
+            const at = (row * full.width + col) * 4
+            expected.push(...full.data.subarray(at, at + 4))
+          }
+        assert.deepEqual([left, top], [Math.max(0, -x), Math.max(0, -y)])
+        assert.equal(pixels.data.buffer.byteLength, expected.length)
+        assert.deepEqual([...pixels.data], expected, JSON.stringify({ area, cached, opacity }))
+      }
+    }
+  } finally { layers.clear() }
+})
+
+test('a nested completion cannot overwrite a small pending bookmark or retain the entire scene behind it', () => {
+  for (const lowMemory of [false, true]) {
+    const layers = new LayerTree(), root = layers.create(0), badge = layers.create(root)
+    const composer = new SceneComposer(layers)
+    if (lowMemory) composer.useLowMemory()
+    try {
+      layers.resize(root, 2048, 1024)
+      layers.bounds(badge, 1543, 835, 7, 5)
+      layers.set(badge, 'visible', 1)
+      layers.set(badge, 'type', 1)
+      layers.set(badge, 'holdAlpha', 0)
+      layers.fill(badge, { x: 0, y: 0, width: 7, height: 5 }, 0xff123456)
+      const area = { x: 1544, y: 836, width: 3, height: 2 }
+      const first = composer.piledRegion(root, area).pixels
+      assert.equal(first.data.buffer.byteLength, 24)
+      const saved = first.data.slice()
+      assert.deepEqual([...saved.subarray(0, 3)], [18, 52, 86])
+      layers.fill(badge, { x: 0, y: 0, width: 7, height: 5 }, 0xffabcdef)
+      const later = composer.piledRegion(root, area).pixels
+      assert.deepEqual([...later.data.subarray(0, 3)], [171, 205, 239])
+      assert.notEqual(later.data, first.data)
+      composer.clear()
+      assert.deepEqual(first.data, saved)
+    } finally { layers.clear() }
+  }
+})

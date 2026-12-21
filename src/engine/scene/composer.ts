@@ -5,7 +5,7 @@ import { blendAlphaRow } from '../graphics/alpha-row.ts'
 import { blendAdditiveRow } from '../graphics/additive-row.ts'
 import { transitionPixels, type TransitionFrame } from '../graphics/transition.ts'
 import type { LayerTree, LayerState } from './layers.ts'
-import { completeLayer, type CompletedTransition } from './completion.ts'
+import { completeLayer, type CompletedTransition, type CompletionTarget } from './completion.ts'
 interface Composed {
   pixels: Pixels
   revision: number
@@ -427,7 +427,7 @@ export class SceneComposer {
   }
   /** Complete populates the requested rectangle of a layer-sized bitmap.
    * The rectangle's left edge and width affect the native scanline kernels. */
-  private copyTree(id: number, area?: Rect, targetKind: 'snapshot' | 'window' = 'snapshot'): Composed {
+  private copyTree(id: number, area?: Rect, targetKind: CompletionTarget = 'snapshot'): Composed {
     const transitioned = new Map<number, CompletedTransition>()
     const signature = (id: number, ancestors = new Set<number>()): unknown[] => {
       if (ancestors.has(id)) throw new Error('Cyclic scene composition')
@@ -480,6 +480,16 @@ export class SceneComposer {
       layer.width === bitmap.width &&
       layer.height === bitmap.height
     )
+  }
+  /** Capture after onPaint, before transition callbacks. A completed tree
+   * owns its output, and a later render replaces the cache entry rather than
+   * mutating it. Keep this read-only image alive across a nested completion. */
+  piledRegion(id: number, area: Rect) {
+    this.layers.bitmap(id)
+    const pixels = this.copyTree(id, area, 'region').pixels
+    // Negative source coordinates leave the corresponding destination
+    // margin untouched. The right and bottom edges are bounded by pixels.
+    return { pixels, left: Math.max(0, -area.x), top: Math.max(0, -area.y) }
   }
   /** Snapshot ignores the source's own visibility and opacity. An ordinary
    * root blends descendants; a binder root receives raw completion copies.

@@ -95,6 +95,9 @@ export type WebVideoLifetimeCase =
   | 'refresh-queued-mixer'
   | 'refresh-empty-mixer'
   | 'refresh-empty-overlay'
+  | 'opening-eof-overlay'
+  | 'opening-eof-mixer'
+  | 'opening-eof-deadline'
   | 'refresh-seek'
   | 'refresh-play'
   | 'refresh-close'
@@ -184,6 +187,8 @@ export async function exerciseWebVideoLifetime(name: WebVideoLifetimeCase, bytes
   let refreshBlock: ReturnType<typeof holdVideoRefresh> | undefined
   const refreshRebuilt = name === 'refresh-rebuilt-layer' || name === 'refresh-rebuilt-stall'
   const emptyCounters = name === 'refresh-empty-mixer' || name === 'refresh-empty-overlay'
+  const openingEof = name.startsWith('opening-eof-')
+  const exhaustion = { ends: 0, registrations: 0, replay: -1, private: false }
   const rebuilding = name === 'replace-silent-layer' || refreshRebuilt || name === 'close-rebuilt-layer' ||
     name === 'reject-rebuilt-audio' || name === 'rebuilt-deadline'
   const stalled: { element?: HTMLVideoElement; rebuiltAt?: number; mutedClocks: number[] } = { mutedClocks: [] }
@@ -265,6 +270,12 @@ export async function exerciseWebVideoLifetime(name: WebVideoLifetimeCase, bytes
       }
       traceOpening?.('held', id, metadata)
     })
+    if (openingEof && this.ended && this.paused) {
+      exhaustion.registrations++
+      exhaustion.replay = id
+      exhaustion.private = this.muted && gain.volume === 0 && frames.size === 0 && held.size === 0 &&
+        this.closest<HTMLElement>('.video-presentation-surface')?.style.opacity === '0'
+    }
     frames.add(id)
     traceOpening?.('armed', id)
     return id
@@ -272,14 +283,14 @@ export async function exerciseWebVideoLifetime(name: WebVideoLifetimeCase, bytes
   HTMLVideoElement.prototype.cancelVideoFrameCallback = function (id) {
     if (frames.delete(id)) cancelledFrames++
     const previous = held.get(id)
-    if (stalledReturn && previous) retiredOpenings.push(previous)
+    if ((stalledReturn || openingEof) && previous) retiredOpenings.push(previous)
     held.delete(id)
     traceOpening?.('retired', id, previous?.metadata)
     originalCancel.call(this, id)
   }
   const watchPause = name === 'switch-pause-clock' || name.startsWith('playback-pause-')
   const pauseClocks: { decoder: number; event: string; time: number; paused: boolean; at: number }[] = []
-  if (watchPause || pausedOpening || name.startsWith('refresh-queued-')) HTMLMediaElement.prototype.play = function () {
+  if (watchPause || pausedOpening || openingEof || name.startsWith('refresh-queued-')) HTMLMediaElement.prototype.play = function () {
     if (this.dataset.videoId) playClocks.push({ element: this, position: this.currentTime })
     return originalPlay.call(this)
   }
@@ -331,6 +342,27 @@ export async function exerciseWebVideoLifetime(name: WebVideoLifetimeCase, bytes
         }
         element.addEventListener('loadeddata', () => durations.push({ decoder, actual: actual.call(element),
           reported: element.duration, source: element.currentSrc || element.src }), { once: true })
+      }
+      if (openingEof && element instanceof HTMLVideoElement) {
+        const quality = element.getVideoPlaybackQuality.bind(element)
+        const start = performance.now()
+        traceOpening = (event, id, metadata) => {
+          if (openingTrace.length < 128) openingTrace.push({
+            event, id, ms: Math.round(performance.now() - start), clock: element.currentTime,
+            paused: element.paused, muted: element.muted, seeking: element.seeking, ended: element.ended,
+            ready: element.readyState, pending: [...frames], held: [...held.keys()], volume: gain.volume,
+            mediaTime: metadata?.mediaTime, presentedFrames: metadata?.presentedFrames,
+          })
+        }
+        for (const event of ['loadeddata', 'canplaythrough', 'play', 'playing', 'pause', 'ended', 'seeking', 'seeked'])
+          element.addEventListener(event, () => traceOpening?.(event), { signal: openingEvents.signal })
+        // Exercise a stalled paused preload. Actual playback, end, rewind,
+        // presentation timestamps and pictures are supplied by the browser.
+        element.getVideoPlaybackQuality = () => element.paused
+          ? { ...quality(), totalVideoFrames: 0, droppedVideoFrames: 0 } : quality()
+        element.addEventListener('ended', event => {
+          if (event.isTrusted && element.ended && element.paused) exhaustion.ends++
+        }, { signal: openingEvents.signal })
       }
       if (emptyCounters && element instanceof HTMLVideoElement) {
         // Only the quality counters are unavailable. Keep the real moving
@@ -682,6 +714,80 @@ export async function exerciseWebVideoLifetime(name: WebVideoLifetimeCase, bytes
       blocked.releaseLate()
       check(blocked.pending === 0 && !document.querySelector('.video-refresh'), 'The page refresh outlived its operation')
       blocked.restore()
+    } else if (openingEof) {
+      const timeline = await readVideoTimeline(bytes)
+      if (!timeline || timeline.times.length !== 18 || timeline.times[0] !== 0 || timeline.audioStreams !== 0)
+        throw new Error('Expected the silent three-colour movie')
+      const limit = name === 'opening-eof-deadline' ? controlDeadline() : undefined
+      const settings = { ...defaultVideoSettings(), visible: true, audioVolume: 57000, audioBalance: -21000,
+        mode: name === 'opening-eof-overlay' ? 0 as const : 2 as const }
+      // Capture the actual paused picture before starting recovery. A busy
+      // display may otherwise deliver the first callback after playback moves.
+      const schedule = PausableTimeouts.prototype.start
+      const gate: { release?: () => void } = {}
+      PausableTimeouts.prototype.start = function (delay, expire) {
+        if (delay !== 1000) return schedule.call(this, delay, expire)
+        check(!gate.release, 'Duplicate opening warmup')
+        gate.release = expire
+        return () => { gate.release = undefined }
+      }
+      try {
+        holdFrames = true
+        const loading = send({ op: 'open', id: 7, epoch: 1, name: 'colors.mp4', bytes, timeline, settings })
+        let outcome: string | undefined
+        void loading.then(() => { outcome = 'opened' }, error => { outcome = String(error) })
+        const wait = (ready: () => boolean) => until(() => {
+          if (outcome !== undefined) throw new Error('Opening ended early: ' + outcome)
+          return ready()
+        })
+        await wait(() => !!gate.release && held.size === 1 && [...audio][0]?.readyState === 4)
+        const video = [...audio][0] as HTMLVideoElement, url = video.src
+        const ctx = new OffscreenCanvas(64, 48).getContext('2d', { willReadFrequently: true })!
+        const picture = () => {
+          ctx.drawImage(video, 0, 0, 64, 48)
+          return ctx.getImageData(0, 0, 64, 48).data
+        }
+        const before = picture()
+        check(video.paused && video.currentTime === 0 && before[0]! > 220 && before[1]! < 30 &&
+          before[3] === 255 && !playClocks.length, 'Missing the paused red opening')
+        gate.release!()
+        await wait(() => held.has(exhaustion.replay))
+        const frame = held.get(exhaustion.replay)!
+        check(exhaustion.private && exhaustion.registrations === 1 && exhaustion.ends >= 1 &&
+          retiredOpenings.length > 0 && video.src === url && audio.has(video) && urls.has(url) &&
+          frames.size === 1 && held.size === 1 && video.muted && gain.volume === 0 && playClocks.length === 2,
+        'The private replay changed decoder, published audio or retained an old callback')
+        for (const old of retiredOpenings) old.callback(old.now, old.metadata)
+        await new Promise(resolve => setTimeout(resolve, 0))
+        check(outcome === undefined && held.has(exhaustion.replay), 'A retired receipt opened the video')
+        if (limit) {
+          await wait(() => exhaustion.ends === 2)
+          check(playClocks.length === 2 && exhaustion.registrations === 1, 'An exhausted replay ran again')
+          limit.cross()()
+          const failure = await rejected(loading)
+          frame.callback(frame.now, frame.metadata)
+          check(failure.includes('first frame timed out') && failure.includes('"recoveryReplayed":true') &&
+            !frames.size && !held.size && !video.isConnected && !urls.size && !audio.size &&
+            !document.querySelector('.video-presentation-surface'), 'A private replay renewed the deadline or leaked')
+          switchEvidence.push({ phase: name, ...exhaustion, failure })
+        } else {
+          holdFrames = false
+          held.delete(exhaustion.replay); frames.delete(exhaustion.replay)
+          frame.callback(frame.now, frame.metadata)
+          const opened = await loading, after = picture()
+          check(opened.snapshot?.position === 0 && opened.snapshot.frame === 0 && video.paused &&
+            !video.seeking && !video.muted && video.currentTime === 0 && video.src === url &&
+            before.every((channel, i) => after[i] === channel) && opened.snapshot.status === 'stop' &&
+            opened.snapshot.enabledAudioStream === -1 && opened.snapshot.audioVolume === settings.audioVolume &&
+            gain.volume === 0 && gain.balance === settings.audioBalance && !frames.size && !held.size &&
+            !document.querySelector('.video-presentation-surface'), 'Replay did not restore the silent opening and its settings')
+          switchEvidence.push({ phase: name, ...exhaustion, position: opened.snapshot?.position,
+            comparedBytes: after.length, replayTime: frame.metadata.mediaTime })
+        }
+      } finally {
+        PausableTimeouts.prototype.start = schedule
+        limit?.restore()
+      }
     } else if (emptyCounters) {
       const timeline = await readVideoTimeline(bytes)
       if (!timeline) throw new Error('Missing the numbered opening timeline')

@@ -1,14 +1,33 @@
 import { test, expect } from '@playwright/test'
 import { readFileSync } from 'node:fs'
 
+interface OpeningRequest {
+  handle: number
+  registeredAt: number
+  offeredAt?: number
+  cancelledAt?: number
+  mediaTime?: number
+}
+
+declare global {
+  interface Window {
+    frameGate?: {
+      hold: boolean
+      requests: OpeningRequest[]
+      peak: number
+      deliverRetired(): number
+    }
+  }
+}
+
 test.afterEach(async ({ page }, info) => {
   if (page.isClosed()) return
   const state = await page.evaluate(() => {
-    const opening = Reflect.get(window, 'frameGate')
+    const opening = window.frameGate
     return {
       status: document.querySelector('#status')?.textContent, logs: document.querySelector('#logs')?.textContent,
       playback: Reflect.get(window, 'playbackFrameGate'),
-      opening: opening && { ...opening, pending: [...opening.pending] },
+      opening: opening && { requests: opening.requests, peak: opening.peak, hold: opening.hold },
       videos: [...document.querySelectorAll('video')].map(video => ({
         position: video.currentTime, duration: video.duration, ready: video.readyState, paused: video.paused,
         muted: video.muted, seeking: video.seeking, error: video.error?.message,
@@ -129,24 +148,41 @@ for (const backend of ['asyncify', 'jspi'])
     const errors: string[] = []
     page.on('pageerror', (error) => errors.push(error.message))
     await page.addInitScript(() => {
-      const gate = { hold: true, held: 0, cancelled: 0, pending: new Set<number>() }
-      Reflect.set(window, 'frameGate', gate)
+      const withheld: Array<() => void> = []
+      const pending = new WeakMap<HTMLVideoElement, Map<number, OpeningRequest>>()
+      const gate: NonNullable<Window['frameGate']> = {
+        hold: true, requests: [], peak: 0,
+        deliverRetired() {
+          const old = withheld.splice(0)
+          for (const deliver of old) deliver()
+          return old.length
+        },
+      }
+      window.frameGate = gate
       const request = HTMLVideoElement.prototype.requestVideoFrameCallback
       const cancel = HTMLVideoElement.prototype.cancelVideoFrameCallback
       HTMLVideoElement.prototype.requestVideoFrameCallback = function (callback) {
+        if (!gate.hold) return request.call(this, callback)
+        const active = pending.get(this) ?? new Map<number, OpeningRequest>()
+        pending.set(this, active)
+        const registration: OpeningRequest = { handle: -1, registeredAt: performance.now() }
         const id = request.call(this, (now, metadata) => {
-          if (gate.hold) {
-            gate.held++
-            return
-          }
-          gate.pending.delete(id)
-          callback(now, metadata)
+          registration.offeredAt = performance.now()
+          registration.mediaTime = metadata.mediaTime
+          withheld.push(() => callback(now, metadata))
         })
-        gate.pending.add(id)
+        registration.handle = id
+        gate.requests.push(registration)
+        active.set(id, registration)
+        gate.peak = Math.max(gate.peak, gate.requests.filter(r => r.cancelledAt === undefined).length)
         return id
       }
       HTMLVideoElement.prototype.cancelVideoFrameCallback = function (id) {
-        if (gate.pending.delete(id)) gate.cancelled++
+        const active = pending.get(this), registration = active?.get(id)
+        if (registration) {
+          registration.cancelledAt = performance.now()
+          active!.delete(id)
+        }
         cancel.call(this, id)
       }
     })
@@ -166,7 +202,11 @@ for (const backend of ['asyncify', 'jspi'])
       },
     ]
     await page.locator('#files').setInputFiles(files)
-    await expect.poll(() => page.evaluate(() => Reflect.get(window, 'frameGate').held)).toBe(1)
+    // A slow poll can span a private warmup and its replacement request.
+    // Exactly one current registration must have an actual decoder receipt.
+    await expect.poll(() => page.evaluate(() =>
+      window.frameGate!.requests.filter(r => r.offeredAt !== undefined && r.cancelledAt === undefined).length,
+    )).toBe(1)
     expect(
       await page.locator('video').evaluate((v) => (v as HTMLVideoElement).readyState),
     ).toBeGreaterThanOrEqual(2)
@@ -174,19 +214,28 @@ for (const backend of ['asyncify', 'jspi'])
     await page.locator('#stop').click()
     await expect(page.locator('#status')).toHaveText('待机')
     await expect(page.locator('video')).toHaveCount(0)
-    expect(
-      await page.evaluate(() => {
-        const gate = Reflect.get(window, 'frameGate')
-        return [gate.pending.size, gate.cancelled]
-      }),
-    ).toEqual([0, 1])
-    await page.evaluate(() => {
-      Reflect.get(window, 'frameGate').hold = false
+    const stopped = await page.evaluate(() => {
+      const gate = window.frameGate!
+      gate.hold = false
+      return { requests: gate.requests, peak: gate.peak }
     })
+    expect(stopped.peak).toBe(1)
+    expect(stopped.requests.length).toBeGreaterThan(0)
+    // One initial request, at most one private refresh and one EOF replay.
+    expect(stopped.requests.length).toBeLessThanOrEqual(3)
+    for (const [i, request] of stopped.requests.entries()) {
+      expect(request.cancelledAt).toBeDefined()
+      if (i) expect(stopped.requests[i - 1]!.cancelledAt!).toBeLessThanOrEqual(request.registeredAt)
+    }
+    await expect(page.getByText('frame-open-ready', { exact: true })).toHaveCount(0)
     await page.locator('#files').setInputFiles(files)
     await expect(page.getByText('frame-open-ready', { exact: true })).toBeVisible()
+    expect(await page.evaluate(() => window.frameGate!.deliverRetired())).toBeGreaterThan(0)
+    await expect(page.getByText('frame-open-ready', { exact: true })).toHaveCount(1)
+    await expect(page.locator('video')).toHaveCount(1)
     await page.locator('#stop').click()
     await expect(page.locator('#status')).toHaveText('待机')
+    await expect(page.locator('video, .video-presentation-surface, .video-refresh')).toHaveCount(0)
     await expect(page.locator('#logs')).not.toContainText('Worker did not stop in time')
     expect(errors).toEqual([])
   })

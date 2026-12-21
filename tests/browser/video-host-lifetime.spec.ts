@@ -112,6 +112,9 @@ for (const name of [
   'refresh-queued-mixer',
   'refresh-empty-mixer',
   'refresh-empty-overlay',
+  'opening-eof-overlay',
+  'opening-eof-mixer',
+  'opening-eof-deadline',
   'refresh-seek',
   'refresh-play',
   'refresh-close',
@@ -186,11 +189,11 @@ for (const name of [
       try {
         return { result: await module.exerciseWebVideoLifetime(name, bytes, trace), trace }
       } catch (error) {
-        if (!name.startsWith('edit-return-') && name !== 'prepare-late-layer') throw error
+        if (!name.startsWith('edit-return-') && !name.startsWith('opening-eof-') && name !== 'prepare-late-layer') throw error
         return { error: error instanceof Error ? error.message + '\n' + error.stack : String(error), trace }
       }
     }, name)
-    if (returning || name === 'prepare-late-layer') await test.info().attach('opening-clock-and-submissions', {
+    if (returning || name.startsWith('opening-eof-') || name === 'prepare-late-layer') await test.info().attach('opening-clock-and-submissions', {
       body: Buffer.from(JSON.stringify({ name, events: run.trace, error: run.error })), contentType: 'application/json',
     })
     if (!run.result) throw new Error(run.error)
@@ -346,6 +349,12 @@ for (const name of [
       expect(result.createdUrls).toBe(1)
       expect(result.switchEvidence).toMatchObject([{ phase: name, checks: 1, seeks: 0, plays: 0, comparedBytes: 12288,
         submitted: { mediaTime: 0 }, snapshot: { position: 0, status: 'stop', audioVolume: 50000, audioBalance: -25000 } }])
+    }
+    if (name.startsWith('opening-eof-')) {
+      expect(result.createdUrls).toBe(1)
+      expect(result.switchEvidence).toMatchObject([{ phase: name, private: true, registrations: 1,
+        ...(name === 'opening-eof-deadline' ? { ends: 2, failure: expect.stringContaining('first frame timed out') }
+          : { position: 0, comparedBytes: 12288 }) }])
     }
     if (name === 'refresh-empty-mixer' || name === 'refresh-empty-overlay') {
       expect(result.createdUrls).toBe(1)

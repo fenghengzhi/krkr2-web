@@ -2,6 +2,8 @@
 
 本项目的测试和可执行验证探测统一在 GitHub 托管 runner 上运行。本地只进行开发与代码检查，不运行 Node 测试、Playwright、专项探测或 `npm run check`，也不使用本机 self-hosted runner。
 
+第 363 批核对过场首帧迟到、片尾重试、停止后的旧回调和选章缩略图存读。待托管验证。补收第 283、333 批共 8 份浏览器日志。[363 测试与历史结果](decisions/363-private-video-replay-and-bookmark-regions.md)
+
 第 362 批对照整图复制、重叠移动、26 种混合模式及选章点击。待托管验证。新增 32 份历史浏览器事件日志，第 282 批已收齐。[362 测试与历史结果](decisions/362-native-transfers-and-scrolling-chapters.md)
 
 第 361 批检查图层绘制原版对照、字形缓存命中时暂停和恢复、重开后选章卡片的整幅画面。待托管验证。补收第 283、333 批摘要。[361 测试与历史结果](decisions/361-native-layer-drawing-and-chapter-cards.md)

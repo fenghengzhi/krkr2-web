@@ -87,6 +87,11 @@ for(var i=0;i<4;i++)writeChapter(book,i*14,i+1);
 slots.face=dfAlpha;slots.copyRect(0,0,book,0,0,72,56);
 slots.face=dfProvince;slots.copyRect(0,0,book,0,0,72,56);
 slots.hitType=htProvince;slots.hitThreshold=0;
+var bookmark=System.dataPath+"chapter-preview.bmp";
+var preview=new Layer(win,root),badge=new Layer(win,slots);
+win.add(preview);win.add(badge);preview.visible=badge.visible=false;
+preview.type=ltOpaque;preview.setImageSize(72,14);preview.setPos(12,25,72,14);
+badge.type=ltOpaque;badge.holdAlpha=false;badge.setSize(5,6);badge.fillRect(0,0,5,6,0xffffd867);
 slots.onClick=function(x,y){
  var layer=global.slots,original=global.book,id=layer.getProvincePixel(x,y);
  var move=original.copyRect incontextof layer,down=global.turns==0;
@@ -96,40 +101,64 @@ slots.onClick=function(x,y){
   layer.face=dfProvince;move(0,destY,layer,0,srcY,72,42);
   global.writeChapter(layer,down?0:42,down?5:6);
   global.win.update();
+ }else{
+  var row=int(y/14),picture=global.preview;
+  global.badge.setPos(3,row*14+4);global.badge.visible=true;
+  // Copy the composed scene immediately, before another window update.
+  // The hidden preview is a sibling of the list.
+  picture.face=dfProvince;picture.holdAlpha=true;
+  picture.piledCopy(0,0,global.root,12,4+row*14,72,14);
+  picture.saveLayerImage(global.bookmark,"bmp24");
  }
  global.turns++;
  global.Debug.message("selected:"+global.turns+":"+id+":"+original.getProvincePixel(x,y)+
   ":"+int(original.getMainPixel(x,y)==(global.inks[original.getProvincePixel(x,y)]&0xffffff)));
 };
-slots.visible=true;win.visible=true;win.update();
+if(Storages.isExistentStorage(bookmark)){
+ slots.visible=false;preview.loadImages(bookmark);preview.visible=true;
+ Debug.message("chapter-preview:"+preview.imageWidth+"x"+preview.imageHeight);
+}else slots.visible=true;
+win.visible=true;win.update();
 `
 
 for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true]) {
   test(`${backend}/${binary ? 'bytecode' : 'source'}: scrolling a chapter list moves its art and click targets together`, async ({ page }, info) => {
+    test.setTimeout(60000)
     const game = await launchWindowAttention(page, backend, binary, chapterScroll)
     const canvas = game.surface('Chapters').locator('canvas[data-window-id]')
     const colors = [0, 0x24688c, 0xc88644, 0x70b450, 0xb94c62, 0x6462ae, 0x39a09a]
     const pages = [[1, 2, 3, 4], [5, 1, 2, 3], [1, 2, 3, 6]]
+    const checkFrame = (color: (x: number, y: number) => number) => expect.poll(async () => {
+      const { width, height, rgba } = await canvasPixels(canvas)
+      if (width !== 96 || height !== 64) return [width, height]
+      for (let y = 0; y < height; y++) for (let x = 0; x < width; x++) {
+        const rgb = color(x, y), offset = (y * width + x) * 4
+        if (rgba[offset] !== rgb >>> 16 || rgba[offset + 1] !== (rgb >>> 8 & 255) ||
+            rgba[offset + 2] !== (rgb & 255) || rgba[offset + 3] !== 255)
+          return [x, y, rgb, ...rgba.slice(offset, offset + 4)]
+      }
+      return null
+    }).toBeNull()
     try {
       for (const [index, rows] of pages.entries()) {
-        await expect.poll(async () => {
-          const { width, height, rgba } = await canvasPixels(canvas)
-          if (width !== 96 || height !== 64) return [width, height]
-          for (let y = 0; y < height; y++) for (let x = 0; x < width; x++) {
-            const rgb = x < 12 || x >= 84 || y < 4 || y >= 60
-              ? 0x102030 : colors[rows[Math.floor((y - 4) / 14)]!]!
-            const offset = (y * width + x) * 4
-            if (rgba[offset] !== rgb >>> 16 || rgba[offset + 1] !== (rgb >>> 8 & 255) ||
-                rgba[offset + 2] !== (rgb & 255) || rgba[offset + 3] !== 255)
-              return [x, y, rgb, ...rgba.slice(offset, offset + 4)]
-          }
-          return null
-        }).toBeNull()
+        await checkFrame((x, y) => x < 12 || x >= 84 || y < 4 || y >= 60
+          ? 0x102030 : colors[rows[Math.floor((y - 4) / 14)]!]!)
         await info.attach('chapter-list-' + index, { body: await canvas.screenshot(), contentType: 'image/png' })
         const row = index === 2 ? 3 : 2, point = await pointerPixel(canvas, 48, 11 + 14 * row)
         await page.mouse.click(point.x, point.y)
         await expect(page.getByText(`selected:${index + 1}:${rows[row]}:${row + 1}:1`, { exact: true })).toBeVisible()
       }
+      await expect(page.locator('#save-status')).toContainText(`${binary ? 2 : 1} 个存档文件，已保存`)
+      await expect(page.locator('#logs .error')).toHaveCount(0)
+    } finally { await game.stop() }
+    await game.reopen()
+    try {
+      await expect(page.getByText('chapter-preview:72x14', { exact: true })).toBeVisible()
+      await checkFrame((x, y) => {
+        if (x < 12 || x >= 84 || y < 25 || y >= 39) return 0x102030
+        return x >= 15 && x < 20 && y >= 29 && y < 35 ? 0xffd867 : 0x39a09a
+      })
+      await info.attach('chapter-preview', { body: await canvas.screenshot(), contentType: 'image/png' })
       await expect(page.locator('#logs .error')).toHaveCount(0)
     } finally { await game.stop() }
   })

@@ -39,7 +39,7 @@ export async function launchWindowAttention(
     backend === 'jspi' && !(await page.evaluate(() => 'Suspending' in WebAssembly)),
     'JSPI unavailable',
   )
-  await page.locator('#files').setInputFiles([
+  const files = [
     {
       name: 'startup.tjs',
       mimeType: 'text/plain',
@@ -55,9 +55,13 @@ export async function launchWindowAttention(
       buffer: Buffer.from(source + `\nDebug.message(${JSON.stringify(marker)});`),
     },
     ...extraFiles,
-  ])
-  await expect(page.getByText(marker, { exact: true })).toBeVisible()
-  await expect(page.locator('#evaluate')).toBeEnabled()
+  ]
+  const open = async () => {
+    await page.locator('#files').setInputFiles(files)
+    await expect(page.getByText(marker, { exact: true })).toBeVisible()
+    await expect(page.locator('#evaluate')).toBeEnabled()
+  }
+  await open()
   const surface = (caption: string) =>
     page.locator('.game-window[data-window-id]').filter({
       has: page.locator('.game-window-title', { hasText: new RegExp(`^${caption}$`) }),
@@ -73,6 +77,12 @@ export async function launchWindowAttention(
   return {
     surface,
     waitForStopped,
+    async reopen() {
+      // The marker is part of the hashed game files. Reuse their exact
+      // contents on a fresh page to address the same IndexedDB saves.
+      await page.goto(`/?backend=${backend}`)
+      await open()
+    },
     async stop() {
       // A failed assertion can leave a native modal open, making page controls
       // inert. Use its real Stop action so cleanup cannot hide that failure

@@ -1,5 +1,7 @@
 # 当前实现范围
 
+第 363 批允许首次打开的覆盖和混合视频在同一隐藏解码器上重试一次。`piledCopy` 按来源区域合成，保留裁剪和子层叠加。待托管验证。[363 兼容范围](../decisions/363-private-video-replay-and-bookmark-regions.md)
+
 第 362 批将图层间绘制等 16 个方法接入原生调用，处理参数转换与警告的先后顺序。补齐整图复制和局部滚动的差异。待托管验证。[362 兼容范围](../decisions/362-native-transfers-and-scrolling-chapters.md)
 
 第 361 批处理图层绘制方法重新绑定、属性参数和省略值。旧内核仍使用脚本包装，显式属性参数受限。待托管验证。[361 兼容范围](../decisions/361-native-layer-drawing-and-chapter-cards.md)

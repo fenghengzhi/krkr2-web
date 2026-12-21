@@ -24,6 +24,7 @@ export interface CompletedTransition {
   pixels: Pixels
   children: boolean
 }
+export type CompletionTarget = 'snapshot' | 'window' | 'region'
 interface Target {
   complete(completion: Completion): void
   borrow(rect: Rect): Surface
@@ -100,11 +101,15 @@ export function completeLayer(
   id: number,
   transitioned: ReadonlyMap<number, CompletedTransition>,
   requested?: Rect,
-  targetKind: 'snapshot' | 'window' = 'snapshot',
+  targetKind: CompletionTarget = 'snapshot',
 ): Pixels {
   const root = layers.get(id),
-    bounds = { x: 0, y: 0, width: root.width, height: root.height },
-    result = image(bounds, neutralColor(root.type))
+    viewport = { x: 0, y: 0, width: root.width, height: root.height },
+    bounds = targetKind === 'region' && requested ? intersect(viewport, requested) : viewport,
+    result = image(bounds, neutralColor(root.type)),
+    // Cropping changes storage offsets only. The paired alpha kernels and
+    // opaque children borrowing this surface still align to the layer origin.
+    output: Surface = { pixels: result, bounds, cacheLeft: 0 }
 
   const draw = (
     layer: LayerState,
@@ -316,9 +321,9 @@ export function completeLayer(
     requested ?? bounds,
     {
       complete: (source) => copy(result, bounds, source),
-      borrow: () => ({ pixels: result, bounds }),
+      borrow: () => output,
     },
-    targetKind === 'snapshot' ? { pixels: result, bounds } : undefined,
+    targetKind === 'window' ? undefined : output,
   )
   return result
 }

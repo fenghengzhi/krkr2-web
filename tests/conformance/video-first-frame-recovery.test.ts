@@ -513,7 +513,8 @@ function pendingPaint() {
   }
 }
 
-function fixture(initialSeek = false, replayOnEnded = false, armError?: Error, paint?: ReturnType<typeof pendingPaint>) {
+function fixture(initialSeek = false, replayOnEnded: boolean | (() => boolean) = false,
+  armError?: Error, paint?: ReturnType<typeof pendingPaint>) {
   let expire!: () => void, cancelled = false, allowed = true, starts = 0, plays = 0, rearms = 0,
     resolve!: () => void, reject!: (error: unknown) => void
   const errors: unknown[] = [], state = Object.assign(new EventTarget(), {
@@ -526,13 +527,15 @@ function fixture(initialSeek = false, replayOnEnded = false, armError?: Error, p
     },
     pause() { this.paused = true },
   }), recovery = recoverVideoFirstFrame(state, {
-    replayOnEnded,
-    rearm() {
-      assert(state.ended && state.paused && state.muted)
-      assert.equal(plays, 1)
-      rearms++
-      if (armError) throw armError
-    },
+    replayOnEnded: replayOnEnded ? {
+      allowed: typeof replayOnEnded === 'function' ? replayOnEnded : () => true,
+      rearm() {
+        assert(state.ended && state.paused && state.muted)
+        assert.equal(plays, 1)
+        rearms++
+        if (armError) throw armError
+      },
+    } : undefined,
     schedule(callback, delay) {
       if (paint && delay !== 1000) return paint.schedule(callback, delay)
       assert.equal(delay, 1000)
@@ -675,6 +678,35 @@ test('an exhausted replacement may replay once under the original pending presen
     f.end()
     assert.equal(f.rearms, 1)
     assert.deepEqual([f.plays, f.state.muted, f.cancelled, f.errors.length], [2, false, true, 0])
+  }
+})
+
+test('a pending private opening rechecks its mute, surface and EOF after both pause owners release it', async () => {
+  for (const changed of ['none', 'surface', 'muted', 'clock', 'retired'] as const) {
+    let privateSurface = true
+    const f = fixture(false, () => privateSurface)
+    f.expire()
+    f.recovery.suspend()
+    f.allow(false)
+    f.end()
+    f.resolve(); await Promise.resolve()
+    assert.deepEqual([f.rearms, f.plays], [0, 1])
+    f.recovery.resume()
+    assert.deepEqual([f.rearms, f.plays], [0, 1])
+    if (changed === 'surface') privateSurface = false
+    if (changed === 'muted') f.state.muted = false
+    if (changed === 'clock') f.state.ended = false
+    if (changed === 'retired') f.recovery.close()
+    f.allow(true)
+    f.recovery.resume()
+    if (changed === 'none') {
+      assert.deepEqual([f.rearms, f.plays, f.recovery.replayed], [1, 2, true])
+      f.resolve(); await Promise.resolve()
+      f.end()
+      assert.equal(f.plays, 2)
+    } else assert.deepEqual([f.rearms, f.plays, f.recovery.replayed], [0, 1, false], changed)
+    f.recovery.close()
+    assert.deepEqual([f.state.muted, f.state.paused, f.cancelled, f.errors.length], [false, true, true, 0])
   }
 })
 

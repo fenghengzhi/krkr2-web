@@ -439,10 +439,9 @@ export function recoverVideoFirstFrame(video: StartupVideo, options: {
   /** The private open has completed a real forward seek across its initial
    * empty edit and is still paused at its first sample, without any rVFC. */
   initialSampleSeek?(): boolean
-  /** A private replacement or hidden Layer may replay an exhausted warmup. */
-  replayOnEnded?: boolean
-  /** Register on the now loaded decoder before its one permitted replay. */
-  rearm?(): void
+  /** Recheck the private presentation owner when the decoder can actually
+   * restart. Page or game suspension can outlive the original ended event. */
+  replayOnEnded?: { allowed(): boolean; rearm(): void }
   started(): void
   failed(error: unknown): void
 }) {
@@ -492,15 +491,18 @@ export function recoverVideoFirstFrame(video: StartupVideo, options: {
       video.muted = true
       video.addEventListener('playing', playing)
       for (const event of interruptions) video.addEventListener(event, interrupted)
-      if (options.replayOnEnded) video.addEventListener('ended', ended)
+      if (replay === 'waiting') video.addEventListener('ended', ended)
     }
     if (!video.paused) return
     // play() on ended media seeks back to its earliest position. A request
     // made before src/load has already missed every decoded sample. Arm a
     // fresh one on this same muted decoder under the existing deadline.
     if (replay === 'requested') {
+      const owner = options.replayOnEnded
+      if (!video.ended || !video.muted || !owner?.allowed()) return
       replay = 'spent'
-      try { options.rearm?.() } catch (error) { options.failed(error); return }
+      try { owner.rearm() } catch (error) { options.failed(error); return }
+      if (closed || suspended || !options.allowed()) return
     }
     pending = true
     retry = false
@@ -543,7 +545,7 @@ export function recoverVideoFirstFrame(video: StartupVideo, options: {
       interrupted()
       video.removeEventListener('playing', playing)
       for (const event of interruptions) video.removeEventListener(event, interrupted)
-      if (options.replayOnEnded) video.removeEventListener('ended', ended)
+      if (replay !== 'disabled') video.removeEventListener('ended', ended)
       if (started) { try { video.pause() } finally { video.muted = muted } }
     },
   }

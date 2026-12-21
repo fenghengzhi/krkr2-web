@@ -43,6 +43,8 @@ test('a main-image transition still composes children at the requested snapshot 
   assert.deepEqual([...full.data.subarray(0, 8)], [191, 0, 0, 255, 0, 64, 0, 255])
   const cropped = composer.snapshot(root, true, { ...area, width: 1 })
   assert.deepEqual([...cropped.data.subarray(0, 4)], [192, 0, 0, 255])
+  const region = composer.piledRegion(root, { ...area, width: 1 })
+  assert.deepEqual([...region.pixels.data], [192, 0, 0, 255])
 })
 
 test('opaque crossfade uses signed /256 arithmetic after the 255-step phase', () => {
