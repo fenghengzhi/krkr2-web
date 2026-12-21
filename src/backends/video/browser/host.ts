@@ -28,13 +28,13 @@ import { VideoSampleHistory, videoSeekTime, frozenSeekTime, matchesVideoClock, v
   type ClockPresentationTarget, type ClockPresentationRecovery } from './clock-seek.ts'
 import { VideoPeriod } from '../../../engine/media/video-period.ts'
 import { canRetainOpeningPicture, canRetainSelectedOpening, firstFrameRecoveryExcursion, firstFrameRecoveryPosition, needsFreshOpening,
-  holdInitialVideoClock, observeOpeningRewind, pauseVideoForClock, confirmPlaybackClock, recoverVideoFirstFrame, VideoPlaybackPause,
+  holdInitialVideoClock, observeOpeningRewind, pausedOpeningAddress, pauseVideoForClock, confirmPlaybackClock, recoverVideoFirstFrame, VideoPlaybackPause,
   watchSilentProgress, type SilentProgress } from './first-frame-recovery.ts'
 import { finalLayerSample, lateLayerOpening, LayerReadback, layerReadbackIsEarly, retryLayerSubmission } from './layer-readback.ts'
 import { PresentationRefresh } from './presentation-refresh.ts'
 import { confirmedHeldOpening, watchHeldOpening, type HeldOpening } from './held-opening.ts'
 import { canReplayLayerZero, coverPausedVideo, editedOpeningReplayStart, pausedOpeningPosition, pausedSeekLeadIn, replayPausedSample,
-  scheduleVisibleSeekRetry, seekAddressedOpening, seekPausedOpening, VideoSeekRetries } from './paused-seek.ts'
+  rewindPreparedOpening, scheduleVisibleSeekRetry, seekAddressedOpening, seekPausedOpening, VideoSeekRetries } from './paused-seek.ts'
 import {
   createVideoMixingSurface,
   releaseVideoMixingSurface,
@@ -1010,10 +1010,10 @@ export class WebVideoHost {
       },
     }
   }
-  private seekOpeningEdit(movie: Movie, position: number, firstAddress = false) {
+  private seekOpeningEdit(movie: Movie, position: number, firstAddress = false, preparedTime?: number) {
     const { element: video, timeline, epoch } = movie
     if (!timeline || movie.privateDecoder || movie.switching || movie.status === 'play' || video.error) return
-    const middle = pausedOpeningPosition(video, timeline, position)
+    const middle = pausedOpeningPosition(video, timeline, position, preparedTime)
     if (middle === undefined && !(firstAddress && video.paused && !video.seeking && video.readyState >= 2 &&
         movie.presentedTime !== undefined && videoPresentedFrameAt(timeline, movie.presentedTime) === 0)) return
     const width = video.videoWidth, height = video.videoHeight, layer = movie.settings.mode === 1,
@@ -1064,20 +1064,32 @@ export class WebVideoHost {
         return preview.result.finally(restore)
       } catch (error) { restore(); throw error }
     }
+    const submitOpening = (middle: number) => {
+      const settings = { ...options, middle, scheduleRetry: (retry: () => void) => this.schedulePrivateRetry(video, retry),
+        replay: layer ? replay : undefined,
+        openingVisit: {
+          history: movie.seenSamples,
+          schedule: (retry: () => void, delay = 100) => this.timeouts.start(delay, retry),
+          canVisit: () => !this.isPaused && !movie.switching && movie.status !== 'play' &&
+            (layer || video.style.opacity === '0'),
+        } }
+      return preparedTime !== undefined && video.currentTime * 1000 < timeline.times[1]!
+        ? rewindPreparedOpening(video, settings, settings.openingVisit.schedule)
+        : seekPausedOpening(video, settings)
+    }
     const request = middle === undefined
       ? seekAddressedOpening(video, { ...options, history: movie.seenSamples,
           canVisit: () => !this.isPaused && video.isConnected && video.ownerDocument.visibilityState === 'visible',
           schedule: (retry, delay) => this.schedulePrivateRetry(video, retry, delay) })
-      : seekPausedOpening(video, { ...options, middle, scheduleRetry: retry => this.schedulePrivateRetry(video, retry),
-          replay: layer ? replay : undefined,
-          openingVisit: {
-            history: movie.seenSamples,
-            schedule: (retry, delay = 100) => this.timeouts.start(delay, retry),
-            canVisit: () => !this.isPaused && !movie.switching && movie.status !== 'play' &&
-              (layer || video.style.opacity === '0'),
-          } })
-    const result = request.then(({ metadata, pixels }) => {
+      : submitOpening(middle)
+    const result = request.then(opening => {
       current()
+      if ('retainedFrames' in opening) {
+        if (opening.submitted) this.observePresentation(movie, opening.submitted)
+        movie.presentedFrames = opening.retainedFrames
+        return
+      }
+      const { metadata, pixels } = opening
       this.observePresentation(movie, metadata)
       // Deliver the exact second readback, without drawing an unverified
       // third copy after the public clock and picture have been restored.
@@ -1295,13 +1307,21 @@ export class WebVideoHost {
         !eligible(video, movie.timeline, movie.presentedTime, seconds)) return 'unconfirmed'
     if (purpose === 'selection' || !(seconds * 1000 < movie.timeline.times[0]!))
       return await this.returnWithOpeningPixels(movie, stage, seconds, purpose === 'selection') ? 'retained' : 'unconfirmed'
-    const result = await observeOpeningRewind(video, movie.timeline, frames, movie.abort.signal,
+    return this.returnToLeadIn(movie, stage, seconds)
+  }
+  private async returnToLeadIn(movie: Movie, stage: VideoStage,
+    seconds: number): Promise<'retained' | 'displaced' | 'unconfirmed'> {
+    const timeline = movie.timeline, frames = movie.presentedFrames
+    if (!timeline || frames === undefined || !Number.isSafeInteger(frames) || frames <= 0 ||
+        movie.presentedTime === undefined || videoReportedFrameAt(timeline, movie.presentedTime) !== 0)
+      return 'unconfirmed'
+    const result = await observeOpeningRewind(movie.element, timeline, frames, movie.abort.signal,
       () => this.returnWithOpeningPixels(movie, stage, seconds), (finish, delay) => this.timeouts.start(delay, finish))
     this.stageCurrent(stage)
     movie.presentedFrames = result.count
     if (result.displaced !== undefined) {
       movie.presentedTime = result.displaced
-      movie.seenSamples.record(videoPresentedFrameAt(movie.timeline, result.displaced))
+      movie.seenSamples.record(videoPresentedFrameAt(timeline, result.displaced))
       return 'displaced'
     }
     return result.retained ? 'retained' : 'unconfirmed'
@@ -1530,6 +1550,9 @@ export class WebVideoHost {
               // An MP4 edit may start the video after its audio. At the original
               // clock there is no picture to submit. Seek the private staged
               // element to the first sample while its real callback is armed.
+              // Even a visible overlay must not show an intermediate picture
+              // while the paused decoder restores the audio clock.
+              ensurePrivatePresentation()
               loaded = false
               restoreTime = start
               await this.seek(movie, first)
@@ -1591,8 +1614,13 @@ export class WebVideoHost {
           done(error)
         }
       })
-      if (recovered && !laterTarget) {
-        // The muted candidate may have advanced before its first callback.
+      // A paused preload can submit the first sample without ever needing
+      // muted playback. Its return seek can still replace the picture.
+      const pausedAddress = !recovered && !laterTarget && initialSampleSeek !== undefined &&
+        restoreTime !== undefined && movie.timeline
+        ? pausedOpeningAddress(element, movie.timeline, restoreTime) : undefined
+      if ((recovered || pausedAddress !== undefined) && !laterTarget) {
+        // The candidate may have advanced before its first callback.
         // Restore the actual first sample while it is still private, requiring
         // a fresh real presentation when seeking back, before restoring an
         // initial empty edit's original zero clock. No warmed frame is published.
@@ -1627,11 +1655,13 @@ export class WebVideoHost {
         // A stale clock can outlive the pause event. Keep this decoder private
         // and demand a new submission even if its old PTS and clock agree.
         const refreshOpening = needsFreshOpening(element, timeline, playingMilliseconds, beforePause)
-        const excursion = retain || replayed || refreshOpening
+        const excursion = pausedAddress === undefined && (retain || replayed || refreshOpening)
           ? firstFrameRecoveryExcursion(element, timeline, movie.presentedTime, refreshOpening, beforePause) : undefined
         let displaced = false
-        if (!refreshOpening && retain && restoreTime !== undefined) {
-          const rewind = await this.restoreOpeningPicture(movie, stage, restoreTime)
+        if (restoreTime !== undefined && (pausedAddress !== undefined || !refreshOpening && retain)) {
+          const rewind = pausedAddress !== undefined
+            ? await this.returnToLeadIn(movie, stage, pausedAddress)
+            : await this.restoreOpeningPicture(movie, stage, restoreTime)
           if (rewind === 'retained') return false
           // The return to audio zero may have already shown picture 1.
           // Seeking to that same picture can stall indefinitely on WebKit.
@@ -1652,14 +1682,14 @@ export class WebVideoHost {
             }))
         }
         const openingPosition = firstFrameRecoveryPosition(element, timeline, restoreTime)
-        const address = restoreTime === undefined ? undefined : videoSeekTime(element, restoreTime)
+        const address = pausedAddress ?? (restoreTime === undefined ? undefined : videoSeekTime(element, restoreTime))
         const returnToStart = address !== undefined && address >= 0 && address * 1000 <= first
         const openingTarget = privateSampleTarget(element, timeline, 0, returnToStart ? scheduleRetry : undefined, {
           history: movie.seenSamples,
           schedule: (retry, delay = 100) => this.timeouts.start(delay, retry),
           canVisit: () => !this.isPaused && stage.movie === movie && element.paused,
         })
-        if (refreshOpening || displaced) {
+        if (refreshOpening || displaced || pausedAddress !== undefined) {
           openingTarget.refreshPaused = true
           openingTarget.requireNewCounter = true
         }
@@ -1667,8 +1697,11 @@ export class WebVideoHost {
         if (returnToStart && element.currentTime !== address) {
           // Once a private sample has been recovered, seeked alone cannot
           // prove it survived returning to the beginning of the audio.
-          if (movie.presentedTime === undefined || videoReportedFrameAt(timeline, movie.presentedTime) !== 0 ||
-              !await this.returnWithOpeningPixels(movie, stage, address))
+          const retained = pausedAddress !== undefined
+            ? await this.returnToLeadIn(movie, stage, address) === 'retained'
+            : movie.presentedTime !== undefined && videoReportedFrameAt(timeline, movie.presentedTime) === 0 &&
+              await this.returnWithOpeningPixels(movie, stage, address)
+          if (!retained)
             throw new Error('Video lost its recovered opening picture while restoring the start clock')
           return false
         }
@@ -2471,7 +2504,11 @@ export class WebVideoHost {
         // different earliest addressable time. Preserve that clock policy.
         const opening = preparedOpeningTarget(movie.element, movie.timeline, movie.presentedTime)
         if (opening) await this.seekPresented(movie, 0, false, opening)
-        else await (this.seekOpeningEdit(movie, 0) ?? this.seekSeconds(movie, 0, { refreshPaused: true }))
+        else {
+          const prepared = Number.isSafeInteger(movie.presentedFrames) && (movie.presentedFrames ?? 0) > 0
+            ? movie.presentedTime : undefined
+          await (this.seekOpeningEdit(movie, 0, false, prepared) ?? this.seekSeconds(movie, 0, { refreshPaused: true }))
+        }
       } else await this.seek(movie, time)
       this.current(movie, command.epoch)
       if (command.op === 'rewind') movie.period.rewind()

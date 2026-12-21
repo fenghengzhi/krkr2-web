@@ -93,6 +93,9 @@ for (const name of [
   'selection-switch-close',
   'retain-warm-opening',
   'displaced-warm-opening',
+  'retain-paused-opening',
+  'displaced-paused-opening',
+  'reject-paused-opening',
   'retain-zero-opening',
   'opening-retry',
   'opening-retry-drift',
@@ -134,7 +137,7 @@ for (const name of [
     page.on('pageerror', (error) => errors.push(error.message))
     let warmOpening: Buffer | undefined
     if (name === 'retain-warm-opening' || name === 'displaced-warm-opening' || name === 'retain-zero-opening' ||
-        returning || name.startsWith('opening-retry')) {
+        returning || name.endsWith('-paused-opening') || name.startsWith('opening-retry')) {
       const zero = name === 'retain-zero-opening'
       warmOpening = readFileSync(resolve('out/verification/video-tracks/', zero ? 'opening-pictures.mp4' : 'opening-clock.mp4'))
       const reference = JSON.parse(readFileSync(resolve('out/verification/video-tracks/opening-clock.json'), 'utf8'))
@@ -314,6 +317,13 @@ for (const name of [
     if (name === 'retain-warm-opening' || name === 'retain-zero-opening') expect(result.switchEvidence).toHaveLength(1)
     if (name === 'displaced-warm-opening') expect(result.switchEvidence).toMatchObject([{
       phase: name, snapshot: { position: 0 }, comparedBytes: 12288, displacedBytes: 12288,
+    }])
+    if (name.endsWith('-paused-opening')) expect(result.switchEvidence).toMatchObject([{
+      phase: name, plays: 0,
+      ...(name === 'retain-paused-opening' ? {} : { displacedBytes: 12288 }),
+      ...(name === 'reject-paused-opening'
+        ? { comparedBytes: 0, reason: expect.stringContaining('lost its recovered opening picture') }
+        : { comparedBytes: 12288, snapshot: { position: 0, status: 'stop' } }),
     }])
     if (name.startsWith('opening-retry')) {
       expect(result.switchEvidence).toMatchObject([{

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { canReplayLayerZero, pausedOpeningPosition, pausedSeekLeadIn, replayPausedSample, scheduleVisibleSeekRetry,
-  seekPausedOpening, VideoSeekRetries } from '../../src/backends/video/browser/paused-seek.ts'
+  rewindPreparedOpening, seekPausedOpening, VideoSeekRetries } from '../../src/backends/video/browser/paused-seek.ts'
 import { frameRetryTarget, pausedSeekExcursion, pausedVisibleRetry, positionPresentationTarget,
   VideoSampleHistory, waitForClockPresentation } from '../../src/backends/video/browser/clock-seek.ts'
 import type { VideoTimeline } from '../../src/engine/ports/video.ts'
@@ -62,6 +62,92 @@ test('returning to the sound before picture zero requires two clocks in the same
     assert.equal(pausedOpeningPosition({ ...video, ...change }, opening, 0), undefined)
   for (const times of [[], [first], [0, 40], [first, first], [first, first + .001], [first, 4900], [NaN, 40]])
     assert.equal(pausedOpeningPosition(video, { ...opening, times }, 0), undefined)
+})
+
+test('only a confirmed Layer Prepare can start a silent return inside the first picture', () => {
+  const movie = { ...opening, times: [43, 83, 123] }
+  for (const time of [.043, .044495, .053, .0829]) {
+    const video = { ...stopped, currentTime: time }
+    assert.equal(pausedOpeningPosition(video, movie, 0, 43), 63)
+    for (const pts of [undefined, 0, 44, 83, NaN])
+      assert.equal(pausedOpeningPosition(video, movie, 0, pts), undefined)
+  }
+  const partial = { ...stopped, currentTime: .08, seekable: { ...ranges, end: () => .07 } }
+  assert.equal(pausedOpeningPosition(partial, movie, 0, 43), undefined)
+  for (const time of [0, .02, .0429, .0829999])
+    assert.equal(pausedOpeningPosition({ ...stopped, currentTime: time }, movie, 0, 43), undefined)
+})
+
+test('a prepared Layer keeps its opening at sound zero or needs a newer real first frame', async () => {
+  const movie = { ...opening, times: [43, 83, 123] }
+  for (const mode of ['held', 'identical-next', 'pixel-drift', 'twice', 'double-shift', 'gap', 'cancel'] as const) {
+    const writes: number[] = [], callbacks = new Map<number, VideoFrameRequestCallback>(), abort = new AbortController()
+    let handle = 0, copies = 0, expire: (() => void) | undefined, retired: VideoFrameRequestCallback | undefined
+    const video = { ...stopped, currentTime: .053,
+      requestVideoFrameCallback(fn: VideoFrameRequestCallback) { callbacks.set(++handle, fn); return handle },
+      cancelVideoFrameCallback(id: number) { callbacks.delete(id) } }
+    const submit = (time: number, count: number) => {
+      const callback = callbacks.get(handle)!
+      assert(callback)
+      callbacks.delete(handle)
+      callback(performance.now(), metadata(time, count))
+    }
+    const result = rewindPreparedOpening(video as unknown as HTMLVideoElement, {
+      timeline: movie, middle: 63, position: 0, previousFrames: 7, signal: abort.signal, current() {},
+      async seek(time) {
+        writes.push(time)
+        video.currentTime = time / 1000
+        if (writes.length === 3 && mode === 'double-shift') submit(.083, 10)
+        if (writes.length !== 1) return
+        retired = callbacks.get(handle)
+        assert(retired, 'register before restoring zero')
+        if (mode === 'identical-next' || mode === 'twice' || mode === 'double-shift' || mode === 'gap') submit(.083, 8)
+        if (mode === 'gap') video.seekable = { ...ranges, end: () => .04 }
+      },
+      capture() {
+        copies++
+        const changed = copies === 2 && (mode === 'pixel-drift' || mode === 'cancel') || copies === 4 && mode === 'twice'
+        return Uint8Array.of(9, 7, 3, 255, 1, 2, 3, changed ? 254 : 255)
+      },
+    }, (run, delay) => {
+      assert.equal(delay, 100)
+      expire = run
+      return () => { expire = undefined }
+    })
+    if (mode === 'held') {
+      assert.deepEqual(await result, { retainedFrames: 7 })
+    } else if (mode === 'gap') {
+      await assert.rejects(result, /lost the seekable audio lead-in/)
+    } else {
+      await tick()
+      if (mode === 'cancel' || mode === 'pixel-drift') {
+        assert(expire)
+        if (mode === 'cancel') abort.abort()
+        else expire()
+      }
+      if (mode === 'cancel') await assert.rejects(result, /cancelled/)
+      else {
+        await tick()
+        assert.deepEqual(writes, [0, 63])
+        retired!(performance.now(), metadata(.043, 90))
+        submit(.043, mode === 'pixel-drift' ? 7 : 8)
+        assert.equal(copies, 2, 'the displaced or previous count cannot prove the opening')
+        submit(.043, 9)
+        if (mode === 'twice') await assert.rejects(result, /changed the opening picture/)
+        else if (mode === 'double-shift') await assert.rejects(result, /displaced the recovered opening picture/)
+        else {
+          const restored = await result
+          assert.equal(restored.submitted?.presentedFrames, 9)
+          assert.equal(restored.retainedFrames, 9)
+        }
+      }
+    }
+    const retried = mode === 'identical-next' || mode === 'pixel-drift' || mode === 'twice' || mode === 'double-shift'
+    assert.deepEqual(writes, retried ? [0, 63, 0] : [0])
+    assert.equal(copies, retried ? 4 : 2)
+    assert.equal(expire, undefined)
+    assert.equal(callbacks.size, 0)
+  }
 })
 
 test('a Video CD rewind requires the new first picture, exact sound clock and all channels after the return', async () => {

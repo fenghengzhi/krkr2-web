@@ -1,5 +1,7 @@
 # 当前实现范围
 
+第 360 批核对第一幅画面晚于音频起点时的暂停倒回。保留已提交的首帧，检测后续帧误替换。待托管验证。[360 适用范围](../decisions/360-paused-opening-and-offline-media.md)
+
 第 359 批读回 KAG 宏书签时只复制有效的参数名称数组，游戏私有字段不参与排序。保留深度检查，待托管验证。[359 读档与限制](../decisions/359-kag-bookmark-argument-order.md)
 
 第 358 批在浏览器按下和松开时分别判断绘图区边界，保留捕获图层的松开回调。待托管验证。[358 边界与限制](../decisions/358-paintbox-release-and-choice-bookmarks.md)

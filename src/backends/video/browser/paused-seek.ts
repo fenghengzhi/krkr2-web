@@ -1,6 +1,6 @@
 import type { VideoTimeline } from '../../../engine/ports/video.ts'
 import { videoFrameAt, videoPresentedFrameAt } from '../../../engine/media/video-time.ts'
-import { pauseVideoForClock } from './first-frame-recovery.ts'
+import { observeOpeningRewind, pauseVideoForClock } from './first-frame-recovery.ts'
 import { frameRetryTarget, matchesVideoClock, pausedVisibleRetry, privateSampleTarget, seekableEndAt, truncatedFramePair, waitForClockPresentation,
   type ClockPresentationRecovery, type ClockPresentationTarget, type PrivateOpeningVisit, type VideoSampleHistory } from './clock-seek.ts'
 import { layerReadbackIsEarly } from './layer-readback.ts'
@@ -96,24 +96,27 @@ export function scheduleVisibleSeekRetry(video: HTMLVideoElement, timeline: Vide
 }
 
 /** An audio lead-in has an addressable clock but no picture of its own.
- * When returning from a later sample, first obtain the opening picture
- * inside its interval. Never cross an unseekable gap to bridge the two.
+ * Use an interior address to recover from a later sample, or as a fallback
+ * when the paused Prepare picture does not survive the return to audio.
  * Public positions and the returned address are in milliseconds. */
 export function pausedOpeningPosition(
   video: Pick<HTMLVideoElement, 'currentTime' | 'duration' | 'paused' | 'seeking' | 'readyState' | 'seekable'>,
-  timeline: VideoTimeline, position: number,
+  timeline: VideoTimeline, position: number, preparedTime?: number,
 ): number | undefined {
   const [first, next] = timeline.times
+  const stopped = video.currentTime * 1000
+  const prepared = preparedTime !== undefined && videoPresentedFrameAt(timeline, preparedTime) === 0 &&
+    stopped >= first - .001 && stopped < next - .001 && stopped < video.duration * 1000
   if (!video.paused || video.seeking || video.readyState < 2 ||
       !Number.isFinite(video.currentTime) || !Number.isFinite(video.duration) ||
       !Number.isFinite(timeline.duration) || !(position >= 0 && position < first - .001) ||
-      !(next > first && next <= timeline.duration && next <= video.currentTime * 1000) ||
+      !(next > first && next <= timeline.duration && (next <= stopped || prepared)) ||
       videoPresentedFrameAt(timeline, first) !== 0) return
   // Both DOM microsecond rounding directions must stay inside frame 0.
   const middle = (first + next) / 2
   if (middle <= first + .001 || middle >= next - .001 || middle >= video.duration * 1000) return
   const end = seekableEndAt(video.seekable, position)
-  if (end !== undefined && end >= middle) return middle
+  if (end !== undefined && end >= middle && (!prepared || end >= stopped)) return middle
 }
 
 interface OpeningSeek {
@@ -166,19 +169,40 @@ export async function seekAddressedOpening(video: HTMLVideoElement, options: Omi
   return { metadata: submitted, pixels }
 }
 
-/** The owner holds one deadline and a private clock across all seeks.
- * A seeked at zero can leave the last image from several seconds into
- * the movie. Demand a real opening submission and compare both readbacks
- * before returning that observation to the player's history. */
-export async function seekPausedOpening(video: HTMLVideoElement, options: OpeningSeek) {
-  const { timeline, signal, position, middle, previousFrames, current, seek, capture } = options
+/** Silent Layer Prepare has already delivered its one frame. The decoder
+ * may still be inside that sample. A same-sample seek can stall, so first
+ * check whether the existing picture survives going straight to the
+ * audio clock. Never publish these private readbacks as Layer updates. */
+export async function rewindPreparedOpening(video: HTMLVideoElement, options: OpeningSeek,
+  schedule: (finish: () => void, delay: number) => () => void,
+): Promise<{ retainedFrames: number; submitted?: VideoFrameCallbackMetadata }> {
+  const { timeline, signal, position, previousFrames, current } = options
+  const rewind = (count: number, final: boolean) => observeOpeningRewind(video, timeline, count, signal,
+    async () => (await returnOpeningPixels(video, options, final)) !== undefined, schedule)
+  const result = await rewind(previousFrames, false)
+  current()
+  if (result.retained) return { retainedFrames: result.count }
+  if (result.displaced !== undefined)
+    options.openingVisit?.history.record(videoPresentedFrameAt(timeline, result.displaced))
+  const end = seekableEndAt(video.seekable, position)
+  if (end === undefined || end < options.middle) throw new Error('Prepared video lost the seekable audio lead-in')
+  const submitted = await submitPausedOpening(video, { ...options, previousFrames: result.count })
+  const restored = await rewind(submitted.presentedFrames, true)
+  current()
+  if (!restored.retained) throw new Error('Prepared video displaced the recovered opening picture')
+  return { retainedFrames: restored.count, submitted }
+}
+
+function stoppedOpening(video: HTMLVideoElement, options: OpeningSeek, time: number) {
+  options.current()
+  if (options.signal.aborted || !video.paused || video.error || video.seeking || video.readyState < 2 ||
+      !matchesVideoClock(video.currentTime, time))
+    throw new Error('Paused video lost the requested opening clock')
+}
+
+async function submitPausedOpening(video: HTMLVideoElement, options: OpeningSeek) {
+  const { timeline, signal, position, middle, previousFrames, current, seek } = options
   const frame: { submitted?: VideoFrameCallbackMetadata } = {}
-  const stopped = (time: number) => {
-    current()
-    if (signal.aborted || !video.paused || video.error || video.seeking || video.readyState < 2 ||
-        !matchesVideoClock(video.currentTime, time))
-      throw new Error('Paused video lost the requested opening clock')
-  }
   let sampleClock = middle
   await waitForClockPresentation(video, middle, previousFrames, signal, current, time => {
     sampleClock = time
@@ -193,19 +217,39 @@ export async function seekPausedOpening(video: HTMLVideoElement, options: Openin
         },
       },
     }), undefined, options.watchRefresh)
-  stopped(sampleClock)
+  stoppedOpening(video, options, sampleClock)
   if (!frame.submitted) throw new Error('Paused video did not submit the opening picture')
   const end = seekableEndAt(video.seekable, position)
   if (end === undefined || end < sampleClock)
     throw new Error('Paused video lost the seekable audio lead-in')
-  const before = capture()
-  if (!before.some(value => value !== 0)) throw new Error('Paused video submitted no readable opening picture')
-  await seek(position)
-  stopped(position)
-  const after = capture()
-  if (before.length !== after.length || before.some((value, at) => value !== after[at]))
+  return frame.submitted
+}
+
+async function returnOpeningPixels(video: HTMLVideoElement, options: OpeningSeek, final: boolean) {
+  options.current()
+  const before = options.capture()
+  if (!before.some(value => value !== 0)) {
+    if (!final) return
+    throw new Error('Paused video submitted no readable opening picture')
+  }
+  await options.seek(options.position)
+  stoppedOpening(video, options, options.position)
+  const after = options.capture()
+  if (before.length !== after.length || before.some((value, at) => value !== after[at])) {
+    if (!final) return
     throw new Error('Paused video changed the opening picture while restoring its clock')
-  return { metadata: frame.submitted, pixels: after }
+  }
+  return after
+}
+
+/** The owner holds one deadline and a private clock across all seeks.
+ * A seeked at zero can leave the last image from several seconds into
+ * the movie. Demand a real opening submission and compare both readbacks
+ * before returning that observation to the player's history. */
+export async function seekPausedOpening(video: HTMLVideoElement, options: OpeningSeek) {
+  const metadata = await submitPausedOpening(video, options)
+  const pixels = await returnOpeningPixels(video, options, true)
+  return { metadata, pixels: pixels! }
 }
 
 /** A hidden decoder or a covered interior seek can approach the containing

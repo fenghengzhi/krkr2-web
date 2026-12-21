@@ -1,6 +1,6 @@
 import type { VideoTimeline } from '../../../engine/ports/video.ts'
 import { videoFrameAt, videoPresentedFrameAt, videoSampleStarted } from '../../../engine/media/video-time.ts'
-import { matchesVideoClock, privateSamplePosition } from './clock-seek.ts'
+import { matchesVideoClock, privateSamplePosition, seekableEndAt, videoSeekTime } from './clock-seek.ts'
 import { deferVideoWarmup } from './presentation-refresh.ts'
 
 type StartupVideo = Pick<HTMLVideoElement, 'paused' | 'ended' | 'muted' | 'readyState' | 'play' | 'pause' |
@@ -101,6 +101,27 @@ export function holdInitialVideoClock(video: Pick<HTMLMediaElement, 'currentTime
       !video.paused || video.seeking || video.currentTime !== replacementSeconds) return false
   const ranges = video.seekable
   return !ranges.length || ranges.start(0) > replacementSeconds
+}
+
+/** A decoder which never played can still move to the next picture on
+ * the seek from the first PTS back to an audio lead-in. Only take this
+ * path for a real, stopped seek to the first indexed address. A browser
+ * whose first seekable address is that PTS has no lead-in to restore. */
+export function pausedOpeningAddress(
+  video: Pick<HTMLVideoElement, 'paused' | 'seeking' | 'ended' | 'error' | 'readyState' |
+    'currentTime' | 'duration' | 'seekable'>,
+  timeline: VideoTimeline, restoreSeconds: number,
+): number | undefined {
+  const first = timeline.times[0], end = timeline.times[1] ?? timeline.duration
+  if (!video.paused || video.seeking || video.ended || video.error || video.readyState < 2 ||
+      !Number.isFinite(video.duration) || !Number.isFinite(timeline.duration) ||
+      !(restoreSeconds >= 0 && restoreSeconds * 1000 < first - .001 && first + .001 < end &&
+        end <= timeline.duration && first < video.duration * 1000) ||
+      !matchesVideoClock(video.currentTime, first) || videoPresentedFrameAt(timeline, first) !== 0) return
+  const address = videoSeekTime(video, restoreSeconds)
+  if (!(address >= 0 && address * 1000 < first - .001)) return
+  const until = seekableEndAt(video.seekable, address * 1000)
+  if (until !== undefined && until >= first) return address
 }
 
 /** Returning to an opening audio lead-in or the first sample at zero

@@ -2,6 +2,8 @@
 
 本项目的测试和可执行验证探测统一在 GitHub 托管 runner 上运行。本地只进行开发与代码检查，不运行 Node 测试、Playwright、专项探测或 `npm run check`，也不使用本机 self-hosted runner。
 
+第 360 批检查暂停加载、图层准备后的错帧与清理，离线媒体在关服后重新导航。本批待托管验证。第 283、333 批新增作业摘要，逐项日志待补取。[360 测试与记录](decisions/360-paused-opening-and-offline-media.md)
+
 第 359 批增加嵌套宏书签、带缩略图的原版回读和浏览器重开场景。第 282、283、333 批新增作业摘要，逐项日志待补取。本批待托管验证。[359 测试与历史记录](decisions/359-kag-bookmark-argument-order.md)
 
 第 358 批增加七次跨边界拖动、重开书签和 KAG 取消选项检查。保留第 333 批 Firefox 和第 282 批 WebKit 的历史结果，本批待托管验证。[358 测试与记录](decisions/358-paintbox-release-and-choice-bookmarks.md)

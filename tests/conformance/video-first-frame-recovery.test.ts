@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { canRetainOpeningPicture, canRetainSelectedOpening, firstFrameRecoveryExcursion, firstFrameRecoveryPosition, needsFreshOpening,
-  holdInitialVideoClock, observeOpeningRewind, pauseVideoForClock, confirmPlaybackClock, recoverVideoFirstFrame, VideoPlaybackPause, watchSilentProgress,
+  holdInitialVideoClock, observeOpeningRewind, pausedOpeningAddress, pauseVideoForClock, confirmPlaybackClock, recoverVideoFirstFrame, VideoPlaybackPause, watchSilentProgress,
   type SilentProgress } from '../../src/backends/video/browser/first-frame-recovery.ts'
 import type { VideoTimeline } from '../../src/engine/ports/video.ts'
 
@@ -24,6 +24,29 @@ test('a frozen opening before the first addressable MP4 picture waits for presen
   video.seekable.length = 1
   video.seekable.start = () => 0
   assert.equal(holdInitialVideoClock(video, first, 0), false)
+})
+
+test('a paused first-picture seek checks only the contiguous addressable part of the audio lead-in', () => {
+  const timeline: VideoTimeline = { times: [43, 83, 123], frameDuration: 40, duration: 163, audioStreams: 1, videoStreams: 1 }
+  const seekable = { length: 1, start: () => 0, end: () => .163 }
+  const video = { paused: true, seeking: false, ended: false, error: null, readyState: 4,
+    currentTime: .043, duration: .163, seekable }
+  assert.equal(pausedOpeningAddress(video, timeline, 0), 0)
+  assert.equal(pausedOpeningAddress(video, timeline, .01), .01)
+  assert.equal(pausedOpeningAddress({ ...video, seekable: { ...seekable, start: () => .012 } }, timeline, 0), .012)
+  assert.equal(pausedOpeningAddress({ ...video, currentTime: .0430005 }, timeline, 0), 0)
+  assert.equal(pausedOpeningAddress(video, { ...timeline, times: [43] }, 0), 0)
+  for (const time of [-1, NaN, .0429999, .043, .083])
+    assert.equal(pausedOpeningAddress(video, timeline, time), undefined)
+  for (const change of [
+    { paused: false }, { seeking: true }, { ended: true }, { error: {} as MediaError }, { readyState: 1 },
+    { duration: Infinity }, { duration: .043 }, { currentTime: 0 }, { currentTime: .044 }, { currentTime: .083 },
+    { seekable: { ...seekable, length: 0 } }, { seekable: { ...seekable, start: () => .043 } },
+    { seekable: { ...seekable, end: () => .04 } },
+    { seekable: { length: 2, start: (i: number) => i ? .04 : 0, end: (i: number) => i ? .163 : .02 } },
+  ]) assert.equal(pausedOpeningAddress({ ...video, ...change }, timeline, 0), undefined)
+  for (const times of [[], [0, 43], [43, 43], [43, 43.0001], [43, NaN], [43, 164]])
+    assert.equal(pausedOpeningAddress(video, { ...timeline, times }, 0), undefined)
 })
 
 test('WebKit WMV and VC-1 warmups may return directly only while stopped within the first confirmed picture', () => {
