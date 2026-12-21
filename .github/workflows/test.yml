@@ -1439,6 +1439,7 @@ jobs:
             tests/conformance/text-metric-cache.test.ts tests/conformance/glyph-cache.test.ts \
             tests/conformance/font-candidates.test.ts tests/integration/layer-default-font.test.ts \
             tests/conformance/kag-journal.test.ts tests/integration/kag-console.test.ts tests/integration/native-trap.test.ts \
+            tests/integration/kag-dispatch.test.ts \
             tests/integration/debug-native.test.ts tests/integration/debug-panels.test.ts tests/integration/activity.test.ts \
             tests/integration/font-methods.test.ts tests/integration/font-result-use.test.ts \
             tests/integration/rect.test.ts tests/integration/rect-layout.test.ts tests/integration/font-bounds.test.ts \
@@ -1464,6 +1465,7 @@ jobs:
             tests/integration/udf-vat-game.test.ts \
             tests/conformance/immediate-integer.test.ts tests/conformance/immediate-state.test.ts \
             tests/integration/kag-console.test.ts tests/integration/native-trap.test.ts \
+            tests/integration/kag-dispatch.test.ts \
             tests/integration/debug-native.test.ts \
             tests/integration/font-methods.test.ts \
             tests/integration/rect.test.ts tests/integration/rect-layout.test.ts \

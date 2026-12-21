@@ -2,6 +2,8 @@
 
 本项目的测试和可执行验证探测统一在 GitHub 托管 runner 上运行。本地只进行开发与代码检查，不运行 Node 测试、Playwright、专项探测或 `npm run check`，也不使用本机 self-hosted runner。
 
+第 348 批增加六组原版与 Web 的 KAG 对照，覆盖动态回调、转场、虚拟章节、脚本求值和读档。两种内核另测嵌套读取、表达式缓存替换和压缩 XP3 中的票价变化。待托管验证。[348 测试与历史结果](decisions/348-kag-callbacks-and-embedded-expressions.md)
+
 第 347 批增加带编辑记录的 FFmpeg 对照、音视频逐包比对和 XP3 分片影片的片尾读档，记录早于元数据事件的首帧回调。待托管验证。[347 影片与历史结果](decisions/347-fragment-edits-and-paused-first-picture.md)
 
 第 346 批增加第 512 扇区锚点的制盘对照和补零 CD-R 启动、重开验证，记录浏览器安装尝试。待托管验证。[346 制盘与回归记录](decisions/346-open-cdr-anchors-and-padded-recordings.md)

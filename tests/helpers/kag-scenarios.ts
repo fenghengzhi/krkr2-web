@@ -1,5 +1,6 @@
 import { textUnitFiles, textUnitExpected, textUnitSource } from './kag-text-units.ts'
 import { kagEvaluationFiles, kagEvaluationExpected, kagEvaluationSource } from './kag-evaluation.ts'
+import { kagDispatchFiles, kagDispatchExpected, kagDispatchSource } from './kag-dispatch.ts'
 import { kagRoutingFiles, kagRoutingExpected, kagRoutingSource } from './kag-routing.ts'
 import { kagMacroSlotFiles, kagMacroSlotExpected, kagMacroSlotSource } from './kag-macro-slots.ts'
 import { kagEmbeddingFiles, kagEmbeddingExpected, kagEmbeddingSource } from './kag-embedding.ts'
@@ -30,6 +31,7 @@ export const kagFiles = {
   'chapter.ks': '*chapter\n[observe actor=%actor]\\\n[return]\\\n',
   'empty.ks': '',
   ...kagEvaluationFiles,
+  ...kagDispatchFiles,
   ...kagRoutingFiles,
   ...kagMacroSlotFiles,
   ...kagEmbeddingFiles,
@@ -69,6 +71,7 @@ export const kagExpected: Readonly<Record<string, string>> = {
   'bad-lexer': 'bad-tag', 'return-underflow': 'no-call', 'erase-unknown': 'no-macro:<missing>',
   'bad-save-depth': 'bad-save', 'assign-object': 'bad-parser', 'changed-holder': 'changed:<*absent>:<chapter.ks>',
   ...kagEvaluationExpected,
+  ...kagDispatchExpected,
   ...kagRoutingExpected,
   ...kagMacroSlotExpected,
   ...kagEmbeddingExpected,
@@ -153,6 +156,7 @@ function kagObserve(id){
   if(id.indexOf("rewind-")==0){try{return kagRewindObserve(id);}catch(e){return e.message;}}
   if(id.indexOf("references-")==0){try{return kagReferenceObserve(id);}catch(e){return e.message;}}
   if(id.indexOf("expression-")==0){try{return kagEvaluateObserve(id);}catch(e){return e.message;}}
+  if(id.indexOf("dispatch-")==0){try{return kagDispatchObserve(id);}catch(e){return e.message;}}
   if(id.indexOf("routing-")==0){try{return kagRoutingObserve(id);}catch(e){return e.message;}}
   if(id.indexOf("slots-")==0){try{return kagMacroSlotObserve(id);}catch(e){return e.message;}}
   if(id.indexOf("embedding-")==0){try{return kagEmbeddingObserve(id);}catch(e){return e.message;}}
@@ -228,4 +232,4 @@ function kagObserve(id){
     return "unexpected success";
   }catch(e){return e.message;}
 }
-` + kagEvaluationSource + kagRoutingSource + kagMacroSlotSource + kagEmbeddingSource + kagOptionalMacroSource + kagReferenceSource + kagRewindSource + kagModeSource + kagNameSource + kagRealSource + kagEofSource + textUnitSource + kagPartialSource + kagLiveSource + kagEntitySource + kagConditionSource + kagParameterSource + kagSetterSource + kagControlPropertySource + kagMacroDirectorySource + eventActionSource + flagSource + returnSource + kagNoticeSource
+` + kagEvaluationSource + kagRoutingSource + kagMacroSlotSource + kagEmbeddingSource + kagOptionalMacroSource + kagReferenceSource + kagRewindSource + kagModeSource + kagNameSource + kagRealSource + kagEofSource + textUnitSource + kagPartialSource + kagLiveSource + kagEntitySource + kagConditionSource + kagParameterSource + kagSetterSource + kagControlPropertySource + kagMacroDirectorySource + eventActionSource + flagSource + returnSource + kagNoticeSource + kagDispatchSource

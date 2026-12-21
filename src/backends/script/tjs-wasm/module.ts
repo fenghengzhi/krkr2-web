@@ -70,6 +70,8 @@ export interface WasmManifest {
     hostObjectLifetime?: number
     /** Match a borrowed closure's Object against a live weak observation. */
     nativeOwnerComparison?: number
+    /** Direct KAG member calls and anonymous TVP expression evaluation. */
+    nativeKagDispatch?: number
     /** Non-owning identity observation survives invalidate until actual deletion. */
     objectIdentity?: number
     soundObjectLifetime?: number

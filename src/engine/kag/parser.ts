@@ -66,7 +66,6 @@ export class KagParser {
   // Native CurLineStr retains its selected line even after a line-command
   // advances CurLine. It changes when the next line is actually selected.
   private lineText = ''
-  private tagLine = 0
   private interrupted = false
   private recording?: { name: string; source: string }
   private excludeLevel = -1
@@ -138,18 +137,13 @@ export class KagParser {
     state.values.taglist = state.names
     return reply.value
   }
-  private *evaluate(expression: Data, boolean = false, state?: TagState): Task {
-    const source = yield* this.text(expression)
-    if (state) return yield* this.tagEffect(state, 'eval', source, boolean, this.curStorage, this.tagLine)
-    return yield* this.effect('eval', source, boolean, this.curStorage, this.tagLine)
-  }
   private *controlExpression(state: TagState, boolean = false): Task {
     const source = yield* this.text(yield* this.readTagValue(state, 'exp'))
     if (!source) {
       yield* this.effect('publishTag', tagReferences({ ...state.values, taglist: state.names }))
       throw new TvpError('TVPKAGSyntaxError')
     }
-    return yield* this.evaluate(source, boolean, state)
+    return yield* this.tagEffect(state, 'eval', source, boolean)
   }
   private *parameters(state: TagState): Task<{ values: RecordData; names: Data[] } | null> {
     const input = yield* this.tagEffect(state, 'params')
@@ -375,7 +369,6 @@ export class KagParser {
   takePlainUnit(): number | undefined {
     const code = this.plainUnit()
     if (code === undefined) return
-    this.tagLine = this.curLine
     this.curPos++
     return code
   }
@@ -510,7 +503,7 @@ export class KagParser {
         (!this.recording && this.excludeLevel === -1) ||
         kind === 'elsif'
       ) {
-        if (attribute.entity) value = yield* this.evaluate(value, false, state)
+        if (attribute.entity) value = yield* this.tagEffect(state, 'eval', value, false)
         else if (attribute.parameter) {
           const separator = attribute.value.indexOf('|'),
             name = separator < 0 ? attribute.value : attribute.value.slice(0, separator),
@@ -524,7 +517,8 @@ export class KagParser {
           }
         }
         if (attribute.name === 'cond') {
-          condition = !!(yield* this.evaluate(value, true, state))
+          const expression = yield* this.text(value)
+          condition = !!(yield* this.tagEffect(state, 'eval', expression, true))
           continue
         }
       }
@@ -555,7 +549,6 @@ export class KagParser {
       if (!this.usingLineBuffer && this.curPos === 0 && !(yield* this.skipLines())) return
       const source = this.curLineStr
       const start = this.curPos
-      this.tagLine = this.curLine
       if (
         !this.ignoreCR &&
         ((start + 1 === source.length && source[start] === '\\') ||
@@ -854,7 +847,6 @@ export class KagParser {
     this.lineBuffer = other.lineBuffer
     this.usingLineBuffer = other.usingLineBuffer
     this.lineText = other.lineText
-    this.tagLine = other.tagLine
     this.recording = other.recording && { ...other.recording }
     this.macroBase = other.macroBase
     // Native assignment clears the destination pool before reading the

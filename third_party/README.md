@@ -11,6 +11,7 @@ The project builds these sources directly. It does not link libraries from the n
 
 Local changes to the TJS snapshot:
 
+- Both anonymous expression cache lookups in `tjsScriptCache.cpp` retain the active script block while nested game code runs. Replacing a cache entry during a KAG callback can then release the cached reference safely.
 - In low memory mode, `tjsObject.cpp/h` keep the native single symbol chain and its enumeration order. Large objects can use a bounded membership filter and non-owning predecessor pointers. Lookups verify names and apply the original move-to-front rule on hits.
 
 - The grammar emits the 2.32r2 compound right shifts observed on Windows. `>>=` zero-fills and `>>>=` sign-extends. The ordinary shift operators and VM opcode identities remain distinct. `tjsInteger.h` models signed Win32 shift counts with bounded operations. The evidence and limits are in [decision 250](../docs/decisions/250-route-shifts-and-saves.md).

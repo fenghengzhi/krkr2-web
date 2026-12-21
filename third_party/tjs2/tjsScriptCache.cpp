@@ -104,10 +104,10 @@ namespace TJS {
         tScriptBlockHolder *holder = Cache.FindAndTouchWithHash(data, hash);
 
         if(holder) {
-            // found in cache
-
-            // execute script block in cache
-            holder->GetObjectNoAddRef()->ExecuteTopLevelScript(result, context);
+            // Nested game callbacks can evict the executing expression.
+            // Hold its code through execution and exception unwinding.
+            tScriptBlockHolder active(*holder);
+            active.GetObjectNoAddRef()->ExecuteTopLevelScript(result, context);
             return;
         }
 
@@ -167,10 +167,9 @@ namespace TJS {
         tScriptBlockHolder *holder = Cache.FindAndTouchWithHash(data, hash);
 
         if(holder) {
-            // found in cache
-
-            // execute script block in cache
-            holder->GetObjectNoAddRef()->ExecuteTopLevelScript(result, context);
+            // Keep the same lifetime as the character-pointer overload.
+            tScriptBlockHolder active(*holder);
+            active.GetObjectNoAddRef()->ExecuteTopLevelScript(result, context);
             return;
         }
 

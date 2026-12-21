@@ -159,6 +159,8 @@ export function createSession(request: InitializeRequest, project?: GameProject,
           throw new Error('WASM manifest is missing native text stream support')
         if (manifest.capabilities?.nativeHelp !== 1)
           throw new Error('WASM manifest is missing native help support')
+        if (manifest.capabilities?.nativeKagDispatch !== 1)
+          throw new Error('WASM manifest is missing native KAG dispatch support')
         if (options.lowMemory && manifest.capabilities?.nativeLowMemory !== 1)
           throw new Error('WASM manifest is missing low memory startup support')
         const supportsJspi = 'Suspending' in WebAssembly && 'promising' in WebAssembly

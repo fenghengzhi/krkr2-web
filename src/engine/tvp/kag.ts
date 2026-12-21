@@ -103,10 +103,8 @@ class __krkrKagState {
             var tagOperation=a[0],tagArgs=a[1],tagPacket=a[2];
             __kagAcceptTag(__kagResolveTag(tagPacket.value,references,tagPacket.references));
             if(references===void)references=global.__host("KAG.items");
-            if(tagOperation=="eval"){
-              result=global.Scripts.eval(tagArgs[0],tagArgs[2],tagArgs[3],global);
-              if(tagArgs[1])result=!!result;else if(result!==void)result=string(result);
-            }else if(tagOperation=="log")global.__host("Debug.message",tagArgs[0]);
+            if(tagOperation=="eval")result=global.__host("KAG.evaluate",tagArgs[0],tagArgs[1]);
+            else if(tagOperation=="log")global.__host("Debug.message",tagArgs[0]);
             else if(tagOperation=="params")result=__kagEncodeParams(references);
             else if(tagOperation=="param")result=__kagReadParam(references,tagArgs[0]);
             else if(tagOperation=="get")result=__kagEncodeValue(references,__kagTag[tagArgs[0]]);
@@ -139,14 +137,7 @@ class __krkrKagState {
               packet=void;
             }
             else if(a[0] == "onLabel" || a[0] == "onScript") { (__dicClear incontextof __kagTag)(); __kagTagList.clear(); }
-            result = parser[a[0]](a[1]*);
-            if(a[0] == "onJump" || a[0] == "onCall" || a[0] == "onReturn") result = !!result;
-            else if(a[0] != "onScenarioLoad" || typeof result != "String") result = void;
-            break;
-          case "eval":
-            result = global.Scripts.eval(a[0], a[2], a[3], global);
-            if(a[1]) result = !!result;
-            else if(result !== void) result = string(result);
+            result = global.__host("KAG.callback",parser,a[0],a[1]*);
             break;
           case "string": result=string(&references[a[0]]);break;
           case "boolean": result = !!a[0]; break;
@@ -302,14 +293,6 @@ class KAGParser {
   }
   function interrupt() {global.__host("KAG.interrupt",global.__host("KAG.state",this).__kagId);}
   function resetInterrupt() {global.__host("KAG.resetInterrupt",global.__host("KAG.state",this).__kagId);}
-  function onScenarioLoad(storage) {}
-  function onScenarioLoaded(storage) {}
-  function onLabel(label, page) {}
-  function onScript(script, storage, line) {}
-  function onJump(tag) { return true; }
-  function onCall(tag) { return true; }
-  function onReturn(tag) { return true; }
-  function onAfterReturn() {}
   property macros {getter(){return global.__host("KAG.state",this).__kagMacros;}}
   property macroParams {getter(){return global.__host("KAG.state",this).currentParams();}}
   property mp {getter(){return global.__host("KAG.state",this).currentParams();}}

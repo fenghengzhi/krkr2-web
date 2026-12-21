@@ -1,5 +1,7 @@
 # 当前实现范围
 
+第 348 批按原版规则处理 KAG 的八个可选回调与匿名表达式。缺少方法时继续转场，方法返回空值时取消转场。播放器依赖同批内核的 `nativeKagDispatch=1`。待托管验证。[348 支持范围](../decisions/348-kag-callbacks-and-embedded-expressions.md)
+
 第 347 批在有实际分片样本的 MP4 中处理单条正常速率、起点非负、时长为零的编辑记录。按轨道刻度计算播放范围，保留编码媒体长度。待托管验证。[347 处理范围](../decisions/347-fragment-edits-and-paused-first-picture.md)
 
 第 346 批为未封盘 CD-R 增加最后区段第 512 扇区的入口。带虚拟分区的镜像可再向前查找至多 8 MiB 的连续零尾部，文件分配不得超出已识别的记录末端。待托管验证。[346 支持范围](../decisions/346-open-cdr-anchors-and-padded-recordings.md)

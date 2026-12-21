@@ -898,6 +898,35 @@ static tjs_error readTransitionOption(tTJSVariant& owner, const ttstr& key, tTJS
     return TJS_S_OK;
 }
 
+// KAGParser.cpp calls optional members directly on Owner. A missing method
+// (including an unhandled "missing" hook) returns a dispatch status. A TJS
+// exception from the game must still unwind the suspended parser operation.
+static tjs_error kagCallback(tjs_int count, tTJSVariant** args, tTJSVariant* result) {
+    if(count < 3) return TJS_E_BADPARAMCOUNT;
+    const ttstr member(*args[2]);
+    const bool load = member == u"onScenarioLoad";
+    const bool route = member == u"onJump" || member == u"onCall" || member == u"onReturn";
+    tjs_int arity;
+    if(load || route || member == u"onScenarioLoaded") arity = 1;
+    else if(member == u"onLabel") arity = 2;
+    else if(member == u"onScript") arity = 3;
+    else if(member == u"onAfterReturn") arity = 0;
+    else return TJS_E_MEMBERNOTFOUND;
+    if(count != arity + 3) return TJS_E_BADPARAMCOUNT;
+    auto* owner = args[1]->AsObjectNoAddRef();
+    if(!owner) return TJS_E_INVALIDOBJECT;
+    krkr::ExecutionFrame delegation(2);
+    tTJSVariant value;
+    const auto status = owner->FuncCall(0, member.c_str(), nullptr, load || route ? &value : nullptr,
+                                        arity, arity ? args + 3 : nullptr, owner);
+    if(result) {
+        if(route) *result = static_cast<tjs_int>(status != TJS_S_OK || value.operator bool());
+        else if(load && status == TJS_S_OK && value.Type() == tvtString) *result = value;
+        else result->Clear();
+    }
+    return TJS_S_OK;
+}
+
 // KAGParser::Restore reads a return frame through its original closure. It
 // reuses a single variant across the thirteen PropGet calls in a frame.
 // A missing Dictionary key writes void, whereas an absent class member or
@@ -1117,6 +1146,24 @@ public:
                 deadline = emscripten_get_now() + 8;
             }
             if(result) result->Clear();
+            return TJS_S_OK;
+        }
+        if(name == u"KAG.callback") return kagCallback(count, args, result);
+        if(name == u"KAG.evaluate") {
+            if(count != 3) return TJS_E_BADPARAMCOUNT;
+            krkr::ExecutionFrame delegation(2);
+            const ttstr source(*args[1]);
+            const bool condition = args[2]->operator bool();
+            tTJSVariant value;
+            {
+                // ScriptMgnIntf.cpp TVPExecuteExpression uses an anonymous
+                // global expression and suppresses only its VM diagnostics.
+                ConsoleScope quiet(vm->engine, nullptr);
+                vm->engine->EvalExpression(source, &value);
+            }
+            if(condition) value = static_cast<tjs_int>(value.operator bool());
+            else if(value.Type() != tvtVoid) value.ToString();
+            if(result) *result = value;
             return TJS_S_OK;
         }
         if(name == u"KAG.readCallFrame") {
