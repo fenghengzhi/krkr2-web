@@ -2,6 +2,8 @@
 
 本项目的测试和可执行验证探测统一在 GitHub 托管 runner 上运行。本地只进行开发与代码检查，不运行 Node 测试、Playwright、专项探测或 `npm run check`，也不使用本机 self-hosted runner。
 
+第 362 批对照整图复制、重叠移动、26 种混合模式及选章点击。待托管验证。新增 32 份历史浏览器事件日志，第 282 批已收齐。[362 测试与历史结果](decisions/362-native-transfers-and-scrolling-chapters.md)
+
 第 361 批检查图层绘制原版对照、字形缓存命中时暂停和恢复、重开后选章卡片的整幅画面。待托管验证。补收第 283、333 批摘要。[361 测试与历史结果](decisions/361-native-layer-drawing-and-chapter-cards.md)
 
 第 360 批检查暂停加载、图层准备后的错帧与清理，离线媒体在关服后重新导航。本批待托管验证。第 283、333 批新增作业摘要，逐项日志待补取。[360 测试与记录](decisions/360-paused-opening-and-offline-media.md)

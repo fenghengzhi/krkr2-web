@@ -34,7 +34,11 @@ test.describe('native System display through public Players and actual Session W
       }, info) => {
         await observeSystemDisplay(page)
         const setup = await openSystemColorsEmbedding(page, backend, bundle),
-          measurements: unknown[] = []
+          measurements: unknown[] = [], failures: unknown[] = []
+        const workers = () => setup.workers.map(({ url, closed }) => ({ url, closed }))
+        // Record the last known state in the test process. A page crash
+        // during replacement can make both subsequent evaluate calls fail.
+        page.on('crash', () => measurements.push({ phase: 'page-crash', workers: workers() }))
         let proof: Awaited<ReturnType<typeof startSystemDisplayPlayers>> = []
         try {
           proof = await startSystemDisplayPlayers(page, bundle.entry, backend, binary, [
@@ -210,18 +214,37 @@ test.describe('native System display through public Players and actual Session W
               window.systemDisplayObservation().activeObserverTargets.flat(),
             ),
           ).not.toContain('system-display-parent-0')
+          measurements.push({ phase: 'before-recreate', resizedSecond, workers: workers(),
+            observation: await page.evaluate(() => window.systemDisplayObservation()) })
           const recreated = await startSystemDisplayPlayers(page, bundle.entry, backend, binary, [
-              { explicitDesktop: true },
-            ]),
-            freshOracle = await readSystemDisplayDom(page, 2)
+            { explicitDesktop: true },
+          ])
           proof.push(...recreated)
+          const freshOracle = await readSystemDisplayDom(page, 2)
           expect(recreated[0]!.actual).toBe(systemDisplayExpected(freshOracle))
           expect(recreated[0]!.generation).toBeGreaterThan(proof[1]!.generation)
           expect(await readSystemDisplay(page, 1)).toBe(systemDisplayExpected(resizedSecond))
           expect(setup.workers).toHaveLength(3)
+        } catch (error) {
+          failures.push(error)
         } finally {
-          const cleanup = await stopSystemDisplayPlayers(page),
+          let cleanup: Awaited<ReturnType<typeof stopSystemDisplayPlayers>> | undefined
+          let observation: ReturnType<Window['systemDisplayObservation']> | undefined
+          try {
+            cleanup = await stopSystemDisplayPlayers(page)
             observation = await page.evaluate(() => window.systemDisplayObservation())
+            expect(
+              cleanup.every(
+                ({ disposed, liveWindows, errors }) =>
+                  disposed && liveWindows === 0 && errors.length === 0,
+              ),
+            ).toBe(true)
+            expect(observation.activeObserverTargets).toEqual([])
+            await expect.poll(() => setup.workers.every(({ closed }) => closed)).toBe(true)
+            expect(setup.errors).toEqual([])
+          } catch (error) {
+            failures.push(error)
+          }
           await info.attach('native-system-display-dom-and-worker-proof', {
             contentType: 'application/json',
             body: JSON.stringify(
@@ -231,6 +254,9 @@ test.describe('native System display through public Players and actual Session W
                 measurements,
                 cleanup,
                 observation,
+                workers: workers(),
+                pageErrors: setup.errors,
+                failures: failures.map(error => error instanceof Error ? error.stack : String(error)),
                 wasmManifestHash: bundle.wasmManifestHash,
                 hashes: bundle.hashes,
               },
@@ -238,16 +264,9 @@ test.describe('native System display through public Players and actual Session W
               2,
             ),
           })
-          expect(
-            cleanup.every(
-              ({ disposed, liveWindows, errors }) =>
-                disposed && liveWindows === 0 && errors.length === 0,
-            ),
-          ).toBe(true)
-          expect(observation.activeObserverTargets).toEqual([])
-          await expect.poll(() => setup.workers.every(({ closed }) => closed)).toBe(true)
-          expect(setup.errors).toEqual([])
         }
+        if (failures.length === 1) throw failures[0]
+        if (failures.length) throw new AggregateError(failures, 'System display and cleanup both failed', { cause: failures[0] })
       })
 
       test(`${variant}: copied injected geometry ignores DOM and fullscreen changes, while revision and generation guards reach real Workers`, async ({

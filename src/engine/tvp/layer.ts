@@ -3,6 +3,7 @@ import { layerLimit } from '../scene/layers.ts'
 import { layerTransfers } from './layer-transfers.ts'
 import { DEFAULT_LAYER_FONT_FACE, DEFAULT_LAYER_FONT_HEIGHT } from '../graphics/font.ts'
 import { noColorKey } from '../graphics/loading.ts'
+import type { ScriptRuntime } from '../script/runtime.ts'
 
 // __id is compatibility data for scripts. Built-in operations always use
 // the receiver's native slot, including when rebound with incontextof.
@@ -40,7 +41,15 @@ const drawingMethods = [
   'flipLR', 'flipUD', 'convertType', 'doGrayScale', 'doBoxBlur', 'update',
 ] as const
 
-export const layerClass = (nativeLayerPixels = false, nativeLayerDrawing = false): string => String.raw`
+const transferMethods = [
+  'assignImages', 'moveBefore', 'moveBehind', 'copyRect', 'piledCopy', 'operateRect', 'pileRect', 'blendRect',
+  'stretchCopy', 'operateStretch', 'stretchPile', 'stretchBlend',
+  'affineCopy', 'operateAffine', 'affinePile', 'affineBlend',
+] as const
+
+export const layerClass = ({
+  nativeLayerPixels, nativeLayerDrawing, nativeLayerTransfers,
+}: Pick<ScriptRuntime, 'nativeLayerPixels' | 'nativeLayerDrawing' | 'nativeLayerTransfers'> = {}): string => String.raw`
 function __krkrLayerInvalidate(owner,id,state) {
   try {
     __host("Layer.stopTransitions",id);
@@ -214,7 +223,7 @@ class Layer {
     else global.__host("Layer.update",id,int(args[0]),int(args[1]),int(args[2]),int(args[3]));
   }
   `}
-  ${layerTransfers}
+  ${nativeLayerTransfers ? '' : layerTransfers}
   function dump() {
     // Logging handlers are synchronous. Read each child only after the
     // preceding handler returns. Keep numbers on the stack, not owners.
@@ -340,6 +349,8 @@ class Layer {
 }
 ${nativeLayerDrawing ? drawingMethods.map(name =>
   `Layer.${name}=global.__host("Layer.drawingMethod","${name}");`).join('\n') : ''}
+${nativeLayerTransfers ? transferMethods.map(name =>
+  `Layer.${name}=global.__host("Layer.transferMethod","${name}");`).join('\n') : ''}
 ${nativeLayerPixels ? ['Main', 'Mask', 'Province'].flatMap(plane =>
   ['get', 'set'].map(action => {
     const name = action + plane + 'Pixel'

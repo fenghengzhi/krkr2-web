@@ -1036,30 +1036,44 @@ export class LayerTree {
     // Only the destination clip participates in this preflight. Missing main
     // images still throw before the bitmap clips against source dimensions.
     const face = this.face(id)
+    const clippedSource = {
+      x: rect.x + target.x - left,
+      y: rect.y + target.y - top,
+      width: target.width,
+      height: target.height,
+    }
+    // Layer clips the destination before BaseBitmap tests for AssignBitmap.
+    // A source extending beyond its own bounds must still take the copy path.
+    const atOrigin = !target.x && !target.y && !clippedSource.x && !clippedSource.y
     if (face === 3) {
-      const clippedSource = {
-        x: rect.x + target.x - left,
-        y: rect.y + target.y - top,
-        width: target.width,
-        height: target.height,
-      }
       if (!sourceLayer.province) {
         // This uses the adjusted source rectangle in the original engine,
         // rather than the destination point. A missing plane is not allocated.
         if (layer.province?.fill(clippedSource, 0)) layer.provinceGeneration++
         layer.imageModified = true
       } else {
-        const sourcePlane = sourceLayer.province,
-          dest = this.allocateProvince(layer)
-        if (dest.copy(sourcePlane, target.x, target.y, clippedSource)) {
+        const sourcePlane = sourceLayer.province, dest = layer.province
+        if (atOrigin && target.width === sourcePlane.width && target.height === sourcePlane.height &&
+            target.width === (dest?.width ?? layer.bitmap?.width ?? layer.width) &&
+            target.height === (dest?.height ?? layer.bitmap?.height ?? layer.height) &&
+            !sourcePlane.hasMutableView && !dest?.hasMutableView) {
+          // Stock 8-bit SetPoint writes through this assignment until a bulk
+          // edit or an explicit independProvinceImage severs it.
+          if (!sourcePlane.sharesPointsWith(dest)) layer.province = sourcePlane.share(this.beforeCopy)
+          layer.provinceGeneration++
+          layer.imageModified = true
+        } else if (this.allocateProvince(layer).copy(sourcePlane, target.x, target.y, clippedSource)) {
           layer.provinceGeneration++
           layer.imageModified = true
         }
       }
       return true
     }
-    const dest = this.bitmap(id)
-    if (dest.copy(this.sourceBitmap(source), left, top, rect, face, layer.holdAlpha))
+    const dest = this.bitmap(id), input = this.sourceBitmap(source)
+    const full = atOrigin && target.width === input.width && target.height === input.height &&
+      face !== 2 && !(face === 1 && layer.holdAlpha)
+    if ((full && dest.assignBitmap(input, this.beforeCopy)) ||
+        dest.copy(input, left, top, rect, face, layer.holdAlpha))
       layer.imageModified = true
     // Native requests an update for this destination even when the source
     // bitmap clips the actual transfer to empty. This is not imageModified.

@@ -1,5 +1,5 @@
-// LayerIntf.cpp validates the target, count and source before converting
-// coordinates. Keep argument conversion and logging on the calling TJS stack.
+// Compatibility path for kernels without native Layer transfers. Array
+// indexing here cannot preserve a property variant passed explicitly with &.
 function transfer(method: string, count: number, source: number, body: string) {
   return `
   function ${method}(args*) {

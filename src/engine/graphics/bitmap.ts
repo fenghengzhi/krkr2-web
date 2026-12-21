@@ -120,6 +120,15 @@ export class Bitmap extends ImagePlane {
     other.resetClip()
     return other
   }
+  /** CopyRect's full-plane shortcut replaces only pixel storage. An escaped
+   * writable view at either end must still observe ordinary byte copies. */
+  assignBitmap(source: Bitmap, check: CheckImageShare): boolean {
+    if (this.width !== source.width || this.height !== source.height ||
+        this.hasMutableView || source.hasMutableView) return false
+    if (this.storage !== source.storage) source.shareWith(this, check)
+    this.touch()
+    return true
+  }
   resize(width: number, height: number, color = 0x00ffffff): void {
     const replacement = new Bitmap(width, height, color)
     const rows = Math.min(height, this.height),
@@ -240,27 +249,8 @@ export class Bitmap extends ImagePlane {
     holdAlpha = false,
   ): boolean {
     if (face === 3) throw new Error('Province copying requires a ProvincePlane')
-    let target = intersect(this.drawingClip, { x: left, y: top, width: rect.width, height: rect.height })
-    target = intersect(target, {
-      x: left - rect.x,
-      y: top - rect.y,
-      width: source.width,
-      height: source.height,
-    })
-    if (!target.width || !target.height) return false
-    this.independ()
-    const pixels = source === this ? source.storage.data.slice() : source.storage.data
-    for (let y = target.y; y < target.y + target.height; y++)
-      for (let x = target.x; x < target.x + target.width; x++) {
-        const src = (y - top + rect.y) * source.width + x - left + rect.x,
-          dst = y * this.width + x
-        if (face === 2) this.storage.data[dst * 4 + 3] = pixels[src * 4 + 3]!
-        else
-          for (let c = 0; c < (face === 1 && holdAlpha ? 3 : 4); c++)
-            this.storage.data[dst * 4 + c] = pixels[src * 4 + c]!
-      }
-    this.touch(target)
-    return true
+    return this.copyChannels(source.readPixels, left, top, rect, this.drawingClip,
+      face === 2 ? 'mask' : face === 1 && holdAlpha ? 'rgb' : 'rgba')
   }
   copyPixels(
     source: Pixels,
@@ -270,24 +260,30 @@ export class Bitmap extends ImagePlane {
     holdAlpha = false,
     clip: Rect = this.clip,
   ): boolean {
+    return this.copyChannels(source, left, top, rect,
+      intersect(clip, { x: 0, y: 0, width: this.width, height: this.height }), holdAlpha ? 'rgb' : 'rgba')
+  }
+  private copyChannels(
+    source: Pixels, left: number, top: number, rect: Rect, clip: Rect, channels: 'mask' | 'rgb' | 'rgba',
+  ): boolean {
     const target = intersect(
-      intersect(intersect(clip, { x: 0, y: 0, width: this.width, height: this.height }), {
-        x: left,
-        y: top,
-        width: rect.width,
-        height: rect.height,
-      }),
+      intersect(clip, { x: left, y: top, width: rect.width, height: rect.height }),
       { x: left - rect.x, y: top - rect.y, width: source.width, height: source.height },
     )
     if (!target.width || !target.height) return false
-    this.independ()
-    const data = source.data === this.storage.data ? source.data.slice() : source.data
-    for (let y = target.y; y < target.y + target.height; y++)
-      for (let x = target.x; x < target.x + target.width; x++) {
-        const from = ((y - top + rect.y) * source.width + x - left + rect.x) * 4,
-          to = (y * this.width + x) * 4
-        for (let c = 0; c < (holdAlpha ? 3 : 4); c++) this.storage.data[to + c] = data[from + c]!
-      }
+    this.transferRows(source, target.x - left + rect.x, target.y - top + rect.y, target, 4,
+      channels === 'rgba' ? undefined : (dest, to, data, from) => {
+        const end = to + target.width * 4
+        if (channels === 'mask') {
+          for (; to < end; to += 4, from += 4) dest[to + 3] = data[from + 3]!
+        } else {
+          for (; to < end; to += 4, from += 4) {
+            dest[to] = data[from]!
+            dest[to + 1] = data[from + 1]!
+            dest[to + 2] = data[from + 2]!
+          }
+        }
+      })
     this.touch(target)
     return true
   }
@@ -386,32 +382,17 @@ export class Bitmap extends ImagePlane {
       { x: left - rect.x, y: top - rect.y, width: source.width, height: source.height },
     )
     if (!target.width || !target.height) return false
-    this.independ()
-    // A copy is essential for overlapping self-operations; each source pixel
-    // must observe the bitmap before any part of the rectangle was written.
-    const data = source.data === this.storage.data ? source.data.slice() : source.data
-    for (let y = target.y; y < target.y + target.height; y++) {
-      if (mode === 2 && face === 1 && !holdAlpha && !resampled) {
-        blendAlphaRow(this.storage.data, (y * this.width + target.x) * 4, data,
-          ((y - top + rect.y) * source.width + target.x - left + rect.x) * 4,
-          target.x, target.width, amount)
-        continue
-      }
-      if (mode === 12 && !resampled && blendAdditiveRow(this.storage.data, (y * this.width + target.x) * 4,
-        data, ((y - top + rect.y) * source.width + target.x - left + rect.x) * 4,
-        target.x, target.width, amount, face, holdAlpha)) continue
-      for (let x = target.x; x < target.x + target.width; x++)
-        blendPixel(
-          this.storage.data,
-          (y * this.width + x) * 4,
-          data,
-          ((y - top + rect.y) * source.width + x - left + rect.x) * 4,
-          mode,
-          face,
-          amount,
-          holdAlpha,
-        )
-    }
+    this.transferRows(source, target.x - left + rect.x, target.y - top + rect.y, target, 4,
+      (dest, to, data, from) => {
+        if (mode === 2 && face === 1 && !holdAlpha && !resampled) {
+          blendAlphaRow(dest, to, data, from, target.x, target.width, amount)
+          return
+        }
+        if (mode === 12 && !resampled && blendAdditiveRow(dest, to, data, from,
+          target.x, target.width, amount, face, holdAlpha)) return
+        for (let i = 0; i < target.width * 4; i += 4)
+          blendPixel(dest, to + i, data, from + i, mode, face, amount, holdAlpha)
+      })
     this.touch(target)
     return true
   }

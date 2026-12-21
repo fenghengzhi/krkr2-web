@@ -155,11 +155,12 @@ public:
     }
 };
 
-static tjs_error makeLayerDrawingMethod(Vm* vm, const ttstr& name, tTJSVariant* result) {
-    for(const auto& policy : layerDrawingMethods) {
+template <class Method, class Policies>
+static tjs_error makeLayerMethod(Vm* vm, const ttstr& name, tTJSVariant* result, const Policies& policies) {
+    for(const auto& policy : policies) {
         if(name != policy.name) continue;
         if(result) {
-            krkr::NativeOwner<LayerDrawingMethod> method(new LayerDrawingMethod(vm, policy));
+            krkr::NativeOwner<Method> method(new Method(vm, policy));
             *result = tTJSVariant(method.get());
         }
         return TJS_S_OK;

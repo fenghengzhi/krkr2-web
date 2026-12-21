@@ -263,3 +263,73 @@ test('large assigned images consume one allocation and reject an over-budget wri
   } finally { tree.clear() }
   assert.equal(tree.inspect().bitmapBytes, 0)
 })
+
+test('whole copyRect shares just the selected plane after destination clipping', () => {
+  const tree = new LayerTree(), source = tree.create(0), target = tree.create(0)
+  try {
+    image(tree, source)
+    image(tree, target)
+    const bitmap = tree.bitmap(target), plane = province(tree, target)
+    const rect = { x: -1, y: 0, width: 3, height: 2 }
+    tree.set(target, 'face', 0)
+    tree.set(target, 'imageModified', 0)
+    assert(tree.copy(target, -1, 0, source, rect))
+    assert.equal(tree.bitmap(target), bitmap)
+    assert.equal(main(tree, source), main(tree, target))
+    assert.equal(province(tree, target), plane)
+    assert.equal(tree.inspect().bitmapBytes, 24)
+    assert.equal(tree.get(target).imageModified, true)
+
+    tree.set(target, 'face', 3)
+    assert(tree.copy(target, -1, 0, source, rect))
+    assert.equal(province(tree, target), province(tree, source))
+    assert.equal(tree.inspect().bitmapBytes, 20)
+    const pending = tree.beginProvinceImage(target)
+    tree.setPixel(source, 1, 0, 37, 'province')
+    assert.equal(tree.getPixel(target, 1, 0, 'province'), 37)
+    assert.equal(tree.finishProvinceImage(pending, provinces()), false)
+    tree.fill(target, { x: 0, y: 1, width: 1, height: 1 }, 44)
+    tree.setPixel(source, 1, 0, 53, 'province')
+    assert.equal(tree.getPixel(target, 1, 0, 'province'), 37)
+    assert.equal(tree.getPixel(source, 0, 1, 'province'), 7)
+    tree.setPixel(target, 1, 0, 17, 'mask')
+    assert.equal(tree.getPixel(source, 1, 0, 'mask'), 88)
+    assert.equal(tree.inspect().bitmapBytes, 40)
+  } finally { tree.clear() }
+})
+
+test('channel-only copies, subrectangles and escaped writable views do not reassign storage', () => {
+  const tree = new LayerTree(), source = tree.create(0), target = tree.create(0)
+  try {
+    image(tree, source)
+    image(tree, target)
+    const rect = { x: 0, y: 0, width: 2, height: 2 }
+    tree.set(target, 'holdAlpha', 1)
+    for (const face of [1, 2]) {
+      tree.set(target, 'face', face)
+      assert(tree.copy(target, 0, 0, source, rect))
+      assert.notEqual(main(tree, source), main(tree, target))
+    }
+    tree.set(target, 'face', 3)
+    assert(tree.copy(target, 0, 0, source, { ...rect, width: 1 }))
+    tree.setPixel(source, 0, 0, 55, 'province')
+    assert.equal(tree.getPixel(target, 0, 0, 'province'), 3)
+    const view = tree.get(target).province!.data
+    assert(tree.copy(target, 0, 0, source, rect))
+    assert.equal(view[0], 55)
+    tree.setPixel(source, 0, 0, 73, 'province')
+    assert.equal(view[0], 55)
+
+    tree.set(target, 'face', 0)
+    const dest = tree.bitmap(target).pixels.data
+    tree.setPixel(source, 1, 1, 0x113377, 'main')
+    assert(tree.copy(target, 0, 0, source, rect))
+    assert.equal(main(tree, target), dest)
+    assert.deepEqual([...dest.subarray(12)], [17, 51, 119, 111])
+    const input = tree.bitmap(source).pixels.data
+    image(tree, target)
+    assert(tree.copy(target, 0, 0, source, rect))
+    input[12] = 88
+    assert.equal(main(tree, target)[12], 17)
+  } finally { tree.clear() }
+})

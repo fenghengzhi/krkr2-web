@@ -96,38 +96,7 @@ export class ProvincePlane extends ImagePlane {
       { x: left - rect.x, y: top - rect.y, width: source.width, height: source.height },
     )
     if (!target.width || !target.height) return false
-    this.independ()
-    let sourceLeft = target.x - left + rect.x,
-      sourceTop = target.y - top + rect.y,
-      sourceWidth = source.width,
-      data = source.storage.data
-    if (
-      source === this &&
-      (sourceLeft !== target.x || sourceTop !== target.y) &&
-      target.x < sourceLeft + target.width &&
-      sourceLeft < target.x + target.width &&
-      target.y < sourceTop + target.height &&
-      sourceTop < target.y + target.height
-    ) {
-      // Snapshot only the transferred rectangle when earlier writes could
-      // overwrite a later source row or pixel of this same plane.
-      const snapshot = new Uint8Array(target.width * target.height)
-      for (let y = 0; y < target.height; y++) {
-        const start = (sourceTop + y) * sourceWidth + sourceLeft
-        snapshot.set(data.subarray(start, start + target.width), y * target.width)
-      }
-      data = snapshot
-      sourceWidth = target.width
-      sourceLeft = 0
-      sourceTop = 0
-    }
-    for (let y = 0; y < target.height; y++) {
-      const start = (sourceTop + y) * sourceWidth + sourceLeft
-      this.storage.data.set(
-        data.subarray(start, start + target.width),
-        (target.y + y) * this.width + target.x,
-      )
-    }
+    this.transferRows(source.storage, target.x - left + rect.x, target.y - top + rect.y, target, 1)
     return true
   }
 

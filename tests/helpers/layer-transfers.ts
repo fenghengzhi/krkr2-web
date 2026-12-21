@@ -14,6 +14,25 @@ export const oldAlphaPositions = [
 // null. Exercise that input separately on Web, outside the original player.
 const nullMethods = transferMethods.filter(method => method !== 'assignImages')
 const rejection = (message: string, methods: readonly string[] = transferMethods) => methods.map(() => message).join(',') + '|0'
+// Generate direct calls. Expanding an Array of arguments here could itself
+// evaluate the property before Layer receives the original variant.
+function rawTransferCalls(source: boolean) {
+  const trap = '&global.transferOperand'
+  return transferMethods.map((method, index) => {
+    if (!source && index < 3) return ''
+    const input = source ? trap : 'src'
+    const args = index < 3 ? input
+      : index < 8 ? `${trap},0,${input},0,0,1,1`
+      : index < 12 ? `0,0,1,1,${input},0,0,${trap},1`
+      : `${input},0,0,1,1,true,1,0,0,1,0,${trap}`
+    return `try{dst.${method}(${args});rows.add("accepted");}catch(e){rows.add(e.message);}`
+  }).join('\n')
+}
+const transferArgumentCases = [
+  { id: 'transfer-raw-source', expected: rejection('layer') + '|0|0/73' },
+  { id: 'transfer-raw-number', expected: rejection('convert', transferMethods.slice(3)) + '|0|0/73' },
+  { id: 'transfer-raw-bound', expected: '1,1,1,1|17/255,34/255,51/255,68/255|0|17' },
+] as const
 export const layerTransferCases = [
   { id: 'transfer-context', expected: rejection('context') },
   { id: 'transfer-count', expected: rejection('count') },
@@ -24,6 +43,7 @@ export const layerTransferCases = [
   { id: 'transfer-deprecated', expected: oldAlphaPositions.join(',') },
   { id: 'transfer-auto', expected: Array(3).fill('52/255,52/255,52/255').join('|') },
   { id: 'transfer-wide', expected: '52/255,52/255,52/255,52/255' },
+  ...transferArgumentCases,
 ] as const
 
 export const layerTransferSource = String.raw`
@@ -41,6 +61,7 @@ var transferInput=new TransferImage(transferWindow,transferRoot);
 var transferOutput=new TransferImage(transferWindow,transferRoot);
 transferWindow.add(transferInput);transferWindow.add(transferOutput);
 var transferReads=0,transferWarnings=[];
+property transferOperand {getter(){global.transferReads++;throw new Exception("unexpected property read");}}
 class TransferDecoy {
  property __id {getter(){global.transferReads++;throw new Exception("read user field");}}
 }
@@ -133,10 +154,32 @@ function transferWide(){
  dst.piledCopy(n+3,0,src,0,0,1,1);
  return [transferPixel(0),transferPixel(1),transferPixel(2),transferPixel(3)].join(",");
 }
+function transferRaw(which){
+ var dst=global.transferOutput,src=global.transferInput,rows=[];
+ global.transferReads=0;dst.imageModified=false;
+ if(which=="transfer-raw-source"){
+  ${rawTransferCalls(true)}
+ }else if(which=="transfer-raw-number"){
+  ${rawTransferCalls(false)}
+ }else{
+  for(var i=0;i<4;i++)src.setMainPixel(i,0,17*(i+1));
+  var copy=src.copyRect incontextof dst,scale=src.stretchCopy incontextof dst;
+  var matrix=src.affineCopy incontextof dst,blend=src.operateAffine incontextof dst;
+  var image=src incontextof dst;
+  rows.add(int(copy(0,0,image,0,0,1,1,&global.transferOperand)===void));
+  rows.add(int(scale(1,0,1,1,image,1,0,1,1,void,&global.transferOperand)===void));
+  rows.add(int(matrix(image,2,0,1,1,&global.transferOperand,1,0,0,1,2,0)===void));
+  rows.add(int(blend(image,3,0,1,1,&global.transferOperand,1,0,0,1,3,0,omOpaque)===void));
+  return rows.join(",")+"|"+[transferPixel(0),transferPixel(1),transferPixel(2),transferPixel(3)].join(",")+
+   "|"+global.transferReads+"|"+(src.getMainPixel(0,0)&255);
+ }
+ return rows.join(",")+"|"+global.transferReads+"|"+int(dst.imageModified)+"|"+transferPixel(0);
+}
 function layerTransferRun(which,fileLog=false){
  System.assignMessage("TJSNativeClassCrash","context");
  System.assignMessage("TJSBadParamCount","count");
  System.assignMessage("TJSVariantConvertErrorToObject","object");
+ System.assignMessage("TJSVariantConvertError","convert");
  System.assignMessage("TVPSpecifyLayer","layer");
  System.assignMessage("TVPNotDrawableFaceType","face:%1");
  System.assignMessage("TVPSourceLayerHasNoImage","source");
@@ -149,6 +192,7 @@ function layerTransferRun(which,fileLog=false){
  if(which=="transfer-deprecated")return transferDeprecated(fileLog);
  if(which=="transfer-auto")return transferAuto();
  if(which=="transfer-wide")return transferWide();
+ if(which.indexOf("transfer-raw-")==0)return transferRaw(which);
  return transferBadCalls(which);
 }
 function layerTransferClose(){invalidate transferWindow;}

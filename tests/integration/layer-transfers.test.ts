@@ -9,6 +9,9 @@ import { layerJournal, layerJournalIds, layerObservation } from '../helpers/laye
 const variant = process.env.KRKR_TEXT_VARIANT ?? 'asyncify'
 if (variant !== 'asyncify' && variant !== 'jspi') throw new Error('Unexpected drawing VM')
 const create = await loadHeadlessRuntime(variant)
+const legacy = await loadHeadlessRuntime(variant, module => {
+  assert(Reflect.deleteProperty(module, '_krkr_layer_transfers_version'))
+})
 const adversarial = String.raw`
 function transferSwapped(){
  var dst=global.transferOutput,src=global.transferInput;
@@ -67,6 +70,30 @@ function transferRepeat(){
  for(var i=0;i<32;i++)dst.copyRect(i&7,i>>3,src,i&7,i>>3,1,1);
  return transferPixel(7);
 }
+function transferWarningOrder(){
+ var dst=global.transferOutput,src=global.transferInput,rows=[];
+ global.transferWarnings=[];global.transferReads=0;
+ dst.imageModified=false;
+ Debug.addLoggingHandler(transferNotice);
+ try{
+  // Source bounds and explicit rectangle mode precede the warning.
+  try{dst.pileRect(0,0,src,&global.transferOperand,0,1,1,255,0);}catch(e){rows.add(e.message);}
+  try{dst.operateRect(0,0,src,0,0,1,1,&global.transferOperand,255,0);}catch(e){rows.add(e.message);}
+  // Destination and rectangular opacity follow it.
+  try{dst.blendRect(&global.transferOperand,0,src,0,0,1,1,255,&global.transferOperand);}catch(e){rows.add(e.message);}
+  try{dst.operateRect(0,0,src,0,0,1,1,1,&global.transferOperand,0);}catch(e){rows.add(e.message);}
+  // Stretch has already converted opacity and filter when logging.
+  try{dst.stretchPile(0,0,1,1,src,0,0,1,1,&global.transferOperand,0,0);}catch(e){rows.add(e.message);}
+  try{dst.stretchBlend(0,0,1,1,src,0,0,1,1,255,&global.transferOperand,0);}catch(e){rows.add(e.message);}
+  // Affine opacity and filter precede it, explicit mode and transform follow it.
+  try{dst.affinePile(src,0,0,1,1,true,1,0,0,1,0,0,&global.transferOperand,0,0);}catch(e){rows.add(e.message);}
+  try{dst.affineBlend(src,0,0,1,1,true,1,0,0,1,0,0,255,&global.transferOperand,0);}catch(e){rows.add(e.message);}
+  try{dst.operateAffine(src,0,0,1,1,true,1,0,0,1,0,0,&global.transferOperand,255,0,0);}catch(e){rows.add(e.message);}
+  try{dst.affineBlend(src,0,0,1,1,false,0,0,1,0,0,&global.transferOperand,255,0,&global.transferOperand);}catch(e){rows.add(e.message);}
+ }catch(e){Debug.removeLoggingHandler(transferNotice);throw e;}
+ Debug.removeLoggingHandler(transferNotice);
+ return [rows.join(","),global.transferWarnings.join(","),global.transferReads,int(dst.imageModified)].join("|");
+}
 `
 
 for (const binary of [false, true]) {
@@ -103,8 +130,9 @@ for (const binary of [false, true]) {
     })
 }
 
-for (const binary of [false, true]) for (const direct of [false, true]) {
-  const label = [variant, binary ? 'bytecode' : 'source', direct ? 'direct' : 'suspendable'].join('/')
+for (const binary of [false, true]) for (const direct of [false, true]) for (const native of [true, false]) {
+  const label = [variant, binary ? 'bytecode' : 'source', direct ? 'direct' : 'suspendable',
+    native ? 'native' : 'legacy'].join('/')
   test(label + ': Layer transfers use registered objects, native error order and live logging handlers', { timeout: 60000 }, async t => {
     const calls = { lookup: 0, direct: 0, copy: 0 }
     const { session, logs } = await headless({
@@ -113,7 +141,7 @@ for (const binary of [false, true]) for (const direct of [false, true]) {
         : 'Scripts.execStorage("transfer.tjs");',
       'transfer.tjs': layerTransferSource + adversarial,
     }, {
-      createRuntime(handler, control, options) {
+      async createRuntime(handler, control, options) {
         const observe: HostHandler = (operation, args, context) => {
           if (operation === 'Layer.identity' || operation === 'Layer.source') calls.lookup++
           if (operation === 'Layer.copy') calls.copy++
@@ -124,25 +152,36 @@ for (const binary of [false, true]) for (const direct of [false, true]) {
           if (state && operation === 'Layer.state') calls.direct++
           return state
         }
-        return create(observe, control, options)
+        const runtime = await (native ? create : legacy)(observe, control, options)
+        assert.equal(runtime.nativeLayerTransfers, native)
+        assert.equal(runtime.nativeLayerDrawing, true)
+        return runtime
       },
     })
     try {
       await session.start()
       const observed: Record<string, string> = {}
-      for (const { id } of layerTransferCases) {
+      const cases = layerTransferCases.filter(({ id }) => native || !id.startsWith('transfer-raw-'))
+      for (const { id } of cases) {
         try { observed[id] = await session.evaluate(`layerTransferRun("${id}")`) }
         catch (error) { observed[id] = String(error) }
       }
       t.diagnostic(JSON.stringify({ label, observed }))
       assert.deepEqual(logs.filter(row => row.startsWith('old:Layer.')), oldAlphaPositions.map(row => 'old:Layer.' + row))
+      if (native) {
+        const order = await session.evaluate('transferWarningOrder()')
+        assert.equal(order, Array(10).fill('convert').join(',') +
+          '|blendRect:9,operateRect:10,operateAffine:16,affineBlend:15|0|0')
+      }
       assert.equal(await session.evaluate('transferCatch(function(){global.transferOutput.assignImages(null);})'), 'layer')
       assert.equal(await session.evaluate('transferSwapped()'), '52/255|52/255|52/255|52/255|51/255|52|layer')
       calls.lookup = calls.direct = calls.copy = 0
       assert.equal(await session.evaluate('transferRepeat()'), '52/255')
       t.diagnostic(JSON.stringify({ label, ...calls }))
       assert.equal(calls.copy, 32)
-      assert.equal(calls.direct + calls.lookup, 64)
+      // The native receiver supplies its own slot. Only the source needs a
+      // state lookup. Old kernels must still look up both ends of each copy.
+      assert.equal(calls.direct + calls.lookup, native ? 32 : 64)
       if (direct) assert(calls.direct > 0)
       else assert.equal(calls.direct, 0)
       assert.equal(await session.evaluate('transferReentry(0)'), '1|ok|51/73|1|1')
@@ -151,7 +190,7 @@ for (const binary of [false, true]) for (const direct of [false, true]) {
       assert.equal(await session.evaluate('transferReleaseDestination("affine")'), '1|context|0|1')
       assert.equal(await session.evaluate('transferReentry(2)'), '1|layer|0/73|0|0')
       await session.evaluate('layerTransferClose()')
-      assert.deepEqual(observed, Object.fromEntries(layerTransferCases.map(({ id, expected }) => [id, expected])))
+      assert.deepEqual(observed, Object.fromEntries(cases.map(({ id, expected }) => [id, expected])))
     } finally {
       await session.stop()
       assert.equal(session.snapshot().handles, 0)
