@@ -455,10 +455,46 @@ test('interrupted, dropped and unobservable playback cannot accumulate evidence 
   assert.deepEqual(f.progress, [])
 })
 
-function fixture(initialSeek = false, replayOnEnded = false, armError?: Error) {
+function pendingPaint() {
+  let token = 0, denied = false
+  const callbacks = new Map<number, FrameRequestCallback>(), tasks = new Map<() => void, number>()
+  return {
+    view: {
+      requestAnimationFrame(callback: FrameRequestCallback) {
+        if (denied) throw new Error('No rendering queue')
+        callbacks.set(++token, callback)
+        return token
+      },
+      cancelAnimationFrame(handle: number) { callbacks.delete(handle) },
+    },
+    deny() { denied = true },
+    schedule(callback: () => void, delay: number) {
+      tasks.set(callback, delay)
+      return () => { tasks.delete(callback) }
+    },
+    get pending() { return [callbacks.size, ...tasks.values()] },
+    paint() {
+      const [id, callback] = [...callbacks][0]!
+      callbacks.delete(id)
+      callback(0)
+    },
+    tick() {
+      const [callback] = [...tasks.keys()]
+      tasks.delete(callback)
+      callback()
+    },
+    stale() {
+      const frames = [...callbacks.values()], timers = [...tasks.keys()]
+      return () => { for (const draw of frames) draw(0); for (const run of timers) run() }
+    },
+  }
+}
+
+function fixture(initialSeek = false, replayOnEnded = false, armError?: Error, paint?: ReturnType<typeof pendingPaint>) {
   let expire!: () => void, cancelled = false, allowed = true, starts = 0, plays = 0, rearms = 0,
     resolve!: () => void, reject!: (error: unknown) => void
   const errors: unknown[] = [], state = Object.assign(new EventTarget(), {
+    ownerDocument: { defaultView: paint?.view ?? null },
     paused: true, ended: false, muted: false, readyState: 4, frames: 0,
     getVideoPlaybackQuality() { return { totalVideoFrames: this.frames } as VideoPlaybackQuality },
     play() {
@@ -474,7 +510,12 @@ function fixture(initialSeek = false, replayOnEnded = false, armError?: Error) {
       rearms++
       if (armError) throw armError
     },
-    schedule(callback, delay) { assert.equal(delay, 1000); expire = callback; return () => { cancelled = true } },
+    schedule(callback, delay) {
+      if (paint && delay !== 1000) return paint.schedule(callback, delay)
+      assert.equal(delay, 1000)
+      expire = callback
+      return () => { cancelled = true }
+    },
     allowed: () => allowed,
     initialSampleSeek: () => initialSeek,
     started() { starts++ }, failed(error) { errors.push(error) },
@@ -488,6 +529,71 @@ function fixture(initialSeek = false, replayOnEnded = false, armError?: Error) {
     resolve: () => resolve(), reject: (error: unknown) => reject(error),
     get starts() { return starts }, get plays() { return plays }, get rearms() { return rearms }, get cancelled() { return cancelled } }
 }
+
+test('a queued paused submission before or after the paint callback prevents all private playback', () => {
+  for (const initialSeek of [false, true]) for (const afterPaint of [false, true]) {
+    const paint = pendingPaint(), f = fixture(initialSeek, false, undefined, paint)
+    if (initialSeek) f.state.frames = 2
+    f.expire()
+    f.recovery.resume()
+    assert.deepEqual(paint.pending, [1, 350])
+    const stale = paint.stale()
+    if (afterPaint) {
+      paint.paint()
+      f.recovery.resume()
+      assert.deepEqual(paint.pending, [0, 0])
+    }
+    const late = paint.stale()
+    f.recovery.close() // the actual submission finishes loadFirstFrame
+    stale(); late()
+    f.recovery.resume()
+    assert.deepEqual([paint.pending, f.starts, f.plays, f.state.paused, f.state.muted], [[0], 0, 0, true, false])
+  }
+})
+
+test('a missing submission still gets one muted warmup if painting is prompt, stalled or denied', async () => {
+  for (const mode of ['paint', 'stall', 'denied']) {
+    const paint = pendingPaint(), f = fixture(false, false, undefined, paint)
+    if (mode === 'denied') paint.deny()
+    f.expire()
+    assert.deepEqual(paint.pending, [mode === 'denied' ? 0 : 1, 350])
+    const stale = paint.stale()
+    if (mode === 'paint') paint.paint()
+    assert.deepEqual([f.starts, f.plays], [0, 0])
+    paint.tick()
+    stale()
+    f.resolve(); await Promise.resolve()
+    f.recovery.resume()
+    assert.deepEqual([paint.pending, f.starts, f.plays, f.state.muted, f.cancelled], [[0], 1, 1, true, false])
+    f.recovery.close()
+    assert.deepEqual([f.state.paused, f.state.muted, f.errors], [true, false, []])
+  }
+})
+
+test('suspension retires both kinds of pending paint work and resume rechecks the decoder', () => {
+  for (const afterPaint of [false, true]) for (const reason of ['inactive', 'loading', 'moving', 'count', 'lead-in', 'ended']) {
+    const paint = pendingPaint(), f = fixture(reason === 'lead-in', false, undefined, paint)
+    if (reason === 'lead-in') f.state.frames = 2
+    f.expire()
+    if (afterPaint) paint.paint()
+    const late = paint.stale()
+    f.recovery.suspend()
+    assert.deepEqual(paint.pending, [0])
+    f.recovery.resume()
+    late()
+    assert.deepEqual(paint.pending, [1, 350])
+    paint.paint()
+    if (reason === 'inactive') f.allow(false)
+    if (reason === 'loading') f.state.readyState = 2
+    if (reason === 'moving') f.state.paused = false
+    if (reason === 'count') f.state.frames = 1
+    if (reason === 'lead-in') f.initialSeek(false)
+    if (reason === 'ended') f.state.ended = true
+    paint.tick()
+    assert.deepEqual([paint.pending, f.starts, f.plays, f.state.muted], [[0], 0, 0, false])
+    f.recovery.close()
+  }
+})
 
 test('only uninterrupted muted playback can invalidate the initial clock and late events cannot rearm it', async () => {
   const f = fixture()

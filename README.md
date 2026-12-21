@@ -6,6 +6,8 @@
 
 当前已跑通真实 TJS 脚本、异步资源读取、XP3/ZIP、图层/像素、浏览器文字、KAGParser、输入/焦点/模态、计时调度、菜单、Wave/MIDI 声音和 MP4 视频。图形部分包含 26 种像素运算、子树透明度、三种内置转场、截图/缩放/仿射、BMP/PNG/TLG 存档与图像缓存；原有 KAG 已跑通对话/选择、历史记录、转场、缩略图保存和刷新读档。**完整图形与系统 API、流式媒体、旧视频编码及商业游戏兼容仍未完成。** 详细行为与限制见 [当前兼容范围](docs/compatibility/current.md)。
 
+第 350 批调整过场影片启动顺序，让已提交的首帧有机会在静音试播前送达，减少多余的片头跳转。待托管验证。[350 影片首帧](docs/decisions/350-paused-video-before-warmup.md)
+
 第 349 批修正遮罩加载失败后绘图越界、翻转后按钮点击区域错位和缩略图行尾混入下一行像素的问题。待托管验证。[349 图层与选章](docs/decisions/349-layer-recovery-after-mask-errors.md)
 
 第 348 批让 KAG 脚本动态提供章节和跳转回调，修正游戏改写脚本求值方法后读档走错分支的问题。播放器与 WASM 需同步更新。待托管验证。[348 剧情分支与读档](docs/decisions/348-kag-callbacks-and-embedded-expressions.md)

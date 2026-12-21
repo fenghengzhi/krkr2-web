@@ -1,9 +1,12 @@
 import type { VideoTimeline } from '../../../engine/ports/video.ts'
 import { videoFrameAt, videoPresentedFrameAt, videoSampleStarted } from '../../../engine/media/video-time.ts'
 import { matchesVideoClock, privateSamplePosition } from './clock-seek.ts'
+import { deferVideoWarmup } from './presentation-refresh.ts'
 
 type StartupVideo = Pick<HTMLVideoElement, 'paused' | 'ended' | 'muted' | 'readyState' | 'play' | 'pause' |
-  'getVideoPlaybackQuality'> & Pick<EventTarget, 'addEventListener' | 'removeEventListener'>
+  'getVideoPlaybackQuality'> & Pick<EventTarget, 'addEventListener' | 'removeEventListener'> & {
+    ownerDocument: { defaultView: Pick<Window, 'requestAnimationFrame' | 'cancelAnimationFrame'> | null }
+  }
 
 type WarmupVideo = Pick<HTMLVideoElement, 'currentTime' | 'paused' | 'muted' | 'seeking' | 'ended' |
   'readyState' | 'error' | 'isConnected' | 'getVideoPlaybackQuality'> &
@@ -425,6 +428,8 @@ export function recoverVideoFirstFrame(video: StartupVideo, options: {
   const muted = video.muted
   let elapsed = false, started = false, closed = false, suspended = false,
     pending = false, retry = false, denied: string | undefined
+  let cancelPaint: (() => void) | undefined, waitedForPaint = false
+  const retirePaint = () => { cancelPaint?.(); cancelPaint = undefined }
   let playingSince: number | undefined
   const playing = () => {
     if (!suspended && !video.paused && video.muted) playingSince ??= performance.now()
@@ -438,7 +443,7 @@ export function recoverVideoFirstFrame(video: StartupVideo, options: {
     resume()
   }
   const resume = () => {
-    if (!elapsed || closed || suspended || denied || !options.allowed()) return
+    if (!elapsed || closed || suspended || denied || cancelPaint || !options.allowed()) return
     // The exhausted decoder has no more frames to submit. Only an actual
     // ended event grants one restart, even across page or game suspension.
     if (video.ended && replay !== 'requested') return
@@ -449,6 +454,18 @@ export function recoverVideoFirstFrame(video: StartupVideo, options: {
       // delivering the armed rVFC (the archived WebKit bilingual opening).
       if (!video.paused || video.readyState !== 4 || typeof video.getVideoPlaybackQuality !== 'function' ||
           (video.getVideoPlaybackQuality().totalVideoFrames !== 0 && !options.initialSampleSeek?.())) return
+      // WebKit submitted the paused opening at 3436 ms but delivered it at
+      // 4621 ms, after a timer had already started the decoder. Recheck all
+      // eligibility conditions before moving, muting or playing the element.
+      const view = video.ownerDocument.defaultView
+      if (view && !waitedForPaint) {
+        cancelPaint = deferVideoWarmup(view, options.schedule, () => {
+          cancelPaint = undefined
+          waitedForPaint = true
+          resume()
+        })
+        return
+      }
       try { options.started() } catch (error) { options.failed(error); return }
       started = true
       video.muted = true
@@ -496,11 +513,12 @@ export function recoverVideoFirstFrame(video: StartupVideo, options: {
     get replayed() { return replay === 'spent' },
     get denied() { return denied },
     resume() { suspended = false; resume() },
-    suspend() { suspended = true; interrupted(); if (started && !closed) video.pause() },
+    suspend() { suspended = true; retirePaint(); interrupted(); if (started && !closed) video.pause() },
     close() {
       if (closed) return
       closed = true
       cancel()
+      retirePaint()
       interrupted()
       video.removeEventListener('playing', playing)
       for (const event of interruptions) video.removeEventListener(event, interrupted)

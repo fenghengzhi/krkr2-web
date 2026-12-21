@@ -2,6 +2,27 @@ import { test, expect, type Locator, type Page } from '@playwright/test'
 
 let launchSequence = 0
 
+/** Use the media probe's page clock. A marker in the final log alone
+ * cannot show whether it arrived before the startup assertion expired. */
+export async function observeWindowAttentionStartup(page: Page) {
+  await page.locator('#files').waitFor({ state: 'attached' })
+  return page.evaluateHandle(() => {
+    const start = { selected: -1, ready: -1, visible: false, marker: '' }
+    const files = document.querySelector('#files')!, logs = document.querySelector('#logs')!
+    files.addEventListener('change', () => { start.selected = Math.round(performance.now()) }, { capture: true, once: true })
+    const observer = new MutationObserver(() => {
+      const marker = [...logs.querySelectorAll('p span')].find(span => /^window-attention-ready-\d+$/.test(span.textContent ?? ''))
+      if (!marker) return
+      start.ready = Math.round(performance.now())
+      start.marker = marker.textContent!
+      start.visible = marker.getClientRects().length > 0 && getComputedStyle(marker).visibility === 'visible'
+      observer.disconnect()
+    })
+    observer.observe(logs, { childList: true, subtree: true })
+    return { start, observer }
+  })
+}
+
 export async function launchWindowAttention(
   page: Page,
   backend: string,

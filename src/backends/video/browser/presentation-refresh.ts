@@ -1,8 +1,46 @@
+const refreshWaitMs = 350
+
+/** A paused decoder can have submitted its picture before the warmup timer
+ * but still be waiting to dispatch its video callback. Let that rendering
+ * update finish, including callbacks delivered after rAF in the same update.
+ * This only defers play(). Neither path certifies a picture. */
+export function deferVideoWarmup(
+  view: Pick<Window, 'requestAnimationFrame' | 'cancelAnimationFrame'>,
+  schedule: (run: () => void, delay: number) => () => void,
+  retry: () => void,
+): () => void {
+  let paint: number | undefined, retired = false
+  const cancel = () => {
+    if (retired) return
+    retired = true
+    cancelTask()
+    if (paint !== undefined) {
+      try { view.cancelAnimationFrame(paint) } catch { /* The document may have closed. */ }
+    }
+  }
+  const finish = () => {
+    if (retired) return
+    cancel()
+    retry()
+  }
+  let cancelTask = schedule(finish, refreshWaitMs)
+  try {
+    paint = view.requestAnimationFrame(() => {
+      if (retired || paint === undefined) return
+      paint = undefined
+      cancelTask()
+      cancelTask = schedule(finish, 0)
+    })
+  } catch {
+    // Keep the bounded fallback even in a document that denies rAF.
+  }
+  return cancel
+}
+
 // In the Firefox captures a visible document stopped delivering both the
 // outstanding animation callback and all video callbacks after a track switch.
 // A fresh about:blank document can request one rendering opportunity on its
 // own queue. No media, code, URL, focus or player state goes into that document.
-const refreshWaitMs = 350
 const active = new WeakMap<Document, { users: number; release(): void }>()
 
 function requestSeparateRefresh(doc: Document): () => void {

@@ -1,5 +1,7 @@
 # 当前实现范围
 
+第 350 批在影片静音试播前等一次页面刷新，超时仍复查播放条件。已开始试播后保留零时钟和实际画面检查。待托管验证。[350 首帧处理范围](../decisions/350-paused-video-before-warmup.md)
+
 第 349 批处理新主图读入后遮罩加载失败的情况。脚本仍能读到旧裁剪区和旧点击区域图，后续绘制和翻转按新主图的范围处理。待托管验证。[349 图层处理范围](../decisions/349-layer-recovery-after-mask-errors.md)
 
 第 348 批按原版规则处理 KAG 的八个可选回调与匿名表达式。缺少方法时继续转场，方法返回空值时取消转场。播放器依赖同批内核的 `nativeKagDispatch=1`。待托管验证。[348 支持范围](../decisions/348-kag-callbacks-and-embedded-expressions.md)

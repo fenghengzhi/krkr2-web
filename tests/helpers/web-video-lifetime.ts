@@ -87,6 +87,9 @@ export type WebVideoLifetimeCase =
   | 'paused-interior-overlay'
   | 'replace-silent-layer'
   | 'refresh-open'
+  | 'refresh-queued-overlay'
+  | 'refresh-queued-layer'
+  | 'refresh-queued-mixer'
   | 'refresh-empty-mixer'
   | 'refresh-empty-overlay'
   | 'refresh-seek'
@@ -271,7 +274,7 @@ export async function exerciseWebVideoLifetime(name: WebVideoLifetimeCase, bytes
   }
   const watchPause = name === 'switch-pause-clock' || name.startsWith('playback-pause-')
   const pauseClocks: { decoder: number; event: string; time: number; paused: boolean; at: number }[] = []
-  if (watchPause) HTMLMediaElement.prototype.play = function () {
+  if (watchPause || name.startsWith('refresh-queued-')) HTMLMediaElement.prototype.play = function () {
     if (this.dataset.videoId) playClocks.push({ element: this, position: this.currentTime })
     return originalPlay.call(this)
   }
@@ -515,6 +518,73 @@ export async function exerciseWebVideoLifetime(name: WebVideoLifetimeCase, bytes
         (await rejected(open())).includes('video-insert-primary'),
         'Cleanup replaced insertion error',
       )
+    } else if (name.startsWith('refresh-queued-')) {
+      const timeline = await readVideoTimeline(bytes)
+      if (!timeline || timeline.times[0] !== 0) throw new Error('Missing numbered opening at zero')
+      const mode: 0 | 1 | 2 = name.endsWith('layer') ? 1 : name.endsWith('mixer') ? 2 : 0
+      const settings = { ...defaultVideoSettings(), mode, visible: true, audioVolume: 50000, audioBalance: -25000 } as const
+      // Deliver the one-second check before the real submitted rVFC. Hold
+      // the check until the browser has supplied that callback and data.
+      const schedule = PausableTimeouts.prototype.start
+      const gate: { release?: () => void; fallback?: () => void } = {}
+      PausableTimeouts.prototype.start = function (delay, expire) {
+        // Exercise the paint-first ordering even on a busy hosted display.
+        // The separate stalled-paint tests drive the fallback first.
+        if (delay === 350 && gate.release) {
+          check(!gate.fallback, 'Duplicate fallback for a single pending picture')
+          gate.fallback = expire
+          return () => { gate.fallback = undefined }
+        }
+        if (delay !== 1000) return schedule.call(this, delay, expire)
+        check(!gate.release, 'Duplicate first-frame warmup check')
+        gate.release = expire
+        return () => { gate.release = undefined }
+      }
+      holdFrames = true
+      try {
+        const loading = send({ op: 'open', id: 7, epoch: 1, name: 'numbered.mp4', bytes, timeline, settings })
+        let settled = false
+        void loading.then(() => { settled = true }, () => { settled = true })
+        await Promise.race([loading, until(() => settled || !!gate.release && held.size === 1 &&
+          [...audio][0]?.readyState === 4)])
+        if (settled || !gate.release || held.size !== 1) throw new Error('Missing the paused opening submission')
+        const video = [...audio][0] as HTMLVideoElement
+        const [id, frame] = [...held.entries()][0]!
+        const picture = () => {
+          const ctx = new OffscreenCanvas(64, 48).getContext('2d', { willReadFrequently: true })!
+          ctx.drawImage(video, 0, 0)
+          return ctx.getImageData(0, 0, 64, 48).data
+        }
+        const before = picture(), quality = video.getVideoPlaybackQuality.bind(video)
+        let checks = 0, seeks = 0
+        video.addEventListener('seeking', () => { seeks++ }, { signal: openingEvents.signal })
+        video.getVideoPlaybackQuality = () => { checks++; return { ...quality(), totalVideoFrames: 0 } }
+        gate.release()
+        const late = gate.fallback
+        if (!late) throw new Error('Missing the bounded paint wait')
+        // Queue behind the player's paint. The callback still belongs to
+        // the original paused video, with unmodified timestamps and pixels.
+        await new Promise<void>(resolve => requestAnimationFrame(() => resolve()))
+        check(!settled && gate.fallback === undefined && checks === 1 &&
+          frame.metadata.mediaTime === 0 && frame.metadata.presentedFrames > 0 &&
+          !playClocks.length && video.paused && video.currentTime === 0 && !video.muted && gain.volume === 0 &&
+          held.size === 1 && frames.size === 1, 'The pending picture triggered warmup or completed the open')
+        holdFrames = false
+        frames.delete(id); held.delete(id)
+        frame.callback(frame.now, frame.metadata)
+        const opened = await loading
+        late()
+        await new Promise(resolve => setTimeout(resolve, 0))
+        const after = picture()
+        check(gate.release === undefined && gate.fallback === undefined, 'The submitted opening retained a warmup timer')
+        check(opened.snapshot?.position === 0 && opened.snapshot.status === 'stop' && !video.seeking &&
+          video.currentTime === 0 && video.paused && !video.muted && !seeks && !playClocks.length &&
+          gain.volume === settings.audioVolume && gain.balance === settings.audioBalance &&
+          after[3] === 255 && after.every((value, at) => value === before[at]) && !frames.size && !held.size,
+        'The late opening changed the picture, playback clock or audio controls')
+        switchEvidence.push({ phase: name, submitted: frame.metadata, checks, seeks, plays: playClocks.length,
+          comparedBytes: after.length, snapshot: opened.snapshot })
+      } finally { PausableTimeouts.prototype.start = schedule }
     } else if (name === 'refresh-play') {
       const timeline = await readVideoTimeline(bytes)
       await send({ op: 'open', id: 7, epoch: 1, name: 'numbered.mp4', bytes, timeline,
@@ -1913,12 +1983,15 @@ export async function exerciseWebVideoLifetime(name: WebVideoLifetimeCase, bytes
       }, before = picture(first), request = HTMLVideoElement.prototype.requestVideoFrameCallback,
         schedule = PausableTimeouts.prototype.start
       const deadline = name === 'switch-batch-deadline' ? controlDeadline() : undefined
-      let second: HTMLVideoElement | undefined, sibling: number | undefined, scheduled = false
+      let second: HTMLVideoElement | undefined, sibling: number | undefined, scheduled = false, submitted = false
       const seen: { old: boolean; parked: boolean; graphs: number; urls: number; time: number; frames: number }[] = []
       // Request another real callback for the very same presentation, after
       // the host request. Let the browser decide when the frame is submitted.
       HTMLVideoElement.prototype.requestVideoFrameCallback = function (callback) {
-        const handle = request.call(this, callback)
+        const handle = request.call(this, (now, metadata) => {
+          if (this === second) submitted = true
+          callback(now, metadata)
+        })
         if (this !== first && !second) {
           second = this
           sibling = originalRequest.call(this, (_now, metadata) => {
@@ -1933,7 +2006,7 @@ export async function exerciseWebVideoLifetime(name: WebVideoLifetimeCase, bytes
       // Freeze only the new task after the host has the real frame, so that
       // cancellation and a superseding clock are deterministic on every engine.
       PausableTimeouts.prototype.start = function (delay, expire) {
-        if (delay === 0 && second && !scheduled) {
+        if (delay === 0 && submitted && !scheduled) {
           scheduled = true
           if (deadline) deadline.cross() // deliver the commit task before the overdue timer
           else if (name !== 'switch-batch') host!.setRequestTimeoutsPaused(true)

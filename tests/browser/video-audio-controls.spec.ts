@@ -3,10 +3,10 @@ import { enableGameSound } from '../helpers/enable-game-sound.ts'
 import { resolve } from 'node:path'
 import { test, expect } from '@playwright/test'
 import { evaluate } from '../helpers/browser-expression.ts'
-import { launchWindowAttention } from '../helpers/web-window-attention.ts'
+import { launchWindowAttention, observeWindowAttentionStartup } from '../helpers/web-window-attention.ts'
 import { stopGeometryPage } from '../helpers/window-geometry-browser.ts'
 import { installVideoAudioProbe, observeVideoAudio, observeVideoMedia } from '../helpers/video-audio-probe.ts'
-import { installVideoSeekRegistrations, observeVideoSeekRegistrations, pendingVideoRequests } from '../helpers/video-seek-registration.ts'
+import { checkVideoRefreshCleanup, installVideoSeekRegistrations, observeVideoSeekRegistrations, pendingVideoRequests } from '../helpers/video-seek-registration.ts'
 import { installVideoAudioChannelProbe, observeVideoAudioChannels,
   type VideoAudioChannelObservation } from '../helpers/video-audio-channel-probe.ts'
 
@@ -35,10 +35,11 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true]) 
     const failures: unknown[] = [], readings: { phase: string; expected: readonly (number | null)[];
       frequency: number; channels: VideoAudioChannelObservation }[] = []
     await installVideoAudioProbe(page)
-    await installVideoSeekRegistrations(page)
+    await installVideoSeekRegistrations(page, true)
     await installVideoAudioChannelProbe(page)
     await page.goto(`/?backend=${backend}`)
     test.skip(backend === 'jspi' && !(await page.evaluate(() => 'Suspending' in WebAssembly)), 'JSPI unavailable')
+    const startup = await observeWindowAttentionStartup(page)
     let game: Awaited<ReturnType<typeof launchWindowAttention>> | undefined
     const observe = async (phase: string, attenuation: readonly [number | null, number | null], frequency = 440) => {
       let last: VideoAudioChannelObservation | undefined
@@ -132,13 +133,18 @@ function readAudioControls(){return movie.audioVolume+","+movie.audioBalance;}
     } catch (error) { failures.push(error) }
     try {
       await info.attach('video-control-handoff', { contentType: 'application/json', body: JSON.stringify({
+        startup: await startup.evaluate(({ start, observer }) => { observer.disconnect(); return start }),
         media: await observeVideoMedia(page), registrations: await observeVideoSeekRegistrations(page),
       }) })
     } catch (error) { failures.push(error) }
+    try { await startup.dispose() } catch (error) { failures.push(error) }
     try {
       if (game) await game.stop()
       else await stopGeometryPage(page)
-      expect(pendingVideoRequests(await observeVideoSeekRegistrations(page))).toEqual([])
+      const retired = await observeVideoSeekRegistrations(page)
+      expect(pendingVideoRequests(retired)).toEqual([])
+      checkVideoRefreshCleanup(retired)
+      await expect(page.locator('.video-refresh')).toHaveCount(0)
       const channels = await observeVideoAudioChannels(page), legacy = await observeVideoAudio(page)
       expect(channels.graphs).toHaveLength(0); expect(channels.liveProbeNodes).toBe(0)
       expect(channels.createdGraphs).toBe(channels.releasedGraphs); expect(channels.errors).toEqual([])

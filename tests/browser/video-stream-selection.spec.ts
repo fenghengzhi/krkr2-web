@@ -5,7 +5,7 @@ import { createHash } from 'node:crypto'
 import { gzipSync } from 'node:zlib'
 import { test, expect, observeVideoFrames } from '../helpers/video-presentation-browser.ts'
 import { evaluate } from '../helpers/browser-expression.ts'
-import { launchWindowAttention } from '../helpers/web-window-attention.ts'
+import { launchWindowAttention, observeWindowAttentionStartup } from '../helpers/web-window-attention.ts'
 import { installVideoAudioProbe, observeVideoAudio, observeVideoMedia } from '../helpers/video-audio-probe.ts'
 import { checkVideoRefreshCleanup, installVideoSeekRegistrations, observeVideoSeekRegistrations, pendingVideoRequests } from '../helpers/video-seek-registration.ts'
 import { installHandoffReadbacks } from '../helpers/video-handoff-capture.ts'
@@ -24,24 +24,7 @@ for (const container of ['multitrack', 'interleaved', 'timed-text-fragments']) f
     await observeVideoFrames(page)
     await page.goto(`/?backend=${backend}`)
     test.skip(backend === 'jspi' && !(await page.evaluate(() => 'Suspending' in WebAssembly)), 'JSPI unavailable')
-    // Use the media probe's page clock. A marker in the final log alone
-    // cannot show whether it arrived before the startup assertion expired.
-    await page.locator('#files').waitFor({ state: 'attached' })
-    const startup = await page.evaluateHandle(() => {
-      const start = { selected: -1, ready: -1, visible: false, marker: '' }
-      const files = document.querySelector('#files')!, logs = document.querySelector('#logs')!
-      files.addEventListener('change', () => { start.selected = Math.round(performance.now()) }, { capture: true, once: true })
-      const observer = new MutationObserver(() => {
-        const marker = [...logs.querySelectorAll('p span')].find(span => /^window-attention-ready-\d+$/.test(span.textContent ?? ''))
-        if (!marker) return
-        start.ready = Math.round(performance.now())
-        start.marker = marker.textContent!
-        start.visible = marker.getClientRects().length > 0 && getComputedStyle(marker).visibility === 'visible'
-        observer.disconnect()
-      })
-      observer.observe(logs, { childList: true, subtree: true })
-      return { start, observer }
-    })
+    const startup = await observeWindowAttentionStartup(page)
     try {
       game = await launchWindowAttention(page, backend, binary, `
 var win=new Window();win.caption="video-streams";win.setInnerSize(256,64);win.visible=true;
