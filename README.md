@@ -6,6 +6,8 @@
 
 当前已跑通真实 TJS 脚本、异步资源读取、XP3/ZIP、图层/像素、浏览器文字、KAGParser、输入/焦点/模态、计时调度、菜单、Wave/MIDI 声音和 MP4 视频。图形部分包含 26 种像素运算、子树透明度、三种内置转场、截图/缩放/仿射、BMP/PNG/TLG 存档与图像缓存；原有 KAG 已跑通对话/选择、历史记录、转场、缩略图保存和刷新读档。**完整图形与系统 API、流式媒体、旧视频编码及商业游戏兼容仍未完成。** 详细行为与限制见 [当前兼容范围](docs/compatibility/current.md)。
 
+第 361 批将图层布局、绘制和图片读写等 23 个方法接入 TJS 原生调用，增加选章卡片存图重开与连续绘字暂停检查。待托管验证。[361 图层绘制](docs/decisions/361-native-layer-drawing-and-chapter-cards.md)
+
 第 360 批在暂停打开影片和图层准备后核对音频起点处的首帧，增加断网重开后的声画检查。待托管验证。[360 影片首帧](docs/decisions/360-paused-opening-and-offline-media.md)
 
 第 359 批处理游戏自定义字段与 KAG 宏参数顺序重名时的读档，增加 Windows 与 Web 双向书签检查。待托管验证。[359 跨章节读档](docs/decisions/359-kag-bookmark-argument-order.md)

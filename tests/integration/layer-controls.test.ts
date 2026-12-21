@@ -18,7 +18,7 @@ for (const binary of [false, true]) for (const direct of [false, true])
         ? 'Scripts.compileStorage("controls.tjs","savedata/controls.cjs",false,true,false);Scripts.execStorage("savedata/controls.cjs");'
         : 'Scripts.execStorage("controls.tjs");'),
     }, {
-      createRuntime(handler, control, options) {
+      async createRuntime(handler, control, options) {
         const observe: HostHandler = (operation, args, context) => {
           if (operation === 'Layer.identity') ordinary++
           return handler(operation, args, context)
@@ -32,7 +32,9 @@ for (const binary of [false, true]) for (const direct of [false, true])
             return handler.immediateState!(operation, id)
           }
         }
-        return create(observe, control, options)
+        const runtime = await create(observe, control, options)
+        assert.equal(runtime.nativeLayerDrawing, true)
+        return runtime
       },
     })
     try {

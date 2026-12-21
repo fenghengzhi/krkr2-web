@@ -346,7 +346,10 @@ var messageBitmap=[modified,outside,int(rejected),textBox.font.height].join("|")
 for (const binary of [false, true])
   test(variant + (binary ? '/bytecode' : '/source') + ': outlined dialogue preserves copied images, clipping and negative opacity errors',
     { timeout: 60000 }, async t => {
-      const render = async (direct: boolean) => {
+      const fallback = await loadHeadlessRuntime(variant, module => {
+        assert(Reflect.deleteProperty(module, '_krkr_layer_drawing_version'))
+      })
+      const render = async (direct: boolean, native = true) => {
         const paints: string[] = [], ordinary: string[] = []
         const { session } = await headless({
           'startup.tjs': binary
@@ -366,7 +369,7 @@ for (const binary of [false, true])
               return { width: 4, height: 3, left: spec.italic ? -1 : 0, top: 0, advance: 5, coverage }
             },
           },
-          createRuntime(handler, control, options) {
+          async createRuntime(handler, control, options) {
             const observe: HostHandler = (operation, args, context) => {
               if (operation === 'Layer.text') ordinary.push(String(args[3]))
               return handler(operation, args, context)
@@ -377,7 +380,9 @@ for (const binary of [false, true])
               if (hit) paints.push(args[3])
               return hit
             }
-            return create(observe, control, options)
+            const runtime = await (native ? create : fallback)(observe, control, options)
+            assert.equal(runtime.nativeLayerDrawing, native)
+            return runtime
           },
         })
         try {
@@ -386,7 +391,7 @@ for (const binary of [false, true])
           const files = session.exportSaves()
           const image = (name: string) => files.find(row => row.path === 'savedata/' + name + '.bmp')!.bytes
           const before = image('before'), after = image('after')
-          t.diagnostic(JSON.stringify({ variant, binary, direct, paints, ordinary, state, bytes: after.length }))
+          t.diagnostic(JSON.stringify({ variant, binary, direct, native, paints, ordinary, state, bytes: after.length }))
           assert.equal(state, '1|0|1|16')
           assert.deepEqual(image('retained'), before)
           assert.notDeepEqual(after, before)
@@ -404,4 +409,80 @@ for (const binary of [false, true])
       }
       const expected = await render(false)
       assert.deepEqual(await render(true), expected)
+      assert.deepEqual(await render(false, false), expected)
+      assert.deepEqual(await render(true, false), expected)
+    })
+
+const burst = String.raw`
+var burstWindow=new Window(),burstLayer=new Layer(burstWindow,null);
+burstLayer.setSize(64,24);burstLayer.setImageSize(64,24);burstLayer.setClip();
+burstLayer.font.face="serif";burstLayer.font.height=12;
+function paintBurst(){
+ var draw=global.burstLayer.drawText;
+ for(var i=0;i<65536;i++)draw(i%64,0,"R",0xffffff);
+ Debug.message("burst-completed");
+ return "completed";
+}
+`
+
+for (const binary of [false, true])
+  test(`${variant}/${binary ? 'bytecode' : 'source'}: pause, resume and cancel a run of cached native Layer draws`,
+    { timeout: 60000 }, async t => {
+      let hits = 0, ordinary = 0, threshold = 32, notice: (() => void) | undefined
+      const boundary = () => new Promise<void>(resolve => { notice = resolve })
+      const { session, logs } = await headless({
+        'burst.tjs': burst,
+        'startup.tjs': binary
+          ? 'Scripts.compileStorage("burst.tjs","savedata/burst.cjs",false,true,false);Scripts.execStorage("savedata/burst.cjs");'
+          : 'Scripts.execStorage("burst.tjs");',
+      }, {
+        graphics: {
+          async decode() { throw new Error('Unexpected image') },
+          text() { throw new Error('Expected one cached glyph') },
+          hasFont(name) { return name === 'serif' },
+          glyphCacheRevision: 1,
+          cachedAscent() { return 0 },
+          measure(_text, font) { return { width: 6, height: font.height, ascent: 0 } },
+          cachedAdvance() { return 6 },
+          glyph() { return { left: 0, top: 0, width: 1, height: 1, advance: 6, coverage: Uint8Array.of(255) } },
+        },
+        createRuntime(handler, control, options) {
+          const observe: HostHandler = (operation, args, context) => {
+            if (operation === 'Layer.text') ordinary++
+            return handler(operation, args, context)
+          }
+          observe.immediateState = handler.immediateState
+          observe.immediateText = (...args) => {
+            const hit = handler.immediateText!(...args)
+            // Let the VM yield naturally. No re-entry from a borrowed glyph.
+            if (hit && ++hits === threshold && notice) setTimeout(notice, 0)
+            return hit
+          }
+          return create(observe, control, options)
+        },
+      })
+      try {
+        await session.start()
+        const first = boundary(), running = session.evaluate('paintBurst()')
+        const completed = running.then(() => { throw new Error('Drawing ran past cancellation') })
+        await Promise.race([first, completed])
+        session.pause()
+        const paused = hits
+        assert(paused >= 32)
+        await new Promise(resolve => setTimeout(resolve, 20))
+        assert.equal(hits, paused)
+        threshold = paused + 32
+        const second = boundary()
+        session.resume()
+        await Promise.race([second, completed])
+        assert(hits >= threshold)
+        session.pause()
+        const [execution, stopped] = await Promise.allSettled([running, session.stop()])
+        t.diagnostic(JSON.stringify({ binary, variant, hits, paused, ordinary, execution: execution.status }))
+        assert.equal(stopped.status, 'fulfilled')
+        assert.equal(execution.status, 'rejected')
+        assert(!logs.includes('burst-completed'))
+        assert.equal(session.snapshot().handles, 0)
+        assert(Object.values(session.inspectOwnership()).every(value => value === 0))
+      } finally { await session.stop() }
     })

@@ -4,6 +4,10 @@ export const layerControlCases = [
   { id: 'control-arity', expected: 'count,count,count,count,count,count,count,count,count,direction' },
   { id: 'control-instance', expected: 'receiver,receiver,receiver,receiver,receiver,receiver,receiver,receiver,layer,layer,window' },
   { id: 'control-bounds', expected: '5,7,13,6,18,10,-2,-3,127,1,8,5' },
+  { id: 'control-paint-receiver', expected: Array(23).fill('receiver').join(',') },
+  { id: 'control-paint-property', expected: [...Array(10).fill('convert'), 0, 0, 8, 5, 1122867].join(',') },
+  { id: 'control-paint-bounds', expected: '1,6,7,4,2,-2,-1,0,1122867,255,1122867,0,9,6,0,0' },
+  { id: 'control-paint-file', expected: '1,1,8,5,1122867,4478310,1122867,4478310' },
   { id: 'control-focus', expected: '1,1,1,1,1,1,1,1' },
   { id: 'control-window-events', expected: [...Array(10).fill('count'), 'receiver', '0', '0'].join(',') },
   { id: 'control-layer-events', expected: [...Array(15).fill('count'), 'receiver', '0', '0'].join(',') },
@@ -20,6 +24,11 @@ function shortCalls(receiver: string, calls: string[]) {
 
 export const layerControlSource = String.raw`
 var chapterParentKeys=0;
+var chapterBrushReads=0;
+property chapterBrush {getter(){
+ global.chapterBrushReads++;
+ throw new Exception("unexpected-brush-read");
+}}
 class ChapterNoticeWindow extends Window {
  var reads=0,calls=0;
  function ChapterNoticeWindow(){super.Window();}
@@ -62,6 +71,55 @@ function chapterControlRun(id,w,r,a,b){
   b.opacity=0x2000000000007f;
   (a.update incontextof b)(0x20000000000001,0,1,1);
   out=[b.left,b.top,b.width,b.height,b.imageWidth,b.imageHeight,b.imageLeft,b.imageTop,b.opacity,int(b.callOnPaint),a.width,a.height];
+ }else if(id=="control-paint-receiver"){
+  var names=["setSize","setImageSize","setSizeToImageSize","setPos","setImagePos","setClip","fillRect",
+   "colorRect","drawText","saveLayerImage","loadImages","loadProvinceImage","independMainImage",
+   "independProvinceImage","adjustGamma","bringToFront","bringToBack","flipLR","flipUD","convertType",
+   "doGrayScale","doBoxBlur","update"];
+  for(var i=0;i<names.count;i++){
+   try{(a[names[i]] incontextof wrong)();out.add("miss");}catch(e){out.add(e.message);}
+  }
+ }else if(id=="control-paint-property"){
+  System.assignMessage("TJSVariantConvertError","convert");
+  global.chapterBrushReads=0;
+  a.setImageSize(8,5);a.face=dfAlpha;a.setClip();a.fillRect(0,0,8,5,0xff112233);a.imageModified=false;
+  // & passes the property object. Native numeric conversion rejects that
+  // variant without evaluating the getter or touching a partially drawn row.
+  try{a.setSize(2,&global.chapterBrush);out.add("miss");}catch(e){out.add(e.message);}
+  try{a.setImageSize(&global.chapterBrush,3);out.add("miss");}catch(e){out.add(e.message);}
+  try{a.setPos(1,2,3,&global.chapterBrush);out.add("miss");}catch(e){out.add(e.message);}
+  try{a.setClip(0,0,1,&global.chapterBrush);out.add("miss");}catch(e){out.add(e.message);}
+  try{a.fillRect(0,0,2,1,&global.chapterBrush);out.add("miss");}catch(e){out.add(e.message);}
+  try{a.colorRect(0,0,2,1,0,&global.chapterBrush);out.add("miss");}catch(e){out.add(e.message);}
+  try{a.drawText(0,0,"A",0xffffff,255,true,0,0,0,0,&global.chapterBrush);out.add("miss");}catch(e){out.add(e.message);}
+  try{a.adjustGamma(1,0,255,&global.chapterBrush);out.add("miss");}catch(e){out.add(e.message);}
+  try{a.doBoxBlur(1,&global.chapterBrush);out.add("miss");}catch(e){out.add(e.message);}
+  try{a.update(0,0,2,&global.chapterBrush);out.add("miss");}catch(e){out.add(e.message);}
+  out.add(global.chapterBrushReads);out.add(int(a.imageModified));out.add(a.width);out.add(a.height);
+  out.add(a.getMainPixel(0,0));
+ }else if(id=="control-paint-bounds"){
+  global.chapterBrushReads=0;
+  b.setImageSize(9,6);b.face=dfAlpha;b.holdAlpha=false;b.setClip();b.fillRect(0,0,9,6,0);
+  var move=a.setPos incontextof b,clip=a.setClip incontextof b,paint=a.fillRect incontextof b;
+  move(2,3,4,2);
+  move(4,5,&global.chapterBrush,void);
+  move(6,7,&global.chapterBrush,&global.chapterBrush,1);
+  (a.setImagePos incontextof b)(-2,-1);
+  clip(0x20000000000001,0,2,1);
+  out.add(int(paint(0,0,9,6,0x200000ff112233,&global.chapterBrush)===void));
+  out.add(b.left);out.add(b.top);out.add(b.width);out.add(b.height);out.add(b.imageLeft);out.add(b.imageTop);
+  out.add(b.getMainPixel(0,0));out.add(b.getMainPixel(1,0));out.add(b.getMaskPixel(1,0));
+  out.add(b.getMainPixel(2,0));out.add(b.getMainPixel(3,0));clip();
+  out.add(b.clipWidth);out.add(b.clipHeight);out.add(a.left);out.add(global.chapterBrushReads);
+ }else if(id=="control-paint-file"){
+  var path="savedata/chapter-drawing.bmp";
+  a.setImageSize(8,5);a.face=dfAlpha;a.setClip();a.fillRect(0,0,8,5,0xff112233);a.fillRect(7,4,1,1,0xff445566);
+  out.add(int((b.saveLayerImage incontextof a)(path,"bmp24")===void));
+  var load=a.loadImages incontextof b;
+  out.add(int(load(path,void)===null));b.setSizeToImageSize();
+  out.add(b.width);out.add(b.height);out.add(b.getMainPixel(0,0));out.add(b.getMainPixel(7,4));
+  b.fillRect(0,0,8,5,0);load(path);
+  out.add(b.getMainPixel(0,0));out.add(b.getMainPixel(7,4));
  }else if(id=="control-focus"){
   a.focusable=b.focusable=true;a.joinFocusChain=b.joinFocusChain=true;
   w.focusedLayer=b;

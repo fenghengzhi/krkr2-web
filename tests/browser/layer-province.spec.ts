@@ -132,6 +132,78 @@ win.focusedLayer=choiceButton;
       } finally { await stop() }
     })
 
+    test(`${mode}: a clicked chapter card keeps its frame and lettering after reopening the game`, async ({ page }, info) => {
+      test.setTimeout(60000)
+      const program = String.raw`
+var chapterSlot=System.dataPath+"chapter-card.bmp",artReads=0;
+property artCopy {getter(){global.artReads++;throw new Exception("unexpected property read");}}
+var shelfA=new Layer(win,root),shelfB=new Layer(win,root);
+win.add(shelfA);win.add(shelfB);
+shelfA.type=shelfB.type=ltOpaque;shelfA.holdAlpha=shelfB.holdAlpha=false;
+shelfA.setPos(4,12,72,56);shelfA.setImageSize(72,56);shelfA.setClip();
+shelfA.fillRect(0,0,72,56,0xff163752);
+shelfB.assignImages(shelfA);shelfB.setPos(84,12,72,56);
+shelfB.__id=shelfA.__id;
+if(Storages.isExistentStorage(chapterSlot)){
+ (shelfA.loadImages incontextof shelfB)(chapterSlot);
+ Debug.message("chapter-card-restored");
+}else Debug.message("chapter-card-new");
+shelfB.onClick=function(x,y){
+ var a=global.shelfA,b=global.shelfB,clip=a.setClip incontextof b;
+ (a.independMainImage incontextof b)(&global.artCopy);
+ clip(4,4,64,48);(a.fillRect incontextof b)(0,0,72,56,0xffcc7b31);clip();
+ b.font.face="sans-serif";b.font.height=20;
+ (a.drawText incontextof b)(10,12,"R",0xffffff,255,&global.artCopy);
+ (a.saveLayerImage incontextof b)(global.chapterSlot,"bmp24");
+ global.Debug.message("chapter-card-saved-"+global.artReads);
+};
+shelfA.visible=shelfB.visible=true;
+`
+      const canvas = page.locator('canvas')
+      const waitForCard = async (color: number[]) => {
+        await expect.poll(async () => {
+          const { rgba, width, height } = readScreenshotPng(await canvas.screenshot())
+          const at = (Math.floor(height * 50 / 80) * width + Math.floor(width * 140 / 160)) * 4
+          return [...rgba.subarray(at, at + 4)]
+        }).toEqual(color)
+      }
+      const capture = async (label: string) => {
+        await waitForCard([204, 123, 49, 255])
+        const shot = await canvas.screenshot()
+        await info.attach(label, { body: shot, contentType: 'image/png' })
+        const { rgba, width, height } = readScreenshotPng(shot)
+        const pixel = (x: number, y: number) => {
+          const at = (Math.floor(y * height / 80) * width + Math.floor(x * width / 160)) * 4
+          return [...rgba.subarray(at, at + 4)]
+        }
+        expect(pixel(40, 30)).toEqual([22, 55, 82, 255])
+        expect(pixel(86, 30)).toEqual([22, 55, 82, 255])
+        expect(pixel(140, 50)).toEqual([204, 123, 49, 255])
+        let ink = 0
+        for (let y = 16; y < 64; y++) for (let x = 88; x < 128; x++)
+          if (pixel(x, y).every(channel => channel > 215)) ink++
+        expect(ink).toBeGreaterThan(0)
+        return { width, height, pixels: Buffer.from(rgba) }
+      }
+      const stop = await launch(page, backend, binary, program)
+      let saved: Awaited<ReturnType<typeof capture>>
+      try {
+        await expect(page.getByText('chapter-card-new', { exact: true })).toBeVisible()
+        await waitForCard([22, 55, 82, 255])
+        await clickCanvas(page, 136, 55, 'chapter-card-saved-0')
+        await expect(page.locator('#save-status')).toContainText(`${binary ? 2 : 1} 个存档文件，已保存`)
+        saved = await capture('saved-card')
+      } finally { await stop() }
+      const close = await launch(page, backend, binary, program)
+      try {
+        await expect(page.getByText('chapter-card-restored', { exact: true })).toBeVisible()
+        const restored = await capture('restored-card')
+        expect([restored.width, restored.height]).toEqual([saved.width, saved.height])
+        expect(restored.pixels.equals(saved.pixels)).toBe(true)
+        await expect(page.locator('#logs .error')).toHaveCount(0)
+      } finally { await close() }
+    })
+
     test(`${mode}: a timed chapter fade crosses both endpoints and restores a clickable bookmark`, async ({ page }, info) => {
       const stop = await launch(page, backend, binary, String.raw`
 var chapterSlot=System.dataPath+"chapter.ksd",steps=[],phase=0,savedChapter=[],clickOrder="";

@@ -215,6 +215,8 @@ export interface ScriptRuntime extends HostContext, HostObjectLifetime {
   readonly fontMethodVersion?: 0 | 1 | 2 | 3
   /** Native Layer pixel operations, including discarded reads. */
   readonly nativeLayerPixels?: boolean
+  /** Layout, painting and image processing operate directly on TJS arguments. */
+  readonly nativeLayerDrawing?: boolean
   /** Select the game's TJS operator conventions after installing the platform classes. */
   setScriptOperators?(globalEval: boolean, compatAsterisk: boolean): void
   /** Original string-variant conversion followed by the native signed32 cast;

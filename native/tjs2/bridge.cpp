@@ -1173,6 +1173,36 @@ static tjs_error readKagCallFrame(const tTJSVariant& source, tTJSVariant* result
     return TJS_S_OK;
 }
 
+// Use the receiver of the call, even for an extracted method rebound to a
+// different Layer. A public __id or a script override cannot supply the slot.
+static tjs_error drawingLayerId(Vm* vm, iTJSDispatch2* context, tjs_int& id) {
+    if(!context) return TJS_E_NATIVECLASSCRASH;
+    if(shuttingDown) return TJS_E_INVALIDOBJECT;
+    const auto* object = dynamic_cast<tTJSCustomObject*>(context);
+    if(object && !object->IsLifetimeValid()) return TJS_E_INVALIDOBJECT;
+    const auto classId = TJSFindNativeClassID(u"krkr2-web.HostLifetime.Layer.invalidate");
+    iTJSNativeInstance* instance = nullptr;
+    if(classId < 0 || TJS_FAILED(context->NativeInstanceSupport(TJS_NIS_GETINSTANCE, classId, &instance)))
+        return TJS_E_NATIVECLASSCRASH;
+    const auto* layer = dynamic_cast<HostLifetime*>(instance);
+    const auto identifier = layer ? layer->Identifier(vm) : -1;
+    if(identifier <= 0 || identifier > 0x7fffffff) return TJS_E_NATIVECLASSCRASH;
+    id = static_cast<tjs_int>(identifier);
+    return TJS_S_OK;
+}
+
+// A cached draw bypasses dispatch_host. Yield only after immediateText has
+// released the borrowed font fields, on the same time slice as a Layer set.
+static void finishCachedDrawing() {
+    krkr_vm_check_cancellation();
+    if(emscripten_get_now() >= deadline) {
+        if(yield_host(0)) throw krkr::ExecutionCancelled{};
+        deadline = emscripten_get_now() + 8;
+    }
+}
+
+#include "layer-drawing.inc"
+
 // LayerIntf.cpp checks the actual native instance and argument count even
 // for a discarded read. Only a result-bearing read converts the coordinates.
 struct PixelMethodPolicy {
@@ -1196,18 +1226,10 @@ public:
     tjs_error FuncCall(tjs_uint32 flag, const tjs_char* member, tjs_uint32* hint,
         tTJSVariant* result, tjs_int count, tTJSVariant** args, iTJSDispatch2* context) override {
         if(member) return tTJSNativeClassMethod::FuncCall(flag, member, hint, result, count, args, context);
-        if(!context) return TJS_E_NATIVECLASSCRASH;
-        if(shuttingDown) return TJS_E_INVALIDOBJECT;
         if(result) result->Clear();
-        const auto* object = dynamic_cast<tTJSCustomObject*>(context);
-        if(object && !object->IsLifetimeValid()) return TJS_E_INVALIDOBJECT;
-        const auto classId = TJSFindNativeClassID(u"krkr2-web.HostLifetime.Layer.invalidate");
-        iTJSNativeInstance* instance = nullptr;
-        if(classId < 0 || TJS_FAILED(context->NativeInstanceSupport(TJS_NIS_GETINSTANCE, classId, &instance)))
-            return TJS_E_NATIVECLASSCRASH;
-        const auto* layer = dynamic_cast<HostLifetime*>(instance);
-        const auto id = layer ? layer->Identifier(vm) : -1;
-        if(id <= 0 || id > 0x7fffffff) return TJS_E_NATIVECLASSCRASH;
+        tjs_int id;
+        const auto status = drawingLayerId(vm, context, id);
+        if(TJS_FAILED(status)) return status;
         if(count < (policy.write ? 3 : 2)) return TJS_E_BADPARAMCOUNT;
         if(!policy.write && !result) return TJS_S_OK;
 
@@ -1326,6 +1348,10 @@ public:
             if(result) result->Clear();
             return TJS_S_OK;
         }
+        if(name == u"Layer.drawingMethod") {
+            if(count != 2) return TJS_E_BADPARAMCOUNT;
+            return makeLayerDrawingMethod(vm, ttstr(*args[1]), result);
+        }
         if(name == u"Layer.pixelMethod") {
             if(count != 2) return TJS_E_BADPARAMCOUNT;
             const ttstr key(*args[1]);
@@ -1363,14 +1389,8 @@ public:
         if(count == 5 && name == u"Layer.pixelGet" && immediatePixel(vm, args, result)) return TJS_S_OK;
         if(count == 5 && name == u"Font.width" && immediateWidth(vm, args, result)) return TJS_S_OK;
         if((count == 4 && name == u"Layer.set" && immediateLayerSet(vm, args)) ||
-           (count == 14 && name == u"Layer.text" && immediateText(vm, args))) {
-            // All borrowed arguments are gone. Bound long runs of local
-            // settings and cached draws by the normal VM time slice.
-            krkr_vm_check_cancellation();
-            if(emscripten_get_now() >= deadline) {
-                if(yield_host(0)) throw krkr::ExecutionCancelled{};
-                deadline = emscripten_get_now() + 8;
-            }
+           (count == 14 && name == u"Layer.text" && immediateText(vm, args + 1))) {
+            finishCachedDrawing();
             if(result) result->Clear();
             return TJS_S_OK;
         }
@@ -2830,6 +2850,7 @@ API int krkr_window_input_version() { return 1; }
 API int krkr_window_registration_version() { return 1; }
 API int krkr_font_metrics_version() { return 3; }
 API int krkr_layer_pixels_version() { return 1; }
+API int krkr_layer_drawing_version() { return 1; }
 API int krkr_native_debug_version() { return 1; }
 // No VM entry, release drain or CleanupErrors scope: this may be called by a
 // host logger while a script import is suspended, without consuming its errors.
@@ -3314,16 +3335,16 @@ EM_JS(int, dispatch_cell, (Vm* vm, int layer, unsigned character, const unsigned
     catch (_) { return -1; }
 });
 bool immediateText(Vm* vm, tTJSVariant** args) {
-    if(!canReadImmediately(vm) || args[1]->Type() != tvtInteger || args[4]->Type() != tvtString) return false;
-    const auto id = args[1]->AsInteger();
-    const auto* text = args[4]->AsStringNoAddRef();
+    if(!canReadImmediately(vm) || args[0]->Type() != tvtInteger || args[3]->Type() != tvtString) return false;
+    const auto id = args[0]->AsInteger();
+    const auto* text = args[3]->AsStringNoAddRef();
     if(id <= 0 || id > 0x7fffffff || !text || text->GetLength() != 1) return false;
     const auto character = text->operator const tjs_char*()[0];
     if(!character) return false;
     // x, y, RGB, opacity, AA, shadow level, RGB, radius and offsets.
     // All except the flag use Layer.text's int32 narrowing, even for
     // int64 aliases. Do not coerce objects in this optional path.
-    constexpr unsigned indices[] = {2, 3, 5, 7, 8, 9, 10, 11, 12, 13};
+    constexpr unsigned indices[] = {1, 2, 4, 6, 7, 8, 9, 10, 11, 12};
     unsigned values[10];
     for(unsigned at = 0; at < 10; ++at) {
         const auto* value = args[indices[at]];
@@ -3333,7 +3354,7 @@ bool immediateText(Vm* vm, tTJSVariant** args) {
         values[at] = static_cast<unsigned>(n);
     }
     Reply fields;
-    const auto* words = borrowFontFields(vm, *args[6], fields);
+    const auto* words = borrowFontFields(vm, *args[5], fields);
     if(!words) return false;
     const int status = dispatch_cell(vm, static_cast<int>(id), character, words, fields.args.size(), values);
     // A throwing host may already have drawn the shadow. Never replay.

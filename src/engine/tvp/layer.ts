@@ -33,7 +33,14 @@ function keyHandler(name: string) {
   return actionMethod('Layer', name, fields, `if(process)global.__host("Input.defaultKey",id,${args});`)
 }
 
-export const layerClass = (nativeLayerPixels = false): string => String.raw`
+const drawingMethods = [
+  'setSize', 'setImageSize', 'setSizeToImageSize', 'setPos', 'setImagePos', 'setClip',
+  'fillRect', 'colorRect', 'drawText', 'saveLayerImage', 'loadImages', 'loadProvinceImage',
+  'independMainImage', 'independProvinceImage', 'adjustGamma', 'bringToFront', 'bringToBack',
+  'flipLR', 'flipUD', 'convertType', 'doGrayScale', 'doBoxBlur', 'update',
+] as const
+
+export const layerClass = (nativeLayerPixels = false, nativeLayerDrawing = false): string => String.raw`
 function __krkrLayerInvalidate(owner,id,state) {
   try {
     __host("Layer.stopTransitions",id);
@@ -127,6 +134,7 @@ class Layer {
   property nextFocusable {getter(){return global.__host("Input.search",global.__host("Layer.identity",this),1);}}
   property prevFocusable {getter(){return global.__host("Input.search",global.__host("Layer.identity",this),0);}}
   ${['focused', 'nodeFocusable', 'nodeEnabled'].map((name) => `property ${name}{getter(){return global.__host("Input.get",global.__host("Layer.identity",this),"${name}");}}`).join('\n')}
+  ${nativeLayerDrawing ? '' : String.raw`
   function setSize(args*) {
     var id=global.__host(args.count<2?"Layer.missingArguments":"Layer.identity",this);
     global.__host("Layer.resize",id,int(args[0]),int(args[1]));
@@ -164,7 +172,6 @@ class Layer {
     var id=global.__host(args.count<5?"Layer.missingArguments":"Layer.identity",this);
     global.__host("Layer.color",id,int(args[0]),int(args[1]),int(args[2]),int(args[3]),int(args[4]),int(args[5]===void?255:args[5]));
   }
-  ${layerTransfers}
   function saveLayerImage(args*){
     var id=global.__host(args.count<1?"Layer.missingArguments":"Layer.identity",this);
     global.__host("Layer.saveImage",id,string(args[0]),args[1]===void?"bmp":string(args[1]));
@@ -206,6 +213,8 @@ class Layer {
     if(args.count==0)global.__host("Layer.update",id);
     else global.__host("Layer.update",id,int(args[0]),int(args[1]),int(args[2]),int(args[3]));
   }
+  `}
+  ${layerTransfers}
   function dump() {
     // Logging handlers are synchronous. Read each child only after the
     // preceding handler returns. Keep numbers on the stack, not owners.
@@ -329,6 +338,8 @@ class Layer {
     .map((name) => `property ${name} {getter(){return global.__host("Layer.get",global.__host("Layer.identity",this),"${name}");}}`)
     .join('\n')}
 }
+${nativeLayerDrawing ? drawingMethods.map(name =>
+  `Layer.${name}=global.__host("Layer.drawingMethod","${name}");`).join('\n') : ''}
 ${nativeLayerPixels ? ['Main', 'Mask', 'Province'].flatMap(plane =>
   ['get', 'set'].map(action => {
     const name = action + plane + 'Pixel'

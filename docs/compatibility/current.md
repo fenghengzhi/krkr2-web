@@ -1,5 +1,7 @@
 # 当前实现范围
 
+第 361 批处理图层绘制方法重新绑定、属性参数和省略值。旧内核仍使用脚本包装，显式属性参数受限。待托管验证。[361 兼容范围](../decisions/361-native-layer-drawing-and-chapter-cards.md)
+
 第 360 批核对第一幅画面晚于音频起点时的暂停倒回。保留已提交的首帧，检测后续帧误替换。待托管验证。[360 适用范围](../decisions/360-paused-opening-and-offline-media.md)
 
 第 359 批读回 KAG 宏书签时只复制有效的参数名称数组，游戏私有字段不参与排序。保留深度检查，待托管验证。[359 读档与限制](../decisions/359-kag-bookmark-argument-order.md)
