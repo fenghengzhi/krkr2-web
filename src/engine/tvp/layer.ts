@@ -19,8 +19,8 @@ function layerSetter(name: string): string {
 }
 
 function layerAction(type: string, fields = '') {
-  const members = fields ? fields.split(',').map(key => key + ':' + key + ',').join('') : ''
-  return `global.__host("Layer.action",global.__host("Layer.state",this).actionOwner,%[${members}type:"${type}",target:this])`
+  const members = fields ? fields.split(',').map(key => ',' + JSON.stringify(key) + ',' + key).join('') : ''
+  return `global.__host("Layer.action",global.__host("Layer.state",this).actionOwner,global.__host("TVP.record","type","${type}","target",this${members}))`
 }
 
 // Resolve the receiver before user code. A game action may invalidate the
@@ -29,8 +29,9 @@ function focusChoice(name: string) {
   const fields = name === 'onBeforeFocus' ? 'layer,blurred,direction' : 'layer'
   return `function ${name}(${fields}){
     var id=global.__host("Layer.identity",this);
-    ${layerAction(name, fields)};
+    var answer=${layerAction(name, fields)};
     if(isvalid this)global.__host("Input.choice",id,layer===null || layer===void ? null : global.__host("Layer.source",layer));
+    return answer;
   }`
 }
 
@@ -40,8 +41,9 @@ function keyHandler(name: string) {
     : `"${name === 'onKeyDown' ? 'down' : 'up'}",int(key),int(shift)`
   return `function ${name}(${fields}=true){
     var id=global.__host("Layer.identity",this);
-    ${layerAction(name, fields)};
+    var answer=${layerAction(name, fields)};
     if(process && isvalid this)global.__host("Input.defaultKey",id,${args});
+    return answer;
   }`
 }
 
@@ -67,8 +69,9 @@ class Layer {
   var __id;
   function Layer(args*) {
     if(args.count<2)global.__host("Layer.missingConstructorArguments");
-    var state=%[actionOwner:args[0],font:null,cache:null,clear:null,cacheRevision:-1,
-      fontData:%[height:${DEFAULT_LAYER_FONT_HEIGHT},face:${JSON.stringify(DEFAULT_LAYER_FONT_FACE)},bold:false,italic:false,underline:false,strikeout:false,angle:0,faceIsFileName:false]];
+    var state=global.__host("TVP.record","actionOwner",args[0],"font",null,"cache",null,"clear",null,"cacheRevision",-1,
+      "fontData",global.__host("TVP.record","height",${DEFAULT_LAYER_FONT_HEIGHT},"face",${JSON.stringify(DEFAULT_LAYER_FONT_FACE)},
+        "bold",false,"italic",false,"underline",false,"strikeout",false,"angle",0,"faceIsFileName",false));
     __id=global.__host("Layer.create",this,args[0],args[1],state);
   }
   function finalize() {}
@@ -97,13 +100,13 @@ class Layer {
       stay=global.__host("Transition.option",options,"stay");
     }
     global.__host("Transition.begin",destination,name,children,id,time,vague,rule,from,stay,selfupdate,clock,
-      %[destination:this,source:source,callback:clock],geometry[0],geometry[1],geometry[2]);
+      global.__host("TVP.record","destination",this,"source",source,"callback",clock),geometry[0],geometry[1],geometry[2]);
   }
   function stopTransition(){global.__host("Transition.stop",global.__host("Layer.identity",this));}
   function onClick(x,y) {
     return ${layerAction('onClick', 'x,y')};
   }
-  function onPaint() { ${layerAction('onPaint')}; }
+  function onPaint() { return ${layerAction('onPaint')}; }
   // Native onHitTest intentionally does not notify the action owner. An
   // override can still call this base method to accept/reject the hit.
   function onHitTest(args*){
@@ -144,14 +147,14 @@ class Layer {
     ['onTouchMove', 'x,y,cx,cy,id'],
     ['onTouchUp', 'x,y,cx,cy,id'],
   ] as const)
-    .map(([name, args]) => `function ${name}(${args}){ ${layerAction(name, args)}; }`)
+    .map(([name, args]) => `function ${name}(${args}){ return ${layerAction(name, args)}; }`)
     .join('\n')}
   ${['onBeforeFocus', 'onSearchNextFocusable', 'onSearchPrevFocusable'].map(focusChoice).join('\n')}
   ${['onKeyDown', 'onKeyUp', 'onKeyPress'].map(keyHandler).join('\n')}
   property nextFocusable {getter(){return global.__host("Input.search",global.__host("Layer.identity",this),1);}}
   property prevFocusable {getter(){return global.__host("Input.search",global.__host("Layer.identity",this),0);}}
   ${['focused', 'nodeFocusable', 'nodeEnabled'].map((name) => `property ${name}{getter(){return global.__host("Input.get",global.__host("Layer.identity",this),"${name}");}}`).join('\n')}
-  function onTransitionCompleted(dest,src) { ${layerAction('onTransitionCompleted', 'dest,src')}; }
+  function onTransitionCompleted(dest,src) { return ${layerAction('onTransitionCompleted', 'dest,src')}; }
   function setSize(args*) {
     var id=global.__host(args.count<2?"Layer.missingArguments":"Layer.identity",this);
     global.__host("Layer.resize",id,int(args[0]),int(args[1]));
@@ -234,7 +237,7 @@ class Layer {
     // Logging handlers are synchronous. Read each child only after the
     // preceding handler returns. Keep numbers on the stack, not owners.
     var host=global.__host incontextof global, current=host("Layer.identity",this);
-    var parents=[],counts=[],positions=[],depth=0,visited=0;
+    var parents=host("TVP.array"),counts=host("TVP.array"),positions=host("TVP.array"),depth=0,visited=0;
     while(true){
       if(++visited>${layerLimit})throw new global.Exception("Layer dump traversal exceeds the layer limit");
       host("Layer.dumpLine",current,depth);
@@ -284,7 +287,11 @@ class Layer {
   }
   property children { getter(){
     var id=global.__host("Layer.identity",this),state=global.__host("Layer.state",id);
-    if(state.cache===null){state.cache=[];state.clear=Array.clear incontextof null;}
+    if(state.cache===null){
+      state.cache=global.__host("TVP.array");
+      // Capture the builtin method before the game can edit the returned list.
+      state.clear=state.cache.clear incontextof null;
+    }
     var revision=global.__host("Layer.childrenRevision",id);
     if(state.cacheRevision!==revision){
       (state.clear incontextof state.cache)();
@@ -345,7 +352,9 @@ class Layer {
     getter(){return global.__host("Layer.get",global.__host("Layer.identity",this),"${name}");}
     setter(value){global.__host("Layer.set",global.__host("Layer.identity",this),"${name}",int(value));}
   }`).join('\n')}
-  ${['isPrimary', 'nodeVisible'].map((name) => `property ${name} {getter(){return global.__host("Layer.get",global.__host("Layer.identity",this),"${name}");}}`).join('\n')}
+  ${['isPrimary', 'nodeVisible', 'mainImageBufferPitch', 'provinceImageBufferPitch']
+    .map((name) => `property ${name} {getter(){return global.__host("Layer.get",global.__host("Layer.identity",this),"${name}");}}`)
+    .join('\n')}
 }
 ${nativeLayerPixels ? ['Main', 'Mask', 'Province'].flatMap(plane =>
   ['get', 'set'].map(action => {

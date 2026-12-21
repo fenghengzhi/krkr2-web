@@ -85,6 +85,18 @@ test('output edge rounding is not equivalent to rounding the video width', () =>
   assert.equal(captured.destination.right, 2.5)
 })
 
+test('mixing an overshooting Layer fade keeps the device scalar within range', () => {
+  const f = fixture(), child = f.tree.create(f.id)
+  f.tree.set(child, 'visible', 1)
+  for (const value of [-1, 319, 127]) {
+    f.tree.set(child, 'opacity', value)
+    const picture = captureVideoMixingBitmap(f.tree.get(child), f.settings, f.window)!
+    assert.equal(picture.opacity, value === -1 ? 0 : value === 319 ? 1 : Math.fround(127 / 255))
+    assert.equal(f.tree.property(child, 'opacity'), value)
+  }
+  f.tree.clear()
+})
+
 test('zero opacity still captures opaque source RGB and preserves the Layer image', () => {
   const f = fixture()
   f.layer.opacity = 0

@@ -118,12 +118,12 @@ export function completeLayer(
       rect = intersect(viewport, requested)
     if (!nonempty(rect)) return
     const type = displayType(layer),
-      opacity = layer.opacity,
+      opacity = layer.renderOpacity,
       transition = transitioned.get(layer.id),
       main = transition && !transition.children ? transition.pixels : layer.bitmap?.readPixels,
       children = layer.children
         .map((id) => layers.get(id))
-        .filter((child) => child.visible && child.opacity > 0),
+        .filter((child) => child.visible && child.renderOpacity > 0),
       childRects = children.map((child) =>
         intersect(viewport, {
           x: x + child.left,
@@ -290,7 +290,7 @@ export function completeLayer(
       exposed =
         children.length < 10
           ? children.flatMap((child, index) =>
-              displayType(child) === type && child.opacity === 255 && nonempty(childRects[index]!)
+              displayType(child) === type && child.renderOpacity === 255 && nonempty(childRects[index]!)
                 ? difference(
                     [childRects[index]!],
                     childRects.filter((_, other) => other !== index),

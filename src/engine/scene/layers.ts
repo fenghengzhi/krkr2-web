@@ -3,7 +3,7 @@ import type { InputAttentionFont } from '../ports/input.ts'
 import type { CheckImageShare } from '../graphics/image-plane.ts'
 import { Bitmap, dimension, intersect, textOpacity } from '../graphics/bitmap.ts'
 import { ProvincePlane } from '../graphics/province.ts'
-import { imageTypes, autoFace, neutralColor } from '../graphics/blend.ts'
+import { imageTypes, autoFace, blendOpacity, neutralColor } from '../graphics/blend.ts'
 import { SystemColors } from '../graphics/system-colors.ts'
 import type { DrawingThreads } from '../graphics/drawing-threads.ts'
 import { TvpError } from '../system/tvp-error.ts'
@@ -28,7 +28,9 @@ export interface LayerState {
   width: number
   height: number
   visible: boolean
+  /** The native property is a signed int. A fade can step past either endpoint. */
   opacity: number
+  readonly renderOpacity: number
   imageLeft: number
   imageTop: number
   bitmap?: Bitmap
@@ -220,6 +222,11 @@ export class LayerTree {
         height: 32,
         visible: !parent,
         opacity: 255,
+        get renderOpacity() {
+          // Binders forward their children unchanged whenever IsSeen is true.
+          if (this.opacity !== 0 && noImageTypes.has(this.type)) return 255
+          return blendOpacity(this.opacity)
+        },
         imageLeft: 0,
         imageTop: 0,
         bitmap: initial.share(this.beforeCopy),
@@ -504,23 +511,30 @@ export class LayerTree {
     layer.imageLeft = Math.max(layer.imageLeft, layer.width - width)
     layer.imageTop = Math.max(layer.imageTop, layer.height - height)
   }
-  imagePosition(id: number, left: number, top: number): void {
+  imagePosition(id: number, left: number | undefined, top: number | undefined): boolean {
     const layer = this.get(id),
       bitmap = this.bitmap(id)
-    if (
-      !Number.isInteger(left) ||
-      !Number.isInteger(top) ||
-      left > 0 ||
-      top > 0 ||
-      left + bitmap.width < layer.width ||
-      top + bitmap.height < layer.height
-    )
+    // A decoder may have replaced the allocation before reporting an
+    // error. Each native property can repair its own axis while the other
+    // still refers to the old image. SetImagePosition validates both.
+    if ((left === undefined || left === layer.imageLeft) && (top === undefined || top === layer.imageTop)) return false
+    if ((left !== undefined && (!Number.isInteger(left) || left > 0 || left + bitmap.width < layer.width)) ||
+        (top !== undefined && (!Number.isInteger(top) || top > 0 || top + bitmap.height < layer.height)))
       throw new TvpError('TVPInvalidImagePosition', [], 'Image offset must keep the display rectangle inside the image')
-    layer.imageLeft = left
-    layer.imageTop = top
+    if (left !== undefined) layer.imageLeft = left
+    if (top !== undefined) layer.imageTop = top
+    return true
   }
   property(id: number, name: string): string | number | boolean {
     const layer = this.get(id)
+    // GetPitchBytes reports the step between scan lines in the Windows
+    // bottom-up DIB. The Web planes stay packed, with no exposed pointers.
+    if (name === 'mainImageBufferPitch') return layer.bitmap?.width ? -Math.ceil(layer.bitmap.width / 4) * 16 : 0
+    if (name === 'provinceImageBufferPitch') return layer.province?.width ? -Math.ceil(layer.province.width / 16) * 16 : 0
+    if (name === 'imageLeft' || name === 'imageTop') {
+      this.bitmap(id)
+      return layer[name]
+    }
     if (name === 'imageWidth') return this.bitmap(id).width
     if (name === 'imageHeight') return this.bitmap(id).height
     if (name === 'hasImage') return !!layer.bitmap
@@ -573,12 +587,8 @@ export class LayerTree {
         name === 'imageWidth' ? value : this.bitmap(id).width,
         name === 'imageHeight' ? value : this.bitmap(id).height,
       )
-    else if (name === 'imageLeft' || name === 'imageTop')
-      this.imagePosition(
-        id,
-        name === 'imageLeft' ? value : layer.imageLeft,
-        name === 'imageTop' ? value : layer.imageTop,
-      )
+    else if (name === 'imageLeft') this.imagePosition(id, value, undefined)
+    else if (name === 'imageTop') this.imagePosition(id, undefined, value)
     else if (name === 'left' || name === 'top') {
       if (layer.primary && value !== 0) throw new TvpError('TVPCannotMovePrimary', [], 'The primary layer cannot move')
       layer[name] = value
@@ -586,8 +596,9 @@ export class LayerTree {
       if (layer.primary && !value) throw new TvpError('TVPCannotSetPrimaryInvisible', [], 'The primary layer must remain visible')
       layer.visible = !!value
     } else if (name === 'opacity') {
-      if (layer.primary && value !== 255) throw new TvpError('TVPCannotSetPrimaryInvisible', [], 'The primary layer must remain opaque')
-      layer.opacity = Math.max(0, Math.min(255, value))
+      const opacity = value | 0
+      if (layer.primary && opacity !== 255) throw new TvpError('TVPCannotSetPrimaryInvisible', [], 'The primary layer must remain opaque')
+      layer.opacity = opacity
     } else if (name === 'type') {
       if (layer.type === value) return
       if (!imageTypes.has(value) && !noImageTypes.has(value))

@@ -9,6 +9,7 @@ function imageState(tree: LayerTree, id: number) {
     province = layer.province
   return {
     geometry: [layer.left, layer.top, layer.width, layer.height, layer.imageLeft, layer.imageTop],
+    pitches: [tree.property(id, 'mainImageBufferPitch'), tree.property(id, 'provinceImageBufferPitch')],
     type: layer.type,
     neutralColor: layer.neutralColor,
     clip: { ...(bitmap?.clip ?? layer.clipBeforeRelease) },
@@ -47,6 +48,7 @@ test('joint main and Province resize rejects the full budget delta before changi
       provinceData = province.data,
       before = imageState(tree, id)
     assert.equal(before.accounting.bitmapBytes, 20)
+    assert.deepEqual(before.pitches, [-16, -16])
 
     // The requested persistent pair would be 80 MiB. Budget rejection must
     // happen before either the 64 MiB main or the 16 MiB Province is allocated.
@@ -75,6 +77,7 @@ test('restoring a main image preflights its combined budget with an existing ind
       provinceData = province.data,
       before = imageState(tree, id)
     assert.equal(before.main, undefined)
+    assert.deepEqual(before.pitches, [0, -4096])
     assert.equal(before.accounting.bitmapBytes, 16 * 1024 * 1024)
 
     assert.throws(() => tree.set(id, 'hasImage', 1), /64 MiB budget/)

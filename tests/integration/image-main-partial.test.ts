@@ -4,7 +4,7 @@ import type { SessionDependencies } from '../../src/engine/session.ts'
 import type { LayerTree } from '../../src/engine/scene/layers.ts'
 import { headless } from '../helpers/headless.ts'
 import { pngInflateGate } from '../helpers/image-decoder-gate.ts'
-import { imagePartialFiles, imagePartialSource } from '../helpers/image-partial-fixtures.ts'
+import { imagePartialFiles, imagePartialSource, repairedPosition } from '../helpers/image-partial-fixtures.ts'
 
 async function within<T>(promise: Promise<T>, label: string): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined
@@ -121,6 +121,19 @@ for (const binary of [false, true]) {
         assert.equal(f.layers.bitmap(f.id), before.bitmap)
         assert.deepEqual(f.layers.bitmap(f.id).pixels.data, Uint8Array.from(before.data))
         assert.equal(await f.session.evaluate('partialPaints'), paints)
+        assert.equal(f.session.snapshot().imageCacheEntries, 0)
+      }
+    })
+  })
+  test(`${mode}: a smaller partial image can recover one offset at a time without reallocating the hit map`, async () => {
+    await using(binary, async f => {
+      for (const horizontal of [false, true]) {
+        await f.reset()
+        assert.equal(await f.session.evaluate(`repairPartialPosition(${horizontal})`), repairedPosition(horizontal))
+        assert.equal(await f.session.evaluate('partialGeometry()'), '0,0,5,17,5,17,0,0,1,1,2,2')
+        const hit = f.layers.get(f.id).province!
+        assert.deepEqual([hit.width, hit.height], [19, 24])
+        pixels(f, 5, 17, () => true, x => x === 0 ? 0 : 255)
         assert.equal(f.session.snapshot().imageCacheEntries, 0)
       }
     })

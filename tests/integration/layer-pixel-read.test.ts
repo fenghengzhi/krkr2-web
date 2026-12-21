@@ -121,6 +121,7 @@ for (const binary of [false, true]) for (const direct of [false, true]) {
   const mode = [variant, binary ? 'bytecode' : 'source', direct ? 'direct' : 'suspendable'].join('/')
   test(mode + ' pixel entry checks the receiver and result before touching a plane', { timeout: 60000 }, async t => {
     let quick = 0, ordinary = 0
+    const pitches = new Set<string>()
     const { session } = await headless({
       'pixels.tjs': layerPixelSource + bindingSource,
       'startup.tjs': binary
@@ -135,6 +136,12 @@ for (const binary of [false, true]) for (const direct of [false, true]) {
         if (direct) observe.immediatePixel = (...args) => {
           quick++
           return handler.immediatePixel!(...args)
+        }
+        if (direct) observe.immediateInteger = (operation, id, field) => {
+          const answer = handler.immediateInteger!(operation, id, field)
+          if (operation === 'Layer.get' && typeof field === 'string' && field.endsWith('ImageBufferPitch') &&
+              answer !== undefined) pitches.add(field)
+          return answer
         }
         const runtime = await create(observe, control, options)
         assert.equal(runtime.nativeLayerPixels, true)
@@ -153,6 +160,7 @@ for (const binary of [false, true]) for (const direct of [false, true]) {
       t.diagnostic(JSON.stringify({ mode, quick, ordinary, observed }))
       assert.deepEqual(observed, Object.fromEntries(layerPixelCases.map(({ id, expected }) => [id, expected])))
       assert.equal(quick > 0, direct)
+      if (direct) assert.deepEqual([...pitches].sort(), ['mainImageBufferPitch', 'provinceImageBufferPitch'])
       assert(ordinary > 0, 'A refused read must still reach the ordinary path')
       assert.equal(await session.evaluate('pixelSwapped()'), '1122867,73,41|1122867,73,41|0,0,0|0,0,0|1|2|2')
     } finally {
@@ -161,6 +169,76 @@ for (const binary of [false, true]) for (const direct of [false, true]) {
     }
   })
 }
+
+const nestedActionSource = String.raw`
+System.exitOnWindowClose=false;System.exitOnNoWindowStartup=false;
+var actionReads=0,actionDeaths=0,actionEnabled=false,actionMissing=false;
+class ChapterReply {
+ var ticket;
+ function ChapterReply(id){ticket=id;}
+ function respond(event){
+  if(event.type=="onClick" && event.target===global.actionWindow)
+   return ticket+">"+global.actionLayer.onMouseMove(event.x,event.y,9);
+  var line=global.Scripts.evalStorage("response.tjs");
+  if(event.type=="onMouseMove" && event.target===global.actionLayer)
+   return ticket+":"+line+":"+event.x+","+event.y+","+event.shift;
+  if(event.type=="onFileDrop")throw new global.Exception(line+":"+event.files[0]+":"+ticket);
+  throw new global.Exception("Unexpected action "+event.type);
+ }
+ function finalize(){global.actionDeaths++;}
+}
+class ChapterEvents extends Window {
+ function ChapterEvents(){super.Window();}
+ property action { getter(){
+  if(!global.actionEnabled)return global.skipChapterEvent;
+  global.actionReads++;
+  if(global.actionMissing)return null;
+  var owner=new global.ChapterReply(global.actionReads);
+  return owner.respond incontextof owner;
+ } }
+}
+function skipChapterEvent(event){}
+var actionWindow=new ChapterEvents(),actionLayer=new Layer(actionWindow,null);
+actionWindow.add(actionLayer);
+function tryChapter(){
+ global.actionEnabled=true;
+ var res=actionWindow.onClick(17,23),files=["chapter.ks"];
+ for(var i=0;i<4;i++){
+  try{actionWindow.onFileDrop(files);res+="|lost";}
+  catch(e){res+="|"+e.message;}
+ }
+ global.actionMissing=true;
+ res+="|"+int(actionWindow.onClick(1,2)===void)+","+int(actionLayer.onMouseMove(1,2,3)===void);
+ global.actionMissing=false;global.actionEnabled=false;
+ return res;
+}
+`
+
+for (const binary of [false, true]) test(variant + (binary ? '/compiled' : '/source') +
+  ': a Window action getter is read once across nested Layer callbacks and releases throwing receivers', async () => {
+  const { session } = await headless({
+    'response.tjs': '"east"', 'chapter.tjs': nestedActionSource,
+    'startup.tjs': binary
+      ? 'Scripts.compileStorage("chapter.tjs","savedata/chapter.cjs",false,true,false);Scripts.execStorage("savedata/chapter.cjs");'
+      : 'Scripts.execStorage("chapter.tjs");',
+  }, { createRuntime: create })
+  try {
+    await session.start()
+    for (const start of [0, 8]) {
+      const first = `${start + 1}>${start + 2}:east:17,23,9`
+      const failures = Array.from({ length: 4 }, (_, i) => `east:chapter.ks:${start + i + 3}`)
+      assert.equal(await session.evaluate('tryChapter()'), [first, ...failures, '1,1'].join('|'))
+      await session.evaluate('System.doCompact()')
+      await session.idle()
+      assert.equal(await session.evaluate('actionReads+","+actionDeaths'), `${start + 8},${(start / 8 + 1) * 6}`)
+    }
+    await session.evaluate('invalidate actionWindow')
+    assert.equal(await session.evaluate('int(isvalid actionLayer)'), '0')
+  } finally {
+    await session.stop()
+    assert(Object.values(session.inspectOwnership()).every(n => n === 0))
+  }
+})
 
 test(variant + ' loading a kernel without native Layer pixels retains script access to all three planes', async () => {
   const legacy = await loadHeadlessRuntime(variant, module => {
@@ -176,7 +254,8 @@ test(variant + ' loading a kernel without native Layer pixels retains script acc
   try {
     await session.start()
     for (const { id, expected } of layerPixelCases)
-      if (id === 'pixels-bound' || id === 'pixels-clip' || id === 'pixels-errors')
+      if (id === 'pixels-bound' || id === 'pixels-clip' || id === 'pixels-errors' ||
+          id === 'pixels-game-containers' || id.startsWith('pixels-pitch-'))
         assert.equal(await session.evaluate(`pixelObserve("${id}")`), expected)
   } finally { await session.stop() }
 })

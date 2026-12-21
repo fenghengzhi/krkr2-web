@@ -91,6 +91,80 @@ for (const backend of ['asyncify', 'jspi']) {
       } finally { await stop() }
     })
 
+    test(`${mode}: a timed chapter fade crosses both endpoints and restores a clickable bookmark`, async ({ page }, info) => {
+      const stop = await launch(page, backend, binary, String.raw`
+var chapterSlot=System.dataPath+"chapter.ksd",steps=[],phase=0,savedChapter=[],clickOrder="";
+var gameFiles=%[name:"chapters"],gameWords=%[name:"names"],oldArray=Array,oldDictionary=Dictionary;
+global.Array=gameFiles;global.Dictionary=gameWords;
+var card=new Layer(win,root);win.add(card);card.type=ltOpaque;card.holdAlpha=false;card.setPos(20,10,64,48);
+card.setImageSize(83,53);card.setImagePos(-5,-3);
+card.fillRect(0,0,83,53,0xffd97735);
+card.face=dfProvince;card.fillRect(22,20,7,7,11);card.hitType=htProvince;card.visible=true;
+function fadeState(){
+ if(global.Array!==gameFiles || global.Dictionary!==gameWords || root.children[0]!==card)return "wrong-owner";
+ return phase+"|"+card.opacity+"|"+card.mainImageBufferPitch+"|"+card.provinceImageBufferPitch+
+  "|"+card.getProvincePixel(25,23)+"|"+steps.join(",");
+}
+function fadeTick(){
+ if(phase!=1 && phase!=3)return;
+ card.opacity+=(phase==1?-64:64);
+ steps.add(card.opacity);
+ if(phase==1 && card.opacity<0){
+  fadeClock.enabled=false;card.visible=false;
+  savedChapter.add(card.opacity);savedChapter.add(card.mainImageBufferPitch);
+  savedChapter.add(card.provinceImageBufferPitch);savedChapter.add(card.getProvincePixel(25,23));
+  savedChapter.saveStruct(chapterSlot,"b");
+  card.hasImage=false;card.opacity=0;global.phase=2;Debug.message("chapter-bookmark");
+ }else if(phase==3 && card.opacity>255){
+  fadeClock.enabled=false;global.phase=4;Debug.message("chapter-restored");
+ }else if(steps.count>=10){fadeClock.enabled=false;throw new Exception("Fade cannot reach the next chapter");}
+}
+var fadeClock=new Timer(global,"fadeTick");fadeClock.interval=40;fadeClock.capacity=1;fadeClock.enabled=false;
+win.action=function(event){
+ if(event.type!="onClick")return;
+ if(!(event instanceof "Dictionary"))throw new global.Exception("No event dictionary");
+ if(event.target===global.win){global.clickOrder+="W";return;}
+ if(event.target===global.card){
+  global.clickOrder+="C";
+  if(global.phase==0){global.phase=1;global.fadeClock.enabled=true;global.Debug.message("chapter-leaving");}
+  else if(global.phase==4)global.Debug.message("chapter-choice:"+global.card.getProvincePixel(event.x+5,event.y+3));
+  return;
+ }
+ if(event.target!==global.root || global.phase!=2)return;
+ global.clickOrder+="R";
+ var data=global.Scripts.evalStorage(global.chapterSlot),l=global.card;
+ l.hasImage=true;l.setImageSize(83,53);l.setImagePos(-5,-3);l.face=dfOpaque;
+ l.fillRect(0,0,83,53,0xff3178ac);l.face=dfProvince;l.fillRect(22,20,7,7,data[3]);
+ if(l.mainImageBufferPitch!=data[1] || l.provinceImageBufferPitch!=data[2])throw new global.Exception("Wrong chapter image");
+ l.opacity=data[0];l.visible=true;global.phase=3;global.fadeClock.enabled=true;
+ global.Debug.message("chapter-returning:"+data.join(","));
+};
+`)
+      const canvas = page.locator('canvas')
+      const read = async () => {
+        const shot = readScreenshotPng(await canvas.screenshot())
+        const at = 4 * (Math.floor(shot.height * 30 / 80) * shot.width + Math.floor(shot.width * 40 / 160))
+        return [...shot.rgba.subarray(at, at + 4)]
+      }
+      try {
+        await expect.poll(read).toEqual([217, 119, 53, 255])
+        await evaluate(page, 'fadeState()', '0|255|-336|-96|11|')
+        await clickCanvas(page, 40, 30, 'chapter-leaving')
+        await expect(page.getByText('chapter-bookmark', { exact: true })).toBeVisible()
+        await evaluate(page, 'fadeState()', '2|0|0|0|0|191,127,63,-1')
+        await expect.poll(read).toEqual([23, 32, 42, 255])
+        await clickCanvas(page, 110, 55, 'chapter-returning:-1,-336,-96,11')
+        await expect(page.getByText('chapter-restored', { exact: true })).toBeVisible()
+        await evaluate(page, 'fadeState()', '4|319|-336|-96|11|191,127,63,-1,63,127,191,255,319')
+        await expect.poll(read).toEqual([49, 120, 172, 255])
+        await clickCanvas(page, 40, 30, 'chapter-choice:11')
+        await evaluate(page, 'clickOrder+"|"+int(Array===gameFiles && Dictionary===gameWords)', 'WCWRWC|1')
+        await evaluate(page, '(global.Array=oldArray,global.Dictionary=oldDictionary,0)', '0')
+        await info.attach('restored-chapter', { body: await canvas.screenshot(), contentType: 'image/png' })
+        await expect(page.locator('#logs .error')).toHaveCount(0)
+      } finally { await stop() }
+    })
+
     test(`${mode}: a province-only Layer receives real pointer hits and keeps its plane dimensions across Layer resize`, async ({
       page,
     }) => {
@@ -109,6 +183,7 @@ provinceLayer.setImagePos(-4,-2);provinceLayer.hasImage=false;
 var provinceOwner=provinceLayer.__id;
 provinceLayer.__id=root.__id;
 provinceLayer.setProvincePixel(24,12,5);provinceLayer.setProvincePixel(36,16,7);
+var ownerPitch=[provinceLayer.mainImageBufferPitch,provinceLayer.provinceImageBufferPitch].join(",");
 provinceLayer.__id=provinceOwner;
 provinceLayer.visible=true;provinceLayer.focusable=false;provinceLayer.hitType=htProvince;provinceLayer.hitThreshold=0;
 provinceLayer.onClick=function(x,y){recordPointer("province");};
@@ -131,6 +206,7 @@ function growProvinceLayer(){
           '0,5,0,80,40',
         )
         await evaluate(page, '[root.getProvincePixel(24,12),root.getProvincePixel(36,16)].join(",")', '0,0')
+        await evaluate(page, 'ownerPitch', '0,-48')
         // Negative image offsets map the Province point (24, 12) to local
         // (20, 10), hence Window point (40, 20).
         await clickCanvas(page, 40, 20, 'province-pointer-1:province')
@@ -140,6 +216,7 @@ function growProvinceLayer(){
         // (44, 10) remains inside the saved drawing clip but outside the
         // original 40 x 20 Province. Growing the Layer must not grow it.
         await evaluate(page, 'growProvinceLayer()', '0,7,0,1,60,30')
+        await evaluate(page, 'provinceLayer.provinceImageBufferPitch', '-48')
         await clickCanvas(page, 52, 24, 'province-pointer-4:province')
         await clickCanvas(page, 65, 20, 'province-pointer-5:root')
       } finally {

@@ -608,7 +608,10 @@ void resolveReply(Vm* vm, Reply& reply, tTJSVariant* result) {
         auto status = closure.FuncCall(0, reply.name.GetLen() ? reply.name.c_str() : nullptr, nullptr, reply.kind == 7 ? nullptr : result,
             args.size(), args.data(), reply.name.GetLen() ? closure.Object : nullptr);
         if(reply.kind == 7) { if(result) *result = static_cast<tjs_int>(status); }
-        else if(reply.kind != 9 && TJS_FAILED(status)) TJSThrowFrom_tjs_error(status, reply.name.GetLen() ? reply.name.c_str() : nullptr);
+        else if(TJS_FAILED(status)) {
+            if(reply.kind != 9) TJSThrowFrom_tjs_error(status, reply.name.GetLen() ? reply.name.c_str() : nullptr);
+            if(result) result->Clear();
+        }
     } else if(reply.kind == 3) {
         krkr::ExecutionFrame delegation(2);
         auto context = reply.context.Type() == tvtObject ? reply.context.AsObjectNoAddRef() : nullptr;
@@ -993,10 +996,10 @@ public:
 #include "rect.inc"
 
 // Inline [] and %[] in game code intentionally use the current global
-// Array and Dictionary. Native KAG packets instead use the VM factories,
-// including when the game has replaced either name during a callback.
-static tjs_error kagContainer(bool list, tjs_int count, tTJSVariant** args, tTJSVariant* result) {
-    if(count > 6 || (!list && (count & 1))) return TJS_E_BADPARAMCOUNT;
+// Array and Dictionary. Engine state and callbacks use the VM factories
+// and copy the original variants, including their bound receivers.
+static tjs_error builtinContainer(bool list, tjs_int limit, tjs_int count, tTJSVariant** args, tTJSVariant* result) {
+    if(count > limit || (!list && (count & 1))) return TJS_E_BADPARAMCOUNT;
     krkr::NativeOwner<iTJSDispatch2> value(list ? TJSCreateArrayObject() : TJSCreateDictionaryObject());
     constexpr auto flags = TJS_MEMBERENSURE | TJS_IGNOREPROP;
     for(tjs_int i = 0; i < count; i += list ? 1 : 2) {
@@ -1027,7 +1030,30 @@ public:
         if(count < 1) return TJS_E_BADPARAMCOUNT;
         ttstr name(*args[0]);
         if(name == u"KAG.packet" || name == u"KAG.items")
-            return kagContainer(name == u"KAG.items", count - 1, args + 1, result);
+            return builtinContainer(name == u"KAG.items", 6, count - 1, args + 1, result);
+        if(name == u"TVP.record" || name == u"TVP.array") {
+            // An initial Layer font has eight fields. The internal arrays
+            // start empty and are filled in registration or drawing order.
+            const bool list = name == u"TVP.array";
+            return builtinContainer(list, list ? 0 : 16, count - 1, args + 1, result);
+        }
+        if((name == u"Window.action" || name == u"Layer.action") && count == 3 &&
+            args[1]->Type() == tvtObject && args[1]->AsObjectNoAddRef() &&
+            args[2]->Type() == tvtObject && args[2]->AsObjectNoAddRef() && canReadImmediately(vm)) {
+            // TVP_ACTION_INVOKE_END calls the member once. Looking it up
+            // first with typeof can run a game getter twice. Keep the owner
+            // alive across re-entry and preserve exceptions from the call.
+            krkr::ExecutionFrame delegation(2);
+            tTJSVariant owner(*args[1]), answer;
+            const auto callback = owner.AsObjectClosureNoAddRef();
+            const auto status = callback.FuncCall(0, u"action", nullptr, result ? &answer : nullptr,
+                1, args + 2, callback.Object);
+            if(result) {
+                if(TJS_FAILED(status)) result->Clear();
+                else *result = answer;
+            }
+            return TJS_S_OK;
+        }
         if(name == u"Rect.class") {
             if(count != 1) return TJS_E_BADPARAMCOUNT;
             krkr::NativeOwner<RectClass> cls(new RectClass());

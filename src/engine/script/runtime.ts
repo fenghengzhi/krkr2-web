@@ -1,5 +1,5 @@
 import type { TvpMessage } from '../system/tvp-error.ts'
-import type { TjsMessage } from '../system/tjs-error.ts'
+import { TjsError, type TjsMessage } from '../system/tjs-error.ts'
 import type { TextOptions } from '../ports/graphics.ts'
 
 export interface ScriptObject {
@@ -106,6 +106,22 @@ export const scriptRecord = (entries: Record<string, ScriptValue>): ScriptRecord
   entries,
 })
 export const scriptList = (items: ScriptValue[]): ScriptList => ({ type: 'array', items })
+
+/** Older kernels forward these operations to the host. Keep object references
+ * as variants so a callback, its owner and shared macro values survive intact. */
+export function builtinContainer(scope: 'KAG' | 'TVP', list: boolean, args: ScriptValue[]): ScriptRecord | ScriptList {
+  const limit = scope === 'KAG' ? 6 : list ? 0 : 16
+  if (args.length > limit || (!list && args.length % 2)) throw new TjsError('TJSBadParamCount')
+  if (list) return scriptList(args)
+  const entries: Record<string, ScriptValue> = Object.create(null)
+  for (let i = 0; i < args.length; i += 2) {
+    const key = args[i]
+    if (typeof key !== 'string') throw new Error('Expected ' + scope + ' field name')
+    entries[key] = args[i + 1]
+  }
+  return scriptRecord(entries)
+}
+
 export type HostReply =
   | { kind: 'dump' }
   | { kind: 'value'; value: ScriptValue }

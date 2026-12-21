@@ -22,6 +22,7 @@ import { WindowSystemShortcuts } from './input/system-shortcuts.ts'
 import { ExecutionCancelled, ExecutionControl, SerialQueue } from './scheduler/control.ts'
 import {
   isScriptObject,
+  builtinContainer,
   scriptList,
   scriptRecord,
   type HostContext,
@@ -5102,6 +5103,8 @@ export class EngineSession {
       this.presentInputViews()
       return { kind: 'value', value: undefined }
     }
+    if (operation === 'TVP.record' || operation === 'TVP.array')
+      return { kind: 'value', value: builtinContainer('TVP', operation === 'TVP.array', args) }
     if (operation === 'KAG.create') {
       if (!isScriptObject(args[0]) || !isScriptObject(args[1])) throw new TjsError('TJSNativeClassCrash')
       return { kind: 'value', value: this.kag.create(args[0], args[1], this.runtime!) }
@@ -6077,9 +6080,10 @@ export class EngineSession {
       case 'Layer.childrenRevision':
         value = BigInt(this.layers.get(number(0)).childrenRevision)
         break
+      case 'Window.action':
       case 'Layer.action':
         if (!isScriptObject(args[0]) || !isScriptObject(args[1]))
-          throw new Error('Expected Layer action owner and event')
+          throw new Error('Expected an action owner and event')
         return {
           kind: 'invoke',
           callback: args[0],
@@ -6499,8 +6503,8 @@ export class EngineSession {
         break
       }
       case 'Layer.imagePos':
-        this.layers.imagePosition(number(0), clipInteger(1), clipInteger(2))
-        this.invalidateLayer(number(0))
+        if (this.layers.imagePosition(number(0), clipInteger(1), clipInteger(2)))
+          this.invalidateLayer(number(0))
         break
       case 'Layer.clip': {
         const bitmap = this.layers.bitmap(number(0))

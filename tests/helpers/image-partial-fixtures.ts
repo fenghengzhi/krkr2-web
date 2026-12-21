@@ -129,5 +129,27 @@ function partialPlaneState(){
     global.partialLayer.getProvincePixel(0,0),global.partialLayer.getProvincePixel(4,16),
     int(global.partialLayer.imageModified)].join(",");
 }
+function repairPartialPosition(horizontal){
+  var l=partialLayer;
+  l.setSize(5,17);l.setImageSize(19,24);l.setImagePos(-7,-4);
+  l.setClip(1,1,2,2);l.imageModified=false;
+  System.assignMessage("TVPInvalidImagePosition","bad-position");
+  var rows=[partialLoad("png-tail.png",0x112233)];
+  rows.add(l.mainImageBufferPitch);rows.add(l.provinceImageBufferPitch);
+  // An unchanged pair is a no-op. A changed pair must validate both
+  // coordinates before committing even one of them.
+  l.setImagePos(-7,-4);
+  try{l.setImagePos(0,-4);rows.add("miss");}catch(e){rows.add(e.message);}
+  rows.add(l.imageLeft);rows.add(l.imageTop);
+  if(horizontal)l.imageLeft=0;else l.imageTop=0;
+  rows.add(l.imageLeft);rows.add(l.imageTop);
+  if(horizontal)l.imageTop=0;else l.imageLeft=0;
+  rows.add(l.imageLeft);rows.add(l.imageTop);
+  rows.add(int(l.imageModified));rows.add(l.getProvincePixel(6,18));
+  l.update();return rows.join("|");
+}
 resetPartialImage();
 `
+
+export const repairedPosition = (horizontal: boolean) =>
+  'failed:partial-png:IEND: CRC error|-32|-32|bad-position|-7|-4|' + (horizontal ? '0|-4' : '-7|0') + '|0|0|0|92'

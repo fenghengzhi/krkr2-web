@@ -1377,11 +1377,13 @@ namespace TJS {
         tvclosure.Release();
 
         if(TJS_SUCCEEDED(er)) {
-            tvclosure = tmp.AsObjectClosure();
-            er = tvclosure.Object->FuncCall(
+            // tmp owns the getter's method and receiver through the call.
+            // Borrow them so a script exception also drops both references.
+            const auto method = tmp.AsObjectClosureNoAddRef();
+            if(!method.Object) return TJS_E_INVALIDTYPE;
+            er = method.Object->FuncCall(
                 flag, nullptr, nullptr, result, numparams, param,
-                TJS_SELECT_OBJTHIS(tvclosure, objthis));
-            tvclosure.Release();
+                TJS_SELECT_OBJTHIS(method, objthis));
         }
         return er;
     }

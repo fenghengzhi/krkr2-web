@@ -41,6 +41,31 @@ test('new Layers share the transparent default image until an actual write, with
   } finally { tree.clear() }
 })
 
+test('pitch queries keep large shared planes intact during a pending Province load', () => {
+  const tree = new LayerTree(), a = tree.create(0), b = tree.create(0)
+  try {
+    for (const [width, mainPitch, provincePitch] of [
+      [1023, -4096, -1024], [1024, -4096, -1024], [1025, -4112, -1040],
+      [4095, -16384, -4096], [4096, -16384, -4096],
+    ] as const) {
+      const bytes = width * 2
+      tree.image(a, { width, height: 2, data: new Uint8Array(bytes * 4) }, new Uint8Array(bytes))
+      tree.assignImages(b, a)
+      const pending = tree.beginProvinceImage(a)
+      const before = [state(tree, a), state(tree, b)]
+      for (const id of [a, b]) {
+        assert.equal(tree.property(id, 'mainImageBufferPitch'), mainPitch)
+        assert.equal(tree.property(id, 'provinceImageBufferPitch'), provincePitch)
+      }
+      assert.equal(main(tree, a), main(tree, b))
+      assert.equal(province(tree, a), province(tree, b))
+      assert.deepEqual([state(tree, a), state(tree, b)], before)
+      assert.equal(tree.finishProvinceImage(pending, new Uint8Array(bytes).fill(57)), true)
+      assert.equal(tree.getPixel(a, width - 1, 1, 'province'), 57)
+    }
+  } finally { tree.clear() }
+})
+
 test('shrinking both display dimensions separates assigned main and Province on writes in both directions', () => {
   const tree = new LayerTree(), source = tree.create(0), target = tree.create(0)
   try {

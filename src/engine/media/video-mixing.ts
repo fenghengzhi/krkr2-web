@@ -1,5 +1,6 @@
 import type { VideoMixingBitmap, VideoSettings } from '../ports/video.ts'
 import type { LayerState } from '../scene/layers.ts'
+import { blendOpacity } from '../graphics/blend.ts'
 import type { WindowView } from '../scene/window.ts'
 
 /** WindowForm applies Win32 MulDiv independently to each video rectangle edge. */
@@ -54,6 +55,6 @@ export function captureVideoMixingBitmap(
       right: normalize(left + bitmap.width, width),
       bottom: normalize(top + bitmap.height, height),
     },
-    opacity: Math.fround(layer.opacity / 255),
+    opacity: Math.fround(blendOpacity(layer.opacity) / 255),
   }
 }

@@ -2,6 +2,8 @@
 
 本项目的测试和可执行验证探测统一在 GitHub 托管 runner 上运行。本地只进行开发与代码检查，不运行 Node 测试、Playwright、专项探测或 `npm run check`，也不使用本机 self-hosted runner。
 
+第 340 批新增五项原版与 Web 共用的图层脚本，另测定时淡出、书签恢复、损坏 PNG 的两种偏移恢复顺序和嵌套动作抛错后的对象释放。待托管验证。[340 验证与历史结果](decisions/340-layer-fades-and-window-actions.md)
+
 第 339 批新增无声影片首个回调迟到、片头时钟重试和恢复过程取消的覆盖，分别核对 Wave 播放回复及脚本读到的计数。待托管验证。[339 验证与历史结果](decisions/339-paused-video-and-opening-clocks.md)
 
 第 338 批新增窗口失焦与光标替换、四页渐变、迟到的音乐选择和 13 句原版对照。原生切页用例记录鼠标点击次数。待托管验证。[338 验证与历史结果](decisions/338-stationary-cursors-and-smooth-choices.md)

@@ -132,7 +132,7 @@ export class SceneComposer {
       (!!frame && (includeTransitions || this.needsRawComposition(frame.source, false, visited))) ||
       layer.children.some((child) => {
         const item = this.layers.get(child)
-        return item.visible && item.opacity > 0 && this.needsRawComposition(child, includeTransitions, visited)
+        return item.visible && item.renderOpacity > 0 && this.needsRawComposition(child, includeTransitions, visited)
       })
     )
   }
@@ -180,14 +180,14 @@ export class SceneComposer {
     const gather = (parent: LayerState, left: number, top: number, clip: Rect) => {
       for (const childId of parent.children) {
         const child = this.layers.get(childId)
-        if (!child.visible || !child.opacity) continue
+        if (!child.visible || !child.renderOpacity) continue
         const x = left + child.left,
           y = top + child.top,
           area = intersect(clip, { x, y, width: child.width, height: child.height })
         if (!area.width || !area.height) continue
         if (
           binder(child) ||
-          (!child.bitmap && child.type !== 1 && child.opacity === 255 && !this.transition(childId))
+          (!child.bitmap && child.type !== 1 && child.renderOpacity === 255 && !this.transition(childId))
         )
           gather(child, x, y, area)
         else
@@ -224,7 +224,7 @@ export class SceneComposer {
         children.map((child) => [
           child.layer.id,
           child.layer.type,
-          child.layer.opacity,
+          child.layer.renderOpacity,
           child.left,
           child.top,
           child.clip,
@@ -234,10 +234,10 @@ export class SceneComposer {
       () => {
         const pixels = layerBase(layer, main?.pixels, fill)
         for (const child of children) {
-          const mode = compositionType(child.layer),
+          const mode = compositionType(child.layer), opacity = child.layer.renderOpacity,
             face = autoFace(type),
             hold = usesAlpha(type) && mode !== 1 && mode !== 2 && mode !== 12
-          if (mode === 1 && face === 1 && child.layer.opacity === 255) {
+          if (mode === 1 && face === 1 && opacity === 255) {
             copyRows(pixels, child.image.pixels, child.left, child.top, child.clip)
             continue
           }
@@ -245,12 +245,12 @@ export class SceneComposer {
             if (mode === 2 && face === 1) {
               blendAlphaRow(pixels.data, (y * pixels.width + child.clip.x) * 4, child.image.pixels.data,
                 ((y - child.top) * child.image.pixels.width + child.clip.x - child.left) * 4,
-                child.clip.x, child.clip.width, child.layer.opacity)
+                child.clip.x, child.clip.width, opacity)
               continue
             }
             if (mode === 12 && blendAdditiveRow(pixels.data, (y * pixels.width + child.clip.x) * 4,
               child.image.pixels.data, ((y - child.top) * child.image.pixels.width + child.clip.x - child.left) * 4,
-              child.clip.x, child.clip.width, child.layer.opacity, face, hold)) continue
+              child.clip.x, child.clip.width, opacity, face, hold)) continue
             for (let x = child.clip.x; x < child.clip.x + child.clip.width; x++)
               blendPixel(
                 pixels.data,
@@ -259,7 +259,7 @@ export class SceneComposer {
                 ((y - child.top) * child.image.pixels.width + x - child.left) * 4,
                 mode,
                 face,
-                child.layer.opacity,
+                opacity,
                 hold,
               )
           }
@@ -322,11 +322,11 @@ export class SceneComposer {
   private hasDirectTransferGroup(layer: LayerState): boolean {
     return layer.children.some((id) => {
       const child = this.layers.get(id)
-      if (!child.visible || !child.opacity) return false
+      if (!child.visible || !child.renderOpacity) return false
       // An uncached image-less parent can pass an exposed opaque child to
       // its own parent at full strength, even when the group itself is faded.
-      return (!layer.bitmap && layer.type === 1 && !layer.cached && layer.opacity < 255 &&
-        child.type === 1 && child.opacity === 255) || this.hasDirectTransferGroup(child)
+      return (!layer.bitmap && layer.type === 1 && !layer.cached && layer.renderOpacity < 255 &&
+        child.type === 1 && child.renderOpacity === 255) || this.hasDirectTransferGroup(child)
     })
   }
   private hasAdditiveLayer(id: number, seen = new Set<number>()): boolean {
@@ -336,7 +336,7 @@ export class SceneComposer {
     return layer.type === 12 || (!!transition && this.hasAdditiveLayer(transition.source, seen)) ||
       layer.children.some((id) => {
         const child = this.layers.get(id)
-        return child.visible && child.opacity > 0 && this.hasAdditiveLayer(id, seen)
+        return child.visible && child.renderOpacity > 0 && this.hasAdditiveLayer(id, seen)
       })
   }
   private compose(id: number, software = false, ancestors = new Set<number>()): Composed {
@@ -366,7 +366,7 @@ export class SceneComposer {
     const gather = (parent: LayerState, left: number, top: number, clip: Rect) => {
       for (const childId of parent.children) {
         const child = this.layers.get(childId)
-        if (!child.visible || !child.opacity) continue
+        if (!child.visible || !child.renderOpacity) continue
         const x = left + child.left,
           y = top + child.top,
           area = intersect(clip, { x, y, width: child.width, height: child.height })
@@ -398,7 +398,7 @@ export class SceneComposer {
         left,
         top,
         clip,
-        layer.opacity,
+        layer.renderOpacity,
         image.revision,
       ]),
     ])
@@ -410,7 +410,7 @@ export class SceneComposer {
           child.image.pixels,
           child.left,
           child.top,
-          child.layer.opacity / 255,
+          child.layer.renderOpacity / 255,
           child.clip,
         )
       return pixels
@@ -439,12 +439,12 @@ export class SceneComposer {
         layer.imageTop,
         layer.left,
         layer.top,
-        layer.opacity,
+        layer.renderOpacity,
         frame?.revision,
         layer.children
           .filter((id) => {
             const child = this.layers.get(id)
-            return child.visible && child.opacity > 0
+            return child.visible && child.renderOpacity > 0
           })
           .map((id) => signature(id, trail)),
       ]
@@ -462,7 +462,9 @@ export class SceneComposer {
     return !(
       !layer.children.some((id) => {
         const child = this.layers.get(id)
-        return child.visible && child.opacity > 0
+        // Native IsSeen controls BeforeCompletion, even when a negative
+        // fade step will contribute no pixels to the Web destination.
+        return child.visible && child.opacity !== 0
       }) &&
       layer.imageLeft === 0 &&
       layer.imageTop === 0 &&
@@ -498,7 +500,7 @@ export class SceneComposer {
   ): FrameLayer[] {
     const result: FrameLayer[] = []
     const visit = (layer: LayerState, x: number, y: number, clip: Rect) => {
-      if (!layer.visible || !layer.opacity) return
+      if (!layer.visible || !layer.renderOpacity) return
       const rect = {
           x: x + layer.left * zoom,
           y: y + layer.top * zoomY,
@@ -515,13 +517,13 @@ export class SceneComposer {
         group =
           software || this.needsRawComposition(layer.id, false) ||
           (transition && (transition.children || transition.kind !== 'scroll')) ||
-          (layer.opacity < 255 && layer.children.some((id) => this.layers.get(id).visible))
+          (layer.renderOpacity < 255 && layer.children.some((id) => this.layers.get(id).visible))
       if (group) {
         const image = this.compose(layer.id, software)
         result.push({
           ...rect,
           id: -layer.id,
-          opacity: layer.opacity / 255,
+          opacity: layer.renderOpacity / 255,
           pixels: image.pixels,
           revision: image.revision,
           clip: area,
@@ -538,7 +540,7 @@ export class SceneComposer {
         result.push({
           ...rect,
           id: transition ? -layer.id : layer.id,
-          opacity: layer.opacity / 255,
+          opacity: layer.renderOpacity / 255,
           ...image,
           clip: area,
           source: {

@@ -425,7 +425,13 @@ layer.setImageSize(6,4);layer.setImagePos(-1,-1);layer.setPos(17,19);
 layer.setClip(1,1,3,2);layer.imageModified=false;
 layer.assignImages(source);
 var assigned=[int(layer.hasImage),int(layer.imageModified),values(layer)].join("|");
-var geometry=[layer.left,layer.top,layer.width,layer.height,layer.imageLeft,layer.imageTop,clip(layer)].join(",");
+var geometry=[layer.left,layer.top,layer.width,layer.height,clip(layer)].join(",");
+System.assignMessage("TVPNotDrawableLayerType","no-main");
+var offsets=[];
+try{offsets.add(layer.imageLeft);}catch(e){offsets.add(e.message);}
+try{offsets.add(layer.imageTop);}catch(e){offsets.add(e.message);}
+try{layer.imageLeft=0;offsets.add("changed");}catch(e){offsets.add(e.message);}
+try{layer.imageTop=0;offsets.add("changed");}catch(e){offsets.add(e.message);}
 function selfAssign(){layer.imageModified=false;layer.assignImages(layer);}
 function clearFromMissing(){source.hasImage=false;layer.assignImages(source);}
 `,
@@ -433,7 +439,12 @@ function clearFromMissing(){source.hasImage=false;layer.assignImages(source);}
     try {
       const expected = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
       assert.equal(await f.session.evaluate('assigned'), `0|1|${expected.join(',')}`)
-      assert.equal(await f.session.evaluate('geometry'), '17,19,4,3,-1,-1,1,1,3,2')
+      assert.equal(await f.session.evaluate('geometry'), '17,19,4,3,1,1,3,2')
+      assert.equal(await f.session.evaluate('offsets.join(",")'), 'no-main,no-main,no-main,no-main')
+      // The offsets still translate Province hits internally while MainImage is absent.
+      const tree = (f.session as unknown as { layers: LayerTree }).layers
+      const assigned = tree.get(Number(await f.session.evaluate('layer.__id')))
+      assert.deepEqual([assigned.imageLeft, assigned.imageTop], [-1, -1])
       assert.deepEqual(await f.plane(), { width: 4, height: 3, data: expected })
       assert.equal(f.session.snapshot().bitmapBytes, 12, 'Both layers reference the same Province image')
       await f.session.evaluate('selfAssign()')

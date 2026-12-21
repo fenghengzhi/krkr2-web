@@ -1,6 +1,6 @@
 import { expect, test, type Locator } from '@playwright/test'
 import { evaluate } from '../helpers/browser-expression.ts'
-import { imagePartialFiles, imagePartialSource, partialColor, partialKey } from '../helpers/image-partial-fixtures.ts'
+import { imagePartialFiles, imagePartialSource, partialColor, partialKey, repairedPosition } from '../helpers/image-partial-fixtures.ts'
 import { launchWindowAttention } from '../helpers/web-window-attention.ts'
 
 async function pixels(canvas: Locator) {
@@ -71,6 +71,13 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
       await evaluate(page, '(resetPartialImage(),0)', '0')
       await evaluate(page, `partialLoad("png-tail.png",${partialKey})`, 'failed:partial-png:IEND: CRC error')
       await evaluate(page, 'partialGeometry()', partial)
+      for (const horizontal of [true, false]) {
+        await evaluate(page, '(resetPartialImage(),0)', '0')
+        await evaluate(page, `repairPartialPosition(${horizontal})`, repairedPosition(horizontal))
+        await evaluate(page, 'partialGeometry()', '0,0,5,17,5,17,0,0,1,1,2,2')
+        await expect.poll(() => pixels(canvas)).toEqual(displayed(17))
+        observations.push({ horizontal, frame: await pixels(canvas) })
+      }
     } catch (error) { failures.push(error) }
     try { await info.attach('partial-main-display', { contentType: 'application/json',
       body: JSON.stringify({ backend, binary, observations,

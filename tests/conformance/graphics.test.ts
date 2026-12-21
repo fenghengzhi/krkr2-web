@@ -48,6 +48,42 @@ test('additive-alpha child completion uses the same rows and assigns untouched s
   }
 })
 
+test('a signed fade keeps its script value while snapshots and both display paths bound the output', () => {
+  const tree = new LayerTree(), root = tree.create(0), card = tree.create(root), composer = new SceneComposer(tree)
+  const sky = [23, 32, 42, 255], page = [217, 119, 53, 255]
+  try {
+    for (const id of [root, card]) {
+      tree.resizeImage(id, 1, 1)
+      tree.set(id, 'type', 1)
+      tree.set(id, 'holdAlpha', 0)
+      tree.fill(id, { x: 0, y: 0, width: 1, height: 1 }, id === root ? 0xff17202a : 0xffd97735)
+      tree.set(id, 'visible', 1)
+    }
+    assert.throws(() => tree.set(root, 'opacity', 256), /opaque/)
+    assert.equal(tree.property(root, 'opacity'), 255)
+    for (const value of [319, 0, -1, 255, -2147483648, 0xffffffff, 0x100000100]) {
+      tree.set(card, 'opacity', value)
+      const signed = value | 0, expected = signed > 0 ? page : sky
+      assert.equal(tree.property(card, 'opacity'), signed)
+      assert.equal(composer.snapshotNeedsCompletion(root), signed !== 0)
+      assert.deepEqual([...composer.snapshot(root).data], expected)
+      const direct = composer.frame(1, 1)
+      assert.deepEqual(direct.map(layer => layer.opacity), signed > 0 ? [1, 1] : [1])
+      const software = composer.frame(1, 1, 0, 0, 1, undefined, 1, undefined, true)
+      assert.equal(software.length, 1)
+      assert.deepEqual([...software[0]!.pixels.data], expected)
+    }
+    const group = tree.create(root)
+    tree.set(group, 'type', 0)
+    tree.set(group, 'visible', 1)
+    tree.set(group, 'opacity', -1)
+    tree.reparent(card, group)
+    assert.deepEqual([...composer.snapshot(root).data], page)
+    tree.set(group, 'opacity', 0)
+    assert.deepEqual([...composer.snapshot(root).data], sky)
+  } finally { tree.clear() }
+})
+
 test('gamma adjustment respects channel ranges, clipping, transparency and additive light', () => {
   const bitmap = new Bitmap(3, 1, 0x80404040)
   bitmap.setPixel(1, 0, 0, 'mask')

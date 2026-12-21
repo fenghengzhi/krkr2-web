@@ -49,7 +49,8 @@ class Window {
       global.__host("Input.configureWindow",int(padMode===void || padMode==="dinput"),
         int(padDelay===void ? 500 : padDelay),int(padInterval===void ? 30 : padInterval));
     }
-    var state=%[objects:[],keys:[],menu:null,device:void,closing:false,canClose:false,userClosing:false];
+    var state=global.__host("TVP.record","objects",global.__host("TVP.array"),"keys",global.__host("TVP.array"),
+      "menu",null,"device",void,"closing",false,"canClose",false,"userClosing",false);
     state.id=global.__host("Window.create",this,global.__krkrWindowInvalidate,state);
     __windowId=state.id;
     global.__krkrWindowDevice(state,new global.Window.PassThroughDrawDevice());
@@ -57,7 +58,7 @@ class Window {
   function finalize() {}
   property __windowMenu {getter(){return global.__host("Window.state",this).menu;}}
   property __windowObjects {getter(){
-    var copy=[];copy.assign(global.__host("Window.state",this).objects);return copy;
+    var copy=global.__host("TVP.array");copy.assign(global.__host("Window.state",this).objects);return copy;
   }}
   function add(args*) {
     var state=global.__host(args.count?"Window.state":"Window.missingArguments",this);
@@ -85,7 +86,7 @@ class Window {
   function showModal() {
     // Keep the attempt alive on the TJS stack. If native release fails before
     // the modal continuation starts, only this attempt may be rolled back.
-    var id=global.__host("Window.state",this).id,request=[];
+    var id=global.__host("Window.state",this).id,request=global.__host("TVP.array");
     try { return global.__host("Window.showModal",id,request); }
     catch(error) {
       try { global.__host("Window.modalAbort",id,request); } catch(cleanupError) {}
@@ -109,7 +110,7 @@ class Window {
   }
   function bringToFront() { global.__host("Window.activate",global.__host("Window.state",this).id); }
   function beginMove() {
-    var id=global.__host("Window.state",this).id,request=[];
+    var id=global.__host("Window.state",this).id,request=global.__host("TVP.array");
     try {
       var result=global.__host("Window.beginMove",id,request);
       if(typeof result=="String")throw new global.Exception(result);
@@ -146,7 +147,7 @@ class Window {
   function hideMouseCursor() { global.__host("Window.set",global.__host("Window.state",this).id,"mouseCursorState",global.mcsTempHidden); }
   function onFileDrop(args*) {
     global.__host(args.count?"Window.state":"Window.missingArguments",this);
-    if(typeof this.action!="undefined")this.action(%[type:"onFileDrop",target:this,files:args[0]]);
+    return global.__host("Window.action",this,global.__host("TVP.record","type","onFileDrop","target",this,"files",args[0]));
   }
   function setMaskRegion(threshold=void) { global.__host("Window.setMaskRegion",global.__host("Window.state",this).id,threshold===void?1:int(threshold)); }
   function removeMaskRegion() { global.__host("Window.removeMaskRegion",global.__host("Window.state",this).id); }
@@ -183,15 +184,10 @@ class Window {
   ]
     .map(
       ([name, args]) =>
-        `function ${name}(${args}){global.__host("Window.state",this);if(typeof this.action!="undefined")this.action(%[type:"${name}",target:this${
-          args
-            ? ',' +
-              args
-                .split(',')
-                .map((arg) => arg + ':' + arg)
-                .join(',')
-            : ''
-        }]);}`,
+        `function ${name}(${args}){global.__host("Window.state",this);return global.__host("Window.action",this,
+          global.__host("TVP.record","type","${name}","target",this${
+            args ? args.split(',').map(arg => ',' + JSON.stringify(arg) + ',' + arg).join('') : ''
+          }));}`,
     )
     .join('\n')}
   property focusedLayer {
