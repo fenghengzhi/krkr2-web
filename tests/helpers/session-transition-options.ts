@@ -54,6 +54,39 @@ function transitionClockControl(){
  var active=transitionFailure(function(){global.transitionFore.beginTransition("crossfade",false,global.transitionBack,%[time:100]);});
  f.stopTransition();return bound+"|"+active;
 }
+// Only exercise destructive getters in the Web player. The original
+// Windows provider borrows raw pointers across these calls.
+var retiringSource,retiringDestination,retiringTrace="";
+class RetiringTransitionOptions {
+ var early;
+ function RetiringTransitionOptions(first){early=first;}
+ property selfupdate {getter(){return true;}}
+ property callback {getter(){
+  global.retiringTrace+="C";
+  if(early)invalidate global.retiringSource;
+  return global.transitionClock.read;
+ }}
+ property time {getter(){
+  global.retiringTrace+="T";
+  invalidate global.retiringDestination;
+  return 100;
+ }}
+}
+function transitionRetire(early){
+ var w=global.transitionWindow,r=global.transitionRoot;
+ var f=global.retiringDestination=new Layer(w,r),b=global.retiringSource=new Layer(w,r);
+ f.setSize(2,2);b.setSize(2,2);f.visible=true;b.visible=false;
+ global.retiringTrace="";
+ f.onTransitionCompleted=function(dest,src){global.retiringTrace+="!";};
+ var caught=false;
+ try{f.beginTransition("crossfade",true,b,new RetiringTransitionOptions(early));}
+ catch(e){caught=e.message.indexOf("shutting down")>=0;}
+ var state=[int(caught),int(isvalid f),int(isvalid b)];
+ if(isvalid f){f.stopTransition();invalidate f;}
+ if(isvalid b){b.stopTransition();invalidate b;}
+ global.retiringDestination=global.retiringSource=void;
+ state.add(global.retiringTrace);return state.join("|");
+}
 Debug.message("transition-options-ready");
 `
 
@@ -72,4 +105,6 @@ export const sessionTransitionChecks = [
   { call: 'transitionArguments()', expected: 'count:%s:%1:%%|layer|layer|callback-object|callback-object|null-options' },
   { call: 'transitionNested()', expected: 'active|active|1|2' },
   { call: 'transitionClockControl()', expected: '1|active' },
+  { call: 'transitionRetire(true)', expected: '1|1|0|C' },
+  { call: 'transitionRetire(false)', expected: '1|0|1|CT' },
 ]

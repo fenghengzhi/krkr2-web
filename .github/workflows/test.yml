@@ -1506,6 +1506,7 @@ jobs:
             tests/integration/system-graphics.test.ts \
             tests/integration/system-native-calls.test.ts tests/integration/system-launch.test.ts \
             tests/integration/transition-alpha.test.ts tests/integration/transition-clock.test.ts \
+            tests/integration/transition-options.test.ts tests/integration/layer-transition-lifetime.test.ts \
             tests/integration/window-application-stack.test.ts \
             tests/integration/layer-transfers.test.ts tests/integration/video-receiver.test.ts \
             tests/integration/video-arguments.test.ts | tee out/ci/game-text-units-jspi.tap

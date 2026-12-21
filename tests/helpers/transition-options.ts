@@ -23,6 +23,14 @@ export const transitionOptionCases = [
   { id: 'layer-size', expected: 'size:<3x2>:<4x3>|selfupdate,callback' },
   { id: 'active', expected: 'active|' },
   { id: 'mutual', expected: 'mutual|' },
+  { id: 'transition-receiver', expected: 'receiver,receiver,count,layer,layer,callback-object,callback-object|' },
+  { id: 'transition-name-property', expected: 'handler|' },
+  { id: 'transition-source-property', expected: 'layer|' },
+  { id: 'transition-options-property', expected: 'option:<time>|' },
+  { id: 'transition-children-property', expected: 'size:<3x2>:<4x3>|selfupdate,callback' },
+  { id: 'transition-children-void', expected: 'size:<3x2>:<4x3>|selfupdate,callback' },
+  { id: 'transition-clock-property', expected: 'active|selfupdate,callback,time' },
+  { id: 'transition-borrowed', expected: '1,1,1,0,1|time:bound,completed' },
   { id: 'recovery-crossfade', expected: 'ok|selfupdate,callback,time' },
 ] as const
 
@@ -48,6 +56,9 @@ System.assignMessage("TVPTransitionLayerSizeMismatch","size:<%1>:<%2>");
 System.assignMessage("TVPCurrentTransitionMustBeStopping","active");
 System.assignMessage("TVPTransitionMutualSource","mutual");
 System.assignMessage("TJSVariantConvertErrorToObject","callback-object");
+System.assignMessage("TJSBadParamCount","count");
+System.assignMessage("TJSNativeClassCrash","receiver");
+System.assignMessage("TVPSpecifyLayer","layer");
 var transitionWindow=new Window();transitionWindow.setInnerSize(6,4);
 var transitionRoot=new Layer(transitionWindow,null);
 transitionRoot.setImageSize(6,4);transitionRoot.setSize(6,4);
@@ -56,6 +67,14 @@ var transitionBack=new Layer(transitionWindow,transitionRoot);
 transitionWindow.visible=true;
 var transitionMode="",transitionTrace=[],transitionReads=0,transitionChoice="";
 var transitionClock=%[read:function(){return 0;}];
+property transitionUnexpected {
+ getter(){global.transitionTrace.add("read");throw new Exception("read");}
+ setter(value){global.transitionTrace.add("write");throw new Exception("write");}
+}
+property transitionBoundTime {getter(){
+ global.transitionTrace.add("time:"+this.label);
+ return this.duration;
+}}
 class TransitionOptions {
  property selfupdate {getter(){
   global.transitionTrace.add("selfupdate");
@@ -69,6 +88,7 @@ class TransitionOptions {
    "callback:"+global.transitionChoice:"callback");
   if(global.transitionMode=="callback-error")throw new Exception("getter:callback");
   if(global.transitionMode=="callback-type")return 7;
+  if(global.transitionMode=="transition-clock-property")return &global.transitionUnexpected;
   if(global.transitionMode=="callback-once"){
    if(global.transitionReads!=1)throw new Exception("callback-read-twice");
    return global.transitionClock.read;
@@ -112,6 +132,51 @@ class TransitionOptions {
   return 0;
  }}
 }
+function transitionNativeCall(id,f,b,options){
+ var wrong=%[],out=[];
+ if(id=="transition-receiver"){
+  try{(f.beginTransition incontextof wrong)();out.add("miss");}catch(e){out.add(e.message);}
+  try{(f.stopTransition incontextof wrong)();out.add("miss");}catch(e){out.add(e.message);}
+  try{f.beginTransition();out.add("miss");}catch(e){out.add(e.message);}
+  try{f.beginTransition("absent",false,void,7);out.add("miss");}catch(e){out.add(e.message);}
+  try{f.beginTransition("absent",false,wrong,7);out.add("miss");}catch(e){out.add(e.message);}
+  try{f.beginTransition("absent",false,7,options);out.add("miss");}catch(e){out.add(e.message);}
+  try{f.beginTransition("absent",false,b,7);out.add("miss");}catch(e){out.add(e.message);}
+  return out.join(",");
+ }
+ if(id=="transition-name-property"){
+  try{f.beginTransition(&global.transitionUnexpected,false,b,options);}
+  catch(e){return e.message.indexOf("handler:<")==0?"handler":e.message;}
+ }else if(id=="transition-source-property"){
+  f.beginTransition("crossfade",false,&global.transitionUnexpected,7);
+ }else if(id=="transition-options-property"){
+  f.beginTransition("crossfade",false,b,&global.transitionUnexpected);
+ }else if(id=="transition-children-property" || id=="transition-children-void"){
+  f.setSize(4,3);
+  if(id=="transition-children-void")f.beginTransition("crossfade",void,b,options);
+  else f.beginTransition("crossfade",&global.transitionUnexpected,b,options);
+ }else if(id=="transition-clock-property"){
+  // GetTransTick ignores the failed call to a non-callable Property.
+  // Neither getting the clock nor releasing it may invoke that property.
+  f.beginTransition("crossfade",true,b,options);
+  f.update();global.transitionWindow.update();
+  f.beginTransition("crossfade",true,b,options);
+ }else if(id=="transition-borrowed"){
+  var context=%[label:"bound",duration:1000000],settings=%[selfupdate:true,label:"wrong"];
+  &settings.time=(&global.transitionBoundTime) incontextof null;
+  var previous=f.onTransitionCompleted,slot=global.transitionRoot.children[0]===f?0:1;
+  f.onTransitionCompleted=function(dest,src){
+   if(dest===global.transitionFore && src===global.transitionBack)global.transitionTrace.add("completed");
+  };
+  var started=(b.beginTransition incontextof f)("scroll",&global.transitionUnexpected,
+   (b incontextof wrong),(settings incontextof context),&global.transitionUnexpected);
+  var stopped=(b.stopTransition incontextof f)(&global.transitionUnexpected);
+  f.stopTransition();f.onTransitionCompleted=previous;
+  return [int(started===void),int(stopped===void),int(global.transitionRoot.children[slot]===b),
+   int(f.visible),int(b.visible)].join(",");
+ }
+ return "miss";
+}
 function transitionOptionRun(id){
  // Always real, distinct, image-owning sibling layers. Reset only after both
  // previous transitions are stopped; no getter destroys or reenters a layer.
@@ -137,7 +202,10 @@ function transitionOptionRun(id){
  }
  if(id=="unknown-handler"||id=="active"||id=="mutual")handler="not-a-transition";
  var result="ok",options=new TransitionOptions();
- try{global.transitionFore.beginTransition(handler,children,global.transitionBack,options);}
+ try{
+  if(id.indexOf("transition-")==0)result=transitionNativeCall(id,global.transitionFore,global.transitionBack,options);
+  else global.transitionFore.beginTransition(handler,children,global.transitionBack,options);
+ }
  catch(e){result=e.message;}
  // Cleanup exceptions remain exceptions rather than being folded into an
  // expected beginTransition error. Stopping is synchronous in the original.

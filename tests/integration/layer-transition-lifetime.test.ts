@@ -1,6 +1,10 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { headless } from '../helpers/headless.ts'
+import { headless, loadHeadlessRuntime } from '../helpers/headless.ts'
+
+const variant = process.env.KRKR_TEXT_VARIANT ?? 'asyncify'
+if (variant !== 'asyncify' && variant !== 'jspi') throw new Error('Unexpected transition VM')
+const createRuntime = await loadHeadlessRuntime(variant)
 
 const definitions = String.raw`
 var trace="",tick=0,failCompletion=false,failFinalizer="",caught="";
@@ -33,7 +37,7 @@ async function fixture(binary: boolean, body: string) {
   const harness = await headless({
     'startup.tjs': '',
     'transition-lifetime.tjs': definitions + body,
-  })
+  }, { createRuntime })
   const { session } = harness
   try {
     await session.start()
@@ -59,7 +63,7 @@ async function fixture(binary: boolean, body: string) {
 }
 
 for (const binary of [false, true]) {
-  const mode = binary ? 'bytecode' : 'source'
+  const mode = variant + (binary ? '/bytecode' : '/source')
   test(`${mode}: transitions retain both unreferenced Layers and release the clock after completion parameters`, async () => {
     const { session, execute, stop } = await fixture(
       binary,

@@ -1275,6 +1275,8 @@ static tjs_error builtinContainer(bool list, tjs_int limit, tjs_int count, tTJSV
     return TJS_S_OK;
 }
 
+#include "layer-transitions.inc"
+
 class HostFunction final : public tTJSDispatch {
     Vm* vm;
     // TVPCreateRectObject has a separate factory. Game code can replace
@@ -1350,9 +1352,12 @@ public:
             if(result) result->Clear();
             return TJS_S_OK;
         }
-        if(name == u"Layer.drawingMethod" || name == u"Layer.transferMethod" || name == u"Layer.inputMethod") {
+        if(name == u"Layer.drawingMethod" || name == u"Layer.transferMethod" ||
+           name == u"Layer.inputMethod" || name == u"Layer.transitionMethod") {
             if(count != 2) return TJS_E_BADPARAMCOUNT;
             const ttstr key(*args[1]);
+            if(name == u"Layer.transitionMethod")
+                return makeLayerMethod<LayerTransitionMethod>(vm, key, result, layerTransitionMethods);
             if(name == u"Layer.inputMethod")
                 return makeLayerMethod<LayerInputMethod>(vm, key, result, layerInputMethods);
             return name == u"Layer.drawingMethod"
@@ -2860,6 +2865,7 @@ API int krkr_layer_pixels_version() { return 1; }
 API int krkr_layer_drawing_version() { return 1; }
 API int krkr_layer_transfers_version() { return 1; }
 API int krkr_layer_input_version() { return 1; }
+API int krkr_layer_transitions_version() { return 1; }
 API int krkr_native_debug_version() { return 1; }
 // No VM entry, release drain or CleanupErrors scope: this may be called by a
 // host logger while a script import is suspended, without consuming its errors.

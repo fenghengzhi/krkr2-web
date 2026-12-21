@@ -4,9 +4,11 @@ function __krkrTransitionState(state,mode,destination=void,source=void){
     // Native transitions hold canonical Layer owners, not a supplied bound context.
     state.destination=destination;state.source=source;return;
   }
-  if(mode==1)return state.callback;
+  // A callback getter can return a Property object. Pass the original
+  // closure to GetTransTick and release it without invoking its setter.
+  if(mode==1)return &state.callback;
   if(mode==4){
-    var clock=state.callback;
+    var clock=&state.callback;
     global.__host("Transition.tick",destination,global.__host("Transition.clockValue",clock));
     return;
   }
@@ -20,7 +22,7 @@ function __krkrTransitionState(state,mode,destination=void,source=void){
         dest.onTransitionCompleted(dest,src);
     }catch(error){
       src=void;dest=void;
-      state.callback=void;
+      &state.callback=void;
       throw error;
     }
     // Native event parameter storage dies before the retained tick closure.
@@ -28,7 +30,7 @@ function __krkrTransitionState(state,mode,destination=void,source=void){
   }else{
     state.destination=void;state.source=void;
   }
-  state.callback=void;
+  &state.callback=void;
 }
 __host("Transition.bind",__krkrTransitionState incontextof null);
 delete global.__krkrTransitionState;

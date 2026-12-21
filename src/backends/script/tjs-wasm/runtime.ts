@@ -258,6 +258,11 @@ export class TjsWasmRuntime implements ScriptRuntime {
     return typeof this.module._krkr_layer_input_version === 'function' &&
       this.call('krkr_layer_input_version') === 1
   }
+  get nativeLayerTransitions(): boolean {
+    this.assertAlive()
+    return typeof this.module._krkr_layer_transitions_version === 'function' &&
+      this.call('krkr_layer_transitions_version') === 1
+  }
   private assertAlive(allowDisposing = false): void {
     if (this.disposed || (this.disposing && !allowDisposing))
       throw new Error('TJS runtime is disposed')

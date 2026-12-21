@@ -65,8 +65,9 @@ const transferMethods = [
 ] as const
 
 export const layerClass = ({
-  nativeLayerPixels, nativeLayerDrawing, nativeLayerTransfers, nativeLayerInput,
-}: Pick<ScriptRuntime, 'nativeLayerPixels' | 'nativeLayerDrawing' | 'nativeLayerTransfers' | 'nativeLayerInput'> = {}): string => String.raw`
+  nativeLayerPixels, nativeLayerDrawing, nativeLayerTransfers, nativeLayerInput, nativeLayerTransitions,
+}: Pick<ScriptRuntime, 'nativeLayerPixels' | 'nativeLayerDrawing' | 'nativeLayerTransfers' |
+  'nativeLayerInput' | 'nativeLayerTransitions'> = {}): string => String.raw`
 function __krkrLayerInvalidate(owner,id,state) {
   try {
     __host("Layer.stopTransitions",id);
@@ -100,13 +101,15 @@ class Layer {
     var clock=global.__host("Transition.callback",token);
     if(clock!==void)global.__host("Transition.tick",token,global.__host("Transition.clockValue",clock));
   }
+  ${nativeLayerTransitions ? '' : String.raw`
   function beginTransition(args*){
     var destination=global.__host("Layer.identity",this);
     if(args.count<1)global.__host("Transition.missingArguments");
-    var name=string(args[0]), children=args.count<2 || args[1]===void ? true : !!args[1];
-    var source=args.count<3 || args[2]===void ? null : global.__host("Transition.closure",args[2]);
+    // Read the array slots without invoking a supplied property object.
+    var name=string(&args[0]), children=args.count<2 || (&args[1])===void ? true : !!(&args[1]);
+    var source=args.count<3 || (&args[2])===void ? null : global.__host("Transition.closure",&args[2]);
     var id=global.__host("Layer.transitionSource",source);
-    var options=args.count<4 || args[3]===void ? null : global.__host("Transition.closure",args[3]);
+    var options=args.count<4 || (&args[3])===void ? null : global.__host("Transition.closure",&args[3]);
     global.__host("Transition.check",destination,name,children,id);
     var selfupdate=global.__host("Transition.option",options,"selfupdate"), clock=global.__host("Transition.option",options,"callback");
     var geometry=global.__host("Transition.geometry",destination,name,children,id);
@@ -122,6 +125,7 @@ class Layer {
       global.__host("TVP.record","destination",this,"source",source,"callback",clock),geometry[0],geometry[1],geometry[2]);
   }
   function stopTransition(){global.__host("Transition.stop",global.__host("Layer.identity",this));}
+  `}
   ${nativeLayerInput ? '' : String.raw`
   function getLayerAt(args*) {
     var id=global.__host("Layer.identity",this);
@@ -358,6 +362,8 @@ class Layer {
     .map((name) => `property ${name} {getter(){return global.__host("Layer.get",global.__host("Layer.identity",this),"${name}");}}`)
     .join('\n')}
 }
+${nativeLayerTransitions ? ['beginTransition', 'stopTransition'].map(name =>
+  `Layer.${name}=global.__host("Layer.transitionMethod","${name}");`).join('\n') : ''}
 ${nativeLayerInput ? inputMethods.map(name =>
   `Layer.${name}=global.__host("Layer.inputMethod","${name}");`).join('\n') : ''}
 ${nativeLayerDrawing ? drawingMethods.map(name =>

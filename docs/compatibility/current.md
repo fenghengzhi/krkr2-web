@@ -1,5 +1,7 @@
 # 当前实现范围
 
+第 366 批让原生图层转场按原版顺序读取参数并保留时钟绑定。旧内核也改用原始参数。待托管验证。[366 兼容范围](../decisions/366-layer-transition-arguments-and-postcards.md)
+
 第 365 批将 30 个原版图层入口和 4 个触摸入口接入原生 TJS 方法，事件保留原始属性参数。旧内核继续使用脚本包装。待托管验证。[365 兼容范围](../decisions/365-layer-input-and-route-actions.md)
 
 第 364 批识别 FLAC 光盘音轨的扬声器掩码，区分缺省和显式零值。WAV 与 FLAC 可识别顶部声道，立体声输出仍限最多八路输入。待托管验证。[364 兼容范围](../decisions/364-flac-speakers-and-concert-bookmarks.md)
