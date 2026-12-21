@@ -11,24 +11,41 @@ export function observePageFocus(
   receive: (state: PageFocus, event?: Event) => void,
 ): void {
   let away = false, frozen = false, active = false
-  let pending: ReturnType<typeof setTimeout> | undefined
+  let pending: (() => void) | undefined
   const hidden = () => away || frozen || document.hidden || document.visibilityState === 'hidden'
   const cancel = () => {
-    if (pending !== undefined) clearTimeout(pending)
+    pending?.()
     pending = undefined
   }
   // A visible tab or embedded document can report its former focus state
-  // during event dispatch. Sample once after dispatch. Never request focus,
-  // or supersede a later blur, control change, freeze or teardown.
+  // through the task following event dispatch. Give the browser at most
+  // two visible frames to finish restoring the document. Never request
+  // focus or supersede a later blur, control change, freeze or teardown.
   const reconcile = (event: Event) => {
     const owner = event.type === 'focusin' ? event.target : undefined
-    pending = setTimeout(() => {
+    let frame: number | undefined, remaining = 2
+    const stop = () => {
+      clearTimeout(timer)
+      if (frame !== undefined) window.cancelAnimationFrame(frame)
+    }
+    const sample = () => {
+      if (pending !== stop) return
       pending = undefined
-      if (options.signal.aborted || active || hidden() || !document.hasFocus() ||
+      if (options.signal.aborted || active || hidden() ||
           (owner !== undefined && owner !== document.activeElement)) return
+      if (!document.hasFocus()) {
+        if (remaining > 0 && typeof window.requestAnimationFrame === 'function') {
+          remaining--
+          pending = stop
+          frame = window.requestAnimationFrame(sample)
+        }
+        return
+      }
       active = true
       receive({ hidden: false, active: true }, event)
-    }, 0)
+    }
+    pending = stop
+    const timer = setTimeout(sample, 0)
   }
   const observe = (event?: Event) => {
     if (options.signal.aborted) return

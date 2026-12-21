@@ -1,5 +1,5 @@
 import { AudioMixer } from '../../../engine/media/mixer.ts'
-import type { MixerRequest, AudioMessage } from '../../../protocol/audio.ts'
+import type { MixerRequest, AudioPacket } from '../../../protocol/audio.ts'
 declare const sampleRate: number
 declare const currentFrame: number
 declare class AudioWorkletProcessor {
@@ -38,7 +38,7 @@ class KrkrMixerProcessor extends AudioWorkletProcessor {
       }
     }
   }
-  private send(message: AudioMessage): void {
+  private send(message: AudioPacket): void {
     this.port.postMessage(message)
   }
   private readStreams(): void {
@@ -47,7 +47,19 @@ class KrkrMixerProcessor extends AudioWorkletProcessor {
   process(_inputs: Float32Array[][], outputs: Float32Array[][]): boolean {
     const [left, right] = outputs[0] ?? []
     if (!left || !right) return true
-    for (const event of this.mixer.render(left, right)) this.send({ type: 'event', event })
+    // Short SLI loops and coincident labels can produce many notifications
+    // before this one render returns. Never hold them for a future render,
+    // cross a fade/stop/error, or move them past a stream read or reply.
+    const events = this.mixer.render(left, right)
+    for (let start = 0; start < events.length;) {
+      const event = events[start]!
+      let end = start + 1
+      if (event.type === 'label')
+        while (end < events.length && end - start < 128 && events[end]!.type === 'label') end++
+      if (end === start + 1) this.send({ type: 'event', event })
+      else this.send({ type: 'labels', events: start === 0 && end === events.length ? events : events.slice(start, end) })
+      start = end
+    }
     this.nextOutputFrame = currentFrame + left.length
     this.readStreams()
     this.peak = Math.max(this.peak, this.mixer.peak)

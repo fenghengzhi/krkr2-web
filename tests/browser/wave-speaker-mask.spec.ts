@@ -124,6 +124,13 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
           expect(phrase.events.filter(({ message }) => message.type === 'event' && message.event.type === 'label')
             .length).toBeGreaterThanOrEqual(512)
           expect(journal.transfers.some(row => row.start >= start && row.end <= end)).toBe(true)
+          expect(journal.transfers.some(row => row.end > start && row.start < end && row.messages < 256)).toBe(true)
+          const transport = await journal.inspect()
+          expect(transport.peak).toBeLessThanOrEqual(4096)
+          // This loop may only yield singletons on small output quanta.
+          // The coincident-label game checks exact packet sizes separately.
+          expect(transport.largestPacket).toBeLessThanOrEqual(128)
+          observations.push({ stage: 'center-labels', transport })
           await evaluate(page, 'maskLabels>0 && maskMusic.samplePosition>=8184 && maskMusic.samplePosition<8200', '1')
         }
       }

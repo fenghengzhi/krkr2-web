@@ -133,8 +133,9 @@ test('host shutdown rejects a late native decode without posting to its closed w
   expect(result.commands.filter((command) => command.op === 'load')).toEqual([])
 })
 
-test('trusted focus inside a returning frame restores Wave and application activation exactly once', async ({ page }) => {
-  const result = await exercise(page, 'recover-frame-focus')
+for (const late of [false, true]) test('trusted focus inside a returning frame restores Wave and application activation exactly once' +
+  (late ? ' when document focus settles after the next task' : ''), async ({ page }) => {
+  const result = await exercise(page, late ? 'recover-late-frame-focus' : 'recover-frame-focus')
   expect(result.replies.deactivate?.status).toBe('fulfilled')
   expect(result.activation).toEqual([true, false, true])
   expect(result.focusLevels).toEqual([

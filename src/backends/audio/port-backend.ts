@@ -9,7 +9,7 @@ import type {
 } from '../../engine/ports/audio.ts'
 import { selectPlaybackLoops } from '../../engine/ports/audio.ts'
 import { waveNarrowS32 } from '../../engine/media/wave-output.ts'
-import type { AudioMessage, AudioRequest } from '../../protocol/audio.ts'
+import type { AudioPacket, AudioRequest } from '../../protocol/audio.ts'
 import { decodePortableAudio } from './decode.ts'
 import { VoiceOperations } from './voice-operations.ts'
 import { PcmStreamPool, type PcmSourceFactory, type PreparedPcmStream } from './stream-pool.ts'
@@ -45,7 +45,7 @@ export class PortAudioBackend implements AudioBackend {
     sourceFactory?: PcmSourceFactory,
   ) {
     this.streams = new PcmStreamPool(sourceFactory)
-    port.onmessage = (event: MessageEvent<AudioMessage>) => {
+    port.onmessage = (event: MessageEvent<AudioPacket>) => {
       const message = event.data
       if (message.type === 'streamRead') {
         if (!this.closed) void this.seeks.track(message.request, this.fillStream(message.request)).catch((error: unknown) => {
@@ -55,6 +55,17 @@ export class PortAudioBackend implements AudioBackend {
         })
       } else if (message.type === 'event' && !this.closed) {
         for (const listener of this.listeners) listener(message.event)
+      } else if (message.type === 'labels' && !this.closed) {
+        // Admit each callback separately and in mixer order. A listener may
+        // unsubscribe, close the transport or throw during this packet.
+        let failures: unknown[] | undefined
+        for (const label of message.events) {
+          if (this.closed) break
+          try { for (const listener of this.listeners) listener(label) }
+          catch (error) { (failures ??= []).push(error) }
+        }
+        if (failures?.length === 1) throw failures[0]
+        if (failures) throw new AggregateError(failures, 'Audio label listeners failed')
       } else if (message.type === 'reply') {
         const job = this.pending.get(message.serial)
         if (!job) return

@@ -16,6 +16,7 @@ import { VoiceOperations } from '../voice-operations.ts'
 import { videoAudioGains } from '../../../engine/media/video-audio.ts'
 import type {
   AudioMessage,
+  AudioPacket,
   AudioRequest,
   AudioState,
   MixerRequest,
@@ -316,7 +317,7 @@ export class WebAudioHost {
       this.node = node
       node.connect(this.output())
       node.onprocessorerror = () => this.fail(new Error('AudioWorklet processor failed'))
-      node.port.onmessage = (event: MessageEvent<AudioMessage>) => {
+      node.port.onmessage = (event: MessageEvent<AudioPacket>) => {
         const message = event.data
         if (message.type === 'reply') {
           const job = this.pending.get(message.serial)
@@ -324,7 +325,7 @@ export class WebAudioHost {
           this.pending.delete(message.serial)
           if (message.error) job.reject(new Error(message.error))
           else job.resolve(message.result ?? { events: [] })
-        } else if (message.type === 'event' || message.type === 'streamRead') this.port.postMessage(message)
+        } else if (message.type === 'event' || message.type === 'labels' || message.type === 'streamRead') this.port.postMessage(message)
         else {
           this.state.frames = message.frames
           this.workletPeak = message.peak

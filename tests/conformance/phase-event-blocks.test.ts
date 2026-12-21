@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { PhaseEventBlocks } from '../helpers/phase-event-blocks.ts'
-import type { CapturedPhaseAudio } from '../helpers/phase-capture-page.ts'
+import { installEventWriter, PhaseEventBlocks } from '../helpers/phase-event-blocks.ts'
+import type { CapturedPhaseAudio, PhaseWindow } from '../helpers/phase-capture-page.ts'
+import { defaultSoundSettings, type SoundSnapshot } from '../../src/engine/ports/audio.ts'
 
 function rows(start: number, count: number): CapturedPhaseAudio['events'] {
   return Array.from({ length: count }, (_, i) => ({
@@ -55,4 +56,58 @@ test('no recording can hide an omitted, repeated, out-of-order or overlapping ev
   assert.deepEqual(journal.complete(capture(0, 250, 300, 256)).events, rows(250, 50))
   assert.throws(() => journal.accept(256, rows(256, 256)), /Invalid/)
   assert.throws(() => journal.complete(capture(0, 250, 300, 256)), /unordered/)
+})
+
+test('dense label transfers retain coincident times, epochs, flags and independent snapshots', async () => {
+  const journal = new PhaseEventBlocks()
+  const root = globalThis as PhaseWindow & { __phaseWriteBlock?: typeof journal.receive }
+  const oldWrite = root.__phaseWriteEvents, oldBlock = root.__phaseWriteBlock
+  const make = (index: number): CapturedPhaseAudio['events'][number] => {
+    if (index % 128 === 127) return { contextTime: 3, message: { type: 'reply', serial: -1 } }
+    const snapshot: SoundSnapshot = {
+      ...defaultSoundSettings(), id: 2, epoch: index < 256 ? 5 : 6, status: 'play',
+      sampleRate: 8000, sampleCount: 32000, bits: 16, channels: 4, position: 8192,
+      flags: Array(16).fill(0), fading: false,
+    }
+    if (index % 256 === 1) snapshot.flags[0] = 1
+    if (index % 256 === 2) snapshot.pan = -0
+    if (index % 256 === 3) snapshot.waveConversion = undefined
+    return { contextTime: Math.floor(index / 2) / 250, message: {
+      type: 'event', event: { type: 'label', id: snapshot.id, epoch: snapshot.epoch, label: '歌\0phrase', snapshot },
+    } }
+  }
+  try {
+    root.__phaseWriteBlock = journal.receive.bind(journal)
+    installEventWriter()
+    const original = Array.from({ length: 5120 }, (_, index) => make(index))
+    for (let i = 0; i < original.length; i += 256) await root.__phaseWriteEvents!(i, original.slice(i, i + 256))
+    assert.equal(journal.transfers.length, 20)
+    assert(journal.transfers.every(row => row.messages === 6))
+    const result = journal.complete(capture(0, 257, 5120, 5120))
+    assert.deepEqual(result.gapEvents, original.slice(0, 257))
+    assert.deepEqual(result.events, original.slice(257))
+    const a = result.events[4]!.message, b = result.events[5]!.message
+    assert(a.type === 'event' && a.event.type === 'label' && b.type === 'event' && b.event.type === 'label')
+    assert.notEqual(a.event.snapshot.flags, b.event.snapshot.flags)
+  } finally {
+    if (oldWrite) root.__phaseWriteEvents = oldWrite
+    else delete root.__phaseWriteEvents
+    if (oldBlock) root.__phaseWriteBlock = oldBlock
+    else delete root.__phaseWriteBlock
+  }
+})
+
+test('reject missing message definitions, invented repetitions and invalid timestamps before accepting a block', () => {
+  const journal = new PhaseEventBlocks(), messages = rows(0, 256).map(row => row.message)
+  const pairs = messages.flatMap((_, index) => [index / 500, index])
+  assert.throws(() => journal.receive(0, '[]', messages), /block/)
+  assert.throws(() => journal.receive(0, JSON.stringify(pairs), messages.slice(1)), /index/)
+  for (const [offset, value] of [[0, -1], [1, 1], [3, .5], [511, 0]] as const) {
+    const bad = pairs.slice()
+    bad[offset] = value
+    assert.throws(() => journal.receive(0, JSON.stringify(bad), messages), /Invalid|Unexpected/)
+  }
+  assert.equal(journal.transfers.length, 0)
+  journal.receive(0, JSON.stringify(pairs), messages)
+  assert.deepEqual(journal.complete(capture(0, 0, 256, 256)).events, rows(0, 256))
 })

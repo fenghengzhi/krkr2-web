@@ -24,6 +24,7 @@ export type WebAudioLifetimeCase =
   | 'window-focus-order'
   | 'restore-focus-and-pause'
   | 'recover-frame-focus'
+  | 'recover-late-frame-focus'
 
 function deferred<T>() {
   let resolve!: (value: T) => void
@@ -253,7 +254,7 @@ export async function exerciseWebAudioLifetime(name: WebAudioLifetimeCase) {
       resumes[5]!.reject(new Error('late rejection'))
       await Promise.resolve()
       check(states.length === count && !device.onstatechange, 'Closed device published a late callback')
-    } else if (name === 'recover-frame-focus') {
+    } else if (name === 'recover-frame-focus' || name === 'recover-late-frame-focus') {
       const focused = Object.getOwnPropertyDescriptor(document, 'hasFocus'),
         first = document.createElement('input'), second = document.createElement('input')
       let hasFocus = true, application: PageApplicationMonitor | undefined
@@ -268,15 +269,21 @@ export async function exerciseWebAudioLifetime(name: WebAudioLifetimeCase) {
         hasFocus = false
         window.dispatchEvent(new Event('blur'))
         second.focus()
+        if (name === 'recover-late-frame-focus') await new Promise(resolve => setTimeout(resolve, 0))
         hasFocus = true
         second.dispatchEvent(new FocusEvent('focusin', { bubbles: true }))
         if (activation.at(-1) !== false || focusLevels.at(-1)?.muted !== true)
           throw new Error('Inactive or synthetic control focus reactivated the application')
-        // Native control focus after the getter settled, without another
-        // window event. Later internal control switches must be silent.
-        first.focus()
+        // Either receive another control event or let the same owner
+        // survive until a frame where the getter finally reports focus.
+        if (name === 'recover-frame-focus') first.focus()
+        else {
+          await new Promise(resolve => requestAnimationFrame(resolve))
+          if (document.activeElement !== second) throw new Error('Recovery moved keyboard focus')
+        }
         if (activation.at(-1) !== true || focusLevels.at(-1)?.muted !== false)
           throw new Error('Returning document focus did not restore the application and Wave')
+        first.focus()
         second.focus()
         second.blur()
         window.dispatchEvent(new Event('focus'))

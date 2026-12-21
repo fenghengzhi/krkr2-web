@@ -151,14 +151,30 @@ async function changeTab(background: boolean, eventIndex: number, commandIndex: 
     await waitFor('notes tab close', () => !!notes?.closed)
     notes = null
   }
-  await waitFor('trusted tab transition and mixer acknowledgement', () => {
-    const command = root.__focusCommands!.at(-1), events = root.__focusEvents!.slice(eventIndex)
-    return document.hidden === background && document.hasFocus() !== background &&
-      events.some(event => event.trusted && event.type === 'visibilitychange' && event.hidden === background) &&
-      events.some(event => event.trusted && event.type === (background ? 'blur' : 'focus')) &&
-      root.__focusCommands!.length > commandIndex &&
-      !!command && command.muted === background && command.volume === 25000 && command.acknowledged
-  })
+  const transition = () => {
+    const events = root.__focusEvents!.slice(eventIndex), commands = root.__focusCommands!.slice(commandIndex)
+    const last = commands.at(-1)
+    return {
+      visibility: document.hidden === background, focus: document.hasFocus() !== background,
+      visibilityEvent: events.some(event => event.trusted && event.type === 'visibilitychange' && event.hidden === background),
+      windowEvent: events.some(event => event.trusted && event.type === (background ? 'blur' : 'focus')),
+      level: !!last && last.muted === background && last.volume === 25000,
+      acknowledged: !!last?.acknowledged,
+    }
+  }
+  try {
+    await waitFor('trusted tab transition and mixer acknowledgement', () => Object.values(transition()).every(Boolean))
+  } catch (error) {
+    // The check-run annotation remains readable even if the full capture
+    // artifact is unavailable. Keep the original six requirements together.
+    throw new Error(String(error) + ' ' + JSON.stringify({
+      stage: stages.at(-1), background, transition: transition(), hidden: document.hidden,
+      focused: document.hasFocus(), active: document.activeElement?.tagName,
+      notes: notes && !notes.closed ? { hidden: notes.document.hidden, focused: notes.document.hasFocus() } : undefined,
+      events: root.__focusEvents!.slice(eventIndex).map(event => [event.type, event.trusted, event.hidden, event.focused]).slice(-8),
+      commands: root.__focusCommands!.slice(commandIndex).slice(-4), dropped: root.__focusDropped,
+    }), { cause: error })
+  }
   transitions += background ? 'D' : 'A'
   await marker('focus-app:' + transitions)
 }

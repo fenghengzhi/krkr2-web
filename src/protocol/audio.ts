@@ -16,6 +16,9 @@ export type AudioMessage =
   | { type: 'event'; event: AudioEvent }
   | { type: 'stats'; frames: number; peak: number; maxPeak: number;
       streamVoices?: number; streamBytes?: number; streamPending?: number; streamReservedBytes?: number }
+/** Adjacent label callbacks rendered in one output quantum share a port
+ * message. Each still owns its position, epoch, flags and full snapshot. */
+export type AudioPacket = AudioMessage | { type: 'labels'; events: AudioEvent[] }
 export interface AudioState {
   state: 'suspended' | 'running' | 'closed' | 'unavailable'
   muted: boolean

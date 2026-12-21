@@ -1,4 +1,4 @@
-import type { AudioMessage } from '../../src/protocol/audio.ts'
+import type { AudioMessage, AudioPacket } from '../../src/protocol/audio.ts'
 import type { AudioResult, MixerCommand, SoundSnapshot } from '../../src/engine/ports/audio.ts'
 
 // These functions run in the release page. Each also has to stand alone
@@ -66,7 +66,10 @@ interface PhaseCaptureState {
   eventCursor: number
   eventTransfer?: { queued: number; peak: number; delivery: Promise<void>; error?: string }
   pending?: Promise<CapturedPhaseAudio>
-  observer?: (event: MessageEvent<AudioMessage>) => void
+  labelPackets: number
+  packedLabels: number
+  largestPacket: number
+  observer?: (event: MessageEvent<AudioPacket>) => void
   send(command: MixerCommand): Promise<AudioResult>
 }
 export type PhaseWindow = typeof globalThis & {
@@ -122,14 +125,19 @@ export function observeMixerInPage() {
         const root = globalThis as PhaseWindow
         root.__phaseNativeMixer = this
         const voices = (root.__phaseObservedVoices = new Map())
-        this.port.addEventListener('message', (event: MessageEvent<AudioMessage>) => {
-          const message = event.data,
-            snapshot =
-              message.type === 'reply'
-                ? message.result?.snapshot
-                : message.type === 'event' && message.event.type !== 'error'
-                  ? message.event.snapshot
-                  : undefined
+        this.port.addEventListener('message', (event: MessageEvent<AudioPacket>) => {
+          const message = event.data
+          if (message.type === 'labels') {
+            for (const label of message.events)
+              if (label.type !== 'error') voices.set(label.id, label.snapshot)
+            return
+          }
+          const snapshot =
+            message.type === 'reply'
+              ? message.result?.snapshot
+              : message.type === 'event' && message.event.type !== 'error'
+                ? message.event.snapshot
+                : undefined
           if (snapshot) voices.set(snapshot.id, snapshot)
         })
       }
@@ -178,10 +186,13 @@ export async function openCaptureInPage({ releaseUrl, captureModule }: { release
     events: [],
     eventBase: 0,
     eventCursor: 0,
+    labelPackets: 0,
+    packedLabels: 0,
+    largestPacket: 0,
     send(command) {
       return new Promise((resolve, reject) => {
         const serial = --state.serial,
-          handler = (event: MessageEvent<AudioMessage>) => {
+          handler = (event: MessageEvent<AudioPacket>) => {
             const packet = event.data
             if (packet.type !== 'reply' || packet.serial !== serial) return
             clearTimeout(timeout)
@@ -200,14 +211,17 @@ export async function openCaptureInPage({ releaseUrl, captureModule }: { release
   }
   const writeEvents = root.__phaseWriteEvents
   if (writeEvents) state.eventTransfer = { queued: 0, peak: 0, delivery: Promise.resolve() }
-  state.observer = (event: MessageEvent<AudioMessage>) => {
+  const record = (contextTime: number, message: AudioMessage) => {
     const stream = state.eventTransfer
     const buffered = state.events.length + (stream?.queued ?? 0)
     if (buffered >= 4096) {
-      if (stream) stream.error ??= 'Actual worklet event budget exceeded'
-      throw new Error('Actual worklet event budget exceeded')
+      const error = 'Actual worklet event budget exceeded ' + JSON.stringify({ queued: stream?.queued,
+        suffix: state.events.length, base: state.eventBase, barrier: state.eventCursor,
+        packed: state.packedLabels, packets: state.labelPackets, type: message.type })
+      if (stream) stream.error ??= error
+      throw new Error(error)
     }
-    state.events.push({ contextTime: context.currentTime, message: event.data })
+    state.events.push({ contextTime, message })
     if (stream) stream.peak = Math.max(stream.peak, buffered + 1)
     if (stream && writeEvents && !stream.error && state.events.length >= 256) {
       const offset = state.eventBase, chunk = state.events.splice(0, 256)
@@ -218,6 +232,18 @@ export async function openCaptureInPage({ releaseUrl, captureModule }: { release
         catch (error) { stream.error ??= String(error) }
         finally { stream.queued -= chunk.length }
       })
+    }
+  }
+  state.observer = ({ data }: MessageEvent<AudioPacket>) => {
+    const time = context.currentTime
+    if (data.type !== 'labels') return record(time, data)
+    if (data.events.length < 2 || data.events.length > 128) throw new Error('Invalid worklet label packet')
+    state.labelPackets++
+    state.packedLabels += data.events.length
+    state.largestPacket = Math.max(state.largestPacket, data.events.length)
+    for (const event of data.events) {
+      if (event.type !== 'label') throw new Error('Non-label in worklet label packet')
+      record(time, { type: 'event', event })
     }
   }
   mixer.port.addEventListener('message', state.observer)

@@ -7,13 +7,22 @@ import type { ApplicationActivation } from '../../src/engine/ports/application.t
 function fixture(focused = true) {
   const oldWindow = Object.getOwnPropertyDescriptor(globalThis, 'window'),
     oldDocument = Object.getOwnPropertyDescriptor(globalThis, 'document'),
-    window = new EventTarget(), document = Object.assign(new EventTarget(), {
+    frames = new Map<number, FrameRequestCallback>(),
+    window = Object.assign(new EventTarget(), {
+      requestAnimationFrame(callback: FrameRequestCallback) { frames.set(++serial, callback); return serial },
+      cancelAnimationFrame(id: number) { frames.delete(id) },
+    }), document = Object.assign(new EventTarget(), {
       visibilityState: 'visible', hasFocus: () => focused, activeElement: {},
     }), values: ApplicationActivation[] = []
+  let serial = 0
   Object.defineProperty(globalThis, 'window', { configurable: true, value: window })
   Object.defineProperty(globalThis, 'document', { configurable: true, value: document })
   const monitor = new PageApplicationMonitor((value) => values.push(value))
-  return { window, document, values, monitor, focused(value: boolean) { focused = value }, close() {
+  return { window, document, values, monitor, frames, frame() {
+    const callbacks = [...frames.values()]
+    frames.clear()
+    for (const notify of callbacks) notify(0)
+  }, focused(value: boolean) { focused = value }, close() {
     monitor.close()
     if (oldWindow) Object.defineProperty(globalThis, 'window', oldWindow); else Reflect.deleteProperty(globalThis, 'window')
     if (oldDocument) Object.defineProperty(globalThis, 'document', oldDocument); else Reflect.deleteProperty(globalThis, 'document')
@@ -49,6 +58,53 @@ for (const type of ['focusin', 'visibilitychange', 'pageshow', 'resume']) {
     } finally { f.close() }
   })
 }
+
+test('trusted returns can finish after the next task without polling an unfocused tab indefinitely', async () => {
+  for (const type of ['visibilitychange', 'focusin', 'resume', 'pageshow']) for (const delay of [1, 2, 3]) {
+    const f = fixture(false)
+    try {
+      if (type === 'pageshow') getEventListeners(f.window, type)[0]({ type, isTrusted: true, target: f.window })
+      else notifyDocument(f, type)
+      await turn()
+      assert.equal(f.frames.size, 1)
+      for (let i = 1; i < delay; i++) f.frame()
+      assert.deepEqual(f.values, [{ sequence: 1, active: false }])
+      f.focused(true)
+      f.frame()
+      assert.equal(f.frames.size, 0)
+      assert.deepEqual(f.values.map(row => row.active), delay > 2 ? [false] : [false, true])
+      f.window.dispatchEvent(new Event('focus'))
+      assert.deepEqual(f.values, [{ sequence: 1, active: false }, { sequence: 2, active: true }])
+    } finally { f.close() }
+  }
+})
+
+test('a stale restoration frame cannot publish after a later owner, lifecycle change or shutdown', async () => {
+  for (const action of ['blur', 'pagehide', 'freeze', 'hidden', 'owner', 'close', 'replacement']) {
+    const f = fixture(false)
+    try {
+      notifyDocument(f, 'focusin')
+      await turn()
+      const late = [...f.frames.values()][0]!
+      assert.equal(typeof late, 'function')
+      if (action === 'blur' || action === 'pagehide') f.window.dispatchEvent(new Event(action))
+      if (action === 'freeze') f.document.dispatchEvent(new Event('freeze'))
+      if (action === 'hidden') f.document.visibilityState = 'hidden'
+      if (action === 'owner') f.document.activeElement = {}
+      if (action === 'close') f.monitor.close()
+      if (action === 'replacement') notifyDocument(f, 'visibilitychange')
+      f.focused(true)
+      f.frame()
+      late(1)
+      assert.deepEqual(f.values, [{ sequence: 1, active: false }], action)
+      assert.equal(f.frames.size, 0)
+      if (action === 'replacement') {
+        await turn()
+        assert.equal(f.values.at(-1)?.active, true)
+      }
+    } finally { f.close(); assert.equal(f.frames.size, 0) }
+  }
+})
 
 test('pending focus recovery cannot outlive the focus owner, a later blur, page freeze or close', async () => {
   for (const action of ['blur', 'pagehide', 'freeze', 'hidden', 'owner', 'close', 'unfocused']) {

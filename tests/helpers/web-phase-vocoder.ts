@@ -1,7 +1,7 @@
 import { expect, type Frame, type Page, type TestInfo } from '@playwright/test'
 import { readFile } from 'node:fs/promises'
 import { createHash } from 'node:crypto'
-import { PhaseEventBlocks } from './phase-event-blocks.ts'
+import { installEventWriter, PhaseEventBlocks } from './phase-event-blocks.ts'
 import type { AudioResult, MixerCommand } from '../../src/engine/ports/audio.ts'
 import { observeMixerInPage, openCaptureInPage, captureModule, confirmVoiceClosedInPage, readPositionInPage,
   beginCaptureInPage, endCaptureInPage, closeCaptureInPage, type PhaseWindow, type CapturedPhaseAudio } from './phase-capture-page.ts'
@@ -58,22 +58,26 @@ export async function observeNativePhaseMixer(page: Page) {
   await page.addInitScript(observeMixerInPage)
 }
 
+export async function inspectPhaseTransport(page: Page) {
+  return page.evaluate(() => {
+    const state = (globalThis as PhaseWindow).__phaseCapture
+    const stream = state?.eventTransfer
+    return { peak: stream?.peak, queued: stream?.queued, error: stream?.error, suffix: state?.events.length,
+      labelPackets: state?.labelPackets, packedLabels: state?.packedLabels, largestPacket: state?.largestPacket,
+      barrier: state?.eventCursor, recorded: state && state.eventBase + state.events.length }
+  })
+}
+
 /** Opt-in for one capture tap in one page. Keep all messages, including
  * those arriving while the browser is transferring an earlier recording. */
 export async function collectPhaseEvents(page: Page) {
   const blocks = new PhaseEventBlocks()
-  await page.exposeFunction('__phaseWriteEvents', (offset: number, events: CapturedPhaseAudio['events']) =>
-    blocks.accept(offset, events))
+  await page.exposeFunction('__phaseWriteBlock', blocks.receive.bind(blocks))
+  await page.evaluate(installEventWriter)
   return {
     transfers: blocks.transfers,
     async end() { return blocks.complete(await endPhaseCapture(page)) },
-    async inspect() {
-      return page.evaluate(() => {
-        const state = (globalThis as PhaseWindow).__phaseCapture
-        const stream = state?.eventTransfer
-        return { peak: stream?.peak, queued: stream?.queued, error: stream?.error, suffix: state?.events.length }
-      })
-    },
+    inspect: () => inspectPhaseTransport(page),
   }
 }
 
