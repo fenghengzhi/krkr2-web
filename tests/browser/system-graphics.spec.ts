@@ -4,6 +4,45 @@ import { readPixels } from '../helpers/draw-projection.ts'
 import { pointerPixel } from '../helpers/pointer-pixel.ts'
 import { routePanelFiles, routePanelSource, routePixels } from '../helpers/system-graphics.ts'
 import { launchWindowAttention } from '../helpers/web-window-attention.ts'
+import { departureArchive, departurePixels, departureScript } from '../helpers/preloaded-chapter.ts'
+
+for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
+  test(`${backend}/${binary ? 'bytecode' : 'source'}: a getter appends the selectable XP3 departure and the saved image survives reload`,
+    async ({ page }, info) => {
+      test.setTimeout(90000)
+      const files = [{ name: 'departures.xp3', mimeType: 'application/octet-stream', buffer: departureArchive() }]
+      for (const reopen of [false, true]) {
+        if (reopen) await page.reload()
+        const game = await launchWindowAttention(page, backend, binary, departureScript, files, reopen)
+        try {
+          const canvas = game.surface('Departures').locator('canvas[data-window-id]')
+          await expect(canvas).toHaveJSProperty('width', 192)
+          await expect(canvas).toHaveJSProperty('height', 96)
+          const picture = async (night: boolean) => {
+            const expected = departurePixels(night)
+            await expect.poll(async () => {
+              const pixels = await readPixels(canvas)
+              return pixels.length === expected.length ? pixels.findIndex((b, i) => b !== expected[i]) : -2
+            }).toBe(-1)
+          }
+          await evaluate(page, 'trainEvents.join(",")', reopen ? 'reopened' : 'next,display,ready')
+          if (!reopen) {
+            await picture(false)
+            await expect(page.locator('#logs')).toContainText('Touching departures.xp3>day.bmp, departures.xp3>night.bmp, departures.xp3>day.bmp (elapsed ')
+            const point = await pointerPixel(canvas, 80, 40)
+            await page.mouse.click(point.x, point.y)
+            await expect(page.getByText('night-train-saved', { exact: true })).toBeVisible()
+            await evaluate(page, 'trainEvents.join(",")', 'next,display,ready,saved')
+          }
+          await picture(true)
+          await evaluate(page, 'Scripts.evalStorage(trainFile).name', 'departures.xp3>night.bmp')
+          await expect(page.locator('#logs .error')).toHaveCount(0)
+          await info.attach(reopen ? 'restored-train' : 'selected-train',
+            { body: await canvas.screenshot({ timeout: 5000 }), contentType: 'image/png' })
+        } finally { await game.stop() }
+        await expect.poll(() => page.workers().filter(item => item.url().includes('session.worker')).length).toBe(0)
+      }
+    })
 
 for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
   test(`${backend}/${binary ? 'bytecode' : 'source'}: a preload observer loads a ticket and a click shades and saves only its clipped rectangle`,

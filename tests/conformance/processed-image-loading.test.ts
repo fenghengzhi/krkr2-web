@@ -28,6 +28,7 @@ function fixture(initial: Record<string, DecodedImage>, options: {
   lookup?: (name: string, resource?: Resource) => Resource | undefined
   decode?: (name: string, selection: ImageDecodeSelection, value: DecodedImage) => Promise<DecodedImage>
   normalize?: (name: string) => string
+  wait?: () => void | Promise<void>
 } = {}) {
   const resources = new Map<string, Resource>(), values: Array<{ name: string; image: DecodedImage }> = [],
     lookups: string[] = [], reads: string[] = [], decodes: Array<{ name: string; mode: string }> = []
@@ -47,7 +48,8 @@ function fixture(initial: Record<string, DecodedImage>, options: {
       const entry = values[bytes[0]!]!
       decodes.push({ name: entry.name, mode: selection.mode })
       return options.decode ? options.decode(entry.name, selection, copy(entry.image)) : copy(entry.image)
-    }, finish, { now: () => now, check() { if (cancelled !== undefined) throw cancelled }, yield: async () => {} },
+    }, finish, { now: () => now, check() { if (cancelled !== undefined) throw cancelled }, yield: async () => {},
+      wait: options.wait },
     options.normalize,
   )
   return { loader, put, resources, lookups, reads, decodes, advance: (amount: number) => { now += amount },
@@ -215,6 +217,40 @@ test('failed preload outputs consume no bitmap allowance, and the following comp
   assert.equal(f.loader.snapshot().imageCacheEntries, 1)
   assert.equal(f.loader.snapshot().imageCacheBytes, 4)
 })
+
+for (const stopping of [false, true])
+  test('a failed final preload waits for ' + (stopping ? 'cancellation without a log' : 'resume before formatting the log'),
+    { timeout: 5000 }, async () => {
+      const paused = deferred<void>(), resume = deferred<void>(), stopped = new Error('session stopped')
+      let holding = false, completed = false, described = 0
+      const f = fixture({ 'late.png': image(7) }, {
+        async decode() { holding = true; throw new Error('unreadable image') },
+        wait() {
+          if (holding) { paused.resolve(); return resume.promise }
+        },
+      })
+      try {
+        const reading = f.loader.touch(['late.png'], 0, 0, error => {
+          described++
+          return (error as Error).message
+        }).finally(() => { completed = true })
+        await Promise.race([paused.promise, reading])
+        assert.equal(completed, false)
+        assert.equal(described, 0)
+        if (stopping) f.cancel(stopped)
+        holding = false
+        resume.resolve()
+        if (stopping) {
+          await assert.rejects(reading, error => error === stopped)
+          assert.equal(described, 0)
+        } else {
+          assert.equal(await reading, '(info) Touching late.png(error!:unreadable image) (elapsed 0ms)')
+          assert.equal(described, 1)
+        }
+        assert.equal(f.loader.snapshot().imageCacheEntries, 0)
+        assert.equal(f.loader.snapshot().imageCachePending, 0)
+      } finally { resume.resolve(); f.loader.dispose() }
+    })
 
 test('preload timeout is checked between complete images including their masks', async () => {
   let advance!: (amount: number) => void

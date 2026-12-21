@@ -3,8 +3,12 @@ import test from 'node:test'
 import type { AudioCommand, AudioResult } from '../../src/engine/ports/audio.ts'
 import { HeadlessAudioBackend } from '../../src/backends/audio/headless.ts'
 import { AudioClock, settleAudioPages } from '../helpers/audio.ts'
-import { headless } from '../helpers/headless.ts'
+import { createHeadlessRuntime, headless, loadHeadlessRuntime } from '../helpers/headless.ts'
 import { waveResetExpected, waveResetFiles, waveResetSource } from '../helpers/wave-flags-reset.ts'
+
+const variant = process.env.KRKR_WAVE_VARIANT ?? 'asyncify'
+if (variant !== 'asyncify' && variant !== 'jspi') throw new Error('Unexpected Wave test runtime')
+const createRuntime = variant === 'jspi' ? await loadHeadlessRuntime(variant) : createHeadlessRuntime
 
 class RunningAudio extends HeadlessAudioBackend {
   armed = false
@@ -28,7 +32,7 @@ for (const binary of [false, true]) test(`${binary ? 'bytecode' : 'source'}: a p
     audio = new RunningAudio(clock, (l, r) => { output[0]!.push(...l); output[1]!.push(...r) }),
     { session } = await headless({ ...waveResetFiles(), 'reset.tjs': waveResetSource, 'startup.tjs': binary
       ? 'Scripts.compileStorage("reset.tjs","savedata/reset.cjs",false,true,false);Scripts.execStorage("savedata/reset.cjs");'
-      : 'Scripts.execStorage("reset.tjs");' }, { audio, now: () => clock.now, schedule: clock.schedule })
+      : 'Scripts.execStorage("reset.tjs");' }, { createRuntime, audio, now: () => clock.now, schedule: clock.schedule })
   try {
     await session.start()
     for (const [name, expected] of Object.entries(waveResetExpected))
@@ -44,9 +48,25 @@ for (const binary of [false, true]) test(`${binary ? 'bytecode' : 'source'}: a p
     assert.deepEqual(output[0], [...Array(500).fill(.25), ...Array(40).fill(.5)])
     assert.deepEqual(output[1], [...Array(500).fill(-.25), ...Array(40).fill(-.5)])
     assert.equal(await session.evaluate('resetMusic.status+":"+resetMusic.seen.join(",")'), 'play:next')
-    await session.evaluate('(resetMusic.paused=true,resetMusic.flags.reset(),0)')
-    output.forEach((plane) => { plane.length = 0 }); clock.advance(20); await session.idle()
-    assert.deepEqual(output, [[], []])
+    const position = await session.evaluate('resetMusic.samplePosition')
+    await session.evaluate('(resetMusic.paused=true,resetMusic.flags[15]=1,0)')
+    output.forEach(plane => { plane.length = 0 })
+    audio.armed = true
+    assert.equal(await session.evaluate('resetMusicFlags()'), Array(16).fill(0).join(','))
+    audio.armed = false
+    assert.deepEqual(audio.controls.map(command => command.op), ['resetFlags', 'resetFlags'])
+    // The reply itself advances 20 ms of the paused device. Keep going
+    // past the 125 ms secondary decoder tick. No muted labels may escape.
+    assert.deepEqual(output, [Array(20).fill(0), Array(20).fill(0)])
+    clock.advance(120); await session.idle()
+    assert.deepEqual(output, [Array(140).fill(0), Array(140).fill(0)])
+    assert.equal(await session.evaluate('resetMusic.samplePosition'), position)
+    assert.equal(await session.evaluate('resetMusic.status+":"+resetMusic.paused+":"+resetMusic.seen.join(",")'), 'play:1:next')
+    output.forEach(plane => { plane.length = 0 })
+    await session.evaluate('(resetMusic.paused=false,0)')
+    await settleAudioPages(audio); clock.advance(20); await session.idle()
+    assert.deepEqual(output, [Array(20).fill(.5), Array(20).fill(-.5)])
+    assert.equal(await session.evaluate('resetMusic.seen.join(",")'), 'next,next')
     await session.evaluate('invalidate resetMusic')
     assert.equal(audio.inspect().voices, 0)
     assert.deepEqual(audio.mixer.inspectStreams(), { voices: 0, bytes: 0, pending: 0, reservedBytes: 0 })

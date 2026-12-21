@@ -136,13 +136,18 @@ export class ImageLoader {
           // TVPLoadGraphic always discovers the province name internally,
           // including when TouchImages supplies a null output pointer. Only
           // Layer's later province load reads/decodes its pixels.
-          const image = await this.read(this.request(name, noColorKey, 'normal'))
+          const request = this.request(name, noColorKey, 'normal')
+          const size = await this.access(() => this.cache.preload(request))
           // Count every successful result, including repeated cache hits.
           // Mask/province/metadata buffers are not separate preload charges.
-          bytes = (bytes + image.width * image.height * 4) >>> 0
+          bytes = (bytes + size) >>> 0
         } catch (error) {
           // Loading errors are ignored by touchImages; cancellation must still unwind the VM.
           this.scheduler.check()
+          // A failed last read can settle while paused too. Its log may
+          // invoke game code synchronously, just like a successful preload.
+          const waiting = this.scheduler.wait?.()
+          if (waiting) { await waiting; this.scheduler.check() }
           if (error instanceof Error) append(`(error!:${describe(error)})`)
         }
         if (this.scheduler.now() >= yieldAt) {
@@ -218,15 +223,18 @@ export class ImageLoader {
   private request(name: string, key: number, mode: ImageDecodeSelection['mode'], width = 0, height = 0): ProcessedImageRequest {
     return { name: this.normalize(name), key, mode, width, height }
   }
-  private async read(request: ProcessedImageRequest, progress?: ImageLoadProgress): Promise<ProcessedImage> {
+  private read(request: ProcessedImageRequest, progress?: ImageLoadProgress): Promise<ProcessedImage> {
+    return this.access(() => this.cache.read(request, progress))
+  }
+  private async access<T>(load: () => Promise<T>): Promise<T> {
     let waiting = this.scheduler.wait?.()
     if (waiting) await waiting
     this.scheduler.check()
-    const image = await this.cache.read(request, progress)
+    const result = await load()
     waiting = this.scheduler.wait?.()
     if (waiting) await waiting
     this.scheduler.check()
-    return image
+    return result
   }
   private async decodeSelected(selected: SelectedImage, mode: ImageDecodeSelection['mode'], progress?: ImageDecodeProgress,
     paletteKey?: number): Promise<DecodedImage> {

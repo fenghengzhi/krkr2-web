@@ -123,7 +123,7 @@ test('saved-image overwrites, imports and companion replacement invalidate cache
   }
 })
 
-test('preload array getters cannot grow the entry snapshot during enumeration', async () => {
+test('a preload getter may append names before the first void, with a bound on actual names', async () => {
   const { session } = await headless({ 'a.bmp': bmp(1), 'b.bmp': bmp(2) })
   try {
     await exec(
@@ -131,13 +131,26 @@ test('preload array getters cannot grow the entry snapshot during enumeration', 
       'System.graphicCacheLimit=gcsAuto;var names=[];property growingName { getter(){names.add("b");return "a";} } names[0]=&growingName;System.touchImages(names);',
     )
     assert.equal(await session.evaluate('names.count'), '2')
-    assert.equal(session.snapshot().imageCacheEntries, 1)
-    assert.equal(session.snapshot().imageCacheMisses, 1)
-    await exec(
-      session,
-      'var oversized=[];oversized.count=4097;var rejected=false;try{System.touchImages(oversized);}catch(e){rejected=true;}',
-    )
-    assert.equal(await session.evaluate('rejected'), '1')
+    assert.equal(session.snapshot().imageCacheEntries, 2)
+    assert.equal(session.snapshot().imageCacheMisses, 2)
+    assert.match(await session.evaluate('Debug.getLastLog(1)'), /Touching a, b \(elapsed /)
+    await exec(session, `
+      var w=new Window(),l=new Layer(w,null);l.loadImages("b");var fromCache=l.getMainPixel(0,0);
+      var sparse=[];sparse.count=4097;sparse[4096]="a";
+      var empty=int(System.touchImages(sparse)===void);
+    `)
+    assert.equal(await session.evaluate('empty+"|"+fromCache'), '1|' + 0x020000)
+    const before = session.snapshot()
+    assert.equal(before.imageCacheHits, 1)
+    await exec(session, `
+      var oversized=[];for(var i=0;i<4096;i++)oversized.add("a");
+      var accepted=int(System.touchImages(oversized,4)===void);
+      oversized.add("b");
+      var rejected="";try{System.touchImages(oversized,4);}catch(e){rejected=e.message;}
+    `)
+    assert.equal(await session.evaluate('accepted+"|"+rejected'), '1|Image preload list exceeds 4096 entries')
+    assert.equal(session.snapshot().imageCacheHits, before.imageCacheHits + 1)
+    assert.equal(session.snapshot().imageCacheMisses, before.imageCacheMisses)
   } finally {
     await session.stop()
   }

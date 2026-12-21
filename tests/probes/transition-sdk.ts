@@ -33,7 +33,7 @@ import { layerColorOpacityCases, layerColorOpacitySource } from '../helpers/laye
 import { windowOptionCases, windowOptionSource } from '../helpers/window-option-booleans.ts'
 import { imageAdaptiveCases, imageAdaptiveExpected, imageAdaptiveSource } from '../helpers/image-adaptive-key.ts'
 import { transitionEventCases, transitionEventsSource } from '../helpers/transition-events.ts'
-import { routeBitmap, systemGraphicsCases, systemGraphicsSource } from '../helpers/system-graphics.ts'
+import { graphicsJournal, graphicsObservation, routeBitmap, systemGraphicsCases, systemGraphicsSource } from '../helpers/system-graphics.ts'
 
 assert.equal(process.env.GITHUB_ACTIONS, 'true')
 assert.equal(process.env.RUNNER_ENVIRONMENT, 'github-hosted')
@@ -41,7 +41,7 @@ assert.equal(process.env.RUNNER_OS, 'Windows')
 const output = resolve('out/verification/native-eri/transition'), game = resolve(output, 'game')
 const sha = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex')
 const files = { ...transitionOptionFiles(), ...textMetricFiles(), ...mappedTextFiles(), ...fontMappingHeightFiles(),
-  'title.tft': titleFont(), 'route-panel.bmp': routeBitmap(1, 1) }
+  'title.tft': titleFont(), 'route-panel.bmp': routeBitmap(1, 1), 'route-later.bmp': routeBitmap(2, 1) }
 const cases = [...transitionOptionCases, ...layerGammaCases.map((row) => ({ id: row.id, expected: layerGammaExpected(row) })), ...layerOrderCases, ...thumbnailStretchCases, ...layerAlphaRows, ...sharedImageCases, ...spriteSamplingCases, ...layerInputBooleanCases, ...layerPaintCases, ...closedVideoColorCases, ...layerDefaultFontCases, ...textMetricCases,
   ...mappedTextCases.map((row) => ({ id: row.id, expected: mappedTextExpected(row) })), ...fontMappingHeightCases, ...layerFocusCases, ...layerColorOpacityCases, ...windowOptionCases,
   ...imageAdaptiveCases.map((row) => ({ id: row.id, expected: imageAdaptiveExpected(row) })), ...transitionEventCases, ...layerTransferCases,
@@ -143,7 +143,7 @@ if (process.argv[2] === 'prepare') {
       `try{record("${id}|"+chapterControlObserve("${id}"));}catch(e){record("${id}|error:"+e.message);}`),
     systemGraphicsSource,
     ...systemGraphicsCases.map(({ id }) =>
-      `try{record("${id}|"+systemGraphicsObserve("${id}"));}catch(e){record("${id}|error:"+e.message);}`),
+      `try{record("${id}|"+${graphicsObservation(id)});}catch(e){record("${id}|error:"+e.message);}`),
     systemLaunchSource,
     ...systemLaunchCases.map(({ id }) =>
       `try{record("${id}|"+systemLaunchObserve("${id}"));}catch(e){record("${id}|error:"+e.message);}`),
@@ -263,7 +263,8 @@ if (process.argv[2] === 'prepare') {
     .replace(/^\ufeff/, '').trimEnd().split(/\r?\n/)
   const results = cases.map(({ id, expected }) => {
     const recorded = lines.filter((line) => line.startsWith(id + '|')).map((line) => line.slice(id.length + 1))
-    const journal = layerJournalIds.includes(id) ? layerJournal(log, id, recorded[0] ?? '') : undefined
+    const journal = layerJournalIds.includes(id) ? layerJournal(log, id, recorded[0] ?? '')
+      : id.startsWith('system-touch-') ? graphicsJournal(log, id, recorded[0] ?? '') : undefined
     const observed = !journal ? recorded : journal.observed === undefined ? [] : [journal.observed]
     return { id, expected, recorded, journal, observed,
       arguments: observed.length === 1 ? argumentObservations(id, expected, observed[0]) : undefined,

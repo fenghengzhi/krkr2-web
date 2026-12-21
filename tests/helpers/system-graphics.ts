@@ -14,14 +14,54 @@ export function routeBitmap(width: number, height: number): Buffer {
 }
 
 export const systemGraphicsCases = [
-  { id: 'system-touch-index', expected: '0,1,2|1|1|1' },
-  { id: 'system-touch-void', expected: '1|1|1' },
-  { id: 'system-touch-throw', expected: 'stop-lookup|0,1' },
+  { id: 'system-touch-index', expected: '0,1,2|1|route-panel.bmp ... aborted [limit bytes exceeded]' },
+  { id: 'system-touch-void', expected: '1|route-panel.bmp' },
+  { id: 'system-touch-throw', expected: 'stop-lookup|0,1|quiet' },
+  { id: 'system-touch-grow', expected: '1|2|1|route-panel.bmp, route-later.bmp' },
+  { id: 'system-touch-shrink', expected: '1|1|1|route-panel.bmp' },
+  { id: 'system-touch-reserve', expected: '1|route-panel.bmp, route-panel.bmp ... aborted [limit bytes exceeded]' },
+  { id: 'system-touch-disabled', expected: '0,1,2|1|quiet' },
   { id: 'system-draw-controls', expected: '1,1,1,3,0,1' },
-] as const
+]
+
+// Windows 2.32r2 has no Debug.getLastLog. Use the same pair of markers in
+// both players and keep the unfiltered lines for diagnosing extra activity.
+export function graphicsObservation(id: string) {
+  if (!id.startsWith('system-touch-')) return `systemGraphicsObserve("${id}")`
+  return `(function(){
+    Debug.message("preload-start:${id}");
+    var status=systemGraphicsObserve("${id}");
+    Debug.message("preload-stop:${id}");
+    return status;
+  })()`
+}
+
+export function graphicsJournal(bytes: Uint8Array, id: string, status: string) {
+  const lines = new TextDecoder('utf-16le').decode(bytes).split(/\r?\n/)
+    .map(line => line.replace(/^\d{2}:\d{2}:\d{2} /, ''))
+  const begin = 'preload-start:' + id, end = 'preload-stop:' + id
+  const first = lines.indexOf(begin), last = lines.indexOf(end)
+  const messages = first >= 0 && last > first ? lines.slice(first + 1, last) : []
+  const invalid = { messages, status, observed: undefined }
+  if (!id.startsWith('system-touch-') || first < 0 || last <= first ||
+    first !== lines.lastIndexOf(begin) || last !== lines.lastIndexOf(end) || !status || status.startsWith('error:')) return invalid
+  const reports = messages.filter(line => line.startsWith('(info) Touching'))
+  if (!reports.length) return { messages, status, observed: status + '|quiet' }
+  const match = /^\(info\) Touching (.*) \(elapsed (\d+)ms\)$/.exec(reports[0]!)
+  if (reports.length !== 1 || !match) return invalid
+  return { messages, status, observed: status + '|' + match[1], elapsed: Number(match[2]) }
+}
 
 export const systemGraphicsSource = String.raw`
-var preloadKeys=[],preloadThrow=false;
+var preloadKeys=[],preloadThrow=false,preloadGrowing=[],preloadReads=0,preloadShrink=false;
+property preloadCurrent {
+ getter(){
+  global.preloadReads++;
+  if(global.preloadShrink)global.preloadGrowing.count=1;
+  else global.preloadGrowing.add("route-later.bmp");
+  return "route-panel.bmp";
+ }
+}
 function preloadMissing(setting,name,result){
  if(setting)return false;
  global.preloadKeys.add(name);
@@ -46,15 +86,23 @@ function systemGraphicsObserve(kind){
   System.graphicCacheLimit=1048576;
   if(kind=="system-touch-index"){
    var returned=System.touchImages(list,0x20000000000004,void,<%00%>);
-   var line=Debug.getLastLog(1);
-   result=global.preloadKeys.join(",")+"|"+int(returned===void)+"|"+
-    int(line.indexOf("(info) Touching route-panel.bmp ... aborted [limit bytes exceeded]")>=0)+"|"+
-    int(line.indexOf(" (elapsed ")>=0);
+   result=global.preloadKeys.join(",")+"|"+int(returned===void);
   }else if(kind=="system-touch-void"){
-   var returned=System.touchImages(%["0"=>"route-panel.bmp","1"=>void,"2"=>"later.bmp"]);
-   var line=Debug.getLastLog(1);
-   result=int(returned===void)+"|"+int(line.indexOf("Touching route-panel.bmp (elapsed ")>=0)+"|"+
-    int(line.indexOf("later.bmp")<0);
+   result=int(System.touchImages(%["0"=>"route-panel.bmp","1"=>void,"2"=>"later.bmp"])===void);
+  }else if(kind=="system-touch-grow" || kind=="system-touch-shrink"){
+   global.preloadReads=0;global.preloadShrink=kind=="system-touch-shrink";
+   global.preloadGrowing=[];
+   if(global.preloadShrink)global.preloadGrowing[1]="route-later.bmp";
+   global.preloadGrowing[0]=&global.preloadCurrent;
+   var returned=System.touchImages(global.preloadGrowing);
+   result=[global.preloadReads,global.preloadGrowing.count,int(returned===void)].join("|");
+  }else if(kind=="system-touch-reserve"){
+   System.graphicCacheLimit=32;
+   result=int(System.touchImages(["route-panel.bmp","route-panel.bmp","route-later.bmp"],-24)===void);
+  }else if(kind=="system-touch-disabled"){
+   System.graphicCacheLimit=0;
+   var returned=System.touchImages(list);
+   result=global.preloadKeys.join(",")+"|"+int(returned===void);
   }else{
    try{System.touchImages(list,<%00%>);result="missing";}
    catch(e){result=e.message+"|"+global.preloadKeys.join(",");}

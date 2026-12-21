@@ -19,6 +19,46 @@ function deferred<T>() {
   return { promise, resolve, reject }
 }
 
+test('preloads get only the pixel charge while concurrent readers keep independent planes and metadata', async () => {
+  const gate = deferred<ProcessedImage>()
+  let calls = 0
+  const cache = new ProcessedImageCache(() => { calls++; return gate.promise })
+  const value = { ...image('normal', 37, 64, 32), metadata: new Map([['route', 'night']]), provinceName: 'moon_p.png' }
+  const first = cache.preload(request()), layer = cache.read(request()), second = cache.preload(request())
+  gate.resolve(value)
+  const [bytes, visible, repeated] = await Promise.all([first, layer, second])
+  assert.equal(bytes, 64 * 32 * 4)
+  assert.equal(repeated, bytes)
+  visible.data.fill(0)
+  visible.metadata!.set('route', 'day')
+  visible.provinceName = 'replacement.png'
+  assert.equal(await cache.preload(request()), bytes)
+  assert.deepEqual(await cache.read(request()), value)
+  assert.equal(calls, 1)
+  const state = cache.snapshot()
+  assert.equal(state.imageCacheHits, 4)
+  assert.equal(state.imageCacheBytes, bytes)
+  assert.equal(state.imageCacheEntries, 1)
+  assert.equal(state.imageCachePending, 0)
+  cache.dispose()
+  await assert.rejects(cache.preload(request()), /disposed/)
+})
+
+test('failed warming and a waiting Layer see the same error and can retry the original key', async () => {
+  const cause = new Error('missing disc'), gate = deferred<ProcessedImage>()
+  let calls = 0
+  const cache = new ProcessedImageCache(() => ++calls === 1 ? gate.promise : image())
+  const preload = cache.preload(request()), layer = cache.read(request())
+  const rejected = Promise.all([preload, layer].map(result => assert.rejects(result, error => error === cause)))
+  gate.reject(cause)
+  await rejected
+  assert.equal(cache.snapshot().imageCacheEntries, 0)
+  assert.equal(await cache.preload(request()), 4)
+  assert.deepEqual(await cache.read(request()), image())
+  assert.equal(calls, 2)
+  cache.dispose()
+})
+
 test('explicit disable detaches an in-flight image before an auto-zero cache is re-enabled', async () => {
   const first = deferred<ProcessedImage>(), entered = deferred<void>()
   let calls = 0

@@ -234,13 +234,22 @@ export class ProcessedImageCache {
     if (!token) { token = {}; this.identityTokens.set(identity, token) }
     return token
   }
-  async read(input: ProcessedImageRequest, progress?: ImageLoadProgress): Promise<ProcessedImage> {
+  read(input: ProcessedImageRequest, progress?: ImageLoadProgress): Promise<ProcessedImage> {
+    return this.obtain(input, copy, progress)
+  }
+  /** TVPTouchImages charges the finished bitmap on every successful load.
+   * Keep its storage private, even when sharing a decode with a Layer. */
+  preload(input: ProcessedImageRequest): Promise<number> {
+    return this.obtain(input, image => image.data.byteLength)
+  }
+  private async obtain<T>(input: ProcessedImageRequest, select: (image: ProcessedImage) => T,
+    progress?: ImageLoadProgress): Promise<T> {
     this.live()
     const request = requestCopy(input), key = requestKey(request), entry = this.enabled ? this.entries.get(key) : undefined
     if (entry) {
       this.hits++
       this.entries.delete(key); this.entries.set(key, entry)
-      return copy(entry.image)
+      return select(entry.image)
     }
     let flight = this.enabled ? this.flights.get(key) : undefined
     if (flight) this.hits++
@@ -309,7 +318,7 @@ export class ProcessedImageCache {
     try {
       const image = await (subscription ? Promise.race([flight.promise, subscription.failure]) : flight.promise)
       this.live()
-      return copy(image)
+      return select(image)
     } finally { subscription?.remove() }
   }
 }
