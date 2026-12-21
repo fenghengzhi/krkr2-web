@@ -1,5 +1,7 @@
 # 当前实现范围
 
+第 339 批在暂停倒回声音起点时重新检查首帧与时钟的可定位范围。无声图层影片首次准备明显迟到时允许一次回到零，仍需要新的画面提交。待托管验证。[339 兼容范围](../decisions/339-paused-video-and-opening-clocks.md)
+
 第 338 批在失焦时保留悬停位置并释放捕获。无滤镜的条件 Wave 在平滑跳转时保留已排队的声音，补读渐变两侧。原版计数与实际回调顺序待核对。[338 兼容范围](../decisions/338-stationary-cursors-and-smooth-choices.md)
 
 第 337 批由 TJS 虚拟机创建 KAG 内部字典和数组，保留游戏自定义的全局类。内置接口出错时定位到游戏调用处。计时器动作释放顺序待 Windows 原版确认。[337 兼容范围](../decisions/337-kag-containers-and-game-diagnostics.md)

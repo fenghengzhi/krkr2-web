@@ -814,11 +814,42 @@ test('pause, disposal, clock changes and a missing page paint cannot authorize e
     assert.equal(f.calls(), change === 'fallback' ? 1 : 0)
     assert.equal(f.timers.size + f.paints.size, 0)
   }
-  for (const f of [visibleRetry(3000), visibleRetry(0), visibleRetry(3025, timeline, 2),
+  for (const f of [visibleRetry(3000, timeline, 3), visibleRetry(0), visibleRetry(3025, timeline, 2),
     visibleRetry(3025, { ...timeline, times: [0, 3000, 4500] })]) {
     assert.deepEqual([...f.timers.keys()], [1000])
     f.fire(1000)
     assert.equal(f.calls(), 1)
+  }
+})
+
+test('a settled, fully indexed presentation boundary retries only after three intervals and a page paint', () => {
+  const movie = { ...timeline, times: [0, 916.667, 1000, 1083.333, 1166.667] }
+  for (const state of ['ready', 'missing-end', 'gap', 'moved', 'paused', 'removed', 'late-paint']) {
+    const f = visibleRetry(1000, movie)
+    assert.deepEqual([...f.timers.keys()], [1000, 250])
+    f.fire(250)
+    const paint = f.takePaint()
+    if (state === 'missing-end') f.video.seekable = { ...ranges, end: () => 1.01 }
+    if (state === 'gap') f.video.seekable = { ...ranges, start: () => 1.001 }
+    if (state === 'moved') f.video.currentTime = .9999999
+    if (state === 'paused') f.pause()
+    if (state === 'removed') f.video.isConnected = false
+    if (state === 'late-paint') f.fire(1000)
+    paint()
+    assert.equal(f.calls(), state === 'ready' || state === 'late-paint' ? 1 : 0)
+    f.cancel()
+    assert.equal(f.timers.size + f.paints.size, 0)
+  }
+  const excluded: [VideoTimeline, number][] = [
+    [movie, 0], [movie, 1000.0001], [{ ...movie, times: [0, 1000, 1000, 1100] }, 1000],
+    [{ ...movie, times: [0, 1000.0001, 1100] }, 1000.0001],
+    [{ ...movie, videoTracks: [{ ...movie, width: 64, height: 48, id: 1,
+      fragmentStarts: [{ decodeTime: 1000, presentationTime: 1083.333 }] }] }, 1000],
+  ]
+  for (const [source, position] of excluded) {
+    const f = visibleRetry(position, source)
+    assert.deepEqual([...f.timers.keys()], [1000])
+    f.cancel()
   }
 })
 

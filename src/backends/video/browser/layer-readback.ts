@@ -1,5 +1,6 @@
 import type { VideoTimeline } from '../../../engine/ports/video.ts'
 import { videoClockFrameAt, videoFrameAt, videoPresentedFrameAt } from '../../../engine/media/video-time.ts'
+import { seekableEndAt } from './clock-seek.ts'
 
 /** Only the actual last Layer picture can keep an end cue open. An audio
  * tail, cadence mismatch or duplicate PTS must not turn EOF into a frame. */
@@ -19,6 +20,18 @@ export function retryLayerSubmission(timeline: VideoTimeline, last: number, prio
   if (prior === undefined || !Number.isFinite(clock) || clock < 0) return false
   const seen = videoPresentedFrameAt(timeline, prior), current = videoFrameAt(timeline, clock)
   return seen !== undefined && current >= seen + 3 && current < last && clock - prior >= 250
+}
+
+/** A delayed first playback callback can reach drawImage several
+ * pictures into the movie. Only a silent, unedited opening can be
+ * replayed without repeating sound or crossing an edit. */
+export function lateLayerOpening(video: Pick<HTMLVideoElement, 'paused' | 'seeking' | 'ended' | 'readyState' |
+  'currentTime' | 'duration' | 'error' | 'seekable'>, timeline: VideoTimeline | undefined): boolean {
+  if (!timeline || timeline.audioStreams !== 0 || timeline.times[0] !== 0 ||
+      video.paused || video.seeking || video.ended || video.error || video.readyState < 2 ||
+      !(video.currentTime < video.duration && Number.isFinite(video.duration))) return false
+  const clock = video.currentTime * 1000, end = seekableEndAt(video.seekable, 0)
+  return end !== undefined && clock <= end && retryLayerSubmission(timeline, timeline.times.length - 1, 0, clock)
 }
 
 /** The compositor can submit sample N while drawImage still reads sample

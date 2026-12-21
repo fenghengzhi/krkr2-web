@@ -3,6 +3,7 @@ import { enableGameSound } from '../helpers/enable-game-sound.ts'
 import { canvasPixels } from '../helpers/canvas-pixels.ts'
 import { pointerPixel } from '../helpers/pointer-pixel.ts'
 import { overtureFiles, overtureSource } from '../helpers/wave-buffers.ts'
+import type { PhaseWindow } from '../helpers/phase-capture-page.ts'
 import { xp3Fixture } from '../helpers/xp3-fixtures.ts'
 import { observeNativePhaseMixer, openPhaseCapture, closePhaseCapture, nativePhasePosition,
   beginPhaseCapture, endPhaseCapture, attachPhaseCapture } from '../helpers/web-phase-vocoder.ts'
@@ -16,6 +17,7 @@ for (const backend of ['asyncify', 'jspi']) for (const compiled of [false, true]
         canvas = page.locator('#stage canvas[data-window-id]')
       page.on('pageerror', error => errors.push(error.message))
       await observeNativePhaseMixer(page)
+      await page.addInitScript(() => { (globalThis as PhaseWindow).__phasePausedReplies = [] })
       await page.goto(`/?backend=${backend}`)
       test.skip(backend === 'jspi' && !await page.evaluate(() => 'Suspending' in WebAssembly), 'JSPI unavailable')
       try {
@@ -29,11 +31,38 @@ for (const backend of ['asyncify', 'jspi']) for (const compiled of [false, true]
           { name: 'Story.cf', mimeType: 'text/plain', buffer: Buffer.from(`wsl1len=${l1}\r\nwsl2len=250\r\n`) },
           { name: 'data.xp3', mimeType: 'application/octet-stream', buffer: xp3Fixture(files).bytes },
         ])
-        await expect(page.getByText(`overture-ready:play|1|0|0|${l1 / 125}`, { exact: true })).toBeVisible({ timeout: 30000 })
+        const ready = page.getByText(/^overture-ready:play\|1\|0\|0\|\d+$/)
+        await expect(ready).toBeVisible({ timeout: 30000 })
+        const line = await ready.innerText()
+        const replies = await page.evaluate(() => (globalThis as PhaseWindow).__phasePausedReplies!)
+        await info.attach('overture-startup', { body: JSON.stringify({ line, l1, late, replies }), contentType: 'application/json' })
+        // StartPlay fills L1 synchronously. Even a paused voice can fill a
+        // further unit of L2 every 125 ms before TJS calls flags[1]. Check
+        // both observations at their own boundaries, before unlocking audio.
+        expect(replies.length).toBeGreaterThanOrEqual(2)
+        const firstReply = replies[0]!, units = l1 / 125
+        expect(firstReply.snapshot.flags.slice(0, 2)).toEqual([0, units])
+        let count = units
+        for (const { snapshot, frame, source, rate } of replies) {
+          expect(snapshot).toMatchObject({ id: firstReply.snapshot.id, epoch: firstReply.snapshot.epoch, waveL1Units: units,
+            waveL2Units: 2, status: 'play', paused: true, position: 0 })
+          expect(snapshot.flags[1]).toBeGreaterThanOrEqual(count)
+          count = snapshot.flags[1]!
+          expect(count).toBeLessThanOrEqual(units + 2)
+          if (late) expect(snapshot.flags[0]).toBe(0)
+          if (frame !== undefined) {
+            expect(source).toBe(0)
+            const elapsed = frame - (firstReply.frame ?? 0)
+            expect(elapsed).toBeGreaterThanOrEqual((count - units) * Math.floor(rate / 8))
+          }
+        }
+        expect(line).toBe(`overture-ready:play|1|0|0|${count}`)
+        if (!late) expect(replies.at(-1)!.snapshot.flags[0]).toBe(1)
         await enableGameSound(page)
         await openPhaseCapture(page)
         const queued = (await nativePhasePosition(page)).snapshot
-        expect(queued).toMatchObject({ waveL1Units: l1 / 125, waveL2Units: 2, status: 'play', paused: true, position: 0 })
+        expect(queued).toMatchObject({ id: firstReply.snapshot.id, waveL1Units: units, waveL2Units: 2, status: 'play', paused: true, position: 0 })
+        expect(queued.flags[1]).toBeGreaterThanOrEqual(count)
         if (late) {
           await expect.poll(async () => {
             const { snapshot } = await nativePhasePosition(page, queued.id)

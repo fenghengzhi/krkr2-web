@@ -6,6 +6,8 @@
 
 当前已跑通真实 TJS 脚本、异步资源读取、XP3/ZIP、图层/像素、浏览器文字、KAGParser、输入/焦点/模态、计时调度、菜单、Wave/MIDI 声音和 MP4 视频。图形部分包含 26 种像素运算、子树透明度、三种内置转场、截图/缩放/仿射、BMP/PNG/TLG 存档与图像缓存；原有 KAG 已跑通对话/选择、历史记录、转场、缩略图保存和刷新读档。**完整图形与系统 API、流式媒体、旧视频编码及商业游戏兼容仍未完成。** 详细行为与限制见 [当前兼容范围](docs/compatibility/current.md)。
 
+第 339 批处理暂停后倒回片头卡住、无声过场准备时跳过开场画面和换轨前的定位等待。待托管验证。[339 片头与暂停定位](docs/decisions/339-paused-video-and-opening-clocks.md)
+
 第 338 批修正窗口失焦后无法隐藏游戏光标的问题，并为带平滑跳转的条件配乐增加启动和暂停预读。待托管验证。[338 游戏光标与配乐分支](docs/decisions/338-stationary-cursors-and-smooth-choices.md)
 
 第 337 批修正游戏改写全局类后 KAG 创建书签和恢复分支的问题，补充窗口、事件和音频边界验证。待托管验证。[337 读档与运行时错误](docs/decisions/337-kag-containers-and-game-diagnostics.md)

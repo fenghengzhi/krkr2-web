@@ -3,6 +3,7 @@ import { enableGameSound } from '../helpers/enable-game-sound.ts'
 import { test, expect, observeVideoFrames } from '../helpers/video-presentation-browser.ts'
 import { readFileSync } from 'node:fs'
 import { evaluate } from '../helpers/browser-expression.ts'
+import { installHandoffReadbacks, type ProbeWindow } from '../helpers/video-handoff-capture.ts'
 async function waitForPlayback(page: Page, marker: string): Promise<void> {
   // Console editing may scroll the stage out of view. Playback tests observe a visible stage.
   await page.locator('canvas').scrollIntoViewIfNeeded()
@@ -84,6 +85,8 @@ for (const backend of ['asyncify', 'jspi'])
   }) => {
     const errors: string[] = []
     page.on('pageerror', (error) => errors.push(error.message))
+    await observeVideoFrames(page, { passive: true })
+    await installHandoffReadbacks(page)
     await page.goto(`/?backend=${backend}`)
     test.skip(
       backend === 'jspi' && !(await page.evaluate(() => 'Suspending' in WebAssembly)),
@@ -103,7 +106,10 @@ class Video extends VideoOverlay {
   function Video(window){super.VideoOverlay(window);}
   function onStatusChanged(status){states+=status+",";Debug.message("video-status="+status);}
   function onPeriod(reason){periods+=reason+",";Debug.message("video-period="+reason);}
-  function onFrameUpdate(frame){updates++;}
+  function onFrameUpdate(frame){
+    if(!updates)Debug.message("video-opening="+frame+","+__videoStatus+","+global.left.getMainPixel(32,24)+","+global.right.getMainPixel(32,24));
+    updates++;
+  }
 }
 var movie=new Video(window);movie.mode=vomLayer;movie.layer1=left;movie.layer2=right;
 movie.open("colors.mp4");movie.prepare();
@@ -118,13 +124,34 @@ Debug.message("video-ready="+movie.originalWidth+","+movie.originalHeight+","+mo
     ])
     await expect(page.locator('#logs')).toContainText('video-ready=64,48,18,1500')
     await expect(page.locator('#logs')).toContainText('video-period=2')
-    await expect(page.locator('#evaluate')).toBeEnabled()
-    let color = await sample(page, 0.2, 0.4)
-    expect(color[0]).toBeGreaterThan(220)
-    expect(color[1]).toBeLessThan(30)
+    // onPeriod runs before the silent pause and rewind. Inspect after the
+    // callback has returned, without seeking or waiting for a colour.
+    await evaluate(page, '[movie.__videoStatus,movie.frame,movie.position].join("|")', 'pause|0|0')
+    const prepared = await page.locator('canvas').evaluate(node => {
+      const video = document.querySelector('video')!
+      const read = (window as unknown as ProbeWindow).handoffReadbacks.capture(video, node as HTMLCanvasElement)
+      return { media: read.media, production: read.production, paint: read.paint, dropped: read.dropped,
+        logs: document.querySelector('#logs')?.textContent }
+    })
+    await test.info().attach('first-prepare-and-layers', { body: JSON.stringify(prepared), contentType: 'application/json' })
+    expect(prepared.dropped).toBe(0)
+    expect(prepared.media).toMatchObject({ paused: true, seeking: false, position: 0, width: 64, height: 48 })
+    expect(prepared.production?.pixels).toEqual(prepared.media.pixels)
+    expect([prepared.paint.width, prepared.paint.height]).toEqual([160, 60])
+    for (const x of [0, 80]) {
+      const layer: number[] = []
+      for (let y = 0; y < 48; y++) {
+        const offset = (160 * y + x) * 4
+        layer.push(...prepared.paint.pixels.slice(offset, offset + 64 * 4))
+      }
+      expect(layer).toEqual(prepared.media.pixels)
+      const color = await sample(page, .2 + x / 160, .4)
+      expect(color[0]).toBeGreaterThan(220)
+      expect(color[1]).toBeLessThan(30)
+    }
     await evaluate(page, '(function(){movie.frame=12;return movie.frame;})()', '12')
     for (const x of [0.2, 0.7]) {
-      color = await sample(page, x, 0.4)
+      const color = await sample(page, x, 0.4)
       expect(color[2]).toBeGreaterThan(220)
       expect(color[0]).toBeLessThan(30)
     }

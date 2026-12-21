@@ -30,7 +30,7 @@ import { VideoPeriod } from '../../../engine/media/video-period.ts'
 import { canRetainOpeningPicture, canRetainSelectedOpening, firstFrameRecoveryExcursion, firstFrameRecoveryPosition, needsFreshOpening,
   holdInitialVideoClock, observeOpeningRewind, pauseVideoForClock, confirmPlaybackClock, recoverVideoFirstFrame, VideoPlaybackPause,
   watchSilentProgress, type SilentProgress } from './first-frame-recovery.ts'
-import { finalLayerSample, LayerReadback, layerReadbackIsEarly, retryLayerSubmission } from './layer-readback.ts'
+import { finalLayerSample, lateLayerOpening, LayerReadback, layerReadbackIsEarly, retryLayerSubmission } from './layer-readback.ts'
 import { PresentationRefresh } from './presentation-refresh.ts'
 import { confirmedHeldOpening, watchHeldOpening, type HeldOpening } from './held-opening.ts'
 import { canReplayLayerZero, coverPausedVideo, pausedOpeningPosition, pausedSeekLeadIn, replayPausedSample, scheduleVisibleSeekRetry, seekAddressedOpening,
@@ -83,6 +83,8 @@ interface Movie {
   disposed: boolean
   period: VideoPeriod
   prepareToken: number
+  /** Only the Play immediately following a fresh Layer Prepare at zero. */
+  preparingLayer?: { epoch?: number; rejectedCounter?: number }
   seeking: boolean
   seekOperation?: object
   privateSeek?: { epoch: number; position: number }
@@ -658,6 +660,22 @@ export class WebVideoHost {
     return finalLayerSample(movie.timeline, movie.element.duration * 1000, movie.period.frame)
   }
   private emitPlaybackFrame(movie: Movie, submitted: number): void {
+    const opening = movie.preparingLayer, epoch = movie.epoch
+    if (opening?.epoch === epoch) {
+      // The first readback can already be several samples late even if
+      // rVFC was armed before play(). Rewind a silent Layer at most once.
+      // The running decoder still has to deliver a new frame for Prepare.
+      const counter = movie.presentedFrames
+      if (opening.rejectedCounter === undefined && counter !== undefined && Number.isSafeInteger(counter) && counter > 0 &&
+          movie.settings.mode === 1 && movie.prepareToken && lateLayerOpening(movie.element, movie.timeline)) {
+        opening.rejectedCounter = counter
+        void this.seekSeconds(movie, 0, { resolvedTarget: true }).catch(error => {
+          if (!movie.disposed && movie.epoch === epoch && movie.preparingLayer === opening) this.fail(error)
+        })
+        return
+      }
+      movie.preparingLayer = undefined
+    }
     const event = this.frame(movie, submitted)
     event.prepareToken = movie.prepareToken
     event.deferredPeriod = true
@@ -688,6 +706,12 @@ export class WebVideoHost {
       movie.cancelPlayRefresh = undefined
       if (movie.epoch !== epoch || movie.prepareToken !== prepareToken) { this.arm(movie); return }
       if (movie.disposed || movie.switching || this.isPaused || movie.seeking || movie.status !== 'play') return
+      const rejected = movie.preparingLayer?.rejectedCounter
+      if (rejected !== undefined && (!Number.isSafeInteger(metadata.presentedFrames) || metadata.presentedFrames <= rejected ||
+          !Number.isFinite(metadata.mediaTime) || !Number.isFinite(metadata.presentationTime) || metadata.presentationTime < 0)) {
+        this.arm(movie)
+        return
+      }
       this.observePresentation(movie, metadata)
       try {
         if (this.advanceClock(movie, false)) return
@@ -1659,6 +1683,7 @@ export class WebVideoHost {
       movie.period.set(settings.periodEventFrame, this.snapshot(movie).frame)
     movie.colorFilter = setMovieColorFilter(movie.element, movie.container, color ?? defaultVideoColors, movie.colorFilter)
     if (settings.mode !== movie.settings.mode) {
+      movie.preparingLayer = undefined
       movie.readback.cancel()
       this.cancelTail(movie)
       movie.hasPlaybackFrame = false
@@ -2365,6 +2390,7 @@ export class WebVideoHost {
     if (work?.timedOut) throw work.timedOut
     const waitingForTail = !!movie.cancelTailWait
     if (movie.epoch !== command.epoch) {
+      if (command.op !== 'play' || movie.preparingLayer?.epoch !== undefined) movie.preparingLayer = undefined
       movie.refresh.cancel()
       this.cancelFrame(movie)
     }
@@ -2418,9 +2444,13 @@ export class WebVideoHost {
         throw new Error('Invalid video prepare token')
       this.cancelFrame(movie)
       movie.prepareToken = command.token
+      movie.preparingLayer = command.token && movie.settings.mode === 1 && movie.status === 'pause' &&
+        movie.element.paused && !movie.element.seeking && movie.element.currentTime === 0 ? {} : undefined
     } else if (command.op === 'play') {
       if (movie.element.ended) await this.seek(movie, 0)
       this.current(movie, command.epoch)
+      if (movie.preparingLayer && movie.preparingLayer.epoch === undefined)
+        movie.preparingLayer.epoch = command.epoch
       movie.status = 'play'
       this.play(movie)
     } else if (command.op === 'stop' || command.op === 'pause') {

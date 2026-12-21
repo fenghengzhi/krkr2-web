@@ -42,6 +42,7 @@ for (const name of [
   'converted-loop-controls',
   'ordinary-loop-controls',
   'ordinary-loop-seek',
+  'prepare-late-layer',
   'cue-callback-barrier',
   'cue-tail-late',
   'cue-tail-receipt',
@@ -170,12 +171,23 @@ for (const name of [
       }),
     )
     await page.goto('/video-host-lifetime.html')
-    const result = await page.evaluate(async (name) => {
+    const run = await page.evaluate(async (name) => {
       const url = '/video-host-lifetime.mjs'
       const module = (await import(url)) as typeof import('../helpers/web-video-lifetime.ts')
       const bytes = new Uint8Array(await (await fetch('/video-host-lifetime.mp4')).arrayBuffer())
-      return module.exerciseWebVideoLifetime(name, bytes)
+      const trace: unknown[] = []
+      try {
+        return { result: await module.exerciseWebVideoLifetime(name, bytes, trace), trace }
+      } catch (error) {
+        if (!name.startsWith('edit-return-') && name !== 'prepare-late-layer') throw error
+        return { error: error instanceof Error ? error.message + '\n' + error.stack : String(error), trace }
+      }
     }, name)
+    if (returning || name === 'prepare-late-layer') await test.info().attach('opening-clock-and-submissions', {
+      body: Buffer.from(JSON.stringify({ name, events: run.trace, error: run.error })), contentType: 'application/json',
+    })
+    if (!run.result) throw new Error(run.error)
+    const result = run.result
     await test.info().attach('video-host-ownership', {
       body: Buffer.from(JSON.stringify(result)),
       contentType: 'application/json',
@@ -280,6 +292,9 @@ for (const name of [
       expect(result.switchEvidence[0]).toMatchObject({ pending: 0, comparedBytes: name === 'switch-opening-audio' ? 12288 : 19200 })
       expect(result.switchEvidence[1]).toMatchObject({ pending: 0, changedBytes: 1, preserved: 1 })
     }
+    if (name === 'prepare-late-layer') expect(result.switchEvidence).toMatchObject([{
+      phase: name, retry: [0], comparedBytes: 12288, restored: { status: 'pause', position: 0, frame: 0 },
+    }])
     if (returning) expect(result.switchEvidence).toMatchObject([
       { phase: 'returned', position: name.endsWith('mixer') ? 20 : 0, comparedBytes: 12288 },
       { phase: 'cancelled', live: name.endsWith('mixer') ? 1 : 0,

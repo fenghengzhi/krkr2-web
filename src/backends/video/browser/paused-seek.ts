@@ -1,7 +1,7 @@
 import type { VideoTimeline } from '../../../engine/ports/video.ts'
 import { videoFrameAt, videoPresentedFrameAt } from '../../../engine/media/video-time.ts'
 import { pauseVideoForClock } from './first-frame-recovery.ts'
-import { frameRetryTarget, matchesVideoClock, pausedVisibleRetry, privateSampleTarget, truncatedFramePair, waitForClockPresentation,
+import { frameRetryTarget, matchesVideoClock, pausedVisibleRetry, privateSampleTarget, seekableEndAt, truncatedFramePair, waitForClockPresentation,
   type ClockPresentationRecovery, type ClockPresentationTarget, type PrivateOpeningVisit, type VideoSampleHistory } from './clock-seek.ts'
 import { layerReadbackIsEarly } from './layer-readback.ts'
 
@@ -48,14 +48,24 @@ export class VideoSeekRetries {
 export function scheduleVisibleSeekRetry(video: HTMLVideoElement, timeline: VideoTimeline, position: number,
   target: ClockPresentationTarget, schedule: (callback: () => void, delay: number) => () => void,
   retry: () => void, allowed: () => boolean): () => void {
-  const ready = () => allowed() && video.isConnected && !video.error && !video.ended &&
-    video.readyState === 4 && video.ownerDocument.visibilityState === 'visible' &&
-    pausedVisibleRetry(video, position, target) === position
-  if (target.interiorClock !== position || !ready()) return schedule(retry, 1000)
+  const boundary = target.boundaryClock === position
+  if (!boundary && target.interiorClock !== position) return schedule(retry, 1000)
   const view = video.ownerDocument.defaultView, frame = videoFrameAt(timeline, position),
     start = timeline.times[frame], end = timeline.times[frame + 1] ?? timeline.duration,
     delay = Math.max(180, Math.ceil((end - start) * 3))
-  if (!view || !(start < position && position < end && delay < 1000)) return schedule(retry, 1000)
+  // A paused, fully buffered decoder may acknowledge the exact PTS twice
+  // with no submission. Use the same early retry as for an interior clock
+  // only while that complete sample remains directly addressable.
+  const indexed = () => {
+    if (!boundary) return true
+    if (video.currentTime !== position / 1000 || !Number.isFinite(video.duration) || end > video.duration * 1000) return false
+    const until = seekableEndAt(video.seekable, start)
+    return until !== undefined && end <= until
+  }
+  const ready = () => allowed() && video.isConnected && !video.error && !video.ended &&
+    video.readyState === 4 && video.ownerDocument.visibilityState === 'visible' &&
+    pausedVisibleRetry(video, position, target) === position && indexed()
+  if (!view || !(start <= position && position < end && delay < 1000) || !ready()) return schedule(retry, 1000)
   let live = true, paint: number | undefined
   const cancel = () => {
     if (!live) return
@@ -102,11 +112,8 @@ export function pausedOpeningPosition(
   // Both DOM microsecond rounding directions must stay inside frame 0.
   const middle = (first + next) / 2
   if (middle <= first + .001 || middle >= next - .001 || middle >= video.duration * 1000) return
-  const ranges = video.seekable
-  for (let i = 0; i < ranges.length; i++) {
-    const from = ranges.start(i) * 1000, to = ranges.end(i) * 1000
-    if (from >= 0 && from <= position && Number.isFinite(to) && to >= middle) return middle
-  }
+  const end = seekableEndAt(video.seekable, position)
+  if (end !== undefined && end >= middle) return middle
 }
 
 interface OpeningSeek {
@@ -176,9 +183,14 @@ export async function seekPausedOpening(video: HTMLVideoElement, options: Openin
     sampleClock = time
     return seek(time)
   }, undefined, metadata => { frame.submitted = metadata }, undefined,
-    privateSampleTarget(video, timeline, 0, options.scheduleRetry, options.openingVisit), undefined, options.watchRefresh)
+    privateSampleTarget(video, timeline, 0, options.scheduleRetry, options.openingVisit && {
+      ...options.openingVisit, leadIn: { clock: position, middle },
+    }), undefined, options.watchRefresh)
   stopped(sampleClock)
   if (!frame.submitted) throw new Error('Paused video did not submit the opening picture')
+  const end = seekableEndAt(video.seekable, position)
+  if (end === undefined || end < sampleClock)
+    throw new Error('Paused video lost the seekable audio lead-in')
   const before = capture()
   if (!before.some(value => value !== 0)) throw new Error('Paused video submitted no readable opening picture')
   await seek(position)

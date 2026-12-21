@@ -155,6 +155,8 @@ export interface ClockPresentationTarget {
   /** An interior clock that can be retried in place, in milliseconds.
    * Never use this value as the sample's presentation timestamp. */
   interiorClock?: number
+  /** A unique, addressable sample start for retry scheduling only. */
+  boundaryClock?: number
   /** A public SetFrame truncated just before a uniquely indexed PTS. */
   truncatedFrame?: boolean
   /** A completed Prepare may still show a later picture at clock zero. */
@@ -183,6 +185,9 @@ export interface PrivateOpeningVisit {
   history: VideoSampleHistory
   schedule: ClockPresentationRecovery['schedule']
   canVisit(): boolean
+  /** Only a covered return to an earlier audio clock can restore the
+   * public time after a final submission inside the opening sample. */
+  leadIn?: { clock: number; middle: number }
 }
 interface OpeningExcursion {
   frame: number
@@ -234,7 +239,9 @@ export function privateSampleAddress(
   }
 }
 
-function firstRangeEnd(ranges: TimeRanges, first: number): number | undefined {
+/** End of the continuous seekable interval containing the given clock.
+ * The input and result are milliseconds, unlike the DOM ranges. */
+export function seekableEndAt(ranges: TimeRanges, first: number): number | undefined {
   for (let index = 0; index < ranges.length; index++) {
     const start = ranges.start(index) * 1000, end = ranges.end(index) * 1000
     if (start >= 0 && start <= first && Number.isFinite(end) && first < end) return end
@@ -250,7 +257,7 @@ export function privateOpeningExcursion(
 ): OpeningExcursion | undefined {
   if (privateSampleAddress(video, timeline, 0, position) === undefined) return
   const back = privateSamplePosition(video, timeline, 0)
-  const end = firstRangeEnd(video.seekable, timeline.times[0]!)
+  const end = seekableEndAt(video.seekable, timeline.times[0]!)
   if (back === undefined || end === undefined || videoReportedFrameAt(timeline, back) !== 0) return
   for (const frame of [2, 1]) {
     if (frame === rejected) continue
@@ -265,7 +272,7 @@ export function privateSampleTarget(video: HTMLVideoElement, timeline: VideoTime
   schedule?: (retry: () => void) => () => void,
   visit?: Omit<PrivateOpeningVisit, 'canVisit'> & { canVisit?: () => boolean }): ClockPresentationTarget {
   const originalEnd = frame === 0 && schedule && visit?.canVisit
-    ? firstRangeEnd(video.seekable, timeline.times[0]!) : undefined
+    ? seekableEndAt(video.seekable, timeline.times[0]!) : undefined
   return {
     contains: time => videoReportedFrameAt(timeline, time) === frame,
     exact: time => videoPresentedFrameAt(timeline, time) === frame,
@@ -274,7 +281,7 @@ export function privateSampleTarget(video: HTMLVideoElement, timeline: VideoTime
       address: position => video.isConnected && video.ownerDocument.visibilityState === 'visible'
         ? privateSampleAddress(video, timeline, frame, position) : undefined,
       opening: visit?.canVisit && originalEnd !== undefined ? {
-        timeline, history: visit.history, schedule: visit.schedule, canVisit: visit.canVisit,
+        timeline, history: visit.history, schedule: visit.schedule, canVisit: visit.canVisit, leadIn: visit.leadIn,
         plan: (position, rejected) => !video.ended && video.isConnected && video.ownerDocument.visibilityState === 'visible'
           ? privateOpeningExcursion(video, timeline, position, rejected, originalEnd) : undefined,
       } : undefined,
@@ -343,12 +350,13 @@ export function positionPresentationTarget(timeline: VideoTimeline, position: nu
   // sample. Both directions of DOM clock rounding must stay inside that
   // unique sample. A fragment with a distinct sync picture is ambiguous.
   const first = timeline.times[target], next = timeline.times[target + 1] ?? timeline.duration
-  const interior = target > 0 && (!fragmentBoundary || sync === target) &&
+  const unique = target > 0 && (!fragmentBoundary || sync === target) &&
     Number.isFinite(timeline.duration) && Number.isFinite(first) && first >= 0 &&
-    next <= timeline.duration && first + .001 < position && position < next - .001 &&
+    next <= timeline.duration && position < next - .001 &&
     videoPresentedFrameAt(timeline, first) === target
   return {
-    ...(interior ? { interiorClock: position } : {}),
+    ...(unique && first + .001 < position ? { interiorClock: position } : {}),
+    ...(unique && first === position && Number.isSafeInteger(position * 1000) ? { boundaryClock: position } : {}),
     contains: (time) => videoReportedFrameAt(timeline, time) === target ||
       (sync !== undefined && videoPresentedFrameAt(timeline, time) === sync),
     exact: (time) => videoPresentedFrameAt(timeline, time) === target,
@@ -532,7 +540,7 @@ export function waitForClockPresentation(
             }
             if ((expected && !expected.contains(mediaTime)) || (!attempt && recovery?.departed?.(mediaTime)) ||
                 !Number.isSafeInteger(metadata.presentedFrames) || metadata.presentedFrames <= counterBefore ||
-                ((target?.requireNewCounter || attempt === 2) &&
+                ((target?.requireNewCounter || attempt >= 2) &&
                  (!Number.isFinite(metadata.presentationTime) || metadata.presentationTime < 0)) ||
                 ((!Number.isFinite(metadata.presentationTime) || metadata.presentationTime < startedAt) &&
                  !target?.exact(mediaTime) &&
@@ -639,8 +647,8 @@ export function waitForClockPresentation(
       callback = undefined
     }
     const revisitOpening = async () => {
-      const opening = target?.privateRetry?.opening
-      if (settled || presented || attemptNumber !== 1 || !opening) return
+      const retry = target?.privateRetry, opening = retry?.opening
+      if (settled || presented || attemptNumber !== 1 || !opening || !retry) return
       current()
       if (!opening.canVisit()) return
       const route = opening.plan(position, rejectedPicture)
@@ -651,6 +659,25 @@ export function waitForClockPresentation(
       // deadline and the largest counter, including the visit's submissions.
       position = route.back
       await seekAgain(false)
+      const origin = opening.leadIn, first = opening.timeline.times[0]!
+      if (settled || presented || !origin || !(origin.clock >= 0 && origin.clock < first - .001) ||
+          route.back !== first || !(origin.middle > first + .001)) return
+      // A paused WebKit decoder can visit a later picture and return to
+      // the exact edit boundary without submitting the opening. Re-enter
+      // the original midpoint once, under the same clock and deadline.
+      // The caller still compares every pixel across the audio rewind.
+      const inside = async () => {
+        if (settled || presented || attemptNumber !== 2) return
+        current()
+        if (video.ended || !opening.canVisit() || retry.address(position) !== origin.middle ||
+            !target?.contains(origin.middle)) return
+        const end = seekableEndAt(video.seekable, origin.clock)
+        if (end === undefined || end < origin.middle) return
+        startRetry()
+        position = origin.middle
+        await seekAgain(false)
+      }
+      cancelRecovery = retry.schedule(() => { void inside().catch(done) })
     }
     const retry = async () => {
       if (settled || attemptNumber !== 0 || presented) return

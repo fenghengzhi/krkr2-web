@@ -82,6 +82,7 @@ interface PhaseCaptureState {
 export type PhaseWindow = typeof globalThis & {
   __phaseNativeMixer?: AudioWorkletNode
   __phaseObservedVoices?: Map<number, SoundSnapshot>
+  __phasePausedReplies?: { serial: number; snapshot: SoundSnapshot; rate: number; frame?: number; source?: number }[]
   __phaseCapture?: PhaseCaptureState
   __phaseWriteEvents?: (offset: number, events: CapturedPhaseAudio['events']) => Promise<void>
 }
@@ -146,6 +147,12 @@ export function observeMixerInPage() {
                 ? message.event.snapshot
                 : undefined
           if (snapshot) voices.set(snapshot.id, snapshot)
+          // The script can read its flags several device quanta after Play.
+          // Keep the actual initial reply as well as the later inspections.
+          const replies = root.__phasePausedReplies
+          if (replies && replies.length < 32 && message.type === 'reply' && snapshot?.status === 'play' && snapshot.paused)
+            replies.push({ serial: message.serial, snapshot, rate: context.sampleRate,
+              frame: message.renderCursor?.outputFrame, source: message.renderCursor?.sourcePosition })
         })
       }
     }

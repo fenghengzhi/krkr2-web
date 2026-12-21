@@ -52,7 +52,16 @@ for (const binary of [false, true]) for (const row of [
       const extra = row.ahead ?? 8
       for (let i = 1; i <= extra; i++) {
         await settleAudioPages(audio)
-        clock.advance(125)
+        // With a 375 ms L1 the script may inspect flag 1 on either
+        // side of the very next device frame. Keep the other layouts
+        // advancing whole decode units as before.
+        if (row.units === 3) {
+          clock.advance(124.875)
+          await session.idle()
+          assert.equal(await session.evaluate('overtureRead()'), `play|1|0|0|${row.units + i - 1}`)
+          assert.equal(output[0]!.length, 1000 * i - 1)
+          clock.advance(.125)
+        } else clock.advance(125)
         await session.idle()
         assert.equal(await session.evaluate('overtureRead()'), `play|1|0|0|${row.units + i}`)
       }

@@ -400,7 +400,7 @@ test('a silent WMV Prepare recovers from picture one, then compares the entire o
     else assert.equal((await done).metadata.presentedFrames, 10)
     assert.equal(copies, 2)
     assert.deepEqual(f.writes, [63, 53, 123, 43, 0])
-    f.released(2)
+    f.released(3)
   }
 })
 
@@ -470,7 +470,104 @@ test('VC-1 lead-in retries wait for visibility and game resume and retire on a l
       assert.deepEqual(f.writes, [60, 50, 120, 40, 0])
       assert.equal(copies, 2)
     }
-    f.released(2)
+    f.released(phase === 'close' || phase === 'late' ? 2 : 3)
+  }
+})
+
+// WebKit Tests 415: returning to 43 ms did not always submit the first
+// picture. A 543 ms request could then deliver a real PTS of 43 ms.
+test('a private return to a silent edit boundary can reacquire picture zero once inside it', async () => {
+  const clip = { ...timeline, times: [43, 1043, 2043], frameDuration: 1000, duration: 3043 }
+  for (const mode of ['rewind', 'resume', 'late', 'gap', 'lost-range', 'retired', 'drift', 'close', 'silent']) {
+    const f = decoder(), position = mode === 'resume' ? 20 : 0
+    const page = Object.assign(new EventTarget(), { visibilityState: 'visible' as DocumentVisibilityState })
+    f.state.ownerDocument = page
+    f.state.currentTime = 2.043
+    f.state.duration = 3.043
+    let paused = false, retired = false, copies = 0
+    const retries = new VideoSeekRetries(() => paused)
+    const done = seekPausedOpening(f.video, {
+      timeline: clip, middle: 543, position, previousFrames: 3, signal: f.abort.signal,
+      current() { if (retired) throw new Error('superseded') },
+      scheduleRetry: retry => retries.schedule(f.video.ownerDocument, f.schedule, retry),
+      watchRefresh: f.watch, openingVisit: openingVisit(f, () => !paused),
+      async seek(time) {
+        if (time !== 20) return f.seek(time)
+        assert.equal(f.pending.size, 0)
+        f.writes.push(time)
+        f.state.currentTime = .02
+      },
+      capture() {
+        const pixels = new Uint8Array(64 * 48 * 4).fill(255)
+        if (++copies === 2 && mode === 'drift') pixels[pixels.length - 1] = 254
+        return pixels
+      },
+    })
+    await tick()
+    f.alarms.retry!()
+    await tick()
+    f.alarms.retry!()
+    await tick()
+    assert.deepEqual(f.writes, [543, 293, 2043])
+    f.take()(2.043, 4)
+    await tick()
+    const edge = [543, 293, 2043, 43], retry = f.alarms.retry!, stale = f.pending.values().next().value!
+    assert.deepEqual(f.writes, edge)
+    assert.equal(copies, 0)
+    if (mode === 'resume') {
+      paused = true
+      page.visibilityState = 'hidden'
+      retry()
+      paused = false
+      retries.resume()
+      assert.deepEqual(f.writes, edge)
+      page.visibilityState = 'visible'
+      page.dispatchEvent(new Event('visibilitychange'))
+    }
+    if (mode === 'gap') f.state.seekable = { ...stopped.seekable, start: () => .03 }
+    if (mode === 'late') f.take()(.043, 5)
+    if (mode === 'close') f.abort.abort()
+    retired = mode === 'retired'
+    retry()
+    if (mode === 'retired') await assert.rejects(done, /superseded/)
+    else if (mode === 'close') await assert.rejects(done, /cancelled/)
+    else if (mode === 'late') {
+      assert.equal((await done).metadata.presentedFrames, 5)
+      assert.deepEqual(f.writes, [...edge, 0])
+    } else {
+      await tick()
+      if (mode === 'gap') {
+        f.abort.abort()
+        await assert.rejects(done, /cancelled/)
+      } else {
+        retry()
+        assert.deepEqual(f.writes, [...edge, 543])
+        assert.equal(f.alarms.retry, undefined)
+        stale(performance.now(), { mediaTime: .043, presentedFrames: 99, presentationTime: performance.now() } as VideoFrameCallbackMetadata)
+        f.take()(.043, 4)
+        f.take()(1.043, 5)
+        f.take()(.043, 5)
+        const invalid = f.pending.values().next().value!
+        f.pending.clear()
+        invalid(performance.now(), { mediaTime: .043, presentedFrames: 6, presentationTime: NaN } as VideoFrameCallbackMetadata)
+        f.take()(.043, 6)
+        assert.equal(copies, 0)
+        if (mode === 'silent') {
+          f.abort.abort()
+          await assert.rejects(done, /cancelled/)
+        } else {
+          if (mode === 'lost-range') f.state.seekable = { ...stopped.seekable, start: () => .03 }
+          f.take()(.043, 7)
+          if (mode === 'lost-range') await assert.rejects(done, /seekable audio lead-in/)
+          else if (mode === 'drift') await assert.rejects(done, /changed the opening picture/)
+          else assert.equal((await done).metadata.presentedFrames, 7)
+        }
+        assert.deepEqual(f.writes, [...edge, 543, ...(copies ? [position] : [])])
+      }
+    }
+    if (['gap', 'retired', 'close'].includes(mode)) assert.deepEqual(f.writes, edge)
+    assert.equal(copies, ['rewind', 'resume', 'late', 'drift'].includes(mode) ? 2 : 0)
+    f.released(3)
   }
 })
 

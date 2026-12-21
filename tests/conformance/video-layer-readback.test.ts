@@ -2,7 +2,22 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { readFileSync } from 'node:fs'
 import { readVideoTimeline } from '../../src/formats/video/mp4.ts'
-import { finalLayerSample, LayerReadback, layerReadbackIsEarly, retryLayerSubmission } from '../../src/backends/video/browser/layer-readback.ts'
+import { finalLayerSample, lateLayerOpening, LayerReadback, layerReadbackIsEarly, retryLayerSubmission } from '../../src/backends/video/browser/layer-readback.ts'
+
+test('only a late first readback of a continuous silent Layer can return to its opening', async () => {
+  const timeline = await readVideoTimeline(new Uint8Array(readFileSync(new URL('../fixtures/video/colors.mp4', import.meta.url))))
+  assert(timeline)
+  const playing = { currentTime: .55, duration: 1.5, paused: false, ended: false, error: null,
+    seeking: false, readyState: 4, seekable: { length: 1, start: () => 0, end: () => 1.5 } }
+  assert(lateLayerOpening(playing, timeline))
+  for (const change of [{ paused: true }, { seeking: true }, { ended: true }, { currentTime: .249 },
+    { currentTime: 1.49 }, { readyState: 1 }, { duration: Infinity }, { error: {} as MediaError },
+    { seekable: { ...playing.seekable, start: () => .04 } }, { seekable: { ...playing.seekable, end: () => .5 } }])
+    assert(!lateLayerOpening({ ...playing, ...change }, timeline))
+  for (const media of [undefined, { ...timeline, audioStreams: 1 }, { ...timeline, times: [0, 0, 100, 400, 800] },
+    { ...timeline, times: [43, 143, 243, 343, 643] }, { ...timeline, times: [0, 300, 600, 900, 1200] }])
+    assert(!lateLayerOpening(playing, media))
+})
 
 test('only the uniquely indexed last Layer picture can delay EOF for a real period callback', async () => {
   const timeline = await readVideoTimeline(new Uint8Array(readFileSync(new URL('../fixtures/video/colors.mp4', import.meta.url))))
