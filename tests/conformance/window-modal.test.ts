@@ -98,7 +98,7 @@ async function fixture() {
     },
   })
   await loop.host('Modal.bind', [object()])
-  const add = () => windows.create(object(), object(), objects),
+  const add = () => windows.create(object(), object(), objects, object()),
     main = add(),
     parent = add(),
     child = add()

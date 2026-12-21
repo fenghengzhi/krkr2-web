@@ -842,7 +842,8 @@ export class EngineSession {
         this.deps.archives?.useLowMemory?.()
       }
       const handler: HostHandler = (operation, args, context) => this.host(operation, args, context)
-      handler.immediateState = (operation, id) => this.layerObjects?.immediateState(operation, id)
+      handler.immediateState = (operation, id) => operation === 'Window.state'
+        ? this.windows?.immediateState(id) : this.layerObjects?.immediateState(operation, id)
       handler.immediateLayerSet = (id, key, value) => {
         if (!this.executing || !localLayerSettings.has(key) ||
             !this.layerObjects?.immediateState('Layer.state', id)) return false
@@ -5664,9 +5665,9 @@ export class EngineSession {
         this.drawDevices.attach(number(0), number(2), this.runtime!.objectIdentity(args[1]))
         break
       case 'Window.create': {
-        if (!isScriptObject(args[0]) || !isScriptObject(args[1]))
-          throw new Error('Expected Window instance and native cleanup')
-        const window = this.windows!.create(args[0], args[1], context),
+        if (!isScriptObject(args[0]) || !isScriptObject(args[1]) || !isScriptObject(args[2]))
+          throw new Error('Expected Window instance, native cleanup and private state')
+        const window = this.windows!.create(args[0], args[1], context, args[2]),
           readiness = this.deps.renderer.waitWindowReady?.(window.id)
         if (readiness) {
           try {
@@ -5726,6 +5727,18 @@ export class EngineSession {
         controller?.clear()
         return this.inputs!.start(this.inputControllers.synchronize(), controller)
       }
+      case 'Window.state':
+      case 'Window.missingArguments': {
+        // Managed finalizers can still read the Window after it has left the
+        // public roster. Only native invalidation retires this state.
+        const id = isScriptObject(args[0]) ? this.runtime!.nativeLifetimeIdentifier(args[0], 'Window.invalidate') : undefined
+        if (id === undefined) throw new TjsError('TJSNativeClassCrash')
+        const window = this.windows!.get(id)
+        if (window.finished) throw new TjsError('TJSNativeClassCrash')
+        if (operation === 'Window.missingArguments') throw new TjsError('TJSBadParamCount')
+        value = window.scriptState
+        break
+      }
       case 'Window.identity':
         if (args[0] === null) value = 'null'
         else {
@@ -5746,7 +5759,7 @@ export class EngineSession {
         while (this.geometryTransactions.has(window.id))
           await this.geometryTransactions.get(window.id)!.catch(() => {})
         const candidate = window.state.copy(),
-          width = number(1), height = number(2), inner = operation === 'Window.innerResize'
+          width = clipInteger(1), height = clipInteger(2), inner = operation === 'Window.innerResize'
         candidate.assertWindowed()
         if (inner) candidate.resizeInner(width, height)
         else candidate.resize(width, height)
@@ -5756,16 +5769,16 @@ export class EngineSession {
       case 'Window.position': {
         const window = this.windows!.get(number(0))
         window.state.assertWindowed()
-        await this.setWindowProperty(window, 'left', number(1))
-        await this.setWindowProperty(window, 'top', number(2))
+        await this.setWindowProperty(window, 'left', clipInteger(1))
+        await this.setWindowProperty(window, 'top', clipInteger(2))
         break
       }
       case 'Window.constraints': {
         const window = this.windows!.get(number(0)), prefix = text(1)
         if (prefix !== 'min' && prefix !== 'max') throw new Error('Invalid Window constraint kind')
         window.state.assertWindowed()
-        await this.setWindowProperty(window, `${prefix}Width`, number(2))
-        await this.setWindowProperty(window, `${prefix}Height`, number(3))
+        await this.setWindowProperty(window, `${prefix}Width`, clipInteger(2))
+        await this.setWindowProperty(window, `${prefix}Height`, clipInteger(3))
         break
       }
       case 'Window.userHide':
@@ -5844,7 +5857,7 @@ export class EngineSession {
       }
       case 'Window.set': {
         await this.setWindowProperty(this.windows!.get(number(0)), text(1),
-          typeof args[2] === 'string' ? text(2) : number(2), true)
+          typeof args[2] === 'string' ? text(2) : clipInteger(2), true)
         break
       }
       case 'Window.zoom': {
@@ -5852,7 +5865,7 @@ export class EngineSession {
         while (this.geometryTransactions.has(window.id))
           await this.geometryTransactions.get(window.id)!.catch(() => {})
         const candidate = window.state.copy()
-        candidate.setZoom(number(1), number(2))
+        candidate.setZoom(clipInteger(1), clipInteger(2))
         await this.measureWindowGeometry(window, candidate, 'content')
         break
       }
@@ -5861,8 +5874,8 @@ export class EngineSession {
         while (this.geometryTransactions.has(window.id))
           await this.geometryTransactions.get(window.id)!.catch(() => {})
         const candidate = window.state.copy()
-        candidate.set('layerLeft', number(1))
-        candidate.set('layerTop', number(2))
+        candidate.set('layerLeft', clipInteger(1))
+        candidate.set('layerTop', clipInteger(2))
         await this.measureWindowGeometry(window, candidate, 'content')
         break
       }

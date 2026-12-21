@@ -296,7 +296,7 @@ test('the VCD opening returns through the first actual picture before restoring 
   assert.equal(video.currentTime, .05091111111111111)
 })
 
-function silentDecoder(action: 'replace' | 'rearm' = 'replace') {
+function silentDecoder(action: 'replace' | 'rearm' = 'replace', timeline?: VideoTimeline) {
   let allowed = true, throwing = false, reads = 0
   const progress: SilentProgress[] = []
   const video = Object.assign(new EventTarget(), {
@@ -309,7 +309,7 @@ function silentDecoder(action: 'replace' | 'rearm' = 'replace') {
       return { totalVideoFrames: this.total, droppedVideoFrames: this.dropped } as VideoPlaybackQuality
     },
   })
-  const close = watchSilentProgress(video, () => allowed, (event) => progress.push(event), action)
+  const close = watchSilentProgress(video, () => allowed, (event) => progress.push(event), action, timeline)
   return {
     video, close, progress, reads: () => reads, allow(value: boolean) { allowed = value },
     denyQuality(value: boolean) { throwing = value },
@@ -319,6 +319,58 @@ function silentDecoder(action: 'replace' | 'rearm' = 'replace') {
     },
   }
 }
+
+test('a slow title retains its original decoder until three distinct new pictures can have played', () => {
+  const sparse: VideoTimeline = {
+    times: [0, 1000, 2000], duration: 3000, frameDuration: 1000, audioStreams: 0, videoStreams: 1,
+  }
+  for (const first of [0, .3163928746669775]) {
+    const f = silentDecoder('replace', sparse)
+    f.advance(first, 0)
+    f.advance(1.1, 9)
+    f.advance(2.1, 17)
+    f.advance(2.998, 28)
+    assert.deepEqual(f.progress, [])
+    f.close()
+  }
+  const repeated = silentDecoder('replace', { ...sparse, times: [0, 500, 500, 500, 1000, 1000, 2100] })
+  repeated.advance(.25, 1)
+  repeated.advance(1.25, 6)
+  repeated.advance(2.099, 9)
+  assert.deepEqual(repeated.progress, [])
+  repeated.advance(2.1, 10)
+  assert.deepEqual(repeated.progress, [{ from: .25, to: 2.1, frames: 9 }])
+  repeated.close()
+})
+
+test('lead-ins, stalls and dropped submissions retain the original silent recovery gates', () => {
+  const indexed: VideoTimeline = {
+    times: [1000, 1250, 1500, 1750, 2000, 2250], duration: 2500, frameDuration: 250, audioStreams: 1, videoStreams: 1,
+  }
+  const leading = silentDecoder('replace', indexed)
+  leading.advance(0, 0)
+  leading.advance(1.49, 8)
+  assert.deepEqual(leading.progress, [])
+  leading.advance(1.5, 9)
+  assert.deepEqual(leading.progress, [{ from: 0, to: 1.5, frames: 9 }])
+  leading.close()
+  const f = silentDecoder('replace', indexed)
+  f.advance(.5, 1)
+  f.video.dispatchEvent(new Event('waiting'))
+  f.advance(1.25, 4)
+  f.advance(1.999, 7)
+  f.advance(2, 9, 3)
+  assert.deepEqual(f.progress, [])
+  f.advance(2.25, 10, 3)
+  assert.deepEqual(f.progress, [{ from: 1.25, to: 2.25, frames: 3 }])
+  f.close()
+  const dense = silentDecoder('replace', { ...indexed, times: Array.from({ length: 30 }, (_, i) => i * 1000 / 12),
+    frameDuration: 1000 / 12 })
+  dense.advance(.125, 1)
+  dense.advance(.875, 10)
+  assert.deepEqual(dense.progress, [{ from: .125, to: .875, frames: 9 }])
+  dense.close()
+})
 
 test('an advancing clock with empty WebKit frame counters can only rearm the original warmup', () => {
   const clocks = [.11764270833332663, .36965083333330145, .6202553333333101, .8724265833332567]

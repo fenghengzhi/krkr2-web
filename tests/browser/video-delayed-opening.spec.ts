@@ -77,7 +77,8 @@ for (const mode of ['return', 'short-range', 'stop', 'regressed', 'stalled'] as 
       const ready = page.getByText('opening-ready:pause|0|0|0|0', { exact: true })
       await canvas.click({ position: { x: 80, y: 68 } })
       if (mode === 'stop') {
-        await expect.poll(async () => (await trace()).held, { timeout: 15000, intervals: [50] }).toBe(1)
+        await expect.poll(() => page.evaluate(() => (window as unknown as DelayedOpeningWindow).openingTrace().held),
+          { timeout: 15000, intervals: [50] }).toBe(1)
         await expect(page.getByText(/^opening-ready:/)).toHaveCount(0)
         await page.locator('#stop').press('Enter')
         await game.waitForStopped()
@@ -131,6 +132,8 @@ for (const mode of ['return', 'short-range', 'stop', 'regressed', 'stalled'] as 
       else expect(observed.released!.reported).toBe(0)
       expect(observed.released!.at - observed.playing!).toBeGreaterThan(1000)
       expect(observed.released!.position).toBeGreaterThanOrEqual(target)
+      expect(observed.captured!.at).toBeLessThan(observed.released!.at)
+      expect(observed.captured!.position).toBeLessThan(1)
       expect(observed.samples.at(-1)?.picture).toBe(target)
       expect(numberOn(observed.original)).toBe(0)
       expect(numberOn(observed.later)).toBe(target)

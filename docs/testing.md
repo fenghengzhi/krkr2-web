@@ -2,6 +2,8 @@
 
 本项目的测试和可执行验证探测统一在 GitHub 托管 runner 上运行。本地只进行开发与代码检查，不运行 Node 测试、Playwright、专项探测或 `npm run check`，也不使用本机 self-hosted runner。
 
+第 325 批检查双窗口资源释放、原版参数错误及低帧率片头，在真实停止点击时记录画面和音频。待托管验证。[325 验证记录](decisions/325-window-state-and-sparse-openings.md)
+
 第 324 批增加 Windows 原版与 Web 的静止指针对照，记录旋转装饰线 80 种组合各自的检查结果。待托管验证。[324 验证记录](decisions/324-stationary-menu-input.md)
 
 第 323 批增加双窗口菜单与重绘检查，改用分声道打包方式传递 Playwright 录音，继续逐样本和逐标签核对。待托管验证。[323 验证记录](decisions/323-layer-controls-and-audio-capture.md)

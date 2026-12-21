@@ -8,7 +8,7 @@ import { installFirstFrameRecoveryGate, videoFirstFrameRecoverySource,
   type FirstFrameRecoveryWindow, type RecoveryMode } from '../helpers/video-first-frame-recovery.ts'
 import { installVideoAudioProbe, observeVideoAudio, observeVideoMedia } from '../helpers/video-audio-probe.ts'
 import { installVideoAudioChannelProbe, observeVideoAudioChannels } from '../helpers/video-audio-channel-probe.ts'
-import { installHandoffReadbacks, captureHandoff } from '../helpers/video-handoff-capture.ts'
+import { installHandoffReadbacks, captureHandoff, type HandoffProbe } from '../helpers/video-handoff-capture.ts'
 import { compareFirstFrameParents } from '../helpers/video-first-frame-controls.ts'
 
 for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
@@ -42,7 +42,7 @@ for (const path of ['recover', 'replay', 'rebuild'] as const) {
           pixels.push(value)
           return value
         },
-        checkImage = (value: Awaited<ReturnType<typeof collect>>) => {
+        checkImage = <T extends ReturnType<HandoffProbe['capture']>>(value: T) => {
           expect(value.media.paused).toBe(true); expect(value.media.seeking).toBe(false)
           expect(value.production?.pixels).toEqual(value.reads.cpu)
           expect(value.reads.cpuRepeated).toEqual(value.reads.cpu)
@@ -65,11 +65,29 @@ for (const path of ['recover', 'replay', 'rebuild'] as const) {
           ;(window as unknown as FirstFrameRecoveryWindow).firstFrameRecoveryGate.arm = mode
         }, mode)
         await canvas.click({ position: { x: 80, y: 65 } })
+        let parked: Awaited<ReturnType<typeof collect>> | undefined
         if (mode === 'cancel') {
-          // Wait for the first actual post-play rVFC, not the preload
-          // callback. Avoid a long polling interval on the moving decoder.
-          await expect.poll(async () => (await gate()).frames.some(frame =>
-            frame.mode === 'cancel' && frame.phase === 'warmup'), { intervals: [25] }).toBe(true)
+          // Start the independent screenshot as soon as the candidate has
+          // registered. Wait in the page for the real post-play callback.
+          // The Stop capture listener samples the game again on the click.
+          const deadline = performance.now() + 12000
+          const waiting = await page.waitForFunction(() => {
+            const gate = (window as unknown as FirstFrameRecoveryWindow).firstFrameRecoveryGate
+            return gate.arm === undefined && gate.pending() === 1
+          }, undefined, { polling: 25, timeout: 12000 })
+          await waiting.dispose()
+          const ready = page.waitForFunction(() =>
+            (window as unknown as FirstFrameRecoveryWindow).firstFrameRecoveryGate.frames.some(
+              frame => frame.mode === 'cancel' && frame.phase === 'warmup'),
+          undefined, { polling: 25, timeout: Math.max(1, deadline - performance.now()) })
+          try {
+            ;[parked] = await Promise.all([collect(), ready])
+            await page.locator('#stop').press('Enter')
+          } finally {
+            await ready.then(handle => handle.dispose(), () => {})
+          }
+          await game.waitForStopped()
+          await page.evaluate(() => (window as unknown as FirstFrameRecoveryWindow).firstFrameRecoveryGate.late())
         } else await expect.poll(async () => (await gate()).attempts.length).toBe(round + 1)
         const attempt = (await gate()).attempts[round]!
         expect(attempt.mode).toBe(mode); expect(attempt.private).toBe(true); expect(attempt.muted).toBe(true)
@@ -77,17 +95,24 @@ for (const path of ['recover', 'replay', 'rebuild'] as const) {
         const finished = page.getByText(`cutscene-recovered:${round}:pause:${replay ? 0 : 10}`, { exact: true })
         if (mode !== 'recover' && mode !== 'rebuild') {
           await expect(finished).toHaveCount(0)
-          // Capture the live picture and both graphs, then issue Stop before
-          // comparing large pixel arrays. The browser keeps decoding while
-          // the test runner processes these arrays and may replace a stalled
-          // decoder during that time.
-          const [held, audio] = await Promise.all([collect(), observeVideoAudioChannels(page)])
-          if (mode === 'cancel') {
-            await page.locator('#stop').press('Enter')
-            await game.waitForStopped()
-            await page.evaluate(() => (window as unknown as FirstFrameRecoveryWindow).firstFrameRecoveryGate.late())
-          }
           const observed = await gate()
+          let held: Awaited<ReturnType<typeof collect>>, audio: Awaited<ReturnType<typeof observeVideoAudioChannels>>
+          if (mode === 'cancel') {
+            const payload = await page.evaluate(() => {
+              const gate = (window as unknown as FirstFrameRecoveryWindow).firstFrameRecoveryGate
+              if (!gate.stopSample) throw new Error(gate.stopError ?? 'No pending decoder on trusted Stop')
+              return JSON.stringify(gate.stopSample)
+            })
+            const clicked = JSON.parse(payload) as NonNullable<FirstFrameRecoveryWindow['firstFrameRecoveryGate']['stopSample']>
+            if (!parked) throw new Error('Missing independent screenshot during private decode')
+            held = parked
+            audio = clicked.audio
+            pixels.push(clicked.frame)
+            checkImage(clicked.frame)
+            expect(clicked.frame.media).toEqual(before.media)
+            expect(clicked.frame.paint).toEqual(before.paint)
+            expect(clicked.frame.production?.source).toBe(held.production?.source)
+          } else [held, audio] = await Promise.all([collect(), observeVideoAudioChannels(page)])
           observations.push({ phase: mode, gate: observed, audio })
           checkImage(held)
           expect(held.media).toEqual(before.media); expect(held.paint).toEqual(before.paint)

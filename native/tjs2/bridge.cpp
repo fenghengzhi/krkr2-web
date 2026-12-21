@@ -715,25 +715,27 @@ bool immediateState(Vm* vm, const ttstr& name, tTJSVariant& receiver, tTJSVarian
     return readObservedOwner(vm, token, result);
 }
 
-// Two-layer drawing operations receive script objects, never a script's
-// mutable __id member. Resolve the native slot on Object, even for a source
-// closure with a different ObjThis. The state check excludes closing layers.
-bool immediateLayerId(Vm* vm, tTJSVariant& value, tTJSVariant* result, bool returnState = false) {
+// Resolve the native slot on Object, even for a source closure with a
+// different ObjThis. Closing owners fall through to ordinary dispatch.
+enum class VisualLookup { LayerId, LayerState, WindowState };
+bool immediateVisual(Vm* vm, tTJSVariant& value, tTJSVariant* result, VisualLookup lookup) {
     if(value.Type() != tvtObject || !canReadImmediately(vm)) return false;
     auto* owner = dynamic_cast<tTJSCustomObject*>(value.AsObjectNoAddRef());
     if(!owner || !owner->IsLifetimeValid()) return false;
-    const auto classId = TJSFindNativeClassID(u"krkr2-web.HostLifetime.Layer.invalidate");
+    const bool window = lookup == VisualLookup::WindowState;
+    const auto classId = TJSFindNativeClassID(window ? u"krkr2-web.HostLifetime.Window.invalidate"
+                                                     : u"krkr2-web.HostLifetime.Layer.invalidate");
     iTJSNativeInstance* instance = nullptr;
     if(classId < 0 || TJS_FAILED(owner->tTJSCustomObject::NativeInstanceSupport(
         TJS_NIS_GETINSTANCE, classId, &instance))) return false;
-    const auto* layer = dynamic_cast<HostLifetime*>(instance);
-    if(!layer) return false;
-    const auto id = layer->Identifier(vm);
+    const auto* lifetime = dynamic_cast<HostLifetime*>(instance);
+    if(!lifetime) return false;
+    const auto id = lifetime->Identifier(vm);
     if(id <= 0 || id > 0x7fffffff) return false;
-    const auto token = dispatch_state(vm, 1, static_cast<int>(id));
+    const auto token = dispatch_state(vm, window ? 3 : 1, static_cast<int>(id));
     if(!token) return false;
     krkr_vm_check_cancellation();
-    if(returnState) return readObservedOwner(vm, token, result);
+    if(lookup != VisualLookup::LayerId) return readObservedOwner(vm, token, result);
     if(result) *result = static_cast<tjs_int64>(id);
     return true;
 }
@@ -997,12 +999,13 @@ public:
         }
         if(count == 2 && (name == u"Layer.identity" || name == u"Layer.source")) {
             if(name == u"Layer.source") args[1]->AsObjectClosureNoAddRef();
-            if(immediateLayerId(vm, *args[1], result)) return TJS_S_OK;
+            if(immediateVisual(vm, *args[1], result, VisualLookup::LayerId)) return TJS_S_OK;
         }
-        // A Layer.font lookup already has its receiver. Resolve the same
-        // observed state in one pass without reading a script-owned id.
+        // Read receiver state in one pass without reading a script-owned id.
         if(count == 2 && name == u"Layer.state" && args[1]->Type() == tvtObject &&
-            immediateLayerId(vm, *args[1], result, true)) return TJS_S_OK;
+            immediateVisual(vm, *args[1], result, VisualLookup::LayerState)) return TJS_S_OK;
+        if(count == 2 && name == u"Window.state" &&
+            immediateVisual(vm, *args[1], result, VisualLookup::WindowState)) return TJS_S_OK;
         if(count == 2 && immediateState(vm, name, *args[1], result)) return TJS_S_OK;
         if(count == 2 && name == u"Checkpoint.enter" && emptyCheckpoint(vm, name, *args[1], result))
             return TJS_S_OK;
@@ -1112,6 +1115,7 @@ public:
         if(count == 3 && (name == u"Video.create" || name == u"Video.mixingLayer"))
             args[2]->AsObjectClosureNoAddRef();
         if(count == 4 && name == u"Video.layer") args[3]->AsObjectClosureNoAddRef();
+        if(count == 2 && name == u"Window.identity") args[1]->AsObjectClosureNoAddRef();
         if(name == u"Transition.closure") {
             if(count != 2) return TJS_E_BADPARAMCOUNT;
             args[1]->AsObjectClosureNoAddRef();

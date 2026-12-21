@@ -2,169 +2,163 @@
 // including focusable and fullScreen, convert through tjs_int.
 const booleanWindowProperties = new Set(['visible', 'innerSunken', 'showScrollBars', 'stayOnTop', 'trapKey', 'useMouseKey'])
 
+const windowPairs: readonly (readonly [name: string, operation: string, constraint?: 'min' | 'max'])[] = [
+  ['setInnerSize', 'innerResize'], ['setSize', 'resize'], ['setPos', 'position'],
+  ['setLayerPos', 'layerPosition'], ['setZoom', 'zoom'],
+  ['setMinSize', 'constraints', 'min'], ['setMaxSize', 'constraints', 'max'],
+]
+
 /** Optional native argument policy is fixed by the loaded kernel at bootstrap. */
 export const windowClass = (nativeWindowInput = false): string => String.raw`
-function __krkrWindowInvalidate(window,id) {
+function __krkrWindowInvalidate(window,id,state) {
   try {
-    window.__windowClosing=true;
-    __host("Window.detachInput",id);
-    var objects=window.__windowObjects;
-    if(objects!==void) {
-      for(var i=0;i<objects.count;i++) {
-        try { invalidate objects[i]; } catch(error) { Debug.message(error.message); }
-      }
-      objects.clear();
+    state.closing=true;
+    global.__host("Window.detachInput",id);
+    var objects=state.objects;
+    for(var i=0;i<objects.count;i++) {
+      try { invalidate objects[i]; } catch(error) { Debug.message(error.message); }
     }
-    if(window.__windowMenu!==null && window.__windowMenu!==void) invalidate window.__windowMenu;
-    if(typeof window.__windowDrawDevice=="Object" && window.__windowDrawDevice!==null) invalidate window.__windowDrawDevice;
-    window.__windowDrawDevice=void;
+    objects.clear();
+    state.keys.clear();
+    if(state.menu!==null) invalidate state.menu;
+    if(typeof state.device=="Object" && state.device!==null) invalidate state.device;
+    state.device=void;
   } catch(error) {
-    __host("Window.finish",id);
+    global.__host("Window.finish",id);
     throw error;
   }
-  __host("Window.finish",id);
+  global.__host("Window.finish",id);
+}
+function __krkrWindowDevice(state,value) {
+  // The old device is invalidated before the replacement interface is read.
+  if(typeof state.device=="Object" && state.device!==null)invalidate state.device;
+  state.device=value;
+  global.__host("Window.drawDeviceClear",state.id);
+  if(typeof value=="Object")global.__host("Window.drawDeviceSet",state.id,value,int(value.interface));
+  global.__host("Input.synchronize");
 }
 class Window {
-  var __windowId, __windowMenu=null, __windowObjects, __windowKeys, __windowDrawDevice, __windowClosing=false, __windowCanClose=false, __windowUserClosing=false;
+  // Kept for scripts that read an identifier. Built-in operations resolve
+  // their actual receiver, even after a script writes this member.
+  var __windowId;
   function Window() {
-    if(!__host("Input.windowConfigured")) {
-      var padMode=__host("System.getArgument","-joypad"),
-          padDelay=__host("System.getArgument","-paddelay"),
-          padInterval=__host("System.getArgument","-padinterval");
-      __host("Input.configureWindow",int(padMode===void || padMode==="dinput"),
+    if(!global.__host("Input.windowConfigured")) {
+      var padMode=global.__host("System.getArgument","-joypad"),
+          padDelay=global.__host("System.getArgument","-paddelay"),
+          padInterval=global.__host("System.getArgument","-padinterval");
+      global.__host("Input.configureWindow",int(padMode===void || padMode==="dinput"),
         int(padDelay===void ? 500 : padDelay),int(padInterval===void ? 30 : padInterval));
     }
-    __windowObjects=[];__windowKeys=[];
-    __windowId=__host("Window.create",this,__krkrWindowInvalidate);
-    drawDevice=new global.Window.PassThroughDrawDevice();
+    var state=%[objects:[],keys:[],menu:null,device:void,closing:false,canClose:false,userClosing:false];
+    state.id=global.__host("Window.create",this,global.__krkrWindowInvalidate,state);
+    __windowId=state.id;
+    global.__krkrWindowDevice(state,new global.Window.PassThroughDrawDevice());
   }
   function finalize() {}
-  function add(object) {
-    if(__windowClosing)return;
-    var key=__host("Window.identity",object);
-    if(__windowKeys.find(key)<0){__windowKeys.add(key);__windowObjects.add(object);}
+  property __windowMenu {getter(){return global.__host("Window.state",this).menu;}}
+  property __windowObjects {getter(){
+    var copy=[];copy.assign(global.__host("Window.state",this).objects);return copy;
+  }}
+  function add(args*) {
+    var state=global.__host(args.count?"Window.state":"Window.missingArguments",this);
+    var key=global.__host("Window.identity",args[0]);
+    if(!state.closing && state.keys.find(key)<0){state.keys.add(key);state.objects.add(args[0]);}
   }
-  function remove(object) {
-    if(__windowClosing)return;
-    var index=__windowKeys.find(__host("Window.identity",object));
-    if(index>=0){__windowKeys.erase(index);__windowObjects.erase(index);}
+  function remove(args*) {
+    var state=global.__host(args.count?"Window.state":"Window.missingArguments",this);
+    var key=global.__host("Window.identity",args[0]);
+    if(state.closing)return;
+    var index=state.keys.find(key);
+    if(index>=0){state.keys.erase(index);state.objects.erase(index);}
   }
   property menu { getter() {
-    if(__windowMenu===null) {
-      __windowMenu=new MenuItem(this,this);
-    }
-    return __windowMenu;
+    var state=global.__host("Window.state",this);
+    if(state.menu===null)state.menu=new global.MenuItem(this,this);
+    return state.menu;
   } }
-  property primaryLayer { getter() { return __host("Window.primary",__windowId); } }
+  property primaryLayer { getter() { return global.__host("Window.primary",global.__host("Window.state",this).id); } }
   property drawDevice {
-    getter(){return __windowDrawDevice;}
-    setter(value){
-      // Native invalidates the previous device before assigning/extracting
-      // the replacement interface. A bad replacement does not revive it.
-      if(typeof __windowDrawDevice=="Object" && __windowDrawDevice!==null)invalidate __windowDrawDevice;
-      __windowDrawDevice=value;
-      __host("Window.drawDeviceClear",__windowId);
-      if(typeof value=="Object")__host("Window.drawDeviceSet",__windowId,value,int(value.interface));
-      __host("Input.synchronize");
-    }
+    getter(){return global.__host("Window.state",this).device;}
+    setter(value){global.__krkrWindowDevice(global.__host("Window.state",this),value);}
   }
   function __windowDispatch(name,args) { return this[name](args*); }
   function showModal() {
     // Keep the attempt alive on the TJS stack. If native release fails before
     // the modal continuation starts, only this attempt may be rolled back.
-    var request=[];
-    try { return __host("Window.showModal",__windowId,request); }
+    var id=global.__host("Window.state",this).id,request=[];
+    try { return global.__host("Window.showModal",id,request); }
     catch(error) {
-      try { __host("Window.modalAbort",__windowId,request); } catch(cleanupError) {}
+      try { global.__host("Window.modalAbort",id,request); } catch(cleanupError) {}
       throw error;
     }
   }
   function close() {
-    if(__windowUserClosing)return;
-    if(__host("Window.modalClose",__windowId))return;
+    var state=global.__host("Window.state",this);
+    if(state.userClosing)return;
+    if(global.__host("Window.modalClose",state.id))return;
     var window=this;
-    __windowCanClose=true;
+    state.canClose=true;
     onCloseQuery(true);
-    if((isvalid window) && window.__windowCanClose) invalidate window;
+    if((isvalid window) && state.canClose) invalidate window;
   }
   function __windowUserClose() {
-    if(__windowUserClosing)return;
-    __windowUserClosing=true;
+    var state=global.__host("Window.state",this);
+    if(state.userClosing)return;
+    state.userClosing=true;
     onCloseQuery(true);
   }
-  function bringToFront() { __host("Window.activate",__windowId); }
+  function bringToFront() { global.__host("Window.activate",global.__host("Window.state",this).id); }
   function beginMove() {
-    var request=[];
+    var id=global.__host("Window.state",this).id,request=[];
     try {
-      var result=__host("Window.beginMove",__windowId,request);
-      if(typeof result=="String")throw new Exception(result);
+      var result=global.__host("Window.beginMove",id,request);
+      if(typeof result=="String")throw new global.Exception(result);
     } catch(error) {
-      try { __host("Window.moveAbort",__windowId,request); } catch(cleanupError) {}
+      try { global.__host("Window.moveAbort",id,request); } catch(cleanupError) {}
       throw error;
     }
   }
   function onCloseQuery(canClose) {
-    if(__host("Window.modalRespond",__windowId,int(!!canClose))) {
-      __windowUserClosing=false;
-      if(canClose && __host("Window.isMain",__windowId)) invalidate this;
+    var state=global.__host("Window.state",this);
+    if(global.__host("Window.modalRespond",state.id,int(!!canClose))) {
+      state.userClosing=false;
+      if(canClose && global.__host("Window.isMain",state.id)) invalidate this;
       return;
     }
-    if(!__windowUserClosing){__windowCanClose=!!canClose;return;}
-    __windowUserClosing=false;
+    if(!state.userClosing){state.canClose=!!canClose;return;}
+    state.userClosing=false;
     if(!canClose)return;
     var window=this;
-    if(__host("Window.isMain",__windowId)) invalidate window;
-    else __host("Window.userHide",__windowId);
+    if(global.__host("Window.isMain",state.id)) invalidate window;
+    else global.__host("Window.userHide",state.id);
   }
-  function setInnerSize(args*) {
-    if(args.count<2)throw new Exception("Window.setInnerSize requires width and height");
-    __host("Window.innerResize",__windowId,int(args[0]),int(args[1]));
-  }
-  function setSize(args*) {
-    if(args.count<2)throw new Exception("Window.setSize requires width and height");
-    __host("Window.resize",__windowId,int(args[0]),int(args[1]));
-  }
-  function setPos(args*) {
-    if(args.count<2)throw new Exception("Window.setPos requires left and top");
-    __host("Window.position",__windowId,int(args[0]),int(args[1]));
-  }
-  function setLayerPos(args*) {
-    if(args.count<2)throw new Exception("Window.setLayerPos requires left and top");
-    __host("Window.layerPosition",__windowId,int(args[0]),int(args[1]));
-  }
-  function setZoom(args*) {
-    if(args.count<2)throw new Exception("Window.setZoom requires numerator and denominator");
-    __host("Window.zoom",__windowId,int(args[0]),int(args[1]));
-  }
-  function setMinSize(args*) {
-    if(args.count<2)throw new Exception("Window.setMinSize requires width and height");
-    __host("Window.constraints",__windowId,"min",int(args[0]),int(args[1]));
-  }
-  function setMaxSize(args*) {
-    if(args.count<2)throw new Exception("Window.setMaxSize requires width and height");
-    __host("Window.constraints",__windowId,"max",int(args[0]),int(args[1]));
-  }
+  ${windowPairs.map(([name, operation, constraint]) => `function ${name}(args*) {
+    var id=global.__host(args.count<2?"Window.missingArguments":"Window.state",this).id;
+    global.__host("Window.${operation}",id,${constraint ? JSON.stringify(constraint) + ',' : ''}int(args[0]),int(args[1]));
+  }`).join('\n')}
   function update(args*) {
+    var id=global.__host("Window.state",this).id;
     // Fixed 2.32 Intf tests the second argument's presence before converting
     // the first. Form.UpdateWindow itself ignores the resulting update type.
     if(args.count>=2 && args[1]!==void)int(args[0]);
-    __host("Window.update",__windowId);
+    global.__host("Window.update",id);
   }
-  function hideMouseCursor() { mouseCursorState=mcsTempHidden; }
+  function hideMouseCursor() { global.__host("Window.set",global.__host("Window.state",this).id,"mouseCursorState",global.mcsTempHidden); }
   function onFileDrop(args*) {
-    if(args.count<1)throw new Exception("Window.onFileDrop requires files");
+    global.__host(args.count?"Window.state":"Window.missingArguments",this);
     if(typeof this.action!="undefined")this.action(%[type:"onFileDrop",target:this,files:args[0]]);
   }
-  function setMaskRegion(threshold=void) { __host("Window.setMaskRegion",__windowId,threshold===void?1:int(threshold)); }
-  function removeMaskRegion() { __host("Window.removeMaskRegion",__windowId); }
+  function setMaskRegion(threshold=void) { global.__host("Window.setMaskRegion",global.__host("Window.state",this).id,threshold===void?1:int(threshold)); }
+  function removeMaskRegion() { global.__host("Window.removeMaskRegion",global.__host("Window.state",this).id); }
   function postInputEvent(args*) {
-    ${nativeWindowInput ? '__host("Window.postInputNative",__windowId,args*);' : String.raw`
+    var id=global.__host(args.count?"Window.state":"Window.missingArguments",this).id;
+    ${nativeWindowInput ? 'global.__host("Window.postInputNative",id,args*);' : String.raw`
     // Explicit compatibility for an older kernel without the native argument
     // reader. Bootstrap selects this branch from the actual kernel capability.
     var name=args[0],params=args.count<2?null:args[1];
     if(name!="onKeyDown" && name!="onKeyUp" && name!="onKeyPress")throw new Exception("Unknown input event: "+name);
     if(params===null || params.key===void)throw new Exception("Input event requires key");
-    __host("Window.postInput",__windowId,string(name),name=="onKeyPress"?string(params.key):int(params.key),int(params.shift));
+    global.__host("Window.postInput",id,string(name),name=="onKeyPress"?string(params.key):int(params.key),int(params.shift));
     `}
   }
   ${[
@@ -189,7 +183,7 @@ class Window {
   ]
     .map(
       ([name, args]) =>
-        `function ${name}(${args}){if(typeof this.action!="undefined")this.action(%[type:"${name}",target:this${
+        `function ${name}(${args}){global.__host("Window.state",this);if(typeof this.action!="undefined")this.action(%[type:"${name}",target:this${
           args
             ? ',' +
               args
@@ -201,13 +195,16 @@ class Window {
     )
     .join('\n')}
   property focusedLayer {
-    getter(){return global.__host("Input.get",0,"focusedLayer",__windowId);}
-    setter(layer){global.__host("Input.focus",layer===null || layer===void ? 0 : global.__host("Layer.source",layer),1,__windowId);}
+    getter(){return global.__host("Input.get",0,"focusedLayer",global.__host("Window.state",this).id);}
+    setter(layer){
+      var id=global.__host("Window.state",this).id;
+      global.__host("Input.focus",layer===null || layer===void ? 0 : global.__host("Layer.source",layer),1,id);
+    }
   }
-  property currentModalLayer {getter(){return __host("Input.get",0,"currentModalLayer",__windowId);}}
+  property currentModalLayer {getter(){return global.__host("Input.get",0,"currentModalLayer",global.__host("Window.state",this).id);}}
   // TJS class properties are callable on the class and inherited by instances.
   // This query deliberately does not depend on an instance or __windowId.
-  property mainWindow { getter() { return __host("Window.main"); } }
+  property mainWindow { getter() { return global.__host("Window.main"); } }
   ${[
     'caption',
     'visible',
@@ -239,8 +236,8 @@ class Window {
     .map((name) => {
       const argument = name === 'caption' ? 'string(value)' : booleanWindowProperties.has(name) ? 'int(!!value)' : 'int(value)'
       return `property ${name} {
-    getter() { return __host("Window.get",__windowId,"${name}"); }
-    setter(value) { __host("Window.set",__windowId,"${name}",${argument}); }
+    getter() { return global.__host("Window.get",global.__host("Window.state",this).id,"${name}"); }
+    setter(value) { global.__host("Window.set",global.__host("Window.state",this).id,"${name}",${argument}); }
   }`
     })
     .join('\n')}

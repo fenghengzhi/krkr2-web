@@ -22,6 +22,7 @@ const restricted = [
 const source = String.raw`
 System.exitOnWindowClose=false;
 System.assignMessage("TVPInvalidPropertyInFullScreen","window-fullscreen:guard");
+System.assignMessage("TJSBadParamCount","window-count:guard");
 var resizes=0,secondaryDeaths=0,secondaryManagedDeaths=0,other=null;
 var win=new Window();win.setInnerSize(120,80);win.setPos(10,20);win.visible=true;
 win.onResize=function(){global.resizes++;};
@@ -171,7 +172,7 @@ for (const binary of [false, true]) {
       const before = f.view(), errors = (await f.session.evaluate('missingPairArguments()')).split('\n')
       assert.equal(errors.length, methods.length)
       for (let i = 0; i < errors.length; i++) {
-        assert(errors[i]!.includes(`Window.${methods[i]![0]} requires`), errors[i])
+        assert.equal(errors[i], 'window-count:guard', methods[i]![0])
         assert.notEqual(errors[i], 'window-fullscreen:guard')
       }
       assert.deepEqual(f.view(), before)

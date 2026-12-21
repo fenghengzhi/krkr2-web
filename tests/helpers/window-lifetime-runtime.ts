@@ -149,8 +149,8 @@ export async function exerciseWindowLifetime(
     const owned = state()
     check(
       owned.windowSources === baseline.windowSources + 1 &&
-        owned.weakOwners === baseline.weakOwners + 2,
-      'Window and default draw device are not independently observed',
+        owned.weakOwners === baseline.weakOwners + 3,
+      'Window, private state and default draw device are not independently observed',
     )
     check(
       (await session.evaluate('win.__windowMenu===null')) === '1',
@@ -170,7 +170,7 @@ export async function exerciseWindowLifetime(
     const observeDevice = async (
       stage: string,
       windowDelta: number,
-      ownerDelta: number,
+      deviceDelta: number,
       expression: string,
       expectedResult: string,
     ) => {
@@ -178,7 +178,7 @@ export async function exerciseWindowLifetime(
       await session.idle()
       const observed = state(), expected = {
         windowSources: deviceBaseline.windowSources + windowDelta,
-        weakOwners: deviceBaseline.weakOwners + ownerDelta,
+        weakOwners: deviceBaseline.weakOwners + 2 * windowDelta + deviceDelta,
         result: expectedResult,
       }
       drawDeviceOwnership.push({ stage, observed, expected, result })
@@ -191,23 +191,23 @@ export async function exerciseWindowLifetime(
     }
     await execute('deviceLifetimeStep(0);')
     const deviceWindow = await session.evaluate('win.__windowId')
-    const deviceOwned = await observeDevice('default-created', 1, 2,
+    const deviceOwned = await observeDevice('default-created', 1, 1,
       'win.__windowId+","+(isvalid win)+","+(isvalid deviceBefore)+","+int(win.drawDevice===deviceBefore)+","+int(deviceBefore.interface>0)+","+int(win.__windowMenu===null)',
       deviceWindow + ',1,1,1,1,1')
     await execute('deviceLifetimeStep(1);')
-    await observeDevice('unbound-created', 1, 3,
+    await observeDevice('unbound-created', 1, 2,
       'win.__windowId+","+(isvalid deviceBefore)+","+(isvalid deviceNext)+","+int(win.drawDevice===deviceBefore)+","+int(deviceNext.interface!=deviceBefore.interface)',
       deviceWindow + ',1,1,1,1')
     await execute('deviceLifetimeStep(2);')
-    await observeDevice('default-invalidated-by-replacement', 1, 2,
+    await observeDevice('default-invalidated-by-replacement', 1, 1,
       'win.__windowId+","+(isvalid win)+","+(isvalid deviceBefore)+","+(isvalid deviceNext)+","+int(win.drawDevice===deviceNext)',
       deviceWindow + ',1,0,1,1')
     await execute('deviceLifetimeStep(3);')
-    await observeDevice('device-cleared-window-retained', 1, 1,
+    await observeDevice('device-cleared-window-retained', 1, 0,
       'win.__windowId+","+(isvalid win)+","+(isvalid deviceNext)+","+int(win.drawDevice===void)+","+win.caption',
       deviceWindow + ',1,0,1,original')
     await execute('deviceLifetimeStep(4);')
-    await observeDevice('new-device-attached', 1, 2,
+    await observeDevice('new-device-attached', 1, 1,
       'win.__windowId+","+(isvalid win)+","+(isvalid deviceLast)+","+int(win.drawDevice===deviceLast)+","+int(deviceLast.interface>0)',
       deviceWindow + ',1,1,1,1')
     await execute('deviceLifetimeStep(5);')

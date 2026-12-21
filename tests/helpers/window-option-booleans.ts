@@ -6,12 +6,16 @@
 export const windowOptionCases = [
   { id: 'window-options-values', expected: '1,1,1,1|0,0,0,0|1,1,1,1' },
   { id: 'window-options-integer-controls', expected: '4|1,1,1,1|0,0' },
+  { id: 'window-options-count', expected: Array(10).fill('count').join(',') },
+  { id: 'window-options-receiver', expected: Array(15).fill('receiver').join(',') },
+  { id: 'window-options-bound', expected: '320,180,385,193,1,1,0,1' },
   { id: 'menu-options-values', expected: '1,1,1,1|0,0,0,0|1,1,1,1|0,0,0,0|4|1,1,1,1|0' },
   { id: 'menu-options-radio', expected: '3,3|1,0|0,1|0,1|1,0' },
 ] as const
 
 export const windowOptionSource = String.raw`
 var windowOptionReads=0;
+class WindowOptionItem {function WindowOptionItem(){}}
 function windowOptionOnce(){global.windowOptionReads++;return 0.5;}
 function windowOptionAssign(w,value){
  w.visible=value;w.innerSunken=value;w.showScrollBars=value;w.stayOnTop=value;
@@ -33,6 +37,34 @@ function windowOptionObserve(id){
    result=global.windowOptionReads+"|"+windowOptionState(w);
    w.focusable=0.5;w.fullScreen=0.5;
    result+="|"+[w.focusable,w.fullScreen].join(",");
+  }else if(id=="window-options-count" || id=="window-options-receiver"){
+   System.assignMessage("TJSBadParamCount","count");
+   System.assignMessage("TJSNativeClassCrash","receiver");
+   var methods=["setInnerSize","setSize","setPos","setLayerPos","setZoom","setMinSize","setMaxSize","add","remove","postInputEvent"];
+   var receiver=w;
+   if(id=="window-options-receiver"){
+    receiver=%[];
+    methods.add("bringToFront");methods.add("update");methods.add("hideMouseCursor");
+    methods.add("removeMaskRegion");methods.add("onResize");
+   }
+   for(var i=0;i<methods.count;i++){
+    try{(w[methods[i]] incontextof receiver)();rows.add("missing");}catch(e){rows.add(e.message);}
+   }
+   result=rows.join(",");
+  }else if(id=="window-options-bound"){
+   var other=new Window(),first=new WindowOptionItem(),second=new WindowOptionItem();
+   try{
+    w.setInnerSize(320,180);
+    (w.setInnerSize incontextof other)(0x20000000000181,0x200000000000c1,42);
+    (w.add incontextof other)(first);(w.add incontextof other)(second);
+    w.remove(first);(w.remove incontextof other)(second);
+    rows=[w.innerWidth,w.innerHeight,other.innerWidth,other.innerHeight,int(isvalid first),int(isvalid second)];
+    invalidate other;
+    rows.add(int(isvalid first));rows.add(int(isvalid second));result=rows.join(",");
+   }catch(e){failed=true;primary=e;}
+   if(isvalid other)invalidate other;
+   if(isvalid first)invalidate first;
+   if(isvalid second)invalidate second;
   }else if(id=="menu-options-values"){
    var m=new MenuItem(w,"Chapter");w.menu.add(m);
    var values=[0.5,"0.5",%[],void];

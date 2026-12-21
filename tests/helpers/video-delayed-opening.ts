@@ -7,7 +7,8 @@ export interface DelayedOpening {
   frames: { time: number; count: number; at: number; clock: number; delayed: boolean }[]
   seeks: { from: number; reported: number; to: number; paused: boolean; pending: number; private: boolean }[]
   samples: { at: number; position: number; picture: number }[]
-  captured?: { at: number; position: number; source: 'callback' | 'playing' }
+  captured?: { at: number; position: number; source: 'loadeddata' | 'canplay' | 'callback' | 'playing' }
+  progress: { at: number; event: string; position: number; total: number; dropped: number; paused: boolean }[]
   original: number[]
   later: number[]
   held: number
@@ -26,7 +27,7 @@ export async function installDelayedOpening(page: Page, mode: OpeningMode, targe
       cancel = HTMLVideoElement.prototype.cancelVideoFrameCallback,
       clock = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, 'currentTime')!,
       pending = new Set<number>(), held = new Map<number, () => void>(), retired: (() => void)[] = []
-    const trace: DelayedOpening = { frames: [], seeks: [], samples: [], original: [], later: [], held: 0, cancelled: 0, pending: 0 }
+    const trace: DelayedOpening = { frames: [], seeks: [], samples: [], progress: [], original: [], later: [], held: 0, cancelled: 0, pending: 0 }
     const owner = window as unknown as DelayedOpeningWindow
     owner.openingTrace = () => ({ ...trace, held: held.size, pending: pending.size })
     owner.releaseLate = () => {
@@ -41,8 +42,9 @@ export async function installDelayedOpening(page: Page, mode: OpeningMode, targe
       context.drawImage(video, 0, 0, 64, 48)
       return [...context.getImageData(0, 0, 64, 48).data]
     }
-    const captureOpening = (video: HTMLVideoElement, position: number, source: 'callback' | 'playing') => {
-      if (trace.original.length || video.readyState < 2 || video.seeking || !(position >= 0 && position < 1)) return
+    const captureOpening = (video: HTMLVideoElement, position: number, source: NonNullable<DelayedOpening['captured']>['source']) => {
+      if (trace.original.length || trace.released || trace.seeks.length ||
+          video.readyState < 2 || video.seeking || !(position >= 0 && position < 1)) return
       const pixels = read(video)
       if (!pixels.some((value, i) => i % 4 === 3 && value)) return
       trace.original = pixels
@@ -50,6 +52,19 @@ export async function installDelayedOpening(page: Page, mode: OpeningMode, targe
     }
     const observe = (video: HTMLVideoElement) => {
       const quality = video.getVideoPlaybackQuality.bind(video)
+      // Take the first nonempty read while the real decoder is still parked
+      // at zero. A delayed rVFC can name sample zero after the image changed.
+      // Keep all decoded bytes regardless of which picture number they show.
+      for (const name of ['loadeddata', 'canplay', 'playing', 'timeupdate', 'pause', 'emptied'] as const)
+        video.addEventListener(name, () => {
+          const position: number = clock.get!.call(video)
+          if (trace.progress.length < 96) {
+            const { totalVideoFrames: total, droppedVideoFrames: dropped } = quality()
+            trace.progress.push({ at: performance.now(), event: name, position, total, dropped, paused: video.paused })
+          }
+          if ((name === 'loadeddata' || name === 'canplay') && video.paused)
+            captureOpening(video, position, name)
+        })
       video.getVideoPlaybackQuality = () => {
         const real = quality()
         return video.paused && trace.playing === undefined ? { ...real, totalVideoFrames: 0 } : real
@@ -72,7 +87,7 @@ export async function installDelayedOpening(page: Page, mode: OpeningMode, targe
         const sample = () => {
           if (!video.isConnected || video.paused || video.ended) return
           const position: number = clock.get!.call(video)
-          if (position >= .1) captureOpening(video, position, 'playing')
+          captureOpening(video, position, 'playing')
           if (position < releaseAt || !first) { setTimeout(sample, 20); return }
           // The decoded image can lag the media clock (Chromium showed
           // picture 1 at 2.100647 s). Establish the intended *input* to

@@ -51,7 +51,7 @@ export default async function(options){
    return hit;
  }:undefined,immediateState:proof.enabled?(vm,kind,id)=>{
    const token=state(vm,kind,id);
-   if(token)proof[kind===1?'layers':'fonts']++;
+   if(token && (kind===1 || kind===2))proof[kind===1?'layers':'fonts']++;
    return token;
  }:undefined});
  const pack=kernel._krkr_data_scalar_words;

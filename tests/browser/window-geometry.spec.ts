@@ -33,9 +33,13 @@ geometryEnter.onClick=function(){
 };
 var geometryOptions,geometryOptionRoot,geometryOptionHits=0;
 function geometryOptionChanged(name){Debug.message("geometry-options:"+name+":"+windowOptionState(global.geoWin));}
-function geometryOptionSetup(){
+function geometryOptionSetup(alias=false){
  paintGeometry(640,480);geoWin.setInnerSize(260,160);
  global.geometryOptions=new Window();geometryOptions.caption="Window options";geometryOptions.setPos(420,0);
+ if(alias){
+  geoWin.__windowId=geometryOptions.__windowId;
+  geoWin.__host=function(){throw new global.Exception("Window member intercepted a built-in operation");};
+ }
  global.geometryOptionRoot=new Layer(geometryOptions,null);geometryOptions.add(geometryOptionRoot);
  geometryOptionRoot.type=ltOpaque;geometryOptionRoot.setSize(240,80);geometryOptionRoot.fillRect(0,0,240,80,0x204060);
  geometryOptionRoot.onMouseDown=function(x,y,button,shift){
@@ -128,7 +132,7 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true]) 
       await expect.poll(() => surface.locator('.game-window-scrollbox').evaluate((node) => [node.scrollLeft, node.scrollTop])).toEqual([0, 0])
       await expect.poll(() => geometryPixel(page, surface, 24, 24)).toEqual([192, 32, 48, 255])
       await info.attach('window-geometry-scrolled-surface', { body: await surface.screenshot(), contentType: 'image/png' })
-      await evaluate(page, '(geometryOptionSetup(),0)', '0')
+      await evaluate(page, `(geometryOptionSetup(${binary}),int(geoWin.__windowId==geometryOptions.__windowId))`, binary ? '1' : '0')
       const options = game.surface('Window options'), scrollbox = surface.locator('.game-window-scrollbox')
       const controls = await readWindowGeometry(options)
       records.push({ phase: 'option-controls', ...controls })

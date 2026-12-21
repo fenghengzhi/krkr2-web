@@ -154,7 +154,7 @@ for (const binary of [false, true]) for (const direct of [false, true]) {
           }
           if (direct) observe.immediateState = (operation, id) => {
             const value = handler.immediateState!(operation, id)
-            if (value) reads[operation === 'Layer.state' ? 'layers' : 'fonts']++
+            if (value && operation !== 'Window.state') reads[operation === 'Layer.state' ? 'layers' : 'fonts']++
             return value
           }
           return create(observe, control, options)

@@ -1,4 +1,6 @@
 import type { Page } from '@playwright/test'
+import type { HandoffProbe, ProbeWindow } from './video-handoff-capture.ts'
+import type { VideoAudioChannelObservation } from './video-audio-channel-probe.ts'
 
 export const videoFirstFrameRecoverySource = (replay: boolean, rebuild = false) => String.raw`
 var recoveryWindow=new Window();recoveryWindow.caption="Cutscene recovery";recoveryWindow.setInnerSize(160,80);
@@ -36,6 +38,8 @@ export interface FirstFrameRecoveryGate {
   progress: { clock: number; total: number; dropped: number; muted: boolean }[]
   stop?: { at: number; trusted: boolean; pending: number; private: boolean; muted: boolean; clock: number;
     oldTime: number | null; source: string; warmup: boolean }
+  stopSample?: { frame: ReturnType<HandoffProbe['capture']>; audio: VideoAudioChannelObservation }
+  stopError?: string
   release(): void
   late(): void
   pending(): number
@@ -85,6 +89,15 @@ export async function installFirstFrameRecoveryGate(page: Page): Promise<void> {
         gate.stop = { at: performance.now(), trusted: event.isTrusted, pending: waiting.size,
           private: !video.hasAttribute('data-video-id'), muted: video.muted, clock: video.currentTime,
           oldTime: old?.currentTime ?? null, source: video.currentSrc, warmup: state.released && !!entry.frame }
+        // Freeze both graphs and every published pixel in the capture phase
+        // of this trusted click. Do not hold the click for a driver round trip.
+        try {
+          if (!old || !old.paused || old.seeking || old.readyState < 2) throw new Error('Missing paused game picture at Stop')
+          const canvas = document.querySelector<HTMLCanvasElement>(`canvas[data-window-id="${old.dataset.windowId}"]`)
+          if (!canvas) throw new Error('Missing game canvas at Stop')
+          const owner = window as unknown as ProbeWindow & { videoAudioChannels(): VideoAudioChannelObservation }
+          gate.stopSample = { audio: owner.videoAudioChannels(), frame: owner.handoffReadbacks.capture(old, canvas) }
+        } catch (error) { gate.stopError = String(error) }
         break
       }
     }, true)

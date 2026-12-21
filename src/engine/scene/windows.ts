@@ -11,6 +11,9 @@ export interface WindowRecord {
   readonly id: number
   readonly state: WindowState
   readonly owner: ScriptWeakObject
+  /** The Window's native instance owns this Dictionary, including registrations
+   * that can refer back to the Window. Never root it in the host. */
+  readonly scriptState: ScriptWeakObject
   readonly cleanup: ScriptObject
   closing: boolean
   finished: boolean
@@ -74,18 +77,24 @@ export class WindowService {
     if (!window) throw new Error('Window has been invalidated')
     return window
   }
-  create(owner: ScriptObject, cleanup: ScriptObject, context: HostContext): WindowRecord {
+  immediateState(id: number): ScriptWeakObject | undefined {
+    const window = this.records.get(id)
+    if (window && !window.closing && !window.finished) return window.scriptState
+  }
+  create(owner: ScriptObject, cleanup: ScriptObject, context: HostContext, state: ScriptObject): WindowRecord {
     if (this.disposed) throw new Error('Window service is disposed')
     const id = this.next++,
       retained = context.retain(cleanup),
       previous = this.current,
       first = !this.primary && this.registered().length === 0
-    let weak: ScriptWeakObject | undefined
+    let weak: ScriptWeakObject | undefined, scriptState: ScriptWeakObject | undefined
     try {
       weak = this.objects.observe(owner, () => this.retire(id))
+      scriptState = this.objects.observe(state, () => {})
       const window: WindowRecord = {
         id,
         owner: weak,
+        scriptState,
         cleanup: retained,
         state: new WindowState(),
         closing: false,
@@ -93,7 +102,7 @@ export class WindowService {
         resizePending: false,
         menu: 0,
       }
-      this.objects.registerNativeLifetime(owner, 'Window.invalidate', id)
+      this.objects.registerNativeLifetime(owner, 'Window.invalidate', id, state)
       this.records.set(id, window)
       if (first) this.primary = window
       if (!this.current) this.current = window
@@ -112,6 +121,7 @@ export class WindowService {
                 .reverse()
                 .find((candidate) => candidate.state.visible && candidate.state.focusable)
       if (this.primary?.id === id) this.primary = undefined
+      if (scriptState) this.objects.unobserve(scriptState)
       if (weak) this.objects.unobserve(weak)
       context.release(retained)
       throw error
@@ -123,7 +133,7 @@ export class WindowService {
     window.closing = true
     this.unregister(window)
     await this.beginning(window)
-    return { kind: 'invoke', callback: window.cleanup, args: [owner, BigInt(id)] }
+    return { kind: 'invoke', callback: window.cleanup, args: [owner, BigInt(id), window.scriptState] }
   }
   finish(id: number): void {
     const window = this.records.get(id)
@@ -149,6 +159,7 @@ export class WindowService {
       this.finish(id)
     } finally {
       this.records.delete(id)
+      this.objects.unobserve(window.scriptState)
       this.objects.unobserve(window.owner)
       this.objects.release(window.cleanup)
     }

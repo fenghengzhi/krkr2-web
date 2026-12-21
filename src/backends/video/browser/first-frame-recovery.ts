@@ -17,11 +17,30 @@ export interface SilentProgress {
   frames: number
 }
 
+/** Playback-quality counters do not identify the submitted samples. On a
+ * still or slow opening even a rising counter may span just one picture.
+ * Require three distinct new presentation instants before abandoning the
+ * decoder. A binary search skips a whole run of coincident timestamps. */
+function crossedThreePictures(timeline: VideoTimeline, from: number, to: number): boolean {
+  let cursor = from * 1000
+  const first = timeline.times[0]
+  if (first === undefined || !Number.isFinite(first)) return false
+  for (let step = 0; step < 3; step++) {
+    const index = videoSampleStarted(first, cursor) ? videoFrameAt(timeline, cursor) + 1 : 0
+    const time = timeline.times[index]
+    if (time === undefined || !Number.isFinite(time) || time >= timeline.duration ||
+        time <= cursor || !videoSampleStarted(time, to * 1000)) return false
+    cursor = time
+  }
+  return true
+}
+
 /** A muted decoder may run the entire movie without delivering its armed
  * first-frame callback. Only a measured increase in non-dropped frames can
  * justify replacing it. A clock alone can at most rearm the same decoder. */
 export function watchSilentProgress(video: WarmupVideo, allowed: () => boolean,
-  stalled: (progress: SilentProgress) => void, action: 'replace' | 'rearm' = 'replace'): () => void {
+  stalled: (progress: SilentProgress) => void, action: 'replace' | 'rearm' = 'replace',
+  timeline?: VideoTimeline): () => void {
   let start: { clock: number; count: number; last: number; uncounted: number } | undefined, closed = false
   const reset = () => { start = undefined }
   const sample = () => {
@@ -48,6 +67,7 @@ export function watchSilentProgress(video: WarmupVideo, allowed: () => boolean,
     start.last = clock
     const uncounted = action === 'rearm' && start.uncounted >= 4
     if (clock - start.clock < .75 || (!uncounted && count - start.count < 3)) return
+    if (action === 'replace' && timeline && !crossedThreePictures(timeline, start.clock, clock)) return
     const progress = { from: start.clock, to: clock, frames: count - start.count }
     close()
     stalled(progress)

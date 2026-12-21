@@ -1442,6 +1442,9 @@ jobs:
             tests/integration/kag-notifications.test.ts tests/integration/layer-pixel-read.test.ts \
             tests/integration/layer-hit.test.ts tests/integration/layer-input-booleans.test.ts \
             tests/integration/layer-controls.test.ts tests/integration/layer-redraw.test.ts \
+            tests/integration/window-receiver.test.ts tests/integration/window-lifetime.test.ts \
+            tests/integration/window-geometry.test.ts tests/integration/window-fullscreen.test.ts \
+            tests/integration/window-draw-device.test.ts tests/conformance/multiwindow-windows.test.ts \
             tests/conformance/system-maintenance.test.ts tests/conformance/layer-cursor-hint.test.ts \
             tests/integration/layer-province.test.ts tests/integration/layer-text-contract.test.ts \
             tests/integration/kag-text-units.test.ts tests/integration/kag.test.ts \
@@ -1459,6 +1462,7 @@ jobs:
             tests/integration/kag-notifications.test.ts tests/integration/layer-pixel-read.test.ts \
             tests/integration/layer-hit.test.ts \
             tests/integration/layer-controls.test.ts \
+            tests/integration/window-receiver.test.ts \
             tests/conformance/mouse-event-order.test.ts \
             tests/integration/layer-province.test.ts tests/integration/layer-text-contract.test.ts \
             tests/integration/kag-text-units.test.ts tests/integration/kag-return-lifetime.test.ts \

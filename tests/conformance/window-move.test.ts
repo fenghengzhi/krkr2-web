@@ -19,6 +19,7 @@ async function fixture(supported = true) {
     state = new WindowState(), leases = new Set<number>()
   state.visible = true; state.left = 20; state.top = 30
   const window: WindowRecord = { id: 1, state, owner: { type: 'weak-object', id: 2, runtime: 1 },
+    scriptState: { type: 'weak-object', id: 4, runtime: 1 },
     cleanup: { type: 'object', id: 3, runtime: 1 }, closing: false, finished: false, resizePending: false, menu: 0 }
   let next = 10, work = false, dispatches = 0, moves!: WindowMoves
   const hooks: { changed?(request: WindowMoveRequest | null): void; position?(): void } = {}

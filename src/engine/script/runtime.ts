@@ -168,9 +168,9 @@ export interface HostHandler {
    * operation to the suspendable handler. Never retry a committed draw. */
   immediateText?(id: number, x: number, y: number, character: string, color: number,
     data: ScriptRecord, opacity: number, options: TextOptions): boolean
-  /** Return an existing observation only. The id belongs to the Layer for
-   * Layer.state or to the native Font instance for Font.state. No VM entry. */
-  immediateState?(operation: 'Layer.state' | 'Font.state', id: number): ScriptWeakObject | undefined
+  /** Return an existing observation only, using the named class's native
+   * identifier space. This callback cannot re-enter the VM. */
+  immediateState?(operation: 'Layer.state' | 'Font.state' | 'Window.state', id: number): ScriptWeakObject | undefined
 }
 export type ConsoleHandler = (text: string) => HostReply | Promise<HostReply>
 

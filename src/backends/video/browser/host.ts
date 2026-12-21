@@ -1513,7 +1513,7 @@ export class WebVideoHost {
                         requestPresentation()
                       } catch (error) { done(error) }
                     })
-                  }, replace ? 'replace' : 'rearm')
+                  }, replace ? 'replace' : 'rearm', movie.timeline)
                 },
                 failed: done,
               })

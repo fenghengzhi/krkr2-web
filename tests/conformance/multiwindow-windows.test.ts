@@ -14,6 +14,7 @@ function fixture(
     beginning?: (window: WindowRecord) => Promise<void>
     finished?: (window: WindowRecord) => void
     register?: (owner: ScriptObject, operation: string, id: number) => void
+    observing?: (count: number) => void
   } = {},
 ) {
   let nextHandle = 1
@@ -48,6 +49,7 @@ function fixture(
     'observe' | 'unobserve' | 'registerNativeLifetime' | 'release'
   > = {
     observe(owner, expired) {
+      hooks.observing?.(observations.size)
       const weak: ScriptWeakObject = { type: 'weak-object', id: nextHandle++, runtime: 1 }
       observations.set(weak, { owner, expired })
       return weak
@@ -56,7 +58,9 @@ function fixture(
       assert.equal(observations.delete(weak), true, 'each observation must be revoked once')
       unobserved.push(weak)
     },
-    registerNativeLifetime(owner, operation, id) {
+    registerNativeLifetime(owner, operation, id, state) {
+      assert(state && state !== owner)
+      assert([...observations.values()].some(entry => entry.owner === state))
       hooks.register?.(owner, operation, id)
       registrations.push({ owner, operation, id })
     },
@@ -83,7 +87,7 @@ function fixture(
     add() {
       const owner = object(),
         cleanup = object(),
-        record = service.create(owner, cleanup, context)
+        record = service.create(owner, cleanup, context, object())
       return { owner, cleanup, record }
     },
     expire(owner: ScriptObject) {
@@ -162,7 +166,10 @@ test('invalidation unregisters before awaiting resource cleanup and preserves ot
     a = f.add(),
     b = f.add()
   b.record.state.set('visible', 1)
+  assert.equal(f.service.immediateState(a.record.id), a.record.scriptState)
   const invalidation = f.service.invalidate(a.record.id, a.owner)
+  assert.equal(f.service.immediateState(a.record.id), undefined)
+  assert.equal(f.service.immediateState(b.record.id), b.record.scriptState)
   assert.equal(began, a.record)
   assert.equal(a.record.closing, true)
   assert.equal(a.record.finished, false)
@@ -174,7 +181,7 @@ test('invalidation unregisters before awaiting resource cleanup and preserves ot
   assert.deepEqual(await invalidation, {
     kind: 'invoke',
     callback: a.record.cleanup,
-    args: [a.owner, BigInt(a.record.id)],
+    args: [a.owner, BigInt(a.record.id), a.record.scriptState],
   })
   f.service.finish(a.record.id)
   assert.deepEqual(f.service.registered(), [b.record, c.record])
@@ -244,7 +251,7 @@ test('window ownership is weak while the cleanup lease lasts until actual retire
   expired()
   assert.equal(f.service.count, 0)
   assert.deepEqual(f.released, [a.record.cleanup])
-  assert.deepEqual(f.unobserved, [weak])
+  assert.deepEqual(f.unobserved, [a.record.scriptState, weak])
   assert.deepEqual(f.finished, [a.record.id])
   assert.throws(() => f.service.get(a.record.id), /invalidated/)
   f.service.dispose()
@@ -268,7 +275,23 @@ test('a finish callback can register a successor before the previous owner is re
   f.service.dispose()
 })
 
-test('native lifetime registration failure revokes its weak observation and cleanup lease', () => {
+test('a failed Window state observation rolls back only the incomplete Window', () => {
+  const failure = new Error('private Window state observation failed')
+  const f = fixture({ observing(count) { if (count === 3) throw failure } })
+  const first = f.add()
+  assert.throws(() => f.add(), error => error === failure)
+  assert.deepEqual(f.service.registered(), [first.record])
+  assert.equal(f.service.immediateState(first.record.id), first.record.scriptState)
+  assert.equal(f.observations.size, 2)
+  assert.equal(f.unobserved.length, 1)
+  assert.equal(f.leases.size, 1)
+  assert.equal(f.released.length, 1)
+  f.service.dispose()
+  assert.equal(f.observations.size, 0)
+  assert.equal(f.leases.size, 0)
+})
+
+test('native lifetime registration failure revokes both weak observations and the cleanup lease', () => {
   const failure = new Error('native registration failed')
   let fail = true
   const f = fixture({
@@ -285,7 +308,7 @@ test('native lifetime registration failure revokes its weak observation and clea
   assert.equal(f.service.active, undefined)
   assert.equal(f.observations.size, 0)
   assert.equal(f.leases.size, 0)
-  assert.equal(f.unobserved.length, 1)
+  assert.equal(f.unobserved.length, 2)
   assert.equal(f.released.length, 1)
   fail = false
   const a = f.add()
@@ -309,7 +332,7 @@ test('a failed creation rolls back its resources without disturbing an existing 
   assert.equal(f.service.main, a.record.owner)
   assert.equal(f.service.active, a.record)
   assert.deepEqual(f.service.registered(), [a.record])
-  assert.equal(f.observations.size, 1)
+  assert.equal(f.observations.size, 2)
   assert.equal(f.leases.size, 1)
   assert.equal(f.released.length, 1)
   const c = f.add()
@@ -337,7 +360,7 @@ test('creation rollback leaves a reentrantly registered and activated successor 
   assert.equal(f.service.main, successor.owner)
   assert.equal(f.service.active, successor)
   assert.deepEqual(f.service.registered(), [successor])
-  assert.equal(f.observations.size, 1)
+  assert.equal(f.observations.size, 2)
   assert.equal(f.leases.size, 1)
   f.service.dispose()
 })
