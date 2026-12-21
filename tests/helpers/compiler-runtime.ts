@@ -123,6 +123,20 @@ export async function exerciseCompiler(
         (await vm.execute('compiledAnswer', '', true)) === 4096n,
         'Resumed bytecode result differs',
       )
+      // A single incorrect operand in the middle used to escape the
+      // length/last-entry check. Read every prefix and suffix after resume.
+      const order = await vm.execute(String.raw`
+        (function(){
+          var rows=[],tail=compiledPayload[0].substr(4);
+          for(var i=0;i<compiledPayload.count;i++){
+            var value=compiledPayload[i];
+            if(value.length!=2048 || value.substr(4)!==tail)throw new Exception("Bad constant "+i);
+            rows.add(value.substr(0,4));
+          }
+          return rows.join("");
+        })()`, 'read-constants.tjs', true)
+      check(order === Array.from({ length: 2048 }, (_, i) => i.toString(16).padStart(4, '0')).join(''),
+        'Resumed constant table has a missing or displaced entry')
       for (const current of compilerPhases)
         check(gate.yields[current]! > 0, `Phase ${current} never yielded`)
     }
@@ -134,6 +148,7 @@ export async function exerciseCompiler(
       heldMs: 25,
       yields: gate.yields,
       bytes: bytecode?.length ?? 0,
+      checkedConstants: cancel ? 0 : 2048,
       handles,
       error: failure instanceof Error ? failure.name : null,
     }

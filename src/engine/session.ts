@@ -5146,7 +5146,7 @@ export class EngineSession {
     if (operation === 'Video.layer') {
       const layer = this.videoLayer(args[2])
       return { kind: 'value', value: await this.videos!.host(operation,
-        [args[0], args[1], layer === null ? null : BigInt(layer), args[2]], context) }
+        [args[0], args[1], layer === null ? null : BigInt(layer), args[2]]) }
     }
     if (operation === 'Video.geometry') {
       const mutation = await this.videos!.geometry(Number(args[0]), String(args[1]), args.slice(2))
@@ -5172,7 +5172,7 @@ export class EngineSession {
     }
     if (operation.startsWith('Video.')) {
       const continuation = this.videos!.continuation(operation, args)
-      return continuation ?? { kind: 'value', value: await this.videos!.host(operation, args, context) }
+      return continuation ?? { kind: 'value', value: await this.videos!.host(operation, args) }
     }
     if (operation === 'System.getArgument') {
       if (typeof args[0] !== 'string') throw new Error('System.getArgument requires an option name')

@@ -12,6 +12,7 @@
 #define tjsInterCodeGenH
 
 #include <vector>
+#include <deque>
 #include <stack>
 #include <list>
 #include "tjsVariant.h"
@@ -394,9 +395,9 @@ namespace TJS {
         tjs_int CodeAreaCapa;
         tjs_int CodeAreaSize;
 
-        tTJSVariant **_DataArea;
-        tjs_int _DataAreaSize;
-        tjs_int _DataAreaCapa;
+        // Source compilation owns these values until Commit materializes
+        // the contiguous VM data area. Binary contexts load DataArea directly.
+        std::deque<tTJSVariant> PendingData;
         tTJSVariant *DataArea;
         tjs_int DataAreaSize;
 

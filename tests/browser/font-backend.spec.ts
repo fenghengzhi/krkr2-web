@@ -540,35 +540,66 @@ const inspect=(size,angle,style,shadow)=>{
   // the alpha of a later diagonal fillRect, even at a blank glyph pixel.
   // Preserve both isolated passes and independently identify the rule by
   // painting red text and blue rules in the original order at both origins.
-  const slopingRule=!shadow && angle%900!==0 && style!==0;
+  const diagonal=angle%900!==0 && style!==0,slopingRule=!shadow && diagonal;
+  // Observe the physical origin independently from the returned crop.
+  // All three diagonal styles must use the same origin and allocation.
+  const raster=backend.raster,transform=raster.getContext('2d').getTransform(),
+   ox=transform.e,oy=transform.f,w=actual.width,h=actual.height,
+   dx=ox+actual.left,dy=oy+actual.top;
+  current.surface=[ox,oy,raster.width,raster.height];
+  check(Number.isInteger(dx)&&Number.isInteger(dy)&&dx>=0&&dy>=0&&dx+w<=raster.width&&dy+h<=raster.height,
+   'Decorated crop must fit the physical raster');
+  if(diagonal){
+   const peer=checks.find(r=>r!==current&&r.size===size&&r.angle===angle&&r.shadow===shadow&&r.style!==0);
+   if(peer)check(JSON.stringify(peer.surface)===JSON.stringify(current.surface),'Changing a diagonal rule moved the backing canvas');
+  }
+  if(!diagonal||style===3)check(dx===0&&dy===0&&w===raster.width&&h===raster.height,'Unexpected unused canvas area');
   const retained={};
-  const shifted=shadow||slopingRule?reference(angle%900===0,-actual.left,-actual.top,'all',undefined,retained):centered;
+  const shifted=shadow||slopingRule?reference(angle%900===0,ox,oy,'all',undefined,retained):centered;
   let expected=shifted;
-  if(shadow){
-   // Compare the same drawing at two read sizes. The original shifted
-   // 512-square read begins outside the canvas. The renderer reads from
-   // (0,0). Neither the tight read nor the padded one redraws the image.
-   const {width:w,height:h}=actual,rect=retained.context.getImageData(0,0,w,h).data;
-   const independent=reference(angle%900===0,-actual.left,-actual.top,'all',actual);
+  if(shadow||slopingRule){
+   // Compare three independent renderings: centered, same translation in a
+   // large canvas, and the exact physical device used by this draw. The full
+   // device must have no omitted ink. Every returned byte must match a fresh
+   // draw at that device size, including pixels where text and a rule overlap.
+   const local={},independent=reference(angle%900===0,ox,oy,'all',raster,local),
+    rect=retained.context.getImageData(dx,dy,w,h).data,crop=local.context.getImageData(dx,dy,w,h).data;
    const row={...current,readDifferences:0,alphaDifferences:0,allocationDifferences:0,examples:[]};
-   shadowReads.push(row);
+   if(shadow)shadowReads.push(row);
+   else current.diagonalRead=row;
    expected=shifted.slice();
-   for(let y=0;y<h;y++)for(let x=0;x<w;x++){
-    const at=((y0+y)*512+x0+x)*4,src=(y*w+x)*4;
+   let glyphLarge,glyphLocal,ruleLarge,ruleLocal;
+   for(let y=0;y<raster.height;y++)for(let x=0;x<raster.width;x++){
+    const full=(y*raster.width+x)*4;
+    if(x<dx||y<dy||x>=dx+w||y>=dy+h){
+     check(independent[full+3]===0,'Device ink lost outside the returned crop');
+     continue;
+    }
+    const at=((y0+y-dy)*512+x0+x-dx)*4,src=((y-dy)*w+x-dx)*4;
     for(let c=0;c<4;c++){
-     const padded=shifted[at+c],tight=rect[src+c],local=independent[src+c];
+     const padded=shifted[at+c],tight=rect[src+c],device=independent[full+c];
      if(padded!==tight)row.readDifferences++;
-     if(c===3&&padded!==tight)row.alphaDifferences++;
-     if(local!==tight)row.allocationDifferences++;
-     if((padded!==tight||local!==tight||local!==placed[at+c])&&row.examples.length<16)
-      row.examples.push([x0+x,y0+y,c,padded,tight,local,placed[at+c]]);
-     // Keep all exterior bytes and every alpha from the padded oracle.
-     // A color can change only on a second read of this very same canvas.
-     if(c!==3)expected[at+c]=tight;
+     if(c===3&&(padded!==tight||device!==crop[src+c]))row.alphaDifferences++;
+     if(device!==tight){
+      row.allocationDifferences++;
+      // Repaint without either rule. A different glyph at this coordinate
+      // cannot be excused as decoration coverage or shadow compositing.
+      check(diagonal,'Axis-aligned raster changed with the allocation');
+      if(!glyphLocal){
+       glyphLarge=reference(false,ox,oy,'glyph');
+       glyphLocal=reference(false,ox,oy,'glyph',raster);
+       ruleLarge=reference(false,ox,oy,'line');
+       ruleLocal=reference(false,ox,oy,'line',raster);
+      }
+      for(let j=0;j<4;j++)check(glyphLarge[at+j]===glyphLocal[full+j],'Glyph changed with the allocation');
+      check(ruleLarge[at+3]>0||ruleLocal[full+3]>0,'No diagonal ink or shadow at the allocation difference');
+     }
+     if((padded!==tight||device!==tight||crop[src+c]!==placed[at+c])&&row.examples.length<16)
+      row.examples.push([x0+x-dx,y0+y-dy,c,padded,tight,device,placed[at+c]]);
+     expected[at+c]=crop[src+c];
     }
    }
-   check(row.allocationDifferences===0,'Canvas dimensions changed the same-size shadow read '+JSON.stringify(row));
-   check(row.alphaDifferences===0,'Canvas read changed the shadow alpha '+JSON.stringify(row));
+   check(row.alphaDifferences===0,'Canvas read changed coverage '+JSON.stringify(row));
   }
   if(shadow||slopingRule){
    const differences=[];
@@ -581,17 +612,21 @@ const inspect=(size,angle,style,shadow)=>{
    }
    if(differences.length&&shadow)shadowOriginDifferences.push({...current,differences});
    if(differences.length&&slopingRule){
-    const line=reference(false,256,256,'line'),shiftedLine=reference(false,-actual.left,-actual.top,'line'),
-     glyph=reference(false,256,256,'glyph'),shiftedGlyph=reference(false,-actual.left,-actual.top,'glyph');
-    const colors=reference(false,256,256,'colors'),shiftedColors=reference(false,-actual.left,-actual.top,'colors');
+    const line=reference(false,256,256,'line'),shiftedLine=reference(false,ox,oy,'line'),
+     glyph=reference(false,256,256,'glyph'),shiftedGlyph=reference(false,ox,oy,'glyph');
+    const colors=reference(false,256,256,'colors'),shiftedColors=reference(false,ox,oy,'colors');
     const row={...current,differences,isolated:[],colored:[]};
     lineOriginDifferences.push(row);
     for(const [x,y,c,original,shifted] of differences){
      const i=(y*512+x)*4+3;
      row.isolated.push([x,y,line[i],shiftedLine[i],glyph[i],shiftedGlyph[i]]);
      row.colored.push([x,y,...colors.subarray(i-3,i+1),...shiftedColors.subarray(i-3,i+1)]);
-     const ruleOnly=(rgba,alpha)=>rgba[i-3]===0&&rgba[i-2]===0&&rgba[i-1]===255&&rgba[i]===alpha;
-     check(c===3&&!glyph[i]&&!shiftedGlyph[i]&&ruleOnly(colors,original)&&ruleOnly(shiftedColors,shifted),
+     // On a strikeout, the rule can cross partially covered glyph ink.
+     // Require identical isolated ink, plus blue rule coverage in both
+     // colored passes and exact reconstruction of each composite alpha.
+     const withRule=(rgba,alpha)=>rgba[i-2]===0&&rgba[i-1]>0&&rgba[i]===alpha&&
+      (glyph[i]>0 ? rgba[i-3]>0 : rgba[i-3]===0&&rgba[i-1]===255);
+     check(c===3&&glyph[i]===shiftedGlyph[i]&&withRule(colors,original)&&withRule(shiftedColors,shifted),
       'Unexpected translated glyph or decoration difference '+JSON.stringify({...current,x,y,c}));
     }
    }

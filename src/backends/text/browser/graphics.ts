@@ -631,33 +631,37 @@ export class BrowserGraphics implements GraphicsDecoder {
     }
     const underline = lineLength > 0 && fontSpec.underline ? rule(ruleBaseline + lineThickness) : undefined,
       strikeout = lineLength > 0 && fontSpec.strikeout ? rule(ruleBaseline - size * 0.3) : undefined
-    const corners = [
-      [minX, minY],
-      [maxX, minY],
-      [minX, maxY],
-      [maxX, maxY],
-    ].map(([x, y]) => ({ x: x! * c - y! * s, y: x! * s + y! * c }))
     const blur = options?.shadowWidth ?? 0,
       shadowX = options?.shadowX ?? 0,
       shadowY = options?.shadowY ?? 0
     if (blur < 0 || blur > 64 || Math.abs(shadowX) > 4096 || Math.abs(shadowY) > 4096)
       throw new Error('Text shadow exceeds drawing budget')
     const padding = options?.shadowLevel ? Math.ceil(blur * 3 + 2) : 1
-    const left = Math.floor(Math.min(...corners.map((p) => p.x)) + Math.min(0, shadowX) - padding)
-    const top = Math.floor(Math.min(...corners.map((p) => p.y)) + Math.min(0, shadowY) - padding)
-    const width = Math.max(
-      1,
-      Math.ceil(Math.max(...corners.map((p) => p.x)) + Math.max(0, shadowX) + padding - left),
-    )
-    const height = Math.max(
-      1,
-      Math.ceil(Math.max(...corners.map((p) => p.y)) + Math.max(0, shadowY) + padding - top),
-    )
+    const bounds = () => {
+      // Project the two intervals of the glyph rectangle onto each axis.
+      const left = Math.floor(Math.min(minX * c, maxX * c) - Math.max(minY * s, maxY * s) + Math.min(0, shadowX) - padding)
+      const top = Math.floor(Math.min(minX * s, maxX * s) + Math.min(minY * c, maxY * c) + Math.min(0, shadowY) - padding)
+      const right = Math.max(minX * c, maxX * c) - Math.min(minY * s, maxY * s) + Math.max(0, shadowX) + padding
+      const bottom = Math.max(minX * s, maxX * s) + Math.max(minY * c, maxY * c) + Math.max(0, shadowY) + padding
+      return { left, top, width: Math.max(1, Math.ceil(right - left)), height: Math.max(1, Math.ceil(bottom - top)) }
+    }
+    const output = bounds(), { left, top, width, height } = output
     if (width > 4096 || height > 4096) throw new Error('Text raster exceeds dimension budget')
-    canvas.width = width
-    canvas.height = height
+    let surface = output
+    if (!axes && (underline || strikeout) && !(underline && strikeout)) {
+      // On WebKit even the canvas dimensions can affect the antialiased
+      // overlap of a diagonal rule and a glyph. Toggling a second rule
+      // should not move the first one within the backing store. Draw into
+      // the union, then return just the requested style's original bounds.
+      if (!underline) rule(ruleBaseline + lineThickness)
+      if (!strikeout) rule(ruleBaseline - size * 0.3)
+      const both = bounds()
+      if (both.width <= 4096 && both.height <= 4096) surface = both
+    }
+    canvas.width = surface.width
+    canvas.height = surface.height
     ctx.font = font
-    ctx.translate(-left, -top)
+    ctx.translate(-surface.left, -surface.top)
     ctx.textBaseline = 'alphabetic'
     if (options?.shadowLevel) {
       ctx.shadowColor = `rgba(${(options.shadowColor >>> 16) & 255},${(options.shadowColor >>> 8) & 255},${options.shadowColor & 255},${Math.min(255, options.shadowLevel) / 255})`
@@ -684,7 +688,7 @@ export class BrowserGraphics implements GraphicsDecoder {
       if (underline) line(underline)
       if (strikeout) line(strikeout)
     }
-    const data = new Uint8Array(ctx.getImageData(0, 0, width, height).data.buffer)
+    const data = new Uint8Array(ctx.getImageData(left - surface.left, top - surface.top, width, height).data.buffer)
     if (options && !options.antialiased)
       for (let i = 3; i < data.length; i += 4) data[i] = data[i]! >= 128 ? 255 : 0
     return {

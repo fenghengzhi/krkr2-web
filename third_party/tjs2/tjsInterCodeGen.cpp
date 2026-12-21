@@ -181,9 +181,6 @@ namespace TJS // following is in the namespace
         CodeAreaCapa = 0;
         CodeAreaSize = 0;
 
-        _DataArea = nullptr;
-        _DataAreaCapa = 0;
-        _DataAreaSize = 0;
         DataArea = nullptr;
         DataAreaSize = 0;
 
@@ -286,8 +283,6 @@ namespace TJS // following is in the namespace
             ownedName.release();
         } catch(...) {
             TJS_free(CodeArea);
-            for(tjs_int i = 0; i < _DataAreaSize; ++i) delete _DataArea[i];
-            TJS_free(_DataArea);
             TJS_free(SourcePosArray);
             throw;
         }
@@ -311,9 +306,6 @@ namespace TJS // following is in the namespace
         CodeAreaCapa = codeSize;
         CodeAreaSize = codeSize;
 
-        _DataArea = nullptr;
-        _DataAreaCapa = 0;
-        _DataAreaSize = 0;
         DataArea = data;
         DataAreaSize = dataSize;
 
@@ -376,12 +368,7 @@ namespace TJS // following is in the namespace
 
         if(CodeArea)
             TJS_free(CodeArea), CodeArea = nullptr;
-        if(_DataArea) {
-            for(tjs_int i = 0; i < _DataAreaSize; i++)
-                delete _DataArea[i];
-            TJS_free(_DataArea);
-            _DataArea = nullptr;
-        }
+        std::deque<tTJSVariant>().swap(PendingData);
         if(DataArea) {
             delete[] DataArea;
             DataArea = nullptr;
@@ -644,43 +631,21 @@ namespace TJS // following is in the namespace
         tTJSTimeProfiler prof(time_PutData);
 #endif
 
-        if(_DataAreaSize >= _DataAreaCapa) {
-            // inflation of data area
-            auto* resizedData = (tTJSVariant **)TJS_realloc(
-                _DataArea,
-                sizeof(tTJSVariant *) * (_DataAreaCapa + TJS_INC_SIZE));
-            if(!resizedData)
-                TJS_eTJSScriptError(TJSInsufficientMem, Block, LEX_POS);
-            _DataArea = resizedData;
-            _DataAreaCapa += TJS_INC_SIZE;
+        // Opcodes refer to logical slots. Search the same last 20 values
+        // in reverse order, even across a storage block boundary. Appending
+        // keeps earlier variants stable and never copies a growing table
+        // of pointers or derives an operand from a pointer difference.
+        const auto next = static_cast<tjs_int>(PendingData.size());
+        const auto first = next > 20 ? next - 20 : 0;
+        for(tjs_int slot = next; slot > first; --slot) {
+            if(PendingData[slot - 1].DiscernCompareStrictReal(val))
+                return slot - 1;
         }
-
-        // search same data in the area
-        if(_DataAreaSize) {
-            tTJSVariant **ptr = _DataArea + _DataAreaSize - 1;
-            tjs_int count = 0;
-            while(count < 20 // is waste of time if it exceeds 20 limit?
-            ) {
-                if((*ptr)->DiscernCompareStrictReal(val)) {
-                    return (tjs_int)(ptr - _DataArea); // re-use this
-                }
-                count++;
-                if(ptr == _DataArea)
-                    break;
-                ptr--;
-            }
-        }
-
-        tTJSVariant *v;
-        if(val.Type() == tvtString) {
-            // check whether the string can be shared
-            v = new tTJSVariant(TJSMapGlobalStringMap(val));
-        } else {
-            v = new tTJSVariant(val);
-        }
-        _DataArea[_DataAreaSize] = v;
-
-        return _DataAreaSize++;
+        if(val.Type() == tvtString)
+            PendingData.emplace_back(TJSMapGlobalStringMap(val));
+        else
+            PendingData.emplace_back(val);
+        return next;
     }
 
     //---------------------------------------------------------------------------
@@ -985,20 +950,16 @@ namespace TJS // following is in the namespace
             FixCode();
 
         if(!DataArea) {
-            DataArea = new tTJSVariant[_DataAreaSize];
-            DataAreaSize = _DataAreaSize;
-
-            for(tjs_int i = 0; i < _DataAreaSize; i++) {
+            const auto count = static_cast<tjs_int>(PendingData.size());
+            auto data = std::make_unique<tTJSVariant[]>(count);
+            for(tjs_int i = 0; i < count; i++) {
                 krkr_compiler_work(i);
-                DataArea[i].CopyRef(*_DataArea[i]);
+                data[i].CopyRef(PendingData[i]);
             }
-
-            if(_DataArea) {
-                for(tjs_int i = 0; i < _DataAreaSize; i++)
-                    delete _DataArea[i];
-                TJS_free(_DataArea);
-                _DataArea = nullptr;
-            }
+            // A cancelled copy must not publish a partially filled pool.
+            DataArea = data.release();
+            DataAreaSize = count;
+            std::deque<tTJSVariant>().swap(PendingData);
         }
 
         if(ContextType == ctSuperClassGetter)

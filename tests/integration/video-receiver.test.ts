@@ -9,7 +9,7 @@ if (variant !== 'asyncify' && variant !== 'jspi') throw new Error('Unknown movie
 const create = await loadHeadlessRuntime(variant)
 const script = String.raw`
 System.exitOnWindowClose=false;System.exitOnNoWindowStartup=false;
-var rows=[];
+var rows=[],captions=%[subtitle:"next"],scriptFiles=["movie.ks"],movieArrays=Array,movieRecords=Dictionary;
 class Screen extends Window {
  function Screen(name){super.Window();caption=name;}
  function action(e){
@@ -21,7 +21,8 @@ class Screen extends Window {
    case "onFrameUpdate":value=e.frame;break;
    default:return;
   }
-  global.rows.add([caption,e.target.title,e.type,value].join(":"));
+  global.rows.add(caption+":"+e.target.title+":"+e.type+":"+value);
+  return e;
  }
 }
 var a=new Screen("Story"),b=new Screen("Extra"),book=new Layer(a,null),gallery=new Layer(b,null);
@@ -32,6 +33,7 @@ var story=new VideoOverlay(a),extra=new VideoOverlay(b);
 var storyId=story.__videoId,extraId=extra.__videoId;
 story.title="First";extra.title="Second";
 function startFilms(){
+ global.Array=scriptFiles;global.Dictionary=captions;
  story.__videoId=extra.__videoId;
  story.__videoWindow=b;
  story.__host=story.__videoRun=function(){throw new Exception("game field used to route a movie");};
@@ -41,12 +43,15 @@ function startFilms(){
  story.open("story.mp4");story.play();
  (story.open incontextof extra)("extra.mp4");(story.play incontextof extra)();
  story.setPos(9,12);(story.setPos incontextof extra)(13,18);
- return [int(story.layer1===left),int(extra.layer1===right),left.left,left.top,right.left,right.top].join(",");
+ return int(story.layer1===left)+","+int(extra.layer1===right)+","+left.left+","+left.top+","+right.left+","+right.top;
 }
 function transport(){
  story.pause();
- (story.onCallbackCommand incontextof extra)("subtitle","next");
- story.onPeriod(1);
+ var label=(story.onCallbackCommand incontextof extra)("subtitle",captions.subtitle);
+ var period=story.onPeriod(1);
+ if(label.target!==extra || period.target!==story || label===period)throw new Exception("Wrong video event target");
+ if(global.Array!==scriptFiles || global.Dictionary!==captions)throw new Exception("Replaced the game containers");
+ global.Array=movieArrays;global.Dictionary=movieRecords;
  return [story.status,extra.status,story.__videoStatus,extra.__videoStatus].join(",");
 }
 function closeStory(){invalidate story;return [int(isvalid extra),extra.status,extra.__videoStatus].join(",");}
@@ -55,6 +60,7 @@ function closeStory(){invalidate story;return [int(isvalid extra),extra.status,e
 for (const binary of [false, true]) for (const direct of [false, true])
   test(`${variant}/${binary ? 'bytecode' : 'source'}/${direct ? 'direct' : 'ordinary'}: two simultaneous movies retain their own layers, action targets, decoder and game status`, { timeout: 60000 }, async () => {
     let immediate = 0, ordinary = 0
+    const transport: string[] = []
     const video = new LifetimeVideoBackend(), { session } = await headless({
       'story.mp4': new Uint8Array([1]), 'extra.mp4': new Uint8Array([2]), 'scene.tjs': script,
       'startup.tjs': binary
@@ -65,6 +71,11 @@ for (const binary of [false, true]) for (const direct of [false, true])
       createRuntime(handler, control, options) {
         const observed: HostHandler = (operation, args, context) => {
           if (operation === 'Video.identity') ordinary++
+          if (operation === 'Video.call') {
+            if (args.length !== 4 || args.slice(2).some(value => typeof value === 'object'))
+              throw new Error('Expected scalar video arguments')
+            transport.push(String(args[1]))
+          }
           return handler(operation, args, context)
         }
         if (direct) observed.immediateState = (operation, id) => {
@@ -84,8 +95,9 @@ for (const binary of [false, true]) for (const direct of [false, true])
       if (direct) assert(immediate > 0)
       else assert(ordinary > 0)
       await video.emit(story, 'frame')
-      assert.equal(await session.evaluate('[left.getMainPixel(0,0),right.getMainPixel(0,0)].join(",")'), '16711680,65280')
+      assert.equal(await session.evaluate('left.getMainPixel(0,0)+","+right.getMainPixel(0,0)'), '16711680,65280')
       assert.equal(await session.evaluate('transport()'), 'page-7,gallery,pause,play')
+      for (const method of ['set', 'get', 'open', 'close', 'play', 'pause']) assert(transport.includes(method), method)
       assert.deepEqual(video.commands.filter(c => c.op === 'pause').map(c => c.id), [story])
       assert.equal(await session.evaluate('rows.join("|")'), [
         'Story:First:onStatusChanged:stop', 'Story:First:onStatusChanged:play',

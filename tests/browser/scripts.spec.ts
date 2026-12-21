@@ -4,6 +4,38 @@ import { evaluate } from '../helpers/browser-expression.ts'
 import { scriptsFixture, reentrantScriptsFixture } from '../helpers/scripts-fixture.ts'
 import { compilerSource } from '../helpers/compiler-runtime.ts'
 import { binaryScriptsFixture } from '../helpers/binary-scripts.ts'
+import { chapterResult, compactOperands, compactPairs, poolFiles, startupValues } from '../helpers/constant-pool.ts'
+
+for (const backend of ['asyncify', 'jspi'])
+  test(backend + ': the platform and a full chapter table retain constant names across repeated launches', async ({ page }, info) => {
+    test.setTimeout(90000)
+    await page.goto('/?backend=' + backend)
+    test.skip(backend === 'jspi' && !await page.evaluate(() => 'Suspending' in WebAssembly), 'JSPI unavailable')
+    for (let launch = 0; launch < 3; launch++) {
+      try {
+        await page.locator('#files').setInputFiles(Object.entries(poolFiles).map(([name, text]) =>
+          ({ name, mimeType: 'text/plain', buffer: Buffer.from(text) })))
+        await expect(page.getByText('pool:ready', { exact: true })).toBeVisible()
+        for (const stage of ['initial', 'compiled'])
+          await expect(page.getByText('pool:' + stage + ':' + startupValues, { exact: true })).toBeVisible()
+        await evaluate(page, 'chapterSource', chapterResult)
+        await evaluate(page, 'chapterBinary', chapterResult)
+        await evaluate(page, 'checkChapterTable()', chapterResult)
+        const [download] = await Promise.all([page.waitForEvent('download'), page.locator('#export-saves').click()])
+        const backup = JSON.parse(await readFile((await download.path())!, 'utf8'))
+        const platform = backup.files.find((file: { path: string }) => file.path === 'savedata/platform.cjs')
+        const operands = compactOperands(Buffer.from(platform.base64, 'base64'))
+        await info.attach('platform-assignment-' + launch, { body: JSON.stringify(operands), contentType: 'application/json' })
+        expect(operands.map(row => [row.name, row.value])).toEqual(compactPairs)
+        await expect(page.locator('#logs .error')).toHaveCount(0)
+      } finally {
+        await info.attach('constant-pool-' + launch, { body: await page.locator('#logs').innerText(), contentType: 'text/plain' })
+        if (await page.locator('#stop').isEnabled()) await page.locator('#stop').click()
+      }
+      await expect(page.locator('#status')).toHaveText('待机')
+      await expect.poll(() => page.workers().filter(w => w.url().includes('session.worker')).length).toBe(0)
+    }
+  })
 
 for (const backend of ['asyncify', 'jspi'])
   test(`${backend}: binary Scripts resources preserve native objects, offsets and browser saves`, async ({

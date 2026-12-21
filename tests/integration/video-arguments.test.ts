@@ -3,7 +3,7 @@ import test from 'node:test'
 import type { VideoCommand } from '../../src/engine/ports/video.ts'
 import { headless, loadHeadlessRuntime } from '../helpers/headless.ts'
 import { LifetimeVideoBackend } from '../helpers/video-lifetime-backend.ts'
-import { videoArgumentCases, videoArgumentExpected, videoArgumentSource } from '../helpers/video-arguments.ts'
+import { videoActionCases, videoActionSource, videoArgumentCases, videoArgumentExpected, videoArgumentSource } from '../helpers/video-arguments.ts'
 
 const variant = process.env.KRKR_TEXT_VARIANT ?? 'asyncify'
 if (variant !== 'asyncify' && variant !== 'jspi') throw new Error('Unexpected video argument VM')
@@ -26,7 +26,7 @@ for (const binary of [false, true])
           ? 'Scripts.compileStorage("intro.tjs","savedata/intro.cjs",false,true,false);Scripts.execStorage("savedata/intro.cjs");'
           : 'Scripts.execStorage("intro.tjs");',
         'movie.mp4': new Uint8Array([1, 2, 3]),
-        'intro.tjs': videoArgumentSource + String.raw`
+        'intro.tjs': videoActionSource + videoArgumentSource + String.raw`
 var win=new Window(),second=new Window(),root=new Layer(win,null),textLayer=new Layer(win,root);
 var original=win.__windowId;
 win.__windowId=second.__windowId;
@@ -45,6 +45,8 @@ function movieState(){
       }, { video, createRuntime })
       try {
         await session.start()
+        for (const row of videoActionCases)
+          assert.equal(await session.evaluate(`movieActionObserve("${row.id}")`), row.expected, row.id)
         for (const [index, row] of videoArgumentCases.entries())
           assert.equal(await session.evaluate(`bindingRows[${index}]`), row.expected, row.id)
         assert.equal(await session.evaluate('closedStates.join("|")'), 'unload|unload')

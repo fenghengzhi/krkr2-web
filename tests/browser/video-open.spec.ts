@@ -3,7 +3,7 @@ import { enableGameSound } from '../helpers/enable-game-sound.ts'
 import { resolve } from 'node:path'
 import { test, expect, observeVideoFrames } from '../helpers/video-presentation-browser.ts'
 import { videoOpenSource } from '../helpers/video-open.ts'
-import { videoArgumentExpected, videoArgumentSource } from '../helpers/video-arguments.ts'
+import { videoActionCases, videoActionSource, videoArgumentExpected, videoArgumentSource } from '../helpers/video-arguments.ts'
 import { installVideoAudioProbe, observeVideoAudio, observeVideoMedia } from '../helpers/video-audio-probe.ts'
 import { installVideoAudioChannelProbe, observeVideoAudioChannels } from '../helpers/video-audio-channel-probe.ts'
 
@@ -13,11 +13,19 @@ var openRoot=new Layer(openWindow,null);openRoot.setSize(112,88);openRoot.fillRe
 var openImage=new Layer(openWindow,openRoot);openImage.visible=true;
 var openButton=new Layer(openWindow,openRoot);openButton.setPos(0,56,100,24);openButton.fillRect(0,0,100,24,0xff408060);openButton.visible=true;
 var openMovie=new OpenMovie(openWindow),openStage=0;
+${videoActionCases.map(({ id }) => `Debug.message("${id}:"+movieActionObserve("${id}"));`).join('\n')}
 openMovie.onPeriod=function(reason){this.periods.add(reason);global.Debug.message("movie-open-period:"+reason+":"+this.periodEventFrame);};
+var savedArrayClass=Array,savedDictionaryClass=Dictionary,movieChoices=["pause","resume"],movieTitles=%[intro:"scene"];
+global.Array=movieChoices;global.Dictionary=movieTitles;
 openMovie.mode=vomLayer;openMovie.layer1=openImage;openMovie.visible=true;openMovie.loop=true;
 openMovie.open("clip.mp4");openMovie.audioVolume=50000;openMovie.play();
 function openNext(){
  var result;
+ if(openStage==0){
+  if(global.Array!==movieChoices || global.Dictionary!==movieTitles || openMovie.__videoStatus!="play")
+   throw new Exception("Lost game containers while playing");
+  global.Array=savedArrayClass;global.Dictionary=savedDictionaryClass;
+ }
  switch(openStage){
   case 0:videoOpenHolders("playing");openMovie.states.clear();result=videoOpenErrors(openMovie);break;
   case 1:openMovie.pause();openMovie.frame=0;openMovie.setPeriodEvent(6);openMovie.periods.clear();openMovie.states.clear();result="pause";break;
@@ -74,10 +82,12 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
         { name: 'startup.tjs', mimeType: 'text/plain', buffer: Buffer.from(binary
           ? 'Scripts.compileStorage("open.tjs","savedata/open.cjs",false,true,false);Scripts.execStorage("savedata/open.cjs");'
           : 'Scripts.execStorage("open.tjs");') },
-        { name: 'open.tjs', mimeType: 'text/plain', buffer: Buffer.from(videoOpenSource + videoArgumentSource + controls) },
+        { name: 'open.tjs', mimeType: 'text/plain', buffer: Buffer.from(videoOpenSource + videoActionSource + videoArgumentSource + controls) },
         { name: 'clip.mp4', mimeType: 'video/mp4', buffer: readFileSync(resolve('out/verification/video-tracks/multitrack.mp4')) },
       ])
       await expect(page.getByText('movie-open-ready', { exact: true })).toBeVisible()
+      for (const row of videoActionCases)
+        await expect(page.getByText(row.id + ':' + row.expected, { exact: true })).toHaveCount(1)
       await enableGameSound(page)
       const beforeAudio = await audio(-1505), beforeMedia = (await observeVideoMedia(page)).videos[0]!,
         beforeResources = await observeVideoAudio(page), beforeGraph = beforeAudio.graphs[0]!.id,

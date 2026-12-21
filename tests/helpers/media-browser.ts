@@ -130,7 +130,7 @@ export async function injectAudioProbe(page: Page) {
   })
 }
 
-export async function loadMedia(page: Page, backend: string, baseURL = '') {
+export async function loadMedia(page: Page, backend: string, baseURL = '', onAudioReady?: () => Promise<void>) {
   await page.goto(`${baseURL}/?backend=${backend}`)
   await page.locator('#files').setInputFiles([
     {
@@ -140,7 +140,9 @@ export async function loadMedia(page: Page, backend: string, baseURL = '') {
 var window=new Window();window.visible=true;window.setInnerSize(160,80);
 var root=new Layer(window,null),screen=new Layer(window,root);root.setSize(160,80);screen.setSize(160,80);screen.visible=true;
 var sound=new WaveSoundBuffer(null);sound.open("tone.wav");sound.looping=true;sound.play();
-var movie=new VideoOverlay(window);movie.mode=vomLayer;movie.layer1=screen;movie.open("movie.mp4");movie.loop=true;movie.play();
+Debug.message("lifecycle-audio-ready");
+var movie=new VideoOverlay(window);movie.mode=vomLayer;movie.layer1=screen;movie.open("movie.mp4");
+Debug.message("lifecycle-movie-open");movie.loop=true;movie.play();
 Debug.message("lifecycle-media-ready");
 `),
     },
@@ -160,6 +162,11 @@ Debug.message("lifecycle-media-ready");
       buffer: await readFile(new URL('../fixtures/video/colors-sound.mp4', import.meta.url)),
     },
   ])
+  if (onAudioReady) {
+    await expect(page.getByText('lifecycle-audio-ready', { exact: true })).toBeVisible()
+    await enableGameSound(page)
+    await onAudioReady()
+  }
   await expect(page.locator('#logs')).toContainText('lifecycle-media-ready')
   await enableGameSound(page)
   const movie = page.locator('video')

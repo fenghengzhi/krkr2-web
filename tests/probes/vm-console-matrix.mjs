@@ -1111,6 +1111,7 @@ for (const row of runtime.results) {
       assert.equal(item.heldMs, 25)
       assert(item.yields[item.phase] > 0)
       assert.equal(item.error, item.cancel ? 'AbortError' : null)
+      if (Object.hasOwn(item, 'checkedConstants')) assert.equal(item.checkedConstants, item.cancel ? 0 : 2048)
       if (item.cancel) assert.equal(item.bytes, 0)
       else {
         assert(item.bytes > 8 * 1024 * 1024)

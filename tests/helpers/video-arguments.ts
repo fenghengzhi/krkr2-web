@@ -75,3 +75,68 @@ export const videoArgumentCases = ['first', 'changed'].map(prefix => ({
   expected: videoArgumentExpected(prefix) + '|undefined|1|2|7|9|64|48|1|1|' +
     Array<string>(21).fill(prefix + '-receiver').join('|') + '|idle|chapter-pause|11,13,80,45,19,7,64',
 }))
+
+// Separate from the invalid-constructor probes. No external codec is
+// needed for a stock VideoOverlay to forward these four kinds of events.
+export const videoActionCases = [
+  { id: 'movie-action-arity', expected: 'cue-count|cue-count|cue-count|cue-count|cue-count|0|0' },
+  { id: 'movie-action-receiver', expected: '1|1|1|1|1|1|1|1|1|3|2' },
+  { id: 'movie-action-globals', expected: '1|9|13|80|45|19|1|1|1|1|1|2' },
+] as const
+
+export const videoActionSource = String.raw`
+class MovieCueWindow extends Window {
+ var reads=0,armed=false;
+ function MovieCueWindow(){super.Window();}
+ function deliver(event){
+  if(event.type=="onCallbackCommand" && event.command=="throw")throw new global.Exception("cue-failed");
+  return event;
+ }
+ property action { getter(){
+  if(armed)reads++;
+  return deliver incontextof this;
+ } }
+}
+function movieActionObserve(id){
+ var a=new MovieCueWindow(),b=new MovieCueWindow(),movie=new VideoOverlay(a),other=new VideoOverlay(b);
+ var savedArray=global.Array,savedDictionary=global.Dictionary,words=%[page:1],pages=["intro"],rows=[];
+ var failed=false,problem;
+ try{
+  a.armed=b.armed=true;
+  if(id=="movie-action-arity"){
+   global.System.assignMessage("TJSBadParamCount","cue-count");
+   try{movie.onStatusChanged();rows.add("miss");}catch(e){rows.add(e.message);}
+   try{movie.onFrameUpdate();rows.add("miss");}catch(e){rows.add(e.message);}
+   try{movie.onPeriod();rows.add("miss");}catch(e){rows.add(e.message);}
+   try{movie.onCallbackCommand();rows.add("miss");}catch(e){rows.add(e.message);}
+   try{movie.onCallbackCommand("subtitle");rows.add("miss");}catch(e){rows.add(e.message);}
+   rows.add(a.reads);rows.add(b.reads);
+  }else if(id=="movie-action-receiver"){
+   var status=movie.onStatusChanged("play"),frame=(movie.onFrameUpdate incontextof other)(0x20000000000001);
+   var cue=movie.onPeriod(1),subtitle=(movie.onCallbackCommand incontextof other)("subtitle",words,38);
+   rows.add(int(status instanceof "Dictionary" && status.type=="onStatusChanged" && status.status=="play"));
+   rows.add(int(frame.type=="onFrameUpdate" && frame.frame===0x20000000000001));
+   rows.add(int(cue.type=="onPeriod" && cue.reason===1));
+   rows.add(int(subtitle.type=="onCallbackCommand" && subtitle.command=="subtitle" && subtitle.arg===words));
+   rows.add(int(cue!==status && subtitle!==frame));rows.add(int(status.target===movie && cue.target===movie));
+   rows.add(int(frame.target===other && subtitle.target===other));
+   try{movie.onCallbackCommand("throw",void);rows.add(0);}catch(e){rows.add(int(e.message=="cue-failed"));}
+   rows.add(int(isvalid movie));rows.add(a.reads);rows.add(b.reads);
+  }else if(id=="movie-action-globals"){
+   global.Array=pages;global.Dictionary=words;
+   movie.mode=vomLayer;movie.setBounds(9,13,80,45);movie.setPeriodEvent(19);
+   movie.setSegmentLoop(3,15);movie.cancelSegmentLoop();movie.prepare();
+   rows.add(movie.mode);rows.add(movie.left);rows.add(movie.top);rows.add(movie.width);rows.add(movie.height);
+   rows.add(movie.periodEventFrame);
+   var label=movie.onCallbackCommand("text",pages),hold=movie.onStatusChanged(void);
+   rows.add(int(label.arg===pages));rows.add(int(hold.status===void));
+   rows.add(int(label.target===movie && hold.target===movie));
+   rows.add(int(global.Array===pages));rows.add(int(global.Dictionary===words));rows.add(a.reads);
+  }
+ }catch(e){failed=true;problem=e;}
+ global.Array=savedArray;global.Dictionary=savedDictionary;
+ a.armed=b.armed=false;invalidate movie;invalidate other;invalidate a;invalidate b;
+ if(failed)throw problem;
+ return rows.join("|");
+}
+`

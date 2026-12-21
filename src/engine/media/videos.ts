@@ -22,7 +22,6 @@ import {
   isScriptObject,
   scriptList,
   scriptRecord,
-  type HostContext,
   type HostReply,
   type ScriptObject,
   type ScriptWeakObject,
@@ -406,7 +405,7 @@ export class VideoService {
       }
     }
   }
-  async host(operation: string, args: ScriptValue[], context: HostContext): Promise<ScriptValue> {
+  async host(operation: string, args: ScriptValue[]): Promise<ScriptValue> {
     if (operation === 'Video.invalidate') {
       this.retire(Number(args[0]))
       return
@@ -509,25 +508,23 @@ export class VideoService {
       if (previous) this.objects.unobserve(previous.owner)
       return
     }
-    if (operation !== 'Video.call' || typeof args[1] !== 'string' || !isScriptObject(args[2]))
+    if (operation !== 'Video.call' || typeof args[1] !== 'string' || args.length !== 4)
       throw new Error('Invalid video call')
-    const copied = context.snapshot(args[2])
-    if (copied.type !== 'array') throw new Error('Video arguments must be an Array')
-    const input = copied.items,
-      method = args[1],
+    const method = args[1],
       callbacks: Callback[] = []
     const text = (i: number) => {
-      if (typeof input[i] !== 'string') throw new Error('Expected video text argument')
-      return input[i] as string
+      const value = args[i + 2]
+      if (typeof value !== 'string') throw new Error('Expected video text argument')
+      return value
     }
     const number = (i: number) => {
-      const value = Number(input[i])
+      const value = Number(args[i + 2])
       if (!Number.isFinite(value) || Math.abs(value) > Number.MAX_SAFE_INTEGER)
         throw new Error('Invalid video numeric argument')
       return value
     }
     const int32 = (i: number) => {
-      const value = input[i]
+      const value = args[i + 2]
       return Number(BigInt.asIntN(32, typeof value === 'bigint' ? value : BigInt(number(i))))
     }
     let picture = 0n
@@ -710,14 +707,13 @@ export class VideoService {
         else video.snapshot = state
       }
     } else if (method === 'segment') {
-      if (input.length < 2) throw new TjsError('TJSBadParamCount')
       const state = { ...video.snapshot, segmentLoopStartFrame: int32(0), segmentLoopEndFrame: int32(1) }
       if (video.ready) await apply({ op: 'set', ...identity(), settings: videoSettings(state) })
       else video.snapshot = state
     } else if (method === 'audioStream' || method === 'videoStream') {
       const count = method === 'audioStream' ? video.snapshot.numberOfAudioStream : video.snapshot.numberOfVideoStream,
         property = method === 'audioStream' ? 'enabledAudioStream' : 'enabledVideoStream'
-      const requested = input[0]
+      const requested = args[2]
       if (typeof requested !== 'bigint' && (typeof requested !== 'number' || !Number.isSafeInteger(requested)))
         throw new Error('Invalid video stream index')
       // Native TJS binding narrows int64 through signed/unsigned 32-bit.

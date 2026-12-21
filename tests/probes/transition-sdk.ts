@@ -18,7 +18,7 @@ import { spriteSamplingCases, spriteSamplingSource } from '../helpers/sprite-sam
 import { layerInputBooleanCases, layerInputBooleanSource } from '../helpers/layer-input-booleans.ts'
 import { layerPaintCases, layerPaintSource } from '../helpers/layer-paint-switches.ts'
 import { closedVideoColorCases, closedVideoColorSource } from '../helpers/video-colors.ts'
-import { videoArgumentCases, videoArgumentSource } from '../helpers/video-arguments.ts'
+import { videoActionCases, videoActionSource, videoArgumentCases, videoArgumentSource } from '../helpers/video-arguments.ts'
 import { layerDefaultFontCases, layerDefaultFontSource } from '../helpers/layer-default-font.ts'
 import { textMetricCases, textMetricFiles, textMetricSource } from '../helpers/text-metric-cache.ts'
 import { mappedTextCases, mappedTextExpected, mappedTextFiles, mappedTextSource } from '../helpers/mapped-text.ts'
@@ -45,7 +45,7 @@ const files = { ...transitionOptionFiles(), ...textMetricFiles(), ...mappedTextF
 const cases = [...transitionOptionCases, ...layerGammaCases.map((row) => ({ id: row.id, expected: layerGammaExpected(row) })), ...layerOrderCases, ...thumbnailStretchCases, ...layerAlphaRows, ...sharedImageCases, ...spriteSamplingCases, ...layerInputBooleanCases, ...layerPaintCases, ...closedVideoColorCases, ...layerDefaultFontCases, ...textMetricCases,
   ...mappedTextCases.map((row) => ({ id: row.id, expected: mappedTextExpected(row) })), ...fontMappingHeightCases, ...layerFocusCases, ...layerColorOpacityCases, ...windowOptionCases,
   ...imageAdaptiveCases.map((row) => ({ id: row.id, expected: imageAdaptiveExpected(row) })), ...transitionEventCases, ...layerTransferCases,
-  ...videoArgumentCases, ...titleCases, ...classContextCases, ...nativeDebugCases, ...layerPixelCases, ...layerHitCases,
+  ...videoActionCases, ...videoArgumentCases, ...titleCases, ...classContextCases, ...nativeDebugCases, ...layerPixelCases, ...layerHitCases,
   ...fontMethodCases, ...layerControlCases, ...systemGraphicsCases, ...systemLaunchCases]
 const save = (name: string, data: unknown) => writeFileSync(resolve(output, name), JSON.stringify(data, null, 2) + '\n')
 const observeLayer = ({ id }: { id: string }) =>
@@ -113,6 +113,9 @@ if (process.argv[2] === 'prepare') {
     ...layerTransferCases.map(observeLayer),
     'layerTransferClose();',
     // The conversion-message changes belong after the prior layer journals.
+    videoActionSource,
+    ...videoActionCases.map(({ id }) =>
+      `try{record("${id}|"+movieActionObserve("${id}"));}catch(e){record("${id}|error:"+e.message);}`),
     videoArgumentSource,
     'var bindingWin=new Window(),bindingRoot=new Layer(bindingWin,null),bindingMovie=new VideoOverlay(bindingWin);',
     ...videoArgumentCases.map(({ id, prefix }) =>
@@ -301,6 +304,8 @@ if (process.argv[2] === 'prepare') {
       matched: results.filter((row) => row.id.startsWith('closed-video-') && row.matched).length },
     videoArguments: { planned: videoArgumentCases.length,
       matched: results.filter((row) => row.id.startsWith('video-arguments-') && row.matched).length },
+    videoActions: { planned: videoActionCases.length,
+      matched: results.filter((row) => row.id.startsWith('movie-action-') && row.matched).length },
     defaultFont: { planned: layerDefaultFontCases.length,
       matched: results.filter((row) => row.id.startsWith('default-font-') && row.matched).length,
       platform: fontPlatform, observedFaceCodes: observedFontCodes },
