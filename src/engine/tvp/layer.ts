@@ -2,6 +2,7 @@ import { actionMethod, pointerActions } from './action.ts'
 import { layerLimit } from '../scene/layers.ts'
 import { layerTransfers } from './layer-transfers.ts'
 import { DEFAULT_LAYER_FONT_FACE, DEFAULT_LAYER_FONT_HEIGHT } from '../graphics/font.ts'
+import { noColorKey } from '../graphics/loading.ts'
 
 // __id is compatibility data for scripts. Built-in operations always use
 // the receiver's native slot, including when rebound with incontextof.
@@ -172,7 +173,8 @@ class Layer {
   function independProvinceImage(copy=void) { global.__host("Layer.independImage",global.__host("Layer.identity",this),"province",int(copy===void?true:!!copy)); }
   function loadImages(args*) {
     var id=global.__host(args.count<1?"Layer.missingArguments":"Layer.identity",this);
-    return global.__host("Layer.image",id,string(args[0]),int(args[1]===void?clNone:args[1]));
+    // The native default is fixed even when the game defines this.clNone.
+    return global.__host("Layer.image",id,string(args[0]),int(args[1]===void?${noColorKey}:args[1]));
   }
   function loadProvinceImage(args*) {
     var id=global.__host(args.count<1?"Layer.missingArguments":"Layer.identity",this);

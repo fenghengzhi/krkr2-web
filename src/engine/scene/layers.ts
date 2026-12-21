@@ -1102,13 +1102,15 @@ export class LayerTree {
       : this.bitmap(id).getPixel(x, y, plane)
   }
   flip(id: number, horizontal: boolean): void {
-    const layer = this.get(id)
-    const bitmap = this.bitmap(id)
-    // Both planes are flipped together. Check the combined cost before changing either.
-    if (layer.province) this.budget((this.owners(bitmap.readPixels.data) > 1 ? bitmap.bytes : 0) +
-      (this.owners(layer.province.readData) > 1 ? layer.province.bytes : 0))
+    const layer = this.get(id), bitmap = this.bitmap(id), province = layer.province
+    // Reserve for both writes only when both planes can accept the rectangle.
+    // A smaller Province fails after MainImage flipped, before ImageModified
+    // and Update. It does not need an independent pixel allocation.
+    if (province && bitmap.width <= province.width && bitmap.height <= province.height)
+      this.budget((this.owners(bitmap.readPixels.data) > 1 ? bitmap.bytes : 0) +
+        (this.owners(province.readData) > 1 ? province.bytes : 0))
     bitmap.flip(horizontal)
-    layer.province?.flip(horizontal)
+    province?.flip(horizontal, bitmap.width, bitmap.height)
     layer.provinceGeneration++
     layer.imageModified = true
   }

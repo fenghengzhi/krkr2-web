@@ -139,16 +139,14 @@ export function completeLayer(
       return
     }
     const own = (area: Rect, sink: (completion: Completion) => void) => {
-      if (main)
-        sink({
-          pixels: main,
-          x: x + layer.imageLeft,
-          y: y + layer.imageTop,
-          rect: area,
-          type,
-          opacity,
-        })
-      else if (type === 1)
+      if (main) {
+        // After a failed load the old display rectangle can extend past
+        // the new scanlines. Clip the source before either copying it into
+        // a cache or delivering its rows to the parent's blending method.
+        const left = x + layer.imageLeft, top = y + layer.imageTop
+        const covered = intersect(area, { x: left, y: top, width: main.width, height: main.height })
+        if (nonempty(covered)) sink({ pixels: main, x: left, y: top, rect: covered, type, opacity })
+      } else if (type === 1)
         sink({ pixels: image(area, color), x: area.x, y: area.y, rect: area, type, opacity })
     }
     const drawChildren = (area: Rect, destination: Target) => {

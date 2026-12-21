@@ -1,4 +1,5 @@
 import type { Pixels, Rect } from '../ports/graphics.ts'
+import { TvpError } from '../system/tvp-error.ts'
 
 /** TVP scalar conversions preserve alpha. Additive RGB in excess of coverage
  * cannot be represented after conversion back to straight alpha. */
@@ -41,8 +42,12 @@ export function* boxBlur(
     ry = Math.abs(vertical),
     nominalArea = (rx * 2 + 1) * (ry * 2 + 1)
   if (!clip.width || !clip.height || (!rx && !ry)) return undefined
+  // Negating the minimum Win32 integer leaves that endpoint negative.
+  // The native blur rectangle then excludes its own center.
+  if (horizontal === -0x80000000 || vertical === -0x80000000)
+    throw new TvpError('TVPBoxBlurAreaMustContainCenterPixel')
   if (nominalArea >= 1 << 24)
-    throw new Error('Box blur area must contain fewer than 16 million pixels')
+    throw new TvpError('TVPBoxBlurAreaMustBeSmallerThan16Million', [], 'Box blur area must contain fewer than 16 million pixels')
   const { width, height, data } = source
   const firstColumn = Math.max(0, clip.x - rx),
     lastColumn = Math.min(width - 1, clip.x + clip.width - 1 + rx)

@@ -6645,7 +6645,7 @@ export class EngineSession {
           catch { throw new TvpError('TVPNotDrawableFaceType', ['operateStretch']) }
         }
         const bitmap = this.layers.bitmap(id), source = this.layers.sourceBitmap(sourceLayer.id).readPixels,
-          bitmapClip = intersect(clip, { x: 0, y: 0, width: bitmap.width, height: bitmap.height }),
+          bitmapClip = bitmap.drawingClip,
           fullCopy = operate ? mode === 1 && face === 1 && !layer.holdAlpha && opacity === 255
             : face !== 1 || !layer.holdAlpha,
           simpleBlt = destination.width > 0 && destination.height > 0 &&
@@ -6709,7 +6709,7 @@ export class EngineSession {
             { x: clipInteger(2), y: clipInteger(3), width: clipInteger(4), height: clipInteger(5) },
             !!number(6),
             [number(7), number(8), number(9), number(10), number(11), number(12)],
-            bitmap.clip,
+            bitmap.drawingClip,
             filter,
             stockSampling(filter, mode, face, layer.holdAlpha),
           ),
@@ -6770,7 +6770,7 @@ export class EngineSession {
       case 'Layer.boxBlur': {
         const id = number(0),
           bitmap = this.layers.bitmap(id),
-          clip = { ...bitmap.clip }
+          clip = { ...bitmap.drawingClip }
         const result = await this.finishGraphics(
           boxBlur(bitmap.readPixels, clip, clipInteger(1), clipInteger(2), this.layers.face(id) === 0),
         )

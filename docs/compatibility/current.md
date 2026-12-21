@@ -1,5 +1,7 @@
 # 当前实现范围
 
+第 349 批处理新主图读入后遮罩加载失败的情况。脚本仍能读到旧裁剪区和旧点击区域图，后续绘制和翻转按新主图的范围处理。待托管验证。[349 图层处理范围](../decisions/349-layer-recovery-after-mask-errors.md)
+
 第 348 批按原版规则处理 KAG 的八个可选回调与匿名表达式。缺少方法时继续转场，方法返回空值时取消转场。播放器依赖同批内核的 `nativeKagDispatch=1`。待托管验证。[348 支持范围](../decisions/348-kag-callbacks-and-embedded-expressions.md)
 
 第 347 批在有实际分片样本的 MP4 中处理单条正常速率、起点非负、时长为零的编辑记录。按轨道刻度计算播放范围，保留编码媒体长度。待托管验证。[347 处理范围](../decisions/347-fragment-edits-and-paused-first-picture.md)

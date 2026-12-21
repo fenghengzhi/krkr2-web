@@ -32,6 +32,7 @@ import { layerFocusCases, layerFocusSource } from '../helpers/layer-focus-result
 import { layerColorOpacityCases, layerColorOpacitySource } from '../helpers/layer-color-opacity.ts'
 import { windowOptionCases, windowOptionSource } from '../helpers/window-option-booleans.ts'
 import { imageAdaptiveCases, imageAdaptiveExpected, imageAdaptiveSource } from '../helpers/image-adaptive-key.ts'
+import { imageRecoveryCases, imageRecoverySource, recoveryImages } from '../helpers/image-recovery.ts'
 import { transitionEventCases, transitionEventsSource } from '../helpers/transition-events.ts'
 import { graphicsJournal, graphicsObservation, routeBitmap, systemGraphicsCases, systemGraphicsSource } from '../helpers/system-graphics.ts'
 
@@ -40,13 +41,13 @@ assert.equal(process.env.RUNNER_ENVIRONMENT, 'github-hosted')
 assert.equal(process.env.RUNNER_OS, 'Windows')
 const output = resolve('out/verification/native-eri/transition'), game = resolve(output, 'game')
 const sha = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex')
-const files = { ...transitionOptionFiles(), ...textMetricFiles(), ...mappedTextFiles(), ...fontMappingHeightFiles(),
+const files = { ...transitionOptionFiles(), ...textMetricFiles(), ...mappedTextFiles(), ...fontMappingHeightFiles(), ...recoveryImages(),
   'title.tft': titleFont(), 'route-panel.bmp': routeBitmap(1, 1), 'route-later.bmp': routeBitmap(2, 1) }
 const cases = [...transitionOptionCases, ...layerGammaCases.map((row) => ({ id: row.id, expected: layerGammaExpected(row) })), ...layerOrderCases, ...thumbnailStretchCases, ...layerAlphaRows, ...sharedImageCases, ...spriteSamplingCases, ...layerInputBooleanCases, ...layerPaintCases, ...closedVideoColorCases, ...layerDefaultFontCases, ...textMetricCases,
   ...mappedTextCases.map((row) => ({ id: row.id, expected: mappedTextExpected(row) })), ...fontMappingHeightCases, ...layerFocusCases, ...layerColorOpacityCases, ...windowOptionCases,
   ...imageAdaptiveCases.map((row) => ({ id: row.id, expected: imageAdaptiveExpected(row) })), ...transitionEventCases, ...layerTransferCases,
   ...videoActionCases, ...videoArgumentCases, ...titleCases, ...classContextCases, ...nativeDebugCases, ...layerPixelCases, ...layerHitCases,
-  ...fontMethodCases, ...layerControlCases, ...systemGraphicsCases, ...systemLaunchCases]
+  ...fontMethodCases, ...layerControlCases, ...systemGraphicsCases, ...systemLaunchCases, ...imageRecoveryCases]
 const save = (name: string, data: unknown) => writeFileSync(resolve(output, name), JSON.stringify(data, null, 2) + '\n')
 const observeLayer = ({ id }: { id: string }) =>
   `try{record("${id}|"+${layerObservation(id)});}catch(e){record("${id}|error:"+e.message);}`
@@ -147,6 +148,9 @@ if (process.argv[2] === 'prepare') {
     systemLaunchSource,
     ...systemLaunchCases.map(({ id }) =>
       `try{record("${id}|"+systemLaunchObserve("${id}"));}catch(e){record("${id}|error:"+e.message);}`),
+    imageRecoverySource,
+    ...imageRecoveryCases.map(({ id }) =>
+      `try{record("${id}|"+imageRecoveryObserve("${id}"));}catch(e){record("${id}|error:"+e.message);}`),
     'record("done");System.exit();',
   ].join('\n'), 'utf16le')
   writeFileSync(resolve(game, 'startup.tjs'), startup)
@@ -182,10 +186,11 @@ if (process.argv[2] === 'prepare') {
     colorOpacityHelperSha256: sha(readFileSync('tests/helpers/layer-color-opacity.ts')),
     windowOptionHelperSha256: sha(readFileSync('tests/helpers/window-option-booleans.ts')),
     adaptiveImageHelperSha256: sha(readFileSync('tests/helpers/image-adaptive-key.ts')),
+    recoveryImageHelperSha256: sha(readFileSync('tests/helpers/image-recovery.ts')),
     transitionEventsHelperSha256: sha(readFileSync('tests/helpers/transition-events.ts')),
     cases,
     files: Object.entries(files).map(([name, bytes]) => ({ name, bytes: bytes.length, sha256: sha(bytes) })),
-    scope: 'Original transitions including layer exchange and notification suppression under public System.eventDisabled, gamma, layer order, hit targets, thumbnail resampling, alpha rows, shared images, transformed sprites, Layer booleans, closed video color controls and binding errors, default Layer font, bitmap-owned text metrics, signed font mapping identity, ordinary focus results, colorRect opacity by drawing face, Window option conversions, Layer transfer arguments and warnings, pixel receivers, discarded results and clip boundaries.',
+    scope: 'Original transitions including layer exchange and notification suppression under public System.eventDisabled, gamma, layer order, hit targets, thumbnail resampling, alpha rows, shared images, transformed sprites, Layer booleans, closed video color controls and binding errors, default Layer font, bitmap-owned text metrics, signed font mapping identity, ordinary focus results, colorRect opacity by drawing face, Window option conversions, Layer transfer arguments and warnings, pixel receivers, discarded results, clip boundaries and drawing after a failed mask load.',
   })
 } else if (process.argv[2] === 'compare') {
   mkdirSync(output, { recursive: true })
@@ -234,6 +239,7 @@ if (process.argv[2] === 'prepare') {
     [resolve('tests/helpers/layer-color-opacity.ts'), manifest?.colorOpacityHelperSha256],
     [resolve('tests/helpers/window-option-booleans.ts'), manifest?.windowOptionHelperSha256],
     [resolve('tests/helpers/image-adaptive-key.ts'), manifest?.adaptiveImageHelperSha256],
+    [resolve('tests/helpers/image-recovery.ts'), manifest?.recoveryImageHelperSha256],
     [resolve('tests/helpers/transition-events.ts'), manifest?.transitionEventsHelperSha256],
   ] as const) {
     if (!existsSync(name) || sha(readFileSync(name)) !== expected) evidenceErrors.push(`${name}: source hash differs or is missing`)
@@ -337,10 +343,12 @@ if (process.argv[2] === 'prepare') {
       matched: results.filter((row) => windowOptionCases.some(({ id }) => id === row.id) && row.matched).length },
     adaptiveImages: { planned: imageAdaptiveCases.length,
       matched: results.filter((row) => imageAdaptiveCases.some(({ id }) => id === row.id) && row.matched).length },
+    imageRecovery: { planned: imageRecoveryCases.length,
+      matched: results.filter((row) => imageRecoveryCases.some(({ id }) => id === row.id) && row.matched).length },
     complete, sequenceMatches, evidenceErrors, sdkState: sdk?.state ?? 'unreported',
     sdkExitCode: sdk?.exitCode ?? null, sdkTimedOut: sdk?.timedOut ?? null, results, lines,
     observationSha256: sha(raw), consoleSha256: sha(log), run: sdk?.run,
-    scope: 'Stock SDK option reads, gamma, hit targets, resampling, alpha rows, shared images, transformed sprite pixels, Layer booleans, unopened VideoOverlay color controls, arguments and native object checks, default font properties, bitmap-owned text metrics, ordinary focus results, face-specific colorRect opacity, Window option conversions, Layer transfer arguments and warnings, pixel receivers, discarded results and clip boundaries. Default face is checked against the actual Windows ACP. Web rendering and input hints are recorded separately.',
+    scope: 'Stock SDK option reads, gamma, hit targets, resampling, alpha rows, shared images, transformed sprite pixels, Layer booleans, unopened VideoOverlay color controls, arguments and native object checks, default font properties, bitmap-owned text metrics, ordinary focus results, face-specific colorRect opacity, Window option conversions, Layer transfer arguments and warnings, pixel receivers, discarded results, clip boundaries and drawing after a failed mask load. Default face is checked against the actual Windows ACP. Web rendering and input hints are recorded separately.',
   })
   assert(complete, 'Original transition option observations differ or are incomplete')
 } else throw new Error('Expected prepare or compare')

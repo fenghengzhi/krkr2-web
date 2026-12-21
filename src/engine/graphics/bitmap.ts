@@ -64,6 +64,15 @@ export class Bitmap extends ImagePlane {
     this.touch(area)
   }
   clip: Rect
+  /** Layer keeps its script-visible clip if a decoder recreates MainImage
+   * and then fails. Native bitmap operations also clip to the new allocation.
+   * Province and single-point operations have their own bounds checks. */
+  get drawingClip(): Rect {
+    const clip = this.clip
+    if (clip.x >= 0 && clip.y >= 0 && clip.x + clip.width <= this.width && clip.y + clip.height <= this.height)
+      return clip
+    return intersect(clip, { x: 0, y: 0, width: this.width, height: this.height })
+  }
   revision = nextRevision++
   private frameRevision?: number
   private damage?: Rect
@@ -158,9 +167,9 @@ export class Bitmap extends ImagePlane {
   }
   setPixel(x: number, y: number, value: number, plane: 'main' | 'mask'): boolean {
     if (!this.writable(x, y)) return false
+    const index = this.offset(x, y)
     this.independ()
-    const index = this.offset(x, y),
-      data = this.storage.data
+    const data = this.storage.data
     if (plane === 'mask') data[index * 4 + 3] = value & 255
     else {
       data[index * 4] = (value >>> 16) & 255
@@ -172,13 +181,13 @@ export class Bitmap extends ImagePlane {
   }
   adjustGamma(channels: GammaChannel[], additive = false): void {
     if (channels.length !== 3) throw new Error('Gamma adjustment requires three channels')
+    const area = this.drawingClip
+    if (!area.width || !area.height) return
     const tables = channels.map(gammaTable)
     if (channels.every(({ gamma, floor, ceil }) => gamma === 1 && floor === 0 && ceil === 255))
       return
-    if (!this.clip.width || !this.clip.height) return
     this.independ()
-    const data = this.storage.data,
-      area = this.clip
+    const data = this.storage.data
     for (let y = area.y; y < area.y + area.height; y++)
       for (let x = area.x; x < area.x + area.width; x++) {
         const offset = (y * this.width + x) * 4,
@@ -203,7 +212,7 @@ export class Bitmap extends ImagePlane {
   }
   fill(rect: Rect, color: number, face: number, holdAlpha: boolean): boolean {
     if (face === 3) throw new Error('Province drawing requires a ProvincePlane')
-    const area = intersect(this.clip, rect)
+    const area = intersect(this.drawingClip, rect)
     if (!area.width || !area.height) return false
     this.independ()
     const data = this.storage.data
@@ -231,7 +240,7 @@ export class Bitmap extends ImagePlane {
     holdAlpha = false,
   ): boolean {
     if (face === 3) throw new Error('Province copying requires a ProvincePlane')
-    let target = intersect(this.clip, { x: left, y: top, width: rect.width, height: rect.height })
+    let target = intersect(this.drawingClip, { x: left, y: top, width: rect.width, height: rect.height })
     target = intersect(target, {
       x: left - rect.x,
       y: top - rect.y,
@@ -285,12 +294,14 @@ export class Bitmap extends ImagePlane {
   color(rect: Rect, color: number, opacity: number, face: number): boolean {
     if (face === 3) throw new Error('Province drawing requires a ProvincePlane')
     if (face === 2) return this.fill(rect, color, face, true)
-    const area = intersect(this.clip, rect)
-    if (!area.width || !area.height || opacity === 0) return false
+    const target = intersect(this.clip, rect)
+    if (!target.width || !target.height || opacity === 0) return false
     // Stock dfOpaque FillColor clamps a negative opacity to zero, while
     // dfAlpha uses it as an eraser and dfAddAlpha rejects it.
     if (opacity < 0 && face !== 0 && face !== 1)
       throw new TvpError('TVPNegativeOpacityNotSupportedOnThisFace', [], 'Negative opacity requires dfAlpha')
+    const area = intersect(target, { x: 0, y: 0, width: this.width, height: this.height })
+    if (!area.width || !area.height) return false
     this.independ()
     const data = this.storage.data
     const channels = [(color >>> 16) & 255, (color >>> 8) & 255, color & 255]
@@ -314,17 +325,16 @@ export class Bitmap extends ImagePlane {
     const amount = blendOpacity(opacity)
     if (mode !== 'copy' && !amount) return false
     let changed = false
-    if (clearColor !== undefined && this.clip.width && this.clip.height) {
-      this.fill(this.clip, clearColor, face, holdAlpha)
-      changed = true
-    }
+    const clip = this.drawingClip
+    if (!clip.width || !clip.height) return false
+    if (clearColor !== undefined) changed = this.fill(clip, clearColor, face, holdAlpha)
     const { pixels, left, top, spans, stockBilinear } = raster,
       stockCopyBlend = mode === 1 && face === 1 && !holdAlpha && amount < 255 ? stockBilinear : undefined
     for (let row = 0; row < pixels.height; row++) {
       const y = row + top
-      if (y < this.clip.y || y >= this.clip.y + this.clip.height) continue
-      const start = Math.max(left + spans[row * 2]!, this.clip.x),
-        end = Math.min(left + spans[row * 2 + 1]!, this.clip.x + this.clip.width)
+      if (y < clip.y || y >= clip.y + clip.height) continue
+      const start = Math.max(left + spans[row * 2]!, clip.x),
+        end = Math.min(left + spans[row * 2 + 1]!, clip.x + clip.width)
       if (start >= end) continue
       if (!changed) this.independ()
       changed = true
@@ -354,7 +364,7 @@ export class Bitmap extends ImagePlane {
           else blendPixel(this.storage.data, at, pixels.data, from, mode, face, amount, holdAlpha)
         }
     }
-    if (changed) this.touch(this.clip)
+    if (changed) this.touch(clip)
     return changed
   }
   operate(
@@ -372,8 +382,7 @@ export class Bitmap extends ImagePlane {
     const amount = blendOpacity(opacity)
     if (!amount) return false
     const target = intersect(
-      intersect(intersect(this.clip, { x: 0, y: 0, width: this.width, height: this.height }),
-        { x: left, y: top, width: rect.width, height: rect.height }),
+      intersect(this.drawingClip, { x: left, y: top, width: rect.width, height: rect.height }),
       { x: left - rect.x, y: top - rect.y, width: source.width, height: source.height },
     )
     if (!target.width || !target.height) return false
@@ -421,7 +430,7 @@ export class Bitmap extends ImagePlane {
     // Native DrawText returns before font/raster work when opacity clamps to
     // zero. In particular an opaque draw must not clear destination alpha.
     if (!opacity) return false
-    const area = intersect(this.clip, { x: left, y: top, width: image.width, height: image.height })
+    const area = intersect(this.drawingClip, { x: left, y: top, width: image.width, height: image.height })
     if (!area.width || !area.height) return false
     this.independ()
     const data = this.storage.data
@@ -504,9 +513,10 @@ export class Bitmap extends ImagePlane {
     this.touch()
   }
   grayscale(): void {
-    if (!this.clip.width || !this.clip.height) return
+    const area = this.drawingClip
+    if (!area.width || !area.height) return
     this.independ()
-    grayscale(this.storage, this.clip)
-    this.touch(this.clip)
+    grayscale(this.storage, area)
+    this.touch(area)
   }
 }

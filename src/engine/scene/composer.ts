@@ -55,6 +55,13 @@ const ordinary = (type: number) =>
 const binder = (layer: LayerState): boolean =>
   layer.type === 0 || layer.type === 6 || layer.type === 7
 const displayBitmap = (layer: LayerState) => (binder(layer) ? undefined : layer.bitmap)
+// Only a partially installed image can leave the viewport uncovered.
+// A full texture quad would repeat its edge texels over the missing region.
+function uncoveredViewport(layer: LayerState): boolean {
+  const bitmap = displayBitmap(layer)
+  return !!bitmap && (layer.imageLeft > 0 || layer.imageTop > 0 ||
+    layer.imageLeft + bitmap.width < layer.width || layer.imageTop + bitmap.height < layer.height)
+}
 // Opaque Layers still draw their own neutral-color rectangle without a main
 // image. Other image-less Layers retain the existing transparent group backing.
 const compositionType = (layer: LayerState): number =>
@@ -127,7 +134,7 @@ export class SceneComposer {
     const layer = this.layers.get(id),
       frame = this.transition(id)
     return (
-      (!layer.bitmap && layer.type === 1) ||
+      (!layer.bitmap && layer.type === 1) || uncoveredViewport(layer) ||
       !ordinary(layer.type) ||
       (!!frame && (includeTransitions || this.needsRawComposition(frame.source, false, visited))) ||
       layer.children.some((child) => {
@@ -320,6 +327,8 @@ export class SceneComposer {
       () => forDisplay(main.pixels, layer.type))
   }
   private hasDirectTransferGroup(layer: LayerState): boolean {
+    // A partial child sends only its remaining pixels to the parent.
+    if (uncoveredViewport(layer)) return true
     return layer.children.some((id) => {
       const child = this.layers.get(id)
       if (!child.visible || !child.renderOpacity) return false

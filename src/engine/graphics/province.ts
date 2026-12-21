@@ -131,17 +131,22 @@ export class ProvincePlane extends ImagePlane {
     return true
   }
 
-  flip(horizontal: boolean): void {
+  /** LRFlip and UDFlip receive the MainImage rectangle. A previous load
+   * may have stopped before Layer resized this independently owned plane. */
+  flip(horizontal: boolean, width = this.width, height = this.height): void {
+    if (!Number.isInteger(width) || !Number.isInteger(height) ||
+        width < 0 || height < 0 || width > this.width || height > this.height)
+      throw new TvpError('TVPSrcRectOutOfBitmap')
     this.independ()
-    const count = horizontal ? Math.floor(this.width / 2) : Math.floor(this.height / 2),
-      rows = horizontal ? this.height : this.width,
+    const count = horizontal ? Math.floor(width / 2) : Math.floor(height / 2),
+      rows = horizontal ? height : width,
       data = this.storage.data
     for (let row = 0; row < rows; row++)
       for (let i = 0; i < count; i++) {
         const first = horizontal ? row * this.width + i : i * this.width + row,
           last = horizontal
-            ? row * this.width + this.width - 1 - i
-            : (this.height - 1 - i) * this.width + row,
+            ? row * this.width + width - 1 - i
+            : (height - 1 - i) * this.width + row,
           value = data[first]!
         data[first] = data[last]!
         data[last] = value
