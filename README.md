@@ -6,6 +6,8 @@
 
 当前已跑通真实 TJS 脚本、异步资源读取、XP3/ZIP、图层/像素、浏览器文字、KAGParser、输入/焦点/模态、计时调度、菜单、Wave/MIDI 声音和 MP4 视频。图形部分包含 26 种像素运算、子树透明度、三种内置转场、截图/缩放/仿射、BMP/PNG/TLG 存档与图像缓存；原有 KAG 已跑通对话/选择、历史记录、转场、缩略图保存和刷新读档。**完整图形与系统 API、流式媒体、旧视频编码及商业游戏兼容仍未完成。** 详细行为与限制见 [当前兼容范围](docs/compatibility/current.md)。
 
+第 329 批让 Wave、MIDI 和 CDDA 按实际接收对象控制音轨和派发事件。游戏脚本可以用数组读取播放中的 Wave 样本。待托管验证。[329 声音控制与波形读取](docs/decisions/329-native-sound-buffers-and-visualization.md)
+
 第 328 批用 TJS 原生类保存计时器和异步触发器的回调，让同时等待的正文和预览各自完成或取消选择。长倒计时按原截止时间唤醒。待托管验证。[328 定时选项与异步回调](docs/decisions/328-native-timers-and-trigger-actions.md)
 
 第 327 批让正文和回想分别保留剧情进度，读档后可沿各自的路线返回。玩家停在选项菜单时，暂停的条件配乐也能预读后续乐句。待托管验证。[327 剧情与配乐](docs/decisions/327-kag-state-and-paused-music.md)

@@ -251,6 +251,22 @@ export class StreamPcm implements PcmAccess {
     }
     return available
   }
+  /** A visualization may see only pages already on the device. A read
+   * must not promote a preview, touch playback LRU order or issue I/O. */
+  copyResident(position: number, frames: number, dest: Float32Array[], offset: number): number {
+    let copied = 0
+    while (copied < frames) {
+      const source = position + copied, start = Math.floor(source / streamPageFrames) * streamPageFrames
+      const page = this.pages.get(start)
+      if (!page) break
+      const at = source - start, take = Math.min(frames - copied, page[0]!.length - at)
+      if (take <= 0) break
+      for (let c = 0; c < dest.length; c++)
+        dest[c]!.set(page[c]!.subarray(at, at + take), offset + copied)
+      copied += take
+    }
+    return copied
+  }
   sample(channel: number, position: number): number {
     if (position < 0 || position >= this.asset.sampleCount) return 0
     const index = Math.floor(position), next = Math.min(index + 1, this.asset.sampleCount - 1), fraction = position - index

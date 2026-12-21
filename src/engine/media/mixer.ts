@@ -33,6 +33,7 @@ import { applySliExpression, matchesSliLink } from '../../formats/audio/sli.ts'
 import { waveAudioGains } from './wave-audio.ts'
 import { validateWaveBuffers, wavePausedUnits, wavePrefetchFrames, waveStartupUnits, waveUnitFrames } from './wave-buffers.ts'
 import { convertWaveOutput } from './wave-output.ts'
+import { waveVisualization } from './wave-visualization.ts'
 import { pcmSpeakerMix, type StereoSpeakerMix } from './wave-speaker-mask.ts'
 import { wavePosition, waveSpatialSource, waveSpatialGains } from './wave-spatial.ts'
 interface Fade {
@@ -74,6 +75,7 @@ interface Voice {
   filterSource?: FilteredWaveSource
   filterBudget?: AudioFilterBudget
   sourcePipeline?: boolean
+  smoothLinks?: boolean
   /** Ordinary self-modifying conditional SLI uses WaveImpl's 8 Hz Decode units. */
   decodeUnitFrames?: number
   pausedUnits?: number
@@ -361,6 +363,14 @@ export class AudioMixer {
       return { events: [] }
     }
     const id = command.id
+    if (command.op === 'waveSamples') {
+      const voice = this.get(id), asset = voice.asset
+      const active = !this.paused && voice.kind === 'wave' && !voice.bufferReleased && voice.status === 'play' &&
+        !voice.settings.paused && !voice.preparedSeek
+      const waveSamples = active && asset && asset.kind !== 'midi'
+        ? waveVisualization(asset, voice, command) : undefined
+      return { snapshot: this.snapshot(id), events: [], waveSamples }
+    }
     if (command.op === 'create') {
       if (!this.voices.has(id)) this.create(id, command.settings, command.kind)
     } else if (command.op === 'load') {
@@ -426,7 +436,8 @@ export class AudioMixer {
       voice.filters = filters
       voice.decodeUnitFrames = decodeUnitFrames
       voice.pausedUnits = pausedUnits
-      voice.sourcePipeline = asset.kind !== 'midi' && (filters.length > 0 || asset.loops.links.some((link) => link.smooth) || !!outputConversion || !!decodeUnitFrames)
+      voice.smoothLinks = asset.kind !== 'midi' && asset.loops.links.some(link => link.smooth)
+      voice.sourcePipeline = asset.kind !== 'midi' && (filters.length > 0 || voice.smoothLinks || !!outputConversion || !!decodeUnitFrames)
       voice.status = 'stop'
       voice.settings.frequency = asset.sampleRate
       voice.settings.position = 0

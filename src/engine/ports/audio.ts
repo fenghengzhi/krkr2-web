@@ -140,6 +140,8 @@ export type MixerCommand =
    * replacement keeps its original stopped device status during decoding. */
   | { op: 'unload'; id: number; status?: 'unload' | 'stop' }
   | { op: 'play' | 'stop' | 'close' | 'inspect'; id: number }
+  /** Read source-rate Wave data available at the playing cursor, before gain. */
+  | { op: 'waveSamples'; id: number; frames: number; channels: number; ahead: number }
   /** Wave freeDirectSound destroys rendering buffers after Stop callbacks,
    * retaining the open decoder, loop manager and inherited fade controls. */
   | { op: 'releaseWaveBuffer'; id: number }
@@ -194,6 +196,8 @@ export type AudioCommand =
 export type WireAudioCommand = Exclude<AudioCommand, { op: 'openSource' }>
 export interface AudioResult {
   snapshot?: SoundSnapshot
+  /** Signed 16-bit interleaved Wave samples, ready for a TJS visualization. */
+  waveSamples?: Int16Array
   events: AudioEvent[]
   /** Private source preparation ACK: false means no transport was committed. */
   sourceReady?: boolean

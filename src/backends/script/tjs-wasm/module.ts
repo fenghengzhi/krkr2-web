@@ -105,6 +105,8 @@ export interface WasmManifest {
     nativePad?: number
     /** Timer and AsyncTrigger own native action closures and class-specific slots. */
     nativeEvents?: number
+    /** Native Wave, MIDI and CDDA receivers and action events. */
+    nativeSoundBuffers?: number
     /** Static Debug API with bound Console and Controller classes. */
     nativeDebug?: number
     nativePhaseVocoder?: number

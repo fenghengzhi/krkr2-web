@@ -2,13 +2,6 @@
 // the action closure in TJS. Only the owner and clock state are scheduled by
 // the host. In particular, the receiver of a rebound method can differ from
 // the object from which the method was obtained.
-static void eventSourceRequest(Vm* vm, const tjs_char* operation, int count,
-                               tTJSVariant** args, tTJSVariant* result = nullptr) {
-    std::unique_ptr<Reply> reply(dispatch_host(vm, operation, TJS_strlen(operation), count, args));
-    if(!reply) TJS_eTJSError(u"Event source request returned no response");
-    resolveReply(vm, *reply, result);
-}
-
 struct EventSourceType {
     Vm* vm;
     tjs_int32 classId;
@@ -36,7 +29,7 @@ public:
             tTJSVariant kind(type.timer ? u"timer" : u"trigger"), owner(receiver, receiver),
                 enabled(static_cast<tjs_int>(bind)), value;
             tTJSVariant* args[] = {&kind, &owner, &enabled};
-            eventSourceRequest(type.vm, u"Events.create", 3, args, &value);
+            nativeBindingRequest(type.vm, u"Events.create", 3, args, &value);
             if(value.Type() != tvtInteger || value.AsInteger() <= 0)
                 TJS_eTJSError(u"Invalid event source identifier");
             id = value.AsInteger();
@@ -44,7 +37,7 @@ public:
             // A derived class may set properties before super.Timer().
             tTJSVariant identifier(id);
             tTJSVariant* args[] = {&identifier};
-            eventSourceRequest(type.vm, u"Events.attach", 1, args);
+            nativeBindingRequest(type.vm, u"Events.attach", 1, args);
         }
         attached = attached || bind;
         return id;
@@ -72,7 +65,7 @@ public:
         if(id) {
             tTJSVariant identifier(id);
             tTJSVariant* args[] = {&identifier};
-            eventSourceRequest(type.vm, u"Events.destroy", 1, args);
+            nativeBindingRequest(type.vm, u"Events.destroy", 1, args);
         }
         retired = true;
         id = 0;
@@ -80,32 +73,13 @@ public:
         action.Clear();
     }
     tjs_error notify(iTJSDispatch2* receiver, tTJSVariant* result) {
-        if(!attached || action.Type() != tvtObject || !action.AsObjectNoAddRef()) return TJS_S_OK;
-        // Keep the closure, name and fresh event alive across a suspending
-        // callback, even if it invalidates or reconfigures its own source.
-        krkr::ExecutionFrame delegation(2);
-        tTJSVariant callback(action);
-        ttstr name(actionName);
-        krkr::NativeOwner<iTJSDispatch2> event(TJSCreateDictionaryObject());
-        tTJSVariant kind(type.timer ? u"onTimer" : u"onFire"), target(receiver, receiver);
-        const auto flags = TJS_MEMBERENSURE | TJS_IGNOREPROP;
-        auto status = event->PropSet(flags, u"type", nullptr, &kind, event.get());
-        if(TJS_FAILED(status)) return status;
-        status = event->PropSet(flags, u"target", nullptr, &target, event.get());
-        if(TJS_FAILED(status)) return status;
-        tTJSVariant value(event.get(), event.get());
-        tTJSVariant* args[] = {&value};
-        // TVP_ACTION_INVOKE_END_NAME ignores a failed member lookup. An
-        // exception thrown by game code must still escape the native method.
-        callback.AsObjectClosureNoAddRef().FuncCall(0, name.GetLen() ? name.c_str() : nullptr,
-            nullptr, result, 1, args, nullptr);
-        return TJS_S_OK;
+        return invokeActionEvent(action, receiver, type.timer ? u"onTimer" : u"onFire", actionName, result);
     }
     void queue(bool trigger) {
         if(!attached) return;
         tTJSVariant identifier(id);
         tTJSVariant* args[] = {&identifier};
-        eventSourceRequest(type.vm, trigger ? u"Events.trigger" : u"Events.cancel", 1, args);
+        nativeBindingRequest(type.vm, trigger ? u"Events.trigger" : u"Events.cancel", 1, args);
     }
 };
 
@@ -180,7 +154,7 @@ class EventSourceProperty final : public tTJSNativeClassProperty {
             return TJS_S_OK;
         tTJSVariant identifier(id), key(name);
         tTJSVariant* args[] = {&identifier, &key, &value};
-        eventSourceRequest(type.vm, input ? u"Events.set" : u"Events.get", input ? 3 : 2, args, result);
+        nativeBindingRequest(type.vm, input ? u"Events.set" : u"Events.get", input ? 3 : 2, args, result);
         return TJS_S_OK;
     }
 public:

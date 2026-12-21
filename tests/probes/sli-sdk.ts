@@ -11,6 +11,7 @@ import { waveReopenExpected, waveReopenFiles, waveReopenSource } from '../helper
 import { waveGainSource, waveGainPublicExpected } from '../helpers/wave-gain.ts'
 import { waveSeekFiles, waveSeekSource, waveSeekSdkExpected } from '../helpers/wave-seek.ts'
 import { soundOpenExpected, soundOpenFiles, soundOpenSource } from '../helpers/sound-open.ts'
+import { soundReceiverExpected, soundReceiverSource } from '../helpers/sound-receivers.ts'
 import { waveBooleanExpected, waveBooleanSource } from '../helpers/wave-booleans.ts'
 import { soundLoopingExpected, soundLoopingSource } from '../helpers/sound-looping.ts'
 import { waveTailFiles, waveTailSdkExpected, waveTailSource } from '../helpers/wave-tail.ts'
@@ -55,6 +56,7 @@ const expected: Record<string, string> = { open: 'open', names: '0|10|40|41|400|
   'wave-conditional-primed': conditionalPrimedSdkExpected,
   ...Object.fromEntries(Object.entries(waveReopenExpected).map(([id, value]) => ['wave-reopen-' + id, value])),
   ...Object.fromEntries(Object.entries(soundOpenExpected).map(([kind, value]) => ['sound-open-' + kind, value])),
+  ...soundReceiverExpected,
   'xp3-decoder': [xp3SegmentScript, xp3SegmentText, 'stop', '48000', '0', '12000', '36320736', '1452000'].join('~'),
   'xp3-compressed': [xp3SegmentScript, xp3SegmentText, xp3CompressedAudioHeader, 'closed'].join('~'),
   'xp3-paths-raw': xp3PathExpected, 'xp3-paths-zlib': xp3PathExpected }
@@ -111,6 +113,9 @@ if (process.argv[2] === 'prepare') {
     ...Object.keys(labelOrderExpected).map((name) =>
       `try{record("${name}|"+labelOrderObserve(${name === 'wave-label-after'}));}catch(e){record("${name}|unexpected-error:"+e.message);}`),
     'try{record("frequency-original|"+waveFrequencyObserve());}catch(e){record("frequency-original|unexpected-error:"+e.message);}',
+    soundReceiverSource,
+    ...Object.keys(soundReceiverExpected).map(id =>
+      `try{record("${id}|"+soundReceiverObserve("${id}"));}catch(e){record("${id}|unexpected-error:"+e.message);}`),
     soundOpenSource,
     ...Object.keys(soundOpenExpected).map((kind) =>
       `try{record("sound-open-${kind}|"+soundOpenObserve("${kind}"));}catch(e){record("sound-open-${kind}|unexpected-error:"+e.message);}`),
@@ -223,6 +228,9 @@ if (process.argv[2] === 'prepare') {
     waveBoolean: { planned: Object.keys(waveBooleanExpected).length,
       matched: results.filter((row) => row.id.startsWith('wave-bool-') && row.matched).length,
       scope: 'Unopened ordinary Wave boolean setters: real/object/octet/null versus numeric string conversion, single evaluation and independent owners. These controls do not require a DirectSound device and do not claim hardware PCM equivalence.' },
+    soundReceivers: { planned: Object.keys(soundReceiverExpected).length,
+      matched: results.filter(row => Object.hasOwn(soundReceiverExpected, row.id) && row.matched).length,
+      scope: 'Native constructors, method receivers, event dictionaries and returns. The visualization observation uses an unopened Wave instance and never passes a device buffer address.' },
     soundLooping: { planned: Object.keys(soundLoopingExpected).length,
       matched: results.filter((row) => row.id.endsWith('-loop-boolean') && row.matched).length,
       scope: 'Unopened MIDI/CDDA scalar looping: nonzero reals versus numeric strings, one evaluation, Stop retention and unchanged integer volume. No physical CD drive or MIDI timbre equivalence is inferred.' },

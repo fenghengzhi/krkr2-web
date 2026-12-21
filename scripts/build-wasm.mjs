@@ -122,6 +122,7 @@ manifest.capabilities = {
   nativeHelp: 1,
   nativePad: 1,
   nativeEvents: 1,
+  nativeSoundBuffers: 1,
   nativeDebug: 1,
   nativePhaseVocoder: 1,
 }

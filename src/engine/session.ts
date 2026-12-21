@@ -5043,7 +5043,7 @@ export class EngineSession {
     if (operation.startsWith('Input.')) return this.inputs!.host(operation, args, context)
     if (operation.startsWith('Transition.')) return this.transitions!.host(operation, args)
     if (operation.startsWith('Sound.') || operation.startsWith('PhaseVocoder.'))
-      return { kind: 'value', value: await this.sounds!.host(operation, args, context) }
+      return { kind: 'value', value: await this.sounds!.host(operation, args) }
     if (operation === 'Video.present') {
       const empty: HostReply = { kind: 'value', value: undefined },
         layers = this.videos!.takePicture(Number(args[0]), args[1])

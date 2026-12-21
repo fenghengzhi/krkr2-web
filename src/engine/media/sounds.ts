@@ -16,7 +16,6 @@ import {
   isScriptObject,
   scriptList,
   scriptRecord,
-  type HostContext,
   type ScriptRuntime,
   type ScriptObject,
   type ScriptWeakObject,
@@ -311,15 +310,18 @@ export class SoundService {
     }
   }
   private result(value: ScriptValue, callbacks: Callback[]): ScriptValue {
-    return scriptRecord({
-      value,
-      callbacks: scriptList(
-        callbacks.map((event) => scriptList([event.name, scriptList(event.args)])),
-      ),
-    })
+    // The native call owns this packet until all synchronous notifications
+    // have returned. It can enter TJS again without retaining a JS handle.
+    return scriptList([value, ...callbacks.map(event => scriptList([event.name, ...event.args]))])
   }
-  async host(operation: string, args: ScriptValue[], context: HostContext): Promise<ScriptValue> {
+  async host(operation: string, args: ScriptValue[]): Promise<ScriptValue> {
     if (operation.startsWith('PhaseVocoder.')) return this.filters.host(operation, args)
+    if (operation === 'Sound.class') {
+      const className = args[0]
+      if (className !== 'WaveSoundBuffer' && className !== 'MIDISoundBuffer' && className !== 'CDDASoundBuffer')
+        throw new Error('Unknown sound class')
+      return { type: 'class', namespace: 'Sound', id: 0, className, properties: [] }
+    }
     const number = (i: number) => {
       const value = Number(args[i])
       if (!Number.isSafeInteger(value)) throw new Error('Invalid sound numeric argument')
@@ -347,20 +349,13 @@ export class SoundService {
       }
       return undefined
     }
-    if (operation === 'Sound.create') {
-      if (this.disposed) throw new Error('Sound service is disposed')
-      const kind = args[0],
-        callback = args[1]
-      if (!['wave', 'midi', 'cdda'].includes(String(kind)) || !isScriptObject(callback))
-        throw new Error('Invalid sound constructor')
-      if (this.buffers.size >= 256) throw new Error('Sound buffer budget exceeded')
-      // WaveImpl initializes its process sound options in the first Wave
-      // instance constructor, not in script bootstrap or on every Open.
-      if (kind === 'wave' && !this.waveOptionsInitialized) {
-        if (!isScriptObject(args[2])) throw new Error('Wave options require their native conversion')
-        const options = context.snapshot(args[2])
-        if (options.type !== 'array' || options.items.length !== 7) throw new Error('Invalid Wave startup options')
-        const [mode, percent, conversion, quad, use3d, l1, l2] = options.items
+    if (operation === 'Sound.initWave') {
+      if (this.disposed || this.cancelling) throw new Error('Sound service is disposed')
+      // WaveImpl reads its options when allocating the first native instance,
+      // even if the action owner later fails the constructor's type check.
+      if (!this.waveOptionsInitialized) {
+        if (args.length !== 7) throw new Error('Invalid Wave startup options')
+        const [mode, percent, conversion, quad, use3d, l1, l2] = args
         if ((mode !== undefined && typeof mode !== 'string') || (percent !== undefined && typeof percent !== 'bigint') ||
             (conversion !== undefined && typeof conversion !== 'string') || (quad !== undefined && typeof quad !== 'string') ||
             (use3d !== undefined && typeof use3d !== 'string') || (l1 !== undefined && typeof l1 !== 'bigint') ||
@@ -376,12 +371,20 @@ export class SoundService {
           await this.command({ op: 'focusMode', mode: Math.max(this.globalFocusMode, focus.mode), muteVolume: focus.volume })
         if (this.disposed || this.cancelling) throw new Error('Sound service was closed during Wave initialization')
       }
+      return
+    }
+    if (operation === 'Sound.create') {
+      if (this.disposed || this.cancelling) throw new Error('Sound service is disposed')
+      const kind = args[0], callback = args[1]
+      if ((kind !== 'wave' && kind !== 'midi' && kind !== 'cdda') || !isScriptObject(callback))
+        throw new Error('Invalid sound constructor')
+      if (this.buffers.size >= 256) throw new Error('Sound buffer budget exceeded')
       const id = this.nextId++
       const owner = this.objects.observe(callback, () => this.retire(id))
       try {
         this.buffers.set(id, {
           id,
-          kind: kind as SoundKind,
+          kind,
           owner,
           ready: false,
           resourceRequested: false,
@@ -463,16 +466,19 @@ export class SoundService {
         await this.midiOutput.send(args[1])
         return
       }
-      if (property === 'midiOutMethod') return { type: 'native-method', name: 'midiOut' }
       throw new Error('Unsupported sound global property')
+    }
+    if (operation === 'Sound.retire') {
+      // Do not wait for the backend on the native invalidation stack. A
+      // suspended decoder can itself be waiting for this callback to return.
+      this.retire(number(0))
+      return
     }
     const sound = this.get(number(0))
     // A new script operation may reuse this buffer only after the old disc's
     // decoder has actually retired. Invalidation itself must remain immediate.
-    if (operation !== 'Sound.destroy') {
-      while (sound.discRetiring) await sound.discRetiring
-      if (this.buffers.get(sound.id) !== sound) throw new Error('SoundBuffer has been invalidated')
-    }
+    while (sound.discRetiring) await sound.discRetiring
+    if (this.buffers.get(sound.id) !== sound) throw new Error('SoundBuffer has been invalidated')
     if (operation === 'Sound.bindLabels') {
       if (!isScriptObject(args[1]) || !isScriptObject(args[2]))
         throw new Error('Sound labels require their sound owner and Dictionary')
@@ -504,6 +510,7 @@ export class SoundService {
       const index = Number(property)
       if (!Number.isInteger(index) || index < 0 || index >= 16)
         throw new Error('Wave flag index is outside 0..15')
+      if (action === 'active') return sound.snapshot.status === 'unload' ? 0n : 1n
       if (action === 'get') {
         if (sound.snapshot.status === 'unload') return 0n
         if (sound.ready) {
@@ -524,17 +531,9 @@ export class SoundService {
       }
       throw new Error('Unsupported wave flag operation')
     }
-    if (operation === 'Sound.destroy') {
-      this.retire(sound.id)
-      await this.flushCloses()
-      return
-    }
-    if (operation !== 'Sound.call' || typeof args[1] !== 'string' || !isScriptObject(args[2]))
+    if (operation !== 'Sound.call' || typeof args[1] !== 'string' || args.length < 3)
       throw new Error('Invalid sound call')
-    const method = args[1],
-      array = context.snapshot(args[2])
-    if (array.type !== 'array') throw new Error('Sound arguments must be an Array')
-    const input = array.items
+    const method = args[1], filters = args[2], input = args.slice(3)
     const text = (i: number) => {
       if (typeof input[i] !== 'string') throw new Error('Expected sound text argument')
       return input[i] as string
@@ -652,8 +651,21 @@ export class SoundService {
         this.cancelEvents(sound)
         callbacks.push({ name: 'onStatusChanged', args: [sound.snapshot.status] })
       }
-    } else if (method === 'prepareOpen') {
-      if (input.length < 1) throw new TjsError('TJSBadParamCount')
+    } else if (method === 'getVisBuffer') {
+      if (sound.kind !== 'wave') throw new TjsError('TJSNativeClassCrash')
+      if (sound.ready && sound.snapshot.status === 'play') {
+        const result = await this.voiceCommand(sound, { op: 'waveSamples', id: sound.id,
+          frames: numeric(0), channels: numeric(1), ahead: numeric(2) })
+        checkDiscOperation()
+        if (result.snapshot) sound.snapshot = result.snapshot
+        const samples = result.waveSamples
+        if (samples?.length) {
+          if (samples.length > 16384) throw new Error('Wave visualization exceeds the sample budget')
+          const bytes = new Uint8Array(samples.length * 2), view = new DataView(bytes.buffer)
+          for (let i = 0; i < samples.length; i++) view.setInt16(i * 2, samples[i]!, true)
+          value = bytes
+        }
+      }
     } else if (method === 'setPos') {
       if (sound.kind !== 'wave') throw new Error('Position requires a WaveSoundBuffer')
       if (input.length < 3) throw new TjsError('TJSBadParamCount')
@@ -733,8 +745,8 @@ export class SoundService {
       }
       if (sound.filters) throw new Error('Sound must unload before opening a new stream')
       if (sound.kind === 'wave') {
-        if (!isScriptObject(args[3])) throw new Error('WaveSoundBuffer filters must be an Array')
-        sound.filters = this.filters.connect(sound.id, args[3])
+        if (!isScriptObject(filters)) throw new Error('WaveSoundBuffer filters must be an Array')
+        sound.filters = this.filters.connect(sound.id, filters)
       }
       let loops: LoopInfo
       let labelEntries: LoopInfo['labels'] = []
@@ -863,8 +875,7 @@ export class SoundService {
         callbacks.push({ name: 'onStatusChanged', args: [sound.snapshot.status] })
       }
     } else if (method === 'prepareFade') {
-      const { target, time, delay } = fadeParameters()
-      value = scriptList([BigInt(target), BigInt(time), BigInt(delay)])
+      fadeParameters()
     } else if (method === 'fade') {
       const { target, time, delay } = fadeParameters()
       await this.prepare(sound)

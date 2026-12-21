@@ -392,6 +392,23 @@ export class AudioFilterChain {
     // block's end. Only prepare/advance commit the audible source position.
     return this.lastSourcePosition
   }
+  /** Read only committed PCM. No fill, label delivery, flag change or
+   * filter advancement is allowed just because a game draws a meter. */
+  copyQueued(dest: Float32Array[], ahead: number): number {
+    let skip = Math.floor(this.position) + ahead, copied = 0
+    for (let offset = 0; offset < this.queued; offset++) {
+      const block = this.blocks[(this.current + offset) % this.blocks.length]!
+      if (skip < block.frames) {
+        const take = Math.min(dest[0]!.length - copied, block.frames - skip)
+        for (let c = 0; c < dest.length; c++)
+          dest[c]!.set(block.data[c]!.subarray(skip, skip + take), copied)
+        copied += take
+        skip = 0
+      } else skip -= block.frames
+      if (copied === dest[0]!.length || !block.complete || block.frames < this.blockFrames) break
+    }
+    return copied
+  }
   sample(channel: number): number {
     const block = this.blocks[this.current]!,
       index = Math.floor(this.position),

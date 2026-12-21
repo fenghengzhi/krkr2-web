@@ -6,6 +6,8 @@
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
+#include <deque>
+#include <initializer_list>
 #include <malloc.h>
 #include <map>
 #include <set>
@@ -1220,7 +1222,25 @@ public:
     HostProxy(Vm* vm, const tjs_char* prefix, int id, const tjs_char* className) : vm(vm),prefix(prefix),className(className),id(id),ownerObserver(OwnerInvalidated,this) {}
     bool BindOwner(tTJSCustomObject* owner) noexcept { return valid && ownerObserver.Attach(owner); }
     tjs_error PropGet(tjs_uint32, const tjs_char* member, tjs_uint32*, tTJSVariant* result, iTJSDispatch2*) override { return dispatch(u".get",member,result,0,nullptr); }
-    tjs_error PropSet(tjs_uint32, const tjs_char* member, tjs_uint32*, const tTJSVariant* value, iTJSDispatch2*) override { auto p=const_cast<tTJSVariant*>(value);return dispatch(u".set",member,nullptr,1,&p); }
+    tjs_error PropSet(tjs_uint32, const tjs_char* member, tjs_uint32*, const tTJSVariant* value, iTJSDispatch2*) override {
+        if(!value) return TJS_E_FAIL;
+        if(prefix == u"Sound.flags" && member) {
+            if(!valid || shuttingDown) return TJS_E_INVALIDOBJECT;
+            if(!TJS_strcmp(member, u"count")) return TJS_E_ACCESSDENYED;
+            // WaveIntf converts to tjs_int only if a loop manager exists.
+            // Plain integers need no extra host lookup, even before Open.
+            if(value->Type() != tvtInteger) {
+                tTJSVariant active;
+                const auto status = dispatch(u".active", member, &active, 0, nullptr);
+                if(TJS_FAILED(status) || !active.operator bool()) return status;
+            }
+            tTJSVariant converted(static_cast<tjs_int>(*value));
+            tTJSVariant* input = &converted;
+            return dispatch(u".set", member, nullptr, 1, &input);
+        }
+        auto* input = const_cast<tTJSVariant*>(value);
+        return dispatch(u".set", member, nullptr, 1, &input);
+    }
     tjs_error FuncCall(tjs_uint32, const tjs_char* member, tjs_uint32*, tTJSVariant* result, tjs_int count, tTJSVariant** args, iTJSDispatch2*) override { return dispatch(u".call",member,result,count,args); }
     tjs_error Invalidate(tjs_uint32, const tjs_char* member, tjs_uint32*, iTJSDispatch2*) override { if(member)return TJS_E_MEMBERNOTFOUND;valid=false;ownerObserver.Detach();return TJS_S_TRUE; }
     tjs_error IsValid(tjs_uint32, const tjs_char* member, tjs_uint32*, iTJSDispatch2*) override { if(member)return TJS_E_MEMBERNOTFOUND;return valid?TJS_S_TRUE:TJS_S_FALSE; }
@@ -2029,6 +2049,7 @@ static void registerDebug(Vm* vm, HostClass* object) {
     }
 }
 
+#include "action-events.inc"
 #include "event-sources.inc"
 
 // Pad instances carry only their host identity. HostLifetime owns retirement;
@@ -2345,6 +2366,8 @@ public:
     }
 };
 
+#include "sound-buffers.inc"
+
 template<typename Fn> Reply* capture(Fn fn) {
     krkr::CleanupErrors cleanup;
     auto reply = std::make_unique<Reply>();
@@ -2648,6 +2671,15 @@ API int krkr_proxy_bind_owner(Vm* vm, tTJSVariant* value, unsigned handle) {
     return proxy->BindOwner(owner);
 }
 API void krkr_value_set_class(Vm* vm, tTJSVariant* value, const tjs_char* prefix, int id, const tjs_char* className) {
+    if(id == 0 && ttstr(prefix) == u"Sound") {
+        for(const auto& sound : soundTypes) {
+            if(TJS_strcmp(className, sound.name)) continue;
+            krkr::NativeOwner<SoundBufferClass> object(new SoundBufferClass(vm, sound));
+            *value = tTJSVariant(object.get());
+            return;
+        }
+        TJS_eTJSError(u"Unknown sound class");
+    }
     if(id == 0 && ttstr(prefix) == u"Events" &&
        (ttstr(className) == u"Timer" || ttstr(className) == u"AsyncTrigger")) {
         krkr::NativeOwner<EventSourceClass> object(new EventSourceClass(vm, ttstr(className) == u"Timer"));
@@ -2771,6 +2803,7 @@ API int krkr_class_system_property(Vm* vm, tTJSVariant* value, const tjs_char* m
 API unsigned krkr_tjs_version() { return TJSVersionHex; }
 API unsigned krkr_native_pad_version() { return 1; }
 API unsigned krkr_native_events_version() { return 1; }
+API unsigned krkr_native_sound_buffers_version() { return 1; }
 API unsigned krkr_native_phase_vocoder_version() { return 1; }
 API int krkr_phase_vocoder_identifier(Vm* vm, unsigned handle) {
     if(shuttingDown || !vm || vm->released.count(handle)) return -1;

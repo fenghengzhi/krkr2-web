@@ -354,6 +354,15 @@ export class TjsWasmRuntime implements ScriptRuntime {
             this.call('krkr_native_debug_version') !== 1)
           throw new Error('TJS WASM is missing native Debug support')
       }
+      if (value.type === 'class' && value.namespace === 'Sound') {
+        if (value.id !== 0 || !['WaveSoundBuffer', 'MIDISoundBuffer', 'CDDASoundBuffer'].includes(value.className) ||
+            value.properties.length || value.systemMethods || value.systemProperties)
+          throw new Error('Invalid sound buffer class factory')
+        if (typeof this.module._krkr_native_sound_buffers_version !== 'function' ||
+            this.call('krkr_native_sound_buffers_version') !== 1)
+          throw new Error('TJS WASM is missing native sound buffer support')
+        if (value.className === 'WaveSoundBuffer') this.requirePhaseVocoder()
+      }
       if (value.type === 'class' && value.namespace === 'Events') {
         if (value.id !== 0 || (value.className !== 'Timer' && value.className !== 'AsyncTrigger') ||
             value.properties.length || value.systemMethods || value.systemProperties)
