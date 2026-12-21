@@ -8,6 +8,7 @@ import { sessionTracks, type SessionFormat } from '../helpers/disc-sessions.ts'
 import { sessionLayout, sessionSource } from '../helpers/session-sources.ts'
 import { blockSize, descriptor, fileEntry, partitionStart, shortAd, track, vatImage } from '../helpers/udf-fixture.ts'
 import { sessionLabel, sessionStoryParts } from '../helpers/udf-sessions.ts'
+import { openRecording } from '../helpers/udf-open-recording.ts'
 
 type Parts = ReturnType<typeof sessionStoryParts>
 const at = (block: number) => block * blockSize
@@ -67,6 +68,28 @@ test('UDF uses only current anchors, follows reserve descriptors and never probe
   await assert.rejects(readDiscVolumeLabel(broken.source, broken.track), /UDF: no readable anchor/)
   await assert.rejects(openDiscFilesystem(broken.source, broken.track), /UDF: no readable anchor/)
 })
+
+for (const format of ['CCD', 'ETN2'] as const)
+  test(format + ' resolves the open CD-R anchor relative to the newest session, not to the physical image', async () => {
+    const parts = sessionStoryParts(false)
+    const prior = openRecording(0x150), current = openRecording(0x201, { session: parts.row.lba })
+    parts.base.set(prior.bytes)
+    parts.base.fill(0, at(736)) // Keep only the first recording and a blank tail.
+    assert.equal(await readDiscVolumeLabel(sessionSource(parts.base), track()), 'VAT_ORIGINAL')
+    parts.update.set(current.bytes)
+    const { source, track: latestTrack } = await openParts(parts, format)
+    assert.equal(latestTrack.session?.lba, parts.row.lba)
+    assert.equal(await readDiscVolumeLabel(source, latestTrack), current.latest.label)
+    const fs = await openDiscFilesystem(source, latestTrack)
+    assert(fs)
+    const file = await fs.file('data/chapter.tjs')
+    assert(file)
+    assert.deepEqual(await file.read(0, file.size), current.latest.chapterBytes)
+    // A missing current anchor cannot promote the earlier, still valid one.
+    parts.update.fill(0, at(512), at(513))
+    const broken = await openParts(parts, format)
+    await assert.rejects(openDiscFilesystem(broken.source, broken.track), /no readable anchor/)
+  })
 
 test('a volume sequence cannot implicitly reactivate the VAT at the end of an earlier recording', async () => {
   const parts = sessionStoryParts(true), vat = vatImage(0x201)

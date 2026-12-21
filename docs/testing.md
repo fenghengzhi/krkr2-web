@@ -2,6 +2,8 @@
 
 本项目的测试和可执行验证探测统一在 GitHub 托管 runner 上运行。本地只进行开发与代码检查，不运行 Node 测试、Playwright、专项探测或 `npm run check`，也不使用本机 self-hosted runner。
 
+第 346 批增加第 512 扇区锚点的制盘对照和补零 CD-R 启动、重开验证，记录浏览器安装尝试。待托管验证。[346 制盘与回归记录](decisions/346-open-cdr-anchors-and-padded-recordings.md)
+
 第 345 批用原版控制台文件核对动态图片清单，增加 XP3 选章及重开、暂停期间读取失败和配乐重置后恢复的验证。待托管验证。[345 用例与历史结果](decisions/345-indexed-chapter-preload-and-paused-audio.md)
 
 第 344 批让原版与浏览器共用四份 XP3 章节包，新增大索引、跨分卷指针、取消、损坏后重试和重开读档用例。待托管验证。[344 用例与历史结果](decisions/344-streaming-xp3-indexes.md)

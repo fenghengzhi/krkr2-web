@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto'
 import { test, expect } from '../helpers/library-browser.ts'
 import { kagGameControls } from '../helpers/kag-game-controls.ts'
 import { vatImage } from '../helpers/udf-fixture.ts'
+import { openRecording } from '../helpers/udf-open-recording.ts'
 
 // Chapter lookup is relative to Data/. The sibling file must be found
 // independently via the program directory at the root of the same drive.
@@ -26,12 +27,15 @@ vatLayer.onClick=function(x,y){
 vatWindow.visible=true;vatWindow.update();Debug.message("vat-ready:"+vatChapter+":"+vatSibling);
 `
 
-for (const backend of ['asyncify', 'jspi']) for (const revision of [0x150, 0x201] as const)
-  test(`${backend}/UDF ${revision.toString(16)}: reopening the disc keeps its drive root, latest chapter and bookmark`, async ({ page }, info) => {
+for (const backend of ['asyncify', 'jspi']) for (const revision of [0x150, 0x201] as const) for (const open of [false, true])
+  test(`${backend}/UDF ${revision.toString(16)}${open ? '/open 512 and padded' : ''}: reopening the disc keeps its drive root, latest chapter and bookmark`, async ({ page }, info) => {
     test.setTimeout(120000)
-    const binary = revision === 0x201, disc = vatImage(revision, binary, controls),
-      latest = disc.versions[1]!, buffer = Buffer.alloc(latest.source.size)
-    for (const [offset, bytes] of disc.regions) buffer.set(bytes, offset)
+    const binary = revision === 0x201
+    const { latest, bytes: buffer } = open ? openRecording(revision, { binary, controls, padding: 321 }) : (() => {
+      const disc = vatImage(revision, binary, controls), latest = disc.versions[1]!, bytes = Buffer.alloc(latest.source.size)
+      for (const [offset, value] of disc.regions) bytes.set(value, offset)
+      return { latest, bytes }
+    })()
     const title = 'Recorded ' + revision.toString(16) + ' ' + backend,
       item = page.locator('.library-game').filter({ has: page.getByRole('heading', { name: title, exact: true }) }),
       canvas = page.locator('#stage canvas[data-window-id]'), observations: unknown[] = [], errors: string[] = [],
@@ -90,6 +94,7 @@ for (const backend of ['asyncify', 'jspi']) for (const revision of [0x150, 0x201
       expect(errors).toEqual([])
     } finally {
       await info.attach('vat-game', { body: JSON.stringify({ revision, binary, label: latest.label, observations, errors,
+        anchor: open ? 512 : 256, lastVat: latest.last, padding: open ? 321 : 0,
         image: createHash('sha256').update(buffer).digest('hex') }, null, 2), contentType: 'application/json' })
       if (await page.locator('#stop').isEnabled()) await page.locator('#stop').press('Enter')
       await expect(page.locator('#status')).toHaveText('待机')

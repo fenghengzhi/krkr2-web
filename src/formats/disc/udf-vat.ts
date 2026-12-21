@@ -46,36 +46,67 @@ async function tableContents(reader: TrackReader, file: ReturnType<typeof parseF
   return data
 }
 
-/** On sequential media the physical partition describes capacity. The VAT
- * file entry is at the end of the recorded track, and its own allocations
- * use physical addresses. Only the file data it maps uses virtual addresses. */
-export async function readVirtualPartition(reader: TrackReader, backing: UdfPartition, physicalIndex: number, revision: number) {
-  const last = backing.blocks - 1, modern = revision >= 0x0200
-  const first = Math.max(last - 3, 0, (reader.session?.lba ?? 0) - backing.start)
-  for (let block = last; block >= first; block--) {
+function isVatEntry(bytes: Uint8Array, modern: boolean) {
+  const id = viewOf(bytes).getUint16(0, true)
+  return (id === 261 || id === 266) && bytes[27] === (modern ? 248 : 0)
+}
+
+// The ordinary four-sector lookup also covers a short drive lead-out.
+// A flat image may instead contain blank sectors up to the declared
+// capacity. Only cross a contiguous zero tail in the current data session.
+// Stop on the first recorded sector even if it fails tag or VAT validation.
+async function locateVat(reader: TrackReader, backing: UdfPartition, modern: boolean) {
+  const last = backing.blocks - 1
+  const first = Math.max(0, (reader.session?.lba ?? 0) - backing.start)
+  let blank = true
+  for (let block = last; block >= Math.max(first, last - 3); block--) {
     const bytes = await readUdfBytes(reader, (backing.start + block) * udfBlock, udfBlock)
-    const id = viewOf(bytes).getUint16(0, true)
-    if ((id !== 261 && id !== 266) || bytes[27] !== (modern ? 248 : 0)) continue
-    const file = parseFileEntry(bytes, block)
-    if (file.size < (modern ? 156 : 40) || file.size > 64 * 1024 * 1024 || file.size % 4)
-      return udfError('invalid virtual allocation table size')
-    const data = await tableContents(reader, file, backing, physicalIndex), table = viewOf(data)
-    let start = 0, end = data.length, label: Uint8Array | undefined
-    if (modern) {
-      start = table.getUint16(0, true)
-      const used = table.getUint16(2, true)
-      if (start !== 152 + used || start >= end || (used && (used < 32 || used % 4)))
-        return udfError('invalid virtual allocation table header')
-      label = data.subarray(4, 132)
-    } else {
-      end -= 36
-      if (entityName(data, end) !== '*UDF Virtual Alloc Tbl') return udfError('invalid UDF 1.50 VAT identifier')
-      label = vat15Label(bytes)
+    if (isVatEntry(bytes, modern)) return { block, bytes }
+    if (bytes.some(byte => byte !== 0)) blank = false
+  }
+  const floor = Math.max(first, last - 4096) // at most 8 MiB of zero padding
+  for (let end = last - 3; blank && end > floor;) {
+    const begin = Math.max(floor, end - 32)
+    const page = await readUdfBytes(reader, (backing.start + begin) * udfBlock, (end - begin) * udfBlock)
+    // Walk one page without allocating a view per empty sector.
+    let at = page.byteLength - 1
+    while (at >= 0 && page[at] === 0) at--
+    if (at >= 0) {
+      const index = Math.floor(at / udfBlock), offset = index * udfBlock
+      const bytes = page.subarray(offset, offset + udfBlock)
+      if (isVatEntry(bytes, modern)) return { block: begin + index, bytes }
+      return udfError('missing virtual allocation table before blank disc tail')
     }
-    const entries = viewOf(data.subarray(start, end))
-    const partition: UdfPartition = { start: backing.start, blocks: entries.byteLength / 4,
-      vat: { entries, recordedBlocks: backing.blocks } }
-    return { partition, label }
+    end = begin
   }
   return udfError('missing virtual allocation table at end of recorded partition')
+}
+
+/** On sequential media the physical partition describes capacity. Clip both
+ * physical allocations and virtual mappings at the recorded end, including
+ * the extents of the VAT itself. */
+export async function readVirtualPartition(reader: TrackReader, capacity: UdfPartition, physicalIndex: number, revision: number) {
+  const modern = revision >= 0x0200
+  const { block, bytes } = await locateVat(reader, capacity, modern)
+  const backing: UdfPartition = { start: capacity.start, blocks: block + 1 }
+  const file = parseFileEntry(bytes, block)
+  if (file.size < (modern ? 156 : 40) || file.size > 64 * 1024 * 1024 || file.size % 4)
+    return udfError('invalid virtual allocation table size')
+  const data = await tableContents(reader, file, backing, physicalIndex), table = viewOf(data)
+  let start = 0, end = data.length, label: Uint8Array | undefined
+  if (modern) {
+    start = table.getUint16(0, true)
+    const used = table.getUint16(2, true)
+    if (start !== 152 + used || start >= end || (used && (used < 32 || used % 4)))
+      return udfError('invalid virtual allocation table header')
+    label = data.subarray(4, 132)
+  } else {
+    end -= 36
+    if (entityName(data, end) !== '*UDF Virtual Alloc Tbl') return udfError('invalid UDF 1.50 VAT identifier')
+    label = vat15Label(bytes)
+  }
+  const entries = viewOf(data.subarray(start, end))
+  const partition: UdfPartition = { start: backing.start, blocks: entries.byteLength / 4,
+    vat: { entries, recordedBlocks: backing.blocks } }
+  return { backing, partition, label }
 }

@@ -61,7 +61,8 @@ jobs:
           build-run: ${{ inputs.build-run }}
       - name: Verify and unpack fixed compatibility fixtures
         run: python3 tests/probes/prepare-compatibility.py 2>&1 | tee out/ci/fixtures.log
-      - run: npx playwright install --with-deps "${{ matrix.browser }}"
+      - name: Install browser and retain each setup attempt
+        run: bash scripts/ci-install-browser.sh "${{ matrix.browser }}"
       - name: Prepare Linux display and audio
         if: runner.os == 'Linux'
         run: |
@@ -123,6 +124,7 @@ jobs:
           path: |
             out/ci/build-info.json
             out/ci/compatibility-inventory.log
+            out/ci/browser-install*
             out/ci/typecheck.log
             out/verification/compatibility/current-inventory.json
           retention-days: 90

@@ -1381,6 +1381,7 @@ jobs:
         run: |
           node --import tsx --test --test-concurrency=2 --test-reporter=tap \
             tests/conformance/udf-revisions.test.ts tests/conformance/udf-sessions.test.ts tests/conformance/udf.test.ts \
+            tests/conformance/udf-open-recording.test.ts \
             tests/integration/udf-revisions.test.ts | tee out/ci/game-recorded-chapters.tap
       - name: Follow KAG callers and bookmarks through replacement, eject and boot-disc recovery
         if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
@@ -1459,6 +1460,7 @@ jobs:
         run: |
           node --experimental-wasm-jspi --import tsx --test --test-concurrency=2 --test-reporter=tap \
             tests/integration/xp3-index.test.ts \
+            tests/integration/udf-vat-game.test.ts \
             tests/conformance/immediate-integer.test.ts tests/conformance/immediate-state.test.ts \
             tests/integration/kag-console.test.ts tests/integration/native-trap.test.ts \
             tests/integration/debug-native.test.ts \
@@ -2149,7 +2151,7 @@ jobs:
           JS
       - name: Install browser and system dependencies
         id: browser-install
-        run: npx playwright install --with-deps "${{ matrix.browser }}"
+        run: bash scripts/ci-install-browser.sh "${{ matrix.browser }}"
       - name: Install virtual display, graphics and audio output
         if: runner.os == 'Linux'
         run: |
@@ -2281,6 +2283,7 @@ jobs:
           name: browser-log-${{ matrix.browser }}-${{ matrix.batch.suite }}${{ matrix.batch.shardIndex && format('-shard-{0}-of-{1}', matrix.batch.shardIndex, matrix.batch.shardTotal) || '' }}
           path: |
             out/ci/browser-job.json
+            out/ci/browser-install*
             out/ci/browser-events.jsonl
             out/ci/build-info.json
             out/ci/capabilities.log

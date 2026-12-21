@@ -4,15 +4,20 @@ import type { Resource } from '../../src/engine/ports/storage.ts'
 import { MemorySaveStore } from '../../src/engine/ports/saves.ts'
 import { createSessionArchiveReader } from '../../src/backends/files/archive-reader.ts'
 import { prepareProject } from '../../src/engine/storage/distribution.ts'
-import { headless } from '../helpers/headless.ts'
+import { createHeadlessRuntime, headless, loadHeadlessRuntime } from '../helpers/headless.ts'
 import { vatImage } from '../helpers/udf-fixture.ts'
+import { openRecording } from '../helpers/udf-open-recording.ts'
 
-for (const revision of [0x150, 0x201] as const)
-  test(`UDF ${revision.toString(16)}: the latest VAT game boots and reopens its bookmark from the same recorded image`, { timeout: 60000 }, async () => {
+const variant = process.env.KRKR_TEXT_VARIANT ?? 'asyncify'
+if (variant !== 'asyncify' && variant !== 'jspi') throw new Error('Unexpected UDF test runtime')
+const createRuntime = variant === 'jspi' ? await loadHeadlessRuntime(variant) : createHeadlessRuntime
+for (const revision of [0x150, 0x201] as const) for (const open of [false, true])
+  test(`UDF ${revision.toString(16)}${open ? '/open 512 and padded' : ''}: the latest VAT game boots and reopens its bookmark from the same recorded image`, { timeout: 60000 }, async () => {
     const reader = createSessionArchiveReader(), failures: unknown[] = []
     try {
       for (const binary of [false, true]) {
-        const authored = vatImage(revision, binary), latest = authored.versions[1]!,
+        const recording = open ? openRecording(revision, { binary, padding: 321 }) : undefined,
+          latest = recording ? { ...recording.latest, source: recording.source } : vatImage(revision, binary).versions[1]!,
           source: Resource = { name: 'Chapter.iso', size: latest.source.size, source: latest.source,
             read: async () => { throw new Error('The game must read its CD in ranges') } },
           drive = { drive: 'G', cue: source.name }, saves = new MemorySaveStore(),
@@ -22,7 +27,7 @@ for (const revision of [0x150, 0x201] as const)
         for (const reopen of [false, true]) {
           const prepared: typeof initial = reopen ? await prepareProject([source], { mode: 'root', ...initial.project! },
             reader, async () => {}, 'startup.tjs', [drive]) : initial
-          const { session } = await headless({}, { project: prepared.project, saveStore: saves, cddaDiscs: [drive] })
+          const { session } = await headless({}, { project: prepared.project, saveStore: saves, cddaDiscs: [drive], createRuntime })
           try {
             assert.deepEqual(prepared.project, initial.project, 'The disc root remains the program directory across library reopen')
             session.mount(prepared.resources); await session.start()

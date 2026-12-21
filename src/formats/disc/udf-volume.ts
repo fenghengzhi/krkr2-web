@@ -183,8 +183,8 @@ async function readSequence(reader: TrackReader, sequence: Extent): Promise<UdfV
     if (index === undefined || metadata) return udfError('virtual partition has no physical backing map')
     const part = partitions[index]!
     const backing = { start: part.start, blocks: Math.min(part.blocks, blocks - part.start) }
-    partitions[index] = backing
     const vat = await readVirtualPartition(reader, backing, index, virtual.revision)
+    partitions[index] = vat.backing
     partitions[virtual.index] = vat.partition
     if (vat.label) labelField = vat.label
   }
@@ -240,18 +240,30 @@ export async function readUdfVolume(reader: TrackReader, begin: number): Promise
   const sequences = new Set<number>()
   // Only the final session can introduce a UDF tree. Its descriptors
   // may explicitly reference earlier recordings, using absolute LBAs.
-  for (const block of new Set([start + 256, blocks - 257, blocks - 1])) {
+  // UDF 2.01 sections 2.2.3 and 6.10.1 allow an open CD-R to reserve
+  // sector 256 and use 512. Never let a stale 512 anchor replace an
+  // existing anchor whose referenced sequences happen to be damaged.
+  const standard = new Set([start + 256, blocks - 257, blocks - 1])
+  let foundAnchor = false
+  for (const block of new Set([...standard, start + 512])) {
     if (block < start || block >= blocks) continue
+    const openDisc = !standard.has(block)
+    if (openDisc && foundAnchor) break
     try {
       const bytes = await readUdfBytes(reader, block * udfBlock, udfBlock)
       if (viewOf(bytes).getUint16(0, true) !== 2) continue
       const anchor = descriptor(bytes, block)
+      foundAnchor = true
       for (const offset of [16, 24]) {
         const seq = extent(anchor, offset)
         if (!seq.length || sequences.has(seq.start)) continue
         sequences.add(seq.start)
-        try { return await readSequence(reader, seq) }
-        catch (error) { if (!(error instanceof UdfFormatError)) throw error; failure ??= error }
+        try {
+          const volume = await readSequence(reader, seq)
+          if (openDisc && !volume.partitions.some(part => part.vat))
+            udfError('open CD-R anchor without a virtual partition')
+          return volume
+        } catch (error) { if (!(error instanceof UdfFormatError)) throw error; failure ??= error }
       }
     } catch (error) { if (!(error instanceof UdfFormatError)) throw error; failure ??= error }
   }
