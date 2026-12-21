@@ -69,7 +69,8 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
           }, { capture: true, passive: true })
       })
       await enableGameSound(page)
-      for (const [index, entry] of waveMaskCases.entries()) {
+      const select = async (index: number) => {
+        const entry = waveMaskCases[index]!
         const step: (typeof selections)[number] = { index, before: await page.evaluate(() => performance.now()) }
         selections.push(step)
         await click(38)
@@ -80,14 +81,28 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
         step.labelsAtClick = Number((await changing.innerText()).split(':')[2])
         if (index === 1) expect(step.labelsAtClick).toBeGreaterThan(0)
         await evaluate(page, 'maskMusic.channels+"|"+maskMusic.status', `${entry.row.length}|play`)
+      }
+      for (const [index, entry] of waveMaskCases.entries()) {
+        // The center loop produces 500 labels/s. Leave it by clicking the
+        // next button immediately after its final recording's mixer reply.
+        if (index !== 1) await select(index)
         if (!capturing) { await openPhaseCapture(page); capturing = true }
-        const capture = async (label: string, seconds = .25) => {
+        const capture = async (label: string, seconds = .25, afterReply?: () => Promise<void>) => {
           const before = (await nativePhasePosition(page)).snapshot
           expect(before.status).toBe('play'); expect(before.channels).toBe(entry.row.length)
           await beginPhaseCapture(page, seconds, { positionVoiceOnComplete: before.id })
+          const barrier = afterReply && await journal.barrier()
+          // Preserve the recording even if the input or its script fails.
+          const inputErrors: unknown[] = []
+          try { await afterReply?.() } catch (error) { inputErrors.push(error) }
           const output = await journal.end(), metrics = await attachPhaseCapture(info, label, output,
-            { mask: entry.mask, namedInput: entry.name, stereoAmplitude: entry.stereo }), after = output.completionPosition?.observation?.snapshot
+            { mask: entry.mask, namedInput: entry.name, stereoAmplitude: entry.stereo, barrier }), after = output.completionPosition?.observation?.snapshot
           recordEvents(output)
+          if (barrier) {
+            expect(output.eventRange!.end).toBe(barrier.end)
+            expect(output.barrierAt).toBe(barrier.at)
+          }
+          if (inputErrors.length) throw inputErrors[0]
           expect(output.completionPosition?.error).toBeUndefined(); expect(after).toBeDefined()
           expect(after!.id).toBe(before.id); expect(after!.status).toBe('play')
           expect(output.channels).toHaveLength(2)
@@ -105,13 +120,13 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
             if (amplitude) expect(Math.abs(metrics[channel]!.spectrum.peakHz - 1000)).toBeLessThanOrEqual(2)
           }
           if (entry.stereo[0] === entry.stereo[1]) expect(output.channels[0]).toEqual(output.channels[1])
-          observations.push({ label, before, after, metrics, transfer: output.bulkTransfer })
+          observations.push({ label, before, after, metrics, barrier, transfer: output.bulkTransfer })
           return output
         }
-        if (entry.stereo[0] === 0 && entry.stereo[1] === 0) await silence(entry.name)
-        else await capture(entry.name)
         if (index === 0) {
-          await click(118); await expect(page.getByText('mask-paused:1', { exact: true })).toBeVisible()
+          await capture(entry.name, .25, async () => {
+            await click(118); await expect(page.getByText('mask-paused:1', { exact: true })).toBeVisible()
+          })
           await silence('paused-center')
           await click(118); await expect(page.getByText('mask-paused:0', { exact: true })).toBeVisible()
           await click(198); await expect(page.getByText('mask-seek:0', { exact: true })).toBeVisible()
@@ -119,7 +134,10 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
           // checked by recordEvents and retained with the next recording.
           const sent = journal.transfers.length
           await expect.poll(() => journal.transfers.length).toBeGreaterThan(sent)
-          const phrase = await capture('center-through-distant-SLI-phrase', 1.25)
+          const phrase = await capture('center-through-distant-SLI-phrase', 1.25, async () => {
+            await evaluate(page, 'maskLabels>0 && maskMusic.samplePosition>=8184 && maskMusic.samplePosition<8200', '1')
+            await select(1)
+          })
           const { start, end } = phrase.eventRange!
           expect(phrase.events.filter(({ message }) => message.type === 'event' && message.event.type === 'label')
             .length).toBeGreaterThanOrEqual(512)
@@ -131,9 +149,10 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
           // The coincident-label game checks exact packet sizes separately.
           expect(transport.largestPacket).toBeLessThanOrEqual(128)
           observations.push({ stage: 'center-labels', transport })
-          await evaluate(page, 'maskLabels>0 && maskMusic.samplePosition>=8184 && maskMusic.samplePosition<8200', '1')
-        }
+        } else if (entry.stereo[0] === 0 && entry.stereo[1] === 0) await silence(entry.name)
+        else await capture(entry.name)
       }
+      expect(selections.map(step => step.index)).toEqual(waveMaskCases.map((_, index) => index))
       await info.attach('surround-music-menu', { body: await canvas.screenshot(), contentType: 'image/png' })
       await evaluate(page, '(maskMusic.stop(),maskMusic.status)', 'stop'); await silence('stopped-music')
       expect(deliveredLabels).toBeGreaterThan(0)

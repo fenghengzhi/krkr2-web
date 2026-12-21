@@ -16,7 +16,7 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
       click = async (action: number, state: string) => {
         const point = await pointerPixel(canvas, action * 80 + 38, 30); await page.mouse.click(point.x, point.y)
         await expect(page.getByText(`resample-action:${action}:${state}`, { exact: true })).toBeVisible()
-      }, capture = async (phase: string) => {
+      }, capture = async (phase: string, origin: 0 | 8188) => {
         const before = await nativePhasePosition(page)
         expect(before.snapshot.status).toBe('play'); expect(before.snapshot.paused).toBe(false)
         await beginPhaseCapture(page, .4, { positionVoiceOnComplete: before.snapshot.id })
@@ -38,7 +38,24 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
         expect(Math.hypot(real, imaginary) * 2 / left.length).toBeGreaterThan(.4)
         expect(output.completionPosition?.error).toBeUndefined()
         expect(output.completionPosition?.observation?.snapshot.status).toBe('play')
-        observations.push({ phase, sourceRate: 1000, sampleRate: output.sampleRate, peak, biggestStep })
+        // Use the worklet's two device frame numbers. Driver time includes
+        // input dispatch and transferring both planes, often several loops.
+        const cursor = (serial: number) => {
+          const replies = [...output.gapEvents!, ...output.events].flatMap(({ message }) =>
+            message.type === 'reply' && message.serial === serial && message.renderCursor ? [message.renderCursor] : [])
+          expect(replies).toHaveLength(1)
+          const reply = replies[0]!, ticks = Math.round(reply.sourcePosition * output.sampleRate)
+          expect(reply.sourcePosition).toBe(ticks / output.sampleRate)
+          expect(reply.sourcePosition).toBeGreaterThanOrEqual(origin)
+          if (origin) expect(reply.sourcePosition).toBeLessThan(origin + 4)
+          else expect(reply.sourcePosition).toBeLessThanOrEqual(4)
+          return { ...reply, ticks: ticks - origin * output.sampleRate }
+        }
+        const start = cursor(before.serial), end = cursor(output.completionPosition!.observation!.serial)
+        const elapsed = end.outputFrame - start.outputFrame, period = 4 * output.sampleRate
+        expect(elapsed).toBeGreaterThanOrEqual(left.length)
+        expect(end.ticks % period).toBe((start.ticks + elapsed * 1000) % period)
+        observations.push({ phase, sourceRate: 1000, sampleRate: output.sampleRate, peak, biggestStep, start, end })
       }
     try {
       await page.locator('#files').setInputFiles([
@@ -51,16 +68,16 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
       await expect(page.getByText('resample-menu-ready', { exact: true })).toBeVisible(); await expect(canvas).toBeVisible()
       await enableGameSound(page)
       await openPhaseCapture(page)
-      await capture('whole-song-join')
-      await click(1, 'play:0'); await capture('streamed-hard-sli-join')
+      await capture('whole-song-join', 0)
+      await click(1, 'play:0'); await capture('streamed-hard-sli-join', 8188)
       await click(2, 'play:1')
       const paused = await nativePhasePosition(page)
       await beginPhaseCapture(page, .1)
       const silent = await endPhaseCapture(page); await attachPhaseCapture(info, 'paused-loop', silent)
       for (const plane of silent.channels) expect(plane).toEqual(Array(plane.length).fill(0))
       expect((await nativePhasePosition(page)).snapshot.position).toBe(paused.snapshot.position)
-      await click(2, 'play:0'); await capture('resumed-hard-sli-join')
-      await click(0, 'play:0'); await capture('whole-song-restored')
+      await click(2, 'play:0'); await capture('resumed-hard-sli-join', 8188)
+      await click(0, 'play:0'); await capture('whole-song-restored', 0)
       await click(3, 'stop:0')
       await beginPhaseCapture(page, .1)
       const stopped = await endPhaseCapture(page); await attachPhaseCapture(info, 'stopped-loop', stopped)

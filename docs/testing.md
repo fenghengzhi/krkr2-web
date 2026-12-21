@@ -2,6 +2,8 @@
 
 本项目的测试和可执行验证探测统一在 GitHub 托管 runner 上运行。本地只进行开发与代码检查，不运行 Node 测试、Playwright、专项探测或 `npm run check`，也不使用本机 self-hosted runner。
 
+第 353 批检查跨页短句在变速和暂停前后的逐帧波形、标签与配乐按钮。记录环绕声用例中录音和页面操作的先后顺序。待托管验证。[353 检查与历史结果](decisions/353-wave-device-frames-and-menu-input.md)
+
 第 352 批增加 MIDI 波形对照、变速和循环、跨设备读档、压缩 XP3 重开与四段真实混音输出录音。待托管验证。[352 验证与历史结果](decisions/352-midi-between-output-samples.md)
 
 第 351 批加入 14 个 Windows 与 Web 剧情对照场景，包括日班和夜班两份原版书签。检查只写属性、跨章返回和 XP3 重开，待托管验证。[351 验证与历史结果](decisions/351-kag-field-reads-and-train-bookmarks.md)

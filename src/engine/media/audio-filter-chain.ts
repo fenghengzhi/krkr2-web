@@ -7,6 +7,7 @@
 import type { PhaseVocoderFilter } from '../ports/audio.ts'
 import { PhaseVocoderDsp, validatePhaseVocoderParameters } from './phase-vocoder.ts'
 import { WaveSegmentQueue } from './audio-segments.ts'
+import { pcmTicks } from './pcm-clock.ts'
 
 export interface AudioFilterBudget {
   calls: number
@@ -332,10 +333,12 @@ export class AudioFilterChain {
    * May decode/execute source flag labels as lookahead, but never emits audible
    * labels or changes the playback position. False means starvation only;
    * genuine EOF returns true, followed by prepare() returning false at its end.
-   * After success, prepare/sample/advance(step) require no additional PCM.
+   * After success, prepare/sample/advance with the same step and scale
+   * require no additional PCM. Scale is ticks per filtered output frame.
    */
-  canAdvance(step: number): boolean {
-    if (!Number.isFinite(step) || step < 0 || step > 384)
+  canAdvance(step: number, scale = 1): boolean {
+    if (!Number.isInteger(scale) || scale < 1 || scale > 384000 ||
+        !Number.isFinite(step) || step < 0 || step > 384 * scale)
       throw new RangeError('Audio filter advance is outside its bounded sample step')
     this.starved = false
     // A fractional sample needs the next PCM point, even if step is smaller.
@@ -344,7 +347,7 @@ export class AudioFilterChain {
     // retains the original boundary: do not predecode another whole block just
     // for an integer advance ending there (live filter updates may intervene).
     let required = Math.max(Math.floor(this.position) + (this.position % 1 ? 2 : 1),
-      this.position + step)
+      (pcmTicks(this.position, scale) + step) / scale)
     for (let offset = 0; ; offset++) {
       const block = this.block(offset)
       if (required >= block.frames && !block.complete) this.fill(block)
@@ -423,16 +426,17 @@ export class AudioFilterChain {
           : first
     return first * (1 - fraction) + second * fraction
   }
-  advance(frames: number, emit: (name: string, position: number) => void): void {
-    if (!this.canAdvance(frames)) return
-    let remaining = frames
+  advance(step: number, emit: (name: string, position: number) => void, scale = 1): void {
+    if (!this.canAdvance(step, scale)) return
+    let remaining = step
     // frequency is bounded by 384000 and output sample rate by 1000, so a single
     // output sample cannot traverse an unbounded number of playback blocks.
     while (remaining > 1e-9) {
       const block = this.blocks[this.current]!
       if (!block.frames) return
-      const count = Math.min(remaining, block.frames - this.position)
-      this.position += count
+      const start = pcmTicks(this.position, scale)
+      const count = Math.min(remaining, block.frames * scale - start)
+      this.position = (start + count) / scale
       this.lastSourcePosition = block.segments.positionAt(this.position)
       remaining -= count
       block.segments.emitThrough(this.position, false, (label) =>

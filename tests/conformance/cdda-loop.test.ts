@@ -32,7 +32,7 @@ test('44.1 kHz CD music wraps from a partial final sector into the selected trac
       }
       assert.deepEqual(mixer.takeStreamRequests(), [])
       assert.equal(mixer.snapshot(1).status, 'play')
-      assert(Math.abs(mixer.sourcePosition(1) - (initial + 88200) % frames) < 0.00001)
+      assert.equal(mixer.sourcePosition(1), (initial + 88200) % frames)
     } finally { mixer.command({ op: 'shutdown' }) }
   }
 })

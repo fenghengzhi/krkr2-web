@@ -1722,6 +1722,7 @@ jobs:
             tests/conformance/system-event-settlement.test.ts tests/conformance/system-events-modal.test.ts \
             tests/conformance/phase-event-blocks.test.ts \
             tests/integration/wave-label-burst.test.ts tests/integration/wave-speaker-mask.test.ts \
+            tests/integration/wave-loop-resampling.test.ts \
             tests/integration/sound-lifetime.test.ts tests/integration/session-checkpoints.test.ts \
             tests/integration/video-checkpoints.test.ts tests/conformance/legacy-video-port.test.ts \
             | tee out/ci/game-event-cleanup.tap
@@ -1733,6 +1734,7 @@ jobs:
           node --experimental-wasm-jspi --import tsx --test --test-reporter=tap \
             tests/integration/wave-label-burst.test.ts tests/integration/vorbis-chain.test.ts tests/integration/midi-pitch.test.ts \
             tests/integration/wave-flags-reset.test.ts tests/integration/midi-intervals.test.ts \
+            tests/integration/wave-loop-resampling.test.ts \
             tests/integration/wave-conditional-unit.test.ts tests/integration/wave-smooth.test.ts \
             | tee out/ci/game-wave-labels-jspi.tap
       - name: Verify primary ISO code pages and chapters across a disc change

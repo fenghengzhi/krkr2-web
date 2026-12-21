@@ -172,3 +172,86 @@ test('a fractional hard join reserves its distant interpolation sample before co
     assert.deepEqual(crossed.events.map((event) => 'label' in event ? event.label : ''), [':[0]++', 'target'])
   } finally { mixer.command({ op: 'shutdown' }); assert.equal(mixer.inspectStreams().bytes, 0) }
 })
+
+test('8 kHz short loops straddling page 8192 reach the cut on the exact device frame', () => {
+  const from = 8200, to = 8184, samples = new Float32Array(12288).fill(.875)
+  for (let i = to; i < from; i++) samples[i] = (i - to) % 8 < 4 ? .5 : -.5
+  const source: PcmAsset = { kind: 'pcm', sampleRate: 8000, sampleCount: samples.length, bits: 16,
+    channels: 1, data: [samples], pcmEncoding: 's16', loops: {
+      links: [{ from, to, smooth: false, condition: 'no', variable: 0, reference: 0 }],
+      labels: [{ position: to, name: 'start' }, { position: 8192, name: 'middle' }, { position: from, name: 'abandoned' }],
+    } }
+  for (const rate of [44100, 48000, 96000]) for (const streamed of [false, true]) for (const convert of [false, true]) {
+    const mixer = new AudioMixer(rate), pages = stream(source)
+    for (const position of [4096, 8192]) pages.initial.push({ position, data: read(source, position, streamPageFrames) })
+    try {
+      mixer.command({ op: 'load', id: 1, asset: streamed ? pages : source,
+        settings: { ...defaultSoundSettings(), ...(convert ? { waveConversion: 'i16' as const } : {}) } })
+      mixer.command({ op: 'set', id: 1, property: 'position', value: to })
+      mixer.command({ op: 'play', id: 1 })
+      // 60 ms traverses 30 phrases and crosses the converted-output block
+      // at frame 256. End one device sample short, then pause on the cut.
+      const frames = rate * 3 / 50, labels: [string | undefined, number][] = []
+      let played = 0
+      function take(count: number) {
+        const { events, left, right } = render(mixer, count)
+        for (const event of events) {
+          assert(event.type === 'label')
+          labels.push([event.label, event.snapshot.position])
+        }
+        for (let i = 0; i < count; i++, played++) {
+          const numerator = played * 8000, phase = Math.floor(numerator / rate) % 8,
+            fraction = (numerator % rate) / rate, sign = phase < 4 ? .5 : -.5
+          const expected = phase % 4 === 3 ? sign * (1 - 2 * fraction) : sign
+          assert(Math.abs(left[i]! - expected) < 1e-7, `${rate} Hz, output frame ${played}`)
+          assert.equal(right[i], left[i])
+        }
+      }
+      while (played < frames - 1) take(Math.min(113, frames - 1 - played))
+      assert.equal(mixer.snapshot(1).position, from - 1)
+      take(1)
+      assert.equal(mixer.sourcePosition(1), to)
+      assert.deepEqual(labels, Array.from({ length: 30 }, () => [['start', to], ['middle', 8192]]).flat())
+      const paused = mixer.command({ op: 'set', id: 1, property: 'paused', value: true })
+      assert.equal(paused.snapshot?.position, to)
+      const silent = render(mixer, 128)
+      assert.deepEqual(silent.events, [])
+      assert(silent.left.every(value => value === 0))
+      mixer.command({ op: 'set', id: 1, property: 'paused', value: false })
+      take(1)
+      assert.equal(labels.length, 61)
+      assert.deepEqual(labels.at(-1), ['start', to])
+    } finally { mixer.command({ op: 'shutdown' }) }
+  }
+})
+
+test('device ticks survive a live rate change, high-rate multi-link steps and return to the original frequency', () => {
+  for (const streamed of [false, true]) {
+    const source = asset(true), mixer = new AudioMixer(8000)
+    source.loops.labels = [{ position: 0, name: 'beat' }, { position: 4, name: 'tail' }]
+    try {
+      mixer.command({ op: 'load', id: 1, asset: streamed ? stream(source) : source, settings: defaultSoundSettings() })
+      mixer.command({ op: 'play', id: 1 })
+      const set = (value: number) => mixer.command({ op: 'set', id: 1, property: 'frequency', value })
+      const check = (count: number, beats: number, position: number) => {
+        const { events } = render(mixer, count)
+        assert.deepEqual(events.map(event => event.type === 'label' && event.label), Array(beats).fill('beat'))
+        assert.equal(mixer.sourcePosition(1), position)
+      }
+      set(44100)
+      check(1, 2, 12100 / 8000)
+      set(19900)
+      check(1, 0, 0)
+      set(44100)
+      check(320, 441, 0)
+      set(0)
+      check(32, 1, 0)
+      // Direct fractional settings retain precision between device ticks.
+      mixer.command({ op: 'set', id: 1, property: 'position', value: .1234567 })
+      check(1, 0, .1234567 + .125)
+      set(1102.5)
+      assert(Math.abs(render(mixer, 1).left[0]! + .5) < 1e-7)
+      assert(Math.abs(mixer.sourcePosition(1) - (.2484567 + 1102.5 / 8000)) < 1e-12)
+    } finally { mixer.command({ op: 'shutdown' }) }
+  }
+})

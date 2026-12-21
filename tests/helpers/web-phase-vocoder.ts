@@ -77,6 +77,17 @@ export async function collectPhaseEvents(page: Page) {
   await page.evaluate(installEventWriter)
   return {
     transfers: blocks.transfers,
+    // Wait for the real mixer reply without copying PCM or consuming the
+    // recording. A game input can now run before driver-side audio analysis.
+    async barrier() {
+      return page.evaluate(async () => {
+        const state = (globalThis as PhaseWindow).__phaseCapture
+        const capture = await state?.pending
+        if (!capture?.eventRange || capture.barrierAt === undefined)
+          throw new Error(capture?.completionPosition?.error ?? 'Missing phase capture reply')
+        return { end: capture.eventRange.end, at: capture.barrierAt, ready: performance.now() }
+      })
+    },
     async end() { return blocks.complete(await endPhaseCapture(page)) },
     inspect: () => inspectPhaseTransport(page),
   }

@@ -6,6 +6,8 @@
 
 当前已跑通真实 TJS 脚本、异步资源读取、XP3/ZIP、图层/像素、浏览器文字、KAGParser、输入/焦点/模态、计时调度、菜单、Wave/MIDI 声音和 MP4 视频。图形部分包含 26 种像素运算、子树透明度、三种内置转场、截图/缩放/仿射、BMP/PNG/TLG 存档与图像缓存；原有 KAG 已跑通对话/选择、历史记录、转场、缩略图保存和刷新读档。**完整图形与系统 API、流式媒体、旧视频编码及商业游戏兼容仍未完成。** 详细行为与限制见 [当前兼容范围](docs/compatibility/current.md)。
 
+第 353 批修正短循环配乐的采样位置，减少暂停和变速时剧情标签提前或延后触发的情况。待托管验证。[353 配乐循环与菜单操作](docs/decisions/353-wave-device-frames-and-menu-input.md)
+
 第 352 批修正采样点之间的 MIDI 起音、弯音和鼓声计时，改善读档后合奏和钟琴类音色的连续性。待托管验证。[352 MIDI 播放与读档](docs/decisions/352-midi-between-output-samples.md)
 
 第 351 批处理 KAG 宏参数和跳转目标只有写入函数时的读取，避免选路中断。播放器和 WASM 需同步更新。待托管验证。[351 剧情选路与读档](docs/decisions/351-kag-field-reads-and-train-bookmarks.md)

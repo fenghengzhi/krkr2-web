@@ -19,6 +19,7 @@ import { MidiSynth } from './midi-synth.ts'
 import { midiBufferVolume } from './midi-volume.ts'
 import { combineSoundVolumes } from './native-audio.ts'
 import { midiOutputSteps } from './midi-output.ts'
+import { pcmScale, pcmTicks } from './pcm-clock.ts'
 import {
   AudioFilterChain,
   audioFilterChainMemoryBytes,
@@ -957,7 +958,7 @@ export class AudioMixer {
     voice.midiUnits = units
     settings.position = units / this.sampleRate
   }
-  private advance(voice: Voice, remaining: number, preflight = false): boolean {
+  private advance(voice: Voice, remaining: number, scale = 1, preflight = false): boolean {
     const asset = voice.asset!,
       settings = voice.settings
     let ready = true
@@ -970,8 +971,9 @@ export class AudioMixer {
         asset.loops.labels[voice.labelIndex]?.position ?? asset.sampleCount,
         asset.sampleCount,
       )
-      const step = Math.min(remaining, Math.max(0, boundary - settings.position))
-      settings.position += step
+      const start = pcmTicks(settings.position, scale)
+      const step = Math.min(remaining, Math.max(0, boundary * scale - start))
+      settings.position = (start + step) / scale
       remaining -= step
       if (remaining <= 1e-9) {
         if (preflight) return this.streamReady(voice) && ready
@@ -998,9 +1000,9 @@ export class AudioMixer {
     }
     return !preflight || ((voice.status !== 'play' || this.streamReady(voice)) && ready)
   }
-  private streamReady(voice: Voice, advance = 0): boolean {
+  private streamReady(voice: Voice, advance = 0, scale = 1): boolean {
     const position = voice.settings.position, start = Math.floor(position), stream = voice.stream!,
-      end = Math.floor(position + advance) + 2,
+      end = Math.floor((pcmTicks(position, scale) + advance) / scale) + 2,
       jump = voice.kind === 'wave' && stream.fixedRoute ? this.link(voice) : undefined
     // At a hard jump the extra interpolation sample is at the destination.
     // Do not stall on an unused page immediately past a page-aligned cut.
@@ -1091,14 +1093,14 @@ export class AudioMixer {
     }
     stream.ready(targetPage, head)
   }
-  private prepareStreamSample(voice: Voice, step: number): boolean | 'waiting' {
+  private prepareStreamSample(voice: Voice, step: number, scale: number): boolean | 'waiting' {
     const position = voice.settings.position, link = this.link(voice),
       boundary = Math.min(link?.from ?? voice.asset!.sampleCount,
         voice.asset!.loops.labels[voice.labelIndex]?.position ?? Infinity,
         voice.asset!.sampleCount)
     // Straight runs need only a bounded current/interpolation/advance range.
-    if (position + step < boundary) {
-      const current = this.streamReady(voice, step), neighbor = this.streamInterpolationReady(voice)
+    if (pcmTicks(position, scale) + step < boundary * scale) {
+      const current = this.streamReady(voice, step, scale), neighbor = this.streamInterpolationReady(voice)
       return current && neighbor ? true : 'waiting'
     }
     // Preflight the complete output sample, including all skipped labels and
@@ -1114,7 +1116,7 @@ export class AudioMixer {
       // EOF/error at the current position already has its original semantics.
       if (!this.prepareSample(voice)) { terminal = true; return false }
       const current = this.streamReady(voice), neighbor = this.streamInterpolationReady(voice), ready = current && neighbor
-      if (!this.advance(voice, step, true) || !ready) return 'waiting'
+      if (!this.advance(voice, step, scale, true) || !ready) return 'waiting'
     } finally {
       voice.stream!.endPreflight()
       if (!terminal) {
@@ -1216,6 +1218,12 @@ export class AudioMixer {
       }
       const sample = (channel: number) =>
         chain ? chain.sample(channel) : this.pcm(voice, channel, settings.position, neighbor)
+      // The controls are constant during this render span. For ordinary
+      // PCM use exact ticks, including during stream preflight. Direct
+      // fractional rates, very large assets and MIDI retain their own clocks.
+      const frequency = voice.kind === 'wave' && settings.frequency === 0 && asset ? asset.sampleRate : settings.frequency,
+        scale = asset && !voice.synth ? pcmScale(settings.position, asset.sampleCount, frequency, this.sampleRate) : 1,
+        step = scale === 1 ? frequency / this.sampleRate : frequency
       for (let frame = start; frame < end; frame++) {
         voice.clock += dt
         if (voice.fade && voice.clock + 1e-10 >= voice.fade.next) {
@@ -1235,11 +1243,9 @@ export class AudioMixer {
         }
         if (!asset || settings.paused || voice.status !== 'play' || waiting || voice.preparedSeek) continue
         try {
-          const frequency = voice.kind === 'wave' && settings.frequency === 0 ? asset.sampleRate : settings.frequency,
-            step = frequency / this.sampleRate
           chain = voice.sourcePipeline ? this.filtered(voice, filterBudget) : undefined
           if (chain) {
-            if (!chain.canAdvance(step)) { waiting = true; continue }
+            if (!chain.canAdvance(step, scale)) { waiting = true; continue }
             if (!chain.prepare(label)) {
               voice.status = 'stop'
               // Original natural EOF rewinds LoopManager independently of the
@@ -1252,7 +1258,7 @@ export class AudioMixer {
             }
             settings.position = chain.sourcePosition()
           } else if (voice.stream) {
-            const ready = this.prepareStreamSample(voice, step)
+            const ready = this.prepareStreamSample(voice, step, scale)
             if (ready === 'waiting') { waiting = true; continue }
             if (!ready) continue
           } else if (!this.prepareSample(voice)) continue
@@ -1289,10 +1295,10 @@ export class AudioMixer {
           left[frame] += l * (gains?.left ?? pcmGain * (pan > 0 ? 1 - pan : 1))
           right[frame] += r * (gains?.right ?? pcmGain * (pan < 0 ? 1 + pan : 1))
           if (chain) {
-            chain.advance(step, label)
+            chain.advance(step, label, scale)
             settings.position = chain.sourcePosition()
           } else if (voice.synth && !asset.loops.links.length && !asset.loops.labels.length) this.advanceMidi(voice, frequency)
-          else this.advance(voice, step)
+          else this.advance(voice, step, scale)
           if (voice.stream && frame === left.length - 1) this.prefetchStream(voice, true)
         } catch (error) {
           voice.status = 'stop'
