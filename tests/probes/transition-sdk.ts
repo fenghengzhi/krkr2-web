@@ -24,6 +24,7 @@ import { mappedTextCases, mappedTextExpected, mappedTextFiles, mappedTextSource 
 import { titleCases, titleFont, titleSource } from '../helpers/title-shadow.ts'
 import { classContextCases, classContextSource } from '../helpers/native-class-context.ts'
 import { nativeDebugCases, nativeDebugSource } from '../helpers/native-debug.ts'
+import { systemLaunchCases, systemLaunchSource } from '../helpers/system-launch.ts'
 import { fontMethodCases, fontMethodSource } from '../helpers/font-methods.ts'
 import { fontMappingHeightCases, fontMappingHeightFiles, fontMappingHeightSource } from '../helpers/font-mapping-height.ts'
 import { layerFocusCases, layerFocusSource } from '../helpers/layer-focus-result.ts'
@@ -44,7 +45,7 @@ const cases = [...transitionOptionCases, ...layerGammaCases.map((row) => ({ id: 
   ...mappedTextCases.map((row) => ({ id: row.id, expected: mappedTextExpected(row) })), ...fontMappingHeightCases, ...layerFocusCases, ...layerColorOpacityCases, ...windowOptionCases,
   ...imageAdaptiveCases.map((row) => ({ id: row.id, expected: imageAdaptiveExpected(row) })), ...transitionEventCases, ...layerTransferCases,
   ...videoArgumentCases, ...titleCases, ...classContextCases, ...nativeDebugCases, ...layerPixelCases, ...layerHitCases,
-  ...fontMethodCases, ...layerControlCases, ...systemGraphicsCases]
+  ...fontMethodCases, ...layerControlCases, ...systemGraphicsCases, ...systemLaunchCases]
 const save = (name: string, data: unknown) => writeFileSync(resolve(output, name), JSON.stringify(data, null, 2) + '\n')
 const observeLayer = ({ id }: { id: string }) =>
   `try{record("${id}|"+${layerObservation(id)});}catch(e){record("${id}|error:"+e.message);}`
@@ -63,6 +64,7 @@ if (process.argv[2] === 'prepare') {
     layerGammaSource,
     ...layerGammaCases.map(({ id }) => `record("${id}|"+layerGammaRun("${id}"));`),
     'layerGammaClose();',
+    nativeDebugSource,
     'try{Debug.logLocation=Storages.extractStoragePath(Storages.getPlacedPath("startup.tjs"));Debug.startLogToFile(true);}catch(e){record("file-log-error|"+e.message);}',
     layerOrderSource,
     ...layerOrderCases.map(observeLayer),
@@ -121,7 +123,6 @@ if (process.argv[2] === 'prepare') {
     classContextSource,
     ...classContextCases.map(({ id, name }) =>
       `try{record("${id}|"+classContextObserve(global.${name}));}catch(e){record("${id}|error:"+e.message);}`),
-    nativeDebugSource,
     ...nativeDebugCases.map(({ id }) =>
       `try{record("${id}|"+debugNativeObserve("${id}"));}catch(e){record("${id}|error:"+e.message);}`),
     layerPixelSource,
@@ -139,6 +140,9 @@ if (process.argv[2] === 'prepare') {
     systemGraphicsSource,
     ...systemGraphicsCases.map(({ id }) =>
       `try{record("${id}|"+systemGraphicsObserve("${id}"));}catch(e){record("${id}|error:"+e.message);}`),
+    systemLaunchSource,
+    ...systemLaunchCases.map(({ id }) =>
+      `try{record("${id}|"+systemLaunchObserve("${id}"));}catch(e){record("${id}|error:"+e.message);}`),
     'record("done");System.exit();',
   ].join('\n'), 'utf16le')
   writeFileSync(resolve(game, 'startup.tjs'), startup)
@@ -165,6 +169,8 @@ if (process.argv[2] === 'prepare') {
     mappedTextHelperSha256: sha(readFileSync('tests/helpers/mapped-text.ts')),
     titleHelperSha256: sha(readFileSync('tests/helpers/title-shadow.ts')),
     classContextHelperSha256: sha(readFileSync('tests/helpers/native-class-context.ts')),
+    nativeDebugHelperSha256: sha(readFileSync('tests/helpers/native-debug.ts')),
+    systemLaunchHelperSha256: sha(readFileSync('tests/helpers/system-launch.ts')),
     fontMappingHeightHelperSha256: sha(readFileSync('tests/helpers/font-mapping-height.ts')),
     fontMethodHelperSha256: sha(readFileSync('tests/helpers/font-methods.ts')),
     layerControlHelperSha256: sha(readFileSync('tests/helpers/layer-controls.ts')),
@@ -215,6 +221,8 @@ if (process.argv[2] === 'prepare') {
     [resolve('tests/helpers/mapped-text.ts'), manifest?.mappedTextHelperSha256],
     [resolve('tests/helpers/title-shadow.ts'), manifest?.titleHelperSha256],
     [resolve('tests/helpers/native-class-context.ts'), manifest?.classContextHelperSha256],
+    [resolve('tests/helpers/native-debug.ts'), manifest?.nativeDebugHelperSha256],
+    [resolve('tests/helpers/system-launch.ts'), manifest?.systemLaunchHelperSha256],
     [resolve('tests/helpers/font-mapping-height.ts'), manifest?.fontMappingHeightHelperSha256],
     [resolve('tests/helpers/font-methods.ts'), manifest?.fontMethodHelperSha256],
     [resolve('tests/helpers/layer-controls.ts'), manifest?.layerControlHelperSha256],
@@ -305,6 +313,8 @@ if (process.argv[2] === 'prepare') {
       matched: results.filter(row => row.id.startsWith('class-context-') && row.matched).length },
     debugClass: { planned: nativeDebugCases.length,
       matched: results.filter(row => row.id.startsWith('debug-native-') && row.matched).length },
+    systemLaunch: { planned: systemLaunchCases.length,
+      matched: results.filter(row => row.id.startsWith('system-launch-') && row.matched).length },
     fontMethods: { planned: fontMethodCases.length,
       matched: results.filter(row => row.id.startsWith('font-method-') && row.matched).length },
     layerControls: { planned: layerControlCases.length,

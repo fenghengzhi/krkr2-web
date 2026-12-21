@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs'
 import type { NativeModule, WasmManifest } from '../../src/backends/script/tjs-wasm/module.ts'
 import { ExecutionControl } from '../../src/engine/scheduler/control.ts'
 import { headless, loadHeadlessRuntime } from '../helpers/headless.ts'
-import { nativeDebugCases, nativeDebugSource } from '../helpers/native-debug.ts'
+import { nativeDebugCases, webNativeDebugSource as nativeDebugSource } from '../helpers/native-debug.ts'
 
 const requested = process.env.KRKR_TEXT_VARIANT ?? 'asyncify'
 if (requested !== 'asyncify' && requested !== 'jspi') throw new Error('Unexpected VM')

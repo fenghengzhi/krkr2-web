@@ -15,7 +15,7 @@ test('System conformance uses a kernel advertising native System and preserved C
   const manifest: WasmManifest = JSON.parse(
     readFileSync(resolve('.generated/wasm/manifest.json'), 'utf8'),
   )
-  assert.equal(manifest.capabilities?.nativeSystem, 8)
+  assert.equal(manifest.capabilities?.nativeSystem, 9)
   assert.equal(manifest.capabilities?.nativeClipboard, 1)
 })
 
@@ -124,7 +124,7 @@ var finalValue=System.exePath;
     assert.equal(session.snapshot().handles, 0)
   })
 
-  test(`System partial native class binding failure releases delegates and leaves the published class usable (${mode})`, async () => {
+  test(`System rejects the former assembly payload, releases every handle and leaves the published class usable (${mode})`, async () => {
     const { session } = await fixture(
       binary,
       `
@@ -132,8 +132,8 @@ var originalSystem=System;
 function badAssembly(){
   var delegate=function(){},message="";
   try{
-    // Thirteen valid method delegates, followed by five functions where the
-    // native bridge requires property delegates. None of these bodies runs.
+    // The previous ABI accepted thirteen methods and five properties.
+    // Reject all attempts to supply script bodies before publishing a class.
     var unpublished=__host("System.class",
       delegate,delegate,delegate,delegate,delegate,delegate,delegate,
       delegate,delegate,delegate,delegate,delegate,delegate,
@@ -149,7 +149,7 @@ function badAssembly(){
       for (let attempt = 0; attempt < 3; attempt++) {
         assert.match(
           await session.evaluate('badAssembly()'),
-          /Cannot bind System\.graphicCacheLimit/,
+          /System does not accept script delegates/,
         )
         assert.equal(await session.evaluate('System===originalSystem'), '1')
         assert.equal(await session.evaluate('System.versionString'), '0.0.0.0')

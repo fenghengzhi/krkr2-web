@@ -80,14 +80,9 @@ export interface ScriptClass {
     static: boolean
     boolean: boolean
   }[]
-  /** Private delegates copied into native references before the class reply is
-   * published. These fields are accepted only by the System class factory. */
-  readonly systemMethods?: readonly {
-    name: string
-    callback: ScriptObject
-    policy: number
-  }[]
-  readonly systemProperties?: readonly { name: string; callback: ScriptObject }[]
+  /** Reject legacy delegate payloads before constructing a native class. */
+  readonly systemMethods?: readonly never[]
+  readonly systemProperties?: readonly never[]
 }
 export type ScriptValue =
   | { readonly type: 'native-method'; readonly name: 'getTraceString' | 'midiOut' }

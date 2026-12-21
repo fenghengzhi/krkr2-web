@@ -79,7 +79,7 @@ export interface WasmManifest {
     windowObjectLifetime?: number
     nativeReleaseState?: number
     nativeClipboard?: number
-    /** Version 8 includes application-level System.stayOnTop. */
+    /** Version 9 binds System methods and settings without script delegates. */
     nativeSystem?: number
     /** Math.RandomGenerator's default seed uses the host entropy source. */
     nativeRandom?: number

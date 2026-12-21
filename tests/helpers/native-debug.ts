@@ -1,19 +1,29 @@
 // Shared by the unmodified Windows player, both kernels and the browser.
-// No panel is opened and no filesystem setting is changed by these checks.
+// Construct the first instance before the game configures its log directory.
+// An ordinary property write clears TJS_STATICMEMBER on the class slot.
 export const nativeDebugCases = [
   { id: 'debug-native-class', expected: '1|1|1|0|1|undefined|undefined|undefined|undefined' },
+  { id: 'debug-native-after-location', expected: '1|1|1|0|1|undefined|undefined|undefined|String' },
   { id: 'debug-native-static', expected: '4|5|1|1|1|1|1|1' },
   { id: 'debug-native-errors', expected: '1|1|1|1|1|1' },
+  { id: 'debug-native-after-readonly', expected: '1|1|1|1|undefined' },
 ]
 
 export const nativeDebugSource = String.raw`
+var debugInitialInstance=new Debug();
 function debugNativeObserve(id){
- if(id=="debug-native-class"){
-  var d=new Debug();
+ if(id=="debug-native-class" || id=="debug-native-after-location"){
+  var d=id=="debug-native-class"?global.debugInitialInstance:new Debug();
   var fields=[Debug instanceof "Class",Debug instanceof "Debug",d instanceof "Debug",d instanceof "Class",
    d.finalize instanceof "Function",typeof d.message,typeof d.notice,typeof d.console,typeof d.logLocation];
   invalidate d;
   return fields.join("|");
+ }
+ if(id=="debug-native-after-readonly"){
+  var fresh=new Debug();
+  var copied=[fresh.console===Debug.console,fresh.controller===Debug.controller,
+   fresh.logLocation===Debug.logLocation,(&fresh.logLocation) instanceof "Property",typeof fresh.notice];
+  invalidate fresh;return copied.join("|");
  }
  if(id=="debug-native-static"){
   var methods=["message","notice","startLogToFile","logAsError"];
@@ -36,3 +46,7 @@ function debugNativeObserve(id){
   Debug.console===oldConsole && Debug.controller===oldController].join("|");
 }
 `
+
+// Reassign the same directory used by this game, mirroring the SDK
+// player's setup without changing where the Web tests export logs.
+export const webNativeDebugSource = nativeDebugSource + '\nDebug.logLocation=Debug.logLocation;\n'

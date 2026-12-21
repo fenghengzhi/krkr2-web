@@ -81,7 +81,7 @@ function quoted(input: string, line: number): string {
  * and whitespace, and keep the first occurrence as TVPGetCommandLine does.
  * Decoding, file discovery, layer priority and option validation belong to
  * the caller. A terminal line separator adds no phantom empty option. */
-export function parseEngineConfig(text: string): Map<string, string> {
+export function parseEngineConfig(text: string, repeats?: Map<string, string[]>): Map<string, string> {
   const result = new Map<string, string>()
   for (let at = 0, lineNumber = 1; at < text.length; lineNumber++) {
     let end = at, nul = -1
@@ -99,6 +99,11 @@ export function parseEngineConfig(text: string): Map<string, string> {
     // Parse every line even if its key already exists: a malformed duplicate
     // also reaches TJSParseString before native performs any option lookup.
     if (!result.has(name)) result.set(name, value)
+    else if (repeats) {
+      let rows = repeats.get(name)
+      if (!rows) repeats.set(name, rows = [])
+      rows.push(value)
+    }
   }
   return result
 }

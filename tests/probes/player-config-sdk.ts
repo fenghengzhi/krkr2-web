@@ -25,7 +25,7 @@ const observeScriptModes = process.env.KRKR_CONFIG_APPLICATION_BATCH !== 'true'
 // Independently authored ASCII .cf/.cfu bytes. TStringList's ANSI decoding is
 // deliberately not confused with TJS UTF16 script/text-stream decoding.
 const defaults = [
-  '; ignored configuration comment', 'flag', 'route=default', 'route=duplicate',
+  '; ignored configuration comment', 'flag', 'route=default', 'route=duplicate', 'route=board=EAST',
   'datapath=$(exepath)/Profiles', 'quoted="hello world"', "single='one two'",
   'escaped="line\\nend"', 'quote="A\\"B"', 'empty=', 'first=one', 'first=two',
   'Case=upper', 'case=lower',
@@ -40,6 +40,8 @@ const cliUser = ['route=cli-directory-user', 'route=ignored-duplicate', 'flag=cl
 const trap = 'route=wrong-directory\r\nflag=wrong-directory\r\n'
 const common: Record<string, string | null> = {
   flag: 'yes', route: 'default', datapath: '$(exepath)/Profiles', quoted: 'hello world', single: 'one two',
+  'route=default': 'yes', 'route=duplicate': 'yes', 'route=board': 'EAST', 'route=bo': null,
+  'route=user-duplicate': null, 'route=late-duplicate': null,
   escaped: 'line\nend', quote: 'A"B', empty: '', first: 'one', Case: 'upper', case: 'lower', useronly: null,
   holdalpha: 'yes', evalcontext: 'global', unaryaster: 'compat', gclim: '1',
 }
@@ -60,11 +62,13 @@ const cases: ConfigCase[] = [
   { id: 'user', args: [], directory: 'Profiles', configs: {
     'krkr.cf': defaults, 'Profiles/krkr.cfu': user, 'Ignored/krkr.cfu': trap,
   }, expected: { ...common, flag: 'user-flag', route: 'user', datapath: '$(exepath)/Ignored', quoted: 'user value', useronly: 'present',
+    'route=user-duplicate': 'yes',
     holdalpha: 'true', evalcontext: 'instance', unaryaster: 'normal', gclim: '2' }, modes: 'instance:1:0|amp|1|73', cacheLimit: 2097152 },
   { id: 'command-line', args: ['-route=command', '-route=late-duplicate', '-flag=command-flag',
     '-holdalpha=no', '-evalcontext=global', '-unaryaster=compat', '-gclim=0'], directory: 'Profiles', configs: {
     'krkr.cf': defaults, 'Profiles/krkr.cfu': user, 'Ignored/krkr.cfu': trap,
   }, expected: { ...common, flag: 'command-flag', route: 'command', datapath: '$(exepath)/Ignored', quoted: 'user value', useronly: 'present',
+    'route=user-duplicate': 'yes', 'route=late-duplicate': 'yes',
     holdalpha: 'no', gclim: '0' }, modes: 'global:0:1|star|0|255', cacheLimit: 0 },
   { id: 'command-data-directory', args: ['-datapath=$(exepath)/CliProfiles'], directory: 'CliProfiles', configs: {
     'krkr.cf': defaults.replace('gclim=1', 'gclim=2'), 'Profiles/krkr.cfu': user, 'CliProfiles/krkr.cfu': cliUser, 'IgnoredAgain/krkr.cfu': trap,

@@ -1251,18 +1251,17 @@ public:
 // Host member operations cross into the TypeScript engine.
 class HostClass final : public tTJSNativeClass {
     static tjs_error noOp(tTJSVariant*, tjs_int, tTJSVariant**, iTJSDispatch2*) { return TJS_S_OK; }
-    Vm* systemVm;
+    bool system;
     bool storages;
-    unsigned systemBindings = 0;
 public:
-    explicit HostClass(const tjs_char* name, Vm* systemVm = nullptr, bool storages = false)
-        : tTJSNativeClass(name), systemVm(systemVm), storages(storages) {
+    explicit HostClass(const tjs_char* name, bool system = false, bool storages = false)
+        : tTJSNativeClass(name), system(system), storages(storages) {
         SetClassID(TJSRegisterNativeClass(name));
         // The original Storages class only registers an empty finalizer; it
         // has no named constructor member even though System does.
         if(!storages) RegisterNCM(name, TJSCreateNativeClassConstructor(noOp), name, nitMethod);
         RegisterNCM(u"finalize", TJSCreateNativeClassMethod(noOp), name, nitMethod);
-        if(systemVm) {
+        if(system) {
             tTJSVariant empty(static_cast<iTJSDispatch2*>(nullptr), static_cast<iTJSDispatch2*>(nullptr));
             const tjs_char* callbacks[] = {u"exceptionHandler", u"onActivate", u"onDeactivate"};
             for(const auto* member : callbacks) {
@@ -1274,14 +1273,10 @@ public:
     iTJSNativeInstance* CreateNativeInstance() override {
         // The System.System constructor itself is a no-op. The original class
         // rejects creation here, before that constructor can be called.
-        if(systemVm) TJS_eTJSError(u"Cannot create an instance of System");
+        if(system) TJS_eTJSError(u"Cannot create an instance of System");
         if(storages) TJS_eTJSError(u"Cannot create an instance of Storages");
         return tTJSNativeClass::CreateNativeInstance();
     }
-    bool CanBindSystem(Vm* vm, unsigned bit) const noexcept {
-        return systemVm == vm && vm && GetValidity() && !(systemBindings & bit);
-    }
-    void BoundSystem(unsigned bit) noexcept { systemBindings |= bit; }
 };
 
 struct StorageMethodPolicy {
@@ -1359,7 +1354,7 @@ public:
     }
 };
 
-// Win32 getLocalName, searchCD and readRegValue check the argument count,
+// Win32 getLocalName, searchCD, readRegValue, getArgument and createAppLock check the argument count,
 // then skip conversion and lookup when the caller discards the result.
 class StringLookupMethod final : public tTJSNativeClassMethod {
     Vm* vm;
@@ -1550,52 +1545,18 @@ public:
     }
 };
 
-// These delegates retain the existing TJS bodies, including dialog request
-// cleanup and their captured script context. This wrapper supplies native
-// member identity and the small, explicit entry policy below; it does not claim
-// that all conversions inside the script bodies match the original C++.
-struct SystemMethodPolicy { const tjs_char* name; int policy; };
-constexpr SystemMethodPolicy systemMethodPolicies[] = {
-    {u"getArgument", 1 | 0x100}, {u"setArgument", 2},
-    {u"addContinuousHandler", 1}, {u"removeContinuousHandler", 1},
-    {u"getKeyState", 1}, {u"getTickCount", 0x100},
-    {u"clearGraphicCache", 0},
-    {u"createAppLock", 1 | 0x100}, {u"exit", 0}, {u"terminate", 0},
-    {u"inform", 1}, {u"inputString", 3}, {u"toActualColor", 1 | 0x100}
-};
-constexpr const tjs_char* systemPropertyNames[] = {
-    u"eventDisabled", u"graphicCacheLimit", u"exitOnWindowClose", u"title", u"exitOnNoWindowStartup"
-};
-class SystemDelegate {
+class FontDelegate {
     Vm* vm;
 protected:
     tTJSVariant body;
-    SystemDelegate(Vm* vm, const tTJSVariant& body) : vm(vm), body(body) {
-        // A bound script closure can retain global, which contains System.
+    FontDelegate(Vm* vm, const tTJSVariant& body) : vm(vm), body(body) {
+        // A bound script closure can retain global, which contains Font.
         // The existing terminal native-state drain severs this cycle on Stop.
         vm->nativeStates.insert(&this->body);
     }
-    ~SystemDelegate() { vm->nativeStates.erase(&body); }
-    SystemDelegate(const SystemDelegate&) = delete;
-    SystemDelegate& operator=(const SystemDelegate&) = delete;
-};
-class SystemMethod final : public tTJSNativeClassMethod, private SystemDelegate {
-    int policy;
-    static tjs_error noOp(tTJSVariant*, tjs_int, tTJSVariant**, iTJSDispatch2*) { return TJS_S_OK; }
-public:
-    SystemMethod(Vm* vm, const tTJSVariant& body, int policy)
-        : tTJSNativeClassMethod(noOp), SystemDelegate(vm, body), policy(policy) {}
-    tjs_error FuncCall(tjs_uint32 flag, const tjs_char* member, tjs_uint32* hint,
-        tTJSVariant* result, tjs_int count, tTJSVariant** args, iTJSDispatch2* context) override {
-        if(member) return tTJSNativeClassMethod::FuncCall(flag, member, hint, result, count, args, context);
-        if(!context) return TJS_E_NATIVECLASSCRASH;
-        if(shuttingDown) return TJS_E_INVALIDOBJECT;
-        if(result) result->Clear();
-        if(count < (policy & 0xff)) return TJS_E_BADPARAMCOUNT;
-        if(!result && (policy & 0x100)) return TJS_S_OK;
-        krkr::ExecutionFrame delegation(2);
-        return body.AsObjectClosureNoAddRef().FuncCall(0, nullptr, nullptr, result, count, args, context);
-    }
+    ~FontDelegate() { vm->nativeStates.erase(&body); }
+    FontDelegate(const FontDelegate&) = delete;
+    FontDelegate& operator=(const FontDelegate&) = delete;
 };
 // LayerIntf.cpp validates the Font receiver before arity. Only the six
 // measurements can skip their work when TJS discards the return value.
@@ -1611,13 +1572,13 @@ constexpr FontMethodPolicy fontMethods[] = {
     {u"getList", 1, false}, {u"doUserSelect", 4, false},
     {u"mapPrerenderedFont", 1, false}, {u"unmapPrerenderedFont", 0, false},
 };
-class FontMethod final : public tTJSNativeClassMethod, private SystemDelegate {
+class FontMethod final : public tTJSNativeClassMethod, private FontDelegate {
     Vm* vm;
     const FontMethodPolicy& policy;
     static tjs_error noOp(tTJSVariant*, tjs_int, tTJSVariant**, iTJSDispatch2*) { return TJS_S_OK; }
 public:
     FontMethod(Vm* vm, const tTJSVariant& body, const FontMethodPolicy& policy)
-        : tTJSNativeClassMethod(noOp), SystemDelegate(vm, body), vm(vm), policy(policy) {}
+        : tTJSNativeClassMethod(noOp), FontDelegate(vm, body), vm(vm), policy(policy) {}
     tjs_error FuncCall(tjs_uint32 flag, const tjs_char* member, tjs_uint32* hint,
         tTJSVariant* result, tjs_int count, tTJSVariant** args, iTJSDispatch2* context) override {
         if(member) return tTJSNativeClassMethod::FuncCall(flag, member, hint, result, count, args, context);
@@ -1636,29 +1597,6 @@ public:
         if(!result && policy.measurement) return TJS_S_OK;
         krkr::ExecutionFrame delegation(2);
         return body.AsObjectClosureNoAddRef().FuncCall(0, nullptr, nullptr, result, count, args, context);
-    }
-};
-class SystemProperty final : public tTJSNativeClassProperty, private SystemDelegate {
-public:
-    SystemProperty(Vm* vm, const tTJSVariant& body)
-        : tTJSNativeClassProperty(nullptr, nullptr), SystemDelegate(vm, body) {}
-    tjs_error PropGet(tjs_uint32 flag, const tjs_char* member, tjs_uint32* hint,
-        tTJSVariant* result, iTJSDispatch2* context) override {
-        if(member) return tTJSNativeClassProperty::PropGet(flag, member, hint, result, context);
-        if(!context) return TJS_E_NATIVECLASSCRASH;
-        if(!result) return TJS_E_FAIL;
-        if(shuttingDown) return TJS_E_INVALIDOBJECT;
-        krkr::ExecutionFrame delegation(2);
-        return body.AsObjectClosureNoAddRef().PropGet(0, nullptr, nullptr, result, context);
-    }
-    tjs_error PropSet(tjs_uint32 flag, const tjs_char* member, tjs_uint32* hint,
-        const tTJSVariant* input, iTJSDispatch2* context) override {
-        if(member) return tTJSNativeClassProperty::PropSet(flag, member, hint, input, context);
-        if(!context) return TJS_E_NATIVECLASSCRASH;
-        if(!input) return TJS_E_FAIL;
-        if(shuttingDown) return TJS_E_INVALIDOBJECT;
-        krkr::ExecutionFrame delegation(2);
-        return body.AsObjectClosureNoAddRef().PropSet(0, nullptr, nullptr, input, context);
     }
 };
 class SystemUuid final : public tTJSNativeClassMethod {
@@ -1717,16 +1655,25 @@ public:
 // the addresses and values of all active or suspended registers stay intact.
 class SystemCompact final : public tTJSNativeClassMethod {
     Vm* vm;
+    bool command;
     static tjs_error noOp(tTJSVariant*, tjs_int, tTJSVariant**, iTJSDispatch2*) { return TJS_S_OK; }
 public:
-    explicit SystemCompact(Vm* vm) : tTJSNativeClassMethod(noOp), vm(vm) {}
+    explicit SystemCompact(Vm* vm, bool command = false) : tTJSNativeClassMethod(noOp), vm(vm), command(command) {}
     tjs_error FuncCall(tjs_uint32 flag, const tjs_char* member, tjs_uint32* hint,
         tTJSVariant* result, tjs_int count, tTJSVariant** args, iTJSDispatch2* context) override {
         if(member) return tTJSNativeClassMethod::FuncCall(flag, member, hint, result, count, args, context);
         if(!context) return TJS_E_NATIVECLASSCRASH;
         if(shuttingDown) return TJS_E_INVALIDOBJECT;
         if(result) result->Clear();
-        const tjs_int level = count && args[0]->Type() != tvtVoid ? (tjs_int)*args[0] : 100;
+        if(command) {
+            if(count < 1) return TJS_E_BADPARAMCOUNT;
+            // System.system converts even a discarded argument. Web has
+            // no command interpreter. Keep the failure return and the
+            // original post-call maximum compaction without exporting text.
+            const ttstr target(*args[0]);
+            (void)target;
+        }
+        const tjs_int level = !command && count && args[0]->Type() != tvtVoid ? (tjs_int)*args[0] : 100;
         krkr::ExecutionFrame delegation(2);
         tTJSVariant value(level), failure;
         if(level >= 5) {
@@ -1744,6 +1691,7 @@ public:
         std::unique_ptr<Reply> reply(dispatch_host(vm, operation, TJS_strlen(operation), 2, input));
         if(!reply) TJS_eTJSError(u"System.doCompact returned no response");
         resolveReply(vm, *reply, nullptr);
+        if(command && result) *result = static_cast<tjs_int>(-1);
         return TJS_S_OK;
     }
 };
@@ -2054,6 +2002,7 @@ static void registerDebug(Vm* vm, HostClass* object) {
 #include "menu-item.inc"
 #include "draw-device.inc"
 #include "system-graphics.inc"
+#include "system-methods.inc"
 
 // Pad instances carry only their host identity. HostLifetime owns retirement;
 // neither this native slot nor the copied properties retain the TJS receiver.
@@ -2713,7 +2662,7 @@ API void krkr_value_set_class(Vm* vm, tTJSVariant* value, const tjs_char* prefix
     }
     const bool system = id == 0 && ttstr(prefix) == u"System" && ttstr(className) == u"System";
     const bool storages = id == 0 && ttstr(prefix) == u"Storages" && ttstr(className) == u"Storages";
-    krkr::NativeOwner<HostClass> object(new HostClass(className, system ? vm : nullptr, storages));
+    krkr::NativeOwner<HostClass> object(new HostClass(className, system, storages));
     const bool clipboard = id == 0 && ttstr(prefix) == u"Clipboard" && ttstr(className) == u"Clipboard";
     const bool debug = id == 0 && ttstr(prefix) == u"Debug" && ttstr(className) == u"Debug";
     if(debug) registerDebug(vm, object.get());
@@ -2722,6 +2671,10 @@ API void krkr_value_set_class(Vm* vm, tTJSVariant* value, const tjs_char* prefix
         object->RegisterNCM(u"asText", new ClipboardText(vm), u"Clipboard", nitProperty, TJS_STATICMEMBER);
     }
     if(system) {
+        for(const auto& method : systemMethodPolicies)
+            object->RegisterNCM(method.name, new SystemMethod(vm, method), u"System", nitMethod, TJS_STATICMEMBER);
+        object->RegisterNCM(u"getArgument", new StringLookupMethod(vm, u"System.getArgument"), u"System", nitMethod, TJS_STATICMEMBER);
+        object->RegisterNCM(u"createAppLock", new StringLookupMethod(vm, u"System.createAppLock"), u"System", nitMethod, TJS_STATICMEMBER);
         object->RegisterNCM(u"touchImages", new SystemTouchImages(vm), u"System", nitMethod, TJS_STATICMEMBER);
         const auto setting = [&](const tjs_char* name, const tjs_char* operation, SystemSettingType type) {
             object->RegisterNCM(name, new SystemHostSetting(vm, operation, type), u"System", nitProperty, TJS_STATICMEMBER);
@@ -2729,10 +2682,16 @@ API void krkr_value_set_class(Vm* vm, tTJSVariant* value, const tjs_char* prefix
         setting(u"processorNum", u"System.processorNum", SystemSettingType::ReadOnly);
         setting(u"drawThreadNum", u"System.drawThreadNum", SystemSettingType::Integer);
         setting(u"stayOnTop", u"System.stayOnTop", SystemSettingType::Boolean);
+        setting(u"eventDisabled", u"System.eventDisabled", SystemSettingType::Boolean);
+        setting(u"graphicCacheLimit", u"System.cacheLimit", SystemSettingType::Integer);
+        setting(u"exitOnWindowClose", u"System.exitOnWindowClose", SystemSettingType::Integer);
+        setting(u"exitOnNoWindowStartup", u"System.exitOnNoWindowStartup", SystemSettingType::Integer);
+        setting(u"title", u"System.title", SystemSettingType::String);
         object->RegisterNCM(u"readRegValue", new StringLookupMethod(vm, u"System.readRegValue"), u"System", nitMethod, TJS_STATICMEMBER);
         object->RegisterNCM(u"createUUID", new SystemUuid(vm), u"System", nitMethod, TJS_STATICMEMBER);
         object->RegisterNCM(u"shellExecute", new SystemShellExecute(vm), u"System", nitMethod, TJS_STATICMEMBER);
         object->RegisterNCM(u"doCompact", new SystemCompact(vm), u"System", nitMethod, TJS_STATICMEMBER);
+        object->RegisterNCM(u"system", new SystemCompact(vm, true), u"System", nitMethod, TJS_STATICMEMBER);
         object->RegisterNCM(u"__applicationEvent", new SystemApplicationEvent(vm), u"System", nitMethod, TJS_STATICMEMBER);
         object->RegisterNCM(u"__invokeExceptionHandler", new SystemInvokeExceptionHandler(), u"System", nitMethod, TJS_STATICMEMBER);
         object->RegisterNCM(u"assignMessage", new SystemAssignMessage(), u"System", nitMethod, TJS_STATICMEMBER);
@@ -2750,23 +2709,15 @@ API void krkr_value_set_class(Vm* vm, tTJSVariant* value, const tjs_char* prefix
     if(system || storages || clipboard || debug) *value = tTJSVariant(object.get());
     else *value = tTJSVariant(object.get(), object.get());
 }
-// Private assembly exports: only the fixed System delegates may be installed,
-// once each, and only from live script function/property handles. Validation
-// reads the concrete TJS context type; it must not execute script during reply
-// construction while the original host call is suspended.
-static HostClass* systemBindingTarget(Vm* vm, tTJSVariant* value, unsigned bit) {
-    if(shuttingDown || !vm || !value || value->Type() != tvtObject) return nullptr;
-    auto* object = dynamic_cast<HostClass*>(value->AsObjectNoAddRef());
-    return object && object->CanBindSystem(vm, bit) ? object : nullptr;
-}
-static const tTJSVariant* systemBindingBody(Vm* vm, unsigned handle, bool property) {
+// Font measurement and selection still retain a checked TJS function.
+static const tTJSVariant* fontBindingBody(Vm* vm, unsigned handle) {
     if(vm->released.count(handle)) return nullptr;
     const auto found = vm->handles.find(handle);
     if(found == vm->handles.end() || found->second.Type() != tvtObject) return nullptr;
     auto* body = dynamic_cast<tTJSInterCodeContext*>(found->second.AsObjectNoAddRef());
     if(!body || !body->IsLifetimeValid()) return nullptr;
     const auto type = body->GetContextType();
-    if(property ? type != ctProperty : type != ctFunction && type != ctExprFunction) return nullptr;
+    if(type != ctFunction && type != ctExprFunction) return nullptr;
     return &found->second;
 }
 // Version 2 keeps the original export for the six metrics and also binds
@@ -2777,7 +2728,7 @@ API int krkr_value_set_font_metric_method(Vm* vm, tTJSVariant* value,
     const FontMethodPolicy* policy = nullptr;
     for(const auto& entry : fontMethods) if(!TJS_strcmp(member, entry.name)) { policy = &entry; break; }
     if(!policy) return 0;
-    const auto* body = systemBindingBody(vm, handle, false);
+    const auto* body = fontBindingBody(vm, handle);
     if(!body) return 0;
     try {
         krkr::NativeOwner<FontMethod> method(new FontMethod(vm, *body, *policy));
@@ -2785,43 +2736,8 @@ API int krkr_value_set_font_metric_method(Vm* vm, tTJSVariant* value,
         return 1;
     } catch(...) { return 0; }
 }
-API int krkr_class_system_method(Vm* vm, tTJSVariant* value, const tjs_char* member, unsigned handle, int policy) {
-    if(!member) return 0;
-    for(unsigned index = 0; index < sizeof(systemMethodPolicies) / sizeof(systemMethodPolicies[0]); ++index) {
-        const auto& expected = systemMethodPolicies[index];
-        if(TJS_strcmp(member, expected.name) || policy != expected.policy) continue;
-        const unsigned bit = 1u << index;
-        auto* object = systemBindingTarget(vm, value, bit);
-        if(!object) return 0;
-        const auto* body = systemBindingBody(vm, handle, false);
-        if(!body) return 0;
-        try {
-            object->RegisterNCM(member, new SystemMethod(vm, *body, policy), u"System", nitMethod, TJS_STATICMEMBER);
-            object->BoundSystem(bit);
-            return 1;
-        } catch(...) { return 0; }
-    }
-    return 0;
-}
-API int krkr_class_system_property(Vm* vm, tTJSVariant* value, const tjs_char* member, unsigned handle) {
-    if(!member) return 0;
-    for(unsigned index = 0; index < sizeof(systemPropertyNames) / sizeof(systemPropertyNames[0]); ++index) {
-        if(TJS_strcmp(member, systemPropertyNames[index])) continue;
-        const unsigned bit = 1u << (16 + index);
-        auto* object = systemBindingTarget(vm, value, bit);
-        if(!object) return 0;
-        const auto* body = systemBindingBody(vm, handle, true);
-        if(!body) return 0;
-        try {
-            object->RegisterNCM(member, new SystemProperty(vm, *body), u"System", nitProperty, TJS_STATICMEMBER);
-            object->BoundSystem(bit);
-            return 1;
-        } catch(...) { return 0; }
-    }
-    return 0;
-}
 API unsigned krkr_tjs_version() { return TJSVersionHex; }
-API unsigned krkr_native_system_version() { return 8; }
+API unsigned krkr_native_system_version() { return 9; }
 API unsigned krkr_native_pad_version() { return 1; }
 API unsigned krkr_native_events_version() { return 1; }
 API unsigned krkr_native_sound_buffers_version() { return 1; }

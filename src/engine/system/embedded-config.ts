@@ -6,6 +6,7 @@ const firstOffset = 512 * 1024, lastOffset = 5 * 1024 * 1024, blockSize = 64 * 1
 const marker = Uint8Array.of(88, 79, 80, 84, 95, 69, 77, 66, 69, 68, 95, 65, 82, 69, 65, 95)
 
 export interface EmbeddedConfigReader {
+  repeats?: Map<string, string[]>
   /** The same platform ANSI decoding policy as external .cf files. */
   decode(bytes: Uint8Array): Promise<string>
   checkpoint?(): void | Promise<void>
@@ -53,7 +54,7 @@ export async function launcherAllowsMessageMap(resource: Resource, { checkpoint,
  * Old whole-file-only embeddings above five MiB skip this optional layer. */
 export async function readEmbeddedConfig(
   resource: Resource,
-  { decode, checkpoint, warn }: EmbeddedConfigReader,
+  { decode, checkpoint, warn, repeats }: EmbeddedConfigReader,
 ): Promise<Map<string, string>> {
   resourceReadBounds(resource.size, 0, 0)
   await checkpoint?.()
@@ -94,7 +95,7 @@ export async function readEmbeddedConfig(
         await checkpoint?.()
         const decoded = await decode(text)
         await checkpoint?.()
-        return parseEngineConfig(decoded)
+        return parseEngineConfig(decoded, repeats)
       }
       at += bytes.length
     }

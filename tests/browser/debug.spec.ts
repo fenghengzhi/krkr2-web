@@ -1,7 +1,7 @@
 import { test, expect, type Page } from '@playwright/test'
 import { readFile } from 'node:fs/promises'
 import { evaluate } from '../helpers/browser-expression.ts'
-import { nativeDebugCases, nativeDebugSource } from '../helpers/native-debug.ts'
+import { nativeDebugCases, webNativeDebugSource as nativeDebugSource } from '../helpers/native-debug.ts'
 async function backup(page: Page) {
   const [download] = await Promise.all([
     page.waitForEvent('download'),

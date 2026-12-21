@@ -56,6 +56,37 @@ test('configuration reads only matching loose paths, decodes Windows Japanese an
   assert.equal(result?.dataDirectory, 'Game/savedata/')
 })
 
+test('qualified launch options see duplicates across host, profile, default and embedded configuration', async () => {
+  const at = 512 * 1024, image = Buffer.alloc(at + 1044)
+  image.write('XOPT_EMBED_AREA_', at, 'ascii')
+  image.writeUInt32LE(1024, at + 16)
+  image.write('route=opening=embedded\r\nroute=extra=embedded\r\nroute=hidden=embedded\r\n', at + 20, 'ascii')
+  const files = [
+    file('Game/Story.exe', image),
+    ascii('Game/Story.cf', 'route=opening=default\r\nroute=bonus=default\r\nroute=extra=default'),
+    ascii('Game/savedata/Story.cfu', 'route=continue=user\r\nroute=bonus=user\r\nroute=bonus=alternate'),
+  ]
+  const result = await readProjectConfig(project, files, new Map([['-route', 'continue=host']]), reader)
+  assert(result)
+  const { commandLine, arguments: settings } = result
+  assert.equal(settings.get('-route'), 'continue=host')
+  assert.equal(commandLine.get('-route=continue'), 'host')
+  assert.equal(commandLine.get('-route=continue=user'), 'yes')
+  assert.equal(commandLine.get('-route=opening'), 'default')
+  assert.equal(commandLine.get('-route=bonus'), 'user')
+  assert.equal(commandLine.get('-route=bonus=alternate'), 'yes')
+  assert.equal(commandLine.get('-route=bonus=default'), 'yes')
+  assert.equal(commandLine.get('-route=extra'), 'default')
+  assert.equal(commandLine.get('-route=hidden'), 'embedded')
+  commandLine.set('-route=extra', 'custom')
+  assert.equal(commandLine.get('-route=extra=embedded'), 'yes')
+  assert.equal(commandLine.get('-route=extra=default'), undefined)
+  assert.equal(settings.get('-route'), 'continue=host')
+  commandLine.set('-route=new', 'chapter')
+  assert.equal(settings.get('-route'), 'new=chapter')
+  assert.equal(commandLine.get('-route=continue'), 'host')
+})
+
 test('optional configuration read errors are reported, cancellation and ambiguous paths stop startup', async () => {
   const errors: string[] = [], files = [file('Game/Story.exe'), { ...file('Game/Story.cf'), read: async () => { throw new Error('read failed') } }]
   const result = await readProjectConfig(project, files, new Map(), { ...reader, warn: (error) => errors.push(error) })

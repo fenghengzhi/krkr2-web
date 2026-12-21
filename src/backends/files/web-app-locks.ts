@@ -16,7 +16,9 @@ export class WebAppLocks implements AppLocks {
     if (!this.locks)
       return Promise.reject(new Error('Web Locks requires a supported secure browser context'))
     const previous = this.entries.get(key)
-    if (previous) return previous.acquired
+    // An existing named mutex fails even for the same owner. Concurrent
+    // requests must not both see the one successful acquisition.
+    if (previous) return previous.acquired.then(() => false)
     let release!: () => void
     const lifetime = new Promise<void>((resolve) => {
       release = resolve
@@ -30,12 +32,14 @@ export class WebAppLocks implements AppLocks {
     const name = `krkr2-web:app:${JSON.stringify([this.gameId, key])}`
     const done = this.locks
       .request(name, { ifAvailable: true }, async (lock) => {
+        // A miss must be retryable as soon as its caller sees false.
+        if (!lock) this.entries.delete(key)
         resolve(!!lock && !this.closed)
         if (lock && !this.closed) await lifetime
       })
       .catch(reject)
       .then(() => {
-        this.entries.delete(key)
+        if (this.entries.get(key)?.acquired === acquired) this.entries.delete(key)
       })
     this.entries.set(key, { acquired, release, done })
     return acquired

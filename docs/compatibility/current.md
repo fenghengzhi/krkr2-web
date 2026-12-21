@@ -1,5 +1,7 @@
 # 当前实现范围
 
+第 334 批由原生 System 处理参数、退出属性和输入对话框。应用锁按同源同游戏隔离。System.system 在浏览器中返回 -1 并整理缓存，不执行系统命令。待托管验证。[334 兼容范围](../decisions/334-launch-options-and-application-locks.md)
+
 第 333 批增加 System.stayOnTop，作用范围限于同一页面。补充全屏下模态窗口的隐藏与恢复、不可聚焦窗口的显示切换和键盘归属。待托管验证。[333 窗口行为](../decisions/333-application-stacking-and-fullscreen-bookmarks.md)
 
 第 332 批让 System.touchImages 按下标读取名称，支持预加载完成时的日志回调。增加 System.processorNum 和 System.drawThreadNum，当前并行路径覆盖大面积 Layer.colorRect，缺少嵌套 Worker 时回退到单线程。待托管验证。[332 兼容范围](../decisions/332-indexed-preload-and-parallel-color.md)

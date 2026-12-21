@@ -12,7 +12,6 @@ export class MemoryAppLocks implements AppLocks {
   async acquire(key: string): Promise<boolean> {
     if (this.closed) throw new Error('Application locks are closed')
     const name = JSON.stringify([this.scope, key])
-    if (this.keys.has(name)) return true
     if (held.has(name)) return false
     held.add(name)
     this.keys.add(name)

@@ -84,6 +84,7 @@ import { systemClassValue, systemReadonlyProperties } from './tvp/system-class.t
 import { DrawingThreads, type DrawingWorkers } from './graphics/drawing-threads.ts'
 import { SystemEnvironment } from './system/environment.ts'
 import { readProjectConfig } from './system/project-config.ts'
+import { ProgramArguments } from './system/program-arguments.ts'
 import { graphicCacheSystemLimit } from './system/graphic-cache-option.ts'
 import {
   systemDisplayProperties,
@@ -525,7 +526,8 @@ export class EngineSession {
   private frameWorkVersion = 1
   private attemptedFrameVersion = 0
   private eventYieldAt = 0
-  private readonly systemArguments: Map<string, string>
+  private commandLine: ProgramArguments
+  private get systemArguments() { return this.commandLine.options }
   private jpegPrecision: ImageJpegPrecision = 'normal'
   private events?: ScriptEvents
   private sounds?: SoundService
@@ -615,13 +617,15 @@ export class EngineSession {
     // Reject invalid configuration before clocks or subscribed host resources
     // are consulted. A failed constructor has no disposal owner yet.
     this.systemColors = new SystemColors(deps.systemColors)
-    this.systemArguments = new Map(deps.arguments)
+    // Validate host-supplied paths before C-string option lookup can
+    // truncate them. The selected save directory is fixed at startup.
     this.systemEnvironment = new SystemEnvironment(
-      this.systemArguments,
+      deps.arguments,
       deps.fillRandomBytes,
       deps.systemDisplay,
       this.project,
     )
+    this.commandLine = new ProgramArguments(deps.arguments)
     let archiveYieldAt = deps.now() + 8, archiveSteps = 0
     this.storageCheckpoint = async () => {
       await this.control.wait(); this.control.check()
@@ -828,7 +832,7 @@ export class EngineSession {
           warn: (message) => this.log(message),
         })
         if (startup) {
-          for (const [name, value] of startup.arguments) this.systemArguments.set(name, value)
+          this.commandLine = startup.commandLine
           this.systemEnvironment.selectExecutable(startup.executable, startup.dataDirectory)
           this.messageMap = startup.messageMap
         }
@@ -5145,7 +5149,7 @@ export class EngineSession {
     }
     if (operation === 'System.getArgument') {
       if (typeof args[0] !== 'string') throw new Error('System.getArgument requires an option name')
-      return { kind: 'value', value: this.systemArguments.get(args[0]) }
+      return { kind: 'value', value: this.commandLine.get(args[0]) }
     }
     if (operation === 'System.applicationCompact') {
       // A deactivation can be admitted while this event round is suspended.
@@ -5260,10 +5264,12 @@ export class EngineSession {
         else this.systemEvents!.remove(args[0])
         break
       case 'System.setArgument': {
-        const name = text(0), setting = text(1), old = this.systemArguments.get(name)
-        this.systemArguments.set(name, setting)
+        const { key, previous, current } = this.commandLine.set(text(0), text(1))
         // Resample the last completed images without invoking game onPaint.
-        if (name === '-smoothzoom' && (setting === 'no') !== (old === 'no')) this.dirty = true
+        if (key === '-smoothzoom' && (current === 'no') !== (previous === 'no')) this.dirty = true
+        // Native TJS converts the effective setting, including a qualified
+        // write, before updating the already running gamepad repeat clock.
+        if (this.windowInputOptions && (key === '-paddelay' || key === '-padinterval')) value = current
         break
       }
       case 'System.tick':
@@ -5334,7 +5340,7 @@ export class EngineSession {
         break
       }
       case 'System.createAppLock':
-        value = BigInt(await this.appLocks.acquire(text(0)))
+        value = BigInt(await this.appLocks.acquire(text(0).split('\0', 1)[0]!))
         break
       case 'System.exit':
         this.requestExit()

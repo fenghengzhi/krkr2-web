@@ -413,24 +413,17 @@ export class TjsWasmRuntime implements ScriptRuntime {
           throw new Error('Invalid PhaseVocoder class factory')
         this.requirePhaseVocoder()
       }
-      if (value.type === 'class' && (value.systemMethods || value.systemProperties)) {
-        if (
-          value.namespace !== 'System' ||
-          value.id !== 0 ||
-          value.className !== 'System' ||
-          (value.systemMethods?.length ?? 0) > 13 ||
-          (value.systemProperties?.length ?? 0) > 5
-        )
-          throw new Error('Invalid System class delegates')
-        if (
-          typeof this.module._krkr_class_system_method !== 'function' ||
-          typeof this.module._krkr_class_system_property !== 'function' ||
-          typeof this.module._krkr_native_system_version !== 'function' ||
-          this.call('krkr_native_system_version') !== 8 ||
-          typeof this.module._krkr_tjs_version !== 'function'
-        )
+      if (value.type === 'class' && value.namespace === 'System') {
+        if (value.id !== 0 || value.className !== 'System' || value.systemMethods || value.systemProperties ||
+            value.properties.some(p => p.writable || !p.static || p.boolean))
+          throw new Error('Invalid System class factory')
+        if (typeof this.module._krkr_native_system_version !== 'function' ||
+            this.call('krkr_native_system_version') !== 9 ||
+            typeof this.module._krkr_tjs_version !== 'function')
           throw new Error('TJS WASM is missing native System support')
       }
+      if (value.type === 'class' && (value.systemMethods || value.systemProperties))
+        throw new Error('Native classes do not accept System delegates')
       const namespace = this.textPointer(value.namespace),
         name = this.textPointer(value.className)
       try {
@@ -466,49 +459,6 @@ export class TjsWasmRuntime implements ScriptRuntime {
               this.cleanup('free', key)
             }
           }
-        if (value.type === 'class') {
-          for (const method of value.systemMethods ?? []) {
-            if (!method.name || method.name.includes('\0') || !Number.isInteger(method.policy))
-              throw new Error('Invalid System method delegate')
-            this.assertObject(method.callback)
-            const key = this.textPointer(method.name)
-            try {
-              if (
-                !this.call(
-                  'krkr_class_system_method',
-                  this.vm,
-                  pointer,
-                  key,
-                  method.callback.id,
-                  method.policy,
-                )
-              )
-                throw new Error(`Cannot bind System.${method.name}`)
-            } finally {
-              this.cleanup('free', key)
-            }
-          }
-          for (const property of value.systemProperties ?? []) {
-            if (!property.name || property.name.includes('\0'))
-              throw new Error('Invalid System property delegate')
-            this.assertObject(property.callback)
-            const key = this.textPointer(property.name)
-            try {
-              if (
-                !this.call(
-                  'krkr_class_system_property',
-                  this.vm,
-                  pointer,
-                  key,
-                  property.callback.id,
-                )
-              )
-                throw new Error(`Cannot bind System.${property.name}`)
-            } finally {
-              this.cleanup('free', key)
-            }
-          }
-        }
       } finally {
         this.cleanup('free', namespace)
         this.cleanup('free', name)

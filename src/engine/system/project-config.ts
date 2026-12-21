@@ -2,6 +2,7 @@ import { MAX_RESOURCE_BYTES, type Resource } from '../ports/storage.ts'
 import { projectExecutableResource, type GameProject } from '../storage/project.ts'
 import { chopStorageExt, extractStorageName, extractStoragePath } from '../storage/public-path.ts'
 import { parseEngineConfig } from './config-file.ts'
+import { ProgramArguments } from './program-arguments.ts'
 import { launcherAllowsMessageMap, readEmbeddedConfig } from './embedded-config.ts'
 import { normalizeSystemDataPath } from './environment.ts'
 
@@ -32,7 +33,7 @@ export async function readProjectConfig(
     if (!exact && matches.length > 1) throw new Error('Ambiguous engine configuration: ' + name)
     return exact ?? matches[0]
   }
-  const options = async (name: string) => {
+  const options = async (name: string, repeats: Map<string, string[]>) => {
     await check()
     const file = saved(name) ?? loose(name)
     if (!file) return new Map<string, string>()
@@ -49,17 +50,23 @@ export async function readProjectConfig(
       return new Map<string, string>()
     }
     await check()
-    return parseEngineConfig(text)
+    return parseEngineConfig(text, repeats)
   }
-  const embedded = await readEmbeddedConfig(launcher, { decode, checkpoint: check, warn })
-  const stem = chopStorageExt(executable), defaults = await options(stem + '.cf')
+  const embeddedRows = new Map<string, string[]>(), defaultRows = new Map<string, string[]>(),
+    userRows = new Map<string, string[]>()
+  const embedded = await readEmbeddedConfig(launcher, { decode, checkpoint: check, warn, repeats: embeddedRows })
+  const stem = chopStorageExt(executable), defaults = await options(stem + '.cf', defaultRows)
   const dataDirectory = normalizeSystemDataPath(host.get('-datapath') ?? defaults.get('-datapath') ?? embedded.get('-datapath'),
     extractStoragePath(executable))
-  const user = await options(dataDirectory + extractStorageName(stem) + '.cfu')
+  const user = await options(dataDirectory + extractStorageName(stem) + '.cfu', userRows)
+  const commandLine = new ProgramArguments(host)
+  commandLine.append(user, userRows)
+  commandLine.append(defaults, defaultRows)
+  commandLine.append(embedded, embeddedRows)
   // Do not resolve the pre-start script through saves, archive aliases,
   // project-relative search or AutoPaths. Only the installed sibling counts.
   const mapName = extractStoragePath(executable) + 'msgmap.tjs', candidates = installed(mapName)
   const messageMap = candidates.length && await launcherAllowsMessageMap(launcher, { checkpoint: check, warn })
     ? loose(mapName, candidates) : undefined
-  return { executable, dataDirectory, arguments: new Map([...embedded, ...defaults, ...user, ...host]), messageMap }
+  return { executable, dataDirectory, arguments: commandLine.options, commandLine, messageMap }
 }
