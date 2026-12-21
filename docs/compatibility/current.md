@@ -1,5 +1,7 @@
 # 当前实现范围
 
+第 347 批在有实际分片样本的 MP4 中处理单条正常速率、起点非负、时长为零的编辑记录。按轨道刻度计算播放范围，保留编码媒体长度。待托管验证。[347 处理范围](../decisions/347-fragment-edits-and-paused-first-picture.md)
+
 第 346 批为未封盘 CD-R 增加最后区段第 512 扇区的入口。带虚拟分区的镜像可再向前查找至多 8 MiB 的连续零尾部，文件分配不得超出已识别的记录末端。待托管验证。[346 支持范围](../decisions/346-open-cdr-anchors-and-padded-recordings.md)
 
 第 345 批让预加载与图层共用解码过程，预加载只返回位图字节数。暂停时暂缓最后一张图读取失败的通知。清单按下标读到第一个空项为止，最多接受 4096 个名称。待托管验证。[345 图像缓存和原版对照](../decisions/345-indexed-chapter-preload-and-paused-audio.md)

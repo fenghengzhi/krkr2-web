@@ -2,6 +2,8 @@
 
 本项目的测试和可执行验证探测统一在 GitHub 托管 runner 上运行。本地只进行开发与代码检查，不运行 Node 测试、Playwright、专项探测或 `npm run check`，也不使用本机 self-hosted runner。
 
+第 347 批增加带编辑记录的 FFmpeg 对照、音视频逐包比对和 XP3 分片影片的片尾读档，记录早于元数据事件的首帧回调。待托管验证。[347 影片与历史结果](decisions/347-fragment-edits-and-paused-first-picture.md)
+
 第 346 批增加第 512 扇区锚点的制盘对照和补零 CD-R 启动、重开验证，记录浏览器安装尝试。待托管验证。[346 制盘与回归记录](decisions/346-open-cdr-anchors-and-padded-recordings.md)
 
 第 345 批用原版控制台文件核对动态图片清单，增加 XP3 选章及重开、暂停期间读取失败和配乐重置后恢复的验证。待托管验证。[345 用例与历史结果](decisions/345-indexed-chapter-preload-and-paused-audio.md)

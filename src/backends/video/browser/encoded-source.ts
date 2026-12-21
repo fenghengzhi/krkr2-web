@@ -207,15 +207,17 @@ export class VideoEncodedResources {
   async select(source: VideoEncodedSource, index: number, timeline: VideoTimeline,
     mime: string, valid: () => void, preferOriginal = false): Promise<VideoEncodedVariant> {
     valid()
-    // Keep the original track identity checks for a single A/V pair. Only
-    // correct addresses, without enabling tracks or filling durations.
+    // With no alternative streams, keep the authored enable flags and
+    // alternate groups. Address-only repairs still leave durations alone.
     const retained = source.retain(), video = timeline.selectedVideoStream ?? 0,
-      rebase = timeline.inheritedFragmentOffsets === true && timeline.videoStreams === 1 && timeline.audioStreams === 1,
+      single = timeline.videoStreams === 1 && timeline.audioStreams <= 1 &&
+        !!(timeline.inheritedFragmentOffsets || timeline.openEndedFragmentEdit),
+      addressOnly = single && timeline.inheritedFragmentOffsets === true && !timeline.openEndedFragmentEdit,
       selection = { video, ...(timeline.audioStreams ? { audio: index } : {}) }
     let temporary = 0
     const reserveMetadata = (bytes: number) => { this.charge(bytes); temporary += bytes }
     const options = { checkpoint: valid, yieldControl: () => new Promise<void>((resolve) => setTimeout(resolve, 0)), reserveMetadata,
-      completeFragmentDurations: !rebase, preserveTrackHeaders: rebase }
+      completeFragmentDurations: !addressOnly, preserveTrackHeaders: single }
     try {
       const blob = retained.blob
       if (!blob) reserveMetadata(retained.size)

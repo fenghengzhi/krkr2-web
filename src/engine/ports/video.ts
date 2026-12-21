@@ -30,7 +30,7 @@ export interface VideoTrackTimeline {
   times: number[]
   duration: number
   frameDuration: number
-  /** Unedited fragment starts with a delayed sync picture, in milliseconds. */
+  /** Fragment starts with a delayed sync picture on the presentation clock, in milliseconds. */
   fragmentStarts?: { decodeTime: number; presentationTime: number }[]
 }
 export interface VideoTimeline {
@@ -43,6 +43,8 @@ export interface VideoTimeline {
   videoStreams: number
   /** A single A/V pair can still use implicit cross-track data addresses. */
   inheritedFragmentOffsets?: true
+  /** A finite fragmented file can use a zero-length edit to specify its media origin. */
+  openEndedFragmentEdit?: true
   /** Optional only for legacy embedding-provided single-track timelines. */
   videoTracks?: VideoTrackTimeline[]
   /** Top-level timing fields always describe this active track. */

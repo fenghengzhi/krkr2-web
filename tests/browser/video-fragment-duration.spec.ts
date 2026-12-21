@@ -4,6 +4,7 @@ import { gzipSync } from 'node:zlib'
 import { createHash } from 'node:crypto'
 import { test, expect, observeVideoFrames } from '../helpers/video-presentation-browser.ts'
 import { pointerPixel } from '../helpers/pointer-pixel.ts'
+import { xp3Fixture } from '../helpers/xp3-fixtures.ts'
 import { evaluate } from '../helpers/browser-expression.ts'
 import { installVideoAudioProbe, observeVideoAudio, observeVideoMedia } from '../helpers/video-audio-probe.ts'
 import { installHandoffReadbacks } from '../helpers/video-handoff-capture.ts'
@@ -50,13 +51,31 @@ fragmentPlay.onClick=function(){global.fragmentAction(0);};fragmentLanguage.onCl
 Debug.message("fragment-menu-ready:__CONTAINER__");
 `
 
-for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
-  test(`${backend}/${binary ? 'bytecode' : 'source'}: finite fragmented cutscenes seek past the initial fragment and switch audible languages from real buttons`, async ({ page }, info) => {
+const bookmark = String.raw`
+function saveCutscene(){
+ var m=global.fragmentMovie;
+ var b=%[audio:m.enabledAudioStream,clock:m.position,frame:m.frame,frames:m.numberOfFrame];
+ b.saveStruct(System.dataPath+"scene.kdt","b");
+ return [b.audio,b.clock,b.frame,b.frames].join("|");
+}
+function loadCutscene(){
+ var b=Scripts.evalStorage(System.dataPath+"scene.kdt"),m=global.fragmentMovie;
+ m.selectAudioStream(b.audio);m.position=b.clock;
+ if(m.numberOfFrame!==b.frames || m.frame!==b.frame)throw new Exception("Chapter clock changed");
+ return [m.enabledAudioStream,m.position,m.frame,m.numberOfFrame].join("|");
+}
+`
+
+for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true]) for (const offsetEdit of [false, true])
+  test(`${backend}/${binary ? 'bytecode' : 'source'}${offsetEdit ? '/offset edit' : ''}: finite fragmented cutscenes seek past the initial fragment and switch audible languages from real buttons`, async ({ page }, info) => {
     test.setTimeout(120000)
     const failures: unknown[] = [], errors: string[] = [], readings: unknown[] = []
     page.on('pageerror', (error) => errors.push(error.message))
     await installVideoSeekRegistrations(page)
-    await installVideoAudioProbe(page); await installHandoffReadbacks(page); await observeVideoFrames(page)
+    // The first (and only) submission at a paused opening can arrive
+    // before loadedmetadata. Observe the host's real request from the start.
+    await installVideoAudioProbe(page); await installHandoffReadbacks(page)
+    await observeVideoFrames(page, { passive: true })
     await page.goto(`/?backend=${backend}`)
     test.skip(backend === 'jspi' && !await page.evaluate(() => 'Suspending' in WebAssembly), 'JSPI unavailable')
     const canvas = page.locator('.game-window').filter({ has: page.locator('.game-window-title', { hasText: /^Cutscene language$/ }) }).locator('canvas[data-window-id]'),
@@ -79,15 +98,21 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
         expect(value.graphs).toHaveLength(0); expect(value.liveUrls).toBe(0); expect(value.createdUrls).toBe(value.revokedUrls)
       }
     try {
-      for (const container of ['fragmented', 'interleaved']) {
+      const expectedDuration = offsetEdit ? 6 : 37 / 6, firstPts = offsetEdit ? 0 : 1 / 6
+      for (const container of offsetEdit ? ['fragment-open-edit'] : ['fragmented', 'interleaved']) {
         const startEvent = (await observeVideoSeekRegistrations(page)).events.length
-        await page.locator('#files').setInputFiles([
+        const movie = readFileSync(`out/verification/video-tracks/${container}.mp4`)
+        const files = [
           { name: 'startup.tjs', mimeType: 'text/plain', buffer: Buffer.from(binary
             ? 'Scripts.compileStorage("language.tjs","savedata/language.cjs",false,true,false);Scripts.execStorage("savedata/language.cjs");'
             : 'Scripts.execStorage("language.tjs");') },
-          { name: 'language.tjs', mimeType: 'text/plain', buffer: Buffer.from(source.replaceAll('__CONTAINER__', container)) },
-          { name: 'cutscene.mp4', mimeType: 'video/mp4', buffer: readFileSync(`out/verification/video-tracks/${container}.mp4`) },
-        ])
+          { name: 'language.tjs', mimeType: 'text/plain', buffer: Buffer.from((offsetEdit
+            ? source.replace('open("cutscene.mp4")', 'open("movies.xp3>cutscene.mp4")') + bookmark
+            : source).replaceAll('__CONTAINER__', container)) },
+          offsetEdit ? { name: 'movies.xp3', mimeType: 'application/octet-stream', buffer: xp3Fixture({ 'cutscene.mp4': movie }).bytes }
+            : { name: 'cutscene.mp4', mimeType: 'video/mp4', buffer: movie },
+        ]
+        await page.locator('#files').setInputFiles(files)
         await expect(page.getByText(`fragment-menu-ready:${container}`, { exact: true })).toBeVisible()
         await expect(page.locator('#evaluate')).toBeEnabled()
         await enableGameSound(page)
@@ -104,15 +129,17 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
           expect(video.error).toBeUndefined(); expect(video.after).toEqual(video.before)
           expect(video.before.paused).toBe(true); expect(video.before.seeking).toBe(false)
           expect(Math.abs(video.before.position - expectedSeconds)).toBeLessThanOrEqual(.000001)
-          expect(Math.abs(video.before.duration - 37 / 6)).toBeLessThanOrEqual(.001001)
+          expect(Math.abs(video.before.duration - expectedDuration)).toBeLessThanOrEqual(.001001)
           expect(Number(video.before.presentedFrames)).toBeGreaterThan(0)
           const image = video.capture!
           if (expectedSeconds === 2 || expectedSeconds === 2.5) {
             // Each six-frame fragment begins with a sync picture delayed by
             // two 12 fps ticks. Independently observe the decoder callback
             // and require the entire raster of the picture it submitted.
-            const pts = Number(video.before.presentedTime), sync = Math.abs(pts - (expectedSeconds + 1 / 6)) <= .000001
-            if (!sync) expect(Math.abs(pts - expectedSeconds)).toBeLessThanOrEqual(.000001)
+            const pts = Number(video.before.presentedTime)
+            const sync = Math.abs(pts - (expectedSeconds + firstPts)) <= .000001
+            if (offsetEdit) expect(sync).toBe(true)
+            else if (!sync) expect(Math.abs(pts - expectedSeconds)).toBeLessThanOrEqual(.000001)
             expectColorSpan(image.reads.cpu, expectedSeconds === 2
               ? (sync ? 'green' : 'red') : (sync ? 'blue' : 'green'))
           }
@@ -139,31 +166,33 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
         }
         const origin = await page.locator('video[data-video-id]').evaluate((node) => {
           const video = node as HTMLVideoElement
-          return { clock: video.currentTime, duration: video.duration, first: Number(video.dataset.presentedTime),
+          return { source: video.currentSrc || video.src, clock: video.currentTime, duration: video.duration, first: Number(video.dataset.presentedTime),
             frames: Number(video.dataset.presentedFrames),
             seekable: Array.from({ length: video.seekable.length }, (_, at) =>
               [video.seekable.start(at), video.seekable.end(at)]) }
         }), firstClock = origin.seekable[0]?.[0]
         readings.push({ container, phase: 'initial-addressable-clock', ...origin })
-        expect(Math.abs(origin.duration - 37 / 6)).toBeLessThanOrEqual(.001001)
+        expect(Math.abs(origin.duration - expectedDuration)).toBeLessThanOrEqual(.001001)
         await evaluate(page, 'fragmentMovie.totalTime', String(Math.trunc(origin.duration * 1000)))
         expect(firstClock).toBeDefined()
         expect(firstClock!).toBeGreaterThanOrEqual(0)
-        // Authored streams have a two-frame initial offset at 12 fps. Engines
-        // may expose the empty edit at zero or start their seekable range at
-        // its end. Both must submit the actual first PTS, without moving A/V.
-        expect(firstClock!).toBeLessThanOrEqual(1 / 6 + .000001)
-        expect(Math.abs(origin.first - 1 / 6)).toBeLessThanOrEqual(.000001)
+        // The offset-only edit removes two frames of preroll. Without it,
+        // engines can expose the gap at zero or start seekable at its end.
+        // In either case check the actual submitted PTS.
+        expect(firstClock!).toBeLessThanOrEqual(firstPts + .000001)
+        expect(Math.abs(origin.first - firstPts)).toBeLessThanOrEqual(.000001)
         expect(origin.frames).toBeGreaterThan(0)
+        const observed = await observeVideoSeekRegistrations(page), opened = observed.events.slice(startEvent)
+        expect(observed.dropped).toBe(0)
+        expect(opened.some(event => event.event === 'frame' && event.source === origin.source &&
+          event.presentedFrames === origin.frames && event.mediaTime === origin.first)).toBe(true)
         // Firefox can already have the first real image at zero without
         // ever receiving a seek. Opening keeps that clock (required for a
         // paused language switch). The explicit frame/time setters below
         // must still move to and report the actual seekable start.
-        const preroll = origin.clock === 0 && firstClock! > 0
+        const preroll = !offsetEdit && origin.clock === 0 && firstClock! > 0
         if (preroll) {
           expect(Math.abs(firstClock! - 1 / 6)).toBeLessThanOrEqual(.000001)
-          const observed = await observeVideoSeekRegistrations(page), opened = observed.events.slice(startEvent)
-          expect(observed.dropped).toBe(0)
           expect(opened.filter(event => event.event === 'seek')).toEqual([])
           expect(opened.some(event => event.event === 'frame' && event.currentTime === 0 &&
             event.mediaTime !== undefined && Math.abs(event.mediaTime - 1 / 6) <= .000001)).toBe(true)
@@ -214,13 +243,28 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
         expect(await capture('paused-language-one-again')).toEqual(before)
         await evaluate(page, 'fragmentMovie.position+"|"+fragmentMovie.__videoStatus+"|"+fragmentMovie.frame', '2000|pause|24')
         await info.attach(`${container}-game`, { body: await canvas.screenshot(), contentType: 'image/png' })
-        // The final half-second is blue, beyond the last red and green
-        // spans. Its two-frame lead puts this picture after six seconds.
-        await evaluate(page, `(function(){fragmentMovie.position=6025;
+        // The final blue span moves back by two frames for the offset edit.
+        const closing = offsetEdit ? 5850 : 6025
+        await evaluate(page, `(function(){fragmentMovie.position=${closing};
           return [fragmentMovie.position,fragmentMovie.__videoStatus,fragmentMovie.enabledAudioStream,
             fragmentMovie.numberOfFrame,fragmentMovie.totalTime].join("|");})()`,
-          '6025|pause|1|74|' + Math.trunc(origin.duration * 1000))
-        expectColorSpan(await capture('closing-blue', 6.025), 'blue')
+          [closing, 'pause', 1, offsetEdit ? 72 : 74, Math.trunc(origin.duration * 1000)].join('|'))
+        const endImage = await capture('closing-blue', closing / 1000)
+        expectColorSpan(endImage, 'blue')
+        if (offsetEdit) {
+          await evaluate(page, 'saveCutscene()', '1|5850|70|72')
+          await expect(page.locator('#logs .error')).toHaveCount(0)
+          await info.attach('offset-edit-before-reload', { contentType: 'application/json',
+            body: JSON.stringify({ registrations: await observeVideoSeekRegistrations(page),
+              media: await observeVideoMedia(page), logs: await page.locator('#logs').innerText() }) })
+          await stop()
+          await page.reload()
+          await page.locator('#files').setInputFiles(files)
+          await expect(page.getByText(`fragment-menu-ready:${container}`, { exact: true })).toBeVisible()
+          await enableGameSound(page)
+          await evaluate(page, 'loadCutscene()', '1|5850|70|72')
+          expect(await capture('closing-blue-restored', closing / 1000)).toEqual(endImage)
+        }
         await expect(page.locator('#logs .error')).toHaveCount(0)
         await stop()
       }

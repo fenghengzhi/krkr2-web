@@ -1,6 +1,6 @@
 import type { VideoTimeline, VideoTrackTimeline } from '../../engine/ports/video.ts'
 import { readAvcFrameDuration } from './avc-timing.ts'
-import { Mp4Data, mp4Tag, mp4TimelineStarts, readMp4Blob, cooperateMp4,
+import { Mp4Data, mp4Tag, mp4TimelineStarts, readMp4Blob, cooperateMp4, openFragmentEditStart,
   type Mp4BlobSource, type Mp4MetadataOptions, type Mp4Metadata } from './mp4-source.ts'
 export type { Mp4BlobSource, Mp4MetadataOptions } from './mp4-source.ts'
 export interface Mp4TrackDescriptions { handler: string; entries: string[] }
@@ -13,7 +13,8 @@ export interface VideoTimelineOptions extends Mp4MetadataOptions {
 }
 const MAX_SAMPLES = 1000000
 export function needsMp4Preparation(timeline: VideoTimeline): boolean {
-  return timeline.videoStreams > 1 || timeline.audioStreams > 1 || timeline.inheritedFragmentOffsets === true
+  return timeline.videoStreams > 1 || timeline.audioStreams > 1 || timeline.inheritedFragmentOffsets === true ||
+    timeline.openEndedFragmentEdit === true
 }
 /** Retain the original catalog while projecting one selected video timeline. */
 export function selectVideoTimeline(original: VideoTimeline, index: number): VideoTimeline {
@@ -185,7 +186,15 @@ async function parseVideoTimeline(bytes: Mp4Data, options: VideoTimelineOptions)
   const info = file.getInfo(), catalog: VideoTrackTimeline[] = [], ids = new Set<number>()
   if (!info.videoTracks.length) return
   if (info.videoTracks.length > 256) throw new Error('MP4 video track budget exceeded')
-  let videoSamples = 0, editedSamples = 0, editWork = 0
+  let videoSamples = 0, editedSamples = 0, editWork = 0, openEndedFragmentEdit = false
+  // A single AAC soundtrack may be the only track with an edit (e.g.
+  // encoder delay). Its visible length contributes to the movie header.
+  if (info.isFragmented && info.audioTracks.length === 1) {
+    const sound = info.audioTracks[0]!, edit = sound.edits?.[0]
+    if (edit && openFragmentEditStart(sound.edits!.length, edit.segment_duration, edit.media_time,
+      edit.media_rate_integer === 1 && edit.media_rate_fraction === 0) !== undefined)
+      openEndedFragmentEdit = file.getTrackSamplesInfo(sound.id)?.some(sample => sample.moof_number !== undefined) ?? false
+  }
   const avcBudget = { remaining: 1024 * 1024 }, descriptionDurations = new Map<unknown, number | undefined>()
   for (const track of info.videoTracks) {
     await cooperateMp4(options)
@@ -204,11 +213,13 @@ async function parseVideoTimeline(bytes: Mp4Data, options: VideoTimelineOptions)
     // other codecs/configuration changes retain the container-derived estimate.
     let sampleDuration = 0
     const descriptions = new Set<unknown>()
-    let inspected = 0
+    let inspected = 0, fragments = false
     for (const sample of samples) {
       if (!(inspected++ % 4096)) await cooperateMp4(options)
-      if (!Number.isSafeInteger(sample.duration) || sample.duration < 0 || !Number.isSafeInteger(sample.cts))
+      if (!Number.isSafeInteger(sample.duration) || sample.duration < 0 || !Number.isSafeInteger(sample.cts) ||
+          !Number.isSafeInteger(sample.cts + sample.duration))
         throw new Error('Invalid MP4 video sample duration or timestamp')
+      if (sample.moof_number !== undefined) fragments = true
       sampleDuration += sample.duration
       descriptions.add(sample.description)
       if (descriptions.size > 256) throw new Error('MP4 sample description budget exceeded')
@@ -224,9 +235,17 @@ async function parseVideoTimeline(bytes: Mp4Data, options: VideoTimelineOptions)
       codecDuration ??= value
     }
     const frameDuration = codecAvailable ? codecDuration! : samples.length ? (sampleDuration * 1000) / track.timescale / samples.length : 0
+    const edit = track.edits?.[0]
+    const openStart = info.isFragmented && fragments && edit
+      ? openFragmentEditStart(track.edits!.length, edit.segment_duration, edit.media_time,
+        edit.media_rate_integer === 1 && edit.media_rate_fraction === 0) : undefined
+    if (openStart !== undefined) openEndedFragmentEdit = true
+    // Subtract before conversion to milliseconds so an exact sample cut
+    // cannot accidentally retain the previous picture through rounding.
+    const origin = openStart ?? 0
     const raw = samples
-      .map((sample) => ({ time: (sample.cts * 1000) / track.timescale,
-        end: ((sample.cts + sample.duration) * 1000) / track.timescale }))
+      .map((sample) => ({ time: ((sample.cts - origin) * 1000) / track.timescale,
+        end: ((sample.cts + sample.duration - origin) * 1000) / track.timescale }))
       .sort((a, b) => a.time - b.time)
     const times: number[] = []
     const append = (time: number) => {
@@ -235,7 +254,7 @@ async function parseVideoTimeline(bytes: Mp4Data, options: VideoTimelineOptions)
       times.push(time)
     }
     let duration = 0
-    if (track.edits?.length) {
+    if (track.edits?.length && openStart === undefined) {
       for (const edit of track.edits) {
         if (edit.media_rate_integer !== 1 || edit.media_rate_fraction !== 0)
           throw new Error('MP4 edit playback rates are not supported')
@@ -251,6 +270,7 @@ async function parseVideoTimeline(bytes: Mp4Data, options: VideoTimelineOptions)
       }
     } else {
       for (const sample of raw) {
+        if (openStart !== undefined && sample.end <= 0) continue
         append(Math.max(0, sample.time))
         duration = Math.max(duration, sample.end)
       }
@@ -260,9 +280,9 @@ async function parseVideoTimeline(bytes: Mp4Data, options: VideoTimelineOptions)
     const entry: VideoTrackTimeline = { id: track.id, width, height, times, duration, frameDuration }
     // A paused decoder can enter a fragment at its first sync picture's
     // DTS and report that picture's later CTS. Only retain actual fragment
-    // boundaries. Edits, reordered fragment clocks and non-sync starts
-    // cannot establish such a correspondence on the public clock.
-    if (!track.edits?.length && info.isFragmented) {
+    // boundaries under a single constant offset. More complex edits do
+    // not have an unambiguous mapping from the original fragment clock.
+    if ((!track.edits?.length || openStart !== undefined) && info.isFragmented) {
       const starts: NonNullable<VideoTrackTimeline['fragmentStarts']> = []
       let previous = -1
       for (let i = 0; i < samples.length; i++) {
@@ -270,8 +290,9 @@ async function parseVideoTimeline(bytes: Mp4Data, options: VideoTimelineOptions)
         if (sample.moof_number === undefined || sample.moof_number === samples[i - 1]?.moof_number) continue
         if (!Number.isSafeInteger(sample.dts) || sample.dts <= previous) { starts.length = 0; break }
         previous = sample.dts
-        if (!sample.is_sync || sample.cts <= sample.dts || !sample.duration) continue
-        starts.push({ decodeTime: sample.dts * 1000 / track.timescale, presentationTime: sample.cts * 1000 / track.timescale })
+        if (!sample.is_sync || sample.cts <= sample.dts || !sample.duration || sample.dts < origin) continue
+        starts.push({ decodeTime: (sample.dts - origin) * 1000 / track.timescale,
+          presentationTime: (sample.cts - origin) * 1000 / track.timescale })
       }
       if (starts.length) entry.fragmentStarts = starts
     }
@@ -285,6 +306,7 @@ async function parseVideoTimeline(bytes: Mp4Data, options: VideoTimelineOptions)
     frameDuration: first.frameDuration,
     audioStreams: info.audioTracks.length,
     videoStreams: catalog.length,
+    ...(openEndedFragmentEdit && { openEndedFragmentEdit: true as const }),
     ...(inherited && catalog.length === 1 && info.audioTracks.length === 1 &&
       { inheritedFragmentOffsets: true as const }),
     selectedVideoStream: 0,

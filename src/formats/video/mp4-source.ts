@@ -16,6 +16,16 @@ export interface Mp4MetadataOptions {
 export type Mp4Metadata = Uint8Array<ArrayBuffer>[]
 export interface Mp4Patch { offset: number; bytes: Uint8Array<ArrayBuffer> }
 export const mp4MetadataByteLimit = 64 * 1024 * 1024
+
+/** ISO BMFF byte stream, initialization segments. A single rate-one
+ * edit with duration zero spans subsequent fragments. Its media time
+ * is an offset in track ticks, distinct from a leading empty edit. */
+export function openFragmentEditStart(count: number, duration: number | bigint, mediaTime: number | bigint,
+  unitRate: boolean): number | undefined {
+  if (count !== 1 || !unitRate || (duration !== 0 && duration !== 0n)) return
+  const start = Number(mediaTime)
+  return Number.isSafeInteger(start) && start >= 0 ? start : undefined
+}
 export const mp4TimelineStarts = ['ftyp', 'moov', 'free', 'skip', 'wide', 'mdat']
 export const mp4SelectionStarts = ['ftyp', 'moov', 'mdat', 'styp', 'moof', 'mfra', 'sidx', 'pdin', 'pssh', 'uuid', 'free', 'skip', 'wide']
 const padding = ['free', 'skip', 'wide']

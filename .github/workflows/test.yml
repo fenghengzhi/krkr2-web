@@ -946,6 +946,7 @@ jobs:
           path: |
             out/verification/video-tracks/multitrack.mp4*
             out/verification/video-tracks/fragmented.mp4*
+            out/verification/video-tracks/fragment-open-edit.mp4*
             out/verification/video-tracks/separate-fragments.mp4*
             out/verification/video-tracks/interleaved.mp4*
             out/verification/video-tracks/inherited.mp4*

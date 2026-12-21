@@ -13,6 +13,7 @@ const directory = resolve('out/verification/video-tracks')
 mkdirSync(directory, { recursive: true })
 const original = resolve('tests/fixtures/video/colors.mp4'),
   regular = resolve(directory, 'multitrack.mp4'), fragmented = resolve(directory, 'fragmented.mp4'),
+  openEdit = resolve(directory, 'fragment-open-edit.mp4'),
   separate = resolve(directory, 'separate-fragments.mp4'),
   inherited = resolve(directory, 'inherited.mp4'),
   singleInherited = resolve(directory, 'single-inherited.mp4'),
@@ -31,6 +32,10 @@ run(['-stream_loop', '3', '-i', original,
   '-metadata:s:a:1', 'language=eng', '-disposition:a:0', 'default', '-disposition:a:1', '0',
   '-movflags', '+faststart', regular])
 run(['-i', regular, '-map', '0', '-c', 'copy', '-movflags', '+empty_moov+default_base_moof+frag_keyframe', fragmented])
+// Delay writing the empty initialization movie until FFmpeg knows the
+// original B-frame and AAC offsets. Keep the same packets in both files.
+run(['-i', regular, '-map', '0', '-c', 'copy', '-avoid_negative_ts', 'disabled', '-use_editlist', '1',
+  '-movflags', '+delay_moov+default_base_moof+frag_keyframe', openEdit])
 run(['-i', regular, '-map', '0', '-c', 'copy', '-movflags', '+empty_moov+default_base_moof+frag_keyframe+separate_moof', separate])
 run(['-i', regular, '-map', '0', '-c', 'copy', '-movflags', '+empty_moov+default_base_moof+frag_keyframe',
   '-frag_interleave', '1', interleaved])
@@ -41,7 +46,7 @@ run(['-i', regular, '-map', '0', '-c', 'copy', '-movflags', '+empty_moov+omit_tf
 for (const [file, base] of [[singleInherited, 'omit_tfhd_offset'], [singleExplicit, 'default_base_moof']])
   run(['-i', regular, '-map', '0:v:0', '-map', '0:a:0', '-c', 'copy',
     '-movflags', '+empty_moov+' + base + '+frag_keyframe', file])
-const files = [regular, fragmented, separate, interleaved, inherited, singleInherited, singleExplicit].map((file) => {
+const files = [regular, fragmented, openEdit, separate, interleaved, inherited, singleInherited, singleExplicit].map((file) => {
   const bytes = readFileSync(file), metadata = JSON.parse(execFileSync('ffprobe', [
     '-v', 'error', '-show_streams', '-show_format', '-of', 'json', file,
   ], { encoding: 'utf8', timeout: 30000 }))

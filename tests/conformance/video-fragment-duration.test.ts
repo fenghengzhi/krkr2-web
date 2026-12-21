@@ -4,7 +4,8 @@ import { readFileSync } from 'node:fs'
 import { createHash } from 'node:crypto'
 import { selectMp4Tracks, selectMp4TracksBlob } from '../../src/formats/video/mp4-audio.ts'
 import { overstatedFragmentDuration, VideoEncodedResources } from '../../src/backends/video/browser/encoded-source.ts'
-import { readVideoTimeline } from '../../src/formats/video/mp4.ts'
+import { needsMp4Preparation, readVideoTimeline, readVideoTimelineBlob } from '../../src/formats/video/mp4.ts'
+import { mp4MetadataSource, type Mp4Metadata } from '../../src/formats/video/mp4-source.ts'
 
 interface Box { kind: string; start: number; body: number; end: number }
 const hash = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex')
@@ -135,16 +136,10 @@ for (const name of ['fragmented', 'separate-fragments', 'interleaved', 'inherite
 
 /** Reuse space from the removed audio track inside moov. Media, moof and
  * absolute random-access offsets never move; only authored metadata changes. */
-function edited(source: Uint8Array, openEnded: boolean) {
-  const bytes = Uint8Array.from(source), h = headers(bytes), view = new DataView(bytes.buffer), track = h.tracks[0]!,
+function withEdit(source: Uint8Array, edit: Uint8Array, index = 0) {
+  const bytes = Uint8Array.from(source), h = headers(bytes), track = h.tracks[index]!,
     padding = h.contents.find((box) => box.kind === 'free')!
   assert(padding); assert(padding.end - padding.start > 64)
-  const edit = new Uint8Array(48), ed = new DataView(edit.buffer)
-  ed.setUint32(0, 48); edit.set([101, 100, 116, 115], 4) // edts
-  ed.setUint32(8, 40); edit.set([101, 108, 115, 116], 12) // elst
-  ed.setUint32(20, 2)
-  ed.setUint32(24, h.scale / 2); ed.setInt32(28, -1); ed.setUint32(32, 0x10000)
-  ed.setUint32(36, openEnded ? 0 : h.scale * 3); ed.setInt32(40, 0); ed.setUint32(44, 0x10000)
   const replacement = new Uint8Array(track.box.end - track.box.start + edit.length)
   replacement.set(bytes.subarray(track.box.start, track.box.end)); replacement.set(edit, track.box.end - track.box.start)
   new DataView(replacement.buffer).setUint32(0, replacement.length)
@@ -156,6 +151,17 @@ function edited(source: Uint8Array, openEnded: boolean) {
     bytes.set(data, at); at += data.length
   }
   assert.equal(at, h.movie.end)
+  return bytes
+}
+
+function edited(source: Uint8Array, openEnded: boolean) {
+  const h = headers(source), edit = new Uint8Array(48), ed = new DataView(edit.buffer)
+  ed.setUint32(0, 48); edit.set([101, 100, 116, 115], 4) // edts
+  ed.setUint32(8, 40); edit.set([101, 108, 115, 116], 12) // elst
+  ed.setUint32(20, 2)
+  ed.setUint32(24, h.scale / 2); ed.setInt32(28, -1); ed.setUint32(32, 0x10000)
+  ed.setUint32(36, openEnded ? 0 : h.scale * 3); ed.setInt32(40, 0); ed.setUint32(44, 0x10000)
+  const bytes = withEdit(source, edit), view = new DataView(bytes.buffer)
   // Author an audio tail which is longer than the edited video, using the
   // independently parsed original track. Its declared duration must survive.
   const updated = headers(bytes), audio = updated.tracks[1]!
@@ -191,7 +197,7 @@ test('duration recovery requires the sum of the retained end and its movie-clock
     assert(!overstatedFragmentDuration(timing, duration))
 })
 
-test('a single declared duration or an edit prevents duration rollback for the entire selected graph', async () => {
+test('a declared header or timed edit prevents duration rollback for the entire selected graph', async () => {
   const original = fixture('fragmented'), h = headers(original), track = h.tracks[0]!
   for (const field of [h.duration, track.track, track.media]) {
     const declared = original.slice()
@@ -296,3 +302,124 @@ test('a duration repair that exceeds its byte budget leaves the previous URL and
   } finally { source.release() }
   assert.deepEqual(resources.inspect(), { sources: 0, sourceBytes: 0, ownedBytes: 0 })
 })
+
+function singleEdit(start: bigint, version: 0 | 1, rate = 0x10000) {
+  const edit = Buffer.alloc(version ? 44 : 36)
+  edit.writeUInt32BE(edit.length, 0); edit.write('edts', 4)
+  edit.writeUInt32BE(edit.length - 8, 8); edit.write('elst', 12)
+  edit[16] = version; edit.writeUInt32BE(1, 20)
+  if (version) edit.writeBigInt64BE(start, 32)
+  else edit.writeInt32BE(Number(start), 28)
+  edit.writeUInt32BE(rate, edit.length - 4)
+  return edit
+}
+
+test('FFmpeg delayed initialization keeps the complete offset movie and both languages on the same public clock', async () => {
+  const name = 'fragment-open-edit', input = fixture(name), h = headers(input)
+  const report = JSON.parse(readFileSync(`out/verification/video-tracks/${name}.mp4.packets.json`, 'utf8')) as PacketReport
+  assert.equal(report.sha256, hash(input))
+  const video = report.streams.find(stream => stream.codec_name === 'h264')!
+  assert.equal(video.time_base, '1/12288')
+  const packets = report.packets.filter(packet => packet.stream_index === video.index)
+  const pts = packets.map(packet => packet.pts).sort((a, b) => a - b)
+  assert.deepEqual(pts, Array.from({ length: 72 }, (_, i) => i * 1024))
+  assert.equal(packets[0]!.dts, -2048)
+  const timeline = await readVideoTimeline(input)
+  assert(timeline?.openEndedFragmentEdit)
+  assert.equal(timeline.audioStreams, 2)
+  assert.equal(timeline.duration, 6000)
+  assert.deepEqual(timeline.times, pts.map(time => time * 1000 / 12288))
+  assert.deepEqual(timeline.videoTracks![0]!.fragmentStarts, packets.filter(packet => packet.flags.includes('K') && packet.dts >= 0)
+    .map(packet => ({ decodeTime: packet.dts * 1000 / 12288, presentationTime: packet.pts * 1000 / 12288 })))
+  const blob = new Blob([input])
+  let inventory: Mp4Metadata | undefined
+  const streamed = await readVideoTimelineBlob(blob, { retainSelectionMetadata(boxes) { inventory = boxes } })
+  assert.deepEqual(streamed, timeline)
+  assert(inventory)
+  const metadata = mp4MetadataSource(blob.size, inventory)
+  for (const audio of [0, 1]) {
+    const selection = { video: 0, audio }, options = { completeFragmentDurations: true }
+    const selected = await selectMp4Tracks(input, selection, options)
+    const sparse = await selectMp4TracksBlob(metadata, selection, options)
+    assert(selected && sparse)
+    const before = await selectMp4Tracks(input, selection)
+    assert(before)
+    const result = headers(selected.bytes), repaired = Uint8Array.from(input)
+    for (const patch of sparse.patches) repaired.set(patch.bytes, patch.offset)
+    assert.deepEqual(repaired, selected.bytes)
+    assert.equal(result.tracks.length, 2)
+    assert.equal(result.duration.value, BigInt(h.scale) * 6n)
+    assert.equal(result.tracks[0]!.media.value, 72n * 1024n + 2048n)
+    assert.equal(result.tracks[1]!.media.value, 6n * 48000n + 1024n)
+    assert.equal(result.tracks[1]!.id, Number(report.streams.filter(row => row.codec_name === 'aac')[audio]!.id))
+    for (const track of result.tracks) {
+      assert.equal(track.track.value, result.duration.value)
+      const edit = boxes(selected.bytes, track.box.body, track.box.end).find(b => b.kind === 'edts')
+      assert(edit)
+      assert.deepEqual(selected.bytes.slice(edit.start, edit.end), input.slice(edit.start, edit.end))
+    }
+    assert(selected.completedDuration)
+    assert.equal(selected.completedDuration.seconds, 6)
+    assert.deepEqual(sparse.completedDuration, selected.completedDuration)
+    const restored = selected.bytes.slice()
+    for (const { offset, width } of selected.completedDuration.fields) restored.fill(0, offset, offset + width)
+    assert.deepEqual(restored, before.bytes)
+    for (const packet of report.packets) {
+      const at = Number(packet.pos), size = Number(packet.size)
+      assert.equal(hash(selected.bytes.subarray(at, at + size)), packet.data_hash.slice(7).toLowerCase())
+    }
+    const again = await readVideoTimeline(selected.bytes)
+    assert.equal(again?.audioStreams, 1)
+    assert.deepEqual(again?.times, timeline.times)
+    assert.equal(again?.duration, 6000)
+  }
+  assert.equal(hash(input), report.sha256)
+})
+
+for (const version of [0, 1] as const)
+  test(`open elst v${version} clips exactly at track ticks and a single language still gets seekable headers`, async () => {
+    const pair = await selectMp4Tracks(fixture('fragmented'), { video: 0, audio: 1 })
+    assert(pair)
+    // Unedited PTS are 2048, 3072, ... at timescale 12288. Reuse the
+    // removed track's free space to author one edit of either field width.
+    for (const origin of [0, 2048, 3072, 3584, 74752]) {
+      const input = withEdit(pair.bytes, singleEdit(BigInt(origin), version))
+      const time = await readVideoTimeline(input)
+      assert(time?.openEndedFragmentEdit)
+      assert.equal(time.audioStreams, 1)
+      assert(needsMp4Preparation(time))
+      const ticks = Array.from({ length: 72 }, (_, i) => 2048 + i * 1024)
+      assert.deepEqual(time.times, ticks.filter(pts => pts + 1024 > origin).map(pts => Math.max(0, pts - origin) * 1000 / 12288))
+      assert.equal(time.duration, (75776 - origin) * 1000 / 12288)
+      const resources = new VideoEncodedResources(), source = resources.source(input, () => () => {})
+      try {
+        const variant = await resources.select(source, 0, time, 'video/mp4', () => {})
+        try {
+          const bytes = new Uint8Array(await (await fetch(variant.url)).arrayBuffer()), updated = headers(bytes)
+          assert.equal(updated.tracks[0]!.media.value, 75776n)
+          assert.equal(updated.tracks[0]!.track.value, BigInt(Math.ceil((75776 - origin) * updated.scale / 12288)))
+          assert.deepEqual((await readVideoTimeline(bytes))?.times, time.times)
+          assert.equal(variant.fragments?.original, false)
+          variant.fragments!.restore()
+          assert.deepEqual(new Uint8Array(await (await fetch(variant.url)).arrayBuffer()), input)
+        } finally { variant.release() }
+      } finally { source.release() }
+      assert.equal(resources.inspect().ownedBytes, 0)
+    }
+    const audioOnly = withEdit(pair.bytes, singleEdit(1024n, version), 1)
+    const timeline = await readVideoTimeline(audioOnly)
+    assert(timeline?.openEndedFragmentEdit)
+    assert.deepEqual(timeline.times, (await readVideoTimeline(pair.bytes))?.times)
+    const selected = await selectMp4Tracks(audioOnly, { audio: 0, video: 0 }, { completeFragmentDurations: true })
+    assert(selected)
+    const after = headers(selected.bytes)
+    assert.equal(after.tracks[1]!.track.value, BigInt(after.scale) * 6n)
+    assert.equal(after.tracks[1]!.media.value, 289024n)
+    for (const edit of [singleEdit(-1n, version), singleEdit(75776n, version), singleEdit(0n, version, 0)]) {
+      const uncertain = withEdit(pair.bytes, edit)
+      const result = await selectMp4Tracks(uncertain, { audio: 0, video: 0 }, { completeFragmentDurations: true })
+      assert(result)
+      assert.equal(result.completedDuration, undefined)
+      assert.equal(headers(result.bytes).duration.value, 0n)
+    }
+  })
