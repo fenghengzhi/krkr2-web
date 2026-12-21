@@ -10,6 +10,7 @@ import {
 import { layerLimit, LayerTree } from './layers.ts'
 import type { WindowRecord, WindowService } from './windows.ts'
 import { TvpError } from '../system/tvp-error.ts'
+import { TjsError } from '../system/tjs-error.ts'
 
 // Names printed by the stock diagnostics differ from TJS constants for
 // Photoshop modes and for the ltCoverRect / ltTransparent aliases.
@@ -229,10 +230,11 @@ export class LayerService {
     return layer.state
   }
   fontLayer(owner: ScriptValue): LayerRecord {
-    if (!isScriptObject(owner)) throw new Error('Expected a Font instance')
+    if (!isScriptObject(owner)) throw new TjsError('TJSNativeClassCrash')
     const id = this.objects.nativeLifetimeIdentifier(owner, 'Font.invalidate')
     const font = id === undefined ? undefined : this.fonts.get(id)
-    if (!font || font.layer.finished) throw new Error('Font has no live Layer')
+    if (!font) throw new TjsError('TJSNativeClassCrash')
+    if (font.layer.finished) throw new Error('Font has no live Layer')
     return font.layer
   }
   finishFont(id: number): void {

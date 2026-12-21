@@ -193,8 +193,8 @@ export interface ScriptRuntime extends HostContext, HostObjectLifetime {
   /** Version read from the loaded native TJS kernel, not an emulated SDK version. */
   readonly languageVersion?: string
   readonly nativeWindowInput?: boolean
-  /** Version 1 covers measurements, version 2 also covers selection and mapping. */
-  readonly fontMethodVersion?: 0 | 1 | 2
+  /** Version 2 adds selection and mapping to measurements. Version 3 adds native glyph rectangles. */
+  readonly fontMethodVersion?: 0 | 1 | 2 | 3
   /** Native Layer pixel operations, including discarded reads. */
   readonly nativeLayerPixels?: boolean
   /** Select the game's TJS operator conventions after installing the platform classes. */

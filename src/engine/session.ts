@@ -131,7 +131,7 @@ import { layerClass } from './tvp/layer.ts'
 import { fontClass, fontMethods, fontMetricMethods } from './tvp/font.ts'
 import { transitionBridge } from './tvp/transitions.ts'
 import { rectClass } from './tvp/rect.ts'
-import { fontSpec, fontSignature, DEFAULT_LAYER_FONT_FACE } from './graphics/font.ts'
+import { fontSpec, fontSignature, fontEscapement, DEFAULT_LAYER_FONT_FACE } from './graphics/font.ts'
 import { BitmapFontMetrics } from './graphics/font-metrics.ts'
 import { standaloneFontBytes } from '../formats/font/collection.ts'
 import { FontService, type NamedFontFace, type TextDraw } from './graphics/fonts.ts'
@@ -1359,7 +1359,7 @@ export class EngineSession {
       await installBinding(transitionBridge, 'krkr2-web/transitions.tjs')
       await installBinding(fontClass(this.runtime.fontMethodVersion), 'krkr2-web/font.tjs')
       await installBinding(layerClass(this.runtime.nativeLayerPixels === true), 'krkr2-web/layer.tjs')
-      await installBinding(rectClass, 'krkr2-web/rect.tjs')
+      await installBinding(rectClass(this.runtime.fontMethodVersion), 'krkr2-web/rect.tjs')
       await installBinding(soundClasses, 'krkr2-web/sound.tjs')
       await installBinding(videoClass, 'krkr2-web/video.tjs')
       const globalEval = this.systemArguments.get('-evalcontext') === 'global'
@@ -4902,6 +4902,21 @@ export class EngineSession {
     }
   }
 
+  /** Native bitmap queries apply the owning layer's font before enumeration,
+   * selection, mapping or glyph lookup. A changed font also separates a
+   * shared drawing surface, even if the user later cancels the dialog. */
+  private applyQueryFont(context: HostContext, dataObject: ScriptValue, owner: ScriptValue, requireImage?: string) {
+    const layer = owner === undefined ? undefined : this.layerObjects!.fontLayer(owner)
+    const bitmap = layer && this.layers.get(layer.id).bitmap
+    if (layer && !bitmap && requireImage) throw new TvpError('TVPUnsupportedLayerType', [requireImage])
+    if (!isScriptObject(dataObject)) throw new Error('Expected font data')
+    const data = context.snapshot(dataObject)
+    if (data.type !== 'dictionary') throw new Error('Expected font dictionary')
+    const spec = fontSpec(data)
+    if (bitmap) this.fontMetrics.apply(bitmap, fontSignature(data), this.fonts.metricsRevision)
+    return { spec, bitmap }
+  }
+
   private async host(
     operation: string,
     args: ScriptValue[],
@@ -6400,6 +6415,7 @@ export class EngineSession {
         break
       }
       case 'Font.width':
+      case 'Font.escapement':
       case 'Font.measure': {
         const layer = this.layerObjects!.fontLayer(args[2])
         if (typeof args[3] === 'string' && (fontMetricMethods as readonly string[]).includes(args[3]) && !this.layers.get(layer.id).bitmap)
@@ -6410,17 +6426,15 @@ export class EngineSession {
         if (data.type !== 'dictionary') throw new Error('Expected font dictionary')
         const spec = fontSpec(data), metrics = await this.fontMetrics.measure(bitmap, fontSignature(data),
           () => this.fonts.metricsRevision, text(0), () => this.fonts.measure(text(0), spec))
-        value = operation === 'Font.width' ? BigInt(Math.round(metrics.width)) : scriptRecord({
-          width: BigInt(Math.round(metrics.width)),
-          height: BigInt(Math.round(metrics.height)),
-        })
+        const width = Math.round(metrics.width), height = Math.round(metrics.height)
+        if (operation === 'Font.escapement') value = fontEscapement(text(3), spec.angle, width, height)
+        else if (operation === 'Font.width') value = BigInt(width)
+        else value = scriptRecord({ width: BigInt(width), height: BigInt(height) })
         break
       }
       case 'Font.bounds': {
-        if (!isScriptObject(args[1])) throw new Error('Expected font data')
-        const data = context.snapshot(args[1])
-        if (data.type !== 'dictionary') throw new Error('Expected font dictionary')
-        const bounds = await this.fonts.bounds(text(0), fontSpec(data))
+        const { spec } = this.applyQueryFont(context, args[1], args[2], 'getGlyphDrawRect')
+        const bounds = await this.fonts.bounds(text(0), spec)
         value = scriptRecord(
           Object.fromEntries(Object.entries(bounds).map(([key, number]) => [key, BigInt(number)])),
         )
@@ -6428,12 +6442,7 @@ export class EngineSession {
       }
       case 'Font.map':
       case 'Font.unmap': {
-        if (!isScriptObject(args[0])) throw new Error('Expected font data')
-        const data = context.snapshot(args[0])
-        if (data.type !== 'dictionary') throw new Error('Expected font dictionary')
-        const spec = fontSpec(data)
-        const bitmap = args[2] === undefined ? undefined : this.layers.get(this.layerObjects!.fontLayer(args[2]).id).bitmap
-        if (bitmap) this.fontMetrics.apply(bitmap, fontSignature(data), this.fonts.metricsRevision)
+        const { spec, bitmap } = this.applyQueryFont(context, args[0], args[2])
         if (operation === 'Font.map') await this.fonts.map(spec, text(1))
         else this.fonts.unmap(spec)
         // Unmapping a missing entry still marks this native bitmap's font
@@ -6442,10 +6451,7 @@ export class EngineSession {
         break
       }
       case 'Font.list': {
-        if (!isScriptObject(args[1])) throw new Error('Expected font data')
-        const data = context.snapshot(args[1])
-        if (data.type !== 'dictionary') throw new Error('Expected font dictionary')
-        const spec = fontSpec(data)
+        const { spec } = this.applyQueryFont(context, args[1], args[2])
         await this.fontCatalog.prepare(spec)
         await this.control.wait()
         this.control.check()
@@ -6453,14 +6459,11 @@ export class EngineSession {
         break
       }
       case 'Font.select': {
-        if (!isScriptObject(args[4])) throw new Error('Expected font data')
-        const data = context.snapshot(args[4])
-        if (data.type !== 'dictionary') throw new Error('Expected font dictionary')
         if (this.activity.state !== 'visible') {
           value = null
           break
         }
-        const spec = fontSpec(data)
+        const { spec } = this.applyQueryFont(context, args[4], args[5])
         await this.fontCatalog.prepare(spec)
         await this.control.wait()
         this.control.check()

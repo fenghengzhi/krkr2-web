@@ -35,6 +35,18 @@ export function fontGeometry(angle: number, ascent: number) {
     },
   }
 }
+/** LayerBitmapImpl returns real-valued projections of the measured integer
+ * text size. Draw positions have separate pixel rounding and axis shortcuts. */
+export function fontEscapement(method: string, angle: number, width: number, height: number): number {
+  const radians = angle * (Math.PI / 1800)
+  switch (method) {
+    case 'getEscWidthX': return Math.cos(radians) * width
+    case 'getEscWidthY': return Math.sin(radians) * (width === 0 ? 0 : -width)
+    case 'getEscHeightX': return Math.sin(radians) * height
+    case 'getEscHeightY': return Math.cos(radians) * height
+    default: throw new Error('Unknown Font projection')
+  }
+}
 export function fontSpec(data: ScriptRecord): FontSpec {
   const value = data.entries,
     height = Number(value.height),

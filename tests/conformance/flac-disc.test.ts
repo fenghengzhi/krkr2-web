@@ -274,12 +274,12 @@ test('CUESHEET text stays inside its own FLAC and recognizes the independent tra
   assert.deepEqual(bound.files, [{ name: 'owned.flac', type: 'FLAC' }])
   // Split a four-byte code point across two reads of the tag payload.
   const label = 'REM ' + 'a'.repeat(65535 - 3 - 4) + '🎼 曲目\nFILE "音楽.wav" WAVE\n' + tracks
-  const tagged = image(['CUESHEET=\ufeff' + label])
-  const payload = tagged.subarray(46, 46 + tagged.readUIntBE(43, 3))
+  const splitUtf8 = image(['CUESHEET=\ufeff' + label])
+  const payload = splitUtf8.subarray(46, 46 + splitUtf8.readUIntBE(43, 3))
   const context = new PcmSourceContext(memory(payload), {})
   try { assert.equal(await flacCueTag(context, 0, payload.length), label) }
   finally { context.close() }
-  assert.deepEqual(await readFlacDisc(memory(tagged), 'owned.flac'), bound)
+  assert.deepEqual(await readFlacDisc(memory(splitUtf8), 'owned.flac'), bound)
   const cancelled = new Error('cancel during tag decoding')
   let remaining = 0
   const interrupt = new PcmSourceContext({ size: payload.length, async read(at, length) {

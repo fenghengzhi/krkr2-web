@@ -990,8 +990,13 @@ public:
     }
 };
 
+#include "rect.inc"
+
 class HostFunction final : public tTJSDispatch {
     Vm* vm;
+    // TVPCreateRectObject has a separate factory. Game code can replace
+    // the global Rect class without changing the font's result type.
+    krkr::NativeOwner<RectClass> glyphRects;
 public:
     explicit HostFunction(Vm* vm) : vm(vm) {}
     tjs_error FuncCall(tjs_uint32, const tjs_char* member, tjs_uint32*, tTJSVariant* result,
@@ -1000,6 +1005,23 @@ public:
         if(shuttingDown) return TJS_E_INVALIDOBJECT;
         if(count < 1) return TJS_E_BADPARAMCOUNT;
         ttstr name(*args[0]);
+        if(name == u"Rect.class") {
+            if(count != 1) return TJS_E_BADPARAMCOUNT;
+            krkr::NativeOwner<RectClass> cls(new RectClass());
+            if(result) *result = tTJSVariant(cls.get());
+            return TJS_S_OK;
+        }
+        if(name == u"Rect.fromBounds") {
+            if(count != 5) return TJS_E_BADPARAMCOUNT;
+            if(!result) return TJS_S_OK;
+            if(!glyphRects) glyphRects.reset(new RectClass());
+            iTJSDispatch2* rect = nullptr;
+            const auto status = glyphRects->CreateNew(0, nullptr, nullptr, &rect, 4, args + 1, glyphRects.get());
+            krkr::NativeOwner<iTJSDispatch2> owner(rect);
+            if(TJS_FAILED(status)) return status;
+            *result = tTJSVariant(rect, rect);
+            return TJS_S_OK;
+        }
         if(name == u"Layer.pixelMethod") {
             if(count != 2) return TJS_E_BADPARAMCOUNT;
             const ttstr key(*args[1]);
@@ -1136,6 +1158,7 @@ public:
             args[2]->AsObjectClosureNoAddRef();
         if(count == 4 && name == u"Video.layer") args[3]->AsObjectClosureNoAddRef();
         if(count == 2 && name == u"Window.identity") args[1]->AsObjectClosureNoAddRef();
+        if(count == 3 && name == u"Font.bind") args[2]->AsObjectNoAddRef();
         if(name == u"Transition.closure") {
             if(count != 2) return TJS_E_BADPARAMCOUNT;
             args[1]->AsObjectClosureNoAddRef();
@@ -1558,8 +1581,8 @@ protected:
     FontDelegate(const FontDelegate&) = delete;
     FontDelegate& operator=(const FontDelegate&) = delete;
 };
-// LayerIntf.cpp validates the Font receiver before arity. Only the six
-// measurements can skip their work when TJS discards the return value.
+// LayerIntf.cpp validates the Font receiver before arity. The six stock
+// measurements and the glyph bounds extension can skip an unused result.
 struct FontMethodPolicy {
     const tjs_char* name;
     tjs_int minimum;
@@ -1569,6 +1592,7 @@ constexpr FontMethodPolicy fontMethods[] = {
     {u"getTextWidth", 1, true}, {u"getTextHeight", 1, true},
     {u"getEscWidthX", 1, true}, {u"getEscWidthY", 1, true},
     {u"getEscHeightX", 1, true}, {u"getEscHeightY", 1, true},
+    {u"getGlyphDrawRect", 1, true},
     {u"getList", 1, false}, {u"doUserSelect", 4, false},
     {u"mapPrerenderedFont", 1, false}, {u"unmapPrerenderedFont", 0, false},
 };
@@ -2465,7 +2489,7 @@ API int krkr_random_source_version() { return 1; }
 API int krkr_native_messages_version() { return 4; }
 API int krkr_native_midi_version() { return 1; }
 API int krkr_window_input_version() { return 1; }
-API int krkr_font_metrics_version() { return 2; }
+API int krkr_font_metrics_version() { return 3; }
 API int krkr_layer_pixels_version() { return 1; }
 API int krkr_native_debug_version() { return 1; }
 // No VM entry, release drain or CleanupErrors scope: this may be called by a
@@ -2720,8 +2744,8 @@ static const tTJSVariant* fontBindingBody(Vm* vm, unsigned handle) {
     if(type != ctFunction && type != ctExprFunction) return nullptr;
     return &found->second;
 }
-// Version 2 keeps the original export for the six metrics and also binds
-// selection, enumeration and prerendered font mapping.
+// Version 3 adds glyph bounds and native Rect construction. Versions 1
+// and 2 use the same export with their original, narrower method lists.
 API int krkr_value_set_font_metric_method(Vm* vm, tTJSVariant* value,
     const tjs_char* member, unsigned handle) {
     if(shuttingDown || !vm || !value || !member) return 0;

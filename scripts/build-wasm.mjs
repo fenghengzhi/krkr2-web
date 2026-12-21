@@ -114,7 +114,7 @@ manifest.capabilities = {
   nativeMessages: 4,
   nativeMidi: 1,
   nativeWindowInput: 1,
-  nativeFontMetrics: 2,
+  nativeFontMetrics: 3,
   nativeLayerPixels: 1,
   nativeLowMemory: 1,
   nativeStorages: 3,

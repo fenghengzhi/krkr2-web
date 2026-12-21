@@ -1,7 +1,11 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
-import { headless } from '../helpers/headless.ts'
+import { headless, loadHeadlessRuntime } from '../helpers/headless.ts'
+
+const variant = process.env.KRKR_TEXT_VARIANT ?? 'asyncify'
+if (variant !== 'asyncify' && variant !== 'jspi') throw new Error('Unknown rectangle runtime')
+const createRuntime = await loadHeadlessRuntime(variant)
 const reference = JSON.parse(
   readFileSync(new URL('../fixtures/font-geometry/reference.json', import.meta.url), 'utf8'),
 ) as {
@@ -15,6 +19,7 @@ const reference = JSON.parse(
   }[]
 }
 test('Rect geometry matches 337 native pairs, including empty and inverted rectangles', async () => {
+  assert.equal(reference.rectangles.length, 337)
   const { session } = await headless({
     'startup.tjs': `
 var inputs=${JSON.stringify(reference.rectangles.map((r) => [r.a, r.b]))},results=[];
@@ -24,7 +29,7 @@ for(var i=0;i<inputs.count;i++) {
   results.add([clipped,c.left,c.top,c.right,c.bottom,united,u.left,u.top,u.right,u.bottom,a.isEmpty(),b.isEmpty(),a.intersects(b),a.included(b),b.included(a),a.equal(b),a.width,a.height].join(","));
 }
 `,
-  })
+  }, { createRuntime })
   try {
     await session.start()
     assert.equal(
@@ -38,7 +43,7 @@ for(var i=0;i<inputs.count;i++) {
   }
 })
 test('Rect constructors, properties, offsets and copies preserve native script-visible semantics', async () => {
-  const { session } = await headless({ 'startup.tjs': 'var a=new Rect(1,2,7,9),b=new Rect(a);' })
+  const { session } = await headless({ 'startup.tjs': 'var a=new Rect(1,2,7,9),b=new Rect(a);' }, { createRuntime })
   try {
     await session.start()
     assert.equal(
@@ -82,7 +87,7 @@ test('Rect constructors, properties, offsets and copies preserve native script-v
   }
 })
 test('Rect rejects wrong objects and missing arguments, supports null no-ops and invalidation', async () => {
-  const { session } = await headless({ 'startup.tjs': 'var r=new Rect(1,2,3,4);' })
+  const { session } = await headless({ 'startup.tjs': 'var r=new Rect(1,2,3,4);' }, { createRuntime })
   try {
     await session.start()
     for (const source of [

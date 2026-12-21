@@ -142,7 +142,8 @@ test('glyph bounds return independent Rect objects and use font metrics despite 
       ),
       '4:0,2,8,16',
     )
-    await assert.rejects(session.evaluate('a.font.getGlyphDrawRect()'), /Missing text/)
+    await session.evaluate('System.assignMessage("TJSBadParamCount","glyph-count")')
+    await assert.rejects(session.evaluate('a.font.getGlyphDrawRect()'), /glyph-count/)
   } finally {
     await session.stop()
   }

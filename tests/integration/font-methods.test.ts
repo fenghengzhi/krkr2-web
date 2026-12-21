@@ -54,7 +54,7 @@ function showPicker(){
     try {
       await session.start()
       assert.equal(await session.evaluate('chapterResult'), '1,1,1,1,19,25,74,106,74')
-      assert.equal(calls.filter(name => name === 'Font.method').length, 10)
+      assert.equal(calls.filter(name => name === 'Font.method').length, 11)
       for (const row of fontMethodCases)
         assert.equal(await session.evaluate(`chapterFontObserve("${row.id}")`), row.expected, row.id)
       assert(!calls.includes('Font.select'))

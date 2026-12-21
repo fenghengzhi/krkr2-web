@@ -1,26 +1,26 @@
 /** Font wrappers observe a Layer's native font state without retaining that Layer. */
 export const fontMetricMethods = ['getTextWidth', 'getTextHeight', 'getEscWidthX', 'getEscWidthY', 'getEscHeightX', 'getEscHeightY'] as const
-export const fontMethods = [...fontMetricMethods, 'getList', 'doUserSelect', 'mapPrerenderedFont', 'unmapPrerenderedFont'] as const
+const selectionMethods = [...fontMetricMethods, 'getList', 'doUserSelect', 'mapPrerenderedFont', 'unmapPrerenderedFont'] as const
+export const fontMethods = [...selectionMethods, 'getGlyphDrawRect'] as const
 
 // __data remains available to existing scripts. Native operations use the
 // receiver's own state even when a game shadows that member or __host.
 function measurement(name: typeof fontMetricMethods[number], native: boolean) {
   const axis = name.includes('Width') ? 'width' : 'height'
-  const measure = native && name === 'getTextWidth'
-    ? 'global.__host("Font.width",text,data,this,"getTextWidth")'
-    : `global.__host("Font.measure",text,data,this${native ? ',"' + name + '"' : ''}).${axis}`
-  const angle = 'data.angle*global.Math.PI/1800'
-  const scale = name === 'getEscWidthY' || name === 'getEscHeightX' ? `*global.Math.sin(${angle})`
-    : name.startsWith('getEsc') ? `*global.Math.cos(${angle})` : ''
+  const measure = name.startsWith('getEsc')
+    ? `global.__host("Font.escapement",text,data,this,"${name}")`
+    : native && name === 'getTextWidth'
+      ? 'global.__host("Font.width",text,data,this,"getTextWidth")'
+      : `global.__host("Font.measure",text,data,this${native ? ',"' + name + '"' : ''}).${axis}`
   return `function ${name}(args*) {
     if(args.count<1)throw new global.Exception("Missing text for ${name}");
     var text=string(args[0]),data=global.__host("Font.state",this).fontData;
-    return ${name === 'getEscWidthY' ? '-' : ''}${measure}${scale};
+    return ${measure};
   }`
 }
 
-export function fontClass(version: 0 | 1 | 2 = 0): string {
-  const methods = version === 2 ? fontMethods : version === 1 ? fontMetricMethods : []
+export function fontClass(version: 0 | 1 | 2 | 3 = 0): string {
+  const methods = version === 3 ? fontMethods : version === 2 ? selectionMethods : version === 1 ? fontMetricMethods : []
   return String.raw`
 class Font {
   function Font(args*) {
@@ -39,17 +39,17 @@ class Font {
   ${fontMetricMethods.map(name => measurement(name, version > 0)).join('\n  ')}
   function getGlyphDrawRect(args*) {
     if(args.count<1)throw new global.Exception("Missing text for getGlyphDrawRect");
-    var r=global.__host("Font.bounds",string(args[0]),global.__host("Font.state",this).fontData);
-    return new Rect(r.left,r.top,r.right,r.bottom);
+    var r=global.__host("Font.bounds",string(args[0]),global.__host("Font.state",this).fontData${version === 3 ? ',this' : ''});
+    return ${version === 3 ? 'global.__host("Rect.fromBounds",r.left,r.top,r.right,r.bottom)' : 'new Rect(r.left,r.top,r.right,r.bottom)'};
   }
   function getList(args*) {
     if(args.count<1)throw new global.Exception("Missing flags for getList");
-    return global.__host("Font.list",int(args[0])&0xffffffff,global.__host("Font.state",this).fontData);
+    return global.__host("Font.list",int(args[0])&0xffffffff,global.__host("Font.state",this).fontData,this);
   }
   function doUserSelect(args*) {
     if(args.count<4)throw new global.Exception("Missing font selection arguments");
     var data=global.__host("Font.state",this).fontData;
-    var selected=global.__host("Font.select",int(args[0])&0xffffffff,string(args[1]),string(args[2]),string(args[3]),data);
+    var selected=global.__host("Font.select",int(args[0])&0xffffffff,string(args[1]),string(args[2]),string(args[3]),data,this);
     if(selected===null)return false;
     data.face=selected;data.faceIsFileName=false;
     global.__host("Font.attention",this,data,true);return true;

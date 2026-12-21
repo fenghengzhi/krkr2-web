@@ -14,8 +14,8 @@ const directory = resolve('.generated/wasm'),
   { default: factory } = await import(pathToFileURL(resolve(directory, assets.mjs.file)).href) as { default: ModuleFactory }
 
 test('older kernels without either optional Font metric export retain the existing script wrapper and shut down normally', { timeout: 60000 }, async () => {
-  assert.equal(manifest.capabilities?.nativeFontMetrics, 2)
-  for (const omitted of ['_krkr_font_metrics_version', '_krkr_value_set_font_metric_method', 'v1'] as const) {
+  assert.equal(manifest.capabilities?.nativeFontMetrics, 3)
+  for (const omitted of ['_krkr_font_metrics_version', '_krkr_value_set_font_metric_method', 'v1', 'v2'] as const) {
     let calls = 0, bindings = 0
     const { session } = await headless({ 'startup.tjs': String.raw`
 var w=new Window(),a=new Layer(w,null),font=a.font;font.height=24;
@@ -24,7 +24,8 @@ var usedWidth=font.getTextWidth("A");
 ` }, {
       createRuntime: (handler, control, options) => TjsWasmRuntime.create(async (config) => {
         const module = await factory(config)
-        if (omitted === 'v1') assert(Reflect.set(module, '_krkr_font_metrics_version', () => 1))
+        if (omitted === 'v1' || omitted === 'v2')
+          assert(Reflect.set(module, '_krkr_font_metrics_version', () => omitted === 'v1' ? 1 : 2))
         else assert(Reflect.deleteProperty(module, omitted))
         return module
       }, (operation, args, context) => {
@@ -41,7 +42,8 @@ var usedWidth=font.getTextWidth("A");
     const failures: unknown[] = []
     try {
       await session.start()
-      assert.equal(bindings, omitted === 'v1' ? 6 : 0)
+      assert.equal(bindings, omitted === 'v2' ? 10 : omitted === 'v1' ? 6 : 0)
+      assert.equal(await session.evaluate('new Rect(1,2,8,9).width'), '7')
       assert.equal(await session.evaluate('oldHeight+"|"+usedWidth'), '24|7', omitted)
       assert(calls > 0, 'The explicitly selected legacy wrapper still performs measurements')
     } catch (error) { failures.push(error) }

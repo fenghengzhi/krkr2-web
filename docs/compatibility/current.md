@@ -1,5 +1,7 @@
 # 当前实现范围
 
+第 336 批由引擎计算字体旋转分量。支持原生矩形的内核保留独立的字形边界对象，旧内核仍走脚本实现。插件指针接口未开放。待托管验证。[336 兼容范围](../decisions/336-font-measurement-and-native-rectangles.md)
+
 第 335 批支持 64 位脚本转场时钟，按图层顺序读取手动时钟。极端溢出产生的负相位在 Web 端按零处理。待托管验证。[335 兼容边界](../decisions/335-transition-clocks-and-rule-planes.md)
 
 第 334 批由原生 System 处理参数、退出属性和输入对话框。应用锁按同源同游戏隔离。System.system 在浏览器中返回 -1 并整理缓存，不执行系统命令。待托管验证。[334 兼容范围](../decisions/334-launch-options-and-application-locks.md)

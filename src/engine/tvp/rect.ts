@@ -1,5 +1,9 @@
-/** Script-owned geometry has no host resources or native pointer lifetime. */
-export const rectClass = `
+export function rectClass(version = 0): string {
+  return version === 3 ? 'var Rect = __host("Rect.class");' : legacyRect
+}
+
+/** Older kernels predate the native rectangle and glyph result factory. */
+const legacyRect = `
 function __rectInt(value) {
   var n=int(value)&0xffffffff;
   return n>=0x80000000?n-0x100000000:n;
