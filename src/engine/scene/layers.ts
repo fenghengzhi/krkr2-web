@@ -68,6 +68,7 @@ export interface ProvinceImageLoad {
   readonly layer: LayerState
   readonly bitmap: Bitmap
   readonly generation: number
+  readonly pointRevision: number
   readonly width: number
   readonly height: number
 }
@@ -75,6 +76,7 @@ export interface LayerImageLoad {
   readonly layer: LayerState
   bitmap: Bitmap
   generation: number
+  pointRevision: number
   width: number
   height: number
   bitmapRevision: number
@@ -334,6 +336,15 @@ export class LayerTree {
     // A retained writer may have been replaced since it obtained its view.
     // The initial transparent-white template also has an engine-owned reader.
     return other || data === this.initialImage?.readPixels.data
+  }
+  private readonly beforeProvincePoint = (writer: ProvincePlane): boolean => {
+    for (const { province } of this.layers.values()) {
+      if (province?.readData === writer.readData && !writer.sharesPointsWith(province)) {
+        this.budget(writer.bytes)
+        return true
+      }
+    }
+    return false
   }
   /** Undefined keeps a plane. Replacing its last owner releases its charge. */
   private budgetReplacement(layer: LayerState, main?: number, province?: number): void {
@@ -745,6 +756,7 @@ export class LayerTree {
       layer,
       bitmap,
       generation: layer.provinceGeneration,
+      pointRevision: layer.province?.pointRevision ?? 0,
       width: bitmap.width,
       height: bitmap.height,
       bitmapRevision: bitmap.revision,
@@ -760,6 +772,7 @@ export class LayerTree {
     load.height = bitmap.height
     load.bitmapRevision = bitmap.revision
     load.generation = load.layer.provinceGeneration
+    load.pointRevision = load.layer.province?.pointRevision ?? 0
   }
   sizeImageLoad(load: LayerImageLoad, width: number, height: number): boolean {
     if (!this.imageLoadMatches(load)) return false
@@ -835,6 +848,7 @@ export class LayerTree {
       layer,
       bitmap,
       generation: layer.provinceGeneration,
+      pointRevision: province.pointRevision,
       width: bitmap.width,
       height: bitmap.height,
     }
@@ -843,6 +857,9 @@ export class LayerTree {
     return (
       this.layers.get(load.layer.id) === load.layer &&
       load.layer.provinceGeneration === load.generation &&
+      // Only the receiver sets imageModified, but a point written by any
+      // sharing peer also invalidates older in-flight loads.
+      (load.layer.province?.pointRevision ?? 0) === load.pointRevision &&
       load.layer.bitmap === load.bitmap &&
       load.bitmap.width === load.width &&
       load.bitmap.height === load.height
@@ -874,14 +891,20 @@ export class LayerTree {
     }
     const changed = layer.bitmap?.readPixels !== bitmap.readPixels
     const sourceProvince = sourceLayer.province
-    const provinceChanged = layer.province?.readData !== sourceProvince?.readData
+    // InternalSetImageSize sets width before height. Shrinking both makes
+    // ImageLayerSizeChanged expand the assigned image to the old height,
+    // then shrink it again. The retained rectangle is an independent copy.
+    const snapshot = changed && layer.width > bitmap.width && layer.height > bitmap.height
+    const provinceChanged = sourceProvince
+      ? snapshot || !sourceProvince.sharesPointsWith(layer.province)
+      : !!layer.province
     if ((changed && bitmap.hasMutableView) || (provinceChanged && sourceProvince?.hasMutableView)) {
       const mainBytes = changed ? (bitmap.hasMutableView ? bitmap.bytes : 0) : undefined
       const provinceBytes = provinceChanged ? (sourceProvince?.hasMutableView ? sourceProvince.bytes : 0) : undefined
       this.budgetReplacement(layer, mainBytes, provinceBytes)
     }
     const dest = changed ? bitmap.share(this.beforeCopy) : layer.bitmap!
-    const province = provinceChanged ? sourceProvince?.share(this.beforeCopy) : layer.province
+    const province = provinceChanged ? sourceProvince?.share(this.beforeCopy, snapshot) : layer.province
     layer.bitmap = dest
     layer.province = province
     dest.resetClip()
@@ -1036,7 +1059,7 @@ export class LayerTree {
         clip = this.clip(layer)
       if (x < clip.x || y < clip.y || x >= clip.x + clip.width || y >= clip.y + clip.height)
         return false
-      province.setPixel(x, y, value)
+      province.setPixel(x, y, value, this.beforeProvincePoint)
       layer.provinceGeneration++
       layer.imageModified = true
       return true

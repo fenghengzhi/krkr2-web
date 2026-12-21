@@ -41,7 +41,7 @@ test('new Layers share the transparent default image until an actual write, with
   } finally { tree.clear() }
 })
 
-test('assigned main and Province planes separate independently on writes in both directions', () => {
+test('shrinking both display dimensions separates assigned main and Province on writes in both directions', () => {
   const tree = new LayerTree(), source = tree.create(0), target = tree.create(0)
   try {
     image(tree, source); tree.assignImages(target, source)
@@ -64,6 +64,43 @@ test('assigned main and Province planes separate independently on writes in both
     assert.deepEqual([...province(tree, target)], [3, 29, 7, 11])
     assert.deepEqual([...province(tree, source)], [3, 5, 31, 11])
     assert.equal(tree.inspect().bitmapBytes, 40)
+  } finally { tree.clear() }
+})
+
+test('point edits reach assigned peers while resized snapshots, clips and pending loads stay independent', () => {
+  const tree = new LayerTree(), source = tree.create(0), target = tree.create(0),
+    snapshot = tree.create(0), peer = tree.create(0)
+  try {
+    image(tree, source)
+    tree.resize(target, 2, 2)
+    tree.resize(peer, 2, 1)
+    tree.assignImages(target, source)
+    tree.assignImages(snapshot, source)
+    tree.assignImages(peer, snapshot)
+    assert.equal(tree.inspect().bitmapBytes, 20)
+    const pending = tree.beginProvinceImage(source)
+    tree.set(source, 'imageModified', 0)
+    tree.bitmap(target).setClip({ x: 1, y: 0, width: 1, height: 1 })
+    assert.equal(tree.setPixel(target, 0, 0, 42, 'province'), false)
+    assert.equal(tree.inspect().bitmapBytes, 20)
+    assert.equal(tree.setPixel(target, 1, 0, 0x123, 'province'), true)
+    assert.equal(tree.finishProvinceImage(pending, provinces()), false)
+    assert.equal(tree.get(source).imageModified, false)
+    assert.equal(tree.inspect().bitmapBytes, 24)
+    assert.equal(province(tree, source), province(tree, target))
+    assert.equal(province(tree, snapshot), province(tree, peer))
+    assert.deepEqual([...province(tree, source)], [3, 35, 7, 11])
+    tree.setPixel(peer, 0, 0, 13, 'province')
+    assert.deepEqual([...province(tree, snapshot)], [13, 5, 7, 11])
+    assert.equal(province(tree, source)[0], 3)
+    tree.independImage(target, 'province')
+    tree.setPixel(source, 0, 0, 73, 'province')
+    assert.equal(province(tree, target)[0], 3)
+    assert.equal(tree.inspect().bitmapBytes, 28)
+    tree.assignImages(snapshot, source)
+    tree.setPixel(snapshot, 0, 0, 91, 'province')
+    assert.equal(province(tree, source)[0], 91)
+    assert.equal(province(tree, peer)[0], 13)
   } finally { tree.clear() }
 })
 
@@ -159,6 +196,7 @@ test('large assigned images consume one allocation and reject an over-budget wri
     tree.resizeImage(source, 2560, 2048)
     tree.setPixel(source, 0, 0, 0x112233, 'main'); tree.setPixel(source, 0, 0, 77, 'mask')
     tree.setPixel(source, 0, 0, 17, 'province')
+    tree.resize(c, 2561, 2049) // the assignment to c will shrink both dimensions
     for (const id of [a, b, c]) tree.assignImages(id, source)
     assert.equal(tree.inspect().bitmapBytes, 25 * MiB)
     tree.setPixel(a, 0, 0, 0xabcdef, 'main')
@@ -175,12 +213,28 @@ test('large assigned images consume one allocation and reject an over-budget wri
       assert.deepEqual(state(tree, b), before)
       assert.equal(main(tree, b), sharedMain); assert.equal(province(tree, b), sharedProvince)
     }
+    // A point write must separate the resized snapshot, but only once for
+    // the entire group. Failing that allocation must preserve both groups.
+    const filler = tree.create(0)
+    tree.resizeImage(filler, 2048, 2048)
+    assert.equal(tree.inspect().bitmapBytes, 61 * MiB)
+    for (const id of [b, c]) {
+      assert.throws(() => tree.setPixel(id, 0, 0, 45, 'province'), /64 MiB budget/)
+      assert.equal(province(tree, id), sharedProvince)
+      assert.equal(tree.getPixel(id, 0, 0, 'province'), 17)
+    }
+    assert.equal(tree.get(b).imageModified, false)
+    tree.destroy(filler)
     tree.releaseImages(a)
     assert.equal(tree.inspect().bitmapBytes, 25 * MiB)
     tree.setPixel(b, 0, 0, 201, 'mask')
     assert.equal(tree.inspect().bitmapBytes, 45 * MiB)
     assert.equal(tree.getPixel(source, 0, 0, 'mask'), 77); assert.equal(tree.getPixel(c, 0, 0, 'mask'), 77)
     assert.equal(tree.getPixel(b, 0, 0, 'mask'), 201)
+    tree.setPixel(b, 0, 0, 45, 'province')
+    assert.equal(tree.getPixel(source, 0, 0, 'province'), 45)
+    assert.equal(tree.getPixel(c, 0, 0, 'province'), 17)
+    assert.equal(tree.inspect().bitmapBytes, 50 * MiB)
   } finally { tree.clear() }
   assert.equal(tree.inspect().bitmapBytes, 0)
 })

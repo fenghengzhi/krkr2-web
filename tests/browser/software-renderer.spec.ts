@@ -269,7 +269,7 @@ for (const backend of ['asyncify', 'jspi']) for (const drawer of ['auto', 'gdi']
           return digest
         }
         const choice = await displayed('choice', '0|LAUNCHER READY|1|*choice|2|0')
-        expect(await read('kag.drawDevice.preferredDrawer+","+kag.drawDevice.drawer')).toBe(drawer === 'gdi' ? '2,1' : '0,4')
+        expect(await read('kag.drawDevice.preferredDrawer+","+kag.drawDevice.drawer')).toBe(drawer === 'gdi' ? '2,2' : '0,1')
         await clickLink(0, '*selected')
         const selected = await displayed('selected', '7|PATCH ROUTE 7|2|*checkpoint|3|0', choice)
         await clickLink(0, '*save')

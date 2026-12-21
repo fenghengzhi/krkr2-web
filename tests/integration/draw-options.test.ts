@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import type { FrameLayer, FrameProjection } from '../../src/engine/ports/graphics.ts'
 import { headless } from '../helpers/headless.ts'
-import { drawOptionsSource, drawOptionsExpected, zoomScene } from '../helpers/draw-options.ts'
+import { drawOptionsSource, drawOptionsExpected, drawOwnerSource, drawOwnerExpected, zoomScene } from '../helpers/draw-options.ts'
 
 const run = (binary: boolean) => binary
   ? 'Scripts.compileStorage("draw.tjs",System.dataPath+"draw.cjs",false,true,false);Scripts.execStorage(System.dataPath+"draw.cjs");'
@@ -14,15 +14,16 @@ for (const binary of [false, true]) {
   test(mode + ': launcher and user drawing defaults belong to the device created in that argument generation', async (t) => {
     const { session } = await headless({
       'krkr.exe': 'launcher', 'krkr.cf': 'dbstyle=gdi\r\n', 'savedata/krkr.cfu': 'dbstyle=d3d\r\n',
-      'game/draw.tjs': drawOptionsSource,
+      'game/draw.tjs': drawOptionsSource + drawOwnerSource,
       'game/startup.tjs': 'System.exitOnNoWindowStartup=false;' + run(binary) + 'var observed=drawOptionsReport();',
     }, { project })
     t.after(() => session.stop())
     await session.start()
     assert.equal(await session.evaluate('observed'), drawOptionsExpected)
+    assert.equal(await session.evaluate('drawOwnerReport()'), drawOwnerExpected)
   })
 
-  for (const [style, preferred, drawer] of [['gdi', 2, 1], ['ddraw', 3, 4], ['d3d', 4, 4], ['auto', 0, 4]] as const)
+  for (const [style, preferred, drawer] of [['gdi', 2, 2], ['ddraw', 3, 3], ['d3d', 4, 4], ['auto', 0, 1]] as const)
     test(`${mode}: ${style} keeps native layer coordinates through window clipping, filter changes and button selection`, async (t) => {
       const frames: { layers: FrameLayer[]; size: number[]; projection?: FrameProjection }[] = []
       const { session } = await headless({
@@ -44,12 +45,13 @@ for (const binary of [false, true]) {
       assert.equal(!!frames.at(-1)?.projection, style === 'ddraw' || style === 'd3d')
       assert.equal(await session.evaluate('zoomRoute(3,2,-4,2)'), '3/2')
       await session.idle()
+      assert.equal(await session.evaluate('skyWindow.drawDevice.drawer'), String(style === 'auto' ? 4 : drawer))
       const first = frames.at(-1)!, expected = { x: -6, y: 3, width: 144, height: 90, sourceWidth: 96, sourceHeight: 60, smooth: false }
       assert.deepEqual(first.projection, expected)
       assert.deepEqual(first.size, [192, 120])
       assert.deepEqual(first.layers.map(layer => [layer.x, layer.y, layer.width, layer.height]),
-        drawer === 1 ? [[0, 0, 96, 60]] : [[0, 0, 96, 60], [27, 32, 42, 18]])
-      if (drawer === 4) assert.deepEqual(first.layers[1]!.source, { x: 2, y: 2, width: 42, height: 18 })
+        style === 'gdi' ? [[0, 0, 96, 60]] : [[0, 0, 96, 60], [27, 32, 42, 18]])
+      if (style !== 'gdi') assert.deepEqual(first.layers[1]!.source, { x: 2, y: 2, width: 42, height: 18 })
       const versions = first.layers.map(layer => layer.revision)
       await session.evaluate('System.setArgument("-smoothzoom","yes")')
       await session.idle()

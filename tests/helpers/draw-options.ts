@@ -22,6 +22,30 @@ function drawOptionsReport(){
 `
 export const drawOptionsExpected = '4,0,2,3,4,0,0,0,0,0,4,1,3'
 
+// Keep interface values private. Only report equality and validity to the
+// Windows and Web comparisons. Neither device has a rendering target here.
+export const drawOwnerSource = String.raw`
+function drawOwnerReport(){
+ System.assignMessage("TJSNativeClassCrash","receiver");
+ var a=new Window.PassThroughDrawDevice(<%00%>),b=new Window.PassThroughDrawDevice();
+ var original=a.interface,other=b.interface,rows=[];
+ a.__drawDeviceId=other;
+ a.__host=function(){throw new Exception("shadow");};
+ b.preferredDrawer=b.dtDBGDI;
+ a.preferredDrawer=0x20000000000003;
+ rows.add(a.preferredDrawer);rows.add(b.preferredDrawer);
+ rows.add(int(a.interface==original));rows.add(int(original!=other));
+ rows.add(int((a.recreate incontextof b)(<%00%>)===void));
+ rows.add(a.drawer);rows.add(b.drawer);
+ var fake=%["__drawDeviceId"=>other];
+ try{(a.recreate incontextof fake)();rows.add("miss");}catch(e){rows.add(e.message);}
+ try{a.drawer=4;rows.add("miss");}catch(e){rows.add("readonly");}
+ invalidate a;rows.add(int(isvalid a));rows.add(int(isvalid b));rows.add(b.preferredDrawer);
+ invalidate b;return rows.join(",");
+}
+`
+export const drawOwnerExpected = '3,2,1,1,1,0,0,receiver,readonly,0,1,2'
+
 /** A small chapter selector. The button lives inside a wider bitmap with
  * bright green pixels just outside its source clip. Filtering it separately
  * would leak green into the sky or give its edge the wrong coverage. */

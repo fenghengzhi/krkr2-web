@@ -1,7 +1,11 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { headless } from '../helpers/headless.ts'
+import { headless, loadHeadlessRuntime } from '../helpers/headless.ts'
 import type { FrameLayer } from '../../src/engine/ports/graphics.ts'
+
+const variant = process.env.KRKR_TEXT_VARIANT ?? 'asyncify'
+if (variant !== 'asyncify' && variant !== 'jspi') throw new Error('Unknown draw device runtime')
+const createRuntime = await loadHeadlessRuntime(variant)
 
 const source = String.raw`
 System.exitOnWindowClose=false;
@@ -18,6 +22,23 @@ a.visible=true;b.visible=true;a.update();b.update();
 function changeHint(){a.drawDevice.preferredDrawer=Window.PassThroughDrawDevice.dtDBD3D;return a.drawDevice.drawer;}
 function rebuild(){a.drawDevice.recreate();var before=a.drawDevice.drawer;a.update();return before+","+a.drawDevice.drawer;}
 function resizeAndChoose(){a.drawDevice.preferredDrawer=2;a.setInnerSize(4,1);a.update();return a.drawDevice.drawer;}
+function retarget(){
+ var left=a.drawDevice,right=b.drawDevice,original=left.interface,rows=[];
+ left.__drawDeviceId=right.interface;left.__host=function(){throw new Exception("shadow");};
+ left.preferredDrawer=3;right.preferredDrawer=2;
+ rows.add(int(original==left.interface));rows.add(left.preferredDrawer);rows.add(right.preferredDrawer);
+ (left.recreate incontextof right)();rows.add(left.drawer);rows.add(right.drawer);
+ try{(left.recreate incontextof %["__drawDeviceId"=>right.interface])();rows.add(0);}catch(e){rows.add(1);}
+ try{global.__host("DrawDevice.prefer",right.interface,left,4);rows.add(0);}catch(e){rows.add(1);}
+ rows.add(right.preferredDrawer);return rows.join(",");
+}
+function redrawAtZoom(){
+ var device=a.drawDevice,rows=[];
+ a.setZoom(2,1);device.recreate();rows.add(device.drawer);
+ device.preferredDrawer=3;a.setZoom(3,1);a.update();rows.add(device.drawer);
+ a.setZoom(1,1);a.update();rows.add(device.drawer);
+ return rows.join(",");
+}
 function detach(){var old=a.drawDevice;a.drawDevice=void;a.update();return int(isvalid old)+","+int(a.drawDevice===void)+","+int(a.primaryLayer===null);}
 function restore(){a.drawDevice=new Window.PassThroughDrawDevice();a.update();return a.drawDevice.drawer;}
 function readonlyDevice(which){try{if(which==0)a.drawDevice.drawer=3;else if(which==1)a.drawDevice.interface=0;else a.drawDevice.dtDrawDib=9;}catch(e){return 1;}return 0;}
@@ -27,7 +48,7 @@ function forge(){var old=a.drawDevice,d=new Window.PassThroughDrawDevice(),fake=
 function replaceFake(){a.drawDevice=new Window.PassThroughDrawDevice();a.update();return a.drawDevice.drawer;}
 function retire(){var old=a.drawDevice;invalidate a;return int(isvalid old)+","+int(isvalid b)+","+b.drawDevice.drawer;}
 class CustomDevice extends Window.PassThroughDrawDevice {
- function CustomDevice(){super.PassThroughDrawDevice();}
+ function CustomDevice(){preferredDrawer=3;super.PassThroughDrawDevice();if(preferredDrawer!=3)throw new Exception("reset");}
  function finalize(){global.customFinalized++;}
 }
 var customFinalized=0;
@@ -39,7 +60,7 @@ async function fixture(binary: boolean) {
   const frames = new Map<number, FrameLayer[]>(), recreated: number[] = [], closed: number[] = []
   const f = await headless({ 'device.tjs': source, 'startup.tjs': binary
     ? 'Scripts.compileStorage("device.tjs","savedata/device.cjs",false,true,false);Scripts.execStorage("savedata/device.cjs");'
-    : 'Scripts.execStorage("device.tjs");' }, { renderer: {
+    : 'Scripts.execStorage("device.tjs");' }, { createRuntime, renderer: {
       present(layers, _width, _height, windowId) { frames.set(windowId!, layers.map((layer) => ({ ...layer,
         pixels: { ...layer.pixels, data: layer.pixels.data.slice() } }))) },
       recreateWindow(id) { recreated.push(id) }, closeWindow(id) { closed.push(id) }, dispose() {},
@@ -55,12 +76,12 @@ async function fixture(binary: boolean) {
 }
 
 for (const binary of [false, true]) {
-  const mode = binary ? 'bytecode' : 'source'
+  const mode = variant + '/' + (binary ? 'bytecode' : 'source')
   test(`${mode}: public draw-device hints select actual CPU composition and recreate only their Window`, { timeout: 60000 }, async () => {
     const f = await fixture(binary)
     try {
       assert.equal(await f.session.evaluate('[Window.PassThroughDrawDevice.dtNone,Window.PassThroughDrawDevice.dtDrawDib,Window.PassThroughDrawDevice.dtDBGDI,Window.PassThroughDrawDevice.dtDBDD,Window.PassThroughDrawDevice.dtDBD3D].join(",")'), '0,1,2,3,4')
-      assert.equal(await f.session.evaluate('a.drawDevice.preferredDrawer+","+a.drawDevice.drawer+","+b.drawDevice.drawer'), '1,1,4')
+      assert.equal(await f.session.evaluate('a.drawDevice.preferredDrawer+","+a.drawDevice.drawer+","+b.drawDevice.drawer'), '1,1,1')
       const cpu = f.frames.get(f.a)!
       assert.equal(cpu.length, 1)
       assert.equal(cpu[0]!.type, 12)
@@ -68,15 +89,36 @@ for (const binary of [false, true]) {
       const other = f.frames.get(f.b)!
       assert.equal(await f.session.evaluate('changeHint()'), '1')
       f.recreated.length = 0
-      assert.equal(await f.session.evaluate('rebuild()'), '0,4')
+      assert.equal(await f.session.evaluate('rebuild()'), '4,4')
       assert.deepEqual(f.recreated, [f.a])
       assert.equal(f.frames.get(f.a)!.length, 2, 'Accelerated route submits the two original layer bitmaps')
       assert.deepEqual(f.frames.get(f.b), other)
-      assert.equal(await f.session.evaluate('resizeAndChoose()'), '1')
+      assert.equal(await f.session.evaluate('resizeAndChoose()'), '4')
+      assert.equal(f.frames.get(f.a)!.length, 2)
+      assert.equal(await f.session.evaluate('rebuild()'), '2,2')
       assert.equal(f.frames.get(f.a)!.length, 1)
       assert.equal(await f.session.evaluate('[readonlyDevice(0),readonlyDevice(1),readonlyDevice(2)].join(",")'), '1,1,1')
     } finally { await f.session.stop() }
     assert.equal(f.session.snapshot().handles, 0)
+  })
+  test(`${mode}: a borrowed recreate follows its receiver and ignores script fields`, async () => {
+    const f = await fixture(binary)
+    try {
+      f.recreated.length = 0
+      assert.equal(await f.session.evaluate('retarget()'), '1,3,2,1,2,1,1,2')
+      assert.deepEqual(f.recreated, [f.b])
+      assert.equal(f.frames.get(f.a)!.length, 1)
+      assert.equal(await f.session.evaluate('rebuild()'), '3,3')
+      assert.equal(f.frames.get(f.a)!.length, 2)
+    } finally { await f.session.stop() }
+    assert.ok(Object.values(f.session.inspectOwnership()).every(value => value === 0))
+  })
+  test(`${mode}: scaled DrawDib switches to GDI and reevaluates preference on return to actual size`, async () => {
+    const f = await fixture(binary)
+    try {
+      assert.equal(await f.session.evaluate('redrawAtZoom()'), '2,2,3')
+      assert.equal(f.frames.get(f.a)!.length, 2)
+    } finally { await f.session.stop() }
   })
   test(`${mode}: replacing a draw device invalidates its old identity before interface validation and Window retirement`, { timeout: 60000 }, async () => {
     const f = await fixture(binary)
@@ -88,11 +130,11 @@ for (const binary of [false, true]) {
       assert.equal(f.session.inspectOwnership().weakOwners, owners)
       assert.equal(await f.session.evaluate('detach()'), '0,1,1')
       assert.deepEqual(f.frames.get(f.a), [])
-      assert.equal(await f.session.evaluate('restore()'), '4')
+      assert.equal(await f.session.evaluate('restore()'), '1')
       assert.equal(await f.session.evaluate('forge()'), '0,1,Draw device interface is not owned by this object')
       assert.deepEqual(f.frames.get(f.a), [])
-      assert.equal(await f.session.evaluate('replaceFake()'), '4')
-      assert.equal(await f.session.evaluate('retire()'), '0,1,4')
+      assert.equal(await f.session.evaluate('replaceFake()'), '1')
+      assert.equal(await f.session.evaluate('retire()'), '0,1,1')
       assert.deepEqual(f.closed, [f.a])
     } finally { await f.session.stop() }
     assert.equal(f.session.snapshot().handles, 0)

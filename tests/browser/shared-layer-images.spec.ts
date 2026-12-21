@@ -17,7 +17,7 @@ for(var i=0;i<8;i++){
 }
 var clicks=0;
 function choosePage(){
- pages[0].fillRect(0,0,160,80,0xffc06020);pages[0].setProvincePixel(24,18,0);
+ pages[0].fillRect(0,0,160,80,0xffc06020);pages[0].independProvinceImage();pages[0].setProvincePixel(24,18,0);
  Debug.message("gallery-selected:"+ (++clicks));
 }
 pages[0].onClick=function(x,y){global.choosePage();};
@@ -26,6 +26,10 @@ root.onClick=function(x,y){global.Debug.message("gallery-background:"+ (++global
 function restoreGalleryPage(){
  pages[0].visible=false;pages[1].visible=true;win.update();
  return [sheet.getProvincePixel(24,18),pages[0].getProvincePixel(24,18),pages[1].getProvincePixel(24,18)].join(",");
+}
+function changeSharedHotspot(value){
+ sheet.setProvincePixel(24,18,value);
+ return [pages[0].getProvincePixel(24,18),pages[1].getProvincePixel(24,18)].join(",");
 }
 pages[0].visible=true;win.visible=true;win.update();
 `
@@ -53,6 +57,10 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
       await evaluate(page, 'restoreGalleryPage()', '7,0,7')
       await expect.poll(color).toEqual([32, 64, 128, 255])
       await click('gallery-other:3')
+      await evaluate(page, 'changeSharedHotspot(0)', '0,0')
+      await click('gallery-background:4')
+      await evaluate(page, 'changeSharedHotspot(11)', '0,11')
+      await click('gallery-other:5')
       for (const { id, expected } of sharedImageCases) await evaluate(page, `sharedImageRun("${id}")`, expected)
       await expect(page.locator('#logs .error')).toHaveCount(0)
     } finally { await game.stop() }

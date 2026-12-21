@@ -7,7 +7,9 @@ export const layerPixelCases = [
   { id: 'pixels-conversion', expected: 'convert,convert,convert,convert,convert,convert|0' },
   { id: 'pixels-errors', expected: 'outside,outside,0|bare,bare,bare,bare,0|changed' },
   { id: 'pixels-bound', expected: '1,1,1|1122867,73,41|66051,255,35|0,0,0' },
-  { id: 'pixels-clip', expected: '0|1122867,73,41|1|66051,255,35|1122867,73,41' },
+  { id: 'pixels-clip', expected: '0|1122867,73,41|1|66051,255,35|1122867,73,35' },
+  { id: 'pixels-province-size', expected: '8,8,8,5|9,9,9,9' },
+  { id: 'pixels-province-split', expected: '17,17,0|17,23|29,31' },
 ] as const
 
 export const layerPixelSource = String.raw`
@@ -72,6 +74,30 @@ function pixelObserveRun(id,a,b){
   System.assignMessage("TVPOutOfRectangle","changed");
   try{var ignored=b.getMaskPixel(0,-1);}catch(e){return first+"|"+rows.join(",")+"|"+e.message;}
   return "unexpected";
+ }
+ if(id=="pixels-province-size"){
+  a.setProvincePixel(1,0,5);
+  for(var i=0;i<4;i++){
+   b.setSize(2+(i%2),2+(i>>1));b.assignImages(a);
+   a.setProvincePixel(1,0,8);rows.add(b.getProvincePixel(1,0));
+   a.setProvincePixel(1,0,5);
+  }
+  var before=rows.join(",");rows.clear();
+  for(var i=0;i<4;i++){
+   b.setSize(2+(i%2),2+(i>>1));b.assignImages(a);b.assignImages(a);
+   b.setProvincePixel(1,0,9);rows.add(a.getProvincePixel(1,0));
+   a.setProvincePixel(1,0,5);
+  }
+  return before+"|"+rows.join(",");
+ }
+ if(id=="pixels-province-split"){
+  a.setProvincePixel(0,0,11);b.assignImages(a);a.imageModified=false;
+  b.setProvincePixel(0,0,17);
+  var first=[a.getProvincePixel(0,0),b.getProvincePixel(0,0),int(a.imageModified)].join(",");
+  b.independProvinceImage();b.setProvincePixel(0,0,23);
+  var second=a.getProvincePixel(0,0)+","+b.getProvincePixel(0,0);
+  b.assignImages(a);b.face=dfProvince;b.fillRect(0,0,1,1,31);a.setProvincePixel(0,0,29);
+  return first+"|"+second+"|"+a.getProvincePixel(0,0)+","+b.getProvincePixel(0,0);
  }
  pixelAssign(a,1,0,0x112233,73,41);
  pixelAssign(b,1,0,0,0,0);

@@ -7,7 +7,8 @@ import { AudioResourceSources } from '../../src/engine/storage/audio-sources.ts'
 import { CddaDiscs, openCddaSelection } from '../../src/engine/storage/cdda.ts'
 import { openCddaPcmSource } from '../../src/formats/audio/cdda-source.ts'
 import { cueTrackParts } from '../../src/formats/audio/cue.ts'
-import { parseFlacCdSheet, maxFlacCdSheet } from '../../src/formats/audio/flac-cuesheet.ts'
+import { flacCueTag, parseFlacCdSheet, maxFlacCdSheet } from '../../src/formats/audio/flac-cuesheet.ts'
+import { PcmSourceContext } from '../../src/formats/audio/pcm-source.ts'
 import { readFlacDisc } from '../../src/formats/audio/flac-source.ts'
 import { flacAlbum } from '../helpers/cdda-flac.ts'
 
@@ -271,6 +272,26 @@ test('CUESHEET text stays inside its own FLAC and recognizes the independent tra
   const single = 'CUESHEET=FILE "../../original.wav" WAVE\n' + tracks
   const bound = await readFlacDisc(memory(image([single])), 'owned.flac')
   assert.deepEqual(bound.files, [{ name: 'owned.flac', type: 'FLAC' }])
+  // Split a four-byte code point across two reads of the tag payload.
+  const label = 'REM ' + 'a'.repeat(65535 - 3 - 4) + '🎼 曲目\nFILE "音楽.wav" WAVE\n' + tracks
+  const tagged = image(['CUESHEET=\ufeff' + label])
+  const payload = tagged.subarray(46, 46 + tagged.readUIntBE(43, 3))
+  const context = new PcmSourceContext(memory(payload), {})
+  try { assert.equal(await flacCueTag(context, 0, payload.length), label) }
+  finally { context.close() }
+  assert.deepEqual(await readFlacDisc(memory(tagged), 'owned.flac'), bound)
+  const cancelled = new Error('cancel during tag decoding')
+  let remaining = 0
+  const interrupt = new PcmSourceContext({ size: payload.length, async read(at, length) {
+    if (at + length === payload.length) remaining = 2 // end of read, then decoder yield
+    return payload.subarray(at, at + length)
+  } }, { checkpoint() { if (remaining && !--remaining) throw cancelled } })
+  try { await assert.rejects(flacCueTag(interrupt, 0, payload.length), (e) => e === cancelled) }
+  finally { interrupt.close() }
+  for (const tail of [[0xf0, 0x9f, 0x8e], [0xc0, 0x80], [0xed, 0xa0, 0x80]]) {
+    const field = Buffer.concat([Buffer.from(entry + 'REM '), Buffer.from(tail)])
+    await assert.rejects(readFlacDisc(memory(image([field])), 'bad.flac'), /CUESHEET tag must be UTF-8/)
+  }
   for (const fields of [[entry, entry], [single + 'FILE "other.wav" WAVE\nTRACK 02 AUDIO\nINDEX 01 00:00:00\n'],
     ['CUESHEET=TRACK 01 MODE1/2352\nINDEX 01 00:00:00\n'], ['CUESHEET=TRACK 01 AUDIO\nINDEX 01 01:36:00\n'],
     [Buffer.concat([Buffer.from('CUESHEET='), Buffer.from([0xff])])], ['CUESHEET=' + 'x'.repeat(1048577)]])

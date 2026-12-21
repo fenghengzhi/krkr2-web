@@ -80,7 +80,7 @@ for (const binary of [false, true])
       assert.equal(await session.evaluate('smallImages()'), '1122867,77,17')
       assert.equal(session.snapshot().bitmapBytes, 10)
       assert.equal(await session.evaluate('writeCopies()'),
-        '66051,77,31|1122867,77,17|11259375,201,29|1122867,88,37|1122867,77,17')
+        '66051,77,31|1122867,77,31|11259375,201,29|1122867,88,37|1122867,77,31')
       assert.equal(await session.evaluate('exclusiveImages()'), '1122867,88,37')
       assert.equal(await session.evaluate('replaceImage()'),
         '11189196,255,0|1122867,255,0|16777215,0,0|66051,77,31')

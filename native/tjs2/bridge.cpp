@@ -2052,6 +2052,7 @@ static void registerDebug(Vm* vm, HostClass* object) {
 #include "action-events.inc"
 #include "event-sources.inc"
 #include "menu-item.inc"
+#include "draw-device.inc"
 
 // Pad instances carry only their host identity. HostLifetime owns retirement;
 // neither this native slot nor the copied properties retain the TJS receiver.
@@ -2672,6 +2673,11 @@ API int krkr_proxy_bind_owner(Vm* vm, tTJSVariant* value, unsigned handle) {
     return proxy->BindOwner(owner);
 }
 API void krkr_value_set_class(Vm* vm, tTJSVariant* value, const tjs_char* prefix, int id, const tjs_char* className) {
+    if(id == 0 && ttstr(prefix) == u"DrawDevice" && ttstr(className) == u"PassThroughDrawDevice") {
+        krkr::NativeOwner<DrawDeviceClass> object(new DrawDeviceClass(vm));
+        *value = tTJSVariant(object.get());
+        return;
+    }
     if(id == 0 && ttstr(prefix) == u"Menu" && ttstr(className) == u"MenuItem") {
         krkr::NativeOwner<MenuItemClass> object(new MenuItemClass(vm));
         *value = tTJSVariant(object.get());
@@ -2811,6 +2817,7 @@ API unsigned krkr_native_pad_version() { return 1; }
 API unsigned krkr_native_events_version() { return 1; }
 API unsigned krkr_native_sound_buffers_version() { return 1; }
 API unsigned krkr_native_menu_item_version() { return 1; }
+API unsigned krkr_native_draw_device_version() { return 1; }
 API unsigned krkr_native_phase_vocoder_version() { return 1; }
 API int krkr_phase_vocoder_identifier(Vm* vm, unsigned handle) {
     if(shuttingDown || !vm || vm->released.count(handle)) return -1;

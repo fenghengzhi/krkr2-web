@@ -1469,6 +1469,7 @@ jobs:
             tests/integration/event-actions.test.ts \
             tests/integration/sound-receivers.test.ts \
             tests/integration/menu-receivers.test.ts \
+            tests/integration/window-draw-device.test.ts \
             tests/integration/layer-transfers.test.ts tests/integration/video-receiver.test.ts \
             tests/integration/video-arguments.test.ts | tee out/ci/game-text-units-jspi.tap
       - name: Check resampled chapter glyphs, frozen language changes and opening clocks after silent video warmup

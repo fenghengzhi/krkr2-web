@@ -9,12 +9,30 @@ function preferredDrawer(style: string | undefined): number {
   }
 }
 
+interface DrawTarget {
+  zoomed: boolean
+  main: boolean
+}
+interface Drawer {
+  zoomed: boolean
+  type: number
+  backend: 'software' | 'accelerated'
+  buffered: boolean
+}
+interface Device {
+  identity: string
+  preferred: number
+  active?: Drawer
+  window?: number
+  unobserve?: () => void
+}
+
 /** Script-visible passthrough devices own Window presentation choices, not OS
  * pointers. Windows-only backends map to the supported Web CPU/WebGL paths. */
 export class DrawDevices {
   private next = 1
   private disposed = false
-  private devices = new Map<number, { identity: string; preferred: number; drawer: number; buffered: boolean; window?: number; size?: string; unobserve?: () => void }>()
+  private devices = new Map<number, Device>()
   private windows = new Map<number, number>()
   constructor(
     private readonly reset: (window: number, recreate: boolean) => void,
@@ -26,7 +44,7 @@ export class DrawDevices {
     const id = this.next++
     // PassThroughDrawDevice copies the current default to each new object.
     // A later change to -dbstyle must not overwrite an existing preference.
-    this.devices.set(id, { identity, preferred: preferredDrawer(this.argument('-dbstyle')), drawer: 0, buffered: false })
+    this.devices.set(id, { identity, preferred: preferredDrawer(this.argument('-dbstyle')) })
     try {
       const unobserve = observe?.(() => this.destroy(id))
       const device = this.devices.get(id)
@@ -42,19 +60,21 @@ export class DrawDevices {
   }
   preferred(id: number): number { return this.get(id).preferred }
   setPreferred(id: number, value: number): void { this.get(id).preferred = value | 0 }
-  drawer(id: number): number { return this.get(id).drawer }
+  drawer(id: number): number { return this.get(id).active?.type ?? 0 }
+  checkOwner(id: number, identity: string): void {
+    if (this.get(id).identity !== identity) throw new Error('Draw device interface is not owned by this object')
+  }
   attach(window: number, id: number, identity: string): void {
+    this.checkOwner(id, identity)
     const device = this.get(id)
-    if (device.identity !== identity) throw new Error('Draw device interface is not owned by this object')
     if (device.window !== undefined && device.window !== window)
       throw new Error('A draw device cannot be shared by multiple Web windows')
     const previousId = this.windows.get(window)
     if (previousId === id) return
     const previous = previousId === undefined ? undefined : this.devices.get(previousId)
-    if (previous) { previous.window = undefined; previous.drawer = 0; previous.size = undefined }
+    if (previous) { previous.window = undefined; previous.active = undefined }
     device.window = window
-    device.drawer = 0
-    device.size = undefined
+    device.active = undefined
     this.windows.set(window, id)
     // Publish the complete ownership change before calling the output backend:
     // disposal/status callbacks may synchronously retire this Window.
@@ -66,43 +86,42 @@ export class DrawDevices {
     if (id === undefined) return
     this.windows.delete(window)
     const device = this.devices.get(id)
-    if (device?.window === window) { device.window = undefined; device.drawer = 0; device.size = undefined }
+    if (device?.window === window) { device.window = undefined; device.active = undefined }
     this.reset(window, true)
   }
-  recreate(id: number): void {
-    const device = this.get(id)
-    device.drawer = 0
-    device.size = undefined
-    if (device.window !== undefined) this.reset(device.window, true)
+  private select(preferred: number, { zoomed, main }: DrawTarget): Drawer {
+    // Keep the script-visible Windows type separate from the Web renderer.
+    // Use the accelerated path for the native driver benchmark fallback.
+    const software = preferred === 1 || preferred === 2
+    const type = software ? (zoomed ? 2 : preferred)
+      : preferred === 3 || preferred === 4 ? preferred
+      : zoomed || (main && this.argument('-usedb') === 'yes') ? 4 : 1
+    return { zoomed, type, backend: software ? 'software' : 'accelerated', buffered: zoomed || type >= 3 }
   }
-  /** Selection is deferred until actual drawing, or a source/destination size
-   * change. Assigning preferredDrawer alone does not replace an active drawer. */
-  prepare(window: number, width: number, height: number, sourceWidth: number, sourceHeight: number,
-    zoomed = false, main = false): number {
+  recreate(id: number, current: (window: number) => DrawTarget | undefined): void {
+    const device = this.get(id), window = device.window
+    if (window === undefined) return
+    // SetToRecreateDrawer and EnsureDrawer run in the same script call,
+    // including before the Window's first presentation.
+    const target = current(window)
+    device.active = target && this.select(device.preferred, target)
+    this.reset(window, true)
+  }
+  prepare(window: number, target: DrawTarget | undefined): Drawer['backend'] | undefined {
     const id = this.windows.get(window)
-    if (id === undefined) return 0
+    if (id === undefined) return
     const device = this.get(id)
-    if (!sourceWidth || !sourceHeight) {
-      device.drawer = 0
-      return 0
-    }
-    const size = `${width}:${height}:${sourceWidth}:${sourceHeight}:${zoomed}`
-    if (!device.drawer || device.size !== size) {
-      device.drawer = device.preferred === 1 || device.preferred === 2 ? 1 : 4
-      // GDI's software composition already completes a single image. On
-      // accelerated paths a scaled Window always needs the primary plane.
-      // The non-zoomed secondary Window keeps its automatic direct path.
-      device.buffered = zoomed || device.preferred === 3 || device.preferred === 4 ||
-        (main && device.preferred === 0 && this.argument('-usedb') === 'yes')
-      device.size = size
-    }
-    return device.drawer
+    // A source-only resize reuses the previous type. A change in whether
+    // scaling is required re-evaluates the current preferredDrawer.
+    if (!target) device.active = undefined
+    else if (device.active?.zoomed !== target.zoomed) device.active = this.select(device.preferred, target)
+    return device.active?.backend
   }
   projection(window: number, destination: Rect, sourceWidth: number, sourceHeight: number): FrameProjection | undefined {
     const id = this.windows.get(window)
     if (id === undefined || !sourceWidth || !sourceHeight || !destination.width || !destination.height) return
     const device = this.get(id)
-    if (!device.drawer || !device.buffered) return
+    if (!device.active?.buffered) return
     // Unlike the preferred drawer, interpolation is sampled at presentation.
     return { ...destination, sourceWidth, sourceHeight, smooth: this.argument('-smoothzoom') !== 'no' }
   }
@@ -125,7 +144,7 @@ export class DrawDevices {
     if (id === undefined) return
     this.windows.delete(window)
     const device = this.devices.get(id)
-    if (device) { device.window = undefined; device.drawer = 0; device.size = undefined }
+    if (device) { device.window = undefined; device.active = undefined }
   }
   dispose(): void {
     this.disposed = true

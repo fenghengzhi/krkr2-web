@@ -1,3 +1,4 @@
+import { decodeUtf8 } from '../text/utf8.ts'
 import { cueLimits, parseCue, type CueSheet, type CueTrack } from './cue.ts'
 import { audioView, pcmSourceLimits, type PcmSourceContext } from './pcm-source.ts'
 
@@ -95,8 +96,13 @@ export async function flacCueTag(context: PcmSourceContext, start: number, lengt
         const count = Math.min(data.length - pos, pcmSourceLimits.readBytes)
         data.set(await context.read(at + 9 + pos, count), pos)
       }
-      try { text = new TextDecoder('utf-8', { fatal: true }).decode(data) }
-      catch { return invalid('CUESHEET tag must be UTF-8') }
+      const decoder = decodeUtf8(data, () => invalid('CUESHEET tag must be UTF-8'))
+      let part = decoder.next()
+      while (!part.done) {
+        await context.checkpoint()
+        part = decoder.next()
+      }
+      text = part.value.replace(/^\ufeff/, '')
     }
     at += size
   }

@@ -79,7 +79,7 @@ for (const binary of [false, true]) test(`${variant}/${binary ? 'bytecode' : 'so
           else assert.equal(hits.mask, 0)
         }
         const planes = await session.evaluate('copyAndEdit()')
-        assert.equal(planes, '0|16777215,255,255|66051,32,7|0|0|pixel-range|pixel-range|retired')
+        assert.equal(planes, '0|16777215,255,7|66051,32,7|0|0|pixel-range|pixel-range|retired')
         edited ??= planes
         assert.equal(planes, edited)
         if (route !== 'ordinary') assert(hits.province > 0)

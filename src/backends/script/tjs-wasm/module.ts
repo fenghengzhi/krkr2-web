@@ -109,6 +109,8 @@ export interface WasmManifest {
     nativeSoundBuffers?: number
     /** Native menu actions, registered children and modal popup calls. */
     nativeMenuItem?: number
+    /** Per-instance PassThroughDrawDevice identities and receiver checks. */
+    nativeDrawDevice?: number
     /** Static Debug API with bound Console and Controller classes. */
     nativeDebug?: number
     nativePhaseVocoder?: number

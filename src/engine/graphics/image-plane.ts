@@ -31,9 +31,9 @@ export class ImagePlane {
   }
   independ(copy = true): boolean {
     if (!this.checkShare) return false
-    const { width, height, data } = this.storage
+    const { data } = this.storage
     const shared = this.checkShare(data, this)
-    if (shared) this.storage = { width, height, data: copy ? data.slice() : new Uint8Array(data.length) }
+    if (shared) this.storage = { ...this.storage, data: copy ? data.slice() : new Uint8Array(data.length) }
     this.checkShare = undefined
     return shared
   }

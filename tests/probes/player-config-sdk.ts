@@ -8,7 +8,7 @@ import { expectedVideoSegments, videoSegmentSource } from '../helpers/video-segm
 import { patchCaseExpected, patchCaseFiles, patchCaseSource } from '../helpers/patch-case.ts'
 import { launcherExpected, launcherFiles, launcherTraceSource } from '../helpers/launcher-map.ts'
 import { cdVolumeExpected, cdVolumeSource } from '../helpers/cd-volume-options.ts'
-import { drawOptionsExpected, drawOptionsSource } from '../helpers/draw-options.ts'
+import { drawOptionsExpected, drawOptionsSource, drawOwnerExpected, drawOwnerSource } from '../helpers/draw-options.ts'
 import { glyphMethodSource } from '../helpers/glyph-resampling.ts'
 
 assert.equal(process.env.GITHUB_ACTIONS, 'true')
@@ -101,7 +101,7 @@ ${id === 'embedded-empty' ? videoSegmentSource : ''}
 ${id === 'embedded-empty' ? patchCaseSource : ''}
 ${id === 'launcher-map' ? launcherTraceSource : ''}
 ${id === 'cd-volume' ? cdVolumeSource : ''}
-${id === 'draw-options' ? drawOptionsSource : ''}
+${id === 'draw-options' ? drawOptionsSource + drawOwnerSource : ''}
 ${id.startsWith('glyph-') ? glyphMethodSource : ''}
 record("start");
 System.exceptionHandler=function(e){record("fatal|"+e.message.escape());System.exit();return true;};
@@ -127,7 +127,7 @@ try{
  ${id === 'embedded-empty' ? 'record("patch-search|"+patchCaseTrace());' : ''}
  ${id === 'launcher-map' ? 'record("launcher|"+launcherTrace());' : ''}
  ${id === 'cd-volume' ? 'record("cd-volume|"+cdVolumeReport());' : ''}
- ${id === 'draw-options' ? 'record("draw-options|"+drawOptionsReport());' : ''}
+ ${id === 'draw-options' ? 'record("draw-options|"+drawOptionsReport());record("draw-owner|"+drawOwnerReport());' : ''}
  ${id.startsWith('glyph-') ? 'record("glyph|"+glyphMethodReport());' : ''}
  var proof=${JSON.stringify('config-proof:' + id + '|')}+argument("-route")+"|"+argument("-datapath");
  [proof].save(System.dataPath+"config-proof.txt");
@@ -243,7 +243,7 @@ if (process.argv[2] === 'inspect-stock') {
       ? ['segments|' + expectedVideoSegments, 'patch-search|' + patchCaseExpected] : []),
       ...(item.id === 'launcher-map' ? ['launcher|' + launcherExpected] : []),
       ...(item.id === 'cd-volume' ? ['cd-volume|' + cdVolumeExpected] : []),
-      ...(item.id === 'draw-options' ? ['draw-options|' + drawOptionsExpected] : []),
+      ...(item.id === 'draw-options' ? ['draw-options|' + drawOptionsExpected, 'draw-owner|' + drawOwnerExpected] : []),
       ...(item.id.startsWith('glyph-') ? ['glyph|' + (item.id.slice(6) + '|').repeat(3) + 'mono'] : []),
       `saved|${expectedProof}`, 'done']
     let expected = [...prefix, ...(item.cacheLimit === 'auto' ? ['<host automatic cache observations>'] : cacheRows(item.cacheLimit)), ...suffix]

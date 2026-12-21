@@ -3971,6 +3971,16 @@ export class EngineSession {
   present(onlyWindowId?: number, synchronous = false): void {
     this.submitFrames(onlyWindowId, synchronous)
   }
+  private drawDeviceFrame(window: WindowRecord) {
+    const primaryId = this.inputControllers.get(window.id)?.root() ?? 0,
+      primary = this.layers.has(primaryId) ? this.layers.get(primaryId) : undefined,
+      geometry = drawDeviceGeometry(window.state, primary?.width ?? 0, primary?.height ?? 0)
+    const target = primary?.width && primary.height ? {
+      zoomed: geometry.width !== primary.width || geometry.height !== primary.height,
+      main: window.id === this.windows?.mainId,
+    } : undefined
+    return { primaryId, primary, geometry, target }
+  }
   /** Report newly accepted drawable pixels, even for a repeated revision. */
   private submitFrames(onlyWindowId?: number, synchronous = false): boolean {
     this.presentInputViews()
@@ -4010,14 +4020,10 @@ export class EngineSession {
         continue
       }
       const viewportWidth = Math.max(1, window.viewportWidth), viewportHeight = Math.max(1, window.viewportHeight),
-        primaryId = this.inputControllers.get(target.id)?.root() ?? 0,
-        primary = this.layers.has(primaryId) ? this.layers.get(primaryId) : undefined,
-        geometry = drawDeviceGeometry(window, primary?.width ?? 0, primary?.height ?? 0),
-        zoomed = !!primary && (geometry.width !== primary.width || geometry.height !== primary.height),
-        drawer = primary ? this.drawDevices.prepare(target.id, viewportWidth, viewportHeight, primary.width, primary.height,
-          zoomed, target.id === this.windows?.mainId) : 0,
+        { primaryId, primary, geometry, target: deviceTarget } = this.drawDeviceFrame(target),
+        backend = this.drawDevices.prepare(target.id, deviceTarget),
         drawing = window.visible && window.viewportWidth > 0 && window.viewportHeight > 0 &&
-          drawer !== 0 && geometry.width > 0 && geometry.height > 0,
+          backend !== undefined && geometry.width > 0 && geometry.height > 0,
         projection = drawing && primary ? this.drawDevices.projection(target.id, geometry, primary.width, primary.height) : undefined
       const presented = this.deps.renderer.present(
         drawing
@@ -4030,7 +4036,7 @@ export class EngineSession {
               target.id,
               1,
               primaryId,
-              drawer === 1,
+              backend === 'software',
             )
           : [],
         viewportWidth,
@@ -5635,6 +5641,9 @@ export class EngineSession {
       case 'Events.destroy':
         this.events!.destroy(number(0))
         break
+      case 'DrawDevice.class':
+        value = { type: 'class', namespace: 'DrawDevice', id: 0, className: 'PassThroughDrawDevice', properties: [] }
+        break
       case 'DrawDevice.create': {
         if (!isScriptObject(args[0])) throw new Error('Expected a draw device object')
         const runtime = this.runtime!, owner = args[0]
@@ -5644,13 +5653,24 @@ export class EngineSession {
         }))
         break
       }
-      case 'DrawDevice.recreate': this.drawDevices.recreate(number(0)); break
-      case 'DrawDevice.preferred': value = BigInt(this.drawDevices.preferred(number(0))); break
-      case 'DrawDevice.prefer': this.drawDevices.setPreferred(number(0), Number(BigInt.asIntN(32, args[1] as bigint))); break
-      case 'DrawDevice.drawer': value = BigInt(this.drawDevices.drawer(number(0))); break
-      case 'DrawDevice.interface':
-        this.drawDevices.drawer(number(0)) // Validate the live interface before exposing its opaque identity.
-        value = BigInt(number(0)); break
+      case 'DrawDevice.recreate':
+      case 'DrawDevice.preferred':
+      case 'DrawDevice.prefer':
+      case 'DrawDevice.drawer':
+      case 'DrawDevice.interface': {
+        if (!isScriptObject(args[1])) throw new TjsError('TJSNativeClassCrash')
+        const id = number(0)
+        this.drawDevices.checkOwner(id, this.runtime!.objectIdentity(args[1]))
+        if (operation === 'DrawDevice.recreate') this.drawDevices.recreate(id, windowId => {
+          const window = this.registeredWindow(windowId)
+          return window && this.drawDeviceFrame(window).target
+        })
+        else if (operation === 'DrawDevice.prefer') this.drawDevices.setPreferred(id, number(2))
+        else if (operation === 'DrawDevice.preferred') value = BigInt(this.drawDevices.preferred(id))
+        else if (operation === 'DrawDevice.drawer') value = BigInt(this.drawDevices.drawer(id))
+        else value = BigInt(id)
+        break
+      }
       case 'Window.drawDeviceClear':
         this.windows!.get(number(0))
         this.drawDevices.detach(number(0))

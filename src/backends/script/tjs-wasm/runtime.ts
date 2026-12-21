@@ -354,6 +354,14 @@ export class TjsWasmRuntime implements ScriptRuntime {
             this.call('krkr_native_debug_version') !== 1)
           throw new Error('TJS WASM is missing native Debug support')
       }
+      if (value.type === 'class' && value.namespace === 'DrawDevice') {
+        if (value.id !== 0 || value.className !== 'PassThroughDrawDevice' || value.properties.length ||
+            value.systemMethods || value.systemProperties)
+          throw new Error('Invalid PassThroughDrawDevice class factory')
+        if (typeof this.module._krkr_native_draw_device_version !== 'function' ||
+            this.call('krkr_native_draw_device_version') !== 1)
+          throw new Error('TJS WASM is missing native PassThroughDrawDevice support')
+      }
       if (value.type === 'class' && value.namespace === 'Menu') {
         if (value.id !== 0 || value.className !== 'MenuItem' || value.properties.length ||
             value.systemMethods || value.systemProperties)

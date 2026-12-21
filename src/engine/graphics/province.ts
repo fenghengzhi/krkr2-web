@@ -5,6 +5,8 @@ import { TvpError } from '../system/tvp-error.ts'
 
 /** An independently sized 8-bit hit region without a drawing clip. */
 export class ProvincePlane extends ImagePlane {
+  declare protected storage: ImagePlane['storage'] & { pointRevision?: number; snapshot?: boolean }
+
   constructor(width: number, height: number, data?: Uint8Array) {
     dimension(width)
     dimension(height)
@@ -13,11 +15,21 @@ export class ProvincePlane extends ImagePlane {
     super(width, height, data ? new Uint8Array(data) : new Uint8Array(width * height))
   }
   get readData(): Uint8Array { return this.storage.data }
+  get pointRevision(): number { return this.storage.pointRevision ?? 0 }
   get data(): Uint8Array { return this.expose().data }
-  share(check: CheckImageShare): ProvincePlane {
+  share(check: CheckImageShare, snapshot = false): ProvincePlane {
     const other = new ProvincePlane(0, 0)
     this.shareWith(other, check)
+    // A resize can leave the bytes unchanged while ending native sharing.
+    // Defer copying those bytes until one of the two images is written.
+    if (snapshot && this.storage === other.storage) {
+      this.storage.snapshot = true
+      other.storage = { ...this.storage }
+    }
     return other
+  }
+  sharesPointsWith(other: ProvincePlane | undefined): boolean {
+    return this.storage === other?.storage
   }
 
   private contains(x: number, y: number): boolean {
@@ -35,10 +47,17 @@ export class ProvincePlane extends ImagePlane {
     return this.contains(x, y) ? this.storage.data[y * this.width + x]! : 0
   }
 
-  setPixel(x: number, y: number, value: number): void {
+  setPixel(x: number, y: number, value: number, preparePoint?: (plane: ProvincePlane) => boolean): void {
     if (!this.contains(x, y)) throw new TvpError('TVPOutOfRectangle', [], 'Pixel is outside the province image')
-    this.independ()
+    // Native 8-bit SetPoint writes directly through GetScanLine. Bulk
+    // operations and externally retained writable views still use independ().
+    if (!preparePoint) this.independ()
+    else if (this.storage.snapshot) {
+      if (preparePoint(this)) this.storage.data = this.storage.data.slice()
+      this.storage.snapshot = false
+    }
     this.storage.data[y * this.width + x] = value & 255
+    this.storage.pointRevision = this.pointRevision + 1
   }
 
   /** Returns whether a nonempty region was written, even when its bytes were unchanged. */

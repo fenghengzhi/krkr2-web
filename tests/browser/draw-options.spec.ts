@@ -3,7 +3,7 @@ import { evaluate } from '../helpers/browser-expression.ts'
 import { gpuStats, gpuWorker, injectGpu, loseGpu, restoreGpu } from '../helpers/gpu-browser.ts'
 import { pointerPixel } from '../helpers/pointer-pixel.ts'
 import { launchWindowAttention } from '../helpers/web-window-attention.ts'
-import { zoomScene } from '../helpers/draw-options.ts'
+import { drawOwnerExpected, drawOwnerSource, zoomScene } from '../helpers/draw-options.ts'
 import { width, height, sourceWidth, sourceHeight, projected, readPixels } from '../helpers/draw-projection.ts'
 
 for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
@@ -13,12 +13,12 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
     await page.goto(`/?backend=${backend}`)
     test.skip(backend === 'jspi' && !await page.evaluate(() => 'Suspending' in WebAssembly), 'JSPI unavailable')
     await page.locator('#project-mode').selectOption('auto')
-    const [style, preferred, drawer] = binary ? ['gdi', 2, 1] as const
+    const [style, preferred, drawer] = binary ? ['gdi', 2, 2] as const
       : backend === 'asyncify' ? ['auto', 0, 4] as const : ['d3d', 4, 4] as const
     const config = `dbstyle=${style}\r\nusedb=yes\r\nsmoothzoom=no\r\n`,
       files = [{ name: 'Train.exe', mimeType: 'application/octet-stream', buffer: Buffer.from('Game launcher') },
         { name: 'Train.cf', mimeType: 'text/plain', buffer: Buffer.from(config) }],
-      game = await launchWindowAttention(page, backend, binary, zoomScene + String.raw`
+      game = await launchWindowAttention(page, backend, binary, drawOwnerSource + zoomScene + String.raw`
 route.font.height=-10;route.holdAlpha=true;route.drawText(6,5,"East",0xffffff);skyWindow.update();
 `, files, true),
       canvas = game.surface('Night train').locator('canvas[data-window-id]'),
@@ -27,6 +27,7 @@ route.font.height=-10;route.holdAlpha=true;route.drawText(6,5,"East",0xffffff);s
       const worker = await gpuWorker(page)
       await expect(canvas).toHaveJSProperty('width', width)
       await expect(canvas).toHaveJSProperty('height', height)
+      await evaluate(page, 'drawOwnerReport()', drawOwnerExpected)
       await evaluate(page, 'zoomDevice()', [preferred, drawer, width, height, sourceWidth, sourceHeight].join(','))
       const base = await readPixels(canvas)
       const pixel = (x: number, y: number) => [...base.subarray((y * width + x) * 4, (y * width + x + 1) * 4)]
