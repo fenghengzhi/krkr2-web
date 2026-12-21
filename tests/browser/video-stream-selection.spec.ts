@@ -24,6 +24,24 @@ for (const container of ['multitrack', 'interleaved', 'timed-text-fragments']) f
     await observeVideoFrames(page)
     await page.goto(`/?backend=${backend}`)
     test.skip(backend === 'jspi' && !(await page.evaluate(() => 'Suspending' in WebAssembly)), 'JSPI unavailable')
+    // Use the media probe's page clock. A marker in the final log alone
+    // cannot show whether it arrived before the startup assertion expired.
+    await page.locator('#files').waitFor({ state: 'attached' })
+    const startup = await page.evaluateHandle(() => {
+      const start = { selected: -1, ready: -1, visible: false, marker: '' }
+      const files = document.querySelector('#files')!, logs = document.querySelector('#logs')!
+      files.addEventListener('change', () => { start.selected = Math.round(performance.now()) }, { capture: true, once: true })
+      const observer = new MutationObserver(() => {
+        const marker = [...logs.querySelectorAll('p span')].find(span => /^window-attention-ready-\d+$/.test(span.textContent ?? ''))
+        if (!marker) return
+        start.ready = Math.round(performance.now())
+        start.marker = marker.textContent!
+        start.visible = marker.getClientRects().length > 0 && getComputedStyle(marker).visibility === 'visible'
+        observer.disconnect()
+      })
+      observer.observe(logs, { childList: true, subtree: true })
+      return { start, observer }
+    })
     try {
       game = await launchWindowAttention(page, backend, binary, `
 var win=new Window();win.caption="video-streams";win.setInnerSize(256,64);win.visible=true;
@@ -165,30 +183,33 @@ movie.originalWidth,movie.originalHeight,movie.numberOfVideoStream,movie.layer1=
       failures.push(error)
       try {
         const staged = page.locator('.video-parking video:not([data-video-id])')
-        if (await staged.count()) {
-          const decoded = await staged.first().evaluate((node) => {
-            const candidate = node as HTMLVideoElement
-            const pixels = (video: HTMLVideoElement) => {
-              if (!video.videoWidth || !video.videoHeight || video.readyState < 2) return
-              const ctx = new OffscreenCanvas(video.videoWidth, video.videoHeight).getContext('2d')!
-              ctx.drawImage(video, 0, 0)
-              return ctx.getImageData(0, 0, video.videoWidth, video.videoHeight).data
-            }
-            const image = pixels(candidate)
-            return { clock: candidate.currentTime, submittedTime: candidate.dataset.presentedTime,
-              submittedFrames: candidate.dataset.presentedFrames, visibility: getComputedStyle(candidate).visibility,
-              parkingOpacity: getComputedStyle(candidate.closest('.video-parking')!).opacity,
-              comparisons: [...document.querySelectorAll<HTMLVideoElement>('video[data-video-id]')].map((video) => {
-                const other = pixels(video)
-                let differences: number | null = null
-                if (image && other && video.videoWidth === candidate.videoWidth && video.videoHeight === candidate.videoHeight) {
-                  differences = 0
-                  for (let i = 0; i < image.length; i++) if (image[i] !== other[i]) differences++
-                }
-                return { id: video.dataset.videoId, clock: video.currentTime, width: video.videoWidth,
-                  height: video.videoHeight, differentChannels: differences }
-              }) }
-          })
+        // A staged decoder can become the active one between two locator
+        // calls. Inspect the current set once without waiting for a new item.
+        const decoded = await staged.evaluateAll(nodes => {
+          const candidate = nodes[0] as HTMLVideoElement | undefined
+          if (!candidate) return
+          const pixels = (video: HTMLVideoElement) => {
+            if (!video.videoWidth || !video.videoHeight || video.readyState < 2) return
+            const ctx = new OffscreenCanvas(video.videoWidth, video.videoHeight).getContext('2d')!
+            ctx.drawImage(video, 0, 0)
+            return ctx.getImageData(0, 0, video.videoWidth, video.videoHeight).data
+          }
+          const image = pixels(candidate)
+          return { clock: candidate.currentTime, submittedTime: candidate.dataset.presentedTime,
+            submittedFrames: candidate.dataset.presentedFrames, visibility: getComputedStyle(candidate).visibility,
+            parkingOpacity: getComputedStyle(candidate.closest('.video-parking')!).opacity,
+            comparisons: [...document.querySelectorAll<HTMLVideoElement>('video[data-video-id]')].map((video) => {
+              const other = pixels(video)
+              let differences: number | null = null
+              if (image && other && video.videoWidth === candidate.videoWidth && video.videoHeight === candidate.videoHeight) {
+                differences = 0
+                for (let i = 0; i < image.length; i++) if (image[i] !== other[i]) differences++
+              }
+              return { id: video.dataset.videoId, clock: video.currentTime, width: video.videoWidth,
+                height: video.videoHeight, differentChannels: differences }
+            }) }
+        })
+        if (decoded) {
           await info.attach('parked-decoder-at-failure', { body: JSON.stringify(decoded), contentType: 'application/json' })
           // The assertion above keeps its original 12 s limit. Let the active
           // transaction record its own 15 s timeout/rollback before teardown.
@@ -206,9 +227,11 @@ movie.originalWidth,movie.originalHeight,movie.numberOfVideoStream,movie.layer1=
       } catch (diagnostic) { failures.push(diagnostic) }
     }
     try { await info.attach('video-stream-selection', { contentType: 'application/json', body: JSON.stringify({
+      startup: await startup.evaluate(({ start, observer }) => { observer.disconnect(); return start }),
       backend, binary, container, mode, readings, media: await observeVideoMedia(page),
       seekRegistrations: await observeVideoSeekRegistrations(page), logs: await page.locator('#logs').innerText(),
     }) }) } catch (error) { failures.push(error) }
+    try { await startup.dispose() } catch (error) { failures.push(error) }
     try {
       if (game) await game.stop()
       else {

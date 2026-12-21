@@ -342,6 +342,14 @@ export class TjsWasmRuntime implements ScriptRuntime {
           value.properties.some((p) => !p.name || p.name.includes('\0')))
       )
         throw new Error('Invalid native class properties')
+      if (value.type === 'class' && value.namespace === 'Debug') {
+        if (value.id !== 0 || value.className !== 'Debug' || value.properties.length ||
+            value.systemMethods || value.systemProperties)
+          throw new Error('Invalid Debug class factory')
+        if (typeof this.module._krkr_native_debug_version !== 'function' ||
+            this.call('krkr_native_debug_version') !== 1)
+          throw new Error('TJS WASM is missing native Debug support')
+      }
       if (value.type === 'class' && value.namespace === 'Pad') {
         if (
           value.id !== 0 ||

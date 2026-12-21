@@ -31,7 +31,7 @@ function playNextEpisode(){
  if(chapter==1)System.doCompact(clMinimize);
  var id=chapter==0?"trace-label-cache":"trace-arguments";
  var result=kagNoticeJournal(id);
- report=result+";"+[classContextObserve(System),classContextObserve(Storages),classContextObserve(Clipboard)].join(";");
+ report=result+";"+[${classContextCases.map(({ name }) => `classContextObserve(${name})`).join(',')}].join(";");
  chapter++;
  episodeLayer.fillRect(0,0,240,128,chapter==1?0xff405080:0xff306050);
  episodeLayer.update();

@@ -103,6 +103,8 @@ export interface WasmManifest {
     nativeHelp?: number
     /** True native Pad instance construction, receiver checks and properties. */
     nativePad?: number
+    /** Static Debug API with bound Console and Controller classes. */
+    nativeDebug?: number
     nativePhaseVocoder?: number
   }
   diagnosticAllocator?: boolean

@@ -41,15 +41,22 @@ Debug.logAsError();
       'savedata/|0|1',
     )
     assert.equal(session.exportSaves().length, 0)
-    await session.evaluate(`(function(){
-      try{Debug.message();}catch(e){failures++;}
-      try{Debug.notice();}catch(e){failures++;}
-      try{Debug.addLoggingHandler();}catch(e){failures++;}
-      try{Debug.removeLoggingHandler();}catch(e){failures++;}
+    const errors = await session.evaluate(`(function(){
+      var messages=[];
+      System.assignMessage("TJSBadParamCount","debug-args");
+      try{Debug.message();}catch(e){failures++;messages.add(e.message);}
+      try{Debug.notice();}catch(e){failures++;messages.add(e.message);}
+      try{Debug.addLoggingHandler();}catch(e){failures++;messages.add(e.message);}
+      try{Debug.removeLoggingHandler();}catch(e){failures++;messages.add(e.message);}
+      return messages.join("|");
     })()`)
     assert.equal(await session.evaluate('failures'), '4')
-    assert(logs.slice(2).some((line) => line.includes('Disassembled VM code')))
-    assert.match(await session.evaluate('Debug.getLastLog()'), /Missing logging handler/)
+    assert.equal(errors, Array(4).fill('debug-args').join('|'))
+    assert.equal(logs.slice(2).filter(line => line === '-- Disassembled VM code --').length, 4)
+    const history = await session.evaluate('Debug.getLastLog()')
+    for (const method of ['message', 'notice', 'addLoggingHandler', 'removeLoggingHandler'])
+      assert(history.includes('Debug.' + method + '();'), method)
+    assert(!history.includes('krkr2-web/debug.tjs'))
   } finally {
     await session.stop()
   }

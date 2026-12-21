@@ -121,6 +121,7 @@ manifest.capabilities = {
   nativeTextStreams: 2,
   nativeHelp: 1,
   nativePad: 1,
+  nativeDebug: 1,
   nativePhaseVocoder: 1,
 }
 manifest.diagnosticAllocator = allocatorDiagnostic

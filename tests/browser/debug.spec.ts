@@ -1,6 +1,7 @@
 import { test, expect, type Page } from '@playwright/test'
 import { readFile } from 'node:fs/promises'
 import { evaluate } from '../helpers/browser-expression.ts'
+import { nativeDebugCases, nativeDebugSource } from '../helpers/native-debug.ts'
 async function backup(page: Page) {
   const [download] = await Promise.all([
     page.waitForEvent('download'),
@@ -11,6 +12,33 @@ async function backup(page: Page) {
   }
 }
 for (const backend of ['asyncify', 'jspi']) {
+  test(backend + ': a compiled chapter uses the native Debug class and records caught errors at the game instruction', async ({ page }, info) => {
+    await page.goto('/?backend=' + backend)
+    test.skip(backend === 'jspi' && !await page.evaluate(() => 'Suspending' in WebAssembly), 'JSPI unavailable')
+    const startup = 'System.exitOnNoWindowStartup=false;Debug.startLogToFile(true);' +
+      'Scripts.compileStorage("chapter.tjs","savedata/chapter.cjs",false,true,false);' +
+      'Scripts.execStorage("savedata/chapter.cjs");'
+    const source = nativeDebugSource + nativeDebugCases.map(({ id }) =>
+      `Debug.message("${id}:"+debugNativeObserve("${id}"));`).join('\n') + '\nDebug.message("chapter-resumed");'
+    await page.locator('#files').setInputFiles([
+      { name: 'startup.tjs', mimeType: 'text/plain', buffer: Buffer.from(startup) },
+      { name: 'chapter.tjs', mimeType: 'text/plain', buffer: Buffer.from(source) },
+    ])
+    await expect(page.getByText('chapter-resumed', { exact: true })).toBeVisible({ timeout: 30000 })
+    for (const { id, expected } of nativeDebugCases)
+      await expect(page.getByText(id + ':' + expected, { exact: true })).toBeVisible()
+    const save = await backup(page), entry = save.files.find(file => file.path === 'savedata/krkr.console.log')
+    expect(entry).toBeDefined()
+    const bytes = Buffer.from(entry!.base64, 'base64'), log = bytes.toString('utf16le')
+    await info.attach('native-debug-chapter.log', { body: bytes, contentType: 'application/octet-stream' })
+    expect(log.match(/==== An exception occured at /g)).toHaveLength(5)
+    expect(log.match(/chapter\.cjs\(1\)\[\(function\) debugNativeObserve\], VM ip = /g)).toHaveLength(5)
+    expect(log).not.toContain('krkr2-web/debug.tjs')
+    expect(log).toContain('chapter-resumed')
+    await page.locator('#stop').click()
+    await expect(page.locator('#status')).toHaveText('待机')
+  })
+
   test(backend + ': the console retains the result after more game messages than the visible history', async ({ page }, info) => {
     await page.goto('/?backend=' + backend)
     test.skip(backend === 'jspi' && !await page.evaluate(() => 'Suspending' in WebAssembly), 'JSPI unavailable')

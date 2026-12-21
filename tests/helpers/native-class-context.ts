@@ -1,6 +1,6 @@
 // Compare the closure itself. Comparing a method result alone can miss
 // a bound ObjThis on a class with static methods.
-export const classContextCases = ['System', 'Storages', 'Clipboard'].map(name => ({
+export const classContextCases = ['System', 'Storages', 'Clipboard', 'Debug'].map(name => ({
   id: 'class-context-' + name.toLowerCase(), name, expected: '1|0|1|0|1|1',
 }))
 

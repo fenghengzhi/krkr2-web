@@ -1,6 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { headless } from '../helpers/headless.ts'
+import { checkStartupDiagnostics } from '../helpers/caught-native-error.ts'
 
 test('Debug native panel classes keep identity, static members and read-only access without public names', async () => {
   const { session, logs } = await headless({
@@ -36,7 +37,10 @@ Debug.message("still recorded while hidden");
       '1|1|1|1|0|undefined|undefined|Object',
     )
     assert.deepEqual(session.snapshot().debug, { console: false, controller: false })
-    assert.deepEqual(logs, ['still recorded while hidden'])
+    checkStartupDiagnostics(logs, [
+      { line: 4, source: 'try{Debug.console=%[];}catch(e){denied++;}', opcode: 'spde', member: 'console' },
+      { line: 5, source: 'try{Debug.controller=null;}catch(e){denied++;}', opcode: 'spde', member: 'controller' },
+    ], ['still recorded while hidden'])
     assert.match(await session.evaluate('Debug.getLastLog(1)'), /still recorded while hidden/)
   } finally {
     await session.stop()

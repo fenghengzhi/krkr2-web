@@ -1774,12 +1774,12 @@ public:
     }
 };
 
-tjs_error clipboardHost(Vm* vm, const tjs_char* operation, tTJSVariant* result,
-                        tTJSVariant* input = nullptr) {
+tjs_error singleValueHost(Vm* vm, const tjs_char* operation, tTJSVariant* result,
+                          tTJSVariant* input = nullptr) {
     if(shuttingDown) return TJS_E_INVALIDOBJECT;
     std::unique_ptr<Reply> reply(dispatch_host(vm, operation, TJS_strlen(operation),
         input ? 1 : 0, input ? &input : nullptr));
-    if(!reply) TJS_eTJSError(u"Clipboard returned no response");
+    if(!reply) TJS_eTJSError(ttstr(operation) + u" returned no response");
     resolveReply(vm, *reply, result);
     return TJS_S_OK;
 }
@@ -1803,7 +1803,7 @@ public:
             if(result) *result = static_cast<tjs_int>(0);
             return TJS_S_OK;
         }
-        return clipboardHost(vm, u"Clipboard.hasText", result);
+        return singleValueHost(vm, u"Clipboard.hasText", result);
     }
 };
 
@@ -1816,7 +1816,7 @@ public:
         if(member) return tTJSNativeClassProperty::PropGet(flag, member, hint, result, context);
         if(!context) return TJS_E_NATIVECLASSCRASH;
         if(!result) return TJS_E_FAIL;
-        return clipboardHost(vm, u"Clipboard.read", result);
+        return singleValueHost(vm, u"Clipboard.read", result);
     }
     tjs_error PropSet(tjs_uint32 flag, const tjs_char* member, tjs_uint32* hint,
         const tTJSVariant* input, iTJSDispatch2* context) override {
@@ -1825,7 +1825,7 @@ public:
         if(!input) return TJS_E_FAIL;
         if(shuttingDown) return TJS_E_INVALIDOBJECT;
         tTJSVariant text{ttstr(*input)};
-        return clipboardHost(vm, u"Clipboard.write", nullptr, &text);
+        return singleValueHost(vm, u"Clipboard.write", nullptr, &text);
     }
 };
 
@@ -1868,6 +1868,122 @@ public:
         return tTJSDispatch::IsInstanceOf(flag, name, hint, type, context);
     }
 };
+
+// Keep conversion on the calling TJS stack. In particular, argument errors
+// belong to the game's VM instruction and the handler must retain ObjThis.
+enum class DebugInput { Text, Clear, None, Lines, Handler };
+struct DebugMethodPolicy {
+    const tjs_char* name;
+    const tjs_char* operation;
+    DebugInput input;
+};
+constexpr DebugMethodPolicy debugMethods[] = {
+    {u"message", u"Debug.message", DebugInput::Text},
+    {u"notice", u"Debug.notice", DebugInput::Text},
+    {u"startLogToFile", u"Debug.start", DebugInput::Clear},
+    {u"logAsError", u"Debug.error", DebugInput::None},
+    {u"getLastLog", u"Debug.last", DebugInput::Lines},
+    {u"addLoggingHandler", u"Debug.add", DebugInput::Handler},
+    {u"removeLoggingHandler", u"Debug.remove", DebugInput::Handler},
+};
+
+class DebugMethod final : public tTJSNativeClassMethod {
+    Vm* vm;
+    const DebugMethodPolicy& policy;
+    static tjs_error noOp(tTJSVariant*, tjs_int, tTJSVariant**, iTJSDispatch2*) { return TJS_S_OK; }
+public:
+    DebugMethod(Vm* vm, const DebugMethodPolicy& policy)
+        : tTJSNativeClassMethod(noOp), vm(vm), policy(policy) {}
+    tjs_error FuncCall(tjs_uint32 flag, const tjs_char* member, tjs_uint32* hint,
+        tTJSVariant* result, tjs_int count, tTJSVariant** args, iTJSDispatch2* context) override {
+        if(member) return tTJSNativeClassMethod::FuncCall(flag, member, hint, result, count, args, context);
+        if(!context) return TJS_E_NATIVECLASSCRASH;
+        if(shuttingDown) return TJS_E_INVALIDOBJECT;
+        if(result) result->Clear();
+        krkr::ExecutionFrame delegation(2);
+        tTJSVariant value;
+        switch(policy.input) {
+        case DebugInput::Text: {
+            if(!count) return TJS_E_BADPARAMCOUNT;
+            if(count > 4096) TJS_eTJSError(u"Too many Debug arguments");
+            // Check the same line limit as DebugLog before accumulating the
+            // whole string, even if all arguments reuse a single long value.
+            std::basic_string<tjs_char> text;
+            for(tjs_int i = 0; i < count; ++i) {
+                const ttstr part = *args[i];
+                if(text.size() + part.GetLen() + (i ? 2 : 0) > 256 * 1024)
+                    TJS_eTJSError(u"Debug message exceeds 256 Ki UTF-16 units");
+                if(i) text += u", ";
+                text.append(part.c_str(), part.GetLen());
+            }
+            value = ttstr(text.c_str(), text.size());
+            break;
+        }
+        case DebugInput::Clear:
+            value = static_cast<tjs_int>(count && args[0]->operator bool());
+            break;
+        case DebugInput::None:
+            return singleValueHost(vm, policy.operation, nullptr);
+        case DebugInput::Lines:
+            value = static_cast<tjs_int64>(count ? static_cast<tjs_uint32>(args[0]->AsInteger()) : 2148);
+            return singleValueHost(vm, policy.operation, result, &value);
+        case DebugInput::Handler:
+            if(!count) return TJS_E_BADPARAMCOUNT;
+            return singleValueHost(vm, policy.operation, nullptr, args[0]);
+        }
+        return singleValueHost(vm, policy.operation, nullptr, &value);
+    }
+};
+
+class DebugProperty final : public tTJSNativeClassProperty {
+    Vm* vm;
+    const tjs_char* operation;
+    bool text;
+    tTJSVariant panel;
+public:
+    DebugProperty(Vm* vm, const tjs_char* operation, bool text = false)
+        : tTJSNativeClassProperty(nullptr, nullptr), vm(vm), operation(operation), text(text) {}
+    explicit DebugProperty(iTJSDispatch2* object)
+        : tTJSNativeClassProperty(nullptr, nullptr), vm(nullptr), operation(nullptr), text(false), panel(object, object) {}
+    tjs_error PropGet(tjs_uint32 flag, const tjs_char* member, tjs_uint32* hint,
+        tTJSVariant* result, iTJSDispatch2* context) override {
+        if(member) return tTJSNativeClassProperty::PropGet(flag, member, hint, result, context);
+        if(!context) return TJS_E_NATIVECLASSCRASH;
+        if(!result) return TJS_E_FAIL;
+        if(operation) return singleValueHost(vm, operation, result);
+        *result = panel;
+        return TJS_S_OK;
+    }
+    tjs_error PropSet(tjs_uint32 flag, const tjs_char* member, tjs_uint32* hint,
+        const tTJSVariant* input, iTJSDispatch2* context) override {
+        if(member) return tTJSNativeClassProperty::PropSet(flag, member, hint, input, context);
+        if(!context) return TJS_E_NATIVECLASSCRASH;
+        if(!input) return TJS_E_FAIL;
+        if(!operation) return TJS_E_ACCESSDENYED;
+        if(shuttingDown) return TJS_E_INVALIDOBJECT;
+        tTJSVariant value = text ? tTJSVariant(ttstr(*input)) : tTJSVariant(static_cast<tjs_int>(input->operator bool()));
+        return singleValueHost(vm, operation, nullptr, &value);
+    }
+};
+
+static void registerDebug(Vm* vm, HostClass* object) {
+    for(const auto& method : debugMethods)
+        object->RegisterNCM(method.name, new DebugMethod(vm, method), u"Debug", nitMethod, TJS_STATICMEMBER);
+    const auto add = [object](const tjs_char* name, DebugProperty* property) {
+        object->RegisterNCM(name, property, u"Debug", nitProperty, TJS_STATICMEMBER);
+    };
+    add(u"logLocation", new DebugProperty(vm, u"Debug.location", true));
+    add(u"logToFileOnError", new DebugProperty(vm, u"Debug.auto"));
+    add(u"clearLogFileOnError", new DebugProperty(vm, u"Debug.clear"));
+    // The two read-only properties own bound classes, local to this VM.
+    for(int id = 0; id < 2; ++id) {
+        const auto* name = id ? u"Controller" : u"Console";
+        krkr::NativeOwner<HostClass> panel(new HostClass(name));
+        panel->RegisterNCM(u"visible", new HostProperty(vm, u"Debug.panel", id, u"visible", 1 | 4),
+            name, nitProperty, TJS_STATICMEMBER);
+        add(id ? u"controller" : u"console", new DebugProperty(panel.get()));
+    }
+}
 
 // Pad instances carry only their host identity. HostLifetime owns retirement;
 // neither this native slot nor the copied properties retain the TJS receiver.
@@ -2327,6 +2443,7 @@ API int krkr_native_midi_version() { return 1; }
 API int krkr_window_input_version() { return 1; }
 API int krkr_font_metrics_version() { return 1; }
 API int krkr_layer_pixels_version() { return 1; }
+API int krkr_native_debug_version() { return 1; }
 // No VM entry, release drain or CleanupErrors scope: this may be called by a
 // host logger while a script import is suspended, without consuming its errors.
 API Reply* krkr_format_tvp_message(const Reply* request) {
@@ -2498,6 +2615,8 @@ API void krkr_value_set_class(Vm* vm, tTJSVariant* value, const tjs_char* prefix
     const bool storages = id == 0 && ttstr(prefix) == u"Storages" && ttstr(className) == u"Storages";
     krkr::NativeOwner<HostClass> object(new HostClass(className, system ? vm : nullptr, storages));
     const bool clipboard = id == 0 && ttstr(prefix) == u"Clipboard" && ttstr(className) == u"Clipboard";
+    const bool debug = id == 0 && ttstr(prefix) == u"Debug" && ttstr(className) == u"Debug";
+    if(debug) registerDebug(vm, object.get());
     if(clipboard) {
         object->RegisterNCM(u"hasFormat", new ClipboardHasFormat(vm), u"Clipboard", nitMethod, TJS_STATICMEMBER);
         object->RegisterNCM(u"asText", new ClipboardText(vm), u"Clipboard", nitProperty, TJS_STATICMEMBER);
@@ -2521,7 +2640,7 @@ API void krkr_value_set_class(Vm* vm, tTJSVariant* value, const tjs_char* prefix
     // ScriptMgnIntf registers global classes with a null ObjThis. In
     // particular a member access must be able to supply its own receiver.
     // The console/controller objects belong to Debug and stay bound.
-    if(system || storages || clipboard) *value = tTJSVariant(object.get());
+    if(system || storages || clipboard || debug) *value = tTJSVariant(object.get());
     else *value = tTJSVariant(object.get(), object.get());
 }
 // Private assembly exports: only the fixed System delegates may be installed,

@@ -1436,6 +1436,7 @@ jobs:
             tests/conformance/text-metric-cache.test.ts tests/conformance/glyph-cache.test.ts \
             tests/conformance/font-candidates.test.ts tests/integration/layer-default-font.test.ts \
             tests/conformance/kag-journal.test.ts tests/integration/kag-console.test.ts tests/integration/native-trap.test.ts \
+            tests/integration/debug-native.test.ts tests/integration/debug-panels.test.ts tests/integration/activity.test.ts \
             tests/integration/kag-notifications.test.ts tests/integration/layer-pixel-read.test.ts \
             tests/integration/layer-hit.test.ts tests/integration/layer-input-booleans.test.ts \
             tests/integration/layer-province.test.ts tests/integration/layer-text-contract.test.ts \
@@ -1449,6 +1450,7 @@ jobs:
           node --experimental-wasm-jspi --import tsx --test --test-concurrency=2 --test-reporter=tap \
             tests/conformance/immediate-integer.test.ts tests/conformance/immediate-state.test.ts \
             tests/integration/kag-console.test.ts tests/integration/native-trap.test.ts \
+            tests/integration/debug-native.test.ts \
             tests/integration/kag-notifications.test.ts tests/integration/layer-pixel-read.test.ts \
             tests/integration/layer-hit.test.ts \
             tests/integration/layer-province.test.ts tests/integration/layer-text-contract.test.ts \
@@ -1889,6 +1891,24 @@ jobs:
                  END { exit !(tests >= 46 && tests == passed) }' "$report" || status=1
           done
           exit "$status"
+      - name: Replay all input cases independently after the hosted V8 allocation failure
+        if: ${{ !cancelled() && matrix.suite == 'diagnostics' && steps.prepare.outcome == 'success' }}
+        run: |
+          ulimit -c unlimited
+          status=0
+          for mode in default no-wasm-code-gc; do
+            flags=()
+            if [ "$mode" = no-wasm-code-gc ]; then flags+=(--no-wasm-code-gc); fi
+            report="out/ci/input-$mode.tap"
+            KRKR_EVENT_REPLAY="input-$mode" node "${flags[@]}" --import tsx --import ./scripts/record-node-test-process.mjs --test \
+              --test-reporter=tap --test-reporter-destination=stdout \
+              --test-reporter=./scripts/record-node-test-events.mjs --test-reporter-destination=stdout \
+              tests/integration/input.test.ts 2>&1 | tee "$report" || status=1
+            awk '$1 == "#" && $2 == "tests" { tests = $3 }
+                 $1 == "#" && $2 == "pass" { passed = $3 }
+                 END { exit !(tests >= 9 && tests == passed) }' "$report" || status=1
+          done
+          exit "$status"
       - name: Record backtraces for any terminated Node process
         if: always()
         run: |
@@ -1912,6 +1932,7 @@ jobs:
             out/ci/node-execution-events-error.json
             out/ci/node-processes/*.jsonl
             out/ci/event-lifetime-*/
+            out/ci/input-*/
             out/ci/node-crashes/*.backtrace
           retention-days: 90
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a

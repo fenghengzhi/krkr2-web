@@ -3,6 +3,7 @@
 // counts individual tests. The original log, TAP and exit status are retained.
 import { createReadStream, existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { createInterface } from 'node:readline'
+import { relative, sep } from 'node:path'
 
 const suite = process.env.KRKR_NODE_SUITE
 if (suite !== 'conformance' && suite !== 'integration') throw new Error('Unknown Node suite')
@@ -32,9 +33,17 @@ if (existsSync(log)) {
     if (records === 1 && (event !== 'reporter:started' || data.commit !== commit ||
         data.runId !== runId || data.attempt !== attempt)) errors.push('Reporter provenance mismatch')
     final = entry
-    if (event === 'test:summary' && typeof data.file !== 'string') {
-      if (summary) errors.push('Multiple overall Node summaries')
-      summary = data
+    if (event === 'test:summary') {
+      if (typeof data.file === 'string') {
+        const name = relative(process.cwd(), data.file).split(sep).join('/')
+        const row = rows.get(name)
+        if (!row) errors.push('Unexpected Node file summary for ' + name)
+        else if (row.summary) errors.push('Duplicate Node file summary for ' + name)
+        else row.summary = { success: data.success, counts: data.counts }
+      } else {
+        if (summary) errors.push('Multiple overall Node summaries')
+        summary = data
+      }
     }
     // A file aggregate and its failing child can both be present. These
     // locations help triage a red job without estimating a test count.
@@ -48,17 +57,36 @@ if (existsSync(log)) {
     const row = rows.get(data.name)
     if (!row) { errors.push('Unexpected test file ' + data.name); continue }
     row.phases.push(event)
-    if (event === 'test:complete') row.passed = data.details?.passed
+    if (event === 'test:complete') {
+      row.passed = data.details?.passed
+      const signal = data.details?.error?.signal
+      if (typeof signal === 'string' && signal) row.signal = signal
+    }
   }
 }
+// The parent emits test:complete even after a child dies in the middle of
+// its file. A failing assertion still has a child summary, a fatal trap
+// does not. Never count the parent's synthetic failure as file coverage.
+const fields = ['tests', 'passed', 'failed', 'skipped', 'cancelled', 'todo']
+const validCounts = counts => fields.every(key => Number.isSafeInteger(counts?.[key]) && counts[key] >= 0)
 const unfinished = files.filter(name => {
   const row = rows.get(name)
-  return row.phases.join() !== phases.join() || typeof row.passed !== 'boolean'
+  row.complete = row.phases.join() === phases.join() && typeof row.passed === 'boolean' &&
+    !row.signal && row.summary?.success === row.passed && validCounts(row.summary.counts) &&
+    row.summary.counts.tests > 0 && row.summary.counts.cancelled === 0
+  return !row.complete
 })
 const failedFiles = files.filter(name => rows.get(name).passed === false)
-if (unfinished.length) errors.push('File events incomplete, duplicated or out of order')
+if (unfinished.length) errors.push('File execution interrupted or file events and summaries inconsistent')
 if (final?.event !== 'reporter:finished' || !final.data.sourceEnded) errors.push('Reporter did not finish')
-if (!summary?.counts?.tests || typeof summary.success !== 'boolean') errors.push('No overall Node result')
+if (!validCounts(summary?.counts) || !summary.counts.tests || typeof summary.success !== 'boolean')
+  errors.push('No overall Node result')
+else if (!unfinished.length) {
+  for (const key of fields) {
+    const total = files.reduce((sum, name) => sum + rows.get(name).summary.counts[key], 0)
+    if (total !== summary.counts[key]) errors.push('File and suite totals differ for ' + key)
+  }
+}
 const coverageComplete = errors.length === 0
 const report = { suite, shard, commit, runId, attempt, plannedFiles: files.length, records, coverageComplete,
   unfinished, failedFiles, errors, summary, files: [...rows.values()] }

@@ -4946,6 +4946,8 @@ export class EngineSession {
       }
       return this.beginCheckpoint(round, false, false, true)
     }
+    if (operation === 'Debug.class')
+      return { kind: 'value', value: { type: 'class', namespace: 'Debug', className: 'Debug', id: 0, properties: [] } }
     if (
       operation.startsWith('Debug.') &&
       !operation.startsWith('Debug.panel') &&
@@ -5133,18 +5135,6 @@ export class EngineSession {
         if (isScriptObject(args[0]))
           this.systemDialogs?.abort(this.runtime!.objectIdentity(args[0]))
         break
-      case 'Debug.panel': {
-        const id = number(0)
-        if (id !== 0 && id !== 1) throw new Error('Invalid Debug panel')
-        value = {
-          type: 'class',
-          namespace: 'Debug.panel',
-          id,
-          className: id === 0 ? 'Console' : 'Controller',
-          properties: [{ name: 'visible', writable: true, static: true, boolean: true }],
-        }
-        break
-      }
       case 'Debug.panel.get':
       case 'Debug.panel.set': {
         const id = number(0)

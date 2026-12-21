@@ -18,7 +18,8 @@ for (const shard of [1, 2, 3, 4]) {
     if (report.plannedFiles !== plan.length || report.files.length !== plan.length ||
         report.files.some((row, i) => row.name !== plan[i])) throw new Error('File list mismatch')
     for (const file of report.files) {
-      if (file.phases.join() !== 'test:enqueue,test:dequeue,test:complete' || typeof file.passed !== 'boolean') continue
+      if (file.phases.join() !== 'test:enqueue,test:dequeue,test:complete' || typeof file.passed !== 'boolean' ||
+          file.complete !== true || file.summary?.success !== file.passed || file.signal) continue
       if (seen.has(file.name)) duplicates.push(file.name)
       seen.add(file.name)
       if (!file.passed) failed.push(file.name)

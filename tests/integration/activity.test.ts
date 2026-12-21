@@ -1,6 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { headless } from '../helpers/headless.ts'
+import { checkStartupDiagnostics } from '../helpers/caught-native-error.ts'
 import type { ActivityState } from '../../src/engine/ports/activity.ts'
 import { ExecutionControl } from '../../src/engine/scheduler/control.ts'
 
@@ -332,12 +333,10 @@ for (const mode of ['startup', 'error', 'cancel'] as const)
       finish = resolve
       rejectRead = reject
     })
+    const caller = 'try { Scripts.evalStorage("late.tjs"); } catch(e) { Debug.message("caught"); } Debug.message("finished");'
     const { session, logs } = await headless(
       {
-        'startup.tjs':
-          mode === 'startup'
-            ? 'late'
-            : 'try { Scripts.evalStorage("late.tjs"); } catch(e) { Debug.message("caught"); } Debug.message("finished");',
+        'startup.tjs': mode === 'startup' ? 'late' : caller,
         'late.tjs': 'late',
       },
       {
@@ -372,10 +371,9 @@ for (const mode of ['startup', 'error', 'cancel'] as const)
         session.setActivity(activity(2, 'visible'))
         assert.equal(await result, undefined)
         if (mode === 'error') {
-          // The native method throws directly into the caller's protected try
-          // block. There is no unprotected bootstrap frame to emit a dump.
-          assert.deepEqual(logs, ['caught', 'finished'])
-        } else assert.deepEqual(logs, mode === 'startup' ? ['decoded'] : ['caught', 'finished'])
+          checkStartupDiagnostics(logs,
+            [{ line: 1, source: caller, opcode: 'calld', member: 'evalStorage' }], ['caught', 'finished'])
+        } else assert.deepEqual(logs, ['decoded'])
       }
     } finally {
       await session.stop()

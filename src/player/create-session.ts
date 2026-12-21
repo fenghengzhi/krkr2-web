@@ -129,6 +129,8 @@ export function createSession(request: InitializeRequest, project?: GameProject,
           throw new Error('WASM manifest is missing native Clipboard support')
         if (manifest.capabilities?.nativePad !== 1)
           throw new Error('WASM manifest is missing native Pad support')
+        if (manifest.capabilities?.nativeDebug !== 1)
+          throw new Error('WASM manifest is missing native Debug support')
         if (manifest.capabilities?.nativePhaseVocoder !== 1)
           throw new Error('WASM manifest is missing native PhaseVocoder support')
         if (manifest.capabilities?.nativeSystem !== 6)
