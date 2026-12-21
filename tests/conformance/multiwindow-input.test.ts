@@ -45,6 +45,7 @@ function fixture() {
     assert.equal(reply.kind, 'invoke')
     if (reply.kind !== 'invoke') throw new Error('Expected an Input operation')
     const result = service.host(unwind ? 'Input.unwind' : 'Input.resume', [reply.args[0]], context)
+    assert(!(result instanceof Promise))
     assert.equal(result.kind, 'value')
     if (result.kind !== 'value') throw new Error('Expected an Input step')
     const record = result.value as ScriptRecord
@@ -66,8 +67,11 @@ function fixture() {
     }
     throw new Error('Input operation did not finish')
   }
-  const host = (name: string, args: Parameters<InputService['host']>[1]) =>
-    service.host(name, args, context)
+  const host = (name: string, args: Parameters<InputService['host']>[1]) => {
+    const result = service.host(name, args, context)
+    assert(!(result instanceof Promise))
+    return result
+  }
   return {
     layers,
     a,
@@ -237,7 +241,7 @@ test('epoch invalidation suppresses stale callbacks while preserving cooperative
     }
     return undefined
   }
-  const operation = f.service.start(work(), f.ca, 'packet')
+  const operation = f.service.start(work(), f.ca, { guard: 'packet' })
   assert.equal(f.next(operation).method, 'onActivate')
   f.ca.clear()
   const cleanup = f.next(operation)

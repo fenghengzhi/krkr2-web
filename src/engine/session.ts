@@ -333,6 +333,8 @@ export interface SessionDependencies {
   yieldToHost: () => Promise<void>
   /** Let a submitted, stationary movie picture reach its window canvas. */
   afterVideoPresentation?: (control: ExecutionControl, windows: readonly number[]) => Promise<void>
+  /** One bounded page observation per explicit Window.update delivery. */
+  afterWindowUpdate?: (control: ExecutionControl, windows: readonly number[]) => Promise<void>
   schedule: (callback: () => void, delay: number) => () => void
   event: (event: EngineEvent) => void
 }
@@ -1946,7 +1948,7 @@ export class EngineSession {
     return layer.primary && this.inputControllers.get(layer.windowId)?.root() === layer.id
       ? layer.windowId : undefined
   }
-  private *deliverWindowUpdates(explicit = true): InputOperation {
+  private *deliverWindowUpdates(explicit: boolean, submitted?: Set<number>): InputOperation {
     if (!this.windowUpdates.begin()) return
     const savedPainted = this.paintedLayers
     this.paintedLayers = new Set()
@@ -1967,7 +1969,11 @@ export class EngineSession {
         // until its existing bounded scheduler wake (unless explicitly forced).
         this.paintedLayers.clear()
         yield* this.prepareFrame(roots, explicit || repeated)
-        if (this.registeredWindow(id) === window && !this.control.cancelled) this.present(id, true)
+        // A recursive update can replace the same Window's first submission.
+        // Only its final accepted picture is observable after this delivery.
+        submitted?.delete(id)
+        if (this.registeredWindow(id) === window && !this.control.cancelled && this.submitFrames(id, true))
+          submitted?.add(id)
       }
     } finally {
       for (const id of this.paintedLayers) savedPainted.add(id)
@@ -3926,6 +3932,10 @@ export class EngineSession {
     }
   }
   present(onlyWindowId?: number, synchronous = false): void {
+    this.submitFrames(onlyWindowId, synchronous)
+  }
+  /** Report newly accepted drawable pixels, even for a repeated revision. */
+  private submitFrames(onlyWindowId?: number, synchronous = false): boolean {
     this.presentInputViews()
     this.presentWindowViews()
     this.presentMenus()
@@ -3938,13 +3948,13 @@ export class EngineSession {
         (this.graphicsStatus.state === 'lost' || this.graphicsStatus.state === 'failed')) ||
       (this.activity.state !== 'visible' && this.graphicsStatus.state !== 'restoring')
     )
-      return
+      return false
     const version = this.frameWorkVersion,
       targets = (this.windows?.registered() ?? []).filter((window) =>
         onlyWindowId === undefined || window.id === onlyWindowId)
     if (!targets.length && !this.deps.renderer.openWindow)
       this.deps.renderer.present([], this.width, this.height)
-    let complete = true
+    let complete = true, submitted = false
     for (const target of targets) {
       // A synchronous native Window delivery may already have submitted these
       // pixels. The outer publication still publishes host views and receipts,
@@ -3992,9 +4002,10 @@ export class EngineSession {
         projection,
       )
       if (presented === false) complete = false
-      else {
-        if (this.registeredWindow(target.id) === target) this.windowPresentedVersions.set(target.id, version)
-        if (window.visible && this.registeredWindow(target.id) === target) this.windowPresentationsCompleted.set(
+      else if (this.registeredWindow(target.id) === target) {
+        this.windowPresentedVersions.set(target.id, version)
+        if (drawing) submitted = true
+        if (window.visible) this.windowPresentationsCompleted.set(
           target.id,
           (this.windowPresentationsCompleted.get(target.id) ?? 0) + 1,
         )
@@ -4006,6 +4017,7 @@ export class EngineSession {
     // gets a newer version and remains dirty for its own publication.
     if (complete && onlyWindowId === undefined && this.frameWorkVersion === version) this.dirty = false
     this.completeReadyReceipts()
+    return submitted
   }
   private queueResize(window: WindowRecord): void {
     if (window.resizePending || this.registeredWindow(window.id) !== window) return
@@ -5832,7 +5844,21 @@ export class EngineSession {
           this.invalidateWindow(window.id)
         if (this.windowUpdates.delivering) break
         await this.synchronizeWindowGeometry()
-        return this.inputs!.start(this.deliverWindowUpdates())
+        const observe = this.deps.afterWindowUpdate
+        if (!observe) return this.inputs!.start(this.deliverWindowUpdates(true))
+        const submitted = new Set<number>()
+        return this.inputs!.start(this.deliverWindowUpdates(true, submitted), undefined, {
+          onComplete: async () => {
+            this.control.check()
+            if (this.activity.state !== 'visible') return
+            const ids = [...submitted].filter(id => this.registeredWindow(id)?.state.visible)
+            if (!ids.length) return
+            // Stay inside this host call. A normal frame receipt cannot
+            // complete until this same script returns to the scheduler.
+            await observe(this.control, ids)
+            this.control.check()
+          },
+        })
       }
       case 'Layer.create': {
         if (!isScriptObject(args[0]) || !isScriptObject(args[3]))

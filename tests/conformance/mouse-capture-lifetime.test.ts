@@ -67,6 +67,7 @@ function ownershipFixture() {
     if (reply.kind !== 'invoke') return
     for (let count = 0; count < 256; count++) {
       const result = service.host('Input.resume', [reply.args[0]], context)
+      assert(!(result instanceof Promise))
       assert.equal(result.kind, 'value')
       if (result.kind !== 'value') throw new Error('Input step did not return a record')
       const step = (result.value as ScriptRecord).entries
@@ -97,7 +98,9 @@ function ownershipFixture() {
       callbacks.release = undefined
       callbacks.event = undefined
       controllers.clear()
-      drain(service.host('Input.synchronize', [], context))
+      const result = service.host('Input.synchronize', [], context)
+      assert(!(result instanceof Promise))
+      drain(result)
       assert.equal(owners.size, 0)
       service.dispose()
       assert.deepEqual(released.map((value) => value.id).sort(), retained.map((value) => value.id).sort(),

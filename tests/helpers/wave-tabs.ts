@@ -15,6 +15,25 @@ import type { WaveTabCapture, WaveTabReport } from './wave-tab-page.ts'
 const execute = promisify(execFile)
 let fixture: string | undefined
 
+/** Compile once on the hosted Mac, outside the game and audio deadlines.
+ * Only the executable is shared. Each case starts a new process and a
+ * nonpersistent WebKit data store. */
+export async function withWaveTabReader(use: (file: string) => Promise<void>) {
+  if (process.platform !== 'darwin' || process.env.GITHUB_ACTIONS !== 'true' ||
+      process.env.RUNNER_ENVIRONMENT !== 'github-hosted')
+    throw new Error('The native WebKit tab reader requires a GitHub-hosted Mac')
+  const directory = await mkdtemp(join(tmpdir(), 'krkr-wave-reader-')), file = join(directory, 'Reader')
+  const start = Date.now()
+  try {
+    const build = await execute('swiftc', ['-swift-version', '5', 'tests/probes/wave-tabs.swift', '-o', file],
+      { timeout: 100000 })
+    console.log('Built WKWebView tab reader in %d ms', Date.now() - start, build.stderr)
+    await use(file)
+  } finally {
+    await rm(directory, { recursive: true, force: true, maxRetries: 3 })
+  }
+}
+
 async function observerScript() {
   if (fixture) return fixture
   const result = await build({
@@ -99,18 +118,19 @@ async function packet(request: IncomingMessage) {
 /** Even when launched without a debugging connection the Playwright
  * Firefox build can keep both top-level documents focused and visible.
  * Use the runner's regular Firefox for this native tab scenario only. */
-export async function runNativeWaveTabs(info: TestInfo, project: string, backend: string, binary: boolean, baseURL: string) {
+export async function runNativeWaveTabs(info: TestInfo, project: string, backend: string, binary: boolean, baseURL: string,
+  nativeApp: string | undefined) {
   info.setTimeout(120000)
   const linux = project === 'firefox' && process.platform === 'linux'
   if (process.env.GITHUB_ACTIONS !== 'true' || process.env.RUNNER_ENVIRONMENT !== 'github-hosted' ||
       !(linux ? process.env.KRKR_CI_DISPLAY_LOG_DIR && /^:\d+(\.\d+)?$/.test(process.env.DISPLAY ?? '')
-        : project === 'webkit' && process.platform === 'darwin') ||
+        : project === 'webkit' && process.platform === 'darwin' && nativeApp) ||
       new URL(baseURL).hostname !== '127.0.0.1')
     throw new Error('Native Wave tabs require the isolated hosted Firefox or macOS WebKit job')
 
   const token = randomBytes(16).toString('hex'), prefix = '/wave-tab/' + token + '/',
     script = await observerScript(), files = focusRelease(binary), input = firefoxInput(token),
-    profile = await mkdtemp(join(tmpdir(), 'krkr-wave-')), nativeApp = join(profile, 'Reader'),
+    profile = await mkdtemp(join(tmpdir(), 'krkr-wave-')),
     observations: Awaited<ReturnType<typeof checkCapture>>[] = [], actions: unknown[] = []
   let origin: string, child: ChildProcess | undefined, exit: Promise<unknown> | undefined,
     stderr = '', report: WaveTabReport | undefined, last: WaveTabReport | undefined
@@ -195,7 +215,7 @@ export async function runNativeWaveTabs(info: TestInfo, project: string, backend
         'user_pref("browser.tabs.loadDivertedInBackground", false);',
         'user_pref("media.autoplay.default", 0);',
       ].join('\n'))
-    } else await execute('swiftc', ['-swift-version', '5', 'tests/probes/wave-tabs.swift', '-o', nativeApp], { timeout: 30000 })
+    }
     server.listen(0, '127.0.0.1')
     await once(server, 'listening')
     const address = server.address()
@@ -205,7 +225,7 @@ export async function runNativeWaveTabs(info: TestInfo, project: string, backend
     child = systemFirefox
       ? spawn(systemFirefox.executable, ['-no-remote', '-profile', profile, '-width', '1280', '-height', '960', url],
         { stdio: ['ignore', 'ignore', 'pipe'], env: { ...process.env, MOZ_ENABLE_WAYLAND: '0' } })
-      : spawn(nativeApp, [url], { stdio: ['ignore', 'ignore', 'pipe'] })
+      : spawn(nativeApp!, [url], { stdio: ['ignore', 'ignore', 'pipe'] })
     child.stderr?.on('data', chunk => { stderr = (stderr + chunk).slice(-12000) })
     child.on('error', fail)
     exit = once(child, 'exit').then(([status, signal]) => fail(new Error('Tab process exited ' + (status ?? signal))), fail)

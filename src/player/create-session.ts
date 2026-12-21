@@ -1,4 +1,4 @@
-import { EngineSession, type EngineEvent } from '../engine/session.ts'
+import { EngineSession, type EngineEvent, type SessionDependencies } from '../engine/session.ts'
 import { TjsWasmRuntime } from '../backends/script/tjs-wasm/runtime.ts'
 import type {
   ModuleFactory,
@@ -60,6 +60,9 @@ export function createSession(request: InitializeRequest, project?: GameProject,
   const renderer = new WorkerWindowSurfaces(request.surfaces, request.generation, {
     onSoftwareRendering: () => event({ type: 'log', level: 'info', text: 'WebGL2 输出不可用，使用 Canvas 2D 软件绘制。' }),
   })
+  const observePictures: NonNullable<SessionDependencies['afterWindowUpdate']> = async (control, windows) => {
+    await Promise.all([afterCanvasUpdate(control), ...windows.map(id => renderer.waitForPicture(id, control))])
+  }
   const session: EngineSession = new EngineSession({
     archives,
     project: storageProject, ...encodings,
@@ -77,9 +80,8 @@ export function createSession(request: InitializeRequest, project?: GameProject,
     windowGeometry: request.geometry ? new PortWindowGeometry(request.geometry, request.generation) : undefined,
     arguments: arguments_,
     yieldToHost: () => new Promise((resolve) => setTimeout(resolve, 0)),
-    async afterVideoPresentation(control, windows) {
-      await Promise.all([afterCanvasUpdate(control), ...windows.map(id => renderer.waitForPicture(id, control))])
-    },
+    afterVideoPresentation: observePictures,
+    afterWindowUpdate: observePictures,
     renderer,
     graphics: new BrowserGraphics(() =>
       loadFontKernel(new URL('../' + fontManifestFile, request.manifestUrl).href, session.control),

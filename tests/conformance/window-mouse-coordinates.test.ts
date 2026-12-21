@@ -216,11 +216,13 @@ test('queued InputService packets expose integer Window mouse variants while ret
     assert.equal(reply.kind, 'invoke')
     if (reply.kind !== 'invoke') throw new Error('Missing input pump')
     const result = service.host('Input.resume', [reply.args[0]], context)
+    assert(!(result instanceof Promise))
     assert.equal(result.kind, 'value')
     if (result.kind !== 'value') throw new Error('Missing input callback')
     const record = (result.value as ScriptRecord).entries
     assert.equal(record.window, 1n)
     const end = service.host('Input.resume', [reply.args[0]], context)
+    assert(!(end instanceof Promise))
     assert.equal(end.kind, 'value')
     if (end.kind !== 'value') throw new Error('Input pump did not complete')
     assert.equal((end.value as ScriptRecord).entries.done, 1n)

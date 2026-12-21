@@ -1,5 +1,7 @@
 # 当前实现范围
 
+第 321 批按显式刷新的最终提交结果确认各可见窗口，递归调用沿用原队列，大窗口只比较采样点。待托管验证。[321 窗口行为和限制](../decisions/321-explicit-window-pictures.md)
+
 第 320 批按原生类处理 `Debug` 构造器、静态日志方法和只读面板，保留既有日志历史与观察者接口。应用与 WASM 内核需要一起更新。待托管验证。[320 行为和限制](../decisions/320-native-debug-and-input-coverage.md)
 
 第 319 批保留游戏标识和资源查找优先级，减少文件头读取。换轨时处理暂停事件已退回原定位点的情况。待托管验证。[319 适用范围](../decisions/319-game-startup-and-audio-switch.md)

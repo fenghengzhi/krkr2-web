@@ -1483,6 +1483,8 @@ jobs:
             tests/conformance/draw-device-geometry.test.ts tests/conformance/software-frame.test.ts \
             tests/conformance/window-renderers.test.ts tests/conformance/window-gpu-pool.test.ts \
             tests/conformance/window-geometry.test.ts tests/integration/window-draw-device.test.ts \
+            tests/conformance/mouse-capture-lifetime.test.ts tests/conformance/window-mouse-coordinates.test.ts \
+            tests/integration/window-update.test.ts \
             tests/integration/draw-options.test.ts | tee out/ci/game-drawing-options.tap
       - name: Check timer backlogs, Window drag and input options, and virtual CD mixer controls
         if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}

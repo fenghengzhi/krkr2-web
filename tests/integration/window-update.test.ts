@@ -75,6 +75,100 @@ function runCase(){win.update();var empty=paints;root.callOnPaint=true;win.updat
       assert(f.observations.slice(0,after).some((item) => item.kind === 'frame' && item.pixel.join(',') === '17,34,51,255'))
     } finally { await f.stop() }
   })
+  test(`${mode}: successive explicit updates await their own submitted pixels inside one script entry`, { timeout: 60000 }, async () => {
+    const ids: number[][] = []
+    let enter!: () => void, release!: () => void
+    const entered = new Promise<void>(resolve => { enter = resolve }), gate = new Promise<void>(resolve => { release = resolve })
+    const f = await fixture(binary, `
+function runCase(){
+ root.fillRect(0,0,4,2,0xff204080);win.update();Debug.message("after-blue");
+ root.fillRect(0,0,4,2,0xffc83c14);win.update();Debug.message("after-red");
+}`, {
+      async afterWindowUpdate(_control, windows) {
+        ids.push([...windows])
+        if (ids.length === 1) { enter(); await gate }
+      },
+    })
+    try {
+      const id = Number(await f.session.evaluate('win.__windowId'))
+      assert.deepEqual(ids, [], 'startup and scheduler frames must stay independent of the page wait')
+      const running = f.run()
+      await Promise.race([entered, running.then(() => { throw new Error('Script ended before the first page wait') })])
+      const sequence = () => f.observations.flatMap(item => item.kind === 'frame'
+        ? [item.pixel.join(',')] : item.text.startsWith('after-') ? [item.text] : [])
+      assert.deepEqual(sequence(), ['32,64,128,255'])
+      release()
+      await running
+      assert.deepEqual(sequence(), ['32,64,128,255', 'after-blue', '200,60,20,255', 'after-red'])
+      assert.deepEqual(ids, [[id], [id]])
+    } finally { release(); await f.stop() }
+  })
+  test(`${mode}: explicit delivery observes all final windows once and abandons a partially painted batch on throw`, { timeout: 60000 }, async () => {
+    const ids: number[][] = []
+    const f = await fixture(binary, `
+var second=new Window();second.visible=true;second.setInnerSize(4,2);
+var b=new Layer(second,null);second.add(b);b.setSize(4,2);b.type=ltOpaque;
+function runCase(){
+ root.onPaint=function(){throw new Exception("drop-batch");};
+ b.update();root.callOnPaint=true;try{win.update();}catch(e){trace.add(e.message);}
+ root.onPaint=function(){paints++;if(paints==1){root.update();win.update();}};
+ b.update();root.update();win.update();seen=paints+"|"+trace.join(",");
+}`, { async afterWindowUpdate(_control, windows) { ids.push([...windows]) } })
+    try {
+      await f.run()
+      assert.match(await f.session.evaluate('seen'), /^2\|.*drop-batch/)
+      assert.deepEqual(ids, [[Number(await f.session.evaluate('second.__windowId')), Number(await f.session.evaluate('win.__windowId'))]])
+    } finally { await f.stop() }
+  })
+  test(`${mode}: a later paint can retire an already submitted window before page observation`, { timeout: 60000 }, async () => {
+    const ids: number[][] = []
+    const f = await fixture(binary, `
+var second=new Window();second.visible=true;second.setInnerSize(4,2);
+var b=new Layer(second,null);second.add(b);b.setSize(4,2);
+function runCase(){
+ b.onPaint=function(){trace.add("second");};
+ root.onPaint=function(){trace.add("first");invalidate second;};
+ b.update();root.update();win.update();seen=trace.join(",")+"|"+int(isvalid second);
+}`, { async afterWindowUpdate(_control, windows) { ids.push([...windows]) } })
+    try {
+      await f.run()
+      assert.equal(await f.session.evaluate('seen'), 'second,first|0')
+      assert.deepEqual(ids, [[Number(await f.session.evaluate('win.__windowId'))]])
+    } finally { await f.stop() }
+  })
+  test(`${mode}: hidden and refused submissions do not borrow the last accepted revision`, { timeout: 60000 }, async () => {
+    let refuse = false, rejections = 0, observed = 0
+    const f = await fixture(binary, `
+function runCase(){win.update();win.update();win.visible=false;win.update();Debug.message("hidden-done");}`, {
+      renderer: { present(layers) {
+        if (refuse && layers.length) { rejections++; return false }
+        return true
+      }, dispose() {} },
+      async afterWindowUpdate() { observed++; refuse = true },
+    })
+    try {
+      await f.run()
+      assert(rejections > 0)
+      assert.equal(observed, 1)
+      assert(f.observations.some(item => item.kind === 'log' && item.text === 'hidden-done'))
+    } finally { await f.stop() }
+  })
+  test(`${mode}: Stop releases a pending page observation without resuming the update tail`, { timeout: 60000 }, async () => {
+    let enter!: () => void
+    const entered = new Promise<void>(resolve => { enter = resolve })
+    const f = await fixture(binary, `
+function runCase(){win.update();Debug.message("late-observation-tail");}`, {
+      afterWindowUpdate: control => new Promise<void>(resolve => { control.onCancel(resolve); enter() }),
+    })
+    try {
+      const running = f.run().then(() => undefined, (error: unknown) => error)
+      await Promise.race([entered, running.then(() => { throw new Error('Update ended before page observation') })])
+      await f.session.stop()
+      assert(await running instanceof Error)
+      assert(!f.observations.some(item => item.kind === 'log' && item.text === 'late-observation-tail'))
+      assert.equal(f.session.snapshot().state, 'stopped')
+    } finally { await f.stop() }
+  })
   test(`${mode}: explicit update drains posted windows in order and all own managers while leaving an unposted window alone`, { timeout: 60000 }, async () => {
     const f = await fixture(binary, `
 var second=new Window();second.visible=true;second.setInnerSize(4,2);

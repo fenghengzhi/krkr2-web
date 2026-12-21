@@ -30,6 +30,7 @@ export class InputService {
       ownershipEpoch: number
       guard: 'none' | 'lifetime' | 'packet'
       sourceValid?: () => boolean
+      onComplete?: () => Promise<void>
       sourceWindow?: ScriptObject | ScriptWeakObject
       pending?: IteratorResult<InputStep, InputValue>
       acknowledgement?: boolean
@@ -66,8 +67,11 @@ export class InputService {
   start(
     operation: InputOperation,
     controller = this.controllers.active,
-    guard: 'none' | 'lifetime' | 'packet' = 'none',
-    sourceValid?: () => boolean,
+    options: {
+      guard?: 'lifetime' | 'packet'
+      sourceValid?: () => boolean
+      onComplete?: () => Promise<void>
+    } = {},
   ): HostReply {
     if (!this.pump || !this.ownership) throw new Error('Input dispatcher is unavailable')
     if (this.operations.size >= 64) throw new Error('Input callback nesting limit exceeded')
@@ -77,8 +81,9 @@ export class InputService {
       controller,
       epoch: controller.epoch,
       ownershipEpoch: controller.ownershipEpoch,
-      guard,
-      sourceValid,
+      guard: options.guard ?? 'none',
+      sourceValid: options.sourceValid,
+      onComplete: options.onComplete,
       sourceWindow: this.window(controller.sourceWindowId),
       identities: new Map(),
       unwinding: false,
@@ -86,7 +91,7 @@ export class InputService {
     return { kind: 'invoke', callback: this.pump, args: [BigInt(token), this.ownership] }
   }
   private startInput(operation: InputOperation, controller: InputController): HostReply {
-    return this.start(operation, controller, 'lifetime')
+    return this.start(operation, controller, { guard: 'lifetime' })
   }
   packet(packet: InputPacket, sourceValid?: () => boolean): HostReply {
     const controller =
@@ -94,7 +99,7 @@ export class InputService {
         ? this.controllers.active
         : this.controllers.get(packet.windowId)
     if (!controller) return { kind: 'value', value: undefined }
-    return this.start(controller.packet(packet), controller, 'packet', sourceValid)
+    return this.start(controller.packet(packet), controller, { guard: 'packet', sourceValid })
   }
   change(action: () => void, controller = this.controllers.active, blurRoot?: number): HostReply {
     return this.start(controller.change(action, undefined, blurRoot), controller)
@@ -125,7 +130,7 @@ export class InputService {
       this.objects.unobserveIdentity!(identity)
     }
   }
-  private step(token: number, unwind: boolean, acknowledgement?: boolean): ScriptValue {
+  private step(token: number, unwind: boolean, acknowledgement?: boolean): ScriptValue | Promise<ScriptValue> {
     const record = this.operations.get(token)
     if (!record) {
       if (unwind) return scriptRecord({ done: 1n })
@@ -171,7 +176,12 @@ export class InputService {
       if (next.done) {
         this.operations.delete(token)
         this.revokeIdentities(record.identities)
-        return scriptRecord({ done: 1n, value: this.value(next.value) })
+        const result = scriptRecord({ done: 1n, value: this.value(next.value) })
+        // Suspend only the final reply. All callbacks, ownership changes and
+        // generator cleanup have finished. A thrown callback takes the unwind
+        // path and must never start work for an incomplete operation.
+        if (!record.unwinding && record.onComplete) return record.onComplete().then(() => result)
+        return result
       }
       const event = next.value
       if (event.kind === 'ownership') {
@@ -230,7 +240,7 @@ export class InputService {
     }
     throw new Error('Input event budget exceeded')
   }
-  host(name: string, args: ScriptValue[], context: HostContext): HostReply {
+  host(name: string, args: ScriptValue[], context: HostContext): HostReply | Promise<HostReply> {
     const reply = (value: ScriptValue): HostReply => ({ kind: 'value', value })
     const number = (i: number) => {
       const n = Number(args[i])
@@ -246,9 +256,11 @@ export class InputService {
       this.ownership = context.retain(args[1])
       return reply(undefined)
     }
-    if (name === 'Input.unwind' || name === 'Input.abort') return reply(this.step(number(0), true))
-    if (name === 'Input.resume')
-      return reply(this.step(number(0), false, args[1] === undefined ? undefined : args[1] === 1n))
+    if (name === 'Input.resume' || name === 'Input.unwind' || name === 'Input.abort') {
+      const unwind = name !== 'Input.resume'
+      const result = this.step(number(0), unwind, unwind || args[1] === undefined ? undefined : args[1] === 1n)
+      return result instanceof Promise ? result.then(reply) : reply(result)
+    }
     if (name === 'Input.synchronize') return this.start(this.controllers.synchronize())
     const id = number(0)
     const controller =

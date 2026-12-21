@@ -8,7 +8,7 @@ import { readScreenshotPng } from '../helpers/screenshot-png.ts'
 for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
   test(`${backend}/${binary ? 'bytecode observer' : 'source observer'}: original KAG padKeyMap posts a real mouse-key click into its Layer tree`, async ({ page }, info) => {
     test.setTimeout(90000)
-    const failures: unknown[] = [], errors: string[] = [],
+    const failures: unknown[] = [], errors: string[] = [], observations: unknown[] = [],
       original = await readFile(new URL('../fixtures/compatibility/kag3_template.xp3', import.meta.url))
     page.on('pageerror', (error) => errors.push(error.message))
     await page.goto(`/?backend=${backend}`)
@@ -31,10 +31,31 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
       // Only game-owned configuration and the test's button are added. In
       // particular MainWindow.action/onKeyDown and Window.postInputEvent are
       // never replaced or invoked directly by this harness.
-      await evaluate(page, '(preparePostedKag(),[kag.padKeyMap[VK_F8],kag.useMouseKey,postedKagCount].join(","))', '13,1,0')
+      await evaluate(page, '(preparePostedKag(),[kag.padKeyMap[VK_F8],kag.useMouseKey,postedKagCount,postedKagButton.getMainPixel(16,12)].join(","))',
+        '13,1,0,' + 0x204080)
       const surface = page.locator('.game-window[data-window-id]'), canvas = surface.locator('canvas[data-window-id]')
       await expect(surface).toHaveCount(1)
       await canvas.scrollIntoViewIfNeeded()
+      // Observe the transferred canvas independently of the compositor and
+      // the Layer. Stay four logical pixels inside every edge of the button.
+      const button = (expected: number[]) => canvas.evaluate((node, rgba) => {
+        const source = node as HTMLCanvasElement, box = source.getBoundingClientRect()
+        const context = new OffscreenCanvas(24, 16).getContext('2d', { willReadFrequently: true })!
+        context.imageSmoothingEnabled = false
+        context.drawImage(source, -24, -24, 640, 480)
+        const bytes = context.getImageData(0, 0, 24, 16).data, at = (8 * 24 + 12) * 4
+        return { at: performance.now(), width: source.width, height: source.height, box: box.toJSON(),
+          scroll: [window.scrollX, window.scrollY], scale: window.devicePixelRatio,
+          center: [...bytes.slice(at, at + 4)], difference: bytes.findIndex((byte, i) => byte !== rgba[i % 4]) }
+      }, expected)
+      const blue = [32, 64, 128, 255], red = [200, 60, 20, 255]
+      try {
+        await expect.poll(async () => {
+          const pixels = await button(blue)
+          observations.push({ stage: 'ready', pixels })
+          return pixels
+        }).toMatchObject({ center: blue, difference: -1 })
+      } catch (error) { failures.push(error) }
       const size = await canvas.evaluate((el) => ({ width: (el as HTMLCanvasElement).width, height: (el as HTMLCanvasElement).height })),
         box = await canvas.boundingBox()
       expect(box).not.toBeNull()
@@ -46,17 +67,30 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
       await expect(surface.locator('.game-text-input')).toBeFocused()
       await page.keyboard.press('F8')
       await expect(page.getByText('posted-kag-click:1', { exact: true })).toBeVisible()
-      let screenshot: Buffer | undefined
-      await expect.poll(async () => {
-        screenshot = await canvas.screenshot()
-        const image = readScreenshotPng(screenshot), at = (Math.floor(image.height * 32 / 480) * image.width + Math.floor(image.width * 36 / 640)) * 4
-        return [...image.rgba.subarray(at, at + 4)]
-      }).toEqual([200, 60, 20, 255])
-      await info.attach('posted-kag-real-click', { body: screenshot!, contentType: 'image/png' })
-      await evaluate(page, '[postedKagCount,System.getKeyState(VK_RETURN),System.getKeyState(VK_LBUTTON)].join(",")', '1,0,0')
+      let screenshot: Buffer | undefined, mismatch: Buffer | undefined
+      try {
+        await expect.poll(async () => {
+          const start = Date.now()
+          screenshot = await canvas.screenshot()
+          const elapsed = Date.now() - start
+          const image = readScreenshotPng(screenshot), at = (Math.floor(image.height * 32 / 480) * image.width + Math.floor(image.width * 36 / 640)) * 4
+          const center = [...image.rgba.subarray(at, at + 4)]
+          if (center.some((byte, i) => byte !== red[i])) mismatch ??= screenshot
+          const pixels = await button(red)
+          observations.push({ stage: 'clicked', screenshot: { elapsed, width: image.width, height: image.height, center }, pixels })
+          return { center, pixels }
+        }).toMatchObject({ center: red, pixels: { center: red, difference: -1 } })
+      } catch (error) { failures.push(error) }
+      if (mismatch) await info.attach('posted-kag-first-mismatch', { body: mismatch, contentType: 'image/png' })
+      if (screenshot) await info.attach('posted-kag-real-click', { body: screenshot, contentType: 'image/png' })
+      await evaluate(page, '[postedKagCount,postedKagButton.getMainPixel(16,12),System.getKeyState(VK_RETURN),System.getKeyState(VK_LBUTTON)].join(",")',
+        '1,' + 0xc83c14 + ',0,0')
       await expect(page.locator('#logs .error')).toHaveCount(0); expect(errors).toEqual([])
     } catch (error) { failures.push(error) }
-    try { await info.attach('posted-kag-log', { body: await page.locator('#logs').innerText(), contentType: 'text/plain' }) }
+    try {
+      await info.attach('posted-kag-pixels', { body: JSON.stringify(observations), contentType: 'application/json' })
+      await info.attach('posted-kag-log', { body: await page.locator('#logs').innerText(), contentType: 'text/plain' })
+    }
     catch (error) { failures.push(error) }
     try {
       if (await page.locator('#stop').isEnabled()) await page.locator('#stop').press('Enter', { timeout: 5000 })
