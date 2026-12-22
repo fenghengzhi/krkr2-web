@@ -22,6 +22,8 @@ import type {
   MixerRequest,
 } from '../../../protocol/audio.ts'
 
+const mixerTimeout = 15000
+
 export class WebAudioHost {
   private readonly timeouts = new PausableTimeouts()
   setRequestTimeoutsPaused(paused: boolean): void {
@@ -29,6 +31,8 @@ export class WebAudioHost {
   }
   private context?: AudioContext
   private node?: AudioWorkletNode
+  private starting?: AudioWorkletNode
+  private releaseFailure?: Error
   private gain?: GainNode
   private media = new Set<{ peak: number; close(): void }>()
   private workletPeak = 0
@@ -213,15 +217,39 @@ export class WebAudioHost {
       ? this.send(this.node, { op: 'waveMuted', muted, volume: this.focusMuteVolume })
       : { events: [] }
   }
+  private rejectPending(error: Error) {
+    for (const job of this.pending.values()) job.reject(error)
+    this.pending.clear()
+  }
+  private clearMixerLevels() {
+    this.workletPeak = 0
+    this.state.streamVoices = 0
+    this.state.streamBytes = 0
+    this.state.streamPending = 0
+    this.state.streamReservedBytes = 0
+  }
+  private retireMixer(node: AudioWorkletNode) {
+    if (this.starting === node) this.starting = undefined
+    else if (this.node === node) this.node = undefined
+    else return
+    node.onprocessorerror = null
+    node.port.onmessage = null
+    for (const release of [() => node.disconnect(), () => node.port.close()]) {
+      try { release() }
+      catch (error) { this.releaseFailure ??= error instanceof Error ? error : new Error(String(error)) }
+    }
+  }
   private fail(error: Error): void {
     if (this.closed || this.failure) return
     this.failure = error
     this.state.error = error.message
     this.state.state = 'unavailable'
     this.state.peak = 0
-    this.node?.disconnect()
-    for (const job of this.pending.values()) job.reject(error)
-    this.pending.clear()
+    this.clearMixerLevels()
+    this.operations.clear()
+    this.rejectPending(error)
+    const mixer = this.node ?? this.starting
+    if (mixer) this.retireMixer(mixer)
     this.port.postMessage({
       type: 'event',
       event: { type: 'error', message: error.message },
@@ -296,70 +324,118 @@ export class WebAudioHost {
     if (!paused) this.recoverDevice()
     await updated
   }
+  private receive(node: AudioWorkletNode, message: AudioPacket) {
+    if (this.closed || this.failure || (this.node !== node && this.starting !== node)) return
+    if (message.type === 'reply') {
+      const job = this.pending.get(message.serial)
+      if (!job) return
+      this.pending.delete(message.serial)
+      if (message.error) job.reject(new Error(message.error))
+      else job.resolve(message.result ?? { events: [] })
+      return
+    }
+    if (node !== this.node) return
+    if (message.type === 'event' || message.type === 'labels' || message.type === 'streamRead') this.port.postMessage(message)
+    else {
+      this.state.frames = message.frames
+      this.workletPeak = message.peak
+      this.state.maxPeak = message.maxPeak
+      this.state.streamVoices = message.streamVoices ?? 0
+      this.state.streamBytes = message.streamBytes ?? 0
+      this.state.streamPending = message.streamPending ?? 0
+      this.state.streamReservedBytes = message.streamReservedBytes ?? 0
+      this.notify()
+    }
+  }
   private async initialize(): Promise<AudioWorkletNode> {
     if (this.closed) throw new Error('Audio host is closed')
     if (this.failure) throw this.failure
+    if (this.node) return this.node
     if (this.loading) return this.loading
-    let initializingNode: AudioWorkletNode | undefined
-    this.loading = (async () => {
-      const context = this.context
-      if (!context?.audioWorklet)
-        throw new Error('AudioWorklet is unavailable in this browser context')
-      await context.audioWorklet.addModule(workletUrl)
+    this.loading = this.startMixer()
+    try { return await this.loading }
+    finally { this.loading = undefined }
+  }
+  private async startMixer(): Promise<AudioWorkletNode> {
+    const context = this.context
+    if (!context?.audioWorklet) throw new Error('AudioWorklet is unavailable in this browser context')
+    await context.audioWorklet.addModule(workletUrl)
+    // No voice, MIDI message or transferable sample may be sent until a
+    // node acknowledges its initial controls. Only this empty node can be
+    // replaced after processorerror, once, within the same active-time budget.
+    const deadline = this.timeouts.deadline(mixerTimeout, () => this.fail(new Error('AudioWorklet startup timed out')))
+    const check = () => {
+      deadline.check()
       if (this.closed) throw new Error('Audio host closed during initialization')
       if (this.failure) throw this.failure
-      const node = new AudioWorkletNode(context, 'krkr2-mixer', {
-        numberOfInputs: 0,
-        numberOfOutputs: 1,
-        outputChannelCount: [2],
-      })
-      initializingNode = node
-      this.node = node
-      node.connect(this.output())
-      node.onprocessorerror = () => this.fail(new Error('AudioWorklet processor failed'))
-      node.port.onmessage = (event: MessageEvent<AudioPacket>) => {
-        const message = event.data
-        if (message.type === 'reply') {
-          const job = this.pending.get(message.serial)
-          if (!job) return
-          this.pending.delete(message.serial)
-          if (message.error) job.reject(new Error(message.error))
-          else job.resolve(message.result ?? { events: [] })
-        } else if (message.type === 'event' || message.type === 'labels' || message.type === 'streamRead') this.port.postMessage(message)
-        else {
-          this.state.frames = message.frames
-          this.workletPeak = message.peak
-          this.state.maxPeak = message.maxPeak
-          this.state.streamVoices = message.streamVoices ?? 0
-          this.state.streamBytes = message.streamBytes ?? 0
-          this.state.streamPending = message.streamPending ?? 0
-          this.state.streamReservedBytes = message.streamReservedBytes ?? 0
+    }
+    try {
+      for (let attempt = 1; ; attempt++) {
+        check()
+        const node = new AudioWorkletNode(context, 'krkr2-mixer', {
+          numberOfInputs: 0,
+          numberOfOutputs: 1,
+          outputChannelCount: [2],
+        })
+        this.starting = node
+        let fault: Error | undefined
+        node.onprocessorerror = (event) => {
+          if (this.closed || this.failure || fault || (this.starting !== node && this.node !== node)) return
+          const stage = this.node === node ? 'after setup' : 'during setup ' + attempt + '/2'
+          const detail = event instanceof ErrorEvent && event.message ? ': ' + event.message : ''
+          fault = new Error('AudioWorklet processor failed ' + stage + detail)
+          if (this.node === node) this.fail(fault)
+          else {
+            this.state.mixerStartupError ??= fault.message
+            this.rejectPending(fault)
+          }
+        }
+        node.port.onmessage = (event: MessageEvent<AudioPacket>) => {
+          if (!fault) this.receive(node, event.data)
+        }
+        const ready = () => {
+          check()
+          if (fault) throw fault
+        }
+        try {
+          node.connect(this.output())
+          // Pause and focus changes may overtake an acknowledgement. Keep
+          // the latest settings authoritative until publication is atomic.
+          for (;;) {
+            ready()
+            const paused = this.paused || this.pagePaused, volume = this.globalVolume
+            const muted = this.usesBackgroundLevel(), level = this.focusMuteVolume
+            await this.send(node, { op: 'pauseAll', paused })
+            ready()
+            await this.send(node, { op: 'globalVolume', volume })
+            ready()
+            await this.send(node, { op: 'waveMuted', muted, volume: level })
+            ready()
+            if (paused === (this.paused || this.pagePaused) && volume === this.globalVolume &&
+                muted === this.usesBackgroundLevel() && level === this.focusMuteVolume) break
+          }
+          this.starting = undefined
+          this.node = node
+          return node
+        } catch (error) {
+          this.retireMixer(node)
+          check()
+          if (!fault || error !== fault) throw error
+          if (attempt >= 2 || this.releaseFailure) {
+            this.fail(fault)
+            throw fault
+          }
           this.notify()
         }
       }
-      await this.send(node, { op: 'pauseAll', paused: this.paused || this.pagePaused })
-      await this.send(node, { op: 'globalVolume', volume: this.globalVolume })
-      await this.updateFocus()
-      return node
-    })()
-    try {
-      return await this.loading
-    } catch (error) {
-      if (initializingNode && this.node === initializingNode) {
-        initializingNode.disconnect()
-        initializingNode.port.close()
-        this.node = undefined
-      }
-      this.loading = undefined
-      throw error
-    }
+    } finally { deadline.cancel() }
   }
   private send(node: AudioWorkletNode, command: MixerCommand): Promise<AudioResult> {
     if (this.closed) return Promise.reject(new Error('Audio host is closed'))
     if (this.failure) return Promise.reject(this.failure)
     const serial = this.next++
     return new Promise((resolve, reject) => {
-      const cancelTimeout = this.timeouts.start(15000, () =>
+      const cancelTimeout = this.timeouts.start(mixerTimeout, () =>
         this.fail(new Error(`AudioWorklet ${command.op} timed out`)),
       )
       this.pending.set(serial, {
@@ -395,7 +471,13 @@ export class WebAudioHost {
       return { events: [] }
     }
     if (this.closed) throw new Error('Audio host is closed')
-    if (this.failure) throw this.failure
+    if (this.failure) {
+      // A failed mixer has already stopped and released every voice. Do
+      // not turn shutdown's pause/close into a second playback failure.
+      if (command.op === 'close' || command.op === 'unload' || (command.op === 'pauseAll' && command.paused))
+        return { events: [] }
+      throw this.failure
+    }
     if (command.op === 'focusMode') {
       if (command.muteVolume !== undefined && (!Number.isInteger(command.muteVolume) || command.muteVolume < 0 || command.muteVolume > 100000))
         throw new Error('Invalid Wave background volume')
@@ -495,22 +577,18 @@ export class WebAudioHost {
       }
       for (const source of this.media) await attempt(() => source.close())
       this.media.clear()
-      this.workletPeak = 0
-      await attempt(() => this.node?.disconnect())
-      await attempt(() => this.node?.port.close())
+      this.clearMixerLevels()
+      const mixer = this.node ?? this.starting
+      if (mixer) this.retireMixer(mixer)
+      if (this.releaseFailure && !failed) { primary = this.releaseFailure; failed = true }
       await attempt(() => this.gain?.disconnect())
-      for (const job of this.pending.values()) job.reject(new Error('Audio host is closed'))
-      this.pending.clear()
+      this.rejectPending(new Error('Audio host is closed'))
       await attempt(() =>
         this.context && this.context.state !== 'closed' ? this.context.close() : undefined,
       )
       this.state.state = 'closed'
       this.state.error = undefined
       this.state.peak = 0
-      this.state.streamVoices = 0
-      this.state.streamBytes = 0
-      this.state.streamPending = 0
-      this.state.streamReservedBytes = 0
       await attempt(() => this.notify())
       if (failed) throw primary
     })

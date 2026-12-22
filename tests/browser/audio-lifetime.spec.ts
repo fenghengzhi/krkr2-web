@@ -29,7 +29,7 @@ test.beforeAll(async () => {
   fixture = entry.code
 })
 
-async function exercise(page: Page, name: WebAudioLifetimeCase) {
+async function exercise(page: Page, name: WebAudioLifetimeCase, nodes = 1) {
   const errors: string[] = []
   page.on('pageerror', (error) => errors.push(error.message))
   await page.route('**/audio-lifetime.html', (route) =>
@@ -55,11 +55,97 @@ async function exercise(page: Page, name: WebAudioLifetimeCase) {
   expect(result.postsAfterClose).toBe(0)
   expect(result.contextCloses).toBe(1)
   expect(result.lastState?.state).toBe('closed')
-  expect(result.nodeCount).toBe(1)
-  expect(result.disconnects).toBe(1)
-  expect(result.portCloses).toBe(1)
+  expect(result.modules).toBe(1)
+  expect(result.nodeCount).toBe(nodes)
+  expect(result.disconnects).toBe(nodes)
+  expect(result.portCloses).toBe(nodes)
+  expect(result.staleStats).toBe(false)
   return result
 }
+
+test('a replacement mixer receives current pause, level and focus before the first surviving voice', async ({ page }) => {
+  const result = await exercise(page, 'replace-starting-mixer', 2)
+  expect(result.replies.other).toEqual({ status: 'rejected', error: 'Audio voice operation was closed or superseded' })
+  for (const key of ['create', 'level', 'focus', 'closeOther', 'play', 'pause', 'close'])
+    expect(result.replies[key]?.status).toBe('fulfilled')
+  expect(result.mixerMessages.filter(item => item.node === 1).map(item => item.op))
+    .toEqual(['pauseAll', 'globalVolume', 'waveMuted'])
+  const active = result.mixerMessages.filter(item => item.node === 2)
+  const create = active.findIndex(item => item.op === 'create')
+  expect(active.slice(create - 3, create)).toEqual([
+    { node: 2, op: 'pauseAll', value: true },
+    { node: 2, op: 'globalVolume', value: 34567 },
+    { node: 2, op: 'waveMuted', value: 25500 },
+  ])
+  expect(active.slice(create).map(item => item.op)).toEqual(['create', 'play', 'pauseAll', 'close'])
+  expect(result.commands.filter(item => item.op === 'create')).toEqual([{ op: 'create', id: 7 }])
+  expect(result.lastState?.muted).toBe(true)
+  expect(result.lastState?.mixerStartupError).toContain('during setup 1/2: device 1')
+  expect(result.unavailable).toEqual([])
+  expect(result.mixerErrors).toEqual([])
+})
+
+test('shutdown during mixer replacement cancels the pending create before a late control reply', async ({ page }) => {
+  const result = await exercise(page, 'shutdown-during-replacement', 2)
+  expect(result.replies.shutdown?.status).toBe('fulfilled')
+  expect(result.replies.create?.status).toBe('rejected')
+  expect(result.commands.filter(item => item.id !== undefined)).toEqual([])
+  expect(result.mixerMessages.filter(item => item.node === 2)).toEqual([{ node: 2, op: 'pauseAll', value: false }])
+  expect(result.unavailable).toEqual([])
+  expect(result.mixerErrors).toEqual([])
+})
+
+for (const afterTransfer of [false, true]) {
+  test(afterTransfer ? 'processor failure after a PCM transfer cannot recreate or replay it' :
+    'a second startup processor failure stays fatal and does not cause another failure during shutdown', async ({ page }) => {
+    const result = afterTransfer ? await exercise(page, 'processor-failed-after-transfer')
+      : await exercise(page, 'processor-failed-twice', 2)
+    const error = 'AudioWorklet processor failed ' + (afterTransfer ? 'after setup: device 1' : 'during setup 2/2: device 2')
+    expect(result.mixerErrors).toEqual([error])
+    expect(result.unavailable).toEqual([error])
+    expect(result.failedDevice).toMatchObject({
+      peak: 0, streamVoices: 0, streamBytes: 0, streamPending: 0, streamReservedBytes: 0,
+    })
+    expect(result.replies.play).toEqual({ status: 'rejected', error })
+    expect(result.replies.pause?.status).toBe('fulfilled')
+    expect(result.replies.close?.status).toBe('fulfilled')
+    if (afterTransfer) {
+      expect(result.failedDevice).toMatchObject({ frames: 128, maxPeak: .5 })
+      expect(result.replies.create?.status).toBe('fulfilled')
+      expect(result.replies.open).toEqual({ status: 'rejected', error })
+      expect(result.commands.filter(item => item.id !== undefined)).toEqual([
+        { op: 'create', id: 7 }, { op: 'load', id: 7, sample: .625 },
+      ])
+    } else {
+      expect(result.replies.create).toEqual({ status: 'rejected', error })
+      expect(result.commands.filter(item => item.id !== undefined)).toEqual([])
+    }
+  })
+}
+
+test('a replacement reply arriving before the timer task still has to meet the original mixer deadline', async ({ page }) => {
+  const result = await exercise(page, 'replacement-out-of-time', 2)
+  expect(result.replies.create).toEqual({ status: 'rejected', error: 'AudioWorklet startup timed out' })
+  expect(result.mixerErrors).toEqual(['AudioWorklet startup timed out'])
+  expect(result.commands.filter(item => item.id !== undefined)).toEqual([])
+  expect(result.replies.pause?.status).toBe('fulfilled')
+})
+
+test('time frozen by page lifecycle is excluded from both attempts at mixer setup', async ({ page }) => {
+  const result = await exercise(page, 'replacement-while-frozen', 2)
+  expect(result.replies.create?.status).toBe('fulfilled')
+  expect(result.replies.play?.status).toBe('fulfilled')
+  expect(result.commands.filter(item => item.op === 'create')).toEqual([{ op: 'create', id: 7 }])
+  expect(result.mixerErrors).toEqual([])
+})
+
+test('an explicit mixer setting rejection is not retried as a processor fault', async ({ page }) => {
+  const result = await exercise(page, 'setup-command-rejected')
+  expect(result.replies.create).toEqual({ status: 'rejected', error: 'invalid mixer setting' })
+  expect(result.mixerMessages.map(message => message.op)).toEqual(['pauseAll', 'globalVolume'])
+  expect(result.lastState?.mixerStartupError).toBeUndefined()
+  expect(result.mixerErrors).toEqual([])
+})
 
 test('Wave honors window events before the focus getter changes and ignores focus within the game', async ({ page }) => {
   const result = await exercise(page, 'window-focus-order')

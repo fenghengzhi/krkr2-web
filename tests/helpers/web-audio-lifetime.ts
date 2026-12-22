@@ -25,6 +25,13 @@ export type WebAudioLifetimeCase =
   | 'restore-focus-and-pause'
   | 'recover-frame-focus'
   | 'recover-late-frame-focus'
+  | 'replace-starting-mixer'
+  | 'shutdown-during-replacement'
+  | 'replacement-out-of-time'
+  | 'replacement-while-frozen'
+  | 'processor-failed-twice'
+  | 'processor-failed-after-transfer'
+  | 'setup-command-rejected'
 
 function deferred<T>() {
   let resolve!: (value: T) => void
@@ -42,6 +49,8 @@ type Reply = { status: 'fulfilled'; result: AudioResult } | { status: 'rejected'
 export async function exerciseWebAudioLifetime(name: WebAudioLifetimeCase) {
   const initialization = deferred<void>(),
     initializationStarted = deferred<void>(),
+    replacementStarted = deferred<void>(),
+    releaseReplacement = deferred<void>(),
     decoding: ReturnType<typeof deferred<AudioBuffer>>[] = [],
     decodeStarted: ReturnType<typeof deferred<void>>[] = [],
     commands: { op: string; id?: number; sample?: number }[] = [],
@@ -50,6 +59,11 @@ export async function exerciseWebAudioLifetime(name: WebAudioLifetimeCase) {
     replies: Record<string, Reply> = {},
     channel = new MessageChannel(),
     pending = new Map<number, ReturnType<typeof deferred<Reply>>>()
+  const clock = name === 'replacement-out-of-time' || name === 'replacement-while-frozen'
+  const replace = clock || name === 'replace-starting-mixer' || name === 'shutdown-during-replacement'
+  const mixerMessages: { node: number; op: string; value?: number | boolean }[] = []
+  const mixerErrors: string[] = []
+  let latePackets: ((serial: number) => void) | undefined, held = false, modules = 0, now = 0
   let next = 1,
     nodeCount = 0,
     disconnects = 0,
@@ -71,6 +85,7 @@ export async function exerciseWebAudioLifetime(name: WebAudioLifetimeCase) {
     destination = {}
     audioWorklet = {
       addModule: async () => {
+        modules++
         initializationStarted.resolve()
         await initialization.promise
       },
@@ -95,17 +110,21 @@ export async function exerciseWebAudioLifetime(name: WebAudioLifetimeCase) {
     }
   }
   class FakeWorkletNode {
-    onprocessorerror: (() => void) | null = null
+    onprocessorerror: ((event: Event) => void) | null = null
+    private readonly index = ++nodeCount
     private closed = false
     port = {
       onmessage: null as ((event: MessageEvent<AudioMessage>) => void) | null,
-      postMessage: (message: MixerRequest, transfer: Transferable[] = []) => {
+      postMessage: (message: MixerRequest, transfer: Transferable[] = []): void => {
         if (this.closed) {
           postsAfterClose++
           throw new Error('Mock worklet port is closed')
         }
         // Mirror MessagePort transfer ownership, including detached PCM buffers.
         const { serial, command } = structuredClone(message, { transfer })
+        mixerMessages.push({ node: this.index, op: command.op,
+          value: command.op === 'pauseAll' ? command.paused :
+            command.op === 'globalVolume' || command.op === 'waveMuted' ? command.volume : undefined })
         if (command.op === 'pauseAll') pauses.push(command.paused)
         if (command.op === 'waveMuted') focusLevels.push({ muted: command.muted, volume: command.volume })
         const sample =
@@ -120,21 +139,36 @@ export async function exerciseWebAudioLifetime(name: WebAudioLifetimeCase) {
         if (command.op === 'create') voices.set(command.id, undefined)
         if (command.op === 'load') voices.set(command.id, sample)
         if (command.op === 'close') voices.delete(command.id)
-        queueMicrotask(() =>
-          this.port.onmessage?.(
-            new MessageEvent('message', {
-              data: { type: 'reply', serial, result: { events: [] } } satisfies AudioMessage,
-            }),
-          ),
-        )
+        const send = this.port.onmessage!, fail = this.onprocessorerror!
+        const deliver = (data: AudioMessage) => send(new MessageEvent('message', { data }))
+        const reply = () => deliver({ type: 'reply', serial, result: { events: [] } })
+        if ((command.op === 'waveMuted' && ((replace && this.index === 1) || name === 'processor-failed-twice')) ||
+            (command.op === 'load' && name === 'processor-failed-after-transfer')) {
+          if (command.op === 'load') deliver({ type: 'stats', frames: 128, peak: .5, maxPeak: .5,
+            streamVoices: 1, streamBytes: 256, streamPending: 1, streamReservedBytes: 1024 })
+          // Capture listeners before retirement. A late port event can
+          // include the same serial as the new node's pending request.
+          latePackets = next => {
+            fail(new Event('processorerror'))
+            deliver({ type: 'reply', serial: next, error: 'retired reply' })
+            deliver({ type: 'stats', frames: 999, peak: 1, maxPeak: 1 })
+            deliver({ type: 'event', event: { type: 'error', message: 'retired mixer' } })
+          }
+          if (clock) now = 10000
+          queueMicrotask(() => fail(new ErrorEvent('processorerror', { message: 'device ' + this.index })))
+        } else if (replace && this.index === 2 && !held) {
+          held = true
+          latePackets?.(serial)
+          replacementStarted.resolve()
+          void releaseReplacement.promise.then(reply)
+        } else if (name === 'setup-command-rejected' && command.op === 'globalVolume') {
+          queueMicrotask(() => deliver({ type: 'reply', serial, error: 'invalid mixer setting' }))
+        } else queueMicrotask(reply)
       },
       close: () => {
         if (!this.closed) portCloses++
         this.closed = true
       },
-    }
-    constructor() {
-      nodeCount++
     }
     connect() {}
     disconnect() {
@@ -148,6 +182,7 @@ export async function exerciseWebAudioLifetime(name: WebAudioLifetimeCase) {
   Object.defineProperty(window, 'AudioWorkletNode', { configurable: true, value: FakeWorkletNode })
   channel.port1.onmessage = (event: MessageEvent<AudioMessage>) => {
     const message = event.data
+    if (message.type === 'event' && message.event.type === 'error') mixerErrors.push(message.event.message)
     if (message.type !== 'reply') return
     const job = pending.get(message.serial)
     if (!job) throw new Error('Unexpected audio reply serial: ' + message.serial)
@@ -188,15 +223,54 @@ export async function exerciseWebAudioLifetime(name: WebAudioLifetimeCase) {
     } as unknown as AudioBuffer)
   }
   let voicesAtBoundary: { id: number; sample?: number }[] = []
+  const clockDescriptor = Object.getOwnPropertyDescriptor(performance, 'now')
   try {
+    if (clock) Object.defineProperty(performance, 'now', { configurable: true, value: () => now })
     if (interruptions) host.toggleMute()
     const creating = create()
     await initializationStarted.promise
     if (name === 'close-during-initialize') replies.close = await request({ op: 'close', id: 7 })
     initialization.resolve()
+    let concurrent: Promise<Reply> | undefined
+    if (replace) {
+      await replacementStarted.promise
+      if (name === 'shutdown-during-replacement') replies.shutdown = await request({ op: 'shutdown' })
+      else if (name === 'replacement-out-of-time') now += 5001
+      else if (name === 'replacement-while-frozen') {
+        host.setRequestTimeoutsPaused(true)
+        now += 60000
+        host.setRequestTimeoutsPaused(false)
+        now += 4999
+      } else {
+        // A second caller joins the same start. Closing its voice must
+        // still invalidate the ticket before any create reaches the mixer.
+        concurrent = request({ op: 'create', id: 8, kind: 'midi', settings: defaultSoundSettings() })
+        replies.closeOther = await request({ op: 'close', id: 8 })
+        replies.level = await request({ op: 'globalVolume', volume: 34567 })
+        replies.focus = await request({ op: 'focusMode', mode: 0, muteVolume: 25500 })
+        host.toggleMute()
+        await host.setPagePaused(true)
+      }
+      releaseReplacement.resolve()
+    }
     replies.create = await creating
+    if (concurrent) replies.other = await concurrent
 
-    if (interruptions) {
+    if (replace || name === 'processor-failed-twice' || name === 'processor-failed-after-transfer' ||
+        name === 'setup-command-rejected') {
+      if (name === 'processor-failed-after-transfer') {
+        const opening = open()
+        await started(0).promise
+        decode(0, .625)
+        replies.open = await opening
+      }
+      latePackets?.(1)
+      if (name !== 'setup-command-rejected' && name !== 'shutdown-during-replacement') {
+        replies.play = await request({ op: 'play', id: 7 })
+        replies.pause = await request({ op: 'pauseAll', paused: true })
+        replies.close = await request({ op: 'close', id: 7 })
+      }
+    } else if (interruptions) {
       const check = (ok: boolean, detail: string) => { if (!ok) throw new Error(detail) }
       check(device.level.value === 0 && states.at(-1)?.muted === true && resumes.length === 1,
         'Mute before output construction requested device access or lost the zero gain')
@@ -394,6 +468,10 @@ export async function exerciseWebAudioLifetime(name: WebAudioLifetimeCase) {
       ...(sample === undefined ? {} : { sample }),
     }))
   } finally {
+    if (clock) {
+      if (clockDescriptor) Object.defineProperty(performance, 'now', clockDescriptor)
+      else Reflect.deleteProperty(performance, 'now')
+    }
     await host.close()
     channel.port1.close()
     channel.port2.close()
@@ -408,6 +486,12 @@ export async function exerciseWebAudioLifetime(name: WebAudioLifetimeCase) {
     commands,
     voicesAtBoundary,
     nodeCount,
+    modules,
+    mixerMessages,
+    mixerErrors,
+    unavailable: states.filter(state => state.state === 'unavailable').map(state => state.error),
+    failedDevice: states.find(state => state.state === 'unavailable'),
+    staleStats: states.some(state => state.frames === 999),
     disconnects,
     portCloses,
     postsAfterClose,

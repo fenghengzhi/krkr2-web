@@ -1,4 +1,5 @@
-import { expect, test } from '@playwright/test'
+import { expect, test, type Page } from '@playwright/test'
+import type { AudioPacket } from '../../src/protocol/audio.ts'
 import { evaluate } from '../helpers/browser-expression.ts'
 import { enableGameSound } from '../helpers/enable-game-sound.ts'
 import { midiIntervalFiles } from '../helpers/midi-intervals.ts'
@@ -8,9 +9,51 @@ import { attachPhaseCapture, beginPhaseCapture, closePhaseCapture, endPhaseCaptu
 import { exportSystemSaves, prepareSystemPage, stopSystemPage } from '../helpers/web-system-core.ts'
 import { xp3Fixture } from '../helpers/xp3-fixtures.ts'
 
-for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
+type MixerObservation = { replies: number; snapshots: number; faults: string[]; firstReply?: number }
+
+/** Keep the production module, port, context and output. In the extra
+ * scenario dispatch one controlled processor error during the first ACK. */
+async function observeStartup(page: Page, interrupt: boolean) {
+  await page.evaluate(interrupt => {
+    const Original = window.AudioWorkletNode, nodes: MixerObservation[] = []
+    Reflect.set(window, 'ensembleMixers', nodes)
+    window.AudioWorkletNode = class extends Original {
+      constructor(context: BaseAudioContext, name: string, options?: AudioWorkletNodeOptions) {
+        super(context, name, options)
+        if (name !== 'krkr2-mixer') return
+        const node: MixerObservation = { replies: 0, snapshots: 0, faults: [] }
+        nodes.push(node)
+        this.addEventListener('processorerror', event => {
+          node.faults.push(event instanceof ErrorEvent && event.message ? event.message : event.type)
+        })
+        this.port.addEventListener('message', (event: MessageEvent<AudioPacket>) => {
+          const message = event.data
+          if (message.type !== 'reply') return
+          node.firstReply ??= message.serial
+          node.replies++
+          if (message.result?.snapshot) node.snapshots++
+          if (interrupt && node === nodes[0] && node.replies === 1)
+            this.dispatchEvent(new ErrorEvent('processorerror', { message: 'controlled startup interruption' }))
+        })
+      }
+    }
+  }, interrupt)
+}
+
+const startup = (page: Page) => page.evaluate(() => ({
+  nodes: Reflect.get(window, 'ensembleMixers') as MixerObservation[],
+  firstError: document.querySelector<HTMLElement>('#sound-level')?.dataset.mixerStartupError,
+  sound: document.querySelector('#sound-status')?.textContent,
+  status: document.querySelector('#status')?.textContent,
+}))
+
+const variants: { backend: string; binary: boolean; interrupt: boolean }[] = ['asyncify', 'jspi'].flatMap(backend =>
+  [false, true].map(binary => ({ backend, binary, interrupt: false })))
+variants.push({ backend: 'asyncify', binary: false, interrupt: true }, { backend: 'jspi', binary: true, interrupt: true })
+for (const { backend, binary, interrupt } of variants)
   test(backend + '/' + (binary ? 'bytecode' : 'source') +
-    ': the rehearsal score retains half-cycle MIDI spacing through a real XP3 save and restart', async ({ page }, info) => {
+    ': the rehearsal score retains half-cycle MIDI spacing through a real XP3 save and restart' +
+    (interrupt ? ' after replacing the startup mixer' : ''), async ({ page }, info) => {
     test.setTimeout(120000)
     await observeNativePhaseMixer(page)
     const { workers, errors } = await prepareSystemPage(page, backend)
@@ -51,11 +94,25 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
     let original: Buffer | undefined, reached = 0
     for (const reopen of [false, true]) {
       if (reopen) await page.reload()
+      const controlled = interrupt && !reopen, failures: unknown[] = []
       let capturing = false
       try {
+        await observeStartup(page, controlled)
         await page.locator('#files').setInputFiles(game)
         await expect(page.getByText('band-Together-play', { exact: true })).toBeVisible({ timeout: 25000 })
         await enableGameSound(page)
+        const initial = await startup(page)
+        if (controlled) {
+          expect(initial.nodes).toHaveLength(2)
+          expect(initial.nodes[0]?.faults).toEqual(['controlled startup interruption'])
+          expect(initial.firstError).toContain('during setup 1/2')
+        }
+        if (initial.nodes.length === 2) {
+          expect(initial.nodes[0]?.snapshots).toBe(0)
+          expect(initial.firstError).toBeTruthy()
+        } else expect(initial.nodes).toHaveLength(1)
+        expect(initial.nodes.at(-1)?.faults).toEqual([])
+        expect(initial.nodes.at(-1)!.snapshots).toBeGreaterThan(0)
         await openPhaseCapture(page)
         capturing = true
         await record(reopen ? 'reopened-unison' : 'initial-unison', false)
@@ -80,14 +137,21 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
           await info.attach('ensemble.kdt', { body: bytes, contentType: 'application/octet-stream' })
         }
         await expect(page.locator('#logs .error')).toHaveCount(0)
-      } finally {
-        try {
-          if (capturing) await closePhaseCapture(page)
-          await info.attach(reopen ? 'loaded-log' : 'saved-log', { body: await page.locator('#logs').innerText(), contentType: 'text/plain' })
-        } finally {
-          await stopSystemPage(page, errors)
-          await expect.poll(() => workers.map(worker => worker.closed)).toEqual(reopen ? [true, true] : [true])
-        }
-      }
+      } catch (error) { failures.push(error) }
+      // Startup, the recording and Stop can all fail independently. Retain
+      // the earliest assertion as well as every later cleanup error.
+      for (const cleanup of [
+        async () => { if (capturing) await closePhaseCapture(page) },
+        async () => info.attach(reopen ? 'loaded-log' : 'saved-log', {
+          body: await page.locator('#logs').innerText(), contentType: 'text/plain',
+        }),
+        async () => info.attach(reopen ? 'loaded-mixers' : 'initial-mixers', {
+          body: JSON.stringify({ controlled, ...await startup(page) }), contentType: 'application/json',
+        }),
+        () => stopSystemPage(page, errors),
+        () => expect.poll(() => workers.map(worker => worker.closed)).toEqual(reopen ? [true, true] : [true]),
+      ]) try { await cleanup() } catch (error) { failures.push(error) }
+      if (failures.length === 1) throw failures[0]
+      if (failures.length) throw new AggregateError(failures, 'MIDI game or cleanup failed', { cause: failures[0] })
     }
   })

@@ -1,5 +1,7 @@
 # 当前实现范围
 
+第 420 批允许准备阶段出错的空混音器更换一次，保留暂停、音量和后台设置。待托管验证。[420 恢复范围](../decisions/420-audio-mixer-startup-and-ensemble-saves.md)
+
 第 419 批让窗口菜单栏与弹窗共用子菜单定位和翻页逻辑，优先响应游戏快捷键。待托管验证。[419 菜单范围与限制](../decisions/419-window-menu-layout-and-chapter-paging.md)
 
 第 418 批分别处理共享 WebGL 与各窗口的画布丢失。过期或整幅透明的读回结果不能确认画面已经显示。待托管验证。[418 窗口显示](../decisions/418-window-output-recovery-and-picture-deadlines.md)

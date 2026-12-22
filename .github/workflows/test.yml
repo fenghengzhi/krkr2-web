@@ -684,9 +684,9 @@ jobs:
           if-no-files-found: error
           retention-days: 90
       - name: Install independent movie fixture encoders
+        timeout-minutes: 6
         run: |
-          sudo apt-get update
-          sudo apt-get install -y ffmpeg
+          bash scripts/prepare-wave-reference.sh 2>&1 | tee out/ci/movie-ffmpeg-setup.log
       - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
         continue-on-error: true
         with:
@@ -1409,7 +1409,11 @@ jobs:
           node-version: '24.19.0'
           cache: npm
       - run: npm ci
-      - run: sudo apt-get update && sudo apt-get install -y ffmpeg
+      - name: Prepare the independent cutscene reader and record its version
+        timeout-minutes: 6
+        run: |
+          mkdir -p out/ci
+          bash scripts/prepare-wave-reference.sh 2>&1 | tee out/ci/cutscene-ffmpeg-setup.log
       - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
         with:
           name: legacy-media-kernel

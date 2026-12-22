@@ -623,6 +623,8 @@ export function mountApp(root: HTMLDivElement): void {
           status.hidden = !description
           setText(status, description)
           meter.value = audio.muted ? 0 : audio.peak
+          if (audio.mixerStartupError) meter.dataset.mixerStartupError = audio.mixerStartupError
+          else delete meter.dataset.mixerStartupError
           meter.dataset.maxPeak = String(audio.maxPeak)
           meter.dataset.frames = String(audio.frames)
           meter.dataset.streamVoices = String(audio.streamVoices ?? 0)

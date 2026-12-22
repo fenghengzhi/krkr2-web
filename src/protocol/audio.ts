@@ -26,6 +26,8 @@ export interface AudioState {
   maxPeak: number
   frames: number
   error?: string
+  /** First processor fault while configuring a still-empty mixer, even if a replacement started. */
+  mixerStartupError?: string
   streamVoices?: number
   streamBytes?: number
   streamPending?: number

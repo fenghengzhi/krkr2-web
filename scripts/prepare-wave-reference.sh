@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Install the system reference tools on the independent audio runner.
+# Shared FFmpeg and ffprobe setup for the Wave reference, movie fixtures
+# and the independent readback of converted game cutscenes.
 set -euo pipefail
 [[ "$GITHUB_ACTIONS" = true && "$RUNNER_ENVIRONMENT" = github-hosted && "$RUNNER_OS" = Linux ]]
 if ! command -v ffmpeg || ! command -v ffprobe; then
