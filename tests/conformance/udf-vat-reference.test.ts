@@ -5,7 +5,9 @@ import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promis
 import { join, resolve } from 'node:path'
 import test from 'node:test'
 import { openDiscFilesystem, type DiscEntry } from '../../src/formats/disc/filesystem.ts'
+import { readSingleTrack } from '../../src/formats/disc/single-track.ts'
 import { readDiscVolumeLabel } from '../../src/formats/disc/volume-label.ts'
+import { dataTrackDump } from '../helpers/single-track.ts'
 import { descriptor, shortAd } from '../helpers/udf-fixture.ts'
 
 // Dedicated hosted authoring step only. Normal Node runs do not require root
@@ -84,7 +86,7 @@ for (const [revision, media, vat, external, at512] of [
         commands: unknown[] = [], failures: unknown[] = [], observation: Record<string, unknown> = {
           revision, media, label, commit: process.env.GITHUB_SHA, run: process.env.GITHUB_RUN_ID,
           attempt: process.env.GITHUB_RUN_ATTEMPT,
-          udfinfoComplete: false, linuxComplete: false, webComplete: false,
+          udfinfoComplete: false, linuxComplete: false, webComplete: false, sheetlessComplete: false,
           scope: at512 ? 'Derived CD-R with the anchor moved to sector 512 and a new external VAT ending at sector 600. Both the unmodified base and compared image are preserved.' : external
             ? 'Derived diagnostic. Two sectors appended to preserved mkudffs CD-R. udfinfo, Linux and Web all read the derived image. Original inline VAT mount tested separately.'
             : 'Unmodified independent mkudffs output. udfinfo reads volume metadata. Linux mounts the actual empty root read-only. Web compares the same original. Payload and rewritten-file coverage is separate.',
@@ -228,6 +230,29 @@ for (const [revision, media, vat, external, at512] of [
           assert.equal(await filesystem.file('startup.tjs'), undefined)
           observation.webComplete = true
         } catch (error) { observation.webComplete = false; failures.push(error) }
+        // Keep the logical image and its Linux comparison untouched. Repack
+        // those exact blocks in two different raw data layouts for the Web.
+        const sheetless: unknown[] = []
+        observation.sheetless = sheetless
+        for (const [mode, suffix, stride, first] of [['mode1', '.bin', 2352, 0], ['xa2336', '.img', 2336, 150]] as const) try {
+          const raw = dataTrackDump(bytes, mode, !!first)
+          const source = { size: raw.length, async read(at: number, length: number) {
+            assert(at >= 0 && length > 0 && length <= 65536 && at + length <= raw.length)
+            return raw.subarray(at, at + length)
+          } }
+          const track = await readSingleTrack(source, name + suffix)
+          assert(track)
+          assert.equal(track.first, first)
+          assert.equal(track.layout.bytes, stride)
+          const actualLabel = await readDiscVolumeLabel(source, track), filesystem = await openDiscFilesystem(source, track)
+          assert(filesystem)
+          const root = await filesystem.list()
+          assert.equal(actualLabel, label)
+          assert.deepEqual(root, [])
+          assert.equal(await filesystem.file('startup.tjs'), undefined)
+          sheetless.push({ mode, stride, first, bytes: raw.length, sha256: digest(raw), label: actualLabel, root })
+        } catch (error) { failures.push(error) }
+        observation.sheetlessComplete = sheetless.length === 2
         // Keep this Web-only transformation separate from the exact bytes
         // passed to Linux and udfinfo. Model a zero-padded capacity dump.
         if (vat) try {

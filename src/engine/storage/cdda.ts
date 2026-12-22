@@ -1,7 +1,8 @@
 import { cueLimits, cueTrackParts, parseCue, type CueSheet } from '../../formats/audio/cue.ts'
 import { encodedCdFrames } from '../../formats/audio/encoded-source.ts'
 import { readFlacDisc } from '../../formats/audio/flac-source.ts'
-import { copyCddaDiscs, isDiscImage, isDiscSheet, isDriveMedium, isFlacDiscCandidate, type CddaDisc, type CddaPcmPart, type CddaPcmTrack, type DiscChange } from '../ports/cdda.ts'
+import { copyCddaDiscs, isCookedImage, isDiscImage, isDiscSheet, isDriveMedium, isFlacDiscCandidate, isTrackImage, type CddaDisc, type CddaPcmPart, type CddaPcmTrack, type DiscChange } from '../ports/cdda.ts'
+import { possibleSingleTrack, readSingleTrack } from '../../formats/disc/single-track.ts'
 import { parseCloneCd } from '../../formats/disc/ccd.ts'
 import { neroTrackSource, readNeroLayout } from '../../formats/disc/nrg.ts'
 import { dosNameDecoder, type LegacyNameEncoding } from '../../formats/text/legacy-names.ts'
@@ -110,6 +111,7 @@ export class CddaDiscs {
   private readonly nero = new WeakMap<object, DiscTracks>()
   private readonly flac = new WeakMap<object, CueSheet>()
   private readonly recorded = new WeakMap<CueSheet, { file: Resource; track: DiscVolumeTrack }>()
+  private readonly singleTracks = new WeakMap<object, { file: Resource; track: DiscVolumeTrack }>()
   private readonly labels = new WeakMap<object, { geometry: string; value: string }>()
   private readonly filesystems = new WeakMap<object, { geometry: string; raw?: RawForm2Sectors | OpenXa; fs: DiscFilesystem }>()
   private readonly sectorMaps = new WeakMap<CueSheet, { keys: readonly (object | undefined)[];
@@ -152,7 +154,7 @@ export class CddaDiscs {
     let cues = [...new Set(await this.storage.cues())]
     const imported = !cues.length && !!this.imports
     if (imported) cues = await this.discoverImports(this.imports!)
-    if (cues.length > 1 && requireUnique && !this.overrides.size) throw new Error('Multiple imported CUE/CCD sheets or ISO/NRG images require explicit cddaDiscs bindings')
+    if (cues.length > 1 && requireUnique && !this.overrides.size) throw new Error('Multiple imported CUE/CCD sheets or ISO/UDF/NRG images require explicit cddaDiscs bindings')
     return cues.length === 1 ? [{ drive: 'D', cue: toPublicStoragePath(cues[0]!), imported }] : []
   }
   private async bindings(requireUnique: boolean): Promise<readonly BoundDisc[]> {
@@ -354,15 +356,32 @@ export class CddaDiscs {
     })
     return cueForm2Sectors(sheet, sources, audio)
   }
-  /** A standalone ISO supplies a single cooked data track. A CUE supplies
-   * actual sector geometry and resolves FILE relative to the sheet. */
+  /** A sheet supplies the geometry of its own tracks. Only an independent
+   * BIN/IMG needs detection, before the normal filesystem and label checks. */
   private async mountedVolume(disc: BoundDisc, labelOnly = false,
     checkReplacement?: () => void): Promise<{ medium: string; file: Resource; track?: DiscVolumeTrack } | undefined> {
     const binding = await this.bindingFile(disc)
     const cue = binding.resource
     if (!cue) return
-    if (/\.iso$/i.test(cue.name)) return {
+    if (isCookedImage(cue.name)) return {
       medium: cue.name, file: cue, track: { file: cue.name, first: 0, layout: { bytes: 2048, payload: 0 } },
+    }
+    if (isTrackImage(cue.name)) {
+      if (!possibleSingleTrack(cue.size)) return
+      const key = cue.cacheToken ?? cue, cached = this.singleTracks.get(key)
+      if (cached && cached.file.name === cue.name) return { medium: cue.name, ...cached }
+      const { source, mode } = await openResourceSource(cue, { checkpoint: () => this.storage.checkpoint() })
+      checkReplacement?.()
+      const track = await readSingleTrack(source, cue.name)
+      if (!track) return
+      checkReplacement?.()
+      // Reuse the bytes used for recognition, including a bounded fallback
+      // snapshot when the provider has no range API.
+      const file: Resource = mode === 'range' ? cue : { name: cue.name, size: cue.size, source, cacheToken: key,
+        read: () => source.read(0, source.size) }
+      const mounted = { file, track }
+      this.singleTracks.set(key, mounted)
+      return { medium: cue.name, ...mounted }
     }
     const tracks = await this.tracks(cue, binding, true), sheet = tracks.sheet
     if (checkReplacement) for (const file of sheet.files) {
@@ -441,7 +460,7 @@ export class CddaDiscs {
       throw new Error('请选择有效的光驱和换盘操作。')
     const drive = change.drive.toUpperCase(), token = {}
     const candidate: BoundDisc | undefined = change.kind === 'insert' ? copyCddaDiscs([change])![0] : undefined
-    if (candidate && !isDriveMedium(candidate.cue)) throw new Error('请选择 ISO、NRG、CUE、CCD 或带 CD 曲目表的 FLAC 文件。')
+    if (candidate && !isDriveMedium(candidate.cue)) throw new Error('请选择 ISO、UDF、NRG、单数据轨 BIN 或 IMG、CUE、CCD 或带 CD 曲目表的 FLAC 文件。')
     this.pending.set(drive, token)
     const check = () => {
       if (this.pending.get(drive) !== token) throw new Error('这次换盘已由更新的操作取代。')
@@ -462,7 +481,11 @@ export class CddaDiscs {
         replacement = { ...candidate, picked }
         const mounted = await this.mountedVolume(replacement, false, check)
         check()
-        if (!mounted || (mounted.track && !await this.dataFilesystem(mounted.file, mounted.track)))
+        const data = mounted?.track && await this.dataFilesystem(mounted.file, mounted.track)
+        check()
+        // Without a sheet, a plausible descriptor alone is insufficient to
+        // retire the old disc. Read the root through the detected geometry.
+        if (!mounted || mounted.track && (!data || isTrackImage(mounted.medium) && !await data.filesystem.list()))
           throw new Error('找不到光盘或无法读取光盘内容：' + candidate.cue)
       }
       await this.storage.checkpoint()
@@ -537,7 +560,8 @@ export class CddaDiscs {
     const binding = await this.bindingFile(disc)
     const resource = binding.resource
     if (!resource) throw new TvpError('TVPCannotOpenStorage', [toPublicStoragePath(binding.name)])
-    if (/\.iso$/i.test(resource.name)) return finish({ drive: disc.drive, cue: resource.name, track: parsed })
+    if (isCookedImage(resource.name) || isTrackImage(resource.name))
+      return finish({ drive: disc.drive, cue: resource.name, track: parsed })
     const tracks = await this.tracks(resource, binding, false), sheet = tracks.sheet,
       parts = cueTrackParts(sheet, parsed), selected: SelectedPart[] = [],
       files = new Map<number, Resource>()

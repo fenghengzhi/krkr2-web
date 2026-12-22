@@ -9,6 +9,7 @@ import { AudioClock, wave } from '../helpers/audio.ts'
 import { member, distributionZip } from '../helpers/deflated-distribution.ts'
 import { discStoryImage } from '../helpers/disc-story.ts'
 import { headless } from '../helpers/headless.ts'
+import { dataTrackDump } from '../helpers/single-track.ts'
 import { xp3Fixture } from '../helpers/xp3-fixtures.ts'
 
 function input(name: string, bytes: Uint8Array): Resource {
@@ -16,6 +17,37 @@ function input(name: string, bytes: Uint8Array): Resource {
     read: async () => bytes }
 }
 const check = async () => {}
+
+test('a companion raw disc stays outside the installed ZIP until the player mounts it', async t => {
+  const reader = createSessionArchiveReader()
+  t.after(() => reader.dispose())
+  const script = 'System.exitOnNoWindowStartup=false;'
+  const game = input('Novel.zip', distributionZip([member('Game/data.xp3', xp3Fixture({ 'startup.tjs': script }).bytes)]))
+  const media = input('Extras/Story.bin', dataTrackDump(discStoryImage(), 'mode1'))
+  const drive = { drive: 'H', cue: media.name }
+  for (const cddaDiscs of [undefined, [drive]]) {
+    const mount = await prepareProject([game, media], { mode: 'auto', executable: game.name }, reader, check, 'startup.tjs', cddaDiscs)
+    assert.equal(mount.project?.directory, 'Game/data.xp3>')
+    assert(mount.discImports)
+    const { session } = await headless({}, { project: mount.project, cddaDiscs,
+      discImports: { resources: mount.discImports, archives: reader } })
+    try {
+      session.mount(mount.resources)
+      await session.start()
+      const label = 'Storages.searchCD("KRKR_STORY")'
+      assert.equal(await session.evaluate(label), cddaDiscs ? 'H' : '')
+      if (!cddaDiscs) await session.changeDisc({ kind: 'insert', ...drive })
+      assert.equal(await session.evaluate(label), 'H')
+      assert.equal(await session.evaluate('Scripts.evalStorage("H:/Books/Scenes.zip>Bonus.tjs")'), '81')
+      assert.equal(await session.evaluate('int(Storages.isExistentStorage("game://./Extras/Story.bin"))'), '0')
+      await session.changeDisc({ kind: 'eject', drive: drive.drive })
+      assert.equal(await session.evaluate(label), '')
+      await session.changeDisc({ kind: 'reset', drive: drive.drive })
+      assert.equal(await session.evaluate(label), cddaDiscs ? 'H' : '')
+    } finally { await session.stop() }
+  }
+})
+
 const cue = 'FILE "Story.iso" BINARY\nTRACK 01 MODE1/2048\nINDEX 01 00:00:00\n' +
   'FILE "Theme.wav" WAVE\nTRACK 02 AUDIO\nINDEX 01 00:00:00\n'
 

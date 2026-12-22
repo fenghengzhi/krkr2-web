@@ -6,6 +6,8 @@
 
 当前已跑通真实 TJS 脚本、异步资源读取、XP3/ZIP、图层/像素、浏览器文字、KAGParser、输入/焦点/模态、计时调度、菜单、Wave/MIDI 声音和 MP4 视频。图形部分包含 26 种像素运算、子树透明度、三种内置转场、截图/缩放/仿射、BMP/PNG/TLG 存档与图像缓存；原有 KAG 已跑通对话/选择、历史记录、转场、缩略图保存和刷新读档。**完整图形与系统 API、流式媒体、旧视频编码及商业游戏兼容仍未完成。** 详细行为与限制见 [当前兼容范围](docs/compatibility/current.md)。
 
+第 396 批增加从单数据轨 BIN、IMG 和独立 UDF 镜像启动、换盘及从游戏库读档的支持。待托管验证。[396 光盘启动](docs/decisions/396-single-track-game-discs.md)
+
 第 395 批处理弹窗打开失败后操作被阻塞、长按回车误确认覆盖存档和跨游戏误选章节的问题。待托管验证。[395 弹窗与存档确认](docs/decisions/395-modal-cleanup-and-save-confirmation.md)
 
 第 394 批处理过场影片打开时停在首帧、回不到音频起点和剧情在片尾提前切换的问题。待托管验证。[394 过场与剧情事件](docs/decisions/394-movie-openings-and-final-cues.md)
@@ -588,6 +590,8 @@ Layer 与 Font 已分开管理原生生命周期：图层树使用弱关系，ch
 剧情补丁可以与本体一起导入。在自动识别或指定目录模式下，先在“外置 XP3 补丁”填入路径，每行一个，再选择游戏和补丁文件。单独的补丁可填 `patch2.xp3`。若补丁在更新包内，填 `Update.zip` 可选中包内所有按原版命名的补丁。若有多种翻译，用 `Update.zip>中文/patch2.xp3` 指定要用的文件。[更新包与分卷](docs/decisions/224-packaged-updates-and-choice-controls.md)
 
 直接从光盘启动时，补丁只对启动盘的程序目录生效，原镜像保持只读。换盘后不会带上这套补丁。要回到补丁版，请选择“恢复启动时的光盘”。[启动盘与补丁](docs/decisions/228-boot-disc-patches-and-paused-video.md)
+
+如果只有单数据轨的 `Story.bin`、`Story.img` 或单独的 `Story.udf` 镜像，直接导入即可。ZIP 中的镜像请选择自动识别，也可在“游戏程序名或发行包”填写 `Disc.zip>Media/Story.IMG`。多张 BIN、IMG 一起导入时，请指定启动镜像或填写光盘映射，例如 `G=Story.bin`。已安装的游戏另附章节盘时，也可以在“运行中换盘”选择它。多轨或分次录制的光盘请保留原轨道表和全部配套文件。[单数据轨的适用范围](docs/decisions/396-single-track-game-discs.md)
 
 CUE 光盘如果把配乐和影片分开保存，请连同 CUE 一起导入所有引用的文件，保留目录结构。即使只想看后面的影片，播放器也可能需要前面的音乐文件来确定影片位置。[拆分光盘的读取条件](docs/decisions/301-cue-music-and-xa-movies.md)
 

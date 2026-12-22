@@ -63,6 +63,21 @@ test('mounted PAL Video CDs with 2352 and 2336 sectors expose identical complete
     assert.deepEqual(bytes.subarray(44), originalImage.buffer.subarray(recordedLba * 2352, (recordedLba + movie.sectors) * 2352))
     if (originalCdxa) assert.deepEqual(bytes, originalCdxa)
     else originalCdxa = bytes
+    // Both authored tracks use one contiguous data stream. Without its
+    // sheet the directory can still point to the movie by absolute LBA.
+    // Compare every reconstructed address and payload to the full CUE view.
+    const image = files.find(file => file.name.endsWith('.bin'))!
+    const bare = new CddaDiscs({ currentDirectory: '', cues: async () => [],
+      exact: async name => name === image.name ? resources.get(name) : undefined,
+      exists: async name => name === image.name, read: file => file.read(),
+      decodeText: () => assert.fail('Missing sheet'), checkpoint: async () => {} }, [{ drive: 'F', cue: image.name }])
+    t.after(() => bare.dispose())
+    assert.equal(await bare.searchVolume('KRKR_VCD'), 'F')
+    const volume = await bare.filesystem('F'), film = await volume?.file(movie.path)
+    assert(film)
+    assert.equal(film.size, size)
+    assert.deepEqual(Buffer.from(await film.read(0, film.size)), bytes)
+    assert.equal((await bare.prepare('F:2'))?.parts, undefined)
     if (sectorBytes === 2336) {
       // A standalone extraction from the other author output carries no
       // CUE, RIFF, sync or MSF, and starts with empty Form 2 sectors.

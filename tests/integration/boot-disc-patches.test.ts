@@ -12,6 +12,7 @@ import { cloneCdDiscInput } from '../helpers/clone-cd-game.ts'
 import { discBootInput } from '../helpers/disc-boot.ts'
 import { headless } from '../helpers/headless.ts'
 import { neroGameInput } from '../helpers/nero-game.ts'
+import { singleTrackRelease } from '../helpers/single-track.ts'
 import { udfGameDisc } from '../helpers/udf-game-discs.ts'
 import { xp3Fixture } from '../helpers/xp3-fixtures.ts'
 
@@ -20,6 +21,7 @@ const input = (path: string, bytes: Uint8Array) => ({ path, source: new BlobSour
 
 for (const [name, pressing] of [
   ['UDF 2.01', () => udfGameDisc(true)], ['CloneCD', cloneCdDiscInput], ['Nero', () => neroGameInput(false)],
+  ['Mode 1 BIN', () => singleTrackRelease(false)], ['packaged Mode 2 IMG', () => singleTrackRelease(true)],
 ] as const) test(name + ' reads a selected update beside the launcher while retaining its original volume and routes', async t => {
   const reader = createSessionArchiveReader()
   t.after(() => reader.dispose())

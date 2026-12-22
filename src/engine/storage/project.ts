@@ -1,5 +1,5 @@
 import type { ArchiveReader, Resource } from '../ports/storage.ts'
-import { isDiscMedium } from '../ports/cdda.ts'
+import { isBootMedium } from '../ports/cdda.ts'
 import { StorageResolver } from './resolver.ts'
 import { isPatchName } from './external-patches.ts'
 import { distributionPath, editionFile, publicDistributionPath } from './distribution-path.ts'
@@ -109,15 +109,15 @@ export function packagedProjectPath(path: string): { distribution: string; membe
   if (!path.includes('>') || discAddress(path)) return
   if (isZipName(path)) return { distribution: distributionPath(path) }
   const selected = editionFile(path)
-  if (selected) return isDiscMedium(selected.member) || /\.(?:exe|xp3)$/i.test(selected.member) ? selected : undefined
+  if (selected) return isBootMedium(selected.member) || /\.(?:exe|xp3)$/i.test(selected.member) ? selected : undefined
   const [distribution, member] = storageFilePath(path).split('>')
-  if (isZipOrExecutableName(distribution!) && (isDiscMedium(member!) || /\.(?:exe|xp3)$/i.test(member!)))
+  if (isZipOrExecutableName(distribution!) && (isBootMedium(member!) || /\.(?:exe|xp3)$/i.test(member!)))
     return { distribution: distribution!, member }
 }
 function bootDiscPath(value: unknown): string {
   if (typeof value !== 'string' || value.length > 4096) throw new Error('Invalid boot disc')
   const path = storageFilePath(value)
-  if (discAddress(path) || path.includes('>') || !isDiscMedium(path)) throw new Error('Expected an imported ISO, NRG, CUE or CCD')
+  if (discAddress(path) || path.includes('>') || !isBootMedium(path)) throw new Error('Expected an imported ISO, UDF, NRG, BIN, IMG, CUE or CCD')
   return path
 }
 export function copyGameProject(value?: GameProject): GameProject | undefined {
@@ -155,7 +155,7 @@ export function copyProjectSelection(value?: ProjectSelection): ProjectSelection
     if (typeof value.executable !== 'string' || value.executable.length > 4096) throw new Error('Invalid executable selection')
     if (value.executable.includes('>')) {
       const selected = packagedProjectPath(value.executable)
-      if (!selected) throw new Error('Expected an ISO, NRG, CUE, CCD, EXE, XP3 or ZIP inside a distribution ZIP')
+      if (!selected) throw new Error('Expected an ISO, UDF, NRG, BIN, IMG, CUE, CCD, EXE, XP3 or ZIP inside a distribution ZIP')
       if (distribution !== undefined) {
         if (distribution !== selected.distribution) throw new Error('所选项目目录与发行包不一致。')
         if (selected.member) launcher = { executable: toPublicStoragePath(selected.member) }
@@ -165,7 +165,7 @@ export function copyProjectSelection(value?: ProjectSelection): ProjectSelection
         launcher = { executable: path }
       }
     } else {
-      const normalized = executablePath(value.executable, isDiscMedium(value.executable) ? '' : executableDirectory)
+      const normalized = executablePath(value.executable, isBootMedium(value.executable) ? '' : executableDirectory)
       // Keep relative ZIPs distinguishable from explicit game:// addresses.
       // Actual imported files resolve the old directory-relative location;
       // only a missing bare name can also select an outer package at the root.

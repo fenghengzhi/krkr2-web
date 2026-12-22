@@ -1,5 +1,7 @@
 # 当前实现范围
 
+第 396 批接入单数据轨 BIN、IMG 与独立 UDF 文件。裸轨只读取连续数据，不推断额外音轨和后续录制位置。待托管验证。[396 识别范围](../decisions/396-single-track-game-discs.md)
+
 第 395 批调整打开失败时的弹窗清理顺序，按住回车或 Escape 不会连续回答系统对话框。覆盖提示可单独撤销。待托管验证。[395 输入和退出顺序](../decisions/395-modal-cleanup-and-save-confirmation.md)
 
 第 394 批调整有音频前导的影片在暂停时取得首帧和回到零秒的方式，防止旧画面触发最后一帧的剧情事件。待托管验证。[394 行为与边界](../decisions/394-movie-openings-and-final-cues.md)

@@ -1447,7 +1447,7 @@ jobs:
         run: |
           cp out/verification/disc-volumes/swap-discs.json out/ci/game-swap-discs.json
           node --import tsx --test --test-concurrency=2 --test-reporter=tap \
-            tests/conformance/live-disc.test.ts tests/integration/disc-change.test.ts \
+            tests/conformance/single-track.test.ts tests/conformance/live-disc.test.ts tests/integration/disc-change.test.ts \
             tests/integration/kag-disc-chapter.test.ts | tee out/ci/game-swap-discs.tap
       - name: Repeat KAG media changes and interrupted chapter reads with JSPI
         if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}

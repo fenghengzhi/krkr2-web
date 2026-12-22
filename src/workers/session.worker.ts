@@ -170,7 +170,7 @@ const api: SessionApi = {
         identity = await gameIdentity(filesReady, checkpoint)
       }
       preparedEncodings = copyGameEncodings(libraryLease?.record ?? requested)
-      if (requested.mode !== 'collection' || directories?.length || (!libraryLease && discOnlyInput(filesReady.map((file) => file.path)))) {
+      if (requested.mode !== 'collection' || directories?.length || (!libraryLease && discOnlyInput(filesReady.map((file) => file.path), discs))) {
         distributionReader = createSessionArchiveReader(undefined, preparedEncodings.zipEncoding)
         resources = await importSources(filesReady, checkpoint, { lazyArchives: true })
         const mount = await prepareProject(resources, { ...requested, ...preparedEncodings }, distributionReader, checkpoint,

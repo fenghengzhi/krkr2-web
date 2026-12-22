@@ -1,5 +1,5 @@
 import type { DiscFilesystem } from '../../formats/disc/filesystem.ts'
-import { copyCddaDiscs, isDiscImage, isDiscMedium, isDiscSheet, type CddaDisc } from '../ports/cdda.ts'
+import { copyCddaDiscs, isBootMedium, isDiscImage, isDiscMedium, isDiscSheet, isTrackImage, type CddaDisc } from '../ports/cdda.ts'
 import type { ArchiveReader, Resource } from '../ports/storage.ts'
 import { CddaDiscs, discNameDecoder } from './cdda.ts'
 import type { LegacyNameEncoding } from '../../formats/text/legacy-names.ts'
@@ -10,6 +10,18 @@ import { StorageResolver } from './resolver.ts'
 
 type Location = Exclude<ProjectSelection, { mode: 'collection' }>
 type Select = (files: Resource[], selection: Location, knownDirectories?: readonly string[]) => Promise<GameProject | undefined>
+
+/** A lone track and optional notes can represent a release. Arbitrary game
+ * binaries, parts of a CUE/CCD set and multiple dumps need an explicit name. */
+export function loneTrackImage(files: readonly (string | { name: string })[]): string | undefined {
+  let image: string | undefined
+  for (const file of files) {
+    const name = typeof file === 'string' ? file : file.name
+    if (isTrackImage(name) && !image) image = name
+    else if (!/\.(?:txt|md|reg)$/i.test(name)) return
+  }
+  return image
+}
 
 /** Inspect directory metadata for project selection. Each file reads its own
  * extents only if selection actually needs its executable, config or index. */
@@ -56,8 +68,11 @@ export async function selectBootDisc(resources: Resource[], selection: Location,
     ?? discAddress(selection.executable ?? '')
   const expectedDrive = at?.drive ?? entryDrive
   const launcher = selection.executable && parseStoragePath(selection.executable)
-  const named = frozen || (launcher && !discAddress(launcher) && isDiscMedium(launcher) ? launcher : undefined)
-  const originals = resources.filter((file) => !file.aliasOf && !file.name.includes('>') && isDiscMedium(file.name))
+  const named = frozen || (launcher && !discAddress(launcher) && isBootMedium(launcher) ? launcher : undefined)
+  const candidate = !named && !supplied ? loneTrackImage(resources) : undefined
+  const boundTrack = supplied?.some(disc => isTrackImage(disc.cue))
+  const originals = resources.filter((file) => !file.aliasOf && !file.name.includes('>') &&
+    (isDiscMedium(file.name) || candidate === file.name || boundTrack && isTrackImage(file.name)))
   if (!originals.length && !named && !at) return
   const storage = new StorageResolver('', false, reader, checkpoint)
   try {
@@ -96,7 +111,10 @@ export async function selectBootDisc(resources: Resource[], selection: Location,
         unreadable ??= error
         return undefined
       })
-      if (!mounted) return
+      if (!mounted) {
+        if (named && isTrackImage(file.name)) throw new Error('未能识别单数据轨光盘，请核对镜像或选择配套的 CUE 或 CCD：' + file.name)
+        return
+      }
       if (isDiscSheet(file.name)) sheetImages.add(mounted.image)
       const relative = (value: string) => discAddress(value)?.path ?? value
       const exeDir = relative(selection.executableDirectory ?? '')
@@ -141,7 +159,7 @@ export async function selectBootDisc(resources: Resource[], selection: Location,
     // A sheet and its referenced ISO describe one disc. A different ISO
     // alongside that sheet may contain a second game requiring a choice.
     let found: Awaited<ReturnType<typeof open>>
-    for (const matches of [isDiscSheet, isDiscImage]) {
+    for (const matches of [isDiscSheet, isDiscImage, isTrackImage]) {
       for (const item of choices.filter(({ file }) => matches(file.name))) {
         if (sheetImages.has(item.file.name)) continue
         const result = await open(item)

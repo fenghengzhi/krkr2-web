@@ -5,6 +5,7 @@ import { decodePlainText } from '../../src/backends/files/blob-source.ts'
 import type { Resource } from '../../src/engine/ports/storage.ts'
 import { CddaDiscs } from '../../src/engine/storage/cdda.ts'
 import { StorageArchives } from '../../src/engine/storage/archives.ts'
+import { dataTrackDump } from '../helpers/single-track.ts'
 
 const checkpoint = async () => {}
 function input(name: string, bytes: Uint8Array): Resource {
@@ -16,7 +17,7 @@ function media() {
   const a = input('D1.iso', get('A')), b = input('D2.iso', get('B'))
   const discs = new CddaDiscs({ exists: async () => false, cues: async () => [a.name], currentDirectory: '',
     exact: async (name) => [a, b].find((file) => file.name === name), decodeText: decodePlainText, read: (file) => file.read(), checkpoint })
-  return { discs, b }
+  return { discs, a, b }
 }
 
 test('a drive keeps its original media until a replacement is readable, and reset restores its auto-discovered disc', async () => {
@@ -41,6 +42,63 @@ test('a drive keeps its original media until a replacement is readable, and rese
     assert.equal(await discs.searchVolume('KRKR_SWAP_A'), 'D'); assert(!discs.current(first))
     assert.deepEqual(committed, ['D', 'D', 'D'])
   } finally { discs.dispose() }
+})
+
+test('same-name replacements recognize new track geometry and keep the previous disc on a bad descriptor or root', async () => {
+  const { discs, a, b } = media(), committed: string[] = []
+  const insert = (data: Uint8Array) => discs.change({ kind: 'insert', drive: 'D', cue: 'Story.img' },
+    async () => [input('Story.img', data)], drive => { committed.push(drive) })
+  try {
+    const raw = dataTrackDump(await b.read(), 'mode2', true)
+    await insert(raw)
+    const current = await discs.prepare('D:1')
+    assert(current && !current.parts && discs.current(current))
+    assert.equal(await discs.searchVolume('KRKR_SWAP_B'), 'D')
+    const damaged = Buffer.from(raw)
+    damaged[166 * 2352 + 20] ^= 1
+    await assert.rejects(insert(damaged), /无法读取/)
+    const logical = Buffer.from(await a.read()), replacement = dataTrackDump(logical, 'xa2336')
+    const unreadable = Buffer.from(replacement)
+    // Corrupt the duplicate XA subheaders of both ISO and Joliet roots,
+    // leaving volume descriptors and the name of the new disc intact.
+    for (let at = 16 * 2048; at < logical.length && logical.toString('ascii', at + 1, at + 6) === 'CD001'; at += 2048) {
+      if (logical[at] === 1 || logical[at] === 2) unreadable[logical.readUInt32LE(at + 158) * 2336 + 4] ^= 1
+    }
+    await assert.rejects(insert(unreadable), /data sector/)
+    assert(discs.current(current))
+    assert.equal(await discs.searchVolume('KRKR_SWAP_B'), 'D')
+    assert.deepEqual(committed, ['D'])
+    await insert(replacement)
+    assert(!discs.current(current))
+    assert.equal(await discs.searchVolume('KRKR_SWAP_B'), '')
+    assert.equal(await discs.searchVolume('KRKR_SWAP_A'), 'D')
+    assert.deepEqual(committed, ['D', 'D'])
+  } finally { discs.dispose() }
+})
+
+test('a late BIN header cannot displace a disc already chosen for the drive', async () => {
+  const { discs, a, b } = media(), committed: string[] = []
+  const changed = (drive: string) => { committed.push(drive) }
+  let start!: () => void, finish!: () => void
+  const entered = new Promise<void>(resolve => { start = resolve }), gate = new Promise<void>(resolve => { finish = resolve })
+  try {
+    const raw = dataTrackDump(await a.read(), 'mode1')
+    const track: Resource = { name: 'Chapter.bin', size: raw.length,
+      async read() { throw new Error('Unexpected whole-track read') },
+      source: { size: raw.length, async read(at, length) {
+        assert(length <= 31)
+        start()
+        await gate
+        return raw.subarray(at, at + length)
+      } } }
+    const pending = discs.change({ kind: 'insert', drive: 'D', cue: track.name }, async () => [track], changed)
+    await Promise.race([entered, pending.then(() => assert.fail('Missing recognition read'))])
+    await discs.change({ kind: 'insert', drive: 'D', cue: b.name }, undefined, changed)
+    finish()
+    await assert.rejects(pending, /取代/)
+    assert.equal(await discs.searchVolume('KRKR_SWAP_B'), 'D')
+    assert.deepEqual(committed, ['D'])
+  } finally { finish(); discs.dispose() }
 })
 
 test('a slow picker cannot overwrite a newer choice on the same drive', async () => {

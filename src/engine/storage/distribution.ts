@@ -1,6 +1,6 @@
 import type { ArchiveReader, Resource } from '../ports/storage.ts'
-import { isDiscMedium, isDriveMedium, type CddaDisc } from '../ports/cdda.ts'
-import { selectBootDisc } from './boot-disc.ts'
+import { isBootMedium, isDiscMedium, isDriveMedium, isTrackImage, type CddaDisc } from '../ports/cdda.ts'
+import { loneTrackImage, selectBootDisc } from './boot-disc.ts'
 import type { DiscFilesystem } from '../../formats/disc/filesystem.ts'
 import { bootDiscPatches } from './boot-patches.ts'
 import { distributionDiscBindings } from './cdda.ts'
@@ -128,10 +128,11 @@ async function locateGame(entries: readonly Resource[], selection: ProjectLocati
 
 /** Collection mode can try optical boot when no loose game script or
  * container was supplied. An existing loose game's selection is unchanged. */
-export function discOnlyInput(names: readonly string[]): boolean {
+export function discOnlyInput(names: readonly string[], discs?: readonly CddaDisc[]): boolean {
+  const track = discs ? discs.some(disc => isTrackImage(disc.cue)) && names.some(isTrackImage) : !!loneTrackImage(names)
   const cloneCd = names.some((name) => /\.ccd$/i.test(name))
-  return names.some(isDiscMedium) &&
-    names.every((name) => /\.(?:iso|nrg|cue|ccd|bin|img|wav|mp3|aif[fc]?|flac|txt|md|reg)$/i.test(name) || (cloneCd && /\.sub$/i.test(name)))
+  return (track || names.some(isDiscMedium)) &&
+    names.every((name) => isBootMedium(name) || /\.(?:wav|mp3|aif[fc]?|flac|txt|md|reg)$/i.test(name) || (cloneCd && /\.sub$/i.test(name)))
 }
 interface PreparedProject {
   resources: Resource[]
@@ -230,7 +231,7 @@ async function prepareBaseProject(resources: Resource[], setting: ProjectSelecti
   looseDirectories?: readonly string[]): Promise<PreparedProject & { bootFilesystem?: DiscFilesystem }> {
   const readCue = decodeText && ((bytes: Uint8Array) => decodeText(bytes, setting.cueEncoding))
   const collection = setting.mode === 'collection'
-  const onlyDiscs = discOnlyInput(resources.map((file) => file.name))
+  const onlyDiscs = discOnlyInput(resources.map((file) => file.name), discs)
   if (collection && !onlyDiscs) return { resources }
   const selection: ProjectLocation = setting.mode === 'collection' ? { mode: 'auto' } : setting
   // Use the same optional entry hint for ZIP members and loose imports. The
@@ -245,6 +246,10 @@ async function prepareBaseProject(resources: Resource[], setting: ProjectSelecti
   catch {
     // Parent-relative entries can be valid only after project selection.
   }
+  // A player can explicitly start a script named e.g. startup.bin. Keep
+  // collection semantics even if its size happens to be sector aligned.
+  if (collection && !discs && isTrackImage(entryName) &&
+      resources.some(file => file.name.toLowerCase() === entryName)) return { resources }
   // The ZIP wrapper and the selected program directory can inspect the same
   // immutable member. Keep successful lookups only for this one launch.
   const marks = new WeakMap<Resource, boolean>()
@@ -271,7 +276,7 @@ async function prepareBaseProject(resources: Resource[], setting: ProjectSelecti
   const entryDisc = discAddress(nativeDiscPath(entry) ?? entry)
   const wantsDisc = (choice: ProjectLocation) => Boolean(
     choice.mode === 'root' && (choice.bootDisc || discAddress(choice.directory)) ||
-    choice.executable && (isDiscMedium(choice.executable) || discAddress(choice.executable)) ||
+    choice.executable && (isBootMedium(choice.executable) || discAddress(choice.executable)) ||
     discAddress(choice.executableDirectory ?? ''))
   const archiveEntry = relativeEntry && !entryInArchive ? entryName : ''
   const findNamedXp3 = namedXp3Lookup(archiveEntry, reader, checkpoint)
@@ -350,7 +355,7 @@ async function prepareBaseProject(resources: Resource[], setting: ProjectSelecti
       const selected = parseStoragePath(choice.executable)
       // Disc selectors are exact paths relative to an installed release.
       // A same-named image deeper in a manual is a different medium.
-      if (isDiscMedium(selected) && !discAddress(selected)) {
+      if (isBootMedium(selected) && !discAddress(selected)) {
         if (!index.entries.some(file => file.name.toLowerCase() === selected.toLowerCase())) return
       } else if (!hasExecutable(index.entries, selected)) return
     }
@@ -402,7 +407,9 @@ async function prepareBaseProject(resources: Resource[], setting: ProjectSelecti
     }
     if (!await containsSelectedGame(members)) return
     const explicitDisc = frozen ? choice.mode === 'root' && !!choice.bootDisc : wantsDisc(choice) || !!entryDisc
-    const containsDisc = members.some((file) => isDiscMedium(file.name))
+    const boundTrack = discs?.some(disc => isTrackImage(disc.cue))
+    const containsDisc = members.some(file => isDiscMedium(file.name) || boundTrack && isTrackImage(file.name)) ||
+      !discs && !!loneTrackImage(members)
     const canDiscover = depth < maxDistributionDepth && !frozen && !explicitDisc && choice.mode === 'auto' &&
       !choice.executable && !choice.executableDirectory && !entryInArchive
     const editions = canDiscover ? members.filter(file => isZipName(file.name)) : []
@@ -477,7 +484,7 @@ async function prepareBaseProject(resources: Resource[], setting: ProjectSelecti
     const mounted = await mountDistribution(outer, packageSelection)
     if (mounted) return mounted
   }
-  if (!outer && selectedExe && isDiscMedium(selectedExe) && !discAddress(selectedExe)) {
+  if (!outer && selectedExe && isBootMedium(selectedExe) && !discAddress(selectedExe)) {
     let chosen: Awaited<ReturnType<typeof mountDistribution>>
     for (const file of originals) {
       if (!isZipOrExecutableName(file.name)) continue

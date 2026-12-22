@@ -12,6 +12,7 @@ import { damagedMetadataGameDisc, udfGameDisc, udfMetadataGameDisc, udfSparableG
 import { cloneCdDiscInput, scrambledCloneCdDiscInput } from '../helpers/clone-cd-game.ts'
 import { oemGameDiscInput } from '../helpers/oem-game-disc.ts'
 import { discSessions } from '../helpers/disc-sessions.ts'
+import { singleTrackRelease } from '../helpers/single-track.ts'
 import { neroGameInput } from '../helpers/nero-game.ts'
 import { kagGameControls } from '../helpers/kag-game-controls.ts'
 import { attachPhaseCapture, beginPhaseCapture, closePhaseCapture, endPhaseCapture,
@@ -41,6 +42,15 @@ function patchedDisc(binary: boolean) {
 }
 
 const editions = [
+  { kind: 'track', binary: false, label: 'single Mode 1 BIN without a sheet', suffix: ' BIN',
+    names: ['Story.BIN'], open: () => singleTrackRelease(false) },
+  { kind: 'track-zip', binary: true, label: 'ZIP with a single Mode 2 IMG and pregap', suffix: ' IMG',
+    names: ['Disc.zip'], open: () => singleTrackRelease(true) },
+  { kind: 'udf-file', binary: false, label: 'standalone UDF file', suffix: ' UDF file',
+    names: ['Story.udf'], open: () => {
+      const game = udfGameDisc(false)
+      return { ...game, files: [{ ...game.files[0]!, name: 'Story.udf' }] }
+    } },
   { kind: 'session-ccd', binary: false, label: 'appended CloneCD chapter reusing the first XP3', suffix: ' appended CCD',
     names: ['Append.ccd', 'Append.img'], open: () => discSessions(false, 'CCD') },
   { kind: 'session-zip', binary: true, label: 'CD Extra Nero game after the music session in ZIP', suffix: ' CD Extra',
@@ -90,9 +100,10 @@ const editions = [
 
 for (const backend of ['asyncify', 'jspi']) for (const edition of editions) {
   const { binary, kind } = edition, localized = kind === 'localized-zip', nero = kind === 'nero' || kind === 'nero-zip',
-    multi = kind === 'session-ccd' || kind === 'session-zip',
+    multi = kind === 'session-ccd' || kind === 'session-zip', track = kind === 'track' || kind === 'track-zip',
     patch = kind === 'patched-zip' ? 'Update.zip>中文/patch2.xp3' : kind === 'patched-disc' ? 'PATCH.xp3' : '',
-    packaged = kind === 'zip' || kind === 'patched-zip' || localized || kind === 'nero-zip' || kind === 'session-zip', udf = kind.startsWith('udf'), oem = kind === 'oem'
+    packaged = kind === 'zip' || kind === 'patched-zip' || localized || kind === 'nero-zip' || kind === 'session-zip' || kind === 'track-zip',
+    udf = kind.startsWith('udf'), oem = kind === 'oem'
   test(`${backend}/${edition.label}: importing the complete disc boots original KAG and restores its chapter after library refresh`, async ({ page }, info) => {
     test.setTimeout(180000)
     const input = edition.open(),
@@ -103,9 +114,11 @@ for (const backend of ['asyncify', 'jspi']) for (const edition of editions) {
       workingDirectory = medium + gameDirectory + (kind === 'nested' ? 'data/' : 'data.xp3>'),
       startup = workingDirectory + (kind === 'nested' ? 'scenario/engine.xp3>startup.tjs' : 'startup.tjs'),
       localizedCue = 'Release.zip>Media/' + (binary ? 'Диск.cue' : '한글.cue'),
-      mapping = kind === 'session-zip' ? 'G=Sessions.zip>Append.nrg' : nero && packaged ? 'G=release.zip>Story.nrg' : localized ? 'G=' + localizedCue
+      mapping = kind === 'track-zip' ? 'G=Disc.zip>Media/Story.IMG' :
+        kind === 'session-zip' ? 'G=Sessions.zip>Append.nrg' : nero && packaged ? 'G=release.zip>Story.nrg' : localized ? 'G=' + localizedCue
         : packaged ? (binary ? 'G=Media/boot.cue' : 'G=StorySource.zip>Media/boot-source.iso') : '',
-      launcher = kind === 'session-zip' ? 'Sessions.zip>Append.nrg' : nero && packaged ? 'release.zip>Story.nrg' : localized ? localizedCue
+      launcher = kind === 'track-zip' ? 'Disc.zip>Media/Story.IMG' :
+        kind === 'session-zip' ? 'Sessions.zip>Append.nrg' : nero && packaged ? 'release.zip>Story.nrg' : localized ? localizedCue
         : packaged && binary ? 'Media/boot.cue' : '',
       errors: string[] = [], observations: unknown[] = [], failures: unknown[] = [],
       title = `Boot disc ${backend} ${binary}${edition.suffix}`, canvas = page.locator('#stage canvas[data-window-id]'),
@@ -124,7 +137,7 @@ for (const backend of ['asyncify', 'jspi']) for (const edition of editions) {
         medium + gameDirectory, workingDirectory, 'game://./savedata/',
         startup, medium + gameDirectory + (kind === 'patched-zip' ? 'patch2.xp3' : 'patch.xp3') + '>first.ks', medium + gameDirectory,
       ].join('|'))
-      if (kind.startsWith('udf-damaged')) {
+      if (kind.startsWith('udf-damaged') || kind === 'udf-file' || track) {
         const label = await read('Storages.searchCD("KRKR_STORY")')
         const chapter = await read(`Scripts.evalStorage("${drive}:/Routes/開幕.tjs")`)
         observations.push({ stage, label, chapter })
@@ -264,7 +277,7 @@ for (const backend of ['asyncify', 'jspi']) for (const edition of editions) {
         expect(selected).toEqual(files.map((file) => ({ name: file.name, size: file.buffer.length })))
       } finally { await selection.dispose() }
       await ready('initial')
-      if (nero || multi || patch) {
+      if (nero || multi || patch || track || kind === 'udf-file') {
         // A running disc game uses the same public swap controls as a game
         // installed on a hard disk. Its startup binding remains persistent.
         await page.locator('#live-disc summary').click()
@@ -272,7 +285,8 @@ for (const backend of ['asyncify', 'jspi']) for (const edition of editions) {
         await page.locator('#eject-disc').click()
         await expect(page.locator('#live-disc-status')).toHaveText(`${drive} 盘已弹出。`)
         expect(await read('Storages.searchCD("KRKR_STORY")')).toBe('')
-        const path = multi ? (packaged ? launcher : 'Append.ccd')
+        const path = track || kind === 'udf-file' ? (packaged ? launcher : edition.names[0]!)
+          : multi ? (packaged ? launcher : 'Append.ccd')
           : patch ? (packaged ? 'Media/boot.cue' : 'boot-source.iso')
           : packaged ? 'release.zip>Story.nrg' : 'Story.nrg'
         await page.locator('#live-disc-path').fill(path)
@@ -285,7 +299,7 @@ for (const backend of ['asyncify', 'jspi']) for (const edition of editions) {
         await expect(page.locator('#live-disc-status')).toHaveText(`${drive} 盘已恢复启动时的设置。`)
         expect(await read('Storages.searchCD("KRKR_STORY")')).toBe(drive)
         if (patch) expect(await read('Scripts.evalStorage("edition-id.tjs")')).toBe('translated')
-        observations.push({ ...(patch ? { patch, liveSwap: path } : { neroLiveSwap: path }), restoredStartupDrive: drive })
+        observations.push({ kind, liveSwap: path, ...(patch && { patch }), ...(nero && { neroLiveSwap: path }), restoredStartupDrive: drive })
         await page.locator('#live-disc summary').click()
       }
       await clickLink(0, '*enter'); await chapter(42, 1)

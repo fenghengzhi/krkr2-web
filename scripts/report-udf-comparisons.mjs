@@ -8,7 +8,7 @@ if (env.GITHUB_ACTIONS !== 'true' || env.RUNNER_ENVIRONMENT !== 'github-hosted')
 
 const images = ['session-201', 'vat-150', 'vat-150-external', 'vat-150-512', 'vat-201', 'strategy-4096-worm', 'strategy-4096-dvd']
 for (const image of images) {
-  const readers = image === 'session-201' ? ['udfinfo', 'linux', 'CCD', 'ETN2'] : ['udfinfo', 'linux', 'web']
+  const readers = image === 'session-201' ? ['udfinfo', 'linux', 'CCD', 'ETN2'] : ['udfinfo', 'linux', 'web', 'sheetless']
   if (image.startsWith('vat-')) readers.push('padded')
   let complete = false, observation
   try {
