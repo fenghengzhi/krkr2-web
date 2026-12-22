@@ -151,6 +151,9 @@ class OverstatedFragmentDuration extends Error {
   }
 }
 class TruncatedSeekRange extends Error {}
+class DelayedAudioOpening extends Error {
+  constructor(readonly firstPictureMs: number) { super('Selected audio begins after the frozen zero clock') }
+}
 class RelativeFragmentDuration extends Error {
   constructor(readonly duration: number, readonly start: number) {
     super(`Video decoder measured fragment duration ${duration}s from ${start}s`)
@@ -1744,6 +1747,14 @@ export class WebVideoHost {
               return
             }
             const first = movie.timeline?.times[0], start = element.currentTime
+            // A delayed voice can expose a full seek range starting at
+            // zero while clamping every earlier seek to its first packet.
+            // Supply coded silence for that edit on the private decoder
+            // only. Keep the previous decoder and the exact target.
+            if (replacementSeconds === 0 && stage.previous?.status === 'pause' &&
+                stage.previous.settings.enabledVideoStream === movie.settings.enabledVideoStream &&
+                first !== undefined && movie.variant.fragments?.needsOpening(element, first))
+              throw new DelayedAudioOpening(first)
             // During the original open the native callback can follow
             // loadeddata by one display tick. Give it one index check before
             // an irreversible seek. A replacement must keep the old clock.
@@ -2179,7 +2190,7 @@ export class WebVideoHost {
     }
   }
   private replaceOpeningDecoder(movie: Movie, stage: VideoStage,
-    correction?: OverstatedFragmentDuration | RelativeFragmentDuration | TruncatedSeekRange): void {
+    correction?: OverstatedFragmentDuration | RelativeFragmentDuration | TruncatedSeekRange | DelayedAudioOpening): void {
     this.stageCurrent(stage)
     if (stage.movie !== movie || movie.disposed || (!correction && movie.presentedTime !== undefined) || movie.firstFrameRecovery ||
         movie.element.parentElement !== movie.container || movie.status !== 'stop')
@@ -2192,6 +2203,8 @@ export class WebVideoHost {
       if (!fragments) throw new Error('Missing MP4 fragment clock')
       if (correction instanceof TruncatedSeekRange)
         fragments.extendTail(movie.element)
+      else if (correction instanceof DelayedAudioOpening)
+        fragments.includeOpening(movie.element, correction.firstPictureMs)
       else if (correction instanceof RelativeFragmentDuration)
         fragments.includeDelay(correction.duration, correction.start)
       else fragments.restore()
@@ -2365,7 +2378,7 @@ export class WebVideoHost {
           if (expired) throw error
           // Corrections are single-use for each selection. Replacing the
           // decoder never renews its opening deadline.
-          if (error instanceof TruncatedSeekRange || error instanceof RelativeFragmentDuration ||
+          if (error instanceof TruncatedSeekRange || error instanceof RelativeFragmentDuration || error instanceof DelayedAudioOpening ||
               (error instanceof OverstatedFragmentDuration && movie.variant.fragments && !movie.variant.fragments.original))
             this.replaceOpeningDecoder(movie, stage, error)
           else if (error instanceof StalledOpeningClock && !opening.frozen && !opening.discarded) {

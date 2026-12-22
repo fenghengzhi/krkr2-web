@@ -1,7 +1,10 @@
 import { videoSourceLimits, type VideoCommand, type VideoTimeline } from '../../../engine/ports/video.ts'
 import { mp4MetadataSource, type Mp4BlobSource, type Mp4Metadata } from '../../../formats/video/mp4-source.ts'
 import { selectMp4Tracks, selectMp4TracksBlob, type CompletedFragmentDuration } from '../../../formats/video/mp4-audio.ts'
-import { silentFragment, silentFragmentSize, type SilentAudioTail } from '../../../formats/video/mp4-silence.ts'
+import { silentFragment, silentFragmentSize, type SilentAudioOpening, type SilentAudioTail } from '../../../formats/video/mp4-silence.ts'
+
+type OpeningDecoder = Pick<HTMLVideoElement,
+  'currentTime' | 'duration' | 'paused' | 'seeking' | 'ended' | 'readyState' | 'error' | 'seekable'>
 
 export const videoEncodedLimits = Object.freeze({
   sourceBytes: videoSourceLimits.bufferedBytes,
@@ -31,6 +34,8 @@ export interface VideoEncodedVariant {
     reachedAudioEnd(duration: number, position: number): boolean
     missingDelay(seconds: number, start: number): boolean
     includeDelay(seconds: number, start: number): void
+    needsOpening(video: OpeningDecoder, firstPictureMs: number): boolean
+    includeOpening(video: OpeningDecoder, firstPictureMs: number): void
     tailIndex(video: Pick<HTMLVideoElement, 'duration' | 'seekable'>): 'ready' | 'pending' | 'short'
     extendTail(video: Pick<HTMLVideoElement, 'duration' | 'seekable'>): void
     readonly sampleEnd: number
@@ -64,18 +69,17 @@ export function overstatedFragmentDuration(clock: CompletedFragmentDuration, sec
   return fragmentDurationAction(clock, seconds) === 'restore'
 }
 
-function originalDurationBlob(blob: Blob, timing: CompletedFragmentDuration, includeDelay: boolean): Blob {
+function patchFragmentFields(blob: Blob, fields: readonly { offset: number; width: number; ticks?: number }[]): Blob {
   const parts: BlobPart[] = []
-  const audio = includeDelay ? timing.delayedAudio : undefined
   let at = 0
-  for (const { offset, width } of timing.fields) {
+  for (const { offset, width, ticks } of fields) {
     if (!Number.isSafeInteger(offset) || offset < at || (width !== 4 && width !== 8) || offset > blob.size - width)
       throw new Error('Invalid MP4 duration field')
     const bytes = new Uint8Array(width)
-    if (audio?.offset === offset) {
+    if (ticks !== undefined) {
       const view = new DataView(bytes.buffer)
-      if (width === 8) view.setBigUint64(0, BigInt(audio.ticks))
-      else view.setUint32(0, audio.ticks)
+      if (width === 8) view.setBigUint64(0, BigInt(ticks))
+      else view.setUint32(0, ticks)
     }
     parts.push(blob.slice(at, offset), bytes)
     at = offset + width
@@ -83,23 +87,28 @@ function originalDurationBlob(blob: Blob, timing: CompletedFragmentDuration, inc
   parts.push(blob.slice(at))
   return new Blob(parts, { type: blob.type })
 }
+function originalDurationBlob(blob: Blob, timing: CompletedFragmentDuration, includeDelay: boolean): Blob {
+  const audio = includeDelay ? timing.delayedAudio : undefined
+  return patchFragmentFields(blob, audio ? timing.fields.map(field =>
+    field.offset === audio.offset ? { ...field, ticks: audio.ticks } : field) : timing.fields)
+}
+function silentOpeningBlob(blob: Blob, opening: SilentAudioOpening): Blob {
+  // Patch in the original coordinate system, then exchange unused header
+  // space for the prefix. No original media data or seek index moves.
+  const { skipEnd, movieEnd, track, samples } = opening
+  const silence = silentFragment({ track, samples, sequence: 0, decodeTime: 0 })
+  if (skipEnd < silence.length || skipEnd > movieEnd || movieEnd > blob.size)
+    throw new Error('Invalid MP4 silent opening extent')
+  return new Blob([blob.slice(0, skipEnd - silence.length), blob.slice(skipEnd, movieEnd),
+    silence, blob.slice(movieEnd)], { type: blob.type })
+}
 function silentTailBlob(blob: Blob, tail: SilentAudioTail, updateDurations: boolean): Blob {
-  const parts: BlobPart[] = []
-  let from = 0
   // A decoder which needed zero duration fields must continue to derive
   // its end from the fragment samples, including the appended silence.
-  for (const { offset, width, ticks } of updateDurations ? tail.durations : []) {
-    if (offset < from || (width !== 4 && width !== 8) || offset + width > tail.offset)
-      throw new Error('Invalid MP4 silent tail header')
-    const bytes = new Uint8Array(width), view = new DataView(bytes.buffer)
-    if (width === 8) view.setBigUint64(0, BigInt(ticks))
-    else view.setUint32(0, ticks)
-    parts.push(blob.slice(from, offset), bytes)
-    from = offset + width
-  }
-  if (tail.offset > blob.size) throw new Error('Invalid MP4 silent tail offset')
-  parts.push(blob.slice(from, tail.offset), silentFragment(tail), blob.slice(tail.offset))
-  return new Blob(parts, { type: blob.type })
+  if (tail.offset > blob.size || tail.durations.some(item => item.offset + item.width > tail.offset))
+    throw new Error('Invalid MP4 silent tail offset')
+  const body = updateDurations ? patchFragmentFields(blob, tail.durations) : blob
+  return new Blob([body.slice(0, tail.offset), silentFragment(tail), body.slice(tail.offset)], { type: blob.type })
 }
 
 interface SourceRecord {
@@ -181,6 +190,17 @@ export class VideoEncodedResources {
     preferOriginal = false): VideoEncodedVariant {
     let url: string, size: number, completed: Blob | undefined, delayed: Blob | undefined, extra = 0, live = true
     let extendable: Blob | undefined, extended: SilentAudioTail | undefined
+    let openingBase: Blob | undefined, prefixed: SilentAudioOpening | undefined
+    const needsOpening = (video: OpeningDecoder, firstPictureMs: number) => {
+      const opening = timing?.silentOpening
+      if (!live || !openingBase || !timing || !opening || !video.paused || video.seeking ||
+          video.error || video.ended || video.readyState < 2) return false
+      const ranges = video.seekable
+      return ranges.length === 1 && ranges.start(0) === 0 &&
+        Math.abs(video.currentTime - opening.delay) <= .000001 &&
+        Math.abs(firstPictureMs / 1000 - opening.pictureStart) <= .000001 &&
+        Math.abs(video.duration - timing.seconds) <= .000001 && Math.abs(ranges.end(0) - timing.seconds) <= .000001
+    }
     const tailIndex = (video: Pick<HTMLVideoElement, 'duration' | 'seekable'>): 'ready' | 'pending' | 'short' => {
       const tail = timing?.silentTail
       if (!live || !extendable || !timing || !tail || !Number.isFinite(video.duration) ||
@@ -222,6 +242,7 @@ export class VideoEncodedResources {
     try {
       const blob = create()
       size = blob.size
+      if (timing?.silentOpening) openingBase = blob
       if (timing && preferOriginal) url = restore(blob, timing)
       else {
         const header = timing?.fragmentHeader
@@ -253,7 +274,7 @@ export class VideoEncodedResources {
           // Some demuxers include the priming packet removed by elst.
           // A short voice can only expose the later raw end once its
           // decoder copy actually includes the silent fragment.
-          const rawEnd = extended?.untrimmedAudioEnd ?? timing.untrimmedAudioEnd
+          const rawEnd = prefixed?.untrimmedAudioEnd ?? extended?.untrimmedAudioEnd ?? timing.untrimmedAudioEnd
           if (rawEnd !== undefined && Math.abs(seconds - rawEnd) <= .000001) return timing.seconds
           // The rounded-up movie tick may also be exposed directly.
           if (timing.audioTailMatchesVideo && seconds > timing.seconds &&
@@ -265,6 +286,28 @@ export class VideoEncodedResources {
         reachedAudioEnd: (duration, position) => Number.isFinite(position) && position >= timing.seconds - .000001 &&
           fragmentDurationAction(timing, duration) === 'audio',
         missingDelay,
+        needsOpening,
+        includeOpening: (video, firstPictureMs) => {
+          const opening = timing.silentOpening
+          if (!openingBase || !opening || !needsOpening(video, firstPictureMs))
+            throw new Error('MP4 silent opening correction is not available')
+          // Keep zero movie headers. Only the audio media duration becomes
+          // the new packet end, before trimming the excess at the front.
+          const fields = [...timing.fields.filter(field => field.offset !== timing.delayedAudio?.offset),
+            ...opening.fields].sort((a, b) => a.offset - b.offset)
+          const cost = fields.reduce((sum, field) => sum + field.width, silentFragmentSize(opening.samples))
+          this.charge(cost)
+          const old = url
+          try {
+            const next = silentOpeningBlob(patchFragmentFields(openingBase, fields), opening)
+            url = URL.createObjectURL(next)
+            this.ownedBytes -= extra
+            extra = cost
+            prefixed = opening
+            completed = delayed = openingBase = undefined
+          } catch (error) { this.ownedBytes -= cost; throw error }
+          URL.revokeObjectURL(old)
+        },
         tailIndex,
         extendTail: video => {
           const tail = timing.silentTail
@@ -301,7 +344,7 @@ export class VideoEncodedResources {
       release: () => {
         if (!live) return
         live = false
-        completed = delayed = extendable = undefined
+        completed = delayed = extendable = openingBase = undefined
         this.ownedBytes -= extra
         try { URL.revokeObjectURL(url) } finally { release() }
       },

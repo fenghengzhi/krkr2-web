@@ -6,6 +6,8 @@
 
 当前已跑通真实 TJS 脚本、异步资源读取、XP3/ZIP、图层/像素、浏览器文字、KAGParser、输入/焦点/模态、计时调度、菜单、Wave/MIDI 声音和 MP4 视频。图形部分包含 26 种像素运算、子树透明度、三种内置转场、截图/缩放/仿射、BMP/PNG/TLG 存档与图像缓存；原有 KAG 已跑通对话/选择、历史记录、转场、缩略图保存和刷新读档。**完整图形与系统 API、流式媒体、旧视频编码及商业游戏兼容仍未完成。** 详细行为与限制见 [当前兼容范围](docs/compatibility/current.md)。
 
+第 409 批处理载入过场书签时，第二条配音无法回到零秒而卡住读档的问题。待托管验证。[409 换配音与过场书签](docs/decisions/409-delayed-voice-opening-and-cutscene-bookmarks.md)
+
 第 408 批处理章节菜单贴近窗口边缘时拖动无法滚动列表、列表滚动后误选和松手时按钮已被遮挡的问题。待托管验证。[408 长菜单拖选与读档](docs/decisions/408-chapter-popup-edges-and-bookmark-selection.md)
 
 第 407 批处理单配音过场的片尾定位，检查游戏能否在配音结束后保存并恢复最后半秒的画面。待托管验证。[407 片尾读档与定位索引](docs/decisions/407-short-voice-and-fragment-index-clocks.md)

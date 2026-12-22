@@ -2,7 +2,7 @@ import { Mp4Data, mp4Tag, mp4SelectionStarts, readMp4Blob, cooperateMp4, openFra
   type OpenFragmentEdit, type Mp4EditEntry,
   type Mp4BlobSource, type Mp4MetadataOptions, type Mp4Patch } from './mp4-source.ts'
 import { checkChapterList, checkTimedTextEntry, checkTrackKind } from './mp4-text.ts'
-import { stereoAac48k, type SilentAudioTail } from './mp4-silence.ts'
+import { silentAudioOpening, stereoAac48k, type AudioFragmentClock, type SilentAudioOpening, type SilentAudioTail } from './mp4-silence.ts'
 export type { Mp4BlobSource, Mp4MetadataOptions, Mp4Patch } from './mp4-source.ts'
 
 export interface SelectedMp4Audio {
@@ -47,6 +47,9 @@ export interface CompletedFragmentDuration {
   /** A decoder can limit seeking to the overlap of the selected tracks.
    * This plan is inert until the browser reports that exact interval. */
   readonly silentTail?: SilentAudioTail
+  /** A delayed language may clamp an otherwise addressable paused zero.
+   * Apply only to the private decoder for that particular handoff. */
+  readonly silentOpening?: SilentAudioOpening
   /** Optional decoder view of the selected file. Applying this patch adds
    * a fragment duration inside unused mvex space without moving any box. */
   readonly fragmentHeader?: Mp4Patch
@@ -69,7 +72,7 @@ export interface SelectedMp4BlobTracks extends Omit<SelectedMp4Tracks, 'bytes'> 
 interface Box { kind: string; start: number; body: number; end: number }
 interface Track {
   id: number; handler: string; box: Box; header: Box; alternate: number; descriptions: number; samples: number; regularSamples: number
-  mediaHeader: Box; timescale: number; editDuration?: number; openEdit?: OpenFragmentEdit; durationComputable: boolean
+  mediaHeader: Box; timescale: number; editDuration?: number; openEdit?: OpenFragmentEdit; editBox?: Box; durationComputable: boolean
   end: number; decodeEnd: number; firstPresentation: number; firstPacketDuration?: number
 }
 interface FragmentTrack { box: Box; id: number; runs: number[]; ordinal: number; firstTime?: number }
@@ -594,7 +597,7 @@ async function selectTracks(bytes: Mp4Data, selection: Mp4TrackSelection,
     }
     if (chunkSamples !== sizeSamples) throw new Error('MP4 chunk and size sample counts disagree')
     tracks.push({ id, handler, box, header, alternate: header.body + (version ? 46 : 34), descriptions: entries.length,
-      samples: sizeSamples, regularSamples: sizeSamples, mediaHeader: mdhd, timescale, editDuration, openEdit, durationComputable,
+      samples: sizeSamples, regularSamples: sizeSamples, mediaHeader: mdhd, timescale, editDuration, openEdit, editBox: edit, durationComputable,
       end: 0, decodeEnd: 0, firstPresentation: Infinity })
   }
   for (const target of chapterReferences)
@@ -633,12 +636,21 @@ async function selectTracks(bytes: Mp4Data, selection: Mp4TrackSelection,
     }
   }
   const fragments = new Map<number, { tracks: FragmentTrack[]; unique: Map<number, FragmentTrack | null> }>()
+  // Keep only the selected delayed voice's original decode clocks. They
+  // must have one independent first-sample index per fragment. Any layout
+  // that repacks headers during selection is ineligible for these offsets.
+  const clocks = new Map<number, AudioFragmentClock>()
+  let canAddOpening = !!(options.completeFragmentDurations && selectedAudio?.openEdit?.delay &&
+    stereo48.has(selectedAudio.id) && selectedVideo?.openEdit?.delay &&
+    top.at(-1)?.kind === 'mfra' && !top.some(box => box.kind === 'sidx' ||
+      ((box.kind === 'moof' || box.kind === 'mdat') && box.start < moov.end)))
   let fragmentCount = 0, inspectedFragments = 0, contiguous = true, lastSequence = 0
   for (const moof of top.filter((box) => box.kind === 'moof')) {
     if (!(fragmentCount++ % 128)) await cooperate()
     if (!mvex) throw new Error('MP4 fragments require movie defaults')
     const parts = children(moof, ['mfhd', 'traf']), mfhd = one(parts, 'mfhd')!
     full(mfhd); exact(mfhd, mfhd.body + 8)
+    if (!view.getUint32(mfhd.body + 4)) canAddOpening = false
     lastSequence = Math.max(lastSequence, view.getUint32(mfhd.body + 4))
     const trafs: FragmentTrack[] = [],
       unique = new Map<number, FragmentTrack | null>()
@@ -679,6 +691,11 @@ async function selectTracks(bytes: Mp4Data, selection: Mp4TrackSelection,
       exact(tfdt, tfdt.body + (decodeVersion ? 12 : 8))
       let decodeTime = decodeVersion ? u64(tfdt, tfdt.body + 4) : view.getUint32(tfdt.body + 4), previousEnd = base,
         firstTime: number | undefined, knownEnd = true
+      if (canAddOpening && id === selectedAudio?.id) {
+        // Bound the number of patches in a single synchronous Blob rebuild.
+        if (empty || clocks.has(moof.start) || clocks.size >= 4096) canAddOpening = false
+        else clocks.set(moof.start, { offset: tfdt.body + 4, width: decodeVersion ? 8 : 4, ticks: decodeTime })
+      }
       const runs = items.filter((item) => item.kind === 'trun'), counts: number[] = []
       if (!runs.length) throw new Error('MP4 fragment has no sample runs')
       // Record dependencies during the validated pass. A description is
@@ -726,6 +743,7 @@ async function selectTracks(bytes: Mp4Data, selection: Mp4TrackSelection,
           if (flags & 0x200) { size = view.getUint32(field); field += 4 }
           if (flags & 0x400) field += 4
           if (flags & 0x800) { composition = version ? view.getInt32(field) : view.getUint32(field); field += 4 }
+          if (canAddOpening && id === selectedAudio?.id && composition) canAddOpening = false
           validateSample(position, size, decodeTime, decodeTime + composition, duration)
           // Explicit zero sizes consume no data. An absent default (trex 0),
           // with neither tfhd nor trun size metadata, cannot establish an end.
@@ -814,6 +832,12 @@ async function selectTracks(bytes: Mp4Data, selection: Mp4TrackSelection,
           if (matching?.firstTime !== undefined && matchesClock(matching.firstTime, time)) traf = matching
         }
         if (!traf || traf.id !== id || run < 1 || run > traf.runs.length || sample < 1 || sample > traf.runs[run - 1]!) throw new Error('MP4 random access entry references an invalid fragment')
+        if (canAddOpening && id === selectedAudio?.id) {
+          const clock = clocks.get(offset)
+          if (!clock || run !== 1 || sample !== 1 || clock.indexed !== undefined || traf.firstTime !== clock.ticks)
+            canAddOpening = false
+          else clock.indexed = time
+        }
         if (!removed.has(id)) {
           if (traf.ordinal >= 256 ** widths[0]!) throw new Error('MP4 random access ordinal exceeds its field width')
           writes.push({ at: ordinalAt, value: traf.ordinal, width: widths[0]! })
@@ -953,7 +977,7 @@ async function selectTracks(bytes: Mp4Data, selection: Mp4TrackSelection,
             BigInt(sound.end - (sound.openEdit?.start ?? 0)) * BigInt(selectedVideo.timescale) ===
               BigInt(selectedVideo.end) * BigInt(sound.timescale)
           let untrimmedAudioEnd: number | undefined, delayedAudio: CompletedFragmentDuration['delayedAudio']
-          let silentTail: SilentAudioTail | undefined
+          let silentTail: SilentAudioTail | undefined, silentOpening: SilentAudioOpening | undefined
           // Only a verified two-track clock can attribute an extra packet
           // or a common gap to this particular language. In particular a
           // longer soundtrack must never be truncated to the picture end.
@@ -993,8 +1017,17 @@ async function selectTracks(bytes: Mp4Data, selection: Mp4TrackSelection,
               // sentinel, or extend a short soundtrack across a silent tail.
               if (ticks % scale === 0n && ticks / scale < (1n << BigInt(target.width * 8)) - 1n &&
                   ticks / scale <= BigInt(Number.MAX_SAFE_INTEGER) &&
-                  BigInt(delay) + (BigInt(sound.end) * scale + BigInt(sound.timescale - 1)) / BigInt(sound.timescale) === movieEnd)
+                  BigInt(delay) + (BigInt(sound.end) * scale + BigInt(sound.timescale - 1)) / BigInt(sound.timescale) === movieEnd) {
                 delayedAudio = { delay: delay / movieTimescale, offset: target.at, ticks: Number(ticks / scale) }
+                if (canAddOpening && !insertions.length && sound.firstPacketDuration === 1024 && sound.editBox) {
+                  const spare = audio.find(track => removed.has(track.id))?.box
+                  if (spare) silentOpening = silentAudioOpening({
+                    track: sound.id, movie: moov, spare, edits: sound.editBox, movieScale: movieTimescale,
+                    delay, pictureDelay: picture.delay, end: sound.end, clocks: clocks.values(),
+                    media: { offset: target.at, width: target.width, ticks: delayedAudio.ticks },
+                  })
+                }
+              }
             }
           }
           completedDuration = { seconds, headerSeconds: Number(movieEnd) / movieTimescale,
@@ -1002,6 +1035,7 @@ async function selectTracks(bytes: Mp4Data, selection: Mp4TrackSelection,
             ...(untrimmedAudioEnd !== undefined && { untrimmedAudioEnd }),
             ...(delayedAudio && { delayedAudio }),
             ...(silentTail && { silentTail }),
+            ...(silentOpening && { silentOpening }),
             ...(open && !mehd && durationSpace && { fragmentHeader: fragmentHeader(durationSpace, movieEnd) }),
             ...(editedVideoEnd === seconds && encodedVideoSeconds > 0 && { encodedVideoSeconds }),
             ...(repeatedOffsetEnd > seconds && { repeatedOffsetEnd }),

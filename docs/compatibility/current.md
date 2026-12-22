@@ -1,5 +1,7 @@
 # 当前实现范围
 
+第 409 批在暂停于零秒更换延迟配音时，若每段索引都能确认同一段空白，则允许只对播放副本补上静音。待托管验证。[409 适用范围](../decisions/409-delayed-voice-opening-and-cutscene-bookmarks.md)
+
 第 408 批区分拖到菜单边缘触发滚动与松手选定命令。限制子菜单滚轮向外传递，核对松手时被遮挡的按钮。待托管验证。[408 适用范围](../decisions/408-chapter-popup-edges-and-bookmark-selection.md)
 
 第 407 批把配音补齐和片长恢复分开处理，覆盖无空闲位置、已有零值时长字段和恢复原片头的分片影片。待托管验证。[407 适用范围](../decisions/407-short-voice-and-fragment-index-clocks.md)

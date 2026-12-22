@@ -1283,3 +1283,175 @@ test(name + ': a verified short AAC selection gains only silence after its last 
     outputPcm: hash(pcm), outputSamples: pcm.length / 8, peak }, null, 2))
   assert(peak < .00001)
 })
+
+test('a paused language change can fill only the exactly indexed empty AAC opening', { timeout: 120000 }, async () => {
+  const name = 'fragment-delayed-edit.mp4', input = fixture(name), originalHash = hash(input),
+    choice = { video: 0, audio: 1 }, options = { completeFragmentDurations: true },
+    selected = await selectMp4Tracks(input, choice, options), timeline = await readVideoTimeline(input),
+    timing = selected?.completedDuration, opening = timing?.silentOpening
+  assert(selected && timing?.delayedAudio && opening && timeline)
+  const audio = selected.selectedAudioTrackId!, video = selected.selectedVideoTrackId!
+  assert.deepEqual([opening.track, opening.delay, opening.pictureStart, opening.samples, opening.untrimmedAudioEnd],
+    [audio, .478, .5, 23552, 6.512])
+  assert.equal(timing.silentTail, undefined)
+  assert.equal((await selectMp4Tracks(input, { video: 0, audio: 0 }, options))?.completedDuration?.silentOpening, undefined)
+  assert.equal((await selectMp4Tracks(fixture('fragment-open-edit.mp4'), choice, options))?.completedDuration?.silentOpening, undefined)
+  // A consistent origin one sample later is still a valid 478 ms edit,
+  // but disagrees with both the picture start and the exact media end.
+  const shifted = input.slice(), view = new DataView(shifted.buffer)
+  for (const row of randomAccess(input).filter(row => row.id === audio)) {
+    assert.equal(row.offsetWidth, 8)
+    view.setBigUint64(row.offsetAt - 8, view.getBigUint64(row.offsetAt - 8) + 1n)
+  }
+  const inexact = await selectMp4Tracks(shifted, choice, options)
+  assert(inexact?.completedDuration?.delayedAudio)
+  assert.equal(inexact.completedDuration.silentOpening, undefined)
+  const ranges = (start: number, end: number, length = 1) => ({ length, start: () => start, end: () => end })
+  const decoder = { duration: 6.5, currentTime: .478, paused: true, seeking: false, readyState: 4,
+    ended: false, error: null, seekable: ranges(0, 6.5) }
+  const first = timeline.times[0]!
+  assert.equal(first, 500)
+  let candidate: Uint8Array | undefined
+  for (const file of [false, true]) {
+    const limit = input.length * 5, resources = new VideoEncodedResources({ ownedBytes: limit }),
+      source = file ? resources.source({ blob: new Blob([input]), buffered: false }) : resources.source(input)
+    try {
+      const baseline = resources.inspect()
+      for (const preferOriginal of [false, true]) {
+        const variant = await resources.select(source, 1, timeline, 'video/mp4', () => {}, preferOriginal)
+        const clock = variant.fragments!
+        try {
+          if (!preferOriginal) clock.restore()
+          const relative = { ...decoder, duration: 6.022, seekable: ranges(0, 6.022) }
+          assert(!clock.needsOpening(relative, first))
+          assert(clock.missingDelay(relative.duration, relative.currentTime))
+          clock.includeDelay(relative.duration, relative.currentTime)
+          const url = variant.url, read = async () => new Uint8Array(await (await fetch(variant.url)).arrayBuffer())
+          const previous = await read(), held = resources.inspect().ownedBytes
+          assert.equal(clock.presentationSeconds(6.512), 6.512)
+          assert(!clock.needsOpening(decoder, first + 1))
+          for (const change of [{ currentTime: 0 }, { currentTime: .479 }, { currentTime: NaN },
+            { duration: 6.499 }, { paused: false }, { seeking: true }, { ended: true }, { readyState: 1 },
+            { seekable: ranges(0, 6) }, { seekable: ranges(.5, 6.5) }, { seekable: ranges(0, 6.5, 2) }]) {
+            const other = { ...decoder, ...change }
+            assert(!clock.needsOpening(other, first))
+            assert.throws(() => clock.includeOpening(other, first), /not available/)
+          }
+          assert(clock.needsOpening(decoder, first))
+          const filler = resources.source(new Uint8Array(limit - held))
+          try {
+            const full = resources.inspect()
+            assert.throws(() => clock.includeOpening(decoder, first), /budget/)
+            assert.deepEqual(resources.inspect(), full)
+          } finally { filler.release() }
+          const create = URL.createObjectURL
+          try {
+            URL.createObjectURL = () => { throw new Error('Opening URL failure') }
+            assert.throws(() => clock.includeOpening(decoder, first), /Opening URL failure/)
+          } finally { URL.createObjectURL = create }
+          assert.equal(resources.inspect().ownedBytes, held)
+          assert.equal(variant.url, url)
+          assert.deepEqual(await read(), previous)
+          clock.includeOpening(decoder, first)
+          await assert.rejects(fetch(url))
+          assert(clock.original)
+          assert.equal(variant.size, input.length)
+          assert.equal(resources.inspect().ownedBytes, held + 334 +
+            opening.fields.reduce((sum, field) => sum + field.width, 0) -
+            timing.fields.find(field => field.offset === timing.delayedAudio!.offset)!.width)
+          assert.equal(clock.presentationSeconds(6.512), 6.5)
+          for (const duration of [6.022, 6.51199, 6.51201, 6.521333]) assert.equal(clock.presentationSeconds(duration), duration)
+          assert(!clock.needsOpening(decoder, first))
+          assert.throws(() => clock.includeOpening(decoder, first), /not available/)
+          assert.throws(() => clock.includeDelay(6.022, .478), /not available/)
+          assert.throws(() => clock.restore(), /not available/)
+          const bytes = await read()
+          candidate ??= bytes
+          assert.deepEqual(bytes, candidate)
+        } finally { variant.release() }
+        await assert.rejects(fetch(variant.url))
+        assert(!clock.needsOpening(decoder, first))
+        assert.deepEqual(resources.inspect(), baseline)
+      }
+      // A decoder can have the right duration immediately. This path
+      // must also discard any synthetic mehd and use the same bytes.
+      const direct = await resources.select(source, 1, timeline, 'video/mp4', () => {})
+      try {
+        assert(!direct.fragments!.original)
+        direct.fragments!.includeOpening(decoder, first)
+        assert.deepEqual(new Uint8Array(await (await fetch(direct.url)).arrayBuffer()), candidate)
+        assert.throws(() => direct.fragments!.restore(), /not available/)
+      } finally { direct.release() }
+      assert.deepEqual(resources.inspect(), baseline)
+    } finally { source.release() }
+    assert.deepEqual(resources.inspect(), { sources: 0, sourceBytes: 0, ownedBytes: 0 })
+  }
+  assert(candidate)
+  assert.equal(hash(input), originalHash)
+  assert.equal(candidate.length, input.length)
+  const before = boxes(selected.bytes), after = boxes(candidate)
+  const end = required(before, 'moov').end, prefix = required(after, 'moov').end
+  assert.equal(end - prefix, 334)
+  assert.deepEqual(after.filter(box => box.start >= prefix && box.start < end).map(box => [box.kind, box.end - box.start]),
+    [['moof', 188], ['mdat', 146]])
+  assert.deepEqual(after.filter(box => box.start >= end), before.filter(box => box.start >= end))
+  const footer = required(before, 'mfra').start
+  assert.deepEqual(candidate.subarray(footer), selected.bytes.subarray(footer))
+  const voice = tracks(candidate).find(track => track.id === audio)!
+  const edits = required(inside(candidate, voice.box), 'edts'), edit = required(inside(candidate, edits), 'elst')
+  assert.deepEqual(candidate.slice(edit.body, edit.end), words(0, 1, 0, 576, 0x10000))
+  const mdhd = required(voice.media, 'mdhd')
+  assert.equal(candidate[mdhd.body], 0)
+  assert.equal(new DataView(candidate.buffer).getUint32(mdhd.body + 16), 312576)
+  const old = fragmentSamples(selected.bytes), output = fragmentSamples(candidate), reference = packetReference(name, input)
+  assert.deepEqual(output.tracks.get(video), old.tracks.get(video))
+  assert.deepEqual(output.attributes.get(video), old.attributes.get(video))
+  const sound = output.tracks.get(audio)!, kept = sound.slice(23)
+  assert.equal(sound.length, old.tracks.get(audio)!.length + 23)
+  for (const [index, packet] of sound.slice(0, 23).entries()) {
+    assert.deepEqual([packet.dts, packet.cts, packet.size, packet.duration], [index * 1024, index * 1024, 6, 1024])
+    assert(packet.offset >= prefix && packet.offset + packet.size <= end)
+  }
+  assert.deepEqual(kept.map(packet => ({ ...packet, dts: packet.dts - 23552, cts: packet.cts - 23552 })), old.tracks.get(audio))
+  assert.deepEqual(output.attributes.get(audio)!.slice(23), old.attributes.get(audio))
+  for (const id of [audio, video])
+    assert.deepEqual((id === audio ? kept : output.tracks.get(video)!).map(({ offset, size, data }) =>
+      ({ offset, size, data })), reference.get(id))
+  assert.equal(kept[0]!.cts - 576, 22976)
+  assert.equal(kept[1]!.cts - 576, 24000)
+  assert.equal(kept.at(-1)!.cts + kept.at(-1)!.duration - 576, 312000)
+  assert.deepEqual((await readVideoTimeline(candidate))?.times, timeline.times)
+
+  const directory = resolve('out/ci/mp4-inherited'), file = resolve(directory, 'silent-opening.mp4'),
+    original = resolve('out/verification/video-tracks', name), run = promisify(execFile)
+  mkdirSync(directory, { recursive: true })
+  writeFileSync(file, candidate)
+  const decode = async (path: string, stream: string, raw = false) => {
+    const format = stream.startsWith('v') ? ['-threads:v', '1', '-vsync', '0', '-pix_fmt', 'rgba', '-f', 'rawvideo']
+      : ['-c:a', 'pcm_f32le', '-f', 'f32le']
+    const result = await run('ffmpeg', ['-v', 'error', '-xerror', ...(raw ? ['-ignore_editlist', '1'] : []),
+      '-i', path, '-map', '0:' + stream, ...format, 'pipe:1'],
+    { encoding: 'buffer', maxBuffer: 8 * 1024 ** 2, timeout: 30000 })
+    return result.stdout
+  }
+  // Compare every access unit without the two different edits, then
+  // decode again with the new edit and check the real transition to audio.
+  const rgba = await decode(file, 'v:0'), sourceAudio = await decode(original, 'a:1', true),
+    raw = await decode(file, 'a:0', true), pcm = await decode(file, 'a:0')
+  const peak = (from: number, to: number) => {
+    let max = 0
+    for (let at = from * 8; at < to * 8; at += 4) max = Math.max(max, Math.abs(pcm.readFloatLE(at)))
+    return max
+  }
+  const silent = peak(0, 22976), onset = peak(25000, 27000), ending = peak(308000, 310000)
+  writeFileSync(resolve(directory, 'silent-opening.json'), JSON.stringify({ source: originalHash,
+    candidate: hash(candidate), opening, rgba: hash(rgba), sourceAudio: hash(sourceAudio),
+    retainedAudio: hash(raw.subarray(23552 * 8)), pcm: hash(pcm), samples: pcm.length / 8,
+    silent, onset, ending }, null, 2))
+  assert.equal(rgba.length, 72 * 64 * 48 * 4)
+  assert.deepEqual(rgba, await decode(original, 'v:0'))
+  assert(sourceAudio.length >= 289024 * 8 && pcm.length >= 312000 * 8)
+  assert.equal(raw.length, sourceAudio.length + 23552 * 8)
+  assert.equal(hash(raw.subarray(23552 * 8)), hash(sourceAudio))
+  assert(silent < .00001 && onset > .01 && ending > .01)
+})

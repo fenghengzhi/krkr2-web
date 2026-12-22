@@ -5,6 +5,7 @@ import { createHash } from 'node:crypto'
 import { test, expect, observeVideoFrames } from '../helpers/video-presentation-browser.ts'
 import { pointerPixel } from '../helpers/pointer-pixel.ts'
 import { xp3Fixture } from '../helpers/xp3-fixtures.ts'
+import { boxes, required } from '../helpers/mp4-test-boxes.ts'
 import { evaluate } from '../helpers/browser-expression.ts'
 import { installVideoAudioProbe, observeVideoAudio, observeVideoMedia, type VideoAudioObservation } from '../helpers/video-audio-probe.ts'
 import { installHandoffReadbacks } from '../helpers/video-handoff-capture.ts'
@@ -104,14 +105,32 @@ for (const edit of ['', '/offset edit', '/delayed edit', '/single voice']) {
     try {
       const offsetEdit = edit !== '', delay = single || edit === '/delayed edit' ? .5 : 0, cue = 2 + delay
       const expectedDuration = offsetEdit ? 6 + delay : 37 / 6, firstPts = offsetEdit ? delay : 1 / 6
-      const expectDecoderDuration = async (seconds: number, originalSize: number) => {
+      const expectSilentOpening = async (movie: Buffer) => {
+        const end = required(boxes(movie), 'moov').end
+        const result = await page.locator('video[data-video-id]').evaluate(async (node, end) => {
+          const video = node as HTMLVideoElement
+          const blob = await (await fetch(video.currentSrc || video.src)).blob()
+          return { size: blob.size, prefix: Array.from(new Uint8Array(await blob.slice(end - 334, end).arrayBuffer())) }
+        }, end)
+        readings.push({ phase: 'decoder-audio-opening', ...result })
+        expect(result.size).toBe(movie.length)
+        const bytes = Buffer.from(result.prefix)
+        expect(boxes(bytes).map(box => [box.kind, box.end - box.start])).toEqual([['moof', 188], ['mdat', 146]])
+        expect(bytes.toString('ascii', 12, 16)).toBe('mfhd')
+        expect(bytes.readUInt32BE(20)).toBe(0)
+        expect(bytes.subarray(196)).toEqual(Buffer.concat(Array(23).fill(Buffer.from([0x21, 0x10, 4, 0x60, 0x8c, 0x1c]))))
+      }
+      const expectDecoderDuration = async (seconds: number, movie: Buffer) => {
         // The offset-only AAC file has 289024 coded samples and one
         // 1024-sample priming packet. Some demuxers return the unedited
         // length even after the picture clock has been restored. Verify
         // that exact raw endpoint independently from the TJS clock.
         if (offsetEdit && !delay && seconds > expectedDuration + .001001)
           expect(Math.abs(seconds - 289024 / 48000)).toBeLessThanOrEqual(.000001)
-        else if (delay && seconds > expectedDuration + .001001) {
+        else if (delay && !single && Math.abs(seconds - 312576 / 48000) <= .000001) {
+          await expectSilentOpening(movie)
+          await evaluate(page, 'fragmentMovie.enabledAudioStream+"|"+fragmentMovie.totalTime', '1|6500')
+        } else if (delay && seconds > expectedDuration + .001001) {
           // This raw endpoint is possible only on voice zero after the
           // actual decoder gained the 24000 samples in a 344-byte fragment.
           expect(Math.abs(seconds - 313024 / 48000)).toBeLessThanOrEqual(.000001)
@@ -119,7 +138,7 @@ for (const edit of ['', '/offset edit', '/delayed edit', '/single voice']) {
             const video = node as HTMLVideoElement
             return (await (await fetch(video.currentSrc || video.src)).blob()).size
           })
-          expect(size).toBe(originalSize + 344)
+          expect(size).toBe(movie.length + 344)
           await evaluate(page, 'fragmentMovie.enabledAudioStream+"|"+fragmentMovie.totalTime', '0|6500')
         } else expect(Math.abs(seconds - expectedDuration)).toBeLessThanOrEqual(.001001)
       }
@@ -156,7 +175,7 @@ for (const edit of ['', '/offset edit', '/delayed edit', '/single voice']) {
           expect(video.error).toBeUndefined(); expect(video.after).toEqual(video.before)
           expect(video.before.paused).toBe(true); expect(video.before.seeking).toBe(false)
           expect(Math.abs(video.before.position - expectedSeconds)).toBeLessThanOrEqual(.000001)
-          await expectDecoderDuration(video.before.duration, movie.length)
+          await expectDecoderDuration(video.before.duration, movie)
           expect(Number(video.before.presentedFrames)).toBeGreaterThan(0)
           const image = video.capture!
           if (expectedSeconds === cue || expectedSeconds === cue + .5) {
@@ -219,7 +238,7 @@ for (const edit of ['', '/offset edit', '/delayed edit', '/single voice']) {
             expect(owned.revokedUrls).toBeGreaterThanOrEqual(1)
           }
         }
-        await expectDecoderDuration(origin.duration, movie.length)
+        await expectDecoderDuration(origin.duration, movie)
         const totalTime = offsetEdit ? expectedDuration * 1000 : Math.trunc(origin.duration * 1000)
         if (offsetEdit) {
           // The player must be able to seek past the initially buffered
@@ -368,9 +387,36 @@ for (const edit of ['', '/offset edit', '/delayed edit', '/single voice']) {
           await page.locator('#files').setInputFiles(files)
           await expect(page.getByText(`fragment-menu-ready:${container}`, { exact: true })).toBeVisible()
           await enableGameSound(page)
+          const previous = (await observeVideoMedia(page)).videos[0]!
           await evaluate(page, 'loadCutscene()', saved)
           await evaluate(page, 'fragmentMovie.totalTime', String(totalTime))
           expect(await capture('closing-blue-restored', closing / 1000)).toEqual(endImage)
+          if (delay && !single) {
+            const media = await observeVideoMedia(page), events = await observeVideoSeekRegistrations(page)
+            expect(media.dropped + events.dropped).toBe(0)
+            expect(media.videos).toHaveLength(1)
+            const restored = media.videos[0]!
+            expect(restored.source).not.toBe(previous.source)
+            // The game's existing load operation switches language and
+            // seeks in one script call. Observe the intervening DOM clock
+            // without pausing that operation or adding a frame request.
+            const history = events.events.filter(event => event.source === restored.source)
+            const resume = history.findIndex(event => event.event === 'seek' && !event.staged && event.target === closing / 1000)
+            expect(resume).toBeGreaterThan(0)
+            expect(history[resume]!.from).toBe(previous.position)
+            expect(history.slice(0, resume).some(event => event.event === 'frame' &&
+              event.mediaTime === firstPts && Number(event.presentedFrames) > 0)).toBe(true)
+            const delayed = media.events.find(event => event.event === 'loadeddata' && event.position === .478 &&
+              event.duration === 6.5 && event.seekable.length === 1 && event.seekable[0]![0] === 0 && event.seekable[0]![1] === 6.5)
+            readings.push({ phase: 'bookmark-language-change', previous, delayed, restored, history })
+            if (previous.position === 0 && delayed) {
+              expect(restored.source).not.toBe(delayed.source)
+              await expectSilentOpening(movie)
+            }
+            serial = 0
+            await click(0, 'play', 1)
+            readings.push({ container, phase: 'restored-language-playing', audio: await audio(880) })
+          }
         }
         await expect(page.locator('#logs .error')).toHaveCount(0)
         await stop()
