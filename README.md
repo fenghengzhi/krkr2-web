@@ -6,6 +6,8 @@
 
 当前已跑通真实 TJS 脚本、异步资源读取、XP3/ZIP、图层/像素、浏览器文字、KAGParser、输入/焦点/模态、计时调度、菜单、Wave/MIDI 声音和 MP4 视频。图形部分包含 26 种像素运算、子树透明度、三种内置转场、截图/缩放/仿射、BMP/PNG/TLG 存档与图像缓存；原有 KAG 已跑通对话/选择、历史记录、转场、缩略图保存和刷新读档。**完整图形与系统 API、流式媒体、旧视频编码及商业游戏兼容仍未完成。** 详细行为与限制见 [当前兼容范围](docs/compatibility/current.md)。
 
+第 407 批处理单配音过场的片尾定位，检查游戏能否在配音结束后保存并恢复最后半秒的画面。待托管验证。[407 片尾读档与定位索引](docs/decisions/407-short-voice-and-fragment-index-clocks.md)
+
 第 406 批处理遮罩加载失败后调整图片尺寸和点击区域的行为，补充章节预览保存与重新打开检查。待托管验证。[406 图层与章节预览](docs/decisions/406-layer-image-recovery-and-chapter-previews.md)
 
 第 405 批处理音频时钟已归零、画面仍在第二帧的 WMV 开场。旧影片转换改用有界分块缓存。待托管验证。[405 旧影片开场与读取](docs/decisions/405-displaced-wmv-opening-and-legacy-movie-reads.md)

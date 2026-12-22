@@ -1,5 +1,7 @@
 # 当前实现范围
 
+第 407 批把配音补齐和片长恢复分开处理，覆盖无空闲位置、已有零值时长字段和恢复原片头的分片影片。待托管验证。[407 适用范围](../decisions/407-short-voice-and-fragment-index-clocks.md)
+
 第 406 批区分图片单轴、整图和显示区域调整，保留原版图片信息字典的调用上下文及保存失败消息。待托管验证。[406 适用范围](../decisions/406-layer-image-recovery-and-chapter-previews.md)
 
 第 405 批增加回退到音频起点后误显示后续画面的恢复路径。旧影片共用两个 512 KiB 的输入块，保留文件大小与转换输出上限。待托管验证。[405 适用范围](../decisions/405-displaced-wmv-opening-and-legacy-movie-reads.md)

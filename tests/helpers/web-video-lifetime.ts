@@ -73,6 +73,8 @@ export type WebVideoLifetimeCase =
   | 'fragment-duration-close'
   | 'fragment-duration-rejected'
   | 'fragment-audio-tail'
+  | 'fragment-tail-after-restore'
+  | 'fragment-restore-after-tail'
   | 'switch-selected-opening'
   | 'switch-opening-audio'
   | 'switch-replay-audio'
@@ -256,6 +258,7 @@ export async function exerciseWebVideoLifetime(name: WebVideoLifetimeCase, bytes
   const edited = addressedOpening || heldEdit
   let waitingForIndex = false
   const durationCase = name.startsWith('fragment-duration-'), audioTail = name === 'fragment-audio-tail',
+    shortVoice = name === 'fragment-tail-after-restore' || name === 'fragment-restore-after-tail',
     durations: { decoder: number; actual: number; reported: number; source: string }[] = []
   const interior: { seconds: number; pending: number; width: number }[] = []
   const gain = { volume: 0, balance: 0 }
@@ -361,7 +364,7 @@ export async function exerciseWebVideoLifetime(name: WebVideoLifetimeCase, bytes
     activate() {},
     connectMedia(element: HTMLMediaElement) {
       if (failAudioConnect) { failAudioConnect = false; throw new Error('selected-audio-connect') }
-      if (watchPause || name === 'switch-audio-duration' || edited || audioTail) element.muted = true
+      if (watchPause || name === 'switch-audio-duration' || edited || audioTail || shortVoice) element.muted = true
       audio.add(element)
       connected++
       if (watchPause) {
@@ -370,8 +373,20 @@ export async function exerciseWebVideoLifetime(name: WebVideoLifetimeCase, bytes
           element.addEventListener(event, () => pauseClocks.push({ decoder, event, time: element.currentTime,
             paused: element.paused, at: performance.now() }))
       }
-      if (durationCase || audioTail || edited || name === 'playback-pause-early-regression') {
+      if (durationCase || audioTail || shortVoice || edited || name === 'playback-pause-early-regression') {
         const decoder = connected, actual = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, 'duration')!.get!
+        if (shortVoice) {
+          // Only the two failed decoders get a staged index. Leave the
+          // final seekable range, every picture, callback and seek real.
+          const clipped = decoder === (name === 'fragment-tail-after-restore' ? 2 : 1)
+          Object.defineProperty(element, 'duration', { configurable: true, get() {
+            const native = actual.call(element)
+            if (!Number.isFinite(native)) return native
+            return decoder === 3 ? 6.521333 : clipped ? 6.5 : 12.666667
+          } })
+          if (clipped) Object.defineProperty(element, 'seekable', { configurable: true,
+            value: { length: 1, start: () => .5, end: () => 6 } })
+        }
         // Expose a doubled duration. Keep the browser's reported value
         // separately. Media timestamps and frame callbacks stay real.
         if (audioTail || (durationCase && (decoder === 1 || name === 'fragment-duration-rejected')))
@@ -2280,6 +2295,38 @@ export async function exerciseWebVideoLifetime(name: WebVideoLifetimeCase, bytes
         'A replacement replay leaked callback, audio, cover or URL')
       switchEvidence.push({ phase: name, stopped, stripe, presentation, writes, samples, targets, live: audio.size,
         comparedBytes: cancel ? 0 : before.length })
+    } else if (shortVoice) {
+      const timeline = await readVideoTimeline(bytes)
+      if (!timeline?.openEndedFragmentEdit || timeline.audioStreams !== 1 || timeline.duration !== 6500)
+        throw new Error('Expected a single voice ending half a second before the picture')
+      const settings = { ...defaultVideoSettings(), mode: 1 as const, visible: true }
+      const opened = await send({ op: 'open', id: 7, epoch: 1, name: 'closing.mp4', bytes, timeline, settings })
+      const video = node.querySelector('video')!, url = video.currentSrc || video.src
+      check(connected === 3 && createdUrls === 3 && urls.size === 1 && urls.has(url) && audio.size === 1 &&
+        opened.snapshot?.totalTime === 6500 && opened.snapshot.numberOfFrame === 78 && deliveredFrames > 0,
+      'The single voice lost its ending, retained a decoder or exposed AAC priming')
+      const actual = new Uint8Array(await (await fetch(url)).arrayBuffer())
+      const selected = await selectMp4Tracks(bytes, { video: 0, audio: 0 }, { preserveTrackHeaders: true })
+      const timing = await selectMp4Tracks(bytes, { video: 0, audio: 0 },
+        { preserveTrackHeaders: true, completeFragmentDurations: true })
+      const tail = timing?.completedDuration?.silentTail
+      if (!selected || !tail || timing?.completedDuration?.fragmentHeader)
+        throw new Error('Expected a single voice without space for mehd')
+      check(actual.length === bytes.length + 344 &&
+        selected.bytes.every((value, at) => actual[at < tail.offset ? at : at + 344] === value),
+      'A duration rollback changed retained media or duplicated the tail')
+      await send({ op: 'pause', id: 7, epoch: 1 })
+      const closing = await send({ op: 'seek', id: 7, epoch: 2, position: 6350 })
+      const frame = closing.events.find(event => event.type === 'frame')
+      check(closing.snapshot?.position === 6350 && closing.snapshot.frame === 76 && video.paused &&
+        !video.seeking && Math.abs(video.currentTime - 6.35) < .000001 &&
+        frame?.type === 'frame' && frame.pixels?.data.length === 64 * 48 * 4 &&
+        frame.pixels.data.every((value, i) => Math.abs(value - (i % 4 < 2 ? 0 : 255)) < 16),
+      'The real decoder did not deliver the final blue picture')
+      const invalid = await rejected(send({ op: 'seek', id: 7, epoch: 3, position: 6501 }))
+      check(invalid.includes('outside the stream'), 'An excluded priming packet was seekable')
+      switchEvidence.push({ phase: name, bytes: actual.length, closing: closing.snapshot, invalid,
+        seekable: Array.from({ length: video.seekable.length }, (_, i) => [video.seekable.start(i), video.seekable.end(i)]) })
     } else if (audioTail) {
       const timeline = await readVideoTimeline(bytes)
       if (!timeline || timeline.audioStreams !== 2 || timeline.duration !== 6000)

@@ -981,6 +981,7 @@ async function selectTracks(bytes: Mp4Data, selection: Mp4TrackSelection,
                 const samples = Number(gap / scale)
                 silentTail = { offset: top.at(-1)!.start, track: sound.id, sequence: lastSequence + 1,
                   decodeTime: sound.end, samples, audioEnd: audioTicks / 48000, pictureStart: picture.delay / movieTimescale,
+                  untrimmedAudioEnd: (sound.end + samples) / sound.timescale,
                   durations: [{ offset: tkhd.at, width: tkhd.width, ticks: Number(movieEnd) },
                     { offset: mdhd.at, width: mdhd.width, ticks: sound.end + samples }].sort((a, b) => a.offset - b.offset) }
               }

@@ -66,8 +66,12 @@ function loadCutscene(){
 }
 `
 
-for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true]) for (const edit of ['', '/offset edit', '/delayed edit'])
-  test(`${backend}/${binary ? 'bytecode' : 'source'}${edit}: finite fragmented cutscenes seek past the initial fragment and switch audible languages from real buttons`, async ({ page }, info) => {
+for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
+for (const edit of ['', '/offset edit', '/delayed edit', '/single voice']) {
+  const single = edit === '/single voice'
+  const title = single ? 'a delayed single-language cutscene reopens at a bookmark after the soundtrack ends'
+    : 'finite fragmented cutscenes seek past the initial fragment and switch audible languages from real buttons'
+  test(`${backend}/${binary ? 'bytecode' : 'source'}${edit}: ${title}`, async ({ page }, info) => {
     test.setTimeout(120000)
     const failures: unknown[] = [], errors: string[] = [], readings: unknown[] = []
     page.on('pageerror', (error) => errors.push(error.message))
@@ -98,18 +102,30 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true]) 
         expect(value.graphs).toHaveLength(0); expect(value.liveUrls).toBe(0); expect(value.createdUrls).toBe(value.revokedUrls)
       }
     try {
-      const offsetEdit = edit !== '', delay = edit === '/delayed edit' ? .5 : 0, cue = 2 + delay
+      const offsetEdit = edit !== '', delay = single || edit === '/delayed edit' ? .5 : 0, cue = 2 + delay
       const expectedDuration = offsetEdit ? 6 + delay : 37 / 6, firstPts = offsetEdit ? delay : 1 / 6
-      const expectDecoderDuration = (seconds: number) => {
+      const expectDecoderDuration = async (seconds: number, originalSize: number) => {
         // The offset-only AAC file has 289024 coded samples and one
         // 1024-sample priming packet. Some demuxers return the unedited
         // length even after the picture clock has been restored. Verify
         // that exact raw endpoint independently from the TJS clock.
         if (offsetEdit && !delay && seconds > expectedDuration + .001001)
           expect(Math.abs(seconds - 289024 / 48000)).toBeLessThanOrEqual(.000001)
-        else expect(Math.abs(seconds - expectedDuration)).toBeLessThanOrEqual(.001001)
+        else if (delay && seconds > expectedDuration + .001001) {
+          // This raw endpoint is possible only on voice zero after the
+          // actual decoder gained the 24000 samples in a 344-byte fragment.
+          expect(Math.abs(seconds - 313024 / 48000)).toBeLessThanOrEqual(.000001)
+          const size = await page.locator('video[data-video-id]').evaluate(async node => {
+            const video = node as HTMLVideoElement
+            return (await (await fetch(video.currentSrc || video.src)).blob()).size
+          })
+          expect(size).toBe(originalSize + 344)
+          await evaluate(page, 'fragmentMovie.enabledAudioStream+"|"+fragmentMovie.totalTime', '0|6500')
+        } else expect(Math.abs(seconds - expectedDuration)).toBeLessThanOrEqual(.001001)
       }
-      for (const container of offsetEdit ? [delay ? 'fragment-delayed-edit' : 'fragment-open-edit'] : ['fragmented', 'interleaved']) {
+      const filesToOpen = single ? ['single-delayed-edit']
+        : offsetEdit ? [delay ? 'fragment-delayed-edit' : 'fragment-open-edit'] : ['fragmented', 'interleaved']
+      for (const container of filesToOpen) {
         const startEvent = (await observeVideoSeekRegistrations(page)).events.length
         const movie = readFileSync(`out/verification/video-tracks/${container}.mp4`)
         const files = [
@@ -125,6 +141,7 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true]) 
         await page.locator('#files').setInputFiles(files)
         await expect(page.getByText(`fragment-menu-ready:${container}`, { exact: true })).toBeVisible()
         await expect(page.locator('#evaluate')).toBeEnabled()
+        if (single) await evaluate(page, '(fragmentLanguage.visible=false,fragmentMovie.numberOfAudioStream)', '1')
         await enableGameSound(page)
         let serial = 0
         const click = async (action: number, status: string, stream: number) => {
@@ -139,7 +156,7 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true]) 
           expect(video.error).toBeUndefined(); expect(video.after).toEqual(video.before)
           expect(video.before.paused).toBe(true); expect(video.before.seeking).toBe(false)
           expect(Math.abs(video.before.position - expectedSeconds)).toBeLessThanOrEqual(.000001)
-          expectDecoderDuration(video.before.duration)
+          await expectDecoderDuration(video.before.duration, movie.length)
           expect(Number(video.before.presentedFrames)).toBeGreaterThan(0)
           const image = video.capture!
           if (expectedSeconds === cue || expectedSeconds === cue + .5) {
@@ -202,7 +219,7 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true]) 
             expect(owned.revokedUrls).toBeGreaterThanOrEqual(1)
           }
         }
-        expectDecoderDuration(origin.duration)
+        await expectDecoderDuration(origin.duration, movie.length)
         const totalTime = offsetEdit ? expectedDuration * 1000 : Math.trunc(origin.duration * 1000)
         if (offsetEdit) {
           // The player must be able to seek past the initially buffered
@@ -294,32 +311,39 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true]) 
         await click(2, 'pause', 0)
         const before = await capture('initial-button-frame')
         expect(before).not.toEqual(boundary)
-        await click(1, 'pause', 1)
-        expect(await capture('paused-language-one')).toEqual(before)
-        if (offsetEdit) {
-          const media = await observeVideoMedia(page), owned = await observeVideoAudio(page)
-          readings.push({ phase: 'alternate-language-index', media, owned })
-          expect(media.videos).toHaveLength(1)
-          expect(media.videos[0]!.seekable.at(-1)?.[1]).toBeGreaterThanOrEqual(expectedDuration - .001001)
-          expect(media.dropped).toBe(0)
-          expect(owned.graphs).toHaveLength(1)
-          expect(owned.liveUrls).toBe(1)
-          const relative = media.events.filter(event => event.event === 'loadeddata' && event.duration !== null &&
-            Math.abs(event.position - .478) < .000001 && Math.abs(event.duration - 6.022) < .000001)
-          if (relative.length) {
-            expect(delay).toBe(.5)
-            expect(relative).toHaveLength(1)
-            expect(media.videos[0]!.source).not.toBe(relative[0]!.source)
-            expect(media.videos[0]!.identity).not.toBe(relative[0]!.identity)
+        if (single) await click(0, 'play', 0)
+        else {
+          await click(1, 'pause', 1)
+          expect(await capture('paused-language-one')).toEqual(before)
+          if (offsetEdit) {
+            const media = await observeVideoMedia(page), owned = await observeVideoAudio(page)
+            readings.push({ phase: 'alternate-language-index', media, owned })
+            expect(media.videos).toHaveLength(1)
+            expect(media.videos[0]!.seekable.at(-1)?.[1]).toBeGreaterThanOrEqual(expectedDuration - .001001)
+            expect(media.dropped).toBe(0)
+            expect(owned.graphs).toHaveLength(1)
+            expect(owned.liveUrls).toBe(1)
+            const relative = media.events.filter(event => event.event === 'loadeddata' && event.duration !== null &&
+              Math.abs(event.position - .478) < .000001 && Math.abs(event.duration - 6.022) < .000001)
+            if (relative.length) {
+              expect(delay).toBe(.5)
+              expect(relative).toHaveLength(1)
+              expect(media.videos[0]!.source).not.toBe(relative[0]!.source)
+              expect(media.videos[0]!.identity).not.toBe(relative[0]!.identity)
+            }
+            await evaluate(page, 'fragmentMovie.totalTime', String(totalTime))
           }
-          await evaluate(page, 'fragmentMovie.totalTime', String(totalTime))
+          await click(0, 'play', 1); readings.push({ container, phase: 'language-one-playing', audio: await audio(880) })
+          await click(1, 'play', 0)
         }
-        await click(0, 'play', 1); readings.push({ container, phase: 'language-one-playing', audio: await audio(880) })
-        await click(1, 'play', 0); readings.push({ container, phase: 'language-zero-playing', audio: await audio(440) })
+        readings.push({ container, phase: 'language-zero-playing', audio: await audio(440) })
         await click(2, 'pause', 0)
         expect(await capture('returned-button-frame')).toEqual(before)
-        await click(1, 'pause', 1)
-        expect(await capture('paused-language-one-again')).toEqual(before)
+        if (!single) {
+          await click(1, 'pause', 1)
+          expect(await capture('paused-language-one-again')).toEqual(before)
+        }
+        const lastVoice = single ? 0 : 1
         await evaluate(page, 'fragmentMovie.position+"|"+fragmentMovie.__videoStatus+"|"+fragmentMovie.frame',
           [cue * 1000, 'pause', cue * 12].join('|'))
         await info.attach(`${container}-game`, { body: await canvas.screenshot(), contentType: 'image/png' })
@@ -328,11 +352,11 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true]) 
         await evaluate(page, `(function(){fragmentMovie.position=${closing};
           return [fragmentMovie.position,fragmentMovie.__videoStatus,fragmentMovie.enabledAudioStream,
             fragmentMovie.numberOfFrame,fragmentMovie.totalTime].join("|");})()`,
-          [closing, 'pause', 1, frameCount, totalTime].join('|'))
+          [closing, 'pause', lastVoice, frameCount, totalTime].join('|'))
         const endImage = await capture('closing-blue', closing / 1000)
         expectColorSpan(endImage, 'blue')
         if (offsetEdit) {
-          const saved = [1, closing, 70 + delay * 12, frameCount].join('|')
+          const saved = [lastVoice, closing, 70 + delay * 12, frameCount].join('|')
           await evaluate(page, 'saveCutscene()', saved)
           await expect(page.locator('#save-status')).toContainText('已保存')
           await expect(page.locator('#logs .error')).toHaveCount(0)
@@ -361,6 +385,7 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true]) 
     if (failures.length === 1) throw failures[0]
     if (failures.length) throw new AggregateError(failures, 'Fragmented cutscene or cleanup failed', { cause: failures[0] })
   })
+}
 
 const tailControls = String.raw`
 var tailLoops=0,tailStops=0,tailPlaying=false;

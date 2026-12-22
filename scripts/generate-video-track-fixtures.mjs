@@ -16,6 +16,7 @@ const original = resolve('tests/fixtures/video/colors.mp4'),
   openEdit = resolve(directory, 'fragment-open-edit.mp4'),
   audioTail = resolve(directory, 'fragment-audio-tail.mp4'),
   delayedEdit = resolve(directory, 'fragment-delayed-edit.mp4'),
+  singleDelayed = resolve(directory, 'single-delayed-edit.mp4'),
   separate = resolve(directory, 'separate-fragments.mp4'),
   inherited = resolve(directory, 'inherited.mp4'),
   singleInherited = resolve(directory, 'single-inherited.mp4'),
@@ -53,6 +54,12 @@ run(['-i', regular, '-itsoffset', '0.5', '-i', regular,
   '-map', '1:v:0', '-map', '0:a:0', '-map', '1:a:1', '-c', 'copy',
   '-avoid_negative_ts', 'disabled', '-use_editlist', '1', '-movie_timescale', '1000',
   '-movflags', '+delay_moov+default_base_moof+frag_keyframe', delayedEdit])
+// Mux the same first voice and delayed picture without an alternate track.
+// Its mvex has only live defaults, with no spare slot for a private mehd.
+run(['-i', regular, '-itsoffset', '0.5', '-i', regular,
+  '-map', '1:v:0', '-map', '0:a:0', '-c', 'copy',
+  '-avoid_negative_ts', 'disabled', '-use_editlist', '1', '-movie_timescale', '1000',
+  '-movflags', '+delay_moov+default_base_moof+frag_keyframe', singleDelayed])
 run(['-i', regular, '-map', '0', '-c', 'copy', '-movflags', '+empty_moov+default_base_moof+frag_keyframe+separate_moof', separate])
 run(['-i', regular, '-map', '0', '-c', 'copy', '-movflags', '+empty_moov+default_base_moof+frag_keyframe',
   '-frag_interleave', '1', interleaved])
@@ -63,13 +70,13 @@ run(['-i', regular, '-map', '0', '-c', 'copy', '-movflags', '+empty_moov+omit_tf
 for (const [file, base] of [[singleInherited, 'omit_tfhd_offset'], [singleExplicit, 'default_base_moof']])
   run(['-i', regular, '-map', '0:v:0', '-map', '0:a:0', '-c', 'copy',
     '-movflags', '+empty_moov+' + base + '+frag_keyframe', file])
-const files = [regular, fragmented, openEdit, delayedEdit, separate, interleaved, inherited, singleInherited, singleExplicit, audioTail].map((file) => {
+const files = [regular, fragmented, openEdit, delayedEdit, separate, interleaved, inherited, singleInherited, singleExplicit, audioTail, singleDelayed].map((file) => {
   const bytes = readFileSync(file), metadata = JSON.parse(execFileSync('ffprobe', [
     '-v', 'error', '-show_streams', '-show_format', '-of', 'json', file,
   ], { encoding: 'utf8', timeout: 30000 }))
   const video = metadata.streams.filter((stream) => stream.codec_type === 'video'),
     audio = metadata.streams.filter((stream) => stream.codec_type === 'audio')
-  if (video.length !== 1 || audio.length !== (file === singleInherited || file === singleExplicit ? 1 : 2) ||
+  if (video.length !== 1 || audio.length !== ([singleInherited, singleExplicit, singleDelayed].includes(file) ? 1 : 2) ||
       video[0].width !== 64 || video[0].height !== 48 ||
       audio.some((stream) => stream.codec_name !== 'aac' || stream.sample_rate !== '48000' || stream.channels !== 2))
     throw new Error(`Unexpected generated video tracks: ${file}`)

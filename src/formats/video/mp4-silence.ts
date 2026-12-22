@@ -37,6 +37,8 @@ export interface SilentAudioTail {
   decodeTime: number
   samples: number
   audioEnd: number
+  /** Raw audio endpoint in seconds, including the discarded first packet. */
+  untrimmedAudioEnd: number
   pictureStart: number
   durations: Duration[]
 }

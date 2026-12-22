@@ -980,6 +980,7 @@ jobs:
             out/verification/video-tracks/fragment-open-edit.mp4*
             out/verification/video-tracks/fragment-audio-tail.mp4*
             out/verification/video-tracks/fragment-delayed-edit.mp4*
+            out/verification/video-tracks/single-delayed-edit.mp4*
             out/verification/video-tracks/separate-fragments.mp4*
             out/verification/video-tracks/interleaved.mp4*
             out/verification/video-tracks/inherited.mp4*

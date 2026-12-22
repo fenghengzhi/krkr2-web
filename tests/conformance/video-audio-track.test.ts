@@ -1096,18 +1096,23 @@ test('a lone soundtrack with inherited offsets is rebased without changing eithe
   }
 })
 
-test('a verified short AAC selection gains only silence after its last packet on a clipped seek range', async () => {
-  const name = 'fragment-delayed-edit.mp4', input = fixture(name), before = hash(input),
+for (const name of ['fragment-delayed-edit.mp4', 'single-delayed-edit.mp4'])
+test(name + ': a verified short AAC selection gains only silence after its last packet on a clipped seek range', async () => {
+  const single = name.startsWith('single-'), input = fixture(name), before = hash(input),
     timeline = await readVideoTimeline(input), blob = new Blob([input]), packets = packetReference(name, input),
-    choice = { video: 0, audio: 0 }, options = { completeFragmentDurations: true }
-  assert(timeline)
+    choice = { video: 0, audio: 0 }, options = { completeFragmentDurations: true, preserveTrackHeaders: single }
+  assert(timeline?.openEndedFragmentEdit && needsMp4Preparation(timeline))
+  assert.equal(timeline.audioStreams, single ? 1 : 2)
+  assert.equal(timeline.duration, 6500)
   const selected = await selectMp4Tracks(input, choice, options), tail = selected?.completedDuration?.silentTail
-  assert(selected && tail)
+  assert(selected?.completedDuration && tail)
+  assert.equal(!!selected.completedDuration.fragmentHeader, !single)
   const id = selected.selectedAudioTrackId!, video = selected.selectedVideoTrackId!
   assert.deepEqual([tail.track, tail.pictureStart, tail.audioEnd, tail.samples, tail.decodeTime],
     [id, .5, 6, 24000, 289024])
   assert.equal(tail.offset, required(boxes(selected.bytes), 'mfra').start)
-  assert.equal((await selectMp4Tracks(input, { audio: 1, video: 0 }, options))?.completedDuration?.silentTail, undefined)
+  if (!single)
+    assert.equal((await selectMp4Tracks(input, { audio: 1, video: 0 }, options))?.completedDuration?.silentTail, undefined)
   // An otherwise identical AudioSpecificConfig with 960-sample frames
   // cannot accept our 1024-sample access units. Do not infer a profile
   // from the mp4a sample entry, channel count or container timescale.
@@ -1127,17 +1132,19 @@ test('a verified short AAC selection gains only silence after its last packet on
     duration, seekable: { length, start: () => start, end: () => end },
   })
   const clipped = decoder(.5, 6)
-  let published: Uint8Array | undefined
+  let published: Uint8Array | undefined, restored: Uint8Array | undefined
   for (const file of [false, true]) {
     const limit = input.length * 5, resources = new VideoEncodedResources({ ownedBytes: limit })
     const source = file ? resources.source({ blob, buffered: false }) : resources.source(input)
     try {
+      const baseline = resources.inspect()
       const variant = await resources.select(source, 0, timeline, 'video/mp4', () => {})
       try {
         const clock = variant.fragments!, original = variant.url
         const read = async () => new Uint8Array(await (await fetch(variant.url)).arrayBuffer())
         const first = await read()
         assert.equal(first.length, input.length)
+        assert.equal(clock.presentationSeconds(6.521333), 6.521333)
         assert.equal(clock.tailIndex(decoder(.5, 1.834667)), 'pending')
         for (const control of [decoder(0, 6), decoder(.5, 6.5), decoder(.5, 5.99), decoder(.5, 6.02),
           decoder(.5, 6, 6), decoder(.5, 6, NaN), decoder(NaN, 6), decoder(.5, 6, 6.5, 2)]) {
@@ -1156,6 +1163,10 @@ test('a verified short AAC selection gains only silence after its last packet on
         } finally { other.release() }
         clock.extendTail(clipped)
         assert.notEqual(variant.url, original)
+        assert.equal(clock.presentationSeconds(6.521333), 6.5)
+        assert.equal(clock.presentationSeconds(313024 / 48000), 6.5)
+        for (const duration of [6, 6.021333, 6.52133, 6.52134, 6.522])
+          assert.equal(clock.presentationSeconds(duration), duration)
         await assert.rejects(fetch(original))
         assert.equal(clock.tailIndex(clipped), 'ready')
         assert.throws(() => clock.extendTail(clipped), /not available/)
@@ -1186,15 +1197,65 @@ test('a verified short AAC selection gains only silence after its last packet on
         assert.equal(appended.at(-1)!.duration, 448)
         assert.equal(appended.reduce((length, packet) => length + packet.duration, 0), 24000)
         assert.deepEqual((await readVideoTimeline(extended))?.times, timeline.times)
+        // The new decoder can expose a doubled duration only after its
+        // range is fixed. A failed rollback must leave this URL playable.
+        const live = variant.url, filler = resources.source(new Uint8Array(limit - resources.inspect().ownedBytes))
+        try {
+          const full = resources.inspect()
+          assert.throws(() => clock.restore(), /budget/)
+          assert.deepEqual(resources.inspect(), full)
+          assert.equal(variant.url, live)
+          assert.deepEqual(await read(), extended)
+        } finally { filler.release() }
+        clock.restore()
+        await assert.rejects(fetch(live))
+        assert(clock.original)
+        assert.equal(clock.presentationSeconds(6.521333), 6.5)
+        assert.equal(variant.size, extended.length)
+        assert.throws(() => clock.extendTail(clipped), /not available/)
+        assert.throws(() => clock.restore(), /not available/)
+        const reverted = await read(), zero = selected.bytes.slice()
+        for (const { offset, width } of selected.completedDuration.fields) zero.fill(0, offset, offset + width)
+        assert.deepEqual(reverted.slice(0, tail.offset), zero.slice(0, tail.offset))
+        assert.deepEqual(reverted.slice(tail.offset), extended.slice(tail.offset))
+        restored ??= reverted
+        assert.deepEqual(reverted, restored)
       } finally { variant.release() }
+      assert.deepEqual(resources.inspect(), baseline)
+      // Reversing the order, including a language handoff that inherits
+      // zero headers, must produce the same movie and exactly one tail.
+      for (const preferOriginal of [false, true]) {
+        const alternate = await resources.select(source, 0, timeline, 'video/mp4', () => {}, preferOriginal)
+        try {
+          const clock = alternate.fragments!
+          if (!preferOriginal) clock.restore()
+          const url = alternate.url, charged = resources.inspect().ownedBytes
+          assert(clock.original)
+          assert.equal(clock.tailIndex(decoder(.5, 1.5)), 'pending')
+          assert.equal(clock.tailIndex(decoder(.5, 6.5)), 'ready')
+          assert.equal(clock.tailIndex(clipped), 'short')
+          clock.extendTail(clipped)
+          assert.equal(clock.presentationSeconds(6.521333), 6.5)
+          assert.equal(resources.inspect().ownedBytes, charged + 344)
+          await assert.rejects(fetch(url))
+          assert.deepEqual(new Uint8Array(await (await fetch(alternate.url)).arrayBuffer()), restored)
+          assert.equal(clock.tailIndex(clipped), 'ready')
+          assert.throws(() => clock.extendTail(clipped), /not available/)
+          assert.throws(() => clock.restore(), /not available/)
+        } finally { alternate.release() }
+        assert.deepEqual(resources.inspect(), baseline)
+      }
     } finally { source.release() }
     assert.deepEqual(resources.inspect(), { sources: 0, sourceBytes: 0, ownedBytes: 0 })
   }
-  assert(published)
+  assert(published && restored)
   assert.equal(hash(input), before)
-  const directory = resolve('out/ci/mp4-inherited'), movie = resolve(directory, 'silent-tail.mp4')
+  const prefix = single ? 'single-silent-tail' : 'silent-tail'
+  const directory = resolve('out/ci/mp4-inherited'), movie = resolve(directory, prefix + '.mp4')
   mkdirSync(directory, { recursive: true })
   writeFileSync(movie, published)
+  const reverted = resolve(directory, prefix + '-restored.mp4')
+  writeFileSync(reverted, restored)
   const run = promisify(execFile)
   const decode = async (file: string, picture: boolean) => {
     const format = picture ? ['-threads:v', '1', '-vsync', '0', '-pix_fmt', 'rgba', '-f', 'rawvideo']
@@ -1209,13 +1270,15 @@ test('a verified short AAC selection gains only silence after its last packet on
   const authored = 6 * 48000 * 2 * 4
   assert.equal(rgba.length, 72 * 64 * 48 * 4)
   assert.deepEqual(rgba, await decode(original, true))
+  assert.deepEqual(rgba, await decode(reverted, true))
+  assert.deepEqual(pcm, await decode(reverted, false))
   assert(voice.length >= authored && pcm.length >= authored + 24000 * 2 * 4)
   assert.deepEqual(pcm.subarray(0, authored), voice.subarray(0, authored))
   // Allow the last short AAC packet and one overlap window to drain.
   let peak = 0
   for (let i = authored + 2048 * 8; i < pcm.length; i += 4)
     peak = Math.max(peak, Math.abs(pcm.readFloatLE(i)))
-  writeFileSync(resolve(directory, 'silent-tail.json'), JSON.stringify({ source: before, candidate: hash(published),
+  writeFileSync(resolve(directory, prefix + '.json'), JSON.stringify({ source: before, candidate: hash(published), restored: hash(restored),
     tail, rgba: hash(rgba), originalPcm: hash(voice), preserved: hash(pcm.subarray(0, authored)),
     outputPcm: hash(pcm), outputSamples: pcm.length / 8, peak }, null, 2))
   assert(peak < .00001)

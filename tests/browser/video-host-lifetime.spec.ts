@@ -88,6 +88,8 @@ for (const name of [
   'fragment-duration-open',
   'fragment-duration-rejected',
   'fragment-audio-tail',
+  'fragment-tail-after-restore',
+  'fragment-restore-after-tail',
   'fragment-duration-close',
   'switch-selected-opening',
   'switch-opening-audio',
@@ -164,6 +166,7 @@ for (const name of [
 ] as const satisfies readonly WebVideoLifetimeCase[])
   test(`browser video resources: ${name}`, async ({ page }) => {
     const durationCase = name.startsWith('fragment-duration-')
+    const shortVoice = name === 'fragment-tail-after-restore' || name === 'fragment-restore-after-tail'
     const heldEdit = name.startsWith('held-edit-')
     const addressed = name === 'switch-opening-clock' || name === 'switch-opening-retry'
     const refreshRebuilt = name === 'refresh-rebuilt-layer' || name === 'refresh-rebuilt-stall'
@@ -200,7 +203,9 @@ for (const name of [
     await page.route('**/video-host-lifetime.mp4', (route) =>
       route.fulfill({
         contentType: 'video/mp4',
-        body: warmOpening ?? readFileSync(name === 'fragment-audio-tail'
+        body: warmOpening ?? readFileSync(shortVoice
+          ? resolve('out/verification/video-tracks/single-delayed-edit.mp4')
+          : name === 'fragment-audio-tail'
           ? resolve('out/verification/video-tracks/fragment-audio-tail.mp4')
           : durationCase || name === 'playback-pause-early-regression'
           ? resolve('out/verification/video-tracks/fragmented.mp4')
@@ -256,6 +261,13 @@ for (const name of [
       expect(result.createdUrls).toBe(2)
       expect(result.switchEvidence).toMatchObject([{ phase: name, totalTime: 6166, final: { status: 'stop', frame: 74 } }])
     }
+    if (shortVoice) {
+      expect(result.durations.map(row => row.reported)).toEqual(name === 'fragment-tail-after-restore'
+        ? [12.666667, 6.5, 6.521333] : [6.5, 12.666667, 6.521333])
+      expect(new Set(result.durations.map(row => row.source)).size).toBe(3)
+      expect(result.createdUrls).toBe(3)
+      expect(result.switchEvidence).toMatchObject([{ phase: name, closing: { position: 6350, frame: 76, totalTime: 6500 } }])
+    }
     if (durationCase) {
       expect(result.durations[0]?.reported).toBe(12.333)
       expect(result.durations[1]?.source).not.toBe(result.durations[0]?.source)
@@ -269,7 +281,7 @@ for (const name of [
       ])
     }
     expect(result.connected).toBe(
-      name === 'selection-open-timeout' ? 0 : name === 'fragment-audio-tail' ? 2 :
+      name === 'selection-open-timeout' ? 0 : name === 'fragment-audio-tail' ? 2 : shortVoice ? 3 :
       durationCase ? (name === 'fragment-duration-open' ? 4 : 2) :
       heldEdit ? (correctedOpening ? 4 : 3) : correctedOpening ? 3 :
       name === 'cue-callback-barrier' ? 5 : ['switch-pause-clock', 'switch-audio-duration', 'switch-selected-opening', 'switch-opening-audio'].includes(name) ? 3 :

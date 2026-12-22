@@ -380,21 +380,61 @@ test('delayed audio can retry a rejected header allocation without losing the pa
   assert.deepEqual(resources.inspect(), { sources: 0, sourceBytes: 0, ownedBytes: 0 })
 })
 
+// The hosted FFmpeg fixtures have an AAC edit starting at 1024 and use
+// edited PTS for their all-ones tfra entries. A new edit needs a matching
+// seek table. Derive each time independently from that fragment's tfdt.
+function cutFirstVoice(input: Uint8Array, start: number) {
+  const bytes = Uint8Array.from(input), view = new DataView(bytes.buffer)
+  const audio = headers(bytes).tracks[1]!
+  const top = boxes(bytes), children = (box: Box) => boxes(bytes, box.body, box.end)
+  const edits = children(audio.box).find(box => box.kind === 'edts')!
+  const list = children(edits).find(box => box.kind === 'elst')!
+  assert.equal(view.getUint32(list.body + 4), 1)
+  if (bytes[list.body]) {
+    assert.equal(view.getBigInt64(list.body + 16), 1024n)
+    view.setBigInt64(list.body + 16, BigInt(start))
+  } else {
+    assert.equal(view.getInt32(list.body + 12), 1024)
+    view.setInt32(list.body + 12, start)
+  }
+  const stale = bytes.slice()
+  const footer = top.find(box => box.kind === 'mfra')!
+  const index = children(footer).find(box => box.kind === 'tfra' && view.getUint32(box.body + 4) === audio.id)!
+  assert.equal(bytes[index.body], 1)
+  assert.equal(view.getUint32(index.body + 8), 0)
+  const count = view.getUint32(index.body + 12)
+  assert(count > 1)
+  assert.equal(index.end, index.body + 16 + count * 19)
+  for (let i = 0; i < count; i++) {
+    const at = index.body + 16 + i * 19, offset = Number(view.getBigUint64(at + 8))
+    assert.deepEqual([...bytes.subarray(at + 16, at + 19)], [1, 1, 1])
+    const moof = top.find(box => box.kind === 'moof' && box.start === offset)!
+    const traf = children(moof).find(box => box.kind === 'traf' &&
+      children(box).some(b => b.kind === 'tfhd' && view.getUint32(b.body + 4) === audio.id))!
+    const tfdt = children(traf).find(box => box.kind === 'tfdt')!
+    assert.equal(bytes[tfdt.body], 1)
+    const dts = view.getBigUint64(tfdt.body + 4)
+    assert.equal(view.getBigUint64(at), dts < 1024n ? 0n : dts - 1024n)
+    view.setBigUint64(at, dts < BigInt(start) ? 0n : dts - BigInt(start))
+  }
+  return { bytes, stale }
+}
+
 test('an open audio cut that differs from the first packet cannot shorten the public clock', async () => {
-  const input = fixture('fragment-open-edit'), audio = headers(input).tracks[1]!.box
-  const edits = boxes(input, audio.body, audio.end).find(box => box.kind === 'edts')!
-  const list = boxes(input, edits.body, edits.end).find(box => box.kind === 'elst')!
+  const input = fixture('fragment-open-edit')
   for (const ticks of [1023, 1025, 2048]) {
-    const bytes = Uint8Array.from(input), view = new DataView(bytes.buffer)
-    assert.equal(view.getUint32(list.body + 4), 1)
-    if (input[list.body] === 1) view.setBigInt64(list.body + 16, BigInt(ticks))
-    else view.setInt32(list.body + 12, ticks)
+    const { bytes, stale } = cutFirstVoice(input, ticks)
+    await assert.rejects(selectMp4Tracks(stale, { video: 0, audio: 0 }), /random access entry/)
+    await assert.rejects(selectMp4TracksBlob(new Blob([stale]), { video: 0, audio: 1 }), /random access entry/)
     const selected = await selectMp4Tracks(bytes, { video: 0, audio: 0 }, { completeFragmentDurations: true })
     assert(selected?.completedDuration)
     assert.equal(selected.completedDuration.untrimmedAudioEnd, undefined)
     assert.equal(selected.completedDuration.delayedAudio, undefined)
-    if (ticks < 1024) assert(selected.completedDuration.seconds > 6)
+    assert.equal(selected.completedDuration.seconds, Math.max(6, (289024 - ticks) / 48000))
+    const blob = await selectMp4TracksBlob(new Blob([bytes]), { video: 0, audio: 0 }, { completeFragmentDurations: true })
+    assert.deepEqual(blob?.completedDuration, selected.completedDuration)
   }
+  assert.deepEqual(input, fixture('fragment-open-edit'))
 })
 
 test('an edited fragment with no space for mehd keeps all retained defaults and edit bytes', async () => {
@@ -410,6 +450,52 @@ test('an edited fragment with no space for mehd keeps all retained defaults and 
   assert.deepEqual(result.bytes.subarray(mvex.start, mvex.end), input.subarray(mvex.start, mvex.end))
   for (const { offset, width } of result.completedDuration.fields) result.bytes.fill(0, offset, offset + width)
   assert.deepEqual(result.bytes, input)
+})
+
+for (const version of [0, 1]) test('an authored zero mehd v' + version + ' survives a clipped voice and duration rollback', async () => {
+  const pair = await selectMp4Tracks(fixture('fragment-delayed-edit'), { video: 0, audio: 0 })
+  assert(pair)
+  const input = pair.bytes.slice(), mvex = headers(input).contents.find(b => b.kind === 'mvex')!
+  const slot = boxes(input, mvex.body, mvex.end).find(b => b.kind === 'free')!
+  const view = new DataView(input.buffer), length = version ? 20 : 16, next = slot.start + length
+  assert(slot.end - next >= 8)
+  input.fill(0, slot.start, slot.end)
+  view.setUint32(slot.start, length)
+  input.set([109, 101, 104, 100, version], slot.start + 4) // mehd
+  view.setUint32(next, slot.end - next)
+  input.set([102, 114, 101, 101], next + 4) // free
+  const timeline = await readVideoTimeline(input)
+  assert(timeline?.openEndedFragmentEdit)
+  const selected = await selectMp4Tracks(input, { video: 0, audio: 0 },
+    { completeFragmentDurations: true, preserveTrackHeaders: true })
+  const tail = selected?.completedDuration?.silentTail
+  assert(tail)
+  assert.equal(selected?.completedDuration?.fragmentHeader, undefined)
+  const resources = new VideoEncodedResources(), source = resources.source(input)
+  try {
+    const variant = await resources.select(source, 0, timeline, 'video/mp4', () => {})
+    try {
+      const clock = variant.fragments!, clipped = { duration: 6.5, seekable: { length: 1, start: () => .5, end: () => 6 } }
+      const read = async () => new Uint8Array(await (await fetch(variant.url)).arrayBuffer())
+      const duration = (bytes: Uint8Array) => {
+        const data = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
+        assert.equal(boxes(bytes, mvex.body, mvex.end).filter(box => box.kind === 'mehd').length, 1)
+        return version ? Number(data.getBigUint64(slot.body + 4)) : data.getUint32(slot.body + 4)
+      }
+      assert.equal(duration(await read()), 6500)
+      assert.equal(clock.tailIndex(clipped), 'short')
+      clock.extendTail(clipped)
+      const advanced = await read()
+      assert.equal(duration(advanced), 6500)
+      clock.restore()
+      const original = await read()
+      assert.equal(duration(original), 0)
+      assert.deepEqual(original.slice(0, tail.offset), input.slice(0, tail.offset))
+      assert.deepEqual(original.slice(tail.offset), advanced.slice(tail.offset))
+      assert.deepEqual(original.slice(tail.offset + 344), input.slice(tail.offset))
+    } finally { variant.release() }
+  } finally { source.release() }
+  assert.deepEqual(resources.inspect(), { sources: 0, sourceBytes: 0, ownedBytes: 0 })
 })
 
 test('failure to reserve a decoder fragment header releases temporary metadata and selected bytes', async () => {
@@ -891,14 +977,11 @@ for (const audio of [0, 1]) for (const blob of [false, true])
   })
 
 test('one audio tick either side of the encoded video end cannot claim a matching soundtrack', async () => {
-  const input = fixture('fragment-audio-tail'), audio = headers(input).tracks[1].box
-  const edits = boxes(input, audio.body, audio.end).find(box => box.kind === 'edts')!
-  const list = boxes(input, edits.body, edits.end).find(box => box.kind === 'elst')!
+  const input = fixture('fragment-audio-tail')
   for (const start of [1023, 1025]) {
-    const bytes = input.slice(), view = new DataView(bytes.buffer)
-    assert.equal(view.getUint32(list.body + 4), 1)
-    if (input[list.body]) view.setBigInt64(list.body + 16, BigInt(start))
-    else view.setInt32(list.body + 12, start)
+    const { bytes, stale } = cutFirstVoice(input, start)
+    await assert.rejects(selectMp4Tracks(stale, { video: 0, audio: 1 }), /random access entry/)
+    await assert.rejects(selectMp4TracksBlob(new Blob([stale]), { video: 0, audio: 0 }), /random access entry/)
     const first = await selectMp4Tracks(bytes, { video: 0, audio: 0 }, { completeFragmentDurations: true })
     const other = await selectMp4Tracks(bytes, { video: 0, audio: 1 }, { completeFragmentDurations: true })
     assert(first?.completedDuration && other?.completedDuration)

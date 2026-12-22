@@ -83,10 +83,12 @@ function originalDurationBlob(blob: Blob, timing: CompletedFragmentDuration, inc
   parts.push(blob.slice(at))
   return new Blob(parts, { type: blob.type })
 }
-function silentTailBlob(blob: Blob, tail: SilentAudioTail): Blob {
+function silentTailBlob(blob: Blob, tail: SilentAudioTail, updateDurations: boolean): Blob {
   const parts: BlobPart[] = []
   let from = 0
-  for (const { offset, width, ticks } of tail.durations) {
+  // A decoder which needed zero duration fields must continue to derive
+  // its end from the fragment samples, including the appended silence.
+  for (const { offset, width, ticks } of updateDurations ? tail.durations : []) {
     if (offset < from || (width !== 4 && width !== 8) || offset + width > tail.offset)
       throw new Error('Invalid MP4 silent tail header')
     const bytes = new Uint8Array(width), view = new DataView(bytes.buffer)
@@ -178,7 +180,7 @@ export class VideoEncodedResources {
   private publish(create: () => Blob, release: () => void, timing?: CompletedFragmentDuration,
     preferOriginal = false): VideoEncodedVariant {
     let url: string, size: number, completed: Blob | undefined, delayed: Blob | undefined, extra = 0, live = true
-    let extendable: Blob | undefined
+    let extendable: Blob | undefined, extended: SilentAudioTail | undefined
     const tailIndex = (video: Pick<HTMLVideoElement, 'duration' | 'seekable'>): 'ready' | 'pending' | 'short' => {
       const tail = timing?.silentTail
       if (!live || !extendable || !timing || !tail || !Number.isFinite(video.duration) ||
@@ -197,18 +199,24 @@ export class VideoEncodedResources {
         Math.abs(start - audio.delay) <= .000001 && Math.abs(seconds + audio.delay - timing.seconds) <= .001001)
     }
     const restore = (blob: Blob, clock: CompletedFragmentDuration, includeDelay = false) => {
-      const cost = clock.fields.reduce((sum, field) => sum + field.width, 0)
+      // Header rollback and a clipped audio seek range are independent.
+      // Keep an already confirmed silent end across rollback, and let the
+      // replacement decoder report a clipped range if it is the first to do so.
+      const cost = clock.fields.reduce((sum, field) => sum + field.width, 0) +
+        (extended ? silentFragmentSize(extended.samples) : 0)
       this.charge(cost)
       try {
-        const restored = URL.createObjectURL(originalDurationBlob(blob, clock, includeDelay))
+        const original = originalDurationBlob(blob, clock, includeDelay)
+        const restored = extended ? silentTailBlob(original, extended, false) : original
+        const next = URL.createObjectURL(restored)
         // Always rebuild from the selected bytes so views never form a
         // chain of superseded headers. Keep only one optional retry.
         delayed = !includeDelay && clock.delayedAudio ? blob : undefined
-        extendable = undefined
-        size = blob.size
+        extendable = !extended && clock.silentTail ? restored : undefined
+        size = restored.size
         this.ownedBytes -= extra
         extra = cost
-        return restored
+        return next
       } catch (error) { this.ownedBytes -= cost; throw error }
     }
     try {
@@ -217,6 +225,7 @@ export class VideoEncodedResources {
       if (timing && preferOriginal) url = restore(blob, timing)
       else {
         const header = timing?.fragmentHeader
+        let published = blob
         if (header) {
           // Keep the selected Blob for a byte-exact duration rollback. Only
           // the published URL sees the additional movie fragment header.
@@ -225,10 +234,12 @@ export class VideoEncodedResources {
             throw new Error('Invalid MP4 fragment duration patch')
           this.charge(bytes.length)
           extra = bytes.length
-          const published = new Blob([blob.slice(0, offset), bytes, blob.slice(offset + bytes.length)], { type: blob.type })
-          if (timing?.silentTail) extendable = published
-          url = URL.createObjectURL(published)
-        } else url = URL.createObjectURL(blob)
+          published = new Blob([blob.slice(0, offset), bytes, blob.slice(offset + bytes.length)], { type: blob.type })
+        }
+        // A single-language movie may have its own mehd or no spare trex
+        // slot for one. Neither affects the address of the final mfra.
+        if (timing?.silentTail) extendable = published
+        url = URL.createObjectURL(published)
         if (timing) completed = blob
       }
     } catch (error) { this.ownedBytes -= extra; release(); throw error }
@@ -240,8 +251,10 @@ export class VideoEncodedResources {
         overstated: seconds => overstatedFragmentDuration(timing, seconds),
         presentationSeconds: seconds => {
           // Some demuxers include the priming packet removed by elst.
-          if (timing.untrimmedAudioEnd !== undefined &&
-              Math.abs(seconds - timing.untrimmedAudioEnd) <= .000001) return timing.seconds
+          // A short voice can only expose the later raw end once its
+          // decoder copy actually includes the silent fragment.
+          const rawEnd = extended?.untrimmedAudioEnd ?? timing.untrimmedAudioEnd
+          if (rawEnd !== undefined && Math.abs(seconds - rawEnd) <= .000001) return timing.seconds
           // The rounded-up movie tick may also be exposed directly.
           if (timing.audioTailMatchesVideo && seconds > timing.seconds &&
               ((seconds - timing.seconds <= .001001 && Math.abs(seconds - timing.headerSeconds) <= .000001) ||
@@ -257,14 +270,16 @@ export class VideoEncodedResources {
           const tail = timing.silentTail
           if (!extendable || !tail || tailIndex(video) !== 'short')
             throw new Error('MP4 silent tail correction is not available')
-          const cost = silentFragmentSize(tail.samples) + tail.durations.reduce((sum, item) => sum + item.width, 0)
+          const cost = silentFragmentSize(tail.samples) +
+            (completed ? tail.durations.reduce((sum, item) => sum + item.width, 0) : 0)
           this.charge(cost)
           const old = url
           try {
-            const extended = silentTailBlob(extendable, tail)
-            url = URL.createObjectURL(extended)
-            size = extended.size
+            const next = silentTailBlob(extendable, tail, !!completed)
+            url = URL.createObjectURL(next)
+            size = next.size
             extra += cost
+            extended = tail
             extendable = undefined
           } catch (error) { this.ownedBytes -= cost; throw error }
           URL.revokeObjectURL(old)
