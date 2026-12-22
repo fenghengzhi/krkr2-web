@@ -6,6 +6,8 @@
 
 当前已跑通真实 TJS 脚本、异步资源读取、XP3/ZIP、图层/像素、浏览器文字、KAGParser、输入/焦点/模态、计时调度、菜单、Wave/MIDI 声音和 MP4 视频。图形部分包含 26 种像素运算、子树透明度、三种内置转场、截图/缩放/仿射、BMP/PNG/TLG 存档与图像缓存；原有 KAG 已跑通对话/选择、历史记录、转场、缩略图保存和刷新读档。**完整图形与系统 API、流式媒体、旧视频编码及商业游戏兼容仍未完成。** 详细行为与限制见 [当前兼容范围](docs/compatibility/current.md)。
 
+第 395 批处理弹窗打开失败后操作被阻塞、长按回车误确认覆盖存档和跨游戏误选章节的问题。待托管验证。[395 弹窗与存档确认](docs/decisions/395-modal-cleanup-and-save-confirmation.md)
+
 第 394 批处理过场影片打开时停在首帧、回不到音频起点和剧情在片尾提前切换的问题。待托管验证。[394 过场与剧情事件](docs/decisions/394-movie-openings-and-final-cues.md)
 
 第 393 批修正 KAG 条件选章时沿用上个标签字段的问题，以及跨文件返回时的书签位置。待托管验证。[393 选章和读档](docs/decisions/393-kag-branch-fields-and-chapter-returns.md)

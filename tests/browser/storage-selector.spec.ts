@@ -219,8 +219,29 @@ for (const backend of ['asyncify', 'jspi']) {
         await filter.selectOption('2')
         await expect(save.locator('[data-entry-name="game://./savedata/note.txt"]')).toBeVisible()
         await filename.fill('existing')
-        await save.getByRole('button', { name: '保存', exact: true }).click()
         const overwrite = save.getByRole('group', { name: '确认覆盖', exact: true })
+        const replace = overwrite.getByRole('button', { name: '覆盖', exact: true })
+        // Pressing Enter in the edit moves focus onto Replace. A second
+        // keydown without keyup is auto-repeat, not overwrite permission.
+        await page.keyboard.down('Enter')
+        try {
+          await expect(replace).toBeFocused()
+          await page.keyboard.down('Enter')
+          await expect(replace).toBeEnabled()
+          await expect(save).toHaveAttribute('aria-busy', 'false')
+          await expect(mark(page, 'saved:game://./savedata/existing.kdt:2')).toHaveCount(0)
+        } finally { await page.keyboard.up('Enter') }
+        await page.keyboard.down('Escape')
+        try {
+          await expect(overwrite).not.toBeVisible()
+          await expect(filename).toBeFocused()
+          await page.keyboard.down('Escape')
+          await expect(filename).toHaveValue('existing')
+          await expect(filter).toHaveValue('2')
+          await expect(save).toHaveAttribute('aria-busy', 'false')
+          await expect(game.owner).toHaveAttribute('data-blocked', 'true')
+        } finally { await page.keyboard.up('Escape') }
+        await save.getByRole('button', { name: '保存', exact: true }).click()
         await expect(overwrite).toBeVisible()
         await expect(overwrite).toContainText('existing.kdt')
         await expect(mark(page, 'saved:game://./savedata/existing.kdt:2')).toHaveCount(0)

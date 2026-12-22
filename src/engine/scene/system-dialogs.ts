@@ -129,19 +129,19 @@ export class SystemDialogs {
       // identity is removed before the first external publication can reenter.
     }
     try {
-      record.token = this.loop.open({
+      const token = this.loop.open({
         kind: 'system-dialog',
         ownerId: record.request.id,
         cleanup,
-      })
+      }, registered => { record.token = registered })
       this.assertOpening(record)
       this.actions.enter?.(record.request.id, record.request.kind)
       this.assertOpening(record)
-      return this.loop.invoke(record.token)
+      return this.loop.invoke(token)
     } catch (error) {
       try {
         if (this.records.get(identity) === record) {
-          if (this.scopeToken(record) === undefined) cleanup()
+          if (record.token === undefined) cleanup()
           else this.abort(identity)
         }
       } catch (cleanupError) {
@@ -172,7 +172,7 @@ export class SystemDialogs {
     this.releaseAbandoned()
     const top = this.loop.activeToken,
       active = [...this.records.values()].find(
-        (record) => this.scopeToken(record) === top && top !== undefined,
+        (record) => record.token === top && top !== undefined,
       ),
       snapshot: SystemDialogSnapshot = Object.freeze({
         request:
@@ -212,7 +212,7 @@ export class SystemDialogs {
     if (!Number.isSafeInteger(id) || id <= 0 || (value !== null && typeof value !== 'string'))
       return false
     const record = [...this.records.values()].find((entry) => entry.request.id === id),
-      token = record && this.scopeToken(record)
+      token = record?.token
     if (
       !record ||
       record.ready ||
@@ -304,7 +304,7 @@ export class SystemDialogs {
   }
 
   private active(record: Dialog): boolean {
-    const token = this.scopeToken(record)
+    const token = record.token
     return this.records.get(record.identity) === record && !record.ready && !record.aborted &&
       token !== undefined && token === this.loop.activeToken && this.loop.isPending(token)
   }
@@ -337,12 +337,11 @@ export class SystemDialogs {
     if (!record || record.aborted) return false
     record.aborted = true
     this.cancelWaiters(record)
-    const token = this.scopeToken(record)
+    const token = record.token
     try {
       if (token !== undefined) {
-        this.loop.cancel(token, 'system-dialog-opening-aborted')
-        if (this.loop.activeToken === token) this.loop.release(token)
-        else this.present()
+        this.loop.abortOpening(token, 'system-dialog-opening-aborted')
+        if (this.loop.info(token)) this.present()
       }
     } finally {
       this.loop.notify()
@@ -390,7 +389,7 @@ export class SystemDialogs {
       for (;;) {
         const top = this.loop.activeToken,
           record = [...this.records.values()].find(
-            (entry) => entry.abandoned && entry.aborted && this.scopeToken(entry) === top,
+            (entry) => entry.abandoned && entry.aborted && entry.token === top,
           )
         if (!record || top === undefined || this.loop.isPending(top)) break
         // A live child must unwind first. Its normal release publication calls
@@ -406,17 +405,5 @@ export class SystemDialogs {
     }
     if (errors.length === 1) throw errors[0]
     if (errors.length) throw new AggregateError(errors, 'Abandoned selector cleanup failed')
-  }
-
-  private scopeToken(record: Dialog): number | undefined {
-    if (record.token !== undefined) return this.loop.info(record.token)?.token
-    // ModalLoop.open publishes synchronously before returning its token. Match
-    // that opening scope so a reentrant Stop/abort can still identify it.
-    for (let token = this.loop.activeToken; token !== undefined;) {
-      const scope = this.loop.info(token)!
-      if (scope.kind === 'system-dialog' && scope.ownerId === record.request.id) return token
-      token = scope.parentToken
-    }
-    return undefined
   }
 }

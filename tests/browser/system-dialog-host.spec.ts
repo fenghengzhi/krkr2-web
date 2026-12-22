@@ -177,6 +177,43 @@ test('inform uses a native modal with literal text, keyboard focus and one pendi
   expect(errors).toEqual([])
 })
 
+test('a file created during save needs a fresh confirmation and native cancel backs out one level', async ({ page }) => {
+  const errors = await launch(page)
+  const save: SystemDialogRequest = { id: 17, kind: 'storage-selector', caption: 'Save chapter', text: '', value: '',
+    selector: { save: true, initialDirectory: 'game://./savedata/', name: 'chapter', defaultExtension: 'kdt',
+      entries: [], directories: ['game://./savedata/'], filters: [], filterIndex: 0 } }
+  await page.evaluate(request => window.systemDialogHost.update(request, [17]), save)
+  const filename = page.getByRole('textbox', { name: '文件名' }), replace = page.getByRole('button', { name: '覆盖', exact: true })
+  const actions = () => page.evaluate(() => window.systemDialogHost.actions())
+  await expect(filename).toBeFocused()
+  await page.keyboard.down('Enter')
+  try {
+    await expect.poll(actions).toHaveLength(1)
+    const first = (await actions())[0]!
+    if (first.kind !== 'choose' || !first.value) throw new Error('Missing selector request')
+    expect(JSON.parse(first.value)).toEqual({ name: 'game://./savedata/chapter', filterIndex: 0, overwrite: false })
+    await page.evaluate(() => window.systemDialogHost.settle(0, '文件已存在，请确认覆盖。'))
+    await expect(replace).toBeFocused()
+    await page.keyboard.down('Enter')
+    await expect(replace).toBeEnabled()
+    expect(await actions()).toEqual([first])
+  } finally { await page.keyboard.up('Enter') }
+  const dismiss = () => page.locator(dialog).evaluate(node => node.dispatchEvent(new Event('cancel', { cancelable: true })))
+  expect(await dismiss()).toBe(false)
+  await expect(replace).not.toBeVisible()
+  await expect(filename).toBeFocused()
+  await expect(filename).toHaveValue('chapter')
+  expect(await actions()).toHaveLength(1)
+  expect(await dismiss()).toBe(false)
+  expect((await actions()).slice(1)).toEqual([{ kind: 'choose', id: 17, value: null }])
+  await page.evaluate(() => {
+    window.systemDialogHost.settle(1)
+    window.systemDialogHost.update(null, [])
+  })
+  await expect(page.locator('#origin')).toBeFocused()
+  expect(errors).toEqual([])
+})
+
 test('a ready response hides before retirement and restores focus only if no child claimed it', async ({
   page,
 }) => {

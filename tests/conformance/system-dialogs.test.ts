@@ -122,6 +122,33 @@ async function fixture() {
   }
 }
 
+test('a system dialog interrupted during entry disappears after its child without a phantom parent wait', async (t) => {
+  const f = await fixture(), error = new Error('modal input failed')
+  t.after(() => f.stop())
+  let child = 0, old = 0
+  f.hooks.enter = id => {
+    delete f.hooks.enter
+    old = id
+    child = f.show('message', 'inform')
+    throw error
+  }
+  assert.throws(() => f.show('name'), failure => failure === error)
+  assert.equal(f.dialogs.respond(old, 'stale'), false)
+  assert.equal(f.loop.activeToken, child)
+  assert.equal(f.loop.blockedWindow(1), true)
+  await f.result(child, undefined)
+  await f.host('Modal.end', child)
+  assert.deepEqual(f.snapshot(), { request: null, pendingIds: [] })
+  assert.equal(f.dialogs.count, 0)
+  assert.equal(f.loop.blockedWindow(1), false)
+  assert.equal(f.loop.depth, 0)
+  const replacement = f.show('retry-name')
+  assert.equal(f.dialogs.respond(old, 'late'), false)
+  assert.equal(f.dialogs.respond(f.request().id, 'Ada'), true)
+  await f.result(replacement, 'Ada')
+  await f.host('Modal.end', replacement)
+})
+
 test('native selector entry failure aborts only its identified scope before the first modal wait', async (t) => {
   const f = await fixture()
   t.after(() => f.stop())

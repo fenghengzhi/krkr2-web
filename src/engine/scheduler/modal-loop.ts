@@ -31,7 +31,9 @@ const empty = (): HostReply => ({ kind: 'value', value: undefined })
 export class ModalLoop {
   private readonly scopes = new ModalScopes()
   private readonly invoked = new Set<number>()
-  private readonly hostScopes = new Set<number>()
+  // A host receipt or a failed opening has no TJS caller to send Modal.end.
+  // An already entered child must still unwind its own frame first.
+  private readonly releaseWhenEnded = new Set<number>()
   private readonly outcomes = new Map<number, ModalOutcome>()
   private pump?: ScriptObject
   private disposed = false
@@ -86,8 +88,8 @@ export class ModalLoop {
     return false
   }
 
-  open(options: ModalScopeOptions): number {
-    return this.openScope(options, false)
+  open(options: ModalScopeOptions, registered?: (token: number) => void): number {
+    return this.openScope(options, false, registered)
   }
   /** Auxiliary UI has no suspended TJS caller. It uses the same stack, but a
    * host receipt owns release and cannot release a native/TJS child frame. */
@@ -96,16 +98,14 @@ export class ModalLoop {
     return this.openScope(options, true)
   }
   finishHost(token: number): boolean {
-    if (!this.hostScopes.has(token)) return false
-    const finished = this.scopes.finish(token)
-    this.releaseEndedHosts()
-    return finished
+    if (!this.releaseWhenEnded.has(token) || this.scopes.info(token)?.kind !== 'pad-save') return false
+    return this.finish(token)
   }
-  private releaseEndedHosts(): void {
+  private releaseEndedScopes(): void {
     const errors: unknown[] = []
     for (
       let token = this.scopes.top;
-      token !== undefined && this.hostScopes.has(token) && !this.scopes.isPending(token);
+      token !== undefined && this.releaseWhenEnded.has(token) && !this.scopes.isPending(token);
       token = this.scopes.top
     ) {
       try {
@@ -115,26 +115,27 @@ export class ModalLoop {
       }
     }
     if (errors.length === 1) throw errors[0]
-    if (errors.length) throw new AggregateError(errors, 'Host modal scope cleanup failed')
+    if (errors.length) throw new AggregateError(errors, 'Modal scope cleanup failed')
   }
-  private openScope(options: ModalScopeOptions, hostOwned: boolean): number {
+  private openScope(options: ModalScopeOptions, hostOwned: boolean, registered?: (token: number) => void): number {
     this.control.check()
     if (this.disposed || (!hostOwned && !this.pump))
       throw new Error('Modal dispatcher is unavailable')
+    const { kind, cleanup } = options
     const token = this.scopes.open({
       ...options,
       cleanup: () => {
-        this.hostScopes.delete(token)
+        this.releaseWhenEnded.delete(token)
         this.invoked.delete(token)
         this.outcomes.delete(token)
         const errors: unknown[] = []
         try {
-          options.cleanup?.()
+          cleanup?.()
         } catch (error) {
           errors.push(error)
         }
         try {
-          this.deps.changed('release', options.kind)
+          this.deps.changed('release', kind)
         } catch (error) {
           errors.push(error)
         }
@@ -142,9 +143,12 @@ export class ModalLoop {
         if (errors.length) throw new AggregateError(errors, 'Modal scope cleanup failed')
       },
     })
-    if (hostOwned) this.hostScopes.add(token)
+    if (hostOwned) this.releaseWhenEnded.add(token)
     try {
-      this.deps.changed('open', options.kind)
+      // Let a second stack (e.g. recursive popups) transfer its cleanup
+      // to this scope before presentation can open a child and throw.
+      registered?.(token)
+      this.deps.changed('open', kind)
       if (hostOwned) {
         this.control.check()
         if (!this.scopes.isPending(token)) throw new Error('Host modal scope ended during opening')
@@ -153,12 +157,7 @@ export class ModalLoop {
       // Failure to publish a newly blocked scope must not leave an invisible
       // modal frame behind. Preserve both errors if cleanup also fails.
       try {
-        if (hostOwned) {
-          // Publication may synchronously create a child host surface. End
-          // the failed parent first; retire only host frames in LIFO order.
-          this.scopes.cancel(token, 'host-opening-failed')
-          this.releaseEndedHosts()
-        } else this.scopes.release(token)
+        this.abortOpening(token, hostOwned ? 'host-opening-failed' : 'modal-opening-failed')
       } catch (cleanup) {
         throw new AggregateError([error, cleanup], 'Modal opening and cleanup failed')
       }
@@ -171,18 +170,30 @@ export class ModalLoop {
     this.control.check()
     if (!this.pump || this.disposed || !this.scopes.info(token))
       throw new Error('Modal scope has ended')
-    if (this.hostScopes.has(token) || this.scopes.top !== token || this.invoked.has(token))
+    if (this.releaseWhenEnded.has(token) || this.scopes.top !== token || this.invoked.has(token))
       throw new Error('Modal continuation must enter the current scope exactly once')
     this.invoked.add(token)
     return { kind: 'invoke', callback: this.pump, args: [BigInt(token)] }
   }
 
   finish(token: number, value?: ModalValue): boolean {
-    return this.scopes.finish(token, value)
+    const finished = this.scopes.finish(token, value)
+    this.releaseEndedScopes()
+    return finished
+  }
+  /** Publication or entry can open another surface before returning or
+   * throwing. An uninvoked parent can never run a pump of its own. Keep
+   * its cleanup until the last child is gone. A suspended TJS parent,
+   * however, still owns its continuation and receives its cancelled result. */
+  abortOpening(token: number, reason: string): void {
+    if (!this.scopes.info(token)) return
+    if (!this.invoked.has(token)) this.releaseWhenEnded.add(token)
+    this.cancel(token, reason)
+    if (this.scopes.top === token) this.release(token)
   }
   cancel(token: number, reason?: string): boolean {
     const cancelled = this.scopes.cancel(token, reason)
-    this.releaseEndedHosts()
+    this.releaseEndedScopes()
     return cancelled
   }
   cancelOwner(kind: ModalScopeInfo['kind'], ownerId: number, reason: string): void {
@@ -195,7 +206,7 @@ export class ModalLoop {
       token = scope.parentToken
     }
     for (const token of matching) this.scopes.cancel(token, reason)
-    this.releaseEndedHosts()
+    this.releaseEndedScopes()
   }
   release(token: number): void {
     const errors: unknown[] = []
@@ -205,7 +216,7 @@ export class ModalLoop {
       errors.push(error)
     }
     try {
-      this.releaseEndedHosts()
+      this.releaseEndedScopes()
     } catch (error) {
       errors.push(error)
     }
@@ -294,7 +305,7 @@ export class ModalLoop {
     } catch (error) {
       errors.push(error)
     }
-    this.hostScopes.clear()
+    this.releaseWhenEnded.clear()
     this.invoked.clear()
     this.outcomes.clear()
     try {

@@ -68,19 +68,19 @@ export class MenuModals {
         this.notifySelection(record.selected)
     }
     try {
-      record.token = this.loop.open({
+      const token = this.loop.open({
         kind: 'menu',
         ownerId: item.id,
         windowId: handle.popup.windowId,
         cleanup,
-      })
-      if (record.aborted || this.records.get(identity) !== record || !this.loop.info(record.token))
+      }, registered => { record.token = registered })
+      if (record.aborted || this.records.get(identity) !== record || !this.loop.info(token))
         throw new Error('Popup opening has ended')
-      return this.loop.invoke(record.token)
+      return this.loop.invoke(token)
     } catch (error) {
       try {
         if (record.token === undefined) cleanup()
-        else this.abort(identity)
+        else if (this.records.get(identity) === record) this.abort(identity)
       } catch (cleanupError) {
         throw new AggregateError([error, cleanupError], 'Popup opening and cleanup failed')
       }
@@ -106,10 +106,7 @@ export class MenuModals {
     if (!record) return false
     record.aborted = true
     this.tree.dismiss(record.handle.popup.windowId, record.handle.popup.requestId, 'unavailable')
-    if (record.token !== undefined) {
-      this.loop.cancel(record.token, 'popup-opening-aborted')
-      if (this.loop.activeToken === record.token) this.loop.release(record.token)
-    }
+    if (record.token !== undefined) this.loop.abortOpening(record.token, 'popup-opening-aborted')
     this.loop.notify()
     return true
   }

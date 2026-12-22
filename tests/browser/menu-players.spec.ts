@@ -7,8 +7,10 @@ test.beforeAll(async () => { bundle = await buildSystemColorsEmbedding() })
 
 interface EmbeddedMenu {
   open(): void
+  ask(): void
   active(): boolean
   replies: string[]
+  names: string[]
   choices: string[]
   saved(): Promise<string>
   errors: string[]
@@ -45,10 +47,11 @@ for (const backend of ['asyncify', 'jspi'] as const)
       focused = page.locator('#edition-0 .game-text-input')
     try {
       await page.evaluate(async ({ entry, backend, story }) => {
-        const { createPlayer, createGameWindows, createGameMenus } = await import(entry) as {
+        const { createPlayer, createGameWindows, createGameMenus, createGameDialogs } = await import(entry) as {
           createPlayer: typeof import('../../src/player/create-player.ts').createPlayer
           createGameWindows: typeof import('../../src/app/game-windows.ts').createGameWindows
           createGameMenus: typeof import('../../src/app/game-menus.ts').createGameMenus
+          createGameDialogs: typeof import('../../src/app/game-dialogs.ts').createGameDialogs
         }
         window.chapterPlayers = []
         for (const [index, edition] of ['Harbor', 'Summit'].entries()) {
@@ -58,10 +61,15 @@ for (const backend of ['asyncify', 'jspi'] as const)
           stage.style.cssText = 'position:relative;width:440px;height:245px;min-height:0'
           stage.append(canvas)
           document.body.append(stage)
-          const errors: string[] = [], replies: string[] = [], choices: string[] = []
+          const errors: string[] = [], replies: string[] = [], choices: string[] = [], names: string[] = []
           const fail = (error: unknown) => { errors.push(String(error)) }
           let menu: ReturnType<typeof createGameMenus> | undefined, snapshot: MenuSnapshot = {}, id = 0
+          const dialogs = createGameDialogs({
+            choose: (request, value) => player.session.selectSystemDialog(request, value),
+            stop: async () => { await player.stop() },
+          })
           const player: ReturnType<typeof createPlayer> = createPlayer(canvas, event => {
+            if (event.type === 'system-dialog') dialogs.update(event.request, event.pendingIds)
             if (event.type !== 'window-menus') return
             snapshot = event.windows[0]?.menus ?? {}
             menu?.update(snapshot)
@@ -86,9 +94,13 @@ for (const backend of ['asyncify', 'jspi'] as const)
           })
           window.chapterPlayers.push({
             open() { void player.session.evaluate('selectChapter()').then(value => replies.push(value), fail) },
-            active: () => player.isWindowActive(id), replies, choices, errors,
+            ask() {
+              void player.session.evaluate('typeof System.inputString("Name",edition,"Rin")')
+                .then(value => names.push(value), fail)
+            },
+            active: () => player.isWindowActive(id), replies, choices, names, errors,
             saved: () => player.session.evaluate('savedChapter()'),
-            async stop() { await player.stop(); stage.remove() },
+            async stop() { dialogs.dispose(); await player.stop(); stage.remove() },
           })
           const source = 'var edition="' + edition + '";\n' + story
           const loaded = await player.load([
@@ -107,6 +119,15 @@ for (const backend of ['asyncify', 'jspi'] as const)
       const selected = panel('Harbor').getByRole('button', { name: /Resume/ })
       await expect(selected).toBeFocused()
       expect(await page.evaluate(() => window.chapterPlayers[0]!.active())).toBe(true)
+      await page.evaluate(() => window.chapterPlayers[1]!.ask())
+      const name = page.getByRole('dialog', { name: 'Name', exact: true })
+      await expect(name.getByRole('textbox')).toBeFocused()
+      await expect(name).toContainText('Summit')
+      await page.keyboard.press('Escape')
+      await expect.poll(() => page.evaluate(() => window.chapterPlayers.map(book => book.names))).toEqual([[], ['void']])
+      await expect(name).toHaveCount(0)
+      await expect(selected).toBeFocused()
+      expect(await replies()).toEqual([[], []])
       await open(1)
       await expect(panel('Summit').getByRole('button', { name: 'Prologue' })).toBeFocused()
       const owners = await overlay.evaluateAll(nodes => nodes.map(node => [
@@ -158,11 +179,31 @@ for (const backend of ['asyncify', 'jspi'] as const)
       await expect.poll(replies).toEqual([['1', '0'], ['1', '0', '0']])
       await expect(overlay).toHaveCount(0)
       await expect(page.locator('#host-notes')).toBeFocused()
+      // Enter selects a single story even if the key remains down while
+      // focus returns to another player's previously selected chapter.
+      await page.locator('#edition-0 canvas').focus()
+      await open(0)
+      await expect(panel('Harbor').getByRole('button', { name: 'Prologue' })).toBeFocused()
+      await page.keyboard.press('ArrowDown')
+      await expect(selected).toBeFocused()
+      await open(1)
+      await expect(panel('Summit').getByRole('button', { name: 'Prologue' })).toBeFocused()
+      await page.keyboard.down('Enter')
+      try {
+        await expect.poll(replies).toEqual([['1', '0'], ['1', '0', '0', '1']])
+        await expect(selected).toBeFocused()
+        await page.keyboard.down('Enter')
+      } finally { await page.keyboard.up('Enter') }
+      await expect(selected).toBeFocused()
+      await page.keyboard.press('Escape')
+      await expect.poll(replies).toEqual([['1', '0', '0'], ['1', '0', '0', '1']])
+      expect(await page.evaluate(() => Promise.all(window.chapterPlayers.map(book => book.saved()))))
+        .toEqual(['Harbor:1', 'Summit:2'])
       expect(setup.workers).toHaveLength(2)
     } finally {
       const result = await page.evaluate(async () => Promise.all((window.chapterPlayers ?? []).map(async book => {
         await book.stop()
-        return { replies: book.replies, choices: book.choices, errors: book.errors }
+        return { replies: book.replies, choices: book.choices, names: book.names, errors: book.errors }
       })))
       await info.attach('independent-chapter-menus', { contentType: 'application/json', body: JSON.stringify(result) })
       expect(result.flatMap(item => item.errors)).toEqual([])

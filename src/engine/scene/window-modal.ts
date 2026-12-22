@@ -119,7 +119,7 @@ export class WindowModals {
     // Reserve before publishing the new scope; host observers may reenter.
     this.tokens.set(windowId, record)
     try {
-      record.token = this.loop.open({
+      const token = this.loop.open({
         kind: 'window',
         ownerId: windowId,
         windowId,
@@ -136,11 +136,11 @@ export class WindowModals {
           }
           record.complete()
         },
-      })
+      }, registered => { record.token = registered })
       this.checkOpening(windowId, record)
       this.actions.enter(window)
       this.checkOpening(windowId, record)
-      return this.loop.invoke(record.token)
+      return this.loop.invoke(token)
     } catch (error) {
       try {
         if (this.tokens.get(windowId) === record) this.abort(windowId, requestIdentity)
@@ -175,12 +175,7 @@ export class WindowModals {
     const record = this.tokens.get(windowId)
     if (!record || record.requestIdentity !== requestIdentity) return false
     record.aborted = true
-    if (record.token !== undefined) {
-      this.loop.cancel(record.token, 'modal-opening-aborted')
-      // A matching TJS frame normally is topmost. If a descendant is still
-      // unwinding, preserve its LIFO cleanup rather than removing its parent.
-      if (this.loop.activeToken === record.token) this.loop.release(record.token)
-    }
+    if (record.token !== undefined) this.loop.abortOpening(record.token, 'modal-opening-aborted')
     this.loop.notify()
     return true
   }

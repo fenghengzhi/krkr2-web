@@ -162,6 +162,39 @@ function watch(completion: Promise<void>): () => 'pending' | 'fulfilled' | 'reje
   return () => state
 }
 
+test('a failed Window entry under a live child restores the main Window only after that child returns', async (t) => {
+  const f = await fixture(), failure = new Error('failed to publish chapter list')
+  t.after(() => f.stop())
+  let child = 0
+  f.hooks.enter = window => {
+    if (window !== f.parent) return
+    child = f.show(f.child, 'confirm')
+    throw failure
+  }
+  assert.throws(() => f.show(f.parent, 'chapters'), error => error === failure)
+  assert.equal(f.windows.active, f.child)
+  assert.equal(f.loop.activeToken, child)
+  assert.equal(f.modals.blocked(f.main.id), true)
+  assert.equal(f.modals.count, 2)
+  assert.deepEqual(f.left, [])
+  assert.deepEqual(await f.host('Modal.wait', child), { kind: 'value', value: 0n })
+  await f.host('Modal.end', child)
+  assert.deepEqual(f.left, [
+    { windowId: f.child.id, previous: f.parent.id }, { windowId: f.parent.id, previous: f.main.id },
+  ])
+  assert.equal(f.windows.active, f.main)
+  assert.equal(f.modals.blocked(f.main.id), false)
+  assert.equal(f.parent.state.visible, false)
+  assert.equal(f.child.state.visible, false)
+  assert.equal(f.loop.depth, 0)
+  assert.equal(f.modals.count, 0)
+  delete f.hooks.enter
+  const next = f.show(f.parent, 'reopen')
+  assert.equal(f.modals.abort(f.parent.id, 'chapters'), false)
+  await complete(f, f.parent, next)
+  assert.equal(f.windows.active, f.main)
+})
+
 test('showModal blocks siblings until its accepted frame unwinds, then hides and permits a new request', async () => {
   const f = await fixture()
   const baseline = f.leases.size,

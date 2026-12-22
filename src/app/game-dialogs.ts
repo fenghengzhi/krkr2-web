@@ -281,19 +281,31 @@ export function createGameDialogs(actions: DialogActions) {
       event.stopPropagation()
       view.composingKey = false
     })
+    const dismiss = () => {
+      // The overwrite question belongs to the selector. Dismissing it
+      // must not complete the suspended game's file selection.
+      if (!view.selector?.cancelOverwrite()) void choose(view, null)
+    }
     dialog.addEventListener('keydown', (event) => {
       // Game keyboard handlers must not also interpret keys owned by the dialog.
       event.stopPropagation()
       view.composingKey = event.isComposing || event.keyCode === 229
-      if (view.composing || view.composingKey) return
+      if (view.composing || view.composingKey || event.defaultPrevented) return
+      // Enter can move focus from the filename directly onto Replace.
+      // Neither that button nor a restored parent owns the held key.
+      // Keep ordinary editing, navigation and IME repetition intact.
+      if (event.repeat && (event.key === 'Enter' || event.key === 'Escape')) {
+        event.preventDefault()
+        return
+      }
       if (event.key === 'Escape') {
         event.preventDefault()
-        void choose(view, null)
+        dismiss()
       }
     })
     dialog.addEventListener('cancel', (event) => {
       event.preventDefault()
-      void choose(view, null)
+      dismiss()
     })
     return view
   }

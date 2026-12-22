@@ -1,5 +1,7 @@
 # 当前实现范围
 
+第 395 批调整打开失败时的弹窗清理顺序，按住回车或 Escape 不会连续回答系统对话框。覆盖提示可单独撤销。待托管验证。[395 输入和退出顺序](../decisions/395-modal-cleanup-and-save-confirmation.md)
+
 第 394 批调整有音频前导的影片在暂停时取得首帧和回到零秒的方式，防止旧画面触发最后一帧的剧情事件。待托管验证。[394 行为与边界](../decisions/394-movie-openings-and-final-cues.md)
 
 第 393 批调整 KAG 条件标签的清理时机，区分可跳转的重复页名和只用于记录返回位置的无名标记。待托管验证。[393 行为与边界](../decisions/393-kag-branch-fields-and-chapter-returns.md)

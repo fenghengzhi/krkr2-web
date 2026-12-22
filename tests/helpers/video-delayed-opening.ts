@@ -3,10 +3,12 @@ import type { Page } from '@playwright/test'
 export type OpeningMode = 'return' | 'short-range' | 'stop' | 'regressed' | 'stalled' | 'replay'
 export interface DelayedOpening {
   playing?: number
-  released?: { at: number; position: number; reported: number; muted: boolean; private: boolean; time: number; count: number }
+  released?: { id: number; at: number; position: number; reported: number; muted: boolean; private: boolean; time: number; count: number }
   ends: number
   retiredOpenings: number
-  frames: { time: number; count: number; at: number; clock: number; delayed: boolean }[]
+  registrations: { id: number; at: number; ends: number; ended: boolean; paused: boolean; muted: boolean; private: boolean;
+    outstanding: number; retired?: { at: number; ends: number; held: boolean } }[]
+  frames: { id: number; pending: boolean; time: number; count: number; at: number; clock: number; delayed: boolean }[]
   seeks: { from: number; reported: number; to: number; paused: boolean; pending: number; private: boolean }[]
   samples: { at: number; position: number; picture: number }[]
   captured?: { at: number; position: number; source: 'loadeddata' | 'canplay' | 'callback' | 'playing' }
@@ -29,7 +31,7 @@ export async function installDelayedOpening(page: Page, mode: OpeningMode, targe
       cancel = HTMLVideoElement.prototype.cancelVideoFrameCallback,
       clock = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, 'currentTime')!,
       pending = new Set<number>(), held = new Map<number, () => void>(), retired: (() => void)[] = []
-    const trace: DelayedOpening = { frames: [], seeks: [], samples: [], progress: [], original: [], later: [],
+    const trace: DelayedOpening = { registrations: [], frames: [], seeks: [], samples: [], progress: [], original: [], later: [],
       held: 0, cancelled: 0, pending: 0, ends: 0, retiredOpenings: 0 }
     const owner = window as unknown as DelayedOpeningWindow
     owner.openingTrace = () => ({ ...trace, held: held.size, pending: pending.size })
@@ -117,7 +119,7 @@ export async function installDelayedOpening(page: Page, mode: OpeningMode, targe
             return
           }
           trace.later = pixels
-          trace.released = { position, at: performance.now(), reported: video.currentTime, muted: video.muted,
+          trace.released = { id: first.id, position, at: performance.now(), reported: video.currentTime, muted: video.muted,
             time: first.time, count: first.count,
             private: !!video.closest('.video-presentation-surface') }
           if (mode === 'short-range') Object.defineProperty(video, 'seekable', { configurable: true,
@@ -141,7 +143,7 @@ export async function installDelayedOpening(page: Page, mode: OpeningMode, targe
           (trace.seeks.at(-1)?.to ?? Infinity) < 1
         const delayReturn = (mode === 'stop' && metadata.mediaTime < 1 || waitingForVisit) &&
           trace.seeks.some(seek => seek.to === 0)
-        trace.frames.push({ time: metadata.mediaTime, count: metadata.presentedFrames, at: performance.now(),
+        trace.frames.push({ id, pending: pending.has(id), time: metadata.mediaTime, count: metadata.presentedFrames, at: performance.now(),
           clock: clock.get!.call(video), delayed: initial || delayReturn })
         // WebKit can jump from zero past the complete timer sampling window.
         // Preserve the real opening pixels while holding that first callback.
@@ -152,12 +154,17 @@ export async function installDelayedOpening(page: Page, mode: OpeningMode, targe
         else if (delayReturn) held.set(id, forward)
         else forward()
       })
+      if (initial) trace.registrations.push({ id, at: performance.now(), ends: trace.ends,
+        ended: video.ended, paused: video.paused, muted: video.muted, outstanding: pending.size,
+        private: !!video.closest('.video-presentation-surface') })
       pending.add(id)
       return id
     }
     HTMLVideoElement.prototype.cancelVideoFrameCallback = function (id) {
       if (this === decoder) {
-        pending.delete(id)
+        const registration = trace.registrations.find(entry => entry.id === id)
+        if (pending.delete(id) && registration)
+          registration.retired = { at: performance.now(), ends: trace.ends, held: first?.id === id }
         if (first?.id === id) { first = undefined; trace.retiredOpenings++ }
         const late = held.get(id)
         if (late) { held.delete(id); retired.push(late); trace.cancelled++ }

@@ -205,8 +205,33 @@ for (const backend of ['asyncify', 'jspi']) {
       expect(observed.released).toMatchObject({ reported: 0, private: true, muted: true, time: 0 })
       if (mode === 'replay') {
         expect(observed.ends).toBe(1)
-        expect(observed.retiredOpenings).toBe(1)
-        expect(observed.released!.count).toBeGreaterThan(observed.frames[0]!.count)
+        expect(observed.registrations).toHaveLength(2)
+        const [first, replay] = observed.registrations
+        expect(first).toMatchObject({ ends: 0, outstanding: 0, retired: { ends: 1 } })
+        expect(replay).toMatchObject({ ends: 1, ended: true, paused: true, muted: true, private: true, outstanding: 0 })
+        expect(replay!.id).not.toBe(first!.id)
+        expect(replay!.at).toBeGreaterThanOrEqual(first!.retired!.at)
+        expect(replay!.retired).toBeUndefined()
+        expect(observed.released!.id).toBe(replay!.id)
+        const original = observed.frames.filter(frame => frame.id === first!.id && frame.pending)
+        const submitted = observed.frames.filter(frame => frame.id === replay!.id && frame.pending)
+        expect(submitted).toHaveLength(1)
+        expect(submitted[0]).toMatchObject({ time: 0, delayed: true, count: observed.released!.count })
+        expect(submitted[0]!.at).toBeGreaterThanOrEqual(replay!.at)
+        expect(submitted[0]!.at).toBeLessThanOrEqual(observed.released!.at)
+        if (first!.retired!.held) {
+          expect(observed.retiredOpenings).toBe(1)
+          expect(original).toHaveLength(1)
+          expect(original[0]).toMatchObject({ time: 0, delayed: true })
+          expect(observed.released!.count).toBeGreaterThan(original[0]!.count)
+        } else {
+          // WebKit can exhaust the first play without servicing its
+          // registration. Do not count that cancellation as a held frame.
+          expect(observed.retiredOpenings).toBe(0)
+          expect(original).toEqual([])
+          expect(observed.released!.count).toBeGreaterThan(1)
+          expect(observed.progress.filter(row => row.event === 'playing')).toHaveLength(2)
+        }
       }
       expect(observed.released!.position).toBeGreaterThanOrEqual(1.1)
       expect(observed.captured!.at).toBeLessThan(observed.released!.at)

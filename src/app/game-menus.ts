@@ -376,7 +376,9 @@ export function createGameMenus(
     if (disposed || modal) return
     if (event.defaultPrevented || event.isComposing || event.keyCode === 229) return
     if (event.target instanceof Element) {
-      if (event.target.closest('.game-clipboard, .game-help')) return
+      // A native dialog can cover a menu belonging to a different player.
+      // This capture listener runs before that dialog sees its own Escape.
+      if (event.target.closest('.game-clipboard, .game-help, .game-system-dialog')) return
       // Window listeners run in registration order, not in focus order.
       // A matching shortcut in a different Window must not win a popup key.
       const targetPopup = event.target.closest('.game-menu-overlay')
@@ -396,6 +398,12 @@ export function createGameMenus(
       gameTarget = event.target === canvas() || (event.target instanceof HTMLTextAreaElement &&
         event.target.classList.contains('game-text-input') && event.target.parentElement === canvas()?.parentElement)
     if (current.popup && !overlay) return
+    if (event.repeat && (popupTarget || barTarget) && (event.key === 'Enter' || event.key === ' ')) {
+      // Choosing a row may restore an underlying popup on another player.
+      // A held activation key must not also choose its highlighted chapter.
+      event.preventDefault()
+      return
+    }
     if (event.key === 'Escape' && (current.popup || barTarget || barExpanded())) {
       // A script can show a popup on a window which did not own keyboard
       // activation. Its blocking request must still accept cancellation.

@@ -369,6 +369,60 @@ test('Stop drops pending, selected and returning menu frames without enqueueing 
   }
 })
 
+test('nested popup publication failure unwinds both stacks in the same order', async (t) => {
+  const f = await fixture(), failure = new Error('could not publish the outer menu')
+  t.after(() => f.stop())
+  let child = 0
+  f.hooks.changed = () => {
+    delete f.hooks.changed
+    child = f.show('child', 1)
+    throw failure
+  }
+  assert.throws(() => f.show('parent'), error => error === failure)
+  assert.equal(f.loop.activeToken, child)
+  assert.equal(f.loop.depth, 2)
+  assert.equal(f.modals.count, 2)
+  await f.result(child, 0n)
+  await f.host('Modal.end', child)
+  assert.equal(f.loop.depth, 0)
+  assert.equal(f.modals.count, 0)
+  assert.equal(f.tree.hasPopup, false)
+  assert.deepEqual(f.notifications, [])
+  const next = f.show('again')
+  await f.choose()
+  await f.result(next, 1n)
+  await f.host('Modal.end', next)
+  assert.deepEqual(f.notifications, [f.leaf])
+})
+
+test('a popup interrupted before entering the pump cannot block a later popup or publish a stale selection', async (t) => {
+  const f = await fixture()
+  t.after(() => f.stop())
+  let child = 0, old = 0
+  f.hooks.changed = () => {
+    delete f.hooks.changed
+    old = f.popup().requestId
+    child = f.loop.open({ kind: 'window', ownerId: 22 })
+    f.loop.invoke(child)
+  }
+  assert.throws(() => f.show('interrupted'), /current scope exactly once/)
+  assert.equal(f.loop.activeToken, child)
+  assert.equal(f.modals.count, 1)
+  await f.result(child, undefined)
+  await f.host('Modal.end', child)
+  assert.equal(f.modals.count, 0)
+  assert.equal(f.tree.hasPopup, false)
+  assert.equal(f.loop.depth, 0)
+  assert.deepEqual(f.notifications, [])
+  const replacement = f.show('second')
+  assert.notEqual(f.popup().requestId, old)
+  assert.equal(f.modals.abort('interrupted'), false)
+  await f.choose()
+  await f.result(replacement, 1n)
+  await f.host('Modal.end', replacement)
+  assert.deepEqual(f.notifications, [f.leaf])
+})
+
 test('aborting a selected ancestor cancels its child but retains LIFO cleanup until both callers unwind', async (t) => {
   const f = await fixture()
   t.after(() => f.stop())

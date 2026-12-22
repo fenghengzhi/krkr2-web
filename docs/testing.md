@@ -2,6 +2,8 @@
 
 本项目的测试和可执行验证探测统一在 GitHub 托管 runner 上运行。本地只进行开发与代码检查，不运行 Node 测试、Playwright、专项探测或 `npm run check`，也不使用本机 self-hosted runner。
 
+第 395 批补齐模态回调的弹窗种类，增加嵌套中断、覆盖确认和双播放器按键用例。区分影片重播时取消旧请求与撤销已扣住的画面。待托管验证。[395 用例与托管结果](decisions/395-modal-cleanup-and-save-confirmation.md)
+
 第 394 批增加影片回零时落点错误、关闭播放器和延迟读图的检查，保存紧凑样本表影片的画面与片尾回调记录。待托管验证。[394 用例与已收结果](decisions/394-movie-openings-and-final-cues.md)
 
 第 393 批增加原版与 Web 的条件选章、书签交换、长章节返回和游戏重启检查。Node 集成第 2 组分为两个独立作业，五份报告共同核对完整清单。待托管验证。[393 用例与已收结果](decisions/393-kag-branch-fields-and-chapter-returns.md)

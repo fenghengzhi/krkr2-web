@@ -273,11 +273,17 @@ for (const backend of ['asyncify', 'jspi']) {
         await expect(page.getByText(/^system-dialog-proof:unicode-return:/)).toHaveCount(0)
         await input.dispatchEvent('compositionend', { data: '' })
         await expect(input).toHaveValue(value)
-        await page.keyboard.press('Enter')
+        const empty = page.getByRole('dialog', { name: 'Empty input', exact: true })
+        await page.keyboard.down('Enter')
+        try {
+          await expect(empty.getByRole('textbox')).toBeFocused()
+          await page.keyboard.down('Enter')
+          await expect(empty.getByRole('textbox')).toHaveValue('remove me')
+          await expect(empty).toHaveAttribute('aria-busy', 'false')
+        } finally { await page.keyboard.up('Enter') }
         await expect(
           page.getByText(`system-dialog-proof:unicode-return:String:${value}`, { exact: true }),
         ).toBeVisible()
-        const empty = page.getByRole('dialog', { name: 'Empty input', exact: true })
         await empty.getByRole('textbox').fill('')
         await empty.getByRole('button', { name: '确定', exact: true }).click()
         await expect(

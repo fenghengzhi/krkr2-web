@@ -123,6 +123,35 @@ test('fullscreen, missing host support and nested moves fail explicitly without 
   } finally { f.close(); unsupported.close() }
 })
 
+test('a move interrupted before pump entry rolls back after its child and can be requested again', async () => {
+  const f = await fixture(), error = new Error('move presentation failed')
+  let child = 0
+  try {
+    f.hooks.changed = request => {
+      if (!request) return
+      delete f.hooks.changed
+      assert.equal(f.moves.receive({ ...request, type: 'update', sequence: 1, left: 56, top: -9 }), true)
+      child = f.loop.open({ kind: 'system-dialog', ownerId: 1 })
+      f.loop.invoke(child)
+      throw error
+    }
+    assert.throws(() => f.moves.begin(1, 'interrupted'), failure => failure === error)
+    const previous = f.request()
+    assert.equal(f.loop.activeToken, child)
+    assert.equal(f.requests.at(-1), null)
+    assert.deepEqual(await f.host('Modal.wait', child), { kind: 'value', value: 0n })
+    await f.host('Modal.end', child)
+    assert.equal(f.loop.depth, 0)
+    assert.deepEqual([f.window.state.left, f.window.state.top], [20, 30])
+    const next = token(f.moves.begin(1, 'again'))
+    assert.equal(f.moves.receive({ ...previous, type: 'commit', sequence: 2, left: 41, top: 51 }), false)
+    assert.equal(f.moves.receive({ ...f.request(), type: 'commit', sequence: 1, left: 60, top: 80 }), true)
+    await f.host('Modal.wait', next)
+    await f.host('Modal.end', next)
+    assert.deepEqual([f.window.state.left, f.window.state.top], [60, 80])
+  } finally { f.close() }
+})
+
 test('a child modal retires host dragging without cancelling its own TJS scope', async () => {
   const f = await fixture()
   try {

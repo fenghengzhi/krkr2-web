@@ -50,9 +50,9 @@ function fixture(hooks: Partial<ModalLoopDependencies> = {}) {
       dispatches++
       return hooks.dispatch?.() ?? continuation
     },
-    changed(phase) {
+    changed(phase, kind) {
       changes++
-      hooks.changed?.(phase)
+      hooks.changed?.(phase, kind)
     },
   })
   return {
@@ -486,6 +486,97 @@ test('a failed modal-open notification rolls back blocking and preserves opening
   f.loop.dispose()
   assert.equal(cleaned, 1)
   assert.equal(f.leases.size, 0)
+})
+
+test('the modal roster reports the original owner kind and input blocking across every nested release', async () => {
+  const actions: string[] = []
+  const f = fixture({ changed(phase, kind) {
+    actions.push([phase, kind, f.loop.blockedWindow(7), f.loop.blockedWindow(8)].join('/'))
+  } })
+  await f.bind()
+  try {
+    const parent = f.loop.open({ kind: 'window', ownerId: 7 })
+    f.loop.invoke(parent)
+    const menu = f.loop.open({ kind: 'menu', ownerId: 7, windowId: 7 })
+    f.loop.invoke(menu)
+    const move = f.loop.open({ kind: 'window-move', ownerId: 7, windowId: 7 })
+    f.loop.invoke(move)
+    const dialog = f.loop.open({ kind: 'system-dialog', ownerId: 7 })
+    f.loop.invoke(dialog)
+    const pad = f.loop.openHost({ kind: 'pad-save', ownerId: 7 })
+    assert.equal(f.loop.finish(dialog), true)
+    assert.equal(f.loop.finishHost(pad), false)
+    assert.equal(f.loop.activeToken, dialog)
+    for (const token of [dialog, move, menu, parent]) await f.host('Modal.end', token)
+    assert.deepEqual(actions, [
+      'open/window/false/true', 'open/menu/false/true', 'open/window-move/false/true',
+      'open/system-dialog/true/true', 'open/pad-save/true/true',
+      'release/pad-save/true/true', 'release/system-dialog/false/true',
+      'release/window-move/false/true', 'release/menu/false/true', 'release/window/false/false',
+    ])
+    assert.equal(f.loop.hasTjsContinuation, false)
+  } finally { f.loop.dispose() }
+})
+
+test('a failed native publication can unwind a host child even when both cleanups throw', async () => {
+  const opening = new Error('could not publish'), host = new Error('pad failed'), parent = new Error('window failed')
+  const actions: string[] = []
+  const f = fixture({
+    changed(phase, kind) {
+      actions.push(phase + '/' + kind)
+      if (phase !== 'open' || kind !== 'window') return
+      f.loop.openHost({ kind: 'pad-save', ownerId: 4, cleanup() { throw host } })
+      throw opening
+    },
+  })
+  await f.bind()
+  try {
+    assert.throws(() => f.loop.open({ kind: 'window', ownerId: 4, cleanup() { throw parent } }), error => {
+      assertErrors(error, [opening, host, parent])
+      return true
+    })
+    assert.deepEqual(actions, ['open/window', 'open/pad-save', 'release/pad-save', 'release/window'])
+    assert.equal(f.loop.depth, 0)
+    assert.equal(f.loop.pendingWaits, 0)
+    assert.equal(f.loop.blockedWindow(1), false)
+  } finally { f.loop.dispose() }
+})
+
+test('publication failure retires only the unentered scope after its TJS child returns', async () => {
+  const failure = new Error('failed menu publication'), cleanup: string[] = []
+  let child = 0, failed = 0
+  const f = fixture({
+    changed(phase, kind) {
+      if (phase !== 'open' || kind !== 'menu') return
+      failed = f.loop.activeToken!
+      child = f.loop.open({ kind: 'system-dialog', ownerId: 4, cleanup: () => cleanup.push('dialog') })
+      f.loop.invoke(child)
+      throw failure
+    },
+  })
+  await f.bind()
+  try {
+    const outer = f.loop.open({ kind: 'window', ownerId: 4 })
+    f.loop.invoke(outer)
+    assert.throws(() => f.loop.open({ kind: 'menu', ownerId: 4, cleanup: () => cleanup.push('menu') }),
+      error => error === failure)
+    assert.equal(f.loop.activeToken, child)
+    assert.equal(f.loop.isPending(child), false)
+    assert.equal(f.loop.isPending(failed), false)
+    assert.equal(f.loop.finishHost(failed), false)
+    assert.deepEqual(cleanup, [])
+    assert.deepEqual(await f.host('Modal.wait', child), { kind: 'value', value: 0n })
+    await f.host('Modal.end', child)
+    assert.deepEqual(cleanup, ['dialog', 'menu'])
+    assert.equal(f.loop.activeToken, outer)
+    assert.equal(f.loop.isPending(outer), true)
+    assert.equal(f.loop.info(failed), undefined)
+    assert.equal(f.loop.hasTjsContinuation, true)
+    f.work.available = true
+    assert.equal(await f.host('Modal.dispatch', outer), f.continuation)
+    await f.host('Modal.end', outer)
+    assert.equal(f.loop.depth, 0)
+  } finally { f.loop.dispose() }
 })
 
 test('invalid and stale tokens cannot operate on a replacement modal scope', async () => {

@@ -166,6 +166,7 @@ export async function buildSystemColorsEmbedding() {
               `export { createPlayer } from ${JSON.stringify(resolve('src/player/create-player.ts'))};`,
               `export { createGameWindows } from ${JSON.stringify(resolve('src/app/game-windows.ts'))};`,
               `export { createGameMenus } from ${JSON.stringify(resolve('src/app/game-menus.ts'))};`,
+              `export { createGameDialogs } from ${JSON.stringify(resolve('src/app/game-dialogs.ts'))};`,
               `export { sampleCssColorPalette } from ${JSON.stringify(resolve('src/player/system-colors.ts'))};`,
             ].join('\n')
           },

@@ -57,16 +57,20 @@ export class WindowMoves {
       if (errors.length === 1) throw errors[0]
       if (errors.length) throw new AggregateError(errors, 'Window move cleanup failed')
     }
+    // The host only starts dragging after the initial roster returns.
+    // A registered move still owns cleanup if that roster throws.
+    let registered = false
     try {
-      record.token = this.loop.open({ kind: 'window-move', ownerId: windowId, windowId, cleanup })
+      record.token = this.loop.open({ kind: 'window-move', ownerId: windowId, windowId, cleanup },
+        () => { registered = true })
       if (this.current !== record || !this.live(record) || !this.loop.info(record.token))
         throw new Error('Window move opening has ended')
       this.present()
       return this.loop.invoke(record.token)
     } catch (error) {
       try {
-        if (record.token === undefined) cleanup()
-        else this.abort(windowId, identity)
+        if (!registered) cleanup()
+        else if (record.token !== undefined && this.current === record) this.abort(windowId, identity)
       } catch (cleanupError) {
         throw new AggregateError([error, cleanupError], 'Window move opening and cleanup failed')
       }
@@ -148,10 +152,7 @@ export class WindowMoves {
     const errors: unknown[] = []
     try { this.publish(null) } catch (error) { errors.push(error) }
     try {
-      if (record.token !== undefined) {
-        this.loop.cancel(record.token, 'window-move-aborted')
-        if (this.loop.activeToken === record.token) this.loop.release(record.token)
-      }
+      if (record.token !== undefined) this.loop.abortOpening(record.token, 'window-move-aborted')
     } catch (error) { errors.push(error) }
     this.loop.notify()
     if (errors.length === 1) throw errors[0]

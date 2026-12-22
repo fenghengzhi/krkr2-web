@@ -355,11 +355,13 @@ export function createStorageSelectorView(
     submitted = pendingOverwrite
     actions.choose(JSON.stringify(pendingOverwrite))
   })
-  back.addEventListener('click', () => {
-    if (!actions.available()) return
+  const cancelOverwrite = (): boolean => {
+    if (!pendingOverwrite || !actions.available()) return false
     clearOverwrite()
     input.focus({ preventScroll: true })
-  })
+    return true
+  }
+  back.addEventListener('click', cancelOverwrite)
   const selection = (): string | undefined => {
     if (disposed || browsing || refresh || !enabled || !actions.available()) return undefined
     try {
@@ -435,6 +437,7 @@ export function createStorageSelectorView(
       confirmOverwrite(submitted)
       return true
     },
+    cancelOverwrite,
     selection,
   }
 }
