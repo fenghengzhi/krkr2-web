@@ -170,7 +170,7 @@ export interface ClockPresentationTarget {
     address(position: number): number | undefined
     /** Initial preroll only. The original seek is still outstanding,
      * even if the decoder has fallen back to a previous clock. */
-    canReissue?(position: number, repeated: boolean): boolean
+    canReissue?(position: number, repeated: boolean, submittedClock?: number): boolean
     watchSettlement?(check: () => void): () => void
     previous?: {
       timeline: VideoTimeline
@@ -290,7 +290,7 @@ function stoppedPrerollSample(video: HTMLVideoElement, timeline: VideoTimeline, 
   const start = timeline.times[sample]!, next = timeline.times[sample + 1] ?? timeline.duration
   if (!(clock > start + .001 && clock < next - .001 && next <= timeline.duration &&
       videoPresentedFrameAt(timeline, start) === sample)) return
-  return { clock, start, next }
+  return { clock, start, next, sample }
 }
 
 export function privateSampleTarget(video: HTMLVideoElement, timeline: VideoTimeline, frame: number,
@@ -320,7 +320,7 @@ export function privateSampleTarget(video: HTMLVideoElement, timeline: VideoTime
         for (const event of events) video.addEventListener(event, check)
         return () => { for (const event of events) video.removeEventListener(event, check) }
       } : undefined,
-      canReissue: frame > 0 && canVisit && originalEnd !== undefined ? (position, repeated) => {
+      canReissue: frame > 0 && canVisit && originalEnd !== undefined ? (position, repeated, submittedClock) => {
         if (!canVisit() || !video.isConnected || video.ownerDocument.visibilityState !== 'visible' ||
             !video.paused || video.ended || video.error || video.readyState < 2 || !Number.isFinite(video.duration) ||
             !(position < video.duration * 1000 && position <= originalEnd)) return false
@@ -337,13 +337,19 @@ export function privateSampleTarget(video: HTMLVideoElement, timeline: VideoTime
           const reverted = stopped && clock >= stopped.clock - .001 &&
             clock > stopped.start + .001 && clock < stopped.next - .001 &&
             clock <= originalEnd && clock <= end && clock < video.duration * 1000
+          // A paused decoder can settle one picture past the observed
+          // stop while submitting the exact requested PTS. Only that fresh
+          // submission at the same wrong clock permits a final write.
+          const adjacent = repeated && !warmup && stopped && submittedClock !== undefined &&
+            matchesVideoClock(seconds, submittedClock) && clock > stopped.next &&
+            stoppedPrerollSample(video, timeline, frame, Math.min(originalEnd, end), clock)?.sample === stopped.sample + 1
           // Both sampled clocks can be zero. After a stuck seek and a
           // repeated write, the first real settlement may expose the later
           // clock. Elapsed playback only bounds one last write. Neither
           // that estimate nor this wrong landing can satisfy the waiter.
           const late = repeated && warmup?.beforePause === 0 && clock <= warmup.elapsed &&
             warmup.elapsed < timeline.duration && stoppedPrerollSample(video, timeline, frame, Math.min(originalEnd, end), clock)
-          if (!initial && !reverted && !late) return false
+          if (!initial && !reverted && !adjacent && !late) return false
         }
         const address = privateSamplePosition(video, timeline, frame)
         return address !== undefined &&
@@ -564,6 +570,7 @@ export function waitForClockPresentation(
     let rejectedPicture: number | undefined
     let settled = false, sought = false, presented = false, callback: number | undefined
     let registration = 0, reissued = false, cancelPending = () => {}
+    let submittedClock: number | undefined
     let lateSettlement: (() => void) | undefined
     let cancelTimeout = () => {}, cancelRecovery = () => {}, cancelVisit = () => {}, cancelRefresh = () => {}
     let replay: AbortController | undefined
@@ -633,6 +640,9 @@ export function waitForClockPresentation(
               request()
               return
             }
+            if (reissued && !sought && target?.privateRetry?.canReissue && target.exact(mediaTime) &&
+                video.paused && !video.seeking && video.readyState >= 2)
+              submittedClock = video.currentTime * 1000
             observe(metadata)
             presented = true
             complete()
@@ -857,14 +867,15 @@ export function waitForClockPresentation(
                 }
                 return
               }
-              if ((stalled && afterSettlement) || !privateRetry.canReissue?.(position, reissued)) return
+              if ((stalled && afterSettlement) || !privateRetry.canReissue?.(position, reissued, submittedClock)) return
               // At most one repeated write for a stalled seek. Only a
-              // return to the opening or stopped picture can justify another.
+              // verified wrong landing can justify a final correction.
               // A valid intermediate PTS can arrive at the reverted clock.
               // Retain its counter, but require a fresh submission after
               // restoring the clock under the same waiter and deadline.
               reissued = true
               presented = false
+              submittedClock = undefined
               if (callback !== undefined) video.cancelVideoFrameCallback(callback)
               startedAt = performance.now()
               request()

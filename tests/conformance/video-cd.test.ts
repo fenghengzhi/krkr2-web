@@ -6,6 +6,8 @@ import type { Resource } from '../../src/engine/ports/storage.ts'
 import { CddaDiscs } from '../../src/engine/storage/cdda.ts'
 import { StorageResolver } from '../../src/engine/storage/resolver.ts'
 import { videoCdPayload } from '../../src/formats/video/video-cd.ts'
+import { cacheMovieReads } from '../../src/backends/video/legacy/convert.ts'
+import { legacyMediaLimits, type LegacyFsNode } from '../../src/backends/video/legacy/module.ts'
 import { vcdDiscInput } from '../helpers/vcd-disc.ts'
 import { vcdMusic } from '../helpers/vcd-music.ts'
 
@@ -14,6 +16,29 @@ function source(bytes: Buffer, stride = 2352) {
     assert(length <= 32 * stride && position >= 0 && position + length <= bytes.length)
     return bytes.copy(buffer, offset, position, position + length)
   })
+}
+
+function checkCachedSectors(bytes: Buffer, expected: Buffer) {
+  const reads: number[] = [], page = legacyMediaLimits.readPageBytes
+  const node: LegacyFsNode = { usedBytes: bytes.length, stream_ops: {
+    read(_stream, buffer, offset, length, position) {
+      reads.push(position)
+      return bytes.copy(buffer, offset, position, position + length)
+    },
+    write() { throw new Error('unexpected Video CD write') },
+  } }
+  cacheMovieReads(node, bytes.length)
+  const movie = videoCdPayload(bytes.length, (output, offset, length, start) =>
+    node.stream_ops.read(null, output, offset, length, start))
+  assert(movie)
+  assert.equal(movie.size, expected.length)
+  const output = Buffer.alloc(movie.size)
+  for (let start = 0; start < movie.size; start += 32768) {
+    const length = Math.min(movie.size - start, 32768)
+    assert.equal(movie.read(output, start, length, start), length)
+  }
+  assert.deepEqual(output, expected)
+  assert.deepEqual(reads, Array.from({ length: Math.ceil(bytes.length / page) }, (_, i) => i * page))
 }
 
 test('mounted PAL Video CDs with 2352 and 2336 sectors expose identical complete CDXA files to game storage', async (t) => {
@@ -93,6 +118,8 @@ test('mounted PAL Video CDs with 2352 and 2336 sectors expose identical complete
         const start = 44 + sector * 2352 + 24
         assert.deepEqual(actual.subarray(sector * 2324, (sector + 1) * 2324), bytes.subarray(start, start + 2324))
       }
+      checkCachedSectors(movieBytes, actual)
+      checkCachedSectors(bytes, actual)
     }
     for (const [offset, length] of [[0, 44], [44 + 11, 10], [44 + 2351, 36],
       [44 + 26 * 2352 + 2300, 33 * 2352]] as const) {

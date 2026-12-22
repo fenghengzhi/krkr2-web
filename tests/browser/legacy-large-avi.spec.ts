@@ -37,6 +37,30 @@ test(`${backend}/${distribution}: a full-size uncompressed AVI opens from disk, 
   const directory = await mkdtemp(join(tmpdir(), 'krkr-dib-')), fixtures = resolve('out/verification/video-tracks'),
     filename = 'legacy-large-dib.avi', movie = join(directory, filename), failures: unknown[] = [], errors: string[] = [],
     evidence: Record<string, unknown> = { backend, distribution }, canvas = page.locator('#stage canvas[data-window-id]')
+  // Keep the host side of startup even if the page and all its Workers
+  // disappear together. Engines differ in whether they report Blob reads.
+  const phases: { event: string; at: string }[] = [], sizes = new Map<number, number>()
+  const mark = (event: string) => phases.push({ event, at: new Date().toISOString() })
+  let blobResponses = 0, largestResponse = 0
+  page.on('crash', () => mark('page-crashed'))
+  page.on('worker', worker => {
+    const name = new URL(worker.url()).pathname.split('/').pop()
+    if (name && /^(session|transcode)\.worker[-.]/.test(name)) {
+      mark('start ' + name)
+      worker.on('close', () => mark('close ' + name))
+    }
+  })
+  page.on('response', response => {
+    const url = new URL(response.url())
+    if (url.pathname.includes('/legacy-media/')) mark('asset ' + response.status() + ' ' + url.pathname.split('/').pop())
+    if (url.protocol !== 'blob:') return
+    if (++blobResponses === 1) mark('first-blob-response')
+    const size = Number(response.headers()['content-length'])
+    if (Number.isSafeInteger(size) && size >= 0) {
+      largestResponse = Math.max(size, largestResponse)
+      if (sizes.size < 64 || sizes.has(size)) sizes.set(size, (sizes.get(size) ?? 0) + 1)
+    }
+  })
   page.on('pageerror', (error) => errors.push(error.message))
   try {
     const manifest = JSON.parse(await readFile(join(fixtures, 'large-dib-reference.json'), 'utf8')) as {
@@ -57,12 +81,15 @@ test(`${backend}/${distribution}: a full-size uncompressed AVI opens from disk, 
     if (distribution === 'xp3') {
       const archive = join(directory, 'data.xp3'), split = Number(row.timeline.frames[96]!.pkt_pos) + 1024
       await writeSegmentedMovieXp3(archive, movie, filename, row.bytes, split, source)
+      mark('select-xp3')
       await page.locator('#files').setInputFiles(archive)
     } else {
       const entry = join(directory, 'startup.tjs'); await writeFile(entry, source)
+      mark('select-files')
       await page.locator('#files').setInputFiles([entry, movie])
     }
     await expect(page.getByText('dib-open:864|576|25|1', { exact: true })).toBeVisible({ timeout: 165000 })
+    mark('movie-open')
     const opens = await observeVideoSources(page); evidence.opens = opens
     expect(opens.opens).toHaveLength(1)
     expect(opens.opens[0]).toMatchObject({ kind: 'blob', buffered: true })
@@ -72,6 +99,7 @@ test(`${backend}/${distribution}: a full-size uncompressed AVI opens from disk, 
     await enableGameSound(page)
     const finish = await pointerPixel(canvas, 48, 159); await page.mouse.click(finish.x, finish.y)
     await expect(page.getByText('dib-final:96|3840', { exact: true })).toBeVisible()
+    mark('final-scene')
     await expect.poll(async () => {
       const frame = await video.evaluate((node) => {
         const ctx = new OffscreenCanvas(96, 64).getContext('2d', { willReadFrequently: true })!
@@ -83,6 +111,7 @@ test(`${backend}/${distribution}: a full-size uncompressed AVI opens from disk, 
     await info.attach('avi-final-scene', { body: await video.screenshot(), contentType: 'image/png' })
     const resume = await pointerPixel(canvas, 160, 159); await page.mouse.click(resume.x, resume.y)
     await expect(page.getByText('dib-play:play', { exact: true })).toBeVisible()
+    mark('playing')
     await expect(async () => {
       const activate = page.getByRole('button', { name: '播放视频', exact: true })
       if (await activate.isVisible()) await activate.click({ timeout: 500 })
@@ -94,15 +123,18 @@ test(`${backend}/${distribution}: a full-size uncompressed AVI opens from disk, 
     }).toPass({ timeout: 15000 })
     await expect(page.locator('#logs .error')).toHaveCount(0); expect(errors).toEqual([])
   } catch (error) { failures.push(error) }
-  try { Object.assign(evidence, { errors, media: await observeVideoMedia(page),
-    registrations: await observeVideoSeekRegistrations(page), logs: await page.locator('#logs').innerText() })
-    await info.attach('large-dib', { body: JSON.stringify(evidence, null, 2), contentType: 'application/json' })
-  } catch (error) { failures.push(error) }
+  try { Object.assign(evidence, { media: await observeVideoMedia(page),
+    registrations: await observeVideoSeekRegistrations(page), logs: await page.locator('#logs').innerText() }) }
+  catch (error) { failures.push(error) }
   try {
     if (await page.locator('#stop').isEnabled()) await page.locator('#stop').press('Enter')
     await expect(page.locator('video')).toHaveCount(0)
     expect((await observeVideoAudio(page)).liveUrls).toBe(0)
   } catch (error) { failures.push(error) }
   try { await rm(directory, { recursive: true, force: true }) } catch (error) { failures.push(error) }
+  try {
+    Object.assign(evidence, { errors, phases, blobResponses, largestResponse, sizes: [...sizes] })
+    await info.attach('large-dib', { body: JSON.stringify(evidence, null, 2), contentType: 'application/json' })
+  } catch (error) { failures.push(error) }
   if (failures.length) throw new AggregateError(failures, 'Large AVI playback or cleanup failed', { cause: failures[0] })
 })

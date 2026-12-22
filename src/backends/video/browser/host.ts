@@ -1933,7 +1933,8 @@ export class WebVideoHost {
         const address = pausedAddress ?? (restoreTime === undefined ? undefined : videoSeekTime(element, restoreTime))
         const returnToStart = address !== undefined && address >= 0 && address * 1000 <= first
         const leadIn = returnToStart && !stage.previous && movie.settings.mode === 1
-          ? startupOpeningLeadIn(element, timeline, address * 1000, openingPosition) : undefined
+          ? startupOpeningLeadIn(element, timeline, address * 1000, openingPosition,
+            displaced ? movie.presentedTime : undefined) : undefined
         const openingTarget = privateSampleTarget(element, timeline, 0, returnToStart ? scheduleRetry : undefined, {
           history: movie.seenSamples, leadIn,
           schedule: (retry, delay = 100) => this.timeouts.start(delay, retry),

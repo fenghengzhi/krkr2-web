@@ -1,6 +1,46 @@
 import { isLegacyVideoFormat, type LegacyVideoFormat, type VideoConversion } from './format.ts'
-import { checkLegacyInputSize, legacyMediaLimits, type LegacyMediaModule } from './module.ts'
+import { checkLegacyInputSize, legacyMediaLimits, type LegacyFsNode, type LegacyMediaModule } from './module.ts'
 import { videoCdPayload } from '../../../formats/video/video-cd.ts'
+
+/** WORKERFS makes a synchronous FileReader call per read, including tiny
+ * header probes and sector reads. Cache the physical file below both the
+ * demuxer and the CDXA adapter. Keep one previous page for a seek back to
+ * the stream after reading a distant index. Never retain a WASM heap view. */
+export function cacheMovieReads(node: LegacyFsNode, size: number): void {
+  const ops = node.stream_ops, pageBytes = legacyMediaLimits.readPageBytes
+  type Page = { start: number; data: Uint8Array }
+  let current: Page | undefined, previous: Page | undefined
+  node.stream_ops = { ...ops,
+    read(stream, buffer, offset, length, position) {
+      if (!Number.isSafeInteger(position) || position < 0 || !Number.isSafeInteger(length) || length < 0 ||
+          !Number.isSafeInteger(offset) || offset < 0 || length > buffer.length - offset)
+        throw new Error('Invalid legacy movie read')
+      const count = Math.max(0, Math.min(length, size - position))
+      for (let at = 0; at < count;) {
+        const absolute = position + at, within = absolute % pageBytes, start = absolute - within
+        if (!current || current.start !== start) {
+          let page: Page | undefined = previous
+          if (!page || page.start !== start) {
+            const data = page?.data ?? new Uint8Array(Math.min(size, pageBytes))
+            // Detach a reused page before filling it. A failed read must not
+            // leave partially overwritten bytes accessible under the old key.
+            previous = undefined
+            const wanted = Math.min(pageBytes, size - start)
+            if (ops.read(stream, data, 0, wanted, start) !== wanted)
+              throw new Error('Incomplete legacy movie file read')
+            page = { start, data }
+          }
+          previous = current
+          current = page
+        }
+        const n = Math.min(count - at, pageBytes - within)
+        buffer.set(current.data.subarray(within, within + n), offset + at)
+        at += n
+      }
+      return count
+    },
+  }
+}
 
 /** Paged output avoids MEMFS's geometric growth plus old-buffer copy. MP4's
  * normal seeks and faststart reads use the same bounded random-access file. */
@@ -57,8 +97,10 @@ export function convertLegacyMovie(module: LegacyMediaModule, input: Blob | Uint
   let source: ReturnType<typeof fs.open> | undefined, decoderPath = sourcePath
   fs.mkdir('/input')
   try {
-    if (blob) fs.mount(module.WORKERFS, { blobs: [{ name: 'source', data: input }] }, '/input')
-    else fs.writeFile(sourcePath, input)
+    if (blob) {
+      fs.mount(module.WORKERFS, { blobs: [{ name: 'source', data: input }] }, '/input')
+      cacheMovieReads(fs.lookupPath(sourcePath).node, size)
+    } else fs.writeFile(sourcePath, input)
     if (format === 'mpeg') {
       const stream = fs.open(sourcePath, 'r')
       source = stream

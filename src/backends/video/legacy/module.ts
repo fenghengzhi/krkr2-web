@@ -3,6 +3,7 @@ import { videoSourceLimits } from '../../../engine/ports/video.ts'
 export const legacyMediaLimits = {
   inputBytes: videoSourceLimits.bufferedBytes,
   borrowedInputBytes: videoSourceLimits.borrowedBytes,
+  readPageBytes: 512 * 1024,
   outputBytes: videoSourceLimits.bufferedBytes,
   wasmBytes: 512 * 1024 ** 2,
   assetBytes: 16 * 1024 ** 2,

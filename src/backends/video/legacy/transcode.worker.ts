@@ -16,8 +16,17 @@ self.onmessage = async (event: MessageEvent<LegacyMediaRequest>) => {
   try {
     const { input, format, manifestUrl, video } = event.data
     if (event.data.type !== 'transcode' || !(input instanceof Blob)) throw new Error('Invalid legacy movie conversion request')
-    const module = await loadLegacyMedia(manifestUrl, record), blob = convertLegacyMovie(module, input, format, log, video),
-      header = new Uint8Array(await blob.slice(0, 8).arrayBuffer())
+    const module = await loadLegacyMedia(manifestUrl, record)
+    // FileReaderSync in WORKERFS may enter the Worker's event loop. Start
+    // the synchronous codec on its own task, outside the continuation which
+    // instantiated the WASM module. The parent still owns the same timeout.
+    const blob = await new Promise<Blob>((resolve, reject) => {
+      setTimeout(() => {
+        try { resolve(convertLegacyMovie(module, input, format, log, video)) }
+        catch (error) { reject(error) }
+      }, 0)
+    })
+    const header = new Uint8Array(await blob.slice(0, 8).arrayBuffer())
     if (String.fromCharCode(...header.subarray(4, 8)) !== 'ftyp') throw new Error('Legacy movie output is not MP4')
     self.postMessage({ type: 'done', format, inputBytes: input.size, outputBytes: blob.size, blob, log } satisfies LegacyMediaReply)
   } catch (error) {

@@ -113,6 +113,7 @@ for (const name of [
   'selection-switch-close',
   'retain-warm-opening',
   'displaced-warm-opening',
+  'displaced-retry-warm-opening',
   'reverted-warm-opening',
   'cancel-reverted-warm-opening',
   'retain-paused-opening',
@@ -393,7 +394,7 @@ for (const name of [
         writes: [.125, .125, .125, 0] } : {}),
       ...(name === 'late-private-preroll' ? { regressedAt: 0, writes: [.125, .125, .125, 0] } : {}),
     }])
-    if (name === 'displaced-warm-opening') expect(result.switchEvidence).toMatchObject([{
+    if (name === 'displaced-warm-opening' || name === 'displaced-retry-warm-opening') expect(result.switchEvidence).toMatchObject([{
       phase: name, snapshot: { position: 0 }, comparedBytes: 12288, displacedBytes: 12288,
     }])
     if (name.endsWith('reverted-warm-opening')) expect(result.switchEvidence).toMatchObject([{

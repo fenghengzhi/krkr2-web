@@ -103,20 +103,34 @@ export function pausedOpeningPosition(
   video: Pick<HTMLVideoElement, 'currentTime' | 'duration' | 'paused' | 'seeking' | 'readyState' | 'seekable'>,
   timeline: VideoTimeline, position: number, preparedTime?: number,
 ): number | undefined {
+  return openingInterior(video, timeline, position, preparedTime)
+}
+
+function openingInterior(
+  video: Parameters<typeof pausedOpeningPosition>[0], timeline: VideoTimeline, position: number,
+  preparedTime?: number, displacedTime?: number,
+): number | undefined {
   const [first, next] = timeline.times
   const stopped = video.currentTime * 1000
   const prepared = preparedTime !== undefined && videoPresentedFrameAt(timeline, preparedTime) === 0 &&
     stopped >= first - .001 && stopped < next - .001 && stopped < video.duration * 1000
+  // A rewind can land on the audio clock yet submit a later picture.
+  // Only the new callback observed during that rewind can authorize this
+  // fallback. A zero clock, missing pixels or an old PTS alone cannot.
+  const displaced = displacedTime !== undefined && matchesVideoClock(video.currentTime, position) &&
+    (videoPresentedFrameAt(timeline, displacedTime) ?? 0) > 0 &&
+    displacedTime < Math.min(timeline.duration, video.duration * 1000)
   if (!video.paused || video.seeking || video.readyState < 2 ||
       !Number.isFinite(video.currentTime) || !Number.isFinite(video.duration) ||
       !Number.isFinite(timeline.duration) || !(position >= 0 && position < first - .001) ||
-      !(next > first && next <= timeline.duration && (next <= stopped || prepared)) ||
+      !(next > first && next <= timeline.duration && (next <= stopped || prepared || displaced)) ||
       videoPresentedFrameAt(timeline, first) !== 0) return
   // Both DOM microsecond rounding directions must stay inside frame 0.
   const middle = (first + next) / 2
   if (middle <= first + .001 || middle >= next - .001 || middle >= video.duration * 1000) return
   const end = seekableEndAt(video.seekable, position)
-  if (end !== undefined && end >= middle && (!prepared || end >= stopped)) return middle
+  if (end !== undefined && end >= middle && (!prepared || end >= stopped) &&
+      (displacedTime === undefined || end >= displacedTime)) return middle
 }
 
 /** During Open the first request is at the first PTS, not its midpoint.
@@ -125,12 +139,12 @@ export function pausedOpeningPosition(
  * final interior attempt and verified return as a stopped Layer seek. */
 export function startupOpeningLeadIn(
   video: Parameters<typeof editedOpeningReplayStart>[0], timeline: VideoTimeline,
-  clock: number, opening: number,
+  clock: number, opening: number, displacedTime?: number,
 ): PrivateOpeningVisit['leadIn'] {
   const [first, next] = timeline.times
   if (!timeline.audioStreams || opening !== first || video.ended || video.error ||
       videoPresentedFrameAt(timeline, next) !== 1 || !(next < timeline.duration)) return
-  const middle = pausedOpeningPosition(video, timeline, clock)
+  const middle = openingInterior(video, timeline, clock, undefined, displacedTime)
   if (middle === undefined) return
   const canRestore = () => !video.ended && !video.error && video.paused && !video.seeking &&
     video.readyState >= 2 && Number.isFinite(video.duration) && next < video.duration * 1000 &&

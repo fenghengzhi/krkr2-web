@@ -6,6 +6,8 @@
 
 当前已跑通真实 TJS 脚本、异步资源读取、XP3/ZIP、图层/像素、浏览器文字、KAGParser、输入/焦点/模态、计时调度、菜单、Wave/MIDI 声音和 MP4 视频。图形部分包含 26 种像素运算、子树透明度、三种内置转场、截图/缩放/仿射、BMP/PNG/TLG 存档与图像缓存；原有 KAG 已跑通对话/选择、历史记录、转场、缩略图保存和刷新读档。**完整图形与系统 API、流式媒体、旧视频编码及商业游戏兼容仍未完成。** 详细行为与限制见 [当前兼容范围](docs/compatibility/current.md)。
 
+第 405 批处理音频时钟已归零、画面仍在第二帧的 WMV 开场。旧影片转换改用有界分块缓存。待托管验证。[405 旧影片开场与读取](docs/decisions/405-displaced-wmv-opening-and-legacy-movie-reads.md)
+
 第 404 批为 `VideoOverlay` 接入 TJS 原生绑定，分别处理影片所属窗口、事件回调上下文和画面图层。待托管验证。[404 影片与章节回调](docs/decisions/404-native-video-overlay-and-chapter-actions.md)
 
 第 403 批处理带字幕的静音影片、紧凑配音轨，以及画面比配音多半秒时的片尾读档。待托管验证。[403 静音影片与配音地址](docs/decisions/403-caption-first-movies-and-fragment-addresses.md)

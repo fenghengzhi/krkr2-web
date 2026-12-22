@@ -5,6 +5,7 @@ import { privateOpeningExcursion, privateSampleAddress, privateSampleTarget, Vid
   type PrivateOpeningVisit } from '../../src/backends/video/browser/clock-seek.ts'
 import { editedOpeningReplayStart, pausedSeekLeadIn, replayPausedSample, seekAddressedOpening, seekPausedOpening, startupOpeningLeadIn,
   VideoSeekRetries } from '../../src/backends/video/browser/paused-seek.ts'
+import { observeOpeningRewind } from '../../src/backends/video/browser/first-frame-recovery.ts'
 import type { VideoTimeline } from '../../src/engine/ports/video.ts'
 
 // WebKit VC-1 in Tests 331. The audio begins at zero, picture 0 at 40 ms.
@@ -240,6 +241,50 @@ test('a zero pause cannot authorize an unrelated, unindexed or out-of-time clock
     f.finish()
     await assert.rejects(f.result, /cancelled/)
     f.released(reason === 'first' ? 1 : 2)
+  }
+})
+
+// Tests 474 WebKit 7/8: after the second write, picture 1 arrived at
+// 611.528375 ms. The last observed pause at 502.113 ms was in picture 6.
+test('an exact preroll submission at the next stopped picture authorizes one correction but cannot satisfy it', async () => {
+  for (const late of [false, true]) {
+    const f = stalledPreroll(.5021134583333782), deadline = f.alarms.expire
+    f.retry()
+    if (late) f.alarms.retry!()
+    f.stoppedAt(.611528375)
+    f.video.dispatchEvent(new Event('seeked'))
+    f.take()(1 / 12, 2)
+    const correct = f.alarms.retry!
+    correct(); correct()
+    assert.deepEqual(f.writes, [.125, .125, .125])
+    assert.equal(f.alarms.expire, deadline)
+    f.finish()
+    await tick()
+    f.take()(1 / 12, 2)
+    assert.equal(f.pending.size, 1, 'the previous counter belongs to the wrong clock')
+    f.take()(1 / 12, 3)
+    await f.result
+    assert.equal(f.video.currentTime, .125)
+    assert.deepEqual(f.observed, [1 / 12, 1 / 12])
+    f.released(late ? 4 : 3)
+  }
+})
+
+test('a changing, ambiguous or unrelated stopped clock cannot borrow a preroll submission', async () => {
+  for (const reason of ['moving', 'prior', 'two-later', 'edge', 'gap', 'cached', 'other-pts', 'inexact', 'old', 'retired']) {
+    const f = reason === 'cached' ? stalledPreroll(0, 6, { beforePause: 502, elapsed: 920 }) : stalledPreroll(.502)
+    f.retry()
+    f.stoppedAt(reason === 'prior' ? .45 : reason === 'two-later' ? .7 : reason === 'edge' ? 7 / 12 : .611528375)
+    if (reason === 'gap') f.state.seekable.end = () => .58
+    f.take()(reason === 'other-pts' ? 7 / 12 : reason === 'inexact' ? .125 : 1 / 12, reason === 'old' ? 1 : 2)
+    if (reason === 'moving') f.stoppedAt(.612)
+    if (reason === 'retired') f.retired()
+    f.alarms.retry!()
+    assert.deepEqual(f.writes, [.125, .125], reason)
+    f.abort.abort()
+    f.finish()
+    await assert.rejects(f.result, /cancelled/)
+    f.released(2)
   }
 })
 
@@ -729,6 +774,59 @@ test('initial warmup needs an earlier audio clock and the full opening sample in
     { seekable: { ...stopped.seekable, start: () => .02 } },
     { seekable: { length: 2, start: (i: number) => i ? .08 : 0, end: (i: number) => i ? 4 : .07 } },
   ]) assert.equal(startupOpeningLeadIn({ ...state, ...changes }, wmv, 0, 43), undefined)
+})
+
+// Tests 474 WebKit: the rewind clock reached zero but the picture
+// advanced from 43 to 83 ms. Submissions 3 and 4 both belonged to the
+// private visit. Returning to 43 ms produced no submission at all.
+test('a displaced WMV opening can recover from the audio clock without publishing the visiting pictures', async () => {
+  for (const replay of [false, true]) {
+    const f = decoder()
+    f.state.currentTime = .0574439
+    f.state.duration = 4.043
+    const rewind = await observeOpeningRewind(f.video, wmv, 1, f.abort.signal, async () => {
+      f.state.currentTime = 0
+      f.take()(.043, 1)
+      f.take()(.083, 2)
+      return false
+    }, () => assert.fail('new submission already displaced the opening'))
+    assert.deepEqual(rewind, { retained: false, count: 2, displaced: 83 })
+    assert.equal(startupOpeningLeadIn(f.video, wmv, 0, 43), undefined)
+    for (const invalid of [43, 82, NaN, Infinity, 4043])
+      assert.equal(startupOpeningLeadIn(f.video, wmv, 0, 43, invalid), undefined)
+    assert.equal(startupOpeningLeadIn(f.video, wmv, 15, 43, 83), undefined)
+    assert.equal(startupOpeningLeadIn({ ...f.state, ended: false, seekable: { length: 1, start: () => 0, end: () => .1 } },
+      wmv, 0, 43, 123), undefined)
+    const leadIn = startupOpeningLeadIn(f.video, wmv, 0, 43, rewind.displaced)
+    assert(leadIn)
+    let played = 0
+    leadIn.replay = async (previous, signal) => {
+      played++
+      assert.equal(previous, 4)
+      assert(!signal.aborted)
+      assert.equal(editedOpeningReplayStart(f.video, wmv, leadIn.clock, leadIn.middle), 0)
+      return { mediaTime: .043, presentedFrames: 5, presentationTime: performance.now() } as VideoFrameCallbackMetadata
+    }
+    const target = privateSampleTarget(f.video, wmv, 0, f.schedule, { ...openingVisit(f), leadIn })
+    target.refreshPaused = target.requireNewCounter = true
+    const done = waitForClockPresentation(f.video, 43, rewind.count, f.abort.signal, () => {}, f.seek, undefined,
+      sample => f.observed.push(sample.mediaTime), undefined, target, undefined, f.watch)
+    await tick(); f.alarms.retry!(); await tick(); f.alarms.retry!(); await tick()
+    assert.deepEqual(f.writes, [43, 63, 123])
+    f.take()(.043, 3); f.take()(.123, 4)
+    await tick()
+    assert.deepEqual(f.writes, [43, 63, 123, 43])
+    f.alarms.retry!(); await tick()
+    assert.deepEqual(f.writes, [43, 63, 123, 43, 63])
+    f.take()(.043, 4)
+    assert.deepEqual(f.observed, [])
+    if (replay) f.alarms.retry!()
+    else f.take()(.043, 5)
+    await done
+    assert.equal(played, Number(replay))
+    assert.deepEqual(f.observed, [.043])
+    f.released(4)
+  }
 })
 
 // Tests 460, WebKit WMV1: the callback at the 123 ms visit carried PTS

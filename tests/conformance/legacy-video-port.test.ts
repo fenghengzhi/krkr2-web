@@ -4,7 +4,8 @@ import test from 'node:test'
 import { PortVideoBackend } from '../../src/backends/video/port-backend.ts'
 import { legacyVideoFormat, quickTimeVideoConversion, type LegacyVideoFormat, type VideoConversion } from '../../src/backends/video/legacy/format.ts'
 import type { transcodeLegacyMovie } from '../../src/backends/video/legacy/transcode.ts'
-import { checkLegacyInputSize } from '../../src/backends/video/legacy/module.ts'
+import { checkLegacyInputSize, legacyMediaLimits, type LegacyFsNode } from '../../src/backends/video/legacy/module.ts'
+import { cacheMovieReads } from '../../src/backends/video/legacy/convert.ts'
 import { defaultVideoSettings, type VideoCommand } from '../../src/engine/ports/video.ts'
 import { ExecutionCancelled } from '../../src/engine/scheduler/control.ts'
 import { readVideoTimeline } from '../../src/formats/video/mp4.ts'
@@ -15,6 +16,67 @@ type Converter = typeof transcodeLegacyMovie
 const open = (name: string, bytes: Open['bytes'], epoch = 1): Open =>
   ({ op: 'open', id: 3, epoch, name, bytes, settings: defaultVideoSettings() })
 const mp4File = async () => Uint8Array.from(await readFile(new URL('../fixtures/video/colors-sound.mp4', import.meta.url)))
+
+test('legacy input shares two bounded physical pages across headers, tail indexes and packet seeks', () => {
+  const width = legacyMediaLimits.readPageBytes, size = legacyMediaLimits.borrowedInputBytes - 3
+  const source = {}, reads: number[] = [], pages = new Set<ArrayBufferLike>()
+  const byte = (at: number) => (at % 251 + Math.floor(at / 65536)) & 255
+  const node: LegacyFsNode = { usedBytes: size, stream_ops: {
+    read(stream, buffer, offset, length, position) {
+      assert.equal(stream, source)
+      assert.equal(offset, 0)
+      assert.equal(position % width, 0)
+      assert.equal(length, Math.min(size - position, width))
+      pages.add(buffer.buffer)
+      reads.push(position)
+      for (let i = 0; i < length; ++i) buffer[i] = byte(position + i)
+      return length
+    },
+    write() { throw new Error('input is read only') },
+  } }
+  const sharedOps = node.stream_ops
+  cacheMovieReads(node, size)
+  assert.notEqual(node.stream_ops, sharedOps, 'other WORKERFS files retain the original operations')
+  const read = (at: number, length: number) => {
+    const output = new Uint8Array(length + 5).fill(217), count = Math.max(0, Math.min(size - at, length))
+    assert.equal(node.stream_ops.read(source, output, 3, length, at), count)
+    const expected = new Uint8Array(length + 5).fill(217)
+    for (let i = 0; i < count; ++i) expected[3 + i] = byte(at + i)
+    assert.deepEqual(output, expected)
+  }
+  read(size, 8); read(size + 1, 8); read(0, 0)
+  assert.deepEqual(reads, [])
+  for (let i = 0; i < 128; ++i) read(i * 2048, 2048)
+  read(size - 23, 32); read(4096, 16); read(size - 1024, 512)
+  assert.deepEqual(reads, [0, 2 ** 31 - width])
+  read(width - 12, 2 * width + 35)
+  read(2 * width - 12, 24)
+  assert.deepEqual(reads.slice(2), [width, 2 * width, 3 * width, width, 2 * width])
+  assert.equal(pages.size, 2)
+  for (const [offset, length, position] of [[0, 1, -1], [1, 3, 1], [0, -1, 3], [0, 1, 1.25]] as const)
+    assert.throws(() => node.stream_ops.read(source, new Uint8Array(3), offset, length, position), /Invalid legacy/)
+})
+
+test('a short read during a distant seek cannot corrupt a cached movie header', () => {
+  const width = legacyMediaLimits.readPageBytes, reads: number[] = [], out = new Uint8Array(4)
+  const node: LegacyFsNode = { usedBytes: width * 3, stream_ops: {
+    read(_stream, buffer, offset, length, position) {
+      reads.push(position)
+      buffer.fill(position / width + 1, offset, offset + length)
+      return position === 2 * width ? length - 1 : length
+    },
+    write() { throw new Error('input is read only') },
+  } }
+  cacheMovieReads(node, node.usedBytes)
+  const read = (at: number) => node.stream_ops.read(null, out, 0, 4, at)
+  read(0); read(width)
+  assert.throws(() => read(2 * width), /Incomplete legacy movie/)
+  read(width + 5)
+  assert.deepEqual([...out], [2, 2, 2, 2])
+  read(0)
+  assert.deepEqual([...out], [1, 1, 1, 1])
+  assert.deepEqual(reads, [0, width, 2 * width, 0])
+})
 
 function transport(convert: Converter) {
   const channel = new MessageChannel(), opens: Open[] = []

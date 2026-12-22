@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { gzipSync } from 'node:zlib'
 import { test, expect, observeVideoFrames } from '../helpers/video-presentation-browser.ts'
-import { launchWindowAttention } from '../helpers/web-window-attention.ts'
+import { launchWindowAttention, observeWindowAttentionStartup, type WindowStartupTiming } from '../helpers/web-window-attention.ts'
 import { enableGameSound } from '../helpers/enable-game-sound.ts'
 import { pointerPixel } from '../helpers/pointer-pixel.ts'
 import { evaluate } from '../helpers/browser-expression.ts'
@@ -10,7 +10,7 @@ import { installHandoffReadbacks, type ProbeWindow } from '../helpers/video-hand
 import { installVideoAudioProbe, observeVideoAudio, observeVideoMedia } from '../helpers/video-audio-probe.ts'
 import { installVideoAudioChannelProbe, observeVideoAudioChannels,
   type VideoAudioChannelObservation } from '../helpers/video-audio-channel-probe.ts'
-import { installVideoSeekRegistrations, observeVideoSeekRegistrations, pendingVideoRequests } from '../helpers/video-seek-registration.ts'
+import { checkVideoRefreshCleanup, installVideoSeekRegistrations, observeVideoSeekRegistrations, pendingVideoRequests } from '../helpers/video-seek-registration.ts'
 
 const scene = (prepare: boolean) => String.raw`
 var screenWindow=new Window();screenWindow.caption="Story movie";screenWindow.setInnerSize(160,80);
@@ -72,18 +72,19 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true]) 
   test(`${backend}/${binary ? 'bytecode' : 'source'}: ${prepare ? 'perPrepare retains a selected picture on two Layers while the decoder rewinds' : 'a stalled Layer seek privately plays through the picture and restores the exact game position'}`, async ({ page }, info) => {
     test.setTimeout(90000)
     const failures: unknown[] = [], images: unknown[] = []
-    await installVideoSeekRegistrations(page)
+    await installVideoSeekRegistrations(page, true)
     await observeVideoFrames(page, { passive: true })
     await installHandoffReadbacks(page)
     await installVideoAudioProbe(page)
     await installVideoAudioChannelProbe(page)
     await page.goto(`/?backend=${backend}`)
     test.skip(backend === 'jspi' && !await page.evaluate(() => 'Suspending' in WebAssembly), 'JSPI unavailable')
+    const startup = await observeWindowAttentionStartup(page), timing: WindowStartupTiming = {}
     let game: Awaited<ReturnType<typeof launchWindowAttention>> | undefined
     const observed = () => page.evaluate(() => (window as unknown as LayerPage).layerPlayback)
     try {
       game = await launchWindowAttention(page, backend, binary, scene(prepare), [{ name: 'scene.mp4', mimeType: 'video/mp4',
-        buffer: readFileSync(resolve('out/verification/video-tracks/numbered-multitrack.mp4')) }], true)
+        buffer: readFileSync(resolve('out/verification/video-tracks/numbered-multitrack.mp4')) }], true, timing)
       await enableGameSound(page)
       const canvas = game.surface('Story movie').locator('canvas[data-window-id]')
       const capture = async (stage: string, position: number, decoder: number, displayed: number) => {
@@ -183,14 +184,18 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true]) 
       await info.attach('paused-layer-frames.json.gz', { contentType: 'application/gzip',
         body: gzipSync(JSON.stringify({ images, playback: await observed() })) })
       await info.attach('paused-layer-clocks', { contentType: 'application/json',
-        body: JSON.stringify({ media: await observeVideoMedia(page), registrations: await observeVideoSeekRegistrations(page),
+        body: JSON.stringify({ timing, startup: await startup.evaluate(({ start, observer }) => { observer.disconnect(); return start }),
+          media: await observeVideoMedia(page), registrations: await observeVideoSeekRegistrations(page),
           audio: await observeVideoAudioChannels(page), logs: await page.locator('#logs').innerText() }) })
     } catch (error) { failures.push(error) }
+    try { await startup.dispose() } catch (error) { failures.push(error) }
     try {
       if (game) await game.stop()
       else if (await page.locator('#stop').isEnabled()) await page.locator('#stop').press('Enter')
       await expect(page.locator('video,.video-plane,.video-seek-picture')).toHaveCount(0)
-      expect(pendingVideoRequests(await observeVideoSeekRegistrations(page))).toEqual([])
+      const registrations = await observeVideoSeekRegistrations(page)
+      expect(pendingVideoRequests(registrations)).toEqual([])
+      checkVideoRefreshCleanup(registrations)
       expect((await observeVideoAudio(page)).liveUrls).toBe(0)
       expect(await observeVideoAudioChannels(page)).toMatchObject({ errors: [], graphs: [], liveProbeNodes: 0 })
       await expect.poll(() => page.workers().filter(worker => worker.url().includes('session.worker')).length).toBe(0)

@@ -97,6 +97,7 @@ export type WebVideoLifetimeCase =
   | 'selection-switch-close'
   | 'retain-warm-opening'
   | 'displaced-warm-opening'
+  | 'displaced-retry-warm-opening'
   | 'reverted-warm-opening'
   | 'cancel-reverted-warm-opening'
   | 'retain-paused-opening'
@@ -242,7 +243,8 @@ export async function exerciseWebVideoLifetime(name: WebVideoLifetimeCase, bytes
   let revertedClock: number | undefined
   const cancelRewind = name === 'cancel-paused-opening' || name === 'cancel-reverted-warm-opening'
   const stuckRewind = revertedRewind || cancelRewind || name === 'retry-paused-opening'
-  const displaceOpening = name === 'displaced-warm-opening' || name === 'displaced-paused-opening' || rejectOpening
+  const retryDisplaced = name === 'displaced-retry-warm-opening'
+  const displaceOpening = retryDisplaced || name === 'displaced-warm-opening' || name === 'displaced-paused-opening' || rejectOpening
   const displaced: { pixels?: Uint8ClampedArray } = {}
   const openingReturns: { time: number; frames: number; requested: number }[] = []
   const stalledReturn = name.startsWith('edit-return-stalled-')
@@ -303,9 +305,13 @@ export async function exerciseWebVideoLifetime(name: WebVideoLifetimeCase, bytes
       // Keep the initial submission and the return to the target under test.
       const privateVisit = name.startsWith('opening-retry') && (opening.writes.length === 4 ||
         opening.writes.length === 5 && metadata.mediaTime < 1.043 - .000001)
-      if ((name.startsWith('opening-retry') && opening.writes.length >= 6) || (displaceOpening && opening.writes.length >= 2))
+      // Let the real seek to picture two submit. Suppress the first two
+      // attempts and the return to the boundary, as in Tests 474.
+      const stalledOpening = retryDisplaced && [3, 4, 6].includes(opening.writes.length)
+      if (!stalledOpening && ((name.startsWith('opening-retry') && opening.writes.length >= 6) ||
+          (displaceOpening && opening.writes.length >= 2)))
         openingReturns.push({ time: metadata.mediaTime, frames: metadata.presentedFrames, requested: opening.writes.at(-1)! })
-      if ((holdFrames && !privateVisit) || (holdTail && Math.abs(metadata.mediaTime - 17 / 12) < .000001))
+      if (stalledOpening || (holdFrames && !privateVisit) || (holdTail && Math.abs(metadata.mediaTime - 17 / 12) < .000001))
         held.set(id, { callback, now, metadata })
       else {
         frames.delete(id)
@@ -2082,6 +2088,11 @@ export async function exerciseWebVideoLifetime(name: WebVideoLifetimeCase, bytes
       const reason = await failure
       const opened = failure ? undefined : await loading
       if (displaceOpening) {
+        if (retryDisplaced) {
+          const prefix = [.043, 0, .043, .543, 2.043, .043, .543]
+          check(prefix.every((time, index) => Math.abs(opening.writes[index]! - time) < 1e-6) &&
+            !frames.size && !held.size, 'Missing or unreleased opening retry: ' + JSON.stringify(opening.writes))
+        }
         const moved = openingReturns.find(frame => frame.requested === 0 && Math.abs(frame.time - 1.043) < 1e-6)
         const restored = openingReturns.find(frame => frame.requested > 0 && frame.frames > (moved?.frames ?? Infinity) &&
           frame.time >= .043 - 1e-6 && frame.time < 1.043 - 1e-6)
