@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs'
 import { test, expect } from '@playwright/test'
 import { evaluate } from '../helpers/browser-expression.ts'
-import { launchWindowAttention } from '../helpers/web-window-attention.ts'
+import { launchWindowAttention, observeWindowAttentionStartup, type WindowStartupTiming } from '../helpers/web-window-attention.ts'
 import { stopGeometryPage } from '../helpers/window-geometry-browser.ts'
 import { installVideoAudioProbe, observeVideoAudio, observeVideoMedia } from '../helpers/video-audio-probe.ts'
 
@@ -12,6 +12,7 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true]) 
     await installVideoAudioProbe(page)
     await page.goto(`/?backend=${backend}`)
     test.skip(backend === 'jspi' && !(await page.evaluate(() => 'Suspending' in WebAssembly)), 'JSPI unavailable')
+    const startup = await observeWindowAttentionStartup(page), timing: WindowStartupTiming = {}
     let game: Awaited<ReturnType<typeof launchWindowAttention>> | undefined
     const inspect = async (phase: string) => {
       const media = await page.locator('video[data-video-id]').evaluate((node) => {
@@ -40,9 +41,11 @@ var win=new Window();win.caption="graph-controls";win.setInnerSize(96,64);win.vi
 var root=new Layer(win,null);root.setSize(96,64);
 var movie=new VideoOverlay(win);movie.mode=vomMixer;movie.visible=true;movie.loop=.5;movie.setBounds(4,5,64,48);
 movie.playRate=4;movie.audioVolume=0;movie.audioBalance=-100000;movie.mixingMovieAlpha=0;movie.mixingMovieBGColor=0xff0000;
-movie.open("sound.mp4");movie.play();
+Debug.message("graph-opening");
+movie.open("sound.mp4");Debug.message("graph-opened");movie.play();
 `, [{ name: 'sound.mp4', mimeType: 'video/mp4',
-        buffer: readFileSync(new URL('../fixtures/video/colors-sound.mp4', import.meta.url)) }], true)
+        buffer: readFileSync(new URL('../fixtures/video/colors-sound.mp4', import.meta.url)) }], true, timing,
+        ['graph-opening', { text: 'graph-opened', timeout: 17000 }])
       await audible()
       let observed = await inspect('opened-after-closed-writes')
       expect(observed.media.rate).toBe(1); expect(observed.media.opacity).toBe('1')
@@ -91,6 +94,7 @@ movie.open("sound.mp4");movie.play();
       await expect(page.locator('#logs .error')).toHaveCount(0)
     } catch (error) { failures.push(error) }
     try { await info.attach('video-graph-owned-controls', { contentType: 'application/json', body: JSON.stringify({
+      timing, startup: await startup.evaluate(({ start, observer }) => { observer.disconnect(); return start }),
       readings, media: await observeVideoMedia(page), logs: await page.locator('#logs').innerText(),
     }) }) } catch (error) { failures.push(error) }
     try {

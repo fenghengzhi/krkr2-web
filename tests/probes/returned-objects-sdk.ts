@@ -19,7 +19,15 @@ const root = resolve('out/verification/native-eri/returned-objects'), game = res
   journal = 'native-events.txt'
 assert(commit && run)
 const controls = source(returnedObjectSource + rebuiltMenuSource + windowRegistrationSource + menuReceiverSource)
-const cases = [...returnedCases, ...rebuiltMenuCases, ...windowRegistrationCases, ...menuReceiverCases]
+// In Tests 459 two ordinary menu operations failed near the end of the
+// journal. Observe both before the constructor cases too. Keep the original
+// sequence and require both occurrences on Windows and in each Web mode.
+const earlyMenus = ['menu-ownerless', 'menu-route'].map(id => {
+  const control = menuReceiverCases.find(row => row.id === id)
+  assert(control, id)
+  return { ...control, id: id + '-before-constructors' }
+})
+const cases = [...returnedCases, ...rebuiltMenuCases, ...windowRegistrationCases, ...earlyMenus, ...menuReceiverCases]
 const startup = source([
   'System.exitOnNoWindowStartup=false;',
   'var rows=[];function record(s){rows.add(s);rows.save("native-events.txt");}',

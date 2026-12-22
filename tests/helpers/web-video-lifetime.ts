@@ -88,6 +88,7 @@ export type WebVideoLifetimeCase =
   | 'retain-zero-opening'
   | 'stalled-private-preroll'
   | 'regressed-private-preroll'
+  | 'reverted-private-preroll'
   | 'opening-retry'
   | 'opening-retry-drift'
   | 'opening-retry-deadline'
@@ -196,9 +197,10 @@ export async function exerciseWebVideoLifetime(name: WebVideoLifetimeCase, bytes
   const refreshRebuilt = name === 'refresh-rebuilt-layer' || name === 'refresh-rebuilt-stall'
   const emptyCounters = name === 'refresh-empty-mixer' || name === 'refresh-empty-overlay'
   const openingEof = name.startsWith('opening-eof-')
-  const regressedPreroll = name === 'regressed-private-preroll'
+  const revertedPreroll = name === 'reverted-private-preroll'
+  const regressedPreroll = name === 'regressed-private-preroll' || revertedPreroll
   const stalledPreroll = name === 'stalled-private-preroll' || regressedPreroll
-  let regressedAt: number | undefined
+  let regressedAt: number | undefined, stoppedPrerollClock: number | undefined
   const exhaustion = { ends: 0, registrations: 0, replay: -1, private: false }
   const rebuilding = name === 'replace-silent-layer' || refreshRebuilt || name === 'close-rebuilt-layer' ||
     name === 'reject-rebuilt-audio' || name === 'rebuilt-deadline'
@@ -214,6 +216,7 @@ export async function exerciseWebVideoLifetime(name: WebVideoLifetimeCase, bytes
   const openingReturns: { time: number; frames: number; requested: number }[] = []
   const stalledReturn = name.startsWith('edit-return-stalled-')
   let traceOpening: ((event: string, id?: number, metadata?: VideoFrameCallbackMetadata) => void) | undefined
+  let checkPausedOpening: (() => void) | undefined
   const openingEvents = new AbortController()
   const retiredOpenings: { callback: VideoFrameRequestCallback; now: number; metadata: VideoFrameCallbackMetadata }[] = []
   const heldEdit = name.startsWith('held-edit-'), addressedOpening = name === 'switch-opening-clock' || name === 'switch-opening-retry'
@@ -381,14 +384,19 @@ export async function exerciseWebVideoLifetime(name: WebVideoLifetimeCase, bytes
             get: () => opening.writes.length === 1 || seeking.call(element) })
           Object.defineProperty(element, 'currentTime', { configurable: true, get: () => clock.get!.call(element),
             set(value: number) {
+              if (revertedPreroll && !opening.writes.length) {
+                stoppedPrerollClock = clock.get!.call(element)
+                check(value === .125 && element.paused && stoppedPrerollClock! >= 2 / 12,
+                  'Expected the stopped decoder to have passed the requested picture')
+              }
               opening.writes.push(value)
               if (regressedPreroll && opening.writes.length === 2) {
-                // Tests 458: the real second seek ended at the warmup
-                // picture. Reproduce that clock with a native seek to zero.
+                // Tests 458: the second seek ended either back at zero
+                // or at the later stopped clock. Seek the real decoder.
                 check(value === .125 && held.size === 0 && frames.size === 1 && element.paused,
                   'The stalled request was not retired before the regression')
-                clock.set!.call(element, 0)
-                traceOpening?.('return-to-zero')
+                clock.set!.call(element, revertedPreroll ? stoppedPrerollClock! : 0)
+                traceOpening?.(revertedPreroll ? 'return-to-stop' : 'return-to-zero')
                 return
               }
               if (opening.writes.length === (regressedPreroll ? 3 : 2)) {
@@ -396,8 +404,10 @@ export async function exerciseWebVideoLifetime(name: WebVideoLifetimeCase, bytes
                   !!element.closest('.video-presentation-surface'), 'The reissued preroll lost its private decoder')
                 if (regressedPreroll) {
                   regressedAt = clock.get!.call(element)
-                  check(value === .125 && !element.seeking && regressedAt! >= 0 && regressedAt! < 1 / 12,
-                    'The decoder had not settled in the opening picture')
+                  check(value === .125 && !element.seeking && (revertedPreroll
+                    ? Math.abs(regressedAt! - stoppedPrerollClock!) <= 1e-6
+                    : regressedAt! >= 0 && regressedAt! < 1 / 12),
+                  'The decoder had not settled at the expected earlier clock')
                 }
                 holdFrames = false
               }
@@ -450,20 +460,26 @@ export async function exerciseWebVideoLifetime(name: WebVideoLifetimeCase, bytes
         }
         const clock = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, 'currentTime')!
         let redirectFrom: number | undefined
-        if (stuckRewind) {
-          // Keep only the first return's seeking flag high. Both zero
-          // assignments, the final seeked and all pixels are native.
+        if (pausedOpening) {
+          // Only retry and cancellation hold the first return's seeking
+          // flag high. The zero assignments and all pixels are native.
           const seeking = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, 'seeking')!.get!
-          Object.defineProperty(element, 'seeking', { configurable: true, get() {
+          if (stuckRewind) Object.defineProperty(element, 'seeking', { configurable: true, get() {
             return (opening.writes.length === 2 && opening.writes[1] === 0) || seeking.call(element)
           } })
           traceOpening = (event, id, metadata) => {
             if (openingTrace.length >= 128) openingTrace.shift()
+            const ranges = element.seekable
             openingTrace.push({ event, id, at: performance.now(), requested: opening.writes.slice(),
               clock: element.currentTime, seeking: element.seeking, nativeSeeking: seeking.call(element),
-              paused: element.paused, ready: element.readyState, volume: gain.volume, mediaTime: metadata?.mediaTime })
+              paused: element.paused, ready: element.readyState, volume: gain.volume, mediaTime: metadata?.mediaTime,
+              presentedFrames: metadata?.presentedFrames, presentationTime: metadata?.presentationTime,
+              played: playClocks.length, held: held.size, pending: frames.size, nativeClock: clock.get!.call(element),
+              muted: element.muted, private: !!element.closest('.video-presentation-surface'),
+              seekable: Array.from({ length: ranges.length }, (_, i) => [ranges.start(i), ranges.end(i)]) })
+            checkPausedOpening?.()
           }
-          for (const event of ['seeking', 'seeked', 'error'])
+          for (const event of ['loadeddata', 'canplaythrough', 'seeking', 'seeked', 'play', 'playing', 'pause', 'ended', 'error'])
             element.addEventListener(event, () => traceOpening?.(event), { signal: openingEvents.signal })
         }
         Object.defineProperty(element, 'currentTime', { configurable: true,
@@ -809,7 +825,7 @@ export async function exerciseWebVideoLifetime(name: WebVideoLifetimeCase, bytes
         opened.snapshot?.status === 'stop' && opened.snapshot.position === 0 &&
         data[3] === 255 && Array.from({ length: 7 }, (_, i) => data[(12 * 64 + 8 + i * 8) * 4]!).every(v => v < 60),
       'The private seek did not prove the intermediate and returned pictures')
-      switchEvidence.push({ phase: name, writes: opening.writes, regressedAt, submitted, snapshot: opened.snapshot })
+      switchEvidence.push({ phase: name, writes: opening.writes, stoppedPrerollClock, regressedAt, submitted, snapshot: opened.snapshot })
     } else if (openingEof) {
       const timeline = await readVideoTimeline(bytes)
       if (!timeline || timeline.times.length !== 18 || timeline.times[0] !== 0 || timeline.audioStreams !== 0)
@@ -1671,8 +1687,12 @@ export async function exerciseWebVideoLifetime(name: WebVideoLifetimeCase, bytes
           reason = await rejected(loading)
           check(reason.includes(deadline ? 'timed out restoring its opening clock' : 'lost its recovered opening picture'),
             'Unexpected private opening failure: ' + reason)
-          if (deadline) check(performance.now() - started >= 14500 && performance.now() - returning < 14500 &&
-            opening.writes.length === 5, 'A private retry renewed the opening deadline')
+          if (deadline) {
+            check(performance.now() - started >= 14500 && performance.now() - returning < 14500 &&
+              opening.writes.length === 5, 'A private retry renewed the opening deadline')
+            check(reason.includes('"phase":"excursion"') && reason.includes('"paused":true') &&
+              reason.includes('"seeking":false'), 'The timeout lost the stopped decoder state: ' + reason)
+          }
           delayed?.callback(delayed.now, delayed.metadata)
           check(!video.isConnected && !audio.size && !urls.size, 'The rejected private decoder survived')
         } else {
@@ -1719,12 +1739,28 @@ export async function exerciseWebVideoLifetime(name: WebVideoLifetimeCase, bytes
       holdFrames = true
       const loading = send({ op: 'open', id: 7, epoch: 1, name: 'opening-clock.mp4', bytes, timeline,
         settings: { ...defaultVideoSettings(), mode: zero ? 2 : pausedOpening ? 0 : 1, visible: zero || pausedOpening } })
-      await Promise.race([loading, until(() => {
+      const openingReady = () => {
         const [element] = audio
         return !!element && held.size === 1 && !element.seeking && (pausedOpening
           ? element.paused && opening.writes.length === 1 && Math.abs(element.currentTime - .043) < 1e-6
           : !element.paused && element.currentTime >= .1)
-      })])
+      }
+      if (pausedOpening) {
+        // The last paused rVFC and the warmup task can run less than a
+        // polling interval apart. Release the real frame in the microtask
+        // after both it and the stopped clock have arrived, in either order.
+        let timer: number | undefined
+        const submitted = new Promise<void>((resolve, reject) => {
+          timer = window.setTimeout(() => reject(new Error('Missing the paused opening submission')), 10000)
+          checkPausedOpening = () => {
+            if (playClocks.length) reject(new Error('Playback began before a paused opening was submitted'))
+            else if (openingReady()) resolve()
+          }
+          checkPausedOpening()
+        })
+        try { await Promise.race([loading, submitted]) }
+        finally { window.clearTimeout(timer); checkPausedOpening = undefined }
+      } else await Promise.race([loading, until(openingReady)])
       const [video] = audio
       if (!(video instanceof HTMLVideoElement) || held.size !== 1)
         throw new Error('Missed real opening callback during private loading')

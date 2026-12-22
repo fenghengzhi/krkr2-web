@@ -3,7 +3,7 @@ import { enableGameSound } from '../helpers/enable-game-sound.ts'
 import { resolve } from 'node:path'
 import { gzipSync } from 'node:zlib'
 import { test, expect, observeVideoFrames } from '../helpers/video-presentation-browser.ts'
-import { launchWindowAttention } from '../helpers/web-window-attention.ts'
+import { launchWindowAttention, observeWindowAttentionStartup, type WindowStartupTiming } from '../helpers/web-window-attention.ts'
 import { installFirstFrameRecoveryGate, videoFirstFrameRecoverySource,
   type FirstFrameRecoveryWindow, type RecoveryMode } from '../helpers/video-first-frame-recovery.ts'
 import { installVideoAudioProbe, observeVideoAudio, observeVideoMedia } from '../helpers/video-audio-probe.ts'
@@ -26,6 +26,7 @@ for (const path of ['recover', 'replay', 'rebuild'] as const) {
     await installFirstFrameRecoveryGate(page)
     await page.goto(`/?backend=${backend}`)
     test.skip(backend === 'jspi' && !await page.evaluate(() => 'Suspending' in WebAssembly), 'JSPI unavailable')
+    const startup = await observeWindowAttentionStartup(page), timing: WindowStartupTiming = {}
     const gate = () => page.evaluate(() => {
       const gate = (window as unknown as FirstFrameRecoveryWindow).firstFrameRecoveryGate
       return { attempts: gate.attempts, ends: gate.ends, frames: gate.frames, seeks: gate.seeks, replayRegistrations: gate.replayRegistrations,
@@ -34,7 +35,10 @@ for (const path of ['recover', 'replay', 'rebuild'] as const) {
     try {
       game = await launchWindowAttention(page, backend, binary, videoFirstFrameRecoverySource(replay, rebuild),
         [{ name: 'cutscene.mp4', mimeType: 'video/mp4',
-          buffer: readFileSync(resolve('out/verification/video-tracks/numbered-multitrack.mp4')) }], true)
+          buffer: readFileSync(resolve('out/verification/video-tracks/numbered-multitrack.mp4')) }], true, timing, [
+            'cutscene-opening', { text: 'cutscene-opened', timeout: 17000 }, 'cutscene-paused',
+            { text: 'cutscene-recovery-ready', timeout: 17000 },
+          ])
       await expect(page.getByText('cutscene-recovery-ready', { exact: true })).toBeVisible()
       const surface = game.surface('Cutscene recovery'), canvas = surface.locator('canvas[data-window-id]'),
         collect = async () => {
@@ -241,7 +245,9 @@ for (const path of ['recover', 'replay', 'rebuild'] as const) {
     try { await info.attach('first-frame-recovery-pixels.json.gz', {
       contentType: 'application/gzip', body: gzipSync(JSON.stringify(pixels)) }) } catch (error) { failures.push(error) }
     try { await info.attach('first-frame-recovery-observations', { contentType: 'application/json',
-      body: JSON.stringify({ observations, gate: await gate(), media: await observeVideoMedia(page),
+      body: JSON.stringify({ timing,
+        startup: await startup.evaluate(({ start, observer }) => { observer.disconnect(); return start }),
+        observations, gate: await gate(), media: await observeVideoMedia(page),
         audio: await observeVideoAudioChannels(page), logs: await page.locator('#logs').innerText() }) }) }
     catch (error) { failures.push(error) }
     if (compareParents) try {

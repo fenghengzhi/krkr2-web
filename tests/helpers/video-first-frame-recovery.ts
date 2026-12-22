@@ -11,7 +11,9 @@ recoveryWindow.add(recoveryLeft);recoveryWindow.add(recoveryRight);
 recoveryLeft.setPos(0,0,64,48);recoveryRight.setPos(80,0,64,48);recoveryLeft.visible=recoveryRight.visible=true;
 var recoveryMovie=new VideoOverlay(recoveryWindow);recoveryMovie.mode=vomLayer;
 recoveryMovie.layer1=recoveryLeft;recoveryMovie.layer2=recoveryRight;
-recoveryMovie.open("cutscene.mp4");recoveryMovie.pause();
+Debug.message("cutscene-opening");
+recoveryMovie.open("cutscene.mp4");Debug.message("cutscene-opened");
+recoveryMovie.pause();Debug.message("cutscene-paused");
 ${replay ? 'recoveryMovie.enabledAudioStream=1;' : 'recoveryMovie.frame=10;'}
 var recoveryRound=0,recoveryButton=new Layer(recoveryWindow,recoveryRoot);recoveryWindow.add(recoveryButton);
 recoveryButton.setPos(0,56,160,24);recoveryButton.holdAlpha=false;

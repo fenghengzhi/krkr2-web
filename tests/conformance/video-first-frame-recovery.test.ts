@@ -529,7 +529,7 @@ function pendingPaint() {
 }
 
 function fixture(initialSeek = false, replayOnEnded: boolean | (() => boolean) = false,
-  armError?: Error, paint?: ReturnType<typeof pendingPaint>) {
+  armError?: Error, paint?: ReturnType<typeof pendingPaint>, rearmPaused?: () => void) {
   let expire!: () => void, cancelled = false, allowed = true, starts = 0, plays = 0, rearms = 0,
     resolve!: () => void, reject!: (error: unknown) => void
   const errors: unknown[] = [], state = Object.assign(new EventTarget(), {
@@ -559,6 +559,7 @@ function fixture(initialSeek = false, replayOnEnded: boolean | (() => boolean) =
     },
     allowed: () => allowed,
     initialSampleSeek: () => initialSeek,
+    rearmPaused,
     started() { starts++ }, failed(error) { errors.push(error) },
   })
   return { state, recovery, errors, expire: () => expire(), allow: (value: boolean) => { allowed = value },
@@ -589,6 +590,56 @@ test('a queued paused submission before or after the paint callback prevents all
     stale(); late()
     f.recovery.resume()
     assert.deepEqual([paint.pending, f.starts, f.plays, f.state.paused, f.state.muted], [[0], 0, 0, true, false])
+  }
+})
+
+test('a paused edit can renew the pre-load callback once before muted playback under the original deadline', async () => {
+  for (const mode of ['submitted', 'missing', 'hidden', 'suspended', 'cancel', 'moved', 'error']) {
+    const paint = pendingPaint(), error = new Error('Could not renew paused submission')
+    let requests = 0
+    const f = fixture(true, false, undefined, paint, () => {
+      requests++
+      if (mode === 'error') throw error
+    })
+    f.state.frames = 2
+    f.expire()
+    paint.paint()
+    assert.equal(requests, 0)
+    if (mode === 'moved') f.initialSeek(false)
+    if (mode === 'hidden') f.allow(false)
+    paint.tick()
+    if (mode === 'hidden') {
+      assert.equal(requests, 0)
+      f.allow(true)
+      f.recovery.resume()
+    }
+    assert.equal(requests, mode === 'moved' ? 0 : 1)
+    assert.deepEqual([f.starts, f.plays, f.state.paused, f.state.muted], [0, 0, true, false])
+    if (mode !== 'error' && mode !== 'moved') {
+      assert.deepEqual(paint.pending, [1, 350])
+      const stale = paint.stale()
+      if (mode === 'suspended') {
+        f.recovery.suspend()
+        stale()
+        assert.deepEqual(paint.pending, [0])
+        f.recovery.resume()
+      }
+      if (mode !== 'missing' && mode !== 'cancel') paint.paint()
+      if (mode === 'submitted' || mode === 'cancel') f.recovery.close()
+      else {
+        paint.tick()
+        assert.equal(f.plays, 1)
+        f.resolve()
+        await Promise.resolve()
+        f.recovery.resume()
+        assert.deepEqual([f.starts, f.plays, f.state.muted], [1, 1, true])
+      }
+      stale()
+      assert.equal(requests, 1)
+      assert.equal(f.plays, mode === 'submitted' || mode === 'cancel' ? 0 : 1)
+    }
+    f.recovery.close()
+    assert.deepEqual([paint.pending, f.state.paused, f.state.muted, f.errors], [[0], true, false, mode === 'error' ? [error] : []])
   }
 })
 

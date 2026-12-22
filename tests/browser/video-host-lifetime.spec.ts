@@ -104,6 +104,7 @@ for (const name of [
   'retain-zero-opening',
   'stalled-private-preroll',
   'regressed-private-preroll',
+  'reverted-private-preroll',
   'opening-retry',
   'opening-retry-drift',
   'opening-retry-deadline',
@@ -333,6 +334,7 @@ for (const name of [
     if (name === 'retain-warm-opening' || name === 'retain-zero-opening') expect(result.switchEvidence).toHaveLength(1)
     if (name.endsWith('-private-preroll')) expect(result.switchEvidence).toMatchObject([{
       phase: name, snapshot: { position: 0, status: 'stop', frame: 0 },
+      ...(name === 'reverted-private-preroll' ? { stoppedPrerollClock: expect.any(Number), regressedAt: expect.any(Number) } : {}),
     }])
     if (name === 'displaced-warm-opening') expect(result.switchEvidence).toMatchObject([{
       phase: name, snapshot: { position: 0 }, comparedBytes: 12288, displacedBytes: 12288,

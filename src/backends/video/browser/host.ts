@@ -129,6 +129,7 @@ interface VideoStage extends VideoPreparation {
 }
 interface FirstFrameWait {
   expire?: () => void
+  restoring?: 'pause' | 'replay' | 'rewind' | 'excursion' | 'first-picture' | 'lead-in' | 'clock'
   discarded?: SilentProgress
   rearmed?: SilentProgress
   frozen?: HeldOpening
@@ -1447,6 +1448,7 @@ export class WebVideoHost {
     // loadeddata may precede the first decoded/presented image. In particular,
     // an immediate paused seek can otherwise be overwritten by that initial
     // image, and layer readback can copy transparent pixels instead of a frame.
+    opening.restoring = undefined
     let restoreTime: number | undefined, initialSampleSeek: number | undefined, recovered = false, replayed = false,
       playingSince: number | undefined, beforePause: number | undefined, primary: unknown
     const presentation: { element?: HTMLDivElement } = {},
@@ -1497,6 +1499,7 @@ export class WebVideoHost {
               const recovery = movie.firstFrameRecovery
               movie.firstFrameRecovery = undefined
               if (recovery?.started && !failures.length) {
+                opening.restoring = 'pause'
                 replayed = recovery.replayed
                 playingSince = recovery.playingSince
                 // Capture the last moving clock before close() calls pause.
@@ -1566,6 +1569,7 @@ export class WebVideoHost {
               duration: element.duration, fragmentEnd: movie.variant.fragments?.sampleEnd,
               originalFragmentHeaders: movie.variant.fragments?.original,
               recoveryStarted: recovered, recoveryReplayed: movie.firstFrameRecovery?.replayed,
+              rearmedPaused: movie.firstFrameRecovery?.rearmedPaused,
               discardedWarmup: opening.discarded, rearmedWarmup: opening.rearmed,
               replacedAtFrozenClock: opening.frozen,
               autoplayDenied: movie.firstFrameRecovery?.denied,
@@ -1644,19 +1648,21 @@ export class WebVideoHost {
             }
             loaded = true
             if (!presented && movie.timeline?.times.length && movie.timeline.times[0]! >= 0) {
+              const replaceable = !!stage.previous || movie.settings.mode === 1
+              const privateSurface = () => !!presentation.element?.isConnected &&
+                element.parentElement === presentation.element && presentation.element.style.opacity === '0'
               const allowed = () => !settled && !presented && !this.closed && !this.isPaused &&
                 element.ownerDocument.visibilityState === 'visible' && !movie.disposed && movie.element === element &&
                 !stage.disposed && !stage.abort.signal.aborted && this.stages.get(movie.id) === stage &&
-                stage.movie === movie && !movie.seeking
-              const replaceable = !!stage.previous || movie.settings.mode === 1
+                stage.movie === movie && !movie.seeking && !element.error &&
+                (initialSampleSeek === undefined || replaceable || privateSurface())
               movie.firstFrameRecovery = recoverVideoFirstFrame(element, {
                 schedule: (callback, delay) => this.timeouts.start(delay, callback),
                 // A first overlay or mixer must keep its original decoder.
                 // It may also exhaust every picture before its callback is
                 // delivered. Only replay while that decoder is still private.
                 replayOnEnded: {
-                  allowed: () => replaceable || (!!presentation.element?.isConnected &&
-                    element.parentElement === presentation.element && presentation.element.style.opacity === '0'),
+                  allowed: () => replaceable || privateSurface(),
                   rearm: () => {
                     // A pending silent-progress refresh must not replace
                     // the new registration after the automatic rewind.
@@ -1667,6 +1673,7 @@ export class WebVideoHost {
                 allowed,
                 initialSampleSeek: () => initialSampleSeek !== undefined && !element.seeking &&
                   Math.abs(element.currentTime * 1000 - initialSampleSeek) < 0.001,
+                rearmPaused: replaceable ? undefined : requestPresentation,
                 started: () => {
                   ensurePrivatePresentation()
                   restoreTime ??= element.currentTime
@@ -1725,6 +1732,7 @@ export class WebVideoHost {
         if (replayed && element.paused && element.seeking &&
             Math.abs(element.currentTime - first / 1000) <= 1e-8 &&
             movie.presentedTime !== undefined && videoPresentedFrameAt(timeline, movie.presentedTime) === 0) {
+          opening.restoring = 'replay'
           await this.seekSeconds(movie, first / 1000)
           this.stageCurrent(stage)
         }
@@ -1750,6 +1758,7 @@ export class WebVideoHost {
           ? firstFrameRecoveryExcursion(element, timeline, movie.presentedTime, refreshOpening, beforePause) : undefined
         let displaced = false
         if (restoreTime !== undefined && (pausedAddress !== undefined || !refreshOpening && retain)) {
+          opening.restoring = 'rewind'
           const rewind = pausedAddress !== undefined
             ? await this.returnToLeadIn(movie, stage, pausedAddress)
             : await this.restoreOpeningPicture(movie, stage, restoreTime)
@@ -1767,6 +1776,7 @@ export class WebVideoHost {
           // can reuse that buffer without another rVFC. Change the private
           // decoder to a different, really presented sample before returning;
           // neither this image nor its zero-gain audio is exposed to the game.
+          opening.restoring = 'excursion'
           await this.seekClockPresented(movie, excursion.position, () => this.stageCurrent(stage), undefined,
             privateSampleTarget(element, timeline, excursion.frame, scheduleRetry, {
               history: movie.seenSamples, schedule: (retry, delay = 100) => this.timeouts.start(delay, retry),
@@ -1785,10 +1795,12 @@ export class WebVideoHost {
           openingTarget.refreshPaused = true
           openingTarget.requireNewCounter = true
         }
+        opening.restoring = 'first-picture'
         await this.seekClockPresented(movie, openingPosition, () => this.stageCurrent(stage), undefined, openingTarget)
         if (returnToStart && element.currentTime !== address) {
           // Once a private sample has been recovered, seeked alone cannot
           // prove it survived returning to the beginning of the audio.
+          opening.restoring = 'lead-in'
           const retained = pausedAddress !== undefined
             ? await this.returnToLeadIn(movie, stage, address) === 'retained'
             : movie.presentedTime !== undefined && videoReportedFrameAt(timeline, movie.presentedTime) === 0 &&
@@ -1801,7 +1813,10 @@ export class WebVideoHost {
       // Restoring an initial empty edit can clamp to the browser's earliest
       // seekable position. The real first frame is already proven above; keep
       // the browser's actual clock rather than waiting forever for zero.
-      if (restoreTime !== undefined && !laterTarget) await this.seekSeconds(movie, restoreTime)
+      if (restoreTime !== undefined && !laterTarget) {
+        opening.restoring = 'clock'
+        await this.seekSeconds(movie, restoreTime)
+      }
       // The replacement still needs its target's real presentation and, for
       // a paused audio switch, the complete old image. A real warmup frame is
       // not permission to commit this private decoder at an arbitrary clock.
@@ -2133,7 +2148,7 @@ export class WebVideoHost {
     const stage = this.stages.get(movie.id)!, opening: FirstFrameWait = {}
     // A replacement shares the first decoder's deadline. A timeout, decode
     // failure or denied autoplay never gives it another 15 seconds.
-    let skippedRestore: boolean, expired = false, restoring = false
+    let skippedRestore: boolean, expired = false, restoreTimeout: string | undefined
     stage.phase = 'load'
     stage.expireOpening = () => {
       expired = true
@@ -2141,7 +2156,15 @@ export class WebVideoHost {
       else {
         // The initial callback already arrived. A pause or private seek
         // still belongs to this same opening, including any decoder retry.
-        restoring = true
+        // Snapshot the live decoder. Aborting can release the media and
+        // reset both its clock and its pending seek synchronously.
+        restoreTimeout = 'Video first frame timed out restoring its opening clock'
+        const video = movie.element
+        try {
+          restoreTimeout += ' ' + JSON.stringify({ phase: opening.restoring, currentTime: video.currentTime,
+            paused: video.paused, seeking: video.seeking, readyState: video.readyState,
+            presentedTime: movie.presentedTime, presentedFrames: movie.presentedFrames })
+        } catch { /* Unavailable media properties must not prevent cancellation. */ }
         stage.abort.abort()
       }
     }
@@ -2158,7 +2181,7 @@ export class WebVideoHost {
         } catch (error) {
           // A late durationchange during a private clock restoration can
           // outlive the first-frame wait. Do not start an unbounded new wait.
-          if (restoring) throw new Error('Video first frame timed out restoring its opening clock', { cause: error })
+          if (restoreTimeout) throw new Error(restoreTimeout, { cause: error })
           if (expired) throw error
           // One duration correction and at most one stalled decoder per open.
           if (error instanceof OverstatedFragmentDuration && movie.variant.fragments && !movie.variant.fragments.original)

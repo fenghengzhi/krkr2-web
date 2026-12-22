@@ -169,7 +169,7 @@ export interface ClockPresentationTarget {
     schedule(retry: () => void): () => void
     address(position: number): number | undefined
     /** Initial preroll only. The original seek is still outstanding,
-     * even if the decoder has fallen back to the opening picture. */
+     * even if the decoder has fallen back to a previous clock. */
     canReissue?(position: number): boolean
     previous?: {
       timeline: VideoTimeline
@@ -276,12 +276,29 @@ export function privateOpeningExcursion(
   }
 }
 
+/** A late opening callback can still describe picture zero when the paused
+ * decoder has advanced by several seconds. A repeated seek can land back
+ * at that stopped clock. Remember its unique sample before moving away.
+ * A small advance within it is possible while the pause settles. This can
+ * authorize a retry, never a clock match or an accepted presentation. */
+function stoppedPrerollSample(video: HTMLVideoElement, timeline: VideoTimeline, frame: number, end: number) {
+  if (!video.paused || video.seeking || video.ended || video.error || video.readyState < 2) return
+  const clock = video.currentTime * 1000, sample = videoReportedFrameAt(timeline, clock)
+  if (sample === undefined || sample <= frame || !(clock <= end && clock < video.duration * 1000)) return
+  const start = timeline.times[sample]!, next = timeline.times[sample + 1] ?? timeline.duration
+  if (!(clock > start + .001 && clock < next - .001 && next <= timeline.duration &&
+      videoPresentedFrameAt(timeline, start) === sample)) return
+  return { clock, start, next }
+}
+
 export function privateSampleTarget(video: HTMLVideoElement, timeline: VideoTimeline, frame: number,
   schedule?: (retry: () => void) => () => void,
   visit?: Omit<PrivateOpeningVisit, 'canVisit'> & { canVisit?: () => boolean }): ClockPresentationTarget {
   const canVisit = visit?.canVisit
   const originalEnd = schedule && canVisit
     ? seekableEndAt(video.seekable, timeline.times[0]!) : undefined
+  const stopped = frame > 0 && originalEnd !== undefined
+    ? stoppedPrerollSample(video, timeline, frame, originalEnd) : undefined
   return {
     contains: time => videoReportedFrameAt(timeline, time) === frame,
     exact: time => videoPresentedFrameAt(timeline, time) === frame,
@@ -296,12 +313,20 @@ export function privateSampleTarget(video: HTMLVideoElement, timeline: VideoTime
         // WebKit may end a repeated private seek at the warmup picture,
         // e.g. 0 or 1.192 microseconds instead of 125 milliseconds. Identify
         // that sample without relaxing the destination's clock tolerance.
-        const clock = video.currentTime * 1000
-        if (video.seeking ? !matchesVideoClock(video.currentTime, position) :
-          !(clock >= timeline.times[0]! && clock < position && videoReportedFrameAt(timeline, clock) === 0)) return false
         const end = seekableEndAt(video.seekable, timeline.times[0]!)
+        if (end === undefined || position > end) return false
+        const seconds = video.currentTime, clock = seconds * 1000
+        if (video.seeking) {
+          if (!matchesVideoClock(seconds, position)) return false
+        } else {
+          const initial = clock >= timeline.times[0]! && clock < position && videoReportedFrameAt(timeline, clock) === 0
+          const reverted = stopped && clock >= stopped.clock - .001 &&
+            clock > stopped.start + .001 && clock < stopped.next - .001 &&
+            clock <= originalEnd && clock <= end && clock < video.duration * 1000
+          if (!initial && !reverted) return false
+        }
         const address = privateSamplePosition(video, timeline, frame)
-        return end !== undefined && position <= end && address !== undefined &&
+        return address !== undefined &&
           Math.abs(address - position) < 1e-6 && videoReportedFrameAt(timeline, position) === frame
       } : undefined,
       opening: frame === 0 && visit?.canVisit && originalEnd !== undefined ? {
@@ -778,7 +803,7 @@ export function waitForClockPresentation(
               const stalled = video.seeking
               if ((stalled && (reissued || presented)) || !privateRetry.canReissue?.(position)) return
               // At most one repeated write for a stalled seek. Only an
-              // actual return to picture zero can then justify another.
+              // return to the opening or stopped picture can justify another.
               // A valid intermediate PTS can arrive at the reverted clock.
               // Retain its counter, but require a fresh submission after
               // restoring the clock under the same waiter and deadline.

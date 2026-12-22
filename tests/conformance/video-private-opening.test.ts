@@ -88,14 +88,14 @@ function decoder(visit = false) {
 
 // WebKit Tests 418. Playback had advanced to 2.18473 s, while the only
 // callback was for picture 0. A private seek to frame 1 stalled at .125 s.
-function stalledPreroll() {
+function stalledPreroll(stoppedClock = 2.1847299583333335, indexedUntil = 6) {
   const f = decoder(), track: VideoTimeline = {
     times: Array.from({ length: 72 }, (_, i) => i * 1000 / 12),
     duration: 6000, frameDuration: 1000 / 12, videoStreams: 1, audioStreams: 2,
   }
-  let clock = 2.1847299583333335, current = true, finish!: () => void
+  let clock = stoppedClock, current = true, finish!: () => void
   f.state.duration = 6
-  f.state.seekable = { length: 1, start: () => 0, end: () => 6 }
+  f.state.seekable = { length: 1, start: () => 0, end: () => indexedUntil }
   Object.defineProperty(f.video, 'currentTime', { get: () => clock, set(value: number) {
     assert.equal(f.pending.size, 1)
     f.writes.push(value)
@@ -163,6 +163,54 @@ test('a private preroll that falls back to picture zero must still submit its ne
     assert.deepEqual(f.observed, [1 / 12])
     assert.equal(f.video.currentTime, .125)
     f.released(stalled ? 2 : 1)
+  }
+})
+
+// Tests 458 WebKit, first-frame-recovery / Asyncify bytecode. The held
+// first callback still reported zero. pause and the second seeked event
+// reported two clocks inside picture 28, long after the requested picture.
+test('a startup seek reverting to the later stopped picture needs a new clock and a new submission', async () => {
+  for (const reverted of [2.377987625000071, 2.383945125]) {
+    const f = stalledPreroll(2.377987625000071), deadline = f.alarms.expire
+    f.retry()
+    f.stoppedAt(reverted)
+    f.take()(28 / 12, 29)
+    const old = f.pending.values().next().value!
+    const retry = f.alarms.retry!
+    retry()
+    retry()
+    assert.deepEqual(f.writes, [.125, .125, .125])
+    assert.equal(f.alarms.expire, deadline)
+    old(performance.now(), { mediaTime: 1 / 12, presentedFrames: 31, presentationTime: performance.now() } as VideoFrameCallbackMetadata)
+    f.take()(1 / 12, 29)
+    assert.deepEqual(f.observed, [])
+    f.take()(1 / 12, 30)
+    assert.deepEqual(f.observed, [1 / 12])
+    assert.equal(f.alarms.expire, deadline)
+    f.finish()
+    await f.result
+    assert.equal(f.video.currentTime, .125)
+    f.released(2)
+  }
+})
+
+test('a different stopped sample, ambiguous edge or broken interval cannot justify another startup seek', async () => {
+  for (const mode of ['before', 'after', 'edge', 'original-edge', 'target', 'gap', 'new-gap', 'expired', 'cancelled']) {
+    const f = stalledPreroll(mode === 'original-edge' ? 28 / 12 : mode === 'target' ? .132 : 2.377987625000071,
+      mode === 'gap' ? 2 : 6)
+    f.retry()
+    const retry = f.alarms.retry!
+    f.stoppedAt(mode === 'before' ? 2.37 : mode === 'after' ? 2.42 : mode === 'edge' ? 29 / 12 - .0000005 :
+      mode === 'target' ? .14 : 2.383945125)
+    f.state.seekable.end = () => mode === 'new-gap' ? 2.38 : 6
+    if (mode === 'expired') f.alarms.expire!()
+    if (mode === 'cancelled') f.abort.abort()
+    retry()
+    assert.deepEqual(f.writes, [.125, .125], mode)
+    f.abort.abort()
+    f.finish()
+    await assert.rejects(f.result, mode === 'expired' ? /presentation timed out/ : /cancelled/)
+    f.released(2)
   }
 })
 

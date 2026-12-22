@@ -471,6 +471,9 @@ export function recoverVideoFirstFrame(video: StartupVideo, options: {
   /** The private open has completed a real forward seek across its initial
    * empty edit and is still paused at its first sample, without any rVFC. */
   initialSampleSeek?(): boolean
+  /** Refresh the pre-load registration once on a private decoder which
+   * must be kept. The caller still validates the picture and the rewind. */
+  rearmPaused?(): void
   /** Recheck the private presentation owner when the decoder can actually
    * restart. Page or game suspension can outlive the original ended event. */
   replayOnEnded?: { allowed(): boolean; rearm(): void }
@@ -480,7 +483,7 @@ export function recoverVideoFirstFrame(video: StartupVideo, options: {
   const muted = video.muted
   let elapsed = false, started = false, closed = false, suspended = false,
     pending = false, retry = false, denied: string | undefined
-  let cancelPaint: (() => void) | undefined, waitedForPaint = false
+  let cancelPaint: (() => void) | undefined, waitedForPaint = false, rearmedPaused = false
   const retirePaint = () => { cancelPaint?.(); cancelPaint = undefined }
   let playingSince: number | undefined
   const playing = () => {
@@ -494,7 +497,7 @@ export function recoverVideoFirstFrame(video: StartupVideo, options: {
     replay = 'requested'
     resume()
   }
-  const resume = () => {
+  const resume = (): void => {
     if (!elapsed || closed || suspended || denied || cancelPaint || !options.allowed()) return
     // The exhausted decoder has no more frames to submit. Only an actual
     // ended event grants one restart, even across page or game suspension.
@@ -510,6 +513,15 @@ export function recoverVideoFirstFrame(video: StartupVideo, options: {
       // 4621 ms, after a timer had already started the decoder. Recheck all
       // eligibility conditions before moving, muting or playing the element.
       const view = video.ownerDocument.defaultView
+      if (view && waitedForPaint && !rearmedPaused && options.rearmPaused && options.initialSampleSeek?.()) {
+        // The original request predates src/load. Let its pending rendering
+        // update finish first. Give the loaded, paused decoder one fresh
+        // registration at the same clock before resorting to muted playback.
+        rearmedPaused = true
+        waitedForPaint = false
+        try { options.rearmPaused() } catch (error) { options.failed(error); return }
+        return resume()
+      }
       if (view && !waitedForPaint) {
         cancelPaint = deferVideoWarmup(view, options.schedule, () => {
           cancelPaint = undefined
@@ -564,6 +576,7 @@ export function recoverVideoFirstFrame(video: StartupVideo, options: {
   const cancel = options.schedule(() => { elapsed = true; resume() }, 1000)
   return {
     get started() { return started },
+    get rearmedPaused() { return rearmedPaused },
     get playingSince() { return playingSince },
     get replayed() { return replay === 'spent' },
     get denied() { return denied },
