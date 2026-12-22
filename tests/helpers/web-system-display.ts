@@ -151,6 +151,10 @@ export async function startSystemDisplayPlayers(
     systemDisplayScript +
       `
 var sdWindow=new Window();sdWindow.setInnerSize(96,64);sdWindow.visible=true;
+function sdFullscreenCandidate(){
+ Window.findFullScreenCandidates(96,64,32,3,1);
+ return Debug.getLastLog(1);
+}
 Debug.message("system-display:ready");
 `,
   )
@@ -206,6 +210,8 @@ Debug.message("system-display:ready");
           supplied.screenWidth = 7
           supplied.desktopLeft = 8
           supplied.desktopWidth = 9
+          if (supplied.fullscreenWidth !== undefined) supplied.fullscreenWidth = 10
+          if (supplied.fullscreenHeight !== undefined) supplied.fullscreenHeight = 11
           options.systemDisplay = { ...supplied }
         }
         options.desktopElement = document.body
@@ -245,6 +251,8 @@ export function readSystemDisplayDom(page: Page, index: number, fullscreen = fal
         width = fullscreen ? window.innerWidth : desktop.clientWidth,
         height = fullscreen ? window.innerHeight : desktop.clientHeight
       return {
+        fullscreenWidth: window.innerWidth,
+        fullscreenHeight: window.innerHeight,
         screenWidth: width,
         screenHeight: height,
         desktopLeft: 0,
@@ -307,6 +315,11 @@ export function rejectInvalidSystemDisplayPlayers(page: Page, entry: string) {
         ['string', { ...valid, desktopLeft: '12' }],
         ['overflow', { ...valid, screenHeight: 2147483648 }],
         ['underflow', { ...valid, desktopLeft: -2147483649 }],
+        ['missing fullscreen width', { ...valid, fullscreenHeight: 480 }],
+        ['missing fullscreen height', { ...valid, fullscreenWidth: 640 }],
+        ['fractional fullscreen width', { ...valid, fullscreenWidth: 640.5, fullscreenHeight: 480 }],
+        ['negative fullscreen height', { ...valid, fullscreenWidth: 640, fullscreenHeight: -1 }],
+        ['fullscreen overflow', { ...valid, fullscreenWidth: 2147483648, fullscreenHeight: 480 }],
       ],
       results = []
     const desktopCases: [string, unknown][] = [

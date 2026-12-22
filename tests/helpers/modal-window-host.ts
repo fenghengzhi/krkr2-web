@@ -352,6 +352,7 @@ export function installModalWindowHost() {
 declare global {
   interface Window {
     modalWindowHost: ReturnType<typeof installModalWindowHost>
+    otherModalWindowHost: ReturnType<typeof installModalWindowHost>
     modalWindowCapture: ReturnType<typeof observePointerCapture>
   }
 }

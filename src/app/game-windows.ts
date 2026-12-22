@@ -5,6 +5,7 @@ import type { WindowMoveRequest, WindowMoveMessage } from '../engine/ports/windo
 import type { WindowGeometry, WindowGeometryRequest, WindowGeometryScroll } from '../engine/ports/window-geometry.ts'
 import { copyWindowGeometry } from '../engine/scene/window-geometry.ts'
 import { measureWindowGeometry } from './window-geometry.ts'
+import { enterGameFullscreen } from './window-fullscreen.ts'
 import { captureWindowDrag, observeWindowInputLoss, releaseWindowPointer } from './window-drag.ts'
 import './game-windows.css'
 
@@ -117,7 +118,7 @@ export function createGameWindows(
     order = 0,
     fullscreenOrder = 0,
     fullscreen: WindowElement | undefined,
-    bodyOverflow: string | undefined
+    leaveViewport: (() => void) | undefined
   let pointer: { id: number; x: number; y: number } | undefined
   let moving: WindowElement | undefined
   stage.classList.add('game-desktop')
@@ -281,12 +282,15 @@ export function createGameWindows(
       previous.fullscreenSuppressed = true
       emit(previous, { type: 'exitFullScreen' })
     }
-    if (fullscreen && bodyOverflow === undefined) {
-      bodyOverflow = document.body.style.overflow
-      document.body.style.overflow = 'hidden'
-    } else if (!fullscreen && bodyOverflow !== undefined) {
-      if (document.body.style.overflow === 'hidden') document.body.style.overflow = bodyOverflow
-      bodyOverflow = undefined
+    if (fullscreen) {
+      leaveViewport ??= enterGameFullscreen(stage, (event) => {
+        if (moving || !fullscreen || !interactive(fullscreen)) return
+        event.preventDefault()
+        emit(fullscreen, { type: 'exitFullScreen' })
+      })
+    } else {
+      leaveViewport?.()
+      leaveViewport = undefined
     }
     stage.classList.toggle('game-desktop-multiple', windows.size > 1)
     stage.classList.toggle('game-desktop-fullscreen', !!fullscreen)
@@ -451,23 +455,6 @@ export function createGameWindows(
     element.className = className
     return element
   }
-  browser.addEventListener(
-    'keydown',
-    (event) => {
-      if (
-        event.key !== 'Escape' ||
-        event.isComposing ||
-        event.defaultPrevented ||
-        moving ||
-        !fullscreen ||
-        !interactive(fullscreen)
-      )
-        return
-      event.preventDefault()
-      emit(fullscreen, { type: 'exitFullScreen' })
-    },
-    { signal: abort.signal },
-  )
   browser.addEventListener('resize', () => {
     // The viewport can change behind a modal. This is an observation of
     // the page, not a user drag on the blocked parent. Remeasure the live
@@ -778,7 +765,7 @@ export function createGameWindows(
       leaveFullscreen.addEventListener(
         'click',
         () => {
-          if (interactive(surface)) emit(surface, { type: 'exitFullScreen' })
+          if (fullscreen === surface && interactive(surface)) emit(surface, { type: 'exitFullScreen' })
         },
         options,
       )
@@ -846,6 +833,8 @@ export function createGameWindows(
     dispose() {
       if (disposed) return
       disposed = true
+      leaveViewport?.()
+      leaveViewport = undefined
       scrollListeners.clear()
       abort.abort()
       for (const surface of windows.values()) remove(surface)

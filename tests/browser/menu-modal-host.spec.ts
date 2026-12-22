@@ -236,6 +236,111 @@ const parent = '.game-window[data-window-id="11"]',
   overlay = '.game-menu-overlay',
   popup = '.game-menu-popup'
 
+test('popup directions reveal the requested edges without moving or clipping command targets', async ({ page }, info) => {
+  test.setTimeout(60000)
+  await page.emulateMedia({ reducedMotion: 'no-preference' })
+  const errors = await launch(page), evidence: unknown[] = []
+  await page.evaluate(() => window.menuModalHost.chapters(11, null, [1, 2, 3, 4, 5, 6]))
+  // Stop the real Web Animation at its midpoint. The four samples come
+  // from the browser screenshot, independent of its computed CSS values.
+  const directions = [
+    [0x0400, '1010'], [0x0800, '0101'], [0x1000, '1100'], [0x2000, '0011'],
+    [0x0400 | 0x1000, '1000'], [0x0800 | 0x2000, '0001'],
+  ] as const
+  try {
+    for (const [flags, corners] of directions) {
+      const shot = await page.evaluate(async (flags: number) => {
+        const host = window.menuModalHost
+        host.popup(11, flags, { x: 30, y: 30, flags })
+        const panel = document.querySelector<HTMLElement>('.game-menu-popup')!
+        panel.parentElement!.style.background = '#fff'
+        const [effect] = panel.getAnimations()
+        if (!effect) throw new Error('Missing popup animation ' + flags)
+        effect.pause()
+        await effect.ready
+        effect.currentTime = Number(effect.effect!.getTiming().duration) / 2
+        const box = panel.getBoundingClientRect()
+        // An ordinary timer update must preserve the active request.
+        host.popup(11, flags, { x: 30, y: 30, flags })
+        const same = panel.getAnimations()[0] === effect
+        const targets = [...panel.querySelectorAll('button')].map(button => {
+          const rect = button.getBoundingClientRect()
+          return document.elementFromPoint(rect.left + 12, rect.top + rect.height / 2)?.closest('button') === button
+        })
+        return { clip: { x: Math.ceil(box.left), y: Math.ceil(box.top),
+          width: Math.floor(box.width) - 1, height: Math.floor(box.height) - 1 }, targets, same,
+          mask: getComputedStyle(panel).maskSize }
+      }, flags)
+      const image = await page.screenshot({ clip: shot.clip, scale: 'css', animations: 'allow' })
+      await info.attach('chapter-popup-' + flags, { body: image, contentType: 'image/png' })
+      const dark = await page.evaluate(async data => {
+        const image = await createImageBitmap(await (await fetch('data:image/png;base64,' + data)).blob())
+        try {
+          const { width, height } = image, context = new OffscreenCanvas(width, height).getContext('2d')!
+          context.drawImage(image, 0, 0)
+          const pixels = context.getImageData(0, 0, width, height).data
+          return [[1, 1], [3, 1], [1, 3], [3, 3]].map(([x, y]) => {
+            let area = 0, count = 0
+            for (let row = Math.floor(height * (y - .4) / 4); row < height * (y + .4) / 4; row++)
+              for (let col = Math.floor(width * (x - .4) / 4); col < width * (x + .4) / 4; col++) {
+                area++
+                if (pixels[(row * width + col) * 4]! < 140) count++
+              }
+            return count / area
+          })
+        } finally { image.close() }
+      }, image.toString('base64'))
+      evidence.push({ flags, corners, dark, shot })
+      expect(shot.same).toBe(true)
+      expect(shot.targets).toEqual(Array(6).fill(true))
+      expect(dark.map(value => value > .6 ? '1' : value < .05 ? '0' : '?').join('')).toBe(corners)
+    }
+    // The last reveal has not reached the upper left. An immediate click
+    // there must still select the first chapter once, with this request ID.
+    await page.locator(popup).getByRole('button', { name: 'Chapter 1' }).click({ position: { x: 12, y: 10 } })
+    expect(await page.evaluate(() => window.menuModalHost.actions())).toEqual([
+      { type: 'choose', windowId: 11, id: 131, popup: { windowId: 11, requestId: 0x2800 } },
+    ])
+    await expect(page.locator(overlay)).toHaveCount(0)
+    expect(errors).toEqual([])
+  } finally {
+    await info.attach('popup-directions', { contentType: 'application/json', body: JSON.stringify({ evidence, errors }) })
+  }
+})
+
+test('popup motion respects the player setting, cancellation and replacement', async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: 'no-preference' })
+  const errors = await launch(page)
+  const samples = await page.evaluate(async () => {
+    const host = window.menuModalHost
+    const open = (flags: number, id: number) => {
+      host.popup(11, id, { x: 40, y: 50, flags })
+      return document.querySelector<HTMLElement>('.game-menu-popup')!.getAnimations()
+    }
+    const disabled = open(0x4000 | 0x1000, 710).length
+    const conflict = open(0x0c00, 711).length
+    const [first] = open(0x0800, 712)
+    const [second] = open(0x2000, 713)
+    second!.pause()
+    await second!.ready
+    return { disabled, conflict, retired: first!.playState, current: second!.playState }
+  })
+  expect(samples).toEqual({ disabled: 0, conflict: 0, retired: 'idle', current: 'paused' })
+  await page.emulateMedia({ reducedMotion: 'reduce' })
+  await expect.poll(() => page.locator(popup).evaluate(panel => panel.getAnimations().length)).toBe(0)
+  const immediate = await page.evaluate(() => {
+    window.menuModalHost.popup(11, 714, { x: 0, y: 0, flags: 0x1400 })
+    return document.querySelector<HTMLElement>('.game-menu-popup')!.getAnimations().length
+  })
+  expect(immediate).toBe(0)
+  await page.keyboard.press('Escape')
+  await expect(page.locator(overlay)).toHaveCount(0)
+  expect(await page.evaluate(() => window.menuModalHost.actions())).toEqual([
+    { type: 'dismiss', windowId: 11, popup: { windowId: 11, requestId: 714 } },
+  ])
+  expect(errors).toEqual([])
+})
+
 test('hidden headings expose only their requested popup and still enforce ancestor enablement', async ({ page }) => {
   const errors = await launch(page), panel = page.locator(popup)
   const choice = panel.getByRole('button', { name: /Choose 11/ })

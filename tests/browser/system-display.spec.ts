@@ -1,4 +1,5 @@
-import { expect, test } from '@playwright/test'
+import { expect, test, type Page } from '@playwright/test'
+import type { SystemDisplayMetrics } from '../../src/engine/system/display.ts'
 import {
   otherSystemDisplayMetrics,
   systemDisplayExpected,
@@ -18,6 +19,16 @@ import {
   startSystemDisplayPlayers,
   stopSystemDisplayPlayers,
 } from '../helpers/web-system-display.ts'
+
+/** A script can query the candidate before switching. It must see the
+ * page's viewport even when System.screenWidth still reports the stage. */
+async function checkFullscreenCandidate(page: Page, index: number, metrics: SystemDisplayMetrics) {
+  const width = metrics.fullscreenWidth ?? metrics.screenWidth
+  const height = metrics.fullscreenHeight ?? metrics.screenHeight
+  await expect.poll(() => page.evaluate(index =>
+    window.systemDisplayEmbeddings![index]!.player.session.evaluate('sdFullscreenCandidate()'), index))
+    .toContain(`(info)  Width=${width}, Height=${height}, BitsPerPixel=32, ZoomNumer=`)
+}
 
 test.describe('native System display through public Players and actual Session Workers', () => {
   test.setTimeout(90000)
@@ -52,6 +63,7 @@ test.describe('native System display through public Players and actual Session W
             expect(result.backend).toBe(backend)
             expect(result.initial).toBe(systemDisplayExpected(oracle))
             expect(result.actual).toBe(systemDisplayExpected(oracle))
+            await checkFullscreenCandidate(page, result.index, oracle)
             expect(result.checks).toBe('6|6|6|6|6')
             expect(result.reads).toBe(1)
             expect(result.displayObservers).toBe(2)
@@ -169,18 +181,22 @@ test.describe('native System display through public Players and actual Session W
           const pausedGeometry = await readSystemDisplayDom(page, 0)
           // Native script evaluation cannot run while paused. Observe the real
           // transport admission before resuming and reading the native property.
-          await expect
-            .poll(() =>
-              page.evaluate(
-                () =>
-                  window
-                    .systemDisplayObservation()
-                    .packets.filter(({ worker }) => worker === 0)
-                    .at(-1)?.update.metrics,
-              ),
-            )
-            .toEqual(pausedGeometry)
+          const latest = () => page.evaluate(() =>
+            window.systemDisplayObservation().packets.filter(({ worker }) => worker === 0).at(-1)?.update)
+          await expect.poll(async () => (await latest())?.metrics).toEqual(pausedGeometry)
+          const beforeViewport = await latest()
+          // Only the viewport changes here. Each Worker still needs a new
+          // revision even though all six windowed System properties agree.
+          await page.setViewportSize({ width: 1123, height: 743 })
+          const resizedPaused = await readSystemDisplayDom(page, 0)
+          expect(systemDisplayExpected(resizedPaused)).toBe(systemDisplayExpected(pausedGeometry))
+          expect(resizedPaused.fullscreenWidth).not.toBe(pausedGeometry.fullscreenWidth)
+          await expect.poll(async () => (await latest())?.metrics).toEqual(resizedPaused)
+          const afterViewport = await latest()
+          expect(afterViewport!.revision).toBeGreaterThan(beforeViewport!.revision)
+          measurements.push({ phase: 'paused-viewport-only', beforeViewport, afterViewport })
           await page.evaluate(() => window.systemDisplayEmbeddings![0]!.player.session.resume())
+          for (const index of [0, 1]) await checkFullscreenCandidate(page, index, resizedPaused)
           await expect
             .poll(() => readSystemDisplay(page, 0))
             .toBe(systemDisplayExpected(pausedGeometry))
@@ -222,6 +238,7 @@ test.describe('native System display through public Players and actual Session W
           proof.push(...recreated)
           const freshOracle = await readSystemDisplayDom(page, 2)
           expect(recreated[0]!.actual).toBe(systemDisplayExpected(freshOracle))
+          await checkFullscreenCandidate(page, 2, freshOracle)
           expect(recreated[0]!.generation).toBeGreaterThan(proof[1]!.generation)
           expect(await readSystemDisplay(page, 1)).toBe(systemDisplayExpected(resizedSecond))
           expect(setup.workers).toHaveLength(3)
@@ -274,7 +291,16 @@ test.describe('native System display through public Players and actual Session W
       }, info) => {
         await observeSystemDisplay(page)
         const setup = await openSystemColorsEmbedding(page, backend, bundle),
-          metrics = [systemDisplayMetrics, otherSystemDisplayMetrics]
+          metrics = [systemDisplayMetrics, { ...otherSystemDisplayMetrics, fullscreenWidth: 1280, fullscreenHeight: 720 }]
+        const overflow = () => page.evaluate(() => {
+          const style = document.body.style
+          return [style.overflowX, style.getPropertyPriority('overflow-x'), style.overflowY, style.getPropertyPriority('overflow-y')]
+        })
+        await page.evaluate(() => {
+          document.body.style.setProperty('overflow-x', 'auto', 'important')
+          document.body.style.setProperty('overflow-y', 'scroll')
+        })
+        const originalOverflow = await overflow()
         let proof: Awaited<ReturnType<typeof startSystemDisplayPlayers>> = []
         try {
           proof = await startSystemDisplayPlayers(
@@ -303,6 +329,8 @@ test.describe('native System display through public Players and actual Session W
             }
           })
           await page.setViewportSize({ width: 1079, height: 701 })
+          await expect(page.locator('.game-window-fullscreen')).toHaveCount(2)
+          expect(await overflow()).toEqual(['hidden', 'important', 'hidden', ''])
           // A real layout pass and a native TJS RPC provide completion evidence;
           // injected dimensions must stay fixed through both kinds of changes.
           await page.evaluate(
@@ -311,26 +339,31 @@ test.describe('native System display through public Players and actual Session W
                 requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
               ),
           )
-          for (const [index, value] of metrics.entries())
+          for (const [index, value] of metrics.entries()) {
             expect(await readSystemDisplay(page, index)).toBe(systemDisplayExpected(value))
+            await checkFullscreenCandidate(page, index, value)
+          }
           expect(await page.evaluate(() => window.systemDisplayObservation().packets.length)).toBe(
             beforeResize,
           )
           expect(
             await page.evaluate(() => window.systemDisplayObservation().scopedObserverTargets),
           ).toEqual([])
-          const changed = { ...otherSystemDisplayMetrics, desktopWidth: 733 }
+          const changed = { ...otherSystemDisplayMetrics, desktopWidth: 733, fullscreenWidth: 900, fullscreenHeight: 510 }
           await page.evaluate(
             async ({ changed }) => {
               const session = window.systemDisplayEmbeddings![0]!.player.session
               await session.setSystemDisplay({ revision: 10, metrics: changed })
               changed.desktopWidth = 1
+              changed.fullscreenWidth = 2
+              changed.fullscreenHeight = 3
               await session.setSystemDisplay({ revision: 9, metrics: changed })
               await session.setSystemDisplay({ revision: 10, metrics: changed })
             },
             { changed },
           )
           expect(await readSystemDisplay(page, 0)).toBe(systemDisplayExpected(changed))
+          await checkFullscreenCandidate(page, 0, changed)
           expect(await readSystemDisplay(page, 1)).toBe(
             systemDisplayExpected(otherSystemDisplayMetrics),
           )
@@ -350,6 +383,7 @@ test.describe('native System display through public Players and actual Session W
             ),
           ).toBe('RAW')
           expect(await readSystemDisplay(page, 0)).toBe(systemDisplayExpected(changed))
+          await checkFullscreenCandidate(page, 0, changed)
           // A valid successor below the rejected generation's revision proves
           // that a foreign generation did not advance the live engine's clock.
           expect(
@@ -360,6 +394,7 @@ test.describe('native System display through public Players and actual Session W
             ),
           ).toBe('RAW')
           expect(await readSystemDisplay(page, 0)).toBe(systemDisplayExpected(systemDisplayMetrics))
+          await checkFullscreenCandidate(page, 0, systemDisplayMetrics)
           await page.evaluate(async (metrics) => {
             const session = window.systemDisplayEmbeddings![0]!.player.session
             await session.pause()
@@ -367,6 +402,7 @@ test.describe('native System display through public Players and actual Session W
             await session.resume()
           }, changed)
           expect(await readSystemDisplay(page, 0)).toBe(systemDisplayExpected(changed))
+          await checkFullscreenCandidate(page, 0, changed)
           expect(
             await page.evaluate(() =>
               window.systemDisplayEmbeddings![0]!.player.session.evaluate(
@@ -374,15 +410,30 @@ test.describe('native System display through public Players and actual Session W
               ),
             ),
           ).toBe('733')
+          // One real Player can close or return to windowed play while the
+          // other still occupies the viewport. Exercise both release orders.
+          const leaving = binary ? 1 : 0
+          await page.evaluate(async ({ leaving, stop }) => {
+            const { player } = window.systemDisplayEmbeddings![leaving]!
+            if (stop) await player.stop()
+            else await player.session.evaluate('sdWindow.fullScreen=false;')
+          }, { leaving, stop: backend === 'jspi' })
+          await expect(page.locator('.game-window-fullscreen')).toHaveCount(1)
+          expect(await overflow()).toEqual(['hidden', 'important', 'hidden', ''])
+          expect(await readSystemDisplay(page, 1 - leaving)).toBe(systemDisplayExpected(leaving ? changed : metrics[1]!))
+          await checkFullscreenCandidate(page, 1 - leaving, leaving ? changed : metrics[1]!)
         } finally {
           const cleanup = await stopSystemDisplayPlayers(page),
             observation = await page.evaluate(() => window.systemDisplayObservation())
+          const restoredOverflow = await overflow()
           await info.attach('injected-system-display-real-worker-revision-proof', {
             contentType: 'application/json',
             body: JSON.stringify(
               {
                 variant,
                 metrics,
+                originalOverflow,
+                restoredOverflow,
                 proof,
                 cleanup,
                 observation,
@@ -396,6 +447,7 @@ test.describe('native System display through public Players and actual Session W
           expect(cleanup).toEqual(
             metrics.map(() => ({ disposed: true, liveWindows: 0, errors: [] })),
           )
+          expect(restoredOverflow).toEqual(originalOverflow)
           expect(observation.activeObserverTargets).toEqual([])
           await expect.poll(() => setup.workers.every(({ closed }) => closed)).toBe(true)
           expect(setup.errors).toEqual([])
@@ -415,7 +467,7 @@ test.describe('native System display through public Players and actual Session W
       contentType: 'application/json',
       body: JSON.stringify(rejected, null, 2),
     })
-    expect(rejected).toHaveLength(13)
+    expect(rejected).toHaveLength(18)
     expect(setup.workers).toHaveLength(0)
     for (const result of rejected) {
       expect(result.constructed, result.name).toBe(false)

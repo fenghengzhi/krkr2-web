@@ -2,7 +2,7 @@ import type { MenuPopupIdentity, MenuSnapshot, MenuView } from '../engine/scene/
 import type { WindowView } from '../engine/scene/window.ts'
 import { virtualKey } from '../backends/input/browser.ts'
 import { menuAccessMatch, menuShortcutMatch } from './menu-access.ts'
-import { observeMenuPress, positionMenuPopup, trackPopupButtons } from './game-popup.ts'
+import { animateMenuPopup, observeMenuPress, positionMenuPopup, trackPopupButtons } from './game-popup.ts'
 
 const caption = (text: string) =>
   text
@@ -319,6 +319,7 @@ export function createGameMenus(
       menu = popup && popupView(current.root, popup.id)
     if (running && !modal && popup && menu) {
       const fresh = !overlay || popupRequest !== popup.requestId
+      let dragging = false
       if (fresh) {
         const previous = popupFocusOrigin(document.activeElement)
         removePopup(false)
@@ -335,7 +336,9 @@ export function createGameMenus(
         popupPanel = groupElement()
         popupPanel.tabIndex = -1
         popupPanel.classList.add('game-menu-popup')
-        trackPopupButtons(overlay, popupPanel, popup.flags, listeners.signal, enter, () => dismiss(popup), menuPress.take())
+        const held = menuPress.take()
+        dragging = !!held
+        trackPopupButtons(overlay, popupPanel, popup.flags, listeners.signal, enter, () => dismiss(popup), held)
         overlay.append(popupPanel)
         document.body.append(overlay)
       }
@@ -347,6 +350,8 @@ export function createGameMenus(
         const first = entries(panel)[0]
         if (first) focus(first)
         else panel.focus({ preventScroll: true })
+        if (!dragging && panel === popupPanel && popupListeners)
+          animateMenuPopup(panel, popup.flags, popupListeners.signal)
       }
     } else {
       // A child modal owns focus. Its parent's popup may still be unwinding

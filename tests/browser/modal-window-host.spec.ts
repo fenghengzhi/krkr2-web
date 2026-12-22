@@ -294,6 +294,99 @@ test('blocked window guards synthetic activation and chrome events even when ine
   expect(errors).toEqual([])
 })
 
+test('two fullscreen games share page scrolling and route one Escape to the intended desktop', async ({ page }, info) => {
+  const errors = await launch(page)
+  const evidence: unknown[] = []
+  const sample = async (phase: string) => {
+    const state = await page.evaluate(() => {
+      const { style } = document.body
+      const stages = [...document.querySelectorAll('.stage.game-desktop')]
+      const front = document.elementFromPoint(innerWidth / 2, innerHeight / 2)?.closest('.game-desktop')
+      return {
+        front: front ? stages.indexOf(front) : -1,
+        overflow: [style.overflowX, style.overflowY, style.getPropertyPriority('overflow-y')],
+        exits: [window.modalWindowHost, window.otherModalWindowHost].map(host =>
+          host.actions().filter(action => action.type === 'exitFullScreen').map(action => action.windowId)),
+      }
+    })
+    evidence.push({ phase, ...state })
+    return state
+  }
+  try {
+    await page.evaluate(async () => {
+      const url = '/modal-window-host.mjs'
+      const module = (await import(url)) as typeof import('../helpers/modal-window-host.ts')
+      window.otherModalWindowHost = module.installModalWindowHost()
+      document.body.style.setProperty('overflow-x', 'scroll')
+      document.body.style.setProperty('overflow-y', 'auto', 'important')
+      for (const host of [window.modalWindowHost, window.otherModalWindowHost]) {
+        host.update(11, { fullScreen: true })
+        host.clearActions()
+      }
+    })
+    await page.locator('#before-windows').focus()
+    expect(await sample('both')).toEqual({ front: 1, overflow: ['hidden', 'hidden', 'important'], exits: [[], []] })
+    await page.keyboard.press('Escape')
+    expect((await sample('front')).exits).toEqual([[], [11]])
+    await page.evaluate(() => {
+      const front = window.otherModalWindowHost
+      front.update(11, { blocked: true })
+      front.clearActions()
+    })
+    await page.keyboard.press('Escape')
+    expect(await sample('blocked')).toEqual({ front: 1, overflow: ['hidden', 'hidden', 'important'], exits: [[], []] })
+    await page.evaluate(() => {
+      window.otherModalWindowHost.update(11, { blocked: false })
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', repeat: true, cancelable: true }))
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', isComposing: true, cancelable: true }))
+      const consumed = new KeyboardEvent('keydown', { key: 'Escape', cancelable: true })
+      consumed.preventDefault()
+      window.dispatchEvent(consumed)
+    })
+    expect((await sample('already-handled')).exits).toEqual([[], []])
+    // Explicit focus can belong to the earlier embedded player. Window IDs
+    // and surface epochs in the two independent games are identical.
+    await page.locator('.game-window-fullscreen .game-window-leave-fullscreen').first().focus()
+    await page.keyboard.press('Escape')
+    expect((await sample('focused')).exits).toEqual([[11], []])
+    await page.evaluate(() => {
+      const previous = document.querySelector<HTMLButtonElement>('.game-window-fullscreen .game-window-leave-fullscreen')!
+      window.modalWindowHost.update(11, { fullScreen: false })
+      previous.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+    })
+    await page.locator('.game-window[data-window-id="11"] .game-window-close').first().focus()
+    await page.keyboard.press('Escape')
+    expect(await sample('windowed-focus')).toEqual({ front: 1, overflow: ['hidden', 'hidden', 'important'], exits: [[11], []] })
+    await page.evaluate(() => {
+      window.modalWindowHost.update(11, { fullScreen: true })
+      window.modalWindowHost.dispose()
+      window.otherModalWindowHost.update(22, { fullScreen: true })
+      window.otherModalWindowHost.clearActions()
+    })
+    expect((await sample('transfer')).overflow).toEqual(['hidden', 'hidden', 'important'])
+    await page.keyboard.press('Escape')
+    expect((await sample('after-stop')).exits).toEqual([[11], [22]])
+    await page.evaluate(() => {
+      document.body.style.overflowX = 'auto'
+      window.otherModalWindowHost.update(22, { visible: false })
+    })
+    expect((await sample('host-edited')).overflow).toEqual(['auto', 'auto', 'important'])
+    await page.evaluate(() => {
+      window.otherModalWindowHost.dispose()
+      window.otherModalWindowHost.clearActions()
+    })
+    await page.keyboard.press('Escape')
+    expect((await sample('retired')).exits).toEqual([[11], []])
+    expect(errors).toEqual([])
+  } finally {
+    await page.evaluate(() => {
+      window.modalWindowHost.dispose()
+      window.otherModalWindowHost?.dispose()
+    })
+    await info.attach('fullscreen-desktops', { contentType: 'application/json', body: JSON.stringify({ evidence, errors }) })
+  }
+})
+
 test('blocked fullscreen window ignores Escape and exit until it is unblocked', async ({
   page,
 }) => {

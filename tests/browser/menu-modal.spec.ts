@@ -77,6 +77,23 @@ harbor.onClick=function(){
 };
 `
 
+const animatedChapters = String.raw`
+var chapters=new MenuItem(parent,"Choose chapter"),pier=new MenuItem(parent,"East pier");
+clock.enabled=false;
+parent.menu.add(chapters);tools.add(pier);tools.visible=false;more.visible=false;
+chapters.onClick=function(){
+ global.result=global.tools.popup(tpmHorNegAnimation|tpmVerPosAnimation,20,20);
+ global.mark("route-return:"+global.result);
+ global.secondResult=global.more.popup(tpmReturnCmd|tpmNoAnimation|tpmHorPosAnimation,30,30);
+ global.mark("command:"+int(global.secondResult>0));
+};
+pier.onClick=function(){
+ global.selectedCount++;
+ ["pier"].save("savedata/route.txt","utf-8");
+ global.mark("pier:"+global.result+":"+global.secondResult);
+};
+`
+
 async function launch(page: Page, backend: string, binary: boolean, flow = 'select', flags = 0) {
   const errors: string[] = []
   page.on('pageerror', (error) => errors.push(error.message))
@@ -99,7 +116,8 @@ async function launch(page: Page, backend: string, binary: boolean, flow = 'sele
       name: 'popup-proof.tjs',
       mimeType: 'text/plain',
       buffer: Buffer.from(source + `\nflow="${flow}";firstFlags=${flags};` +
-        (flow === 'hidden' ? menuReceiverSource + hiddenMenu : flow === 'drag' ? chapterDrag : '')),
+        (flow === 'hidden' ? menuReceiverSource + hiddenMenu : flow === 'drag' ? chapterDrag :
+          flow === 'motion' ? animatedChapters : '')),
     },
   ])
   try {
@@ -151,6 +169,47 @@ async function launch(page: Page, backend: string, binary: boolean, flow = 'sele
 
 for (const backend of ['asyncify', 'jspi']) {
   for (const binary of [false, true]) {
+    test(`${backend}/${binary ? 'bytecode' : 'source'}: choose a chapter by keyboard during popup animation and save before the next command`, async ({ page }, info) => {
+      test.setTimeout(60000)
+      await page.emulateMedia({ reducedMotion: 'no-preference' })
+      // Keep the actual Web Animation pending until real keyboard input.
+      // A second animation on the no-animation popup would also be held.
+      await page.addInitScript(() => {
+        Element.prototype.animate = new Proxy(Element.prototype.animate, {
+          apply(target, receiver: Element, args) {
+            const effect = Reflect.apply(target, receiver, args) as Animation
+            if (receiver.classList.contains('game-menu-popup')) {
+              effect.pause()
+              effect.currentTime = Number(effect.effect!.getTiming().duration) / 2
+            }
+            return effect
+          },
+        })
+      })
+      const game = await launch(page, backend, binary, 'motion')
+      try {
+        await game.parent.getByRole('button', { name: 'Choose chapter', exact: true }).click()
+        await expect(game.popup).toHaveAttribute('aria-label', 'First popup')
+        const animations = () => game.popup.evaluate(panel => panel.getAnimations().map(item => item.playState))
+        await expect.poll(animations).toEqual(['paused'])
+        await page.keyboard.press('ArrowDown')
+        await expect(game.popup.getByRole('button', { name: 'East pier' })).toBeFocused()
+        expect(await animations()).toEqual([])
+        await page.keyboard.press('Enter')
+        await expect(game.popup).toHaveAttribute('aria-label', 'Second popup')
+        await expect(page.getByText('popup-proof:pier:1:-1', { exact: true })).toBeVisible()
+        expect(await animations()).toEqual([])
+        await game.popup.getByRole('button', { name: 'Select second' }).click()
+        await expect(page.getByText('popup-proof:command:1', { exact: true })).toBeVisible()
+        await evaluate(page, '[trace.join("|"),selectedCount,[].load("savedata/route.txt","utf-8")[0]].join(":")',
+          'ready|route-return:1|pier:1:-1|command:1:1:pier')
+        await expect(page.locator('#logs .error')).toHaveCount(0)
+      } finally {
+        await info.attach('chapter-motion', { body: await page.locator('#logs').innerText(), contentType: 'text/plain' })
+        await game.stop()
+      }
+    })
+
     test(`${backend}/${binary ? 'bytecode' : 'source'}: hold the game button through two chapter menus, then save the chosen route once`, async ({ page }, info) => {
       test.setTimeout(60000)
       const game = await launch(page, backend, binary, 'drag')

@@ -28,6 +28,47 @@ export function positionMenuPopup(panel: HTMLElement, viewport: HTMLElement, x: 
   }
 }
 
+/** TrackPopupMenuEx directions can be combined across axes. A mask keeps
+ * the final button rectangles available throughout the reveal. Moving or
+ * scaling the panel would also change the coordinates of fixed submenus. */
+export function animateMenuPopup(panel: HTMLElement, flags: number, lifetime: AbortSignal): void {
+  const horizontal = flags & 0x0c00, vertical = flags & 0x3000
+  const x = horizontal === 0x0400 || horizontal === 0x0800
+  const y = vertical === 0x1000 || vertical === 0x2000
+  const document = panel.ownerDocument, view = document.defaultView
+  if (!view || lifetime.aborted || document.hidden || (flags & 0x4000) || (!x && !y) ||
+      !panel.childElementCount || typeof panel.animate !== 'function') return
+  const motion = view.matchMedia('(prefers-reduced-motion: reduce)')
+  if (motion.matches) return
+  const mask = {
+    maskImage: 'linear-gradient(black, black)',
+    maskRepeat: 'no-repeat',
+    maskPosition: (horizontal === 0x0800 ? '100%' : '0%') + (vertical === 0x2000 ? ' 100%' : ' 0%'),
+  }
+  let animation: Animation
+  try {
+    animation = panel.animate([
+      { ...mask, maskSize: (x ? '0%' : '100%') + (y ? ' 0%' : ' 100%') },
+      { ...mask, maskSize: '100% 100%' },
+    ], { duration: 140, easing: 'ease-in-out' })
+  } catch { return } // The menu remains usable without animation support.
+  const listeners = new AbortController()
+  const stop = () => {
+    listeners.abort()
+    animation.cancel()
+  }
+  const options = { signal: listeners.signal }
+  lifetime.addEventListener('abort', stop, options)
+  animation.addEventListener('finish', stop, options)
+  animation.addEventListener('cancel', stop, options)
+  motion.addEventListener('change', stop, options)
+  document.addEventListener('visibilitychange', stop, options)
+  view.addEventListener('resize', stop, options)
+  // Never delay a command, key traversal or a submenu until the last paint.
+  for (const type of ['pointerdown', 'keydown', 'wheel', 'focusin', 'toggle'])
+    panel.addEventListener(type, stop, { ...options, capture: true })
+}
+
 interface MenuPress {
   button: 0 | 2
   x: number

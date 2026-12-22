@@ -206,6 +206,15 @@
   z-index: 50;
   overflow: visible;
 }
+/* An inert fullscreen owner still covers the page while its modal is up.
+   Keep hits outside the modal on this desktop, even when the stage itself
+   has scrolled out of view. Live windows stack above this backdrop. */
+.game-desktop-fullscreen:has(> .game-window-fullscreen[inert])::before {
+  content: '';
+  position: fixed;
+  inset: 0;
+  z-index: 0;
+}
 .game-desktop .game-window.game-window-fullscreen {
   position: fixed;
   inset: 0;
