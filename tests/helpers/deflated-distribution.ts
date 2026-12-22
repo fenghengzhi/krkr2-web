@@ -4,7 +4,7 @@ import { longCompressedWave, xp3BackSample, xp3FarSample } from './xp3-segment-f
 import { xp3Fixture } from './xp3-fixtures.ts'
 
 interface ZipMember {
-  name: string; size: number; crc: number; packed: Buffer; method?: 0 | 1 | 2 | 3 | 4 | 5 | 6 | 8 | 20 | 93 | 95
+  name: string; size: number; crc: number; packed: Buffer; method?: 0 | 1 | 2 | 3 | 4 | 5 | 6 | 8 | 20 | 93 | 95 | 98
   implodeFlags?: 0 | 2 | 4 | 6; madeBy?: number; attributes?: number
 }
 export function member(name: string, bytes: Uint8Array | string): ZipMember {
@@ -24,7 +24,7 @@ export function distributionZip(files: readonly ZipMember[]): Buffer {
   let offset = 0
   for (const file of files) {
     const name = Buffer.from(file.name), local = Buffer.alloc(30), record = Buffer.alloc(46)
-    local.writeUInt32LE(0x04034b50); local.writeUInt16LE(file.method === 95 ? 63 : 20, 4)
+    local.writeUInt32LE(0x04034b50); local.writeUInt16LE(file.method === 95 || file.method === 98 ? 63 : 20, 4)
     local.writeUInt16LE(0x800 | (file.implodeFlags ?? 0), 6); local.writeUInt16LE(file.method ?? 8, 8)
     local.writeUInt32LE(file.crc, 14); local.writeUInt32LE(file.packed.length, 18)
     local.writeUInt32LE(file.size, 22); local.writeUInt16LE(name.length, 26)

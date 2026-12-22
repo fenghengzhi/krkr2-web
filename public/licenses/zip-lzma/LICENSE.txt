@@ -1,4 +1,4 @@
-7-Zip LZMA and XZ decoders, release 24.09
+7-Zip LZMA, XZ and PPMd decoders, release 24.09
 https://github.com/ip7z/7zip/tree/24.09/C
 
 The original LZMA decoder and common headers carry these notices:
@@ -24,6 +24,10 @@ These include Xz, XzDec, XzCrc64, XzCrc64Opt, Lzma2Dec, Bra, Bra86, Delta,
 Alloc, CpuArch, RotateDefs, 7zCrc, 7zCrcOpt and Sha256. The upstream SHA-256
 implementation is based on public domain code from Wei Dai's Crypto++ library.
 
-The project wrapper reads ordinary ZIP methods 14 and 95. The complete
+Ppmd.h, Ppmd8.h, Ppmd8.c and Ppmd8Dec.c are public domain works by
+Igor Pavlov based on the public domain PPMd variants H (2001) and I (2002)
+by Dmitry Shkarin and the carryless range coder (1999) by Dmitry Subbotin.
+
+The project wrapper reads ordinary ZIP methods 14, 95 and 98. The complete
 upstream file list and fixed hashes are in native/zip-lzma/source.json and
 the generated build manifest. No codec is fetched while playing a game.

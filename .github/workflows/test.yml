@@ -444,6 +444,7 @@ jobs:
       pkzip-fixtures: ${{ steps.pkzip-fixtures.outcome }}
       lzma-fixtures: ${{ steps.lzma-fixtures.outcome }}
       xz-fixtures: ${{ steps.xz-fixtures.outcome }}
+      ppmd-fixtures: ${{ steps.ppmd-fixtures.outcome }}
       zstd-fixtures: ${{ steps.zstd-fixtures.outcome }}
       udf-discs: ${{ steps.udf-discs.outcome }}
       udf-sparable-disc: ${{ steps.udf-sparable-disc.outcome }}
@@ -664,6 +665,24 @@ jobs:
           sudo apt-get update 2>&1 | tee out/ci/deflate64-apt-update.log
           sudo apt-get install -y 7zip 2>&1 | tee out/ci/deflate64-apt-install.log
           node --import tsx scripts/generate-deflate64-game-fixtures.mjs 2>&1 | tee out/ci/deflate64-fixtures.log
+      - name: Author and read back PPMd game releases and desktop bookmarks with 7-Zip
+        id: ppmd-fixtures
+        continue-on-error: true
+        timeout-minutes: 8
+        run: |
+          mkdir -p out/verification/ppmd-games
+          node --import tsx scripts/generate-ppmd-game-fixtures.mjs 2>&1 | tee out/ci/ppmd-fixtures.log
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        if: ${{ always() && (steps.ppmd-fixtures.outcome == 'success' || steps.ppmd-fixtures.outcome == 'failure') }}
+        with:
+          name: ppmd-game-authoring
+          path: |
+            out/ci/ppmd-fixtures.log
+            out/verification/ppmd-games/
+            .generated/zip-lzma/source.json
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 90
       - name: Install independent movie fixture encoders
         run: |
           sudo apt-get update
@@ -948,7 +967,7 @@ jobs:
             out/verification/pwa/site-a out/verification/pwa/site-b \
             out/verification/pwa/fixture-artifacts.json out/verification/video-tracks \
             out/verification/deflate64-games out/verification/bzip2-games out/verification/lzma-games out/verification/zstd-games \
-            out/verification/pkzip-games out/verification/xz-games \
+            out/verification/pkzip-games out/verification/xz-games out/verification/ppmd-games \
             out/verification/long-vorbis out/verification/vorbis-speakers \
             out/verification/cdda-aiff out/verification/cdda-ima out/verification/cdda-ms-adpcm \
             out/verification/cdda-mp3 out/verification/cdda-flac out/verification/disc-volumes \
@@ -1770,6 +1789,13 @@ jobs:
         run: |
           test "$FIXTURE_OUTCOME" = success
           node --import tsx --test --test-reporter=tap tests/conformance/zip-xz.test.ts | tee out/ci/game-zip-xz.tap
+      - name: Read PPMd games, split bookmarks and numbered chapter ranges
+        if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
+        env:
+          FIXTURE_OUTCOME: ${{ needs.build.outputs.ppmd-fixtures }}
+        run: |
+          test "$FIXTURE_OUTCOME" = success
+          node --import tsx --test --test-reporter=tap tests/conformance/zip-ppmd.test.ts | tee out/ci/game-zip-ppmd.tap
       - name: Open Zstandard game assets and restore desktop bookmarks
         if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
         env:

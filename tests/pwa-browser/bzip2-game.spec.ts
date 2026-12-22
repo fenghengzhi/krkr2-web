@@ -5,14 +5,15 @@ import { kagGameControls } from '../helpers/kag-game-controls.ts'
 import { bzip2GameInput } from '../helpers/bzip2-game.ts'
 import { lzmaGameInput } from '../helpers/lzma-game.ts'
 
-for (const format of ['BZIP2', 'XZ'] as const)
+for (const format of ['BZIP2', 'XZ', 'PPMd'] as const)
 test(`an offline player opens a${format === 'XZ' ? 'n' : ''} ${format} KAG release for the first time and saves the selected chapter`, async ({ page }, info) => {
   test.setTimeout(150000)
   const server = await pwaServer(), observations: unknown[] = [], errors: string[] = [], failures: unknown[] = []
   const { read, clickLink } = kagGameControls(page, observations, { firstReadTimeout: 30000 })
   page.on('pageerror', error => errors.push(error.message))
   try {
-    const release = format === 'XZ' ? await lzmaGameInput(false, 'xz') : await bzip2GameInput(false)
+    const release = format === 'BZIP2' ? await bzip2GameInput(false)
+      : await lzmaGameInput(false, format === 'XZ' ? 'xz' : 'ppmd')
     await page.goto(server.url + '?backend=asyncify')
     await prepareOffline(page)
     await server.close()
@@ -21,7 +22,7 @@ test(`an offline player opens a${format === 'XZ' ? 'n' : ''} ${format} KAG relea
     // First use of the codec is in this offline page and its new worker.
     await page.locator('#project-mode').selectOption('auto')
     await page.locator('#entry').fill('boot.tjs')
-    const name = format === 'XZ' ? 'offline-episode.zipx' : release.name
+    const name = format === 'BZIP2' ? release.name : 'offline-episode.zipx'
     await page.locator('#files').setInputFiles({ name, mimeType: release.mimeType, buffer: release.bytes })
     await expect(page.getByText('custom-entry-game-ready', { exact: true })).toBeVisible({ timeout: 45000 })
     const fullscreen = page.locator('.leave-fullscreen')
@@ -32,7 +33,7 @@ test(`an offline player opens a${format === 'XZ' ? 'n' : ''} ${format} KAG relea
     await clickLink(0, '*save')
     await expect.poll(() => read('customState()'), { timeout: 15000 }).toBe('7|CHAPTER 7|3|*checkpoint|3|0')
     expect(await read('customStored()')).toBe('7|*checkpoint')
-    if (format === 'XZ') {
+    if (format !== 'BZIP2') {
       await clickLink(1, '*change')
       await expect.poll(() => read('customState()'), { timeout: 15000 }).toBe('99|CHAPTER 99|4|*checkpoint|3|0')
       await clickLink(2, '*load')

@@ -1,5 +1,7 @@
 # 当前实现范围
 
+第 412 批接入 ZIP 方法 98，支持阶数 2 到 16、模型不超过 32 MiB 的 PPMd I。冻结模式与加密成员不支持。待托管验证。[412 适用范围](../decisions/412-ppmd-games-and-split-bookmarks.md)
+
 第 411 批补充游戏窗口和菜单的系统色换算。保留正常画布取色、权限错误和显式调色板。待托管验证。[411 适用范围](../decisions/411-game-palette-recovery-and-image-fixtures.md)
 
 第 410 批按微软参考合成器的规则处理 MIDI 力度和声道优先级，保留 Web 音源的 128 音上限。待托管验证。[410 适用范围](../decisions/410-midi-velocity-and-voice-priority.md)

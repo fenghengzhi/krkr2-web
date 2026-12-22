@@ -47,5 +47,6 @@ if (result.status !== 0) throw new Error('ZIP LZMA build failed (' + result.stat
 writeFileSync(resolve(output, 'source.json'), JSON.stringify({ ...source,
   moduleSha256: hash(readFileSync(modulePath)), wrapperSha256: hash(readFileSync(resolve(root, 'native/zip-lzma/decoder.c'))),
   licenseSha256: hash(readFileSync(resolve(root, 'public/licenses/zip-lzma/LICENSE.txt'))),
-  zipMethods: [14, 95], inputPageBytes: 65536, outputPageBytes: 65536,
+  zipMethods: [14, 95, 98], inputPageBytes: 65536, outputPageBytes: 65536,
+  ppmd: { maxModelBytes: 33554432, orders: [2, 16], restorationMethods: [0, 1] },
   maxDictionaryBytes: 33554432, maxMemoryBytes: 67108864 }, null, 2))

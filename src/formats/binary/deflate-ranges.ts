@@ -11,8 +11,11 @@ export interface DeflateRange {
   /** ZIP members have a CRC in their central directory.
    * XP3 segments use zlib's embedded integrity check. */
   zip?: { name: string; crc32: number }
+  /** Cursors sharing one bounded decoder heap can release each other's idle state. */
+  decoderHeap?: symbol
   /** Method-specific decoding shares the same range, integrity and cache lifecycle. */
-  decode?: (source: ByteSource, start: number, length: number, check: Checkpoint) => AsyncGenerator<Uint8Array>
+  decode?: (source: ByteSource, start: number, length: number, check: Checkpoint,
+    releaseIdle?: () => Promise<boolean>) => AsyncGenerator<Uint8Array>
 }
 type Checkpoint = () => void | Promise<void>
 export interface DeflateRangeReader {
@@ -100,6 +103,20 @@ export class DeflateRangePool {
   private readonly waiters = new Set<(error: Error) => void>()
   constructor(private readonly inflate: InflateChunks, private readonly keepCursor: boolean) {}
 
+  // A decoder's bounded heap can be full of models held for read-ahead.
+  // Only idle cursors are in this map. Detach them before yielding so a
+  // nested archive cannot borrow a cursor while it is being closed. Keep
+  // the verified windows, which have their own independent memory budget.
+  private async releaseIdle(heap: symbol) {
+    const idle: SegmentCursor[] = []
+    for (const [segment, state] of this.large) if (segment.decoderHeap === heap && state.cursor) {
+      idle.push(state.cursor)
+      state.cursor = undefined
+    }
+    await Promise.all(idle.map(cursor => cursor.close()))
+    return idle.length > 0
+  }
+
   useLowMemory(): void {
     this.cacheXp3 = false
     // Project discovery may already have read scripts or configuration.
@@ -161,7 +178,9 @@ export class DeflateRangePool {
           await previous?.close()
           const offset = typeof segment.offset === 'number' ? segment.offset : await segment.offset()
           await check()
-          const stream = segment.decode ? segment.decode(source, offset, segment.stored, check)
+          const heap = segment.decoderHeap
+          const stream = segment.decode ? segment.decode(source, offset, segment.stored, check,
+            heap && (() => this.releaseIdle(heap)))
             : this.inflate(source, offset, segment.stored, check, segment.zip ? 'deflate-raw' : 'deflate')
           cursor = new SegmentCursor(segment, stream, check, full && !!segment.zip)
         }

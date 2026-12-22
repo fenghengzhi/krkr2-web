@@ -2,6 +2,8 @@
 
 本项目的测试和可执行验证探测统一在 GitHub 托管 runner 上运行。本地只进行开发与代码检查，不运行 Node 测试、Playwright、专项探测或 `npm run check`，也不使用本机 self-hosted runner。
 
+第 412 批增加 7-Zip 独立制包与回读、PPMd 模型轮换、分卷书签、游戏库重开和离线首开。待托管验证。[412 用例与托管结果](decisions/412-ppmd-games-and-split-bookmarks.md)
+
 第 411 批直接启动嵌入页面，增加菜单截图和颜色转换对照、Debug 回收诊断与 JPEG 样本恢复。待托管验证。[411 用例与托管结果](decisions/411-game-palette-recovery-and-image-fixtures.md)
 
 第 410 批核对 MIDI 的 127 个非零力度、声道优先级和松键顺序，加入 XP3 演奏、读档与更换输出采样率的场景。待托管验证。[410 用例与托管结果](decisions/410-midi-velocity-and-voice-priority.md)

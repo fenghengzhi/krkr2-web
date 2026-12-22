@@ -3,7 +3,7 @@ import { checkedCrc32 } from '../binary/crc32.ts'
 import { inflateDeflate64 } from './deflate64.ts'
 import { inflateLegacyZip } from './legacy.ts'
 import { inflateBzip2 } from './bzip2.ts'
-import { inflateZipLzma, inflateZipXz } from './lzma.ts'
+import { inflateZipLzma, inflateZipPpmd, inflateZipXz } from './lzma.ts'
 import { inflateZipZstd } from './zstd.ts'
 import { type DeflateRange, DeflateRangePool, type DeflateRangeReader } from '../binary/deflate-ranges.ts'
 import { MAX_RESOURCE_BYTES } from '../../engine/ports/storage.ts'
@@ -14,6 +14,7 @@ import { zipEndOffsets, type ExecutableZipLocation } from './executable.ts'
 import { borrowResourceBlob, resourceReadBounds, resourceViewBounds } from '../../engine/storage/resource-source.ts'
 
 export const MAX_ZIP_ENTRIES = 100000
+const lzmaHeap = Symbol('zip-lzma')
 export interface ZipCodecs {
   inflate: Inflater
   utf8(bytes: Uint8Array): string
@@ -51,10 +52,13 @@ function memberDecoder(entry: Entry): DeflateRange['decode'] {
       return (source, offset, length, check) => inflateLegacyZip(source, offset, length, check, entry.size, entry.method, entry.flags)
     case 9: return inflateDeflate64
     case 12: return inflateBzip2
-    case 14: return (source, offset, length, check) => inflateZipLzma(source, offset, length, check, entry.size, !!(entry.flags & 2))
+    case 14: return (source, offset, length, check, releaseIdle) =>
+      inflateZipLzma(source, offset, length, check, entry.size, !!(entry.flags & 2), releaseIdle)
     case 20: // Legacy Zstandard method number.
     case 93: return inflateZipZstd
     case 95: return (source, offset, length, check) => inflateZipXz(source, offset, length, check, entry.size)
+    case 98: return (source, offset, length, check, releaseIdle) =>
+      inflateZipPpmd(source, offset, length, check, entry.size, releaseIdle)
     default: return undefined
   }
 }
@@ -420,7 +424,8 @@ export async function readZipIndex(source: ByteSource, codecs: ZipCodecs,
       const verifyStored = () => verified ??= Promise.resolve().then(() => scanStored())
       const readable = !entry.symlink && !(entry.flags & ~0x80e) && !(entry.flags & 0x2041)
       const pool = !readable ? undefined : decode
-        ? codecs.compressedRanges ?? (memberRanges ??= new DeflateRangePool(decode, false))
+        ? codecs.compressedRanges ?? (memberRanges ??= new DeflateRangePool(
+          (source, start, length, check) => decode(source, start, length, check), false))
         : entry.method === 8 ? codecs.compressedRanges : undefined
       let position: Promise<number> | undefined, compressed: DeflateRange | undefined
       const range: ByteSource | undefined = readable && ((entry.method === 0 && entry.size === entry.stored) || pool) ? {
@@ -443,6 +448,7 @@ export async function readZipIndex(source: ByteSource, codecs: ZipCodecs,
           compressed ??= {
             offset: () => position ??= locate().catch((error: unknown) => { position = undefined; throw error }),
             size: entry.size, stored: entry.stored, zip: { name: entry.name, crc32: entry.checksum },
+            decoderHeap: [14, 95, 98].includes(entry.method) ? lzmaHeap : undefined,
             ...(decode && { decode }),
           }
           const output = new Uint8Array(length)
