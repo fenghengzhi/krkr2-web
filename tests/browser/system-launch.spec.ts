@@ -1,6 +1,6 @@
 import { test, expect, type Page } from '@playwright/test'
 import { evaluate } from '../helpers/browser-expression.ts'
-import { initialRoutes, launchTripFiles, resumedRoutes, savedTrip } from '../helpers/launch-trip.ts'
+import { initialRoutes, launchTripFiles, lockTicket, resumedRoutes, savedTrip, ticketFormat } from '../helpers/launch-trip.ts'
 import { pointerPixel } from '../helpers/pointer-pixel.ts'
 
 async function stopTrip(page: Page) {
@@ -47,18 +47,26 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true]) 
       await openPass()
       await page.keyboard.press('Escape')
       await expect(logs).toContainText('ticket-cancelled:0')
+      await expect(logs).not.toContainText('ticket-serial:')
       const dialog = await openPass()
       await dialog.getByRole('textbox').fill('Mio 雪')
       await dialog.getByRole('button', { name: '确定', exact: true }).click()
       await expect(logs).toContainText('ticket-saved:1|' + savedTrip)
+      const serial = (await logs.innerText()).match(/ticket-serial:([0-9a-f-]+)/)?.[1] ?? ''
+      expect(serial).toMatch(ticketFormat)
       await evaluate(page, 'System.getArgument("-route")', 'opening=WEST')
       await evaluate(page, '(function(){invalidate global.tripWindow;return System.exitOnWindowClose;})()', '0')
       await expect(canvas).toHaveCount(0)
       await expect(page.locator('#stop')).toBeEnabled()
+      await other.bringToFront()
+      await evaluate(other, lockTicket(serial), '0')
+      await page.bringToFront()
       await stopTrip(page)
       await other.bringToFront()
       await evaluate(other, 'System.createAppLock(tripLock)', '1')
       await evaluate(other, 'System.createAppLock(tripLock)', '0')
+      await evaluate(other, lockTicket(serial), '1')
+      await evaluate(other, lockTicket(serial), '0')
       await stopTrip(other)
 
       await page.bringToFront()
@@ -66,6 +74,8 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true]) 
       await page.locator('#files').setInputFiles(files)
       await expect(logs).toContainText('ticket-routes:' + resumedRoutes)
       await expect(logs).toContainText('ticket-resumed:' + savedTrip)
+      await evaluate(page, 'tripTicket', serial)
+      await evaluate(page, lockTicket(serial), '0')
       await expect(canvas).toBeVisible()
       await evaluate(page, 'readJourney()', savedTrip)
       await stopTrip(page)

@@ -6,6 +6,8 @@
 
 当前已跑通真实 TJS 脚本、异步资源读取、XP3/ZIP、图层/像素、浏览器文字、KAGParser、输入/焦点/模态、计时调度、菜单、Wave/MIDI 声音和 MP4 视频。图形部分包含 26 种像素运算、子树透明度、三种内置转场、截图/缩放/仿射、BMP/PNG/TLG 存档与图像缓存；原有 KAG 已跑通对话/选择、历史记录、转场、缩略图保存和刷新读档。**完整图形与系统 API、流式媒体、旧视频编码及商业游戏兼容仍未完成。** 详细行为与限制见 [当前兼容范围](docs/compatibility/current.md)。
 
+第 369 批修正条件配乐在启动、定位和切换乐句时报告的播放位置，增加剧情存档与重开后的录音检查。待托管验证。[369 配乐切换与读档](docs/decisions/369-queued-wave-cursors-and-concert-bookmarks.md)
+
 第 368 批修正 KAG 连续回调写入的剧情参数，增加跨场景选择、存档和重启读档检查。待托管验证。[368 行回调与跨场景读档](docs/decisions/368-kag-line-callbacks-and-route-bookmarks.md)
 
 第 367 批修正窗口事件的原始参数与按键投递，增加双窗口选路和读档返回检查。待托管验证。[367 窗口事件和双窗口选项](docs/decisions/367-window-actions-and-posted-choices.md)

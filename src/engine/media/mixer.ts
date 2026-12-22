@@ -501,8 +501,12 @@ export class AudioMixer {
         if (prime) {
           if (voice.ended || settings.position >= voice.asset.sampleCount) this.seek(voice, 0, true)
           else if (command.op === 'play' || (command.op === 'playSource' && command.restart)) this.resetFilters(voice)
-          if (!this.filtered(voice, waveStartupBudget(voice)).prime(waveStartupUnits(settings)))
+          const chain = this.filtered(voice, waveStartupBudget(voice))
+          if (!chain.prime(waveStartupUnits(settings)))
             return { snapshot: this.snapshot(id), events: this.pending.splice(start), sourceReady: false }
+          // The requested start can itself be a conditional SLI cut.
+          // Even a paused device now points at the first queued frame.
+          settings.position = chain.queuedStart() ?? settings.position
         }
         const staged = command.op === 'playSource' && voice.kind === 'wave' && fixedPlayback(voice)
         if (staged) {
@@ -769,7 +773,7 @@ export class AudioMixer {
       voice.filterBudget = waveStartupBudget(voice)
       prepared.chain.setBudget(voice.filterBudget)
       if (!prepared.chain.prime(waveStartupUnits(voice.settings))) return false
-      this.seek(voice, position)
+      this.seek(voice, prepared.chain.queuedStart() ?? position)
       voice.flags = prepared.flags
       voice.filterSource = prepared.source
       voice.filterChain = prepared.chain

@@ -1,13 +1,14 @@
 import { wave } from './audio.ts'
 
 export const waveSeekPattern = [0.125, -0.25, 0.375, -0.5, 0.625, -0.75, 0.875, -1] as const
+export const waveSeekLoop = [-0.625, 0.125, 0.75, -0.875, 0.375, -0.25, 0.5, -0.5] as const
 export const waveSeekFrames = 88200
 export const waveSeekFiles = () => ({
   'seek.wav': wave(Array.from({ length: waveSeekFrames }, (_, at) => waveSeekPattern[at % 8]!), 44100),
   'seek.wav.sli': new TextEncoder().encode("#2.00\nLabel {Position=0;Name='zero';}\nLabel {Position=44;Name='ms44';}\nLabel {Position=45;Name='sample45';}\nLabel {Position=1000;Name='later';}"),
   'seek-other.wav': wave(Array.from({ length: 96000 }, (_, at) => waveSeekPattern[at % 8]!), 48000),
   'seek-other.wav.sli': new TextEncoder().encode("#2.00\nLabel {Position=44;Name='old44';}\nLabel {Position=48;Name='new48';}"),
-  'seek-loop.wav': wave(Array.from({ length: 8200 }, (_, at) => waveSeekPattern[at % 8]!), 44100),
+  'seek-loop.wav': wave([...Array.from({ length: 8192 }, (_, at) => waveSeekPattern[at % 8]!), ...waveSeekLoop], 44100),
   'seek-loop.wav.sli': new TextEncoder().encode("#2.00\nLink {From=8200;To=8192;}\nLabel {Position=8194;Name='loop';}"),
   // The real browser output remains independently observable after a rejected
   // seek, without depending on a platform's output-rate interpolation phase.

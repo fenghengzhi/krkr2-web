@@ -2,20 +2,25 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { HeadlessAudioBackend } from '../../src/backends/audio/headless.ts'
 import { AudioClock, settleAudioPages } from '../helpers/audio.ts'
-import { headless } from '../helpers/headless.ts'
-import { waveSeekFiles, waveSeekPattern, waveSeekSource } from '../helpers/wave-seek.ts'
+import { headless, loadHeadlessRuntime } from '../helpers/headless.ts'
+import { waveSeekFiles, waveSeekLoop, waveSeekPattern, waveSeekSource } from '../helpers/wave-seek.ts'
+
+const variant = process.env.KRKR_WAVE_VARIANT ?? 'asyncify'
+if (variant !== 'asyncify' && variant !== 'jspi') throw new Error('Unexpected Wave kernel')
+const createRuntime = await loadHeadlessRuntime(variant)
 
 for (const binary of [false, true]) for (const looping of [false, true])
-  test(`${binary ? 'bytecode' : 'source'}: Wave public seeks preserve integer PCM and ${looping ? 'SLI source traversal' : 'paused/playing invalid-range state'}`, { timeout: 60000 }, async () => {
+  test(`${variant}/${binary ? 'bytecode' : 'source'}: Wave public seeks preserve integer PCM and ${looping ? 'SLI source traversal' : 'paused/playing invalid-range state'}`, { timeout: 60000 }, async () => {
     const clock = new AudioClock(), left: number[] = [], right: number[] = [], failures: unknown[] = [],
       audio = new HeadlessAudioBackend({ now: () => clock.now, schedule: clock.schedule }, (l, r) => {
         left.push(...l); right.push(...r)
       }, 44100), { session } = await headless({ ...waveSeekFiles(), 'seek.tjs': waveSeekSource,
         'startup.tjs': binary
           ? 'Scripts.compileStorage("seek.tjs","savedata/seek.cjs",false,true,false);Scripts.execStorage("savedata/seek.cjs");'
-          : 'Scripts.execStorage("seek.tjs");' }, { audio, now: () => clock.now, schedule: clock.schedule })
+          : 'Scripts.execStorage("seek.tjs");' }, { audio, createRuntime, now: () => clock.now, schedule: clock.schedule })
     const pcm = (from: number, frames = 882) => {
-      const expected = Array.from({ length: frames }, (_, i) => waveSeekPattern[(from + i) % 8]!)
+      const expected = Array.from({ length: frames }, (_, i) =>
+        looping && from + i >= 8192 ? waveSeekLoop[(from + i - 8192) % 8]! : waveSeekPattern[(from + i) % 8]!)
       assert.deepEqual(left.splice(0), expected); assert.deepEqual(right.splice(0), expected)
     }
     try {
@@ -33,8 +38,23 @@ for (const binary of [false, true]) for (const looping of [false, true])
         await settleAudioPages(audio)
         await session.evaluate('(waveSeekInvalid(sw,8200),sw.paused=false,0)')
         clock.advance(20); await session.idle(); pcm(8158)
-        assert.equal(await session.evaluate('[sw.samplePosition,sw.markers.count].join(",")'), '8200,106')
+        // 34 intro frames + 106 full eight-frame repeats. A bookmark
+        // must address the first playable frame, never the invalid EOF.
+        const read = () => session.evaluate('[sw.samplePosition,sw.markers.count].join(",")')
+        assert.equal(await read(), '8192,106')
         assert.equal(await session.evaluate('sw.markers.join(",")'), Array(106).fill('loop').join(','))
+        await session.evaluate('(sw.paused=true,waveSeekInvalid(sw,8200),0)')
+        clock.advance(20); await session.idle()
+        assert.deepEqual([left, right], [[], []])
+        assert.equal(await read(), '8192,106')
+        await session.evaluate('sw.paused=false')
+        clock.advance(20); await session.idle(); pcm(8192)
+        // 110 more repeats and two frames. Frame 8194's label waits
+        // for that sample to play in the following output block.
+        assert.equal(await read(), '8194,216')
+        clock.advance(20); await session.idle(); pcm(8194)
+        assert.equal(await read(), '8196,327')
+        assert.equal(await session.evaluate('sw.markers.join(",")'), Array(327).fill('loop').join(','))
       } else {
         assert.equal(await session.evaluate('(sw.position=1,[sw.samplePosition,sw.position].join(","))'), '44,0')
         await session.evaluate('(waveSeekInvalid(sw,88200),0)')

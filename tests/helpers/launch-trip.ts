@@ -3,6 +3,8 @@ import { returnFiles, returnSource, tripResult } from './kag-return-frames.ts'
 export const savedTrip = 'Mio 雪|' + tripResult.replace('WEST', 'EAST')
 export const initialRoutes = 'opening=WEST|WEST|EAST|1|0'
 export const resumedRoutes = 'continue=EAST|WEST|EAST|1|0'
+export const ticketFormat = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
+export const lockTicket = (serial: string) => `System.createAppLock(${JSON.stringify('ticket-' + serial)})`
 
 // Each configuration row names a route. The user's resume option takes
 // precedence on restart, while qualified reads can still see the shipped
@@ -25,7 +27,14 @@ tripWindow.visible=true;
 var tripDestination=System.getArgument("-route=bonus"),tripPath=System.dataPath+"journey.kdt";
 var tripOptions=[System.getArgument("-route"),System.getArgument("-route=opening"),tripDestination,
  tripOwner,System.createAppLock(tripLock)].join("|");
-var tripBooking=false,tripSaves=0;
+var tripBooking=false,tripSaves=0,tripTicket="";
+function claimTicket(serial){
+ var name="ticket-"+serial;
+ System.createAppLock(name);
+ if(!System.createAppLock(name) || System.createAppLock(name))throw new Exception("Ticket lock failed");
+ global.tripTicket=serial;
+ Debug.message("ticket-serial:"+serial);
+}
 function readJourney(){
  var record=Scripts.evalStorage(tripPath),reader=new TripReader();
  reader.restore(record.branch);
@@ -41,7 +50,8 @@ function bookJourney(){
  if(seen.join("|")!="s0|p0|s1|p1")throw new Exception("Lost caller");
  var passenger=System.inputString("Boarding pass","Passenger for "+tripDestination,"Mio");
  if(passenger!==void){
-  var item=%[passenger:passenger,branch:reader.store()];
+  claimTicket(System.createUUID());
+  var item=%[passenger:passenger,branch:reader.store(),serial:tripTicket];
   (Dictionary.saveStruct incontextof item)(tripPath,"b");
   ["route=continue="+tripDestination].save(System.dataPath+"krkr.cfu","utf-8");
   tripSaves++;
@@ -52,6 +62,7 @@ function bookJourney(){
 tripWindow.onMouseDown=function(x,y,button,shift){if(button==0)global.bookJourney();};
 Debug.message("ticket-routes:"+tripOptions);
 if(System.getArgument("-route=continue")!==void){
+ claimTicket(Scripts.evalStorage(tripPath).serial);
  tripPanel.fillRect(20,20,160,60,0xff64924c);
  Debug.message("ticket-resumed:"+readJourney());
 }

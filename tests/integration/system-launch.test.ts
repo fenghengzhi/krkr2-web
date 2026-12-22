@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
+import { fillWebRandomBytes } from '../../src/backends/system/web-crypto.ts'
 import type { EngineEvent } from '../../src/engine/session.ts'
 import { MemorySaveStore } from '../../src/engine/ports/saves.ts'
 import { headless, loadHeadlessRuntime } from '../helpers/headless.ts'
-import { initialRoutes, launchTripFiles, resumedRoutes, savedTrip } from '../helpers/launch-trip.ts'
+import { initialRoutes, launchTripFiles, lockTicket, resumedRoutes, savedTrip, ticketFormat } from '../helpers/launch-trip.ts'
 import { systemLaunchCases, systemLaunchSource } from '../helpers/system-launch.ts'
 
 const variant = process.env.KRKR_TEXT_VARIANT ?? 'asyncify'
@@ -27,7 +28,7 @@ function readEdges(){
  return [current,System.getKeyState(65,false),System.getKeyState(66,false),System.getKeyState(67,false)].join("|");
 }
 `,
-    }, { createRuntime })
+    }, { createRuntime, fillRandomBytes: fillWebRandomBytes })
     try {
       await session.start()
       assert.equal(await session.evaluate('observations.join(";")'), systemLaunchCases.map(row => row.expected).join(';'))
@@ -42,7 +43,7 @@ function readEdges(){
   test(mode + ' only the active launcher writes the bonus route and a new owner resumes both callers', { timeout: 60000 }, async () => {
     const files = launchTripFiles(binary), saveStore = new MemorySaveStore()
     const start = async () => {
-      const f = await headless(files, { createRuntime, saveStore,
+      const f = await headless(files, { createRuntime, saveStore, fillRandomBytes: fillWebRandomBytes,
         project: { directory: '', executableDirectory: '', executable: 'krkr.exe' } })
       try { await f.session.start(); await f.session.idle() }
       catch (error) { await f.session.stop(); throw error }
@@ -50,6 +51,7 @@ function readEdges(){
     }
     const first = await start()
     const { session, events, logs } = first
+    let serial = ''
     const file = (name: string) => session.exportSaves().find(row => row.path === 'savedata/' + name)?.bytes
     const input = () => events.flatMap(event => event.type === 'window-input' ? [event.input] : []).at(-1)
     const choose = async (passenger: string | null) => {
@@ -84,6 +86,7 @@ function readEdges(){
       assert.deepEqual([input()?.gamepad?.delay, input()?.gamepad?.interval], [73, 21])
       await choose(null)
       assert(logs.includes('ticket-cancelled:0'))
+      assert.equal(await session.evaluate('tripTicket'), '')
       assert.equal(file('journey.kdt'), undefined)
       assert.equal(file('krkr.cfu'), undefined)
       const other = await start()
@@ -93,6 +96,9 @@ function readEdges(){
         assert.equal(other.session.snapshot().windows?.length ?? 0, 0)
         await choose('Mio 雪')
         assert(logs.includes('ticket-saved:1|' + savedTrip), JSON.stringify(logs))
+        serial = await session.evaluate('tripTicket')
+        assert.match(serial, ticketFormat)
+        assert.equal(await other.session.evaluate(lockTicket(serial)), '0')
         assert.equal(Buffer.from(file('journey.kdt')!).subarray(0, 8).toString('ascii'), 'KBAD100\0')
         assert.equal(Buffer.from(file('krkr.cfu')!).toString('utf8'), 'route=continue=EAST\r\n')
         assert.equal(await session.evaluate('System.getArgument("-route")'), 'opening=WEST')
@@ -101,6 +107,7 @@ function readEdges(){
         assert.equal(session.snapshot().state, 'running')
         assert.equal(session.snapshot().windows?.length ?? 0, 0)
         assert.equal(await other.session.evaluate('System.createAppLock(tripLock)'), '0')
+        assert.equal(await other.session.evaluate(lockTicket(serial)), '0')
       } finally { await other.session.stop() }
     } finally { await session.stop() }
     assert(Object.values(session.inspectOwnership()).every(n => n === 0))
@@ -108,6 +115,8 @@ function readEdges(){
     try {
       assert(next.logs.includes('ticket-routes:' + resumedRoutes), JSON.stringify(next.logs))
       assert(next.logs.includes('ticket-resumed:' + savedTrip))
+      assert.equal(await next.session.evaluate('tripTicket'), serial)
+      assert.equal(await next.session.evaluate(lockTicket(serial)), '0')
       assert.equal(await next.session.evaluate('System.getArgument("-paddelay")'), '57')
     } finally { await next.session.stop() }
   })

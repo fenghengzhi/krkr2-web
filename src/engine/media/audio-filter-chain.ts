@@ -297,10 +297,10 @@ export class AudioFilterChain {
     }
     return block
   }
-  /** Stock StartPlay decodes up to four device units before testing Paused. Keep
-   * them in the existing queue: flag expressions run now, but sourcePosition
-   * and audible labels are committed only by prepare/advance. A page wait
-   * resumes the partially filled unit rather than decoding earlier units again. */
+  /** Stock StartPlay decodes up to four device units before testing Paused.
+   * Flag expressions run now. Only a successful prime can publish the first
+   * unit's position, and audible labels wait for playback. A page wait resumes
+   * the partially filled unit rather than decoding earlier units again. */
   prime(units = playbackBlocks): boolean {
     if (!Number.isInteger(units) || units < 1 || units > playbackBlocks) throw new Error('Invalid Wave startup queue')
     this.starved = false
@@ -311,6 +311,13 @@ export class AudioFilterChain {
       if (block.frames < this.blockFrames) return true
     }
     return true
+  }
+  /** Peek at offset zero of the current or next device unit. A recycled
+   * slot outside the live queue can still contain data from an older loop. */
+  queuedStart(offset: 0 | 1 = 0): number | undefined {
+    if (offset >= this.queued) return
+    const block = this.blocks[(this.current + offset) % this.blocks.length]!
+    if (block.frames) return block.segments.positionAt(0)
   }
   get canDecodePaused(): boolean {
     if (!this.pausedUnits) return false
@@ -437,7 +444,13 @@ export class AudioFilterChain {
       const start = pcmTicks(this.position, scale)
       const count = Math.min(remaining, block.frames * scale - start)
       this.position = (start + count) / scale
-      this.lastSourcePosition = block.segments.positionAt(this.position)
+      // WaveImpl selects the device block first, then maps the offset
+      // through that block's segments. At an exact cut the next queued
+      // unit can start in a different phrase, even if the game has since
+      // changed its flags. Never decode ahead or deliver its first label
+      // just to report a position between samples.
+      const next = this.position === this.blockFrames ? this.queuedStart(1) : undefined
+      this.lastSourcePosition = next ?? block.segments.positionAt(this.position)
       remaining -= count
       block.segments.emitThrough(this.position, false, (label) =>
         emit(label.name, block.segments.positionAt(label.offset)),

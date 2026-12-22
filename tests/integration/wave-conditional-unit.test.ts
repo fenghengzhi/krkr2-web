@@ -1,9 +1,11 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { HeadlessAudioBackend } from '../../src/backends/audio/headless.ts'
+import { MemorySaveStore } from '../../src/engine/ports/saves.ts'
 import { AudioClock, settleAudioPages } from '../helpers/audio.ts'
 import { createHeadlessRuntime, headless, loadHeadlessRuntime } from '../helpers/headless.ts'
 import { conditionalFiles, conditionalSource } from '../helpers/wave-conditional-unit.ts'
+import { concertFiles, concertScript, queuedRouteFiles } from '../helpers/wave-queued-route.ts'
 
 const variant = process.env.KRKR_WAVE_VARIANT ?? 'asyncify'
 if (variant !== 'asyncify' && variant !== 'jspi') throw new Error('Unexpected Wave test runtime')
@@ -113,3 +115,66 @@ for (const binary of [false, true])
     if (failures.length === 1) throw failures[0]
     if (failures.length) throw new AggregateError(failures, 'Conditional music or cleanup failed', { cause: failures[0] })
   })
+
+for (const binary of [false, true])
+  test(`${variant}/${binary ? 'bytecode' : 'source'}: save the next queued chorus at the cut and restore the music and caller in a new VM`,
+    { timeout: 60000 }, async () => {
+      const saveStore = new MemorySaveStore()
+      const files = { ...queuedRouteFiles(), ...concertFiles, 'concert.tjs': concertScript, 'startup.tjs': binary
+        ? 'Scripts.compileStorage("concert.tjs","savedata/concert.cjs",false,true,false);Scripts.execStorage("savedata/concert.cjs");'
+        : 'Scripts.execStorage("concert.tjs");' }
+      let saved: Uint8Array | undefined
+      for (const resume of [false, true]) {
+        const clock = new AudioClock(), left: number[] = [], right: number[] = [], errors: unknown[] = []
+        const audio = new HeadlessAudioBackend({ now: () => clock.now, schedule: clock.schedule },
+          (l, r) => { left.push(...l); right.push(...r) }, 8000)
+        const { session } = await headless(files, { createRuntime, audio, saveStore, now: () => clock.now, schedule: clock.schedule })
+        const slot = () => session.exportSaves().find(file => file.path === 'savedata/concert.kdt')?.bytes
+        const hear = async (sample: number, state: string) => {
+          await settleAudioPages(audio)
+          left.length = right.length = 0
+          clock.advance(125)
+          await session.idle()
+          assert.deepEqual(left, Array(1000).fill(sample))
+          assert.deepEqual(right, Array(1000).fill(sample ? -sample / 2 : 0))
+          assert.equal(await session.evaluate('concertState()'), 'stage.ks|1|' + state)
+        }
+        try {
+          await session.start()
+          if (binary) assert.equal(Buffer.from(session.exportSaves().find(file => file.path === 'savedata/concert.cjs')!.bytes)
+            .toString('ascii', 0, 4), 'TJS2')
+          assert.equal(await session.evaluate(`concertStart(${resume})`), resume
+            ? 'stage.ks|1|2048|256|1|0|' : 'stage.ks|1|0|0|1|0|')
+          if (!resume) {
+            await hear(.125, '2048|256|1|0|intro')
+            assert.equal(await session.evaluate('concertSave()'), 'stage.ks|1|2048|256|1|1|intro')
+            saved = slot()?.slice()
+            assert(saved)
+            assert.equal(Buffer.from(saved).toString('ascii', 0, 8), 'KBAD100\0')
+            // The background decoder can fill the secondary queue while
+            // paused. Neither the chorus nor its cue has been heard yet.
+            await hear(0, '2048|256|1|1|intro')
+            await session.evaluate('concert.paused=false')
+            await hear(.5, '0|0|1|0|intro,chorus')
+            assert.equal(await session.evaluate('concertReturn()'), 'exit|LOBBY|0|intro,chorus')
+          } else {
+            await hear(.5, '0|0|1|0|chorus')
+            // The saved flag affects the next traversal, after the
+            // already selected phrase. The alternate cue must wait too.
+            await hear(.125, '1000|125|1|0|chorus,intro')
+            await hear(.25, '2000|250|1|0|chorus,intro,alternate')
+            assert.equal(await session.evaluate('concertReturn()'), 'exit|LOBBY|0|chorus,intro,alternate')
+          }
+          assert.deepEqual(slot(), saved)
+          assert.equal(audio.inspect().voices, 0)
+          assert.deepEqual(audio.mixer.inspectStreams(), { voices: 0, bytes: 0, pending: 0, reservedBytes: 0 })
+        } catch (error) { errors.push(error) }
+        try {
+          await session.stop()
+          assert.equal(clock.tasks.size, 0)
+          assert(Object.values(session.inspectOwnership()).every(count => count === 0))
+        } catch (error) { errors.push(error) }
+        if (errors.length === 1) throw errors[0]
+        if (errors.length) throw new AggregateError(errors, 'Concert playback or shutdown failed', { cause: errors[0] })
+      }
+    })
