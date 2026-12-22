@@ -6,7 +6,7 @@ import { test, expect, observeVideoFrames } from '../helpers/video-presentation-
 import { pointerPixel } from '../helpers/pointer-pixel.ts'
 import { xp3Fixture } from '../helpers/xp3-fixtures.ts'
 import { evaluate } from '../helpers/browser-expression.ts'
-import { installVideoAudioProbe, observeVideoAudio, observeVideoMedia } from '../helpers/video-audio-probe.ts'
+import { installVideoAudioProbe, observeVideoAudio, observeVideoMedia, type VideoAudioObservation } from '../helpers/video-audio-probe.ts'
 import { installHandoffReadbacks } from '../helpers/video-handoff-capture.ts'
 import { selectionReadbacks } from '../helpers/video-selection-capture.ts'
 import { installVideoSeekRegistrations, observeVideoSeekRegistrations } from '../helpers/video-seek-registration.ts'
@@ -340,4 +340,129 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true]) 
     try { await stop() } catch (error) { failures.push(error) }
     if (failures.length === 1) throw failures[0]
     if (failures.length) throw new AggregateError(failures, 'Fragmented cutscene or cleanup failed', { cause: failures[0] })
+  })
+
+const tailControls = String.raw`
+var tailLoops=0,tailStops=0,tailPlaying=false;
+fragmentMovie.onPeriod=function(reason){
+ if(reason==0)Debug.message("tail-loop:"+(++global.tailLoops));
+};
+fragmentMovie.onStatusChanged=function(status){
+ if(status=="play")global.tailPlaying=true;
+ if(status=="stop" && global.tailPlaying)Debug.message("tail-stop:"+(++global.tailStops));
+};
+Debug.message("tail-ready:"+fragmentMovie.totalTime+":"+fragmentMovie.numberOfFrame);
+`
+
+for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
+  test(`${backend}/${binary ? 'bytecode' : 'source'}: the selected voice finishes after the last picture on loop and chapter reload`, async ({ page }, info) => {
+    test.setTimeout(120000)
+    const errors: string[] = [], observations: unknown[] = []
+    page.on('pageerror', error => errors.push(error.message))
+    await installVideoAudioProbe(page)
+    await installHandoffReadbacks(page)
+    await observeVideoFrames(page, { passive: true })
+    await page.goto(`/?backend=${backend}`)
+    test.skip(backend === 'jspi' && !await page.evaluate(() => 'Suspending' in WebAssembly), 'JSPI unavailable')
+    const file = 'out/verification/video-tracks/fragment-audio-tail.mp4', movie = readFileSync(file)
+    expect(createHash('sha256').update(movie).digest('hex')).toBe(JSON.parse(readFileSync(file + '.packets.json', 'utf8')).sha256)
+    const script = source.replace('open("cutscene.mp4")', 'open("movies.xp3>cutscene.mp4")')
+      .replaceAll('__CONTAINER__', 'tail').replace('__CUE__', '5850') + bookmark + tailControls
+    const files = [
+      { name: 'startup.tjs', mimeType: 'text/plain', buffer: Buffer.from(binary
+        ? 'Scripts.compileStorage("language.tjs","savedata/language.cjs",false,true,false);Scripts.execStorage("savedata/language.cjs");'
+        : 'Scripts.execStorage("language.tjs");') },
+      { name: 'language.tjs', mimeType: 'text/plain', buffer: Buffer.from(script) },
+      { name: 'movies.xp3', mimeType: 'application/octet-stream', buffer: xp3Fixture({ 'cutscene.mp4': movie }).bytes },
+    ]
+    const canvas = page.locator('.game-window canvas[data-window-id]')
+    const stop = async () => {
+      if (await page.locator('#stop').isEnabled()) await page.locator('#stop').press('Enter')
+      await expect(page.locator('#status')).toHaveText('待机')
+      await expect(page.locator('video')).toHaveCount(0)
+      await expect.poll(() => page.workers().filter(worker => worker.url().includes('session.worker')).length).toBe(0)
+      const audio = await observeVideoAudio(page)
+      expect(audio.graphs).toHaveLength(0)
+      expect(audio.liveUrls).toBe(0)
+      expect(audio.createdUrls).toBe(audio.revokedUrls)
+    }
+    const failures: unknown[] = []
+    try {
+      for (const stream of [0, 1]) {
+        if (stream) await page.reload()
+        await page.locator('#files').setInputFiles(files)
+        await expect(page.getByText('tail-ready:6166:74', { exact: true })).toBeVisible({ timeout: 35000 })
+        await enableGameSound(page)
+        let serial = 0
+        const press = async (index: number, status: string, language: number) => {
+          const point = await pointerPixel(canvas, index * 55 + 25, 76)
+          await page.mouse.click(point.x, point.y)
+          await expect(page.getByText(`fragment-button:tail:${serial++}:${index}:${status}:${language}`, { exact: true })).toBeVisible()
+        }
+        if (stream) {
+          await evaluate(page, 'loadCutscene()', '1|5850|70|74')
+          await evaluate(page, '(function(){fragmentMovie.loop=false;return fragmentMovie.totalTime;})()', '6166')
+        } else await press(2, 'pause', 0)
+        const picture = await selectionReadbacks(canvas)
+        expect(picture.videos).toHaveLength(1)
+        const closing = picture.videos[0]
+        expect(closing.error).toBeUndefined()
+        expect(closing.after).toEqual(closing.before)
+        expectColorSpan(closing.capture!.reads.cpu, 'blue')
+        expect(closing.before.position).toBeCloseTo(5.85, 5)
+        expect([picture.paint!.width, picture.paint!.height]).toEqual([160, 96])
+        for (const left of [0, 80]) {
+          const layer: number[] = []
+          for (let y = 0; y < 48; y++) {
+            const start = (y * 160 + left) * 4
+            layer.push(...picture.paint!.pixels.slice(start, start + 64 * 4))
+          }
+          expect(layer).toEqual(closing.capture!.reads.cpu)
+        }
+        const media = await observeVideoMedia(page)
+        observations.push({ stream, media })
+        expect(media.videos[0].seekable.at(-1)?.[1]).toBeGreaterThanOrEqual(296000 / 48000 - .001001)
+        // Sample in the page so a slow console round trip cannot span the
+        // entire 1/6 s tail. Never change the decoder clock or its events.
+        await page.evaluate(() => {
+          type Sample = { position: number; audio: VideoAudioObservation }
+          const host = window as unknown as { videoAudioObservation(): VideoAudioObservation; finishTail(): Sample[] }
+          const samples: Sample[] = [], video = document.querySelector<HTMLVideoElement>('video[data-video-id]')!
+          const timer = window.setInterval(() => {
+            if (!video.paused && !video.seeking && video.currentTime >= 5.8 && samples.length < 500)
+              samples.push({ position: video.currentTime, audio: host.videoAudioObservation() })
+          }, 10)
+          host.finishTail = () => { window.clearInterval(timer); return samples }
+        })
+        await press(0, 'play', stream)
+        await expect(page.getByText(stream ? 'tail-stop:1' : 'tail-loop:1', { exact: true })).toBeVisible({ timeout: 10000 })
+        const samples = await page.evaluate(() => (window as unknown as {
+          finishTail(): { position: number; audio: VideoAudioObservation }[]
+        }).finishTail())
+        observations.push({ stream, samples })
+        expect(samples.some(({ position, audio }) => position > 6.10 && position < 296000 / 48000 &&
+          audio.liveUrls === 1 && audio.graphs.length === 1 && audio.graphs[0].peak > .01 &&
+          Math.abs(audio.graphs[0].frequency - (stream ? 880 : 440)) < 25)).toBe(true)
+        if (!stream) {
+          await press(2, 'pause', 0)
+          await press(1, 'pause', 1)
+          await evaluate(page, 'saveCutscene()', '1|5850|70|74')
+          await expect(page.locator('#save-status')).toContainText('已保存')
+          await evaluate(page, 'tailLoops+"|"+tailStops', '1|0')
+        } else {
+          await evaluate(page, 'tailLoops+"|"+tailStops+"|"+fragmentMovie.__videoStatus', '0|1|stop')
+          await evaluate(page, 'fragmentMovie.totalTime', '6166')
+        }
+        await expect(page.locator('#logs .error')).toHaveCount(0)
+        await stop()
+      }
+      expect(errors).toEqual([])
+    } catch (error) { failures.push(error) }
+    try {
+      await info.attach('fragment-audio-tail', { body: JSON.stringify({ observations, errors,
+        media: await observeVideoMedia(page), logs: await page.locator('#logs').innerText() }), contentType: 'application/json' })
+    } catch (error) { failures.push(error) }
+    try { await stop() } catch (error) { failures.push(error) }
+    if (failures.length === 1) throw failures[0]
+    if (failures.length) throw new AggregateError(failures, 'Fragment soundtrack or cleanup failed', { cause: failures[0] })
   })

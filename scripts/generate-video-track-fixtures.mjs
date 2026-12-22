@@ -14,6 +14,7 @@ mkdirSync(directory, { recursive: true })
 const original = resolve('tests/fixtures/video/colors.mp4'),
   regular = resolve(directory, 'multitrack.mp4'), fragmented = resolve(directory, 'fragmented.mp4'),
   openEdit = resolve(directory, 'fragment-open-edit.mp4'),
+  audioTail = resolve(directory, 'fragment-audio-tail.mp4'),
   delayedEdit = resolve(directory, 'fragment-delayed-edit.mp4'),
   separate = resolve(directory, 'separate-fragments.mp4'),
   inherited = resolve(directory, 'inherited.mp4'),
@@ -37,6 +38,14 @@ run(['-i', regular, '-map', '0', '-c', 'copy', '-movflags', '+empty_moov+default
 // original B-frame and AAC offsets. Keep the same packets in both files.
 run(['-i', regular, '-map', '0', '-c', 'copy', '-avoid_negative_ts', 'disabled', '-use_editlist', '1',
   '-movflags', '+delay_moov+default_base_moof+frag_keyframe', openEdit])
+// Keep the six-second picture edit. Both voices continue for another
+// 8000 samples, ending exactly where an unedited B-frame track would.
+run(['-i', regular, ...[440, 880].flatMap(hz => ['-f', 'lavfi', '-i',
+  'sine=frequency=' + hz + ':sample_rate=48000:duration=7,atrim=end_sample=296000']),
+  '-map', '0:v:0', '-map', '1:a:0', '-map', '2:a:0', '-c:v', 'copy', '-c:a', 'aac',
+  '-b:a', '96k', '-ac', '2', '-metadata:s:a:0', 'language=jpn', '-metadata:s:a:1', 'language=eng',
+  '-disposition:a:0', 'default', '-disposition:a:1', '0', '-avoid_negative_ts', 'disabled',
+  '-use_editlist', '1', '-movflags', '+delay_moov+default_base_moof+frag_keyframe', audioTail])
 // The music begins immediately. Picture and the second language enter
 // together half a second later. The AAC priming block makes that track's
 // first packet fall between two movie ticks.
@@ -54,7 +63,7 @@ run(['-i', regular, '-map', '0', '-c', 'copy', '-movflags', '+empty_moov+omit_tf
 for (const [file, base] of [[singleInherited, 'omit_tfhd_offset'], [singleExplicit, 'default_base_moof']])
   run(['-i', regular, '-map', '0:v:0', '-map', '0:a:0', '-c', 'copy',
     '-movflags', '+empty_moov+' + base + '+frag_keyframe', file])
-const files = [regular, fragmented, openEdit, delayedEdit, separate, interleaved, inherited, singleInherited, singleExplicit].map((file) => {
+const files = [regular, fragmented, openEdit, delayedEdit, separate, interleaved, inherited, singleInherited, singleExplicit, audioTail].map((file) => {
   const bytes = readFileSync(file), metadata = JSON.parse(execFileSync('ffprobe', [
     '-v', 'error', '-show_streams', '-show_format', '-of', 'json', file,
   ], { encoding: 'utf8', timeout: 30000 }))
@@ -114,12 +123,18 @@ writeFileSync(numberedSource, numberedRaw)
 // frame until the decoder has advanced within that picture, even on a busy
 // hosted desktop. The 43 ms lead-in is the observed WMV1 conversion offset.
 const slowPictures = resolve(directory, 'opening-pictures.mp4'),
+  alignedOpening = resolve(directory, 'opening-audio-zero.mp4'),
   openingClock = resolve(directory, 'opening-clock.mp4')
 run(['-f', 'rawvideo', '-pixel_format', 'rgb24', '-video_size', '64x48', '-framerate', '1', '-i', numberedSource,
   '-frames:v', '3', '-an', '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '12', '-pix_fmt', 'yuv420p',
   '-threads', '1', '-g', '1', '-bf', '0', '-video_track_timescale', '1000', slowPictures])
 run(['-itsoffset', '0.043', '-i', slowPictures, '-i', regular, '-map', '0:v:0', '-map', '1:a:0',
   '-c', 'copy', '-video_track_timescale', '1000', '-use_editlist', '1', '-movflags', '+faststart', openingClock])
+run(['-i', slowPictures, '-i', regular, '-map', '0:v:0', '-map', '1:a:0',
+  '-c', 'copy', '-video_track_timescale', '1000', '-use_editlist', '1', '-movflags', '+faststart', alignedOpening])
+const alignedPackets = JSON.parse(execFileSync('ffprobe', ['-v', 'error', '-show_packets',
+  '-show_entries', 'packet=pts_time', '-select_streams', 'v:0', '-of', 'json', alignedOpening],
+  { encoding: 'utf8', timeout: 30000 })).packets.map(packet => Number(packet.pts_time))
 const openingPackets = JSON.parse(execFileSync('ffprobe', ['-v', 'error', '-show_packets',
   '-show_entries', 'packet=pts_time', '-select_streams', 'v:0', '-of', 'json', openingClock],
   { encoding: 'utf8', timeout: 30000 })).packets.map(packet => Number(packet.pts_time))
@@ -133,6 +148,7 @@ if (openingPackets.length !== 3 || openingPackets.some((time, i) => time !== [0.
 writeFileSync(resolve(directory, 'opening-clock.json'), JSON.stringify({
   commit: process.env.GITHUB_SHA, runId: process.env.GITHUB_RUN_ID, openingPackets,
   zeroPackets, zeroSha256: createHash('sha256').update(readFileSync(slowPictures)).digest('hex'),
+  alignedPackets, alignedSha256: createHash('sha256').update(readFileSync(alignedOpening)).digest('hex'),
   sha256: createHash('sha256').update(readFileSync(openingClock)).digest('hex'),
 }, null, 2) + '\n')
 run(['-f', 'rawvideo', '-pixel_format', 'rgb24', '-video_size', '64x48', '-framerate', '12', '-i', numberedSource,

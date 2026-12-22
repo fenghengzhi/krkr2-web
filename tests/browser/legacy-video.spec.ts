@@ -263,6 +263,12 @@ for (const group of [
         // failed and only the DOM clock was reset during cleanup.
         expect(await page.locator('#logs').innerText()).not.toContain('Video opening seek presentation timed out')
         await info.attach(item.file + '-prepared', { body: await canvas.screenshot({ timeout: 5000 }), contentType: 'image/png' })
+        const preparedMedia = await observeVideoMedia(page)
+        expect(preparedMedia.videos).toHaveLength(1)
+        const preparedVideo = preparedMedia.videos[0]!
+        expect(preparedVideo.paused).toBe(true)
+        expect(preparedVideo.position).toBe(0)
+        if (item.file === 'legacy-part2.mp4') expect(opened.timeline.first).toBe(0)
         await click(5)
         // Activation may wait for the media controls to disappear. Start
         // collecting in parallel so that wait cannot hide the first lead-in.
@@ -288,6 +294,18 @@ for (const group of [
           return records
         }, item.audio), activate()])
         readings.push({ file: item.file, played })
+        const resumed = await observeVideoMedia(page)
+        expect(resumed.dropped).toBe(0)
+        expect(resumed.videos).toHaveLength(1)
+        expect(resumed.videos[0]!.identity).toBe(preparedVideo.identity)
+        expect(resumed.videos[0]!.source).toBe(preparedVideo.source)
+        const afterPrepare = resumed.events.slice(preparedMedia.events.length)
+          .filter(event => event.identity === preparedVideo.identity)
+        const firstPlayback = afterPrepare.findIndex(event => event.event === 'playing')
+        expect(firstPlayback).toBeGreaterThanOrEqual(0)
+        const fresh = afterPrepare.slice(0, firstPlayback).filter(event => event.event === 'loadeddata')
+        traces.push({ file: item.file, first: opened.timeline.first, afterPrepare: afterPrepare.slice(0, firstPlayback + 1) })
+        expect(fresh, item.file + ' reloads before prepared playback').toHaveLength(item.audio ? 1 : 0)
         const intervals = item.audioOffset ? [[1.05, 1.35, 0, 440], [2.15, 2.55, 1, 660], [3.35, 3.65, 2, 880]] as const
           : [[.75, 1.3, 0, 440], [1.9, 2.45, 1, 660], [3.1, 3.65, 2, 880]] as const
         for (const [low, high, color, frequency] of intervals) {

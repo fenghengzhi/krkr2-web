@@ -53,7 +53,7 @@ interface Movie {
   variant: VideoEncodedVariant
   mime: string
   converted: boolean
-  /** A converted Layer was silently rewound across its initial video edit. */
+  /** A converted Layer with audio was silently rewound after Prepare. */
   preparedAudioRestart?: boolean
   decoderRestart?: Promise<void>
   playbackPause: VideoPlaybackPause
@@ -295,7 +295,7 @@ export class WebVideoHost {
                 movie.endedPending = false
                 // Its last frame/cue may have paused, sought or replaced the
                 // graph. Only an unchanged, still-ended graph can now stop.
-                if (movie.element.ended) this.finishPlayback(movie)
+                if (this.atPlaybackEnd(movie)) this.finishPlayback(movie)
               }
             }
         return
@@ -637,11 +637,15 @@ export class WebVideoHost {
   private clockDuration(movie: Movie): number {
     return this.clockSeconds(movie) * 1000
   }
+  private atPlaybackEnd(movie: Movie): boolean {
+    const { element, variant } = movie
+    return element.ended || !!variant.fragments?.reachedAudioEnd(element.duration, element.currentTime)
+  }
   private snapshot(movie: Movie, time = movie.privateSeek?.epoch === movie.epoch
     ? movie.privateSeek.position : movie.element.currentTime * 1000): VideoSnapshot {
     const end = this.clockDuration(movie), duration = Number.isFinite(end) ? end : 0, timeline = movie.timeline
-    // The decoder may keep ticking through the audio priming packet that
-    // was excluded from the script's totalTime and numberOfFrame.
+    // The decoder may keep ticking through an excluded audio priming
+    // packet or past the last sample of a doubled fragment clock.
     if (end < movie.element.duration * 1000) time = Math.min(time, end)
     return {
       ...emptyVideoSnapshot(movie.id, movie.epoch),
@@ -781,7 +785,7 @@ export class WebVideoHost {
   }
   private arm(movie: Movie): void {
     if (movie.disposed || movie.switching || movie.decoderRestart || movie.playbackPause.pending || this.isPaused ||
-        (movie.endedPending && movie.element.ended && !movie.cancelTailWait) ||
+        (movie.endedPending && this.atPlaybackEnd(movie) && !movie.cancelTailWait) ||
         movie.status !== 'play' || movie.callback !== undefined)
       return
     const epoch = movie.epoch, prepareToken = movie.prepareToken
@@ -850,8 +854,9 @@ export class WebVideoHost {
   private advanceClock(movie: Movie, fallbackPeriod = true): boolean {
     if (movie.disposed || movie.switching || movie.decoderRestart || movie.playbackPause.pending || this.isPaused ||
         movie.seeking || movie.status !== 'play') return true
-    const s = movie.settings,
-      time = movie.element.currentTime * 1000
+    const s = movie.settings, raw = movie.element.currentTime * 1000
+    const end = movie.variant.fragments && this.clockDuration(movie)
+    const time = end !== undefined && end < raw ? end : raw
     // The MF presenter reports session states and whole-movie loops. It
     // does not generate the EC_UPDATE used for segment and frame cues.
     if (s.mode === 3) return false
@@ -867,7 +872,7 @@ export class WebVideoHost {
         // A script may configure the segment before opening any movie. Only
         // resolve the destination against this graph when its boundary fires.
         const targetTime = Math.min(duration, videoClockMilliseconds(clockTimeline, targetFrame))
-        if (targetTime === duration && movie.element.ended) return false
+        if (targetTime === duration && this.atPlaybackEnd(movie)) return false
         void this.seek(movie, targetTime).then(
           () => {
             if (!active()) return
@@ -914,7 +919,7 @@ export class WebVideoHost {
   }
   private play(movie: Movie): void {
     if (movie.disposed || movie.switching || movie.playbackPause.pending || movie.decoderRestart || this.isPaused) return
-    if (movie.endedPending && movie.element.ended) return
+    if (movie.endedPending && this.atPlaybackEnd(movie)) return
     // A fully frozen page may have missed the late timeupdate entirely.
     if (this.restoreSuspendedClock(movie)) return
     movie.playbackPause.suspendedClock = undefined
@@ -2207,7 +2212,15 @@ export class WebVideoHost {
     const element = movie.element
     element.ontimeupdate = () => {
       try {
-        if (!this.restoreSuspendedClock(movie)) this.advanceClock(movie)
+        if (this.restoreSuspendedClock(movie) || this.advanceClock(movie)) return
+        // A longer audio track has no picture callback at its endpoint.
+        // For a confirmed doubled clock wait for actual playback through
+        // that sample, then use the normal frame/period and loop barriers.
+        if (element === movie.element && !element.ended && !element.paused && !element.seeking &&
+            this.atPlaybackEnd(movie)) {
+          element.pause()
+          this.finishPlayback(movie)
+        }
       } catch (error) { this.fail(error) }
     }
     element.onended = () => {
@@ -2677,7 +2690,7 @@ export class WebVideoHost {
         movie.frameCallbackDone = true
         if (movie.endedPending) {
           movie.endedPending = false
-          if (movie.element.ended) this.finishPlayback(movie)
+          if (this.atPlaybackEnd(movie)) this.finishPlayback(movie)
         }
       }
       return { events: [] }
@@ -2799,11 +2812,11 @@ export class WebVideoHost {
           await (this.seekOpeningEdit(movie, 0, false, prepared) ?? this.seekSeconds(movie, 0, { refreshPaused: true }))
         }
         this.current(movie, command.epoch)
-        // WebKit can resume AAC ahead of the picture clock after Prepare
-        // rewinds into an audio lead-in. Keep the proven paused image until
-        // Play. A later explicit seek must always keep the game's target.
+        // WebKit can resume AAC ahead of the picture clock after Prepare,
+        // even when the first picture is at zero. Keep the proven image
+        // until Play. A later explicit seek must keep the game's target.
         movie.preparedAudioRestart = movie.converted && !!movie.timeline?.audioStreams &&
-          movie.timeline.times[0]! > 0 && movie.status === 'pause' && movie.element.paused &&
+          movie.timeline.times[0]! >= 0 && movie.status === 'pause' && movie.element.paused &&
           !movie.element.seeking && movie.element.currentTime === 0
       } else await this.seek(movie, time)
       this.current(movie, command.epoch)
@@ -2822,7 +2835,7 @@ export class WebVideoHost {
       const restart = movie.preparedAudioRestart && !movie.prepareToken && movie.status === 'pause' &&
         movie.element.paused && !movie.element.seeking && !movie.element.ended && movie.element.currentTime === 0
       movie.preparedAudioRestart = false
-      if (movie.element.ended || (movie.mfStatus === 'stop' && movie.element.currentTime > 0)) await this.seek(movie, 0)
+      if (this.atPlaybackEnd(movie) || (movie.mfStatus === 'stop' && movie.element.currentTime > 0)) await this.seek(movie, 0)
       this.current(movie, command.epoch)
       if (movie.preparingLayer && movie.preparingLayer.epoch === undefined)
         movie.preparingLayer.epoch = command.epoch

@@ -100,6 +100,7 @@ for (const name of ['fragmented', 'separate-fragments', 'interleaved', 'inherite
       assert(clock)
       assert.equal(clock.fragmentHeader, undefined, 'An unedited fragment needs no added mehd')
       assert.equal(clock.untrimmedAudioEnd, undefined)
+      assert.equal(clock.audioTailMatchesVideo, undefined)
       assert.equal(clock.delayedAudio, undefined)
       assert.equal(clock.encodedVideoSeconds, undefined)
       assert.equal(clock.headerSeconds, Number(movieEnd) / actual.scale)
@@ -601,6 +602,7 @@ test('FFmpeg delayed initialization keeps the complete offset movie and both lan
     }
     assert(selected.completedDuration)
     assert.equal(selected.completedDuration.seconds, 6)
+    assert.equal(selected.completedDuration.audioTailMatchesVideo, undefined)
     assert.equal(selected.completedDuration.untrimmedAudioEnd, 289024 / 48000)
     assert.equal(selected.completedDuration.delayedAudio, undefined)
     assert.equal(selected.completedDuration.repeatedOffsetEnd, 37 / 6)
@@ -763,10 +765,15 @@ for (const version of [0, 1] as const)
             const timing = await selectMp4Tracks(input, { video: 0, audio: 0 }, { completeFragmentDurations: true })
             assert(timing?.completedDuration)
             assert.equal(timing.completedDuration.encodedVideoSeconds, undefined)
+            assert.equal(timing.completedDuration.audioTailMatchesVideo, true)
+            assert.equal(timing.completedDuration.seconds, 296000 / 48000)
             assert.equal(timing.completedDuration.untrimmedAudioEnd, undefined)
             assert.equal(timing.completedDuration.delayedAudio, undefined)
             assert.equal(variant.fragments!.presentationSeconds(6.021333), 6.021333)
             assert(!variant.fragments!.overstated(Number(updated.duration.value) / updated.scale + 37 / 6))
+            assert.equal(variant.fragments!.presentationSeconds(Number(updated.duration.value) / updated.scale + 37 / 6), 37 / 6)
+          } else {
+            assert(variant.fragments!.overstated(variant.fragments!.sampleEnd * 2))
           }
           assert.deepEqual((await readVideoTimeline(bytes))?.times, time.times)
           assert.equal(variant.fragments?.original, false)
@@ -804,3 +811,102 @@ for (const version of [0, 1] as const)
       assert.equal(headers(result.bytes).duration.value, 0n)
     }
   })
+
+for (const audio of [0, 1]) for (const blob of [false, true])
+  test(`fragmented language ${audio}/${blob ? 'Blob' : 'memory'} keeps the final 8000 audio samples after the picture edit`, async () => {
+    const name = 'fragment-audio-tail', bytes = fixture(name)
+    const report = JSON.parse(readFileSync(`out/verification/video-tracks/${name}.mp4.packets.json`, 'utf8')) as PacketReport
+    assert.equal(hash(bytes), report.sha256)
+    const video = report.streams.find(stream => stream.codec_name === 'h264')!
+    const voice = report.streams.filter(stream => stream.codec_name === 'aac')[audio]!
+    assert.equal(video.time_base, '1/12288')
+    assert.equal(voice.time_base, '1/48000')
+    const pictures = report.packets.filter(packet => packet.stream_index === video.index)
+    const tones = report.packets.filter(packet => packet.stream_index === voice.index)
+    assert.equal(pictures.length, 72)
+    assert.equal(Math.max(...pictures.map(packet => packet.pts + packet.duration)), 73728)
+    assert.equal(tones[0].pts, -1024)
+    assert.equal(tones.at(-1)!.pts, 295936)
+    assert(tones.some(packet => packet.pts > 288000))
+    const selected = await selectMp4Tracks(bytes, { video: 0, audio }, { completeFragmentDurations: true })
+    const timing = selected?.completedDuration
+    assert(selected && timing)
+    const movie = headers(selected.bytes), end = 296000 / 48000
+    assert.equal(movie.scale, 1000)
+    assert.equal(movie.duration.value, 6167n)
+    assert.equal(movie.tracks[0].track.value, 6000n)
+    assert.equal(movie.tracks[0].media.value, 75776n)
+    assert.equal(movie.tracks[1].track.value, 6167n)
+    assert.equal(movie.tracks[1].media.value, 297024n)
+    assert.equal(timing.seconds, end)
+    assert.equal(timing.headerSeconds, 6.167)
+    assert.equal(timing.audioTailMatchesVideo, true)
+    assert.equal(timing.encodedVideoSeconds, undefined)
+    assert.equal(timing.untrimmedAudioEnd, 297024 / 48000)
+    const timeline = await readVideoTimeline(bytes)
+    assert(timeline?.openEndedFragmentEdit)
+    assert.equal(timeline.duration, 6000)
+    const resources = new VideoEncodedResources()
+    const source = resources.source(blob ? { blob: new Blob([bytes]), buffered: false } : bytes)
+    try {
+      const baseline = resources.inspect()
+      const variant = await resources.select(source, audio, timeline, 'video/mp4', () => {})
+      try {
+        const clock = variant.fragments, url = variant.url
+        assert(clock && !clock.original)
+        assert.equal(clock.sampleEnd, end)
+        for (const duration of [12.333, end * 2, 6.167 + end, 12.334]) {
+          assert(!clock.overstated(duration))
+          assert.equal(clock.presentationSeconds(duration), end)
+          assert(!clock.reachedAudioEnd(duration, 6))
+          assert(!clock.reachedAudioEnd(duration, end - 1 / 48000))
+          assert(!clock.reachedAudioEnd(duration, Number.POSITIVE_INFINITY))
+          assert(clock.reachedAudioEnd(duration, 6.166666))
+          assert(clock.reachedAudioEnd(duration, end))
+          assert(clock.reachedAudioEnd(duration, end + .25))
+        }
+        for (const duration of [6.167, 297024 / 48000]) {
+          assert.equal(clock.presentationSeconds(duration), end)
+          assert(!clock.reachedAudioEnd(duration, end))
+        }
+        for (const duration of [6, end, 6.21, 12.166, 12.332, 12.336, 12.5]) {
+          assert.equal(clock.presentationSeconds(duration), duration)
+          assert(!clock.reachedAudioEnd(duration, 13))
+        }
+        assert.equal(variant.url, url)
+        assert(!clock.original)
+        const actual = new Uint8Array(await (await fetch(url)).arrayBuffer())
+        const expected = selected.bytes.slice(), patch = timing.fragmentHeader
+        if (patch) expected.set(patch.bytes, patch.offset)
+        assert.deepEqual(actual, expected)
+        for (const packet of [...pictures, ...tones]) {
+          const at = Number(packet.pos)
+          assert.equal(hash(actual.subarray(at, at + Number(packet.size))), packet.data_hash.slice(7).toLowerCase())
+        }
+      } finally { variant.release() }
+      assert.deepEqual(resources.inspect(), baseline)
+    } finally { source.release() }
+    assert.equal(resources.inspect().ownedBytes, 0)
+    assert.equal(hash(bytes), report.sha256)
+  })
+
+test('one audio tick either side of the encoded video end cannot claim a matching soundtrack', async () => {
+  const input = fixture('fragment-audio-tail'), audio = headers(input).tracks[1].box
+  const edits = boxes(input, audio.body, audio.end).find(box => box.kind === 'edts')!
+  const list = boxes(input, edits.body, edits.end).find(box => box.kind === 'elst')!
+  for (const start of [1023, 1025]) {
+    const bytes = input.slice(), view = new DataView(bytes.buffer)
+    assert.equal(view.getUint32(list.body + 4), 1)
+    if (input[list.body]) view.setBigInt64(list.body + 16, BigInt(start))
+    else view.setInt32(list.body + 12, start)
+    const first = await selectMp4Tracks(bytes, { video: 0, audio: 0 }, { completeFragmentDurations: true })
+    const other = await selectMp4Tracks(bytes, { video: 0, audio: 1 }, { completeFragmentDurations: true })
+    assert(first?.completedDuration && other?.completedDuration)
+    assert.equal(first.completedDuration.seconds, (297024 - start) / 48000)
+    assert.equal(first.completedDuration.audioTailMatchesVideo, undefined)
+    assert.equal(first.completedDuration.headerSeconds, other.completedDuration.headerSeconds)
+    assert(overstatedFragmentDuration(first.completedDuration, 12.333))
+    assert.equal(other.completedDuration.audioTailMatchesVideo, true)
+    assert(!overstatedFragmentDuration(other.completedDuration, 12.333))
+  }
+})

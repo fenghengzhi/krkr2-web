@@ -25,6 +25,9 @@ export interface VideoEncodedVariant {
     readonly original: boolean
     overstated(seconds: number): boolean
     presentationSeconds(seconds: number): number
+    /** True only after real playback crosses a verified audio endpoint
+     * on a decoder that still advertises a second copy of the movie. */
+    reachedAudioEnd(duration: number, position: number): boolean
     missingDelay(seconds: number, start: number): boolean
     includeDelay(seconds: number, start: number): void
     readonly sampleEnd: number
@@ -35,18 +38,27 @@ export interface VideoEncodedVariant {
 
 /** A decoder may add the empty movie's completed duration or the initial
  * composition offset a second time. Allow one millisecond of rounding at
- * either observed boundary. A longer retained soundtrack is already included. */
-export function overstatedFragmentDuration(clock: CompletedFragmentDuration, seconds: number): boolean {
+ * either observed boundary. */
+function fragmentDurationAction(clock: CompletedFragmentDuration, seconds: number): 'keep' | 'restore' | 'audio' {
   const end = clock.seconds, header = clock.headerSeconds, offset = clock.repeatedOffsetEnd
-  if (!Number.isFinite(seconds) || !(end > 0) || seconds <= header + .001001) return false
-  if (offset !== undefined && offset > header + .002002 && Math.abs(seconds - offset) <= .001001) return true
+  if (!Number.isFinite(seconds) || !Number.isFinite(header) || !(end > 0) || seconds <= header + .001001) return 'keep'
+  if (offset !== undefined && offset > header + .002002 && Math.abs(seconds - offset) <= .001001) return 'restore'
   // The edited movie duration can be followed by the whole encoded
   // video duration, including preroll. The empty edit belongs to the
   // movie clock only. Do not add it a second time for delayed openings.
   if (clock.encodedVideoSeconds !== undefined &&
-      Math.abs(seconds - header - clock.encodedVideoSeconds) <= .001001) return true
-  return Math.min(Math.abs(seconds - end * 2), Math.abs(seconds - end - header),
-    Math.abs(seconds - header * 2)) <= .001001
+      Math.abs(seconds - header - clock.encodedVideoSeconds) <= .001001) return 'restore'
+  if (Math.min(Math.abs(seconds - end * 2), Math.abs(seconds - end - header),
+      Math.abs(seconds - header * 2)) > .001001) return 'keep'
+  // The sum of the movie and raw video clocks can be indistinguishable
+  // from a duplicated duration. Retain the completed headers when the
+  // selected sound reaches that raw endpoint after the picture edit.
+  return clock.audioTailMatchesVideo ? 'audio' : 'restore'
+}
+
+/** Whether the decoder needs to reopen with the original zero headers. */
+export function overstatedFragmentDuration(clock: CompletedFragmentDuration, seconds: number): boolean {
+  return fragmentDurationAction(clock, seconds) === 'restore'
 }
 
 function originalDurationBlob(blob: Blob, timing: CompletedFragmentDuration, includeDelay: boolean): Blob {
@@ -190,10 +202,19 @@ export class VideoEncodedResources {
         get original() { return !completed },
         sampleEnd: timing.seconds,
         overstated: seconds => overstatedFragmentDuration(timing, seconds),
-        // Some demuxers expose the full coded audio length even after
-        // elst removed the priming packet. Only correct that exact clock.
-        presentationSeconds: seconds => timing.untrimmedAudioEnd !== undefined &&
-          Math.abs(seconds - timing.untrimmedAudioEnd) <= .000001 ? timing.seconds : seconds,
+        presentationSeconds: seconds => {
+          // Some demuxers include the priming packet removed by elst.
+          if (timing.untrimmedAudioEnd !== undefined &&
+              Math.abs(seconds - timing.untrimmedAudioEnd) <= .000001) return timing.seconds
+          // The rounded-up movie tick may also be exposed directly.
+          if (timing.audioTailMatchesVideo && seconds > timing.seconds &&
+              ((seconds - timing.seconds <= .001001 && Math.abs(seconds - timing.headerSeconds) <= .000001) ||
+               fragmentDurationAction(timing, seconds) === 'audio')) return timing.seconds
+          return seconds
+        },
+        // Allow a DOM clock truncated to whole microseconds.
+        reachedAudioEnd: (duration, position) => Number.isFinite(position) && position >= timing.seconds - .000001 &&
+          fragmentDurationAction(timing, duration) === 'audio',
         missingDelay,
         includeDelay: (seconds, start) => {
           if (!delayed || !missingDelay(seconds, start)) throw new Error('MP4 delayed audio correction is not available')

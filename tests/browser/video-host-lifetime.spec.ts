@@ -46,6 +46,12 @@ for (const name of [
   'converted-prepare-close',
   'converted-prepare-seek',
   'ordinary-prepare-resume',
+  'converted-prepare-zero-resume',
+  'converted-prepare-zero-pause',
+  'converted-prepare-zero-stop',
+  'converted-prepare-zero-close',
+  'converted-prepare-zero-seek',
+  'ordinary-prepare-zero-resume',
   'ordinary-loop-controls',
   'ordinary-loop-seek',
   'prepare-late-layer',
@@ -81,6 +87,7 @@ for (const name of [
   'held-edit-deadline',
   'fragment-duration-open',
   'fragment-duration-rejected',
+  'fragment-audio-tail',
   'fragment-duration-close',
   'switch-selected-opening',
   'switch-opening-audio',
@@ -167,13 +174,15 @@ for (const name of [
     let warmOpening: Buffer | undefined
     if (name.endsWith('-warm-opening') || name === 'retain-zero-opening' ||
         returning || name.endsWith('-paused-opening') || name.startsWith('opening-retry') ||
-        name.startsWith('converted-prepare-') || name === 'ordinary-prepare-resume') {
-      const zero = name === 'retain-zero-opening'
-      warmOpening = readFileSync(resolve('out/verification/video-tracks/', zero ? 'opening-pictures.mp4' : 'opening-clock.mp4'))
+        name.startsWith('converted-prepare-') || name.startsWith('ordinary-prepare-')) {
+      const zero = name === 'retain-zero-opening', aligned = name.includes('-prepare-zero-')
+      warmOpening = readFileSync(resolve('out/verification/video-tracks/', aligned ? 'opening-audio-zero.mp4' :
+        zero ? 'opening-pictures.mp4' : 'opening-clock.mp4'))
       const reference = JSON.parse(readFileSync(resolve('out/verification/video-tracks/opening-clock.json'), 'utf8'))
       const hash = createHash('sha256').update(warmOpening).digest('hex')
       expect(reference).toMatchObject({ commit: process.env.GITHUB_SHA, runId: process.env.GITHUB_RUN_ID,
-        ...(zero ? { zeroPackets: [0, 1, 2], zeroSha256: hash } : { openingPackets: [.043, 1.043, 2.043], sha256: hash }) })
+        ...(aligned ? { alignedPackets: [0, 1, 2], alignedSha256: hash } :
+          zero ? { zeroPackets: [0, 1, 2], zeroSha256: hash } : { openingPackets: [.043, 1.043, 2.043], sha256: hash }) })
     }
     await page.route('**/video-host-lifetime.html', (route) =>
       route.fulfill({
@@ -190,7 +199,9 @@ for (const name of [
     await page.route('**/video-host-lifetime.mp4', (route) =>
       route.fulfill({
         contentType: 'video/mp4',
-        body: warmOpening ?? readFileSync(durationCase || name === 'playback-pause-early-regression'
+        body: warmOpening ?? readFileSync(name === 'fragment-audio-tail'
+          ? resolve('out/verification/video-tracks/fragment-audio-tail.mp4')
+          : durationCase || name === 'playback-pause-early-regression'
           ? resolve('out/verification/video-tracks/fragmented.mp4')
           : name === 'playback-pause-reset'
           ? new URL('../fixtures/video/colors-sound.mp4', import.meta.url)
@@ -239,6 +250,11 @@ for (const name of [
     expect(result.revokedUrls).toBe(result.createdUrls)
     const correctedOpening = (addressed || heldEdit || name === 'playback-pause-early-regression') &&
       [12.333, 19 / 3].some(value => Math.abs((result.durations[0]?.reported ?? 0) - value) < .002)
+    if (name === 'fragment-audio-tail') {
+      expect(result.durations.map(row => row.reported)).toEqual([12.333, 12.334])
+      expect(result.createdUrls).toBe(2)
+      expect(result.switchEvidence).toMatchObject([{ phase: name, totalTime: 6166, final: { status: 'stop', frame: 74 } }])
+    }
     if (durationCase) {
       expect(result.durations[0]?.reported).toBe(12.333)
       expect(result.durations[1]?.source).not.toBe(result.durations[0]?.source)
@@ -252,7 +268,7 @@ for (const name of [
       ])
     }
     expect(result.connected).toBe(
-      name === 'selection-open-timeout' ? 0 :
+      name === 'selection-open-timeout' ? 0 : name === 'fragment-audio-tail' ? 2 :
       durationCase ? (name === 'fragment-duration-open' ? 4 : 2) :
       heldEdit ? (correctedOpening ? 4 : 3) : correctedOpening ? 3 :
       name === 'cue-callback-barrier' ? 5 : ['switch-pause-clock', 'switch-audio-duration', 'switch-selected-opening', 'switch-opening-audio'].includes(name) ? 3 :
@@ -277,9 +293,9 @@ for (const name of [
       expect(result.createdUrls).toBe(1)
       expect(result.cueEvidence).toHaveLength(3)
     }
-    if (name.startsWith('converted-prepare-') || name === 'ordinary-prepare-resume') {
+    if (name.startsWith('converted-prepare-') || name.startsWith('ordinary-prepare-')) {
       const reloads = name.startsWith('converted-') && !name.endsWith('-seek') ? 1 : 0
-      expect(result.switchEvidence).toMatchObject([{ phase: name, reloads,
+      expect(result.switchEvidence).toMatchObject([{ phase: name, first: name.includes('-zero-') ? 0 : 43, reloads,
         starts: name.endsWith('-resume') ? [0] : name.endsWith('-seek') ? [1.25] : [] }])
     }
     if (name === 'ordinary-loop-seek') expect(result.cueEvidence).toMatchObject([

@@ -30,6 +30,12 @@ export type WebVideoLifetimeCase =
   | 'converted-prepare-close'
   | 'converted-prepare-seek'
   | 'ordinary-prepare-resume'
+  | 'converted-prepare-zero-resume'
+  | 'converted-prepare-zero-pause'
+  | 'converted-prepare-zero-stop'
+  | 'converted-prepare-zero-close'
+  | 'converted-prepare-zero-seek'
+  | 'ordinary-prepare-zero-resume'
   | 'ordinary-loop-controls'
   | 'ordinary-loop-seek'
   | 'prepare-late-layer'
@@ -66,6 +72,7 @@ export type WebVideoLifetimeCase =
   | 'fragment-duration-open'
   | 'fragment-duration-close'
   | 'fragment-duration-rejected'
+  | 'fragment-audio-tail'
   | 'switch-selected-opening'
   | 'switch-opening-audio'
   | 'switch-replay-audio'
@@ -246,7 +253,7 @@ export async function exerciseWebVideoLifetime(name: WebVideoLifetimeCase, bytes
   const heldEdit = name.startsWith('held-edit-'), addressedOpening = name === 'switch-opening-clock' || name === 'switch-opening-retry'
   const edited = addressedOpening || heldEdit
   let waitingForIndex = false
-  const durationCase = name.startsWith('fragment-duration-'),
+  const durationCase = name.startsWith('fragment-duration-'), audioTail = name === 'fragment-audio-tail',
     durations: { decoder: number; actual: number; reported: number; source: string }[] = []
   const interior: { seconds: number; pending: number; width: number }[] = []
   const gain = { volume: 0, balance: 0 }
@@ -348,7 +355,7 @@ export async function exerciseWebVideoLifetime(name: WebVideoLifetimeCase, bytes
     activate() {},
     connectMedia(element: HTMLMediaElement) {
       if (failAudioConnect) { failAudioConnect = false; throw new Error('selected-audio-connect') }
-      if (watchPause || name === 'switch-audio-duration' || edited) element.muted = true
+      if (watchPause || name === 'switch-audio-duration' || edited || audioTail) element.muted = true
       audio.add(element)
       connected++
       if (watchPause) {
@@ -357,14 +364,14 @@ export async function exerciseWebVideoLifetime(name: WebVideoLifetimeCase, bytes
           element.addEventListener(event, () => pauseClocks.push({ decoder, event, time: element.currentTime,
             paused: element.paused, at: performance.now() }))
       }
-      if (durationCase || edited || name === 'playback-pause-early-regression') {
+      if (durationCase || audioTail || edited || name === 'playback-pause-early-regression') {
         const decoder = connected, actual = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, 'duration')!.get!
-        // Inject only the archived double duration. Media bytes, timestamps,
-        // subsequent real duration and frame callbacks come from the browser.
-        if (durationCase && (decoder === 1 || name === 'fragment-duration-rejected'))
+        // Expose a doubled duration. Keep the browser's reported value
+        // separately. Media timestamps and frame callbacks stay real.
+        if (audioTail || (durationCase && (decoder === 1 || name === 'fragment-duration-rejected')))
           Object.defineProperty(element, 'duration', { configurable: true, get() {
             const native = actual.call(element)
-            return Number.isFinite(native) ? 12.333 : native
+            return Number.isFinite(native) ? (audioTail && decoder === 2 ? 12.334 : 12.333) : native
           } })
         if (decoder === 2 && name === 'fragment-duration-close') holdFrames = true
         if (decoder === 2 && name === 'fragment-duration-open') {
@@ -632,7 +639,7 @@ export async function exerciseWebVideoLifetime(name: WebVideoLifetimeCase, bytes
       data.error ? job.reject(new Error(data.error)) : job.resolve(data.result ?? { events: [] })
     } else if (data.type === 'event') {
       if (data.event.type === 'error') messages.push(data.event.message)
-      if (tailCase || name === 'cue-callback-barrier' ||
+      if (tailCase || name === 'cue-callback-barrier' || (audioTail && data.event.type !== 'frame') ||
           ((name === 'converted-loop-controls' || name.startsWith('ordinary-loop-')) && data.event.type !== 'frame'))
         cueEvents.push(data.event)
       if (data.event.type === 'frame' && (holdReceipt || (tailCase && data.event.callbackFrame === 17))) {
@@ -1098,12 +1105,13 @@ export async function exerciseWebVideoLifetime(name: WebVideoLifetimeCase, bytes
           switchEvidence.push({ reason, elapsed, secondWait })
         }
       }
-    } else if (name.startsWith('converted-prepare-') || name === 'ordinary-prepare-resume') {
+    } else if (name.startsWith('converted-prepare-') || name.startsWith('ordinary-prepare-')) {
       const timeline = await readVideoTimeline(bytes)
+      const first = name.includes('-zero-') ? 0 : 43
       if (!timeline?.audioStreams || timeline.times.length !== 3 ||
-          timeline.times.some((time, i) => Math.abs(time - (43 + 1000 * i)) > .001))
-        throw new Error('Expected AAC with the real 43 ms video edit')
-      const converted = name.startsWith('converted-'), seek = name === 'converted-prepare-seek'
+          timeline.times.some((time, i) => Math.abs(time - (first + 1000 * i)) > .001))
+        throw new Error('Unexpected AAC opening picture timestamps')
+      const converted = name.startsWith('converted-'), seek = name.endsWith('-seek')
       const op = name.endsWith('-pause') ? 'pause' : name.endsWith('-stop') ? 'stop' : name.endsWith('-close') ? 'close' : undefined
       const settings = { ...defaultVideoSettings(), mode: 1 as const, playRate: 1.25 }
       await send({ op: 'open', id: 7, epoch: 1, name: 'opening.mp4', bytes, timeline, converted, settings })
@@ -1115,7 +1123,7 @@ export async function exerciseWebVideoLifetime(name: WebVideoLifetimeCase, bytes
       video.load = () => {
         if (video.hasAttribute('src')) {
           check(converted && !seek && video.paused && video.src === original && video.currentTime === 0,
-            'Unexpected restart outside the prepared lead-in')
+            'Unexpected restart outside the prepared opening')
           blocked = true
           reloads++
         }
@@ -1174,7 +1182,7 @@ export async function exerciseWebVideoLifetime(name: WebVideoLifetimeCase, bytes
           video.playbackRate === settings.playRate && !video.preservesPitch && audio.size === 1 && urls.size === 1,
         'Prepared playback lost its clock, rate or original resources ' + JSON.stringify({ starts, reloads }))
       }
-      switchEvidence.push({ phase: name, reloads, starts, expected })
+      switchEvidence.push({ phase: name, first, reloads, starts, expected })
     } else if (name === 'converted-loop-controls' || name.startsWith('ordinary-loop-')) {
       // The video port's converted payload is ordinary MP4. Hold only the
       // readiness observation during each reload, after a real natural EOF.
@@ -2261,6 +2269,40 @@ export async function exerciseWebVideoLifetime(name: WebVideoLifetimeCase, bytes
         'A replacement replay leaked callback, audio, cover or URL')
       switchEvidence.push({ phase: name, stopped, stripe, presentation, writes, samples, targets, live: audio.size,
         comparedBytes: cancel ? 0 : before.length })
+    } else if (audioTail) {
+      const timeline = await readVideoTimeline(bytes)
+      if (!timeline || timeline.audioStreams !== 2 || timeline.duration !== 6000)
+        throw new Error('Missing the edited picture with two extended soundtracks')
+      const settings = { ...defaultVideoSettings(), mode: 1 as const, visible: true }
+      const opened = await send({ op: 'open', id: 7, epoch: 1, name: 'tail.mp4', bytes, timeline, settings })
+      check(connected === 1 && opened.snapshot?.totalTime === 6166 && opened.snapshot.numberOfFrame === 74,
+        'The first voice lost its completed decoder or its audio endpoint')
+      await send({ op: 'pause', id: 7, epoch: 1 })
+      await send({ op: 'seek', id: 7, epoch: 2, position: 5850 })
+      const alternate = await send({ op: 'set', id: 7, epoch: 3, settings: { ...settings, enabledAudioStream: 1 } })
+      const active = node.querySelector('video')!
+      check(alternate.snapshot?.status === 'pause' && alternate.snapshot.enabledAudioStream === 1 &&
+        alternate.snapshot.totalTime === 6166 && alternate.snapshot.position === 5850 &&
+        connected === 2 && createdUrls === 2 && urls.size === 1 && urls.has(active.currentSrc || active.src),
+      'A longer second voice displaced its own corrected clock')
+      // Removing the synthetic header durations here would discard the
+      // selected language's index. Compare the committed Blob byte for byte.
+      const selected = await selectMp4Tracks(bytes, { video: 0, audio: 1 }, { completeFragmentDurations: true })
+      if (!selected?.completedDuration?.audioTailMatchesVideo) throw new Error('No matching audio endpoint')
+      const patch = selected.completedDuration.fragmentHeader
+      if (patch) selected.bytes.set(patch.bytes, patch.offset)
+      const actual = new Uint8Array(await (await fetch(active.currentSrc || active.src)).arrayBuffer())
+      check(selected.bytes.length === actual.length && selected.bytes.every((value, i) => value === actual[i]),
+        'Committed fragment header or packets changed')
+      const invalid = await rejected(send({ op: 'seek', id: 7, epoch: 4, position: 6168 }))
+      check(invalid.includes('outside the stream'), 'A seek entered the duplicate clock')
+      await send({ op: 'play', id: 7, epoch: 5 })
+      await until(() => cueEvents.some(event => event.type === 'ended'))
+      const final = (await send({ op: 'inspect', id: 7, epoch: 5 })).snapshot
+      check(final?.status === 'stop' && final.frame === 74 && final.totalTime === 6166 &&
+        final.position >= 6165 && final.position <= 6167 && cueEvents.filter(event => event.type === 'ended').length === 1,
+      'The final audio packet was skipped or the doubled duration was exposed')
+      switchEvidence.push({ phase: name, totalTime: final?.totalTime, comparedBytes: actual.length, invalid, final })
     } else if (durationCase) {
       const timeline = await readVideoTimeline(bytes)
       if (!timeline || timeline.audioStreams !== 2) throw new Error('Expected a fragmented language selection')

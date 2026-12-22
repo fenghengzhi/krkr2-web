@@ -34,6 +34,9 @@ export interface CompletedFragmentDuration {
   /** Unedited video media length, only for a verified preroll-only edit
    * whose video reaches the end of the entire selected presentation. */
   readonly encodedVideoSeconds?: number
+  /** A longer soundtrack ends exactly at the unedited picture endpoint.
+   * Restoring zero headers here can lose the only index for the audio tail. */
+  readonly audioTailMatchesVideo?: true
   /** Encoded audio length when the edit removes exactly the first packet
    * and only that packet extends the apparent duration beyond the movie. */
   readonly untrimmedAudioEnd?: number
@@ -910,11 +913,19 @@ async function selectTracks(bytes: Mp4Data, selection: Mp4TrackSelection,
           // leading empty time) and supply the validated movie end once.
           const open = tracks.some(track => !removed.has(track.id) && track.openEdit)
           const sound = selectedAudio, picture = selectedVideo?.openEdit
+          // A video edit can remove the composition delay while a selected
+          // language continues to the original end. Compare actual track
+          // ticks, before either duration is rounded to the movie timescale.
+          const audioTailMatchesVideo = tracks.length - removed.size === 2 && selectedVideo && picture &&
+            !picture.delay && editedVideoEnd > 0 && editedVideoEnd < seconds && sound && !sound.openEdit?.delay &&
+            sound.firstPresentation === 0 && sound.end === sound.decodeEnd &&
+            BigInt(sound.end - (sound.openEdit?.start ?? 0)) * BigInt(selectedVideo.timescale) ===
+              BigInt(selectedVideo.end) * BigInt(sound.timescale)
           let untrimmedAudioEnd: number | undefined, delayedAudio: CompletedFragmentDuration['delayedAudio']
           // Only a verified two-track clock can attribute an extra packet
           // or a common gap to this particular language. In particular a
           // longer soundtrack must never be truncated to the picture end.
-          if (tracks.length - removed.size === 2 && picture && editedVideoEnd === seconds &&
+          if (tracks.length - removed.size === 2 && picture && (editedVideoEnd === seconds || audioTailMatchesVideo) &&
               sound?.openEdit && sound.firstPresentation === 0 && sound.end === sound.decodeEnd) {
             const { start, delay } = sound.openEdit
             if (!delay && start > 0 && start === sound.firstPacketDuration && sound.end / sound.timescale > seconds)
@@ -931,6 +942,7 @@ async function selectTracks(bytes: Mp4Data, selection: Mp4TrackSelection,
             }
           }
           completedDuration = { seconds, headerSeconds: Number(movieEnd) / movieTimescale,
+            ...(audioTailMatchesVideo && { audioTailMatchesVideo: true as const }),
             ...(untrimmedAudioEnd !== undefined && { untrimmedAudioEnd }),
             ...(delayedAudio && { delayedAudio }),
             ...(open && !mehd && durationSpace && { fragmentHeader: fragmentHeader(durationSpace, movieEnd) }),

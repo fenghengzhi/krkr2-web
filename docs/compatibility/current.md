@@ -1,5 +1,7 @@
 # 当前实现范围
 
+第 401 批识别编辑画面后仍延续到编码画面原终点的配音。转码图层影片从零秒开始时也能在准备后的播放前重载声音。待托管验证。[401 适用范围](../decisions/401-cutscene-audio-tail-and-prepared-playback.md)
+
 第 400 批按原版次序释放 KAG 缓存的宏参数，保留清理期间另开的章节与条件分支。逐个释放需要本批内核。待托管验证。[400 适用范围](../decisions/400-kag-chapter-cleanup.md)
 
 第 399 批处理后台线程故障后的窗口与音视频清理、游戏库重连。只能读回游戏已保存的进度。待托管验证。[399 适用范围](../decisions/399-session-loss-and-library-reconnection.md)

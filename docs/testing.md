@@ -2,6 +2,8 @@
 
 本项目的测试和可执行验证探测统一在 GitHub 托管 runner 上运行。本地只进行开发与代码检查，不运行 Node 测试、Playwright、专项探测或 `npm run check`，也不使用本机 self-hosted runner。
 
+第 401 批增加两条配音各多出 8000 个采样的过场，对照片尾读档、双倍时长和旧影片首次播放。待托管验证。[401 用例与托管结果](decisions/401-cutscene-audio-tail-and-prepared-playback.md)
+
 第 400 批增加九个原版 KAG 对照场景、清理中断检查和旅店退房后的跨章节读档，覆盖刷新重开及 Windows 书签导入。待托管验证。[400 用例与托管结果](decisions/400-kag-chapter-cleanup.md)
 
 第 399 批增加游戏库模块启动失败、写入后丢失回执、会话中断后读档和快速连续导航检查。待托管验证。[399 用例与托管结果](decisions/399-session-loss-and-library-reconnection.md)
