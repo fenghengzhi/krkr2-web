@@ -212,13 +212,21 @@ export class KagService {
       // An effect may itself invalidate the parser and then throw. Cancelling
       // an already retired task must not mask that original script error.
       const token = integer(data(1))
-      if (this.tasks.get(token)?.parser === id) this.tasks.delete(token)
+      const pending = this.tasks.get(token)
+      if (pending?.parser === id) {
+        this.tasks.delete(token)
+        // Finish synchronous cleanup even when a VM callback interrupted
+        // Clear. Never resume another parser's operation with this token.
+        pending.task.return(undefined)
+      }
       return
     }
     const parser = this.parser(id)
     // Older kernels lack the raw Dictionary count. Request the same
     // end-of-scan field copy without inspecting the live tag here.
     if (operation === 'KAG.hasLineFields') return 1n
+    // Older kernels can only release the entire array in the binding.
+    if (operation === 'KAG.releaseParam') return 0n
     // Older kernels route property helpers through the host. Fall back to
     // ordinary TJS dispatch without snapshotting the live dictionaries.
     if (operation === 'KAG.writeTagProperty' || operation === 'KAG.readMacroProperty' ||

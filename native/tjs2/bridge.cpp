@@ -1439,6 +1439,26 @@ public:
             if(TJS_SUCCEEDED(status) && result) *result = static_cast<tjs_int>(fields != 0);
             return status;
         }
+        if(name == u"KAG.releaseParam") {
+            if(count != 4) return TJS_E_BADPARAMCOUNT;
+            auto* pool = dynamic_cast<tTJSArrayObject*>(args[2]->AsObjectNoAddRef());
+            if(!pool) return TJS_E_INVALIDTYPE;
+            const auto index = args[3]->AsInteger();
+            if(index < 0 || index >= 4096) return TJS_E_INVALIDPARAM;
+            // Reading a slot in TJS can pin it in a temporary register.
+            // Finish the array write before releasing the last reference:
+            // a game finalizer may reenter the parser and change the pool.
+            constexpr auto flags = TJS_MEMBERMUSTEXIST | TJS_IGNOREPROP;
+            tTJSVariant retired, empty;
+            const auto slot = static_cast<tjs_int>(index);
+            auto status = pool->PropGetByNum(flags, slot, &retired, pool);
+            if(TJS_FAILED(status)) return status;
+            status = pool->PropSetByNum(flags, slot, &empty, pool);
+            if(TJS_FAILED(status)) return status;
+            retired.Clear();
+            if(result) *result = static_cast<tjs_int>(1);
+            return TJS_S_OK;
+        }
         if(name == u"KAG.readField") {
             if(count != 4) return TJS_E_BADPARAMCOUNT;
             auto* dictionary = dynamic_cast<tTJSDictionaryObject*>(args[1]->AsObjectNoAddRef());

@@ -181,12 +181,15 @@ export class KagParser {
     this.macroDepth = depth
     return
   }
-  private *breakCondition(): Task {
+  private resetConditions(): void {
     this.recording = undefined
     this.excludeLevel = -1
     this.ifLevel = 0
     this.excludes = []
     this.executed = []
+  }
+  private *breakCondition(): Task {
+    this.resetConditions()
     yield* this.popTo(this.macroBase)
     return
   }
@@ -325,11 +328,18 @@ export class KagParser {
     this.storageName = this.storageShortName = ''
     // Clear releases the scenario. Rewind on the next load resets its
     // position; scripts can still store the previous cursor between chapters.
-    yield* this.clearCallStack()
-    yield* this.breakCondition()
-    // Pop only retires the active depth. Native Clear also releases every
-    // cached parameter dictionary, including slots above the active depth.
-    yield* this.effect('clearParams')
+    // ClearBuffer hides the current chapter's parameters. ClearMacroArgs
+    // then releases even cached slots, while the caller stack is still
+    // observable to their finalizers. A finalizer can open another chapter.
+    this.resetConditions()
+    this.macroDepth = this.macroBase
+    try {
+      yield* this.effect('clearParams', this.macroBase)
+    } finally {
+      // ClearCallStack does not rewind a chapter selected during cleanup.
+      this.calls = []
+      this.macroBase = this.macroDepth = 0
+    }
     return
   }
   interrupt(): void {

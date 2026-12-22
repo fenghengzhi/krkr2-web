@@ -2,6 +2,10 @@
  * KAGParser.cpp: Push/Pop/ClearMacroArgs 1200–1244, assign 404–432,
  * Store 510–525 and Restore 730–779. Expectations are independent literals. */
 export const kagMacroSlotFiles = {
+  'slots-station.ks': '*station\n[macro name=journey][gate actor=%actor][call storage=slots-pier.ks target=*pier][receipt actor=%actor][endmacro][journey actor=North][done]\n',
+  'slots-pier.ks': '*pier\n[macro name=ferry][board actor=%actor][call storage=slots-hotel.ks target=*hotel][ashore actor=%actor][endmacro][ferry actor=South][return]\n',
+  'slots-hotel.ks': '*hotel\n[desk actor=%actor][return]\n',
+  'slots-morning.ks': '*morning\n[if exp=true][wake][breakfast][endif][done]\n',
   'slots-flat.ks': '*entry\n[macro name=slot][emit actor=%actor][endmacro]\\\n[slot actor=A][slot actor=B][done]\\\n',
   'slots-b.ks': '[slot actor=B][done]\\\n',
   'slots-nested.ks': '*entry\n[macro name=inner][emit actor=%actor][endmacro]\\\n[macro name=outer][enter actor=%actor][inner actor=one][inner actor=two][leave actor=%actor][endmacro]\\\n[outer actor=A][outer actor=B][done]\\\n',
@@ -11,6 +15,15 @@ export const kagMacroSlotFiles = {
 }
 
 export const kagMacroSlotExpected: Readonly<Record<string, string>> = {
+  'slots-clear-outer': 'A:2::*hotel,B:2::*hotel|0|1|1|0',
+  'slots-clear-popped': 'A:2::*hotel:South|0|1|1|0',
+  'slots-clear-drop': 'A:2::*hotel,B:0::*hotel|0|1|1|0',
+  'slots-clear-cache': 'A:0::*hotel:none,B:0::*hotel|0|1|1|0',
+  'slots-clear-retained': 'B:2::*hotel|North|B:2::*hotel,A:0::*hotel:none|0|1|1|0',
+  'slots-clear-reopen': 'A:2::*hotel,B:2:slots-morning.ks:*morning|0|1|1|breakfast|done|0',
+  'slots-clear-copy': 'A:2:slots-hotel.ks:*hotel:South|0|A|B',
+  'slots-clear-restore': 'A:2:slots-hotel.ks:*hotel:none,B:2:slots-hotel.ks:*hotel|0|1|wake',
+  'slots-clear-bookmark': 'South|B:2::*hotel|0|1|South|South|North|done|0|1',
   'slots-reuse': 'A|B|1|1|1|B',
   'slots-nested': 'A|one|two|1|1|A|B|1|one|1|1',
   'slots-reset': '1|B|1|1|A|1|A|retained|1',
@@ -44,7 +57,94 @@ function kagSlotReturnToCaller(p,newActor){
   first.actor=newActor;result+="|"+kagSlotNext(p,"resumed").actor+"|"+int(p.macroParams===first)+"|"+p.callStackDepth;
   kagSlotFinish(p);return result+"|"+int(p.macroParams===null);
 }
+var slotClearReader=void,slotClearEvents=[];
+class SlotTicket {
+  var role,action;
+  function SlotTicket(key,operation){role=key;action=operation;}
+  function finalize(){
+    var p=global.slotClearReader;
+    if(p===void || !(isvalid p))return;
+    var row=[role,p.callStackDepth,p.curStorage,p.curLabel];
+    if(action=="peek")row.add(p.macroParams===null?"none":p.macroParams.actor);
+    global.slotClearEvents.add(row.join(":"));
+    if(action=="drop")p.clearCallStack();
+    if(action=="reopen"){
+      p.loadScenario("slots-morning.ks");
+      global.kagSlotNext(p,"wake");
+    }
+  }
+}
+function slotPinTicket(p,key,action=""){
+  p.macroParams.ticket=new SlotTicket(key,action);
+}
+function slotCheckIn(p,id=""){
+  var kept=void,action="";
+  // Reading a live inner slot can leave a temporary reference in the
+  // observer. Measure its release independently from those reads.
+  var readInner=id=="slots-clear-popped" || id=="slots-clear-copy";
+  if(readInner || id=="slots-clear-cache" || id=="slots-clear-restore" || id=="slots-clear-retained")action="peek";
+  if(id=="slots-clear-drop")action="drop";
+  if(id=="slots-clear-reopen")action="reopen";
+  p.loadScenario("slots-station.ks");kagSlotNext(p,"gate");
+  if(id!="")slotPinTicket(p,"A",action);
+  if(id=="slots-clear-retained")kept=p.macroParams;
+  kagSlotNext(p,"board");
+  if(id!="" && !readInner)slotPinTicket(p,"B");
+  if(kagSlotNext(p,"desk").actor!="South" || p.callStackDepth!=2)throw new Exception("Wrong check-in");
+  return kept;
+}
+function slotClearRead(p,data){
+  global.slotClearReader=p;global.slotClearEvents=[];
+  p.restore(data);var rows=[kagSlotNext(p,"desk").actor];
+  slotPinTicket(p,"B");System.doCompact(clIdle);
+  if(slotClearEvents.count)throw new Exception("Ticket released before checkout");
+  p.clear();rows.add(slotClearEvents.join(","));rows.add(p.callStackDepth);rows.add(int(p.macroParams===null));
+  p.restore(data);
+  rows.add(kagSlotNext(p,"desk").actor);rows.add(kagSlotNext(p,"ashore").actor);
+  rows.add(kagSlotNext(p,"receipt").actor);rows.add(p.getNextTag().tagname);
+  rows.add(p.callStackDepth);rows.add(int(p.macroParams===null));
+  global.slotClearReader=void;return rows.join("|");
+}
+function slotClearImport(path){
+  var p=new MacroSlotParser(),result;
+  try{result=slotClearRead(p,Scripts.evalStorage(path));}
+  catch(e){global.slotClearReader=void;invalidate p;throw e;}
+  invalidate p;return result;
+}
+function slotClearRun(id,p,q){
+  if(id=="slots-clear-bookmark"){
+    slotCheckIn(p);var data=p.store();
+    (Dictionary.saveStruct incontextof data)("slots-clear-bookmark.tjs");
+    return slotClearRead(q,Scripts.evalStorage("slots-clear-bookmark.tjs"));
+  }
+  global.slotClearReader=p;global.slotClearEvents=[];
+  var kept=slotCheckIn(p,id);
+  if(id=="slots-clear-popped"){p.popMacroArgs();p.popMacroArgs();}
+  if(id=="slots-clear-cache")p.clearCallStack();
+  System.doCompact(clIdle);
+  if(slotClearEvents.count)throw new Exception("A hidden parameter slot lost its ticket");
+  if(id=="slots-clear-copy"){
+    q.loadScenario("slots-flat.ks");kagSlotNext(q,"emit");p.assign(q);
+    return [slotClearEvents.join(","),p.callStackDepth,p.macroParams.actor,kagSlotNext(p,"emit").actor].join("|");
+  }
+  if(id=="slots-clear-restore"){
+    p.restore(%[macroArgs:[],macroArgStackDepth:0,callStack:[],storageName:"slots-morning.ks",curLabel:"*morning"]);
+    return [slotClearEvents.join(","),p.callStackDepth,int(p.macroParams===null),p.getNextTag().tagname].join("|");
+  }
+  p.clear();
+  var prefix="";
+  if(kept!==void){
+    prefix=slotClearEvents.join(",")+"|"+kept.actor+"|";
+    delete kept.ticket;System.doCompact(clIdle);
+  }
+  var rows=[slotClearEvents.join(","),p.callStackDepth,int(p.macroParams===null)];
+  if(id=="slots-clear-reopen"){
+    rows.add(p.store().IfLevel);rows.add(p.getNextTag().tagname);rows.add(p.getNextTag().tagname);
+  }else rows.add(int(p.getNextTag()===void));
+  rows.add(p.store().IfLevel);return prefix+rows.join("|");
+}
 function kagMacroSlotRun(id,p,q){
+  if(id.indexOf("slots-clear-")==0)return slotClearRun(id,p,q);
   var first,second,outer,inner,d,s,result;
   switch(id){
     case "slots-reuse":
@@ -110,6 +210,7 @@ function kagMacroSlotRun(id,p,q){
   throw new Exception("Unknown macro-slot control");
 }
 function kagMacroSlotRetire(p,q){
+  global.slotClearReader=void;
   var errors=[];
   try{if(p!==void && isvalid p)invalidate p;}catch(e){errors.add(e.message);}
   try{if(q!==void && isvalid q)invalidate q;}catch(e){errors.add(e.message);}

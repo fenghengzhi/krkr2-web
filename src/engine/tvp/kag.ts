@@ -170,7 +170,8 @@ class __krkrKagState {
           case "popParams":
             if(a[0]>__kagParams.count)throw new Exception("Missing KAG macro argument slot");
             __kagParamDepth = a[0]; break;
-          case "clearParams": __kagClearParams(); break;
+          case "clearParams":
+            __kagParamDepth=a[0];__kagClearParams();break;
           case "readRestoreParams":
             savedParams=global.__host("KAG.items");savedNames=global.__host("KAG.items");
             result=__kagReadRestoreParams(restoring,savedParams,savedNames);break;
@@ -211,7 +212,16 @@ class __krkrKagState {
       ? __kagPublish(operation,references) : operation.value;
   }
   function __kagClearParams() {
-    __kagParams.clear(); __kagParamNames.clear(); __kagParamDepth=0;
+    // Array.clear removes all entries before releasing them. Stock KAG
+    // releases outer slots first, with the inner caller still accessible.
+    var count=__kagParams.count,failed=false,primary;
+    for(var i=0;i<count && i<__kagParams.count;i++){
+      try{
+        if(!global.__host("KAG.releaseParam",__kagId,__kagParams,i))break;
+      }catch(e){if(!failed){failed=true;primary=e;}}
+    }
+    __kagParamDepth=0;__kagParams.clear();__kagParamNames.clear();
+    if(failed)throw primary;
   }
   function __kagPushParams(values,order) {
     var depth=__kagParamDepth++;

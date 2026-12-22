@@ -23,6 +23,7 @@ const routeReaders = {
   'tag-data-native': 'tagDataImport',
   'live-scan-save': 'scanImport',
   'live-scan-express': 'scanImport',
+  'slots-clear-bookmark': 'slotClearImport',
 }
 const routes = Object.keys(routeReaders)
 const controlsFile = 'kag-controls.tjs'

@@ -1,5 +1,7 @@
 # 当前实现范围
 
+第 400 批按原版次序释放 KAG 缓存的宏参数，保留清理期间另开的章节与条件分支。逐个释放需要本批内核。待托管验证。[400 适用范围](../decisions/400-kag-chapter-cleanup.md)
+
 第 399 批处理后台线程故障后的窗口与音视频清理、游戏库重连。只能读回游戏已保存的进度。待托管验证。[399 适用范围](../decisions/399-session-loss-and-library-reconnection.md)
 
 第 398 批让同一父层的嵌套点击、绘制与启用通知共用访问顺序。脚本读取的子层列表仍立即更新。待托管验证。[398 图层顺序](../decisions/398-layer-callback-order-and-thumbnails.md)

@@ -1531,7 +1531,7 @@ jobs:
             tests/conformance/mouse-event-order.test.ts \
             tests/integration/layer-province.test.ts tests/integration/layer-text-contract.test.ts \
             tests/integration/kag-text-units.test.ts tests/integration/kag-return-lifetime.test.ts tests/integration/kag-tag-data.test.ts \
-            tests/integration/kag-live-tags.test.ts \
+            tests/integration/kag-live-tags.test.ts tests/integration/kag-rewind.test.ts \
             tests/integration/event-actions.test.ts \
             tests/integration/sound-receivers.test.ts \
             tests/integration/menu-receivers.test.ts \
@@ -1617,6 +1617,7 @@ jobs:
             tests/conformance/audio-source-play.test.ts tests/conformance/audio-source-seek.test.ts \
             tests/conformance/audio-pcm-source.test.ts tests/conformance/audio-wave-reopen.test.ts \
             tests/integration/boot-disc-range.test.ts tests/integration/layer-focus-result.test.ts tests/integration/kag-rewind.test.ts \
+            tests/conformance/kag-chapter-cleanup.test.ts \
             tests/integration/event-actions.test.ts tests/integration/kag-parameter-setters.test.ts tests/integration/kag-macro-directory.test.ts \
             tests/integration/kag-partial-state.test.ts tests/integration/kag-native-bookmark.test.ts \
             tests/integration/zip-custom-entry.test.ts tests/integration/udf-vat-game.test.ts \
@@ -3037,7 +3038,7 @@ jobs:
         env:
           KRKR_KAG_SDK_IMPORT: '1'
           PLAYWRIGHT_JSON_OUTPUT_NAME: out/verification/kag-bookmark-browser/results.json
-        run: npx playwright test tests/browser/kag-macro-bookmark.spec.ts tests/browser/kag-return-frames.spec.ts tests/browser/kag-route-flags.spec.ts tests/browser/kag-field-reads.spec.ts tests/browser/kag-tag-data.spec.ts --project=chromium --output=out/verification/kag-bookmark-browser --reporter=list,json
+        run: npx playwright test tests/browser/kag-macro-bookmark.spec.ts tests/browser/kag-chapter-cleanup.spec.ts tests/browser/kag-return-frames.spec.ts tests/browser/kag-route-flags.spec.ts tests/browser/kag-field-reads.spec.ts tests/browser/kag-tag-data.spec.ts --project=chromium --output=out/verification/kag-bookmark-browser --reporter=list,json
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         if: always()
         with:
