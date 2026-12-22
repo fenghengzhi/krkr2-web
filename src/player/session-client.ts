@@ -14,6 +14,7 @@ import { DistributionChoiceError } from '../engine/storage/distribution-path.ts'
 import type { DebugPanel } from '../engine/diagnostics/panels.ts'
 import type { MenuPopupIdentity } from '../engine/scene/menus.ts'
 import { wasmManifestFile } from './build-info.ts'
+import type { ScriptStartup } from './script-startup.ts'
 import { observeWorkerFailure } from './worker-failure.ts'
 import { initialActivity, type ActivityState } from '../engine/ports/activity.ts'
 import { initialApplicationActivation, type ApplicationActivation } from '../engine/ports/application.ts'
@@ -26,6 +27,7 @@ import {
   type LocalGameFile,
   type SessionApi,
   type SessionEvent,
+  type ScriptBackendLinked,
 } from '../protocol/session.ts'
 
 let nextGeneration = 1
@@ -36,6 +38,7 @@ export class SessionClient {
   private lastSequence = 0
   private disposed = false
   private initialized = false
+  private startup?: ScriptStartup
   private preparedFiles?: GameFile[]
   get importFiles(): GameFile[] | undefined { return this.preparedFiles }
   private preparedConfigs: readonly LauncherConfig[] = []
@@ -59,12 +62,15 @@ export class SessionClient {
           this.release(false)
           throw error
         }
-        this.unwatch = observeWorkerFailure(worker, () => this.release(false), disconnected)
+        this.unwatch = observeWorkerFailure(worker, () => {
+          this.finishStartup(true)
+          this.release(false)
+        }, disconnected)
         return worker
       },
       { pool: 1 },
     )
-    this.channel.port1.onmessage = (message: MessageEvent<SessionEvent>) => {
+    this.channel.port1.onmessage = (message: MessageEvent<SessionEvent | ScriptBackendLinked>) => {
       const event = message.data
       if (
         this.disposed ||
@@ -73,6 +79,10 @@ export class SessionClient {
       )
         return
       this.lastSequence = event.sequence
+      if (event.type === 'script-backend-linked') {
+        this.startup?.linked(event.backend)
+        return
+      }
       onEvent(event)
     }
   }
@@ -99,7 +109,9 @@ export class SessionClient {
     geometry?: MessagePort,
     jpegPrecision?: ImageJpegPrecision,
     cddaDiscs?: readonly CddaDisc[],
+    startup?: ScriptStartup,
   ) {
+    this.startup = startup
     const request = {
       version: PROTOCOL_VERSION,
       generation: this.generation,
@@ -107,6 +119,7 @@ export class SessionClient {
       events: this.channel.port2,
       manifestUrl: new URL(wasmManifestFile, document.baseURI).href,
       backend,
+      ...(startup && { scriptStartup: startup.interrupted ? 'recover' as const : 'watch' as const }),
       debugMode,
       jpegPrecision,
       cddaDiscs,
@@ -137,6 +150,10 @@ export class SessionClient {
       ]),
     )
     this.initialized = true
+    // The event and RPC ports have independent queues. The successful
+    // initialize reply can arrive before the earlier backend notification.
+    if (snapshot.backend === 'jspi' || snapshot.backend === 'asyncify')
+      this.startup?.linked(snapshot.backend)
     // Initialization carries dimensions, while this ordered update also
     // establishes the source revision and catches layout changes during load.
     if (this.systemDisplay) await this.call('setSystemDisplay', this.generation, this.systemDisplay)
@@ -319,7 +336,12 @@ export class SessionClient {
   get isDisposed(): boolean {
     return this.disposed
   }
+  finishStartup(lostWorker = false): void {
+    this.startup?.finish(lostWorker)
+    this.startup = undefined
+  }
   async stop(): Promise<void> {
+    this.finishStartup()
     if (this.disposed) return
     const timeout = new Error('Worker did not stop in time and was terminated')
     let timer: ReturnType<typeof setTimeout> | undefined
@@ -354,6 +376,7 @@ export class SessionClient {
   }
   private release(disposeRpc: boolean): void {
     if (this.disposed) return
+    this.finishStartup()
     this.disposed = true
     // Input shutdown publishes a final pointer and key state. No receiver
     // remains once a transport error has retired the session.

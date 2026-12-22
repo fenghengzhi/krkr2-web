@@ -6,6 +6,8 @@
 
 当前已跑通真实 TJS 脚本、异步资源读取、XP3/ZIP、图层/像素、浏览器文字、KAGParser、输入/焦点/模态、计时调度、菜单、Wave/MIDI 声音和 MP4 视频。图形部分包含 26 种像素运算、子树透明度、三种内置转场、截图/缩放/仿射、BMP/PNG/TLG 存档与图像缓存；原有 KAG 已跑通对话/选择、历史记录、转场、缩略图保存和刷新读档。**完整图形与系统 API、流式媒体、旧视频编码及商业游戏兼容仍未完成。** 详细行为与限制见 [当前兼容范围](docs/compatibility/current.md)。
 
+第 422 批让自动模式在 JSPI 启动中断后，下次打开同一游戏时尝试一次 Asyncify。待托管验证。[422 启动恢复与读档](docs/decisions/422-interrupted-script-startup-and-kag-recovery.md)
+
 第 421 批合并等待发送的连续拖动，画面在按下时移动也能让触摸和点击选中同一章节。待托管验证。[421 拖动与触摸选章](docs/decisions/421-continuous-touch-and-moving-chapters.md)
 
 第 420 批让游戏在声音尚未开始时可从一次混音器故障中恢复，避免重放已经提交的声音。待托管验证。[420 音频启动](docs/decisions/420-audio-mixer-startup-and-ensemble-saves.md)
@@ -559,6 +561,8 @@ npm run dev
 打开终端显示的本地地址，点击“运行示例”。画面由 `examples/minimal/` 中的 TJS 脚本与 PNG 驱动。也可以选择该目录，或导入自己的 `startup.tjs` 及其资源。页面支持暂停、停止、重新开始、TJS 表达式求值及存档文件备份。含声音的脚本可使用 WAV、Vorbis、MP3 或 MIDI 资源；浏览器阻止自动播放时，点击“开启声音”。
 
 HTTPS 或 localhost 静态托管即可运行，无需 SharedArrayBuffer 或跨源隔离响应头。默认检测 JSPI，缺少支持时选择 Asyncify。两套产物共用同一份 TJS 源码。渲染要求能把画布交给 Worker。优先使用 OffscreenCanvas WebGL2，初次无法使用时尝试 Canvas 2D 软件绘制。
+
+如果 JSPI 在启动游戏时中断，请在同一标签页重新打开游戏。保留了中断记录时，“自动选择”会为相同版本和入口使用一次 Asyncify。游戏库设置和已保存的进度不变。也可以在“执行后端”或游戏库的“启动设置”中手动选用 Asyncify。
 
 游戏可通过 `Layer.font.getList` 枚举字体，通过 `doUserSelect` 打开带预览的选择窗口。默认提供游戏字体和通用家族；支持的浏览器还可在用户点击后读取本机字体。文件字体使用独立 FreeType WASM，枚举与交互使用 TypeScript/Web API。范围见 [字体选择](docs/decisions/025-font-selection.md)。
 

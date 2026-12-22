@@ -638,6 +638,7 @@ export function mountApp(root: HTMLDivElement): void {
           pads,
           cddaDiscs,
           cacheRemote,
+          recoverScriptStartup: true,
           jpegPrecision: requestedJpeg === null ? undefined
             : requestedJpeg === 'low' || requestedJpeg === 'high' ? requestedJpeg : 'normal',
           desktopElement: el('stage'),

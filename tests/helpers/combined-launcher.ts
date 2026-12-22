@@ -60,7 +60,7 @@ Debug.message("combined-launcher-ready");
 `
 
 export async function combinedLauncherDistribution(binary: boolean, multipleGames = false, relativeDirectories = false,
-  memory: 'normal' | 'low' = 'normal', drawer: 'auto' | 'gdi' = 'auto') {
+  memory: 'normal' | 'low' = 'normal', drawer: 'auto' | 'gdi' = 'auto', messageMap?: string) {
   const original = await readFile(new URL('../fixtures/compatibility/kag3_template.xp3', import.meta.url)),
     originalSha = sha(original)
   if (originalSha !== '5a1bdb7d33b7077a47ebfb889524c381216c44b65e8dc69d6c9cbb3453458644')
@@ -75,6 +75,7 @@ export async function combinedLauncherDistribution(binary: boolean, multipleGame
       { name: 'Release/Setup.cf', bytes: Buffer.from('edition=wrong-installer\r\ndatapath=$(exepath)/WrongProfiles\r\n') },
       { name: 'Release/Tools/startup.tjs', bytes: utf16('throw new Exception("Wrong tools sample was selected");') },
       { name: 'Release/Game.exe', bytes: game },
+      ...(messageMap ? [{ name: 'Release/msgmap.tjs', bytes: utf16(messageMap) }] : []),
       { name: 'Release/Game.cf', bytes: Buffer.from('edition=combined-release\r\nedition=wrong-duplicate\r\ndatapath=$(exepath)/Profiles\r\n' +
         (memory === 'low' ? 'memusage=low\r\ngclim=auto\r\n' : '') + (drawer === 'gdi' ? 'dbstyle=gdi\r\n' : '')) },
       { name: 'Release/patch.xp3', bytes: patch.bytes },

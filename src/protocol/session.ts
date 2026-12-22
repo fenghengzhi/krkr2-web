@@ -14,7 +14,7 @@ import type { DroppedTree } from '../engine/ports/storage-drop.ts'
 import type { WindowFileDropIdentity } from '../engine/ports/window-file-drop.ts'
 import type { ImageJpegPrecision } from '../engine/ports/image-jpeg.ts'
 import type { CddaDisc, DiscChange } from '../engine/ports/cdda.ts'
-export const PROTOCOL_VERSION = 91
+export const PROTOCOL_VERSION = 92
 export interface WindowFileDropRequest extends WindowFileDropIdentity {
   readonly generation: number
   readonly tree: DroppedTree<Blob>
@@ -45,6 +45,9 @@ export interface InitializeRequest {
   events: MessagePort
   manifestUrl: string
   backend: BackendPreference
+  /** Opt-in page tracking for the selected game, entry and kernel release.
+   * Recovery is only a hint for automatic selection. */
+  scriptStartup?: 'watch' | 'recover'
   debugMode?: boolean
   /** Raw relative -datapath configuration, normalized once by the engine. */
   dataPath?: string
@@ -71,6 +74,12 @@ export interface InitializeRequest {
   application?: ApplicationActivation
 }
 export type SessionEvent = EngineEvent & { generation: number; sequence: number }
+export interface ScriptBackendLinked {
+  type: 'script-backend-linked'
+  generation: number
+  sequence: number
+  backend: 'asyncify' | 'jspi'
+}
 /** Admission acknowledges validation/queueing, not completion of TJS callbacks.
  * Callback failures are reported by the owning Session's failure/state events. */
 export interface InputAdmissionAck {

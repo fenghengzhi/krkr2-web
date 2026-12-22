@@ -1,5 +1,7 @@
 import type { PadHost } from './pad-host.ts'
 import { SessionClient } from './session-client.ts'
+import { prepareScriptStartup } from './script-startup.ts'
+import { wasmManifestFile } from './build-info.ts'
 import { ClipboardChannel } from './clipboard-channel.ts'
 import { HelpChannel } from './help-channel.ts'
 import { GeometryChannel } from './geometry-channel.ts'
@@ -68,6 +70,9 @@ export interface PlayerWindowHost {
 
 export interface PlayerOptions {
   windows: PlayerWindowHost
+  /** Allow the next automatic launch in this tab to use Asyncify if a
+   * previous JSPI launch lost its page or Worker before start returned. */
+  recoverScriptStartup?: boolean
   /** Keep validated, public HTTP ranges in a bounded IndexedDB cache. Opt-in per player. */
   cacheRemote?: boolean
   pads?: PadHost
@@ -110,6 +115,7 @@ export function createPlayer(
 ) {
   const dataPath = options.dataPath
   const cacheRemote = options.cacheRemote === true
+  const recoverScriptStartup = options.recoverScriptStartup === true
   const jpegPrecision = copyJpegPrecision(options.jpegPrecision)
   const cddaDiscs = copyCddaDiscs(options.cddaDiscs)
   // Bounds depend on the selected executable directory, determined during
@@ -577,28 +583,36 @@ export function createPlayer(
       project?: ProjectSelection,
     ) {
       identity = await session.prepare(files, 'libraryId' in files || project === undefined ? undefined : copyProjectSelection(project), entry, cddaDiscs, cacheRemote)
-      await session.initialize(
-        surfaceChannel.port2,
-        backend,
-        identity,
-        audioChannel.port2,
-        videoChannel.port2,
-        debugMode,
-        clipboardChannel.port2,
-        dataPath,
-        systemColors,
-        helpChannel.port2,
-        !!options.windows.beginMove,
-        options.windows.measureGeometry ? geometryChannel.port2 : undefined,
-        jpegPrecision,
-        cddaDiscs,
-      )
-      await session.mount()
-      // Only ordered Session events update the host. A start RPC snapshot can
-      // arrive after a newer event and must not resurrect a removed Window.
-      const result = await session.start(entry)
-      started = true
-      return result
+      const startup = recoverScriptStartup && browser
+        ? await prepareScriptStartup(browser, wasmManifestFile, identity, entry) : undefined
+      if (stopping || session.isDisposed) throw new Error('Session client is disposed')
+      try {
+        await session.initialize(
+          surfaceChannel.port2,
+          backend,
+          identity,
+          audioChannel.port2,
+          videoChannel.port2,
+          debugMode,
+          clipboardChannel.port2,
+          dataPath,
+          systemColors,
+          helpChannel.port2,
+          !!options.windows.beginMove,
+          options.windows.measureGeometry ? geometryChannel.port2 : undefined,
+          jpegPrecision,
+          cddaDiscs,
+          startup,
+        )
+        await session.mount()
+        // Only ordered Session events update the host. A start RPC snapshot can
+        // arrive after a newer event and must not resurrect a removed Window.
+        const result = await session.start(entry)
+        started = true
+        return result
+      } finally {
+        session.finishStartup()
+      }
     },
     session,
     pads: options.pads,

@@ -1,10 +1,7 @@
 import { EngineSession, type EngineEvent, type SessionDependencies } from '../engine/session.ts'
 import { TjsWasmRuntime } from '../backends/script/tjs-wasm/runtime.ts'
-import type {
-  ModuleFactory,
-  WasmManifest,
-  WasmVariant,
-} from '../backends/script/tjs-wasm/module.ts'
+import type { ModuleFactory, WasmManifest } from '../backends/script/tjs-wasm/module.ts'
+import { createScriptBackend } from './script-backend.ts'
 import { WorkerWindowSurfaces } from '../workers/window-surfaces.ts'
 import { afterCanvasUpdate } from '../workers/canvas-update.ts'
 import { BrowserGraphics } from '../backends/text/browser/graphics.ts'
@@ -25,7 +22,7 @@ import { configureLegacyMedia, legacyMediaManifestFile } from '../backends/video
 import { PortClipboardBackend } from '../backends/clipboard/port-backend.ts'
 import { PortHelpBackend } from '../backends/help/port-backend.ts'
 import { PortWindowGeometry } from '../backends/window/port-geometry.ts'
-import type { InitializeRequest, SessionEvent } from '../protocol/session.ts'
+import type { InitializeRequest, ScriptBackendLinked, SessionEvent } from '../protocol/session.ts'
 import { fontManifestFile, imageZlibManifestFile, imageJpegManifestFile } from './build-info.ts'
 import { loadImageZlibKernel } from '../backends/image-zlib/module.ts'
 import { LazyImageInflaterProvider } from '../engine/graphics/image-inflater-provider.ts'
@@ -163,28 +160,27 @@ export function createSession(request: InitializeRequest, project?: GameProject,
           throw new Error('WASM manifest is missing native KAG dispatch support (v3)')
         if (options.lowMemory && manifest.capabilities?.nativeLowMemory !== 1)
           throw new Error('WASM manifest is missing low memory startup support')
-        const supportsJspi = 'Suspending' in WebAssembly && 'promising' in WebAssembly
-        const variant: WasmVariant =
-          request.backend === 'auto'
-            ? supportsJspi && manifest.variants.jspi
-              ? 'jspi'
-              : 'asyncify'
-            : request.backend
-        if (variant === 'jspi' && !supportsJspi)
-          throw new Error('This browser does not support JSPI')
-        const assets = manifest.variants[variant]
-        if (!assets) throw new Error(`Build the ${variant} WASM variant first`)
-        const moduleUrl = new URL(assets.mjs.file, request.manifestUrl).href
-        const wasmUrl = new URL(assets.wasm.file, request.manifestUrl).href
-        const imported = (await import(/* @vite-ignore */ moduleUrl)) as { default: ModuleFactory }
-        control.check()
-        return await TjsWasmRuntime.create(imported.default, handler, {
-          variant,
-          debugMode: options.debugMode,
-          lowMemory: options.lowMemory,
-          control,
-          locateFile: () => wasmUrl,
-        })
+        const supportsJspi = 'Suspending' in WebAssembly && typeof WebAssembly.Suspending === 'function' &&
+          'promising' in WebAssembly && typeof WebAssembly.promising === 'function'
+        return await createScriptBackend(request.backend, manifest.variants, supportsJspi,
+          request.scriptStartup === 'recover', control, text => event({ type: 'log', level: 'info', text }),
+          async (variant, assets, linked) => {
+            const moduleUrl = new URL(assets.mjs.file, request.manifestUrl).href
+            const wasmUrl = new URL(assets.wasm.file, request.manifestUrl).href
+            const imported = (await import(/* @vite-ignore */ moduleUrl)) as { default: ModuleFactory }
+            control.check()
+            return TjsWasmRuntime.create(async config => {
+              const module = await imported.default(config)
+              linked()
+              if (request.scriptStartup) {
+                const message: ScriptBackendLinked = { type: 'script-backend-linked', backend: variant,
+                  generation: request.generation, sequence: ++sequence }
+                request.events.postMessage(message)
+              }
+              return module
+            }, handler, { variant, debugMode: options.debugMode, lowMemory: options.lowMemory,
+              control, locateFile: () => wasmUrl })
+          })
       } finally {
         unsubscribe()
       }

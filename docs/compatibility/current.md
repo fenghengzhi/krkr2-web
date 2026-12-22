@@ -1,5 +1,7 @@
 # 当前实现范围
 
+第 422 批在 JSPI 启动中断后支持自动模式下的一次 Asyncify 重开，保留玩家手动指定的后端。待托管验证。[422 选择条件和限制](../decisions/422-interrupted-script-startup-and-kag-recovery.md)
+
 第 421 批让触摸与兼容鼠标按采样时的绘图原点定位，松手回调抛错时仍释放触点。待托管验证。[421 触摸坐标与捕获](../decisions/421-continuous-touch-and-moving-chapters.md)
 
 第 420 批允许准备阶段出错的空混音器更换一次，保留暂停、音量和后台设置。待托管验证。[420 恢复范围](../decisions/420-audio-mixer-startup-and-ensemble-saves.md)
