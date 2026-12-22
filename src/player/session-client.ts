@@ -21,6 +21,7 @@ import {
   type BackendPreference,
   type GameFile,
   type GameInput,
+  type LauncherConfig,
   type LocalGameFile,
   type SessionApi,
   type SessionEvent,
@@ -36,6 +37,8 @@ export class SessionClient {
   private initialized = false
   private preparedFiles?: GameFile[]
   get importFiles(): GameFile[] | undefined { return this.preparedFiles }
+  private preparedConfigs: readonly LauncherConfig[] = []
+  get launcherConfigs(): readonly LauncherConfig[] { return this.preparedConfigs }
   private activity = initialActivity()
   private application = initialApplicationActivation()
   private systemFonts: FontDescriptor[] = []
@@ -167,7 +170,8 @@ export class SessionClient {
       throw new DistributionChoiceError(result.distributionChoices)
     // The library copies exactly the sources that established this game's
     // identity, even if the remote directory listing is edited after launch.
-    this.preparedFiles = typeof result !== 'string' ? result.files
+    this.preparedConfigs = typeof result !== 'string' && 'launcherConfigs' in result ? result.launcherConfigs : []
+    this.preparedFiles = typeof result !== 'string' && 'files' in result ? result.files
       : Array.isArray(files) ? files : 'files' in files ? files.files : undefined
     return typeof result === 'string' ? result : result.gameId
   }
@@ -337,6 +341,7 @@ export class SessionClient {
     if (this.disposed) return
     this.disposed = true
     this.preparedFiles = undefined
+    this.preparedConfigs = []
     this.rpc.dispose()
     this.channel.port1.close()
     this.channel.port2.close()

@@ -1,5 +1,7 @@
 # 当前实现范围
 
+第 370 批为本地文件集合和含多个程序的自动识别项目提供启动配置选择，保留原存档标识。会话协议升至 89，待托管验证。[370 兼容范围](../decisions/370-launcher-config-selection-and-library-reopen.md)
+
 第 369 批按已缓存的音频块报告条件配乐的首个样本和跨块位置。未解码的下一块保留原有时序。待托管验证。[369 兼容范围](../decisions/369-queued-wave-cursors-and-concert-bookmarks.md)
 
 第 368 批让 KAG 连续行回调共用标签字典，保留脚本指定的调用目的地，属性写入时切换场景后继续读取新文件。待托管验证。[368 兼容范围](../decisions/368-kag-line-callbacks-and-route-bookmarks.md)

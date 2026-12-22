@@ -9,7 +9,7 @@ import { legacyNameEncoding, legacyNameEncodings } from '../formats/text/legacy-
 import { zipNameEncoding, zipNameEncodings, type ZipNameEncoding } from '../formats/zip/names.ts'
 import { scriptEncoding, scriptEncodings } from '../engine/script/text-encoding.ts'
 import { decodeBackup } from '../player/save-backup.ts'
-import type { BackendPreference, GameInput, LocalGameFile } from '../protocol/session.ts'
+import type { BackendPreference, GameInput, LauncherConfig, LocalGameFile } from '../protocol/session.ts'
 import type { SessionSnapshot } from '../engine/session.ts'
 import type { DebugPanel, DebugVisibility } from '../engine/diagnostics/panels.ts'
 import { createGameMenus } from './game-menus.ts'
@@ -103,10 +103,23 @@ export function mountApp(root: HTMLDivElement): void {
   const choices = document.createElement('div')
   choices.id = 'distribution-choices'
   zipRetry.after(choices)
+  const configChoice = document.createElement('div')
+  configChoice.hidden = true
+  configChoice.innerHTML = `<p class="muted" role="status" id="launcher-note"></p>
+    <label for="launcher-config">游戏启动配置</label>
+    <select id="launcher-config" aria-describedby="launcher-note launcher-path"></select>
+    <p id="launcher-path" dir="auto" hidden></p>
+    <button type="button" class="file-button" id="launch-config">按所选配置重新启动</button>`
+  choices.after(configChoice)
+  const launcherList = el<HTMLSelectElement>('launcher-config'), launchConfig = el<HTMLButtonElement>('launch-config')
   let choiceVersion = 0
   const clearChoices = () => {
     choiceVersion++
     choices.replaceChildren()
+    configChoice.hidden = true
+    launcherList.replaceChildren()
+    setText(el('launcher-path'), '')
+    launchConfig.onclick = null
   }
   projectControls.addEventListener('input', clearChoices)
   el('entry').addEventListener('input', clearChoices)
@@ -323,6 +336,7 @@ export function mountApp(root: HTMLDivElement): void {
     el<HTMLButtonElement>('stop').disabled = !player
     el<HTMLButtonElement>('restart').disabled = busy || !lastFiles
     el<HTMLButtonElement>('retry-zip-project').disabled = busy || !lastFiles
+    launchConfig.disabled = configChoice.hidden || busy || !lastFiles || !!saveJob || !launcherList.value
     el<HTMLButtonElement>('evaluate').disabled =
       busy || !snapshot || !['ready', 'running'].includes(snapshot.state)
     const nativeSaves = el<HTMLSelectElement>('save-format').value === 'native'
@@ -440,6 +454,48 @@ export function mountApp(root: HTMLDivElement): void {
     })
     return stopping
   }
+  const describeLauncher = () => {
+    const path = el('launcher-path')
+    path.hidden = !launcherList.value
+    setText(path, launcherList.value)
+  }
+  launcherList.addEventListener('change', () => { describeLauncher(); update() })
+  const offerLauncherConfigs = (files: GameInput, selected: ProjectSelection, version: number, pairs: readonly LauncherConfig[]) => {
+    if (version !== choiceVersion || choices.childElementCount || !zipRetry.hidden ||
+        selected.mode !== el<HTMLSelectElement>('project-mode').value || !pairs.length) return
+    // Only the user can switch a collection to a project. Existing saves
+    // stay in the original namespace, including on a failed first launch.
+    const collection = selected.mode === 'collection'
+    let note = collection
+      ? '文件集合未读取启动配置。重新启动后将使用项目存档。切回文件集合可读取原存档。'
+      : '发现多个程序。请选择游戏对应的启动配置。'
+    if (collection && el<HTMLTextAreaElement>('project-patches').value.trim())
+      note += '重新启动时也会应用已填写的外置补丁。'
+    setText(el('launcher-note'), note)
+    if (pairs.length > 1) launcherList.add(new Option('请选择配置文件', ''))
+    // Keep the distinguishing filename visible on narrow screens. Show
+    // the full program path below the control, including any ZIP wrappers.
+    const options = document.createDocumentFragment()
+    for (const { executable, config } of pairs) {
+      const base = config.slice(Math.max(config.lastIndexOf('/'), config.lastIndexOf('>')) + 1)
+      const option = new Option(collection && base !== config ? `${base}（${config}）` : base, executable)
+      option.title = config
+      options.append(option)
+    }
+    launcherList.append(options)
+    describeLauncher()
+    configChoice.hidden = false
+    launchConfig.onclick = () => {
+      if (busy || saveJob || version !== choiceVersion || files !== lastFiles ||
+          !pairs.some(pair => pair.executable === launcherList.value)) return
+      el<HTMLSelectElement>('project-mode').value = 'auto'
+      // The selected name includes its directory relative to the import.
+      el<HTMLInputElement>('project-exe-directory').value = ''
+      el<HTMLInputElement>('project-executable').value = launcherList.value
+      updateProjectControls()
+      void launch(files).catch(report)
+    }
+  }
   const launch = async (files: GameInput, selection?: ProjectSelection) => {
     const selected = 'libraryId' in files ? undefined : selection ?? projectSelection()
     const cddaDiscs = 'libraryId' in files ? undefined : parseCddaSettings(discSettings.input.value)
@@ -460,6 +516,7 @@ export function mountApp(root: HTMLDivElement): void {
     zipRetry.hidden = true
     lastFiles = files
     let failedLaunch = false
+    let launcherConfigs: readonly LauncherConfig[] = []
     let launchPlayer: ReturnType<typeof createPlayer> | undefined
     let launchWindows: GameWindows | undefined
     let launchPads: ReturnType<typeof createGamePads> | undefined
@@ -700,7 +757,11 @@ export function mountApp(root: HTMLDivElement): void {
         requested === 'asyncify' || requested === 'jspi' ? requested : launchSettings.backend,
         el<HTMLInputElement>('script-debug').checked,
         selected,
-      )
+      ).finally(() => {
+        // A script can fail before start returns. Keep only the names
+        // prepared by this Worker before stop disposes its import state.
+        launcherConfigs = instance.session.launcherConfigs
+      })
       if (current === generation && !stopping) {
         acceptSnapshot(loaded)
         if (cacheRemote)
@@ -797,6 +858,7 @@ export function mountApp(root: HTMLDivElement): void {
     } finally {
       if (current === generation && !stopping) {
         busy = false
+        if (selected) offerLauncherConfigs(files, selected, version, launcherConfigs)
         update()
       }
     }

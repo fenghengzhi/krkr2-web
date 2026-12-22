@@ -184,7 +184,9 @@ export function copyProjectSelection(value?: ProjectSelection): ProjectSelection
 
 /** Use the imported spelling or the combined EXE that supplies the selected
  * project root. Ordinary sibling executables alone do not identify a launcher. */
-export function projectExecutableResource(resources: readonly Resource[], project: GameProject, selected = project.executable): Resource | undefined {
+export function projectExecutableResource<T extends Pick<Resource, 'name' | 'aliasOf'>>(
+  resources: readonly T[], project: GameProject, selected = project.executable,
+): T | undefined {
   const candidates = resources.filter(({ name, aliasOf }) => !aliasOf && !name.includes('>') && /\.exe$/i.test(name))
   if (selected !== undefined) {
     const path = parseStoragePath(selected), exact = candidates.find((entry) => entry.name === path)

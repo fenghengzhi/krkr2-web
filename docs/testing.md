@@ -2,6 +2,8 @@
 
 本项目的测试和可执行验证探测统一在 GitHub 托管 runner 上运行。本地只进行开发与代码检查，不运行 Node 测试、Playwright、专项探测或 `npm run check`，也不使用本机 self-hosted runner。
 
+第 370 批补充配置选择、错误恢复、双标签页锁及游戏库重开检查。第 334 批已收普通浏览器 10/20 组，3177 项通过、36 项失败、8 项跳过。本批待托管验证。[370 测试与历史结果](decisions/370-launcher-config-selection-and-library-reopen.md)
+
 第 369 批增加配乐切换点的定位、读档录音与双标签页应用锁检查，待托管验证。第 333 批游戏库通过 759/759，普通浏览器仍有 49 项失败。[369 验证范围与历史结果](decisions/369-queued-wave-cursors-and-concert-bookmarks.md)
 
 第 368 批增加九组 KAG 原版与 Web 对照、跨场景存档导入和浏览器重启读档，待托管验证。第 283 批新增 WebKit 普通第 1 组，235 项通过、1 项跳过。[368 测试与历史结果](decisions/368-kag-line-callbacks-and-route-bookmarks.md)

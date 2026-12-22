@@ -14,7 +14,7 @@ import type { DroppedTree } from '../engine/ports/storage-drop.ts'
 import type { WindowFileDropIdentity } from '../engine/ports/window-file-drop.ts'
 import type { ImageJpegPrecision } from '../engine/ports/image-jpeg.ts'
 import type { CddaDisc, DiscChange } from '../engine/ports/cdda.ts'
-export const PROTOCOL_VERSION = 88
+export const PROTOCOL_VERSION = 89
 export interface WindowFileDropRequest extends WindowFileDropIdentity {
   readonly generation: number
   readonly tree: DroppedTree<Blob>
@@ -26,6 +26,10 @@ export interface LocalGameFile {
 export interface RemoteGameFile {
   path: string
   url: string
+}
+export interface LauncherConfig {
+  executable: string
+  config: string
 }
 export type GameFile = LocalGameFile | RemoteGameFile
 /** Directory handles can also report folders with no files beneath them.
@@ -79,7 +83,9 @@ export interface RemoteCacheStats {
 }
 export interface SessionApi {
   prepare(files: GameInput, project?: import('../engine/storage/project.ts').ProjectSelection, entry?: string, discs?: readonly CddaDisc[], cacheRemote?: boolean):
-    Promise<string | { gameId: string; files: RemoteGameFile[] } | { distributionChoices: readonly [string, string] }>
+    Promise<string | { gameId: string; files: RemoteGameFile[] } |
+      { gameId: string; launcherConfigs: readonly LauncherConfig[] } |
+      { distributionChoices: readonly [string, string] }>
   remoteCacheStats(): Promise<RemoteCacheStats>
   initialize(request: InitializeRequest): Promise<SessionSnapshot>
   mount(): Promise<SessionSnapshot>

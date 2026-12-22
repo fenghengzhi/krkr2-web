@@ -249,3 +249,105 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
     if (failures.length === 1) throw failures[0]
     if (failures.length) throw new AggregateError(failures, 'Game configuration startup or cleanup failed', { cause: failures[0] })
   })
+
+for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
+  test(`${backend}/${binary ? 'bytecode' : 'source'}: recover missing launcher settings inside a nested edition and keep the chosen program on library reopen`,
+    async ({ page }, info) => {
+      test.setTimeout(120000)
+      const failures: unknown[] = [], errors: string[] = []
+      page.on('pageerror', error => errors.push(error.message))
+      await page.goto(`/?backend=${backend}`)
+      test.skip(backend === 'jspi' && !await page.evaluate(() => 'Suspending' in WebAssembly), 'JSPI unavailable')
+      const script = String.raw`
+System.exitOnNoWindowStartup=false;
+var chapter=System.getArgument("-chapter"),slot=System.dataPath+"Story.cfu";
+if(chapter===void){
+ throw new Exception("waiting-for-program");
+}
+if(chapter=="tools")throw new Exception("Opened the tools configuration");
+function profile(){
+ return [System.exeName,System.dataPath,chapter,System.getArgument("-chapter=bonus")].join("|");
+}
+if(chapter=="bonus=PORT")["chapter=resume=PORT"].save(slot,"utf-8");
+Debug.message("program-ready:"+profile());
+`
+      const edition = distribution(new Map([
+        ['Play/Story.EXE', Buffer.from('MZ story')],
+        ['Play/STORY.CF', Buffer.from('datapath=$(exepath)/Profiles\r\nchapter=bonus=PORT\r\n')],
+        ['Play/Tools.exe', Buffer.from('MZ tools')],
+        ['Play/Tools.cf', Buffer.from('chapter=tools\r\n')],
+        ['Play/data.xp3', xp3Fixture({
+          'startup.tjs': binary
+            ? 'Scripts.compileStorage("stage.tjs",System.dataPath+"chapter.cjs",false,true,false);Scripts.execStorage(System.dataPath+"chapter.cjs");'
+            : 'Scripts.execStorage("stage.tjs");',
+          'stage.tjs': script,
+          'Story.cf': 'chapter=tools\r\n',
+        }, { compressed: true }).bytes],
+      ]))
+      const prefix = 'Box.zip>Releases/Story.zip>Play/', story = prefix + 'Story.EXE'
+      const files = [
+        { name: 'Box.zip', mimeType: 'application/zip', buffer: distribution(new Map([['Releases/Story.zip', edition]])) },
+        { name: 'Story.cf', mimeType: 'text/plain', buffer: Buffer.from('chapter=tools\r\n') },
+      ]
+      const configs = page.locator('#launcher-config'), use = page.locator('#launch-config'), logs = page.locator('#logs')
+      const title = 'Chosen launcher ' + backend + (binary ? ' compiled' : ' source')
+      const item = page.locator('.library-game').filter({ has: page.getByRole('heading', { name: title, exact: true }) })
+      const ready = async (chapter: string) => {
+        const expected = 'game://./Play/Story.EXE|game://./Play/Profiles/|' + chapter + '=PORT|PORT'
+        await expect(logs).toContainText('program-ready:' + expected)
+        await expect(use).toBeHidden()
+        await evaluate(page, 'profile()', expected)
+        await expect(logs.locator('.error')).toHaveCount(0)
+      }
+      const stop = async () => {
+        if (await page.locator('#stop').isEnabled()) await page.locator('#stop').click()
+        await expect(page.locator('#status')).toHaveText('待机')
+        await expect.poll(() => page.workers().filter(worker => worker.url().includes('session.worker')).length).toBe(0)
+      }
+      try {
+        await page.locator('#project-mode').selectOption('auto')
+        await page.locator('#files').setInputFiles(files)
+        await expect(logs).toContainText('waiting-for-program')
+        await expect(configs).toBeVisible()
+        await expect.poll(() => page.workers().filter(worker => worker.url().includes('session.worker')).length).toBe(0)
+        await expect(configs).toHaveValue('')
+        await expect(use).toBeDisabled()
+        await expect(configs.locator('option')).toHaveText(['请选择配置文件', 'STORY.CF', 'Tools.cf'])
+        await expect(configs.locator('option').nth(1)).toHaveAttribute('title', prefix + 'STORY.CF')
+        await info.attach('unconfigured-start', { body: await logs.innerText(), contentType: 'text/plain' })
+        // Editing the next launch must invalidate the old file choice.
+        // Reopening the same selection should offer a fresh list.
+        if (!binary) {
+          await configs.selectOption(story)
+          await expect(use).toBeEnabled()
+          await page.locator('#entry').fill('another.tjs')
+          await expect(use).toBeHidden()
+          await expect(configs.locator('option')).toHaveCount(0)
+          await page.locator('#entry').fill('startup.tjs')
+          await page.locator('#restart').click()
+          await expect(configs).toBeVisible()
+          await expect(configs).toHaveValue('')
+          await expect(use).toBeDisabled()
+        }
+        await page.locator('#clear-log').click()
+        await configs.selectOption(story)
+        await expect(page.locator('#launcher-path')).toHaveText(story)
+        await use.click()
+        await expect(page.locator('#project-executable')).toHaveValue(story)
+        await ready('bonus')
+        await page.locator('#library-title').fill(title)
+        await page.locator('#save-library').click()
+        await expect(item).toBeVisible()
+        await stop()
+        await page.reload()
+        await item.getByRole('button', { name: '启动', exact: true }).click()
+        await ready('resume')
+        await expect(page.locator('#project-status')).toContainText('Box.zip>Releases/Story.zip')
+        expect(errors).toEqual([])
+      } catch (error) { failures.push(error) }
+      try { await info.attach('selected-program', { body: await logs.innerText(), contentType: 'text/plain' }) }
+      catch (error) { failures.push(error) }
+      try { await stop() } catch (error) { failures.push(error) }
+      if (failures.length === 1) throw failures[0]
+      if (failures.length) throw new AggregateError(failures, 'Launcher selection or cleanup failed', { cause: failures[0] })
+    })

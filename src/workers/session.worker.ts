@@ -7,6 +7,7 @@ import { readRemoteManifest } from '../backends/files/remote-manifest.ts'
 import { HttpRangePool } from '../backends/files/http-range.ts'
 import { IndexedDbHttpCache } from '../backends/files/indexeddb-http-cache.ts'
 import { gameIdentity, projectIdentity } from '../player/game-identity.ts'
+import { localLauncherConfigs } from '../player/launcher-configs.ts'
 import { copyGameEncodings, copyProjectSelection, type GameEncodings, type GameProject, type ProjectSelection } from '../engine/storage/project.ts'
 import { discOnlyInput, prepareProject } from '../engine/storage/distribution.ts'
 import { DistributionChoiceError } from '../engine/storage/distribution-path.ts'
@@ -191,7 +192,15 @@ const api: SessionApi = {
       preparedDirectories = directories
       preparedProject = project
       gameId = identity
-      return manifestFiles ? { gameId: identity, files: manifestFiles } : identity
+      if (manifestFiles) return { gameId: identity, files: manifestFiles }
+      // Report optional launcher choices once, before game code can fail.
+      // Reuse the installed resource names without rereading the package or
+      // exposing remote inputs, saved overlays or game-authored log text.
+      if (Array.isArray(files) && files.every(file => 'blob' in file)) {
+        const launcherConfigs = localLauncherConfigs(resources ?? filesReady, requested, project)
+        if (launcherConfigs.length) return { gameId: identity, launcherConfigs }
+      }
+      return identity
     } catch (error) {
       sources.close()
       await libraryLease?.close()

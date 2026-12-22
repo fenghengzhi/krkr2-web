@@ -5,8 +5,10 @@ import { readProjectConfig } from '../../src/engine/system/project-config.ts'
 import { findProjectExecutable } from '../../src/engine/storage/project.ts'
 import { prepareProject } from '../../src/engine/storage/distribution.ts'
 import { projectIdentity } from '../../src/player/game-identity.ts'
+import { localLauncherConfigs } from '../../src/player/launcher-configs.ts'
 import { createSessionArchiveReader } from '../../src/backends/files/archive-reader.ts'
 import { readText } from '../../src/backends/files/text-codecs.ts'
+import { distributionZip, member } from '../helpers/deflated-distribution.ts'
 import { embedXp3, xp3Fixture } from '../helpers/xp3-fixtures.ts'
 
 const project = { directory: 'Game/Data/', executableDirectory: 'Game/' }
@@ -14,6 +16,72 @@ const file = (name: string, bytes: Uint8Array = new Uint8Array()): Resource => (
 const ascii = (name: string, value: string) => file(name, new TextEncoder().encode(value))
 const reader = { saved: () => undefined, decode: (bytes: Uint8Array) => readText(bytes, '', 'shift_jis', 'plain'),
   check: () => {}, warn: (message: string) => assert.fail(message) }
+
+test('launcher choices use only installed sibling names that round-trip through the project selector', () => {
+  const collection = { mode: 'collection' } as const, auto = { mode: 'auto' } as const
+  const paths = [
+    'Game/Story.EXE', 'Game/STORY.CF', 'Game/Story.cf', 'Game/Setup.exe', 'Game/sEtUp.CF',
+    'Game/Other.exe', 'Game/OTHER.cf', 'Game/other.CF', 'Game/savedata/Other.cfu',
+    'Else/Hint.cf', 'Game/Hint.exe', 'Game/Cover.exe', 'Game/Cover.exe.cf',
+    'Disc.exe>Book.exe', 'Disc.exe>Book.cf', 'odd\\...\\Story.exe', 'odd\\...\\Story.cf',
+    'New\nLine.exe', 'New\nLine.cf', '../Up.exe', '../Up.cf', 'Backup/Game.exe', 'Backup/Game.cf',
+  ]
+  const files = paths.map(path => ({ path }))
+  const setup = { executable: 'Game/Setup.exe', config: 'Game/sEtUp.CF' }
+  const story = { executable: 'Game/Story.EXE', config: 'Game/Story.cf' }
+  assert.deepEqual(localLauncherConfigs(files, collection), [
+    { executable: 'Backup/Game.exe', config: 'Backup/Game.cf' }, setup, story,
+  ])
+  assert.deepEqual(localLauncherConfigs(files, auto, project), [setup, story])
+  assert.deepEqual(localLauncherConfigs(files, { mode: 'root', ...project }, project), [])
+  assert.deepEqual(localLauncherConfigs(files, { ...auto, executable: 'Story.exe' }, project), [])
+  assert.deepEqual(localLauncherConfigs(files, auto, { ...project, directory: 'Game/Story.EXE>' }), [])
+  assert.deepEqual(localLauncherConfigs(files, auto, { ...project, bootDisc: 'game.iso' }), [])
+  assert.deepEqual(localLauncherConfigs(files.slice(0, 3), auto, project), [])
+  const installed = [...files.map(({ path }) => file(path)), { ...file('Game/Hint.cf'), aliasOf: 'Else/Hint.cf' }]
+  assert.deepEqual(localLauncherConfigs(installed, auto, { ...project, distribution: 'Box.zip>Game.zip' }),
+    [setup, story].map(({ executable, config }) => ({
+      executable: 'Box.zip>Game.zip>' + executable, config: 'Box.zip>Game.zip>' + config,
+    })))
+})
+
+test('choosing an edition then its launcher uses the installed options and retains the project on reopen', async t => {
+  const archive = createSessionArchiveReader(), checkpoint = async () => {}
+  t.after(() => archive.dispose())
+  const inner = distributionZip([
+    member('Story/Play.exe', 'MZ story'), member('Story/PLAY.CF', 'chapter=bonus=PORT\r\ndatapath=$(exepath)/Slots'),
+    member('Story/Slots/Play.cfu', 'chapter=continue=PORT'),
+    member('Story/Config.exe', 'MZ tool'), member('Story/Config.cf', 'chapter=tools'),
+    member('Story/data/startup.tjs', '1'), member('Story/data/Play.cf', 'chapter=wrong'),
+  ])
+  const wrapper = distributionZip([
+    member('Full.zip', inner), member('Trial.zip', distributionZip([member('data/startup.tjs', '2')])),
+  ])
+  const files = [file('Editions.zip', wrapper), ascii('Play.cf', 'chapter=outer')]
+  const choice = { mode: 'auto' as const, executable: 'Editions.zip>Full.zip' }
+  const edition = await prepareProject(files, choice, archive, checkpoint)
+  assert(edition.project)
+  assert.equal(await readProjectConfig(edition.project, edition.resources, new Map(), reader), undefined)
+  const choices = localLauncherConfigs(edition.resources, choice, edition.project)
+  assert.deepEqual(choices, [
+    { executable: 'Editions.zip>Full.zip>Story/Config.exe', config: 'Editions.zip>Full.zip>Story/Config.cf' },
+    { executable: 'Editions.zip>Full.zip>Story/Play.exe', config: 'Editions.zip>Full.zip>Story/PLAY.CF' },
+  ])
+  const target = { ...choice, executable: choices[1]!.executable }
+  const selected = await prepareProject(files, target, archive, checkpoint)
+  assert.equal(selected.project?.executable, 'game://./Story/Play.exe')
+  assert.deepEqual(localLauncherConfigs(selected.resources, target, selected.project), [])
+  const reopened = await prepareProject(files, { mode: 'root', ...selected.project! }, archive, checkpoint)
+  assert.deepEqual(reopened.project, selected.project)
+  for (const mounted of [selected, reopened]) {
+    const config = await readProjectConfig(mounted.project!, mounted.resources, new Map(), reader)
+    assert.equal(config?.dataDirectory, 'Story/Slots/')
+    assert.equal(config?.commandLine.get('-chapter'), 'continue=PORT')
+    assert.equal(config?.commandLine.get('-chapter=bonus'), 'PORT')
+  }
+  const base = 'game-' + '4'.repeat(64)
+  assert.equal(await projectIdentity(base, selected.project), await projectIdentity(base, edition.project))
+})
 
 test('an explicit launcher survives a frozen project reopen alongside an installer, keeping the existing save identity', async () => {
   const reader = createSessionArchiveReader(), files = [file('Game/Install.exe'), file('Game/Story.EXE'), file('Game/Data/startup.tjs')]

@@ -35,10 +35,23 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true]) 
     const logs = page.locator('#logs')
     try {
       await page.bringToFront()
+      if (binary) await page.locator('#project-mode').selectOption('auto')
       await page.locator('#files').setInputFiles(files)
+      if (!binary) {
+        // A loose selection keeps its original collection namespace until
+        // the player explicitly chooses the program that reads krkr.cf.
+        await expect(logs).toContainText('ticket-routes:|||1|0')
+        await expect(page.locator('#project-mode')).toHaveValue('collection')
+        await expect(page.locator('#launcher-config')).toHaveValue('krkr.exe')
+        await page.locator('#launch-config').click()
+      }
       await expect(logs).toContainText('ticket-routes:' + initialRoutes)
+      await expect(page.locator('#project-mode')).toHaveValue('auto')
+      await expect(page.locator('#launch-config')).toBeHidden()
+      await evaluate(page, 'System.exeName', 'game://./krkr.exe')
       await other.goto(url)
       await other.bringToFront()
+      await other.locator('#project-mode').selectOption('auto')
       await other.locator('#files').setInputFiles(files)
       await expect(other.locator('#logs')).toContainText('trip-in-use')
       await expect(other.locator('.game-window')).toHaveCount(0)
@@ -71,6 +84,7 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true]) 
 
       await page.bringToFront()
       await page.reload()
+      await page.locator('#project-mode').selectOption('auto')
       await page.locator('#files').setInputFiles(files)
       await expect(logs).toContainText('ticket-routes:' + resumedRoutes)
       await expect(logs).toContainText('ticket-resumed:' + savedTrip)
@@ -79,6 +93,13 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true]) 
       await expect(canvas).toBeVisible()
       await evaluate(page, 'readJourney()', savedTrip)
       await stopTrip(page)
+      if (!binary) {
+        await page.locator('#project-mode').selectOption('collection')
+        await page.locator('#restart').click()
+        await expect(logs).toContainText('ticket-routes:|||1|0')
+        await evaluate(page, 'int(Storages.isExistentStorage(System.dataPath+"journey.kdt"))', '0')
+        await stopTrip(page)
+      }
       expect(errors).toEqual([])
     } finally {
       await other.close()

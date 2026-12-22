@@ -275,7 +275,8 @@ h1 {
   border-color: #2a3544;
   color: #9cacbf;
 }
-#distribution-choices button {
+#distribution-choices button,
+#launcher-path {
   text-align: start;
   overflow-wrap: anywhere;
   white-space: pre-wrap;
