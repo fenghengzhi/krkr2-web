@@ -11,6 +11,9 @@ import { imageRecoveryCases, imageRecoverySource, recoveryGame, recoveryImages }
 const variant = process.env.KRKR_TEXT_VARIANT ?? 'asyncify'
 if (variant !== 'asyncify' && variant !== 'jspi') throw new Error('Unexpected VM')
 const createRuntime = await loadHeadlessRuntime(variant)
+const legacyRuntime = await loadHeadlessRuntime(variant, module => {
+  assert(Reflect.deleteProperty(module, '_krkr_layer_drawing_version'))
+})
 
 async function finish(session: EngineSession) {
   await session.stop()
@@ -22,24 +25,26 @@ async function finish(session: EngineSession) {
 
 for (const binary of [false, true]) {
   const mode = variant + '/' + (binary ? 'bytecode' : 'source')
-  test(mode + ': mask failures retain the old Layer clip and province while bitmap work uses actual dimensions',
-    { timeout: 60000 }, async t => {
-      const { session } = await headless({
-        ...recoveryImages(), 'recover.tjs': imageRecoverySource,
-        'startup.tjs': 'System.exitOnNoWindowStartup=false;System.exitOnWindowClose=false;' + (binary
-          ? 'Scripts.compileStorage("recover.tjs","savedata/recover.cjs",false,true,false);Scripts.execStorage("savedata/recover.cjs");'
-          : 'Scripts.execStorage("recover.tjs");'),
-      }, { createRuntime })
-      try {
-        await session.start()
-        const seen: Record<string, string> = {}
-        for (const { id } of imageRecoveryCases) {
-          seen[id] = await session.evaluate(`(function(){try{return imageRecoveryObserve("${id}");}catch(e){return "error:"+e.message;}})()`)
-          t.diagnostic(id + ' ' + seen[id])
-        }
-        assert.deepEqual(seen, Object.fromEntries(imageRecoveryCases.map(row => [row.id, row.expected])))
-      } finally { await finish(session) }
-    })
+  for (const [binding, runtime] of [['native', createRuntime], ['script', legacyRuntime]] as const) {
+    test(mode + '/' + binding + ': mask failures retain the old Layer clip and province while bitmap work uses actual dimensions',
+      { timeout: 60000 }, async t => {
+        const { session } = await headless({
+          ...recoveryImages(), 'recover.tjs': imageRecoverySource,
+          'startup.tjs': 'System.exitOnNoWindowStartup=false;System.exitOnWindowClose=false;' + (binary
+            ? 'Scripts.compileStorage("recover.tjs","savedata/recover.cjs",false,true,false);Scripts.execStorage("savedata/recover.cjs");'
+            : 'Scripts.execStorage("recover.tjs");'),
+        }, { createRuntime: runtime })
+        try {
+          await session.start()
+          const seen: Record<string, string> = {}
+          for (const { id } of imageRecoveryCases) {
+            seen[id] = await session.evaluate(`(function(){try{return imageRecoveryObserve("${id}");}catch(e){return "error:"+e.message;}})()`)
+            t.diagnostic(id + ' ' + seen[id])
+          }
+          assert.deepEqual(seen, Object.fromEntries(imageRecoveryCases.map(row => [row.id, row.expected])))
+        } finally { await finish(session) }
+      })
+  }
 
   test(mode + ': the mirrored island marker opens the correct KAG chapter and survives a fresh session',
     { timeout: 60000 }, async t => {
@@ -52,7 +57,7 @@ for (const binary of [false, true]) {
       const kernel = new FontKernel(await factory({ wasmBinary: new Uint8Array(await readFile(new URL(manifest.assets.wasm.file, directory))) }))
       t.after(() => kernel.dispose())
       const bytes = new Uint8Array(await readFile(new URL('../fixtures/font/narrow.ttf', import.meta.url)))
-      let saved: Uint8Array | undefined
+      let saved: Uint8Array | undefined, preview: Uint8Array | undefined
       for (const reopen of [false, true]) {
         const face = kernel.open(bytes)
         let rendered = 0
@@ -77,12 +82,20 @@ for (const binary of [false, true]) {
               await session.input({ type: 'up', x, y: 60, button: 0, shift: 0, clicks: 1, windowId })
               if (x === 68) {
                 assert.equal(await session.evaluate('mapState'), 'miss')
-                assert(!session.exportSaves().some(file => file.path === 'savedata/island.kdt'))
+                assert(!session.exportSaves().some(file => file.path.startsWith('savedata/island')))
               }
             }
           }
           assert.equal(await session.evaluate('mapClicks.join(",")'), reopen ? '' : 'water,7')
           assert.equal(await session.evaluate('mapState'), (reopen ? 'loaded' : 'saved') + '|EAST|96|0')
+          assert.equal(await session.evaluate('mapSaveFault'), reopen ? '' : 'preview-bad-mode')
+          assert.equal(await session.evaluate('mapResizeState'), reopen ? '' : '112/40/120/32')
+          assert.equal(await session.evaluate('mapPreviewState'), '96/32/1/1/1')
+          const bmp = session.exportSaves().find(file => file.path === 'savedata/island-preview.bmp')?.bytes
+          assert(bmp)
+          assert.equal(bmp.length, 54 + 96 * 32 * 4)
+          if (reopen) assert.deepEqual(bmp, preview)
+          else preview = bmp.slice()
           const ticket = session.exportSaves().find(file => file.path === 'savedata/island.kdt')?.bytes
           assert(ticket?.length)
           if (reopen) assert.deepEqual(ticket, saved)

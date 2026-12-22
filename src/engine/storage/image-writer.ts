@@ -1,4 +1,5 @@
 import type { Pixels } from '../ports/graphics.ts'
+import { TvpError } from '../system/tvp-error.ts'
 import { encodeBmpRows } from '../../formats/image/bmp.ts'
 import { encodePng } from '../../formats/image/png-encoder.ts'
 import { encodeTlg } from '../../formats/image/tlg/encoder.ts'
@@ -48,10 +49,10 @@ export class ImageWriter {
     private readonly compress: (bytes: Uint8Array) => Promise<Uint8Array>,
     private readonly finish: <T>(work: Generator<void, T>) => Promise<T>,
   ) {}
-  validateType(type: string): string {
-    if (type.startsWith('.')) type = type.slice(1)
+  validateType(requested: string): string {
+    const type = requested.startsWith('.') ? requested.slice(1) : requested
     if (!['bmp', 'bmp8', 'bmp24', 'bmp32', 'png', 'png24', 'png32', 'tlg', 'tlg5', 'tlg6', 'tlg524', 'tlg624'].includes(type))
-      throw new Error(`Image output format is not implemented: ${type}`)
+      throw new TvpError('TVPInvalidImageSaveType', [requested], `Image output format is not implemented: ${requested}`)
     return type
   }
   async encode(
@@ -66,10 +67,8 @@ export class ImageWriter {
       const compressed = await this.compress(plan.filtered)
       return this.finish(plan.finish(compressed))
     }
-    if (['tlg', 'tlg5', 'tlg6', 'tlg524', 'tlg624'].includes(type))
-      return this.finish(
-        encodeTlg(image, type.startsWith('tlg6') ? 6 : 5, !type.endsWith('24'), metadata),
-      )
-    throw new Error(`Image output format is not implemented: ${type}`)
+    return this.finish(
+      encodeTlg(image, type.startsWith('tlg6') ? 6 : 5, !type.endsWith('24'), metadata),
+    )
   }
 }

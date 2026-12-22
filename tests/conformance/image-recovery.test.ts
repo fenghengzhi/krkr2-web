@@ -94,6 +94,52 @@ test('a failed province flip retires the main load, preserves shared province an
   } finally { tree.clear() }
 })
 
+test('two-axis display growth discards old bottom hotspots even when the final province dimensions match', () => {
+  const tree = new LayerTree(), id = tree.create(0), peer = tree.create(0)
+  try {
+    tree.resizeImage(id, 5, 3)
+    const ids = Uint8Array.from({ length: 15 }, (_, i) => i + 1)
+    tree.provinceImage(id, ids)
+    tree.resize(peer, 5, 3)
+    tree.assignImages(peer, id)
+    const ticket = tree.beginImageLoad(id)
+    assert(tree.sizeImageLoad(ticket, 3, 2))
+    const original = tree.get(peer).province!.readData
+    assert.equal(tree.get(id).province!.readData, original)
+    tree.resize(id, 5, 3)
+    tree.set(id, 'imageWidth', 3)
+    tree.set(id, 'imageHeight', 2)
+    tree.resize(id, 3, 2)
+    assert(tree.rowImageLoad(ticket, 1, new Uint8Array(12).fill(42)))
+    assert.equal(tree.bitmap(id).clip.width, 5)
+    tree.resize(id, 5, 3)
+    assert(!tree.rowImageLoad(ticket, 1, new Uint8Array(12)))
+    assert.equal(tree.getPixel(id, 0, 1, 'main'), 0x2a2a2a)
+    assert.notEqual(tree.get(id).province!.readData, original)
+    assert.deepEqual(tree.get(id).province!.readData, ids.slice().fill(0, 10))
+    assert.deepEqual(original, ids)
+    assert.equal(tree.inspect().bitmapBytes, 150)
+  } finally { tree.clear() }
+})
+
+test('rejected recovery keeps both planes and offsets and allows the interrupted decoder to continue', () => {
+  const tree = new LayerTree(), id = tree.create(0)
+  try {
+    tree.resize(id, 5, 3)
+    tree.resizeImage(id, 7, 5)
+    tree.imagePosition(id, -2, -2)
+    tree.setPixel(id, 6, 4, 77, 'province')
+    const ticket = tree.beginImageLoad(id)
+    assert(tree.sizeImageLoad(ticket, 3, 2))
+    const layer = tree.get(id), saved = { ...layer }
+    assert.throws(() => tree.bounds(id, 1, 1, -1, 2), { tvpMessage: { id: 'TVPInvalidParam', args: [] } })
+    assert.throws(() => tree.resizeImage(id, 4096, 4096), /64 MiB budget/)
+    assert.deepEqual({ ...layer }, saved)
+    assert.equal(tree.getPixel(id, 6, 4, 'province'), 77)
+    assert(tree.rowImageLoad(ticket, 0, new Uint8Array(12)))
+  } finally { tree.clear() }
+})
+
 test('blur errors retain the TVP message for the area and the Win32 center check', () => {
   const image = new Bitmap(3, 2)
   for (const [x, y, name] of [

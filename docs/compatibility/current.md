@@ -1,5 +1,7 @@
 # 当前实现范围
 
+第 406 批区分图片单轴、整图和显示区域调整，保留原版图片信息字典的调用上下文及保存失败消息。待托管验证。[406 适用范围](../decisions/406-layer-image-recovery-and-chapter-previews.md)
+
 第 405 批增加回退到音频起点后误显示后续画面的恢复路径。旧影片共用两个 512 KiB 的输入块，保留文件大小与转换输出上限。待托管验证。[405 适用范围](../decisions/405-displaced-wmv-opening-and-legacy-movie-reads.md)
 
 第 404 批补充 `VideoOverlay` 跨窗口绑定、实际图层和同名脚本函数的处理。旧内核保留脚本类。原版部分无效构造仍报告访问异常。待托管验证。[404 适用范围](../decisions/404-native-video-overlay-and-chapter-actions.md)

@@ -31,7 +31,7 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
         return [width, height, pixel(68, 44), pixel(68, 45), pixel(142, 60), pixel(165, 60), pixel(142, 81)]
       }
       const port = [42, 134, 108, 255], sea = [20, 45, 66, 255]
-      let saved: Buffer | undefined
+      let saved: Buffer | undefined, preview: Buffer | undefined
       for (const [i, reopen] of [false, true].entries()) {
         if (reopen) await page.reload()
         try {
@@ -47,14 +47,33 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
             await click(142)
             await observe('saved|EAST|96|0')
             await evaluate(page, 'mapClicks.join(",")', 'water,7')
+            await evaluate(page, 'mapSaveFault', 'preview-bad-mode')
+            await evaluate(page, 'mapResizeState', '112/40/120/32')
           } else {
             await observe('loaded|EAST|96|0')
             await evaluate(page, 'mapClicks.count', '0')
           }
           await expect.poll(strip).toEqual([216, 104, port, port, port, sea, sea])
+          await evaluate(page, 'mapPreviewState', '96/32/1/1/1')
+          // The top right shows the saved strip's right half, including the
+          // original gold marker even though the live strip has changed.
+          await expect.poll(async () => {
+            const { width, rgba } = await canvasPixels(canvas)
+            const sample = (x: number) => {
+              const start = (6 * width + x) * 4
+              return rgba.slice(start, start + 4)
+            }
+            return [sample(164), sample(192)]
+          }).toEqual([[49, 84, 114, 255], [239, 180, 72, 255]])
           await page.locator('#save-format').selectOption('backup')
           const { files } = await exportSystemSaves(page)
           if (binary) expect(files.some(file => file.path === 'savedata/map.cjs')).toBe(true)
+          const bmp = Buffer.from(files.find(file => file.path === 'savedata/island-preview.bmp')!.base64, 'base64')
+          expect(bmp.toString('ascii', 0, 2)).toBe('BM')
+          expect([bmp.readInt32LE(18), bmp.readInt32LE(22), bmp.readUInt16LE(28)]).toEqual([96, 32, 32])
+          if (reopen) expect(bmp).toEqual(preview)
+          else preview = bmp
+          await info.attach('island-chapter-' + i, { body: await canvas.screenshot(), contentType: 'image/png' })
           const bytes = Buffer.from(files.find(file => file.path === 'savedata/island.kdt')!.base64, 'base64')
           if (reopen) expect(bytes).toEqual(saved)
           else {

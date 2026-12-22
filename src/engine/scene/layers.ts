@@ -493,13 +493,25 @@ export class LayerTree {
       layer = this.get(layer.parent)
     }
   }
-  private resizeBitmap(layer: LayerState, width: number, height: number): void {
+  // ImageLayerSizeChanged grows width before height. After a failed mask
+  // load the province can be larger than the main bitmap. Only points
+  // inside the first intermediate size survive all subsequent resizes.
+  private fitDisplay(bitmap: Bitmap, width: number, height: number) {
+    const first = width > bitmap.width ? { width, height: bitmap.height }
+      : height > bitmap.height ? { width: bitmap.width, height } : undefined
+    return { width: Math.max(width, bitmap.width), height: Math.max(height, bitmap.height), first }
+  }
+  private resizeBitmap(layer: LayerState, width: number, height: number, first?: Pick<Rect, 'width' | 'height'>): void {
     const bitmap = layer.bitmap!
     dimension(width)
     dimension(height)
     if (bitmap.width === width && bitmap.height === height) return
-    this.budgetReplacement(layer, width * height * 4, this.provinceResizeBytes(layer, width, height))
-    const province = this.resizedProvince(layer, width, height)
+    const plane = layer.province
+    const intermediate = plane && first && (plane.width !== first.width || plane.height !== first.height)
+      ? plane : undefined
+    this.budgetReplacement(layer, width * height * 4,
+      intermediate ? width * height : this.provinceResizeBytes(layer, width, height))
+    const province = intermediate ? intermediate.clone(width, height, first) : this.resizedProvince(layer, width, height)
     bitmap.resize(width, height, this.neutral(layer))
     layer.province = province
     layer.provinceGeneration++
@@ -511,8 +523,12 @@ export class LayerTree {
     dimension(height)
     const layer = this.get(id),
       bitmap = layer.bitmap
+    // InternalSetSize only calls ImageLayerSizeChanged when the display
+    // rectangle changes. After a failed mask load the bitmap may be smaller.
+    if (layer.width === width && layer.height === height) return
     if (bitmap) {
-      this.resizeBitmap(layer, Math.max(width, bitmap.width), Math.max(height, bitmap.height))
+      const fit = this.fitDisplay(bitmap, width, height)
+      this.resizeBitmap(layer, fit.width, fit.height, fit.first)
       layer.imageLeft = Math.max(layer.imageLeft, width - bitmap.width)
       layer.imageTop = Math.max(layer.imageTop, height - bitmap.height)
     }
@@ -531,6 +547,8 @@ export class LayerTree {
     // Native InternalSetBounds rejects negative extents and primary movement
     // before changing either coordinate. Keep the Web dimension budget at
     // that same boundary; never dispatch the public property setters here.
+    if (width < 0 || height < 0)
+      throw new TvpError('TVPInvalidParam', [], 'Layer bounds must have nonnegative dimensions')
     dimension(width)
     dimension(height)
     const layer = this.get(id)
@@ -545,26 +563,38 @@ export class LayerTree {
     layer.top = top
     return true
   }
-  resizeImage(id: number, width: number, height: number): void {
+  /** A property write supplies only the axis to adjust.
+   * SetImageWidth/Height and InternalSetImageSize can shrink the display,
+   * which runs ImageLayerSizeChanged before the final ChangeImageSize. */
+  resizeImage(id: number, width: number | undefined, height: number | undefined): void {
     const layer = this.get(id), bitmap = this.bitmap(id)
-    dimension(width)
-    dimension(height)
-    if (bitmap.width === width && bitmap.height === height) return
-    if (!width || !height) {
-      // Native InternalSetImageSize changes the display rectangle and offsets
-      // before ChangeImageSize rejects an empty bitmap. Preserve those visible
-      // effects while retaining the old image, province, clip and modified flag.
-      layer.width = Math.min(layer.width, width)
-      layer.height = Math.min(layer.height, height)
-      layer.imageLeft = Math.max(layer.imageLeft, layer.width - width)
-      layer.imageTop = Math.max(layer.imageTop, layer.height - height)
-      throw new TvpError('TVPCannotCreateEmptyLayerImage', [], 'A layer image cannot be empty')
+    if (width !== undefined) dimension(width)
+    if (height !== undefined) dimension(height)
+    if ((width ?? bitmap.width) === bitmap.width && (height ?? bitmap.height) === bitmap.height) return
+    const displayWidth = Math.min(width ?? layer.width, layer.width),
+      displayHeight = Math.min(height ?? layer.height, layer.height)
+    let left = layer.imageLeft, top = layer.imageTop
+    if (width !== undefined) left = Math.max(left, displayWidth - width)
+    // SetWidth runs while the old display height is still in force.
+    // A subsequent SetHeight can only shrink it.
+    const firstHeight = displayWidth < layer.width ? layer.height : displayHeight
+    const fit = displayWidth < layer.width || displayHeight < layer.height
+      ? this.fitDisplay(bitmap, displayWidth, firstHeight) : undefined
+    if (fit) {
+      left = Math.max(left, displayWidth - fit.width)
+      top = Math.max(top, firstHeight - fit.height)
     }
-    this.resizeBitmap(layer, width, height)
-    layer.width = Math.min(layer.width, width)
-    layer.height = Math.min(layer.height, height)
-    layer.imageLeft = Math.max(layer.imageLeft, layer.width - width)
-    layer.imageTop = Math.max(layer.imageTop, layer.height - height)
+    if (height !== undefined) top = Math.max(top, displayHeight - height)
+    // Budget and allocate just the final planes before publishing geometry.
+    // An empty request retains only the effects of the display change.
+    const empty = width === 0 || height === 0
+    const w = fit?.width ?? bitmap.width, h = fit?.height ?? bitmap.height
+    this.resizeBitmap(layer, empty ? w : width ?? w, empty ? h : height ?? h, fit?.first)
+    layer.width = displayWidth
+    layer.height = displayHeight
+    layer.imageLeft = left
+    layer.imageTop = top
+    if (empty) throw new TvpError('TVPCannotCreateEmptyLayerImage', [], 'A layer image cannot be empty')
   }
   imagePosition(id: number, left: number | undefined, top: number | undefined): boolean {
     const layer = this.get(id),
@@ -637,11 +667,7 @@ export class LayerTree {
         name === 'height' ? value : layer.height,
       )
     else if (name === 'imageWidth' || name === 'imageHeight')
-      this.resizeImage(
-        id,
-        name === 'imageWidth' ? value : this.bitmap(id).width,
-        name === 'imageHeight' ? value : this.bitmap(id).height,
-      )
+      this.resizeImage(id, name === 'imageWidth' ? value : undefined, name === 'imageHeight' ? value : undefined)
     else if (name === 'imageLeft') this.imagePosition(id, value, undefined)
     else if (name === 'imageTop') this.imagePosition(id, undefined, value)
     else if (name === 'left' || name === 'top') {

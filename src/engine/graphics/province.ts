@@ -79,9 +79,10 @@ export class ProvincePlane extends ImagePlane {
     this.storage = this.clone(width, height).storage
   }
 
-  clone(width = this.width, height = this.height): ProvincePlane {
+  clone(width = this.width, height = this.height, limit?: Pick<Rect, 'width' | 'height'>): ProvincePlane {
     const result = new ProvincePlane(width, height)
-    const rows = Math.min(height, this.height), columns = Math.min(width, this.width)
+    const rows = Math.min(height, this.height, limit?.height ?? height),
+      columns = Math.min(width, this.width, limit?.width ?? width)
     for (let y = 0; y < rows; y++)
       result.storage.data.set(this.storage.data.subarray(y * this.width, y * this.width + columns), y * width)
     return result

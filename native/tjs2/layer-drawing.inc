@@ -151,6 +151,10 @@ public:
                 break;
         }
         nativeBindingRequest(vm, operation, used, inputs, form == Form::Load ? result : nullptr);
+        // LayerIntf assigns the returned metadata dispatch directly. Unlike a
+        // generic host record this Dictionary has no bound ObjThis.
+        if(form == Form::Load && result && result->Type() == tvtObject && result->AsObjectNoAddRef())
+            result->ChangeClosureObjThis(nullptr);
         return TJS_S_OK;
     }
 };

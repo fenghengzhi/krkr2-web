@@ -2,6 +2,8 @@
 
 本项目的测试和可执行验证探测统一在 GitHub 托管 runner 上运行。本地只进行开发与代码检查，不运行 Node 测试、Playwright、专项探测或 `npm run check`，也不使用本机 self-hosted runner。
 
+第 406 批将 Windows 原版与 Web 共用的图层恢复观察扩到 17 组，增加章节预览文件与画面检查。待托管验证。[406 用例与托管结果](decisions/406-layer-image-recovery-and-chapter-previews.md)
+
 第 405 批重现 WMV 回到零时显示第二帧的时序，比较完整像素。增加 AVI 索引和 Video CD 扇区跨块检查，补收第 379、390 批报告。待托管验证。[405 用例与托管结果](decisions/405-displaced-wmv-opening-and-legacy-movie-reads.md)
 
 第 404 批加入影片回调上下文、双图层、章节菜单异常恢复和旧内核用例。保留原版构造异常差异，更新第 378、379、390 批的托管记录。待托管验证。[404 用例与托管结果](decisions/404-native-video-overlay-and-chapter-actions.md)

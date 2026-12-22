@@ -211,7 +211,8 @@ class Layer {
   function loadImages(args*) {
     var id=global.__host(args.count<1?"Layer.missingArguments":"Layer.identity",this);
     // The native default is fixed even when the game defines this.clNone.
-    return global.__host("Layer.image",id,string(args[0]),int(args[1]===void?${noColorKey}:args[1]));
+    var meta=global.__host("Layer.image",id,string(args[0]),int(args[1]===void?${noColorKey}:args[1]));
+    return meta===null?null:(meta incontextof null);
   }
   function loadProvinceImage(args*) {
     var id=global.__host(args.count<1?"Layer.missingArguments":"Layer.identity",this);
