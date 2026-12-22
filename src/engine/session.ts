@@ -1837,7 +1837,7 @@ export class EngineSession {
       if (
         !this.layers.has(id) ||
         !this.layers.get(id).callOnPaint ||
-        !this.inputControllers.forLayer(id).attached(id) ||
+        !this.inputControllers.get(this.layers.get(id).windowId)?.attached(id) ||
         this.layerObjects?.isClosing(id)
       ) {
         this.redrawRequests.delete(id)
@@ -5876,7 +5876,7 @@ export class EngineSession {
       case 'Window.detachInput': {
         this.clearVirtualCursors(number(0))
         const controller = this.inputControllers.get(number(0))
-        controller?.clear()
+        this.inputControllers.clearWindow(number(0))
         return this.inputs!.start(this.inputControllers.synchronize(), controller)
       }
       case 'Window.state':
@@ -6922,7 +6922,7 @@ export class EngineSession {
           this.paintedLayers.delete(id)
           this.deferredPaint.delete(id)
         }
-        if (this.layers.update(id, region) && this.inputControllers.forLayer(id).attached(id)) {
+        if (this.layers.update(id, region) && this.inputControllers.get(this.layers.get(id).windowId)?.attached(id)) {
           if (this.windowUpdates.delivering && this.preparingFrame && this.paintedLayers.has(id) && !this.deferredPaint.has(id))
             this.deferredPaint.set(id, { generation: ++this.redrawGeneration })
           this.redrawRequests.add(id)

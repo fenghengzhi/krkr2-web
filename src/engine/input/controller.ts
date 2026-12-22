@@ -95,7 +95,20 @@ export class InputController {
     private readonly window: () => WindowView,
     private readonly windowId?: () => number,
     private readonly drawDeviceEnabled: () => boolean = () => true,
+    private scopedManager = 0,
   ) {}
+  get managerId(): number {
+    return this.scopedManager
+  }
+  /** A Window may exist before its first Layer. Once attached, even
+   * callbacks unwinding after invalidation must stay with this manager. */
+  attachManager(managerId: number): void {
+    if (this.scopedManager) throw new Error('Input controller already has a manager')
+    this.scopedManager = managerId
+  }
+  forManager(managerId: number): InputController {
+    return new InputController(this.layers, this.window, this.windowId, this.drawDeviceEnabled, managerId)
+  }
   get sourceWindowId(): number {
     return this.windowId?.() ?? 0
   }
@@ -160,16 +173,8 @@ export class InputController {
   }
   root(): number {
     if (!this.drawDeviceEnabled()) return 0
-    let root = 0, firstManager = Infinity
-    for (const id of this.layers.ids()) {
-      const layer = this.layers.get(id)
-      if (layer.primary && layer.managerId < firstManager &&
-        (!this.windowId || layer.windowId === this.windowId())) {
-        root = id
-        firstManager = layer.managerId
-      }
-    }
-    return root
+    return this.scopedManager
+      ? this.layers.managerRoot(this.scopedManager) : this.layers.firstPrimary(this.windowId?.())
   }
   attached(id: number): boolean {
     return this.layers.has(id) && this.layers.contains(this.root(), id)
@@ -227,7 +232,7 @@ export class InputController {
     // Native _GetNext/PrevFocusable rejects an initial self-neighbor in a
     // one-node tree. Still deliver the search event below, with a null target.
     // A larger tree may legitimately wrap back to its only focusable layer.
-    for (let n = 1; order.length > 1 && n <= order.length; n++) {
+    for (let n = 1; start >= 0 && order.length > 1 && n <= order.length; n++) {
       const candidate = order[(start + n * direction + order.length * 2) % order.length]!
       if (this.focusable(candidate) && this.layers.get(candidate).joinFocusChain) {
         found = candidate

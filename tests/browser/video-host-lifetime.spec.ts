@@ -40,6 +40,12 @@ for (const name of [
   'cancel-failure',
   'hidden-first-frames',
   'converted-loop-controls',
+  'converted-prepare-resume',
+  'converted-prepare-pause',
+  'converted-prepare-stop',
+  'converted-prepare-close',
+  'converted-prepare-seek',
+  'ordinary-prepare-resume',
   'ordinary-loop-controls',
   'ordinary-loop-seek',
   'prepare-late-layer',
@@ -154,7 +160,8 @@ for (const name of [
     page.on('pageerror', (error) => errors.push(error.message))
     let warmOpening: Buffer | undefined
     if (name === 'retain-warm-opening' || name === 'displaced-warm-opening' || name === 'retain-zero-opening' ||
-        returning || name.endsWith('-paused-opening') || name.startsWith('opening-retry')) {
+        returning || name.endsWith('-paused-opening') || name.startsWith('opening-retry') ||
+        name.startsWith('converted-prepare-') || name === 'ordinary-prepare-resume') {
       const zero = name === 'retain-zero-opening'
       warmOpening = readFileSync(resolve('out/verification/video-tracks/', zero ? 'opening-pictures.mp4' : 'opening-clock.mp4'))
       const reference = JSON.parse(readFileSync(resolve('out/verification/video-tracks/opening-clock.json'), 'utf8'))
@@ -262,6 +269,11 @@ for (const name of [
     if (name === 'converted-loop-controls' || name === 'ordinary-loop-controls') {
       expect(result.createdUrls).toBe(1)
       expect(result.cueEvidence).toHaveLength(3)
+    }
+    if (name.startsWith('converted-prepare-') || name === 'ordinary-prepare-resume') {
+      const reloads = name.startsWith('converted-') && !name.endsWith('-seek') ? 1 : 0
+      expect(result.switchEvidence).toMatchObject([{ phase: name, reloads,
+        starts: name.endsWith('-resume') ? [0] : name.endsWith('-seek') ? [1.25] : [] }])
     }
     if (name === 'ordinary-loop-seek') expect(result.cueEvidence).toMatchObject([
       { op: 'seek', plays: 2, writes: [0, .2], status: 'play' },

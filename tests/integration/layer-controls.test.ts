@@ -4,7 +4,7 @@ import type { HostHandler } from '../../src/engine/script/runtime.ts'
 import { MemorySaveStore } from '../../src/engine/ports/saves.ts'
 import { headless, loadHeadlessRuntime } from '../helpers/headless.ts'
 import { chapterWindows, layerControlCases, layerControlSource } from '../helpers/layer-controls.ts'
-import { inputRoute, inputScenarios } from '../helpers/layer-input-route.ts'
+import { inputRoute, inputScenarios, stagedInputRoute } from '../helpers/layer-input-route.ts'
 
 const variant = process.env.KRKR_TEXT_VARIANT ?? 'asyncify'
 if (variant !== 'asyncify' && variant !== 'jspi') throw new Error('Unknown layer runtime')
@@ -112,6 +112,45 @@ for (const binary of [false, true]) for (const move of [false, true])
           assert(logs.includes('route-saved:MKR:0'), logs.join('|'))
           assert.equal(await session.evaluate('routeReturn'), '1')
           assert(session.exportSaves().some(file => file.path === 'savedata/path.ksd' && file.bytes.length > 0))
+        } finally {
+          await session.stop()
+          assert.equal(session.snapshot().handles, 0)
+          assert(Object.values(session.inspectOwnership()).every(value => value === 0))
+        }
+      }
+    })
+
+for (const binary of [false, true]) for (const move of [false, true])
+  test(`${variant}/${binary ? 'bytecode' : 'source'}: retain a staged modal menu through the cover click and restore ${move ? 'harbor' : 'forest'}`,
+    { timeout: 60000 }, async () => {
+      const files = { ...inputScenarios, 'menu.tjs': stagedInputRoute, 'startup.tjs': binary
+        ? 'Scripts.compileStorage("menu.tjs","savedata/menu.cjs",false,true,false);Scripts.execStorage("savedata/menu.cjs");'
+        : 'Scripts.execStorage("menu.tjs");' }
+      const saveStore = new MemorySaveStore()
+      for (const restore of [false, true]) {
+        const { session, logs } = await headless(files, { saveStore, createRuntime: create })
+        const trace = () => logs.filter(line => line.startsWith('stage-'))
+        try {
+          await session.start()
+          if (restore) {
+            assert.deepEqual(trace(), [`stage-returned:${move ? 'PORT' : 'GROVE'}:0`])
+            assert.equal(await session.evaluate('stageSaves'), '0')
+            continue
+          }
+          assert.deepEqual(trace(), ['stage-cover'])
+          const windowId = Number(await session.evaluate('stageWin.__windowId'))
+          await session.input({ type: 'down', x: 36, y: 38, button: 0, shift: 8, clicks: 0, windowId })
+          await session.input({ type: 'up', x: 36, y: 38, button: 0, shift: 0, clicks: 1, windowId })
+          await session.idle()
+          assert.deepEqual(trace(), ['stage-cover', 'stage-page:forest'])
+          for (const key of move ? [37, 13] : [13]) {
+            await session.input({ type: 'keyDown', key, shift: 0, windowId })
+            await session.input({ type: 'keyUp', key, shift: 0, windowId })
+            await session.idle()
+          }
+          assert.deepEqual(trace(), ['stage-cover', 'stage-page:forest', 'stage-saved:' + (move ? 'harbor' : 'forest')])
+          assert.equal(await session.evaluate('stageSaves'), '1')
+          assert(session.exportSaves().some(file => file.path === 'savedata/chapter.ksd' && file.bytes.length > 0))
         } finally {
           await session.stop()
           assert.equal(session.snapshot().handles, 0)

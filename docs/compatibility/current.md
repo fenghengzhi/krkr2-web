@@ -1,5 +1,7 @@
 # 当前实现范围
 
+第 387 批分别保留同一窗口各棵图层树的焦点和模态状态，调整带片头音频的转码图层影片在准备完成后的首次播放。待托管验证。[387 原版依据和适用范围](../decisions/387-staged-chapter-focus-and-converted-audio.md)
+
 第 386 批在图层影片按帧定位时核对目标画面，处理片头时钟晚于检查时间才回退的情况。待托管验证。[386 定位范围](../decisions/386-paused-layer-frame-boundaries.md)
 
 第 385 批处理暂停后跨过相邻画面起点的时钟偏移和页面暂停期间的意外归零，保留脚本主动回卷。待托管验证。[385 影片播放位置](../decisions/385-stopped-movie-and-page-clocks.md)

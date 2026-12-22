@@ -218,6 +218,100 @@ test('detaching an inactive Window primary uses its manager and keeps the active
   assert.equal(f.owners.has(`${f.b}:focus`), true)
 })
 
+test('an undisplayed primary in the same Window owns its focus, modal tree and next button', () => {
+  const f = fixture(), page = f.layers.create(0, 101), panel = f.layers.create(page)
+  const left = f.layers.create(panel), right = f.layers.create(panel)
+  for (const id of [left, right]) {
+    const button = f.layers.get(id)
+    button.visible = button.focusable = button.joinFocusChain = true
+  }
+  f.drain(f.host('Input.focus', [BigInt(f.a), 1n]))
+  f.drain(f.host('Input.mode', [BigInt(panel), 1n]))
+  const staged = f.controllers.forLayer(panel)
+  assert.notEqual(staged, f.ca)
+  assert.equal(staged.root(), page)
+  assert.equal(staged.focused, left)
+  assert.deepEqual(staged.modal, [panel])
+  assert.equal(staged.enabled(page), false)
+  assert.equal(f.ca.enabled(f.a), true)
+  assert.equal(f.ca.focused, f.a)
+  assert.deepEqual(f.ca.modal, [])
+  f.drain(f.host('Input.focus', [BigInt(right), 1n, 101n]))
+  assert.equal(f.ca.focused, f.a, 'Window focus cannot jump to an undisplayed manager')
+  assert.equal(staged.focused, left)
+  assert.deepEqual(f.controllers.values(), [f.ca, f.cb])
+  f.drain(f.host('Input.moveFocus', [1n, BigInt(page)]))
+  assert.equal(staged.focused, right)
+  assert.equal(f.ca.focused, f.a)
+  assert.deepEqual([...f.owners.keys()].sort(), [`${f.a}:focus`, `${page}:focus`, `${page}:modal:${panel}`].sort())
+  f.ca.keys.add(16)
+  f.ca.shift = 1
+  const oldEpoch = f.ca.ownershipEpoch
+  f.drain(f.service.detach(f.a, () => f.layers.destroy(f.a), true))
+  assert.equal(f.controllers.get(101), staged)
+  assert.equal(f.controllers.active, staged)
+  assert.equal(f.ca.root(), 0, 'old callbacks cannot see the new primary')
+  assert.equal(staged.focused, right)
+  assert.deepEqual(staged.modal, [panel])
+  assert(staged.keys.has(16))
+  assert.equal(staged.shift, 1)
+  assert(f.ca.ownershipEpoch > oldEpoch)
+  assert(!f.owners.has(`${f.a}:focus`))
+  f.drain(f.host('Input.moveFocus', [0n, BigInt(left)]))
+  assert.equal(staged.focused, left)
+  f.controllers.clearWindow(101)
+  f.drain(f.host('Input.synchronize', []))
+  assert.deepEqual(staged.modal, [])
+  assert.equal(staged.focused, 0)
+  assert.equal(f.owners.size, 0)
+})
+
+test('a suspended focus callback cannot retarget a newly exposed manager in the same Window', () => {
+  const f = fixture(), page = f.layers.create(0, 101)
+  f.layers.get(page).focusable = true
+  f.drain(f.host('Input.focus', [BigInt(page), 1n]))
+  const old = f.host('Input.focus', [BigInt(f.a), 1n])
+  assert.equal(f.next(old).method, 'onBeforeFocus')
+  f.drain(f.service.detach(f.a, () => f.layers.destroy(f.a), true))
+  assert.deepEqual(f.drain(old), [])
+  assert.equal(f.controllers.active.focused, page)
+  assert.deepEqual([...f.owners.keys()], [`${page}:focus`])
+  f.drain(f.service.detach(page, () => f.layers.destroy(page), true))
+  assert.equal(f.controllers.active.root(), 0)
+  assert.equal(f.owners.size, 0)
+  const replacement = f.layers.create(0, 101)
+  f.layers.get(replacement).focusable = true
+  f.drain(f.host('Input.focus', [BigInt(replacement), 1n]))
+  assert.equal(f.controllers.active.focused, replacement)
+  assert.deepEqual([...f.owners.keys()], [`${replacement}:focus`])
+})
+
+test('removing a staged tree releases only its owners, including across a primary exchange', () => {
+  const f = fixture(), other = f.layers.create(0, 101), replacement = f.layers.create(other)
+  const later = f.layers.create(0, 101)
+  f.layers.get(replacement).visible = true
+  f.layers.get(replacement).focusable = true
+  f.layers.get(later).focusable = true
+  f.drain(f.host('Input.focus', [BigInt(f.a), 1n]))
+  f.drain(f.host('Input.focus', [BigInt(later), 1n]))
+  const staged = f.controllers.forLayer(other)
+  f.layers.exchange(other, replacement, false)
+  assert.equal(staged.root(), replacement)
+  assert.equal(f.controllers.forLayer(replacement), staged)
+  f.drain(f.host('Input.focus', [BigInt(replacement), 1n]))
+  assert.equal(staged.focused, replacement)
+  f.drain(f.service.detach(later, () => f.layers.destroy(later), true))
+  assert(!f.owners.has(`${later}:focus`))
+  assert.equal(f.controllers.active, f.ca)
+  assert.equal(f.ca.focused, f.a)
+  f.controllers.remove(101)
+  f.drain(f.host('Input.synchronize', []))
+  assert.equal(f.owners.size, 0)
+  assert.equal(f.controllers.ownershipPending, false)
+  assert.equal(staged.focused, 0)
+  assert.deepEqual(f.controllers.values(), [f.cb])
+})
+
 test('focusNext uses its Layer manager even when another Window is active', () => {
   const f = fixture(),
     next = f.layers.create(f.a)

@@ -6,6 +6,8 @@ import { WindowState, type WindowView } from '../scene/window.ts'
  * pump Dictionary; neither live nor retired controllers own a VM reference. */
 export class InputControllers {
   private readonly registered = new Map<number, InputController>()
+  private readonly secondary = new Map<number, InputController>()
+  private managerRevision = -1
   private readonly retired = new Set<InputController>()
   private readonly fallback: InputController
   private legacy = false
@@ -39,10 +41,45 @@ export class InputControllers {
       drawDeviceEnabled,
     )
     this.registered.set(id, controller)
+    this.managerRevision = -1
     return controller
   }
 
+  private retire(controller: InputController): void {
+    controller.clear()
+    if (controller.ownershipPending) this.retired.add(controller)
+  }
+
+  /** Window input follows the first registered manager. A game can build
+   * another primary tree in that Window, focus its buttons and make a panel
+   * modal before the old tree goes away. Promote those same manager slots
+   * when it becomes visible. Only physical key state belongs to the Window. */
+  private syncManagers(): void {
+    if (this.legacy || this.managerRevision === this.layers.managerRevision) return
+    this.managerRevision = this.layers.managerRevision
+    for (const [windowId, active] of this.registered) {
+      const root = this.layers.firstPrimary(windowId)
+      const manager = root ? this.layers.get(root).managerId : 0
+      if (active.managerId === manager) continue
+      if (!active.managerId) active.attachManager(manager)
+      else {
+        const next = this.secondary.get(manager) ?? active.forManager(manager)
+        this.secondary.delete(manager)
+        next.keys = new Set(active.keys)
+        next.shift = active.shift
+        this.registered.set(windowId, next)
+        this.retire(active)
+      }
+    }
+    for (const [id, controller] of this.secondary) {
+      if (this.layers.managerRoot(id)) continue
+      this.secondary.delete(id)
+      this.retire(controller)
+    }
+  }
+
   get(id: number): InputController | undefined {
+    this.syncManagers()
     return (
       this.registered.get(id) ?? (this.legacy ? this.registered.values().next().value : undefined)
     )
@@ -53,29 +90,50 @@ export class InputControllers {
   }
 
   forLayer(id: number): InputController {
-    return this.layers.has(id)
-      ? (this.get(this.layers.get(id).windowId) ?? this.fallback)
-      : this.legacy
-        ? this.active
-        : this.fallback
+    if (!this.layers.has(id)) return this.legacy ? this.active : this.fallback
+    const { windowId, managerId } = this.layers.get(id)
+    const controller = this.get(windowId)
+    if (!controller) return this.fallback
+    if (this.legacy || controller.managerId === managerId) return controller
+    if (!this.layers.managerRoot(managerId)) return this.fallback
+    let other = this.secondary.get(managerId)
+    if (!other) {
+      other = controller.forManager(managerId)
+      this.secondary.set(managerId, other)
+    }
+    return other
   }
 
+  /** Only displayed managers receive physical input. */
   values(): InputController[] {
+    this.syncManagers()
     return [...this.registered.values()]
+  }
+
+  clearWindow(id: number): void {
+    this.get(id)?.clear()
+    for (const controller of this.secondary.values())
+      if (controller.sourceWindowId === id) controller.clear()
   }
 
   /** Immediately exclude the window from routing, but keep its queued releases
    * until the cooperative pump has delivered them to the ownership Dictionary. */
   remove(id: number): void {
+    this.syncManagers()
     const controller = this.registered.get(id)
     if (!controller) return
-    controller.clear()
+    this.retire(controller)
     this.registered.delete(id)
-    if (controller.ownershipPending) this.retired.add(controller)
+    for (const [manager, other] of this.secondary) {
+      if (other.sourceWindowId !== id) continue
+      this.secondary.delete(manager)
+      this.retire(other)
+    }
   }
 
   private all(): InputController[] {
-    return [...this.registered.values(), ...this.retired, this.fallback]
+    this.syncManagers()
+    return [...this.registered.values(), ...this.secondary.values(), ...this.retired, this.fallback]
   }
 
   takeOwnership(): InputOwnershipStep | undefined {
@@ -98,7 +156,7 @@ export class InputControllers {
   /** Native registration releases capture on every existing window, without
    * discarding independent focused/modal manager slots. */
   releaseCaptures(): void {
-    for (const controller of this.registered.values()) controller.release()
+    for (const controller of this.values()) controller.release()
   }
 
   resetTransient(): void {
@@ -112,6 +170,7 @@ export class InputControllers {
   dispose(): void {
     for (const controller of this.all()) controller.dispose()
     this.registered.clear()
+    this.secondary.clear()
     this.retired.clear()
   }
 }

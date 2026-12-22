@@ -79,3 +79,65 @@ if(Storages.isExistentStorage(routeFile)){
 }
 routeWin.visible=true;routeWin.update();
 `
+
+// The chapter menu is built behind a cover in the same Window. Its choices
+// and modal panel must survive the removal of the first primary Layer.
+export const stagedInputRoute = String.raw`
+System.exitOnWindowClose=false;
+var stageWin=new Window();stageWin.caption="Staged chapters";stageWin.innerSunken=false;stageWin.setInnerSize(160,80);
+var cover=new Layer(stageWin,null);stageWin.add(cover);cover.setSize(160,80);cover.face=dfAlpha;
+var stageMenu,stagePanel,westChoice,eastChoice,stageSaves=0;
+var stageReader=new KAGParser(),stageFile=System.dataPath+"chapter.ksd";
+stageReader.ignoreCR=true;stageReader.debugLevel=tkdlNone;
+function stageChoice(label,x,ink){
+ var button=new Layer(global.stageWin,global.stagePanel);
+ global.stageWin.add(button);button.name=label;button.setPos(x,0,80,80);
+ button.type=ltOpaque;button.holdAlpha=false;button.fillRect(0,0,80,80,ink);
+ button.focusable=button.joinFocusChain=button.visible=true;
+ return button;
+}
+function revealChapters(){
+ invalidate global.cover;
+ if(stageWin.primaryLayer!==stageMenu || stageWin.focusedLayer!==eastChoice ||
+    stageWin.currentModalLayer!==stagePanel || !eastChoice.focused || stageMenu.nodeEnabled)
+  throw new Exception("Chapter focus or modal panel was lost");
+ stageWin.update();
+ Debug.message("stage-page:"+stageWin.focusedLayer.name);
+}
+function saveChapter(k,s,p){
+ if(k!=13 || !p)return;
+ var reader=global.stageReader,target=global.stageWin.focusedLayer;
+ if(++global.stageSaves!=1 || (target!==global.eastChoice && target!==global.westChoice))
+  throw new Exception("Unexpected chapter selection");
+ reader.loadScenario("routes.ks");reader.goToLabel("*"+target.name);
+ var stamp=reader.getNextTag();
+ if(stamp.place!="TICKET" || reader.callStackDepth!=1)throw new Exception("Lost chapter caller");
+ var mark=reader.store();
+ (Dictionary.saveStruct incontextof mark)(global.stageFile,"b");
+ Debug.message("stage-saved:"+target.name);
+}
+if(Storages.isExistentStorage(stageFile)){
+ stageReader.restore(Dictionary.loadStruct(stageFile));
+ var stamp=stageReader.getNextTag();
+ if(stamp.place!="TICKET" || stageReader.callStackDepth!=1)throw new Exception("Lost chapter checkpoint");
+ var place=stageReader.getNextTag().place;
+ cover.fillRect(0,0,160,80,place=="GROVE"?0xff217650:0xff2464a2);
+ Debug.message("stage-returned:"+place+":"+stageReader.callStackDepth);
+}else{
+ cover.fillRect(0,0,160,80,0xff132033);cover.focusable=true;cover.focus();
+ cover.onClick=function(x,y){global.revealChapters();};
+ stageMenu=new Layer(stageWin,null);stageWin.add(stageMenu);stageMenu.setSize(160,80);
+ stagePanel=new Layer(stageWin,stageMenu);stageWin.add(stagePanel);stagePanel.setSize(160,80);
+ stagePanel.onKeyDown=saveChapter;
+ westChoice=stageChoice("harbor",0,0xff2464a2);eastChoice=stageChoice("forest",80,0xff217650);
+ stagePanel.setMode();
+ if(!westChoice.focused || westChoice.nextFocusable!==eastChoice || eastChoice.prevFocusable!==westChoice)
+  throw new Exception("Chapter choices escaped their manager");
+ stageMenu.focusNext();
+ if(!eastChoice.focused || westChoice.focused || stageMenu.nodeEnabled || !cover.nodeEnabled ||
+    !cover.focused || stageWin.primaryLayer!==cover || stageWin.focusedLayer!==cover || stageWin.currentModalLayer!==null)
+  throw new Exception("Preparing chapters moved the cover focus");
+ Debug.message("stage-cover");
+}
+stageWin.visible=true;stageWin.update();
+`

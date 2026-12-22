@@ -18,6 +18,7 @@ export const layerFocusCases = [
   { id: 'focus-neighbor-single', expected: '1|1|1|1|1|next:none,prev:none,next:none,prev:none|1|1|1|next:none' },
   { id: 'focus-neighbor-child', expected: '1|1|1|1|1|next:root,prev:root,next:root,prev:root' },
   { id: 'focus-neighbor-mode', expected: '1|1|next:none|1|1|next:root' },
+  { id: 'focus-staged-manager', expected: '1|1|1|1|1|1|1|1|1|1|1|1' },
 ] as const
 
 export const layerFocusSource = String.raw`
@@ -114,8 +115,28 @@ class FocusReturnLayer extends FocusResultLayer {
   super.onSearchNextFocusable(redirect===null?layer:redirect);
  }
 }
+// Layer operations use the receiver's manager. Window queries follow
+// DrawDevice's first manager, including after the cover is unregistered.
+function focusStagedRun(owned){
+ var w=new Window();owned.add(w);
+ var cover=new Layer(w,null);w.add(cover);cover.focusable=true;cover.focus();
+ var menu=new Layer(w,null),panel=new Layer(w,menu);w.add(menu);w.add(panel);
+ var first=new FocusResultLayer(w,panel,"first"),last=new FocusResultLayer(w,panel,"last");
+ w.add(first);w.add(last);first.joinFocusChain=last.joinFocusChain=true;
+ var result=[];
+ panel.setMode();
+ result.add(int(first.focused));result.add(int(first.nextFocusable===last));
+ result.add(int(last.prevFocusable===first));result.add(int(menu.focusNext()===last));
+ result.add(int(last.focused && !first.focused));result.add(int(!menu.nodeEnabled && panel.nodeEnabled));
+ result.add(int(cover.focused && cover.nodeEnabled));result.add(int(w.primaryLayer===cover && w.focusedLayer===cover));
+ invalidate cover;
+ result.add(int(w.primaryLayer===menu));result.add(int(w.focusedLayer===last && last.focused));
+ result.add(int(!menu.nodeEnabled && panel.nodeEnabled));result.add(int(panel.focusPrev()===first && w.focusedLayer===first));
+ return result.join("|");
+}
 function layerFocusRun(id,owned){
  global.focusResultLog.clear();global.focusResultDirections.clear();global.focusResultRedirect=void;
+ if(id=="focus-staged-manager")return focusStagedRun(owned);
  if(id.substr(0,15)=="focus-neighbor-")return focusNeighborRun(id,owned);
  var w=new Window();owned.add(w);var root=new Layer(w,null);w.add(root);root.setSize(8,8);root.visible=true;
  var a=new FocusResultLayer(w,root,"A"),b=new FocusResultLayer(w,root,"B"),c=new FocusResultLayer(w,root,"C");

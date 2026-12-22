@@ -24,6 +24,12 @@ export type WebVideoLifetimeCase =
   | 'cancel-failure'
   | 'hidden-first-frames'
   | 'converted-loop-controls'
+  | 'converted-prepare-resume'
+  | 'converted-prepare-pause'
+  | 'converted-prepare-stop'
+  | 'converted-prepare-close'
+  | 'converted-prepare-seek'
+  | 'ordinary-prepare-resume'
   | 'ordinary-loop-controls'
   | 'ordinary-loop-seek'
   | 'prepare-late-layer'
@@ -1060,6 +1066,83 @@ export async function exerciseWebVideoLifetime(name: WebVideoLifetimeCase, bytes
           switchEvidence.push({ reason, elapsed, secondWait })
         }
       }
+    } else if (name.startsWith('converted-prepare-') || name === 'ordinary-prepare-resume') {
+      const timeline = await readVideoTimeline(bytes)
+      if (!timeline?.audioStreams || timeline.times.length !== 3 ||
+          timeline.times.some((time, i) => Math.abs(time - (43 + 1000 * i)) > .001))
+        throw new Error('Expected AAC with the real 43 ms video edit')
+      const converted = name.startsWith('converted-'), seek = name === 'converted-prepare-seek'
+      const op = name.endsWith('-pause') ? 'pause' : name.endsWith('-stop') ? 'stop' : name.endsWith('-close') ? 'close' : undefined
+      const settings = { ...defaultVideoSettings(), mode: 1 as const, playRate: 1.25 }
+      await send({ op: 'open', id: 7, epoch: 1, name: 'opening.mp4', bytes, timeline, converted, settings })
+      const video = node.querySelector('video')!, original = video.src, load = video.load.bind(video),
+        play = video.play.bind(video), ready = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, 'readyState')!.get!
+      video.muted = true
+      let blocked = false, reloads = 0
+      const starts: number[] = []
+      video.load = () => {
+        if (video.hasAttribute('src')) {
+          check(converted && !seek && video.paused && video.src === original && video.currentTime === 0,
+            'Unexpected restart outside the prepared lead-in')
+          blocked = true
+          reloads++
+        }
+        load()
+      }
+      video.play = () => { starts.push(video.currentTime); return play() }
+      Object.defineProperty(video, 'readyState', { configurable: true, get: () => blocked ? 0 : ready.call(video) })
+      await send({ op: 'pause', id: 7, epoch: 2 })
+      await send({ op: 'rewind', id: 7, epoch: 3, silent: true })
+      await send({ op: 'prepare', id: 7, epoch: 3, token: 51 })
+      const before = deliveredFrames
+      await send({ op: 'play', id: 7, epoch: 4 })
+      await until(() => deliveredFrames > before && video.currentTime > .1)
+      await send({ op: 'pause', id: 7, epoch: 5 })
+      const rewind = await send({ op: 'rewind', id: 7, epoch: 6, silent: true })
+      await send({ op: 'prepare', id: 7, epoch: 6, token: 0 })
+      check(rewind.snapshot?.status === 'pause' && rewind.snapshot.position === 0 && !rewind.events.length &&
+        video.paused && !video.seeking && !reloads && !frames.size, 'Prepare replaced the paused decoder too early')
+      // Select the interior of the second picture, away from a PTS edge.
+      if (seek) {
+        const moved = await send({ op: 'seek', id: 7, epoch: 7, position: 1250 })
+        check(moved.snapshot?.position === 1250 && video.paused, 'An explicit seek lost its paused target')
+      }
+      const expected = seek ? 1.25 : 0
+      starts.length = 0
+      const playing = send({ op: 'play', id: 7, epoch: 8 })
+      if (converted && !seek) {
+        await Promise.race([until(() => blocked), playing])
+        check(blocked && reloads === 1 && !starts.length && !frames.size && video.paused,
+          'Play overtook the opening reload')
+        host.setPagePaused(true)
+        const inspection = send({ op: 'inspect', id: 7, epoch: 8 })
+        if (op === 'close') {
+          const cancelled = Promise.all([rejected(playing), rejected(inspection)])
+          await send({ op, id: 7, epoch: 9 })
+          const failures = await cancelled
+          check(failures.every(text => text.includes('cancel')) && !video.isConnected && !audio.size && !urls.size,
+            'Close retained a prepared restart ' + JSON.stringify(failures))
+        } else {
+          const control = op ? send({ op, id: 7, epoch: 8 }) : undefined
+          await send({ op: 'pauseAll', paused: true })
+          host.setPagePaused(false)
+          check(!starts.length && !frames.size && video.paused, 'Visibility change started an incomplete decoder')
+          blocked = false
+          const [started, seen, stopped] = await Promise.all([playing, inspection, control])
+          check(!started.events.length && !seen.events.length && seen.snapshot?.position === 0 &&
+            (!op || stopped?.snapshot?.status === op) && !starts.length && video.paused && !frames.size,
+          'A suspended decoder started playback or lost the prepared clock')
+          await send({ op: 'pauseAll', paused: false })
+        }
+      } else await playing
+      if (op) check(!starts.length && video.paused && !frames.size, 'Revoked playback restarted')
+      else {
+        await until(() => !video.paused && video.currentTime > expected + .03)
+        check(starts.length === 1 && Math.abs(starts[0]! - expected) < 1e-6 && video.src === original &&
+          video.playbackRate === settings.playRate && !video.preservesPitch && audio.size === 1 && urls.size === 1,
+        'Prepared playback lost its clock, rate or original resources ' + JSON.stringify({ starts, reloads }))
+      }
+      switchEvidence.push({ phase: name, reloads, starts, expected })
     } else if (name === 'converted-loop-controls' || name.startsWith('ordinary-loop-')) {
       // The video port's converted payload is ordinary MP4. Hold only the
       // readiness observation during each reload, after a real natural EOF.

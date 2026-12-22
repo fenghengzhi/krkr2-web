@@ -95,6 +95,17 @@ export class LayerTree {
     return this.layers.has(id)
   }
   private layers = new Map<number, LayerState>()
+  // Insertion order is the draw device's manager registration order.
+  // Exchanging the primary Layer replaces the value without moving its key.
+  private readonly primaries = new Map<number, LayerState>()
+  private managerVersion = 0
+  get managerRevision(): number { return this.managerVersion }
+  managerRoot(managerId: number): number { return this.primaries.get(managerId)?.id ?? 0 }
+  firstPrimary(windowId?: number): number {
+    for (const layer of this.primaries.values())
+      if (windowId === undefined || layer.windowId === windowId) return layer.id
+    return 0
+  }
   private nextId = 1
   ids(): number[] {
     return [...this.layers.keys()]
@@ -176,6 +187,8 @@ export class LayerTree {
     if (branch && branch !== descendant) join(branch, descendant)
     a.primary = beforeB.primary
     b.primary = beforeA.primary
+    if (a.primary) this.primaries.set(a.managerId, a)
+    if (b.primary) this.primaries.set(b.managerId, b)
     if (a.parent === b.parent && a.parent && !mode(a.parent) &&
         !beforeA.absoluteMode && !beforeB.absoluteMode) {
       // Same relative parent: exchange the two original positions.
@@ -269,6 +282,10 @@ export class LayerTree {
       }
     this.layers.set(id, layer)
     if (parent) this.addChild(this.get(parent), layer)
+    else {
+      this.primaries.set(id, layer)
+      this.managerVersion++
+    }
     return id
   }
   private addChild(parent: LayerState, layer: LayerState): void {
@@ -1174,9 +1191,7 @@ export class LayerTree {
       }
       // A detached layer retains its manager. As in GetMostFrontChildAt,
       // its local coordinates still address that manager's current primary.
-      const primary = layer.primary ? layer : [...this.layers.values()].find(
-        (candidate) => candidate.primary && candidate.managerId === layer.managerId,
-      )
+      const primary = this.primaries.get(layer.managerId)
       if (primary) yield* visit(primary.id, x, y)
       return
     }
@@ -1203,6 +1218,10 @@ export class LayerTree {
     const layer = this.get(id)
     this.detachFromParent(layer)
     for (const child of layer.children) this.get(child).parent = 0
+    if (layer.primary) {
+      this.primaries.delete(layer.managerId)
+      this.managerVersion++
+    }
     layer.primary = false
     layer.children = []
     layer.childrenRevision++
@@ -1222,6 +1241,8 @@ export class LayerTree {
   }
   clear(): void {
     this.layers.clear()
+    this.primaries.clear()
+    this.managerVersion++
     this.initialImage = undefined
   }
 }

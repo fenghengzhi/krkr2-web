@@ -11,7 +11,8 @@ import { legacyFrameCode, legacyVideoCases, windowsMediaCases, windows9Cases, vc
 
 interface ConvertedOpen {
   name: string; bytes: number; mime: string; signature?: string; sha256?: string; error?: string
-  timeline: { frames: number; frameDuration: number; duration: number; audioStreams: number; videoStreams: number }
+  converted: boolean
+  timeline: { frames: number; first: number; frameDuration: number; duration: number; audioStreams: number; videoStreams: number }
 }
 interface PreparedLayer {
   count: number; token: number; delivery: number; position: number; pixels: number[]
@@ -73,7 +74,8 @@ for (const group of [
               !(blob instanceof Blob) || !/^legacy-/.test(command.name)) return
           if (opens.length >= 16) return
           const timeline = command.timeline, row: ConvertedOpen = { name: command.name, bytes: blob.size, mime: blob.type,
-            timeline: { frames: timeline?.times?.length, frameDuration: timeline?.frameDuration,
+            converted: command.converted === true,
+            timeline: { frames: timeline?.times?.length, first: timeline?.times?.[0], frameDuration: timeline?.frameDuration,
               duration: timeline?.duration, audioStreams: timeline?.audioStreams, videoStreams: timeline?.videoStreams } }
           opens.push(row)
           pending.push((async () => {
@@ -219,6 +221,7 @@ for (const group of [
         const opens = await page.evaluate(() => (window as unknown as ObservedWindow).legacyConvertedOpens())
         expect(opens).toHaveLength(index + 1)
         const opened = opens[index]!
+        expect(opened.converted).toBe(true)
         expect(opened.error).toBeUndefined(); expect(opened.signature).toBe('ftyp'); expect(opened.mime).toBe('video/mp4')
         expect(opened.sha256).not.toBe(createHash('sha256').update(inputs[index]!.buffer).digest('hex'))
         expect(opened.timeline.frames).toBe(100); expect(opened.timeline.frameDuration).toBe(40)
@@ -259,11 +262,16 @@ for (const group of [
         // failed and only the DOM clock was reset during cleanup.
         expect(await page.locator('#logs').innerText()).not.toContain('Video opening seek presentation timed out')
         await info.attach(item.file + '-prepared', { body: await canvas.screenshot({ timeout: 5000 }), contentType: 'image/png' })
-        await click(5); await activate()
-        const played = await canvas.evaluate(async (node, checkLoop) => {
+        await click(5)
+        // Activation may wait for the media controls to disappear. Start
+        // collecting in parallel so that wait cannot hide the first lead-in.
+        const [played] = await Promise.all([canvas.evaluate(async (node, checkLoop) => {
           const stage = node as HTMLCanvasElement, video = document.querySelector<HTMLVideoElement>('video[data-video-id]')!,
             sample = new OffscreenCanvas(stage.width, stage.height), context = sample.getContext('2d', { willReadFrequently: true })!,
-            records: { time: number; paused: boolean; color: number[]; audio: VideoAudioObservation }[] = [], end = performance.now() + 6000
+            records: { time: number; paused: boolean; color: number[]; audio: VideoAudioObservation }[] = [], startBy = performance.now() + 15000
+          while (video.paused && performance.now() < startBy)
+            await new Promise(resolve => setTimeout(resolve, 10))
+          const end = performance.now() + 6000
           let reachedEnd = false, looped = false
           // Retain the original six-second capture. Also observe the second
           // opening even when reloading the decoder takes an extra moment.
@@ -277,7 +285,7 @@ for (const group of [
             await new Promise((resolve) => setTimeout(resolve, 50))
           }
           return records
-        }, item.audio)
+        }, item.audio), activate()])
         readings.push({ file: item.file, played })
         const intervals = item.audioOffset ? [[1.05, 1.35, 0, 440], [2.15, 2.55, 1, 660], [3.35, 3.65, 2, 880]] as const
           : [[.75, 1.3, 0, 440], [1.9, 2.45, 1, 660], [3.1, 3.65, 2, 880]] as const
@@ -297,20 +305,30 @@ for (const group of [
         if (item.audio) {
           // Delayed PS/ASF audio must still be silent after the unshifted
           // source would be audible: the real +0.3s offset cannot be discarded.
-          const low = item.audioOffset ? .55 : .18, high = item.audioOffset ? .7 : .35,
-            silent = played.filter((sample) => sample.time >= low && sample.time <= high && !sample.paused)
-          expect(silent.length).toBeGreaterThanOrEqual(2)
-          for (const sample of silent) expect(sample.audio.graphs[0]!.peak).toBeLessThan(.005)
+          const low = item.audioOffset ? .55 : .18, high = item.audioOffset ? .7 : .35
           const lastScene = played.findIndex(sample => sample.time >= 3.3)
           const replay = played.findIndex((sample, i) => i > lastScene && sample.time < 1)
           expect(lastScene).toBeGreaterThanOrEqual(0)
           expect(replay).toBeGreaterThan(lastScene)
-          const head = played.slice(replay).filter(sample => !sample.paused)
           const [start, end] = intervals[0]
-          // The assertions above check every pass. Require enough samples
-          // from the replay independently, including the silent lead-in.
-          expect(head.filter(sample => sample.time >= low && sample.time <= high).length).toBeGreaterThanOrEqual(2)
-          expect(head.filter(sample => sample.time >= start && sample.time <= end).length).toBeGreaterThanOrEqual(2)
+          const openings = [played.slice(0, replay), played.slice(replay)].map((pass, index) => {
+            const head = pass.filter(sample => !sample.paused)
+            const silent = head.filter(sample => sample.time >= low && sample.time <= high)
+            const firstTone = head.find(sample => (sample.audio.graphs[0]?.peak ?? 0) > .04)
+            return { pass: index ? 'loop' : 'after prepare', silent,
+              toneSamples: head.filter(sample => sample.time >= start && sample.time <= end).length,
+              firstTone: firstTone && { time: firstTone.time, graph: firstTone.audio.graphs[0] } }
+          })
+          traces.push({ file: item.file, replay, openings })
+          for (const { pass, silent, toneSamples } of openings) {
+            const label = item.file + ' ' + pass
+            expect(silent.length, label + ' silent lead-in').toBeGreaterThanOrEqual(2)
+            for (const sample of silent) {
+              expect(sample.audio.graphs, label).toHaveLength(1)
+              expect(sample.audio.graphs[0]!.peak, label + ' at ' + sample.time).toBeLessThan(.005)
+            }
+            expect(toneSamples, label + ' first tone').toBeGreaterThanOrEqual(2)
+          }
           const loops = (await read('legacyLoops()')).split('|')
           expect(loops).toHaveLength(1)
           expect(loops[0]).toMatch(/^period:0:play:/)

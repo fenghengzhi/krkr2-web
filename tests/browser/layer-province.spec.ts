@@ -5,7 +5,7 @@ import { layerPixelCases, layerPixelSource } from '../helpers/layer-pixels.ts'
 import { layerControlCases, layerControlSource } from '../helpers/layer-controls.ts'
 import { choiceMenuSource, layerHitCases, layerHitSource } from '../helpers/layer-hit.ts'
 import { readScreenshotPng } from '../helpers/screenshot-png.ts'
-import { inputRoute, inputScenarios } from '../helpers/layer-input-route.ts'
+import { inputRoute, inputScenarios, stagedInputRoute } from '../helpers/layer-input-route.ts'
 import { launchWindowAttention } from '../helpers/web-window-attention.ts'
 import { canvasPixels } from '../helpers/canvas-pixels.ts'
 
@@ -89,6 +89,43 @@ for (const backend of ['asyncify', 'jspi']) {
           return null
         }).toBeNull()
         await info.attach('route-after-return', { body: await canvas.screenshot(), contentType: 'image/png' })
+        await expect(page.locator('#logs .error')).toHaveCount(0)
+      } finally { await game.stop() }
+    })
+
+    test(`${mode}: a staged chapter menu keeps the selected button when the cover is dismissed`, async ({ page }, info) => {
+      test.setTimeout(60000)
+      const game = await launchWindowAttention(page, backend, binary, stagedInputRoute,
+        Object.entries(inputScenarios).map(([name, body]) => ({ name, mimeType: 'text/plain', buffer: Buffer.from(body) })))
+      const canvas = game.surface('Staged chapters').locator('canvas[data-window-id]')
+      const harbor = [36, 100, 162, 255], forest = [33, 118, 80, 255]
+      const checkScene = (left: number[], right = left) => expect.poll(async () => {
+        const { width, height, rgba } = await canvasPixels(canvas)
+        if (width !== 160 || height !== 80) return [width, height]
+        for (let i = 0; i < rgba.length; i++) {
+          const color = i % (width * 4) < 80 * 4 ? left : right
+          if (rgba[i] !== color[i % 4]) return [i, rgba[i]]
+        }
+        return null
+      }).toBeNull()
+      try {
+        await expect(page.getByText('stage-cover', { exact: true })).toBeVisible()
+        await checkScene([19, 32, 51, 255])
+        const point = await pointerPixel(canvas, 36, 38)
+        await page.mouse.click(point.x, point.y)
+        await expect(page.getByText('stage-page:forest', { exact: true })).toBeVisible()
+        await checkScene(harbor, forest)
+        await info.attach('staged-choices', { body: await canvas.screenshot(), contentType: 'image/png' })
+        if (binary) await page.keyboard.press('ArrowLeft')
+        await page.keyboard.press('Enter')
+        await expect(page.getByText('stage-saved:' + (binary ? 'harbor' : 'forest'), { exact: true })).toBeVisible()
+        await expect(page.locator('#save-status')).toContainText(`${binary ? 2 : 1} 个存档文件，已保存`)
+        await expect(page.locator('#logs .error')).toHaveCount(0)
+      } finally { await game.stop() }
+      await game.reopen()
+      try {
+        await expect(page.getByText(`stage-returned:${binary ? 'PORT' : 'GROVE'}:0`, { exact: true })).toBeVisible()
+        await checkScene(binary ? harbor : forest)
         await expect(page.locator('#logs .error')).toHaveCount(0)
       } finally { await game.stop() }
     })
