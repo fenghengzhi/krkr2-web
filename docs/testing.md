@@ -2,6 +2,8 @@
 
 本项目的测试和可执行验证探测统一在 GitHub 托管 runner 上运行。本地只进行开发与代码检查，不运行 Node 测试、Playwright、专项探测或 `npm run check`，也不使用本机 self-hosted runner。
 
+第 399 批增加游戏库模块启动失败、写入后丢失回执、会话中断后读档和快速连续导航检查。待托管验证。[399 用例与托管结果](decisions/399-session-loss-and-library-reconnection.md)
+
 第 398 批增加九项原版图层对照和六项图层测试，KAG 恢复存档后检查回调中的命中顺序、画面和真实点击。待托管验证。[398 用例与托管结果](decisions/398-layer-callback-order-and-thumbnails.md)
 
 第 397 批增加首帧定位重试、取消和暂停时钟回退用例，分开记录双语过场的启动阶段。托管 WAVE 参考作业在下载失败后重试一次。待托管验证。[397 用例与托管结果](decisions/397-opening-seeks-and-audio-reference.md)

@@ -117,6 +117,82 @@ test.describe('actual RPC client watchdog settlement and cleanup', () => {
     else test(title, run)
   }
 
+  test('session: construction and lost Stop replies release ports without changing the cause', async ({ page }, info) => {
+    const errors: string[] = []
+    page.on('pageerror', error => errors.push(error.message))
+    await observeClientStopBoundary(page)
+    await openClientStopEmbedding(page, bundle)
+    const result = await page.evaluate(async entry => {
+      const { SessionClient } = await import(entry) as typeof import('../../src/player/session-client.ts')
+      const boundary = window.clientStopBoundary, files = [{ path: 'startup.tjs', blob: new Blob(['var version=7;']) }]
+      const reason = (result: Promise<unknown>) => result.then(() => 'unexpected success', (error: Error) => error.message)
+      boundary.failConnect('session')
+      const missing = new SessionClient(() => {})
+      const construction = await reason(missing.prepare(files))
+      await missing.stop()
+      const first = boundary.read(), reports: string[] = []
+      const session = new SessionClient(() => {}, error => reports.push(error.message))
+      const gameId = await session.prepare(files)
+      boundary.arm('stop')
+      const stopping = reason(session.stop())
+      // Use the first real reply before the client's two-second watchdog.
+      const deadline = performance.now() + 2000
+      while (!boundary.read().workers[0]?.held.length) {
+        if (performance.now() >= deadline) throw new Error('Missing Stop reply')
+        await new Promise(resolve => setTimeout(resolve, 10))
+      }
+      const handled = boundary.disconnect(0, 'error'), failure = await stopping
+      await session.stop()
+      const fresh = new SessionClient(() => {})
+      const recovered = await fresh.prepare(files)
+      await fresh.stop()
+      return { construction, first, gameId, handled, failure, reports, recovered, after: boundary.read(),
+        disposed: [missing, session, fresh].map(client => client.isDisposed) }
+    }, bundle.entry)
+    await info.attach('session-transport-loss', { contentType: 'application/json', body: JSON.stringify(result) })
+    expect(result.construction).toBe('Fixture session Worker construction unavailable')
+    expect(result.first.workers).toHaveLength(0)
+    expect(result.first.channels[0]!.closed).toEqual([1, 1])
+    expect(result.failure).toBe('Fixture Worker disconnected')
+    expect(result.reports).toEqual([result.failure])
+    expect(result.handled).toBe(true)
+    expect(result.disposed).toEqual([true, true, true])
+    expect(result.after.workers.map(worker => worker.terminated)).toEqual([1, 1])
+    expect(result.after.workers[0]!.held.map(reply => reply.operation)).toEqual(['stop'])
+    for (const channel of result.after.channels) expect(channel.closed).toEqual([1, 1])
+    expect(result.recovered).toBe(result.gameId)
+    expect(errors).toEqual([])
+  })
+
+  for (const kind of ['error', 'messageerror'] as const)
+    storageTest(`library: a lost import reply and list recover exactly one game after ${kind}`, async ({ page }, info) => {
+      const errors: string[] = []
+      page.on('pageerror', error => errors.push(error.message))
+      await observeClientStopBoundary(page)
+      await openClientStopEmbedding(page, bundle)
+      const outcome = await page.evaluate(async ({ entry, kind }) => {
+        const module = await import(entry) as typeof import('../helpers/library-client-boundary.ts')
+        return module.exerciseLibraryDisconnect(kind)
+      }, { entry: bundle.entry, kind })
+      await info.attach('library-transport-loss', { contentType: 'application/json', body: JSON.stringify(outcome) })
+      const reason = kind === 'error' ? 'Fixture Worker disconnected' : 'Failed to deserialize a message from the RPC worker.'
+      expect(outcome.failures).toEqual([reason])
+      expect(outcome.errors).toEqual([reason, reason])
+      expect(outcome.handled).toBe(kind === 'error')
+      expect(outcome.staleHandled).toBe(false)
+      expect(outcome.lost.workers).toHaveLength(1)
+      expect(outcome.lost.workers[0]!.held.map(reply => reply.operation)).toEqual(['importGame', 'list'])
+      expect(outcome.lost.workers[0]!.terminated).toBe(1)
+      expect(outcome.lost.channels[0]!.closed).toEqual([1, 1])
+      expect(outcome.recovered.games.map(game => game.gameId)).toEqual([outcome.expectedGameId])
+      expect(outcome.again.games).toEqual(outcome.recovered.games)
+      expect(outcome.after.workers).toHaveLength(2)
+      expect(outcome.after.workers[1]!.sent.map(call => call.operation)).toEqual(['connect', 'list', 'list', 'remove'])
+      expect(outcome.after.workers[1]!.terminated).toBe(1)
+      expect(outcome.after.channels.at(-1)!.closed).toEqual([1, 1])
+      expect(errors).toEqual([])
+    })
+
   storageTest('library: a completed real import wins over a delayed cancel reply without terminating its client', async ({ page }, info) => {
     await observeClientStopBoundary(page); await openClientStopEmbedding(page, bundle)
     const result = await page.evaluate(async (entry) => {

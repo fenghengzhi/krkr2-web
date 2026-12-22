@@ -1,6 +1,7 @@
 import { createRpcClient, type RpcClient } from 'vite-plugin-worker-rpc/runtime'
 import { transfer } from 'vite-plugin-worker-rpc/client'
 import type { LibraryApi, LibraryImportRequest, LibraryProgress } from '../protocol/library.ts'
+import { observeWorkerFailure } from './worker-failure.ts'
 
 interface ImportOperation { id: string; cancelled: boolean; terminated?: boolean }
 export class LibraryClient {
@@ -8,15 +9,22 @@ export class LibraryClient {
   private channel?: MessageChannel
   private connected?: Promise<Awaited<ReturnType<LibraryApi['connect']>>>
   private importing?: ImportOperation
-  constructor(private readonly progress: (value: LibraryProgress) => void) {}
+  private unwatch?: () => void
+  constructor(
+    private readonly progress: (value: LibraryProgress) => void,
+    private readonly disconnected?: (error: Error) => void,
+  ) {}
   private connect() {
     if (!this.rpc) {
       const rpc = (this.rpc = createRpcClient(
-        () =>
-          new Worker(new URL('../workers/library.worker.ts', import.meta.url), {
+        () => {
+          const worker = new Worker(new URL('../workers/library.worker.ts', import.meta.url), {
             type: 'module',
             name: 'krkr2-library',
-          }),
+          })
+          this.unwatch = observeWorkerFailure(worker, () => this.release(false), this.disconnected)
+          return worker
+        },
         { pool: 1 },
       ))
       const failed = (error: unknown): never => {
@@ -94,7 +102,12 @@ export class LibraryClient {
     }
   }
   close(): void {
-    const rpc = this.rpc, channel = this.channel, errors: unknown[] = []
+    this.release(true)
+  }
+  private release(disposeRpc: boolean): void {
+    const rpc = disposeRpc ? this.rpc : undefined, channel = this.channel, errors: unknown[] = []
+    this.unwatch?.()
+    this.unwatch = undefined
     this.rpc = undefined
     this.channel = undefined
     this.connected = undefined

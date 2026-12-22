@@ -39,7 +39,7 @@ export async function buildClientStopEmbedding() {
             return [
               `export { SessionClient } from ${JSON.stringify(resolve('src/player/session-client.ts'))};`,
               `export { LibraryClient } from ${JSON.stringify(resolve('src/player/library-client.ts'))};`,
-              `export { exerciseLibraryCancellation, exerciseLibraryConnectRetry, exerciseLibraryRetiredConnection } from ${JSON.stringify(resolve('tests/helpers/library-client-boundary.ts'))};`,
+              `export * from ${JSON.stringify(resolve('tests/helpers/library-client-boundary.ts'))};`,
             ].join('\n')
           },
         },
@@ -108,21 +108,22 @@ interface StopBoundaryObservation {
   }[]
   channels: { closed: [number, number] }[]
 }
-type BoundaryOperation = 'stop' | 'cancel' | 'refreshWindowGeometry' | 'importGame' | 'connect'
+type BoundaryOperation = 'stop' | 'cancel' | 'refreshWindowGeometry' | 'importGame' | 'connect' | 'list'
 declare global {
   interface Window {
     clientStopBoundary: {
       arm(...operations: BoundaryOperation[]): void
       release(operation: BoundaryOperation): void
-      failConnect(phase: 'construction' | 'post'): void
+      failConnect(phase: 'construction' | 'post' | 'session'): void
+      disconnect(index: number, kind: 'error' | 'messageerror'): boolean
       read(): StopBoundaryObservation
     }
   }
 }
 
-/** Explicit fault: withhold named real replies after the actual Worker produced them.
- * All requests, other responses, Worker construction/termination and port closes
- * call the native implementation exactly once. No runtime or save result is faked. */
+/** Inject requested construction or delivery faults on the page side.
+ * Held replies come from actual Workers. Termination and port closure use
+ * the original methods and no runtime or save result is manufactured. */
 export async function observeClientStopBoundary(page: Page) {
   await page.addInitScript(() => {
     const NativeWorker = Worker,
@@ -131,12 +132,13 @@ export async function observeClientStopBoundary(page: Page) {
       NativeChannel = MessageChannel,
       nativeClose = MessagePort.prototype.close,
       workers: StopBoundaryObservation['workers'] = [],
+      handles: Worker[] = [],
       records = new WeakMap<Worker, StopBoundaryObservation['workers'][number]>(),
       channels: StopBoundaryObservation['channels'] = [],
       ports = new WeakMap<MessagePort, { channel: number; index: 0 | 1 }>()
     const armed = new Set<string>(), held = new Map<string,
       { worker: Worker; id: string; operation: string; event?: MessageEvent }>()
-    let failConnect: 'construction' | 'post' | undefined
+    let failConnect: 'construction' | 'post' | 'session' | undefined
     window.clientStopBoundary = {
       arm(...operations) {
         if (armed.size || held.size) throw new Error('A reply boundary is already armed')
@@ -151,6 +153,17 @@ export async function observeClientStopBoundary(page: Page) {
         }
       },
       failConnect(phase) { failConnect = phase },
+      disconnect(index, kind) {
+        const worker = handles[index]
+        if (!worker) throw new Error('Missing Worker at disconnect')
+        // Inject a transport fault only. RPC must reject its actual requests
+        // and release the real Worker. The clients still own their ports.
+        const event = kind === 'error'
+          ? new ErrorEvent('error', { message: 'Fixture Worker disconnected', cancelable: true })
+          : new MessageEvent('messageerror')
+        worker.dispatchEvent(event)
+        return event.defaultPrevented
+      },
       read: () => structuredClone({ workers, channels }),
     }
     window.MessageChannel = new Proxy(NativeChannel, {
@@ -171,6 +184,10 @@ export async function observeClientStopBoundary(page: Page) {
     }
     window.Worker = new Proxy(NativeWorker, {
       construct(target, args, newTarget) {
+        if (failConnect === 'session' && (args[1] as WorkerOptions | undefined)?.name?.startsWith('krkr2-session-')) {
+          failConnect = undefined
+          throw new Error('Fixture session Worker construction unavailable')
+        }
         if (failConnect === 'construction' && (args[1] as WorkerOptions | undefined)?.name === 'krkr2-library') {
           failConnect = undefined
           throw new Error('Fixture library Worker construction unavailable')
@@ -183,6 +200,7 @@ export async function observeClientStopBoundary(page: Page) {
             held: [],
           }
         workers.push(record)
+        handles.push(worker)
         records.set(worker, record)
         worker.addEventListener(
           'message',

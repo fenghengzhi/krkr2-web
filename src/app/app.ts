@@ -197,6 +197,7 @@ export function mountApp(root: HTMLDivElement): void {
   let busy = false
   let stopping: Promise<void> | undefined
   let stopRequested = false
+  let interrupted = false
   let library: ReturnType<typeof createGameLibrary> | undefined
   let saveExport: ReturnType<typeof createSaveExport> | undefined
   let versionSaves: ReturnType<typeof createSaveTransfer> | undefined
@@ -358,7 +359,8 @@ export function mountApp(root: HTMLDivElement): void {
     saveExport?.update(player?.session, savesBusy, nativeSaves)
     el<HTMLButtonElement>('import-saves').disabled = savesBusy || !savesPaused
     el<HTMLButtonElement>('choose-native-save-folder').disabled = savesBusy || !savesPaused
-    setText(saveStatus, player && snapshot ? saveStatusText(snapshot) : idleSaveStatus)
+    setText(saveStatus, player && snapshot ? saveStatusText(snapshot) : interrupted
+      ? '游戏意外中断，未保存的进度可能丢失。点击“重新开始”后可尝试读档。' : idleSaveStatus)
     for (const id of ['choose-files', 'choose-folder', 'load-url', 'remote-kind', 'remote-url', 'remote-name'])
       el<HTMLInputElement>(id).disabled = busy
     remoteCache.setBusy(busy)
@@ -512,6 +514,7 @@ export function mountApp(root: HTMLDivElement): void {
     }
     await stop()
     const current = ++generation
+    interrupted = false
     busy = true
     zipRetry.hidden = true
     lastFiles = files
@@ -636,14 +639,15 @@ export function mountApp(root: HTMLDivElement): void {
           jpegPrecision: requestedJpeg === null ? undefined
             : requestedJpeg === 'low' || requestedJpeg === 'high' ? requestedJpeg : 'normal',
           desktopElement: el('stage'),
-          async onStopRequested() {
+          async onStopRequested(reason) {
             if (current !== generation || player !== instance) return
+            if (reason === 'worker-failure') interrupted = true
             try {
               await stop()
             } catch (error) {
               // The player retires Pad UI before asynchronous cleanup finishes.
               // Preserve failures in the application log after that UI is gone.
-              report(error)
+              if (!reason) report(error)
               throw error
             }
           },
@@ -984,7 +988,11 @@ export function mountApp(root: HTMLDivElement): void {
   })
   window.addEventListener('pagehide', (event) => {
     if (event.persisted) { gameFileDrop?.cancel(); nativeSaveDrop?.cancel() }
-    else { gameFileDrop?.dispose(); nativeSaveDrop?.dispose() }
+    else {
+      gameFileDrop?.dispose()
+      nativeSaveDrop?.dispose()
+      library?.close()
+    }
   })
   for (const [button, input] of [
     ['choose-files', 'files'],

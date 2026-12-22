@@ -71,9 +71,9 @@ export interface PlayerOptions {
   /** Keep validated, public HTTP ranges in a bounded IndexedDB cache. Opt-in per player. */
   cacheRemote?: boolean
   pads?: PadHost
-  /** Route a host editor's Stop button through the embedding application's
-   * lifecycle. Without an application owner, stop this player directly. */
-  onStopRequested?(): Promise<void>
+  /** Route an editor's Stop button or an unexpected session loss through
+   * the embedding application's lifecycle. */
+  onStopRequested?(reason?: 'worker-failure'): Promise<void>
   /** Optional game-relative startup directory; never a host filesystem path. */
   dataPath?: string
   /** Fixed startup -jpegdec setting. Omission leaves the argument absent and
@@ -325,7 +325,8 @@ export function createPlayer(
     for (const id of removed) retireWindow(id)
     syncDisplay()
   }
-  const session = new SessionClient((event) => {
+  let started = false
+  const session: SessionClient = new SessionClient((event) => {
     // Stop retires page ownership synchronously, before the Worker drains its
     // channel. A previously sent definition arriving now is merely stale.
     if (event.type === 'cursor-asset' && !cursorsRetired) {
@@ -389,6 +390,17 @@ export function createPlayer(
     // restoration of the same hidden dialog may request it. Newer user
     // input takes priority while the request waits for its surface.
     syncInput()
+  }, (error) => {
+    // A pending launch or Stop already reports the rejected RPC. Between
+    // them, loss of the Worker also has to retire the live page hosts.
+    if (!started || stopping) return
+    updateParts([
+      () => onError(error),
+      () => { void options.onStopRequested?.('worker-failure').catch(onError) },
+      // The host may defer its Stop request. Clean up the page's audio and
+      // surfaces even if the embedding has no application-level handler.
+      () => { if (!stopping) void player.stop().catch(onError) },
+    ])
   })
   const clipboard = new ClipboardChannel(clipboardChannel.port1, session.generation, (request) => {
     if (options.onClipboardRequest) options.onClipboardRequest(request)
@@ -584,7 +596,9 @@ export function createPlayer(
       await session.mount()
       // Only ordered Session events update the host. A start RPC snapshot can
       // arrive after a newer event and must not resurrect a removed Window.
-      return session.start(entry)
+      const result = await session.start(entry)
+      started = true
+      return result
     },
     session,
     pads: options.pads,

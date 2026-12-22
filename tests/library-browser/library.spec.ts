@@ -11,6 +11,7 @@ import { remoteArchive } from '../helpers/remote-archive.ts'
 import { zipFixture } from '../helpers/zip-fixtures.ts'
 import { evaluate } from '../helpers/browser-expression.ts'
 import { attachStartup, observeStartup } from '../helpers/startup-observation.ts'
+import { observeClientStopBoundary } from '../helpers/client-stop-embedding.ts'
 
 async function load(page: Page, name = 'game.zip') {
   await page
@@ -26,6 +27,73 @@ async function save(page: Page, title = 'Library game') {
   await expect(page.locator('#cancel-library')).toBeHidden()
   return page.locator('.library-game').first()
 }
+test('a failed library module can reconnect from the page without reloading the game', async ({ page }, info) => {
+  const errors: string[] = []
+  page.on('pageerror', error => errors.push(error.message))
+  await injectLibraryWorker(page, 'throw new Error("Fixture library module unavailable");')
+  await page.goto('/?backend=asyncify')
+  await expect(page.locator('#library-status')).toContainText('游戏库连接已中断')
+  await expect(page.locator('#logs .error')).toHaveCount(1)
+  await info.attach('library-startup-error', { body: await page.locator('#logs').innerText(), contentType: 'text/plain' })
+  await page.locator('#files').setInputFiles({ name: 'game.zip', mimeType: 'application/zip', buffer: zipFixture() })
+  await expect(page.locator('#logs')).toContainText('zip-ready:42:0')
+  await expect(page.locator('#save-library')).toBeDisabled()
+  await page.unroute('**/assets/library.worker-*.js*')
+  await page.locator('#refresh-library').click()
+  await expect(page.locator('#save-library')).toBeEnabled()
+  await save(page, 'Recovered after startup')
+  await evaluate(page, 'Scripts.evalStorage("game.zip>シーン/value.tjs")', '42')
+  expect(await libraryDirectories(page)).toHaveLength(1)
+  expect(errors).toEqual([])
+})
+
+test('reconnecting the catalog preserves open settings and a rapid second navigation preserves the saved route', async ({ page }, info) => {
+  test.setTimeout(90000)
+  const errors: string[] = []
+  page.on('pageerror', error => errors.push(error.message))
+  await observeClientStopBoundary(page)
+  const url = '/?backend=asyncify'
+  await page.goto(url)
+  await load(page)
+  const row = await save(page, 'Saved chapter')
+  const before = await libraryDirectories(page)
+  await row.locator('summary').click()
+  const title = row.getByRole('textbox', { name: '库中游戏名称', exact: true })
+  await title.fill('Draft chapter')
+  const lost = await page.evaluate(() => {
+    const boundary = window.clientStopBoundary
+    const index = boundary.read().workers.findIndex(worker => worker.name === 'krkr2-library')
+    return { index, handled: boundary.disconnect(index, 'error') }
+  })
+  expect(lost.handled).toBe(true)
+  await expect(page.locator('#library-status')).toContainText('游戏库连接已中断')
+  await expect(page.locator('#logs .error')).toContainText('Fixture Worker disconnected')
+  await page.locator('#refresh-library').click()
+  await expect(page.locator('#library-status')).toContainText('1 个游戏')
+  await expect(title).toHaveValue('Draft chapter')
+  await expect(row.locator('h3')).toHaveText('Saved chapter')
+  await row.getByRole('button', { name: '保存设置' }).click()
+  await expect(row.locator('h3')).toHaveText('Draft chapter')
+  await evaluate(page, 'Scripts.evalStorage("game.zip>シーン/value.tjs")', '42')
+  const state = await page.evaluate(() => window.clientStopBoundary.read())
+  await info.attach('catalog-reconnected', { contentType: 'application/json', body: JSON.stringify(state) })
+  const workers = state.workers.filter(worker => worker.name === 'krkr2-library')
+  expect(workers.map(worker => worker.terminated)).toEqual([1, 0])
+  expect(workers.flatMap(worker => worker.sent).filter(call => call.operation === 'importGame')).toHaveLength(1)
+  await page.locator('#stop').click()
+  await expect(page.locator('#status')).toHaveText('待机')
+  // Keep the rapid reload + navigation sequence from the WebKit chapter
+  // trace. The intermediate page may still be starting its library Worker.
+  await page.reload()
+  await page.goto(url)
+  await expect(page.locator('#library-games h3')).toHaveText('Draft chapter')
+  expect(await libraryDirectories(page)).toEqual(before)
+  await page.locator('.library-game').getByRole('button', { name: '启动', exact: true }).click()
+  await expect(page.locator('#logs')).toContainText('zip-ready:42:1')
+  await expect(page.locator('#logs .error')).toHaveCount(0)
+  expect(errors).toEqual([])
+})
+
 for (const backend of ['asyncify', 'jspi']) {
   test(`${backend}: local game resources and settings survive refresh, preserve saves and can be removed`, async ({
     page,

@@ -9,7 +9,7 @@ async function request(operation: string): Promise<LibraryImport> {
       read: async (offset, length) => new Uint8Array(await blob.slice(offset, offset + length).arrayBuffer()) } }])
   return { operation, files, expectedGameId, title: 'Actual client import', entry: 'startup.tjs', backend: 'asyncify' }
 }
-async function held(operation: 'importGame' | 'cancel' | 'connect', error: () => string) {
+async function held(operation: 'importGame' | 'cancel' | 'connect' | 'list', error: () => string) {
   const deadline = performance.now() + 15000
   while (!window.clientStopBoundary.read().workers.some((worker) => worker.held.some((reply) => reply.operation === operation))) {
     if (error()) throw new Error(error())
@@ -83,5 +83,35 @@ export async function exerciseLibraryRetiredConnection() {
     const retry = client.call('list'), rejected = await prior, recovered = await retry
     client.close()
     return { before, rejected, recovered, after: window.clientStopBoundary.read() }
+  } finally { client.close() }
+}
+
+/** Withhold a completed OPFS import and a concurrent list response. Losing
+ * those responses does not tell the page whether the game was committed. */
+export async function exerciseLibraryDisconnect(kind: 'error' | 'messageerror') {
+  const failures: string[] = [], boundary = window.clientStopBoundary
+  const client = new LibraryClient(() => {}, error => failures.push(error.message))
+  const input = await request('disconnect-' + kind)
+  const outcome = (reply: Promise<unknown>) =>
+    reply.then(() => 'unexpected success', (error: Error) => error.message)
+  try {
+    const before = await client.call('list')
+    if (!before.available || before.games.length) throw new Error('Expected a fresh library')
+    boundary.arm('importGame', 'list')
+    const written = outcome(client.call('importGame', input))
+    await held('importGame', () => failures.join())
+    const listed = outcome(client.call('list'))
+    await held('list', () => failures.join())
+    const handled = boundary.disconnect(0, kind)
+    const errors = await Promise.all([written, listed])
+    const lost = boundary.read()
+    const recovered = await client.call('list')
+    // A late error from the first Worker cannot retire its replacement.
+    const staleHandled = boundary.disconnect(0, 'error')
+    const again = await client.call('list')
+    for (const game of again.games) await client.call('remove', game.id)
+    client.close()
+    return { errors, failures, handled, staleHandled, lost, recovered, again,
+      expectedGameId: input.expectedGameId, after: boundary.read() }
   } finally { client.close() }
 }

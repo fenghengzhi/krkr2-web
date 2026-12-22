@@ -14,6 +14,7 @@ import { DistributionChoiceError } from '../engine/storage/distribution-path.ts'
 import type { DebugPanel } from '../engine/diagnostics/panels.ts'
 import type { MenuPopupIdentity } from '../engine/scene/menus.ts'
 import { wasmManifestFile } from './build-info.ts'
+import { observeWorkerFailure } from './worker-failure.ts'
 import { initialActivity, type ActivityState } from '../engine/ports/activity.ts'
 import { initialApplicationActivation, type ApplicationActivation } from '../engine/ports/application.ts'
 import {
@@ -43,13 +44,24 @@ export class SessionClient {
   private application = initialApplicationActivation()
   private systemFonts: FontDescriptor[] = []
   private systemDisplay?: SystemDisplayUpdate
-  constructor(onEvent: (event: SessionEvent) => void) {
+  private unwatch?: () => void
+  constructor(onEvent: (event: SessionEvent) => void, disconnected?: (error: Error) => void) {
     this.rpc = createRpcClient(
-      () =>
-        new Worker(new URL('../workers/session.worker.ts', import.meta.url), {
-          type: 'module',
-          name: `krkr2-session-${this.generation}`,
-        }),
+      () => {
+        let worker: Worker
+        try {
+          worker = new Worker(new URL('../workers/session.worker.ts', import.meta.url), {
+            type: 'module',
+            name: `krkr2-session-${this.generation}`,
+          })
+        } catch (error) {
+          // No Worker exists to answer a subsequent stop request.
+          this.release(false)
+          throw error
+        }
+        this.unwatch = observeWorkerFailure(worker, () => this.release(false), disconnected)
+        return worker
+      },
       { pool: 1 },
     )
     this.channel.port1.onmessage = (message: MessageEvent<SessionEvent>) => {
@@ -338,11 +350,19 @@ export class SessionClient {
     }
   }
   dispose(): void {
+    this.release(true)
+  }
+  private release(disposeRpc: boolean): void {
     if (this.disposed) return
     this.disposed = true
+    // Input shutdown publishes a final pointer and key state. No receiver
+    // remains once a transport error has retired the session.
+    this.initialized = false
+    this.unwatch?.()
+    this.unwatch = undefined
     this.preparedFiles = undefined
     this.preparedConfigs = []
-    this.rpc.dispose()
+    if (disposeRpc) this.rpc.dispose()
     this.channel.port1.close()
     this.channel.port2.close()
   }

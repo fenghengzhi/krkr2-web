@@ -25,11 +25,11 @@ export function createGameLibrary(root: HTMLElement, options: Options) {
     operation: string | undefined,
     revision = 0,
     reusedBytes = 0
-  let changing = false
+  let changing = false, closed = false
   let remoteOperation = false, userCancelled = false
   let shownGames = ''
   const client = new LibraryClient((progress: LibraryProgress) => {
-    if (progress.operation !== operation) return
+    if (closed || progress.operation !== operation) return
     const bar = el<HTMLProgressElement>('library-progress')
     bar.hidden = false
     bar.max = Math.max(1, progress.total)
@@ -42,12 +42,19 @@ export function createGameLibrary(root: HTMLElement, options: Options) {
           ? '正在提交游戏目录…'
           : `正在保存 ${progress.file} · ${amount(progress.completed)} / ${amount(progress.total)}`) +
       (reusedBytes ? ` · 已复用 ${amount(reusedBytes)}` : '')
+  }, (error) => {
+    // Keep the catalog and any open settings form. A fresh list request
+    // reconnects without repeating a write whose result may have been lost.
+    revision++
+    el('library-status').textContent = '游戏库连接已中断，请点击“刷新列表”重新连接。'
+    options.report(error)
   })
   const updates =
     typeof BroadcastChannel === 'undefined'
       ? undefined
       : new BroadcastChannel('krkr2-library:v1:updates')
   const update = () => {
+    if (closed) return
     const current = options.current()
     el<HTMLInputElement>('library-title').placeholder = current?.title ?? '使用当前游戏名称'
     el<HTMLButtonElement>('save-library').disabled =
@@ -62,8 +69,16 @@ export function createGameLibrary(root: HTMLElement, options: Options) {
     options.changed?.()
   }
   const refresh = async () => {
+    if (closed) return
     const version = ++revision
-    const latest = await client.call('list')
+    let latest: LibraryStatus
+    try {
+      latest = await client.call('list')
+    } catch (error) {
+      if (version !== revision) return
+      el('library-status').textContent = '暂时无法读取游戏库，请点击“刷新列表”重试。'
+      throw error
+    }
     if (version !== revision) return
     state = latest
     el('library-status').textContent = !state.available
@@ -111,7 +126,7 @@ export function createGameLibrary(root: HTMLElement, options: Options) {
         node.textContent = name
         node.dataset.libraryAction = name
         node.addEventListener('click', () => {
-          void task().catch(options.report)
+          if (!closed) void task().catch(options.report)
         })
         return node
       }
@@ -122,7 +137,9 @@ export function createGameLibrary(root: HTMLElement, options: Options) {
           update()
           try {
             await options.beforeRemove(game)
+            if (closed) return
             await client.call('remove', game.id)
+            if (closed) return
             updates?.postMessage('changed')
             await refresh()
           } finally {
@@ -174,6 +191,7 @@ export function createGameLibrary(root: HTMLElement, options: Options) {
       details.append(form)
       form.addEventListener('submit', (event) => {
         event.preventDefault()
+        if (closed) return
         const discChanges: Pick<LibraryGame, 'cddaDiscs' | 'cueEncoding'> = {}
         try {
           if (discs.input.value !== savedDiscText) discChanges.cddaDiscs = parseCddaSettings(discs.input.value)
@@ -191,6 +209,7 @@ export function createGameLibrary(root: HTMLElement, options: Options) {
             ...discChanges,
           })
           .then(async () => {
+            if (closed) return
             updates?.postMessage('changed')
             await refresh()
           })
@@ -219,7 +238,7 @@ export function createGameLibrary(root: HTMLElement, options: Options) {
         const node = document.createElement('button')
         node.textContent = name
         node.dataset.libraryAction = name
-        node.addEventListener('click', () => { void task().catch(options.report) })
+        node.addEventListener('click', () => { if (!closed) void task().catch(options.report) })
         return node
       }
       if (download.reopenable)
@@ -229,6 +248,7 @@ export function createGameLibrary(root: HTMLElement, options: Options) {
         update()
         try {
           await client.call('remove', download.id, true)
+          if (closed) return
           el('library-operation').textContent = `已移除“${download.title}”的未完成下载。`
           updates?.postMessage('changed')
           await refresh()
@@ -243,7 +263,7 @@ export function createGameLibrary(root: HTMLElement, options: Options) {
     update()
   }
   const importGame = async (request: CurrentGame | { download: string }) => {
-    if (operation || changing || !state?.available) return
+    if (closed || operation || changing || !state?.available) return
     operation = crypto.randomUUID()
     reusedBytes = 0
     remoteOperation = 'download' in request || request.files.some((file) => 'url' in file)
@@ -253,6 +273,7 @@ export function createGameLibrary(root: HTMLElement, options: Options) {
     update()
     try {
       const game = await client.call('importGame', { ...request, operation })
+      if (closed) return
       el('library-operation').textContent = `已保存“${game.title}”，刷新页面后可从游戏库启动。` +
         (reusedBytes ? ` 已复用 ${amount(reusedBytes)}。` : '')
       updates?.postMessage('changed')
@@ -308,7 +329,11 @@ export function createGameLibrary(root: HTMLElement, options: Options) {
   const onFocus = () => {
     if (!operation) void refresh().catch(options.report)
   }
+  const restore = (event: PageTransitionEvent) => {
+    if (event.persisted) onFocus()
+  }
   window.addEventListener('focus', onFocus)
+  window.addEventListener('pageshow', restore)
   if (updates) updates.onmessage = onFocus
   void refresh().catch(options.report)
   return {
@@ -318,7 +343,11 @@ export function createGameLibrary(root: HTMLElement, options: Options) {
     },
     update,
     close() {
+      if (closed) return
+      closed = true
+      revision++
       window.removeEventListener('focus', onFocus)
+      window.removeEventListener('pageshow', restore)
       updates?.close()
       client.close()
     },

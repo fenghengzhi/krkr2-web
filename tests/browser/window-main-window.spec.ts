@@ -2,11 +2,14 @@ import { test, expect, type Page } from '@playwright/test'
 import { evaluate } from '../helpers/browser-expression.ts'
 import { exportSystemSaves } from '../helpers/web-system-core.ts'
 import { windowBookmark } from '../helpers/window-bookmark.ts'
+import { observeClientStopBoundary } from '../helpers/client-stop-embedding.ts'
 
-async function launch(page: Page, backend: string, binary: boolean, source: string) {
+async function launch(page: Page, backend: string, binary: boolean, source: string, reload = false) {
   const errors: string[] = []
-  page.on('pageerror', (error) => errors.push(error.message))
-  await page.goto(`/?backend=${backend}`)
+  const record = (error: Error) => { errors.push(error.message) }
+  page.on('pageerror', record)
+  if (reload) await page.reload()
+  else await page.goto(`/?backend=${backend}`)
   test.skip(
     backend === 'jspi' && !(await page.evaluate(() => 'Suspending' in WebAssembly)),
     'JSPI unavailable',
@@ -34,6 +37,7 @@ async function launch(page: Page, backend: string, binary: boolean, source: stri
     await expect(page.locator('#status')).toHaveText('待机')
     await expect(page.locator('#logs')).not.toContainText('Worker did not stop in time')
     await expect(page.locator('#logs')).not.toContainText('RPC client has been disposed')
+    page.off('pageerror', record)
     expect(errors).toEqual([])
   }
 }
@@ -67,14 +71,61 @@ for (const backend of ['asyncify', 'jspi']) {
         before = await readSlot('window-bookmark-on-close')
         await expect(page.locator('#logs .error')).toHaveCount(0)
       } finally { await stop() }
-      await page.reload()
-      stop = await launch(page, backend, binary, windowBookmark)
+      stop = await launch(page, backend, binary, windowBookmark, true)
       try {
         await expect(page.locator(`.game-window[aria-label="Reopened ${saved}"]`)).toBeVisible()
         await evaluate(page, 'opened+"|"+writes', saved + '|0')
         expect(await readSlot('window-bookmark-after-reload')).toEqual(before)
         await expect(page.locator('#logs .error')).toHaveCount(0)
       } finally { await stop() }
+    })
+
+    test(`${mode}: a disconnected game releases both hosts and restarts at its committed chapter`, async ({ page }, info) => {
+      test.setTimeout(90000)
+      await observeClientStopBoundary(page)
+      const stop = await launch(page, backend, binary, windowBookmark)
+      const saved = '7|seal,ticket,save'
+      const reading = page.locator('.game-window[aria-label="Reading"]')
+      await reading.getByRole('button', { name: '关闭游戏窗口', exact: true }).click()
+      await expect(reading).toHaveCount(0)
+      await evaluate(page, 'readBookmark()', '1|0|0|1|1|1|' + saved)
+      const bookmark = async () => {
+        const { gameId, files } = await exportSystemSaves(page)
+        const slot = files.find(file => file.path === 'savedata/window-bookmark.txt')
+        expect(Buffer.from(slot!.base64, 'base64').toString('utf8').trim()).toBe(saved)
+        return { gameId, slot }
+      }
+      const before = await bookmark()
+      const lost = await page.evaluate((binary) => {
+        const control = window.clientStopBoundary
+        const index = control.read().workers.findIndex(worker => worker.name.startsWith('krkr2-session-'))
+        const handled = control.disconnect(index, binary ? 'error' : 'messageerror')
+        return { handled, index }
+      }, binary)
+      expect(lost.handled).toBe(binary)
+      await expect(page.locator('#status')).toHaveText('待机')
+      await expect(page.locator('#save-status')).toContainText('游戏意外中断')
+      await expect(page.locator('.game-window[data-window-id]')).toHaveCount(0)
+      await expect(page.locator('#stop')).toBeDisabled()
+      await expect(page.locator('#logs .error')).toContainText([
+        binary ? 'Fixture Worker disconnected' : 'Failed to deserialize a message from the RPC worker.',
+      ])
+      await expect(page.locator('#logs')).not.toContainText('RPC client has been disposed')
+      await expect(page.locator('#logs')).not.toContainText('Session client is disposed')
+      await page.locator('#restart').click()
+      try {
+        await expect(page.locator(`.game-window[aria-label="Reopened ${saved}"]`)).toBeVisible()
+        expect(await page.evaluate(index => window.clientStopBoundary.disconnect(index, 'error'), lost.index)).toBe(false)
+        await expect(page.locator('#save-status')).not.toContainText('游戏意外中断')
+        await evaluate(page, 'opened+"|"+writes', saved + '|0')
+        expect(await bookmark()).toEqual(before)
+      } finally { await stop() }
+      const state = await page.evaluate(() => window.clientStopBoundary.read())
+      await info.attach('chapter-worker-recovery', { contentType: 'application/json', body: JSON.stringify({ before, state }) })
+      const sessions = state.workers.filter(worker => worker.name.startsWith('krkr2-session-'))
+      expect(sessions.map(worker => worker.terminated)).toEqual([1, 1])
+      expect(sessions[0]!.sent.some(request => request.operation === 'stop')).toBe(false)
+      expect(sessions[1]!.sent.filter(request => request.operation === 'stop')).toHaveLength(1)
     })
 
     test(`${mode}: global.Window.mainWindow is a read-only identity query that does not retain its result`, async ({
