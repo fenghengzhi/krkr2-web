@@ -30,7 +30,7 @@ import { fontMethodCases, fontMethodSource } from '../helpers/font-methods.ts'
 import { fontMappingHeightCases, fontMappingHeightFiles, fontMappingHeightSource } from '../helpers/font-mapping-height.ts'
 import { layerFocusCases, layerFocusSource } from '../helpers/layer-focus-result.ts'
 import { layerColorOpacityCases, layerColorOpacitySource } from '../helpers/layer-color-opacity.ts'
-import { windowOptionCases, windowOptionSource } from '../helpers/window-option-booleans.ts'
+import { fullscreenJournal, windowOptionCases, windowOptionSource } from '../helpers/window-option-booleans.ts'
 import { imageAdaptiveCases, imageAdaptiveExpected, imageAdaptiveSource } from '../helpers/image-adaptive-key.ts'
 import { imageRecoveryCases, imageRecoverySource, recoveryImages } from '../helpers/image-recovery.ts'
 import { transitionEventCases, transitionEventsSource } from '../helpers/transition-events.ts'
@@ -270,6 +270,7 @@ if (process.argv[2] === 'prepare') {
   const results = cases.map(({ id, expected }) => {
     const recorded = lines.filter((line) => line.startsWith(id + '|')).map((line) => line.slice(id.length + 1))
     const journal = layerJournalIds.includes(id) ? layerJournal(log, id, recorded[0] ?? '')
+      : id === 'window-options-screen-mode' ? fullscreenJournal(log, recorded[0] ?? '')
       : id.startsWith('system-touch-') ? graphicsJournal(log, id, recorded[0] ?? '') : undefined
     const observed = !journal ? recorded : journal.observed === undefined ? [] : [journal.observed]
     return { id, expected, recorded, journal, observed,

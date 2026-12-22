@@ -1,10 +1,59 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { FullscreenOptions, fullscreenLayout } from '../../src/engine/scene/fullscreen.ts'
+import { FullscreenOptions, fullscreenLayout, fullscreenReport } from '../../src/engine/scene/fullscreen.ts'
+import { SystemDisplay, copySystemDisplayMetrics } from '../../src/engine/system/display.ts'
 import { HeadlessWindowGeometry } from '../../src/engine/scene/window-geometry.ts'
 import { WindowState } from '../../src/engine/scene/window.ts'
 import { drawDeviceGeometry, fromPrimary, paintBoxPoint, toPrimary } from '../../src/engine/scene/draw-device.ts'
 import { videoOutputRectangle } from '../../src/engine/media/video-mixing.ts'
+
+test('the fullscreen query uses a separate validated viewport and ignores older display revisions', () => {
+  const stage = { desktopLeft: 0, desktopTop: 0, desktopWidth: 460, desktopHeight: 220,
+    screenWidth: 460, screenHeight: 220 }
+  const display = new SystemDisplay(stage)
+  assert.deepEqual(display.fullscreenSize(), { width: 460, height: 220 })
+  const metrics = { ...stage, fullscreenWidth: 960, fullscreenHeight: 540 }
+  assert(display.update({ revision: 3, metrics }))
+  metrics.fullscreenWidth = 800
+  assert.equal(display.update({ revision: 1, metrics }), false)
+  assert.equal(display.get('screenWidth'), 460n)
+  assert.deepEqual(display.fullscreenSize(), { width: 960, height: 540 })
+  for (const invalid of [{ fullscreenWidth: 1 }, { fullscreenHeight: 1 },
+    { fullscreenWidth: -1, fullscreenHeight: 1 }, { fullscreenWidth: 800, fullscreenHeight: 2.5 },
+    { fullscreenWidth: 0x80000000, fullscreenHeight: 200 }])
+    assert.throws(() => copySystemDisplayMetrics({ ...stage, ...invalid }), /fullscreen dimensions/)
+  assert.equal(fullscreenReport(new SystemDisplay().fullscreenSize(), { width: 320, height: 240 }, 0, 0, 1).lines.at(-1),
+    '(info) result: candidates:')
+})
+
+test('fullscreen ranking matches the real viewport fit, native zoom threshold and no-change exception', () => {
+  const screen = { width: 960, height: 540 }, game = { width: 320, height: 240 }
+  const line = '(info)  Width=960, Height=540, BitsPerPixel=32, '
+  const auto = fullscreenReport(screen, game, 0, 0, 0)
+  assert.equal(auto.lines[3], '(info) condition: zoom mode: inner')
+  assert.equal(auto.lines.at(-1), line +
+    'ZoomNumer=9, ZoomDenom=4, RankZoomIn=0, RankBPP=0, RankZoomBeauty=2, RankSize=441600')
+  assert.equal(fullscreenReport(screen, game, 16, 2, 2).lines.at(-1), line +
+    'ZoomNumer=3, ZoomDenom=1, RankZoomIn=0, RankBPP=16, RankZoomBeauty=0, RankSize=441600')
+  const small = fullscreenReport(game, screen, 48, 1, 1)
+  assert.equal(small.lines.at(-1), '(info)  Width=320, Height=240, BitsPerPixel=32, ' +
+    'ZoomNumer=1, ZoomDenom=3, RankZoomIn=1, RankBPP=1016, RankZoomBeauty=0, RankSize=441600')
+  const fallback = fullscreenReport(game, screen, 0, 2, 0)
+  assert.match(fallback.lines[fallback.important]!, /Panic!/)
+  assert.equal(fullscreenReport(game, screen, 0, 3, 0).important, -1)
+  const options = new FullscreenOptions()
+  options.select(new Map([['-fsres', 'prop'], ['-fszoom', 'no'], ['-fsbpp', '24']]))
+  assert.match(options.applied(screen, game).lines.at(-2)!, /ZoomNumer=1, ZoomDenom=1, RankZoomIn=0, RankBPP=8,/)
+  assert.equal(options.select(new Map([['-fsbpp', 'unknown']])), 'none')
+  assert.match(options.applied(screen, game).lines.at(-2)!, /RankBPP=0,/)
+  for (const width of [999, 1000, 1033, 1034]) {
+    const display = { width, height: 1024 }, preferred = { width: 1000, height: 800 }
+    const { zoom } = fullscreenLayout({ x: 0, y: 0, ...display }, preferred, 'inner')
+    const row = fullscreenReport(display, preferred, 32, 0, 1).lines.at(-1)!
+    const values = /ZoomNumer=(\d+), ZoomDenom=(\d+)/.exec(row)!
+    assert.equal(Number(values[1]) / Number(values[2]), zoom.numer / zoom.denom)
+  }
+})
 
 test('fullscreen options retain their last native selection, including the automatic-resolution override', () => {
   const options = new FullscreenOptions()

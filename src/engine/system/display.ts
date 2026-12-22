@@ -6,6 +6,10 @@ export interface SystemDisplayMetrics {
   desktopTop: number
   desktopWidth: number
   desktopHeight: number
+  /** Layout viewport usable by game fullscreen before a switch. The
+   * windowed System.screenWidth/Height still refer to the player's stage. */
+  fullscreenWidth?: number
+  fullscreenHeight?: number
 }
 
 export interface SystemDisplayUpdate {
@@ -46,6 +50,14 @@ export function copySystemDisplayMetrics(input?: SystemDisplayMetrics): SystemDi
       )
     result[name] = value
   }
+  const width = input.fullscreenWidth, height = input.fullscreenHeight
+  if (width !== undefined || height !== undefined) {
+    if (width === undefined || height === undefined || !Number.isInteger(width) || !Number.isInteger(height) ||
+        width < 0 || height < 0 || width > 0x7fffffff || height > 0x7fffffff)
+      throw new Error('System display fullscreen dimensions must be nonnegative 32-bit integers')
+    result.fullscreenWidth = width
+    result.fullscreenHeight = height
+  }
   return result
 }
 
@@ -78,5 +90,11 @@ export class SystemDisplay {
   get(name: (typeof systemDisplayProperties)[number]): bigint {
     // Host numbers encode TJS real values; the original properties return integers.
     return BigInt(this.metrics[name])
+  }
+  fullscreenSize() {
+    return {
+      width: this.metrics.fullscreenWidth ?? this.metrics.screenWidth,
+      height: this.metrics.fullscreenHeight ?? this.metrics.screenHeight,
+    }
   }
 }

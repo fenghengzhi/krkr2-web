@@ -28,6 +28,8 @@ export const windowOptionCases = [
   { id: 'window-options-raw-geometry', expected: [...Array(15).fill('convert'), 0].join(',') },
   { id: 'window-options-raw-update', expected: '1,1,1,convert,0' },
   { id: 'window-options-raw-post', expected: 'unknown,key,object,0' },
+  { id: 'window-options-raw-screen', expected: 'count,convert,convert,convert,convert,convert,0' },
+  { id: 'window-options-screen-mode', expected: '1,1,1,0,0' },
   { id: 'menu-options-values', expected: '1,1,1,1|0,0,0,0|1,1,1,1|0,0,0,0|4|1,1,1,1|0' },
   { id: 'menu-options-radio', expected: '3,3|1,0|0,1|0,1|1,0' },
 ] as const
@@ -83,7 +85,12 @@ function windowRawObserve(id,w){
  System.assignMessage("TJSVariantConvertErrorToObject","object");
  System.assignMessage("TVPSpecifiedEventNameIsUnknown","unknown");
  System.assignMessage("TVPSpecifiedEventNeedsParameter2","key");
- if(id=="window-options-raw-geometry"){
+ if(id=="window-options-raw-screen"){
+  System.assignMessage("TJSBadParamCount","count");
+  try{Window.findFullScreenCandidates(&global.windowOptionToken,2,3,4);rows.add("miss");}catch(e){rows.add(e.message);}
+  ${[0,1,2,3,4].map(i => `try{w.findFullScreenCandidates(${[320,240,32,3,1].map((n,k) =>
+    k===i?'&global.windowOptionToken':n).join(',')});rows.add("miss");}catch(e){rows.add(e.message);}`).join('\n')}
+ }else if(id=="window-options-raw-geometry"){
   ${pairedMethods.flatMap(name => ['&global.windowOptionToken,2', '2,&global.windowOptionToken'].map(args =>
     `try{w.${name}(${args});rows.add("miss");}catch(e){rows.add(e.message);}`)).join('\n')}
   try{w.setMaskRegion(&global.windowOptionToken);rows.add("miss");}catch(e){rows.add(e.message);}
@@ -111,6 +118,15 @@ function windowOptionObserve(id){
  try{
   if(id.indexOf("window-options-action-")==0)result=windowFieldObserve(id,w);
   else if(id.indexOf("window-options-raw-")==0)result=windowRawObserve(id,w);
+  else if(id=="window-options-screen-mode"){
+   global.windowOptionReads=0;
+   Debug.message("begin-screen:query");
+   rows.add(int(Window.findFullScreenCandidates(0x20000000000140,240,0,3,1,&global.windowOptionToken)===void));
+   Debug.message("end-screen:query");
+   rows.add(int(w.findFullScreenCandidates(320,240,16,0,0)===void));
+   rows.add(int((w.findFullScreenCandidates incontextof %[])(320,240,32,2,2)===void));
+   rows.add(w.fullScreen);rows.add(global.windowOptionReads);result=rows.join(",");
+  }
   else if(id=="window-options-values"){
    var values=[0.5,"0.5",%[]];
    for(var i=0;i<values.count;i++){windowOptionAssign(w,values[i]);rows.add(windowOptionState(w));}
@@ -189,3 +205,43 @@ function windowOptionObserve(id){
  if(failed)throw primary;return result;
 }
 `
+
+/** A no-change query can list several bit depths on Windows. Check the
+ * actual desktop and all ranked rows without assuming the runner's size. */
+export function fullscreenJournal(bytes: Uint8Array, status: string) {
+  const log = new TextDecoder('utf-16le').decode(bytes).split(/\r?\n/)
+    .map(line => line.replace(/^\d\d:\d\d:\d\d /, ''))
+  const begin = 'begin-screen:query', end = 'end-screen:query'
+  const start = log.indexOf(begin), stop = log.indexOf(end)
+  const messages = start >= 0 && stop > start ? log.slice(start + 1, stop) : []
+  const invalid = { status, messages, observed: undefined }
+  if (!messages.length || start !== log.lastIndexOf(begin) || stop !== log.lastIndexOf(end)) return invalid
+  const header = [
+    '(info) Searching best fullscreen resolution ...',
+    '(info) condition: preferred screen mode: Width=320, Height=240, BitsPerPixel=unspecified',
+    '(info) condition: mode: fsrNoChange',
+    '(info) condition: zoom mode: inner',
+  ]
+  if (!header.every((line, index) => messages[index] === line)) return invalid
+  const current = /^\(info\) environment: default screen mode: Width=(\d+), Height=(\d+), BitsPerPixel=(\d+)$/.exec(messages[4] ?? '')
+  if (!current) return invalid
+  const [, width, height, bpp] = current.map(Number)
+  const results = messages.indexOf('(info) result: candidates:')
+  if (!width || !height || !bpp || results < 8 || results === messages.length - 1 ||
+      !messages.includes('(info) environment: available display modes:')) return invalid
+  const scale = Math.min(width / 320, height / 240)
+  const desired = scale > 1 && scale < 1.034 ? 1 : scale
+  let previous = -1
+  const candidates = []
+  for (const line of messages.slice(results + 1)) {
+    const match = /^\(info\)  Width=(\d+), Height=(\d+), BitsPerPixel=(\d+), ZoomNumer=(\d+), ZoomDenom=(\d+), RankZoomIn=(\d+), RankBPP=(\d+), RankZoomBeauty=(\d+), RankSize=(\d+)$/.exec(line)
+    if (!match) return invalid
+    const [, w, h, depth, n, d, smaller, rank, beauty, size] = match.map(Number)
+    if (w !== width || h !== height || !d || n / d !== desired || smaller !== Number(desired < 1) ||
+        rank !== Math.abs(depth - bpp) + (depth < bpp ? 1000 : 0) || rank < previous ||
+        beauty !== 0 || size !== Math.abs(width * height - 320 * 240)) return invalid
+    previous = rank
+    candidates.push({ width, height, depth, n, d, smaller, rank, beauty, size })
+  }
+  return { status, messages, candidates, observed: status }
+}

@@ -231,11 +231,15 @@ export class TjsWasmRuntime implements ScriptRuntime {
     return typeof this.module._krkr_window_registration_version === 'function' &&
       this.call('krkr_window_registration_version') === 1
   }
-  get nativeWindowMethods(): boolean {
+  private get windowMethodVersion(): number {
     this.assertAlive()
-    return typeof this.module._krkr_window_methods_version === 'function' &&
-      this.call('krkr_window_methods_version') === 1
+    return typeof this.module._krkr_window_methods_version === 'function' ? this.call('krkr_window_methods_version') : 0
   }
+  get nativeWindowMethods(): boolean {
+    const version = this.windowMethodVersion
+    return version === 1 || version === 2
+  }
+  get nativeWindowCandidates(): boolean { return this.windowMethodVersion === 2 }
   get fontMethodVersion(): 0 | 1 | 2 | 3 {
     this.assertAlive()
     if (typeof this.module._krkr_font_metrics_version !== 'function' ||

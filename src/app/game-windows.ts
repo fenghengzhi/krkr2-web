@@ -469,8 +469,12 @@ export function createGameWindows(
     { signal: abort.signal },
   )
   browser.addEventListener('resize', () => {
+    // The viewport can change behind a modal. This is an observation of
+    // the page, not a user drag on the blocked parent. Remeasure the live
+    // surface after pending transactions, so an exit that wins the race
+    // cannot resize the restored window to a stale fullscreen dimension.
     if (fullscreen && live(fullscreen) && domGeometry(fullscreen))
-      emit(fullscreen, { type: 'resize', width: browser.innerWidth, height: browser.innerHeight })
+      emit(fullscreen, { type: 'geometry' })
     for (const surface of windows.values()) fit(surface)
   }, { signal: abort.signal })
   return {

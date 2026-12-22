@@ -59,9 +59,11 @@ export class BrowserSystemDisplay {
   }
 
   private sample(): SystemDisplayMetrics {
-    const width = this.fullscreen ? this.browser.innerWidth : this.desktop.clientWidth,
-      height = this.fullscreen ? this.browser.innerHeight : this.desktop.clientHeight
+    const fullscreenWidth = this.browser.innerWidth, fullscreenHeight = this.browser.innerHeight,
+      width = this.fullscreen ? fullscreenWidth : this.desktop.clientWidth,
+      height = this.fullscreen ? fullscreenHeight : this.desktop.clientHeight
     return copySystemDisplayMetrics({
+      fullscreenWidth, fullscreenHeight,
       screenWidth: width,
       screenHeight: height,
       // Window.left/top are relative to this player's containing stage. Page
@@ -83,7 +85,8 @@ export class BrowserSystemDisplay {
   private readonly refresh = (): void => {
     if (this.closed) return
     const next = this.sample()
-    if (systemDisplayProperties.every((name) => next[name] === this.metrics[name])) return
+    if (next.fullscreenWidth === this.metrics.fullscreenWidth && next.fullscreenHeight === this.metrics.fullscreenHeight &&
+        systemDisplayProperties.every((name) => next[name] === this.metrics[name])) return
     this.metrics = next
     this.changed({ revision: ++this.revision, metrics: { ...next } })
   }

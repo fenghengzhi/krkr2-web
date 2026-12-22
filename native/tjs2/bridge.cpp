@@ -2866,7 +2866,7 @@ API int krkr_native_messages_version() { return 4; }
 API int krkr_native_midi_version() { return 1; }
 API int krkr_window_input_version() { return 1; }
 API int krkr_window_registration_version() { return 1; }
-API int krkr_window_methods_version() { return 1; }
+API int krkr_window_methods_version() { return 2; }
 API int krkr_font_metrics_version() { return 3; }
 API int krkr_layer_pixels_version() { return 1; }
 API int krkr_layer_drawing_version() { return 1; }

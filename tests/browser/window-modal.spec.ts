@@ -2,13 +2,13 @@ import { test, expect, type Locator, type Page } from '@playwright/test'
 import { evaluate } from '../helpers/browser-expression.ts'
 
 const source = String.raw`
-var modalParentInputs=0,modalParentKeys=0,modalReturned=0,modalQueries=0,modalKeys=0,modalTrace=[];
+var modalParentInputs=0,modalParentKeys=0,modalReturned=0,modalQueries=0,modalKeys=0,modalTrace=[],modalLast="";
 class ModalParent extends Window {
   function ModalParent(){
     super.Window();caption="Modal parent";setInnerSize(160,96);setPos(0,0);visible=true;
   }
   function onMouseDown(x,y,button,shift){
-    global.modalParentInputs++;
+    global.modalParentInputs++;global.modalLast=x+","+y;
     if(global.modalParentInputs==1){
       global.modalTrace.add("enter");Debug.message("modal-parent-enter");
       global.modalChild.showModal();
@@ -41,8 +41,9 @@ class ModalChild extends Window {
   }
 }
 var modalParent=new ModalParent();
-var modalParentLayer=new Layer(modalParent,null);
+var modalParentLayer=new Layer(modalParent,null),modalLayerLast="";
 modalParentLayer.type=ltOpaque;modalParentLayer.setSize(160,96);modalParentLayer.fillRect(0,0,160,96,0xff305070);
+modalParentLayer.onMouseDown=function(x,y,button,shift){global.modalLayerLast=x+","+y;};
 var modalChild=new ModalChild();
 var modalChildLayer=new Layer(modalChild,null);
 modalChildLayer.type=ltOpaque;modalChildLayer.setSize(140,90);modalChildLayer.fillRect(0,0,140,90,0xff807030);
@@ -136,6 +137,44 @@ async function clickBlockedCanvas(page: Page, canvas: Locator) {
 }
 
 for (const backend of ['asyncify', 'jspi']) {
+  for (const binary of [false, true])
+    test(`${backend}/${binary ? 'bytecode' : 'source'}: the fullscreen story refits behind a modal without receiving blocked clicks`,
+      async ({ page }, info) => {
+        test.setTimeout(90000)
+        await page.setViewportSize({ width: 800, height: 480 })
+        const game = await launch(page, backend, binary)
+        try {
+          await evaluate(page, '(modalParent.fullScreen=true,modalParent.fullScreen)', '1')
+          await expect(game.parentCanvas).toHaveJSProperty('width', 800)
+          await game.open()
+          await page.setViewportSize({ width: 1000, height: 600 })
+          await expect(game.parentCanvas).toHaveJSProperty('width', 1000)
+          await expect(game.parentCanvas).toHaveJSProperty('height', 600)
+          await game.expectPending()
+          await page.mouse.click(700, 300)
+          await game.closeChild.click()
+          await expect(page.getByText('modal-close-query:1:0', { exact: true })).toBeVisible()
+          await game.expectPending()
+          await game.childCanvas.focus()
+          await page.keyboard.press('a')
+          await expect(page.getByText('modal-child-proof:1:1:0:0:1', { exact: true })).toBeVisible()
+          await info.attach('resized-modal', { body: await page.screenshot(), contentType: 'image/png' })
+          await game.closeChild.click()
+          await expect(game.child).toBeHidden()
+          await expect(game.parent).toHaveAttribute('data-blocked', 'false')
+          await game.parentCanvas.click({ position: { x: 500, y: 300 } })
+          await expect(page.getByText('modal-parent-reused:2:0', { exact: true })).toBeVisible()
+          await game.parent.getByRole('button', { name: '退出全屏', exact: true }).click()
+          await expect(game.parentCanvas).toHaveJSProperty('width', 160)
+          await expect(game.parentCanvas).toHaveJSProperty('height', 96)
+          await evaluate(page, '[modalLast,modalLayerLast,modalReturned,modalParentInputs].join("|")', '500,300|80,48|1|2')
+          await expect(page.locator('#logs .error')).toHaveCount(0)
+          await game.stop()
+        } finally {
+          if (await page.locator('#stop').isEnabled()) await page.locator('#stop').dispatchEvent('click')
+        }
+      })
+
   for (const binary of [false, true])
     test(`${backend}/${binary ? 'bytecode' : 'source'}: showModal pumps child input and vetoed close queries while its caller remains blocked`, async ({
       page,

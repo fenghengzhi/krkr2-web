@@ -80,17 +80,20 @@ export function initialWindowGeometry(width = 800, height = 600): WindowGeometry
 export class HeadlessWindowGeometry implements WindowGeometryPort {
   private closed = false
   private retired = new Set<number>()
+  constructor(private readonly display?: () => { width: number; height: number }) {}
   async measure(request: WindowGeometryRequest): Promise<WindowGeometry> {
     if (this.closed || this.retired.has(request.windowId)) throw new WindowGeometryRetiredError()
     const view = request.view, prior = view.geometry ?? initialWindowGeometry(view.width, view.height),
+      screen = view.fullScreen ? this.display?.() : undefined,
+      fullscreenSize = screen && screen.width > 0 && screen.height > 0 ? screen : undefined,
       inset = view.innerSunken && !view.fullScreen ? 2 : 0,
       limit = (n: number, min: number, max: number) => Math.max(1, min, Math.min(max || windowGeometryLimit, n)),
       requestedWidth = request.operation === 'inner' && request.size?.width !== undefined
         ? request.size.width + inset * 2 : request.size?.width ?? view.width,
       requestedHeight = request.operation === 'inner' && request.size?.height !== undefined
         ? request.size.height + inset * 2 : request.size?.height ?? view.height,
-      width = limit(requestedWidth, view.minWidth ?? 0, view.maxWidth ?? 0),
-      height = limit(requestedHeight, view.minHeight ?? 0, view.maxHeight ?? 0),
+      width = fullscreenSize?.width ?? limit(requestedWidth, view.minWidth ?? 0, view.maxWidth ?? 0),
+      height = fullscreenSize?.height ?? limit(requestedHeight, view.minHeight ?? 0, view.maxHeight ?? 0),
       outer = { x: 0, y: 0, width, height }, client = { ...outer },
       inner = { x: Math.min(inset, width), y: Math.min(inset, height),
         width: Math.max(0, width - inset * 2), height: Math.max(0, height - inset * 2) },

@@ -102,10 +102,11 @@ export async function launchWindowAttention(
   return {
     surface,
     waitForStopped,
-    async reopen() {
+    async reopen(projectMode?: 'auto' | 'collection') {
       // The marker is part of the hashed game files. Reuse their exact
       // contents on a fresh page to address the same IndexedDB saves.
       await page.goto(`/?backend=${backend}`)
+      if (projectMode) await page.locator('#project-mode').selectOption(projectMode)
       await open()
     },
     async stop() {

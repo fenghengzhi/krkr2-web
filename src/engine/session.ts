@@ -7,7 +7,7 @@ import { assertClipboardText, unavailableClipboard, type ClipboardPort } from '.
 import { unavailableHelp, type HelpPort } from './ports/help.ts'
 import { getWebLocalName, openHelpDocument } from './system/help.ts'
 import { SystemMaintenance } from './system/maintenance.ts'
-import { FullscreenOptions } from './scene/fullscreen.ts'
+import { FullscreenOptions, fullscreenReport } from './scene/fullscreen.ts'
 import { readRegistryExport, type GameRegistry } from './system/registry.ts'
 import { TvpError } from './system/tvp-error.ts'
 import { TjsError } from './system/tjs-error.ts'
@@ -665,7 +665,8 @@ export class EngineSession {
       cues: () => this.discoverGameDiscs(),
     }, cddaDiscs, this.project?.distribution, imports, bootDiscPatches(this.project, deps.bootPatches))
     this.storage = new StorageResolver(this.project?.directory ?? '', !this.project, deps.archives, this.storageCheckpoint, this.cddaDiscs)
-    this.windowGeometry = deps.windowGeometry ?? new HeadlessWindowGeometry()
+    this.windowGeometry = deps.windowGeometry ?? new HeadlessWindowGeometry(() =>
+      this.systemEnvironment.display.fullscreenSize())
     this.detachGeometry = this.windowGeometry.subscribe((observation) => this.observeWindowScroll(observation))
     this.layers = new LayerTree(this.systemColors)
     this.inputControllers = new InputControllers(this.layers, () => this.windowId)
@@ -3655,6 +3656,7 @@ export class EngineSession {
     const id = this.inputControllers.get(window.id)?.root() ?? 0,
       primary = this.layers.has(id) ? this.layers.get(id) : undefined
     return JSON.stringify([state.width, state.height, state.innerSunken, state.borderStyle,
+      state.fullScreen && !this.deps.windowGeometry ? this.systemEnvironment.display.fullscreenSize() : null,
       state.showScrollBars, state.fullScreen, state.layerLeft, state.layerTop,
       state.zoomNumer, state.zoomDenom, state.minWidth, state.minHeight, state.maxWidth, state.maxHeight,
       state.innerWidthRequest, state.innerHeightRequest, state.fullscreenZoom, id, primary?.width ?? 0, primary?.height ?? 0,
@@ -5782,6 +5784,10 @@ export class EngineSession {
         value = BigInt(window.id)
         break
       }
+      case 'Window.findFullScreenCandidates':
+        if (args.length < 5) throw new TjsError('TJSBadParamCount')
+        return this.debug!.report(fullscreenReport(this.systemEnvironment.display.fullscreenSize(),
+          { width: clipInteger(0), height: clipInteger(1) }, clipInteger(2), clipInteger(3), clipInteger(4)))
       case 'Window.showModal':
         if (this.windows!.get(number(0)).formDetached) break
         if (!isScriptObject(args[1])) throw new Error('Modal Window request must be an object')
@@ -5998,8 +6004,15 @@ export class EngineSession {
       case 'Window.set': {
         const window = this.windows!.get(number(0))
         if (window.formDetached) break
-        await this.setWindowProperty(window, text(1),
+        const property = text(1), wasFullscreen = window.state.fullScreen
+        await this.setWindowProperty(window, property,
           typeof args[2] === 'string' ? text(2) : clipInteger(2), true)
+        // A resize can arrive while DOM measurement is suspended. Describe
+        // the committed geometry, not the earlier windowed stage size.
+        const state = window.state
+        if (property === 'fullScreen' && !wasFullscreen && state.fullScreen && state.geometry)
+          return this.debug!.report(this.fullscreenOptions.applied(state.geometry.inner,
+            { width: state.innerWidthRequest, height: state.innerHeightRequest }))
         break
       }
       case 'Window.zoom': {

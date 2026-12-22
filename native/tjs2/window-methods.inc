@@ -32,11 +32,12 @@ static tjs_error postWindowInput(Vm* vm, tTJSVariant& id, tjs_int count,
 
 enum class WindowForm {
     Action, Post, Update, Activate, HideCursor, Mask, RemoveMask,
-    Size, InnerSize, Position, LayerPosition, Zoom, MinSize, MaxSize
+    Size, InnerSize, Position, LayerPosition, Zoom, MinSize, MaxSize, Candidates
 };
 using WindowPolicy = InputMethodPolicy<WindowForm>;
 
 constexpr WindowPolicy windowMethods[] = {
+    {u"findFullScreenCandidates", WindowForm::Candidates, 5},
     {u"onResize", WindowForm::Action, 0},
     {u"onActivate", WindowForm::Action, 0},
     {u"onDeactivate", WindowForm::Action, 0},
@@ -73,6 +74,19 @@ public:
         tTJSVariant* result, tjs_int count, tTJSVariant** args, iTJSDispatch2* context) override {
         if(member) return tTJSNativeClassMethod::FuncCall(flag, member, hint, result, count, args, context);
         if(result) result->Clear();
+        // Unlike the instance methods below, WindowImpl's diagnostic
+        // never looks up a Window. It also runs for a discarded result.
+        if(policy.form == Form::Candidates) {
+            if(count < policy.required) return TJS_E_BADPARAMCOUNT;
+            tTJSVariant values[5];
+            tTJSVariant* fields[5];
+            for(tjs_int i = 0; i < 5; ++i) {
+                values[i] = static_cast<tjs_int>(args[i]->AsInteger());
+                fields[i] = &values[i];
+            }
+            nativeBindingRequest(vm, u"Window.findFullScreenCandidates", 5, fields);
+            return TJS_S_OK;
+        }
         tjs_int id;
         const auto status = receiverId(vm, context, u"krkr2-web.HostLifetime.Window.invalidate", id);
         if(TJS_FAILED(status)) return status;

@@ -6,7 +6,7 @@ import { MemorySaveStore } from '../../src/engine/ports/saves.ts'
 import { headless, loadHeadlessRuntime } from '../helpers/headless.ts'
 import { windowBookmark } from '../helpers/window-bookmark.ts'
 import { windowRegistrationCases, windowRegistrationSource } from '../helpers/window-lifetime-script.ts'
-import { windowOptionCases, windowOptionSource } from '../helpers/window-option-booleans.ts'
+import { fullscreenJournal, windowOptionCases, windowOptionSource } from '../helpers/window-option-booleans.ts'
 import { ticketFiles, ticketOffice } from '../helpers/window-ticket.ts'
 
 const variant = process.env.KRKR_TEXT_VARIANT ?? 'asyncify'
@@ -281,6 +281,80 @@ function postAfterClose(){
 for (const binary of [false, true]) for (const native of [true, false]) {
   const mode = `${variant}/${binary ? 'bytecode' : 'source'}/${native ? 'native' : 'legacy'}`
   const factory = native ? create : legacyMethods
+  test(mode + ': screen queries log ranked candidates without switching and preserve synchronous script observers',
+    { timeout: 60000 }, async t => {
+      const systemDisplay = { screenWidth: 480, screenHeight: 320, desktopLeft: 0, desktopTop: 0,
+        desktopWidth: 480, desktopHeight: 320, fullscreenWidth: 960, fullscreenHeight: 540 }
+      const { session } = await headless({
+        'startup.tjs': binary
+          ? 'Scripts.compileStorage("fit.tjs","savedata/fit.cjs",false,true,false);Scripts.execStorage("savedata/fit.cjs");'
+          : 'Scripts.execStorage("fit.tjs");',
+        'fit.tjs': windowOptionSource + String.raw`
+System.exitOnWindowClose=false;
+var book=new Window(),observedModes=[],currentLine=0,stoppedAt="";
+book.setInnerSize(320,240);book.setZoom(5,4);book.visible=true;
+Debug.startLogToFile(true);
+function inspectMode(line){
+ if(line.indexOf("(info)")<0)return;
+ if(!observedModes.count){
+  currentLine=int(Debug.getLastLog(1).indexOf("Searching best fullscreen")>=0);
+  Debug.message("nested-display-message");
+ }
+ observedModes.add(line.substr(9));
+}
+function rejectMode(line){
+ if(line.indexOf("condition: mode:")>=0)throw new Exception("interrupted report");
+}
+function queryMode(){
+ Debug.addLoggingHandler(inspectMode);
+ book.findFullScreenCandidates(320,240,24,0,0);
+ Debug.removeLoggingHandler(inspectMode);
+ return [currentLine,observedModes.count,book.fullScreen,book.zoomNumer,book.zoomDenom].join(",");
+}
+function retryMode(){
+ Debug.addLoggingHandler(rejectMode);
+ try{Window.findFullScreenCandidates(320,240,0,3,0);}catch(e){stoppedAt=e.message;}
+ var last=Debug.getLastLog(1);
+ Window.findFullScreenCandidates(320,240,0,3,2);
+ return stoppedAt+"|"+int(last.indexOf("condition: mode: fsrNoChange")>=0);
+}
+`,
+      }, { systemDisplay, async createRuntime(...args) {
+        const runtime = await factory(...args)
+        assert.equal(runtime.nativeWindowCandidates, native)
+        return runtime
+      } })
+      try {
+        await session.start()
+        await session.idle()
+        const before = session.snapshot().windows![0]!.view
+        const result = await session.evaluate('windowOptionObserve("window-options-screen-mode")')
+        assert.equal(result, '1,1,1,0,0')
+        const file = session.exportSaves().find(item => item.path === 'savedata/krkr.console.log')
+        assert(file)
+        const journal = fullscreenJournal(file.bytes, result)
+        t.diagnostic(JSON.stringify(journal))
+        assert.equal(journal.observed, result)
+        assert.equal(fullscreenJournal(Buffer.concat([file.bytes, file.bytes]), result).observed, undefined)
+        assert.equal(await session.evaluate('queryMode()'), '1,11,0,5,4')
+        assert.equal(await session.evaluate('observedModes[10]'),
+          '(info)  Width=960, Height=540, BitsPerPixel=32, ZoomNumer=9, ZoomDenom=4, RankZoomIn=0, RankBPP=8, RankZoomBeauty=2, RankSize=441600')
+        assert.deepEqual(session.snapshot().windows![0]!.view.geometry, before.geometry)
+        assert.equal(await session.evaluate('retryMode()'), 'interrupted report|1')
+        assert.match(await session.evaluate('Debug.getLastLog(1)'), /ZoomNumer=3, ZoomDenom=1,/)
+        assert.equal(await session.evaluate('System.screenWidth+","+System.screenHeight'), '480,320')
+        // A no-change query must not replace the real automatic/inner fit.
+        assert.equal(await session.evaluate('(book.fullScreen=true,book.width+","+book.height)'), '960,540')
+        const full = session.snapshot().windows![0]!.view.geometry!
+        assert.deepEqual(full.viewport, { x: 120, y: 0, width: 720, height: 540 })
+        assert.match(await session.evaluate('Debug.getLastLog(2)'), /Trying screen mode: .*ZoomNumer=9, ZoomDenom=4,/)
+        assert(session.setSystemDisplay({ revision: 2, metrics: { ...systemDisplay, fullscreenWidth: 800, fullscreenHeight: 600 } }))
+        assert.equal(await session.evaluate('book.width+","+book.height'), '800,600')
+        assert.equal(await session.evaluate('(book.fullScreen=false,book.zoomNumer+","+book.zoomDenom)'), '5,4')
+      } finally { await session.stop() }
+      assert.equal(session.snapshot().handles, 0)
+    })
+
   test(mode + ': Window actions keep property arguments and reject input to a retired receiver', { timeout: 60000 }, async () => {
     const { session, events } = await headless({
       'methods.tjs': windowOptionSource + windowActions,

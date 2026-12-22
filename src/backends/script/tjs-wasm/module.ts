@@ -96,6 +96,7 @@ export interface WasmManifest {
     nativeWindowInput?: number
     /** Instance-owned Window.add/remove closure list. */
     nativeWindowRegistration?: number
+    /** v2 adds the class-callable fullscreen diagnostic. */
     nativeWindowMethods?: number
     /** Font measurement methods do no conversion or measurement without a result destination. */
     nativeFontMetrics?: number

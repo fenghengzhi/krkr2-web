@@ -1,5 +1,7 @@
 # 当前实现范围
 
+第 375 批实现 Window.findFullScreenCandidates，在日志中列出浏览器视口和 32 位输出的评分。会话协议升至 91，待托管验证。[375 兼容范围](../decisions/375-fullscreen-queries-and-modal-resize.md)
+
 第 374 批让 KAG 的属性顺序与游戏字段分开，播放器需要第 3 版原生 KAG 分发支持。影片可保留非正显示尺寸。待托管验证。[374 兼容范围](../decisions/374-kag-tag-data-and-movie-rectangles.md)
 
 第 373 批区分脚本关闭、用户答复和直接失效时的可见性、属性与已登记对象清理顺序。待托管验证。[373 兼容范围](../decisions/373-window-close-confirmation-and-chapter-shelves.md)

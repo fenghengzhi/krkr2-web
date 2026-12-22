@@ -2,6 +2,8 @@
 
 本项目的测试和可执行验证探测统一在 GitHub 托管 runner 上运行。本地只进行开发与代码检查，不运行 Node 测试、Playwright、专项探测或 `npm run check`，也不使用本机 self-hosted runner。
 
+第 375 批加入全屏查询日志、弹窗期间调整尺寸和新页面恢复书签的检查，待托管验证。第 373 批最终失败，第 374 批四项独立类型检查通过。[375 测试与历史结果](decisions/375-fullscreen-queries-and-modal-resize.md)
+
 第 374 批加入独立应用类型检查、原版标签数据与书签导入、收起和恢复影片的观察。待托管验证。第 334、335、372 批已失败，第 373 批工具类型检查通过。[374 测试与历史结果](decisions/374-kag-tag-data-and-movie-rectangles.md)
 
 第 373 批增加窗口关闭对照与跨页面重开书签检查，修正第 372 批报告的三处类型错误，待托管验证。第 334 批游戏库通过 759/759，普通浏览器已收 18/20 组。[373 测试与历史结果](decisions/373-window-close-confirmation-and-chapter-shelves.md)

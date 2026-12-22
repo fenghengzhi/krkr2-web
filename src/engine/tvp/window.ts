@@ -25,8 +25,8 @@ const windowActions = [
 
 /** Optional native argument policy is fixed by the loaded kernel at bootstrap. */
 export const windowClass = ({
-  nativeWindowInput, nativeWindowRegistration: nativeRegistration, nativeWindowMethods,
-}: Pick<ScriptRuntime, 'nativeWindowInput' | 'nativeWindowRegistration' | 'nativeWindowMethods'> = {}): string => String.raw`
+  nativeWindowInput, nativeWindowRegistration: nativeRegistration, nativeWindowMethods, nativeWindowCandidates,
+}: Pick<ScriptRuntime, 'nativeWindowInput' | 'nativeWindowRegistration' | 'nativeWindowMethods' | 'nativeWindowCandidates'> = {}): string => String.raw`
 function __krkrWindowInvalidate(window,id,state) {
   try {
     ${nativeRegistration ? '' : 'state.closing=true;'}
@@ -110,6 +110,12 @@ class Window {
     setter(value){global.__krkrWindowDevice(global.__host("Window.state",this),value);}
   }
   function __windowDispatch(name,args) { return this[name](args*); }
+  ${nativeWindowMethods && nativeWindowCandidates ? '' : String.raw`
+  function findFullScreenCandidates(args*) {
+    if(args.count<5)global.__host("Window.findFullScreenCandidates");
+    global.__host("Window.findFullScreenCandidates",int(&args[0]),int(&args[1]),int(&args[2]),int(&args[3]),int(&args[4]));
+  }
+  `}
   function showModal() {
     // Keep the attempt alive on the TJS stack. If native release fails before
     // the modal continuation starts, only this attempt may be rolled back.
@@ -259,6 +265,7 @@ Window.remove=global.__host("Window.registrationMethod","remove");
 ` : ''}
 ${nativeWindowMethods ? [
   ...windowActions.map(([name]) => name), ...windowPairs.map(([name]) => name),
+  ...(nativeWindowCandidates ? ['findFullScreenCandidates'] : []),
   'update', 'bringToFront', 'hideMouseCursor', 'setMaskRegion', 'removeMaskRegion',
   ...(nativeWindowInput ? ['postInputEvent'] : []),
 ].map(name => `Window.${name}=global.__host("Window.method","${name}");`).join('\n') : ''}

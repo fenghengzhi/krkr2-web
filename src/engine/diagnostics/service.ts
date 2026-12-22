@@ -1,5 +1,6 @@
 import {
   isScriptObject,
+  scriptList,
   type ScriptObject,
   type ScriptRuntime,
   type HostReply,
@@ -42,6 +43,15 @@ export class DebugService {
     const token = ++this.serial
     this.delivery = { token, entry, index: 0, finish }
     return { kind: 'invoke', callback: this.pump, args: [BigInt(token)] }
+  }
+  /** Begin each line only after observers of its predecessor have returned.
+   * A handler can read history, log recursively or detach itself mid-report. */
+  report({ lines, important }: { lines: string[]; important: number }): HostReply {
+    if (this.disposed) return empty()
+    if (this.pump && this.listening && !this.delivering)
+      return { kind: 'invoke', callback: this.pump, args: [0n, scriptList(lines), BigInt(important)] }
+    for (const [index, line] of lines.entries()) this.log.finish(this.log.begin(line, index === important))
+    return empty()
   }
   private remove(entry: Handler): void {
     if (!entry.callback) return
