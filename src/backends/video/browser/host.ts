@@ -27,7 +27,7 @@ import { VideoSampleHistory, videoSeekTime, frozenSeekTime, matchesVideoClock, v
   pausedSeekExcursion, pausedVisibleRetry, frameRetryTarget, positionPresentationTarget, preparedOpeningTarget, departedFrame,
   type ClockPresentationTarget, type ClockPresentationRecovery } from './clock-seek.ts'
 import { VideoPeriod } from '../../../engine/media/video-period.ts'
-import { canRetainOpeningPicture, canRetainSelectedOpening, firstFrameRecoveryExcursion, firstFrameRecoveryPosition, needsFreshOpening,
+import { canRetainOpeningPicture, canRetainSelectedOpening, canRetryOpeningRewind, firstFrameRecoveryExcursion, firstFrameRecoveryPosition, needsFreshOpening,
   holdInitialVideoClock, observeOpeningRewind, pausedOpeningAddress, pauseVideoForClock, confirmPlaybackClock, recoverVideoFirstFrame, VideoPlaybackPause,
   watchSilentProgress, type SilentProgress } from './first-frame-recovery.ts'
 import { finalLayerSample, lateLayerOpening, LayerReadback, layerReadbackIsEarly, retryLayerSubmission } from './layer-readback.ts'
@@ -88,7 +88,13 @@ interface Movie {
   seeking: boolean
   seekOperation?: object
   privateSeek?: { epoch: number; position: number }
-  privateDecoder?: { result: Promise<unknown>; cancel(): void; suspend?(): void; resume?(): void }
+  privateDecoder?: {
+    result: Promise<unknown>
+    picture?: HTMLCanvasElement
+    cancel(): void
+    suspend?(): void
+    resume?(): void
+  }
   firstFrameRecovery?: ReturnType<typeof recoverVideoFirstFrame>
   heldOpening?: ReturnType<typeof watchHeldOpening>
   abort: AbortController
@@ -109,6 +115,7 @@ interface VideoStage extends VideoPreparation {
   windowId: number
   source: VideoEncodedSource
   previous?: Movie
+  retriedOpeningRewind?: boolean
   pauseSeconds?: number
   movie?: Movie
   variant?: VideoEncodedVariant
@@ -315,12 +322,16 @@ export class WebVideoHost {
       const rectangle = movie.container.getBoundingClientRect()
       if (!rectangle.width || !rectangle.height) continue
       layers.push({ rectangle, clip: rectangle, background: style.backgroundColor })
-      const video = movie.element, videoStyle = getComputedStyle(video)
-      if (video.readyState >= 2 && video.videoWidth && video.videoHeight &&
-          videoStyle.display !== 'none' && videoStyle.visibility === 'visible')
-        layers.push({ source: video, rectangle: video.getBoundingClientRect(), clip: rectangle,
-          opacity: Number(videoStyle.opacity), colorMatrix: movie.colorFilter?.matrix,
-          smoothing: videoStyle.imageRendering !== 'pixelated' && videoStyle.imageRendering !== 'crisp-edges' })
+      // During a private seek the decoder can be between samples, or even
+      // playing. Compose the same retained picture the player sees.
+      const video = movie.element, picture = movie.privateDecoder?.picture
+      const source = picture ?? video, sourceStyle = getComputedStyle(source)
+      if ((picture ? picture.parentElement === movie.container && picture.width && picture.height :
+          video.readyState >= 2 && video.videoWidth && video.videoHeight) &&
+          sourceStyle.display !== 'none' && sourceStyle.visibility === 'visible')
+        layers.push({ source, rectangle: source.getBoundingClientRect(), clip: rectangle,
+          opacity: Number(sourceStyle.opacity), colorMatrix: movie.colorFilter?.matrix,
+          smoothing: sourceStyle.imageRendering !== 'pixelated' && sourceStyle.imageRendering !== 'crisp-edges' })
       const bitmap = movie.mixing?.canvas
       if (bitmap?.parentElement === movie.container) {
         const bitmapStyle = getComputedStyle(bitmap)
@@ -1016,20 +1027,24 @@ export class WebVideoHost {
     const middle = pausedOpeningPosition(video, timeline, position, preparedTime)
     if (middle === undefined && !(firstAddress && video.paused && !video.seeking && video.readyState >= 2 &&
         movie.presentedTime !== undefined && videoPresentedFrameAt(timeline, movie.presentedTime) === 0)) return
-    const width = video.videoWidth, height = video.videoHeight, layer = movie.settings.mode === 1,
+    const width = video.videoWidth, height = video.videoHeight, mode = movie.settings.mode, layer = mode === 1,
       reserved = width * height * 4 * (layer ? 2 : 3)
     if (!width || !height || width > 4096 || height > 4096 ||
         reserved > 128 * 1024 * 1024 - this.retainedFrameBytes) return
-    const release = layer ? undefined : coverPausedVideo(video)
+    const cover = layer ? undefined : coverPausedVideo(video)
     const marker = { epoch, position }, controller = new AbortController(), cancel = () => controller.abort()
     movie.privateSeek = marker
     this.retainedFrameBytes += reserved
     movie.abort.signal.addEventListener('abort', cancel, { once: true })
     let expired = false
     const clear = this.timeouts.start(15000, () => { expired = true; cancel() })
+    const concealed = () => movie.settings.mode === mode && (layer ||
+      (!!cover && video.style.opacity === '0' && cover.canvas.parentElement === movie.container &&
+        cover.canvas.width === width && cover.canvas.height === height))
     const current = () => {
       this.current(movie, epoch)
-      if (controller.signal.aborted || movie.privateSeek !== marker || video.videoWidth !== width || video.videoHeight !== height)
+      if (controller.signal.aborted || movie.privateSeek !== marker || !concealed() ||
+          video.videoWidth !== width || video.videoHeight !== height)
         throw new Error('Video opening seek was cancelled or superseded')
     }
     const options = {
@@ -1038,13 +1053,13 @@ export class WebVideoHost {
       capture: () => this.decodedPixels(movie, true).data,
       watchRefresh: () => movie.refresh.watch(video),
     }
-    // Keep the existing owner, public clock, deadline and two readback
-    // slots. The moving replay finishes its own comparison before the
-    // opening seek reads the midpoint and the restored audio clock.
+    // Keep the original cover through every attempt. Capturing a new one
+    // here would expose the private midpoint and charge a fourth picture.
+    // The two readback slots are reused after the moving comparison.
     let preview: ReturnType<typeof replayPausedSample> | undefined
     const replay: ClockPresentationRecovery['replay'] = (previousFrames, signal) => {
       current()
-      if (middle === undefined || !layer || movie.settings.mode !== 1 || this.isPaused || movie.switching ||
+      if (middle === undefined || mode === 3 || this.isPaused || movie.switching ||
           movie.status === 'play' || !video.isConnected || video.ownerDocument.visibilityState !== 'visible') return
       const start = editedOpeningReplayStart(video, timeline, position, middle)
       if (start === undefined) return
@@ -1066,12 +1081,11 @@ export class WebVideoHost {
     }
     const submitOpening = (middle: number) => {
       const settings = { ...options, middle, scheduleRetry: (retry: () => void) => this.schedulePrivateRetry(video, retry),
-        replay: layer ? replay : undefined,
+        replay,
         openingVisit: {
           history: movie.seenSamples,
           schedule: (retry: () => void, delay = 100) => this.timeouts.start(delay, retry),
-          canVisit: () => !this.isPaused && !movie.switching && movie.status !== 'play' &&
-            (layer || video.style.opacity === '0'),
+          canVisit: () => !this.isPaused && !movie.switching && movie.status !== 'play' && concealed(),
         } }
       return preparedTime !== undefined && video.currentTime * 1000 < timeline.times[1]!
         ? rewindPreparedOpening(video, settings, settings.openingVisit.schedule)
@@ -1111,9 +1125,10 @@ export class WebVideoHost {
         movie.privateSeek = undefined
         movie.privateDecoder = undefined
       }
-      release?.()
+      cover?.release()
     })
-    movie.privateDecoder = { result, cancel, suspend: () => preview?.suspend(), resume: () => preview?.resume() }
+    movie.privateDecoder = { result, cancel, picture: cover?.canvas,
+      suspend: () => preview?.suspend(), resume: () => preview?.resume() }
     return result
   }
   private replayPausedSeek(movie: Movie, position: number, previousFrames: number, signal: AbortSignal,
@@ -1142,7 +1157,7 @@ export class WebVideoHost {
         reserved > 128 * 1024 * 1024 - this.retainedFrameBytes) return
     // A parked track replacement has the entire previous graph in front
     // of it. Layer mode similarly keeps the game's existing images.
-    const release = hidden ? undefined : coverPausedVideo(video), settings = this.replaySettings(movie, !!selection)
+    const cover = hidden ? undefined : coverPausedVideo(video), settings = this.replaySettings(movie, !!selection)
     const marker = { epoch, position }
     movie.privateSeek = marker
     this.retainedFrameBytes += reserved
@@ -1156,7 +1171,7 @@ export class WebVideoHost {
     }
     const restore = () => {
       this.retainedFrameBytes -= reserved
-      release?.()
+      cover?.release()
       if (movie.privateSeek !== marker) return
       movie.privateSeek = undefined
       movie.privateDecoder = undefined
@@ -1184,7 +1199,7 @@ export class WebVideoHost {
         }
         throw error
       }).finally(restore)
-      movie.privateDecoder = { ...replay, result }
+      movie.privateDecoder = { ...replay, result, picture: cover?.canvas }
       return result
     } catch (error) { restore(); throw error }
   }
@@ -1326,6 +1341,30 @@ export class WebVideoHost {
     }
     return result.retained ? 'retained' : 'unconfirmed'
   }
+  private async restoreOpeningClock(movie: Movie, stage: VideoStage, seconds: number): Promise<void> {
+    const { element: video, timeline } = movie
+    if (stage.previous || stage.retriedOpeningRewind || seconds !== 0 || video.currentTime === 0 ||
+        !timeline || !(timeline.times[0] > 0))
+      return this.seekSeconds(movie, seconds, { exact: true })
+
+    // Keep the original waiter, deadline, pre-seek pixels and compositor
+    // registration. A second seek operation could outlive this opening.
+    const controller = new AbortController()
+    const pending = this.seekSeconds(movie, 0, { exact: true, signal: controller.signal })
+    const operation = movie.seekOperation
+    if (!operation) return pending
+    const stop = this.schedulePrivateRetry(video, () => {
+      try {
+        this.stageCurrent(stage)
+        if (stage.movie !== movie || movie.seekOperation !== operation || !canRetryOpeningRewind(video, timeline)) return
+        stage.retriedOpeningRewind = true
+        video.currentTime = 0
+      } catch (error) { controller.abort(error) }
+    })
+    try { await pending }
+    catch (error) { throw controller.signal.reason ?? error }
+    finally { stop() }
+  }
   private async returnWithOpeningPixels(movie: Movie, stage: VideoStage, seconds: number, selection = false): Promise<boolean> {
     const video = movie.element
     if (!video.paused || video.seeking || video.error || video.readyState < 2) return false
@@ -1337,7 +1376,7 @@ export class WebVideoHost {
       const before = this.decodedPixels(movie, true)
       // A draw that wrote no pixels cannot be evidence of a retained frame.
       if (!before.data.some(value => value !== 0)) return false
-      await this.seekSeconds(movie, seconds, { exact: true })
+      await this.restoreOpeningClock(movie, stage, seconds)
       this.stageCurrent(stage)
       if (!video.paused || video.seeking || video.error || video.readyState < 2 ||
           !(Math.abs(video.currentTime - seconds) <= 1e-6) || video.videoWidth !== width || video.videoHeight !== height) {

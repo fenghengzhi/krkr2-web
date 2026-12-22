@@ -682,8 +682,8 @@ export function waitForClockPresentation(
         startRetry()
         position = origin.middle
         await seekAgain(false)
-        // Only a hidden Layer can play from the audio lead-in. Give the
-        // last paused seek its full chance before retiring its callback.
+        // Give the last paused seek its full chance before allowing a
+        // hidden or covered decoder to play from the audio lead-in.
         if (!settled && !presented && origin.replay)
           cancelRecovery = retry.schedule(() => { void replaySample(origin).catch(done) })
       }

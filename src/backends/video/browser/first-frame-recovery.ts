@@ -148,6 +148,23 @@ export function canRetainOpeningPicture(
   return false
 }
 
+/** A decoder can publish zero and retain decoded data while the private
+ * rewind into an audio lead-in never leaves seeking. This is permission
+ * to reissue that setter, never evidence that the original seek landed. */
+export function canRetryOpeningRewind(
+  video: Pick<HTMLVideoElement, 'paused' | 'seeking' | 'ended' | 'error' | 'readyState' |
+    'currentTime' | 'duration' | 'seekable' | 'isConnected'>,
+  timeline: VideoTimeline,
+): boolean {
+  const first = timeline.times[0]
+  if (!video.isConnected || !video.paused || !video.seeking || video.ended || video.error ||
+      video.readyState < 2 || video.currentTime !== 0 || !Number.isFinite(video.duration) ||
+      !(first > 0 && first < video.duration * 1000 && first < timeline.duration) ||
+      videoPresentedFrameAt(timeline, first) !== 0) return false
+  const end = seekableEndAt(video.seekable, 0)
+  return end !== undefined && end >= first
+}
+
 /** A private rewind into an audio lead-in can itself submit the next picture.
  * Watch before assigning the clock. Only a new, unambiguous presentation can
  * replace the planned excursion. It never proves that the opening is ready. */

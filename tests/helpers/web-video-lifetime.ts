@@ -1,4 +1,5 @@
 import { WebVideoHost } from '../../src/backends/video/browser/host.ts'
+import { composeCursorBackdrop } from '../../src/backends/input/cursor.ts'
 import { PausableTimeouts } from '../../src/backends/shared/pausable-timeouts.ts'
 import type { WebAudioHost } from '../../src/backends/audio/web/host.ts'
 import {
@@ -67,6 +68,8 @@ export type WebVideoLifetimeCase =
   | 'edit-return-stalled-resume-layer'
   | 'edit-return-stalled-resume-mixer'
   | 'edit-return-stalled-replay-layer'
+  | 'edit-return-stalled-replay-overlay'
+  | 'edit-return-stalled-replay-mixer'
   | 'switch-batch'
   | 'switch-batch-close'
   | 'switch-batch-drift'
@@ -77,6 +80,8 @@ export type WebVideoLifetimeCase =
   | 'retain-warm-opening'
   | 'displaced-warm-opening'
   | 'retain-paused-opening'
+  | 'retry-paused-opening'
+  | 'cancel-paused-opening'
   | 'displaced-paused-opening'
   | 'reject-paused-opening'
   | 'retain-zero-opening'
@@ -197,6 +202,7 @@ export async function exerciseWebVideoLifetime(name: WebVideoLifetimeCase, bytes
   const opening = { reads: 0, writes: [] as number[], first: .166667 }
   const pausedOpening = name.endsWith('-paused-opening')
   const rejectOpening = name === 'reject-paused-opening'
+  const cancelRewind = name === 'cancel-paused-opening', stuckRewind = cancelRewind || name === 'retry-paused-opening'
   const displaceOpening = name === 'displaced-warm-opening' || name === 'displaced-paused-opening' || rejectOpening
   const displaced: { pixels?: Uint8ClampedArray } = {}
   const openingReturns: { time: number; frames: number; requested: number }[] = []
@@ -405,6 +411,22 @@ export async function exerciseWebVideoLifetime(name: WebVideoLifetimeCase, bytes
         }
         const clock = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, 'currentTime')!
         let redirectFrom: number | undefined
+        if (stuckRewind) {
+          // Keep only the first return's seeking flag high. Both zero
+          // assignments, the final seeked and all pixels are native.
+          const seeking = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, 'seeking')!.get!
+          Object.defineProperty(element, 'seeking', { configurable: true, get() {
+            return (opening.writes.length === 2 && opening.writes[1] === 0) || seeking.call(element)
+          } })
+          traceOpening = (event, id, metadata) => {
+            if (openingTrace.length >= 128) openingTrace.shift()
+            openingTrace.push({ event, id, at: performance.now(), requested: opening.writes.slice(),
+              clock: element.currentTime, seeking: element.seeking, nativeSeeking: seeking.call(element),
+              paused: element.paused, ready: element.readyState, volume: gain.volume, mediaTime: metadata?.mediaTime })
+          }
+          for (const event of ['seeking', 'seeked', 'error'])
+            element.addEventListener(event, () => traceOpening?.(event), { signal: openingEvents.signal })
+        }
         Object.defineProperty(element, 'currentTime', { configurable: true,
           // Reproduce the WebKit lead-in mismatch. Decode the real second
           // picture and report zero only after its actual frame notification.
@@ -422,6 +444,7 @@ export async function exerciseWebVideoLifetime(name: WebVideoLifetimeCase, bytes
             const move = displaceOpening && (opening.writes.length === 2 || rejectOpening) && value === 0
             redirectFrom = move ? openingReturns.length : undefined
             clock.set!.call(element, move ? 1.043 : value)
+            traceOpening?.('write')
           } })
       }
       if (edited && !element.hasAttribute('data-video-id')) {
@@ -1247,13 +1270,20 @@ export async function exerciseWebVideoLifetime(name: WebVideoLifetimeCase, bytes
       }
     } else if (name.startsWith('edit-return-')) {
       const timeline = await readVideoTimeline(bytes), mode = name.endsWith('layer') ? 1 :
-        name.endsWith('mixer') ? 2 : 0, position = mode === 2 ? 20 : 0
+        name.endsWith('mixer') ? 2 : 0, position = mode === 2 ? 20 : 0,
+        replayReturn = name.startsWith('edit-return-stalled-replay-'), visibleReplay = replayReturn && mode !== 1
       if (!timeline || timeline.times.length !== 3 ||
           timeline.times.some((time, i) => Math.abs(time - (43 + 1000 * i)) > .001))
         throw new Error('Expected three numbered pictures after 43 ms of audio')
       await send({ op: 'open', id: 7, epoch: 1, name: 'opening-clock.mp4', bytes, timeline,
-        settings: { ...defaultVideoSettings(), mode, mixingMovieAlpha: .625, visible: true } })
+        settings: { ...defaultVideoSettings(), mode, mixingMovieAlpha: .625, visible: true,
+          ...(visibleReplay && mode === 2 ? { color: { brightness: 5, contrast: 1, hue: 0, saturation: 1 } } : {}),
+          ...(visibleReplay ? { playRate: 1.25, audioVolume: 73000, audioBalance: -13000 } : {}) } })
       await send({ op: 'pause', id: 7, epoch: 1 })
+      if (visibleReplay && mode === 2) await send({ op: 'mixing', id: 7, epoch: 1, bitmap: {
+        pixels: { width: 1, height: 1, data: new Uint8Array([200, 30, 170, 255]) },
+        opacity: .75, destination: { left: .25, top: .25, right: .75, bottom: .75 },
+      } })
       const video = node.querySelector('video')!, clock = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, 'currentTime')!,
         ctx = new OffscreenCanvas(64, 48).getContext('2d', { willReadFrequently: true })!,
         picture = (source: HTMLVideoElement | HTMLCanvasElement) => {
@@ -1268,6 +1298,28 @@ export async function exerciseWebVideoLifetime(name: WebVideoLifetimeCase, bytes
       }
       check(video.currentTime === 0 && identify(original) === 0 && original.some(value => value !== 0),
         'The opening did not start at the audio origin with picture zero')
+      const cursor = document.createElement('canvas').getContext('2d', { willReadFrequently: true })!
+      const checkScene = (source: HTMLCanvasElement | HTMLVideoElement) => {
+        const scene = host!.cursorScene(0, 0)
+        if (!scene) throw new Error('No cursor scene during opening rewind')
+        const images = scene.layers.filter(item => item.source),
+          bitmap = node.querySelector<HTMLCanvasElement>('.video-mixing-bitmap')
+        check(images.length === (mode === 2 ? 2 : 1) && images[0].source === source &&
+          images[0].opacity === (mode === 2 ? .625 : 1) &&
+          (mode !== 2 || (bitmap && images[0].colorMatrix && images[1].source === bitmap && images[1].opacity === .75)),
+        'The destination-dependent cursor saw a different picture, opacity or mixing order')
+        // Bit 1 is white only on picture 2. Keep this point above the
+        // bitmap, then sample the bitmap itself at the movie's centre.
+        const rect = images[0].rectangle
+        const invert = (x: number, y: number) => composeCursorBackdrop(cursor, canvas, scene, {
+          width: 1, height: 1, depth: 1, hotspot: { x: 0, y: 0 }, mode: 'and-xor', encoding: 'dib',
+          data: new Uint8Array([255, 255, 255, 255]), andMask: new Uint8Array([255]),
+        }, Math.floor(rect.left + x * rect.width / 64), Math.floor(rect.top + y * rect.height / 48)).data
+        const bit = invert(16, 8), mixed = mode === 2 ? invert(32, 24) : undefined
+        openingTrace.push({ event: 'cursor', retained: source !== video, bit: [...bit], mixed: mixed && [...mixed] })
+        check((source === video ? bit[0] > 200 : bit[0] < 128) &&
+          (!mixed || (mixed[0] < 130 && mixed[1] > 190)), 'The XOR cursor sampled the wrong movie or bitmap')
+      }
       const start = performance.now()
       let epoch = 0, atBoundary = false
       traceOpening = (event, id, metadata) => {
@@ -1286,6 +1338,7 @@ export async function exerciseWebVideoLifetime(name: WebVideoLifetimeCase, bytes
         video.addEventListener(event, () => traceOpening?.(event), { signal: openingEvents.signal })
       Object.defineProperty(video, 'currentTime', { configurable: true,
         get: () => clock.get!.call(video), set(value: number) {
+          if (visibleReplay && epoch === 4 && value === 1.043) holdFrames = false
           writes.push(value)
           clock.set!.call(video, value)
           traceOpening?.('write')
@@ -1293,7 +1346,8 @@ export async function exerciseWebVideoLifetime(name: WebVideoLifetimeCase, bytes
       for (epoch of [2, 4]) {
         writes.length = 0
         await send({ op: 'seek', id: 7, epoch, position: 2043 })
-        check(identify(picture(video)) === 2, 'Missing the authored later picture')
+        const later = picture(video)
+        check(identify(later) === 2, 'Missing the authored later picture')
         const saved = { muted: video.muted, rate: video.playbackRate, ...gain }
         writes.length = 0
         atBoundary = false
@@ -1314,6 +1368,17 @@ export async function exerciseWebVideoLifetime(name: WebVideoLifetimeCase, bytes
           traceOpening?.('reached-' + stage)
         }
         const expected = stalledReturn ? [.543, .293, 2.043, .043] : [.543]
+        if (visibleReplay) await reach('covered', () => writes.length > 0)
+        const retainedPicture = node.querySelector<HTMLCanvasElement>('.video-seek-picture')
+        const checkCover = () => {
+          if (!retainedPicture) throw new Error('The original picture was not retained')
+          const pixels = picture(retainedPicture)
+          check(video.style.opacity === '0' && video.nextElementSibling === retainedPicture &&
+            node.querySelectorAll('.video-seek-picture').length === 1 && later.every((v, i) => v === pixels[i]),
+          'The decoder or its private midpoint replaced the outgoing picture')
+          checkScene(retainedPicture)
+        }
+        if (visibleReplay) checkCover()
         if (name.startsWith('edit-return-stalled-resume-')) {
           // Suspend once before the interior retry and once before the
           // private neighbour. No intermediate clock may leak to TJS.
@@ -1334,74 +1399,73 @@ export async function exerciseWebVideoLifetime(name: WebVideoLifetimeCase, bytes
           else host.setPagePaused(false)
           traceOpening('resumed')
         }
-        if (name === 'edit-return-stalled-replay-layer') {
+        const volumeRestored = () => video.muted === saved.muted && video.playbackRate === saved.rate &&
+          gain.volume === saved.volume && gain.balance === saved.balance
+        let during: typeof saved | undefined
+        if (replayReturn) {
           // Withhold every paused submission, including the last midpoint.
           // Only native playback can now supply a successful receipt.
-          await reach('moving', () => writes.length >= 6 && !video.paused && !video.seeking && video.readyState >= 2)
+          const moving = () => !video.paused && !video.seeking && video.readyState >= 2
+          await reach('moving', () => writes.length >= 6 && moving())
+          if (visibleReplay) {
+            host.setWindow({ ...new WindowState(), visible: true, width: 320, height: 240 })
+            checkCover()
+            if (!failed) {
+              // Retire an actual moving registration. Releasing just one
+              // pause owner must keep the same decoder and picture parked.
+              host.setPagePaused(true)
+              await send({ op: 'pauseAll', paused: true })
+              if (mode === 2) host.setPagePaused(false)
+              else await send({ op: 'pauseAll', paused: false })
+              const parked = await send({ op: 'inspect', id: 7, epoch: epoch + 1 })
+              check(video.paused && video.muted && gain.volume === 0 && !held.size && !frames.size &&
+                !parked.events.length && parked.snapshot?.position === position && parked.snapshot.status === 'pause',
+              'A single resume exposed the moving decoder')
+              checkCover()
+              if (mode === 2) await send({ op: 'pauseAll', paused: false })
+              else host.setPagePaused(false)
+              await reach('resumed-moving', moving)
+              checkCover()
+            }
+          }
           const state = await send({ op: 'inspect', id: 7, epoch: epoch + 1 })
-          const during = { muted: video.muted, rate: video.playbackRate, ...gain }
-          check([...expected, .543, 0].every((time, i) => Math.abs(writes[i]! - time) < 1e-6) &&
-            !state.events.length && state.snapshot?.position === 0 && state.snapshot.frame === 0 &&
-            state.snapshot.status === 'pause' && getComputedStyle(video).visibility === 'hidden' &&
+          during = { muted: video.muted, rate: video.playbackRate, ...gain }
+          check([...expected, .543, position / 1000].every((time, i) => Math.abs(writes[i]! - time) < 1e-6) &&
+            !state.events.length && state.snapshot?.position === position && state.snapshot.frame === 0 &&
+            state.snapshot.status === 'pause' && (mode !== 1 || getComputedStyle(video).visibility === 'hidden') &&
             during.muted && during.volume === 0 && during.rate === .5 && !video.paused,
           'The private edit replay exposed playback or an intermediate clock')
           for (const old of retiredOpenings) old.callback(old.now, old.metadata)
-          const waiting = held.entries().next().value
-          if (failed) {
-            await send({ op: 'close', id: 7, epoch: 6 })
-            holdFrames = false
-            check((await failed).includes('cancelled'), 'Close did not cancel the moving opening')
-            const count = writes.length
-            if (waiting) waiting[1].callback(waiting[1].now, waiting[1].metadata)
-            check(!video.isConnected && !audio.size && !urls.size && !frames.size && !held.size && writes.length === count,
-              'Close left a private decoder running')
-            switchEvidence.push({ phase: 'closed', ...during, live: audio.size, writes: writes.slice() })
-          } else {
-            holdFrames = false
-            if (waiting) {
-              const [id, frame] = waiting
-              held.delete(id); frames.delete(id)
-              traceOpening('release-moving', id, frame.metadata)
-              frame.callback(frame.now, frame.metadata)
-            }
-            const restored = await result, event = restored.events[0], actual = picture(video)
-            check(video.paused && !video.seeking && video.currentTime === 0 && !frames.size && !held.size &&
-              video.muted === saved.muted && video.playbackRate === saved.rate &&
-              gain.volume === saved.volume && gain.balance === saved.balance &&
-              Math.abs(writes.at(-2)! - .543) < 1e-6 && writes.at(-1) === 0 &&
-              restored.snapshot?.position === 0 && restored.snapshot.status === 'pause' &&
-              restored.events.length === 1 && event?.type === 'frame' && event.snapshot.frame === 0 &&
-              original.every((value, i) => value === actual[i] && value === event.pixels?.data[i]),
-            'Private playback failed to restore the picture, clock, audio or single Layer update')
-            switchEvidence.push({ phase: 'replayed', ...during, saved, comparedBytes: actual.length, writes: writes.slice() })
+        } else {
+          await reach('opening-frame', () => writes.length >= expected.length && held.size === 1 &&
+            !video.seeking && video.readyState >= 2)
+          // Keep the exact return whenever the decoder submitted there.
+          // Only a silent boundary may need another seek inside picture 0.
+          if (stalledReturn && !atBoundary && writes.length === 5) expected.push(.543)
+          const [handle, frame] = held.entries().next().value!, pictureAtOpening = picture(video),
+            cover = node.querySelector<HTMLCanvasElement>('.video-seek-picture'),
+            state = await send({ op: 'inspect', id: 7, epoch: epoch + 1 })
+          check(writes.length === expected.length && expected.every((time, i) => Math.abs(writes[i]! - time) < 1e-6) &&
+            video.paused && Math.abs(video.currentTime - expected.at(-1)!) < 1e-6 && frame.metadata.presentedFrames > 0 &&
+            frame.metadata.mediaTime >= .043 - 1e-6 && frame.metadata.mediaTime < 1.043 &&
+            state.snapshot?.position === position && state.snapshot.status === 'pause' && state.snapshot.frame === 0 &&
+            (mode === 1 ? !cover && getComputedStyle(video).visibility === 'hidden' :
+              cover && identify(picture(cover)) === 2 && video.style.opacity === '0') &&
+            original.every((value, at) => value === pictureAtOpening[at]),
+          'The private decoder changed the public clock, layer or visible picture')
+          if (stalledReturn) {
+            check(retiredOpenings.length > 0, 'The decoder did not supply the stale callbacks')
+            for (const old of retiredOpenings) old.callback(old.now, old.metadata)
+            await new Promise<void>(resolve => setTimeout(resolve, 0))
+            check(frames.size === 1 && held.has(handle) && writes.length === expected.length,
+              'Retired opening callbacks advanced the current clock')
           }
-          traceOpening(failed ? 'closed' : 'restored')
-          continue
         }
-        await reach('opening-frame', () => writes.length >= expected.length && held.size === 1 &&
-          !video.seeking && video.readyState >= 2)
-        // Keep the exact return whenever the decoder submitted there.
-        // Only a silent boundary may need another seek inside picture 0.
-        if (stalledReturn && !atBoundary && writes.length === 5) expected.push(.543)
-        const [handle, frame] = held.entries().next().value!, pictureAtOpening = picture(video),
-          cover = node.querySelector<HTMLCanvasElement>('.video-seek-picture'),
-          state = await send({ op: 'inspect', id: 7, epoch: epoch + 1 })
-        check(writes.length === expected.length && expected.every((time, i) => Math.abs(writes[i]! - time) < 1e-6) &&
-          video.paused && Math.abs(video.currentTime - expected.at(-1)!) < 1e-6 && frame.metadata.presentedFrames > 0 &&
-          frame.metadata.mediaTime >= .043 - 1e-6 && frame.metadata.mediaTime < 1.043 &&
-          state.snapshot?.position === position && state.snapshot.status === 'pause' && state.snapshot.frame === 0 &&
-          (mode === 1 ? !cover && getComputedStyle(video).visibility === 'hidden' :
-            cover && identify(picture(cover)) === 2 && video.style.opacity === '0') &&
-          original.every((value, at) => value === pictureAtOpening[at]),
-        'The private decoder changed the public clock, layer or visible picture')
-        if (stalledReturn) {
-          check(retiredOpenings.length > 0, 'The decoder did not supply the stale callbacks')
-          for (const old of retiredOpenings) old.callback(old.now, old.metadata)
-          await new Promise<void>(resolve => setTimeout(resolve, 0))
-          check(frames.size === 1 && held.has(handle) && writes.length === expected.length,
-            'Retired opening callbacks advanced the current clock')
-        }
-        holdFrames = false
+        const waiting = held.entries().next().value, cover = node.querySelector<HTMLCanvasElement>('.video-seek-picture')
+        if (visibleReplay) checkCover()
+        // A moving callback may still be in the compositor. On cancellation
+        // keep holding it until a new seek takes ownership or the movie closes.
+        if (!failed || !replayReturn) holdFrames = false
         if (failed) {
           let retained: Uint8ClampedArray | undefined, stopped: number | undefined
           if (mode === 2) {
@@ -1419,7 +1483,8 @@ export async function exerciseWebVideoLifetime(name: WebVideoLifetimeCase, bytes
           } else await send({ op: 'close', id: 7, epoch: 6 })
           check((await failed).includes('cancelled'), 'The older opening request did not retire')
           const count = writes.length
-          frame.callback(frame.now, frame.metadata)
+          holdFrames = false
+          if (waiting) waiting[1].callback(waiting[1].now, waiting[1].metadata)
           if (retained) {
             const after = await send({ op: 'inspect', id: 7, epoch: 6 }), pixels = picture(video)
             check(video.isConnected && video.currentTime === stopped && video.paused && !video.seeking &&
@@ -1427,27 +1492,37 @@ export async function exerciseWebVideoLifetime(name: WebVideoLifetimeCase, bytes
               video.style.opacity === '0.625' && audio.size === 1 && urls.size === 1,
             'Late opening changed the selected movie ' + JSON.stringify({ stopped, now: video.currentTime, writes,
               opacity: video.style.opacity, audio: audio.size, urls: urls.size, position: after.snapshot?.position }))
+            if (visibleReplay) {
+              checkScene(video)
+              check(volumeRestored(), 'The new position inherited the private replay settings')
+            }
             check(identify(pixels) === 1 && retained.every((value, at) => value === pixels[at]),
               'Late opening changed the replacement image')
           } else check(!video.isConnected && !audio.size && !urls.size, 'Late opening revived a closed movie')
           check(!held.size && !frames.size && !cover?.isConnected && writes.length === count,
             'Late opening restored retired work ' + JSON.stringify({ held: held.size, frames: frames.size,
               cover: cover?.isConnected, writes, count }))
-          switchEvidence.push({ phase: 'cancelled', writes: writes.slice(), live: audio.size, stopped,
-            comparedBytes: retained?.length ?? 0 })
+          switchEvidence.push({ phase: replayReturn && !retained ? 'closed' : 'cancelled',
+            ...during, writes: writes.slice(), live: audio.size, stopped, comparedBytes: retained?.length ?? 0 })
         } else {
-          held.delete(handle); frames.delete(handle)
-          traceOpening('release-opening', handle, frame.metadata)
-          frame.callback(frame.now, frame.metadata)
+          if (waiting) {
+            const [handle, frame] = waiting
+            held.delete(handle); frames.delete(handle)
+            traceOpening(replayReturn ? 'release-moving' : 'release-opening', handle, frame.metadata)
+            frame.callback(frame.now, frame.metadata)
+          }
           const restored = await result, pixels = picture(video), event = restored.events[0]
-          check(writes.length === expected.length + 1 && writes.at(-1) === position / 1000 && video.paused && !video.seeking &&
-            video.currentTime === position / 1000 && !cover?.isConnected && !frames.size &&
+          check((replayReturn ? Math.abs(writes.at(-2)! - .543) < 1e-6 : writes.length === expected.length + 1) &&
+            writes.at(-1) === position / 1000 && video.paused && !video.seeking && volumeRestored() &&
+            video.currentTime === position / 1000 && !cover?.isConnected && !frames.size && !held.size &&
             video.style.opacity === (mode === 2 ? '0.625' : '1') &&
             restored.snapshot?.position === position && restored.snapshot.status === 'pause' &&
             restored.events.length === 1 && event?.type === 'frame' && event.snapshot.frame === 0 &&
             original.every((value, at) => value === pixels[at] && (mode !== 1 || event.pixels?.data[at] === value)),
-          'The returned clock or complete opening picture was lost')
-          switchEvidence.push({ phase: 'returned', position, writes: writes.slice(), metadata: frame.metadata, comparedBytes: pixels.length })
+          'The returned clock, audio settings or complete opening picture was lost')
+          if (visibleReplay) checkScene(video)
+          switchEvidence.push({ phase: replayReturn ? 'replayed' : 'returned', position, ...during, saved,
+            writes: writes.slice(), metadata: waiting?.[1].metadata, comparedBytes: pixels.length })
         }
         traceOpening(failed ? 'cancelled' : 'restored')
       }
@@ -1591,8 +1666,23 @@ export async function exerciseWebVideoLifetime(name: WebVideoLifetimeCase, bytes
         original.some(value => value !== 0), 'The decoder did not present the first picture privately')
       held.delete(id); frames.delete(id); holdFrames = false
       heldFrame.callback(heldFrame.now, heldFrame.metadata)
-      const reason = rejectOpening ? await rejected(loading) : undefined
-      const opened = rejectOpening ? undefined : await loading
+      const failure = rejectOpening || cancelRewind ? rejected(loading) : undefined
+      if (stuckRewind) {
+        await until(() => opening.writes.length === 2 && video.currentTime === 0 && video.seeking)
+        host.setPagePaused(true)
+        await send({ op: 'pauseAll', paused: true })
+        await new Promise(resolve => setTimeout(resolve, 1150))
+        host.setPagePaused(false)
+        openingTrace.push({ event: 'page-resumed', at: performance.now(), writes: opening.writes.slice(), seeking: video.seeking })
+        check(video.paused && video.seeking && opening.writes.length === 2 &&
+          Math.abs(opening.writes[0]! - .043) < 1e-6 && !playClocks.length &&
+          !!video.closest('.video-presentation-surface') && gain.volume === 0,
+        'A pending opening clock became public or retried before both pause owners resumed')
+        if (cancelRewind) await send({ op: 'close', id: 7, epoch: 2 })
+        await send({ op: 'pauseAll', paused: false })
+      }
+      const reason = await failure
+      const opened = failure ? undefined : await loading
       if (displaceOpening) {
         const moved = openingReturns.find(frame => frame.requested === 0 && Math.abs(frame.time - 1.043) < 1e-6)
         const restored = openingReturns.find(frame => frame.requested > 0 && frame.frames > (moved?.frames ?? Infinity) &&
@@ -1606,7 +1696,10 @@ export async function exerciseWebVideoLifetime(name: WebVideoLifetimeCase, bytes
       }
       if (pausedOpening) check(!playClocks.length && !frames.size && !held.size &&
         !document.querySelector('.video-presentation-surface'), 'Paused preparation played or left a private surface')
-      if (rejectOpening) {
+      if (cancelRewind) {
+        check(reason?.includes('cancelled') && opening.writes.length === 2 && !video.isConnected &&
+          !audio.size && !urls.size, 'A cancelled opening reissued the zero seek')
+      } else if (rejectOpening) {
         const shifted = openingReturns.filter(frame => frame.requested === 0 && Math.abs(frame.time - 1.043) < 1e-6)
         check(reason?.includes('lost its recovered opening picture') && shifted.length === 2 &&
           shifted[1]!.frames > shifted[0]!.frames && opening.writes.filter(value => value === 0).length === 2 &&
@@ -1615,6 +1708,7 @@ export async function exerciseWebVideoLifetime(name: WebVideoLifetimeCase, bytes
         const result = picture()
         check(video.paused && !video.seeking && video.currentTime === 0 && opened?.snapshot?.position === 0 &&
           (displaceOpening ? opening.writes.length >= 4 && Math.abs(opening.writes[0]! - .043) < 1e-6 :
+            stuckRewind ? opening.writes.length === 3 && opening.writes[1] === 0 && opening.writes[2] === 0 :
             zero ? opening.writes.length === 1 && opening.writes[0] === 0 :
             opening.writes.length === 2 && Math.abs(opening.writes[0]! - .043) < .000001 && opening.writes[1] === 0) &&
           original.every((value, at) => value === result[at]) && !frames.size &&
@@ -1622,7 +1716,7 @@ export async function exerciseWebVideoLifetime(name: WebVideoLifetimeCase, bytes
       }
       switchEvidence.push({ phase: displaceOpening || pausedOpening ? name : 'warm-opening', before, metadata: heldFrame.metadata,
         openingReturns, displacedBytes: displaced.pixels?.length, writes: opening.writes.slice(),
-        snapshot: opened?.snapshot, comparedBytes: rejectOpening ? 0 : original.length, plays: playClocks.length, reason })
+        snapshot: opened?.snapshot, comparedBytes: failure ? 0 : original.length, plays: playClocks.length, reason })
     } else if (name === 'switch-selected-opening' || name === 'switch-opening-audio') {
       const timeline = await readVideoTimeline(bytes), language = name === 'switch-opening-audio',
         width = language ? 64 : 80, height = language ? 48 : 60

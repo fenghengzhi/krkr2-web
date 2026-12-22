@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { canRetainOpeningPicture, canRetainSelectedOpening, firstFrameRecoveryExcursion, firstFrameRecoveryPosition, needsFreshOpening,
+import { canRetainOpeningPicture, canRetainSelectedOpening, canRetryOpeningRewind, firstFrameRecoveryExcursion, firstFrameRecoveryPosition, needsFreshOpening,
   holdInitialVideoClock, observeOpeningRewind, pausedOpeningAddress, pauseVideoForClock, confirmPlaybackClock, recoverVideoFirstFrame, VideoPlaybackPause, watchSilentProgress,
   type SilentProgress } from '../../src/backends/video/browser/first-frame-recovery.ts'
 import type { VideoTimeline } from '../../src/engine/ports/video.ts'
@@ -24,6 +24,21 @@ test('a frozen opening before the first addressable MP4 picture waits for presen
   video.seekable.length = 1
   video.seekable.start = () => 0
   assert.equal(holdInitialVideoClock(video, first, 0), false)
+})
+
+test('a stuck opening rewind can only reissue zero while the paused first picture remains reachable', () => {
+  const timeline: VideoTimeline = { times: [1000 / 6, 250], duration: 12333, frameDuration: 1000 / 12,
+    audioStreams: 1, videoStreams: 1 }
+  const video = { currentTime: 0, duration: 12.333, paused: true, seeking: true, error: null,
+    ended: false, readyState: 4, isConnected: true, seekable: { length: 1, start: () => 0, end: () => 12.333 } }
+  assert(canRetryOpeningRewind(video, timeline))
+  for (const change of [{ seeking: false }, { paused: false }, { ended: true }, { currentTime: .001 },
+    { readyState: 1 }, { isConnected: false }, { error: {} as MediaError }, { duration: Infinity },
+    { seekable: { length: 1, start: () => .001, end: () => 12.333 } },
+    { seekable: { length: 2, start: (i: number) => i ? .16 : 0, end: (i: number) => i ? 12.333 : .03 } }])
+    assert(!canRetryOpeningRewind({ ...video, ...change }, timeline))
+  for (const times of [[], [0, 80], [43, 43], [NaN, 100], [13000, 13250]])
+    assert(!canRetryOpeningRewind(video, { ...timeline, times }))
 })
 
 test('a paused first-picture seek checks only the contiguous addressable part of the audio lead-in', () => {

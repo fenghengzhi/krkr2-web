@@ -10,7 +10,8 @@ import { installVideoAudioProbe, observeVideoAudio, observeVideoMedia, type Vide
 import { legacyFrameCode } from '../helpers/legacy-video-game.ts'
 import { pointerPixel } from '../helpers/pointer-pixel.ts'
 import { installHandoffReadbacks, type ProbeWindow } from '../helpers/video-handoff-capture.ts'
-import { installVideoSeekRegistrations, observeVideoSeekRegistrations } from '../helpers/video-seek-registration.ts'
+import { checkVideoRefreshCleanup, installVideoSeekRegistrations, observeVideoSeekRegistrations,
+  pendingVideoRequests } from '../helpers/video-seek-registration.ts'
 import { xp3Fixture } from '../helpers/xp3-fixtures.ts'
 import { compactSoundtracks, omitFirstOffsets } from '../helpers/mp4-implicit.ts'
 
@@ -248,6 +249,7 @@ for (const layout of ['inherited', 'implicit', 'compact'])
           Debug.message("single-tracks="+movie.numberOfVideoStream+","+movie.numberOfAudioStream+","+movie.enabledAudioStream);`,
         viewports: unknown[] = [], errors: string[] = [], observations: unknown[] = []
       await installVideoAudioProbe(page)
+      await installVideoSeekRegistrations(page, true)
       await observeVideoFrames(page)
       page.on('pageerror', error => errors.push(error.message))
       await page.goto('/?backend=' + backend)
@@ -283,11 +285,17 @@ for (const layout of ['inherited', 'implicit', 'compact'])
         observations.push(stopped)
         expect(stopped.liveUrls).toBe(0)
         expect(stopped.revokedUrls).toBe(stopped.createdUrls)
+        const retired = await observeVideoSeekRegistrations(page)
+        checkVideoRefreshCleanup(retired)
+        expect(pendingVideoRequests(retired)).toEqual([])
         expect(errors).toEqual([])
       } finally {
         const media = await observeVideoMedia(page).catch(error => ({ error: String(error) }))
+        const registrations = await observeVideoSeekRegistrations(page).catch(error => ({ error: String(error) }))
+        const logs = await page.evaluate(() => document.getElementById('logs')?.innerText).catch(error => String(error))
         await info.attach('single-' + layout, { contentType: 'application/json', body: JSON.stringify({
           backend, packed, implicit, layout, input: createHash('sha256').update(bytes).digest('hex'), observations, errors, viewports, media,
+          registrations, logs,
         }) })
       }
     })

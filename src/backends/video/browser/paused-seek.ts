@@ -332,7 +332,7 @@ export function canReplayLayerZero(
 /** Retain the current visible image in the same plane, below any mixing
  * bitmap. The real video stays connected and continues to receive callbacks.
  * The owner's layout keeps the decoder transparent during resizes. */
-export function coverPausedVideo(video: HTMLVideoElement): () => void {
+export function coverPausedVideo(video: HTMLVideoElement) {
   const canvas = video.ownerDocument.createElement('canvas')
   const previous = video.style.opacity
   const release = () => {
@@ -353,7 +353,7 @@ export function coverPausedVideo(video: HTMLVideoElement): () => void {
     context.drawImage(video, 0, 0)
     video.after(canvas)
     video.style.opacity = '0'
-    return release
+    return { canvas, release }
   } catch (error) { release(); throw error }
 }
 

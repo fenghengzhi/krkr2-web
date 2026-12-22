@@ -84,6 +84,8 @@ for (const name of [
   'edit-return-stalled-resume-layer',
   'edit-return-stalled-resume-mixer',
   'edit-return-stalled-replay-layer',
+  'edit-return-stalled-replay-overlay',
+  'edit-return-stalled-replay-mixer',
   'switch-batch',
   'switch-batch-close',
   'switch-batch-drift',
@@ -94,6 +96,8 @@ for (const name of [
   'retain-warm-opening',
   'displaced-warm-opening',
   'retain-paused-opening',
+  'retry-paused-opening',
+  'cancel-paused-opening',
   'displaced-paused-opening',
   'reject-paused-opening',
   'retain-zero-opening',
@@ -189,11 +193,13 @@ for (const name of [
       try {
         return { result: await module.exerciseWebVideoLifetime(name, bytes, trace), trace }
       } catch (error) {
-        if (!name.startsWith('edit-return-') && !name.startsWith('opening-eof-') && name !== 'prepare-late-layer') throw error
+        if (!name.startsWith('edit-return-') && !name.startsWith('opening-eof-') &&
+            !name.endsWith('-paused-opening') && name !== 'prepare-late-layer') throw error
         return { error: error instanceof Error ? error.message + '\n' + error.stack : String(error), trace }
       }
     }, name)
-    if (returning || name.startsWith('opening-eof-') || name === 'prepare-late-layer') await test.info().attach('opening-clock-and-submissions', {
+    if (returning || name.startsWith('opening-eof-') || name.endsWith('-paused-opening') ||
+        name === 'prepare-late-layer') await test.info().attach('opening-clock-and-submissions', {
       body: Buffer.from(JSON.stringify({ name, events: run.trace, error: run.error })), contentType: 'application/json',
     })
     if (!run.result) throw new Error(run.error)
@@ -305,9 +311,12 @@ for (const name of [
     if (name === 'prepare-late-layer') expect(result.switchEvidence).toMatchObject([{
       phase: name, retry: [0], comparedBytes: 12288, restored: { status: 'pause', position: 0, frame: 0 },
     }])
-    if (name === 'edit-return-stalled-replay-layer') expect(result.switchEvidence).toMatchObject([
-      { phase: 'replayed', comparedBytes: 12288, muted: true, volume: 0, rate: .5 },
-      { phase: 'closed', live: 0, muted: true, volume: 0, rate: .5 },
+    if (name.startsWith('edit-return-stalled-replay-')) expect(result.switchEvidence).toMatchObject([
+      { phase: 'replayed', position: name.endsWith('mixer') ? 20 : 0, comparedBytes: 12288, muted: true, volume: 0, rate: .5,
+        ...(name.endsWith('layer') ? {} : { saved: { rate: 1.25, volume: 73000, balance: -13000 } }) },
+      { muted: true, volume: 0, rate: .5, ...(name.endsWith('mixer')
+        ? { phase: 'cancelled', live: 1, comparedBytes: 12288 }
+        : { phase: 'closed', live: 0 }) },
     ])
     else if (returning) expect(result.switchEvidence).toMatchObject([
       { phase: 'returned', position: name.endsWith('mixer') ? 20 : 0, comparedBytes: 12288 },
@@ -321,7 +330,12 @@ for (const name of [
     if (name === 'displaced-warm-opening') expect(result.switchEvidence).toMatchObject([{
       phase: name, snapshot: { position: 0 }, comparedBytes: 12288, displacedBytes: 12288,
     }])
-    if (name.endsWith('-paused-opening')) expect(result.switchEvidence).toMatchObject([{
+    if (name === 'cancel-paused-opening' || name === 'retry-paused-opening') expect(result.switchEvidence).toMatchObject([{
+      phase: name, plays: 0, ...(name === 'cancel-paused-opening'
+        ? { writes: [expect.any(Number), 0], comparedBytes: 0, reason: expect.stringContaining('cancelled') }
+        : { writes: [expect.any(Number), 0, 0], comparedBytes: 12288, snapshot: { position: 0, status: 'stop' } }),
+    }])
+    else if (name.endsWith('-paused-opening')) expect(result.switchEvidence).toMatchObject([{
       phase: name, plays: 0,
       ...(name === 'retain-paused-opening' ? {} : { displacedBytes: 12288 }),
       ...(name === 'reject-paused-opening'
