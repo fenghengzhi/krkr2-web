@@ -4,6 +4,24 @@ import { DrawDevices } from '../../src/engine/scene/draw-devices.ts'
 
 const target = (window: number, zoomed = false) => ({ zoomed, main: window === 1 })
 
+test('passthrough manager admission uses the current extension setting without replacing either device', () => {
+  const args = new Map<string, string>()
+  let resets = 0
+  const devices = new DrawDevices(() => { resets++ }, key => args.get(key))
+  try {
+    devices.attach(1, devices.create('game'), 'game')
+    devices.attach(2, devices.create('notes'), 'notes')
+    const before = resets
+    for (const setting of [undefined, 'no', 'yes', 'YES', 'no']) {
+      if (setting) args.set('-webmultiroot', setting)
+      if (setting === 'yes') devices.checkAdditionalManager(1)
+      else assert.throws(() => devices.checkAdditionalManager(1), /"passthrough" device/)
+      assert(devices.attached(1) && devices.attached(2))
+      assert.equal(resets, before)
+    }
+  } finally { devices.dispose() }
+})
+
 test('a main Window can request double buffering without changing an unscaled secondary Window', () => {
   const args = new Map([['-usedb', 'yes']]), devices = new DrawDevices(() => {}, name => args.get(name))
   const destination = { x: -13, y: 7, width: 50, height: 20 }

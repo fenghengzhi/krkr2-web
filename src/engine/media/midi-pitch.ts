@@ -6,7 +6,6 @@
  * This does not reproduce its instrument bank or bend glide. */
 export class MidiPitch {
   private parameter = 0x3fff
-  private registered = true
   private bendSemitones = 2
   private fine = 8192
   private coarse = 64
@@ -16,7 +15,6 @@ export class MidiPitch {
     // preserves tuning parameters and their current selection at this point.
     if (previous) {
       this.parameter = previous.parameter
-      this.registered = previous.registered
       this.bendSemitones = previous.bendSemitones
       this.fine = previous.fine
       this.coarse = previous.coarse
@@ -27,14 +25,13 @@ export class MidiPitch {
     // Invalid raw data bytes are still transported by midiOut's native
     // parser; they do not define a valid parameter update in this renderer.
     if (!Number.isInteger(value) || value < 0 || value > 127) return
-    if (controller === 101) {
-      this.registered = true
-      this.parameter = (this.parameter & 127) | (value << 7)
-    } else if (controller === 100) {
-      this.registered = true
-      this.parameter = (this.parameter & 0x3f80) | value
-    } else if (controller === 98 || controller === 99) this.registered = false
-    else if (this.registered && (controller === 6 || controller === 38)) {
+    // Microsoft MIDI 4db4520, SynthEngine::ControlChange. Either half of
+    // an NRPN clears both RPN selectors. A later single selector byte must
+    // not combine with the previous parameter, including across CC121.
+    if (controller === 101) this.parameter = (this.parameter & 127) | (value << 7)
+    else if (controller === 100) this.parameter = (this.parameter & 0x3f80) | value
+    else if (controller === 98 || controller === 99) this.parameter = 0x3fff
+    else if (controller === 6 || controller === 38) {
       if (this.parameter === 0) {
         if (controller === 6) this.bendSemitones = value
       } else if (this.parameter === 1) {

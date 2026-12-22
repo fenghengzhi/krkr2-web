@@ -151,6 +151,49 @@ async function installCursorGate(page: Page) {
 for (const backend of ['asyncify', 'jspi']) {
   for (const binary of [false, true]) {
     const variant = `${backend}/${binary ? 'bytecode' : 'source'}`
+    test(`${variant}: a retained chapter button points at the visible page before and after joining its next panel`, async ({ page }) => {
+      const game = await launchWindowAttention(page, backend, binary, source + String.raw`
+var newPage,routeHover=false;
+ra.onMouseMove=function(x,y,shift){
+ if(x==105 && y==65 && !global.routeHover){global.routeHover=true;Debug.message("cursor-on-page");}
+};
+wa.onKeyDown=function(key,shift){
+ if(key==118){
+  invalidate global.cursorParent;
+  var item=global.cursorChild;
+  if(item.parent!==null || !item.focus())throw new Exception("Chapter unavailable");
+  item.cursorX=16;item.setCursorPos(105,65);
+  Debug.message("cursor-held:"+[item.cursorX,item.cursorY,int(item.getLayerAt(105,65)===global.ra)].join("|"));
+ }else if(key==119){
+  global.newPage=new Layer(global.wa,global.ra);
+  global.newPage.setPos(40,20,110,70);global.newPage.visible=true;
+  global.cursorChild.parent=global.newPage;
+  global.cursorChild.cursorY=12;
+  Debug.message("cursor-restored:"+[global.ra.cursorX,global.ra.cursorY,int(global.cursorChild.focused)].join("|"));
+ }
+};
+`)
+      const a = game.surface('Cursor A'), canvas = a.locator('canvas[data-window-id]')
+      try {
+        await canvas.scrollIntoViewIfNeeded()
+        await canvas.focus()
+        await expect(a.locator('.game-text-input')).toBeFocused()
+        await page.keyboard.press('F7')
+        await expect(page.getByText('cursor-held:105|65|1', { exact: true })).toBeVisible()
+        await expect(page.getByText('cursor-on-page', { exact: true })).toBeVisible()
+        await expectCursor(a, 105, 65)
+        await page.keyboard.press('F8')
+        await expect(page.getByText('cursor-restored:59|36|1', { exact: true })).toBeVisible()
+        await expectCursor(a, 59, 36)
+        const point = await a.locator('.game-virtual-cursor').boundingBox()
+        expect(point).not.toBeNull()
+        await page.mouse.click(point!.x + 12, point!.y + 12)
+        await expect(page.getByText('cursor-click:1', { exact: true })).toBeVisible()
+        await expect(a.locator('.game-virtual-cursor')).toHaveCount(0)
+        await expect(page.locator('#logs .error')).toHaveCount(0)
+      } finally { await game.stop() }
+    })
+
     test(`${variant}: Layer cursor marker projects zoom and CSS geometry, preserves hit testing and retires with its Window`, async ({ page }, info) => {
       const game = await launchWindowAttention(page, backend, binary, source),
         a = game.surface('Cursor A'), b = game.surface('Cursor B'),

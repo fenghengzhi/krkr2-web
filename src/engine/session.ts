@@ -1332,6 +1332,7 @@ export class EngineSession {
         this.runtime,
         this.layers,
         this.windows,
+        id => this.drawDevices.checkAdditionalManager(id),
         (layer) => {
           this.redrawRequests.delete(layer.id)
           this.deferredPaint.delete(layer.id)
@@ -2324,7 +2325,7 @@ export class EngineSession {
       controller = this.inputControllers.get(layer.windowId)
     // The primary Layer can exchange positions within its manager, so its
     // current identity need not equal the manager's stable creation identity.
-    return window && controller && controller.attached(id)
+    return window && controller && controller.manages(id)
       ? window
       : undefined
   }
@@ -2367,12 +2368,10 @@ export class EngineSession {
   }
   private cursorPosition(id: number): { x: number; y: number } {
     const layer = this.layers.get(id)
-    let root = layer
-    while (root.parent) root = this.layers.get(root.parent)
-    // Native detached Layers have no Manager and return zero immediately.
-    // A secondary manager is different: DrawDevice supplies primary (0,0),
-    // then the Layer getter still subtracts its ancestry's coordinates.
-    if (!root.primary || !this.registeredWindow(layer.windowId)) return { x: 0, y: 0 }
+    // LayerIntf.cpp 2619-2688 uses Manager for cursor access. The offset
+    // follows only existing parent links, even for a retained menu panel.
+    if (layer.managerDetached || !this.layers.managerRoot(layer.managerId) ||
+        !this.registeredWindow(layer.windowId)) return { x: 0, y: 0 }
     const window = this.cursorWindow(id), offset = this.cursorOffset(layer)
     if (!window) return {
       x: Number(BigInt.asIntN(32, -offset.x)),
@@ -5903,6 +5902,8 @@ export class EngineSession {
       case 'Window.primary': {
         const window = this.windows!.get(number(0))
         const id = this.inputControllers.get(window.id)?.root() ?? 0
+        if (!id && !window.finished && this.drawDevices.attached(window.id))
+          throw new TvpError('TVPWindowHasNoLayer', [], 'Window has no primary Layer')
         value = !id || window.finished ? null : (this.layerObjects!.owner(id) ?? null)
         break
       }

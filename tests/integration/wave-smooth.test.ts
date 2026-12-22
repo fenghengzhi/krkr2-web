@@ -44,12 +44,15 @@ for (const binary of [false, true]) test(`${variant}/${binary ? 'bytecode' : 'so
     assert.equal(crossingRoute.length, held + 1)
     await session.evaluate(`(global.music=crossingPrime(${crossingRoute.length}),0)`)
     const choice = '[music.flags[0],music.flags[1],music.paused,music.samplePosition,music.route].join("|")'
+    const branches = '[music.flags[2],music.flags[3]].join("|")'
     assert.equal(await session.evaluate(choice), '1|4|1|125|')
+    assert.equal(await session.evaluate(branches), '4|0')
     await settleAudioPages(audio)
     for (let unit = 5; unit <= held; unit++) {
       clock.advance(125); await session.idle()
       pcm(Array(125).fill(0))
       assert.equal(await session.evaluate(choice), `1|${unit}|1|125|`)
+      assert.equal(await session.evaluate(branches), `4|${unit - 4}`)
     }
     assert.equal(audio.mixer.hasClockWork, false)
     await session.evaluate('crossingResume(music)')
@@ -60,6 +63,7 @@ for (const binary of [false, true]) test(`${variant}/${binary ? 'bytecode' : 'so
       assert.equal(await session.evaluate('music.route'), crossingRoute.slice(0, at + 1))
     }
     assert.equal(await session.evaluate(choice), `0|${held + 1}|0|125|${crossingRoute}`)
+    assert.equal(await session.evaluate(branches), `5|${held - 4}`)
     await session.evaluate('(invalidate music,0)')
     assert.equal(audio.inspect().voices, 0)
     assert.deepEqual(audio.mixer.inspectStreams(), { voices: 0, bytes: 0, pending: 0, reservedBytes: 0 })

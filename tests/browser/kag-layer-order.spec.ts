@@ -75,10 +75,37 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
       if (await exit.isVisible()) await exit.click()
       const canvas = page.locator('.game-window[data-window-id] canvas[data-window-id]')
       await expect(canvas).toHaveCount(1)
-      const sample = async () => {
-        const image = readScreenshotPng(await canvas.screenshot())
-        const at = (Math.floor(image.height * 36 / 480) * image.width + Math.floor(image.width * 40 / 640)) * 4
-        return [...image.rgba.subarray(at, at + 4)]
+      const checkButton = async (phase: string, rgb: number[]) => {
+        const expected = [...rgb, 255]
+        let firstMismatch: Buffer | undefined
+        // Evaluating a command scrolls the console into view. Bring the
+        // game back before the compositor's screenshot request. Also
+        // compare the interior of the transferred 32 x 24 menu bitmap.
+        try {
+          await expect.poll(async () => {
+            const paint = await canvas.evaluate(async (node, expected) => {
+              const source = node as HTMLCanvasElement
+              source.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'instant' })
+              await new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve())))
+              const ctx = new OffscreenCanvas(24, 16).getContext('2d', { willReadFrequently: true })!
+              ctx.imageSmoothingEnabled = false
+              ctx.drawImage(source, -28, -28, 640, 480)
+              const pixels = ctx.getImageData(0, 0, 24, 16).data, center = (8 * 24 + 12) * 4
+              return { width: source.width, height: source.height, bounds: source.getBoundingClientRect().toJSON(),
+                scroll: [window.scrollX, window.scrollY], center: [...pixels.slice(center, center + 4)],
+                difference: pixels.findIndex((byte, i) => byte !== expected[i % 4]) }
+            }, expected)
+            const start = Date.now(), png = await canvas.screenshot(), elapsed = Date.now() - start
+            const image = readScreenshotPng(png)
+            const at = (Math.floor(image.height * 36 / 480) * image.width + Math.floor(image.width * 40 / 640)) * 4
+            const center = [...image.rgba.subarray(at, at + 4)]
+            if (paint.difference !== -1 || center.some((value, index) => value !== expected[index])) firstMismatch ??= png
+            observations.push({ phase, expected, paint, compositor: { center, elapsed, width: image.width, height: image.height } })
+            return { center, difference: paint.difference, source: paint.center }
+          }).toEqual({ center: expected, difference: -1, source: expected })
+        } finally {
+          if (firstMismatch) await info.attach('order-first-mismatch-' + phase, { body: firstMismatch, contentType: 'image/png' })
+        }
       }
       const steps = [
         { expression: 'orderKagSetup()', state: '2000001,button', rgb: [200,60,20] },
@@ -87,9 +114,9 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
         { expression: '(orderButton.setOptions(%[index:1000]),orderKagState())', state: '1000,history', rgb: [32,64,128] },
         { expression: '(orderButton.restore(Scripts.evalStorage(System.dataPath+"menu-layer.tjs")),orderKagState())', state: '2000001,button', rgb: [200,60,20] },
       ]
-      for (const step of steps) {
+      for (const [index, step] of steps.entries()) {
         await evaluate(page, step.expression, step.state)
-        await expect.poll(sample).toEqual([...step.rgb, 255])
+        await checkButton('step-' + index, step.rgb)
       }
       await info.attach('restored-kag-layer', { body: await canvas.screenshot(), contentType: 'image/png' })
       await evaluate(page, `orderKagTransitionSetup(${binary ? 'true' : 'false'})`,
@@ -101,7 +128,7 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
       // ordinary counter and final exchange; no script stop or ordering fixup.
       await expect.poll(() => read('orderKagTransitionState()'), { timeout: 15000 })
         .toBe('2000001|2000002|2000003|partner|0|1|0|')
-      await expect.poll(sample).toEqual([32, 96, 208, 255])
+      await checkButton('partner', [32, 96, 208])
       const choice = await pointerPixel(canvas, 40, 36)
       await page.mouse.click(choice.x, choice.y)
       await expect(page.getByText('order-route-selected:7', { exact: true })).toBeVisible()
@@ -111,7 +138,11 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
       await info.attach('transitioned-kag-layer', { body: await canvas.screenshot(), contentType: 'image/png' })
       await expect(page.locator('#logs .error')).toHaveCount(0)
     } finally {
-      if (await page.locator('#stop').isEnabled()) await page.locator('#stop').press('Enter')
-      await expect(page.locator('#status')).toHaveText('待机')
+      try {
+        await info.attach('kag-order-observations', { body: JSON.stringify(observations), contentType: 'application/json' })
+      } finally {
+        if (await page.locator('#stop').isEnabled()) await page.locator('#stop').press('Enter')
+        await expect(page.locator('#status')).toHaveText('待机')
+      }
     }
   })

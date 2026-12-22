@@ -18,7 +18,7 @@ export const layerFocusCases = [
   { id: 'focus-neighbor-single', expected: '1|1|1|1|1|next:none,prev:none,next:none,prev:none|1|1|1|next:none' },
   { id: 'focus-neighbor-child', expected: '1|1|1|1|1|next:root,prev:root,next:root,prev:root' },
   { id: 'focus-neighbor-mode', expected: '1|1|next:none|1|1|next:root' },
-  { id: 'focus-staged-manager', expected: '1|1|1|1|1|1|1|1|1|1|1|1' },
+  { id: 'focus-passthrough-limit', expected: 'rejected|1|1|1|1|1' },
   { id: 'focus-rejoin-manager', expected: '0|1|1|1|0|0|0|1|1|1|1|before:button:1,focus:button:1' },
   { id: 'focus-rejoin-modal', expected: '1|1|1|1|1|1|1|before:first:1,focus:first:1,before:last:1,focus:last:1' },
   { id: 'focus-locked-callbacks', expected: '1|1|1|1|blur:0,focus pending,focus:0,focus pending' },
@@ -118,8 +118,33 @@ class FocusReturnLayer extends FocusResultLayer {
   super.onSearchNextFocusable(redirect===null?layer:redirect);
  }
 }
-// Layer operations use the receiver's manager. Window queries follow
-// DrawDevice's first manager, including after the cover is unregistered.
+// The stock Window selects PassThroughDrawDevice. The pinned SDK can
+// surface its failed registration through the subsequent RemoveLayerManager
+// error. Keep the actual diagnostic and verify the existing tree survives.
+function focusPassThroughRun(owned){
+ var w=new Window();owned.add(w);
+ var cover=new Layer(w,null);w.add(cover);cover.focusable=true;cover.focus();
+ var state="accepted",extra=null;
+ try{extra=new Layer(w,null);}
+ catch(e){
+  var text=string(e.message);Debug.message("focus-primary-error:"+text);
+  if(text.indexOf("does not support layer manager more than 1")<0 && text.indexOf("DrawDevice.cpp line 121")<0)throw e;
+  state="rejected";
+ }
+ if(extra!==null)w.add(extra);
+ var r=[state,int(w.primaryLayer===cover),int(w.focusedLayer===cover && cover.focused)];
+ var link=new Layer(w,cover);w.add(link);link.visible=link.focusable=true;
+ r.add(int(link.focus() && w.focusedLayer===link));
+ invalidate link;invalidate cover;
+ System.assignMessage("TVPWindowHasNoLayer","no chapter page");
+ var missing=false;
+ try{var gone=w.primaryLayer;}catch(e){if(e.message!="no chapter page")throw e;missing=true;}
+ r.add(int(missing && w.focusedLayer===null));
+ var menu=new Layer(w,null);w.add(menu);menu.focusable=true;
+ r.add(int(w.primaryLayer===menu && menu.focus() && menu.focused));
+ return r.join("|");
+}
+// The Web extension keeps the full staged-menu contract separately.
 function focusStagedRun(owned){
  var w=new Window();owned.add(w);
  var cover=new Layer(w,null);w.add(cover);cover.focusable=true;cover.focus();
@@ -201,6 +226,7 @@ function focusLockedRun(owned){
 }
 function layerFocusRun(id,owned){
  global.focusResultLog.clear();global.focusResultDirections.clear();global.focusResultRedirect=void;
+ if(id=="focus-passthrough-limit")return focusPassThroughRun(owned);
  if(id=="focus-staged-manager")return focusStagedRun(owned);
  if(id=="focus-rejoin-manager")return focusRejoinRun(owned);
  if(id=="focus-rejoin-modal")return focusRejoinModalRun(owned);

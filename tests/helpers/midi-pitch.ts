@@ -20,6 +20,16 @@ export const midiPitchCases = [
     [0xb0, 101, 0], [0xb0, 100, 0], [0xb0, 6, 2], [0xb0, 38, 25], [0xe0, 0, 0]], key: 78, bend: 8192 },
   { name: 'nrpn', messages: [[0xb0, 101, 0], [0xb0, 100, 0], [0xb0, 6, 12],
     [0xb0, 99, 0], [0xb0, 98, 1], [0xb0, 6, 2], [0xb0, 38, 50], [0xe0, 0, 0]], key: 57, bend: 8192 },
+  // Either NRPN byte deselects both halves of the old RPN. Sending only
+  // one selector afterwards must not retune the next instrument.
+  { name: 'nrpn-low-then-rpn-high', messages: [[0xb0, 101, 0], [0xb0, 100, 2], [0xb0, 6, 76],
+    [0xb0, 98, 1], [0xb0, 101, 0], [0xb0, 6, 52]], key: 81, bend: 8192 },
+  { name: 'nrpn-high-then-rpn-low', messages: [[0xb0, 101, 0], [0xb0, 100, 1], [0xb0, 6, 96],
+    [0xb0, 99, 5], [0xb0, 100, 2], [0xb0, 6, 52]], key: 69, bend: 10240 },
+  { name: 'nrpn-reset-then-fine-data', messages: [[0xb0, 101, 0], [0xb0, 100, 1], [0xb0, 38, 64],
+    [0xb0, 99, 0], [0xb0, 121, 0], [0xb0, 101, 0], [0xb0, 38, 0]], key: 69, bend: 8224 },
+  { name: 'nrpn-reselect-bend-range', messages: [[0xb0, 101, 0], [0xb0, 100, 2],
+    [0xb0, 98, 2], [0xb0, 100, 0], [0xb0, 101, 0], [0xb0, 6, 12], [0xe0, 0, 0]], key: 57, bend: 8192 },
   { name: 'msb-keeps-fine', messages: [[0xb0, 101, 0], [0xb0, 100, 1],
     [0xb0, 6, 64], [0xb0, 38, 64], [0xb0, 6, 64]], key: 69, bend: 8224 },
   { name: 'selector-back', messages: [[0xb0, 101, 0], [0xb0, 100, 1], [0xb0, 6, 96],
@@ -79,6 +89,13 @@ function pitchUp(){MIDISoundBuffer.midiOut(<% b0 65 00 b0 64 02 b0 06 4c b0 65 7
 function pitchDown(){MIDISoundBuffer.midiOut(<% b0 65 00 b0 64 02 b0 06 34 b0 65 7f b0 64 7f %>);}
 function pitchFine(){MIDISoundBuffer.midiOut(<% b0 65 00 b0 64 02 b0 06 40 b0 65 00 b0 64 01 b0 06 00 b0 26 00 b0 65 7f b0 64 7f %>);}
 function pitchControllers(){MIDISoundBuffer.midiOut(<% b0 79 00 %>);}
+function pitchPartial(){
+ MIDISoundBuffer.midiOut(<% b0 65 00 b0 64 02 b0 06 4c b0 62 01 %>);
+ pitchControllers();
+ MIDISoundBuffer.midiOut(<% b0 65 00 b0 06 34 %>);
+ pitchReplay();
+}
+function pitchComplete(){MIDISoundBuffer.midiOut(<% b0 64 02 b0 06 34 %>);pitchReplay();}
 function pitchBend(){MIDISoundBuffer.midiOut(<% b0 65 00 b0 64 00 b0 06 0c e0 00 00 %>);}
 function pitchReplay(){pitchMusic.stop();pitchMusic.play();}
 function pitchModule(){MIDISoundBuffer.midiOut(<% f0 7e 7f 09 01 f7 %>);pitchMusic.stop();pitchMusic.play();}
@@ -102,6 +119,8 @@ function pitchNext(){
  else if(pitchStep==10)pitchModule();
  else if(pitchStep==11)pitchStart("pitch-scale.mid");
  else if(pitchStep==12)pitchMusic.position=1500;
+ else if(pitchStep==13){pitchStart("pitch-base.mid");pitchPartial();}
+ else if(pitchStep==14)pitchComplete();
  else throw new Exception("Pitch route exceeded its bound");
  pitchStep++;Debug.message("pitch-step:"+pitchStep+":"+pitchMusic.status);
 }

@@ -13,6 +13,8 @@ export const smoothSamples = (values: readonly number[]) => values.map((sample) 
 
 // A 125-sample phrase at 1 kHz fills exactly one Decode unit. Both
 // routes end back at 125. Only the river route mixes the two ramps.
+// The label at 125 counts all phrases. The counters at 20 and 145
+// identify the chosen branch even while audio output is paused.
 export const riverPhrase = [...smoothBefore, ...smoothAfter, ...Array<number>(93).fill(16384)]
 export const hillPhrase = Array<number>(125).fill(16384)
 // The first four river phrases came from StartPlay. Each hill phrase
@@ -35,8 +37,10 @@ export function waveSmoothFiles(): Record<string, Uint8Array> {
 Link {From=133;To=8;Smooth=True;Condition=eq;CondVar=0;RefValue=0;}
 Link {From=157;To=32;}
 Label {Position=8;Name='river';}
+Label {Position=20;Name=':[2]++';}
 Label {Position=125;Name=':[1]++';}
 Label {Position=133;Name='hill';}
+Label {Position=145;Name=':[3]++';}
 `),
     'smooth-short.wav': bytes, 'smooth-short.wav.sli': sidecar(true, true),
     'smooth-listen.wav': bytes, 'smooth-listen.wav.sli': sidecar(false, false),

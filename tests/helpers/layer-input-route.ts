@@ -129,6 +129,7 @@ if(Storages.isExistentStorage(stageFile)){
 `
 
 export const stagedInputRoute = chapterStartup + String.raw`
+ System.setArgument("-webmultiroot","yes");
  cover.onClick=function(x,y){global.revealChapters();};
  stageMenu=new Layer(stageWin,null);stageWin.add(stageMenu);stageMenu.setSize(160,80);
  stagePanel=new Layer(stageWin,stageMenu);stageWin.add(stagePanel);stagePanel.setSize(160,80);

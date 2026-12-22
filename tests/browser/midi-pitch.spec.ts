@@ -25,6 +25,8 @@ const stages = [
   { name: 'gs-cleared-by-GM', hz: 440 },
   { name: 'gs-split-file', hz: 440 * 2 ** (50 / 1200) },
   { name: 'gs-split-seek', hz: 440 * 2 ** (50 / 1200) },
+  { name: 'partial-selector-after-nrpn', hz: 880 },
+  { name: 'completed-selector-after-replay', hz: 220 },
 ] as const
 
 for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])

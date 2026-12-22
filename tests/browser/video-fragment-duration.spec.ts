@@ -176,7 +176,8 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true]) 
         if (offsetEdit) {
           const media = await observeVideoMedia(page), owned = await observeVideoAudio(page)
           const repeated = media.events.filter(event => event.event === 'loadeddata' &&
-            event.duration !== null && Math.abs(event.duration - expectedDuration - 1 / 6) <= .001001)
+            event.duration !== null && (Math.abs(event.duration - expectedDuration - 1 / 6) <= .001001 ||
+              Math.abs(event.duration - expectedDuration - 37 / 6) <= .001001))
           readings.push({ container, phase: 'edited-opening', repeated, owned })
           expect(media.dropped).toBe(0)
           expect(media.videos).toHaveLength(1)

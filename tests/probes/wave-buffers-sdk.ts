@@ -32,7 +32,10 @@ var reports=[],song,watchSong,began,holding=true;
 var queueLog=[],lastCount=-1;
 function reportSong(line){reports.add(line);reports.save("overture.txt");}
 function describeSong(){
- return [song.status,int(song.paused),song.samplePosition,song.route.length,song.flags[1],song.flags[0]].join("|");
+ // The L2 thread can decode while the status and position getters run.
+ // Take the startup count first, then record the two branch totals too.
+ var count=song.flags[1];
+ return [song.status,int(song.paused),song.samplePosition,song.route.length,count,song.flags[0]].join("|");
 }
 function observeSong(){
  if(holding){
@@ -43,6 +46,8 @@ function observeSong(){
   }
   if(elapsed<${l2 + 500})return;
   reportSong("held|"+describeSong());holding=false;
+  var decoded=[string(song.flags[1]),string(song.flags[2]),string(song.flags[3])];
+  decoded.save("held-branches.txt");
   queueLog.save("held-queue.txt");
   crossingResume(song);
   return;
@@ -120,6 +125,10 @@ if (process.argv[2] === 'prepare') {
         lines.length === (late ? 5 : 4) && lines[0] === `config|${l1}|${l2}` && lines.at(-1) === 'done'
     if (folder.startsWith('crossing-')) {
       const heldUnits = units + l2 / 125, queue = readRows(resolve(directory, 'held-queue.txt'))
+      const branches = readRows(resolve(directory, 'held-branches.txt'))
+      const branchCounts = [heldUnits, units, heldUnits - units]
+      const branchesMatched = branches.length === branchCounts.length &&
+        branches.every((count, index) => count === String(branchCounts[index]))
       const countsMatch = queue.length > 0 && queue.every((line, index) => {
         if (!/^\d+\|\d+\|125\|0$/.test(line)) return false
         const count = Number(line.split('|')[1])
@@ -128,9 +137,10 @@ if (process.argv[2] === 'prepare') {
       const observed = finished && /^queued\|play\|1\|\d+\|0\|\d+\|1$/.test(lines[1]!) &&
         /^held\|play\|1\|\d+\|0\|\d+\|1$/.test(lines[2]!) && /^heard\|[RH]+$/.test(lines[3]!) &&
         lines[3]!.length === 'heard|'.length + labels.length
-      return { l1, l2, late, run, lines, queue, countsMatch, observed, webExpectation: { units, heldUnits, labels, position: 125 },
+      return { l1, l2, late, run, lines, queue, countsMatch, branches, branchesMatched, observed,
+        webExpectation: { units, heldUnits, labels, position: 125, branchCounts },
         queueMatched: observed && lines[1] === 'queued|play|1|125|0|4|1',
-        heldMatched: observed && countsMatch && lines[2] === `held|play|1|125|0|${heldUnits}|1`,
+        heldMatched: observed && countsMatch && branchesMatched && lines[2] === `held|play|1|125|0|${heldUnits}|1`,
         routeMatched: observed && lines[3] === 'heard|' + labels }
     }
     const observed = finished && /^queued\|play\|1\|0\|0\|\d+$/.test(lines[1]!) &&

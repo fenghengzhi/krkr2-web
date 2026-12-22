@@ -181,7 +181,7 @@ export class InputController {
   }
   // Part removes the parent link. A surviving child keeps its manager
   // until its own invalidation, even between pages of a menu.
-  private manages(id: number): boolean {
+  manages(id: number): boolean {
     const manager = this.manager(this.root())
     return !!manager && this.manager(id) === manager && !this.layers.get(id).managerDetached
   }

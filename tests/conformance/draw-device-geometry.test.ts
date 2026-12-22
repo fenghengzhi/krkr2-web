@@ -17,6 +17,7 @@ function project(){
   return [root.cursorX,root.cursorY].join(",");
 }
 function addSecondary(){
+  System.setArgument("-webmultiroot","yes");
   var second=new Layer(win,null);second.setSize(70,80);second.fillRect(0,0,70,80,0xffff0000);
   global.hitTrace=[];
   second.onClick=function(x,y){global.hitTrace.add("secondary");};

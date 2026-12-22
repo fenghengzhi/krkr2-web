@@ -102,6 +102,7 @@ test('a very long low-rate pause fills only 48000 additional frames and drains e
       block(silence)
       assert.equal(mixer.snapshot(1).position, 125)
       assert.equal(mixer.snapshot(1).flags[1], 4 + Math.min(unit, 384))
+      assert.deepEqual(mixer.snapshot(1).flags.slice(2, 4), [4, Math.min(unit, 384)])
       assert.equal(mixer.hasClockWork, unit < 384)
     }
     mixer.command({ op: 'flag', id: 1, index: 0, value: 0 })
@@ -111,6 +112,7 @@ test('a very long low-rate pause fills only 48000 additional frames and drains e
     for (let unit = 0; unit < 384; unit++) block(hillPhrase, 'hill')
     block(riverPhrase, 'river')
     assert.equal(mixer.snapshot(1).flags[1], 389)
+    assert.deepEqual(mixer.snapshot(1).flags.slice(2, 4), [5, 384])
   } finally {
     mixer.command({ op: 'shutdown' })
     assert.equal(mixer.inspect().voices, 0)

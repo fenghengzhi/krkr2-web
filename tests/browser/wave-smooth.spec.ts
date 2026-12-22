@@ -85,8 +85,8 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
       expect(crossing.waveL2Units).toBe(l2 === 1000 ? undefined : l2 / 125)
       await expect.poll(async () => {
         const { snapshot } = await nativePhasePosition(page, crossing.id)
-        return [snapshot.paused, snapshot.position, ...snapshot.flags.slice(0, 2)]
-      }, { timeout: 10000 }).toEqual([true, 125, 1, held])
+        return [snapshot.paused, snapshot.position, ...snapshot.flags.slice(0, 4)]
+      }, { timeout: 10000 }).toEqual([true, 125, 1, held, 4, held - 4])
       await evaluate(page, 'smoothMusic.route.length', '0')
       await beginPhaseCapture(page, 2.75 + (l2 - 1000) / 1000)
       await click(6, false)

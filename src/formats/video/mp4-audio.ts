@@ -31,6 +31,9 @@ export interface CompletedFragmentDuration {
   readonly headerSeconds: number
   /** Video end plus a second copy of a confirmed opening composition delay. */
   readonly repeatedOffsetEnd?: number
+  /** Unedited video media length, only for a verified preroll-only edit
+   * whose video reaches the end of the entire selected presentation. */
+  readonly encodedVideoSeconds?: number
   /** Optional decoder view of the selected file. Applying this patch adds
    * a fragment duration inside unused mvex space without moving any box. */
   readonly fragmentHeader?: Mp4Patch
@@ -843,6 +846,7 @@ async function selectTracks(bytes: Mp4Data, selection: Mp4TrackSelection,
       return true
     }
     let complete = true, movieEnd = 0n, seconds = 0, repeatedOffsetEnd = 0, emptyMovie = contiguous
+    let editedVideoEnd = 0, encodedVideoSeconds = 0
     for (const track of tracks) if (!removed.has(track.id)) {
       if (!track.durationComputable || !track.samples || track.end <= 0 || track.end < track.decodeEnd) { complete = false; break }
       if (track.openEdit &&
@@ -862,7 +866,8 @@ async function selectTracks(bytes: Mp4Data, selection: Mp4TrackSelection,
       // An offset-only edit declares no duration. Keep a reversible
       // header set only when every selected duration was really zero.
       if (track.regularSamples || (track.editDuration !== undefined && !track.openEdit)) emptyMovie = false
-      seconds = Math.max(seconds, delay / movieTimescale + Number(visible) / track.timescale)
+      const trackSeconds = delay / movieTimescale + Number(visible) / track.timescale
+      seconds = Math.max(seconds, trackSeconds)
       // A decoder may count the B-frame delay twice, even when an open
       // edit has removed it from every displayed PTS. Require the same
       // lead at both ends of the encoded track. For an edited opening the
@@ -870,8 +875,13 @@ async function selectTracks(bytes: Mp4Data, selection: Mp4TrackSelection,
       // A leading empty edit contributes movie time once in either clock.
       const lead = track.end - track.decodeEnd, start = track.openEdit?.start ?? 0
       if (track.handler === 'vide' && lead > 0 && track.firstPresentation === lead &&
-          ((!start && !delay) || start === lead))
+          ((!start && !delay) || start === lead)) {
         repeatedOffsetEnd = Math.max(repeatedOffsetEnd, delay / movieTimescale + (Number(visible) + lead) / track.timescale)
+        if (start === lead && trackSeconds > editedVideoEnd) {
+          editedVideoEnd = trackSeconds
+          encodedVideoSeconds = track.end / track.timescale
+        }
+      }
     }
     if (complete && fill(field(mvhd), movieEnd)) {
       // mehd is also in movie timescale, when the original file supplies it.
@@ -894,6 +904,7 @@ async function selectTracks(bytes: Mp4Data, selection: Mp4TrackSelection,
           const open = tracks.some(track => !removed.has(track.id) && track.openEdit)
           completedDuration = { seconds, headerSeconds: Number(movieEnd) / movieTimescale,
             ...(open && !mehd && durationSpace && { fragmentHeader: fragmentHeader(durationSpace, movieEnd) }),
+            ...(editedVideoEnd === seconds && encodedVideoSeconds > 0 && { encodedVideoSeconds }),
             ...(repeatedOffsetEnd > seconds && { repeatedOffsetEnd }),
             fields: durationWrites.map(({ at, width }) => ({ offset: at, width })).sort((a, b) => a.offset - b.offset) }
         }

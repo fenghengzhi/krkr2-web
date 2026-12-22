@@ -35,6 +35,11 @@ export function overstatedFragmentDuration(clock: CompletedFragmentDuration, sec
   const end = clock.seconds, header = clock.headerSeconds, offset = clock.repeatedOffsetEnd
   if (!Number.isFinite(seconds) || !(end > 0) || seconds <= header + .001001) return false
   if (offset !== undefined && offset > header + .002002 && Math.abs(seconds - offset) <= .001001) return true
+  // The edited movie duration can be followed by the whole encoded
+  // video duration, including preroll. The empty edit belongs to the
+  // movie clock only. Do not add it a second time for delayed openings.
+  if (clock.encodedVideoSeconds !== undefined &&
+      Math.abs(seconds - header - clock.encodedVideoSeconds) <= .001001) return true
   return Math.min(Math.abs(seconds - end * 2), Math.abs(seconds - end - header),
     Math.abs(seconds - header * 2)) <= .001001
 }

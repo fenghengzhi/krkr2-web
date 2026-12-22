@@ -179,10 +179,11 @@ function fractional(){win.setZoom(1,2);child.setCursorPos(-10,-2);}
     } finally { await f.stop() }
   })
 
-  test(`${mode}: detached Layer cursor reads zero and cannot move its former Window but keeps its own staged X`, async () => {
+  test(`${mode}: a live Layer keeps its manager cursor between parents, while a secondary manager has no cursor`, async () => {
     const f = await fixture(binary, String.raw`
 function seed(){root.setCursorPos(8,9);}
 function secondaryManager(){
+  System.setArgument("-webmultiroot","yes");
   var secondary=new Layer(win,null),nested=new Layer(win,secondary);nested.setPos(5,7);
   nested.cursorX=8;nested.cursorY=9;nested.setCursorPos(30,40);
   return [secondary.cursorX,secondary.cursorY,nested.cursorX,nested.cursorY,root.cursorX,root.cursorY].join(",");
@@ -200,12 +201,43 @@ function invalidated(){var saved=child.setCursorPos;invalidate child;try{saved(1
       const before = structuredClone(cursor(f.view()))
       assert.equal(await f.run('secondaryManager'), '0,0,-5,-7,8,9')
       assert.deepEqual(cursor(f.view()), before)
-      assert.equal(await f.run('detach'), '0,0,8,9')
-      assert.deepEqual(cursor(f.view()), before)
+      assert.equal(await f.run('detach'), '30,40,30,40')
+      await f.session.idle()
+      assert.deepEqual([cursor(f.view()).x, cursor(f.view()).y], [30, 40])
+      assert(cursor(f.view()).revision > before.revision)
       assert.equal(await f.run('attach'), '7,6')
       await f.session.idle()
       assert.deepEqual([cursor(f.view()).x, cursor(f.view()).y], [30, 20])
       assert.equal(await f.run('invalidated'), 'rejected')
+    } finally { await f.stop() }
+  })
+
+  test(`${mode}: an unparented menu positions the pointer on the displayed page, then uses the new parent's offset`, async () => {
+    const f = await fixture(binary, String.raw`
+var holder=new Layer(win,root);holder.setPos(5,6);parent.parent=holder;
+other.onMouseMove=function(x,y,shift){trace.add("visible:"+x+","+y);};
+child.onMouseMove=function(x,y,shift){trace.add("button:"+x+","+y);};
+function reveal(){
+ invalidate holder;trace.clear();
+ if(parent.parent!==null || child.window!==win || !child.nodeEnabled)throw new Exception("Lost menu manager");
+ child.cursorX=91;child.cursorY=41;
+ return [position(),childPosition(),int(child.getLayerAt(91,41)===other)].join("|");
+}
+function rejoin(){
+ trace.clear();parent.parent=root;
+ var old=childPosition();child.setCursorPos(7,8);
+ return [old,position(),childPosition()].join("|");
+}
+`)
+    try {
+      assert.equal(await f.run('reveal'), '94,45|91,41|1')
+      await f.session.idle()
+      assert.equal(await f.trace(), 'visible:4,5')
+      assert.deepEqual([cursor(f.view()).x, cursor(f.view()).y], [94, 45])
+      assert.equal(await f.run('rejoin'), '71,31|30,22|7,8')
+      await f.session.idle()
+      assert.equal(await f.trace(), 'button:7,8')
+      assert.deepEqual([cursor(f.view()).x, cursor(f.view()).y], [30, 22])
     } finally { await f.stop() }
   })
 

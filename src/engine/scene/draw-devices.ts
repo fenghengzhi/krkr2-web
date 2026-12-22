@@ -81,6 +81,13 @@ export class DrawDevices {
     this.reset(window, previousId !== undefined)
   }
   attached(window: number): boolean { return this.windows.has(window) }
+  checkAdditionalManager(window: number): void {
+    // The abstract device accepts multiple managers, but the stock Window
+    // constructs PassThroughDrawDevice (AddLayerManager, lines 2110-2120).
+    // Retain the Web multiple-tree extension for explicit callers.
+    if (this.attached(window) && this.argument('-webmultiroot') !== 'yes')
+      throw new Error('"passthrough" device does not support layer manager more than 1')
+  }
   detach(window: number): void {
     const id = this.windows.get(window)
     if (id === undefined) return

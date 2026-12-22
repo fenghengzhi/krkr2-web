@@ -19,6 +19,27 @@ pa.setSize(2,1);pa.fillRect(0,0,2,1,0xffff0000);
 pb.setSize(2,1);pb.fillRect(0,0,2,1,0xff00ff00);
 ca.type=ltOpaque;ca.setSize(1,1);ca.fillRect(0,0,1,1,0xff0000ff);ca.left=1;ca.visible=true;
 a.visible=true;b.visible=true;a.update();b.update();
+function tryDuplicate(){
+ var rejected=0;
+ for(var i=0;i<8;i++){
+  try{var duplicate=new Layer(a,null);throw new Exception("Second primary was accepted");}
+  catch(e){
+   if(e.message!='"passthrough" device does not support layer manager more than 1')throw e;
+   rejected++;
+  }
+ }
+ return [rejected,int(a.primaryLayer===pa),int(b.primaryLayer===pb),int(a.focusedLayer===ca),
+         int(pa.getLayerAt(1,0)===ca),int(ca.window===a)].join("|");
+}
+function removePage(){
+ invalidate ca;invalidate pa;
+ System.assignMessage("TVPWindowHasNoLayer","missing page");
+ try{return a.primaryLayer;}catch(e){return e.message;}
+}
+function replacePage(){
+ var freshPage=new Layer(a,null);a.add(freshPage);
+ return int(a.primaryLayer===freshPage && b.primaryLayer===pb);
+}
 function changeHint(){a.drawDevice.preferredDrawer=Window.PassThroughDrawDevice.dtDBD3D;return a.drawDevice.drawer;}
 function rebuild(){a.drawDevice.recreate();var before=a.drawDevice.drawer;a.update();return before+","+a.drawDevice.drawer;}
 function resizeAndChoose(){a.drawDevice.preferredDrawer=2;a.setInnerSize(4,1);a.update();return a.drawDevice.drawer;}
@@ -77,6 +98,23 @@ async function fixture(binary: boolean) {
 
 for (const binary of [false, true]) {
   const mode = variant + '/' + (binary ? 'bytecode' : 'source')
+  test(`${mode}: failed passthrough registrations preserve the live tree, focus and bitmap ownership`, async () => {
+    const f = await fixture(binary)
+    try {
+      assert.equal(await f.session.evaluate('(ca.hitThreshold=0,ca.focusable=true,ca.focus())'), '1')
+      const count = f.session.inspectOwnership().layerSources, bytes = f.session.snapshot().bitmapBytes
+      assert.equal(count, 3)
+      assert.equal(await f.session.evaluate('tryDuplicate()'), '8|1|1|1|1|1')
+      assert.equal(f.session.inspectOwnership().layerSources, count)
+      assert.equal(f.session.snapshot().bitmapBytes, bytes)
+      assert.equal(await f.session.evaluate('removePage()'), 'missing page')
+      assert.equal(await f.session.evaluate('replacePage()'), '1')
+      assert.equal(f.session.inspectOwnership().layerSources, 2)
+    } finally {
+      await f.session.stop()
+      assert(Object.values(f.session.inspectOwnership()).every(value => value === 0))
+    }
+  })
   test(`${mode}: public draw-device hints select actual CPU composition and recreate only their Window`, { timeout: 60000 }, async () => {
     const f = await fixture(binary)
     try {

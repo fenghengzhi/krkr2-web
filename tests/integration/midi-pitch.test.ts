@@ -69,6 +69,8 @@ for (const binary of [false, true])
       // A new file and an explicit seek are score reconstruction, rather
       // than the parameter-preserving Stop/Play transport rewind above.
       await session.evaluate('(pitchUp(),pitchMusic.position=0,0)'); await take(ordinary.slice(0, 4410))
+      await session.evaluate('pitchPartial()'); await take(octave)
+      await session.evaluate('pitchComplete()'); await take(lower)
       assert.equal(await session.evaluate('pitchStart("pitch-default.mid")'), 'play')
       await take(ordinary.slice(0, 4410))
       await session.evaluate('(pitchMusic.stop(),invalidate pitchMusic,0)')

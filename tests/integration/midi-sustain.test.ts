@@ -4,8 +4,12 @@ import { MidiSynth } from '../../src/engine/media/midi-synth.ts'
 import { decodeMidi } from '../../src/formats/audio/midi.ts'
 import { HeadlessAudioBackend } from '../../src/backends/audio/headless.ts'
 import { AudioClock } from '../helpers/audio.ts'
-import { headless } from '../helpers/headless.ts'
-import { midiSustainFile, midiSustainFiles, midiSustainSource } from '../helpers/midi-sustain.ts'
+import { createHeadlessRuntime, headless, loadHeadlessRuntime } from '../helpers/headless.ts'
+import { midiHeldUntilRelease, midiSustainFiles, midiSustainSource } from '../helpers/midi-sustain.ts'
+
+const variant = process.env.KRKR_WAVE_VARIANT ?? 'asyncify'
+if (variant !== 'jspi' && variant !== 'asyncify') throw new Error('Invalid MIDI test kernel')
+const createRuntime = variant === 'jspi' ? await loadHeadlessRuntime(variant) : createHeadlessRuntime
 
 for (const binary of [false, true])
   test(`${binary ? 'bytecode' : 'source'}: long MIDI passages retain the pedal across pause and positioning, then release and replay`, { timeout: 60000 }, async () => {
@@ -14,8 +18,8 @@ for (const binary of [false, true])
         (l, r) => { output[0]!.push(...l); output[1]!.push(...r) }, 44100),
       { session } = await headless({ ...midiSustainFiles(), 'sustain.tjs': midiSustainSource,
         'startup.tjs': binary ? 'Scripts.compileStorage("sustain.tjs","savedata/sustain.cjs",false,true,false);Scripts.execStorage("savedata/sustain.cjs");'
-          : 'Scripts.execStorage("sustain.tjs");' }, { audio, now: () => clock.now, schedule: clock.schedule }),
-      reference = new MidiSynth(decodeMidi(midiSustainFile(true)))
+          : 'Scripts.execStorage("sustain.tjs");' }, { createRuntime, audio, now: () => clock.now, schedule: clock.schedule }),
+      score = decodeMidi(midiHeldUntilRelease()), reference = new MidiSynth(score)
     let at = 0
     const take = async (ms: number, active = true) => {
       output.forEach((plane) => { plane.length = 0 })
@@ -24,7 +28,14 @@ for (const binary of [false, true])
         reference.render(at++ / 44100, 1 / 44100)
         return Math.fround(reference.left)
       }) : []
-      assert.deepEqual(output, [expected, expected])
+      // Preserve an exact comparison, including signed zero. Report the
+      // first differing sample without constructing a diff of 88200 values.
+      for (const [channel, plane] of output.entries()) {
+        assert.equal(plane.length, expected.length, `channel ${channel} at ${clock.now} ms`)
+        const mismatch = plane.findIndex((value, i) => !Object.is(value, expected[i]))
+        if (mismatch !== -1) assert.equal(plane[mismatch], expected[mismatch],
+          `channel ${channel}, score sample ${at - expected.length + mismatch}`)
+      }
       return expected
     }
     try {
@@ -41,8 +52,9 @@ for (const binary of [false, true])
       reference.seek(31); at = 1367100
       assert((await take(200)).some((sample) => sample !== 0))
       assert.equal(await session.evaluate('sustainMusic.samplePosition'), '1375920')
+      assert.equal(at, 1375920)
+      assert.equal(score.events.find(event => event.status === 0x80)?.time, at / 44100)
       await session.evaluate('sustainRelease()')
-      reference.rawMessage({ status: 0x80, data: [69, 0] })
       const tail = await take(1000)
       assert(tail.slice(0, 4410).some((sample) => sample !== 0))
       assert(tail.slice(40000).every((sample) => sample === 0))

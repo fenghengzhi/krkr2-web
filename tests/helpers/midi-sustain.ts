@@ -17,6 +17,17 @@ export function midiSustainFile(reference = false, channel = 0): Uint8Array {
     0xff, 0x2f, 0,
   ]], 100)
 }
+// The player lets go of the pedal after seeking to 31 s and hearing 200 ms.
+// Encode that boundary independently as a key release at tick 6240. No
+// live message is needed for this reference performance.
+export function midiHeldUntilRelease(): Uint8Array {
+  return midi([[
+    0, 0xc0, 48, 0, 0x90, 69, 100,
+    20, 0xb0, 11, 127,
+    0xb0, 0x4c, 0x80, 69, 0, // +6220 ticks
+    0xad, 0, 0xff, 0x2f, 0, // +5760 ticks
+  ]], 100)
+}
 export const midiSustainFiles = () => ({
   'sustain.mid': midiSustainFile(), 'held-key.mid': midiSustainFile(true),
 })

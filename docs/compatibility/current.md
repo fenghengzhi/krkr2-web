@@ -1,5 +1,7 @@
 # 当前实现范围
 
+第 390 批修正默认绘图设备的第二次主图层注册、空窗口查询、换页光标和 MIDI 参数选择。原有多主图层功能改为 Web 扩展 `-webmultiroot=yes`。待托管验证。[390 行为与差异](../decisions/390-passthrough-layers-midi-controls-and-movie-clocks.md)
+
 第 389 批让脱离旧页面的菜单沿用所属图层管理器，在分片电影有可用空间时为解码器补充时长。待托管验证。[389 行为与限制](../decisions/389-retained-chapter-panels-and-fragment-headers.md)
 
 第 388 批在同步启动流式配乐时保留可用的前几块声音，识别分片过场重复计入的画面重排时间。待托管验证。[388 适用范围](../decisions/388-streamed-wave-bookmarks-and-cutscene-duration.md)

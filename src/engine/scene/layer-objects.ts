@@ -49,6 +49,7 @@ export class LayerService {
     private readonly objects: ScriptRuntime,
     private readonly tree: LayerTree,
     private readonly windows: WindowService,
+    private readonly checkAdditionalManager: (windowId: number) => void,
     private readonly beginning: (layer: LayerRecord) => void,
     private readonly retired: (layer: LayerRecord) => void,
   ) {}
@@ -120,6 +121,9 @@ export class LayerService {
     const parent = parentValue === null ? undefined : this.cast(parentValue)
     if (parent && (parent.closing || this.tree.get(parent.id).managerDetached))
       throw new Error('Cannot attach to an invalidating Layer')
+    // Reject before allocating a bitmap, registering a VM lifetime or
+    // publishing a manager. A failed constructor must leave no orphan.
+    if (!parent && this.tree.firstPrimary(actionWindow.id)) this.checkAdditionalManager(actionWindow.id)
     const id = this.tree.create(parent?.id ?? 0, actionWindow.id)
     let weak: ScriptWeakObject | undefined, privateState: ScriptWeakObject | undefined
     try {

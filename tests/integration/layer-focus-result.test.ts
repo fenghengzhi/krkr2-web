@@ -15,6 +15,11 @@ for (const binary of [false, true])
       await session.start()
       for (const { id, expected } of layerFocusCases)
         assert.equal(await session.evaluate(`layerFocusObserve(${JSON.stringify(id)})`), expected, id)
+      await session.evaluate('System.setArgument("-webmultiroot","yes")')
+      assert.equal(await session.evaluate('layerFocusObserve("focus-staged-manager")'),
+        '1|1|1|1|1|1|1|1|1|1|1|1')
+      await session.evaluate('System.setArgument("-webmultiroot","no")')
+      assert.equal(await session.evaluate('layerFocusObserve("focus-passthrough-limit")'), 'rejected|1|1|1|1|1')
       if (binary) assert.deepEqual([...session.exportSaves().find(file => file.path === 'savedata/focus.cjs')!.bytes.subarray(0, 4)], [84, 74, 83, 50])
     } catch (error) { failures.push(error) }
     try { await session.stop(); assert(Object.values(session.inspectOwnership()).every(value => value === 0)) }

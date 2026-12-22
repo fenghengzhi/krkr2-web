@@ -175,6 +175,7 @@ var second=new Window();second.visible=true;second.setInnerSize(4,2);
 var b=new Layer(second,null);second.add(b);b.setSize(4,2);
 var third=new Window();third.visible=true;third.setInnerSize(4,2);
 var c=new Layer(third,null);third.add(c);c.setSize(4,2);
+System.setArgument("-webmultiroot","yes");
 var secondary=new Layer(win,null);win.add(secondary);secondary.setSize(4,2);
 root.onPaint=function(){trace.add("A");};b.onPaint=function(){trace.add("B");};
 c.onPaint=function(){trace.add("C");};secondary.onPaint=function(){trace.add("A2");};
@@ -305,6 +306,7 @@ function runCase(){
 var other=new Window();other.visible=true;other.setInnerSize(4,2);
 var otherRoot=new Layer(other,null);other.add(otherRoot);otherRoot.setSize(4,2);
 System.assignMessage("TVPCannotCreateEmptyLayerImage","window-update:empty-image");
+System.setArgument("-webmultiroot","yes");
 var child=new Layer(win,root),empty=new Layer(win,null);child.visible=true;empty.hasImage=false;
 root.onPaint=function(){paints++;};
 function checkShrink(method){
