@@ -3,7 +3,7 @@ import { getEventListeners } from 'node:events'
 import test from 'node:test'
 import { privateOpeningExcursion, privateSampleAddress, privateSampleTarget, VideoSampleHistory, waitForClockPresentation,
   type PrivateOpeningVisit } from '../../src/backends/video/browser/clock-seek.ts'
-import { editedOpeningReplayStart, pausedSeekLeadIn, replayPausedSample, seekAddressedOpening, seekPausedOpening,
+import { editedOpeningReplayStart, pausedSeekLeadIn, replayPausedSample, seekAddressedOpening, seekPausedOpening, startupOpeningLeadIn,
   VideoSeekRetries } from '../../src/backends/video/browser/paused-seek.ts'
 import type { VideoTimeline } from '../../src/engine/ports/video.ts'
 
@@ -667,6 +667,85 @@ test('a silent WMV Prepare recovers from picture one, then compares the entire o
     assert.equal(copies, 2)
     assert.deepEqual(f.writes, [63, 53, 123, 43, 0])
     f.released(3)
+  }
+})
+
+test('initial warmup needs an earlier audio clock and the full opening sample in the same range', () => {
+  const state = { ...stopped, currentTime: .123, duration: 4.043, ended: false }
+  assert.equal(startupOpeningLeadIn(state, wmv, 0, 43)?.middle, 63)
+  assert.equal(startupOpeningLeadIn(state, wmv, 15, 43)?.clock, 15)
+  assert.equal(startupOpeningLeadIn(state, wmv, 43, 43), undefined)
+  assert.equal(startupOpeningLeadIn(state, wmv, 0, 63), undefined)
+  assert.equal(startupOpeningLeadIn(state, { ...wmv, audioStreams: 0 }, 0, 43), undefined)
+  for (const changes of [
+    { currentTime: .043 }, { currentTime: .082 }, { paused: false }, { seeking: true },
+    { ended: true }, { readyState: 1 }, { duration: .083 },
+    { seekable: { ...stopped.seekable, start: () => .02 } },
+    { seekable: { length: 2, start: (i: number) => i ? .08 : 0, end: (i: number) => i ? 4 : .07 } },
+  ]) assert.equal(startupOpeningLeadIn({ ...state, ...changes }, wmv, 0, 43), undefined)
+})
+
+// Tests 460, WebKit WMV1: the callback at the 123 ms visit carried PTS
+// 43 ms and counter 4. Nothing followed the subsequent seek to 43 ms.
+test('Open never publishes the visiting callback and can recover picture zero on a second interior seek', async () => {
+  for (const mode of ['midpoint', 'replay', 'stale', 'cancel', 'gap', 'expired']) {
+    const f = decoder()
+    f.state.currentTime = .123
+    f.state.duration = 4.043
+    const leadIn = startupOpeningLeadIn(f.video, wmv, 0, 43)
+    assert(leadIn)
+    let replays = 0
+    leadIn.replay = async (previous, signal) => {
+      replays++
+      assert(!signal.aborted)
+      assert.equal(previous, 4)
+      assert.equal(editedOpeningReplayStart(f.video, wmv, leadIn.clock, leadIn.middle), 0)
+      return { mediaTime: .043, presentedFrames: mode === 'stale' ? 4 : 5,
+        presentationTime: performance.now() } as VideoFrameCallbackMetadata
+    }
+    const target = privateSampleTarget(f.video, wmv, 0, f.schedule, { ...openingVisit(f), leadIn })
+    const done = waitForClockPresentation(f.video, 43, 3, f.abort.signal, () => {}, f.seek, expired => {
+      f.alarms.expire = expired
+      return () => { delete f.alarms.expire }
+    }, frame => f.observed.push(frame.mediaTime), undefined, target, undefined, f.watch)
+    await tick()
+    f.alarms.retry!()
+    await tick()
+    assert.deepEqual(f.writes, [43, 63])
+    f.alarms.retry!()
+    await tick()
+    f.take()(.043, 4)
+    f.alarms.neighbour!()
+    await tick()
+    assert.deepEqual(f.observed, [])
+    assert.deepEqual(f.writes, [43, 63, 123, 43])
+    const last = f.alarms.retry!
+    if (mode === 'gap') f.state.seekable = { ...stopped.seekable, start: () => .03 }
+    if (mode === 'cancel') f.abort.abort()
+    if (mode === 'expired') f.alarms.expire!()
+    last()
+    if (mode === 'gap' || mode === 'cancel' || mode === 'expired') {
+      if (mode === 'gap') f.alarms.expire!()
+      await assert.rejects(done, mode === 'cancel' ? /cancelled/ : /timed out/)
+      assert.deepEqual(f.writes, [43, 63, 123, 43])
+      assert.equal(replays, 0)
+      f.released(3)
+      continue
+    }
+    await tick()
+    assert.deepEqual(f.writes, [43, 63, 123, 43, 63])
+    const play = f.alarms.retry!
+    if (mode === 'midpoint') {
+      f.take()(.043, 4)
+      assert.deepEqual(f.observed, [])
+      f.take()(.043, 5)
+    }
+    play()
+    if (mode === 'stale') await assert.rejects(done, /did not resubmit/)
+    else await done
+    assert.equal(replays, mode === 'midpoint' ? 0 : 1)
+    assert.deepEqual(f.observed, mode === 'stale' ? [] : [.043])
+    f.released(4)
   }
 })
 

@@ -103,6 +103,7 @@ export type WebVideoLifetimeCase =
   | 'opening-retry'
   | 'opening-retry-drift'
   | 'opening-retry-deadline'
+  | 'opening-retry-cancel-interior'
   | 'paused-mixer-recovery'
   | 'paused-overlay-recovery'
   | 'paused-layer-playback'
@@ -485,7 +486,7 @@ export async function exerciseWebVideoLifetime(name: WebVideoLifetimeCase, bytes
         }
         const clock = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, 'currentTime')!
         let redirectFrom: number | undefined
-        if (pausedOpening) {
+        if (pausedOpening || name.startsWith('opening-retry')) {
           // Only retry and cancellation hold the first return's seeking
           // flag high. The zero assignments and all pixels are native.
           const seeking = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, 'seeking')!.get!
@@ -1786,6 +1787,7 @@ export async function exerciseWebVideoLifetime(name: WebVideoLifetimeCase, bytes
       }
     } else if (name.startsWith('opening-retry')) {
       const deadline = name === 'opening-retry-deadline', drift = name === 'opening-retry-drift'
+      const cancelInterior = name === 'opening-retry-cancel-interior'
       const timeline = await readVideoTimeline(bytes)
       if (timeline?.times.length !== 3 || timeline.times.some((t, i) => Math.abs(t - (43 + 1000 * i)) > .001))
         throw new Error('Missing numbered opening after the audio lead-in')
@@ -1804,6 +1806,7 @@ export async function exerciseWebVideoLifetime(name: WebVideoLifetimeCase, bytes
         const [id, value] = held.entries().next().value!
         held.delete(id)
         frames.delete(id)
+        traceOpening?.('release', id, value.metadata)
         value.callback(value.now, value.metadata)
         return value.metadata
       }
@@ -1846,12 +1849,27 @@ export async function exerciseWebVideoLifetime(name: WebVideoLifetimeCase, bytes
         let reason: string | undefined, retried: VideoFrameCallbackMetadata | undefined
         if (!deadline) {
           await until(() => held.size === 1)
-          holdFrames = false
+          holdFrames = cancelInterior
           retried = release()
           check(retried.presentedFrames > first.presentedFrames && retried.mediaTime >= 1.043 - .000001 &&
             retried.mediaTime < 2.043, 'The browser did not resubmit the intermediate picture')
         }
-        if (drift || deadline) {
+        if (cancelInterior) {
+          // Withhold the new decoder callbacks throughout the return from
+          // the private visit. It may reach the second midpoint but never
+          // deliver the visit or install a Layer before the caller closes it.
+          await until(() => opening.writes.length >= 10 && !video.seeking)
+          const expected = [.043, 0, 1.043, .043, 1.543, .043, .543, 2.043, .043, .543]
+          check(opening.writes.length === expected.length && expected.every((t, i) => Math.abs(t - opening.writes[i]!) < 1e-6) &&
+            video.paused && Math.abs(video.currentTime - .543) < 1e-6 && gain.volume === 0 && copies.length === 2 &&
+            !!video.closest('.video-presentation-surface'), 'The second private midpoint was not isolated')
+          const heldReturn = held.values().next().value, cancelled = rejected(loading)
+          await send({ op: 'close', id: 7, epoch: 2 })
+          reason = await cancelled
+          heldReturn?.callback(heldReturn.now, heldReturn.metadata)
+          check(reason.includes('cancelled') && !video.isConnected && !audio.size && !urls.size &&
+            opening.writes.length === expected.length && copies.length === 2, 'The closed midpoint published a picture')
+        } else if (drift || deadline) {
           reason = await rejected(loading)
           check(reason.includes(deadline ? 'timed out restoring its opening clock' : 'lost its recovered opening picture'),
             'Unexpected private opening failure: ' + reason)
@@ -1870,12 +1888,13 @@ export async function exerciseWebVideoLifetime(name: WebVideoLifetimeCase, bytes
             original.some(value => value !== 0) && original.every((value, at) => actual[at] === value),
           'The private sample was exposed to the game')
         }
-        if (!deadline) {
-          // The return can require a midpoint and, only if it also stalled,
-          // one later sample followed by an acknowledged return to PTS 43.
+        if (!deadline && !cancelInterior) {
+          // After a stalled boundary a later sample may be followed by the
+          // first PTS and, when necessary, one more private midpoint.
           const returned = openingReturns.at(-1), last = opening.writes.length - 1
           const midway = Math.abs(opening.writes[6]! - .543) < 1e-6
-          const excursion = last === 9 && midway && [1.043, 2.043].some(time => Math.abs(opening.writes[7]! - time) < 1e-6) &&
+          const excursion = (last === 9 || last === 10 && Math.abs(opening.writes[9]! - .543) < 1e-6) &&
+            midway && [1.043, 2.043].some(time => Math.abs(opening.writes[7]! - time) < 1e-6) &&
             Math.abs(opening.writes[8]! - .043) < 1e-6 && returned &&
             openingReturns.slice(0, -1).every(entry => entry.frames < returned.frames)
           check(copies.length === 4 && (last === 6 || last === 7 && midway || excursion) &&
@@ -1889,7 +1908,7 @@ export async function exerciseWebVideoLifetime(name: WebVideoLifetimeCase, bytes
         check(!frames.size && !held.size && !document.querySelector('.video-presentation-surface'),
           'A private picture or callback outlived its owner')
         switchEvidence.push({ phase: name, writes: opening.writes.slice(), first, retried, openingReturns, delayed: delayed?.metadata,
-          comparedBytes: deadline ? 0 : original.length, changed, reason, elapsed: performance.now() - started })
+          comparedBytes: deadline || cancelInterior ? 0 : original.length, changed, reason, elapsed: performance.now() - started })
       } catch (error) {
         const observation = { name, writes: opening.writes, openingReturns, changed, copies: copies.length,
           clock: video.currentTime, paused: video.paused, seeking: video.seeking, ready: video.readyState,

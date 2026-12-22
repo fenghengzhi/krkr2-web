@@ -7,7 +7,7 @@ import { installVideoSeekRegistrations, observeVideoSeekRegistrations } from '..
 import { installHandoffReadbacks, type ProbeWindow } from '../helpers/video-handoff-capture.ts'
 import type { VideoMessage } from '../../src/protocol/video.ts'
 import { installVideoAudioProbe, observeVideoAudio, observeVideoMedia, type VideoAudioObservation } from '../helpers/video-audio-probe.ts'
-import { legacyFrameCode, legacyVideoCases, windowsMediaCases, windows9Cases, vc1Cases, quickTimeCases, quickTimeAppleCases, mpeg2XvidCases, aviAdpcmCases, legacyVideoColors, legacyVideoGame } from '../helpers/legacy-video-game.ts'
+import { legacyFrameCode, legacyVideoCases, windowsMediaCases, windows9Cases, vc1Cases, quickTimeCases, quickTimeAppleCases, mpeg2XvidCases, aviAdpcmCases, classicAviCases, legacyVideoColors, legacyVideoGame } from '../helpers/legacy-video-game.ts'
 
 interface ConvertedOpen {
   name: string; bytes: number; mime: string; signature?: string; sha256?: string; error?: string
@@ -33,6 +33,7 @@ for (const group of [
   { label: 'Windows Media 9', cases: windows9Cases, reference: 'wmv9-reference.json' },
   { label: 'VC-1 Advanced Profile with WMA Professional', cases: vc1Cases, reference: 'vc1-reference.json' },
   { label: 'MS Video 1 and DivX 3 AVI with ADPCM or G.711 sound', cases: aviAdpcmCases, reference: 'avi-adpcm-reference.json' },
+  { label: 'MP42 and RLE8/4 AVI with A-law or PCM sound', cases: classicAviCases, reference: 'avi-classic-reference.json' },
 ]) for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
   test(`${backend}/${binary ? 'bytecode' : 'source'}: ${group.label} movies play authored pictures and timed sound through ordinary VideoOverlay controls`, async ({ page }, info) => {
     test.setTimeout(240000)

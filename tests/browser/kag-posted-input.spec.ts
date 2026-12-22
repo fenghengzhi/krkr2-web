@@ -3,7 +3,7 @@ import { readFile } from 'node:fs/promises'
 import { expect, test } from '@playwright/test'
 import { evaluate } from '../helpers/browser-expression.ts'
 import { postedKagSource } from '../helpers/window-post-input.ts'
-import { readScreenshotPng } from '../helpers/screenshot-png.ts'
+import { kagButtonPicture } from '../helpers/kag-button-picture.ts'
 
 for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
   test(`${backend}/${binary ? 'bytecode observer' : 'source observer'}: original KAG padKeyMap posts a real mouse-key click into its Layer tree`, async ({ page }, info) => {
@@ -97,17 +97,18 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
       await expect(page.getByText('posted-kag-click:1', { exact: true })).toBeVisible()
       let screenshot: Buffer | undefined, mismatch: Buffer | undefined
       try {
+        const clicked = await button(red, 12000)
+        observations.push({ stage: 'delivered', pixels: clicked })
+        expect(clicked).toMatchObject({ center: red, difference: -1 })
         await expect.poll(async () => {
-          const start = Date.now()
-          screenshot = await canvas.screenshot()
-          const elapsed = Date.now() - start
-          const image = readScreenshotPng(screenshot), at = (Math.floor(image.height * 32 / 480) * image.width + Math.floor(image.width * 36 / 640)) * 4
-          const center = [...image.rgba.subarray(at, at + 4)]
-          if (center.some((byte, i) => byte !== red[i])) mismatch ??= screenshot
-          const pixels = await button(red)
-          observations.push({ stage: 'clicked', screenshot: { elapsed, width: image.width, height: image.height, center }, pixels })
-          return { center, pixels }
-        }).toMatchObject({ center: red, pixels: { center: red, difference: -1 } })
+          const { png, ...picture } = await kagButtonPicture(canvas, 36, 32, red)
+          screenshot = png
+          if (!picture.screenshot.stable || picture.screenshot.center.some((byte, i) => byte !== red[i]) ||
+              picture.before.difference !== -1 || picture.after.difference !== -1) mismatch ??= png
+          observations.push({ stage: 'clicked', ...picture })
+          return picture
+        }).toMatchObject({ screenshot: { stable: true, center: red },
+          before: { center: red, difference: -1 }, after: { center: red, difference: -1 } })
       } catch (error) { failures.push(error) }
       if (mismatch) await info.attach('posted-kag-first-mismatch', { body: mismatch, contentType: 'image/png' })
       if (screenshot) await info.attach('posted-kag-real-click', { body: screenshot, contentType: 'image/png' })

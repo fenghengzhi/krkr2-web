@@ -119,6 +119,25 @@ export function pausedOpeningPosition(
   if (end !== undefined && end >= middle && (!prepared || end >= stopped)) return middle
 }
 
+/** During Open the first request is at the first PTS, not its midpoint.
+ * A decoder can visit a later picture and still never submit that boundary.
+ * Keep the original audio clock so this private visit can use the same
+ * final interior attempt and verified return as a stopped Layer seek. */
+export function startupOpeningLeadIn(
+  video: Parameters<typeof editedOpeningReplayStart>[0], timeline: VideoTimeline,
+  clock: number, opening: number,
+): PrivateOpeningVisit['leadIn'] {
+  const [first, next] = timeline.times
+  if (!timeline.audioStreams || opening !== first || video.ended || video.error ||
+      videoPresentedFrameAt(timeline, next) !== 1 || !(next < timeline.duration)) return
+  const middle = pausedOpeningPosition(video, timeline, clock)
+  if (middle === undefined) return
+  const canRestore = () => !video.ended && !video.error && video.paused && !video.seeking &&
+    video.readyState >= 2 && Number.isFinite(video.duration) && next < video.duration * 1000 &&
+    (seekableEndAt(video.seekable, clock) ?? -1) >= next
+  if (canRestore()) return { clock, middle, canRestore }
+}
+
 interface OpeningSeek {
   position: number
   middle: number

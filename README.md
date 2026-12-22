@@ -6,6 +6,8 @@
 
 当前已跑通真实 TJS 脚本、异步资源读取、XP3/ZIP、图层/像素、浏览器文字、KAGParser、输入/焦点/模态、计时调度、菜单、Wave/MIDI 声音和 MP4 视频。图形部分包含 26 种像素运算、子树透明度、三种内置转场、截图/缩放/仿射、BMP/PNG/TLG 存档与图像缓存；原有 KAG 已跑通对话/选择、历史记录、转场、缩略图保存和刷新读档。**完整图形与系统 API、流式媒体、旧视频编码及商业游戏兼容仍未完成。** 详细行为与限制见 [当前兼容范围](docs/compatibility/current.md)。
 
+第 392 批增加 MP42、RLE4 和 RLE8 格式的 AVI 过场转换，处理 WebKit 打开影片时停在片头的问题。待托管验证。[392 旧 AVI 与影片开场](docs/decisions/392-classic-avi-and-opening-recovery.md)
+
 第 391 批处理分片过场换配音后的时长和片尾读档，防止长菜单滚回原处时误选章节。待托管验证。[391 过场与选章](docs/decisions/391-cutscene-audio-edits-and-chapter-scrolling.md)
 
 第 390 批让默认绘图设备遵守一个窗口一个主图层的原版限制。多主图层可用 Web 选项 `-webmultiroot=yes` 开启。另修正 MIDI 音高控制和分片过场时长。待托管验证。[390 主图层与音视频](docs/decisions/390-passthrough-layers-midi-controls-and-movie-clocks.md)
@@ -651,7 +653,7 @@ docs/             架构、已验证决策与兼容范围
 
 影片可以使用 MP4 帧索引、双图层输出、遮盖模式和媒体声音。第 142 批接入大体积本地影片的文件切片和多轨播放，游戏库文件在播放前会校验相应数据块。新增路径等待托管验证。[视频呈现与生命周期](docs/decisions/005-video-presentation.md) · [大过场影片的来源和大小限制](docs/decisions/142-large-game-movies.md)
 
-第 152 批为 `.mpg/.mpeg`、`.mpv/.m1v` 和部分 `.avi` 增加兼容转换：支持 MPEG-1、MJPEG、Cinepak 画面及所列 MP2／PCM 音轨，在打开时转换为浏览器可播放的 H.264/AAC MP4。转换完成前需要等待，输入和输出各限 128 MiB，单次最多五分钟，可以停止。转换采用有损编码；MPEG-2、WMV 和其他 AVI 编码尚未接入。普通 MP4/WebM 沿用现有路径；新增转换与离线验收尚待托管运行。[旧影片范围](docs/decisions/152-legacy-movies-and-zip-entry.md)
+部分 MPEG-1/2、AVI、Windows Media 和 QuickTime 过场会先在浏览器内转为 H.264/AAC MP4，完成后开始播放。兼容转换有损，单次最多五分钟，可以停止。可直接分片读取的文件上限为 2 GiB，需完整缓冲的输入和转换输出各限 128 MiB。可用性取决于具体编码和浏览器。MP42、RLE4 和 RLE8 待托管验证。[早期转换范围](docs/decisions/152-legacy-movies-and-zip-entry.md) · [大影片](docs/decisions/180-large-cutscenes-and-story-input.md) · [旧 AVI 与开场](docs/decisions/392-classic-avi-and-opening-recovery.md)
 
 [输入与焦点](docs/decisions/006-input-routing.md)说明浏览器事件、TJS 回调、图层命中/捕获、模态状态与文字输入之间的边界。
 

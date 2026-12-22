@@ -17,6 +17,12 @@ export const aviAdpcmCases = [
   { file: 'legacy-msvideo1-mulaw.avi', format: 'avi', audio: true, audioOffset: 0 },
 ] as const
 
+export const classicAviCases = [
+  { file: 'legacy-mp42.avi', format: 'avi', audio: true, audioOffset: 0 },
+  { file: 'legacy-rle8.avi', format: 'avi', audio: true, audioOffset: 0 },
+  { file: 'legacy-rle4.avi', format: 'avi', audio: true, audioOffset: 0 },
+] as const
+
 export const windowsMediaCases = [
   { file: 'legacy-wmv1.wmv', format: 'asf', audio: true, audioOffset: 0 },
   { file: 'legacy-wmv2.asf', format: 'asf', audio: true, audioOffset: .3 },

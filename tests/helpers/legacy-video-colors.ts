@@ -65,27 +65,34 @@ export function declaredQuickTimeMovie(input: Buffer, declaration: 'nclc' | 'icc
   return { bytes, profile }
 }
 
-/** Replace only the FFmpeg-authored AVI stream format, borrowing
+/** Replace only the AVI stream format, borrowing
  * space from its adjacent JUNK reservation. All media and index offsets stay
  * at their original positions. Both extended DIBs carry explicit color data. */
-export function extendedBitmapAvi(input: Buffer, declaration: 'avi-v4' | 'avi-v5', tag: 'MSVC' | 'DIV3' | 'XVID' = 'MSVC') {
+export function extendedBitmapAvi(input: Buffer, declaration: 'avi-v4' | 'avi-v5',
+  tag: 'MSVC' | 'DIV3' | 'XVID' | 'MP42' | 'RLE4' | 'RLE8' = 'MSVC') {
   assert.equal(input.toString('ascii', 0, 4), 'RIFF')
   assert.equal(input.toString('ascii', 8, 12), 'AVI ')
-  const stream = input.indexOf('vids' + tag)
+  const depth = tag === 'RLE4' ? 4 : tag === 'RLE8' ? 8 : tag === 'MSVC' ? 16 : 24
+  const palette = depth <= 8 ? 4 * (1 << depth) : 0
+  const stream = input.indexOf('vids' + (palette ? 'mrle' : tag))
   assert(stream >= 8 && input.toString('ascii', stream - 8, stream - 4) === 'strh')
-  const at = stream + input.readUInt32LE(stream - 4), dib = at + 8, junk = dib + 40
+  const at = stream + input.readUInt32LE(stream - 4), dib = at + 8, junk = dib + 40 + palette
   assert.equal(input.toString('ascii', at, at + 4), 'strf')
-  assert.equal(input.readUInt32LE(at + 4), 40)
+  assert.equal(input.readUInt32LE(at + 4), 40 + palette)
   assert.equal(input.readUInt32LE(dib), 40)
-  assert.equal(input.readUInt16LE(dib + 14), tag === 'MSVC' ? 16 : 24)
-  assert.equal(input.toString('ascii', dib + 16, dib + 20), tag)
+  assert.equal(input.readUInt16LE(dib + 14), depth)
+  if (palette) assert.equal(input.readUInt32LE(dib + 16), depth === 8 ? 1 : 2)
+  else assert.equal(input.toString('ascii', dib + 16, dib + 20), tag)
   assert.equal(input.toString('ascii', junk, junk + 4), 'JUNK')
-  const profile = declaration === 'avi-v5' ? bitmapProfile() : undefined,
-    header = profile ? 124 : 108, length = header + (profile?.length ?? 0),
-    remaining = input.readUInt32LE(junk + 4) - (length - 40)
+  // Keep the palette at the end of strf. Both extended palette controls
+  // explicitly use LCS_sRGB, so the reader never sees ICC bytes as colors.
+  const profile = declaration === 'avi-v5' && !palette ? bitmapProfile() : undefined,
+    header = declaration === 'avi-v5' ? 124 : 108, length = header + palette + (profile?.length ?? 0),
+    remaining = input.readUInt32LE(junk + 4) - (length - 40 - palette)
   assert(remaining >= 0 && length % 2 === 0)
   const bytes = Buffer.from(input)
-  bytes.fill(0, junk, dib + length)
+  bytes.fill(0, dib + 40, dib + length)
+  if (palette) input.copy(bytes, dib + header, dib + 40, junk)
   bytes.writeUInt32LE(length, at + 4)
   bytes.writeUInt32LE(header, dib)
   bytes.writeUInt32LE(profile ? 0x4d424544 : 0x73524742, dib + 56) // PROFILE_EMBEDDED or LCS_sRGB

@@ -32,6 +32,7 @@ interface ReferencePacket {
 interface InputReference {
   file: string; bytes: number; sha256: string; audioCodec: string | null; audioTag: string | null; audioTagValue: number | null
   videoCodec: string; videoTag: string
+  compression?: number; bitmapDepth?: number; exactMasterPixels?: number; exactMasterSamples?: number
   fps: number; normalizedVideoTimes: number[]
   audioInputOffset: number
   metadata: { streams: (ColorMetadata & { codec_type: string; pix_fmt?: string })[] }
@@ -107,7 +108,7 @@ function sequenceClock(file: string) {
 
 const sdMovies = new Set([
   'legacy-program.mpg', 'legacy-elementary.m1v', 'legacy-ntsc.mpv', 'legacy-mpeg2.mpg',
-  'legacy-xvid.avi', 'legacy-div3.avi', 'legacy-part2.mp4',
+  'legacy-xvid.avi', 'legacy-div3.avi', 'legacy-mp42.avi', 'legacy-part2.mp4',
   'legacy-wmv1.wmv', 'legacy-wmv2.wmv', 'legacy-vc1.wmv',
   'legacy-bilingual.mpg', 'legacy-vcd.mpg', 'legacy-vcd#opening.DAT', 'legacy-vcd-raw.dat', 'legacy-vcd-2336.dat', 'legacy-wmv9.wmv',
 ])
@@ -201,11 +202,11 @@ test('legacy movie conversion retains MPEG-2 color declarations and limits infer
   if (failures.length) throw new AggregateError(failures, 'MPEG-2 color controls failed', { cause: failures[0] })
 })
 
-test('AVI color defaults stop at the SD size on both axes for Xvid and DivX 3', { timeout: 180000 }, async () => {
+test('AVI color defaults stop at the SD size on both axes for Xvid, DivX 3 and MP42', { timeout: 180000 }, async () => {
   const output = resolve('out/ci/avi-color'), { manifest, create } = await legacyKernel(),
     observations: Record<string, unknown>[] = [], failures: unknown[] = []
   mkdirSync(output, { recursive: true })
-  for (const [codec, tag] of [['mpeg4', 'XVID'], ['msmpeg4', 'DIV3']] as const)
+  for (const [codec, tag] of [['mpeg4', 'XVID'], ['msmpeg4', 'DIV3'], ['msmpeg4v2', 'MP42']] as const)
     for (const [width, height] of [[720, 576], [736, 576], [720, 592]] as const) {
       const name = tag + '-' + width + 'x' + height, inputPath = resolve(output, name + '.avi'),
         outputPath = resolve(output, name + '.mp4'), args = ['-v', 'error', '-y', '-f', 'lavfi',
@@ -355,6 +356,8 @@ for (const group of [
   { label: 'VC-1 Advanced Profile with WMA Professional', reference: 'vc1-reference.json', output: 'vc1', required: ['legacy-vc1.wmv'] },
   { label: 'AVI with MS Video 1/IMA ADPCM or G.711 and DivX 3/Microsoft ADPCM', reference: 'avi-adpcm-reference.json', output: 'avi-adpcm',
     required: ['legacy-msvideo1.avi', 'legacy-div3.avi', 'legacy-msvideo1-mulaw.avi'] },
+  { label: 'AVI with MP42/A-law or Microsoft RLE4/8 and PCM', reference: 'avi-classic-reference.json', output: 'avi-classic',
+    required: ['legacy-mp42.avi', 'legacy-rle8.avi', 'legacy-rle4.avi'] },
   { label: 'MPEG-2 with selectable AC-3 and DVD LPCM', reference: 'dvd-audio-reference.json', output: 'dvd-audio',
     required: ['legacy-bilingual.mpg'] },
   { label: 'PAL Video CD MPEG payload and raw or RIFF CDXA sectors', reference: 'vcd-reference.json', output: 'vcd',
@@ -384,6 +387,10 @@ for (const group of [
   if (group.output === 'avi-adpcm')
     assert.deepEqual(reference.fixtures.map((entry) => [entry.videoCodec, entry.videoTag, entry.audioCodec]),
       [['msvideo1', 'MSVC', 'adpcm_ima_wav'], ['msmpeg4v3', 'DIV3', 'adpcm_ms'], ['msvideo1', 'MSVC', 'pcm_mulaw']])
+  if (group.output === 'avi-classic')
+    assert.deepEqual(reference.fixtures.map(entry => [entry.videoCodec, entry.compression ?? entry.videoTag,
+      entry.audioCodec, entry.audioTagValue]), [['msmpeg4v2', 'MP42', 'pcm_alaw', 6],
+      ['msrle', 1, 'pcm_s16le', 1], ['msrle', 2, 'pcm_s16le', 1]])
   for (const entry of reference.fixtures) {
     const log: string[] = [], observation: Record<string, unknown> = { input: entry.file, videoCodec: entry.videoCodec,
       audioCodec: entry.audioCodec, audioTag: entry.audioTag, audioTagValue: entry.audioTagValue }
@@ -401,6 +408,47 @@ for (const group of [
       }
       if (entry.file === 'legacy-avc-pcm-alaw.mov') assert.equal(entry.audioTag, 'alaw')
       if (entry.file === 'legacy-msvideo1-mulaw.avi') assert.equal(entry.audioTagValue, 7)
+      if (entry.videoCodec === 'msrle') {
+        const depth = entry.file === 'legacy-rle8.avi' ? 8 : 4
+        assert.equal(entry.bitmapDepth, depth)
+        assert.equal(entry.exactMasterPixels, 96 * 64 * 100)
+        assert.equal(entry.exactMasterSamples, 48000 * 4)
+        const data = Buffer.from(bytes), index = data.lastIndexOf('idx1'), movi = data.indexOf('movi')
+        assert(index > movi && movi > 0)
+        assert.equal(data.readUInt32LE(index + 4), (100 * 2 + (depth === 8 ? 2 : 0)) * 16)
+        const header = data.indexOf('vidsmrle')
+        assert(header > 0)
+        assert.equal(data.readUInt32LE(header + 8), depth === 8 ? 0x10000 : 0)
+        let at = index + 8
+        for (let frame = 0; frame < 100; frame++) {
+          if (depth === 8 && (frame === 40 || frame === 70)) {
+            const change = movi + data.readUInt32LE(at + 8)
+            assert.equal(data.toString('ascii', change, change + 4), '00pc')
+            assert.equal(data.readUInt32LE(at + 4), 0x100)
+            assert.deepEqual([...data.subarray(change + 8, change + 16)],
+              [255, 1, 0, 0, ...legacyVideoColors[frame === 40 ? 1 : 2], 0])
+            at += 16
+          }
+          const packet = movi + data.readUInt32LE(at + 8)
+          const key = !(frame % 12) || frame === 40 || frame === 70
+          assert.equal(data.toString('ascii', packet, packet + 4), '00dc')
+          assert.equal(data.readUInt32LE(at + 4), key ? 16 : 0)
+          assert.equal(data.readUInt32LE(packet + 4), data.readUInt32LE(at + 12))
+          if (key) {
+            assert.equal(data[packet + 8], 7)
+            assert.deepEqual([...data.subarray(packet + 10, packet + 12)], [0, 5])
+            const pair = data[packet + 12]!
+            if (depth === 4) assert.notEqual(pair >> 4, pair & 15)
+            else assert.notEqual(pair, data[packet + 13])
+            assert.equal(data[packet + (depth === 4 ? 15 : 17)], 0)
+          } else assert.deepEqual([...data.subarray(packet + 8, packet + 12)], [0, 2, 8, 0])
+          const sound = movi + data.readUInt32LE(at + 24)
+          assert.equal(data.toString('ascii', sound, sound + 4), '01wb')
+          assert.equal(data.readUInt32LE(sound + 4), 48000 * 2 / 25)
+          at += 32
+        }
+        assert.equal(at, data.length)
+      }
       // Each CLI invocation is a fresh native process, as in the real Worker.
       const format = group.output === 'quicktime' ? 'mov' : legacyVideoFormat(entry.file),
         copyVideo = entry.file === 'legacy-avc-pcm.mov' || entry.file === 'legacy-avc-pcm-alaw.mov'
@@ -415,7 +463,7 @@ for (const group of [
       writeFileSync(moviePath, converted)
       Object.assign(observation, { outputBytes: converted.length, outputSha256: hash(converted), timeline })
       const sourceVideo = entry.metadata.streams.find(stream => stream.codec_type === 'video'); assert(sourceVideo)
-      const color = movieColorDeclaration(converted), bitmap = ['qtrle', 'rpza', 'msvideo1'].includes(entry.videoCodec),
+      const color = movieColorDeclaration(converted), bitmap = ['qtrle', 'rpza', 'msvideo1', 'msrle'].includes(entry.videoCodec),
         sdMovie = sdMovies.has(entry.file)
       Object.assign(observation, { decodedSourceFormat: sourceVideo.pix_fmt, sourceColor: colorFields(sourceVideo),
         sourceRange: sourceVideo.color_range, outputColor: color })
@@ -423,15 +471,16 @@ for (const group of [
       if (bitmap || sdMovie) {
         try {
           if (sdMovie) {
-            assert(['mpeg1video', 'mpeg2video', 'wmv1', 'wmv2', 'wmv3', 'vc1', 'mpeg4', 'msmpeg4v3'].includes(entry.videoCodec))
+            assert(['mpeg1video', 'mpeg2video', 'wmv1', 'wmv2', 'wmv3', 'vc1', 'mpeg4', 'msmpeg4v2', 'msmpeg4v3'].includes(entry.videoCodec))
             if (entry.file === 'legacy-part2.mp4') assert.equal(format, 'mov')
-            else if (entry.videoCodec === 'mpeg4' || entry.videoCodec === 'msmpeg4v3') assert.equal(format, 'avi')
+            else if (['mpeg4', 'msmpeg4v2', 'msmpeg4v3'].includes(entry.videoCodec)) assert.equal(format, 'avi')
             else if (['wmv1', 'wmv2', 'wmv3', 'vc1'].includes(entry.videoCodec)) assert.equal(format, 'asf')
             assert(reference.width <= 720 && reference.height <= 576)
             assert.equal(sourceVideo.pix_fmt, 'yuv420p')
             assert(['tv', 'unknown'].includes(sourceVideo.color_range ?? 'unknown'))
             assert.deepEqual(colorFields(sourceVideo), ['unknown', 'unknown', 'unknown'])
-          } else assert(['rgb24', 'rgb555le', 'rgb555be'].includes(sourceVideo.pix_fmt ?? ''), 'The tested decoder must actually produce RGB')
+          } else if (entry.videoCodec === 'msrle') assert.equal(sourceVideo.pix_fmt, 'pal8')
+          else assert(['rgb24', 'rgb555le', 'rgb555be'].includes(sourceVideo.pix_fmt ?? ''), 'The tested decoder must actually produce RGB')
           const signal = h264Signal(moviePath)
           Object.assign(observation, { signal, metadata: outputMetadata(moviePath) })
           assert.deepEqual(color, { type: 'nclx', primaries: 1, transfer: sdMovie ? 1 : 13, matrix: 6, fullRange: false })
@@ -565,7 +614,7 @@ for (const group of [
         } catch (error) { decodedFailures.push(error) }
         finally { writeFileSync(moviePath + '.timestamps.log', trace.join('\n') + '\n') }
       }
-      if (sdMovie || ['windows-media', 'wmv9', 'vc1', 'quicktime', 'avi-adpcm', 'dvd-audio', 'vcd'].includes(group.output)) try {
+      if (sdMovie || ['windows-media', 'wmv9', 'vc1', 'quicktime', 'avi-adpcm', 'avi-classic', 'dvd-audio', 'vcd'].includes(group.output)) try {
         const picture = inspectLegacyPictures(moviePath, entry.normalizedVideoTimes, observation, reference.width, reference.height)
         if (bitmap || sdMovie || copyVideo) for (const frame of picture.frames) {
           const expected = legacyVideoColors[frame.index < 40 ? 0 : frame.index < 70 ? 1 : 2]
@@ -575,7 +624,8 @@ for (const group of [
       }
       catch (error) { decodedFailures.push(error) }
       const aviTag = entry.file === 'legacy-msvideo1.avi' ? 'MSVC' : entry.file === 'legacy-xvid.avi' ? 'XVID'
-        : entry.file === 'legacy-div3.avi' ? 'DIV3' : undefined
+        : entry.file === 'legacy-div3.avi' ? 'DIV3' : entry.file === 'legacy-mp42.avi' ? 'MP42'
+        : entry.file === 'legacy-rle4.avi' ? 'RLE4' : entry.file === 'legacy-rle8.avi' ? 'RLE8' : undefined
       const declarations = entry.file === 'legacy-animation.mov' ? ['nclc', 'icc', 'gamma'] as const
         : aviTag ? ['avi-v4', 'avi-v5'] as const : []
       if (declarations.length) {

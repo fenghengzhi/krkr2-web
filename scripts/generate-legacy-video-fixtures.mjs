@@ -2,6 +2,7 @@ import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { readFileSync, writeFileSync } from 'node:fs'
 import { resolve } from 'node:path'
+import { authorRleAvi } from './avi-rle-fixture.mjs'
 
 function pictureTimes(item, metadata, timeline, fps, requireAllTimestamps) {
   const inferredTimestampIndices = []
@@ -151,7 +152,7 @@ function generateMovieFixtures(directory, prefix) {
     // Keep the existing probe coordinates inside complete 8x8 luma blocks.
     // The DivX 3 interframe fixture otherwise blurred bit 3 into gray at its
     // old unaligned edge. Other fixture groups retain their original pixels.
-    blockAlignedMarkers = prefix === 'avi-adpcm',
+    blockAlignedMarkers = prefix === 'avi-adpcm' || prefix === 'avi-classic',
     { rgb, pcm, alternate } = sourceMovie(bilingual, blockAlignedMarkers), commands = [], fixtures = [],
     path = (name) => resolve(directory, name), common = ['-hide_banner', '-loglevel', 'error', '-y']
   writeFileSync(path(prefix + '-authored.rgb'), rgb)
@@ -179,6 +180,14 @@ function generateMovieFixtures(directory, prefix) {
           container: 'mpeg', bFrames: true, options: ['-c:v', 'mpeg2video', '-q:v', '2', '-g', '12', '-bf', '2',
             '-pix_fmt', 'yuv420p', '-c:a:0', 'ac3', '-b:a:0', '192k', '-ac:a:0', '2',
             '-c:a:1', 'pcm_s16be', '-ac:a:1', '2', '-muxpreload', '0', '-muxdelay', '0', '-f', 'vob'] },
+      ],
+      'avi-classic': [
+        { file: 'legacy-mp42.avi', aliases: [], video: 'msmpeg4v2', videoTag: 'MP42', container: 'avi',
+          audio: 'pcm_alaw', audioTagValue: 6,
+          options: ['-c:v', 'msmpeg4v2', '-vtag', 'MP42', '-q:v', '6', '-g', '12', '-bf', '0', '-pix_fmt', 'yuv420p',
+            '-c:a', 'pcm_alaw', '-f', 'avi'] },
+        ...[8, 4].map(depth => ({ file: `legacy-rle${depth}.avi`, aliases: [], video: 'msrle', depth,
+          container: 'avi', audio: 'pcm_s16le', audioTagValue: 1 })),
       ],
       'avi-adpcm': [
         { file: 'legacy-msvideo1.avi', aliases: [], video: 'msvideo1', videoTag: 'MSVC', audio: 'adpcm_ima_wav', container: 'avi',
@@ -245,7 +254,7 @@ function generateMovieFixtures(directory, prefix) {
       ],
     }
   const cases = fixturesByGroup[prefix]
-  const completeReadback = windowsMaster || prefix === 'quicktime'
+  const completeReadback = windowsMaster || prefix === 'quicktime' || prefix === 'avi-classic'
   let failure, markerFailure, authorInputs, cinepakAvailable = false
   try {
     if (windowsMaster) {
@@ -270,7 +279,9 @@ function generateMovieFixtures(directory, prefix) {
         soundInput = ['-f', 'mp3', '-i', track]
       }
       const [rateNum, rateDen] = item.fps ?? [fps, 1], itemFps = rateNum / rateDen, inputRate = `${rateNum}/${rateDen}`
-      if (!windowsMaster) run('ffmpeg', [...common, ...videoInput, '-framerate', inputRate, '-i', path(prefix + '-authored.rgb'), ...(item.audioOffset ? ['-itsoffset', String(item.audioOffset)] : []),
+      if (item.video === 'msrle')
+        writeFileSync(path(item.file), authorRleAvi({ depth: item.depth, rgb, pcm, width, height, frames, fps, rate }))
+      else if (!windowsMaster) run('ffmpeg', [...common, ...videoInput, '-framerate', inputRate, '-i', path(prefix + '-authored.rgb'), ...(item.audioOffset ? ['-itsoffset', String(item.audioOffset)] : []),
         ...soundInput, ...(item.secondAudio ? ['-f', 's16le', '-ar', String(rate), '-ac', '1', '-i', path(prefix + '-alternate.s16le')] : []),
         '-map', '0:v:0',
         ...(item.audio ? ['-map', '1:a:0'] : []), ...(item.secondAudio ? ['-map', '2:a:0'] : []), ...item.options,
@@ -288,6 +299,8 @@ function generateMovieFixtures(directory, prefix) {
       if (videos.length !== 1 || videos[0].codec_name !== item.video || videos[0].width !== width * scale ||
         videos[0].height !== height * scale || (item.container && metadata.format.format_name !== item.container) ||
         (item.videoTag && videos[0].codec_tag_string !== item.videoTag) ||
+        (item.video === 'msrle' && (videos[0].pix_fmt !== 'pal8' ||
+          Number(videos[0].codec_tag) !== (item.depth === 8 ? 1 : 2))) ||
         (item.audioTag && audios[0]?.codec_tag_string !== item.audioTag) ||
         (item.audioTagValue !== undefined && Number(audios[0]?.codec_tag) !== item.audioTagValue) ||
         audios.length !== audioCodecs.length || !audioCodecs.every((name) => audios.some((a) => a.codec_name === name)) ||
@@ -320,9 +333,9 @@ function generateMovieFixtures(directory, prefix) {
           decodedTail: timeline.frames.slice(-3) }
         writeFileSync(path(item.file + '.timestamp-inputs.json'), JSON.stringify(timestampInputs, null, 2) + '\n')
       }
-      if (item.video === 'msmpeg4v3' && (!timeline.frames.some((frame) => frame.pict_type === 'I') ||
+      if (['msmpeg4v2', 'msmpeg4v3'].includes(item.video) && (!timeline.frames.some((frame) => frame.pict_type === 'I') ||
           !timeline.frames.some((frame) => frame.pict_type === 'P')))
-        throw new Error(`DIV3 fixture must retain both intra and inter pictures: ${item.file}`)
+        throw new Error(`${item.videoTag} fixture must retain both intra and inter pictures: ${item.file}`)
       if (item.scale && !(videos[0].pix_fmt === 'bgr24' && Number(timeline.frames[96].pkt_pos) > 128 * 1024 ** 2))
         throw new Error('Expected the final scene in the RGB AVI beyond the buffered input limit')
       const { times, inferredTimestampIndices, timeScope } = pictureTimes(item, metadata, timeline, itemFps, completeReadback || prefix === 'windows-media' || item.container === 'avi'),
@@ -339,6 +352,11 @@ function generateMovieFixtures(directory, prefix) {
         '-threads:v', '1', '-vsync', '0', '-pix_fmt', 'rgba', '-f', 'rawvideo', path(item.file + '.rgba')], item.file + '.decode')
       const decoded = readFileSync(path(item.file + '.rgba'))
       if (decoded.length !== width * height * 4 * frames) throw new Error(`Incomplete independent legacy decode: ${item.file}`)
+      if (item.video === 'msrle') {
+        for (let pixel = 0; pixel < width * height * frames; pixel++)
+          if (decoded.readUIntBE(pixel * 4, 3) !== rgb.readUIntBE(pixel * 3, 3) || decoded[pixel * 4 + 3] !== 255)
+            throw new Error(`Independent RLE decode changed pixel ${pixel} of ${item.file}`)
+      }
       // A 1 s seek in WMV1 lands at picture 23, with a 43 ms leading edit.
       // Keep the actual source frame for every possible clock, including offsets.
       const checkedFrames = item.elementary || completeReadback || prefix === 'windows-media' ||
@@ -376,6 +394,8 @@ function generateMovieFixtures(directory, prefix) {
         run('ffmpeg', [...common, '-i', path(item.file), '-map', '0:a:' + index, '-ac', '1', '-ar', String(rate),
           '-f', 's16le', path(file)], name)
         const samples = readFileSync(path(file)), toneChecks = []
+        if (item.video === 'msrle' && !samples.equals(pcm))
+          throw new Error(`Independent RLE soundtrack changed: ${item.file}`)
         for (const [start, frequency] of [[.17, 0], [.9, tone ?? 440], [2.05, tone ?? 660], [3.25, tone ?? 880]]) {
           let peak = 0, cycles = 0, previous = 0
           const first = Math.round(start * rate), count = Math.round(.2 * rate)
@@ -396,6 +416,8 @@ function generateMovieFixtures(directory, prefix) {
       const bytes = readFileSync(path(item.file))
       for (const alias of item.aliases) writeFileSync(path(alias), bytes)
       fixtures.push({ file: item.file, aliases: item.aliases, bytes: bytes.length, sha256: sha(bytes),
+        ...(item.video === 'msrle' && { bitmapDepth: item.depth, compression: Number(videos[0].codec_tag),
+          exactMasterPixels: width * height * frames, exactMasterSamples: pcm.length / 2 }),
         videoCodec: item.video, videoTag: videos[0].codec_tag_string, audioCodec: audios[0]?.codec_name ?? null,
         audioTag: audios[0]?.codec_tag_string ?? null, audioTagValue: audios[0] ? Number(audios[0].codec_tag) : null,
         decodedAudio: decodedTracks[0],
@@ -408,6 +430,7 @@ function generateMovieFixtures(directory, prefix) {
   const report = { schema: 1, commit: process.env.GITHUB_SHA, runId: process.env.GITHUB_RUN_ID,
     generator: 'scripts/generate-legacy-video-fixtures.mjs',
     scope: windowsMaster ? 'Windows Media Foundation encodes the original ASF; Linux FFmpeg independently reads the original picture markers, timestamps and audio.' :
+      prefix === 'avi-classic' ? 'Native FFmpeg encodes MP42. The RIFF writer authors RLE4/8 with PCM. Independent native FFmpeg checks all sources against the master before conversion.' :
       'Independent native FFmpeg authors and decodes legacy inputs. No candidate transcode output is used as an expected image.',
     ...(windowsMaster && { authorInputs }),
     complete: !failure, failure: failure ? String(failure) : undefined, markerFailure, width, height, fps, frames, duration: 4,
@@ -436,6 +459,7 @@ export const generateLegacyVideoFixtures = (directory) => generateMovieFixtures(
 export const generateWindowsMediaFixtures = (directory) => generateMovieFixtures(directory, 'windows-media')
 export const generateMpeg2XvidFixtures = (directory) => generateMovieFixtures(directory, 'mpeg2-xvid')
 export const generateAviAdpcmFixtures = (directory) => generateMovieFixtures(directory, 'avi-adpcm')
+export const generateClassicAviFixtures = (directory) => generateMovieFixtures(directory, 'avi-classic')
 export const generateDvdAudioFixtures = (directory) => generateMovieFixtures(directory, 'dvd-audio')
 export const generateLargeDibFixture = (directory) => generateMovieFixtures(directory, 'large-dib')
 export const checkWindows9Fixture = (directory) => generateMovieFixtures(directory, 'wmv9')

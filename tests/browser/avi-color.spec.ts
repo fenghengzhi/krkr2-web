@@ -17,13 +17,16 @@ type PictureWindow = ProbeWindow & { pictureResults: PictureResult[] }
 
 interface MovieReference {
   complete: boolean
-  fixtures: { file: string; sha256: string; videoTag: string; normalizedVideoTimes: number[]; checks: { frame: number; color: number[] }[] }[]
+  fixtures: { file: string; sha256: string; videoTag: string; bitmapDepth?: number; compression?: number
+    normalizedVideoTimes: number[]; checks: { frame: number; color: number[] }[] }[]
 }
 
 // Load each movie in its own game. The existing multi-file tests require
 // all preceding playback and audio checks to succeed before the next open.
 for (const [name, group, tag] of [
   ['legacy-xvid.avi', 'mpeg2-xvid', 'XVID'], ['legacy-div3.avi', 'avi-adpcm', 'DIV3'],
+  ['legacy-mp42.avi', 'avi-classic', 'MP42'], ['legacy-rle4.avi', 'avi-classic', 'RLE4'],
+  ['legacy-rle8.avi', 'avi-classic', 'RLE8'],
   ['legacy-wmv1.wmv', 'windows-media', 'WMV1'], ['legacy-wmv2.wmv', 'windows-media', 'WMV2'],
   ['legacy-vc1.wmv', 'vc1', 'WVC1'], ['legacy-part2.mp4', 'quicktime', 'mp4v'],
   ['legacy-avc-pcm.mov', 'quicktime', 'avc1'], ['legacy-avc-pcm-alaw.mov', 'quicktime', 'avc1'],
@@ -36,7 +39,9 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
       manifest = JSON.parse(readFileSync(resolve(directory, group + '-reference.json'), 'utf8')) as MovieReference,
       source = manifest.fixtures.find(item => item.file === name)!, bytes = readFileSync(resolve(directory, name))
     expect(manifest.complete).toBe(true)
-    expect(source.videoTag).toBe(tag)
+    const palette = tag === 'RLE4' || tag === 'RLE8'
+    if (palette) expect([source.bitmapDepth, source.compression]).toEqual(tag === 'RLE4' ? [4, 2] : [8, 1])
+    else expect(source.videoTag).toBe(tag)
     expect(source.sha256).toBe(createHash('sha256').update(bytes).digest('hex'))
     expect(source.checks).toHaveLength(100)
     expect(source.normalizedVideoTimes).toHaveLength(100)
@@ -81,10 +86,10 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
       })
       const mp4 = Buffer.from(data, 'base64'), color = movieColorDeclaration(mp4)
       converted = { bytes: mp4.length, sha256: createHash('sha256').update(mp4).digest('hex'), color }
-      expect(color).toEqual({ type: 'nclx', primaries: 1, transfer: 1, matrix: 6, fullRange: false })
+      expect(color).toEqual({ type: 'nclx', primaries: 1, transfer: palette ? 13 : 1, matrix: 6, fullRange: false })
       if (tag === 'avc1') expect(movieAvcConfiguration(mp4)).toEqual(movieAvcConfiguration(bytes))
       const route = [[0, 0, 0], [1, 25, 0], [2, 50, 1], [3, 80, 2]] as const
-      const steps = tag === 'XVID' || tag === 'WVC1' ? [...route, route[1], route[2]] : route
+      const steps = tag === 'XVID' || tag === 'WVC1' || group === 'avi-classic' ? [...route, route[1], route[2]] : route
       const clicks = new Map<number, number>()
       let previousSerial = 0
       for (const [action, frame, phase] of steps) {
@@ -106,7 +111,7 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
         // the independent source picture at the requested game clock.
         let picture = 0
         for (const [i, time] of source.normalizedVideoTimes.entries()) if (time <= frame / 25 + 1e-6) picture = i
-        if (group === 'avi-adpcm' || group === 'mpeg2-xvid' || group === 'quicktime') expect(picture).toBe(frame)
+        if (group === 'avi-adpcm' || group === 'avi-classic' || group === 'mpeg2-xvid' || group === 'quicktime') expect(picture).toBe(frame)
         images.push({ frame, picture, media: value.media, layers: value.paint, production: value.production, receipts: value.receipts })
         const offset = (32 * 96 + 48) * 4, center = value.media.pixels.slice(offset, offset + 4),
           decoded = source.checks.find(check => check.frame === picture)!.color
@@ -130,7 +135,7 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
           }
           expect(layer).toEqual(value.media.pixels)
         }
-        if (action && (tag === 'XVID' || tag === 'WVC1')) {
+        if (action && (tag === 'XVID' || tag === 'WVC1' || group === 'avi-classic')) {
           expect(value.receipts).toMatchObject([{ windowId: value.windowId, matched: true }])
           expect(value.receipts[0]!.serial).toBeGreaterThan(previousSerial)
           expect([1, 2, 3, 4]).toContain(value.receipts[0]!.attempts)

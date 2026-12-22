@@ -35,7 +35,7 @@ import { canRetainOpeningPicture, canRetainSelectedOpening, canRetryOpeningRewin
 import { finalLayerSample, lateLayerOpening, LayerReadback, layerReadbackIsEarly, retryLayerSubmission } from './layer-readback.ts'
 import { PresentationRefresh } from './presentation-refresh.ts'
 import { confirmedHeldOpening, watchHeldOpening, type HeldOpening } from './held-opening.ts'
-import { canReplayLayerZero, coverPausedVideo, editedOpeningReplayStart, pausedOpeningPosition, pausedSeekLeadIn, replayPausedSample,
+import { canReplayLayerZero, coverPausedVideo, editedOpeningReplayStart, pausedOpeningPosition, pausedSeekLeadIn, replayPausedSample, startupOpeningLeadIn,
   rewindPreparedOpening, scheduleVisibleSeekRetry, seekAddressedOpening, seekPausedOpening, VideoSeekRetries } from './paused-seek.ts'
 import {
   createVideoMixingSurface,
@@ -1220,9 +1220,9 @@ export class WebVideoHost {
     return result
   }
   private replayPausedSeek(movie: Movie, position: number, previousFrames: number, signal: AbortSignal,
-    target: ClockPresentationTarget, selection?: { stage: VideoStage; seconds: number; retainedTime?: number }) {
+    target: ClockPresentationTarget, parked?: { stage: VideoStage; seconds: number; retainedTime?: number; openingClock?: number }) {
     const video = movie.element, timeline = movie.timeline, epoch = movie.epoch,
-      hidden = !!selection || movie.settings.mode === 1
+      hidden = !!parked || movie.settings.mode === 1
     if (this.isPaused || !timeline || movie.privateDecoder || movie.switching || movie.status === 'play' ||
         video.error || !video.isConnected || video.ownerDocument.visibilityState !== 'visible' ||
         movie.settings.mode === 3) return
@@ -1232,28 +1232,30 @@ export class WebVideoHost {
     // behind the Layer. The two readbacks must still match after restoring
     // the script clock. A language switch always uses its outgoing picture.
     const useInterval = !target.truncatedFrame && (hidden || target.interiorClock === position)
-    const start = !selection && movie.settings.mode === 1 && position === 0 && canReplayLayerZero(video, timeline)
-      ? 0 : pausedSeekLeadIn(video, timeline, position, useInterval, selection?.retainedTime)
+    const start = parked?.openingClock !== undefined
+      ? editedOpeningReplayStart(video, timeline, parked.openingClock, position)
+      : !parked && movie.settings.mode === 1 && position === 0 && canReplayLayerZero(video, timeline)
+        ? 0 : pausedSeekLeadIn(video, timeline, position, useInterval, parked?.retainedTime)
     if (start === undefined) return
     const width = video.videoWidth, height = video.videoHeight, pictureBytes = width * height * 4
     // A nominal frame setter can stop immediately before the indexed PTS.
     // Retain one more full image only if it fits the shared readback pool.
-    const verifyPrevious = !selection && target.truncatedFrame === true &&
+    const verifyPrevious = !parked && target.truncatedFrame === true &&
       pictureBytes * (hidden ? 3 : 4) <= 128 * 1024 * 1024 - this.retainedFrameBytes
     const reserved = pictureBytes * ((hidden ? 2 : 3) + Number(verifyPrevious))
     if (!width || !height || width > 4096 || height > 4096 ||
         reserved > 128 * 1024 * 1024 - this.retainedFrameBytes) return
-    // A parked track replacement has the entire previous graph in front
-    // of it. Layer mode similarly keeps the game's existing images.
-    const cover = hidden ? undefined : coverPausedVideo(video), settings = this.replaySettings(movie, !!selection)
+    // A parked decoder is still opening or selecting a new track. The
+    // game keeps its Layer artwork or the outgoing movie in front.
+    const cover = hidden ? undefined : coverPausedVideo(video), settings = this.replaySettings(movie, !!parked)
     const marker = { epoch, position }
     movie.privateSeek = marker
     this.retainedFrameBytes += reserved
     const current = () => {
-      if (selection) this.stageCurrent(selection.stage)
+      if (parked) this.stageCurrent(parked.stage)
       else this.current(movie, epoch)
       if (signal.aborted || movie.privateSeek !== marker || movie.switching ||
-          (selection && selection.stage.movie !== movie) ||
+          (parked && parked.stage.movie !== movie) ||
           video.videoWidth !== width || video.videoHeight !== height)
         throw new Error('Paused video replay was closed or superseded')
     }
@@ -1269,18 +1271,18 @@ export class WebVideoHost {
       settings.apply()
       const replay = replayPausedSample(video, {
         position, start, signal, previousFrames, current, timeline, useInterval, verifyPrevious,
-        retainedTime: selection?.retainedTime,
+        retainedTime: parked?.retainedTime,
         watchRefresh: () => movie.refresh.watch(video),
         schedule: (callback, delay) => this.timeouts.start(delay, callback),
-        seek: (milliseconds, operation) => selection && milliseconds === position
-          ? this.seekSeconds(movie, selection.seconds, { exact: true, signal: operation })
+        seek: (milliseconds, operation) => parked && milliseconds === position
+          ? this.seekSeconds(movie, parked.seconds, { exact: true, signal: operation })
           : this.seekSeconds(movie, milliseconds / 1000, { resolvedTarget: true, signal: operation }),
         capture: () => this.decodedPixels(movie, true).data,
       })
       const result = replay.result.catch(async error => {
         // Never leave a failed or superseded preview playing or expose its
         // earlier clock to a subsequent command on the same decoder.
-        if (!selection && !movie.disposed && movie.privateSeek === marker && movie.epoch === epoch &&
+        if (!parked && !movie.disposed && movie.privateSeek === marker && movie.epoch === epoch &&
             (video.seeking || video.currentTime !== position / 1000)) {
           if (signal.aborted) video.currentTime = position / 1000
           else await this.seekSeconds(movie, position / 1000, { resolvedTarget: true, signal })
@@ -1840,11 +1842,20 @@ export class WebVideoHost {
         const openingPosition = firstFrameRecoveryPosition(element, timeline, restoreTime)
         const address = pausedAddress ?? (restoreTime === undefined ? undefined : videoSeekTime(element, restoreTime))
         const returnToStart = address !== undefined && address >= 0 && address * 1000 <= first
+        const leadIn = returnToStart && !stage.previous && movie.settings.mode === 1
+          ? startupOpeningLeadIn(element, timeline, address * 1000, openingPosition) : undefined
         const openingTarget = privateSampleTarget(element, timeline, 0, returnToStart ? scheduleRetry : undefined, {
-          history: movie.seenSamples,
+          history: movie.seenSamples, leadIn,
           schedule: (retry, delay = 100) => this.timeouts.start(delay, retry),
           canVisit: () => !this.isPaused && stage.movie === movie && element.paused,
         })
+        // The Layer is still showing the game's own artwork. If the
+        // second midpoint also lacks a callback, give this uncommitted
+        // decoder a single muted pass from its actual audio lead-in.
+        if (leadIn) leadIn.replay = (previous, signal) =>
+          this.replayPausedSeek(movie, leadIn.middle, previous, signal, openingTarget, {
+            stage, seconds: leadIn.middle / 1000, openingClock: leadIn.clock,
+          })
         if (refreshOpening || displaced || pausedAddress !== undefined) {
           openingTarget.refreshPaused = true
           openingTarget.requireNewCounter = true
@@ -1855,7 +1866,7 @@ export class WebVideoHost {
           // Once a private sample has been recovered, seeked alone cannot
           // prove it survived returning to the beginning of the audio.
           opening.restoring = 'lead-in'
-          const retained = pausedAddress !== undefined
+          const retained = pausedAddress !== undefined || leadIn !== undefined
             ? await this.returnToLeadIn(movie, stage, address) === 'retained'
             : movie.presentedTime !== undefined && videoReportedFrameAt(timeline, movie.presentedTime) === 0 &&
               await this.returnWithOpeningPixels(movie, stage, address)

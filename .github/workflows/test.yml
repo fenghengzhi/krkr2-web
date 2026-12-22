@@ -422,6 +422,7 @@ jobs:
       cutscene-artifact: ${{ steps.upload-cutscene-readback.outputs.artifact-id }}
       mpeg2-xvid-fixtures: ${{ steps.mpeg2-xvid-fixtures.outcome }}
       avi-adpcm-fixtures: ${{ steps.avi-adpcm-fixtures.outcome }}
+      avi-classic-fixtures: ${{ steps.avi-classic-fixtures.outcome }}
       dvd-audio-fixtures: ${{ steps.dvd-audio-fixtures.outcome }}
       vcd-fixtures: ${{ steps.vcd-fixtures.outcome }}
       vcd-disc-fixture: ${{ steps.vcd-disc-fixture.outcome }}
@@ -707,6 +708,15 @@ jobs:
           mkdirSync(directory, { recursive: true })
           generateAviAdpcmFixtures(directory)
           JS
+      - name: Author MP42 and indexed RLE4 and RLE8 cutscenes and read back all pictures and audio
+        id: avi-classic-fixtures
+        continue-on-error: true
+        run: |
+          mkdir -p out/verification/video-tracks
+          node --input-type=module <<'JS' 2>&1 | tee out/ci/avi-classic-fixtures.log
+          import { generateClassicAviFixtures } from './scripts/generate-legacy-video-fixtures.mjs'
+          generateClassicAviFixtures('out/verification/video-tracks')
+          JS
       - name: Author a bilingual MPEG cutscene and independently decode its AC-3 and DVD LPCM tracks
         id: dvd-audio-fixtures
         continue-on-error: true
@@ -962,7 +972,7 @@ jobs:
         if: >-
           ${{ !cancelled() && (steps.quicktime-fixtures.outcome == 'success' || steps.quicktime-fixtures.outcome == 'failure' ||
           steps.wmv9-readback.outcome == 'failure' || steps.vc1-readback.outcome == 'failure' ||
-          hashFiles('out/verification/video-tracks/windows-media-reference.json', 'out/verification/video-tracks/avi-adpcm-reference.json', 'out/verification/video-tracks/vcd-reference.json') != '') }}
+          hashFiles('out/verification/video-tracks/windows-media-reference.json', 'out/verification/video-tracks/avi-adpcm-reference.json', 'out/verification/video-tracks/avi-classic-reference.json', 'out/verification/video-tracks/vcd-reference.json') != '') }}
         with:
           name: independent-cutscene-readback
           path: |
@@ -1007,6 +1017,9 @@ jobs:
             out/verification/video-tracks/avi-adpcm-reference.json
             out/verification/video-tracks/legacy-msvideo1*.avi
             out/verification/video-tracks/legacy-div3.avi
+            out/verification/video-tracks/avi-classic-reference.json
+            out/verification/video-tracks/legacy-mp42.avi
+            out/verification/video-tracks/legacy-rle*.avi
             out/verification/video-tracks/vcd*
             out/verification/video-tracks/vcd-disc/
             out/verification/video-tracks/legacy-vcd*
@@ -1032,6 +1045,17 @@ jobs:
             out/verification/video-tracks/legacy-msvideo1*
             out/verification/video-tracks/legacy-div3*
             out/ci/avi-adpcm-fixtures.log
+          if-no-files-found: error
+          retention-days: 90
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        if: ${{ !cancelled() && (steps.avi-classic-fixtures.outcome == 'success' || steps.avi-classic-fixtures.outcome == 'failure') }}
+        with:
+          name: avi-classic-fixture-evidence
+          path: |
+            out/verification/video-tracks/avi-classic*
+            out/verification/video-tracks/legacy-mp42*
+            out/verification/video-tracks/legacy-rle*
+            out/ci/avi-classic-fixtures.log
           if-no-files-found: error
           retention-days: 90
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
@@ -1303,6 +1327,11 @@ jobs:
         if: ${{ !cancelled() }}
         env:
           FIXTURE_OUTCOME: ${{ needs.build.outputs.avi-adpcm-fixtures }}
+        run: test "$FIXTURE_OUTCOME" = success
+      - name: Require complete Microsoft MPEG-4 v2 and palette AVI references
+        if: ${{ !cancelled() }}
+        env:
+          FIXTURE_OUTCOME: ${{ needs.build.outputs.avi-classic-fixtures }}
         run: test "$FIXTURE_OUTCOME" = success
       - name: Require complete bilingual MPEG audio references
         if: ${{ !cancelled() }}

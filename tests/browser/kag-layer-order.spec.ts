@@ -1,7 +1,7 @@
 import { readFile } from 'node:fs/promises'
 import { expect, test } from '@playwright/test'
 import { evaluate } from '../helpers/browser-expression.ts'
-import { readScreenshotPng } from '../helpers/screenshot-png.ts'
+import { kagButtonPicture } from '../helpers/kag-button-picture.ts'
 import { pointerPixel } from '../helpers/pointer-pixel.ts'
 import { kagGameControls } from '../helpers/kag-game-controls.ts'
 
@@ -78,31 +78,16 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
       const checkButton = async (phase: string, rgb: number[]) => {
         const expected = [...rgb, 255]
         let firstMismatch: Buffer | undefined
-        // Evaluating a command scrolls the console into view. Bring the
-        // game back before the compositor's screenshot request. Also
-        // compare the interior of the transferred 32 x 24 menu bitmap.
         try {
           await expect.poll(async () => {
-            const paint = await canvas.evaluate(async (node, expected) => {
-              const source = node as HTMLCanvasElement
-              source.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'instant' })
-              await new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve())))
-              const ctx = new OffscreenCanvas(24, 16).getContext('2d', { willReadFrequently: true })!
-              ctx.imageSmoothingEnabled = false
-              ctx.drawImage(source, -28, -28, 640, 480)
-              const pixels = ctx.getImageData(0, 0, 24, 16).data, center = (8 * 24 + 12) * 4
-              return { width: source.width, height: source.height, bounds: source.getBoundingClientRect().toJSON(),
-                scroll: [window.scrollX, window.scrollY], center: [...pixels.slice(center, center + 4)],
-                difference: pixels.findIndex((byte, i) => byte !== expected[i % 4]) }
-            }, expected)
-            const start = Date.now(), png = await canvas.screenshot(), elapsed = Date.now() - start
-            const image = readScreenshotPng(png)
-            const at = (Math.floor(image.height * 36 / 480) * image.width + Math.floor(image.width * 40 / 640)) * 4
-            const center = [...image.rgba.subarray(at, at + 4)]
-            if (paint.difference !== -1 || center.some((value, index) => value !== expected[index])) firstMismatch ??= png
-            observations.push({ phase, expected, paint, compositor: { center, elapsed, width: image.width, height: image.height } })
-            return { center, difference: paint.difference, source: paint.center }
-          }).toEqual({ center: expected, difference: -1, source: expected })
+            const { png, ...picture } = await kagButtonPicture(canvas, 40, 36, expected)
+            if (picture.before.difference !== -1 || picture.after.difference !== -1 ||
+                !picture.screenshot.stable || picture.screenshot.center.some((value, index) => value !== expected[index]))
+              firstMismatch ??= png
+            observations.push({ phase, expected, ...picture })
+            return picture
+          }).toMatchObject({ screenshot: { stable: true, center: expected },
+            before: { difference: -1, center: expected }, after: { difference: -1, center: expected } })
         } finally {
           if (firstMismatch) await info.attach('order-first-mismatch-' + phase, { body: firstMismatch, contentType: 'image/png' })
         }

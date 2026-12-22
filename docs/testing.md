@@ -2,6 +2,8 @@
 
 本项目的测试和可执行验证探测统一在 GitHub 托管 runner 上运行。本地只进行开发与代码检查，不运行 Node 测试、Playwright、专项探测或 `npm run check`，也不使用本机 self-hosted runner。
 
+第 392 批增加调色板换色、过场逐帧回读、开片中途取消和 KAG 按钮视口截图检查。待托管验证。[392 检查与已收结果](decisions/392-classic-avi-and-opening-recovery.md)
+
 第 391 批增加片尾书签、延迟配音、长菜单往返滚动和连续触摸检查，将声音采集器的统一上限调至 4 秒。待托管验证。[391 用例与已收证据](decisions/391-cutscene-audio-edits-and-chapter-scrolling.md)
 
 第 390 批分别检查原版的单主图层限制和 Web 的多树切换，核对延音松键、暂停配乐和 WebKit 片长。待托管验证。[390 对照与已收结果](decisions/390-passthrough-layers-midi-controls-and-movie-clocks.md)

@@ -119,6 +119,7 @@ for (const name of [
   'opening-retry',
   'opening-retry-drift',
   'opening-retry-deadline',
+  'opening-retry-cancel-interior',
   'paused-mixer-recovery',
   'paused-overlay-recovery',
   'paused-layer-playback',
@@ -212,12 +213,12 @@ for (const name of [
       try {
         return { result: await module.exerciseWebVideoLifetime(name, bytes, trace), trace }
       } catch (error) {
-        if (!name.startsWith('edit-return-') && !name.startsWith('opening-eof-') &&
+        if (!name.startsWith('edit-return-') && !name.startsWith('opening-eof-') && !name.startsWith('opening-retry') &&
             !name.endsWith('-paused-opening') && !name.endsWith('-private-preroll') && name !== 'prepare-late-layer') throw error
         return { error: error instanceof Error ? error.message + '\n' + error.stack : String(error), trace }
       }
     }, name)
-    if (returning || name.startsWith('opening-eof-') || name.endsWith('-paused-opening') ||
+    if (returning || name.startsWith('opening-eof-') || name.startsWith('opening-retry') || name.endsWith('-paused-opening') ||
         name === 'prepare-late-layer' || name.endsWith('-private-preroll')) await test.info().attach('opening-clock-and-submissions', {
       body: Buffer.from(JSON.stringify({ name, events: run.trace, error: run.error })), contentType: 'application/json',
     })
@@ -386,7 +387,9 @@ for (const name of [
     if (name.startsWith('opening-retry')) {
       expect(result.switchEvidence).toMatchObject([{
         phase: name, changed: name === 'opening-retry-drift' ? 2 : 1,
-        comparedBytes: name === 'opening-retry-deadline' ? 0 : 12288,
+        comparedBytes: name === 'opening-retry-deadline' || name === 'opening-retry-cancel-interior' ? 0 : 12288,
+        ...(name === 'opening-retry-cancel-interior' ? { reason: expect.stringContaining('cancelled'),
+          writes: [.043, 0, 1.043, .043, 1.543, .043, .543, 2.043, .043, .543].map(t => expect.closeTo(t, 6)) } : {}),
       }])
     }
     if (name === 'paused-mixer-recovery' || name === 'paused-overlay-recovery' || name === 'paused-layer-playback' ||

@@ -1,5 +1,7 @@
 # 当前实现范围
 
+第 392 批对旧 AVI 的部分无标记画面补充颜色说明。首次打开图层影片时，若音频先于画面开始，允许在原期限内重新取得首帧。待托管验证。[392 适用范围](../decisions/392-classic-avi-and-opening-recovery.md)
+
 第 391 批区分过场的编码音频长度和游戏时长。当选择的配音和画面都延后开始时，按首个可播放时刻检查影片是否缺少片尾。另调整章节拖选。待托管验证。[391 适用范围](../decisions/391-cutscene-audio-edits-and-chapter-scrolling.md)
 
 第 390 批修正默认绘图设备的第二次主图层注册、空窗口查询、换页光标和 MIDI 参数选择。原有多主图层功能改为 Web 扩展 `-webmultiroot=yes`。待托管验证。[390 行为与差异](../decisions/390-passthrough-layers-midi-controls-and-movie-clocks.md)
@@ -844,9 +846,9 @@ WAV PCM 与 MIDI 由 TypeScript 解析，Vorbis 在会话 Worker 中使用独立
 
 视频声音连接现有 Web Audio 输出，页面静音会同时作用于视频和声音缓冲。自动播放被拒绝时显示“播放视频”，脚本加载可继续；会话暂停保持逻辑 play 状态并暂停媒体元素。图层模式传入真实 RGBA，并随视频调整目标图层尺寸；每个视频最多一帧在途。停止/失败取消待加载媒体、撤销 Blob URL 并断开声音连接。
 
-早期已验证影片使用自行生成并明确标注 BT.709 的 H.264/AAC MP4。第 142 批增加本地文件切片及 MP4 元数据选轨，本地借用文件视图总计最多 2 GiB，需完整缓冲的来源总计最多 128 MiB；该新增路径的托管结果仍待取回。第 152 批把支持的 MPEG-1、MJPEG 或 Cinepak 输入先完整转换为 MP4，再沿用帧索引与播放控制。MP2 和所列 PCM 音轨转为 AAC。转换输入、输出各限 128 MiB，WASM 线性内存上限 512 MiB；转换完成后开始播放，停止会终止对应转换 Worker。浏览器其他内存另计。[大影片来源](../decisions/142-large-game-movies.md) · [旧影片转换范围](../decisions/152-legacy-movies-and-zip-entry.md)
+早期已验证影片使用自行生成并明确标注 BT.709 的 H.264/AAC MP4。当前兼容转换涉及部分 MPEG-1/2、AVI、Windows Media 和 QuickTime 输入。独立 Worker 在打开时生成 MP4，随后沿用帧索引、选轨和播放控制。能够借用 File 或 Blob 的输入通过 WORKERFS 分片读取，限 2 GiB。完整缓冲的输入和转换输出各限 128 MiB，WASM 线性内存限 512 MiB，浏览器其他内存另计。转换最多五分钟，停止时终止对应 Worker。[来源预算](../decisions/142-large-game-movies.md) · [早期转换范围](../decisions/152-legacy-movies-and-zip-entry.md) · [大影片转换](../decisions/180-large-cutscenes-and-story-input.md) · [当前转换限制](../../src/backends/video/legacy/module.ts)
 
-新增转换尚无托管通过结果，不代表所有 AVI、MPEG-2、WMV、系统安装的 DirectShow 滤镜或原设备音画输出已兼容。多轨转换保留共同时间原点，不保证无缝循环或无损像素。完整原生颜色控制、MFEVR、WebCodecs 后端、HDR／未标记色彩及所有 MP4 edit/fragment 组合仍未完成。历史首帧、prepare 和 seek 的失败与后续修订分别保留。[视频呈现与生命周期](../decisions/005-video-presentation.md)
+第 392 批新增的 MP42、RLE4 和 RLE8 仍待托管验证。现有结果只覆盖特定的编码、容器和播放路径。兼容转换有损，多轨转换保留共同时间原点，仍需检查循环接缝和原设备的音画差异。系统安装的 DirectShow 滤镜、完整原生颜色控制、MFEVR、WebCodecs 后端、HDR、其他未标记色彩和更多 MP4 编辑表及分片组合仍未覆盖。历史首帧、准备和定位失败与后续修订分别保留。[视频呈现与生命周期](../decisions/005-video-presentation.md) · [旧 AVI 与开场](../decisions/392-classic-avi-and-opening-recovery.md)
 
 **KAG 与菜单的边界**
 

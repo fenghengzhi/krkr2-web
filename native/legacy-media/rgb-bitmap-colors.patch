@@ -1,13 +1,14 @@
 --- a/libavfilter/vf_scale.c
 +++ b/libavfilter/vf_scale.c
-@@ -837,1 +837,33 @@
+@@ -837,1 +837,34 @@
 +    /* Compatibility default for old, unprofiled RGB bitmap movies only.
 +     * Describe the limited BT.601 conversion actually used by swscale;
 +     * do not change samples or reinterpret tagged/ICC/HDR content, YUV,
 +     * or stream copy. sRGB/709 primaries do not imply a 709 YCbCr matrix.
 +     */
 +    if (av_dict_get(in->metadata, "krkr_bitmap_rgb", NULL, 0) &&
-+        (av_pix_fmt_desc_get(in->format)->flags & AV_PIX_FMT_FLAG_RGB) &&
++        ((av_pix_fmt_desc_get(in->format)->flags & AV_PIX_FMT_FLAG_RGB) ||
++         in->format == AV_PIX_FMT_PAL8) &&
 +        out->format == AV_PIX_FMT_YUV420P &&
 +        in->color_primaries == AVCOL_PRI_UNSPECIFIED &&
 +        in->color_trc == AVCOL_TRC_UNSPECIFIED &&
@@ -62,7 +63,7 @@
  { MKTAG('c','t','t','s'), mov_read_ctts }, /* composition time to sample */
 --- a/libavformat/avidec.c
 +++ b/libavformat/avidec.c
-@@ -846,1 +846,22 @@
+@@ -783,1 +783,33 @@
 +                    /* Only a plain 16-bit BITMAPINFOHEADER can opt in. An
 +                     * extended DIB or trailing strf data can describe color
 +                     * even when this demuxer does not expose it on AVFrame. */
@@ -74,10 +75,21 @@
 +                            return ret;
 +                    }
 +
++                    /* A classic RLE DIB can carry a complete RGBQUAD table.
++                     * Extended headers and extra profile bytes stay unmarked. */
++                    if (st->codecpar->codec_id == AV_CODEC_ID_MSRLE && esize == 40 &&
++                        ((st->codecpar->bits_per_coded_sample == 4 && size == 40 + 16 * 4) ||
++                         (st->codecpar->bits_per_coded_sample == 8 && size == 40 + 256 * 4))) {
++                        ret = av_dict_set(&st->metadata, "krkr_avi_rle_palette", "1", 0);
++                        if (ret < 0)
++                            return ret;
++                    }
++
 +                    /* Record the container layout here. MPEG-4 parsing can
 +                     * populate codec extradata later even for a plain DIB. */
 +                    if (size == 40 && esize == 40 &&
 +                        (st->codecpar->codec_id == AV_CODEC_ID_MPEG4 ||
++                         st->codecpar->codec_id == AV_CODEC_ID_MSMPEG4V2 ||
 +                         st->codecpar->codec_id == AV_CODEC_ID_MSMPEG4V3)) {
 +                        ret = av_dict_set(&st->metadata, "krkr_avi_mpeg4_dib", "1", 0);
 +                        if (ret < 0)
@@ -87,7 +99,7 @@
                      /* This is needed to get the pict type which is necessary
 --- a/fftools/ffmpeg.c
 +++ b/fftools/ffmpeg.c
-@@ -2152,1 +2152,100 @@
+@@ -2152,1 +2152,104 @@
 +// A profile can occur on just the first packet of a track.
 +static int krkr_profiled_stream(const AVStream *stream)
 +{
@@ -126,8 +138,11 @@
 +        return !strcmp(format, "avi") && frame->format == AV_PIX_FMT_RGB555 &&
 +               !ist->st->codecpar->extradata_size &&
 +               av_dict_get(ist->st->metadata, "krkr_msvideo1_rgb555", NULL, 0);
++    if (codec == AV_CODEC_ID_MSRLE)
++        return !strcmp(format, "avi") && frame->format == AV_PIX_FMT_PAL8 &&
++               av_dict_get(ist->st->metadata, "krkr_avi_rle_palette", NULL, 0);
 +    // QuickTime gama and some colr extensions have no decoded frame fields.
-+    return (codec == AV_CODEC_ID_QTRLE || codec == AV_CODEC_ID_RPZA) && krkr_unprofiled_mov(ist);
++    return (codec == AV_CODEC_ID_QTRLE || codec == AV_CODEC_ID_RPZA) && frame->format != AV_PIX_FMT_PAL8 && krkr_unprofiled_mov(ist);
 +}
 +
 +static int krkr_untagged_yuv(const AVCodecParameters *par)
@@ -161,7 +176,8 @@
 +        return !strcmp(format, "asf");
 +    if (codec == AV_CODEC_ID_MPEG4 && par->codec_tag == MKTAG('m','p','4','v') && krkr_unprofiled_mov(ist))
 +        return 1;
-+    return (codec == AV_CODEC_ID_MPEG4 || codec == AV_CODEC_ID_MSMPEG4V3) &&
++    return (codec == AV_CODEC_ID_MPEG4 || codec == AV_CODEC_ID_MSMPEG4V2 ||
++            codec == AV_CODEC_ID_MSMPEG4V3) &&
 +           !strcmp(format, "avi") &&
 +           av_dict_get(ist->st->metadata, "krkr_avi_mpeg4_dib", NULL, 0);
 +}
@@ -188,7 +204,7 @@
 +}
 +
  static int decode_video(InputStream *ist, AVPacket *pkt, int *got_output, int64_t *duration_pts, int eof,
-@@ -2223,2 +2322,15 @@
+@@ -2223,2 +2326,15 @@
 +    if (krkr_bitmap_track(ist, decoded_frame) && !krkr_profiled_video(ist->st, decoded_frame)) {
 +        err = av_dict_set(&decoded_frame->metadata, "krkr_bitmap_rgb", "1", 0);
 +        if (err < 0)
@@ -204,7 +220,7 @@
 +
      if(ist->top_field_first>=0)
          decoded_frame->top_field_first = ist->top_field_first;
-@@ -2765,2 +2877,10 @@
+@@ -2765,2 +2881,10 @@
 +    if (krkr_untagged_avc_copy(ist) && krkr_untagged_yuv(par_dst) &&
 +        par_dst->color_range == AVCOL_RANGE_UNSPECIFIED) {
 +        par_dst->color_primaries = AVCOL_PRI_BT709;
