@@ -203,6 +203,43 @@ test('duration completion preserves declared lengths, edit-list empty time, long
   }
 })
 
+for (const name of ['fragment-open-edit', 'fragment-delayed-edit']) for (const blob of [false, true])
+  test(`${name}/${blob ? 'Blob' : 'buffer'}: retire a repeated preroll clock once and carry the selected clock to the alternate language`, async () => {
+    const bytes = fixture(name), timeline = await readVideoTimeline(bytes)
+    assert(timeline?.openEndedFragmentEdit)
+    const resources = new VideoEncodedResources()
+    const source = resources.source(blob ? { blob: new Blob([Uint8Array.from(bytes)]), buffered: false } : bytes)
+    const baseline = resources.inspect(), seconds = timeline.duration / 1000
+    try {
+      const first = await resources.select(source, 0, timeline, 'video/mp4', () => {})
+      try {
+        const clock = first.fragments, originalUrl = first.url
+        assert(clock && !clock.original)
+        assert(clock.overstated(seconds + .166667))
+        assert(!clock.overstated(seconds + .021333))
+        clock.restore()
+        assert.equal(clock.sampleEnd, seconds)
+        assert.equal(clock.original, true)
+        await assert.rejects(fetch(originalUrl))
+        assert.throws(() => clock.restore(), /not available/)
+        const alternate = await resources.select(source, 1, timeline, 'video/mp4', () => {}, clock.original)
+        try {
+          assert.equal(alternate.fragments?.original, true)
+          assert.equal(alternate.fragments?.sampleEnd, seconds)
+          for (const [audio, variant] of [first, alternate].entries()) {
+            const selected = await selectMp4Tracks(bytes, { video: 0, audio })
+            assert(selected)
+            const loaded = new Uint8Array(await (await fetch(variant.url)).arrayBuffer())
+            assert.deepEqual(loaded, selected.bytes)
+            assert.deepEqual((await readVideoTimeline(loaded))?.times, timeline.times)
+          }
+        } finally { alternate.release() }
+      } finally { first.release() }
+      assert.deepEqual(resources.inspect(), baseline)
+    } finally { source.release() }
+    assert.deepEqual(resources.inspect(), { sources: 0, sourceBytes: 0, ownedBytes: 0 })
+  })
+
 test('duration recovery requires the sum of the retained end and its movie-clock rounding', () => {
   const timing = { seconds: 6 + 1024 / 48000, headerSeconds: 6.022, fields: [] }
   for (const duration of [12.042, 12.043, 12.044]) assert(overstatedFragmentDuration(timing, duration))
@@ -373,6 +410,10 @@ test('FFmpeg delayed initialization keeps the complete offset movie and both lan
     }
     assert(selected.completedDuration)
     assert.equal(selected.completedDuration.seconds, 6)
+    assert.equal(selected.completedDuration.repeatedOffsetEnd, 37 / 6)
+    assert(overstatedFragmentDuration(selected.completedDuration, 6.166667))
+    for (const seconds of [6, 6.000999, 6.021333, 6.15, 6.17, 6.333333])
+      assert(!overstatedFragmentDuration(selected.completedDuration, seconds))
     assert.deepEqual(sparse.completedDuration, selected.completedDuration)
     const restored = selected.bytes.slice()
     for (const { offset, width } of selected.completedDuration.fields) restored.fill(0, offset, offset + width)
@@ -435,6 +476,10 @@ test('FFmpeg leading empty edit delays the picture and alternate language withou
     assert.equal(result.duration.value, 6500n)
     assert.equal(full.completedDuration.seconds, 6.5)
     assert.equal(full.completedDuration.headerSeconds, 6.5)
+    assert.equal(full.completedDuration.repeatedOffsetEnd, 20 / 3)
+    assert(overstatedFragmentDuration(full.completedDuration, 6.666667))
+    for (const seconds of [6.166667, 6.5, 6.521333, 6.664, 7, 7.166667])
+      assert(!overstatedFragmentDuration(full.completedDuration, seconds))
     const after = await readVideoTimeline(applied)
     assert.deepEqual(after?.videoTracks, timeline.videoTracks)
     assert.equal(after?.audioStreams, 1)
@@ -472,6 +517,7 @@ for (const version of [0, 1] as const)
     assert(selected?.completedDuration)
     assert.equal(headers(selected.bytes).tracks[0]!.track.value, 501n + 5917n)
     assert.equal(headers(selected.bytes).tracks[0]!.media.value, 75776n)
+    assert.equal(selected.completedDuration.repeatedOffsetEnd, undefined, 'An edit clipping a complete picture is not just decoder preroll')
     for (const bad of ['empty', 'rate', 'origin']) {
       const changed = Buffer.from(edit)
       if (bad === 'empty') changed.fill(0, empty, empty + (version ? 8 : 4))

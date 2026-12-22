@@ -173,6 +173,25 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true]) 
               [video.seekable.start(at), video.seekable.end(at)]) }
         }), firstClock = origin.seekable[0]?.[0]
         readings.push({ container, phase: 'initial-addressable-clock', ...origin })
+        if (offsetEdit) {
+          const media = await observeVideoMedia(page), owned = await observeVideoAudio(page)
+          const repeated = media.events.filter(event => event.event === 'loadeddata' &&
+            event.duration !== null && Math.abs(event.duration - expectedDuration - 1 / 6) <= .001001)
+          readings.push({ container, phase: 'edited-opening', repeated, owned })
+          expect(media.dropped).toBe(0)
+          expect(media.videos).toHaveLength(1)
+          expect(media.videos[0]!.source).toBe(origin.source)
+          expect(owned.graphs).toHaveLength(1)
+          expect(owned.liveUrls).toBe(1)
+          if (repeated.length) {
+            // A replacement owns its own first submission. The old clock and
+            // stale frame counter cannot certify either language's opening.
+            expect(repeated).toHaveLength(1)
+            expect(media.videos[0]!.identity).not.toBe(repeated[0]!.identity)
+            expect(origin.source).not.toBe(repeated[0]!.source)
+            expect(owned.revokedUrls).toBeGreaterThanOrEqual(1)
+          }
+        }
         expect(Math.abs(origin.duration - expectedDuration)).toBeLessThanOrEqual(.001001)
         await evaluate(page, 'fragmentMovie.totalTime', String(Math.trunc(origin.duration * 1000)))
         expect(firstClock).toBeDefined()

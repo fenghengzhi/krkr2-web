@@ -9,15 +9,24 @@ export function cddaGame(binary: boolean, menu = false): Record<string, string |
       : 'Scripts.execStorage("disc-player.tjs");') + (menu ? 'cdLoopMenu();' : ''),
     'disc-player.tjs': `
 System.exitOnNoWindowStartup=false;
-var cdFinishCycle=false;
+var cdFinishCycle=false,cdTailEvents;
 class GameDisc extends CDDASoundBuffer {
  function GameDisc(){super.CDDASoundBuffer(null);}
- function onStatusChanged(value){if(value=="stop" && global.cdFinishCycle){global.cdFinishCycle=false;Debug.message("disc-cycle-complete");}}
+ function onStatusChanged(value){
+  if(global.cdTailEvents!==void)global.cdTailEvents.add(value);
+  if(value=="stop" && global.cdFinishCycle){global.cdFinishCycle=false;Debug.message("disc-cycle-complete");}
+ }
 }
 var cd=new GameDisc();
-function cdOpen(name){cd.open(name);return [cd.status,cd.totalTime,cd.samplePosition,cd.channels,cd.bits].join(",");}
+function cdOpen(name){global.cdTailEvents=void;cd.open(name);return [cd.status,cd.totalTime,cd.samplePosition,cd.channels,cd.bits].join(",");}
 function cdSeek(ms){cd.position=ms;return cd.samplePosition;}
 function cdPlay(loop){cd.looping=loop;cd.paused=false;cd.play();return cd.status;}
+function cdPlayTail(){
+ global.cdTailEvents=[];
+ var inspected=cdPlay(false);
+ Debug.message("disc-tail-inspected:"+inspected);
+ return global.cdTailEvents[0];
+}
 function cdLoopMenu(){
  global.cdWindow=new Window();cdWindow.caption="CD music loop";cdWindow.setInnerSize(240,60);
  var root=new Layer(cdWindow,null);cdWindow.add(root);root.setSize(240,60);root.holdAlpha=false;root.fillRect(0,0,240,60,0xff102030);

@@ -1997,22 +1997,26 @@ jobs:
                  END { exit !(tests >= 46 && tests == passed) }' "$report" || status=1
           done
           exit "$status"
-      - name: Replay all input cases independently after the hosted V8 allocation failure
+      - name: Replay input and Layer geometry files independently after hosted V8 interruptions
         if: ${{ !cancelled() && matrix.suite == 'diagnostics' && steps.prepare.outcome == 'success' }}
         run: |
           ulimit -c unlimited
           status=0
-          for mode in default no-wasm-code-gc; do
-            flags=()
-            if [ "$mode" = no-wasm-code-gc ]; then flags+=(--no-wasm-code-gc); fi
-            report="out/ci/input-$mode.tap"
-            KRKR_EVENT_REPLAY="input-$mode" node "${flags[@]}" --import tsx --import ./scripts/record-node-test-process.mjs --test \
-              --test-reporter=tap --test-reporter-destination=stdout \
-              --test-reporter=./scripts/record-node-test-events.mjs --test-reporter-destination=stdout \
-              tests/integration/input.test.ts 2>&1 | tee "$report" || status=1
-            awk '$1 == "#" && $2 == "tests" { tests = $3 }
-                 $1 == "#" && $2 == "pass" { passed = $3 }
-                 END { exit !(tests >= 9 && tests == passed) }' "$report" || status=1
+          for file in input layer-set-pos; do
+            minimum=9
+            if [ "$file" = layer-set-pos ]; then minimum=16; fi
+            for mode in default no-wasm-code-gc; do
+              flags=()
+              if [ "$mode" = no-wasm-code-gc ]; then flags+=(--no-wasm-code-gc); fi
+              report="out/ci/$file-$mode.tap"
+              KRKR_EVENT_REPLAY="$file-$mode" node "${flags[@]}" --import tsx --import ./scripts/record-node-test-process.mjs --test \
+                --test-reporter=tap --test-reporter-destination=stdout \
+                --test-reporter=./scripts/record-node-test-events.mjs --test-reporter-destination=stdout \
+                "tests/integration/$file.test.ts" 2>&1 | tee "$report" || status=1
+              awk -v minimum="$minimum" '$1 == "#" && $2 == "tests" { tests = $3 }
+                   $1 == "#" && $2 == "pass" { passed = $3 }
+                   END { exit !(tests >= minimum && tests == passed) }' "$report" || status=1
+            done
           done
           exit "$status"
       - name: Replay the complete Asyncify random generator file across both Wasm code collection modes
@@ -2085,6 +2089,7 @@ jobs:
             out/ci/node-processes/*.jsonl
             out/ci/event-lifetime-*/
             out/ci/input-*/
+            out/ci/layer-set-pos-*/
             out/ci/random-generator-*/
             out/ci/font-localized-mincho-*/
             out/ci/node-crashes/*.backtrace

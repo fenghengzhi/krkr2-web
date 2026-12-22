@@ -4,6 +4,7 @@ import { readPixels } from '../helpers/draw-projection.ts'
 import { pointerPixel } from '../helpers/pointer-pixel.ts'
 import { routePanelFiles, routePanelSource, routePixels } from '../helpers/system-graphics.ts'
 import { launchWindowAttention } from '../helpers/web-window-attention.ts'
+import { exportSystemSaves } from '../helpers/web-system-core.ts'
 import { departureArchive, departurePixels, departureScript } from '../helpers/preloaded-chapter.ts'
 
 for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
@@ -11,9 +12,12 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
     async ({ page }, info) => {
       test.setTimeout(90000)
       const files = [{ name: 'departures.xp3', mimeType: 'application/octet-stream', buffer: departureArchive() }]
+      // The launch marker is part of the imported TJS file and its game ID.
+      // Reuse those exact bytes on a fresh page with a new session worker.
+      const game = await launchWindowAttention(page, backend, binary, departureScript, files)
+      let saved: { gameId: string; ticket: Buffer } | undefined
       for (const reopen of [false, true]) {
-        if (reopen) await page.reload()
-        const game = await launchWindowAttention(page, backend, binary, departureScript, files, reopen)
+        if (reopen) await game.reopen()
         try {
           const canvas = game.surface('Departures').locator('canvas[data-window-id]')
           await expect(canvas).toHaveJSProperty('width', 192)
@@ -36,6 +40,18 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
           }
           await picture(true)
           await evaluate(page, 'Scripts.evalStorage(trainFile).name', 'departures.xp3>night.bmp')
+          await page.locator('#save-format').selectOption('backup')
+          const { gameId, files: slots } = await exportSystemSaves(page)
+          const tickets = slots.filter(slot => slot.path === 'savedata/train.kdt')
+          expect(tickets).toHaveLength(1)
+          const ticket = Buffer.from(tickets[0]!.base64, 'base64')
+          expect(ticket.toString('ascii', 0, 8)).toBe('KBAD100\0')
+          expect(gameId).toBeTruthy()
+          if (reopen) expect({ gameId, ticket }).toEqual(saved)
+          else saved = { gameId, ticket }
+          await info.attach(reopen ? 'reopened-ticket' : 'selected-ticket', {
+            body: ticket, contentType: 'application/octet-stream',
+          })
           await expect(page.locator('#logs .error')).toHaveCount(0)
           await info.attach(reopen ? 'restored-train' : 'selected-train',
             { body: await canvas.screenshot({ timeout: 5000 }), contentType: 'image/png' })

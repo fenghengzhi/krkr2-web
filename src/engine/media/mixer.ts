@@ -495,18 +495,12 @@ export class AudioMixer {
         // Conditional ordinary SLI already uses native 1/8-second Decode
         // units. StartPlay fills up to four even when Paused; decoding flag
         // expressions is separate from delivering the queued audible labels.
-        // The synchronous embedding-only stream `play` keeps its established
-        // non-waiting path; normal streamed backends use playSource.
-        const prime = this.usesConditionalQueue(voice, settings.position) && (command.op === 'playSource' || !voice.stream)
+        const prime = this.usesConditionalQueue(voice, settings.position)
         if (prime) {
           if (voice.ended || settings.position >= voice.asset.sampleCount) this.seek(voice, 0, true)
           else if (command.op === 'play' || (command.op === 'playSource' && command.restart)) this.resetFilters(voice)
-          const chain = this.filtered(voice, waveStartupBudget(voice))
-          if (!chain.prime(waveStartupUnits(settings)))
+          if (!this.primeWavePlayback(voice, command.op === 'playSource'))
             return { snapshot: this.snapshot(id), events: this.pending.splice(start), sourceReady: false }
-          // The requested start can itself be a conditional SLI cut.
-          // Even a paused device now points at the first queued frame.
-          settings.position = chain.queuedStart() ?? settings.position
         }
         const staged = command.op === 'playSource' && voice.kind === 'wave' && fixedPlayback(voice)
         if (staged) {
@@ -645,14 +639,17 @@ export class AudioMixer {
               this.seekPausedWaveQueue(voice, number)
               return { snapshot: this.snapshot(id), events: this.pending.splice(start) }
             }
-            const prime = !voice.stream && this.restartsConditionalWave(voice, number)
-            if (prime) {
+            const prime = this.restartsConditionalWave(voice, number)
+            if (prime && !voice.stream) {
               voice.preparedSeek = undefined
               if (!this.primeWaveSeek(voice, number)) {
                 voice.preparedSeek = undefined
                 throw new Error('Buffered Wave seek could not prepare its playback units')
               }
-            } else this.seek(voice, number)
+            } else {
+              this.seek(voice, number)
+              if (prime) this.primeWavePlayback(voice, false)
+            }
             // Request a public seek's destination before the next output
             // block, including while paused/stopped. Internal SLI traversal
             // keeps its own atomic range preflight instead of prefetching.
@@ -760,6 +757,16 @@ export class AudioMixer {
     voice.stream?.finishPlaybackSeek()
     voice.filterSource!.setPosition(position)
     this.prefetchStream(voice)
+  }
+  private primeWavePlayback(voice: Voice, waitForSource: boolean): boolean {
+    const chain = this.filtered(voice, waveStartupBudget(voice))
+    // playSource retries until the whole startup queue is ready. Direct
+    // play and position writes cannot wait for I/O, but must still commit
+    // the resident prefix and retain the unfinished Decode across page waits.
+    // An empty prefix leaves the requested cursor untouched.
+    if (!chain.prime(waveStartupUnits(voice.settings)) && waitForSource) return false
+    voice.settings.position = chain.queuedStart() ?? voice.settings.position
+    return true
   }
   private primeWaveSeek(voice: Voice, position: number, preparation?: number): boolean {
     try {

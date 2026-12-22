@@ -46,6 +46,17 @@ for (const binary of [false, true]) test(`${binary ? 'bytecode' : 'source'}: CDD
     assert.equal(await session.evaluate('cd.status'), 'play')
     const position = Number(await session.evaluate('cd.position'))
     assert(position >= 29 && position <= 31, `Expected looped track position near 30ms, got ${position}`)
+    assert.equal(await session.evaluate('cdOpen("D:1")'), 'stop,2000,0,2,16')
+    assert.equal(await session.evaluate('cdSeek(1950)'), '85995')
+    assert.equal(await session.evaluate('cdPlayTail()'), 'play')
+    assert.equal(await session.evaluate('cdTailEvents.join(",")'), 'play')
+    await render(50, .25, -.125)
+    // The first extra quantum reaches EOF. With no other voices the
+    // headless device has no clock work after this one.
+    await render(10, 0, 0)
+    await session.idle()
+    assert.equal(await session.evaluate('[cdTailEvents.join(","),cd.status,cd.samplePosition].join("|")'),
+      'play,stop|stop|88200')
     assert.equal(await session.evaluate('cdOpen("audio/disc.wav")'), 'stop,3000,0,2,16')
   } finally {
     await session.stop()

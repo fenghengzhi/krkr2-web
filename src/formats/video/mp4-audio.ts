@@ -842,11 +842,15 @@ async function selectTracks(bytes: Mp4Data, selection: Mp4TrackSelection,
       // header set only when every selected duration was really zero.
       if (track.regularSamples || (track.editDuration !== undefined && !track.openEdit)) emptyMovie = false
       seconds = Math.max(seconds, delay / movieTimescale + Number(visible) / track.timescale)
-      // A video with reordered samples can begin after DTS zero. Only
-      // identify a leading shift if its start and end agree exactly in ticks.
-      const lead = track.end - track.decodeEnd
-      if (track.handler === 'vide' && !delay && !track.openEdit?.start && lead > 0 && track.firstPresentation === lead)
-        repeatedOffsetEnd = Math.max(repeatedOffsetEnd, (track.end + lead) / track.timescale)
+      // A decoder may count the B-frame delay twice, even when an open
+      // edit has removed it from every displayed PTS. Require the same
+      // lead at both ends of the encoded track. For an edited opening the
+      // cut must remove precisely that lead, without dropping any picture.
+      // A leading empty edit contributes movie time once in either clock.
+      const lead = track.end - track.decodeEnd, start = track.openEdit?.start ?? 0
+      if (track.handler === 'vide' && lead > 0 && track.firstPresentation === lead &&
+          ((!start && !delay) || start === lead))
+        repeatedOffsetEnd = Math.max(repeatedOffsetEnd, delay / movieTimescale + (Number(visible) + lead) / track.timescale)
     }
     if (complete && fill(field(mvhd), movieEnd)) {
       // mehd is also in movie timescale, when the original file supplies it.

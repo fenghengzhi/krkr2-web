@@ -42,7 +42,7 @@ function serialize(value, ancestors = new Set()) {
 export default async function* recordNodeTestEvents(source) {
   const replay = process.env.KRKR_EVENT_REPLAY
   const directory = resolve('out/ci', replay === 'default' || replay === 'no-wasm-code-gc' ? 'event-lifetime-' + replay :
-    replay && /^(?:input|random-generator|font-localized-mincho)-(?:default|no-wasm-code-gc)$/.test(replay) ? replay : '')
+    replay && /^(?:input|layer-set-pos|random-generator|font-localized-mincho)-(?:default|no-wasm-code-gc)$/.test(replay) ? replay : '')
   const destination = resolve(directory, 'node-execution-events.jsonl')
   const errorDestination = resolve(directory, 'node-execution-events-error.json')
   let recording = true
@@ -77,12 +77,35 @@ export default async function* recordNodeTestEvents(source) {
     retainedEvents: [...retainedEvents],
   })
   let sourceEnded = false
+  // A terminated runner may skip even the always() artifact upload. Keep
+  // a bounded record of file progress on the check run itself. The normal
+  // report still requires every file and the final summary for a verdict.
+  const shard = process.env.KRKR_NODE_SHARD
+  const reportProgress = process.env.GITHUB_ACTIONS === 'true' && process.env.KRKR_NODE_SUITE === 'integration' &&
+    /^[1-4]$/.test(shard ?? '') && !replay
+  const running = new Set(), finished = []
+  let started = 0, completed = 0
+  const progress = () => '::notice title=Node integration progress::' +
+    JSON.stringify({ shard, started, completed, finished: finished.splice(0), running: [...running] }) + '\n'
   try {
     for await (const { type, data } of source) {
       eventCounts[type] = (eventCounts[type] ?? 0) + 1
       if (retainedEvents.has(type)) record(type, data)
+      if (!reportProgress || (type !== 'test:dequeue' && type !== 'test:complete') || data?.nesting !== 0) continue
+      const file = /^tests\/integration\/([a-zA-Z0-9_.-]+)\.test\.ts$/.exec(data.name)?.[1]
+      if (!file) continue
+      if (type === 'test:complete') {
+        running.delete(file)
+        completed++
+        finished.push(data.details?.passed === true ? file : file + ' (failed)')
+      } else {
+        running.add(file)
+        started++
+      }
+      if ((type === 'test:dequeue' && started === 1) || finished.length >= 10) yield progress()
     }
     sourceEnded = true
+    if (reportProgress && (finished.length || running.size)) yield progress()
   } finally {
     // This is reporter completion, never a passing test verdict. A killed job
     // can have no finish line; individual complete events can include file

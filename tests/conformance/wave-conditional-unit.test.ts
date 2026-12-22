@@ -22,16 +22,16 @@ const stream = (asset: PcmAsset): StreamingPcmAsset => ({ ...asset, kind: 'strea
 test('a device unit ending on a queued jump reports the next audible sample before its label', () => {
   const files = queuedRouteFiles(), asset = decodeWav(files['concert.wav'])!
   asset.loops = parseSliBytes(files['concert.wav.sli'])
-  for (const streamed of [false, true]) for (const [rate, frequency, frames] of [
+  for (const route of ['pcm', 'stream', 'direct'] as const) for (const [rate, frequency, frames] of [
     [8000, 8000, 1000], [44100, 8820, 5000], [48000, 8000, 6000],
   ] as const) {
     const mixer = new AudioMixer(rate)
     try {
-      mixer.command({ op: 'load', id: 1, kind: 'wave', asset: streamed ? stream(asset) : asset,
+      mixer.command({ op: 'load', id: 1, kind: 'wave', asset: route === 'pcm' ? asset : stream(asset),
         settings: defaultSoundSettings() })
       mixer.command({ op: 'set', id: 1, property: 'frequency', value: frequency })
-      const play = mixer.command(streamed ? { op: 'playSource', id: 1, streamId: 1, restart: true } : { op: 'play', id: 1 })
-      if (streamed) assert.equal(play.sourceReady, true)
+      const play = mixer.command(route === 'stream' ? { op: 'playSource', id: 1, streamId: 1, restart: true } : { op: 'play', id: 1 })
+      assert.equal(play.sourceReady, route === 'stream' ? true : undefined)
       mixer.command({ op: 'flag', id: 1, index: 0, value: 1 })
       const unit = (from: number, label: string, to: number) => {
         const first = render(mixer, 1)
@@ -79,9 +79,9 @@ test('a device unit ending on a queued jump reports the next audible sample befo
 test('a paused start and an active seek select the first queued segment even when requested at the cut', () => {
   const files = queuedRouteFiles(), asset = decodeWav(files['concert.wav'])!
   asset.loops = parseSliBytes(files['concert.wav.sli'])
-  for (const streamed of [false, true]) {
+  for (const route of ['pcm', 'stream', 'direct'] as const) {
     const mixer = new AudioMixer(8000)
-    const seek = (preparation: number) => mixer.command(streamed
+    const seek = (preparation: number) => mixer.command(route === 'stream'
       ? { op: 'seekSource', id: 1, streamId: 1, position: 1000, restart: true, preparation }
       : { op: 'set', id: 1, property: 'position', value: 1000 })
     const first = (position: number, name: string) => {
@@ -92,11 +92,11 @@ test('a paused start and an active seek select the first queued segment even whe
         ? [[event.label, event.snapshot.position]] : []), [[name, position]])
     }
     try {
-      mixer.command({ op: 'load', id: 1, kind: 'wave', asset: streamed ? stream(asset) : asset,
+      mixer.command({ op: 'load', id: 1, kind: 'wave', asset: route === 'pcm' ? asset : stream(asset),
         settings: defaultSoundSettings() })
       mixer.command({ op: 'set', id: 1, property: 'paused', value: true })
       assert.equal(seek(1).snapshot?.position, 1000)
-      const play = mixer.command(streamed ? { op: 'playSource', id: 1, streamId: 1, restart: true } : { op: 'play', id: 1 })
+      const play = mixer.command(route === 'stream' ? { op: 'playSource', id: 1, streamId: 1, restart: true } : { op: 'play', id: 1 })
       assert.equal(play.snapshot?.position, 2048)
       assert.deepEqual(play.events, [])
       mixer.command({ op: 'flag', id: 1, index: 0, value: 1 })
@@ -113,6 +113,52 @@ test('a paused start and an active seek select the first queued segment even whe
       assert.notEqual(chosen.snapshot?.epoch, play.snapshot!.epoch)
       first(2048, 'chorus')
     } finally { mixer.command({ op: 'shutdown' }) }
+  }
+})
+
+test('non-waiting stream Play commits the available phrase and preserves a distant choice until an explicit seek', () => {
+  const asset = decodeWav(queuedRouteFiles()['concert.wav'])!
+  asset.loops = parseSliBytes(new TextEncoder().encode(`#2.00
+Link {From=1000;To=12288;Condition=eq;CondVar=0;RefValue=0;}
+Link {From=13288;To=12288;}
+Label {Position=0;Name=':[1]++';}
+Label {Position=1000;Name='alternate';}
+Label {Position=12288;Name='distant';}
+`))
+  for (const seek of [false, true]) {
+    const mixer = new AudioMixer(8000)
+    try {
+      mixer.command({ op: 'load', id: 1, kind: 'wave', asset: stream(asset), settings: defaultSoundSettings() })
+      const play = mixer.command({ op: 'play', id: 1 })
+      assert.equal(play.snapshot?.status, 'play')
+      assert.equal(play.snapshot?.flags[1], 1)
+      assert.deepEqual(play.events, [])
+      const requests = mixer.takeStreamRequests()
+      assert(requests.some(request => request.position === 12288))
+      mixer.command({ op: 'flag', id: 1, index: 0, value: 1 })
+      const preview = mixer.command({ op: 'waveSamples', id: 1, frames: 2, channels: 2, ahead: 999 })
+      assert.deepEqual(preview.waveSamples, Int16Array.of(4096, -2048))
+      assert.deepEqual(preview.events, [])
+      const first = render(mixer, 1000)
+      assert.deepEqual(first.left, asset.data[0]!.slice(0, 1000))
+      assert.deepEqual(first.right, asset.data[1]!.slice(0, 1000))
+      assert.deepEqual(first.events.map(event => event.type === 'label' && event.label), [':[1]++'])
+      const before = mixer.snapshot(1), held = render(mixer, 128)
+      assert(held.left.every(value => value === 0) && held.right.every(value => value === 0))
+      assert.deepEqual(held.events, [])
+      assert.deepEqual(mixer.snapshot(1), before)
+      if (seek) mixer.command({ op: 'set', id: 1, property: 'position', value: 1000 })
+      for (const request of requests)
+        mixer.command({ op: 'streamData', request, data: read(asset, request.position, request.frames) })
+      const sample = render(mixer, 1), at = seek ? 1000 : 12288
+      assert.deepEqual([sample.left[0], sample.right[0]], asset.data.map(plane => plane[at]))
+      assert.deepEqual(sample.events.flatMap(event => event.type === 'label' ?
+        [[event.label, event.snapshot.position]] : []), [[seek ? 'alternate' : 'distant', at]])
+      assert.equal(mixer.snapshot(1).flags[1], 1)
+    } finally {
+      mixer.command({ op: 'shutdown' })
+      assert.equal(mixer.inspectStreams().pending, 0)
+    }
   }
 })
 

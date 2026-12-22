@@ -29,14 +29,36 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
       await expect.poll(() => meter.evaluate((el) => Number((el as HTMLElement).dataset.maxPeak))).toBeGreaterThan(0.3)
       await evaluate(page, 'cdOpen("D:1")', 'stop,2000,0,2,16')
       await evaluate(page, 'cdSeek(1950)', '85995')
-      await evaluate(page, 'cdPlay(false)', 'play')
+      // Only 50 ms remain. A second status query can reach the real mixer
+      // after EOF. Check the actual Play callback, PCM and natural Stop.
+      await openPhaseCapture(page)
+      await beginPhaseCapture(page, 1.5)
+      await evaluate(page, 'cdPlayTail()', 'play')
+      const tail = await endPhaseCapture(page)
+      await attachPhaseCapture(info, 'disc-track-one-tail', tail, { start: 85995, end: 88200 })
+      const start = tail.events.flatMap(({ message }) => message.type === 'reply' &&
+        message.result?.snapshot?.status === 'play' ? [message.result.snapshot] : [])[0]
+      expect(start).toMatchObject({ position: 85995, looping: false, sampleRate: 44100, sampleCount: 88200 })
+      expect(tail.events.flatMap(({ message }) => message.type === 'event' && message.event.type === 'ended'
+        ? [message.event.snapshot] : [])).toMatchObject([
+        { id: start!.id, epoch: start!.epoch, status: 'stop', position: 88200 },
+      ])
+      const first = tail.channels[0]!.findIndex(value => value !== 0)
+      const length = Math.ceil(2205 * tail.sampleRate / 44100)
+      expect(first).toBeGreaterThanOrEqual(0)
+      expect(first + length).toBeLessThan(tail.channels[0]!.length)
+      for (const [channel, level] of [.25, -.125].entries()) {
+        const wrong = tail.channels[channel]!.findIndex((value, index) =>
+          value !== (index >= first && index < first + length ? level : 0))
+        expect(wrong, 'unexpected sample in track one tail, channel ' + channel).toBe(-1)
+      }
+      await evaluate(page, '[cdTailEvents.join(","),cd.status,cd.samplePosition].join("|")', 'play,stop|stop|88200')
       await expect.poll(() => meter.getAttribute('data-stream-voices')).toBe('1')
       await evaluate(page, 'cdOpen("audio/disc.wav")', 'stop,3000,0,2,16')
       const canvas = page.locator('.game-window').filter({ has: page.locator('.game-window-title', { hasText: /^CD music loop$/ }) }).locator('canvas[data-window-id]'),
         play = await pointerPixel(canvas, 58, 30)
       await page.mouse.click(play.x, play.y)
       await expect(page.getByText('disc-loop:1', { exact: true })).toBeVisible()
-      await openPhaseCapture(page)
       const before = (await nativePhasePosition(page)).snapshot
       expect(before.looping).toBe(true); expect(before.status).toBe('play')
       await beginPhaseCapture(page, 2.2, { positionVoiceOnComplete: before.id })
