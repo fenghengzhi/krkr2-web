@@ -40,6 +40,8 @@ export interface VideoTimeline {
    * duration, in milliseconds. Independent of edited presentation timestamps. */
   frameDuration: number
   audioStreams: number
+  /** Channel count of the default track used by the MF presenter. */
+  firstAudioChannels?: number
   videoStreams: number
   /** A single A/V pair can still use implicit cross-track data addresses. */
   inheritedFragmentOffsets?: true
@@ -134,7 +136,9 @@ export type VideoCommand =
 export type VideoEvent =
   | { type: 'error'; message: string }
   | {
-      type: 'frame' | 'ended' | 'period'
+      /** MF transport changes arrive asynchronously, after the decoder
+       * confirms the change. Other modes still reply to the script call. */
+      type: 'frame' | 'ended' | 'period' | 'status'
       id: number
       epoch: number
       snapshot: VideoSnapshot

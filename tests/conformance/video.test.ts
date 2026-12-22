@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { readVideoTimeline } from '../../src/formats/video/mp4.ts'
+import { mfAudioGains, mfBalanceReadback, mfClockSnapshot, mfFrameTime, mfVolumeReadback } from '../../src/engine/media/video-mf.ts'
 import { videoFrameAt, videoFrameTime, videoPresentedFrameAt, videoReportedFrameAt,
   videoClockFrameAt, videoClockFrameTime, videoClockSnapshot } from '../../src/engine/media/video-time.ts'
 test('MP4 B-frames and edit lists resolve to presentation-order frame times', async () => {
@@ -22,6 +23,39 @@ test('MP4 B-frames and edit lists resolve to presentation-order frame times', as
   assert.ok(Math.abs(videoFrameTime(timeline, 6) - 500) < 1e-9)
   assert.throws(() => videoFrameTime(timeline, 18), /outside/)
   await assert.rejects(readVideoTimeline(source.subarray(0, source.length - 1)), /Truncated/)
+})
+
+test('MF truncates elapsed ticks at the integral frame period without changing DirectShow rounding', async () => {
+  const timeline = await readVideoTimeline(readFileSync(new URL('../fixtures/video/colors.mp4', import.meta.url)))
+  assert.ok(timeline)
+  assert.deepEqual(mfClockSnapshot(timeline, 82.99, 1499.99), {
+    position: 82, frame: 0, fps: 12, numberOfFrame: 17, totalTime: 1499,
+  })
+  assert.equal(videoClockSnapshot(timeline, 82.99, 1499.99).frame, 1)
+  assert.equal(mfClockSnapshot(timeline, 83.3332, 1500).frame, 0)
+  assert.equal(mfClockSnapshot(timeline, 83.3333, 1500).frame, 1)
+  assert.equal(mfClockSnapshot(timeline, 0, 1500).numberOfFrame, 18)
+  assert.equal(mfFrameTime(timeline, 12, 1500), 999.9996)
+  assert.equal(videoClockFrameTime(timeline, 12, 1500), 1000)
+  for (const frame of [-1, .5, 19, Infinity]) assert.throws(() => mfFrameTime(timeline, frame, 1500), /outside/)
+  assert.throws(() => mfFrameTime(undefined, 0, 1000), /frame clock/)
+})
+
+test('MF reports graph attenuation and applies its own stereo curve', () => {
+  assert.equal(mfVolumeReadback(0), 0)
+  assert.equal(mfVolumeReadback(50999), 50000)
+  assert.equal(mfVolumeReadback(100000), 100000)
+  assert.deepEqual(mfAudioGains(0, 0), { left: 0, right: 0 })
+  for (const channels of [1, 6, 8])
+    assert.deepEqual(mfAudioGains(50000, -100000, channels), mfAudioGains(50000, 0))
+  for (const sign of [1, -1]) {
+    assert.equal(mfBalanceReadback(sign * 50999), sign * 50000)
+    const gains = mfAudioGains(50999, sign * 50999)
+    // At half volume the MF table stores -1000 hundredths of a dB.
+    // The quieter channel adds the same attenuation again.
+    assert(Math.abs((sign > 0 ? gains.left : gains.right) - .1) < 1e-6)
+    assert(Math.abs((sign < 0 ? gains.left : gains.right) - Math.sqrt(.1)) < 1e-6)
+  }
 })
 
 test('a three-picture MP4 keeps its 43 ms lead-in without shifting the public opening clock', async () => {
@@ -83,6 +117,7 @@ test('real regular and fragmented 12 fps files retain cadence independently of p
     assert(timeline)
     assert.equal(timeline.frameDuration, 1000 / 12, name)
     assert.equal(timeline.times.length, 72, name)
+    assert.equal(timeline.firstAudioChannels, 2, name)
     assert.equal(videoClockSnapshot(timeline, 2000, timeline.duration).frame, 24, name)
     assert.equal(videoClockSnapshot(timeline, 2000, timeline.duration).fps, 12, name)
     if (name !== 'numbered-multitrack') {

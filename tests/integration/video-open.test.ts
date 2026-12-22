@@ -14,6 +14,71 @@ async function scenario(binary: boolean, body: (fixture: Fixture) => Promise<voi
 
 for (const binary of [false, true]) {
   const label = binary ? 'bytecode' : 'source'
+  test(`${label}: MF status belongs to the confirmed graph and paused writes leave its clock alone`, { timeout: 60000 },
+    () => scenario(binary, async (f) => {
+      await f.execute('movie.mode=vomMFEVR;movie.open("movie.mp4");')
+      const list = () => f.session.evaluate('movie.states.join(",")')
+      assert.equal(await list(), 'stop')
+      const id = f.video.onlyId()
+      const confirm = async (status: 'ready' | 'play' | 'pause' | 'stop') => {
+        const current = f.video.movies.get(id)!
+        current.status = status
+        for (const receive of f.video.listeners)
+          await receive({ type: 'status', id, epoch: current.epoch, snapshot: { ...current } })
+      }
+      await confirm('ready')
+      assert.equal(await list(), 'stop,ready')
+      const count = f.video.commands.length
+      await f.execute('movie.mode=vomMixer;movie.frame=2;movie.position=50;movie.rewind();movie.prepare();')
+      assert.equal(f.video.commands.length, count)
+      await f.execute('movie.play();')
+      assert.equal(await list(), 'stop,ready')
+      await confirm('play')
+      const retired = { ...f.video.movies.get(id)! }
+      await f.execute('movie.frame=1;movie.pause();')
+      assert.equal(f.video.movies.get(id)!.frame, 1)
+      assert.equal(await list(), 'stop,ready,play')
+      await confirm('pause')
+      await f.execute('movie.frame=2;movie.position=20;movie.rewind();movie.audioVolume=50999;movie.audioBalance=-50999;')
+      assert.equal(await f.session.evaluate('[movie.mode,movie.frame,movie.audioVolume,movie.audioBalance].join(",")'), '3,1,50000,-50000')
+      await f.execute('movie.stop();')
+      await confirm('stop')
+      await f.execute('movie.close();movie.mode=vomOverlay;movie.open("movie.mp4");movie.play();')
+      for (const receive of f.video.listeners)
+        await receive({ type: 'status', id, epoch: retired.epoch, snapshot: retired })
+      assert.equal(await list(), 'stop,ready,play,pause,stop,unload,stop,play')
+      assert.equal(await f.session.evaluate('movie.audioVolume'), '100000')
+    }))
+
+  test(`${label}: disabled events retain confirmed MF state across seeks but not close or a newer status`, { timeout: 60000 },
+    () => scenario(binary, async (f) => {
+      await f.execute('movie.mode=vomMFEVR;movie.open("movie.mp4");movie.play();System.eventDisabled=true;')
+      const id = f.video.onlyId()
+      const post = () => {
+        const snapshot = { ...f.video.movies.get(id)! }
+        return Promise.all([...f.video.listeners].map(receive =>
+          receive({ type: 'status', id, epoch: snapshot.epoch, snapshot })))
+      }
+      const playing = post()
+      await f.execute('movie.frame=1;movie.rewind();System.eventDisabled=false;')
+      await playing
+      assert.equal(await f.session.evaluate('movie.states.join(",")'), 'stop,play')
+      await f.execute('System.eventDisabled=true;movie.pause();')
+      const paused = post()
+      await f.execute('movie.stop();')
+      const stopped = post()
+      await f.execute('System.eventDisabled=false;')
+      await Promise.all([paused, stopped])
+      assert.equal(await f.session.evaluate('movie.states.join(",")'), 'stop,play,stop')
+      await f.execute('System.eventDisabled=true;movie.play();')
+      const late = post()
+      await f.execute('movie.close();System.eventDisabled=false;')
+      await late
+      // The immediate unload handler was disabled. The queued play was
+      // revoked by Close and must not run when events are enabled again.
+      assert.equal(await f.session.evaluate('movie.__videoStatus+"|"+movie.states.join(",")'), 'unload|stop,play,stop')
+    }))
+
   test(`${label}: invalid VideoOverlay open arguments preserve a paused or playing graph and its dynamic native error messages`, { timeout: 60000 },
     () => scenario(binary, async (f) => {
       await f.execute('movie.open("movie.mp4");movie.loop=true;movie.audioVolume=25000;movie.audioBalance=25000;')

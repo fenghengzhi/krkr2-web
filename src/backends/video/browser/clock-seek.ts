@@ -168,6 +168,8 @@ export interface ClockPresentationTarget {
   privateRetry?: {
     schedule(retry: () => void): () => void
     address(position: number): number | undefined
+    /** Initial preroll only. The original seek is still outstanding. */
+    canReissue?(position: number): boolean
     previous?: {
       timeline: VideoTimeline
       history: VideoSampleHistory
@@ -276,7 +278,8 @@ export function privateOpeningExcursion(
 export function privateSampleTarget(video: HTMLVideoElement, timeline: VideoTimeline, frame: number,
   schedule?: (retry: () => void) => () => void,
   visit?: Omit<PrivateOpeningVisit, 'canVisit'> & { canVisit?: () => boolean }): ClockPresentationTarget {
-  const originalEnd = frame === 0 && schedule && visit?.canVisit
+  const canVisit = visit?.canVisit
+  const originalEnd = schedule && canVisit
     ? seekableEndAt(video.seekable, timeline.times[0]!) : undefined
   return {
     contains: time => videoReportedFrameAt(timeline, time) === frame,
@@ -285,7 +288,17 @@ export function privateSampleTarget(video: HTMLVideoElement, timeline: VideoTime
       schedule,
       address: position => video.isConnected && video.ownerDocument.visibilityState === 'visible'
         ? privateSampleAddress(video, timeline, frame, position) : undefined,
-      opening: visit?.canVisit && originalEnd !== undefined ? {
+      canReissue: frame > 0 && canVisit && originalEnd !== undefined ? position => {
+        if (!canVisit() || !video.isConnected || video.ownerDocument.visibilityState !== 'visible' ||
+            !video.seeking || !video.paused || video.ended || video.error || video.readyState < 2 ||
+            !matchesVideoClock(video.currentTime, position) || !Number.isFinite(video.duration) ||
+            !(position < video.duration * 1000 && position <= originalEnd)) return false
+        const end = seekableEndAt(video.seekable, timeline.times[0]!)
+        const address = privateSamplePosition(video, timeline, frame)
+        return end !== undefined && position <= end && address !== undefined &&
+          Math.abs(address - position) < 1e-6 && videoReportedFrameAt(timeline, position) === frame
+      } : undefined,
+      opening: frame === 0 && visit?.canVisit && originalEnd !== undefined ? {
         timeline, history: visit.history, schedule: visit.schedule, canVisit: visit.canVisit, leadIn: visit.leadIn,
         plan: (position, rejected) => !video.ended && video.isConnected && video.ownerDocument.visibilityState === 'visible'
           ? privateOpeningExcursion(video, timeline, position, rejected, originalEnd) : undefined,
@@ -488,6 +501,7 @@ export function waitForClockPresentation(
     let startedAt = performance.now(), attemptNumber = 0, highestCounter = previousFrames
     let rejectedPicture: number | undefined
     let settled = false, sought = false, presented = false, callback: number | undefined
+    let registration = 0, reissued = false, cancelPending = () => {}
     let cancelTimeout = () => {}, cancelRecovery = () => {}, cancelVisit = () => {}, cancelRefresh = () => {}
     let replay: AbortController | undefined
     const stopRefresh = () => {
@@ -499,6 +513,7 @@ export function waitForClockPresentation(
       if (settled) return
       settled = true
       cancelTimeout()
+      cancelPending()
       stopRefresh()
       cancelRecovery()
       cancelVisit()
@@ -516,9 +531,9 @@ export function waitForClockPresentation(
       } catch (error) { done(error) }
     }, cancel = () => done(new Error('Video operation cancelled')),
       request = () => {
-        const attempt = attemptNumber
+        const attempt = attemptNumber, serial = ++registration
         callback = video.requestVideoFrameCallback((_now, metadata) => {
-          if (settled || replay || attempt !== attemptNumber) return
+          if (settled || replay || attempt !== attemptNumber || serial !== registration) return
           callback = undefined
           try {
             current()
@@ -545,7 +560,7 @@ export function waitForClockPresentation(
             }
             if ((expected && !expected.contains(mediaTime)) || (!attempt && recovery?.departed?.(mediaTime)) ||
                 !Number.isSafeInteger(metadata.presentedFrames) || metadata.presentedFrames <= counterBefore ||
-                ((target?.requireNewCounter || attempt >= 2) &&
+                ((target?.requireNewCounter || reissued || attempt >= 2) &&
                  (!Number.isFinite(metadata.presentationTime) || metadata.presentationTime < 0)) ||
                 ((!Number.isFinite(metadata.presentationTime) || metadata.presentationTime < startedAt) &&
                  !target?.exact(mediaTime) &&
@@ -729,9 +744,12 @@ export function waitForClockPresentation(
       // next-frame notification and does not replay a submission missed before
       // registration. Timestamp/counter checks above still reject old frames.
       request()
-      void seek(position).then(() => {
+      const pending = seek(position)
+      void pending.then(() => {
         if (settled) return
         sought = true
+        cancelPending()
+        cancelPending = () => {}
         // Exclude indexing and decoding latency. Only a finished seek
         // without its accepted picture needs a page refresh check.
         watchSettled()
@@ -742,6 +760,22 @@ export function waitForClockPresentation(
         }
         complete()
       }).catch(done)
+      const privateRetry = target?.privateRetry
+      if (!settled && !presented && privateRetry?.canReissue) cancelPending = privateRetry.schedule(() => {
+        if (settled || sought || presented || reissued) return
+        try {
+          current()
+          if (!privateRetry.canReissue?.(position)) return
+          // A warm decoder can remain in seeking at the requested clock
+          // forever. Re-arm before one identical write. Keep the original
+          // seeked waiter, counter floor and subsequent missing-frame retry.
+          reissued = true
+          if (callback !== undefined) video.cancelVideoFrameCallback(callback)
+          startedAt = performance.now()
+          request()
+          video.currentTime = position / 1000
+        } catch (error) { done(error) }
+      })
     } catch (error) { done(error) }
   })
 }

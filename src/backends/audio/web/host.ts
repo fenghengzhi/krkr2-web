@@ -102,7 +102,7 @@ export class WebAudioHost {
     }
     return this.gain
   }
-  connectMedia(element: HTMLMediaElement): {
+  connectMedia(element: HTMLMediaElement, gainsFor = videoAudioGains): {
     set(volume: number, balance: number): void
     close(): void
   } {
@@ -188,7 +188,7 @@ export class WebAudioHost {
       return {
         set: (volume, balance) => {
           if (closed) throw new Error('Media audio connection is closed')
-          const gains = videoAudioGains(volume, balance)
+          const gains = gainsFor(volume, balance)
           left.gain.value = gains.left
           right.gain.value = gains.right
         },

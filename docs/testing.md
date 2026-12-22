@@ -2,6 +2,8 @@
 
 本项目的测试和可执行验证探测统一在 GitHub 托管 runner 上运行。本地只进行开发与代码检查，不运行 Node 测试、Playwright、专项探测或 `npm run check`，也不使用本机 self-hosted runner。
 
+第 372 批增加 `vomMFEVR` 播放、暂停、自动播放拦截和首次定位重试检查，待托管验证。第 334 批普通浏览器已收 15/20 组，第 7 组 WebKit 未执行。[372 测试与历史结果](decisions/372-mf-cutscenes-and-stalled-preroll.md)
+
 第 371 批增加片头回零重试、暂停取帧、反色光标和单音轨资源释放检查，待托管验证。第 334 批普通浏览器已收 14/20 组，游戏库已收 4/5 组。[371 测试与历史结果](decisions/371-movie-rewinds-and-cursor-backdrops.md)
 
 第 370 批补充配置选择、错误恢复、双标签页锁及游戏库重开检查。第 334 批已收普通浏览器 10/20 组，3177 项通过、36 项失败、8 项跳过。本批待托管验证。[370 测试与历史结果](decisions/370-launcher-config-selection-and-library-reopen.md)

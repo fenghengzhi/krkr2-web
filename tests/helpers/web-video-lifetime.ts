@@ -85,6 +85,7 @@ export type WebVideoLifetimeCase =
   | 'displaced-paused-opening'
   | 'reject-paused-opening'
   | 'retain-zero-opening'
+  | 'stalled-private-preroll'
   | 'opening-retry'
   | 'opening-retry-drift'
   | 'opening-retry-deadline'
@@ -193,6 +194,7 @@ export async function exerciseWebVideoLifetime(name: WebVideoLifetimeCase, bytes
   const refreshRebuilt = name === 'refresh-rebuilt-layer' || name === 'refresh-rebuilt-stall'
   const emptyCounters = name === 'refresh-empty-mixer' || name === 'refresh-empty-overlay'
   const openingEof = name.startsWith('opening-eof-')
+  const stalledPreroll = name === 'stalled-private-preroll'
   const exhaustion = { ends: 0, registrations: 0, replay: -1, private: false }
   const rebuilding = name === 'replace-silent-layer' || refreshRebuilt || name === 'close-rebuilt-layer' ||
     name === 'reject-rebuilt-audio' || name === 'rebuilt-deadline'
@@ -349,7 +351,7 @@ export async function exerciseWebVideoLifetime(name: WebVideoLifetimeCase, bytes
         element.addEventListener('loadeddata', () => durations.push({ decoder, actual: actual.call(element),
           reported: element.duration, source: element.currentSrc || element.src }), { once: true })
       }
-      if (openingEof && element instanceof HTMLVideoElement) {
+      if ((openingEof || stalledPreroll) && element instanceof HTMLVideoElement) {
         const quality = element.getVideoPlaybackQuality.bind(element)
         const start = performance.now()
         traceOpening = (event, id, metadata) => {
@@ -366,6 +368,25 @@ export async function exerciseWebVideoLifetime(name: WebVideoLifetimeCase, bytes
         // presentation timestamps and pictures are supplied by the browser.
         element.getVideoPlaybackQuality = () => element.paused
           ? { ...quality(), totalVideoFrames: 0, droppedVideoFrames: 0 } : quality()
+        if (stalledPreroll) {
+          const clock = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, 'currentTime')!,
+            seeking = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, 'seeking')!.get!
+          // Keep the first intermediate request pending. Reissuing it must
+          // retire the withheld callback before touching the real clock.
+          Object.defineProperty(element, 'seeking', { configurable: true,
+            get: () => opening.writes.length === 1 || seeking.call(element) })
+          Object.defineProperty(element, 'currentTime', { configurable: true, get: () => clock.get!.call(element),
+            set(value: number) {
+              opening.writes.push(value)
+              if (opening.writes.length === 2) {
+                check(held.size === 0 && frames.size === 1 && element.paused && gain.volume === 0 &&
+                  !!element.closest('.video-presentation-surface'), 'The reissued preroll lost its private decoder')
+                holdFrames = false
+              }
+              clock.set!.call(element, value)
+              traceOpening?.('write-' + value)
+            } })
+        }
         element.addEventListener('ended', event => {
           if (event.isTrusted && element.ended && element.paused) exhaustion.ends++
         }, { signal: openingEvents.signal })
@@ -737,6 +758,39 @@ export async function exerciseWebVideoLifetime(name: WebVideoLifetimeCase, bytes
       blocked.releaseLate()
       check(blocked.pending === 0 && !document.querySelector('.video-refresh'), 'The page refresh outlived its operation')
       blocked.restore()
+    } else if (stalledPreroll) {
+      const timeline = await readVideoTimeline(bytes)
+      if (!timeline || timeline.times[0] !== 0 || timeline.times.length !== 72 ||
+          Math.abs(timeline.times[1]! - 1000 / 12) > .001) throw new Error('Expected 12 fps numbered pictures')
+      holdFrames = true
+      const loading = send({ op: 'open', id: 7, epoch: 1, bytes, name: 'numbered.mp4', timeline,
+        settings: { ...defaultVideoSettings(), mode: 1 } })
+      await Promise.race([loading, until(() => {
+        const [element] = audio
+        return !!element && !element.paused && !element.seeking && element.currentTime >= .2 && held.size === 1
+      })])
+      const [video] = audio
+      if (!(video instanceof HTMLVideoElement) || held.size !== 1) throw new Error('Missing opening submission')
+      const [id, first] = held.entries().next().value!
+      check(first.metadata.mediaTime === 0 && first.metadata.presentedFrames > 0 && video.muted && gain.volume === 0,
+        'The held callback was not the opening picture')
+      held.delete(id); frames.delete(id)
+      first.callback(first.now, first.metadata)
+      const opened = await loading
+      const context = new OffscreenCanvas(64, 48).getContext('2d', { willReadFrequently: true })!
+      context.drawImage(video, 0, 0)
+      const data = context.getImageData(0, 0, 64, 48).data
+      const submitted = openingTrace.filter((entry): entry is { event: string; mediaTime: number; presentedFrames: number } =>
+        !!entry && typeof entry === 'object' && 'event' in entry && entry.event === 'delivered')
+      const neighbour = submitted.find(frame => frame.mediaTime >= 1 / 12 - 1e-6 && frame.mediaTime < 2 / 12 - 1e-6)
+      check(neighbour && neighbour.presentedFrames > first.metadata.presentedFrames &&
+        submitted.some(frame => frame.presentedFrames > neighbour.presentedFrames && frame.mediaTime === 0) &&
+        opening.writes[0] === .125 && opening.writes[1] === .125 &&
+        !video.seeking && video.paused && video.currentTime === 0 && !frames.size && !held.size &&
+        opened.snapshot?.status === 'stop' && opened.snapshot.position === 0 &&
+        data[3] === 255 && Array.from({ length: 7 }, (_, i) => data[(12 * 64 + 8 + i * 8) * 4]!).every(v => v < 60),
+      'The private seek did not prove the intermediate and returned pictures')
+      switchEvidence.push({ phase: name, writes: opening.writes, submitted, snapshot: opened.snapshot })
     } else if (openingEof) {
       const timeline = await readVideoTimeline(bytes)
       if (!timeline || timeline.times.length !== 18 || timeline.times[0] !== 0 || timeline.audioStreams !== 0)

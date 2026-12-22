@@ -298,13 +298,14 @@ async function parseVideoTimeline(bytes: Mp4Data, options: VideoTimelineOptions)
     }
     catalog.push(entry)
   }
-  const first = catalog[0]!
+  const first = catalog[0]!, channels = info.audioTracks[0]?.audio?.channel_count
   await options.checkpoint?.()
   return {
     times: first.times,
     duration: first.duration,
     frameDuration: first.frameDuration,
     audioStreams: info.audioTracks.length,
+    ...(channels !== undefined && Number.isSafeInteger(channels) && channels > 0 && { firstAudioChannels: channels }),
     videoStreams: catalog.length,
     ...(openEndedFragmentEdit && { openEndedFragmentEdit: true as const }),
     ...(inherited && catalog.length === 1 && info.audioTracks.length === 1 &&

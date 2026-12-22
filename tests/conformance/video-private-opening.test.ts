@@ -86,6 +86,76 @@ function decoder(visit = false) {
   return { abort, alarms, history, observed, pending, schedule, seek, state, take, video, wait, watch, writes, released }
 }
 
+// WebKit Tests 418. Playback had advanced to 2.18473 s, while the only
+// callback was for picture 0. A private seek to frame 1 stalled at .125 s.
+function stalledPreroll() {
+  const f = decoder(), track: VideoTimeline = {
+    times: Array.from({ length: 72 }, (_, i) => i * 1000 / 12),
+    duration: 6000, frameDuration: 1000 / 12, videoStreams: 1, audioStreams: 2,
+  }
+  let clock = 2.1847299583333335, current = true, finish!: () => void
+  f.state.duration = 6
+  f.state.seekable = { length: 1, start: () => 0, end: () => 6 }
+  Object.defineProperty(f.video, 'currentTime', { get: () => clock, set(value: number) {
+    assert.equal(f.pending.size, 1)
+    f.writes.push(value)
+    clock = value
+    f.state.seeking = true
+  } })
+  const target = privateSampleTarget(f.video, track, 1, f.schedule, {
+    history: f.history, schedule: f.schedule, canVisit: () => current,
+  })
+  const result = waitForClockPresentation(f.video, 125, 1, f.abort.signal, () => {}, position => {
+    assert.equal(f.writes.length, 0, 'join the existing seeked wait')
+    f.video.currentTime = position / 1000
+    return new Promise(resolve => { finish = () => { f.state.seeking = false; resolve() } })
+  }, expire => {
+    f.alarms.expire = expire
+    return () => { delete f.alarms.expire }
+  }, frame => f.observed.push(frame.mediaTime), undefined, target, undefined, f.watch)
+  return { ...f, result, retry: f.alarms.retry!, finish, retired: () => { current = false } }
+}
+
+test('an unfinished private preroll can repeat the identical seek once and still needs both proofs', async () => {
+  const f = stalledPreroll(), deadline = f.alarms.expire
+  f.take()(0, 6)
+  const old = f.pending.values().next().value!
+  f.retry()
+  f.retry()
+  assert.deepEqual(f.writes, [.125, .125])
+  assert.equal(f.alarms.expire, deadline)
+  old(performance.now(), { mediaTime: 1 / 12, presentedFrames: 88, presentationTime: performance.now() } as VideoFrameCallbackMetadata)
+  f.take()(1 / 12, 6)
+  assert.deepEqual(f.observed, [])
+  f.take()(1 / 12, 7)
+  assert.deepEqual(f.observed, [1 / 12])
+  assert.equal(f.alarms.expire, deadline, 'a frame cannot complete a pending seek')
+  f.finish()
+  await f.result
+  f.released()
+})
+
+test('a completed, cancelled, hidden, replaced or no longer addressable preroll cannot restart', async () => {
+  for (const reason of ['settled', 'cancelled', 'presented', 'hidden', 'detached', 'superseded', 'gap', 'loading', 'playing']) {
+    const f = stalledPreroll()
+    if (reason === 'settled') { f.finish(); await tick() }
+    if (reason === 'cancelled') f.abort.abort()
+    if (reason === 'presented') f.take()(1 / 12, 2)
+    if (reason === 'hidden') f.state.ownerDocument.visibilityState = 'hidden'
+    if (reason === 'detached') f.state.isConnected = false
+    if (reason === 'superseded') f.retired()
+    if (reason === 'gap') f.state.seekable.start = () => .08
+    if (reason === 'loading') f.state.readyState = 1
+    if (reason === 'playing') f.state.paused = false
+    f.retry()
+    assert.deepEqual(f.writes, [.125], reason)
+    f.abort.abort()
+    f.finish()
+    await assert.rejects(f.result, /cancelled/)
+    f.released(reason === 'settled' ? 2 : 1)
+  }
+})
+
 test('private preroll can visit the previous picture once and still needs a new submission of its target', async () => {
   for (const mode of ['submitted', 'missing', 'gap'] as const) {
     const f = decoder(true)

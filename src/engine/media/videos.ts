@@ -13,6 +13,7 @@ import {
 } from '../ports/video.ts'
 import type { Pixels } from '../ports/graphics.ts'
 import { videoBalanceReadback } from './video-audio.ts'
+import { mfBalanceReadback, mfVolumeReadback } from './video-mf.ts'
 import { VideoPeriod } from './video-period.ts'
 import { videoColorRanges, videoColorSetting, type VideoColorControl, type VideoColorRangeField } from './video-color.ts'
 import { TjsError } from '../system/tjs-error.ts'
@@ -314,6 +315,7 @@ export class VideoService {
   private callbacks(event: VideoEvent): Callback[] {
     if (event.type === 'error') throw new Error(event.message)
     if (event.type === 'ended') return [{ name: 'onStatusChanged', args: ['stop'] }]
+    if (event.type === 'status') return [{ name: 'onStatusChanged', args: [event.snapshot.status] }]
     if (event.type === 'period') return [{ name: 'onPeriod', args: [BigInt(event.reason ?? 0)] }]
     return (event.snapshot.mode === 1 || event.snapshot.mode === 2) && event.snapshot.frame >= 0
       ? [{ name: 'onFrameUpdate', args: [BigInt(event.callbackFrame ?? event.snapshot.frame)] }]
@@ -347,6 +349,7 @@ export class VideoService {
       if (event.type === 'error') throw new Error(event.message)
       const video = this.videos.get(event.id)
       if (!video || video.detached || video.snapshot.epoch !== event.epoch) return
+      if (event.type === 'status' && (!video.ready || video.snapshot.mode !== 3 || event.snapshot.mode !== 3)) return
       const layerFrame = event.type === 'frame' && event.snapshot.mode === 1 &&
         event.snapshot.status === 'play' && !!this.frameDispatcher
       const nativeFrame = layerFrame || (event.type === 'frame' && event.snapshot.mode === 2 &&
@@ -355,17 +358,24 @@ export class VideoService {
           ((layerFrame || event.prepareToken !== undefined) && (event.prepareToken ?? 0) !== video.prepareToken)) return
       // Native asynchronous status changes revoke earlier undelivered video
       // events. Frame/period events keep their immediate/discardable semantics.
-      if (event.type === 'ended') this.cancelEvents(video)
+      const postedStatus = event.type === 'ended' || event.type === 'status'
+      if (postedStatus) this.cancelEvents(video)
       // A frame may already be in transit when the game changes the mixer.
       // Playback events report the clock, but only a command changes colors.
-      video.snapshot = video.snapshot.color ? { ...event.snapshot, color: video.snapshot.color } : event.snapshot
+      if (event.type === 'status') {
+        // A status message carries no authority to undo a later bounds,
+        // gain or loop change in the same playback epoch.
+        video.snapshot = { ...video.snapshot, status: event.snapshot.status }
+      } else video.snapshot = video.snapshot.color ? { ...event.snapshot, color: video.snapshot.color } : event.snapshot
       const version = video.version
       const prepareToken = video.prepareToken
       const valid = () =>
         this.videos.get(video.id) === video &&
         !video.detached &&
         video.version === version &&
-        video.snapshot.epoch === event.epoch &&
+        // Once accepted, a posted MF state survives a clock-only seek.
+        // A new state, Close, replacement or invalidation revokes version.
+        (event.type === 'status' || video.snapshot.epoch === event.epoch) &&
         (!layerFrame || (video.prepareToken === prepareToken && video.layers.some(Boolean)))
       const callbacks = this.callbacks(event)
       lease = this.objects.upgrade(video.owner)
@@ -382,7 +392,7 @@ export class VideoService {
           BigInt(event.deliveryToken ?? 0)] : callback?.args ?? [],
         valid,
         () => this.pixels(video, event),
-        event.type !== 'ended',
+        !postedStatus,
         video,
         () => {
           receiptReleased = true
@@ -608,13 +618,14 @@ export class VideoService {
       video.ready = true
       callbacks.push({ name: 'onStatusChanged', args: [video.snapshot.status] })
     } else if (['play', 'stop', 'pause', 'rewind', 'prepareRewind'].includes(method)) {
-      if (video.ready) {
-        this.cancelEvents(video)
+      const mf = video.snapshot.mode === 3
+      if (video.ready && !(mf && method === 'rewind' && video.snapshot.status !== 'play')) {
         const previous = video.snapshot.status
+        if (!mf || (method !== 'rewind' && method !== previous)) this.cancelEvents(video)
         video.snapshot.epoch = this.epoch++
         await apply(method === 'prepareRewind' ? { op: 'rewind', ...identity(), silent: true }
           : { op: method as 'play', ...identity() })
-        if (previous !== video.snapshot.status)
+        if (!mf && previous !== video.snapshot.status)
           callbacks.unshift({ name: 'onStatusChanged', args: [video.snapshot.status] })
       }
     } else if (method === 'colorGet' || method === 'colorSet') {
@@ -643,9 +654,14 @@ export class VideoService {
       // The fixed dsmovie GetAudioVolume returns without writing its output;
       // VideoOvlImpl initializes attenuation to zero, hence public full volume.
       // Keep the actual graph setting separate so reads cannot unmute playback.
-      if (property === 'audioVolume') result = 100000
-      else if (property === 'audioBalance') result = videoBalanceReadback(Number(result))
-      else if (!video.ready && (property === 'enabledAudioStream' || property === 'enabledVideoStream')) result = -1
+      const mf = video.ready && video.snapshot.mode === 3
+      if (property === 'audioVolume') result = mf ? mfVolumeReadback(Number(result)) : 100000
+      else if (property === 'audioBalance') result = mf ? mfBalanceReadback(Number(result)) : videoBalanceReadback(Number(result))
+      // MF's stream enumeration and selection methods are stubs. The
+      // graph's real default audio/video tracks must stay connected.
+      else if (mf && (property === 'numberOfAudioStream' || property === 'numberOfVideoStream' ||
+          property === 'mixingMovieAlpha' || property === 'mixingMovieBGColor')) result = 0
+      else if ((mf || !video.ready) && (property === 'enabledAudioStream' || property === 'enabledVideoStream')) result = -1
       else if (!video.ready && (property === 'playRate' || property === 'mixingMovieAlpha')) result = 0
       value =
         typeof result === 'string'
@@ -674,8 +690,8 @@ export class VideoService {
           video.snapshot = { ...video.snapshot, periodEventFrame: period.frame, periodEventPast: period.past }
         }
       } else if (property === 'position' || property === 'frame') {
-        if (video.ready) {
-          this.cancelEvents(video)
+        if (video.ready && (video.snapshot.mode !== 3 || video.snapshot.status === 'play')) {
+          if (video.snapshot.mode !== 3) this.cancelEvents(video)
           video.snapshot.epoch = this.epoch++
           await apply({
             op: 'seek',
@@ -689,12 +705,14 @@ export class VideoService {
           if (video.ready) return scriptRecord({ value, picture, callbacks: scriptList([]) })
           if (![0, 1, 2, 3].includes(setting)) throw new Error('Invalid video mode')
           state.mode = setting as VideoSettings['mode']
-        } else if (property === 'loop') state.loop = !!setting
+        } else if (state.mode === 3 && (property === 'mixingMovieAlpha' || property === 'mixingMovieBGColor'))
+          return scriptRecord({ value, picture, callbacks: scriptList([]) })
+        else if (property === 'loop') state.loop = !!setting
         else if (property === 'playRate') {
           // Fixed dsmovie SetPlayRate only calls SetRate for a positive value.
           if (setting <= 0) return scriptRecord({ value, picture, callbacks: scriptList([]) })
           if (setting > 16) throw new Error('Video playback rate exceeds the supported maximum of 16')
-          state.playRate = setting
+          state.playRate = state.mode === 3 ? Math.fround(setting) : setting
         } else if (property === 'audioVolume')
           state.audioVolume = Math.max(0, Math.min(100000, setting))
         else if (property === 'audioBalance')
@@ -719,7 +737,7 @@ export class VideoService {
       // Native TJS binding narrows int64 through signed/unsigned 32-bit.
       // The original SelectStream ignores an unavailable/out-of-range index.
       const index = Number(BigInt.asUintN(32, typeof requested === 'bigint' ? requested : BigInt(requested)))
-      if (video.ready && index < count) {
+      if (video.ready && video.snapshot.mode !== 3 && index < count) {
         if (index !== video.snapshot[property]) {
           // A frame already sent by the previous media graph must not restore
           // its stream selection or layer pixels after the replacement commits.

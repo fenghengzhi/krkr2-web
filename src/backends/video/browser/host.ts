@@ -27,6 +27,7 @@ import { VideoSampleHistory, videoSeekTime, frozenSeekTime, matchesVideoClock, v
   pausedSeekExcursion, pausedVisibleRetry, frameRetryTarget, positionPresentationTarget, preparedOpeningTarget, departedFrame,
   type ClockPresentationTarget, type ClockPresentationRecovery } from './clock-seek.ts'
 import { VideoPeriod } from '../../../engine/media/video-period.ts'
+import { mfAudioGains, mfClockSnapshot, mfFrameTime } from '../../../engine/media/video-mf.ts'
 import { canRetainOpeningPicture, canRetainSelectedOpening, canRetryOpeningRewind, firstFrameRecoveryExcursion, firstFrameRecoveryPosition, needsFreshOpening,
   holdInitialVideoClock, observeOpeningRewind, pausedOpeningAddress, pauseVideoForClock, confirmPlaybackClock, recoverVideoFirstFrame, VideoPlaybackPause,
   watchSilentProgress, type SilentProgress } from './first-frame-recovery.ts'
@@ -63,6 +64,9 @@ interface Movie {
   settings: VideoSettings
   colorFilter?: MovieColorFilter
   status: VideoSnapshot['status']
+  /** Only vomMFEVR separates the requested transport state (above) from
+   * the last state confirmed by the player. Autoplay can still be blocked. */
+  mfStatus?: VideoSnapshot['status']
   timeline?: VideoTimeline
   mixerMetadata?: { width: number; height: number; timeline?: VideoTimeline }
   callback?: number
@@ -269,7 +273,7 @@ export class WebVideoHost {
       }, message.selectionMetadata)
         .finally(() => release?.())
         .then(
-          (result) =>
+          (result) => {
             port.postMessage(
               { type: 'reply', serial: message.serial, result } satisfies VideoMessage,
               result.events.flatMap((event) =>
@@ -277,7 +281,18 @@ export class WebVideoHost {
                   ? [event.pixels.data.buffer as ArrayBuffer]
                   : [],
               ),
-            ),
+            )
+            // Open first reports its synchronous stop. The completed graph
+            // can now post ready. Pause and Stop have already joined the
+            // native pause event. Play has its own asynchronous confirmation.
+            const command = message.command
+            if (command.op === 'open' || command.op === 'pause' || command.op === 'stop') {
+              const movie = this.movies.get(command.id)
+              if (movie && movie.epoch === command.epoch && movie.settings.mode === 3 &&
+                  movie.status === (command.op === 'open' ? 'stop' : command.op))
+                this.confirmMFStatus(movie, command.op === 'open' ? 'ready' : command.op)
+            }
+          },
           (error) =>
             port.postMessage({
               type: 'reply',
@@ -584,13 +599,20 @@ export class WebVideoHost {
       periodEventPast: movie.period.past,
       id: movie.id,
       epoch: movie.epoch,
-      status: movie.status,
-      ...videoClockSnapshot(this.clockTimeline(movie), time, duration),
+      status: movie.mfStatus ?? movie.status,
+      ...(movie.settings.mode === 3 ? mfClockSnapshot(movie.timeline, time, duration)
+        : videoClockSnapshot(this.clockTimeline(movie), time, duration)),
       originalWidth: movie.mixerMetadata?.width ?? movie.element.videoWidth,
       originalHeight: movie.mixerMetadata?.height ?? movie.element.videoHeight,
       numberOfAudioStream: timeline?.audioStreams ?? 0,
       numberOfVideoStream: timeline?.videoStreams ?? 1,
     }
+  }
+  private confirmMFStatus(movie: Movie, status: 'ready' | 'play' | 'pause' | 'stop'): void {
+    if (movie.disposed || this.movies.get(movie.id) !== movie || movie.settings.mode !== 3 ||
+        movie.mfStatus === status) return
+    movie.mfStatus = status
+    this.emit({ type: 'status', id: movie.id, epoch: movie.epoch, snapshot: this.snapshot(movie) })
   }
   private emit(event: VideoEvent, frame = false, movie?: Movie): void {
     if (this.closed) return
@@ -768,6 +790,9 @@ export class WebVideoHost {
         movie.seeking || movie.status !== 'play') return true
     const s = movie.settings,
       time = movie.element.currentTime * 1000
+    // The MF presenter reports session states and whole-movie loops. It
+    // does not generate the EC_UPDATE used for segment and frame cues.
+    if (s.mode === 3) return false
     // Segment boundaries use the media clock in both native presentation modes
     // and take precedence over that update's frame/ordinary-period delivery.
     const clockTimeline = this.clockTimeline(movie)
@@ -835,6 +860,8 @@ export class WebVideoHost {
       () => {
         if (movie.disposed || epoch !== movie.epoch) return
         movie.blocked = false
+        if (movie.settings.mode === 3 && movie.status === 'play' && !this.isPaused && !movie.element.paused)
+          this.confirmMFStatus(movie, 'play')
         // A playing handoff can stall the page after the candidate's final
         // paused frame. Only guard the first outstanding playback request.
         if (first !== undefined && movie.callback === first && movie.status === 'play' &&
@@ -1731,6 +1758,7 @@ export class WebVideoHost {
           await this.seekClockPresented(movie, excursion.position, () => this.stageCurrent(stage), undefined,
             privateSampleTarget(element, timeline, excursion.frame, scheduleRetry, {
               history: movie.seenSamples, schedule: (retry, delay = 100) => this.timeouts.start(delay, retry),
+              canVisit: !stage.previous ? () => !this.isPaused && stage.movie === movie && movie.seeking : undefined,
             }))
         }
         const openingPosition = firstFrameRecoveryPosition(element, timeline, restoreTime)
@@ -1929,18 +1957,24 @@ export class WebVideoHost {
     }
     if (failures.length) throw failures[0]
   }
+  private connectMedia(element: HTMLVideoElement, settings: VideoSettings, timeline?: VideoTimeline) {
+    if (settings.mode !== 3) return this.audio.connectMedia(element)
+    const channels = timeline?.firstAudioChannels
+    return this.audio.connectMedia(element, (volume, balance) => mfAudioGains(volume, balance, channels))
+  }
   private createMovie(stage: VideoStage, epoch: number, settings: VideoSettings,
     timeline: VideoTimeline | undefined, mime: string, selected: number): Movie {
     const element = this.createElement(stage)
     let audio: Movie['audio'] | undefined, container: HTMLDivElement | undefined
     try {
-      audio = this.audio.connectMedia(element)
+      audio = this.connectMedia(element, settings, timeline)
       audio.set(0, 0)
       container = document.createElement('div')
       container.append(element)
       const movie: Movie = { id: stage.id, epoch, windowId: stage.windowId, element, container,
         source: stage.source, variant: stage.variant!, mime,
         converted: stage.previous?.converted ?? false,
+        mfStatus: settings.mode === 3 ? 'stop' : undefined,
         bytes: stage.source.size, lastSelectedIndex: selected, settings: { ...settings }, status: 'stop',
         timeline, mixerMetadata: stage.previous?.mixerMetadata,
         blocked: false, disposed: false, period: new VideoPeriod(settings.periodEventFrame, stage.previous?.period.past), seeking: false,
@@ -1980,7 +2014,7 @@ export class WebVideoHost {
     }
     const previous = movie.element, previousAudio = movie.audio, element = this.createElement(stage)
     element.style.cssText = previous.style.cssText
-    const audio = this.audio.connectMedia(element)
+    const audio = this.connectMedia(element, movie.settings, movie.timeline)
     try {
       audio.set(0, 0)
       this.stageCurrent(stage)
@@ -2078,6 +2112,7 @@ export class WebVideoHost {
       }, (error) => { if (active()) this.fail(error) })
     } else {
       movie.status = 'stop'
+      if (movie.settings.mode === 3) movie.mfStatus = 'stop'
       this.cancelFrame(movie)
       this.emit({ type: 'ended', id: movie.id, epoch: movie.epoch, snapshot: this.snapshot(movie) })
     }
@@ -2145,8 +2180,6 @@ export class WebVideoHost {
     if ((previous && command.epoch < previous.epoch) || (pending && command.epoch < pending.epoch))
       throw new Error('Video open was superseded')
     this.remove(command.id)
-    if (command.settings.mode === 3)
-      throw new Error('Media Foundation video mode is unavailable on the Web')
     if (new Set([...this.movies.keys(), ...this.stages.keys()]).size >= 16)
       throw new Error('Video resource budget exceeded')
     const extension = movieStorageExtension(command.name),
@@ -2541,10 +2574,15 @@ export class WebVideoHost {
     }
     else if (command.op === 'mixing') this.mixing(movie, command.bitmap)
     else if (command.op === 'seek' || command.op === 'rewind') {
+      const mf = movie.settings.mode === 3
+      if (mf && (movie.mfStatus !== 'play' || movie.status !== 'play' || movie.element.paused)) {
+        this.arm(movie)
+        return { snapshot: this.snapshot(movie), events }
+      }
       const time =
         command.op === 'seek'
           ? command.frame !== undefined
-            ? videoClockFrameTime(this.clockTimeline(movie), command.frame, movie.element.duration * 1000)
+            ? (mf ? mfFrameTime : videoClockFrameTime)(this.clockTimeline(movie), command.frame, movie.element.duration * 1000)
             : command.position!
           : 0
       let verified: Pixels | undefined
@@ -2565,7 +2603,7 @@ export class WebVideoHost {
       this.current(movie, command.epoch)
       if (command.op === 'rewind') movie.period.rewind()
       else if (command.frame !== undefined) movie.period.seekFrame(command.frame)
-      if (!(command.op === 'rewind' && command.silent)) events.push(this.frame(movie, undefined, verified))
+      if (!mf && !(command.op === 'rewind' && command.silent)) events.push(this.frame(movie, undefined, verified))
     } else if (command.op === 'prepare') {
       if (!Number.isSafeInteger(command.token) || command.token < 0)
         throw new Error('Invalid video prepare token')
@@ -2574,7 +2612,7 @@ export class WebVideoHost {
       movie.preparingLayer = command.token && movie.settings.mode === 1 && movie.status === 'pause' &&
         movie.element.paused && !movie.element.seeking && movie.element.currentTime === 0 ? {} : undefined
     } else if (command.op === 'play') {
-      if (movie.element.ended) await this.seek(movie, 0)
+      if (movie.element.ended || (movie.mfStatus === 'stop' && movie.element.currentTime > 0)) await this.seek(movie, 0)
       this.current(movie, command.epoch)
       if (movie.preparingLayer && movie.preparingLayer.epoch === undefined)
         movie.preparingLayer.epoch = command.epoch
