@@ -2,6 +2,8 @@
 
 本项目的测试和可执行验证探测统一在 GitHub 托管 runner 上运行。本地只进行开发与代码检查，不运行 Node 测试、Playwright、专项探测或 `npm run check`，也不使用本机 self-hosted runner。
 
+第 397 批增加首帧定位重试、取消和暂停时钟回退用例，分开记录双语过场的启动阶段。托管 WAVE 参考作业在下载失败后重试一次。待托管验证。[397 用例与托管结果](decisions/397-opening-seeks-and-audio-reference.md)
+
 第 396 批新增单数据轨识别、同名换盘、原版 KAG 重开和 UDF 追加章节用例，逐字节比较有无轨道表时读出的 XA 影片。待托管验证。[396 用例与托管结果](decisions/396-single-track-game-discs.md)
 
 第 395 批补齐模态回调的弹窗种类，增加嵌套中断、覆盖确认和双播放器按键用例。区分影片重播时取消旧请求与撤销已扣住的画面。待托管验证。[395 用例与托管结果](decisions/395-modal-cleanup-and-save-confirmation.md)

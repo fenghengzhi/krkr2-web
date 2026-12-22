@@ -109,6 +109,8 @@ for (const name of [
   'reverted-warm-opening',
   'cancel-reverted-warm-opening',
   'retain-paused-opening',
+  'forward-paused-opening',
+  'cancel-forward-paused-opening',
   'retry-paused-opening',
   'cancel-paused-opening',
   'displaced-paused-opening',
@@ -118,6 +120,7 @@ for (const name of [
   'regressed-private-preroll',
   'late-private-preroll',
   'reverted-private-preroll',
+  'cached-private-preroll',
   'opening-retry',
   'opening-retry-drift',
   'opening-retry-deadline',
@@ -370,6 +373,8 @@ for (const name of [
     if (name.endsWith('-private-preroll')) expect(result.switchEvidence).toMatchObject([{
       phase: name, snapshot: { position: 0, status: 'stop', frame: 0 },
       ...(name === 'reverted-private-preroll' ? { stoppedPrerollClock: expect.any(Number), regressedAt: expect.any(Number) } : {}),
+      ...(name === 'cached-private-preroll' ? { stoppedPrerollClock: expect.any(Number), regressedAt: expect.any(Number),
+        writes: [.125, .125, .125, 0] } : {}),
       ...(name === 'late-private-preroll' ? { regressedAt: 0, writes: [.125, .125, .125, 0] } : {}),
     }])
     if (name === 'displaced-warm-opening') expect(result.switchEvidence).toMatchObject([{
@@ -380,7 +385,13 @@ for (const name of [
         ? { writes: [expect.any(Number), 0, 0], comparedBytes: 0, reason: expect.stringContaining('cancelled') }
         : { writes: [expect.any(Number), 0, 0, 0], comparedBytes: 12288, snapshot: { position: 0, status: 'stop' } }),
     }])
-    if (name === 'cancel-paused-opening' || name === 'retry-paused-opening') expect(result.switchEvidence).toMatchObject([{
+    if (name.endsWith('forward-paused-opening')) expect(result.switchEvidence).toMatchObject([{
+      phase: name, plays: 0, ...(name === 'cancel-forward-paused-opening'
+        ? { writes: [expect.closeTo(.043, 6)], comparedBytes: 0, reason: expect.stringContaining('cancelled') }
+        : { writes: [expect.closeTo(.043, 6), expect.closeTo(.043, 6), 0], comparedBytes: 12288,
+            snapshot: { position: 0, status: 'stop' } }),
+    }])
+    else if (name === 'cancel-paused-opening' || name === 'retry-paused-opening') expect(result.switchEvidence).toMatchObject([{
       phase: name, plays: 0, ...(name === 'cancel-paused-opening'
         ? { writes: [expect.any(Number), 0], comparedBytes: 0, reason: expect.stringContaining('cancelled') }
         : { writes: [expect.any(Number), 0, 0], comparedBytes: 12288, snapshot: { position: 0, status: 'stop' } }),

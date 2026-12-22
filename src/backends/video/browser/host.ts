@@ -29,7 +29,7 @@ import { VideoSampleHistory, videoSeekTime, frozenSeekTime, matchesVideoClock, v
   type ClockPresentationTarget, type ClockPresentationRecovery } from './clock-seek.ts'
 import { VideoPeriod } from '../../../engine/media/video-period.ts'
 import { mfAudioGains, mfClockSnapshot, mfFrameTime } from '../../../engine/media/video-mf.ts'
-import { canRetainOpeningPicture, canRetainSelectedOpening, canRetryOpeningRewind, firstFrameRecoveryExcursion, firstFrameRecoveryPosition, needsFreshOpening,
+import { canRetainOpeningPicture, canRetainSelectedOpening, canRetryFirstSampleSeek, canRetryOpeningRewind, firstFrameRecoveryExcursion, firstFrameRecoveryPosition, needsFreshOpening,
   holdInitialVideoClock, observeOpeningRewind, pausedOpeningAddress, pauseVideoForClock, confirmPlaybackClock, recoverVideoFirstFrame, VideoPlaybackPause,
   watchSilentProgress, type SilentProgress } from './first-frame-recovery.ts'
 import { finalLayerSample, lateLayerOpening, layerPlaybackFrame, LayerReadback, layerReadbackIsEarly, retryLayerSubmission } from './layer-readback.ts'
@@ -132,6 +132,8 @@ interface VideoStage extends VideoPreparation {
 }
 interface FirstFrameWait {
   expire?: () => void
+  retriedFirstSample?: boolean
+  warmup?: { beforePause?: number; stopped: number; playingMilliseconds: number; playbackRate: number }
   restoring?: 'pause' | 'replay' | 'rewind' | 'excursion' | 'first-picture' | 'lead-in' | 'clock'
   discarded?: SilentProgress
   rearmed?: SilentProgress
@@ -1443,6 +1445,35 @@ export class WebVideoHost {
     }
     return result.retained ? 'retained' : 'unconfirmed'
   }
+  private async seekFirstSample(movie: Movie, stage: VideoStage, first: number, opening: FirstFrameWait,
+    stillWaiting: () => boolean): Promise<void> {
+    const { element, timeline } = movie
+    if (!timeline || opening.retriedFirstSample || element.currentTime !== 0 || !(timeline.audioStreams > 0))
+      return this.seek(movie, first)
+    if (!Number.isFinite(first) || first < 0 || first > this.clockDuration(movie))
+      throw new Error('Video position is outside the stream')
+    // Resolve a growing seekable index before starting the retry clock.
+    const seconds = await this.seekTarget(movie, first / 1000)
+    this.stageCurrent(stage)
+    const controller = new AbortController()
+    const pending = this.seekSeconds(movie, seconds, { resolvedTarget: true, signal: controller.signal })
+    const operation = movie.seekOperation
+    if (!operation || seconds !== first / 1000) return pending
+    // Keep the original waiter and real frame request. A new seek waiter
+    // could outlive this stage or release its presentation barrier early.
+    const stop = this.schedulePrivateRetry(element, () => {
+      try {
+        this.stageCurrent(stage)
+        if (stage.movie !== movie || movie.element !== element || movie.seekOperation !== operation ||
+            !stillWaiting() || !canRetryFirstSampleSeek(element, timeline)) return
+        opening.retriedFirstSample = true
+        element.currentTime = seconds
+      } catch (error) { controller.abort(error) }
+    })
+    try { await pending }
+    catch (error) { throw controller.signal.reason ?? error }
+    finally { stop() }
+  }
   private async restoreOpeningClock(movie: Movie, stage: VideoStage, seconds: number): Promise<void> {
     const { element: video, timeline } = movie
     if (stage.previous || stage.retriedOpeningRewind || seconds !== 0 || video.currentTime === 0 ||
@@ -1540,6 +1571,7 @@ export class WebVideoHost {
     // an immediate paused seek can otherwise be overwritten by that initial
     // image, and layer readback can copy transparent pixels instead of a frame.
     opening.restoring = undefined
+    opening.warmup = undefined
     let restoreTime: number | undefined, initialSampleSeek: number | undefined, recovered = false, replayed = false,
       playingSince: number | undefined, beforePause: number | undefined, primary: unknown
     const presentation: { element?: HTMLDivElement } = {},
@@ -1659,7 +1691,8 @@ export class WebVideoHost {
               containerStyle: { display: container.display, visibility: container.visibility, opacity: container.opacity },
               presentedTime: movie.presentedTime, presentedFrames: movie.presentedFrames,
               independentTime: element.dataset.presentedTime, independentFrames: element.dataset.presentedFrames,
-              initialSampleSeek, holdingInitialClock, waitedForOpening, replacementSeconds,
+              initialSampleSeek, retriedFirstSample: opening.retriedFirstSample,
+              holdingInitialClock, waitedForOpening, replacementSeconds,
               duration: element.duration, fragmentEnd: movie.variant.fragments?.sampleEnd,
               originalFragmentHeaders: movie.variant.fragments?.original,
               recoveryStarted: recovered, recoveryReplayed: movie.firstFrameRecovery?.replayed,
@@ -1735,7 +1768,7 @@ export class WebVideoHost {
               ensurePrivatePresentation()
               loaded = false
               restoreTime = start
-              await this.seek(movie, first)
+              await this.seekFirstSample(movie, stage, first, opening, () => !settled && !presented && callback !== undefined)
               if (settled) return
               // A decoded-frame counter after seeked is not presentation.
               // Only this actual initial seek grants the nonzero-count path;
@@ -1823,6 +1856,8 @@ export class WebVideoHost {
         // Include the wait for the native pause event. A prompt pause()
         // call alone says nothing about when the decoder really stopped.
         const playingMilliseconds = playingSince === undefined ? 0 : performance.now() - playingSince
+        if (recovered) opening.warmup = { beforePause, stopped: element.currentTime * 1000,
+          playingMilliseconds, playbackRate: element.playbackRate }
         // A real replay callback may precede seeked on the automatic rewind.
         // Finish that seek before deciding whether a second frame is needed.
         // Never reuse a different sample, an old registration or a moving clock.
@@ -1877,6 +1912,8 @@ export class WebVideoHost {
           await this.seekClockPresented(movie, excursion.position, () => this.stageCurrent(stage), undefined,
             privateSampleTarget(element, timeline, excursion.frame, scheduleRetry, {
               history: movie.seenSamples, schedule: (retry, delay = 100) => this.timeouts.start(delay, retry),
+              warmup: !stage.previous && !replayed && refreshOpening && beforePause !== undefined
+                ? { beforePause, elapsed: playingMilliseconds * element.playbackRate } : undefined,
               canVisit: !stage.previous ? () => !this.isPaused && stage.movie === movie && movie.seeking : undefined,
             }))
         }
@@ -2279,6 +2316,7 @@ export class WebVideoHost {
         const video = movie.element
         try {
           restoreTimeout += ' ' + JSON.stringify({ phase: opening.restoring, currentTime: video.currentTime,
+            warmup: opening.warmup, retriedFirstSample: opening.retriedFirstSample,
             paused: video.paused, seeking: video.seeking, readyState: video.readyState,
             presentedTime: movie.presentedTime, presentedFrames: movie.presentedFrames })
         } catch { /* Unavailable media properties must not prevent cancellation. */ }

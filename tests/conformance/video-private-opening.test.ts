@@ -91,7 +91,8 @@ function decoder(visit = false) {
 
 // WebKit Tests 418. Playback had advanced to 2.18473 s, while the only
 // callback was for picture 0. A private seek to frame 1 stalled at .125 s.
-function stalledPreroll(stoppedClock = 2.1847299583333335, indexedUntil = 6) {
+function stalledPreroll(stoppedClock = 2.1847299583333335, indexedUntil = 6,
+  warmup?: { beforePause: number; elapsed: number }) {
   const f = decoder(), track: VideoTimeline = {
     times: Array.from({ length: 72 }, (_, i) => i * 1000 / 12),
     duration: 6000, frameDuration: 1000 / 12, videoStreams: 1, audioStreams: 2,
@@ -106,7 +107,7 @@ function stalledPreroll(stoppedClock = 2.1847299583333335, indexedUntil = 6) {
     f.state.seeking = true
   } })
   const target = privateSampleTarget(f.video, track, 1, f.schedule, {
-    history: f.history, schedule: f.schedule, canVisit: () => current,
+    history: f.history, schedule: f.schedule, canVisit: () => current, warmup,
   })
   const result = waitForClockPresentation(f.video, 125, 1, f.abort.signal, () => {}, position => {
     assert.equal(f.writes.length, 0, 'join the existing seeked wait')
@@ -194,6 +195,51 @@ test('a startup seek reverting to the later stopped picture needs a new clock an
     await f.result
     assert.equal(f.video.currentTime, .125)
     f.released(2)
+  }
+})
+
+test('a cached zero pause can reveal the earlier warmup position only after retrying the intermediate picture', async () => {
+  // Tests 461 paused at zero after 4318 ms of private playback. Both
+  // requests for 125 ms were followed by a settlement at 3.446166333 s.
+  for (const beforePause of [3442, 0]) {
+    const f = stalledPreroll(0, 6, { beforePause, elapsed: 4318 }), deadline = f.alarms.expire
+    f.retry()
+    f.stoppedAt(3.446166333)
+    f.take()(41 / 12, 42)
+    const stale = f.pending.values().next().value!
+    const retry = f.alarms.retry!
+    retry()
+    retry()
+    assert.deepEqual(f.writes, [.125, .125, .125])
+    assert.equal(f.alarms.expire, deadline)
+    stale(performance.now(), { mediaTime: 1 / 12, presentedFrames: 44, presentationTime: performance.now() } as VideoFrameCallbackMetadata)
+    f.take()(1 / 12, 42)
+    assert.deepEqual(f.observed, [])
+    f.take()(1 / 12, 43)
+    assert.deepEqual(f.observed, [1 / 12])
+    f.finish()
+    await f.result
+    assert.equal(f.video.currentTime, .125)
+    f.released(2)
+  }
+})
+
+test('a zero pause cannot authorize an unrelated, unindexed or out-of-time clock', async () => {
+  for (const reason of ['first', 'known', 'earlier', 'later', 'boundary', 'gap', 'shrank', 'elapsed', 'ended', 'retired']) {
+    const f = stalledPreroll(0, reason === 'gap' ? 2 : 6, {
+      beforePause: reason === 'known' ? 2185 : reason === 'earlier' ? 3450 : 0,
+      elapsed: reason === 'ended' ? 6000 : reason === 'elapsed' ? 0 : 4318,
+    })
+    if (reason !== 'first') f.retry()
+    f.stoppedAt(reason === 'boundary' ? 41 / 12 : reason === 'later' ? 4.4 : 3.446166333)
+    if (reason === 'shrank') f.state.seekable.end = () => 2
+    if (reason === 'retired') f.retired()
+    f.alarms.retry!()
+    assert.deepEqual(f.writes, reason === 'first' ? [.125] : [.125, .125], reason)
+    f.abort.abort()
+    f.finish()
+    await assert.rejects(f.result, /cancelled/)
+    f.released(reason === 'first' ? 1 : 2)
   }
 })
 

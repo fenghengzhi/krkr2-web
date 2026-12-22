@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { canRetainOpeningPicture, canRetainSelectedOpening, canRetryOpeningRewind, firstFrameRecoveryExcursion, firstFrameRecoveryPosition, needsFreshOpening,
+import { canRetainOpeningPicture, canRetainSelectedOpening, canRetryFirstSampleSeek, canRetryOpeningRewind, firstFrameRecoveryExcursion, firstFrameRecoveryPosition, needsFreshOpening,
   holdInitialVideoClock, observeOpeningRewind, pausedOpeningAddress, pauseVideoForClock, confirmPlaybackClock, recoverVideoFirstFrame, VideoPlaybackPause, watchSilentProgress,
   type SilentProgress } from '../../src/backends/video/browser/first-frame-recovery.ts'
 import type { VideoTimeline } from '../../src/engine/ports/video.ts'
@@ -24,6 +24,28 @@ test('a frozen opening before the first addressable MP4 picture waits for presen
   video.seekable.length = 1
   video.seekable.start = () => 0
   assert.equal(holdInitialVideoClock(video, first, 0), false)
+})
+
+test('a private seek stuck on the first PTS requires a ready decoder and a continuous range from the audio origin', () => {
+  // WebKit, Tests 461. The clock already read 43 ms while seeking
+  // remained true, with one decoded picture and no delivered callback.
+  const timeline: VideoTimeline = { times: [43, 1043, 2043], duration: 5977, frameDuration: 1000,
+    audioStreams: 1, videoStreams: 1 }
+  const video = { currentTime: .043, duration: 5.977333333333333, paused: true, seeking: true, error: null,
+    ended: false, readyState: 4, isConnected: true, seekable: { length: 1, start: () => 0, end: () => 5.977 } }
+  assert(canRetryFirstSampleSeek(video, timeline))
+  assert(canRetryFirstSampleSeek({ ...video, currentTime: .166666 }, { ...timeline, times: [1000 / 6, 250] }))
+  for (const change of [{ seeking: false }, { paused: false }, { ended: true }, { currentTime: 0 },
+    { currentTime: .044 }, { currentTime: 1.043 }, { readyState: 3 }, { readyState: 1 },
+    { error: {} as MediaError }, { isConnected: false }, { duration: Infinity }, { duration: .043 },
+    { seekable: { length: 0, start: () => 0, end: () => 0 } },
+    { seekable: { length: 1, start: () => .043, end: () => 5.977 } },
+    { seekable: { length: 2, start: (i: number) => i ? .04 : 0, end: (i: number) => i ? 5.977 : .03 } }])
+    assert(!canRetryFirstSampleSeek({ ...video, ...change }, timeline))
+  for (const times of [[], [0, 43], [43, 43], [NaN, 100], [1043, 2043]])
+    assert(!canRetryFirstSampleSeek(video, { ...timeline, times }))
+  assert(!canRetryFirstSampleSeek(video, { ...timeline, audioStreams: 0 }))
+  assert(!canRetryFirstSampleSeek(video, { ...timeline, duration: 43 }))
 })
 
 test('a stuck opening rewind can only reissue zero while the paused first picture remains reachable', () => {

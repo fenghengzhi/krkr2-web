@@ -170,7 +170,7 @@ export interface ClockPresentationTarget {
     address(position: number): number | undefined
     /** Initial preroll only. The original seek is still outstanding,
      * even if the decoder has fallen back to a previous clock. */
-    canReissue?(position: number): boolean
+    canReissue?(position: number, repeated: boolean): boolean
     watchSettlement?(check: () => void): () => void
     previous?: {
       timeline: VideoTimeline
@@ -282,9 +282,10 @@ export function privateOpeningExcursion(
  * at that stopped clock. Remember its unique sample before moving away.
  * A small advance within it is possible while the pause settles. This can
  * authorize a retry, never a clock match or an accepted presentation. */
-function stoppedPrerollSample(video: HTMLVideoElement, timeline: VideoTimeline, frame: number, end: number) {
+function stoppedPrerollSample(video: HTMLVideoElement, timeline: VideoTimeline, frame: number, end: number,
+  clock = video.currentTime * 1000) {
   if (!video.paused || video.seeking || video.ended || video.error || video.readyState < 2) return
-  const clock = video.currentTime * 1000, sample = videoReportedFrameAt(timeline, clock)
+  const sample = videoReportedFrameAt(timeline, clock)
   if (sample === undefined || sample <= frame || !(clock <= end && clock < video.duration * 1000)) return
   const start = timeline.times[sample]!, next = timeline.times[sample + 1] ?? timeline.duration
   if (!(clock > start + .001 && clock < next - .001 && next <= timeline.duration &&
@@ -294,12 +295,19 @@ function stoppedPrerollSample(video: HTMLVideoElement, timeline: VideoTimeline, 
 
 export function privateSampleTarget(video: HTMLVideoElement, timeline: VideoTimeline, frame: number,
   schedule?: (retry: () => void) => () => void,
-  visit?: Omit<PrivateOpeningVisit, 'canVisit'> & { canVisit?: () => boolean }): ClockPresentationTarget {
+  visit?: Omit<PrivateOpeningVisit, 'canVisit'> & {
+    canVisit?: () => boolean
+    warmup?: { beforePause: number; elapsed: number }
+  }): ClockPresentationTarget {
   const canVisit = visit?.canVisit
   const originalEnd = schedule && canVisit
     ? seekableEndAt(video.seekable, timeline.times[0]!) : undefined
+  // The pause event can publish zero even after the decoder has advanced.
+  // Keep the last moving clock only for the initial covered excursion.
+  const warmup = visit?.warmup && frame > 0 && timeline.times[0] === 0 && video.currentTime === 0 &&
+    video.paused && !video.seeking && !video.ended && !video.error && video.readyState >= 2 ? visit.warmup : undefined
   const stopped = frame > 0 && originalEnd !== undefined
-    ? stoppedPrerollSample(video, timeline, frame, originalEnd) : undefined
+    ? stoppedPrerollSample(video, timeline, frame, originalEnd, warmup?.beforePause) : undefined
   return {
     contains: time => videoReportedFrameAt(timeline, time) === frame,
     exact: time => videoPresentedFrameAt(timeline, time) === frame,
@@ -312,7 +320,7 @@ export function privateSampleTarget(video: HTMLVideoElement, timeline: VideoTime
         for (const event of events) video.addEventListener(event, check)
         return () => { for (const event of events) video.removeEventListener(event, check) }
       } : undefined,
-      canReissue: frame > 0 && canVisit && originalEnd !== undefined ? position => {
+      canReissue: frame > 0 && canVisit && originalEnd !== undefined ? (position, repeated) => {
         if (!canVisit() || !video.isConnected || video.ownerDocument.visibilityState !== 'visible' ||
             !video.paused || video.ended || video.error || video.readyState < 2 || !Number.isFinite(video.duration) ||
             !(position < video.duration * 1000 && position <= originalEnd)) return false
@@ -329,7 +337,13 @@ export function privateSampleTarget(video: HTMLVideoElement, timeline: VideoTime
           const reverted = stopped && clock >= stopped.clock - .001 &&
             clock > stopped.start + .001 && clock < stopped.next - .001 &&
             clock <= originalEnd && clock <= end && clock < video.duration * 1000
-          if (!initial && !reverted) return false
+          // Both sampled clocks can be zero. After a stuck seek and a
+          // repeated write, the first real settlement may expose the later
+          // clock. Elapsed playback only bounds one last write. Neither
+          // that estimate nor this wrong landing can satisfy the waiter.
+          const late = repeated && warmup?.beforePause === 0 && clock <= warmup.elapsed &&
+            warmup.elapsed < timeline.duration && stoppedPrerollSample(video, timeline, frame, Math.min(originalEnd, end), clock)
+          if (!initial && !reverted && !late) return false
         }
         const address = privateSamplePosition(video, timeline, frame)
         return address !== undefined &&
@@ -843,7 +857,7 @@ export function waitForClockPresentation(
                 }
                 return
               }
-              if ((stalled && afterSettlement) || !privateRetry.canReissue?.(position)) return
+              if ((stalled && afterSettlement) || !privateRetry.canReissue?.(position, reissued)) return
               // At most one repeated write for a stalled seek. Only a
               // return to the opening or stopped picture can justify another.
               // A valid intermediate PTS can arrive at the reverted clock.

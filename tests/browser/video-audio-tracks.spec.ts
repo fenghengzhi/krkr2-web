@@ -65,7 +65,7 @@ for (const container of ['multitrack', 'fragmented', 'interleaved', 'inherited',
   test(`${backend}/${binary ? 'bytecode' : 'source'}/${container}: VideoOverlay switches ${container === 'bilingual-mpeg' ? 'AC-3 and DVD LPCM dialogue' : 'real AAC tracks'} while preserving its media clock and layer`, async ({ page }, info) => {
     test.setTimeout(container === 'bilingual-mpeg' ? 180000 : 90000)
     const bilingual = container === 'bilingual-mpeg', chapters = container === 'timed-text-chapters', compact = container === 'compact',
-      readTracks = bilingual || compact || container === 'fragmented' || container === 'interleaved',
+      readTracks = bilingual || chapters || compact || container === 'fragmented' || container === 'interleaved',
       inherited = container === 'inherited' || container === 'implicit' || compact,
       interactive = bilingual || inherited || chapters,
       directory = resolve('out/verification/video-tracks'),
@@ -76,6 +76,7 @@ for (const container of ['multitrack', 'fragmented', 'interleaved', 'inherited',
     const tones = reference?.fixtures[0]?.audioTracks.map((track) => track.tone) ?? [440, 880]
     if (bilingual) { expect(reference?.complete).toBe(true); expect([...tones].sort()).toEqual([440, 880]) }
     const failures: unknown[] = [], errors: string[] = [], inheritedPictures: unknown[] = [], viewports: unknown[] = [],
+      opening: { stage: string; at: number }[] = [],
       observations: { stage: string; value: VideoAudioObservation }[] = [],
       capture = async (stage: string) => observations.push({ stage, value: await observeVideoAudio(page) }),
       source = String.raw`
@@ -87,7 +88,9 @@ class TrackMovie extends VideoOverlay {
  function onPeriod(reason){Debug.message("track-period="+reason);}
 }
 var movie=new TrackMovie(win);movie.mode=vomLayer;movie.layer1=image;
-movie.open(${JSON.stringify(name)});movie.loop=true;movie.play();
+Debug.message("tracks-opening");
+movie.open(${JSON.stringify(name)});Debug.message("tracks-opened");
+movie.loop=true;movie.play();
 ${interactive ? `var dub=new Layer(win,root);dub.setPos(0,64,96,24);dub.holdAlpha=false;
 dub.fillRect(0,0,96,24,0xff205080);dub.drawText(2,2,"Language 2",0xffffff);dub.visible=true;
 dub.onClick=function(){global.movie.position=2000;var before=global.movie.position;
@@ -116,7 +119,13 @@ Debug.message("tracks-ready="+movie.numberOfAudioStream+","+movie.enabledAudioSt
             ? omitFirstOffsets(readFileSync(resolve(directory, 'inherited.mp4')))
             : readFileSync(resolve(directory, bilingual ? name : container + '.mp4')) },
       ])
-      await expect(page.locator('#logs')).toContainText('tracks-ready=2,0', bilingual ? { timeout: 90000 } : {})
+      // Separate engine startup, the decoder's 15 s opening deadline and
+      // the real playing graph. Keep all three observations on the page clock.
+      for (const stage of ['tracks-opening', 'tracks-opened', 'tracks-ready=2,0']) {
+        const timeout = stage === 'tracks-opened' ? (bilingual ? 90000 : 17000) : undefined
+        await expect(page.getByText(stage, { exact: true })).toBeVisible({ timeout })
+        opening.push({ stage, at: await page.evaluate(() => performance.now()) })
+      }
       await expect(page.locator('#evaluate')).toBeEnabled()
       if (chapters) await evaluate(page, 'movie.numberOfVideoStream+","+movie.numberOfAudioStream', '1,2')
       await enableGameSound(page)
@@ -218,7 +227,7 @@ Debug.message("tracks-ready="+movie.numberOfAudioStream+","+movie.enabledAudioSt
         try { await info.attach(attachment, { body: gzipSync(bytes), contentType: 'application/gzip' }) }
         catch (error) { failures.push(error) }
       }
-      await info.attach('video-track-output', { body: JSON.stringify({ backend, binary, container, observations, errors, viewports,
+      await info.attach('video-track-output', { body: JSON.stringify({ backend, binary, container, opening, observations, errors, viewports,
         media, registrations, inheritedPictures: inherited || chapters ? inheritedPictures : undefined,
         production: readTracks ? production : undefined,
         productionDropped: readbacks && 'dropped' in readbacks ? readbacks.dropped : undefined,

@@ -148,27 +148,42 @@ export function canRetainOpeningPicture(
   return false
 }
 
-/** A rewind can stick at zero with seeking still set, or report seeked
- * back at the first picture. Neither state completes a return to zero.
- * The latter requires a new seeked event and a confirmed opening PTS. */
-export function canRetryOpeningRewind(
-  video: Pick<HTMLVideoElement, 'paused' | 'seeking' | 'ended' | 'error' | 'readyState' |
-    'currentTime' | 'duration' | 'seekable' | 'isConnected'>,
-  timeline: VideoTimeline, reverted?: { presentedTime: number; presentedFrames: number },
-): boolean {
+type OpeningSeekVideo = Pick<HTMLVideoElement, 'paused' | 'seeking' | 'ended' | 'error' | 'readyState' |
+  'currentTime' | 'duration' | 'seekable' | 'isConnected'>
+
+function canReachOpening(video: OpeningSeekVideo, timeline: VideoTimeline): boolean {
   const first = timeline.times[0]
   if (!video.isConnected || !video.paused || video.ended || video.error ||
       video.readyState < 2 || !Number.isFinite(video.duration) ||
       !(first > 0 && first < video.duration * 1000 && first < timeline.duration) ||
       videoPresentedFrameAt(timeline, first) !== 0) return false
+  const end = seekableEndAt(video.seekable, 0)
+  return end !== undefined && end >= first
+}
+
+/** A paused decoder can expose the first PTS and a fully buffered frame
+ * but never finish the seek from the preceding audio. Only retry that
+ * address, while both clocks are still on the same continuous range. */
+export function canRetryFirstSampleSeek(video: OpeningSeekVideo, timeline: VideoTimeline): boolean {
+  const first = timeline.times[0]
+  return video.seeking && video.readyState === 4 && timeline.audioStreams > 0 && first > .001 &&
+    matchesVideoClock(video.currentTime, first) && canReachOpening(video, timeline)
+}
+
+/** A rewind can stick at zero with seeking still set, or report seeked
+ * back at the first picture. Neither state completes a return to zero.
+ * The latter requires a new seeked event and a confirmed opening PTS. */
+export function canRetryOpeningRewind(video: OpeningSeekVideo, timeline: VideoTimeline,
+  reverted?: { presentedTime: number; presentedFrames: number },
+): boolean {
+  const first = timeline.times[0]
   if (reverted) {
     if (video.seeking || first <= .001 || !(timeline.audioStreams > 0) ||
         !Number.isSafeInteger(reverted.presentedFrames) || reverted.presentedFrames <= 0 ||
         videoPresentedFrameAt(timeline, reverted.presentedTime) !== 0 ||
         !matchesVideoClock(video.currentTime, first)) return false
   } else if (!video.seeking || video.currentTime !== 0) return false
-  const end = seekableEndAt(video.seekable, 0)
-  return end !== undefined && end >= first
+  return canReachOpening(video, timeline)
 }
 
 /** A private rewind into an audio lead-in can itself submit the next picture.

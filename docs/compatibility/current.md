@@ -1,5 +1,7 @@
 # 当前实现范围
 
+第 397 批处理先有声音后有画面的影片在首帧定位时卡住，以及静音试播后暂停位置回退。重试仍需真实的画面回调。待托管验证。[397 过场定位边界](../decisions/397-opening-seeks-and-audio-reference.md)
+
 第 396 批接入单数据轨 BIN、IMG 与独立 UDF 文件。裸轨只读取连续数据，不推断额外音轨和后续录制位置。待托管验证。[396 识别范围](../decisions/396-single-track-game-discs.md)
 
 第 395 批调整打开失败时的弹窗清理顺序，按住回车或 Escape 不会连续回答系统对话框。覆盖提示可单独撤销。待托管验证。[395 输入和退出顺序](../decisions/395-modal-cleanup-and-save-confirmation.md)
