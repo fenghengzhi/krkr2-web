@@ -201,6 +201,88 @@ a.onTouchMove=touch incontextof a;b.onTouchMove=touch incontextof b;
   }
 })
 
+const touchOwnership = scene + String.raw`
+var contacts=[],faults=[];
+System.exceptionHandler=function(error){global.faults.add(error.message);return true;};
+window.setLayerPos(16,8);
+window.onTouchDown=function(x,y,cx,cy,id){
+ if(id==11){
+  global.contacts.add("W:"+int(x*4)+","+int(y*4));
+  global.window.setLayerPos(-34,8);
+ }
+ if(id==33)global.b.releaseTouchCapture(id);
+};
+window.onTouchUp=function(x,y,cx,cy,id){
+ if(id==22)throw new global.Exception("window-release");
+};
+function fingerDown(x,y,cx,cy,id){
+ global.contacts.add(name+"+"+id+":"+int(x*4)+","+int(y*4)+","+int(cx*4)+","+int(cy*4));
+}
+function fingerMove(x,y,cx,cy,id){global.contacts.add(name+"M"+id+":"+int(x*4));}
+function fingerUp(x,y,cx,cy,id){
+ global.contacts.add(name+"-"+id+":"+int(x*4));
+ if(id==11)throw new global.Exception("layer-release");
+}
+a.onTouchDown=fingerDown incontextof a;b.onTouchDown=fingerDown incontextof b;
+a.onTouchMove=fingerMove incontextof a;b.onTouchMove=fingerMove incontextof b;
+a.onTouchUp=fingerUp incontextof a;b.onTouchUp=fingerUp incontextof b;
+`
+
+for (const binary of [false, true]) {
+  test(`${binary ? 'bytecode' : 'source'}: moving the scene and throwing from touch releases do not steal another contact`, async () => {
+    const { session } = await headless({ 'contacts.tjs': touchOwnership, 'startup.tjs': binary
+      ? 'Scripts.compileStorage("contacts.tjs","savedata/contacts.cjs",false,true,false);Scripts.execStorage("savedata/contacts.cjs");'
+      : 'Scripts.execStorage("contacts.tjs");' })
+    const sample = { x: 21.25, y: 14.75, width: 1.25, height: 2.5 }
+    const send = async (type: 'touchDown' | 'touchMove' | 'touchUp', id: number, x = sample.x) => {
+      await session.input({ ...sample, type, id, x })
+      await session.idle()
+    }
+    const failures: unknown[] = []
+    try {
+      await session.start()
+      await send('touchDown', 11)
+      await send('touchDown', 22)
+      await send('touchUp', 11)
+      await send('touchMove', 11)
+      await send('touchMove', 22, -28.75)
+      await send('touchUp', 22, -28.75)
+      await send('touchMove', 22, -28.75)
+      assert.equal(await session.evaluate('faults.join("|")'), 'layer-release|window-release')
+      assert.equal(await session.evaluate('contacts.join("|")'),
+        'W:85,59|a+11:21,27,5,10|b+22:21,27,5,10|a-11:221|bM11:21|bM22:-179|aM22:21')
+
+      // Release from the Window callback cancels implicit capture even
+      // though the original press still reaches its Layer.
+      await session.evaluate('contacts.clear()')
+      await send('touchDown', 33)
+      await send('touchUp', 33, -28.75)
+      // The page may reuse a touch id even if the old up never arrived.
+      await send('touchDown', 44)
+      await send('touchDown', 44, -28.75)
+      await send('touchUp', 44)
+      assert.equal(await session.evaluate('contacts.join("|")'),
+        'b+33:21,27,5,10|a-33:21|b+44:21,27,5,10|a+44:21,27,5,10|a-44:221')
+
+      await session.evaluate('contacts.clear()')
+      const origin = { x: 16, y: 8 }
+      const admitted = session.acceptInput({ type: 'touchDown', ...sample, id: 55, touchOrigin: origin })
+      origin.x = -34
+      await admitted.completion
+      await send('touchUp', 55)
+      assert.equal(await session.evaluate('contacts.join("|")'), 'a+55:21,27,5,10|a-55:221')
+      assert.throws(() => session.acceptInput({ type: 'touchDown', ...sample, id: 56,
+        touchOrigin: { x: Infinity, y: 8 } }), /Invalid touch PaintBox origin/)
+    } catch (error) { failures.push(error) }
+    try {
+      await session.stop()
+      assert(Object.values(session.inspectOwnership()).every(value => value === 0))
+    } catch (error) { failures.push(error) }
+    if (failures.length === 1) throw failures[0]
+    if (failures.length) throw new AggregateError(failures, 'Touch capture or cleanup failed', { cause: failures[0] })
+  })
+}
+
 test('physical cursor observation bypasses disabled event delivery and uses current layer coordinates', async () => {
   const { session } = await headless({
     'startup.tjs': `

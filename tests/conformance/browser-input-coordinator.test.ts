@@ -1,5 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { BrowserInput } from '../../src/backends/input/browser.ts'
 import { BrowserInputCoordinator, type BrowserInputCoordinatorOptions } from '../../src/backends/input/coordinator.ts'
 import type { BrowserDropTree } from '../../src/protocol/storage-drop.ts'
 import type { InputPacket, InputView, PhysicalPointerScreen } from '../../src/engine/ports/input.ts'
@@ -638,6 +639,137 @@ test('a popup consumes the initiating touch click, keeping both releases and the
     await settle()
     assert.equal(f.packets.filter(p => p.type === 'cancel').length, 1)
     assert.equal(f.packets.filter(p => p.type === 'touchUp').length, 5)
+    assert.deepEqual(f.errors, [])
+  } finally { f.close() }
+})
+
+test('standalone canvas keeps the last drag pair and cancellation while script input waits', async () => {
+  const env = dom(), canvas = env.canvas(), gate = deferred()
+  const packets: InputPacket[] = [], errors: unknown[] = []
+  const input = new BrowserInput(canvas as unknown as HTMLCanvasElement, async packet => {
+    packets.push(packet)
+    if (packet.type === 'touchDown') await gate.promise
+  }, async () => {}, async () => {}, error => errors.push(error))
+  const touch = (type: string, x: number) => env.dispatch(canvas, type, {
+    pointerType: 'touch', pointerId: 0, isPrimary: true, clientX: x, clientY: 30, width: 2, height: 3,
+  })
+  try {
+    input.setWindow({ ...new WindowState().view(), visible: true, layerLeft: 10 })
+    input.focus()
+    await settle()
+    packets.length = 0
+    touch('pointerdown', 22)
+    for (let x = 23; x <= 422; x++) touch('pointermove', x)
+    touch('pointercancel', 423)
+    gate.resolve()
+    await settle()
+    assert.deepEqual(packets.map(p => [p.type, 'x' in p ? p.x : undefined]), [
+      ['touchDown', 22], ['down', 22], ['touchMove', 422], ['move', 422], ['touchUp', 423], ['up', 423],
+    ])
+    assert.deepEqual(packets.flatMap(p => p.type === 'up' ? [[p.clicks, p.paintBoxPoint]] : []),
+      [[0, { x: 413, y: 30 }]])
+    assert.deepEqual(errors, [])
+  } finally { gate.resolve(); input.close(); env.restore() }
+})
+
+test('continuous touch motion behind a pending press preserves the latest pair on each side of a key', async () => {
+  const gate = deferred(), f = fixture(async packet => {
+    if (packet.type === 'down') await gate.promise
+  })
+  const touch = (type: string, x: number) => f.dispatch(f.a, type, {
+    pointerType: 'touch', pointerId: 7, isPrimary: true, clientX: x, clientY: 10, width: 3, height: 4,
+  })
+  try {
+    f.coordinator.setWindow(101, { ...new WindowState().view(), visible: true })
+    f.coordinator.focus(101)
+    await settle()
+    f.packets.length = f.pointers.length = 0
+    touch('pointerdown', 5)
+    await settle()
+    for (let x = 6; x <= 405; x++) touch('pointermove', x)
+    f.key(f.textareas[0]!, 'q')
+    f.key(f.textareas[0]!, 'q', false)
+    for (let x = 406; x <= 705; x++) touch('pointermove', x)
+    touch('pointerup', 706)
+    assert.deepEqual(f.packets.map(p => p.type), ['touchDown', 'down'])
+    assert.equal(f.pointers.length, 702, 'physical observations still bypass pending delivery')
+    assert.deepEqual(f.pointers.at(-1), [706, 10, 101])
+    gate.resolve()
+    await settle()
+    assert.deepEqual(f.packets.map(p => [p.type, 'x' in p ? p.x : p.type === 'keyDown' || p.type === 'keyUp' ? p.key : 0]), [
+      ['touchDown', 5], ['down', 5], ['touchMove', 405], ['move', 405],
+      ['keyDown', 81], ['keyUp', 81], ['touchMove', 705], ['move', 705], ['touchUp', 706], ['up', 706],
+    ])
+    const up = f.packets.at(-1)
+    assert(up?.type === 'up')
+    assert.equal(up.clicks, 1)
+    assert.deepEqual(up.clickPaintBoxPoint, { x: 5, y: 10 })
+    assert.deepEqual(f.errors, [])
+  } finally { gate.resolve(); f.close() }
+})
+
+test('a delivered touch move keeps its matching mouse move when later samples accumulate', async () => {
+  const gate = deferred(), f = fixture(async packet => {
+    if (packet.type === 'touchMove' && packet.x === 20) await gate.promise
+  })
+  const contact = (type: string, id: number, x: number, canvas = f.a) => f.dispatch(canvas, type, {
+    pointerType: 'touch', pointerId: id, isPrimary: id === 1, clientX: x, clientY: 30, width: 1, height: 2,
+  })
+  try {
+    f.coordinator.focus(101)
+    contact('pointerdown', 1, 10)
+    await settle()
+    f.packets.length = 0
+    contact('pointermove', 1, 20)
+    await settle()
+    for (let x = 21; x <= 200; x++) contact('pointermove', 1, x)
+    contact('pointerdown', 2, 80)
+    contact('pointerdown', 3, 100, f.b)
+    for (let i = 0; i < 300; i++) {
+      contact('pointermove', 1, 201 + i)
+      contact('pointermove', 2, 81 + i)
+    }
+    contact('pointermove', 3, 110, f.b)
+    contact('pointermove', 2, 381)
+    contact('pointermove', 1, 501)
+    contact('pointerup', 1, 502)
+    contact('pointerup', 2, 382)
+    contact('pointerup', 3, 111, f.b)
+    gate.resolve()
+    await settle()
+    assert.deepEqual(f.packets.flatMap(p => p.type === 'move' || p.type === 'touchMove'
+      ? [[p.type, p.windowId, p.x]] : []), [
+      ['touchMove', 101, 20], ['move', 101, 20], ['touchMove', 101, 200], ['move', 101, 200],
+      ['touchMove', 101, 500], ['touchMove', 101, 380], ['touchMove', 202, 110],
+      ['touchMove', 101, 381], ['touchMove', 101, 501],
+    ])
+    assert.deepEqual(f.packets.flatMap(p => p.type === 'touchUp' ? [p.id] : []), [1, 2, 3])
+    assert.deepEqual(f.packets.flatMap(p => p.type === 'up' ? [[p.x, p.clicks]] : []), [[200, 0]])
+    assert.deepEqual(f.errors, [])
+  } finally { gate.resolve(); f.close() }
+})
+
+test('transferring a finger after a Window moves uses the original sample for both releases', async () => {
+  const f = fixture(), view = { ...new WindowState().view(), visible: true, width: 800, height: 600,
+    layerLeft: 13, layerTop: -7, zoomNumer: 1, zoomDenom: 2 }
+  const contact = (type: string, x: number) => f.dispatch(f.a, type, {
+    pointerType: 'touch', pointerId: 8, isPrimary: true, clientX: x, clientY: 26.5, width: 2.75, height: 3.5,
+  })
+  try {
+    f.coordinator.setWindow(101, view)
+    f.coordinator.focus(101)
+    contact('pointerdown', 15)
+    contact('pointermove', 45.75)
+    f.coordinator.setWindow(101, { ...view, layerLeft: 99, layerTop: 80 })
+    f.a.releasePointerCapture(8)
+    contact('lostpointercapture', 0)
+    await settle()
+    const release = f.packets.find(p => p.type === 'touchUp'), up = f.packets.at(-1)
+    assert(release?.type === 'touchUp' && up?.type === 'up')
+    assert.deepEqual([release.x, release.y, release.width, release.height], [45.75, 26.5, 2.75, 3.5])
+    assert.deepEqual(release.touchOrigin, { x: 7, y: -4 })
+    assert.deepEqual(up.paintBoxPoint, { x: 38, y: 30 })
+    assert.equal(up.clicks, 0)
     assert.deepEqual(f.errors, [])
   } finally { f.close() }
 })

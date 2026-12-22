@@ -5,6 +5,7 @@ import {
   deviceInt,
   drawDeviceGeometry,
   fromPrimary,
+  paintBoxOrigin,
   paintBoxPoint,
   toPrimary,
   type DevicePoint,
@@ -14,6 +15,7 @@ import {
   type InputAttention,
   type InputPacket,
   type InputView,
+  type TouchPacket,
 } from '../ports/input.ts'
 import type { ScriptObject, ScriptValue } from '../script/runtime.ts'
 export interface LayerRef {
@@ -75,8 +77,9 @@ export class InputController {
   private focusLock = false
   private choice = new Map<number, number>()
   private released = false
-  private touchCapture = new Map<number, number>()
-  private releasedTouches = new Set<number>()
+  // A pending down has identity before it has a target. A callback can
+  // release it, or a later contact can reuse the same browser pointer ID.
+  private readonly touchCapture = new Map<number, { layer?: number }>()
   private enabledDepth = 0
   private enabledBefore = new Map<number, boolean>()
   private rawEnabledBefore = new Map<number, boolean>()
@@ -500,8 +503,8 @@ export class InputController {
       // A Click handler may already have hidden or disabled the choice by
       // the time PrimaryMouseUp delivers the matching release to that button.
       // Touch contacts retain their separate per-contact cancellation policy.
-      for (const [id, layer] of this.touchCapture)
-        if (!this.visible(layer) || !this.enabled(layer)) this.release(id)
+      for (const [id, { layer }] of this.touchCapture)
+        if (layer && (!this.visible(layer) || !this.enabled(layer))) this.release(id)
     } finally {
       yield* this.notifyEnabled()
     }
@@ -546,8 +549,8 @@ export class InputController {
         if ((!nativeInvalidation || this.capture !== id) && this.layers.contains(id, this.capture))
           this.release()
       }
-      for (const [touch, layer] of this.touchCapture)
-        if (this.layers.contains(id, layer)) this.release(touch)
+      for (const [touch, { layer }] of this.touchCapture)
+        if (layer && this.layers.contains(id, layer)) this.release(touch)
       action?.()
     } finally {
       this.detaching.delete(id)
@@ -556,7 +559,6 @@ export class InputController {
   }
   release(touch?: number): void {
     if (touch !== undefined) {
-      this.releasedTouches.add(touch)
       this.releaseOwners(`touch:${touch}`)
       this.touchCapture.delete(touch)
     } else {
@@ -817,7 +819,6 @@ export class InputController {
     this.release()
     for (const id of this.touchCapture.keys()) this.releaseOwners(`touch:${id}`)
     this.touchCapture.clear()
-    this.releasedTouches.clear()
     this.keys.clear()
     this.shift = 0
     this.hover = 0
@@ -850,6 +851,53 @@ export class InputController {
       }
     }
   }
+  private *touch(packet: TouchPacket): InputOperation {
+    const { type, x, y, width, height, id } = packet
+    const down = type === 'touchDown', up = type === 'touchUp'
+    const method = down ? 'onTouchDown' : up ? 'onTouchUp' : 'onTouchMove'
+    const role = `touch:${id}`, previous = this.touchCapture.get(id)
+    const contact: { layer?: number } | undefined = down ? {} : previous
+    const { x: originX, y: originY } = packet.touchOrigin ?? paintBoxOrigin(this.window())
+    let committed = false
+    try {
+      if (down && contact) {
+        this.touchCapture.set(id, contact)
+        // Retire any abandoned contact before hit-testing the new press.
+        if (previous) yield* this.dropOwner(role)
+      }
+      if (!this.window().visible) return
+      yield { target: 0, method, args: [x, y, width, height, id] }
+      const current = this.touchCapture.get(id)
+      if (current && current !== contact) return
+      const drawing = this.drawing()
+      if (!drawing) return
+      // Match the accompanying mouse sample's origin, without rounding
+      // the contact. The Window callback can still resize the destination.
+      const { geometry } = drawing
+      const sx = geometry.width ? drawing.width / geometry.width : 0
+      const sy = geometry.height ? drawing.height / geometry.height : 0
+      const px = (x - originX) * sx, py = (y - originY) * sy
+      const target = current?.layer ?? (yield* this.hit(px, py))
+      // A scripted hit test can itself start a newer contact.
+      const afterHit = this.touchCapture.get(id)
+      if (!target || (afterHit && afterHit !== contact)) return
+      const local = this.layers.localPoint(target, px, py)
+      yield { target, method, args: [local.x, local.y, width * sx, height * sy, id] }
+      if (down && contact && this.touchCapture.get(id) === contact && this.window().visible &&
+          this.visible(target) && this.enabled(target)) {
+        contact.layer = target
+        yield* this.own(role, target, this.manager(target))
+        committed = true
+      }
+    } finally {
+      // Also run when either callback throws, the drawing disappears or
+      // the VM unwinds during acquisition. Never free a newer contact.
+      if (contact && (up || (down && !committed)) && this.touchCapture.get(id) === contact) {
+        this.touchCapture.delete(id)
+        yield* this.dropOwner(role)
+      }
+    }
+  }
   private *dispatchPacket(packet: InputPacket): InputOperation {
     // Retain the Form's captured point (screen for message-mode wheel,
     // PaintBox otherwise) across callbacks. Sample the destination size later.
@@ -879,6 +927,8 @@ export class InputController {
       }
       return
     }
+    if (packet.type === 'touchDown' || packet.type === 'touchMove' || packet.type === 'touchUp')
+      return yield* this.touch(packet)
     if (!this.window().visible) return
     if (packet.type === 'enter') {
       // WindowForm's CM_MOUSEENTER posts a Window event only. The following
@@ -928,55 +978,6 @@ export class InputController {
           method: 'onMouseWheel',
           args: [packet.shift, packet.delta, p.x, p.y],
         }
-      return
-    }
-    if (packet.type === 'touchDown' || packet.type === 'touchMove' || packet.type === 'touchUp') {
-      const method =
-        packet.type === 'touchDown'
-          ? 'onTouchDown'
-          : packet.type === 'touchUp'
-            ? 'onTouchUp'
-            : 'onTouchMove'
-      yield {
-        target: 0,
-        method,
-        args: [packet.x, packet.y, packet.width, packet.height, packet.id],
-      }
-      const drawing = this.drawing()
-      if (!drawing) return
-      const { geometry, width, height } = drawing,
-        scaleX = geometry.width ? width / geometry.width : 0,
-        scaleY = geometry.height ? height / geometry.height : 0,
-        p = { x: (packet.x - geometry.x) * scaleX, y: (packet.y - geometry.y) * scaleY },
-        target = this.touchCapture.get(packet.id) ?? (yield* this.hit(p.x, p.y))
-      if (packet.type === 'touchDown') {
-        yield* this.dropOwner(`touch:${packet.id}`)
-        this.touchCapture.delete(packet.id)
-        this.releasedTouches.delete(packet.id)
-      }
-      if (target) {
-        const local = this.layers.localPoint(target, p.x, p.y)
-        yield {
-          target,
-          method,
-          args: [local.x, local.y, packet.width * scaleX, packet.height * scaleY, packet.id],
-        }
-        if (
-          packet.type === 'touchDown' &&
-          !this.releasedTouches.has(packet.id) &&
-          this.attached(target)
-        ) {
-          // Touch capture is a Web extension; it uses the same explicit lease
-          // mechanism without claiming a counterpart in KRKR2's mouse manager.
-          yield* this.own(`touch:${packet.id}`, target, this.manager(target))
-          this.touchCapture.set(packet.id, target)
-        }
-      }
-      if (packet.type === 'touchUp') {
-        this.touchCapture.delete(packet.id)
-        yield* this.dropOwner(`touch:${packet.id}`)
-        this.releasedTouches.delete(packet.id)
-      }
       return
     }
     if (!('clicks' in packet)) return
@@ -1139,7 +1140,6 @@ export class InputController {
     this.choice.clear()
     this.hitChoice.clear()
     this.touchCapture.clear()
-    this.releasedTouches.clear()
     this.keys.clear()
   }
   /** Terminal shutdown only: no script execution or finalizer ordering claim. */

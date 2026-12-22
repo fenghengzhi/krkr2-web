@@ -2,6 +2,8 @@
 
 本项目的测试和可执行验证探测统一在 GitHub 托管 runner 上运行。本地只进行开发与代码检查，不运行 Node 测试、Playwright、专项探测或 `npm run check`，也不使用本机 self-hosted runner。
 
+第 421 批增加长拖动、多指并用、松手异常和移动画面选章检查。待托管验证。[421 用例与历史结果](decisions/421-continuous-touch-and-moving-chapters.md)
+
 第 420 批增加音频处理器启动故障、时限和合奏存读档检查，修订托管过场读回工具的安装步骤。待托管验证。[420 用例与历史结果](decisions/420-audio-mixer-startup-and-ensemble-saves.md)
 
 第 419 批新增缩放窗口选章、菜单翻页、重排和 KAG 菜单存读档用例。待托管验证。[419 用例与托管结果](decisions/419-window-menu-layout-and-chapter-paging.md)

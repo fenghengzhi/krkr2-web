@@ -24,25 +24,35 @@ export function deviceMulDiv(value: number, numer: number, denom: number): numbe
   return result < -2147483648n || result > 2147483647n ? -1 : Number(result)
 }
 
-export function drawDeviceGeometry(view: DrawingView, primaryWidth: number, primaryHeight: number): Rect {
+/** Capture this before queueing/delivering the Window callback. In native VCL
+ * its arguments already refer to the PaintBox that received the event. */
+export function paintBoxOrigin(view: DrawingView): DevicePoint {
   const zoom = view.geometry?.actualZoom ?? { numer: view.zoomNumer, denom: view.zoomDenom },
     scroll = view.geometry?.scroll
   return {
     x: deviceMulDiv(view.layerLeft, zoom.numer, zoom.denom) - (scroll?.x ?? 0) - (view.geometry?.fullscreenCrop?.x ?? 0),
     y: deviceMulDiv(view.layerTop, zoom.numer, zoom.denom) - (scroll?.y ?? 0) - (view.geometry?.fullscreenCrop?.y ?? 0),
+  }
+}
+
+export function drawDeviceGeometry(view: DrawingView, primaryWidth: number, primaryHeight: number): Rect {
+  const zoom = view.geometry?.actualZoom ?? { numer: view.zoomNumer, denom: view.zoomDenom }
+  return {
+    ...paintBoxOrigin(view),
     width: deviceMulDiv(primaryWidth, zoom.numer, zoom.denom),
     height: deviceMulDiv(primaryHeight, zoom.numer, zoom.denom),
   }
 }
 
-/** Capture this before queueing/delivering the Window callback. In native VCL
- * its arguments already refer to the PaintBox that received the event. */
-export function paintBoxPoint(view: DrawingView, x: number, y: number): DevicePoint {
-  const geometry = drawDeviceGeometry(view, 0, 0)
+export function mousePointAtOrigin(origin: DevicePoint, x: number, y: number): DevicePoint {
   return {
-    x: deviceInt(deviceInt(x) - geometry.x),
-    y: deviceInt(deviceInt(y) - geometry.y),
+    x: deviceInt(deviceInt(x) - origin.x),
+    y: deviceInt(deviceInt(y) - origin.y),
   }
+}
+
+export function paintBoxPoint(view: DrawingView, x: number, y: number): DevicePoint {
+  return mousePointAtOrigin(paintBoxOrigin(view), x, y)
 }
 
 function project(value: number, numer: number, denom: number): number {

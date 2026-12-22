@@ -67,7 +67,7 @@ import { ImageWriter, layerImageMetadata } from './storage/image-writer.ts'
 import { LayerTree, localLayerSettings, type LayerState } from './scene/layers.ts'
 import { WindowUpdates } from './scene/window-updates.ts'
 import { createWindowRegion, copyWindowRegion, WindowRegions, type WindowRegion } from './scene/window-region.ts'
-import { deviceInt, deviceMulDiv, drawDeviceGeometry, fromPrimary, paintBoxPoint, toPrimary } from './scene/draw-device.ts'
+import { deviceInt, deviceMulDiv, drawDeviceGeometry, fromPrimary, paintBoxOrigin, paintBoxPoint, toPrimary } from './scene/draw-device.ts'
 import { LayerService } from './scene/layer-objects.ts'
 import { captureVideoMixingBitmap } from './media/video-mixing.ts'
 import type { DecodedImage, GraphicsDecoder, Renderer, RendererStatus } from './ports/graphics.ts'
@@ -3204,6 +3204,12 @@ export class EngineSession {
         throw new Error('Invalid input coordinates or key')
     if (packet.type === 'text' && packet.text.length > 65536)
       throw new Error('Input text budget exceeded')
+    if ('touchOrigin' in packet && packet.touchOrigin !== undefined) {
+      const origin = packet.touchOrigin
+      if (!['touchDown', 'touchMove', 'touchUp'].includes(packet.type) ||
+          !origin || !Number.isSafeInteger(origin.x) || !Number.isSafeInteger(origin.y))
+        throw new Error('Invalid touch PaintBox origin')
+    }
     if (packet.paintBoxPoint !== undefined) {
       const point = packet.paintBoxPoint
       if (
@@ -3276,7 +3282,7 @@ export class EngineSession {
       packet.type !== 'deactivate'
     )
       return ignoredAdmission()
-    packet = { ...this.captureMousePoint(packet, window), windowId }
+    packet = { ...this.captureInputPoint(packet, window), windowId }
     if (
       packet.type === 'activate' &&
       (!window.state.visible || !window.state.focusable || this.state !== 'running')
@@ -3475,7 +3481,9 @@ export class EngineSession {
       },
     )
   }
-  private captureMousePoint(packet: InputPacket, window: WindowRecord): InputPacket {
+  private captureInputPoint(packet: InputPacket, window: WindowRecord): InputPacket {
+    if (packet.type === 'touchDown' || packet.type === 'touchMove' || packet.type === 'touchUp')
+      return { ...packet, touchOrigin: packet.touchOrigin ? { ...packet.touchOrigin } : paintBoxOrigin(window.state) }
     if (packet.type !== 'move' && packet.type !== 'down' && packet.type !== 'up' && packet.type !== 'wheel' && packet.type !== 'click')
       return packet
     // FormMouseWheel forwards the signed WM_MOUSEWHEEL point unchanged.
@@ -3504,7 +3512,7 @@ export class EngineSession {
         epoch === controller.epoch &&
         this.activity.state === 'visible' &&
         (!additionalValid || additionalValid())
-    packet = { ...this.captureMousePoint(packet, window), windowId: window.id }
+    packet = { ...this.captureInputPoint(packet, window), windowId: window.id }
     this.postedInputPending++
     // Queue a VM call, never reenter the active TJS host import. A destroyed
     // window cannot deliver its pending input to a newly created window.

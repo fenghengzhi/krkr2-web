@@ -6,6 +6,8 @@
 
 当前已跑通真实 TJS 脚本、异步资源读取、XP3/ZIP、图层/像素、浏览器文字、KAGParser、输入/焦点/模态、计时调度、菜单、Wave/MIDI 声音和 MP4 视频。图形部分包含 26 种像素运算、子树透明度、三种内置转场、截图/缩放/仿射、BMP/PNG/TLG 存档与图像缓存；原有 KAG 已跑通对话/选择、历史记录、转场、缩略图保存和刷新读档。**完整图形与系统 API、流式媒体、旧视频编码及商业游戏兼容仍未完成。** 详细行为与限制见 [当前兼容范围](docs/compatibility/current.md)。
 
+第 421 批合并等待发送的连续拖动，画面在按下时移动也能让触摸和点击选中同一章节。待托管验证。[421 拖动与触摸选章](docs/decisions/421-continuous-touch-and-moving-chapters.md)
+
 第 420 批让游戏在声音尚未开始时可从一次混音器故障中恢复，避免重放已经提交的声音。待托管验证。[420 音频启动](docs/decisions/420-audio-mixer-startup-and-ensemble-saves.md)
 
 第 419 批让长章节菜单在缩放窗口中按可用空间展开，可用 Page Up 和 Page Down 翻页。待托管验证。[419 窗口菜单与选章](docs/decisions/419-window-menu-layout-and-chapter-paging.md)

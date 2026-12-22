@@ -196,6 +196,92 @@ test('Window and Layer touch coordinates and contact sizes remain real-valued', 
   }
 })
 
+test('touch keeps its fractional sample and original PaintBox through a Window move and zoom', () => {
+  const { controller, layers, window, root, child } = fixture(true)
+  layers.resize(root, 100, 100)
+  const sample = { x: 12.875, y: 6.875, width: 1.25, height: 2.75, id: 11 }
+  for (const type of ['touchDown', 'touchMove', 'touchUp'] as const) {
+    window.layerLeft = 160
+    window.layerTop = 80
+    const calls = drain(controller.packet({ type, ...sample, touchOrigin: { x: 2, y: -2 } }), call => {
+      if (call.target !== 0) return
+      window.zoomNumer = 2
+      window.zoomDenom = 3
+      window.layerLeft = 90
+      window.layerTop = -8
+    })
+    const scale = 100 / 67
+    assert.deepEqual(calls.find(call => call.target === 0)?.args, [12.875, 6.875, 1.25, 2.75, 11])
+    assert.deepEqual(calls.find(call => call.target === child && call.method.startsWith('onTouch'))?.args,
+      [10.875 * scale - 10, 8.875 * scale - 6, 1.25 * scale, 2.75 * scale, 11])
+  }
+})
+
+test('contact ownership unwinds on interrupted acquisition, terminal callbacks and hidden releases', () => {
+  for (const stop of ['acquire', 'window', 'layer', 'hidden'] as const) {
+    const { controller, child, window } = fixture(true)
+    const sample = { x: 10.875, y: 8.875, width: 1.25, height: 2.75, id: 7 }
+    if (stop !== 'acquire') drain(controller.packet({ type: 'touchDown', ...sample }))
+    if (stop === 'hidden') window.visible = false
+    const operation = controller.packet({ type: stop === 'acquire' ? 'touchDown' : 'touchUp', ...sample })
+    const releases: string[] = []
+    let stopped = false
+    for (let step = operation.next(); !step.done;) {
+      const event = step.value
+      if (event.kind === 'ownership' && event.layer === 0) releases.push(event.key)
+      const interrupt = event.kind === 'ownership' ? stop === 'acquire' && event.layer === child :
+        event.kind !== 'invoke' && event.method === 'onTouchUp' &&
+          ((stop === 'window' && !event.target) || (stop === 'layer' && event.target === child))
+      if (interrupt && !stopped) {
+        stopped = true
+        step = operation.return(undefined)
+      } else step = operation.next()
+    }
+    assert.equal(stopped, stop !== 'hidden')
+    assert.deepEqual(releases, [controller.layers.get(child).managerId + ':touch:7'], stop)
+    window.visible = true
+    const outside = drain(controller.packet({ ...sample, type: 'touchMove', x: -50 }))
+    assert.equal(outside.some(call => call.target === child), false, stop)
+  }
+})
+
+test('a Layer that hides, disables or releases itself during touch-down cannot recapture the contact', () => {
+  for (const action of ['hide', 'disable', 'release'] as const) {
+    const { controller, layers, child } = fixture(true)
+    const sample = { x: 10, y: 8, width: 2, height: 2, id: 0 }
+    let pressed = false
+    drain(controller.packet({ type: 'touchDown', ...sample }), call => {
+      if (call.target !== child || call.method !== 'onTouchDown') return
+      pressed = true
+      if (action === 'hide') layers.get(child).visible = false
+      if (action === 'disable') layers.get(child).enabled = false
+      if (action === 'release') controller.release(sample.id)
+    })
+    assert(pressed)
+    Object.assign(layers.get(child), { visible: true, enabled: true })
+    const outside = drain(controller.packet({ type: 'touchUp', ...sample, x: -1 }))
+    assert.equal(outside.some(call => call.target === child), false, action)
+  }
+})
+
+test('a nested press reusing a pointer ID survives the older release callback', () => {
+  const { controller, layers, root, child } = fixture(true)
+  layers.resize(root, 100, 100)
+  const other = layers.create(root)
+  Object.assign(layers.get(other), { left: 50, top: 6, visible: true, hitThreshold: 0 })
+  const sample = { x: 10, y: 8, width: 2, height: 2, id: 9 }
+  drain(controller.packet({ type: 'touchDown', ...sample }))
+  let pressed = false
+  drain(controller.packet({ type: 'touchUp', ...sample }), call => {
+    if (call.method !== 'onTouchUp' || call.target !== child) return
+    const next = drain(controller.packet({ type: 'touchDown', ...sample, x: 30 }))
+    pressed = next.some(event => event.method === 'onTouchDown' && event.target === other)
+  })
+  assert(pressed)
+  const end = drain(controller.packet({ type: 'touchUp', ...sample }))
+  assert.deepEqual(end.find(call => call.target === other)?.args, [-30, 10, 4, 4, 9])
+})
+
 test('queued InputService packets expose integer Window mouse variants while retaining touch real variants', () => {
   const { controller } = fixture(),
     object = (id: number): ScriptObject => ({ type: 'object', id, runtime: 1 }),

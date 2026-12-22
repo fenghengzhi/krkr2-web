@@ -4,6 +4,8 @@ import { kagGameControls, kagGameLinkPoint } from '../helpers/kag-game-controls.
 import { originalIntroduction } from '../helpers/kag-intro-package.ts'
 import { kagIntroStateExpression } from '../helpers/kag-intro-observation.ts'
 import { pointerPixel } from '../helpers/pointer-pixel.ts'
+import { launchWindowAttention } from '../helpers/web-window-attention.ts'
+import { geometryPixel } from '../helpers/window-geometry-browser.ts'
 const source = String.raw`
 var window=new Window();window.setInnerSize(160,80);window.visible=true;
 var root=new Layer(window,null);root.setSize(160,80);root.fillRect(0,0,160,80,0xff101010);
@@ -130,8 +132,65 @@ for (const backend of ['asyncify', 'jspi'])
     await expect(page.locator('.game-text-input')).toHaveCount(0)
     expect(errors).toEqual([])
   })
+const slidingChapters = String.raw`
+System.exitOnWindowClose=false;
+var touchWindow=new Window(),routeTrace="",presses=0;
+touchWindow.caption="Touch chapters";
+touchWindow.setInnerSize(240,112);
+var board=new Layer(touchWindow,null);
+board.type=ltOpaque;board.setSize(160,80);board.fillRect(0,0,160,80,0xff101010);
+class Chapter extends Layer {
+  function Chapter(label,x,color){
+    super.Layer(global.touchWindow,global.board);
+    name=label;left=x;type=ltOpaque;hitThreshold=0;setSize(32,32);fillRect(0,0,32,32,color);visible=true;
+  }
+  function onTouchDown(){global.routeTrace+="T"+name;}
+  function onMouseDown(){global.routeTrace+="D"+name;}
+  function onTouchUp(){global.routeTrace+="U"+name;}
+  function onClick(){global.routeTrace+="C"+name;}
+  function onMouseUp(){
+    global.routeTrace+="M"+name;
+    Debug.message("chapter-touch:"+global.routeTrace);
+  }
+}
+var west=new Chapter("a",0,0xff20b050),east=new Chapter("b",60,0xffc02030);
+touchWindow.onTouchDown=function(){
+  global.presses++;
+  global.touchWindow.setLayerPos(global.presses==1?60:0,0);
+};
+touchWindow.visible=true;
+`
 test.describe('touch input', () => {
   test.use({ hasTouch: true })
+  for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
+    test(`${backend} ${binary ? 'bytecode' : 'source'}: touch and click select the chapter visible before the board slides`, async ({ page }, info) => {
+      const game = await launchWindowAttention(page, backend, binary, slidingChapters)
+      const surface = game.surface('Touch chapters'), canvas = surface.locator('canvas[data-window-id]')
+      const failures: unknown[] = [], observations: unknown[] = []
+      const red = [192, 32, 48, 255], green = [32, 176, 80, 255]
+      const pixel = () => geometryPixel(page, surface, 70, 10)
+      try {
+        // The Window moves the entire PaintBox inside its touch-down
+        // callback, before the Layer hit test and compatibility mouse-down.
+        for (const [color, trace] of [[red, 'TbDbUbCbMb'], [green, 'TbDbUbCbMbTaDaUaCaMa']] as const) {
+          await expect.poll(pixel).toEqual(color)
+          const point = await pointerPixel(canvas, 70, 10)
+          observations.push({ color, point })
+          await page.touchscreen.tap(point.x, point.y)
+          await expect(page.getByText(`chapter-touch:${trace}`, { exact: true })).toBeVisible()
+        }
+        await expect.poll(pixel).toEqual(red)
+        await expect(page.locator('#logs p span').filter({ hasText: /^chapter-touch:/ })).toHaveCount(2)
+      } catch (error) { failures.push(error) }
+      try {
+        await info.attach('chapter-touch', { contentType: 'application/json', body: JSON.stringify({
+          observations, logs: await page.locator('#logs').innerText(),
+        }) })
+      } catch (error) { failures.push(error) }
+      try { await game.stop() } catch (error) { failures.push(error) }
+      if (failures.length === 1) throw failures[0]
+      if (failures.length) throw new AggregateError(failures, 'Chapter touch or cleanup failed', { cause: failures[0] })
+    })
   for (const backend of ['asyncify', 'jspi'])
     test(`${backend}: tapping two controls updates hover before each press and clicks each once`, async ({
       page, browserName,

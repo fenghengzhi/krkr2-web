@@ -78,8 +78,12 @@ export type InputPacket = {
       width: number
       height: number
       id: number
+      /** Origin when this contact was sampled, including scroll and crop.
+       * Window touch callbacks still receive real client coordinates. */
+      touchOrigin?: { x: number; y: number }
     }
 )
+export type TouchPacket = Extract<InputPacket, { type: 'touchDown' | 'touchMove' | 'touchUp' }>
 /** A copied CSS font description, never a Layer/Font script ownership edge. */
 export interface InputAttentionFont {
   face: string

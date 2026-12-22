@@ -1,8 +1,9 @@
-import type { InputPacket, InputView, MouseKeyObservation, PhysicalPointerScreen } from '../../engine/ports/input.ts'
+import type { InputPacket, InputView, MouseKeyObservation, PhysicalPointerScreen, TouchPacket } from '../../engine/ports/input.ts'
 import type { WindowView } from '../../engine/scene/window.ts'
-import { paintBoxPoint } from '../../engine/scene/draw-device.ts'
+import { mousePointAtOrigin, paintBoxOrigin, paintBoxPoint } from '../../engine/scene/draw-device.ts'
 import { BrowserCursorPresenter, type BrowserCursorOptions, type CursorPosition } from './cursor.ts'
 import { VerticalWheel } from './wheel.ts'
+import { supersedeMotion } from './pending-motion.ts'
 import { composingEditors, isCompositionKey } from './composition.ts'
 import { hasModifierSide, keyboardState, physicalKey } from './modifier-keys.ts'
 const cursors: Record<number, string> = {
@@ -123,7 +124,7 @@ export function shiftState(
 }
 /** Shared page input is scheduled at DOM observation time, before any VM await. */
 export interface BrowserInputHooks {
-  enqueue(packet: InputPacket): void
+  enqueue(packet: InputPacket, pairedTouch?: number): void
   pointer(x: number, y: number, sequence: number, screen?: PhysicalPointerScreen): void
   screen?(event: MouseEvent): PhysicalPointerScreen | undefined
   modifiers(shift: number, pointer: boolean): void
@@ -170,7 +171,7 @@ export class BrowserInput {
   private readonly abort = new AbortController()
   private readonly text: HTMLTextAreaElement
   private resizeObserver?: ResizeObserver
-  private queue: InputPacket[] = []
+  private queue: { packet: InputPacket; pairedTouch?: number }[] = []
   private sending = false
   private disposed = false
   private suspended = false
@@ -189,7 +190,7 @@ export class BrowserInput {
   private mouseInside = false
   private pressed = new Set<number>()
   private touches = new Map<number, {
-    sample: { id: number; x: number; y: number; width: number; height: number }
+    sample: Pick<TouchPacket, 'id' | 'x' | 'y' | 'width' | 'height' | 'touchOrigin'>
     pressedInside: boolean
     menuDrag?: boolean
   }>()
@@ -333,7 +334,7 @@ export class BrowserInput {
         this.composed = event.data
         if (!commit) this.retiredComposition = event.data
         this.text.value = ''
-        if (commit && event.data) this.push({ type: 'text', text: event.data }, true)
+        if (commit && event.data) this.push({ type: 'text', text: event.data }, { composition: true })
         clearTimeout(this.composeTimer)
         this.composeTimer = setTimeout(() => {
           this.composed = ''
@@ -394,7 +395,7 @@ export class BrowserInput {
         if (inputEvent.inputType === 'insertFromPaste' || inputEvent.inputType === 'insertFromDrop')
           this.composed = ''
         if (value && value !== this.composed && value !== this.retiredComposition)
-          this.push({ type: 'text', text: value }, compositionInput)
+          this.push({ type: 'text', text: value }, { composition: compositionInput })
         this.composed = ''
         this.retiredComposition = ''
       },
@@ -893,6 +894,7 @@ export class BrowserInput {
       width: bounds.width ? (event.width * (this.view?.geometry?.viewport.width ?? this.view?.width ?? 800)) / bounds.width : 0,
       height: bounds.height ? (event.height * (this.view?.geometry?.viewport.height ?? this.view?.height ?? 600)) / bounds.height : 0,
       id: event.pointerId,
+      touchOrigin: this.view && paintBoxOrigin(this.view),
     }
     if (event.type === 'pointerdown') {
       if (event.isPrimary) this.focus()
@@ -904,7 +906,8 @@ export class BrowserInput {
         // Physical observations can reach the Worker ahead of queued input.
         // Keep the contact's hover and press in one non-discardable operation;
         // the controller knows whether a real move already reached this point.
-        this.push({ type: 'down', ...p, button: 0, shift: modifiers | 8, clicks: 0, touchPrimary: true })
+        this.push({ type: 'down', ...p, button: 0, shift: modifiers | 8, clicks: 0, touchPrimary: true },
+          { origin: packet.touchOrigin })
       } else if (this.shared) this.shared.cancelTouchClick(modifiers)
       else this.cancelTouchClick(modifiers)
     } else if (previous) {
@@ -915,7 +918,8 @@ export class BrowserInput {
         if (previous.menuDrag) return
         this.push({ type: 'touchMove', ...packet })
         if (this.mouseTouch === event.pointerId)
-          this.push({ type: 'move', ...p, button: 0, shift: modifiers | 8, clicks: 0 })
+          this.push({ type: 'move', ...p, button: 0, shift: modifiers | 8, clicks: 0 },
+            { pairedTouch: event.pointerId, origin: packet.touchOrigin })
       } else this.finishTouch(event.pointerId, modifiers, event.type === 'pointerup' && inside)
     }
   }
@@ -929,14 +933,16 @@ export class BrowserInput {
     if (mouse) {
       const { x, y } = contact.sample
       this.push({ type: 'up', x, y, button: 0, shift: modifiers,
-        clicks: releasedInside && contact.pressedInside && !contact.menuDrag ? 1 : 0 })
+        clicks: releasedInside && contact.pressedInside && !contact.menuDrag ? 1 : 0 },
+        { origin: contact.sample.touchOrigin })
     }
   }
   cancelTouchClick(modifiers: number): void {
     if (this.mouseTouch === undefined) return
     const first = this.touches.get(this.mouseTouch)!.sample
     this.mouseTouch = undefined
-    this.push({ type: 'up', x: first.x, y: first.y, button: 0, shift: modifiers, clicks: 0 })
+    this.push({ type: 'up', x: first.x, y: first.y, button: 0, shift: modifiers, clicks: 0 },
+      { origin: first.touchOrigin })
   }
   private editKeyStroke(key: number): void {
     if (this.pressed.has(key)) return
@@ -1096,7 +1102,9 @@ export class BrowserInput {
     this.clearTransient()
     this.push({ type: 'deactivate' })
   }
-  private push(packet: InputPacket, composition = false): void {
+  private push(packet: InputPacket, options?: {
+    composition?: boolean; pairedTouch?: number; origin?: TouchPacket['touchOrigin']
+  }): void {
     if (this.disposed || this.suspended) return
     if (
       this.input?.keyboardRoute &&
@@ -1105,7 +1113,7 @@ export class BrowserInput {
       packet = {
         ...packet,
         keyboardRouteRevision: this.input.keyboardRoute.revision,
-        ...(!composition && this.input.keyboardRoute.inputRevision !== undefined
+        ...(!options?.composition && this.input.keyboardRoute.inputRevision !== undefined
           ? { keyboardInputRevision: this.input.keyboardRoute.inputRevision }
           : {}),
       }
@@ -1115,7 +1123,9 @@ export class BrowserInput {
       packet.type === 'up' ||
       packet.type === 'wheel'
     ) {
-      const capturedPoint = this.view && paintBoxPoint(this.view, packet.x, packet.y),
+      const capturedPoint = options?.origin
+          ? mousePointAtOrigin(options.origin, packet.x, packet.y)
+          : this.view && paintBoxPoint(this.view, packet.x, packet.y),
         sequence = this.observePointer(packet.x, packet.y, packet.physicalScreen)
       if (sequence === undefined) return
       // WindowForm's Click later uses exactly the point posted for MouseDown,
@@ -1147,33 +1157,24 @@ export class BrowserInput {
       this.retireVirtualCursor()
     }
     if (this.shared) {
-      this.shared.enqueue(packet)
+      this.shared.enqueue(packet, options?.pairedTouch)
       return
     }
-    const last = this.queue.at(-1)
-    if (
-      last &&
-      last.type === packet.type &&
-      (packet.type === 'move' ||
-        (packet.type === 'touchMove' && last.type === 'touchMove' && last.id === packet.id))
-    )
-      this.queue[this.queue.length - 1] = packet
-    else {
-      if (this.queue.length >= 256) {
-        this.queue = []
-        this.queue.push({ type: 'cancel' })
-        this.error(new Error('Input queue budget exceeded'))
-        return
-      }
-      this.queue.push(packet)
+    const entry = { packet, pairedTouch: options?.pairedTouch }
+    supersedeMotion(this.queue, entry)
+    if (this.queue.length >= 256) {
+      this.queue = [{ packet: { type: 'cancel' } }]
+      this.error(new Error('Input queue budget exceeded'))
+      return
     }
+    this.queue.push(entry)
     if (!this.sending) void this.flush()
   }
   private async flush(): Promise<void> {
     this.sending = true
     const epoch = this.epoch
     try {
-      while (!this.disposed && this.queue.length) await this.sendPacket(this.queue.shift()!)
+      while (!this.disposed && this.queue.length) await this.sendPacket(this.queue.shift()!.packet)
     } catch (error) {
       if (epoch === this.epoch) {
         this.queue = []

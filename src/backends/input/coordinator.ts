@@ -2,6 +2,7 @@ import type { InputPacket, InputView, PhysicalPointerScreen } from '../../engine
 import type { WindowPopupMessage } from '../../engine/ports/window-popup.ts'
 import type { WindowView } from '../../engine/scene/window.ts'
 import { BrowserInput, virtualKey, type BrowserCursorState, type BrowserInputHooks } from './browser.ts'
+import { supersedeMotion } from './pending-motion.ts'
 import { isCompositionKey } from './composition.ts'
 import { hasModifierSide, keyboardState, physicalKey } from './modifier-keys.ts'
 import type { CursorScene, SelectedCursorAsset } from './cursor.ts'
@@ -27,6 +28,7 @@ interface SurfaceInput {
 }
 type QueuedInput = {
   readonly surface: SurfaceInput
+  readonly pairedTouch?: number
   readonly settled?: (admitted: boolean) => void
 } & ({ readonly packet: InputPacket; readonly drop?: undefined } | {
   readonly packet?: undefined
@@ -316,8 +318,8 @@ export class BrowserInputCoordinator {
     const current = () =>
       !!surface && this.current(surface) && !this.suspended && surface.visible && !surface.blocked
     const hooks: BrowserInputHooks = {
-      enqueue: (packet) => {
-        if (current()) this.enqueue(surface, packet)
+      enqueue: (packet, pairedTouch) => {
+        if (current()) this.enqueue(surface, packet, undefined, pairedTouch)
       },
       screen: (event) => {
         const observation = this.eventScreens.get(event)
@@ -844,7 +846,8 @@ export class BrowserInputCoordinator {
     try { return await Promise.race([entry.drop.acquire(signal), cancelled]) }
     finally { signal.removeEventListener('abort', cancel) }
   }
-  private enqueue(surface: SurfaceInput, packet: InputPacket, settled?: (admitted: boolean) => void): boolean {
+  private enqueue(surface: SurfaceInput, packet: InputPacket, settled?: (admitted: boolean) => void,
+    pairedTouch?: number): boolean {
     if (!this.current(surface) || this.suspended || surface.blocked ||
         (this.hostMoving && packet.type !== 'activate' && packet.type !== 'deactivate')) {
       settled?.(false)
@@ -861,19 +864,9 @@ export class BrowserInputCoordinator {
         if (observation) packet = { ...packet, mouseKeyObservation: observation }
       }
     }
-    const entry: QueuedInput = { surface, packet: { ...packet, windowId: surface.id }, settled },
-      last = this.queue.at(-1)
-    if (
-      last?.surface === surface &&
-      last.packet?.type === packet.type &&
-      (packet.type === 'move' || packet.type === 'mouseKeyTick' ||
-        (packet.type === 'touchMove' &&
-          last.packet?.type === 'touchMove' &&
-          last.packet.id === packet.id))
-    ) {
-      last.settled?.(false)
-      this.queue[this.queue.length - 1] = entry
-    } else if (this.queue.length >= 256) {
+    const entry: QueuedInput = { surface, packet: { ...packet, windowId: surface.id }, settled, pairedTouch }
+    supersedeMotion(this.queue, entry)
+    if (this.queue.length >= 256) {
       this.discardQueued(() => true)
       settled?.(false)
       this.queue = [...this.surfaces.values()].map((surface) => ({
