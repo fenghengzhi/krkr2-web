@@ -69,7 +69,9 @@ export class WindowState implements WindowView {
   minHeight = 0
   maxWidth = 0
   maxHeight = 0
-  imeMode = 0
+  // WindowForm initializes DefaultImeMode to imDisable. In 2.32 the
+  // WindowImpl setter never forwards the converted value to the form.
+  readonly imeMode = 0
   trapKey = false
   /** Native trapped-message admission is a Window-wide latch, not a key set. */
   trappedKeysArmed = false
@@ -145,7 +147,7 @@ export class WindowState implements WindowView {
       } else if (property === 'mouseCursorState') {
         if (number < 0 || number > 2) throw new Error('Invalid cursor state')
         this.mouseCursorState = number
-      } else if (property === 'imeMode') this.imeMode = number
+      } else if (property === 'imeMode') return
       else if (property === 'zoomNumer' || property === 'zoomDenom') {
         this.setZoom(property === 'zoomNumer' ? number : this.zoomNumer,
           property === 'zoomDenom' ? number : this.zoomDenom)

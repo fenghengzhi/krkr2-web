@@ -3065,7 +3065,7 @@ export class EngineSession {
       controller = this.inputControllers.get(receiver.id),
       sourceController = this.inputControllers.get(source.id),
       focused = controller?.focused ?? 0,
-      imeMode = controller?.view().imeMode ?? 0,
+      imeMode = controller?.imeMode ?? 0,
       inputSignature = JSON.stringify([
         receiver.id,
         controller?.epoch ?? 0,
@@ -3083,10 +3083,15 @@ export class EngineSession {
         focused,
         controller?.focusRevision ?? 0,
         sourceController?.focusRevision ?? 0,
-        imeMode,
+        // A game which opted out of IME control can still change the
+        // Layer property without invalidating the player's composition.
+        this.windowInputOptions?.controlIme === false ? null : imeMode,
       ]),
       previous = this.keyboardRoutes.get(source.id)
-    if (previous?.signature === signature) return previous.route
+    if (previous?.signature === signature) {
+      if (previous.route.imeMode !== imeMode) previous.route = { ...previous.route, imeMode }
+      return previous.route
+    }
     const route = {
       windowId: receiver.id,
       focused,

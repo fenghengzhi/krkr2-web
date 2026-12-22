@@ -110,7 +110,9 @@ for (const binary of [false, true]) {
     const f = await fixture(binary)
     try {
       await f.session.evaluate('win.fullScreen=true')
-      assert.equal(await f.session.evaluate('allowed()'), 'fullscreen title,1,0,1,1,1,5,6,5,4,2,1,0,0,1')
+      // WindowImpl::SetDefaultImeMode accepts the write, but the form's
+      // default remains imDisable even when fullscreen.
+      assert.equal(await f.session.evaluate('allowed()'), 'fullscreen title,1,0,1,1,1,5,6,5,4,2,0,0,0,1')
       assert.equal(await f.session.evaluate('rootMenu.visible'), '1')
       assert.deepEqual([f.view().width, f.view().height, f.view().left, f.view().top], [120, 80, 0, 0])
     } finally { await f.session.stop() }

@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { postedInputErrors, postedInputSource } from '../helpers/window-post-input.ts'
+import { imeExpected, imeSource } from '../helpers/ime-mode.ts'
 
 assert.equal(process.env.GITHUB_ACTIONS, 'true')
 assert.equal(process.env.RUNNER_ENVIRONMENT, 'github-hosted')
@@ -12,7 +13,7 @@ const root = resolve('out/verification/native-eri/window-input'), game = resolve
   bytes = (text: string) => Buffer.from('\ufeff' + text, 'utf16le'),
   save = (name: string, value: unknown) => writeFileSync(resolve(root, name), JSON.stringify(value, null, 2) + '\n'),
   decode = (data: Uint8Array) => new TextDecoder(data[0] === 255 && data[1] === 254 ? 'utf-16le' : 'utf-8').decode(data),
-  program = bytes(postedInputSource), startup = bytes(`
+  program = bytes(postedInputSource + imeSource), startup = bytes(`
 var rows=[];function record(value){rows.add(value);rows.save("native-events.txt");}
 var pointerRows=[];
 function recordPointer(stage){
@@ -51,6 +52,8 @@ function postedObserve(){
   postedA.postInputEvent("onKeyPress",%[key:0x82]);postedA.postInputEvent("onKeyPress",%[key:0xa0]);postedPhase=3;
  }else{
   record("native-acp|"+postedTrace.join("|"));postedTimer.enabled=false;
+  ${Object.keys(imeExpected).map(id => `try{record("${id}|"+imeReadback("${id}",postedA,postedRoot,postedButton));}
+  catch(e){record("${id}|exception:"+e.message);}`).join('\n')}
   invalidate postedB;invalidate postedA;record("done");System.exit();return;
  }
  postedTimer.enabled=true;
@@ -63,13 +66,14 @@ postedTimer.enabled=false;postedTimer.interval=100;postedTimer.capacity=1;posted
     'mouse-sync': 'returned',
     mouse: 'returned|A:down:20,10:0:0|A:click:20,10|button:10,5|A:up:20,10:0:0',
     'timer-ordinary': 'returned|A:D:67:0',
+    ...imeExpected,
   }
 if (process.argv[2] === 'prepare') {
   mkdirSync(game, { recursive: true })
   writeFileSync(resolve(game, 'posted-input.tjs'), program)
   writeFileSync(resolve(game, 'startup.tjs'), startup)
   save('inputs.json', { commit: process.env.GITHUB_SHA, programSha256: hash(program), startupSha256: hash(startup), expected,
-    scope: 'Original Window.postInputEvent. Only owned Window cursor positioning; no injected OS keyboard. High bytes remain native ACP observations. A separate four-row pointer journal and one subsequent Timer ordinary-key control localize the unchanged strict mouse expectation; no mouse retry or deadline increase.' })
+    scope: 'Original Window.postInputEvent, cursor, timer and IME property readbacks. Only owned Window cursor positioning. No injected OS keyboard or OS candidate window checks. High bytes remain native ACP observations. The IME cases run after the pointer and timer observations.' })
 } else {
   assert.equal(process.argv[2], 'compare')
   const inputs = JSON.parse(readFileSync(resolve(root, 'inputs.json'), 'utf8'))

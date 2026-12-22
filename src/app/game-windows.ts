@@ -1,6 +1,7 @@
 import type { WindowView } from '../engine/scene/window.ts'
 import type { WindowRegion } from '../engine/scene/window-region.ts'
 import { WindowRegionClip } from './window-region.ts'
+import { isCompositionKey } from '../backends/input/composition.ts'
 import type { WindowMoveRequest, WindowMoveMessage } from '../engine/ports/window-move.ts'
 import type { WindowGeometry, WindowGeometryRequest, WindowGeometryScroll } from '../engine/ports/window-geometry.ts'
 import { copyWindowGeometry } from '../engine/scene/window-geometry.ts'
@@ -582,7 +583,7 @@ export function createGameWindows(
           surface.element.classList.add('game-window-dragging')
           signal.addEventListener('abort', cancelled, { once: true })
           browser.addEventListener('keydown', (event) => {
-            if (event.isComposing) return
+            if (isCompositionKey(event)) return
             consume(event)
             if (event.key === 'Escape') finish(false)
             else if (event.key === 'Enter') finish(true)

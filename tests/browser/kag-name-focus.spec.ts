@@ -133,3 +133,122 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
     if (failures.length === 1) throw failures[0]
     if (failures.length) throw new AggregateError(failures, 'Original name entry, bookmark or cleanup failed', { cause: failures[0] })
   })
+
+// The game controls the keyboard hint on the two links. Keep stock
+// EditLayer, Tab traversal, MessageLayer confirmation and the save handlers.
+const composedStory = nameFocusStory
+  .replace("f.hero==='ALICE'", "f.hero==='小雪'")
+  .replace('global.nameFocusAccepted=', 'kag.current.imeMode=imOpen;kag.current.links[0].object.imeMode=imHira;\nglobal.nameFocusAccepted=')
+const composedSource = nameFocusSource + String.raw`
+var imeReturns=[],imeDown=kag.onKeyDown,imeUp=kag.onKeyUp,imeChar=kag.onKeyPress;
+kag.onKeyDown=function(key,shift){
+ if(key==VK_RETURN)global.imeReturns.add("down");
+ global.imeDown(key,shift);
+};
+kag.onKeyUp=function(key,shift){
+ if(key==VK_RETURN)global.imeReturns.add("up");
+ global.imeUp(key,shift);
+};
+kag.onKeyPress=function(key){
+ if(key=="\r")global.imeReturns.add("cr");
+ if(key=="\n")global.imeReturns.add("lf");
+ global.imeChar(key);
+};
+`
+
+for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
+  test(`${backend}/${binary ? 'bytecode' : 'source'}: a composed KAG name survives soft Return, saving and reloading the chapter`, async ({ page }, info) => {
+    test.setTimeout(150000)
+    const failures: unknown[] = [], errors: string[] = [], observations: unknown[] = []
+    page.on('pageerror', error => errors.push(error.message))
+    const game = kagGameControls(page, observations, { firstReadTimeout: 30000 })
+    const read = (expression: string) => game.read(expression, true, false)
+    await page.goto(`/?backend=${backend}`)
+    test.skip(backend === 'jspi' && !await page.evaluate(() => 'Suspending' in WebAssembly), 'JSPI unavailable')
+    const template = await readFile(new URL('../fixtures/compatibility/kag3_template.xp3', import.meta.url))
+    expect(createHash('sha256').update(template).digest('hex')).toBe('5a1bdb7d33b7077a47ebfb889524c381216c44b65e8dc69d6c9cbb3453458644')
+    const files = [
+      { name: 'kag3_template.xp3', mimeType: 'application/octet-stream', buffer: template },
+      ...Object.entries({ 'first.ks': composedStory, 'ime.tjs': composedSource, 'AfterInit2.tjs': binary
+        ? 'Scripts.compileStorage("ime.tjs","savedata/ime.cjs",false,true,false);Scripts.execStorage("savedata/ime.cjs");'
+        : 'Scripts.execStorage("ime.tjs");' }).map(([name, value]) =>
+          ({ name, mimeType: 'text/plain', buffer: Buffer.from('\ufeff' + value, 'utf16le') })),
+    ]
+    const text = page.locator('#stage textarea.game-text-input')
+    const stop = async () => {
+      if (await page.locator('#stop').isEnabled()) await page.locator('#stop').press('Enter')
+      await expect(page.locator('#status')).toHaveText('待机')
+      await expect(text).toHaveCount(0)
+      await expect.poll(() => page.workers().filter(w => w.url().includes('session.worker')).length).toBe(0)
+    }
+    try {
+      for (const reopen of [false, true]) {
+        if (reopen) await page.reload()
+        await page.locator('#files').setInputFiles(files)
+        await expect(page.getByText('name-focus-ready', { exact: true })).toBeVisible({ timeout: 45000 })
+        const exit = page.locator('.leave-fullscreen')
+        if (await exit.isVisible()) await exit.click()
+        await expect.poll(() => read('nameFocusState()'), { timeout: 15000 })
+          .toBe(`input|1|||0|*name|${reopen ? 3 : 2}|0`)
+        await page.locator('#stage canvas[data-window-id]').focus()
+        await expect(text).toBeFocused()
+        await expect(text).toHaveAttribute('inputmode', 'text')
+        await expect(text).toHaveAttribute('lang', 'ja')
+        if (reopen) {
+          await game.clickLink(2, '*load')
+        } else {
+          await page.keyboard.insertText('小')
+          await expect.poll(() => read('nameFieldState()')).toBe('小||1|0|0')
+          await text.evaluate(node => {
+            const editor = node as HTMLTextAreaElement
+            editor.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true }))
+            editor.value = 'ゆき'
+            editor.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertCompositionText', isComposing: true }))
+            editor.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', bubbles: true, isComposing: true }))
+            editor.dispatchEvent(new CompositionEvent('compositionend', { data: '雪', bubbles: true }))
+            editor.value = '雪'
+            editor.dispatchEvent(new InputEvent('input', { inputType: 'insertFromComposition', data: '雪', bubbles: true }))
+            editor.dispatchEvent(new KeyboardEvent('keyup', { key: 'Enter', code: 'Enter', bubbles: true }))
+          })
+          await expect.poll(() => read('nameFieldState()')).toBe('小雪||1|0|0')
+          await expect(text).toHaveValue('')
+          await page.keyboard.press('Tab', { delay: 150 })
+          await expect.poll(() => read('nameFieldState()')).toBe('小雪||0|1|1')
+          expect(await read('imeReturns.join(",")')).toBe('')
+          await expect(text).toBeFocused()
+          await expect(text).not.toHaveAttribute('lang', /.+/)
+          await expect(text).toHaveAttribute('inputmode', 'text')
+          const inputType = binary ? 'insertParagraph' : 'insertLineBreak'
+          const prevented = await text.evaluate((node, { inputType, cancelable }) => {
+            const editor = node as HTMLTextAreaElement
+            const allowed = editor.dispatchEvent(new InputEvent('beforeinput', { inputType, bubbles: true, cancelable }))
+            if (allowed) {
+              editor.value = '\n'
+              editor.dispatchEvent(new InputEvent('input', { inputType, bubbles: true }))
+            }
+            return !allowed
+          }, { inputType, cancelable: !binary })
+          expect(prevented).toBe(!binary)
+        }
+        await expect.poll(() => read('nameFocusState()'), { timeout: 15000 }).toBe('chapter|1|小雪|HELLO 小雪|1|*chapter|4|0')
+        await expect.poll(() => read('imeReturns.join(",")')).toBe(reopen ? '' : 'down,cr,up')
+        if (!reopen) {
+          await game.clickLink(0, '*save')
+          await expect.poll(() => read('nameFocusState()')).toBe('chapter|1|小雪|HELLO 小雪|2|*chapter|4|0')
+          await expect(page.locator('#save-status')).toContainText('已保存')
+        }
+        expect(await read('nameStored()')).toBe('小雪|*chapter')
+        await expect(page.locator('#logs .error')).toHaveCount(0)
+        expect(errors).toEqual([])
+        await stop()
+      }
+    } catch (error) { failures.push(error) }
+    try {
+      await info.attach('composed-name', { body: JSON.stringify({ observations, errors, logs: await page.locator('#logs').innerText(),
+        scope: 'DOM composition and editing events with a real Tab key and rendered KAG links. No OS candidate window automation.' }),
+        contentType: 'application/json' })
+    } catch (error) { failures.push(error) }
+    try { await stop() } catch (error) { failures.push(error) }
+    if (failures.length === 1) throw failures[0]
+    if (failures.length) throw new AggregateError(failures, 'Composed hero and chapter reload failed', { cause: failures[0] })
+  })

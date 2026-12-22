@@ -1,3 +1,5 @@
+import { isCompositionKey } from '../backends/input/composition.ts'
+
 /** A desktop can change its fullscreen Window without leaving fullscreen.
  * The document owns scrolling and the unconsumed Escape key across all
  * desktops embedded on that page. */
@@ -13,7 +15,7 @@ function occupyViewport(document: Document) {
   for (const { property, priority } of axes) style.setProperty(property, 'hidden', priority)
 
   const keydown = (event: KeyboardEvent) => {
-    if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing || event.keyCode === 229 ||
+    if (event.key !== 'Escape' || event.defaultPrevented || isCompositionKey(event) ||
         event.repeat) return
     const active = [...desktops].reverse().filter(({ stage }) => stage.isConnected)
     if (!active.length) return

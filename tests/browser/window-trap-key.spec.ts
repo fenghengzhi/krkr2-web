@@ -262,17 +262,22 @@ for (const backend of ['asyncify', 'jspi']) {
         a = game.surface('Trap A'),
         text = a.locator('.game-text-input')
       try {
-        await evaluate(page, '(trapFlow="switch",0)', '0')
+        await evaluate(page, '(rootA.imeMode=imHira,rootB.imeMode=imChinese,a.imeMode=imHanguel,trapFlow="switch",a.imeMode)', '0')
         // Focus without clicking: the following actual click is reserved for
         // switching the route while the same textarea owns composition.
         await a.locator('canvas[data-window-id]').focus()
         await expect(text).toBeFocused()
+        // B owns the input mode while A hosts the DOM editor. The Window
+        // assignment above neither changes the active language nor focus.
+        await expect(text).toHaveAttribute('lang', 'zh')
         await page.keyboard.press('z')
         await expect(page.getByText('trap-text:B:z', { exact: true })).toBeVisible()
         await startComposition(text, '旧😀')
         await clickGame(a)
         await expect(page.getByText('trap-route-switched', { exact: true })).toBeVisible()
         await expectAttentionAnchor(a, 40 / 160, 25 / 90)
+        await expect(text).toBeFocused()
+        await expect(text).toHaveAttribute('lang', 'ja')
         await finishComposition(text, '旧😀')
         // A fresh ordinary key arms the new trapper, and real insertText tests
         // the actual browser editing path independently of constructed IME.

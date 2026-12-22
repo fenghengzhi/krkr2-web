@@ -66,6 +66,28 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
       expect(await read('(wheelRoot.imeMode=imOpen,wheelRoot.imeMode)')).toBe('2')
       await expectAttentionAnchor(surface, .25, .3)
       expect(await text.getAttribute('inputmode')).toBeNull()
+      // The player disabled programmatic IME control before creating its
+      // first Window. A new Layer mode can move the caret without retiring
+      // the unfinished edit. Observe the new anchor before committing.
+      await expect(text).toBeFocused()
+      await text.evaluate(node => {
+        node.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true }))
+        ;(node as HTMLTextAreaElement).value = 'はな'
+        node.dispatchEvent(new InputEvent('input', { inputType: 'insertCompositionText', isComposing: true, bubbles: true }))
+      })
+      expect(await read('(wheelRoot.imeMode=imHira,wheelRoot.setAttentionPos(40,45),wheelRoot.imeMode)')).toBe('6')
+      await expectAttentionAnchor(surface, .125, .25)
+      await expect(text).toBeFocused()
+      await expect(text).toHaveValue('はな')
+      expect(await text.getAttribute('inputmode')).toBeNull()
+      expect(await text.getAttribute('lang')).toBeNull()
+      await text.evaluate(node => {
+        node.dispatchEvent(new CompositionEvent('compositionend', { data: '花', bubbles: true }))
+        ;(node as HTMLTextAreaElement).value = '花'
+        node.dispatchEvent(new InputEvent('input', { inputType: 'insertFromComposition', bubbles: true }))
+      })
+      await expect.poll(() => read('wheelText')).toBe('雪の庭花')
+      await expect(text).toHaveValue('')
       await expect(page.locator('#logs .error')).toHaveCount(0)
     } catch (error) { failures.push(error) }
     try {

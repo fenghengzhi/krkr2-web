@@ -33,6 +33,7 @@ function dom() {
     innerHTML = ''
     value = ''
     inputMode = ''
+    lang = ''
     offsetLeft = 0
     offsetTop = 0
     clientWidth = 800
@@ -53,6 +54,7 @@ function dom() {
     setAttribute(_name: string, _value: string): void {}
     removeAttribute(name: string): void {
       if (name === 'inputmode') this.inputMode = ''
+      if (name === 'lang') this.lang = ''
     }
     focus(): void {
       if (document.activeElement === this) return
@@ -3056,4 +3058,123 @@ test('a real leave observes position before a blocked popup input completes and 
     assert.equal(packets.at(-1)?.pointerSequence, 2)
     assert.deepEqual(errors, [])
   } finally { gate.resolve(); coordinator.close(); env.restore() }
+})
+
+test('the key trapping Layer owns language hints without rewriting composed or pasted text', async () => {
+  const f = fixture(), editor = f.textareas[0]!
+  try {
+    f.coordinator.focus(101)
+    const update = (imeMode: number, revision: number, controlIme = true) =>
+      f.coordinator.setInput(101, inputView({ controlIme, imeMode: 0, keyboardRoute: {
+        windowId: 202, revision, inputRevision: 90, focused: 22, imeMode,
+      } }))
+    for (const [mode, input, language] of [
+      [6, 'text', 'ja'], [7, 'text', 'ja'], [8, 'text', 'ja'], [9, 'text', 'zh'],
+      [10, 'text', 'ko'], [11, 'text', 'ko'], [4, 'text', ''], [5, 'text', ''],
+      [3, '', ''], [2, 'text', ''], [1, 'text', ''], [0, 'none', ''], [12, 'none', ''],
+    ] as const) {
+      update(mode, 10 + mode)
+      assert.deepEqual([editor.inputMode, editor.lang], [input, language])
+      assert.equal(f.document.activeElement, editor)
+    }
+    update(6, 50)
+    f.dispatch(editor, 'compositionstart')
+    update(6, 50)
+    f.dispatch(editor, 'compositionend', { data: 'はナＡ' })
+    editor.value = 'はナＡ'
+    f.dispatch(editor, 'input', { inputType: 'insertFromComposition' })
+    update(9, 51, false)
+    f.dispatch(editor, 'compositionstart')
+    update(10, 51, false)
+    assert.deepEqual([editor.inputMode, editor.lang], ['', ''])
+    f.dispatch(editor, 'compositionend', { data: '한字' })
+    editor.value = '한字'
+    f.dispatch(editor, 'input', { inputType: 'insertFromPaste' })
+    await settle()
+    assert.deepEqual(f.packets.flatMap(packet => packet.type === 'text' ?
+      [[packet.text, packet.keyboardRouteRevision, packet.keyboardInputRevision]] : []),
+    [['はナＡ', 50, undefined], ['한字', 51, undefined], ['한字', 51, 90]])
+    assert.deepEqual(f.errors, [])
+  } finally { f.close() }
+})
+
+for (const inputType of ['insertLineBreak', 'insertParagraph'])
+  test(`soft keyboard ${inputType} reaches the game as one Return, including a noncancelable edit`, async () => {
+    const f = fixture(), editor = f.textareas[0]!
+    const enter = { key: 'Enter', code: 'Enter', keyCode: 13, isComposing: false }
+    try {
+      f.coordinator.setInput(101, inputView({ keyboardRoute: {
+        windowId: 202, focused: 22, imeMode: 6, revision: 12, inputRevision: 50,
+      } }))
+      f.coordinator.focus(101)
+      assert(!f.dispatch(f.textareas[1]!, 'beforeinput', { inputType }).defaultPrevented)
+      f.dispatch(editor, 'compositionstart')
+      assert(!f.dispatch(editor, 'beforeinput', { inputType }).defaultPrevented)
+      f.dispatch(editor, 'compositionend', { data: '' })
+      assert(f.dispatch(editor, 'beforeinput', { inputType }).defaultPrevented)
+      editor.dispatchEvent(Object.assign(new Event('beforeinput'), { inputType }))
+      editor.value = '\n'
+      f.dispatch(editor, 'input', { inputType })
+      assert.equal(editor.value, '')
+      editor.value = '\n'
+      f.dispatch(editor, 'input', { inputType }) // no preceding beforeinput
+      assert(f.dispatch(editor, 'keydown', enter).defaultPrevented)
+      assert(f.dispatch(editor, 'beforeinput', { inputType }).defaultPrevented)
+      f.dispatch(editor, 'input', { inputType })
+      f.dispatch(editor, 'keyup', enter)
+      editor.value = '雪\n花'
+      f.dispatch(editor, 'input', { inputType: 'insertFromPaste' })
+      assert(f.dispatch(editor, 'beforeinput', { inputType }).defaultPrevented)
+      editor.value = '月'
+      f.dispatch(editor, 'input') // an unrelated legacy insertion in the same task
+      editor.dispatchEvent(Object.assign(new Event('beforeinput'), { inputType }))
+      editor.value = '\n'
+      f.dispatch(editor, 'input')
+      await settle()
+      const one = [['keyDown', 13], ['text', '\r'], ['keyUp', 13]]
+      assert.deepEqual(f.packets.flatMap(packet => {
+        if (packet.type !== 'text' && packet.type !== 'keyDown' && packet.type !== 'keyUp') return []
+        assert.equal(packet.windowId, 101)
+        assert.equal(packet.keyboardInputRevision, 50)
+        return [[packet.type, packet.type === 'text' ? packet.text : packet.key]]
+      }), [...one, ...one, ...one, ...one, ['text', '雪\n花'], ...one, ['text', '月'], ...one])
+      assert.deepEqual(f.errors, [])
+    } finally { f.close() }
+  })
+
+test('composition confirmation cannot deliver its keyup to a new window or eat an unrelated release', async () => {
+  const f = fixture(), a = f.textareas[0]!, b = f.textareas[1]!
+  const key = (target: EventTarget, down: boolean, code: string, processing?: number) => {
+    const event = new Event(down ? 'keydown' : 'keyup', { cancelable: true })
+    const plain = code === 'KeyA' ? 'a' : code === 'Space' ? ' ' : 'Enter'
+    Object.assign(event, { key: processing !== undefined ? 'Process' : plain, keyCode: processing ?? 0,
+      code, isComposing: processing === 229, shiftKey: false, ctrlKey: false, altKey: false })
+    Object.defineProperty(event, 'target', { value: target })
+    f.page.dispatchEvent(event)
+    target.dispatchEvent(event)
+    return event
+  }
+  try {
+    f.coordinator.focus(101)
+    f.dispatch(a, 'compositionstart')
+    assert(!key(a, true, 'Enter').defaultPrevented)
+    f.dispatch(a, 'compositionend', { data: '花' })
+    await settle()
+    f.coordinator.focus(202)
+    key(b, false, 'Enter')
+    for (const code of ['NumpadEnter', 'Enter', 'Space', 'KeyA']) {
+      key(b, true, code, code === 'Enter' ? 0 : 229)
+      key(b, false, code)
+    }
+    key(b, false, 'Enter') // no matching keydown: keep native isolated keyup
+    key(b, true, 'Enter')
+    key(b, false, 'Enter')
+    await settle()
+    assert.deepEqual(f.packets.flatMap(p => p.type === 'keyUp' || p.type === 'keyDown' || p.type === 'text' ?
+      [[p.windowId, p.type, p.type === 'text' ? p.text : p.key]] : []), [
+      [101, 'text', '花'], [202, 'keyUp', 13],
+      [202, 'keyDown', 13], [202, 'text', '\r'], [202, 'keyUp', 13],
+    ])
+    assert.deepEqual(f.errors, [])
+  } finally { f.close() }
 })

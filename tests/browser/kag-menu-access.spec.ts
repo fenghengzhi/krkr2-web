@@ -191,6 +191,18 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
         element.dispatchEvent(event); return event.defaultPrevented
       })
       expect(composing).toBe(false); await expect(menu.locator('details[open]')).toHaveCount(0)
+      // Even without KeyboardEvent.isComposing, the active editor owns
+      // conversion keys until compositionend. Shift+F6 worked just above.
+      const shortcutDuringEdit = await keyboard.evaluate(element => {
+        element.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true }))
+        const key = { key: 'F6', code: 'F6', shiftKey: true, bubbles: true, cancelable: true }
+        const allowed = element.dispatchEvent(new KeyboardEvent('keydown', key))
+        element.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true, data: '' }))
+        element.dispatchEvent(new KeyboardEvent('keyup', key))
+        return allowed
+      })
+      expect(shortcutDuringEdit).toBe(true)
+      await expect(keyboard).toBeFocused()
       await page.keyboard.press('Alt+z')
       const access = menu.locator('details').filter({ has: page.locator('summary', { hasText: /^Access$/ }) })
       await expect(access).toHaveAttribute('open', '')

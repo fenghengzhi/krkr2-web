@@ -1079,6 +1079,12 @@ export class InputController {
       }
     }
   }
+  get imeMode(): number {
+    // The Layer keeps the script's integer. WindowForm maps unrecognized
+    // modes to imDisable only when applying the focused Layer's setting.
+    const mode = this.layers.has(this.focused) ? this.layers.get(this.focused).imeMode : 0
+    return mode >= 0 && mode <= 11 ? mode : 0
+  }
   view(): InputView {
     const focus = this.layers.has(this.focused) ? this.layers.get(this.focused) : undefined
     // A view may discard retired samples, but never search ancestry or refresh
@@ -1106,7 +1112,7 @@ export class InputController {
       attention,
       attentionX: attention?.x ?? 0,
       attentionY: attention?.y ?? 0,
-      imeMode: focus?.imeMode ?? 0,
+      imeMode: this.imeMode,
     }
   }
   clear(): void {

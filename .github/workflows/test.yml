@@ -1533,6 +1533,7 @@ jobs:
             tests/integration/layer-province.test.ts tests/integration/layer-text-contract.test.ts \
             tests/integration/kag-text-units.test.ts tests/integration/kag-return-lifetime.test.ts tests/integration/kag-tag-data.test.ts \
             tests/integration/kag-live-tags.test.ts tests/integration/kag-rewind.test.ts \
+            tests/integration/ime-mode.test.ts \
             tests/integration/event-actions.test.ts \
             tests/integration/sound-receivers.test.ts \
             tests/integration/menu-receivers.test.ts \
@@ -1587,6 +1588,7 @@ jobs:
             tests/conformance/script-events.test.ts tests/integration/system-events.test.ts \
             tests/conformance/window-drag.test.ts tests/conformance/window-move.test.ts tests/integration/window-move.test.ts \
             tests/conformance/browser-input-coordinator.test.ts tests/integration/window-input-options.test.ts \
+            tests/integration/ime-mode.test.ts \
             tests/integration/gamepad-settings.test.ts tests/integration/cdda.test.ts \
             tests/conformance/midi-volume.test.ts tests/conformance/wave-gain.test.ts \
             tests/conformance/page-application.test.ts tests/conformance/wave-focus.test.ts | tee out/ci/game-window-timer-volume.tap

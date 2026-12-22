@@ -3,6 +3,7 @@ import type { WindowView } from '../../engine/scene/window.ts'
 import { paintBoxPoint } from '../../engine/scene/draw-device.ts'
 import { BrowserCursorPresenter, type BrowserCursorOptions, type CursorPosition } from './cursor.ts'
 import { VerticalWheel } from './wheel.ts'
+import { composingEditors, isCompositionKey } from './composition.ts'
 import { hasModifierSide, keyboardState, physicalKey } from './modifier-keys.ts'
 const cursors: Record<number, string> = {
   0: 'default',
@@ -28,9 +29,10 @@ const cursors: Record<number, string> = {
   [-22]: 'move',
   1: 'vertical-text',
 }
-function deletionKey(inputType: string): number | undefined {
+function editingKey(inputType: string): number | undefined {
   if (inputType === 'deleteContentBackward') return 8
   if (inputType === 'deleteContentForward') return 46
+  if (inputType === 'insertLineBreak' || inputType === 'insertParagraph') return 13
 }
 export function virtualKey(event: Pick<KeyboardEvent, 'key' | 'code' | 'keyCode'>): number {
   if (event.key === 'Shift') return 16
@@ -70,6 +72,14 @@ export function virtualKey(event: Pick<KeyboardEvent, 'key' | 'code' | 'keyCode'
     ScrollLock: 145,
   }
   if (special[event.key] !== undefined) return special[event.key]!
+  // During conversion the key can be "Process" while code still identifies
+  // the control whose ordinary keyup will follow compositionend.
+  if (event.keyCode === 229 || event.key === 'Process') {
+    if (event.code === 'NumpadEnter') return 13
+    if (event.code === 'Space') return 32
+    if (/^(Key[A-Z]|Digit\d)$/.test(event.code)) return event.code.charCodeAt(event.code.length - 1)
+    if (Object.hasOwn(special, event.code)) return special[event.code]!
+  }
   if (/^F\d+$/.test(event.key)) return 111 + Number(event.key.slice(1))
   if (/^Numpad\d$/.test(event.code)) return 96 + Number(event.code.slice(-1))
   if (event.key.length === 1 && /^[a-z0-9]$/i.test(event.key))
@@ -168,10 +178,12 @@ export class BrowserInput {
   private epoch = 0
   private captured = new Set<number>()
   private active = false
-  private composing = false
+  private get composing(): boolean { return composingEditors.has(this.text) }
   private composed = ''
   private retiredComposition = ''
   private composeTimer?: ReturnType<typeof setTimeout>
+  private pendingEdit?: number
+  private editTimer?: ReturnType<typeof setTimeout>
   private mouseButtons = 0
   private mouseInside = false
   private pressed = new Set<number>()
@@ -305,7 +317,7 @@ export class BrowserInput {
       () => {
         if (!this.keyboard()) return
         clearTimeout(this.composeTimer)
-        this.composing = true
+        composingEditors.add(this.text)
         this.composed = ''
         this.retiredComposition = ''
       },
@@ -315,7 +327,7 @@ export class BrowserInput {
       'compositionend',
       (event) => {
         const commit = this.keyboard() && this.composing
-        this.composing = false
+        composingEditors.delete(this.text)
         this.composed = event.data
         if (!commit) this.retiredComposition = event.data
         this.text.value = ''
@@ -330,31 +342,40 @@ export class BrowserInput {
     this.text.addEventListener(
       'beforeinput',
       (event) => {
-        const inputEvent = event as InputEvent, key = deletionKey(inputEvent.inputType)
-        if (key === undefined || event.defaultPrevented || this.composing || inputEvent.isComposing || !this.keyboard()) return
+        const inputEvent = event as InputEvent, key = editingKey(inputEvent.inputType)
+        this.pendingEdit = key
+        clearTimeout(this.editTimer)
+        if (key === undefined) return
+        // Noncancelable edits may still produce input. Keep ownership of
+        // this one edit even if the callback has moved focus in the game.
+        this.editTimer = setTimeout(() => { this.pendingEdit = undefined }, 0)
+        if (event.defaultPrevented || this.composing || inputEvent.isComposing || !this.keyboard()) return
         // The game owns the text and selection. Its textarea can already be
         // empty, in which case this editing intention produces no input event.
         if (event.cancelable) event.preventDefault()
-        if (this.pressed.has(key)) return
-        this.push({ type: 'keyDown', key, shift: 0 })
-        if (key === 8) this.push({ type: 'text', text: '\b' })
-        this.push({ type: 'keyUp', key, shift: 0 })
+        this.editKeyStroke(key)
       },
       options,
     )
     this.text.addEventListener(
       'input',
       (event) => {
+        const pending = this.pendingEdit
+        this.pendingEdit = undefined
+        clearTimeout(this.editTimer)
         if (!this.keyboard()) {
           this.text.value = ''
           return
         }
         const inputEvent = event as InputEvent
         if (this.composing || inputEvent.isComposing) return
-        if (deletionKey(inputEvent.inputType) !== undefined) {
-          // A noncancelable deletion may still change the DOM. Its remaining
-          // text is not a new insertion into the game.
+        const key = editingKey(inputEvent.inputType)
+        const trailingLineBreak = pending === 13 && !inputEvent.inputType && this.text.value === '\n'
+        if (key !== undefined || trailingLineBreak) {
+          // Some soft keyboards only send input. A line break is VK_RETURN
+          // and CR in a Window, including when the DOM stores a bare LF.
           this.text.value = ''
+          if (key !== undefined && pending !== key && !event.defaultPrevented) this.editKeyStroke(key)
           return
         }
         const value = this.text.value,
@@ -503,8 +524,19 @@ export class BrowserInput {
       : ''
     // AcquireImeControl still positions the caret when -controlime=no.
     // Leave the keyboard choice to the browser and preserve composition.
-    if (this.input?.controlIme === false) this.text.removeAttribute('inputmode')
-    else this.text.inputMode = (route?.imeMode ?? this.input?.imeMode) === 0 ? 'none' : 'text'
+    const mode = this.input?.controlIme === false ? 3 : (route?.imeMode ?? this.input?.imeMode ?? 0)
+    const inputMode = mode === 3 ? '' : (mode >= 1 && mode <= 11 ? 'text' : 'none')
+    const language = mode >= 6 && mode <= 8 ? 'ja' : mode === 9 ? 'zh' : mode === 10 || mode === 11 ? 'ko' : ''
+    // imDontCare leaves the choice to the player. Language is a hint only:
+    // never transliterate or change the width of a committed character.
+    if (this.text.inputMode !== inputMode) {
+      if (inputMode) this.text.inputMode = inputMode
+      else this.text.removeAttribute('inputmode')
+    }
+    if ((this.text.lang || '') !== language) {
+      if (language) this.text.lang = language
+      else this.text.removeAttribute('lang')
+    }
   }
   refreshCursor(): void {
     // Asset-clear events also arrive while Stop has already suspended input.
@@ -898,9 +930,23 @@ export class BrowserInput {
     this.mouseTouch = undefined
     this.push({ type: 'up', x: first.x, y: first.y, button: 0, shift: modifiers, clicks: 0 })
   }
+  private editKeyStroke(key: number): void {
+    if (this.pressed.has(key)) return
+    this.push({ type: 'keyDown', key, shift: 0 })
+    if (key === 8 || key === 13) this.push({ type: 'text', text: key === 8 ? '\b' : '\r' })
+    this.push({ type: 'keyUp', key, shift: 0 })
+  }
   private key(event: KeyboardEvent, down: boolean): void {
     if (!this.keyboard(event)) return
-    if (this.composing || event.isComposing || event.keyCode === 229) return
+    if (this.composing || isCompositionKey(event)) {
+      // A physical edit key may have gone down before conversion started.
+      // Release it locally even though this keyup belongs to the editor.
+      if (!down) {
+        const key = physicalKey(event, virtualKey(event))
+        if (this.pressed.delete(key)) { this.shared?.key(key, false); this.keys() }
+      }
+      return
+    }
     if (down) this.retiredComposition = ''
     const key = virtualKey(event),
       shift = shiftState(
@@ -1005,7 +1051,7 @@ export class BrowserInput {
     // route/focus change occurs between compositionend and that duplicate.
     // A new composition or ordinary keydown starts a fresh editing sequence.
     this.retiredComposition = this.composed || this.retiredComposition
-    this.composing = false
+    composingEditors.delete(this.text)
     this.composed = ''
     this.text.value = ''
     clearTimeout(this.composeTimer)
@@ -1128,6 +1174,8 @@ export class BrowserInput {
     this.abort.abort()
     this.queue = []
     clearTimeout(this.composeTimer)
+    clearTimeout(this.editTimer)
+    this.pendingEdit = undefined
     this.text.remove()
     this.removeVirtualMarker()
     this.customCursor?.close()

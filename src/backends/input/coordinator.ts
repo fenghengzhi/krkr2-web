@@ -2,6 +2,7 @@ import type { InputPacket, InputView, PhysicalPointerScreen } from '../../engine
 import type { WindowPopupMessage } from '../../engine/ports/window-popup.ts'
 import type { WindowView } from '../../engine/scene/window.ts'
 import { BrowserInput, virtualKey, type BrowserCursorState, type BrowserInputHooks } from './browser.ts'
+import { isCompositionKey } from './composition.ts'
 import { hasModifierSide, keyboardState, physicalKey } from './modifier-keys.ts'
 import type { CursorScene, SelectedCursorAsset } from './cursor.ts'
 import { BrowserGamepad, type BrowserGamepadSource } from './gamepad-browser.ts'
@@ -177,7 +178,13 @@ export class BrowserInputCoordinator {
         if (!key) return
         const physical = physicalKey(event, key)
         if (!event.repeat) this.menuShortcuts.delete(physical)
-        if (!this.suspended && !this.hostMoving && !event.isComposing && event.keyCode !== 229 &&
+        // Enter can close the IME before the matching keyup. The game
+        // must not receive that release as a confirmation on a new Layer.
+        if (isCompositionKey(event)) {
+          if (!this.pressed.has(physical)) this.hostKeys.add(physical)
+          return
+        }
+        if (!this.suspended && !this.hostMoving &&
             event.repeat && this.hostKeys.has(physical) && this.active?.input.ownsFocus(event.target)) {
           // A held host key can repeat after focus returns to the textarea.
           // Suppress the Form prelude, default edit and game callback.
@@ -185,8 +192,7 @@ export class BrowserInputCoordinator {
           event.preventDefault()
           return
         }
-        if (!this.suspended && !this.hostMoving && !event.isComposing && event.keyCode !== 229 &&
-            (event.altKey || key === 18 || key === 121)) {
+        if (!this.suspended && !this.hostMoving && (event.altKey || key === 18 || key === 121)) {
           const source = this.popupSource(event.target)
           if (source) {
             let settle!: (admitted: boolean) => void

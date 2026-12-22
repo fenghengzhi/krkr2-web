@@ -1,6 +1,7 @@
 import type { MenuPopupIdentity, MenuSnapshot, MenuView } from '../engine/scene/menus.ts'
 import type { WindowView } from '../engine/scene/window.ts'
 import { virtualKey } from '../backends/input/browser.ts'
+import { isCompositionKey } from '../backends/input/composition.ts'
 import { menuPopupOwner, registerMenuPopup } from '../player/menu-popup.ts'
 import { menuAccessMatch, menuShortcutMatch } from './menu-access.ts'
 import { animateMenuPopup, observeMenuPress, positionMenuPopup, trackPopupButtons } from './game-popup.ts'
@@ -371,10 +372,10 @@ export function createGameMenus(
     publishOpened()
   }
   const keydown = (event: KeyboardEvent) => {
-    if (event.key !== 'Alt' || event.ctrlKey || event.metaKey || event.shiftKey || event.isComposing ||
+    if (event.key !== 'Alt' || event.ctrlKey || event.metaKey || event.shiftKey || isCompositionKey(event) ||
         event.getModifierState('AltGraph') || event.defaultPrevented) cancelAlt()
     if (disposed || modal) return
-    if (event.defaultPrevented || event.isComposing || event.keyCode === 229) return
+    if (event.defaultPrevented || isCompositionKey(event)) return
     if (event.target instanceof Element) {
       // A native dialog can cover a menu belonging to a different player.
       // This capture listener runs before that dialog sees its own Escape.
@@ -545,7 +546,7 @@ export function createGameMenus(
     const target = altTarget
     cancelAlt()
     if (!target || event.target !== target || document.activeElement !== target || event.defaultPrevented ||
-        event.isComposing || event.keyCode === 229 || event.ctrlKey || event.metaKey || event.shiftKey ||
+        isCompositionKey(event) || event.ctrlKey || event.metaKey || event.shiftKey ||
         event.getModifierState('AltGraph') || disposed || modal || !running || document.hidden || eventDisabled ||
         options.active?.() === false || current.popup || !current.root?.visible || !current.root.enabled || !entries(bar).length)
       return
