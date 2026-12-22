@@ -244,6 +244,127 @@ test('a zero pause cannot authorize an unrelated, unindexed or out-of-time clock
   }
 })
 
+// Tests 475 WebKit 7/8: pause exposed zero after 4150 ms of muted
+// playback. The second write settled at .125 before EOF arrived at 1.5,
+// and the real frame at 1/12 followed 157 ms later.
+async function endedPreroll(options: { beforePause?: number; elapsed?: number; end?: number; repeat?: boolean } = {}) {
+  const f = decoder(), track: VideoTimeline = {
+    times: Array.from({ length: 18 }, (_, i) => i * 1000 / 12),
+    duration: 1500, frameDuration: 1000 / 12, videoStreams: 1, audioStreams: 0,
+  }
+  const state = Object.assign(f.state, { ended: false })
+  state.duration = 1.5
+  state.seekable = { length: 1, start: () => 0, end: () => options.end ?? 1.5 }
+  let clock = 0, current = true, finish!: () => void
+  Object.defineProperty(f.video, 'currentTime', { get: () => clock, set(value: number) {
+    assert.equal(f.pending.size, 1, 'arm before each clock write')
+    f.writes.push(value)
+    clock = value
+    state.ended = false
+    state.seeking = true
+  } })
+  const target = privateSampleTarget(f.video, track, 1, f.schedule, {
+    history: f.history, schedule: f.schedule, canVisit: () => current && state.seeking,
+    warmup: { beforePause: options.beforePause ?? 0, elapsed: options.elapsed ?? 4150,
+      afterSeekActive: () => current && !state.seeking },
+  })
+  const result = waitForClockPresentation(f.video, 125, 1, f.abort.signal, () => {}, (position, refresh) => {
+    if (f.writes.length) assert.equal(refresh, true)
+    f.video.currentTime = position / 1000
+    return new Promise(resolve => { finish = () => { state.seeking = false; resolve() } })
+  }, expire => {
+    f.alarms.expire = expire
+    return () => { delete f.alarms.expire }
+  }, frame => f.observed.push(frame.mediaTime), undefined, target, undefined, f.watch)
+  const deadline = f.alarms.expire!
+  if (options.repeat !== false) f.alarms.retry!()
+  finish()
+  await tick()
+  assert.equal(clock, .125)
+  const retry = f.alarms.retry!
+  const end = (at = 1.5) => {
+    clock = at
+    state.ended = true
+    f.video.dispatchEvent(new Event('ended'))
+  }
+  end()
+  return { ...f, state, result, retry, deadline, finish: () => finish(), end, retire: () => { current = false } }
+}
+
+test('a late private EOF needs a new intermediate clock and a higher counter under the original deadline', async () => {
+  for (const frameFirst of [false, true]) {
+    const f = await endedPreroll()
+    const old = f.pending.values().next().value!
+    f.take()(1 / 12, 2)
+    assert.deepEqual(f.observed, [])
+    assert.deepEqual(f.writes, [.125, .125, .125])
+    assert.equal(f.alarms.expire, f.deadline)
+    assert.equal(f.alarms.retry, undefined)
+    f.retry()
+    old(performance.now(), { mediaTime: 1 / 12, presentedFrames: 99, presentationTime: performance.now() } as VideoFrameCallbackMetadata)
+    if (!frameFirst) { f.finish(); await tick() }
+    f.take()(1 / 12, 2)
+    f.take()(0, 3)
+    f.take()(1 / 12, 3)
+    assert.deepEqual(f.observed, [])
+    f.take()(1 / 12, 4)
+    if (frameFirst) {
+      assert.equal(f.alarms.expire, f.deadline, 'the compositor alone cannot establish the corrected clock')
+      f.finish()
+    }
+    await f.result
+    assert.deepEqual(f.observed, [1 / 12])
+    assert.deepEqual(f.writes, [.125, .125, .125])
+    assert.equal(f.video.currentTime, .125)
+    f.released(3)
+  }
+})
+
+test('ordinary seeks and incomplete or unrelated end clocks cannot use the private EOF correction', async () => {
+  for (const reason of ['short', 'unknown', 'moving', 'first', 'partial', 'gap', 'retired', 'hidden', 'unloaded',
+    'not-ended', 'wrong-time', 'duration', 'interval', 'old', 'future']) {
+    const f = await endedPreroll({ repeat: reason !== 'first', beforePause: reason === 'moving' ? 420 : 0,
+      elapsed: reason === 'short' ? 1499 : reason === 'unknown' ? Infinity : 4150, end: reason === 'partial' ? 1.4 : 1.5 })
+    if (reason === 'gap') f.state.seekable.end = () => .9
+    if (reason === 'retired') f.retire()
+    if (reason === 'hidden') f.state.ownerDocument.visibilityState = 'hidden'
+    if (reason === 'unloaded') f.state.isConnected = false
+    if (reason === 'not-ended') f.state.ended = false
+    if (reason === 'wrong-time') f.end(1.45)
+    if (reason === 'duration') f.state.duration = 1.6
+    const rejected = assert.rejects(f.result, /changed the requested media clock/)
+    if (reason === 'old' || reason === 'future') {
+      const [id, callback] = f.pending.entries().next().value!
+      f.pending.delete(id)
+      callback(performance.now(), { mediaTime: 1 / 12, presentedFrames: 2,
+        presentationTime: reason === 'old' ? 0 : performance.now() + 60000 } as VideoFrameCallbackMetadata)
+    } else f.take()(reason === 'interval' ? .125 : 1 / 12, 2)
+    await rejected
+    assert.deepEqual(f.writes, reason === 'first' ? [.125] : [.125, .125], reason)
+    f.released(reason === 'first' ? 2 : 3)
+  }
+})
+
+test('a repeated EOF, Stop or expiry retires the correction and cannot issue another seek', async () => {
+  for (const action of ['end', 'abort', 'expire']) {
+    const f = await endedPreroll()
+    f.take()(1 / 12, 2)
+    const rejected = assert.rejects(f.result, action === 'end' ? /changed the requested media clock/ :
+      action === 'abort' ? /cancelled/ : /timed out/)
+    const late = f.pending.values().next().value!
+    if (action === 'abort') f.abort.abort()
+    if (action === 'expire') f.deadline()
+    f.finish()
+    await tick()
+    if (action === 'end') { f.end(); f.take()(1 / 12, 3) }
+    await rejected
+    late(performance.now(), { mediaTime: 1 / 12, presentedFrames: 4, presentationTime: performance.now() } as VideoFrameCallbackMetadata)
+    f.retry()
+    assert.deepEqual(f.writes, [.125, .125, .125])
+    f.released(3)
+  }
+})
+
 // Tests 474 WebKit 7/8: after the second write, picture 1 arrived at
 // 611.528375 ms. The last observed pause at 502.113 ms was in picture 6.
 test('an exact preroll submission at the next stopped picture authorizes one correction but cannot satisfy it', async () => {

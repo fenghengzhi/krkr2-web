@@ -1936,7 +1936,9 @@ export class WebVideoHost {
             privateSampleTarget(element, timeline, excursion.frame, scheduleRetry, {
               history: movie.seenSamples, schedule: (retry, delay = 100) => this.timeouts.start(delay, retry),
               warmup: !stage.previous && !replayed && refreshOpening && beforePause !== undefined
-                ? { beforePause, elapsed: playingMilliseconds * element.playbackRate } : undefined,
+                ? { beforePause, elapsed: playingMilliseconds * element.playbackRate,
+                  afterSeekActive: () => !this.isPaused && stage.movie === movie && movie.element === element &&
+                    !movie.seeking && !movie.disposed } : undefined,
               canVisit: !stage.previous ? () => !this.isPaused && stage.movie === movie && movie.seeking : undefined,
             }))
         }

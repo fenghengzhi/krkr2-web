@@ -171,6 +171,9 @@ export interface ClockPresentationTarget {
     /** Initial preroll only. The original seek is still outstanding,
      * even if the decoder has fallen back to a previous clock. */
     canReissue?(position: number, repeated: boolean, submittedClock?: number): boolean
+    /** The intermediate seek finished, but a late private warmup end
+     * displaced its clock before the exact requested picture arrived. */
+    canRestoreAfterEnd?(position: number): boolean
     watchSettlement?(check: () => void): () => void
     previous?: {
       timeline: VideoTimeline
@@ -297,7 +300,7 @@ export function privateSampleTarget(video: HTMLVideoElement, timeline: VideoTime
   schedule?: (retry: () => void) => () => void,
   visit?: Omit<PrivateOpeningVisit, 'canVisit'> & {
     canVisit?: () => boolean
-    warmup?: { beforePause: number; elapsed: number }
+    warmup?: { beforePause: number; elapsed: number; afterSeekActive?: () => boolean }
   }): ClockPresentationTarget {
   const canVisit = visit?.canVisit
   const originalEnd = schedule && canVisit
@@ -315,6 +318,20 @@ export function privateSampleTarget(video: HTMLVideoElement, timeline: VideoTime
       schedule,
       address: position => video.isConnected && video.ownerDocument.visibilityState === 'visible'
         ? privateSampleAddress(video, timeline, frame, position) : undefined,
+      // WebKit can finish a short muted movie while still reporting zero
+      // through pause. Its delayed EOF can even land after seeked. Bound
+      // this repair to a fully indexed movie the warmup could have finished.
+      canRestoreAfterEnd: warmup?.beforePause === 0 && Number.isFinite(warmup.elapsed) &&
+        warmup.elapsed >= timeline.duration && originalEnd !== undefined && originalEnd >= timeline.duration &&
+        matchesVideoClock(video.duration, timeline.duration) && warmup.afterSeekActive ? position => {
+          if (!warmup.afterSeekActive?.() || !video.isConnected || video.ownerDocument.visibilityState !== 'visible' ||
+              !video.paused || !video.ended || video.seeking || video.readyState < 2 || video.error ||
+              !matchesVideoClock(video.duration, timeline.duration) ||
+              !matchesVideoClock(video.currentTime, timeline.duration)) return false
+          const end = seekableEndAt(video.seekable, 0), address = privateSamplePosition(video, timeline, frame)
+          return end !== undefined && end >= timeline.duration && address !== undefined &&
+            Math.abs(address - position) < 1e-6 && videoReportedFrameAt(timeline, position) === frame
+        } : undefined,
       watchSettlement: frame > 0 && canVisit && originalEnd !== undefined ? check => {
         const events = ['seeked', 'timeupdate', 'loadeddata']
         for (const event of events) video.addEventListener(event, check)
@@ -569,7 +586,7 @@ export function waitForClockPresentation(
     let startedAt = performance.now(), attemptNumber = 0, highestCounter = previousFrames
     let rejectedPicture: number | undefined
     let settled = false, sought = false, presented = false, callback: number | undefined
-    let registration = 0, reissued = false, cancelPending = () => {}
+    let registration = 0, reissued = false, repeatedStall = false, cancelPending = () => {}
     let submittedClock: number | undefined
     let lateSettlement: (() => void) | undefined
     let cancelTimeout = () => {}, cancelRecovery = () => {}, cancelVisit = () => {}, cancelRefresh = () => {}
@@ -638,6 +655,17 @@ export function waitForClockPresentation(
                  !(source && hasClockAlignedPresentation(source, position, video.currentTime,
                    metadata, startedAt, performance.now())))) {
               request()
+              return
+            }
+            if (sought && repeatedStall && attemptNumber === 0 && target?.privateRetry?.canRestoreAfterEnd &&
+                metadata.presentationTime >= startedAt && metadata.presentationTime <= performance.now() &&
+                target.exact(mediaTime) &&
+                target.privateRetry.canRestoreAfterEnd(position)) {
+              // Neither the old seeked nor this submission belongs to the
+              // corrected clock. Keep its counter as a floor and arm before
+              // writing the same address. Do not start a new deadline.
+              startRetry()
+              void seekAgain(true).catch(done)
               return
             }
             if (reissued && !sought && target?.privateRetry?.canReissue && target.exact(mediaTime) &&
@@ -873,6 +901,7 @@ export function waitForClockPresentation(
               // A valid intermediate PTS can arrive at the reverted clock.
               // Retain its counter, but require a fresh submission after
               // restoring the clock under the same waiter and deadline.
+              repeatedStall = stalled && !reissued
               reissued = true
               presented = false
               submittedClock = undefined

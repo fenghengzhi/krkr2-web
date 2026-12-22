@@ -150,6 +150,7 @@ for (const name of [
   'opening-eof-overlay',
   'opening-eof-mixer',
   'opening-eof-deadline',
+  'opening-eof-excursion',
   'refresh-seek',
   'refresh-play',
   'refresh-close',
@@ -456,7 +457,11 @@ for (const name of [
       expect(result.switchEvidence).toMatchObject([{ phase: name, checks: 1, seeks: 0, plays: 0, comparedBytes: 12288,
         submitted: { mediaTime: 0 }, snapshot: { position: 0, status: 'stop', audioVolume: 50000, audioBalance: -25000 } }])
     }
-    if (name.startsWith('opening-eof-')) {
+    if (name === 'opening-eof-excursion') {
+      expect(result.createdUrls).toBe(1)
+      expect(result.switchEvidence).toMatchObject([{ phase: name, writes: [.125, .125, .125, 0],
+        snapshot: { position: 0, status: 'stop', frame: 0 }, comparedBytes: 12288, plays: 1 }])
+    } else if (name.startsWith('opening-eof-')) {
       expect(result.createdUrls).toBe(1)
       expect(result.switchEvidence).toMatchObject([{ phase: name, private: true, registrations: 1,
         ...(name === 'opening-eof-deadline' ? { ends: 2, failure: expect.stringContaining('first frame timed out') }

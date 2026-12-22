@@ -9,11 +9,24 @@ interface OpeningRequest {
   mediaTime?: number
 }
 
+interface OpeningReceipt {
+  handle: number
+  at: number
+  offeredAt: number
+  ready: number
+  active: number
+  connected: boolean
+  published: boolean
+}
+
 declare global {
   interface Window {
     frameGate?: {
       hold: boolean
       requests: OpeningRequest[]
+      receipt?: OpeningReceipt
+      received: Promise<OpeningReceipt>
+      stopping?: { active: number; published: boolean; trusted: boolean }
       peak: number
       deliverRetired(): number
     }
@@ -27,7 +40,8 @@ test.afterEach(async ({ page }, info) => {
     return {
       status: document.querySelector('#status')?.textContent, logs: document.querySelector('#logs')?.textContent,
       playback: Reflect.get(window, 'playbackFrameGate'),
-      opening: opening && { requests: opening.requests, peak: opening.peak, hold: opening.hold },
+      opening: opening && { requests: opening.requests, peak: opening.peak, hold: opening.hold,
+        receipt: opening.receipt, stopping: opening.stopping },
       videos: [...document.querySelectorAll('video')].map(video => ({
         position: video.currentTime, duration: video.duration, ready: video.readyState, paused: video.paused,
         muted: video.muted, seeking: video.seeking, error: video.error?.message,
@@ -150,8 +164,10 @@ for (const backend of ['asyncify', 'jspi'])
     await page.addInitScript(() => {
       const withheld: Array<() => void> = []
       const pending = new WeakMap<HTMLVideoElement, Map<number, OpeningRequest>>()
+      let report!: (value: OpeningReceipt) => void
       const gate: NonNullable<Window['frameGate']> = {
         hold: true, requests: [], peak: 0,
+        received: new Promise<OpeningReceipt>(resolve => { report = resolve }),
         deliverRetired() {
           const old = withheld.splice(0)
           for (const deliver of old) deliver()
@@ -159,6 +175,14 @@ for (const backend of ['asyncify', 'jspi'])
         },
       }
       window.frameGate = gate
+      const snapshot = () => ({
+        active: gate.requests.filter(r => r.cancelledAt === undefined).length,
+        published: document.querySelector('#logs')?.textContent?.includes('frame-open-ready') ?? false,
+      })
+      document.addEventListener('click', event => {
+        if (gate.hold && event.target instanceof Element && event.target.closest('#stop'))
+          gate.stopping = { ...snapshot(), trusted: event.isTrusted }
+      }, true)
       const request = HTMLVideoElement.prototype.requestVideoFrameCallback
       const cancel = HTMLVideoElement.prototype.cancelVideoFrameCallback
       HTMLVideoElement.prototype.requestVideoFrameCallback = function (callback) {
@@ -170,6 +194,18 @@ for (const backend of ['asyncify', 'jspi'])
           registration.offeredAt = performance.now()
           registration.mediaTime = metadata.mediaTime
           withheld.push(() => callback(now, metadata))
+          // Record readiness while this exact registration is still live.
+          // WebKit offered the first frame only 58 ms before EOF replay
+          // cancelled it. A poll from the test process can miss this window.
+          const offer = () => {
+            if (gate.receipt || active.get(id) !== registration || registration.cancelledAt !== undefined ||
+                registration.offeredAt === undefined || this.readyState < 2) return
+            gate.receipt = { handle: id, at: performance.now(), offeredAt: registration.offeredAt,
+              ready: this.readyState, connected: this.isConnected, ...snapshot() }
+            report(gate.receipt)
+          }
+          if (this.readyState >= 2) offer()
+          else this.addEventListener('loadeddata', offer, { once: true })
         })
         registration.handle = id
         gate.requests.push(registration)
@@ -202,23 +238,23 @@ for (const backend of ['asyncify', 'jspi'])
       },
     ]
     await page.locator('#files').setInputFiles(files)
-    // A slow poll can span a private warmup and its replacement request.
-    // Exactly one current registration must have an actual decoder receipt.
-    await expect.poll(() => page.evaluate(() =>
-      window.frameGate!.requests.filter(r => r.offeredAt !== undefined && r.cancelledAt === undefined).length,
-    )).toBe(1)
-    expect(
-      await page.locator('video').evaluate((v) => (v as HTMLVideoElement).readyState),
-    ).toBeGreaterThanOrEqual(2)
-    await expect(page.getByText('frame-open-ready', { exact: true })).toHaveCount(0)
+    const receipt = await page.evaluate(() => new Promise<OpeningReceipt>((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error('No live opening frame was offered')), 12000)
+      void window.frameGate!.received.then(value => { clearTimeout(timer); resolve(value) })
+    }))
+    expect(receipt).toMatchObject({ active: 1, connected: true, published: false })
+    expect(receipt.ready).toBeGreaterThanOrEqual(2)
     await page.locator('#stop').click()
     await expect(page.locator('#status')).toHaveText('待机')
     await expect(page.locator('video')).toHaveCount(0)
     const stopped = await page.evaluate(() => {
       const gate = window.frameGate!
       gate.hold = false
-      return { requests: gate.requests, peak: gate.peak }
+      return { requests: gate.requests, peak: gate.peak, stopping: gate.stopping }
     })
+    expect(stopped.stopping).toEqual({ active: 1, published: false, trusted: true })
+    expect(stopped.requests.some(r => r.handle === receipt.handle && r.offeredAt === receipt.offeredAt &&
+      r.cancelledAt !== undefined && r.cancelledAt >= receipt.at)).toBe(true)
     expect(stopped.peak).toBe(1)
     expect(stopped.requests.length).toBeGreaterThan(0)
     // One initial request, at most one private refresh and one EOF replay.

@@ -2,6 +2,8 @@
 
 本项目的测试和可执行验证探测统一在 GitHub 托管 runner 上运行。本地只进行开发与代码检查，不运行 Node 测试、Playwright、专项探测或 `npm run check`，也不使用本机 self-hosted runner。
 
+第 413 批增加片尾事件晚于定位完成的恢复检查，并在真实首帧到达时记录停止前的回调状态。待托管验证。[413 用例与托管结果](decisions/413-private-preroll-after-late-video-end.md)
+
 第 412 批增加 7-Zip 独立制包与回读、PPMd 模型轮换、分卷书签、游戏库重开和离线首开。待托管验证。[412 用例与托管结果](decisions/412-ppmd-games-and-split-bookmarks.md)
 
 第 411 批直接启动嵌入页面，增加菜单截图和颜色转换对照、Debug 回收诊断与 JPEG 样本恢复。待托管验证。[411 用例与托管结果](decisions/411-game-palette-recovery-and-image-fixtures.md)

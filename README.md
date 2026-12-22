@@ -6,6 +6,8 @@
 
 当前已跑通真实 TJS 脚本、异步资源读取、XP3/ZIP、图层/像素、浏览器文字、KAGParser、输入/焦点/模态、计时调度、菜单、Wave/MIDI 声音和 MP4 视频。图形部分包含 26 种像素运算、子树透明度、三种内置转场、截图/缩放/仿射、BMP/PNG/TLG 存档与图像缓存；原有 KAG 已跑通对话/选择、历史记录、转场、缩略图保存和刷新读档。**完整图形与系统 API、流式媒体、旧视频编码及商业游戏兼容仍未完成。** 详细行为与限制见 [当前兼容范围](docs/compatibility/current.md)。
 
+第 413 批处理短片预热后迟到的片尾事件，避免影片选项在开场时卡住。待托管验证。[413 片头定位与第一幅画面](docs/decisions/413-private-preroll-after-late-video-end.md)
+
 第 412 批增加对 PPMd 压缩的 ZIP 和 ZIPX 游戏、分卷书签的读取。单个模型上限为 32 MiB。待托管验证。[412 游戏包与分卷书签](docs/decisions/412-ppmd-games-and-split-bookmarks.md)
 
 第 411 批处理临时画布读取失败时，Display P3 和线性 sRGB 系统色阻断游戏启动的问题。待托管验证。[411 启动取色与嵌入页面](docs/decisions/411-game-palette-recovery-and-image-fixtures.md)

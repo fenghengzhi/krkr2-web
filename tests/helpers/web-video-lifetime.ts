@@ -134,6 +134,7 @@ export type WebVideoLifetimeCase =
   | 'opening-eof-overlay'
   | 'opening-eof-mixer'
   | 'opening-eof-deadline'
+  | 'opening-eof-excursion'
   | 'refresh-seek'
   | 'refresh-play'
   | 'refresh-close'
@@ -911,6 +912,121 @@ export async function exerciseWebVideoLifetime(name: WebVideoLifetimeCase, bytes
         data[3] === 255 && Array.from({ length: 7 }, (_, i) => data[(12 * 64 + 8 + i * 8) * 4]!).every(v => v < 60),
       'The private seek did not prove the intermediate and returned pictures')
       switchEvidence.push({ phase: name, writes: opening.writes, stoppedPrerollClock, regressedAt, submitted, snapshot: opened.snapshot })
+    } else if (name === 'opening-eof-excursion') {
+      const timeline = await readVideoTimeline(bytes)
+      if (!timeline || timeline.times.length !== 18 || timeline.duration !== 1500 || timeline.audioStreams !== 0)
+        throw new Error('Expected the silent three-colour movie')
+      const gate: { release?: () => void } = {}
+      const schedule = PausableTimeouts.prototype.start
+      PausableTimeouts.prototype.start = function (delay, expire) {
+        if (delay !== 1000) return schedule.call(this, delay, expire)
+        gate.release = expire
+        return () => { gate.release = undefined }
+      }
+      try {
+        holdFrames = true
+        const loading = send({ op: 'open', id: 7, epoch: 1, name: 'colors.mp4', bytes, timeline,
+          settings: { ...defaultVideoSettings(), mode: 1 } })
+        let outcome: string | undefined
+        void loading.then(() => { outcome = 'opened' }, error => { outcome = String(error) })
+        const wait = (ready: () => boolean) => until(() => {
+          if (outcome !== undefined) throw new Error('Opening ended early: ' + outcome)
+          return ready()
+        })
+        await wait(() => !!gate.release && held.size === 1 && [...audio][0]?.readyState === 4)
+        PausableTimeouts.prototype.start = schedule
+        const video = [...audio][0] as HTMLVideoElement, url = video.src
+        const context = new OffscreenCanvas(64, 48).getContext('2d', { willReadFrequently: true })!
+        const pixels = () => {
+          context.drawImage(video, 0, 0)
+          return context.getImageData(0, 0, 64, 48).data
+        }
+        const before = pixels()
+        check(video.paused && video.currentTime === 0 && before[0]! > 220 && before[3] === 255,
+          'Missing the paused opening picture')
+        // Delay actual EOF during the warmup. Restore normal rate on
+        // pause and expose WebKit's cached zero until the first write.
+        const clock = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, 'currentTime')!
+        const seeking = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, 'seeking')!.get!
+        const writes: number[] = []
+        let started: number | undefined, landed = false, rateChanged = false
+        const signal = openingEvents.signal
+        video.addEventListener('playing', () => { started = performance.now() }, { once: true, signal })
+        video.addEventListener('seeked', () => {
+          if (writes.length === 2 && Math.abs(video.currentTime - .125) <= 1e-6) landed = true
+        }, { signal })
+        video.addEventListener('ratechange', () => { rateChanged = true }, { once: true, signal })
+        video.playbackRate = .25
+        await wait(() => rateChanged)
+        Object.defineProperty(video, 'seeking', { configurable: true,
+          get: () => writes.length === 1 || seeking.call(video) })
+        Object.defineProperty(video, 'currentTime', { configurable: true,
+          get: () => !writes.length ? 0 : writes.length === 1 ? writes[0] : clock.get!.call(video),
+          set(value: number) {
+            writes.push(value)
+            traceOpening?.('request-clock-' + value)
+            if (writes.length === 1) return // stalled until reissue
+            if (writes.length === 2) {
+              // Preserve the observed delay between the request and the
+              // picture. WebKit may backdate this PTS by 1/24 second.
+              // Let the host discard any pending playback frame before
+              // holding the actual seek submission.
+              holdFrames = false
+              const deferred = setTimeout(() => {
+                holdFrames = true
+                clock.set!.call(video, value)
+              }, 100)
+              signal.addEventListener('abort', () => clearTimeout(deferred), { once: true })
+              return
+            }
+            if (writes.length === 3) {
+              check(value === .125 && video.paused && frames.size === 1 && held.size === 0 &&
+                video.closest<HTMLElement>('.video-presentation-surface')?.style.opacity === '0' &&
+                gain.volume === 0, 'The post-EOF correction lost its private frame request')
+              holdFrames = false
+              Reflect.deleteProperty(video, 'ended')
+            }
+            clock.set!.call(video, value)
+          } })
+        const deliver = () => {
+          const [id, receipt] = held.entries().next().value!
+          held.delete(id); frames.delete(id)
+          traceOpening?.('release', id, receipt.metadata)
+          receipt.callback(receipt.now, receipt.metadata)
+          return receipt.metadata
+        }
+        gate.release!()
+        await wait(() => started !== undefined && performance.now() - started > 1600 && !video.paused)
+        const movingClock = clock.get!.call(video) as number
+        check(movingClock > .2 && video.muted && gain.volume === 0, 'Expected private playback past picture one')
+        const initial = deliver()
+        video.playbackRate = 1
+        await wait(() => landed && held.size === 1 && !video.seeking && video.paused)
+        const second = held.values().next().value!.metadata
+        check(initial.mediaTime === 0 && Math.abs(second.mediaTime - 1 / 12) < 1e-6 &&
+          second.presentedFrames > initial.presentedFrames, 'No exact second picture after the repeated seek')
+        // Let the real decoder reach the tail before releasing this held
+        // browser submission. A paused seek to duration need not fire ended.
+        clock.set!.call(video, video.duration)
+        await wait(() => !video.seeking && video.readyState >= 2 && video.currentTime === video.duration &&
+          pixels()[2]! > 200)
+        Object.defineProperty(video, 'ended', { configurable: true, get: () => true })
+        traceOpening?.('late-eof')
+        deliver()
+        const opened = await loading, restored = pixels()
+        Reflect.deleteProperty(video, 'currentTime')
+        Reflect.deleteProperty(video, 'seeking')
+        const submitted = openingTrace.filter((entry): entry is { event: string; mediaTime: number; presentedFrames: number } =>
+          !!entry && typeof entry === 'object' && 'event' in entry && entry.event === 'delivered')
+        const corrected = submitted.find(item => item.presentedFrames > second.presentedFrames &&
+          Math.abs(item.mediaTime - 1 / 12) < 1e-6)
+        check(corrected && submitted.some(item => item.presentedFrames > corrected.presentedFrames && item.mediaTime === 0) &&
+          before.every((value, index) => restored[index] === value) && video.src === url && video.paused &&
+          !video.seeking && video.currentTime === 0 && !video.ended && !held.size && !frames.size &&
+          !document.querySelector('.video-presentation-surface'), 'The end correction lost the opening picture or clock')
+        switchEvidence.push({ phase: name, writes, movingClock, submitted, initial, second, snapshot: opened.snapshot,
+          comparedBytes: restored.length, plays: playClocks.length })
+      } finally { PausableTimeouts.prototype.start = schedule }
     } else if (openingEof) {
       const timeline = await readVideoTimeline(bytes)
       if (!timeline || timeline.times.length !== 18 || timeline.times[0] !== 0 || timeline.audioStreams !== 0)
