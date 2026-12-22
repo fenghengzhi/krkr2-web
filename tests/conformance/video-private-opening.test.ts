@@ -605,6 +605,185 @@ test('a stalled edited opening can replay privately once and must survive two co
   }
 })
 
+// Chromium, Tests 458. The registration after resume delivered counter 10
+// for PTS .043 at clock .022553. At expiry the clock was only .996392.
+async function resumedMixer(change = false) {
+  const f = decoder(), events = new EventTarget(), timers = new Map<number, () => void>()
+  const track = { ...timeline, times: [43, 1043, 2043], duration: 6000, frameDuration: 1000 }
+  const state = Object.assign(f.state, {
+    currentTime: .543, duration: 6, muted: true, playbackRate: .5, ended: false,
+    addEventListener: events.addEventListener.bind(events), removeEventListener: events.removeEventListener.bind(events),
+    async play() { f.state.paused = false },
+    pause() {
+      if (f.state.paused) return
+      f.state.paused = true
+      events.dispatchEvent(new Event('pause'))
+    },
+  })
+  const reads: number[] = []
+  let release: (() => void) | undefined
+  const settle = async (clock: number) => {
+    assert(release)
+    state.currentTime = clock
+    state.seeking = false
+    state.readyState = 4
+    release()
+    release = undefined
+    await tick()
+  }
+  const replay = replayPausedSample(f.video, {
+    timeline: track, start: 20, position: 543, useInterval: true, previousFrames: 9,
+    signal: f.abort.signal, current() {}, watchRefresh: f.watch,
+    schedule(run, delay) {
+      timers.set(delay, run)
+      return () => { if (timers.get(delay) === run) timers.delete(delay) }
+    },
+    async seek(time) {
+      f.writes.push(time)
+      state.currentTime = time / 1000
+      if (f.writes.length === 1 || time === 543) return
+      state.seeking = true
+      state.readyState = 1
+      await new Promise<void>(resolve => { release = resolve })
+    },
+    capture() {
+      reads.push(state.currentTime)
+      return Uint8Array.of(7, 8, 9, change && reads.length === 2 ? 254 : 255)
+    },
+  })
+  const submit = (mediaTime: number, presentedFrames: number, presentationTime = performance.now()) => {
+    assert.equal(f.pending.size, 1)
+    const [id, callback] = [...f.pending][0]!
+    f.pending.delete(id)
+    callback(performance.now(), { mediaTime, presentedFrames, presentationTime } as VideoFrameCallbackMetadata)
+  }
+  await tick()
+  const old = [...f.pending.values()][0]!
+  state.currentTime = .02181
+  replay.suspend()
+  assert.equal(f.pending.size + timers.size, 0)
+  replay.resume()
+  await tick()
+  old(performance.now(), { mediaTime: .043, presentedFrames: 90, presentationTime: performance.now() } as VideoFrameCallbackMetadata)
+  assert.deepEqual(f.writes, [20, 20])
+  const limit = timers.get(2000)!
+  assert(limit)
+  return { ...f, state, replay, reads, timers, limit, settle, submit }
+}
+
+test('an old opening timestamp after resume permits one private visit but never proves a mixer picture', async () => {
+  for (const mode of ['restored', 'early', 'changed', 'timeout', 'cancel', 'lost-range', 'late-clock']) {
+    const f = await resumedMixer(mode === 'changed')
+    const failure = mode === 'changed' ? /changed the submitted picture/ : mode === 'timeout' ? /did not present/ :
+      mode === 'cancel' ? /cancelled/ : mode === 'lost-range' || mode === 'late-clock' ? /lost its addressable neighbour/ : undefined
+    const result = failure ? assert.rejects(f.replay.result, failure) : f.replay.result
+    if (mode !== 'early') await f.settle(.022553)
+    f.submit(.043, 10, 0)
+    if (mode === 'early') {
+      await tick()
+      assert.deepEqual(f.writes, [20, 20], 'the first seek must finish before the visit')
+      await f.settle(.022553)
+    }
+    await tick()
+    assert.deepEqual(f.writes, [20, 20, 1053])
+    assert.equal(f.timers.get(2000), f.limit)
+    assert.equal(f.reads.length, 0)
+    assert.equal(f.pending.size, 1)
+    if (mode === 'cancel') f.abort.abort()
+    else if (mode !== 'timeout') {
+      f.submit(.043, 10)
+      f.submit(1.043, 11)
+    }
+    if (mode === 'lost-range') f.state.seekable = { ...stopped.seekable, start: () => .5 }
+    await f.settle(mode === 'late-clock' ? 2.05 : 1.054)
+    if (mode === 'timeout') {
+      f.timers.get(100)!()
+      await tick()
+    }
+    if (mode === 'cancel' || mode === 'lost-range' || mode === 'late-clock') {
+      assert.deepEqual(f.writes, [20, 20, 1053])
+    } else {
+      assert.deepEqual(f.writes, [20, 20, 1053, 20])
+      assert.equal(f.timers.get(2000), f.limit)
+      f.submit(.043, mode === 'timeout' ? 10 : 11) // reused counter
+      f.submit(1.043, 12) // the neighbour cannot complete the return
+      f.submit(.043, 13, 0) // a second stale submission cannot start another visit
+      if (mode === 'timeout') {
+        await f.settle(.022)
+        f.limit()
+      } else {
+        f.submit(.043, 14)
+        await tick()
+        assert.equal(f.reads.length + Number(f.timers.has(8)), 0)
+        await f.settle(.022)
+        assert.deepEqual(f.reads, [])
+        f.state.currentTime = .048
+        f.timers.get(8)!()
+      }
+    }
+    const frame = await result
+    if (frame) assert.equal(frame.presentedFrames, 14)
+    if (!failure || mode === 'changed') {
+      assert.deepEqual(f.writes, [20, 20, 1053, 20, 543])
+      assert.deepEqual(f.reads, [.048, .543])
+    } else assert.deepEqual(f.reads, [])
+    assert.equal(f.state.paused, true)
+    assert.equal(f.timers.size, 0)
+    f.released(0)
+  }
+})
+
+test('suspending during the private visit retires its clock, callback and deadline before resume', async () => {
+  const f = await resumedMixer()
+  await f.settle(.022553)
+  f.submit(.043, 10, 0)
+  await tick()
+  await f.settle(1.054)
+  const expired = f.timers.get(100), late = f.pending.values().next().value
+  assert(expired && late)
+  f.replay.suspend()
+  await tick()
+  assert.equal(f.timers.size + f.pending.size, 0)
+  assert.deepEqual(f.writes, [20, 20, 1053])
+  f.replay.resume()
+  await tick()
+  expired()
+  f.limit()
+  late(performance.now(), { mediaTime: 1.043, presentedFrames: 99, presentationTime: performance.now() } as VideoFrameCallbackMetadata)
+  await f.settle(.023)
+  f.submit(.043, 11, 0)
+  f.submit(.043, 12)
+  assert.deepEqual(f.writes, [20, 20, 1053, 20])
+  assert.deepEqual(f.reads, [])
+  f.state.currentTime = .05
+  f.timers.get(8)!()
+  assert.equal((await f.replay.result).presentedFrames, 12)
+  assert.deepEqual(f.reads, [.05, .543])
+  assert.equal(f.timers.size, 0)
+  f.released(0)
+})
+
+test('short, hidden, audible, discontinuous or already advanced openings cannot make the extra visit', async () => {
+  for (const mode of ['short', 'gap', 'hidden', 'audible', 'advanced', 'repeated', 'invalid']) {
+    const f = await resumedMixer()
+    await f.settle(mode === 'advanced' ? .05 : .022553)
+    if (mode === 'short') f.state.playbackRate = 1
+    if (mode === 'gap') f.state.seekable = { length: 2, start: (i = 0) => i ? 1.05 : 0, end: (i = 0) => i ? 6 : 1.043 }
+    if (mode === 'hidden') f.state.ownerDocument.visibilityState = 'hidden'
+    if (mode === 'audible') f.state.muted = false
+    f.submit(.043, mode === 'repeated' ? 9 : 10, mode === 'invalid' ? -1 : 0)
+    await tick()
+    assert.deepEqual(f.writes, [20, 20])
+    assert.equal(f.timers.get(2000), f.limit)
+    assert.equal(f.pending.size, 1)
+    f.replay.cancel()
+    await assert.rejects(f.replay.result, /cancelled/)
+    assert.deepEqual(f.reads, [])
+    assert.equal(f.timers.size, 0)
+    f.released(0)
+  }
+})
+
 // Tests 380 WebKit, VC-1 Prepare: after the presentation at 40 ms the
 // stopped clock was already beyond frame 1. Seeking to 60 ms submitted
 // 80 ms, and seeking to 50 ms did not produce a callback.

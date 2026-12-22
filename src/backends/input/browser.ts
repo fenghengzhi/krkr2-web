@@ -175,7 +175,10 @@ export class BrowserInput {
   private mouseButtons = 0
   private mouseInside = false
   private pressed = new Set<number>()
-  private touches = new Map<number, { x: number; y: number; pressedInside: boolean }>()
+  private touches = new Map<number, {
+    sample: { id: number; x: number; y: number; width: number; height: number }
+    pressedInside: boolean
+  }>()
   private mouseTouch: number | undefined
   private primaryClickCount = 0
   private readonly wheel = new VerticalWheel()
@@ -291,7 +294,7 @@ export class BrowserInput {
       },
       { ...options, passive: false },
     )
-    for (const type of ['pointerdown', 'pointermove', 'pointerup', 'pointercancel'] as const)
+    for (const type of ['pointerdown', 'pointermove', 'pointerup', 'pointercancel', 'lostpointercapture'] as const)
       canvas.addEventListener(type, (event) => this.touch(event), options)
     for (const target of [canvas, this.text]) {
       target.addEventListener('keydown', (event) => this.key(event as KeyboardEvent, true), options)
@@ -817,6 +820,15 @@ export class BrowserInput {
   }
   private touch(event: PointerEvent): void {
     if (this.suspended || this.disposed || this.hostMoving) return
+    if (event.type === 'lostpointercapture') {
+      // Normal up/cancel already retired this ID. A transfer to another
+      // element can instead take the rest of a contact away from the canvas.
+      // Mouse releases still arrive on window. End only this touch, at its
+      // last canvas sample, without authorizing a click or clearing other IDs.
+      if (this.canvas.hasPointerCapture(event.pointerId) || !this.captured.delete(event.pointerId)) return
+      this.finishTouch(event.pointerId, shiftState(event) & 7, false)
+      return
+    }
     if (event.type === 'pointerdown') this.captured.add(event.pointerId)
     else if (event.type === 'pointerup' || event.type === 'pointercancel')
       this.captured.delete(event.pointerId)
@@ -832,6 +844,8 @@ export class BrowserInput {
       }
       return
     }
+    const previous = this.touches.get(event.pointerId)
+    if (event.type !== 'pointerdown' && !previous) return
     this.physicalCursor = undefined
     this.retireVirtualCursor()
     event.preventDefault()
@@ -847,7 +861,7 @@ export class BrowserInput {
     if (event.type === 'pointerdown') {
       if (event.isPrimary) this.focus()
       this.canvas.setPointerCapture(event.pointerId)
-      this.touches.set(event.pointerId, { ...p, pressedInside: inside })
+      this.touches.set(event.pointerId, { sample: packet, pressedInside: inside })
       this.push({ type: 'touchDown', ...packet })
       if (this.touches.size === 1 && event.isPrimary) {
         this.mouseTouch = event.pointerId
@@ -857,32 +871,30 @@ export class BrowserInput {
         this.push({ type: 'down', ...p, button: 0, shift: modifiers | 8, clicks: 0, touchPrimary: true })
       } else if (this.shared) this.shared.cancelTouchClick(modifiers)
       else this.cancelTouchClick(modifiers)
-    } else if (this.touches.has(event.pointerId)) {
-      const previous = this.touches.get(event.pointerId)!
+    } else if (previous) {
+      previous.sample = packet
       if (event.type === 'pointermove') {
-        Object.assign(previous, p)
         this.push({ type: 'touchMove', ...packet })
         if (this.mouseTouch === event.pointerId)
           this.push({ type: 'move', ...p, button: 0, shift: modifiers | 8, clicks: 0 })
-      } else {
-        this.push({ type: 'touchUp', ...packet })
-        if (this.mouseTouch === event.pointerId) {
-          this.push({
-            type: 'up',
-            ...p,
-            button: 0,
-            shift: modifiers,
-            clicks: event.type === 'pointerup' && previous.pressedInside && inside ? 1 : 0,
-          })
-          this.mouseTouch = undefined
-        }
-        this.touches.delete(event.pointerId)
-      }
+      } else this.finishTouch(event.pointerId, modifiers, event.type === 'pointerup' && inside)
+    }
+  }
+  private finishTouch(id: number, modifiers: number, releasedInside: boolean): void {
+    const contact = this.touches.get(id)
+    if (!contact) return
+    this.touches.delete(id)
+    const mouse = this.mouseTouch === id
+    if (mouse) this.mouseTouch = undefined
+    this.push({ type: 'touchUp', ...contact.sample })
+    if (mouse) {
+      const { x, y } = contact.sample
+      this.push({ type: 'up', x, y, button: 0, shift: modifiers, clicks: releasedInside && contact.pressedInside ? 1 : 0 })
     }
   }
   cancelTouchClick(modifiers: number): void {
     if (this.mouseTouch === undefined) return
-    const first = this.touches.get(this.mouseTouch)!
+    const first = this.touches.get(this.mouseTouch)!.sample
     this.mouseTouch = undefined
     this.push({ type: 'up', x: first.x, y: first.y, button: 0, shift: modifiers, clicks: 0 })
   }

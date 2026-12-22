@@ -15,9 +15,12 @@ for (const backend of ['asyncify', 'jspi'])
       try {
         await page.locator('#files').setInputFiles(Object.entries(poolFiles).map(([name, text]) =>
           ({ name, mimeType: 'text/plain', buffer: Buffer.from(text) })))
-        await expect(page.getByText('pool:ready', { exact: true })).toBeVisible()
-        for (const stage of ['initial', 'compiled'])
-          await expect(page.getByText('pool:' + stage + ':' + startupValues, { exact: true })).toBeVisible()
+        // The player keeps earlier console output across Stop/Open. Require
+        // one new result for this launch, in order, before reading the VM.
+        const reports = page.locator('#logs p span').filter({ hasText: /^pool:/ })
+        const expected = ['pool:initial:' + startupValues, 'pool:compiled:' + startupValues, 'pool:ready']
+        await expect(reports).toHaveText(Array.from({ length: launch + 1 }, () => expected).flat())
+        await expect(reports.nth(launch * 3 + 2)).toBeVisible()
         await evaluate(page, 'chapterSource', chapterResult)
         await evaluate(page, 'chapterBinary', chapterResult)
         await evaluate(page, 'checkChapterTable()', chapterResult)

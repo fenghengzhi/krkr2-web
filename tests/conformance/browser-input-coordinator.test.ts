@@ -594,6 +594,66 @@ test('touch compatibility binds hover to the primary press and cancels the click
   } finally { f.close() }
 })
 
+test('lost touch capture ends just the transferred contact at its last sample without a click', async () => {
+  const f = fixture()
+  const touch = (type: string, id: number, x = 0, canvas = f.a) =>
+    f.dispatch(canvas, type, { pointerType: 'touch', pointerId: id, isPrimary: id === 8,
+      clientX: x, clientY: x + 1, width: x / 10, height: x / 5, shiftKey: true })
+  try {
+    f.coordinator.focus(101)
+    f.key(f.textareas[0]!, 'a')
+    await settle()
+    f.packets.length = 0
+    touch('pointerdown', 8, 10)
+    touch('pointermove', 8, 30)
+    touch('lostpointercapture', 8, 0, f.b)
+    f.a.releasePointerCapture(8)
+    touch('lostpointercapture', 8)
+    touch('lostpointercapture', 8)
+    touch('pointermove', 8, 80)
+    touch('pointerup', 8, 80)
+    await settle()
+    assert.deepEqual(f.packets.map(p => p.type), ['touchDown', 'down', 'touchMove', 'move', 'touchUp', 'up'])
+    assert.deepEqual(f.packets.flatMap(p => p.type === 'touchUp'
+      ? [[p.windowId, p.id, p.x, p.y, p.width, p.height]] : []), [[101, 8, 30, 31, 3, 6]])
+    assert.deepEqual(f.packets.flatMap(p => p.type === 'up'
+      ? [[p.x, p.y, p.shift, p.clicks]] : []), [[30, 31, 1, 0]])
+    assert.deepEqual(f.keys.at(-1), [65])
+    assert.equal(f.coordinator.isActive(101), true)
+
+    f.packets.length = 0
+    touch('pointerdown', 8, 20)
+    touch('lostpointercapture', 8) // Same ID has already been recaptured.
+    touch('pointerup', 8, 20)
+    f.a.releasePointerCapture(8)
+    touch('lostpointercapture', 8) // Normal implicit release.
+    touch('pointerdown', 8, 40)
+    touch('pointerdown', 9, 50)
+    f.a.releasePointerCapture(8)
+    touch('lostpointercapture', 8)
+    touch('pointermove', 9, 60)
+    touch('pointerup', 9, 70)
+    await settle()
+    assert.deepEqual(f.packets.flatMap(p => 'clicks' in p ? [[p.type, p.clicks]] : []),
+      [['down', 0], ['up', 1], ['down', 0], ['up', 0]])
+    assert.deepEqual(f.packets.flatMap(p => 'id' in p ? [[p.type, p.id, p.x]] : []), [
+      ['touchDown', 8, 20], ['touchUp', 8, 20], ['touchDown', 8, 40], ['touchDown', 9, 50],
+      ['touchUp', 8, 40], ['touchMove', 9, 60], ['touchUp', 9, 70],
+    ])
+    touch('pointerdown', 8, 10)
+    await settle()
+    f.coordinator.setSuspended(true)
+    f.coordinator.setSuspended(false)
+    await settle()
+    f.packets.length = 0
+    touch('lostpointercapture', 8)
+    touch('pointercancel', 8)
+    await settle()
+    assert.deepEqual(f.packets, [])
+    assert.deepEqual(f.errors, [])
+  } finally { f.close() }
+})
+
 test('menu cursor override preserves logical changes and is scoped to a visible current Window surface', { timeout: 30000 }, async () => {
   const f = fixture(), view = { ...new WindowState().view(), visible: true, mouseCursorState: 2 }
   try {

@@ -4,8 +4,8 @@ import { expect, test } from '@playwright/test'
 import { kagMacroDirectoryChapter, kagMacroDirectoryGameSource, kagMacroDirectoryStory } from '../helpers/kag-macro-directory.ts'
 import { kagGameControls } from '../helpers/kag-game-controls.ts'
 
-for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
-  test(`${backend}/${binary ? 'bytecode' : 'source'}: the original KAG player follows a dynamic call directory, saves its chapter and returns after restarting`, async ({ page }, info) => {
+for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true]) for (const drag of [false, true])
+  test(`${backend}/${binary ? 'bytecode' : 'source'}${drag ? '/release outside' : ''}: the original KAG player follows a dynamic call directory, saves its chapter and returns after restarting`, async ({ page }, info) => {
     test.setTimeout(150000)
     const failures: unknown[] = [], errors: string[] = [], observations: unknown[] = [],
       { read, clickLink } = kagGameControls(page, observations), canvas = page.locator('#stage canvas[data-window-id]')
@@ -26,6 +26,16 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
         : `${progress}|CHAPTER ${progress}|${visits}|*checkpoint|4|0|1|0|`) + reads)
       await expect(page.locator('#logs .error')).toHaveCount(0)
     }
+    const held = (visits: number) => drag ? {
+      async beforeRelease() {
+        // Focusing the console would cancel the canvas capture. Check the
+        // physical button, the single chapter visit and the actual file.
+        await expect.poll(() => read(
+          '[System.getKeyState(VK_LBUTTON),directoryGameState(),int(Storages.isExistentStorage(kag.getBookMarkFileNameAtNum(0)))].join("|")',
+          true, false), { timeout: 15000 })
+          .toBe(`1|7|CHAPTER 7|${visits}|*checkpoint|4|0|1|0|call|${Number(visits === 3)}`)
+      },
+    } : undefined
     const backup = async (name: string) => {
       await page.locator('#save-format').selectOption('backup')
       const [download] = await Promise.all([page.waitForEvent('download', { timeout: 10000 }), page.locator('#export-saves').click()])
@@ -59,20 +69,22 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
           : 'Scripts.execStorage("directory-game.tjs");') },
       ])
       await ready(); await state(0, 1, true, '')
-      await clickLink(0, '*selected', 'release-outside')
-      await state(0, 1, true, '')
-      await clickLink(0, '*selected'); await state(7, 2)
+      await clickLink(0, '*selected', held(2))
+      await expect.poll(() => read('System.getKeyState(VK_LBUTTON)', true, false)).toBe('0')
+      await state(7, 2)
       expect(await read('directoryGameRegistrations.join("|")'))
         .toBe('write:endmacro:directory-game-chapter.ks[macropop]|read:directoryroute|selected:7')
-      await clickLink(0, '*save', 'release-outside')
-      await state(7, 2)
       expect(await read('int(Storages.isExistentStorage(kag.getBookMarkFileNameAtNum(0)))')).toBe('0')
-      await clickLink(0, '*save'); await state(7, 3)
+      await clickLink(0, '*save', held(3))
+      await expect.poll(() => read('System.getKeyState(VK_LBUTTON)', true, false)).toBe('0')
+      await state(7, 3)
       expect(await read('directoryGameStored()')).toBe('7|directory-game-chapter.ks|*checkpoint|1|1|1|1|0')
       const saved = await backup('directory-saved.json')
       await clickLink(1, '*change'); await state(99, 4)
       await clickLink(2, '*load'); await state(7, 5)
       await info.attach('directory-loaded', { body: await canvas.screenshot({ timeout: 5000 }), contentType: 'image/png' })
+      await info.attach('directory-before-restart', { body: await page.locator('#logs').innerText(), contentType: 'text/plain' })
+      await page.locator('#clear-log').click()
       await page.locator('#restart').click(); await ready(); await state(0, 1, true, '')
       const reopened = await backup('directory-reopened.json')
       expect(reopened.gameId).toBe(saved.gameId); expect(reopened.slot.equals(saved.slot)).toBe(true)
@@ -86,7 +98,7 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
     } catch (error) { failures.push(error) }
     for (const report of [
       () => info.attach('directory-source', { body: kagMacroDirectoryStory + '\n' + kagMacroDirectoryChapter + '\n' + kagMacroDirectoryGameSource, contentType: 'text/plain' }),
-      () => info.attach('directory-observations', { body: JSON.stringify({ backend, binary, observations, errors,
+      () => info.attach('directory-observations', { body: JSON.stringify({ backend, binary, drag, observations, errors,
         scope: 'Stock KAG registers a chapter through a write-only macro property, expands a locked macro and passes its score to the game handler. macros.call redirects the real call. Save, change, load, restart and return preserve the selected chapter and caller without serializing the properties or rerunning registration.' }, null, 2), contentType: 'application/json' }),
       async () => info.attach('directory-log', { body: await page.locator('#logs').innerText(), contentType: 'text/plain' }),
     ]) try { await report() } catch (error) { failures.push(error) }

@@ -8,6 +8,7 @@ const source = String.raw`
 var window=new Window();window.setInnerSize(160,80);window.visible=true;
 var root=new Layer(window,null);root.setSize(160,80);root.fillRect(0,0,160,80,0xff101010);
 var text="",tabs="",clicked="",keys="",touches=0,position="",hovered="",downTargets="",windowBoundary="",windowEnters=0,windowLeaves=0;
+var touchUps=0,mouseUps=0;
 window.onMouseEnter=function(){
   windowBoundary+="E"+(++windowEnters);root.fillRect(0,60,160,20,0xff207040);
   Debug.message("window-boundary:"+windowBoundary);
@@ -20,7 +21,7 @@ class Control extends Layer {
   function Control(name,x){super.Layer(global.window,root);this.name=name;left=x;visible=true;focusable=true;imeMode=imOpen;fillRect(0,0,32,32,0xffffffff);cursor=crHandPoint;hint="button "+name;}
   function onMouseMove(x,y,shift){if(!(shift & ssLeft))hovered=name;}
   function onMouseDown(x,y,button,shift){downTargets+=hovered+"/"+name+",";focus();}
-  function onMouseUp(x,y,button,shift){position=name+":"+x+","+y;Debug.message("input-up:"+position);}
+  function onMouseUp(x,y,button,shift){mouseUps++;position=name+":"+x+","+y;Debug.message("input-up:"+position);}
   function onClick(x,y){clicked+=name;Debug.message("clicked="+clicked);}
   function onKeyDown(key,shift,process){keys+=key+":"+System.getKeyState(key)+",";if(key==88)Debug.message("key-state="+key+":"+System.getKeyState(key));super.onKeyDown(...);}
   function onKeyPress(key,process){
@@ -30,6 +31,7 @@ class Control extends Layer {
   function onKeyUp(key,shift,process){if(key==VK_TAB)Debug.message("tab-released:"+name+":"+tabs);super.onKeyUp(...);}
   function onFocus(){Debug.message("input-focus:"+name);}
   function onTouchDown(x,y,cx,cy,id){touches++;}
+  function onTouchUp(x,y,cx,cy,id){Debug.message("touch-up:"+(++touchUps)+":"+name+":"+int(x)+","+int(y));}
 }
 var a=new Control("a",0),b=new Control("b",60);
 Debug.message("input-ready");
@@ -183,6 +185,42 @@ test.describe('touch input', () => {
           await page.touchscreen.tap(next.x, next.y)
           await expect(page.getByText('clicked=abab', { exact: true })).toBeVisible()
           await evaluate(page, '[touches,clicked,int(window.focusedLayer===b)].join("|")', '5|abab|1')
+
+          // Transfer real capture to the host while dragging from A over B.
+          // Its next move and eventual release never reach the canvas.
+          const transfer = await canvas.evaluateHandle(element => {
+            if (!(element instanceof HTMLCanvasElement)) throw new Error('Missing touch surface')
+            const host = element.parentElement!, observed: string[] = []
+            element.addEventListener('pointermove', event => {
+              if (!event.isTrusted || event.pointerType !== 'touch' || !element.hasPointerCapture(event.pointerId)) return
+              const id = event.pointerId
+              observed.push('canvas-move')
+              element.addEventListener('lostpointercapture', loss => {
+                if (loss.isTrusted && loss.pointerId === id) observed.push('canvas-lost')
+              }, { once: true })
+              host.addEventListener('pointerup', up => {
+                if (up.isTrusted && up.pointerId === id && up.target === host) observed.push('host-up')
+              }, { once: true })
+              host.setPointerCapture(id)
+            }, { once: true })
+            return observed
+          })
+          try {
+            await driver.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [press] })
+            await driver.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [next] })
+            await expect.poll(() => transfer.jsonValue()).toEqual(['canvas-move'])
+            await driver.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [release] })
+            await expect.poll(() => transfer.jsonValue()).toEqual(['canvas-move', 'canvas-lost'])
+            // Both events must reach the captured Layer before physical lift.
+            await expect(page.getByText('touch-up:6:a:70,10', { exact: true })).toBeVisible()
+            await expect(page.getByText('input-up:a:70,10', { exact: true })).toHaveCount(2)
+            await driver.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] })
+            await expect.poll(() => transfer.jsonValue()).toEqual(['canvas-move', 'canvas-lost', 'host-up'])
+          } finally { await transfer.dispose() }
+          await evaluate(page, '[touches,touchUps,mouseUps,clicked,position].join("|")', '6|6|6|abab|a:70,10')
+          await page.touchscreen.tap(next.x, next.y)
+          await expect(page.getByText('clicked=ababb', { exact: true })).toBeVisible()
+          await evaluate(page, '[touches,touchUps,mouseUps,clicked,int(window.focusedLayer===b)].join("|")', '7|7|7|ababb|1')
         } finally { await driver.detach() }
       }
       await page.locator('#stop').click()

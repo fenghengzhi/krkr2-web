@@ -1,5 +1,7 @@
 # 当前实现范围
 
+第 377 批在丢失触摸捕获时释放对应触点，保留其他输入。音频先于画面开始时，暂停定位可在原限时内重新请求首幅画面。待托管验证。[377 兼容范围](../decisions/377-touch-capture-and-opening-replay.md)
+
 第 376 批支持分片 MP4 先等待再播放余下媒体的编辑表。音轨索引恢复要求整张表采用一致的时间基准。待托管验证。[376 兼容范围](../decisions/376-fragment-delays-and-chapter-resume.md)
 
 第 375 批实现 Window.findFullScreenCandidates，在日志中列出浏览器视口和 32 位输出的评分。会话协议升至 91，待托管验证。[375 兼容范围](../decisions/375-fullscreen-queries-and-modal-resize.md)

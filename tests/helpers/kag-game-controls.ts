@@ -33,7 +33,8 @@ export async function kagGameLinkPoint(read: (expression: string) => Promise<str
  * preserving that protection when successive pages reuse a link's position. */
 export function kagGameLinkClick(page: Page, read: (expression: string) => Promise<string>, observations: unknown[]) {
   const canvas = page.locator('#stage canvas[data-window-id]')
-  return async (index: number, target: string, action: 'click' | 'release-outside' = 'click') => {
+  return async (index: number, target: string, drag?: { beforeRelease(): Promise<void> }) => {
+    const action = drag ? 'release-outside' : 'click'
     const { x, y, width, height, primaryWidth, primaryHeight, locked } = await kagGameLinkPoint(read, index, target)
     const approach = x >= 8 ? { x: x - 8, y: y }
       : x + 8 < primaryWidth ? { x: x + 8, y: y }
@@ -55,7 +56,7 @@ export function kagGameLinkClick(page: Page, read: (expression: string) => Promi
     const currentBox = await canvas.boundingBox()
     if (!currentBox) throw new Error('Game canvas has no visible bounds after hover')
     const position = { x: x * currentBox.width / primaryWidth, y: y * currentBox.height / primaryHeight }
-    if (action === 'click') return canvas.click({ position, timeout: 5000 })
+    if (!drag) return canvas.click({ position, timeout: 5000 })
     await canvas.hover({ position, timeout: 5000 })
     const releaseX = await canvas.evaluate(element => {
       const box = element.getBoundingClientRect()
@@ -78,7 +79,13 @@ export function kagGameLinkClick(page: Page, read: (expression: string) => Promi
     })
     try {
       await page.mouse.down()
-      try { await page.mouse.move(releaseX, currentBox.y + position.y) }
+      try {
+        // Stock MessageLayer processes a link in internalOnMouseDown.
+        // Observe the game while the real button is held, before either
+        // the pointer leaves the canvas or an up/click could be sent.
+        await drag.beforeRelease()
+        await page.mouse.move(releaseX, currentBox.y + position.y)
+      }
       finally { await page.mouse.up() }
       const events = await samples.jsonValue()
       observations.push({ releaseOutside: target, events })
@@ -128,7 +135,7 @@ export async function readGameConsole(page: Page, expression: string, prefix: st
 /** Inspect the active KAG game and click its actual rendered link rectangles. */
 export function kagGameControls(page: Page, observations: unknown[], options: { firstReadTimeout?: number } = {}) {
   let sequence = 0
-  const read = async (expression: string, keep = false) => {
+  const read = async (expression: string, keep = false, focus = true) => {
     const prefix = `kag-game-read-${++sequence}:`, began = Date.now(),
       budget = sequence === 1 ? options.firstReadTimeout ?? 5000 : 5000,
       sample = { prefix, expression, budget, began }, retain = keep || observations.length < 160
@@ -136,7 +143,7 @@ export function kagGameControls(page: Page, observations: unknown[], options: { 
     // Mark it before sending, and retain errors even past the normal cap.
     if (retain) observations.push(sample)
     try {
-      const { value, latency } = await readGameConsole(page, expression, prefix, budget)
+      const { value, latency } = await readGameConsole(page, expression, prefix, budget, focus)
       Object.assign(sample, { value, replyMs: latency, elapsedMs: Date.now() - began })
       return value
     } catch (error) {

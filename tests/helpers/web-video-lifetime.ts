@@ -1380,7 +1380,8 @@ export async function exerciseWebVideoLifetime(name: WebVideoLifetimeCase, bytes
         if (event === 'held' && writes.length === 4) atBoundary = true
         const ranges = video.seekable
         if (openingTrace.length >= 128) openingTrace.shift()
-        openingTrace.push({ event, epoch, ms: Math.round(performance.now() - start), id, write: writes.length,
+        const now = performance.now()
+        openingTrace.push({ event, epoch, now, ms: Math.round(now - start), id, write: writes.length,
           requested: writes.at(-1), clock: video.currentTime, ready: video.readyState, seeking: video.seeking,
           muted: video.muted, rate: video.playbackRate, volume: gain.volume, balance: gain.balance,
           paused: video.paused, ended: video.ended, visibility: document.visibilityState, error: video.error?.code,

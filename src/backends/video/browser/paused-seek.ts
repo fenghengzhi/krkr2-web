@@ -418,6 +418,28 @@ async function restoreFrameBoundary(video: HTMLVideoElement, options: SampleRepl
   }
 }
 
+const replayLimit = 2000
+
+function movingOpening(video: HTMLVideoElement): boolean {
+  return video.isConnected && video.ownerDocument.visibilityState === 'visible' && video.muted &&
+    !video.paused && !video.seeking && !video.ended && !video.error && video.readyState >= 2 &&
+    Number.isFinite(video.duration) && video.playbackRate > 0
+}
+
+/** On a long opening the next PTS can be beyond the entire muted playback
+ * budget. After a stale opening submission, enter the second sample away
+ * from its rounding edge. Both seeks must stay in the same seekable range. */
+function openingReplayNeighbour(video: HTMLVideoElement, timeline: VideoTimeline, start: number) {
+  const clock = video.currentTime * 1000, next = timeline.times[1]!
+  if (!movingOpening(video) || !(start <= clock && clock < timeline.times[0]!) ||
+      !(next - start >= replayLimit * video.playbackRate) || videoPresentedFrameAt(timeline, next) !== 1) return
+  const end = Math.min(timeline.times[2] ?? timeline.duration, timeline.duration, video.duration * 1000,
+    seekableEndAt(video.seekable, start) ?? 0)
+  if (!(end > next + .002)) return
+  const via = next + Math.min(10, (end - next) / 2)
+  if (videoFrameAt(timeline, via) === 1) return via
+}
+
 /** The owner hides and silences the decoder before handing it to us. A
  * moving callback must identify the requested PTS. After the pause event,
  * restore the exact clock and verify every channel of the submitted image.
@@ -430,12 +452,14 @@ export function replayPausedSample(video: HTMLVideoElement, options: SampleRepla
     ? truncatedFramePair(timeline, position) : undefined
   let settled = false, suspended = false, stopping = false, generation = 0, rewound = false
   let highest = options.previousFrames, handle: number | undefined, cancelLimit = () => {}, cancelRead = () => {}
-  let cancelRefresh = () => {}
+  let cancelRefresh = () => {}, playback: AbortController | undefined
   const pause = new AbortController()
   let resolve!: (value: VideoFrameCallbackMetadata) => void, reject!: (error: unknown) => void
   const result = new Promise<VideoFrameCallbackMetadata>((yes, no) => { resolve = yes; reject = no })
   const disarm = () => {
     generation++
+    playback?.abort()
+    playback = undefined
     cancelLimit()
     cancelRead()
     cancelRefresh()
@@ -489,7 +513,9 @@ export function replayPausedSample(video: HTMLVideoElement, options: SampleRepla
   const run = async (attempt: number) => {
     if (attempt !== generation) return
     current()
-    if (!fromAudio) await options.seek(options.start, pause.signal)
+    playback = new AbortController()
+    const operation = playback.signal
+    if (!fromAudio) await options.seek(options.start, operation)
     if (attempt !== generation) return
     current()
     let startedAt = performance.now(), previous: Uint8Array | undefined
@@ -514,6 +540,53 @@ export function replayPausedSample(video: HTMLVideoElement, options: SampleRepla
         void freeze(metadata, previous).catch(done)
       } catch (error) { done(error) }
     }
+    let moving: Promise<unknown>
+    const afterSeek = async (metadata: VideoFrameCallbackMetadata) => {
+      // Only the current, timestamped opening submission may wait for the
+      // outstanding seek. A seeked event alone is never a frame receipt.
+      await moving
+      if (attempt !== generation) return
+      current()
+      if (!video.paused && !video.seeking && video.readyState >= 2 &&
+          video.currentTime * 1000 >= options.start && highest === metadata.presentedFrames)
+        copy(metadata)
+      else request()
+    }
+    const rewind = async (missedOpening: boolean) => {
+      let via: number | undefined
+      if (missedOpening) {
+        // A notification from the previous play can consume the new
+        // registration while play() and the lead-in seek are still pending.
+        await moving
+        if (attempt !== generation) return
+        current()
+        via = openingReplayNeighbour(video, timeline, options.start)
+        if (via === undefined) { request(); return }
+      }
+      rewound = true
+      if (via !== undefined) {
+        // seeked may beat the compositor. Drain a possible neighbour
+        // notification and carry its counter into the return request.
+        const address = via
+        const visit = await observeOpeningRewind(video, timeline, highest, operation, async () => {
+          await options.seek(address, operation)
+          return false
+        }, schedule)
+        if (attempt !== generation) return
+        current()
+        highest = visit.count
+        const clock = video.currentTime * 1000, end = seekableEndAt(video.seekable, options.start)
+        if (!movingOpening(video) || end === undefined || end < via ||
+            !(clock >= via - .001 && clock <= end && clock < Math.min(timeline.duration, video.duration * 1000)) ||
+            videoFrameAt(timeline, clock) !== 1)
+          throw new Error('Muted opening replay lost its addressable neighbour')
+      }
+      startedAt = performance.now()
+      request()
+      moving = options.seek(options.start, operation)
+      await moving
+    }
+    const failCurrent = (error: unknown) => { if (attempt === generation) done(error) }
     const request = () => {
       handle = video.requestVideoFrameCallback((_now, metadata) => {
         if (attempt !== generation) return
@@ -522,8 +595,8 @@ export function replayPausedSample(video: HTMLVideoElement, options: SampleRepla
           current()
           const fresh = Number.isSafeInteger(metadata.presentedFrames) && metadata.presentedFrames > highest
           if (fresh) highest = metadata.presentedFrames
-          const live = fresh && Number.isFinite(metadata.presentationTime) && metadata.presentationTime >= startedAt &&
-            !video.paused && !video.seeking && video.readyState >= 2
+          const timely = fresh && Number.isFinite(metadata.presentationTime) && metadata.presentationTime >= startedAt
+          const live = timely && !video.paused && !video.seeking && video.readyState >= 2
           const frame = videoPresentedFrameAt(timeline, metadata.mediaTime * 1000)
           if (fresh && boundary) {
             cancelRead()
@@ -553,15 +626,20 @@ export function replayPausedSample(video: HTMLVideoElement, options: SampleRepla
               } catch (error) { done(error) }
             }
             capturePrevious()
+          } else if (fromAudio && timely && frame === 0 && !video.paused && video.seeking &&
+              matchesVideoClock(video.currentTime, options.start)) {
+            void afterSeek(metadata).catch(failCurrent)
+          } else if (fromAudio && !rewound && fresh && frame === 0 && !video.paused &&
+              metadata.presentationTime >= 0 && metadata.presentationTime < startedAt) {
+            // A higher counter alone cannot prove this attempt presented
+            // the picture. Keep it as a lower bound for the return.
+            void rewind(true).catch(failCurrent)
           } else if (live && !rewound && target === 0 && (fromAudio || (position === 0 && options.start === 0)) &&
               frame === 1 && video.currentTime * 1000 >= timeline.times[1]!) {
             // Starting playback may skip the buffer already at clock zero.
             // Re-arm before rewinding the moving decoder once. This neither
             // renews the playback limit nor accepts the neighbouring frame.
-            rewound = true
-            startedAt = performance.now()
-            request()
-            void options.seek(options.start, pause.signal).catch(error => { if (attempt === generation) done(error) })
+            void rewind(false).catch(failCurrent)
           } else request()
         } catch (error) { done(error) }
       })
@@ -571,13 +649,13 @@ export function replayPausedSample(video: HTMLVideoElement, options: SampleRepla
     // The caller also retains the original public presentation deadline.
     cancelLimit = schedule(() => {
       if (attempt === generation) done(new Error('Muted video did not present the requested frame'))
-    }, 2000)
+    }, replayLimit)
     // An edit has no earlier picture. Seeking paused can submit picture
     // zero before play() and leave only picture one for our registration.
     // Arm first and move the already muted decoder into the audio lead-in
     // in the same turn, before a playback callback can run.
-    if (fromAudio) await Promise.all([video.play(), options.seek(options.start, pause.signal)])
-    else await video.play()
+    moving = fromAudio ? Promise.all([video.play(), options.seek(options.start, operation)]) : video.play()
+    await moving
     // A real frame, a cancellation or a suspension can precede play()
     // resolving. Never install a watch for that retired attempt.
     if (attempt === generation && !video.paused && video.readyState >= 2 && options.watchRefresh)
