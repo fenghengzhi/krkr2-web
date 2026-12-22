@@ -1,5 +1,7 @@
 # 当前实现范围
 
+第 414 批允许首次打开影片时对一次被拒绝的目标画面重新定位，要求原有区间连续且新提交计数更大。待托管验证。[414 适用条件](../decisions/414-private-preroll-after-repeated-submission.md)
+
 第 413 批处理短片静音试播后迟到的片尾事件。仅在首次打开影片时允许额外定位一次，仍需新画面和正确时钟。待托管验证。[413 适用条件](../decisions/413-private-preroll-after-late-video-end.md)
 
 第 412 批接入 ZIP 方法 98，支持阶数 2 到 16、模型不超过 32 MiB 的 PPMd I。冻结模式与加密成员不支持。待托管验证。[412 适用范围](../decisions/412-ppmd-games-and-split-bookmarks.md)

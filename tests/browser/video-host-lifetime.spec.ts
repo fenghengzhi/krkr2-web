@@ -132,6 +132,7 @@ for (const name of [
   'reverted-private-preroll',
   'cached-private-preroll',
   'opening-retry',
+  'opening-retry-duplicate',
   'opening-retry-drift',
   'opening-retry-deadline',
   'opening-retry-cancel-interior',
@@ -437,9 +438,16 @@ for (const name of [
       expect(result.switchEvidence).toMatchObject([{
         phase: name, changed: name === 'opening-retry-drift' ? 2 : 1,
         comparedBytes: name === 'opening-retry-deadline' || name === 'opening-retry-cancel-interior' ? 0 : 12288,
+        ...(name === 'opening-retry-deadline' ? { timing: [{ delay: 15000, expiredAt: expect.any(Number),
+          cancelledAt: expect.any(Number) }], reason: expect.stringContaining('timed out restoring its opening clock') } : {}),
         ...(name === 'opening-retry-cancel-interior' ? { reason: expect.stringContaining('cancelled'),
           writes: [.043, 0, 1.043, .043, 1.543, .043, .543, 2.043, .043, .543].map(t => expect.closeTo(t, 6)) } : {}),
       }])
+      if (name === 'opening-retry-duplicate') {
+        const [entry] = result.switchEvidence as { first: VideoFrameCallbackMetadata; repeated: number; writes: number[] }[]
+        expect(entry.repeated).toBe(entry.first.presentedFrames)
+        expect(entry.writes.slice(0, 7)).toEqual([.043, 0, 1.043, .043, 1.543, 2.043, 1.543].map(t => expect.closeTo(t, 6)))
+      }
     }
     if (name === 'paused-mixer-recovery' || name === 'paused-overlay-recovery' || name === 'paused-layer-playback' ||
         name.startsWith('paused-interior-')) {

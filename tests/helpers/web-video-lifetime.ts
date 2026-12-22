@@ -116,6 +116,7 @@ export type WebVideoLifetimeCase =
   | 'reverted-private-preroll'
   | 'cached-private-preroll'
   | 'opening-retry'
+  | 'opening-retry-duplicate'
   | 'opening-retry-drift'
   | 'opening-retry-deadline'
   | 'opening-retry-cancel-interior'
@@ -250,6 +251,9 @@ export async function exerciseWebVideoLifetime(name: WebVideoLifetimeCase, bytes
   const displaceOpening = retryDisplaced || name === 'displaced-warm-opening' || name === 'displaced-paused-opening' || rejectOpening
   const displaced: { pixels?: Uint8ClampedArray } = {}
   const openingReturns: { time: number; frames: number; requested: number }[] = []
+  const intermediate: { time: number; frames: number; requested: number }[] = []
+  const duplicateOpening = name === 'opening-retry-duplicate'
+  const visitedNext = () => Math.abs(opening.writes[5]! - 2.043) < 1e-6
   const stalledReturn = name.startsWith('edit-return-stalled-')
   let traceOpening: ((event: string, id?: number, metadata?: VideoFrameCallbackMetadata) => void) | undefined
   let checkPausedOpening: (() => void) | undefined
@@ -268,6 +272,7 @@ export async function exerciseWebVideoLifetime(name: WebVideoLifetimeCase, bytes
   const tailCase = name.startsWith('cue-tail-')
   const holdTail = tailCase && name !== 'cue-tail-receipt' && name !== 'cue-tail-rearm'
   const originalCreate = document.createElement,
+    originalDeadline = PausableTimeouts.prototype.deadline,
     originalUrl = URL.createObjectURL,
     originalRevoke = URL.revokeObjectURL,
     originalRequest = HTMLVideoElement.prototype.requestVideoFrameCallback,
@@ -297,6 +302,11 @@ export async function exerciseWebVideoLifetime(name: WebVideoLifetimeCase, bytes
     if ((emptyCounters || refreshRebuilt && connected === 2) && !this.paused)
       refreshed.push({ clock: this.currentTime, paused: this.paused, muted: this.muted, held: held.size })
     const id = originalRequest.call(this, (now, metadata) => {
+      if (name.startsWith('opening-retry') && !frames.has(id)) {
+        traceOpening?.('late', id, metadata)
+        callback(now, metadata)
+        return
+      }
       if (partialIndex.element === this) partialIndex.presented = true
       const surface = this.closest<HTMLElement>('.video-presentation-surface')
       if (surface) {
@@ -313,8 +323,11 @@ export async function exerciseWebVideoLifetime(name: WebVideoLifetimeCase, bytes
       // attempts and the return to the boundary, as in Tests 474.
       const stalledOpening = retryDisplaced && [3, 4, 6].includes(opening.writes.length)
       if (!stalledOpening && ((name.startsWith('opening-retry') && opening.writes.length >= 6) ||
-          (displaceOpening && opening.writes.length >= 2)))
-        openingReturns.push({ time: metadata.mediaTime, frames: metadata.presentedFrames, requested: opening.writes.at(-1)! })
+          (displaceOpening && opening.writes.length >= 2))) {
+        const extra = name.startsWith('opening-retry') && visitedNext() && opening.writes.length <= 7
+        const receipts = extra ? intermediate : openingReturns
+        receipts.push({ time: metadata.mediaTime, frames: metadata.presentedFrames, requested: opening.writes.at(-1)! })
+      }
       if (stalledOpening || (holdFrames && !privateVisit) || (holdTail && Math.abs(metadata.mediaTime - 17 / 12) < .000001))
         held.set(id, { callback, now, metadata })
       else {
@@ -571,6 +584,12 @@ export async function exerciseWebVideoLifetime(name: WebVideoLifetimeCase, bytes
                 gain.volume === 0, 'The displaced frame became public')
             }
             opening.writes.push(value)
+            if (name.startsWith('opening-retry') && visitedNext() && opening.writes.length <= 7) {
+              const surface = element.closest<HTMLElement>('.video-presentation-surface')
+              check(element.paused && !element.seeking && gain.volume === 0 && surface?.style.opacity === '0',
+                'The extra intermediate seek lost its private surface')
+              if (duplicateOpening) holdFrames = false
+            }
             const move = displaceOpening && (opening.writes.length === 2 || rejectOpening) && value === 0
             redirectFrom = move ? openingReturns.length : undefined
             // Reproduce the wrong landing with a native seek, including
@@ -1969,6 +1988,22 @@ export async function exerciseWebVideoLifetime(name: WebVideoLifetimeCase, bytes
         throw new Error('Missing numbered opening after the audio lead-in')
       holdFrames = true
       const started = performance.now()
+      // Record the real deadline. A busy compositor can postpone delivery
+      // of an already due timer and of the rejection on the message port.
+      type Timing = { armedAt: number; delay: number; checks: number; expiredAt?: number; cancelledAt?: number }
+      const timing: Timing[] = []
+      if (deadline) PausableTimeouts.prototype.deadline = function (delay, expire) {
+        const record: Timing = { armedAt: performance.now() - started, delay, checks: 0 }
+        timing.push(record)
+        const live = originalDeadline.call(this, delay, () => {
+          record.expiredAt = performance.now() - started
+          expire()
+        })
+        return {
+          check() { record.checks++; live.check() },
+          cancel() { record.cancelledAt ??= performance.now() - started; live.cancel() },
+        }
+      }
       const loading = send({ op: 'open', id: 7, epoch: 1, name: 'opening-clock.mp4', bytes, timeline,
         settings: { ...defaultVideoSettings(), mode: 1 } })
       await Promise.race([loading, until(() => {
@@ -1978,12 +2013,13 @@ export async function exerciseWebVideoLifetime(name: WebVideoLifetimeCase, bytes
       const [video] = audio
       if (!(video instanceof HTMLVideoElement) || video.currentTime >= 1.043 || !video.muted || held.size !== 1)
         throw new Error('Missing the real first picture during muted warmup')
-      const release = () => {
+      const release = (counter?: number) => {
         const [id, value] = held.entries().next().value!
         held.delete(id)
         frames.delete(id)
-        traceOpening?.('release', id, value.metadata)
-        value.callback(value.now, value.metadata)
+        const report = counter === undefined ? value.metadata : { ...value.metadata, presentedFrames: counter }
+        traceOpening?.(counter === undefined ? 'release' : 'repeat-counter', id, report)
+        value.callback(value.now, report)
         return value.metadata
       }
       const context = new OffscreenCanvas(64, 48).getContext('2d', { willReadFrequently: true })!
@@ -2023,10 +2059,14 @@ export async function exerciseWebVideoLifetime(name: WebVideoLifetimeCase, bytes
         delayed?.callback(delayed.now, delayed.metadata)
         check(opening.writes.length === 5, 'A retired registration advanced the opening')
         let reason: string | undefined, retried: VideoFrameCallbackMetadata | undefined
+        const repeated = duplicateOpening ? first.presentedFrames : undefined
         if (!deadline) {
           await until(() => held.size === 1)
-          holdFrames = cancelInterior
-          retried = release()
+          // Repeat only the counter of the first picture. Keep the real
+          // submission time, PTS and pixels, then release all callbacks
+          // once the decoder actually seeks forward to picture two.
+          holdFrames = cancelInterior || duplicateOpening
+          retried = release(repeated)
           check(retried.presentedFrames > first.presentedFrames && retried.mediaTime >= 1.043 - .000001 &&
             retried.mediaTime < 2.043, 'The browser did not resubmit the intermediate picture')
         }
@@ -2050,8 +2090,13 @@ export async function exerciseWebVideoLifetime(name: WebVideoLifetimeCase, bytes
           check(reason.includes(deadline ? 'timed out restoring its opening clock' : 'lost its recovered opening picture'),
             'Unexpected private opening failure: ' + reason)
           if (deadline) {
-            check(performance.now() - started >= 14500 && performance.now() - returning < 14500 &&
-              opening.writes.length === 5, 'A private retry renewed the opening deadline')
+            const [budget] = timing
+            check(timing.length === 1 && budget.delay === 15000 && budget.checks > 0 &&
+              budget.armedAt <= returning - started && budget.armedAt + budget.delay - (returning - started) < 14500 &&
+              budget.expiredAt !== undefined && budget.expiredAt - budget.armedAt >= 14500 &&
+              budget.cancelledAt !== undefined && budget.expiredAt <= budget.cancelledAt &&
+              performance.now() - started >= 14500 && opening.writes.length === 5,
+            'A private retry changed the opening deadline')
             check(reason.includes('"phase":"excursion"') && reason.includes('"paused":true') &&
               reason.includes('"seeking":false'), 'The timeout lost the stopped decoder state: ' + reason)
           }
@@ -2067,15 +2112,24 @@ export async function exerciseWebVideoLifetime(name: WebVideoLifetimeCase, bytes
         if (!deadline && !cancelInterior) {
           // After a stalled boundary a later sample may be followed by the
           // first PTS and, when necessary, one more private midpoint.
-          const returned = openingReturns.at(-1), last = opening.writes.length - 1
-          const midway = Math.abs(opening.writes[6]! - .543) < 1e-6
-          const excursion = (last === 9 || last === 10 && Math.abs(opening.writes[9]! - .543) < 1e-6) &&
-            midway && [1.043, 2.043].some(time => Math.abs(opening.writes[7]! - time) < 1e-6) &&
-            Math.abs(opening.writes[8]! - .043) < 1e-6 && returned &&
+          const recovered = intermediate.at(-1)
+          if (duplicateOpening || visitedNext()) {
+            check(visitedNext() && Math.abs(opening.writes[6]! - 1.543) < 1e-6 &&
+              recovered && recovered.requested === opening.writes[6] && recovered.frames > retried!.presentedFrames &&
+              recovered.time >= 1.043 - .000001 && recovered.time < 2.043 &&
+              intermediate.slice(0, -1).every(entry => entry.frames < recovered.frames),
+            'Missing a fresh intermediate picture after the forward visit')
+          }
+          const restoring = opening.writes.slice(visitedNext() ? 7 : 5)
+          const returned = openingReturns.at(-1), last = restoring.length - 1
+          const midway = Math.abs(restoring[1]! - .543) < 1e-6
+          const excursion = (last === 4 || last === 5 && Math.abs(restoring[4]! - .543) < 1e-6) &&
+            midway && [1.043, 2.043].some(time => Math.abs(restoring[2]! - time) < 1e-6) &&
+            Math.abs(restoring[3]! - .043) < 1e-6 && returned &&
             openingReturns.slice(0, -1).every(entry => entry.frames < returned.frames)
-          check(copies.length === 4 && (last === 6 || last === 7 && midway || excursion) &&
-            Math.abs(opening.writes[5]! - .043) < 1e-6 && opening.writes[last] === 0 &&
-            returned && returned.requested === opening.writes[last - 1] && returned.frames > retried!.presentedFrames &&
+          check(copies.length === 4 && (last === 1 || last === 2 && midway || excursion) &&
+            Math.abs(restoring[0]! - .043) < 1e-6 && restoring[last] === 0 &&
+            returned && returned.requested === restoring[last - 1] && returned.frames > (recovered?.frames ?? retried!.presentedFrames) &&
             returned.time >= .043 - .000001 && returned.time < 1.043 &&
             original.every((value, i) => copies[2]![i] === value &&
               copies[3]![i] === (drift && i === original.length - 2 ? value ^ 1 : value)),
@@ -2083,14 +2137,19 @@ export async function exerciseWebVideoLifetime(name: WebVideoLifetimeCase, bytes
         }
         check(!frames.size && !held.size && !document.querySelector('.video-presentation-surface'),
           'A private picture or callback outlived its owner')
-        switchEvidence.push({ phase: name, writes: opening.writes.slice(), first, retried, openingReturns, delayed: delayed?.metadata,
+        switchEvidence.push({ phase: name, writes: opening.writes.slice(), first, retried, repeated, intermediate,
+          openingReturns, delayed: delayed?.metadata, timing, returningAt: returning - started,
           comparedBytes: deadline || cancelInterior ? 0 : original.length, changed, reason, elapsed: performance.now() - started })
       } catch (error) {
-        const observation = { name, writes: opening.writes, openingReturns, changed, copies: copies.length,
+        const observation = { name, writes: opening.writes, intermediate, openingReturns, timing, changed, copies: copies.length,
           clock: video.currentTime, paused: video.paused, seeking: video.seeking, ready: video.readyState,
           pending: frames.size, held: [...held.values()].map(item => item.metadata), elapsed: performance.now() - started }
         throw new Error(String(error) + ' ' + JSON.stringify(observation), { cause: error })
-      } finally { prototype.getImageData = readback; holdFrames = false }
+      } finally {
+        prototype.getImageData = readback
+        holdFrames = false
+        if (deadline) openingTrace.push({ event: 'deadline', timing })
+      }
     } else if (stalledFirst) {
       const timeline = await readVideoTimeline(bytes), cancel = name === 'cancel-forward-paused-opening'
       if (!timeline || timeline.audioStreams !== 1 || Math.abs(timeline.times[0]! - 43) > .001)
@@ -3749,6 +3808,7 @@ export async function exerciseWebVideoLifetime(name: WebVideoLifetimeCase, bytes
     failAudioConnect = false
     await host?.close().catch(() => {})
     refreshBlock?.restore()
+    PausableTimeouts.prototype.deadline = originalDeadline
     document.createElement = originalCreate
     URL.createObjectURL = originalUrl
     URL.revokeObjectURL = originalRevoke

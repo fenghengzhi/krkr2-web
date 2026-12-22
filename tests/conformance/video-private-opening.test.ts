@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { getEventListeners } from 'node:events'
 import test from 'node:test'
 import { privateOpeningExcursion, privateSampleAddress, privateSampleTarget, VideoSampleHistory, waitForClockPresentation,
-  type PrivateOpeningVisit } from '../../src/backends/video/browser/clock-seek.ts'
+  type PrivateOpeningVisit, type PrivateSeekRejection } from '../../src/backends/video/browser/clock-seek.ts'
 import { editedOpeningReplayStart, pausedSeekLeadIn, replayPausedSample, seekAddressedOpening, seekPausedOpening, startupOpeningLeadIn,
   VideoSeekRetries } from '../../src/backends/video/browser/paused-seek.ts'
 import { observeOpeningRewind } from '../../src/backends/video/browser/first-frame-recovery.ts'
@@ -36,8 +36,9 @@ test('only a paused private address with a unique frame and continuous seekable 
   assert.equal(privateSampleAddress(stopped, timeline, 0, 80), undefined)
 })
 
-function decoder(visit = false) {
+function decoder(visit = false, opening?: { active: boolean; beforeSeeked?(time: number): void }) {
   const abort = new AbortController(), pending = new Map<number, VideoFrameRequestCallback>()
+  const rejections: PrivateSeekRejection[] = []
   const writes: number[] = [], observed: number[] = []
   let handle = 0, watching = 0, schedules = 0
   const alarms: { retry?: () => void; expire?: () => void; neighbour?: () => void } = {}
@@ -57,20 +58,24 @@ function decoder(visit = false) {
     const callback = pending.get(handle)!
     assert(callback)
     pending.delete(handle)
-    return (seconds: number, count: number) => callback(performance.now(), {
-      mediaTime: seconds, presentedFrames: count, presentationTime: performance.now(),
+    return (seconds: number, count: number, presentationTime = performance.now()) => callback(performance.now(), {
+      mediaTime: seconds, presentedFrames: count, presentationTime,
     } as VideoFrameCallbackMetadata)
   }
   const seek = async (time: number) => {
     assert.equal(pending.size, time === 0 ? 0 : 1, 'register before assigning the private clock')
     writes.push(time)
     state.currentTime = time / 1000
+    opening?.beforeSeeked?.(time)
   }
   const wait = () => waitForClockPresentation(video, 80, 1, abort.signal, () => {}, seek, (expired) => {
     alarms.expire = expired
     return () => { delete alarms.expire }
   }, sample => observed.push(sample.mediaTime), undefined, privateSampleTarget(video, timeline, 1, schedule, visit ? {
     history,
+    canVisit: opening && (() => opening.active),
+    afterSeekActive: opening && (() => opening.active),
+    onRejected: detail => rejections.push(detail),
     schedule(callback, delay) {
       assert.equal(delay, 100)
       alarms.neighbour = callback
@@ -87,7 +92,7 @@ function decoder(visit = false) {
     assert.equal(alarms.expire, undefined)
     assert.equal(alarms.neighbour, undefined)
   }
-  return { abort, alarms, history, observed, pending, schedule, seek, state, take, video, wait, watch, writes, released }
+  return { abort, alarms, history, observed, pending, rejections, schedule, seek, state, take, video, wait, watch, writes, released }
 }
 
 // WebKit Tests 418. Playback had advanced to 2.18473 s, while the only
@@ -265,8 +270,8 @@ async function endedPreroll(options: { beforePause?: number; elapsed?: number; e
   } })
   const target = privateSampleTarget(f.video, track, 1, f.schedule, {
     history: f.history, schedule: f.schedule, canVisit: () => current && state.seeking,
-    warmup: { beforePause: options.beforePause ?? 0, elapsed: options.elapsed ?? 4150,
-      afterSeekActive: () => current && !state.seeking },
+    warmup: { beforePause: options.beforePause ?? 0, elapsed: options.elapsed ?? 4150 },
+    afterSeekActive: () => current && !state.seeking,
   })
   const result = waitForClockPresentation(f.video, 125, 1, f.abort.signal, () => {}, (position, refresh) => {
     if (f.writes.length) assert.equal(refresh, true)
@@ -589,6 +594,174 @@ test('private preroll can visit the previous picture once and still needs a new 
     await done
     assert.deepEqual(f.observed, [.08])
     f.released()
+  }
+})
+
+async function intermediatePreroll(mode = '') {
+  const opening = { active: true, beforeSeeked(time: number) {
+    if (mode === 'early' && time === 100 && f.writes.length === 3) f.take()(.08, 4)
+  } }
+  const f = decoder(true, opening)
+  if (mode === 'short') f.state.seekable = { ...stopped.seekable, end: () => .119 }
+  const result = f.wait(), deadline = f.alarms.expire
+  await tick()
+  // A growing index can expose picture 2 before the first retry. Keep
+  // the original limit, with the usual midpoint now available.
+  if (mode === 'short') f.state.seekable = stopped.seekable
+  f.alarms.retry!()
+  await tick()
+  f.take()(.04, 4)
+  await tick()
+  assert.deepEqual(f.writes, [80, 40, 100])
+  assert.equal(f.alarms.expire, deadline)
+  return { ...f, opening, result, deadline }
+}
+
+test('a rejected private submission can use the next picture once and requires a newer target after returning', async () => {
+  for (const mode of ['duplicate', 'early', 'stale interval', 'missing neighbour']) {
+    const f = await intermediatePreroll(mode)
+    if (mode === 'stale interval') f.take()(.1, 5, 0)
+    else if (mode !== 'early') f.take()(.08, 4)
+    const [report] = f.rejections
+    assert.equal(report.sought, mode !== 'early')
+    assert.equal(report.inTarget, true)
+    assert.equal(report.position, 100)
+    assert.equal(report.mediaTime, mode === 'stale interval' ? 100 : 80)
+    assert.equal(report.counterBefore, 4)
+    assert.equal(report.presentedFrames, mode === 'stale interval' ? 5 : 4)
+    const late = f.pending.values().next().value!, retry = f.alarms.retry!
+    retry()
+    retry()
+    await tick()
+    assert.deepEqual(f.writes, [80, 40, 100, 120])
+    if (mode === 'missing neighbour') f.alarms.neighbour!()
+    else f.take()(.12, 6)
+    await tick()
+    assert.equal(f.history.has(2), mode !== 'missing neighbour')
+    late(performance.now(), { mediaTime: .08, presentedFrames: 99, presentationTime: performance.now() } as VideoFrameCallbackMetadata)
+    assert.equal(f.rejections.length, 1)
+    f.take()(.08, mode === 'missing neighbour' ? 4 : 6)
+    f.take()(.12, 7)
+    f.take()(.08, 7)
+    retry()
+    assert.deepEqual(f.observed, [])
+    assert.deepEqual(f.writes, [80, 40, 100, 120, 100])
+    assert.equal(f.alarms.expire, f.deadline)
+    f.take()(.08, 8)
+    await f.result
+    assert.deepEqual(f.observed, [.08])
+    f.released(3)
+  }
+})
+
+test('a missing, unrelated or invalid submission cannot move the private clock again', async () => {
+  const f = await intermediatePreroll()
+  assert.equal(f.alarms.retry, undefined)
+  f.take()(.12, 5)
+  assert.equal(f.rejections[0].inTarget, false)
+  f.take()(.08, NaN)
+  f.take()(.08, 0)
+  f.take()(.08, 5, NaN)
+  f.take()(.08, 5, performance.now() + 10000)
+  assert.equal(f.alarms.retry, undefined)
+  f.take()(.08, 5)
+  const retired = f.alarms.retry as (() => void) | undefined
+  assert(retired)
+  f.take()(.08, 6)
+  await f.result
+  retired()
+  assert.deepEqual(f.observed, [.08])
+  assert.deepEqual(f.writes, [80, 40, 100])
+  f.released(3)
+})
+
+test('moving within the target without a previous visit cannot unlock a later picture', async () => {
+  const f = decoder(true, { active: true })
+  const result = f.wait()
+  await tick()
+  f.state.seekable = { length: 2, start: (i = 0) => i ? .075 : 0, end: (i = 0) => i ? 4.02 : .06 }
+  f.alarms.retry!()
+  await tick()
+  f.state.seekable = stopped.seekable
+  f.take()(.08, 1)
+  assert.equal(f.alarms.retry, undefined)
+  assert.deepEqual(f.writes, [80, 100])
+  f.take()(.08, 2)
+  await result
+  f.released(2)
+})
+
+test('the next private picture must still be uniquely addressable under the original owner and ranges', async () => {
+  for (const mode of ['short', 'gap', 'moved', 'retired', 'hidden', 'playing', 'detached', 'seeking', 'duration']) {
+    const f = await intermediatePreroll(mode)
+    f.take()(.08, 4)
+    if (mode === 'gap') f.state.seekable = { length: 2, start: (i = 0) => i ? .12 : 0, end: (i = 0) => i ? 4.02 : .11 }
+    if (mode === 'moved') f.state.currentTime = .101
+    if (mode === 'retired') f.opening.active = false
+    if (mode === 'hidden') f.state.ownerDocument.visibilityState = 'hidden'
+    if (mode === 'playing') f.state.paused = false
+    if (mode === 'detached') f.state.isConnected = false
+    if (mode === 'seeking') f.state.seeking = true
+    if (mode === 'duration') f.state.duration = .12
+    f.alarms.retry!()
+    await tick()
+    assert.deepEqual(f.writes, [80, 40, 100], mode)
+    f.abort.abort()
+    await assert.rejects(f.result, /cancelled/)
+    f.released(3)
+  }
+  for (const times of [[40, 80], [40, 80, 120, 120], [40, 80, 120, 110]]) {
+    const f = decoder()
+    f.state.currentTime = .1
+    const target = privateSampleTarget(f.video, { ...timeline, times }, 1, f.schedule, {
+      history: f.history, schedule: f.schedule, canVisit: () => true, afterSeekActive: () => true,
+    })
+    assert.equal(target.privateRetry!.neighbours!.next!(100), undefined)
+  }
+})
+
+test('the return from the next private picture respects suspension, closure, deadline and range changes', async () => {
+  for (const mode of ['paused', 'hidden', 'closed', 'expired', 'changed']) {
+    const f = await intermediatePreroll()
+    f.take()(.08, 4)
+    f.alarms.retry!()
+    await tick()
+    const late = f.alarms.neighbour!
+    const changed = mode === 'changed' ? assert.rejects(f.result, /lost the return/) : undefined
+    if (mode === 'hidden') f.state.ownerDocument.visibilityState = 'hidden'
+    else if (mode === 'changed') f.state.seekable = { ...stopped.seekable, end: () => .11 }
+    else f.opening.active = false
+    if (mode === 'expired') {
+      f.deadline!()
+      await assert.rejects(f.result, /timed out/)
+    } else f.take()(.12, 5)
+    await tick()
+    late()
+    assert.deepEqual(f.writes, [80, 40, 100, 120], mode)
+    assert.deepEqual(f.observed, [])
+    if (changed || mode === 'expired') {
+      await changed
+      f.released(3)
+      continue
+    }
+    const resume = f.alarms.retry!
+    assert.equal(f.alarms.expire, f.deadline)
+    if (mode === 'closed') {
+      f.abort.abort()
+      await assert.rejects(f.result, /cancelled/)
+      resume()
+      assert.equal(f.writes.length, 4)
+    } else {
+      f.opening.active = true
+      f.state.ownerDocument.visibilityState = 'visible'
+      resume()
+      resume()
+      assert.deepEqual(f.writes, [80, 40, 100, 120, 100])
+      f.take()(.08, 6)
+      await f.result
+      assert.deepEqual(f.observed, [.08])
+    }
+    f.released(4)
   }
 })
 

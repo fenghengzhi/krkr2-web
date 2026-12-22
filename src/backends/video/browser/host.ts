@@ -26,7 +26,7 @@ import { VideoEncodedResources, type VideoEncodedSource, type VideoEncodedVarian
 import { VideoSampleHistory, videoSeekTime, frozenSeekTime, matchesVideoClock, videoSeekIndexPending, seekVideoClock, waitForClockPresentation, privateSampleTarget,
   pausedSeekExcursion, pausedVisibleRetry, frameRetryTarget, positionPresentationTarget, preparedOpeningTarget, departedFrame,
   initialFrameSample,
-  type ClockPresentationTarget, type ClockPresentationRecovery } from './clock-seek.ts'
+  type ClockPresentationTarget, type ClockPresentationRecovery, type PrivateSeekRejection } from './clock-seek.ts'
 import { VideoPeriod } from '../../../engine/media/video-period.ts'
 import { mfAudioGains, mfClockSnapshot, mfFrameTime } from '../../../engine/media/video-mf.ts'
 import { canRetainOpeningPicture, canRetainSelectedOpening, canRetryFirstSampleSeek, canRetryOpeningRewind, firstFrameRecoveryExcursion, firstFrameRecoveryPosition, needsFreshOpening,
@@ -133,6 +133,7 @@ interface VideoStage extends VideoPreparation {
 interface FirstFrameWait {
   expire?: () => void
   retriedFirstSample?: boolean
+  rejectedPicture?: PrivateSeekRejection
   warmup?: { beforePause?: number; stopped: number; playingMilliseconds: number; playbackRate: number }
   restoring?: 'pause' | 'replay' | 'rewind' | 'excursion' | 'first-picture' | 'lead-in' | 'clock'
   discarded?: SilentProgress
@@ -1581,6 +1582,7 @@ export class WebVideoHost {
     // image, and layer readback can copy transparent pixels instead of a frame.
     opening.restoring = undefined
     opening.warmup = undefined
+    opening.rejectedPicture = undefined
     let restoreTime: number | undefined, initialSampleSeek: number | undefined, recovered = false, replayed = false,
       playingSince: number | undefined, beforePause: number | undefined, primary: unknown
     const presentation: { element?: HTMLDivElement } = {},
@@ -1592,6 +1594,8 @@ export class WebVideoHost {
       target = replacementSeconds === undefined ? undefined : replacementSeconds * 1000,
       laterTarget = !!stage.previous && target !== undefined && Number.isFinite(target) && target > 0 &&
         !!movie.timeline && target < movie.timeline.duration && videoFrameAt(movie.timeline, target) > 0
+    const privateSurface = () => !!presentation.element?.isConnected &&
+      element.parentElement === presentation.element && presentation.element.style.opacity === '0'
     const ensurePrivatePresentation = () => {
       if (presentation.element || (stage.previous && movie.container.parentElement === this.parking)) return
       const surface = presentation.element = document.createElement('div')
@@ -1802,8 +1806,6 @@ export class WebVideoHost {
             loaded = true
             if (!presented && movie.timeline?.times.length && movie.timeline.times[0]! >= 0) {
               const replaceable = !!stage.previous || movie.settings.mode === 1
-              const privateSurface = () => !!presentation.element?.isConnected &&
-                element.parentElement === presentation.element && presentation.element.style.opacity === '0'
               const allowed = () => !settled && !presented && !this.closed && !this.isPaused &&
                 element.ownerDocument.visibilityState === 'visible' && !movie.disposed && movie.element === element &&
                 !stage.disposed && !stage.abort.signal.aborted && this.stages.get(movie.id) === stage &&
@@ -1925,6 +1927,7 @@ export class WebVideoHost {
         if (!excursion && movie.presentedTime === undefined && first === 0)
           throw new Error('Video lost its presented opening image at zero')
         const scheduleRetry = (retry: () => void) => this.schedulePrivateRetry(element, retry)
+        const onRejected = (detail: PrivateSeekRejection) => { opening.rejectedPicture = detail }
         if (excursion !== undefined && !displaced) {
           // The first real warmup submission may still be the first sample
           // even though pause publishes a later clock. Seeking straight back
@@ -1934,11 +1937,11 @@ export class WebVideoHost {
           opening.restoring = 'excursion'
           await this.seekClockPresented(movie, excursion.position, () => this.stageCurrent(stage), undefined,
             privateSampleTarget(element, timeline, excursion.frame, scheduleRetry, {
-              history: movie.seenSamples, schedule: (retry, delay = 100) => this.timeouts.start(delay, retry),
+              history: movie.seenSamples, onRejected, schedule: (retry, delay = 100) => this.timeouts.start(delay, retry),
               warmup: !stage.previous && !replayed && refreshOpening && beforePause !== undefined
-                ? { beforePause, elapsed: playingMilliseconds * element.playbackRate,
-                  afterSeekActive: () => !this.isPaused && stage.movie === movie && movie.element === element &&
-                    !movie.seeking && !movie.disposed } : undefined,
+                ? { beforePause, elapsed: playingMilliseconds * element.playbackRate } : undefined,
+              afterSeekActive: !stage.previous ? () => !this.isPaused && stage.movie === movie && movie.element === element &&
+                !movie.seeking && !movie.disposed && privateSurface() : undefined,
               canVisit: !stage.previous ? () => !this.isPaused && stage.movie === movie && movie.seeking : undefined,
             }))
         }
@@ -1949,7 +1952,7 @@ export class WebVideoHost {
           ? startupOpeningLeadIn(element, timeline, address * 1000, openingPosition,
             displaced ? movie.presentedTime : undefined) : undefined
         const openingTarget = privateSampleTarget(element, timeline, 0, returnToStart ? scheduleRetry : undefined, {
-          history: movie.seenSamples, leadIn,
+          history: movie.seenSamples, leadIn, onRejected,
           schedule: (retry, delay = 100) => this.timeouts.start(delay, retry),
           canVisit: () => !this.isPaused && stage.movie === movie && element.paused,
         })
@@ -1965,7 +1968,9 @@ export class WebVideoHost {
           openingTarget.requireNewCounter = true
         }
         opening.restoring = 'first-picture'
+        opening.rejectedPicture = undefined
         await this.seekClockPresented(movie, openingPosition, () => this.stageCurrent(stage), undefined, openingTarget)
+        opening.rejectedPicture = undefined
         if (returnToStart && element.currentTime !== address) {
           // Once a private sample has been recovered, seeked alone cannot
           // prove it survived returning to the beginning of the audio.
@@ -2355,6 +2360,7 @@ export class WebVideoHost {
         try {
           restoreTimeout += ' ' + JSON.stringify({ phase: opening.restoring, currentTime: video.currentTime,
             warmup: opening.warmup, retriedFirstSample: opening.retriedFirstSample,
+            rejectedPicture: opening.rejectedPicture,
             paused: video.paused, seeking: video.seeking, readyState: video.readyState,
             presentedTime: movie.presentedTime, presentedFrames: movie.presentedFrames })
         } catch { /* Unavailable media properties must not prevent cancellation. */ }

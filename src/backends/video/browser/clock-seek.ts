@@ -146,6 +146,20 @@ export function hasClockAlignedPresentation(source: ClockPresentationSource, pos
   return acquiredAt >= startedAt && acquiredAt <= receivedAt
 }
 
+/** One live submission rejected by the private opening waiter. Times are
+ * milliseconds. Keep this separate from the last accepted movie frame. */
+export interface PrivateSeekRejection {
+  attempt: number
+  position: number
+  sought: boolean
+  inTarget: boolean
+  mediaTime: number
+  presentedFrames: number
+  counterBefore: number
+  presentationTime: number
+  startedAt: number
+}
+
 /** A public frame seek sets a media clock. A fresh compositor submission is a
  * separate condition: its mediaTime need not equal that requested clock.
  * Keep this gate distinct from exact-PTS lookup and retained-image comparison. */
@@ -168,6 +182,7 @@ export interface ClockPresentationTarget {
   privateRetry?: {
     schedule(retry: () => void): () => void
     address(position: number): number | undefined
+    onRejected?(detail: PrivateSeekRejection): void
     /** Initial preroll only. The original seek is still outstanding,
      * even if the decoder has fallen back to a previous clock. */
     canReissue?(position: number, repeated: boolean, submittedClock?: number): boolean
@@ -175,11 +190,15 @@ export interface ClockPresentationTarget {
      * displaced its clock before the exact requested picture arrived. */
     canRestoreAfterEnd?(position: number): boolean
     watchSettlement?(check: () => void): () => void
-    previous?: {
+    neighbours?: {
       timeline: VideoTimeline
       history: VideoSampleHistory
       schedule: ClockPresentationRecovery['schedule']
-      address(position: number, interior: number): number | undefined
+      previous(position: number, interior: number): number | undefined
+      /** After a rejected submission at the interior clock, a private
+       * decoder may move to the next sample once and then return. */
+      active?(): boolean
+      next?(interior: number, visited?: number): { frame: number; via: number } | undefined
     }
     opening?: PrivateOpeningVisit & {
       timeline: VideoTimeline
@@ -300,9 +319,12 @@ export function privateSampleTarget(video: HTMLVideoElement, timeline: VideoTime
   schedule?: (retry: () => void) => () => void,
   visit?: Omit<PrivateOpeningVisit, 'canVisit'> & {
     canVisit?: () => boolean
-    warmup?: { beforePause: number; elapsed: number; afterSeekActive?: () => boolean }
+    afterSeekActive?: () => boolean
+    onRejected?(detail: PrivateSeekRejection): void
+    warmup?: { beforePause: number; elapsed: number }
   }): ClockPresentationTarget {
-  const canVisit = visit?.canVisit
+  const canVisit = visit?.canVisit, afterSeekActive = visit?.afterSeekActive
+  const active = afterSeekActive && (() => afterSeekActive() && video.ownerDocument.visibilityState === 'visible')
   const originalEnd = schedule && canVisit
     ? seekableEndAt(video.seekable, timeline.times[0]!) : undefined
   // The pause event can publish zero even after the decoder has advanced.
@@ -315,7 +337,7 @@ export function privateSampleTarget(video: HTMLVideoElement, timeline: VideoTime
     contains: time => videoReportedFrameAt(timeline, time) === frame,
     exact: time => videoPresentedFrameAt(timeline, time) === frame,
     privateRetry: schedule && {
-      schedule,
+      schedule, onRejected: visit?.onRejected,
       address: position => video.isConnected && video.ownerDocument.visibilityState === 'visible'
         ? privateSampleAddress(video, timeline, frame, position) : undefined,
       // WebKit can finish a short muted movie while still reporting zero
@@ -323,8 +345,8 @@ export function privateSampleTarget(video: HTMLVideoElement, timeline: VideoTime
       // this repair to a fully indexed movie the warmup could have finished.
       canRestoreAfterEnd: warmup?.beforePause === 0 && Number.isFinite(warmup.elapsed) &&
         warmup.elapsed >= timeline.duration && originalEnd !== undefined && originalEnd >= timeline.duration &&
-        matchesVideoClock(video.duration, timeline.duration) && warmup.afterSeekActive ? position => {
-          if (!warmup.afterSeekActive?.() || !video.isConnected || video.ownerDocument.visibilityState !== 'visible' ||
+        matchesVideoClock(video.duration, timeline.duration) && afterSeekActive ? position => {
+          if (!afterSeekActive() || !video.isConnected || video.ownerDocument.visibilityState !== 'visible' ||
               !video.paused || !video.ended || video.seeking || video.readyState < 2 || video.error ||
               !matchesVideoClock(video.duration, timeline.duration) ||
               !matchesVideoClock(video.currentTime, timeline.duration)) return false
@@ -378,10 +400,9 @@ export function privateSampleTarget(video: HTMLVideoElement, timeline: VideoTime
           ? privateOpeningExcursion(video, timeline, position, rejected, originalEnd) : undefined,
       } : undefined,
       // Some paused decoders do not resubmit when moving within one
-      // picture. A private intermediate sample may leave it once before
-      // retrying. Never bridge two independently addressable ranges.
-      previous: visit && frame > 0 ? { ...visit, timeline,
-        address: (position, interior) => {
+      // picture. Never bridge two independently addressable ranges.
+      neighbours: visit && frame > 0 ? { history: visit.history, schedule: visit.schedule, timeline,
+        previous: (position, interior) => {
           const previous = timeline.times[frame - 1], ranges = video.seekable
           if (!(previous >= 0 && previous + .001 < timeline.times[frame]!) ||
               videoPresentedFrameAt(timeline, previous) !== frame - 1) return
@@ -391,6 +412,21 @@ export function privateSampleTarget(video: HTMLVideoElement, timeline: VideoTime
               return previous
           }
         },
+        active,
+        next: originalEnd !== undefined && active ? (interior, visited) => {
+          if (!active() || !video.isConnected ||
+              !video.paused || video.seeking || video.ended || video.error || video.readyState < 2 ||
+              !Number.isFinite(video.duration) || !matchesVideoClock(video.currentTime, visited ?? interior)) return
+          const start = timeline.times[frame]!, index = frame + 1, next = timeline.times[index]
+          if (!(interior > start + .001 && next > interior + .001) ||
+              videoReportedFrameAt(timeline, interior) !== frame) return
+          const via = privateSamplePosition(video, timeline, index)
+          const end = seekableEndAt(video.seekable, timeline.times[0]!)
+          if (via === undefined || end === undefined || via > Math.min(end, originalEnd) ||
+              via >= video.duration * 1000 || visited !== undefined && visited !== via ||
+              videoReportedFrameAt(timeline, via) !== index) return
+          return { frame: index, via }
+        } : undefined,
       } : undefined,
     },
   }
@@ -588,6 +624,7 @@ export function waitForClockPresentation(
     let settled = false, sought = false, presented = false, callback: number | undefined
     let registration = 0, reissued = false, repeatedStall = false, cancelPending = () => {}
     let submittedClock: number | undefined
+    let visitedPrevious = false, rejectedInterior = false, scheduledNext = false
     let lateSettlement: (() => void) | undefined
     let cancelTimeout = () => {}, cancelRecovery = () => {}, cancelVisit = () => {}, cancelRefresh = () => {}
     let replay: AbortController | undefined
@@ -646,7 +683,8 @@ export function waitForClockPresentation(
               const opening = target?.privateRetry?.opening
               if (opening) rejectedPicture = videoReportedFrameAt(opening.timeline, mediaTime)
             }
-            if ((expected && !expected.contains(mediaTime)) || (!attempt && recovery?.departed?.(mediaTime)) ||
+            const inTarget = !expected || expected.contains(mediaTime)
+            if (!inTarget || (!attempt && recovery?.departed?.(mediaTime)) ||
                 !Number.isSafeInteger(metadata.presentedFrames) || metadata.presentedFrames <= counterBefore ||
                 ((target?.requireNewCounter || reissued || attempt >= 2) &&
                  (!Number.isFinite(metadata.presentationTime) || metadata.presentationTime < 0)) ||
@@ -654,7 +692,18 @@ export function waitForClockPresentation(
                  !target?.exact(mediaTime) &&
                  !(source && hasClockAlignedPresentation(source, position, video.currentTime,
                    metadata, startedAt, performance.now())))) {
+              target?.privateRetry?.onRejected?.({ attempt, position, sought, inTarget, mediaTime, counterBefore,
+                presentedFrames: metadata.presentedFrames, presentationTime: metadata.presentationTime, startedAt })
+              // A real callback for the new position can repeat a counter
+              // observed during the preceding visit or backdate an interval
+              // report. Keep waiting for proof. Silence alone never grants
+              // another excursion, nor does a callback we already retired.
+              if (attempt === 1 && visitedPrevious && target?.privateRetry?.neighbours?.next &&
+                  inTarget && Number.isSafeInteger(metadata.presentedFrames) &&
+                  metadata.presentedFrames > 0 && Number.isFinite(metadata.presentationTime) &&
+                  metadata.presentationTime >= 0 && metadata.presentationTime <= performance.now()) rejectedInterior = true
               request()
+              if (sought && rejectedInterior) scheduleNext()
               return
             }
             if (sought && repeatedStall && attemptNumber === 0 && target?.privateRetry?.canRestoreAfterEnd &&
@@ -771,6 +820,36 @@ export function waitForClockPresentation(
       if (callback !== undefined) video.cancelVideoFrameCallback(callback)
       callback = undefined
     }
+    const visitNext = async () => {
+      const retry = target?.privateRetry, neighbours = retry?.neighbours
+      if (!retry || !neighbours?.next || settled || presented || !sought || attemptNumber !== 1) return
+      current()
+      const next = neighbours.next(position)
+      if (!next) return
+      startRetry()
+      await visit(next.via, neighbours, neighbours.schedule, next.frame)
+      if (settled) return
+      current()
+      // The neighbour can arrive while the page or game is suspended.
+      // The host scheduler waits for both to resume on the same deadline.
+      let returning = false
+      const restore = async () => {
+        if (settled || returning) return
+        returning = true
+        current()
+        if (!neighbours.next?.(position, next.via))
+          throw new Error('Private video preroll lost the return to its intermediate picture')
+        await seekAgain(false)
+      }
+      if (neighbours.active?.()) await restore()
+      else cancelRecovery = retry.schedule(() => { void restore().catch(done) })
+    }
+    const scheduleNext = () => {
+      const retry = target?.privateRetry
+      if (scheduledNext || !retry?.neighbours?.next || attemptNumber !== 1 || settled || presented) return
+      scheduledNext = true
+      cancelRecovery = retry.schedule(() => { void visitNext().catch(done) })
+    }
     const revisitOpening = async () => {
       const retry = target?.privateRetry, opening = retry?.opening
       if (settled || presented || attemptNumber !== 1 || !opening || !retry) return
@@ -820,10 +899,13 @@ export function waitForClockPresentation(
         // The intermediate clock may move, but the sample identity, highest
         // observed counter and original deadline remain unchanged.
         if (!target?.contains(interior)) throw new Error('Private seek left its sample')
-        const previous = target.privateRetry?.previous
-        const neighbour = previous?.address(position, interior)
-        if (previous && neighbour !== undefined)
-          await visit(neighbour, previous, previous.schedule)
+        const neighbours = target.privateRetry?.neighbours
+        const neighbour = neighbours?.previous(position, interior)
+        if (neighbours && neighbour !== undefined) {
+          await visit(neighbour, neighbours, neighbours.schedule)
+          if (settled) return
+          visitedPrevious = true
+        }
         position = interior
       } else if (!repeat) {
         if (recovery?.excursion) await visit(alternate, recovery.excursion, recovery.schedule)
@@ -831,7 +913,8 @@ export function waitForClockPresentation(
       }
       await seekAgain(repeat)
       if (settled || presented) return
-      if (target?.privateRetry?.opening)
+      if (rejectedInterior) scheduleNext()
+      else if (target?.privateRetry?.opening)
         cancelRecovery = target.privateRetry.schedule(() => { void revisitOpening().catch(done) })
       else if (recovery?.replay)
         cancelRecovery = recovery.schedule(() => { void replaySample().catch(done) })
