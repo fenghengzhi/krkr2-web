@@ -81,6 +81,7 @@ export const videoArgumentCases = ['first', 'changed'].map(prefix => ({
 export const videoActionCases = [
   { id: 'movie-action-arity', expected: 'cue-count|cue-count|cue-count|cue-count|cue-count|0|0' },
   { id: 'movie-action-receiver', expected: '1|1|1|1|1|1|1|1|1|3|2' },
+  { id: 'movie-action-context', expected: 'credits|chapter|1|1|gallery|1|1|1|1' },
   // SetBounds in vomLayer leaves the original overlay rectangle untouched.
   { id: 'movie-action-globals', expected: '1|0|0|320|240|19|1|1|1|1|1|2' },
   { id: 'movie-collapsed-rectangle', expected: '8,12,0,48,1|8,12,64,-2,1|8,12,64,-2,1|14,21,72,54,1' },
@@ -127,6 +128,23 @@ function movieActionObserve(id){
    rows.add(int(frame.target===other && subtitle.target===other));
    try{movie.onCallbackCommand("throw",void);rows.add(0);}catch(e){rows.add(int(e.message=="cue-failed"));}
    rows.add(int(isvalid movie));rows.add(a.reads);rows.add(b.reads);
+  }else if(id=="movie-action-context"){
+   var screen=new Window(),page=%[title:"credits"];
+   screen.title="screen";
+   screen.action=function(e){
+    if(e.type=="onCallbackCommand"){e.title=this.title;return e;}
+   } incontextof null;
+   var bound=new VideoOverlay(screen incontextof page);
+   var first=(movie.onCallbackCommand incontextof bound)("chapter",words);
+   rows.add(first.title);rows.add(first.command);rows.add(int(first.arg===words));rows.add(int(first.target===bound));
+   page.title="gallery";page=void;
+   var next=bound.onCallbackCommand("resume",pages);
+   rows.add(next.title);rows.add(int(next.arg===pages));rows.add(int(next.target===bound));
+   var primary=new Layer(screen,null),text=new Layer(screen,primary);
+   bound.layer1=primary incontextof text;bound.layer2=text incontextof primary;
+   rows.add(int(bound.layer1===primary));rows.add(int(bound.layer2===text));
+   bound.layer1=null;bound.layer2=null;invalidate text;invalidate primary;
+   invalidate bound;invalidate screen;
   }else if(id=="movie-collapsed-rectangle"){
    movie.visible=true;movie.setBounds(8,12,0,48);rows.add(movieRectangle(movie));
    movie.setSize(64,-2);rows.add(movieRectangle(movie));

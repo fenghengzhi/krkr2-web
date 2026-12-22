@@ -226,6 +226,8 @@ export interface ScriptRuntime extends HostContext, HostObjectLifetime {
   readonly nativeLayerInput?: boolean
   /** Transition entry points preserve the source and options closures. */
   readonly nativeLayerTransitions?: boolean
+  /** VideoOverlay operates on TJS receivers and unmodified event arguments. */
+  readonly nativeVideoOverlay?: boolean
   /** Select the game's TJS operator conventions after installing the platform classes. */
   setScriptOperators?(globalEval: boolean, compatAsterisk: boolean): void
   /** Original string-variant conversion followed by the native signed32 cast;

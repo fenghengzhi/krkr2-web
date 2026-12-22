@@ -106,6 +106,7 @@ export interface WasmManifest {
     nativeLayerTransfers?: number
     nativeLayerInput?: number
     nativeLayerTransitions?: number
+    nativeVideoOverlay?: number
     /** SysInitImpl -memusage=low selects single-bucket objects before VM creation. */
     nativeLowMemory?: number
     nativeStorages?: number

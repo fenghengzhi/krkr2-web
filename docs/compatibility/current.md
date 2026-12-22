@@ -1,5 +1,7 @@
 # 当前实现范围
 
+第 404 批补充 `VideoOverlay` 跨窗口绑定、实际图层和同名脚本函数的处理。旧内核保留脚本类。原版部分无效构造仍报告访问异常。待托管验证。[404 适用范围](../decisions/404-native-video-overlay-and-chapter-actions.md)
+
 第 403 批补充静音过场的字幕与画面寻址，以及无法缩短解码时间时配音轨的位置修正。对符合条件的 AAC-LC 过场，在浏览器截短可定位范围时为解码副本补齐片尾静音。待托管验证。[403 适用范围](../decisions/403-caption-first-movies-and-fragment-addresses.md)
 
 第 402 批对照原版区分窗口默认值和焦点图层的输入模式。浏览器按接管键盘的图层提供语言提示，关闭控制后保留未提交文字。待托管验证。[402 适用范围](../decisions/402-ime-composition-and-soft-return.md)

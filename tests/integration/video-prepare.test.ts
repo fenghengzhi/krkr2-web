@@ -39,6 +39,7 @@ var left=new Layer(win,null),right=new Layer(win,left);
 left.setSize(2,1);right.setSize(2,1);right.left=2;
 left.fillRect(0,0,2,1,0xff0000ff);right.fillRect(0,0,2,1,0xff0000ff);
 var trace=[],action="",errors=[];
+function __videoRun(){throw new Exception("internal prepare called the game's __videoRun");}
 function prepareAction(movie,where){
  var selected=global.action;
  if(selected==where+"-play"){movie.play();global.trace.add("inner:"+movie.__videoStatus);}

@@ -313,7 +313,7 @@ if (process.argv[2] === 'prepare') {
     videoArguments: { planned: videoArgumentCases.length,
       matched: results.filter((row) => row.id.startsWith('video-arguments-') && row.matched).length },
     videoActions: { planned: videoActionCases.length,
-      matched: results.filter((row) => row.id.startsWith('movie-action-') && row.matched).length },
+      matched: results.filter((row) => videoActionCases.some(test => test.id === row.id) && row.matched).length },
     defaultFont: { planned: layerDefaultFontCases.length,
       matched: results.filter((row) => row.id.startsWith('default-font-') && row.matched).length,
       platform: fontPlatform, observedFaceCodes: observedFontCodes },

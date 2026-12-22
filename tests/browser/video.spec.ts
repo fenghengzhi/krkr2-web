@@ -106,6 +106,9 @@ var root=new Layer(window,null);root.setSize(160,60);root.fillRect(0,0,160,60,0x
 var left=new Layer(window,root);left.visible=true;
 var right=new Layer(window,root);right.visible=true;right.left=80;
 var states="",periods="",updates=0;
+// The game owns this name even during asynchronous prepare completion.
+var intercepted=0;
+function __videoRun(){global.intercepted++;throw new Exception("movie entered script helper");}
 class Video extends VideoOverlay {
   function Video(window){super.VideoOverlay(window);}
   function onStatusChanged(status){states+=status+",";Debug.message("video-status="+status);}
@@ -144,7 +147,7 @@ Debug.message("video-ready="+movie.originalWidth+","+movie.originalHeight+","+mo
     }
     // onPeriod runs before the silent pause and rewind. Inspect after the
     // callback has returned, without seeking or waiting for a colour.
-    await evaluate(page, '[movie.__videoStatus,movie.frame,movie.position].join("|")', 'pause|0|0')
+    await evaluate(page, '[movie.__videoStatus,movie.frame,movie.position,intercepted].join("|")', 'pause|0|0|0')
     const prepared = await page.locator('canvas').evaluate(node => {
       const video = document.querySelector('video')!
       const read = (window as unknown as ProbeWindow).handoffReadbacks.capture(video, node as HTMLCanvasElement)

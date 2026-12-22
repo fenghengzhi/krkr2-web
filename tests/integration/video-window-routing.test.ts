@@ -19,8 +19,13 @@ var a=new Window(),b=new Window();
 var la=new Layer(a,null),lb=new Layer(b,null);
 la.setSize(1,1);lb.setSize(1,1);
 la.fillRect(0,0,1,1,0xff0000ff);lb.fillRect(0,0,1,1,0xff00ff00);
-var ma=new VideoOverlay(a),mb=new VideoOverlay(b);
-ma.mode=vomLayer;mb.mode=vomLayer;ma.layer1=la;mb.layer1=lb;
+var cues=[];
+a.action=function(e){
+ if(e.type=="onStatusChanged")global.cues.add(this.chapter+"/"+e.status);
+} incontextof null;
+a.chapter="opening";b.chapter="bonus";
+var ma=new VideoOverlay(a incontextof b),mb=new VideoOverlay(b);
+ma.mode=vomLayer;mb.mode=vomLayer;ma.layer1=la incontextof lb;mb.layer1=lb incontextof la;
 ma.open("movie.mp4");mb.open("movie.mp4");ma.play();mb.play();
 `
 async function fixture(binary: boolean) {
@@ -62,6 +67,8 @@ for (const binary of [false, true]) {
         { id: ma, windowId: a },
         { id: mb, windowId: b },
       ])
+      assert.equal(await f.session.evaluate('cues.join(",")'), 'bonus/stop,bonus/play')
+      assert.equal(await f.session.evaluate('ma.layer1===la && mb.layer1===lb'), '1')
       await f.session.evaluate('Scripts.exec("System.exitOnWindowClose=false;invalidate a;")')
       assert.deepEqual([...f.video.movies.keys()], [mb])
       assert.deepEqual(f.video.closedIds, [ma])

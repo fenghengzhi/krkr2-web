@@ -2,6 +2,8 @@
 
 本项目的测试和可执行验证探测统一在 GitHub 托管 runner 上运行。本地只进行开发与代码检查，不运行 Node 测试、Playwright、专项探测或 `npm run check`，也不使用本机 self-hosted runner。
 
+第 404 批加入影片回调上下文、双图层、章节菜单异常恢复和旧内核用例。保留原版构造异常差异，更新第 378、379、390 批的托管记录。待托管验证。[404 用例与托管结果](decisions/404-native-video-overlay-and-chapter-actions.md)
+
 第 403 批增加静音片段的编号画面、读档和完整解码对照，检查紧凑音轨能否借用画面轨中的重复字段。另查第一条配音结束后的 6.35 秒存档。为 Linux 浏览器依赖设置下载时限与备用源。待托管验证。[403 用例与托管结果](decisions/403-caption-first-movies-and-fragment-addresses.md)
 
 第 402 批增加原版输入模式对照、跨窗口选字、菜单快捷键及 KAG 中文姓名存档重开检查。待托管验证。[402 用例与托管结果](decisions/402-ime-composition-and-soft-return.md)

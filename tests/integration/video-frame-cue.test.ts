@@ -60,6 +60,7 @@ System.exitOnNoWindowStartup=false;
 var w=new Window();w.setInnerSize(2,1);w.visible=true;
 var a=new Layer(w,null),b=new Layer(w,a);a.setSize(1,1);b.setPos(1,0,1,1);
 var trace=[],action="",errors=[];
+function __videoRun(){throw new Exception("game helper called during cue delivery");}
 class FrameCueMovie extends VideoOverlay {
  function FrameCueMovie(w){super.VideoOverlay(w);}
  function onFrameUpdate(f){

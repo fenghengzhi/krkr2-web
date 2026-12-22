@@ -1209,6 +1209,7 @@ static void finishCachedDrawing() {
 #include "layer-transfers.inc"
 #include "layer-input.inc"
 #include "window-methods.inc"
+#include "video-overlay.inc"
 
 // LayerIntf.cpp checks the actual native instance and argument count even
 // for a discarded read. Only a result-bearing read converts the coordinates.
@@ -2893,6 +2894,7 @@ API int krkr_layer_drawing_version() { return 1; }
 API int krkr_layer_transfers_version() { return 1; }
 API int krkr_layer_input_version() { return 1; }
 API int krkr_layer_transitions_version() { return 1; }
+API int krkr_video_overlay_version() { return 1; }
 API int krkr_native_debug_version() { return 1; }
 // No VM entry, release drain or CleanupErrors scope: this may be called by a
 // host logger while a script import is suspended, without consuming its errors.
@@ -3082,6 +3084,11 @@ API int krkr_proxy_bind_owner(Vm* vm, tTJSVariant* value, unsigned handle) {
     return proxy->BindOwner(owner);
 }
 API void krkr_value_set_class(Vm* vm, tTJSVariant* value, const tjs_char* prefix, int id, const tjs_char* className) {
+    if(id == 0 && ttstr(prefix) == u"Video" && ttstr(className) == u"VideoOverlay") {
+        krkr::NativeOwner<VideoOverlayClass> object(new VideoOverlayClass(vm));
+        *value = tTJSVariant(object.get());
+        return;
+    }
     if(id == 0 && ttstr(prefix) == u"DrawDevice" && ttstr(className) == u"PassThroughDrawDevice") {
         krkr::NativeOwner<DrawDeviceClass> object(new DrawDeviceClass(vm));
         *value = tTJSVariant(object.get());

@@ -21,6 +21,26 @@ function menuConstructorObserve(){
  try{new MenuItem(null,%[]);rows.add("miss");}catch(e){rows.add(e.message);}
  return rows.join("|");
 }
+// Keep this independent of the exact exception text in menu-construction.
+// A failed allocation in the next chapter must not steal an existing route.
+function menuChapterRecovery(){
+ var savedExit=System.exitOnWindowClose;System.exitOnWindowClose=false;
+ var w=new Window(),movie=new VideoOverlay(w),rows=[];
+ w.action=function(e){if(e.type=="onCallbackCommand")return e;};
+ var bridge=%[film:movie,action:function(e){return this.film.onCallbackCommand("chapter",e.target);}];
+ var chapters=new MenuItem(null,"Chapters"),next=new MenuItem(bridge,"Continue");
+ chapters.add(next);
+ var children=chapters.children;
+ try{new MenuItem(void);rows.add(0);}catch(e){rows.add(1);}
+ try{new VideoOverlay(null);rows.add(0);}catch(e){rows.add(1);}
+ var event=next.onClick();
+ rows.add(int(event.target===movie));rows.add(event.command);rows.add(int(event.arg===next));
+ rows.add(int(chapters.children===children && children[0]===next && next.parent===chapters));
+ movie.setPeriodEvent(17);rows.add(movie.periodEventFrame);
+ invalidate chapters;rows.add(int(!(isvalid next) && isvalid movie));
+ invalidate movie;invalidate w;System.exitOnWindowClose=savedExit;
+ return rows.join("|");
+}
 function menuErrorObserve(prefix){
  var menu=new MenuItem(null,"Paths"),leaf=new MenuItem(null,"Lake"),fake=%[__menuId:1],rows=[];
  System.assignMessage("TJSBadParamCount",prefix+"-count");
@@ -139,4 +159,5 @@ export const menuReceiverCases = [
   { id: 'menu-ownerless', expression: 'menuOwnerless()', expected: '2|1|1|1|1|0|1|1|0|1' },
   { id: 'menu-route', expression: 'menuRouteObserve()',
     expected: '0|1|1|1|1|0|1|1|0|east/onClick/Lake|west/onClick/Hill|1|1|Hill|1|1|1|0|0|1' },
+  { id: 'menu-chapter-recovery', expression: 'menuChapterRecovery()', expected: '1|1|1|chapter|1|1|17|1' },
 ]

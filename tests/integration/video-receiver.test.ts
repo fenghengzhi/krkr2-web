@@ -7,6 +7,13 @@ import { LifetimeVideoBackend } from '../helpers/video-lifetime-backend.ts'
 const variant = process.env.KRKR_TEXT_VARIANT ?? 'asyncify'
 if (variant !== 'asyncify' && variant !== 'jspi') throw new Error('Unknown movie runtime')
 const create = await loadHeadlessRuntime(variant)
+const legacy = await loadHeadlessRuntime(variant, module => {
+  assert(Reflect.deleteProperty(module, '_krkr_video_overlay_version'))
+})
+const gameHelper = String.raw`
+var intercepted=0;
+function __videoRun(){global.intercepted++;throw new Exception("game helper entered");}
+`
 const script = String.raw`
 System.exitOnWindowClose=false;System.exitOnNoWindowStartup=false;
 var rows=[],captions=%[subtitle:"next"],scriptFiles=["movie.ks"],movieArrays=Array,movieRecords=Dictionary;
@@ -57,18 +64,19 @@ function transport(){
 function closeStory(){invalidate story;return [int(isvalid extra),extra.status,extra.__videoStatus].join(",");}
 `
 
-for (const binary of [false, true]) for (const direct of [false, true])
-  test(`${variant}/${binary ? 'bytecode' : 'source'}/${direct ? 'direct' : 'ordinary'}: two simultaneous movies retain their own layers, action targets, decoder and game status`, { timeout: 60000 }, async () => {
+for (const binary of [false, true]) for (const path of ['ordinary', 'direct', 'legacy'])
+  test(`${variant}/${binary ? 'bytecode' : 'source'}/${path}: two simultaneous movies retain their own layers, action targets, decoder and game status`, { timeout: 60000 }, async () => {
+    const direct = path === 'direct', native = path !== 'legacy'
     let immediate = 0, ordinary = 0
     const transport: string[] = []
     const video = new LifetimeVideoBackend(), { session } = await headless({
-      'story.mp4': new Uint8Array([1]), 'extra.mp4': new Uint8Array([2]), 'scene.tjs': script,
+      'story.mp4': new Uint8Array([1]), 'extra.mp4': new Uint8Array([2]), 'scene.tjs': (native ? gameHelper : '') + script,
       'startup.tjs': binary
         ? 'Scripts.compileStorage("scene.tjs","savedata/scene.cjs",false,true,false);Scripts.execStorage("savedata/scene.cjs");'
         : 'Scripts.execStorage("scene.tjs");',
     }, {
       video,
-      createRuntime(handler, control, options) {
+      async createRuntime(handler, control, options) {
         const observed: HostHandler = (operation, args, context) => {
           if (operation === 'Video.identity') ordinary++
           if (operation === 'Video.call') {
@@ -83,7 +91,9 @@ for (const binary of [false, true]) for (const direct of [false, true])
           if (value && operation === 'Video.identity') immediate++
           return value
         }
-        return create(observed, control, options)
+        const runtime = await (native ? create : legacy)(observed, control, options)
+        assert.equal(runtime.nativeVideoOverlay, native)
+        return runtime
       },
     })
     try {
@@ -115,6 +125,7 @@ for (const binary of [false, true]) for (const direct of [false, true])
       await session.evaluate('invalidate extra')
       await session.idle()
       assert.deepEqual(video.closedIds, [story, extra])
+      if (native) assert.equal(await session.evaluate('intercepted'), '0')
       assert.equal(session.inspectOwnership().videoSources, 0)
     } finally {
       await session.stop()

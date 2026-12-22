@@ -1379,7 +1379,7 @@ export class EngineSession {
       await installBinding(layerClass(this.runtime), 'krkr2-web/layer.tjs')
       await installBinding(rectClass(this.runtime.fontMethodVersion), 'krkr2-web/rect.tjs')
       await installBinding(soundClasses, 'krkr2-web/sound.tjs')
-      await installBinding(videoClass, 'krkr2-web/video.tjs')
+      await installBinding(videoClass(this.runtime.nativeVideoOverlay), 'krkr2-web/video.tjs')
       const globalEval = this.systemArguments.get('-evalcontext') === 'global'
       const compatAsterisk = this.systemArguments.get('-unaryaster') === 'compat'
       if (globalEval || compatAsterisk) {
@@ -5184,6 +5184,8 @@ export class EngineSession {
       }
       return empty
     }
+    if (operation === 'Video.class')
+      return { kind: 'value', value: { type: 'class', namespace: 'Video', id: 0, className: 'VideoOverlay', properties: [] } }
     if (operation === 'Video.layer') {
       const layer = this.videoLayer(args[2])
       return { kind: 'value', value: await this.videos!.host(operation,

@@ -272,6 +272,11 @@ export class TjsWasmRuntime implements ScriptRuntime {
     return typeof this.module._krkr_layer_transitions_version === 'function' &&
       this.call('krkr_layer_transitions_version') === 1
   }
+  get nativeVideoOverlay(): boolean {
+    this.assertAlive()
+    return typeof this.module._krkr_video_overlay_version === 'function' &&
+      this.call('krkr_video_overlay_version') === 1
+  }
   private assertAlive(allowDisposing = false): void {
     if (this.disposed || (this.disposing && !allowDisposing))
       throw new Error('TJS runtime is disposed')
@@ -443,6 +448,13 @@ export class TjsWasmRuntime implements ScriptRuntime {
         if (typeof this.module._krkr_native_draw_device_version !== 'function' ||
             this.call('krkr_native_draw_device_version') !== 1)
           throw new Error('TJS WASM is missing native PassThroughDrawDevice support')
+      }
+      if (value.type === 'class' && value.namespace === 'Video') {
+        if (value.id !== 0 || value.className !== 'VideoOverlay' || value.properties.length ||
+            value.systemMethods || value.systemProperties)
+          throw new Error('Invalid VideoOverlay class factory')
+        if (!this.nativeVideoOverlay)
+          throw new Error('TJS WASM is missing native VideoOverlay support')
       }
       if (value.type === 'class' && value.namespace === 'Menu') {
         if (value.id !== 0 || value.className !== 'MenuItem' || value.properties.length ||

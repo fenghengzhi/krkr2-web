@@ -9,15 +9,8 @@ const eventArguments = {
   onStatusChanged: 'status', onPeriod: 'reason', onFrameUpdate: 'frame', onCallbackCommand: 'command,arg',
 }
 
-export const videoClass = String.raw`
-// All commands carry at most two converted scalars. An inline array would
-// invoke the game's current Array constructor before every operation.
-function __videoRun(movie,id,method,first,second){
-  var result=global.__host("Video.call",id,method,first,second);
-  if(result.callbacks.count)global.__host("Video.dispatchCallbacks",movie,result.callbacks,true);
-  if(result.picture)global.__host("Video.present",id,result.picture);
-  return result.value;
-}
+// Keep the script class for embedders using an earlier WASM kernel.
+const legacyClass = String.raw`
 class VideoOverlay {
   var __videoId;
   function VideoOverlay(args*){
@@ -80,6 +73,18 @@ class VideoOverlay {
   property __videoStatus{getter(){return ${command},"get","status");}}
   ${['originalWidth', 'originalHeight', 'fps', 'numberOfFrame', 'totalTime', 'numberOfAudioStream', 'numberOfVideoStream', 'segmentLoopStartFrame', 'segmentLoopEndFrame'].map((name) => `property ${name}{getter(){return ${command},"get","${name}");}}`).join('\n')}
 }
+`
+
+export const videoClass = (native = false) => String.raw`
+// All commands carry at most two converted scalars. An inline array would
+// invoke the game's current Array constructor before every operation.
+function __videoRun(movie,id,method,first,second){
+  var result=global.__host("Video.call",id,method,first,second);
+  if(result.callbacks.count)global.__host("Video.dispatchCallbacks",movie,result.callbacks,true);
+  if(result.picture)global.__host("Video.present",id,result.picture);
+  return result.value;
+}
+${native ? 'var VideoOverlay = global.__host("Video.class");' : legacyClass}
 function __krkrVideoCallbacks(report){
  return function(movie,events,immediate){
   for(var i=0;i<events.count;i++){
@@ -90,7 +95,7 @@ function __krkrVideoCallbacks(report){
   }
  } incontextof global.__host("TVP.record","report",report);
 }
-function __krkrVideoFrame(report){
+function __krkrVideoFrame(report,run){
  var body=function(movie,id,frame,layer,deferredPeriod){
   // A renderer may report -1 at clock frame zero. Only void denotes a
   // picture without a usable timeline. Such pictures still complete prepare.
@@ -105,14 +110,14 @@ function __krkrVideoFrame(report){
     try{movie.onPeriod(2);}catch(error){this.report(error);}
    }
    if(!(isvalid movie))return;
-   global.__videoRun(movie,id,"pause");global.__videoRun(movie,id,"prepareRewind");
-   global.__videoRun(movie,id,"prepareClear");
+   this.run(movie,id,"pause");this.run(movie,id,"prepareRewind");
+   this.run(movie,id,"prepareClear");
   }else if(deferredPeriod && frame!==void && frame>=0){
    // The original WndProc reads the cue AFTER the callback. Cancellation,
    // rearming, seeking and reopening in onFrameUpdate affect this same check.
-   global.__videoRun(movie,id,"periodTake",frame);
+   this.run(movie,id,"periodTake",frame);
   }
- } incontextof global.__host("TVP.record","report",report);
+ } incontextof global.__host("TVP.record","report",report,"run",run);
  return function(movie,frame,layer=true,deferredPeriod=false,epoch=0,token=0){
   var id=global.__host("Video.identity",movie);
   try{this.body(movie,id,frame,layer,deferredPeriod);}
@@ -123,6 +128,7 @@ function __krkrVideoFrame(report){
   if(deferredPeriod)global.__host("Video.frameDone",id,epoch,token);
  } incontextof global.__host("TVP.record","body",body);
 }
-global.__host("Video.bindCallbacks",__krkrVideoCallbacks(global.__krkrImmediateError),__krkrVideoFrame(global.__krkrImmediateError));
+global.__host("Video.bindCallbacks",__krkrVideoCallbacks(global.__krkrImmediateError),__krkrVideoFrame(global.__krkrImmediateError,global.__videoRun));
+${native ? 'delete global.__videoRun;' : ''}
 delete global.__krkrVideoCallbacks;delete global.__krkrVideoFrame;delete global.__krkrImmediateError;
 `
