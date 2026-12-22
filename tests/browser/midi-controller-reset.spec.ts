@@ -41,9 +41,9 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
           }
         }
         const amplitudes = real.map((value, side) => Math.hypot(value, imaginary[side]!) * 2 / left!.length)
-        // This held program-80 tone's fundamental is velocity100 * .15.
-        // Independently squared device controls precede the equal-power pan.
-        const base = 100 / 127 * .15 * (volume / 127) ** 2 * (expression / 127) ** 2,
+        // Velocity 100 becomes 51492 on the device. Apply its DLS gain
+        // separately from both 7-bit controls and the equal-power pan.
+        const base = (51492 / 65535) ** 2 * .15 * (volume / 127) ** 2 * (expression / 127) ** 2,
           expected = gains.map(gain => base * gain)
         for (const [side, value] of expected.entries()) {
           if (value === 0) expect(amplitudes[side]).toBe(0)

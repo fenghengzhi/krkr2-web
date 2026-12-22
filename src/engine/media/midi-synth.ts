@@ -1,6 +1,7 @@
 import type { MidiAsset, MidiEvent } from '../ports/audio.ts'
 import { MidiPitch, modulatedSeconds } from './midi-pitch.ts'
 import { resetsNativeSmfModule } from './midi-reset.ts'
+import { midiVelocityGain } from './midi-volume.ts'
 interface Channel {
   level: number
   expression: number
@@ -16,7 +17,7 @@ interface Channel {
 interface Note {
   channel: number
   key: number
-  velocity: number
+  velocityGain: number
   born: number
   released?: number
   held: boolean
@@ -51,6 +52,23 @@ const tau = 2 * Math.PI
 const releaseSeconds = (family: number) => family === 5 || family === 11 ? .25 : .09
 const drumDecay = (key: number) => key < 40 ? 14 : 35
 const cutoff = Math.log(1000)
+const voiceLimit = 128
+// Least to most protected GS part, with the drum channel last.
+const partOrder = [15, 14, 13, 12, 11, 10, 8, 7, 6, 5, 4, 3, 2, 1, 0, 9]
+function releaseGain(note: Note, time: number): number {
+  return note.released === undefined ? 1 : Math.exp(-(time - note.released) / releaseSeconds(note.family))
+}
+function envelopeAt(note: Note, age: number, release: number): number {
+  if (note.percussion) return Math.exp(-age * drumDecay(note.key))
+  const family = note.family, attack = family === 5 || family === 11 ? .08 : .005
+  let level = Math.min(1, age / attack) * release
+  if (family === 0 || family === 1 || family === 3 || family === 4 || family === 12 || family === 13 || family === 14)
+    level *= Math.exp(-age / (family === 1 ? .65 : family === 4 ? 1.8 : 2.5))
+  return level
+}
+function voiceGain(note: Note, part: Channel, envelope: number): number {
+  return envelope * note.velocityGain * (part.level * part.level) * (part.expression * part.expression) * .15
+}
 // One short noise sample shared by the instrument bank. Indexing it by the
 // note's clock keeps a cymbal's waveform independent of concurrent drums,
 // the output sample rate and the number of samples skipped on a seek.
@@ -101,6 +119,8 @@ export class MidiSynth {
   private readonly inputs = Array.from({ length: 16 }, () => ({ volume: 100, used: false }))
   private receivers = defaultReceivers()
   private notes: Note[] = []
+  private readonly oldest = new Int16Array(16)
+  private readonly newer = new Int16Array(voiceLimit)
   private cursor = 0
   private time = 0
   private readonly modulationSteps = new Float64Array(16)
@@ -236,6 +256,40 @@ export class MidiSynth {
     this.notes.length = keep
     return sounding
   }
+  /** Mirror the compatible device's PriorityVictim traversal at the Web
+   * bank's voice limit. Visit eligible parts in priority order, oldest
+   * first within each. The age and release comparisons depend on that
+   * order. Build the lists only on overflow, without sorting in render. */
+  private makeRoom(part: number): boolean {
+    this.oldest.fill(-1)
+    for (let i = this.notes.length - 1; i >= 0; i--) {
+      const id = this.notes[i]!.channel
+      this.newer[i] = this.oldest[id]!
+      this.oldest[id] = i
+    }
+    let victim = -1, quietest = Infinity
+    for (const id of partOrder) {
+      for (let i = this.oldest[id]!; i >= 0; i = this.newer[i]!) {
+        const note = this.notes[i]!
+        if (note.released === undefined) {
+          // A key sustained by the damper is still a sounding voice.
+          if (victim < 0 || i < victim) { victim = i; quietest = Infinity }
+        } else {
+          // Evaluate both output gains at this event, independent of
+          // waveform phase or whether a seek skipped all earlier samples.
+          const c = this.channels[id]!, envelope = envelopeAt(note, this.time - note.born, releaseGain(note, this.time))
+          const gain = voiceGain(note, c, envelope) * (c.pan[0] + c.pan[1]) * this.masterGain
+          if (gain < quietest) { victim = i; quietest = gain }
+        }
+      }
+      if (id === part) break
+    }
+    if (victim < 0) return false
+    // Array order is also the start order for simultaneous note-ons.
+    this.notes.copyWithin(victim, victim + 1)
+    this.notes.pop()
+    return true
+  }
   message(event: Pick<MidiEvent, 'status' | 'data'>): void {
     this.applyMessage(event, true)
   }
@@ -343,13 +397,13 @@ export class MidiSynth {
         const sounding = this.retireSilentNotes()
         if (!(sounding & (1 << id))) phaseOrigins.cycles[id] = 0
         phaseOrigins.times[id] = this.time
-      } else if (this.notes.length >= 128) this.retireSilentNotes()
-      if (this.notes.length >= 128) this.notes.shift()
+      } else if (this.notes.length >= voiceLimit) this.retireSilentNotes()
+      if (this.notes.length >= voiceLimit && !this.makeRoom(id)) return
       const tuning = c.pitch.tuning(a, c.percussion)
       this.notes.push({
         channel: id,
         key: a,
-        velocity: b / 127,
+        velocityGain: midiVelocityGain(b),
         born: this.time,
         held: true,
         // The drum renderer already adds the note's age at the target.
@@ -429,10 +483,7 @@ export class MidiSynth {
         c = this.channels[note.channel]!,
         age = time - note.born,
         family = note.family
-      const release =
-        note.released === undefined
-          ? 1
-          : Math.exp(-(time - note.released) / releaseSeconds(family))
+      const release = releaseGain(note, time)
       // A key-up note can still be held by CC64. MIDIImpl forwards the
       // pedal unchanged; the melodic device releases it on pedal-up, not
       // after an arbitrary age. The existing 128-voice limit still applies.
@@ -440,10 +491,7 @@ export class MidiSynth {
         this.notes.splice(i, 1)
         continue
       }
-      const attack = family === 5 || family === 11 ? 0.08 : 0.005
-      let envelope = Math.min(1, age / attack) * release
-      if ([0, 1, 3, 4, 12, 13, 14].includes(family))
-        envelope *= Math.exp(-age / (family === 1 ? 0.65 : family === 4 ? 1.8 : 2.5))
+      const envelope = envelopeAt(note, age, release)
       let elapsed = step
       if (c.modulation) {
         const bit = 1 << note.channel
@@ -464,7 +512,6 @@ export class MidiSynth {
             : note.key === 38 || note.key === 40
               ? noiseAt(clock, note.key) * 0.7 + Math.sin(tau * 180 * clock) * 0.3
               : noiseAt(clock, note.key)
-        envelope = Math.exp(-age * drumDecay(note.key))
         if (envelope < 0.001) {
           this.notes.splice(i, 1)
           continue
@@ -498,9 +545,8 @@ export class MidiSynth {
       // 4db4520 UpdateVoice, DlsUnits::ConcaveTransformDb). The equivalent
       // linear amplitudes are squared; zero remains exact Web silence.
       // This follows the device side after KRKR's integer CC7 rewrite, not
-      // another sound-buffer gain. Instrument/velocity modeling stays separate.
-      const value = wave * envelope * note.velocity * (c.level * c.level) *
-        (c.expression * c.expression) * 0.15
+      // another sound-buffer gain. Strike velocity is fixed at note-on.
+      const value = wave * voiceGain(note, c, envelope)
       this.left += value * c.pan[0]
       this.right += value * c.pan[1]
     }

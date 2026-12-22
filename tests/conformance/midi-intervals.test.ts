@@ -10,6 +10,8 @@ import { gsReceivePacket, gsResetPacket } from '../helpers/midi-rhythm.ts'
 
 const end = [0xff, 0x2f, 0]
 const rates = [8000, 44100, 48000, 96000]
+// MIDI velocity 100 expands to 0xc924. The initial wire CC7 remains 100.
+const strike = (51492 / 65535) ** 2 * (100 / 127) ** 2 * .15
 
 // Independent continuous-time reference. The Web bank evaluates the carrier
 // one output step ahead of the envelope. The bend is +12 semitones during
@@ -24,7 +26,7 @@ function expected(time: number, step: number, program: number) {
   const wave = program !== 16
     ? (Math.sin(phase) + .5 * Math.sin(phase * 2.76) * Math.exp(-4 * age)) * Math.exp(-age / (program === 8 ? .65 : 2.5))
     : Math.sin(phase) + .33 * Math.sin(3 * phase) + .2 * Math.sin(5 * phase)
-  return wave * Math.min(1, age / .005) * release * (100 / 127) ** 3 * .15
+  return wave * Math.min(1, age / .005) * release * strike
 }
 
 test('delayed attacks, bends, damper release and the 69:25 bell partial follow the score between samples', () => {
@@ -153,7 +155,7 @@ test('looping through a fractional last output sample carries the new opening ph
       const age = (i * 44100 % (2500 * rate)) / (rate * 44100)
       const phase = 2 * Math.PI * 440 * (age + 1 / rate)
       const value = Math.sin(phase) + .33 * Math.sin(phase * 3) + .2 * Math.sin(phase * 5)
-      const level = Math.min(1, age / .005) * .15 * (100 / 127) ** 3
+      const level = Math.min(1, age / .005) * strike
       error = Math.max(error, Math.abs(left[i]! - value * level))
     }
     assert(error < 1e-7, `fractional loop error ${error}`)
@@ -207,7 +209,7 @@ test('tempo changes and SMPTE frame clocks keep a delayed octave in phase with i
       direct.render(time, 1 / rate)
       const phase = 2 * Math.PI * 880 * (time + 1 / rate - start)
       const waveform = Math.sin(phase) + .33 * Math.sin(3 * phase) + .2 * Math.sin(5 * phase)
-      const sample = waveform * .15 * (100 / 127) ** 3
+      const sample = waveform * strike
       error = Math.max(error, Math.abs(sample - live.left), Math.abs(sample - direct.left))
     }
     assert(error < 1e-9, `division ${division}, error ${error}`)

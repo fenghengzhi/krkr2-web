@@ -43,7 +43,7 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
           // Keep the quiet fade audible at its independently squared device
           // gain and the independent centered-pan sqrt(1/2) on each side.
           expect([80000, 20000]).toContain(before.volume)
-          const cc = before.volume === 80000 ? 79 : 19, expected = .15 * 100 / 127 * (cc / 127) ** 2 * Math.SQRT1_2,
+          const cc = before.volume === 80000 ? 79 : 19, expected = .15 * (51492 / 65535) ** 2 * (cc / 127) ** 2 * Math.SQRT1_2,
             samples = output.channels[0]!
           let real = 0, imaginary = 0
           for (let frame = 0; frame < samples.length; frame++) {

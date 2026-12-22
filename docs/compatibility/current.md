@@ -1,5 +1,7 @@
 # 当前实现范围
 
+第 410 批按微软参考合成器的规则处理 MIDI 力度和声道优先级，保留 Web 音源的 128 音上限。待托管验证。[410 适用范围](../decisions/410-midi-velocity-and-voice-priority.md)
+
 第 409 批在暂停于零秒更换延迟配音时，若每段索引都能确认同一段空白，则允许只对播放副本补上静音。待托管验证。[409 适用范围](../decisions/409-delayed-voice-opening-and-cutscene-bookmarks.md)
 
 第 408 批区分拖到菜单边缘触发滚动与松手选定命令。限制子菜单滚轮向外传递，核对松手时被遮挡的按钮。待托管验证。[408 适用范围](../decisions/408-chapter-popup-edges-and-bookmark-selection.md)

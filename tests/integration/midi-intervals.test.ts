@@ -49,7 +49,8 @@ for (const binary of [false, true]) for (const devices of [[44100, 48000], [4800
             const time = visit / 5 + i / rate
             if (time < .01) continue
             const p = 2 * Math.PI * 261.6255653005986 * (time + 1 / rate)
-            const expected = (Math.sin(p) + .33 * Math.sin(3 * p) + .2 * Math.sin(5 * p)) * .15 * (100 / 127) ** 3
+            const expected = (Math.sin(p) + .33 * Math.sin(3 * p) + .2 * Math.sin(5 * p)) *
+              .15 * (51492 / 65535) ** 2 * (100 / 127) ** 2
             error = Math.max(error, Math.abs(left[i]! - expected), Math.abs(right[i]!))
           }
           assert(error < 1e-7, `stereo error ${error} on visit ${visit}`)
