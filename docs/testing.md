@@ -2,6 +2,8 @@
 
 本项目的测试和可执行验证探测统一在 GitHub 托管 runner 上运行。本地只进行开发与代码检查，不运行 Node 测试、Playwright、专项探测或 `npm run check`，也不使用本机 self-hosted runner。
 
+第 380 批增加多级菜单拖选和长列表的浏览器检查，按名称核对 26 个菜单诊断用例。待托管验证。第 374 批游戏库已收齐，794/795。[380 结果与检查](decisions/380-popup-chapter-drag-and-menu-coverage.md)
+
 第 379 批新增日文章节、压缩 XP3、重开读档和确认覆盖检查，记录 WebKit 的启动和图层检查进度。待托管验证。第 374 批普通浏览器已收 18/20 组，游戏库已收 4/5 组。[379 结果与检查](decisions/379-storage-spelling-and-webkit-startup.md)
 
 第 378 批增加开场定位回退、换轨前后的脚本时钟以及两种配乐缓冲长度的检查。待托管验证。第 374 批普通浏览器已收 15/20 组，游戏库已收 530/530。[378 结果与检查](decisions/378-preroll-recovery-and-long-wave-queues.md)

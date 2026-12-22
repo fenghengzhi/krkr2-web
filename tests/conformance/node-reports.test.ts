@@ -4,6 +4,35 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync, copyFileSy
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import test from 'node:test'
+import { menuLifetimeCoverage, menuLifetimeDefinitions } from '../helpers/menu-lifetime-coverage.ts'
+
+test('menu diagnosis rejects omissions, duplicate names and conflicting journal and TAP results', () => {
+  const names = menuLifetimeDefinitions
+  assert.equal(names.length, 26)
+  const hidden = names.filter(name => name.includes('ownerless commands'))
+  assert.equal(hidden.length, 2)
+  const journal = { registered: names, started: names, passed: names }
+  const report = (rows: readonly string[]) => [
+    ...rows.map((name, i) => `ok ${i + 1} - ${name}`),
+    `1..${rows.length}`, `# tests ${rows.length}`, `# pass ${rows.length}`,
+    '# fail 0', '# cancelled 0', '# skipped 0', '# todo 0', '',
+  ].join('\n')
+  const tap = report(names)
+  assert.equal(menuLifetimeCoverage(journal, tap).complete, true)
+  const earlier = names.filter(name => !hidden.includes(name))
+  const incomplete = menuLifetimeCoverage({ registered: earlier, started: earlier, passed: earlier }, report(earlier))
+  assert.equal(incomplete.complete, false)
+  assert.deepEqual(incomplete.streams.started.missing, hidden)
+  for (const field of ['registered', 'started', 'passed'] as const) {
+    const duplicate = [names[1]!, ...names.slice(1)]
+    const result = menuLifetimeCoverage({ ...journal, [field]: duplicate }, tap)
+    assert.equal(result.complete, false)
+    assert.deepEqual(result.streams[field].repeated, [names[1]])
+  }
+  for (const other of [tap.replace(hidden[0]!, 'a replacement case'), tap.replace('1..26', '1..24'),
+    tap.replace('# pass 26', '# pass 24'), tap + '# skipped 1\n', tap + 'not ok 27 - wrapper\n'])
+    assert.equal(menuLifetimeCoverage(journal, other).complete, false)
+})
 
 // Reproduce the parent reporting a completed file even after its child died
 // with SIGTRAP. All input streams and output files live in this temporary tree.

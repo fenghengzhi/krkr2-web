@@ -28,45 +28,170 @@ export function positionMenuPopup(panel: HTMLElement, viewport: HTMLElement, x: 
   }
 }
 
-/** Track the mouse buttons accepted by a single MenuItem.popup request. */
+interface MenuPress {
+  button: 0 | 2
+  x: number
+  y: number
+}
+
+const stillHeld = (event: MouseEvent, press: MenuPress) => !!(event.buttons & (press.button === 0 ? 1 : 2))
+
+/** The game may suspend onMouseDown in a popup after the pointer has
+ * already moved. Transfer that one held button only to the next popup on
+ * this surface. Releasing DOM pointer capture on focus change is normal. */
+export function observeMenuPress(canvas: () => HTMLCanvasElement | null) {
+  let pending: MenuPress | undefined, watch: AbortController | undefined
+  const clear = () => {
+    watch?.abort()
+    watch = undefined
+    pending = undefined
+  }
+  const start = (event: MouseEvent) => {
+    clear()
+    if (!event.isTrusted || document.hidden || !(event.target instanceof HTMLCanvasElement) ||
+        event.target !== canvas() || (event.button !== 0 && event.button !== 2)) return
+    const press: MenuPress = { button: event.button, x: event.clientX, y: event.clientY }
+    pending = press
+    watch = new AbortController()
+    const options = { signal: watch.signal, capture: true }
+    window.addEventListener('mousemove', move => {
+      if (!move.isTrusted) return
+      if (!stillHeld(move, press)) { clear(); return }
+      press.x = move.clientX
+      press.y = move.clientY
+    }, options)
+    window.addEventListener('mouseup', clear, options)
+    window.addEventListener('pointercancel', clear, options)
+    window.addEventListener('blur', clear, { signal: watch.signal })
+    document.addEventListener('visibilitychange', clear, options)
+  }
+  window.addEventListener('mousedown', start, true)
+  return {
+    take() {
+      const held = pending
+      clear()
+      return held
+    },
+    clear,
+    dispose() {
+      clear()
+      window.removeEventListener('mousedown', start, true)
+    },
+  }
+}
+
+/** A popup owns a single drag. A normal left click stays with the browser.
+ * For a drag across controls the browser clicks their common ancestor, so
+ * activate the actual release row ourselves after rechecking the hit. */
 export function trackPopupButtons(overlay: HTMLElement, panel: HTMLElement, flags: number, signal: AbortSignal,
-  enter: (owner: HTMLElement) => void, dismiss: () => void): void {
+  enter: (owner: HTMLElement) => void, dismiss: () => void, held?: MenuPress): void {
   const listeners = { signal }
-  overlay.addEventListener('contextmenu', (event) => event.preventDefault(), listeners)
-  overlay.addEventListener('click', (event) => {
+  const accepted = (button: number): button is 0 | 2 => button === 0 || (button === 2 && !!(flags & 2))
+  let press = held && accepted(held.button) ? held : undefined
+  let origin: HTMLElement | undefined, row: HTMLElement | undefined
+  let expanded: HTMLElement | undefined
+  let scrolling: { group: HTMLElement; direction: number; timer: number } | undefined
+  const highlight = (next?: HTMLElement) => {
+    if (row === next) return
+    row?.removeAttribute('data-drag-target')
+    row = next
+    row?.setAttribute('data-drag-target', '')
+  }
+  const stopScrolling = () => {
+    if (scrolling) window.clearTimeout(scrolling.timer)
+    scrolling = undefined
+  }
+  const clear = () => {
+    stopScrolling()
+    press = undefined
+    origin = undefined
+    expanded = undefined
+    highlight()
+  }
+  // Holding a drag at the edge reveals chapters outside the scroll clip.
+  // Only scroll the list directly under the pointer, including submenus
+  // that are positioned outside the parent list. A scroll alone never
+  // authorizes a new row. The player has to move onto it.
+  const edge = () => {
+    if (!press || !overlay.isConnected || document.hidden) return
+    const group = document.elementFromPoint(press.x, press.y)?.closest<HTMLElement>('.game-menu-group')
+    if (!group || !panel.contains(group) || group.scrollHeight <= group.clientHeight) return
+    const bounds = group.getBoundingClientRect(), band = Math.min(16, bounds.height / 5)
+    if (press.y < bounds.top + band && group.scrollTop > 0) return { group, direction: -1 }
+    if (press.y >= bounds.bottom - band && group.scrollTop + group.clientHeight < group.scrollHeight)
+      return { group, direction: 1 }
+  }
+  const scroll = () => {
+    const next = edge()
+    if (!next || !scrolling || scrolling.group !== next.group || scrolling.direction !== next.direction) {
+      stopScrolling()
+      return
+    }
+    const before = next.group.scrollTop
+    next.group.scrollTop += 14 * next.direction
+    if (next.group.scrollTop === before) { stopScrolling(); return }
+    highlight()
+    scrolling.timer = window.setTimeout(scroll, 50)
+  }
+  const trackEdge = () => {
+    const next = edge()
+    if (next && scrolling && next.group === scrolling.group && next.direction === scrolling.direction) return
+    stopScrolling()
+    if (next) scrolling = { ...next, timer: window.setTimeout(scroll, 300) }
+  }
+  const target = (event: MouseEvent) => {
+    if (!event.isTrusted || !overlay.isConnected || document.hidden) return
+    // The game canvas can still hold pointer capture. The release must be
+    // over the same live row even if a Timer has rebuilt the menu.
+    const hit = document.elementFromPoint(event.clientX, event.clientY)?.closest<HTMLElement>('button,summary')
+    if (hit && panel.contains(hit) && !hit.matches(':disabled,[aria-disabled="true"]')) return hit
+  }
+  overlay.addEventListener('contextmenu', event => event.preventDefault(), listeners)
+  overlay.addEventListener('click', event => {
+    // A heading opened during a left drag is already expanded when the
+    // browser sends the ordinary click back to that same summary.
+    if (expanded && event.isTrusted && event.detail && event.target === expanded) event.preventDefault()
+    expanded = undefined
+  }, { signal, capture: true })
+  overlay.addEventListener('click', event => {
     if (event.button === 0 && event.target === overlay && overlay.isConnected) dismiss()
   }, listeners)
-  if (!(flags & 2)) return
-  let rightRow: HTMLElement | undefined
-  const target = (event: MouseEvent) => {
-    if (!overlay.isConnected || !(event.target instanceof Element)) return
-    // A game opening the popup in onMouseDown can still own pointer capture.
-    // Track the visible row underneath that pointer during the drag.
-    let hit: Element | null = event.target
-    if (!overlay.contains(hit)) {
-      if (!event.isTrusted || !hit.matches('canvas[data-window-id]')) return
-      hit = document.elementFromPoint(event.clientX, event.clientY)
+  overlay.addEventListener('mousedown', event => {
+    clear()
+    if (!accepted(event.button)) return
+    if (event.button === 2 && event.target === overlay && overlay.isConnected) { dismiss(); return }
+    origin = target(event)
+    if (!origin) return
+    press = { button: event.button, x: event.clientX, y: event.clientY }
+    highlight(origin)
+  }, listeners)
+  window.addEventListener('mousemove', event => {
+    if (!press || !event.isTrusted) return
+    if (!stillHeld(event, press)) { clear(); return }
+    // A menu appearing under a stationary cursor can cause a mousemove.
+    if (event.clientX === press.x && event.clientY === press.y) return
+    press.x = event.clientX
+    press.y = event.clientY
+    const item = target(event)
+    highlight(item)
+    if (item && item.parentElement instanceof HTMLDetailsElement && !item.parentElement.open) {
+      if (item === origin && press.button === 0) expanded = item
+      enter(item.parentElement)
     }
-    const row = hit?.closest<HTMLElement>('button,summary')
-    if (row && panel.contains(row) && !row.matches(':disabled,[aria-disabled="true"]')) return row
-  }
-  overlay.addEventListener('mousedown', (event) => {
-    if (event.button !== 2) return
-    rightRow = target(event)
-    if (event.target === overlay && overlay.isConnected) dismiss()
+    trackEdge()
   }, listeners)
-  window.addEventListener('mousemove', (event) => {
-    rightRow = event.buttons & 2 ? target(event) : undefined
-  }, listeners)
-  window.addEventListener('blur', () => { rightRow = undefined }, listeners)
-  window.addEventListener('mouseup', (event) => {
-    if (event.button !== 2) return
-    const row = rightRow
-    rightRow = undefined
-    // Opening a menu under a stationary, already-held button does not select
-    // an item until a press or drag has actually reached it in this request.
-    if (!row || target(event) !== row) return
-    if (row instanceof HTMLButtonElement) row.click()
-    else enter(row.parentElement!)
+  window.addEventListener('blur', clear, listeners)
+  window.addEventListener('pointercancel', clear, listeners)
+  document.addEventListener('visibilitychange', clear, listeners)
+  signal.addEventListener('abort', clear, { once: true })
+  window.addEventListener('mouseup', event => {
+    if (!press || event.button !== press.button) return
+    const selected = row, nativeClick = event.button === 0 && selected === origin
+    const keepOpen = nativeClick && selected === expanded ? expanded : undefined
+    clear()
+    expanded = keepOpen
+    if (!selected || nativeClick || target(event) !== selected) return
+    if (selected instanceof HTMLButtonElement) selected.click()
+    else enter(selected.parentElement!)
   }, listeners)
 }

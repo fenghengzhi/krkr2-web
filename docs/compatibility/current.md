@@ -1,5 +1,7 @@
 # 当前实现范围
 
+第 380 批支持弹出菜单的左键拖选和游戏允许时的右键拖选，重排后会重新确认目标。边缘滚动采用 Web 端时序。待托管验证。[380 兼容范围](../decisions/380-popup-chapter-drag-and-menu-coverage.md)
+
 第 379 批在已导入的游戏文件、归档成员和存档中查找规范等价名，优先保留精确名称，多个同级候选会报错。待托管验证。[379 兼容范围](../decisions/379-storage-spelling-and-webkit-startup.md)
 
 第 378 批处理 WebKit 打开影片时定位退回首幅的情况，加入换轨前后的时钟核对。暂停配乐按采样率和游戏配置确定预读长度，仍受帧数上限约束。待托管验证。[378 兼容范围](../decisions/378-preroll-recovery-and-long-wave-queues.md)
@@ -758,7 +760,7 @@ Debug 已支持历史与重要消息、文件开关和目录、日志观察回�
 
 **尚未实现**
 
-KAG 完整画面和复杂游戏流程、流式音频/完整 MIDI/CD 映射、旧视频编码/完整混合层与色彩控制、完整系统/立即事件异常策略、复杂场景/媒体状态的完整存读档验证、其他 ZIP 压缩/加密及多卷变体、统一内存预留及其他图像编码变体、PSB、Emote/MotionPlayer 和其他插件、XP3 提取过滤器/加密、完整虚拟路径/patch 自动发现规则、完整 MenuItem.popup 嵌套循环、移动系统强杀/BFCache 与后台长请求的完整验证。`Plugins.link` 返回带插件名的明确错误。
+KAG 完整画面和复杂游戏流程、流式音频/完整 MIDI/CD 映射、旧视频编码/完整混合层与色彩控制、完整系统/立即事件异常策略、复杂场景/媒体状态的完整存读档验证、其他 ZIP 压缩/加密及多卷变体、统一内存预留及其他图像编码变体、PSB、Emote/MotionPlayer 和其他插件、XP3 提取过滤器/加密、完整虚拟路径/patch 自动发现规则、原生菜单句柄、菜单动画及部分 Win32 布局标志、移动系统强杀/BFCache 与后台长请求的完整验证。`Plugins.link` 返回带插件名的明确错误。
 
 已经实现[从带有 MZ 文件头的程序中定位内嵌 XP3](../../tests/conformance/xp3-embedded.test.ts)和[在限定层数的 ZIP 发行包中查找游戏根目录](../../tests/conformance/nested-distribution.test.ts)。导入只读取包内数据，不执行所选程序。多个候选游戏可以通过明确指定发行包和程序来选择。
 
@@ -830,7 +832,7 @@ KAG 表达式在原 TJS2 中以 parser 实例为上下文执行；标签字典�
 
 数据复制只接受原生 Array/Dictionary，不执行脚本属性，拒绝循环/任意脚本对象，限制深度 64、成员 100,000；常规 TJS 对象继续使用句柄，不自动序列化。KAG 宏定义/展开限制 8 MiB，宏/调用栈深度限制 4096。
 
-`MenuItem.popup` 挂起调用脚本，期间由模态循环处理计时器、异步事件和子窗口。普通选择先返回再通知，`tpmReturnCmd` 返回命令号并抑制通知。[第 331 批已有的菜单测试及第 343 批新增范围](../decisions/343-hidden-menu-commands-and-window-classes.md)分别记录。原生句柄、菜单动画和部分 Win32 布局标志仍未实现。参见 [popup](https://krkrz.github.io/krkr2doc/kr2doc/contents/f_MenuItem_popup.html)。
+`MenuItem.popup` 挂起调用脚本，期间由模态循环处理计时器、异步事件和子窗口。同一菜单循环内支持 `tpmRecurse` 打开子弹窗，结束后恢复上级请求。普通选择先返回再通知，`tpmReturnCmd` 返回命令号并抑制通知。[第 331 批已有的菜单测试及第 343 批新增范围](../decisions/343-hidden-menu-commands-and-window-classes.md)分别记录。原生句柄、菜单动画和部分 Win32 布局标志仍未实现。参见 [popup](https://krkrz.github.io/krkr2doc/kr2doc/contents/f_MenuItem_popup.html)。
 
 Web Locks 的范围是同一站点存储分区，并按 game ID 加前缀，不能检测另一站点或原生程序的同名锁。参见 [Web Locks](https://w3c.github.io/web-locks/)。
 

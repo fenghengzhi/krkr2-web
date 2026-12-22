@@ -600,7 +600,8 @@ footer {
   white-space: nowrap;
 }
 .game-menu-group button:hover:not(:disabled),
-.game-menu-group summary:hover {
+.game-menu-group summary:hover,
+.game-menu-popup [data-drag-target]:not(:disabled, [aria-disabled='true']) {
   background: #363d51;
 }
 .game-menu-group kbd {
@@ -616,6 +617,8 @@ footer {
   position: fixed;
   z-index: 100;
   inset: 0;
+  user-select: none;
+  -webkit-user-select: none;
 }
 .game-menu-popup {
   position: absolute;

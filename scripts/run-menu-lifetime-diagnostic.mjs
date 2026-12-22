@@ -3,6 +3,7 @@ import { spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readdirSync, readSync, statSync, writeFileSync } from 'node:fs'
 import { resolve } from 'node:path'
+import { menuLifetimeCoverage, menuLifetimeDefinitions } from '../tests/helpers/menu-lifetime-coverage.ts'
 
 if (process.env.GITHUB_ACTIONS !== 'true' || process.env.RUNNER_ENVIRONMENT !== 'github-hosted' || process.platform !== 'linux')
   throw new Error('Menu lifetime diagnosis requires a GitHub-hosted Linux runner')
@@ -17,7 +18,8 @@ const provenance = {
   mode, node: process.version, versions: process.versions, execPath: process.execPath,
   execArgv: process.execArgv, nodeOptions: process.env.NODE_OPTIONS ?? '',
   commit: process.env.GITHUB_SHA, runId: process.env.GITHUB_RUN_ID, attempt: process.env.GITHUB_RUN_ATTEMPT,
-  expectedRepetitions: 3, expectedDefinitionsPerRepetition: 24,
+  expectedRepetitions: 3, expectedDefinitionsPerRepetition: menuLifetimeDefinitions.length,
+  expectedDefinitions: menuLifetimeDefinitions,
   timeoutMs, terminationGraceMs, outputBudget,
   claim: 'Bounded independent menu-modal observations; clean results do not resolve the historical malloc/RegisterDestroyHook SIGABRT',
 }
@@ -170,19 +172,16 @@ async function attempt(repetition) {
   record.modeConfirmed = record.processes.length > 0 && record.processes.every((event) =>
     event.node === 'v24.19.0' && event.execPath === process.execPath && event.nodeOptions === '' &&
     Array.isArray(event.execArgv) && event.execArgv.includes('--liftoff-only') === (mode === 'liftoff-only'))
-  const complete = [record.registered, record.started, record.passed].every((names) => names.length === 24 && new Set(names).size === 24) &&
-    record.registered.every((name) => record.started.includes(name) && record.passed.includes(name)) &&
-    record.failed.length === 0 && record.exceptions.length === 0 &&
+  const cleanExit = record.failed.length === 0 && record.exceptions.length === 0 &&
     record.processes.every((entry) => record.processExits.some((exit) => exit.pid === entry.pid && exit.code === 0))
   record.outputBytes = { tap: statSync(tapPath).size, stderr: statSync(stderrPath).size }
   record.outputBudgetExceeded = record.outputBytes.tap + record.outputBytes.stderr > outputBudget
   const tap = logPrefix(tapPath), stderr = logPrefix(stderrPath)
+  record.coverage = menuLifetimeCoverage(record, tap)
   record.observedClean = record.status === 0 && !record.signal && !record.spawnError && !record.driverError &&
     !record.terminationReason && !record.signalError && !record.outputError && !record.outputBudgetExceeded && !record.exitDeadlineExceeded &&
     record.groupIdentityConfirmed && record.cleanup.confirmed && record.cleanup.initiallyRemaining?.length === 0 && !record.journalError &&
-    complete && record.modeConfirmed && record.cores.length === 0 &&
-    /^# tests 24\s*$/m.test(tap) && /^# pass 24\s*$/m.test(tap) && /^# fail 0\s*$/m.test(tap) &&
-    /^# cancelled 0\s*$/m.test(tap) && /^# skipped 0\s*$/m.test(tap) && /^# todo 0\s*$/m.test(tap) &&
+    cleanExit && record.coverage.complete && record.modeConfirmed && record.cores.length === 0 &&
     !tap.includes('MENU_LIFETIME_JOURNAL_INCOMPLETE') && !stderr.includes('MENU_LIFETIME_JOURNAL_INCOMPLETE')
   save()
   return record.cleanup.confirmed
@@ -198,6 +197,7 @@ try {
   summary.wasmHash = hash(resolve('.generated/wasm', assets.wasm.file))
   summary.moduleHash = hash(resolve('.generated/wasm', assets.mjs.file))
   summary.sources = Object.fromEntries(['tests/integration/menu-modal.test.ts', 'tests/helpers/menu-lifetime-journal.ts',
+    'tests/helpers/menu-lifetime-coverage.ts',
     'scripts/run-menu-lifetime-diagnostic.mjs', 'scripts/record-node-test-process.mjs'].map((path) => [path, hash(path)]))
   if (summary.build.commit !== provenance.commit || summary.build.runId !== provenance.runId || String(summary.build.attempt) !== provenance.attempt)
     throw new Error('Menu diagnosis must consume this exact workflow run/attempt build')

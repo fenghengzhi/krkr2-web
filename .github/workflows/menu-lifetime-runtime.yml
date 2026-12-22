@@ -38,7 +38,7 @@ jobs:
           ldd "$(command -v node)" > out/ci/menu-runtime/linked-libraries.txt
           gdb --version > out/ci/menu-runtime/gdb-version.txt
           sudo sysctl -w "kernel.core_pattern=$GITHUB_WORKSPACE/out/native-menu-cores/core.%e.%p" > out/ci/menu-runtime/core-pattern.txt
-      - name: Observe all 24 definitions in three fixed independent processes
+      - name: Observe every source and bytecode menu case in three independent processes
         timeout-minutes: 20
         run: |
           ulimit -c unlimited

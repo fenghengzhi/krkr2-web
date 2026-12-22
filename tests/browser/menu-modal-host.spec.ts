@@ -695,3 +695,161 @@ test('an empty chapter popup keeps Escape and can refill without taking focus fr
   ])
   expect(errors).toEqual([])
 })
+
+test('chapter drag rechecks the live row and cannot carry a held button into a replacement popup', async ({ page }) => {
+  const errors = await launch(page), panel = page.locator(popup)
+  const update = (request: number, order: number[], disabled: number[] = []) =>
+    page.evaluate(({ request, order, disabled }) => window.menuModalHost.chapters(11, request, order, disabled),
+      { request, order, disabled })
+  const chapter = (id: number) => panel.getByRole('button', { name: 'Chapter ' + id, exact: true })
+  const point = async (id: number) => {
+    const box = await chapter(id).boundingBox()
+    await page.mouse.move(box!.x + box!.width / 2, box!.y + box!.height / 2)
+  }
+  const actions = () => page.evaluate(() => window.menuModalHost.actions())
+  await page.locator(parent + ' canvas').focus()
+  await update(710, [1, 2, 3])
+  await point(1); await page.mouse.down()
+  try {
+    await point(2)
+    await expect(chapter(2)).toHaveAttribute('data-drag-target', '')
+    // Swap the two rows without a further pointer movement.
+    await update(710, [1, 3, 2])
+  } finally { await page.mouse.up() }
+  await expect(panel).toBeVisible()
+  await expect(panel.locator('[data-drag-target]')).toHaveCount(0)
+  expect(await actions()).toEqual([])
+
+  await point(1); await page.mouse.down()
+  try {
+    await point(3)
+    await expect(chapter(3)).toHaveAttribute('data-drag-target', '')
+    await update(710, [1, 3, 2], [3])
+  } finally { await page.mouse.up() }
+  expect(await actions()).toEqual([])
+  await point(1); await page.mouse.down()
+  try {
+    await point(2)
+    await expect(chapter(2)).toHaveAttribute('data-drag-target', '')
+    await update(711, [1, 2, 3])
+    await point(3)
+    await expect(panel.locator('[data-drag-target]')).toHaveCount(0)
+  } finally { await page.mouse.up() }
+  expect(await actions()).toEqual([])
+
+  await point(1); await page.mouse.down()
+  try {
+    await point(2)
+    await expect(chapter(2)).toHaveAttribute('data-drag-target', '')
+  } finally { await page.mouse.up() }
+  await expect(panel).toHaveCount(0)
+  expect(await actions()).toEqual([
+    { type: 'choose', windowId: 11, id: 132, popup: { windowId: 11, requestId: 711 } },
+  ])
+  expect(errors).toEqual([])
+})
+
+test('a popup appearing beneath a stationary mouse needs a new gesture, and right drag requires tpmRightButton', async ({ page }) => {
+  const errors = await launch(page), panel = page.locator(popup)
+  const show = (request: number) => page.evaluate(request => window.menuModalHost.chapters(11, request, [1, 2]), request)
+  const canvas = page.locator(parent + ' canvas')
+  await canvas.focus()
+  await show(712)
+  const first = panel.getByRole('button', { name: 'Chapter 1' }), second = panel.getByRole('button', { name: 'Chapter 2' })
+  const bounds = await first.boundingBox()
+  await page.evaluate(() => window.menuModalHost.clearPopup(11))
+  const x = bounds!.x + 24, y = bounds!.y + bounds!.height / 2
+  expect(await canvas.evaluate((node, p) => document.elementFromPoint(p.x, p.y) === node, { x, y })).toBe(true)
+  await page.mouse.move(x, y)
+  await page.mouse.down()
+  try {
+    await show(713)
+    expect(await first.evaluate((node, p) => node.contains(document.elementFromPoint(p.x, p.y)), { x, y })).toBe(true)
+    await expect(panel.locator('[data-drag-target]')).toHaveCount(0)
+  } finally { await page.mouse.up() }
+  await expect(first).toBeVisible()
+  await page.mouse.down({ button: 'right' })
+  try {
+    const box = await second.boundingBox()
+    await page.mouse.move(box!.x + 24, box!.y + box!.height / 2)
+    await expect(panel.locator('[data-drag-target]')).toHaveCount(0)
+  } finally { await page.mouse.up({ button: 'right' }) }
+  expect(await page.evaluate(() => window.menuModalHost.actions())).toEqual([])
+  await second.click()
+  expect(await page.evaluate(() => window.menuModalHost.actions())).toEqual([
+    { type: 'choose', windowId: 11, id: 132, popup: { windowId: 11, requestId: 713 } },
+  ])
+  expect(errors).toEqual([])
+})
+
+test('a held popup scrolls a long chapter list without choosing newly revealed rows under a stationary pointer', async ({ page }) => {
+  await page.setViewportSize({ width: 960, height: 480 })
+  const errors = await launch(page), panel = page.locator(popup)
+  const show = (id: number) => page.evaluate(id =>
+    window.menuModalHost.chapters(11, id, Array.from({ length: 32 }, (_, i) => i + 1)), id)
+  const chapter = (id: number) => panel.getByRole('button', { name: 'Chapter ' + id, exact: true })
+  const hold = async () => {
+    const first = await chapter(1).boundingBox()
+    await page.mouse.move(first!.x + 24, first!.y + first!.height / 2)
+    await page.mouse.down()
+  }
+  const scroll = async () => {
+    const frame = await panel.boundingBox()
+    await page.mouse.move(frame!.x + 24, frame!.y + frame!.height - 10)
+    await expect.poll(() => panel.evaluate(node =>
+      node.scrollTop > 0 && node.scrollHeight - node.clientHeight - node.scrollTop < 1)).toBe(true)
+    await expect(panel.locator('[data-drag-target]')).toHaveCount(0)
+  }
+  await page.locator(parent + ' canvas').focus()
+  await show(714)
+  await hold()
+  try { await scroll() } finally { await page.mouse.up() }
+  expect(await page.evaluate(() => window.menuModalHost.actions())).toEqual([])
+  await expect(chapter(32)).toBeInViewport({ ratio: 0.95 })
+  await show(715)
+  await hold()
+  try {
+    await scroll()
+    const last = await chapter(32).boundingBox()
+    await page.mouse.move(last!.x + 30, last!.y + last!.height / 2)
+    await expect(chapter(32)).toHaveAttribute('data-drag-target', '')
+  } finally { await page.mouse.up() }
+  await expect(panel).toHaveCount(0)
+  expect(await page.evaluate(() => window.menuModalHost.actions())).toEqual([
+    { type: 'choose', windowId: 11, id: 162, popup: { windowId: 11, requestId: 715 } },
+  ])
+  expect(errors).toEqual([])
+})
+
+for (const button of ['left', 'right'] as const) {
+  test(`${button} drag from the heading enters two popup levels, then selects once`, async ({ page }) => {
+    const errors = await launch(page), menu = page.locator(popup)
+    await page.locator(parent + ' canvas').focus()
+    await page.evaluate(button => {
+      window.menuModalHost.cascades(11)
+      window.menuModalHost.popup(11, 716, { x: -1000, y: -1000, flags: button === 'right' ? 2 : 0 })
+    }, button)
+    const heading = menu.locator('summary', { hasText: 'Text speed' })
+    const bounds = await heading.boundingBox()
+    await page.mouse.move(bounds!.x + 18, bounds!.y + bounds!.height / 2)
+    await page.mouse.down({ button })
+    try {
+      await page.mouse.move(bounds!.x + 38, bounds!.y + bounds!.height / 2)
+      const more = menu.locator('summary', { hasText: 'More speeds' })
+      await expect(more).toBeVisible()
+      const next = await more.boundingBox()
+      await page.mouse.move(next!.x + 18, next!.y + next!.height / 2)
+      const slow = menu.getByRole('button', { name: 'Slow' })
+      await expect(slow).toBeVisible()
+      const last = await slow.boundingBox()
+      await page.mouse.move(last!.x + 18, last!.y + last!.height / 2)
+      await expect(slow).toHaveAttribute('data-drag-target', '')
+      expect(await page.evaluate(() => window.menuModalHost.actions())).toEqual([])
+    } finally { await page.mouse.up({ button }) }
+    await expect(menu).toHaveCount(0)
+    expect(await page.evaluate(() => window.menuModalHost.actions())).toEqual([
+      { type: 'choose', id: 117, windowId: 11, popup: { windowId: 11, requestId: 716 } },
+    ])
+    expect(errors).toEqual([])
+  })
+}

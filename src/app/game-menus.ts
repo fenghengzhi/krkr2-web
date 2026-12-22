@@ -2,7 +2,7 @@ import type { MenuPopupIdentity, MenuSnapshot, MenuView } from '../engine/scene/
 import type { WindowView } from '../engine/scene/window.ts'
 import { virtualKey } from '../backends/input/browser.ts'
 import { menuAccessMatch, menuShortcutMatch } from './menu-access.ts'
-import { positionMenuPopup, trackPopupButtons } from './game-popup.ts'
+import { observeMenuPress, positionMenuPopup, trackPopupButtons } from './game-popup.ts'
 
 const caption = (text: string) =>
   text
@@ -204,6 +204,7 @@ export function createGameMenus(
     }
   }
   const bar = groupElement()
+  const menuPress = observeMenuPress(canvas)
   const windowId = canvas()?.dataset.windowId
   if (windowId !== undefined) container.dataset.windowId = windowId
   container.replaceChildren(bar)
@@ -334,7 +335,7 @@ export function createGameMenus(
         popupPanel = groupElement()
         popupPanel.tabIndex = -1
         popupPanel.classList.add('game-menu-popup')
-        trackPopupButtons(overlay, popupPanel, popup.flags, listeners.signal, enter, () => dismiss(popup))
+        trackPopupButtons(overlay, popupPanel, popup.flags, listeners.signal, enter, () => dismiss(popup), menuPress.take())
         overlay.append(popupPanel)
         document.body.append(overlay)
       }
@@ -525,6 +526,7 @@ export function createGameMenus(
     dispose() {
       if (disposed) return
       disposed = true
+      menuPress.dispose()
       window.removeEventListener('keydown', keydown, { capture: true })
       window.removeEventListener('keyup', keyup, { capture: true })
       window.removeEventListener('pointerdown', cancelAlt, { capture: true })
@@ -546,6 +548,7 @@ export function createGameMenus(
       if (disposed) return
       if (modal !== active) {
         modal = active
+        if (active) menuPress.clear()
         render()
       }
     },
@@ -558,6 +561,7 @@ export function createGameMenus(
       if (disposed) return
       const changed = running !== active || eventDisabled !== disabled
       running = active
+      if (!active) menuPress.clear()
       eventDisabled = disabled
       dimensions = { width, height }
       if (changed || current.popup) render()

@@ -16,7 +16,7 @@ class PopupParent extends Window {
       global.secondResult=global.parent.menu.popup(tpmReturnCmd,35,25);
       global.mark("bar-command:"+int(global.secondResult>0 && global.secondResult<=65535));
     }
-    if(global.flow=="select"){
+    if(global.flow=="select" || global.flow=="drag"){
       global.secondResult=global.more.popup(tpmReturnCmd|tpmRightButton,20,20);
       global.mark("second-return:"+int(global.secondResult>0)+":"+int(global.secondResult!=global.other.__menuId));
     }
@@ -64,6 +64,19 @@ other.visible=false;more.visible=false;
 parent.setInnerSize(180,100);
 `
 
+const chapterDrag = String.raw`
+var chapterList=new MenuItem(parent,"Chapter list"),routes=new MenuItem(parent,"Routes"),
+ harbor=new MenuItem(parent,"East harbor"),locked=new MenuItem(parent,"Locked route");
+tools.add(chapterList);chapterList.add(routes);routes.add(locked);routes.add(harbor);
+locked.enabled=false;
+locked.onClick=function(){throw new Exception("locked route selected");};
+harbor.onClick=function(){
+ global.selectedCount++;
+ ["harbor"].save("savedata/itinerary.txt","utf-8");
+ global.mark("harbor:"+global.result+":"+global.secondResult);
+};
+`
+
 async function launch(page: Page, backend: string, binary: boolean, flow = 'select', flags = 0) {
   const errors: string[] = []
   page.on('pageerror', (error) => errors.push(error.message))
@@ -86,7 +99,7 @@ async function launch(page: Page, backend: string, binary: boolean, flow = 'sele
       name: 'popup-proof.tjs',
       mimeType: 'text/plain',
       buffer: Buffer.from(source + `\nflow="${flow}";firstFlags=${flags};` +
-        (flow === 'hidden' ? menuReceiverSource + hiddenMenu : '')),
+        (flow === 'hidden' ? menuReceiverSource + hiddenMenu : flow === 'drag' ? chapterDrag : '')),
     },
   ])
   try {
@@ -138,6 +151,48 @@ async function launch(page: Page, backend: string, binary: boolean, flow = 'sele
 
 for (const backend of ['asyncify', 'jspi']) {
   for (const binary of [false, true]) {
+    test(`${backend}/${binary ? 'bytecode' : 'source'}: hold the game button through two chapter menus, then save the chosen route once`, async ({ page }, info) => {
+      test.setTimeout(60000)
+      const game = await launch(page, backend, binary, 'drag')
+      const canvas = game.parent.locator('canvas[data-window-id]')
+      let held = false
+      try {
+        await canvas.scrollIntoViewIfNeeded()
+        const box = await canvas.boundingBox()
+        await page.mouse.move(box!.x + box!.width * 0.8, box!.y + box!.height * 0.8)
+        await page.mouse.down(); held = true
+        await expect(game.popup).toHaveAttribute('aria-label', 'First popup')
+        await expect(page.getByText('popup-proof:timer:-1', { exact: true })).toBeVisible()
+        for (const title of ['Chapter list', 'Routes']) {
+          const heading = game.popup.locator('summary', { hasText: title })
+          await expect(heading).toBeVisible()
+          const bounds = await heading.boundingBox()
+          await page.mouse.move(bounds!.x + bounds!.width / 2, bounds!.y + bounds!.height / 2)
+          await expect(heading).toHaveAttribute('data-drag-target', '')
+        }
+        await expect(game.popup.getByRole('button', { name: 'Locked route' })).toBeDisabled()
+        const harbor = game.popup.getByRole('button', { name: 'East harbor' })
+        await expect(harbor).toBeVisible()
+        const bounds = await harbor.boundingBox()
+        await page.mouse.move(bounds!.x + bounds!.width / 2, bounds!.y + bounds!.height / 2)
+        await expect(harbor).toHaveAttribute('data-drag-target', '')
+        await expect(page.getByText(/^popup-proof:return:/)).toHaveCount(0)
+        await page.mouse.up(); held = false
+        await expect(game.popup).toHaveAttribute('aria-label', 'Second popup')
+        await expect(page.getByText('popup-proof:harbor:1:-1', { exact: true })).toBeVisible()
+        await game.popup.getByRole('button', { name: 'Select second' }).click()
+        await expect(game.popup).toHaveCount(0)
+        await expect(page.getByText('popup-proof:second-return:1:1', { exact: true })).toBeVisible()
+        await evaluate(page, '[trace.join("|"),selectedCount,int(System.getKeyState(VK_LBUTTON)),[].load("savedata/itinerary.txt","utf-8")[0]].join(":")',
+          'ready|before|timer:-1|return:1|harbor:1:-1|second-return:1:1:1:0:harbor')
+        await expect(page.locator('#logs .error')).toHaveCount(0)
+      } finally {
+        if (held) await page.mouse.up()
+        await info.attach('chapter-drag', { body: await page.locator('#logs').innerText(), contentType: 'text/plain' })
+        await game.stop()
+      }
+    })
+
     test(`${backend}/${binary ? 'bytecode' : 'source'}: shortcuts and pointer commands work in explicit popups with a hidden menu bar`, async ({ page }) => {
       const game = await launch(page, backend, binary, 'hidden')
       try {
