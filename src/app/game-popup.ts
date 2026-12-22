@@ -131,6 +131,7 @@ export function trackPopupButtons(overlay: HTMLElement, panel: HTMLElement, flag
   let press = held && accepted(held.button) ? held : undefined
   let origin: HTMLElement | undefined, row: HTMLElement | undefined
   let expanded: HTMLElement | undefined
+  let scrolled = false, suppressClick: HTMLElement | undefined
   let scrolling: { group: HTMLElement; direction: number; timer: number } | undefined
   const highlight = (next?: HTMLElement) => {
     if (row === next) return
@@ -147,8 +148,23 @@ export function trackPopupButtons(overlay: HTMLElement, panel: HTMLElement, flag
     press = undefined
     origin = undefined
     expanded = undefined
+    scrolled = false
+    suppressClick = undefined
     highlight()
   }
+  // Track wheel and keyboard scrolling too. When the list comes back to
+  // the pressed button, the browser can generate a native click even
+  // though the player has not moved to confirm the row again.
+  const movedList = () => {
+    scrolled = true
+    highlight()
+  }
+  panel.addEventListener('scroll', event => {
+    if (!press || !(event.target instanceof HTMLElement) || !event.target.matches('.game-menu-group')) return
+    // A scroll event may follow a real move onto the newly visible row.
+    // Do not discard a target that was chosen after the layout changed.
+    if (row && event.target.contains(row) && !row.contains(document.elementFromPoint(press.x, press.y))) movedList()
+  }, { signal, capture: true })
   // Holding a drag at the edge reveals chapters outside the scroll clip.
   // Only scroll the list directly under the pointer, including submenus
   // that are positioned outside the parent list. A scroll alone never
@@ -171,7 +187,7 @@ export function trackPopupButtons(overlay: HTMLElement, panel: HTMLElement, flag
     const before = next.group.scrollTop
     next.group.scrollTop += 14 * next.direction
     if (next.group.scrollTop === before) { stopScrolling(); return }
-    highlight()
+    movedList()
     scrolling.timer = window.setTimeout(scroll, 50)
   }
   const trackEdge = () => {
@@ -188,7 +204,17 @@ export function trackPopupButtons(overlay: HTMLElement, panel: HTMLElement, flag
     if (hit && panel.contains(hit) && !hit.matches(':disabled,[aria-disabled="true"]')) return hit
   }
   overlay.addEventListener('contextmenu', event => event.preventDefault(), listeners)
+  overlay.addEventListener('dragstart', event => {
+    if (press && event.target instanceof Node && panel.contains(event.target)) event.preventDefault()
+  }, listeners)
   overlay.addEventListener('click', event => {
+    const blocked = suppressClick
+    suppressClick = undefined
+    if (blocked && event.isTrusted && event.detail && event.target instanceof Node && blocked.contains(event.target)) {
+      event.preventDefault()
+      event.stopPropagation()
+      return
+    }
     // A heading opened during a left drag is already expanded when the
     // browser sends the ordinary click back to that same summary.
     if (expanded && event.isTrusted && event.detail && event.target === expanded) event.preventDefault()
@@ -206,13 +232,16 @@ export function trackPopupButtons(overlay: HTMLElement, panel: HTMLElement, flag
     press = { button: event.button, x: event.clientX, y: event.clientY }
     highlight(origin)
   }, listeners)
-  window.addEventListener('mousemove', event => {
+  const move = (event: MouseEvent) => {
     if (!press || !event.isTrusted) return
+    // Layout can generate another mousemove without a physical move.
+    // Use the same CSS pixel as the corresponding mouse down/up events.
+    const x = Math.floor(event.clientX), y = Math.floor(event.clientY)
+    if (x === press.x && y === press.y) return
     if (!stillHeld(event, press)) { clear(); return }
-    // A menu appearing under a stationary cursor can cause a mousemove.
-    if (event.clientX === press.x && event.clientY === press.y) return
-    press.x = event.clientX
-    press.y = event.clientY
+    press.x = x
+    press.y = y
+    scrolled = false
     const item = target(event)
     highlight(item)
     if (item && item.parentElement instanceof HTMLDetailsElement && !item.parentElement.open) {
@@ -220,7 +249,14 @@ export function trackPopupButtons(overlay: HTMLElement, panel: HTMLElement, flag
       enter(item.parentElement)
     }
     trackEdge()
-  }, listeners)
+  }
+  // A drag onto a clipped button may lose its compatibility mousemove.
+  // Observe the actual mouse before dispatch to the row. Coordinates
+  // deduplicate the subsequent mousemove and any scroll-induced retarget.
+  window.addEventListener('pointermove', event => {
+    if (event.pointerType === 'mouse') move(event)
+  }, { signal, capture: true })
+  window.addEventListener('mousemove', move, listeners)
   window.addEventListener('blur', clear, listeners)
   window.addEventListener('pointercancel', clear, listeners)
   document.addEventListener('visibilitychange', clear, listeners)
@@ -229,7 +265,9 @@ export function trackPopupButtons(overlay: HTMLElement, panel: HTMLElement, flag
     if (!press || event.button !== press.button) return
     const selected = row, nativeClick = event.button === 0 && selected === origin
     const keepOpen = nativeClick && selected === expanded ? expanded : undefined
+    const blocked = event.button === 0 && scrolled && !selected ? origin : undefined
     clear()
+    suppressClick = blocked
     expanded = keepOpen
     if (!selected || nativeClick || target(event) !== selected) return
     if (selected instanceof HTMLButtonElement) selected.click()

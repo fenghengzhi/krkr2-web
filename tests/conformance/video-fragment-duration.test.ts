@@ -99,6 +99,8 @@ for (const name of ['fragmented', 'separate-fragments', 'interleaved', 'inherite
       const clock = result.completedDuration
       assert(clock)
       assert.equal(clock.fragmentHeader, undefined, 'An unedited fragment needs no added mehd')
+      assert.equal(clock.untrimmedAudioEnd, undefined)
+      assert.equal(clock.delayedAudio, undefined)
       assert.equal(clock.encodedVideoSeconds, undefined)
       assert.equal(clock.headerSeconds, Number(movieEnd) / actual.scale)
       assert.equal(clock.seconds, Math.max(...actual.tracks.map(t => Number(t.media.value) / t.scale)))
@@ -271,6 +273,10 @@ for (const name of ['fragment-open-edit', 'fragment-delayed-edit']) for (const b
         assert(clock.overstated(seconds + 6.166))
         assert(!clock.overstated(seconds + 6.164))
         assert(!clock.overstated(seconds + .021333))
+        assert.equal(clock.presentationSeconds(6.021333), name === 'fragment-open-edit' ? 6 : 6.021333)
+        for (const other of [5.999999, 6, 6.02133, 6.02134, 6.022, 6.5, 6.521333])
+          assert.equal(clock.presentationSeconds(other), other)
+        assert(!clock.missingDelay(6.022, .478))
         const charged = resources.inspect().ownedBytes
         clock.restore()
         const h = headers(bytes)
@@ -290,6 +296,8 @@ for (const name of ['fragment-open-edit', 'fragment-delayed-edit']) for (const b
             const loaded = new Uint8Array(await (await fetch(variant.url)).arrayBuffer())
             assert.deepEqual(loaded, selected.bytes)
             assert.deepEqual((await readVideoTimeline(loaded))?.times, timeline.times)
+            assert.equal(variant.fragments!.presentationSeconds(6.021333), name === 'fragment-open-edit' ? 6 : 6.021333)
+            assert.equal(variant.fragments!.missingDelay(6.022, .478), audio === 1 && name === 'fragment-delayed-edit')
           }
         } finally { alternate.release() }
       } finally { first.release() }
@@ -297,6 +305,96 @@ for (const name of ['fragment-open-edit', 'fragment-delayed-edit']) for (const b
     } finally { source.release() }
     assert.deepEqual(resources.inspect(), { sources: 0, sourceBytes: 0, ownedBytes: 0 })
   })
+
+for (const blob of [false, true]) for (const inherit of [false, true])
+  test(`${blob ? 'Blob' : 'buffer'}/${inherit ? 'selected' : 'restored'}: a delayed language needs its full absolute clock to restore a closing bookmark`, async () => {
+    const input = fixture('fragment-delayed-edit'), timeline = await readVideoTimeline(input)
+    const reference = await selectMp4Tracks(input, { video: 0, audio: 1 })
+    assert(timeline && reference)
+    const resources = new VideoEncodedResources(), source = resources.source(blob
+      ? { blob: new Blob([input]), buffered: false } : input)
+    const baseline = resources.inspect()
+    try {
+      const variant = await resources.select(source, 1, timeline, 'video/mp4', () => {}, inherit)
+      try {
+        const clock = variant.fragments!
+        if (!inherit) {
+          assert(!clock.missingDelay(6.022, .478))
+          assert.throws(() => clock.includeDelay(6.022, .478), /not available/)
+          clock.restore()
+        }
+        const before = resources.inspect(), original = variant.url
+        for (const [seconds, start] of [[6.022, 0], [6.022, .5], [6, .478], [6.5, .478], [1.834666, .478]] as const) {
+          assert(!clock.missingDelay(seconds, start))
+          assert.throws(() => clock.includeDelay(seconds, start), /not available/)
+          assert.equal(variant.url, original)
+        }
+        assert(clock.missingDelay(6.022, .478))
+        assert.deepEqual(new Uint8Array(await (await fetch(original)).arrayBuffer()), reference.bytes)
+        clock.includeDelay(6.022, .478)
+        await assert.rejects(fetch(original))
+        const aligned = new Uint8Array(await (await fetch(variant.url)).arrayBuffer()), h = headers(aligned)
+        const audio = h.tracks[1]!, expected = Uint8Array.from(reference.bytes), data = new DataView(expected.buffer)
+        assert.equal(audio.scale, 48000)
+        assert.equal(audio.media.value, 312000n)
+        if (audio.media.width === 8) data.setBigUint64(audio.media.at, 312000n)
+        else data.setUint32(audio.media.at, 312000)
+        assert.deepEqual(aligned, expected, 'Only the selected audio duration can differ from the original headers')
+        assert.deepEqual((await readVideoTimeline(aligned))?.times, timeline.times)
+        assert.deepEqual(resources.inspect(), before)
+        assert(!clock.missingDelay(6.022, .478))
+        assert.throws(() => clock.includeDelay(6.022, .478), /not available/)
+        assert.throws(() => clock.restore(), /not available/)
+      } finally { variant.release() }
+      assert.deepEqual(resources.inspect(), baseline)
+    } finally { source.release() }
+    assert.deepEqual(input, fixture('fragment-delayed-edit'))
+  })
+
+test('delayed audio can retry a rejected header allocation without losing the paused selection', async () => {
+  const input = fixture('fragment-delayed-edit'), timeline = await readVideoTimeline(input)
+  assert(timeline)
+  const expected = await selectMp4Tracks(input, { video: 0, audio: 1 })
+  assert(expected)
+  const limit = 3 * input.length + 64
+  const resources = new VideoEncodedResources({ ownedBytes: limit }), source = resources.source(input)
+  try {
+    const variant = await resources.select(source, 1, timeline, 'video/mp4', () => {}, true)
+    try {
+      const original = variant.url, clock = variant.fragments!
+      const other = resources.source(new Uint8Array(limit - resources.inspect().ownedBytes))
+      try {
+        const full = resources.inspect()
+        assert.throws(() => clock.includeDelay(6.022, .478), /owned encoded resource budget/)
+        assert.deepEqual(resources.inspect(), full)
+        assert.equal(variant.url, original)
+        assert.deepEqual(new Uint8Array(await (await fetch(original)).arrayBuffer()), expected.bytes)
+      } finally { other.release() }
+      assert(clock.missingDelay(6.022, .478))
+      clock.includeDelay(6.022, .478)
+      assert.notEqual(variant.url, original)
+      await assert.rejects(fetch(original))
+    } finally { variant.release() }
+  } finally { source.release() }
+  assert.deepEqual(resources.inspect(), { sources: 0, sourceBytes: 0, ownedBytes: 0 })
+})
+
+test('an open audio cut that differs from the first packet cannot shorten the public clock', async () => {
+  const input = fixture('fragment-open-edit'), audio = headers(input).tracks[1]!.box
+  const edits = boxes(input, audio.body, audio.end).find(box => box.kind === 'edts')!
+  const list = boxes(input, edits.body, edits.end).find(box => box.kind === 'elst')!
+  for (const ticks of [1023, 1025, 2048]) {
+    const bytes = Uint8Array.from(input), view = new DataView(bytes.buffer)
+    assert.equal(view.getUint32(list.body + 4), 1)
+    if (input[list.body] === 1) view.setBigInt64(list.body + 16, BigInt(ticks))
+    else view.setInt32(list.body + 12, ticks)
+    const selected = await selectMp4Tracks(bytes, { video: 0, audio: 0 }, { completeFragmentDurations: true })
+    assert(selected?.completedDuration)
+    assert.equal(selected.completedDuration.untrimmedAudioEnd, undefined)
+    assert.equal(selected.completedDuration.delayedAudio, undefined)
+    if (ticks < 1024) assert(selected.completedDuration.seconds > 6)
+  }
+})
 
 test('an edited fragment with no space for mehd keeps all retained defaults and edit bytes', async () => {
   const pair = await selectMp4Tracks(fixture('fragment-delayed-edit'), { video: 0, audio: 1 })
@@ -503,6 +601,8 @@ test('FFmpeg delayed initialization keeps the complete offset movie and both lan
     }
     assert(selected.completedDuration)
     assert.equal(selected.completedDuration.seconds, 6)
+    assert.equal(selected.completedDuration.untrimmedAudioEnd, 289024 / 48000)
+    assert.equal(selected.completedDuration.delayedAudio, undefined)
     assert.equal(selected.completedDuration.repeatedOffsetEnd, 37 / 6)
     assert.equal(selected.completedDuration.encodedVideoSeconds, 37 / 6)
     assert(overstatedFragmentDuration(selected.completedDuration, 12.166))
@@ -571,6 +671,9 @@ test('FFmpeg leading empty edit delays the picture and alternate language withou
     assert.equal(sound.track.value, audio ? 478n + 6022n : 6000n)
     assert.equal(result.duration.value, 6500n)
     assert.equal(full.completedDuration.seconds, 6.5)
+    assert.equal(full.completedDuration.untrimmedAudioEnd, undefined)
+    assert.deepEqual(full.completedDuration.delayedAudio,
+      audio ? { delay: .478, offset: sound.media.at, ticks: 312000 } : undefined)
     assert.equal(full.completedDuration.headerSeconds, 6.5)
     assert.equal(full.completedDuration.repeatedOffsetEnd, 20 / 3)
     assert.equal(full.completedDuration.encodedVideoSeconds, 37 / 6)
@@ -660,6 +763,9 @@ for (const version of [0, 1] as const)
             const timing = await selectMp4Tracks(input, { video: 0, audio: 0 }, { completeFragmentDurations: true })
             assert(timing?.completedDuration)
             assert.equal(timing.completedDuration.encodedVideoSeconds, undefined)
+            assert.equal(timing.completedDuration.untrimmedAudioEnd, undefined)
+            assert.equal(timing.completedDuration.delayedAudio, undefined)
+            assert.equal(variant.fragments!.presentationSeconds(6.021333), 6.021333)
             assert(!variant.fragments!.overstated(Number(updated.duration.value) / updated.scale + 37 / 6))
           }
           assert.deepEqual((await readVideoTimeline(bytes))?.times, time.times)

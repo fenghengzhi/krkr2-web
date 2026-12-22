@@ -188,6 +188,10 @@ test.describe('touch input', () => {
 
           // Transfer real capture to the host while dragging from A over B.
           // Its next move and eventual release never reach the canvas.
+          // Reading the TJS console above can scroll the game out of the
+          // viewport. Measure all three points again after returning to it.
+          const downAt = await pointerPixel(canvas, 26, 26), dragTo = await pointerPixel(canvas, 86, 26),
+            liftAt = await pointerPixel(canvas, 182, 26)
           const transfer = await canvas.evaluateHandle(element => {
             if (!(element instanceof HTMLCanvasElement)) throw new Error('Missing touch surface')
             const host = element.parentElement!, observed: string[] = []
@@ -206,10 +210,10 @@ test.describe('touch input', () => {
             return observed
           })
           try {
-            await driver.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [press] })
-            await driver.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [next] })
+            await driver.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [downAt] })
+            await driver.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [dragTo] })
             await expect.poll(() => transfer.jsonValue()).toEqual(['canvas-move'])
-            await driver.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [release] })
+            await driver.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [liftAt] })
             await expect.poll(() => transfer.jsonValue()).toEqual(['canvas-move', 'canvas-lost'])
             // Both events must reach the captured Layer before physical lift.
             await expect(page.getByText('touch-up:6:a:70,10', { exact: true })).toBeVisible()
@@ -218,7 +222,8 @@ test.describe('touch input', () => {
             await expect.poll(() => transfer.jsonValue()).toEqual(['canvas-move', 'canvas-lost', 'host-up'])
           } finally { await transfer.dispose() }
           await evaluate(page, '[touches,touchUps,mouseUps,clicked,position].join("|")', '6|6|6|abab|a:70,10')
-          await page.touchscreen.tap(next.x, next.y)
+          const tapAt = await pointerPixel(canvas, 86, 26)
+          await page.touchscreen.tap(tapAt.x, tapAt.y)
           await expect(page.getByText('clicked=ababb', { exact: true })).toBeVisible()
           await evaluate(page, '[touches,touchUps,mouseUps,clicked,int(window.focusedLayer===b)].join("|")', '7|7|7|ababb|1')
         } finally { await driver.detach() }

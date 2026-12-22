@@ -63,6 +63,7 @@ interface CapturePacket {
 }
 interface PhaseCaptureState {
   context: AudioContext
+  frameLimit: number
   mixer: AudioWorkletNode
   capture: AudioWorkletNode
   silent: GainNode
@@ -87,6 +88,10 @@ export type PhaseWindow = typeof globalThis & {
   __phaseWriteEvents?: (offset: number, events: CapturedPhaseAudio['events']) => Promise<void>
 }
 
+// Long Wave prefetch tests need 3.25 s, including the real button press.
+// Use one budget for the processor, the serialized page and the driver.
+export const captureSeconds = 4
+
 // This processor only copies its real input. It cannot synthesize a tone, run
 // the production DSP, or supply expected samples to the graph under test.
 export const captureModule = `
@@ -94,7 +99,7 @@ class PhaseCapture extends AudioWorkletProcessor {
   constructor() {
     super(); this.channels = null; this.length = 0; this.written = 0;
     this.port.onmessage = ({ data }) => {
-      if (data.type !== 'arm' || !Number.isInteger(data.frames) || data.frames < 1 || data.frames > sampleRate * 3)
+      if (data.type !== 'arm' || !Number.isInteger(data.frames) || data.frames < 1 || data.frames > sampleRate * ${captureSeconds})
         throw new Error('Capture frame budget exceeded');
       this.length = data.frames; this.written = 0;
       this.channels = [new Float32Array(data.frames), new Float32Array(data.frames)];
@@ -158,7 +163,9 @@ export function observeMixerInPage() {
     }
   }
 }
-export async function openCaptureInPage({ releaseUrl, captureModule }: { releaseUrl?: string; captureModule: string }) {
+export async function openCaptureInPage({ releaseUrl, captureModule, captureSeconds }: {
+  releaseUrl?: string; captureModule: string; captureSeconds: number
+}) {
   const root = globalThis as PhaseWindow,
     observed = root.__phaseNativeMixer,
     context = releaseUrl ? new AudioContext() : (observed?.context as AudioContext | undefined)
@@ -192,6 +199,7 @@ export async function openCaptureInPage({ releaseUrl, captureModule }: { release
   silent.connect(context.destination)
   const state: PhaseCaptureState = {
     context,
+    frameLimit: Math.floor(context.sampleRate * captureSeconds),
     mixer,
     capture,
     silent,
@@ -305,6 +313,11 @@ export async function beginCaptureInPage({ seconds, options }: {
     pauseVoice = options.pauseVoiceOnComplete,
     positionVoice = options.positionVoiceOnComplete
   if (state.pending) throw new Error('Capture already pending')
+  const frames = Math.ceil(seconds * state.context.sampleRate)
+  // Reject before installing the listener or posting to the Worklet. An
+  // invalid arm would otherwise never acknowledge and hide the real error.
+  if (!Number.isSafeInteger(frames) || frames < 1 || frames > state.frameLimit)
+    throw new Error('Capture frame budget exceeded')
   if (
     pauseVoice !== undefined &&
     (!state.ownsContext || !Number.isSafeInteger(pauseVoice) || pauseVoice < 1)
@@ -446,7 +459,7 @@ export async function beginCaptureInPage({ seconds, options }: {
     state.capture.port.start()
     state.capture.port.postMessage({
       type: 'arm',
-      frames: Math.ceil(seconds * state.context.sampleRate),
+      frames,
     })
   })
   // A render failure can precede endPhaseCapture; retain rejection for that
@@ -473,7 +486,7 @@ export async function endCaptureInPage(pack = false): Promise<CapturedPhaseAudio
     // supplied Float32 samples. Keep that precision, including signed zero.
     const { channels, ...metadata } = capture
     const frames = channels[0]?.length ?? 0
-    if (channels.length !== 2 || frames < 1 || frames > capture.sampleRate * 3 ||
+    if (channels.length !== 2 || frames < 1 || frames > state.frameLimit ||
         channels[1]!.length !== frames) throw new Error('Unexpected capture plane size')
     const float32le = channels.map(samples => {
       const bytes = new Uint8Array(frames * 4), view = new DataView(bytes.buffer)

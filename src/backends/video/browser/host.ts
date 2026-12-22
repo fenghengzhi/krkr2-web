@@ -148,6 +148,11 @@ class OverstatedFragmentDuration extends Error {
     super(`Video decoder repeated fragment timing (duration ${actual}s, last sample ends at ${end}s)`)
   }
 }
+class RelativeFragmentDuration extends Error {
+  constructor(readonly duration: number, readonly start: number) {
+    super(`Video decoder measured fragment duration ${duration}s from ${start}s`)
+  }
+}
 interface VideoWindow {
   epoch: number
   view?: WindowView
@@ -623,10 +628,19 @@ export class WebVideoHost {
     // uses the active track's sample timeline separately.
     return movie.mixerMetadata?.timeline ?? movie.timeline
   }
+  private clockSeconds(movie: Movie): number {
+    const seconds = movie.element.duration
+    return movie.variant.fragments?.presentationSeconds(seconds) ?? seconds
+  }
+  private clockDuration(movie: Movie): number {
+    return this.clockSeconds(movie) * 1000
+  }
   private snapshot(movie: Movie, time = movie.privateSeek?.epoch === movie.epoch
     ? movie.privateSeek.position : movie.element.currentTime * 1000): VideoSnapshot {
-    const duration = Number.isFinite(movie.element.duration) ? movie.element.duration * 1000 : 0,
-      timeline = movie.timeline
+    const end = this.clockDuration(movie), duration = Number.isFinite(end) ? end : 0, timeline = movie.timeline
+    // The decoder may keep ticking through the audio priming packet that
+    // was excluded from the script's totalTime and numberOfFrame.
+    if (end < movie.element.duration * 1000) time = Math.min(time, end)
     return {
       ...emptyVideoSnapshot(movie.id, movie.epoch),
       ...movie.settings,
@@ -725,7 +739,7 @@ export class WebVideoHost {
     if (movie.status !== 'play' || movie.disposed || movie.switching || movie.seeking || this.isPaused ||
         movie.settings.mode !== 1 || movie.settings.loop || movie.settings.segmentLoopEndFrame > 0 ||
         movie.prepareToken || movie.period.past || movie.period.frame < 0) return
-    return finalLayerSample(movie.timeline, movie.element.duration * 1000, movie.period.frame)
+    return finalLayerSample(movie.timeline, this.clockDuration(movie), movie.period.frame)
   }
   private emitPlaybackFrame(movie: Movie, submitted: number): void {
     const opening = movie.preparingLayer, epoch = movie.epoch
@@ -836,7 +850,7 @@ export class WebVideoHost {
         const epoch = movie.epoch, targetFrame = Math.max(0, s.segmentLoopStartFrame),
           active = () => !movie.disposed && this.movies.get(movie.id) === movie &&
             movie.epoch === epoch && movie.status === 'play'
-        const duration = movie.element.duration * 1000
+        const duration = this.clockDuration(movie)
         // A script may configure the segment before opening any movie. Only
         // resolve the destination against this graph when its boundary fires.
         const targetTime = Math.min(duration, videoClockMilliseconds(clockTimeline, targetFrame))
@@ -977,7 +991,7 @@ export class WebVideoHost {
     })
   }
   private async seek(movie: Movie, position: number): Promise<void> {
-    if (!Number.isFinite(position) || position < 0 || position > movie.element.duration * 1000)
+    if (!Number.isFinite(position) || position < 0 || position > this.clockDuration(movie))
       throw new Error('Video position is outside the stream')
     return this.seekSeconds(movie, position / 1000)
   }
@@ -1477,6 +1491,8 @@ export class WebVideoHost {
     if (!clock) return true
     const duration = movie.element.duration
     if (clock.overstated(duration)) throw new OverstatedFragmentDuration(duration, clock.sampleEnd)
+    if (clock.missingDelay(duration, movie.element.currentTime))
+      throw new RelativeFragmentDuration(duration, movie.element.currentTime)
     // A zero-length playback edit can hide even the populated media
     // headers. Do not publish a duration estimated from just the first GOP.
     return (!clock.original && !movie.timeline?.openEndedFragmentEdit) ||
@@ -2060,18 +2076,21 @@ export class WebVideoHost {
       throw error
     }
   }
-  private replaceOpeningDecoder(movie: Movie, stage: VideoStage, restoreDuration = false): void {
+  private replaceOpeningDecoder(movie: Movie, stage: VideoStage,
+    correction?: OverstatedFragmentDuration | RelativeFragmentDuration): void {
     this.stageCurrent(stage)
-    if (stage.movie !== movie || movie.disposed || (!restoreDuration && movie.presentedTime !== undefined) || movie.firstFrameRecovery ||
+    if (stage.movie !== movie || movie.disposed || (!correction && movie.presentedTime !== undefined) || movie.firstFrameRecovery ||
         movie.element.parentElement !== movie.container || movie.status !== 'stop')
       throw new Error('Video decoder is no longer awaiting its first presentation')
     // The failed wait has already retired its callbacks and returned the
     // element from any private surface. Keep the source, selected tracks and
     // parked owner. Never disturb the committed movie.
-    if (restoreDuration) {
+    if (correction) {
       const fragments = movie.variant.fragments
-      if (!fragments || fragments.original) throw new Error('Cannot restore MP4 duration twice')
-      fragments.restore()
+      if (!fragments) throw new Error('Missing MP4 fragment clock')
+      if (correction instanceof RelativeFragmentDuration)
+        fragments.includeDelay(correction.duration, correction.start)
+      else fragments.restore()
       // The callback may have arrived before loadeddata. No such submission
       // or count is evidence of an image on the new decoder.
       movie.presentedTime = movie.presentedFrames = undefined
@@ -2229,9 +2248,11 @@ export class WebVideoHost {
           // outlive the first-frame wait. Do not start an unbounded new wait.
           if (restoreTimeout) throw new Error(restoreTimeout, { cause: error })
           if (expired) throw error
-          // One duration correction and at most one stalled decoder per open.
-          if (error instanceof OverstatedFragmentDuration && movie.variant.fragments && !movie.variant.fragments.original)
-            this.replaceOpeningDecoder(movie, stage, true)
+          // Each private clock can revert its empty headers once, then
+          // account for a proven common delay once under the same deadline.
+          if (error instanceof RelativeFragmentDuration ||
+              (error instanceof OverstatedFragmentDuration && movie.variant.fragments && !movie.variant.fragments.original))
+            this.replaceOpeningDecoder(movie, stage, error)
           else if (error instanceof StalledOpeningClock && !opening.frozen && !opening.discarded) {
             opening.frozen = error.frozen
             this.replaceOpeningDecoder(movie, stage)
@@ -2363,7 +2384,9 @@ export class WebVideoHost {
       // Keep the original DOM seconds as the new element's target. A
       // seconds -> milliseconds -> seconds roundtrip can lose one ULP and
       // move a quantized paused clock to the preceding microsecond.
-      const clockSeconds = stage.pauseSeconds ?? movie.element.currentTime, position = clockSeconds * 1000,
+      const stopped = stage.pauseSeconds ?? movie.element.currentTime, end = this.clockSeconds(movie),
+        clockSeconds = end < movie.element.duration ? Math.min(stopped, end) : stopped,
+        position = clockSeconds * 1000,
         bytes = movie.element.videoWidth * movie.element.videoHeight * 4
       // Paused playback reserves both complete readbacks before allocation.
       // Decoder/GPU memory and delayed GC are separate from these buffers.
@@ -2662,12 +2685,14 @@ export class WebVideoHost {
         this.arm(movie)
         return { snapshot: this.snapshot(movie), events }
       }
-      const time =
+      const duration = this.clockDuration(movie), time =
         command.op === 'seek'
           ? command.frame !== undefined
-            ? (mf ? mfFrameTime : videoClockFrameTime)(this.clockTimeline(movie), command.frame, movie.element.duration * 1000)
+            ? (mf ? mfFrameTime : videoClockFrameTime)(this.clockTimeline(movie), command.frame, duration)
             : command.position!
           : 0
+      if (duration < movie.element.duration * 1000 && time > duration)
+        throw new Error('Video position is outside the stream')
       let verified: Pixels | undefined
       movie.preparedAudioRestart = false
       if (!(command.op === 'rewind' && command.silent) && movie.status !== 'play' && movie.timeline?.times.length)

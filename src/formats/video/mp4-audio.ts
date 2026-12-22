@@ -34,6 +34,12 @@ export interface CompletedFragmentDuration {
   /** Unedited video media length, only for a verified preroll-only edit
    * whose video reaches the end of the entire selected presentation. */
   readonly encodedVideoSeconds?: number
+  /** Encoded audio length when the edit removes exactly the first packet
+   * and only that packet extends the apparent duration beyond the movie. */
+  readonly untrimmedAudioEnd?: number
+  /** Both selected tracks start late. A decoder whose duration is relative
+   * to the first audio PTS can use an absolute end in its private mdhd. */
+  readonly delayedAudio?: { readonly delay: number; readonly offset: number; readonly ticks: number }
   /** Optional decoder view of the selected file. Applying this patch adds
    * a fragment duration inside unused mvex space without moving any box. */
   readonly fragmentHeader?: Mp4Patch
@@ -57,7 +63,7 @@ interface Box { kind: string; start: number; body: number; end: number }
 interface Track {
   id: number; handler: string; box: Box; header: Box; alternate: number; descriptions: number; samples: number; regularSamples: number
   mediaHeader: Box; timescale: number; editDuration?: number; openEdit?: OpenFragmentEdit; durationComputable: boolean
-  end: number; decodeEnd: number; firstPresentation: number
+  end: number; decodeEnd: number; firstPresentation: number; firstPacketDuration?: number
 }
 interface FragmentTrack { box: Box; id: number; runs: number[]; ordinal: number; firstTime?: number }
 interface TrackDefaults { description: number; duration: number; size: number; flags: number }
@@ -702,6 +708,7 @@ async function selectTracks(bytes: Mp4Data, selection: Mp4TrackSelection,
           if (!(flags & 0x200) && !defaultSizeKnown) knownEnd = false
           const track = byId.get(id)!
           if (keep && (!duration || decodeTime !== track.decodeEnd)) contiguous = false
+          if (!decodeTime && !composition) track.firstPacketDuration = duration
           track.firstPresentation = Math.min(track.firstPresentation, decodeTime + composition)
           track.end = Math.max(track.end, decodeTime + composition + duration)
           track.decodeEnd = Math.max(track.decodeEnd, decodeTime + duration)
@@ -902,7 +909,30 @@ async function selectTracks(bytes: Mp4Data, selection: Mp4TrackSelection,
           // mdhd, then consults mehd. Keep the authored edit (including any
           // leading empty time) and supply the validated movie end once.
           const open = tracks.some(track => !removed.has(track.id) && track.openEdit)
+          const sound = selectedAudio, picture = selectedVideo?.openEdit
+          let untrimmedAudioEnd: number | undefined, delayedAudio: CompletedFragmentDuration['delayedAudio']
+          // Only a verified two-track clock can attribute an extra packet
+          // or a common gap to this particular language. In particular a
+          // longer soundtrack must never be truncated to the picture end.
+          if (tracks.length - removed.size === 2 && picture && editedVideoEnd === seconds &&
+              sound?.openEdit && sound.firstPresentation === 0 && sound.end === sound.decodeEnd) {
+            const { start, delay } = sound.openEdit
+            if (!delay && start > 0 && start === sound.firstPacketDuration && sound.end / sound.timescale > seconds)
+              untrimmedAudioEnd = sound.end / sound.timescale
+            if (!start && delay > 0 && delay <= picture.delay) {
+              const target = field(sound.mediaHeader), scale = BigInt(movieTimescale),
+                ticks = movieEnd * BigInt(sound.timescale)
+              // Do not round an endpoint a second time, use an all-ones
+              // sentinel, or extend a short soundtrack across a silent tail.
+              if (ticks % scale === 0n && ticks / scale < (1n << BigInt(target.width * 8)) - 1n &&
+                  ticks / scale <= BigInt(Number.MAX_SAFE_INTEGER) &&
+                  BigInt(delay) + (BigInt(sound.end) * scale + BigInt(sound.timescale - 1)) / BigInt(sound.timescale) === movieEnd)
+                delayedAudio = { delay: delay / movieTimescale, offset: target.at, ticks: Number(ticks / scale) }
+            }
+          }
           completedDuration = { seconds, headerSeconds: Number(movieEnd) / movieTimescale,
+            ...(untrimmedAudioEnd !== undefined && { untrimmedAudioEnd }),
+            ...(delayedAudio && { delayedAudio }),
             ...(open && !mehd && durationSpace && { fragmentHeader: fragmentHeader(durationSpace, movieEnd) }),
             ...(editedVideoEnd === seconds && encodedVideoSeconds > 0 && { encodedVideoSeconds }),
             ...(repeatedOffsetEnd > seconds && { repeatedOffsetEnd }),

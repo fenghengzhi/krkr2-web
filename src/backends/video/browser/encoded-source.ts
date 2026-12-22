@@ -20,8 +20,13 @@ export interface VideoEncodedVariant {
   readonly size: number
   /** Only available when all durations were synthesized for this selection. */
   readonly fragments?: {
+    /** The original zero movie duration has been restored. An individual
+     * delayed audio header may subsequently need an absolute endpoint. */
     readonly original: boolean
     overstated(seconds: number): boolean
+    presentationSeconds(seconds: number): number
+    missingDelay(seconds: number, start: number): boolean
+    includeDelay(seconds: number, start: number): void
     readonly sampleEnd: number
     restore(): void
   }
@@ -44,13 +49,20 @@ export function overstatedFragmentDuration(clock: CompletedFragmentDuration, sec
     Math.abs(seconds - header * 2)) <= .001001
 }
 
-function originalDurationBlob(blob: Blob, timing: CompletedFragmentDuration): Blob {
+function originalDurationBlob(blob: Blob, timing: CompletedFragmentDuration, includeDelay: boolean): Blob {
   const parts: BlobPart[] = []
+  const audio = includeDelay ? timing.delayedAudio : undefined
   let at = 0
   for (const { offset, width } of timing.fields) {
     if (!Number.isSafeInteger(offset) || offset < at || (width !== 4 && width !== 8) || offset > blob.size - width)
       throw new Error('Invalid MP4 duration field')
-    parts.push(blob.slice(at, offset), new Uint8Array(width))
+    const bytes = new Uint8Array(width)
+    if (audio?.offset === offset) {
+      const view = new DataView(bytes.buffer)
+      if (width === 8) view.setBigUint64(0, BigInt(audio.ticks))
+      else view.setUint32(0, audio.ticks)
+    }
+    parts.push(blob.slice(at, offset), bytes)
     at = offset + width
   }
   parts.push(blob.slice(at))
@@ -133,12 +145,20 @@ export class VideoEncodedResources {
   }
   private publish(create: () => Blob, release: () => void, timing?: CompletedFragmentDuration,
     preferOriginal = false): VideoEncodedVariant {
-    let url: string, size: number, completed: Blob | undefined, extra = 0, live = true
-    const restore = (blob: Blob, clock: CompletedFragmentDuration) => {
+    let url: string, size: number, completed: Blob | undefined, delayed: Blob | undefined, extra = 0, live = true
+    const missingDelay = (seconds: number, start: number) => {
+      const audio = timing?.delayedAudio
+      return !!(live && delayed && timing && audio && seconds > 0 && seconds < timing.seconds - .001001 &&
+        Math.abs(start - audio.delay) <= .000001 && Math.abs(seconds + audio.delay - timing.seconds) <= .001001)
+    }
+    const restore = (blob: Blob, clock: CompletedFragmentDuration, includeDelay = false) => {
       const cost = clock.fields.reduce((sum, field) => sum + field.width, 0)
       this.charge(cost)
       try {
-        const restored = URL.createObjectURL(originalDurationBlob(blob, clock))
+        const restored = URL.createObjectURL(originalDurationBlob(blob, clock, includeDelay))
+        // Always rebuild from the selected bytes so views never form a
+        // chain of superseded headers. Keep only one optional retry.
+        delayed = !includeDelay && clock.delayedAudio ? blob : undefined
         this.ownedBytes -= extra
         extra = cost
         return restored
@@ -170,6 +190,17 @@ export class VideoEncodedResources {
         get original() { return !completed },
         sampleEnd: timing.seconds,
         overstated: seconds => overstatedFragmentDuration(timing, seconds),
+        // Some demuxers expose the full coded audio length even after
+        // elst removed the priming packet. Only correct that exact clock.
+        presentationSeconds: seconds => timing.untrimmedAudioEnd !== undefined &&
+          Math.abs(seconds - timing.untrimmedAudioEnd) <= .000001 ? timing.seconds : seconds,
+        missingDelay,
+        includeDelay: (seconds, start) => {
+          if (!delayed || !missingDelay(seconds, start)) throw new Error('MP4 delayed audio correction is not available')
+          const old = url
+          url = restore(delayed, timing, true)
+          URL.revokeObjectURL(old)
+        },
         restore: () => {
           if (!live || !completed) throw new Error('MP4 duration fallback is not available')
           const old = url
@@ -181,7 +212,7 @@ export class VideoEncodedResources {
       release: () => {
         if (!live) return
         live = false
-        completed = undefined
+        completed = delayed = undefined
         this.ownedBytes -= extra
         try { URL.revokeObjectURL(url) } finally { release() }
       },

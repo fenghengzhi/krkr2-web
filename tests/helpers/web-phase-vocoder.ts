@@ -4,7 +4,7 @@ import { createHash } from 'node:crypto'
 import { installEventWriter, PhaseEventBlocks } from './phase-event-blocks.ts'
 import { unpackPhaseAudio } from './phase-pcm.ts'
 import type { AudioResult, MixerCommand } from '../../src/engine/ports/audio.ts'
-import { observeMixerInPage, openCaptureInPage, captureModule, confirmVoiceClosedInPage, readPositionInPage,
+import { observeMixerInPage, openCaptureInPage, captureModule, captureSeconds, confirmVoiceClosedInPage, readPositionInPage,
   beginCaptureInPage, endCaptureInPage, closeCaptureInPage, type PhaseWindow, type CapturedPhaseAudio, type PackedPhaseAudio } from './phase-capture-page.ts'
 export type { CapturedPhaseAudio } from './phase-capture-page.ts'
 
@@ -95,7 +95,7 @@ export async function collectPhaseEvents(page: Page) {
 
 /** A real AudioContext and release node, or a capture tap on the real app node. */
 export async function openPhaseCapture(page: Page | Frame, releaseUrl?: string) {
-  await page.evaluate(openCaptureInPage, { releaseUrl, captureModule })
+  await page.evaluate(openCaptureInPage, { releaseUrl, captureModule, captureSeconds })
   await page.locator('#phase-audio-unlock').click()
   await expect
     .poll(() => page.evaluate(() => (globalThis as PhaseWindow).__phaseCapture?.context.state))

@@ -1,5 +1,7 @@
 # 当前实现范围
 
+第 391 批区分过场的编码音频长度和游戏时长。当选择的配音和画面都延后开始时，按首个可播放时刻检查影片是否缺少片尾。另调整章节拖选。待托管验证。[391 适用范围](../decisions/391-cutscene-audio-edits-and-chapter-scrolling.md)
+
 第 390 批修正默认绘图设备的第二次主图层注册、空窗口查询、换页光标和 MIDI 参数选择。原有多主图层功能改为 Web 扩展 `-webmultiroot=yes`。待托管验证。[390 行为与差异](../decisions/390-passthrough-layers-midi-controls-and-movie-clocks.md)
 
 第 389 批让脱离旧页面的菜单沿用所属图层管理器，在分片电影有可用空间时为解码器补充时长。待托管验证。[389 行为与限制](../decisions/389-retained-chapter-panels-and-fragment-headers.md)

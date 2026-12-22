@@ -100,6 +100,15 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true]) 
     try {
       const offsetEdit = edit !== '', delay = edit === '/delayed edit' ? .5 : 0, cue = 2 + delay
       const expectedDuration = offsetEdit ? 6 + delay : 37 / 6, firstPts = offsetEdit ? delay : 1 / 6
+      const expectDecoderDuration = (seconds: number) => {
+        // The offset-only AAC file has 289024 coded samples and one
+        // 1024-sample priming packet. Some demuxers return the unedited
+        // length even after the picture clock has been restored. Verify
+        // that exact raw endpoint independently from the TJS clock.
+        if (offsetEdit && !delay && seconds > expectedDuration + .001001)
+          expect(Math.abs(seconds - 289024 / 48000)).toBeLessThanOrEqual(.000001)
+        else expect(Math.abs(seconds - expectedDuration)).toBeLessThanOrEqual(.001001)
+      }
       for (const container of offsetEdit ? [delay ? 'fragment-delayed-edit' : 'fragment-open-edit'] : ['fragmented', 'interleaved']) {
         const startEvent = (await observeVideoSeekRegistrations(page)).events.length
         const movie = readFileSync(`out/verification/video-tracks/${container}.mp4`)
@@ -130,7 +139,7 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true]) 
           expect(video.error).toBeUndefined(); expect(video.after).toEqual(video.before)
           expect(video.before.paused).toBe(true); expect(video.before.seeking).toBe(false)
           expect(Math.abs(video.before.position - expectedSeconds)).toBeLessThanOrEqual(.000001)
-          expect(Math.abs(video.before.duration - expectedDuration)).toBeLessThanOrEqual(.001001)
+          expectDecoderDuration(video.before.duration)
           expect(Number(video.before.presentedFrames)).toBeGreaterThan(0)
           const image = video.capture!
           if (expectedSeconds === cue || expectedSeconds === cue + .5) {
@@ -193,7 +202,8 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true]) 
             expect(owned.revokedUrls).toBeGreaterThanOrEqual(1)
           }
         }
-        expect(Math.abs(origin.duration - expectedDuration)).toBeLessThanOrEqual(.001001)
+        expectDecoderDuration(origin.duration)
+        const totalTime = offsetEdit ? expectedDuration * 1000 : Math.trunc(origin.duration * 1000)
         if (offsetEdit) {
           // The player must be able to seek past the initially buffered
           // packets with either the completed or the restored headers.
@@ -202,7 +212,7 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true]) 
             return ranges.length ? ranges.end(ranges.length - 1) : 0
           })).toBeGreaterThanOrEqual(expectedDuration - .001001)
         }
-        await evaluate(page, 'fragmentMovie.totalTime', String(Math.trunc(origin.duration * 1000)))
+        await evaluate(page, 'fragmentMovie.totalTime', String(totalTime))
         expect(firstClock).toBeDefined()
         expect(firstClock!).toBeGreaterThanOrEqual(0)
         // The offset-only edit removes two frames of preroll. Without it,
@@ -266,6 +276,24 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true]) 
         expect(before).not.toEqual(boundary)
         await click(1, 'pause', 1)
         expect(await capture('paused-language-one')).toEqual(before)
+        if (offsetEdit) {
+          const media = await observeVideoMedia(page), owned = await observeVideoAudio(page)
+          readings.push({ phase: 'alternate-language-index', media, owned })
+          expect(media.videos).toHaveLength(1)
+          expect(media.videos[0]!.seekable.at(-1)?.[1]).toBeGreaterThanOrEqual(expectedDuration - .001001)
+          expect(media.dropped).toBe(0)
+          expect(owned.graphs).toHaveLength(1)
+          expect(owned.liveUrls).toBe(1)
+          const relative = media.events.filter(event => event.event === 'loadeddata' && event.duration !== null &&
+            Math.abs(event.position - .478) < .000001 && Math.abs(event.duration - 6.022) < .000001)
+          if (relative.length) {
+            expect(delay).toBe(.5)
+            expect(relative).toHaveLength(1)
+            expect(media.videos[0]!.source).not.toBe(relative[0]!.source)
+            expect(media.videos[0]!.identity).not.toBe(relative[0]!.identity)
+          }
+          await evaluate(page, 'fragmentMovie.totalTime', String(totalTime))
+        }
         await click(0, 'play', 1); readings.push({ container, phase: 'language-one-playing', audio: await audio(880) })
         await click(1, 'play', 0); readings.push({ container, phase: 'language-zero-playing', audio: await audio(440) })
         await click(2, 'pause', 0)
@@ -280,7 +308,7 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true]) 
         await evaluate(page, `(function(){fragmentMovie.position=${closing};
           return [fragmentMovie.position,fragmentMovie.__videoStatus,fragmentMovie.enabledAudioStream,
             fragmentMovie.numberOfFrame,fragmentMovie.totalTime].join("|");})()`,
-          [closing, 'pause', 1, frameCount, Math.trunc(origin.duration * 1000)].join('|'))
+          [closing, 'pause', 1, frameCount, totalTime].join('|'))
         const endImage = await capture('closing-blue', closing / 1000)
         expectColorSpan(endImage, 'blue')
         if (offsetEdit) {
@@ -297,6 +325,7 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true]) 
           await expect(page.getByText(`fragment-menu-ready:${container}`, { exact: true })).toBeVisible()
           await enableGameSound(page)
           await evaluate(page, 'loadCutscene()', saved)
+          await evaluate(page, 'fragmentMovie.totalTime', String(totalTime))
           expect(await capture('closing-blue-restored', closing / 1000)).toEqual(endImage)
         }
         await expect(page.locator('#logs .error')).toHaveCount(0)

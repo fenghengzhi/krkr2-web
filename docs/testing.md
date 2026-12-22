@@ -2,6 +2,8 @@
 
 本项目的测试和可执行验证探测统一在 GitHub 托管 runner 上运行。本地只进行开发与代码检查，不运行 Node 测试、Playwright、专项探测或 `npm run check`，也不使用本机 self-hosted runner。
 
+第 391 批增加片尾书签、延迟配音、长菜单往返滚动和连续触摸检查，将声音采集器的统一上限调至 4 秒。待托管验证。[391 用例与已收证据](decisions/391-cutscene-audio-edits-and-chapter-scrolling.md)
+
 第 390 批分别检查原版的单主图层限制和 Web 的多树切换，核对延音松键、暂停配乐和 WebKit 片长。待托管验证。[390 对照与已收结果](decisions/390-passthrough-layers-midi-controls-and-movie-clocks.md)
 
 第 389 批核对保留的按钮、两次回车、分支读档、过场定位和选轨字节，修正菜单清单的两处引号。待托管验证。[389 用例与已收证据](decisions/389-retained-chapter-panels-and-fragment-headers.md)

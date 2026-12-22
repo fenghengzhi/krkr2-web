@@ -113,7 +113,7 @@ test('reject missing message definitions, invented repetitions and invalid times
 })
 
 test('packed recording preserves both Float32 planes and the original mixer barrier', async () => {
-  const { endCaptureInPage } = await import('../helpers/phase-capture-page.ts')
+  const { beginCaptureInPage, endCaptureInPage, captureSeconds } = await import('../helpers/phase-capture-page.ts')
   const { unpackPhaseAudio } = await import('../helpers/phase-pcm.ts')
   const frames = 12000
   const left = Array.from(Float32Array.from({ length: frames }, (_, i) => Math.sin(i * .17)))
@@ -122,11 +122,17 @@ test('packed recording preserves both Float32 planes and the original mixer barr
   const record: CapturedPhaseAudio = { ...capture(0, 1, 3, 0), channels: [left, right],
     startFrame: 101248, endFrame: 113248, sampleRate: 48000, completedAt: 2.36, barrierAt: 2.362,
     bulkTransfer: { materializeStartedAt: 2.362, materializeFinishedAt: 2.366 } }
-  const pending: { pending?: Promise<CapturedPhaseAudio>; context: { currentTime: number } } =
-    { pending: Promise.resolve(record), context: { currentTime: 2.37 } }
+  const pending: Pick<NonNullable<PhaseWindow['__phaseCapture']>, 'pending' | 'frameLimit'> & {
+    context: { currentTime: number; sampleRate: number }
+  } = { frameLimit: record.sampleRate * captureSeconds, context: { currentTime: 2.37, sampleRate: record.sampleRate } }
   const key = '__phaseCapture', previous = Object.getOwnPropertyDescriptor(globalThis, key)
   try {
     Reflect.set(globalThis, key, pending)
+    for (const seconds of [0, NaN, Infinity, 4 + 1 / record.sampleRate]) {
+      await assert.rejects(beginCaptureInPage({ seconds, options: {} }), /frame budget/)
+      assert.equal(pending.pending, undefined)
+    }
+    pending.pending = Promise.resolve(record)
     const packet = await endCaptureInPage(true)
     assert.equal(pending.pending, undefined)
     assert(!('channels' in packet))
@@ -142,6 +148,18 @@ test('packed recording preserves both Float32 planes and the original mixer barr
       float32le: ['!' + packet.float32le[0]!.slice(1), packet.float32le[1]!] }, 0), /plane/)
     pending.pending = Promise.resolve(record)
     assert.deepEqual((await endCaptureInPage()).channels, [left, right])
+    for (const seconds of [3.25, 4]) {
+      const length = record.sampleRate * seconds, plane = Array<number>(length).fill(.25)
+      plane[length - 1] = -.75
+      pending.pending = Promise.resolve({ ...record, endFrame: record.startFrame + length, channels: [plane, plane] })
+      const long = await endCaptureInPage(true)
+      assert.equal(long.frames, length)
+      assert.deepEqual(unpackPhaseAudio(long, 0).channels, [plane, plane])
+    }
+    const excess = record.sampleRate * 4 + 1
+    assert.throws(() => unpackPhaseAudio({ ...packet, frames: excess }, 0), /dimensions/)
+    pending.pending = Promise.resolve({ ...record, channels: [Array(excess), Array(excess)] })
+    await assert.rejects(endCaptureInPage(true), /plane size/)
   } finally {
     if (previous) Object.defineProperty(globalThis, key, previous)
     else Reflect.deleteProperty(globalThis, key)

@@ -1,5 +1,5 @@
 import {
-  beginCaptureInPage, captureModule, closeCaptureInPage, confirmVoiceClosedInPage,
+  beginCaptureInPage, captureModule, captureSeconds, closeCaptureInPage, confirmVoiceClosedInPage,
   endCaptureInPage, observeMixerInPage, openCaptureInPage, readPositionInPage,
   type CapturedPhaseAudio,
 } from './phase-capture-page.ts'
@@ -225,7 +225,7 @@ async function run() {
       gameClicks.push({ type, trusted: event.isTrusted, detail: event.detail, button: event.button,
         x: event.clientX, y: event.clientY, at: event.timeStamp })
     }, { passive: true, capture: true })
-  await openCaptureInPage({ captureModule })
+  await openCaptureInPage({ captureModule, captureSeconds })
   watchWaveFocus()
   const previousId = await record('foreground-music', .5)
   await switchTab(true); await record('background-music-at-shipped-level', 1.25)
