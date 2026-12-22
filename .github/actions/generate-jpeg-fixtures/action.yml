@@ -1,0 +1,11 @@
+name: Generate fixed JPEG inputs
+description: Build the independent 32-bit IJG fixture pack for this checkout.
+runs:
+  using: composite
+  steps:
+    - name: Prepare the 32-bit compiler
+      shell: bash
+      run: bash scripts/prepare-image-reference.sh jpeg-fixtures
+    - name: Generate the pinned inputs and record compiler output
+      shell: bash
+      run: python3 -u scripts/run-native-jpeg-reference.py --fixtures-only --output out/verification/jpeg-fixtures

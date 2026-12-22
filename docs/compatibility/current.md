@@ -1,5 +1,7 @@
 # 当前实现范围
 
+第 411 批补充游戏窗口和菜单的系统色换算。保留正常画布取色、权限错误和显式调色板。待托管验证。[411 适用范围](../decisions/411-game-palette-recovery-and-image-fixtures.md)
+
 第 410 批按微软参考合成器的规则处理 MIDI 力度和声道优先级，保留 Web 音源的 128 音上限。待托管验证。[410 适用范围](../decisions/410-midi-velocity-and-voice-priority.md)
 
 第 409 批在暂停于零秒更换延迟配音时，若每段索引都能确认同一段空白，则允许只对播放副本补上静音。待托管验证。[409 适用范围](../decisions/409-delayed-voice-opening-and-cutscene-bookmarks.md)

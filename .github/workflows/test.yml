@@ -165,14 +165,34 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-      - name: Generate fixed-source inputs and record compiler output
-        run: |
-          bash scripts/prepare-image-reference.sh jpeg-fixtures
-          python3 scripts/run-native-jpeg-reference.py --fixtures-only --output out/verification/jpeg-fixtures
+      - uses: ./.github/actions/generate-jpeg-fixtures
+        timeout-minutes: 12
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         if: always()
         with:
           name: jpeg-fixtures
+          path: out/verification/jpeg-fixtures/
+          if-no-files-found: error
+          retention-days: 90
+
+  jpeg-fixtures-recovery:
+    name: Recover JPEG inputs on a fresh hosted runner
+    # The final gate still requires the first job to have succeeded.
+    # This second pack can only restore coverage for downstream jobs.
+    needs: jpeg-fixtures
+    if: ${{ !cancelled() && (needs.jpeg-fixtures.result == 'failure' || needs.jpeg-fixtures.result == 'cancelled') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/generate-jpeg-fixtures
+        timeout-minutes: 12
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        if: always()
+        with:
+          name: jpeg-fixtures-recovery
           path: out/verification/jpeg-fixtures/
           if-no-files-found: error
           retention-days: 90
@@ -403,7 +423,7 @@ jobs:
     name: WASM, types and production build
     # Still compile the main VM when an independent image build fails.
     if: ${{ !cancelled() }}
-    needs: [jpeg-fixtures, jpeg-kernel, png-kernel, legacy-media-kernel, udf-metadata-disc, windows-media9-originals]
+    needs: [jpeg-fixtures, jpeg-fixtures-recovery, jpeg-kernel, png-kernel, legacy-media-kernel, udf-metadata-disc, windows-media9-originals]
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     outputs:
@@ -531,10 +551,10 @@ jobs:
           done
           exit "$failed"
       - name: Require complete JPEG fixtures before assembling the test build
-        run: test "${{ needs.jpeg-fixtures.result }}" = success
+        run: test "${{ needs.jpeg-fixtures.result }}" = success || test "${{ needs.jpeg-fixtures-recovery.result }}" = success
       - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
         with:
-          name: jpeg-fixtures
+          name: ${{ needs.jpeg-fixtures.result == 'success' && 'jpeg-fixtures' || 'jpeg-fixtures-recovery' }}
           path: out/verification/jpeg-fixtures/
       - name: Build offline update fixtures
         run: node scripts/build-pwa-fixtures.mjs 2>&1 | tee out/ci/pwa-build.log
@@ -2036,14 +2056,15 @@ jobs:
                  END { exit !(tests >= 46 && tests == passed) }' "$report" || status=1
           done
           exit "$status"
-      - name: Replay input and Layer geometry files independently after hosted V8 interruptions
+      - name: Replay input, Layer geometry and Debug files independently after hosted V8 interruptions
         if: ${{ !cancelled() && matrix.suite == 'diagnostics' && steps.prepare.outcome == 'success' }}
         run: |
           ulimit -c unlimited
           status=0
-          for file in input layer-set-pos; do
+          for file in input layer-set-pos debug; do
             minimum=9
             if [ "$file" = layer-set-pos ]; then minimum=16; fi
+            if [ "$file" = debug ]; then minimum=12; fi
             for mode in default no-wasm-code-gc; do
               flags=()
               if [ "$mode" = no-wasm-code-gc ]; then flags+=(--no-wasm-code-gc); fi
@@ -2129,9 +2150,11 @@ jobs:
             out/ci/event-lifetime-*/
             out/ci/input-*/
             out/ci/layer-set-pos-*/
+            out/ci/debug-*/
             out/ci/random-generator-*/
             out/ci/font-localized-mincho-*/
             out/ci/node-crashes/*.backtrace
+            out/ci/node-crashes/core-sha256.txt
           retention-days: 90
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         if: always()
@@ -2725,8 +2748,8 @@ jobs:
 
   jpeg-reference:
     name: Fixed IJG 6b original JPEG handler reference
-    if: ${{ !inputs.node-only && !inputs.runtime-only }}
-    needs: jpeg-fixtures
+    if: ${{ !cancelled() && !inputs.node-only && !inputs.runtime-only && (needs.jpeg-fixtures.result == 'success' || needs.jpeg-fixtures-recovery.result == 'success') }}
+    needs: [jpeg-fixtures, jpeg-fixtures-recovery]
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -2735,7 +2758,7 @@ jobs:
           persist-credentials: false
       - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
-          name: jpeg-fixtures
+          name: ${{ needs.jpeg-fixtures.result == 'success' && 'jpeg-fixtures' || 'jpeg-fixtures-recovery' }}
           path: out/verification/jpeg-fixtures/
       - name: Execute the pinned original JPEG call order
         run: |

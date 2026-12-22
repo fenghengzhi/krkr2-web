@@ -10,6 +10,7 @@ import {
   exportSystemSaves,
   observedUuid,
   observeSystemEmbeddingAcquisitions,
+  prepareEmbeddingPage,
   prepareSystemPage,
   readSystemRandom,
   rejectSystemEmbeddingPaths,
@@ -442,7 +443,6 @@ test.describe('public createPlayer System dataPath embedding', () => {
   })
 
   async function openEmbedding(page: import('@playwright/test').Page, backend: string) {
-    const setup = await prepareSystemPage(page, backend)
     await observeSystemEmbeddingAcquisitions(page)
     await page.context().route('**/system-core-embedding-assets/**', (route) => {
       const name = new URL(route.request().url()).pathname.slice(base.length),
@@ -456,8 +456,7 @@ test.describe('public createPlayer System dataPath embedding', () => {
         body: '<!doctype html><meta charset="utf-8"><title>System public embedding contract</title>',
       }),
     )
-    await page.goto('/system-core-embedding.html')
-    return setup
+    return prepareEmbeddingPage(page, backend, '/system-core-embedding.html')
   }
 
   for (const backend of ['asyncify', 'jspi'] as const)

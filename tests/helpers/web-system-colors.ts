@@ -4,7 +4,7 @@ import { readFile } from 'node:fs/promises'
 import { resolve } from 'node:path'
 import { build } from 'vite'
 import workerRpc from 'vite-plugin-worker-rpc'
-import { prepareSystemPage } from './web-system-core.ts'
+import { prepareEmbeddingPage } from './web-system-core.ts'
 
 // The Web role mapping is part of the public contract, independent of the
 // sampler implementation. These are CSS roles, not claimed Win32 RGB values.
@@ -222,7 +222,6 @@ export async function openSystemColorsEmbedding(
   backend: string,
   bundle: Awaited<ReturnType<typeof buildSystemColorsEmbedding>>,
 ) {
-  const setup = await prepareSystemPage(page, backend)
   await page.context().route('**/system-colors-embedding-assets/**', (route) => {
     const name = new URL(route.request().url()).pathname.slice(bundle.base.length),
       found = bundle.bundles.get(name)
@@ -241,8 +240,7 @@ export async function openSystemColorsEmbedding(
           .join(''),
     }),
   )
-  await page.goto('/system-colors-embedding.html')
-  return setup
+  return prepareEmbeddingPage(page, backend, '/system-colors-embedding.html')
 }
 
 /** Explicit CSS inputs exercise real compositing without replacing native system colors. */

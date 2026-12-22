@@ -5,6 +5,7 @@
 --reference consumes that exact generated pack and records the native caller.
 """
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import io
 import json
@@ -14,7 +15,7 @@ import platform
 import subprocess
 import sys
 import tarfile
-import urllib.request
+import time
 from native_jpeg_fixtures import create_cases
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -42,17 +43,43 @@ def verified(value, expected, name):
     return value
 
 
-def bounded_download(entry):
-    with urllib.request.urlopen(entry['url'], timeout=45) as response:
-        data = response.read(4 * 1024 * 1024 + 1)
-    return verified(data, entry, entry['url'])
+def bounded_download(output, entry, index):
+    # A socket read timeout alone lets a trickle of data consume the
+    # job's full deadline. Bound each transfer as well as the process.
+    if not 0 < entry['bytes'] <= 4 * 1024 * 1024:
+        raise RuntimeError('Unexpected JPEG source size')
+    for attempt in range(1, 4):
+        started = time.monotonic()
+        record = {'url': entry['url'], 'attempt': attempt, 'expectedBytes': entry['bytes']}
+        try:
+            print(f"JPEG source {index}, attempt {attempt}: {entry['url']}", flush=True)
+            result = subprocess.run(['curl', '--silent', '--show-error', '--fail', '--location',
+                '--proto', '=https', '--proto-redir', '=https', '--connect-timeout', '10',
+                '--max-time', '45', '--max-filesize', str(entry['bytes']), entry['url']],
+                capture_output=True, timeout=50, check=False)
+            record.update(exitCode=result.returncode, bytes=len(result.stdout), sha256=sha(result.stdout),
+                          stderr=result.stderr.decode('utf-8', 'replace')[:2048])
+            result.check_returncode()
+            # A completed transfer with different bytes is a hard failure.
+            return verified(result.stdout, entry, entry['url'])
+        except (subprocess.TimeoutExpired, subprocess.CalledProcessError) as error:
+            record['error'] = str(error)
+            if attempt == 3:
+                raise
+        finally:
+            record['seconds'] = time.monotonic() - started
+            save(output / f'download-{index}-{attempt}.json', record)
+        time.sleep(attempt * 2)
 
 
 def materialize_sources(output, source, fixture_pack=None):
     directory = output / 'source'
     directory.mkdir()
     if fixture_pack is None:
-        archive = bounded_download(source['archive'])
+        entries = [source['archive'], *source['originalHeaders']]
+        with ThreadPoolExecutor(max_workers=3) as pool:
+            tasks = [pool.submit(bounded_download, output, entry, index) for index, entry in enumerate(entries)]
+            archive, *headers = [task.result() for task in tasks]
         (output / 'jpegsrc.v6b.tar.gz').write_bytes(archive)
         wanted = {entry['file']: entry for entry in source['files']}
         with tarfile.open(fileobj=io.BytesIO(archive), mode='r:gz') as packed:
@@ -72,8 +99,8 @@ def materialize_sources(output, source, fixture_pack=None):
         for name in wanted:
             if not (directory / name).is_file():
                 raise RuntimeError('Missing pinned source: ' + name)
-        for entry in source['originalHeaders']:
-            (directory / entry['file']).write_bytes(bounded_download(entry))
+        for entry, data in zip(source['originalHeaders'], headers, strict=True):
+            (directory / entry['file']).write_bytes(data)
     else:
         effective = {entry['file']: entry for entry in source['files']}
         effective.update({entry['file']: entry for entry in source['originalHeaders']})
@@ -93,6 +120,7 @@ def materialize_sources(output, source, fixture_pack=None):
 
 
 def run_bounded(command, output, name, timeout):
+    print(f'JPEG reference step {name}, deadline {timeout}s', flush=True)
     save(output / (name + '.command.json'), [str(part) for part in command])
     try:
         result = subprocess.run(command, capture_output=True, check=False, timeout=timeout)
@@ -159,6 +187,8 @@ def generate(output, source, manifest, binary):
         data = case.pop('data'); path = inputs / (case['id'] + '.jpg')
         path.write_bytes(data)
         inventory.append({**case, 'path': 'inputs/' + path.name, 'bytes': len(data), 'sha256': sha(data)})
+    if len(inventory) != 43 or len({case['id'] for case in inventory}) != 43:
+        raise RuntimeError('Incomplete independent JPEG corpus')
     save(output / 'case-manifest.json', inventory)
     save(output / 'summary.json', {'schema': 1, 'status': 'fixtures-generated', 'planned': 43, 'generated': len(inventory),
         'decoderExecuted': False, 'sourceCommit': os.environ.get('GITHUB_SHA'),

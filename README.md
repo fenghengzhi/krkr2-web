@@ -6,6 +6,8 @@
 
 当前已跑通真实 TJS 脚本、异步资源读取、XP3/ZIP、图层/像素、浏览器文字、KAGParser、输入/焦点/模态、计时调度、菜单、Wave/MIDI 声音和 MP4 视频。图形部分包含 26 种像素运算、子树透明度、三种内置转场、截图/缩放/仿射、BMP/PNG/TLG 存档与图像缓存；原有 KAG 已跑通对话/选择、历史记录、转场、缩略图保存和刷新读档。**完整图形与系统 API、流式媒体、旧视频编码及商业游戏兼容仍未完成。** 详细行为与限制见 [当前兼容范围](docs/compatibility/current.md)。
 
+第 411 批处理临时画布读取失败时，Display P3 和线性 sRGB 系统色阻断游戏启动的问题。待托管验证。[411 启动取色与嵌入页面](docs/decisions/411-game-palette-recovery-and-image-fixtures.md)
+
 第 410 批调整 MIDI 配乐的轻重音，在同时发声的音符达到上限时保护优先级较高的旋律。待托管验证。[410 MIDI 力度与声部选择](docs/decisions/410-midi-velocity-and-voice-priority.md)
 
 第 409 批处理载入过场书签时，第二条配音无法回到零秒而卡住读档的问题。待托管验证。[409 换配音与过场书签](docs/decisions/409-delayed-voice-opening-and-cutscene-bookmarks.md)

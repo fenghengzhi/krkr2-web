@@ -1,6 +1,8 @@
 import { expect, test } from '@playwright/test'
 import { losePaletteCanvas, restorePaletteCanvas } from '../helpers/palette-loss.ts'
 import { evaluate } from '../helpers/browser-expression.ts'
+import { readScreenshotPng } from '../helpers/screenshot-png.ts'
+import { pointerPixel } from '../helpers/pointer-pixel.ts'
 import {
   systemColorExpectedRows,
   systemColorPalette,
@@ -119,6 +121,74 @@ for (const backend of ['asyncify', 'jspi'] as const) {
     })
   }
 }
+
+const menuSource = String.raw`
+var paletteWindow=new Window();paletteWindow.caption="Chapter colors";paletteWindow.setInnerSize(144,48);
+var paletteMenu=new Layer(paletteWindow,null);paletteWindow.add(paletteMenu);
+paletteMenu.setSize(144,48);paletteMenu.type=ltOpaque;paletteMenu.holdAlpha=false;paletteMenu.visible=true;
+function paintPalette(selected){
+ var layer=global.paletteMenu;
+ layer.fillRect(0,0,144,48,0xff000000);
+ layer.colorRect(0,0,48,48,selected?clHighlight:clMenu,255);
+ layer.colorRect(48,0,48,48,clMenuText,255);
+ layer.colorRect(96,0,48,48,selected?clWindow:clHighlight,255);
+ global.paletteWindow.update();
+ Debug.message("palette-menu:"+[layer.getMainPixel(16,16),layer.getMainPixel(72,16),layer.getMainPixel(120,16)].join(","));
+}
+paletteMenu.onClick=function(x,y){if(x<48)global.paintPalette(true);};
+paletteWindow.visible=true;paintPalette(false);
+`
+
+for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
+  test(`${backend}/${binary ? 'bytecode' : 'source'}: a menu retains P3 and linear system colors after losing its startup sampler`,
+    async ({ page }, info) => {
+      const setup = await prepareSystemPage(page, backend)
+      const roles = { Canvas: 'color(srgb-linear .5 .25 1)', CanvasText: 'color(display-p3 1 .5 0)',
+        Highlight: 'color(display-p3 0 1 0 / 0.5)' }
+      const background = 0xbc89ff, text = 0xff7600, highlight = 0x5ec480
+      const canvas = page.locator('#stage canvas[data-window-id]')
+      const capture = async (label: string, colors: number[]) => {
+        await expect(page.getByText('palette-menu:' + colors.join(','), { exact: true })).toBeVisible()
+        await expect(canvas).toBeVisible()
+        // The TJS readback can reach the log before the canvas update
+        // has made it through the page compositor.
+        await page.evaluate(() => new Promise<void>(resolve =>
+          requestAnimationFrame(() => requestAnimationFrame(() => resolve()))))
+        const screenshot = await canvas.screenshot()
+        await info.attach(label, { body: screenshot, contentType: 'image/png' })
+        const { width, height, rgba } = readScreenshotPng(screenshot)
+        for (const [index, color] of colors.entries()) {
+          const offset = (Math.floor(height / 2) * width + Math.floor((index + .5) * width / 3)) * 4
+          expect([...rgba.subarray(offset, offset + 4)]).toEqual([color >>> 16, color >>> 8 & 255, color & 255, 255])
+        }
+      }
+      try {
+        const at = binary ? 3 : 1
+        await losePaletteCanvas(page, binary ? 'InvalidStateError' : 'missing', at, roles)
+        try {
+          await page.locator('#files').setInputFiles(systemFiles(binary, menuSource))
+          await capture('initial-menu', [background, text, highlight])
+        } finally {
+          const sample = await restorePaletteCanvas(page)
+          await info.attach('css-inputs-and-sampler', {
+            body: JSON.stringify({ roles, sample }), contentType: 'application/json',
+          })
+          expect(sample).toEqual({ attempts: at, injected: true, requestedSize: [1, 1],
+            releasedSize: [0, 0], probesConnected: [false] })
+        }
+        await evaluate(page, '[System.toActualColor(clWindow),System.toActualColor(clMenu),' +
+          'System.toActualColor(clMenuText),System.toActualColor(clHighlight)].join(",")',
+          [background, background, text, highlight].join(','))
+        const point = await pointerPixel(canvas, 20, 24)
+        await page.mouse.click(point.x, point.y)
+        await capture('selected-menu', [highlight, text, background])
+        expect(setup.workers).toHaveLength(1)
+        await expect(page.locator('#logs .error')).toHaveCount(0)
+      } finally {
+        await stopSystemPage(page, setup.errors)
+        await expect.poll(() => setup.workers.every(worker => worker.closed)).toBe(true)
+      }
+    })
 
 test.describe('public createPlayer system color palettes', () => {
   let bundle: Awaited<ReturnType<typeof buildSystemColorsEmbedding>>
@@ -241,6 +311,31 @@ test.describe('public createPlayer system color palettes', () => {
     }
     expect(setup.workers).toHaveLength(0)
     expect(setup.errors).toEqual([])
+  })
+
+  test('a denied readback keeps the original permission error and releases the sampler', async ({ page }) => {
+    const setup = await openSystemColorsEmbedding(page, 'asyncify', bundle)
+    await losePaletteCanvas(page, 'SecurityError')
+    try {
+      const failure = await page.evaluate(async entry => {
+        const { sampleCssColorPalette } = await import(entry) as typeof import('../../src/player/system-colors.ts')
+        try {
+          const colors = new Array<string | null>(31).fill('color(display-p3 1 .5 0)')
+          colors[25] = null
+          sampleCssColorPalette(document.createElement('canvas'), colors, 'white')
+          return null
+        } catch (error) {
+          if (!(error instanceof DOMException)) throw error
+          return { name: error.name, message: error.message }
+        }
+      }, bundle.entry)
+      expect(failure).toEqual({ name: 'SecurityError', message: 'palette-startup-readback-failure' })
+    } finally {
+      expect(await restorePaletteCanvas(page)).toEqual({ attempts: 1, injected: true, requestedSize: [1, 1],
+        releasedSize: [0, 0], probesConnected: [false] })
+      expect(setup.workers).toHaveLength(0)
+      expect(setup.errors).toEqual([])
+    }
   })
 
   test('invalid palettes reject before host acquisition and a fresh valid public Player still runs', async ({

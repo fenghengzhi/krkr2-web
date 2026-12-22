@@ -55,6 +55,26 @@ const observeRandomSource = `;(() => {
 })();`
 
 export async function prepareSystemPage(page: Page, backend: string, observeRandom = false) {
+  return openSystemPage(page, backend, `/?backend=${backend}`, observeRandom)
+}
+
+/** Open the standalone document directly. A throwaway launch of the
+ * full app would also start the library Worker during navigation. */
+export async function prepareEmbeddingPage(page: Page, backend: string, path: string) {
+  const documents: string[] = []
+  const record = (frame: import('@playwright/test').Frame) => {
+    if (frame === page.mainFrame()) documents.push(new URL(frame.url()).pathname)
+  }
+  page.on('framenavigated', record)
+  try {
+    const setup = await openSystemPage(page, backend, path, false)
+    expect(documents).toEqual([path])
+    expect(page.workers()).toHaveLength(0)
+    return setup
+  } finally { page.off('framenavigated', record) }
+}
+
+async function openSystemPage(page: Page, backend: string, path: string, observeRandom: boolean) {
   const errors: string[] = [],
     workers: SystemWorker[] = [],
     routed: { url: string; originalSha256: string }[] = []
@@ -80,7 +100,7 @@ export async function prepareSystemPage(page: Page, backend: string, observeRand
         body: observeRandomSource + '\n' + bytes.toString('utf8'),
       })
     })
-  await page.goto(`/?backend=${backend}`)
+  await page.goto(path)
   test.skip(
     backend === 'jspi' &&
       !(await page.evaluate(() => 'Suspending' in WebAssembly && 'promising' in WebAssembly)),

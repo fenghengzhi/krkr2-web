@@ -31,12 +31,12 @@ check_image_compiler() {
   gcc "${flags[@]}" "$work/width.c" -o "$work/width" "${libs[@]}" && "$work/width"
 }
 if check_image_compiler; then exit 0; fi
-options=(-o Acquire::Retries=2 -o Acquire::https::Timeout=20 -o Acquire::http::Timeout=20)
-for attempt in 1 2 3; do
+options=(-o Acquire::Retries=1 -o Acquire::https::Timeout=20 -o Acquire::http::Timeout=20 -o DPkg::Lock::Timeout=20)
+for attempt in 1 2; do
   echo "Installing native image dependencies, attempt $attempt"
-  if sudo apt-get "${options[@]}" update &&
-     sudo apt-get "${options[@]}" install -y --no-install-recommends "${packages[@]}" &&
+  if sudo timeout --kill-after=10s 75s apt-get "${options[@]}" update &&
+     sudo timeout --kill-after=10s 100s apt-get "${options[@]}" install -y --no-install-recommends "${packages[@]}" &&
      check_image_compiler; then exit 0; fi
-  if [[ "$attempt" != 3 ]]; then sleep "$((attempt * 5))"; fi
+  if [[ "$attempt" != 2 ]]; then sleep 5; fi
 done
 exit 1

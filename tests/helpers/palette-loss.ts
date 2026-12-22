@@ -6,17 +6,34 @@ interface PaletteFaultWindow extends Window {
 }
 
 /** Affect only the temporary color sampler on the page, never the game Worker. */
-export async function losePaletteCanvas(page: Page, fault: ColorFault, at = 1) {
-  await page.evaluate(({ fault, at }) => {
+export async function losePaletteCanvas(page: Page, fault: ColorFault, at = 1, roles?: Record<string, string>) {
+  await page.evaluate(({ fault, at, roles }) => {
     const prototype = fault === 'missing' ? HTMLCanvasElement.prototype : CanvasRenderingContext2D.prototype
     const method = fault === 'missing' ? 'getContext' : 'getImageData'
     const original = Object.getOwnPropertyDescriptor(prototype, method)!
+    const style = CSSStyleDeclaration.prototype
+    const setter = Object.getOwnPropertyDescriptor(style, 'setProperty')!
     const state: NonNullable<PaletteFaultWindow['paletteFault']> = {
       reads: 0,
       probes: [],
-      restore() { Object.defineProperty(prototype, method, original) },
+      restore() {
+        Object.defineProperty(prototype, method, original)
+        if (roles) Object.defineProperty(style, 'setProperty', setter)
+      },
     }
     ;(window as PaletteFaultWindow).paletteFault = state
+    // Supply explicit system-role inputs only on the transient probe.
+    // The browser still resolves and serializes each actual CSS color.
+    if (roles) Object.defineProperty(style, 'setProperty', {
+      ...setter,
+      value: new Proxy(setter.value, {
+        apply(target, receiver: CSSStyleDeclaration, args: string[]) {
+          if (args[0] === 'color' && args[2] === 'important' && receiver.visibility === 'hidden' &&
+              receiver.pointerEvents === 'none' && Object.hasOwn(roles, args[1]!)) args[1] = roles[args[1]!]!
+          return Reflect.apply(target, receiver, args)
+        },
+      }),
+    })
     Object.defineProperty(prototype, method, {
       ...original,
       value: new Proxy(original.value, {
@@ -40,7 +57,7 @@ export async function losePaletteCanvas(page: Page, fault: ColorFault, at = 1) {
         },
       }),
     })
-  }, { fault, at })
+  }, { fault, at, roles })
 }
 
 export async function restorePaletteCanvas(page: Page) {
