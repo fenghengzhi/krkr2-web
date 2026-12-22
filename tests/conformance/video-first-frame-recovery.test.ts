@@ -139,7 +139,7 @@ function openingRewind(times = [43, 83, 123]) {
     requestVideoFrameCallback(callback: VideoFrameRequestCallback) { pending.set(++next, callback); return next },
     cancelVideoFrameCallback(handle: number) { pending.delete(handle) },
   }
-  const start = (rewind: () => Promise<boolean>) => observeOpeningRewind(video, timeline, 1, control.signal,
+  const start = (rewind: () => Promise<boolean>, previous = 1) => observeOpeningRewind(video, timeline, previous, control.signal,
     rewind, (finish, delay) => {
       assert.equal(delay, 100)
       scheduled++
@@ -178,6 +178,20 @@ test('a WMV rewind from 44.495 ms to audio zero can already present the 83 ms pi
   const unchanged = openingRewind()
   assert.deepEqual(await unchanged.start(async () => true), { retained: true, count: 1, displaced: undefined })
   unchanged.released(0)
+})
+
+test('a second presentation of the 43 ms picture at audio zero never substitutes for a byte comparison', async () => {
+  for (const retained of [true, false]) {
+    const state = openingRewind([43, 1043, 2043])
+    const result = state.start(async () => {
+      state.deliver(.043, 8)
+      return retained
+    }, 7)
+    await Promise.resolve()
+    if (!retained) state.expire()
+    assert.deepEqual(await result, { retained, count: 8, displaced: undefined })
+    state.released(retained ? 0 : 1)
+  }
 })
 
 test('only a newer, indexed and timestamped presentation can replace a private excursion', async () => {

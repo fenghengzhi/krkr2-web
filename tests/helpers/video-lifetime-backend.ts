@@ -101,7 +101,11 @@ export class LifetimeVideoBackend implements VideoBackend {
     snapshot.epoch = command.epoch
     if (command.op === 'play' || command.op === 'stop' || command.op === 'pause')
       snapshot.status = command.op
-    else if (command.op === 'set') Object.assign(snapshot, command.settings)
+    else if (command.op === 'set') {
+      const previous = snapshot.periodEventFrame
+      Object.assign(snapshot, command.settings)
+      if (command.preservePeriod) snapshot.periodEventFrame = previous
+    }
     else if (command.op === 'seek') snapshot.frame = command.frame ?? 0
     else if (command.op === 'rewind') snapshot.frame = 0
     // prepare arms a real-frame continuation; it does not fabricate a frame

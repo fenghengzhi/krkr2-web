@@ -54,6 +54,36 @@ async function fixture(binary: boolean, body: (session: Awaited<ReturnType<typeo
 
 for (const binary of [false, true]) {
   const label = binary ? 'bytecode' : 'source'
+  test(`${label}: asynchronous cue removal and loop rewinds affect only their own chapter across reopen`, { timeout: 60000 },
+    () => fixture(binary, async (session, backend) => {
+      await session.evaluate('(movie.open("movie.mp4"),movie.periodEventFrame=6,0)')
+      const notify = async (reason: number, cue: number, frame: number, consumedPeriodFrame?: number) => {
+        const id = backend.onlyId(), active = backend.movies.get(id)!
+        const snapshot = { ...active, frame, periodEventFrame: cue, periodEventPast: false }
+        for (const receive of backend.listeners)
+          await receive({ type: 'period', id, epoch: active.epoch, snapshot, reason, consumedPeriodFrame })
+      }
+      // Close without an intervening inspect. The object carries this
+      // cue into the next graph independently of the retired decoder.
+      const reopen = async (frame: number, past: boolean) => {
+        await session.evaluate('(movie.close(),movie.open("movie.mp4"),0)')
+        assert.deepEqual(backend.opens.at(-1), { frame, past })
+      }
+      await session.evaluate('movie.periodEventFrame=12')
+      await notify(1, -1, 6, 6)
+      await reopen(12, false)
+      await notify(1, -1, 12, 12)
+      await reopen(-1, false)
+      for (const reason of [0, 3]) {
+        backend.movies.get(backend.onlyId())!.frame = 8
+        await session.evaluate('movie.periodEventFrame=6')
+        await notify(reason, 4, 0)
+        await reopen(6, true)
+        await notify(reason, 6, 0)
+        await reopen(6, false)
+      }
+    }))
+
   test(`${label}: real period setters preserve native arity, signed narrowing and repeated assignments`, { timeout: 60000 },
     () => fixture(binary, async (session, backend) => {
       assert.equal(await session.evaluate('(movie.setPeriodEvent(6),movie.periodEventFrame)'), '6')

@@ -2121,16 +2121,25 @@ export async function exerciseWebVideoLifetime(name: WebVideoLifetimeCase, bytes
             'Missing a fresh intermediate picture after the forward visit')
           }
           const restoring = opening.writes.slice(visitedNext() ? 7 : 5)
-          const returned = openingReturns.at(-1), last = restoring.length - 1
+          // Tests 476 delivered PTS .043 twice, at the first video
+          // address (counter 7) and after the audio rewind (counter 8).
+          // Only a submission before that rewind can authorize it.
+          const zero = openingReturns.findIndex(row => row.requested === 0)
+          const beforeZero = zero < 0 ? openingReturns : openingReturns.slice(0, zero)
+          const atZero = openingReturns.slice(beforeZero.length)
+          const returned = beforeZero.at(-1), last = restoring.length - 1
           const midway = Math.abs(restoring[1]! - .543) < 1e-6
           const excursion = (last === 4 || last === 5 && Math.abs(restoring[4]! - .543) < 1e-6) &&
             midway && [1.043, 2.043].some(time => Math.abs(restoring[2]! - time) < 1e-6) &&
             Math.abs(restoring[3]! - .043) < 1e-6 && returned &&
-            openingReturns.slice(0, -1).every(entry => entry.frames < returned.frames)
+            beforeZero.slice(0, -1).every(entry => entry.frames < returned.frames)
           check(copies.length === 4 && (last === 1 || last === 2 && midway || excursion) &&
             Math.abs(restoring[0]! - .043) < 1e-6 && restoring[last] === 0 &&
             returned && returned.requested === restoring[last - 1] && returned.frames > (recovered?.frames ?? retried!.presentedFrames) &&
             returned.time >= .043 - .000001 && returned.time < 1.043 &&
+            atZero.every((entry, i) => entry.requested === 0 &&
+              entry.frames > (i ? atZero[i - 1]!.frames : returned.frames) &&
+              entry.time >= .043 - .000001 && entry.time < 1.043) &&
             original.every((value, i) => copies[2]![i] === value &&
               copies[3]![i] === (drift && i === original.length - 2 ? value ^ 1 : value)),
           'The complete recovered frame did not survive the return to zero')
@@ -3615,11 +3624,18 @@ export async function exerciseWebVideoLifetime(name: WebVideoLifetimeCase, bytes
           'A retired graph callback completed the replacement decoder')
         await until(() => cueEvents.some((event) => event.type === 'period' && event.reason === 1))
         const event = cueEvents.find((event) => event.type === 'period')!
-        check(event.type === 'period' && event.snapshot.frame >= 6, 'Clock fallback fired before its actual frame time')
+        check(event.type === 'period' && event.snapshot.frame >= 6 && event.consumedPeriodFrame === 6,
+          'Clock fallback fired before its actual frame time or reported the wrong cue')
         check(!cueEvents.some((event) => event.type === 'frame'), 'Playback rVFC was not actually withheld')
-        cueEvidence.push({ phase: mode === 0 ? 'default-overlay-clock' : 'unbound-layer-clock', event })
         await send({ op: 'stop', id: 7, epoch })
         holdFrames = false
+        // Deliver a gain change created when frame 6 was still pending.
+        // The actual decoder has already consumed that cue.
+        const delayed = { ...defaultVideoSettings(), mode, visible: true, periodEventFrame: 6, audioVolume: 50000 }
+        const after = (await send({ op: 'set', id: 7, epoch, settings: delayed, preservePeriod: true })).snapshot
+        check(after?.periodEventFrame === -1 && after.audioVolume === 50000 && delayed.periodEventFrame === 6,
+          'An unrelated volume change restored a consumed chapter cue')
+        cueEvidence.push({ phase: mode === 0 ? 'default-overlay-clock' : 'unbound-layer-clock', event, after })
         if (mode === 1) {
           await send({ op: 'seek', id: 7, epoch, position: 0 })
           await send({ op: 'period', id: 7, epoch, frame: 6 })

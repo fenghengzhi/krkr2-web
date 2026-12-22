@@ -852,9 +852,11 @@ export class WebVideoHost {
   }
   private period(movie: Movie, frame: number): void {
     if (movie.prepareToken && movie.settings.mode === 1) return
+    const consumedPeriodFrame = movie.period.frame
     if (!movie.period.take(frame)) return
     movie.settings.periodEventFrame = movie.period.frame
-    this.emit({ type: 'period', id: movie.id, epoch: movie.epoch, snapshot: this.snapshot(movie), reason: 1 })
+    this.emit({ type: 'period', id: movie.id, epoch: movie.epoch, snapshot: this.snapshot(movie),
+      reason: 1, consumedPeriodFrame })
   }
   private advanceClock(movie: Movie, fallbackPeriod = true): boolean {
     if (movie.disposed || movie.switching || movie.decoderRestart || movie.playbackPause.pending || this.isPaused ||
@@ -2795,7 +2797,11 @@ export class WebVideoHost {
     movie.epoch = command.epoch
     if (command.op === 'set') {
       const previous = movie
-      movie = await this.settings(movie, command.settings, work)
+      // A fallback cue may have fired while this command was crossing
+      // the port or waiting for a pause. Do not put it back on the graph.
+      const settings = command.preservePeriod
+        ? { ...command.settings, periodEventFrame: movie.period.frame } : command.settings
+      movie = await this.settings(movie, settings, work)
       if (movie !== previous && (movie.settings.mode === 1 || movie.settings.mode === 2)) events.push(this.frame(movie))
     }
     else if (command.op === 'periodTake') {

@@ -1,5 +1,7 @@
 # 当前实现范围
 
+第 416 批保留剧本刚设置的循环、提示和混合参数，过滤自然结束后同一轮播放的迟到画面。待托管验证。[416 播放器通知](../decisions/416-video-cues-and-chapter-redraw.md)
+
 第 415 批增加从画布开始的单指弹窗拖选。仅接手同一窗口的主触点，在菜单上开始的新触摸仍可正常滚动。待托管验证。[415 适用范围](../decisions/415-touch-chapter-menus-and-game-input.md)
 
 第 414 批允许首次打开影片时对一次被拒绝的目标画面重新定位，要求原有区间连续且新提交计数更大。待托管验证。[414 适用条件](../decisions/414-private-preroll-after-repeated-submission.md)
@@ -894,7 +896,7 @@ WAV PCM 与 MIDI 由 TypeScript 解析，Vorbis 在会话 Worker 中使用独立
 
 早期已验证影片使用自行生成并明确标注 BT.709 的 H.264/AAC MP4。当前兼容转换涉及部分 MPEG-1/2、AVI、Windows Media 和 QuickTime 输入。独立 Worker 在打开时生成 MP4，随后沿用帧索引、选轨和播放控制。能够借用 File 或 Blob 的输入通过 WORKERFS 分片读取，限 2 GiB。完整缓冲的输入和转换输出各限 128 MiB，WASM 线性内存限 512 MiB，浏览器其他内存另计。转换最多五分钟，停止时终止对应 Worker。[来源预算](../decisions/142-large-game-movies.md) · [早期转换范围](../decisions/152-legacy-movies-and-zip-entry.md) · [大影片转换](../decisions/180-large-cutscenes-and-story-input.md) · [当前转换限制](../../src/backends/video/legacy/module.ts)
 
-第 392 批新增的 MP42、RLE4 和 RLE8 仍待托管验证。现有结果只覆盖特定的编码、容器和播放路径。兼容转换有损，多轨转换保留共同时间原点，仍需检查循环接缝和原设备的音画差异。系统安装的 DirectShow 滤镜、完整原生颜色控制、MFEVR、WebCodecs 后端、HDR、其他未标记色彩和更多 MP4 编辑表及分片组合仍未覆盖。历史首帧、准备和定位失败与后续修订分别保留。[视频呈现与生命周期](../decisions/005-video-presentation.md) · [旧 AVI 与开场](../decisions/392-classic-avi-and-opening-recovery.md)
+第 392 批新增的 MP42、RLE4 和 RLE8 在 [Firefox 第 1 组](https://github.com/fenghengzhi/krkr2-web/actions/runs/51024643033/artifacts/17576665207)通过 12 项 XP3 双图层颜色检查。连续播放与声音等场景仍待核对。现有结果只覆盖特定的编码、容器和播放路径。兼容转换有损，多轨转换保留共同时间原点，仍需检查循环接缝和原设备的音画差异。系统安装的 DirectShow 滤镜、完整原生颜色控制、MFEVR、WebCodecs 后端、HDR、其他未标记色彩和更多 MP4 编辑表及分片组合仍未覆盖。历史首帧、准备和定位失败与后续修订分别保留。[视频呈现与生命周期](../decisions/005-video-presentation.md) · [旧 AVI 与开场](../decisions/392-classic-avi-and-opening-recovery.md)
 
 **KAG 与菜单的边界**
 

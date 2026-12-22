@@ -8,11 +8,14 @@ import { headless } from '../helpers/headless.ts'
 
 class FrameCueBackend extends LifetimeVideoBackend {
   readonly takes: number[] = []
+  readonly changes: { frame: number; preserve: boolean }[] = []
   readonly tokens = new Map<number, number>()
   readonly completions: number[] = []
   private nextDelivery = 1
   private pendingEnd?: { id: number; token: number }
   override async command(command: VideoCommand): Promise<VideoResult> {
+    if (command.op === 'set')
+      this.changes.push({ frame: command.settings.periodEventFrame, preserve: !!command.preservePeriod })
     if (command.op === 'frameDone') {
       this.completions.push(command.token)
       if (this.pendingEnd?.id === command.id && this.pendingEnd.token === command.token) {
@@ -64,6 +67,12 @@ function __videoRun(){throw new Exception("game helper called during cue deliver
 class FrameCueMovie extends VideoOverlay {
  function FrameCueMovie(w){super.VideoOverlay(w);}
  function onFrameUpdate(f){
+  if(global.action=="settings"){
+   global.action="";
+   loop=true;
+   global.trace.add("settings:"+f);
+   return;
+  }
   global.trace.add("frame:"+f+":"+__videoStatus+":"+global.a.getMainPixel(0,0)+":"+global.b.getMainPixel(0,0));
   var op=global.action;global.action="";
   if(op=="cancel")cancelPeriodEvent();
@@ -83,6 +92,12 @@ var movie=new FrameCueMovie(w);movie.mode=vomLayer;movie.layer1=a;movie.layer2=b
 function beginCue(op="",mode=1){
  movie.close();movie.mode=mode;movie.open("movie.mp4");movie.periodEventFrame=6;movie.play();
  global.action=op;global.trace=[];
+}
+function resumeChapter(status){
+ if(status!="stop")return;
+ global.trace.add("chapter");
+ global.a.fillRect(0,0,1,1,0xff208040);
+ global.b.fillRect(0,0,1,1,0xff406080);
 }
 function handledCue(error){global.errors.add(error.message);return true;}
 function unhandledCue(error){global.errors.add(error.message);return false;}
@@ -110,6 +125,38 @@ async function fixture(binary: boolean, body: (session: Awaited<ReturnType<typeo
 
 for (const binary of [false, true]) {
   const variant = binary ? 'bytecode' : 'source'
+  test(`${variant}: an older submission cannot replace the current chapter cue or repaint after EOF`, { timeout: 60000 },
+    () => fixture(binary, async (session, backend) => {
+      await session.evaluate('beginCue("settings")')
+      const earlier = backend.frame(6)
+      await session.evaluate('movie.periodEventFrame=12')
+      await backend.deliver(earlier)
+      assert.deepEqual(backend.changes.at(-1), { frame: 12, preserve: true })
+      assert.deepEqual(backend.takes, [])
+      assert.equal(await session.evaluate('trace.join("|")+":"+movie.periodEventFrame'), 'settings:6:12')
+      await backend.deliver(backend.frame(12))
+      assert.deepEqual(backend.takes, [12])
+      assert.match(await session.evaluate('trace.join("|")'), /period:1:play:-1$/)
+
+      await session.evaluate('(movie.loop=false,movie.onStatusChanged=resumeChapter,trace=[],0)')
+      const last = backend.frame(13)
+      await backend.emit(backend.onlyId(), 'ended')
+      assert.equal(await session.evaluate('trace.join("|")'), 'chapter')
+      const completed = backend.completions.slice()
+      await backend.deliver(last)
+      await backend.deliver({ type: 'period', id: last.id, epoch: last.epoch, snapshot: last.snapshot, reason: 3 })
+      await backend.emit(last.id, 'ended')
+      assert.deepEqual(backend.completions, completed)
+      assert.equal(await session.evaluate('[movie.__videoStatus,trace.join(","),int(a.getMainPixel(0,0)==0x208040),int(b.getMainPixel(0,0)==0x406080)].join("|")'),
+        'stop|chapter|1|1')
+      await session.evaluate('(trace=[],movie.play())')
+      const restarted = backend.frame(1)
+      assert.notEqual(restarted.epoch, last.epoch)
+      await backend.deliver(restarted)
+      assert.equal(await session.evaluate('trace.join("|")'), 'frame:1:play:12658967:12658967|return:play')
+      assert.equal(backend.completions.at(-1), restarted.deliveryToken)
+    }))
+
   test(`${variant}: movie frame callbacks cancel, rearm and consume cues on the current object in native order`, { timeout: 60000 },
     () => fixture(binary, async (session, backend) => {
       const prefix = 'frame:6:play:12658967:12658967|return:'

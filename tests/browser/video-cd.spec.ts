@@ -186,16 +186,62 @@ for (const { backend, binary, disc, compact, recording, music } of cases) {
           expect(Math.abs(row.audio.graphs[0]!.frequency - hz)).toBeLessThan(30)
         }
       }
-      await click(2); await expect(page.getByText('vcd-chapter:1:stop', { exact: true })).toBeVisible()
-      const chapter = await canvas.evaluate(node => {
-        const context = new OffscreenCanvas(352, 352).getContext('2d')!; context.drawImage(node as HTMLCanvasElement, 0, 0)
-        const pixels = context.getImageData(0, 0, 352, 288).data
-        let data = ''
-        for (let i = 0; i < pixels.length; i += 8192) data += String.fromCharCode(...pixels.subarray(i, i + 8192))
-        return btoa(data)
+      // The log is emitted inside onClick, before the Window update at
+      // the end of the event round. In Tests 476 the old picture was
+      // visible at the log and the chapter was on screen 62 ms later.
+      const handoff = await canvas.evaluateHandle(node => {
+        const context = new OffscreenCanvas(352, 288).getContext('2d', { willReadFrequently: true })!
+        const read = () => {
+          context.clearRect(0, 0, 352, 288)
+          context.drawImage(node as HTMLCanvasElement, 0, 0)
+          return context.getImageData(0, 0, 352, 288).data
+        }
+        const encode = (pixels: Uint8ClampedArray) => {
+          let data = ''
+          for (let i = 0; i < pixels.length; i += 8192) data += String.fromCharCode(...pixels.subarray(i, i + 8192))
+          return btoa(data)
+        }
+        // Snapshot just before the canvas forwards the button release.
+        // Scrolling it into view can span the last few movie frames.
+        let prior: Uint8ClampedArray | undefined
+        node.addEventListener('mouseup', () => { prior = read() }, { capture: true, once: true })
+        const rgba = [32, 128, 64, 255]
+        return async () => {
+          if (!prior || !node.isConnected) throw new Error('Missing the movie canvas at chapter release')
+          const previous = prior
+          const samples: { ms: number; previous: boolean; differentBytes: number }[] = []
+          const start = performance.now(), first = read()
+          let current = first, confirmed = 0
+          for (;;) {
+            let differentBytes = 0, unchanged = true
+            for (let i = 0; i < current.length; i++) {
+              if (current[i] !== previous[i]) unchanged = false
+              if (current[i] !== rgba[i % 4]) differentBytes++
+            }
+            const ms = performance.now() - start
+            samples.push({ ms, previous: unchanged, differentBytes })
+            // Permit only the exact pre-click buffer until the first
+            // complete chapter. A torn image or any later regression fails.
+            if (ms > 2000) break
+            if (!differentBytes) confirmed++
+            else if (!unchanged || confirmed) break
+            if (confirmed === 3 || samples.length >= 120) break
+            await new Promise<void>(resolve => requestAnimationFrame(() => resolve()))
+            current = read()
+          }
+          return { samples, confirmed, previous: encode(previous), first: encode(first), final: encode(current) }
+        }
       })
-      const expected = Buffer.alloc(352 * 288 * 4, Buffer.from([32, 128, 64, 255]))
-      expect(Buffer.from(chapter, 'base64').equals(expected), 'All pixels after the chapter resumes').toBe(true)
+      try {
+        await click(2)
+        await expect(page.getByText('vcd-chapter:1:stop', { exact: true })).toBeVisible()
+        const chapter = await handoff.evaluate(read => read())
+        await info.attach('video-cd-chapter-pixels.json.gz', { contentType: 'application/gzip', body: gzipSync(JSON.stringify(chapter)) })
+        const expected = Buffer.alloc(352 * 288 * 4, Buffer.from([32, 128, 64, 255]))
+        expect(Buffer.from(chapter.previous, 'base64').equals(expected)).toBe(false)
+        expect(chapter.confirmed, JSON.stringify(chapter.samples)).toBe(3)
+        expect(Buffer.from(chapter.final, 'base64').equals(expected), 'All pixels after the chapter resumes').toBe(true)
+      } finally { await handoff.dispose() }
       await expect.poll(async () => (await observeVideoAudio(page)).graphs[0]?.peak ?? 0).toBeLessThan(.005)
       await info.attach('video-cd-chapter', { body: await canvas.screenshot(), contentType: 'image/png' })
     } catch (error) { failures.push(error) }

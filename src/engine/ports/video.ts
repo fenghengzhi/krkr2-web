@@ -121,7 +121,9 @@ export type VideoCommand =
     }
   | { op: 'rewind'; id: number; epoch: number; silent?: boolean }
   | { op: 'prepare'; id: number; epoch: number; token: number }
-  | { op: 'set'; id: number; epoch: number; settings: VideoSettings }
+  /** The script service sets cues separately. Older direct hosts can
+   * still explicitly supply a different cue with a settings change. */
+  | { op: 'set'; id: number; epoch: number; settings: VideoSettings; preservePeriod?: true }
   /** An explicit setter matters even when the numeric cue is unchanged. */
   | { op: 'period'; id: number; epoch: number; frame: number }
   /** Consume an ordinary cue only after the game's real frame callback. */
@@ -152,6 +154,9 @@ export type VideoEvent =
       /** Unique producer delivery identity, unaffected by a callback's seek. */
       deliveryToken?: number
       reason?: number
+      /** The actual cue removed by an asynchronous clock notification.
+       * Its public snapshot already exposes the post-event value -1. */
+      consumedPeriodFrame?: number
       pixels?: Pixels
     }
 export interface VideoResult {

@@ -299,7 +299,12 @@ for (const name of [
       result.videos,
     ]).toEqual([0, 0, 0, 0, 0])
     expect(result.messages).toEqual([])
-    if (name === 'cue-callback-barrier') expect(result.cueEvidence).toHaveLength(6)
+    if (name === 'cue-callback-barrier') {
+      expect(result.cueEvidence).toHaveLength(6)
+      expect(result.cueEvidence.slice(1, 3)).toMatchObject(['default-overlay-clock', 'unbound-layer-clock'].map(phase => ({
+        phase, event: { type: 'period', consumedPeriodFrame: 6 }, after: { periodEventFrame: -1, audioVolume: 50000 },
+      })))
+    }
     if (name.startsWith('cue-tail-')) expect(result.cueEvidence).toMatchObject([
       { phase: name, terminal: ['cue-tail-late', 'cue-tail-receipt', 'cue-tail-rearm'].includes(name) ? 1 : 0,
         stopped: { status: name === 'cue-tail-seek' ? 'pause' : 'stop' } },

@@ -26,6 +26,31 @@ async function scenario(binary: boolean, body: (f: Fixture) => Promise<void>) {
 
 for (const binary of [false, true]) {
   const label = binary ? 'bytecode' : 'source'
+  test(`${label}: a pending movie notification cannot roll back chapter controls in a subsequent setter`, { timeout: 60000 },
+    () => scenario(binary, async f => {
+      await f.execute('movie.open("movie.mp4");movie.play();')
+      const id = f.video.onlyId(), initial = { ...f.video.movies.get(id)! }
+      await f.execute(`movie.setBounds(11,12,33,44);movie.visible=true;movie.loop=true;
+        movie.setSegmentLoop(1,7);changeGraph();movie.brightness=23;`)
+      const expected = { ...f.video.movies.get(id)! }
+      assert.equal(expected.epoch, initial.epoch)
+      assert.equal(expected.color?.brightness, 23)
+      for (const type of ['frame', 'period', 'ended'] as const) {
+        const clock = { position: 67, frame: 2, status: type === 'ended' ? 'stop' as const : initial.status }
+        Object.assign(f.video.movies.get(id)!, clock)
+        const snapshot = { ...initial, ...clock }
+        for (const receive of f.video.listeners)
+          await receive({ type, id, epoch: initial.epoch, snapshot, reason: 3 })
+        // No property inspection first. The next write carries the service's
+        // full settings back to the port, including the frozen loop and gain.
+        await f.execute('movie.mixingMovieBGColor=0x010203;')
+        assert.deepEqual(f.video.movies.get(id), { ...expected, ...clock, mixingMovieBGColor: 0x010203 }, type)
+      }
+      await f.execute('movie.close();movie.open("movie.mp4");')
+      assert.equal(await f.session.evaluate('preferences()'), '11,12,33,44,1,1,2,1,7,-1')
+      assert.equal(f.video.movies.get(id)!.audioVolume, 100000)
+    }))
+
   test(`${label}: active mixer exposes four graph-local picture controls and their read-only ranges`, { timeout: 60000 },
     () => scenario(binary, async (f) => {
       for (const row of closedVideoColorCases)

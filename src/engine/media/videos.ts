@@ -43,6 +43,7 @@ interface Video {
   closing?: Promise<void>
   version: number
   prepareToken: number
+  endedEpoch?: number
   layers: ({ id: number; owner: ScriptWeakObject } | null)[]
   pendingPicture?: { token: bigint; bindings: Video['layers'] }
 }
@@ -73,6 +74,32 @@ const videoObjectSettings = (state: VideoSnapshot) => ({
   periodEventFrame: state.periodEventFrame,
 })
 const graphSettings = new Set(['playRate', 'audioVolume', 'audioBalance', 'mixingMovieAlpha', 'mixingMovieBGColor'])
+
+/** A notification can cross a script command without changing playback
+ * epoch. Only the decoder's clock and stream metadata belong to that
+ * notification. Geometry, gains, loops and cue setters belong to commands. */
+function playbackObservation(current: VideoSnapshot, event: Exclude<VideoEvent, { type: 'error' }>): VideoSnapshot {
+  const next = event.snapshot
+  if (event.type === 'status') return { ...current, status: next.status }
+  const state = { ...current, status: next.status, position: next.position, frame: next.frame,
+    fps: next.fps, numberOfFrame: next.numberOfFrame, totalTime: next.totalTime,
+    originalWidth: next.originalWidth, originalHeight: next.originalHeight,
+    numberOfAudioStream: next.numberOfAudioStream, numberOfVideoStream: next.numberOfVideoStream }
+  if (event.type === 'period') {
+    // A clock fallback consumes its own cue. A segment/whole loop can
+    // rearm the current number. Neither can install a different number.
+    if (event.reason === 1 && next.periodEventFrame === -1 && !current.periodEventPast &&
+        (event.consumedPeriodFrame === undefined || event.consumedPeriodFrame === current.periodEventFrame)) {
+      state.periodEventFrame = -1
+      state.periodEventPast = false
+    } else if ((event.reason === 0 || event.reason === 3) &&
+        next.periodEventFrame === current.periodEventFrame && next.periodEventPast === false) {
+      state.periodEventPast = false
+    }
+  }
+  return state
+}
+
 export class VideoService {
   private next = 1
   private epoch = 1
@@ -302,7 +329,7 @@ export class VideoService {
       throw new Error('VideoOverlay has been invalidated or disconnected')
     if (command.op === 'open') video.resourceRequested = true
     const epoch = video.snapshot.epoch,
-      pending = this.command(command)
+      pending = this.command(command.op === 'set' ? { ...command, preservePeriod: true } : command)
     video.inflight.add(pending)
     try {
       const result = await pending
@@ -351,6 +378,10 @@ export class VideoService {
       if (event.type === 'error') throw new Error(event.message)
       const video = this.videos.get(event.id)
       if (!video || video.detached || video.snapshot.epoch !== event.epoch) return
+      // Stop and explicit seeks change the epoch. Natural completion
+      // leaves it intact, so a late frame can otherwise repaint a chapter
+      // already drawn by onStatusChanged("stop").
+      if (video.endedEpoch === event.epoch && event.type !== 'status') return
       if (event.type === 'status' && (!video.ready || video.snapshot.mode !== 3 || event.snapshot.mode !== 3)) return
       const layerFrame = event.type === 'frame' && event.snapshot.mode === 1 &&
         event.snapshot.status === 'play' && !!this.frameDispatcher
@@ -362,13 +393,8 @@ export class VideoService {
       // events. Frame/period events keep their immediate/discardable semantics.
       const postedStatus = event.type === 'ended' || event.type === 'status'
       if (postedStatus) this.cancelEvents(video)
-      // A frame may already be in transit when the game changes the mixer.
-      // Playback events report the clock, but only a command changes colors.
-      if (event.type === 'status') {
-        // A status message carries no authority to undo a later bounds,
-        // gain or loop change in the same playback epoch.
-        video.snapshot = { ...video.snapshot, status: event.snapshot.status }
-      } else video.snapshot = video.snapshot.color ? { ...event.snapshot, color: video.snapshot.color } : event.snapshot
+      if (event.type === 'ended') video.endedEpoch = event.epoch
+      video.snapshot = playbackObservation(video.snapshot, event)
       const version = video.version
       const prepareToken = video.prepareToken
       const valid = () =>
