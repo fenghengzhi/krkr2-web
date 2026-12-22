@@ -10,7 +10,7 @@ import { needsMp4Preparation, readVideoTimeline, readVideoTimelineBlob } from '.
 import { mp4MetadataSource, type Mp4Metadata } from '../../src/formats/video/mp4-source.ts'
 import { VideoEncodedResources } from '../../src/backends/video/browser/encoded-source.ts'
 import { boxes, changeType, inside, required, text, tracks, words, type RawBox } from '../helpers/mp4-test-boxes.ts'
-import { compactSoundtracks, omitFirstOffsets } from '../helpers/mp4-implicit.ts'
+import { compactPictureAndSound, compactSoundtracks, omitFirstOffsets } from '../helpers/mp4-implicit.ts'
 
 interface Sample { offset: number; size: number; dts: number; cts: number; duration: number; data: string }
 const hash = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex')
@@ -297,10 +297,11 @@ for (const name of ['multitrack.mp4', 'fragmented.mp4', 'separate-fragments.mp4'
     }
   })
 
-for (const compact of [false, true])
 for (const [name, audio] of [['inherited.mp4', 0], ['inherited.mp4', 1], ['single-inherited.mp4', 0]] as const)
-  test(`${compact ? 'compact headers: ' : ''}${name}: omitted first trun offset preserves all packets and decoded samples of language ${audio}`, async () => {
-    const original = fixture(name), bytes = Uint8Array.from(compact ? compactSoundtracks(original) : omitFirstOffsets(original)), before = hash(bytes),
+for (const layout of name === 'single-inherited.mp4' ? ['implicit', 'compact', 'shared'] : ['implicit', 'compact'])
+  test(`${layout === 'shared' ? 'compact picture and sound: ' : layout === 'compact' ? 'compact headers: ' : ''}${name}: omitted first trun offset preserves all packets and decoded samples of language ${audio}`, async () => {
+    const make = layout === 'shared' ? compactPictureAndSound : layout === 'compact' ? compactSoundtracks : omitFirstOffsets
+    const original = fixture(name), bytes = Uint8Array.from(make(original)), before = hash(bytes),
       packets = packetReference(name, original), source = fragmentSamples(bytes), single = name.startsWith('single-'),
       choice = { video: 0, audio }, options = { preserveTrackHeaders: single }
     assert.notEqual(before, hash(original))
@@ -334,6 +335,21 @@ for (const [name, audio] of [['inherited.mp4', 0], ['inherited.mp4', 1], ['singl
       assert.deepEqual(rebuilt.subarray(data.start, data.end), bytes.subarray(data.start, data.end))
     const result = fragmentSamples(rebuilt), indexes = randomAccess(rebuilt)
     assert.equal(result.tracks.size, 2)
+    if (layout === 'shared') {
+      let borrowed = 0
+      for (const moof of top.filter(box => box.kind === 'moof')) {
+        const before = inside(bytes, moof).filter(box => box.kind === 'traf')
+        if (before.length !== 2) continue
+        const after = inside(rebuilt, moof).filter(box => box.kind === 'traf')
+        if (after[0]!.end === before[0]!.end) continue
+        assert.equal(after[0]!.end, before[0]!.end - 4)
+        assert.equal(after[1]!.end, before[1]!.end)
+        const header = required(inside(rebuilt, after[0]!), 'tfhd')
+        assert.equal(new DataView(rebuilt.buffer).getUint32(header.body) & 0x020003, 0x020000)
+        borrowed++
+      }
+      assert(borrowed > 0)
+    }
     for (const id of [selected.selectedVideoTrackId!, selected.selectedAudioTrackId!]) {
       assert.deepEqual(result.tracks.get(id), source.tracks.get(id))
       assert.deepEqual(result.attributes.get(id), source.attributes.get(id))
@@ -350,7 +366,7 @@ for (const [name, audio] of [['inherited.mp4', 0], ['inherited.mp4', 1], ['singl
     assert.deepEqual(normalized.times, timeline.times)
     assert.equal(normalized.duration, timeline.duration)
     assert.equal(hash(bytes), before)
-    await compareDecoded(name, rebuilt, 0, audio, compact ? '-compact' : '-implicit')
+    await compareDecoded(name, rebuilt, 0, audio, '-' + layout)
   })
 
 test('inherited fragment bases survive removing the first video and an intervening audio track', async () => {
@@ -800,12 +816,14 @@ test('compact audio fragments preserve dependent sample flags, defaults, clock w
     trex = inside(bytes, mvex).find(item => item.kind === 'trex' && new DataView(bytes.buffer).getUint32(item.body + 4) === id)!,
     sync = 0x02000000, dependent = 0x01010000
   for (const kind of ['duration', 'size', 'flags', 'first-flags', 'later-flags', 'all-overridden',
-    'previous-clock', 'long-clock', 'following-free', 'short-free', 'different-flags']) {
+    'previous-clock', 'previous-default', 'required-previous', 'long-clock', 'following-free', 'short-free', 'different-flags']) {
     const all = kind === 'all-overridden', one = kind === 'first-flags' || kind === 'different-flags' || all,
       third = kind === 'later-flags' || all, wide = kind === 'previous-clock' || kind === 'long-clock'
-    const previous = box('traf', append(box('tfhd', words(1, other, 0, first.offset)),
+    const priorDuration = kind === 'previous-default' || kind === 'required-previous'
+    const previous = box('traf', append(box('tfhd', priorDuration
+      ? words(9, other, 0, first.offset, 900) : words(1, other, 0, first.offset)),
       box('tfdt', wide ? words(0x01000000, kind === 'long-clock' ? 1 : 0, 0xffffffff) : words(0, 0)),
-      box('trun', words(0x301, 1, 0, 1024, 0))))
+      box('trun', kind === 'required-previous' ? words(0x201, 1, 0, 0) : words(0x301, 1, 0, 1024, 0))))
     const audio = box('traf', append(box('tfhd', words(0x38, id, first.duration, first.size, sync)),
       box('tfdt', words(0, first.dts)),
       box('trun', words(one ? 4 : 0, 1, ...(one ? [kind === 'first-flags' ? sync : dependent] : []))),
@@ -833,7 +851,7 @@ test('compact audio fragments preserve dependent sample flags, defaults, clock w
     const after = fragmentSamples(restored)
     assert.deepEqual(after.tracks, before.tracks, kind)
     assert.deepEqual(after.attributes, before.attributes, kind)
-    const unchanged = ['long-clock', 'short-free', 'different-flags'].includes(kind)
+    const unchanged = ['required-previous', 'long-clock', 'short-free', 'different-flags'].includes(kind)
     assert.deepEqual(after.runs.filter(run => run.id === id).map(run => run.explicit), [!unchanged, false, true], kind)
     if (unchanged) assert.deepEqual(restored, source, kind)
     else {
@@ -847,6 +865,11 @@ test('compact audio fragments preserve dependent sample flags, defaults, clock w
         const clock = required(inside(restored, children[1]!), 'tfdt')
         assert.equal(restored[clock.body], 0)
         assert.equal(new DataView(restored.buffer).getUint32(clock.body + 4), 0xffffffff)
+      }
+      if (kind === 'previous-default') {
+        const header = required(inside(restored, children[1]!), 'tfhd')
+        assert.equal(new DataView(restored.buffer).getUint32(header.body), 1)
+        assert.equal(new DataView(restored.buffer).getBigUint64(header.body + 8), BigInt(first.offset))
       }
     }
   }
@@ -1071,4 +1094,129 @@ test('a lone soundtrack with inherited offsets is rebased without changing eithe
     assert.equal(hash(bytes), original)
     await compareDecoded(name, expected.bytes, 0, 0)
   }
+})
+
+test('a verified short AAC selection gains only silence after its last packet on a clipped seek range', async () => {
+  const name = 'fragment-delayed-edit.mp4', input = fixture(name), before = hash(input),
+    timeline = await readVideoTimeline(input), blob = new Blob([input]), packets = packetReference(name, input),
+    choice = { video: 0, audio: 0 }, options = { completeFragmentDurations: true }
+  assert(timeline)
+  const selected = await selectMp4Tracks(input, choice, options), tail = selected?.completedDuration?.silentTail
+  assert(selected && tail)
+  const id = selected.selectedAudioTrackId!, video = selected.selectedVideoTrackId!
+  assert.deepEqual([tail.track, tail.pictureStart, tail.audioEnd, tail.samples, tail.decodeTime],
+    [id, .5, 6, 24000, 289024])
+  assert.equal(tail.offset, required(boxes(selected.bytes), 'mfra').start)
+  assert.equal((await selectMp4Tracks(input, { audio: 1, video: 0 }, options))?.completedDuration?.silentTail, undefined)
+  // An otherwise identical AudioSpecificConfig with 960-sample frames
+  // cannot accept our 1024-sample access units. Do not infer a profile
+  // from the mp4a sample entry, channel count or container timescale.
+  const audioTrack = tracks(input).find(track => track.id === id)!
+  const table = required(inside(input, required(audioTrack.media, 'minf')), 'stbl')
+  const sampleTable = required(inside(input, table), 'stsd')
+  const sample = required(boxes(input, sampleTable.body + 8, sampleTable.end), 'mp4a')
+  const esds = required(boxes(input, sample.body + 28, sample.end), 'esds')
+  const description = Buffer.from(input.subarray(esds.body, esds.end)).indexOf(Buffer.from([0x11, 0x90]))
+  assert(description > 0)
+  const otherConfig = input.slice()
+  otherConfig[esds.body + description + 1] |= 4
+  const otherSelection = await selectMp4Tracks(otherConfig, choice, options)
+  assert(otherSelection?.completedDuration)
+  assert.equal(otherSelection.completedDuration.silentTail, undefined)
+  const decoder = (start: number, end: number, duration = 6.5, length = 1) => ({
+    duration, seekable: { length, start: () => start, end: () => end },
+  })
+  const clipped = decoder(.5, 6)
+  let published: Uint8Array | undefined
+  for (const file of [false, true]) {
+    const limit = input.length * 5, resources = new VideoEncodedResources({ ownedBytes: limit })
+    const source = file ? resources.source({ blob, buffered: false }) : resources.source(input)
+    try {
+      const variant = await resources.select(source, 0, timeline, 'video/mp4', () => {})
+      try {
+        const clock = variant.fragments!, original = variant.url
+        const read = async () => new Uint8Array(await (await fetch(variant.url)).arrayBuffer())
+        const first = await read()
+        assert.equal(first.length, input.length)
+        assert.equal(clock.tailIndex(decoder(.5, 1.834667)), 'pending')
+        for (const control of [decoder(0, 6), decoder(.5, 6.5), decoder(.5, 5.99), decoder(.5, 6.02),
+          decoder(.5, 6, 6), decoder(.5, 6, NaN), decoder(NaN, 6), decoder(.5, 6, 6.5, 2)]) {
+          assert.notEqual(clock.tailIndex(control), 'short')
+          assert.throws(() => clock.extendTail(control), /not available/)
+          assert.equal(variant.url, original)
+        }
+        assert.equal(clock.tailIndex(clipped), 'short')
+        const other = resources.source(new Uint8Array(limit - resources.inspect().ownedBytes))
+        try {
+          const full = resources.inspect()
+          assert.throws(() => clock.extendTail(clipped), /budget/)
+          assert.equal(variant.url, original)
+          assert.deepEqual(resources.inspect(), full)
+          assert.deepEqual(await read(), first)
+        } finally { other.release() }
+        clock.extendTail(clipped)
+        assert.notEqual(variant.url, original)
+        await assert.rejects(fetch(original))
+        assert.equal(clock.tailIndex(clipped), 'ready')
+        assert.throws(() => clock.extendTail(clipped), /not available/)
+        const extended = await read()
+        assert.equal(extended.length, variant.size)
+        assert.equal(extended.length - input.length, 344)
+        published ??= extended
+        assert.deepEqual(extended, published)
+        // All fields other than the two selected audio duration words
+        // remain as published. The footer still addresses the old moofs.
+        const prefix = first.slice(0, tail.offset)
+        for (const field of tail.durations) {
+          assert.equal(field.width, 4)
+          new DataView(prefix.buffer).setUint32(field.offset, field.ticks)
+        }
+        assert.deepEqual(extended.slice(0, tail.offset), prefix)
+        assert.deepEqual(extended.slice(tail.offset + 344), first.slice(tail.offset))
+        const result = fragmentSamples(extended), retained = fragmentSamples(selected.bytes)
+        for (const track of [id, video]) {
+          const samples = retained.tracks.get(track)!
+          assert.deepEqual(result.tracks.get(track)!.slice(0, samples.length), samples)
+          assert.deepEqual(samples.map(({ offset, size, data }) => ({ offset, size, data })), packets.get(track))
+        }
+        assert.deepEqual(result.tracks.get(video), retained.tracks.get(video))
+        const appended = result.tracks.get(id)!.slice(retained.tracks.get(id)!.length)
+        assert.equal(appended.length, 24)
+        assert.equal(appended[0]!.dts, 289024)
+        assert.equal(appended.at(-1)!.duration, 448)
+        assert.equal(appended.reduce((length, packet) => length + packet.duration, 0), 24000)
+        assert.deepEqual((await readVideoTimeline(extended))?.times, timeline.times)
+      } finally { variant.release() }
+    } finally { source.release() }
+    assert.deepEqual(resources.inspect(), { sources: 0, sourceBytes: 0, ownedBytes: 0 })
+  }
+  assert(published)
+  assert.equal(hash(input), before)
+  const directory = resolve('out/ci/mp4-inherited'), movie = resolve(directory, 'silent-tail.mp4')
+  mkdirSync(directory, { recursive: true })
+  writeFileSync(movie, published)
+  const run = promisify(execFile)
+  const decode = async (file: string, picture: boolean) => {
+    const format = picture ? ['-threads:v', '1', '-vsync', '0', '-pix_fmt', 'rgba', '-f', 'rawvideo']
+      : ['-c:a', 'pcm_f32le', '-f', 'f32le']
+    const decoded = await run('ffmpeg', ['-v', 'error', '-xerror', '-i', file,
+      '-map', picture ? '0:v:0' : '0:a:0', ...format, 'pipe:1'],
+    { encoding: 'buffer', maxBuffer: 8 * 1024 ** 2, timeout: 30000 })
+    return decoded.stdout
+  }
+  const original = resolve('out/verification/video-tracks', name)
+  const rgba = await decode(movie, true), voice = await decode(original, false), pcm = await decode(movie, false)
+  const authored = 6 * 48000 * 2 * 4
+  assert.equal(rgba.length, 72 * 64 * 48 * 4)
+  assert.deepEqual(rgba, await decode(original, true))
+  assert(voice.length >= authored && pcm.length >= authored + 24000 * 2 * 4)
+  assert.deepEqual(pcm.subarray(0, authored), voice.subarray(0, authored))
+  // Allow the last short AAC packet and one overlap window to drain.
+  let peak = 0
+  for (let i = authored + 2048 * 8; i < pcm.length; i += 4)
+    peak = Math.max(peak, Math.abs(pcm.readFloatLE(i)))
+  writeFileSync(resolve(directory, 'silent-tail.json'), JSON.stringify({ source: before, candidate: hash(published),
+    tail, rgba: hash(rgba), originalPcm: hash(voice), preserved: hash(pcm.subarray(0, authored)),
+    outputPcm: hash(pcm), outputSamples: pcm.length / 8, peak }, null, 2))
+  assert(peak < .00001)
 })

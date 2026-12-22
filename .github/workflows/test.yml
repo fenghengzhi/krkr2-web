@@ -867,7 +867,7 @@ jobs:
       - name: Generate shared project-owned video track fixtures
         run: |
           node scripts/generate-video-track-fixtures.mjs 2>&1 | tee out/ci/video-track-fixtures.log
-      - name: Mux MP4 chapter markers and dialogue between two language tracks
+      - name: Mux MP4 chapters, bilingual dialogue and silent numbered pictures preceded by timed text
         id: timed-text
         continue-on-error: true
         run: |
@@ -2266,7 +2266,8 @@ jobs:
       - name: Install virtual display, graphics and audio output
         if: runner.os == 'Linux'
         run: |
-          sudo apt-get install -y xvfb x11-utils xdotool libgl1-mesa-dri mesa-utils pulseaudio pulseaudio-utils
+          bash scripts/prepare-browser-packages.sh display xvfb x11-utils xdotool libgl1-mesa-dri mesa-utils pulseaudio pulseaudio-utils \
+            2>&1 | tee out/ci/browser-install-display.log
           xvfb-run -a glxinfo -B
           pulseaudio --start --exit-idle-time=-1
           pactl load-module module-null-sink sink_name=krkr_test_output rate=48000 channels=2

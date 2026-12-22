@@ -108,7 +108,7 @@ async function parseVideoTimeline(bytes: Mp4Data, options: VideoTimelineOptions)
   let boxes = 0,
     totalSamples = 0
   const tracks: Mp4TrackDescriptions[] = []
-  let collectTracks = !!options.acceptTracks
+  let collectTracks = true
   const inspect = (start: number, end: number, depth = 0, parent = '', track?: Mp4TrackDescriptions, laterTraf = false): boolean => {
     if (depth > 16) throw new Error('MP4 nesting limit exceeded')
     let trafCount = 0, implicitBase = false, hasRun = false, inherited = false
@@ -174,6 +174,13 @@ async function parseVideoTimeline(bytes: Mp4Data, options: VideoTimelineOptions)
   }
   const inherited = inspect(0, bytes.length)
   await cooperateMp4(options)
+  // Silent titles can put captions before the picture in the same moof.
+  // Only opt recognized text layouts into the stricter track selector.
+  // Other metadata and unknown sample descriptions stay with the decoder.
+  const silentPicture = inherited && collectTracks && tracks.every(track =>
+    track.handler === 'vide' || (['text', 'sbtl', 'subt'].includes(track.handler) &&
+      track.entries.length > 0 && track.entries.every(entry => entry === 'tx3g' ||
+        (track.handler === 'text' && entry === 'text'))))
   if (collectTracks && options.acceptTracks && !options.acceptTracks(tracks)) return
   const { createFile } = await import('mp4box')
   await options.checkpoint?.()
@@ -305,7 +312,8 @@ async function parseVideoTimeline(bytes: Mp4Data, options: VideoTimelineOptions)
     ...(channels !== undefined && Number.isSafeInteger(channels) && channels > 0 && { firstAudioChannels: channels }),
     videoStreams: catalog.length,
     ...(openEndedFragmentEdit && { openEndedFragmentEdit: true as const }),
-    ...(inherited && catalog.length === 1 && info.audioTracks.length === 1 &&
+    ...(inherited && catalog.length === 1 &&
+      (info.audioTracks.length === 1 || (!info.audioTracks.length && silentPicture)) &&
       { inheritedFragmentOffsets: true as const }),
     selectedVideoStream: 0,
     videoTracks: catalog,

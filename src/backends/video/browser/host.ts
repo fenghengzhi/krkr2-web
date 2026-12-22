@@ -150,6 +150,7 @@ class OverstatedFragmentDuration extends Error {
     super(`Video decoder repeated fragment timing (duration ${actual}s, last sample ends at ${end}s)`)
   }
 }
+class TruncatedSeekRange extends Error {}
 class RelativeFragmentDuration extends Error {
   constructor(readonly duration: number, readonly start: number) {
     super(`Video decoder measured fragment duration ${duration}s from ${start}s`)
@@ -1608,6 +1609,7 @@ export class WebVideoHost {
           presented = false,
           settled = false
         let callback: number | undefined, registration = 0
+        let remainingIndexChecks = 10
         let stopWatching = () => {}, cancelIndexWait = () => {}, holdingInitialClock = false, waitedForOpening = false
         let cancelRefresh: (() => void) | undefined
         const resumeRecovery = () => movie.firstFrameRecovery?.resume()
@@ -1728,7 +1730,12 @@ export class WebVideoHost {
             if (!presented) cancelRefresh ??= movie.refresh.watch(element)
             // A finite empty-moov file can count the whole initial movie
             // or its leading offset twice. Retry before any startup seek.
-            if (!this.fragmentIndexReady(movie)) {
+            // Some decoders expose only the intersection of picture and
+            // sound. Wait briefly for a growing index, then require the
+            // exact authored endpoints before trying a silent audio tail.
+            const tail = movie.variant.fragments?.tailIndex(element)
+            if (tail === 'short') throw new TruncatedSeekRange('Video seek range ends with the shorter soundtrack')
+            if (!this.fragmentIndexReady(movie) || (tail === 'pending' && remainingIndexChecks-- > 0)) {
               // The decoder can expose only the first buffered segment.
               // Keep the presentation request armed and the original deadline.
               loaded = false
@@ -2171,7 +2178,7 @@ export class WebVideoHost {
     }
   }
   private replaceOpeningDecoder(movie: Movie, stage: VideoStage,
-    correction?: OverstatedFragmentDuration | RelativeFragmentDuration): void {
+    correction?: OverstatedFragmentDuration | RelativeFragmentDuration | TruncatedSeekRange): void {
     this.stageCurrent(stage)
     if (stage.movie !== movie || movie.disposed || (!correction && movie.presentedTime !== undefined) || movie.firstFrameRecovery ||
         movie.element.parentElement !== movie.container || movie.status !== 'stop')
@@ -2182,7 +2189,9 @@ export class WebVideoHost {
     if (correction) {
       const fragments = movie.variant.fragments
       if (!fragments) throw new Error('Missing MP4 fragment clock')
-      if (correction instanceof RelativeFragmentDuration)
+      if (correction instanceof TruncatedSeekRange)
+        fragments.extendTail(movie.element)
+      else if (correction instanceof RelativeFragmentDuration)
         fragments.includeDelay(correction.duration, correction.start)
       else fragments.restore()
       // The callback may have arrived before loadeddata. No such submission
@@ -2341,6 +2350,8 @@ export class WebVideoHost {
         try {
           skippedRestore = await this.loadFirstFrame(movie, opening, replacementSeconds)
           this.stageCurrent(stage)
+          if (movie.variant.fragments?.tailIndex(movie.element) === 'short')
+            throw new TruncatedSeekRange('Video seek range ends with the shorter soundtrack')
           if (!this.fragmentIndexReady(movie)) throw new Error('Video lost its complete fragment index')
           if (opening.frozen && (!movie.timeline || !confirmedHeldOpening(movie.element, movie.timeline,
               opening.frozen, movie.presentedTime, movie.presentedFrames)))
@@ -2351,9 +2362,9 @@ export class WebVideoHost {
           // outlive the first-frame wait. Do not start an unbounded new wait.
           if (restoreTimeout) throw new Error(restoreTimeout, { cause: error })
           if (expired) throw error
-          // Each private clock can revert its empty headers once, then
-          // account for a proven common delay once under the same deadline.
-          if (error instanceof RelativeFragmentDuration ||
+          // Corrections are single-use for each selection. Replacing the
+          // decoder never renews its opening deadline.
+          if (error instanceof TruncatedSeekRange || error instanceof RelativeFragmentDuration ||
               (error instanceof OverstatedFragmentDuration && movie.variant.fragments && !movie.variant.fragments.original))
             this.replaceOpeningDecoder(movie, stage, error)
           else if (error instanceof StalledOpeningClock && !opening.frozen && !opening.discarded) {

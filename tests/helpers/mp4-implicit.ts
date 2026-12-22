@@ -94,3 +94,36 @@ export function compactSoundtracks(input: Uint8Array): Buffer {
   assert(changed > 0)
   return bytes
 }
+
+/** A single language with no spare word in its own fragment, no long
+ * clock to shorten and no trailing padding. Keep a duplicate description
+ * on the preceding video. Moving the padding ahead of both tracks keeps
+ * every original packet and random-access target at the same byte. */
+export function compactPictureAndSound(input: Uint8Array): Buffer {
+  const bytes = compactSoundtracks(input)
+  let shared = 0
+  for (const moof of boxes(bytes).filter(box => box.kind === 'moof')) {
+    const parts = inside(bytes, moof)
+    if (parts.filter(box => box.kind === 'traf').length === 1) continue
+    assert.deepEqual(parts.map(box => box.kind), ['mfhd', 'traf', 'traf', 'free'])
+    const [, picture, sound, pad] = parts
+    const items = inside(bytes, picture!), header = required(items, 'tfhd'), clock = required(items, 'tfdt')
+    assert.deepEqual(items.map(box => box.kind), ['tfhd', 'tfdt', 'trun'])
+    assert.equal(bytes.readUInt32BE(header.body) & 0x020003, 0)
+    assert.equal(bytes.readUInt32BE(clock.body), 0x01000000)
+    assert.equal(bytes.readUInt32BE(clock.body + 4), 0)
+    const tfhd = Buffer.concat([bytes.subarray(header.start, header.body + 8),
+      Buffer.from([0, 0, 0, 1]), bytes.subarray(header.body + 8, header.end)])
+    tfhd.writeUInt32BE(tfhd.length)
+    tfhd[11] |= 2
+    const tfdt = Buffer.from(bytes.subarray(clock.start, clock.end - 4))
+    tfdt.writeUInt32BE(tfdt.length)
+    tfdt[8] = 0
+    tfdt.writeUInt32BE(bytes.readUInt32BE(clock.body + 8), 12)
+    bytes.set(Buffer.concat([bytes.subarray(pad!.start, pad!.end), bytes.subarray(picture!.start, header.start),
+      tfhd, tfdt, bytes.subarray(clock.end, sound!.end)]), picture!.start)
+    shared++
+  }
+  assert(shared > 0)
+  return bytes
+}

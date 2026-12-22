@@ -21,6 +21,7 @@ interface VideoMediaState {
   readyState: number
   networkState: number
   seekable: [number, number][]
+  buffered: [number, number][]
   presentedTime: string | null
   presentedFrames: string | null
   error: { code: number; message: string } | null
@@ -46,6 +47,8 @@ export async function installVideoAudioProbe(page: Page): Promise<void> {
     let createdUrls = 0, revokedUrls = 0
     const mediaEvents: VideoMediaObservation['events'] = [], mediaIds = new WeakMap<HTMLVideoElement, number>()
     let nextMediaId = 1, droppedMediaEvents = 0
+    const ranges = (value: TimeRanges) => Array.from({ length: value.length }, (_, index) =>
+      [value.start(index), value.end(index)] as [number, number])
     const mediaState = (video: HTMLVideoElement): VideoMediaState => {
       let identity = mediaIds.get(video)
       if (identity === undefined) { identity = nextMediaId++; mediaIds.set(video, identity) }
@@ -54,8 +57,7 @@ export async function installVideoAudioProbe(page: Page): Promise<void> {
         position: video.currentTime, duration: Number.isFinite(video.duration) ? video.duration : null,
         paused: video.paused, seeking: video.seeking, ended: video.ended, playbackRate: video.playbackRate,
         readyState: video.readyState, networkState: video.networkState,
-        seekable: Array.from({ length: video.seekable.length }, (_, index) =>
-          [video.seekable.start(index), video.seekable.end(index)] as [number, number]),
+        seekable: ranges(video.seekable), buffered: ranges(video.buffered),
         presentedTime: video.getAttribute('data-presented-time'),
         presentedFrames: video.getAttribute('data-presented-frames'),
         error: video.error ? { code: video.error.code, message: video.error.message } : null }

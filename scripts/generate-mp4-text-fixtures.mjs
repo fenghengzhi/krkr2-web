@@ -90,6 +90,33 @@ for (const fragmented of [false, true]) {
   }
   save()
 }
+// A standalone title card can put tx3g before the sole picture track.
+// Keep the same 72 numbered pictures in both layouts. Only the authored
+// fragment addressing option changes, with no product code in this mux.
+report.silent = []
+for (const inherited of [true, false]) {
+  const name = inherited ? 'timed-text-silent.mp4' : 'timed-text-silent-explicit.mp4'
+  try {
+    run('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-y', '-i', 'numbered-multitrack.mp4',
+      '-f', 'srt', '-i', captionFile, '-map', '1:s:0', '-map', '0:v:0', '-map_chapters', '-1',
+      '-disposition:s:0', '0', '-metadata:s:s:0', 'language=eng', '-c:v', 'copy', '-c:s', 'mov_text',
+      '-movflags', '+empty_moov+frag_keyframe+' + (inherited ? 'omit_tfhd_offset' : 'default_base_moof'), name])
+    const metadata = JSON.parse(run('ffprobe', ['-v', 'error', '-show_streams', '-show_chapters',
+      '-show_packets', '-show_data_hash', 'sha256', '-of', 'json', name]))
+    const [text, picture] = metadata.streams
+    if (metadata.streams.length !== 2 || text.codec_tag_string !== 'tx3g' || picture.codec_type !== 'video' ||
+        metadata.packets.filter(packet => packet.stream_index === picture.index).length !== 72)
+      throw new Error('Expected a caption followed by one silent 72-picture track')
+    const subtitles = run('ffmpeg', ['-v', 'error', '-i', name, '-map', '0:s:0', '-f', 'srt', 'pipe:1'])
+    if (cues.some(cue => !subtitles.includes(cue))) throw new Error('Missing silent movie captions')
+    const bytes = readFileSync(resolve(directory, name))
+    report.silent.push({ name, inherited, bytes: bytes.length,
+      sha256: createHash('sha256').update(bytes).digest('hex'), metadata, subtitles, references: [] })
+  } catch (error) {
+    report.errors.push({ name, message: String(error?.stack ?? error) })
+  }
+  save()
+}
 report.complete = report.errors.length === 0
 save()
 if (!report.complete) throw new Error(JSON.stringify(report.errors))

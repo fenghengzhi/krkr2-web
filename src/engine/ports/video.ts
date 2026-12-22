@@ -43,7 +43,7 @@ export interface VideoTimeline {
   /** Channel count of the default track used by the MF presenter. */
   firstAudioChannels?: number
   videoStreams: number
-  /** A single A/V pair can still use implicit cross-track data addresses. */
+  /** Even a silent picture can inherit the end of a timed-text fragment. */
   inheritedFragmentOffsets?: true
   /** A fragmented file can specify decoder preroll and an optional leading empty edit. */
   openEndedFragmentEdit?: true

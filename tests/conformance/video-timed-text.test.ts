@@ -5,7 +5,9 @@ import { createHash } from 'node:crypto'
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { selectMp4Tracks, selectMp4TracksBlob } from '../../src/formats/video/mp4-audio.ts'
-import { readVideoTimeline, readVideoTimelineBlob } from '../../src/formats/video/mp4.ts'
+import { needsMp4Preparation, readVideoTimeline, readVideoTimelineBlob } from '../../src/formats/video/mp4.ts'
+import type { Mp4Metadata } from '../../src/formats/video/mp4-source.ts'
+import { VideoEncodedResources } from '../../src/backends/video/browser/encoded-source.ts'
 import { boxes, changeType, inside, required, tracks } from '../helpers/mp4-test-boxes.ts'
 
 type Stream = { index: number; id: string; codec_type: string; codec_tag_string: string; time_base: string }
@@ -133,6 +135,86 @@ test('switching MP4 languages and pictures keeps timed text, chapter links and e
   if (failures.length) throw new AggregateError(failures, failures.map(String).join('\n'), { cause: failures[0] })
   assert.equal(observations.length, 6)
   save(true)
+})
+
+test('a silent picture following tx3g keeps every picture, caption and source packet through decoder preparation', async () => {
+  const report = JSON.parse(readFileSync(resolve(directory, 'timed-text.json'), 'utf8')) as {
+    commit: string; runId: string; silent: (Fixture & { inherited: boolean })[]; errors: unknown[]
+  }
+  assert.equal(report.commit, process.env.GITHUB_SHA)
+  assert.equal(report.runId, process.env.GITHUB_RUN_ID)
+  assert.deepEqual(report.silent.map(movie => movie.inherited), [true, false], JSON.stringify(report.errors))
+  const observations: unknown[] = []
+  mkdirSync(output, { recursive: true })
+  const decode = (file: string) => execFileSync('ffmpeg', ['-v', 'error', '-i', file,
+    '-map', '0:v:0', '-fps_mode', 'passthrough', '-pix_fmt', 'rgba', '-f', 'rawvideo', 'pipe:1'],
+    { timeout: 30000, maxBuffer: 4 * 1024 * 1024 })
+  let reference: Buffer | undefined
+  for (const fixture of report.silent) {
+    const original = resolve(directory, fixture.name), bytes = new Uint8Array(readFileSync(original))
+    assert.equal(sha(bytes), fixture.sha256)
+    const decoded = decode(original)
+    assert.equal(decoded.length, 72 * 64 * 48 * 4)
+    reference ??= decoded
+    assert.deepEqual(decoded, reference)
+    const catalog = tracks(bytes), top = boxes(bytes), data = top.filter(box => box.kind === 'mdat')
+    assert.deepEqual(catalog.map(track => track.kind), ['sbtl', 'vide'])
+    assert(data.length > 1)
+    const shared = top.filter(box => box.kind === 'moof')
+      .map(box => inside(bytes, box).filter(child => child.kind === 'traf')).filter(parts => parts.length === 2)
+    assert(shared.length > 0)
+    const view = new DataView(bytes.buffer)
+    for (const pair of shared) {
+      const header = required(inside(bytes, pair[1]!), 'tfhd')
+      assert.equal(view.getUint32(header.body + 4), catalog[1]!.id)
+      assert.equal(view.getUint32(header.body) & 0x020001, fixture.inherited ? 0 : 0x020000)
+    }
+    let metadata: Mp4Metadata | undefined
+    const timeline = await readVideoTimelineBlob({ size: bytes.length, slice(start = 0, end = bytes.length) {
+      for (const box of data) assert(start >= box.end || end <= box.body)
+      return { async arrayBuffer() { return bytes.slice(start, end).buffer } }
+    } }, { retainSelectionMetadata: boxes => { metadata = boxes } })
+    assert(timeline)
+    assert.deepEqual([timeline.videoStreams, timeline.audioStreams, timeline.times.length], [1, 0, 72])
+    assert.equal(needsMp4Preparation(timeline), fixture.inherited)
+    assert.equal(!!metadata, fixture.inherited)
+    assert.deepEqual(timeline, await readVideoTimeline(bytes))
+    // Exercise the same address-only path as BrowserVideoHost, including
+    // an absent audio selection and the original video track flags.
+    const blob = new Blob([bytes])
+    let prepared: Uint8Array | undefined
+    for (const file of [false, true]) {
+      const resources = new VideoEncodedResources(), source = file
+        ? resources.source({ blob, buffered: false }, undefined, metadata) : resources.source(bytes)
+      try {
+        const variant = needsMp4Preparation(timeline) ? await resources.select(source, 0, timeline, 'video/mp4', () => {})
+          : resources.original(source, 'video/mp4')
+        try {
+          assert.equal(variant.fragments, undefined)
+          const movie = new Uint8Array(await (await fetch(variant.url)).arrayBuffer())
+          prepared ??= movie
+          assert.deepEqual(movie, prepared)
+        } finally { variant.release() }
+      } finally { source.release() }
+      assert.deepEqual(resources.inspect(), { sources: 0, sourceBytes: 0, ownedBytes: 0 })
+    }
+    assert(prepared)
+    assert.equal(sha(prepared) !== fixture.sha256, fixture.inherited)
+    assert.deepEqual(boxes(prepared), top)
+    for (const box of [...data, required(top, 'moov')])
+      assert.deepEqual(prepared.slice(box.start, box.end), bytes.slice(box.start, box.end))
+    const normalized = await readVideoTimeline(prepared)
+    assert(normalized && !needsMp4Preparation(normalized))
+    assert.deepEqual(normalized.times, timeline.times)
+    const file = resolve(output, fixture.name)
+    writeFileSync(file, prepared)
+    const checked = independent(file, fixture, catalog.map(track => track.id))
+    assert.deepEqual(decode(file), decoded)
+    assert.equal(sha(bytes), fixture.sha256)
+    observations.push({ file: fixture.name, source: fixture.sha256, prepared: sha(prepared),
+      shared: shared.length, pixels: sha(decoded), ...checked })
+    writeFileSync(resolve(output, 'silent.json'), JSON.stringify({ commit: report.commit, observations }, null, 2))
+  }
 })
 
 test('invalid chapter links, disguised text, bad sample addresses and external caption data fail before publication', async () => {

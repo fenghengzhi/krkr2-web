@@ -12,11 +12,16 @@ esac
 # Retry installation only. No application, test, probe or inventory step
 # is inside the loop. Preserve each log and the original process status.
 mkdir -p out/ci
+deps=(--with-deps)
+if [[ "$RUNNER_OS" == Linux ]]; then
+  bash scripts/prepare-browser-packages.sh "$browser" 2>&1 | tee out/ci/browser-install-packages.log
+  deps=()
+fi
 summary=out/ci/browser-install.tsv
 printf 'browser\tattempt\tstarted_utc\texit_code\tlog_exit_code\n' > "$summary"
 for attempt in 1 2 3; do
   started=$(date -u '+%Y-%m-%dT%H:%M:%SZ')
-  if npx playwright install --with-deps "$browser" 2>&1 | tee "out/ci/browser-install-$attempt.log"; then
+  if npx playwright install "${deps[@]}" "$browser" 2>&1 | tee "out/ci/browser-install-$attempt.log"; then
     printf '%s\t%s\t%s\t0\t0\n' "$browser" "$attempt" "$started" >> "$summary"
     exit 0
   else

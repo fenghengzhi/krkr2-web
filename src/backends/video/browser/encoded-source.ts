@@ -1,6 +1,7 @@
 import { videoSourceLimits, type VideoCommand, type VideoTimeline } from '../../../engine/ports/video.ts'
 import { mp4MetadataSource, type Mp4BlobSource, type Mp4Metadata } from '../../../formats/video/mp4-source.ts'
 import { selectMp4Tracks, selectMp4TracksBlob, type CompletedFragmentDuration } from '../../../formats/video/mp4-audio.ts'
+import { silentFragment, silentFragmentSize, type SilentAudioTail } from '../../../formats/video/mp4-silence.ts'
 
 export const videoEncodedLimits = Object.freeze({
   sourceBytes: videoSourceLimits.bufferedBytes,
@@ -30,6 +31,8 @@ export interface VideoEncodedVariant {
     reachedAudioEnd(duration: number, position: number): boolean
     missingDelay(seconds: number, start: number): boolean
     includeDelay(seconds: number, start: number): void
+    tailIndex(video: Pick<HTMLVideoElement, 'duration' | 'seekable'>): 'ready' | 'pending' | 'short'
+    extendTail(video: Pick<HTMLVideoElement, 'duration' | 'seekable'>): void
     readonly sampleEnd: number
     restore(): void
   }
@@ -80,6 +83,23 @@ function originalDurationBlob(blob: Blob, timing: CompletedFragmentDuration, inc
   parts.push(blob.slice(at))
   return new Blob(parts, { type: blob.type })
 }
+function silentTailBlob(blob: Blob, tail: SilentAudioTail): Blob {
+  const parts: BlobPart[] = []
+  let from = 0
+  for (const { offset, width, ticks } of tail.durations) {
+    if (offset < from || (width !== 4 && width !== 8) || offset + width > tail.offset)
+      throw new Error('Invalid MP4 silent tail header')
+    const bytes = new Uint8Array(width), view = new DataView(bytes.buffer)
+    if (width === 8) view.setBigUint64(0, BigInt(ticks))
+    else view.setUint32(0, ticks)
+    parts.push(blob.slice(from, offset), bytes)
+    from = offset + width
+  }
+  if (tail.offset > blob.size) throw new Error('Invalid MP4 silent tail offset')
+  parts.push(blob.slice(from, tail.offset), silentFragment(tail), blob.slice(tail.offset))
+  return new Blob(parts, { type: blob.type })
+}
+
 interface SourceRecord {
   data?: Blob | Uint8Array
   metadata?: Mp4BlobSource
@@ -158,6 +178,19 @@ export class VideoEncodedResources {
   private publish(create: () => Blob, release: () => void, timing?: CompletedFragmentDuration,
     preferOriginal = false): VideoEncodedVariant {
     let url: string, size: number, completed: Blob | undefined, delayed: Blob | undefined, extra = 0, live = true
+    let extendable: Blob | undefined
+    const tailIndex = (video: Pick<HTMLVideoElement, 'duration' | 'seekable'>): 'ready' | 'pending' | 'short' => {
+      const tail = timing?.silentTail
+      if (!live || !extendable || !timing || !tail || !Number.isFinite(video.duration) ||
+          Math.abs(video.duration - timing.seconds) > .000001) return 'ready'
+      const ranges = video.seekable
+      if (ranges.length !== 1) return 'ready'
+      const start = ranges.start(0), end = ranges.end(0)
+      if (!Number.isFinite(start) || !Number.isFinite(end) || end <= start ||
+          Math.abs(start - tail.pictureStart) > .000001) return 'ready'
+      if (end < tail.audioEnd - .000001) return 'pending'
+      return Math.abs(end - tail.audioEnd) <= .000001 ? 'short' : 'ready'
+    }
     const missingDelay = (seconds: number, start: number) => {
       const audio = timing?.delayedAudio
       return !!(live && delayed && timing && audio && seconds > 0 && seconds < timing.seconds - .001001 &&
@@ -171,6 +204,8 @@ export class VideoEncodedResources {
         // Always rebuild from the selected bytes so views never form a
         // chain of superseded headers. Keep only one optional retry.
         delayed = !includeDelay && clock.delayedAudio ? blob : undefined
+        extendable = undefined
+        size = blob.size
         this.ownedBytes -= extra
         extra = cost
         return restored
@@ -190,14 +225,15 @@ export class VideoEncodedResources {
             throw new Error('Invalid MP4 fragment duration patch')
           this.charge(bytes.length)
           extra = bytes.length
-          url = URL.createObjectURL(new Blob([blob.slice(0, offset), bytes,
-            blob.slice(offset + bytes.length)], { type: blob.type }))
+          const published = new Blob([blob.slice(0, offset), bytes, blob.slice(offset + bytes.length)], { type: blob.type })
+          if (timing?.silentTail) extendable = published
+          url = URL.createObjectURL(published)
         } else url = URL.createObjectURL(blob)
         if (timing) completed = blob
       }
     } catch (error) { this.ownedBytes -= extra; release(); throw error }
     return {
-      get url() { return url }, size,
+      get url() { return url }, get size() { return size },
       fragments: timing && {
         get original() { return !completed },
         sampleEnd: timing.seconds,
@@ -216,6 +252,23 @@ export class VideoEncodedResources {
         reachedAudioEnd: (duration, position) => Number.isFinite(position) && position >= timing.seconds - .000001 &&
           fragmentDurationAction(timing, duration) === 'audio',
         missingDelay,
+        tailIndex,
+        extendTail: video => {
+          const tail = timing.silentTail
+          if (!extendable || !tail || tailIndex(video) !== 'short')
+            throw new Error('MP4 silent tail correction is not available')
+          const cost = silentFragmentSize(tail.samples) + tail.durations.reduce((sum, item) => sum + item.width, 0)
+          this.charge(cost)
+          const old = url
+          try {
+            const extended = silentTailBlob(extendable, tail)
+            url = URL.createObjectURL(extended)
+            size = extended.size
+            extra += cost
+            extendable = undefined
+          } catch (error) { this.ownedBytes -= cost; throw error }
+          URL.revokeObjectURL(old)
+        },
         includeDelay: (seconds, start) => {
           if (!delayed || !missingDelay(seconds, start)) throw new Error('MP4 delayed audio correction is not available')
           const old = url
@@ -233,7 +286,7 @@ export class VideoEncodedResources {
       release: () => {
         if (!live) return
         live = false
-        completed = delayed = undefined
+        completed = delayed = extendable = undefined
         this.ownedBytes -= extra
         try { URL.revokeObjectURL(url) } finally { release() }
       },

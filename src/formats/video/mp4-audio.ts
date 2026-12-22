@@ -2,6 +2,7 @@ import { Mp4Data, mp4Tag, mp4SelectionStarts, readMp4Blob, cooperateMp4, openFra
   type OpenFragmentEdit, type Mp4EditEntry,
   type Mp4BlobSource, type Mp4MetadataOptions, type Mp4Patch } from './mp4-source.ts'
 import { checkChapterList, checkTimedTextEntry, checkTrackKind } from './mp4-text.ts'
+import { stereoAac48k, type SilentAudioTail } from './mp4-silence.ts'
 export type { Mp4BlobSource, Mp4MetadataOptions, Mp4Patch } from './mp4-source.ts'
 
 export interface SelectedMp4Audio {
@@ -43,6 +44,9 @@ export interface CompletedFragmentDuration {
   /** Both selected tracks start late. A decoder whose duration is relative
    * to the first audio PTS can use an absolute end in its private mdhd. */
   readonly delayedAudio?: { readonly delay: number; readonly offset: number; readonly ticks: number }
+  /** A decoder can limit seeking to the overlap of the selected tracks.
+   * This plan is inert until the browser reports that exact interval. */
+  readonly silentTail?: SilentAudioTail
   /** Optional decoder view of the selected file. Applying this patch adds
    * a fragment duration inside unused mvex space without moving any box. */
   readonly fragmentHeader?: Mp4Patch
@@ -111,13 +115,13 @@ function indexClock(track: Track, movieTimescale: number) {
   }
 }
 
-/** An inherited tfhd has no absolute base. Its four optional words follow
- * the track ID in flag order. Omit a word only if every sample keeps the
+/** The four optional words follow the track ID and optional absolute
+ * base in flag order. Omit a word only if every sample keeps the
  * same effective value (including the first sample of each run). */
 function fragmentDefaults(view: Mp4Data, tfhd: Box, defaults: TrackDefaults, needed: number) {
   const header = view.getUint32(tfhd.body)
   const fields: { bit: number; at: number; value: number; redundant: boolean }[] = []
-  let at = tfhd.body + 8
+  let at = tfhd.body + 8 + (header & 1 ? 8 : 0)
   for (const [bit, fallback] of [
     [2, defaults.description], [8, defaults.duration], [16, defaults.size], [32, defaults.flags],
   ] as const) {
@@ -136,13 +140,15 @@ function shortClock(view: Mp4Data, clock: Box) {
   return view.getUint8(clock.body) === 1 && view.getUint32(clock.body + 4) === 0
 }
 
+type PreviousSpace = { traf: Box; tfdt: Box } | { traf: Box; tfhd: Box; at: number; bit: number }
+
 /** Resolve inherited addresses before dropping any traf. A shift can borrow
  * from the immediately preceding track only if it has no shifts of its own.
  * All moves are disjoint and keep moof, mdat and random access targets fixed. */
 function rebaseFragment(view: Mp4Data, writes: Field[], insertions: Insertion[], layout: {
   moof: Box; traf: Box; tfhd: Box; tfdt: Box; first: Box; items: Box[]; discarded?: Box
   defaults: TrackDefaults; needed: number; repeatedFlags?: { box: Box; bit: number; at: number }
-  previousClock?: { traf: Box; tfdt: Box }; following?: Box
+  previousSpace?: PreviousSpace; following?: Box
   base: number; retainedBase?: number; offsets: { field: number; position: number }[]
 }): void {
   const { moof, traf, tfhd, tfdt, first, items, discarded, base, retainedBase, offsets } = layout
@@ -207,9 +213,18 @@ function rebaseFragment(view: Mp4Data, writes: Field[], insertions: Insertion[],
             writes.push({ at, width: 1, value: view.getUint8(at) ^ redundant.bit })
           }
         }
-      } else if (relative && layout.previousClock) {
-        remove = shorten(layout.previousClock.tfdt)
-        resize(layout.previousClock.traf, -4)
+      } else if (relative && layout.previousSpace) {
+        const donor = layout.previousSpace
+        if ('tfdt' in donor) remove = shorten(donor.tfdt)
+        else {
+          // Keep any moof-relative base flag written for the preceding
+          // picture. This write changes only the low optional-field byte.
+          const at = donor.tfhd.body + 3
+          writes.push({ at, width: 1, value: view.getUint8(at) ^ donor.bit })
+          resize(donor.tfhd, -4)
+          remove = donor.at
+        }
+        resize(donor.traf, -4)
         resize(traf, 4)
       } else if (layout.following && padding.includes(layout.following.kind) &&
           layout.following.end - layout.following.body >= width) {
@@ -401,7 +416,7 @@ async function selectTracks(bytes: Mp4Data, selection: Mp4TrackSelection,
   const movieTimescale = view.getUint32(mvhd.body + (mvhdVersion ? 20 : 12))
   if (!movieTimescale) throw new Error('MP4 movie timescale must be positive')
   const tracks: Track[] = [], ids = new Set<number>()
-  const chapterTracks = new Set<number>(), chapterReferences = new Set<number>()
+  const chapterTracks = new Set<number>(), chapterReferences = new Set<number>(), stereo48 = new Set<number>()
   for (const box of movie.filter((item) => item.kind === 'trak')) {
     await cooperate()
     if (tracks.length >= 256) throw new Error('MP4 track budget exceeded')
@@ -506,9 +521,14 @@ async function selectTracks(bytes: Mp4Data, selection: Mp4TrackSelection,
       if (!supported.includes(entry.kind)) throw new Error(`Unsupported or encrypted MP4 sample entry ${entry.kind}`)
       need(entry, entry.body, audio ? 28 : 78)
       if (audio && view.getUint16(entry.body + 8)) throw new Error('Unsupported MP4 audio sample entry version')
-      for (const child of list(entry.body + (audio ? 28 : 78), entry.end))
+      const properties = list(entry.body + (audio ? 28 : 78), entry.end)
+      for (const child of properties)
         if (!['esds', 'dOps', 'dfLa', 'dac3', 'dec3', 'alac', 'avcC', 'hvcC', 'av1C', 'vpcC', 'btrt', 'pasp', 'colr', 'clap', 'fiel', 'mdcv', 'clli', ...padding].includes(child.kind))
           throw new Error(`Unsupported or encrypted MP4 sample property ${child.kind}`)
+      if (audio && timescale === 48000 && entries.length === 1 && entry.kind === 'mp4a') {
+        const configs = properties.filter(child => child.kind === 'esds')
+        if (configs.length === 1 && stereoAac48k(view, entry, configs[0]!)) stereo48.add(id)
+      }
     }
     one(tables, 'stts'); one(tables, 'stsc')
     if (tables.filter((item) => ['stsz', 'stz2'].includes(item.kind)).length !== 1 ||
@@ -613,17 +633,18 @@ async function selectTracks(bytes: Mp4Data, selection: Mp4TrackSelection,
     }
   }
   const fragments = new Map<number, { tracks: FragmentTrack[]; unique: Map<number, FragmentTrack | null> }>()
-  let fragmentCount = 0, inspectedFragments = 0, contiguous = true
+  let fragmentCount = 0, inspectedFragments = 0, contiguous = true, lastSequence = 0
   for (const moof of top.filter((box) => box.kind === 'moof')) {
     if (!(fragmentCount++ % 128)) await cooperate()
     if (!mvex) throw new Error('MP4 fragments require movie defaults')
     const parts = children(moof, ['mfhd', 'traf']), mfhd = one(parts, 'mfhd')!
     full(mfhd); exact(mfhd, mfhd.body + 8)
+    lastSequence = Math.max(lastSequence, view.getUint32(mfhd.body + 4))
     const trafs: FragmentTrack[] = [],
       unique = new Map<number, FragmentTrack | null>()
     if (!parts.some(box => box.kind === 'traf')) throw new Error('MP4 fragment contains no tracks')
     let ordinal = 0, inheritedBase: number | undefined = moof.start, retainedBase: number | undefined = moof.start,
-      discarded: Box | undefined, previousClock: { traf: Box; tfdt: Box } | undefined
+      discarded: Box | undefined, previousSpace: PreviousSpace | undefined
     for (const [part, box] of parts.entries()) {
       if (box.kind !== 'traf') continue
       const items = children(box, ['tfhd', 'tfdt', 'trun']), tfhd = one(items, 'tfhd')!, flags = full(tfhd, [0], 0x03003b).flags
@@ -725,10 +746,20 @@ async function selectTracks(bytes: Mp4Data, selection: Mp4TrackSelection,
       }
       const priorShifts = insertions.length
       if (keep && inherited) rebaseFragment(view, writes, insertions, {
-        moof, traf: box, tfhd, tfdt, first: runs[0]!, items, discarded, previousClock, defaults: standard, needed, repeatedFlags,
+        moof, traf: box, tfhd, tfdt, first: runs[0]!, items, discarded, previousSpace, defaults: standard, needed, repeatedFlags,
         following: parts[part + 1], base, retainedBase, offsets: inheritedOffsets,
       })
-      previousClock = keep && priorShifts === insertions.length && shortClock(view, tfdt) ? { traf: box, tfdt } : undefined
+      previousSpace = undefined
+      if (keep && priorShifts === insertions.length) {
+        if (shortClock(view, tfdt)) previousSpace = { traf: box, tfdt }
+        else if (!inherited || (base === moof.start && (view.getUint32(runs[0]!.body) & 1))) {
+          // An inherited first track already based at moof only gained
+          // the base flag. Never reuse a header repacked for a distant
+          // address or shift any track twice in the same fragment.
+          const spare = fragmentDefaults(view, tfhd, standard, needed).find(field => field.redundant)
+          if (spare) previousSpace = { traf: box, tfhd, at: spare.at, bit: spare.bit }
+        }
+      }
       // FFmpeg mov_read_moof initializes the implicit offset to moof start;
       // mov_read_trun advances it to the final run's actual data end. Keep a
       // separate chain for the selected file, including explicit-base tracks.
@@ -922,6 +953,7 @@ async function selectTracks(bytes: Mp4Data, selection: Mp4TrackSelection,
             BigInt(sound.end - (sound.openEdit?.start ?? 0)) * BigInt(selectedVideo.timescale) ===
               BigInt(selectedVideo.end) * BigInt(sound.timescale)
           let untrimmedAudioEnd: number | undefined, delayedAudio: CompletedFragmentDuration['delayedAudio']
+          let silentTail: SilentAudioTail | undefined
           // Only a verified two-track clock can attribute an extra packet
           // or a common gap to this particular language. In particular a
           // longer soundtrack must never be truncated to the picture end.
@@ -930,6 +962,29 @@ async function selectTracks(bytes: Mp4Data, selection: Mp4TrackSelection,
             const { start, delay } = sound.openEdit
             if (!delay && start > 0 && start === sound.firstPacketDuration && sound.end / sound.timescale > seconds)
               untrimmedAudioEnd = sound.end / sound.timescale
+            // The picture starts after a leading empty edit, while the
+            // first language starts immediately and lasts exactly as long
+            // as the visible pictures. Check equality in integer ticks.
+            if (!delay && start === 1024 && sound.firstPacketDuration === start && stereo48.has(sound.id) &&
+                picture.delay > 0 && selectedVideo && editedVideoEnd === seconds && lastSequence < 0xffffffff &&
+                !top.some(box => box.kind === 'sidx') && top.at(-1)?.kind === 'mfra' && top.at(-2)?.kind === 'mdat') {
+              const audioTicks = sound.end - start, scale = BigInt(movieTimescale)
+              const gap = BigInt(picture.delay) * 48000n
+              const mdhd = field(sound.mediaHeader), tkhd = field(sound.header, true)
+              if (gap % scale === 0n && gap <= 480000n * scale && audioTicks > 0 &&
+                  BigInt(audioTicks) * scale + gap === movieEnd * 48000n &&
+                  BigInt(audioTicks) * BigInt(selectedVideo.timescale) ===
+                    BigInt(selectedVideo.end - picture.start) * 48000n &&
+                  BigInt(sound.end) + gap / scale < (1n << BigInt(mdhd.width * 8)) - 1n &&
+                  Number.isSafeInteger(sound.end + Number(gap / scale)) &&
+                  movieEnd < (1n << BigInt(tkhd.width * 8)) - 1n) {
+                const samples = Number(gap / scale)
+                silentTail = { offset: top.at(-1)!.start, track: sound.id, sequence: lastSequence + 1,
+                  decodeTime: sound.end, samples, audioEnd: audioTicks / 48000, pictureStart: picture.delay / movieTimescale,
+                  durations: [{ offset: tkhd.at, width: tkhd.width, ticks: Number(movieEnd) },
+                    { offset: mdhd.at, width: mdhd.width, ticks: sound.end + samples }].sort((a, b) => a.offset - b.offset) }
+              }
+            }
             if (!start && delay > 0 && delay <= picture.delay) {
               const target = field(sound.mediaHeader), scale = BigInt(movieTimescale),
                 ticks = movieEnd * BigInt(sound.timescale)
@@ -945,6 +1000,7 @@ async function selectTracks(bytes: Mp4Data, selection: Mp4TrackSelection,
             ...(audioTailMatchesVideo && { audioTailMatchesVideo: true as const }),
             ...(untrimmedAudioEnd !== undefined && { untrimmedAudioEnd }),
             ...(delayedAudio && { delayedAudio }),
+            ...(silentTail && { silentTail }),
             ...(open && !mehd && durationSpace && { fragmentHeader: fragmentHeader(durationSpace, movieEnd) }),
             ...(editedVideoEnd === seconds && encodedVideoSeconds > 0 && { encodedVideoSeconds }),
             ...(repeatedOffsetEnd > seconds && { repeatedOffsetEnd }),

@@ -207,10 +207,18 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true]) 
         if (offsetEdit) {
           // The player must be able to seek past the initially buffered
           // packets with either the completed or the restored headers.
-          await expect.poll(() => page.locator('video[data-video-id]').evaluate(node => {
-            const ranges = (node as HTMLVideoElement).seekable
-            return ranges.length ? ranges.end(ranges.length - 1) : 0
-          })).toBeGreaterThanOrEqual(expectedDuration - .001001)
+          await expect.poll(async () => {
+            const observation = await page.locator('video[data-video-id]').evaluate(node => {
+              const video = node as HTMLVideoElement
+              const ranges = (times: TimeRanges) => Array.from({ length: times.length }, (_, i) =>
+                [times.start(i), times.end(i)])
+              return { at: performance.now(), duration: video.duration, position: video.currentTime,
+                ready: video.readyState, network: video.networkState, buffered: ranges(video.buffered),
+                seekable: ranges(video.seekable) }
+            })
+            readings.push({ container, phase: 'opening-index', ...observation })
+            return observation.seekable.at(-1)?.[1] ?? 0
+          }).toBeGreaterThanOrEqual(expectedDuration - .001001)
         }
         await evaluate(page, 'fragmentMovie.totalTime', String(totalTime))
         expect(firstClock).toBeDefined()
@@ -262,6 +270,18 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true]) 
         // two exact decode boundaries and the real language buttons.
         const seek = async (time: number) => evaluate(page,
           '(function(){fragmentMovie.position=' + time * 1000 + ';return fragmentMovie.position;})()', String(time * 1000))
+        if (delay) {
+          // Voice zero ends at six seconds. Require a real picture and
+          // chapter readback in its silent tail before switching languages.
+          await seek(6.35)
+          const last = await capture('voice-zero-silent-ending', 6.35)
+          expectColorSpan(last, 'blue')
+          await evaluate(page, 'fragmentMovie.enabledAudioStream', '0')
+          await evaluate(page, 'saveCutscene()', '0|6350|76|78')
+          await seek(2.25)
+          await evaluate(page, 'loadCutscene()', '0|6350|76|78')
+          expect(await capture('voice-zero-silent-reloaded', 6.35)).toEqual(last)
+        }
         await seek(cue - .25)
         expectColorSpan(await capture('red-interior', cue - .25), 'red')
         await seek(cue + .25)

@@ -13,7 +13,7 @@ import { installHandoffReadbacks, type ProbeWindow } from '../helpers/video-hand
 import { checkVideoRefreshCleanup, installVideoSeekRegistrations, observeVideoSeekRegistrations,
   pendingVideoRequests } from '../helpers/video-seek-registration.ts'
 import { xp3Fixture } from '../helpers/xp3-fixtures.ts'
-import { compactSoundtracks, omitFirstOffsets } from '../helpers/mp4-implicit.ts'
+import { compactPictureAndSound, compactSoundtracks, omitFirstOffsets } from '../helpers/mp4-implicit.ts'
 
 // Firefox can stall the actionability wait for the console button after a
 // real language click. Use the console's own submit key for script reads.
@@ -242,13 +242,14 @@ Debug.message("tracks-ready="+movie.numberOfAudioStream+","+movie.enabledAudioSt
 }
 
 for (const backend of ['asyncify', 'jspi']) for (const packed of [false, true])
-for (const layout of ['inherited', 'implicit', 'compact'])
+for (const layout of ['inherited', 'implicit', 'compact', 'shared'])
   test(`${backend}/${packed ? 'compiled XP3' : 'source file'}: single ${layout} soundtrack stays audible and aligned with the movie layer`,
     async ({ page }, info) => {
       test.setTimeout(90000)
       const original = readFileSync(resolve('out/verification/video-tracks/single-inherited.mp4')),
         implicit = layout !== 'inherited',
-        bytes = layout === 'compact' ? compactSoundtracks(original) : implicit ? omitFirstOffsets(original) : original,
+        bytes = layout === 'shared' ? compactPictureAndSound(original)
+          : layout === 'compact' ? compactSoundtracks(original) : implicit ? omitFirstOffsets(original) : original,
         path = packed ? 'scene.xp3>movie/dialogue.mp4' : 'dialogue.mp4',
         source = `var win=new Window();win.setInnerSize(96,64);win.visible=true;
           var root=new Layer(win,null);root.setSize(96,64);root.fillRect(0,0,96,64,0xff000000);
@@ -308,3 +309,145 @@ for (const layout of ['inherited', 'implicit', 'compact'])
         }) })
       }
     })
+
+interface SilentMovie {
+  name: string
+  sha256: string
+  metadata: {
+    streams: { index: number; codec_type: string; time_base: string }[]
+    packets: { stream_index: number; pts: number }[]
+  }
+}
+
+for (const backend of ['asyncify', 'jspi']) for (const packed of [false, true])
+  test(`${backend}/${packed ? 'compiled XP3' : 'source file'}: caption-first silent movie resumes the saved numbered picture`, async ({ page }, info) => {
+    test.setTimeout(120000)
+    const directory = resolve('out/verification/video-tracks')
+    const report = JSON.parse(readFileSync(resolve(directory, 'timed-text.json'), 'utf8')) as {
+      commit: string; silent: SilentMovie[]
+    }
+    expect(report.commit).toBe(process.env.GITHUB_SHA)
+    const fixture = report.silent.find(item => item.name === 'timed-text-silent.mp4')!
+    expect(fixture.metadata.streams.map(stream => stream.codec_type)).toEqual(['subtitle', 'video'])
+    const bytes = readFileSync(resolve(directory, fixture.name))
+    expect(createHash('sha256').update(bytes).digest('hex')).toBe(fixture.sha256)
+    const track = fixture.metadata.streams[1]!, [numerator, denominator] = track.time_base.split('/').map(Number)
+    const times = fixture.metadata.packets.filter(packet => packet.stream_index === track.index)
+      .map(packet => packet.pts * numerator! * 1000 / denominator!).sort((a, b) => a - b)
+    expect(times).toHaveLength(72)
+    // Choose interior positions on the independently probed presentation
+    // clock. The public movie frame also counts the initial decoder delay.
+    const cue = (frame: number) => Math.round((times[frame]! + times[frame + 1]!) / 2)
+    const path = packed ? 'story.xp3>movie/ferry.mp4' : 'ferry.mp4'
+    const script = `
+var ferryWindow=new Window();ferryWindow.setInnerSize(96,64);ferryWindow.visible=true;
+var ferryRoot=new Layer(ferryWindow,null);ferryWindow.add(ferryRoot);
+ferryRoot.setSize(96,64);ferryRoot.holdAlpha=false;ferryRoot.fillRect(0,0,96,64,0xff203040);
+var ferryImage=new Layer(ferryWindow,ferryRoot);ferryWindow.add(ferryImage);
+ferryImage.setSize(64,48);ferryImage.visible=true;
+var ferry=new VideoOverlay(ferryWindow);ferry.mode=vomLayer;ferry.layer1=ferryImage;ferry.visible=true;
+var ferryPath=System.dataPath+"ferry.kdt",ferryLoaded=Storages.isExistentStorage(ferryPath);
+ferry.open(${JSON.stringify(path)});ferry.loop=true;ferry.pause();
+if(ferryLoaded){
+ var mark=Scripts.evalStorage(ferryPath);
+ if(mark.storage!==${JSON.stringify(path)})throw new Exception("Wrong ferry chapter");
+ ferry.position=mark.clock;
+ if(ferry.frame!=mark.frame)throw new Exception("Ferry picture changed");
+}else ferry.position=${cue(9)};
+ferryWindow.onMouseDown=function(){
+ var m=global.ferry;
+ if(global.ferryLoaded){m.play();Debug.message("ferry-play");return;}
+ m.position=${cue(49)};
+ var b=%[storage:${JSON.stringify(path)},clock:m.position,frame:m.frame];
+ (global.Dictionary.saveStruct incontextof b)(global.ferryPath,"b");
+ Debug.message("ferry-saved");
+};
+Debug.message("ferry-ready:"+int(ferryLoaded));
+`
+    const files = [
+      { name: 'startup.tjs', mimeType: 'text/plain', buffer: Buffer.from(packed
+        ? 'Scripts.compileStorage("ferry.tjs","savedata/ferry.cjs",false,true,false);Scripts.execStorage("savedata/ferry.cjs");'
+        : 'Scripts.execStorage("ferry.tjs");') },
+      { name: 'ferry.tjs', mimeType: 'text/plain', buffer: Buffer.from(script) },
+      packed ? { name: 'story.xp3', mimeType: 'application/octet-stream',
+        buffer: xp3Fixture({ 'movie/ferry.mp4': bytes }, { compressed: true }).bytes }
+        : { name: path, mimeType: 'video/mp4', buffer: bytes },
+    ]
+    const observations: unknown[] = [], failures: unknown[] = [], errors: string[] = []
+    page.on('pageerror', error => errors.push(error.message))
+    await installVideoAudioProbe(page)
+    await installVideoSeekRegistrations(page, true)
+    await observeVideoFrames(page)
+    await page.goto('/?backend=' + backend)
+    test.skip(backend === 'jspi' && !await page.evaluate(() => 'Suspending' in WebAssembly), 'JSPI unavailable')
+    const canvas = page.locator('canvas[data-window-id]'), video = page.locator('video[data-video-id]')
+    const inspect = async (frame: number) => {
+      await evaluate(page, `[ferry.numberOfVideoStream,ferry.numberOfAudioStream,ferry.enabledAudioStream,
+        ferry.__videoStatus,int(Math.abs(ferry.position-${cue(frame)})<=1)].join("|")`, '1|0|-1|pause|1')
+      const picture = await pausedPicture(page)
+      observations.push({ frame, requested: cue(frame), picture })
+      expect([picture.width, picture.height, picture.paused, picture.seeking]).toEqual([64, 48, true, false])
+      expect(picture.layer).toEqual(picture.media)
+      for (let bit = 0; bit < 7; bit++) {
+        const pixel = (8 * 64 + 8 + bit * 8) * 4
+        for (const channel of picture.layer.slice(pixel, pixel + 3)) {
+          if (frame & (1 << bit)) expect(channel).toBeGreaterThan(220)
+          else expect(channel).toBeLessThan(40)
+        }
+        expect(picture.layer[pixel + 3]).toBe(255)
+      }
+      return picture.layer
+    }
+    const stop = async () => {
+      if (await page.locator('#stop').isEnabled()) await page.locator('#stop').press('Enter', { timeout: 5000 })
+      await expect(page.locator('#status')).toHaveText('待机')
+      await expect(page.locator('video')).toHaveCount(0)
+      await expect.poll(() => page.workers().filter(w => w.url().includes('session.worker')).length).toBe(0)
+      const stopped = await observeVideoAudio(page), retired = await observeVideoSeekRegistrations(page)
+      observations.push({ stopped, retired })
+      expect(stopped.liveUrls).toBe(0)
+      expect(stopped.createdUrls).toBeGreaterThan(0)
+      expect(stopped.revokedUrls).toBe(stopped.createdUrls)
+      checkVideoRefreshCleanup(retired)
+      expect(pendingVideoRequests(retired)).toEqual([])
+    }
+    try {
+      let saved: number[] | undefined
+      for (const reopen of [false, true]) {
+        if (reopen) await page.reload()
+        await page.locator('#files').setInputFiles(files)
+        await expect(page.getByText(`ferry-ready:${Number(reopen)}`, { exact: true })).toBeVisible({ timeout: 30000 })
+        const leave = page.locator('.leave-fullscreen')
+        if (await leave.isVisible()) await leave.click()
+        if (!reopen) {
+          await inspect(9)
+          await canvas.click({ position: { x: 12, y: 12 } })
+          await expect(page.getByText('ferry-saved', { exact: true })).toBeVisible()
+          saved = await inspect(49)
+          await expect(page.locator('#save-status')).toContainText('已保存')
+        } else {
+          expect(await inspect(49)).toEqual(saved)
+          await canvas.click({ position: { x: 12, y: 12 } })
+          await expect(page.getByText('ferry-play', { exact: true })).toBeVisible()
+          await expect.poll(async () => {
+            const button = page.getByRole('button', { name: '播放视频', exact: true })
+            if (await button.isVisible()) await button.click({ timeout: 1000 })
+            return video.evaluate(node => (node as HTMLVideoElement).currentTime)
+          }, { timeout: 12000 }).toBeGreaterThan(cue(49) / 1000 + .1)
+        }
+        await expect(page.locator('#logs .error')).toHaveCount(0)
+        expect(errors).toEqual([])
+        await stop()
+      }
+    } catch (error) {
+      failures.push(error)
+      try {
+        observations.push({ logs: await page.locator('#logs').innerText(), media: await observeVideoMedia(page) })
+        await stop()
+      } catch (cleanup) { failures.push(cleanup) }
+    }
+    await info.attach('silent-caption-first', { contentType: 'application/json',
+      body: JSON.stringify({ sha256: fixture.sha256, backend, packed, observations, errors }) })
+    if (failures.length === 1) throw failures[0]
+    if (failures.length) throw new AggregateError(failures, 'Silent chapter, bookmark or cleanup failed', { cause: failures[0] })
+  })

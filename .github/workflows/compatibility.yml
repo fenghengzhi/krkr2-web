@@ -66,7 +66,8 @@ jobs:
       - name: Prepare Linux display and audio
         if: runner.os == 'Linux'
         run: |
-          sudo apt-get install -y xvfb libgl1-mesa-dri pulseaudio pulseaudio-utils
+          bash scripts/prepare-browser-packages.sh display xvfb libgl1-mesa-dri pulseaudio pulseaudio-utils \
+            2>&1 | tee out/ci/browser-install-display.log
           pulseaudio --start --exit-idle-time=-1
           pactl load-module module-null-sink sink_name=krkr_test_output rate=48000 channels=2
           pactl set-default-sink krkr_test_output
