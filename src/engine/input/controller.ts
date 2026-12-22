@@ -367,11 +367,8 @@ export class InputController {
         args: [],
       }
     if (!this.layers.has(id)) return undefined
-    // Native FOR_EACH_CHILD snapshots registrations after this node's callback;
-    // removals of later entries are skipped and additions during iteration wait.
-    for (const child of [...this.layers.get(id).children])
-      if (this.layers.has(child) && this.layers.get(child).parent === id)
-        yield* this.notifyEnabledTree(child, before, seen)
+    for (const child of this.layers.visitChildren(id))
+      yield* this.notifyEnabledTree(child, before, seen)
     // FOR_EACH_CHILD_END invalidates even an empty leaf's children snapshot.
     if (this.layers.has(id)) this.layers.invalidateChildren(id)
     return undefined

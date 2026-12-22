@@ -111,6 +111,8 @@ export function completeLayer(
     // opaque children borrowing this surface still align to the layer origin.
     output: Surface = { pixels: result, bounds, cacheLeft: 0 }
 
+  const visibleChildren = (ids: readonly number[]) =>
+    ids.map(id => layers.get(id)).filter(child => child.visible && child.renderOpacity > 0)
   const draw = (
     layer: LayerState,
     x: number,
@@ -122,13 +124,15 @@ export function completeLayer(
     const viewport = { x, y, width: layer.width, height: layer.height },
       rect = intersect(viewport, requested)
     if (!nonempty(rect)) return
+    // CreateExposedRegion computes geometry from current registrations.
+    // Draw uses SafeLock and may still be inside a previous child visit.
     const type = displayType(layer),
       opacity = layer.renderOpacity,
       transition = transitioned.get(layer.id),
       main = transition && !transition.children ? transition.pixels : layer.bitmap?.readPixels,
-      children = layer.children
-        .map((id) => layers.get(id))
-        .filter((child) => child.visible && child.renderOpacity > 0),
+      children = visibleChildren(layer.children),
+      order = layers.drawOrder(layer),
+      drawing = order === layer.children ? children : visibleChildren(order),
       childRects = children.map((child) =>
         intersect(viewport, {
           x: x + child.left,
@@ -155,7 +159,7 @@ export function completeLayer(
         sink({ pixels: image(area, color), x: area.x, y: area.y, rect: area, type, opacity })
     }
     const drawChildren = (area: Rect, destination: Target) => {
-      for (const child of children) draw(child, x + child.left, y + child.top, area, destination)
+      for (const child of drawing) draw(child, x + child.left, y + child.top, area, destination)
     }
     const compose = (area: Rect, cached: boolean, destination?: Surface) => {
       // An uncached Binder never sends its temporary overlapped image. Its

@@ -96,6 +96,9 @@ export class LayerTree {
     return this.layers.has(id)
   }
   private layers = new Map<number, LayerState>()
+  // Native SafeLock is shared by nested traversals of this parent, even
+  // when a paint or enabled callback asks for the layer under the mouse.
+  private readonly childVisits = new Map<number, { slots: number[]; depth: number }>()
   // Insertion order is the draw device's manager registration order.
   // Exchanging the primary Layer replaces the value without moving its key.
   private readonly primaries = new Map<number, LayerState>()
@@ -297,9 +300,42 @@ export class LayerTree {
     parent.children.push(layer.id)
     parent.childrenRevision++
   }
+  /** Traverse the registrations present at the outermost entry. Changes to
+   * order and new registrations are visible in Layer.children immediately.
+   * A removed registration, even one reattached with the same id, stays
+   * absent from every active traversal until the outermost visit ends. */
+  *visitChildren(id: number, frontFirst = false): Generator<number> {
+    const parent = this.get(id)
+    if (!parent.children.length) return
+    let visit = this.childVisits.get(id)
+    if (!visit) {
+      visit = { slots: parent.children.slice(), depth: 0 }
+      this.childVisits.set(id, visit)
+    }
+    visit.depth++
+    try {
+      const { slots } = visit
+      for (let i = 0; i < slots.length; i++) {
+        const child = slots[frontFirst ? slots.length - 1 - i : i]!
+        if (child && this.layers.get(child)?.parent === id) yield child
+      }
+    } finally {
+      if (--visit.depth === 0) this.childVisits.delete(id)
+    }
+  }
+  /** Synchronous composition cannot call script, but a script can request it
+   * from inside a hit or enabled callback that is already visiting children. */
+  drawOrder(parent: LayerState): readonly number[] {
+    return this.childVisits.get(parent.id)?.slots.filter(child => child !== 0) ?? parent.children
+  }
   private detachFromParent(layer: LayerState): void {
     if (layer.parent) {
       const parent = this.get(layer.parent)
+      const visit = this.childVisits.get(layer.parent)
+      if (visit) {
+        const slot = visit.slots.indexOf(layer.id)
+        if (slot !== -1) visit.slots[slot] = 0
+      }
       parent.children.splice(parent.children.indexOf(layer.id), 1)
       parent.childrenRevision++
     }
@@ -1165,10 +1201,9 @@ export class LayerTree {
       if (!tree.has(id)) return
       const layer = tree.get(id)
       if (!layer.visible || x < 0 || y < 0 || x >= layer.width || y >= layer.height) return
-      for (const child of [...layer.children].reverse()) {
-        if (!tree.has(child)) continue
+      for (const child of tree.visitChildren(id, true)) {
         const item = tree.get(child)
-        if (item.parent === id) yield* visit(child, x - item.left, y - item.top)
+        yield* visit(child, x - item.left, y - item.top)
       }
       if (!tree.has(id)) return
       if (excludeSelf && id === origin) return
@@ -1220,6 +1255,7 @@ export class LayerTree {
     const layer = this.get(id)
     layer.managerDetached = true
     this.detachFromParent(layer)
+    this.childVisits.get(id)?.slots.fill(0)
     for (const child of layer.children) this.get(child).parent = 0
     if (layer.primary) {
       this.primaries.delete(layer.managerId)
@@ -1244,6 +1280,7 @@ export class LayerTree {
   }
   clear(): void {
     this.layers.clear()
+    this.childVisits.clear()
     this.primaries.clear()
     this.managerVersion++
     this.initialImage = undefined

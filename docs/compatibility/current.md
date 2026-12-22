@@ -1,5 +1,7 @@
 # 当前实现范围
 
+第 398 批让同一父层的嵌套点击、绘制与启用通知共用访问顺序。脚本读取的子层列表仍立即更新。待托管验证。[398 图层顺序](../decisions/398-layer-callback-order-and-thumbnails.md)
+
 第 397 批处理先有声音后有画面的影片在首帧定位时卡住，以及静音试播后暂停位置回退。重试仍需真实的画面回调。待托管验证。[397 过场定位边界](../decisions/397-opening-seeks-and-audio-reference.md)
 
 第 396 批接入单数据轨 BIN、IMG 与独立 UDF 文件。裸轨只读取连续数据，不推断额外音轨和后续录制位置。待托管验证。[396 识别范围](../decisions/396-single-track-game-discs.md)

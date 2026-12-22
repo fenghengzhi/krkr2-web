@@ -1959,7 +1959,7 @@ export class EngineSession {
         yield* transitions.beforeChildren(id, ending)
         if (!layers.has(id)) return
       }
-      for (const child of [...layers.get(id).children]) yield* visit(child, paint, seen)
+      for (const child of layers.visitChildren(id)) yield* visit(child, paint, seen)
       // Native completion traversals invalidate even an empty children snapshot
       // after visiting it. User edits remain visible until such a traversal.
       if (layers.has(id)) layers.invalidateChildren(id)

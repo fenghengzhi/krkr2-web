@@ -27,6 +27,23 @@ function orderKagSetup(){
 function orderKagState(){
  return orderButton.absolute+","+orderHistory.getLayerAt(16,12).name;
 }
+var orderNested="",orderFront="";
+function orderKagReorder(){
+ var cover=new Layer(kag,orderGroup);kag.add(cover);cover.name="cover";cover.setSize(32,24);
+ cover.hitThreshold=0;cover.visible=true;
+ cover.onHitTest=function(x,y,hit){
+  global.orderHistory.absolute=2000003;
+  var list=global.orderGroup.children;
+  global.orderFront=list[list.count-1].name;
+  global.orderNested=this.getLayerAt(x,y,true).name;
+  (global.Layer.onHitTest incontextof this)(x,y,false);
+ };
+ var outer=orderGroup.getLayerAt(16,12).name;
+ var after=orderGroup.getLayerAt(16,12).name;
+ invalidate cover;
+ orderHistory.onClick=function(x,y){global.Debug.message("order-history-click:"+x+","+y);};
+ return [orderNested,outer,orderFront,after].join("|");
+}
 function orderKagTransitionSetup(children){
  global.orderWithChildren=children;
  orderPartner=orderKagLayer("partner",0xff2060d0);orderPartner.absolute=2000003;orderPartner.visible=false;
@@ -75,12 +92,13 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
       if (await exit.isVisible()) await exit.click()
       const canvas = page.locator('.game-window[data-window-id] canvas[data-window-id]')
       await expect(canvas).toHaveCount(1)
-      const checkButton = async (phase: string, rgb: number[]) => {
+      const checkButton = async (phase: string, rgb: number[], attachment?: string) => {
         const expected = [...rgb, 255]
-        let firstMismatch: Buffer | undefined
+        let firstMismatch: Buffer | undefined, latest: Buffer | undefined
         try {
           await expect.poll(async () => {
             const { png, ...picture } = await kagButtonPicture(canvas, 40, 36, expected)
+            latest = png
             if (picture.before.difference !== -1 || picture.after.difference !== -1 ||
                 !picture.screenshot.stable || picture.screenshot.center.some((value, index) => value !== expected[index]))
               firstMismatch ??= png
@@ -88,6 +106,7 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
             return picture
           }).toMatchObject({ screenshot: { stable: true, center: expected },
             before: { difference: -1, center: expected }, after: { difference: -1, center: expected } })
+          if (attachment && latest) await info.attach(attachment, { body: latest, contentType: 'image/png' })
         } finally {
           if (firstMismatch) await info.attach('order-first-mismatch-' + phase, { body: firstMismatch, contentType: 'image/png' })
         }
@@ -101,9 +120,17 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
       ]
       for (const [index, step] of steps.entries()) {
         await evaluate(page, step.expression, step.state)
-        await checkButton('step-' + index, step.rgb)
+        await checkButton('step-' + index, step.rgb, index === steps.length - 1 ? 'restored-kag-layer' : undefined)
       }
-      await info.attach('restored-kag-layer', { body: await canvas.screenshot(), contentType: 'image/png' })
+      // The cover rejects this hit. The next real click must reach the panel
+      // moved to the front by the callback, at the same position on screen.
+      await evaluate(page, 'orderKagReorder()', 'button|button|history|history')
+      await checkButton('reordered', [32,64,128], 'reordered-kag-layer')
+      const history = await pointerPixel(canvas, 40, 36)
+      await page.mouse.click(history.x, history.y)
+      await expect(page.getByText('order-history-click:16,12', { exact: true })).toBeVisible()
+      await evaluate(page, '(orderHistory.absolute=2000000,orderKagState())', '2000001,button')
+      await checkButton('returned', [200,60,20])
       await evaluate(page, `orderKagTransitionSetup(${binary ? 'true' : 'false'})`,
         '2000001|2000002|2000003|history|1|0|void|')
       const start = await pointerPixel(canvas, 140, 36)
@@ -120,7 +147,8 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
       await evaluate(page, 'orderKagTransitionState()+"|"+f.orderChoice',
         '2000001|2000002|2000003|partner|0|1|0|partner|7')
       await expect(page.locator('#logs p span').filter({ hasText: /^order-button-up:/ })).toHaveCount(1)
-      await info.attach('transitioned-kag-layer', { body: await canvas.screenshot(), contentType: 'image/png' })
+      await expect(page.locator('#logs p span').filter({ hasText: /^order-history-click:/ })).toHaveCount(1)
+      await checkButton('selected', [32,96,208], 'transitioned-kag-layer')
       await expect(page.locator('#logs .error')).toHaveCount(0)
     } finally {
       try {

@@ -1524,7 +1524,7 @@ jobs:
             tests/integration/font-methods.test.ts \
             tests/integration/rect.test.ts tests/integration/rect-layout.test.ts \
             tests/integration/kag-notifications.test.ts tests/integration/layer-pixel-read.test.ts \
-            tests/integration/layer-hit.test.ts \
+            tests/integration/layer-hit.test.ts tests/integration/layer-order.test.ts \
             tests/integration/layer-controls.test.ts \
             tests/integration/window-receiver.test.ts tests/conformance/low-memory-lookup.test.ts \
             tests/integration/window-lifetime.test.ts tests/integration/window-main-window.test.ts \
@@ -1662,6 +1662,7 @@ jobs:
             tests/integration/system-native-calls.test.ts tests/integration/system-dialogs.test.ts \
             tests/conformance/menu-actions.test.ts tests/conformance/menu-registration.test.ts \
             tests/conformance/menu-popup-tree.test.ts tests/integration/menu-receivers.test.ts \
+            tests/conformance/layer-visits.test.ts \
             tests/integration/menu-lifetime.test.ts tests/integration/layer-order.test.ts tests/integration/layer-dump.test.ts \
             tests/integration/dictionary-release.test.ts \
             tests/integration/kag-eof.test.ts tests/integration/kag-live-tags.test.ts \

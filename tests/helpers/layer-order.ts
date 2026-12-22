@@ -1,4 +1,4 @@
-// Sequential sibling observations, followed by independent public transitions.
+// Sequential sibling observations, then independent callbacks and transitions.
 export const layerOrderCases = [
   { id: 'order-append', expected: '1|portrait:1000,history:2000000,notice:2000001|notice' },
   { id: 'order-tie', expected: '1|portrait:1000,notice:2000000,history:2000000|history' },
@@ -10,6 +10,15 @@ export const layerOrderCases = [
   { id: 'order-sibling-hit', expected: 'portrait,history,notice,history' },
   { id: 'order-nested-hit', expected: 'portrait,history,1,portrait' },
   { id: 'order-query-args', expected: 'order-count,order-count,portrait,history' },
+  { id: 'order-visit-rejoin', expected: 'story|story|choice|choice' },
+  { id: 'order-visit-reorder', expected: 'choice|choice|story|story' },
+  { id: 'order-visit-add', expected: 'choice|choice|extra|extra' },
+  { id: 'order-visit-unwind', expected: 'choice|hit-cancelled|story|story' },
+  { id: 'order-visit-disabled', expected: 'cover|story|story|1|story' },
+  { id: 'order-visit-paint', expected: 'cover|story|story|1|1|0' },
+  { id: 'order-visit-paint-rejoin', expected: 'cover|choice|choice|1|0|1' },
+  { id: 'order-visit-copy', expected: 'choice|choice|story|story|1,1|1,1' },
+  { id: 'order-visit-copy-rejoin', expected: 'story|story|choice|choice|1,1|1,1' },
   { id: 'order-dump-tree', expected: '1|Title (0,0)-(64,48) (64x48) visible index=0 ltOpaque|  Page (-2,3)-(18,13) (20x10) invisible index=-7 p ltAlpha|    <noname> (5,-1)-(15,3) (10x4) visible index=0 PsOverlay|  Help (20,8)-(31,20) (11x12) visible index=40 ltAddAlpha' },
   { id: 'order-dump-subtree', expected: '1|Page (-2,3)-(18,13) (20x10) invisible index=-7 p ltAlpha|  <noname> (5,-1)-(15,3) (10x4) visible index=0 PsOverlay' },
   { id: 'order-trans-absolute-tree', expected: 'a:10,block:20,b:30|b|0,1|a,b|1' },
@@ -40,6 +49,68 @@ function transitionOrderPanel(win,parent,title,color){
 }
 function transitionOrderRow(parent){var list=parent.children,values=[];
  for(var i=0;i<list.count;i++)values.add(list[i].name+":"+list[i].absolute);return values.join(",");}
+function orderVisitChange(s){
+ if(s.kind.indexOf("rejoin")>=0)s.choice.parent=s.root;
+ else if(s.kind=="order-visit-add")global.transitionOrderPanel(s.win,s.root,"extra",0xff606060);
+ else s.story.bringToFront();
+ var live=s.root.children;s.latest=live[live.count-1].name;
+}
+function orderVisitRun(id,win){
+ var root=new Layer(win,null);win.add(root);root.setSize(32,32);win.setInnerSize(32,32);
+ var saved=new Layer(win,root);win.add(saved);saved.visible=false;saved.setImageSize(32,32);
+ var story=global.transitionOrderPanel(win,root,"story",0xffc83c14);
+ var choice=global.transitionOrderPanel(win,root,"choice",0xff208040);
+ var cover=global.transitionOrderPanel(win,root,"cover",0xff2060d0);
+ var s=%[win:win,root:root,story:story,choice:choice,cover:cover,kind:id,done:false,paints:0,
+  saved:saved,capture:id.indexOf("order-visit-copy")==0];
+ if(id=="order-visit-disabled"){
+  story.onNodeDisabled=function(){
+   global.orderVisitChange(this);this.nested=this.root.getLayerAt(8,8,false,true).name;
+  } incontextof s;
+  root.enabled=false;
+  var rows=[s.nested,s.latest,root.getLayerAt(8,8,false,true).name,int(root.getLayerAt(8,8)===null)];
+  root.enabled=true;rows.add(root.getLayerAt(8,8).name);return rows.join("|");
+ }
+ if(id.indexOf("order-visit-paint")==0){
+  story.onPaint=function(){
+   global.orderVisitChange(this);this.nested=this.root.getLayerAt(8,8).name;
+  } incontextof s;
+  choice.onPaint=function(){this.paints++;} incontextof s;
+  story.callOnPaint=true;choice.callOnPaint=true;
+  saved.piledCopy(0,0,root,0,0,32,32);
+  var color=id=="order-visit-paint"?0xc83c14:0x208040;
+  return [s.nested,s.latest,root.getLayerAt(8,8).name,int(saved.getMainPixel(8,8)==color),
+   s.paints,int(choice.callOnPaint)].join("|");
+ }
+ if(s.capture)cover.setSize(16,32);
+ cover.onHitTest=function(x,y,hit){
+  if(!this.done){
+   this.done=true;global.orderVisitChange(this);
+   this.nested=this.cover.getLayerAt(x,y,true).name;
+   if(this.kind=="order-visit-unwind")throw new global.Exception("hit-cancelled");
+   if(this.capture){
+    this.saved.piledCopy(0,0,this.root,0,0,32,32);
+    var right=this.kind=="order-visit-copy"?0x208040:0xc83c14;
+    this.during=[int(this.saved.getMainPixel(8,8)==0x2060d0),int(this.saved.getMainPixel(24,8)==right)].join(",");
+   }
+  }
+  (global.Layer.onHitTest incontextof this.cover)(x,y,false);
+ } incontextof s;
+ var outer;
+ try{outer=root.getLayerAt(8,8).name;}catch(e){outer=e.message;}
+ var result=[s.nested,outer,s.latest,root.getLayerAt(8,8).name];
+ if(s.capture){
+  root.update();saved.piledCopy(0,0,root,0,0,32,32);
+  var front=id=="order-visit-copy"?0xc83c14:0x208040;
+  result.add(s.during);result.add([int(saved.getMainPixel(8,8)==front),int(saved.getMainPixel(24,8)==front)].join(","));
+ }
+ return result.join("|");
+}
+function orderVisitObserve(id){
+ var win=new Window(),result;
+ try{result=global.orderVisitRun(id,win);}catch(e){invalidate win;throw e;}
+ invalidate win;return result;
+}
 function transitionOrderRun(id){
  var win=new Window(),root=new Layer(win,null);win.add(root);root.setSize(96,32);win.setInnerSize(96,32);win.visible=true;
  var separate=id.indexOf("parents")>=0,p=root,q=root;
@@ -90,6 +161,7 @@ function layerDumpOrder(subtree,fileLog=false){
  invalidate win;return row;
 }
 function layerOrderRun(id,fileLog=false){
+ if(id.indexOf("order-visit-")==0)return orderVisitObserve(id);
  if(id=="order-dump-tree" || id=="order-dump-subtree")return layerDumpOrder(id=="order-dump-subtree",fileLog);
  if(id.indexOf("order-trans-")==0)return transitionOrderRun(id);
  var prefix="";

@@ -137,7 +137,7 @@ export class SceneComposer {
       (!layer.bitmap && layer.type === 1) || uncoveredViewport(layer) ||
       !ordinary(layer.type) ||
       (!!frame && (includeTransitions || this.needsRawComposition(frame.source, false, visited))) ||
-      layer.children.some((child) => {
+      this.layers.drawOrder(layer).some((child) => {
         const item = this.layers.get(child)
         return item.visible && item.renderOpacity > 0 && this.needsRawComposition(child, includeTransitions, visited)
       })
@@ -185,7 +185,7 @@ export class SceneComposer {
       clip: Rect
     }> = []
     const gather = (parent: LayerState, left: number, top: number, clip: Rect) => {
-      for (const childId of parent.children) {
+      for (const childId of this.layers.drawOrder(parent)) {
         const child = this.layers.get(childId)
         if (!child.visible || !child.renderOpacity) continue
         const x = left + child.left,
@@ -329,7 +329,7 @@ export class SceneComposer {
   private hasDirectTransferGroup(layer: LayerState): boolean {
     // A partial child sends only its remaining pixels to the parent.
     if (uncoveredViewport(layer)) return true
-    return layer.children.some((id) => {
+    return this.layers.drawOrder(layer).some((id) => {
       const child = this.layers.get(id)
       if (!child.visible || !child.renderOpacity) return false
       // An uncached image-less parent can pass an exposed opaque child to
@@ -343,7 +343,7 @@ export class SceneComposer {
     seen.add(id)
     const layer = this.layers.get(id), transition = this.transition(id)
     return layer.type === 12 || (!!transition && this.hasAdditiveLayer(transition.source, seen)) ||
-      layer.children.some((id) => {
+      this.layers.drawOrder(layer).some((id) => {
         const child = this.layers.get(id)
         return child.visible && child.renderOpacity > 0 && this.hasAdditiveLayer(id, seen)
       })
@@ -373,7 +373,7 @@ export class SceneComposer {
       clip: Rect
     }> = []
     const gather = (parent: LayerState, left: number, top: number, clip: Rect) => {
-      for (const childId of parent.children) {
+      for (const childId of this.layers.drawOrder(parent)) {
         const child = this.layers.get(childId)
         if (!child.visible || !child.renderOpacity) continue
         const x = left + child.left,
@@ -433,6 +433,7 @@ export class SceneComposer {
       if (ancestors.has(id)) throw new Error('Cyclic scene composition')
       const layer = this.layers.get(id),
         trail = new Set(ancestors).add(id),
+        order = this.layers.drawOrder(layer),
         transition = !binder(layer) ? this.transition(id) : undefined,
         frame = transition?.children ? this.blendTree(id) : transition && layer.bitmap ? this.mainImage(id) : undefined
       if (frame && transition) transitioned.set(id, { pixels: frame.pixels, children: transition.children })
@@ -450,6 +451,9 @@ export class SceneComposer {
         layer.top,
         layer.renderOpacity,
         frame?.revision,
+        // Exposure depends on live children, actual draws on the enclosing
+        // visit. Both can affect pixels even at the same bitmap revision.
+        order === layer.children ? undefined : order,
         layer.children
           .filter((id) => {
             const child = this.layers.get(id)
@@ -528,15 +532,16 @@ export class SceneComposer {
         },
         area = intersect(clip, rect)
       if (!area.width || !area.height) return
+      const order = this.layers.drawOrder(layer)
       if (binder(layer) && !software) {
-        for (const child of layer.children) visit(this.layers.get(child), rect.x, rect.y, area)
+        for (const child of order) visit(this.layers.get(child), rect.x, rect.y, area)
         return
       }
       const transition = this.transition(layer.id),
         group =
           software || this.needsRawComposition(layer.id, false) ||
           (transition && (transition.children || transition.kind !== 'scroll')) ||
-          (layer.renderOpacity < 255 && layer.children.some((id) => this.layers.get(id).visible))
+          (layer.renderOpacity < 255 && order.some((id) => this.layers.get(id).visible))
       if (group) {
         const image = this.compose(layer.id, software)
         result.push({
@@ -571,7 +576,7 @@ export class SceneComposer {
           type: transition ? 12 : layer.type,
         })
       }
-      for (const child of layer.children) visit(this.layers.get(child), rect.x, rect.y, area)
+      for (const child of order) visit(this.layers.get(child), rect.x, rect.y, area)
     }
     for (const id of this.layers.ids()) {
       const layer = this.layers.get(id)
