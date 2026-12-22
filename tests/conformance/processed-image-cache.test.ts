@@ -298,6 +298,25 @@ test('namespace changes preserve existing hits, while unrelated writes revoke pe
   await assert.rejects(cache.read(request('new')), /corrupt AutoPath/)
 })
 
+test('equivalent image requests have distinct pixels but a new decomposed mask retires both lookups', async () => {
+  const composed = request('ガイド.png'), decomposed = request('カ\u3099イト\u3099.png')
+  let calls = 0
+  const cache = new ProcessedImageCache((input, observations) => {
+    observations.observe(input.name, resource(input.name))
+    observations.observe('game://./ガイド_m.png')
+    return image('normal', ++calls)
+  })
+  try {
+    assert.equal((await cache.read(composed)).data[0], 1)
+    assert.equal((await cache.read(decomposed)).data[0], 2)
+    cache.invalidate('patch/ｶﾞｲﾄﾞ_m.png')
+    assert.equal(cache.snapshot().imageCacheEntries, 2)
+    cache.invalidate('patch/カ\u3099イト\u3099_M.PNG')
+    assert.equal(cache.snapshot().imageCacheEntries, 0)
+    assert.equal((await cache.read(composed)).data[0], 3)
+  } finally { cache.dispose() }
+})
+
 test('mutation index records actual/candidate/container names without I/O, including absent higher-priority companions', { timeout: 30_000 }, async () => {
   for (const changed of ['game://./pack.xp3>art/actual.png', 'PACK.XP3', 'elsewhere/HERO_M.PNG', 'new/hero_p.tlg6']) {
     let calls = 0

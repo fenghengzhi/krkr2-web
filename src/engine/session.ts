@@ -21,6 +21,7 @@ import { DebugService } from './diagnostics/service.ts'
 import { WindowSystemShortcuts } from './input/system-shortcuts.ts'
 import { ExecutionCancelled, ExecutionControl, SerialQueue } from './scheduler/control.ts'
 import {
+  ScriptError,
   isScriptObject,
   builtinContainer,
   scriptList,
@@ -715,7 +716,7 @@ export class EngineSession {
     this.saves = new SaveOverlay(deps.saveStore ?? new MemorySaveStore(), (path) => {
       this.images.invalidate(path)
       this.storage.invalidateSearch()
-    }, (path) => this.storage.assertWritable(path))
+    }, (path) => this.storage.assertWritable(path), (path) => this.storage.find(path)?.name)
     this.dropped = new DropStorage(this.storage, () => this.saves.list().map((file) => file.name),
       async () => { this.control.check(); await deps.yieldToHost(); this.control.check() },
       () => this.images.clear(), (name) => this.paths.toScript(name))
@@ -1342,7 +1343,16 @@ export class EngineSession {
       )
       const bindingRuntime = this.runtime
       const installBinding = async (source: string, name: string) => {
-        this.discard(await bindingRuntime.execute(source, name, false, 'binding'))
+        try {
+          this.discard(await bindingRuntime.execute(source, name, false, 'binding'))
+        } catch (error) {
+          // Some TJS exceptions raised while registering native symbols have
+          // no script location. RPC exposes the message, so identify the fixed
+          // engine script there without changing game errors or VM traps.
+          if (!(error instanceof ScriptError)) throw error
+          const at = error.source === name && error.line > 0 ? name + '(' + error.line + ')' : name
+          throw new ScriptError(at + ': ' + error.message, error.source || name, error.line, error.trace, { cause: error })
+        }
       }
       await installBinding(tvpConstants, 'krkr2-web/constants.tjs')
       await installBinding(debugBridge, 'krkr2-web/debug.tjs')

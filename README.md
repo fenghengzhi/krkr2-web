@@ -6,6 +6,8 @@
 
 当前已跑通真实 TJS 脚本、异步资源读取、XP3/ZIP、图层/像素、浏览器文字、KAGParser、输入/焦点/模态、计时调度、菜单、Wave/MIDI 声音和 MP4 视频。图形部分包含 26 种像素运算、子树透明度、三种内置转场、截图/缩放/仿射、BMP/PNG/TLG 存档与图像缓存；原有 KAG 已跑通对话/选择、历史记录、转场、缩略图保存和刷新读档。**完整图形与系统 API、流式媒体、旧视频编码及商业游戏兼容仍未完成。** 详细行为与限制见 [当前兼容范围](docs/compatibility/current.md)。
 
+第 379 批支持查找由不同 Unicode 写法表示的同名章节和存档，保留文件原名。待托管验证。[379 日文资源名和读档](docs/decisions/379-storage-spelling-and-webkit-startup.md)
+
 第 378 批改进过场开头与换轨时的定位，支持低采样率配乐在暂停时按游戏配置缓冲超过一秒。待托管验证。[378 影片定位与分支配乐](docs/decisions/378-preroll-recovery-and-long-wave-queues.md)
 
 第 377 批修正触点转交给页面后游戏仍保持按下的问题，改进回看过场开头时的画面恢复。补充选章、存档与连续启动的检查，待托管验证。[377 触摸、选章与片头](docs/decisions/377-touch-capture-and-opening-replay.md)

@@ -1,13 +1,14 @@
 import type { ArchiveReader, DiscRevision, Resource } from '../ports/storage.ts'
 import { discAddress, normalizeResourcePath } from './public-path.ts'
 import { isArchiveName } from '../../formats/archive-names.ts'
+import { StorageSpellingIndex } from './spelling.ts'
 
 export interface OpenArchive {
   readonly name: string
   readonly entries: ReadonlyMap<string, Resource>
   /** Fully qualified directory records, including the final slash. */
   readonly directories: ReadonlySet<string>
-  readonly folded: ReadonlyMap<string, readonly string[]>
+  readonly spellings: Pick<StorageSpellingIndex, 'find'>
   readonly units: number
 }
 interface Cached { source: object; value: OpenArchive }
@@ -122,7 +123,7 @@ export class StorageArchives {
       if (job.epoch !== this.epoch) throw new Error('Archive request was retired')
       let value: OpenArchive | undefined
       if (decoded) {
-        const entries = new Map<string, Resource>(), folded = new Map<string, string[]>(), directories = new Set<string>()
+        const entries = new Map<string, Resource>(), spellings = new StorageSpellingIndex(), directories = new Set<string>()
         let units = key.length
         for (const entry of decoded.entries) {
           const member = normalizeResourcePath(entry.name)
@@ -131,8 +132,7 @@ export class StorageArchives {
           if (entries.has(member)) throw new Error(`Duplicate archive member: ${name}`)
           if (!Number.isSafeInteger(entry.size) || entry.size < 0) throw new Error('Invalid archive member size')
           entries.set(member, { ...entry, name, cacheToken: {} })
-          const lower = member.toLowerCase(), names = folded.get(lower) ?? []
-          names.push(member); folded.set(lower, names)
+          spellings.add(member)
           units += name.length + member.length
           if (entries.size > 250000 || units > 16 * 1024 * 1024)
             throw new Error('Archive index exceeds namespace metadata budget')
@@ -147,7 +147,7 @@ export class StorageArchives {
             throw new Error('Archive index exceeds namespace metadata budget')
           if ((i + 1) % 256 === 0) await this.check()
         }
-        value = { name: key, entries, directories, folded, units }
+        value = { name: key, entries, directories, spellings, units }
         const budget = this.budget()
         if (entries.size + directories.size > budget.entries || units > budget.units)
           throw new Error('Archive index exceeds available namespace metadata budget')

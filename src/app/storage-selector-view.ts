@@ -11,6 +11,7 @@ import {
   getFullStoragePath,
   nativeDiscPath,
 } from '../engine/storage/public-path.ts'
+import { storageLookupKey } from '../engine/storage/spelling.ts'
 
 interface SelectorActions {
   browse?(directory: string): Promise<StorageSelectorDirectory | null>
@@ -25,7 +26,6 @@ const element = <K extends keyof HTMLElementTagNameMap>(tag: K, text?: string) =
   if (text !== undefined) node.textContent = text
   return node
 }
-const folded = (value: string) => value.toLowerCase()
 const filterLimitMessage = '筛选过于复杂，请缩短文件类型模式或直接输入文件名。'
 
 function compileFilter(pattern: string) {
@@ -40,14 +40,14 @@ function compileFilter(pattern: string) {
   const patterns = pattern.split(';').flatMap((part) => {
       const glob = part.trim()
       if (!glob) return []
-      return [glob === '*' || glob === '*.*' ? null : [...folded(glob)]]
+      return [glob === '*' || glob === '*.*' ? null : [...storageLookupKey(glob)]]
     }),
     allFiles = patterns.includes(null)
   return (name: string) => {
     spend()
     if (allFiles) return true
     spend(name.length)
-    const characters = [...folded(name)]
+    const characters = [...storageLookupKey(name)]
     return patterns.some((tokens) => {
       spend()
       if (!tokens) return true
@@ -382,9 +382,8 @@ export function createStorageSelectorView(
       }
       // This is only the presentation snapshot. The engine repeats existence,
       // ambiguity, archive and collision checks against the current storage.
-      const selectedName = effectiveName(name),
-        exists = listing.entries.some((entry) => folded(entry.name) === folded(selectedName))
-      if (presentation.save && exists) {
+      const selectedName = storageLookupKey(effectiveName(name))
+      if (presentation.save && listing.entries.some(entry => storageLookupKey(entry.name) === selectedName)) {
         confirmOverwrite(choice)
         return undefined
       }

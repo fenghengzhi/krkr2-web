@@ -8,6 +8,7 @@ import type { WasmManifest } from '../../src/backends/script/tjs-wasm/module.ts'
 import { evaluate } from '../helpers/browser-expression.ts'
 import { imageFixture } from '../helpers/image-fixtures.ts'
 import { zipFixture } from '../helpers/zip-fixtures.ts'
+import { chapterPackage, chapterSave, spellingArchive, spellingProgram } from '../helpers/storage-spelling.ts'
 import { wave } from '../helpers/audio.ts'
 import {
   exportSystemSaves,
@@ -241,6 +242,36 @@ for (const backend of ['asyncify', 'jspi'] as const) {
         await stopSystemPage(page, setup.errors)
         await expect.poll(() => setup.workers.every(({ closed }) => closed)).toBe(true)
       }
+    })
+
+    test(`${variant}: a kana chapter in compressed XP3 updates one named slot after a Worker restart`, async ({ page }, info) => {
+      test.setTimeout(60000)
+      const setup = await prepareSystemPage(page, backend), backups: SystemBackup[] = []
+      const input = [...files(binary, spellingProgram),
+        { name: chapterPackage, mimeType: 'application/octet-stream', buffer: spellingArchive() }]
+      for (const count of [1, 2]) {
+        try {
+          await page.locator('#files').setInputFiles(input)
+          await ready(page, 'chapter:' + count)
+          await evaluate(page, 'chapterVisits', String(count))
+          const backup = await exportSystemSaves(page)
+          backups.push(backup)
+          const slots = backup.files.filter(file => file.path.endsWith('.txt'))
+          expect(slots.map(file => file.path)).toEqual([chapterSave])
+          expect(Buffer.from(slots[0]!.base64, 'base64').toString('utf8').replace(/^\uFEFF/, '').trim()).toBe(String(count))
+          await expect(page.locator('#logs .error')).toHaveCount(0)
+        } finally {
+          await info.attach('kana-chapter-' + count, {
+            body: JSON.stringify({ backup: backups[count - 1], logs: await page.locator('#logs').innerText() }),
+            contentType: 'application/json',
+          })
+          await stopSystemPage(page, setup.errors)
+        }
+        await expect.poll(() => setup.workers.filter(worker => worker.closed).length).toBe(count)
+        if (count === 1) await page.reload()
+      }
+      expect(backups[1]!.gameId).toBe(backups[0]!.gameId)
+      expect(setup.workers).toHaveLength(2)
     })
 
     test(`${variant}: canonical native streams persist relative save keys through Stop, reload and a fresh Worker`, async ({
@@ -504,8 +535,21 @@ test.describe('canonical storage paths in the public Player embedding API', () =
         const setup = await prepareSystemPage(page, backend),
           results: Awaited<ReturnType<typeof runStorageEmbedding>>[] = []
         await openStorageEmbedding(page, build)
+        const lifecycle: { at: number; phase: string }[] = []
+        const mark = (phase: string) => { if (lifecycle.length < 80) lifecycle.push({ at: Date.now(), phase }) }
+        page.on('crash', () => mark('page-crashed'))
+        page.on('worker', worker => {
+          if (!worker.url().includes('session.worker')) return
+          mark('worker-created')
+          worker.on('close', () => mark('worker-closed'))
+        })
+        page.on('console', message => {
+          const phase = /^storage-embedding:([a-z-]{1,32})$/.exec(message.text())?.[1]
+          if (phase) mark(phase)
+        })
         try {
           for (const count of [1, 2]) {
+            mark('launch-' + count)
             const result = await runStorageEmbedding(page, build.entry, backend, dataPath)
             results.push(result)
             expect(result.actual).toBe(
@@ -541,6 +585,7 @@ test.describe('canonical storage paths in the public Player embedding API', () =
             body: JSON.stringify({
               build: build.provenance,
               results,
+              lifecycle,
               workers: setup.workers.map(({ url, closed }) => ({ url, closed })),
             }),
             contentType: 'application/json',

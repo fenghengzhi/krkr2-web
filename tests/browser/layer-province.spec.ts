@@ -93,7 +93,12 @@ for (const backend of ['asyncify', 'jspi']) {
       } finally { await game.stop() }
     })
 
-    test(`${mode}: a choice can consume Return and then allow its parent to commit once`, async ({ page }) => {
+    test(`${mode}: a choice can consume Return and then allow its parent to commit once`, async ({ page }, info) => {
+      // Keep the same Worker and separate TJS turns for all sixteen rows.
+      // Negative receiver checks throw many native exceptions on WebKit.
+      test.setTimeout(90000)
+      const observed: { id: string; elapsedMs: number }[] = [], failures: unknown[] = []
+      const started = Date.now()
       const stop = await launch(page, backend, binary, layerControlSource + String.raw`
 System.exitOnWindowClose=false;
 var choiceTrace="",allowReturn=false;
@@ -124,13 +129,20 @@ win.focusedLayer=choiceButton;
         for (const trace of ['WVWV', 'WVWVWYDWYU']) {
           await page.keyboard.press('Enter')
           await expect(page.getByText('chapter-key:' + trace, { exact: true })).toBeVisible()
+          observed.push({ id: trace, elapsedMs: Date.now() - started })
         }
         await evaluate(page, 'choiceTrace', 'WVWVWYDWYU')
-        for (const row of layerControlCases)
-          await evaluate(page, `chapterControlObserve("${row.id}")`, row.expected)
-      } finally {
-        await stop()
-      }
+        for (const row of layerControlCases) {
+          await test.step(row.id, () => evaluate(page, `chapterControlObserve("${row.id}")`, row.expected))
+          observed.push({ id: row.id, elapsedMs: Date.now() - started })
+        }
+      } catch (error) { failures.push(error) }
+      try { await stop() } catch (error) { failures.push(error) }
+      await info.attach('chapter-control-results', {
+        contentType: 'application/json', body: JSON.stringify({ started, observed }),
+      })
+      if (failures.length === 1) throw failures[0]
+      if (failures.length) throw new AggregateError(failures, 'Chapter controls and Stop failed', { cause: failures[0] })
     })
 
     test(`${mode}: overlapping choices use the new stack for painting and the edited region for clicks`, async ({ page }, info) => {

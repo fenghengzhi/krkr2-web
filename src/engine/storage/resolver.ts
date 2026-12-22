@@ -2,6 +2,7 @@ import type { ArchiveReader, DiscRevision, Resource } from '../ports/storage.ts'
 import type { CddaDiscs } from './cdda.ts'
 import { resourceReadBounds } from './resource-source.ts'
 import { StorageArchives, type OpenArchive } from './archives.ts'
+import { StorageSpellingIndex, storageLookupKey } from './spelling.ts'
 import { TvpError } from '../system/tvp-error.ts'
 import { isArchiveName, normalizeArchiveMemberSeparators } from '../../formats/archive-names.ts'
 
@@ -31,69 +32,74 @@ const autoPathKey = (name: string) => name.replace(/[A-Z]/g, (letter) => letter.
  * so replacing a patch updates the winner without adding a collision. */
 class Spellings<T> {
   private readonly exact = new Map<string, T>()
-  private readonly variants = new Map<string, string | null>()
+  private readonly spellings = new StorageSpellingIndex()
   get entries(): ReadonlyMap<string, T> { return this.exact }
 
   set(name: string, value: T): void {
-    if (!this.exact.has(name)) {
-      const lower = name.toLowerCase()
-      if (lower !== name) this.variants.set(lower, this.variants.has(lower) ? null : name)
-    }
+    if (!this.exact.has(name)) this.spellings.add(name)
     this.exact.set(name, value)
   }
 
-  find(name: string): T | undefined {
-    const exact = this.exact.get(name)
-    if (exact !== undefined) return exact
-    const lower = name.toLowerCase(), variant = this.variants.get(lower)
-    if (variant === undefined) return this.exact.get(lower)
-    if (variant === null || this.exact.has(lower)) throw new Error(`Ambiguous resource name: ${name}`)
-    return this.exact.get(variant)
+  find(name: string, underlying?: (path: string) => string | undefined): T | undefined {
+    const key = this.spellings.find(name, this.exact, 'resource name', { underlying })
+    return key === undefined ? undefined : this.exact.get(key)
   }
+}
+
+/** Case conversion and composition can both change the prefix length.
+ * Compare whole directories and take children only from the winning one. */
+function directoryMatcher(path: string, alias = false) {
+  const depth = path.match(/[/>]/g)?.length ?? 0, native = alias ? autoPathKey(path) : undefined
+  const lower = path.toLowerCase(), composed = lower.normalize('NFC')
+  let best = 0, match: string | undefined, ambiguous = false
+  const matches = (stored: string) => {
+    if (stored.startsWith(path)) {
+      match = path
+      ambiguous = false
+      return true
+    }
+    if (match === path) return false
+    let separators = 0
+    for (let i = 0; i < stored.length; i++) {
+      if ((stored[i] !== '/' && stored[i] !== '>') || ++separators !== depth) continue
+      const prefix = stored.slice(0, i + 1), folded = prefix.toLowerCase()
+      const rank = native !== undefined && autoPathKey(prefix) === native ? 3 :
+        folded === lower ? 2 : folded.normalize('NFC') === composed ? 1 : 0
+      if (!rank || rank < best) return false
+      if (rank > best) {
+        match = prefix
+        best = rank
+        ambiguous = false
+      } else if (match !== prefix) ambiguous = true
+      return true
+    }
+    return false
+  }
+  return { matches, selected() {
+    if (ambiguous) throw new Error(`Ambiguous storage directory: ${path}`)
+    return match
+  } }
 }
 
 async function aliasDirectory(path: string, names: Iterable<string>, checkpoint: () => Promise<void>): Promise<string | undefined> {
   if (!path) return ''
-  const key = autoPathKey(path)
-  let match: string | undefined, ambiguous = false, visited = 0
+  const matcher = directoryMatcher(path, true)
+  let visited = 0
   for (const name of names) {
     if (!(++visited % 256)) await checkpoint()
-    const prefix = name.slice(0, path.length)
-    if (prefix === path) return path
-    if (autoPathKey(prefix) !== key) continue
-    if (match !== undefined && prefix !== match) ambiguous = true
-    match = prefix
+    if (name.startsWith(path)) return path
+    matcher.matches(name)
   }
-  if (ambiguous) throw new Error(`Ambiguous storage directory: ${path}`)
-  return match
+  return matcher.selected()
 }
 
-/** Select one actual directory spelling before taking any child names. The
- * Unicode fallback used for imported paths can change length (e.g. İ).
- * Slice at the stored separator, not at an offset in the lookup string. */
 function directoryContents(path: string, resources: Iterable<Resource>, directories: Iterable<string>, root: string) {
-  const folded = path.toLowerCase(), depth = path.match(/[/>]/g)?.length ?? 0, insideArchive = path.includes('>')
-  const files: Resource[] = [], folders: string[] = [], spellings = new Set<string>()
-  const matches = (stored: string) => {
-    let prefix = path
-    if (!stored.startsWith(path)) {
-      if (!stored.toLowerCase().startsWith(folded)) return false
-      let separators = 0
-      for (let i = 0; i < stored.length; i++) {
-        if ((stored[i] === '/' || stored[i] === '>') && ++separators === depth) {
-          prefix = stored.slice(0, i + 1)
-          break
-        }
-      }
-    }
-    spellings.add(prefix)
-    return true
-  }
+  const { matches, selected } = directoryMatcher(path), insideArchive = path.includes('>')
+  const files: Resource[] = [], folders: string[] = []
   matches(root)
   for (const file of resources) if ((insideArchive || !file.name.includes('>')) && matches(file.name)) files.push(file)
   for (const dir of directories) if (matches(dir)) folders.push(dir)
-  const name = spellings.has(path) ? path : spellings.values().next().value
-  if (name !== path && spellings.size > 1) throw new Error(`Ambiguous storage directory: ${path}`)
+  const name = selected()
   const children = new Set<string>(), entries: Resource[] = []
   if (name !== undefined) {
     const length = name.length
@@ -165,9 +171,9 @@ export class StorageResolver {
     }), () => this.invalidateSearch())
   }
   private files = new Map<string, Resource>()
-  private folded = new Map<string, Set<string>>()
+  private readonly fileSpellings = new StorageSpellingIndex()
   private aliases = new Map<string, string>()
-  private foldedAliases = new Map<string, Set<string>>()
+  private readonly aliasSpellings = new StorageSpellingIndex()
   private readonly autoPaths = new Map<string, string>()
   private directories = new Set<string>()
   private readonlyRoots = new Set<string>()
@@ -222,13 +228,11 @@ export class StorageResolver {
     for (const { resource, name, aliasOf } of prepared) {
       if (aliasOf === undefined) this.files.set(name, { ...resource, name, cacheToken: {} })
       else this.aliases.set(name, aliasOf)
-      const table = aliasOf === undefined ? this.folded : this.foldedAliases,
-        folded = name.toLowerCase(), names = table.get(folded) ?? new Set<string>()
-      names.add(name)
-      table.set(folded, names)
+      const spellings = aliasOf === undefined ? this.fileSpellings : this.aliasSpellings
+      spellings.add(name)
     }
     this.directories = allDirectories
-    for (const root of roots) this.readonlyRoots.add(root.toLowerCase())
+    for (const root of roots) this.readonlyRoots.add(storageLookupKey(root))
     this.invalidateSearch()
     this.archives.trim()
   }
@@ -251,21 +255,13 @@ export class StorageResolver {
     return [normalized, ...paths.map((prefix) => prefix + basename)]
   }
   find(path: string): Resource | undefined {
-    const exact = this.files.get(path)
-    if (exact) return exact
-    const names = this.folded.get(path.toLowerCase())
-    if (names?.size === 1) return this.files.get(names.values().next().value!)!
-    if (names && names.size > 1) throw new Error(`Ambiguous resource name: ${path}`)
-    return undefined
+    const name = this.fileSpellings.find(path, this.files)
+    return name === undefined ? undefined : this.files.get(name)
   }
   private fallback(path: string): Resource | undefined {
     if (!this.archiveAliases) return undefined
-    const exact = this.aliases.get(path)
-    if (exact !== undefined) return this.files.get(exact)
-    const names = this.foldedAliases.get(path.toLowerCase())
-    if (names?.size === 1) return this.files.get(this.aliases.get(names.values().next().value!)!)
-    if (names && names.size > 1) throw new Error(`Ambiguous archive compatibility alias: ${path}`)
-    return undefined
+    const name = this.aliasSpellings.find(path, this.aliases, 'archive compatibility alias')
+    return name === undefined ? undefined : this.files.get(this.aliases.get(name)!)
   }
   /** A package's bare import aliases are a Web startup convenience, not files
    * in the real current directory. They must not preempt KAG's patch paths.
@@ -275,14 +271,18 @@ export class StorageResolver {
       current = overlay?.(direct!) ?? this.find(direct!)
     if (current) return current
     const requested = autoPathKey(extractStorageName(direct!))
-    let unicodeFallback: Resource | undefined, ambiguous = false
+    let unicodeFallback: Resource | undefined, ambiguous = false, best = 0
     for (const candidate of searched) {
       const resource = overlay?.(candidate) ?? this.find(candidate) ?? this.fallback(candidate)
       if (!resource) continue
       const key = autoPathKey(extractStorageName(resource.name))
       if (key === requested) return resource
-      if (!unicodeFallback) unicodeFallback = resource
-      else if (autoPathKey(extractStorageName(unicodeFallback.name)) !== key) ambiguous = true
+      const rank = key.toLowerCase() === requested.toLowerCase() ? 2 : 1
+      if (!unicodeFallback || rank > best) {
+        unicodeFallback = resource
+        best = rank
+        ambiguous = false
+      } else if (rank === best && autoPathKey(extractStorageName(unicodeFallback.name)) !== key) ambiguous = true
     }
     if (ambiguous) throw new Error(`Ambiguous resource name: ${path}`)
     return unicodeFallback ?? this.fallback(direct!)
@@ -312,14 +312,14 @@ export class StorageResolver {
   /** Reserve against real/alias files, directories, and case-folded spelling;
    * callers include save-overlay names in the same final synchronous check. */
   hasTree(prefix: string, extraPaths: readonly string[] = []): boolean {
-    const root = normalizeResourcePath(prefix).toLowerCase(), beginning = root + '/'
+    const root = storageLookupKey(normalizeResourcePath(prefix)), beginning = root + '/'
     return [...this.files.keys(), ...this.aliases.keys(), ...this.directories, ...extraPaths].some((key) => {
-      const name = key.replace(/\/$/, '').toLowerCase()
+      const name = storageLookupKey(key.replace(/\/$/, ''))
       return name === root || name.startsWith(beginning) || root.startsWith(name + '/')
     })
   }
   isReadonlyImport(path: string): boolean {
-    const name = path.replace(/\/$/, '').toLowerCase()
+    const name = storageLookupKey(path.replace(/\/$/, ''))
     for (const prefix of this.readonlyRoots) {
       if (name === prefix.slice(0, -1) || name.startsWith(prefix)) return true
     }
@@ -327,7 +327,7 @@ export class StorageResolver {
   }
   private assertOutsideReadonly(path: string): void {
     if (this.isReadonlyImport(path)) throw new Error('Dropped storage is read-only')
-    const parent = path.replace(/\/$/, '').toLowerCase() + '/'
+    const parent = storageLookupKey(path.replace(/\/$/, '')) + '/'
     for (const root of this.readonlyRoots) if (root.startsWith(parent)) throw new Error('Dropped storage is read-only')
   }
   assertWritable(path: string): void {
@@ -337,12 +337,8 @@ export class StorageResolver {
   }
   private check(): void { if (this.disposed) throw new Error('Storage resolver is disposed') }
   private member(index: OpenArchive, member: string): Resource | undefined {
-    const exact = index.entries.get(member)
-    if (exact) return exact
-    const names = index.folded.get(member.toLowerCase())
-    if (names?.length === 1) return index.entries.get(names[0]!)
-    if (names && names.length > 1) throw new Error(`Ambiguous resource name: ${index.name}>${member}`)
-    return undefined
+    const name = index.spellings.find(member, index.entries, 'resource name', { prefix: index.name + '>' })
+    return name === undefined ? undefined : index.entries.get(name)
   }
   /** Exact canonical address only: no current-directory or AutoPath search. */
   async findAsync(path: string, overlay?: (name: string) => Resource | undefined): Promise<Resource | undefined> {
@@ -449,7 +445,7 @@ export class StorageResolver {
           for (const [name, canonical] of aliases) {
             if (!(++visited % 256)) await this.checkpoint()
             if (!name.startsWith(prefix)) continue
-            const relative = name.slice(path.length)
+            const relative = name.slice(prefix.length)
             if (relative && !relative.includes('/') && !realNames.has(autoPathKey(relative))) entries.add(path, relative, canonical)
           }
         }
@@ -529,7 +525,7 @@ export class StorageResolver {
     }
     const index = await this.archives.open(raw)
     if (!index) throw new Error(`Unsupported archive: ${name}`)
-    return directoryContents(path, index.entries.values(), index.directories, raw.name + '>')
+    return directoryContents(raw.name + path.slice(delimiter), index.entries.values(), index.directories, raw.name + '>')
   }
   /** One canonical directory, never recursive. Raw containers are ordinary
    * files; their candidate archive directories open only when entered. */
@@ -559,7 +555,7 @@ export class StorageResolver {
     }
     const overlays = new Spellings<Resource>()
     for (const resource of overlayResources) overlays.set(resource.name, resource)
-    const listing = await this.directoryEntries(name, key => overlays.find(key), overlayResources)
+    const listing = await this.directoryEntries(name, key => overlays.find(key, path => this.find(path)?.name), overlayResources)
     this.check()
     if (revision && !revision.current) return this.listDirectory(path, overlayResources)
     if (listing.name === undefined) throw new Error(`Storage directory not found: ${name}`)
@@ -593,9 +589,9 @@ export class StorageResolver {
   dispose(): void { this.disposed = true; this.invalidateSearch(); this.archives.dispose() }
   clear(): void {
     this.files.clear()
-    this.folded.clear()
+    this.fileSpellings.clear()
     this.aliases.clear()
-    this.foldedAliases.clear()
+    this.aliasSpellings.clear()
     this.autoPaths.clear()
     this.directories.clear()
     this.readonlyRoots.clear()

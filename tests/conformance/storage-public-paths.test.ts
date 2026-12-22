@@ -6,6 +6,9 @@ import { MemorySaveStore } from '../../src/engine/ports/saves.ts'
 import { readText } from '../../src/backends/files/text-codecs.ts'
 import { StorageResolver } from '../../src/engine/storage/resolver.ts'
 import { SaveOverlay } from '../../src/engine/storage/save-overlay.ts'
+import { StorageSelector } from '../../src/engine/storage/selector.ts'
+import { createSessionArchiveReader } from '../../src/backends/files/archive-reader.ts'
+import { chapterDirectory, chapterPackage, chapterSave, chapterScript, spellingArchive, spellingProgram } from '../helpers/storage-spelling.ts'
 import {
   chopStorageExt,
   extractStorageExt,
@@ -130,6 +133,27 @@ async function fixture(
   }
   return harness
 }
+
+test('the selector returns stored XP3 prefixes and rechecks equivalent save names on confirmation', async () => {
+  const reader = createSessionArchiveReader(), storage = new StorageResolver('', false, reader)
+  const saves = new SaveOverlay(new MemorySaveStore()), selector = new StorageSelector(storage, saves, 'セーフ\u3099/')
+  const bytes = spellingArchive(), directory = chapterPackage + '>' + chapterDirectory
+  const choice = (name: string, overwrite = false) => JSON.stringify({ name, overwrite, filterIndex: 0 })
+  try {
+    await saves.initialize()
+    storage.mount([{ name: chapterPackage, size: bytes.length, read: async () => bytes }])
+    const open = await selector.prepare([0n, '', 'パック.xp3>ポート/', undefined, 0n, undefined, 0n])
+    assert.equal(open.presentation.initialDirectory, 'game://./' + directory)
+    assert(open.presentation.directories.includes('game://./' + directory + '奥/'))
+    assert.equal(await open.choose(choice('パック.xp3>ポート/ガイド.TJS')), '0\ngame://./' + directory + chapterScript)
+    const save = await selector.prepare([0n, '', 'セーブ/', undefined, 1n, undefined, 0n])
+    assert.equal(save.presentation.initialDirectory, 'game://./セーフ\u3099/')
+    saves.write('セーフ\u3099/カ\u3099イド.txt', Uint8Array.of(11))
+    await assert.rejects(save.choose(choice('セーブ/ガイド.txt')), /确认覆盖/)
+    assert.equal(await save.choose(choice('セーブ/ガイド.txt', true)), '0\ngame://./セーフ\u3099/カ\u3099イド.txt')
+    await assert.rejects(save.choose(choice('パック.xp3>ポート/ガイド.tjs', true)), /read-only/)
+  } finally { storage.dispose(); reader.dispose(); saves.close() }
+})
 
 test('public path lexical helpers preserve spelling, delimiters and literal suffixes', () => {
   for (const [input, extension, name, directory, chopped] of lexicalCases) {
@@ -411,6 +435,39 @@ var invalidAutopathComplete=true;
     } finally {
       await session.stop()
     }
+  })
+
+  test(`Storages resolves an imported kana chapter and keeps its slot spelling across restart (${mode})`, async () => {
+    const saveStore = new MemorySaveStore(), entries = { [chapterPackage]: spellingArchive() }
+    for (const count of [1, 2]) {
+      const { session } = await fixture(binary, spellingProgram, entries, { saveStore })
+      try {
+        assert.equal(await session.evaluate('chapterVisits'), String(count))
+      } finally { await session.stop() }
+      const slots = (await saveStore.load()).filter(file => file.path.endsWith('.txt'))
+      assert.deepEqual(slots.map(file => file.path), [chapterSave])
+      assert.equal(Buffer.from(slots[0]!.bytes).toString('utf8').replace(/^\uFEFF/, '').trim(), String(count))
+    }
+  })
+
+  test(`an overlay cannot redirect reads or writes of another equivalent loose name (${mode})`, async () => {
+    const a = 'カ\u3099ギ.txt', b = 'ガキ\u3099.txt'
+    const { session } = await fixture(binary, `
+["changed"].save("${a}","utf-8");
+demand([].load("${b}","utf-8")[0],"original","other physical spelling");
+demand(Storages.getPlacedPath("${b}"),"game://./${b}","physical placement");
+["second"].save("${b}","utf-8");
+demand([].load("${a}","utf-8")[0],"changed","first slot");
+demand([].load("${b}","utf-8")[0],"second","second slot");
+var rejected=0;
+try{["wrong"].save("ガギ.txt","utf-8");}catch(e){rejected++;}
+try{[].load("ガギ.txt","utf-8");}catch(e){rejected++;}
+demand(rejected,2,"ambiguous slots");
+`, { [a]: 'first', [b]: 'original' })
+    try {
+      const slots = session.exportSaves().filter(file => file.path.endsWith('.txt'))
+      assert.deepEqual(slots.map(file => file.path).sort(), [a, b].sort())
+    } finally { await session.stop() }
   })
 
   test(`Storages preserves exact case identities and reports ambiguous folded lookup (${mode})`, async () => {

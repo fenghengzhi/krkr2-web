@@ -91,6 +91,26 @@ test(variant + ' the player can stop even if installing the first platform bindi
   assert.deepEqual(fault.entries, [])
 })
 
+test(variant + ' a locationless engine registration failure identifies the binding and permits Stop', async () => {
+  const create = await loadHeadlessRuntime(variant)
+  const failure = new ScriptError('Specify an ID', '', 0, 'native trace')
+  const { session, events } = createHeadlessSession({ createRuntime: async (...args) => {
+    const runtime = await create(...args), execute = runtime.execute.bind(runtime)
+    runtime.execute = async (source, name, expression, role) => {
+      if (role === 'binding' && name === 'krkr2-web/menus.tjs') throw failure
+      return execute(source, name, expression, role)
+    }
+    return runtime
+  } })
+  try {
+    await assert.rejects(session.initialize(), error => error instanceof ScriptError &&
+      error.message === 'krkr2-web/menus.tjs: Specify an ID' && error.cause === failure &&
+      error.source === 'krkr2-web/menus.tjs' && error.line === 0 && error.trace === failure.trace)
+    assert(!events.some(event => event.type === 'state' && event.snapshot.state === 'ready'))
+  } finally { await session.stop() }
+  assert.equal(session.snapshot().state, 'stopped')
+})
+
 test(variant + ' a trap reading a native reply cannot be overwritten by deleting the reply', async () => {
   const fault = await injected()
   const vm = await fault.createRuntime(() => { throw new Error('Unexpected import') },

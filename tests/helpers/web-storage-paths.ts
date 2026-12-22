@@ -129,6 +129,10 @@ export async function runStorageEmbedding(
 ) {
   return page.evaluate(
     async ({ entry, backend, dataPath, source }) => {
+      // Send only lifecycle markers to the runner while the page is alive.
+      // A crashed WebContent process cannot return a partial evaluate result.
+      const mark = (phase: string) => console.debug('storage-embedding:' + phase)
+      mark('import')
       const { createPlayer, createGameWindows } = (await import(entry)) as {
           createPlayer: typeof import('../../src/player/create-player.ts').createPlayer
           createGameWindows: typeof import('../../src/app/game-windows.ts').createGameWindows
@@ -149,10 +153,19 @@ export async function runStorageEmbedding(
       // Observe rejections immediately as load() can fail before ready is awaited.
       void ready.catch(() => {})
       try {
+        let lastState = ''
+        mark('create')
         player = createPlayer(
           canvas,
           (event) => {
-            if (event.type === 'log' && event.text === 'canonical-player-ready') markReady()
+            if (event.type === 'state' && event.snapshot.state !== lastState) {
+              lastState = event.snapshot.state
+              mark('state-' + lastState)
+            }
+            if (event.type === 'log' && event.text === 'canonical-player-ready') {
+              mark('ready-log')
+              markReady()
+            }
           },
           () => {},
           false,
@@ -165,19 +178,23 @@ export async function runStorageEmbedding(
             },
           },
         )
+        mark('load')
         await player.load(
           [{ path: 'startup.tjs', blob: new Blob([source], { type: 'text/plain' }) }],
           'startup.tjs',
           backend,
         )
         await ready
+        mark('read')
         const actual = await player.session.evaluate('[System.dataPath,canonical,count].join("|")'),
           files = (await player.session.exportSaves()).map(({ path, bytes }) => ({
             path,
             bytes: Array.from(bytes),
           })),
           gameId = player.gameId
+        mark('stop')
         await player.stop()
+        mark('stopped')
         return { actual, files, gameId, errors, disposed: player.session.isDisposed }
       } finally {
         try {

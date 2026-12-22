@@ -4,9 +4,11 @@ import { normalizePath } from './resolver.ts'
 import { parseStoragePath, storageWritePath } from './public-path.ts'
 import type { Resource } from '../ports/storage.ts'
 import { resourceReadBounds } from './resource-source.ts'
+import { StorageSpellingIndex } from './spelling.ts'
 
 export class SaveOverlay {
   private files = new Map<string, Uint8Array>()
+  private readonly spellings = new StorageSpellingIndex()
   private resources = new Map<string, Resource>()
   private dirty = new Map<string, number>()
   private gameWrites = new Set<string>()
@@ -23,9 +25,11 @@ export class SaveOverlay {
     private readonly store: SaveStore,
     private readonly changed?: (path: string) => void,
     private readonly assertWritable?: (path: string) => void,
+    private readonly underlying?: (path: string) => string | undefined,
   ) {}
   private publish(path: string, owned: Uint8Array): void {
     this.totalBytes += owned.byteLength - (this.files.get(path)?.byteLength ?? 0)
+    if (!this.files.has(path)) this.spellings.add(path)
     this.files.set(path, owned)
     this.versions.set(path, ++this.published)
     this.resources.set(path, {
@@ -57,12 +61,7 @@ export class SaveOverlay {
   locate(path: string): string | undefined {
     const name = parseStoragePath(path)
     if (!name || name.includes('>') || name.endsWith('/')) return undefined
-    if (this.files.has(name)) return name
-    const matches = [...this.files.keys()].filter(
-      (path) => path.toLowerCase() === name.toLowerCase(),
-    )
-    if (matches.length > 1) throw new Error(`Ambiguous save path: ${name}`)
-    return matches[0]
+    return this.spellings.find(name, this.files, 'save path', { underlying: this.underlying })
   }
   write(path: string, bytes: Uint8Array): void {
     this.writeFile(path, bytes, true)

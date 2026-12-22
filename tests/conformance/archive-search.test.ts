@@ -155,3 +155,78 @@ test(`a loose file mounted during ${collection ? 'alias' : 'AutoPath'} discovery
     assert.equal(new TextDecoder().decode(await story.read()), 'loose')
   } finally { resolver.dispose() }
 })
+
+test('decomposed loose folders, read-only roots and collection aliases keep their physical spelling', async () => {
+  const resolver = new StorageResolver()
+  const folder = 'ハ\u309aッチ/', file = 'カ\u3099イト\u3099.TJS', imported = folder + file
+  try {
+    resolver.mount([resource(imported, 'chapter'), resource('Ａ.txt', 'wide')], {
+      directories: [folder + '空'], readonlyRoots: [folder],
+    })
+    const placed = resolver.resolve('パッチ/ガイド.tjs')
+    assert.equal(placed.name, imported)
+    assert.equal(placed, await resolver.resolveAsync(imported))
+    assert.equal(placed.cacheToken, (await resolver.resolveAsync('パッチ/ガイド.TJS')).cacheToken)
+    assert.equal(resolver.find('A.txt'), undefined)
+    assert.equal(await resolver.lookupAsync('ﾊﾟｯﾁ/ｶﾞｲﾄﾞ.tjs'), undefined)
+    assert.deepEqual(await resolver.listDirectory('パッチ/'), {
+      name: folder, entries: [{ name: imported, size: 7 }], directories: [folder + '空/'],
+    })
+    resolver.addAutoPath('パッチ/')
+    assert.equal(resolver.resolve('ガイド.tjs'), placed)
+    assert.equal(await resolver.resolveAsync('ガイド.tjs'), placed)
+    assert.equal(resolver.hasTree('パッチ'), true)
+    assert.equal(resolver.hasTree('パッチ/空/child'), true)
+    assert.equal(resolver.isReadonlyImport('パッチ/別.txt'), true)
+    assert.throws(() => resolver.assertWritable('game://./パッチ/別.txt'), /read-only/)
+    assert.throws(() => resolver.mount([resource('パッチ/別.txt', 'wrong')]), /read-only/)
+    resolver.assertWritable('パッチ2/別.txt')
+    resolver.clear()
+    assert.equal(resolver.find('パッチ/ガイド.TJS'), undefined)
+
+    resolver.mount(aliased('extra.xp3', imported))
+    const original = resolver.resolve('パッチ/ガイド.tjs')
+    assert.equal(original.name, 'extra.xp3>' + imported)
+    assert.equal(await resolver.resolveAsync('パッチ/ガイド.tjs'), original)
+    resolver.addAutoPath('パッチ/')
+    assert.equal(await resolver.resolveAsync('ガイド.tjs'), original)
+    resolver.mount(aliased('update.xp3', imported))
+    assert.equal((await resolver.resolveAsync('ガイド.tjs')).name, 'update.xp3>' + imported)
+    assert.equal(resolver.resolve('ガイド.tjs').name, 'update.xp3>' + imported)
+  } finally { resolver.dispose() }
+})
+
+for (const reverse of [false, true])
+  test(`case and canonical spelling collisions stay independent in ${reverse ? 'reverse' : 'forward'} order`, async () => {
+    const resolver = new StorageResolver('', false)
+    const one = 'カ\u3099ギ', two = 'ガキ\u3099', other = 'カ\u3099キ\u3099'
+    try {
+      const paths = [one + '.TJS', two + '.TJS', one + '/a.txt', two + '/b.txt',
+        'base/ガギ.TJS', 'patch/' + one + '.TJS', 'late/' + two + '.TJS']
+      resolver.mount((reverse ? paths.reverse() : paths).map(name => resource(name, name)))
+      assert.equal(resolver.resolve(one + '.tjs').name, one + '.TJS')
+      assert.equal(resolver.resolve(two + '.tjs').name, two + '.TJS')
+      assert.throws(() => resolver.resolve('ガギ.TJS'), /Ambiguous resource name/)
+      await assert.rejects(resolver.resolveAsync(other + '.tjs'), /Ambiguous resource name/)
+      await assert.rejects(resolver.listDirectory('ガギ/'), /Ambiguous storage directory/)
+      assert.deepEqual((await resolver.listDirectory(one + '/')).entries.map(entry => entry.name), [one + '/a.txt'])
+      resolver.mount([resource('ガギ.TJS', 'composed'), resource('ガギ/c.txt', 'composed')])
+      assert.equal(resolver.resolve('ガギ.tjs').name, 'ガギ.TJS')
+      assert.throws(() => resolver.resolve(other + '.TJS'), /Ambiguous resource name/)
+      assert.deepEqual((await resolver.listDirectory('ガギ/')).entries.map(entry => entry.name), ['ガギ/c.txt'])
+
+      resolver.addAutoPath('base/')
+      resolver.addAutoPath('patch/')
+      resolver.addAutoPath('late/')
+      for (const name of ['ガギ', one, two]) {
+        const expected = (name === 'ガギ' ? 'base/' : name === one ? 'patch/' : 'late/') + name + '.TJS'
+        assert.equal(resolver.resolve('absent/' + name + '.tjs').name, expected)
+        assert.equal((await resolver.resolveAsync('absent/' + name + '.tjs')).name, expected)
+      }
+      assert.throws(() => resolver.resolve('absent/' + other + '.tjs'), /Ambiguous resource name/)
+      await assert.rejects(resolver.resolveAsync('absent/' + other + '.tjs'), /Ambiguous resource name/)
+      resolver.removeAutoPath('patch/')
+      resolver.removeAutoPath('late/')
+      assert.equal((await resolver.resolveAsync('absent/' + other + '.tjs')).name, 'base/ガギ.TJS')
+    } finally { resolver.dispose() }
+  })

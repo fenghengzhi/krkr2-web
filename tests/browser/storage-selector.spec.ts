@@ -69,6 +69,22 @@ function selectorRun(){
 selectorMark("ready");
 `
 
+const kanaSlot = 'game://./savedata/カ\u3099イト\u3099.kdt'
+const kanaFlow = prelude + `
+["before"].save("${kanaSlot}","utf-8");
+["other"].save("savedata/other.kdt","utf-8");
+function selectorRun(){
+ var save=%["title"=>"章の保存","save"=>true,"initialDir"=>"game://./savedata/","filter"=>["章|ガ?ド.kdt"],"defaultExt"=>"kdt"];
+ selectorCheck(Storages.selectFile(save)===1,"kana-select");
+ selectorCheck(save.name==="${kanaSlot}" && save.filterIndex==1,"kana-name");
+ selectorCheck([].load(save.name,"utf-8")[0]=="before","kana-before");
+ ["after"].save(save.name,"utf-8");
+ selectorCheck([].load("savedata/ガイド.kdt","utf-8")[0]=="after","kana-after");
+ selectorMark("after");
+}
+selectorMark("ready");
+`
+
 const cancelFlow =
   prelude +
   String.raw`
@@ -161,6 +177,26 @@ async function attachLogs(page: Page, info: TestInfo) {
 for (const backend of ['asyncify', 'jspi']) {
   for (const binary of [false, true]) {
     const variant = `${backend}/${binary ? 'bytecode' : 'source'}`
+
+    test(`${variant}: a composed filename matches the existing kana slot and still requires overwrite confirmation`, async ({ page }, info) => {
+      const setup = await prepareSystemPage(page, backend), game = controls(page, setup.errors)
+      try {
+        await page.locator('#files').setInputFiles(files(binary, kanaFlow))
+        await game.open()
+        const save = page.getByRole('dialog', { name: '章の保存', exact: true })
+        await expect(save.locator('[data-entry-name]')).toHaveCount(1)
+        await expect(save.locator('[data-entry-name]')).toHaveAttribute('data-entry-name', kanaSlot)
+        await save.getByRole('textbox', { name: '文件名', exact: true }).fill('ガイド')
+        await save.getByRole('button', { name: '保存', exact: true }).click()
+        const overwrite = save.getByRole('group', { name: '确认覆盖', exact: true })
+        await expect(overwrite).toContainText('ガイド.kdt')
+        await expect(mark(page, 'after')).toHaveCount(0)
+        await overwrite.getByRole('button', { name: '覆盖', exact: true }).click()
+        await expect(mark(page, 'after')).toBeVisible()
+        await expect(save).toHaveCount(0)
+        await expect(page.locator('#logs .error')).toHaveCount(0)
+      } finally { await attachLogs(page, info); await game.stop() }
+    })
 
     test(`${variant}: real storage selectors round-trip a Dictionary with filters, default extensions and overwrite confirmation`, async ({
       page,

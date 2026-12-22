@@ -1,6 +1,7 @@
 import type { ImageDecodeSelection } from '../../formats/image/selection.ts'
 import type { Resource } from '../ports/storage.ts'
 import { ProcessedImageProgress, type ImageLoadProgress } from './image-load-progress.ts'
+import { storageLookupKey } from './spelling.ts'
 
 export const autoImageCacheBytes = 32 * 1024 * 1024
 export const maximumImageCacheBytes = 64 * 1024 * 1024
@@ -40,10 +41,9 @@ interface Entry {
 interface Flight { promise: Promise<ProcessedImage>; observations: Observations }
 
 function identityName(name: string): string {
-  // Case folding here is only a conservative mutation index. Actual cache
-  // keys retain the Web resolver's normalized spelling and exact-case identity.
-  return name.replaceAll('\\', '/').replace(/^game:\/\/(?:\.\/|\/)/i, '')
-    .replace(/[A-Z]/g, (letter) => letter.toLowerCase())
+  // Even a previously missing mask can appear under an equivalent spelling.
+  // Keep request keys separate and fold only the invalidation index.
+  return storageLookupKey(name.replaceAll('\\', '/').replace(/^game:\/\/(?:\.\/|\/)/i, ''))
 }
 function basename(name: string): string {
   return name.slice(Math.max(name.lastIndexOf('/'), name.lastIndexOf('>')) + 1)

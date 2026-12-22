@@ -8,6 +8,7 @@ import {
 import type { ScriptValue } from '../script/runtime.ts'
 import { StorageResolver } from './resolver.ts'
 import { SaveOverlay } from './save-overlay.ts'
+import { StorageSpellingIndex } from './spelling.ts'
 import { isSessionImportPath } from './drop.ts'
 import {
   discAddress,
@@ -200,9 +201,9 @@ export class StorageSelector {
 
   private directory(name: string, directories: ReadonlySet<string>): string | undefined {
     if (directories.has(name)) return name
-    const matches = [...directories].filter((entry) => entry.toLowerCase() === name.toLowerCase())
-    if (matches.length > 1) throw new Error(`Ambiguous storage directory: ${name}`)
-    return matches[0]
+    const spellings = new StorageSpellingIndex()
+    for (const entry of directories) spellings.add(entry)
+    return spellings.find(name, directories, 'storage directory')
   }
 
   private async choose(request: StorageSelectorPresentation, encoded: string): Promise<string> {
