@@ -69,7 +69,7 @@ for (const binary of [false, true]) {
       await f.session.stop()
     }
   })
-  test(`${mode}: managed cleanup reads committed geometry without reopening the retired host`, async () => {
+  for (const program of [false, true]) test(`${mode}: managed cleanup reads ${program ? 'detached form defaults during close' : 'committed geometry during invalidation'} without reopening the host`, async () => {
     const geometry = new class extends HeadlessWindowGeometry {
       requests = 0
       retiredIds = new Set<number>()
@@ -81,10 +81,12 @@ for (const binary of [false, true]) {
       override retire(id: number) { this.retiredIds.add(id); super.retire(id) }
     }()
     const f = await windowFixture(binary, `
+var cleanupQueries=0;
 class ReadClosingGeometry {
   var owner;
   function ReadClosingGeometry(window){owner=window;}
   function finalize(){
+    ${program ? 'owner.close();owner.visible=true;owner.setInnerSize(111,90);owner.setZoom(5,3);owner.setMaskRegion(128);owner.update();' : ''}
     trace=owner.caption+":"+owner.width+","+owner.height+","+owner.innerWidth+","+owner.innerHeight+
       ":"+owner.zoomNumer+"/"+owner.zoomDenom+":"+owner.visible+":"+int(isvalid owner);
     managedFinalized++;
@@ -93,12 +95,14 @@ class ReadClosingGeometry {
 `, { windowGeometry: geometry })
     try {
       await f.execute('makeWindow();win.setSize(321,245);win.innerSunken=true;win.setZoom(3,2);win.visible=true;var item=new ReadClosingGeometry(win);win.add(item);')
+      await f.execute('win.onCloseQuery=function(){global.cleanupQueries++;};')
       const requests = geometry.requests
       assert(requests > 0, 'Live Window must use the measurement backend')
-      await f.execute('invalidate win;')
-      assert.equal(await f.session.evaluate('trace'), 'original:321,245,317,241:3/2:1:1')
+      await f.execute(program ? 'win.close();' : 'invalidate win;')
+      assert.equal(await f.session.evaluate('cleanupQueries'), program ? '1' : '0')
+      assert.equal(await f.session.evaluate('trace'), program ? ':0,0,0,0:1/1:0:1' : 'original:321,245,317,241:3/2:1:1')
       assert.equal(await f.session.evaluate('managedFinalized+","+int(isvalid item)+","+int(isvalid win)'), '1,0,0')
-      assert.equal(geometry.requests, requests, 'Cleanup must retain the committed geometry')
+      assert.equal(geometry.requests, requests, 'Cleanup must not measure the retired form')
       assert.deepEqual(f.logs, [], 'Cleanup must not swallow a geometry error')
       await f.execute('delete global.item;delete global.win;')
       await f.restored()

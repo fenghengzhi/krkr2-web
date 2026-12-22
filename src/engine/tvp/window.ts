@@ -69,7 +69,7 @@ class Window {
     }
     var state=global.__host("TVP.record",
       ${nativeRegistration ? '' : '"objects",global.__host("TVP.array"),"keys",global.__host("TVP.array"),"closing",false,'}
-      "menu",null,"device",void,"canClose",false,"userClosing",false);
+      "menu",null,"device",void,"canClose",false,"userClosing",false,"programClosing",false);
     state.id=global.__host("Window.create",this,global.__krkrWindowInvalidate,state);
     __windowId=state.id;
     // Native window construction creates its own class. The game may
@@ -123,11 +123,22 @@ class Window {
   function close() {
     var state=global.__host("Window.state",this);
     if(state.userClosing)return;
-    if(global.__host("Window.modalClose",state.id))return;
+    if(global.__host("Window.interceptClose",state.id))return;
     var window=this;
     state.canClose=true;
-    onCloseQuery(true);
-    if((isvalid window) && state.canClose) invalidate window;
+    state.programClosing=true;
+    try {
+      global.__host("Window.closeQuery",window);
+      if((isvalid window) && state.canClose) {
+        global.__host("Window.hideForClose",state.id,1);
+        invalidate window;
+      }
+    } catch(error) {
+      state.programClosing=false;
+      if(isvalid window)global.__host("Window.closeFailed",state.id);
+      throw error;
+    }
+    state.programClosing=false;
   }
   function __windowUserClose() {
     var state=global.__host("Window.state",this);
@@ -147,17 +158,19 @@ class Window {
   }
   function onCloseQuery(canClose) {
     var state=global.__host("Window.state",this);
+    // Only a synchronous TForm::Close stores permission in CanCloseWork.
+    // A separate base call acts on the window even after a prior reply.
+    if(state.programClosing){state.canClose=!!canClose;return;}
     if(global.__host("Window.modalRespond",state.id,int(!!canClose))) {
       state.userClosing=false;
       if(canClose && global.__host("Window.isMain",state.id)) invalidate this;
       return;
     }
-    if(!state.userClosing){state.canClose=!!canClose;return;}
     state.userClosing=false;
     if(!canClose)return;
     var window=this;
-    if(global.__host("Window.isMain",state.id)) invalidate window;
-    else global.__host("Window.userHide",state.id);
+    global.__host("Window.hideForClose",state.id,0);
+    if((isvalid window) && global.__host("Window.isMain",state.id)) invalidate window;
   }
   ${nativeWindowMethods ? '' : String.raw`
   function bringToFront() { global.__host("Window.activate",global.__host("Window.state",this).id); }

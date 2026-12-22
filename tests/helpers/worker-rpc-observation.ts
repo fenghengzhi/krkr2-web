@@ -3,7 +3,7 @@ import type { Page } from '@playwright/test'
 export interface WorkerRpcObservation {
   workers: { name: string; url: string; calls: number; replies: number; duplicateReplies: number;
     terminated: number; pending: { id: string; method: string }[]; droppedPending: number;
-    errors: { method: string; message: string }[] }[]
+    errors: { method: string; message: string; stack?: string }[] }[]
 }
 type ObservedWindow = Window & { observeSessionWorkerRpc(): WorkerRpcObservation }
 
@@ -51,7 +51,8 @@ export async function installWorkerRpcObservation(page: Page): Promise<void> {
           if (data.type === 'HANDLER' && data.name === 'throw') {
             const value = data.value?.value
             record.errors.push({ method: call.method,
-              message: typeof value?.message === 'string' ? value.message : String(value) })
+              message: typeof value?.message === 'string' ? value.message : String(value),
+              ...(typeof value?.stack === 'string' && { stack: value.stack.slice(0, 8192) }) })
             if (record.errors.length > 64) record.errors.shift()
           }
         })

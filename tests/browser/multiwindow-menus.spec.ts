@@ -1,6 +1,7 @@
-import { test, expect, type Locator, type Page, type TestInfo } from '@playwright/test'
+import { test, expect, type Locator, type Page, type Response, type TestInfo } from '@playwright/test'
 import { evaluate } from '../helpers/browser-expression.ts'
 import { installWorkerRpcObservation, observeWorkerRpc, type WorkerRpcObservation } from '../helpers/worker-rpc-observation.ts'
+import { stopGeometryPage } from '../helpers/window-geometry-browser.ts'
 
 const source = String.raw`
 System.exitOnWindowClose=false;
@@ -24,9 +25,27 @@ crossPopup.onClick=function(){global.toolsB.popup(0,20,20);Debug.message("inacti
 Debug.message("multiwindow-menus-ready");
 `
 
-async function launch(page: Page, backend: string, binary: boolean, info: TestInfo) {
+const chapterSource = String.raw`
+var shelfSave="savedata/menu-branch.txt",shelfQueries=0,shelfFinal="",deferClose=true,shelfCommit=false;
+var shelfLoaded=Storages.isExistentStorage(shelfSave)?[].load(shelfSave,"utf-8")[0]:"new";
+class ChapterShelf extends Window {
+  function ChapterShelf(){super.Window();}
+  function onCloseQuery(canClose){
+    global.shelfQueries++;Debug.message("shelf-query="+global.shelfQueries);
+    if(!global.deferClose)super.onCloseQuery(false);
+  }
+  function answer(decision){super.onCloseQuery(decision);}
+  function finalize(){
+    if(!global.shelfCommit)return;
+    global.shelfFinal=[global.countA,global.countB,global.shelfQueries,int(caption==""),visible,width,height].join("|");
+    [global.shelfFinal].save(global.shelfSave,"utf-8");
+  }
+}
+` + source.replace('var b=new Window();', 'var b=new ChapterShelf();')
+
+async function launch(page: Page, backend: string, binary: boolean, info: TestInfo, gameSource = source) {
   const errors: string[] = []
-  page.on('pageerror', (error) => errors.push(error.message))
+  page.on('pageerror', (error) => errors.push(error.stack?.slice(0, 8192) || error.message))
   await installWorkerRpcObservation(page)
   await page.addInitScript(() => {
     const listeners = new Set<unknown>(),
@@ -85,27 +104,56 @@ async function launch(page: Page, backend: string, binary: boolean, info: TestIn
     'JSPI unavailable',
   )
   const baselineListeners = await listenerCount(page)
-  await page.locator('#files').setInputFiles([
-    {
-      name: 'startup.tjs',
-      mimeType: 'text/plain',
-      buffer: Buffer.from(
-        binary
-          ? 'Scripts.compileStorage("browser-multiwindow-menus.tjs","savedata/browser-multiwindow-menus.cjs",false,true,false);Scripts.execStorage("savedata/browser-multiwindow-menus.cjs");'
-          : 'Scripts.execStorage("browser-multiwindow-menus.tjs");',
-      ),
-    },
-    { name: 'browser-multiwindow-menus.tjs', mimeType: 'text/plain', buffer: Buffer.from(source) },
-  ])
-  await expect(page.getByText('multiwindow-menus-ready', { exact: true })).toBeVisible()
-  await expect(page.locator('#evaluate')).toBeEnabled()
   const a = page.locator('.game-window[data-window-id][aria-label="Menu window A"]'),
     b = page.locator('.game-window[data-window-id][aria-label="Menu window B"]')
-  await expect(a).toBeVisible()
-  await expect(b).toBeVisible()
-  expect(await a.getAttribute('data-window-id')).not.toBe(await b.getAttribute('data-window-id'))
-  await expect(a.locator('.game-menu-group').first()).toBeVisible()
-  await expect(b.locator('.game-menu-group').first()).toBeVisible()
+  // A failed initialize/start RPC can retire the Worker before the first
+  // menu exists. Keep the original failure even if evidence or Stop fails.
+  const assets: { file: string; status: number }[] = []
+  const response = (reply: Response) => {
+    const file = new URL(reply.url()).pathname.split('/').pop()
+    if (file && /^(manifest-.*\.json|session\.worker-.*\.js|.*\.(mjs|wasm))$/.test(file))
+      assets.push({ file, status: reply.status() })
+  }
+  page.on('response', response)
+  try {
+    await page.locator('#files').setInputFiles([
+      {
+        name: 'startup.tjs',
+        mimeType: 'text/plain',
+        buffer: Buffer.from(
+          binary
+            ? 'Scripts.compileStorage("browser-multiwindow-menus.tjs","savedata/browser-multiwindow-menus.cjs",false,true,false);Scripts.execStorage("savedata/browser-multiwindow-menus.cjs");'
+            : 'Scripts.execStorage("browser-multiwindow-menus.tjs");',
+        ),
+      },
+      { name: 'browser-multiwindow-menus.tjs', mimeType: 'text/plain', buffer: Buffer.from(gameSource) },
+    ])
+    await expect(page.getByText('multiwindow-menus-ready', { exact: true })).toBeVisible()
+    await expect(page.locator('#evaluate')).toBeEnabled()
+    await expect(a).toBeVisible()
+    await expect(b).toBeVisible()
+    expect(await a.getAttribute('data-window-id')).not.toBe(await b.getAttribute('data-window-id'))
+    await expect(a.locator('.game-menu-group').first()).toBeVisible()
+    await expect(b.locator('.game-menu-group').first()).toBeVisible()
+  } catch (failure) {
+    const failures: unknown[] = [failure]
+    try {
+      const state = await page.evaluate(() => ({
+        status: document.querySelector('#status')?.textContent,
+        library: document.querySelector('#library-status')?.textContent,
+        logs: document.querySelector('#logs')?.textContent?.slice(-16384),
+        windows: [...document.querySelectorAll('.game-window[data-window-id]')].map(el => el.getAttribute('aria-label')),
+      }))
+      await info.attach('multiwindow-menu-startup', { contentType: 'application/json', body: JSON.stringify({
+        backend, binary, assets, state, rpc: await observeWorkerRpc(page), pageErrors: errors,
+      }, null, 2) })
+    } catch (error) { failures.push(error) }
+    try {
+      if (await page.locator('#stop').isEnabled()) await stopGeometryPage(page)
+    } catch (error) { failures.push(error) }
+    if (failures.length > 1) throw new AggregateError(failures, 'Menu startup and diagnostics failed', { cause: failure })
+    throw failure
+  } finally { page.off('response', response) }
   return {
     a,
     b,
@@ -165,6 +213,42 @@ async function menuScenario(run: () => Promise<void>, cleanup: () => Promise<voi
 for (const backend of ['asyncify', 'jspi']) {
   for (const binary of [false, true]) {
     const mode = `${backend}/${binary ? 'bytecode' : 'source'}`
+
+    test(`${mode}: answering a chapter shelf hides its menu until reopened and only program close saves the route`, async ({ page }, info) => {
+      test.setTimeout(120000)
+      const { a, b, stop } = await launch(page, backend, binary, info, chapterSource)
+      const row = '1|2|2|1|0|0|0'
+      await menuScenario(async () => {
+        await evaluate(page, 'shelfLoaded', 'new')
+        await shortcut(page, b, 'B', 1)
+        await b.locator('.game-window-close').click()
+        await expect(page.getByText('shelf-query=1', { exact: true })).toBeVisible()
+        await evaluate(page, '(b.close(),shelfQueries+","+b.visible)', '1,1')
+        await evaluate(page, '(b.answer(true),int(isvalid b)+","+int(isvalid itemB))', '1,1')
+        await expect(b).toBeHidden()
+        await shortcut(page, a, 'A', 1)
+        await evaluate(page, '(b.visible=true,b.answer(false),b.visible)', '1')
+        await expect(b).toBeVisible()
+        // A direct base answer still acts on the form after that query.
+        await evaluate(page, '(b.answer(true),shelfQueries+","+b.visible)', '1,0')
+        await expect(b).toBeHidden()
+        await evaluate(page, '(b.visible=true,deferClose=false,b.close(),shelfQueries+","+b.visible)', '2,1')
+        await shortcut(page, b, 'B', 2)
+        await evaluate(page, 'int(Storages.isExistentStorage(shelfSave))', '0')
+        await evaluate(page, '(shelfCommit=true,System.eventDisabled=true,b.close(),System.eventDisabled=false,shelfCommit=false,shelfFinal)', row)
+        await expect(b).toHaveCount(0)
+        await expect(a).toBeVisible()
+        await evaluate(page, '[].load(shelfSave,"utf-8")[0]', row)
+      }, stop)
+      const next = await page.context().newPage()
+      try {
+        const reopened = await launch(next, backend, binary, info, chapterSource)
+        await menuScenario(async () => {
+          await evaluate(next, 'shelfLoaded', row)
+          await shortcut(next, reopened.b, 'B', 1)
+        }, reopened.stop)
+      } finally { await next.close() }
+    })
 
     test(`${mode}: each Window owns its menu and the shared shortcut follows the visible active Window`, async ({
       page,

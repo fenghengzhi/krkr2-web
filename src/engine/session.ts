@@ -3501,7 +3501,7 @@ export class EngineSession {
     // Reading key or shift can run game code and retire the target. Never
     // redirect the queued key to whichever Window became active meanwhile.
     const window = this.registeredWindow(id)
-    if (!window) return
+    if (!window || window.formDetached) return
     const record = this.windowMouseKeys(window)
     if (name === 'onKeyPress') {
       const byte = code & 255
@@ -5783,9 +5783,11 @@ export class EngineSession {
         break
       }
       case 'Window.showModal':
+        if (this.windows!.get(number(0)).formDetached) break
         if (!isScriptObject(args[1])) throw new Error('Modal Window request must be an object')
         return this.windowModals!.show(number(0), this.runtime!.objectIdentity(args[1]))
       case 'Window.beginMove':
+        if (this.windows!.get(number(0)).formDetached) break
         if (!isScriptObject(args[1])) throw new Error('Window move request must be an object')
         return this.windowMoves!.begin(number(0), this.runtime!.objectIdentity(args[1]))
       case 'Window.moveAbort':
@@ -5796,9 +5798,16 @@ export class EngineSession {
         if (isScriptObject(args[1]))
           this.windowModals?.abort(number(0), this.runtime!.objectIdentity(args[1]))
         break
-      case 'Window.modalClose':
-        value = this.windowModals?.requestClose(number(0)) ? 1n : 0n
+      case 'Window.interceptClose': {
+        // A finalizer can still call close() on its owner after FormClose.
+        // Only an attached form can start a new query or modal request.
+        const window = this.windows!.get(number(0))
+        value = window.formDetached || this.windowModals?.requestClose(window.id) ? 1n : 0n
         break
+      }
+      case 'Window.closeQuery':
+        if (!isScriptObject(args[0])) throw new TjsError('TJSNativeClassCrash')
+        return this.systemEvents!.closeQuery(args[0])
       case 'Window.modalRespond':
         value = this.windowModals?.respond(number(0), !!number(1)) ? 1n : 0n
         break
@@ -5810,6 +5819,7 @@ export class EngineSession {
         break
       case 'Window.activate': {
         const window = this.windows!.get(number(0))
+        if (window.formDetached) break
         if (window.state.visible && !window.state.focusable && !this.windowModals?.blocked(window.id)) {
           this.windows!.raise(window)
           this.presentWindowViews()
@@ -5863,6 +5873,7 @@ export class EngineSession {
       case 'Window.resize':
       case 'Window.innerResize': {
         const window = this.windows!.get(number(0))
+        if (window.formDetached) break
         while (this.geometryTransactions.has(window.id))
           await this.geometryTransactions.get(window.id)!.catch(() => {})
         const candidate = window.state.copy(),
@@ -5875,6 +5886,7 @@ export class EngineSession {
       }
       case 'Window.position': {
         const window = this.windows!.get(number(0))
+        if (window.formDetached) break
         window.state.assertWindowed()
         await this.setWindowProperty(window, 'left', clipInteger(1))
         await this.setWindowProperty(window, 'top', clipInteger(2))
@@ -5882,20 +5894,32 @@ export class EngineSession {
       }
       case 'Window.constraints': {
         const window = this.windows!.get(number(0)), prefix = text(1)
+        if (window.formDetached) break
         if (prefix !== 'min' && prefix !== 'max') throw new Error('Invalid Window constraint kind')
         window.state.assertWindowed()
         await this.setWindowProperty(window, `${prefix}Width`, clipInteger(2))
         await this.setWindowProperty(window, `${prefix}Height`, clipInteger(3))
         break
       }
-      case 'Window.userHide':
-        // Form.OnCloseQueryCalled uses its own Visible field, not the public
-        // Window setter. Preserve the same hide side effects without its guard.
-        await this.setWindowProperty(this.windows!.get(number(0)), 'visible', 0)
+      case 'Window.hideForClose': {
+        // FormClose hides a windowed form before invalidating its owner.
+        // A direct OnCloseQueryCalled(true) also hides a fullscreen form.
+        const window = this.windows!.get(number(0)), program = !!number(1)
+        if (window.state.visible && !(program && window.state.fullScreen))
+          await this.setWindowProperty(window, 'visible', 0)
+        if (program) window.formDetached = true
         break
+      }
+      case 'Window.closeFailed': {
+        // A throwing script finalizer can leave a valid owner for retry.
+        const window = this.registeredWindow(number(0))
+        if (window) window.formDetached = false
+        break
+      }
       case 'Window.setMaskRegion': {
-        const window = this.windows!.get(number(0)),
-          primary = this.inputControllers.get(window.id)?.root() ?? 0
+        const window = this.windows!.get(number(0))
+        if (window.formDetached) break
+        const primary = this.inputControllers.get(window.id)?.root() ?? 0
         if (window.closing || window.finished) throw new Error('Window has been invalidated')
         if (!primary) throw new TvpError('TVPWindowHasNoLayer', [], 'Window has no primary Layer')
         const pixels = this.layers.bitmap(primary).readPixels,
@@ -5923,6 +5947,7 @@ export class EngineSession {
       }
       case 'Window.removeMaskRegion': {
         const window = this.windows!.get(number(0))
+        if (window.formDetached) break
         if (window.closing || window.finished) throw new Error('Window has been invalidated')
         this.windowRegionRequests.delete(window.id)
         this.publishWindowRegion(window, null)
@@ -5932,8 +5957,9 @@ export class EngineSession {
         await this.postWindowInput(number(0), text(1), number(2), number(3))
         break
       case 'Window.postInput': {
-        const window = this.windows!.get(number(0)),
-          name = text(1)
+        const window = this.windows!.get(number(0))
+        if (window.formDetached) break
+        const name = text(1)
         if (name === 'onKeyPress')
           this.postInput({ type: 'text', text: text(2).slice(0, 1) }, window)
         else if (name === 'onKeyDown' || name === 'onKeyUp')
@@ -5949,26 +5975,36 @@ export class EngineSession {
         break
       }
       case 'Window.get': {
-        const window = this.windows!.get(number(0))
+        const window = this.windows!.get(number(0)), property = text(1)
+        if (window.formDetached) {
+          // WindowImpl has no form after NotifyWindowClose. Never issue a
+          // host measurement while a closing game's finalizers read it.
+          value = property === 'caption' ? '' :
+            ['innerSunken', 'showScrollBars', 'focusable', 'zoomNumer', 'zoomDenom'].includes(property) ? 1n : 0n
+          break
+        }
         // BaseWindow invalidates registered objects before WindowImpl closes
         // the Form. Those finalizers can still read the owner's last committed
         // properties, even though host delivery/measurement was retired first.
         // Reopening geometry here would abort otherwise valid native cleanup.
         if (!this.control.cancelled && !window.closing && !window.finished)
           await this.ensureWindowGeometry(window)
-        const field = window.state[text(1) as keyof WindowState]
+        const field = window.state[property as keyof WindowState]
         if (typeof field !== 'string' && typeof field !== 'boolean' && typeof field !== 'number')
           throw new Error('Unsupported window property')
         value = typeof field === 'string' ? field : BigInt(Number(field))
         break
       }
       case 'Window.set': {
-        await this.setWindowProperty(this.windows!.get(number(0)), text(1),
+        const window = this.windows!.get(number(0))
+        if (window.formDetached) break
+        await this.setWindowProperty(window, text(1),
           typeof args[2] === 'string' ? text(2) : clipInteger(2), true)
         break
       }
       case 'Window.zoom': {
         const window = this.windows!.get(number(0))
+        if (window.formDetached) break
         while (this.geometryTransactions.has(window.id))
           await this.geometryTransactions.get(window.id)!.catch(() => {})
         const candidate = window.state.copy()
@@ -5978,6 +6014,7 @@ export class EngineSession {
       }
       case 'Window.layerPosition': {
         const window = this.windows!.get(number(0))
+        if (window.formDetached) break
         while (this.geometryTransactions.has(window.id))
           await this.geometryTransactions.get(window.id)!.catch(() => {})
         const candidate = window.state.copy()
@@ -5987,7 +6024,9 @@ export class EngineSession {
         break
       }
       case 'Window.update': {
-        const window = this.windows!.get(number(0)), primaryId = this.inputControllers.get(window.id)?.root() ?? 0,
+        const window = this.windows!.get(number(0))
+        if (window.formDetached) break
+        const primaryId = this.inputControllers.get(window.id)?.root() ?? 0,
           primary = this.layers.has(primaryId) ? this.layers.get(primaryId) : undefined,
           drawing = primary && drawDeviceGeometry(window.state, primary.width, primary.height)
         // Form.UpdateWindow exposes the primary source rectangle through the

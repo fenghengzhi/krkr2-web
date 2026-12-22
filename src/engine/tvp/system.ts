@@ -22,7 +22,11 @@ global.__krkrImmediateError=__krkrMakeImmediateError(System.__invokeExceptionHan
 delete global.__krkrMakeImmediateError;
 function __krkrMakeSystemEventPump(application,report){
  var context=%[application:application,report:report];
- return function(token,activation=void){
+ return function(token,activation=void,closeTarget=void){
+  if(closeTarget!==void){
+   try{closeTarget.onCloseQuery(true);}catch(error){this.report(error);}
+   return;
+  }
   if(activation!==void){
    if(!activation)global.__host("System.applicationCompact");
    this.application(activation);return;

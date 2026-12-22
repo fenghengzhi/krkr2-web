@@ -306,6 +306,7 @@ export class SceneTransitions {
     } finally {
       state.sampling = false
     }
+    return undefined
   }
   /** Automatic hooks are delivered once per running clock wake. A copy
    * requested by a script uses the last tick, without consuming a hook. */
@@ -354,6 +355,7 @@ export class SceneTransitions {
       const state = this.tokens.get(token)
       if (state && state.pixelPhase === state.phaseMax) yield* this.finishByHandler(state)
     }
+    return undefined
   }
   private arm(): void {
     if (this.disposed || this.pausedAt !== undefined || !this.continuousActive) {

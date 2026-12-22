@@ -18,6 +18,8 @@ class MultiWindow extends Window {
     if(queryMode=="invalidate"){invalidate this;return;}
     if(queryMode=="nested"){queryMode="";this.close();return;}
     if(queryMode=="defer")return;
+    if(queryMode=="handled"){super.onCloseQuery(false);throw new Exception("chapter-blocked");}
+    if(queryMode=="throw")throw new Exception("chapter-unanswered");
     super.onCloseQuery(allow);
   }
   function answerClose(canClose){super.onCloseQuery(canClose);}
@@ -30,6 +32,10 @@ class MultiWindow extends Window {
 }
 class MultiManaged {
   function finalize(){managedDeaths++;Debug.message("managed-closed");}
+}
+var mainAtExit="";
+class MainObserver {
+  function finalize(){global.mainAtExit=global.a.caption+","+global.a.visible+","+int(isvalid global.a);}
 }
 var a=new MultiWindow("A"),b=new MultiWindow("B");
 function closeMain(){a.close();Debug.message("after-main-close:"+int(isvalid b));}
@@ -320,7 +326,56 @@ for (const binary of [false, true]) {
     }
   })
 
-  test(`${mode}: a deferred secondary user-close answer rejects or hides exactly once without invalidating managed objects`, async () => {
+  test(`${mode}: program close reports a thrown veto to the immediate handler and clears the program flag`, async () => {
+    const f = await fixture(binary)
+    try {
+      await f.execute(`
+        var caughtClose="";
+        System.exceptionHandler=function(error){global.caughtClose=error.message;return true;};
+        b.queryMode="handled";b.close();
+      `)
+      assert.equal(await f.session.evaluate('caughtClose+"|"+b.queries+"|"+b.visible+"|"+int(isvalid b)'), 'chapter-blocked|1|1|1')
+      await f.execute('b.answerClose(true);')
+      assert.equal(await f.session.evaluate('b.visible+"|"+b.queries+"|"+int(isvalid b)'), '0|1|1')
+      await f.execute('b.visible=true;System.eventDisabled=true;b.close();System.eventDisabled=false;')
+      assert.equal(await f.session.evaluate('int(isvalid b)+"|"+bDeaths+"|"+trace.join(",")'), '0|1|B:query')
+    } finally { await f.session.stop() }
+  })
+
+  test(`${mode}: a handled close query exception keeps default permission unless the handler vetoes`, async () => {
+    const f = await fixture(binary)
+    try {
+      await f.execute(`
+        var pendingClose=[];
+        System.exceptionHandler=function(error){
+          global.pendingClose.add(error.message);
+          if(global.pendingClose.count==1)global.b.answerClose(false);
+          return true;
+        };
+        b.queryMode="throw";b.close();
+      `)
+      assert.equal(await f.session.evaluate('[isvalid b,b.visible,b.queries,bDeaths].join(",")'), '1,1,1,0')
+      await f.execute('b.close();')
+      assert.equal(await f.session.evaluate('[isvalid b,bDeaths,pendingClose.join("|")].join(",")'),
+        '0,1,chapter-unanswered|chapter-unanswered')
+    } finally { await f.session.stop() }
+  })
+
+  test(`${mode}: the base answer alone can end the main Window and leave a secondary book alive`, async () => {
+    const f = await fixture(binary)
+    try {
+      await f.execute('System.exitOnWindowClose=false;a.add(new MainObserver());a.answerClose(false);')
+      assert.equal(await f.session.evaluate('a.visible+","+a.queries'), '1,0')
+      await f.execute('a.answerClose(true);')
+      await f.session.idle()
+      assert.equal(await f.session.evaluate('mainAtExit'), 'A,0,1')
+      assert.equal(await f.session.evaluate('[isvalid a,isvalid b,b.visible,aDeaths,Window.mainWindow===null,trace.count].join(",")'), '0,1,1,1,1,0')
+      assert.equal(f.session.inspectOwnership().windowSources, 1)
+      assert.equal(f.session.snapshot().state, 'running')
+    } finally { await f.session.stop() }
+  })
+
+  test(`${mode}: a deferred secondary user-close answer rejects or hides without invalidating managed objects`, async () => {
     const f = await fixture(binary)
     try {
       await f.execute('b.queryMode="defer";var managed=new MultiManaged();b.add(managed);')
@@ -343,10 +398,10 @@ for (const binary of [false, true]) {
         ),
         '0,1,1,0,0',
       )
-      // The pending flag was cleared by the answer. A later answer alone is
-      // program permission state; it cannot hide an independently reopened UI.
+      // WindowFormUnit only stores permission during ProgramClosing.
+      // A direct base call hides a reopened secondary.
       await f.execute('b.visible=true;b.answerClose(true);')
-      assert.equal(await f.session.evaluate('b.visible+","+b.queries'), '1,2')
+      assert.equal(await f.session.evaluate('b.visible+","+b.queries+","+(isvalid managed)'), '0,2,1')
       await f.execute('b.queryMode="";')
       await f.session.evaluate('closeSecondary()')
       assert.equal(await f.session.evaluate('bDeaths+","+managedDeaths'), '1,1')
@@ -391,7 +446,7 @@ for (const binary of [false, true]) {
       await f.execute('a.failFinalizer=true;')
       assert.equal(await f.session.evaluate('tryMainFinalizer()'), 'multiwindow-finalizer')
       assert.equal(f.session.snapshot().state, 'running')
-      assert.equal(await f.session.evaluate('(Window.mainWindow===a)+","+(isvalid a)'), '1,1')
+      assert.equal(await f.session.evaluate('(Window.mainWindow===a)+","+(isvalid a)+","+a.caption'), '1,1,A')
       await f.execute('a.failFinalizer=false;')
       await f.session.evaluate('closeMain()')
       assert.ok(['stopping', 'stopped'].includes(f.session.snapshot().state))

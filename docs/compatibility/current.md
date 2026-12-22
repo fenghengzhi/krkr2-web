@@ -1,5 +1,7 @@
 # 当前实现范围
 
+第 373 批区分脚本关闭、用户答复和直接失效时的可见性、属性与已登记对象清理顺序。待托管验证。[373 兼容范围](../decisions/373-window-close-confirmation-and-chapter-shelves.md)
+
 第 372 批接入 `vomMFEVR` 窗口播放、异步状态通知、音量和帧时钟，使用会话协议 90。待托管验证。[372 兼容范围](../decisions/372-mf-cutscenes-and-stalled-preroll.md)
 
 第 371 批处理音频先行的过场回零、Overlay 和 Mixer 暂停取帧，以及定位期间光标取色。待托管验证。[371 兼容范围](../decisions/371-movie-rewinds-and-cursor-backdrops.md)

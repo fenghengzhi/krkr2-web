@@ -633,6 +633,12 @@ export class SystemEvents {
     return this.pump && !this.disposed
       ? { kind: 'invoke', callback: this.pump, args: [0n, active ? 1n : 0n] } : empty()
   }
+  /** Program close posts an immediate query on the current TJS stack.
+   * Disabled events leave the form's default permission untouched. */
+  closeQuery(target: ScriptObject): HostReply {
+    return this.pump && !this.disposed && !this.disabled
+      ? { kind: 'invoke', callback: this.pump, args: [0n, undefined, target] } : empty()
+  }
   report(message: string, handled: boolean): void {
     if (!handled) this.setDisabled(true)
     this.error(message, handled)

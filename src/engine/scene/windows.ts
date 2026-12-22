@@ -16,6 +16,9 @@ export interface WindowRecord {
   readonly scriptState: ScriptWeakObject
   readonly cleanup: ScriptObject
   closing: boolean
+  /** Native FormClose disconnects its form before programmatic
+   * invalidation. Direct invalidation keeps it through managed cleanup. */
+  formDetached?: boolean
   finished: boolean
   resizePending: boolean
   menu: number

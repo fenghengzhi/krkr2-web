@@ -354,7 +354,7 @@ test('FFmpeg delayed initialization keeps the complete offset movie and both lan
     assert.equal(result.tracks[1]!.id, Number(report.streams.filter(row => row.codec_name === 'aac')[audio]!.id))
     for (const track of result.tracks) {
       assert.equal(track.track.value, result.duration.value)
-      const edit = boxes(selected.bytes, track.box.body, track.box.end).find(b => b.kind === 'edts')
+      const edit: Box | undefined = boxes(selected.bytes, track.box.body, track.box.end).find(b => b.kind === 'edts')
       assert(edit)
       assert.deepEqual(selected.bytes.slice(edit.start, edit.end), input.slice(edit.start, edit.end))
     }

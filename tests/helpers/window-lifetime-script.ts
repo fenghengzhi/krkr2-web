@@ -49,10 +49,55 @@ function observeLockedWindow(){
   System.exitOnWindowClose=savedExit;
   return row;
 }
+var formQueries=0,formAtFinalize="";
+class CloseObservation extends Window {
+  var allow=false;
+  function CloseObservation(){
+    super.Window();caption="Chapter index";setInnerSize(240,160);setZoom(3,2);visible=true;
+  }
+  function answer(value){super.onCloseQuery(value);}
+  function onCloseQuery(value){global.formQueries++;super.onCloseQuery(allow);}
+  function finalize(){
+    global.formAtFinalize=[int(caption==""),visible,width,height,innerWidth,innerHeight,
+      zoomNumer,zoomDenom,innerSunken,showScrollBars,focusable].join(",");
+  }
+}
+function observeWindowAnswer(){
+  var saved=System.exitOnWindowClose;
+  System.exitOnWindowClose=false;
+  var book=new Window(),index=new CloseObservation();
+  global.formQueries=0;global.formAtFinalize="";
+  index.close();
+  var fields=[index.visible];
+  index.answer(false);fields.add(index.visible);
+  index.answer(true);fields.add(index.visible);fields.add(int(isvalid index));
+  index.visible=true;index.answer(true);fields.add(index.visible);
+  index.allow=true;index.visible=true;index.close();
+  fields.add(int(isvalid index));fields.add(global.formQueries);fields.add(global.formAtFinalize);
+  invalidate book;
+  System.exitOnWindowClose=saved;
+  return fields.join("|");
+}
+function observeDisabledWindowClose(){
+  var saved=System.exitOnWindowClose,disabled=System.eventDisabled;
+  System.exitOnWindowClose=false;
+  var book=new Window(),index=new CloseObservation();
+  global.formQueries=0;global.formAtFinalize="";
+  System.eventDisabled=true;
+  try{index.close();}catch(e){System.eventDisabled=disabled;throw e;}
+  System.eventDisabled=disabled;
+  var fields=[int(isvalid index),global.formQueries,global.formAtFinalize];
+  if(isvalid index)invalidate index;
+  invalidate book;
+  System.exitOnWindowClose=saved;
+  return fields.join("|");
+}
 `
 export const windowRegistrationCases = [
   { id: 'window-bound-release', expression: 'observeWindowRegistration()', expected: '|item,context,next' },
   { id: 'window-locked-registrations', expression: 'observeLockedWindow()', expected: 'first,last|0|0|1|1' },
+  { id: 'window-close-answer', expression: 'observeWindowAnswer()', expected: '1|1|0|1|0|0|2|1,0,0,0,0,0,1,1,1,1,1' },
+  { id: 'window-close-disabled', expression: 'observeDisabledWindowClose()', expected: '0|0|1,0,0,0,0,0,1,1,1,1,1' },
 ] as const
 
 /** Shared source definitions for Node and both browser VM backends. */
