@@ -36,6 +36,10 @@ export type WebVideoLifetimeCase =
   | 'cue-tail-seek'
   | 'cue-tail-rearm'
   | 'playback-pause-clock'
+  | 'playback-pause-boundary'
+  | 'playback-pause-transfer'
+  | 'playback-pause-retire'
+  | 'playback-pause-reset'
   | 'playback-pause-page'
   | 'playback-pause-close'
   | 'playback-pause-selection-deadline'
@@ -2433,9 +2437,10 @@ export async function exerciseWebVideoLifetime(name: WebVideoLifetimeCase, bytes
         comparedBytes: lastImage.length, clock: lastClock })
     } else if (name.startsWith('playback-pause-')) {
       const timeline = await readVideoTimeline(bytes)
-      check(timeline?.audioStreams === 2, 'Playback pause requires a real bilingual movie')
-      await send({ op: 'open', id: 7, epoch: 1, name: 'numbered.mp4', bytes, timeline,
-        settings: { ...defaultVideoSettings(), visible: true } })
+      const pageReset = name === 'playback-pause-reset'
+      check(timeline?.audioStreams === (pageReset ? 1 : 2), 'Unexpected playback pause soundtrack count')
+      await send({ op: 'open', id: 7, epoch: 1, name: pageReset ? 'colors-sound.mp4' : 'numbered.mp4', bytes, timeline,
+        settings: { ...defaultVideoSettings(), visible: true, mode: pageReset ? 1 : 0, loop: pageReset } })
       const video = node.querySelector('video')!
       await send({ op: 'play', id: 7, epoch: 1 })
       await until(() => !video.paused && video.currentTime > .05)
@@ -2485,6 +2490,115 @@ export async function exerciseWebVideoLifetime(name: WebVideoLifetimeCase, bytes
         'Failed script pause lost frame delivery or restarted the decoder')
         switchEvidence.push({ phase: 'denied', armed, delivered: deliveredFrames - delivered,
           moving, clock: video.currentTime, error })
+      } else if (name === 'playback-pause-boundary' || name === 'playback-pause-transfer' || name === 'playback-pause-retire') {
+        const clock = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, 'currentTime')!
+        const before = .2062616666665948, frozen = .3322980423331048, drift = .33351750066675784
+        const pagePause = name !== 'playback-pause-boundary', retiring = name === 'playback-pause-retire'
+        const plays = playClocks.length, writes: number[] = []
+        if (!timeline || videoFrameAt(timeline, frozen * 1000) !== 3 || videoFrameAt(timeline, drift * 1000) !== 4)
+          throw new Error('Expected a sample boundary at one third of a second')
+        // Reproduce the three archived clock readings. Pause, the exact
+        // corrective seek and playback after the seek are all native.
+        let reading = before, pausedAt: number | undefined, replied = false
+        Object.defineProperty(video, 'currentTime', { configurable: true,
+          get() { return reading },
+          set(value: number) {
+            writes.push(value)
+            Reflect.deleteProperty(video, 'currentTime')
+            if (pagePause) Object.defineProperty(video, 'seeking', { configurable: true, get: () => true })
+            clock.set!.call(video, value)
+          } })
+        video.addEventListener('pause', () => {
+          pausedAt = clock.get!.call(video)
+          reading = frozen
+          window.setTimeout(() => { reading = drift }, 0)
+        }, { once: true })
+        if (pagePause) {
+          host.setPagePaused(true)
+          await until(() => writes.length > 0)
+        }
+        const command = pagePause ? 'pause' : 'stop'
+        const stopped = send({ op: command, id: 7, epoch: 2 }).then(result => { replied = true; return result })
+        const inspecting = send({ op: 'inspect', id: 7, epoch: 2 })
+        if (pagePause) {
+          // Both requests have reached the host before the seek can finish.
+          await send({ op: 'pauseAll', paused: true })
+          host.setPagePaused(false)
+          await send({ op: 'pauseAll', paused: false })
+          check(!replied && video.seeking && video.paused && !frames.size && playClocks.length === plays,
+            'Page resume overtook the shared pause correction')
+        }
+        check(writes.length <= 1, 'Duplicate pause correction')
+        if (retiring) {
+          const cancelled = Promise.all([rejected(stopped), rejected(inspecting)])
+          await send({ op: 'close', id: 7, epoch: 3 })
+          Reflect.deleteProperty(video, 'seeking')
+          const failures = await cancelled
+          check(failures.every(error => error.includes('cancel')) && !video.isConnected &&
+            !frames.size && !urls.size && !audio.size && playClocks.length === plays,
+          'Close during a pause correction left a live decoder ' + JSON.stringify(failures))
+          switchEvidence.push({ phase: name, failures, writes, pausedAt })
+        } else {
+          if (pagePause) Reflect.deleteProperty(video, 'seeking')
+          const [{ snapshot }, { snapshot: read }] = await Promise.all([stopped, inspecting])
+          const actual = video.currentTime
+          const evidence = { phase: name, before, frozen, drift, pausedAt, writes, snapshot, read, actual, pauseClocks }
+          check(writes.length === 1 && writes[0] === frozen && pausedAt !== undefined &&
+            video.paused && !video.seeking && Math.abs(actual - frozen) <= 1e-6 &&
+            snapshot?.status === command && snapshot.position === 332 && snapshot.frame === 4 &&
+            read?.status === command && read.position === 332 && read.frame === 4 && !frames.size,
+          'Playback correction lost the pause clock ' + JSON.stringify(evidence))
+          await send({ op: 'play', id: 7, epoch: 3 })
+          check(playClocks.length === plays + 1 && playClocks[plays]?.position === actual,
+            'Resume lost the corrected position ' + JSON.stringify(evidence))
+          await until(() => !video.paused && video.currentTime > actual + .02)
+          switchEvidence.push(evidence)
+        }
+      } else if (name === 'playback-pause-reset') {
+        // Tests 459, WebKit 1/8. The native pause event was followed by
+        // an unrequested zero timeupdate after the 32 ms check had finished.
+        const clock = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, 'currentTime')!
+        const before = .09460004166666636, frozen = .09597595833332662
+        for (const phase of ['timeupdate', 'silent', 'rewind'] as const) {
+          await until(() => !video.paused && video.currentTime > .16)
+          const plays = playClocks.length, writes: number[] = []
+          let reading: number | undefined = before
+          Object.defineProperty(video, 'currentTime', { configurable: true,
+            get() { return reading ?? clock.get!.call(video) },
+            set(value: number) {
+              writes.push(value)
+              reading = undefined
+              clock.set!.call(video, value)
+            } })
+          video.addEventListener('pause', () => { reading = frozen }, { once: true })
+          host.setPagePaused(true)
+          const settled = await send({ op: 'inspect', id: 7, epoch: 1 })
+          check(video.paused && !video.seeking && !frames.size && !writes.length &&
+            settled.snapshot?.position === 96 && settled.snapshot.status === 'play',
+          'The suspended movie did not confirm its pause position')
+          if (phase === 'rewind') {
+            // A genuine script rewind must retire the suspended position
+            // before the browser can publish the same zero timeupdate.
+            await send({ op: 'rewind', id: 7, epoch: 2, silent: true })
+          } else reading = 0
+          const expected = phase === 'rewind' ? 0 : frozen
+          if (phase !== 'silent') {
+            video.dispatchEvent(new Event('timeupdate'))
+            video.dispatchEvent(new Event('timeupdate'))
+            const read = await send({ op: 'inspect', id: 7, epoch: phase === 'rewind' ? 2 : 1 })
+            check(video.paused && !video.seeking && Math.abs(video.currentTime - expected) <= 1e-6 &&
+              read.snapshot?.position === Math.round(expected * 1000) && !frames.size && playClocks.length === plays,
+            'Suspended movie exposed an unexpected clock ' + JSON.stringify({ phase, read, writes, pauseClocks }))
+          }
+          host.setPagePaused(false)
+          await until(() => playClocks.length > plays && !video.paused && video.currentTime > expected + .02)
+          Reflect.deleteProperty(video, 'currentTime')
+          const resumed = playClocks[plays]!.position
+          const evidence = { phase, writes, resumed, plays: playClocks.length - plays, position: settled.snapshot?.position }
+          check(writes.length === 1 && writes[0] === expected && evidence.plays === 1 && Math.abs(resumed - expected) <= 1e-6,
+            'Incorrect page resume ' + JSON.stringify({ evidence, pauseClocks }))
+          switchEvidence.push(evidence)
+        }
       } else if (name === 'playback-pause-page') {
         for (const phase of ['resume', 'explicit-pause'] as const) {
           const gate = holdPause(video), before = playClocks.length

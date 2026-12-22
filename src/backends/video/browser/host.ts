@@ -183,17 +183,40 @@ export class WebVideoHost {
   private pausePlayback(movie: Movie, stage?: VideoStage): Promise<void> {
     const schedule = (callback: () => void, delay: number) => this.timeouts.start(delay, callback)
     const video = movie.element
-    const handoff = stage && movie.status === 'play' && !video.paused && !video.seeking
+    const beforePause = !video.paused && !video.seeking && !video.ended && video.readyState >= 2 && !video.error
+      ? video.currentTime : undefined
+    const origin = stage && movie.status === 'play' && !video.paused && !video.seeking
       ? { signal: stage.abort.signal,
           inspected: movie.inspectedPlayingTime,
-          beforePause: !video.ended && video.readyState >= 2 && !video.error ? video.currentTime : undefined,
-          confirmed: (seconds: number) => { stage.pauseSeconds = seconds } } : undefined
+          beforePause,
+          confirmed: (seconds: number) => { stage.pauseSeconds = seconds } }
+      : !stage && beforePause !== undefined && !movie.seeking && !movie.loopRestart && !movie.privateDecoder
+        ? { beforePause, frameAt: (ms: number) => this.snapshot(movie, ms).frame,
+            suspended: movie.status === 'play' && this.isPaused
+              ? (seconds: number) => { movie.playbackPause.suspendedClock = seconds } : undefined }
+        : undefined
     movie.inspectedPlayingTime = undefined
     return movie.playbackPause.start(video, movie.abort.signal, schedule, stage?.abort.signal,
       signal => confirmPlaybackClock(video, movie.timeline, signal, schedule, seconds => {
         this.current(movie)
-        return this.seekSeconds(movie, seconds, { exact: true, signal })
-      }, handoff))
+        return this.seekSeconds(movie, seconds, { exact: true, signal, pause: true })
+      }, origin))
+  }
+  private resumeAfterPause(movie: Movie, pending: Promise<void>): void {
+    void pending.then(() => {
+      if (movie.status === 'play') this.play(movie)
+    }).catch(error => { if (!movie.disposed) this.fail(error) })
+  }
+  private restoreSuspendedClock(movie: Movie): boolean {
+    if (movie.playbackPause.suspendedClock === undefined || movie.status !== 'play' || movie.disposed ||
+        movie.switching || movie.privateDecoder || movie.loopRestart || movie.seeking) return false
+    const pending = movie.playbackPause.restoreIfReset(movie.element, seconds => {
+      this.current(movie)
+      return this.seekSeconds(movie, seconds, { exact: true, pause: true })
+    })
+    if (!pending) return false
+    this.resumeAfterPause(movie, pending)
+    return true
   }
   private applyPause(): void {
     const movies = new Set(this.movies.values())
@@ -215,9 +238,7 @@ export class WebVideoHost {
         } else if (!movie.switching && !movie.playbackPause.pending) {
           // Page and game suspension may overlap. If both end before the
           // pause event, only this owner may resume the committed decoder.
-          void this.pausePlayback(movie).then(() => {
-            if (movie.status === 'play') this.play(movie)
-          }).catch(error => { if (!movie.disposed) this.fail(error) })
+          this.resumeAfterPause(movie, this.pausePlayback(movie))
         }
       } else {
         movie.firstFrameRecovery?.resume()
@@ -864,6 +885,9 @@ export class WebVideoHost {
   private play(movie: Movie): void {
     if (movie.disposed || movie.switching || movie.playbackPause.pending || movie.loopRestart || this.isPaused) return
     if (movie.endedPending && movie.element.ended) return
+    // A fully frozen page may have missed the late timeupdate entirely.
+    if (this.restoreSuspendedClock(movie)) return
+    movie.playbackPause.suspendedClock = undefined
     movie.inspectedPlayingTime = undefined
     const epoch = movie.epoch
     this.arm(movie)
@@ -954,10 +978,11 @@ export class WebVideoHost {
       throw new Error('Video position is outside the stream')
     return this.seekSeconds(movie, position / 1000)
   }
-  private checkSeek(movie: Movie, epoch: number, loop = false): void {
-    // Only Pause or Stop can take the epoch while a natural-loop rewind
-    // is pending. Finish that seek for the new owner, without resuming it.
-    const stopping = loop && movie.loopRestart && (movie.status === 'pause' || movie.status === 'stop')
+  private checkSeek(movie: Movie, epoch: number, loop = false, pause = false): void {
+    // Pause or Stop can take over a natural-loop rewind or a pending
+    // page pause. Finish only that shared seek for the new owner.
+    const stopping = (loop && movie.loopRestart || pause && movie.playbackPause.pending) &&
+      (movie.status === 'pause' || movie.status === 'stop')
     if (movie.disposed || (movie.epoch !== epoch && !stopping))
       throw new Error('Video seek was closed or superseded')
   }
@@ -979,14 +1004,15 @@ export class WebVideoHost {
     return videoSeekTime(movie.element, time)
   }
   private async seekSeconds(movie: Movie, time: number, options: {
-    exact?: boolean; resolvedTarget?: boolean; refreshPaused?: boolean; signal?: AbortSignal; loop?: boolean
+    exact?: boolean; resolvedTarget?: boolean; refreshPaused?: boolean; signal?: AbortSignal; loop?: boolean; pause?: boolean
   } = {}): Promise<void> {
     const epoch = movie.epoch, { exact, resolvedTarget, refreshPaused } = options
     if (!Number.isFinite(time) || time < 0 || time > movie.element.duration)
       throw new Error('Video position is outside the stream')
+    movie.playbackPause.suspendedClock = undefined
     if (exact && !refreshPaused && !movie.element.seeking && movie.element.readyState >= 2 && movie.element.currentTime === time) return
     const target = exact || resolvedTarget ? videoSeekTime(movie.element, time) : await this.seekTarget(movie, time, false, options.loop)
-    this.checkSeek(movie, epoch, options.loop)
+    this.checkSeek(movie, epoch, options.loop, options.pause)
     if (exact && target !== time) throw new Error('Selected track cannot seek to the current video position')
     if (resolvedTarget && target !== time) throw new Error('Video seek target is no longer addressable')
     time = target
@@ -996,7 +1022,7 @@ export class WebVideoHost {
     this.cancelFrame(movie)
     try {
       await seekVideoClock(movie.element, time, (ready, start) => this.wait(movie, 'seeked', () => {
-        this.checkSeek(movie, epoch, options.loop)
+        this.checkSeek(movie, epoch, options.loop, options.pause)
         return ready()
       }, start, 100, undefined, options.signal), refreshPaused, exact ? frozenSeekTime(movie.element, time) : time)
     } finally {
@@ -2059,7 +2085,9 @@ export class WebVideoHost {
   private bindMovie(movie: Movie): void {
     const element = movie.element
     element.ontimeupdate = () => {
-      try { this.advanceClock(movie) } catch (error) { this.fail(error) }
+      try {
+        if (!this.restoreSuspendedClock(movie)) this.advanceClock(movie)
+      } catch (error) { this.fail(error) }
     }
     element.onended = () => {
       if (element.ended && !this.advanceClock(movie)) this.finishPlayback(movie)
@@ -2298,6 +2326,7 @@ export class WebVideoHost {
       source: movie.source.retain(), disposed: false,
     })
     stage.phase = 'pause'
+    movie.playbackPause.suspendedClock = undefined
     movie.switching = stage
     let committed = false, candidate: Movie | undefined, retained: Pixels | undefined, reserved = 0
     try {
@@ -2567,6 +2596,7 @@ export class WebVideoHost {
         interrupted = movie
         this.retireStage(movie.switching)
       }
+      if (command.op !== 'seek' && command.op !== 'rewind') this.restoreSuspendedClock(movie)
       const pending = movie.playbackPause.pending
       if (!pending) break
       // Take ownership of a page or handoff pause now, before a quick
@@ -2660,6 +2690,7 @@ export class WebVideoHost {
       this.cancelFrame(movie)
       try {
         await this.pausePlayback(movie)
+        movie.playbackPause.suspendedClock = undefined
       } catch (error) {
         // A rejected DOM pause can leave playback running. Keep delivering
         // its real frames without replaying or seeking that moving decoder.
@@ -2719,6 +2750,7 @@ export class WebVideoHost {
   private disposeMovie(movie: Movie): void {
     if (movie.disposed) return
     movie.disposed = true
+    movie.playbackPause.suspendedClock = undefined
     movie.seenSamples.dispose()
     movie.inFlight = undefined
     let primary: unknown,

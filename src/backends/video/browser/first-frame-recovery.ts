@@ -348,18 +348,43 @@ export function pauseVideoForClock(video: EventTarget & { readonly paused: boole
 }
 
 type PauseSchedule = (callback: () => void, delay: number) => () => void
+type PauseClock = Pick<HTMLVideoElement, 'paused' | 'currentTime' | 'readyState' | 'seeking' | 'duration' |
+  'ended' | 'seekable' | 'error'>
+type PauseOrigin = {
+  signal: AbortSignal
+  beforePause?: number
+  inspected?: number
+  confirmed(seconds: number): void
+} | {
+  beforePause: number
+  frameAt(milliseconds: number): number
+  suspended?(seconds: number): void
+}
+const pauseClockDelay = 32
+
+function seekableTogether(ranges: TimeRanges, low: number, high: number): boolean {
+  for (let i = 0; i < ranges.length; i++)
+    if (ranges.start(i) <= low && high <= ranges.end(i)) return true
+  return false
+}
+
+function verifyPausedClock(video: PauseClock, seconds: number): void {
+  if (!video.paused || video.error || video.ended || video.seeking || video.readyState < 2 ||
+      !matchesVideoClock(video.currentTime, seconds * 1000))
+    throw new Error('Video decoder did not restore the pause event clock')
+}
 
 /** WebKit can publish a second media clock after dispatching pause.
- * Ordinary pauses only correct small advances within one picture. An
- * active track change must also prevent a jump back to the last seek
+ * An active track change must also prevent a jump back to the last seek
  * when the replacement starts. Both clocks must be in one seekable range. */
 export async function confirmPlaybackClock(
-  video: Pick<HTMLVideoElement, 'paused' | 'currentTime' | 'readyState' | 'seeking' | 'duration' | 'ended' |
-    'seekable' | 'error'>,
+  video: PauseClock,
   timeline: VideoTimeline | undefined, signal: AbortSignal, schedule: PauseSchedule,
   restore: (seconds: number) => Promise<void>,
-  handoff?: { signal: AbortSignal; beforePause?: number; inspected?: number; confirmed(seconds: number): void },
+  origin?: PauseOrigin,
 ): Promise<void> {
+  const handoff = origin && 'confirmed' in origin ? origin : undefined
+  const playback = origin && 'frameAt' in origin ? origin : undefined
   const stopped = video.currentTime, before = handoff?.beforePause
   if (!timeline?.times.length || video.ended || video.seeking || video.readyState < 2 || video.error ||
       !(stopped > 0 && stopped < video.duration && stopped * 1000 < timeline.duration)) return
@@ -397,40 +422,72 @@ export async function confirmPlaybackClock(
   await new Promise<void>(resolve => {
     const finish = () => { signal.removeEventListener('abort', cancel); resolve() }
     const cancel = () => { clear(); finish() }
-    const clear = schedule(finish, 32)
+    const clear = schedule(finish, pauseClockDelay)
     signal.addEventListener('abort', cancel, { once: true })
   })
   check()
   const later = video.currentTime
   if (video.ended || video.seeking || video.readyState < 2 || !(later >= 0 && later < video.duration)) return
   if (frozen !== stopped && (handoff?.signal.aborted || later > frozen || !videoSampleStarted(start, later * 1000))) return
+  const moving = playback && playback.beforePause > 0 && playback.beforePause <= stopped ? playback : undefined
   const publish = () => {
     // Keep the original double, even if seeking the old element rounded it
     // to a whole microsecond. A withdrawn stage cannot supply a new clock.
     if (handoff && !handoff.signal.aborted) handoff.confirmed(frozen)
+    // A suspended movie can receive a much later timeupdate. Remember
+    // only a settled clock, and never retry a reset already corrected here.
+    if (later > 0) moving?.suspended?.(frozen)
   }
   if (matchesVideoClock(later, position)) return publish()
   // An advancing clock after pause is not a stable rollback.
   if (crossFrame && !matchesVideoClock(later, stopped * 1000)) return
   if (later < frozen) {
-    if (!handoff || handoff.signal.aborted || later * 1000 < timeline.times[0]!) return
-  } else if (later * 1000 >= end - .001) return
-  const ranges = video.seekable
-  for (let i = 0; i < ranges.length; i++) {
-    if (!(ranges.start(i) <= Math.min(stopped, frozen, later) && Math.max(frozen, later) <= ranges.end(i))) continue
-    await restore(frozen)
-    check()
-    if (video.ended || video.seeking || video.readyState < 2 || !matchesVideoClock(video.currentTime, position))
-      throw new Error('Video decoder did not restore the pause event clock')
-    return publish()
+    if (handoff) {
+      if (handoff.signal.aborted || later * 1000 < timeline.times[0]!) return
+    } else if (!moving?.suspended || later !== 0) return
+  } else if (later * 1000 >= end - .001) {
+    // The presentation boundary can pass between pause and the platform's
+    // last clock publication, even though GetFrame still names the same
+    // frame. Only the running decoder may correct that single boundary.
+    const time = later * 1000, nextEnd = timeline.times[frame + 2] ?? timeline.duration
+    if (!moving ||
+        time - position > pauseClockDelay || !(end + .001 < time && time < nextEnd - .001) ||
+        videoPresentedFrameAt(timeline, end) !== frame + 1) return
+    const publicFrame = moving.frameAt(position)
+    if (!Number.isSafeInteger(publicFrame) || publicFrame < 0 || publicFrame !== moving.frameAt(time)) return
   }
+  if (!seekableTogether(video.seekable, Math.min(stopped, frozen, later), Math.max(frozen, later))) return
+  await restore(frozen)
+  check()
+  verifyPausedClock(video, frozen)
+  publish()
 }
 
 /** The committed decoder owns its pause event, even if the track change
  * that requested it is withdrawn before the browser dispatches it. */
 export class VideoPlaybackPause {
   private wait?: Promise<void>
+  suspendedClock?: number
   get pending(): Promise<void> | undefined { return this.wait }
+
+  /** A paused WebKit decoder can return to zero without a seek, long
+   * after pause settled. Share the correction with commands and resume
+   * exactly as for the initial pause, without polling the hidden page. */
+  restoreIfReset(video: PauseClock, restore: (seconds: number) => Promise<void>): Promise<void> | undefined {
+    const seconds = this.suspendedClock
+    if (seconds === undefined || this.wait) return
+    const current = video.currentTime
+    const stable = video.paused && !video.seeking && !video.ended && !video.error && video.readyState >= 2
+    if (stable && matchesVideoClock(current, seconds * 1000)) return
+    this.suspendedClock = undefined
+    if (!stable || current !== 0 || !(seconds > 0 && seconds < video.duration) ||
+        !seekableTogether(video.seekable, 0, seconds)) return
+    const wait = Promise.resolve().then(() => restore(seconds))
+      .then(() => verifyPausedClock(video, seconds))
+      .finally(() => { if (this.wait === wait) this.wait = undefined })
+    this.wait = wait
+    return wait
+  }
 
   start(video: EventTarget & { readonly paused: boolean; pause(): void }, lifetime: AbortSignal,
     schedule: PauseSchedule, handoff?: AbortSignal, confirm?: (signal: AbortSignal) => Promise<void>): Promise<void> {

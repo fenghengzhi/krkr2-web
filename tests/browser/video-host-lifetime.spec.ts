@@ -52,6 +52,10 @@ for (const name of [
   'cue-tail-page',
   'cue-tail-seek',
   'playback-pause-clock',
+  'playback-pause-boundary',
+  'playback-pause-transfer',
+  'playback-pause-retire',
+  'playback-pause-reset',
   'playback-pause-page',
   'playback-pause-close',
   'playback-pause-selection-deadline',
@@ -173,6 +177,8 @@ for (const name of [
         contentType: 'video/mp4',
         body: warmOpening ?? readFileSync(durationCase || name === 'playback-pause-early-regression'
           ? resolve('out/verification/video-tracks/fragmented.mp4')
+          : name === 'playback-pause-reset'
+          ? new URL('../fixtures/video/colors-sound.mp4', import.meta.url)
           : name === 'switch-selected-opening' || name === 'playback-pause-video-regression' || name === 'playback-pause-observed-regression'
           ? resolve('out/verification/video-tracks/video-multitrack.mp4')
           : addressed || heldEdit
@@ -262,6 +268,17 @@ for (const name of [
       { phase: 'pause', beforeEvent: false, pendingFrames: 0 },
       { phase: 'stop', beforeEvent: false, pendingFrames: 0 },
       { phase: 'denied', armed: 1 },
+    ])
+    if (name === 'playback-pause-boundary' || name === 'playback-pause-transfer')
+      expect(result.switchEvidence).toMatchObject([{ phase: name, writes: [.3322980423331048],
+        snapshot: { position: 332, frame: 4 }, read: { position: 332, frame: 4 } }])
+    if (name === 'playback-pause-retire')
+      expect(result.switchEvidence).toMatchObject([{ phase: name, writes: [.3322980423331048],
+        failures: [expect.stringContaining('cancel'), expect.stringContaining('cancel')] }])
+    if (name === 'playback-pause-reset') expect(result.switchEvidence).toMatchObject([
+      { phase: 'timeupdate', writes: [.09597595833332662], plays: 1, position: 96 },
+      { phase: 'silent', writes: [.09597595833332662], plays: 1, position: 96 },
+      { phase: 'rewind', writes: [0], plays: 1, position: 96 },
     ])
     if (name === 'playback-pause-page') expect(result.switchEvidence).toMatchObject([
       { phase: 'resume', plays: 1 }, { phase: 'explicit-pause', plays: 0 },

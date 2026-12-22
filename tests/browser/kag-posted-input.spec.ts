@@ -38,24 +38,52 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
       await canvas.scrollIntoViewIfNeeded()
       // Observe the transferred canvas independently of the compositor and
       // the Layer. Stay four logical pixels inside every edge of the button.
-      const button = (expected: number[]) => canvas.evaluate((node, rgba) => {
-        const source = node as HTMLCanvasElement, box = source.getBoundingClientRect()
+      const button = (rgba: number[], budget = 0) => canvas.evaluate((node, { rgba, budget }) => {
+        const source = node as HTMLCanvasElement
         const context = new OffscreenCanvas(24, 16).getContext('2d', { willReadFrequently: true })!
         context.imageSmoothingEnabled = false
-        context.drawImage(source, -24, -24, 640, 480)
-        const bytes = context.getImageData(0, 0, 24, 16).data, at = (8 * 24 + 12) * 4
-        return { at: performance.now(), width: source.width, height: source.height, box: box.toJSON(),
-          scroll: [window.scrollX, window.scrollY], scale: window.devicePixelRatio,
-          center: [...bytes.slice(at, at + 4)], difference: bytes.findIndex((byte, i) => byte !== rgba[i % 4]) }
-      }, expected)
+        const sample = () => {
+          context.clearRect(0, 0, 24, 16)
+          context.drawImage(source, -24, -24, 640, 480)
+          const bytes = context.getImageData(0, 0, 24, 16).data, at = (8 * 24 + 12) * 4
+          return { at: performance.now(), width: source.width, height: source.height,
+            box: source.getBoundingClientRect().toJSON(), scroll: [window.scrollX, window.scrollY],
+            scale: window.devicePixelRatio, center: [...bytes.slice(at, at + 4)],
+            difference: bytes.findIndex((byte, i) => byte !== rgba[i % 4]) }
+        }
+        // In the Firefox trace, resolving the second locator took 8.2 s.
+        // Observe successive paints of the same surface inside the page.
+        const first = sample()
+        let last = first, attempts = 1
+        const result = () => ({ ...last, attempts, first })
+        if (!budget || first.difference === -1) return result()
+        return new Promise<ReturnType<typeof result>>((resolve, reject) => {
+          const read = () => {
+            try {
+              if (performance.now() - first.at < budget && source.isConnected) {
+                last = sample()
+                attempts++
+                if (last.difference !== -1) { frame = requestAnimationFrame(read); return }
+              }
+              clearTimeout(deadline)
+              resolve(result())
+            } catch (error) { clearTimeout(deadline); reject(error) }
+          }
+          let frame = requestAnimationFrame(read)
+          const deadline = window.setTimeout(() => { cancelAnimationFrame(frame); resolve(result()) }, budget)
+        })
+      }, { rgba, budget })
       const blue = [32, 64, 128, 255], red = [200, 60, 20, 255]
       try {
-        await expect.poll(async () => {
-          const pixels = await button(blue)
-          observations.push({ stage: 'ready', pixels })
-          return pixels
-        }).toMatchObject({ center: blue, difference: -1 })
-      } catch (error) { failures.push(error) }
+        const pixels = await button(blue, 12_000)
+        observations.push({ stage: 'ready', pixels })
+        expect(pixels).toMatchObject({ center: blue, difference: -1 })
+      } catch (error) {
+        failures.push(error)
+        try {
+          await info.attach('posted-kag-before-click', { body: await canvas.screenshot({ timeout: 3000 }), contentType: 'image/png' })
+        } catch (capture) { observations.push({ stage: 'before-click', error: String(capture) }) }
+      }
       const size = await canvas.evaluate((el) => ({ width: (el as HTMLCanvasElement).width, height: (el as HTMLCanvasElement).height })),
         box = await canvas.boundingBox()
       expect(box).not.toBeNull()

@@ -1006,6 +1006,95 @@ test('pause, Stop and language handoff share one settled WebKit clock without se
     }
   })
 
+test('a committed playback clock can drift just past a sample boundary without changing the game frame', async () => {
+  // Tests 459, WebKit 6/8. At 12 fps both readings give native frame 4.
+  const frozen = .3322980423331048, advanced = .33351750066675784
+  for (const mode of ['drift', 'same', 'gap', 'unknown', 'ambiguous', 'next-frame', 'two-samples',
+    'too-far', 'backwards', 'at-boundary', 'closed', 'seeking', 'ended', 'failed-seek', 'withdrawn']) {
+    const times = Array.from({ length: 72 }, (_, i) => i * 1000 / 12)
+    if (mode === 'ambiguous') times.splice(4, 0, times[4]!)
+    if (mode === 'two-samples') times.splice(5, 0, 333.45)
+    const timeline: VideoTimeline = { times, frameDuration: 1000 / 12, duration: 6000, videoStreams: 1, audioStreams: 2 }
+    const controller = new AbortController(), handoff = new AbortController()
+    const video = { paused: true, seeking: false, currentTime: frozen, duration: 6, readyState: 4,
+      ended: false, error: null, seekable: { length: mode === 'gap' ? 2 : 1,
+        start: (i: number) => i ? .333 : 0, end: (i: number) => mode === 'gap' && !i ? .3325 : 6 } }
+    const writes: number[] = []
+    let settle!: () => void
+    const result = confirmPlaybackClock(video, timeline, controller.signal, (finish, delay) => {
+      assert.equal(delay, 32)
+      settle = finish
+      return () => {}
+    }, async seconds => {
+      writes.push(seconds)
+      if (mode !== 'failed-seek') video.currentTime = .332298
+    }, mode === 'withdrawn' ? { signal: handoff.signal, confirmed() { assert.fail('withdrawn track') } } : {
+      beforePause: mode === 'backwards' ? .34 : .2062616666665948,
+      frameAt: ms => mode === 'unknown' ? -1 : mode === 'next-frame' ? Math.floor(ms * .012) : Math.round(ms * .012),
+    })
+    video.currentTime = mode === 'same' ? frozen : mode === 'at-boundary' ? 1 / 3 : mode === 'too-far' ? .37 : advanced
+    if (mode === 'seeking') video.seeking = true
+    if (mode === 'ended') video.ended = true
+    if (mode === 'closed') controller.abort()
+    if (mode === 'withdrawn') handoff.abort()
+    settle()
+    if (mode === 'closed') await assert.rejects(result, /cancelled/)
+    else if (mode === 'failed-seek') await assert.rejects(result, /did not restore/)
+    else await result
+    assert.deepEqual(writes, mode === 'drift' || mode === 'failed-seek' ? [frozen] : [], mode)
+  }
+})
+
+test('suspension repairs a zero reset once, including a late timeupdate after the pause barrier', async () => {
+  const timeline: VideoTimeline = { times: [0, 1000 / 12, 2000 / 12], frameDuration: 1000 / 12,
+    duration: 250, videoStreams: 1, audioStreams: 1 }
+  const before = .09460004166666636, frozen = .09597595833332662
+  for (const mode of ['early', 'late', 'script', 'new-seek', 'zero-before', 'backwards', 'nonzero', 'gap',
+    'seeking', 'ended', 'playing', 'unready', 'error', 'failed-seek', 'wrong-clock']) {
+    const owner = new VideoPlaybackPause(), writes: number[] = []
+    const video = { paused: true, seeking: false, currentTime: frozen, duration: .25, readyState: 4, ended: false,
+      error: null as MediaError | null, seekable: { length: 1, start: () => mode === 'gap' ? .02 : 0, end: () => .25 } }
+    const restore = async (seconds: number) => {
+      writes.push(seconds)
+      if (mode === 'failed-seek') throw new Error('seek failed')
+      if (mode !== 'wrong-clock') video.currentTime = .095976
+    }
+    let settle!: () => void
+    const pause = confirmPlaybackClock(video, timeline, new AbortController().signal, finish => {
+      settle = finish
+      return () => {}
+    }, restore, {
+      beforePause: mode === 'zero-before' ? 0 : mode === 'backwards' ? .12 : before,
+      frameAt: ms => Math.round(ms * .012),
+      suspended: mode === 'script' ? undefined : seconds => { owner.suspendedClock = seconds },
+    })
+    if (mode === 'early' || mode === 'script') video.currentTime = 0
+    settle()
+    await pause
+    assert.equal(owner.suspendedClock, ['early', 'script', 'zero-before', 'backwards'].includes(mode)
+      ? undefined : frozen, mode)
+    assert.equal(owner.restoreIfReset(video, restore), undefined)
+    video.currentTime = mode === 'nonzero' ? .02 : 0
+    if (mode === 'new-seek') owner.suspendedClock = undefined
+    if (mode === 'seeking') video.seeking = true
+    if (mode === 'ended') video.ended = true
+    if (mode === 'playing') video.paused = false
+    if (mode === 'unready') video.readyState = 1
+    if (mode === 'error') video.error = {} as MediaError
+    const result = owner.restoreIfReset(video, restore)
+    assert.equal(owner.pending, result)
+    assert.equal(owner.restoreIfReset(video, restore), undefined)
+    if (mode === 'failed-seek') await assert.rejects(result!, /seek failed/)
+    else if (mode === 'wrong-clock') await assert.rejects(result!, /did not restore/)
+    else await result
+    assert.equal(owner.pending, undefined)
+    video.currentTime = 0
+    assert.equal(owner.suspendedClock, undefined)
+    assert.equal(owner.restoreIfReset(video, restore), undefined)
+    assert.deepEqual(writes, ['early', 'late', 'failed-seek', 'wrong-clock'].includes(mode) ? [frozen] : [], mode)
+  }
+})
+
 test('a playing handoff restores WebKit’s pause time when the clock falls back to the previous seek', async () => {
   for (const [frozen, regressed] of [[1.2656952083334545, 1.007514124], [1.163063666666858, 1]] as const)
     for (const mode of ['restore', 'rounded', 'withdrawn', 'withdraw-on-seek', 'gap', 'ordinary', 'lost', 'ended'] as const) {

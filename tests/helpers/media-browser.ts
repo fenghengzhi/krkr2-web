@@ -21,6 +21,7 @@ export async function injectVideoClockProbe(page: Page): Promise<void> {
       extra: Record<string, unknown> = {},
     ) => {
       try {
+        const ranges = video.seekable
         probe.records.push({
           event,
           at: performance.now(),
@@ -29,6 +30,7 @@ export async function injectVideoClockProbe(page: Page): Promise<void> {
           duration: video.duration,
           paused: video.paused,
           seeking: video.seeking,
+          seekable: Array.from({ length: ranges.length }, (_, i) => [ranges.start(i), ranges.end(i)]),
           ended: video.ended,
           ready: video.readyState,
           visibility: document.visibilityState,
