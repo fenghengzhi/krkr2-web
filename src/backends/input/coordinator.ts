@@ -48,7 +48,7 @@ export interface BrowserInputCoordinatorOptions {
   /** Page-only window messages, independent of physical key state. */
   windowPopup?(message: WindowPopupMessage): void
   /** An owned menu overlay can lie outside its Window's DOM focus root. */
-  popupWindow?(target: EventTarget | null, includeRemoved?: boolean): number | undefined
+  popupWindow?(target: EventTarget | null, includeRemoved?: boolean, touchId?: number): number | undefined
   cursor?: {
     resolve(id: number): SelectedCursorAsset | undefined
     scene(windowId: number, epoch: number): CursorScene | undefined
@@ -397,7 +397,8 @@ export class BrowserInputCoordinator {
       keyboard: (event) =>
         current() && this.active === surface && (!event || !this.hostKeyEvents.has(event)),
       popupHidePosted: (event) => this.popupHideKeyEvents.has(event),
-      menuCover: (target) => current() && this.options.popupWindow?.(target, true) === windowId,
+      menuCover: (target, touchId) => current() &&
+        this.options.popupWindow?.(target, touchId === undefined, touchId) === windowId,
       mouse: (type, buttons) => {
         if (!current() || (this.mouseOwner && this.mouseOwner !== surface)) return false
         if (type === 'down') this.mouseOwner = surface

@@ -73,11 +73,13 @@ interface MenuPress {
   button: 0 | 2
   x: number
   y: number
+  touch?: { id: number; canvas: HTMLCanvasElement; dragging: boolean }
 }
 
 const stillHeld = (event: MouseEvent, press: MenuPress) => !!(event.buttons & (press.button === 0 ? 1 : 2))
 
 const edgeBand = 16
+const touchDragDistance = 8
 
 /** An overflowing page can return HTML at the viewport edge even inside
  * a fixed popup (Firefox). Use a point one band inward to identify the
@@ -103,9 +105,18 @@ function popupScrollEdge(panel: HTMLElement, x: number, y: number) {
   }
 }
 
+/** A primary touch produces onMouseDown in the game, but the canvas
+ * prevents the browser's compatibility mousedown. Keep capture with the
+ * canvas so it can still deliver the original touch and mouse releases. */
+function ownsTouch(press: MenuPress, event: PointerEvent): boolean {
+  const contact = press.touch
+  return !!contact && event.isTrusted && event.isPrimary && event.pointerType === 'touch' &&
+    contact.id === event.pointerId && event.target === contact.canvas && contact.canvas.isConnected
+}
+
 /** The game may suspend onMouseDown in a popup after the pointer has
  * already moved. Transfer that one held button only to the next popup on
- * this surface. Releasing DOM pointer capture on focus change is normal. */
+ * this surface. Mouse capture can be released on focus change. */
 export function observeMenuPress(canvas: () => HTMLCanvasElement | null) {
   let pending: MenuPress | undefined, watch: AbortController | undefined
   const clear = () => {
@@ -113,14 +124,21 @@ export function observeMenuPress(canvas: () => HTMLCanvasElement | null) {
     watch = undefined
     pending = undefined
   }
+  const observe = (press: MenuPress) => {
+    pending = press
+    watch = new AbortController()
+    const options = { signal: watch.signal, capture: true }
+    window.addEventListener('pointercancel', clear, options)
+    window.addEventListener('blur', clear, { signal: watch.signal })
+    document.addEventListener('visibilitychange', clear, options)
+    return options
+  }
   const start = (event: MouseEvent) => {
     clear()
     if (!event.isTrusted || document.hidden || !(event.target instanceof HTMLCanvasElement) ||
         event.target !== canvas() || (event.button !== 0 && event.button !== 2)) return
     const press: MenuPress = { button: event.button, x: event.clientX, y: event.clientY }
-    pending = press
-    watch = new AbortController()
-    const options = { signal: watch.signal, capture: true }
+    const options = observe(press)
     window.addEventListener('mousemove', move => {
       if (!move.isTrusted) return
       if (!stillHeld(move, press)) { clear(); return }
@@ -128,21 +146,42 @@ export function observeMenuPress(canvas: () => HTMLCanvasElement | null) {
       press.y = move.clientY
     }, options)
     window.addEventListener('mouseup', clear, options)
-    window.addEventListener('pointercancel', clear, options)
-    window.addEventListener('blur', clear, { signal: watch.signal })
-    document.addEventListener('visibilitychange', clear, options)
+  }
+  const startTouch = (event: PointerEvent) => {
+    if (!event.isTrusted || event.pointerType !== 'touch') return
+    // A second contact cannot inherit the primary finger's press.
+    clear()
+    if (!event.isPrimary || event.button !== 0 || document.hidden ||
+        !(event.target instanceof HTMLCanvasElement) || event.target !== canvas()) return
+    const press: MenuPress = { button: 0, x: event.clientX, y: event.clientY,
+      touch: { id: event.pointerId, canvas: event.target, dragging: false } }
+    const options = observe(press)
+    window.addEventListener('pointermove', move => {
+      if (!ownsTouch(press, move)) return
+      press.x = move.clientX
+      press.y = move.clientY
+    }, options)
+    const finish = (end: PointerEvent) => {
+      if (end.isTrusted && end.pointerId === event.pointerId) clear()
+    }
+    window.addEventListener('pointerup', finish, options)
+    window.addEventListener('lostpointercapture', finish, options)
   }
   window.addEventListener('mousedown', start, true)
+  window.addEventListener('pointerdown', startTouch, true)
   return {
     take() {
       const held = pending
       clear()
+      if (held?.touch && (held.touch.canvas !== canvas() || !held.touch.canvas.isConnected ||
+          !held.touch.canvas.hasPointerCapture(held.touch.id))) return
       return held
     },
     clear,
     dispose() {
       clear()
       window.removeEventListener('mousedown', start, true)
+      window.removeEventListener('pointerdown', startTouch, true)
     },
   }
 }
@@ -202,6 +241,7 @@ export function trackPopupButtons(overlay: HTMLElement, panel: HTMLElement, flag
   // authorizes a new row. The player has to move onto it.
   const edge = () => {
     if (!press || !overlay.isConnected || document.hidden) return
+    if (press.touch && (!press.touch.canvas.isConnected || !press.touch.canvas.hasPointerCapture(press.touch.id))) return
     return popupScrollEdge(panel, press.x, press.y)
   }
   const scroll = () => {
@@ -260,11 +300,18 @@ export function trackPopupButtons(overlay: HTMLElement, panel: HTMLElement, flag
   }, listeners)
   const move = (event: MouseEvent) => {
     if (!press || !event.isTrusted) return
+    if (press.touch) {
+      if (!(event instanceof PointerEvent) || !ownsTouch(press, event)) return
+      // Allow for finger jitter. Measure from the point where the popup
+      // took over, even if the finger moved before the menu was visible.
+      if (!press.touch.dragging && Math.hypot(event.clientX - press.x, event.clientY - press.y) < touchDragDistance) return
+      press.touch.dragging = true
+    }
     // Layout can generate another mousemove without a physical move.
     // Use the same CSS pixel as the corresponding mouse down/up events.
     const x = Math.floor(event.clientX), y = Math.floor(event.clientY)
     if (x === press.x && y === press.y) return
-    if (!stillHeld(event, press)) { clear(); return }
+    if (!press.touch && !stillHeld(event, press)) { clear(); return }
     press.x = x
     press.y = y
     setScrolled(false)
@@ -280,14 +327,14 @@ export function trackPopupButtons(overlay: HTMLElement, panel: HTMLElement, flag
   // Observe the actual mouse before dispatch to the row. Coordinates
   // deduplicate the subsequent mousemove and any scroll-induced retarget.
   window.addEventListener('pointermove', event => {
-    if (event.pointerType === 'mouse') move(event)
+    if (event.pointerType === 'mouse' || press?.touch && event.pointerType === 'touch') move(event)
   }, { signal, capture: true })
   window.addEventListener('mousemove', move, listeners)
   window.addEventListener('blur', clear, listeners)
-  window.addEventListener('pointercancel', clear, listeners)
+  window.addEventListener('pointercancel', clear, { signal, capture: true })
   document.addEventListener('visibilitychange', clear, listeners)
   signal.addEventListener('abort', clear, { once: true })
-  window.addEventListener('mouseup', event => {
+  const release = (event: MouseEvent) => {
     if (!press || event.button !== press.button) return
     // Pointer capture can send mouseup and click back to the pressed
     // button even after a different surface moved over it. Apply the
@@ -302,5 +349,22 @@ export function trackPopupButtons(overlay: HTMLElement, panel: HTMLElement, flag
     if (!selected || nativeClick) return
     if (selected instanceof HTMLButtonElement) selected.click()
     else enter(selected.parentElement!)
-  }, listeners)
+  }
+  window.addEventListener('mouseup', event => { if (!press?.touch) release(event) }, listeners)
+  if (held?.touch) {
+    // A touch beginning on an already visible menu stays with native
+    // tapping and scrolling. Only the original canvas contact can drag.
+    const capture = { signal, capture: true }
+    window.addEventListener('pointerdown', event => {
+      if (press?.touch && event.isTrusted) clear()
+    }, capture)
+    window.addEventListener('lostpointercapture', event => {
+      if (event.isTrusted && event.pointerId === press?.touch?.id) clear()
+    }, capture)
+    window.addEventListener('pointerup', event => {
+      if (!event.isTrusted || !press?.touch || event.pointerId !== press.touch.id) return
+      if (event.button === 0 && ownsTouch(press, event)) release(event)
+      else clear()
+    }, capture)
+  }
 }

@@ -133,8 +133,9 @@ export interface BrowserInputHooks {
   keyboard(event?: KeyboardEvent): boolean
   popupHidePosted?(event: KeyboardEvent): boolean
   /** Identify this Window's popup, including the relatedTarget just removed
-   * when it uncovers the canvas. The caller checks active cover separately. */
-  menuCover?(target: EventTarget | null): boolean
+   * when it uncovers the canvas. Touch transfer requires a live popup
+   * which took the same contact from this Window's canvas. */
+  menuCover?(target: EventTarget | null, touchId?: number): boolean
   mouse(type: 'down' | 'move' | 'up', buttons: number): boolean
   cancelTouchClick(modifiers: number): void
 }
@@ -190,6 +191,7 @@ export class BrowserInput {
   private touches = new Map<number, {
     sample: { id: number; x: number; y: number; width: number; height: number }
     pressedInside: boolean
+    menuDrag?: boolean
   }>()
   private mouseTouch: number | undefined
   private primaryClickCount = 0
@@ -491,6 +493,8 @@ export class BrowserInput {
     if (this.disposed || this.menuActive === active) return
     this.wheel.clear()
     this.menuActive = active
+    // A non-focusable game surface may have no editor to blur.
+    if (active) this.claimMenuTouch(document.activeElement)
     this.cursorAppearance()
   }
   private appearance(): void {
@@ -906,6 +910,9 @@ export class BrowserInput {
     } else if (previous) {
       previous.sample = packet
       if (event.type === 'pointermove') {
+        // Menu traversal belongs to the popup. Preserve the actual finish
+        // point without dragging the underlying game control as well.
+        if (previous.menuDrag) return
         this.push({ type: 'touchMove', ...packet })
         if (this.mouseTouch === event.pointerId)
           this.push({ type: 'move', ...p, button: 0, shift: modifiers | 8, clicks: 0 })
@@ -921,7 +928,8 @@ export class BrowserInput {
     this.push({ type: 'touchUp', ...contact.sample })
     if (mouse) {
       const { x, y } = contact.sample
-      this.push({ type: 'up', x, y, button: 0, shift: modifiers, clicks: releasedInside && contact.pressedInside ? 1 : 0 })
+      this.push({ type: 'up', x, y, button: 0, shift: modifiers,
+        clicks: releasedInside && contact.pressedInside && !contact.menuDrag ? 1 : 0 })
     }
   }
   cancelTouchClick(modifiers: number): void {
@@ -1034,14 +1042,23 @@ export class BrowserInput {
     this.active = active
     if (!active) this.clearTransient()
   }
-  private clearTransient(): void {
+  private claimMenuTouch(target: EventTarget | null): boolean {
+    const id = this.mouseTouch, contact = id === undefined ? undefined : this.touches.get(id)
+    if (!contact || id === undefined || this.mouseButtons || this.captured.size !== 1 || this.touches.size !== 1 ||
+        !this.captured.has(id) || !this.shared?.menuCover?.(target, id) || !this.canvas.hasPointerCapture(id)) return false
+    contact.menuDrag = true
+    return true
+  }
+  private clearTransient(keepMenuTouch = false): void {
     this.wheel.clear()
     this.mouseButtons = 0
     this.primaryClickCount = 0
     this.lastMouseDownPoint = undefined
-    this.touches.clear()
-    this.releasePointerCaptures()
-    this.mouseTouch = undefined
+    if (!keepMenuTouch) {
+      this.touches.clear()
+      this.releasePointerCaptures()
+      this.mouseTouch = undefined
+    }
     this.pressed.clear()
     this.cancelComposition()
     this.keys()
@@ -1063,11 +1080,15 @@ export class BrowserInput {
     }
     const captured = !!(this.mouseButtons || this.touches.size || this.captured.size)
     if (this.shared) {
-      this.clearTransient()
+      // Focusing the popup blurs the canvas editor before setMenuActive.
+      // Only the contact actually transferred to this live popup keeps
+      // capture. Keyboard and composition cleanup still happens normally.
+      const keepMenuTouch = !pageBlur && this.claimMenuTouch(nextTarget)
+      this.clearTransient(keepMenuTouch)
       this.shared.deactivate(pageBlur, nextTarget)
       // Moving into this Window's menu can release pointer ownership without
       // falsely reporting that the native Window itself deactivated.
-      if (captured && this.shared.keyboard()) this.push({ type: 'cancel' })
+      if (captured && !keepMenuTouch && this.shared.keyboard()) this.push({ type: 'cancel' })
       return
     }
     if (!this.active && !captured) return

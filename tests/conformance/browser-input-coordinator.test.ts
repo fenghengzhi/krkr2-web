@@ -596,6 +596,52 @@ test('touch compatibility binds hover to the primary press and cancels the click
   } finally { f.close() }
 })
 
+test('a popup consumes the initiating touch click, keeping both releases and the next tap independent', async () => {
+  const owners = new Map<EventTarget, number>()
+  const f = fixture(undefined, false, target => !!target && owners.has(target), false, undefined, undefined,
+    (target, removed, id) => target && owners.has(target) && (id === undefined || !removed && owners.get(target) === id)
+      ? 101 : undefined)
+  const popup = f.canvas()
+  const touch = (type: string, id: number, x: number) => f.dispatch(f.a, type, {
+    pointerType: 'touch', pointerId: id, isPrimary: true, clientX: x, clientY: 10, width: 2, height: 2,
+  })
+  try {
+    f.coordinator.focus(101)
+    for (const id of [1, 2, 3, 4, 5]) {
+      touch('pointerdown', id, 20)
+      if (id === 1 || id === 2) {
+        owners.set(popup, id)
+        popup.focus()
+        f.coordinator.setMenuActive(101, 1, true)
+      }
+      if (id === 3) f.coordinator.setMenuActive(202, 1, true)
+      if (id === 4) f.coordinator.setMenuActive(101, 999, true)
+      if (id === 2) f.coordinator.setMenuActive(101, 1, false)
+      assert.equal(f.a.hasPointerCapture(id), true)
+      touch('pointermove', id, 30)
+      touch('pointerup', id, 30)
+      f.coordinator.setMenuActive(101, 1, false)
+      f.coordinator.setMenuActive(202, 1, false)
+      await settle()
+    }
+    assert.deepEqual(f.packets.flatMap(p => p.type === 'touchUp' ? [[p.id, p.x]] : []),
+      [[1, 30], [2, 30], [3, 30], [4, 30], [5, 30]])
+    assert.deepEqual(f.packets.flatMap(p => p.type === 'up' ? [[p.x, p.clicks]] : []),
+      [[30, 0], [30, 0], [30, 1], [30, 1], [30, 1]])
+    assert.deepEqual(f.packets.flatMap(p => p.type === 'touchMove' ? [p.id] : []), [3, 4, 5])
+    assert.equal(f.packets.some(p => p.type === 'cancel'), false)
+    // The same popup no longer owns a newly pressed contact.
+    touch('pointerdown', 6, 20)
+    popup.focus()
+    assert.equal(f.a.hasPointerCapture(6), false)
+    touch('pointerup', 6, 30)
+    await settle()
+    assert.equal(f.packets.filter(p => p.type === 'cancel').length, 1)
+    assert.equal(f.packets.filter(p => p.type === 'touchUp').length, 5)
+    assert.deepEqual(f.errors, [])
+  } finally { f.close() }
+})
+
 test('lost touch capture ends just the transferred contact at its last sample without a click', async () => {
   const f = fixture()
   const touch = (type: string, id: number, x = 0, canvas = f.a) =>

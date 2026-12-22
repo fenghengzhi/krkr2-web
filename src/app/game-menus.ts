@@ -337,15 +337,14 @@ export function createGameMenus(
         overlay.dataset.requestId = String(popup.requestId)
         popupListeners = new AbortController()
         const listeners = { signal: popupListeners.signal }
-        const source = canvas()
-        if (source) registerMenuPopup(overlay, source, popup, listeners.signal)
+        const source = canvas(), held = menuPress.take()
+        if (source) registerMenuPopup(overlay, source, popup, listeners.signal, held?.touch?.id)
         window.addEventListener('resize', positionPopup, listeners)
         document.addEventListener('scroll', positionPopup, { ...listeners, capture: true })
         popupRequest = popup.requestId
         popupPanel = groupElement()
         popupPanel.tabIndex = -1
         popupPanel.classList.add('game-menu-popup')
-        const held = menuPress.take()
         dragging = !!held
         trackPopupButtons(overlay, popupPanel, popup.flags, listeners.signal, enter, () => dismiss(popup), held)
         overlay.append(popupPanel)

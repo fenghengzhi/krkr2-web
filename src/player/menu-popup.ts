@@ -5,13 +5,14 @@ import type { MenuPopupIdentity } from '../engine/scene/menus.ts'
 interface PopupOwner extends MenuPopupIdentity {
   readonly canvas: HTMLCanvasElement
   readonly lifetime: AbortSignal
+  readonly touchId?: number
 }
 const owners = new WeakMap<HTMLElement, PopupOwner>()
 
 export function registerMenuPopup(overlay: HTMLElement, canvas: HTMLCanvasElement,
-  { windowId, requestId }: MenuPopupIdentity, lifetime: AbortSignal): void {
+  { windowId, requestId }: MenuPopupIdentity, lifetime: AbortSignal, touchId?: number): void {
   if (lifetime.aborted) return
-  owners.set(overlay, { canvas, windowId, requestId, lifetime })
+  owners.set(overlay, { canvas, windowId, requestId, lifetime, touchId })
 }
 
 export function menuPopupOwner(target: EventTarget | null, includeRemoved = false): PopupOwner | undefined {

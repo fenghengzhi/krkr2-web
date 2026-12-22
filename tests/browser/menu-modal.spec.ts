@@ -1,4 +1,4 @@
-import { test, expect, type Page } from '@playwright/test'
+import { test, expect, type Locator, type Page } from '@playwright/test'
 import { evaluate } from '../helpers/browser-expression.ts'
 import { menuReceiverCases, menuReceiverSource } from '../helpers/menu-receivers.ts'
 
@@ -65,6 +65,14 @@ parent.setInnerSize(180,100);
 `
 
 const chapterDrag = String.raw`
+var contacts=[],gameClicks=0;
+parent.onTouchDown=function(x,y,cx,cy,id){global.contacts.add("down:"+id);};
+parent.onTouchUp=function(x,y,cx,cy,id){global.contacts.add("up:"+id);};
+parent.onMouseUp=function(){
+ global.contacts.add("release");
+ Debug.message("popup-contact:"+global.contacts.join("|"));
+};
+parent.onClick=function(){global.gameClicks++;};
 var chapterList=new MenuItem(parent,"Chapter list"),routes=new MenuItem(parent,"Routes"),
  harbor=new MenuItem(parent,"East harbor"),locked=new MenuItem(parent,"Locked route");
 tools.add(chapterList);chapterList.add(routes);routes.add(locked);routes.add(harbor);
@@ -166,6 +174,67 @@ async function launch(page: Page, backend: string, binary: boolean, flow = 'sele
     },
   }
 }
+
+test.describe('touch chapter menus', () => {
+  test.use({ hasTouch: true })
+  for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
+    test(`${backend}/${binary ? 'bytecode' : 'source'}: select a nested chapter by touch and save one route`, async ({
+      page, browserName,
+    }, info) => {
+      test.setTimeout(60000)
+      const game = await launch(page, backend, binary, 'drag')
+      const canvas = game.parent.locator('canvas[data-window-id]')
+      // Chromium can hold the trusted contact through onMouseDown. On
+      // other engines use separate native taps to exercise the same route.
+      const driver = browserName === 'chromium' ? await page.context().newCDPSession(page) : undefined
+      let held = false
+      const select = async (row: Locator) => {
+        await expect(row).toBeVisible()
+        if (!driver) { await row.tap(); return }
+        const box = (await row.boundingBox())!
+        await driver.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [
+          { x: box.x + box.width / 2, y: box.y + box.height / 2 },
+        ] })
+        await expect(row).toHaveAttribute('data-drag-target', '')
+      }
+      try {
+        await expect(canvas).toHaveJSProperty('width', 180)
+        await canvas.scrollIntoViewIfNeeded()
+        const box = (await canvas.boundingBox())!, start = { x: box.x + box.width / 8, y: box.y + box.height * .8 }
+        if (driver) {
+          await driver.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [start] })
+          held = true
+        } else await page.touchscreen.tap(start.x, start.y)
+        await expect(game.popup).toHaveAttribute('aria-label', 'First popup')
+        await expect(page.getByText('popup-proof:timer:-1', { exact: true })).toBeVisible()
+        await expect(game.popup.locator('[data-drag-target]')).toHaveCount(0)
+        for (const title of ['Chapter list', 'Routes'])
+          await select(game.popup.locator('summary', { hasText: title }))
+        await expect(game.popup.getByRole('button', { name: 'Locked route' })).toBeDisabled()
+        await select(game.popup.getByRole('button', { name: 'East harbor' }))
+        if (driver) {
+          await expect(page.getByText(/^popup-proof:return:/)).toHaveCount(0)
+          await driver.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] })
+          held = false
+        }
+        await expect(game.popup).toHaveAttribute('aria-label', 'Second popup')
+        await expect(page.getByText('popup-proof:harbor:1:-1', { exact: true })).toBeVisible()
+        await game.popup.getByRole('button', { name: 'Select second' }).tap()
+        await expect(game.popup).toHaveCount(0)
+        await expect(page.getByText('popup-proof:second-return:1:1', { exact: true })).toBeVisible()
+        await expect(page.getByText(/^popup-contact:down:(\d+)\|up:\1\|release$/)).toBeVisible()
+        await evaluate(page, '[trace.join("|"),selectedCount,contacts.count,int(System.getKeyState(VK_LBUTTON)),[].load("savedata/itinerary.txt","utf-8")[0]].join(":")',
+          'ready|before|timer:-1|return:1|harbor:1:-1|second-return:1:1:1:3:0:harbor')
+        if (driver) await evaluate(page, 'gameClicks', '0')
+        await expect(page.locator('#logs .error')).toHaveCount(0)
+      } finally {
+        if (held) await driver!.send('Input.dispatchTouchEvent', { type: 'touchCancel', touchPoints: [] })
+        await driver?.detach()
+        await info.attach('chapter-touch', { body: await page.locator('#logs').innerText(), contentType: 'text/plain' })
+        await game.stop()
+      }
+    })
+})
 
 for (const backend of ['asyncify', 'jspi']) {
   for (const binary of [false, true]) {

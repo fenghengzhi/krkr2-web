@@ -419,9 +419,9 @@ export function createPlayer(
     onError,
   )
   const geometry = new GeometryChannel(geometryChannel.port1, session.generation, options.windows, onError)
-  const popupWindow = (target: EventTarget | null, includeRemoved = false) => {
+  const popupWindow = (target: EventTarget | null, includeRemoved = false, touchId?: number) => {
     const owner = menuPopupOwner(target, includeRemoved)
-    if (owner && !retiredWindows.has(owner.windowId) &&
+    if (owner && (touchId === undefined || owner.touchId === touchId) && !retiredWindows.has(owner.windowId) &&
         surfaces?.get(owner.windowId)?.canvas === owner.canvas) return owner.windowId
   }
   input = new BrowserInputCoordinator(

@@ -889,6 +889,115 @@ test('a popup appearing beneath a stationary mouse needs a new gesture, and righ
   expect(errors).toEqual([])
 })
 
+test.describe('touch handoff from the game canvas', () => {
+  test.use({ hasTouch: true })
+
+  test('a popup appearing under a finger waits for deliberate movement or a separate tap', async ({
+    page, browserName,
+  }, info) => {
+    test.setTimeout(60000)
+    const errors = await launch(page), panel = page.locator(popup)
+    const canvas = page.locator(parent + ' canvas')
+    const chapter = (n: number) => panel.getByRole('button', { name: 'Chapter ' + n, exact: true })
+    const actions = () => page.evaluate(() => window.menuModalHost.actions())
+    await canvas.focus()
+    await page.evaluate(() => window.menuModalHost.chapters(11, 730, [1, 2, 3]))
+    const box = (await chapter(1).boundingBox())!
+    const start = { x: Math.floor(box.x + 24), y: Math.floor(box.y + box.height / 2), id: 1 }
+    await page.evaluate(() => window.menuModalHost.clearPopup(11))
+    const observation = await canvas.evaluateHandle(node => {
+      if (!(node instanceof HTMLCanvasElement)) throw new Error('Missing canvas')
+      node.style.touchAction = 'none'
+      const events: unknown[] = []
+      let request = 730
+      node.addEventListener('pointerdown', event => {
+        if (event.pointerType !== 'touch' || !event.isPrimary) return
+        event.preventDefault()
+        node.setPointerCapture(event.pointerId)
+        node.dataset.contact = String(event.pointerId)
+        window.menuModalHost.chapters(11, ++request, [1, 2, 3])
+      })
+      for (const name of ['pointerdown', 'pointermove', 'pointerup', 'pointercancel', 'lostpointercapture', 'click'])
+        window.addEventListener(name, event => {
+          if (!event.isTrusted || !(event instanceof MouseEvent)) return
+          const hit = document.elementFromPoint(event.clientX, event.clientY)
+          events.push({ name, id: event instanceof PointerEvent ? event.pointerId : undefined, canvas: event.target === node,
+            hit: hit?.closest('button')?.textContent, request, x: event.clientX, y: event.clientY })
+        }, true)
+      return events
+    })
+    const driver = browserName === 'chromium' ? await page.context().newCDPSession(page) : undefined
+    let held = false
+    try {
+      expect(await canvas.evaluate((node, p) => document.elementFromPoint(p.x, p.y) === node, start)).toBe(true)
+      await page.touchscreen.tap(start.x, start.y)
+      await expect(chapter(1)).toBeVisible()
+      expect(await chapter(1).evaluate((node, p) => node.contains(document.elementFromPoint(p.x, p.y)), start)).toBe(true)
+      expect(await actions()).toEqual([])
+      if (driver) {
+        for (const mode of ['disabled', 'reordered', 'replaced', 'cancelled', 'transfer', 'second', 'scroll']) {
+          await page.evaluate(() => window.menuModalHost.clearPopup(11))
+          await driver.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [start] })
+          held = true
+          await expect(chapter(3)).toBeVisible()
+          const request = Number(await page.locator(overlay).getAttribute('data-request-id'))
+          const box = (await chapter(3).boundingBox())!
+          const at = { x: start.x, y: Math.floor(box.y + box.height / 2), id: 1 }
+          await driver.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [at] })
+          await expect(chapter(3)).toHaveAttribute('data-drag-target', '')
+          if (mode === 'disabled') {
+            await page.evaluate(r => window.menuModalHost.chapters(11, r, [1, 2, 3], [3]), request)
+            await expect(chapter(3)).toBeDisabled()
+          } else if (mode === 'reordered') {
+            await page.evaluate(r => window.menuModalHost.chapters(11, r, [1, 3, 2]), request)
+            expect(await chapter(2).evaluate((node, p) => node.contains(document.elementFromPoint(p.x, p.y)), at)).toBe(true)
+          } else if (mode === 'replaced') {
+            await page.evaluate(() => window.menuModalHost.chapters(11, 990, [4, 5, 6]))
+            await driver.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ ...at, y: at.y - 30 }] })
+            await expect(chapter(5)).toBeVisible()
+          } else if (mode === 'transfer') {
+            await canvas.evaluate(node => {
+              if (node instanceof HTMLCanvasElement) node.parentElement!.setPointerCapture(Number(node.dataset.contact))
+            })
+            await driver.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ ...at, x: at.x + 20 }] })
+            await expect(panel.locator('[data-drag-target]')).toHaveCount(0)
+          } else if (mode === 'second') {
+            await driver.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [at,
+              { ...at, id: 2, x: at.x + 20 }] })
+            await expect(panel.locator('[data-drag-target]')).toHaveCount(0)
+          } else if (mode === 'scroll') {
+            await page.evaluate(r => window.menuModalHost.chapters(11, r, Array.from({ length: 48 }, (_, i) => i + 1)), request)
+            const list = (await panel.boundingBox())!
+            await driver.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [
+              { ...at, y: Math.floor(list.y + list.height - 5) },
+            ] })
+            await expect(panel).toHaveAttribute('data-drag-scrolled', '')
+            await expect(panel.locator('[data-drag-target]')).toHaveCount(0)
+          }
+          await driver.send('Input.dispatchTouchEvent', {
+            type: mode === 'cancelled' || mode === 'second' ? 'touchCancel' : 'touchEnd', touchPoints: [],
+          })
+          held = false
+          await expect(panel).toBeVisible()
+          await expect(panel.locator('[data-drag-target]')).toHaveCount(0)
+          await expect(panel).not.toHaveAttribute('data-drag-scrolled', '')
+          expect(await actions(), mode).toEqual([])
+        }
+      }
+      const request = Number(await page.locator(overlay).getAttribute('data-request-id'))
+      await chapter(2).tap()
+      await expect(panel).toHaveCount(0)
+      expect(await actions()).toEqual([{ type: 'choose', windowId: 11, id: 132, popup: { windowId: 11, requestId: request } }])
+      expect(errors).toEqual([])
+    } finally {
+      if (held) await driver!.send('Input.dispatchTouchEvent', { type: 'touchCancel', touchPoints: [] })
+      await driver?.detach()
+      await info.attach('popup-touch', { contentType: 'application/json', body: JSON.stringify(await observation.jsonValue()) })
+      await observation.dispose()
+    }
+  })
+})
+
 test('a held popup scrolls a long chapter list without choosing newly revealed rows under a stationary pointer', async ({ page }, info) => {
   await page.setViewportSize({ width: 960, height: 480 })
   const errors = await launch(page), panel = page.locator(popup)
