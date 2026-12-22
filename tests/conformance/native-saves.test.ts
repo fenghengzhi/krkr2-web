@@ -289,6 +289,120 @@ test('copying between editions keeps the latest target slot from another session
   assert.deepEqual(await disk.load(), [file(destination + 'Slot.DAT', 7), file(destination + '章/notes.txt', 3), file(destination + '章/desktop.ksd', 8)])
 })
 
+test('native restore and version copy honor the physical spelling of an updated Japanese slot in another tab', async () => {
+  const store = new MemorySaveStore(), game = new SaveOverlay(store), other = new SaveOverlay(store)
+  const directory = 'Game/ガール/', actual = 'Game/カ\u3099ール/', slot = '章/ヘ\u309Aージ.BMP'
+  const incoming = [file('章/ページ.bmp', 7), file('note.txt', 8)]
+  const original = file(actual + slot, 1)
+  await store.commit([original])
+  await game.initialize()
+  await other.initialize()
+  const picked = game.exportIndex(directory)
+  assert.deepEqual(picked.map(entry => [entry.path, entry.name]), [[actual + slot, slot]])
+  other.write(actual + slot, bytes(5))
+  await other.flush()
+  assert.deepEqual(await game.copy(incoming, directory, false, () => {}), { copied: 1, kept: 1 })
+  assert.deepEqual(game.export(directory), [file(slot, 5), file('note.txt', 8)])
+  assert.throws(() => game.export(directory, picked), /更改/)
+  assert.deepEqual(await game.copy(incoming, directory, true, () => {}), { copied: 2, kept: 0 })
+  assert.deepEqual(game.get(directory + '章/ページ.BMP'), bytes(7))
+  await game.import([file('章/ページ.BMP', 9)], directory)
+  assert.deepEqual(await store.load(), [file(actual + slot, 9), file(actual + 'note.txt', 8)])
+  const reopened = new SaveOverlay(store)
+  await reopened.initialize()
+  assert.deepEqual(reopened.export(directory), [file(slot, 9), file('note.txt', 8)])
+  assert.equal(reopened.newFilePath(directory + 'map/hero.txt', directory), actual + 'map/hero.txt')
+  assert.equal(reopened.newFilePath('Game/ガール.old/hero.txt', directory), 'Game/ガール.old/hero.txt')
+})
+
+test('distinct physical spellings survive exact backup, and a portable batch cannot collapse two files into one', async () => {
+  const root = 'Save/', a = 'ガギ.ksd', b = 'カ\u3099ギ.ksd', alias = 'ガキ\u3099.ksd'
+  for (const reverse of [false, true]) {
+    const store = new MemorySaveStore(), saves = new SaveOverlay(store)
+    await saves.import([file(a, 1)], root)
+    const incoming = [file(a, 2), file(b, 3)]
+    if (reverse) incoming.reverse()
+    for (const replace of [true, false])
+      await assert.rejects(saves.copy([file('unrelated', 9), ...incoming], root, replace, () => {}), /重复/)
+    await assert.rejects(saves.import([file(b + '/child', 4)], root), /同名/)
+    assert.deepEqual(await store.load(), [file(root + a, 1)])
+    // A full backup restores original keys even if one spelling already exists.
+    await saves.import([file(root + b, 5)])
+    assert.deepEqual(saves.export(root), [file(a, 1), file(b, 5)])
+    await assert.rejects(saves.import([file('unrelated', 6), file(alias, 7)], root), /Ambiguous save path/)
+    assert.deepEqual(saves.export(), await store.load())
+    assert.deepEqual(await saves.copy(incoming, root, true, () => {}), { copied: 2, kept: 0 })
+    assert.deepEqual(saves.export(root), [file(a, 2), file(b, 3)])
+    assert.deepEqual(await store.load(), [file(root + a, 2), file(root + b, 3)])
+  }
+})
+
+test('no ambiguous save root is chosen for export, a new file or a cross-edition copy', async () => {
+  const a = 'カ\u3099ギ/', b = 'ガキ\u3099/', directory = 'ガギ/'
+  const store = new MemorySaveStore(), saves = new SaveOverlay(store)
+  const original = [file(a + 'slot', 5), file(b + 'slot', 8)]
+  await saves.import(original)
+  assert.deepEqual(saves.export(a), [file('slot', 5)])
+  assert.deepEqual(saves.export(b), [file('slot', 8)])
+  assert.throws(() => saves.export(directory), /等价名称/)
+  assert.throws(() => saves.newFilePath(directory + 'config', directory), /等价名称/)
+  await assert.rejects(saves.copy([file('new', 9)], directory, false, () => {}), /等价名称/)
+  assert.deepEqual(await store.load(), original)
+  assert.deepEqual(saves.export(), original)
+  await saves.import([file('map', 9)], a)
+  assert.deepEqual(await saves.copy([file('map', 12)], b, false, () => {}), { copied: 1, kept: 0 })
+  assert.deepEqual(saves.export(a), [file('slot', 5), file('map', 9)])
+  assert.deepEqual(saves.export(b), [file('slot', 8), file('map', 12)])
+  assert.deepEqual(await store.load(), [...original, file(a + 'map', 9), file(b + 'map', 12)])
+})
+
+test('a physical game slot cannot be hidden by an equivalent save during a native restore', async () => {
+  const disk = new MemorySaveStore(), original = 'demo/ガ.ksd', alternate = 'demo/カ\u3099.ksd'
+  const lookup = (name: string) => name === original || name === alternate ? name : undefined
+  const saves = new SaveOverlay(disk, undefined, undefined, lookup)
+  await saves.import([file(alternate, 3)])
+  assert.deepEqual(await saves.copy([file('ガ.ksd', 6)], 'demo/', false, () => {}, name => !!lookup(name)),
+    { copied: 0, kept: 1 })
+  assert.equal(saves.get(original), undefined)
+  await saves.import([file('ガ.ksd', 7)], 'demo/')
+  assert.deepEqual(saves.get(original), bytes(7))
+  assert.deepEqual(saves.get(alternate), bytes(3))
+  assert.deepEqual(await disk.load(), [file(alternate, 3), file(original, 7)])
+})
+
+test('a newly written equivalent slot wins even when a native import is still committing', async () => {
+  for (const fail of [false, true]) {
+    const disk = new MemorySaveStore(), target = 'data/カ\u3099.bmp'
+    let release!: () => void, start!: () => void
+    const gate = new Promise<void>(resolve => { release = resolve })
+    const entered = new Promise<void>(resolve => { start = resolve })
+    let importing = true
+    const saves = new SaveOverlay({ load: () => disk.load(), close() {}, async commit(files) {
+      if (importing) {
+        start()
+        await gate
+        if (fail) throw new Error('Store unavailable')
+      }
+      await disk.commit(files)
+    } })
+    const pending = saves.import([file('カ\u3099.bmp', 4), file('second', 3)], 'data/')
+    await entered
+    assert.deepEqual(saves.export(), [])
+    saves.write('data/ガ.BMP', bytes(11))
+    assert.deepEqual(saves.export(), [file(target, 11)])
+    assert.equal(saves.pendingGameWrites, 1)
+    importing = false
+    release()
+    if (fail) await assert.rejects(pending, /Store unavailable/)
+    else await pending
+    assert.deepEqual(saves.get('data/ガ.bmp'), bytes(11))
+    assert.equal(saves.pending, 1)
+    await saves.flush()
+    assert.deepEqual(await disk.load(), fail ? [file(target, 11)] : [file(target, 11), file('data/second', 3)])
+    assert.deepEqual(saves.export(), await disk.load())
+  }
+})
+
 test('a failed version copy leaves player writes pending and preserves disk and memory', async () => {
   const disk = new MemorySaveStore()
   await disk.commit([file('saves/chapters/slot', 2)])

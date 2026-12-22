@@ -4816,7 +4816,7 @@ export class EngineSession {
         return target
       }
     }
-    return requested
+    return this.saves.newFilePath(requested, this.saveProfile().directory)
   }
   private async decodeImage(bytes: Uint8Array): Promise<DecodedImage> {
     const png = decodePng(bytes)

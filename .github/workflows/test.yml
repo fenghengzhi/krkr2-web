@@ -2035,6 +2035,32 @@ jobs:
                  END { exit !(tests >= 16 && tests == passed) }' "$report" || status=1
           done
           exit "$status"
+      - name: Replay localized Mincho dialogue after the interrupted integration process
+        if: ${{ !cancelled() && matrix.suite == 'diagnostics' && steps.prepare.outcome == 'success' }}
+        run: |
+          ulimit -c unlimited
+          status=0
+          for mode in default no-wasm-code-gc; do
+            flags=()
+            if [ "$mode" = no-wasm-code-gc ]; then flags+=(--no-wasm-code-gc); fi
+            name="font-localized-mincho-$mode"
+            folder="out/ci/$name"
+            mkdir -p "$folder"
+            KRKR_EVENT_REPLAY="$name" KRKR_MINCHO_JOURNAL="$folder/steps.jsonl" \
+              node "${flags[@]}" --import tsx --import ./scripts/record-node-test-process.mjs --test \
+              --test-reporter=tap --test-reporter-destination=stdout \
+              --test-reporter=./scripts/record-node-test-events.mjs --test-reporter-destination=stdout \
+              tests/integration/font-localized-mincho.test.ts 2>&1 | tee "$folder/tests.tap" || status=1
+            awk '$1 == "#" && $2 == "tests" { tests = $3 }
+                 $1 == "#" && $2 == "pass" { passed = $3 }
+                 END { exit !(tests >= 2 && tests == passed) }' "$folder/tests.tap" || status=1
+            jq -sce '[.[] | select(.event == "complete") | .script] == ["source","bytecode"]' \
+              "$folder/steps.jsonl" || status=1
+            if [ -s "$folder/steps.jsonl" ]; then
+              echo "::notice title=Mincho $mode::$(tail -n 1 "$folder/steps.jsonl")"
+            fi
+          done
+          exit "$status"
       - name: Record backtraces for any terminated Node process
         if: always()
         run: |
@@ -2060,6 +2086,7 @@ jobs:
             out/ci/event-lifetime-*/
             out/ci/input-*/
             out/ci/random-generator-*/
+            out/ci/font-localized-mincho-*/
             out/ci/node-crashes/*.backtrace
           retention-days: 90
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a

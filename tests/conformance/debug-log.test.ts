@@ -37,6 +37,32 @@ test('Debug history keeps original wall times, unsigned counts and native hundre
   assert(log.last().startsWith('12:34:57 m100\r\n'))
 })
 
+test('opening a diagnostic file does not strand saved chapters in a differently spelled directory', async () => {
+  const { log, saves } = create(), dir = 'カ\u3099ギ/'
+  await saves.import([{ path: dir + 'book.ksd', bytes: encode('chapter') }])
+  log.setLocation('ガギ/', new Map([['-forcelog', 'yes']]))
+  log.capture('next page')
+  log.flush()
+  assert.equal(log.location, 'ガギ/')
+  assert.deepEqual(saves.exportIndex('ガギ/').map(row => row.path), [dir + 'book.ksd', dir + 'krkr.console.log'])
+  assert(decode(saves.get(dir + 'krkr.console.log')!).includes('next page'))
+  assert.deepEqual(saves.get('ガギ/book.ksd'), encode('chapter'))
+  assert.equal(saves.pendingGameWrites, 0)
+})
+
+test('ambiguous diagnostic directories disable file output while preserving history and game data', async () => {
+  const { log, saves, events } = create()
+  const original = ['カ\u3099ギ/', 'ガキ\u3099/'].map(path => ({ path: path + 'slot', bytes: encode('chapter') }))
+  await saves.import(original)
+  log.setLocation('ガギ/', new Map([['-forcelog', 'yes']]))
+  log.capture('the game can continue')
+  log.flush()
+  assert(log.fileOutputDisabled)
+  assert.equal(events.filter(entry => entry.level === 'error').length, 1)
+  assert(log.last().includes('the game can continue'))
+  assert.deepEqual(saves.export(), original)
+})
+
 test('late file logging preserves important entries, replays only recent ordinary history and writes UTF-16LE', () => {
   const { log, saves } = create()
   log.finish(log.begin('important 漢\ud800', true))

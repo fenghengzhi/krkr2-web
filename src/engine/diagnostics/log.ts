@@ -135,9 +135,15 @@ export class DebugLog {
   }
   private append(parts: string[], clear = false, forceOpen = false): void {
     if (this.fileDisabled) return
-    const requested = this.directory + filename,
-      path = this.saves.locate(requested) ?? requested,
-      previous = this.files.get(path),
+    const requested = this.directory + filename
+    let path: string
+    try {
+      path = this.saves.locate(requested) ?? this.saves.newFilePath(requested, this.directory)
+    } catch (error) {
+      this.disableFileOutput(error)
+      return
+    }
+    const previous = this.files.get(path),
       base = clear
         ? new Uint8Array()
         : (previous?.base ?? this.saves.get(path) ?? new Uint8Array()),

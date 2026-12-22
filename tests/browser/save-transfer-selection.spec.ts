@@ -2,6 +2,117 @@ import { expect, test } from '@playwright/test'
 import { readFile } from 'node:fs/promises'
 import { evaluate } from '../helpers/browser-expression.ts'
 
+test('copying a Japanese slot from another release keeps its original IndexedDB key across restart', async ({ page }, info) => {
+  test.setTimeout(90000)
+  const source = 'game-' + 'b'.repeat(64), ambiguous = 'game-' + 'c'.repeat(64)
+  const folder = '旧版/カ\u3099イド/', other = '旧版/ガイト\u3099/', stored = 'セーフ\u3099.txt'
+  const errors: string[] = [], records: unknown[] = []
+  page.on('pageerror', error => errors.push(error.message))
+  const script = `
+System.exitOnNoWindowStartup=false;
+var requested=System.dataPath+"セーブ.txt";
+if(!Storages.isExistentStorage(requested))["new"].save(System.dataPath+"${stored}","utf-8");
+function chapter(){return [].load(requested,"utf-8")[0];}
+Debug.message("edition:"+chapter());
+`
+  const open = async (expected: string) => {
+    await page.goto('/')
+    await page.locator('#files').setInputFiles({ name: 'startup.tjs', mimeType: 'text/plain', buffer: Buffer.from(script) })
+    await expect(page.getByText('edition:' + expected, { exact: true })).toBeVisible()
+    await evaluate(page, 'chapter()', expected)
+  }
+  const stop = async () => {
+    if (await page.locator('#stop').isEnabled()) await page.locator('#stop').click()
+    await expect(page.locator('#status')).toHaveText('待机')
+  }
+  const backup = async () => {
+    const pending = page.waitForEvent('download')
+    await page.locator('#export-saves').click()
+    const downloaded = await pending
+    const value = JSON.parse(await readFile((await downloaded.path())!, 'utf8')) as {
+      gameId: string; files: { path: string; base64: string }[]
+    }
+    records.push(value)
+    return value
+  }
+  try {
+    await open('new')
+    await page.locator('#pause').click()
+    await expect(page.locator('#status')).toHaveText('已暂停')
+    const before = await backup()
+    expect(before.files.map(row => row.path)).toEqual(['savedata/' + stored])
+    expect(before.gameId).not.toBe(source)
+    await page.evaluate(async ({ source, ambiguous, folder, other, stored }) => {
+      const db = await new Promise<IDBDatabase>((resolve, reject) => {
+        const request = indexedDB.open('krkr2-web', 1)
+        request.onsuccess = () => resolve(request.result)
+        request.onerror = () => reject(request.error)
+      })
+      try {
+        await new Promise<void>((resolve, reject) => {
+          const tx = db.transaction('saves', 'readwrite'), store = tx.objectStore('saves')
+          tx.oncomplete = () => resolve()
+          tx.onabort = () => reject(tx.error)
+          store.put({ gameId: 'krkr2-save-profiles-v1', path: source, updatedAt: 12,
+            profile: { title: 'Old release', directory: '旧版/ガイド/' } })
+          for (const [prefix, chapter] of [[folder, 'old'], ['savedata/', 'wrong'], ['旧版/ガイド.old/', 'unrelated']])
+            store.put({ gameId: source, path: prefix + 'セーブ.TXT', updatedAt: 12,
+              bytes: new TextEncoder().encode(chapter) })
+          store.put({ gameId: source, path: folder + 'unselected', updatedAt: 12, bytes: 'bad data' })
+          store.put({ gameId: 'krkr2-save-profiles-v1', path: ambiguous, updatedAt: 10,
+            profile: { title: 'Two spellings', directory: '旧版/ガイド/' } })
+          for (const path of [folder + stored, folder + 'セーブ.txt', other + 'slot', 'savedata/slot'])
+            store.put({ gameId: ambiguous, path, updatedAt: 10, bytes: new TextEncoder().encode(path) })
+        })
+      } finally { db.close() }
+    }, { source, ambiguous, folder, other, stored })
+    await page.locator('#open-save-transfer').click()
+    const from = page.locator('#transfer-source'), directory = page.locator('#transfer-directory')
+    await from.selectOption(ambiguous)
+    await expect(directory).toBeEnabled()
+    await expect(directory).toHaveValue('?')
+    await expect(page.locator('#confirm-save-transfer')).toBeDisabled()
+    const labels = await directory.locator('option').allTextContents()
+    expect(labels.some(label => label.includes('U+30AB U+3099'))).toBe(true)
+    expect(labels.some(label => label.includes('U+30AC U+30A4'))).toBe(true)
+    await directory.selectOption(folder)
+    await page.locator('#choose-transfer-files').click()
+    const list = page.locator('#transfer-file-selection')
+    await list.getByRole('searchbox').fill('セーブ')
+    await expect(list.getByRole('checkbox')).toHaveCount(2)
+    await list.getByRole('checkbox', { name: /U\+30D5 U\+3099/ }).check()
+    await expect(page.locator('#transfer-summary')).toContainText('已选 1 / 2')
+    await page.locator('#transfer-replace').check()
+    await page.locator('#close-save-transfer').click()
+    await page.locator('#open-save-transfer').click()
+    await from.selectOption(source)
+    await expect(directory).toHaveValue(folder)
+    await expect(page.locator('#transfer-replace')).not.toBeChecked()
+    await page.locator('#choose-transfer-files').click()
+    await list.getByRole('searchbox').fill(stored)
+    await expect(list.getByRole('checkbox')).toHaveCount(1)
+    await list.getByRole('checkbox', { name: 'セーブ.TXT', exact: true }).check()
+    const confirm = page.locator('#confirm-save-transfer'), result = page.locator('#transfer-status')
+    await confirm.click()
+    await expect(result).toContainText('已复制 0 个文件，保留 1 个同名文件')
+    expect(await backup()).toEqual(before)
+    await page.locator('#transfer-replace').check()
+    await confirm.click()
+    await expect(result).toContainText('已复制 1 个文件，保留 0 个同名文件')
+    const copied = await backup()
+    expect(copied.files).toEqual([{ path: 'savedata/' + stored, base64: Buffer.from('old').toString('base64') }])
+    await page.locator('#pause').click()
+    await evaluate(page, 'chapter()', 'old')
+    await stop()
+    await open('old')
+    expect(await backup()).toEqual(copied)
+    expect(errors).toEqual([])
+  } finally {
+    await info.attach('kana-transfer', { contentType: 'application/json', body: JSON.stringify({ records, errors }) })
+    await stop()
+  }
+})
+
 test('a cross-edition selection keeps exact IndexedDB names across pages and never copies a partial stale batch', async ({ page }, info) => {
   test.setTimeout(90000)
   const errors: string[] = [], evidence: unknown[] = []

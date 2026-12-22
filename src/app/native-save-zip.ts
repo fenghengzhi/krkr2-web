@@ -1,5 +1,5 @@
 import { maxNativeSaveArchiveBytes, openNativeSaveZip, type SaveFileSelection } from '../player/native-saves.ts'
-import { createSaveFileList, formatSaveSize } from './save-file-selection.ts'
+import { createSaveFileList, formatSaveSize, saveSpellingHints } from './save-file-selection.ts'
 import type { createSavePicker } from './save-picker.ts'
 import { openExactBackup, openSaveBackup } from '../player/save-backup.ts'
 import type { ZipNameEncoding } from '../formats/zip/names.ts'
@@ -99,7 +99,9 @@ export function createNativeSaveZipPicker(root: HTMLElement, options: {
       paths.push(prefix.slice(0, slash + 1))
     const list = document.createDocumentFragment()
     if (!selectedDirectory) list.append(new Option('请选择来源存档目录', '?'))
-    for (const path of [...paths, ...children]) list.append(new Option(path || (sourceKind === 'zip' ? 'ZIP 根目录' : '备份根目录（全部文件）'), path))
+    const choices = [...paths, ...children], hints = saveSpellingHints(choices)
+    for (const path of choices) list.append(new Option(path ? path + (hints.get(path) ?? '') :
+      sourceKind === 'zip' ? 'ZIP 根目录' : '备份根目录（全部文件）', path))
     directory.replaceChildren(list)
     directory.value = selectedDirectory ? prefix : '?'
     selectFiles(!!selection && selectedDirectory)

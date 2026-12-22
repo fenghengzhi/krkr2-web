@@ -1,6 +1,7 @@
 import type { SaveTransferSource } from '../engine/ports/saves.ts'
+import { findSaveDirectory } from '../engine/storage/native-save-paths.ts'
 import type { SessionClient } from '../player/session-client.ts'
-import { createSaveFileList, createVersionSelection } from './save-file-selection.ts'
+import { createSaveFileList, createVersionSelection, saveSpellingHints } from './save-file-selection.ts'
 
 const chooseDirectory = '?'
 
@@ -129,11 +130,12 @@ export function createSaveTransfer(root: HTMLElement, options: {
       if (epoch !== revision) return
       paths = response.paths
       const directories = paths.length ? sourceDirectories(paths) : []
-      for (const path of directories) directory.add(new Option(path || '根目录（全部文件）', path))
+      const hints = saveSpellingHints(directories)
+      for (const path of directories) directory.add(new Option(path ? path + (hints.get(path) ?? '') : '根目录（全部文件）', path))
       const profile = versions.find((row) => row.gameId === id)?.profile
-      const saved = directories.find((path) => path.toLowerCase() === profile?.directory.toLowerCase())
+      const saved = profile && findSaveDirectory(profile.directory, directories)
       const conventional = directories.filter((path) => /(?:^|\/)savedata\/$/i.test(path))
-      directory.value = saved ?? (conventional.length === 1 ? conventional[0]! : chooseDirectory)
+      directory.value = saved ?? (saved !== null && conventional.length === 1 ? conventional[0]! : chooseDirectory)
       destination.textContent = '复制到当前游戏的 ' + (response.destination || '根目录')
       chooseFiles()
       if (!directories.length) status.textContent = '该版本已没有存档文件。'

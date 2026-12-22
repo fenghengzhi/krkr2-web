@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { MAX_SAVE_BYTES, MAX_SAVE_FILES } from '../../src/engine/ports/saves.ts'
-import { createVersionSelection } from '../../src/app/save-file-selection.ts'
-import { selectedVersionSaves, versionSaveDirectory } from '../../src/engine/storage/native-save-paths.ts'
+import { createVersionSelection, saveSpellingHints } from '../../src/app/save-file-selection.ts'
+import { findSaveDirectory, selectedVersionSaves, versionSaveDirectory } from '../../src/engine/storage/native-save-paths.ts'
 import { createSaveDirectory, openNativeSaveZip } from '../../src/player/native-saves.ts'
 import { encodeBackup, openSaveBackup } from '../../src/player/save-backup.ts'
 import { distributionZip, member } from '../helpers/deflated-distribution.ts'
@@ -118,6 +118,36 @@ test('cross-edition selection keeps exact source keys and cuts directory prefixe
   assert.equal(files.count, 0)
   assert.deepEqual([...selectedVersionSaves(versionSaveDirectory(directory), snapshot)], [paths[0], paths[3], paths[4]])
   assert.deepEqual(createVersionSelection(paths, '').files.map(file => file.name), paths)
+})
+
+test('identical-looking slot labels retain stable hints after sorting and filtering', () => {
+  const a = '🌙/カ\u3099イド.txt', b = '🌙/ガイド.txt'
+  const hints = saveSpellingHints([a, b, 'Ａ', 'A', 'A', 'a'])
+  assert.equal(hints.size, 2)
+  assert.equal(hints.get(a), '（1/2 · U+30AB U+3099）')
+  assert.equal(hints.get(b), '（2/2 · U+30AC U+30A4）')
+  assert.deepEqual(saveSpellingHints([b, b, a]), hints)
+})
+
+test('a release profile selects one physical folder and binds the choice to its exact Unicode spelling', () => {
+  const root = 'İ/ガギ/', first = 'i\u0307/カ\u3099ギ/', second = 'İ/ガキ\u3099/'
+  const paths = [first + '01.ksd', 'İ/カ\u3099ギ/map/02.ksd', 'İ/ガギ.old/other', 'other/ガギ/different']
+  for (const dir of [first, 'İ/カ\u3099ギ/']) {
+    assert.equal(findSaveDirectory(root, [dir, ...paths]), dir)
+    const files = createVersionSelection(paths, dir)
+    files.all(true)
+    assert.deepEqual(files.paths(), paths.slice(0, 2))
+    assert.throws(() => selectedVersionSaves(versionSaveDirectory(dir), [root + '01.ksd']), /来源存档目录/)
+  }
+  for (const list of [[first, second], [second, first]]) {
+    assert.equal(findSaveDirectory(root, list), null)
+    assert.equal(findSaveDirectory(root, [...list, root.toLowerCase()]), root.toLowerCase())
+    assert.equal(findSaveDirectory(root, [...list, root.toLowerCase(), root]), root)
+    assert.equal(findSaveDirectory(first, list), first)
+  }
+  assert.equal(findSaveDirectory('', paths), '')
+  assert.equal(findSaveDirectory('İ/ｶﾞｷﾞ/', paths), undefined)
+  assert.equal(findSaveDirectory(root, ['İ/ガギ', 'İ/ガギ.old/01.ksd', 'somewhere/' + root + '01.ksd']), undefined)
 })
 
 test('cross-edition copy rejects stale directory selections and ambiguous targets before opening files', () => {

@@ -9,6 +9,60 @@ import assert from 'node:assert/strict'
 import { MemorySaveStore, type SaveFile } from '../../src/engine/ports/saves.ts'
 import { headless } from '../helpers/headless.ts'
 
+for (const binary of [false, true]) test((binary ? 'bytecode' : 'source') +
+  ': transfer a live KAG call into a differently spelled data folder and resume it after restart', async () => {
+  const oldFolder = 'カ\u3099イト\u3099/', oldSlot = 'セーフ\u3099.KSD', store = new MemorySaveStore()
+  const program = `
+function saveChapter(){
+ var state=kagSavePoint();
+ (Dictionary.saveStruct incontextof state)(System.dataPath+"セーブ.ksd");
+}
+function readChapter(){return Scripts.evalStorage(System.dataPath+"セーブ.ksd");}
+function nextChapter(){["next"].save(System.dataPath+"章/next.txt","utf-8");}
+`
+  const open = (directory: string, saveStore: MemorySaveStore) => headless({
+    ...kagFiles, 'controls.tjs': kagControlSource, 'chapter.tjs': program,
+    'startup.tjs': 'System.exitOnNoWindowStartup=false;Scripts.execStorage("controls.tjs");' + (binary
+      ? 'Scripts.compileStorage("chapter.tjs","reader.cjs",false,true,false);Scripts.execStorage("reader.cjs");'
+      : 'Scripts.execStorage("chapter.tjs");'),
+  }, { arguments: new Map([['-datapath', '$(exepath)/' + directory]]), saveStore })
+  const { session: source } = await open('First release', new MemorySaveStore())
+  let selected: SaveFile[]
+  try {
+    await source.start()
+    await source.evaluate('saveChapter()')
+    selected = source.exportSaves('data-directory')
+    assert.deepEqual(selected.map(row => row.path), ['セーブ.ksd'])
+  } finally { await source.stop() }
+  const slot = oldFolder + oldSlot, before = new TextEncoder().encode('"existing"')
+  await store.commit([{ path: slot, bytes: before }])
+  const { session: target } = await open('ガイド', store)
+  const route = 'Alice|1|Alice|live|1|Alice|live|finished|0|1'
+  try {
+    await target.start()
+    assert.equal(await target.evaluate('readChapter()'), 'existing')
+    target.pause()
+    assert.deepEqual(await target.copyVersionSaves(selected, false), { copied: 0, kept: 1 })
+    const choice = target.listSaveFiles('data-directory')
+    assert.deepEqual(target.exportSaves('data-directory', choice), [{ path: oldSlot, bytes: before }])
+    assert.deepEqual(await target.copyVersionSaves(selected, true), { copied: 1, kept: 0 })
+    assert.throws(() => target.exportSaves('data-directory', choice), /更改/)
+    await target.resume()
+    assert.equal(await target.evaluate('kagResumePoint(readChapter())'), route)
+    await target.evaluate('nextChapter()')
+    const files = target.listSaveFiles('data-directory')
+    assert.deepEqual(files.map(row => row.path), [slot, oldFolder + '章/next.txt'])
+    assert.deepEqual(target.exportSaves('data-directory', [files[0]!]), [{ path: oldSlot, bytes: selected[0]!.bytes }])
+  } finally { await target.stop() }
+  const { session: reopened } = await open('ガイド', store)
+  try {
+    await reopened.start()
+    assert.equal(await reopened.evaluate('kagResumePoint(readChapter())'), route)
+    assert.equal(await reopened.evaluate('[].load(System.dataPath+"章/next.txt","utf-8")[0]'), 'next')
+    assert.deepEqual(reopened.listSaveFiles('data-directory').map(row => row.path), [slot, oldFolder + '章/next.txt'])
+  } finally { await reopened.stop() }
+})
+
 for (const binary of [false, true]) test(`${binary ? 'bytecode' : 'source'}: original save files follow the configured System.dataPath across two game directories`, async () => {
   const store = new MemorySaveStore()
   const open = (root: string) => headless({

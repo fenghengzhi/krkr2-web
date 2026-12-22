@@ -6,6 +6,8 @@
 
 当前已跑通真实 TJS 脚本、异步资源读取、XP3/ZIP、图层/像素、浏览器文字、KAGParser、输入/焦点/模态、计时调度、菜单、Wave/MIDI 声音和 MP4 视频。图形部分包含 26 种像素运算、子树透明度、三种内置转场、截图/缩放/仿射、BMP/PNG/TLG 存档与图像缓存；原有 KAG 已跑通对话/选择、历史记录、转场、缩略图保存和刷新读档。**完整图形与系统 API、流式媒体、旧视频编码及商业游戏兼容仍未完成。** 详细行为与限制见 [当前兼容范围](docs/compatibility/current.md)。
 
+第 382 批改进日文存档在不同游戏版本之间的复制和重开读档，减少文件名写法变化造成的重复槽位。待托管验证。[382 跨版本复制存档](docs/decisions/382-japanese-save-transfer-and-kag-resume.md)
+
 第 381 批改进打开过场影片时的首帧请求和暂停位置恢复，待托管验证。[381 过场影片的首帧](docs/decisions/381-paused-movie-start-and-clock-recovery.md)
 
 第 380 批支持按住鼠标从游戏画面进入多级弹出菜单，在长列表边缘滚动选章。待托管验证。[380 按住鼠标选择章节](docs/decisions/380-popup-chapter-drag-and-menu-coverage.md)

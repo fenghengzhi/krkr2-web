@@ -2,6 +2,8 @@
 
 本项目的测试和可执行验证探测统一在 GitHub 托管 runner 上运行。本地只进行开发与代码检查，不运行 Node 测试、Playwright、专项探测或 `npm run check`，也不使用本机 self-hosted runner。
 
+第 382 批增加 KAG 跨版本书签、日文存档、并发写入和明朝字体中断复查。待托管验证。第 375 批构建成功，Node 集成两组不完整。[382 检查与结果](decisions/382-japanese-save-transfer-and-kag-resume.md)
+
 第 381 批补充暂停打开影片、定位回退及菜单调用顺序的检查。待托管验证。第 374 批普通浏览器已收齐 20 组，6164 项通过、107 项失败、4 项超时、10 项跳过。[381 结果与检查](decisions/381-paused-movie-start-and-clock-recovery.md)
 
 第 380 批增加多级菜单拖选和长列表的浏览器检查，按名称核对 26 个菜单诊断用例。待托管验证。第 374 批游戏库已收齐，794/795。[380 结果与检查](decisions/380-popup-chapter-drag-and-menu-coverage.md)

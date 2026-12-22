@@ -1,5 +1,7 @@
 # 当前实现范围
 
+第 382 批按存档目录和实际文件名匹配等价写法，保留独立槽位和全量备份的原始键。待托管验证。[382 存档兼容范围](../decisions/382-japanese-save-transfer-and-kag-resume.md)
+
 第 381 批在片头定位退回已知的暂停画面时允许有限重试，仍要求新的画面提交和目标时钟。待托管验证。[381 兼容范围](../decisions/381-paused-movie-start-and-clock-recovery.md)
 
 第 380 批支持弹出菜单的左键拖选和游戏允许时的右键拖选，重排后会重新确认目标。边缘滚动采用 Web 端时序。待托管验证。[380 兼容范围](../decisions/380-popup-chapter-drag-and-menu-coverage.md)

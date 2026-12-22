@@ -1,10 +1,30 @@
 import { checkSaveGrowth, MAX_SAVE_BYTES, MAX_SAVE_FILES, type SaveCopyResult, type SaveExportEntry, type SaveFile, type SaveStore } from '../ports/saves.ts'
-import { validateNativeSavePaths } from './native-save-paths.ts'
+import { findSaveDirectory, validateNativeSavePaths, versionSaveDirectory } from './native-save-paths.ts'
 import { normalizePath } from './resolver.ts'
 import { parseStoragePath, storageWritePath } from './public-path.ts'
 import type { Resource } from '../ports/storage.ts'
 import { resourceReadBounds } from './resource-source.ts'
 import { StorageSpellingIndex } from './spelling.ts'
+
+/** Use a uniquely equivalent physical folder for newly created slots too.
+ * Do not start a second tree when a different OS supplied the directory.
+ * Case-only variations already share one legacy directory. */
+function saveRoot(directory: string, paths: Iterable<string>): string {
+  const match = findSaveDirectory(directory, paths)
+  if (match === null) throw new Error('存档目录有多个等价名称：' + directory)
+  return match && match.toLowerCase() !== directory.toLowerCase() ? match : directory
+}
+
+/** Freeze the keys visible to one transaction. A full-path NFC fallback
+ * must not redirect a scoped import into a separate sibling directory. */
+function slotLookup(paths: Iterable<string>, underlying?: (name: string) => string | undefined, root = '') {
+  const names = new Set<string>(), index = new StorageSpellingIndex(), prefix = root.toLowerCase()
+  for (const path of paths) if (!prefix || path.toLowerCase().startsWith(prefix)) {
+    names.add(path)
+    index.add(path)
+  }
+  return (name: string) => index.find(name, names, 'save path', { underlying })
+}
 
 export class SaveOverlay {
   private files = new Map<string, Uint8Array>()
@@ -20,7 +40,8 @@ export class SaveOverlay {
   private persistence?: Promise<void>
   private flushing?: Promise<void>
   private staged?: Map<string, Uint8Array>
-  private nativeTargets?: Map<string, string>
+  private nativeTarget?: (name: string) => string | undefined
+  private dataFolder?: { requested: string; root: string }
   constructor(
     private readonly store: SaveStore,
     private readonly changed?: (path: string) => void,
@@ -29,7 +50,10 @@ export class SaveOverlay {
   ) {}
   private publish(path: string, owned: Uint8Array): void {
     this.totalBytes += owned.byteLength - (this.files.get(path)?.byteLength ?? 0)
-    if (!this.files.has(path)) this.spellings.add(path)
+    if (!this.files.has(path)) {
+      this.spellings.add(path)
+      if (this.dataFolder && !path.startsWith(this.dataFolder.root)) this.dataFolder = undefined
+    }
     this.files.set(path, owned)
     this.versions.set(path, ++this.published)
     this.resources.set(path, {
@@ -63,6 +87,19 @@ export class SaveOverlay {
     if (!name || name.includes('>') || name.endsWith('/')) return undefined
     return this.spellings.find(name, this.files, 'save path', { underlying: this.underlying })
   }
+  /** Only for a new game file after both the overlay and the original
+   * resources missed. Existing slots retain their full physical key. */
+  newFilePath(path: string, directory: string): string {
+    if (!directory || !path.toLowerCase().startsWith(directory.toLowerCase())) return path
+    if (this.dataFolder?.requested !== directory)
+      this.dataFolder = { requested: directory, root: saveRoot(directory, this.files.keys()) }
+    const { root } = this.dataFolder
+    if (root === directory) return path
+    const suffix = versionSaveDirectory(directory)(path)!
+    const target = root + suffix
+    this.assertWritable?.(target)
+    return target
+  }
   write(path: string, bytes: Uint8Array): void {
     this.writeFile(path, bytes, true)
   }
@@ -71,11 +108,11 @@ export class SaveOverlay {
   }
   private writeFile(path: string, bytes: Uint8Array, gameWrite: boolean): void {
     const requested = storageWritePath(path)
-    const name = this.files.has(requested) ? requested : this.nativeTargets?.get(requested.toLowerCase()) ?? requested
+    const name = this.files.has(requested) ? requested : this.nativeTarget?.(requested) ?? requested
     this.assertWritable?.(name)
     this.checkBudget(new Map([[name, bytes]]))
     if (this.staged) {
-      if (this.nativeTargets && !this.staged.has(name)) validateNativeSavePaths([name], this.staged.keys())
+      if (this.nativeTarget && !this.staged.has(name)) validateNativeSavePaths([name], this.staged.keys())
       const next = new Map(this.staged)
       next.set(name, bytes)
       this.checkBudget(next)
@@ -135,11 +172,11 @@ export class SaveOverlay {
     return flush
   }
   exportIndex(directory = ''): SaveExportEntry[] {
-    const files: SaveExportEntry[] = [], prefix = directory.toLowerCase()
-    const depth = directory.split('/').length - 1
-    for (const [path, bytes] of this.files) if (path.toLowerCase().startsWith(prefix))
-      files.push({ path, name: depth ? path.split('/').slice(depth).join('/') : path,
-        size: bytes.byteLength, revision: this.versions.get(path)! })
+    const files: SaveExportEntry[] = [], relative = versionSaveDirectory(saveRoot(directory, this.files.keys()))
+    for (const [path, bytes] of this.files) {
+      const name = relative(path)
+      if (name !== undefined) files.push({ path, name, size: bytes.byteLength, revision: this.versions.get(path)! })
+    }
     return files
   }
   export(directory = '', selected?: readonly SaveExportEntry[]): SaveFile[] {
@@ -202,19 +239,26 @@ export class SaveOverlay {
         if (stored) for (const file of stored) {
           if (!this.dirty.has(file.path)) current.set(file.path, file.bytes)
         }
-        const folded = new Map<string, string | null>(), batch = new Map<string, Uint8Array>()
+        const batch = new Map<string, Uint8Array>()
         for (const [path, revision] of this.dirty) {
           versions.set(path, revision)
           batch.set(path, this.files.get(path)!)
         }
-        if (directory !== undefined) for (const path of current.keys()) {
-          const key = path.toLowerCase()
-          folded.set(key, folded.has(key) ? null : path)
-        }
+        // Resolve against the same persisted snapshot used for the write.
+        // Full browser backups always restore their exact database keys.
+        const root = directory === undefined ? '' : saveRoot(directory, current.keys())
+        const existing = directory === undefined ? undefined : slotLookup(current.keys(), this.underlying, root)
+        const destinations = new Set<string>()
         for (const entry of entries) {
-          const existing = folded.get(entry.path.toLowerCase())
-          if (existing === null && !current.has(entry.path)) throw new Error('Ambiguous save path: ' + entry.path)
-          const path = current.has(entry.path) ? entry.path : existing ?? entry.path
+          let path = existing?.(entry.path) ?? entry.path
+          if (directory !== undefined && root !== directory && !current.has(path) &&
+              this.underlying?.(path)?.toLowerCase() !== path.toLowerCase())
+            path = root + entry.path.slice(directory.length)
+          // Two distinct input names can both resolve to the same existing
+          // slot. Reject the batch before either one overwrites the other.
+          if (destinations.has(path)) throw new Error('存档路径重复：' + path)
+          destinations.add(path)
+          if (path !== entry.path) this.assertWritable?.(entry.path)
           this.assertWritable?.(path)
           if ((this.lastWrite.get(path) ?? 0) > submitted) {
             result.kept++
@@ -243,7 +287,14 @@ export class SaveOverlay {
         if (bytes > MAX_SAVE_BYTES) throw new Error('合并后存档超过 64 MiB 大小限制')
         if (stored) this.checkBudget(staged)
         this.staged = staged
-        if (directory !== undefined) this.nativeTargets = new Map([...staged.keys()].map((path) => [path.toLowerCase(), path]))
+        if (directory !== undefined) {
+          const target = slotLookup(staged.keys(), this.underlying)
+          const requested = directory.toLowerCase(), actual = root.toLowerCase()
+          this.nativeTarget = name => {
+            const lower = name.toLowerCase()
+            return lower.startsWith(requested) || lower.startsWith(actual) ? target(name) : undefined
+          }
+        }
         return [...batch].map(([path, bytes]) => ({ path, bytes: bytes.slice() }))
       }
       try {
@@ -261,7 +312,7 @@ export class SaveOverlay {
         for (const path of staged.keys()) this.changed?.(path)
       } finally {
         this.staged = undefined
-        this.nativeTargets = undefined
+        this.nativeTarget = undefined
       }
     })
     return result
