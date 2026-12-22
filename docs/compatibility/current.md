@@ -1,5 +1,7 @@
 # 当前实现范围
 
+第 419 批让窗口菜单栏与弹窗共用子菜单定位和翻页逻辑，优先响应游戏快捷键。待托管验证。[419 菜单范围与限制](../decisions/419-window-menu-layout-and-chapter-paging.md)
+
 第 418 批分别处理共享 WebGL 与各窗口的画布丢失。过期或整幅透明的读回结果不能确认画面已经显示。待托管验证。[418 窗口显示](../decisions/418-window-output-recovery-and-picture-deadlines.md)
 
 第 417 批把规范等价匹配扩展到启动程序、配置、入口脚本、XP3、发行包和外置补丁。分卷仍按实际拼写分组。待托管验证。[417 选择规则](../decisions/417-japanese-launchers-and-library-editions.md)

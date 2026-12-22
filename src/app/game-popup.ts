@@ -1,33 +1,3 @@
-/** Position a game popup and its open submenus in the page's usable viewport.
- * Each submenu has its own scroll area and can open to either side of its row. */
-export function positionMenuPopup(panel: HTMLElement, viewport: HTMLElement, x: number, y: number, flags: number): void {
-  const width = viewport.clientWidth, height = viewport.clientHeight
-  const place = (menu: HTMLElement, left: number, top: number) => {
-    menu.style.left = Math.max(0, Math.min(left, width - menu.offsetWidth)) + 'px'
-    menu.style.top = Math.max(0, Math.min(top, height - menu.offsetHeight)) + 'px'
-  }
-  const horizontal = flags & 8 ? 1 : flags & 4 ? 0.5 : 0
-  const vertical = flags & 32 ? 1 : flags & 16 ? 0.5 : 0
-  place(panel, x - horizontal * panel.offsetWidth, y - vertical * panel.offsetHeight)
-  // DOM order visits a parent first, so its final position is available
-  // when aligning a grandchild to the corresponding summary row.
-  const openedLeft = new Set<HTMLElement>()
-  for (const details of panel.querySelectorAll('details[open]')) {
-    const row = details.firstElementChild as HTMLElement, submenu = details.lastElementChild as HTMLElement
-    if (!row.getClientRects().length) continue
-    const group = details.parentElement!, anchor = row.getBoundingClientRect(), parent = group.getBoundingClientRect()
-    if (anchor.bottom <= parent.top || anchor.top >= parent.bottom) {
-      if (submenu.contains(document.activeElement)) row.focus({ preventScroll: true })
-      details.removeAttribute('open')
-      continue
-    }
-    const right = width - parent.right, left = parent.left, size = submenu.offsetWidth
-    const toLeft = right < size ? left > right : openedLeft.has(group) && left >= size
-    if (toLeft) openedLeft.add(submenu)
-    place(submenu, toLeft ? parent.left - size : parent.right, anchor.top)
-  }
-}
-
 /** TrackPopupMenuEx directions can be combined across axes. A mask keeps
  * the final button rectangles available throughout the reveal. Moving or
  * scaling the panel would also change the coordinates of fixed submenus. */

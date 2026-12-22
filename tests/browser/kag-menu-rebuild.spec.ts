@@ -129,14 +129,7 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true]) 
   })
 }
 
-const chapterListSource = String.raw`
-var shelf=new MenuItem(kag,"Route list"),shelfOpen=new MenuItem(kag,"Routes"),shelfChoices=[];
-kag.menu.add(shelf);shelf.visible=false;
-kag.menu.add(shelfOpen);shelfOpen.shortcut="Shift+F8";
-shelfOpen.onClick=function(){
- global.shelf.popup(tpmLeftAlign,20,-9999);
- Debug.message("route-list-closed");
-};
+const chapterCommands = String.raw`
 function shelfWrong(){throw new Exception("Unrequested chapter");}
 function shelfSelected(){
  global.shelfChoices.add(32);
@@ -155,7 +148,89 @@ function loadShelf(){return kag.loadBookMarkFromFile(System.dataPath+"route.kdt"
 Debug.message("route-list-ready");
 `
 
+const chapterListSource = String.raw`
+var shelf=new MenuItem(kag,"Route list"),shelfOpen=new MenuItem(kag,"Routes"),shelfChoices=[];
+kag.menu.add(shelf);shelf.visible=false;
+kag.menu.add(shelfOpen);shelfOpen.shortcut="Shift+F8";
+shelfOpen.onClick=function(){
+ global.shelf.popup(tpmLeftAlign,20,-9999);
+ Debug.message("route-list-closed");
+};
+` + chapterCommands
+
+const chapterBarSource = String.raw`
+var shelf=new MenuItem(kag,"Route list"),shelfOpen=new MenuItem(kag,"Routes(&Z)"),shelfChoices=[];
+var shelfSave=new MenuItem(kag,"Keep route"),shelfLoad=new MenuItem(kag,"Resume route");
+kag.menu.add(shelfOpen);shelfOpen.add(shelf);shelfOpen.add(shelfSave);shelfOpen.add(shelfLoad);
+shelfSave.onClick=function(){Debug.message("kept-route="+global.saveShelf());};
+shelfLoad.onClick=function(){Debug.message("resumed-route="+global.loadShelf());};
+` + chapterCommands
+
 for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true]) {
+  test(`${backend}/${binary ? 'bytecode' : 'source'}: browse the long KAG menu, save a chapter and restore it after changing routes`, async ({ page }, info) => {
+    test.setTimeout(120000)
+    const errors: string[] = [], observations: unknown[] = []
+    page.on('pageerror', error => errors.push(error.message))
+    await page.setViewportSize({ width: 860, height: 478 })
+    await page.goto('/?backend=' + backend)
+    test.skip(backend === 'jspi' && !await page.evaluate(() => 'Suspending' in WebAssembly), 'JSPI unavailable')
+    const { read, clickLink } = kagGameControls(page, observations, { firstReadTimeout: 30000 })
+    const canvas = page.locator('#stage canvas[data-window-id]')
+    const menu = page.locator('#game-menus'), list = menu.getByText('Route list', { exact: true })
+    const route = (id: number) => menu.getByRole('button', { name: 'Route ' + id, exact: true })
+    const state = async (expected: string) => {
+      await expect(menu.locator('details[open]')).toHaveCount(0)
+      await expect.poll(() => read('shelfState()'), { timeout: 30000 }).toBe(expected)
+    }
+    const open = async () => {
+      await canvas.focus()
+      await expect(page.locator('#stage textarea.game-text-input')).toBeFocused()
+      await page.keyboard.press('Alt+z')
+      await expect(list).toBeFocused()
+      await expect(menu.locator('details[open]')).toHaveCount(1)
+      await expect(page.locator('.game-menu-popup')).toHaveCount(0)
+    }
+    try {
+      await page.locator('#files').setInputFiles(await chapterFiles('route-bar', chapterBarSource, binary))
+      await expect(page.getByText('route-list-ready', { exact: true })).toBeVisible({ timeout: 45000 })
+      const fullscreen = page.locator('.leave-fullscreen')
+      if (await fullscreen.isVisible()) await fullscreen.click()
+      await state('0|*title|1|0|')
+      await open()
+      await page.keyboard.press('ArrowRight')
+      await expect(route(1)).toBeFocused()
+      await expect(route(32)).not.toBeInViewport()
+      await page.keyboard.press('PageDown')
+      await expect(menu.locator('button:focus span')).toHaveText(/^Route ([2-9]|1[0-9])$/)
+      await page.keyboard.press('End')
+      await expect(route(32)).toBeFocused()
+      await expect(route(32)).toBeInViewport({ ratio: .95 })
+      await info.attach('route-bar-choice', { contentType: 'image/png', body: await page.screenshot() })
+      await page.keyboard.press('Enter')
+      await state('7|*checkpoint|2|0|32')
+      await open()
+      await page.keyboard.press('ArrowDown')
+      await expect(menu.getByRole('button', { name: 'Keep route', exact: true })).toBeFocused()
+      await page.keyboard.press('Enter')
+      await expect(page.getByText('kept-route=1', { exact: true })).toBeVisible()
+      await expect(page.locator('#save-status')).toContainText('已保存')
+      await clickLink(0, '*change')
+      await state('99|*checkpoint|2|0|32')
+      await open()
+      await menu.getByRole('button', { name: 'Resume route', exact: true }).click()
+      await expect(page.getByText('resumed-route=1', { exact: true })).toBeVisible()
+      await state('7|*checkpoint|2|0|32')
+      await expect(page.getByText('route-list-picked', { exact: true })).toHaveCount(1)
+      await expect(page.locator('#logs .error')).toHaveCount(0)
+      expect(errors).toEqual([])
+    } finally {
+      try {
+        await info.attach('route-bar-state', { contentType: 'application/json',
+          body: JSON.stringify({ backend, binary, observations, errors, logs: await page.locator('#logs').innerText() }) })
+      } finally { if (await page.locator('#stop').isEnabled()) await page.locator('#stop').press('Enter') }
+    }
+  })
+
   test(`${backend}/${binary ? 'bytecode' : 'source'}: dragging to a distant KAG chapter chooses one route and its bookmark survives reload`, async ({ page }, info) => {
     test.setTimeout(120000)
     const errors: string[] = [], observations: unknown[] = []

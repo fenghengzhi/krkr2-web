@@ -535,6 +535,207 @@ test('cascading menus cross to the next enabled menu, reset the old branch and k
   expect(errors).toEqual([])
 })
 
+test('a scaled and clipped Window opens its chapter lists above or below the bar and away from the right edge', async ({ page }, info) => {
+  const errors = await launch(page)
+  await page.setViewportSize({ width: 680, height: 404 })
+  const surface = page.locator(parent), canvas = surface.locator('canvas'), bar = surface.locator('.game-window-menu')
+  const reading = bar.getByText('Reading', { exact: true }), speed = bar.getByText('Text speed', { exact: true })
+  const list = reading.locator('..').locator(':scope > .game-menu-group')
+  const nested = speed.locator('..').locator(':scope > .game-menu-group')
+  const last = nested.getByRole('button', { name: 'Section 48', exact: true })
+  await page.evaluate(() => {
+    window.modalWindowHost.update(22, { visible: false })
+    window.menuModalHost.cascades(11, 48, 48)
+  })
+  await surface.evaluate(element => {
+    const owner = element as HTMLElement
+    Object.assign(owner.style, { top: '230px', left: '485px', transform: 'scale(0.72)',
+      transformOrigin: '0 0', clipPath: 'inset(0 0 55% 0)' })
+    owner.querySelector('canvas')!.focus({ preventScroll: true })
+  })
+  const position = () => reading.evaluate(row => {
+    const anchor = row.getBoundingClientRect(), panel = row.nextElementSibling!.getBoundingClientRect()
+    return { above: Math.abs(panel.bottom - anchor.top) < 1, below: Math.abs(panel.top - anchor.bottom) < 1,
+      inside: panel.left >= 0 && panel.top >= 0 && panel.right <= document.documentElement.clientWidth + 1 &&
+        panel.bottom <= document.documentElement.clientHeight + 1 }
+  })
+  await page.keyboard.press('F10')
+  await page.keyboard.press('ArrowDown')
+  await expect(speed).toBeFocused()
+  await expect.poll(position).toEqual({ above: true, below: false, inside: true })
+  await expect(list).toBeInViewport({ ratio: .99 })
+  await page.keyboard.press('ArrowRight')
+  await expect(nested.getByText('More speeds', { exact: true })).toBeFocused()
+  await expect(nested).toBeInViewport({ ratio: .99 })
+  const left = await nested.boundingBox(), right = await list.boundingBox()
+  expect(left!.x + left!.width).toBeLessThanOrEqual(right!.x + 1)
+  await page.keyboard.press('End')
+  await expect(last).toBeFocused()
+  await expect(last).toBeInViewport({ ratio: .95 })
+  await info.attach('scaled-window-chapter-menus', { contentType: 'image/png', body: await page.screenshot() })
+  await surface.evaluate(element => { (element as HTMLElement).style.top = '0px' })
+  await expect.poll(position).toEqual({ above: false, below: true, inside: true })
+  await page.setViewportSize({ width: 580, height: 340 })
+  await expect.poll(position).toEqual({ above: false, below: true, inside: true })
+  await expect(last).toBeFocused()
+  await expect.poll(() => last.evaluate(row => {
+    const rect = row.getBoundingClientRect()
+    return row.contains(document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2))
+  })).toBe(true)
+  await last.click()
+  await expect(bar.locator('details[open]')).toHaveCount(0)
+  await expect(canvas).toBeFocused()
+  expect(await page.evaluate(() => window.menuModalHost.actions())).toEqual([
+    { type: 'choose', windowId: 11, id: 358, popup: undefined },
+  ])
+  expect(errors).toEqual([])
+})
+
+test('without a top layer a scaled Window still positions its scrollable menu at the heading', async ({ page }) => {
+  const errors = await launch(page)
+  const bar = page.locator(parent + ' .game-window-menu'), heading = bar.getByText('Reading', { exact: true })
+  await page.evaluate(() => {
+    Object.defineProperty(HTMLElement.prototype, 'showPopover', { value: undefined, configurable: true })
+    window.menuModalHost.cascades(11, 60)
+  })
+  await page.locator(parent).evaluate(element => {
+    Object.assign((element as HTMLElement).style, { left: '86px', top: '36px', transformOrigin: '0 0', transform: 'scale(0.8)' })
+    element.querySelector('canvas')!.focus()
+  })
+  await page.keyboard.press('F10')
+  await page.keyboard.press('ArrowDown')
+  await expect.poll(() => heading.evaluate(row => {
+    const anchor = row.getBoundingClientRect(), panel = row.nextElementSibling!.getBoundingClientRect()
+    return Math.abs(panel.left - anchor.left) < 1 && Math.abs(panel.top - anchor.bottom) < 1
+  })).toBe(true)
+  await page.keyboard.press('End')
+  const last = bar.getByRole('button', { name: 'Chapter 60', exact: true })
+  await expect(last).toBeFocused()
+  expect(await last.evaluate(row => {
+    const item = row.getBoundingClientRect(), group = row.parentElement!.getBoundingClientRect()
+    return item.top >= group.top && item.bottom <= group.bottom + 1 && row.parentElement!.scrollTop > 0
+  })).toBe(true)
+  await page.keyboard.press('Enter')
+  expect(await page.evaluate(() => window.menuModalHost.actions())).toEqual([
+    { type: 'choose', windowId: 11, id: 190, popup: undefined },
+  ])
+  expect(errors).toEqual([])
+})
+
+test('switching or closing a heading retires its entire cascade before the next menu takes input', async ({ page }) => {
+  const errors = await launch(page), bar = page.locator(parent + ' .game-window-menu')
+  const reading = bar.getByText('Reading', { exact: true }), speed = bar.getByText('Text speed', { exact: true })
+  const open = bar.locator('details[open]')
+  await page.evaluate(() => window.menuModalHost.cascades(11))
+  await page.locator(parent + ' canvas').focus()
+  await reading.click()
+  await speed.click()
+  await bar.getByText('More speeds', { exact: true }).click()
+  await expect(open).toHaveCount(3)
+  const oldLeaf = await bar.getByRole('button', { name: 'Slow', exact: true }).elementHandle()
+  await reading.click()
+  await expect(open).toHaveCount(0)
+  await reading.click()
+  await expect(speed).toBeFocused()
+  await expect(open).toHaveCount(1)
+  await oldLeaf!.evaluate(node => node.dispatchEvent(new MouseEvent('click', { bubbles: true })))
+  expect(await page.evaluate(() => window.menuModalHost.actions())).toEqual([])
+  await page.keyboard.press('ArrowRight')
+  await page.keyboard.press('ArrowRight')
+  await expect(open).toHaveCount(3)
+  await bar.getByText('Saves', { exact: true }).click()
+  await expect(open).toHaveCount(1)
+  await expect(bar.getByRole('button', { name: 'Restore', exact: true })).toBeFocused()
+  await page.evaluate(() => window.menuModalHost.popup(11, 602))
+  await expect(open).toHaveCount(0)
+  await expect(page.locator(popup).getByText('Text speed', { exact: true })).toBeFocused()
+  await page.keyboard.press('Escape')
+  await expect(page.locator(parent + ' canvas')).toBeFocused()
+  await reading.click()
+  await page.locator(child + ' canvas').focus()
+  await expect(open).toHaveCount(0)
+  await expect(page.locator(child + ' canvas')).toBeFocused()
+  expect(await page.evaluate(() => window.menuModalHost.actions())).toEqual([
+    { type: 'dismiss', windowId: 11, popup: { windowId: 11, requestId: 602 } },
+  ])
+  expect(errors).toEqual([])
+})
+
+for (const request of [null, 603]) {
+  test(`paging a ${request ? 'popup' : 'menu bar'} uses the visible chapter list and keeps the same live choice on rebuild`, async ({ page }) => {
+    const errors = await launch(page), canvas = page.locator(parent + ' canvas')
+    await page.setViewportSize({ width: 800, height: 402 })
+    const root = request ? page.locator(popup) : page.locator(parent + ' .game-window-menu')
+    const row = (id: number) => root.getByRole('button', { name: 'Chapter ' + id, exact: true })
+    const ids = Array.from({ length: 50 }, (_, i) => i + 1), disabled = [2, 3, 4, 5, 49, 50]
+    const update = (order: number[], blocked: number[]) => page.evaluate(({ request, order, blocked }) =>
+      window.menuModalHost.chapters(11, request, order, blocked), { request, order, blocked })
+    await canvas.focus()
+    await update(ids, disabled)
+    if (!request) {
+      await page.keyboard.press('F10')
+      await page.keyboard.press('ArrowDown')
+    }
+    await expect(row(1)).toBeFocused()
+    const scroll = await page.evaluate(() => [scrollX, scrollY])
+    await page.keyboard.press('PageUp')
+    await expect(row(1)).toBeFocused()
+    await page.keyboard.press('PageDown')
+    const selected = () => root.evaluate(menu => {
+      const active = document.activeElement
+      return active && menu.contains(active) ? Number(active.querySelector('span')?.textContent?.split(' ')[1]) : -1
+    })
+    const first = await selected()
+    expect(first).toBeGreaterThan(5)
+    expect(first).toBeLessThan(16)
+    await expect(row(first)).toBeInViewport({ ratio: .95 })
+    await page.keyboard.press('PageDown')
+    expect(await selected()).toBeGreaterThan(first)
+    await page.keyboard.press('End')
+    await page.keyboard.press('PageDown')
+    await expect(row(48)).toBeFocused()
+    await expect(row(48)).toBeInViewport({ ratio: .95 })
+    await page.keyboard.press('PageUp')
+    const previous = await selected()
+    expect(previous).toBeGreaterThan(first)
+    expect(previous).toBeLessThan(47)
+    const held = await row(previous).elementHandle()
+    await update([previous, ...ids.filter(id => id !== previous)], disabled)
+    await expect(row(previous)).toBeFocused()
+    await expect(row(previous)).toBeInViewport({ ratio: .95 })
+    expect(await held!.evaluate(element => element === document.activeElement)).toBe(true)
+    // New locked chapters can move the same focused row out of view
+    // without changing its index among the selectable commands.
+    const locked = Array.from({ length: 18 }, (_, i) => i + 101)
+    await update([...locked, previous, ...ids.filter(id => id !== previous)], [...locked, ...disabled])
+    await expect(row(previous)).toBeFocused()
+    await expect(row(previous)).toBeInViewport({ ratio: .95 })
+    await page.setViewportSize({ width: 800, height: 311 })
+    await expect(row(previous)).toBeInViewport({ ratio: .95 })
+    expect(await page.evaluate(() => [scrollX, scrollY])).toEqual(scroll)
+    expect(await page.evaluate(() => window.menuModalHost.actions())).toEqual([])
+    await page.keyboard.press('Enter')
+    await expect(canvas).toBeFocused()
+    expect(await page.evaluate(() => window.menuModalHost.actions())).toEqual([
+      { type: 'choose', windowId: 11, id: 130 + previous, popup: request ? { windowId: 11, requestId: request } : undefined },
+    ])
+    expect(errors).toEqual([])
+  })
+}
+
+test('a game shortcut for PgDn takes priority over paging a menu', async ({ page }) => {
+  const errors = await launch(page)
+  await page.evaluate(() => window.menuModalHost.shortcut(11, 'PgDn'))
+  await page.locator(parent + ' canvas').focus()
+  await page.keyboard.press('F10')
+  await page.keyboard.press('ArrowDown')
+  await page.keyboard.press('PageDown')
+  expect(await page.evaluate(() => window.menuModalHost.actions())).toEqual([
+    { type: 'choose', windowId: 11, id: 112, popup: undefined },
+  ])
+  expect(errors).toEqual([])
+})
+
 test('blocking a popup owner removes its body overlay and leaves child focus, pointer input and Escape available', async ({
   page,
 }) => {

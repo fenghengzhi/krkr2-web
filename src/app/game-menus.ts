@@ -4,7 +4,11 @@ import { virtualKey } from '../backends/input/browser.ts'
 import { isCompositionKey } from '../backends/input/composition.ts'
 import { menuPopupOwner, registerMenuPopup } from '../player/menu-popup.ts'
 import { menuAccessMatch, menuShortcutMatch } from './menu-access.ts'
-import { animateMenuPopup, observeMenuPress, positionMenuPopup, trackPopupButtons } from './game-popup.ts'
+import { animateMenuPopup, observeMenuPress, trackPopupButtons } from './game-popup.ts'
+import {
+  closeMenuBranch, createMenuBarLayout, menuControl as control, menuPage, positionMenuPopup, revealMenuRow,
+  revealMenuSelection,
+} from './game-menu-layout.ts'
 
 const caption = (text: string) =>
   text
@@ -62,12 +66,9 @@ export function createGameMenus(
   const rememberBarFocus = () => {
     if (!container.contains(document.activeElement)) barFocus = popupFocusOrigin(document.activeElement, container)
   }
-  const barExpanded = () => !container.hidden && [...container.querySelectorAll('details[open]')].some((node) => {
-    for (let parent = node.parentElement; parent && parent !== container; parent = parent.parentElement)
-      if (parent instanceof HTMLDetailsElement && !parent.open) return false
-    return true
-  })
+  const barExpanded = () => !container.hidden && !!bar.querySelector(':scope > details[open]')
   const publishOpened = () => {
+    layoutBar()
     const expanded = barExpanded(), next = !disposed && !modal && running && !document.hidden &&
       (!!overlay || (!eventDisabled && (expanded || (barFocus !== undefined && container.contains(document.activeElement)))))
     if (next === menuOpened) return
@@ -76,15 +77,30 @@ export function createGameMenus(
   }
   // toggle does not bubble. Capturing it observes native pointer/keyboard
   // details activation as well as nested and programmatic open changes.
-  container.addEventListener('toggle', publishOpened, true)
+  const toggled = (event: Event) => {
+    if (!(event.target instanceof HTMLDetailsElement)) return
+    if (event.target.open) closePeers(event.target)
+    else closeMenuBranch(event.target)
+    publishOpened()
+  }
+  container.addEventListener('toggle', toggled, true)
   container.addEventListener('pointerdown', rememberBarFocus, true)
   const closeBar = (restore = true) => {
     cancelAlt()
-    const inside = container.contains(document.activeElement), previous = barFocus
+    const inside = container.contains(document.activeElement) || document.activeElement === document.body,
+      previous = barFocus
     for (const details of container.querySelectorAll('details')) details.open = false
     barFocus = undefined
     publishOpened()
     if (restore && inside && previous && canRestoreFocus(previous)) previous.focus({ preventScroll: true })
+  }
+  const leaveBar = (event: Event) => {
+    cancelAlt()
+    const target = event.target
+    if (overlay || (barFocus === undefined && !menuOpened) || !(target instanceof Element) ||
+        container.contains(target)) return
+    const owner = target.closest('.game-window, .game-menu-overlay')
+    if (owner && (event.type === 'pointerdown' || !owner.contains(container))) closeBar(false)
   }
   const removePopup = (restoreFocus = true) => {
     const previous = overlay && popupFocusOrigins.get(overlay),
@@ -140,10 +156,18 @@ export function createGameMenus(
         if (kind === 'DETAILS') {
           const details = node as HTMLDetailsElement, summary = document.createElement('summary')
           summary.addEventListener('click', (event) => {
-            if (summary.getAttribute('aria-disabled') === 'true') event.preventDefault()
-            else if (popup && popupPanel?.contains(details) && !details.open) {
-              event.preventDefault()
-              enter(details)
+            // Dragging over this same row may have opened it already.
+            if (event.defaultPrevented) return
+            event.preventDefault()
+            if (summary.getAttribute('aria-disabled') === 'true' || !details.isConnected ||
+                group.closest('details:not([open])') ||
+                (popup ? !popupPanel?.contains(details) : !container.contains(details) || current.popup)) return
+            if (!details.open) enter(details)
+            else if (group === bar) closeBar()
+            else {
+              closeMenuBranch(details)
+              focus(details)
+              publishOpened()
             }
           })
           node.append(summary, groupElement())
@@ -155,13 +179,14 @@ export function createGameMenus(
             // browser events or external element references. A retired panel
             // must not select against a replacement request, even if reattached.
             const target = event.currentTarget as HTMLElement
-            if (event.button !== 0 || !target.isConnected || nodes?.get(item.id) !== target) return
+            if (event.button !== 0 || !target.isConnected || nodes?.get(item.id) !== target ||
+                target.matches(':disabled') || target.closest('details:not([open])')) return
             if (
               popup
                 ? current.popup?.requestId !== popup.requestId ||
                   current.popup?.windowId !== popup.windowId ||
                   !popupPanel?.contains(target)
-                : !container.contains(target)
+                : !!current.popup || !container.contains(target)
             )
               return
             select(item.id)
@@ -173,7 +198,7 @@ export function createGameMenus(
           summary = details.firstElementChild!
         text(summary, caption(item.caption))
         summary.setAttribute('aria-disabled', String(!active))
-        if (!active) details.open = false
+        if (!active && details.open) closeMenuBranch(details)
         build(details.lastElementChild as HTMLElement, item.children, active, popup)
       } else if (kind === 'BUTTON') {
         const button = node as HTMLButtonElement
@@ -211,28 +236,29 @@ export function createGameMenus(
     }
   }
   const bar = groupElement()
+  const layoutBar = createMenuBarLayout(bar)
   const menuPress = observeMenuPress(canvas)
   const windowId = canvas()?.dataset.windowId
   if (windowId !== undefined) container.dataset.windowId = windowId
   container.replaceChildren(bar)
-  const control = (node: HTMLElement): HTMLElement => node instanceof HTMLDetailsElement
-    ? node.firstElementChild as HTMLElement : node
   const entries = (group: HTMLElement): HTMLElement[] => [...group.children].filter((node): node is HTMLElement =>
     node instanceof HTMLElement && (node instanceof HTMLDetailsElement
       ? node.firstElementChild?.getAttribute('aria-disabled') === 'false'
       : node instanceof HTMLButtonElement && !node.disabled))
+  const closePeers = (node: HTMLElement) => {
+    for (const sibling of node.parentElement?.children ?? [])
+      if (sibling !== node && sibling instanceof HTMLDetailsElement && sibling.open) closeMenuBranch(sibling)
+  }
   const focus = (node: HTMLElement) => {
-    const target = control(node)
+    closePeers(node)
+    const target = control(node), group = node.parentElement!
     target.focus({ preventScroll: true })
-    if (!popupPanel?.contains(target)) return
-    const group = node.parentElement!, row = target.getBoundingClientRect(), frame = group.getBoundingClientRect()
-    if (row.top < frame.top) group.scrollTop -= frame.top - row.top
-    else if (row.bottom > frame.bottom) group.scrollTop += row.bottom - frame.bottom
+    if (group !== bar) revealMenuRow(group, target)
   }
   const enter = (node: HTMLElement, last = false) => {
     if (!(node instanceof HTMLDetailsElement)) { focus(node); return }
-    for (const sibling of node.parentElement?.children ?? [])
-      if (sibling instanceof HTMLDetailsElement && sibling !== node) sibling.open = false
+    closePeers(node)
+    if (node.parentElement !== bar) revealMenuRow(node.parentElement!, control(node))
     node.open = true; publishOpened()
     if (popupPanel?.contains(node)) positionPopup()
     const children = entries(node.lastElementChild as HTMLElement)
@@ -257,11 +283,13 @@ export function createGameMenus(
     if (!root) return
     // A script can rebuild the open menu during a timer or a modal wait.
     // Moving an existing node with insertBefore can also drop DOM focus.
-    const path: { group: HTMLElement; id: number; index: number }[] = []
+    const path: { group: HTMLElement; id: number; index: number; visible: boolean }[] = []
     for (let node = focusedItem(); node;) {
       const group: HTMLElement | null = node.parentElement, item = itemViews.get(node)
       if (!group || !item) return
-      path.push({ group, id: item.id, index: entries(group).indexOf(node) })
+      const frame = group.getBoundingClientRect(), row = control(node).getBoundingClientRect()
+      path.push({ group, id: item.id, index: entries(group).indexOf(node),
+        visible: group !== bar && row.top >= frame.top && row.bottom <= frame.bottom })
       if (group === root) break
       node = group.parentElement instanceof HTMLDetailsElement ? group.parentElement : undefined
     }
@@ -271,7 +299,7 @@ export function createGameMenus(
         : root !== popupPanel) return
       // A different window or an input that gained focus owns the keyboard.
       if (document.activeElement && document.activeElement !== active && document.activeElement !== document.body) return
-      for (const { group, id, index } of path) {
+      for (const { group, id, index, visible } of path) {
         if (!root.contains(group) || group.closest('details:not([open])')) continue
         const rows = entries(group)
         if (!rows.length) continue
@@ -279,6 +307,9 @@ export function createGameMenus(
         const at = retained >= 0 ? retained : Math.min(Math.max(0, index), rows.length - 1)
         const row = rows[at]!
         if (control(row) !== document.activeElement || at !== index) focus(row)
+        // Inserting disabled entries leaves the enabled index unchanged.
+        // Keep a visible choice in view without fighting manual scrolling.
+        else if (visible) revealMenuRow(group, control(row))
         return
       }
       if (root === popupPanel) {
@@ -328,6 +359,7 @@ export function createGameMenus(
       const fresh = !overlay || popupRequest !== popup.requestId
       let dragging = false
       if (fresh) {
+        if (barExpanded() || barFocus !== undefined) closeBar()
         const previous = popupFocusOrigin(document.activeElement, container)
         removePopup(false)
         overlay = document.createElement('div')
@@ -339,7 +371,10 @@ export function createGameMenus(
         const listeners = { signal: popupListeners.signal }
         const source = canvas(), held = menuPress.take()
         if (source) registerMenuPopup(overlay, source, popup, listeners.signal, held?.touch?.id)
-        window.addEventListener('resize', positionPopup, listeners)
+        window.addEventListener('resize', () => {
+          positionPopup()
+          if (popupPanel) revealMenuSelection(popupPanel)
+        }, listeners)
         document.addEventListener('scroll', positionPopup, { ...listeners, capture: true })
         popupRequest = popup.requestId
         popupPanel = groupElement()
@@ -367,6 +402,7 @@ export function createGameMenus(
       removePopup(!modal)
     }
     if (!visible || !running || eventDisabled || modal) closeBar(!modal)
+    else if (barExpanded()) layoutBar()
     restoreSelection?.()
     publishOpened()
   }
@@ -411,7 +447,7 @@ export function createGameMenus(
       if (event.repeat) { event.preventDefault(); return }
       const node = focusedItem(), parent = node?.parentElement?.parentElement
       if (parent instanceof HTMLDetailsElement) {
-        event.preventDefault(); parent.open = false; focus(parent); publishOpened(); return
+        event.preventDefault(); closeMenuBranch(parent); focus(parent); publishOpened(); return
       }
       const owned = !!node || [...container.querySelectorAll('details')].some((item) => item.open)
       closeBar()
@@ -441,9 +477,12 @@ export function createGameMenus(
     // registered shortcut. Esc/Del/PgUp use their Win32 keys rather than DOM names.
     const matches = (item: MenuView): boolean => menuShortcutMatch(item.shortcut, key, shift, event.metaKey)
     const visit = (item: MenuView): MenuView | undefined => {
-      if (!item.enabled || !item.visible) return
+      if (!item.enabled || !item.visible || item.caption === '-') return
       if (!item.children.length && matches(item)) return item
-      return item.children.map(visit).find(Boolean)
+      for (const child of item.children) {
+        const found = visit(child)
+        if (found) return found
+      }
     }
     const shortcutRoot = current.popup ? popupView(current.root, current.popup.id) : current.root,
       item = shortcutRoot && visit(shortcutRoot)
@@ -496,6 +535,11 @@ export function createGameMenus(
     if (event.key === 'Home' || event.key === 'End') {
       event.preventDefault(); focus((event.key === 'Home' ? siblings[0] : siblings.at(-1))!); return
     }
+    if (!topLevel && (event.key === 'PageUp' || event.key === 'PageDown')) {
+      event.preventDefault()
+      focus(menuPage(group, siblings, index, event.key === 'PageUp' ? -1 : 1))
+      return
+    }
     if (event.key === 'ArrowUp' || event.key === 'ArrowDown') {
       event.preventDefault()
       if (topLevel) enter(node, event.key === 'ArrowUp')
@@ -507,7 +551,7 @@ export function createGameMenus(
       if (event.key === 'ArrowRight' && !topLevel && node instanceof HTMLDetailsElement) { enter(node); return }
       const parent = group.parentElement
       if (event.key === 'ArrowLeft' && !topLevel && parent instanceof HTMLDetailsElement && parent.parentElement !== bar) {
-        parent.open = false; focus(parent); publishOpened()
+        closeMenuBranch(parent); focus(parent); publishOpened()
         return
       }
       // Right from a leaf in a cascading menu advances to the next menu-bar
@@ -523,11 +567,8 @@ export function createGameMenus(
         const next = top[(at + (event.key === 'ArrowLeft' ? -1 : 1) + top.length) % top.length]!
         if (topLevel) focus(next)
         else {
-          // Retire the old cascade, including hidden descendant open flags,
-          // so returning to its top-level menu starts at its first item.
-          if (currentTop instanceof HTMLDetailsElement) currentTop.open = false
-          for (const child of currentTop.querySelectorAll('details')) child.open = false
-          for (const child of next.querySelectorAll('details')) child.open = false
+          // Returning to a heading starts at its first entry.
+          if (next instanceof HTMLDetailsElement) closeMenuBranch(next)
           enter(next); publishOpened()
         }
       }
@@ -555,9 +596,9 @@ export function createGameMenus(
   }
   window.addEventListener('keydown', keydown, { capture: true })
   window.addEventListener('keyup', keyup, { capture: true })
-  window.addEventListener('pointerdown', cancelAlt, { capture: true })
+  window.addEventListener('pointerdown', leaveBar, { capture: true })
   window.addEventListener('blur', cancelAlt)
-  document.addEventListener('focusin', cancelAlt)
+  document.addEventListener('focusin', leaveBar)
   document.addEventListener('visibilitychange', cancelAlt)
   return {
     dispose() {
@@ -566,11 +607,11 @@ export function createGameMenus(
       menuPress.dispose()
       window.removeEventListener('keydown', keydown, { capture: true })
       window.removeEventListener('keyup', keyup, { capture: true })
-      window.removeEventListener('pointerdown', cancelAlt, { capture: true })
+      window.removeEventListener('pointerdown', leaveBar, { capture: true })
       window.removeEventListener('blur', cancelAlt)
-      document.removeEventListener('focusin', cancelAlt)
+      document.removeEventListener('focusin', leaveBar)
       document.removeEventListener('visibilitychange', cancelAlt)
-      container.removeEventListener('toggle', publishOpened, true)
+      container.removeEventListener('toggle', toggled, true)
       container.removeEventListener('pointerdown', rememberBarFocus, true)
       closeBar(false)
       container.replaceChildren()

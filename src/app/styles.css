@@ -572,22 +572,6 @@ footer {
   opacity: 0.4;
   cursor: default;
 }
-.game-menu-group details > .game-menu-group {
-  position: absolute;
-  z-index: 20;
-  left: 0;
-  top: 100%;
-  padding: 6px;
-  background: #252936;
-  border: 1px solid #444a60;
-  border-radius: 6px;
-  min-width: 210px;
-  box-shadow: 0 10px 30px #0008;
-}
-.game-menu-group details details > .game-menu-group {
-  left: 100%;
-  top: 0;
-}
 .game-menu-group button {
   display: flex;
   gap: 16px;
@@ -630,29 +614,31 @@ footer {
 }
 .game-menu-popup {
   position: absolute;
-  padding: 6px;
   color: #eef0f6;
+  min-width: min(150px, 100%);
+}
+.game-menu-popup,
+.game-menu-group details > .game-menu-group {
+  padding: 6px;
   background: #252936;
   border: 1px solid #444a60;
   border-radius: 6px;
   box-shadow: 0 10px 30px #0008;
   max-height: 70vh;
-  overflow-y: auto;
-}
-.game-menu-popup,
-.game-menu-popup details > .game-menu-group {
+  overflow: auto;
   width: max-content;
   max-width: 100%;
-  min-width: min(150px, 100%);
   overscroll-behavior: contain;
 }
-.game-menu-popup details > .game-menu-group {
-  /* Fixed submenus escape the parent list's scroll clip. Their coordinates
-     are measured from the same viewport as the popup overlay. */
+.game-menu-group details > .game-menu-group {
+  /* Menu bars and standalone popups both position their open lists in
+     viewport coordinates. Keep submenus outside the parent scroll clip. */
   position: fixed;
+  z-index: 20;
+  inset: auto;
+  margin: 0;
+  color: inherit;
   min-width: min(210px, 100%);
-  max-height: 70vh;
-  overflow: auto;
 }
 @media (max-width: 1400px) {
   main {

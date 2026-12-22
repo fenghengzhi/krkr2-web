@@ -2,6 +2,8 @@
 
 本项目的测试和可执行验证探测统一在 GitHub 托管 runner 上运行。本地只进行开发与代码检查，不运行 Node 测试、Playwright、专项探测或 `npm run check`，也不使用本机 self-hosted runner。
 
+第 419 批新增缩放窗口选章、菜单翻页、重排和 KAG 菜单存读档用例。待托管验证。[419 用例与托管结果](decisions/419-window-menu-layout-and-chapter-paging.md)
+
 第 418 批新增两个窗口分别丢失和恢复画面的检查，KAG 按钮截图检查扩展至 384 个内部点。待托管验证。[418 检查与托管结果](decisions/418-window-output-recovery-and-picture-deadlines.md)
 
 第 417 批增加日文正式版与体验版从导入到保存、重开和读档的检查。待托管验证。[417 用例与托管结果](decisions/417-japanese-launchers-and-library-editions.md)
