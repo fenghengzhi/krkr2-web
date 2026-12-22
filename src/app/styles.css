@@ -604,6 +604,14 @@ footer {
 .game-menu-popup [data-drag-target]:not(:disabled, [aria-disabled='true']) {
   background: #363d51;
 }
+/* Scrolling can put a new chapter under an unmoved pointer. It becomes
+   a release target only after the player moves onto it. */
+.game-menu-popup[data-drag-scrolled] button:hover:not(:disabled) {
+  background: #18212d;
+}
+.game-menu-popup[data-drag-scrolled] summary:hover {
+  background: transparent;
+}
 .game-menu-group kbd {
   opacity: 0.55;
   font: inherit;
@@ -636,6 +644,7 @@ footer {
   width: max-content;
   max-width: 100%;
   min-width: min(150px, 100%);
+  overscroll-behavior: contain;
 }
 .game-menu-popup details > .game-menu-group {
   /* Fixed submenus escape the parent list's scroll clip. Their coordinates

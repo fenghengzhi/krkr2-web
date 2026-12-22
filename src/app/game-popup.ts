@@ -77,6 +77,32 @@ interface MenuPress {
 
 const stillHeld = (event: MouseEvent, press: MenuPress) => !!(event.buttons & (press.button === 0 ? 1 : 2))
 
+const edgeBand = 16
+
+/** An overflowing page can return HTML at the viewport edge even inside
+ * a fixed popup (Firefox). Use a point one band inward to identify the
+ * exposed list only. A command always requires a direct hit at release. */
+function popupScrollEdge(panel: HTMLElement, x: number, y: number) {
+  const doc = panel.ownerDocument
+  const edgeOf = (hit: Element | null) => {
+    const group = hit?.closest<HTMLElement>('.game-menu-group')
+    if (!group || !panel.contains(group) || group.scrollHeight <= group.clientHeight) return
+    const bounds = group.getBoundingClientRect(), band = Math.min(edgeBand, bounds.height / 5)
+    if (x < bounds.left || x >= bounds.right || y < bounds.top || y >= bounds.bottom) return
+    if (y < bounds.top + band && group.scrollTop > 0) return { group, direction: -1 }
+    if (y >= bounds.bottom - band && group.scrollTop + group.clientHeight < group.scrollHeight)
+      return { group, direction: 1 }
+  }
+  const hit = doc.elementFromPoint(x, y)
+  if (hit !== doc.documentElement) return edgeOf(hit)
+  // Never infer a target through another surface, outside the menu, or
+  // from a neighbouring submenu whose edge does not contain this point.
+  for (const direction of [1, -1]) {
+    const edge = edgeOf(doc.elementFromPoint(x, y - direction * edgeBand))
+    if (edge?.direction === direction) return edge
+  }
+}
+
 /** The game may suspend onMouseDown in a popup after the pointer has
  * already moved. Transfer that one held button only to the next popup on
  * this surface. Releasing DOM pointer capture on focus change is normal. */
@@ -143,12 +169,17 @@ export function trackPopupButtons(overlay: HTMLElement, panel: HTMLElement, flag
     if (scrolling) window.clearTimeout(scrolling.timer)
     scrolling = undefined
   }
+  const setScrolled = (value: boolean) => {
+    if (scrolled === value) return
+    scrolled = value
+    panel.toggleAttribute('data-drag-scrolled', value)
+  }
   const clear = () => {
     stopScrolling()
     press = undefined
     origin = undefined
     expanded = undefined
-    scrolled = false
+    setScrolled(false)
     suppressClick = undefined
     highlight()
   }
@@ -156,7 +187,7 @@ export function trackPopupButtons(overlay: HTMLElement, panel: HTMLElement, flag
   // the pressed button, the browser can generate a native click even
   // though the player has not moved to confirm the row again.
   const movedList = () => {
-    scrolled = true
+    setScrolled(true)
     highlight()
   }
   panel.addEventListener('scroll', event => {
@@ -171,12 +202,7 @@ export function trackPopupButtons(overlay: HTMLElement, panel: HTMLElement, flag
   // authorizes a new row. The player has to move onto it.
   const edge = () => {
     if (!press || !overlay.isConnected || document.hidden) return
-    const group = document.elementFromPoint(press.x, press.y)?.closest<HTMLElement>('.game-menu-group')
-    if (!group || !panel.contains(group) || group.scrollHeight <= group.clientHeight) return
-    const bounds = group.getBoundingClientRect(), band = Math.min(16, bounds.height / 5)
-    if (press.y < bounds.top + band && group.scrollTop > 0) return { group, direction: -1 }
-    if (press.y >= bounds.bottom - band && group.scrollTop + group.clientHeight < group.scrollHeight)
-      return { group, direction: 1 }
+    return popupScrollEdge(panel, press.x, press.y)
   }
   const scroll = () => {
     const next = edge()
@@ -241,7 +267,7 @@ export function trackPopupButtons(overlay: HTMLElement, panel: HTMLElement, flag
     if (!stillHeld(event, press)) { clear(); return }
     press.x = x
     press.y = y
-    scrolled = false
+    setScrolled(false)
     const item = target(event)
     highlight(item)
     if (item && item.parentElement instanceof HTMLDetailsElement && !item.parentElement.open) {
@@ -263,13 +289,17 @@ export function trackPopupButtons(overlay: HTMLElement, panel: HTMLElement, flag
   signal.addEventListener('abort', clear, { once: true })
   window.addEventListener('mouseup', event => {
     if (!press || event.button !== press.button) return
-    const selected = row, nativeClick = event.button === 0 && selected === origin
+    // Pointer capture can send mouseup and click back to the pressed
+    // button even after a different surface moved over it. Apply the
+    // same live hit check to a native click and a cross-row drag.
+    const selected = row && target(event) === row ? row : undefined
+    const nativeClick = event.button === 0 && !!selected && selected === origin
     const keepOpen = nativeClick && selected === expanded ? expanded : undefined
-    const blocked = event.button === 0 && scrolled && !selected ? origin : undefined
+    const blocked = event.button === 0 && !selected ? origin : undefined
     clear()
     suppressClick = blocked
     expanded = keepOpen
-    if (!selected || nativeClick || target(event) !== selected) return
+    if (!selected || nativeClick) return
     if (selected instanceof HTMLButtonElement) selected.click()
     else enter(selected.parentElement!)
   }, listeners)

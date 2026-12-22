@@ -3,6 +3,20 @@ import { expect, test } from '@playwright/test'
 import { kagGameControls } from '../helpers/kag-game-controls.ts'
 import { menuAccessConfigSource, menuAccessStory } from '../helpers/kag-menu-access.ts'
 
+async function chapterFiles(name: string, script: string, binary: boolean) {
+  const text = (file: string, content: string) =>
+    ({ name: file, mimeType: 'text/plain', buffer: Buffer.from('\ufeff' + content, 'utf16le') })
+  const source = name + '.tjs', compiled = 'savedata/' + name + '.cjs'
+  return [
+    { name: 'kag3_template.xp3', mimeType: 'application/octet-stream',
+      buffer: await readFile(new URL('../fixtures/compatibility/kag3_template.xp3', import.meta.url)) },
+    text('first.ks', menuAccessStory), text('Override2.tjs', menuAccessConfigSource),
+    text(source, script), text('AfterInit2.tjs', binary
+      ? `Scripts.compileStorage("${source}","${compiled}",false,true,false);Scripts.execStorage("${compiled}");`
+      : `Scripts.execStorage("${source}");`),
+  ]
+}
+
 // The stock template owns the scenario, choices and save system. The author
 // replaces a selected chapter entry in its own onClick handler.
 const chapters = String.raw`
@@ -82,18 +96,10 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true]) 
       expect(rows).toEqual(captions.map((label, i) => ({ label, pressed: pressed[i] })))
       return choices
     }
-    const text = (name: string, script: string) => ({ name, mimeType: 'text/plain', buffer: Buffer.from('\ufeff' + script, 'utf16le') })
     await page.goto('/?backend=' + backend)
     test.skip(backend === 'jspi' && !await page.evaluate(() => 'Suspending' in WebAssembly), 'JSPI unavailable')
     try {
-      await page.locator('#files').setInputFiles([
-        { name: 'kag3_template.xp3', mimeType: 'application/octet-stream',
-          buffer: await readFile(new URL('../fixtures/compatibility/kag3_template.xp3', import.meta.url)) },
-        text('first.ks', menuAccessStory), text('Override2.tjs', menuAccessConfigSource),
-        text('chapters.tjs', chapters), text('AfterInit2.tjs', binary
-          ? 'Scripts.compileStorage("chapters.tjs","savedata/chapters.cjs",false,true,false);Scripts.execStorage("savedata/chapters.cjs");'
-          : 'Scripts.execStorage("chapters.tjs");'),
-      ])
+      await page.locator('#files').setInputFiles(await chapterFiles('chapters', chapters, binary))
       await expect(page.getByText('chapter-menu-ready', { exact: true })).toBeVisible({ timeout: 45000 })
       const fullscreen = page.locator('.leave-fullscreen')
       if (await fullscreen.isVisible()) await fullscreen.click()
@@ -120,5 +126,104 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true]) 
           body: JSON.stringify({ backend, binary, observations, errors, logs: await page.locator('#logs').innerText() }) })
       } finally { if (await page.locator('#stop').isEnabled()) await page.locator('#stop').press('Enter') }
     }
+  })
+}
+
+const chapterListSource = String.raw`
+var shelf=new MenuItem(kag,"Route list"),shelfOpen=new MenuItem(kag,"Routes"),shelfChoices=[];
+kag.menu.add(shelf);shelf.visible=false;
+kag.menu.add(shelfOpen);shelfOpen.shortcut="Shift+F8";
+shelfOpen.onClick=function(){
+ global.shelf.popup(tpmLeftAlign,20,-9999);
+ Debug.message("route-list-closed");
+};
+function shelfWrong(){throw new Exception("Unrequested chapter");}
+function shelfSelected(){
+ global.shelfChoices.add(32);
+ Debug.message("route-list-picked");
+ global.kag.process("","*chapter");
+}
+for(var shelfIndex=1;shelfIndex<=32;shelfIndex++){
+ var shelfRow=new MenuItem(kag,"Route "+shelfIndex);
+ shelf.add(shelfRow);
+ shelfRow.onClick=shelfIndex==32?shelfSelected:shelfWrong;
+}
+function shelfState(){return [f.keyboardProgress,kag.currentLabel,kag.current.numLinks,
+ kag.conductor.status,shelfChoices.join(",")].join("|");}
+function saveShelf(){return kag.saveBookMarkToFile(System.dataPath+"route.kdt",false);}
+function loadShelf(){return kag.loadBookMarkFromFile(System.dataPath+"route.kdt");}
+Debug.message("route-list-ready");
+`
+
+for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true]) {
+  test(`${backend}/${binary ? 'bytecode' : 'source'}: dragging to a distant KAG chapter chooses one route and its bookmark survives reload`, async ({ page }, info) => {
+    test.setTimeout(120000)
+    const errors: string[] = [], observations: unknown[] = []
+    page.on('pageerror', error => errors.push(error.message))
+    const files = await chapterFiles('shelf', chapterListSource, binary)
+    await page.setViewportSize({ width: 1024, height: 600 })
+    await page.goto('/?backend=' + backend)
+    test.skip(backend === 'jspi' && !await page.evaluate(() => 'Suspending' in WebAssembly), 'JSPI unavailable')
+    const panel = page.locator('.game-menu-popup'), canvas = page.locator('#stage canvas[data-window-id]')
+    const stop = async () => {
+      if (await page.locator('#stop').isEnabled()) await page.locator('#stop').press('Enter')
+      await expect(page.locator('#status')).toHaveText('待机')
+      await expect(panel).toHaveCount(0)
+      await expect(canvas).toHaveCount(0)
+    }
+    for (const reload of [false, true]) {
+      if (reload) await page.reload()
+      const { read } = kagGameControls(page, observations, { firstReadTimeout: 30000 })
+      const state = (expected: string) => expect.poll(() => read('shelfState()'), { timeout: 30000 }).toBe(expected)
+      try {
+        await page.locator('#files').setInputFiles(files)
+        await expect(page.getByText('route-list-ready', { exact: true })).toBeVisible({ timeout: 45000 })
+        const fullscreen = page.locator('.leave-fullscreen')
+        if (await fullscreen.isVisible()) await fullscreen.click()
+        await state('0|*title|1|0|')
+        if (reload) {
+          expect(await read('loadShelf()')).toBe('1')
+          await state('7|*checkpoint|2|0|')
+          await expect(page.getByText('route-list-picked', { exact: true })).toHaveCount(0)
+        } else {
+          await canvas.focus()
+          await expect(page.locator('#stage textarea.game-text-input')).toBeFocused()
+          await page.keyboard.press('Shift+F8')
+          const first = panel.getByRole('button', { name: 'Route 1', exact: true })
+          const last = panel.getByRole('button', { name: 'Route 32', exact: true })
+          await expect(first).toBeFocused()
+          await expect(last).not.toBeInViewport()
+          await first.hover()
+          await page.mouse.down()
+          try {
+            const box = await panel.boundingBox()
+            await page.mouse.move(box!.x + 24, box!.y + box!.height - 10)
+            await expect.poll(() => panel.evaluate(node =>
+              node.scrollHeight - node.clientHeight - node.scrollTop)).toBeLessThan(1)
+            await expect(panel).toHaveAttribute('data-drag-scrolled', '')
+            await expect(panel.locator('[data-drag-target]')).toHaveCount(0)
+            await expect(last).toBeInViewport({ ratio: .95 })
+            const route = await last.boundingBox()
+            await page.mouse.move(route!.x + 32, route!.y + route!.height / 2)
+            await expect(last).toHaveAttribute('data-drag-target', '')
+            await expect(panel).not.toHaveAttribute('data-drag-scrolled', '')
+            await info.attach('route-list-before-release', { contentType: 'image/png', body: await page.screenshot() })
+          } finally { await page.mouse.up() }
+          await expect(panel).toHaveCount(0)
+          await expect(page.getByText('route-list-closed', { exact: true })).toHaveCount(1)
+          await expect(page.getByText('route-list-picked', { exact: true })).toHaveCount(1)
+          await state('7|*checkpoint|2|0|32')
+          expect(await read('saveShelf()')).toBe('1')
+          await expect(page.locator('#save-status')).toContainText('已保存')
+        }
+        await expect(page.locator('#logs .error')).toHaveCount(0)
+      } finally {
+        try {
+          await info.attach(reload ? 'route-list-reopened' : 'route-list', { contentType: 'application/json',
+            body: JSON.stringify({ backend, binary, observations, errors, logs: await page.locator('#logs').innerText() }) })
+        } finally { await stop() }
+      }
+    }
+    expect(errors).toEqual([])
   })
 }

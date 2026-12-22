@@ -2,6 +2,8 @@
 
 本项目的测试和可执行验证探测统一在 GitHub 托管 runner 上运行。本地只进行开发与代码检查，不运行 Node 测试、Playwright、专项探测或 `npm run check`，也不使用本机 self-hosted runner。
 
+第 408 批保留 Firefox 失败时的指针位置和视口，加入子菜单遮挡、指针捕获、滚轮与原版 KAG 模板的第 32 项分支读档。待托管验证。[408 用例与托管结果](decisions/408-chapter-popup-edges-and-bookmark-selection.md)
+
 第 407 批新增单配音影片、片尾书签和两种时长修复顺序的检查。修正配音剪切样片，继续拒绝错误的随机访问表。待托管验证。[407 用例与托管结果](decisions/407-short-voice-and-fragment-index-clocks.md)
 
 第 406 批将 Windows 原版与 Web 共用的图层恢复观察扩到 17 组，增加章节预览文件与画面检查。待托管验证。[406 用例与托管结果](decisions/406-layer-image-recovery-and-chapter-previews.md)

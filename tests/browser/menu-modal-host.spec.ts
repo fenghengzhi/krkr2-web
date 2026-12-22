@@ -19,7 +19,7 @@ interface MenuModalHost {
   active(windowId: number): void
   shortcut(windowId: number, value: string): void
   hiddenPopup(windowId: number, request: number, enabled: boolean): void
-  cascades(windowId: number, chapters?: number): void
+  cascades(windowId: number, chapters?: number, nested?: number): void
   chapters(windowId: number, popup: number | null, order: number[], disabled?: number[]): void
   actions(): MenuHostAction[]
   escapes(): { target: string; prevented: boolean }[]
@@ -205,7 +205,7 @@ async function launch(page: Page) {
         views.get(windowId)!.update({ root, popup: request === null ? undefined :
           { windowId, requestId: request, id: menu.id, x: 12, y: 20, flags: 0 } })
       },
-      cascades(windowId, chapters = 0) {
+      cascades(windowId, chapters = 0, nested = 0) {
         const root = roots.get(windowId)!, base = windowId * 10
         root.children = [
           node(base + 1, 'Reading', [node(base + 4, 'Text speed', [node(base + 6, 'More speeds', [node(base + 7, 'Slow')])])]),
@@ -215,6 +215,8 @@ async function launch(page: Page) {
           node(base + 14, 'Leave'),
         ]
         for (let i = 1; i <= chapters; i++) root.children[0]!.children.push(node(base + 20 + i, 'Chapter ' + i))
+        for (let i = 1; i <= nested; i++)
+          root.children[0]!.children[0]!.children.push(node(base + 200 + i, 'Section ' + i))
         views.get(windowId)!.update({ root })
       },
       actions: () => actions.map((action) => ({ ...action })),
@@ -900,8 +902,11 @@ test('a held popup scrolls a long chapter list without choosing newly revealed r
         if (!list) return
         if (event instanceof MouseEvent) { x = event.clientX; y = event.clientY }
         const hit = document.elementFromPoint(x, y), bounds = list.getBoundingClientRect()
+        const inner = document.elementFromPoint(x, y + (y < bounds.top + 16 ? 16 : -16))
         events.push({ type, at: performance.now(), x, y, buttons: event instanceof MouseEvent ? event.buttons : null,
           hit: hit?.tagName, command: hit?.closest('button')?.textContent, inside: list.contains(hit),
+          inner: inner?.tagName, innerInside: list.contains(inner), viewport: [innerWidth, innerHeight],
+          client: [document.documentElement.clientWidth, document.documentElement.clientHeight],
           target: list.querySelector('[data-drag-target]')?.textContent, top: bounds.top, bottom: bounds.bottom,
           scrollTop: list.scrollTop, maximum: list.scrollHeight - list.clientHeight })
       }, true)
@@ -922,6 +927,7 @@ test('a held popup scrolls a long chapter list without choosing newly revealed r
       await expect.poll(() => panel.evaluate((node, up) => up ? node.scrollTop < 1 :
         node.scrollTop > 0 && node.scrollHeight - node.clientHeight - node.scrollTop < 1, up)).toBe(true)
       await expect(panel.locator('[data-drag-target]')).toHaveCount(0)
+      await expect(panel).toHaveAttribute('data-drag-scrolled', '')
     } catch (error) {
       await info.attach('chapter-drag-events', { contentType: 'application/json', body: JSON.stringify(await observation.jsonValue()) })
       throw error
@@ -952,7 +958,160 @@ test('a held popup scrolls a long chapter list without choosing newly revealed r
   expect(await page.evaluate(() => window.menuModalHost.actions())).toEqual([
     { type: 'choose', windowId: 11, id: 162, popup: { windowId: 11, requestId: 715 } },
   ])
+  await info.attach('chapter-drag-events', { contentType: 'application/json', body: JSON.stringify(await observation.jsonValue()) })
   await observation.dispose()
+  expect(errors).toEqual([])
+})
+
+test('a root hit at a submenu edge can scroll only that list and cannot bypass another surface', async ({ page }) => {
+  await page.setViewportSize({ width: 960, height: 640 })
+  const errors = await launch(page), panel = page.locator(popup)
+  await page.locator(parent + ' canvas').focus()
+  await page.evaluate(() => {
+    window.menuModalHost.cascades(11, 32, 32)
+    window.menuModalHost.popup(11, 718, { x: -999, y: -999, flags: 2 })
+  })
+  await page.keyboard.press('ArrowRight')
+  const list = panel.locator('details[open] > .game-menu-group')
+  const first = list.getByRole('button', { name: 'Section 1', exact: true })
+  const last = list.getByRole('button', { name: 'Section 32', exact: true })
+  await expect(first).toBeInViewport()
+  const edge = await list.evaluate(node => {
+    const rect = node.getBoundingClientRect()
+    const cover = document.createElement('div')
+    cover.id = 'overlapping-control'
+    cover.style.cssText = 'position:fixed;z-index:1000;height:14px;left:' + rect.left +
+      'px;top:' + (rect.bottom - 14) + 'px;width:' + rect.width + 'px'
+    document.body.append(cover)
+    // Reproduce the root-only hit observed in Firefox while retaining real
+    // mouse gestures, scroll positions, surrounding controls and hit tests.
+    const hit = document.elementFromPoint.bind(document)
+    Object.defineProperty(document, 'elementFromPoint', { configurable: true, value(x: number, y: number) {
+      const target = hit(x, y)
+      if (node.contains(target) && y >= rect.bottom - 14 && y < rect.bottom) return document.documentElement
+      return target
+    } })
+    return { x: Math.floor(rect.left + 30), y: Math.floor(rect.bottom - 10) }
+  })
+  await first.hover()
+  await page.mouse.down({ button: 'right' })
+  try {
+    await expect(first).toHaveAttribute('data-drag-target', '')
+    await page.mouse.move(edge.x, edge.y)
+    await expect(first).not.toHaveAttribute('data-drag-target', '')
+    const covered = await list.evaluate(async (node, p) => {
+      const target = document.elementFromPoint(p.x, p.y)
+      await new Promise(resolve => setTimeout(resolve, 450))
+      return { target: target?.id, top: node.scrollTop }
+    }, edge)
+    expect(covered).toEqual({ target: 'overlapping-control', top: 0 })
+    await page.locator('#overlapping-control').evaluate(node => node.remove())
+    await page.mouse.move(edge.x + 2, edge.y)
+    expect(await page.evaluate(p => document.elementFromPoint(p.x + 2, p.y) === document.documentElement, edge)).toBe(true)
+    await expect.poll(() => list.evaluate(node => node.scrollHeight - node.clientHeight - node.scrollTop)).toBeLessThan(1)
+    expect(await panel.evaluate(node => node.scrollTop)).toBe(0)
+    await expect(panel).toHaveAttribute('data-drag-scrolled', '')
+    await expect(panel.locator('[data-drag-target]')).toHaveCount(0)
+    await expect(last).toBeInViewport({ ratio: .95 })
+  } finally {
+    await page.mouse.up({ button: 'right' })
+    await page.evaluate(() => Reflect.deleteProperty(document, 'elementFromPoint'))
+  }
+  await expect(panel).not.toHaveAttribute('data-drag-scrolled', '')
+  expect(await page.evaluate(() => window.menuModalHost.actions())).toEqual([])
+  await last.click({ button: 'right' })
+  await expect(panel).toHaveCount(0)
+  expect(await page.evaluate(() => window.menuModalHost.actions())).toEqual([
+    { type: 'choose', windowId: 11, id: 342, popup: { windowId: 11, requestId: 718 } },
+  ])
+  expect(errors).toEqual([])
+})
+
+test('wheel input at the last section stays in the open submenu and leaves the game page in place', async ({ page }) => {
+  await page.setViewportSize({ width: 960, height: 480 })
+  const errors = await launch(page), panel = page.locator(popup)
+  await page.locator(parent + ' canvas').focus()
+  await page.evaluate(() => {
+    window.scrollTo(0, 0)
+    window.menuModalHost.cascades(11, 32, 32)
+    window.menuModalHost.popup(11, 719, { x: -999, y: -999, flags: 0 })
+  })
+  await page.keyboard.press('ArrowRight')
+  const list = panel.locator('details[open] > .game-menu-group')
+  const state = await list.evaluateHandle(node => {
+    const group = node.closest<HTMLElement>('.game-menu-popup')!, page = document.scrollingElement!
+    const data = { down: 0, up: 0, pageMoved: false, parentMoved: false,
+      parentRange: group.scrollHeight - group.clientHeight, pageRange: page.scrollHeight - page.clientHeight }
+    node.addEventListener('wheel', event => {
+      if (event.isTrusted && event instanceof WheelEvent) {
+        if (event.deltaY > 0) data.down++
+        if (event.deltaY < 0) data.up++
+      }
+    }, { passive: true })
+    window.addEventListener('scroll', () => { if (page.scrollTop) data.pageMoved = true })
+    group.addEventListener('scroll', () => { if (group.scrollTop) data.parentMoved = true })
+    node.scrollTop = node.scrollHeight
+    return data
+  })
+  expect((await state.jsonValue()).pageRange).toBeGreaterThan(0)
+  expect((await state.jsonValue()).parentRange).toBeGreaterThan(0)
+  const bottom = await list.evaluate(node => node.scrollTop)
+  expect(bottom).toBeGreaterThan(100)
+  const box = await list.boundingBox()
+  await page.mouse.move(box!.x + 28, box!.y + box!.height / 2)
+  await page.mouse.wheel(0, 400)
+  await expect.poll(async () => (await state.jsonValue()).down).toBeGreaterThan(0)
+  await page.mouse.wheel(0, -200)
+  await expect.poll(() => list.evaluate(node => node.scrollTop)).toBeLessThan(bottom - 10)
+  expect(await state.jsonValue()).toMatchObject({ pageMoved: false, parentMoved: false })
+  expect((await state.jsonValue()).up).toBeGreaterThan(0)
+  await state.dispose()
+  await page.keyboard.press('End')
+  const last = list.getByRole('button', { name: 'Section 32', exact: true })
+  await expect(last).toBeFocused()
+  await page.keyboard.press('Enter')
+  await expect(panel).toHaveCount(0)
+  expect(await page.evaluate(() => window.menuModalHost.actions())).toEqual([
+    { type: 'choose', windowId: 11, id: 342, popup: { windowId: 11, requestId: 719 } },
+  ])
+  expect(errors).toEqual([])
+})
+
+test('capture cannot confirm a pressed chapter after another control covers it', async ({ page }) => {
+  const errors = await launch(page), panel = page.locator(popup)
+  await page.locator(parent + ' canvas').focus()
+  await page.evaluate(() => window.menuModalHost.chapters(11, 720, [1, 2, 3]))
+  const chapter = panel.getByRole('button', { name: 'Chapter 2', exact: true })
+  await chapter.evaluate(node => {
+    node.addEventListener('pointerdown', event => {
+      if (event instanceof PointerEvent) node.setPointerCapture(event.pointerId)
+    }, { once: true })
+    node.addEventListener('gotpointercapture', () => node.setAttribute('data-captured', ''), { once: true })
+  })
+  await chapter.hover()
+  await page.mouse.down()
+  try {
+    const box = await chapter.boundingBox()
+    const point = { x: Math.floor(box!.x + 26), y: Math.floor(box!.y + box!.height / 2) }
+    await page.mouse.move(point.x, point.y)
+    await expect(chapter).toHaveAttribute('data-captured', '')
+    await expect(chapter).toHaveAttribute('data-drag-target', '')
+    expect(await page.evaluate(p => {
+      const cover = document.createElement('div')
+      cover.id = 'cover-chapter'
+      cover.style.cssText = 'position:fixed;inset:0;z-index:1000'
+      document.body.append(cover)
+      return document.elementFromPoint(p.x, p.y) === cover
+    }, point)).toBe(true)
+  } finally { await page.mouse.up() }
+  await page.locator('#cover-chapter').evaluate(node => node.remove())
+  await expect(chapter).toBeVisible()
+  expect(await page.evaluate(() => window.menuModalHost.actions())).toEqual([])
+  await chapter.click()
+  await expect(panel).toHaveCount(0)
+  expect(await page.evaluate(() => window.menuModalHost.actions())).toEqual([
+    { type: 'choose', windowId: 11, id: 132, popup: { windowId: 11, requestId: 720 } },
+  ])
   expect(errors).toEqual([])
 })
 
@@ -969,12 +1128,15 @@ test('a held chapter button scrolled away and back needs a fresh gesture before 
     await page.mouse.wheel(0, 900)
     await expect.poll(() => panel.evaluate(el => el.scrollTop)).toBeGreaterThan(100)
     await expect(panel.locator('[data-drag-target]')).toHaveCount(0)
+    await expect(panel).toHaveAttribute('data-drag-scrolled', '')
     await page.mouse.wheel(0, -1200)
     await expect.poll(() => panel.evaluate(el => el.scrollTop)).toBe(0)
     await expect(second).toBeInViewport({ ratio: .95 })
     await expect(panel.locator('[data-drag-target]')).toHaveCount(0)
+    await expect(panel).toHaveAttribute('data-drag-scrolled', '')
   } finally { await page.mouse.up() }
   await expect(panel).toBeVisible()
+  await expect(panel).not.toHaveAttribute('data-drag-scrolled', '')
   expect(await page.evaluate(() => window.menuModalHost.actions())).toEqual([])
   await second.click()
   await expect(panel).toHaveCount(0)
