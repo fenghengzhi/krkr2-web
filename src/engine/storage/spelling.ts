@@ -3,6 +3,28 @@
  * keys retain their original code units. Never fold compatibility characters. */
 export const storageLookupKey = (name: string) => name.toLowerCase().normalize('NFC')
 
+/** One-off lookups during import, before the game has a mounted index.
+ * Keep every tie (including duplicate archive records) so the caller can
+ * report ambiguous choices. Never use the lookup key as an installed path. */
+export function matchingSpellings<T>(entries: Iterable<T>, wanted: string, nameOf: (entry: T) => string): T[] {
+  const lower = wanted.toLowerCase(), key = lower.normalize('NFC'), matches: T[] = []
+  let best = 0
+  for (const entry of entries) {
+    const name = nameOf(entry)
+    let rank = 3
+    if (name !== wanted) {
+      if (best === 3) continue
+      const folded = name.toLowerCase()
+      if (folded === lower) rank = 2
+      else if (best < 2 && folded.normalize('NFC') === key) rank = 1
+      else continue
+    }
+    if (best < rank) { matches.length = 0; best = rank }
+    matches.push(entry)
+  }
+  return matches
+}
+
 function remember(table: Map<string, string | null>, key: string, spelling: string): void {
   const previous = table.get(key)
   if (previous === undefined) table.set(key, spelling)

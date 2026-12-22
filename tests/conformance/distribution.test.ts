@@ -50,6 +50,75 @@ test('installed ZIP and self-extracting games retain explicit empty save folders
     reader, checkpoint)).project!.directory, 'Release/content-data/')
 })
 
+test('the program folder, launch script and named XP3 retain their imported kana spellings', async t => {
+  const reader = createSessionArchiveReader(); t.after(() => reader.dispose())
+  const folder = 'ゲーム/', game = 'ドラマ.xp3', entry = 'ページ/プロローグ.tjs'
+  const actual = folder.normalize('NFD'), archive = game.normalize('NFD'), script = entry.normalize('NFD')
+  const code = xp3Fixture({ [script]: '42' }, { compressed: true }).bytes
+  const note = packed(Buffer.from('notes'), 'notes.txt')
+  const loose = packed(code, actual + archive)
+  const zip = packed(distributionZip([member(loose.name, code)]), 'ゲーム集.zip'.normalize('NFD'))
+  const plain = { directory: loose.name + '>', executableDirectory: actual }
+  const packaged = { ...plain, distribution: zip.name }
+  for (const choice of [{ mode: 'auto' as const }, { mode: 'auto' as const, executable: game },
+    { mode: 'auto' as const, executableDirectory: folder },
+    { mode: 'auto' as const, executableDirectory: folder, executable: game }]) {
+    const mounted = await prepareProject([loose, note], choice, reader, checkpoint, entry)
+    assert.deepEqual(mounted.project, plain)
+    assert.deepEqual((await prepareProject([note, zip], choice, reader, checkpoint, entry)).project, packaged)
+  }
+  const explicit = await prepareProject([note, zip], { mode: 'auto',
+    executable: 'ゲーム集.zip>' + folder + game }, reader, checkpoint, entry)
+  assert.deepEqual(explicit.project, packaged)
+  const reopened = await prepareProject([zip, note], { mode: 'root', ...explicit.project! }, reader, checkpoint, entry)
+  assert.deepEqual(reopened.project, packaged)
+  const subdir = await prepareProject([loose], { mode: 'root', directory: folder + game + '>ページ/',
+    executableDirectory: folder }, reader, checkpoint, 'プロローグ.tjs')
+  assert.equal(subdir.project?.directory, loose.name + '>' + 'ページ/'.normalize('NFD'))
+  await assert.rejects(prepareProject([loose], { mode: 'auto', executable: 'ﾄﾞﾗﾏ.xp3' }, reader, checkpoint), /未找到/)
+
+  const preferred = packed(xp3Fixture({ [entry]: '99' }).bytes, 'Preferred.xp3')
+  for (const files of [[preferred, loose], [loose, preferred]])
+    assert.equal((await prepareProject(files, { mode: 'auto' }, reader, checkpoint, entry)).project?.directory, 'Preferred.xp3>')
+  const second = packed(code, 'Other.xp3')
+  await assert.rejects(prepareProject([loose, second], { mode: 'auto' }, reader, checkpoint, entry), /多个 XP3/)
+})
+
+test('a resolved Japanese launcher and its native data come from the same real directory', async t => {
+  const reader = createSessionArchiveReader(); t.after(() => reader.dispose())
+  const typed = 'ゲーム/', actual = typed.normalize('NFD')
+  const files = [packed(Buffer.from('tool'), typed + 'Setup.exe'),
+    packed(xp3Fixture({ 'startup.tjs': 'wrong' }).bytes, typed + 'data.xp3'),
+    packed(Buffer.from('launcher'), actual + 'Play.exe'), packed(Buffer.from('42'), actual + 'data/startup.tjs'),
+    packed(xp3Fixture({ 'startup.tjs': 'other' }).bytes, actual + 'Bonus.xp3')]
+  for (const sources of [files, [...files].reverse()]) {
+    const selected = await prepareProject(sources, { mode: 'auto', executable: typed + 'Play.exe' }, reader, checkpoint)
+    assert.deepEqual(selected.project, { directory: actual + 'data/', executableDirectory: actual })
+    const location = { mode: 'auto' as const, executableDirectory: typed }
+    assert.equal((await prepareProject(sources, location, reader, checkpoint)).project?.directory, typed + 'data.xp3>')
+    for (const executable of ['Play.exe', 'Bonus.xp3'])
+      await assert.rejects(prepareProject(sources, { ...location, executable }, reader, checkpoint), /指定的游戏目录/)
+  }
+})
+
+test('a custom Japanese entry finds its own game ahead of samples, with exact spellings preferred', async t => {
+  const reader = createSessionArchiveReader(); t.after(() => reader.dispose())
+  const project = (paths: string[], entry: string) => prepareProject([
+    packed(distributionZip(paths.map(path => member(path, '42'))))
+  ], { mode: 'auto' }, reader, checkpoint, entry)
+  for (const entry of ['ボタン.tjs', 'イベント/ボタン.tjs']) {
+    const alternate = entry.normalize('NFD')
+    const paths = ['Samples/startup.tjs', '本編/data/' + alternate]
+    assert.equal((await project(paths, entry)).project?.directory, '本編/data/')
+    for (const extra of [entry, entry.toUpperCase()]) {
+      const exact = 'Bonus/data/' + extra
+      for (const files of [[...paths, exact], [exact, ...paths]])
+        assert.equal((await project(files, entry)).project?.directory, 'Bonus/data/')
+    }
+    await assert.rejects(project([...paths, 'Trial/data/' + alternate], entry), /多个/)
+  }
+})
+
 test('automatic project selection opens a named XP3 by its actual startup member without reading game payloads', async (t) => {
   const reader = createSessionArchiveReader(); t.after(() => reader.dispose())
   const game = xp3Fixture({ 'audio/voice.bin': Buffer.alloc(2 * 1024 ** 2), 'STARTUP.tjs': '42' }),

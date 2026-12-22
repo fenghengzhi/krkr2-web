@@ -1,19 +1,20 @@
 import { test, expect } from '../helpers/library-browser.ts'
 import { kagGameControls } from '../helpers/kag-game-controls.ts'
 import { distributionZip, member } from '../helpers/deflated-distribution.ts'
-import { storyDistribution, storyEdition, trialEdition } from '../helpers/edition-story.ts'
+import { kanaDistribution, kanaEdition, kanaLauncher, storyDistribution, storyEdition, trialEdition } from '../helpers/edition-story.ts'
 import { launchExpected, launcherStory, sceneExpected } from '../helpers/launcher-story.ts'
 import { discLaunchExpected, discSceneExpected, recordedLabel, recordedStoryBytes } from '../helpers/udf-revisions.ts'
 import { sessionLabel, sessionStory } from '../helpers/udf-sessions.ts'
 
-for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true]) for (const kind of ['zip', 'disc', 'editions', 'sessions', 'anthology']) {
+for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true]) for (const kind of ['zip', 'disc', 'editions', 'sessions', 'anthology', 'kana']) {
   const sessions = kind === 'sessions', disc = kind === 'disc' || sessions, anthology = kind === 'anthology',
-    editions = kind === 'editions' || anthology, multiple = editions && binary
-  test(`${backend}/${binary ? 'bytecode' : 'source'}: ${sessions ? 'multi-session UDF disc, ' : disc ? 'updated WORM disc, ' : anthology ? 'four ZIP levels, ' : editions ? 'nested ZIP editions, ' : ''}configured XP3 separator and launcher messages survive a library restart and branch restore`, async ({ page }, info) => {
+    kana = kind === 'kana', editions = kind === 'editions' || anthology || kana, multiple = kana || editions && binary
+  test(`${backend}/${binary ? 'bytecode' : 'source'}: ${sessions ? 'multi-session UDF disc, ' : disc ? 'updated WORM disc, ' : anthology ? 'four ZIP levels, ' : kana ? 'decomposed Japanese launcher and editions, ' : editions ? 'nested ZIP editions, ' : ''}configured XP3 separator and launcher messages survive a library restart and branch restore`, async ({ page }, info) => {
     test.setTimeout(multiple ? 200000 : 120000)
     const update = sessions ? sessionStory(binary, binary ? 'DAOX' : 'CCD', binary) : undefined,
-      bundle = editions ? storyDistribution(binary, multiple, anthology) : undefined,
-      editionPath = (trial = false) => bundle!.prefix + '>' + (trial ? trialEdition : storyEdition),
+      bundle = kana ? kanaDistribution(binary) : editions ? storyDistribution(binary, multiple, anthology) : undefined,
+      editionPath = (trial = false) => bundle!.prefix + '>' + (kana ? kanaEdition(trial) : trial ? trialEdition : storyEdition),
+      selectEdition = (trial = false) => kana ? editionPath(trial).normalize('NFC') + '>' + kanaLauncher : editionPath(trial),
       title = (sessions ? 'Appended story ' : disc ? 'Recorded story ' : editions ? 'Edition story ' : 'Story map ') + backend + ' ' + binary,
       item = (name: string) => page.locator('.library-game').filter({ has: page.getByRole('heading', { name, exact: true }) }),
       input = update?.files ?? (disc ? { name: 'Story.iso', mimeType: 'application/octet-stream', buffer: recordedStoryBytes(binary) }
@@ -65,7 +66,7 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true]) 
       await page.locator('#project-mode').selectOption('auto')
       if (disc) await page.locator('#cdda-discs').fill('G=' + (update?.path ?? 'Story.iso'))
       if (update && binary) await page.locator('#project-executable').fill(update.path)
-      if (multiple && !anthology) await page.locator('#project-executable').fill(editionPath())
+      if (multiple && !anthology) await page.locator('#project-executable').fill(selectEdition())
       await page.locator('#files').setInputFiles(input)
       if (multiple && anthology) {
         const choices = page.locator('#distribution-choices')
@@ -84,7 +85,7 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true]) 
       await page.reload()
       if (multiple) {
         await page.locator('#project-mode').selectOption('auto')
-        await page.locator('#project-executable').fill(editionPath(true))
+        await page.locator('#project-executable').fill(selectEdition(true))
         await page.locator('#files').setInputFiles(input)
         await ready(true)
         expect(await read('Storages.isExistentStorage(System.dataPath+"route.kdt")')).toBe('0')
@@ -97,7 +98,7 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true]) 
       if (disc) await page.locator('#cdda-discs').fill('H=Other.iso')
       if (editions) {
         await page.locator('#project-mode').selectOption('auto')
-        await page.locator('#project-executable').fill(editionPath(true))
+        await page.locator('#project-executable').fill(selectEdition(true))
       }
       await item(title).getByRole('button', { name: '启动', exact: true }).click()
       await ready()

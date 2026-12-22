@@ -79,6 +79,73 @@ test('multiple editions require an exact choice and keep separate identities acr
   await assert.rejects(prepareProject([duplicate], { mode: 'auto' }, reader, checkpoint), /Duplicate/)
 })
 
+test('canonical aliases select one complete edition, never a replacement for a stored ZIP or a missing volume', async t => {
+  const reader = createSessionArchiveReader(); t.after(() => reader.dispose())
+  const name = 'ガイド/ゲーム.zip', decomposed = name.normalize('NFD')
+  const other = 'ガイド/'.normalize('NFD') + 'ゲーム.zip', prepared = game('main')
+  const launch = (box: Resource, entry: string) =>
+    prepareProject([box], { mode: 'auto', executable: 'Box.zip>' + entry }, reader, checkpoint)
+  const main = member(decomposed, prepared), trial = member(name, game('trial'))
+  const found = await launch(input(distributionZip([main])), name)
+  assert.equal(found.project!.distribution, 'Box.zip>' + decomposed)
+  assert.equal(await read(found.resources[0]!), 'main')
+  await assert.rejects(prepareProject([input(distributionZip([trial]))],
+    { mode: 'root', ...found.project! }, reader, checkpoint), /未找到.*ZIP/)
+  const both = input(distributionZip([trial, main]))
+  const first = await launch(both, decomposed), second = await launch(both, name)
+  assert.equal(await read(first.resources[0]!), 'main')
+  assert.equal(await read(second.resources[0]!), 'trial')
+  assert.equal(await projectIdentity(base, found.project), await projectIdentity(base, first.project))
+  assert.notEqual(await projectIdentity(base, first.project), await projectIdentity(base, second.project))
+  await assert.rejects(launch(both, other), /Ambiguous ZIP edition/)
+  const incomplete = input(distributionZip([
+    member(decomposed + '.001', prepared.subarray(0, 7)),
+    member(name + '.002', prepared.subarray(7, -10)),
+    member(decomposed + '.003', prepared.subarray(-10)),
+  ]))
+  await assert.rejects(launch(incomplete, decomposed), /缺少分卷 2/)
+})
+
+test('typed ZIP and XP3 roots resolve equivalent names once, before storing the library selection', async t => {
+  const reader = createSessionArchiveReader(); t.after(() => reader.dispose())
+  const outer = 'ゲーム集.zip', inner = 'ボーナス.zip', pack = 'ディスク/ドラマ.xp3', folder = 'ページ/'
+  const contents = distributionZip([member(pack.normalize('NFD'), xp3Fixture({
+    [folder.normalize('NFD') + 'startup.tjs']: '42',
+  }).bytes)])
+  const release = input(distributionZip([member(inner.normalize('NFD'), contents)]), outer.normalize('NFD'))
+  const choice = copyProjectSelection({ mode: 'root', directory: [outer, inner, pack, folder].join('>') })
+  assert.deepEqual(copyProjectSelection(choice), choice)
+  const { project } = await prepareProject([release], choice, reader, checkpoint)
+  assert.deepEqual(project, { distribution: (outer + '>' + inner).normalize('NFD'),
+    directory: (pack + '>' + folder).normalize('NFD'), executableDirectory: 'ディスク/'.normalize('NFD') })
+  const pinned = { mode: 'root' as const, ...project! }
+  assert.deepEqual((await prepareProject([release], pinned, reader, checkpoint)).project, project)
+  await assert.rejects(prepareProject([{ ...release, name: outer }], pinned, reader, checkpoint), /Saved game distribution ZIP is missing/)
+})
+
+test('an explicitly named Japanese update keeps its physical patch directory across library reopen', async t => {
+  const reader = createSessionArchiveReader(); t.after(() => reader.dispose())
+  const pack = 'アップデート.zip', edition = 'ボーナス.zip', language = 'ボイス/'
+  const source = pack.normalize('NFD'), child = edition.normalize('NFD'), folder = language.normalize('NFD')
+  const patch = xp3Fixture({ 'first.ks': 'bonus' }).bytes, parts = [
+    member(folder + 'patch.xp3.002', patch.subarray(18)),
+    member(folder + 'patch.xp3.001', patch.subarray(0, 18)),
+    member('Trial/patch.xp3.003', 'broken'),
+  ]
+  const update = input(distributionZip([member(child, distributionZip(parts))]), source)
+  const release = input(game('base'))
+  const project = await prepareProject([release, update], { mode: 'auto',
+    externalPatches: [pack + '>' + edition + '>' + language + 'patch.xp3'] }, reader, checkpoint)
+  assert.deepEqual(project.project?.externalPatches, [source + '>' + child + '>' + folder + 'patch.xp3'])
+  const reopened = await prepareProject([update, release], { mode: 'root', ...project.project! }, reader, checkpoint)
+  assert.deepEqual(reopened.project, project.project)
+  for (const mounted of [project, reopened]) {
+    const file = mounted.resources.find(item => item.name === 'Story/patch.xp3')
+    assert(file)
+    assert.deepEqual(Buffer.from(await file.read()), patch)
+  }
+})
+
 test('the player resolves a named XP3, explicit subdirectory and launcher inside a particular edition', async t => {
   const reader = createSessionArchiveReader(); t.after(() => reader.dispose())
   const xp3 = xp3Fixture({ 'scenario/boot.tjs': '42' }, { compressed: true }).bytes

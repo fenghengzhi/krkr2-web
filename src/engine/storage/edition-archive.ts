@@ -1,4 +1,5 @@
 import type { ArchiveReader, Resource } from '../ports/storage.ts'
+import { StorageSpellingIndex, storageLookupKey } from './spelling.ts'
 
 // PKZIP has a final directory disk and possibly an executable first disk.
 // Byte splits get their logical name from the first numbered part.
@@ -11,17 +12,29 @@ function volumeKey(name: string): string {
  * from a single large distribution. Never join an unrelated set of disks. */
 export async function selectedEditions(entries: readonly Resource[], names: readonly string[], frozen: boolean,
   reader: ArchiveReader, checkpoint: () => Promise<void>): Promise<Map<string, Resource>> {
-  const parts = new Map<string, Resource[]>()
-  for (const name of names) parts.set(name.toLowerCase(), [])
+  // An equivalence is a way to choose a volume set. Never use it to
+  // join a .001 from one spelling with a .002 from another edition.
+  const wanted = new Set(names.map(storageLookupKey)), rootsByName = new StorageSpellingIndex()
+  const parts = new Map<string, Resource[]>(), starts = new Set<string>()
   for (const [i, entry] of entries.entries()) {
     if (i % 256 === 0) await checkpoint()
-    parts.get(volumeKey(entry.name))?.push(entry)
+    const key = volumeKey(entry.name)
+    if (!wanted.has(key.normalize('NFC'))) continue
+    const group = parts.get(key)
+    if (group) group.push(entry)
+    else parts.set(key, [entry])
+    if (entry.name.toLowerCase().replace(/\.0{2,}1$/, '') === key) {
+      starts.add(key)
+      rootsByName.add(key)
+    }
   }
 
   const result = new Map<string, Resource>()
   for (const name of names) {
     await checkpoint()
-    const key = name.toLowerCase(), candidates = parts.get(key)!
+    const lower = name.toLowerCase()
+    const key = frozen ? lower : rootsByName.find(lower, starts, 'ZIP edition') ?? lower
+    const candidates = parts.get(key) ?? []
     // Byte splits can contain another edition differing only in case.
     // Preserve mixed-case numbering for an unambiguous single edition.
     const roots = new Set<string>()

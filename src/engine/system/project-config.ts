@@ -1,5 +1,6 @@
 import { MAX_RESOURCE_BYTES, type Resource } from '../ports/storage.ts'
-import { projectExecutableResource, type GameProject } from '../storage/project.ts'
+import { launcherConfigKey, projectExecutableResource, type GameProject } from '../storage/project.ts'
+import { matchingSpellings } from '../storage/spelling.ts'
 import { chopStorageExt, extractStorageName, extractStoragePath } from '../storage/public-path.ts'
 import { parseEngineConfig } from './config-file.ts'
 import { ProgramArguments } from './program-arguments.ts'
@@ -25,13 +26,13 @@ export async function readProjectConfig(
   if (!launcher) return
   const executable = launcher.name
   const installed = (name: string) => {
-    const folded = name.toLowerCase()
-    return files.filter((entry) => !entry.aliasOf && entry.name.toLowerCase() === folded)
+    const key = launcherConfigKey(name)
+    return files.filter(entry => !entry.aliasOf && launcherConfigKey(entry.name) === key)
   }
   const loose = (name: string, matches = installed(name)) => {
-    const exact = matches.find((entry) => entry.name === name)
-    if (!exact && matches.length > 1) throw new Error('Ambiguous engine configuration: ' + name)
-    return exact ?? matches[0]
+    const choices = matchingSpellings(matches, name, entry => entry.name)
+    if (choices.length > 1) throw new Error('Ambiguous engine configuration: ' + name)
+    return choices[0]
   }
   const options = async (name: string, repeats: Map<string, string[]>) => {
     await check()

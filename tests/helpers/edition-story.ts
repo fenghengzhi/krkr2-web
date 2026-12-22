@@ -5,6 +5,31 @@ export const storyPackage = 'Bundle.zip'
 export const storyEdition = 'Editions/Story.zipx'
 export const trialEdition = 'Editions/Trial.zip'
 
+// The ZIP directory came from a filesystem that decomposed kana. The
+// launcher's option file and the player's typed selection use composed kana.
+// Both games install to Release/ and write the same bookmark filename.
+export const kanaEdition = (trial: boolean) => ((trial ? '体験版' : '本編') + '/ゲーム.zipx').normalize('NFD')
+export const kanaLauncher = 'Release/プレイヤー.exe'
+export function kanaDistribution(binary: boolean) {
+  const files = launcherStory(binary), name = 'Stories.zip'
+  const edition = (trial: boolean) => distributionZip([
+    ...Object.entries(files).map(([path, bytes]) => member(
+      path === 'Release/Novel.exe' ? kanaLauncher.normalize('NFD') :
+      path === 'Release/Novel.cf' ? 'Release/プレイヤー.cf' : path, bytes)),
+    member('Release/Setup.exe', 'inert setup entry'),
+    member('Release/Setup.cf', 'arcdelim=!\r\n'),
+    member('Release/edition.tjs', JSON.stringify(trial ? 'trial' : 'full')),
+  ])
+  const full = edition(false), cut = Math.floor(full.length / 2)
+  return { name, prefix: name, bytes: distributionZip([
+    member(kanaEdition(true), edition(true)),
+    member(kanaEdition(false) + '.002', full.subarray(cut)),
+    member(kanaEdition(false) + '.001', full.subarray(0, cut)),
+    member('Release/プレイヤー.cf', 'arcdelim=!\r\n'),
+    member('wrapper-only.tjs', '0'),
+  ]) }
+}
+
 export function storyDistribution(binary: boolean, includeTrial: boolean, anthology: boolean) {
   const bundle = editionStory(binary, includeTrial)
   if (!anthology) return { name: storyPackage, prefix: storyPackage, bytes: bundle }

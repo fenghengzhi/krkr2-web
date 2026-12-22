@@ -9,6 +9,8 @@ import { selectedEditions } from './edition-archive.ts'
 import { mountExternalPatches, selectExternalPatches } from './external-patches.ts'
 import { checkImportDirectoryConflicts } from './import-directories.ts'
 import { namedXp3Lookup } from './named-xp3.ts'
+import { installedFolder } from './resolver.ts'
+import { matchingSpellings, storageLookupKey } from './spelling.ts'
 import { isZipName, isZipOrExecutableName } from '../../formats/archive-names.ts'
 import { copyGameProject, copyProjectSelection, findProjectExecutable, packagedProjectPath, selectProjectLazy, type GameProject, type ProjectSelection } from './project.ts'
 import { discAddress, extractStorageName, extractStoragePath, nativeDiscPath, parseStoragePath, toPublicStoragePath } from './public-path.ts'
@@ -20,12 +22,13 @@ type GameSource = 'files' | { distribution: string }
 async function gameFolder(entries: readonly Resource[], checkpoint: () => Promise<void>,
   probe: (file: Resource) => Promise<boolean>, entryName: string, relativeEntry: boolean, source: GameSource): Promise<string | undefined> {
   const locations = new Map<string, { data: boolean; executables: Resource[] }>()
-  const entryLocations = new Set<string>()
+  const entryLocations = new Set<string>(), equivalents = new Set<string>(), entryKey = entryName.normalize('NFC')
   let seen = 0
   for (const file of entries) {
     if (++seen % 256 === 0) await checkpoint()
     const slash = file.name.lastIndexOf('/'), base = file.name.slice(slash + 1).toLowerCase()
-    const isEntry = base === 'startup.tjs' || (entryName !== '' && base === entryName)
+    const hinted = entryName !== '' && base.normalize('NFC') === entryKey
+    const isEntry = base === 'startup.tjs' || hinted
     const data = base === 'data.xp3' || base === 'data.exe' || isEntry
     if (!data && !base.endsWith('.exe')) continue
     let dir = file.name.slice(0, slash + 1)
@@ -33,7 +36,8 @@ async function gameFolder(entries: readonly Resource[], checkpoint: () => Promis
       const parent = dir.slice(0, -1), start = parent.lastIndexOf('/') + 1
       if (['content-data', 'data'].includes(parent.slice(start).toLowerCase())) dir = parent.slice(0, start)
     }
-    if (relativeEntry && entryName !== 'startup.tjs' && base === entryName) entryLocations.add(dir)
+    if (relativeEntry && entryName !== 'startup.tjs' && hinted)
+      (base === entryName ? entryLocations : equivalents).add(dir)
     const location = locations.get(dir) ?? { data: false, executables: new Array<Resource>() }
     if (data) location.data = true
     else location.executables.push(file)
@@ -45,7 +49,8 @@ async function gameFolder(entries: readonly Resource[], checkpoint: () => Promis
   // Parents sort before their children, so an embedded game takes precedence
   // over a sample startup.tjs shipped in a subdirectory. Siblings are choices.
   let first: string | undefined
-  for (const dir of [...(entryLocations.size ? entryLocations : locations.keys())].sort()) {
+  const roots = entryLocations.size ? entryLocations : equivalents.size ? equivalents : locations.keys()
+  for (const dir of [...roots].sort()) {
     if (first !== undefined && dir.startsWith(first)) continue
     const location = locations.get(dir)!
     let found = location.data
@@ -66,35 +71,35 @@ async function gameFolder(entries: readonly Resource[], checkpoint: () => Promis
 
 type ProjectLocation = Exclude<ProjectSelection, { mode: 'collection' }>
 function hasExecutable(entries: readonly Resource[], selected: string): boolean {
-  const folded = selected.toLowerCase(), bare = !selected.includes('/')
+  const folded = storageLookupKey(selected), bare = !selected.includes('/')
   return entries.some((file) => !file.aliasOf && !file.name.includes('>') &&
-    (bare ? extractStorageName(file.name) : file.name).toLowerCase() === folded)
-}
-function hasDirectory(entries: readonly Resource[], directory: string, known?: readonly string[]): boolean {
-  const folded = directory.toLowerCase()
-  return entries.some((file) => !file.aliasOf && !file.name.includes('>') && file.name.toLowerCase().startsWith(folded)) ||
-    !!known?.some(path => (path.toLowerCase() + '/').startsWith(folded))
+    storageLookupKey(bare ? extractStorageName(file.name) : file.name) === folded)
 }
 async function locateGame(entries: readonly Resource[], selection: ProjectLocation,
   checkpoint: () => Promise<void>, probe: (file: Resource) => Promise<boolean>, source: GameSource,
   entryName: string, relativeEntry: boolean, allowSingleExecutable = true): Promise<ProjectLocation | undefined> {
   if (selection.mode === 'root' || selection.executableDirectory) return selection
+  const entryKey = entryName.normalize('NFC')
   // A relative entry such as scripts/boot.tjs names both the script and its
   // intended working directory. Find that exact suffix in a wrapped release;
   // a bundled sample's startup.tjs must not take precedence over it.
   if (!selection.executable && relativeEntry && entryName.includes('/')) {
-    const roots = new Set<string>(), componentsToRemove = entryName.split('/').length
+    const direct = new Set<string>(), equivalent = new Set<string>(), componentsToRemove = entryName.split('/').length
     for (const [i, file] of entries.entries()) {
       if (i % 256 === 0) await checkpoint()
       const path = file.name.toLowerCase()
-      if (path === entryName) { roots.clear(); roots.add(''); break }
-      if (path.endsWith('/' + entryName)) {
+      if (path === entryName) { direct.clear(); direct.add(''); break }
+      const key = path.normalize('NFC')
+      if (key === entryKey) equivalent.add('')
+      else if (key.endsWith('/' + entryKey)) {
         // Remove whole components from the original spelling. Unicode
         // lowercase mappings can change UTF-16 length.
         const components = file.name.split('/')
+        const roots = path.endsWith('/' + entryName) ? direct : equivalent
         roots.add(components.slice(0, -componentsToRemove).join('/') + '/')
       }
     }
+    const roots = direct.size ? direct : equivalent.has('') ? new Set(['']) : equivalent
     if (roots.size > 1) throw new Error('导入的文件中有多个匹配的入口脚本，请指定游戏目录。')
     const directory = roots.values().next().value
     if (directory !== undefined) {
@@ -107,15 +112,17 @@ async function locateGame(entries: readonly Resource[], selection: ProjectLocati
   // Loose imports also keep their established data/content-data roots even
   // if a sample is bundled alongside them.
   if (!selection.executable && entries.some((file) =>
-    file.name.toLowerCase() === entryName || source === 'files' &&
+    storageLookupKey(file.name) === entryKey || source === 'files' &&
     /^(?:data\/|content-data\/|startup\.tjs$|data\.(?:xp3|exe)$)/i.test(file.name))) return selection
   const executables = entries.filter((file) => /\.exe$/i.test(file.name))
   let selectedExe = selection.executable && parseStoragePath(selection.executable)
-  if (selectedExe && !selectedExe.includes('/')) {
-    const folded = selectedExe.toLowerCase()
-    // Resolve a bare launcher name beside its game in a wrapped release.
-    if (!executables.some((file) => file.name.toLowerCase() === folded)) {
-      const named = executables.filter((file) => extractStorageName(file.name).toLowerCase() === folded)
+  if (selectedExe) {
+    // Infer the directory from the actual launcher, before native data
+    // selection. The spelling typed in the path might be another folder.
+    const program = importedProgram(executables, selectedExe)
+    if (program) selectedExe = program.name
+    else if (!selectedExe.includes('/')) {
+      const named = matchingSpellings(executables, selectedExe.toLowerCase(), file => extractStorageName(file.name).toLowerCase())
       if (named.length > 1) throw new Error('导入的文件中有多个同名程序，请填写程序所在目录。')
       if (named.length) selectedExe = named[0]!.name
     }
@@ -150,6 +157,17 @@ interface PackageLocation {
   depth: number
 }
 
+function importedProgram(originals: readonly Resource[], name: string): Resource | undefined {
+  const matches = matchingSpellings(originals, name, file => file.name)
+  if (matches.length > 1) throw new Error('Ambiguous executable: ' + name)
+  return matches[0]
+}
+function rootDistribution(resources: readonly Resource[], selection: Extract<ProjectLocation, { mode: 'root' }>) {
+  const name = selection.distribution!.split('>', 1)[0]!
+  return selection.typedDistribution
+    ? importedProgram(resources.filter(file => !file.aliasOf && !file.name.includes('>')), name)
+    : resources.find(file => file.name === name)
+}
 function selectedLauncher(originals: readonly Resource[], selection: ProjectLocation) {
   const packaged = selection.executable ? packagedProjectPath(selection.executable) : undefined
   const relativeZip = !packaged && selection.executable && isZipName(selection.executable) &&
@@ -157,13 +175,9 @@ function selectedLauncher(originals: readonly Resource[], selection: ProjectLoca
     bareZip = relativeZip && !relativeZip.includes('/') ? relativeZip : undefined,
     selectedExe = packaged ? selection.executable :
       selection.executable && parseStoragePath(selection.executable, relativeZip ? selection.executableDirectory : '')
-  const imported = (name: string | undefined) => {
-    const matches = name ? originals.filter((file) => file.name.toLowerCase() === name.toLowerCase()) : [],
-      exact = matches.find((file) => file.name === name)
-    if (!exact && matches.length > 1) throw new Error('Ambiguous executable: ' + name)
-    return exact ?? matches[0]
-  }, preferred = imported(packaged?.distribution.split('>', 1)[0] ?? selectedExe),
-    named = preferred ?? (bareZip ? imported(bareZip) : undefined),
+  const name = packaged?.distribution.split('>', 1)[0] ?? selectedExe
+  const preferred = name ? importedProgram(originals, name) : undefined,
+    named = preferred ?? (bareZip ? importedProgram(originals, bareZip) : undefined),
     packageInDirectory = !!relativeZip && !!preferred,
     packageSelection = named ? { ...selection, executable: undefined,
       executableDirectory: packageInDirectory ? '' : selection.executableDirectory } : selection
@@ -180,7 +194,7 @@ export async function prepareProject(resources: Resource[], requested: ProjectSe
   if (external && location.mode !== 'collection') {
     // An updater can itself contain a launcher or a sample startup.tjs. It
     // identifies the game only when explicitly selected as its distribution.
-    const selected = location.mode === 'root' && location.distribution ? location.distribution.split('>', 1)[0]
+    const selected = location.mode === 'root' && location.distribution ? rootDistribution(resources, location)?.name
       : location.executable ? selectedLauncher(resources.filter(file => !file.aliasOf && !file.name.includes('>')), location).named?.name : undefined
     const excluded = new Set(external.sources.filter(file =>
       file.name !== selected || !isZipOrExecutableName(file.name)).map(file => file.name))
@@ -248,8 +262,9 @@ async function prepareBaseProject(resources: Resource[], setting: ProjectSelecti
   }
   // A player can explicitly start a script named e.g. startup.bin. Keep
   // collection semantics even if its size happens to be sector aligned.
+  const entryKey = entryName.normalize('NFC')
   if (collection && !discs && isTrackImage(entryName) &&
-      resources.some(file => file.name.toLowerCase() === entryName)) return { resources }
+      resources.some(file => storageLookupKey(file.name) === entryKey)) return { resources }
   // The ZIP wrapper and the selected program directory can inspect the same
   // immutable member. Keep successful lookups only for this one launch.
   const marks = new WeakMap<Resource, boolean>()
@@ -268,6 +283,10 @@ async function prepareBaseProject(resources: Resource[], setting: ProjectSelecti
     if (!choice.executable) return project
     const chosen = findProjectExecutable(files, project, choice.executable)
     if (choice.mode === 'auto' && !chosen) throw new Error('未找到指定的游戏程序：' + choice.executable)
+    if (chosen && choice.executableDirectory &&
+        extractStoragePath(parseStoragePath(choice.executable)).toLowerCase() === choice.executableDirectory.toLowerCase() &&
+        extractStoragePath(chosen).toLowerCase() !== project.executableDirectory.toLowerCase())
+      throw new Error('所选程序不在指定的游戏目录：' + choice.executable)
     if (chosen && chosen === findProjectExecutable(files, project)) return project
     // Keep the player's choice across library reopen when more than one
     // launcher shares the project. Existing project/save IDs stay stable.
@@ -285,16 +304,21 @@ async function prepareBaseProject(resources: Resource[], setting: ProjectSelecti
     knownDirectories?: readonly string[]) => {
     if (choice.executable && /\.xp3$/i.test(choice.executable))
       return findNamedXp3(files, choice)
-    const folder = choice.executableDirectory?.toLowerCase()
+    const folder = choice.executableDirectory && storageLookupKey(choice.executableDirectory)
     if (choice.mode === 'root' || choice.executable || !archiveEntry || !files.some(file =>
-      !file.aliasOf && !file.name.includes('>') && /\.xp3$/i.test(file.name) && (!folder || extractStoragePath(file.name).toLowerCase() === folder)))
+      !file.aliasOf && !file.name.includes('>') && /\.xp3$/i.test(file.name) && (!folder || storageLookupKey(extractStoragePath(file.name)) === folder)))
       return locateGame(files, choice, checkpoint, inspect, source, hint, relative, allowSingleExecutable)
     const native = await locateGame(files, choice, checkpoint, inspect, source, hint, relative, false)
     if (native && !folder) return native
     if (folder) {
       const preferred = await selectProjectLazy(files, choice, reader, checkpoint, inspect, knownDirectories)
-      if (preferred && (preferred.directory !== preferred.executableDirectory ||
-          files.some(file => file.name.toLowerCase() === preferred.directory.toLowerCase() + archiveEntry))) return native
+      if (preferred) {
+        const actual = preferred.executableDirectory.toLowerCase(), startup = storageLookupKey(actual + archiveEntry)
+        if (preferred.directory !== preferred.executableDirectory ||
+            files.some(file => file.name.toLowerCase().startsWith(actual) &&
+              storageLookupKey(file.name) === startup)) return native
+        choice = { ...choice, executableDirectory: preferred.executableDirectory }
+      }
     }
     const named = await findNamedXp3(files, choice, source === 'files' ? undefined : source.distribution)
     if (named || native || !allowSingleExecutable) return named ?? native
@@ -356,7 +380,7 @@ async function prepareBaseProject(resources: Resource[], setting: ProjectSelecti
       // Disc selectors are exact paths relative to an installed release.
       // A same-named image deeper in a manual is a different medium.
       if (isBootMedium(selected) && !discAddress(selected)) {
-        if (!index.entries.some(file => file.name.toLowerCase() === selected.toLowerCase())) return
+        if (!index.entries.some(file => storageLookupKey(file.name) === storageLookupKey(selected))) return
       } else if (!hasExecutable(index.entries, selected)) return
     }
     const candidateProbe = optionalZip ? async (file: Resource) => {
@@ -366,25 +390,28 @@ async function prepareBaseProject(resources: Resource[], setting: ProjectSelecti
         await checkpoint(); return false
       }
     } : probe
+    const directories = index.directories
     const containsSelectedGame = async (files: readonly Resource[], pieces = false) => {
       if (!optionalZip || choice.executable || !choice.executableDirectory) return true
       // The player already chose this directory. Do not infer a parent from
       // its last component (which may itself be named data/content-data).
       // Scripts can live in native data roots; archives and launchers must
       // be directly beside the selected program, not inside a manual's child.
-      const folder = choice.executableDirectory.toLowerCase(), roots = [folder, folder + 'data/', folder + 'content-data/']
+      const installed = installedFolder(files, choice.executableDirectory, directories)
+      if (!installed) return false
+      const folder = installed.toLowerCase(), roots = [folder, folder + 'data/', folder + 'content-data/']
       for (const [i, file] of files.entries()) {
         if (i % 256 === 0) await checkpoint()
         if (file.aliasOf || file.name.includes('>')) continue
         const name = file.name.toLowerCase()
-        if (roots.some((root) => name === root + 'startup.tjs' ||
-          relativeEntry && entryName !== '' && name === root + entryName)) return true
+        if (roots.some(root => name === root + 'startup.tjs' ||
+          relativeEntry && entryName !== '' && name.startsWith(root) && name.slice(root.length).normalize('NFC') === entryKey)) return true
         if (extractStoragePath(name) !== folder) continue
         const base = extractStorageName(name)
         if (base === 'data.xp3' || base === 'data.exe' || pieces && /^data\.(?:xp3|exe)\.\d{3,}$/.test(base)) return true
         if (base.endsWith('.exe') && await candidateProbe(file)) return true
       }
-      return !pieces && !!await findNamedXp3(files, choice, distribution)
+      return !pieces && !!await findNamedXp3(files, { ...choice, executableDirectory: installed }, distribution)
     }
     let members: Resource[]
     try { members = reader.joinVolumes ? await reader.joinVolumes(index.entries, checkpoint) : [...index.entries] }
@@ -457,10 +484,12 @@ async function prepareBaseProject(resources: Resource[], setting: ProjectSelecti
   }
   if (collection) return await boot(resources, selection) ?? { resources }
   if (selection.mode === 'root' && selection.distribution !== undefined) {
-    const [outer, ...editions] = selection.distribution.split('>')
-    const archive = resources.find((file) => file.name === outer)
+    const editions = selection.distribution.split('>').slice(1)
+    const archive = rootDistribution(resources, selection)
+    if (!archive && selection.typedDistribution) throw new Error('找不到所选发行包：' + selection.distribution)
     if (!archive) throw new Error('Saved game distribution ZIP is missing: ' + selection.distribution)
-    const mounted = await mountDistribution(archive, selection, 'frozen', editions)
+    const mounted = await mountDistribution(archive, selection, selection.typedDistribution ? 'selected' : 'frozen', editions)
+    if (!mounted && selection.typedDistribution) throw new Error('未能从所选发行包读取游戏：' + selection.distribution)
     if (!mounted) throw new Error('Saved game project is missing from ' + selection.distribution)
     return mounted
   }
@@ -489,7 +518,7 @@ async function prepareBaseProject(resources: Resource[], setting: ProjectSelecti
     for (const file of originals) {
       if (!isZipOrExecutableName(file.name)) continue
       const bindings = distributionDiscBindings(discs, file.name)
-      if (bindings && !bindings.some(disc => parseStoragePath(disc.cue).toLowerCase() === selectedExe.toLowerCase())) continue
+      if (bindings && !bindings.some(disc => storageLookupKey(parseStoragePath(disc.cue)) === storageLookupKey(selectedExe))) continue
       const mounted = await mountDistribution(file, selection, 'candidate')
       if (!mounted) continue
       if (chosen) throw new Error('多个发行包包含所选光盘，请选择“' + chosen.project.distribution + '>' +
@@ -506,7 +535,7 @@ async function prepareBaseProject(resources: Resource[], setting: ProjectSelecti
   }
   if (selection.mode === 'root' && !/\.xp3$/i.test(selectedExe ?? '')) return { resources, project: await select(resources, selection, looseDirectories) }
   // An explicit outer.zip>entry keeps that archive address resolvable.
-  if (outer && isZipOrExecutableName(outer.name) && !(entryInArchive && entryName === outer.name.toLowerCase())) {
+  if (outer && isZipOrExecutableName(outer.name) && !(entryInArchive && entryKey === storageLookupKey(outer.name))) {
     // A relative package beside the program directory keeps the old outer
     // location meaning. An explicitly addressed/root package can instead use
     // the directory field to choose one of its inner games.
@@ -514,7 +543,7 @@ async function prepareBaseProject(resources: Resource[], setting: ProjectSelecti
     if (mounted) return mounted
   }
   const innerExecutable = selectedExe && /\.(?:exe|xp3)$/i.test(selectedExe) && !hasExecutable(originals, selectedExe),
-    innerDirectory = !selection.executable && selection.executableDirectory && !hasDirectory(originals, selection.executableDirectory, looseDirectories)
+    innerDirectory = !selection.executable && selection.executableDirectory && !installedFolder(originals, selection.executableDirectory, looseDirectories)
   if (!named && !outer && !entryInArchive && (innerExecutable || innerDirectory)) {
     // Choosing a program or its directory means the same thing beside a
     // README/manual ZIP as for a release imported alone. Real loose paths,
@@ -563,7 +592,7 @@ async function prepareBaseProject(resources: Resource[], setting: ProjectSelecti
     const registryRoot = setting.registryFile?.includes('>') ? parseStoragePath(setting.registryFile.split('>', 1)[0]!) : undefined
     if (!tryOrdinary && nativeArchives.length === 1 && registryRoot &&
         originals.some((file) => isZipName(file.name)) &&
-        nativeArchives[0]!.name.toLowerCase() === registryRoot.toLowerCase()) {
+        storageLookupKey(nativeArchives[0]!.name) === storageLookupKey(registryRoot)) {
       try {
         const index = await reader.open(nativeArchives[0]!, checkpoint)
         await checkpoint()

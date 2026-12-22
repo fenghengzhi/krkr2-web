@@ -45,6 +45,40 @@ test('launcher choices use only installed sibling names that round-trip through 
     })))
 })
 
+test('launcher hints and the running game select the same Japanese configuration beside the executable', async t => {
+  const archive = createSessionArchiveReader()
+  t.after(() => archive.dispose())
+  const folder = 'ゲーム/', dir = folder.normalize('NFD'), player = 'プレイヤー',
+    program = dir + player.normalize('NFD') + '.exe', config = dir + player + '.CF',
+    alias = dir + player.normalize('NFD') + '.cf', aliasOf = 'other.xp3>' + alias,
+    installed = [ascii(program, 'MZ inert'), ascii(config, 'datapath=$(exepath)/Slots\r\nchapter=main'),
+      ascii(dir + 'Slots/' + player + '.cfu', 'route=continue'), ascii(dir + 'Setup.exe', 'utility'),
+      ascii(dir + 'data/startup.tjs', '42'), ascii(folder + 'other.txt', 'different tree'),
+      ascii(folder + player.normalize('NFD') + '.cf', 'chapter=wrong-folder'),
+      ascii(aliasOf, 'chapter=alias'), { ...ascii(alias, 'chapter=alias'), aliasOf }]
+  const hint = { mode: 'auto' as const, executableDirectory: dir }
+  const choices = (files: Resource[]) => localLauncherConfigs(files, hint, { directory: dir + 'data/', executableDirectory: dir })
+  assert.deepEqual(choices(installed), [{ executable: program, config }])
+  const launch = await prepareProject(installed, { ...hint, executable: player + '.EXE' }, archive, async () => {})
+  assert.deepEqual(launch.project, { directory: dir + 'data/', executableDirectory: dir, executable: 'game://./' + program })
+  const settings = (files: Resource[]) => readProjectConfig(launch.project!, files, new Map(), reader)
+  const loaded = await settings(installed)
+  assert.equal(loaded?.dataDirectory, dir + 'Slots/')
+  assert.equal(loaded?.arguments.get('-chapter'), 'main')
+  assert.equal(loaded?.arguments.get('-route'), 'continue')
+  const missing = installed.filter(file => file.name !== config)
+  assert.deepEqual(choices(missing), [])
+  assert.equal((await settings(missing))?.arguments.has('-chapter'), false)
+
+  const ambiguous = [...installed, ascii(dir + player + '.cf', 'chapter=other')]
+  assert.deepEqual(choices(ambiguous), [])
+  await assert.rejects(settings(ambiguous), /Ambiguous engine configuration/)
+  const sameSpelling = dir + player.normalize('NFD') + '.CF'
+  const preferred = [...ambiguous, ascii(sameSpelling, 'chapter=case')]
+  assert.deepEqual(choices(preferred), [{ executable: program, config: sameSpelling }])
+  assert.equal((await settings(preferred))?.arguments.get('-chapter'), 'case')
+})
+
 test('choosing an edition then its launcher uses the installed options and retains the project on reopen', async t => {
   const archive = createSessionArchiveReader(), checkpoint = async () => {}
   t.after(() => archive.dispose())

@@ -1,5 +1,7 @@
 # 当前实现范围
 
+第 417 批把规范等价匹配扩展到启动程序、配置、入口脚本、XP3、发行包和外置补丁。分卷仍按实际拼写分组。待托管验证。[417 选择规则](../decisions/417-japanese-launchers-and-library-editions.md)
+
 第 416 批保留剧本刚设置的循环、提示和混合参数，过滤自然结束后同一轮播放的迟到画面。待托管验证。[416 播放器通知](../decisions/416-video-cues-and-chapter-redraw.md)
 
 第 415 批增加从画布开始的单指弹窗拖选。仅接手同一窗口的主触点，在菜单上开始的新触摸仍可正常滚动。待托管验证。[415 适用范围](../decisions/415-touch-chapter-menus-and-game-input.md)

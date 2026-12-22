@@ -2,19 +2,20 @@ import type { ArchiveReader, Resource } from '../ports/storage.ts'
 import { isZipName, isZipOrExecutableName } from '../../formats/archive-names.ts'
 import { selectedEditions } from './edition-archive.ts'
 import { extractStorageName } from './public-path.ts'
+import { matchingSpellings, StorageSpellingIndex, storageLookupKey } from './spelling.ts'
 
 export const isPatchName = (name: string) => /^patch(?:[2-9]|[1-9]\d+)?\.xp3$/i.test(name)
 
 // Preserve exact spelling first. Never pick one translation by ZIP order.
 function select(matches: ReadonlyMap<string, Resource[]>, path: string): Resource {
-  const candidates = matches.get(path.toLowerCase())
+  const candidates = matches.get(storageLookupKey(path))
   if (!candidates?.length) throw new Error('未找到已导入的外置补丁：' + path)
-  const exact = candidates.filter(file => file.name === path), found = exact.length ? exact : candidates
+  const found = matchingSpellings(candidates, path, file => file.name)
   if (found.length !== 1) throw new Error('外置补丁路径不唯一：' + path)
   return found[0]!
 }
 function add(matches: Map<string, Resource[]>, file: Resource) {
-  const key = file.name.toLowerCase(), candidates = matches.get(key) ?? []
+  const key = storageLookupKey(file.name), candidates = matches.get(key) ?? []
   candidates.push(file)
   matches.set(key, candidates)
 }
@@ -53,28 +54,40 @@ async function packageMembers(source: Resource, wanted: (string | undefined)[], 
 async function patchFiles(entries: readonly Resource[], address: string, wanted: (string | undefined)[],
   reader: ArchiveReader, checkpoint: () => Promise<void>): Promise<Resource[]> {
   const all = wanted.includes(undefined)
-  const paths = new Map(wanted.map(name => [name?.toLowerCase(), name]))
-  const exactFiles = new Set<string>(), exactStarts = new Set<string>(), otherEditions = new Set<string>()
+  const requested = new Set(wanted.map(name => name && storageLookupKey(name)))
+  const starts = new Set<string>(), spellings = new StorageSpellingIndex()
   const parts: Resource[] = []
   for (const [i, file] of entries.entries()) {
     if (i % 256 === 0) await checkpoint()
     // Join only the selected patch's byte volumes. A broken split archive in
     // another edition must not prevent opening the selected translation.
     const path = file.name.replace(/\.\d{3,}$/, '')
-    const key = path.toLowerCase()
-    if (!isPatchName(extractStorageName(path)) || !all && !paths.has(key)) continue
+    if (!isPatchName(extractStorageName(path)) || !all && !requested.has(storageLookupKey(path))) continue
     if (!all && (file.name === path || /\.0{2,}1$/.test(file.name))) {
-      if (paths.get(key) !== path) otherEditions.add(key)
-      else if (file.name === path) exactFiles.add(key)
-      else exactStarts.add(key)
+      const key = path.toLowerCase()
+      starts.add(key)
+      spellings.add(key)
     }
     parts.push(file)
   }
+  // Resolve from actual starts before joining anything. A missing part
+  // cannot be supplied by the other spelling of the language directory.
+  const paths = new Map<string, string>()
+  for (const name of wanted) if (name !== undefined)
+    paths.set(spellings.find(name.toLowerCase(), starts, 'patch edition') ?? name.toLowerCase(), name)
+  const exactFiles = new Set<string>(), exactStarts = new Set<string>(), otherEditions = new Set<string>()
+  if (!all) for (const file of parts) {
+    const path = file.name.replace(/\.\d{3,}$/, ''), key = path.toLowerCase()
+    if (file.name !== path && !/\.0{2,}1$/.test(file.name)) continue
+    if (paths.get(key) !== path) otherEditions.add(key)
+    else if (file.name === path) exactFiles.add(key)
+    else exactStarts.add(key)
+  }
   // Volume joining folds case. Isolate complete files from stray parts.
   // A lone split may mix casing, but two editions need exact paths.
-  const selected = !exactFiles.size && !exactStarts.size ? parts : parts.filter(file => {
+  const selected = all ? parts : parts.filter(file => {
     const path = file.name.replace(/\.\d{3,}$/, ''), key = path.toLowerCase()
-    return paths.get(key) === path || !(exactFiles.has(key) || exactStarts.has(key) && otherEditions.has(key))
+    return paths.has(key) && (paths.get(key) === path || !(exactFiles.has(key) || exactStarts.has(key) && otherEditions.has(key)))
   })
   const members = reader.joinVolumes ? await reader.joinVolumes(selected, checkpoint) : selected
   await checkpoint()

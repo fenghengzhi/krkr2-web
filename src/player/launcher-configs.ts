@@ -1,4 +1,5 @@
-import { copyProjectSelection, projectExecutableResource, type GameProject, type ProjectSelection } from '../engine/storage/project.ts'
+import { copyProjectSelection, launcherConfigKey, projectExecutableResource, type GameProject, type ProjectSelection } from '../engine/storage/project.ts'
+import { matchingSpellings } from '../engine/storage/spelling.ts'
 import { chopStorageExt, extractStoragePath, normalizeResourcePath, parseStoragePath } from '../engine/storage/public-path.ts'
 import { isZipName } from '../formats/archive-names.ts'
 import type { LauncherConfig } from '../protocol/session.ts'
@@ -29,7 +30,7 @@ export function localLauncherConfigs(
     if (folder !== undefined && extractStoragePath(name).toLowerCase() !== folder) continue
     if (/\.exe$/i.test(name)) launchers.add(name)
     else {
-      const key = name.toLowerCase(), group = configs.get(key)
+      const key = launcherConfigKey(name), group = configs.get(key)
       if (group) group.add(name)
       else configs.set(key, new Set([name]))
     }
@@ -40,11 +41,11 @@ export function localLauncherConfigs(
   const pairs: LauncherConfig[] = []
   for (const executable of [...launchers].sort()) {
     const expected = chopStorageExt(executable) + '.cf'
-    const matches = configs.get(expected.toLowerCase())
+    const matches = configs.get(launcherConfigKey(expected))
     if (!matches) continue
-    // Match readProjectConfig's exact spelling, then a unique folded name.
-    const config = matches.has(expected) ? expected : matches.size === 1 ? matches.values().next().value : undefined
-    if (!config) continue
+    const choices = matchingSpellings(matches, expected, name => name)
+    if (choices.length !== 1) continue
+    const config = choices[0]!
     const prefix = project?.distribution ? project.distribution + '>' : ''
     const selector = prefix + executable
     if (selector.trim() !== selector || /[\r\n\0]/.test(selector)) continue

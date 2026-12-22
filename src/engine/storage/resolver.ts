@@ -81,6 +81,19 @@ function directoryMatcher(path: string, alias = false) {
   } }
 }
 
+/** Apply the same prefix matching during project discovery, before these
+ * files have been installed into a StorageResolver. */
+export function installedFolder(entries: readonly Resource[], directory: string, known?: readonly string[]): string | undefined {
+  const matcher = directoryMatcher(directory)
+  for (const file of entries) {
+    if (file.aliasOf || file.name.includes('>')) continue
+    if (file.name.startsWith(directory)) return directory
+    matcher.matches(file.name)
+  }
+  for (const path of known ?? []) matcher.matches(path + '/')
+  return matcher.selected()
+}
+
 async function aliasDirectory(path: string, names: Iterable<string>, checkpoint: () => Promise<void>): Promise<string | undefined> {
   if (!path) return ''
   const matcher = directoryMatcher(path, true)

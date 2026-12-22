@@ -1,6 +1,7 @@
 import type { ArchiveReader, Resource } from '../ports/storage.ts'
 import { isBootMedium } from '../ports/cdda.ts'
 import { StorageResolver } from './resolver.ts'
+import { matchingSpellings, storageLookupKey } from './spelling.ts'
 import { isPatchName } from './external-patches.ts'
 import { distributionPath, editionFile, publicDistributionPath } from './distribution-path.ts'
 import { zipNameEncoding, type ZipNameEncoding } from '../../formats/zip/names.ts'
@@ -45,7 +46,17 @@ export function copyGameEncodings(value: GameEncodings): GameEncodings {
 interface GamePatches { externalPatches?: readonly string[] }
 export type ProjectSelection = ({ mode: 'collection' } |
   { mode: 'auto'; executableDirectory?: string; executable?: string } |
-  { mode: 'root'; directory: string; executableDirectory?: string; executable?: string; distribution?: string; bootDisc?: string }) & GameEncodings & GamePatches
+  {
+    mode: 'root'
+    directory: string
+    executableDirectory?: string
+    executable?: string
+    distribution?: string
+    bootDisc?: string
+    /** The player typed a ZIP>XP3>folder. Library projects have already
+     * resolved the ZIP chain and never carry this import hint. */
+    typedDistribution?: true
+  }) & GameEncodings & GamePatches
 /** Frozen logical addresses, relative to the imported namespace. */
 export interface GameProject extends GamePatches { directory: string; executableDirectory: string; executable?: string; distribution?: string; bootDisc?: string }
 
@@ -178,6 +189,7 @@ export function copyProjectSelection(value?: ProjectSelection): ProjectSelection
   }
   if (value.mode === 'root') return { mode: 'root', directory: packaged?.directory ?? directory(value.directory), executableDirectory, ...launcher, ...encodings, ...patches,
     ...(value.bootDisc === undefined ? {} : { bootDisc: bootDiscPath(value.bootDisc) }),
+    ...(distribution && (packaged || value.typedDistribution === true) && { typedDistribution: true as const }),
     ...(distribution === undefined ? {} : { distribution }) }
   return { mode: 'auto', executableDirectory, ...launcher, ...encodings, ...patches }
 }
@@ -189,9 +201,8 @@ export function projectExecutableResource<T extends Pick<Resource, 'name' | 'ali
 ): T | undefined {
   const candidates = resources.filter(({ name, aliasOf }) => !aliasOf && !name.includes('>') && /\.exe$/i.test(name))
   if (selected !== undefined) {
-    const path = parseStoragePath(selected), exact = candidates.find((entry) => entry.name === path)
-    if (exact) return exact
-    const matches = candidates.filter((entry) => entry.name.toLowerCase() === path.toLowerCase())
+    const path = parseStoragePath(selected)
+    const matches = matchingSpellings(candidates, path, entry => entry.name)
     if (matches.length > 1) throw new Error('Ambiguous executable: ' + path)
     return matches[0]
   }
@@ -201,6 +212,12 @@ export function projectExecutableResource<T extends Pick<Resource, 'name' | 'ali
 }
 export function findProjectExecutable(resources: readonly Resource[], project: GameProject, selected = project.executable): string | undefined {
   return projectExecutableResource(resources, project, selected)?.name
+}
+
+/** A launcher's basename can be decomposed independently of its .cf and
+ * .cfu. Keep the installed folder fixed when looking for its siblings. */
+export function launcherConfigKey(path: string): string {
+  return extractStoragePath(path).toLowerCase() + storageLookupKey(extractStorageName(path))
 }
 
 /** Automatic launch may see a game and its setup tools together. Inspect the
@@ -237,20 +254,23 @@ export function selectProject(resources: readonly Resource[], requested?: Projec
     for (let at = 0; at < file.name.length; at++)
       if (file.name[at] === '/' || file.name[at] === '>') directories.add(file.name.slice(0, at + 1))
   }
-  const match = (name: string, candidates: Iterable<string>): string | undefined => {
-    const values = [...candidates]
-    if (values.includes(name)) return name
-    const matches = values.filter((entry) => entry.toLowerCase() === name.toLowerCase())
+  const match = (name: string, candidates: typeof files | typeof directories, explicit = false): string | undefined => {
+    // Resolve the player's folder once. Native sibling discovery inside
+    // that folder must not borrow data.xp3 from an equivalent neighbour.
+    if (candidates.has(name)) return name
+    const lower = name.toLowerCase()
+    const matches = explicit ? matchingSpellings(candidates.keys(), name, entry => entry)
+      : [...candidates.keys()].filter(entry => entry.toLowerCase() === lower)
     if (matches.length > 1) throw new Error(`Ambiguous project path: ${name}`)
     return matches[0]
   }, required = (name: string) => {
-    const path = match(name, directories)
+    const path = match(name, directories, true)
     if (path === undefined) throw new Error(`Project directory not found: ${name || './'}`)
     return path
   }, executableDirectory = required(selection.executableDirectory ?? '')
   if (selection.mode === 'root') return copyGameProject({ directory: required(selection.directory), executableDirectory })
   const archive = (name: string): string | undefined => {
-    const path = match(name, files.keys())
+    const path = match(name, files)
     if (path === undefined) return undefined
     if (!deferArchiveIndex && !files.get(path)!.archiveKind) throw new Error(`Selected project is not a supported archive: ${path}`)
     return path + '>'
@@ -259,7 +279,7 @@ export function selectProject(resources: readonly Resource[], requested?: Projec
   chosen ??= archive(executableDirectory + 'data.xp3')
   chosen ??= archive(executableDirectory + 'data.exe')
   if (chosen === undefined && selection.executable !== undefined) {
-    const path = match(parseStoragePath(selection.executable), files.keys())
+    const path = match(parseStoragePath(selection.executable), files, true)
     if (path === undefined) throw new Error('Selected executable was not imported')
     if (files.get(path)!.archiveKind === 'xp3') chosen = path + '>'
   }
