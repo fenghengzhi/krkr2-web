@@ -106,6 +106,8 @@ for (const name of [
   'selection-switch-close',
   'retain-warm-opening',
   'displaced-warm-opening',
+  'reverted-warm-opening',
+  'cancel-reverted-warm-opening',
   'retain-paused-opening',
   'retry-paused-opening',
   'cancel-paused-opening',
@@ -160,7 +162,7 @@ for (const name of [
     const errors: string[] = []
     page.on('pageerror', (error) => errors.push(error.message))
     let warmOpening: Buffer | undefined
-    if (name === 'retain-warm-opening' || name === 'displaced-warm-opening' || name === 'retain-zero-opening' ||
+    if (name.endsWith('-warm-opening') || name === 'retain-zero-opening' ||
         returning || name.endsWith('-paused-opening') || name.startsWith('opening-retry') ||
         name.startsWith('converted-prepare-') || name === 'ordinary-prepare-resume') {
       const zero = name === 'retain-zero-opening'
@@ -214,12 +216,13 @@ for (const name of [
         return { result: await module.exerciseWebVideoLifetime(name, bytes, trace), trace }
       } catch (error) {
         if (!name.startsWith('edit-return-') && !name.startsWith('opening-eof-') && !name.startsWith('opening-retry') &&
-            !name.endsWith('-paused-opening') && !name.endsWith('-private-preroll') && name !== 'prepare-late-layer') throw error
+            !name.endsWith('-paused-opening') && !name.endsWith('reverted-warm-opening') &&
+            !name.endsWith('-private-preroll') && name !== 'prepare-late-layer') throw error
         return { error: error instanceof Error ? error.message + '\n' + error.stack : String(error), trace }
       }
     }, name)
     if (returning || name.startsWith('opening-eof-') || name.startsWith('opening-retry') || name.endsWith('-paused-opening') ||
-        name === 'prepare-late-layer' || name.endsWith('-private-preroll')) await test.info().attach('opening-clock-and-submissions', {
+        name.endsWith('reverted-warm-opening') || name === 'prepare-late-layer' || name.endsWith('-private-preroll')) await test.info().attach('opening-clock-and-submissions', {
       body: Buffer.from(JSON.stringify({ name, events: run.trace, error: run.error })), contentType: 'application/json',
     })
     if (!run.result) throw new Error(run.error)
@@ -371,6 +374,11 @@ for (const name of [
     }])
     if (name === 'displaced-warm-opening') expect(result.switchEvidence).toMatchObject([{
       phase: name, snapshot: { position: 0 }, comparedBytes: 12288, displacedBytes: 12288,
+    }])
+    if (name.endsWith('reverted-warm-opening')) expect(result.switchEvidence).toMatchObject([{
+      phase: name, plays: 1, revertedClock: expect.closeTo(.043, 5), ...(name === 'cancel-reverted-warm-opening'
+        ? { writes: [expect.any(Number), 0, 0], comparedBytes: 0, reason: expect.stringContaining('cancelled') }
+        : { writes: [expect.any(Number), 0, 0, 0], comparedBytes: 12288, snapshot: { position: 0, status: 'stop' } }),
     }])
     if (name === 'cancel-paused-opening' || name === 'retry-paused-opening') expect(result.switchEvidence).toMatchObject([{
       phase: name, plays: 0, ...(name === 'cancel-paused-opening'

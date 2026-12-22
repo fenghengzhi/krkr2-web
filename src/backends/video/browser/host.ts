@@ -11,7 +11,7 @@ import {
   type VideoTimeline,
 } from '../../../engine/ports/video.ts'
 import { videoFrameAt, videoPresentedFrameAt, videoReportedFrameAt,
-  videoClockFrameAt, videoClockFrameTime, videoClockMilliseconds, videoClockSnapshot, videoClockFrameUpdate } from '../../../engine/media/video-time.ts'
+  videoClockFrameAt, videoClockFrameTime, videoClockMilliseconds, videoClockSnapshot } from '../../../engine/media/video-time.ts'
 import { videoOutputRectangle } from '../../../engine/media/video-mixing.ts'
 import { defaultVideoColors, videoColorRanges, videoColorSetting, type VideoColorControl } from '../../../engine/media/video-color.ts'
 import { setMovieColorFilter, type MovieColorFilter } from './color-filter.ts'
@@ -32,7 +32,7 @@ import { mfAudioGains, mfClockSnapshot, mfFrameTime } from '../../../engine/medi
 import { canRetainOpeningPicture, canRetainSelectedOpening, canRetryOpeningRewind, firstFrameRecoveryExcursion, firstFrameRecoveryPosition, needsFreshOpening,
   holdInitialVideoClock, observeOpeningRewind, pausedOpeningAddress, pauseVideoForClock, confirmPlaybackClock, recoverVideoFirstFrame, VideoPlaybackPause,
   watchSilentProgress, type SilentProgress } from './first-frame-recovery.ts'
-import { finalLayerSample, lateLayerOpening, LayerReadback, layerReadbackIsEarly, retryLayerSubmission } from './layer-readback.ts'
+import { finalLayerSample, lateLayerOpening, layerPlaybackFrame, LayerReadback, layerReadbackIsEarly, retryLayerSubmission } from './layer-readback.ts'
 import { PresentationRefresh } from './presentation-refresh.ts'
 import { confirmedHeldOpening, watchHeldOpening, type HeldOpening } from './held-opening.ts'
 import { canReplayLayerZero, coverPausedVideo, editedOpeningReplayStart, pausedOpeningPosition, pausedSeekLeadIn, replayPausedSample, startupOpeningLeadIn,
@@ -702,19 +702,16 @@ export class WebVideoHost {
       data: new Uint8Array(context.getImageData(0, 0, width, height).data.buffer),
     }
   }
-  private frame(movie: Movie, presentationTime?: number, verified?: Pixels): VideoEvent & { type: 'frame' } {
-    const snapshot = this.snapshot(movie),
-      // Browser rVFC supplies mediaTime, not BufferRenderer's IMediaSample
-      // media-time value. Convert this producer's observation by cadence, then
-      // apply the original layer/mixer consumer rule independently of getters.
-      rendererFrame = presentationTime === undefined ? undefined : videoClockFrameAt(movie.timeline, presentationTime)
+  private frame(movie: Movie, options: { snapshot?: VideoSnapshot; callbackFrame?: number; verified?: Pixels } = {}):
+    VideoEvent & { type: 'frame' } {
+    const snapshot = options.snapshot ?? this.snapshot(movie)
     return {
       type: 'frame',
       id: movie.id,
       epoch: movie.epoch,
       snapshot,
-      callbackFrame: videoClockFrameUpdate(movie.settings.mode, snapshot.frame, rendererFrame),
-      pixels: verified ?? this.pixels(movie),
+      callbackFrame: options.callbackFrame ?? snapshot.frame,
+      pixels: options.verified ?? this.pixels(movie),
     }
   }
   private cancelFrame(movie: Movie): void {
@@ -758,7 +755,14 @@ export class WebVideoHost {
       }
       movie.preparingLayer = undefined
     }
-    const event = this.frame(movie, submitted)
+    // Use the same instant for the script's clock and the renderer check.
+    // A mixer always uses the clock. A Layer also has a real submitted PTS.
+    const snapshot = this.snapshot(movie)
+    const callbackFrame = snapshot.mode === 1
+      ? layerPlaybackFrame(movie.timeline, snapshot.frame, submitted, movie.hasPlaybackFrame ? this.tailSample(movie) : undefined)
+      : snapshot.frame
+    if (callbackFrame === undefined) return
+    const event = this.frame(movie, { snapshot, callbackFrame })
     event.prepareToken = movie.prepareToken
     event.deferredPeriod = true
     this.emit(event, true, movie)
@@ -791,6 +795,13 @@ export class WebVideoHost {
       const rejected = movie.preparingLayer?.rejectedCounter
       if (rejected !== undefined && (!Number.isSafeInteger(metadata.presentedFrames) || metadata.presentedFrames <= rejected ||
           !Number.isFinite(metadata.mediaTime) || !Number.isFinite(metadata.presentationTime) || metadata.presentationTime < 0)) {
+        this.arm(movie)
+        return
+      }
+      // Don't displace an already submitted final picture while the
+      // preceding Layer update is waiting for a screen receipt.
+      const queued = movie.queuedTail === undefined ? undefined : this.tailSample(movie)
+      if (queued !== undefined && videoPresentedFrameAt(movie.timeline!, metadata.mediaTime * 1000) !== queued) {
         this.arm(movie)
         return
       }
@@ -1444,17 +1455,41 @@ export class WebVideoHost {
     const pending = this.seekSeconds(movie, 0, { exact: true, signal: controller.signal })
     const operation = movie.seekOperation
     if (!operation) return pending
-    const stop = this.schedulePrivateRetry(video, () => {
+    const ownsSeek = () => {
+      this.stageCurrent(stage)
+      return stage.movie === movie && movie.seekOperation === operation
+    }
+    const opening = movie.presentedTime !== undefined && movie.presentedFrames !== undefined
+      ? { presentedTime: movie.presentedTime, presentedFrames: movie.presentedFrames } : undefined
+    const schedule = (reverted?: typeof opening) => this.schedulePrivateRetry(video, () => {
       try {
-        this.stageCurrent(stage)
-        if (stage.movie !== movie || movie.seekOperation !== operation || !canRetryOpeningRewind(video, timeline)) return
+        if (!ownsSeek() || !canRetryOpeningRewind(video, timeline, reverted)) return
+        if (reverted && (movie.presentedTime !== reverted.presentedTime || movie.presentedFrames !== reverted.presentedFrames)) return
         stage.retriedOpeningRewind = true
         video.currentTime = 0
       } catch (error) { controller.abort(error) }
     })
+    const stopStalled = schedule()
+    // WebKit acknowledged the repeated zero at the original 1/6 s PTS.
+    // Permit one more write only after this seeked, on this same waiter.
+    // A late zero, lost range or another owner retires the request.
+    let stopReverted: (() => void) | undefined
+    const landed = () => {
+      if (!opening || stopReverted) return
+      try {
+        if (!ownsSeek() || !canRetryOpeningRewind(video, timeline, opening)) return
+        stopStalled()
+        stopReverted = schedule(opening)
+      } catch (error) { controller.abort(error) }
+    }
+    video.addEventListener('seeked', landed)
     try { await pending }
     catch (error) { throw controller.signal.reason ?? error }
-    finally { stop() }
+    finally {
+      video.removeEventListener('seeked', landed)
+      stopStalled()
+      stopReverted?.()
+    }
   }
   private async returnWithOpeningPixels(movie: Movie, stage: VideoStage, seconds: number, selection = false): Promise<boolean> {
     const video = movie.element
@@ -1583,9 +1618,9 @@ export class WebVideoHost {
         const complete = () => {
           if (loaded && presented) done()
         }
-        const requestPresentation = () => {
-          const attempt = ++registration
-          if (callback !== undefined) element.cancelVideoFrameCallback(callback)
+        const requestPresentation = (keepGathering = false) => {
+          const attempt = ++registration, previous = callback
+          if (previous !== undefined && !keepGathering) element.cancelVideoFrameCallback(previous)
           callback = element.requestVideoFrameCallback((_now, metadata) => {
             if (settled || registration !== attempt) return
             callback = undefined
@@ -1596,6 +1631,9 @@ export class WebVideoHost {
               complete()
             } catch (error) { done(error) }
           })
+          // Removing the final request can discard pending WebKit metadata.
+          // Only overlap requests at the very same stopped opening clock.
+          if (previous !== undefined && keepGathering) element.cancelVideoFrameCallback(previous)
         }
         const cancel = () => done(new Error('Video operation cancelled'))
         movie.abort.signal.addEventListener('abort', cancel, { once: true })
@@ -1641,7 +1679,10 @@ export class WebVideoHost {
           // opacity keeps it out of the game image until the actual first frame
           // is presented. Ordinary preloading does not start playback.
           const rect = movie.element.getBoundingClientRect(), style = getComputedStyle(movie.element)
-          if (!movie.element.isConnected || style.visibility !== 'visible' || style.display === 'none' ||
+          // Keep the initial output attached to the same surface through
+          // loadeddata and the forward seek past a leading audio edit.
+          const privateOpening = !stage.previous && movie.settings.mode !== 1 && (movie.timeline?.times[0] ?? 0) > 0
+          if (privateOpening || !movie.element.isConnected || style.visibility !== 'visible' || style.display === 'none' ||
               rect.width <= 0 || rect.height <= 0) ensurePrivatePresentation()
           requestPresentation()
           const afterLoad = async (): Promise<void> => {
@@ -1729,7 +1770,7 @@ export class WebVideoHost {
                 allowed,
                 initialSampleSeek: () => initialSampleSeek !== undefined && !element.seeking &&
                   Math.abs(element.currentTime * 1000 - initialSampleSeek) < 0.001,
-                rearmPaused: replaceable ? undefined : requestPresentation,
+                rearmPaused: replaceable ? undefined : () => requestPresentation(true),
                 started: () => {
                   ensurePrivatePresentation()
                   restoreTime ??= element.currentTime
@@ -2730,7 +2771,7 @@ export class WebVideoHost {
       this.current(movie, command.epoch)
       if (command.op === 'rewind') movie.period.rewind()
       else if (command.frame !== undefined) movie.period.seekFrame(command.frame)
-      if (!mf && !(command.op === 'rewind' && command.silent)) events.push(this.frame(movie, undefined, verified))
+      if (!mf && !(command.op === 'rewind' && command.silent)) events.push(this.frame(movie, { verified }))
     } else if (command.op === 'prepare') {
       if (!Number.isSafeInteger(command.token) || command.token < 0)
         throw new Error('Invalid video prepare token')

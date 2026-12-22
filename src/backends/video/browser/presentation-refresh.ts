@@ -8,6 +8,7 @@ export function deferVideoWarmup(
   view: Pick<Window, 'requestAnimationFrame' | 'cancelAnimationFrame'>,
   schedule: (run: () => void, delay: number) => () => void,
   retry: () => void,
+  waitForMetadata = false,
 ): () => void {
   let paint: number | undefined, retired = false
   const cancel = () => {
@@ -24,6 +25,7 @@ export function deferVideoWarmup(
     retry()
   }
   let cancelTask = schedule(finish, refreshWaitMs)
+  if (waitForMetadata) return cancel
   try {
     paint = view.requestAnimationFrame(() => {
       if (retired || paint === undefined) return

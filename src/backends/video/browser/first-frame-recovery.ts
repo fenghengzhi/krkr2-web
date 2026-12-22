@@ -148,19 +148,25 @@ export function canRetainOpeningPicture(
   return false
 }
 
-/** A decoder can publish zero and retain decoded data while the private
- * rewind into an audio lead-in never leaves seeking. This is permission
- * to reissue that setter, never evidence that the original seek landed. */
+/** A rewind can stick at zero with seeking still set, or report seeked
+ * back at the first picture. Neither state completes a return to zero.
+ * The latter requires a new seeked event and a confirmed opening PTS. */
 export function canRetryOpeningRewind(
   video: Pick<HTMLVideoElement, 'paused' | 'seeking' | 'ended' | 'error' | 'readyState' |
     'currentTime' | 'duration' | 'seekable' | 'isConnected'>,
-  timeline: VideoTimeline,
+  timeline: VideoTimeline, reverted?: { presentedTime: number; presentedFrames: number },
 ): boolean {
   const first = timeline.times[0]
-  if (!video.isConnected || !video.paused || !video.seeking || video.ended || video.error ||
-      video.readyState < 2 || video.currentTime !== 0 || !Number.isFinite(video.duration) ||
+  if (!video.isConnected || !video.paused || video.ended || video.error ||
+      video.readyState < 2 || !Number.isFinite(video.duration) ||
       !(first > 0 && first < video.duration * 1000 && first < timeline.duration) ||
       videoPresentedFrameAt(timeline, first) !== 0) return false
+  if (reverted) {
+    if (video.seeking || first <= .001 || !(timeline.audioStreams > 0) ||
+        !Number.isSafeInteger(reverted.presentedFrames) || reverted.presentedFrames <= 0 ||
+        videoPresentedFrameAt(timeline, reverted.presentedTime) !== 0 ||
+        !matchesVideoClock(video.currentTime, first)) return false
+  } else if (!video.seeking || video.currentTime !== 0) return false
   const end = seekableEndAt(video.seekable, 0)
   return end !== undefined && end >= first
 }
@@ -565,7 +571,7 @@ export function recoverVideoFirstFrame(video: StartupVideo, options: {
       // startup seek across an empty edit can count decoded frames without
       // delivering the armed rVFC (the archived WebKit bilingual opening).
       if (!video.paused || video.readyState !== 4 || typeof video.getVideoPlaybackQuality !== 'function' ||
-          (video.getVideoPlaybackQuality().totalVideoFrames !== 0 && !options.initialSampleSeek?.())) return
+          ((rearmedPaused || video.getVideoPlaybackQuality().totalVideoFrames !== 0) && !options.initialSampleSeek?.())) return
       // WebKit submitted the paused opening at 3436 ms but delivered it at
       // 4621 ms, after a timer had already started the decoder. Recheck all
       // eligibility conditions before moving, muting or playing the element.
@@ -580,11 +586,16 @@ export function recoverVideoFirstFrame(video: StartupVideo, options: {
         return resume()
       }
       if (view && !waitedForPaint) {
-        cancelPaint = deferVideoWarmup(view, options.schedule, () => {
+        const proceed = () => {
           cancelPaint = undefined
           waitedForPaint = true
           resume()
-        })
+        }
+        // On a fresh registration the next page paint came just 17 ms
+        // later, before native metadata delivery. Give only this paused
+        // request the full existing refresh window. A real frame cancels
+        // the wait immediately, including during page suspension.
+        cancelPaint = deferVideoWarmup(view, options.schedule, proceed, rearmedPaused)
         return
       }
       try { options.started() } catch (error) { options.failed(error); return }

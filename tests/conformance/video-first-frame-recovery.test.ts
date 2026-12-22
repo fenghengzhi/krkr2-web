@@ -41,6 +41,28 @@ test('a stuck opening rewind can only reissue zero while the paused first pictur
     assert(!canRetryOpeningRewind(video, { ...timeline, times }))
 })
 
+test('a rewind that reports seeked back at the first PTS still needs a real zero clock', () => {
+  // WebKit, Tests 472. The compositor PTS is rounded down to microseconds.
+  const timeline: VideoTimeline = { times: [1000 / 6, 250], duration: 6166 + 2 / 3,
+    frameDuration: 1000 / 12, audioStreams: 2, videoStreams: 1 }
+  const video = { currentTime: 1 / 6, duration: 6 + 1 / 6, paused: true, seeking: false, error: null,
+    ended: false, readyState: 4, isConnected: true, seekable: { length: 1, start: () => 0, end: () => 6 + 1 / 6 } }
+  const opening = { presentedTime: 166.666, presentedFrames: 1 }
+  assert(!canRetryOpeningRewind(video, timeline))
+  assert(canRetryOpeningRewind(video, timeline, opening))
+  assert(canRetryOpeningRewind({ ...video, currentTime: .166666 }, timeline, opening))
+  for (const change of [{ seeking: true }, { currentTime: 0 }, { currentTime: .166665 }, { currentTime: .25 },
+    { ended: true }, { readyState: 1 }, { paused: false }, { isConnected: false }, { error: {} as MediaError },
+    { seekable: { ...video.seekable, start: () => 1 / 6 } },
+    { seekable: { length: 2, start: (i: number) => i ? .1 : 0, end: (i: number) => i ? 6 : .08 } }])
+    assert(!canRetryOpeningRewind({ ...video, ...change }, timeline, opening))
+  for (const change of [{ presentedFrames: 0 }, { presentedFrames: NaN }, { presentedTime: 0 },
+    { presentedTime: 166.67 }, { presentedTime: 250 }, { presentedTime: NaN }])
+    assert(!canRetryOpeningRewind(video, timeline, { ...opening, ...change }))
+  assert(!canRetryOpeningRewind(video, { ...timeline, audioStreams: 0 }, opening))
+  assert(!canRetryOpeningRewind(video, { ...timeline, times: [1000 / 6, 1000 / 6] }, opening))
+})
+
 test('a paused first-picture seek checks only the contiguous addressable part of the audio lead-in', () => {
   const timeline: VideoTimeline = { times: [43, 83, 123], frameDuration: 40, duration: 163, audioStreams: 1, videoStreams: 1 }
   const seekable = { length: 1, start: () => 0, end: () => .163 }
@@ -594,7 +616,7 @@ test('a queued paused submission before or after the paint callback prevents all
 })
 
 test('a paused edit can renew the pre-load callback once before muted playback under the original deadline', async () => {
-  for (const mode of ['submitted', 'missing', 'hidden', 'suspended', 'cancel', 'moved', 'error']) {
+  for (const mode of ['submitted', 'missing', 'hidden', 'suspended', 'cancel', 'moved', 'error', 'lost-position']) {
     const paint = pendingPaint(), error = new Error('Could not renew paused submission')
     let requests = 0
     const f = fixture(true, false, undefined, paint, () => {
@@ -616,16 +638,25 @@ test('a paused edit can renew the pre-load callback once before muted playback u
     assert.equal(requests, mode === 'moved' ? 0 : 1)
     assert.deepEqual([f.starts, f.plays, f.state.paused, f.state.muted], [0, 0, true, false])
     if (mode !== 'error' && mode !== 'moved') {
-      assert.deepEqual(paint.pending, [1, 350])
+      // A 17 ms page refresh cannot prove the renewed request has missed
+      // the paused picture. Only a delivery or the bounded timer can finish.
+      assert.deepEqual(paint.pending, [0, 350])
       const stale = paint.stale()
       if (mode === 'suspended') {
         f.recovery.suspend()
         stale()
         assert.deepEqual(paint.pending, [0])
         f.recovery.resume()
+        stale()
+        assert.deepEqual(paint.pending, [0, 350])
       }
-      if (mode !== 'missing' && mode !== 'cancel') paint.paint()
-      if (mode === 'submitted' || mode === 'cancel') f.recovery.close()
+      const stopped = mode === 'submitted' || mode === 'cancel' || mode === 'lost-position'
+      if (mode === 'lost-position') {
+        f.state.frames = 0
+        f.initialSeek(false)
+        paint.tick()
+      }
+      if (stopped) f.recovery.close()
       else {
         paint.tick()
         assert.equal(f.plays, 1)
@@ -636,7 +667,7 @@ test('a paused edit can renew the pre-load callback once before muted playback u
       }
       stale()
       assert.equal(requests, 1)
-      assert.equal(f.plays, mode === 'submitted' || mode === 'cancel' ? 0 : 1)
+      assert.equal(f.plays, stopped ? 0 : 1)
     }
     f.recovery.close()
     assert.deepEqual([paint.pending, f.state.paused, f.state.muted, f.errors], [[0], true, false, mode === 'error' ? [error] : []])

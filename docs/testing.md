@@ -2,6 +2,8 @@
 
 本项目的测试和可执行验证探测统一在 GitHub 托管 runner 上运行。本地只进行开发与代码检查，不运行 Node 测试、Playwright、专项探测或 `npm run check`，也不使用本机 self-hosted runner。
 
+第 394 批增加影片回零时落点错误、关闭播放器和延迟读图的检查，保存紧凑样本表影片的画面与片尾回调记录。待托管验证。[394 用例与已收结果](decisions/394-movie-openings-and-final-cues.md)
+
 第 393 批增加原版与 Web 的条件选章、书签交换、长章节返回和游戏重启检查。Node 集成第 2 组分为两个独立作业，五份报告共同核对完整清单。待托管验证。[393 用例与已收结果](decisions/393-kag-branch-fields-and-chapter-returns.md)
 
 第 392 批增加调色板换色、过场逐帧回读、开片中途取消和 KAG 按钮视口截图检查。待托管验证。[392 检查与已收结果](decisions/392-classic-avi-and-opening-recovery.md)

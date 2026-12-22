@@ -1,5 +1,5 @@
 import type { VideoTimeline } from '../../../engine/ports/video.ts'
-import { videoClockFrameAt, videoFrameAt, videoPresentedFrameAt } from '../../../engine/media/video-time.ts'
+import { videoClockFrameAt, videoClockFrameUpdate, videoFrameAt, videoPresentedFrameAt } from '../../../engine/media/video-time.ts'
 import { seekableEndAt } from './clock-seek.ts'
 
 /** Only the actual last Layer picture can keep an end cue open. An audio
@@ -11,6 +11,18 @@ export function finalLayerSample(timeline: VideoTimeline | undefined, duration: 
       videoClockFrameAt(timeline, time) !== cue || videoClockFrameAt(timeline, duration) !== cue + 1 ||
       videoPresentedFrameAt(timeline, time) !== last) return
   return last
+}
+
+/** A delayed penultimate submission can arrive after the clock has rounded
+ * all the way up to the frame count. EC_UPDATE would then consume a cue
+ * for a picture that has not arrived yet. Drop only that stale submission,
+ * including when the clock advanced during a deferred Layer readback. */
+export function layerPlaybackFrame(timeline: VideoTimeline | undefined, clockFrame: number,
+  submitted: number, finalSample: number | undefined): number | undefined {
+  const frame = videoClockFrameUpdate(1, clockFrame, videoClockFrameAt(timeline, submitted))
+  if (timeline && finalSample !== undefined && frame >= videoClockFrameAt(timeline, timeline.times[finalSample]!) &&
+      videoPresentedFrameAt(timeline, submitted) !== finalSample) return
+  return frame
 }
 
 /** A moving decoder can lose the callback armed at play(). Permit one

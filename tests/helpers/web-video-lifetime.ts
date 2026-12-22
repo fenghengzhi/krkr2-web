@@ -90,6 +90,8 @@ export type WebVideoLifetimeCase =
   | 'selection-switch-close'
   | 'retain-warm-opening'
   | 'displaced-warm-opening'
+  | 'reverted-warm-opening'
+  | 'cancel-reverted-warm-opening'
   | 'retain-paused-opening'
   | 'retry-paused-opening'
   | 'cancel-paused-opening'
@@ -224,7 +226,10 @@ export async function exerciseWebVideoLifetime(name: WebVideoLifetimeCase, bytes
   const opening = { reads: 0, writes: [] as number[], first: .166667 }
   const pausedOpening = name.endsWith('-paused-opening')
   const rejectOpening = name === 'reject-paused-opening'
-  const cancelRewind = name === 'cancel-paused-opening', stuckRewind = cancelRewind || name === 'retry-paused-opening'
+  const revertedRewind = name.endsWith('reverted-warm-opening')
+  let revertedClock: number | undefined
+  const cancelRewind = name === 'cancel-paused-opening' || name === 'cancel-reverted-warm-opening'
+  const stuckRewind = revertedRewind || cancelRewind || name === 'retry-paused-opening'
   const displaceOpening = name === 'displaced-warm-opening' || name === 'displaced-paused-opening' || rejectOpening
   const displaced: { pixels?: Uint8ClampedArray } = {}
   const openingReturns: { time: number; frames: number; requested: number }[] = []
@@ -319,7 +324,7 @@ export async function exerciseWebVideoLifetime(name: WebVideoLifetimeCase, bytes
   }
   const watchPause = name === 'switch-pause-clock' || name.startsWith('playback-pause-')
   const pauseClocks: { decoder: number; event: string; time: number; paused: boolean; at: number }[] = []
-  if (watchPause || pausedOpening || openingEof || name.startsWith('refresh-queued-')) HTMLMediaElement.prototype.play = function () {
+  if (watchPause || pausedOpening || revertedRewind || openingEof || name.startsWith('refresh-queued-')) HTMLMediaElement.prototype.play = function () {
     if (this.dataset.videoId) playClocks.push({ element: this, position: this.currentTime })
     return originalPlay.call(this)
   }
@@ -475,7 +480,7 @@ export async function exerciseWebVideoLifetime(name: WebVideoLifetimeCase, bytes
           if (!element.paused && element.muted) stalled.mutedClocks.push(element.currentTime)
         })
       }
-      if (name === 'retain-warm-opening' || displaceOpening || pausedOpening || name === 'retain-zero-opening' || name.startsWith('opening-retry')) {
+      if (name === 'retain-warm-opening' || revertedRewind || displaceOpening || pausedOpening || name === 'retain-zero-opening' || name.startsWith('opening-retry')) {
         if (!(element instanceof HTMLVideoElement)) throw new Error('Expected a real video element')
         if (name === 'retain-zero-opening') {
           // Trigger the same stalled-preload branch without changing the
@@ -486,14 +491,16 @@ export async function exerciseWebVideoLifetime(name: WebVideoLifetimeCase, bytes
         }
         const clock = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, 'currentTime')!
         let redirectFrom: number | undefined
-        if (pausedOpening || name.startsWith('opening-retry')) {
-          // Only retry and cancellation hold the first return's seeking
-          // flag high. The zero assignments and all pixels are native.
+        if (pausedOpening || revertedRewind || name.startsWith('opening-retry')) {
+          // Hold the first return's seeking flag high for the stalled
+          // cases. The native zero seek and decoded pixels stay real.
           const seeking = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, 'seeking')!.get!
           if (stuckRewind) Object.defineProperty(element, 'seeking', { configurable: true, get() {
             return (opening.writes.length === 2 && opening.writes[1] === 0) || seeking.call(element)
           } })
           traceOpening = (event, id, metadata) => {
+            if (revertedRewind && event === 'seeked' && opening.writes.length === 3 && !seeking.call(element))
+              revertedClock = clock.get!.call(element)
             if (openingTrace.length >= 128) openingTrace.shift()
             const ranges = element.seekable
             openingTrace.push({ event, id, at: performance.now(), requested: opening.writes.slice(),
@@ -524,7 +531,10 @@ export async function exerciseWebVideoLifetime(name: WebVideoLifetimeCase, bytes
             opening.writes.push(value)
             const move = displaceOpening && (opening.writes.length === 2 || rejectOpening) && value === 0
             redirectFrom = move ? openingReturns.length : undefined
-            clock.set!.call(element, move ? 1.043 : value)
+            // Reproduce the wrong landing with a native seek, including
+            // its real seeked event. Do not substitute the reported clock.
+            const revert = revertedRewind && opening.writes.length === 3 && value === 0
+            clock.set!.call(element, move ? 1.043 : revert ? .043 : value)
             traceOpening?.('write')
           } })
       }
@@ -1915,7 +1925,7 @@ export async function exerciseWebVideoLifetime(name: WebVideoLifetimeCase, bytes
           pending: frames.size, held: [...held.values()].map(item => item.metadata), elapsed: performance.now() - started }
         throw new Error(String(error) + ' ' + JSON.stringify(observation), { cause: error })
       } finally { prototype.getImageData = readback; holdFrames = false }
-    } else if (name === 'retain-warm-opening' || displaceOpening || pausedOpening || name === 'retain-zero-opening') {
+    } else if (name === 'retain-warm-opening' || revertedRewind || displaceOpening || pausedOpening || name === 'retain-zero-opening') {
       const zero = name === 'retain-zero-opening', start = zero ? 0 : 43
       const timeline = await readVideoTimeline(bytes)
       if (!timeline || timeline.audioStreams !== (zero ? 0 : 1) || timeline.videoStreams !== 1 ||
@@ -1972,11 +1982,18 @@ export async function exerciseWebVideoLifetime(name: WebVideoLifetimeCase, bytes
         host.setPagePaused(false)
         openingTrace.push({ event: 'page-resumed', at: performance.now(), writes: opening.writes.slice(), seeking: video.seeking })
         check(video.paused && video.seeking && opening.writes.length === 2 &&
-          Math.abs(opening.writes[0]! - .043) < 1e-6 && !playClocks.length &&
+          Math.abs(opening.writes[0]! - .043) < 1e-6 && playClocks.length === (revertedRewind ? 1 : 0) &&
           !!video.closest('.video-presentation-surface') && gain.volume === 0,
         'A pending opening clock became public or retried before both pause owners resumed')
-        if (cancelRewind) await send({ op: 'close', id: 7, epoch: 2 })
+        if (cancelRewind && !revertedRewind) await send({ op: 'close', id: 7, epoch: 2 })
         await send({ op: 'pauseAll', paused: false })
+        if (revertedRewind) {
+          await until(() => revertedClock !== undefined)
+          check(Math.abs(revertedClock! - .043) < 1e-6 && video.currentTime === revertedClock &&
+            video.paused && !video.seeking && gain.volume === 0 && !!video.closest('.video-presentation-surface'),
+          'A wrong seeked landing was hidden or committed')
+          if (cancelRewind) await send({ op: 'close', id: 7, epoch: 2 })
+        }
       }
       const reason = await failure
       const opened = failure ? undefined : await loading
@@ -1994,7 +2011,7 @@ export async function exerciseWebVideoLifetime(name: WebVideoLifetimeCase, bytes
       if (pausedOpening) check(!playClocks.length && !frames.size && !held.size &&
         !document.querySelector('.video-presentation-surface'), 'Paused preparation played or left a private surface')
       if (cancelRewind) {
-        check(reason?.includes('cancelled') && opening.writes.length === 2 && !video.isConnected &&
+        check(reason?.includes('cancelled') && opening.writes.length === (revertedRewind ? 3 : 2) && !video.isConnected &&
           !audio.size && !urls.size, 'A cancelled opening reissued the zero seek')
       } else if (rejectOpening) {
         const shifted = openingReturns.filter(frame => frame.requested === 0 && Math.abs(frame.time - 1.043) < 1e-6)
@@ -2005,13 +2022,15 @@ export async function exerciseWebVideoLifetime(name: WebVideoLifetimeCase, bytes
         const result = picture()
         check(video.paused && !video.seeking && video.currentTime === 0 && opened?.snapshot?.position === 0 &&
           (displaceOpening ? opening.writes.length >= 4 && Math.abs(opening.writes[0]! - .043) < 1e-6 :
+            revertedRewind ? opening.writes.length === 4 && opening.writes.slice(1).every(value => value === 0) :
             stuckRewind ? opening.writes.length === 3 && opening.writes[1] === 0 && opening.writes[2] === 0 :
             zero ? opening.writes.length === 1 && opening.writes[0] === 0 :
             opening.writes.length === 2 && Math.abs(opening.writes[0]! - .043) < .000001 && opening.writes[1] === 0) &&
           original.every((value, at) => value === result[at]) && !frames.size &&
           !document.querySelector('.video-presentation-surface'), 'The confirmed opening was replaced or took an extra seek')
       }
-      switchEvidence.push({ phase: displaceOpening || pausedOpening ? name : 'warm-opening', before, metadata: heldFrame.metadata,
+      switchEvidence.push({ phase: displaceOpening || pausedOpening || revertedRewind ? name : 'warm-opening',
+        before, metadata: heldFrame.metadata, revertedClock,
         openingReturns, displacedBytes: displaced.pixels?.length, writes: opening.writes.slice(),
         snapshot: opened?.snapshot, comparedBytes: failure ? 0 : original.length, plays: playClocks.length, reason })
     } else if (name === 'switch-selected-opening' || name === 'switch-opening-audio') {

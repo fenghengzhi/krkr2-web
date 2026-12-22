@@ -2,7 +2,8 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { readFileSync } from 'node:fs'
 import { readVideoTimeline } from '../../src/formats/video/mp4.ts'
-import { finalLayerSample, lateLayerOpening, LayerReadback, layerReadbackIsEarly, retryLayerSubmission } from '../../src/backends/video/browser/layer-readback.ts'
+import { videoClockFrameAt } from '../../src/engine/media/video-time.ts'
+import { finalLayerSample, lateLayerOpening, layerPlaybackFrame, LayerReadback, layerReadbackIsEarly, retryLayerSubmission } from '../../src/backends/video/browser/layer-readback.ts'
 
 test('only a late first readback of a continuous silent Layer can return to its opening', async () => {
   const timeline = await readVideoTimeline(new Uint8Array(readFileSync(new URL('../fixtures/video/colors.mp4', import.meta.url))))
@@ -40,6 +41,40 @@ test('only the uniquely indexed last Layer picture can delay EOF for a real peri
   assert(!retryLayerSubmission(variable, 6, 500, 1350))
   assert(!retryLayerSubmission(variable, 6, 0, 620))
   assert(retryLayerSubmission(variable, 6, 0, 740))
+})
+
+test('a late Layer readback cannot round an earlier sample into the final period event', async () => {
+  const timeline = await readVideoTimeline(new Uint8Array(readFileSync(new URL('../fixtures/video/colors.mp4', import.meta.url))))
+  assert(timeline)
+  const last = finalLayerSample(timeline, 1500, 17), previous = 1000 * (16 / 12)
+  // Tests 472 WebKit, colors.mp4. The decoder had not fired ended yet.
+  const clock = videoClockFrameAt(timeline, 1479.392415999673)
+  assert.equal(clock, 18)
+  assert.equal(last, 17)
+  assert.equal(layerPlaybackFrame(timeline, clock, previous, last), undefined)
+  assert.equal(layerPlaybackFrame(timeline, 17, 1250, last), undefined)
+  assert.equal(layerPlaybackFrame(timeline, clock, 1416.7, last), undefined)
+  assert.equal(layerPlaybackFrame(timeline, clock, 1416.667, last), 17)
+  assert.equal(layerPlaybackFrame(timeline, clock, 1000 * (17 / 12), last), 17)
+  assert.equal(layerPlaybackFrame(timeline, 17, previous, last), 16)
+  // Respect ordinary EC_UPDATE correction without a pending last-frame cue.
+  assert.equal(layerPlaybackFrame(timeline, clock, previous, undefined), 18)
+  assert.equal(layerPlaybackFrame(timeline, 15, 1000, last), 15)
+  assert.equal(layerPlaybackFrame(undefined, -1, 1000, undefined), -1)
+  const sparse = { ...timeline, times: [0, previous, 1000 * (17 / 12)] }
+  const final = finalLayerSample(sparse, 1500, 17)
+  assert.equal(final, 2)
+  assert.equal(layerPlaybackFrame(sparse, clock, previous, final), undefined)
+  assert.equal(layerPlaybackFrame(sparse, clock, 1416.666, final), 17)
+  const seen: number[] = [], { reader } = scheduler()
+  let current = 16
+  reader.submit(0, () => true, () => {
+    const frame = layerPlaybackFrame(timeline, current, previous, last)
+    if (frame !== undefined) seen.push(frame)
+  })
+  current = clock
+  reader.finish()
+  assert.deepEqual(seen, [])
 })
 
 function scheduler() {

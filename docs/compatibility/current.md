@@ -1,5 +1,7 @@
 # 当前实现范围
 
+第 394 批调整有音频前导的影片在暂停时取得首帧和回到零秒的方式，防止旧画面触发最后一帧的剧情事件。待托管验证。[394 行为与边界](../decisions/394-movie-openings-and-final-cues.md)
+
 第 393 批调整 KAG 条件标签的清理时机，区分可跳转的重复页名和只用于记录返回位置的无名标记。待托管验证。[393 行为与边界](../decisions/393-kag-branch-fields-and-chapter-returns.md)
 
 第 392 批对旧 AVI 的部分无标记画面补充颜色说明。首次打开图层影片时，若音频先于画面开始，允许在原期限内重新取得首帧。待托管验证。[392 适用范围](../decisions/392-classic-avi-and-opening-recovery.md)

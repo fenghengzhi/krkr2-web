@@ -64,8 +64,8 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
 for (const container of ['multitrack', 'fragmented', 'interleaved', 'inherited', 'implicit', 'compact', 'bilingual-mpeg', 'timed-text-chapters']) {
   test(`${backend}/${binary ? 'bytecode' : 'source'}/${container}: VideoOverlay switches ${container === 'bilingual-mpeg' ? 'AC-3 and DVD LPCM dialogue' : 'real AAC tracks'} while preserving its media clock and layer`, async ({ page }, info) => {
     test.setTimeout(container === 'bilingual-mpeg' ? 180000 : 90000)
-    const bilingual = container === 'bilingual-mpeg', readTracks = bilingual || container === 'fragmented' || container === 'interleaved',
-      chapters = container === 'timed-text-chapters', compact = container === 'compact',
+    const bilingual = container === 'bilingual-mpeg', chapters = container === 'timed-text-chapters', compact = container === 'compact',
+      readTracks = bilingual || compact || container === 'fragmented' || container === 'interleaved',
       inherited = container === 'inherited' || container === 'implicit' || compact,
       interactive = bilingual || inherited || chapters,
       directory = resolve('out/verification/video-tracks'),

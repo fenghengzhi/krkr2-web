@@ -22,6 +22,10 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true]) 
       HTMLVideoElement.prototype.requestVideoFrameCallback = function (callback) {
         const video = this
         return request.call(video, (now, metadata) => {
+          const submissions = JSON.parse(video.dataset.cueSubmissions ?? '[]') as unknown[]
+          submissions.push({ mediaTime: metadata.mediaTime, count: metadata.presentedFrames,
+            clock: video.currentTime, ended: video.ended, now, delivered: performance.now() })
+          video.dataset.cueSubmissions = JSON.stringify(submissions.slice(-24))
           if (Math.abs(metadata.mediaTime - 17 / 12) > .000001) return callback(now, metadata)
           const release = () => setTimeout(() => {
             video.dataset.tailDelivery = JSON.stringify({ time: metadata.mediaTime, count: metadata.presentedFrames,
@@ -100,7 +104,10 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true]) 
           }
           expect(period).toBeGreaterThan(lastFrame)
           if (name === 'future') { expect(trace.indexOf('future:8')).toBeLessThan(period); expect(frames.at(-1)).toBeGreaterThanOrEqual(8) }
-          if (name === 'tail') expect(frames.at(-1)).toBe(17)
+          if (name === 'tail') {
+            expect(frames.at(-1)).toBe(17)
+            expect(frames.every(frame => frame < 18)).toBe(true)
+          }
           if (late) {
             const video = page.locator('video[data-video-id]')
             const delivery = JSON.parse((await video.getAttribute('data-tail-delivery')) ?? 'null')
@@ -137,6 +144,13 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true]) 
       expect(errors).toEqual([])
     } catch (error) { failures.push(error) }
     try {
+      // Keep the real decoder sequence even when the game never reaches
+      // frame-cue-done. Collect before Stop releases the movie.
+      if (late) traces.push(await page.evaluate(() => {
+        const video = document.querySelector<HTMLVideoElement>('video[data-video-id]')
+        return { submissions: JSON.parse(video?.dataset.cueSubmissions ?? '[]'),
+          delivered: JSON.parse(video?.dataset.tailDelivery ?? 'null') }
+      }))
       await info.attach('frame-cue-readbacks.json.gz', { body: gzipSync(JSON.stringify(readings)), contentType: 'application/gzip' })
       await info.attach('frame-cue-order', { body: JSON.stringify({ traces, errors,
         media: await observeVideoMedia(page), resources: await observeVideoAudio(page), logs: await page.locator('#logs').innerText() }), contentType: 'application/json' })
