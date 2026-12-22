@@ -361,6 +361,19 @@ for (const backend of ['asyncify', 'jspi']) {
         await expect(popup).toHaveCount(0)
         await expect(page.locator('#expression')).toBeFocused()
         await evaluate(page, 'countA+","+countB', '2,1')
+
+        // Both bars register Shift+F6. While A remains the active Window,
+        // a shortcut addressed to B's popup must select B only once.
+        await a.locator('canvas[data-window-id]').click()
+        await page.keyboard.press('Shift+F7')
+        await expect(popup).toHaveAttribute('aria-label', 'Tools B')
+        await expect(popup.getByRole('button', { name: /Count B/ })).toBeFocused()
+        await expect(a).toHaveAttribute('data-active', 'true')
+        await page.keyboard.press('Shift+F6')
+        await expect(popup).toHaveCount(0)
+        await expect(page.getByText('menu-B=2', { exact: true })).toBeVisible()
+        await expect(a.locator('.game-text-input')).toBeFocused()
+        await evaluate(page, 'countA+","+countB', '2,2')
       }, async () => stop((await page.locator('.game-menu-popup').count()) > 0))
     })
 

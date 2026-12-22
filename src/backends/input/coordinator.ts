@@ -47,7 +47,7 @@ export interface BrowserInputCoordinatorOptions {
   /** Page-only window messages, independent of physical key state. */
   windowPopup?(message: WindowPopupMessage): void
   /** An owned menu overlay can lie outside its Window's DOM focus root. */
-  popupWindow?(target: EventTarget | null): number | undefined
+  popupWindow?(target: EventTarget | null, includeRemoved?: boolean): number | undefined
   cursor?: {
     resolve(id: number): SelectedCursorAsset | undefined
     scene(windowId: number, epoch: number): CursorScene | undefined
@@ -72,6 +72,7 @@ export class BrowserInputCoordinator {
   private gamepadEnabled = true
   private readonly physicalOwners = new Map<number, number>()
   private readonly hostKeys = new Set<number>()
+  private readonly menuShortcuts = new Set<number>()
   private readonly hostKeyEvents = new WeakSet<KeyboardEvent>()
   private readonly popupHideKeyEvents = new WeakSet<KeyboardEvent>()
   private readonly popupHideAdmissions = new WeakMap<KeyboardEvent, Promise<boolean>>()
@@ -174,6 +175,16 @@ export class BrowserInputCoordinator {
         if (this.closed) return
         const key = virtualKey(event)
         if (!key) return
+        const physical = physicalKey(event, key)
+        if (!event.repeat) this.menuShortcuts.delete(physical)
+        if (!this.suspended && !this.hostMoving && !event.isComposing && event.keyCode !== 229 &&
+            event.repeat && this.hostKeys.has(physical) && this.active?.input.ownsFocus(event.target)) {
+          // A held host key can repeat after focus returns to the textarea.
+          // Suppress the Form prelude, default edit and game callback.
+          this.hostKeyEvents.add(event)
+          event.preventDefault()
+          return
+        }
         if (!this.suspended && !this.hostMoving && !event.isComposing && event.keyCode !== 229 &&
             (event.altKey || key === 18 || key === 121)) {
           const source = this.popupSource(event.target)
@@ -185,7 +196,6 @@ export class BrowserInputCoordinator {
             } catch (error) { settle(false); this.error(error) }
           }
         }
-        const physical = physicalKey(event, key)
         if (this.hostMoving && !this.suspended) {
           this.pressed.add(physical)
           if (this.active) this.physicalOwners.set(physical, this.active.id)
@@ -198,12 +208,7 @@ export class BrowserInputCoordinator {
           this.active?.visible &&
           !this.active.blocked &&
           this.active.input.ownsFocus(event.target)
-        if (game && event.repeat && this.hostKeys.has(physical)) {
-          this.hostKeyEvents.add(event)
-          // A held host key can repeat after focus returns to the textarea.
-          // Suppress its default edit as well as its game key callback.
-          event.preventDefault()
-        } else if (game) this.hostKeys.delete(physical)
+        if (game) this.hostKeys.delete(physical)
         else this.hostKeys.add(physical)
       },
       { signal: this.abort.signal, capture: true },
@@ -216,6 +221,7 @@ export class BrowserInputCoordinator {
       (event) => {
         if (this.closed) return
         const key = virtualKey(event), physical = physicalKey(event, key)
+        this.menuShortcuts.delete(physical)
         if (this.hostKeys.delete(physical)) this.hostKeyEvents.add(event)
         if (this.suspended) return
         this.physicalOwners.delete(physical)
@@ -265,6 +271,18 @@ export class BrowserInputCoordinator {
 
   get focusRevision(): number {
     return this.focusVersion
+  }
+  /** A game shortcut may enter showModal before keyup. A repeated Escape
+   * belongs to the command that opened the dialog, never to its No button. */
+  consumeMenuShortcut(event: KeyboardEvent): void {
+    if (this.closed || this.suspended || event.type !== 'keydown' || !event.defaultPrevented ||
+        !this.active?.input.ownsFocus(event.target)) return
+    const key = virtualKey(event)
+    if (key) this.menuShortcuts.add(physicalKey(event, key))
+  }
+  private retireMenuShortcuts(): void {
+    for (const key of this.menuShortcuts) this.hostKeys.add(key)
+    this.menuShortcuts.clear()
   }
   /** A consumed menu shortcut must not overtake its own queued Form prelude. */
   popupHideAdmission(event: KeyboardEvent): Promise<boolean> | undefined {
@@ -373,7 +391,7 @@ export class BrowserInputCoordinator {
       keyboard: (event) =>
         current() && this.active === surface && (!event || !this.hostKeyEvents.has(event)),
       popupHidePosted: (event) => this.popupHideKeyEvents.has(event),
-      menuCover: (target) => current() && this.options.popupWindow?.(target) === windowId,
+      menuCover: (target) => current() && this.options.popupWindow?.(target, true) === windowId,
       mouse: (type, buttons) => {
         if (!current() || (this.mouseOwner && this.mouseOwner !== surface)) return false
         if (type === 'down') this.mouseOwner = surface
@@ -659,6 +677,7 @@ export class BrowserInputCoordinator {
     this.gamepad.setActive(false)
     this.active = surface
     if (previous) {
+      this.retireMenuShortcuts()
       if (this.mouseOwner === previous) this.mouseOwner = undefined
       previous.input.setWindowActive(false)
       this.enqueue(previous, { type: 'deactivate' })
@@ -722,7 +741,10 @@ export class BrowserInputCoordinator {
     this.surfaces.delete(surface.id)
     this.mouseKeyObservations.delete(surface.id)
     this.discardQueued((entry) => entry.surface === surface)
-    if (this.active === surface) this.active = undefined
+    if (this.active === surface) {
+      this.retireMenuShortcuts()
+      this.active = undefined
+    }
     if (this.mouseOwner === surface) this.mouseOwner = undefined
     surface.input.close()
     this.syncGamepad()
@@ -744,6 +766,7 @@ export class BrowserInputCoordinator {
     if (this.closed) return
     this.remainingMoveButtons = 0
     this.hostKeys.clear()
+    this.menuShortcuts.clear()
     this.pressed.clear()
     this.padKeys.clear()
     this.physicalOwners.clear()

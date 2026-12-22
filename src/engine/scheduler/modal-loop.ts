@@ -22,7 +22,7 @@ export interface ModalLoopDependencies {
   /** Prepare the current scope's close query/result without taking an event or entering the VM. */
   beforeWait?(token: number): void
   /** Host presentation/state bookkeeping only. */
-  changed(phase: 'open' | 'release'): void
+  changed(phase: 'open' | 'release', kind: ModalScopeInfo['kind']): void
 }
 
 const empty = (): HostReply => ({ kind: 'value', value: undefined })
@@ -134,7 +134,7 @@ export class ModalLoop {
           errors.push(error)
         }
         try {
-          this.deps.changed('release')
+          this.deps.changed('release', options.kind)
         } catch (error) {
           errors.push(error)
         }
@@ -144,7 +144,7 @@ export class ModalLoop {
     })
     if (hostOwned) this.hostScopes.add(token)
     try {
-      this.deps.changed('open')
+      this.deps.changed('open', options.kind)
       if (hostOwned) {
         this.control.check()
         if (!this.scopes.isPending(token)) throw new Error('Host modal scope ended during opening')

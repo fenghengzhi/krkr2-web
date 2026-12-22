@@ -14,6 +14,7 @@ import { BrowserInputCoordinator } from '../backends/input/coordinator.ts'
 import { selectCursorAsset, type SelectedCursorAsset } from '../backends/input/cursor.ts'
 import type { CursorAsset } from '../formats/cursor/index.ts'
 import { BrowserWindowSurfaces } from './window-surfaces.ts'
+import { menuPopupOwner } from './menu-popup.ts'
 import { attachWindowFileDrop } from './window-file-drop.ts'
 import { PageActivityMonitor } from './page-activity.ts'
 import { PageApplicationMonitor } from './page-application.ts'
@@ -406,6 +407,11 @@ export function createPlayer(
     onError,
   )
   const geometry = new GeometryChannel(geometryChannel.port1, session.generation, options.windows, onError)
+  const popupWindow = (target: EventTarget | null, includeRemoved = false) => {
+    const owner = menuPopupOwner(target, includeRemoved)
+    if (owner && !retiredWindows.has(owner.windowId) &&
+        surfaces?.get(owner.windowId)?.canvas === owner.canvas) return owner.windowId
+  }
   input = new BrowserInputCoordinator(
     (packet) => session.input(packet),
     (keys) => session.keyState(keys),
@@ -428,12 +434,7 @@ export function createPlayer(
       },
       screenPointer: (screen) => { if (!stopping) return session.screenPointerState(screen) },
       windowPopup: (message) => { if (!stopping) void session.windowPopup(message).catch(onError) },
-      popupWindow: (target) => {
-        if (!(target instanceof Element)) return
-        const popup = target.closest<HTMLElement>('.game-menu-overlay[data-window-id][data-request-id]'),
-          id = Number(popup?.dataset.windowId)
-        if (Number.isSafeInteger(id) && id > 0 && !retiredWindows.has(id) && surfaces?.get(id)) return id
-      },
+      popupWindow,
       cursor: {
         resolve: (id) => cursorAssets.get(id),
         scene: (windowId, epoch) => video.cursorScene(windowId, epoch),
@@ -441,19 +442,7 @@ export function createPlayer(
       isTransientFocus: (target) => {
         if (options.ownsClipboardFocus?.(target)) return true
         if (options.ownsHelpFocus?.(target)) return true
-        if (!(target instanceof Element)) return false
-        const popup = target.closest<HTMLElement>(
-          '.game-menu-overlay[data-window-id][data-request-id]',
-        )
-        if (!popup) return false
-        const windowId = Number(popup.dataset.windowId),
-          requestId = Number(popup.dataset.requestId)
-        return (
-          Number.isSafeInteger(requestId) &&
-          requestId > 0 &&
-          (windows.has(windowId) || !!surfaces?.get(windowId)) &&
-          !retiredWindows.has(windowId)
-        )
+        return popupWindow(target) !== undefined
       },
     },
   )
@@ -553,6 +542,7 @@ export function createPlayer(
       if (!stopping && !retiredWindows.has(windowId)) input?.setMenuActive(windowId, epoch, opened)
     },
     async menuClick(id: number, popup?: MenuPopupIdentity, shortcutEvent?: KeyboardEvent): Promise<void> {
+      if (shortcutEvent) input?.consumeMenuShortcut(shortcutEvent)
       const admission = shortcutEvent && input?.popupHideAdmission(shortcutEvent)
       if (admission && !(await admission)) return
       if (!stopping && !session.isDisposed) await session.menuClick(id, popup)

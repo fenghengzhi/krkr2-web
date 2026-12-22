@@ -1,5 +1,7 @@
 # 当前实现范围
 
+第 384 批按实际弹窗和画布识别菜单，处理跨窗口的快捷键、按住重复与焦点恢复。待托管验证。[384 输入与菜单范围](../decisions/384-menu-ownership-and-confirmation-keys.md)
+
 第 383 批按播放器分配全屏退出操作，支持菜单的横向、纵向和组合展开，允许关闭动画。待托管验证。[383 适用范围](../decisions/383-fullscreen-players-and-menu-motion.md)
 
 第 382 批按存档目录和实际文件名匹配等价写法，保留独立槽位和全量备份的原始键。待托管验证。[382 存档兼容范围](../decisions/382-japanese-save-transfer-and-kag-resume.md)

@@ -12,10 +12,31 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
       canvas = page.locator('#stage canvas[data-window-id]'), menu = page.locator('#game-menus'),
       keyboard = page.locator('#stage textarea.game-text-input'),
       original = await readFile(new URL('../fixtures/compatibility/kag3_template.xp3', import.meta.url))
-    let readingKeyHeld = false
+    let readingKeyHeld = false, returnShortcutHeld = false
     page.on('pageerror', (error) => errors.push(error.message))
     await page.goto(`/?backend=${backend}`)
     test.skip(backend === 'jspi' && !await page.evaluate(() => 'Suspending' in WebAssembly), 'JSPI unavailable')
+    const escapeTrace = await page.evaluateHandle(() => {
+      const keys: { id: string | null; repeat: boolean; shift: boolean; focused: boolean }[] = []
+      const packets: { windowId: number; keyboardInputRevision?: number }[] = []
+      window.addEventListener('keydown', event => {
+        if (event.key !== 'Escape' || !(event.target instanceof Element)) return
+        keys.push({ id: event.target.closest('.game-window')?.getAttribute('data-window-id') ?? null,
+          repeat: event.repeat, shift: event.shiftKey, focused: event.target === document.activeElement })
+      }, true)
+      Worker.prototype.postMessage = new Proxy(Worker.prototype.postMessage, {
+        apply(target, receiver: Worker, args) {
+          const result = Reflect.apply(target, receiver, args), data = args[0], list = data?.argumentList
+          if (data?.type === 'APPLY' && list?.[0]?.value === 'input') {
+            const packet = list[1]?.value
+            if (packet?.type === 'keyDown' && packet.key === 27)
+              packets.push({ windowId: packet.windowId, keyboardInputRevision: packet.keyboardInputRevision })
+          }
+          return result
+        },
+      })
+      return { keys, packets }
+    })
     const ready = async () => {
       await expect(page.getByText('keyboard-game-ready', { exact: true })).toBeVisible({ timeout: 45000 })
       const fullscreen = page.locator('.leave-fullscreen'); if (await fullscreen.isVisible()) await fullscreen.click()
@@ -64,13 +85,28 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
       observations.push({ keyboardMenu: caption, keys: [menuKey, ...Array(index).fill('ArrowRight'), 'ArrowDown'] })
       return group
     }
-    const confirm = async (yes: boolean) => {
+    const confirm = async (yes: boolean, held = false) => {
       const dialog = page.locator('.game-window[aria-label="Confirm"]'), surface = dialog.locator('canvas'),
         owner = page.locator('.game-window').filter({ has: menu })
       await expect(dialog).toHaveCount(1); await expect(owner).toHaveAttribute('data-blocked', 'true')
+      const id = await dialog.getAttribute('data-window-id')
       // No VM observation is submitted while the original showModal is active.
-      if (!yes) await surface.press('Escape')
-      else {
+      if (!yes) {
+        // The player has to focus the native dialog. Locator.press on the
+        // canvas would move focus itself, including a second textarea blur.
+        await expect(dialog).toHaveAttribute('data-active', 'true')
+        await expect(dialog.locator('.game-text-input')).toBeFocused()
+        if (held) {
+          await page.keyboard.up('Shift')
+          await page.keyboard.down('Escape')
+          await page.keyboard.up('Escape')
+          returnShortcutHeld = false
+          const repeated = await escapeTrace.jsonValue()
+          expect(repeated.keys.at(-1)).toEqual({ id, repeat: true, shift: false, focused: true })
+          await expect(dialog.locator('.game-text-input')).toBeFocused()
+        }
+        await page.keyboard.press('Escape')
+      } else {
         await expect.poll(() => surface.evaluate((element) => {
           const c = element as HTMLCanvasElement, content = c.parentElement!
           return c.width > 0 && c.height > 0 && c.width === Math.round(parseFloat(content.style.width)) &&
@@ -87,6 +123,11 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
         await surface.click({ position: { x: x * box!.width / width, y: y * box!.height / height } })
       }
       await expect(dialog).toHaveCount(0); await expect(owner).toHaveAttribute('data-blocked', 'false')
+      if (!yes) {
+        const trace = await escapeTrace.jsonValue()
+        expect(trace.keys.at(-1)).toEqual({ id, repeat: false, shift: false, focused: true })
+        expect(trace.packets.filter(packet => packet.windowId === Number(id))).toHaveLength(1)
+      }
       observations.push({ originalConfirmation: yes ? 'Yes' : 'Escape/No' })
     }
     const bookmarkMenu = async (caption: 'Save' | 'Load') => {
@@ -252,6 +293,19 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
       await state(7, '*checkpoint', 2, '')
       await focusGame(); await page.keyboard.press('Shift+Escape'); await confirm(false)
       await state(7, '*checkpoint', 2, '')
+      await focusGame()
+      await page.keyboard.down('Shift')
+      returnShortcutHeld = true
+      try {
+        await page.keyboard.down('Escape')
+        await confirm(false, true)
+      } finally {
+        if (returnShortcutHeld) {
+          await page.keyboard.up('Escape')
+          await page.keyboard.up('Shift')
+        }
+      }
+      await state(7, '*checkpoint', 2, '')
       await focusGame(); await page.keyboard.press('Shift+Escape'); await confirm(true)
       await state(0, '*title', 1, '')
       await info.attach('returned-title', { body: await canvas.screenshot({ timeout: 5000 }), contentType: 'image/png' })
@@ -286,6 +340,7 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
     if (readingKeyHeld) try { await page.keyboard.up('Enter'); readingKeyHeld = false }
     catch (error) { failures.push(error) }
     for (const report of [
+      async () => info.attach('confirmation-escape-events', { body: JSON.stringify(await escapeTrace.jsonValue()), contentType: 'application/json' }),
       () => info.attach('keyboard-menu-source', { body: menuAccessConfigSource + '\n' + menuAccessStory + '\n' + menuAccessGameSource, contentType: 'text/plain' }),
       () => info.attach('keyboard-menu-observations', { body: JSON.stringify({ backend, binary, observations, errors,
         scope: 'Unchanged KAG template menu/History/bookmark/Confirm handlers. Author menu states use Real progress and Object route values, with decimal-string disabled/hidden controls and a visible checked radio item. Real Alt-release opens Save/Load, F10 opens the other menus, with arrows/access keys/Enter and Yes/No pointer or Escape; explicit Shift+F7 is cleared by its menu callback, then the same key enters a chapter through the authored Window handler despite the retained caption hint. Shift+Esc cancels an active menu first; from game focus it opens the original Return to Title confirmation, with both No and Yes tested. Console only observes. Authored story and observer are source or compiled bytecode.' }, null, 2), contentType: 'application/json' }),

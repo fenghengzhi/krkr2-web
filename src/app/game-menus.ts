@@ -1,6 +1,7 @@
 import type { MenuPopupIdentity, MenuSnapshot, MenuView } from '../engine/scene/menus.ts'
 import type { WindowView } from '../engine/scene/window.ts'
 import { virtualKey } from '../backends/input/browser.ts'
+import { menuPopupOwner, registerMenuPopup } from '../player/menu-popup.ts'
 import { menuAccessMatch, menuShortcutMatch } from './menu-access.ts'
 import { animateMenuPopup, observeMenuPress, positionMenuPopup, trackPopupButtons } from './game-popup.ts'
 
@@ -13,16 +14,21 @@ const shortcutHint = (item: MenuView) => item.shortcut || item.caption.split('\t
 // A snapshot can replace a popup with one from another Window before its old
 // component renders. Preserve the external focus target across that handoff.
 const popupFocusOrigins = new WeakMap<HTMLElement, HTMLElement | null>()
-const popupFocusOrigin = (element: Element | null): HTMLElement | null => {
+const popupFocusOrigin = (element: Element | null, container: HTMLElement): HTMLElement | null => {
   if (!(element instanceof HTMLElement)) return null
-  for (let ancestor: HTMLElement | null = element; ancestor; ancestor = ancestor.parentElement) {
-    const previous = popupFocusOrigins.get(ancestor)
-    if (previous !== undefined) return previous
-  }
-  return element
+  const overlay = element.closest<HTMLElement>('.game-menu-overlay')
+  if (!overlay) return element
+  const owner = menuPopupOwner(overlay)
+  if (!owner) return null
+  // Another game's menu remains open under this one. Return to its actual
+  // selection. A handoff inside this desktop keeps the original focus.
+  const desktop = owner.canvas.closest('.game-desktop')
+  if (desktop && desktop !== container.closest('.game-desktop')) return element
+  return popupFocusOrigins.get(overlay) ?? null
 }
 const canRestoreFocus = (element: HTMLElement) =>
   element.isConnected &&
+  (!element.closest('.game-menu-overlay') || !!menuPopupOwner(element)) &&
   !element.closest('[inert], [hidden], [aria-disabled="true"]') &&
   !element.matches(':disabled') &&
   element.getClientRects().length > 0 &&
@@ -53,7 +59,7 @@ export function createGameMenus(
   const cancelAlt = () => { altTarget = undefined }
   const itemViews = new WeakMap<HTMLElement, MenuView>()
   const rememberBarFocus = () => {
-    if (!container.contains(document.activeElement)) barFocus = popupFocusOrigin(document.activeElement)
+    if (!container.contains(document.activeElement)) barFocus = popupFocusOrigin(document.activeElement, container)
   }
   const barExpanded = () => !container.hidden && [...container.querySelectorAll('details[open]')].some((node) => {
     for (let parent = node.parentElement; parent && parent !== container; parent = parent.parentElement)
@@ -321,7 +327,7 @@ export function createGameMenus(
       const fresh = !overlay || popupRequest !== popup.requestId
       let dragging = false
       if (fresh) {
-        const previous = popupFocusOrigin(document.activeElement)
+        const previous = popupFocusOrigin(document.activeElement, container)
         removePopup(false)
         overlay = document.createElement('div')
         popupFocusOrigins.set(overlay, previous)
@@ -330,6 +336,8 @@ export function createGameMenus(
         overlay.dataset.requestId = String(popup.requestId)
         popupListeners = new AbortController()
         const listeners = { signal: popupListeners.signal }
+        const source = canvas()
+        if (source) registerMenuPopup(overlay, source, popup, listeners.signal)
         window.addEventListener('resize', positionPopup, listeners)
         document.addEventListener('scroll', positionPopup, { ...listeners, capture: true })
         popupRequest = popup.requestId
@@ -366,17 +374,33 @@ export function createGameMenus(
     if (event.key !== 'Alt' || event.ctrlKey || event.metaKey || event.shiftKey || event.isComposing ||
         event.getModifierState('AltGraph') || event.defaultPrevented) cancelAlt()
     if (disposed || modal) return
-    if (event.target instanceof Element && event.target.closest('.game-clipboard, .game-help'))
-      return
     if (event.defaultPrevented || event.isComposing || event.keyCode === 229) return
+    if (event.target instanceof Element) {
+      if (event.target.closest('.game-clipboard, .game-help')) return
+      // Window listeners run in registration order, not in focus order.
+      // A matching shortcut in a different Window must not win a popup key.
+      const targetPopup = event.target.closest('.game-menu-overlay')
+      if (targetPopup && targetPopup !== overlay) return
+      const desktop = event.target.closest('.game-desktop')
+      if (desktop && desktop !== container.closest('.game-desktop')) return
+      if (overlay && !targetPopup && !desktop && event.key === 'Escape') {
+        // The console may have acquired focus. Cancel only the frontmost
+        // popup in that case and leave focus on the console.
+        const top = document.elementsFromPoint(0, 0).find(node =>
+          node.matches('.game-menu-overlay') && menuPopupOwner(node))
+        if (top && top !== overlay) return
+      }
+    }
     const popupTarget = event.target instanceof Node && !!popupPanel?.contains(event.target),
       barTarget = event.target instanceof Node && container.contains(event.target),
       gameTarget = event.target === canvas() || (event.target instanceof HTMLTextAreaElement &&
         event.target.classList.contains('game-text-input') && event.target.parentElement === canvas()?.parentElement)
+    if (current.popup && !overlay) return
     if (event.key === 'Escape' && (current.popup || barTarget || barExpanded())) {
       // A script can show a popup on a window which did not own keyboard
       // activation. Its blocking request must still accept cancellation.
       if (!current.popup && (options.active?.() === false || (!gameTarget && !barTarget))) return
+      if (event.repeat) { event.preventDefault(); return }
       const node = focusedItem(), parent = node?.parentElement?.parentElement
       if (parent instanceof HTMLDetailsElement) {
         event.preventDefault(); parent.open = false; focus(parent); publishOpened(); return

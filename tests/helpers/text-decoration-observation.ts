@@ -1,11 +1,12 @@
 import { createHash } from 'node:crypto'
 import type { Page, TestInfo } from '@playwright/test'
+import { decodeRgba } from './canvas-pixels.ts'
 import { runFontWorker } from './font-worker.ts'
 
 interface Raster {
   width: number
   height: number
-  pixels: number[]
+  encoded: string
   metrics: unknown[]
   spaceStep?: number
   font: string
@@ -55,7 +56,9 @@ self.onmessage=({data})=>{
      actualBoundingBoxAscent:m.actualBoundingBoxAscent,actualBoundingBoxDescent:m.actualBoundingBoxDescent});
     if(angle===900)y-=step;else if(angle===1800)x-=step;else if(angle===2700)y+=step;else x+=step;
    }
-   variants.push({width,height,pixels:Array.from(pixels),metrics,spaceStep,font,normalizedFont:ctx.font,contextLanguage:ctx.lang??null});
+   let binary='';
+   for(let i=0;i<pixels.length;i+=8192)binary+=String.fromCharCode(...pixels.subarray(i,i+8192));
+   variants.push({width,height,encoded:btoa(binary),metrics,spaceStep,font,normalizedFont:ctx.font,contextLanguage:ctx.lang??null});
   }
   self.postMessage({variants,language:navigator.language,languages:Array.from(navigator.languages)});
  }catch(error){self.postMessage({error:String(error),stack:error&&error.stack});}
@@ -70,10 +73,12 @@ export async function textDecorationReferences(page: Page, info: TestInfo, style
     name, source: workerSource, data: { style }, modulePrefix: '/src/backends/text/',
   })
   if (result.error || result.variants?.length !== 2) throw new Error(result.error ?? 'Incomplete independent font context report')
-  for (const raster of result.variants)
-    if (raster.width !== 384 || raster.height !== 224 || raster.pixels.length !== 384 * 224 * 4)
+  const variants = result.variants.map(({ encoded, ...raster }) => {
+    if (raster.width !== 384 || raster.height !== 224)
       throw new Error('Invalid independent font context raster')
-  return { variants: result.variants, language: result.language, languages: result.languages }
+    return { ...raster, pixels: decodeRgba(encoded, raster.width, raster.height) }
+  })
+  return { variants, language: result.language, languages: result.languages }
 }
 
 export function textDecorationRasterSummary(pixels: readonly number[], width: number, height: number) {

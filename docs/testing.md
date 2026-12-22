@@ -2,6 +2,8 @@
 
 本项目的测试和可执行验证探测统一在 GitHub 托管 runner 上运行。本地只进行开发与代码检查，不运行 Node 测试、Playwright、专项探测或 `npm run check`，也不使用本机 self-hosted runner。
 
+第 384 批增加 KAG 确认框按键、双播放器选章及画面传输检查，保留字幕逐像素比较。待托管验证。第 375 批已取回普通浏览器 12/20 组。[384 检查与历史记录](decisions/384-menu-ownership-and-confirmation-keys.md)
+
 第 383 批检查全屏交接、暂停时视口独立变化、菜单中途选章和读档。待托管验证。第 375 批离线应用 71/71，普通浏览器已收 4/20 组摘要。[383 结果与检查](decisions/383-fullscreen-players-and-menu-motion.md)
 
 第 382 批增加 KAG 跨版本书签、日文存档、并发写入和明朝字体中断复查。待托管验证。第 375 批构建成功，Node 集成两组不完整。[382 检查与结果](decisions/382-japanese-save-transfer-and-kag-resume.md)

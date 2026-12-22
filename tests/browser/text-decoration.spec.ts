@@ -1,7 +1,28 @@
 import { expect, test } from '@playwright/test'
 import { textDecorationGameSource } from '../helpers/text-decoration.ts'
-import { canvasPixels } from '../helpers/canvas-pixels.ts'
+import { canvasPixels, decodeRgba } from '../helpers/canvas-pixels.ts'
 import { observeTextDecorationFailure, textDecorationReferences, textDecorationRasterSummary } from '../helpers/text-decoration-observation.ts'
+
+test('canvas readback preserves RGBA across chunk boundaries and rejects incomplete frames', async ({ page }) => {
+  // Keep this small, independent numeric readback so both a broken encoder
+  // and a matching broken decoder cannot make a whole-frame comparison pass.
+  await page.setContent('<canvas width="257" height="9"></canvas>')
+  const canvas = page.locator('canvas')
+  const reference = await canvas.evaluate(element => {
+    const c = element as HTMLCanvasElement, ctx = c.getContext('2d')!
+    const frame = ctx.createImageData(c.width, c.height)
+    for (let i = 0; i < frame.data.length / 4; i++)
+      frame.data.set([i & 255, (i >> 8) & 255, (255 - i) & 255, 255], 4 * i)
+    frame.data.set([0, 0, 0, 0], 8192)
+    ctx.putImageData(frame, 0, 0)
+    return Array.from(ctx.getImageData(0, 0, c.width, c.height).data)
+  })
+  const captured = await canvasPixels(canvas)
+  expect(captured.rgba).toEqual(reference)
+  const encoded = Buffer.from(reference).toString('base64')
+  expect(() => decodeRgba(encoded.slice(4), captured.width, captured.height)).toThrow('Invalid RGBA')
+  expect(() => decodeRgba(encoded + '?', captured.width, captured.height)).toThrow('Invalid RGBA')
+})
 
 for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
   test(`${backend}/${binary ? 'bytecode' : 'source'}: player clicks change complete underlined and struck-through subtitles`, async ({ page }, info) => {
@@ -27,7 +48,7 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
       // and underline only. The tip of the V is outside both rules.
       for (let style = 0; style < 14; style++) {
         await expect(page.getByText(`subtitle-decoration:${style}`, { exact: true })).toBeVisible({ timeout: 20000 })
-        const pageReference = await page.evaluate((style) => {
+        const { encoded, ...pageMetrics } = await page.evaluate((style) => {
           // Keep the original page context as an independent comparison. In
           // archived Firefox its generic serif differs from the Worker's.
           // The actual game uses FontService -> per-glyph BrowserGraphics ->
@@ -63,9 +84,12 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
             else if (angle === 2700) y += Math.round(m.width)
             else x += Math.round(m.width)
           }
-          return { pixels: [...pixels], metrics, font: ctx.font, documentLanguage: document.documentElement.lang,
+          let binary = ''
+          for (let i = 0; i < pixels.length; i += 8192) binary += String.fromCharCode(...pixels.subarray(i, i + 8192))
+          return { encoded: btoa(binary), metrics, font: ctx.font, documentLanguage: document.documentElement.lang,
             contextLanguage: (ctx as unknown as { lang?: string }).lang ?? null, language: navigator.language }
         }, style)
+        const pageReference = { ...pageMetrics, pixels: decodeRgba(encoded, 384, 224) }
         const worker = await textDecorationReferences(page, info, style, 'subtitle-reference-' + style),
           reference = worker.variants[0]!
         if (style >= 10) {

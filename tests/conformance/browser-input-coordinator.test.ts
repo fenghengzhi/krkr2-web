@@ -882,6 +882,63 @@ test('system-key popup preludes keep the original admission order even when a me
   } finally { gate.resolve(); f.close() }
 })
 
+test('a consumed shortcut cannot repeat into a modal Window or a replacement input surface', async () => {
+  const f = fixture(), showing = { ...new WindowState().view(), visible: true }
+  const key = (index: number, phase: 'shortcut' | 'repeat' | 'release' | 'fresh', code = 27) => {
+    const target = f.textareas[index]!, event = new Event(phase === 'release' ? 'keyup' : 'keydown', { cancelable: true })
+    Object.assign(event, { key: code === 27 ? 'Escape' : 'F10', code: code === 27 ? 'Escape' : 'F10',
+      keyCode: code, shiftKey: phase === 'shortcut', ctrlKey: false, altKey: false,
+      repeat: phase === 'repeat', isComposing: false })
+    Object.defineProperty(event, 'target', { value: target })
+    f.page.dispatchEvent(event)
+    if (phase === 'shortcut') {
+      event.preventDefault()
+      f.coordinator.consumeMenuShortcut(event as KeyboardEvent)
+    }
+    target.dispatchEvent(event)
+    return event.defaultPrevented
+  }
+  try {
+    f.coordinator.setWindow(101, showing)
+    f.coordinator.setWindow(202, showing)
+    f.a.focus()
+    key(0, 'shortcut')
+    f.coordinator.setWindow(101, { ...showing, blocked: true })
+    f.b.focus()
+    await settle()
+    f.packets.length = 0
+    assert.equal(key(1, 'repeat'), true)
+    key(1, 'release')
+    await settle()
+    assert.equal(f.packets.length, 0)
+    assert.deepEqual(f.keys.at(-1), [])
+    key(1, 'fresh')
+    key(1, 'release')
+    await settle()
+    assert.deepEqual(f.packets.map(packet => [packet.windowId, packet.type]),
+      [[202, 'keyDown'], [202, 'text'], [202, 'keyUp']])
+
+    key(1, 'shortcut', 121)
+    f.coordinator.detach(202, 1)
+    const replacement = f.canvas()
+    f.rootB.append(replacement)
+    f.coordinator.attach(202, 2, replacement as unknown as HTMLCanvasElement)
+    f.coordinator.setWindow(202, showing)
+    replacement.focus()
+    await settle()
+    f.packets.length = 0
+    assert.equal(key(2, 'repeat', 121), true)
+    key(2, 'release', 121)
+    await settle()
+    assert.equal(f.packets.length, 0)
+    key(2, 'fresh', 121)
+    key(2, 'release', 121)
+    await settle()
+    assert.deepEqual(f.packets.map(packet => packet.type), ['popupHide', 'keyDown', 'keyUp'])
+    assert.deepEqual(f.errors, [])
+  } finally { f.close() }
+})
+
 test('declared system shortcuts send one physical key without text; explicit menus and unbound game keys keep priority', async () => {
   const f = fixture()
   const enter = (consumed = false) => {

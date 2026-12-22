@@ -206,6 +206,27 @@ async function fixture(
       waitModal,
       stop,
       starting,
+      assertHandoff(since: number, ownerLabel: string, dialogLabel: string, entering: boolean) {
+        const owner = view(ownerLabel).id, dialog = view(dialogLabel).id
+        const target = entering ? dialog : owner, events = harness.events.slice(since)
+        const focus = events.findIndex(event => event.type === 'window-activate' && event.windowId === target)
+        assert.ok(focus >= 0, 'missing modal focus command')
+        let published = false
+        for (const event of events.slice(0, focus)) {
+          const roster = event.type === 'windows' ? event.windows :
+            event.type === 'state' ? event.snapshot.windows : undefined
+          if (!roster) continue
+          const from = roster.find(item => item.id === owner), to = roster.find(item => item.id === dialog)
+          if (!from || from.view.blocked !== entering) continue
+          assert.ok(to)
+          assert.equal(to.view.visible, entering, 'the first change of owner blocking must also change dialog visibility')
+          assert.equal(to.active, entering)
+          assert.equal(from.active, !entering)
+          assert.equal(to.view.blocked, false)
+          if (event.type === 'windows') published = true
+        }
+        assert.ok(published, 'publish the complete modal roster before requesting focus')
+      },
       paintGate: { entered: () => paintEntered, release: releasePaint },
       open: () => track(session.evaluate('run()')),
       key(label: string, key: number) {
@@ -277,8 +298,9 @@ for (const binary of [false, true]) {
       'modal.keyHandler=function(key){if(key==13)modal.respond(true);};',
     )
     try {
-      const opening = f.open()
+      const before = f.events.length, opening = f.open()
       await f.waitModal(1, opening)
+      f.assertHandoff(before, 'parent', 'modal', true)
       assert.equal(f.view('modal').view.visible, true)
       assert.equal(f.session.snapshot().activeWindow, f.view('modal').id)
       assert.equal(f.view('parent').view.blocked, true)
@@ -294,8 +316,10 @@ for (const binary of [false, true]) {
       assert.equal(f.session.snapshot().activeWindow, f.view('modal').id)
       assert.ok(!f.logs.some((text) => /^(parent|other):(key|query):/.test(text)))
       assert.ok(!f.logs.some((text) => text.startsWith('run:after:')))
+      const returning = f.events.length
       await succeeded(f.key('modal', 13), 'close modal through real TJS input')
       await f.finished(opening)
+      f.assertHandoff(returning, 'parent', 'modal', false)
       assert.equal(f.view('modal').view.visible, false)
       assert.equal(f.session.snapshot().activeWindow, f.view('parent').id)
       assert.ok(f.session.snapshot().windows?.every((window) => !window.view.blocked))
@@ -536,6 +560,7 @@ next.keyHandler=function(key){if(key==68){next.respond(true);mark("next:accepted
       await f.waitModal(1, opening)
       const callback = f.key('modal', 65)
       await f.waitModal(2, opening)
+      f.assertHandoff(0, 'modal', 'child', true)
       await succeeded(f.key('child', 66))
       await f.waitModal(2, opening)
       assert.ok(f.logs.includes('parent:accepted-in-child'))

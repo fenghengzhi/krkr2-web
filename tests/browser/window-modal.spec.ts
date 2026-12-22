@@ -104,9 +104,26 @@ async function launch(page: Page, backend: string, binary: boolean) {
     closeChild,
     expectPending,
     async open() {
+      // Observe the first DOM change, before locator retries can conceal a
+      // blocked parent paired with a still-hidden, unfocusable confirmation.
+      const first = await parent.evaluateHandle(node => {
+        const samples: unknown[] = []
+        const observer = new MutationObserver(() => {
+          if (node.getAttribute('data-blocked') !== 'true') return
+          const dialog = document.querySelector<HTMLElement>('.game-window[aria-label="Modal child"]')
+          samples.push({ hidden: dialog?.hidden, active: dialog?.dataset.active,
+            inert: dialog?.inert, tabIndex: dialog?.querySelector('canvas')?.tabIndex })
+          observer.disconnect()
+        })
+        observer.observe(node, { attributeFilter: ['data-blocked'] })
+        return samples
+      })
       await parentCanvas.click({ position: { x: 80, y: 48 } })
       await expect(page.getByText('modal-parent-enter', { exact: true })).toBeVisible()
       await expectPending()
+      expect(await first.jsonValue()).toEqual([{ hidden: false, active: 'true', inert: false, tabIndex: 0 }])
+      await first.dispose()
+      await expect(child.locator('.game-text-input')).toBeFocused()
     },
     async stop() {
       await page.locator('#stop').click()

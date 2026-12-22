@@ -966,13 +966,17 @@ export class EngineSession {
           this.systemDialogs?.beforeWait(token)
           this.windowMoves?.beforeWait(token)
         },
-        changed: (phase) => {
+        changed: (phase, kind) => {
           this.windowMoves?.present()
           // Opening the native dialog captures the old DOM focus before the
           // Window roster applies inert. Unwinding restores eligibility first.
           if (phase === 'open') {
             this.systemDialogs?.present()
             this.pads?.present()
+            // WindowModals.enter publishes this scope once visibility and
+            // keyboard routing are ready. A roster here would block the
+            // parent while the new dialog is still hidden.
+            if (kind === 'window') return
           }
           this.present()
           if (phase === 'release') {
@@ -1240,9 +1244,8 @@ export class EngineSession {
           this.inputControllers.releaseCaptures()
           window.state.set('visible', 1)
           this.invalidateWindow(window.id)
-          // Publish blocking before the browser receives a new focus command.
-          this.present()
-          this.observeAdmission(this.acceptActivateWindow(window.id))
+          this.presentModalWindows(window)
+          this.notify()
         },
         leave: (window, previousId) => {
           this.clearVirtualCursors(window.id)
@@ -1255,8 +1258,10 @@ export class EngineSession {
           if (this.windowId === window.id) this.windows!.activate(0)
           this.syncActiveWindow()
           this.dirty = true
-          this.present()
-          if (this.control.cancelled) return
+          if (this.control.cancelled) {
+            this.present()
+            return
+          }
           const eligible = (candidate: WindowRecord | undefined) =>
             candidate &&
             candidate.state.visible &&
@@ -1266,7 +1271,7 @@ export class EngineSession {
           const restore = eligible(previous)
             ? previous
             : this.windows!.registered().reverse().find(eligible)
-          if (restore) this.observeAdmission(this.acceptActivateWindow(restore.id))
+          this.presentModalWindows(restore)
         },
         query: (window, onNotEntered) =>
           this.observeAdmission(this.enqueueCloseWindow(window.id, onNotEntered)),
@@ -3546,7 +3551,25 @@ export class EngineSession {
     await this.acceptActivateWindow(windowId).completion
   }
   acceptActivateWindow(windowId: number): SessionAdmission {
-    if (this.state !== 'running' || this.activity.state !== 'visible') return ignoredAdmission()
+    const activation = this.queueWindowActivation(windowId)
+    if (!activation) return ignoredAdmission()
+    // A focus command is distinct from the state echoed after browser input.
+    // Treating every roster update as a command creates an activation loop.
+    this.deps.event({ type: 'window-activate', windowId })
+    this.present()
+    return activation
+  }
+  private presentModalWindows(target?: WindowRecord): void {
+    // Block/unblock, visibility and the active Window belong to one roster.
+    // Apply it before asking the page for focus so inert has already changed.
+    const activation = target && this.queueWindowActivation(target.id)
+    if (activation) this.observeAdmission(activation)
+    this.present()
+    if (activation && target && this.windows?.active === target && !this.control.cancelled)
+      this.deps.event({ type: 'window-activate', windowId: target.id })
+  }
+  private queueWindowActivation(windowId: number): SessionAdmission | undefined {
+    if (this.state !== 'running' || this.activity.state !== 'visible') return
     const window = this.registeredWindow(windowId)
     if (
       !window ||
@@ -3554,7 +3577,7 @@ export class EngineSession {
       !window.state.focusable ||
       this.windowModals?.blocked(windowId)
     )
-      return ignoredAdmission()
+      return
     const previous = this.windows?.active
     // Enqueue both notifications now, in observed order. Waiting for the old
     // callback before selecting the target lets an older request steal focus
@@ -3576,10 +3599,6 @@ export class EngineSession {
       })
       throw error
     }
-    // A focus command is distinct from the state echoed after browser input.
-    // Treating every roster update as a command creates an activation loop.
-    this.deps.event({ type: 'window-activate', windowId })
-    this.present()
     return {
       status:
         deactivated.status === 'accepted' || activated.status === 'accepted'
