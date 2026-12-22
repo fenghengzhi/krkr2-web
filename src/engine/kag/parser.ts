@@ -254,18 +254,10 @@ export class KagParser {
     if (this.debugLevel >= 2)
       yield* this.log(`${this.storageShortName} : call stack depth before calling : ${this.calls.length}`)
     if (this.calls.length >= 4096) throw new Error('KAG call stack budget exceeded')
-    this.scenario?.ensureLabelCache()
-    let line = this.curLine - 1,
-      label = ''
-    while (line >= 0) {
-      label = this.scenario?.label(line) ?? ''
-      if (label) break
-      line--
-    }
+    const address = this.scenario?.returnAddress(this.curLine) ?? { label: '', offset: this.curLine }
     this.calls.push({
       storage: this.curStorage,
-      label,
-      offset: this.curLine - Math.max(0, line),
+      ...address,
       orgLineStr: this.scenario?.lines[this.curLine] ?? '',
       lineBuffer: this.lineBuffer,
       pos: this.curPos,
@@ -579,9 +571,13 @@ export class KagParser {
     // A field's finalizer can read/reenter this parser or request interrupt.
     // Entry EOF above deliberately does not clear the previous result.
     yield* this.effect('clearTag')
-    let clearPublishedTag = false
+    // DicClear belongs to the start of the next iteration. The tag may
+    // reach the VM only while evaluating a control expression (notably
+    // elsif inside an excluded branch), after its attributes were parsed.
+    let consumed: TagState | undefined
     for (let work = 0; ; work++) {
-      if (clearPublishedTag) { yield* this.effect('clearTag'); clearPublishedTag = false }
+      if (consumed?.published) yield* this.effect('clearTag')
+      consumed = undefined
       // Long skipped text and macro definitions remain cancellable in a Worker.
       if (work % 1024 === 1023) yield* this.effect('yield')
       if (this.interrupted) {
@@ -600,7 +596,7 @@ export class KagParser {
           inherited = yield* this.lineTag()
           // Even an ignored empty line or skipped character ends the
           // iteration. Only then does the native loop clear these fields.
-          clearPublishedTag = !!inherited
+          consumed = inherited
         }
       }
       const source = this.curLineStr
@@ -648,9 +644,7 @@ export class KagParser {
         throw error
       }
       const { token, state, condition, kind } = parsed
-      // A consumed control tag must be cleared before the next internal
-      // iteration, just as a returned tag is cleared at the next public call.
-      clearPublishedTag = state.published
+      consumed = state
       if (condition && this.excludeLevel === -1) {
         if (kind === 'endmacro') {
           if (!this.recording) throw new TvpError('TVPKAGSyntaxError')
@@ -661,7 +655,6 @@ export class KagParser {
           if (this.debugLevel >= 2)
             yield* this.log(`macro : ${name} : ${body}`, state)
           yield* this.tagEffect(state, 'setMacro', name, body + '[macropop]')
-          clearPublishedTag = true
         }
         if (this.recording) {
           this.recordText(token.raw)
@@ -675,7 +668,6 @@ export class KagParser {
       // Excluded/cond=false tags and a macro being recorded never read it.
       const macro = condition && this.excludeLevel === -1
         ? yield* this.tagEffect(state, 'getMacro', token.name) : undefined
-      clearPublishedTag ||= state.published
       // Control tags always adjust nesting, including within an excluded branch.
       if (kind === 'if' || kind === 'ignore') {
         this.ifLevel++
@@ -683,7 +675,6 @@ export class KagParser {
         this.executed.push(false)
         if (this.excludeLevel === -1) {
           let included = !!(yield* this.controlExpression(state, true))
-          clearPublishedTag = true
           if (kind === 'ignore') included = !included
           this.executed[this.executed.length - 1] = included
           if (!included) this.excludeLevel = this.ifLevel
@@ -707,7 +698,6 @@ export class KagParser {
         continue
       }
       if (!condition || this.excludeLevel !== -1) {
-        clearPublishedTag ||= state.published
         this.advance(token)
         continue
       }
@@ -728,7 +718,6 @@ export class KagParser {
         continue
       }
       if (kind === 'jump' || kind === 'call' || kind === 'return') {
-        clearPublishedTag = true
         // Native copies/converts these before the callback. Parameter values
         // can be live objects even though ordinary expression entities are strings.
         const destination = yield* this.readTagValue(state, 'storage'),

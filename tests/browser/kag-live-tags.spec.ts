@@ -2,11 +2,14 @@ import { createHash } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
 import { expect, test } from '@playwright/test'
 import { kagLiveGameMenu, kagLiveGameSource, kagLiveStory } from '../helpers/kag-live-tags.ts'
-import { scanRoute, scanRouteFiles } from '../helpers/kag-line-callbacks.ts'
+import { scanExpressRoute, scanRoute, scanRouteFiles } from '../helpers/kag-line-callbacks.ts'
 
 for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
-  test(`${backend}/${binary ? 'bytecode' : 'source'}: original KAG uses live computed menu fields and restores the selected chapter after restart`, async ({ page }, info) => {
+for (const express of [false, true])
+  test(`${backend}/${binary ? 'bytecode' : 'source'}: original KAG uses live computed menu fields and restores the selected chapter after restart${express ? ' inside an elsif branch' : ''}`, async ({ page }, info) => {
     test.setTimeout(150000)
+    const caller = express ? 'scan-express.ks' : 'scan-main.ks',
+      game = kagLiveGameSource + (express ? '\nliveGameExpress=true;' : '')
     const failures: unknown[] = [], errors: string[] = [], observations: unknown[] = []
     let sequence = 0
     page.on('pageerror', (error) => errors.push(error.message))
@@ -39,8 +42,9 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
       await expect.poll(() => read('liveGameState()'), { timeout: 15000 }).toBe(choice
         ? `0|CHOOSE|${visits}|*choice|2|0|ROUTE 7|*selected`
         : `${progress}|CHAPTER ${progress}|${visits}|*checkpoint|3|0|ROUTE 7|*selected`)
+      const receipt = express ? scanExpressRoute : scanRoute
       expect(await read('liveGameReceipt')).toBe(choice ? '' : progress === 99
-        ? 'ticket|NIGHT:99|1|home|HARBOR|0|1' : scanRoute)
+        ? receipt.replace('TICKET:7', 'NIGHT:99') : receipt)
       await expect(page.locator('#logs .error')).toHaveCount(0)
     }
     const click = async (index: number, target: string) => {
@@ -68,8 +72,9 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
       expect(file).toBeDefined()
       const slot = Buffer.from(file!.base64, 'base64')
       expect(slot.toString('utf16le')).toContain('liveProgress'); expect(slot.toString('utf16le')).toContain('*checkpoint')
-      for (const item of ['liveTicket', 'scan-platform.ks', '*gate', 'scan-main.ks', '*depart'])
+      for (const item of ['liveTicket', 'scan-platform.ks', '*gate', caller, '*depart'])
         expect(slot.toString('utf16le')).toContain(item)
+      if (express) expect(slot.toString('utf16le')).not.toContain('rejected.ks')
       if (binary) {
         const compiled = data.files.find((entry) => entry.path === 'savedata/live-game.cjs')
         expect(compiled).toBeDefined(); expect(Buffer.from(compiled!.base64, 'base64').toString('ascii', 0, 4)).toBe('TJS2')
@@ -87,7 +92,7 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
         { name: 'first.ks', mimeType: 'text/plain', buffer: wide(kagLiveStory) },
         { name: 'live-game-menu.ks', mimeType: 'text/plain', buffer: wide(kagLiveGameMenu) },
         ...Object.entries(scanRouteFiles).map(([name, source]) => ({ name, mimeType: 'text/plain', buffer: wide(source) })),
-        { name: 'live-game.tjs', mimeType: 'text/plain', buffer: wide(kagLiveGameSource) },
+        { name: 'live-game.tjs', mimeType: 'text/plain', buffer: wide(game) },
         { name: 'AfterInit2.tjs', mimeType: 'text/plain', buffer: wide(binary
           ? 'Scripts.compileStorage("live-game.tjs","savedata/live-game.cjs",false,true,false);Scripts.execStorage("savedata/live-game.cjs");'
           : 'Scripts.execStorage("live-game.tjs");') },
@@ -95,8 +100,9 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
       await ready(); await state(0, 1, true)
       await click(0, '*selected'); await state(7, 2)
       await click(0, '*save'); await state(7, 3)
-      const stored = '7|*checkpoint|scan-platform.ks|*gate|1|scan-main.ks|*depart'
+      const stored = `7|*checkpoint|scan-platform.ks|*gate|1|${caller}|*depart`
       expect(await read('liveGameStored()')).toBe(stored)
+      if (express) expect(await read('[f.liveTicket.callStack[0].IfLevel,f.liveTicket.callStack[0].IfLevelExecutedStack].join("|")')).toBe('1|1')
       const saved = await backup('live-choice-saved.json')
       await click(1, '*change'); await state(99, 4)
       expect(await read('liveGameStored()')).toBe(stored)
@@ -111,7 +117,7 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
       await expect(page.locator('#logs .error')).toHaveCount(0); expect(errors).toEqual([])
     } catch (error) { failures.push(error) }
     for (const report of [
-      () => info.attach('live-choice-source', { body: [kagLiveStory, kagLiveGameMenu, ...Object.values(scanRouteFiles), kagLiveGameSource].join('\n'), contentType: 'text/plain' }),
+      () => info.attach('live-choice-source', { body: [kagLiveStory, kagLiveGameMenu, ...Object.values(scanRouteFiles), game].join('\n'), contentType: 'text/plain' }),
       () => info.attach('live-choice-observations', { body: JSON.stringify({ backend, binary, observations, errors,
         scope: 'Original KAG template with authored dynamic menu records. Current attributes and expression writes choose the actual link. Real save/change/load and restart preserve the native bookmark; console only observes.' }, null, 2), contentType: 'application/json' }),
       async () => info.attach('live-choice-log', { body: await page.locator('#logs').innerText(), contentType: 'text/plain' }),

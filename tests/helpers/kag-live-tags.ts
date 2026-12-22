@@ -167,8 +167,8 @@ export const kagLiveGameSource = kagLiveSource + String.raw`
 kag.saveThumbnail=false;kag.saveDataMode="";kag.dataName="live";kag.saveDataLocation=System.dataPath;
 var liveGameParser=new LiveTagParser(),liveGameChoice=void,liveGameVisits=0,liveGameRendered="";
 function liveGameCaption(){liveHeld.target="*selected";return liveCaption();}
-var liveGameReceipt="";
-function liveGameDeparture(){return scanObserve("live-scan-depart");}
+var liveGameReceipt="",liveGameExpress=false;
+function liveGameDeparture(){return scanObserve("live-scan-depart",global.liveGameExpress);}
 function liveGameArrive(bookmark){
  global.liveGameReceipt=scanObserve("live-scan-arrive",bookmark);
  return global.liveGameReceipt.split("|")[1].split(":")[1];

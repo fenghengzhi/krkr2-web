@@ -4,14 +4,15 @@
 import { createReadStream, existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { createInterface } from 'node:readline'
 import { relative, sep } from 'node:path'
+import { integrationFiles } from './node-integration-plan.mjs'
 
 const suite = process.env.KRKR_NODE_SUITE
 if (suite !== 'conformance' && suite !== 'integration') throw new Error('Unknown Node suite')
 const commit = process.env.GITHUB_SHA, runId = process.env.GITHUB_RUN_ID, attempt = process.env.GITHUB_RUN_ATTEMPT
 const shard = suite === 'integration' ? Number(process.env.KRKR_NODE_SHARD) : undefined
-if (shard !== undefined && ![1, 2, 3, 4].includes(shard)) throw new Error('Invalid integration shard')
+const part = process.env.KRKR_NODE_PART ? Number(process.env.KRKR_NODE_PART) : undefined
 const inventory = readFileSync('out/ci/node-' + suite + '-files.txt', 'utf8').trimEnd().split('\n')
-const files = shard ? inventory.filter((_, index) => index % 4 === shard - 1) : inventory
+const files = shard !== undefined ? integrationFiles(inventory, shard, part) : inventory
 const phases = ['test:enqueue', 'test:dequeue', 'test:complete']
 const rows = new Map(files.map(name => [name, { name, phases: [] }]))
 const errors = []
@@ -88,13 +89,13 @@ else if (!unfinished.length) {
   }
 }
 const coverageComplete = errors.length === 0
-const report = { suite, shard, commit, runId, attempt, plannedFiles: files.length, records, coverageComplete,
+const report = { suite, shard, part, commit, runId, attempt, plannedFiles: files.length, records, coverageComplete,
   unfinished, failedFiles, errors, summary, files: [...rows.values()] }
 writeFileSync('out/ci/node-files.json', JSON.stringify(report, null, 2) + '\n')
 console.log({ suite, plannedFiles: files.length, coverageComplete, unfinished, failedFiles, errors, counts: summary?.counts })
 const success = coverageComplete && summary?.success && !failedFiles.length
 if (process.env.GITHUB_ACTIONS === 'true') {
-  const annotation = JSON.stringify({ suite, shard, plannedFiles: files.length, coverageComplete,
+  const annotation = JSON.stringify({ suite, shard, part, plannedFiles: files.length, coverageComplete,
     unfinished: unfinished.slice(0, 8), failedFiles: failedFiles.slice(0, 8),
     counts: summary?.counts, errors: errors.slice(0, 3), failures })
   console.log('::' + (success ? 'notice' : 'error') + ' title=Node ' + suite + '::' + annotation.replaceAll('%', '%25'))

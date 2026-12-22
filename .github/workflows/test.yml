@@ -916,12 +916,18 @@ jobs:
           for suite in conformance integration; do
             files=(tests/"$suite"/*.test.ts)
             test -f "${files[0]}"
-            printf '%s\n' "${files[@]}" > "out/ci/node-$suite-files.txt"
+            printf '%s\n' "${files[@]}" | LC_ALL=C sort > "out/ci/node-$suite-files.txt"
           done
           # Keep all four plans in the build, even if a runner is lost.
           for shard in 1 2 3 4; do
             awk -v n="$shard" '(NR-1)%4 == n-1' out/ci/node-integration-files.txt > "out/ci/node-integration-$shard-of-4-files.txt"
           done
+          # Tests 472 lost this runner with 50 completed files and no
+          # report. Keep the original plan, but save each half separately.
+          plan=out/ci/node-integration-2-of-4-files.txt
+          half=$(( ($(wc -l < "$plan") + 1) / 2 ))
+          head -n "$half" "$plan" > out/ci/node-integration-2-of-4-part-1-of-2-files.txt
+          tail -n "+$((half + 1))" "$plan" > out/ci/node-integration-2-of-4-part-2-of-2-files.txt
           mkdir -p out/verification/clone-cd-game out/verification/oem-game-disc out/verification/zstd-games out/verification/pkzip-games
           tar -czf "$RUNNER_TEMP/test-build.tar.gz" \
             .generated dist out/ci/build-info.json out/ci/node-*-files.txt \
@@ -1882,7 +1888,7 @@ jobs:
           retention-days: 90
 
   node:
-    name: Node / ${{ matrix.suite }}${{ matrix.shard && format(' / shard {0}/4', matrix.shard) || '' }}
+    name: Node / ${{ matrix.suite }}${{ matrix.shard && format(' / shard {0}/4', matrix.shard) || '' }}${{ matrix.part && format(' / part {0}/2', matrix.part) || '' }}
     if: ${{ !inputs.runtime-only }}
     needs: build
     runs-on: ubuntu-24.04
@@ -1896,13 +1902,15 @@ jobs:
           - suite: conformance
           - suite: diagnostics
           - { suite: integration, shard: 1 }
-          - { suite: integration, shard: 2 }
+          - { suite: integration, shard: 2, part: 1 }
+          - { suite: integration, shard: 2, part: 2 }
           - { suite: integration, shard: 3 }
           - { suite: integration, shard: 4 }
     env:
       KRKR_NODE_SUITE: ${{ matrix.suite }}
       KRKR_NODE_SHARD: ${{ matrix.shard }}
-      NODE_REPORT_NAME: ${{ matrix.shard && format('integration-{0}-of-4', matrix.shard) || matrix.suite }}
+      KRKR_NODE_PART: ${{ matrix.part }}
+      NODE_REPORT_NAME: ${{ matrix.shard && format('integration-{0}-of-4', matrix.shard) || matrix.suite }}${{ matrix.part && format('-part-{0}-of-2', matrix.part) || '' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -1944,7 +1952,7 @@ jobs:
         run: |
           ulimit -c unlimited
           files=(tests/"$KRKR_NODE_SUITE"/*.test.ts)
-          printf '%s\n' "${files[@]}" | cmp - "out/ci/node-$KRKR_NODE_SUITE-files.txt"
+          printf '%s\n' "${files[@]}" | LC_ALL=C sort | cmp - "out/ci/node-$KRKR_NODE_SUITE-files.txt"
           if [[ "$KRKR_NODE_SUITE" == integration ]]; then
             mapfile -t files < "out/ci/node-$NODE_REPORT_NAME-files.txt"
             test "${#files[@]}" -gt 0
@@ -2152,9 +2160,9 @@ jobs:
           persist-credentials: false
       - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
         with:
-          pattern: node-reports-integration-*-of-4
+          pattern: node-reports-integration-*
           path: out/node-reports
-      - name: Require all four reports and each integration file exactly once
+      - name: Require all five reports and each integration file exactly once
         if: ${{ !cancelled() }}
         run: node scripts/report-integration-coverage.mjs
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a

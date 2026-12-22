@@ -80,13 +80,13 @@ export default async function* recordNodeTestEvents(source) {
   // A terminated runner may skip even the always() artifact upload. Keep
   // a bounded record of file progress on the check run itself. The normal
   // report still requires every file and the final summary for a verdict.
-  const shard = process.env.KRKR_NODE_SHARD
+  const shard = process.env.KRKR_NODE_SHARD, part = process.env.KRKR_NODE_PART || undefined
   const reportProgress = process.env.GITHUB_ACTIONS === 'true' && process.env.KRKR_NODE_SUITE === 'integration' &&
     /^[1-4]$/.test(shard ?? '') && !replay
   const running = new Set(), finished = []
   let started = 0, completed = 0
   const progress = () => '::notice title=Node integration progress::' +
-    JSON.stringify({ shard, started, completed, finished: finished.splice(0), running: [...running] }) + '\n'
+    JSON.stringify({ shard, part, started, completed, finished: finished.splice(0), running: [...running] }) + '\n'
   try {
     for await (const { type, data } of source) {
       eventCounts[type] = (eventCounts[type] ?? 0) + 1

@@ -6,6 +6,8 @@
 
 当前已跑通真实 TJS 脚本、异步资源读取、XP3/ZIP、图层/像素、浏览器文字、KAGParser、输入/焦点/模态、计时调度、菜单、Wave/MIDI 声音和 MP4 视频。图形部分包含 26 种像素运算、子树透明度、三种内置转场、截图/缩放/仿射、BMP/PNG/TLG 存档与图像缓存；原有 KAG 已跑通对话/选择、历史记录、转场、缩略图保存和刷新读档。**完整图形与系统 API、流式媒体、旧视频编码及商业游戏兼容仍未完成。** 详细行为与限制见 [当前兼容范围](docs/compatibility/current.md)。
 
+第 393 批修正 KAG 条件选章时沿用上个标签字段的问题，以及跨文件返回时的书签位置。待托管验证。[393 选章和读档](docs/decisions/393-kag-branch-fields-and-chapter-returns.md)
+
 第 392 批增加 MP42、RLE4 和 RLE8 格式的 AVI 过场转换，处理 WebKit 打开影片时停在片头的问题。待托管验证。[392 旧 AVI 与影片开场](docs/decisions/392-classic-avi-and-opening-recovery.md)
 
 第 391 批处理分片过场换配音后的时长和片尾读档，防止长菜单滚回原处时误选章节。待托管验证。[391 过场与选章](docs/decisions/391-cutscene-audio-edits-and-chapter-scrolling.md)

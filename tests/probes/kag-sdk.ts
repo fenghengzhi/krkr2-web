@@ -22,6 +22,7 @@ const routeReaders = {
   'order-native': 'orderImport',
   'tag-data-native': 'tagDataImport',
   'live-scan-save': 'scanImport',
+  'live-scan-express': 'scanImport',
 }
 const routes = Object.keys(routeReaders)
 const controlsFile = 'kag-controls.tjs'

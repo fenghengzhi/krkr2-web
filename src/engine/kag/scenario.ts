@@ -5,6 +5,7 @@ export class Scenario {
   readonly lines: string[]
   private labels?: Map<string, number>
   private aliases: string[] = []
+  private markers: number[] = []
   constructor(
     readonly name: string,
     source: string,
@@ -27,11 +28,15 @@ export class Scenario {
   }
   ensureLabelCache(): void {
     if (this.labels) return
-    const labels = new Map<string, number>(), counts = new Map<string, number>()
+    const labels = new Map<string, number>(), counts = new Map<string, number>(), markers: number[] = []
     let previous = ''
     for (let i = 0; i < this.lines.length; i++) {
       const line = this.lines[i]!
-      if (line.length < 2 || line[0] !== '*') continue
+      if (line[0] !== '*') continue
+      // FindNearestLabel stops even at a bare asterisk. Such a line has
+      // an empty alias and never becomes a GoToLabel destination.
+      markers.push(i)
+      if (line.length < 2) continue
       let label = line.split('|', 1)[0]!
       if (label === '*') {
         if (!previous) throw new TvpError('TVPKAGCannotOmmitFirstLabelName')
@@ -46,6 +51,21 @@ export class Scenario {
       this.aliases[i] = label
     }
     this.labels = labels
+    this.markers = markers
+  }
+  /** An @call has already advanced. A label at the return line itself
+   * belongs to the story still to be read, not to the caller's address. */
+  returnAddress(line: number): { label: string; offset: number } {
+    this.ensureLabelCache()
+    let low = 0, high = this.markers.length
+    while (low < high) {
+      const index = low + Math.floor((high - low) / 2)
+      if (this.markers[index]! < line) low = index + 1
+      else high = index
+    }
+    if (!low) return { label: '', offset: line }
+    const marker = this.markers[low - 1]!
+    return { label: this.aliases[marker] ?? '', offset: line - marker }
   }
   label(line: number): string {
     this.ensureLabelCache()

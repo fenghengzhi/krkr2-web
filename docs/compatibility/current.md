@@ -1,5 +1,7 @@
 # 当前实现范围
 
+第 393 批调整 KAG 条件标签的清理时机，区分可跳转的重复页名和只用于记录返回位置的无名标记。待托管验证。[393 行为与边界](../decisions/393-kag-branch-fields-and-chapter-returns.md)
+
 第 392 批对旧 AVI 的部分无标记画面补充颜色说明。首次打开图层影片时，若音频先于画面开始，允许在原期限内重新取得首帧。待托管验证。[392 适用范围](../decisions/392-classic-avi-and-opening-recovery.md)
 
 第 391 批区分过场的编码音频长度和游戏时长。当选择的配音和画面都延后开始时，按首个可播放时刻检查影片是否缺少片尾。另调整章节拖选。待托管验证。[391 适用范围](../decisions/391-cutscene-audio-edits-and-chapter-scrolling.md)

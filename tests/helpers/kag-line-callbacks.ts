@@ -2,6 +2,11 @@
 // single DicClear. These scripts keep the previously returned Dictionary.
 export const scanRouteFiles = {
   'scan-main.ks': '@seed\n*depart|CALL\n[iscript]\nchoose\n[endscript]\n@call\n@home route=HARBOR\n',
+  // The successful elsif writes a destination to the retained Dictionary.
+  // It belongs to the expression only. The next label and script supply
+  // the real destination, which the saved return frame must remember.
+  'scan-express.ks': '@seed\n@if exp=false\n@wrong\n@elsif target=*night exp=scanAdmit()\n' +
+    '*depart|TRANSFER\n@iscript\nchoose\n@endscript\n@call\n@home route=EXPRESS\n@else\n@wrong\n@endif\n@end\n',
   'scan-platform.ks': '@wrong\n*gate|TICKET\n@iscript\nstamp\n@endscript\n@ticket\n@return\n' +
     '*night|NIGHT\n@iscript\nstamp\n@endscript\n@ticket\n@return\n',
 }
@@ -20,8 +25,13 @@ export const scanFiles = {
   'scan-replacement.ks': 'AB\n@finish\n',
   'scan-bad.ks': "@seed\n*bad|BROKEN\n[choice price=24 late='\n",
   'scan-stop.ks': '@seed\n*error|STOP\n@iscript\nfail\n@endscript\n@unread\n',
+  'scan-branch.ks': '@seed\n@ignore exp=true\n@wrong\n@elsif exp=false\n@wrong\n' +
+    '@elsif target=*night exp=scanAdmit()\n@iscript\ncheck\n@endscript\n@fare\n@endif\n@end\n',
+  'scan-branch-eof.ks': '@seed\n@if exp=false\n@elsif target=*night exp=scanAdmit()\n',
+  'scan-branch-stop.ks': '@seed\n@if exp=false\n@elsif target=*night exp=scanAbort()\n@endif\n@end\n',
 }
 export const scanRoute = 'ticket|TICKET:7|1|home|HARBOR|0|1'
+export const scanExpressRoute = 'ticket|TICKET:7|1|home|EXPRESS|0|1|end|1'
 export const scanExpected: Readonly<Record<string, string>> = {
   'live-scan-fields': 'choice|BLUE/NORTH:5|24|BLUE/NORTH:5:24|1|1|1|1|0|done|1',
   'live-scan-text': 'ch|ch:X|LETTER|ch|Z|1|r|r|true|BLANK|done|1',
@@ -32,6 +42,10 @@ export const scanExpected: Readonly<Record<string, string>> = {
   'live-scan-letter': 'ch:0|ch|A|scan-replacement.ks|B|finish',
   'live-scan-errors': 'bad-scan|choice|BROKEN|24|1|script-stop|STOP|fail',
   'live-scan-save': scanRoute,
+  'live-scan-express': scanExpressRoute,
+  'live-scan-branch': 'fare|CLEAN|1|1|end|1',
+  'live-scan-branch-eof': '1|1|1|1',
+  'live-scan-branch-stop': 'scan-abort|elsif|*night|EXPRESS|end|1',
 }
 
 export const scanSource = String.raw`
@@ -59,6 +73,17 @@ property scanPlace {
  }
 }
 function scanCaption(){return global.scanHeld.route+":"+global.scanHeld.price;}
+function scanAdmit(){
+ var d=global.scanHeld;
+ if(d.tagname!="elsif" || d.target!="*night")throw new Exception("Missing branch input");
+ global.scanReads++;
+ d.storage="rejected.ks";d.passenger=%[name:"EXPRESS"];
+ return true;
+}
+function scanAbort(){scanAdmit();throw new Exception("scan-abort");}
+function scanClean(d){
+ return d.tagname===void && d.target===void && d.exp===void && d.storage===void && d.passenger===void;
+}
 class LineCallbackParser extends KAGParser {
  function LineCallbackParser(){super.KAGParser();ignoreCR=true;debugLevel=tkdlNone;}
  function onLabel(label,page){
@@ -78,6 +103,9 @@ class LineCallbackParser extends KAGParser {
   }else if(page=="WRITE" || page=="SWITCH" || page=="REPLACE"){
    &d.tagname=&global.scanHeader;
    if(page=="WRITE")&d.seat=&global.scanPlace;
+  }else if(page=="TRANSFER"){
+   if(!scanClean(d) || global.scanReads!=1)throw new Exception("Stale branch fields at transfer");
+   d.storage="scan-platform.ks";
   }else if(page=="CALL")d.storage="scan-platform.ks";
   else if(page=="TICKET")d.amount=7;
   else if(page=="NIGHT")d.amount=99;
@@ -85,7 +113,8 @@ class LineCallbackParser extends KAGParser {
  function onScript(script,storage,line){
   var d=global.scanHeld;
   if(script=="post\r\n" && storage=="scan-fields.ks")d.route+=":"+line;
-  if(script=="choose\r\n" && d.page=="CALL")d.target="*gate";
+  if(script=="choose\r\n" && (d.page=="CALL" || d.page=="TRANSFER"))d.target="*gate";
+  if(script=="check\r\n")d.receipt=scanClean(d)?"CLEAN":"STALE";
   if(script=="stamp\r\n" && d.amount!==void)d.receipt=d.page+":"+d.amount;
   if(script=="fail\r\n"){d.note="fail";throw new Exception("script-stop");}
  }
@@ -101,8 +130,8 @@ function scanStart(p,name){
  p.loadScenario(name);global.scanHeld=p.getNextTag();
  if(global.scanHeld.tagname!="seed")throw new Exception("Missing scan seed");
 }
-function scanTicket(p){
- scanStart(p,"scan-main.ks");
+function scanTicket(p,express=false){
+ scanStart(p,express?"scan-express.ks":"scan-main.ks");
  var row=p.getNextTag();
  if(row.tagname!="ticket" || row.receipt!="TICKET:7" || p.callStackDepth!=1)
   throw new Exception("Ticket was not issued");
@@ -113,16 +142,19 @@ function scanReturn(p,saved){
  var row=p.getNextTag(),out=[row.tagname,row.receipt,p.callStackDepth];
  row=p.getNextTag();out.add(row.tagname);out.add(row.route);out.add(p.callStackDepth);
  out.add(int(row===global.scanHeld && row.receipt===void));
+ if(saved.callStack[0].storage=="scan-express.ks"){
+  out.add(p.getNextTag().tagname);out.add(int(p.getNextTag()===void));
+ }
  return out.join("|");
 }
 function scanRun(id,p,path){
  if(id=="live-scan-import")return scanReturn(p,Scripts.evalStorage(path));
- if(id=="live-scan-depart")return scanTicket(p);
+ if(id=="live-scan-depart")return scanTicket(p,path);
  if(id=="live-scan-arrive")return scanReturn(p,path);
- if(id=="live-scan-save"){
-  var data=scanTicket(p);
-  (Dictionary.saveStruct incontextof data)("live-scan-save.tjs");
-  return scanReturn(p,Scripts.evalStorage("live-scan-save.tjs"));
+ if(id=="live-scan-save" || id=="live-scan-express"){
+  var data=scanTicket(p,id=="live-scan-express"),file=id+".tjs";
+  (Dictionary.saveStruct incontextof data)(file);
+  return scanReturn(p,Scripts.evalStorage(file));
  }
  var row,out=[];
  if(id=="live-scan-errors"){
@@ -135,9 +167,21 @@ function scanRun(id,p,path){
   out.add(global.scanHeld.page);out.add(global.scanHeld.note);return out.join("|");
  }
  scanStart(p,id.substr(5)+".ks");
+ if(id=="live-scan-branch-eof"){
+  out.add(int(p.getNextTag()===void));out.add(int(scanClean(global.scanHeld)));
+  out.add(int(p.getNextTag()===void));out.add(global.scanReads);return out.join("|");
+ }
+ if(id=="live-scan-branch-stop"){
+  try{p.getNextTag();out.add("miss");}catch(e){out.add(e.message);}
+  row=global.scanHeld;out.add(row.tagname);out.add(row.target);out.add(row.passenger.name);
+  out.add(p.getNextTag().tagname);out.add(int(row.passenger===void));return out.join("|");
+ }
  if(id=="live-scan-text")p.ignoreCR=false;
  row=p.getNextTag();
- if(id=="live-scan-fields"){
+ if(id=="live-scan-branch"){
+  out=[row.tagname,row.receipt,global.scanReads,int(row===global.scanHeld && row.target===void)];
+  row=p.getNextTag();out.add(row.tagname);out.add(int(row.receipt===void));
+ }else if(id=="live-scan-fields"){
   out=[row.tagname,row.route,row.price,row.echo,int(row===global.scanHeld),int(row.obsolete===void),
    int(row.read()==42),int((&row.passive)===(&global.scanPassive) && (&row.count)===(&global.scanPassive)),global.scanReads];
   row=p.getNextTag();out.add(row.tagname);out.add(int(row.route===void && row.owner===void));

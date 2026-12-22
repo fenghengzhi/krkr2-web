@@ -3,7 +3,7 @@ import test from 'node:test'
 import type { HostHandler } from '../../src/engine/script/runtime.ts'
 import { headless, loadHeadlessRuntime } from '../helpers/headless.ts'
 import { kagLiveFiles, kagLiveExpected, kagLiveSource } from '../helpers/kag-live-tags.ts'
-import { scanRoute } from '../helpers/kag-line-callbacks.ts'
+import { scanExpressRoute, scanRoute } from '../helpers/kag-line-callbacks.ts'
 
 const variant = process.env.KRKR_TEXT_VARIANT ?? 'asyncify'
 if (variant !== 'asyncify' && variant !== 'jspi') throw new Error('Unexpected KAG runtime')
@@ -15,7 +15,7 @@ for (const binary of [false, true])
       ? 'Scripts.compileStorage("live.tjs","savedata/live.cjs",false,true,false);Scripts.execStorage("savedata/live.cjs");'
       : 'Scripts.execStorage("live.tjs");' }, failures: unknown[] = []
     const first = await headless(files, { createRuntime })
-    let saved: Uint8Array | undefined, ticket: Uint8Array | undefined
+    let saved: Uint8Array | undefined, ticket: Uint8Array | undefined, express: Uint8Array | undefined
     try {
       await first.session.start()
       for (const [id, expected] of Object.entries(kagLiveExpected))
@@ -24,6 +24,8 @@ for (const binary of [false, true])
       assert(saved?.length, 'The real Dictionary.saveStruct must write the chapter bookmark')
       ticket = first.session.exportSaves().find(entry => entry.path === 'live-scan-save.tjs')?.bytes
       assert(ticket?.length, 'Missing bookmark with the callback-selected caller')
+      express = first.session.exportSaves().find(entry => entry.path === 'live-scan-express.tjs')?.bytes
+      assert(express?.length, 'Missing bookmark inside the selected elsif branch')
       if (binary) assert.equal(new TextDecoder().decode(first.session.exportSaves()
         .find((entry) => entry.path === 'savedata/live.cjs')!.bytes.subarray(0, 4)), 'TJS2')
     } catch (error) { failures.push(error) }
@@ -33,12 +35,15 @@ for (const binary of [false, true])
       assert(Object.values(first.session.inspectOwnership()).every(count => count === 0))
     } catch (error) { failures.push(error) }
     if (!failures.length) {
-      const second = await headless({ ...files, 'live-bookmark.tjs': saved!, 'live-scan-save.tjs': ticket! }, { createRuntime })
+      const second = await headless({ ...files, 'live-bookmark.tjs': saved!, 'live-scan-save.tjs': ticket!,
+        'live-scan-express.tjs': express! }, { createRuntime })
       try {
         await second.session.start()
         assert.equal(await second.session.evaluate('kagLiveResumeFile("live-bookmark.tjs")'), 'RESUME 7|1|AFTER|0')
-        for (let i = 0; i < 2; i++)
+        for (let i = 0; i < 2; i++) {
           assert.equal(await second.session.evaluate('scanImport("live-scan-save.tjs")'), scanRoute)
+          assert.equal(await second.session.evaluate('scanImport("live-scan-express.tjs")'), scanExpressRoute)
+        }
       } catch (error) { failures.push(error) }
       try {
         await second.session.stop()

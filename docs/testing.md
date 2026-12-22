@@ -2,6 +2,8 @@
 
 本项目的测试和可执行验证探测统一在 GitHub 托管 runner 上运行。本地只进行开发与代码检查，不运行 Node 测试、Playwright、专项探测或 `npm run check`，也不使用本机 self-hosted runner。
 
+第 393 批增加原版与 Web 的条件选章、书签交换、长章节返回和游戏重启检查。Node 集成第 2 组分为两个独立作业，五份报告共同核对完整清单。待托管验证。[393 用例与已收结果](decisions/393-kag-branch-fields-and-chapter-returns.md)
+
 第 392 批增加调色板换色、过场逐帧回读、开片中途取消和 KAG 按钮视口截图检查。待托管验证。[392 检查与已收结果](decisions/392-classic-avi-and-opening-recovery.md)
 
 第 391 批增加片尾书签、延迟配音、长菜单往返滚动和连续触摸检查，将声音采集器的统一上限调至 4 秒。待托管验证。[391 用例与已收证据](decisions/391-cutscene-audio-edits-and-chapter-scrolling.md)
@@ -580,7 +582,7 @@ Windows ERI 对照分两组。手工输入的结果存入 `original-eri-referenc
 
 | 作业                       | 范围                                                                 |
 | -------------------------- | -------------------------------------------------------------------- |
-| Node                       | 一组 conformance、四组 integration、一组 diagnostics，另核对集成测试文件覆盖 |
+| Node                       | 一组 conformance、四组 integration（第 2 组分两个作业）、一组 diagnostics，另核对五份集成报告与文件覆盖 |
 | Browser × 28               | Chromium 6 组，Firefox 和 WebKit 各 11 组，共九个浏览器与套件组合    |
 | Chromium trusted lifecycle | 独立浏览器进程的真实隐藏、恢复、冻结与取消                           |
 | Direct runtime             | 三浏览器 × Asyncify/JSPI，直接验证 compile、转储、调用栈、异常和取消 |
