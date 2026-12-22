@@ -35,10 +35,7 @@ class EofTagValue {
 // controls observe different release sites for the very same parser input.
 function eofAttachValue(tag){tag.payload=new EofTagValue();}
 function eofFieldCount(value){
- var fields=[],count=0;fields.assign(value);
- // taglist is the existing Web-only ordering metadata, not a stock field.
- for(var i=0;i<fields.count;i+=2)if(fields[i]!="taglist")count++;
- return count;
+ var fields=[];fields.assign(value);return int(fields.count/2);
 }
 function kagEofRun(id,p){
  var held,next,result,failed=false;

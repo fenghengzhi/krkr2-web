@@ -13,7 +13,7 @@ for (const binary of [false, true]) {
       await session.start()
       for (const [name, expected] of Object.entries(kagReferenceExpected))
         assert.equal(await session.evaluate(`kagReferenceObserve(${JSON.stringify(name)})`), expected, name)
-      assert.equal(await session.evaluate('referenceTaglistExtension()'), '1|1|1')
+      assert.equal(await session.evaluate('referenceTaglistExtension()'), '1|1|1|1|1|tagname')
       if (binary) assert.equal(new TextDecoder().decode(session.exportSaves()
         .find((entry) => entry.path === 'savedata/references.cjs')!.bytes.subarray(0, 4)), 'TJS2')
     } catch (error) { failures.push(error) }

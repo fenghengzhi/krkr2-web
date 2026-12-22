@@ -270,7 +270,7 @@ for (const bytecode of [false, true]) {
       await session.start()
       const baseline = resources(session)
       // Restore resumes from *dock, so the first letter is read again.
-      assert.equal(await session.evaluate('tripNewReader()'), 'A|tagname,text|1|B|A|1|1|1|1')
+      assert.equal(await session.evaluate('tripNewReader(true)'), 'A|tagname,text|1|B|A|1|1|1|1')
       assert.deepEqual(resources(session), baseline)
     } finally { await finish(session) }
   })

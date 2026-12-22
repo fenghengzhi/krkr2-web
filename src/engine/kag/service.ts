@@ -4,7 +4,7 @@ import type { DiscRevision } from '../ports/storage.ts'
 import { TjsError } from '../system/tjs-error.ts'
 import { TvpError } from '../system/tvp-error.ts'
 import { ExecutionCancelled } from '../scheduler/control.ts'
-import { fromScript, integer, record, string, tagReferences, toScript, type Data } from './data.ts'
+import { fromScript, integer, record, string, toScript, type Data } from './data.ts'
 import {
   builtinContainer,
   isScriptObject,
@@ -158,7 +158,7 @@ export class KagService {
         if (step.done) {
           this.tasks.delete(token)
           return toScript({ done: true, ...(task.returnsTag && step.value !== undefined
-            ? tagReferences(record(step.value)) : { value: step.value }) })
+            ? record(step.value) : { value: step.value }) })
         }
         const { kind, args } = step.value
         if (kind === 'read') {
@@ -221,7 +221,8 @@ export class KagService {
     if (operation === 'KAG.hasLineFields') return 1n
     // Older kernels route property helpers through the host. Fall back to
     // ordinary TJS dispatch without snapshotting the live dictionaries.
-    if (operation === 'KAG.writeTagProperty' || operation === 'KAG.readMacroProperty') return 0n
+    if (operation === 'KAG.writeTagProperty' || operation === 'KAG.readMacroProperty' ||
+        operation === 'KAG.publishOrder') return 0n
     // Older kernels cannot inspect the optional Web ordering lists raw.
     // Use the restored Dictionary's field order as for a native bookmark.
     if (operation === 'KAG.argumentOrder') return

@@ -81,7 +81,9 @@ export const videoArgumentCases = ['first', 'changed'].map(prefix => ({
 export const videoActionCases = [
   { id: 'movie-action-arity', expected: 'cue-count|cue-count|cue-count|cue-count|cue-count|0|0' },
   { id: 'movie-action-receiver', expected: '1|1|1|1|1|1|1|1|1|3|2' },
-  { id: 'movie-action-globals', expected: '1|9|13|80|45|19|1|1|1|1|1|2' },
+  // SetBounds in vomLayer leaves the original overlay rectangle untouched.
+  { id: 'movie-action-globals', expected: '1|0|0|320|240|19|1|1|1|1|1|2' },
+  { id: 'movie-collapsed-rectangle', expected: '8,12,0,48,1|8,12,64,-2,1|8,12,64,-2,1|14,21,72,54,1' },
 ] as const
 
 export const videoActionSource = String.raw`
@@ -96,6 +98,9 @@ class MovieCueWindow extends Window {
   if(armed)reads++;
   return deliver incontextof this;
  } }
+}
+function movieRectangle(movie){
+ return [movie.left,movie.top,movie.width,movie.height,movie.visible].join(",");
 }
 function movieActionObserve(id){
  var a=new MovieCueWindow(),b=new MovieCueWindow(),movie=new VideoOverlay(a),other=new VideoOverlay(b);
@@ -122,6 +127,11 @@ function movieActionObserve(id){
    rows.add(int(frame.target===other && subtitle.target===other));
    try{movie.onCallbackCommand("throw",void);rows.add(0);}catch(e){rows.add(int(e.message=="cue-failed"));}
    rows.add(int(isvalid movie));rows.add(a.reads);rows.add(b.reads);
+  }else if(id=="movie-collapsed-rectangle"){
+   movie.visible=true;movie.setBounds(8,12,0,48);rows.add(movieRectangle(movie));
+   movie.setSize(64,-2);rows.add(movieRectangle(movie));
+   movie.mode=vomLayer;movie.setBounds(1,3,10,20);rows.add(movieRectangle(movie));
+   movie.mode=vomMixer;movie.height=54;movie.width=72;movie.setPos(14,21);rows.add(movieRectangle(movie));
   }else if(id=="movie-action-globals"){
    global.Array=pages;global.Dictionary=words;
    movie.mode=vomLayer;movie.setBounds(9,13,80,45);movie.setPeriodEvent(19);

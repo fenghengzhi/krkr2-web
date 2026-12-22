@@ -144,14 +144,17 @@ function kagReferenceObserve(id){
  if(cleanup.count)throw new Exception("Reference cleanup: "+cleanup.join("|"));
  return result;
 }
-// taglist remains the explicitly supported Web ordering extension. It is not
-// a discriminator for private transport, even when an actual parameter has it.
+// The Web reader reuses its order array, even when a game supplies a field
+// named taglist. The field itself must retain the game's original object.
 function referenceTaglistExtension(){
  var p=new ReferenceParser(),value=%[name:"kept"],result,failed=false,primary;
  try{
-  referenceSeed(p,"references-reserved.ks",value);p.macroParams.taglist=value;p.macroParams.__kagReference=value;
-  var tag=referenceNext(p,"emit");result=int(tag.taglist instanceof "Array")+"|"+int(tag.taglist.find("taglist")>=0)+"|"+int(tag.__kagReference===value);
+  p.loadScenario("references-reserved.ks");var order=referenceNext(p,"enter").taglist;
+  p.macroParams.taglist=value;p.macroParams.__kagReference=value;
+  var tag=referenceNext(p,"emit");result=int(order instanceof "Array")+"|"+int(order.find("taglist")>=0)+"|"+int(tag.__kagReference===value);
+  result+="|"+int(tag.taglist===value);
   referenceFinish(p);
+  result+="|"+int(tag.taglist===order)+"|"+order.join(",");
  }catch(e){failed=true;primary=e;}
  try{invalidate p;}catch(e){if(failed)Debug.message("reference-cleanup:"+e.message);else throw e;}
  if(failed)throw primary;return result;

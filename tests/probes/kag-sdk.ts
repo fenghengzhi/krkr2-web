@@ -20,6 +20,7 @@ const routeReaders = {
   'return-frame-ticket': 'tripImport',
   'fields-night': 'slotLoad', 'fields-day': 'slotLoad',
   'order-native': 'orderImport',
+  'tag-data-native': 'tagDataImport',
   'live-scan-save': 'scanImport',
 }
 const routes = Object.keys(routeReaders)

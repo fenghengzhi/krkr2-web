@@ -1414,6 +1414,19 @@ public:
             return TJS_S_OK;
         }
         if(name == u"KAG.callback") return kagCallback(count, args, result);
+        if(name == u"KAG.publishOrder") {
+            if(count != 4) return TJS_E_BADPARAMCOUNT;
+            auto* tag = dynamic_cast<tTJSDictionaryObject*>(args[2]->AsObjectNoAddRef());
+            if(!tag || !dynamic_cast<tTJSArrayObject*>(args[3]->AsObjectNoAddRef()))
+                return TJS_E_INVALIDTYPE;
+            // Keep the Web attribute order available to direct readers while
+            // Dictionary.assign, Array.assign and saveStruct see game fields.
+            // A later script PropSet removes the hidden flag as usual.
+            const auto status = tag->PropSet(TJS_MEMBERENSURE | TJS_IGNOREPROP | TJS_HIDDENMEMBER,
+                u"taglist", nullptr, args[3], tag);
+            if(TJS_SUCCEEDED(status) && result) *result = static_cast<tjs_int>(1);
+            return status;
+        }
         if(name == u"KAG.hasLineFields") {
             if(count != 3) return TJS_E_BADPARAMCOUNT;
             auto* tag = dynamic_cast<tTJSDictionaryObject*>(args[2]->AsObjectNoAddRef());

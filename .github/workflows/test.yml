@@ -36,7 +36,7 @@ env:
 
 jobs:
   tools-types:
-    name: Typecheck engine, tests and build tools
+    name: Typecheck application, engine, tests and build tools
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -52,6 +52,9 @@ jobs:
       - run: |
           mkdir -p out/ci
           npm run typecheck:tools 2>&1 | tee out/ci/types-tsconfig.tools.json.log
+      - name: Check the application with browser DOM types
+        if: ${{ !cancelled() && steps.install-types.outcome == 'success' }}
+        run: ./node_modules/.bin/tsc -p tsconfig.json 2>&1 | tee out/ci/types-tsconfig.json.log
       - name: Check the engine without DOM types
         if: ${{ !cancelled() && steps.install-types.outcome == 'success' }}
         run: ./node_modules/.bin/tsc -p tsconfig.engine.json 2>&1 | tee out/ci/types-tsconfig.engine.json.log
@@ -1474,7 +1477,7 @@ jobs:
             tests/integration/window-draw-device.test.ts tests/conformance/multiwindow-windows.test.ts \
             tests/conformance/system-maintenance.test.ts tests/conformance/layer-cursor-hint.test.ts \
             tests/integration/layer-province.test.ts tests/integration/layer-text-contract.test.ts \
-            tests/integration/kag-text-units.test.ts tests/integration/kag.test.ts \
+            tests/integration/kag-text-units.test.ts tests/integration/kag.test.ts tests/integration/kag-tag-data.test.ts \
             tests/integration/kag-entity-cursor.test.ts tests/integration/layer-transfers.test.ts | tee out/ci/game-text-units.tap
       - name: Repeat XP3 indexing, dialogue, logging callbacks, Layer transfers, video arguments, pause and write barriers with JSPI
         if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
@@ -1498,7 +1501,7 @@ jobs:
             tests/integration/window-lifetime.test.ts tests/integration/window-main-window.test.ts \
             tests/conformance/mouse-event-order.test.ts \
             tests/integration/layer-province.test.ts tests/integration/layer-text-contract.test.ts \
-            tests/integration/kag-text-units.test.ts tests/integration/kag-return-lifetime.test.ts \
+            tests/integration/kag-text-units.test.ts tests/integration/kag-return-lifetime.test.ts tests/integration/kag-tag-data.test.ts \
             tests/integration/kag-live-tags.test.ts \
             tests/integration/event-actions.test.ts \
             tests/integration/sound-receivers.test.ts \
@@ -2968,7 +2971,7 @@ jobs:
         env:
           KRKR_KAG_SDK_IMPORT: '1'
           PLAYWRIGHT_JSON_OUTPUT_NAME: out/verification/kag-bookmark-browser/results.json
-        run: npx playwright test tests/browser/kag-macro-bookmark.spec.ts tests/browser/kag-return-frames.spec.ts tests/browser/kag-route-flags.spec.ts tests/browser/kag-field-reads.spec.ts --project=chromium --output=out/verification/kag-bookmark-browser --reporter=list,json
+        run: npx playwright test tests/browser/kag-macro-bookmark.spec.ts tests/browser/kag-return-frames.spec.ts tests/browser/kag-route-flags.spec.ts tests/browser/kag-field-reads.spec.ts tests/browser/kag-tag-data.spec.ts --project=chromium --output=out/verification/kag-bookmark-browser --reporter=list,json
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         if: always()
         with:

@@ -6,7 +6,7 @@ var __krkrKagDictionary=%[assign:Dictionary.assign,clear:Dictionary.clear];
 class __krkrKagState {
   var __kagId,__kagValue,__kagMacros=global.__host("KAG.packet"),__kagParams=global.__host("KAG.items"),
       __kagParamNames=global.__host("KAG.items"),__kagParamDepth=0,
-      __kagTag=global.__host("KAG.packet"),__kagTagList=global.__host("KAG.items"),__dicAssign,__dicClear;
+      __kagTag=global.__host("KAG.packet"),__kagTagList=global.__host("KAG.items"),__legacyOrder=false,__dicAssign,__dicClear;
   function __krkrKagState(){
     __dicAssign=global.__krkrKagDictionary.assign;
     __dicClear=global.__krkrKagDictionary.clear;
@@ -24,10 +24,10 @@ class __krkrKagState {
     var fields=global.__host("KAG.items"),values=global.__host("KAG.packet"),bindings=global.__host("KAG.items");
     fields.assign(dictionary);
     for(var i=0;i<fields.count;i+=2){
-      if(tag && fields[i]=="taglist")continue;
       // Array.assign copies properties raw, but an ordinary array index
       // read would execute them. Keep the descriptor until actual PropGet.
       var value=&fields[i+1],kind=typeof value;
+      if(tag && __legacyOrder && fields[i]=="taglist" && value===__kagTagList)continue;
       // Keep native Real variants as well: the host's parser-state numbers
       // represent integers, which must not erase a real's type or signed zero.
       if(kind=="Object" || kind=="Octet" || kind=="Real"){
@@ -91,8 +91,8 @@ class __krkrKagState {
         (__dicClear incontextof __kagTag)();__kagTagList.clear();
         operation = global.__host("KAG.step",parserId,clearing);
         if(typeof operation=="Integer")
-          return global.__host("KAG.packet","tagname","ch","text",$operation,
-            "taglist",global.__host("KAG.items","tagname","text"));
+          return __kagAcceptTag(global.__host("KAG.packet","tagname","ch","text",$operation),
+            global.__host("KAG.items","tagname","text"));
       } catch(error) {
         global.__host("KAG.cancel",parserId,clearing);
         throw error;
@@ -112,7 +112,7 @@ class __krkrKagState {
             references=void;
             (__dicClear incontextof __kagTag)();__kagTagList.clear();break;
           case "publishTag":
-            __kagAcceptTag(__kagResolveTag(a[0].value,references,a[0].references));break;
+            __kagPublish(a[0],references);break;
           case "lineTag":
             // Label, inline script and verbose log callbacks run between
             // DicClear and the first field write to this same Dictionary.
@@ -122,7 +122,7 @@ class __krkrKagState {
             break;
           case "tag":
             var tagOperation=a[0],tagArgs=a[1],tagPacket=a[2];
-            __kagAcceptTag(__kagResolveTag(tagPacket.value,references,tagPacket.references));
+            __kagPublish(tagPacket,references);
             if(references===void)references=global.__host("KAG.items");
             if(tagOperation=="eval")result=global.__host("KAG.evaluate",tagArgs[0],tagArgs[1]);
             else if(tagOperation=="log")global.__host("Debug.message",tagArgs[0]);
@@ -156,8 +156,7 @@ class __krkrKagState {
             break;
           case "callback":
             if(a[0] == "onJump" || a[0] == "onCall" || a[0] == "onReturn") {
-              var packet=a[1][0];a[1][0]=__kagAcceptTag(__kagResolveTag(packet.value,references,packet.references));
-              packet=void;
+              a[1][0]=__kagPublish(a[1][0],references);
             }
             result = global.__host("KAG.callback",parser,a[0],a[1]*);
             if(a[0]=="onLabel" || a[0]=="onScript")
@@ -167,7 +166,7 @@ class __krkrKagState {
           case "boolean": result = !!a[0]; break;
           case "eraseMacro":
             result = delete __kagMacros[a[0]]; break;
-          case "pushParams": __kagPushParams(__kagResolveTag(a[0].value,references,a[0].references)); break;
+          case "pushParams": __kagPushParams(__kagResolveTag(a[0].value,references,a[0].references),a[0].order); break;
           case "popParams":
             if(a[0]>__kagParams.count)throw new Exception("Missing KAG macro argument slot");
             __kagParamDepth = a[0]; break;
@@ -209,21 +208,27 @@ class __krkrKagState {
       }
     }
     return method=="getNextTag" && operation.value!==void
-      ? __kagResolveTag(operation.value,references,operation.references) : operation.value;
+      ? __kagPublish(operation,references) : operation.value;
   }
   function __kagClearParams() {
     __kagParams.clear(); __kagParamNames.clear(); __kagParamDepth=0;
   }
-  function __kagPushParams(values) {
+  function __kagPushParams(values,order) {
     var depth=__kagParamDepth++;
-    __kagParamNames[depth]=values.taglist; delete values.taglist;
+    __kagParamNames[depth]=order;
     if(depth==__kagParams.count) __kagParams.add(global.__host("KAG.packet"));
     (__dicAssign incontextof __kagParams[depth])(values);
   }
-  function __kagAcceptTag(next) {
-    __kagTagList.assign(next.taglist);
+  function __kagPublish(packet,references) {
+    return __kagAcceptTag(__kagResolveTag(packet.value,references,packet.references),packet.order,packet.hasTaglist);
+  }
+  function __kagAcceptTag(next,order,hasTaglist=false) {
+    __kagTagList.assign(order);
     (__dicAssign incontextof __kagTag)(next);
-    __kagTag.taglist = __kagTagList;
+    // Authored attributes always win. Only old kernels need to expose the
+    // Web order as a normal member, filtered by identity on the return trip.
+    __legacyOrder=!hasTaglist && !global.__host("KAG.publishOrder",__kagId,__kagTag,__kagTagList);
+    if(__legacyOrder)__kagTag.taglist=__kagTagList;
     return __kagTag;
   }
   function store() {
@@ -298,8 +303,7 @@ class KAGParser {
     state.run(this,"${name}",string(&args[0]));
   }`).join('\n')}
   function getNextTag() {
-    var state=global.__host("KAG.state",this),next=state.run(this,"getNextTag");
-    return next===void ? void : state.__kagAcceptTag(next);
+    return global.__host("KAG.state",this).run(this,"getNextTag");
   }
   ${['clear', 'clearCallStack', 'popMacroArgs'].map(name => `function ${name}() {
     global.__host("KAG.state",this).run(this,"${name}");

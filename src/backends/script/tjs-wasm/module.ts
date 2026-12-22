@@ -70,7 +70,7 @@ export interface WasmManifest {
     hostObjectLifetime?: number
     /** Match a borrowed closure's Object against a live weak observation. */
     nativeOwnerComparison?: number
-    /** Direct KAG member calls and anonymous TVP expression evaluation. */
+    /** Direct KAG calls, anonymous TVP expressions and hidden tag order. */
     nativeKagDispatch?: number
     /** Host records and lists become native containers on the resumed VM stack. */
     deferredHostContainers?: number

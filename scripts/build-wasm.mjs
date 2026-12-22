@@ -101,7 +101,7 @@ manifest.capabilities = {
   objectFinalization: 1,
   hostObjectLifetime: 1,
   nativeOwnerComparison: 1,
-  nativeKagDispatch: 2,
+  nativeKagDispatch: 3,
   deferredHostContainers: 1,
   objectIdentity: 1,
   soundObjectLifetime: 1,

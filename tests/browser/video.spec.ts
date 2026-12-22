@@ -219,8 +219,7 @@ movie.audioVolume=50000;movie.audioBalance=-100000;Debug.message("overlay-ready=
         paused: video.paused,
       }
     })
-    const png = await video.screenshot()
-    const pixel = await page.evaluate(
+    const displayedPixel = async () => page.evaluate(
       async (url) => {
         const bitmap = await createImageBitmap(await (await fetch(url)).blob()),
           surface = new OffscreenCanvas(bitmap.width, bitmap.height),
@@ -231,8 +230,9 @@ movie.audioVolume=50000;movie.audioBalance=-100000;Debug.message("overlay-ready=
             .data,
         ]
       },
-      'data:image/png;base64,' + png.toString('base64'),
+      'data:image/png;base64,' + (await video.screenshot()).toString('base64'),
     )
+    const pixel = await displayedPixel()
     expect(pixel[0]).toBeGreaterThan(100)
     expect(pixel[1]).toBeGreaterThan(100)
     expect(pixel[2]).toBeLessThan(30)
@@ -240,6 +240,21 @@ movie.audioVolume=50000;movie.audioBalance=-100000;Debug.message("overlay-ready=
       body: JSON.stringify({ ...presentation, pixel }),
       contentType: 'application/json',
     })
+    const original = await video.elementHandle()
+    expect(original).not.toBeNull()
+    await evaluate(page, '(movie.setSize(0,48),[movie.width,movie.height,movie.visible].join(","))', '0,48,1')
+    await expect(video).toBeHidden()
+    expect(await video.evaluate(node => node.getBoundingClientRect().width)).toBe(0)
+    await evaluate(page, '(movie.setBounds(20,10,64,-1),movie.height)', '-1')
+    await expect(video).toBeHidden()
+    expect(await video.evaluate(node => node.getBoundingClientRect().height)).toBe(0)
+    await evaluate(page, '(movie.height=48,[movie.width,movie.height,movie.visible,movie.frame].join(","))', '64,48,1,6')
+    await expect(video).toBeVisible()
+    expect(await original!.evaluate(node => node.isConnected && node === document.querySelector('video'))).toBe(true)
+    await original!.dispose()
+    await expect(video).toHaveAttribute('data-presented-time', '0.5')
+    expect(await video.evaluate(node => (node as HTMLVideoElement).currentTime)).toBeCloseTo(presentation.position, 4)
+    await expect.poll(displayedPixel).toEqual(pixel)
     await evaluate(page, '(function(){window.setZoom(2,1);return window.zoomNumer;})()', '2')
     expect(
       (await video.boundingBox())!.width / (await page.locator('canvas').boundingBox())!.width,

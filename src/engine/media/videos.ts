@@ -279,7 +279,9 @@ export class VideoService {
       const value = changes[field]!
       if (field === 'visible') state.visible = !!value
       else {
-        if (Math.abs(value) > 65536 || ((field === 'width' || field === 'height') && (value <= 0 || value > 4096)))
+        // This is the requested output rectangle, independent of the decoded
+        // bitmap. Scripts can collapse it during a transition, then restore it.
+        if (Math.abs(value) > 65536 || ((field === 'width' || field === 'height') && value > 4096))
           throw new Error('Invalid video bounds')
         state[field] = value
       }

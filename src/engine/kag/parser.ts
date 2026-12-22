@@ -29,11 +29,16 @@ const special = new Set([
   'call',
   'return',
 ])
-const tag = (tagname: string, attributes: RecordData = {}): RecordData => ({
-  tagname,
-  ...attributes,
-  taglist: ['tagname', ...Object.keys(attributes)],
+// The order of the source attributes belongs to the parser. A game may
+// itself supply "taglist", including a property, an object or explicit void.
+// Keep the order outside the Dictionary on every crossing of the VM boundary.
+const tagPacket = ({ values, names }: Pick<TagState, 'values' | 'names'>): RecordData => ({
+  ...tagReferences(values),
+  order: names,
+  hasTaglist: Object.hasOwn(values, 'taglist'),
 })
+const tag = (tagname: string, attributes: RecordData = {}): RecordData =>
+  tagPacket({ values: { tagname, ...attributes }, names: ['tagname', ...Object.keys(attributes)] })
 const hexStack = (values: number[]) =>
   values.map((value) => (value >>> 0).toString(16).padStart(8, '0')).join('')
 function parseHex(value: Data, restoring = false): number[] {
@@ -130,8 +135,7 @@ export class KagParser {
   }
   private *tagEffect(state: TagState, kind: string, ...args: Data[]): Task {
     state.published = true
-    const reply = record(yield* this.effect('tag', kind, args,
-      tagReferences({ ...state.values, taglist: state.names })))
+    const reply = record(yield* this.effect('tag', kind, args, tagPacket(state)))
     const current = this.decodeFields(reply.tag)
     // Expressions can edit the same dictionary retained by an earlier caller.
     // Preserve those writes, including deletes and live object values.
@@ -139,13 +143,12 @@ export class KagParser {
     Object.assign(state.values, current.values)
     state.names.length = 0
     for (const name of current.names) state.names.push(name)
-    state.values.taglist = state.names
     return reply.value
   }
   private *controlExpression(state: TagState, boolean = false): Task {
     const source = yield* this.text(yield* this.readTagValue(state, 'exp'))
     if (!source) {
-      yield* this.effect('publishTag', tagReferences({ ...state.values, taglist: state.names }))
+      yield* this.effect('publishTag', tagPacket(state))
       throw new TvpError('TVPKAGSyntaxError')
     }
     return yield* this.tagEffect(state, 'eval', source, boolean)
@@ -479,8 +482,7 @@ export class KagParser {
       yield* this.writeTag(state, field, value)
       state.names.push(field)
     }
-    state.values.taglist = state.names
-    return state.values
+    return tagPacket(state)
   }
   private *readTag(source: string, start: number, lineCommand: boolean, inherited?: TagState): Task<ParsedTag> {
     const header = lexTag(source, start, lineCommand), name = header.name
@@ -501,14 +503,13 @@ export class KagParser {
       catch (error) {
         if (error instanceof KagTagSyntaxError) {
           this.curPos = error.position
-          yield* this.effect('publishTag', tagReferences({ ...values, taglist: names }))
+          yield* this.effect('publishTag', tagPacket(state))
         }
         throw error
       }
       if (next.done) {
         const token = next.value
         this.curPos = token.lineCommand ? token.end : token.end - 1
-        values.taglist = names
         return { token, state, condition, kind }
       }
       const attribute = next.value
@@ -646,7 +647,7 @@ export class KagParser {
         if (error instanceof KagTagSyntaxError) this.curPos = error.position
         throw error
       }
-      const { token, state, condition, kind } = parsed, { values } = state
+      const { token, state, condition, kind } = parsed
       // A consumed control tag must be cleared before the next internal
       // iteration, just as a returned tag is cleared at the next public call.
       clearPublishedTag = state.published
@@ -722,7 +723,7 @@ export class KagParser {
         if (macro !== undefined) {
           if (this.macroDepth >= 4096) throw new Error('KAG macro argument stack budget exceeded')
           this.macroDepth++
-          yield* this.effect('pushParams', tagReferences(values))
+          yield* this.effect('pushParams', tagPacket(state))
         }
         continue
       }
@@ -736,7 +737,7 @@ export class KagParser {
         if (
           yield* this.callback(
             kind === 'jump' ? 'onJump' : kind === 'call' ? 'onCall' : 'onReturn',
-            tagReferences(values),
+            tagPacket(state),
           )
         ) {
           if (kind === 'return') yield* this.popCall(storage, target)
@@ -762,7 +763,7 @@ export class KagParser {
         if (!(yield* this.effect('eraseMacro', name))) throw new TvpError('TVPUnknownMacroName', [name])
       }
       this.advance(token)
-      if (!kind) return values
+      if (!kind) return tagPacket(state)
     }
   }
 

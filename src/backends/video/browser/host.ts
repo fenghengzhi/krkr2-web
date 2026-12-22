@@ -540,7 +540,9 @@ export class WebVideoHost {
             zoomNumer: view?.zoomNumer ?? 1,
             zoomDenom: view?.zoomDenom ?? 1,
             geometry,
-          })
+          }),
+          displayWidth = s.width > 0 ? Math.max(0, output.width) : 0,
+          displayHeight = s.height > 0 ? Math.max(0, output.height) : 0
         Object.assign(movie.container.style, {
           position: 'absolute',
           // Overlay/mixer rectangles use GetWindowHandle's client offset,
@@ -548,9 +550,12 @@ export class WebVideoHost {
           // travel through the scrolling PaintBox; adding layerLeft here is wrong.
           left: `${output.left * sx}px`,
           top: `${output.top * sy}px`,
-          width: `${(s.mode === 2 ? Math.max(0, output.width) : output.width) * sx}px`,
-          height: `${(s.mode === 2 ? Math.max(0, output.height) : output.height) * sy}px`,
-          visibility: layer || !s.visible || view?.visible === false ? 'hidden' : 'visible',
+          // CSS rejects a negative dimension and would keep the previous
+          // picture on screen. Collapse the output only, keeping the media
+          // element connected and the script's signed rectangle intact.
+          width: `${displayWidth * sx}px`,
+          height: `${displayHeight * sy}px`,
+          visibility: layer || !displayWidth || !displayHeight || !s.visible || view?.visible === false ? 'hidden' : 'visible',
           overflow: 'hidden',
           backgroundColor: `#${(s.mixingMovieBGColor & 0xffffff).toString(16).padStart(6, '0')}`,
         })

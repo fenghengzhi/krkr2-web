@@ -22,6 +22,22 @@ async function scenario(binary: boolean, body: (f: Fixture) => Promise<void>) {
 
 for (const binary of [false, true]) {
   const name = binary ? 'bytecode' : 'source'
+  for (const mode of [0, 2, 3]) test(`${name}/mode ${mode}: an empty movie rectangle preserves the open graph and position`,
+    { timeout: 60000 }, () => scenario(binary, async f => {
+      await f.execute(`movie.mode=${mode};movie.visible=true;movie.setBounds(8,12,0,48);movie.open("movie.mp4");`)
+      const id = f.video.onlyId(), graph = f.video.movies.get(id)!
+      assert.equal(await f.session.evaluate('[movie.left,movie.top,movie.width,movie.height,movie.visible].join(",")'), '8,12,0,48,1')
+      await f.execute('movie.play();movie.setSize(64,-2);')
+      assert.equal(await f.session.evaluate('[movie.width,movie.height,movie.visible,movie.__videoStatus].join(",")'), '64,-2,1,play')
+      assert.equal(graph.height, -2)
+      await f.execute('movie.height=48;movie.setPos(17,29);')
+      assert.equal(await f.session.evaluate('[movie.left,movie.top,movie.width,movie.height,movie.visible].join(",")'), '17,29,64,48,1')
+      assert.equal(f.video.movies.get(id), graph)
+      assert.equal(f.video.commands.filter(row => row.op === 'open').length, 1)
+      assert.equal(f.video.closedIds.length, 0)
+      await f.execute('movie.width=0;movie.close();')
+      assert.equal(await f.session.evaluate('[movie.width,movie.height,movie.visible].join(",")'), '0,48,1')
+    }))
   test(`${name}: layer video position changes both Layers while retaining its independent overlay rectangle`,
     { timeout: 60000 }, () => scenario(binary, async (f) => {
       await f.execute('movie.setPos(17,23);')

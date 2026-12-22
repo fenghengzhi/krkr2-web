@@ -138,15 +138,21 @@ function tripImport(path){
  try{result=tripLoad(p,path);}catch(e){invalidate p;throw e;}
  invalidate p;return result;
 }
-function tripNewReader(){
+function tripNewReader(checkOrder=false){
  var realDictionary=global.Dictionary,realArray=global.Array,rows=[],p,failed=false,problem;
- var gameDictionary=%[],gameArray=%[];
+ var gameDictionary=%[],gameArray=%[],fields=[],names=[];
  try{
   global.Dictionary=gameDictionary;global.Array=gameArray;
   p=new KAGParser();p.ignoreCR=true;p.debugLevel=tkdlNone;
   p.loadScenario("trip-letters.ks");
   var first=p.getNextTag();
-  rows.add(first.text);rows.add(first.taglist.join(","));
+  // Both players expose the actual tag through Dictionary enumeration.
+  // The Web reader also offers direct access to its source order.
+  fields.assign(first);
+  for(var i=0;i<fields.count;i+=2)names.add(fields[i]);
+  names.sort();
+  rows.add(first.text);rows.add(names.join(","));
+  if(checkOrder && first.taglist.join(",")!="tagname,text")throw new Exception("Lost text order");
   var saved=p.store(),second=p.getNextTag();
   rows.add(int(first===second));rows.add(second.text);
   p.restore(saved);rows.add(p.getNextTag().text);

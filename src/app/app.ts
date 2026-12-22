@@ -336,7 +336,7 @@ export function mountApp(root: HTMLDivElement): void {
     el<HTMLButtonElement>('stop').disabled = !player
     el<HTMLButtonElement>('restart').disabled = busy || !lastFiles
     el<HTMLButtonElement>('retry-zip-project').disabled = busy || !lastFiles
-    launchConfig.disabled = configChoice.hidden || busy || !lastFiles || !!saveJob || !launcherList.value
+    launchConfig.disabled = !!configChoice.hidden || busy || !lastFiles || !!saveJob || !launcherList.value
     el<HTMLButtonElement>('evaluate').disabled =
       busy || !snapshot || !['ready', 'running'].includes(snapshot.state)
     const nativeSaves = el<HTMLSelectElement>('save-format').value === 'native'
