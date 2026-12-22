@@ -4,7 +4,8 @@ import { readFileSync } from 'node:fs'
 import { readVideoTimeline } from '../../src/formats/video/mp4.ts'
 import { hasClockAlignedPresentation, VideoSampleHistory, videoSeekTime, videoSeekIndexPending, seekVideoClock,
   matchesVideoClock, frozenSeekTime, truncatedFramePair, waitForClockPresentation, pausedSeekExcursion, positionPresentationTarget,
-  pausedVisibleRetry, frameRetryTarget, preparedOpeningTarget, departedFrame, type ClockPresentationSource, type ClockPresentationTarget } from '../../src/backends/video/browser/clock-seek.ts'
+  pausedVisibleRetry, frameRetryTarget, preparedOpeningTarget, departedFrame, initialFrameSample,
+  type ClockPresentationRecovery, type ClockPresentationSource, type ClockPresentationTarget } from '../../src/backends/video/browser/clock-seek.ts'
 import type { VideoTimeline } from '../../src/engine/ports/video.ts'
 import { videoFrameAt, videoPresentedFrameAt, videoReportedFrameAt } from '../../src/engine/media/video-time.ts'
 
@@ -115,7 +116,7 @@ test('a matching media clock joins a pending seek or decoded-data wait without r
 /** Controlled media/callback boundaries; real decoding and complete RGBA
  * handoffs remain in the three-browser video-audio-tracks/handoff suites. */
 function fixture(aborted = false, source?: ClockPresentationSource,
-  target?: ClockPresentationTarget, position = 500) {
+  target?: ClockPresentationTarget, position = 500, recovery?: ClockPresentationRecovery) {
   const abort = new AbortController(), callbacks = new Map<number, VideoFrameRequestCallback>(),
     cancelled: number[] = [], observed: number[] = [], order: string[] = []
   let id = 0, resolveSeek!: () => void, expire!: () => void, timerCleared = false,
@@ -133,7 +134,7 @@ function fixture(aborted = false, source?: ClockPresentationSource,
     () => { if (!current) throw new Error('Graph or operation was superseded') },
     () => { order.push('seek'); state.currentTime = position / 1000; return pendingSeek },
     (expired) => { expire = expired; return () => { timerCleared = true } },
-    (metadata) => observed.push(metadata.mediaTime), source, target)
+    (metadata) => observed.push(metadata.mediaTime), source, target, recovery)
   void pending.then(() => { outcome = 'resolved' }, () => { outcome = 'rejected' })
   const metadata = (change: Partial<VideoFrameCallbackMetadata> = {}): VideoFrameCallbackMetadata => ({
     presentationTime: performance.now(), expectedDisplayTime: performance.now(),
@@ -386,6 +387,67 @@ test('Layer SetFrame retries identify both sides of the truncated clock but neve
     duplicate.splice(i, 0, times[i]!)
     assert.equal(truncatedFramePair({ ...timeline, times: duplicate }, 833.3333), undefined)
   }
+})
+
+test('a paused Layer must not publish either neighbour of an exact frame boundary', async () => {
+  const timeline = await readVideoTimeline(new Uint8Array(readFileSync(new URL('../fixtures/video/colors.mp4', import.meta.url))))
+  assert(timeline)
+  for (const position of [500, 1000]) for (const order of ['seek-first', 'frame-first', 'cancel', 'expired']) {
+    const target = frameRetryTarget(timeline, position, true)
+    const recovery = { contains: target.contains, boundaryClock: target.boundaryClock,
+      schedule: () => () => {}, alternate: () => undefined }
+    assert.equal(initialFrameSample(recovery, position), recovery)
+    const f = fixture(false, undefined, undefined, position, recovery)
+    try {
+      if (order === 'seek-first') { f.seeked(); await Promise.resolve() }
+      const seconds = position / 1000
+      f.fire({ mediaTime: seconds - 1 / 12, presentedFrames: 8 })
+      f.fire({ mediaTime: seconds + 1 / 12, presentedFrames: 9 })
+      f.fire({ mediaTime: seconds, presentedFrames: 9 })
+      f.fire({ mediaTime: seconds, presentedFrames: 10, presentationTime: -1 })
+      assert.deepEqual(f.observed, [])
+      assert.equal(f.outcome, 'pending')
+      assert.equal(f.callbacks.size, 1)
+      if (order === 'cancel' || order === 'expired') {
+        if (order === 'cancel') f.abort.abort()
+        else f.expire()
+        await assert.rejects(f.pending, order === 'cancel' ? /cancelled/ : /timed out/)
+        assert.deepEqual(f.observed, [])
+      } else {
+        f.fire({ mediaTime: seconds, presentedFrames: 11 })
+        if (order === 'frame-first') {
+          await Promise.resolve()
+          assert.equal(f.outcome, 'pending')
+          f.seeked()
+        }
+        await f.pending
+        assert.equal(f.state.currentTime, seconds)
+        assert.deepEqual(f.observed, [seconds])
+      }
+      assert.equal(f.timerCleared, true)
+      assert.equal(f.callbacks.size, 0)
+    } finally { f.abort.abort(); await f.pending.catch(() => {}) }
+  }
+})
+
+test('a nominal Layer frame must not turn an ambiguous, edited or rounded timestamp into an exact boundary', () => {
+  const timeline = { ...sourceClock([0, 250, 500, 750, 1000]).timeline, frameDuration: 250 }
+  const at = (source: VideoTimeline, position: number) => {
+    const target = frameRetryTarget(source, position, true)
+    return initialFrameSample({ contains: target.contains, boundaryClock: target.boundaryClock,
+      alternate: () => undefined, schedule: () => () => {} }, position)
+  }
+  assert(at(timeline, 500))
+  for (const start of [500.0000000000001, 499.99999999999994])
+    assert(at({ ...timeline, times: [0, start, 750] }, 500))
+  assert.equal(at({ ...timeline, times: [0, 499.9999, 750] }, 500), undefined)
+  for (const time of [0, 499.9999, 500.0001, 625, 1250, NaN]) assert.equal(at(timeline, time), undefined)
+  assert.equal(at({ ...timeline, times: [0, 500, 500, 750] }, 500), undefined)
+  assert.equal(at({ ...timeline, times: [0, 500.0001, 750] }, 500.0001), undefined)
+  const fragment = { ...timeline, videoTracks: [{ ...timeline, id: 1, width: 64, height: 48,
+    fragmentStarts: [{ decodeTime: 500, presentationTime: 750 }] }] }
+  assert.equal(at(fragment, 500), undefined)
+  assert(frameRetryTarget(fragment, 500, true).contains(750))
 })
 
 test('a late playback callback from 2.583 s cannot release a paused SetFrame at 500 ms', async () => {

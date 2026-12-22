@@ -4,6 +4,8 @@ import { test, expect, observeVideoFrames } from '../helpers/video-presentation-
 import { readFileSync } from 'node:fs'
 import { evaluate } from '../helpers/browser-expression.ts'
 import { installHandoffReadbacks, type ProbeWindow } from '../helpers/video-handoff-capture.ts'
+import { installVideoSeekRegistrations, observeVideoSeekRegistrations } from '../helpers/video-seek-registration.ts'
+import { attachStartup, observeStartup } from '../helpers/startup-observation.ts'
 async function waitForPlayback(page: Page, marker: string): Promise<void> {
   // Console editing may scroll the stage out of view. Playback tests observe a visible stage.
   await page.locator('canvas').scrollIntoViewIfNeeded()
@@ -82,9 +84,11 @@ for (const backend of ['asyncify', 'jspi'])
 for (const backend of ['asyncify', 'jspi'])
   test(`${backend}: video frames reach two layers with seeking, prepare, period and shutdown`, async ({
     page,
-  }) => {
+  }, info) => {
     const errors: string[] = []
     page.on('pageerror', (error) => errors.push(error.message))
+    await observeStartup(page)
+    await installVideoSeekRegistrations(page, true)
     await observeVideoFrames(page, { passive: true })
     await installHandoffReadbacks(page)
     await page.goto(`/?backend=${backend}`)
@@ -122,8 +126,22 @@ Debug.message("video-ready="+movie.originalWidth+","+movie.originalHeight+","+mo
         buffer: readFileSync(new URL('../fixtures/video/colors.mp4', import.meta.url)),
       },
     ])
-    await expect(page.locator('#logs')).toContainText('video-ready=64,48,18,1500')
-    await expect(page.locator('#logs')).toContainText('video-period=2')
+    try {
+      await expect(page.locator('#logs')).toContainText('video-ready=64,48,18,1500')
+      await expect(page.locator('#logs')).toContainText('video-period=2')
+    } catch (error) {
+      // The log placeholder can outlive both Worker startup and the
+      // decoder's first request. Preserve both observations on failure.
+      const records = await Promise.allSettled([
+        attachStartup(page, info, 'video-prepare', errors),
+        observeVideoSeekRegistrations(page).then(submissions => info.attach('prepare-submissions', {
+          body: JSON.stringify(submissions), contentType: 'application/json',
+        })),
+      ])
+      const missing = records.flatMap(record => record.status === 'rejected' ? [record.reason] : [])
+      if (missing.length) throw new AggregateError([error, ...missing], 'Video startup and observation failed', { cause: error })
+      throw error
+    }
     // onPeriod runs before the silent pause and rewind. Inspect after the
     // callback has returned, without seeking or waiting for a colour.
     await evaluate(page, '[movie.__videoStatus,movie.frame,movie.position].join("|")', 'pause|0|0')

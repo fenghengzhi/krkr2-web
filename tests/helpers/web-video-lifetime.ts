@@ -92,6 +92,7 @@ export type WebVideoLifetimeCase =
   | 'retain-zero-opening'
   | 'stalled-private-preroll'
   | 'regressed-private-preroll'
+  | 'late-private-preroll'
   | 'reverted-private-preroll'
   | 'opening-retry'
   | 'opening-retry-drift'
@@ -121,6 +122,7 @@ export type WebVideoLifetimeCase =
   | 'rebuilt-deadline'
   | 'switch-audio-duration'
   | 'public-seek-index'
+  | 'paused-layer-boundary'
   | 'paused-layer-recovery'
   | 'paused-layer-suspend'
 const check = (value: unknown, message: string) => {
@@ -202,7 +204,8 @@ export async function exerciseWebVideoLifetime(name: WebVideoLifetimeCase, bytes
   const emptyCounters = name === 'refresh-empty-mixer' || name === 'refresh-empty-overlay'
   const openingEof = name.startsWith('opening-eof-')
   const revertedPreroll = name === 'reverted-private-preroll'
-  const regressedPreroll = name === 'regressed-private-preroll' || revertedPreroll
+  const latePreroll = name === 'late-private-preroll'
+  const regressedPreroll = name === 'regressed-private-preroll' || revertedPreroll || latePreroll
   const stalledPreroll = name === 'stalled-private-preroll' || regressedPreroll
   let regressedAt: number | undefined, stoppedPrerollClock: number | undefined
   const exhaustion = { ends: 0, registrations: 0, replay: -1, private: false }
@@ -384,8 +387,9 @@ export async function exerciseWebVideoLifetime(name: WebVideoLifetimeCase, bytes
             seeking = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, 'seeking')!.get!
           // Keep the first intermediate request pending. Reissuing it must
           // retire the withheld callback before touching the real clock.
+          let delayed = false
           Object.defineProperty(element, 'seeking', { configurable: true,
-            get: () => opening.writes.length === 1 || seeking.call(element) })
+            get: () => opening.writes.length === 1 || delayed || seeking.call(element) })
           Object.defineProperty(element, 'currentTime', { configurable: true, get: () => clock.get!.call(element),
             set(value: number) {
               if (revertedPreroll && !opening.writes.length) {
@@ -399,6 +403,17 @@ export async function exerciseWebVideoLifetime(name: WebVideoLifetimeCase, bytes
                 // or at the later stopped clock. Seek the real decoder.
                 check(value === .125 && held.size === 0 && frames.size === 1 && element.paused,
                   'The stalled request was not retired before the regression')
+                if (latePreroll) {
+                  // Tests 459: keep the rollback hidden past the second
+                  // one-second check. The seek to zero itself remains real.
+                  delayed = true
+                  const release = window.setTimeout(() => {
+                    delayed = false
+                    traceOpening?.('late-settlement')
+                    element.dispatchEvent(new Event('timeupdate'))
+                  }, 1367)
+                  openingEvents.signal.addEventListener('abort', () => clearTimeout(release), { once: true })
+                }
                 clock.set!.call(element, revertedPreroll ? stoppedPrerollClock! : 0)
                 traceOpening?.(revertedPreroll ? 'return-to-stop' : 'return-to-zero')
                 return
@@ -1230,6 +1245,72 @@ export async function exerciseWebVideoLifetime(name: WebVideoLifetimeCase, bytes
             switchEvidence.push({ position, writes: writes.slice(), cancelled: true, closed: mixer })
           }
         } finally { releasePlay() }
+      }
+    } else if (name === 'paused-layer-boundary') {
+      const timeline = await readVideoTimeline(bytes)
+      if (!timeline || timeline.times.length !== 18) throw new Error('Expected 18 colour samples')
+      await send({ op: 'open', id: 7, epoch: 1, name: 'colors.mp4', bytes, timeline,
+        settings: { ...defaultVideoSettings(), mode: 1, visible: true } })
+      await send({ op: 'pause', id: 7, epoch: 1 })
+      const video = node.querySelector('video')!, clock = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, 'currentTime')!
+      const context = new OffscreenCanvas(64, 48).getContext('2d', { willReadFrequently: true })!
+      const pixels = () => {
+        context.drawImage(video, 0, 0)
+        return context.getImageData(0, 0, 64, 48).data
+      }
+      // Keep a real submission of a preceding green picture out of the
+      // host's history. Deliver it with a fresh timestamp in the setter
+      // for the first blue picture, before the real target can arrive.
+      const prior: VideoFrameCallbackMetadata[] = []
+      video.requestVideoFrameCallback((_now, metadata) => { prior.push(metadata) })
+      video.currentTime = .5
+      await until(() => !!prior.length && !video.seeking && video.readyState >= 2)
+      const late = prior[0]!
+      check(Math.abs(late.mediaTime - .5) <= 1e-6 && pixels()[1]! > 240, 'Expected the first green sample')
+      const request = video.requestVideoFrameCallback.bind(video), writes: number[] = []
+      let queued: { id: number; deliver: VideoFrameRequestCallback } | undefined
+      // The observed WebKit pause was still on the red span. Its next
+      // callback at 500 ms belonged to neither the pause nor the seek.
+      let report: number | undefined = .2816710833333406, rearmed = false
+      video.requestVideoFrameCallback = deliver => {
+        const id = request(deliver)
+        if (!writes.length) queued = { id, deliver }
+        return id
+      }
+      Object.defineProperty(video, 'currentTime', { configurable: true,
+        get() { return report ?? clock.get!.call(video) },
+        set(value: number) {
+          writes.push(value)
+          report = undefined
+          if (queued) {
+            const { id, deliver } = queued
+            queued = undefined
+            video.cancelVideoFrameCallback(id)
+            const now = performance.now()
+            deliver(now, { ...late, presentationTime: now, expectedDisplayTime: now })
+            rearmed = frames.size === 1
+          }
+          clock.set!.call(video, value)
+        } })
+      for (const [epoch, frame, channel] of [[2, 12, 2], [3, 6, 1], [4, 6, 1]] as const) {
+        // The second request sees the correct DOM clock with the wrong
+        // picture. The third already has both and must not seek again.
+        if (epoch === 3) report = .5
+        const before = writes.length
+        const result = await send({ op: 'seek', id: 7, epoch, frame })
+        const event = result.events[0], actual = pixels()
+        if (result.events.length !== 1 || event?.type !== 'frame' || !event.pixels)
+          throw new Error('A frame request must deliver exactly one picture')
+        const picture = event.pixels.data, position = frame / 12
+        check(rearmed && !frames.size && video.paused && !video.seeking && video.currentTime === position &&
+          clock.get!.call(video) === position && result.snapshot?.frame === frame &&
+          result.snapshot.position === position * 1000 && result.snapshot.status === 'pause' &&
+          actual.length === picture.length && actual.every((byte, i) => picture[i] === byte) &&
+          actual.every((byte, i) => i % 4 === 3 ? byte === 255 : i % 4 === channel ? byte > 240 : byte < 15),
+        'Adjacent picture escaped the Layer seek ' + JSON.stringify({ frame, late, writes, rearmed, snapshot: result.snapshot }))
+        const changes = writes.slice(before)
+        check(epoch === 4 ? !changes.length : changes[0] === position, 'Incorrect same-clock refresh')
+        switchEvidence.push({ epoch, frame, rearmed, changes, comparedBytes: picture.length, late })
       }
     } else if (name === 'paused-layer-recovery' || name === 'paused-layer-suspend') {
       const timeline = await readVideoTimeline(bytes)

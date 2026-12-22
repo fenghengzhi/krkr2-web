@@ -1,9 +1,11 @@
 import type { Page } from '@playwright/test'
 
-export type OpeningMode = 'return' | 'short-range' | 'stop' | 'regressed' | 'stalled'
+export type OpeningMode = 'return' | 'short-range' | 'stop' | 'regressed' | 'stalled' | 'replay'
 export interface DelayedOpening {
   playing?: number
-  released?: { at: number; position: number; reported: number; muted: boolean; private: boolean }
+  released?: { at: number; position: number; reported: number; muted: boolean; private: boolean; time: number; count: number }
+  ends: number
+  retiredOpenings: number
   frames: { time: number; count: number; at: number; clock: number; delayed: boolean }[]
   seeks: { from: number; reported: number; to: number; paused: boolean; pending: number; private: boolean }[]
   samples: { at: number; position: number; picture: number }[]
@@ -27,7 +29,8 @@ export async function installDelayedOpening(page: Page, mode: OpeningMode, targe
       cancel = HTMLVideoElement.prototype.cancelVideoFrameCallback,
       clock = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, 'currentTime')!,
       pending = new Set<number>(), held = new Map<number, () => void>(), retired: (() => void)[] = []
-    const trace: DelayedOpening = { frames: [], seeks: [], samples: [], progress: [], original: [], later: [], held: 0, cancelled: 0, pending: 0 }
+    const trace: DelayedOpening = { frames: [], seeks: [], samples: [], progress: [], original: [], later: [],
+      held: 0, cancelled: 0, pending: 0, ends: 0, retiredOpenings: 0 }
     const owner = window as unknown as DelayedOpeningWindow
     owner.openingTrace = () => ({ ...trace, held: held.size, pending: pending.size })
     owner.releaseLate = () => {
@@ -35,7 +38,7 @@ export async function installDelayedOpening(page: Page, mode: OpeningMode, targe
       for (const call of calls) call()
       return calls.length
     }
-    let decoder: HTMLVideoElement | undefined, first: (() => void) | undefined
+    let decoder: HTMLVideoElement | undefined, first: { id: number; time: number; count: number; deliver(): void } | undefined
     const read = (video: HTMLVideoElement) => {
       const context = new OffscreenCanvas(64, 48).getContext('2d', { willReadFrequently: true })!
       // Exclude this independent copy from the host readback observer.
@@ -82,12 +85,23 @@ export async function installDelayedOpening(page: Page, mode: OpeningMode, targe
           clock.set!.call(video, value)
         },
       })
+      // WebKit can reach EOF before drawImage shows the late picture.
+      // The host retires the old registration and replays the private
+      // decoder. Keep holding the new request until the same real image
+      // and timing requirements are met on that playback.
+      let pass = 0
+      video.addEventListener('ended', () => {
+        if (video.ended && video.paused) { trace.ends++; pass++ }
+      })
       video.addEventListener('playing', () => {
-        trace.playing = performance.now()
+        if (trace.released || trace.seeks.length) return
+        trace.playing ??= performance.now()
+        const current = ++pass
         const sample = () => {
-          if (!video.isConnected || video.paused || video.ended) return
+          if (pass !== current || trace.released || trace.seeks.length || !video.isConnected || video.paused || video.ended) return
           const position: number = clock.get!.call(video)
           captureOpening(video, position, 'playing')
+          if (mode === 'replay' && !trace.ends) return
           if (position < releaseAt || !first) { setTimeout(sample, 20); return }
           // The decoded image can lag the media clock (Chromium showed
           // picture 1 at 2.100647 s). Establish the intended *input* to
@@ -104,21 +118,22 @@ export async function installDelayedOpening(page: Page, mode: OpeningMode, targe
           }
           trace.later = pixels
           trace.released = { position, at: performance.now(), reported: video.currentTime, muted: video.muted,
+            time: first.time, count: first.count,
             private: !!video.closest('.video-presentation-surface') }
           if (mode === 'short-range') Object.defineProperty(video, 'seekable', { configurable: true,
             get: () => ({ length: 1, start: () => 0, end: () => .75 }) })
           const release = first
           first = undefined
-          release()
+          release.deliver()
         }
         sample()
-      }, { once: true })
+      })
     }
     HTMLVideoElement.prototype.requestVideoFrameCallback = function (callback) {
       const video = this
       if (!decoder && video.dataset.videoId) { decoder = video; observe(video) }
       if (decoder !== video) return request.call(video, callback)
-      const initial = trace.frames.length === 0
+      const initial = !trace.released && !trace.seeks.length
       const id: number = request.call(video, (now, metadata) => {
         // Withhold real opening callbacks at both zero and the midpoint.
         // Release the decoder only when the host leaves that sample again.
@@ -132,7 +147,8 @@ export async function installDelayedOpening(page: Page, mode: OpeningMode, targe
         // Preserve the real opening pixels while holding that first callback.
         if (initial && metadata.mediaTime === 0) captureOpening(video, clock.get!.call(video), 'callback')
         const forward = () => { pending.delete(id); callback(now, metadata) }
-        if (initial) first = forward
+        if (!pending.has(id)) { forward(); return }
+        if (initial) first = { id, time: metadata.mediaTime, count: metadata.presentedFrames, deliver: forward }
         else if (delayReturn) held.set(id, forward)
         else forward()
       })
@@ -142,6 +158,7 @@ export async function installDelayedOpening(page: Page, mode: OpeningMode, targe
     HTMLVideoElement.prototype.cancelVideoFrameCallback = function (id) {
       if (this === decoder) {
         pending.delete(id)
+        if (first?.id === id) { first = undefined; trace.retiredOpenings++ }
         const late = held.get(id)
         if (late) { held.delete(id); retired.push(late); trace.cancelled++ }
       }

@@ -178,9 +178,11 @@ movie.setMixingLayer(source);
 `
 
 for (const backend of ['asyncify', 'jspi']) {
-  test(`${backend}/source: a delayed first submission restores the red mixer background behind the bitmap`, async ({ page }, info) => {
+  for (const mode of ['return', 'replay'] as const) test(
+    `${backend}/source: a delayed first submission restores the red mixer background behind the bitmap` +
+    (mode === 'replay' ? ' after a private replay' : ''), async ({ page }, info) => {
     test.setTimeout(60000)
-    await installDelayedOpening(page, 'return', 'blue')
+    await installDelayedOpening(page, mode, 'blue')
     let stop: (() => Promise<void>) | undefined
     const failures: unknown[] = []
     try {
@@ -200,7 +202,12 @@ for (const backend of ['asyncify', 'jspi']) {
           paused: video.paused, seeking: video.seeking }
       })
       await info.attach('restored-mixer-decoder', { contentType: 'application/json', body: JSON.stringify(decoder) })
-      expect(observed.released).toMatchObject({ reported: 0, private: true, muted: true })
+      expect(observed.released).toMatchObject({ reported: 0, private: true, muted: true, time: 0 })
+      if (mode === 'replay') {
+        expect(observed.ends).toBe(1)
+        expect(observed.retiredOpenings).toBe(1)
+        expect(observed.released!.count).toBeGreaterThan(observed.frames[0]!.count)
+      }
       expect(observed.released!.position).toBeGreaterThanOrEqual(1.1)
       expect(observed.captured!.at).toBeLessThan(observed.released!.at)
       expect(observed.captured!.position).toBeLessThan(1)
@@ -210,6 +217,7 @@ for (const backend of ['asyncify', 'jspi']) {
       expect(observed.frames[0]).toMatchObject({ time: 0, delayed: true })
       expect(observed.frames.at(-1)).toMatchObject({ time: 0, delayed: false })
       expect(observed.frames.at(-1)!.count).toBeGreaterThan(observed.frames[0]!.count)
+      expect(observed.frames.at(-1)!.count).toBeGreaterThan(observed.released!.count)
       expect(observed.seeks[0]!.to).toBeCloseTo(.125, 6)
       expect(observed.seeks.at(-1)!.to).toBe(0)
       for (const seek of observed.seeks) expect(seek).toMatchObject({ paused: true, private: true, pending: 1 })

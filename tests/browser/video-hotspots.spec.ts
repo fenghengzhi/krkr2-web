@@ -3,6 +3,7 @@ import { gzipSync } from 'node:zlib'
 import { test, expect, observeVideoFrames } from '../helpers/video-presentation-browser.ts'
 import { installHandoffReadbacks, type ProbeWindow } from '../helpers/video-handoff-capture.ts'
 import { installVideoAudioProbe, observeVideoMedia } from '../helpers/video-audio-probe.ts'
+import { installVideoSeekRegistrations, observeVideoSeekRegistrations, pendingVideoRequests } from '../helpers/video-seek-registration.ts'
 import { evaluate } from '../helpers/browser-expression.ts'
 import { pointerPixel } from '../helpers/pointer-pixel.ts'
 import { videoHotspotPlanes, videoHotspotSource } from '../helpers/video-hotspots.ts'
@@ -13,6 +14,7 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
     const failures: unknown[] = [], errors: string[] = [], readings: unknown[] = []
     page.on('pageerror', (error) => errors.push(error.message))
     await installVideoAudioProbe(page)
+    await installVideoSeekRegistrations(page)
     await observeVideoFrames(page, { passive: true }); await installHandoffReadbacks(page)
     await page.goto(`/?backend=${backend}`)
     test.skip(backend === 'jspi' && !await page.evaluate(() => 'Suspending' in WebAssembly), 'JSPI unavailable')
@@ -71,7 +73,14 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
         if (phase === 3) await evaluate(page, 'int(hpLoops>=1 && hpFrames>=3)', '1')
         const pixels = await capture(phase)
         if (!phase) initial = pixels
-        else if (phase === 2) expect(pixels).not.toEqual(initial)
+        else if (phase === 2) {
+          expect(pixels).not.toEqual(initial)
+          // Both the decoder and the two Layers must reach the first
+          // blue picture. Agreeing on the preceding green span is wrong.
+          expect(pixels.findIndex((value, i) => i % 4 === 3 ? value !== 255 :
+            i % 4 === 2 ? value <= 240 : value >= 15)).toBe(-1)
+          await evaluate(page, '[hpSelectionFrames.join(","),hpMovie.frame,hpMovie.position].join("|")', '12|12|1000')
+        }
         // The same coordinates remain real choices after every decoded frame.
         // A transparent province outside either hotspot still reaches the root.
         await click(8, 8)
@@ -89,12 +98,14 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
       await info.attach('movie-choice-readbacks.json.gz', { body: gzipSync(JSON.stringify(readings)), contentType: 'application/gzip' })
       await info.attach('movie-choice-observations', { body: JSON.stringify({ errors,
         logs: await page.locator('#logs').innerText(), source: videoHotspotSource, media: await observeVideoMedia(page),
+        registrations: await observeVideoSeekRegistrations(page),
         scope: 'Real source/bytecode video playback, pause, frame seek and full-loop replay; physical clicks test two independent province regions and their transparent exterior. Both whole Layer images are compared with independent settled decoder pixels, including pixels outside each retained drawing clip.' }), contentType: 'application/json' })
     } catch (error) { failures.push(error) }
     try {
       if (await page.locator('#stop').isEnabled()) await page.locator('#stop').press('Enter', { timeout: 5000 })
       await expect(page.locator('#status')).toHaveText('待机')
       await expect(page.locator('video,.game-window')).toHaveCount(0)
+      expect(pendingVideoRequests(await observeVideoSeekRegistrations(page))).toEqual([])
       await expect.poll(() => page.workers().filter((worker) => worker.url().includes('session.worker')).length).toBe(0)
     } catch (error) { failures.push(error) }
     if (failures.length === 1) throw failures[0]

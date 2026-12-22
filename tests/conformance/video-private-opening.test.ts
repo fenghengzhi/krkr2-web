@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { getEventListeners } from 'node:events'
 import test from 'node:test'
 import { privateOpeningExcursion, privateSampleAddress, privateSampleTarget, VideoSampleHistory, waitForClockPresentation,
   type PrivateOpeningVisit } from '../../src/backends/video/browser/clock-seek.ts'
@@ -40,10 +41,10 @@ function decoder(visit = false) {
   let handle = 0, watching = 0, schedules = 0
   const alarms: { retry?: () => void; expire?: () => void; neighbour?: () => void } = {}
   const history = new VideoSampleHistory(timeline.times.length)
-  const state = { ...stopped, isConnected: true, ownerDocument: { visibilityState: 'visible' },
+  const state = Object.assign(new EventTarget(), { ...stopped, isConnected: true, ownerDocument: { visibilityState: 'visible' },
     requestVideoFrameCallback(callback: VideoFrameRequestCallback) { pending.set(++handle, callback); return handle },
     cancelVideoFrameCallback(id: number) { pending.delete(id) },
-  }
+  })
   const video = state as unknown as HTMLVideoElement
   const watch = () => { watching++; return () => { watching-- } }
   const schedule = (callback: () => void) => {
@@ -77,6 +78,8 @@ function decoder(visit = false) {
   } : undefined), undefined, watch)
   const released = (expectedSchedules = 1) => {
     assert.equal(pending.size, 0)
+    for (const name of ['seeked', 'timeupdate', 'loadeddata'])
+      assert.equal(getEventListeners(state, name).length, 0, name)
     assert.equal(watching, 0)
     assert.equal(schedules, expectedSchedules)
     assert.equal(alarms.retry, undefined)
@@ -230,6 +233,76 @@ test('a neighbour received at a regressed clock cannot also prove the corrected 
   await f.result
   assert.deepEqual(f.observed, [1 / 12, 1 / 12])
   f.released(3)
+})
+
+// Tests 459, WebKit 7/8. The XP3 cutscene submitted PTS 1/12 at clock
+// zero 1367 ms after the repeated 125 ms request, past both checks.
+test('a late preroll completion can report its rollback through the media event or the fresh frame', async () => {
+  for (const event of ['seeked', 'timeupdate', 'loadeddata', 'frame']) {
+    const f = stalledPreroll(0), deadline = f.alarms.expire
+    f.retry()
+    f.alarms.retry!()
+    f.video.dispatchEvent(new Event('seeked'))
+    assert.deepEqual(Object.keys(f.alarms), ['expire'], 'a notification during the seek cannot restart it')
+    assert.equal(getEventListeners(f.state, 'seeked').length, 1)
+    f.stoppedAt(0)
+    f.state.readyState = 1
+    f.video.dispatchEvent(new Event('timeupdate'))
+    assert.deepEqual(Object.keys(f.alarms), ['expire'], 'wait for decoded data')
+    f.state.readyState = 4
+    if (event !== 'frame') f.video.dispatchEvent(new Event(event))
+    f.take()(1 / 12, 2)
+    const check = f.alarms.retry
+    assert(check)
+    assert.equal(getEventListeners(f.state, 'seeked').length, 0)
+    f.video.dispatchEvent(new Event('timeupdate'))
+    assert.equal(f.alarms.retry, check)
+    assert.deepEqual(f.writes, [.125, .125])
+    check()
+    assert.deepEqual(f.writes, [.125, .125, .125])
+    assert.equal(f.alarms.expire, deadline)
+    f.finish()
+    await tick()
+    f.take()(1 / 12, 2)
+    assert.equal(f.pending.size, 1, 'the frame submitted at zero cannot prove the repaired clock')
+    f.take()(1 / 12, 3)
+    await f.result
+    assert.equal(f.video.currentTime, .125)
+    assert.deepEqual(f.observed, [1 / 12, 1 / 12])
+    f.video.dispatchEvent(new Event('seeked'))
+    f.released(4)
+  }
+})
+
+test('late settlement never grants a second stalled write, extends the deadline or survives retirement', async () => {
+  for (const mode of ['finished', 'again', 'changed', 'retired', 'gap', 'failed', 'expired', 'cancelled']) {
+    const f = stalledPreroll(0)
+    f.retry()
+    f.alarms.retry!()
+    if (mode === 'expired') f.alarms.expire!()
+    if (mode === 'cancelled') f.abort.abort()
+    f.stoppedAt(mode === 'finished' ? .125 : 0)
+    f.video.dispatchEvent(new Event('seeked'))
+    if (mode === 'finished') {
+      f.take()(1 / 12, 2)
+      f.finish()
+      await f.result
+    } else {
+      if (mode === 'again') f.state.seeking = true
+      if (mode === 'changed') f.stoppedAt(.25)
+      if (mode === 'retired') f.retired()
+      if (mode === 'gap') f.state.seekable.end = () => .08
+      if (mode === 'failed') Object.assign(f.state, { error: { code: 3 } })
+      f.alarms.retry?.()
+      f.abort.abort()
+      f.finish()
+      await assert.rejects(f.result, mode === 'expired' ? /timed out/ : /cancelled/)
+    }
+    f.stoppedAt(0)
+    f.video.dispatchEvent(new Event('timeupdate'))
+    assert.deepEqual(f.writes, [.125, .125], mode)
+    f.released(['expired', 'cancelled', 'finished'].includes(mode) ? 2 : 3)
+  }
 })
 
 test('the second pending check cannot repeat a stuck seek, cross a gap, or act after a new owner', async () => {

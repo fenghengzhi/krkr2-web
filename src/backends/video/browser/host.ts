@@ -25,6 +25,7 @@ import { legacyVideoFormat, movieStorageExtension } from '../legacy/format.ts'
 import { VideoEncodedResources, type VideoEncodedSource, type VideoEncodedVariant } from './encoded-source.ts'
 import { VideoSampleHistory, videoSeekTime, frozenSeekTime, matchesVideoClock, videoSeekIndexPending, seekVideoClock, waitForClockPresentation, privateSampleTarget,
   pausedSeekExcursion, pausedVisibleRetry, frameRetryTarget, positionPresentationTarget, preparedOpeningTarget, departedFrame,
+  initialFrameSample,
   type ClockPresentationTarget, type ClockPresentationRecovery } from './clock-seek.ts'
 import { VideoPeriod } from '../../../engine/media/video-period.ts'
 import { mfAudioGains, mfClockSnapshot, mfFrameTime } from '../../../engine/media/video-mf.ts'
@@ -1043,16 +1044,21 @@ export class WebVideoHost {
     // seeks adopt the nearest position in the media element's seekable ranges.
     if (exactSeconds === undefined && !resolvedTarget) position = await this.seekTarget(movie, position / 1000) * 1000
     current()
+    const atPosition = !movie.element.seeking && movie.element.readyState >= 2 &&
+      Math.abs(movie.element.currentTime * 1000 - position) <= 0.00001
+    const sample = !target && atPosition ? initialFrameSample(recovery, position) : undefined
+    // At a stopped clock the last callback can still describe the
+    // neighbouring picture. Reissue the setter with a callback armed.
+    const refresh = !!target?.refreshPaused ||
+      !!sample && (movie.presentedTime === undefined || !sample.contains(movie.presentedTime))
     // A parked decoder can visit a neighbouring sample privately. Always
     // keep the original DOM seconds as the target for clock validation.
-    const seek = (milliseconds: number, refreshPaused = target?.refreshPaused === true) =>
+    const seek = (milliseconds: number, refreshPaused = refresh && milliseconds === position) =>
       exactSeconds !== undefined && milliseconds === position
         ? this.seekSeconds(movie, exactSeconds, { exact: true, refreshPaused })
         : this.seekSeconds(movie, milliseconds / 1000, { resolvedTarget: true, refreshPaused })
     // A true no-op has no seek event or new compositor submission to await.
-    if (!target?.refreshPaused && !movie.element.seeking && movie.element.readyState >= 2 &&
-        Math.abs(movie.element.currentTime * 1000 - position) <= 0.00001 &&
-        movie.presentedTime !== undefined && (!target || target.contains(movie.presentedTime))) {
+    if (!refresh && atPosition && movie.presentedTime !== undefined && (!target || target.contains(movie.presentedTime))) {
       await seek(position)
       current()
       return
@@ -1312,6 +1318,7 @@ export class WebVideoHost {
       contains: target.contains,
       replayContains: target.truncatedFrame ? frameRetryTarget(timeline, position, true).exact : undefined,
       interiorClock: movie.settings.mode === 1 ? undefined : target.interiorClock,
+      boundaryClock: frameSeek && movie.settings.mode === 1 && position === requested ? target.boundaryClock : undefined,
       replay: (previous, signal) => this.replayPausedSeek(movie, position, previous, signal, target),
     } : undefined
     // A normal time seek still selects the containing source sample. Firefox

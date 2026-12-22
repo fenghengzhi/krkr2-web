@@ -8,6 +8,7 @@ var hpLeft=new Layer(hpWindow,hpRoot),hpRight=new Layer(hpWindow,hpRoot);
 hpWindow.add(hpLeft);hpWindow.add(hpRight);hpLeft.setSize(64,48);hpRight.setPos(80,0,64,48);
 hpLeft.visible=hpRight.visible=true;hpLeft.hitType=hpRight.hitType=htProvince;hpLeft.hitThreshold=hpRight.hitThreshold=0;
 var hpLeftClicks=0,hpRightClicks=0,hpMisses=0,hpPhase=0,hpActive=false,hpFrames=0,hpLoops=0,hpLastFrame=-1;
+var hpSelectionFrames=[];
 function hpChoices(){return [hpLeftClicks,hpRightClicks,hpMisses].join("|");}
 function hpPlanes(){return [hpLeft.getProvincePixel(8,8),hpLeft.getProvincePixel(32,24),
  hpRight.getProvincePixel(40,8),hpRight.getProvincePixel(8,8),
@@ -20,6 +21,7 @@ function hpDone(){hpActive=false;hpMovie.pause();hpWindow.update();Debug.message
 class ChoiceMovie extends VideoOverlay {
  function ChoiceMovie(w){super.VideoOverlay(w);}
  function onFrameUpdate(f){
+  if(global.hpPhase==2)global.hpSelectionFrames.push(f);
   if(!global.hpActive)return;
   if(f!=global.hpLastFrame){global.hpFrames++;global.hpLastFrame=f;}
   if(global.hpPhase==1 && global.hpFrames>=3)global.hpDone();

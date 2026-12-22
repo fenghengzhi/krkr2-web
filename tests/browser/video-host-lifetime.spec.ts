@@ -108,6 +108,7 @@ for (const name of [
   'retain-zero-opening',
   'stalled-private-preroll',
   'regressed-private-preroll',
+  'late-private-preroll',
   'reverted-private-preroll',
   'opening-retry',
   'opening-retry-drift',
@@ -137,6 +138,7 @@ for (const name of [
   'rebuilt-deadline',
   'switch-audio-duration',
   'public-seek-index',
+  'paused-layer-boundary',
   'paused-layer-recovery',
   'paused-layer-suspend',
 ] as const satisfies readonly WebVideoLifetimeCase[])
@@ -352,6 +354,7 @@ for (const name of [
     if (name.endsWith('-private-preroll')) expect(result.switchEvidence).toMatchObject([{
       phase: name, snapshot: { position: 0, status: 'stop', frame: 0 },
       ...(name === 'reverted-private-preroll' ? { stoppedPrerollClock: expect.any(Number), regressedAt: expect.any(Number) } : {}),
+      ...(name === 'late-private-preroll' ? { regressedAt: 0, writes: [.125, .125, .125, 0] } : {}),
     }])
     if (name === 'displaced-warm-opening') expect(result.switchEvidence).toMatchObject([{
       phase: name, snapshot: { position: 0 }, comparedBytes: 12288, displacedBytes: 12288,
@@ -421,6 +424,11 @@ for (const name of [
     }
     if (name === 'switch-audio-duration') expect(result.switchEvidence).toHaveLength(2)
     if (name === 'public-seek-index') expect(result.switchEvidence).toHaveLength(3)
+    if (name === 'paused-layer-boundary') expect(result.switchEvidence).toMatchObject([
+      { frame: 12, rearmed: true, comparedBytes: 12288 },
+      { frame: 6, rearmed: true, comparedBytes: 12288 },
+      { frame: 6, rearmed: true, comparedBytes: 12288, changes: [] },
+    ])
     if (name === 'paused-layer-recovery' || name === 'paused-layer-suspend') expect(result.switchEvidence).toHaveLength(2)
     if (name === 'cancel-failure') {
       expect(result.cancelledResources).toMatchObject({ audio: 0, urls: 0, frames: 0, videos: 0 })

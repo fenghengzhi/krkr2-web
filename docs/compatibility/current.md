@@ -1,5 +1,7 @@
 # 当前实现范围
 
+第 386 批在图层影片按帧定位时核对目标画面，处理片头时钟晚于检查时间才回退的情况。待托管验证。[386 定位范围](../decisions/386-paused-layer-frame-boundaries.md)
+
 第 385 批处理暂停后跨过相邻画面起点的时钟偏移和页面暂停期间的意外归零，保留脚本主动回卷。待托管验证。[385 影片播放位置](../decisions/385-stopped-movie-and-page-clocks.md)
 
 第 384 批按实际弹窗和画布识别菜单，处理跨窗口的快捷键、按住重复与焦点恢复。待托管验证。[384 输入与菜单范围](../decisions/384-menu-ownership-and-confirmation-keys.md)

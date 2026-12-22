@@ -155,7 +155,7 @@ export interface ClockPresentationTarget {
   /** An interior clock that can be retried in place, in milliseconds.
    * Never use this value as the sample's presentation timestamp. */
   interiorClock?: number
-  /** A unique, addressable sample start for retry scheduling only. */
+  /** A unique sample start addressable at whole-microsecond precision. */
   boundaryClock?: number
   /** A public SetFrame truncated just before a uniquely indexed PTS. */
   truncatedFrame?: boolean
@@ -171,6 +171,7 @@ export interface ClockPresentationTarget {
     /** Initial preroll only. The original seek is still outstanding,
      * even if the decoder has fallen back to a previous clock. */
     canReissue?(position: number): boolean
+    watchSettlement?(check: () => void): () => void
     previous?: {
       timeline: VideoTimeline
       history: VideoSampleHistory
@@ -306,6 +307,11 @@ export function privateSampleTarget(video: HTMLVideoElement, timeline: VideoTime
       schedule,
       address: position => video.isConnected && video.ownerDocument.visibilityState === 'visible'
         ? privateSampleAddress(video, timeline, frame, position) : undefined,
+      watchSettlement: frame > 0 && canVisit && originalEnd !== undefined ? check => {
+        const events = ['seeked', 'timeupdate', 'loadeddata']
+        for (const event of events) video.addEventListener(event, check)
+        return () => { for (const event of events) video.removeEventListener(event, check) }
+      } : undefined,
       canReissue: frame > 0 && canVisit && originalEnd !== undefined ? position => {
         if (!canVisit() || !video.isConnected || video.ownerDocument.visibilityState !== 'visible' ||
             !video.paused || video.ended || video.error || video.readyState < 2 || !Number.isFinite(video.duration) ||
@@ -405,7 +411,11 @@ export function positionPresentationTarget(timeline: VideoTimeline, position: nu
     videoPresentedFrameAt(timeline, first) === target
   return {
     ...(unique && first + .001 < position ? { interiorClock: position } : {}),
-    ...(unique && first === position && Number.isSafeInteger(position * 1000) ? { boundaryClock: position } : {}),
+    // Removing an edit origin can leave an integral clock a few ulps off
+    // its sample. Use the same nanosecond limit as videoSampleStarted,
+    // well below a real 100 ns truncation of the requested frame.
+    ...(unique && Math.abs(first - position) <= .000001 && Number.isSafeInteger(position * 1000)
+      ? { boundaryClock: position } : {}),
     contains: (time) => videoReportedFrameAt(timeline, time) === target ||
       (sync !== undefined && videoPresentedFrameAt(timeline, time) === sync),
     exact: (time) => videoPresentedFrameAt(timeline, time) === target,
@@ -438,7 +448,7 @@ export function pausedSeekExcursion(
   }
 }
 
-export interface ClockPresentationRecovery extends Pick<ClockPresentationTarget, 'contains' | 'interiorClock'> {
+export interface ClockPresentationRecovery extends Pick<ClockPresentationTarget, 'contains' | 'interiorClock' | 'boundaryClock'> {
   schedule(retry: () => void, delay?: number): () => void
   /** Only a hidden decoder may submit a neighbouring picture privately. */
   excursion?: { timeline: VideoTimeline; history: VideoSampleHistory }
@@ -452,6 +462,13 @@ export interface ClockPresentationRecovery extends Pick<ClockPresentationTarget,
   /** Only after the second seek also settled without a picture. The
    * decoder must actually submit the requested sample and return paused. */
   replay?(previousFrames: number, signal: AbortSignal): Promise<VideoFrameCallbackMetadata> | undefined
+}
+
+/** A nominal frame request can identify a single sample before any
+ * retries. Keep this independent of the timestamp exceptions for time
+ * seeks, including when the decoder has already submitted the same PTS. */
+export function initialFrameSample(recovery: ClockPresentationRecovery | undefined, position: number) {
+  if (recovery && (recovery.interiorClock === position || recovery.boundaryClock === position)) return recovery
 }
 
 /** Overlay and mixer pictures are visible while paused. Repeat the original
@@ -533,6 +550,7 @@ export function waitForClockPresentation(
     let rejectedPicture: number | undefined
     let settled = false, sought = false, presented = false, callback: number | undefined
     let registration = 0, reissued = false, cancelPending = () => {}
+    let lateSettlement: (() => void) | undefined
     let cancelTimeout = () => {}, cancelRecovery = () => {}, cancelVisit = () => {}, cancelRefresh = () => {}
     let replay: AbortController | undefined
     const stopRefresh = () => {
@@ -575,17 +593,18 @@ export function waitForClockPresentation(
             // exact PTS before this shared gate. Preserve that domain when a
             // browser backdates compositor timestamps, including revisiting a
             // seen sample. Interval-only reports still require timestamp proof.
-            // A nominal SetFrame inside an unambiguous sample must display
-            // that sample even on the first registration. It still needs a
-            // fresh timestamp, including when warmup already saw the PTS.
-            const constrained = attempt !== 0 || recovery?.interiorClock === position
-            const expected = target ?? (constrained ? recovery : undefined)
+            // An adjacent submission can belong to the previous playback
+            // even with a fresh delivery time and a higher counter.
+            const firstSample = initialFrameSample(recovery, position)
+            const constrained = attempt !== 0 || !!firstSample
+            const expected = target ?? (attempt !== 0 ? recovery : firstSample)
             // An adjacent picture or a private excursion can arrive late.
             // Its counter cannot also prove the requested sample.
             const counterBefore = constrained || target?.privateRetry || target?.requireNewCounter
               ? highestCounter : previousFrames
             if (Number.isSafeInteger(metadata.presentedFrames) && metadata.presentedFrames > highestCounter) {
               highestCounter = metadata.presentedFrames
+              lateSettlement?.()
               const opening = target?.privateRetry?.opening
               if (opening) rejectedPicture = videoReportedFrameAt(opening.timeline, mediaTime)
             }
@@ -793,7 +812,7 @@ export function waitForClockPresentation(
       }).catch(done)
       const privateRetry = target?.privateRetry
       if (!settled && privateRetry?.canReissue) {
-        const checkPending = () => {
+        const checkPending = (afterSettlement = false) => {
           let fired = false
           cancelPending = privateRetry.schedule(() => {
             if (fired || settled || sought) return
@@ -801,8 +820,31 @@ export function waitForClockPresentation(
             try {
               current()
               const stalled = video.seeking
-              if ((stalled && (reissued || presented)) || !privateRetry.canReissue?.(position)) return
-              // At most one repeated write for a stalled seek. Only an
+              // The second check can run before the decoder finishes the
+              // repeated seek. Wait for real media activity, not another
+              // time interval spent seeking. Keep the original deadline.
+              if ((stalled && (reissued || presented)) || video.readyState < 2) {
+                if (afterSettlement || !privateRetry.watchSettlement) return
+                cancelPending()
+                const arrived = () => {
+                  if (settled || sought || lateSettlement !== arrived) return
+                  try {
+                    if (video.seeking || video.readyState < 2) return
+                    cancelPending()
+                    if (!matchesVideoClock(video.currentTime, position)) checkPending(true)
+                  } catch (error) { done(error) }
+                }
+                lateSettlement = arrived
+                const remove = privateRetry.watchSettlement(arrived)
+                cancelPending = () => {
+                  if (lateSettlement !== arrived) return
+                  lateSettlement = undefined
+                  remove()
+                }
+                return
+              }
+              if ((stalled && afterSettlement) || !privateRetry.canReissue?.(position)) return
+              // At most one repeated write for a stalled seek. Only a
               // return to the opening or stopped picture can justify another.
               // A valid intermediate PTS can arrive at the reverted clock.
               // Retain its counter, but require a fresh submission after
