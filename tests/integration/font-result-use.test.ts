@@ -43,7 +43,7 @@ var usedWidth=font.getTextWidth("A");
     try {
       await session.start()
       assert.equal(bindings, omitted === 'v2' ? 10 : omitted === 'v1' ? 6 : 0)
-      assert.equal(await session.evaluate('new Rect(1,2,8,9).width'), '7')
+      assert.equal(await session.evaluate('(new Rect(1,2,8,9)).width'), '7', omitted)
       // V1 and V2 already skip unused measurements. The first empty
       // query then hits the native bitmap's initial zero-size text.
       const native = omitted === 'v1' || omitted === 'v2'

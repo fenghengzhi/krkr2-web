@@ -6,6 +6,7 @@ import { inflateImage, deflateImage } from '../../src/backends/files/blob-source
 import { AudioClock } from './audio.ts'
 import { LifetimeAudioBackend } from './sound-lifetime-audio.ts'
 import { LifetimeVideoBackend, videoGate } from './video-lifetime-backend.ts'
+import { checkDisconnectedOpen, disconnectedOpen } from './video-disconnect.ts'
 
 function check(value: unknown, message: string): asserts value {
   if (!value) throw new Error(message)
@@ -23,7 +24,7 @@ function makeMovie(mode=0){global.movie=new LifetimeMovie();movie.mode=mode;movi
 function returnedMovie(){var result=new LifetimeMovie();result.open("movie.mp4");result.play();return result;}
 function replacement(status){receiver=this.marker+":"+status;calls++;}
 function lastEvent(value){calls++;delete global.movie;}
-`
+` + disconnectedOpen
 
 /** Real Session/VM ownership; deterministic media ports count independent resources. */
 export async function exerciseVideoLifetime(
@@ -290,19 +291,13 @@ export async function exerciseVideoLifetime(
       'Video lifecycle logged an unexpected error before the deliberate disconnected open: ' +
         logs.join('\n'),
     )
-    await execute('try{movie.open("movie.mp4");}catch(e){caught=e.message;}')
+    await session.evaluate('reopenAfterWindowClosed()')
     const disconnectedError = await session.evaluate('caught')
     check(disconnectedError.includes('disconnected'), 'Disconnected video reopened')
     // TJS prints its VM diagnostic for this deliberately caught host error.
     // Preserve that output separately; all other lifecycle operations stay quiet.
+    const disconnectedSite = checkDisconnectedOpen(logs, binary, definitions)
     const disconnectedDiagnostics = logs.splice(0)
-    check(
-      disconnectedDiagnostics.filter((line) => line.startsWith('==== An exception occured'))
-        .length === 1 &&
-        disconnectedDiagnostics[0]?.includes('krkr2-web/video.tjs') &&
-        disconnectedDiagnostics[0]?.includes('__videoRun'),
-      'Missing native diagnostic for the deliberate disconnected open',
-    )
     await execute('invalidate movie;delete global.movie;')
     check(state().videoSources === 0, 'Disconnected video did not retire')
     cases.push({ name: active, owned: windowOwned, retired: state(), result: windowResult })
@@ -332,6 +327,7 @@ export async function exerciseVideoLifetime(
       terminalCloses: video.terminalCloses,
       rendererCloses,
       disconnectedError,
+      disconnectedSite,
       disconnectedDiagnostics,
     }
   } catch (error) {

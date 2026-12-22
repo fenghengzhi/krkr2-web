@@ -79,7 +79,7 @@ for (const binary of [false, true]) for (const manual of [true, false]) {
           assert(logs.includes('postcard-saved:QUAY:1'), logs.join('|'))
           assert(session.exportSaves().some(file => file.path === 'savedata/quay.ksd' && file.bytes.length))
           await session.evaluate('afternoon.stopTransition()')
-        } else assert(logs.includes('postcard-loaded:1'), logs.join('|'))
+        } else assert(logs.includes('postcard-loaded:1:QUAY'), logs.join('|'))
         assert.equal(await session.evaluate('postcardCompletions'), restore ? '0' : '1')
         assert.equal(await session.evaluate('!afternoon.visible && evening.visible'), '1')
         await click(130, 30)

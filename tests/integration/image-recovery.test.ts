@@ -1,5 +1,8 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
+import { readFile } from 'node:fs/promises'
+import { FontKernel } from '../../src/backends/text/freetype/face.ts'
+import type { FontFactory, FontManifest } from '../../src/backends/text/freetype/module.ts'
 import { MemorySaveStore } from '../../src/engine/ports/saves.ts'
 import type { EngineSession } from '../../src/engine/session.ts'
 import { headless, loadHeadlessRuntime } from '../helpers/headless.ts'
@@ -39,13 +42,31 @@ for (const binary of [false, true]) {
     })
 
   test(mode + ': the mirrored island marker opens the correct KAG chapter and survives a fresh session',
-    { timeout: 60000 }, async () => {
+    { timeout: 60000 }, async t => {
       const saveStore = new MemorySaveStore()
+      // The menu draws a caption on every branch. Supply the same authored
+      // FreeType face on each visit, including the fresh VM after a reload.
+      const directory = new URL('../../.generated/fonts/', import.meta.url)
+      const manifest = JSON.parse(await readFile(new URL('manifest.json', directory), 'utf8')) as FontManifest
+      const factory = (await import(new URL(manifest.assets.mjs.file, directory).href)).default as FontFactory
+      const kernel = new FontKernel(await factory({ wasmBinary: new Uint8Array(await readFile(new URL(manifest.assets.wasm.file, directory))) }))
+      t.after(() => kernel.dispose())
+      const bytes = new Uint8Array(await readFile(new URL('../fixtures/font/narrow.ttf', import.meta.url)))
       let saved: Uint8Array | undefined
       for (const reopen of [false, true]) {
-        const { session } = await headless(recoveryGame(binary), { createRuntime, saveStore })
+        const face = kernel.open(bytes)
+        let rendered = 0
+        const { session } = await headless(recoveryGame(binary), { createRuntime, saveStore, graphics: {
+          decode: async () => { throw new Error('Island BMP files must use the engine decoder') },
+          text: () => { throw new Error('Island caption must use the supplied face') },
+          hasFont: name => name === 'sans-serif',
+          measure: (text, spec) => ({ width: [...text].reduce((sum, ch) => sum + face.advance(ch, spec), 0),
+            height: spec.height, ascent: face.ascent(spec.height) }),
+          glyph: (ch, spec, aa) => { rendered++; return face.glyph(ch, spec, aa) },
+        } })
         try {
           await session.start()
+          assert(rendered > 0, 'The initial caption must be rasterized')
           if (!reopen) {
             assert.equal(await session.evaluate('mapState'), 'mask|96|128|7')
             assert.equal(await session.evaluate('arrow.getMainPixel(8,1)==0x315472 && arrow.getMainPixel(82,1)==0xefb448'), '1')
@@ -68,7 +89,9 @@ for (const binary of [false, true]) {
           else saved = ticket.slice()
           assert.equal(session.inspectOwnership().kagOperations, 0)
           assert.equal(session.inspectOwnership().kagParsers, 0)
-        } finally { await finish(session) }
+        } finally {
+          try { await finish(session) } finally { face.dispose() }
+        }
       }
     })
 }

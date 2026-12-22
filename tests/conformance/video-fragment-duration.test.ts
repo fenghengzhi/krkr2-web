@@ -183,10 +183,23 @@ test('duration completion preserves declared lengths, edit-list empty time, long
   assert.equal(before.duration.value, 0n)
   const oversized = Uint8Array.from(selected.bytes), header = headers(oversized)
   new DataView(oversized.buffer).setUint32(header.mvhd.body + 12, 0xffffffff) // movie ticks cannot fit the original 32-bit fields
-  for (const uncertain of [edited(selected.bytes, true), oversized]) {
+  const delayed = edited(selected.bytes, true)
+  const delayedResult = await selectMp4Tracks(delayed, { video: 0, audio: 0 }, { completeFragmentDurations: true })
+  assert(delayedResult)
+  const delayedHeaders = headers(delayedResult.bytes)
+  assert.equal(delayedHeaders.tracks[0]!.track.value, BigInt(Math.ceil((.5 + 75776 / 12288) * before.scale)))
+  assert.equal(delayedHeaders.tracks[1]!.track.value, BigInt(before.scale * 7))
+  assert.equal(delayedHeaders.duration.value, BigInt(before.scale * 7))
+  assert.equal(delayedResult.completedDuration, undefined, 'The pre-existing audio length still prevents rollback')
+  // A timed media edit before the zero-duration entry cannot be treated
+  // as silence. Keep the original uncertainty check for that sequence.
+  const multiple = delayed.slice(), track = headers(multiple).tracks[0]!.box
+  const edits = boxes(multiple, track.body, track.end).find(box => box.kind === 'edts')!
+  new DataView(multiple.buffer).setInt32(edits.start + 28, 0)
+  for (const uncertain of [multiple, oversized]) {
     const legacy = await selectMp4Tracks(uncertain, { video: 0, audio: 0 }),
       repaired = await selectMp4Tracks(uncertain, { video: 0, audio: 0 }, { completeFragmentDurations: true })
-    assert.deepEqual(repaired?.bytes, legacy?.bytes, 'Uncertain/open-ended/overflowing metadata keeps the original duration fields')
+    assert.deepEqual(repaired?.bytes, legacy?.bytes, 'Ambiguous or overflowing metadata keeps the original duration fields')
   }
 })
 
@@ -376,9 +389,104 @@ test('FFmpeg delayed initialization keeps the complete offset movie and both lan
   assert.equal(hash(input), report.sha256)
 })
 
+test('FFmpeg leading empty edit delays the picture and alternate language without losing the ending', async () => {
+  const name = 'fragment-delayed-edit', source = fixture(name), h = headers(source)
+  const reference = JSON.parse(readFileSync('out/verification/video-tracks/' + name + '.mp4.packets.json', 'utf8')) as PacketReport
+  assert.equal(reference.sha256, hash(source))
+  const video = reference.streams.find(item => item.codec_name === 'h264')!
+  assert.equal(video.time_base, '1/12288')
+  const packets = reference.packets.filter(packet => packet.stream_index === video.index)
+  const pts = packets.map(packet => packet.pts).sort((a, b) => a - b)
+  assert.deepEqual(pts, Array.from({ length: 72 }, (_, i) => 6144 + 1024 * i))
+  assert.equal(h.scale, 1000)
+  const timeline = await readVideoTimeline(source)
+  assert(timeline?.openEndedFragmentEdit)
+  assert.equal(timeline.duration, 6500)
+  assert.equal(timeline.audioStreams, 2)
+  assert.deepEqual(timeline.times, pts.map(tick => 500 + (tick - 6144) * 1000 / 12288))
+  const starts = timeline.videoTracks![0]!.fragmentStarts!
+  assert.equal(starts.length, 12)
+  for (const [i, packet] of packets.filter(packet => packet.flags.includes('K')).entries()) {
+    assert(Math.abs(starts[i]!.decodeTime - packet.dts * 1000 / 12288) < 1e-8)
+    assert(Math.abs(starts[i]!.presentationTime - packet.pts * 1000 / 12288) < 1e-8)
+  }
+  let inventory: Mp4Metadata | undefined
+  assert.deepEqual(await readVideoTimelineBlob(new Blob([source]), { retainSelectionMetadata(boxes) { inventory = boxes } }), timeline)
+  assert(inventory)
+  for (const audio of [0, 1]) {
+    const selection = { audio, video: 0 }, options = { completeFragmentDurations: true }
+    const full = await selectMp4Tracks(source, selection, options)
+    assert(full?.completedDuration)
+    const sparse = await selectMp4TracksBlob(mp4MetadataSource(source.length, inventory), selection, options)
+    assert(sparse)
+    const applied = source.slice()
+    for (const patch of sparse.patches) applied.set(patch.bytes, patch.offset)
+    assert.deepEqual(applied, full.bytes)
+    assert.deepEqual(sparse.completedDuration, full.completedDuration)
+    const result = headers(applied)
+    assert.equal(result.tracks[0]!.media.value, 75776n)
+    assert.equal(result.tracks[0]!.track.value, 6500n)
+    const sound = result.tracks[1]!
+    assert.equal(sound.scale, 48000)
+    assert.equal(sound.media.value, 289024n)
+    // The delayed AAC track includes the first 1024 encoded samples.
+    // Its 22976-tick delay is rounded down to 478 movie ticks by FFmpeg.
+    assert.equal(sound.track.value, audio ? 478n + 6022n : 6000n)
+    assert.equal(result.duration.value, 6500n)
+    assert.equal(full.completedDuration.seconds, 6.5)
+    assert.equal(full.completedDuration.headerSeconds, 6.5)
+    const after = await readVideoTimeline(applied)
+    assert.deepEqual(after?.videoTracks, timeline.videoTracks)
+    assert.equal(after?.audioStreams, 1)
+    for (const track of result.tracks) {
+      const edit: Box | undefined = boxes(applied, track.box.body, track.box.end).find(b => b.kind === 'edts')
+      assert(edit)
+      assert.deepEqual(applied.slice(edit.start, edit.end), source.slice(edit.start, edit.end))
+    }
+  }
+  assert.equal(hash(source), reference.sha256)
+})
+
+for (const version of [0, 1] as const)
+  test('leading empty edit v' + version + ' uses movie ticks and clips exact media ticks independently', async () => {
+    const pair = await selectMp4Tracks(fixture('fragmented'), { video: 0, audio: 0 })
+    assert(pair)
+    const stride = version ? 20 : 12, edit = Buffer.alloc(24 + 2 * stride)
+    edit.writeUInt32BE(edit.length, 0); edit.write('edts', 4)
+    edit.writeUInt32BE(edit.length - 8, 8); edit.write('elst', 12)
+    edit[16] = version; edit.writeUInt32BE(2, 20)
+    const empty = 24, playback = empty + stride
+    edit.writeUInt32BE(0x10000, playback - 4)
+    edit.writeUInt32BE(0x10000, edit.length - 4)
+    if (version) {
+      edit.writeBigUInt64BE(501n, empty); edit.writeBigInt64BE(-1n, empty + 8); edit.writeBigInt64BE(3072n, playback + 8)
+    } else {
+      edit.writeUInt32BE(501, empty); edit.writeInt32BE(-1, empty + 4); edit.writeInt32BE(3072, playback + 4)
+    }
+    const input = withEdit(pair.bytes, edit), timeline = await readVideoTimeline(input)
+    assert(timeline?.openEndedFragmentEdit)
+    assert.equal(headers(input).scale, 1000)
+    assert.deepEqual(timeline.times, Array.from({ length: 71 }, (_, i) => 501 + i * 1024 * 1000 / 12288))
+    assert.equal(timeline.duration, 501 + 71 * 1024 * 1000 / 12288)
+    const selected = await selectMp4Tracks(input, { video: 0, audio: 0 }, { completeFragmentDurations: true })
+    assert(selected?.completedDuration)
+    assert.equal(headers(selected.bytes).tracks[0]!.track.value, 501n + 5917n)
+    assert.equal(headers(selected.bytes).tracks[0]!.media.value, 75776n)
+    for (const bad of ['empty', 'rate', 'origin']) {
+      const changed = Buffer.from(edit)
+      if (bad === 'empty') changed.fill(0, empty, empty + (version ? 8 : 4))
+      if (bad === 'rate') changed.writeUInt32BE(0, playback - 4)
+      if (bad === 'origin') changed.fill(255, playback + (version ? 8 : 4), changed.length - 4)
+      const result = await selectMp4Tracks(withEdit(pair.bytes, changed), { audio: 0, video: 0 }, { completeFragmentDurations: true })
+      assert(result)
+      assert.equal(result.completedDuration, undefined)
+      assert.equal(headers(result.bytes).duration.value, 0n)
+    }
+  })
+
 for (const version of [0, 1] as const)
   test(`open elst v${version} clips exactly at track ticks and a single language still gets seekable headers`, async () => {
-    const pair = await selectMp4Tracks(fixture('fragmented'), { video: 0, audio: 1 })
+    const original = fixture('fragmented'), pair = await selectMp4Tracks(original, { video: 0, audio: 1 })
     assert(pair)
     // Unedited PTS are 2048, 3072, ... at timescale 12288. Reuse the
     // removed track's free space to author one edit of either field width.
@@ -412,9 +520,20 @@ for (const version of [0, 1] as const)
     assert.deepEqual(timeline.times, (await readVideoTimeline(pair.bytes))?.times)
     const selected = await selectMp4Tracks(audioOnly, { audio: 0, video: 0 }, { completeFragmentDurations: true })
     assert(selected)
-    const after = headers(selected.bytes)
-    assert.equal(after.tracks[1]!.track.value, BigInt(after.scale) * 6n)
-    assert.equal(after.tracks[1]!.media.value, 289024n)
+    // This edit is added to the empty_moov fixture, whose audio already
+    // includes the muxer's shift for reordered video. Unlike delay_moov,
+    // removing one AAC block alone does not give a six-second track.
+    const after = headers(selected.bytes), sound = after.tracks[1]!
+    const reference = JSON.parse(readFileSync('out/verification/video-tracks/fragmented.mp4.packets.json', 'utf8')) as PacketReport
+    assert.equal(reference.sha256, hash(original))
+    const stream = reference.streams.find(item => Number(item.id) === sound.id)!
+    assert.equal(stream.codec_name, 'aac')
+    assert.equal(stream.time_base, '1/' + sound.scale)
+    const end = BigInt(stream.start_pts) + BigInt(stream.duration_ts), scale = BigInt(sound.scale)
+    assert(end > 6n * scale + 1024n)
+    assert.equal(sound.media.value, end)
+    assert.equal(sound.track.value, ((end - 1024n) * BigInt(after.scale) + scale - 1n) / scale)
+    assert.equal(after.duration.value, after.tracks[0]!.track.value)
     for (const edit of [singleEdit(-1n, version), singleEdit(75776n, version), singleEdit(0n, version, 0)]) {
       const uncertain = withEdit(pair.bytes, edit)
       const result = await selectMp4Tracks(uncertain, { audio: 0, video: 0 }, { completeFragmentDurations: true })

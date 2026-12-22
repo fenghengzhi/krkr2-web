@@ -28,7 +28,7 @@ if(loaded){
   throw new Exception("Lost original checkpoint");
 }else{
  var bookmark=%[ticket:ticket,route:route,color:image.getMainPixel(1,1)];
- bookmark.saveStruct(path,"b");
+ (Dictionary.saveStruct incontextof bookmark)(path,"b");
 }
 Debug.message("chapter-stream:"+route+":"+int(loaded));
 `

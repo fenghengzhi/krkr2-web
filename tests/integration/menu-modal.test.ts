@@ -354,7 +354,9 @@ run=function(){
       const own = await f.waitPopup('First popup', 1, opening, again.requestId)
       await succeeded(f.choose(first, own))
       const results = (await f.settled(opening)).split(',').map(Number)
-      assert.deepEqual([results[0], ...results.slice(2)], [1, 1, 1, 1])
+      // The two normal popups each return true. Between them the script
+      // observes the missing owner, removal and reuse of the same slot.
+      assert.deepEqual([results[0], ...results.slice(2)], [1, 1, 1, 1, 1])
       assert.ok(Number.isInteger(results[1]) && results[1]! > 0 && results[1]! <= 0xffff)
       assert.equal(await f.session.evaluate('[consumed,clicks,int(a.menu.visible),int(group.visible)].join(",")'), '0,1,0,0')
       assert.equal(f.session.acceptMenuClick(first).status, 'ignored')

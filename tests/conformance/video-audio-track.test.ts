@@ -450,6 +450,95 @@ test('standards-based tfra ordinals and FFmpeg first-sample ordinals select the 
   }
 })
 
+test('delay_moov audio indexes use a single presentation clock and retain both decoded languages',
+  { timeout: 120000 }, async () => {
+    const name = 'fragment-open-edit.mp4', source = fixture(name), packets = packetReference(name, source)
+    const audio = tracks(source).filter(track => track.kind === 'soun')
+    assert.equal(audio.length, 2)
+    const original = new DataView(source.buffer), index = randomAccess(source)
+    for (const [choice, track] of audio.entries()) {
+      const rows = index.filter(row => row.id === track.id)
+      assert(rows.length > 3)
+      const media = source.slice(), clock = new DataView(media.buffer)
+      const times = rows.map((row) => {
+        assert.equal(row.offsetWidth, 8)
+        assert.equal(row.ordinal, 1)
+        const moof = boxes(source).find(box => box.start === row.offset)!
+        const traf = inside(source, moof).find(box => box.kind === 'traf' && fragmentTrackId(source, box) === track.id)!
+        const tfdt = required(inside(source, traf), 'tfdt')
+        assert.equal(source[tfdt.body], 1)
+        const tick = original.getBigUint64(tfdt.body + 4), at = row.offsetAt - row.offsetWidth
+        // AAC has no composition offsets. FFmpeg writes the first 1024
+        // samples as preroll, with the first negative PTS clipped to zero.
+        const pts = original.getBigUint64(at)
+        assert.equal(pts, tick < 1024n ? 0n : tick - 1024n)
+        clock.setBigUint64(at, tick)
+        return { tick, pts, at }
+      })
+      assert.equal(times[0]!.tick, 0n)
+      assert(times[1]!.pts > 0n)
+      const selected = await selectMp4Tracks(source, { video: 0, audio: choice }, { completeFragmentDurations: true })
+      assert(selected?.completedDuration)
+      assert.equal(selected.selectedAudioTrackId, track.id)
+      checkFragmentAddresses(selected.bytes, packets)
+      const retained = randomAccess(selected.bytes).filter(row => row.id === track.id)
+      assert.deepEqual(retained.map(row => [row.offset, row.ordinal]), rows.map(row => [row.offset, 2]))
+      const output = new DataView(selected.bytes.buffer)
+      assert.deepEqual(retained.map(row => output.getBigUint64(row.offsetAt - 8)), times.map(time => time.pts))
+      await compareDecoded(name, selected.bytes, 0, choice)
+      const raw = await selectMp4Tracks(media, { video: 0, audio: choice })
+      assert(raw)
+      assert.deepEqual(randomAccess(raw.bytes), randomAccess(selected.bytes))
+      // An index switching between two individually plausible origins
+      // must be rejected even for a language that will be removed.
+      const second = times[1]!
+      for (const wrong of [second.pts + 1n, second.tick]) {
+        const bad = source.slice()
+        new DataView(bad.buffer).setBigUint64(second.at, wrong)
+        await assert.rejects(selectMp4Tracks(bad, { video: 0, audio: choice }), /random access entry/)
+        await assert.rejects(selectMp4TracksBlob(new Blob([bad]), { video: 0, audio: 1 - choice }), /random access entry/)
+      }
+    }
+    assert.deepEqual(source, fixture(name))
+  })
+
+test('a sub-millisecond delayed AAC origin must agree across every shared movie fragment',
+  { timeout: 120000 }, async () => {
+    const name = 'fragment-delayed-edit.mp4', input = fixture(name), packets = packetReference(name, input)
+    const second = tracks(input).filter(track => track.kind === 'soun')[1]!
+    const rows = randomAccess(input).filter(row => row.id === second.id)
+    assert(rows.length > 3)
+    const view = new DataView(input.buffer)
+    const fragments = boxes(input).filter(box => box.kind === 'moof')
+    let damaged = false
+    for (const row of rows) {
+      const moof = fragments.find(box => box.start === row.offset)!
+      const children = inside(input, moof).filter(box => box.kind === 'traf')
+      const index = children.findIndex(child => fragmentTrackId(input, child) === second.id)
+      assert(index >= 0)
+      const tfdt = required(inside(input, children[index]!), 'tfdt')
+      assert.equal(input[tfdt.body], 1)
+      assert.equal(row.offsetWidth, 8)
+      const at = row.offsetAt - 8, time = view.getBigUint64(at)
+      assert.equal(time - view.getBigUint64(tfdt.body + 4), 22976n)
+      if (damaged || index === 0 || row.ordinal !== 1 || row === rows[0]) continue
+      // Both origins still round down to 478 ms in this movie. Only a
+      // constant offset for the whole table can distinguish this change.
+      const wrong = input.slice()
+      new DataView(wrong.buffer).setBigUint64(at, time + 1n)
+      await assert.rejects(selectMp4AudioTrack(wrong, 1), /random access entry/)
+      await assert.rejects(selectMp4AudioTrack(wrong, 0), /random access entry/)
+      damaged = true
+    }
+    assert(damaged)
+    for (const audio of [0, 1]) {
+      const choice = await selectMp4Tracks(input, { video: 0, audio }, { completeFragmentDurations: true })
+      assert(choice?.completedDuration)
+      checkFragmentAddresses(choice.bytes, packets)
+      await compareDecoded(name, choice.bytes, 0, audio)
+    }
+  })
+
 test('tfra compatibility recovery rejects wrong times, runs, samples, offsets and ambiguous tracks', async () => {
   const original = fixture('fragmented.mp4'), audio = tracks(original).filter((track) => track.kind === 'soun'),
     entry = randomAccess(original).find((entry) => entry.id === audio[0]!.id)!

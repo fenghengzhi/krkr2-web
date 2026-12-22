@@ -17,14 +17,31 @@ export type Mp4Metadata = Uint8Array<ArrayBuffer>[]
 export interface Mp4Patch { offset: number; bytes: Uint8Array<ArrayBuffer> }
 export const mp4MetadataByteLimit = 64 * 1024 * 1024
 
-/** ISO BMFF byte stream, initialization segments. A single rate-one
- * edit with duration zero spans subsequent fragments. Its media time
- * is an offset in track ticks, distinct from a leading empty edit. */
-export function openFragmentEditStart(count: number, duration: number | bigint, mediaTime: number | bigint,
-  unitRate: boolean): number | undefined {
-  if (count !== 1 || !unitRate || (duration !== 0 && duration !== 0n)) return
-  const start = Number(mediaTime)
-  return Number.isSafeInteger(start) && start >= 0 ? start : undefined
+export interface Mp4EditEntry {
+  segment_duration: number | bigint
+  media_time: number | bigint
+  media_rate_integer: number
+  media_rate_fraction: number
+}
+export interface OpenFragmentEdit {
+  /** Time before the track starts, in movie ticks. */
+  delay: number
+  /** Decoder preroll to discard, in media ticks. */
+  start: number
+}
+
+/** An offset-only edit spans all subsequent fragments of a finite file.
+ * FFmpeg mov_write_edts_tag can precede it with one empty edit. Do not
+ * infer the extent of a timed clip, dwell, repeat or other edit sequence. */
+export function openFragmentEdit(edits?: readonly Mp4EditEntry[]): OpenFragmentEdit | undefined {
+  if (!edits || !edits.length || edits.length > 2 ||
+      edits.some(edit => edit.media_rate_integer !== 1 || edit.media_rate_fraction !== 0)) return
+  const tail = edits[edits.length - 1]!, start = Number(tail.media_time)
+  if (Number(tail.segment_duration) !== 0 || !Number.isSafeInteger(start) || start < 0) return
+  if (edits.length === 1) return { start, delay: 0 }
+  const lead = edits[0]!, delay = Number(lead.segment_duration)
+  if (Number(lead.media_time) !== -1 || !Number.isSafeInteger(delay) || delay <= 0) return
+  return { start, delay }
 }
 export const mp4TimelineStarts = ['ftyp', 'moov', 'free', 'skip', 'wide', 'mdat']
 export const mp4SelectionStarts = ['ftyp', 'moov', 'mdat', 'styp', 'moof', 'mfra', 'sidx', 'pdin', 'pssh', 'uuid', 'free', 'skip', 'wide']

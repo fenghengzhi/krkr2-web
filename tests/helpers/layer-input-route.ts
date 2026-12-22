@@ -61,6 +61,12 @@ mapRoot.onKeyDown=function(k,s,p){
 };
 if(Storages.isExistentStorage(routeFile)){
  routeReader.restore(Dictionary.loadStruct(routeFile));
+ // Restore re-enters *stamp. Check the saved scene before @return
+ // advances to the selected caller's continuation.
+ var stamp=routeReader.getNextTag();
+ if(stamp.tagname!="scene" || stamp.place!="TICKET" || routeReader.callStackDepth!=1)
+  throw new Exception("Lost ticket checkpoint");
+ Debug.message("route-loaded:"+stamp.place+":"+routeReader.callStackDepth);
  var nextPlace=routeReader.getNextTag().place;
  mapRoot.fillRect(0,0,160,80,nextPlace=="GROVE"?0xff217650:0xff2464a2);
  Debug.message("route-returned:"+nextPlace+":"+routeReader.callStackDepth);

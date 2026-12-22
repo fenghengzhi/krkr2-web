@@ -15,12 +15,7 @@ export async function videoFixture(
     audio = new LifetimeAudioBackend(),
     clock = new AudioClock()
   let rendererCloses = 0
-  const harness = await headless(
-    {
-      'startup.tjs': '',
-      'movie.mp4': new Uint8Array([1, 2, 3]),
-      'tone.wav': new Uint8Array([1]),
-      'video-lifetime.tjs': `
+  const gameSource = `
 var calls=0,finalized=0,completed=0,caught="",receiver="",failVideo=false,failConstruct=false;
 try{throw new Exception("warm video exception");}catch(e){}
 var win=new Window();
@@ -31,7 +26,13 @@ class LifetimeMovie extends VideoOverlay {
 }
 function makeMovie(){global.movie=new LifetimeMovie();}
 ${definitions}
-`,
+`
+  const harness = await headless(
+    {
+      'startup.tjs': '',
+      'movie.mp4': new Uint8Array([1, 2, 3]),
+      'tone.wav': new Uint8Array([1]),
+      'video-lifetime.tjs': gameSource,
     },
     {
       video,
@@ -88,7 +89,7 @@ ${definitions}
       assert.equal(clock.tasks.size, 0)
       assert.equal(rendererCloses, 1)
     }
-    return { ...harness, video, audio, clock, execute, baseline, handles, restored, stopped }
+    return { ...harness, gameSource, video, audio, clock, execute, baseline, handles, restored, stopped }
   } catch (error) {
     await session.stop()
     throw error

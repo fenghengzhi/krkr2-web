@@ -79,6 +79,7 @@ for (const backend of ['asyncify', 'jspi']) {
       } finally { await game.stop() }
       await game.reopen()
       try {
+        await expect(page.getByText('route-loaded:TICKET:1', { exact: true })).toBeVisible()
         await expect(page.getByText('route-returned:GROVE:0', { exact: true })).toBeVisible()
         await expect.poll(async () => {
           const { width, height, rgba } = await canvasPixels(canvas)

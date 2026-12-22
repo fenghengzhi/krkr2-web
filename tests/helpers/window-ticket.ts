@@ -74,9 +74,13 @@ choices.face=panel.face=dfAlpha;
 choices.fillRect(0,0,80,80,0xff266fa5);choices.fillRect(80,0,80,80,0xff26764e);
 office.__windowId=schedule.__windowId;
 if(Storages.isExistentStorage(railSlot)){
- railway.restore(Dictionary.loadStruct(railSlot));ticketStage=2;
+ railway.restore(Dictionary.loadStruct(railSlot));
+ var platform=railway.getNextTag();
+ if(platform.tagname!="scene" || platform.place!="PLATFORM" || railway.callStackDepth!=1)
+  throw new Exception("Lost platform checkpoint");
+ ticketStage=2;
  panel.fillRect(0,0,160,80,0xffd39230);
- Debug.message("ticket-resume:"+railway.callStackDepth);
+ Debug.message("ticket-resume:"+railway.callStackDepth+":"+platform.place);
 }else panel.fillRect(0,0,160,80,0xff182031);
 schedule.visible=true;office.visible=true;office.update();schedule.update();
 `

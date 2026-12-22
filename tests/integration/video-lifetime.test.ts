@@ -1,6 +1,7 @@
 import nodeTest from 'node:test'
 import assert from 'node:assert/strict'
 import { videoFixture, videoGate } from '../helpers/video-lifetime.ts'
+import { checkDisconnectedOpen, disconnectedOpen } from '../helpers/video-disconnect.ts'
 const test = (name: string, run: () => Promise<void>) => nodeTest(name, { timeout: 60000 }, run)
 
 for (const binary of [false, true]) {
@@ -175,7 +176,7 @@ for (const binary of [false, true]) {
     })
 
   test(`${mode}: window invalidation disconnects media without invalidating the video object`, async () => {
-    const f = await videoFixture(binary, 'function counted(status){calls++;}')
+    const f = await videoFixture(binary, 'function counted(status){calls++;}' + disconnectedOpen)
     try {
       await f.execute(
         'makeMovie();movie.open("movie.mp4");movie.play();movie.onStatusChanged=counted;System.exitOnWindowClose=false;invalidate win;',
@@ -186,9 +187,13 @@ for (const binary of [false, true]) {
         await f.session.evaluate('(isvalid movie)+","+movie.__videoStatus+","+calls+","+finalized'),
         '1,unload,0,0',
       )
-      await f.execute('try{movie.open("movie.mp4");}catch(e){caught=e.message;}')
+      assert.deepEqual(f.logs, [])
+      await f.session.evaluate('reopenAfterWindowClosed()')
       assert.match(await f.session.evaluate('caught'), /disconnected/)
+      checkDisconnectedOpen(f.logs, binary, f.gameSource)
+      const count = f.logs.length
       await f.execute('invalidate movie;delete global.movie;')
+      assert.equal(f.logs.length, count)
       assert.equal(f.session.inspectOwnership().videoSources, 0)
     } finally {
       await f.session.stop()

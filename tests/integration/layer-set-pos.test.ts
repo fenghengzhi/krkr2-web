@@ -1,8 +1,9 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { headless } from '../helpers/headless.ts'
+import { WatchClock } from '../helpers/watch-clock.ts'
 
-async function fixture(binary: boolean, body = '') {
+async function fixture(binary: boolean, body = '', clock?: WatchClock) {
   const f = await headless({
     'startup.tjs': '',
     'set-pos.tjs': String.raw`
@@ -12,7 +13,7 @@ var child=new Layer(win,root);win.add(child);child.setSize(4,4);child.visible=tr
 function rectangle(layer){return [layer.left,layer.top,layer.width,layer.height].join(",");}
 ${body}
 `,
-  })
+  }, clock && { now: clock.now, schedule: clock.schedule })
   try {
     await f.session.start()
     if (binary) {
@@ -36,8 +37,8 @@ ${body}
   }
 }
 
-async function using(binary: boolean, body: string, run: (f: Awaited<ReturnType<typeof fixture>>) => Promise<void>) {
-  const f = await fixture(binary, body)
+async function using(binary: boolean, body: string, run: (f: Awaited<ReturnType<typeof fixture>>) => Promise<void>, clock?: WatchClock) {
+  const f = await fixture(binary, body, clock)
   let failure: unknown
   try { await run(f) } catch (error) { failure = error }
   try { await f.stop() }
@@ -176,6 +177,7 @@ function resizeGeometry(){
   })
 
   test(`${mode}: setPos cannot reenter pointer callbacks between axes and a later real move sees final bounds`, { timeout: 60000 }, async () => {
+    const clock = new WatchClock()
     await using(binary, String.raw`
 var armed=false,callbacks=[],reentered=false;
 child.onMouseLeave=function(){if(armed)callbacks.add("leave:"+rectangle(this));};
@@ -190,7 +192,15 @@ function moveAtomic(){armed=true;child.setPos(10,10,4,4);return callbacks.count+
       assert.equal(await f.session.evaluate('moveAtomic()'), '0|10,10,4,4')
       await f.session.input({ type: 'move', x: 11, y: 11, shift: 0, button: 0, clicks: 0 })
       assert.equal(await f.session.evaluate('callbacks.join("|")'), '10,10,4,4|20,10,3,2')
-    })
+      // An independent WindowForm timer may later find that the pointer is
+      // outside. Separate that observation from the synchronous setPos call.
+      clock.at(1000)
+      await f.session.idle()
+      assert.equal(await f.session.evaluate('callbacks.count'), '2')
+      clock.at(1050)
+      await f.session.idle()
+      assert.equal(await f.session.evaluate('callbacks.join("|")'), '10,10,4,4|20,10,3,2|leave:20,10,3,2')
+    }, clock)
   })
 
   test(`${mode}: same bounds do not post a repaint and collapsing bounds still exposes the old Window area`, { timeout: 60000 }, async () => {

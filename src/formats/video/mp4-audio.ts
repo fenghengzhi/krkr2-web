@@ -1,4 +1,5 @@
-import { Mp4Data, mp4Tag, mp4SelectionStarts, readMp4Blob, cooperateMp4, openFragmentEditStart,
+import { Mp4Data, mp4Tag, mp4SelectionStarts, readMp4Blob, cooperateMp4, openFragmentEdit,
+  type OpenFragmentEdit, type Mp4EditEntry,
   type Mp4BlobSource, type Mp4MetadataOptions, type Mp4Patch } from './mp4-source.ts'
 import { checkChapterList, checkTimedTextEntry, checkTrackKind } from './mp4-text.ts'
 export type { Mp4BlobSource, Mp4MetadataOptions, Mp4Patch } from './mp4-source.ts'
@@ -49,7 +50,7 @@ export interface SelectedMp4BlobTracks extends Omit<SelectedMp4Tracks, 'bytes'> 
 interface Box { kind: string; start: number; body: number; end: number }
 interface Track {
   id: number; handler: string; box: Box; header: Box; alternate: number; descriptions: number; samples: number; regularSamples: number
-  mediaHeader: Box; timescale: number; editDuration?: number; openEditStart?: number; durationComputable: boolean
+  mediaHeader: Box; timescale: number; editDuration?: number; openEdit?: OpenFragmentEdit; durationComputable: boolean
   end: number; decodeEnd: number; firstPresentation: number
 }
 interface FragmentTrack { box: Box; id: number; runs: number[]; ordinal: number; firstTime?: number }
@@ -58,6 +59,30 @@ interface Field { at: number; value: number; width: number }
 interface Insertion extends Field { remove: number }
 const MAX_BOXES = 100000, MAX_SAMPLES = 1000000, MAX_BYTES = 64 * 1024 * 1024
 const padding = ['free', 'skip', 'wide']
+
+/** FFmpeg stores the original, zero-clipped PTS in tfra, but normalizes
+ * tfdt to the first DTS. Resolve a missing ordinal only when one clock
+ * explains every recovered first-sample entry in the track's index. */
+function indexClock(track: Track, movieTimescale: number) {
+  const edit = track.openEdit
+  let mediaClock = true, editedClock = !!edit, initialPts: bigint | undefined
+  return (first: number, time: number) => {
+    mediaClock &&= time === first
+    if (edit && editedClock) {
+      if (!edit.delay) editedClock = Math.max(0, first - edit.start) === time
+      else {
+        // A leading empty edit is rounded down in movie ticks. Derive
+        // the exact media-tick shift from the index once and keep it
+        // fixed. A per-entry rounding tolerance could hide a bad seek.
+        const pts = BigInt(time) - BigInt(first) + BigInt(edit.start)
+        initialPts ??= pts
+        editedClock = pts === initialPts && pts > 0n &&
+          pts * BigInt(movieTimescale) / BigInt(track.timescale) === BigInt(edit.delay)
+      }
+    }
+    return mediaClock || editedClock
+  }
+}
 
 /** An inherited tfhd has no absolute base. Its four optional words follow
  * the track ID in flag order. Omit a word only if every sample keeps the
@@ -371,10 +396,12 @@ async function selectTracks(bytes: Mp4Data, selection: Mp4TrackSelection,
     const handler = tag(bytes, hdlr.body + 8), text = ['sbtl', 'subt', 'text'].includes(handler)
     if (handler !== 'soun' && handler !== 'vide' && !text) throw new Error(`Unsupported MP4 track handler ${handler}`)
     const edit = one(track, 'edts', false)
-    let editDuration: number | undefined, openEditStart: number | undefined, durationComputable = true
+    let editDuration: number | undefined, openEdit: OpenFragmentEdit | undefined, durationComputable = true
     if (edit) {
       const elst = one(children(edit, ['elst']), 'elst')!, editVersion = full(elst, [0, 1]).version
       const edits = count(elst, elst.body + 4, editVersion ? 20 : 12, 4096)
+      const entries: Mp4EditEntry[] = []
+      let unspecified = false
       if (edits) editDuration = 0
       for (let i = 0; i < edits; i++) {
         const at = elst.body + 8 + i * (editVersion ? 20 : 12),
@@ -382,15 +409,18 @@ async function selectTracks(bytes: Mp4Data, selection: Mp4TrackSelection,
           rawTime = editVersion ? view.getBigUint64(at + 8) : BigInt(view.getInt32(at + 4)),
           mediaTime = editVersion ? BigInt.asIntN(64, rawTime) : rawTime,
           rate = view.getUint32(at + (editVersion ? 16 : 8))
-        openEditStart = openFragmentEditStart(edits, duration, mediaTime, rate === 0x10000)
-        if (openEditStart !== undefined) continue
-        // Other zero durations and non-unit playback have no inferred end.
-        if (duration === 0n || duration > BigInt(Number.MAX_SAFE_INTEGER) ||
+        if (edits <= 2) entries.push({ segment_duration: duration, media_time: mediaTime,
+          media_rate_integer: rate >> 16, media_rate_fraction: rate & 0xffff })
+        if (duration === 0n) unspecified = true
+        if (duration > BigInt(Number.MAX_SAFE_INTEGER) ||
             mediaTime < -1n || mediaTime > BigInt(Number.MAX_SAFE_INTEGER) || rate !== 0x10000)
           durationComputable = false
         editDuration = (editDuration ?? 0) + Number(duration)
         if (!Number.isSafeInteger(editDuration)) durationComputable = false
       }
+      openEdit = openFragmentEdit(entries)
+      // Other zero durations and non-unit playback have no inferred end.
+      if (unspecified && !openEdit) durationComputable = false
     }
     const minf = children(one(mdia, 'minf')!, ['smhd', 'vmhd', 'nmhd', 'gmhd', 'dinf', 'stbl'])
     const generic = one(minf, 'gmhd', false)
@@ -517,7 +547,7 @@ async function selectTracks(bytes: Mp4Data, selection: Mp4TrackSelection,
     }
     if (chunkSamples !== sizeSamples) throw new Error('MP4 chunk and size sample counts disagree')
     tracks.push({ id, handler, box, header, alternate: header.body + (version ? 46 : 34), descriptions: entries.length,
-      samples: sizeSamples, regularSamples: sizeSamples, mediaHeader: mdhd, timescale, editDuration, openEditStart, durationComputable,
+      samples: sizeSamples, regularSamples: sizeSamples, mediaHeader: mdhd, timescale, editDuration, openEdit, durationComputable,
       end: 0, decodeEnd: 0, firstPresentation: Infinity })
   }
   for (const target of chapterReferences)
@@ -694,6 +724,7 @@ async function selectTracks(bytes: Mp4Data, selection: Mp4TrackSelection,
       if (!byId.has(id) || (lengths >>> 6) || entries > MAX_SAMPLES) throw new Error('Invalid MP4 random access index')
       if ((indexEntries += entries) > MAX_SAMPLES * 2) throw new Error('MP4 aggregate index entry budget exceeded')
       const widths = [(lengths >>> 4 & 3) + 1, (lengths >>> 2 & 3) + 1, (lengths & 3) + 1]
+      const matchesClock = indexClock(byId.get(id)!, movieTimescale)
       let at = box.body + 16
       const unsigned = (width: number) => {
         need(box, at, width)
@@ -713,9 +744,9 @@ async function selectTracks(bytes: Mp4Data, selection: Mp4TrackSelection,
         if (traf?.id !== id && oldOrdinal === 1 && run === 1 && sample === 1) {
           // FFmpeg 6.1.1 mov_write_tfra_tag writes traf/trun/sample = 1 even
           // when the track is a later traf in a shared moof. Recover only that
-          // first-sample form, with one matching track and its actual CTS.
+          // first-sample form, with one matching track and an exact timestamp.
           const matching = fragment?.unique.get(id)
-          if (matching && matching.firstTime === time) traf = matching
+          if (matching?.firstTime !== undefined && matchesClock(matching.firstTime, time)) traf = matching
         }
         if (!traf || traf.id !== id || run < 1 || run > traf.runs.length || sample < 1 || sample > traf.runs[run - 1]!) throw new Error('MP4 random access entry references an invalid fragment')
         if (!removed.has(id)) {
@@ -793,28 +824,28 @@ async function selectTracks(bytes: Mp4Data, selection: Mp4TrackSelection,
     let complete = true, movieEnd = 0n, seconds = 0, repeatedOffsetEnd = 0, emptyMovie = contiguous
     for (const track of tracks) if (!removed.has(track.id)) {
       if (!track.durationComputable || !track.samples || track.end <= 0 || track.end < track.decodeEnd) { complete = false; break }
-      if (track.openEditStart !== undefined &&
-          (track.samples === track.regularSamples || track.openEditStart >= track.end)) { complete = false; break }
+      if (track.openEdit &&
+          (track.samples === track.regularSamples || track.openEdit.start >= track.end)) { complete = false; break }
       const mediaEnd = BigInt(track.end), scale = BigInt(track.timescale),
         // mdhd covers the encoded media. tkhd and mvhd cover the portion
         // remaining on the movie clock after any decoder preroll.
-        visible = mediaEnd - BigInt(track.openEditStart ?? 0),
+        visible = mediaEnd - BigInt(track.openEdit?.start ?? 0), delay = track.openEdit?.delay ?? 0,
         // Round upward only in the coarser movie timescale: the final partial
         // tick still contains media, and must not make its final frame unseekable.
-        presentationEnd = track.editDuration === undefined || track.openEditStart !== undefined
-          ? (visible * BigInt(movieTimescale) + scale - 1n) / scale : BigInt(track.editDuration),
+        presentationEnd = track.editDuration === undefined || track.openEdit
+          ? BigInt(delay) + (visible * BigInt(movieTimescale) + scale - 1n) / scale : BigInt(track.editDuration),
         header = field(track.header, true)
       if (!fill(field(track.mediaHeader), mediaEnd) || !fill(header, presentationEnd)) { complete = false; break }
       const end = header.value || presentationEnd
       if (end > movieEnd) movieEnd = end
       // An offset-only edit declares no duration. Keep a reversible
       // header set only when every selected duration was really zero.
-      if (track.regularSamples || (track.editDuration !== undefined && track.openEditStart === undefined)) emptyMovie = false
-      seconds = Math.max(seconds, Number(visible) / track.timescale)
+      if (track.regularSamples || (track.editDuration !== undefined && !track.openEdit)) emptyMovie = false
+      seconds = Math.max(seconds, delay / movieTimescale + Number(visible) / track.timescale)
       // A video with reordered samples can begin after DTS zero. Only
       // identify a leading shift if its start and end agree exactly in ticks.
       const lead = track.end - track.decodeEnd
-      if (track.handler === 'vide' && (track.openEditStart ?? 0) === 0 && lead > 0 && track.firstPresentation === lead)
+      if (track.handler === 'vide' && !delay && !track.openEdit?.start && lead > 0 && track.firstPresentation === lead)
         repeatedOffsetEnd = Math.max(repeatedOffsetEnd, (track.end + lead) / track.timescale)
     }
     if (complete && fill(field(mvhd), movieEnd)) {

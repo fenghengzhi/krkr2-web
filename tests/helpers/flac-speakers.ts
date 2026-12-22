@@ -72,7 +72,7 @@ screen.onClick=function(x,y){
  else if(x<160){
   global.sound.paused=true;global.sound.samplePosition=529200+12345;
   var cue=%[track:1,frame:global.sound.samplePosition];
-  cue.saveStruct(global.cueFile,"b");
+  (global.Dictionary.saveStruct incontextof cue)(global.cueFile,"b");
   global.Debug.message("concert-saved:"+cue.frame);
  }else global.concert(3);
 };

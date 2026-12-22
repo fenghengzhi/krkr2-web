@@ -45,7 +45,7 @@ export interface VideoTimeline {
   videoStreams: number
   /** A single A/V pair can still use implicit cross-track data addresses. */
   inheritedFragmentOffsets?: true
-  /** A finite fragmented file can use a zero-length edit to specify its media origin. */
+  /** A fragmented file can specify decoder preroll and an optional leading empty edit. */
   openEndedFragmentEdit?: true
   /** Optional only for legacy embedding-provided single-track timelines. */
   videoTracks?: VideoTrackTimeline[]

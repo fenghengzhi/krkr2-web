@@ -185,8 +185,8 @@ function sendKeys(){
  book.postInputEvent("onKeyDown",%[key:65,shift:0]);
  (book.postInputEvent incontextof mapWindow)("onKeyDown",%[key:66,shift:0]);
 }
-function closeBook(){
- book.close();
+function closeBook(byClose){
+ if(byClose)book.close();else invalidate book;
  return [int(isvalid book),int(isvalid item),int(isvalid cover),int(isvalid firstDevice),
   int(isvalid mapWindow),int(isvalid otherItem),int(isvalid mapRoot),int(isvalid otherDevice),
   int(isvalid extra),mapWindow.caption,int(mapWindow.focusedLayer===mapRoot),global.cleaned.join(",")].join("|");
@@ -232,10 +232,14 @@ for (const binary of [false, true]) for (const direct of [false, true])
       await session.input({ type: 'up', windowId, x: 17, y: 19, shift: 0, button: 0, clicks: 0 })
       assert.equal(await session.evaluate('inputRows[2]'), 'Chapter:17,19')
       ordinary = 0
-      assert.equal(await session.evaluate('closeBook()'), '0|0|0|0|1|1|1|1|1|Map|1|Chapter:321:181')
+      // Programmatic close detaches the form before managed cleanup.
+      // Explicit invalidation still allows finalizers to read its bounds.
+      const byClose = binary === direct, chapterAtRelease = byClose ? ':0:0' : 'Chapter:321:181'
+      assert.equal(await session.evaluate('closeBook(' + Number(byClose) + ')'),
+        '0|0|0|0|1|1|1|1|1|Map|1|' + chapterAtRelease)
       assert(ordinary >= 3, 'Finalizer property reads must use the closing Window on the ordinary path')
-      await session.evaluate('mapWindow.close()')
-      assert.equal(await session.evaluate('cleaned.join("|")'), 'Chapter:321:181|Map:240:120')
+      await session.evaluate(byClose ? 'Scripts.exec("invalidate mapWindow;")' : 'mapWindow.close()')
+      assert.equal(await session.evaluate('cleaned.join("|")'), chapterAtRelease + '|' + (byClose ? 'Map:240:120' : ':0:0'))
       await session.idle()
       assert.equal(session.inspectOwnership().windowSources, 0)
     } finally {
@@ -404,7 +408,7 @@ function retryMode(){
             await session.idle()
           }
           if (restore) {
-            assert(logs.includes('ticket-resume:1'), logs.join('|'))
+            assert(logs.includes('ticket-resume:1:PLATFORM'), logs.join('|'))
             assert.equal(await session.evaluate('ticketLog'), '')
           } else {
             assert.equal(await session.evaluate('officeId!=scheduleId && office.__windowId==scheduleId'), '1')

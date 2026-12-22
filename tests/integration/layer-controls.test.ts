@@ -90,7 +90,8 @@ for (const binary of [false, true]) for (const move of [false, true])
         try {
           await session.start()
           if (restore) {
-            assert(logs.includes('route-returned:' + (move ? 'GROVE' : 'PORT') + ':0'), logs.join('|'))
+            assert.deepEqual(logs.filter(line => line.startsWith('route-')),
+              ['route-loaded:TICKET:1', 'route-returned:' + (move ? 'GROVE' : 'PORT') + ':0'])
             assert.equal(await session.evaluate('stampReads'), '0')
             continue
           }

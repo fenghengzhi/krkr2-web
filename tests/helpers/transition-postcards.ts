@@ -70,8 +70,11 @@ moon.onClick=function(x,y){
 };
 if(Storages.isExistentStorage(albumMark)){
  albumReader.restore(Dictionary.loadStruct(albumMark));
+ var quay=albumReader.getNextTag();
+ if(quay.tagname!="scene" || quay.place!="QUAY" || albumReader.callStackDepth!=1)
+  throw new Exception("Lost postcard checkpoint");
  afternoon.visible=false;postcardStage=2;
- Debug.message("postcard-loaded:"+albumReader.callStackDepth);
+ Debug.message("postcard-loaded:"+albumReader.callStackDepth+":"+quay.place);
 }else{
  evening.visible=false;
  albumReader.loadScenario("album.ks");albumReader.goToLabel("*evening");

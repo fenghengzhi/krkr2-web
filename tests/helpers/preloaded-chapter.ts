@@ -41,7 +41,7 @@ function switchTrain(){
  if(global.board.getMainPixel(0,0)!=0x102040)throw new Exception("Changed cached departure");
  global.board.loadImages(route);
  var ticket=%[name:route,price:0x20000000000025,color:global.board.getMainPixel(0,0)];
- ticket.saveStruct(global.trainFile,"b");
+ (global.Dictionary.saveStruct incontextof ticket)(global.trainFile,"b");
  global.onNightTrain=true;global.trainEvents.add("saved");
  global.station.update();
  global.Debug.message("night-train-saved");

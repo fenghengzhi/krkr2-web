@@ -28,16 +28,16 @@ fragmentCopy.setSize(64,48);fragmentCopy.holdAlpha=false;fragmentCopy.fillRect(0
 var fragmentMovie=new VideoOverlay(fragmentWindow);fragmentMovie.mode=vomLayer;fragmentMovie.layer1=fragmentImage;fragmentMovie.layer2=fragmentCopy;fragmentMovie.visible=true;
 var fragmentUpdates=0;fragmentMovie.onFrameUpdate=function(frame){global.fragmentUpdates++;};
 fragmentMovie.open("cutscene.mp4");fragmentMovie.loop=true;fragmentMovie.pause();
-var fragmentDuration=fragmentMovie.totalTime,fragmentSerial=0;
+var fragmentDuration=fragmentMovie.totalTime,fragmentSerial=0,fragmentCue=__CUE__;
 if(fragmentDuration<6000 || fragmentDuration>7000)throw new Exception("Incomplete cutscene duration: "+fragmentDuration);
 function fragmentAction(action){
- if(action==0){fragmentMovie.position=2000;fragmentMovie.play();}
+ if(action==0){fragmentMovie.position=fragmentCue;fragmentMovie.play();}
  else if(action==1){
   var before=fragmentMovie.position,state=fragmentMovie.__videoStatus;
   fragmentMovie.selectAudioStream(1-fragmentMovie.enabledAudioStream);
   var after=fragmentMovie.position;
   if(fragmentMovie.__videoStatus!=state || after<before-1 || after>before+(state=="play"?1000:1))throw new Exception("Language changed the cutscene clock");
- }else{fragmentMovie.pause();fragmentMovie.position=2000;}
+ }else{fragmentMovie.pause();fragmentMovie.position=fragmentCue;}
  if(fragmentMovie.totalTime!=fragmentDuration)throw new Exception("Language changed the cutscene duration");
  Debug.message("fragment-button:__CONTAINER__:"+(fragmentSerial++)+":"+action+":"+fragmentMovie.__videoStatus+":"+fragmentMovie.enabledAudioStream);
 }
@@ -55,7 +55,7 @@ const bookmark = String.raw`
 function saveCutscene(){
  var m=global.fragmentMovie;
  var b=%[audio:m.enabledAudioStream,clock:m.position,frame:m.frame,frames:m.numberOfFrame];
- b.saveStruct(System.dataPath+"scene.kdt","b");
+ (global.Dictionary.saveStruct incontextof b)(System.dataPath+"scene.kdt","b");
  return [b.audio,b.clock,b.frame,b.frames].join("|");
 }
 function loadCutscene(){
@@ -66,8 +66,8 @@ function loadCutscene(){
 }
 `
 
-for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true]) for (const offsetEdit of [false, true])
-  test(`${backend}/${binary ? 'bytecode' : 'source'}${offsetEdit ? '/offset edit' : ''}: finite fragmented cutscenes seek past the initial fragment and switch audible languages from real buttons`, async ({ page }, info) => {
+for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true]) for (const edit of ['', '/offset edit', '/delayed edit'])
+  test(`${backend}/${binary ? 'bytecode' : 'source'}${edit}: finite fragmented cutscenes seek past the initial fragment and switch audible languages from real buttons`, async ({ page }, info) => {
     test.setTimeout(120000)
     const failures: unknown[] = [], errors: string[] = [], readings: unknown[] = []
     page.on('pageerror', (error) => errors.push(error.message))
@@ -98,8 +98,9 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true]) 
         expect(value.graphs).toHaveLength(0); expect(value.liveUrls).toBe(0); expect(value.createdUrls).toBe(value.revokedUrls)
       }
     try {
-      const expectedDuration = offsetEdit ? 6 : 37 / 6, firstPts = offsetEdit ? 0 : 1 / 6
-      for (const container of offsetEdit ? ['fragment-open-edit'] : ['fragmented', 'interleaved']) {
+      const offsetEdit = edit !== '', delay = edit === '/delayed edit' ? .5 : 0, cue = 2 + delay
+      const expectedDuration = offsetEdit ? 6 + delay : 37 / 6, firstPts = offsetEdit ? delay : 1 / 6
+      for (const container of offsetEdit ? [delay ? 'fragment-delayed-edit' : 'fragment-open-edit'] : ['fragmented', 'interleaved']) {
         const startEvent = (await observeVideoSeekRegistrations(page)).events.length
         const movie = readFileSync(`out/verification/video-tracks/${container}.mp4`)
         const files = [
@@ -108,7 +109,7 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true]) 
             : 'Scripts.execStorage("language.tjs");') },
           { name: 'language.tjs', mimeType: 'text/plain', buffer: Buffer.from((offsetEdit
             ? source.replace('open("cutscene.mp4")', 'open("movies.xp3>cutscene.mp4")') + bookmark
-            : source).replaceAll('__CONTAINER__', container)) },
+            : source).replaceAll('__CONTAINER__', container).replace('__CUE__', String(cue * 1000))) },
           offsetEdit ? { name: 'movies.xp3', mimeType: 'application/octet-stream', buffer: xp3Fixture({ 'cutscene.mp4': movie }).bytes }
             : { name: 'cutscene.mp4', mimeType: 'video/mp4', buffer: movie },
         ]
@@ -121,7 +122,7 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true]) 
           const point = await pointerPixel(canvas, action * 55 + 25, 76)
           await page.mouse.click(point.x, point.y)
           await expect(page.getByText(`fragment-button:${container}:${serial++}:${action}:${status}:${stream}`, { exact: true })).toBeVisible()
-        }, capture = async (label: string, expectedSeconds = 2, displayed: 'movie' | 'title' = 'movie') => {
+        }, capture = async (label: string, expectedSeconds = cue, displayed: 'movie' | 'title' = 'movie') => {
           const result = await selectionReadbacks(canvas)
           await info.attach(`${container}-${label}`, { contentType: 'application/gzip', body: gzipSync(Buffer.from(JSON.stringify(result))) })
           expect(result.videos).toHaveLength(1)
@@ -132,15 +133,15 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true]) 
           expect(Math.abs(video.before.duration - expectedDuration)).toBeLessThanOrEqual(.001001)
           expect(Number(video.before.presentedFrames)).toBeGreaterThan(0)
           const image = video.capture!
-          if (expectedSeconds === 2 || expectedSeconds === 2.5) {
+          if (expectedSeconds === cue || expectedSeconds === cue + .5) {
             // Each six-frame fragment begins with a sync picture delayed by
             // two 12 fps ticks. Independently observe the decoder callback
             // and require the entire raster of the picture it submitted.
             const pts = Number(video.before.presentedTime)
-            const sync = Math.abs(pts - (expectedSeconds + firstPts)) <= .000001
+            const sync = Math.abs(pts - (expectedSeconds + firstPts - delay)) <= .000001
             if (offsetEdit) expect(sync).toBe(true)
             else if (!sync) expect(Math.abs(pts - expectedSeconds)).toBeLessThanOrEqual(.000001)
-            expectColorSpan(image.reads.cpu, expectedSeconds === 2
+            expectColorSpan(image.reads.cpu, expectedSeconds === cue
               ? (sync ? 'green' : 'red') : (sync ? 'blue' : 'green'))
           }
           expect([image.media.width, image.media.height]).toEqual([64, 48])
@@ -190,12 +191,12 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true]) 
         // ever receiving a seek. Opening keeps that clock (required for a
         // paused language switch). The explicit frame/time setters below
         // must still move to and report the actual seekable start.
-        const preroll = !offsetEdit && origin.clock === 0 && firstClock! > 0
+        const preroll = firstPts > 0 && origin.clock === 0 && firstClock! > 0
         if (preroll) {
-          expect(Math.abs(firstClock! - 1 / 6)).toBeLessThanOrEqual(.000001)
+          expect(Math.abs(firstClock! - firstPts)).toBeLessThanOrEqual(.000001)
           expect(opened.filter(event => event.event === 'seek')).toEqual([])
           expect(opened.some(event => event.event === 'frame' && event.currentTime === 0 &&
-            event.mediaTime !== undefined && Math.abs(event.mediaTime - 1 / 6) <= .000001)).toBe(true)
+            event.mediaTime !== undefined && Math.abs(event.mediaTime - firstPts) <= .000001)).toBe(true)
           await evaluate(page, 'fragmentMovie.position+","+fragmentMovie.frame', '0,0')
         } else expect(Math.abs(origin.clock - firstClock!)).toBeLessThanOrEqual(.000001)
         // Open/paused preroll makes the sample available to the decoder.
@@ -214,45 +215,50 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true]) 
           expect(Math.abs(requested! - firstClock!)).toBeLessThanOrEqual(.000001)
           expect(events.some(event => event.event === 'frame' && event.currentTime !== undefined &&
             Math.abs(event.currentTime - firstClock!) <= .000001 && event.mediaTime !== undefined &&
-            Math.abs(event.mediaTime - 1 / 6) <= .000001)).toBe(true)
+            Math.abs(event.mediaTime - firstPts) <= .000001)).toBe(true)
         }
         await evaluate(page, '(function(){fragmentMovie.position=0;return fragmentMovie.position;})()',
           String(Math.trunc(firstClock! * 1000 + .5)))
         expect(await capture('time-zero-addressable-sample', firstClock!)).toEqual(firstImage)
         // Exercise unambiguous red and green positions in addition to the
         // two exact decode boundaries and the real language buttons.
-        await evaluate(page, '(function(){fragmentMovie.position=1750;return fragmentMovie.position;})()', '1750')
-        expectColorSpan(await capture('red-interior', 1.75), 'red')
-        await evaluate(page, '(function(){fragmentMovie.position=2250;return fragmentMovie.position;})()', '2250')
-        const green = await capture('green-interior', 2.25)
+        const seek = async (time: number) => evaluate(page,
+          '(function(){fragmentMovie.position=' + time * 1000 + ';return fragmentMovie.position;})()', String(time * 1000))
+        await seek(cue - .25)
+        expectColorSpan(await capture('red-interior', cue - .25), 'red')
+        await seek(cue + .25)
+        const green = await capture('green-interior', cue + .25)
         expectColorSpan(green, 'green')
         expect(green).not.toEqual(firstImage)
-        await evaluate(page, '(function(){fragmentMovie.position=2500;return fragmentMovie.position;})()', '2500')
-        const boundary = await capture('chapter-boundary', 2.5)
+        await seek(cue + .5)
+        const boundary = await capture('chapter-boundary', cue + .5)
         expect(boundary).not.toEqual(firstImage)
         await click(2, 'pause', 0)
-        const before = await capture('initial-two-second-frame')
+        const before = await capture('initial-button-frame')
         expect(before).not.toEqual(boundary)
         await click(1, 'pause', 1)
         expect(await capture('paused-language-one')).toEqual(before)
         await click(0, 'play', 1); readings.push({ container, phase: 'language-one-playing', audio: await audio(880) })
         await click(1, 'play', 0); readings.push({ container, phase: 'language-zero-playing', audio: await audio(440) })
         await click(2, 'pause', 0)
-        expect(await capture('returned-two-second-frame')).toEqual(before)
+        expect(await capture('returned-button-frame')).toEqual(before)
         await click(1, 'pause', 1)
         expect(await capture('paused-language-one-again')).toEqual(before)
-        await evaluate(page, 'fragmentMovie.position+"|"+fragmentMovie.__videoStatus+"|"+fragmentMovie.frame', '2000|pause|24')
+        await evaluate(page, 'fragmentMovie.position+"|"+fragmentMovie.__videoStatus+"|"+fragmentMovie.frame',
+          [cue * 1000, 'pause', cue * 12].join('|'))
         await info.attach(`${container}-game`, { body: await canvas.screenshot(), contentType: 'image/png' })
         // The final blue span moves back by two frames for the offset edit.
-        const closing = offsetEdit ? 5850 : 6025
+        const closing = offsetEdit ? 5850 + delay * 1000 : 6025, frameCount = offsetEdit ? 72 + delay * 12 : 74
         await evaluate(page, `(function(){fragmentMovie.position=${closing};
           return [fragmentMovie.position,fragmentMovie.__videoStatus,fragmentMovie.enabledAudioStream,
             fragmentMovie.numberOfFrame,fragmentMovie.totalTime].join("|");})()`,
-          [closing, 'pause', 1, offsetEdit ? 72 : 74, Math.trunc(origin.duration * 1000)].join('|'))
+          [closing, 'pause', 1, frameCount, Math.trunc(origin.duration * 1000)].join('|'))
         const endImage = await capture('closing-blue', closing / 1000)
         expectColorSpan(endImage, 'blue')
         if (offsetEdit) {
-          await evaluate(page, 'saveCutscene()', '1|5850|70|72')
+          const saved = [1, closing, 70 + delay * 12, frameCount].join('|')
+          await evaluate(page, 'saveCutscene()', saved)
+          await expect(page.locator('#save-status')).toContainText('已保存')
           await expect(page.locator('#logs .error')).toHaveCount(0)
           await info.attach('offset-edit-before-reload', { contentType: 'application/json',
             body: JSON.stringify({ registrations: await observeVideoSeekRegistrations(page),
@@ -262,7 +268,7 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true]) 
           await page.locator('#files').setInputFiles(files)
           await expect(page.getByText(`fragment-menu-ready:${container}`, { exact: true })).toBeVisible()
           await enableGameSound(page)
-          await evaluate(page, 'loadCutscene()', '1|5850|70|72')
+          await evaluate(page, 'loadCutscene()', saved)
           expect(await capture('closing-blue-restored', closing / 1000)).toEqual(endImage)
         }
         await expect(page.locator('#logs .error')).toHaveCount(0)

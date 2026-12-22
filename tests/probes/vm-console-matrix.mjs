@@ -915,10 +915,22 @@ function videoOwnership(rows, backend) {
         .length,
       1,
     )
-    assert(
-      row.disconnectedDiagnostics[0].includes('krkr2-web/video.tjs') &&
-        row.disconnectedDiagnostics[0].includes('__videoRun'),
-    )
+    if (Object.hasOwn(row, 'disconnectedSite')) {
+      const { file, line, ip } = row.disconnectedSite
+      assert.equal(file, row.binary ? 'video-lifetime.cjs' : 'video-lifetime.tjs')
+      assert(Number.isInteger(line) && (row.binary ? line === 1 : line > 1))
+      assert(Number.isInteger(ip) && ip >= 0)
+      assert.equal(row.disconnectedDiagnostics[0], '==== An exception occured at ' + file + '(' + line +
+        ')[(function) reopenAfterWindowClosed], VM ip = ' + ip + ' ====')
+      const at = row.disconnectedDiagnostics.indexOf('-- Register dump --')
+      assert(at > 2)
+      assert(row.disconnectedDiagnostics[at - 1].startsWith(String(ip).padStart(8, '0') + ' calld '))
+      assert.match(row.disconnectedDiagnostics[at - 1], / calld .* = \(string\)"open"$/)
+    } else {
+      // Older archives predate the split binding stack and name the wrapper.
+      assert(row.disconnectedDiagnostics[0].includes('krkr2-web/video.tjs') &&
+        row.disconnectedDiagnostics[0].includes('__videoRun'))
+    }
     assert.equal(row.closedIds.length, 10)
     assert.equal(new Set(row.closedIds).size, 10)
   }

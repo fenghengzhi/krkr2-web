@@ -107,7 +107,7 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
       try {
         await board(office, blue, green)
         if (restore) {
-          await expect(page.getByText('ticket-resume:1', { exact: true })).toBeVisible()
+          await expect(page.getByText('ticket-resume:1:PLATFORM', { exact: true })).toBeVisible()
           await expect(page.getByText(/^ticket-saved:/)).toHaveCount(0)
         } else {
           await board(schedule, [24, 32, 49, 255])

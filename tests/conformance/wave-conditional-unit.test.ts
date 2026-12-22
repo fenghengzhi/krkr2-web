@@ -347,9 +347,25 @@ test('a flag label cannot retroactively enable a conditional link inside the fix
       assert.deepEqual([...heard.left], expected)
       assert.deepEqual([...heard.right], expected.map((sample) => -sample / 2))
       assert.deepEqual(heard.events.flatMap((event) => event.type === 'label' && event.label !== ':[0]=1' ? [event.label] : []), ['middle', 'next'])
-      assert.equal(mixer.snapshot(1).flags[0], 1); assert.equal(mixer.snapshot(1).position, 400)
+      // The first unit kept 400..799, as the actual samples above show.
+      // At frame 2000 the already chosen 400 -> 1200 link is at the head
+      // of the queue. The next label is due only once its sample is heard.
+      assert.equal(mixer.snapshot(1).flags[0], 1)
+      assert.equal(mixer.snapshot(1).position, 1200)
+      const preview = mixer.command({ op: 'waveSamples', id: 1, frames: 1, channels: 2, ahead: 0 })
+      assert.deepEqual(preview.waveSamples, Int16Array.of(16384, -8192))
+      assert.deepEqual(preview.events, [])
       mixer.command({ op: 'set', id: 1, property: 'paused', value: true })
-      const before = mixer.snapshot(1); assert(render(mixer, 160).left.every((sample) => sample === 0)); assert.deepEqual(mixer.snapshot(1), before)
+      const before = mixer.snapshot(1), paused = render(mixer, 160)
+      assert(paused.left.every(sample => sample === 0) && paused.right.every(sample => sample === 0))
+      assert.deepEqual(paused.events, [])
+      assert.deepEqual(mixer.snapshot(1), before)
+      mixer.command({ op: 'set', id: 1, property: 'paused', value: false })
+      const next = render(mixer, 1)
+      assert.deepEqual([next.left[0], next.right[0]], [.5, -.25])
+      assert.deepEqual(next.events.flatMap(event => event.type === 'label'
+        ? [[event.label, event.snapshot.position]] : []), [['next', 1200]])
+      mixer.command({ op: 'set', id: 1, property: 'paused', value: true })
       mixer.command({ op: 'stop', id: 1 })
       mixer.command({ op: 'flag', id: 1, index: 0, value: 0 })
       mixer.command({ op: 'set', id: 1, property: 'position', value: 0 })

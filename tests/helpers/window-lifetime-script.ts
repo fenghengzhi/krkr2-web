@@ -78,6 +78,26 @@ function observeWindowAnswer(){
   System.exitOnWindowClose=saved;
   return fields.join("|");
 }
+var releaseFields=[];
+class ReleaseReader {
+  var owner;
+  function ReleaseReader(w){owner=w;}
+  function finalize(){
+    global.releaseFields.add([owner.caption,owner.innerWidth,owner.innerHeight].join(":"));
+  }
+}
+function observeRegisteredWindowFields(){
+  var saved=System.exitOnWindowClose;
+  System.exitOnWindowClose=false;
+  var book=new Window(),index=new Window(),first=new ReleaseReader(book),last=new ReleaseReader(index);
+  global.releaseFields=[];
+  book.caption="Book";book.setInnerSize(321,181);book.add(first);
+  index.caption="Index";index.setInnerSize(240,120);index.add(last);
+  index.close();
+  invalidate book;
+  System.exitOnWindowClose=saved;
+  return [int(isvalid first),int(isvalid last),global.releaseFields.join("|")].join("|");
+}
 function observeDisabledWindowClose(){
   var saved=System.exitOnWindowClose,disabled=System.eventDisabled;
   System.exitOnWindowClose=false;
@@ -98,6 +118,7 @@ export const windowRegistrationCases = [
   { id: 'window-locked-registrations', expression: 'observeLockedWindow()', expected: 'first,last|0|0|1|1' },
   { id: 'window-close-answer', expression: 'observeWindowAnswer()', expected: '1|1|0|1|0|0|2|1,0,0,0,0,0,1,1,1,1,1' },
   { id: 'window-close-disabled', expression: 'observeDisabledWindowClose()', expected: '0|0|1,0,0,0,0,0,1,1,1,1,1' },
+  { id: 'window-registered-fields', expression: 'observeRegisteredWindowFields()', expected: '0|0|:0:0|Book:321:181' },
 ] as const
 
 /** Shared source definitions for Node and both browser VM backends. */
