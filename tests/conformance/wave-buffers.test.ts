@@ -20,10 +20,24 @@ test('Wave lengths use signed native integers, whole 125 ms units and independen
   assert.equal(wavePausedUnits({}, 5512), 12)
   assert.equal(wavePausedUnits(waveBufferOptions(250n, 250n), 1000), 4)
   assert.equal(wavePausedUnits(waveBufferOptions(375n, 250n), 1000), 5)
+  assert.equal(wavePausedUnits(waveBufferOptions(1000n, 1500n), 125), 16)
+  assert.equal(wavePausedUnits(waveBufferOptions(250n, 1624n), 1000), 14)
+  assert.equal(wavePausedUnits(waveBufferOptions(1000n, 1500n), 4000), 16)
+  assert.equal(wavePausedUnits(waveBufferOptions(1000n, 1500n), 4001), 15)
+  assert.equal(wavePausedUnits(waveBufferOptions(599999n, 599999n), 125), 388)
+  assert.equal(wavePausedUnits(waveBufferOptions(250n, 599999n), 125), 386)
   assert.equal(wavePausedUnits(waveBufferOptions(599999n, 599999n), 6000), 12)
   assert.equal(wavePausedUnits({}, 48000), 4)
   assert.equal(wavePausedUnits({ waveL1Units: 2 }, 48000), 3)
   assert.equal(audioFilterChainMemoryBytes(2, 6000, 12), 2 * 6000 * 12 * 4)
+  for (const rate of [1000, 8000, 11025, 22050, 32000, 44100, 48000, 96000, 192000, 384000]) {
+    const block = waveUnitFrames(rate)
+    for (const l1 of [250n, 375n, 1000n]) {
+      const settings = waveBufferOptions(l1, 599999n), units = wavePausedUnits(settings, block)
+      assert((units - waveStartupUnits(settings)) * block <= 48000)
+      assert(audioFilterChainMemoryBytes(2, block, units) <= 2 * 192000 * 4)
+    }
+  }
   assert.equal(wavePrefetchFrames(waveBufferOptions(1n, 375n), 44100), 16536)
 })
 

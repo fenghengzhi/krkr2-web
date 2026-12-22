@@ -168,7 +168,8 @@ export interface ClockPresentationTarget {
   privateRetry?: {
     schedule(retry: () => void): () => void
     address(position: number): number | undefined
-    /** Initial preroll only. The original seek is still outstanding. */
+    /** Initial preroll only. The original seek is still outstanding,
+     * even if the decoder has fallen back to the opening picture. */
     canReissue?(position: number): boolean
     previous?: {
       timeline: VideoTimeline
@@ -290,9 +291,14 @@ export function privateSampleTarget(video: HTMLVideoElement, timeline: VideoTime
         ? privateSampleAddress(video, timeline, frame, position) : undefined,
       canReissue: frame > 0 && canVisit && originalEnd !== undefined ? position => {
         if (!canVisit() || !video.isConnected || video.ownerDocument.visibilityState !== 'visible' ||
-            !video.seeking || !video.paused || video.ended || video.error || video.readyState < 2 ||
-            !matchesVideoClock(video.currentTime, position) || !Number.isFinite(video.duration) ||
+            !video.paused || video.ended || video.error || video.readyState < 2 || !Number.isFinite(video.duration) ||
             !(position < video.duration * 1000 && position <= originalEnd)) return false
+        // WebKit may end a repeated private seek at the warmup picture,
+        // e.g. 0 or 1.192 microseconds instead of 125 milliseconds. Identify
+        // that sample without relaxing the destination's clock tolerance.
+        const clock = video.currentTime * 1000
+        if (video.seeking ? !matchesVideoClock(video.currentTime, position) :
+          !(clock >= timeline.times[0]! && clock < position && videoReportedFrameAt(timeline, clock) === 0)) return false
         const end = seekableEndAt(video.seekable, timeline.times[0]!)
         const address = privateSamplePosition(video, timeline, frame)
         return end !== undefined && position <= end && address !== undefined &&
@@ -761,21 +767,33 @@ export function waitForClockPresentation(
         complete()
       }).catch(done)
       const privateRetry = target?.privateRetry
-      if (!settled && !presented && privateRetry?.canReissue) cancelPending = privateRetry.schedule(() => {
-        if (settled || sought || presented || reissued) return
-        try {
-          current()
-          if (!privateRetry.canReissue?.(position)) return
-          // A warm decoder can remain in seeking at the requested clock
-          // forever. Re-arm before one identical write. Keep the original
-          // seeked waiter, counter floor and subsequent missing-frame retry.
-          reissued = true
-          if (callback !== undefined) video.cancelVideoFrameCallback(callback)
-          startedAt = performance.now()
-          request()
-          video.currentTime = position / 1000
-        } catch (error) { done(error) }
-      })
+      if (!settled && privateRetry?.canReissue) {
+        const checkPending = () => {
+          let fired = false
+          cancelPending = privateRetry.schedule(() => {
+            if (fired || settled || sought) return
+            fired = true
+            try {
+              current()
+              const stalled = video.seeking
+              if ((stalled && (reissued || presented)) || !privateRetry.canReissue?.(position)) return
+              // At most one repeated write for a stalled seek. Only an
+              // actual return to picture zero can then justify another.
+              // A valid intermediate PTS can arrive at the reverted clock.
+              // Retain its counter, but require a fresh submission after
+              // restoring the clock under the same waiter and deadline.
+              reissued = true
+              presented = false
+              if (callback !== undefined) video.cancelVideoFrameCallback(callback)
+              startedAt = performance.now()
+              request()
+              video.currentTime = position / 1000
+              if (stalled && !settled) checkPending()
+            } catch (error) { done(error) }
+          })
+        }
+        checkPending()
+      }
     } catch (error) { done(error) }
   })
 }

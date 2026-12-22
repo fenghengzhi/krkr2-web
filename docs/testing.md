@@ -2,6 +2,8 @@
 
 本项目的测试和可执行验证探测统一在 GitHub 托管 runner 上运行。本地只进行开发与代码检查，不运行 Node 测试、Playwright、专项探测或 `npm run check`，也不使用本机 self-hosted runner。
 
+第 378 批增加开场定位回退、换轨前后的脚本时钟以及两种配乐缓冲长度的检查。待托管验证。第 374 批普通浏览器已收 15/20 组，游戏库已收 530/530。[378 结果与检查](decisions/378-preroll-recovery-and-long-wave-queues.md)
+
 第 377 批补充触点转交、按住 KAG 链接、重复启动及恢复片头时的迟到回调检查，待托管验证。第 374 批普通浏览器已收 9/20 组。[377 结果与检查](decisions/377-touch-capture-and-opening-replay.md)
 
 第 376 批增加延迟片头、换配音、片尾书签与调用点诊断检查，待托管验证。第 374 批构建和独立兼容清单通过，集成与播放组有失败，普通浏览器待收。[376 结果与检查](decisions/376-fragment-delays-and-chapter-resume.md)

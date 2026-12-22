@@ -4,13 +4,14 @@ import { HeadlessAudioBackend } from '../../src/backends/audio/headless.ts'
 import { AudioClock, settleAudioPages } from '../helpers/audio.ts'
 import { createHeadlessRuntime, headless, loadHeadlessRuntime } from '../helpers/headless.ts'
 import { smoothCycle, smoothShortCycle, smoothSamples, waveSmoothFiles, waveSmoothSource,
-  crossingRoute, crossingSamples } from '../helpers/wave-smooth.ts'
+  crossingScores } from '../helpers/wave-smooth.ts'
 
 const variant = process.env.KRKR_WAVE_VARIANT ?? 'asyncify'
 if (variant !== 'asyncify' && variant !== 'jspi') throw new Error('Unexpected Wave test runtime')
 const createRuntime = variant === 'jspi' ? await loadHeadlessRuntime(variant) : createHeadlessRuntime
 
-for (const binary of [false, true]) test(`${variant}/${binary ? 'bytecode' : 'source'}: ordinary streamed Smooth music preserves both ramps, audible labels, pause, replay and reopen`, { timeout: 60000 }, async () => {
+for (const { l2, held, route: crossingRoute, samples: crossingSamples } of crossingScores)
+for (const binary of [false, true]) test(`${variant}/${binary ? 'bytecode' : 'source'}${l2 === 1000 ? '' : '/long L2'}: ordinary streamed Smooth music preserves both ramps, audible labels, pause, replay and reopen`, { timeout: 60000 }, async () => {
   const clock = new AudioClock(), left: number[] = [], right: number[] = [], failures: unknown[] = [],
     audio = new HeadlessAudioBackend({ now: () => clock.now, schedule: clock.schedule }, (l, r) => {
       left.push(...l); right.push(...r)
@@ -25,6 +26,7 @@ for (const binary of [false, true]) test(`${variant}/${binary ? 'bytecode' : 'so
     await session.start()
     if (binary) assert.equal(new TextDecoder().decode(session.exportSaves()
       .find((entry) => entry.path === 'savedata/smooth.cjs')!.bytes.subarray(0, 4)), 'TJS2')
+    if (l2 !== 1000) await session.evaluate(`(System.setArgument("-wsl2len","${l2}"),0)`)
     await session.evaluate('(global.music=new SmoothSound(),music.open("smooth.wav"),music.samplePosition=72,music.play(),0)')
     await settleAudioPages(audio); clock.advance(20); await session.idle(); pcm(smoothCycle.slice(0, 20))
     assert.equal(await session.evaluate('[music.samplePosition,music.labelsSeen.join(","),music.filters.count].join("|" )'), '20|before,jump,after|0')
@@ -39,23 +41,25 @@ for (const binary of [false, true]) test(`${variant}/${binary ? 'bytecode' : 'so
     await settleAudioPages(audio); clock.advance(20); await session.idle(); pcm(smoothShortCycle.slice(0, 20))
     assert.equal(await session.evaluate('[music.samplePosition,music.flags[1],music.labelsSeen.join(",")].join("|" )'), '20|0|before,jump,after')
     await session.evaluate('(invalidate music,0)')
-    await session.evaluate('(global.music=crossingPrime(),0)')
+    assert.equal(crossingRoute.length, held + 1)
+    await session.evaluate(`(global.music=crossingPrime(${crossingRoute.length}),0)`)
     const choice = '[music.flags[0],music.flags[1],music.paused,music.samplePosition,music.route].join("|")'
     assert.equal(await session.evaluate(choice), '1|4|1|125|')
     await settleAudioPages(audio)
-    for (let unit = 5; unit <= 12; unit++) {
+    for (let unit = 5; unit <= held; unit++) {
       clock.advance(125); await session.idle()
       pcm(Array(125).fill(0))
       assert.equal(await session.evaluate(choice), `1|${unit}|1|125|`)
     }
+    assert.equal(audio.mixer.hasClockWork, false)
     await session.evaluate('crossingResume(music)')
-    assert.equal(await session.evaluate(choice), '0|12|0|125|')
+    assert.equal(await session.evaluate(choice), `0|${held}|0|125|`)
     for (let at = 0; at < crossingRoute.length; at++) {
       clock.advance(125); await session.idle()
       pcm(crossingSamples.slice(125 * at, 125 * (at + 1)))
       assert.equal(await session.evaluate('music.route'), crossingRoute.slice(0, at + 1))
     }
-    assert.equal(await session.evaluate(choice), `0|13|0|125|${crossingRoute}`)
+    assert.equal(await session.evaluate(choice), `0|${held + 1}|0|125|${crossingRoute}`)
     await session.evaluate('(invalidate music,0)')
     assert.equal(audio.inspect().voices, 0)
     assert.deepEqual(audio.mixer.inspectStreams(), { voices: 0, bytes: 0, pending: 0, reservedBytes: 0 })

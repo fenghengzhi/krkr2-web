@@ -113,7 +113,8 @@ function stalledPreroll() {
     f.alarms.expire = expire
     return () => { delete f.alarms.expire }
   }, frame => f.observed.push(frame.mediaTime), undefined, target, undefined, f.watch)
-  return { ...f, result, retry: f.alarms.retry!, finish, retired: () => { current = false } }
+  return { ...f, result, retry: f.alarms.retry!, finish, retired: () => { current = false },
+    stoppedAt(seconds: number) { clock = seconds; f.state.seeking = false } }
 }
 
 test('an unfinished private preroll can repeat the identical seek once and still needs both proofs', async () => {
@@ -132,7 +133,80 @@ test('an unfinished private preroll can repeat the identical seek once and still
   assert.equal(f.alarms.expire, deadline, 'a frame cannot complete a pending seek')
   f.finish()
   await f.result
-  f.released()
+  f.released(2)
+})
+
+// Tests 458, WebKit. Both decoders finished a repeated 125 ms private
+// request back in the first picture, while the original clock wait was live.
+test('a private preroll that falls back to picture zero must still submit its neighbour at the requested clock', async () => {
+  for (const clock of [0, .0000011920928955078125]) for (const stalled of [false, true]) {
+    const f = stalledPreroll(), deadline = f.alarms.expire
+    if (stalled) f.retry()
+    const retry = f.alarms.retry!
+    f.stoppedAt(clock)
+    f.take()(0, 7)
+    const late = f.pending.values().next().value!
+    retry()
+    retry()
+    f.retry()
+    assert.deepEqual(f.writes, stalled ? [.125, .125, .125] : [.125, .125])
+    assert.equal(f.alarms.expire, deadline)
+    late(performance.now(), { mediaTime: 1 / 12, presentedFrames: 88, presentationTime: performance.now() } as VideoFrameCallbackMetadata)
+    f.take()(1 / 12, 7)
+    f.take()(0, 8)
+    f.take()(1 / 12, 8)
+    assert.deepEqual(f.observed, [])
+    f.take()(1 / 12, 9)
+    assert.equal(f.alarms.expire, deadline)
+    f.finish()
+    await f.result
+    assert.deepEqual(f.observed, [1 / 12])
+    assert.equal(f.video.currentTime, .125)
+    f.released(stalled ? 2 : 1)
+  }
+})
+
+test('a neighbour received at a regressed clock cannot also prove the corrected request', async () => {
+  const f = stalledPreroll()
+  f.retry()
+  f.stoppedAt(0)
+  f.take()(1 / 12, 7)
+  assert.equal(f.pending.size, 0)
+  f.alarms.retry!()
+  assert.deepEqual(f.writes, [.125, .125, .125])
+  f.finish()
+  await tick()
+  f.take()(1 / 12, 7)
+  assert.equal(f.pending.size, 1)
+  f.take()(1 / 12, 8)
+  await f.result
+  assert.deepEqual(f.observed, [1 / 12, 1 / 12])
+  f.released(3)
+})
+
+test('the second pending check cannot repeat a stuck seek, cross a gap, or act after a new owner', async () => {
+  for (const mode of ['still-seeking', 'near-target', 'hidden', 'gap', 'replaced', 'playing', 'ended', 'cancelled', 'expired']) {
+    const f = stalledPreroll()
+    f.retry()
+    const second = f.alarms.retry!
+    if (mode !== 'still-seeking') f.stoppedAt(mode === 'near-target' ? .124 : 0)
+    if (mode === 'hidden') f.state.ownerDocument.visibilityState = 'hidden'
+    if (mode === 'gap') f.state.seekable = { length: 2, start: (i = 0) => i ? .11 : 0, end: (i = 0) => i ? 6 : .05 }
+    if (mode === 'replaced') f.retired()
+    if (mode === 'playing') f.state.paused = false
+    if (mode === 'ended') Object.assign(f.state, { ended: true })
+    if (mode === 'cancelled') f.abort.abort()
+    if (mode === 'expired') f.alarms.expire!()
+    second()
+    f.stoppedAt(0)
+    second()
+    assert.deepEqual(f.writes, [.125, .125], mode)
+    assert.deepEqual(f.observed, [])
+    f.abort.abort()
+    f.finish()
+    await assert.rejects(f.result, mode === 'expired' ? /presentation timed out/ : /cancelled/)
+    f.released(2)
+  }
 })
 
 test('a completed, cancelled, hidden, replaced or no longer addressable preroll cannot restart', async () => {

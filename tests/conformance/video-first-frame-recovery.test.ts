@@ -1024,6 +1024,43 @@ test('the pause event can itself roll a playing language switch back to the prev
   }
 })
 
+test('a playing handoff needs the game clock and pre-pause clock in one later sample to restore across pictures', async () => {
+  for (const mode of ['restore', 'already-restored', 'absent', 'older-sample', 'ahead', 'boundary',
+    'interrupted', 'gap', 'duplicate', 'unstable', 'failed-seek', 'retired']) {
+    const lifetime = new AbortController(), stage = new AbortController()
+    const timeline: VideoTimeline = {
+      times: [0, 1000, 1100, 1200, ...(mode === 'duplicate' ? [1200] : []), 1300, 1400],
+      duration: 1500, frameDuration: 100, videoStreams: 2, audioStreams: 2,
+    }
+    const stopped = 1.014710959, moving = 1.2656952083334545
+    const video = { paused: true, seeking: false, currentTime: stopped, duration: 1.5, readyState: 4,
+      ended: false, error: null, seekable: { length: mode === 'gap' ? 2 : 1,
+        start: (i: number) => i ? 1.2 : 0, end: (i: number) => mode === 'gap' && !i ? 1.1 : 1.5 } }
+    const inspected = mode === 'absent' ? undefined : mode === 'older-sample' ? 1.19 :
+      mode === 'ahead' ? 1.28 : mode === 'boundary' ? 1.2 : 1.261
+    const writes: number[] = [], confirmed: number[] = []
+    let finish: (() => void) | undefined
+    const result = confirmPlaybackClock(video, timeline, lifetime.signal, (resume, delay) => {
+      assert.equal(delay, 32)
+      finish = resume
+      return () => {}
+    }, async time => {
+      writes.push(time)
+      if (mode === 'retired') stage.abort()
+      if (mode !== 'failed-seek') video.currentTime = 1.265695
+    }, { signal: stage.signal, inspected, beforePause: moving, confirmed(time) { confirmed.push(time) } })
+    if (mode === 'interrupted') stage.abort()
+    if (mode === 'unstable') video.currentTime = 1.018
+    if (mode === 'already-restored') video.currentTime = moving
+    finish?.()
+    if (mode === 'failed-seek') await assert.rejects(result, /did not restore/)
+    else await result
+    assert.deepEqual(writes, ['restore', 'failed-seek', 'retired'].includes(mode) ? [moving] : [], mode)
+    const keepStopped = ['absent', 'older-sample', 'ahead', 'boundary', 'duplicate'].includes(mode)
+    assert.deepEqual(confirmed, ['restore', 'already-restored'].includes(mode) ? [moving] : keepStopped ? [stopped] : [], mode)
+  }
+})
+
 function playbackPauseFixture() {
   class Video extends EventTarget {
     paused = false

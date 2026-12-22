@@ -9,6 +9,7 @@ export interface WindowStartupTiming {
   filesSent?: number
   markerWait?: number
   markerFound?: number
+  checkpoints?: { text: string; found: number }[]
   controlsReady?: number
   failed?: number
 }
@@ -42,6 +43,7 @@ export async function launchWindowAttention(
   extraFiles: { name: string; mimeType: string; buffer: Buffer }[] = [],
   reusePage = false,
   timing?: WindowStartupTiming,
+  checkpoints: readonly string[] = [],
 ) {
   const errors: string[] = [],
     marker = `window-attention-ready-${++launchSequence}`
@@ -77,6 +79,10 @@ export async function launchWindowAttention(
       }
       await page.locator('#files').setInputFiles(files)
       if (timing) timing.markerWait = performance.now()
+      for (const text of checkpoints) {
+        await expect(page.getByText(text, { exact: true })).toBeVisible()
+        if (timing) (timing.checkpoints ??= []).push({ text, found: performance.now() })
+      }
       await expect(page.getByText(marker, { exact: true })).toBeVisible()
       if (timing) timing.markerFound = performance.now()
       await expect(page.locator('#evaluate')).toBeEnabled()

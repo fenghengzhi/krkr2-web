@@ -2,11 +2,12 @@ import { expect, test } from '@playwright/test'
 import { enableGameSound } from '../helpers/enable-game-sound.ts'
 import { evaluate } from '../helpers/browser-expression.ts'
 import { smoothCycle, smoothShortCycle, smoothSamples, waveSmoothFiles, waveSmoothSource,
-  crossingRoute, crossingSamples } from '../helpers/wave-smooth.ts'
+  crossingScores } from '../helpers/wave-smooth.ts'
 import { observeNativePhaseMixer, openPhaseCapture, closePhaseCapture, beginPhaseCapture,
   endPhaseCapture, attachPhaseCapture, nativePhasePosition, expectPhaseVoiceClosed } from '../helpers/web-phase-vocoder.ts'
 
-const buttons = String.raw`
+const buttons = (l2: number, phrases: number) => String.raw`
+${l2 === 1000 ? '' : `System.setArgument("-wsl2len","${l2}");`}
 var smoothWindow=new Window();smoothWindow.caption="Smooth music";smoothWindow.setInnerSize(160,80);smoothWindow.visible=true;
 var smoothRoot=new Layer(smoothWindow,null);smoothWindow.add(smoothRoot);smoothRoot.setSize(160,80);smoothRoot.fillRect(0,0,160,80,0xff203040);
 var smoothButton=new Layer(smoothWindow,smoothRoot);smoothWindow.add(smoothButton);smoothButton.setPos(10,10,120,40);smoothButton.fillRect(0,0,120,40,0xff408060);smoothButton.visible=true;
@@ -16,7 +17,7 @@ function smoothClick(){
  if(smoothClicks==0 || smoothClicks==2)smoothMusic.paused=false;
  else if(smoothClicks==1)smoothMusic.paused=true;
  else if(smoothClicks==3){smoothMusic.open("smooth-listen-short.wav");smoothMusic.samplePosition=72;smoothMusic.frequency=smoothDeviceRate;smoothMusic.play();}
- else if(smoothClicks==4){invalidate smoothMusic;smoothMusic=crossingPrime();}
+ else if(smoothClicks==4){invalidate smoothMusic;smoothMusic=crossingPrime(${phrases});}
  else if(smoothClicks==5)crossingResume(smoothMusic);
  else return;
  smoothClicks++;Debug.message("smooth-click:"+smoothClicks+":"+int(smoothMusic.paused));
@@ -24,8 +25,9 @@ function smoothClick(){
 smoothButton.onClick=function(){global.smoothClick();};Debug.message("smooth-button-ready");
 `
 
+for (const { l2, held, route: crossingRoute, samples: crossingSamples } of crossingScores)
 for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
-  test(`${backend}/${binary ? 'bytecode' : 'source'}: real Smooth loop buttons deliver every native PCM16 sample through the Worklet`, async ({ page }, info) => {
+  test(`${backend}/${binary ? 'bytecode' : 'source'}${l2 === 1000 ? '' : '/long L2'}: real Smooth loop buttons deliver every native PCM16 sample through the Worklet`, async ({ page }, info) => {
     test.setTimeout(90000)
     const failures: unknown[] = [], errors: string[] = []
     page.on('pageerror', (error) => errors.push(error.message))
@@ -36,7 +38,7 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
         { name: 'startup.tjs', mimeType: 'text/plain', buffer: Buffer.from(binary
           ? 'Scripts.compileStorage("smooth.tjs","savedata/smooth.cjs",false,true,false);Scripts.execStorage("savedata/smooth.cjs");'
           : 'Scripts.execStorage("smooth.tjs");') },
-        { name: 'smooth.tjs', mimeType: 'text/plain', buffer: Buffer.from(waveSmoothSource + buttons) },
+        { name: 'smooth.tjs', mimeType: 'text/plain', buffer: Buffer.from(waveSmoothSource + buttons(l2, crossingRoute.length)) },
         ...Object.entries(waveSmoothFiles()).map(([name, bytes]) => ({ name, mimeType: 'application/octet-stream', buffer: Buffer.from(bytes) })),
       ])
       await expect(page.getByText('smooth-button-ready', { exact: true })).toBeVisible()
@@ -80,19 +82,20 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
       await expectPhaseVoiceClosed(page, paused.snapshot.id)
       const crossing = (await nativePhasePosition(page)).snapshot
       expect(crossing.id).not.toBe(paused.snapshot.id)
+      expect(crossing.waveL2Units).toBe(l2 === 1000 ? undefined : l2 / 125)
       await expect.poll(async () => {
         const { snapshot } = await nativePhasePosition(page, crossing.id)
         return [snapshot.paused, snapshot.position, ...snapshot.flags.slice(0, 2)]
-      }, { timeout: 10000 }).toEqual([true, 125, 1, 12])
+      }, { timeout: 10000 }).toEqual([true, 125, 1, held])
       await evaluate(page, 'smoothMusic.route.length', '0')
-      await beginPhaseCapture(page, 2.75)
+      await beginPhaseCapture(page, 2.75 + (l2 - 1000) / 1000)
       await click(6, false)
       const music = await endPhaseCapture(page), expected = smoothSamples(crossingSamples)
       await attachPhaseCapture(info, 'crossing-choices', music, { crossing, crossingRoute, rate: 1000 })
       const labels = music.events.flatMap(({ message }) => message.type === 'event' && message.event.type === 'label' &&
         message.event.id === crossing.id && (message.event.label === 'river' || message.event.label === 'hill')
         ? [message.event.label] : [])
-      expect(labels.slice(0, 13)).toEqual([...crossingRoute].map(route => route === 'R' ? 'river' : 'hill'))
+      expect(labels.slice(0, held + 1)).toEqual([...crossingRoute].map(route => route === 'R' ? 'river' : 'hill'))
       await evaluate(page, 'smoothMusic.route', crossingRoute)
       // The new voice plays at its own 1 kHz. Compare both resampled
       // channels starting at the first audible frame, including all jumps.

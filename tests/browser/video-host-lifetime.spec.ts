@@ -59,6 +59,7 @@ for (const name of [
   'playback-pause-early-regression',
   'playback-pause-audio-regression',
   'playback-pause-video-regression',
+  'playback-pause-observed-regression',
   'switch-pause-clock',
   'switch-microsecond-clock',
   'switch-opening-clock',
@@ -102,6 +103,7 @@ for (const name of [
   'reject-paused-opening',
   'retain-zero-opening',
   'stalled-private-preroll',
+  'regressed-private-preroll',
   'opening-retry',
   'opening-retry-drift',
   'opening-retry-deadline',
@@ -170,7 +172,7 @@ for (const name of [
         contentType: 'video/mp4',
         body: warmOpening ?? readFileSync(durationCase || name === 'playback-pause-early-regression'
           ? resolve('out/verification/video-tracks/fragmented.mp4')
-          : name === 'switch-selected-opening' || name === 'playback-pause-video-regression'
+          : name === 'switch-selected-opening' || name === 'playback-pause-video-regression' || name === 'playback-pause-observed-regression'
           ? resolve('out/verification/video-tracks/video-multitrack.mp4')
           : addressed || heldEdit
           ? resolve('out/verification/video-tracks/numbered-interleaved.mp4')
@@ -179,7 +181,7 @@ for (const name of [
             rebuild || name.startsWith('refresh-') || name.startsWith('switch-batch') || name.startsWith('selection-') ||
             name.startsWith('playback-pause-') ||
             name === 'paused-mixer-recovery' || name === 'paused-overlay-recovery' || name === 'paused-layer-playback' ||
-            name.startsWith('paused-interior-') || name === 'stalled-private-preroll'
+            name.startsWith('paused-interior-') || name.endsWith('-private-preroll')
           ? resolve('out/verification/video-tracks/numbered-multitrack.mp4')
           : new URL(name === 'converted-loop-controls' || name.startsWith('ordinary-loop-') ? '../fixtures/video/colors-sound.mp4' :
             '../fixtures/video/colors.mp4', import.meta.url)),
@@ -195,12 +197,12 @@ for (const name of [
         return { result: await module.exerciseWebVideoLifetime(name, bytes, trace), trace }
       } catch (error) {
         if (!name.startsWith('edit-return-') && !name.startsWith('opening-eof-') &&
-            !name.endsWith('-paused-opening') && name !== 'stalled-private-preroll' && name !== 'prepare-late-layer') throw error
+            !name.endsWith('-paused-opening') && !name.endsWith('-private-preroll') && name !== 'prepare-late-layer') throw error
         return { error: error instanceof Error ? error.message + '\n' + error.stack : String(error), trace }
       }
     }, name)
     if (returning || name.startsWith('opening-eof-') || name.endsWith('-paused-opening') ||
-        name === 'prepare-late-layer' || name === 'stalled-private-preroll') await test.info().attach('opening-clock-and-submissions', {
+        name === 'prepare-late-layer' || name.endsWith('-private-preroll')) await test.info().attach('opening-clock-and-submissions', {
       body: Buffer.from(JSON.stringify({ name, events: run.trace, error: run.error })), contentType: 'application/json',
     })
     if (!run.result) throw new Error(run.error)
@@ -270,7 +272,8 @@ for (const name of [
       { phase: 'moved', plays: 1, snapshot: { status: 'play', enabledAudioStream: 0, left: 3 } },
     ])
     if (name.endsWith('-regression')) expect(result.switchEvidence).toMatchObject([
-      { phase: name, status: 'play', width: name === 'playback-pause-video-regression' ? 80 : 64 },
+      { phase: name, status: 'play',
+        width: name === 'playback-pause-video-regression' || name === 'playback-pause-observed-regression' ? 80 : 64 },
     ])
     if (name === 'playback-pause-close') expect(result.switchEvidence).toMatchObject([
       { phase: 'closed', cancelled: 2, plays: 0 },
@@ -328,7 +331,7 @@ for (const name of [
       phase: name, live: 1, comparedBytes: name === 'switch-cancel-replay' ? 0 : 12288,
     }])
     if (name === 'retain-warm-opening' || name === 'retain-zero-opening') expect(result.switchEvidence).toHaveLength(1)
-    if (name === 'stalled-private-preroll') expect(result.switchEvidence).toMatchObject([{
+    if (name.endsWith('-private-preroll')) expect(result.switchEvidence).toMatchObject([{
       phase: name, snapshot: { position: 0, status: 'stop', frame: 0 },
     }])
     if (name === 'displaced-warm-opening') expect(result.switchEvidence).toMatchObject([{

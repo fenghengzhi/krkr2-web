@@ -1,5 +1,7 @@
 # 当前实现范围
 
+第 378 批处理 WebKit 打开影片时定位退回首幅的情况，加入换轨前后的时钟核对。暂停配乐按采样率和游戏配置确定预读长度，仍受帧数上限约束。待托管验证。[378 兼容范围](../decisions/378-preroll-recovery-and-long-wave-queues.md)
+
 第 377 批在丢失触摸捕获时释放对应触点，保留其他输入。音频先于画面开始时，暂停定位可在原限时内重新请求首幅画面。待托管验证。[377 兼容范围](../decisions/377-touch-capture-and-opening-replay.md)
 
 第 376 批支持分片 MP4 先等待再播放余下媒体的编辑表。音轨索引恢复要求整张表采用一致的时间基准。待托管验证。[376 兼容范围](../decisions/376-fragment-delays-and-chapter-resume.md)

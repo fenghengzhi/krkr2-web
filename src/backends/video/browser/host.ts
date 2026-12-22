@@ -54,6 +54,8 @@ interface Movie {
   converted: boolean
   loopRestart?: Promise<void>
   playbackPause: VideoPlaybackPause
+  /** Last clock read by the game during this uninterrupted playback. */
+  inspectedPlayingTime?: number
   lastSelectedIndex: number
   presentedTime?: number
   presentedFrames?: number
@@ -182,8 +184,10 @@ export class WebVideoHost {
     const video = movie.element
     const handoff = stage && movie.status === 'play' && !video.paused && !video.seeking
       ? { signal: stage.abort.signal,
+          inspected: movie.inspectedPlayingTime,
           beforePause: !video.ended && video.readyState >= 2 && !video.error ? video.currentTime : undefined,
           confirmed: (seconds: number) => { stage.pauseSeconds = seconds } } : undefined
+    movie.inspectedPlayingTime = undefined
     return movie.playbackPause.start(video, movie.abort.signal, schedule, stage?.abort.signal,
       signal => confirmPlaybackClock(video, movie.timeline, signal, schedule, seconds => {
         this.current(movie)
@@ -196,6 +200,7 @@ export class WebVideoHost {
     for (const movie of movies) {
       movie.refresh.setPaused(this.isPaused)
       if (this.isPaused) {
+        movie.inspectedPlayingTime = undefined
         movie.heldOpening?.reset()
         movie.firstFrameRecovery?.suspend()
         movie.privateDecoder?.suspend?.()
@@ -858,6 +863,7 @@ export class WebVideoHost {
   private play(movie: Movie): void {
     if (movie.disposed || movie.switching || movie.playbackPause.pending || movie.loopRestart || this.isPaused) return
     if (movie.endedPending && movie.element.ended) return
+    movie.inspectedPlayingTime = undefined
     const epoch = movie.epoch
     this.arm(movie)
     const first = movie.callback
@@ -984,6 +990,7 @@ export class WebVideoHost {
     if (resolvedTarget && target !== time) throw new Error('Video seek target is no longer addressable')
     time = target
     const operation = movie.seekOperation = {}
+    movie.inspectedPlayingTime = undefined
     movie.seeking = true
     this.cancelFrame(movie)
     try {
@@ -2652,6 +2659,13 @@ export class WebVideoHost {
     else if (interrupted === movie && command.op !== 'play' && movie.status === 'play' && movie.element.paused)
       this.play(movie)
     else this.arm(movie)
+    if (command.op === 'inspect' && movie.status === 'play' && !movie.switching && !movie.privateSeek &&
+        !movie.loopRestart && !movie.seeking && !this.isPaused && !movie.element.paused &&
+        !movie.element.seeking && !movie.element.ended && !movie.element.error && movie.element.readyState >= 2) {
+      const seconds = movie.element.currentTime
+      movie.inspectedPlayingTime = seconds
+      return { snapshot: this.snapshot(movie, seconds * 1000), events }
+    }
     return { snapshot: this.snapshot(movie), events }
   }
   private remove(id: number): void {

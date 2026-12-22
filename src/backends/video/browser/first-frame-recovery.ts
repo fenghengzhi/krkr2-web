@@ -358,7 +358,7 @@ export async function confirmPlaybackClock(
     'seekable' | 'error'>,
   timeline: VideoTimeline | undefined, signal: AbortSignal, schedule: PauseSchedule,
   restore: (seconds: number) => Promise<void>,
-  handoff?: { signal: AbortSignal; beforePause?: number; confirmed(seconds: number): void },
+  handoff?: { signal: AbortSignal; beforePause?: number; inspected?: number; confirmed(seconds: number): void },
 ): Promise<void> {
   const stopped = video.currentTime, before = handoff?.beforePause
   if (!timeline?.times.length || video.ended || video.seeking || video.readyState < 2 || video.error ||
@@ -366,14 +366,27 @@ export async function confirmPlaybackClock(
   const frame = videoFrameAt(timeline, stopped * 1000), start = timeline.times[frame],
     end = timeline.times[frame + 1] ?? timeline.duration
   if (!(start >= 0 && videoSampleStarted(start, stopped * 1000)) || videoPresentedFrameAt(timeline, start) !== frame) return
-  // A just-completed playing seek can fall back to its exact target by
-  // the pause event itself (2.007 -> 2.000). Only use a live handoff's
-  // last playing clock strictly inside this same unambiguous picture.
-  const frozen = handoff && !handoff.signal.aborted && before !== undefined && before > stopped &&
-    !matchesVideoClock(stopped, before * 1000) && before < video.duration && before * 1000 < end - .001
-    ? before : stopped
+  // A just-completed playing seek can fall back to its target by the
+  // pause event itself. For a rollback across pictures require two
+  // independent moving readings inside the same later sample: one already
+  // reported to the game, then one just before stopping this decoder.
+  let frozen = stopped, crossFrame = false
+  if (handoff && !handoff.signal.aborted && before !== undefined && before > stopped &&
+      !matchesVideoClock(stopped, before * 1000) && before < video.duration) {
+    if (before * 1000 < end - .001) frozen = before
+    else if (handoff.inspected !== undefined && handoff.inspected <= before) {
+      const moving = videoFrameAt(timeline, before * 1000), left = timeline.times[moving],
+        right = timeline.times[moving + 1] ?? timeline.duration
+      if (moving > frame && left >= end && left + .001 < handoff.inspected * 1000 &&
+          before * 1000 < right - .001 && right <= timeline.duration &&
+          videoPresentedFrameAt(timeline, left) === moving) {
+        frozen = before
+        crossFrame = true
+      }
+    }
+  }
   const position = frozen * 1000
-  if (!(start + .001 < position && position < end - .001)) return
+  if (!crossFrame && !(start + .001 < position && position < end - .001)) return
   const check = () => {
     if (signal.aborted) throw new Error('Video pause cancelled')
     if (!video.paused || video.error) throw new Error('Video pause did not stop playback')
@@ -397,6 +410,8 @@ export async function confirmPlaybackClock(
     if (handoff && !handoff.signal.aborted) handoff.confirmed(frozen)
   }
   if (matchesVideoClock(later, position)) return publish()
+  // An advancing clock after pause is not a stable rollback.
+  if (crossFrame && !matchesVideoClock(later, stopped * 1000)) return
   if (later < frozen) {
     if (!handoff || handoff.signal.aborted || later * 1000 < timeline.times[0]!) return
   } else if (later * 1000 >= end - .001) return

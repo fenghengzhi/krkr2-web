@@ -26,6 +26,8 @@ for (const container of ['multitrack', 'interleaved', 'timed-text-fragments']) f
     test.skip(backend === 'jspi' && !(await page.evaluate(() => 'Suspending' in WebAssembly)), 'JSPI unavailable')
     const startup = await observeWindowAttentionStartup(page), timing: WindowStartupTiming = {}
     try {
+      // Each sequential open must make visible progress within the usual
+      // marker budget. The final readiness and all pixel checks still apply.
       game = await launchWindowAttention(page, backend, binary, `
 var win=new Window();win.caption="video-streams";win.setInnerSize(256,64);win.visible=true;
 var root=new Layer(win,null);root.setSize(256,64);root.fillRect(0,0,256,64,0xff000000);
@@ -34,14 +36,18 @@ var a=new Layer(win,holder),b=new Layer(win,holder);a.visible=b.visible=true;b.l
 var r0=new Layer(win,holder),r1=new Layer(win,holder);r0.left=r1.left=168;r0.visible=true;r1.visible=false;
 var movie=new VideoOverlay(win);movie.mode=${mode};movie.layer1=a;movie.layer2=b;
 movie.setBounds(2,2,80,60);movie.open("tracks.mp4");movie.visible=true;movie.pause();movie.position=1000;
+Debug.message("streams-open:"+movie.position);
 movie.enabledAudioStream=1;
+Debug.message("streams-main:"+movie.position+":"+movie.enabledAudioStream);
 var ref0=new VideoOverlay(win);ref0.mode=vomLayer;ref0.layer1=r0;ref0.open("ref0.mp4");ref0.audioVolume=0;ref0.pause();ref0.position=1000;
+Debug.message("streams-reference-0:"+ref0.position);
 var ref1=new VideoOverlay(win);ref1.mode=vomLayer;ref1.layer1=r1;ref1.open("ref1.mp4");ref1.audioVolume=0;ref1.pause();ref1.position=1000;
+Debug.message("streams-reference-1:"+ref1.position);
 `, [
         { name: 'tracks.mp4', mimeType: 'video/mp4', buffer: readFileSync(resolve(`out/verification/video-tracks/${stem}.mp4`)) },
         ...[0, 1].map((index) => ({ name: `ref${index}.mp4`, mimeType: 'video/mp4',
           buffer: readFileSync(resolve(`out/verification/video-tracks/${stem}-reference-${index}.mp4`)) })),
-      ], true, timing)
+      ], true, timing, ['streams-open:1000', 'streams-main:1000:1', 'streams-reference-0:1000', 'streams-reference-1:1000'])
       await expect(page.locator('video[data-video-id]')).toHaveCount(3)
       const capture = async (stream: number) => {
         const canvas = game!.surface('video-streams').locator('canvas[data-window-id]'),
@@ -147,7 +153,12 @@ movie.originalWidth,movie.originalHeight,movie.numberOfVideoStream,movie.layer1=
         }).toPass({ timeout: 12000 })
       }
       await audible()
-      await evaluate(page, '(function(){var before=movie.position;movie.enabledVideoStream=0;var after=movie.position;return movie.__videoStatus=="play" && movie.enabledAudioStream==0 && after>=before-1 && after<=before+1000;})()', '1')
+      await evaluate(page, `(function(){
+        var before=movie.position;movie.enabledVideoStream=0;var after=movie.position;
+        var status=movie.__videoStatus,audio=movie.enabledAudioStream;
+        Debug.message("playing-handoff:"+[before,after,status,audio].join("|"));
+        return status=="play" && audio==0 && after>=before-1 && after<=before+1000;
+      })()`, '1')
       await audible()
       await evaluate(page, '(movie.pause(),movie.position=1000,r0.visible=true,r1.visible=false,movie.enabledVideoStream)', '0')
       await capture(0)

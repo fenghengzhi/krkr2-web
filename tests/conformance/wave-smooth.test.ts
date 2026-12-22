@@ -14,7 +14,8 @@ import { defaultSoundSettings, type PcmAsset, type StreamingPcmAsset } from '../
 import { streamPageFrames } from '../../src/engine/media/stream-pcm.ts'
 import { decodeWav } from '../../src/formats/audio/wav.ts'
 import { parseSliBytes } from '../../src/formats/audio/sli.ts'
-import { smoothBefore, smoothAfter, smoothShortAfter, smoothInside, smoothSamples, waveSmoothFiles } from '../helpers/wave-smooth.ts'
+import { smoothBefore, smoothAfter, smoothShortAfter, smoothInside, smoothSamples, waveSmoothFiles,
+  riverPhrase, hillPhrase } from '../helpers/wave-smooth.ts'
 
 test('integer smooth crossfade uses exact signed Q32 term floors and original container wrapping', () => {
   for (const bits of [8, 16, 24, 32]) {
@@ -75,6 +76,44 @@ test('ordinary unfiltered Wave playback uses two ramps, target-link clipping and
     assert.deepEqual([...left], smoothSamples(expected), `${name}:${start}`); assert.deepEqual(right, left)
     assert.equal(events.filter((event) => event.type === 'error').length, 0)
     mixer.command({ op: 'shutdown' }); assert.equal(mixer.inspect().voices, 0)
+  }
+})
+
+test('a very long low-rate pause fills only 48000 additional frames and drains every retained phrase in order', () => {
+  const files = waveSmoothFiles(), asset = decodeWav(files['crossing.wav']!)!, mixer = new AudioMixer(1000)
+  asset.loops = parseSliBytes(files['crossing.wav.sli']!)
+  const block = (samples: readonly number[], label?: string) => {
+    const left = new Float32Array(125), right = new Float32Array(125), events = mixer.render(left, right)
+    assert.deepEqual([...left], smoothSamples(samples))
+    assert.deepEqual(right, left)
+    assert.deepEqual(events.filter(e => e.type === 'error' || e.type === 'ended'), [])
+    assert.deepEqual(events.flatMap(e => e.type === 'label' && (e.label === 'river' || e.label === 'hill')
+      ? [e.label] : []), label ? [label] : [])
+    if (!label) assert.deepEqual(events, [])
+  }
+  try {
+    mixer.command({ op: 'load', id: 1, kind: 'wave', asset, settings: { ...defaultSoundSettings(), waveL2Units: 4799 } })
+    mixer.command({ op: 'set', id: 1, property: 'paused', value: true })
+    mixer.command({ op: 'set', id: 1, property: 'position', value: 125 })
+    mixer.command({ op: 'play', id: 1 })
+    mixer.command({ op: 'flag', id: 1, index: 0, value: 1 })
+    const silence = Array<number>(125).fill(0)
+    for (let unit = 1; unit <= 385; unit++) {
+      block(silence)
+      assert.equal(mixer.snapshot(1).position, 125)
+      assert.equal(mixer.snapshot(1).flags[1], 4 + Math.min(unit, 384))
+      assert.equal(mixer.hasClockWork, unit < 384)
+    }
+    mixer.command({ op: 'flag', id: 1, index: 0, value: 0 })
+    mixer.command({ op: 'set', id: 1, property: 'position', value: 125 })
+    mixer.command({ op: 'set', id: 1, property: 'paused', value: false })
+    for (let unit = 0; unit < 4; unit++) block(riverPhrase, 'river')
+    for (let unit = 0; unit < 384; unit++) block(hillPhrase, 'hill')
+    block(riverPhrase, 'river')
+    assert.equal(mixer.snapshot(1).flags[1], 389)
+  } finally {
+    mixer.command({ op: 'shutdown' })
+    assert.equal(mixer.inspect().voices, 0)
   }
 })
 

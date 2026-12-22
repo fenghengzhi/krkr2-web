@@ -15,8 +15,13 @@ export const smoothSamples = (values: readonly number[]) => values.map((sample) 
 // routes end back at 125. Only the river route mixes the two ramps.
 export const riverPhrase = [...smoothBefore, ...smoothAfter, ...Array<number>(93).fill(16384)]
 export const hillPhrase = Array<number>(125).fill(16384)
-export const crossingRoute = 'RRRRHHHHHHHHR'
-export const crossingSamples = [...crossingRoute].flatMap(route => route === 'R' ? riverPhrase : hillPhrase)
+// The first four river phrases came from StartPlay. Each hill phrase
+// identifies one queued L2 unit. After a paused seek, listen far enough
+// to hear the first newly decoded river phrase too.
+export const crossingScores = [
+  { l2: 1000, held: 12, route: 'RRRRHHHHHHHHR' },
+  { l2: 1500, held: 16, route: 'RRRR' + 'H'.repeat(12) + 'R' },
+].map(score => ({ ...score, samples: [...score.route].flatMap(route => route === 'R' ? riverPhrase : hillPhrase) }))
 
 export function waveSmoothFiles(): Record<string, Uint8Array> {
   const bytes = wave(Array.from({ length: 104 }, (_, at) => at < 32 ? -0.25 : 0.5), 1000),
@@ -45,16 +50,16 @@ class SmoothSound extends WaveSoundBuffer {
  function onLabel(name){labelsSeen.add(name);}
 }
 class CrossingMusic extends WaveSoundBuffer {
- var route="";
+ var route="",phrases=13;
  function CrossingMusic(){super.WaveSoundBuffer(null);}
  function onLabel(name){
-  if(route.length>=13)return;
+  if(route.length>=phrases)return;
   if(name=="river")route+="R";
   else if(name=="hill")route+="H";
  }
 }
-function crossingPrime(){
- var m=new CrossingMusic();m.open("crossing.wav");
+function crossingPrime(count=13){
+ var m=new CrossingMusic();m.phrases=count;m.open("crossing.wav");
  m.paused=true;m.samplePosition=125;m.play();
  m.flags[0]=1;
  return m;

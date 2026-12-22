@@ -43,6 +43,7 @@ export type WebVideoLifetimeCase =
   | 'playback-pause-early-regression'
   | 'playback-pause-audio-regression'
   | 'playback-pause-video-regression'
+  | 'playback-pause-observed-regression'
   | 'switch-pause-clock'
   | 'switch-microsecond-clock'
   | 'switch-opening-clock'
@@ -86,6 +87,7 @@ export type WebVideoLifetimeCase =
   | 'reject-paused-opening'
   | 'retain-zero-opening'
   | 'stalled-private-preroll'
+  | 'regressed-private-preroll'
   | 'opening-retry'
   | 'opening-retry-drift'
   | 'opening-retry-deadline'
@@ -194,7 +196,9 @@ export async function exerciseWebVideoLifetime(name: WebVideoLifetimeCase, bytes
   const refreshRebuilt = name === 'refresh-rebuilt-layer' || name === 'refresh-rebuilt-stall'
   const emptyCounters = name === 'refresh-empty-mixer' || name === 'refresh-empty-overlay'
   const openingEof = name.startsWith('opening-eof-')
-  const stalledPreroll = name === 'stalled-private-preroll'
+  const regressedPreroll = name === 'regressed-private-preroll'
+  const stalledPreroll = name === 'stalled-private-preroll' || regressedPreroll
+  let regressedAt: number | undefined
   const exhaustion = { ends: 0, registrations: 0, replay: -1, private: false }
   const rebuilding = name === 'replace-silent-layer' || refreshRebuilt || name === 'close-rebuilt-layer' ||
     name === 'reject-rebuilt-audio' || name === 'rebuilt-deadline'
@@ -378,9 +382,23 @@ export async function exerciseWebVideoLifetime(name: WebVideoLifetimeCase, bytes
           Object.defineProperty(element, 'currentTime', { configurable: true, get: () => clock.get!.call(element),
             set(value: number) {
               opening.writes.push(value)
-              if (opening.writes.length === 2) {
+              if (regressedPreroll && opening.writes.length === 2) {
+                // Tests 458: the real second seek ended at the warmup
+                // picture. Reproduce that clock with a native seek to zero.
+                check(value === .125 && held.size === 0 && frames.size === 1 && element.paused,
+                  'The stalled request was not retired before the regression')
+                clock.set!.call(element, 0)
+                traceOpening?.('return-to-zero')
+                return
+              }
+              if (opening.writes.length === (regressedPreroll ? 3 : 2)) {
                 check(held.size === 0 && frames.size === 1 && element.paused && gain.volume === 0 &&
                   !!element.closest('.video-presentation-surface'), 'The reissued preroll lost its private decoder')
+                if (regressedPreroll) {
+                  regressedAt = clock.get!.call(element)
+                  check(value === .125 && !element.seeking && regressedAt! >= 0 && regressedAt! < 1 / 12,
+                    'The decoder had not settled in the opening picture')
+                }
                 holdFrames = false
               }
               clock.set!.call(element, value)
@@ -786,11 +804,12 @@ export async function exerciseWebVideoLifetime(name: WebVideoLifetimeCase, bytes
       check(neighbour && neighbour.presentedFrames > first.metadata.presentedFrames &&
         submitted.some(frame => frame.presentedFrames > neighbour.presentedFrames && frame.mediaTime === 0) &&
         opening.writes[0] === .125 && opening.writes[1] === .125 &&
+        (!regressedPreroll || (opening.writes[2] === .125 && regressedAt !== undefined)) &&
         !video.seeking && video.paused && video.currentTime === 0 && !frames.size && !held.size &&
         opened.snapshot?.status === 'stop' && opened.snapshot.position === 0 &&
         data[3] === 255 && Array.from({ length: 7 }, (_, i) => data[(12 * 64 + 8 + i * 8) * 4]!).every(v => v < 60),
       'The private seek did not prove the intermediate and returned pictures')
-      switchEvidence.push({ phase: name, writes: opening.writes, submitted, snapshot: opened.snapshot })
+      switchEvidence.push({ phase: name, writes: opening.writes, regressedAt, submitted, snapshot: opened.snapshot })
     } else if (openingEof) {
       const timeline = await readVideoTimeline(bytes)
       if (!timeline || timeline.times.length !== 18 || timeline.times[0] !== 0 || timeline.audioStreams !== 0)
@@ -2459,18 +2478,24 @@ export async function exerciseWebVideoLifetime(name: WebVideoLifetimeCase, bytes
           switchEvidence.push(evidence)
         }
       } else if (name.endsWith('-regression')) {
-        const picture = name === 'playback-pause-video-regression', early = name === 'playback-pause-early-regression'
+        const inspected = name === 'playback-pause-observed-regression'
+        const picture = name === 'playback-pause-video-regression' || inspected, early = name === 'playback-pause-early-regression'
         const frozen = early ? 2.007 : picture ? 1.2656952083334545 : 1.163063666666858
-        const fallback = early ? 2 : picture ? 1.007514124 : 1
+        const fallback = early ? 2 : inspected ? 1.014710959 : picture ? 1.007514124 : 1
         const clock = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, 'currentTime')!
         const outgoing: number[] = [], incoming: number[] = [], plays = playClocks.length
-        let nativePause: number | undefined, staleReads = 0, stale = early
+        let nativePause: number | undefined, staleReads = 0, stale = early || inspected
         if (early) await send({ op: 'seek', id: 7, epoch: 1, position: 2000 })
         await until(() => !video.paused && !video.seeking && video.currentTime > (early ? 2 : 1.05))
         // Control the playing and pause readings on either side of a real
         // native pause. The early regression has already happened when
         // the pause listener runs. Let the decoder perform every seek.
-        Object.defineProperty(video, 'currentTime', { ...clock, get: () => early ? frozen : fallback })
+        if (inspected) {
+          Object.defineProperty(video, 'currentTime', { ...clock, get: () => 1.261 })
+          const result = await send({ op: 'inspect', id: 7, epoch: 1 })
+          check(result.snapshot?.position === 1261, 'Missing the last position reported to the script')
+        }
+        Object.defineProperty(video, 'currentTime', { ...clock, get: () => early || inspected ? frozen : fallback })
         video.addEventListener('pause', () => {
           nativePause = clock.get!.call(video)
           Object.defineProperty(video, 'currentTime', { configurable: true,

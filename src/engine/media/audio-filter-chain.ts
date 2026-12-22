@@ -8,6 +8,7 @@ import type { PhaseVocoderFilter } from '../ports/audio.ts'
 import { PhaseVocoderDsp, validatePhaseVocoderParameters } from './phase-vocoder.ts'
 import { WaveSegmentQueue } from './audio-segments.ts'
 import { pcmTicks } from './pcm-clock.ts'
+import { wavePausedCapacity } from './wave-buffers.ts'
 
 export interface AudioFilterBudget {
   calls: number
@@ -247,7 +248,7 @@ export class AudioFilterChain {
     private readonly blockFrames: number = playbackBlockFrames, private readonly pausedUnits = 0) {
     if (!Number.isInteger(blockFrames) || blockFrames < 125 || blockFrames > 48000)
       throw new Error('Audio playback unit is outside the bounded source-rate range')
-    if (!Number.isInteger(pausedUnits) || pausedUnits < 0 || pausedUnits > 12)
+    if (!Number.isInteger(pausedUnits) || pausedUnits < 0 || pausedUnits > wavePausedCapacity(blockFrames))
       throw new Error('Invalid Wave pause queue')
     this.stages = []
     let upstream = source

@@ -2726,7 +2726,7 @@ jobs:
       - name: Compare the original script observations
         if: ${{ !cancelled() && steps.prepare_sound.outcome == 'success' }}
         run: node --import tsx tests/probes/sli-sdk.ts compare --wine-pulse
-      - name: Compare stock Wave queues, overtures and the thirteen-phrase smooth branch
+      - name: Compare stock Wave queues, overtures and both smooth branch lengths
         if: ${{ !cancelled() && steps.prepare_buffers.outcome == 'success' }}
         run: node --import tsx tests/probes/wave-buffers-sdk.ts compare
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
