@@ -4,7 +4,7 @@ import type { HostHandler } from '../../src/engine/script/runtime.ts'
 import { MemorySaveStore } from '../../src/engine/ports/saves.ts'
 import { headless, loadHeadlessRuntime } from '../helpers/headless.ts'
 import { chapterWindows, layerControlCases, layerControlSource } from '../helpers/layer-controls.ts'
-import { inputRoute, inputScenarios, stagedInputRoute } from '../helpers/layer-input-route.ts'
+import { inputRoute, inputScenarios, rejoiningInputRoute, stagedInputRoute } from '../helpers/layer-input-route.ts'
 
 const variant = process.env.KRKR_TEXT_VARIANT ?? 'asyncify'
 if (variant !== 'asyncify' && variant !== 'jspi') throw new Error('Unknown layer runtime')
@@ -120,10 +120,11 @@ for (const binary of [false, true]) for (const move of [false, true])
       }
     })
 
+for (const menu of [stagedInputRoute, rejoiningInputRoute])
 for (const binary of [false, true]) for (const move of [false, true])
-  test(`${variant}/${binary ? 'bytecode' : 'source'}: retain a staged modal menu through the cover click and restore ${move ? 'harbor' : 'forest'}`,
+  test(`${variant}/${binary ? 'bytecode' : 'source'}: retain a ${menu === stagedInputRoute ? 'staged' : 'rejoined'} modal menu through the cover click and restore ${move ? 'harbor' : 'forest'}`,
     { timeout: 60000 }, async () => {
-      const files = { ...inputScenarios, 'menu.tjs': stagedInputRoute, 'startup.tjs': binary
+      const files = { ...inputScenarios, 'menu.tjs': menu, 'startup.tjs': binary
         ? 'Scripts.compileStorage("menu.tjs","savedata/menu.cjs",false,true,false);Scripts.execStorage("savedata/menu.cjs");'
         : 'Scripts.execStorage("menu.tjs");' }
       const saveStore = new MemorySaveStore()
@@ -142,13 +143,24 @@ for (const binary of [false, true]) for (const move of [false, true])
           await session.input({ type: 'down', x: 36, y: 38, button: 0, shift: 8, clicks: 0, windowId })
           await session.input({ type: 'up', x: 36, y: 38, button: 0, shift: 0, clicks: 1, windowId })
           await session.idle()
-          assert.deepEqual(trace(), ['stage-cover', 'stage-page:forest'])
+          const shown = ['stage-cover']
+          if (menu === rejoiningInputRoute) {
+            shown.push('stage-waiting:forest')
+            assert.deepEqual(trace(), shown)
+            assert.equal(await session.evaluate('stagePanel.parent===null && eastChoice.focused'), '1')
+            await session.input({ type: 'keyDown', key: 13, shift: 0, windowId })
+            await session.input({ type: 'keyUp', key: 13, shift: 0, windowId })
+            await session.idle()
+            assert.equal(await session.evaluate('[stageVisits,stageLeaves,stageSaves,int(stagePanel.parent===cover)].join("|")'), '1|0|0|1')
+          }
+          shown.push('stage-page:forest')
+          assert.deepEqual(trace(), shown)
           for (const key of move ? [37, 13] : [13]) {
             await session.input({ type: 'keyDown', key, shift: 0, windowId })
             await session.input({ type: 'keyUp', key, shift: 0, windowId })
             await session.idle()
           }
-          assert.deepEqual(trace(), ['stage-cover', 'stage-page:forest', 'stage-saved:' + (move ? 'harbor' : 'forest')])
+          assert.deepEqual(trace(), [...shown, 'stage-saved:' + (move ? 'harbor' : 'forest')])
           assert.equal(await session.evaluate('stageSaves'), '1')
           assert(session.exportSaves().some(file => file.path === 'savedata/chapter.ksd' && file.bytes.length > 0))
         } finally {

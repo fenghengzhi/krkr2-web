@@ -266,6 +266,71 @@ test('an undisplayed primary in the same Window owns its focus, modal tree and n
   assert.equal(f.owners.size, 0)
 })
 
+test('a surviving menu button can take focus and keys between parents without becoming a pointer target', () => {
+  const f = fixture(), oldPage = f.layers.create(f.a), button = f.layers.create(oldPage)
+  const nextPage = f.layers.create(f.a), item = f.layers.get(button)
+  item.visible = item.focusable = item.useAttention = true
+  item.left = 4
+  item.top = 7
+  item.attentionLeft = 2
+  item.attentionTop = 3
+  f.layers.get(nextPage).left = 8
+  f.layers.get(nextPage).top = 5
+  const focus = () => f.drain(f.host('Input.focus', [BigInt(button), 1n]))
+  assert.deepEqual(focus(), [], 'A hidden parent prevents focus')
+  f.drain(f.service.detach(oldPage, () => f.layers.destroy(oldPage), true))
+  assert.equal(item.parent, 0)
+  assert(!f.ca.visible(button))
+  assert(!f.ca.order().includes(button))
+  assert(f.ca.focusable(button))
+  assert(!f.cb.focusable(button))
+  f.drain(f.host('Input.mode', [BigInt(nextPage), 1n]))
+  assert(!f.ca.enabled(button))
+  assert.deepEqual(focus(), [])
+  f.drain(f.host('Input.mode', [BigInt(nextPage), 0n]))
+  f.drain(f.host('Input.focus', [BigInt(button), 1n, 202n]))
+  assert.equal(f.cb.focused, 0)
+  assert.deepEqual(focus().map(event => event.method), ['onBeforeFocus', 'onFocus'])
+  const lease = f.owners.get(`${f.a}:focus`) as ScriptWeakObject
+  assert.equal(lease.id, 1000 + button)
+  const point = () => [f.ca.view().attentionX, f.ca.view().attentionY]
+  assert.deepEqual(point(), [6, 10])
+  const move = f.drain(f.service.packet({ type: 'move', x: 15, y: 16, button: 0, shift: 0, clicks: 0, windowId: 101 }))
+  assert(!move.some(event => (event.target as ScriptWeakObject).id === lease.id))
+  const targets = () => f.drain(f.service.packet({ type: 'keyDown', key: 13, shift: 0, windowId: 101 }))
+    .filter(e => e.method === 'onKeyDown').map(e => (e.target as ScriptWeakObject).id)
+  assert.deepEqual(targets(), [101, lease.id])
+  f.layers.reparent(button, nextPage)
+  assert(f.ca.visible(button))
+  assert.deepEqual(targets(), [101, lease.id])
+  assert.equal(f.owners.get(`${f.a}:focus`), lease)
+  assert.deepEqual(point(), [6, 10], 'Join alone does not send a new attention sample')
+  f.ca.attentionChanged(button)
+  assert.deepEqual(point(), [14, 15])
+})
+
+test('an unparented modal button and its focus are retired with the owning manager', () => {
+  const f = fixture(), panel = f.layers.create(f.a), button = f.layers.create(panel)
+  f.layers.get(button).focusable = true
+  f.drain(f.service.detach(panel, () => f.layers.detach(panel), true))
+  f.layers.get(panel).visible = f.layers.get(panel).focusable = true
+  assert(!f.ca.focusable(panel), 'The former parent lost its own manager during invalidation')
+  f.drain(f.host('Input.mode', [BigInt(button), 1n]))
+  assert.equal(f.ca.focused, button)
+  assert.deepEqual(f.ca.modal, [button])
+  assert(!f.ca.enabled(f.a))
+  assert(f.cb.enabled(f.b))
+  f.drain(f.service.change(() => { f.layers.get(f.a).left++ }, f.ca))
+  assert.deepEqual(f.ca.modal, [button])
+  assert.equal(f.owners.size, 2)
+  const events = f.drain(f.service.detach(f.a, () => f.layers.destroy(f.a), true))
+  assert.equal(events.filter(event => event.method === 'onBlur').length, 1)
+  assert.equal(f.controllers.active.root(), 0)
+  f.drain(f.host('Input.synchronize', []))
+  assert.equal(f.owners.size, 0)
+  assert(!f.controllers.forLayer(button).focusable(button))
+})
+
 test('a suspended focus callback cannot retarget a newly exposed manager in the same Window', () => {
   const f = fixture(), page = f.layers.create(0, 101)
   f.layers.get(page).focusable = true

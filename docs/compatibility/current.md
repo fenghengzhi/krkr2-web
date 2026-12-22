@@ -1,5 +1,7 @@
 # 当前实现范围
 
+第 389 批让脱离旧页面的菜单沿用所属图层管理器，在分片电影有可用空间时为解码器补充时长。待托管验证。[389 行为与限制](../decisions/389-retained-chapter-panels-and-fragment-headers.md)
+
 第 388 批在同步启动流式配乐时保留可用的前几块声音，识别分片过场重复计入的画面重排时间。待托管验证。[388 适用范围](../decisions/388-streamed-wave-bookmarks-and-cutscene-duration.md)
 
 第 387 批分别保留同一窗口各棵图层树的焦点和模态状态，调整带片头音频的转码图层影片在准备完成后的首次播放。待托管验证。[387 原版依据和适用范围](../decisions/387-staged-chapter-focus-and-converted-audio.md)

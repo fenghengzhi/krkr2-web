@@ -18,6 +18,7 @@ export const localLayerSettings: ReadonlySet<string> = new Set([
 export interface LayerState {
   windowId: number
   managerId: number
+  managerDetached: boolean
   childrenRevision: number
   id: number
   parent: number
@@ -224,6 +225,7 @@ export class LayerTree {
       layer: LayerState = {
         windowId: parent ? this.get(parent).windowId : windowId,
         managerId: parent ? this.get(parent).managerId : id,
+        managerDetached: false,
         childrenRevision: 0,
         id,
         parent,
@@ -1216,6 +1218,7 @@ export class LayerTree {
    * remaining native invalidation callbacks. Children remain valid. */
   detach(id: number): void {
     const layer = this.get(id)
+    layer.managerDetached = true
     this.detachFromParent(layer)
     for (const child of layer.children) this.get(child).parent = 0
     if (layer.primary) {

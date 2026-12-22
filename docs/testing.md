@@ -2,6 +2,8 @@
 
 本项目的测试和可执行验证探测统一在 GitHub 托管 runner 上运行。本地只进行开发与代码检查，不运行 Node 测试、Playwright、专项探测或 `npm run check`，也不使用本机 self-hosted runner。
 
+第 389 批核对保留的按钮、两次回车、分支读档、过场定位和选轨字节，修正菜单清单的两处引号。待托管验证。[389 用例与已收证据](decisions/389-retained-chapter-panels-and-fragment-headers.md)
+
 第 388 批核对分支选择、缺页、配音切换、曲尾录音和重开存档，补充 Node 中断的进度记录。待托管验证。[388 用例与已收证据](decisions/388-streamed-wave-bookmarks-and-cutscene-duration.md)
 
 第 387 批增加切换选章页面的原版对照、实际按键选章后重新读档、转码影片首次播放和循环分别检查声音的用例。待托管验证。[387 新用例与第 375 批完整浏览器统计](decisions/387-staged-chapter-focus-and-converted-audio.md)

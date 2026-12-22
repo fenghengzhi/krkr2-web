@@ -177,6 +177,44 @@ function events(){return trace.join("|");}
 function retireWindow(){invalidate win;delete global.win;delete global.root;}
 `
 
+// Each surviving child calls Part with a live manager after its old page
+// is invalidated. The mouse release belongs to the newly exposed layer.
+for (const binary of [false, true])
+  test(`${binary ? 'bytecode' : 'source'}: discarding the page ends a surviving button's mouse capture and permits keyboard focus`, { timeout: 60000 }, async () => {
+    const game = source + String.raw`
+var page=new Layer(win,root);page.setSize(160,80);page.visible=true;
+upper.parent=page;upper.focusable=true;
+upper.onKeyDown=function(key,shift,process){if(key==13 && process)trace.add("upper-key");};
+function changePage(){
+ invalidate page;
+ if(upper.parent!==null || !upper.focus() || win.focusedLayer!==upper)throw new Exception("Button unavailable");
+ trace.clear();
+}
+`
+    const { session } = await headless({ 'page.tjs': game, 'startup.tjs': binary
+      ? 'Scripts.compileStorage("page.tjs","savedata/page.cjs",false,true,false);Scripts.execStorage("savedata/page.cjs");'
+      : 'Scripts.execStorage("page.tjs");' })
+    try {
+      await session.start()
+      const windowId = Number(await session.evaluate('win.__windowId'))
+      await session.input({ type: 'down', windowId, x: 5, y: 5, shift: 8, button: 0, clicks: 0 })
+      await session.idle()
+      assert.equal(await session.evaluate('events()'), 'upper-down')
+      await session.evaluate('changePage()')
+      await session.input({ type: 'up', windowId, x: 5, y: 5, shift: 0, button: 0, clicks: 1 })
+      await session.input({ type: 'keyDown', windowId, key: 13, shift: 0 })
+      await session.input({ type: 'keyUp', windowId, key: 13, shift: 0 })
+      await session.idle()
+      const events = (await session.evaluate('events()')).split('|')
+      assert.deepEqual(events.filter(event => event !== 'root-enter' && event !== 'root-move'), ['root-up', 'upper-key'])
+      await session.evaluate('upper.parent=root')
+      assert.equal(await session.evaluate('int(upper.focused && win.focusedLayer===upper)'), '1')
+    } finally {
+      await session.stop()
+      assert(Object.values(session.inspectOwnership()).every(value => value === 0))
+    }
+  })
+
 // LayerIntf.cpp 455–508 clears Manager before Part on explicit invalidation;
 // it does not clear Owner. A non-primary manager capture therefore survives,
 // while FireMouse* suppresses callbacks because Shutdown is true. These tests

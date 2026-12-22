@@ -6,6 +6,8 @@
 
 当前已跑通真实 TJS 脚本、异步资源读取、XP3/ZIP、图层/像素、浏览器文字、KAGParser、输入/焦点/模态、计时调度、菜单、Wave/MIDI 声音和 MP4 视频。图形部分包含 26 种像素运算、子树透明度、三种内置转场、截图/缩放/仿射、BMP/PNG/TLG 存档与图像缓存；原有 KAG 已跑通对话/选择、历史记录、转场、缩略图保存和刷新读档。**完整图形与系统 API、流式媒体、旧视频编码及商业游戏兼容仍未完成。** 详细行为与限制见 [当前兼容范围](docs/compatibility/current.md)。
 
+第 389 批处理选章面板换页时的键盘焦点和鼠标捕获，补充分片过场的总时长。待托管验证。[389 选章和过场](docs/decisions/389-retained-chapter-panels-and-fragment-headers.md)
+
 第 388 批处理分支配乐跳转时的书签位置和分片过场多报的时长，补充列车读档与光盘曲尾检查。待托管验证。[388 音视频与读档](docs/decisions/388-streamed-wave-bookmarks-and-cutscene-duration.md)
 
 第 387 批处理同一窗口预先准备选章菜单时的焦点和过场影片首播时声音提前的问题。待托管验证。[387 选章与影片首播](docs/decisions/387-staged-chapter-focus-and-converted-audio.md)

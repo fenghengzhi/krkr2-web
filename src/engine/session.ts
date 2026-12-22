@@ -2012,7 +2012,8 @@ export class EngineSession {
     if (!this.layers.has(id)) return undefined
     let layer = this.layers.get(id)
     if (!layer.width || !layer.height) return undefined
-    // Detached Layers have no native manager/window invalidation route.
+    // A surviving panel can still own keyboard focus between parents.
+    // Only a path to the displayed primary can invalidate Window pixels.
     while (layer.parent) {
       if (!layer.visible) return undefined
       layer = this.layers.get(layer.parent)
@@ -6881,12 +6882,17 @@ export class EngineSession {
       case 'Layer.parent': {
         const id = number(0),
           parent = this.layerObjects!.parent(id, args[1])
-        return this.inputs!.detach(id, () => {
+        const join = () => {
           const oldWindow = this.layerWindow(id)
           this.layers.reparent(id, parent)
           if (oldWindow !== undefined) this.invalidateWindow(oldWindow)
-          this.invalidateLayer(number(0))
-        })
+          this.invalidateLayer(id)
+        }
+        // Native Join calls Part only when there is an old parent. Do not
+        // blur a surviving button a second time on its first new attachment.
+        if (this.layers.get(id).parent) return this.inputs!.detach(id, join)
+        join()
+        break
       }
       case 'Layer.parentCheck':
         this.layers.validateParent(number(0), number(1))

@@ -19,6 +19,9 @@ export const layerFocusCases = [
   { id: 'focus-neighbor-child', expected: '1|1|1|1|1|next:root,prev:root,next:root,prev:root' },
   { id: 'focus-neighbor-mode', expected: '1|1|next:none|1|1|next:root' },
   { id: 'focus-staged-manager', expected: '1|1|1|1|1|1|1|1|1|1|1|1' },
+  { id: 'focus-rejoin-manager', expected: '0|1|1|1|0|0|0|1|1|1|1|before:button:1,focus:button:1' },
+  { id: 'focus-rejoin-modal', expected: '1|1|1|1|1|1|1|before:first:1,focus:first:1,before:last:1,focus:last:1' },
+  { id: 'focus-locked-callbacks', expected: '1|1|1|1|blur:0,focus pending,focus:0,focus pending' },
 ] as const
 
 export const layerFocusSource = String.raw`
@@ -134,9 +137,74 @@ function focusStagedRun(owned){
  result.add(int(!menu.nodeEnabled && panel.nodeEnabled));result.add(int(panel.focusPrev()===first && w.focusedLayer===first));
  return result.join("|");
 }
+// LayerIntf.cpp Part detaches surviving children without releasing their
+// managers. Join has no second Part when the new child has no parent.
+function focusRejoinRun(owned){
+ var w=new Window();owned.add(w);
+ var root=new Layer(w,null),oldPage=new Layer(w,root),page=new Layer(w,root);
+ var button=new FocusResultLayer(w,oldPage,"button"),r=[];
+ w.add(root);w.add(oldPage);w.add(page);w.add(button);
+ oldPage.visible=false;page.visible=true;
+ r.add(int(button.nodeFocusable));
+ invalidate oldPage;
+ r.add(int(button.parent===null));r.add(int(button.window===w));r.add(int(button.nodeFocusable));
+ page.setMode();
+ r.add(int(button.nodeEnabled));r.add(int(button.nodeFocusable));r.add(int(button.focus()));
+ page.removeMode();
+ global.focusResultLog.clear();
+ r.add(int(button.focus()));r.add(int(w.focusedLayer===button && button.focused));
+ button.parent=page;
+ r.add(int(button.parent===page && button.nodeFocusable));r.add(int(w.focusedLayer===button && button.focused));
+ r.add(global.focusResultLog.join(","));return r.join("|");
+}
+function focusRejoinModalRun(owned){
+ var w=new Window();owned.add(w);
+ var root=new Layer(w,null),oldPage=new Layer(w,root),panel=new Layer(w,oldPage),r=[];
+ var first=new FocusResultLayer(w,panel,"first"),last=new FocusResultLayer(w,panel,"last");
+ w.add(root);w.add(oldPage);w.add(panel);w.add(first);w.add(last);
+ root.focusable=true;root.focus();oldPage.visible=false;panel.visible=true;
+ invalidate oldPage;
+ r.add(int(panel.parent===null && first.parent===panel && last.parent===panel));
+ global.focusResultLog.clear();panel.setMode();
+ r.add(int(w.focusedLayer===first && first.focused));
+ r.add(int(!root.nodeEnabled && panel.nodeEnabled && last.nodeFocusable));
+ r.add(int(last.focus()));r.add(int(!root.focus() && last.focused));
+ panel.parent=root;
+ r.add(int(w.focusedLayer===last && last.focused && !root.focus()));
+ r.add(int(!root.nodeEnabled && panel.nodeEnabled && last.nodeFocusable));
+ r.add(global.focusResultLog.join(","));return r.join("|");
+}
+class FocusGuardLayer extends Layer {
+ var checking=false;
+ function FocusGuardLayer(w,p){super.Layer(w,p);visible=true;focusable=true;}
+ function onBlur(next){
+  if(!checking)return;
+  global.focusResultLog.add("blur:"+int(next.focus()));
+  try{focus();}catch(e){global.focusResultLog.add(e.message);}
+ }
+ function onFocus(previous,direction){
+  if(!checking)return;
+  global.focusResultLog.add("focus:"+int(focus()));
+  try{previous.focus();}catch(e){global.focusResultLog.add(e.message);}
+ }
+}
+function focusLockedRun(owned){
+ System.assignMessage("TVPCannotChangeFocusInProcessingFocus","focus pending");
+ var w=new Window();owned.add(w);
+ var root=new Layer(w,null),a=new FocusGuardLayer(w,root),b=new FocusGuardLayer(w,root),r=[];
+ w.add(root);w.add(a);w.add(b);a.focus();a.checking=b.checking=true;
+ try{r.add(int(b.focus()));r.add(int(w.focusedLayer===b && b.focused && !a.focused));}
+ catch(e){a.checking=b.checking=false;throw e;}
+ a.checking=b.checking=false;
+ r.add(int(a.focus()));r.add(int(w.focusedLayer===a));
+ r.add(global.focusResultLog.join(","));return r.join("|");
+}
 function layerFocusRun(id,owned){
  global.focusResultLog.clear();global.focusResultDirections.clear();global.focusResultRedirect=void;
  if(id=="focus-staged-manager")return focusStagedRun(owned);
+ if(id=="focus-rejoin-manager")return focusRejoinRun(owned);
+ if(id=="focus-rejoin-modal")return focusRejoinModalRun(owned);
+ if(id=="focus-locked-callbacks")return focusLockedRun(owned);
  if(id.substr(0,15)=="focus-neighbor-")return focusNeighborRun(id,owned);
  var w=new Window();owned.add(w);var root=new Layer(w,null);w.add(root);root.setSize(8,8);root.visible=true;
  var a=new FocusResultLayer(w,root,"A"),b=new FocusResultLayer(w,root,"B"),c=new FocusResultLayer(w,root,"C");

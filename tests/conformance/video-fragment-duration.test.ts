@@ -98,6 +98,7 @@ for (const name of ['fragmented', 'separate-fragments', 'interleaved', 'inherite
       assert(actual.duration.value > BigInt(actual.scale) * 6n)
       const clock = result.completedDuration
       assert(clock)
+      assert.equal(clock.fragmentHeader, undefined, 'An unedited fragment needs no added mehd')
       assert.equal(clock.headerSeconds, Number(movieEnd) / actual.scale)
       assert.equal(clock.seconds, Math.max(...actual.tracks.map(t => Number(t.media.value) / t.scale)))
       const restored = result.bytes.slice()
@@ -204,6 +205,55 @@ test('duration completion preserves declared lengths, edit-list empty time, long
 })
 
 for (const name of ['fragment-open-edit', 'fragment-delayed-edit']) for (const blob of [false, true])
+  test(`${name}/${blob ? 'Blob' : 'buffer'}: supply the edited end in mvex without changing any selected track or fragment`, async () => {
+    const input = fixture(name), timeline = await readVideoTimeline(input)
+    assert(timeline?.openEndedFragmentEdit)
+    const ticks = name === 'fragment-open-edit' ? 6000n : 6500n
+    const resources = new VideoEncodedResources(), source = resources.source(blob
+      ? { blob: new Blob([Uint8Array.from(input)]), buffered: false } : input)
+    const baseline = resources.inspect()
+    try {
+      for (const audio of [0, 1]) {
+        const selected = await selectMp4Tracks(input, { video: 0, audio }, { completeFragmentDurations: true })
+        assert(selected?.completedDuration?.fragmentHeader)
+        const variant = await resources.select(source, audio, timeline, 'video/mp4', () => {})
+        try {
+          const decoder = new Uint8Array(await (await fetch(variant.url)).arrayBuffer())
+          const h = headers(decoder), mvex = h.contents.find(b => b.kind === 'mvex')!
+          const items = boxes(decoder, mvex.body, mvex.end), mehd = items.filter(b => b.kind === 'mehd')
+          assert.equal(mehd.length, 1)
+          assert.equal(h.scale, 1000)
+          assert.equal(h.duration.value, ticks)
+          const view = new DataView(decoder.buffer), box = mehd[0]!
+          assert.equal(box.end - box.body, 12)
+          assert.equal(view.getUint32(box.body), 0x01000000)
+          assert.equal(view.getBigUint64(box.body + 4), ticks)
+          assert.deepEqual(items.filter(b => b.kind === 'trex').map(b => view.getUint32(b.body + 4)),
+            h.tracks.map(t => t.id))
+          const space = boxes(selected.bytes, mvex.body, mvex.end).find(b => b.start === box.start)
+          assert.equal(space?.kind, 'free')
+          assert.equal(items.find(b => b.start === box.end && b.kind === 'free')?.end, space!.end)
+          const expected = selected.bytes.slice(), patch = selected.completedDuration.fragmentHeader
+          assert.equal(patch.bytes.length, 28)
+          expected.set(patch.bytes, patch.offset)
+          assert.deepEqual(decoder, expected)
+          assert.equal(variant.size, input.length)
+          assert.deepEqual((await readVideoTimeline(decoder))?.times, timeline.times)
+          // A second selection must reuse this mehd, including an authored
+          // duration different from the calculated one. Never add a second.
+          view.setBigUint64(box.body + 4, 7111n)
+          const reselected = await selectMp4Tracks(decoder, { video: 0, audio: 0 }, { completeFragmentDurations: true })
+          assert(reselected)
+          assert.equal(reselected.completedDuration, undefined)
+          assert.deepEqual(reselected.bytes, decoder)
+        } finally { variant.release() }
+        assert.deepEqual(resources.inspect(), baseline)
+      }
+    } finally { source.release() }
+    assert.deepEqual(input, fixture(name))
+  })
+
+for (const name of ['fragment-open-edit', 'fragment-delayed-edit']) for (const blob of [false, true])
   test(`${name}/${blob ? 'Blob' : 'buffer'}: retire a repeated preroll clock once and carry the selected clock to the alternate language`, async () => {
     const bytes = fixture(name), timeline = await readVideoTimeline(bytes)
     assert(timeline?.openEndedFragmentEdit)
@@ -214,10 +264,15 @@ for (const name of ['fragment-open-edit', 'fragment-delayed-edit']) for (const b
       const first = await resources.select(source, 0, timeline, 'video/mp4', () => {})
       try {
         const clock = first.fragments, originalUrl = first.url
-        assert(clock && !clock.original)
+        assert(clock)
+        assert.equal(Boolean(clock.original), false)
         assert(clock.overstated(seconds + .166667))
         assert(!clock.overstated(seconds + .021333))
+        const charged = resources.inspect().ownedBytes
         clock.restore()
+        const h = headers(bytes)
+        const restoredSize = h.duration.width + h.tracks.slice(0, 2).reduce((n, t) => n + t.track.width + t.media.width, 0)
+        assert.equal(resources.inspect().ownedBytes, charged - 28 + restoredSize)
         assert.equal(clock.sampleEnd, seconds)
         assert.equal(clock.original, true)
         await assert.rejects(fetch(originalUrl))
@@ -239,6 +294,41 @@ for (const name of ['fragment-open-edit', 'fragment-delayed-edit']) for (const b
     } finally { source.release() }
     assert.deepEqual(resources.inspect(), { sources: 0, sourceBytes: 0, ownedBytes: 0 })
   })
+
+test('an edited fragment with no space for mehd keeps all retained defaults and edit bytes', async () => {
+  const pair = await selectMp4Tracks(fixture('fragment-delayed-edit'), { video: 0, audio: 1 })
+  assert(pair)
+  const input = pair.bytes.slice(), mvex = headers(input).contents.find(b => b.kind === 'mvex')!
+  const vacant = boxes(input, mvex.body, mvex.end).find(b => b.kind === 'free')!
+  // Keep the same layout, with only padding that is not available for reuse.
+  input.set([115, 107, 105, 112], vacant.start + 4) // skip
+  const result = await selectMp4Tracks(input, { video: 0, audio: 0 }, { completeFragmentDurations: true })
+  assert(result?.completedDuration)
+  assert.equal(result.completedDuration.fragmentHeader, undefined)
+  assert.deepEqual(result.bytes.subarray(mvex.start, mvex.end), input.subarray(mvex.start, mvex.end))
+  for (const { offset, width } of result.completedDuration.fields) result.bytes.fill(0, offset, offset + width)
+  assert.deepEqual(result.bytes, input)
+})
+
+test('failure to reserve a decoder fragment header releases temporary metadata and selected bytes', async () => {
+  const input = fixture('fragment-open-edit'), timeline = await readVideoTimeline(input)
+  assert(timeline?.openEndedFragmentEdit)
+  // The input, temporary copy and selected movie fit. The decoder header
+  // needs one more byte than the remaining budget.
+  const resources = new VideoEncodedResources({ ownedBytes: 3 * input.length + 27 })
+  const source = resources.source(input), baseline = resources.inspect()
+  try {
+    await assert.rejects(resources.select(source, 0, timeline, 'video/mp4', () => {}), /owned encoded resource budget/)
+    assert.deepEqual(resources.inspect(), baseline)
+    const restored = await resources.select(source, 0, timeline, 'video/mp4', () => {}, true)
+    try {
+      assert.equal(restored.fragments?.original, true)
+      assert.equal(restored.size, input.length)
+    } finally { restored.release() }
+    assert.deepEqual(resources.inspect(), baseline)
+  } finally { source.release() }
+  assert.deepEqual(resources.inspect(), { sources: 0, sourceBytes: 0, ownedBytes: 0 })
+})
 
 test('duration recovery requires the sum of the retained end and its movie-clock rounding', () => {
   const timing = { seconds: 6 + 1024 / 48000, headerSeconds: 6.022, fields: [] }

@@ -31,6 +31,9 @@ export interface CompletedFragmentDuration {
   readonly headerSeconds: number
   /** Video end plus a second copy of a confirmed opening composition delay. */
   readonly repeatedOffsetEnd?: number
+  /** Optional decoder view of the selected file. Applying this patch adds
+   * a fragment duration inside unused mvex space without moving any box. */
+  readonly fragmentHeader?: Mp4Patch
   readonly fields: readonly { offset: number; width: number }[]
 }
 export interface SelectedMp4Tracks {
@@ -59,6 +62,18 @@ interface Field { at: number; value: number; width: number }
 interface Insertion extends Field { remove: number }
 const MAX_BOXES = 100000, MAX_SAMPLES = 1000000, MAX_BYTES = 64 * 1024 * 1024
 const padding = ['free', 'skip', 'wide']
+
+function fragmentHeader(space: Box, ticks: bigint): Mp4Patch {
+  // A 20-byte mehd v1 and a new free header. The remaining free payload
+  // stays in place, as do all retained defaults and fragment addresses.
+  const bytes = new Uint8Array(28), view = new DataView(bytes.buffer)
+  view.setUint32(0, 20)
+  bytes.set([109, 101, 104, 100, 1], 4) // mehd, version 1
+  view.setBigUint64(12, ticks)
+  view.setUint32(20, space.end - space.start - 20)
+  bytes.set([102, 114, 101, 101], 24) // free
+  return { offset: space.start, bytes }
+}
 
 /** FFmpeg stores the original, zero-clipped PTS in tfra, but normalizes
  * tfdt to the first DTS. Resolve a missing ordinal only when one clock
@@ -569,7 +584,10 @@ async function selectTracks(bytes: Mp4Data, selection: Mp4TrackSelection,
     }
   const byId = new Map(tracks.map((track) => [track.id, track]))
   const mvex = one(movie, 'mvex', false), defaults = new Map<number, TrackDefaults>()
+  let durationSpace: Box | undefined
   if (mvex) for (const box of children(mvex, ['trex', 'mehd'])) {
+    if (box.kind === 'free' && box.end - box.start >= 28 && box.end - box.start <= 0xffffffff)
+      durationSpace ??= box
     if (padding.includes(box.kind)) continue
     if (box.kind === 'mehd') { exact(box, box.body + (full(box, [0, 1]).version ? 12 : 8)); continue }
     full(box); need(box, box.body, 24); exact(box, box.body + 24)
@@ -577,7 +595,10 @@ async function selectTracks(bytes: Mp4Data, selection: Mp4TrackSelection,
     if (!byId.has(id) || defaults.has(id) || !description || description > byId.get(id)!.descriptions) throw new Error('Invalid MP4 trex track or description')
     defaults.set(id, { description, duration: view.getUint32(box.body + 12), size: view.getUint32(box.body + 16),
       flags: view.getUint32(box.body + 20) })
-    if (removed.has(id)) free.push(box)
+    if (removed.has(id)) {
+      free.push(box)
+      durationSpace ??= box
+    }
   }
   const fragments = new Map<number, { tracks: FragmentTrack[]; unique: Map<number, FragmentTrack | null> }>()
   let fragmentCount = 0, inspectedFragments = 0, contiguous = true
@@ -867,7 +888,12 @@ async function selectTracks(bytes: Mp4Data, selection: Mp4TrackSelection,
         // durations. Never erase an authored media, track or movie length.
         const fields = 1 + (tracks.length - removed.size) * 2 + Number(!!mehd)
         if (emptyMovie && durationWrites.length === fields) {
+          // Gecko takes a zero-length elst playback entry in preference to
+          // mdhd, then consults mehd. Keep the authored edit (including any
+          // leading empty time) and supply the validated movie end once.
+          const open = tracks.some(track => !removed.has(track.id) && track.openEdit)
           completedDuration = { seconds, headerSeconds: Number(movieEnd) / movieTimescale,
+            ...(open && !mehd && durationSpace && { fragmentHeader: fragmentHeader(durationSpace, movieEnd) }),
             ...(repeatedOffsetEnd > seconds && { repeatedOffsetEnd }),
             fields: durationWrites.map(({ at, width }) => ({ offset: at, width })).sort((a, b) => a.offset - b.offset) }
         }

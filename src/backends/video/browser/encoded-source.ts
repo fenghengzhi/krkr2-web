@@ -134,6 +134,7 @@ export class VideoEncodedResources {
       this.charge(cost)
       try {
         const restored = URL.createObjectURL(originalDurationBlob(blob, clock))
+        this.ownedBytes -= extra
         extra = cost
         return restored
       } catch (error) { this.ownedBytes -= cost; throw error }
@@ -143,10 +144,21 @@ export class VideoEncodedResources {
       size = blob.size
       if (timing && preferOriginal) url = restore(blob, timing)
       else {
-        url = URL.createObjectURL(blob)
+        const header = timing?.fragmentHeader
+        if (header) {
+          // Keep the selected Blob for a byte-exact duration rollback. Only
+          // the published URL sees the additional movie fragment header.
+          const { offset, bytes } = header
+          if (!Number.isSafeInteger(offset) || offset < 0 || offset > size - bytes.length)
+            throw new Error('Invalid MP4 fragment duration patch')
+          this.charge(bytes.length)
+          extra = bytes.length
+          url = URL.createObjectURL(new Blob([blob.slice(0, offset), bytes,
+            blob.slice(offset + bytes.length)], { type: blob.type }))
+        } else url = URL.createObjectURL(blob)
         if (timing) completed = blob
       }
-    } catch (error) { release(); throw error }
+    } catch (error) { this.ownedBytes -= extra; release(); throw error }
     return {
       get url() { return url }, size,
       fragments: timing && {

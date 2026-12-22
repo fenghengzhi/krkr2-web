@@ -1477,7 +1477,10 @@ export class WebVideoHost {
     if (!clock) return true
     const duration = movie.element.duration
     if (clock.overstated(duration)) throw new OverstatedFragmentDuration(duration, clock.sampleEnd)
-    return !clock.original || (Number.isFinite(duration) && duration >= clock.sampleEnd - .001001)
+    // A zero-length playback edit can hide even the populated media
+    // headers. Do not publish a duration estimated from just the first GOP.
+    return (!clock.original && !movie.timeline?.openEndedFragmentEdit) ||
+      (Number.isFinite(duration) && duration >= clock.sampleEnd - .001001)
   }
   private async loadFirstFrame(movie: Movie, opening: FirstFrameWait, replacementSeconds?: number): Promise<boolean> {
     // loadeddata may precede the first decoded/presented image. In particular,
@@ -1629,7 +1632,7 @@ export class WebVideoHost {
             // A finite empty-moov file can count the whole initial movie
             // or its leading offset twice. Retry before any startup seek.
             if (!this.fragmentIndexReady(movie)) {
-              // An unfilled header can expose only the first buffered segment.
+              // The decoder can expose only the first buffered segment.
               // Keep the presentation request armed and the original deadline.
               loaded = false
               movie.heldOpening?.reset()

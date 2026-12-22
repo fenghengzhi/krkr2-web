@@ -29,7 +29,6 @@ export interface LayerRecord {
   readonly window: WindowRecord
   closing: boolean
   finished: boolean
-  managerDetached: boolean
 }
 interface FontRecord {
   readonly id: number
@@ -119,7 +118,7 @@ export class LayerService {
     if (actionWindow.finished || actionWindow.closing)
       throw new Error('Window has been invalidated')
     const parent = parentValue === null ? undefined : this.cast(parentValue)
-    if (parent?.closing || parent?.managerDetached)
+    if (parent && (parent.closing || this.tree.get(parent.id).managerDetached))
       throw new Error('Cannot attach to an invalidating Layer')
     const id = this.tree.create(parent?.id ?? 0, actionWindow.id)
     let weak: ScriptWeakObject | undefined, privateState: ScriptWeakObject | undefined
@@ -133,7 +132,6 @@ export class LayerService {
         window: parent ? this.managers.get(this.tree.get(parent.id).managerId)! : actionWindow,
         closing: false,
         finished: false,
-        managerDetached: false,
       }
       this.objects.registerNativeLifetime(owner, 'Layer.invalidate', id, state)
       this.records.set(id, layer)
@@ -151,7 +149,7 @@ export class LayerService {
       node = this.tree.get(id)
     if (name === 'parent') return this.owner(node.parent) ?? null
     if (name === 'window') {
-      if (layer.managerDetached) return null
+      if (node.managerDetached) return null
       const window = this.managers.get(node.managerId) ?? layer.window
       return !window.finished ? window.owner : null
     }
@@ -175,7 +173,8 @@ export class LayerService {
   parent(id: number, value: ScriptValue): number {
     const layer = this.get(id),
       parent = value === null ? undefined : this.cast(value)
-    if (layer.closing || layer.managerDetached || parent?.closing || parent?.managerDetached)
+    if (layer.closing || this.tree.get(id).managerDetached ||
+        (parent && (parent.closing || this.tree.get(parent.id).managerDetached)))
       throw new Error('Cannot reparent an invalidating Layer')
     this.tree.validateParent(id, parent?.id ?? 0)
     return parent?.id ?? 0
@@ -193,7 +192,7 @@ export class LayerService {
     if (layer) layer.closing = false
   }
   detachManager(id: number): void {
-    this.get(id).managerDetached = true
+    this.tree.get(id).managerDetached = true
   }
   finish(id: number): void {
     const layer = this.records.get(id)

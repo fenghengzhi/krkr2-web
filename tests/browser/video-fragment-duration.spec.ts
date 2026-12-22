@@ -193,6 +193,14 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true]) 
           }
         }
         expect(Math.abs(origin.duration - expectedDuration)).toBeLessThanOrEqual(.001001)
+        if (offsetEdit) {
+          // The player must be able to seek past the initially buffered
+          // packets with either the completed or the restored headers.
+          await expect.poll(() => page.locator('video[data-video-id]').evaluate(node => {
+            const ranges = (node as HTMLVideoElement).seekable
+            return ranges.length ? ranges.end(ranges.length - 1) : 0
+          })).toBeGreaterThanOrEqual(expectedDuration - .001001)
+        }
         await evaluate(page, 'fragmentMovie.totalTime', String(Math.trunc(origin.duration * 1000)))
         expect(firstClock).toBeDefined()
         expect(firstClock!).toBeGreaterThanOrEqual(0)

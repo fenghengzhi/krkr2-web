@@ -5,7 +5,7 @@ import { layerPixelCases, layerPixelSource } from '../helpers/layer-pixels.ts'
 import { layerControlCases, layerControlSource } from '../helpers/layer-controls.ts'
 import { choiceMenuSource, layerHitCases, layerHitSource } from '../helpers/layer-hit.ts'
 import { readScreenshotPng } from '../helpers/screenshot-png.ts'
-import { inputRoute, inputScenarios, stagedInputRoute } from '../helpers/layer-input-route.ts'
+import { inputRoute, inputScenarios, rejoiningInputRoute, stagedInputRoute } from '../helpers/layer-input-route.ts'
 import { launchWindowAttention } from '../helpers/web-window-attention.ts'
 import { canvasPixels } from '../helpers/canvas-pixels.ts'
 
@@ -93,9 +93,10 @@ for (const backend of ['asyncify', 'jspi']) {
       } finally { await game.stop() }
     })
 
-    test(`${mode}: a staged chapter menu keeps the selected button when the cover is dismissed`, async ({ page }, info) => {
+    for (const menu of [stagedInputRoute, rejoiningInputRoute])
+    test(`${mode}: a ${menu === stagedInputRoute ? 'staged' : 'rejoined'} chapter menu keeps the selected button when the cover is dismissed`, async ({ page }, info) => {
       test.setTimeout(60000)
-      const game = await launchWindowAttention(page, backend, binary, stagedInputRoute,
+      const game = await launchWindowAttention(page, backend, binary, menu,
         Object.entries(inputScenarios).map(([name, body]) => ({ name, mimeType: 'text/plain', buffer: Buffer.from(body) })))
       const canvas = game.surface('Staged chapters').locator('canvas[data-window-id]')
       const harbor = [36, 100, 162, 255], forest = [33, 118, 80, 255]
@@ -113,6 +114,16 @@ for (const backend of ['asyncify', 'jspi']) {
         await checkScene([19, 32, 51, 255])
         const point = await pointerPixel(canvas, 36, 38)
         await page.mouse.click(point.x, point.y)
+        if (menu === rejoiningInputRoute) {
+          await expect(page.getByText('stage-waiting:forest', { exact: true })).toBeVisible()
+          await checkScene([64, 48, 80, 255])
+          await evaluate(page, 'int(stagePanel.parent===null && eastChoice.focused)', '1')
+          await canvas.focus()
+          await page.keyboard.press('Enter')
+          await expect(page.getByText('stage-page:forest', { exact: true })).toBeVisible()
+          await evaluate(page, '[stageVisits,stageLeaves,stageSaves,int(stagePanel.parent===cover)].join("|")', '1|0|0|1')
+          await canvas.focus()
+        }
         await expect(page.getByText('stage-page:forest', { exact: true })).toBeVisible()
         await checkScene(harbor, forest)
         await info.attach('staged-choices', { body: await canvas.screenshot(), contentType: 'image/png' })

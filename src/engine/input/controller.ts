@@ -179,8 +179,16 @@ export class InputController {
   attached(id: number): boolean {
     return this.layers.has(id) && this.layers.contains(this.root(), id)
   }
+  // Part removes the parent link. A surviving child keeps its manager
+  // until its own invalidation, even between pages of a menu.
+  private manages(id: number): boolean {
+    const manager = this.manager(this.root())
+    return !!manager && this.manager(id) === manager && !this.layers.get(id).managerDetached
+  }
   visible(id: number): boolean {
-    if (!this.attached(id)) return false
+    return this.attached(id) && this.branchVisible(id)
+  }
+  private branchVisible(id: number): boolean {
     for (let item = this.layers.get(id); ; item = this.layers.get(item.parent)) {
       if (!item.visible || this.detaching.has(item.id)) return false
       if (!item.parent) return true
@@ -190,8 +198,8 @@ export class InputController {
     if (!this.layers.has(id)) return false
     if (
       modal &&
-      this.attached(id) &&
       this.modal.length &&
+      this.manages(id) &&
       !this.layers.contains(this.modal.at(-1)!, id)
     )
       return false
@@ -201,7 +209,7 @@ export class InputController {
     }
   }
   focusable(id: number): boolean {
-    return this.visible(id) && this.enabled(id) && this.layers.get(id).focusable
+    return this.manages(id) && this.branchVisible(id) && this.enabled(id) && this.layers.get(id).focusable
   }
   order(root = this.root()): number[] {
     const result: number[] = []
@@ -266,7 +274,8 @@ export class InputController {
       id = this.choice.get(source) ?? 0
     }
     if ((id && !this.focusable(id)) || id === this.focused) return false
-    if (this.focusLock) throw new Error('Cannot change focus during onFocus or onBlur')
+    if (this.focusLock)
+      throw new TvpError('TVPCannotChangeFocusInProcessingFocus', [], 'Cannot change focus during onFocus or onBlur')
     this.focusLock = true
     const previous = this.focused,
       previousManager = this.ownerManager('focus', previous),
@@ -300,7 +309,7 @@ export class InputController {
   }
   private sampleAttention(): void {
     this.attention = null
-    if (!this.focused || !this.attached(this.focused)) return
+    if (!this.focused || !this.manages(this.focused)) return
     const focus = this.layers.get(this.focused)
     for (let point = focus; ; point = this.layers.get(point.parent)) {
       if (point.useAttention) {
@@ -390,7 +399,7 @@ export class InputController {
     return undefined
   }
   *setMode(id: number): InputOperation {
-    if (!this.attached(id)) return
+    if (!this.manages(id)) return
     this.saveEnabled(true)
     try {
       const current = this.modal.at(-1)
@@ -399,12 +408,12 @@ export class InputController {
       this.layers.set(id, 'visible', 1)
       // SetModeTo checks parent visibility and the panel's own Enabled flag.
       // A visible but disabled parent delays focus until the game enables it.
-      if (!this.visible(id) || !this.layers.get(id).enabled)
+      if (!this.branchVisible(id) || !this.layers.get(id).enabled)
         throw new TvpError('TVPCannotSetModeToDisabledOrModal')
       // SetModeTo uses SearchFirstFocusable's native default: the modal
       // reader may receive initial focus without joining ordinary Tab order.
       yield* this.focus(this.first(id, true), true)
-      if (this.attached(id)) {
+      if (this.manages(id)) {
         yield* this.own(`modal:${id}`, id, this.manager(id))
         this.modal.push(id)
       }
@@ -469,7 +478,7 @@ export class InputController {
       for (const id of this.choice.keys()) if (!this.layers.has(id)) this.choice.delete(id)
       for (const id of this.hitChoice.keys()) if (!this.layers.has(id)) this.hitChoice.delete(id)
       for (const id of [...this.modal])
-        if (!this.visible(id)) {
+        if (!this.manages(id) || !this.branchVisible(id)) {
           yield* this.removeMode(id)
           if (ownershipEpoch !== this.ownershipEpoch) return undefined
         } else {
@@ -512,22 +521,22 @@ export class InputController {
     }
     return undefined
   }
-  /** Run manager cleanup while the old ancestry is still available. Explicit
-   * native invalidation differs from ordinary Part: non-primary SeverChild
-   * blurs the tree but does not release mouse capture in the KRKR2 source. */
+  /** Run manager cleanup while the old ancestry is still available.
+   * An invalidating non-primary has lost its own manager before Part.
+   * Its live children each run Part with their manager still installed. */
   *detach(id: number, action?: () => void, nativeInvalidation = false): InputOperation {
     if (!this.layers.has(id)) {
       action?.()
       return undefined
     }
-    const primary = this.layers.get(id).primary,
-      affectedFocus = this.layers.contains(id, this.focused),
-      affectedCapture = this.layers.contains(id, this.capture)
+    const primary = this.layers.get(id).primary
     this.detaching.add(id)
     try {
       if (primary) {
-        if (affectedFocus) yield* this.focus(0)
-        if (affectedCapture) this.release()
+        // DetachPrimary clears the manager's focus, including an unparented
+        // button that can no longer be reached by walking the primary tree.
+        if (this.focused && this.manager(this.focused) === this.manager(id)) yield* this.focus(0)
+        if (this.capture && this.manager(id) === this.manager(this.root())) this.release()
         yield* this.leaveHover(id)
         yield* this.removeMode(id, true)
       } else {
@@ -537,7 +546,8 @@ export class InputController {
           const next = ((yield* this.search(id, true)) as LayerRef).layer
           yield* this.focus(next, true)
         }
-        if (!nativeInvalidation && affectedCapture) this.release()
+        if ((!nativeInvalidation || this.capture !== id) && this.layers.contains(id, this.capture))
+          this.release()
       }
       for (const [touch, layer] of this.touchCapture)
         if (this.layers.contains(id, layer)) this.release(touch)
@@ -1079,9 +1089,9 @@ export class InputController {
     if (
       this.attention &&
       (!focus ||
-        !this.attached(focus.id) ||
-        !this.attached(this.attention.focusLayerId) ||
-        !this.attached(this.attention.pointLayerId))
+        !this.manages(focus.id) ||
+        !this.manages(this.attention.focusLayerId) ||
+        !this.manages(this.attention.pointLayerId))
     )
       this.attention = null
     const drawing = this.drawing(),

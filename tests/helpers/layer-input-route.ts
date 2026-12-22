@@ -82,11 +82,12 @@ routeWin.visible=true;routeWin.update();
 
 // The chapter menu is built behind a cover in the same Window. Its choices
 // and modal panel must survive the removal of the first primary Layer.
-export const stagedInputRoute = String.raw`
+const chapterStartup = String.raw`
 System.exitOnWindowClose=false;
 var stageWin=new Window();stageWin.caption="Staged chapters";stageWin.innerSunken=false;stageWin.setInnerSize(160,80);
 var cover=new Layer(stageWin,null);stageWin.add(cover);cover.setSize(160,80);cover.face=dfAlpha;
 var stageMenu,stagePanel,westChoice,eastChoice,stageSaves=0;
+var stageHolder,stageVisits=0,stageLeaves=0;
 var stageReader=new KAGParser(),stageFile=System.dataPath+"chapter.ksd";
 stageReader.ignoreCR=true;stageReader.debugLevel=tkdlNone;
 function stageChoice(label,x,ink){
@@ -125,6 +126,9 @@ if(Storages.isExistentStorage(stageFile)){
  Debug.message("stage-returned:"+place+":"+stageReader.callStackDepth);
 }else{
  cover.fillRect(0,0,160,80,0xff132033);cover.focusable=true;cover.focus();
+`
+
+export const stagedInputRoute = chapterStartup + String.raw`
  cover.onClick=function(x,y){global.revealChapters();};
  stageMenu=new Layer(stageWin,null);stageWin.add(stageMenu);stageMenu.setSize(160,80);
  stagePanel=new Layer(stageWin,stageMenu);stageWin.add(stagePanel);stagePanel.setSize(160,80);
@@ -137,6 +141,45 @@ if(Storages.isExistentStorage(stageFile)){
  if(!eastChoice.focused || westChoice.focused || stageMenu.nodeEnabled || !cover.nodeEnabled ||
     !cover.focused || stageWin.primaryLayer!==cover || stageWin.focusedLayer!==cover || stageWin.currentModalLayer!==null)
   throw new Exception("Preparing chapters moved the cover focus");
+ Debug.message("stage-cover");
+}
+stageWin.visible=true;stageWin.update();
+`
+
+// The old page is discarded while its chapter panel lives on. Enter
+// attaches that same panel and a second Enter confirms its selection.
+export const rejoiningInputRoute = chapterStartup + String.raw`
+ stageHolder=new Layer(stageWin,cover);
+ stageWin.add(stageHolder);stageHolder.visible=false;
+ stagePanel=new Layer(stageWin,stageHolder);stageWin.add(stagePanel);stagePanel.setSize(160,80);stagePanel.visible=true;
+ westChoice=stageChoice("harbor",0,0xff2464a2);eastChoice=stageChoice("forest",80,0xff217650);
+ eastChoice.onFocus=function(previous,direction){global.stageVisits++;};
+ eastChoice.onBlur=function(next){global.stageLeaves++;};
+ stagePanel.onKeyDown=function(k,s,p){
+  if(k!=13 || !p)return;
+  if(global.stagePanel.parent!==null || !global.eastChoice.focused)throw new Exception("Unexpected chapter key");
+  global.stagePanel.parent=global.cover;
+  if(global.stageWin.currentModalLayer!==global.stagePanel || global.stageWin.focusedLayer!==global.eastChoice ||
+      global.stageVisits!=1 || global.stageLeaves!=0 || global.stageSaves!=0)
+   throw new Exception("Chapter panel lost focus on attachment");
+  global.stagePanel.onKeyDown=global.saveChapter;
+  global.stageWin.update();
+  Debug.message("stage-page:"+global.stageWin.focusedLayer.name);
+ };
+ cover.onClick=function(x,y){
+  if(global.eastChoice.nodeFocusable)throw new Exception("Hidden chapter received focus");
+  invalidate global.stageHolder;
+  if(global.stagePanel.parent!==null || global.stagePanel.window!==global.stageWin ||
+     !global.eastChoice.nodeFocusable || global.cover.getLayerAt(120,40)!==global.cover)
+   throw new Exception("Unexpected chapter tree after removing the page");
+  global.cover.fillRect(0,0,160,80,0xff403050);
+  global.stagePanel.setMode();
+  if(!global.westChoice.focused || !global.eastChoice.focus() || global.cover.nodeEnabled ||
+     global.stageWin.currentModalLayer!==global.stagePanel || global.stageWin.focusedLayer!==global.eastChoice)
+   throw new Exception("Cannot focus the retained chapter panel");
+  global.stageWin.update();
+  Debug.message("stage-waiting:"+global.stageWin.focusedLayer.name);
+ };
  Debug.message("stage-cover");
 }
 stageWin.visible=true;stageWin.update();
