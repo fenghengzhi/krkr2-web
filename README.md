@@ -6,6 +6,8 @@
 
 当前已跑通真实 TJS 脚本、异步资源读取、XP3/ZIP、图层/像素、浏览器文字、KAGParser、输入/焦点/模态、计时调度、菜单、Wave/MIDI 声音和 MP4 视频。图形部分包含 26 种像素运算、子树透明度、三种内置转场、截图/缩放/仿射、BMP/PNG/TLG 存档与图像缓存；原有 KAG 已跑通对话/选择、历史记录、转场、缩略图保存和刷新读档。**完整图形与系统 API、流式媒体、旧视频编码及商业游戏兼容仍未完成。** 详细行为与限制见 [当前兼容范围](docs/compatibility/current.md)。
 
+第 418 批处理共用 WebGL 时单个窗口丢失画面的问题，恢复后重新绘制该窗口。待托管验证。[418 窗口恢复](docs/decisions/418-window-output-recovery-and-picture-deadlines.md)
+
 第 417 批让启动器识别日文文件名的等价写法。选中带分卷的游戏和补丁后，游戏库会记住实际版本。待托管验证。[417 日文程序名和分卷发行包](docs/decisions/417-japanese-launchers-and-library-editions.md)
 
 第 416 批修复旧影片通知覆盖新章节提示、循环设置或片尾剧情画面的问题。待托管验证。[416 过场与章节](docs/decisions/416-video-cues-and-chapter-redraw.md)

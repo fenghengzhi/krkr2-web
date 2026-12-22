@@ -43,20 +43,28 @@ function fixture() {
   } as unknown as OffscreenCanvas
   const pool = new WindowGpuPool(scratch, renderer)
   function output(kind: 'bitmap' | '2d' = 'bitmap') {
-    const state = { width: 0, height: 0, frames: [] as number[], fail: false, disposed: false },
+    const events = new EventTarget()
+    let duringCopy: (() => void) | undefined
+    const state = { width: 0, height: 0, frames: [] as number[], fail: false, disposed: false, lost: false },
       statuses: RendererStatus[] = [],
       context = {
+        isContextLost() { return state.lost },
         transferFromImageBitmap(bitmap: Bitmap) {
           if (state.fail) throw new Error('output refused')
           state.frames.push(bitmap.frame)
           bitmap.consumed = true
+          duringCopy?.()
         },
         drawImage(bitmap: Bitmap) {
+          duringCopy?.()
           if (state.fail) throw new Error('output refused')
+          if (state.lost) return
           state.frames.push(bitmap.frame)
         },
       },
       canvas = {
+        addEventListener: events.addEventListener.bind(events),
+        removeEventListener: events.removeEventListener.bind(events),
         get width() { return state.width },
         set width(value) { state.width = value; if (!value) state.disposed = true },
         get height() { return state.height },
@@ -65,7 +73,11 @@ function fixture() {
       } as unknown as OffscreenCanvas,
       adapter = pool.attach(canvas)
     adapter.subscribe!((status) => statuses.push(status))
-    return { adapter, state, statuses }
+    return { adapter, state, statuses,
+      onCopy(action?: () => void) { duringCopy = action },
+      lose() { state.lost = true; events.dispatchEvent(new Event('contextlost')) },
+      restore() { state.lost = false; events.dispatchEvent(new Event('contextrestored')) },
+    }
   }
   return { pool, output, emit, bitmaps, disposed: () => disposed,
     projections, primaryReleases: () => primaryReleases,
@@ -178,6 +190,106 @@ test('2D fallback closes borrowed bitmaps on success and failure, and retry comm
     assert.equal(output.adapter.present(frame(4), 10, 12), true)
     assert.deepEqual(output.state.frames, [1, 4])
     assert.equal(output.statuses.at(-1)!.state, 'ready')
+  } finally { f.pool.dispose() }
+})
+
+for (const kind of ['bitmap', '2d'] as const)
+  test(`${kind}: independent output loss waits for both surfaces and only a new commit resumes its Window`, () => {
+    const f = fixture(), first = f.output(kind), second = f.output()
+    try {
+      first.adapter.present(frame(1), 10, 10)
+      second.adapter.present(frame(2), 14, 10)
+      let next = 3
+      first.adapter.subscribe!(status => {
+        if (status.state === 'restoring') first.adapter.present(frame(next++), 10, 10)
+      })
+      first.lose()
+      first.lose()
+      assert.equal(first.statuses.at(-1)!.state, 'lost')
+      assert.equal(second.statuses.at(-1)!.state, 'ready')
+      first.adapter.retry!()
+      assert.equal(first.adapter.present(frame(99), 1, 1), false)
+      assert.equal(second.adapter.present(frame(6), 14, 10), true)
+      assert.deepEqual(second.state.frames, [2, 6])
+      assert.equal(f.retries(), 0)
+      first.restore()
+      first.restore()
+      assert.deepEqual(first.state.frames, [1, 3])
+      assert.deepEqual(first.statuses.map(s => s.state), ['restoring', 'ready', 'lost', 'restoring', 'ready'])
+
+      for (const localFirst of [true, false]) {
+        first.lose()
+        f.emit('lost')
+        if (localFirst) first.restore()
+        else f.emit('restoring')
+        assert.equal(first.statuses.at(-1)!.state, 'lost')
+        if (localFirst) f.emit('restoring')
+        else first.restore()
+        assert.equal(first.statuses.at(-1)!.state, 'ready')
+        assert.equal(second.statuses.at(-1)!.state, 'restoring')
+        assert.equal(second.adapter.present(frame(7), 14, 10), true)
+      }
+      assert.deepEqual(first.state.frames, [1, 3, 4, 5])
+      first.lose()
+      const notices = first.statuses.length
+      first.adapter.dispose()
+      first.restore()
+      assert.equal(first.statuses.length, notices)
+      assert.equal(first.state.width, 0)
+      assert.equal(second.adapter.present(frame(8), 14, 10), true)
+      assert(f.bitmaps.every(bitmap => Number(bitmap.consumed) + bitmap.closes === 1))
+    } finally { f.pool.dispose() }
+  })
+
+test('a 2D output lost before its event cannot acknowledge a discarded copy or clear a shared program failure', () => {
+  const f = fixture(), first = f.output('2d'), second = f.output()
+  try {
+    first.adapter.present(frame(1), 10, 10)
+    first.onCopy(() => { first.state.lost = true })
+    assert.equal(first.adapter.present(frame(2), 10, 10), false)
+    assert.equal(first.statuses.at(-1)!.state, 'lost')
+    assert.deepEqual(first.state.frames, [1])
+    assert.equal(f.bitmaps.at(-1)!.closes, 1)
+    first.onCopy()
+    first.lose()
+    f.emit('failed')
+    assert.equal(first.statuses.at(-1)!.state, 'failed')
+    first.restore()
+    assert.equal(first.statuses.at(-1)!.state, 'failed')
+    first.adapter.retry!()
+    assert.equal(f.retries(), 1)
+    assert.equal(first.adapter.present(frame(3), 12, 14), true)
+    assert.equal(second.adapter.present(frame(4), 10, 10), true)
+    first.state.lost = true
+    const before = f.bitmaps.length
+    assert.equal(first.adapter.present(frame(5), 12, 14), false)
+    assert.equal(f.bitmaps.length, before)
+    first.state.lost = false
+    first.adapter.retry!()
+    assert.equal(first.statuses.at(-1)!.state, 'restoring')
+    assert.equal(first.adapter.present(frame(6), 12, 14), true)
+    assert.deepEqual(first.state.frames, [1, 3, 6])
+  } finally { f.pool.dispose() }
+})
+
+test('loss and restoration inside a bitmap transfer invalidate that submission before the retained frame replays', async () => {
+  const f = fixture(), first = f.output()
+  try {
+    first.adapter.present(frame(1), 10, 10)
+    first.adapter.subscribe!(status => {
+      if (status.state === 'restoring') first.adapter.present(frame(3), 12, 14)
+    })
+    first.onCopy(() => {
+      first.onCopy()
+      first.lose()
+      first.restore()
+    })
+    assert.equal(first.adapter.present(frame(2), 10, 10), false)
+    assert.equal(first.statuses.at(-1)!.state, 'lost')
+    await Promise.resolve()
+    assert.deepEqual(first.state.frames, [1, 2, 3])
+    assert.deepEqual(first.statuses.slice(-3).map(s => s.state), ['lost', 'restoring', 'ready'])
+    assert(f.bitmaps.every(bitmap => bitmap.consumed && bitmap.closes === 0))
   } finally { f.pool.dispose() }
 })
 

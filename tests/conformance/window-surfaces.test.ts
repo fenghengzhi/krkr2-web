@@ -1151,11 +1151,12 @@ async function withPictureReadback(run: () => Promise<void> | void) {
   class Scratch {
     constructor(public width: number, public height: number) {}
     getContext() {
-      let source: { lastByte: number; lost?: boolean }
+      let source: { lastByte: number; lost?: boolean; onRead?(): void }
       return {
         imageSmoothingEnabled: true,
         drawImage(input: typeof source) { source = input },
         getImageData: () => {
+          source.onRead?.()
           const data = new Uint8ClampedArray(this.width * this.height * 4)
           data[data.length - 1] = source.lastByte
           return { data }
@@ -1171,6 +1172,79 @@ async function withPictureReadback(run: () => Promise<void> | void) {
     else Reflect.deleteProperty(globalThis, 'OffscreenCanvas')
   }
 }
+
+test('a delayed canvas read or late receipt cannot confirm pixels after the Worker resumes', t => withPictureReadback(async () => {
+  let now = 0, cost = 0
+  t.mock.method(performance, 'now', () => now)
+  const port = new FakePort(), control = new ExecutionControl()
+  const worker = new WorkerWindowSurfaces(port.port, 7, { createRenderer: () => new FakeRenderer() })
+  try {
+    worker.openWindow(1)
+    const surface = { width: 2, height: 2, lastByte: 0, onRead: () => { now += cost } }
+    port.receive({ ...attach(), canvas: surface })
+    worker.present([], 2, 2, 1)
+    const start = port.posted.length
+    assert.equal(await worker.waitForPicture(1, control), false, 'Fully transparent Worker snapshot')
+    surface.lastByte = 7
+    cost = 10001
+    assert.equal(await worker.waitForPicture(1, control), false)
+    assert.equal(port.posted.length, start)
+    cost = 19
+    for (const wait of [141, 140]) {
+      const deadline = performance.timeOrigin + now + 160
+      const pending = worker.waitForPicture(1, control), message = port.posted.at(-1)!.message
+      if (message.type !== 'picture') assert.fail('Missing picture request')
+      assert.equal(message.expiresAt, deadline)
+      now += wait
+      port.receive({ type: 'pictureResult', ...identity(), serial: message.serial, matched: true, attempts: 1 })
+      assert.equal(await pending, wait === 140)
+    }
+  } finally { worker.dispose() }
+}))
+
+test('page checks both deadlines, visibility and backing size before accepting the captured pixels', t => withPictureReadback(() => {
+  let now = 0, reads = 0, next = 0, change: (() => void) | undefined
+  t.mock.method(performance, 'now', () => now)
+  const port = new FakePort(), frames = new Map<number, () => void>()
+  const document = { hidden: false, defaultView: {
+    requestAnimationFrame(callback: () => void) { frames.set(++next, callback); return next },
+    cancelAnimationFrame(handle: number) { frames.delete(handle) },
+  } }
+  const surface = Object.assign(canvas().element, { width: 2, height: 2, ownerDocument: document, isConnected: true,
+    lastByte: 7, onRead() { reads++; change?.() } })
+  const page = new BrowserWindowSurfaces(port.port, 7, { attach: () => surface, detach() {} })
+  const pixels = new Uint8ClampedArray(16)
+  pixels[15] = 7
+  let serial = 0
+  const observe = (remaining: number, delay: number, during?: () => void) => {
+    change = during
+    const expiresAt = performance.timeOrigin + now + remaining
+    port.receive({ ...identity(), type: 'picture', serial: ++serial, expiresAt, picture: { width: 2, height: 2, pixels } })
+    now += delay
+    const callback = frames.get(next)
+    frames.delete(next)
+    callback?.()
+    const message = port.posted.at(-1)!.message
+    if (message.type !== 'pictureResult') assert.fail('Missing picture reply')
+    assert.equal(message.serial, serial)
+    assert.equal(frames.size, 0)
+    return [message.matched, message.attempts]
+  }
+  try {
+    port.receive(request())
+    assert.deepEqual(observe(-1, 0), [false, 0])
+    assert.deepEqual(observe(60, 60), [false, 0])
+    assert.deepEqual(observe(160, 120), [false, 0])
+    assert.equal(reads, 0)
+    assert.deepEqual(observe(160, 15, () => { now += 10001 }), [false, 1])
+    assert.deepEqual(observe(30, 15, () => { now += 15 }), [false, 1])
+    assert.deepEqual(observe(160, 15, () => { document.hidden = true }), [false, 1])
+    document.hidden = false
+    assert.deepEqual(observe(160, 15, () => { surface.width = 3 }), [false, 1])
+    surface.width = 2
+    assert.deepEqual(observe(160, 15, () => { now += 19 }), [true, 1])
+  } finally { page.dispose() }
+}))
 
 test('stationary movie receipts identify the exact window, canvas epoch and submission', () => withPictureReadback(async () => {
   const port = new FakePort(), control = new ExecutionControl()
@@ -1254,6 +1328,8 @@ test('the page waits through a late resize and an outdated pixel, then retires s
   try {
     port.receive(request())
     port.receive({ ...requestPicture(1), picture: { width: 2, height: 2, pixels: pixels.slice(1) } })
+    port.receive({ ...requestPicture(1), picture: { width: 2, height: 2, pixels: new Uint8ClampedArray(16) } })
+    port.receive({ ...requestPicture(1), expiresAt: NaN })
     port.receive(requestPicture(1, 2))
     port.receive({ ...requestPicture(1), generation: 2 })
     assert.equal(frames.size, 0)

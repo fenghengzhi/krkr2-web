@@ -1,6 +1,6 @@
 import { test, expect, type Page, type TestInfo } from '@playwright/test'
 import { evaluate } from '../helpers/browser-expression.ts'
-import { injectWindowGpu, windowGpuWorker, selectWindowOutput, windowGpuStats,
+import { injectWindowGpu, windowGpuWorker, selectWindowOutput, windowGpuStats, windowOutputPixels,
   loseWindowGpu, restoreWindowGpu, windowCanvasSamples } from '../helpers/multiwindow-gpu-browser.ts'
 
 const source = String.raw`
@@ -42,10 +42,10 @@ const colorsA = [
     [204, 32, 64, 255],
   ]
 
-async function launch(page: Page, backend: string, binary: boolean) {
+async function launch(page: Page, backend: string, binary: boolean, force2D = false) {
   const errors: string[] = []
   page.on('pageerror', (error) => errors.push(error.message))
-  await injectWindowGpu(page)
+  await injectWindowGpu(page, force2D)
   await page.goto(`/?backend=${backend}`)
   test.skip(backend === 'jspi' && !(await page.evaluate(() => 'Suspending' in WebAssembly)), 'JSPI unavailable')
   await page.locator('#files').setInputFiles([
@@ -97,6 +97,59 @@ async function finish(f: Awaited<ReturnType<typeof launch>>, info: TestInfo, fai
 
 for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true]) {
   const mode = `${backend}/${binary ? 'bytecode' : 'source'}`
+  test(`${mode}: a lost 2D Window on a shared GPU replays its own pixels before the chapter resumes`, async ({ page }, info) => {
+    const f = await launch(page, backend, binary, true), failures: unknown[] = []
+    try {
+      const a = await windowOutputPixels(f.worker, f.outputA), b = await windowOutputPixels(f.worker, f.outputB)
+      expect(a.length).toBe(160 * 96 * 4)
+      expect(b.length).toBe(120 * 80 * 4)
+      const empty = await windowOutputPixels(f.worker, f.outputA, 'contextlost')
+      expect(empty.equals(a)).toBe(false)
+      expect(empty.every((channel, i) => i % 4 === 3 || channel === 0)).toBe(true)
+      await expect(page.locator('#status')).toHaveText('等待画面恢复')
+      await expect(page.locator('#stage')).toHaveAttribute('data-graphics', 'lost')
+      await expect(page.locator('#evaluate')).toBeDisabled()
+      await expect.poll(() => windowCanvasSamples(page, f.canvasA)).toEqual(colorsA.map(() => [0, 0, 0, 255]))
+      await expect.poll(() => windowCanvasSamples(page, f.canvasB)).toEqual(colorsB)
+      const lost = await windowGpuStats(f.worker)
+      expect(lost.isLost).toBe(false)
+      expect((await windowOutputPixels(f.worker, f.outputB)).equals(b)).toBe(true)
+      const replayed = await windowOutputPixels(f.worker, f.outputA, 'contextrestored')
+      expect(replayed.equals(a)).toBe(true)
+      await expect(page.locator('#stage')).toHaveAttribute('data-graphics', 'ready')
+      await expect(page.locator('#status')).toHaveText('运行中')
+      await expect.poll(() => windowCanvasSamples(page, f.canvasA)).toEqual(colorsA)
+      expect((await windowOutputPixels(f.worker, f.outputB)).equals(b)).toBe(true)
+      const restored = await windowGpuStats(f.worker)
+      expect(restored.contexts).toBe(1)
+      expect(restored.lost).toBe(0)
+      expect(restored.programs).toBe(f.before.programs)
+      expect(restored.outputs[f.outputA]!.commits).toBeGreaterThan(lost.outputs[f.outputA]!.commits)
+      expect(restored.bitmaps.outstanding).toBe(0)
+      await attachStats(info, 'independent-2d-replay', { lost, restored, bytesA: a.length, bytesB: b.length })
+
+      // Real WebGL loss overlaps the other Window's independent outage.
+      // Restoring the program can repaint A but must leave B unavailable.
+      await windowOutputPixels(f.worker, f.outputB, 'contextlost')
+      await expect(page.locator('#stage')).toHaveAttribute('data-graphics', 'lost')
+      await loseWindowGpu(f.worker)
+      const both = await windowGpuStats(f.worker)
+      await restoreWindowGpu(f.worker)
+      await expect.poll(async () => (await windowGpuStats(f.worker)).outputs[f.outputA]!.commits)
+        .toBeGreaterThan(both.outputs[f.outputA]!.commits)
+      await expect(page.locator('#stage')).toHaveAttribute('data-graphics', 'lost')
+      expect((await windowGpuStats(f.worker)).outputs[f.outputB]!.commits).toBe(both.outputs[f.outputB]!.commits)
+      expect((await windowOutputPixels(f.worker, f.outputB, 'contextrestored')).equals(b)).toBe(true)
+      await expect(page.locator('#status')).toHaveText('运行中')
+      await expect.poll(() => windowCanvasSamples(page, f.canvasB)).toEqual(colorsB)
+      await evaluate(page, 'resizeB()', '144,88')
+      await expect.poll(() => windowCanvasSamples(page, f.canvasB)).toEqual(resizedB)
+      expect((await windowOutputPixels(f.worker, f.outputA)).equals(a)).toBe(true)
+      expect((await windowGpuStats(f.worker)).bitmaps.outstanding).toBe(0)
+    } catch (error) { failures.push(error) }
+    await finish(f, info, failures)
+  })
+
   test(`${mode}: shared GPU restoration replays both independent Window outputs before resuming`, async ({ page }, info) => {
     const f = await launch(page, backend, binary), failures: unknown[] = []
     try {

@@ -1,5 +1,7 @@
 # 当前实现范围
 
+第 418 批分别处理共享 WebGL 与各窗口的画布丢失。过期或整幅透明的读回结果不能确认画面已经显示。待托管验证。[418 窗口显示](../decisions/418-window-output-recovery-and-picture-deadlines.md)
+
 第 417 批把规范等价匹配扩展到启动程序、配置、入口脚本、XP3、发行包和外置补丁。分卷仍按实际拼写分组。待托管验证。[417 选择规则](../decisions/417-japanese-launchers-and-library-editions.md)
 
 第 416 批保留剧本刚设置的循环、提示和混合参数，过滤自然结束后同一轮播放的迟到画面。待托管验证。[416 播放器通知](../decisions/416-video-cues-and-chapter-redraw.md)
@@ -70,7 +72,7 @@
 
 第 383 批按播放器分配全屏退出操作，支持菜单的横向、纵向和组合展开，允许关闭动画。待托管验证。[383 适用范围](../decisions/383-fullscreen-players-and-menu-motion.md)
 
-第 382 批按存档目录和实际文件名匹配等价写法，保留独立槽位和全量备份的原始键。待托管验证。[382 存档兼容范围](../decisions/382-japanese-save-transfer-and-kag-resume.md)
+第 382 批按存档目录和实际文件名匹配等价写法，保留独立槽位和全量备份的原始键。第 392 批的 Chromium 和 Firefox 各通过两项跨版本选择检查，含日文槽位复制和重开。其余范围仍需核对。[托管记录](../decisions/418-window-output-recovery-and-picture-deadlines.md) · [382 存档兼容范围](../decisions/382-japanese-save-transfer-and-kag-resume.md)
 
 第 381 批在片头定位退回已知的暂停画面时允许有限重试，仍要求新的画面提交和目标时钟。待托管验证。[381 兼容范围](../decisions/381-paused-movie-start-and-clock-recovery.md)
 

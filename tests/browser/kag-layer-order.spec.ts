@@ -100,11 +100,12 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
             const { png, ...picture } = await kagButtonPicture(canvas, 40, 36, expected)
             latest = png
             if (picture.before.difference !== -1 || picture.after.difference !== -1 ||
-                !picture.screenshot.stable || picture.screenshot.center.some((value, index) => value !== expected[index]))
+                !picture.screenshot.stable || picture.screenshot.difference !== -1 ||
+                picture.screenshot.center.some((value, index) => value !== expected[index]))
               firstMismatch ??= png
             observations.push({ phase, expected, ...picture })
             return picture
-          }).toMatchObject({ screenshot: { stable: true, center: expected },
+          }).toMatchObject({ screenshot: { stable: true, center: expected, difference: -1 },
             before: { difference: -1, center: expected }, after: { difference: -1, center: expected } })
           if (attachment && latest) await info.attach(attachment, { body: latest, contentType: 'image/png' })
         } finally {

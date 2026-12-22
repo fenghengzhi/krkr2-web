@@ -129,6 +129,26 @@ export async function selectWindowOutput(worker: Worker, width: number, height: 
   return (await windowGpuStats(worker)).outputs.find(
     (output) => output.width === width && output.height === height)!.index
 }
+
+/** 2D outputs have no WEBGL_lose_context. Empty the real canvas and
+ * dispatch just its lifecycle events, without replacing drawImage or
+ * the game's frame. Read the original bytes on the owning worker. */
+export async function windowOutputPixels(worker: Worker, index: number, event?: 'contextlost' | 'contextrestored') {
+  const data = await worker.evaluate(({ index, event }) => {
+    const output = (globalThis as InstrumentedGlobal).__windowGpuTest.outputs[index]!
+    if (output.kind !== '2d') throw new Error('Expected a 2D Window output')
+    const canvas = output.canvas, context = canvas.getContext('2d')!
+    if (event === 'contextlost') context.clearRect(0, 0, canvas.width, canvas.height)
+    if (event) canvas.dispatchEvent(new Event(event))
+    const pixels = context.getImageData(0, 0, canvas.width, canvas.height).data
+    let raw = ''
+    for (let i = 0; i < pixels.length; i += 8192)
+      raw += String.fromCharCode(...pixels.subarray(i, i + 8192))
+    return btoa(raw)
+  }, { index, event })
+  return Buffer.from(data, 'base64')
+}
+
 export async function loseWindowGpu(worker: Worker, failProgram = false) {
   const before = await windowGpuStats(worker)
   expect(before.contexts).toBe(1)

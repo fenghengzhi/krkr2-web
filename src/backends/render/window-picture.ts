@@ -5,11 +5,18 @@ import type { WindowPicture } from '../../protocol/surfaces.ts'
 // both sides. Equal samples do not certify unsampled pixels or scanout.
 const columns = 256, rows = 160
 
+/** Page and dedicated Worker performance.now() have different origins. */
+export const windowPictureTime = () => performance.timeOrigin + performance.now()
+
 export function validWindowPicture(value: WindowPicture | undefined): value is WindowPicture {
-  return !!value && Number.isSafeInteger(value.width) && value.width > 0 &&
-    Number.isSafeInteger(value.height) && value.height > 0 &&
-    value.pixels instanceof Uint8ClampedArray &&
-    value.pixels.length === Math.min(value.width, columns) * Math.min(value.height, rows) * 4
+  if (!value || !Number.isSafeInteger(value.width) || value.width <= 0 ||
+      !Number.isSafeInteger(value.height) || value.height <= 0 ||
+      !(value.pixels instanceof Uint8ClampedArray) ||
+      value.pixels.length !== Math.min(value.width, columns) * Math.min(value.height, rows) * 4) return false
+  // Both game renderers produce an opaque final window, even for black
+  // or empty scenes. Two transparent readback failures cannot confirm it.
+  for (let i = 3; i < value.pixels.length; i += 4) if (value.pixels[i]) return true
+  return false
 }
 
 type Canvas = Parameters<OffscreenCanvasRenderingContext2D['drawImage']>[0] & { width: number; height: number }
@@ -29,7 +36,8 @@ export function readWindowPicture(canvas: Canvas): WindowPicture | undefined {
     context.imageSmoothingEnabled = false
     context.drawImage(canvas, 0, 0, w, h)
     const pixels = context.getImageData(0, 0, w, h).data
-    if (!context.isContextLost?.()) return { width, height, pixels }
+    if (canvas.width === width && canvas.height === height && !context.isContextLost?.())
+      return { width, height, pixels }
   } catch { return }
   finally { if (scratch) scratch.width = 0 }
 }

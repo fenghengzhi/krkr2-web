@@ -5,7 +5,7 @@ import {
   type WindowSurfaceReply,
   type WindowSurfaceRequest,
 } from '../protocol/surfaces.ts'
-import { readWindowPicture, validWindowPicture } from '../backends/render/window-picture.ts'
+import { readWindowPicture, validWindowPicture, windowPictureTime } from '../backends/render/window-picture.ts'
 
 export interface BrowserWindowSurfaceHost {
   attach(windowId: number, surfaceEpoch: number): HTMLCanvasElement | undefined
@@ -53,6 +53,7 @@ export class BrowserWindowSurfaces {
       const entry = this.surfaces.get(message.windowId)
       if (entry?.canvas && entry.identity.surfaceEpoch === message.surfaceEpoch &&
           Number.isSafeInteger(message.serial) && message.serial > (entry.pictureSerial ?? 0) &&
+          (message.expiresAt === undefined || Number.isFinite(message.expiresAt)) &&
           validWindowPicture(message.picture)) this.observePicture(entry, entry.canvas, message)
       return
     }
@@ -116,10 +117,15 @@ export class BrowserWindowSurfaces {
    * replaced its previous bitmap. Check the actual placeholder independently
    * of the script queue. A hidden or unreadable page cannot confirm pixels. */
   private observePicture(entry: BrowserSurface, canvas: HTMLCanvasElement,
-    { serial, picture }: Extract<WindowSurfaceRequest, { type: 'picture' }>): void {
+    { serial, picture, expiresAt }: Extract<WindowSurfaceRequest, { type: 'picture' }>): void {
     entry.cancelPicture?.()
     entry.pictureSerial = serial
     const document = canvas.ownerDocument, view = document.defaultView
+    // The port and animation callback can both arrive after the Worker
+    // resumed the game. Avoid starting a synchronous read in that case.
+    const start = windowPictureTime()
+    const deadline = Math.min(start + 120, expiresAt ?? Infinity)
+    const visible = () => !document.hidden && canvas.isConnected && windowPictureTime() < deadline
     let frame: number | undefined, attempts = 0
     const finish = (matched: boolean): void => {
       if (entry.cancelPicture !== cancel) return
@@ -131,25 +137,25 @@ export class BrowserWindowSurfaces {
       } satisfies WindowSurfaceReply)
     }
     const cancel = () => finish(false)
-    const timer = setTimeout(cancel, 120)
+    const timer = setTimeout(cancel, deadline - start)
     entry.cancelPicture = cancel
     const schedule = () => {
-      if (!view || document.hidden || !canvas.isConnected || attempts >= 4) return cancel()
+      if (!view || !visible() || attempts >= 4) return cancel()
       try { frame = view.requestAnimationFrame(compare) } catch { cancel() }
     }
     const compare = () => {
       if (entry.cancelPicture !== cancel || !this.current(entry)) return
       frame = undefined
-      if (document.hidden || !canvas.isConnected) return cancel()
+      if (!visible()) return cancel()
       attempts++
       // The size can also lag by a refresh after the first draw or resize.
       if (canvas.width === picture.width && canvas.height === picture.height) {
         const current = readWindowPicture(canvas)
-        if (!current) return cancel()
+        if (!current || !visible()) return cancel()
         if (current.pixels.length === picture.pixels.length) {
           let index = 0
           while (index < picture.pixels.length && current.pixels[index] === picture.pixels[index]) index++
-          if (index === picture.pixels.length) return finish(true)
+          if (index === picture.pixels.length) return finish(visible())
         }
       }
       schedule()

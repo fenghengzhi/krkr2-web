@@ -103,11 +103,11 @@ for (const backend of ['asyncify', 'jspi']) for (const binary of [false, true])
         await expect.poll(async () => {
           const { png, ...picture } = await kagButtonPicture(canvas, 36, 32, red)
           screenshot = png
-          if (!picture.screenshot.stable || picture.screenshot.center.some((byte, i) => byte !== red[i]) ||
+          if (!picture.screenshot.stable || picture.screenshot.difference !== -1 || picture.screenshot.center.some((byte, i) => byte !== red[i]) ||
               picture.before.difference !== -1 || picture.after.difference !== -1) mismatch ??= png
           observations.push({ stage: 'clicked', ...picture })
           return picture
-        }).toMatchObject({ screenshot: { stable: true, center: red },
+        }).toMatchObject({ screenshot: { stable: true, center: red, difference: -1 },
           before: { center: red, difference: -1 }, after: { center: red, difference: -1 } })
       } catch (error) { failures.push(error) }
       if (mismatch) await info.attach('posted-kag-first-mismatch', { body: mismatch, contentType: 'image/png' })

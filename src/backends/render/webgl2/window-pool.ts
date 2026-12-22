@@ -50,40 +50,52 @@ export class WindowGpuPool {
     for (const output of outputs) output.update(status.state, status.message)
     for (const output of outputs) {
       if (this.disposed || this.transition !== transition) break
-      if (this.outputs.has(output)) output.notify()
+      if (this.outputs.has(output)) this.publish(output)
     }
+  }
+
+  private publish(output: WindowBitmapRenderer): void {
+    // A restoring notification replays the deferred Window synchronously.
+    // Do not drop that replay if a lost/restored pair interrupted a draw.
+    if (this.drawing && output.restoring)
+      queueMicrotask(() => { if (!this.disposed && this.outputs.has(output)) output.notify() })
+    else output.notify()
+  }
+
+  surfaceChanged(output: WindowBitmapRenderer): void {
+    if (this.disposed || !this.outputs.has(output)) return
+    output.update(this.drawable() ? 'restoring' : this.status.state, this.status.message)
+    this.publish(output)
   }
 
   present(output: WindowBitmapRenderer, layers: FrameLayer[], width: number, height: number, projection?: FrameProjection): boolean {
     if (this.disposed || !this.outputs.has(output) || this.drawing || !this.drawable()) return false
-    let bitmap: ImageBitmap | undefined
     let failed = false
-    const buffered = this.buffered.size > 0 || !!projection
+    const buffered = this.buffered.size > 0 || !!projection, generation = output.generation
     this.drawing = true
     try {
+      if (!output.available(generation)) return false
       if (projection && layers.length) this.buffered.add(output)
       else this.buffered.delete(output)
-      if (this.renderer.present(layers, width, height, undefined, projection) === false || this.disposed || !this.outputs.has(output))
+      if (this.renderer.present(layers, width, height, undefined, projection) === false || !output.available(generation))
         return false
-      bitmap = this.canvas.transferToImageBitmap()
-      const owned = bitmap
       // Both commit variants consume/close their bitmap, including failures.
-      bitmap = undefined
-      output.commit(owned, width, height)
+      output.commit(this.canvas.transferToImageBitmap(), width, height, generation)
     } catch (error) {
-      failed = true
-      if (!this.disposed && this.outputs.has(output) && this.status.state !== 'lost')
+      if (!this.disposed && this.outputs.has(output) && this.drawable() && output.available(generation)) {
+        failed = true
         output.update('failed', error instanceof Error ? error.message : String(error))
+      }
       return false
     } finally {
-      bitmap?.close()
       this.drawing = false
       if (buffered && !this.buffered.size && !this.disposed) this.renderer.releasePrimary?.()
       // Publish only after releasing the drawing guard. A ready notification
       // may synchronously request another Window's frame.
       if (failed && !this.disposed && this.outputs.has(output)) output.notify()
     }
-    if (this.disposed || !this.outputs.has(output)) return false
+    // A 2D draw can silently discard the copy while its context is lost.
+    if (this.disposed || !this.outputs.has(output) || !this.drawable() || !output.available(generation)) return false
     output.update('ready')
     output.notify()
     return !this.disposed && this.outputs.has(output) && output.ready
@@ -100,10 +112,7 @@ export class WindowGpuPool {
       queueMicrotask(() => { this.retrying = false })
       this.renderer.retry?.()
     }
-    if (this.status.state === 'ready' || this.status.state === 'restoring') {
-      output.update('restoring')
-      output.notify()
-    }
+    if (this.drawable() && !output.ready) this.surfaceChanged(output)
   }
 
   retire(output: WindowBitmapRenderer): void {
@@ -129,20 +138,45 @@ export class WindowGpuPool {
 
 class WindowBitmapRenderer implements Renderer {
   private readonly bitmap: ImageBitmapRenderingContext | null
-  private readonly context: OffscreenCanvasRenderingContext2D | null
+  private readonly context: (OffscreenCanvasRenderingContext2D & { isContextLost?(): boolean }) | null
   private readonly listeners = new Set<(status: RendererStatus) => void>()
   private status: RendererStatus = { state: 'restoring', generation: 0 }
   private notified = -1
   private disposed = false
+  private surfaceLost = false
+  get generation(): number { return this.status.generation }
+  get restoring(): boolean { return this.status.state === 'restoring' }
   get ready(): boolean { return !this.disposed && this.status.state === 'ready' }
+
+  private readonly lost = () => {
+    if (this.disposed || this.surfaceLost) return
+    this.surfaceLost = true
+    this.pool.surfaceChanged(this)
+  }
+  private readonly restored = () => {
+    if (this.disposed || !this.surfaceLost || this.context?.isContextLost?.()) return
+    this.surfaceLost = false
+    this.pool.surfaceChanged(this)
+  }
 
   constructor(private readonly pool: WindowGpuPool, private readonly canvas: OffscreenCanvas) {
     this.bitmap = canvas.getContext('bitmaprenderer')
     this.context = this.bitmap ? null : canvas.getContext('2d', { alpha: false })
     if (!this.bitmap && !this.context) throw new Error('Window bitmap presentation is unavailable')
+    canvas.addEventListener('contextlost', this.lost)
+    canvas.addEventListener('contextrestored', this.restored)
+  }
+
+  available(generation: number): boolean {
+    if (this.disposed || this.surfaceLost || generation !== this.status.generation) return false
+    if (this.context?.isContextLost?.()) { this.lost(); return false }
+    return true
   }
 
   update(state: RendererStatus['state'], message?: string): void {
+    // A shared GPU retry cannot repair a separate output canvas. Keep
+    // shared program failures visible so the player can still retry them.
+    if (this.surfaceLost && state !== 'failed') { state = 'lost'; message = undefined }
     if (this.disposed || (state === this.status.state && message === this.status.message)) return
     this.status = { state, generation: this.status.generation + 1, ...(message === undefined ? {} : { message }) }
   }
@@ -162,13 +196,15 @@ class WindowBitmapRenderer implements Renderer {
     catch (error) { this.listeners.delete(listener); throw error }
     return () => { this.listeners.delete(listener) }
   }
-  commit(bitmap: ImageBitmap, width: number, height: number): void {
+  commit(bitmap: ImageBitmap, width: number, height: number, generation: number): void {
     // transferFromImageBitmap consumes the source. The 2D path borrows it only
     // until the synchronous copy returns, and closes it even on draw failure.
     let consumed = false
     try {
+      if (this.disposed || generation !== this.status.generation) return
       if (this.canvas.width !== width) this.canvas.width = width
       if (this.canvas.height !== height) this.canvas.height = height
+      if (!this.available(generation)) return
       if (this.bitmap) {
         this.bitmap.transferFromImageBitmap(bitmap)
         consumed = true
@@ -184,12 +220,20 @@ class WindowBitmapRenderer implements Renderer {
     if (this.disposed || this.status.state === 'failed' || this.status.state === 'lost') return false
     return this.pool.present(this, layers, width, height, projection)
   }
-  retry(): void { if (!this.disposed) this.pool.retry(this) }
+  retry(): void {
+    if (this.disposed || this.ready) return
+    // Some browsers expose only events. In that case a retry cannot prove
+    // that the output has returned, so wait for contextrestored.
+    if (this.surfaceLost && this.context?.isContextLost?.() === false) this.surfaceLost = false
+    this.pool.retry(this)
+  }
   dispose(): void {
     if (this.disposed) return
     this.disposed = true
     this.listeners.clear()
     this.pool.retire(this)
+    this.canvas.removeEventListener('contextlost', this.lost)
+    this.canvas.removeEventListener('contextrestored', this.restored)
     this.canvas.width = 0
     this.canvas.height = 0
   }

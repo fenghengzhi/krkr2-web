@@ -14,7 +14,13 @@ export interface WindowPicture {
 
 /** Worker -> page. This port is independent of the serial script RPC queue. */
 export type WindowSurfaceRequest = WindowSurfaceIdentity &
-  ({ type: 'request' | 'detach' } | { type: 'picture'; serial: number; picture: WindowPicture })
+  ({ type: 'request' | 'detach' } | {
+    type: 'picture'
+    serial: number
+    picture: WindowPicture
+    /** Worker deadline in milliseconds on the shared time-origin scale. */
+    expiresAt?: number
+  })
 
 /** Page -> Worker. The canvas is transferred, never shared with the page. */
 export type WindowSurfaceReply = WindowSurfaceIdentity &

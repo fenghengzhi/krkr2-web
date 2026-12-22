@@ -6,7 +6,7 @@ import type {
   RendererStatus,
 } from '../engine/ports/graphics.ts'
 import { WindowRendererRegistry } from '../backends/render/window-renderers.ts'
-import { readWindowPicture } from '../backends/render/window-picture.ts'
+import { readWindowPicture, validWindowPicture, windowPictureTime } from '../backends/render/window-picture.ts'
 import type { ExecutionControl } from '../engine/scheduler/control.ts'
 import { SoftwareWindowPool } from '../backends/render/software-window-pool.ts'
 import { WindowGpuPool } from '../backends/render/webgl2/window-pool.ts'
@@ -164,8 +164,12 @@ class DeferredWindowRenderer implements Renderer {
     if (this.disposed || control.cancelled || !this.canvas || this.status.state !== 'ready' ||
         this.pictureSerial >= Number.MAX_SAFE_INTEGER)
       return Promise.resolve(false)
+    const expiresAt = windowPictureTime() + 160, status = this.status
     const picture = readWindowPicture(this.canvas)
-    if (!picture) return Promise.resolve(false)
+    // Timers cannot preempt a synchronous canvas snapshot. A stalled
+    // read, retired surface or new context is not evidence for this frame.
+    if (!validWindowPicture(picture) || this.disposed || this.status !== status || control.cancelled || windowPictureTime() >= expiresAt)
+      return Promise.resolve(false)
     const serial = ++this.pictureSerial
     return new Promise(resolve => {
       let off = () => {}
@@ -174,13 +178,13 @@ class DeferredWindowRenderer implements Renderer {
         this.picture = undefined
         off()
         clearTimeout(timer)
-        resolve(matched)
+        resolve(matched && this.status === status && windowPictureTime() < expiresAt)
       }
-      const timer = setTimeout(() => finish(false), 160)
+      const timer = setTimeout(() => finish(false), expiresAt - windowPictureTime())
       this.picture = { serial, finish }
       off = control.onCancel(() => finish(false))
       if (!this.picture) return
-      try { this.send({ type: 'picture', ...this.identity, serial, picture }) }
+      try { this.send({ type: 'picture', ...this.identity, serial, picture, expiresAt }) }
       catch { finish(false) }
     })
   }
